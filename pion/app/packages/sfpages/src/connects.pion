@@ -2,11 +2,11 @@
 // source: connects.mbt
 // target: native
 // mbt2pion_commit: 469eaf61f6e45db87f86f474cca88866c2a3e6e8
-// toolchain_lock: 900bb66196e747b62a0e6a8ad9decfc7fbd052045b611f49bc75257e8e21d40b
-// source_commit: 0d0586926c8ffbbaeceb9bec11e7b80322a1b139
+// toolchain_lock: d32ba455e6ec04de2ba67b5f3e9f5aa9b1e991552e8887aefa22b9190446ca50
+// source_commit: 7c9b07d46e09b4bc722dfffe1f4566a9dc88888b
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 550d5d9b2d81a7b3a8a15342eefee6a68cfa4e89ae917faec7129938732c0633
+// abi-sha256: 9ba10df97a4a8213ecc1fb43eb964cece27f5b68abcf4d703a5dc4f9dcbf05d8
 
 import "mbt_compat"
 import "settings"
@@ -536,12 +536,13 @@ fn cn_row_node(r : view::View, core : settings::Core, only : String, station : S
         .min_width(.Is(Some(0.0)), loc="src/sfpages/connects.mbt:624:10@stillfail")
         |> ignore
         n.show(at_once=true, fn() { teamed.get() }, fn(a) {
-          a.drops(.Is(cn_drop_team), loc="src/sfpages/connects.mbt:627:13@stillfail") |> ignore
-          sf::style_node(a, fn() { cn_team }, loc="src/sfpages/connects.mbt:628:11@stillfail")
+          // (team takes leftover space after name and truncates first, so a long org/swarm never squeezes the primary title)
+          a.drops(.Is(cn_drop_team), loc="src/sfpages/connects.mbt:628:13@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/connects.mbt:628:37@stillfail").grow(.Is(1.0), loc="src/sfpages/connects.mbt:628:58@stillfail").shrink(.Is(1.0), loc="src/sfpages/connects.mbt:628:72@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/connects.mbt:628:88@stillfail") |> ignore
+          sf::style_node(a, fn() { cn_team }, loc="src/sfpages/connects.mbt:629:11@stillfail")
           a.show(at_once=true, fn() { image.get() is Option::Some(_) }, fn(ik) {
             cn_kind_node(ik, kind, cn_team_icon)
-          }, loc="src/sfpages/connects.mbt:629:13@stillfail")
-          sf::words_node(a, team, fn() { cn_meta }, loc="src/sfpages/connects.mbt:632:11@stillfail") |> ignore
+          }, loc="src/sfpages/connects.mbt:630:13@stillfail")
+          sf::words_node(a, team, fn() { cn_meta_cut }, loc="src/sfpages/connects.mbt:633:11@stillfail").shrink(.Is(1.0), loc="src/sfpages/connects.mbt:633:57@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/connects.mbt:633:73@stillfail") |> ignore
         }, loc="src/sfpages/connects.mbt:626:11@stillfail")
       }, loc="src/sfpages/connects.mbt:619:12@stillfail")
       |> ignore
@@ -557,97 +558,97 @@ fn cn_row_node(r : view::View, core : settings::Core, only : String, station : S
           }
         }
         head.box(fn(end_box) {
-          sf::style_node(end_box, fn() { cn_end_state }, loc="src/sfpages/connects.mbt:648:11@stillfail")
-          end_box.shrink(.Is(0.0), loc="src/sfpages/connects.mbt:649:19@stillfail") |> ignore
+          sf::style_node(end_box, fn() { cn_end_state }, loc="src/sfpages/connects.mbt:649:11@stillfail")
+          end_box.shrink(.Is(0.0), loc="src/sfpages/connects.mbt:650:19@stillfail") |> ignore
           doing_mark_node(end_box, fn() { settings::is_doing(core, ["connect.delete"], on()) }, fn() { settings::failed_of(core, ["connect.delete"], on()) }, tips=tips, size=doing_mark_end)
           let st = end_box.box(fn(st) {
-            sf::style_node(st, fn() { cn_narrow_state }, loc="src/sfpages/connects.mbt:652:13@stillfail")
+            sf::style_node(st, fn() { cn_narrow_state }, loc="src/sfpages/connects.mbt:653:13@stillfail")
             st.says(.By(fn() {
               let s = status_said()
               if s != "" { Some(view::said(.Image, label=s)) } else { Option::None }
-            }), loc="src/sfpages/connects.mbt:653:16@stillfail")
+            }), loc="src/sfpages/connects.mbt:654:16@stillfail")
             |> ignore
             st.pick(at_once=true, presence, fn(x, pr) {
-              sf::style_node(x, fn() { cn_narrow_state }, loc="src/sfpages/connects.mbt:659:15@stillfail")
+              sf::style_node(x, fn() { cn_narrow_state }, loc="src/sfpages/connects.mbt:660:15@stillfail")
               match pr {
                 "error" => {
-                  sf::words_node(x, status, fn() { cn_state_error }, loc="src/sfpages/connects.mbt:662:19@stillfail") |> ignore
-                  sf::state_dot_node(x, fn() { "error" }, size=cn_dot_side, loc="src/sfpages/connects.mbt:663:19@stillfail")
+                  sf::words_node(x, status, fn() { cn_state_error }, loc="src/sfpages/connects.mbt:663:19@stillfail") |> ignore
+                  sf::state_dot_node(x, fn() { "error" }, size=cn_dot_side, loc="src/sfpages/connects.mbt:664:19@stillfail")
                 }
                 "busy" => {
-                  sf::words_node(x, status, fn() { cn_state_busy }, loc="src/sfpages/connects.mbt:666:19@stillfail") |> ignore
-                  sf::state_dot_node(x, fn() { "busy" }, size=cn_dot_side, loc="src/sfpages/connects.mbt:667:19@stillfail")
+                  sf::words_node(x, status, fn() { cn_state_busy }, loc="src/sfpages/connects.mbt:667:19@stillfail") |> ignore
+                  sf::state_dot_node(x, fn() { "busy" }, size=cn_dot_side, loc="src/sfpages/connects.mbt:668:19@stillfail")
                 }
                 "offline" => {
-                  sf::words_node(x, status, fn() { cn_meta }, loc="src/sfpages/connects.mbt:670:19@stillfail") |> ignore
-                  sf::state_dot_node(x, fn() { "offline" }, size=cn_dot_side, loc="src/sfpages/connects.mbt:671:19@stillfail")
+                  sf::words_node(x, status, fn() { cn_meta }, loc="src/sfpages/connects.mbt:671:19@stillfail") |> ignore
+                  sf::state_dot_node(x, fn() { "offline" }, size=cn_dot_side, loc="src/sfpages/connects.mbt:672:19@stillfail")
                 }
                 _ => {
                   x.show(at_once=true, fn() { sessions.get() > 0 }, fn(sc) {
-                    sf::style_node(sc, fn() { cn_sessions_box }, loc="src/sfpages/connects.mbt:675:21@stillfail")
-                    sf::icon_node(sc, "chat", cn_sessions_icon, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/connects.mbt:676:21@stillfail") |> ignore
-                    sf::words_node(sc, fn() { sessions.get().to_string() }, fn() { cn_meta_tabular }, loc="src/sfpages/connects.mbt:677:21@stillfail") |> ignore
-                  }, loc="src/sfpages/connects.mbt:674:21@stillfail")
-                  sf::state_dot_node(x, fn() { "up" }, size=cn_dot_side, loc="src/sfpages/connects.mbt:679:19@stillfail")
+                    sf::style_node(sc, fn() { cn_sessions_box }, loc="src/sfpages/connects.mbt:676:21@stillfail")
+                    sf::icon_node(sc, "chat", cn_sessions_icon, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/connects.mbt:677:21@stillfail") |> ignore
+                    sf::words_node(sc, fn() { sessions.get().to_string() }, fn() { cn_meta_tabular }, loc="src/sfpages/connects.mbt:678:21@stillfail") |> ignore
+                  }, loc="src/sfpages/connects.mbt:675:21@stillfail")
+                  sf::state_dot_node(x, fn() { "up" }, size=cn_dot_side, loc="src/sfpages/connects.mbt:680:19@stillfail")
                 }
               }
-            }, loc="src/sfpages/connects.mbt:658:16@stillfail")
-          }, loc="src/sfpages/connects.mbt:651:28@stillfail")
+            }, loc="src/sfpages/connects.mbt:659:16@stillfail")
+          }, loc="src/sfpages/connects.mbt:652:28@stillfail")
           sf::tip_node(tips, st, status_said, within=true) |> ignore
-        }, loc="src/sfpages/connects.mbt:647:14@stillfail")
+        }, loc="src/sfpages/connects.mbt:648:14@stillfail")
         |> ignore
       }
     }, loc="src/sfpages/connects.mbt:612:9@stillfail")
     |> ignore
     // Line 2: Slot 1 station (when only == ""), Slot 2 runtime + model (no `·`), Slot 3 wide owner + modeShort
     row.box(fn(sub) {
-      sf::style_node(sub, fn() { cn_sub_row }, loc="src/sfpages/connects.mbt:692:7@stillfail")
-      sub.fits(.Is(true), loc="src/sfpages/connects.mbt:693:11@stillfail") |> ignore
+      sf::style_node(sub, fn() { cn_sub_row }, loc="src/sfpages/connects.mbt:693:7@stillfail")
+      sub.fits(.Is(true), loc="src/sfpages/connects.mbt:694:11@stillfail") |> ignore
       if only == "" {
         sub.show(at_once=true, fn() { station_name() != "" }, fn(st) {
-          sf::style_node(st, fn() { cn_station_slot }, loc="src/sfpages/connects.mbt:696:11@stillfail")
-          st.max_width(.Is(Some(cn_station_max_w)), loc="src/sfpages/connects.mbt:697:14@stillfail").shrink(.Is(1.0), loc="src/sfpages/connects.mbt:697:52@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/connects.mbt:697:68@stillfail") |> ignore
+          sf::style_node(st, fn() { cn_station_slot }, loc="src/sfpages/connects.mbt:697:11@stillfail")
+          st.max_width(.Is(Some(cn_station_max_w)), loc="src/sfpages/connects.mbt:698:14@stillfail").shrink(.Is(1.0), loc="src/sfpages/connects.mbt:698:52@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/connects.mbt:698:68@stillfail") |> ignore
           st.alpha(.By(fn() {
             let sv = s()
             if sv is Some(_) && !settings::flag(sv, "online") { 0.55 } else { 1.0 }
-          }), loc="src/sfpages/connects.mbt:698:14@stillfail")
+          }), loc="src/sfpages/connects.mbt:699:14@stillfail")
           |> ignore
-          sfbase::station_mark_at_node(st, fn() { settings::text(s(), "station") }, fn() { settings::text(s(), "emoji") }, fn() { settings::text(s(), "icon") }, sfbase::StationMarkAt::Inline, stint=stint, loc="src/sfpages/connects.mbt:703:11@stillfail")
-          sf::words_node(st, station_name, fn() { cn_meta_cut }, loc="src/sfpages/connects.mbt:704:11@stillfail").shrink(.Is(1.0), loc="src/sfpages/connects.mbt:704:66@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/connects.mbt:704:82@stillfail") |> ignore
-        }, loc="src/sfpages/connects.mbt:695:13@stillfail")
+          sfbase::station_mark_at_node(st, fn() { settings::text(s(), "station") }, fn() { settings::text(s(), "emoji") }, fn() { settings::text(s(), "icon") }, sfbase::StationMarkAt::Inline, stint=stint, loc="src/sfpages/connects.mbt:704:11@stillfail")
+          sf::words_node(st, station_name, fn() { cn_meta_cut }, loc="src/sfpages/connects.mbt:705:11@stillfail").shrink(.Is(1.0), loc="src/sfpages/connects.mbt:705:66@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/connects.mbt:705:82@stillfail") |> ignore
+        }, loc="src/sfpages/connects.mbt:696:13@stillfail")
       }
       sub.box(fn(rt) {
-        sf::style_node(rt, fn() { cn_runtime_slot }, loc="src/sfpages/connects.mbt:708:9@stillfail")
-        rt.grow(.Is(1.0), loc="src/sfpages/connects.mbt:709:12@stillfail").shrink(.Is(1.0), loc="src/sfpages/connects.mbt:709:26@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/connects.mbt:709:42@stillfail").fits(.Is(true), loc="src/sfpages/connects.mbt:709:67@stillfail") |> ignore
+        sf::style_node(rt, fn() { cn_runtime_slot }, loc="src/sfpages/connects.mbt:709:9@stillfail")
+        rt.grow(.Is(1.0), loc="src/sfpages/connects.mbt:710:12@stillfail").shrink(.Is(1.0), loc="src/sfpages/connects.mbt:710:26@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/connects.mbt:710:42@stillfail").fits(.Is(true), loc="src/sfpages/connects.mbt:710:67@stillfail") |> ignore
         rt.show(at_once=true, fn() { runtime_text() != "" }, fn(w) {
-          w.shrink(.Is(1.0), loc="src/sfpages/connects.mbt:711:13@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/connects.mbt:711:29@stillfail") |> ignore
-          sf::words_node(w, runtime_text, fn() { cn_meta_cut }, loc="src/sfpages/connects.mbt:712:11@stillfail") |> ignore
-        }, loc="src/sfpages/connects.mbt:710:12@stillfail")
+          w.shrink(.Is(1.0), loc="src/sfpages/connects.mbt:712:13@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/connects.mbt:712:29@stillfail") |> ignore
+          sf::words_node(w, runtime_text, fn() { cn_meta_cut }, loc="src/sfpages/connects.mbt:713:11@stillfail") |> ignore
+        }, loc="src/sfpages/connects.mbt:711:12@stillfail")
         rt.show(at_once=true, fn() { model_text() != "" }, fn(w) {
-          w.drops(.Is(cn_drop_model), loc="src/sfpages/connects.mbt:715:13@stillfail").shrink(.Is(1.0), loc="src/sfpages/connects.mbt:715:38@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/connects.mbt:715:54@stillfail") |> ignore
-          sf::words_node(w, model_text, fn() { cn_meta_cut }, loc="src/sfpages/connects.mbt:716:11@stillfail") |> ignore
-        }, loc="src/sfpages/connects.mbt:714:12@stillfail")
-      }, loc="src/sfpages/connects.mbt:707:11@stillfail")
+          w.drops(.Is(cn_drop_model), loc="src/sfpages/connects.mbt:716:13@stillfail").shrink(.Is(1.0), loc="src/sfpages/connects.mbt:716:38@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/connects.mbt:716:54@stillfail") |> ignore
+          sf::words_node(w, model_text, fn() { cn_meta_cut }, loc="src/sfpages/connects.mbt:717:11@stillfail") |> ignore
+        }, loc="src/sfpages/connects.mbt:715:12@stillfail")
+      }, loc="src/sfpages/connects.mbt:708:11@stillfail")
       |> ignore
       sub.box(fn(tail) {
-        sf::style_node(tail, fn() { cn_sub_tail }, loc="src/sfpages/connects.mbt:721:9@stillfail")
-        tail.drops(.Is(cn_drop_tail), loc="src/sfpages/connects.mbt:722:14@stillfail").shrink(.Is(0.0), loc="src/sfpages/connects.mbt:722:38@stillfail") |> ignore
+        sf::style_node(tail, fn() { cn_sub_tail }, loc="src/sfpages/connects.mbt:722:9@stillfail")
+        tail.drops(.Is(cn_drop_tail), loc="src/sfpages/connects.mbt:723:14@stillfail").shrink(.Is(0.0), loc="src/sfpages/connects.mbt:723:38@stillfail") |> ignore
         sf::row_end_facts_node(tail, fn(f) {
-          f.drops(.Is(cn_drop_facts), loc="src/sfpages/connects.mbt:724:13@stillfail") |> ignore
+          f.drops(.Is(cn_drop_facts), loc="src/sfpages/connects.mbt:725:13@stillfail") |> ignore
           cn_owner_node(f, core, fn() { by.get() }, tips, stint)
         })
         tail.show(at_once=true, fn() { mode_short() != "" }, fn(m) {
           m.says(.By(fn() {
             let full = mode_text()
             if full != "" { Some(view::said(.Image, label=full)) } else { Option::None }
-          }), loc="src/sfpages/connects.mbt:728:13@stillfail")
+          }), loc="src/sfpages/connects.mbt:729:13@stillfail")
           |> ignore
-          sf::words_node(m, mode_short, fn() { cn_meta }, loc="src/sfpages/connects.mbt:733:11@stillfail") |> ignore
+          sf::words_node(m, mode_short, fn() { cn_meta }, loc="src/sfpages/connects.mbt:734:11@stillfail") |> ignore
           sf::tip_node(tips, m, mode_text, within=true) |> ignore
-        }, loc="src/sfpages/connects.mbt:727:14@stillfail")
-      }, loc="src/sfpages/connects.mbt:720:11@stillfail")
+        }, loc="src/sfpages/connects.mbt:728:14@stillfail")
+      }, loc="src/sfpages/connects.mbt:721:11@stillfail")
       |> ignore
-    }, loc="src/sfpages/connects.mbt:691:9@stillfail")
+    }, loc="src/sfpages/connects.mbt:692:9@stillfail")
     |> ignore
   }, loc="src/sfpages/connects.mbt:586:5@stillfail")
   |> ignore
@@ -664,11 +665,11 @@ fn cn_avatar_node(l : view::View, core : settings::Core, id : () -> String, name
           Some(image) => (core.picture)(image, stint())
           Option::None => ""
         }
-      }, cn_avatar_size, loc="src/sfpages/connects.mbt:758:7@stillfail")
+      }, cn_avatar_size, loc="src/sfpages/connects.mbt:759:7@stillfail")
     } else {
       cn_kind_node(p, kind, cn_kind_size)
     }
-  }, loc="src/sfpages/connects.mbt:756:5@stillfail")
+  }, loc="src/sfpages/connects.mbt:757:5@stillfail")
 }
 
 ///|
@@ -677,11 +678,11 @@ fn cn_avatar_node(l : view::View, core : settings::Core, id : () -> String, name
 fn cn_kind_node(parent : view::View, kind : () -> String, size : Double) -> Unit {
   parent.pick(fn() { if kind() == "feishu" || kind() == "comma" || kind() == "group" { kind() } else { "slack" } }, fn(p, k) {
     if k == "comma" {
-      sf::drawable_node(p, "comma", size, tint=fn() { Some(sf::theme().p.text) }, loc="src/sfpages/connects.mbt:782:7@stillfail") |> ignore
+      sf::drawable_node(p, "comma", size, tint=fn() { Some(sf::theme().p.text) }, loc="src/sfpages/connects.mbt:783:7@stillfail") |> ignore
     } else {
-      sf::drawable_node(p, k, size, loc="src/sfpages/connects.mbt:784:7@stillfail") |> ignore
+      sf::drawable_node(p, k, size, loc="src/sfpages/connects.mbt:785:7@stillfail") |> ignore
     }
-  }, loc="src/sfpages/connects.mbt:780:10@stillfail")
+  }, loc="src/sfpages/connects.mbt:781:10@stillfail")
 }
 
 ///|
@@ -689,10 +690,10 @@ fn cn_kind_node(parent : view::View, kind : () -> String, size : Double) -> Unit
 /// its mark 11 before its name), as `s` says it now.
 fn cn_station_tag_node(parent : view::View, name : () -> String, s : () -> Option[mbt_compat::MbtJson], stint : () -> Int) -> Unit {
   parent.box(fn(t) {
-    sf::style_node(t, fn() { cn_tag }, loc="src/sfpages/connects.mbt:794:5@stillfail")
-    sfbase::station_mark_at_node(t, fn() { settings::text(s(), "station") }, fn() { settings::text(s(), "emoji") }, fn() { settings::text(s(), "icon") }, sfbase::StationMarkAt::Inline, stint=stint, loc="src/sfpages/connects.mbt:795:5@stillfail")
-    sf::words_node(t, name, fn() { cn_tag_words }, loc="src/sfpages/connects.mbt:796:5@stillfail") |> ignore
-  }, loc="src/sfpages/connects.mbt:793:10@stillfail")
+    sf::style_node(t, fn() { cn_tag }, loc="src/sfpages/connects.mbt:795:5@stillfail")
+    sfbase::station_mark_at_node(t, fn() { settings::text(s(), "station") }, fn() { settings::text(s(), "emoji") }, fn() { settings::text(s(), "icon") }, sfbase::StationMarkAt::Inline, stint=stint, loc="src/sfpages/connects.mbt:796:5@stillfail")
+    sf::words_node(t, name, fn() { cn_tag_words }, loc="src/sfpages/connects.mbt:797:5@stillfail") |> ignore
+  }, loc="src/sfpages/connects.mbt:794:10@stillfail")
   |> ignore
 }
 
@@ -704,29 +705,29 @@ fn cn_owner_node(parent : view::View, core : settings::Core, by : () -> Option[m
   let shown = fn() { settings::field(by(), "shown") }
   parent.pick(fn() { shown() is Some(mbt_compat::MbtJson::Object(_)) }, fn(p, said) {
     if !said {
-      sf::words_node(p, fn() { sf::t("web-main.owner.none") }, fn() { cn_owner_none }, loc="src/sfpages/connects.mbt:809:7@stillfail") |> ignore
+      sf::words_node(p, fn() { sf::t("web-main.owner.none") }, fn() { cn_owner_none }, loc="src/sfpages/connects.mbt:810:7@stillfail") |> ignore
       return
     }
     let o = p.box(fn(o) {
-      sf::style_node(o, fn() { cn_owner_box }, loc="src/sfpages/connects.mbt:813:7@stillfail")
+      sf::style_node(o, fn() { cn_owner_box }, loc="src/sfpages/connects.mbt:814:7@stillfail")
       // (short of room, its name goes on in lines, as an old view's words in a row do)
-      o.shrink(.Is(1.0), loc="src/sfpages/connects.mbt:815:9@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/connects.mbt:815:25@stillfail") |> ignore
+      o.shrink(.Is(1.0), loc="src/sfpages/connects.mbt:816:9@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/connects.mbt:816:25@stillfail") |> ignore
       sf::avatar_node(o, fn() { settings::text(by(), "id") }, fn() { settings::text(shown(), "name") }, fn() {
         match settings::text(shown(), "picture") {
           "" => ""
           pic => (core.picture)(pic, stint())
         }
-      }, cn_owner_size, loc="src/sfpages/connects.mbt:816:7@stillfail")
+      }, cn_owner_size, loc="src/sfpages/connects.mbt:817:7@stillfail")
       sf::words_node(o, fn() {
         let name = settings::text(shown(), "name")
         if settings::flag(shown(), "mine") { sf::t("web-main.owner.you", args=[("name", name)]) } else { name }
-      }, fn() { cn_owner_words }, loc="src/sfpages/connects.mbt:822:7@stillfail")
-      .shrink(.Is(1.0), loc="src/sfpages/connects.mbt:826:8@stillfail")
-      .min_width(.Is(Some(0.0)), loc="src/sfpages/connects.mbt:827:8@stillfail")
+      }, fn() { cn_owner_words }, loc="src/sfpages/connects.mbt:823:7@stillfail")
+      .shrink(.Is(1.0), loc="src/sfpages/connects.mbt:827:8@stillfail")
+      .min_width(.Is(Some(0.0)), loc="src/sfpages/connects.mbt:828:8@stillfail")
       |> ignore
-    }, loc="src/sfpages/connects.mbt:812:15@stillfail")
+    }, loc="src/sfpages/connects.mbt:813:15@stillfail")
     sf::tip_node(tips, o, fn() { if settings::text(by(), "id") == "local" { "" } else { settings::text(by(), "id") } }, within=true) |> ignore
-  }, loc="src/sfpages/connects.mbt:807:10@stillfail")
+  }, loc="src/sfpages/connects.mbt:808:10@stillfail")
 }
 
 ///|
@@ -757,39 +758,39 @@ fn cn_waiting_app_node(r : view::View, src : sfbase::Source, core : settings::Co
     })
   }
   sf::link_row_node(r, fn() { settings::text(av(), "name") }, fn() { }, note=where_, note_cut=true, goes=false, lead=.LeadLine(fn(l) {
-    l.margin(.Is((-4.0, 0.0, 0.0, 0.0)), loc="src/sfpages/connects.mbt:893:9@stillfail") |> ignore
+    l.margin(.Is((-4.0, 0.0, 0.0, 0.0)), loc="src/sfpages/connects.mbt:894:9@stillfail") |> ignore
     l.box(fn(k) {
-      sf::style_node(k, fn() { cn_kind_box }, loc="src/sfpages/connects.mbt:895:9@stillfail")
-      sf::drawable_node(k, "slack", cn_waiting_mark, loc="src/sfpages/connects.mbt:896:9@stillfail") |> ignore
-    }, loc="src/sfpages/connects.mbt:894:9@stillfail")
+      sf::style_node(k, fn() { cn_kind_box }, loc="src/sfpages/connects.mbt:896:9@stillfail")
+      sf::drawable_node(k, "slack", cn_waiting_mark, loc="src/sfpages/connects.mbt:897:9@stillfail") |> ignore
+    }, loc="src/sfpages/connects.mbt:895:9@stillfail")
     |> ignore
   }), title_after=fn(t) {
-    t.drops(.Is(cn_drop_team), loc="src/sfpages/connects.mbt:902:9@stillfail") |> ignore
-    sf::words_node(t, fn() { settings::text(av(), "team") }, fn() { cn_meta }, loc="src/sfpages/connects.mbt:903:7@stillfail") |> ignore
+    t.drops(.Is(cn_drop_team), loc="src/sfpages/connects.mbt:903:9@stillfail") |> ignore
+    sf::words_node(t, fn() { settings::text(av(), "team") }, fn() { cn_meta }, loc="src/sfpages/connects.mbt:904:7@stillfail") |> ignore
   }, title_after_shown=fn() { settings::opt_text(av(), "team") is Some(_) }, control=fn(e) {
     sf::row_end_facts_node(e, fn(e) {
       e.box(fn(f) {
-        sf::style_node(f, fn() { cn_facts }, loc="src/sfpages/connects.mbt:909:11@stillfail")
-        f.drops(.Is(cn_drop_facts), loc="src/sfpages/connects.mbt:910:13@stillfail") |> ignore
+        sf::style_node(f, fn() { cn_facts }, loc="src/sfpages/connects.mbt:910:11@stillfail")
+        f.drops(.Is(cn_drop_facts), loc="src/sfpages/connects.mbt:911:13@stillfail") |> ignore
         cn_station_tag_node(f, fn() { settings::text(sv(), "name") }, sv, stint)
-      }, loc="src/sfpages/connects.mbt:908:11@stillfail")
+      }, loc="src/sfpages/connects.mbt:909:11@stillfail")
       |> ignore
     })
     e.show(fn() { !online() }, fn(w) {
-      sf::words_node(w, fn() { sf::t("web-pages.connects.stationOffline") }, fn() { cn_meta }, loc="src/sfpages/connects.mbt:916:9@stillfail") |> ignore
-    }, loc="src/sfpages/connects.mbt:915:9@stillfail")
+      sf::words_node(w, fn() { sf::t("web-pages.connects.stationOffline") }, fn() { cn_meta }, loc="src/sfpages/connects.mbt:917:9@stillfail") |> ignore
+    }, loc="src/sfpages/connects.mbt:916:9@stillfail")
     doing_mark_node(e, dropping, fn() { settings::failed_of(core, ["slack.dropApp"], on()) }, tips=tips, size=doing_mark_end)
     e.show(online, fn(c) {
-      sf::style_node(c, fn() { cn_actions }, loc="src/sfpages/connects.mbt:920:9@stillfail")
+      sf::style_node(c, fn() { cn_actions }, loc="src/sfpages/connects.mbt:921:9@stillfail")
       let go = fn() {
         let (st, id) = signals::untracked(fn() { (station(), app_id()) })
         new_connect_dialog(src, core, signals::untracked(here), st, made_app=id)
       }
-      sf::row_action_node(c, fn() { sf::t("web-pages.connects.continue") }, go, loc="src/sfpages/connects.mbt:925:9@stillfail")
+      sf::row_action_node(c, fn() { sf::t("web-pages.connects.continue") }, go, loc="src/sfpages/connects.mbt:926:9@stillfail")
       // dropped from under ⋯ (its menu), asked again first; it stays in Slack
-      c.show(fn() { !dropping() }, fn(m) { cn_more_node(m, drop) }, loc="src/sfpages/connects.mbt:927:11@stillfail")
-    }, loc="src/sfpages/connects.mbt:919:9@stillfail")
-  }, loc="src/sfpages/connects.mbt:885:3@stillfail")
+      c.show(fn() { !dropping() }, fn(m) { cn_more_node(m, drop) }, loc="src/sfpages/connects.mbt:928:11@stillfail")
+    }, loc="src/sfpages/connects.mbt:920:9@stillfail")
+  }, loc="src/sfpages/connects.mbt:886:3@stillfail")
 }
 
 ///|
@@ -800,11 +801,11 @@ fn cn_more_node(parent : view::View, drop : () -> Unit) -> Unit {
   sf::action_box_node(parent, fn() { sf::t("web-pages.connects.removeHere") }, fn(m) {
     sf::menu([Some(sf::menu_item_of(sf::t("web-pages.connects.removeHere"), drop, danger=true))], from=.Node(m), along=.End)
   }, fn(m) {
-    sf::style_node(m, fn() { cn_more }, loc="src/sfpages/connects.mbt:941:5@stillfail")
+    sf::style_node(m, fn() { cn_more }, loc="src/sfpages/connects.mbt:942:5@stillfail")
     sf::row_corner_key_look(m, cn_more_w) |> ignore
     sf::hover_ground_node(m)
-    sf::icon_node(m, "more", cn_more_icon, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/connects.mbt:944:5@stillfail") |> ignore
-  }, loc="src/sfpages/connects.mbt:938:3@stillfail")
+    sf::icon_node(m, "more", cn_more_icon, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/connects.mbt:945:5@stillfail") |> ignore
+  }, loc="src/sfpages/connects.mbt:939:3@stillfail")
   |> ignore
 }
 
@@ -840,14 +841,14 @@ fn mine_filter_node(parent : view::View, key : String, of : String, mine : () ->
     sf::menu([Some(sf::menu_item_of(sf::t("web-main.filter." + of + ".all"), fn() { pick(false) }, chosen=!now)), Some(sf::menu_item_of(sf::t("web-main.filter." + of + ".mine"), fn() { pick(true) }, chosen=now))], from=.Node(b), along=.End, gone=closed)
   }, fn(b) {
     let lit = fn() { sf::lit_node(b) || open.get() }
-    sf::style_node(b, fn() { mine_filter_box }, loc="src/sfpages/connects.mbt:989:5@stillfail")
+    sf::style_node(b, fn() { mine_filter_box }, loc="src/sfpages/connects.mbt:990:5@stillfail")
     b
-    .edge(.By(fn() { (1.0, ui::tree_theme().color(.Line)) }), loc="src/sfpages/connects.mbt:991:6@stillfail")
-    .ground(.By(fn() { if lit() { ui::tree_theme().color(.Hover) } else { 0L } }), loc="src/sfpages/connects.mbt:992:6@stillfail")
+    .edge(.By(fn() { (1.0, ui::tree_theme().color(.Line)) }), loc="src/sfpages/connects.mbt:992:6@stillfail")
+    .ground(.By(fn() { if lit() { ui::tree_theme().color(.Hover) } else { 0L } }), loc="src/sfpages/connects.mbt:993:6@stillfail")
     |> ignore
-    sf::icon_node(b, "filter", mine_filter_icon, .By(fn() { if lit() { t().p.text } else { t().p.muted } }), loc="src/sfpages/connects.mbt:994:5@stillfail") |> ignore
-    sf::words_node(b, named, fn() { if lit() { mine_filter_lit_words } else { mine_filter_words } }, loc="src/sfpages/connects.mbt:995:5@stillfail") |> ignore
-  }, loc="src/sfpages/connects.mbt:960:3@stillfail")
+    sf::icon_node(b, "filter", mine_filter_icon, .By(fn() { if lit() { t().p.text } else { t().p.muted } }), loc="src/sfpages/connects.mbt:995:5@stillfail") |> ignore
+    sf::words_node(b, named, fn() { if lit() { mine_filter_lit_words } else { mine_filter_words } }, loc="src/sfpages/connects.mbt:996:5@stillfail") |> ignore
+  }, loc="src/sfpages/connects.mbt:961:3@stillfail")
   |> ignore
 }
 

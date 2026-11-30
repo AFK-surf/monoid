@@ -2,8 +2,8 @@
 // source: <package-init-order>
 // target: native
 // mbt2pion_commit: 469eaf61f6e45db87f86f474cca88866c2a3e6e8
-// toolchain_lock: 900bb66196e747b62a0e6a8ad9decfc7fbd052045b611f49bc75257e8e21d40b
-// source_commit: 0d0586926c8ffbbaeceb9bec11e7b80322a1b139
+// toolchain_lock: d32ba455e6ec04de2ba67b5f3e9f5aa9b1e991552e8887aefa22b9190446ca50
+// source_commit: 7c9b07d46e09b4bc722dfffe1f4566a9dc88888b
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: fa8218027779c8cb824f886ab1cdcb2d9115e0451ca8be10535823991f629666
@@ -161,7 +161,7 @@ let the_source : sfbase::Source = source()
 let started : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
 
 // origin: source.mbt:706:1:9:38
-// origin-probes: mbt_val_probe=714:38,717:48,719:38,722:52;mbt_val_set_probe=707:31,730:28,731:26,732:23,733:32,734:34
+// origin-probes: mbt_val_probe=714:38,717:48,719:38,722:52;mbt_val_set_probe=707:31,730:28,731:26,732:23,733:32,734:34,735:36
 let __mbt_init_source_mbt_3 : Unit = {
   ui::on_reset(fn() { started.v = false })
   core::client.sensitive(sfbase::topic_policy_sensitive)
@@ -191,6 +191,7 @@ let __mbt_init_source_mbt_3 : Unit = {
   sfbase::mask_global.v = fn() { core::client.mask_scope(core::AuthScope::Global) }
   sfbase::topic_policy_enabled.v = fn() { sfcore::trace_switch("MBUI_TOPIC_POLICY") }
   sfbase::usage_workload_enabled.v = fn() { sfcore::trace_switch("MBUI_USAGE_WORKLOAD") }
+  sfbase::passwords_plugin_enabled.v = fn() { sfcore::trace_switch("MBUI_PASSWORDS_PLUGIN") }
   core::client.keep(replay_kept, most=replay_kept_most)
   core::client.show_kept_params(replay_shown_kept_params)
   core::client.tells_before(replay_tells)

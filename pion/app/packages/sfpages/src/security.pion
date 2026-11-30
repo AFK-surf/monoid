@@ -2,11 +2,11 @@
 // source: security.mbt
 // target: native
 // mbt2pion_commit: 469eaf61f6e45db87f86f474cca88866c2a3e6e8
-// toolchain_lock: 900bb66196e747b62a0e6a8ad9decfc7fbd052045b611f49bc75257e8e21d40b
-// source_commit: 0d0586926c8ffbbaeceb9bec11e7b80322a1b139
+// toolchain_lock: d32ba455e6ec04de2ba67b5f3e9f5aa9b1e991552e8887aefa22b9190446ca50
+// source_commit: 7c9b07d46e09b4bc722dfffe1f4566a9dc88888b
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 550d5d9b2d81a7b3a8a15342eefee6a68cfa4e89ae917faec7129938732c0633
+// abi-sha256: 9ba10df97a4a8213ecc1fb43eb964cece27f5b68abcf4d703a5dc4f9dcbf05d8
 
 import "mbt_compat"
 import "settings"
@@ -116,7 +116,7 @@ pub fn security_node(v : view::View, core : settings::Core, here : () -> setting
       "replaced" => replaced_node(b, core, ws, lock)
       "upgrade" => sf::section_heading_node(b, fn() { settings::text(settings::field(lock(), "upgrade"), "titleText") }, loc="src/sfpages/security.mbt:119:22@stillfail")
       k if mbt_compat::str_has_prefix(k, upgrade_key) =>
-      upgrade_line_node(b, core, lock, match mbt_compat::str_try_parse_int(({ let __mbt_sl_224 = k; mbt_compat::utf16_slice(__mbt_sl_224, mbt_compat::utf16_len(upgrade_key), mbt_compat::utf16_len(__mbt_sl_224)) })) { Ok(__mbt_ok_11) => __mbt_ok_11, Err(_) => 0 })
+      upgrade_line_node(b, core, lock, match mbt_compat::str_try_parse_int(({ let __mbt_sl_227 = k; mbt_compat::utf16_slice(__mbt_sl_227, mbt_compat::utf16_len(upgrade_key), mbt_compat::utf16_len(__mbt_sl_227)) })) { Ok(__mbt_ok_11) => __mbt_ok_11, Err(_) => 0 })
       "pending" => sf::section_heading_node(b, fn() { settings::text(lock(), "pendingText") }, loc="src/sfpages/security.mbt:122:22@stillfail")
       k if mbt_compat::str_has_prefix(k, pending_key) => pending_node(b, core, ws, lock, mbt_compat::str_unsafe_substring(k, start=mbt_compat::utf16_len(pending_key), end=mbt_compat::utf16_len(k)))
       "mine" => sf::section_heading_node(b, fn() { sf::t("web-pages.security.myDevices") }, loc="src/sfpages/security.mbt:124:19@stillfail")

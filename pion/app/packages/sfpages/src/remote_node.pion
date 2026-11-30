@@ -2,11 +2,11 @@
 // source: remote_node.mbt
 // target: native
 // mbt2pion_commit: 469eaf61f6e45db87f86f474cca88866c2a3e6e8
-// toolchain_lock: 900bb66196e747b62a0e6a8ad9decfc7fbd052045b611f49bc75257e8e21d40b
-// source_commit: 0d0586926c8ffbbaeceb9bec11e7b80322a1b139
+// toolchain_lock: d32ba455e6ec04de2ba67b5f3e9f5aa9b1e991552e8887aefa22b9190446ca50
+// source_commit: 7c9b07d46e09b4bc722dfffe1f4566a9dc88888b
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 550d5d9b2d81a7b3a8a15342eefee6a68cfa4e89ae917faec7129938732c0633
+// abi-sha256: 9ba10df97a4a8213ecc1fb43eb964cece27f5b68abcf4d703a5dc4f9dcbf05d8
 
 import "mbt_compat"
 import "motion"
@@ -338,7 +338,7 @@ fn remote_lines(src : sfbase::Source, ws : String, asks_t : Bool) -> Array[Remot
     out.push(RemoteLine::Head(st.0, st.1))
     let rows = remote_station_rows(src, st.0, asks_t)
     for i, r in rows {
-      out.push(RemoteLine::Row({ let __mbt_su_b_204 : RemoteRow = r; RemoteRow::{ key: __mbt_su_b_204.key, station: __mbt_su_b_204.station, kind: __mbt_su_b_204.kind, id: __mbt_su_b_204.id, icon: __mbt_su_b_204.icon, title: __mbt_su_b_204.title, under: __mbt_su_b_204.under, agent: __mbt_su_b_204.agent, closable: __mbt_su_b_204.closable, cwd: __mbt_su_b_204.cwd, watch: __mbt_su_b_204.watch, last: i == rows.length() - 1 } }))
+      out.push(RemoteLine::Row({ let __mbt_su_b_207 : RemoteRow = r; RemoteRow::{ key: __mbt_su_b_207.key, station: __mbt_su_b_207.station, kind: __mbt_su_b_207.kind, id: __mbt_su_b_207.id, icon: __mbt_su_b_207.icon, title: __mbt_su_b_207.title, under: __mbt_su_b_207.under, agent: __mbt_su_b_207.agent, closable: __mbt_su_b_207.closable, cwd: __mbt_su_b_207.cwd, watch: __mbt_su_b_207.watch, last: i == rows.length() - 1 } }))
     }
   }
   out.push(RemoteLine::Foot)
@@ -808,7 +808,7 @@ pub fn remote_list_node(v : view::View, src : sfbase::Source, ws : () -> String,
   v.scrolls(view::Scroll::list(), slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), top_covered=top, bar_clear=fn() { (top(), foot()) }, fn(col) {
     col.each(fn() { lines.get() }, remote_line_key, fn(line, now) {
       sf::style_node(line, fn() { sf::list_line(at) }, loc="src/sfpages/remote_node.mbt:847:9@stillfail")
-      { let __mbt_ms_205 = now.untracked(); match __mbt_ms_205 {
+      { let __mbt_ms_208 = now.untracked(); match __mbt_ms_208 {
         RemoteLine::Top => line.height(.By(fn() { Some(top() + sf::theme().chat_list.top_in) }), loc="src/sfpages/remote_node.mbt:849:23@stillfail") |> ignore
         RemoteLine::Foot => line.height(.By(fn() { Some(foot() + sf::list_foot_in(at)) }), loc="src/sfpages/remote_node.mbt:850:24@stillfail") |> ignore
         RemoteLine::Empty => remote_empty_node(line, at)
@@ -1169,7 +1169,7 @@ pub fn remote_workbench_node(v : view::View, src : sfbase::Source, ws : () -> St
           (p.1 is sfbase::RemoteTab::Terminal(x) && x.station == at.station && x.terminal == at.terminal && !mbt_compat::str_has_prefix(at.terminal, "new"))
         })
       }, on_resolved=fn(real_id, real_cwd) {
-        tab_key.v = sfbase::remote_tab_replace(src, signals::untracked(ws), tab_key.v, sfbase::RemoteTab::Terminal({ let __mbt_su_b_206 : sfbase::TerminalAt = at; sfbase::TerminalAt::{ station: __mbt_su_b_206.station, terminal: real_id, watch: __mbt_su_b_206.watch, cwd: if real_cwd != "" { real_cwd } else { at.cwd } } }))
+        tab_key.v = sfbase::remote_tab_replace(src, signals::untracked(ws), tab_key.v, sfbase::RemoteTab::Terminal({ let __mbt_su_b_209 : sfbase::TerminalAt = at; sfbase::TerminalAt::{ station: __mbt_su_b_209.station, terminal: real_id, watch: __mbt_su_b_209.watch, cwd: if real_cwd != "" { real_cwd } else { at.cwd } } }))
       }, on_switch_page=switch_in_workbench)
     }
   }, loc="src/sfpages/remote_node.mbt:1234:5@stillfail")

@@ -2,11 +2,11 @@
 // source: profiles_manage.mbt
 // target: native
 // mbt2pion_commit: 469eaf61f6e45db87f86f474cca88866c2a3e6e8
-// toolchain_lock: 900bb66196e747b62a0e6a8ad9decfc7fbd052045b611f49bc75257e8e21d40b
-// source_commit: 0d0586926c8ffbbaeceb9bec11e7b80322a1b139
+// toolchain_lock: d32ba455e6ec04de2ba67b5f3e9f5aa9b1e991552e8887aefa22b9190446ca50
+// source_commit: 7c9b07d46e09b4bc722dfffe1f4566a9dc88888b
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 550d5d9b2d81a7b3a8a15342eefee6a68cfa4e89ae917faec7129938732c0633
+// abi-sha256: 9ba10df97a4a8213ecc1fb43eb964cece27f5b68abcf4d703a5dc4f9dcbf05d8
 
 import "mbt_compat"
 import "settings"
@@ -525,8 +525,8 @@ pub fn profiles_manage_node(v : view::View, src : sfbase::Source, core : setting
       if ts.version < -1 {
         Option::None
       } else {
-        { let __mbt_scrut_192 = (ts.value); match __mbt_scrut_192 {
-          Option::Some(_) => { let pv = __mbt_scrut_192; Some(settings::flag(pv, "manages")) }
+        { let __mbt_scrut_195 = (ts.value); match __mbt_scrut_195 {
+          Option::Some(_) => { let pv = __mbt_scrut_195; Some(settings::flag(pv, "manages")) }
           None => Option::None
         } }
       }
@@ -897,9 +897,9 @@ pub fn profiles_manage_node(v : view::View, src : sfbase::Source, core : setting
       match stations_topic().value {
         Option::None => return "waiting"
         Some(mbt_compat::MbtJson::Array(_)) =>
-        { let __mbt_scrut_193 = (one_now.get()); match __mbt_scrut_193 {
+        { let __mbt_scrut_196 = (one_now.get()); match __mbt_scrut_196 {
           Option::None => return "station-gone"
-          Option::Some(_) => { let one = __mbt_scrut_193; {
+          Option::Some(_) => { let one = __mbt_scrut_196; {
             let st_val = station_topic()
             if !settings::flag(one, "online") && settings::field(st_val, "overview") is Option::None {
               return "station-offline"
@@ -925,8 +925,8 @@ pub fn profiles_manage_node(v : view::View, src : sfbase::Source, core : setting
       let e = if only == "" {
         profiles_topic().error
       } else {
-        { let __mbt_scrut_194 = (stations_topic().error); match __mbt_scrut_194 {
-          Option::Some(_) => { let se = __mbt_scrut_194; se }
+        { let __mbt_scrut_197 = (stations_topic().error); match __mbt_scrut_197 {
+          Option::Some(_) => { let se = __mbt_scrut_197; se }
           Option::None =>
           match station_read_opt() {
             Some(r) => r.error
@@ -1070,7 +1070,7 @@ pub fn profiles_manage_node(v : view::View, src : sfbase::Source, core : setting
   let framed = fn() {
     let f = frame()
     if !sf::width_is_wide(width) && has_selected() {
-      { let __mbt_su_b_195 : sf::PageFrame = f; sf::PageFrame::{ back: __mbt_su_b_195.back, top: __mbt_su_b_195.top, foot: f.foot + profiles_batch_room(narrow=true), named: __mbt_su_b_195.named } }
+      { let __mbt_su_b_198 : sf::PageFrame = f; sf::PageFrame::{ back: __mbt_su_b_198.back, top: __mbt_su_b_198.top, foot: f.foot + profiles_batch_room(narrow=true), named: __mbt_su_b_198.named } }
     } else {
       f
     }

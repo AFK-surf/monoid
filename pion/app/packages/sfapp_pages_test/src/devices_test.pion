@@ -2,8 +2,8 @@
 // source: devices_test.mbt
 // target: native
 // mbt2pion_commit: 469eaf61f6e45db87f86f474cca88866c2a3e6e8
-// toolchain_lock: 900bb66196e747b62a0e6a8ad9decfc7fbd052045b611f49bc75257e8e21d40b
-// source_commit: 0d0586926c8ffbbaeceb9bec11e7b80322a1b139
+// toolchain_lock: d32ba455e6ec04de2ba67b5f3e9f5aa9b1e991552e8887aefa22b9190446ca50
+// source_commit: 7c9b07d46e09b4bc722dfffe1f4566a9dc88888b
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: fa6a2a06864247775f809597d16680f796f1b3f6f5a19cb271d296353d191ba7
@@ -29,24 +29,24 @@ test "大屏: the stations' place lists the devices under the stations; pressed,
   t.corners_known(device_corners_known)
   sfbase::app.nav.replace(.Place("stations"))
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_725 = t.find("设备") is Some(_); mbt_compat::assert_true(__mbt_aa_725, "devices_test.mbt:16") }
-  { let __mbt_aa_726 = t.find("门口摄像头") is Some(_); mbt_compat::assert_true(__mbt_aa_726, "devices_test.mbt:17") }
-  { let __mbt_aa_727 = t.find("网络设备 · 在 Willow 上 · 我的 · 所有对话可用") is Some(_); mbt_compat::assert_true(__mbt_aa_727, "devices_test.mbt:18") }
-  { let __mbt_aa_728 = t.find("串口设备 · 在 build-box 上 · 我的 · 需要批准") is Some(_); mbt_compat::assert_true(__mbt_aa_728, "devices_test.mbt:19") }
-  { let __mbt_aa_729 = t.find("手机 · 所有者：陈 · 需要批准") is Some(_); mbt_compat::assert_true(__mbt_aa_729, "devices_test.mbt:20") }
+  { let __mbt_aa_804 = t.find("设备") is Some(_); mbt_compat::assert_true(__mbt_aa_804, "devices_test.mbt:16") }
+  { let __mbt_aa_805 = t.find("门口摄像头") is Some(_); mbt_compat::assert_true(__mbt_aa_805, "devices_test.mbt:17") }
+  { let __mbt_aa_806 = t.find("网络设备 · 在 Willow 上 · 我的 · 所有对话可用") is Some(_); mbt_compat::assert_true(__mbt_aa_806, "devices_test.mbt:18") }
+  { let __mbt_aa_807 = t.find("串口设备 · 在 build-box 上 · 我的 · 需要批准") is Some(_); mbt_compat::assert_true(__mbt_aa_807, "devices_test.mbt:19") }
+  { let __mbt_aa_808 = t.find("手机 · 所有者：陈 · 需要批准") is Some(_); mbt_compat::assert_true(__mbt_aa_808, "devices_test.mbt:20") }
   let (x, y) = mbt_compat::opt_unwrap(t.find("开发板"))
   t.tap(x, y)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_730 = t.find("/dev/ttyUSB0 · 9600 baud") is Some(_); mbt_compat::assert_true(__mbt_aa_730, "devices_test.mbt:24") }
-  { let __mbt_aa_731 = t.find("build-box") is Some(_); mbt_compat::assert_true(__mbt_aa_731, "devices_test.mbt:25") }
-  { let __mbt_aa_732 = t.find("所有者批准的对话") is Some(_); mbt_compat::assert_true(__mbt_aa_732, "devices_test.mbt:26") }
-  { let __mbt_aa_733 = t.find("正在用它的对话") is Some(_); mbt_compat::assert_true(__mbt_aa_733, "devices_test.mbt:27") }
-  { let __mbt_aa_734 = t.find("刷新固件") is Some(_); mbt_compat::assert_true(__mbt_aa_734, "devices_test.mbt:28") }
-  { let __mbt_aa_735 = t.find("Willow 上的对话") is Some(_); mbt_compat::assert_true(__mbt_aa_735, "devices_test.mbt:29") }
-  { let __mbt_aa_736 = t.find("免批准") is Some(_); mbt_compat::assert_true(__mbt_aa_736, "devices_test.mbt:30") }
-  { let __mbt_aa_737 = t.find("移除设备") is Some(_); mbt_compat::assert_true(__mbt_aa_737, "devices_test.mbt:31") }
+  { let __mbt_aa_809 = t.find("/dev/ttyUSB0 · 9600 baud") is Some(_); mbt_compat::assert_true(__mbt_aa_809, "devices_test.mbt:24") }
+  { let __mbt_aa_810 = t.find("build-box") is Some(_); mbt_compat::assert_true(__mbt_aa_810, "devices_test.mbt:25") }
+  { let __mbt_aa_811 = t.find("所有者批准的对话") is Some(_); mbt_compat::assert_true(__mbt_aa_811, "devices_test.mbt:26") }
+  { let __mbt_aa_812 = t.find("正在用它的对话") is Some(_); mbt_compat::assert_true(__mbt_aa_812, "devices_test.mbt:27") }
+  { let __mbt_aa_813 = t.find("刷新固件") is Some(_); mbt_compat::assert_true(__mbt_aa_813, "devices_test.mbt:28") }
+  { let __mbt_aa_814 = t.find("Willow 上的对话") is Some(_); mbt_compat::assert_true(__mbt_aa_814, "devices_test.mbt:29") }
+  { let __mbt_aa_815 = t.find("免批准") is Some(_); mbt_compat::assert_true(__mbt_aa_815, "devices_test.mbt:30") }
+  { let __mbt_aa_816 = t.find("移除设备") is Some(_); mbt_compat::assert_true(__mbt_aa_816, "devices_test.mbt:31") }
   // (the corner rule's faults there, those known and no more: device_corners_known)
-  { let __mbt_aa_738 = mbt_compat::arr_map(t.corner_faults(), ui::corner_fault_unplaced); let __mbt_aa_739 = mbt_compat::arr_map(device_corners_known, ui::corner_fault_unplaced); if !(__mbt_aa_738 == __mbt_aa_739) { panic("assert_eq failed at devices_test.mbt:33") } }
+  { let __mbt_aa_817 = mbt_compat::arr_map(t.corner_faults(), ui::corner_fault_unplaced); let __mbt_aa_818 = mbt_compat::arr_map(device_corners_known, ui::corner_fault_unplaced); if !(__mbt_aa_817 == __mbt_aa_818) { panic("assert_eq failed at devices_test.mbt:33") } }
 }
 
 ///|
@@ -57,15 +57,15 @@ test "小屏: the stations' page has the devices under their heading; a whole st
   t.run_for(ui::move_most_ms)
   t.wheel(195.0, 500.0, 2000.0)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_740 = t.find("门口摄像头") is Some(_); mbt_compat::assert_true(__mbt_aa_740, "devices_test.mbt:44") }
+  { let __mbt_aa_819 = t.find("门口摄像头") is Some(_); mbt_compat::assert_true(__mbt_aa_819, "devices_test.mbt:44") }
   let (x, y) = mbt_compat::opt_unwrap(t.find("门口摄像头"))
   t.tap(x, y)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_741 = t.find("192.168.1.20:554") is Some(_); mbt_compat::assert_true(__mbt_aa_741, "devices_test.mbt:48") }
-  { let __mbt_aa_742 = t.find("所有对话") is Some(_); mbt_compat::assert_true(__mbt_aa_742, "devices_test.mbt:49") }
+  { let __mbt_aa_820 = t.find("192.168.1.20:554") is Some(_); mbt_compat::assert_true(__mbt_aa_820, "devices_test.mbt:48") }
+  { let __mbt_aa_821 = t.find("所有对话") is Some(_); mbt_compat::assert_true(__mbt_aa_821, "devices_test.mbt:49") }
   // (no grants to show nor 免批准 to turn on: it is every chat's)
-  { let __mbt_aa_743 = t.find("正在用它的对话") is Option::None; mbt_compat::assert_true(__mbt_aa_743, "devices_test.mbt:51") }
-  { let __mbt_aa_744 = t.find("免批准") is Option::None; mbt_compat::assert_true(__mbt_aa_744, "devices_test.mbt:52") }
+  { let __mbt_aa_822 = t.find("正在用它的对话") is Option::None; mbt_compat::assert_true(__mbt_aa_822, "devices_test.mbt:51") }
+  { let __mbt_aa_823 = t.find("免批准") is Option::None; mbt_compat::assert_true(__mbt_aa_823, "devices_test.mbt:52") }
 }
 
 ///|
@@ -79,31 +79,31 @@ test "a station's 设备: its devices, and 添加设备: the kind from a menu, t
   t.run_for(ui::move_most_ms)
   t.wheel(900.0, 500.0, 3000.0)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_745 = t.find_last("门口摄像头") is Some(_); mbt_compat::assert_true(__mbt_aa_745, "devices_test.mbt:66") }
+  { let __mbt_aa_824 = t.find_last("门口摄像头") is Some(_); mbt_compat::assert_true(__mbt_aa_824, "devices_test.mbt:66") }
   let (x, y) = mbt_compat::opt_unwrap(t.find("添加设备"))
   t.tap(x, y)
   t.run_for(ui::move_most_ms)
   t.click(.MenuItem, label="网络设备")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_746 = t.find("给它起个名字") is Some(_); mbt_compat::assert_true(__mbt_aa_746, "devices_test.mbt:72") }
+  { let __mbt_aa_825 = t.find("给它起个名字") is Some(_); mbt_compat::assert_true(__mbt_aa_825, "devices_test.mbt:72") }
   t.type_text("打印机")
   t.frame()
   let (x, y) = mbt_compat::opt_unwrap(t.find_last("下一步"))
   t.tap(x, y)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_747 = t.find("它的地址和端口") is Some(_); mbt_compat::assert_true(__mbt_aa_747, "devices_test.mbt:78") }
+  { let __mbt_aa_826 = t.find("它的地址和端口") is Some(_); mbt_compat::assert_true(__mbt_aa_826, "devices_test.mbt:78") }
   t.type_text("192.168.1.40:631")
   t.frame()
   let (x, y) = mbt_compat::opt_unwrap(t.find_last("添加设备"))
   t.tap(x, y)
   t.run_for(ui::move_most_ms)
   let made = mbt_compat::arr_iter(calls).filter(fn(m) { m.name == "device.add" }).collect()
-  { let __mbt_aa_748 = made.length(); let __mbt_aa_749 = 1; if !(__mbt_aa_748 == __mbt_aa_749) { panic("assert_eq failed at devices_test.mbt:85") } }
-  { let __mbt_aa_750 = settings::text(Some(made[0].params), "station"); let __mbt_aa_751 = "st1"; if !(__mbt_aa_750 == __mbt_aa_751) { panic("assert_eq failed at devices_test.mbt:86") } }
-  { let __mbt_aa_752 = settings::text(Some(made[0].params), "kind"); let __mbt_aa_753 = "tcp"; if !(__mbt_aa_752 == __mbt_aa_753) { panic("assert_eq failed at devices_test.mbt:87") } }
-  { let __mbt_aa_754 = settings::text(Some(made[0].params), "name"); let __mbt_aa_755 = "打印机"; if !(__mbt_aa_754 == __mbt_aa_755) { panic("assert_eq failed at devices_test.mbt:88") } }
-  { let __mbt_aa_756 = settings::text(Some(made[0].params), "target"); let __mbt_aa_757 = "192.168.1.40:631"; if !(__mbt_aa_756 == __mbt_aa_757) { panic("assert_eq failed at devices_test.mbt:89") } }
-  { let __mbt_aa_758 = t.find("打印机") is Some(_); mbt_compat::assert_true(__mbt_aa_758, "devices_test.mbt:90") }
+  { let __mbt_aa_827 = made.length(); let __mbt_aa_828 = 1; if !(__mbt_aa_827 == __mbt_aa_828) { panic("assert_eq failed at devices_test.mbt:85") } }
+  { let __mbt_aa_829 = settings::text(Some(made[0].params), "station"); let __mbt_aa_830 = "st1"; if !(__mbt_aa_829 == __mbt_aa_830) { panic("assert_eq failed at devices_test.mbt:86") } }
+  { let __mbt_aa_831 = settings::text(Some(made[0].params), "kind"); let __mbt_aa_832 = "tcp"; if !(__mbt_aa_831 == __mbt_aa_832) { panic("assert_eq failed at devices_test.mbt:87") } }
+  { let __mbt_aa_833 = settings::text(Some(made[0].params), "name"); let __mbt_aa_834 = "打印机"; if !(__mbt_aa_833 == __mbt_aa_834) { panic("assert_eq failed at devices_test.mbt:88") } }
+  { let __mbt_aa_835 = settings::text(Some(made[0].params), "target"); let __mbt_aa_836 = "192.168.1.40:631"; if !(__mbt_aa_835 == __mbt_aa_836) { panic("assert_eq failed at devices_test.mbt:89") } }
+  { let __mbt_aa_837 = t.find("打印机") is Some(_); mbt_compat::assert_true(__mbt_aa_837, "devices_test.mbt:90") }
 }
 
 ///|
@@ -119,18 +119,18 @@ test "a device of the viewer's station that only runs tasks: 免批准 theirs to
   t.click(.Switch, label="免批准")
   t.run_for(ui::move_most_ms)
   let open = mbt_compat::arr_iter(calls).filter(fn(m) { m.name == "device.setOpen" }).collect()
-  { let __mbt_aa_759 = open.length(); let __mbt_aa_760 = 1; if !(__mbt_aa_759 == __mbt_aa_760) { panic("assert_eq failed at devices_test.mbt:106") } }
-  { let __mbt_aa_761 = settings::text(Some(open[0].params), "station"); let __mbt_aa_762 = "aa11"; if !(__mbt_aa_761 == __mbt_aa_762) { panic("assert_eq failed at devices_test.mbt:107") } }
-  { let __mbt_aa_763 = settings::text(Some(open[0].params), "device"); let __mbt_aa_764 = "1b2c3d4e5f607182"; if !(__mbt_aa_763 == __mbt_aa_764) { panic("assert_eq failed at devices_test.mbt:108") } }
+  { let __mbt_aa_838 = open.length(); let __mbt_aa_839 = 1; if !(__mbt_aa_838 == __mbt_aa_839) { panic("assert_eq failed at devices_test.mbt:106") } }
+  { let __mbt_aa_840 = settings::text(Some(open[0].params), "station"); let __mbt_aa_841 = "aa11"; if !(__mbt_aa_840 == __mbt_aa_841) { panic("assert_eq failed at devices_test.mbt:107") } }
+  { let __mbt_aa_842 = settings::text(Some(open[0].params), "device"); let __mbt_aa_843 = "1b2c3d4e5f607182"; if !(__mbt_aa_842 == __mbt_aa_843) { panic("assert_eq failed at devices_test.mbt:108") } }
   let (x, y) = mbt_compat::opt_unwrap(t.find("移除设备"))
   t.tap(x, y)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_765 = t.find("移除设备") is Some(_) && t.find("开发板") is Some(_); mbt_compat::assert_true(__mbt_aa_765, "devices_test.mbt:112") }
+  { let __mbt_aa_844 = t.find("移除设备") is Some(_) && t.find("开发板") is Some(_); mbt_compat::assert_true(__mbt_aa_844, "devices_test.mbt:112") }
   let (x, y) = mbt_compat::opt_unwrap(t.find_last("移除设备"))
   t.tap(x, y)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_766 = mbt_compat::arr_iter(calls).filter(fn(m) { m.name == "device.remove" }).count(); let __mbt_aa_767 = 1; if !(__mbt_aa_766 == __mbt_aa_767) { panic("assert_eq failed at devices_test.mbt:116") } }
-  { let __mbt_aa_768 = t.find("开发板") is Option::None; mbt_compat::assert_true(__mbt_aa_768, "devices_test.mbt:117") }
+  { let __mbt_aa_845 = mbt_compat::arr_iter(calls).filter(fn(m) { m.name == "device.remove" }).count(); let __mbt_aa_846 = 1; if !(__mbt_aa_845 == __mbt_aa_846) { panic("assert_eq failed at devices_test.mbt:116") } }
+  { let __mbt_aa_847 = t.find("开发板") is Option::None; mbt_compat::assert_true(__mbt_aa_847, "devices_test.mbt:117") }
 }
 
 ///|
@@ -139,7 +139,7 @@ test "大屏: AirPlay device shows model, pairing status, capabilities, and re-p
   let t = sfapptest::wide_tester(calls, mode="place-stations-devices", loc="src/sfapp_pages_test/devices_test.mbt:123:11@stillfail")
   sfbase::app.nav.replace(.Place("stations"))
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_769 = t.find("客厅 Apple TV") is Some(_); mbt_compat::assert_true(__mbt_aa_769, "devices_test.mbt:126") }
+  { let __mbt_aa_848 = t.find("客厅 Apple TV") is Some(_); mbt_compat::assert_true(__mbt_aa_848, "devices_test.mbt:126") }
   let (wx, wy) = mbt_compat::opt_unwrap(t.find("Willow"))
   t.tap(wx, wy)
   t.run_for(ui::move_most_ms)
@@ -148,13 +148,13 @@ test "大屏: AirPlay device shows model, pairing status, capabilities, and re-p
   let (x, y) = mbt_compat::opt_unwrap(t.find_last("客厅 Apple TV"))
   t.tap(x, y)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_770 = t.find("Apple TV 4K (3rd gen)") is Some(_); mbt_compat::assert_true(__mbt_aa_770, "devices_test.mbt:135") }
-  { let __mbt_aa_771 = t.find("AA:BB:CC:DD:EE:FF") is Some(_); mbt_compat::assert_true(__mbt_aa_771, "devices_test.mbt:136") }
-  { let __mbt_aa_772 = t.find("支持能力") is Some(_); mbt_compat::assert_true(__mbt_aa_772, "devices_test.mbt:137") }
-  { let __mbt_aa_773 = t.find("遥控器、应用管理、电源控制、文本输入、视频推送、播放状态、音频推流、音量调节") is Some(_); mbt_compat::assert_true(__mbt_aa_773, "devices_test.mbt:138") }
-  { let __mbt_aa_774 = t.find("重新配对") is Some(_); mbt_compat::assert_true(__mbt_aa_774, "devices_test.mbt:139") }
-  { let __mbt_aa_775 = t.find("已配对") is Some(_); mbt_compat::assert_true(__mbt_aa_775, "devices_test.mbt:140") }
-  { let __mbt_aa_776 = t.audit(); if !(__mbt_aa_776 == []) { panic("assert_eq failed at devices_test.mbt:141") } }
+  { let __mbt_aa_849 = t.find("Apple TV 4K (3rd gen)") is Some(_); mbt_compat::assert_true(__mbt_aa_849, "devices_test.mbt:135") }
+  { let __mbt_aa_850 = t.find("AA:BB:CC:DD:EE:FF") is Some(_); mbt_compat::assert_true(__mbt_aa_850, "devices_test.mbt:136") }
+  { let __mbt_aa_851 = t.find("支持能力") is Some(_); mbt_compat::assert_true(__mbt_aa_851, "devices_test.mbt:137") }
+  { let __mbt_aa_852 = t.find("遥控器、应用管理、电源控制、文本输入、视频推送、播放状态、音频推流、音量调节") is Some(_); mbt_compat::assert_true(__mbt_aa_852, "devices_test.mbt:138") }
+  { let __mbt_aa_853 = t.find("重新配对") is Some(_); mbt_compat::assert_true(__mbt_aa_853, "devices_test.mbt:139") }
+  { let __mbt_aa_854 = t.find("已配对") is Some(_); mbt_compat::assert_true(__mbt_aa_854, "devices_test.mbt:140") }
+  { let __mbt_aa_855 = t.audit(); if !(__mbt_aa_855 == []) { panic("assert_eq failed at devices_test.mbt:141") } }
 }
 
 ///|
@@ -173,27 +173,27 @@ test "AirPlay scan: mandatory-pairing candidate steps through two PIN protocols 
   t.run_for(ui::move_most_ms)
   t.click(.MenuItem, label="AirPlay 设备")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_777 = mbt_compat::arr_iter(calls).filter(fn(m) { m.name == "device.scan" }).count(); let __mbt_aa_778 = 1; if !(__mbt_aa_777 == __mbt_aa_778) { panic("assert_eq failed at devices_test.mbt:160") } }
-  { let __mbt_aa_779 = t.find("卧室 Apple TV") is Some(_); mbt_compat::assert_true(__mbt_aa_779, "devices_test.mbt:161") }
-  { let __mbt_aa_780 = t.find("书房 HomePod") is Some(_); mbt_compat::assert_true(__mbt_aa_780, "devices_test.mbt:162") }
-  { let __mbt_aa_781 = t.find("需要配对") is Some(_); mbt_compat::assert_true(__mbt_aa_781, "devices_test.mbt:163") }
-  { let __mbt_aa_782 = t.find("免配对") is Some(_); mbt_compat::assert_true(__mbt_aa_782, "devices_test.mbt:164") }
-  { let __mbt_aa_783 = t.audit(); if !(__mbt_aa_783 == []) { panic("assert_eq failed at devices_test.mbt:165") } }
+  { let __mbt_aa_856 = mbt_compat::arr_iter(calls).filter(fn(m) { m.name == "device.scan" }).count(); let __mbt_aa_857 = 1; if !(__mbt_aa_856 == __mbt_aa_857) { panic("assert_eq failed at devices_test.mbt:160") } }
+  { let __mbt_aa_858 = t.find("卧室 Apple TV") is Some(_); mbt_compat::assert_true(__mbt_aa_858, "devices_test.mbt:161") }
+  { let __mbt_aa_859 = t.find("书房 HomePod") is Some(_); mbt_compat::assert_true(__mbt_aa_859, "devices_test.mbt:162") }
+  { let __mbt_aa_860 = t.find("需要配对") is Some(_); mbt_compat::assert_true(__mbt_aa_860, "devices_test.mbt:163") }
+  { let __mbt_aa_861 = t.find("免配对") is Some(_); mbt_compat::assert_true(__mbt_aa_861, "devices_test.mbt:164") }
+  { let __mbt_aa_862 = t.audit(); if !(__mbt_aa_862 == []) { panic("assert_eq failed at devices_test.mbt:165") } }
   let (x, y) = mbt_compat::opt_unwrap(t.find("卧室 Apple TV"))
   t.tap(x, y)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_784 = mbt_compat::arr_iter(calls).filter(fn(m) { m.name == "device.pairStart" }).count(); let __mbt_aa_785 = 1; if !(__mbt_aa_784 == __mbt_aa_785) { panic("assert_eq failed at devices_test.mbt:169") } }
-  { let __mbt_aa_786 = t.find("输入设备屏幕上的配对码") is Some(_); mbt_compat::assert_true(__mbt_aa_786, "devices_test.mbt:170") }
-  { let __mbt_aa_787 = t.find("配对进度：1/2（airplay）") is Some(_); mbt_compat::assert_true(__mbt_aa_787, "devices_test.mbt:171") }
-  { let __mbt_aa_788 = t.audit(); if !(__mbt_aa_788 == []) { panic("assert_eq failed at devices_test.mbt:172") } }
+  { let __mbt_aa_863 = mbt_compat::arr_iter(calls).filter(fn(m) { m.name == "device.pairStart" }).count(); let __mbt_aa_864 = 1; if !(__mbt_aa_863 == __mbt_aa_864) { panic("assert_eq failed at devices_test.mbt:169") } }
+  { let __mbt_aa_865 = t.find("输入设备屏幕上的配对码") is Some(_); mbt_compat::assert_true(__mbt_aa_865, "devices_test.mbt:170") }
+  { let __mbt_aa_866 = t.find("配对进度：1/2（airplay）") is Some(_); mbt_compat::assert_true(__mbt_aa_866, "devices_test.mbt:171") }
+  { let __mbt_aa_867 = t.audit(); if !(__mbt_aa_867 == []) { panic("assert_eq failed at devices_test.mbt:172") } }
   // Wrong PIN keeps the user on step 1 with an error message
   t.type_text("0000")
   t.frame()
   let (x, y) = mbt_compat::opt_unwrap(t.find_last("下一步"))
   t.tap(x, y)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_789 = t.find("配对码不正确") is Some(_); mbt_compat::assert_true(__mbt_aa_789, "devices_test.mbt:179") }
-  { let __mbt_aa_790 = t.find("配对进度：1/2（airplay）") is Some(_); mbt_compat::assert_true(__mbt_aa_790, "devices_test.mbt:180") }
+  { let __mbt_aa_868 = t.find("配对码不正确") is Some(_); mbt_compat::assert_true(__mbt_aa_868, "devices_test.mbt:179") }
+  { let __mbt_aa_869 = t.find("配对进度：1/2（airplay）") is Some(_); mbt_compat::assert_true(__mbt_aa_869, "devices_test.mbt:180") }
   // Correct PIN advances to step 2 (companion)
   t.click(.TextField, label="4 位数字 PIN")
   t.frame()
@@ -203,7 +203,7 @@ test "AirPlay scan: mandatory-pairing candidate steps through two PIN protocols 
   let (x, y) = mbt_compat::opt_unwrap(t.find_last("下一步"))
   t.tap(x, y)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_791 = t.find("配对进度：2/2（companion）") is Some(_); mbt_compat::assert_true(__mbt_aa_791, "devices_test.mbt:190") }
+  { let __mbt_aa_870 = t.find("配对进度：2/2（companion）") is Some(_); mbt_compat::assert_true(__mbt_aa_870, "devices_test.mbt:190") }
   t.click(.TextField, label="4 位数字 PIN")
   t.frame()
   t.type_text("5678")
@@ -212,18 +212,18 @@ test "AirPlay scan: mandatory-pairing candidate steps through two PIN protocols 
   t.tap(x, y)
   t.run_for(ui::move_most_ms)
   // Naming step opens prefilled with "卧室 Apple TV" and is immediately submittable
-  { let __mbt_aa_792 = t.find("给它起个名字") is Some(_); mbt_compat::assert_true(__mbt_aa_792, "devices_test.mbt:199") }
+  { let __mbt_aa_871 = t.find("给它起个名字") is Some(_); mbt_compat::assert_true(__mbt_aa_871, "devices_test.mbt:199") }
   let (x, y) = mbt_compat::opt_unwrap(t.find_last("添加设备"))
   t.tap(x, y)
   t.run_for(ui::move_most_ms)
   let made = mbt_compat::arr_iter(calls).filter(fn(m) { m.name == "device.add" }).collect()
-  { let __mbt_aa_793 = made.length(); let __mbt_aa_794 = 1; if !(__mbt_aa_793 == __mbt_aa_794) { panic("assert_eq failed at devices_test.mbt:204") } }
-  { let __mbt_aa_795 = settings::text(Some(made[0].params), "kind"); let __mbt_aa_796 = "airplay"; if !(__mbt_aa_795 == __mbt_aa_796) { panic("assert_eq failed at devices_test.mbt:205") } }
-  { let __mbt_aa_797 = settings::text(Some(made[0].params), "name"); let __mbt_aa_798 = "卧室 Apple TV"; if !(__mbt_aa_797 == __mbt_aa_798) { panic("assert_eq failed at devices_test.mbt:206") } }
-  { let __mbt_aa_799 = settings::text(Some(made[0].params), "target"); let __mbt_aa_800 = "11:22:33:44:55:66"; if !(__mbt_aa_799 == __mbt_aa_800) { panic("assert_eq failed at devices_test.mbt:207") } }
-  { let __mbt_aa_801 = settings::text(Some(made[0].params), "pairId"); let __mbt_aa_802 = "pair-1"; if !(__mbt_aa_801 == __mbt_aa_802) { panic("assert_eq failed at devices_test.mbt:208") } }
-  { let __mbt_aa_803 = settings::flag(Some(made[0].params), "paired"); let __mbt_aa_804 = true; if !(__mbt_aa_803 == __mbt_aa_804) { panic("assert_eq failed at devices_test.mbt:209") } }
-  { let __mbt_aa_805 = t.find("卧室 Apple TV") is Some(_); mbt_compat::assert_true(__mbt_aa_805, "devices_test.mbt:210") }
+  { let __mbt_aa_872 = made.length(); let __mbt_aa_873 = 1; if !(__mbt_aa_872 == __mbt_aa_873) { panic("assert_eq failed at devices_test.mbt:204") } }
+  { let __mbt_aa_874 = settings::text(Some(made[0].params), "kind"); let __mbt_aa_875 = "airplay"; if !(__mbt_aa_874 == __mbt_aa_875) { panic("assert_eq failed at devices_test.mbt:205") } }
+  { let __mbt_aa_876 = settings::text(Some(made[0].params), "name"); let __mbt_aa_877 = "卧室 Apple TV"; if !(__mbt_aa_876 == __mbt_aa_877) { panic("assert_eq failed at devices_test.mbt:206") } }
+  { let __mbt_aa_878 = settings::text(Some(made[0].params), "target"); let __mbt_aa_879 = "11:22:33:44:55:66"; if !(__mbt_aa_878 == __mbt_aa_879) { panic("assert_eq failed at devices_test.mbt:207") } }
+  { let __mbt_aa_880 = settings::text(Some(made[0].params), "pairId"); let __mbt_aa_881 = "pair-1"; if !(__mbt_aa_880 == __mbt_aa_881) { panic("assert_eq failed at devices_test.mbt:208") } }
+  { let __mbt_aa_882 = settings::flag(Some(made[0].params), "paired"); let __mbt_aa_883 = true; if !(__mbt_aa_882 == __mbt_aa_883) { panic("assert_eq failed at devices_test.mbt:209") } }
+  { let __mbt_aa_884 = t.find("卧室 Apple TV") is Some(_); mbt_compat::assert_true(__mbt_aa_884, "devices_test.mbt:210") }
 }
 
 ///|
@@ -245,17 +245,17 @@ test "AirPlay scan: pairing-free candidate skips PIN and adds directly" {
   let (x, y) = mbt_compat::opt_unwrap(t.find("书房 HomePod"))
   t.tap(x, y)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_806 = mbt_compat::arr_iter(calls).filter(fn(m) { m.name == "device.pairStart" }).count(); let __mbt_aa_807 = 0; if !(__mbt_aa_806 == __mbt_aa_807) { panic("assert_eq failed at devices_test.mbt:232") } }
-  { let __mbt_aa_808 = t.find("给它起个名字") is Some(_); mbt_compat::assert_true(__mbt_aa_808, "devices_test.mbt:233") }
+  { let __mbt_aa_885 = mbt_compat::arr_iter(calls).filter(fn(m) { m.name == "device.pairStart" }).count(); let __mbt_aa_886 = 0; if !(__mbt_aa_885 == __mbt_aa_886) { panic("assert_eq failed at devices_test.mbt:232") } }
+  { let __mbt_aa_887 = t.find("给它起个名字") is Some(_); mbt_compat::assert_true(__mbt_aa_887, "devices_test.mbt:233") }
   let (x, y) = mbt_compat::opt_unwrap(t.find_last("添加设备"))
   t.tap(x, y)
   t.run_for(ui::move_most_ms)
   let made = mbt_compat::arr_iter(calls).filter(fn(m) { m.name == "device.add" }).collect()
-  { let __mbt_aa_809 = made.length(); let __mbt_aa_810 = 1; if !(__mbt_aa_809 == __mbt_aa_810) { panic("assert_eq failed at devices_test.mbt:238") } }
-  { let __mbt_aa_811 = settings::text(Some(made[0].params), "kind"); let __mbt_aa_812 = "airplay"; if !(__mbt_aa_811 == __mbt_aa_812) { panic("assert_eq failed at devices_test.mbt:239") } }
-  { let __mbt_aa_813 = settings::text(Some(made[0].params), "name"); let __mbt_aa_814 = "书房 HomePod"; if !(__mbt_aa_813 == __mbt_aa_814) { panic("assert_eq failed at devices_test.mbt:240") } }
-  { let __mbt_aa_815 = settings::text(Some(made[0].params), "target"); let __mbt_aa_816 = "22:33:44:55:66:77"; if !(__mbt_aa_815 == __mbt_aa_816) { panic("assert_eq failed at devices_test.mbt:241") } }
-  { let __mbt_aa_817 = settings::flag(Some(made[0].params), "paired"); let __mbt_aa_818 = false; if !(__mbt_aa_817 == __mbt_aa_818) { panic("assert_eq failed at devices_test.mbt:242") } }
+  { let __mbt_aa_888 = made.length(); let __mbt_aa_889 = 1; if !(__mbt_aa_888 == __mbt_aa_889) { panic("assert_eq failed at devices_test.mbt:238") } }
+  { let __mbt_aa_890 = settings::text(Some(made[0].params), "kind"); let __mbt_aa_891 = "airplay"; if !(__mbt_aa_890 == __mbt_aa_891) { panic("assert_eq failed at devices_test.mbt:239") } }
+  { let __mbt_aa_892 = settings::text(Some(made[0].params), "name"); let __mbt_aa_893 = "书房 HomePod"; if !(__mbt_aa_892 == __mbt_aa_893) { panic("assert_eq failed at devices_test.mbt:240") } }
+  { let __mbt_aa_894 = settings::text(Some(made[0].params), "target"); let __mbt_aa_895 = "22:33:44:55:66:77"; if !(__mbt_aa_894 == __mbt_aa_895) { panic("assert_eq failed at devices_test.mbt:241") } }
+  { let __mbt_aa_896 = settings::flag(Some(made[0].params), "paired"); let __mbt_aa_897 = false; if !(__mbt_aa_896 == __mbt_aa_897) { panic("assert_eq failed at devices_test.mbt:242") } }
 }
 
 ///|
@@ -275,7 +275,7 @@ test "AirPlay detail: re-pair steps through PIN and calls device.rebindPair" {
   let (x, y) = mbt_compat::opt_unwrap(t.find("重新配对"))
   t.tap(x, y)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_819 = mbt_compat::arr_iter(calls).filter(fn(m) { m.name == "device.pairStart" }).count(); let __mbt_aa_820 = 1; if !(__mbt_aa_819 == __mbt_aa_820) { panic("assert_eq failed at devices_test.mbt:262") } }
+  { let __mbt_aa_898 = mbt_compat::arr_iter(calls).filter(fn(m) { m.name == "device.pairStart" }).count(); let __mbt_aa_899 = 1; if !(__mbt_aa_898 == __mbt_aa_899) { panic("assert_eq failed at devices_test.mbt:262") } }
   t.type_text("1234")
   t.frame()
   let (x, y) = mbt_compat::opt_unwrap(t.find_last("下一步"))
@@ -285,9 +285,9 @@ test "AirPlay detail: re-pair steps through PIN and calls device.rebindPair" {
   t.tap(x, y)
   t.run_for(ui::move_most_ms)
   let rebound = mbt_compat::arr_iter(calls).filter(fn(m) { m.name == "device.rebindPair" }).collect()
-  { let __mbt_aa_821 = rebound.length(); let __mbt_aa_822 = 1; if !(__mbt_aa_821 == __mbt_aa_822) { panic("assert_eq failed at devices_test.mbt:272") } }
-  { let __mbt_aa_823 = settings::text(Some(rebound[0].params), "device"); let __mbt_aa_824 = "3d4e5f60718293a4"; if !(__mbt_aa_823 == __mbt_aa_824) { panic("assert_eq failed at devices_test.mbt:273") } }
-  { let __mbt_aa_825 = settings::text(Some(rebound[0].params), "pairId"); let __mbt_aa_826 = "pair-1"; if !(__mbt_aa_825 == __mbt_aa_826) { panic("assert_eq failed at devices_test.mbt:274") } }
+  { let __mbt_aa_900 = rebound.length(); let __mbt_aa_901 = 1; if !(__mbt_aa_900 == __mbt_aa_901) { panic("assert_eq failed at devices_test.mbt:272") } }
+  { let __mbt_aa_902 = settings::text(Some(rebound[0].params), "device"); let __mbt_aa_903 = "3d4e5f60718293a4"; if !(__mbt_aa_902 == __mbt_aa_903) { panic("assert_eq failed at devices_test.mbt:273") } }
+  { let __mbt_aa_904 = settings::text(Some(rebound[0].params), "pairId"); let __mbt_aa_905 = "pair-1"; if !(__mbt_aa_904 == __mbt_aa_905) { panic("assert_eq failed at devices_test.mbt:274") } }
 }
 
 ///|
@@ -302,9 +302,9 @@ test "小屏 1.3x: AirPlay detail and scan panels pass audit without overflow or
   let (x, y) = mbt_compat::opt_unwrap(t.find("客厅 Apple TV"))
   t.tap(x, y)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_827 = t.find("Apple TV 4K (3rd gen)") is Some(_); mbt_compat::assert_true(__mbt_aa_827, "devices_test.mbt:289") }
-  { let __mbt_aa_828 = t.find("重新配对") is Some(_); mbt_compat::assert_true(__mbt_aa_828, "devices_test.mbt:290") }
-  { let __mbt_aa_829 = t.audit(); if !(__mbt_aa_829 == []) { panic("assert_eq failed at devices_test.mbt:291") } }
+  { let __mbt_aa_906 = t.find("Apple TV 4K (3rd gen)") is Some(_); mbt_compat::assert_true(__mbt_aa_906, "devices_test.mbt:289") }
+  { let __mbt_aa_907 = t.find("重新配对") is Some(_); mbt_compat::assert_true(__mbt_aa_907, "devices_test.mbt:290") }
+  { let __mbt_aa_908 = t.audit(); if !(__mbt_aa_908 == []) { panic("assert_eq failed at devices_test.mbt:291") } }
 }
 
 ///|
@@ -313,7 +313,7 @@ test "大屏: Android TV device shows model, protocols, capabilities, and re-pai
   let t = sfapptest::wide_tester(calls, mode="place-stations-devices", loc="src/sfapp_pages_test/devices_test.mbt:297:11@stillfail")
   sfbase::app.nav.replace(.Place("stations"))
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_830 = t.find("影音室 Shield TV") is Some(_); mbt_compat::assert_true(__mbt_aa_830, "devices_test.mbt:300") }
+  { let __mbt_aa_909 = t.find("影音室 Shield TV") is Some(_); mbt_compat::assert_true(__mbt_aa_909, "devices_test.mbt:300") }
   let (wx, wy) = mbt_compat::opt_unwrap(t.find("Willow"))
   t.tap(wx, wy)
   t.run_for(ui::move_most_ms)
@@ -322,13 +322,13 @@ test "大屏: Android TV device shows model, protocols, capabilities, and re-pai
   let (x, y) = mbt_compat::opt_unwrap(t.find_last("影音室 Shield TV"))
   t.tap(x, y)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_831 = t.find("NVIDIA Shield TV") is Some(_); mbt_compat::assert_true(__mbt_aa_831, "devices_test.mbt:309") }
-  { let __mbt_aa_832 = t.find("192.168.1.60") is Some(_); mbt_compat::assert_true(__mbt_aa_832, "devices_test.mbt:310") }
-  { let __mbt_aa_833 = t.find("支持能力（Remote v2 / 局域网 ADB）") is Some(_); mbt_compat::assert_true(__mbt_aa_833, "devices_test.mbt:311") }
-  { let __mbt_aa_834 = t.find("遥控器、应用管理、电源控制、文本输入、音量调节、视频推送、播放状态、屏幕截图、ADB 调试") is Some(_); mbt_compat::assert_true(__mbt_aa_834, "devices_test.mbt:312") }
-  { let __mbt_aa_835 = t.find("补充 / 重配协议") is Some(_); mbt_compat::assert_true(__mbt_aa_835, "devices_test.mbt:313") }
-  { let __mbt_aa_836 = t.find("已配对") is Some(_); mbt_compat::assert_true(__mbt_aa_836, "devices_test.mbt:314") }
-  { let __mbt_aa_837 = t.audit(); if !(__mbt_aa_837 == []) { panic("assert_eq failed at devices_test.mbt:315") } }
+  { let __mbt_aa_910 = t.find("NVIDIA Shield TV") is Some(_); mbt_compat::assert_true(__mbt_aa_910, "devices_test.mbt:309") }
+  { let __mbt_aa_911 = t.find("192.168.1.60") is Some(_); mbt_compat::assert_true(__mbt_aa_911, "devices_test.mbt:310") }
+  { let __mbt_aa_912 = t.find("支持能力（Remote v2 / 局域网 ADB）") is Some(_); mbt_compat::assert_true(__mbt_aa_912, "devices_test.mbt:311") }
+  { let __mbt_aa_913 = t.find("遥控器、应用管理、电源控制、文本输入、音量调节、视频推送、播放状态、屏幕截图、ADB 调试") is Some(_); mbt_compat::assert_true(__mbt_aa_913, "devices_test.mbt:312") }
+  { let __mbt_aa_914 = t.find("补充 / 重配协议") is Some(_); mbt_compat::assert_true(__mbt_aa_914, "devices_test.mbt:313") }
+  { let __mbt_aa_915 = t.find("已配对") is Some(_); mbt_compat::assert_true(__mbt_aa_915, "devices_test.mbt:314") }
+  { let __mbt_aa_916 = t.audit(); if !(__mbt_aa_916 == []) { panic("assert_eq failed at devices_test.mbt:315") } }
 }
 
 ///|
@@ -348,29 +348,29 @@ test "Android TV scan: dual-protocol candidate steps through Remote v2 hex PIN a
   t.click(.MenuItem, label="安卓电视 / 盒子")
   t.run_for(ui::move_most_ms)
   let scans = mbt_compat::arr_iter(calls).filter(fn(m) { m.name == "device.scan" }).collect()
-  { let __mbt_aa_838 = scans.length(); let __mbt_aa_839 = 1; if !(__mbt_aa_838 == __mbt_aa_839) { panic("assert_eq failed at devices_test.mbt:335") } }
-  { let __mbt_aa_840 = settings::text(Some(scans[0].params), "kind"); let __mbt_aa_841 = "android_tv"; if !(__mbt_aa_840 == __mbt_aa_841) { panic("assert_eq failed at devices_test.mbt:336") } }
-  { let __mbt_aa_842 = t.find("卧室 Google TV") is Some(_); mbt_compat::assert_true(__mbt_aa_842, "devices_test.mbt:337") }
-  { let __mbt_aa_843 = t.find("书房小米盒子") is Some(_); mbt_compat::assert_true(__mbt_aa_843, "devices_test.mbt:338") }
-  { let __mbt_aa_844 = t.find("已添加") is Some(_); mbt_compat::assert_true(__mbt_aa_844, "devices_test.mbt:339") }
-  { let __mbt_aa_845 = t.audit(); if !(__mbt_aa_845 == []) { panic("assert_eq failed at devices_test.mbt:340") } }
+  { let __mbt_aa_917 = scans.length(); let __mbt_aa_918 = 1; if !(__mbt_aa_917 == __mbt_aa_918) { panic("assert_eq failed at devices_test.mbt:335") } }
+  { let __mbt_aa_919 = settings::text(Some(scans[0].params), "kind"); let __mbt_aa_920 = "android_tv"; if !(__mbt_aa_919 == __mbt_aa_920) { panic("assert_eq failed at devices_test.mbt:336") } }
+  { let __mbt_aa_921 = t.find("卧室 Google TV") is Some(_); mbt_compat::assert_true(__mbt_aa_921, "devices_test.mbt:337") }
+  { let __mbt_aa_922 = t.find("书房小米盒子") is Some(_); mbt_compat::assert_true(__mbt_aa_922, "devices_test.mbt:338") }
+  { let __mbt_aa_923 = t.find("已添加") is Some(_); mbt_compat::assert_true(__mbt_aa_923, "devices_test.mbt:339") }
+  { let __mbt_aa_924 = t.audit(); if !(__mbt_aa_924 == []) { panic("assert_eq failed at devices_test.mbt:340") } }
   let (cx, cy) = mbt_compat::opt_unwrap(t.find("卧室 Google TV"))
   t.tap(cx, cy)
   t.run_for(ui::move_most_ms)
   let starts = mbt_compat::arr_iter(calls).filter(fn(m) { m.name == "device.pairStart" }).collect()
-  { let __mbt_aa_846 = starts.length(); let __mbt_aa_847 = 1; if !(__mbt_aa_846 == __mbt_aa_847) { panic("assert_eq failed at devices_test.mbt:345") } }
-  { let __mbt_aa_848 = settings::text(Some(starts[0].params), "kind"); let __mbt_aa_849 = "android_tv"; if !(__mbt_aa_848 == __mbt_aa_849) { panic("assert_eq failed at devices_test.mbt:346") } }
-  { let __mbt_aa_850 = t.find("与电视完成配对") is Some(_); mbt_compat::assert_true(__mbt_aa_850, "devices_test.mbt:347") }
-  { let __mbt_aa_851 = t.find("配对进度：1/2（Remote v2）") is Some(_); mbt_compat::assert_true(__mbt_aa_851, "devices_test.mbt:348") }
-  { let __mbt_aa_852 = t.audit(); if !(__mbt_aa_852 == []) { panic("assert_eq failed at devices_test.mbt:349") } }
+  { let __mbt_aa_925 = starts.length(); let __mbt_aa_926 = 1; if !(__mbt_aa_925 == __mbt_aa_926) { panic("assert_eq failed at devices_test.mbt:345") } }
+  { let __mbt_aa_927 = settings::text(Some(starts[0].params), "kind"); let __mbt_aa_928 = "android_tv"; if !(__mbt_aa_927 == __mbt_aa_928) { panic("assert_eq failed at devices_test.mbt:346") } }
+  { let __mbt_aa_929 = t.find("与电视完成配对") is Some(_); mbt_compat::assert_true(__mbt_aa_929, "devices_test.mbt:347") }
+  { let __mbt_aa_930 = t.find("配对进度：1/2（Remote v2）") is Some(_); mbt_compat::assert_true(__mbt_aa_930, "devices_test.mbt:348") }
+  { let __mbt_aa_931 = t.audit(); if !(__mbt_aa_931 == []) { panic("assert_eq failed at devices_test.mbt:349") } }
   // Wrong 6-char PIN shows inline error without closing the panel
   t.type_text("000000")
   t.frame()
   let (nx, ny) = mbt_compat::opt_unwrap(t.find_last("下一步"))
   t.tap(nx, ny)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_853 = t.find("配对码不正确") is Some(_); mbt_compat::assert_true(__mbt_aa_853, "devices_test.mbt:356") }
-  { let __mbt_aa_854 = t.find("配对进度：1/2（Remote v2）") is Some(_); mbt_compat::assert_true(__mbt_aa_854, "devices_test.mbt:357") }
+  { let __mbt_aa_932 = t.find("配对码不正确") is Some(_); mbt_compat::assert_true(__mbt_aa_932, "devices_test.mbt:356") }
+  { let __mbt_aa_933 = t.find("配对进度：1/2（Remote v2）") is Some(_); mbt_compat::assert_true(__mbt_aa_933, "devices_test.mbt:357") }
   // Valid 6-char hex PIN advances to step 2 (wireless ADB)
   t.click(.TextField, label="6 位配对码（如 A3F19C）")
   t.frame()
@@ -380,9 +380,9 @@ test "Android TV scan: dual-protocol candidate steps through Remote v2 hex PIN a
   let (nx2, ny2) = mbt_compat::opt_unwrap(t.find_last("下一步"))
   t.tap(nx2, ny2)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_855 = t.find("配对进度：2/2（局域网 ADB）") is Some(_); mbt_compat::assert_true(__mbt_aa_855, "devices_test.mbt:367") }
-  { let __mbt_aa_856 = t.find("无线配对端口") is Some(_); mbt_compat::assert_true(__mbt_aa_856, "devices_test.mbt:368") }
-  { let __mbt_aa_857 = t.audit(); if !(__mbt_aa_857 == []) { panic("assert_eq failed at devices_test.mbt:369") } }
+  { let __mbt_aa_934 = t.find("配对进度：2/2（局域网 ADB）") is Some(_); mbt_compat::assert_true(__mbt_aa_934, "devices_test.mbt:367") }
+  { let __mbt_aa_935 = t.find("无线配对端口") is Some(_); mbt_compat::assert_true(__mbt_aa_935, "devices_test.mbt:368") }
+  { let __mbt_aa_936 = t.audit(); if !(__mbt_aa_936 == []) { panic("assert_eq failed at devices_test.mbt:369") } }
   // Wireless ADB pairing port is prefilled from mDNS; enter 6-digit code
   t.click(.TextField, label="6 位数字配对码")
   t.frame()
@@ -391,18 +391,18 @@ test "Android TV scan: dual-protocol candidate steps through Remote v2 hex PIN a
   let (nx3, ny3) = mbt_compat::opt_unwrap(t.find_last("下一步"))
   t.tap(nx3, ny3)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_858 = t.find("给它起个名字") is Some(_); mbt_compat::assert_true(__mbt_aa_858, "devices_test.mbt:378") }
+  { let __mbt_aa_937 = t.find("给它起个名字") is Some(_); mbt_compat::assert_true(__mbt_aa_937, "devices_test.mbt:378") }
   let (ax, ay) = mbt_compat::opt_unwrap(t.find_last("添加设备"))
   t.tap(ax, ay)
   t.run_for(ui::move_most_ms)
   let made = mbt_compat::arr_iter(calls).filter(fn(m) { m.name == "device.add" }).collect()
-  { let __mbt_aa_859 = made.length(); let __mbt_aa_860 = 1; if !(__mbt_aa_859 == __mbt_aa_860) { panic("assert_eq failed at devices_test.mbt:383") } }
-  { let __mbt_aa_861 = settings::text(Some(made[0].params), "kind"); let __mbt_aa_862 = "android_tv"; if !(__mbt_aa_861 == __mbt_aa_862) { panic("assert_eq failed at devices_test.mbt:384") } }
-  { let __mbt_aa_863 = settings::text(Some(made[0].params), "name"); let __mbt_aa_864 = "卧室 Google TV"; if !(__mbt_aa_863 == __mbt_aa_864) { panic("assert_eq failed at devices_test.mbt:385") } }
-  { let __mbt_aa_865 = settings::text(Some(made[0].params), "target"); let __mbt_aa_866 = "192.168.1.61"; if !(__mbt_aa_865 == __mbt_aa_866) { panic("assert_eq failed at devices_test.mbt:386") } }
-  { let __mbt_aa_867 = settings::text(Some(made[0].params), "pairId"); let __mbt_aa_868 = "atv-pair-1"; if !(__mbt_aa_867 == __mbt_aa_868) { panic("assert_eq failed at devices_test.mbt:387") } }
-  { let __mbt_aa_869 = settings::flag(Some(made[0].params), "paired"); let __mbt_aa_870 = true; if !(__mbt_aa_869 == __mbt_aa_870) { panic("assert_eq failed at devices_test.mbt:388") } }
-  { let __mbt_aa_871 = t.find("卧室 Google TV") is Some(_); mbt_compat::assert_true(__mbt_aa_871, "devices_test.mbt:389") }
+  { let __mbt_aa_938 = made.length(); let __mbt_aa_939 = 1; if !(__mbt_aa_938 == __mbt_aa_939) { panic("assert_eq failed at devices_test.mbt:383") } }
+  { let __mbt_aa_940 = settings::text(Some(made[0].params), "kind"); let __mbt_aa_941 = "android_tv"; if !(__mbt_aa_940 == __mbt_aa_941) { panic("assert_eq failed at devices_test.mbt:384") } }
+  { let __mbt_aa_942 = settings::text(Some(made[0].params), "name"); let __mbt_aa_943 = "卧室 Google TV"; if !(__mbt_aa_942 == __mbt_aa_943) { panic("assert_eq failed at devices_test.mbt:385") } }
+  { let __mbt_aa_944 = settings::text(Some(made[0].params), "target"); let __mbt_aa_945 = "192.168.1.61"; if !(__mbt_aa_944 == __mbt_aa_945) { panic("assert_eq failed at devices_test.mbt:386") } }
+  { let __mbt_aa_946 = settings::text(Some(made[0].params), "pairId"); let __mbt_aa_947 = "atv-pair-1"; if !(__mbt_aa_946 == __mbt_aa_947) { panic("assert_eq failed at devices_test.mbt:387") } }
+  { let __mbt_aa_948 = settings::flag(Some(made[0].params), "paired"); let __mbt_aa_949 = true; if !(__mbt_aa_948 == __mbt_aa_949) { panic("assert_eq failed at devices_test.mbt:388") } }
+  { let __mbt_aa_950 = t.find("卧室 Google TV") is Some(_); mbt_compat::assert_true(__mbt_aa_950, "devices_test.mbt:389") }
 }
 
 ///|
@@ -424,21 +424,21 @@ test "Android TV scan: legacy TCP ADB candidate confirms on-TV prompt and adds d
   let (cx, cy) = mbt_compat::opt_unwrap(t.find("书房小米盒子"))
   t.tap(cx, cy)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_872 = t.find("配对进度：1/1（局域网 ADB）") is Some(_); mbt_compat::assert_true(__mbt_aa_872, "devices_test.mbt:411") }
-  { let __mbt_aa_873 = t.find("已在电视上允许，验证连接") is Some(_); mbt_compat::assert_true(__mbt_aa_873, "devices_test.mbt:412") }
-  { let __mbt_aa_874 = t.audit(); if !(__mbt_aa_874 == []) { panic("assert_eq failed at devices_test.mbt:413") } }
+  { let __mbt_aa_951 = t.find("配对进度：1/1（局域网 ADB）") is Some(_); mbt_compat::assert_true(__mbt_aa_951, "devices_test.mbt:411") }
+  { let __mbt_aa_952 = t.find("已在电视上允许，验证连接") is Some(_); mbt_compat::assert_true(__mbt_aa_952, "devices_test.mbt:412") }
+  { let __mbt_aa_953 = t.audit(); if !(__mbt_aa_953 == []) { panic("assert_eq failed at devices_test.mbt:413") } }
   let (vx, vy) = mbt_compat::opt_unwrap(t.find_last("已在电视上允许，验证连接"))
   t.tap(vx, vy)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_875 = t.find("给它起个名字") is Some(_); mbt_compat::assert_true(__mbt_aa_875, "devices_test.mbt:417") }
+  { let __mbt_aa_954 = t.find("给它起个名字") is Some(_); mbt_compat::assert_true(__mbt_aa_954, "devices_test.mbt:417") }
   let (ax, ay) = mbt_compat::opt_unwrap(t.find_last("添加设备"))
   t.tap(ax, ay)
   t.run_for(ui::move_most_ms)
   let made = mbt_compat::arr_iter(calls).filter(fn(m) { m.name == "device.add" }).collect()
-  { let __mbt_aa_876 = made.length(); let __mbt_aa_877 = 1; if !(__mbt_aa_876 == __mbt_aa_877) { panic("assert_eq failed at devices_test.mbt:422") } }
-  { let __mbt_aa_878 = settings::text(Some(made[0].params), "kind"); let __mbt_aa_879 = "android_tv"; if !(__mbt_aa_878 == __mbt_aa_879) { panic("assert_eq failed at devices_test.mbt:423") } }
-  { let __mbt_aa_880 = settings::text(Some(made[0].params), "name"); let __mbt_aa_881 = "书房小米盒子"; if !(__mbt_aa_880 == __mbt_aa_881) { panic("assert_eq failed at devices_test.mbt:424") } }
-  { let __mbt_aa_882 = settings::text(Some(made[0].params), "target"); let __mbt_aa_883 = "192.168.1.62"; if !(__mbt_aa_882 == __mbt_aa_883) { panic("assert_eq failed at devices_test.mbt:425") } }
+  { let __mbt_aa_955 = made.length(); let __mbt_aa_956 = 1; if !(__mbt_aa_955 == __mbt_aa_956) { panic("assert_eq failed at devices_test.mbt:422") } }
+  { let __mbt_aa_957 = settings::text(Some(made[0].params), "kind"); let __mbt_aa_958 = "android_tv"; if !(__mbt_aa_957 == __mbt_aa_958) { panic("assert_eq failed at devices_test.mbt:423") } }
+  { let __mbt_aa_959 = settings::text(Some(made[0].params), "name"); let __mbt_aa_960 = "书房小米盒子"; if !(__mbt_aa_959 == __mbt_aa_960) { panic("assert_eq failed at devices_test.mbt:424") } }
+  { let __mbt_aa_961 = settings::text(Some(made[0].params), "target"); let __mbt_aa_962 = "192.168.1.62"; if !(__mbt_aa_961 == __mbt_aa_962) { panic("assert_eq failed at devices_test.mbt:425") } }
 }
 
 ///|
@@ -460,15 +460,15 @@ test "Android TV manual IP probe: probes host, enters pairing, and cancels clean
   let (mx, my) = mbt_compat::opt_unwrap(t.find_last("手动输入 IP"))
   t.tap(mx, my)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_884 = t.find("探测设备") is Some(_); mbt_compat::assert_true(__mbt_aa_884, "devices_test.mbt:447") }
-  { let __mbt_aa_885 = t.audit(); if !(__mbt_aa_885 == []) { panic("assert_eq failed at devices_test.mbt:448") } }
+  { let __mbt_aa_963 = t.find("探测设备") is Some(_); mbt_compat::assert_true(__mbt_aa_963, "devices_test.mbt:447") }
+  { let __mbt_aa_964 = t.audit(); if !(__mbt_aa_964 == []) { panic("assert_eq failed at devices_test.mbt:448") } }
   // Unreachable IP shows inline error
   t.type_text("192.168.1.99")
   t.frame()
   let (px, py) = mbt_compat::opt_unwrap(t.find_last("探测设备"))
   t.tap(px, py)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_886 = t.find("未在局域网内发现安卓电视或盒子") is Some(_); mbt_compat::assert_true(__mbt_aa_886, "devices_test.mbt:455") }
+  { let __mbt_aa_965 = t.find("未在局域网内发现安卓电视或盒子") is Some(_); mbt_compat::assert_true(__mbt_aa_965, "devices_test.mbt:455") }
   // Reachable IP probes and opens pairing panel
   t.click(.TextField, label="例如 192.168.1.52 或 192.168.1.52:5555")
   t.frame()
@@ -479,14 +479,14 @@ test "Android TV manual IP probe: probes host, enters pairing, and cancels clean
   t.tap(px2, py2)
   t.run_for(ui::move_most_ms)
   let probes = mbt_compat::arr_iter(calls).filter(fn(m) { m.name == "device.scan" && settings::text(Some(m.params), "host") == "192.168.1.88" }).collect()
-  { let __mbt_aa_887 = probes.length(); let __mbt_aa_888 = 1; if !(__mbt_aa_887 == __mbt_aa_888) { panic("assert_eq failed at devices_test.mbt:466") } }
-  { let __mbt_aa_889 = t.find("与电视完成配对") is Some(_); mbt_compat::assert_true(__mbt_aa_889, "devices_test.mbt:467") }
+  { let __mbt_aa_966 = probes.length(); let __mbt_aa_967 = 1; if !(__mbt_aa_966 == __mbt_aa_967) { panic("assert_eq failed at devices_test.mbt:466") } }
+  { let __mbt_aa_968 = t.find("与电视完成配对") is Some(_); mbt_compat::assert_true(__mbt_aa_968, "devices_test.mbt:467") }
   // Closing pairing panel cancels active pairing session on station
   t.key(ui::key_escape)
   t.run_for(ui::move_most_ms)
   let cancels = mbt_compat::arr_iter(calls).filter(fn(m) { m.name == "device.pairCancel" }).collect()
-  { let __mbt_aa_890 = cancels.length(); let __mbt_aa_891 = 1; if !(__mbt_aa_890 == __mbt_aa_891) { panic("assert_eq failed at devices_test.mbt:472") } }
-  { let __mbt_aa_892 = settings::text(Some(cancels[0].params), "pairId"); let __mbt_aa_893 = "atv-pair-1"; if !(__mbt_aa_892 == __mbt_aa_893) { panic("assert_eq failed at devices_test.mbt:473") } }
+  { let __mbt_aa_969 = cancels.length(); let __mbt_aa_970 = 1; if !(__mbt_aa_969 == __mbt_aa_970) { panic("assert_eq failed at devices_test.mbt:472") } }
+  { let __mbt_aa_971 = settings::text(Some(cancels[0].params), "pairId"); let __mbt_aa_972 = "atv-pair-1"; if !(__mbt_aa_971 == __mbt_aa_972) { panic("assert_eq failed at devices_test.mbt:473") } }
 }
 
 ///|
@@ -506,7 +506,7 @@ test "Android TV detail: re-pair / add protocol calls device.rebindPair" {
   let (rx, ry) = mbt_compat::opt_unwrap(t.find("补充 / 重配协议"))
   t.tap(rx, ry)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_894 = mbt_compat::arr_iter(calls).filter(fn(m) { m.name == "device.pairStart" }).count(); let __mbt_aa_895 = 1; if !(__mbt_aa_894 == __mbt_aa_895) { panic("assert_eq failed at devices_test.mbt:493") } }
+  { let __mbt_aa_973 = mbt_compat::arr_iter(calls).filter(fn(m) { m.name == "device.pairStart" }).count(); let __mbt_aa_974 = 1; if !(__mbt_aa_973 == __mbt_aa_974) { panic("assert_eq failed at devices_test.mbt:493") } }
   let (sx1, sy1) = mbt_compat::opt_unwrap(t.find_last("跳过此协议"))
   t.tap(sx1, sy1)
   t.run_for(ui::move_most_ms)
@@ -514,9 +514,9 @@ test "Android TV detail: re-pair / add protocol calls device.rebindPair" {
   t.tap(sx2, sy2)
   t.run_for(ui::move_most_ms)
   let rebound = mbt_compat::arr_iter(calls).filter(fn(m) { m.name == "device.rebindPair" }).collect()
-  { let __mbt_aa_896 = rebound.length(); let __mbt_aa_897 = 1; if !(__mbt_aa_896 == __mbt_aa_897) { panic("assert_eq failed at devices_test.mbt:501") } }
-  { let __mbt_aa_898 = settings::text(Some(rebound[0].params), "device"); let __mbt_aa_899 = "4e5f60718293a4b5"; if !(__mbt_aa_898 == __mbt_aa_899) { panic("assert_eq failed at devices_test.mbt:502") } }
-  { let __mbt_aa_900 = settings::text(Some(rebound[0].params), "pairId"); let __mbt_aa_901 = "atv-pair-1"; if !(__mbt_aa_900 == __mbt_aa_901) { panic("assert_eq failed at devices_test.mbt:503") } }
+  { let __mbt_aa_975 = rebound.length(); let __mbt_aa_976 = 1; if !(__mbt_aa_975 == __mbt_aa_976) { panic("assert_eq failed at devices_test.mbt:501") } }
+  { let __mbt_aa_977 = settings::text(Some(rebound[0].params), "device"); let __mbt_aa_978 = "4e5f60718293a4b5"; if !(__mbt_aa_977 == __mbt_aa_978) { panic("assert_eq failed at devices_test.mbt:502") } }
+  { let __mbt_aa_979 = settings::text(Some(rebound[0].params), "pairId"); let __mbt_aa_980 = "atv-pair-1"; if !(__mbt_aa_979 == __mbt_aa_980) { panic("assert_eq failed at devices_test.mbt:503") } }
 }
 
 ///|
@@ -531,7 +531,7 @@ test "小屏 1.3x: Android TV detail and scan panels pass audit without overflow
   let (x, y) = mbt_compat::opt_unwrap(t.find("影音室 Shield TV"))
   t.tap(x, y)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_902 = t.find("NVIDIA Shield TV") is Some(_); mbt_compat::assert_true(__mbt_aa_902, "devices_test.mbt:518") }
-  { let __mbt_aa_903 = t.find("补充 / 重配协议") is Some(_); mbt_compat::assert_true(__mbt_aa_903, "devices_test.mbt:519") }
-  { let __mbt_aa_904 = t.audit(); if !(__mbt_aa_904 == []) { panic("assert_eq failed at devices_test.mbt:520") } }
+  { let __mbt_aa_981 = t.find("NVIDIA Shield TV") is Some(_); mbt_compat::assert_true(__mbt_aa_981, "devices_test.mbt:518") }
+  { let __mbt_aa_982 = t.find("补充 / 重配协议") is Some(_); mbt_compat::assert_true(__mbt_aa_982, "devices_test.mbt:519") }
+  { let __mbt_aa_983 = t.audit(); if !(__mbt_aa_983 == []) { panic("assert_eq failed at devices_test.mbt:520") } }
 }

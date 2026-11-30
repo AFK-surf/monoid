@@ -2,8 +2,8 @@
 // source: service_tab.mbt
 // target: native
 // mbt2pion_commit: 469eaf61f6e45db87f86f474cca88866c2a3e6e8
-// toolchain_lock: 900bb66196e747b62a0e6a8ad9decfc7fbd052045b611f49bc75257e8e21d40b
-// source_commit: 0d0586926c8ffbbaeceb9bec11e7b80322a1b139
+// toolchain_lock: d32ba455e6ec04de2ba67b5f3e9f5aa9b1e991552e8887aefa22b9190446ca50
+// source_commit: 7c9b07d46e09b4bc722dfffe1f4566a9dc88888b
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: b58229ae1c15759a9f9c3df06c374d7968c5c7572e0ca1d7f5557f57c0352806
@@ -66,10 +66,19 @@ fn tab_job(tab : String) -> Option[String] {
 /// Its tab closed: what its page asked of the station stopped, its view gone (web: closePreview), once it is no longer
 /// drawn (the panel shows what it showed as it slides out: sfbase's service_page_held, service_left waiting for the
 /// last node drawing it); opened again before, kept (tab_kept).
-fn tab_let_go(src : sfbase::Source, r : sfbase::ChatRef, tab : String) -> Unit {
+fn tab_let_go(src : sfbase::Source, r : sfbase::ChatRef, tab : String, closing_tab? : Bool) -> Unit {
+  let closing_tab = match closing_tab { Some(__mbt_v) => __mbt_v, None => true }
+
   // (in a window of its own: that window's now, let go of as it closes, tab_window_left)
   if signals::untracked(fn() { sfbase::window_has_tab(r.station, r.session, tab) }) {
     return
+  }
+  let key = tab_hold_key(r, tab)
+  // Mark closing before clearing tab_full so a synchronous signal flush never re-mounts the tab in the side panel.
+  if full_offered(tab) &&
+  !signals::untracked(fn() { held_beside.contains(key) }) &&
+  (closing_tab || signals::untracked(fn() { side_shown(src, r).0.contains(tab) })) {
+    tab_closing.set(key, true)
   }
   // (over the whole window: put away, as it is gone already, closed by what let it go)
   if signals::untracked(fn() { sfbase::tab_full_is(r.station, r.session, tab) }) {
@@ -95,6 +104,7 @@ fn tab_let_go(src : sfbase::Source, r : sfbase::ChatRef, tab : String) -> Unit {
 
 ///|
 fn tab_kept(r : sfbase::ChatRef, tab : String) -> Unit {
+  tab_closing.remove(tab_hold_key(r, tab), loc="src/sfdesk/service_tab.mbt:88:15@stillfail")
   sfbase::tab_viewer_kept(tabs_key(r), tab)
   match tab_job(tab) {
     Some(job) => sfbase::service_left_called_off(r.station, job)
@@ -105,9 +115,10 @@ fn tab_kept(r : sfbase::ChatRef, tab : String) -> Unit {
 ///|
 fn sv_reset() -> Unit {
   jobs_handed.clear()
-  held_beside.clear(loc="src/sfdesk/service_tab.mbt:91:15@stillfail")
-  held_full.clear(loc="src/sfdesk/service_tab.mbt:92:13@stillfail")
-  held_window.clear(loc="src/sfdesk/service_tab.mbt:93:15@stillfail")
+  held_beside.clear(loc="src/sfdesk/service_tab.mbt:99:15@stillfail")
+  held_full.clear(loc="src/sfdesk/service_tab.mbt:100:13@stillfail")
+  held_window.clear(loc="src/sfdesk/service_tab.mbt:101:15@stillfail")
+  tab_closing.clear(loc="src/sfdesk/service_tab.mbt:102:15@stillfail")
   tab_window_srcs.clear()
 }
 
@@ -132,7 +143,7 @@ fn job_handed(station : String, job : String, row : Option[mbt_compat::MbtJson])
 /// Job `job` of `station`: as the core says it (the `job` topic, read), else as the press that opened its tab had it
 /// (job_handed), and the core's error where it found none.
 fn job_now(src : sfbase::Source, station : String, job : String) -> (Option[mbt_compat::MbtJson], Option[mbt_compat::MbtJson]) {
-  let found = src.topic("job", ({ let __mbt_pairs_118_32 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::string(station)), ("id", mbt_compat::MbtJson::string(job))]; mbt_compat::ordered_map_from_array(__mbt_pairs_118_32) })).get().snapshot()
+  let found = src.topic("job", ({ let __mbt_pairs_127_32 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::string(station)), ("id", mbt_compat::MbtJson::string(job))]; mbt_compat::ordered_map_from_array(__mbt_pairs_127_32) })).get().snapshot()
   match (found.value, found.error) {
     (None, None) | (Some(.Null), None) => (mbt_compat::ordered_map_get_mapkey(jobs_handed, sfbase::service_key(station, job)), Option::None)
     (v, e) => (v, e)
@@ -175,7 +186,7 @@ fn service_tab_node(q : view::View, src : sfbase::Source, r : sfbase::ChatRef, j
     }
   }
   q.pick(at_once=true, state, fn(b, what) {
-    b.grow(.Is(1.0), loc="src/sfdesk/service_tab.mbt:169:7@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/service_tab.mbt:169:21@stillfail") |> ignore
+    b.grow(.Is(1.0), loc="src/sfdesk/service_tab.mbt:178:7@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/service_tab.mbt:178:21@stillfail") |> ignore
     match what {
       0 => {
         sv_wait_node(b, fn() { sf::t("common.connecting") })
@@ -195,7 +206,7 @@ fn service_tab_node(q : view::View, src : sfbase::Source, r : sfbase::ChatRef, j
             restarts: settings::number(j, "restarts").to_int(),
             session: settings::text(j, "session"),
           }
-        }, fn() { b.window_w() }, close=close, full=full, round=round, tips=tips, beside=beside, loc="src/sfdesk/service_tab.mbt:180:9@stillfail")
+        }, fn() { b.window_w() }, close=close, full=full, round=round, tips=tips, beside=beside, loc="src/sfdesk/service_tab.mbt:189:9@stillfail")
       }
       _ => {
         sv_said_node(b, fn() {
@@ -204,7 +215,7 @@ fn service_tab_node(q : view::View, src : sfbase::Source, r : sfbase::ChatRef, j
         barred(b)
       }
     }
-  }, loc="src/sfdesk/service_tab.mbt:168:5@stillfail")
+  }, loc="src/sfdesk/service_tab.mbt:177:5@stillfail")
 }
 
 ///|
@@ -221,16 +232,16 @@ fn file_tab_node(q : view::View, src : sfbase::Source, r : sfbase::ChatRef, sess
 ///|
 /// What is said in the page's place in `parent` (sv_said's, Empty, previewMissing): in the middle, muted.
 fn sv_said_node(parent : view::View, words : () -> String) -> Unit {
-  sf::empty_node(parent, fn(b) { sf::words_node(b, words, fn() { sv_said_words }, loc="src/sfdesk/service_tab.mbt:237:34@stillfail") |> ignore }, loc="src/sfdesk/service_tab.mbt:237:3@stillfail")
+  sf::empty_node(parent, fn(b) { sf::words_node(b, words, fn() { sv_said_words }, loc="src/sfdesk/service_tab.mbt:246:34@stillfail") |> ignore }, loc="src/sfdesk/service_tab.mbt:246:3@stillfail")
 }
 
 ///|
 /// What it waits on in the page's place in `parent`: in the middle.
 fn sv_wait_node(parent : view::View, words : () -> String) -> Unit {
   parent.box(fn(b) {
-    sf::style_node(b, fn() { sv_wait }, loc="src/sfdesk/service_tab.mbt:244:5@stillfail")
-    sf::wait_line_node(b, words, loc="src/sfdesk/service_tab.mbt:245:5@stillfail") |> ignore
-  }, loc="src/sfdesk/service_tab.mbt:243:10@stillfail")
+    sf::style_node(b, fn() { sv_wait }, loc="src/sfdesk/service_tab.mbt:253:5@stillfail")
+    sf::wait_line_node(b, words, loc="src/sfdesk/service_tab.mbt:254:5@stillfail") |> ignore
+  }, loc="src/sfdesk/service_tab.mbt:252:10@stillfail")
   |> ignore
 }
 
@@ -240,15 +251,15 @@ fn sv_wait_node(parent : view::View, words : () -> String) -> Unit {
 /// till the station says, nothing.
 fn service_beside_node(v : view::View, src : sfbase::Source, station : String, job : String) -> Unit {
   let src = src.owned_by(v)
-  let found = fn() { src.topic("job", ({ let __mbt_pairs_256_39 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::string(station)), ("id", mbt_compat::MbtJson::string(job))]; mbt_compat::ordered_map_from_array(__mbt_pairs_256_39) })).get().snapshot() }
-  v.grow(.Is(1.0), loc="src/sfdesk/service_tab.mbt:257:5@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/service_tab.mbt:257:19@stillfail") |> ignore
+  let found = fn() { src.topic("job", ({ let __mbt_pairs_265_39 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::string(station)), ("id", mbt_compat::MbtJson::string(job))]; mbt_compat::ordered_map_from_array(__mbt_pairs_265_39) })).get().snapshot() }
+  v.grow(.Is(1.0), loc="src/sfdesk/service_tab.mbt:266:5@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/service_tab.mbt:266:19@stillfail") |> ignore
   v.show(at_once=true, fn() {
     let f = found()
     settings::text(f.value, "session") == "" && f.error is Some(_)
   }, fn(b) {
-    b.grow(.Is(1.0), loc="src/sfdesk/service_tab.mbt:262:7@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/service_tab.mbt:262:21@stillfail") |> ignore
+    b.grow(.Is(1.0), loc="src/sfdesk/service_tab.mbt:271:7@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/service_tab.mbt:271:21@stillfail") |> ignore
     sv_said_node(b, fn() { sfbase::svc("android-chat.preview.notFound", args=[("error", settings::text(found().error, "message"))]) })
-  }, loc="src/sfdesk/service_tab.mbt:258:5@stillfail")
+  }, loc="src/sfdesk/service_tab.mbt:267:5@stillfail")
 }
 
 ///|
@@ -265,7 +276,7 @@ fn beside_follow(v : view::View, src : sfbase::Source) -> Unit {
   v.reacts(fn() {
     { let __mbt_scrut_36 = (sfbase::app.nav.top()); match __mbt_scrut_36 {
       .Service(station, job) => { let p = __mbt_scrut_36; {
-        let session = settings::text(src.topic("job", ({ let __mbt_pairs_282_47 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::string(station)), ("id", mbt_compat::MbtJson::string(job))]; mbt_compat::ordered_map_from_array(__mbt_pairs_282_47) })).get().value, "session")
+        let session = settings::text(src.topic("job", ({ let __mbt_pairs_291_47 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::string(station)), ("id", mbt_compat::MbtJson::string(job))]; mbt_compat::ordered_map_from_array(__mbt_pairs_291_47) })).get().value, "session")
         Some((p, session, if session == "" { ([], "") } else { tabs_of(station, session) }))
       } }
       .History(r, _, _) => { let p = __mbt_scrut_36; Some((p, "", side_now(src, r))) }

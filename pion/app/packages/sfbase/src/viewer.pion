@@ -2,11 +2,11 @@
 // source: viewer.mbt
 // target: native
 // mbt2pion_commit: 469eaf61f6e45db87f86f474cca88866c2a3e6e8
-// toolchain_lock: 900bb66196e747b62a0e6a8ad9decfc7fbd052045b611f49bc75257e8e21d40b
-// source_commit: 0d0586926c8ffbbaeceb9bec11e7b80322a1b139
+// toolchain_lock: d32ba455e6ec04de2ba67b5f3e9f5aa9b1e991552e8887aefa22b9190446ca50
+// source_commit: 7c9b07d46e09b4bc722dfffe1f4566a9dc88888b
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 529f8f26735bccc1c6961adfd44302edba70ceab9dcb8c59d14833c6a65ac908
+// abi-sha256: fd3ba25d588703543ca4becd53d50933fe00e4c35e1a3fa3ce8bdd786f85592c
 
 import "codec"
 import "dmath"
@@ -474,7 +474,7 @@ fn first_frame_by(v : view::View, id : String, name : String, size : Double, ope
     if n > 0 {
       pv_first_shown.set(id, n)
     } else {
-      pv_first_shown.remove(id)
+      pv_first_unshown(id)
     }
   })
   |> ignore
@@ -495,8 +495,8 @@ fn first_frame_by(v : view::View, id : String, name : String, size : Double, ope
       return picture
     }
     f.view = Some(n)
-    v.at_moment(v.cause_at(), fn() { n.grab_frame(0.0) }, loc="src/sfbase/viewer.mbt:573:7@stillfail") |> ignore
   }
+  pv_first_arm(v, id)
   // (its decoder's wait, as it stands: let go as another is set or it is settled)
   let stall : mbt_compat::Ref[() -> Unit] = mbt_compat::ref_new(fn() { })
   let waiting = fn() {
@@ -3308,7 +3308,7 @@ pub fn file_viewer_reset() -> Unit {
   pv_frames_used.clear()
   pv_frames_tick.v = 0
   pv_frames_gone.clear()
-  pv_first.clear()
+  pv_first_clear()
   pv_first_used.clear()
   pv_first_shown.clear()
   pv_first_n.v = 0
@@ -3514,6 +3514,47 @@ pub fn Viewer::reveal_saved(self : Viewer) -> Unit {
   if !reveal_here_ok(at, self.file.name) {
     forget_saved(self.saved_key(), at)
   }
+}
+
+///|
+/// The last thumbnail node showing `id` went away: if its first-frame grab has not settled yet, close its native player
+/// and drop the unfinished entry so the host does not leak a hidden player and a later mount grabs anew.
+fn pv_first_unshown(id : String) -> Unit {
+  pv_first_shown.remove(id)
+  if mbt_compat::ordered_map_get_mapkey(pv_first, id) is Some(f) && f.view is Some(view) {
+    f.view = Option::None
+    view.close()
+    if f.picture == "" {
+      pv_first.remove(id)
+      pv_first_used.remove(id)
+    }
+  }
+}
+
+///|
+/// Arm a first-frame grab for `id` on `v` if its native player is still open and has not started grabbing yet.
+/// Arming per mounted node guarantees a second node still triggers the grab if the first unmounts before `at_moment`.
+fn pv_first_arm(v : view::View, id : String) -> Unit {
+  if mbt_compat::ordered_map_get_mapkey(pv_first, id) is Some(f) && f.view is Some(n) && !n.grabbing() {
+    v.at_moment(v.cause_at(), fn() {
+      if mbt_compat::ordered_map_get_mapkey(pv_first, id) is Some(cur) && cur.view is Some(m) && physical_equal(m, n) && !n.grabbing() {
+        n.grab_frame(0.0)
+      }
+    }, loc="src/sfbase/viewer.mbt:3729:7@stillfail")
+    |> ignore
+  }
+}
+
+///|
+/// Close any in-flight first-frame native players before clearing `pv_first` on reset.
+fn pv_first_clear() -> Unit {
+  { let __mbt_mit_3577 = mbt_compat::ordered_map_iter_lazy(pv_first); while true { match (__mbt_mit_3577.next)() { Some((_, f)) => {
+    if f.view is Some(view) {
+      f.view = Option::None
+      view.close()
+    }
+  }, None => break } } }
+  pv_first.clear()
 }
 fn __mbt_local_Viewer__read_whole_next_5(__mbt_cap_5_done : (Result[Bytes, mbt_compat::MbtJson]) -> Unit, __mbt_cap_5_got : mbt_compat::Ref[Int], __mbt_cap_5_parts : Array[Bytes], __mbt_cap_5_self : Viewer, __mbt_cap_5_src : Source) -> Unit {
   __mbt_cap_5_self.read_part(__mbt_cap_5_src, __mbt_cap_5_got.v.to_double(), drive_part, "file", fn(r) {

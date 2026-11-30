@@ -2,8 +2,8 @@
 // source: files_station_summary_test.mbt
 // target: native
 // mbt2pion_commit: 469eaf61f6e45db87f86f474cca88866c2a3e6e8
-// toolchain_lock: 900bb66196e747b62a0e6a8ad9decfc7fbd052045b611f49bc75257e8e21d40b
-// source_commit: 0d0586926c8ffbbaeceb9bec11e7b80322a1b139
+// toolchain_lock: d32ba455e6ec04de2ba67b5f3e9f5aa9b1e991552e8887aefa22b9190446ca50
+// source_commit: 7c9b07d46e09b4bc722dfffe1f4566a9dc88888b
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: fa6a2a06864247775f809597d16680f796f1b3f6f5a19cb271d296353d191ba7
@@ -22,6 +22,6 @@ test "a station with a home offers all its files without listing old pins" {
   let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=390.0, h=2400.0, platform=2, loc="src/sfapp_pages_test/files_station_summary_test.mbt:7:23@stillfail")
   sfbase::open_setting("station:ws1/st1")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_1610 = t.find("打开文件") is Some(_); let __mbt_aa_1611 : String = "all files remain reachable"; if !(__mbt_aa_1610) { panic("assertion failed at files_station_summary_test.mbt:10: " + __mbt_aa_1611) } }
-  { let __mbt_aa_1612 = t.find("/Users/lin/文档") is Option::None; let __mbt_aa_1613 : String = "old pins are not the station's file list"; if !(__mbt_aa_1612) { panic("assertion failed at files_station_summary_test.mbt:11: " + __mbt_aa_1613) } }
+  { let __mbt_aa_1705 = t.find("打开文件") is Some(_); let __mbt_aa_1706 : String = "all files remain reachable"; if !(__mbt_aa_1705) { panic("assertion failed at files_station_summary_test.mbt:10: " + __mbt_aa_1706) } }
+  { let __mbt_aa_1707 = t.find("/Users/lin/文档") is Option::None; let __mbt_aa_1708 : String = "old pins are not the station's file list"; if !(__mbt_aa_1707) { panic("assertion failed at files_station_summary_test.mbt:11: " + __mbt_aa_1708) } }
 }

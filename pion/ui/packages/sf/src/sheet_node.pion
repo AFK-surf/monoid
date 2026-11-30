@@ -2,8 +2,8 @@
 // source: sheet_node.mbt
 // target: native
 // mbt2pion_commit: 469eaf61f6e45db87f86f474cca88866c2a3e6e8
-// toolchain_lock: 900bb66196e747b62a0e6a8ad9decfc7fbd052045b611f49bc75257e8e21d40b
-// source_commit: 0d0586926c8ffbbaeceb9bec11e7b80322a1b139
+// toolchain_lock: d32ba455e6ec04de2ba67b5f3e9f5aa9b1e991552e8887aefa22b9190446ca50
+// source_commit: 7c9b07d46e09b4bc722dfffe1f4566a9dc88888b
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 017c497e9cbb436c37052dc9691700691f1556d4a495ffdc51400e42a5fdf913
@@ -1369,9 +1369,9 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
                   }
                 }
                 // (iOS 27 concentric sheet header: 44pt circular Liquid Glass `<` at top-left (16, 16) when stepped,
-                // centered 17pt title right under the grabber at y_mid = 38pt, and 44pt circular Liquid Glass `×`
-                // overlaid at top-right (sw - 60, 16) matching `steps_centred_node` so wrapped titles clear the close
-                // key without false beside-row squeeze)
+                // centered 17pt title right under the grabber at y_mid = 38pt, and, only when stepped, 44pt circular
+                // Liquid Glass `×` overlaid at top-right (sw - 60, 16) matching `steps_centred_node` so wrapped titles
+                // clear the close key without false beside-row squeeze; a root sheet has neither key)
                 let bar_row = fn(r : view::View, stepped : Bool) {
                   let has_custom_end = x.nodes.head_end is Some(_)
                   style_node(r, fn() { sheet_bar_row_style(r, stepped, has_custom_end) }, loc="src/controls/sheet_node.mbt:1387:21@ui")
@@ -1397,12 +1397,15 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
                       f(e)
                     }, loc="src/controls/sheet_node.mbt:1405:27@ui")
                     |> ignore
-                    None =>
+                    // (`×` only beside a `<`: a root sheet closes by its grabber, a press outside and the back)
+                    // (`×` only beside a `<`: a root sheet closes by its grabber, a press outside and the back)
+                    None if stepped =>
                     r.box(fn(o) {
-                      o.over(.Is(true), edges=(Option::None, Some(0.0), Some(sheet_step_key_at), Option::None), loc="src/controls/sheet_node.mbt:1412:29@ui") |> ignore
-                      sheet_close_key_node(o, cancel, loc="src/controls/sheet_node.mbt:1413:27@ui") |> ignore
-                    }, loc="src/controls/sheet_node.mbt:1411:27@ui")
+                      o.over(.Is(true), edges=(Option::None, Some(0.0), Some(sheet_step_key_at), Option::None), loc="src/controls/sheet_node.mbt:1413:29@ui") |> ignore
+                      sheet_close_key_node(o, cancel, loc="src/controls/sheet_node.mbt:1414:27@ui") |> ignore
+                    }, loc="src/controls/sheet_node.mbt:1412:27@ui")
                     |> ignore
+                    None => ()
                   }
                 }
                 // (what heads itself where it says so on a sheet too)
@@ -1410,35 +1413,35 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
                 let stepped = k != 0 || step_back is Some(_)
                 let has_end = x.nodes.head_end is Some(_)
                 if stepped && !heads {
-                  page.box(fn(r) { bar_row(r, true) }, loc="src/controls/sheet_node.mbt:1423:26@ui") |> ignore
+                  page.box(fn(r) { bar_row(r, true) }, loc="src/controls/sheet_node.mbt:1425:26@ui") |> ignore
                 } else if heads {
                   ()
                 } else if x.live is Some(_) {
                   page.show(fn() { now().0 != "" }, fn(r) {
                     if has_end { title_row(r) } else { bar_row(r, false) }
-                  }, loc="src/controls/sheet_node.mbt:1427:26@ui")
+                  }, loc="src/controls/sheet_node.mbt:1429:26@ui")
                 } else if x.title != "" {
                   page.box(fn(r) {
                     if has_end { title_row(r) } else { bar_row(r, false) }
-                  }, loc="src/controls/sheet_node.mbt:1431:26@ui")
+                  }, loc="src/controls/sheet_node.mbt:1433:26@ui")
                   |> ignore
                 }
                 // (what it says, under its title, as it is now)
                 let said = fn(s : view::View) {
                   s.show(fn() { now().2 != "" }, fn(w) {
-                    style_node(w, fn() { sheet_lead_at }, loc="src/controls/sheet_node.mbt:1439:23@ui")
-                    words_node(w, fn() { now().2 }, fn() { sheet_lead }, loc="src/controls/sheet_node.mbt:1440:23@ui") |> ignore
-                  }, loc="src/controls/sheet_node.mbt:1438:23@ui")
+                    style_node(w, fn() { sheet_lead_at }, loc="src/controls/sheet_node.mbt:1441:23@ui")
+                    words_node(w, fn() { now().2 }, fn() { sheet_lead }, loc="src/controls/sheet_node.mbt:1442:23@ui") |> ignore
+                  }, loc="src/controls/sheet_node.mbt:1440:23@ui")
                 }
                 // what it holds, scrolling where the sheet is short of room for it; a share of the window tall, filling
                 // the room it leaves, laid out in it (sheet_capped_room: its words as far in as a sheet's, sheet_step's)
                 if capped {
                   body_box(page, true, false, shows, fn(b) {
-                    b.grow(.Is(1.0), loc="src/controls/sheet_node.mbt:1447:25@ui").shrink(.Is(1.0), loc="src/controls/sheet_node.mbt:1447:39@ui").min_height(.Is(Some(0.0)), loc="src/controls/sheet_node.mbt:1447:55@ui") |> ignore
+                    b.grow(.Is(1.0), loc="src/controls/sheet_node.mbt:1449:25@ui").shrink(.Is(1.0), loc="src/controls/sheet_node.mbt:1449:39@ui").min_height(.Is(Some(0.0)), loc="src/controls/sheet_node.mbt:1449:55@ui") |> ignore
                     said(b)
                     b.box(fn(col) {
-                      style_node(col, fn() { sheet_capped_room }, loc="src/controls/sheet_node.mbt:1450:25@ui")
-                      col.min_height(.Is(Some(0.0)), loc="src/controls/sheet_node.mbt:1451:29@ui") |> ignore
+                      style_node(col, fn() { sheet_capped_room }, loc="src/controls/sheet_node.mbt:1452:25@ui")
+                      col.min_height(.Is(Some(0.0)), loc="src/controls/sheet_node.mbt:1453:29@ui") |> ignore
                       // (laid out as the host's sheet lays out a capped panel's body: narrow, its words a sheet's own in,
                       // sheet_step's; sheet_capped_room: none in from its sides)
                       panel_in_lend(col, .Narrow, sheet_panel_sides, sides=0.0, round_foot=fn() { sheet_float_t(col) })
@@ -1447,13 +1450,13 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
                       // seen, where it shows, panel_reshaped_node)
                       col.lends(panel_reshape_lent, page_reshaped) |> ignore
                       (x.nodes.body)(col, close)
-                    }, loc="src/controls/sheet_node.mbt:1449:25@ui")
+                    }, loc="src/controls/sheet_node.mbt:1451:25@ui")
                     |> ignore
                   })
                 } else {
                   body_box(page, false, true, shows, fn(b) {
                     let scroll = view::Scroll::new()
-                    b.shrink(.Is(1.0), loc="src/controls/sheet_node.mbt:1466:25@ui").min_height(.Is(Some(0.0)), loc="src/controls/sheet_node.mbt:1466:41@ui") |> ignore
+                    b.shrink(.Is(1.0), loc="src/controls/sheet_node.mbt:1468:25@ui").min_height(.Is(Some(0.0)), loc="src/controls/sheet_node.mbt:1468:41@ui") |> ignore
                     b.scrolls(scroll, slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), fn(s) {
                       said(s)
                       // (in from its sides as the host's sheet has a panel's: a form a share of the window tall laying
@@ -1477,10 +1480,10 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
                         sheet_panel
                       }
                       s.box(fn(col) {
-                        style_node(col, fn() { room }, loc="src/controls/sheet_node.mbt:1490:27@ui")
+                        style_node(col, fn() { room }, loc="src/controls/sheet_node.mbt:1492:27@ui")
                         // (holding nothing laid out, none of its room: its title and what it says straight over its
                         // foot, as the old sheet's body's box gone_empty)
-                        col.gone_empty(.Is(true), loc="src/controls/sheet_node.mbt:1493:31@ui") |> ignore
+                        col.gone_empty(.Is(true), loc="src/controls/sheet_node.mbt:1495:31@ui") |> ignore
                         // (laid out as the host's sheet lays out a panel's body, sheet_step's: narrow; its words what a
                         // sheet's rows leave of its words' in one a press opened, its rows out to its words' in one opened
                         // by nothing)
@@ -1495,11 +1498,11 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
                         // (what it holds come to another height for a cause of its own: panel_reshaped_node)
                         col.lends(panel_reshape_lent, page_reshaped) |> ignore
                         (x.nodes.body)(col, close)
-                      }, loc="src/controls/sheet_node.mbt:1489:27@ui")
+                      }, loc="src/controls/sheet_node.mbt:1491:27@ui")
                       |> ignore
                     })
-                    .clips(.By(fn() { scroll.goes() }), loc="src/controls/sheet_node.mbt:1519:24@ui")
-                    .bounds_input(.By(fn() { scroll.goes() }), loc="src/controls/sheet_node.mbt:1520:24@ui")
+                    .clips(.By(fn() { scroll.goes() }), loc="src/controls/sheet_node.mbt:1521:24@ui")
+                    .bounds_input(.By(fn() { scroll.goes() }), loc="src/controls/sheet_node.mbt:1522:24@ui")
                     |> ignore
                   })
                 }
@@ -1507,9 +1510,9 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
                   Some(f) => {
                     if x.ruled {
                       page.box(fn(r) {
-                        style_node(r, fn() { sheet_foot_rule }, loc="src/controls/sheet_node.mbt:1528:27@ui")
+                        style_node(r, fn() { sheet_foot_rule }, loc="src/controls/sheet_node.mbt:1530:27@ui")
                         foot_stays(r, shows, own_height)
-                      }, loc="src/controls/sheet_node.mbt:1527:30@ui")
+                      }, loc="src/controls/sheet_node.mbt:1529:30@ui")
                       |> ignore
                     }
                     page.box(fn(row) {
@@ -1530,13 +1533,13 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
                         } else {
                           base
                         }
-                      }, loc="src/controls/sheet_node.mbt:1534:25@ui")
+                      }, loc="src/controls/sheet_node.mbt:1536:25@ui")
                       foot_stays(row, shows, own_height)
                       // (its buttons across it, each its share, in a thumb's reach: the host's sheet's foot_fills; where they have not the
                       // room each as wide as its words, a line each, as the old foot's flow and line_gap: ask_foot_lines)
-                      row.lends(foot_fills_lent, true).wraps(.Is(Some(ask_foot_lines())), loc="src/controls/sheet_node.mbt:1555:58@ui").wraps_at_least(.Is(true), loc="src/controls/sheet_node.mbt:1555:92@ui") |> ignore
+                      row.lends(foot_fills_lent, true).wraps(.Is(Some(ask_foot_lines())), loc="src/controls/sheet_node.mbt:1557:58@ui").wraps_at_least(.Is(true), loc="src/controls/sheet_node.mbt:1557:92@ui") |> ignore
                       f(row, close)
-                    }, loc="src/controls/sheet_node.mbt:1533:28@ui")
+                    }, loc="src/controls/sheet_node.mbt:1535:28@ui")
                     |> ignore
                   }
                   None => ()
@@ -1546,7 +1549,7 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
             }, loc="src/controls/sheet_node.mbt:1190:17@ui")
             |> ignore
             // (under it, the navigation bar's room: sheet_foot)
-            col.box(fn(nav) { nav.height(.By(fn() { Some(ui::system_bars().bottom * (1.0 - sheet_float_t(nav))) }), loc="src/controls/sheet_node.mbt:1568:35@ui") |> ignore }, loc="src/controls/sheet_node.mbt:1568:17@ui") |> ignore
+            col.box(fn(nav) { nav.height(.By(fn() { Some(ui::system_bars().bottom * (1.0 - sheet_float_t(nav))) }), loc="src/controls/sheet_node.mbt:1570:35@ui") |> ignore }, loc="src/controls/sheet_node.mbt:1570:17@ui") |> ignore
           }, loc="src/controls/sheet_node.mbt:1157:15@ui")
           |> ignore
         }, loc="src/controls/sheet_node.mbt:1142:15@ui")
@@ -1554,14 +1557,14 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
         // (stepped back under a sheet over it: dimmed all over as far as it has gone, the host's sheet_veil_at)
         sheet.box(fn(v) {
           v
-          .over(.Is(true), loc="src/controls/sheet_node.mbt:1576:12@ui")
-          .radius(.Is(dialog_r), loc="src/controls/sheet_node.mbt:1577:12@ui")
+          .over(.Is(true), loc="src/controls/sheet_node.mbt:1578:12@ui")
+          .radius(.Is(dialog_r), loc="src/controls/sheet_node.mbt:1579:12@ui")
           .shown_by(sheet, fn(h) { sheet_float_drawn(v, h, true) })
           // (none of it drawn while it dims nothing)
-          .alpha(.By(fn() { if recede.shown(layer) > 0.0 { 1.0 } else { 0.0 } }), loc="src/controls/sheet_node.mbt:1580:12@ui")
-          .ground(.By(fn() { ui::alpha(sheet_scrim, recede.shown(layer)) }), loc="src/controls/sheet_node.mbt:1581:12@ui")
+          .alpha(.By(fn() { if recede.shown(layer) > 0.0 { 1.0 } else { 0.0 } }), loc="src/controls/sheet_node.mbt:1582:12@ui")
+          .ground(.By(fn() { ui::alpha(sheet_scrim, recede.shown(layer)) }), loc="src/controls/sheet_node.mbt:1583:12@ui")
           |> ignore
-        }, loc="src/controls/sheet_node.mbt:1574:15@ui")
+        }, loc="src/controls/sheet_node.mbt:1576:15@ui")
         |> ignore
         |> ignore
       }, loc="src/controls/sheet_node.mbt:824:13@ui")
@@ -1589,7 +1592,7 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
         headless::OverlayDismiss::Escape | headless::OverlayDismiss::Back => page_back()
         headless::OverlayDismiss::Outside => false
       }
-    }, in_node=true, fn(_, ov) { ov_ref.v = Some(ov) }, loc="src/controls/sheet_node.mbt:1597:7@ui")
+    }, in_node=true, fn(_, ov) { ov_ref.v = Some(ov) }, loc="src/controls/sheet_node.mbt:1599:7@ui")
     |> ignore
     layer.on_drag(fn(d) {
       if d.kind == .Down && ov_ref.v is Some(ov) && signals::untracked(fn() { ov.is_top() }) {
@@ -1865,12 +1868,12 @@ fn corner_pill_key_node(parent : view::View, icon : String, label : () -> String
   bar_pill_group_node(loc=loc, parent, height=side, pad=0.0, gap=0.0, fn(pill) {
     let btn = headless::button(made_for=loc, pill, label, fn(_) { press() }, fn(k, b) {
       k
-      .width(.Is(Some(side)), loc="src/controls/sheet_node.mbt:1911:8@ui")
-      .height(.Is(Some(side)), loc="src/controls/sheet_node.mbt:1912:8@ui")
-      .radius(.Is(side / 2.0), loc="src/controls/sheet_node.mbt:1913:8@ui")
-      .lines_up(.Is(Some(.Middle)), loc="src/controls/sheet_node.mbt:1914:8@ui")
-      .lies_along(.Is(.Middle), loc="src/controls/sheet_node.mbt:1915:8@ui")
-      .focus_ring(.Is(Some((-1.5, -1.5, 0L))), loc="src/controls/sheet_node.mbt:1916:8@ui")
+      .width(.Is(Some(side)), loc="src/controls/sheet_node.mbt:1913:8@ui")
+      .height(.Is(Some(side)), loc="src/controls/sheet_node.mbt:1914:8@ui")
+      .radius(.Is(side / 2.0), loc="src/controls/sheet_node.mbt:1915:8@ui")
+      .lines_up(.Is(Some(.Middle)), loc="src/controls/sheet_node.mbt:1916:8@ui")
+      .lies_along(.Is(.Middle), loc="src/controls/sheet_node.mbt:1917:8@ui")
+      .focus_ring(.Is(Some((-1.5, -1.5, 0L))), loc="src/controls/sheet_node.mbt:1918:8@ui")
       |> ignore
       hover_ground_node(k, color=fn() {
         if k.press_shown() {
@@ -1881,8 +1884,8 @@ fn corner_pill_key_node(parent : view::View, icon : String, label : () -> String
       })
       rippled_look(loc=loc, k, .Is(side / 2.0), fn() { b.press() }, ink=fn() { bar_pill_press_ink(solid=k.glass_solid()) }, pointer=true)
       bind_pill_press(k)
-      icon_node(k, icon, icon_size, .By(fn() { theme().p.text }), weighed=true, loc="src/controls/sheet_node.mbt:1930:7@ui") |> ignore
-    }, loc="src/controls/sheet_node.mbt:1909:15@ui")
+      icon_node(k, icon, icon_size, .By(fn() { theme().p.text }), weighed=true, loc="src/controls/sheet_node.mbt:1932:7@ui") |> ignore
+    }, loc="src/controls/sheet_node.mbt:1911:15@ui")
     if !tab_stop {
       btn.tab_stop(.Is(false)) |> ignore
     }

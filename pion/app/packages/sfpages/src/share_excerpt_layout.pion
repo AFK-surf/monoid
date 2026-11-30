@@ -2,11 +2,11 @@
 // source: share_excerpt_layout.mbt
 // target: native
 // mbt2pion_commit: 469eaf61f6e45db87f86f474cca88866c2a3e6e8
-// toolchain_lock: 900bb66196e747b62a0e6a8ad9decfc7fbd052045b611f49bc75257e8e21d40b
-// source_commit: 0d0586926c8ffbbaeceb9bec11e7b80322a1b139
+// toolchain_lock: d32ba455e6ec04de2ba67b5f3e9f5aa9b1e991552e8887aefa22b9190446ca50
+// source_commit: 7c9b07d46e09b4bc722dfffe1f4566a9dc88888b
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 550d5d9b2d81a7b3a8a15342eefee6a68cfa4e89ae917faec7129938732c0633
+// abi-sha256: 9ba10df97a4a8213ecc1fb43eb964cece27f5b68abcf4d703a5dc4f9dcbf05d8
 
 import "mbt_compat"
 import "settings"
@@ -254,7 +254,7 @@ fn excerpt_trim_start(chars : Array[Char], start : Int) -> String {
   while s < chars.length() && excerpt_is_space(chars[s]) {
     s += 1
   }
-  mbt_compat::str_from_char_array(({ let __mbt_sl_231 = chars; mbt_compat::array_slice_clamp(__mbt_sl_231, s, __mbt_sl_231.length()) }))
+  mbt_compat::str_from_char_array(({ let __mbt_sl_234 = chars; mbt_compat::array_slice_clamp(__mbt_sl_234, s, __mbt_sl_234.length()) }))
 }
 
 ///|
@@ -572,7 +572,7 @@ pub fn plan_excerpt_cards(payload : ExcerptPayload, requested : ExcerptMode) -> 
 fn excerpt_md_span(j : mbt_compat::MbtJson, text : String) -> Option[String] {
   match j {
     mbt_compat::MbtJson::String(s) => Some(s)
-    __mbt_mc_235 => match __mbt_mc_235 { mbt_compat::MbtJson::Array(__mbt_ap_234) => if __mbt_ap_234.length() == 2 { let __mbt_el_236 = __mbt_ap_234[0]; let __mbt_el_237 = __mbt_ap_234[1]; match (__mbt_el_236, __mbt_el_237) { (mbt_compat::MbtJson::Number(__mbt_pb_a_232, _), mbt_compat::MbtJson::Number(__mbt_pb_b_233, _)) => if ({ let a = __mbt_pb_a_232; let b = __mbt_pb_b_233; a >= 0.0 && b >= a && b <= mbt_compat::utf16_len(text).to_double() }) { { let a = __mbt_pb_a_232; let b = __mbt_pb_b_233; Some(mbt_compat::str_to_owned(mbt_compat::str_clamped_view(text, start=a.to_int(), end=b.to_int()))) } } else { match __mbt_mc_235 { _ => Option::None } }, _ => match __mbt_mc_235 { _ => Option::None } } } else { match __mbt_mc_235 { _ => Option::None } }, _ => match __mbt_mc_235 { _ => Option::None } }
+    __mbt_mc_238 => match __mbt_mc_238 { mbt_compat::MbtJson::Array(__mbt_ap_237) => if __mbt_ap_237.length() == 2 { let __mbt_el_239 = __mbt_ap_237[0]; let __mbt_el_240 = __mbt_ap_237[1]; match (__mbt_el_239, __mbt_el_240) { (mbt_compat::MbtJson::Number(__mbt_pb_a_235, _), mbt_compat::MbtJson::Number(__mbt_pb_b_236, _)) => if ({ let a = __mbt_pb_a_235; let b = __mbt_pb_b_236; a >= 0.0 && b >= a && b <= mbt_compat::utf16_len(text).to_double() }) { { let a = __mbt_pb_a_235; let b = __mbt_pb_b_236; Some(mbt_compat::str_to_owned(mbt_compat::str_clamped_view(text, start=a.to_int(), end=b.to_int()))) } } else { match __mbt_mc_238 { _ => Option::None } }, _ => match __mbt_mc_238 { _ => Option::None } } } else { match __mbt_mc_238 { _ => Option::None } }, _ => match __mbt_mc_238 { _ => Option::None } }
   }
 }
 
@@ -756,7 +756,7 @@ fn excerpt_locate_start(paragraphs : Array[String], before_hint : String, needle
     let cs = mbt_compat::str_scalars(before_hint)
     let max_n = if cs.length() < 24 { cs.length() } else { 24 }
     for let mut n = max_n; n >= 1; n = n - 1 {
-      let tail = mbt_compat::str_from_char_array(({ let __mbt_sl_238 = cs; mbt_compat::array_slice_clamp(__mbt_sl_238, cs.length() - n, __mbt_sl_238.length()) }))
+      let tail = mbt_compat::str_from_char_array(({ let __mbt_sl_241 = cs; mbt_compat::array_slice_clamp(__mbt_sl_241, cs.length() - n, __mbt_sl_241.length()) }))
       let pat = tail + needle
       for pi in 0..<paragraphs.length() {
         if mbt_compat::str_find(paragraphs[pi], pat) is Some(i) {

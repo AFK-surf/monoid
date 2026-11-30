@@ -2,11 +2,11 @@
 // source: resources_node.mbt
 // target: native
 // mbt2pion_commit: 469eaf61f6e45db87f86f474cca88866c2a3e6e8
-// toolchain_lock: 900bb66196e747b62a0e6a8ad9decfc7fbd052045b611f49bc75257e8e21d40b
-// source_commit: 0d0586926c8ffbbaeceb9bec11e7b80322a1b139
+// toolchain_lock: d32ba455e6ec04de2ba67b5f3e9f5aa9b1e991552e8887aefa22b9190446ca50
+// source_commit: 7c9b07d46e09b4bc722dfffe1f4566a9dc88888b
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 550d5d9b2d81a7b3a8a15342eefee6a68cfa4e89ae917faec7129938732c0633
+// abi-sha256: 9ba10df97a4a8213ecc1fb43eb964cece27f5b68abcf4d703a5dc4f9dcbf05d8
 
 import "mbt_compat"
 import "settings"
@@ -124,7 +124,7 @@ fn rs_figures_node(r : view::View, core : settings::Core, address : String, v : 
     }, loc="src/sfpages/resources_node.mbt:98:9@stillfail")
     |> ignore
     bar.box(fn(slot) {
-      sf::segmented_node(slot, fn() { [sf::t("web-main.resources.grouped"), sf::t("web-main.resources.flat")] }, fn() { if shown().flat { 1 } else { 0 } }, fn(i) { rs_shown.put(address, { let __mbt_su_b_209 : RsShown = rs_shown_of(address); RsShown::{ kind: __mbt_su_b_209.kind, flat: i == 1, by: __mbt_su_b_209.by, open: __mbt_su_b_209.open, opened: __mbt_su_b_209.opened } }) }, loc="src/sfpages/resources_node.mbt:113:7@stillfail")
+      sf::segmented_node(slot, fn() { [sf::t("web-main.resources.grouped"), sf::t("web-main.resources.flat")] }, fn() { if shown().flat { 1 } else { 0 } }, fn(i) { rs_shown.put(address, { let __mbt_su_b_212 : RsShown = rs_shown_of(address); RsShown::{ kind: __mbt_su_b_212.kind, flat: i == 1, by: __mbt_su_b_212.by, open: __mbt_su_b_212.open, opened: __mbt_su_b_212.opened } }) }, loc="src/sfpages/resources_node.mbt:113:7@stillfail")
     }, loc="src/sfpages/resources_node.mbt:112:9@stillfail")
     |> ignore
   }, loc="src/sfpages/resources_node.mbt:94:5@stillfail")
@@ -516,9 +516,9 @@ fn rs_row_key(r : RsRow) -> String {
 fn rs_row_of_key(key : String) -> Option[RsRow] {
   let parts : Array[String] = mbt_compat::arr_to_array(mbt_compat::arr_map(key.split("\u{0}"), fn(p) { mbt_compat::str_to_owned(p) }))
   match parts {
-    __mbt_ap_210 if __mbt_ap_210.length() == 2 && (match (__mbt_ap_210[0], __mbt_ap_210[1]) { ("processes/g", k) => true, _ => false }) => match (__mbt_ap_210[0], __mbt_ap_210[1]) { ("processes/g", k) => Some(.RsGroup(k)), _ => panic("unreachable") }
-    __mbt_ap_211 if __mbt_ap_211.length() == 3 && (match (__mbt_ap_211[0], __mbt_ap_211[1], __mbt_ap_211[2]) { ("processes/u", g, k) => true, _ => false }) => match (__mbt_ap_211[0], __mbt_ap_211[1], __mbt_ap_211[2]) { ("processes/u", g, k) => Some(.RsUnder(g, k)), _ => panic("unreachable") }
-    __mbt_ap_212 if __mbt_ap_212.length() == 3 && (match (__mbt_ap_212[0], __mbt_ap_212[1], __mbt_ap_212[2]) { ("processes/f", g, k) => true, _ => false }) => match (__mbt_ap_212[0], __mbt_ap_212[1], __mbt_ap_212[2]) { ("processes/f", g, k) => Some(.RsFlat(g, k)), _ => panic("unreachable") }
+    __mbt_ap_213 if __mbt_ap_213.length() == 2 && (match (__mbt_ap_213[0], __mbt_ap_213[1]) { ("processes/g", k) => true, _ => false }) => match (__mbt_ap_213[0], __mbt_ap_213[1]) { ("processes/g", k) => Some(.RsGroup(k)), _ => panic("unreachable") }
+    __mbt_ap_214 if __mbt_ap_214.length() == 3 && (match (__mbt_ap_214[0], __mbt_ap_214[1], __mbt_ap_214[2]) { ("processes/u", g, k) => true, _ => false }) => match (__mbt_ap_214[0], __mbt_ap_214[1], __mbt_ap_214[2]) { ("processes/u", g, k) => Some(.RsUnder(g, k)), _ => panic("unreachable") }
+    __mbt_ap_215 if __mbt_ap_215.length() == 3 && (match (__mbt_ap_215[0], __mbt_ap_215[1], __mbt_ap_215[2]) { ("processes/f", g, k) => true, _ => false }) => match (__mbt_ap_215[0], __mbt_ap_215[1], __mbt_ap_215[2]) { ("processes/f", g, k) => Some(.RsFlat(g, k)), _ => panic("unreachable") }
     _ => Option::None
   }
 }

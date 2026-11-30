@@ -2,8 +2,8 @@
 // source: files_favorite_controls_test.mbt
 // target: native
 // mbt2pion_commit: 469eaf61f6e45db87f86f474cca88866c2a3e6e8
-// toolchain_lock: 900bb66196e747b62a0e6a8ad9decfc7fbd052045b611f49bc75257e8e21d40b
-// source_commit: 0d0586926c8ffbbaeceb9bec11e7b80322a1b139
+// toolchain_lock: d32ba455e6ec04de2ba67b5f3e9f5aa9b1e991552e8887aefa22b9190446ca50
+// source_commit: 7c9b07d46e09b4bc722dfffe1f4566a9dc88888b
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: fa6a2a06864247775f809597d16680f796f1b3f6f5a19cb271d296353d191ba7
@@ -28,7 +28,7 @@ test "favorite rows have the same spacing as station rows" {
     let (_, second) = mbt_compat::opt_unwrap(t.find("备份盘"))
     let (_, station1) = mbt_compat::opt_unwrap(t.find_last("Willow"))
     let (_, station2) = mbt_compat::opt_unwrap(t.find_last("Maple"))
-    { let __mbt_aa_1120 = ((second - first) - (station2 - station1)).abs() < 1.0; let __mbt_aa_1121 : String = "\{platform}: favorites \{mbt_compat::double_to_string(second - first)}, stations \{mbt_compat::double_to_string(station2 - station1)}"; if !(__mbt_aa_1120) { panic("assertion failed at files_favorite_controls_test.mbt:13: " + __mbt_aa_1121) } }
+    { let __mbt_aa_1215 = ((second - first) - (station2 - station1)).abs() < 1.0; let __mbt_aa_1216 : String = "\{platform}: favorites \{mbt_compat::double_to_string(second - first)}, stations \{mbt_compat::double_to_string(station2 - station1)}"; if !(__mbt_aa_1215) { panic("assertion failed at files_favorite_controls_test.mbt:13: " + __mbt_aa_1216) } }
   }
 }
 
@@ -41,15 +41,15 @@ test "a pointer reveals removal without moving the following row" {
   let (_, before) = mbt_compat::opt_unwrap(t.find("备份盘"))
   t.move_to(x, y)
   t.frame()
-  { let __mbt_aa_1122 = t.query(.Button, label="从个人收藏移除「文档」") is Some(_); mbt_compat::assert_true(__mbt_aa_1122, "files_favorite_controls_test.mbt:26") }
+  { let __mbt_aa_1217 = t.query(.Button, label="从个人收藏移除「文档」") is Some(_); mbt_compat::assert_true(__mbt_aa_1217, "files_favorite_controls_test.mbt:26") }
   let (_, after) = mbt_compat::opt_unwrap(t.find("备份盘"))
-  { let __mbt_aa_1123 = (after - before).abs() < 0.5; let __mbt_aa_1124 : String = "the next row stays in place"; if !(__mbt_aa_1123) { panic("assertion failed at files_favorite_controls_test.mbt:28: " + __mbt_aa_1124) } }
+  { let __mbt_aa_1218 = (after - before).abs() < 0.5; let __mbt_aa_1219 : String = "the next row stays in place"; if !(__mbt_aa_1218) { panic("assertion failed at files_favorite_controls_test.mbt:28: " + __mbt_aa_1219) } }
   let faults = mbt_compat::arr_filter(t.room_faults(), fn(f) { f.contains("从个人收藏移除") })
-  { let __mbt_aa_1125 = faults.is_empty(); let __mbt_aa_1126 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = faults; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_1125) { panic("assertion failed at files_favorite_controls_test.mbt:30: " + __mbt_aa_1126) } }
+  { let __mbt_aa_1220 = faults.is_empty(); let __mbt_aa_1221 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = faults; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_1220) { panic("assertion failed at files_favorite_controls_test.mbt:30: " + __mbt_aa_1221) } }
   t.click(.Button, label="从个人收藏移除「文档」")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_1127 = t.find("备份盘") is Some(_); mbt_compat::assert_true(__mbt_aa_1127, "files_favorite_controls_test.mbt:33") }
-  { let __mbt_aa_1128 = t.query(.Button, label="从个人收藏移除「文档」") is Option::None; mbt_compat::assert_true(__mbt_aa_1128, "files_favorite_controls_test.mbt:34") }
+  { let __mbt_aa_1222 = t.find("备份盘") is Some(_); mbt_compat::assert_true(__mbt_aa_1222, "files_favorite_controls_test.mbt:33") }
+  { let __mbt_aa_1223 = t.query(.Button, label="从个人收藏移除「文档」") is Option::None; mbt_compat::assert_true(__mbt_aa_1223, "files_favorite_controls_test.mbt:34") }
 }
 
 ///|
@@ -60,7 +60,7 @@ test "favorite removal is offered on demand, not always in the list" {
     let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=if platform == 0 { 1280.0 } else { 390.0 }, h=844.0, platform=platform, loc="src/sfapp_pages_test/files_favorite_controls_test.mbt:42:25@stillfail")
     sfbase::app.nav.replace(.Files)
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_1129 = t.query(.Button, label="从个人收藏移除「文档」") is Option::None; let __mbt_aa_1130 : String = "\{platform}: no remove button at rest"; if !(__mbt_aa_1129) { panic("assertion failed at files_favorite_controls_test.mbt:45: " + __mbt_aa_1130) } }
+    { let __mbt_aa_1224 = t.query(.Button, label="从个人收藏移除「文档」") is Option::None; let __mbt_aa_1225 : String = "\{platform}: no remove button at rest"; if !(__mbt_aa_1224) { panic("assertion failed at files_favorite_controls_test.mbt:45: " + __mbt_aa_1225) } }
     let (x, y) = mbt_compat::arr_fold(t.locate("文档"), (1.0e9, 0.0), fn(a, p) { if p.0 < a.0 { p } else { a } })
     if platform == 0 {
       t.right_click(x, y)
@@ -70,10 +70,10 @@ test "favorite removal is offered on demand, not always in the list" {
       t.release(x, y)
     }
     t.run_for(motion::presence_in_ms)
-    { let __mbt_aa_1131 = sfbase::app.nav.top() is sfbase::Page::Files; let __mbt_aa_1132 : String = "the menu does not open the folder"; if !(__mbt_aa_1131) { panic("assertion failed at files_favorite_controls_test.mbt:55: " + __mbt_aa_1132) } }
-    { let __mbt_aa_1133 = t.find("从个人收藏移除「文档」") is Some(_); let __mbt_aa_1134 : String = "\{platform}: the row's menu offers removal"; if !(__mbt_aa_1133) { panic("assertion failed at files_favorite_controls_test.mbt:56: " + __mbt_aa_1134) } }
+    { let __mbt_aa_1226 = sfbase::app.nav.top() is sfbase::Page::Files; let __mbt_aa_1227 : String = "the menu does not open the folder"; if !(__mbt_aa_1226) { panic("assertion failed at files_favorite_controls_test.mbt:55: " + __mbt_aa_1227) } }
+    { let __mbt_aa_1228 = t.find("从个人收藏移除「文档」") is Some(_); let __mbt_aa_1229 : String = "\{platform}: the row's menu offers removal"; if !(__mbt_aa_1228) { panic("assertion failed at files_favorite_controls_test.mbt:56: " + __mbt_aa_1229) } }
     t.tap_text("从个人收藏移除「文档」")
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_1135 = sfpages::favorite_has(sfpages::favorites(src, "ws1"), "ws1/st1", sffixture::fix_docs, ""); let __mbt_aa_1136 : String = "\{platform}: the folder leaves favorites"; if __mbt_aa_1135 { panic("assertion failed at files_favorite_controls_test.mbt:59: " + __mbt_aa_1136) } }
+    { let __mbt_aa_1230 = sfpages::favorite_has(sfpages::favorites(src, "ws1"), "ws1/st1", sffixture::fix_docs, ""); let __mbt_aa_1231 : String = "\{platform}: the folder leaves favorites"; if __mbt_aa_1230 { panic("assertion failed at files_favorite_controls_test.mbt:59: " + __mbt_aa_1231) } }
   }
 }

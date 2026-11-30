@@ -2,11 +2,11 @@
 // source: terminal_view_node.mbt
 // target: native
 // mbt2pion_commit: 469eaf61f6e45db87f86f474cca88866c2a3e6e8
-// toolchain_lock: 900bb66196e747b62a0e6a8ad9decfc7fbd052045b611f49bc75257e8e21d40b
-// source_commit: 0d0586926c8ffbbaeceb9bec11e7b80322a1b139
+// toolchain_lock: d32ba455e6ec04de2ba67b5f3e9f5aa9b1e991552e8887aefa22b9190446ca50
+// source_commit: 7c9b07d46e09b4bc722dfffe1f4566a9dc88888b
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 550d5d9b2d81a7b3a8a15342eefee6a68cfa4e89ae917faec7129938732c0633
+// abi-sha256: 9ba10df97a4a8213ecc1fb43eb964cece27f5b68abcf4d703a5dc4f9dcbf05d8
 
 import "hostapi"
 import "mbt_compat"
@@ -527,7 +527,7 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
     bump_drawn()
     let actual_term = if sfbase::terminal_is_new(term_id) { "new" } else { term_id }
     let open_chat = sfbase::terminal_open_chat(term_id)
-    let params : Array[(String, mbt_compat::MbtJson)] = ({ let __mbt_sp_301 : Array[(String, mbt_compat::MbtJson)] = []; __mbt_sp_301.push(("station", settings::str(at.station))); __mbt_sp_301.push(("terminal", settings::str(actual_term))); __mbt_sp_301.push(("view", settings::str(sess.view))); __mbt_sp_301.push(("cols", mbt_compat::MbtJson::number(c0.to_double()))); __mbt_sp_301.push(("rows", mbt_compat::MbtJson::number(r0.to_double()))); __mbt_sp_301.push(("control", mbt_compat::MbtJson::boolean(!watch_mode))); let __mbt_sps_303 : Array[(String, mbt_compat::MbtJson)] = if init_cwd != "" && actual_term == "new" { [("cwd", settings::str(init_cwd))] } else { [] }; for __mbt_spe_302 in __mbt_sps_303 { __mbt_sp_301.push(__mbt_spe_302) }; let __mbt_sps_305 : Array[(String, mbt_compat::MbtJson)] = if open_chat != "" { [("chat", settings::str(open_chat))] } else { [] }; for __mbt_spe_304 in __mbt_sps_305 { __mbt_sp_301.push(__mbt_spe_304) }; __mbt_sp_301 })
+    let params : Array[(String, mbt_compat::MbtJson)] = ({ let __mbt_sp_304 : Array[(String, mbt_compat::MbtJson)] = []; __mbt_sp_304.push(("station", settings::str(at.station))); __mbt_sp_304.push(("terminal", settings::str(actual_term))); __mbt_sp_304.push(("view", settings::str(sess.view))); __mbt_sp_304.push(("cols", mbt_compat::MbtJson::number(c0.to_double()))); __mbt_sp_304.push(("rows", mbt_compat::MbtJson::number(r0.to_double()))); __mbt_sp_304.push(("control", mbt_compat::MbtJson::boolean(!watch_mode))); let __mbt_sps_306 : Array[(String, mbt_compat::MbtJson)] = if init_cwd != "" && actual_term == "new" { [("cwd", settings::str(init_cwd))] } else { [] }; for __mbt_spe_305 in __mbt_sps_306 { __mbt_sp_304.push(__mbt_spe_305) }; let __mbt_sps_308 : Array[(String, mbt_compat::MbtJson)] = if open_chat != "" { [("chat", settings::str(open_chat))] } else { [] }; for __mbt_spe_307 in __mbt_sps_308 { __mbt_sp_304.push(__mbt_spe_307) }; __mbt_sp_304 })
     call_ref.v = Some((src.stream)("terminal.view", settings::obj(params), Option::None, fn(value, bytes) {
       match value {
         mbt_compat::MbtJson::Object(o) if mbt_compat::ordered_map_contains_mapkey(o, "state") => {
@@ -850,10 +850,10 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
     }
   }
   let combos : Array[(String, String)] = [(sf::t("web-pages.terminal.combo.interrupt"), "\u{03}"), (sf::t("web-pages.terminal.combo.eof"), "\u{04}"), (sf::t("web-pages.terminal.combo.suspend"), "\u{1a}"), (sf::t("web-pages.terminal.combo.clear"), "\u{0c}"), (sf::t("web-pages.terminal.combo.history"), "\u{12}"), (sf::t("web-pages.terminal.combo.killWord"), "\u{17}"), (sf::t("web-pages.terminal.combo.lineStart"), "\u{01}"), (sf::t("web-pages.terminal.combo.lineEnd"), "\u{05}"), (sf::t("web-pages.terminal.combo.killLine"), "\u{15}")]
-  let nav_and_fn : Array[(String, () -> Unit)] = ({ let __mbt_sp_306 : Array[(String, () -> Unit)] = []; __mbt_sp_306.push(("Home", fn() { tap("Home", "Home") })); __mbt_sp_306.push(("End", fn() { tap("End", "End") })); __mbt_sp_306.push(("PgUp", fn() { tap("PageUp", "PageUp") })); __mbt_sp_306.push(("PgDn", fn() { tap("PageDown", "PageDown") })); __mbt_sp_306.push(("Del", fn() { tap("Delete", "Delete") })); __mbt_sp_306.push(("⇧Tab", fn() { raw_send("\u{1b}[Z") })); let __mbt_sps_308 : Array[(String, () -> Unit)] = mbt_compat::arr_map([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12], fn(n) {
+  let nav_and_fn : Array[(String, () -> Unit)] = ({ let __mbt_sp_309 : Array[(String, () -> Unit)] = []; __mbt_sp_309.push(("Home", fn() { tap("Home", "Home") })); __mbt_sp_309.push(("End", fn() { tap("End", "End") })); __mbt_sp_309.push(("PgUp", fn() { tap("PageUp", "PageUp") })); __mbt_sp_309.push(("PgDn", fn() { tap("PageDown", "PageDown") })); __mbt_sp_309.push(("Del", fn() { tap("Delete", "Delete") })); __mbt_sp_309.push(("⇧Tab", fn() { raw_send("\u{1b}[Z") })); let __mbt_sps_311 : Array[(String, () -> Unit)] = mbt_compat::arr_map([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12], fn(n) {
     let fn_name = "F" + n.to_string()
     (fn_name, fn() { tap(fn_name, fn_name) })
-  }); for __mbt_spe_307 in __mbt_sps_308 { __mbt_sp_306.push(__mbt_spe_307) }; __mbt_sp_306 })
+  }); for __mbt_spe_310 in __mbt_sps_311 { __mbt_sp_309.push(__mbt_spe_310) }; __mbt_sp_309 })
   // 控制中心 panel (session-level management: station's remote sessions switcher + 新建终端, 字号, 在文件中打开, 复制链接, 新窗口, 全屏, 只看, 结束会话)
   let open_center_now = fn(from : sf::Anchor) {
     sf::panel_nodes(sf::t("web-pages.screen.panel"), fn(p, done) {
@@ -1208,7 +1208,7 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
   v.reacts(fn() {
     (dims_now(), types(), v.keyboard_inset())
   }, fn(said) {
-    let (__mbt_tup_309, is_typing, kb_now) = said; let (c, r, px_cw, px_ch) = __mbt_tup_309
+    let (__mbt_tup_312, is_typing, kb_now) = said; let (c, r, px_cw, px_ch) = __mbt_tup_312
     let kb_moving = kb_now != last_kb.v
     last_kb.v = kb_now
     guard is_typing else { return }

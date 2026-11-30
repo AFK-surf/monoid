@@ -2,11 +2,11 @@
 // source: run_more.mbt
 // target: native
 // mbt2pion_commit: 469eaf61f6e45db87f86f474cca88866c2a3e6e8
-// toolchain_lock: 900bb66196e747b62a0e6a8ad9decfc7fbd052045b611f49bc75257e8e21d40b
-// source_commit: 0d0586926c8ffbbaeceb9bec11e7b80322a1b139
+// toolchain_lock: d32ba455e6ec04de2ba67b5f3e9f5aa9b1e991552e8887aefa22b9190446ca50
+// source_commit: 7c9b07d46e09b4bc722dfffe1f4566a9dc88888b
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: e27415a2e2de00d373d92c7bda55b5af541e20844cd6afda3f010a1cbc66cabc
+// abi-sha256: 49b1d88a50791268dd6b17e32c0bc305966529453c512bb30d4988985c669584
 
 import "mbt_compat"
 import "sf"
@@ -847,7 +847,7 @@ fn add_people_slack_node(p : view::View, core : Core, st : AddPeople) -> Unit {
         let image = text(pv, "image")
         sf::choice_row_node(row, fn() { name }, fn() { there || st.picked.get().contains(e) }, press=fn() {
           let now = st.picked.untracked()
-          st.picked.set(if now.contains(e) { mbt_compat::arr_filter(now, fn(y) { y != e }) } else { ({ let __mbt_sp_57 : Array[String] = []; let __mbt_sps_59 : Array[String] = now; for __mbt_spe_58 in __mbt_sps_59 { __mbt_sp_57.push(__mbt_spe_58) }; __mbt_sp_57.push(e); __mbt_sp_57 }) })
+          st.picked.set(if now.contains(e) { mbt_compat::arr_filter(now, fn(y) { y != e }) } else { ({ let __mbt_sp_91 : Array[String] = []; let __mbt_sps_93 : Array[String] = now; for __mbt_spe_92 in __mbt_sps_93 { __mbt_sp_91.push(__mbt_spe_92) }; __mbt_sp_91.push(e); __mbt_sp_91 }) })
         }, note=fn() {
           join([e, if there { tr("android-settings.add.in") } else if flag(pv, "guest") { tr("android-settings.add.guest") } else { "" }], " · ")
         }, lead=fn(l) {

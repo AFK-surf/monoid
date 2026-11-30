@@ -2,8 +2,8 @@
 // source: station_add_test.mbt
 // target: native
 // mbt2pion_commit: 469eaf61f6e45db87f86f474cca88866c2a3e6e8
-// toolchain_lock: 900bb66196e747b62a0e6a8ad9decfc7fbd052045b611f49bc75257e8e21d40b
-// source_commit: 0d0586926c8ffbbaeceb9bec11e7b80322a1b139
+// toolchain_lock: d32ba455e6ec04de2ba67b5f3e9f5aa9b1e991552e8887aefa22b9190446ca50
+// source_commit: 7c9b07d46e09b4bc722dfffe1f4566a9dc88888b
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: fa6a2a06864247775f809597d16680f796f1b3f6f5a19cb271d296353d191ba7
@@ -36,13 +36,13 @@ fn sa_open(calls : Array[sfapptest::Made], platform~ : Int, wide~ : Bool, mode? 
   sfapp::new_run()
   sf::presenters_reset()
   let base = sffixture::fixture(mode)
-  let src : sfbase::Source = { let __mbt_su_b_4160 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_4160.topic_read, topic_key: __mbt_su_b_4160.topic_key, topic_keyed: __mbt_su_b_4160.topic_keyed, topic_scope: __mbt_su_b_4160.topic_scope, topic_alive: __mbt_su_b_4160.topic_alive, topic_lease_own: __mbt_su_b_4160.topic_lease_own, waits: __mbt_su_b_4160.waits, generation: __mbt_su_b_4160.generation, call: fn(name, params, done) {
+  let src : sfbase::Source = { let __mbt_su_b_4318 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_4318.topic_read, topic_key: __mbt_su_b_4318.topic_key, topic_keyed: __mbt_su_b_4318.topic_keyed, topic_scope: __mbt_su_b_4318.topic_scope, topic_alive: __mbt_su_b_4318.topic_alive, topic_lease_own: __mbt_su_b_4318.topic_lease_own, waits: __mbt_su_b_4318.waits, generation: __mbt_su_b_4318.generation, call: fn(name, params, done) {
     calls.push(sfapptest::Made::{ name: name, params: params, bytes: Option::None, done: done })
     match answer(name, params) {
       Some(r) => done(r)
       Option::None => (base.call)(name, params, done)
     }
-  }, call_bytes: __mbt_su_b_4160.call_bytes, read_bytes: __mbt_su_b_4160.read_bytes, read_going: __mbt_su_b_4160.read_going, stream: __mbt_su_b_4160.stream, cancel: __mbt_su_b_4160.cancel, sign_in: __mbt_su_b_4160.sign_in, signing_in: __mbt_su_b_4160.signing_in, sign_in_step: __mbt_su_b_4160.sign_in_step, picture: __mbt_su_b_4160.picture, picture_waits: __mbt_su_b_4160.picture_waits, fatal: __mbt_su_b_4160.fatal, file: __mbt_su_b_4160.file, poster: __mbt_su_b_4160.poster, draft_picture: __mbt_su_b_4160.draft_picture, images: __mbt_su_b_4160.images, now: __mbt_su_b_4160.now, leave: __mbt_su_b_4160.leave, release: __mbt_su_b_4160.release, refresh: __mbt_su_b_4160.refresh, read_only: __mbt_su_b_4160.read_only, reads_ahead: __mbt_su_b_4160.reads_ahead, asks_devices: __mbt_su_b_4160.asks_devices, asks_outline: __mbt_su_b_4160.asks_outline, switches_ahead: __mbt_su_b_4160.switches_ahead, asks_station_updates: __mbt_su_b_4160.asks_station_updates, asks_station_move: __mbt_su_b_4160.asks_station_move, asks_station_workspaces: __mbt_su_b_4160.asks_station_workspaces, asks_terminals: __mbt_su_b_4160.asks_terminals, asks_agent_rates: __mbt_su_b_4160.asks_agent_rates, swr_views: __mbt_su_b_4160.swr_views, gates_opens: __mbt_su_b_4160.gates_opens } }
+  }, call_bytes: __mbt_su_b_4318.call_bytes, read_bytes: __mbt_su_b_4318.read_bytes, read_going: __mbt_su_b_4318.read_going, stream: __mbt_su_b_4318.stream, cancel: __mbt_su_b_4318.cancel, sign_in: __mbt_su_b_4318.sign_in, signing_in: __mbt_su_b_4318.signing_in, sign_in_step: __mbt_su_b_4318.sign_in_step, picture: __mbt_su_b_4318.picture, picture_waits: __mbt_su_b_4318.picture_waits, fatal: __mbt_su_b_4318.fatal, file: __mbt_su_b_4318.file, poster: __mbt_su_b_4318.poster, draft_picture: __mbt_su_b_4318.draft_picture, images: __mbt_su_b_4318.images, now: __mbt_su_b_4318.now, leave: __mbt_su_b_4318.leave, release: __mbt_su_b_4318.release, refresh: __mbt_su_b_4318.refresh, read_only: __mbt_su_b_4318.read_only, reads_ahead: __mbt_su_b_4318.reads_ahead, asks_devices: __mbt_su_b_4318.asks_devices, asks_outline: __mbt_su_b_4318.asks_outline, switches_ahead: __mbt_su_b_4318.switches_ahead, asks_station_updates: __mbt_su_b_4318.asks_station_updates, asks_station_move: __mbt_su_b_4318.asks_station_move, asks_station_workspaces: __mbt_su_b_4318.asks_station_workspaces, asks_terminals: __mbt_su_b_4318.asks_terminals, asks_agent_rates: __mbt_su_b_4318.asks_agent_rates, swr_views: __mbt_su_b_4318.swr_views, gates_opens: __mbt_su_b_4318.gates_opens } }
   sfapp::open_fixture_over(mode, src)
   let (w, h) = if wide { (1200.0, 800.0) } else { (390.0, 844.0) }
   let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=w, h=h, platform=platform, loc="src/sfapp_pages_test/station_add_test.mbt:34:23@stillfail")
@@ -71,7 +71,7 @@ fn sa_drawn(t : ui::Tester, words : String) -> Bool {
 fn sa_at(t : ui::Tester, words : String, at : String) -> (Double, Double, Double, Double) {
   match mbt_compat::arr_iter(t.words()).find_first(fn(w) { w.0 == words && w.5 > 0.0 }) {
     Some(w) => (w.1, w.2, w.3, w.4)
-    None => { let __mbt_aa_4161 = "\{at}: \{words} not drawn"; mbt_compat::fail(__mbt_aa_4161, "station_add_test.mbt:62") }
+    None => { let __mbt_aa_4319 = "\{at}: \{words} not drawn"; mbt_compat::fail(__mbt_aa_4319, "station_add_test.mbt:62") }
   }
 }
 
@@ -90,33 +90,33 @@ fn sa_leaving(t : ui::Tester, at : String, press : () -> Unit, seen~ : Array[Str
     Some(was_w) => {
 
       for i, p in places() {
-        { let __mbt_aa_4163 = p is Some(_); let __mbt_aa_4164 : String = "\{at}: \{seen[i]} not drawn as it is closed"; if !(__mbt_aa_4163) { panic("assertion failed at station_add_test.mbt:79: " + __mbt_aa_4164) } }
+        { let __mbt_aa_4321 = p is Some(_); let __mbt_aa_4322 : String = "\{at}: \{seen[i]} not drawn as it is closed"; if !(__mbt_aa_4321) { panic("assertion failed at station_add_test.mbt:79: " + __mbt_aa_4322) } }
       }
       press()
       let mut n = 0
       while sf::presenter_visible() && n < 120 {
-        { let __mbt_aa_4165 = sa_panel(t) is Option::None; let __mbt_aa_4166 : String = "\{at}: frame \{n} on its way out: still read out"; if !(__mbt_aa_4165) { panic("assertion failed at station_add_test.mbt:84: " + __mbt_aa_4166) } }
+        { let __mbt_aa_4323 = sa_panel(t) is Option::None; let __mbt_aa_4324 : String = "\{at}: frame \{n} on its way out: still read out"; if !(__mbt_aa_4323) { panic("assertion failed at station_add_test.mbt:84: " + __mbt_aa_4324) } }
         let now = places()
         let drawn = mbt_compat::arr_filter(now, fn(p) { p is Some(_) }).length()
-        { let __mbt_aa_4167 = drawn == 0 || drawn == seen.length(); let __mbt_aa_4168 : String = "\{at}: frame \{n} on its way out: \{drawn} of \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = seen; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })} drawn"; if !(__mbt_aa_4167) { panic("assertion failed at station_add_test.mbt:87: " + __mbt_aa_4168) } }
+        { let __mbt_aa_4325 = drawn == 0 || drawn == seen.length(); let __mbt_aa_4326 : String = "\{at}: frame \{n} on its way out: \{drawn} of \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = seen; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })} drawn"; if !(__mbt_aa_4325) { panic("assertion failed at station_add_test.mbt:87: " + __mbt_aa_4326) } }
         if drawn > 0 {
           let first = mbt_compat::opt_unwrap(now[0])
           let scale = wide().unwrap_or(was_w) / was_w
           for i in 1..<now.length() {
             let d = mbt_compat::opt_unwrap(now[i]).0 - first.0
             let d0 = (was[i].0 - was[0].0) * scale
-            { let __mbt_aa_4169 = (d - d0).abs() <= 0.01; let __mbt_aa_4170 : String = "\{at}: frame \{n} on its way out: \{seen[i]} \{mbt_compat::double_to_string(d)} under \{seen[0]}, \{mbt_compat::double_to_string(d0)} before at \{mbt_compat::double_to_string(scale)}"; if !(__mbt_aa_4169) { panic("assertion failed at station_add_test.mbt:94: " + __mbt_aa_4170) } }
+            { let __mbt_aa_4327 = (d - d0).abs() <= 0.01; let __mbt_aa_4328 : String = "\{at}: frame \{n} on its way out: \{seen[i]} \{mbt_compat::double_to_string(d)} under \{seen[0]}, \{mbt_compat::double_to_string(d0)} before at \{mbt_compat::double_to_string(scale)}"; if !(__mbt_aa_4327) { panic("assertion failed at station_add_test.mbt:94: " + __mbt_aa_4328) } }
           }
         }
         for w in unseen {
-          { let __mbt_aa_4171 = sa_drawn(t, w); let __mbt_aa_4172 : String = "\{at}: frame \{n} on its way out: \{w} drawn"; if __mbt_aa_4171 { panic("assertion failed at station_add_test.mbt:98: " + __mbt_aa_4172) } }
+          { let __mbt_aa_4329 = sa_drawn(t, w); let __mbt_aa_4330 : String = "\{at}: frame \{n} on its way out: \{w} drawn"; if __mbt_aa_4329 { panic("assertion failed at station_add_test.mbt:98: " + __mbt_aa_4330) } }
         }
         t.frame()
         n += 1
       }
-      { let __mbt_aa_4173 = sf::presenter_visible(); let __mbt_aa_4174 : String = "\{at}: gone"; if __mbt_aa_4173 { panic("assertion failed at station_add_test.mbt:103: " + __mbt_aa_4174) } }
+      { let __mbt_aa_4331 = sf::presenter_visible(); let __mbt_aa_4332 : String = "\{at}: gone"; if __mbt_aa_4331 { panic("assertion failed at station_add_test.mbt:103: " + __mbt_aa_4332) } }
     }
-    _ => { { let __mbt_aa_4162 = "\{at}: no panel"; mbt_compat::fail(__mbt_aa_4162, "station_add_test.mbt:77") } }
+    _ => { { let __mbt_aa_4320 = "\{at}: no panel"; mbt_compat::fail(__mbt_aa_4320, "station_add_test.mbt:77") } }
   }
 }
 
@@ -129,28 +129,28 @@ test "添加 station on each screen: the kind and the mode chosen at its top, th
     let t = sa_open(calls, platform=platform, wide=wide)
     t.run_for(ui::move_most_ms)
     for w in ["添加 station", "新机器", "已有的 station", "完整", "只执行任务", "名称", "例如机器名：willow、cedar", "取消", "生成命令"] {
-      { let __mbt_aa_4175 = sa_drawn(t, w); let __mbt_aa_4176 : String = "\{at}: \{w}"; if !(__mbt_aa_4175) { panic("assertion failed at station_add_test.mbt:115: " + __mbt_aa_4176) } }
+      { let __mbt_aa_4333 = sa_drawn(t, w); let __mbt_aa_4334 : String = "\{at}: \{w}"; if !(__mbt_aa_4333) { panic("assertion failed at station_add_test.mbt:115: " + __mbt_aa_4334) } }
     }
     // (the kind over the mode over what a station is over the name, the foot under them all)
     let order = ["新机器", "完整", "名称", "例如机器名：willow、cedar", "生成命令"]
     for i in 1..<order.length() {
-      { let __mbt_aa_4177 = sa_at(t, order[i], at).1 > sa_at(t, order[i - 1], at).1; let __mbt_aa_4178 : String = "\{at}: \{order[i]} under \{order[i - 1]}"; if !(__mbt_aa_4177) { panic("assertion failed at station_add_test.mbt:120: " + __mbt_aa_4178) } }
+      { let __mbt_aa_4335 = sa_at(t, order[i], at).1 > sa_at(t, order[i - 1], at).1; let __mbt_aa_4336 : String = "\{at}: \{order[i]} under \{order[i - 1]}"; if !(__mbt_aa_4335) { panic("assertion failed at station_add_test.mbt:120: " + __mbt_aa_4336) } }
     }
-    { let __mbt_aa_4179 = t.get(.Button, label="生成命令").disabled; let __mbt_aa_4180 : String = "\{at}: nothing named"; if !(__mbt_aa_4179) { panic("assertion failed at station_add_test.mbt:122: " + __mbt_aa_4180) } }
+    { let __mbt_aa_4337 = t.get(.Button, label="生成命令").disabled; let __mbt_aa_4338 : String = "\{at}: nothing named"; if !(__mbt_aa_4337) { panic("assertion failed at station_add_test.mbt:122: " + __mbt_aa_4338) } }
     // 添加这台 Mac where the app adds this machine's station (a Mac's, keyboard and mouse here), none on a phone
-    { let __mbt_aa_4181 = sa_drawn(t, "添加这台 Mac"); let __mbt_aa_4182 = platform == 0; let __mbt_aa_4183 : String = at; if !(__mbt_aa_4181 == __mbt_aa_4182) { panic("assert_eq failed at station_add_test.mbt:124" + ": " + __mbt_aa_4183) } }
+    { let __mbt_aa_4339 = sa_drawn(t, "添加这台 Mac"); let __mbt_aa_4340 = platform == 0; let __mbt_aa_4341 : String = at; if !(__mbt_aa_4339 == __mbt_aa_4340) { panic("assert_eq failed at station_add_test.mbt:124" + ": " + __mbt_aa_4341) } }
     // the focus: in a dialog in the window's middle its first choice; on a sheet none of it, the input method down
     let focus = t.focus_said()
     if wide {
-      { let __mbt_aa_4184 = mbt_compat::str_has_prefix(focus, "Radio \"新机器\""); let __mbt_aa_4185 : String = "\{at}: \{focus}"; if !(__mbt_aa_4184) { panic("assertion failed at station_add_test.mbt:128: " + __mbt_aa_4185) } }
+      { let __mbt_aa_4342 = mbt_compat::str_has_prefix(focus, "Radio \"新机器\""); let __mbt_aa_4343 : String = "\{at}: \{focus}"; if !(__mbt_aa_4342) { panic("assertion failed at station_add_test.mbt:128: " + __mbt_aa_4343) } }
     } else {
-      { let __mbt_aa_4186 = mbt_compat::str_has_prefix(focus, "Radio") || mbt_compat::str_has_prefix(focus, "TextField") || mbt_compat::str_has_prefix(focus, "Button"); let __mbt_aa_4187 : String = "\{at}: \{focus}"; if __mbt_aa_4186 { panic("assertion failed at station_add_test.mbt:130: " + __mbt_aa_4187) } }
+      { let __mbt_aa_4344 = mbt_compat::str_has_prefix(focus, "Radio") || mbt_compat::str_has_prefix(focus, "TextField") || mbt_compat::str_has_prefix(focus, "Button"); let __mbt_aa_4345 : String = "\{at}: \{focus}"; if __mbt_aa_4344 { panic("assertion failed at station_add_test.mbt:130: " + __mbt_aa_4345) } }
     }
-    { let __mbt_aa_4188 = t.ime().0; let __mbt_aa_4189 : String = at; if __mbt_aa_4188 { panic("assertion failed at station_add_test.mbt:132: " + __mbt_aa_4189) } }
+    { let __mbt_aa_4346 = t.ime().0; let __mbt_aa_4347 : String = at; if __mbt_aa_4346 { panic("assertion failed at station_add_test.mbt:132: " + __mbt_aa_4347) } }
     t.click(.Button, label="取消")
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_4190 = sf::presenter_visible(); let __mbt_aa_4191 : String = "\{at}: 取消 closed it"; if __mbt_aa_4190 { panic("assertion failed at station_add_test.mbt:135: " + __mbt_aa_4191) } }
-    { let __mbt_aa_4192 = mbt_compat::arr_filter(calls, fn(m) { m.name == "workspace.enroll" || m.name == "rig.add" }).length(); let __mbt_aa_4193 = 0; let __mbt_aa_4194 : String = at; if !(__mbt_aa_4192 == __mbt_aa_4193) { panic("assert_eq failed at station_add_test.mbt:136" + ": " + __mbt_aa_4194) } }
+    { let __mbt_aa_4348 = sf::presenter_visible(); let __mbt_aa_4349 : String = "\{at}: 取消 closed it"; if __mbt_aa_4348 { panic("assertion failed at station_add_test.mbt:135: " + __mbt_aa_4349) } }
+    { let __mbt_aa_4350 = mbt_compat::arr_filter(calls, fn(m) { m.name == "workspace.enroll" || m.name == "rig.add" }).length(); let __mbt_aa_4351 = 0; let __mbt_aa_4352 : String = at; if !(__mbt_aa_4350 == __mbt_aa_4351) { panic("assert_eq failed at station_add_test.mbt:136" + ": " + __mbt_aa_4352) } }
   }
 }
 
@@ -164,20 +164,20 @@ test "添加 station: named, 生成命令 makes the command (workspace.enroll) a
     t.run_for(ui::move_most_ms)
     t.tap_text("例如机器名：willow、cedar")
     t.frame()
-    { let __mbt_aa_4195 = mbt_compat::str_has_prefix(t.focus_said(), "TextField \"例如机器名：willow、cedar\""); let __mbt_aa_4196 : String = "\{at}: \{t.focus_said()}"; if !(__mbt_aa_4195) { panic("assertion failed at station_add_test.mbt:150: " + __mbt_aa_4196) } }
-    { let __mbt_aa_4197 = t.ime().0; let __mbt_aa_4198 : String = at; if !(__mbt_aa_4197) { panic("assertion failed at station_add_test.mbt:151: " + __mbt_aa_4198) } }
+    { let __mbt_aa_4353 = mbt_compat::str_has_prefix(t.focus_said(), "TextField \"例如机器名：willow、cedar\""); let __mbt_aa_4354 : String = "\{at}: \{t.focus_said()}"; if !(__mbt_aa_4353) { panic("assertion failed at station_add_test.mbt:150: " + __mbt_aa_4354) } }
+    { let __mbt_aa_4355 = t.ime().0; let __mbt_aa_4356 : String = at; if !(__mbt_aa_4355) { panic("assertion failed at station_add_test.mbt:151: " + __mbt_aa_4356) } }
     t.type_text("  box-1 ")
     t.frame()
-    { let __mbt_aa_4199 = t.get(.Button, label="生成命令").disabled; let __mbt_aa_4200 : String = at; if __mbt_aa_4199 { panic("assertion failed at station_add_test.mbt:154: " + __mbt_aa_4200) } }
+    { let __mbt_aa_4357 = t.get(.Button, label="生成命令").disabled; let __mbt_aa_4358 : String = at; if __mbt_aa_4357 { panic("assertion failed at station_add_test.mbt:154: " + __mbt_aa_4358) } }
     t.click(.Button, label="生成命令")
     t.run_for(ui::move_most_ms)
     let made = mbt_compat::arr_filter(calls, fn(m) { m.name == "workspace.enroll" })
-    { let __mbt_aa_4201 = made.length(); let __mbt_aa_4202 = 1; let __mbt_aa_4203 : String = at; if !(__mbt_aa_4201 == __mbt_aa_4202) { panic("assert_eq failed at station_add_test.mbt:158" + ": " + __mbt_aa_4203) } }
-    { let __mbt_aa_4204 = settings::text(Some(made[0].params), "name"); let __mbt_aa_4205 = "box-1"; let __mbt_aa_4206 : String = at; if !(__mbt_aa_4204 == __mbt_aa_4205) { panic("assert_eq failed at station_add_test.mbt:159" + ": " + __mbt_aa_4206) } }
-    { let __mbt_aa_4207 = settings::text(Some(made[0].params), "workspace"); let __mbt_aa_4208 = "ws1"; let __mbt_aa_4209 : String = at; if !(__mbt_aa_4207 == __mbt_aa_4208) { panic("assert_eq failed at station_add_test.mbt:160" + ": " + __mbt_aa_4209) } }
+    { let __mbt_aa_4359 = made.length(); let __mbt_aa_4360 = 1; let __mbt_aa_4361 : String = at; if !(__mbt_aa_4359 == __mbt_aa_4360) { panic("assert_eq failed at station_add_test.mbt:158" + ": " + __mbt_aa_4361) } }
+    { let __mbt_aa_4362 = settings::text(Some(made[0].params), "name"); let __mbt_aa_4363 = "box-1"; let __mbt_aa_4364 : String = at; if !(__mbt_aa_4362 == __mbt_aa_4363) { panic("assert_eq failed at station_add_test.mbt:159" + ": " + __mbt_aa_4364) } }
+    { let __mbt_aa_4365 = settings::text(Some(made[0].params), "workspace"); let __mbt_aa_4366 = "ws1"; let __mbt_aa_4367 : String = at; if !(__mbt_aa_4365 == __mbt_aa_4366) { panic("assert_eq failed at station_add_test.mbt:160" + ": " + __mbt_aa_4367) } }
     // the field done with: the keys and the input method let go of
-    { let __mbt_aa_4210 = mbt_compat::str_has_prefix(t.focus_said(), "TextField"); let __mbt_aa_4211 : String = "\{at}: \{t.focus_said()}"; if __mbt_aa_4210 { panic("assertion failed at station_add_test.mbt:162: " + __mbt_aa_4211) } }
-    { let __mbt_aa_4212 = t.ime().0; let __mbt_aa_4213 : String = at; if __mbt_aa_4212 { panic("assertion failed at station_add_test.mbt:163: " + __mbt_aa_4213) } }
+    { let __mbt_aa_4368 = mbt_compat::str_has_prefix(t.focus_said(), "TextField"); let __mbt_aa_4369 : String = "\{at}: \{t.focus_said()}"; if __mbt_aa_4368 { panic("assertion failed at station_add_test.mbt:162: " + __mbt_aa_4369) } }
+    { let __mbt_aa_4370 = t.ime().0; let __mbt_aa_4371 : String = at; if __mbt_aa_4370 { panic("assertion failed at station_add_test.mbt:163: " + __mbt_aa_4371) } }
     // the commands to run there, macOS's and Linux's, Windows' and still.fail's container's each under its system's
     // name, what runs them, the wait; the choices gone, 取消 alone at its foot
     for w in [
@@ -187,18 +187,18 @@ test "添加 station: named, 生成命令 makes the command (workspace.enroll) a
       "等待机器加入… 命令 1 小时内有效",
       "取消",
     ] {
-      { let __mbt_aa_4214 = sa_drawn(t, w); let __mbt_aa_4215 : String = "\{at}: \{w}"; if !(__mbt_aa_4214) { panic("assertion failed at station_add_test.mbt:173: " + __mbt_aa_4215) } }
+      { let __mbt_aa_4372 = sa_drawn(t, w); let __mbt_aa_4373 : String = "\{at}: \{w}"; if !(__mbt_aa_4372) { panic("assertion failed at station_add_test.mbt:173: " + __mbt_aa_4373) } }
     }
     for w in ["新机器", "完整", "名称", "生成命令"] {
-      { let __mbt_aa_4216 = sa_drawn(t, w); let __mbt_aa_4217 : String = "\{at}: \{w} after the command"; if __mbt_aa_4216 { panic("assertion failed at station_add_test.mbt:176: " + __mbt_aa_4217) } }
+      { let __mbt_aa_4374 = sa_drawn(t, w); let __mbt_aa_4375 : String = "\{at}: \{w} after the command"; if __mbt_aa_4374 { panic("assertion failed at station_add_test.mbt:176: " + __mbt_aa_4375) } }
     }
     // the machine joined (the fixture's third station, not among those there as it opened)
     settings::fixture_motion(1)
     t.run_for(ui::move_most_ms)
     let joined = mbt_compat::arr_filter(t.words(), fn(w) { mbt_compat::str_has_suffix(w.0, "已加入，现在可以打开") && w.5 > 0.0 })
-    { let __mbt_aa_4218 = joined.length(); let __mbt_aa_4219 = 1; let __mbt_aa_4220 : String = at; if !(__mbt_aa_4218 == __mbt_aa_4219) { panic("assert_eq failed at station_add_test.mbt:182" + ": " + __mbt_aa_4220) } }
-    { let __mbt_aa_4221 = sa_drawn(t, "取消"); let __mbt_aa_4222 : String = at; if __mbt_aa_4221 { panic("assertion failed at station_add_test.mbt:183: " + __mbt_aa_4222) } }
-    { let __mbt_aa_4223 = sa_drawn(t, "在该机器的终端中执行："); let __mbt_aa_4224 : String = at; if __mbt_aa_4223 { panic("assertion failed at station_add_test.mbt:184: " + __mbt_aa_4224) } }
+    { let __mbt_aa_4376 = joined.length(); let __mbt_aa_4377 = 1; let __mbt_aa_4378 : String = at; if !(__mbt_aa_4376 == __mbt_aa_4377) { panic("assert_eq failed at station_add_test.mbt:182" + ": " + __mbt_aa_4378) } }
+    { let __mbt_aa_4379 = sa_drawn(t, "取消"); let __mbt_aa_4380 : String = at; if __mbt_aa_4379 { panic("assertion failed at station_add_test.mbt:183: " + __mbt_aa_4380) } }
+    { let __mbt_aa_4381 = sa_drawn(t, "在该机器的终端中执行："); let __mbt_aa_4382 : String = at; if __mbt_aa_4381 { panic("assertion failed at station_add_test.mbt:184: " + __mbt_aa_4382) } }
     sa_leaving(t, at, fn() { t.click(.Button, label="完成") }, seen=["station 是一台运行 still.fail 的机器。为它命名，再到它的终端里执行生成的命令。", joined[0].0, "完成"], unseen=["取消", "在该机器的终端中执行：", "名称"])
     settings::fixture_motion(0)
   }
@@ -216,25 +216,25 @@ test "添加 station: 只执行任务 makes its command with rig.add; refused, w
     t.run_for(ui::move_most_ms)
     t.tap_text("只执行任务")
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_4225 = t.find("只执行任务的 station 不运行 agent") is Some(_); let __mbt_aa_4226 : String = at; if !(__mbt_aa_4225) { panic("assertion failed at station_add_test.mbt:202: " + __mbt_aa_4226) } }
+    { let __mbt_aa_4383 = t.find("只执行任务的 station 不运行 agent") is Some(_); let __mbt_aa_4384 : String = at; if !(__mbt_aa_4383) { panic("assertion failed at station_add_test.mbt:202: " + __mbt_aa_4384) } }
     // (one that only runs tasks is not this machine: 添加这台 Mac gone)
-    { let __mbt_aa_4227 = sa_drawn(t, "添加这台 Mac"); let __mbt_aa_4228 : String = at; if __mbt_aa_4227 { panic("assertion failed at station_add_test.mbt:204: " + __mbt_aa_4228) } }
+    { let __mbt_aa_4385 = sa_drawn(t, "添加这台 Mac"); let __mbt_aa_4386 : String = at; if __mbt_aa_4385 { panic("assertion failed at station_add_test.mbt:204: " + __mbt_aa_4386) } }
     t.tap_text("例如机器名：willow、cedar")
     t.type_text("box-2")
     t.frame()
     t.click(.Button, label="生成命令")
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_4229 = mbt_compat::arr_filter(calls, fn(m) { m.name == "rig.add" }).length(); let __mbt_aa_4230 = 1; let __mbt_aa_4231 : String = at; if !(__mbt_aa_4229 == __mbt_aa_4230) { panic("assert_eq failed at station_add_test.mbt:210" + ": " + __mbt_aa_4231) } }
+    { let __mbt_aa_4387 = mbt_compat::arr_filter(calls, fn(m) { m.name == "rig.add" }).length(); let __mbt_aa_4388 = 1; let __mbt_aa_4389 : String = at; if !(__mbt_aa_4387 == __mbt_aa_4388) { panic("assert_eq failed at station_add_test.mbt:210" + ": " + __mbt_aa_4389) } }
     let why = mbt_compat::arr_filter(t.words(), fn(w) { w.0.contains("只有 owner 和 admin 可以添加") && w.5 > 0.0 })
-    { let __mbt_aa_4232 = why.length(); let __mbt_aa_4233 = 1; let __mbt_aa_4234 : String = at; if !(__mbt_aa_4232 == __mbt_aa_4233) { panic("assert_eq failed at station_add_test.mbt:212" + ": " + __mbt_aa_4234) } }
-    { let __mbt_aa_4235 = why[0].2 > sa_at(t, "例如机器名：willow、cedar", at).1; let __mbt_aa_4236 : String = "\{at}: under the name"; if !(__mbt_aa_4235) { panic("assertion failed at station_add_test.mbt:213: " + __mbt_aa_4236) } }
-    { let __mbt_aa_4237 = sa_drawn(t, "生成命令"); let __mbt_aa_4238 : String = "\{at}: still to make"; if !(__mbt_aa_4237) { panic("assertion failed at station_add_test.mbt:214: " + __mbt_aa_4238) } }
+    { let __mbt_aa_4390 = why.length(); let __mbt_aa_4391 = 1; let __mbt_aa_4392 : String = at; if !(__mbt_aa_4390 == __mbt_aa_4391) { panic("assert_eq failed at station_add_test.mbt:212" + ": " + __mbt_aa_4392) } }
+    { let __mbt_aa_4393 = why[0].2 > sa_at(t, "例如机器名：willow、cedar", at).1; let __mbt_aa_4394 : String = "\{at}: under the name"; if !(__mbt_aa_4393) { panic("assertion failed at station_add_test.mbt:213: " + __mbt_aa_4394) } }
+    { let __mbt_aa_4395 = sa_drawn(t, "生成命令"); let __mbt_aa_4396 : String = "\{at}: still to make"; if !(__mbt_aa_4395) { panic("assertion failed at station_add_test.mbt:214: " + __mbt_aa_4396) } }
     t.tap_text("完整")
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_4239 = mbt_compat::arr_filter(t.words(), fn(w) { w.0.contains("只有 owner 和 admin 可以添加") && w.5 > 0.0 }).length(); let __mbt_aa_4240 = 0; let __mbt_aa_4241 : String = "\{at}: gone with the mode"; if !(__mbt_aa_4239 == __mbt_aa_4240) { panic("assert_eq failed at station_add_test.mbt:217" + ": " + __mbt_aa_4241) } }
+    { let __mbt_aa_4397 = mbt_compat::arr_filter(t.words(), fn(w) { w.0.contains("只有 owner 和 admin 可以添加") && w.5 > 0.0 }).length(); let __mbt_aa_4398 = 0; let __mbt_aa_4399 : String = "\{at}: gone with the mode"; if !(__mbt_aa_4397 == __mbt_aa_4398) { panic("assert_eq failed at station_add_test.mbt:217" + ": " + __mbt_aa_4399) } }
     t.click(.Button, label="取消")
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_4242 = sf::presenter_visible(); let __mbt_aa_4243 : String = at; if __mbt_aa_4242 { panic("assertion failed at station_add_test.mbt:220: " + __mbt_aa_4243) } }
+    { let __mbt_aa_4400 = sf::presenter_visible(); let __mbt_aa_4401 : String = at; if __mbt_aa_4400 { panic("assertion failed at station_add_test.mbt:220: " + __mbt_aa_4401) } }
   }
 }
 
@@ -249,39 +249,39 @@ test "添加 station: a station of another workspace, the first open one picked,
     })
     t.run_for(ui::move_most_ms)
     for w in ["选择你在其他 workspace 的 station，添加到当前 workspace", "加入方式", "完整", "只执行任务", "家里的 mini", "个人 · 在线", "build-box", "个人 · 只执行任务 · 在线", "实验机", "所属 workspace「实验室」已开启安全模式，请先在当前 workspace 开启安全模式后再添加", "添加到此 workspace", "取消"] {
-      { let __mbt_aa_4244 = sa_drawn(t, w); let __mbt_aa_4245 : String = "\{at}: \{w}"; if !(__mbt_aa_4244) { panic("assertion failed at station_add_test.mbt:235: " + __mbt_aa_4245) } }
+      { let __mbt_aa_4402 = sa_drawn(t, w); let __mbt_aa_4403 : String = "\{at}: \{w}"; if !(__mbt_aa_4402) { panic("assertion failed at station_add_test.mbt:235: " + __mbt_aa_4403) } }
     }
     for w in ["名称", "生成命令"] {
-      { let __mbt_aa_4246 = sa_drawn(t, w); let __mbt_aa_4247 : String = "\{at}: \{w} on this side"; if __mbt_aa_4246 { panic("assertion failed at station_add_test.mbt:238: " + __mbt_aa_4247) } }
+      { let __mbt_aa_4404 = sa_drawn(t, w); let __mbt_aa_4405 : String = "\{at}: \{w} on this side"; if __mbt_aa_4404 { panic("assertion failed at station_add_test.mbt:238: " + __mbt_aa_4405) } }
     }
-    { let __mbt_aa_4248 = t.get(.Button, label="家里的 mini").selected == Some(true); let __mbt_aa_4249 : String = at; if !(__mbt_aa_4248) { panic("assertion failed at station_add_test.mbt:240: " + __mbt_aa_4249) } }
-    { let __mbt_aa_4250 = t.get(.Button, label="实验机").disabled; let __mbt_aa_4251 : String = at; if !(__mbt_aa_4250) { panic("assertion failed at station_add_test.mbt:241: " + __mbt_aa_4251) } }
-    { let __mbt_aa_4252 = sa_at(t, "家里的 mini", at).1 < sa_at(t, "build-box", at).1; let __mbt_aa_4253 : String = "\{at}: in the order they came"; if !(__mbt_aa_4252) { panic("assertion failed at station_add_test.mbt:242: " + __mbt_aa_4253) } }
-    { let __mbt_aa_4254 = sa_at(t, "build-box", at).1 < sa_at(t, "实验机", at).1; let __mbt_aa_4255 : String = "\{at}: in the order they came"; if !(__mbt_aa_4254) { panic("assertion failed at station_add_test.mbt:243: " + __mbt_aa_4255) } }
+    { let __mbt_aa_4406 = t.get(.Button, label="家里的 mini").selected == Some(true); let __mbt_aa_4407 : String = at; if !(__mbt_aa_4406) { panic("assertion failed at station_add_test.mbt:240: " + __mbt_aa_4407) } }
+    { let __mbt_aa_4408 = t.get(.Button, label="实验机").disabled; let __mbt_aa_4409 : String = at; if !(__mbt_aa_4408) { panic("assertion failed at station_add_test.mbt:241: " + __mbt_aa_4409) } }
+    { let __mbt_aa_4410 = sa_at(t, "家里的 mini", at).1 < sa_at(t, "build-box", at).1; let __mbt_aa_4411 : String = "\{at}: in the order they came"; if !(__mbt_aa_4410) { panic("assertion failed at station_add_test.mbt:242: " + __mbt_aa_4411) } }
+    { let __mbt_aa_4412 = sa_at(t, "build-box", at).1 < sa_at(t, "实验机", at).1; let __mbt_aa_4413 : String = "\{at}: in the order they came"; if !(__mbt_aa_4412) { panic("assertion failed at station_add_test.mbt:243: " + __mbt_aa_4413) } }
     t.click(.Button, label="添加到此 workspace")
     t.run_for(ui::move_most_ms)
     let joins = mbt_compat::arr_filter(calls, fn(m) { m.name == "station.join" })
-    { let __mbt_aa_4256 = joins.length(); let __mbt_aa_4257 = 1; let __mbt_aa_4258 : String = at; if !(__mbt_aa_4256 == __mbt_aa_4257) { panic("assert_eq failed at station_add_test.mbt:247" + ": " + __mbt_aa_4258) } }
-    { let __mbt_aa_4259 = settings::text(Some(joins[0].params), "station"); let __mbt_aa_4260 = "ws2/st9"; let __mbt_aa_4261 : String = at; if !(__mbt_aa_4259 == __mbt_aa_4260) { panic("assert_eq failed at station_add_test.mbt:248" + ": " + __mbt_aa_4261) } }
-    { let __mbt_aa_4262 = settings::text(Some(joins[0].params), "workspace"); let __mbt_aa_4263 = "ws1"; let __mbt_aa_4264 : String = at; if !(__mbt_aa_4262 == __mbt_aa_4263) { panic("assert_eq failed at station_add_test.mbt:249" + ": " + __mbt_aa_4264) } }
-    { let __mbt_aa_4265 = settings::text(Some(joins[0].params), "mode"); let __mbt_aa_4266 = "full"; let __mbt_aa_4267 : String = at; if !(__mbt_aa_4265 == __mbt_aa_4266) { panic("assert_eq failed at station_add_test.mbt:250" + ": " + __mbt_aa_4267) } }
+    { let __mbt_aa_4414 = joins.length(); let __mbt_aa_4415 = 1; let __mbt_aa_4416 : String = at; if !(__mbt_aa_4414 == __mbt_aa_4415) { panic("assert_eq failed at station_add_test.mbt:247" + ": " + __mbt_aa_4416) } }
+    { let __mbt_aa_4417 = settings::text(Some(joins[0].params), "station"); let __mbt_aa_4418 = "ws2/st9"; let __mbt_aa_4419 : String = at; if !(__mbt_aa_4417 == __mbt_aa_4418) { panic("assert_eq failed at station_add_test.mbt:248" + ": " + __mbt_aa_4419) } }
+    { let __mbt_aa_4420 = settings::text(Some(joins[0].params), "workspace"); let __mbt_aa_4421 = "ws1"; let __mbt_aa_4422 : String = at; if !(__mbt_aa_4420 == __mbt_aa_4421) { panic("assert_eq failed at station_add_test.mbt:249" + ": " + __mbt_aa_4422) } }
+    { let __mbt_aa_4423 = settings::text(Some(joins[0].params), "mode"); let __mbt_aa_4424 = "full"; let __mbt_aa_4425 : String = at; if !(__mbt_aa_4423 == __mbt_aa_4424) { panic("assert_eq failed at station_add_test.mbt:250" + ": " + __mbt_aa_4425) } }
     // kept where it was, as the station calls it, said joined; next open item (build-box, rig) is now picked
-    { let __mbt_aa_4268 = sa_drawn(t, "客厅的 mini"); let __mbt_aa_4269 : String = at; if !(__mbt_aa_4268) { panic("assertion failed at station_add_test.mbt:252: " + __mbt_aa_4269) } }
-    { let __mbt_aa_4270 = sa_drawn(t, "已加入此 workspace"); let __mbt_aa_4271 : String = at; if !(__mbt_aa_4270) { panic("assertion failed at station_add_test.mbt:253: " + __mbt_aa_4271) } }
-    { let __mbt_aa_4272 = sa_at(t, "客厅的 mini", at).1 < sa_at(t, "build-box", at).1; let __mbt_aa_4273 : String = "\{at}: where it was"; if !(__mbt_aa_4272) { panic("assertion failed at station_add_test.mbt:254: " + __mbt_aa_4273) } }
+    { let __mbt_aa_4426 = sa_drawn(t, "客厅的 mini"); let __mbt_aa_4427 : String = at; if !(__mbt_aa_4426) { panic("assertion failed at station_add_test.mbt:252: " + __mbt_aa_4427) } }
+    { let __mbt_aa_4428 = sa_drawn(t, "已加入此 workspace"); let __mbt_aa_4429 : String = at; if !(__mbt_aa_4428) { panic("assertion failed at station_add_test.mbt:253: " + __mbt_aa_4429) } }
+    { let __mbt_aa_4430 = sa_at(t, "客厅的 mini", at).1 < sa_at(t, "build-box", at).1; let __mbt_aa_4431 : String = "\{at}: where it was"; if !(__mbt_aa_4430) { panic("assertion failed at station_add_test.mbt:254: " + __mbt_aa_4431) } }
     // build-box is a rig: mode toggle hides under the list and tasks-only footer note shows (top lead stays stable)
-    { let __mbt_aa_4274 = sa_drawn(t, "完整"); let __mbt_aa_4275 : String = "\{at}: rig hides full mode choice"; if __mbt_aa_4274 { panic("assertion failed at station_add_test.mbt:256: " + __mbt_aa_4275) } }
-    { let __mbt_aa_4276 = sa_drawn(t, "选择你在其他 workspace 的 station，添加到当前 workspace"); let __mbt_aa_4277 : String = at; if !(__mbt_aa_4276) { panic("assertion failed at station_add_test.mbt:257: " + __mbt_aa_4277) } }
-    { let __mbt_aa_4278 = sa_drawn(t, "仅用来运行任务，不在此 workspace 启动 agent 或保存对话；哪些对话可使用由你逐个批准。"); let __mbt_aa_4279 : String = at; if !(__mbt_aa_4278) { panic("assertion failed at station_add_test.mbt:258: " + __mbt_aa_4279) } }
-    { let __mbt_aa_4280 = sa_drawn(t, "完成") && !sa_drawn(t, "取消"); let __mbt_aa_4281 : String = at; if !(__mbt_aa_4280) { panic("assertion failed at station_add_test.mbt:259: " + __mbt_aa_4281) } }
+    { let __mbt_aa_4432 = sa_drawn(t, "完整"); let __mbt_aa_4433 : String = "\{at}: rig hides full mode choice"; if __mbt_aa_4432 { panic("assertion failed at station_add_test.mbt:256: " + __mbt_aa_4433) } }
+    { let __mbt_aa_4434 = sa_drawn(t, "选择你在其他 workspace 的 station，添加到当前 workspace"); let __mbt_aa_4435 : String = at; if !(__mbt_aa_4434) { panic("assertion failed at station_add_test.mbt:257: " + __mbt_aa_4435) } }
+    { let __mbt_aa_4436 = sa_drawn(t, "仅用来运行任务，不在此 workspace 启动 agent 或保存对话；哪些对话可使用由你逐个批准。"); let __mbt_aa_4437 : String = at; if !(__mbt_aa_4436) { panic("assertion failed at station_add_test.mbt:258: " + __mbt_aa_4437) } }
+    { let __mbt_aa_4438 = sa_drawn(t, "完成") && !sa_drawn(t, "取消"); let __mbt_aa_4439 : String = at; if !(__mbt_aa_4438) { panic("assertion failed at station_add_test.mbt:259: " + __mbt_aa_4439) } }
     // join build-box too -> sends mode=tasks, then none open left
     t.click(.Button, label="添加到此 workspace")
     t.run_for(ui::move_most_ms)
     let joins2 = mbt_compat::arr_filter(calls, fn(m) { m.name == "station.join" })
-    { let __mbt_aa_4282 = joins2.length(); let __mbt_aa_4283 = 2; let __mbt_aa_4284 : String = at; if !(__mbt_aa_4282 == __mbt_aa_4283) { panic("assert_eq failed at station_add_test.mbt:264" + ": " + __mbt_aa_4284) } }
-    { let __mbt_aa_4285 = settings::text(Some(joins2[1].params), "station"); let __mbt_aa_4286 = "ws2/r1"; let __mbt_aa_4287 : String = at; if !(__mbt_aa_4285 == __mbt_aa_4286) { panic("assert_eq failed at station_add_test.mbt:265" + ": " + __mbt_aa_4287) } }
-    { let __mbt_aa_4288 = settings::text(Some(joins2[1].params), "mode"); let __mbt_aa_4289 = "tasks"; let __mbt_aa_4290 : String = at; if !(__mbt_aa_4288 == __mbt_aa_4289) { panic("assert_eq failed at station_add_test.mbt:266" + ": " + __mbt_aa_4290) } }
-    { let __mbt_aa_4291 = t.get(.Button, label="添加到此 workspace").disabled; let __mbt_aa_4292 : String = at; if !(__mbt_aa_4291) { panic("assertion failed at station_add_test.mbt:267: " + __mbt_aa_4292) } }
+    { let __mbt_aa_4440 = joins2.length(); let __mbt_aa_4441 = 2; let __mbt_aa_4442 : String = at; if !(__mbt_aa_4440 == __mbt_aa_4441) { panic("assert_eq failed at station_add_test.mbt:264" + ": " + __mbt_aa_4442) } }
+    { let __mbt_aa_4443 = settings::text(Some(joins2[1].params), "station"); let __mbt_aa_4444 = "ws2/r1"; let __mbt_aa_4445 : String = at; if !(__mbt_aa_4443 == __mbt_aa_4444) { panic("assert_eq failed at station_add_test.mbt:265" + ": " + __mbt_aa_4445) } }
+    { let __mbt_aa_4446 = settings::text(Some(joins2[1].params), "mode"); let __mbt_aa_4447 = "tasks"; let __mbt_aa_4448 : String = at; if !(__mbt_aa_4446 == __mbt_aa_4447) { panic("assert_eq failed at station_add_test.mbt:266" + ": " + __mbt_aa_4448) } }
+    { let __mbt_aa_4449 = t.get(.Button, label="添加到此 workspace").disabled; let __mbt_aa_4450 : String = at; if !(__mbt_aa_4449) { panic("assertion failed at station_add_test.mbt:267: " + __mbt_aa_4450) } }
     sa_leaving(t, at, fn() { t.click(.Button, label="完成") }, seen=["客厅的 mini", "已加入此 workspace", "完成"], unseen=["取消"])
   }
 }
@@ -294,16 +294,16 @@ test "添加 station: joining an existing full station in tasks-only mode sends 
   })
   t.run_for(ui::move_most_ms)
   // mode selector is below the list so toggling/selecting rows never shifts the list
-  { let __mbt_aa_4293 = sa_at(t, "实验机", "wide").1 < sa_at(t, "只执行任务", "wide").1; mbt_compat::assert_true(__mbt_aa_4293, "station_add_test.mbt:280") }
+  { let __mbt_aa_4451 = sa_at(t, "实验机", "wide").1 < sa_at(t, "只执行任务", "wide").1; mbt_compat::assert_true(__mbt_aa_4451, "station_add_test.mbt:280") }
   t.click(.Radio, label="只执行任务")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_4294 = sa_drawn(t, "仅用来运行任务，不在此 workspace 启动 agent 或保存对话；哪些对话可使用由你逐个批准。"); mbt_compat::assert_true(__mbt_aa_4294, "station_add_test.mbt:283") }
+  { let __mbt_aa_4452 = sa_drawn(t, "仅用来运行任务，不在此 workspace 启动 agent 或保存对话；哪些对话可使用由你逐个批准。"); mbt_compat::assert_true(__mbt_aa_4452, "station_add_test.mbt:283") }
   t.click(.Button, label="添加到此 workspace")
   t.run_for(ui::move_most_ms)
   let joins = mbt_compat::arr_filter(calls, fn(m) { m.name == "station.join" })
-  { let __mbt_aa_4295 = joins.length(); let __mbt_aa_4296 = 1; if !(__mbt_aa_4295 == __mbt_aa_4296) { panic("assert_eq failed at station_add_test.mbt:287") } }
-  { let __mbt_aa_4297 = settings::text(Some(joins[0].params), "station"); let __mbt_aa_4298 = "ws2/st9"; if !(__mbt_aa_4297 == __mbt_aa_4298) { panic("assert_eq failed at station_add_test.mbt:288") } }
-  { let __mbt_aa_4299 = settings::text(Some(joins[0].params), "mode"); let __mbt_aa_4300 = "tasks"; if !(__mbt_aa_4299 == __mbt_aa_4300) { panic("assert_eq failed at station_add_test.mbt:289") } }
+  { let __mbt_aa_4453 = joins.length(); let __mbt_aa_4454 = 1; if !(__mbt_aa_4453 == __mbt_aa_4454) { panic("assert_eq failed at station_add_test.mbt:287") } }
+  { let __mbt_aa_4455 = settings::text(Some(joins[0].params), "station"); let __mbt_aa_4456 = "ws2/st9"; if !(__mbt_aa_4455 == __mbt_aa_4456) { panic("assert_eq failed at station_add_test.mbt:288") } }
+  { let __mbt_aa_4457 = settings::text(Some(joins[0].params), "mode"); let __mbt_aa_4458 = "tasks"; if !(__mbt_aa_4457 == __mbt_aa_4458) { panic("assert_eq failed at station_add_test.mbt:289") } }
 }
 
 ///|
@@ -314,7 +314,7 @@ test "添加 station: 添加这台 Mac pressed, closed as it showed, the station
     let t = sa_open(calls, platform=0, wide=wide)
     t.run_for(ui::move_most_ms)
     sa_leaving(t, at, fn() { t.click(.Button, label="添加这台 Mac") }, seen=["也可以直接添加这台 Mac：在这里下载 station 并加入这个 workspace，不用到终端里执行命令。", "station 是一台运行 still.fail 的机器。为它命名，再到它的终端里执行生成的命令。", "名称"], unseen=[])
-    { let __mbt_aa_4301 = t.app_told("local_station_act").length(); let __mbt_aa_4302 = 1; let __mbt_aa_4303 : String = at; if !(__mbt_aa_4301 == __mbt_aa_4302) { panic("assert_eq failed at station_add_test.mbt:300" + ": " + __mbt_aa_4303) } }
-    { let __mbt_aa_4304 = mbt_compat::str_has_prefix(t.app_told("local_station_act")[0], "install"); let __mbt_aa_4305 : String = at; if !(__mbt_aa_4304) { panic("assertion failed at station_add_test.mbt:301: " + __mbt_aa_4305) } }
+    { let __mbt_aa_4459 = t.app_told("local_station_act").length(); let __mbt_aa_4460 = 1; let __mbt_aa_4461 : String = at; if !(__mbt_aa_4459 == __mbt_aa_4460) { panic("assert_eq failed at station_add_test.mbt:300" + ": " + __mbt_aa_4461) } }
+    { let __mbt_aa_4462 = mbt_compat::str_has_prefix(t.app_told("local_station_act")[0], "install"); let __mbt_aa_4463 : String = at; if !(__mbt_aa_4462) { panic("assertion failed at station_add_test.mbt:301: " + __mbt_aa_4463) } }
   }
 }

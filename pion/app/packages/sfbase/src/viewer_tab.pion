@@ -2,11 +2,11 @@
 // source: viewer_tab.mbt
 // target: native
 // mbt2pion_commit: 469eaf61f6e45db87f86f474cca88866c2a3e6e8
-// toolchain_lock: 900bb66196e747b62a0e6a8ad9decfc7fbd052045b611f49bc75257e8e21d40b
-// source_commit: 0d0586926c8ffbbaeceb9bec11e7b80322a1b139
+// toolchain_lock: d32ba455e6ec04de2ba67b5f3e9f5aa9b1e991552e8887aefa22b9190446ca50
+// source_commit: 7c9b07d46e09b4bc722dfffe1f4566a9dc88888b
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 529f8f26735bccc1c6961adfd44302edba70ceab9dcb8c59d14833c6a65ac908
+// abi-sha256: fd3ba25d588703543ca4becd53d50933fe00e4c35e1a3fa3ce8bdd786f85592c
 
 import "hostapi"
 import "mbt_compat"
@@ -104,8 +104,8 @@ pub struct ViewTab {
 /// The file tab `tab` is (None: no file's tab, or one that does not read).
 pub fn view_tab_file(tab : String) -> Option[ViewTab] {
   if mbt_compat::str_has_prefix(tab, "file:") {
-    match (match mbt_compat::mbt_json_parse(mbt_compat::str_to_owned(mbt_compat::str_exact_view(tab, start=mbt_compat::utf16_len("file:")))) { Ok(__mbt_ok_16) => Some(__mbt_ok_16), Err(_) => None }) {
-      __mbt_mc_1456 => match __mbt_mc_1456 { Some(mbt_compat::MbtJson::Array(__mbt_ap_1455)) => if __mbt_ap_1455.length() == 3 { let __mbt_el_1457 = __mbt_ap_1455[0]; let __mbt_el_1458 = __mbt_ap_1455[1]; let __mbt_el_1459 = __mbt_ap_1455[2]; match (__mbt_el_1457, __mbt_el_1458, __mbt_el_1459) { (mbt_compat::MbtJson::String(__mbt_pb_session_1452), mbt_compat::MbtJson::String(__mbt_pb_path_1453), mbt_compat::MbtJson::String(__mbt_pb_name_1454)) => if ({ let session = __mbt_pb_session_1452; let path = __mbt_pb_path_1453; let name = __mbt_pb_name_1454; (is_mbui_viz(name) || is_mbui_viz(path)) && path != "" }) { { let session = __mbt_pb_session_1452; let path = __mbt_pb_path_1453; let name = __mbt_pb_name_1454; {
+    match (match mbt_compat::mbt_json_parse(mbt_compat::str_to_owned(mbt_compat::str_exact_view(tab, start=mbt_compat::utf16_len("file:")))) { Ok(__mbt_ok_17) => Some(__mbt_ok_17), Err(_) => None }) {
+      __mbt_mc_1478 => match __mbt_mc_1478 { Some(mbt_compat::MbtJson::Array(__mbt_ap_1477)) => if __mbt_ap_1477.length() == 3 { let __mbt_el_1479 = __mbt_ap_1477[0]; let __mbt_el_1480 = __mbt_ap_1477[1]; let __mbt_el_1481 = __mbt_ap_1477[2]; match (__mbt_el_1479, __mbt_el_1480, __mbt_el_1481) { (mbt_compat::MbtJson::String(__mbt_pb_session_1474), mbt_compat::MbtJson::String(__mbt_pb_path_1475), mbt_compat::MbtJson::String(__mbt_pb_name_1476)) => if ({ let session = __mbt_pb_session_1474; let path = __mbt_pb_path_1475; let name = __mbt_pb_name_1476; (is_mbui_viz(name) || is_mbui_viz(path)) && path != "" }) { { let session = __mbt_pb_session_1474; let path = __mbt_pb_path_1475; let name = __mbt_pb_name_1476; {
         let file : Attachment = Attachment::{
           name: if name != "" { name } else { base_name(path) },
           path: path,
@@ -120,11 +120,11 @@ pub fn view_tab_file(tab : String) -> Option[ViewTab] {
           held: false,
         }
         return Some(ViewTab::{ station: "", key: session, file: file, drive: Option::None, named: false })
-      } } } else { match __mbt_mc_1456 { _ => return Option::None } }, _ => match __mbt_mc_1456 { _ => return Option::None } } } else { match __mbt_mc_1456 { _ => return Option::None } }, _ => match __mbt_mc_1456 { _ => return Option::None } }
+      } } } else { match __mbt_mc_1478 { _ => return Option::None } }, _ => match __mbt_mc_1478 { _ => return Option::None } } } else { match __mbt_mc_1478 { _ => return Option::None } }, _ => match __mbt_mc_1478 { _ => return Option::None } }
     }
   }
   guard mbt_compat::str_has_prefix(tab, "view:") else { return Option::None }
-  let v = match mbt_compat::mbt_json_parse(mbt_compat::str_to_owned(mbt_compat::str_exact_view(tab, start=mbt_compat::utf16_len("view:")))) { Ok(__mbt_ok_17) => __mbt_ok_17, Err(_) => return Option::None }
+  let v = match mbt_compat::mbt_json_parse(mbt_compat::str_to_owned(mbt_compat::str_exact_view(tab, start=mbt_compat::utf16_len("view:")))) { Ok(__mbt_ok_18) => __mbt_ok_18, Err(_) => return Option::None }
   guard v is mbt_compat::MbtJson::Array(xs) && xs.length() >= 6 else { return Option::None }
   guard xs[0] is mbt_compat::MbtJson::String(of) &&
   xs[1] is mbt_compat::MbtJson::String(station) &&

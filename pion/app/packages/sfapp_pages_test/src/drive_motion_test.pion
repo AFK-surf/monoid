@@ -2,8 +2,8 @@
 // source: drive_motion_test.mbt
 // target: native
 // mbt2pion_commit: 469eaf61f6e45db87f86f474cca88866c2a3e6e8
-// toolchain_lock: 900bb66196e747b62a0e6a8ad9decfc7fbd052045b611f49bc75257e8e21d40b
-// source_commit: 0d0586926c8ffbbaeceb9bec11e7b80322a1b139
+// toolchain_lock: d32ba455e6ec04de2ba67b5f3e9f5aa9b1e991552e8887aefa22b9190446ca50
+// source_commit: 7c9b07d46e09b4bc722dfffe1f4566a9dc88888b
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: fa6a2a06864247775f809597d16680f796f1b3f6f5a19cb271d296353d191ba7
@@ -30,28 +30,28 @@ test "files: a file made comes where it is, one taken out goes where it was, nei
   sfapptest::nav_rested(t)
   let shown = fn(words : String) -> Double {
     match mbt_compat::arr_filter(t.words(), fn(w) { w.0 == words }) {
-      __mbt_ap_1085 if __mbt_ap_1085.length() >= 1 && (match __mbt_ap_1085[0] { w => true, _ => false }) => match __mbt_ap_1085[0] { w => w.5, _ => panic("unreachable") }
-      __mbt_ap_1086 if __mbt_ap_1086.length() == 0 => -1.0
+      __mbt_ap_1164 if __mbt_ap_1164.length() >= 1 && (match __mbt_ap_1164[0] { w => true, _ => false }) => match __mbt_ap_1164[0] { w => w.5, _ => panic("unreachable") }
+      __mbt_ap_1165 if __mbt_ap_1165.length() == 0 => -1.0
       _ => panic("unreachable")
     }
   }
-  { let __mbt_aa_1087 = shown("新建的笔记.md"); let __mbt_aa_1088 = -1.0; if !(__mbt_aa_1087 == __mbt_aa_1088) { panic("assert_eq failed at drive_motion_test.mbt:21") } }
+  { let __mbt_aa_1166 = shown("新建的笔记.md"); let __mbt_aa_1167 = -1.0; if !(__mbt_aa_1166 == __mbt_aa_1167) { panic("assert_eq failed at drive_motion_test.mbt:21") } }
   // made (the fixture's first step): in the list, as far shown as its room is open
   sffixture::fix_clock_set(clock, 2001.0)
   t.frame()
   t.run_for(ui::row_size_ms / 4.0)
   let half = shown("新建的笔记.md")
-  { let __mbt_aa_1089 = half > 0.0 && half < 1.0; let __mbt_aa_1090 : String = "\{mbt_compat::double_to_string(half)}"; if !(__mbt_aa_1089) { panic("assertion failed at drive_motion_test.mbt:27: " + __mbt_aa_1090) } }
+  { let __mbt_aa_1168 = half > 0.0 && half < 1.0; let __mbt_aa_1169 : String = "\{mbt_compat::double_to_string(half)}"; if !(__mbt_aa_1168) { panic("assertion failed at drive_motion_test.mbt:27: " + __mbt_aa_1169) } }
   t.run_for(ui::row_size_ms)
-  { let __mbt_aa_1091 = shown("新建的笔记.md"); let __mbt_aa_1092 = 1.0; if !(__mbt_aa_1091 == __mbt_aa_1092) { panic("assert_eq failed at drive_motion_test.mbt:29") } }
+  { let __mbt_aa_1170 = shown("新建的笔记.md"); let __mbt_aa_1171 = 1.0; if !(__mbt_aa_1170 == __mbt_aa_1171) { panic("assert_eq failed at drive_motion_test.mbt:29") } }
   // taken out (its second): still there as its room closes, then gone
   sffixture::fix_clock_set(clock, 3601.0)
   t.frame()
   // (seen only while it is less than half closed: out of sight by then, row_held_look)
   t.run_for(ui::row_size_ms / 10.0)
   let going = shown("发布清单.md")
-  { let __mbt_aa_1093 = going > 0.0 && going < 1.0; let __mbt_aa_1094 : String = "\{mbt_compat::double_to_string(going)}"; if !(__mbt_aa_1093) { panic("assertion failed at drive_motion_test.mbt:36: " + __mbt_aa_1094) } }
+  { let __mbt_aa_1172 = going > 0.0 && going < 1.0; let __mbt_aa_1173 : String = "\{mbt_compat::double_to_string(going)}"; if !(__mbt_aa_1172) { panic("assertion failed at drive_motion_test.mbt:36: " + __mbt_aa_1173) } }
   t.run_for(ui::row_size_ms)
-  { let __mbt_aa_1095 = shown("发布清单.md"); let __mbt_aa_1096 = -1.0; if !(__mbt_aa_1095 == __mbt_aa_1096) { panic("assert_eq failed at drive_motion_test.mbt:38") } }
+  { let __mbt_aa_1174 = shown("发布清单.md"); let __mbt_aa_1175 = -1.0; if !(__mbt_aa_1174 == __mbt_aa_1175) { panic("assert_eq failed at drive_motion_test.mbt:38") } }
   sffixture::fix_clock.v = Option::None
 }

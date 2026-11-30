@@ -2,11 +2,11 @@
 // source: message_words_node.mbt
 // target: native
 // mbt2pion_commit: 469eaf61f6e45db87f86f474cca88866c2a3e6e8
-// toolchain_lock: 900bb66196e747b62a0e6a8ad9decfc7fbd052045b611f49bc75257e8e21d40b
-// source_commit: 0d0586926c8ffbbaeceb9bec11e7b80322a1b139
+// toolchain_lock: d32ba455e6ec04de2ba67b5f3e9f5aa9b1e991552e8887aefa22b9190446ca50
+// source_commit: 7c9b07d46e09b4bc722dfffe1f4566a9dc88888b
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 550d5d9b2d81a7b3a8a15342eefee6a68cfa4e89ae917faec7129938732c0633
+// abi-sha256: 9ba10df97a4a8213ecc1fb43eb964cece27f5b68abcf4d703a5dc4f9dcbf05d8
 
 import "glass"
 import "mbt_compat"
@@ -83,7 +83,7 @@ fn person_words_node(v : view::View, m : () -> sfbase::Message, found? : () -> A
       let look = if ps == 1.0 && ls == 1.0 {
         base
       } else {
-        { let __mbt_su_b_154 : view::WordsLook = base; view::WordsLook::{ size: base.size * ps, weight: __mbt_su_b_154.weight, line: base.line * ps * ls, wrap: __mbt_su_b_154.wrap, tracking: __mbt_su_b_154.tracking, balance: __mbt_su_b_154.balance, max_lines: __mbt_su_b_154.max_lines, tabular: __mbt_su_b_154.tabular, diagonal_fractions: __mbt_su_b_154.diagonal_fractions } }
+        { let __mbt_su_b_157 : view::WordsLook = base; view::WordsLook::{ size: base.size * ps, weight: __mbt_su_b_157.weight, line: base.line * ps * ls, wrap: __mbt_su_b_157.wrap, tracking: __mbt_su_b_157.tracking, balance: __mbt_su_b_157.balance, max_lines: __mbt_su_b_157.max_lines, tabular: __mbt_su_b_157.tabular, diagonal_fractions: __mbt_su_b_157.diagonal_fractions } }
       }
       (look, view::RunsLook::{ ..view::runs_plain, link: t.p.blue, words: true }, ui::style_ink(t.t.words))
     }, fn(s) { w.words_look(.Is(s.0), loc="src/sfpages/message_words_node.mbt:75:17@stillfail").runs_look(.Is(s.1), loc="src/sfpages/message_words_node.mbt:75:37@stillfail").ink(.Is(s.2), loc="src/sfpages/message_words_node.mbt:75:56@stillfail") |> ignore })
@@ -122,10 +122,10 @@ fn mine_most_of(pane : Double) -> Double {
 // moved to 00_init_order.pion: bubble_embedded_words
 
 ///|
-/// The viewer's words in their neutral liquid glass bubble in `v`: symmetric 18pt Apple G² smooth corners,
+/// The viewer's words in their neutral opaque bubble in `v`: symmetric 18pt Apple G² smooth corners,
 /// integrated C-hook tail when `tail()` is true, as wide as the composer sets its words at most (mine_most_of the
 /// pane's width, as it changes). When `embed_quote()` or `embed_file()` is `Some`, renders that single plain-text
-/// non-pin quote or single non-media file as a compact recessed slot inside the same liquid glass bubble.
+/// non-pin quote or single non-media file as a compact recessed slot inside the same bubble.
 /// Sent from here a moment ago (`flies_from`: where its words stood in the composer's field), it flies from there with
 /// the rest of what was sent (`fly`: SentFly's, its words' part "words").
 fn mine_bubble_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, m : () -> sfbase::Message, found : () -> Array[String], found_at : () -> Option[Int], lit? : () -> (String, Int64), cards? : (sf::TipLayer, (sf::LinkOf) -> Option[sf::LinkCard]), tail? : () -> Bool, embed_quote? : () -> Option[sfbase::Quote], embed_file? : () -> Option[sfbase::Attachment], embed_upload? : () -> Option[(String, Int, Int)], out? : () -> Option[sfbase::Outgoing], files_place? : MessageFilesAt, file_by? : () -> Option[(String, String, String)], file_at? : () -> String, quote_shared_id? : String, flies_of? : (String) -> Option[(Double, Double, Double, Double)], lead_view? : signals::Signal[Option[view::View]], flies_from? : Option[(Double, Double)], words_room? : Option[(Double, Double, Double, Double)], fly? : SentFly) -> Unit {
@@ -165,7 +165,7 @@ fn mine_bubble_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
     let bubble_max_w = fn() { Some(mine_most_of((here.width)())) }
     if !embedded_at_start {
       b.padding(.Is((bubble_side, bubble_top, bubble_side, bubble_top)), loc="src/sfpages/message_words_node.mbt:168:9@stillfail") |> ignore
-      glass::liquid_neutral_bubble_decorate(b, outgoing=true, tail, sharing=true, max_w=bubble_max_w) |> ignore
+      glass::neutral_bubble_decorate(b, outgoing=true, tail, max_w=bubble_max_w) |> ignore
       // (sent from here a moment ago: plain text bubble flies as one from the composer field)
       match flies_from {
         Some((x, y)) => {
@@ -183,16 +183,16 @@ fn mine_bubble_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
     } else if !outbox_at_start {
       b.padding(.Is((6.0, 6.0, 6.0, 6.0)), loc="src/sfpages/message_words_node.mbt:185:9@stillfail").gap(.Is(5.0), loc="src/sfpages/message_words_node.mbt:185:43@stillfail") |> ignore
       if may_fly {
-        glass::liquid_neutral_bubble_decorate(b, outgoing=true, tail, sharing=true, strength=fly_strength, max_w=bubble_max_w) |> ignore
+        glass::neutral_bubble_decorate(b, outgoing=true, tail, strength=fly_strength, max_w=bubble_max_w) |> ignore
       } else {
-        glass::liquid_neutral_bubble_decorate(b, outgoing=true, tail, sharing=true, max_w=bubble_max_w) |> ignore
+        glass::neutral_bubble_decorate(b, outgoing=true, tail, max_w=bubble_max_w) |> ignore
       }
     } else {
       sf::style_node(b, fn() {
         let pad = if has_embedded() { bubble_embedded_pad } else { bubble }
         pad.then(ui::style(max_w=.Fixed(mine_most_of((here.width)()))))
       }, loc="src/sfpages/message_words_node.mbt:192:7@stillfail")
-      glass::liquid_neutral_bubble_decorate(b, outgoing=true, tail, sharing=true, strength=fly_strength) |> ignore
+      glass::neutral_bubble_decorate(b, outgoing=true, tail, strength=fly_strength) |> ignore
     }
     // (on the page's way to a wider column (a side panel sliding out), laid out as wide as where it goes, as long as it
     // is wider than it may be at the width the column is drawn at: drawn in from the column's right by as much, its words'

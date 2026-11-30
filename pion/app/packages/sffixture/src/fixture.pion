@@ -2,8 +2,8 @@
 // source: fixture.mbt
 // target: native
 // mbt2pion_commit: 469eaf61f6e45db87f86f474cca88866c2a3e6e8
-// toolchain_lock: 900bb66196e747b62a0e6a8ad9decfc7fbd052045b611f49bc75257e8e21d40b
-// source_commit: 0d0586926c8ffbbaeceb9bec11e7b80322a1b139
+// toolchain_lock: d32ba455e6ec04de2ba67b5f3e9f5aa9b1e991552e8887aefa22b9190446ca50
+// source_commit: 7c9b07d46e09b4bc722dfffe1f4566a9dc88888b
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 36a4bd3ad880990001ab53ba1f8803f5466f118cd6c3fecce5c9964aa0a9956b
@@ -1494,6 +1494,18 @@ pub fn fixture_topic_inner(f : Fixture, name : String, params : mbt_compat::Orde
     // lock (chat-rig-web: a web page; chat-rig-outside: a device its trusted devices have not approved yet)
     "rigs" if mbt_compat::str_has_prefix(f.mode, "chat-rig") =>
     Some(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("locked", mbt_compat::MbtJson::False), ("app", mbt_compat::MbtJson::boolean(f.mode != "chat-rig-web")), ("personal", if f.mode == "chat-rig-outside" { mbt_compat::MbtJson::String("outside") } else { mbt_compat::MbtJson::String("member") }), ("rigs", mbt_compat::MbtJson::Array([]))])))
+    "passwords" => {
+      let enabled = f.mode == "settings-plugin-bitwarden-connect" ||
+      f.mode == "settings-plugin-bitwarden-connected" ||
+      f.mode == "chat-bitwarden-approve"
+      let connected = f.mode == "settings-plugin-bitwarden-connected" || f.mode == "chat-bitwarden-approve"
+      let unlocked = connected
+      Some(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("available", mbt_compat::MbtJson::True), ("enabled", mbt_compat::MbtJson::boolean(enabled)), ("connected", mbt_compat::MbtJson::boolean(connected)), ("unlocked", mbt_compat::MbtJson::boolean(unlocked)), ("pinLockedOut", mbt_compat::MbtJson::False), ("autoLockAt", mbt_compat::MbtJson::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("provider", if connected { mbt_compat::MbtJson::String("bitwarden") } else { mbt_compat::MbtJson::String("") }), ("serverUrl", mbt_compat::MbtJson::String("https://vault.bitwarden.com")), ("email", if connected { mbt_compat::MbtJson::String("lin@example.com") } else { mbt_compat::MbtJson::String("") }), ("authMode", mbt_compat::MbtJson::String("password")), ("unlockMethod", mbt_compat::MbtJson::String("biometric")), ("timeoutMinutes", mbt_compat::MbtJson::Number(Double::from_bits(0x402E000000000000UL.reinterpret_as_int64()), Option::None)), ("folderName", mbt_compat::MbtJson::String("")), ("folders", if unlocked { mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("still.fail"), mbt_compat::MbtJson::String("Work"), mbt_compat::MbtJson::String("Personal")]) } else { mbt_compat::MbtJson::Array([]) }), ("itemCount", if unlocked { mbt_compat::MbtJson::Number(Double::from_bits(0x4032000000000000UL.reinterpret_as_int64()), Option::None) } else { mbt_compat::MbtJson::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None) }), ("requests", mbt_compat::MbtJson::Array([])), ("history", if connected {
+        mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("p_hist_1")), ("ws", mbt_compat::MbtJson::String("ws1")), ("session", mbt_compat::MbtJson::String("chat:c-1")), ("chat", mbt_compat::MbtJson::String("发布构建")), ("query", mbt_compat::MbtJson::String("GitHub Deploy Token")), ("mode", mbt_compat::MbtJson::String("proxy")), ("hosts", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("api.github.com")])), ("status", mbt_compat::MbtJson::String("granted")), ("at", mbt_compat::MbtJson::Number(Double::from_bits(0x41DAC2D098000000UL.reinterpret_as_int64()), Option::None)), ("provider", mbt_compat::MbtJson::String("bitwarden")), ("matchedName", mbt_compat::MbtJson::String("GitHub Deploy Token")), ("uses", mbt_compat::MbtJson::Array([]))]))])
+      } else {
+        mbt_compat::MbtJson::Array([])
+      })])))
+    }
     // what a web link in a message is, as the link's station says it (the core's `linkPreview`: peeks.mbt)
     // what a web link in a message is, as the link's station says it (the core's `linkPreview`: peeks.mbt)
     "linkPreview" => Some(fixture_link_preview(settings::text(Some(mbt_compat::MbtJson::object(params)), "url")))
@@ -1534,7 +1546,7 @@ pub fn fixture_topic_inner(f : Fixture, name : String, params : mbt_compat::Orde
     }), ("invitations", mbt_compat::MbtJson::Array([])), ("loaded", mbt_compat::MbtJson::True)]))]))
     "prefs" => {
       let lf : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
-      { let __mbt_mit_1528 = mbt_compat::ordered_map_iter_lazy(f.filters); while true { match (__mbt_mit_1528.next)() { Some((k, v)) => {
+      { let __mbt_mit_1540 = mbt_compat::ordered_map_iter_lazy(f.filters); while true { match (__mbt_mit_1540.next)() { Some((k, v)) => {
         lf.set(k, mbt_compat::MbtJson::string(v))
       }, None => break } } }
       let o : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("workspace", mbt_compat::MbtJson::string(f.workspace)), ("chatTabs", mbt_compat::MbtJson::object(f.chat_tabs)), ("listFilter", mbt_compat::MbtJson::object(lf)), ("listGroups", fx_list_groups_json()), ("groupCollapsed", fx_group_collapsed_json()), ("sidebars", mbt_compat::MbtJson::object(f.sidebars)), ("remoteTabs", mbt_compat::MbtJson::object(f_remote_tabs(f))), ("terminalZoom", if f_terminal_zoom(f) == "" { mbt_compat::MbtJson::null() } else { mbt_compat::MbtJson::string(f_terminal_zoom(f)) }), ("screenQuality", mbt_compat::ordered_map_get_mapkey(f_screen_prefs(f), "screenQuality").unwrap_or(mbt_compat::MbtJson::null())), ("screenBitrate", mbt_compat::ordered_map_get_mapkey(f_screen_prefs(f), "screenBitrate").unwrap_or(mbt_compat::MbtJson::null())), ("screenChroma444", mbt_compat::ordered_map_get_mapkey(f_screen_prefs(f), "screenChroma444").unwrap_or(mbt_compat::MbtJson::null())), ("screenGamepadMouse", mbt_compat::ordered_map_get_mapkey(f_screen_prefs(f), "screenGamepadMouse").unwrap_or(mbt_compat::MbtJson::null())), ("screenFps", mbt_compat::ordered_map_get_mapkey(f_screen_prefs(f), "screenFps").unwrap_or(mbt_compat::MbtJson::null())), ("screenKeyMap", mbt_compat::ordered_map_get_mapkey(f_screen_prefs(f), "screenKeyMap").unwrap_or(mbt_compat::MbtJson::null())), ("screenKeepCtrl", mbt_compat::ordered_map_get_mapkey(f_screen_prefs(f), "screenKeepCtrl").unwrap_or(mbt_compat::MbtJson::null())), ("appearance", mbt_compat::MbtJson::string(f.appearance)), ("windowZoom", mbt_compat::MbtJson::string(f.window_zoom)), ("motion", mbt_compat::MbtJson::string(f.motion)), ("glass", if f.glass == "" { mbt_compat::MbtJson::null() } else { mbt_compat::MbtJson::string(f.glass) }), ("glassFrost", if f.glass_frost == "" { mbt_compat::MbtJson::null() } else { mbt_compat::MbtJson::string(f.glass_frost) }), ("haptics", mbt_compat::MbtJson::string(f.haptics)), ("groundTint", if f.ground_tint == "" { mbt_compat::MbtJson::null() } else { mbt_compat::MbtJson::string(f.ground_tint) }), ("appUpdate", mbt_compat::MbtJson::string(f.app_update)), ("shareLook", if f.share_look == "" { mbt_compat::MbtJson::null() } else { mbt_compat::MbtJson::string(f.share_look) }), ("cpuDial", if f.cpu_dial == "" { mbt_compat::MbtJson::null() } else { mbt_compat::MbtJson::string(f.cpu_dial) }), ("fonts", fixture_fonts(f.fonts)), ("faces", fixture_faces(f.fonts)), ("typography", fixture_typography(f.typography, f.fonts)), ("keys", fixture_keys(f.keys)), ("sendKey", if f.send_key == "" { mbt_compat::MbtJson::null() } else { mbt_compat::MbtJson::string(f.send_key) }), (// (实验性功能 and the channel, as the core's prefs.ts shows them: features.ts)
@@ -1706,7 +1718,7 @@ pub fn fixture_stations_way(v : Option[mbt_compat::MbtJson]) -> Option[mbt_compa
         match x {
           mbt_compat::MbtJson::Object(o) => {
             let m : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
-            { let __mbt_mit_1700 = mbt_compat::ordered_map_iter_lazy(o); while true { match (__mbt_mit_1700.next)() { Some((k, val_)) => {
+            { let __mbt_mit_1712 = mbt_compat::ordered_map_iter_lazy(o); while true { match (__mbt_mit_1712.next)() { Some((k, val_)) => {
               if k != "net" {
                 m.set(k, val_)
               }
@@ -1820,7 +1832,7 @@ pub fn round_trip_again(base : sfbase::Source, ms : Double, heard? : (String) ->
   let give = fn(text : String) {
     made_core_post(text, heard, fn() {
       if mine.v == 0 || core::served() != mine.v {
-        { let __mbt_mit_1814 = mbt_compat::ordered_map_iter_lazy(live); while true { match (__mbt_mit_1814.next)() { Some((_, stop)) => {
+        { let __mbt_mit_1826 = mbt_compat::ordered_map_iter_lazy(live); while true { match (__mbt_mit_1826.next)() { Some((_, stop)) => {
           stop()
         }, None => break } } }
         live.clear()
@@ -1841,7 +1853,7 @@ pub fn round_trip_again(base : sfbase::Source, ms : Double, heard? : (String) ->
           _ => return
         }
         let wire : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
-        { let __mbt_mit_1835 = mbt_compat::ordered_map_iter_lazy(t); while true { match (__mbt_mit_1835.next)() { Some((k, v)) => {
+        { let __mbt_mit_1847 = mbt_compat::ordered_map_iter_lazy(t); while true { match (__mbt_mit_1847.next)() { Some((k, v)) => {
           if k != "topic" {
             wire.set(k, v)
           }
@@ -1920,7 +1932,7 @@ pub fn round_trip_again(base : sfbase::Source, ms : Double, heard? : (String) ->
               }
               Option::None => ()
             }
-          }, loc="src/sffixture/fixture.mbt:2786:22@stillfail")
+          }, loc="src/sffixture/fixture.mbt:2831:22@stillfail")
         })
       }
       (_, Some(.True), _) => {
@@ -2135,7 +2147,7 @@ fn fixture_experimental_items_json(test_channel : Bool, on : mbt_compat::Ordered
 /// board sees it).
 fn fixture_experimental(mode : String) -> mbt_compat::OrderedMap[String, Bool] {
   if board_mode(mode) {
-    ({ let __mbt_pairs_3077_5 : Array[(String, Bool)] = [("board", true)]; mbt_compat::ordered_map_from_array(__mbt_pairs_3077_5) })
+    ({ let __mbt_pairs_3122_5 : Array[(String, Bool)] = [("board", true)]; mbt_compat::ordered_map_from_array(__mbt_pairs_3122_5) })
   } else {
     mbt_compat::ordered_map_new()
   }
@@ -2249,7 +2261,7 @@ fn made_fixture(mode : String) -> Fixture {
     hidden: mbt_compat::ordered_map_new(),
     muted: mbt_compat::ordered_map_new(),
     filters: mbt_compat::ordered_map_new(),
-    fonts: if mode == "settings-fonts-coming" { ({ let __mbt_pairs_3191_49 : Array[(String, String)] = [("ui", "noto-sans-sc")]; mbt_compat::ordered_map_from_array(__mbt_pairs_3191_49) }) } else { mbt_compat::ordered_map_new() },
+    fonts: if mode == "settings-fonts-coming" { ({ let __mbt_pairs_3236_49 : Array[(String, String)] = [("ui", "noto-sans-sc")]; mbt_compat::ordered_map_from_array(__mbt_pairs_3236_49) }) } else { mbt_compat::ordered_map_new() },
     fonts_fetched: mbt_compat::ordered_map_new(),
     typography: mbt_compat::ordered_map_new(),
     keys: mbt_compat::ordered_map_new(),
@@ -2259,7 +2271,7 @@ fn made_fixture(mode : String) -> Fixture {
     chat_tabs: fixture_chat_tabs(mode),
     tabs_shown: fixture_tabs_shown(mode),
     sidebars: mbt_compat::ordered_map_new(),
-    windows: ({ let __mbt_pairs_3201_14 : Array[(String, Int)] = [(fixture_id_key, fixture_ids.next())]; mbt_compat::ordered_map_from_array(__mbt_pairs_3201_14) }),
+    windows: ({ let __mbt_pairs_3246_14 : Array[(String, Int)] = [(fixture_id_key, fixture_ids.next())]; mbt_compat::ordered_map_from_array(__mbt_pairs_3246_14) }),
     cpu_dial: "",
     share_look: if mbt_compat::str_has_prefix(mode, "share-card-") && mode != "share-card-dark" && mode != "share-card-motion" {
       // (share-card-<key>-coming, -failed: its files of the looks on their way, not had)
@@ -2333,7 +2345,7 @@ pub fn fixture(mode : String) -> sfbase::Source {
     let at = {
       let w = ui::env("MBUI_MOTION_AT")
       let mut v = 0
-      { let __mbt_s_2336 = w; let __mbt_sn_2336 = mbt_compat::str_byte_len(__mbt_s_2336); let mut __mbt_sp_2336 = 0; while __mbt_sp_2336 < __mbt_sn_2336 { let (__mbt_ch_2336, __mbt_spn_2336) = mbt_compat::str_cursor_step(__mbt_s_2336, __mbt_sp_2336); __mbt_sp_2336 = __mbt_spn_2336; let ch = __mbt_ch_2336;
+      { let __mbt_s_2348 = w; let __mbt_sn_2348 = mbt_compat::str_byte_len(__mbt_s_2348); let mut __mbt_sp_2348 = 0; while __mbt_sp_2348 < __mbt_sn_2348 { let (__mbt_ch_2348, __mbt_spn_2348) = mbt_compat::str_cursor_step(__mbt_s_2348, __mbt_sp_2348); __mbt_sp_2348 = __mbt_spn_2348; let ch = __mbt_ch_2348;
         let d = ch.to_int() - 48
         if d >= 0 && d <= 9 {
           v = v * 10 + d
@@ -2363,7 +2375,7 @@ pub fn fixture(mode : String) -> sfbase::Source {
   }
   if mbt_compat::str_has_prefix(f.mode, "chat-phone-step-") {
     let what = mbt_compat::str_unsafe_substring(f.mode, start=mbt_compat::utf16_len("chat-phone-step-"), end=mbt_compat::utf16_len(f.mode))
-    settings::adb_phone_said(mbt_compat::MbtJson::object(({ let __mbt_pairs_3310_20 : Array[(String, mbt_compat::MbtJson)] = [("supported", mbt_compat::MbtJson::boolean(true)), ("developer", mbt_compat::MbtJson::boolean(what != "developer")), ("wireless", mbt_compat::MbtJson::boolean(what != "wireless" && what != "refused")), ("wifi", mbt_compat::MbtJson::boolean(what != "wifi")), ("canSwitch", mbt_compat::MbtJson::boolean(false)), ("switchRefused", mbt_compat::MbtJson::boolean(what == "refused"))]; mbt_compat::ordered_map_from_array(__mbt_pairs_3310_20) })).stringify())
+    settings::adb_phone_said(mbt_compat::MbtJson::object(({ let __mbt_pairs_3355_20 : Array[(String, mbt_compat::MbtJson)] = [("supported", mbt_compat::MbtJson::boolean(true)), ("developer", mbt_compat::MbtJson::boolean(what != "developer")), ("wireless", mbt_compat::MbtJson::boolean(what != "wireless" && what != "refused")), ("wifi", mbt_compat::MbtJson::boolean(what != "wifi")), ("canSwitch", mbt_compat::MbtJson::boolean(false)), ("switchRefused", mbt_compat::MbtJson::boolean(what == "refused"))]; mbt_compat::ordered_map_from_array(__mbt_pairs_3355_20) })).stringify())
   }
   // (chat-phone-lacks: a phone without Developer options yet, its request's card saying so)
   if f.mode == "chat-phone-lacks" {
@@ -2744,7 +2756,7 @@ pub fn fixture(mode : String) -> sfbase::Source {
           // (a switch of 实验性功能: true on, null off)
           match settings::field(Some(params), "experimental") {
             Some(mbt_compat::MbtJson::Object(m)) =>
-            { { let __mbt_mit_2747 = mbt_compat::ordered_map_iter_lazy(m); while true { match (__mbt_mit_2747.next)() { Some((k, v)) => {
+            { { let __mbt_mit_2759 = mbt_compat::ordered_map_iter_lazy(m); while true { match (__mbt_mit_2759.next)() { Some((k, v)) => {
               match v {
                 mbt_compat::MbtJson::True => f.experimental.set(k, true)
                 _ => f.experimental.remove(k)
@@ -2754,7 +2766,7 @@ pub fn fixture(mode : String) -> sfbase::Source {
           }
           match settings::field(Some(params), "listFilter") {
             Some(mbt_compat::MbtJson::Object(m)) =>
-            { { let __mbt_mit_2757 = mbt_compat::ordered_map_iter_lazy(m); while true { match (__mbt_mit_2757.next)() { Some((k, v)) => {
+            { { let __mbt_mit_2769 = mbt_compat::ordered_map_iter_lazy(m); while true { match (__mbt_mit_2769.next)() { Some((k, v)) => {
               match v {
                 mbt_compat::MbtJson::String(s) => f.filters.set(k, s)
                 _ => ()
@@ -2765,7 +2777,7 @@ pub fn fixture(mode : String) -> sfbase::Source {
           fx_apply_prefs_list_groups(params)
           match settings::field(Some(params), "sidebars") {
             Some(mbt_compat::MbtJson::Object(m)) =>
-            { { let __mbt_mit_2768 = mbt_compat::ordered_map_iter_lazy(m); while true { match (__mbt_mit_2768.next)() { Some((k, v)) => {
+            { { let __mbt_mit_2780 = mbt_compat::ordered_map_iter_lazy(m); while true { match (__mbt_mit_2780.next)() { Some((k, v)) => {
               match v {
                 mbt_compat::MbtJson::Null => f.sidebars.remove(k)
                 _ => f.sidebars.set(k, v)
@@ -2775,7 +2787,7 @@ pub fn fixture(mode : String) -> sfbase::Source {
           }
           match settings::field(Some(params), "remoteTabs") {
             Some(mbt_compat::MbtJson::Object(m)) =>
-            { { let __mbt_mit_2778 = mbt_compat::ordered_map_iter_lazy(m); while true { match (__mbt_mit_2778.next)() { Some((k, v)) => {
+            { { let __mbt_mit_2790 = mbt_compat::ordered_map_iter_lazy(m); while true { match (__mbt_mit_2790.next)() { Some((k, v)) => {
               match v {
                 mbt_compat::MbtJson::Null => f_remote_tabs(f).remove(k)
                 _ => f_remote_tabs(f).set(k, v)
@@ -2815,7 +2827,7 @@ pub fn fixture(mode : String) -> sfbase::Source {
           // a place's face (null: back to the app's own)
           match settings::field(Some(params), "fonts") {
             Some(mbt_compat::MbtJson::Object(m)) =>
-            { { let __mbt_mit_2818 = mbt_compat::ordered_map_iter_lazy(m); while true { match (__mbt_mit_2818.next)() { Some((k, v)) => {
+            { { let __mbt_mit_2830 = mbt_compat::ordered_map_iter_lazy(m); while true { match (__mbt_mit_2830.next)() { Some((k, v)) => {
               match v {
                 mbt_compat::MbtJson::String(s) => f.fonts.set(k, s)
                 _ => f.fonts.remove(k)
@@ -2827,7 +2839,7 @@ pub fn fixture(mode : String) -> sfbase::Source {
           match settings::field(Some(params), "typography") {
             Some(mbt_compat::MbtJson::Null) => f.typography.clear()
             Some(mbt_compat::MbtJson::Object(m)) =>
-            { { let __mbt_mit_2830 = mbt_compat::ordered_map_iter_lazy(m); while true { match (__mbt_mit_2830.next)() { Some((k, v)) => {
+            { { let __mbt_mit_2842 = mbt_compat::ordered_map_iter_lazy(m); while true { match (__mbt_mit_2842.next)() { Some((k, v)) => {
               match v {
                 mbt_compat::MbtJson::Null => f.typography.remove(k)
                 _ => f.typography.set(k, v)
@@ -3049,7 +3061,7 @@ pub fn fixture_fleet(f : Fixture) -> mbt_compat::MbtJson {
   let labels = ["10/20", "10/21", "10/22", "10/23", "10/24", "10/25", "10/26"]
   mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("at", mbt_compat::MbtJson::String("10月26日 04:12")), ("spent", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("kind", mbt_compat::MbtJson::String("claude")), ("name", mbt_compat::MbtJson::String("Claude 订阅")), ("accounts", mbt_compat::MbtJson::Number(Double::from_bits(0x4018000000000000UL.reinterpret_as_int64()), Option::None)), ("accountsText", mbt_compat::MbtJson::String("6 个账号")), ("tokens", mbt_compat::MbtJson::Number(Double::from_bits(0x41AE0A6E00000000UL.reinterpret_as_int64()), Option::None)), ("share", mbt_compat::MbtJson::Number(Double::from_bits(0x3FE9EB851EB851ECUL.reinterpret_as_int64()), Option::None)), ("lead", mbt_compat::MbtJson::String("用 6 个 Claude 订阅账号消耗了")), ("models", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("name", mbt_compat::MbtJson::String("Opus 5.5")), ("tokens", if step >= 1 { mbt_compat::MbtJson::Number(Double::from_bits(0x41AB6B0B00000000UL.reinterpret_as_int64()), Option::None) } else { mbt_compat::MbtJson::Number(Double::from_bits(0x41A908B100000000UL.reinterpret_as_int64()), Option::None) }), ("tokensText", mbt_compat::MbtJson::String(opus)), ("costText", mbt_compat::MbtJson::String(opus_cost)), ("lineText", mbt_compat::MbtJson::String("\{opus} · \{opus_cost}")), ("of", mbt_compat::MbtJson::String("token，折合 \{opus_cost}"))])), mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("name", mbt_compat::MbtJson::String("Sonnet 5.5")), ("tokens", mbt_compat::MbtJson::Number(Double::from_bits(0x41821EAC00000000UL.reinterpret_as_int64()), Option::None)), ("tokensText", mbt_compat::MbtJson::String("3800 万")), ("costText", mbt_compat::MbtJson::String("$171")), ("lineText", mbt_compat::MbtJson::String("3800 万 · $171")), ("of", mbt_compat::MbtJson::String("token，折合 $171"))])), mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("name", mbt_compat::MbtJson::String("Haiku 4.5")), ("tokens", mbt_compat::MbtJson::Number(Double::from_bits(0x414E848000000000UL.reinterpret_as_int64()), Option::None)), ("tokensText", mbt_compat::MbtJson::String("400 万")), ("costText", mbt_compat::MbtJson::String("$13.20")), ("lineText", mbt_compat::MbtJson::String("400 万 · $13.20")), ("of", mbt_compat::MbtJson::String("token，折合 $13.20"))]))]))])), mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("kind", mbt_compat::MbtJson::String("chatgpt")), ("name", mbt_compat::MbtJson::String("ChatGPT 订阅")), ("accounts", mbt_compat::MbtJson::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("accountsText", mbt_compat::MbtJson::String("2 个账号")), ("tokens", mbt_compat::MbtJson::Number(Double::from_bits(0x4186694E00000000UL.reinterpret_as_int64()), Option::None)), ("share", mbt_compat::MbtJson::Number(Double::from_bits(0x3FC3333333333333UL.reinterpret_as_int64()), Option::None)), ("lead", mbt_compat::MbtJson::String("用 2 个 ChatGPT 订阅账号消耗了")), ("models", mbt_compat::MbtJson::array(gpt))])), mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("kind", mbt_compat::MbtJson::String("opencode")), ("name", mbt_compat::MbtJson::String("OpenCode Go 订阅")), ("accounts", mbt_compat::MbtJson::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("accountsText", mbt_compat::MbtJson::String("2 个账号")), ("tokens", mbt_compat::MbtJson::Number(Double::from_bits(0x4164FB1800000000UL.reinterpret_as_int64()), Option::None)), ("share", mbt_compat::MbtJson::Number(Double::from_bits(0x3FA47AE147AE147BUL.reinterpret_as_int64()), Option::None)), ("lead", mbt_compat::MbtJson::String("用 2 个 OpenCode Go 订阅账号消耗了")), ("models", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("name", mbt_compat::MbtJson::String("Kimi K2")), ("tokens", mbt_compat::MbtJson::Number(Double::from_bits(0x415E848000000000UL.reinterpret_as_int64()), Option::None)), ("tokensText", mbt_compat::MbtJson::String("800 万")), ("costText", mbt_compat::MbtJson::String("$32.40")), ("lineText", mbt_compat::MbtJson::String("800 万 · $32.40")), ("of", mbt_compat::MbtJson::String("token，折合 $32.40"))])), mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("name", mbt_compat::MbtJson::String("GLM-4.6")), ("tokens", mbt_compat::MbtJson::Number(Double::from_bits(0x4146E36000000000UL.reinterpret_as_int64()), Option::None)), ("tokensText", mbt_compat::MbtJson::String("300 万")), ("costText", mbt_compat::MbtJson::String("$12.70")), ("lineText", mbt_compat::MbtJson::String("300 万 · $12.70")), ("of", mbt_compat::MbtJson::String("token，折合 $12.70"))]))]))]))])), ("chats", if step >= 2 { mbt_compat::MbtJson::Number(Double::from_bits(0x4020000000000000UL.reinterpret_as_int64()), Option::None) } else { mbt_compat::MbtJson::Number(Double::from_bits(0x4022000000000000UL.reinterpret_as_int64()), Option::None) }), ("chatsText", if step >= 2 { mbt_compat::MbtJson::String("8 个对话正在运行") } else { mbt_compat::MbtJson::String("9 个对话正在运行") }), ("where", mbt_compat::MbtJson::String("今天用了 3 台设备")), ("devices", mbt_compat::MbtJson::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None)), ("tasks", mbt_compat::MbtJson::Number(Double::from_bits(0x4073800000000000UL.reinterpret_as_int64()), Option::None)), ("tasksText", mbt_compat::MbtJson::String("近 7 天 agent 跨设备执行了 312 个任务")), ("tasksPer", mbt_compat::MbtJson::String("平均每个对话 5.2 个")), ("today", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("title", mbt_compat::MbtJson::String("今天")), ("stats", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("label", mbt_compat::MbtJson::String("归档的对话")), ("value", mbt_compat::MbtJson::String("\{counts[6]} 个"))])), mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("label", mbt_compat::MbtJson::String("折合费用")), ("value", mbt_compat::MbtJson::String(today_cost))]))]))]))), ("week", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("title", mbt_compat::MbtJson::String("近 7 天")), ("stats", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("label", mbt_compat::MbtJson::String("归档的对话")), ("value", if step >= 2 { mbt_compat::MbtJson::String("58 个") } else { mbt_compat::MbtJson::String("57 个") })])), mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("label", mbt_compat::MbtJson::String("输入 token")), ("value", mbt_compat::MbtJson::String(week_tokens))])), mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("label", mbt_compat::MbtJson::String("折合费用")), ("value", mbt_compat::MbtJson::String(week_cost))]))])), ("days", mbt_compat::MbtJson::array(
     mbt_compat::arr_mapi(shares, fn(i, x) {
-      mbt_compat::MbtJson::object(({ let __mbt_pairs_4125_24 : Array[(String, mbt_compat::MbtJson)] = [("label", mbt_compat::MbtJson::string(labels[i])), ("share", mbt_compat::MbtJson::number(x)), ("value", mbt_compat::MbtJson::string("\{counts[i]} 个")), ("today", mbt_compat::MbtJson::boolean(i == 6))]; mbt_compat::ordered_map_from_array(__mbt_pairs_4125_24) }))
+      mbt_compat::MbtJson::object(({ let __mbt_pairs_4170_24 : Array[(String, mbt_compat::MbtJson)] = [("label", mbt_compat::MbtJson::string(labels[i])), ("share", mbt_compat::MbtJson::number(x)), ("value", mbt_compat::MbtJson::string("\{counts[i]} 个")), ("today", mbt_compat::MbtJson::boolean(i == 6))]; mbt_compat::ordered_map_from_array(__mbt_pairs_4170_24) }))
     }),
   ))])))]))
 }
@@ -3236,7 +3248,7 @@ fn rail_unbelled(v : mbt_compat::MbtJson) -> mbt_compat::MbtJson {
       match mbt_compat::ordered_map_get_mapkey(m, "by") {
         Some(mbt_compat::MbtJson::Object(by)) => {
           let b : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
-          { let __mbt_mit_3240 = mbt_compat::ordered_map_iter_lazy(by); while true { match (__mbt_mit_3240.next)() { Some((k, r)) => {
+          { let __mbt_mit_3252 = mbt_compat::ordered_map_iter_lazy(by); while true { match (__mbt_mit_3252.next)() { Some((k, r)) => {
             b.set(k, out(Some(r)))
           }, None => break } } }
           o.set("by", mbt_compat::MbtJson::object(b))

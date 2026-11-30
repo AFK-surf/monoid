@@ -2,8 +2,8 @@
 // source: settings_list_test.mbt
 // target: native
 // mbt2pion_commit: 469eaf61f6e45db87f86f474cca88866c2a3e6e8
-// toolchain_lock: 900bb66196e747b62a0e6a8ad9decfc7fbd052045b611f49bc75257e8e21d40b
-// source_commit: 0d0586926c8ffbbaeceb9bec11e7b80322a1b139
+// toolchain_lock: d32ba455e6ec04de2ba67b5f3e9f5aa9b1e991552e8887aefa22b9190446ca50
+// source_commit: 7c9b07d46e09b4bc722dfffe1f4566a9dc88888b
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: fa6a2a06864247775f809597d16680f796f1b3f6f5a19cb271d296353d191ba7
@@ -50,9 +50,9 @@ test "the large settings sidebar keeps its way back visible and usable while its
     match t.shown_of("返回会话") {
       Some((x, top, w, h)) => {
 
-        { let __mbt_aa_3794 = w > 0.0 && h > 0.0; mbt_compat::assert_true(__mbt_aa_3794, "settings_list_test.mbt:36") }
+        { let __mbt_aa_3952 = w > 0.0 && h > 0.0; mbt_compat::assert_true(__mbt_aa_3952, "settings_list_test.mbt:36") }
         let search = t.find("搜索设置")
-        { let __mbt_aa_3795 = search is Some(_); let __mbt_aa_3796 : String = "the search is visible above the list"; if !(__mbt_aa_3795) { panic("assertion failed at settings_list_test.mbt:38: " + __mbt_aa_3796) } }
+        { let __mbt_aa_3953 = search is Some(_); let __mbt_aa_3954 : String = "the search is visible above the list"; if !(__mbt_aa_3953) { panic("assertion failed at settings_list_test.mbt:38: " + __mbt_aa_3954) } }
         match t.rect_of("本机缓存") {
           Some((_, before, _, _)) => {
 
@@ -64,24 +64,24 @@ test "the large settings sidebar keeps its way back visible and usable while its
             }
             t.run_for(ui::move_most_ms)
             let (_, after, _, row_h) = mbt_compat::opt_unwrap(t.rect_of("本机缓存"))
-            { let __mbt_aa_3798 = after < before && after + row_h <= 430.0; let __mbt_aa_3799 : String = "the settings rows scrolled"; if !(__mbt_aa_3798) { panic("assertion failed at settings_list_test.mbt:50: " + __mbt_aa_3799) } }
+            { let __mbt_aa_3956 = after < before && after + row_h <= 430.0; let __mbt_aa_3957 : String = "the settings rows scrolled"; if !(__mbt_aa_3956) { panic("assertion failed at settings_list_test.mbt:50: " + __mbt_aa_3957) } }
             let (sx, sy, sw, sh) = mbt_compat::opt_unwrap(t.shown_of("返回会话"))
-            { let __mbt_aa_3800 = (sx, sy, sw, sh); let __mbt_aa_3801 = (x, top, w, h); let __mbt_aa_3802 : String = "back stays fully visible at the top"; if !(__mbt_aa_3800 == __mbt_aa_3801) { panic("assert_eq failed at settings_list_test.mbt:52" + ": " + __mbt_aa_3802) } }
-            { let __mbt_aa_3803 = t.find("搜索设置"); let __mbt_aa_3804 = search; let __mbt_aa_3805 : String = "search stays above the scrolling list"; if !(__mbt_aa_3803 == __mbt_aa_3804) { panic("assert_eq failed at settings_list_test.mbt:53" + ": " + __mbt_aa_3805) } }
+            { let __mbt_aa_3958 = (sx, sy, sw, sh); let __mbt_aa_3959 = (x, top, w, h); let __mbt_aa_3960 : String = "back stays fully visible at the top"; if !(__mbt_aa_3958 == __mbt_aa_3959) { panic("assert_eq failed at settings_list_test.mbt:52" + ": " + __mbt_aa_3960) } }
+            { let __mbt_aa_3961 = t.find("搜索设置"); let __mbt_aa_3962 = search; let __mbt_aa_3963 : String = "search stays above the scrolling list"; if !(__mbt_aa_3961 == __mbt_aa_3962) { panic("assert_eq failed at settings_list_test.mbt:53" + ": " + __mbt_aa_3963) } }
             let (rx, ry, rw, rh) = mbt_compat::opt_unwrap(t.shown_of("本机缓存"))
-            { let __mbt_aa_3806 = ry >= top + h && rw > 0.0 && rh > 0.0; let __mbt_aa_3807 : String = "the scrolled row is visible below back"; if !(__mbt_aa_3806) { panic("assertion failed at settings_list_test.mbt:55: " + __mbt_aa_3807) } }
+            { let __mbt_aa_3964 = ry >= top + h && rw > 0.0 && rh > 0.0; let __mbt_aa_3965 : String = "the scrolled row is visible below back"; if !(__mbt_aa_3964) { panic("assertion failed at settings_list_test.mbt:55: " + __mbt_aa_3965) } }
             t.tap(rx + rw / 2.0, ry + rh / 2.0)
-            { let __mbt_aa_3808 = sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::KeptFiles); let __mbt_aa_3809 : String = "a scrolled row is usable"; if !(__mbt_aa_3808) { panic("assertion failed at settings_list_test.mbt:57: " + __mbt_aa_3809) } }
+            { let __mbt_aa_3966 = sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::KeptFiles); let __mbt_aa_3967 : String = "a scrolled row is usable"; if !(__mbt_aa_3966) { panic("assertion failed at settings_list_test.mbt:57: " + __mbt_aa_3967) } }
             t.tap(x + w / 2.0, top + h / 2.0)
-            { let __mbt_aa_3810 = t.find("新建对话") is Some(_); let __mbt_aa_3811 : String = "back works after scrolling"; if !(__mbt_aa_3810) { panic("assertion failed at settings_list_test.mbt:59: " + __mbt_aa_3811) } }
+            { let __mbt_aa_3968 = t.find("新建对话") is Some(_); let __mbt_aa_3969 : String = "back works after scrolling"; if !(__mbt_aa_3968) { panic("assertion failed at settings_list_test.mbt:59: " + __mbt_aa_3969) } }
           }
           _ => {
-            { let __mbt_aa_3797 = "platform \{platform}: no cache row in the settings sidebar"; mbt_compat::fail(__mbt_aa_3797, "settings_list_test.mbt:40") }
+            { let __mbt_aa_3955 = "platform \{platform}: no cache row in the settings sidebar"; mbt_compat::fail(__mbt_aa_3955, "settings_list_test.mbt:40") }
           }
         }
       }
       _ => {
-        { let __mbt_aa_3793 = "platform \{platform}: no back in the settings sidebar"; mbt_compat::fail(__mbt_aa_3793, "settings_list_test.mbt:34") }
+        { let __mbt_aa_3951 = "platform \{platform}: no back in the settings sidebar"; mbt_compat::fail(__mbt_aa_3951, "settings_list_test.mbt:34") }
       }
     }
   }
@@ -96,13 +96,13 @@ test "the settings' list: the same rows in the same order on a small screen's pa
   t.run_for(ui::move_most_ms)
   let small = settings_list_order.copy()
   mbt_compat::arr_insert(small, mbt_compat::opt_unwrap(mbt_compat::arr_search(small, "通知")) + 1, "下方栏")
-  { let __mbt_aa_3812 = settings_rows_shown(t, small, 390.0); let __mbt_aa_3813 = small; if !(__mbt_aa_3812 == __mbt_aa_3813) { panic("assert_eq failed at settings_list_test.mbt:78") } }
+  { let __mbt_aa_3970 = settings_rows_shown(t, small, 390.0); let __mbt_aa_3971 = small; if !(__mbt_aa_3970 == __mbt_aa_3971) { panic("assert_eq failed at settings_list_test.mbt:78") } }
   // large: the sidebar beside the settings' pages, no bottom bar beside them nor a row of it
   let t = sfapptest::wide_tester([], mode="settings", h=1200.0, loc="src/sfapp_pages_test/settings_list_test.mbt:80:11@stillfail")
   t.key(ui::key_of_char(','), mods=ui::mod_cmd)
   t.run_for(ui::move_most_ms)
   let (edge, _) = mbt_compat::opt_unwrap(t.find("返回会话"))
-  { let __mbt_aa_3814 = settings_rows_shown(t, small, edge + 200.0); let __mbt_aa_3815 = settings_list_order; if !(__mbt_aa_3814 == __mbt_aa_3815) { panic("assert_eq failed at settings_list_test.mbt:84") } }
+  { let __mbt_aa_3972 = settings_rows_shown(t, small, edge + 200.0); let __mbt_aa_3973 = settings_list_order; if !(__mbt_aa_3972 == __mbt_aa_3973) { panic("assert_eq failed at settings_list_test.mbt:84") } }
 }
 
 ///|
@@ -114,23 +114,23 @@ test "the settings' list: no 下方栏 on a medium screen with a finger, its bar
   sfbase::app.nav.push(sfbase::Page::Settings)
   t.draw()
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_3816 = t.find("外观") is Some(_); mbt_compat::assert_true(__mbt_aa_3816, "settings_list_test.mbt:96") }
-  { let __mbt_aa_3817 = t.find("通知") is Some(_); mbt_compat::assert_true(__mbt_aa_3817, "settings_list_test.mbt:97") }
-  { let __mbt_aa_3818 = t.find("下方栏") is Option::None; mbt_compat::assert_true(__mbt_aa_3818, "settings_list_test.mbt:98") }
+  { let __mbt_aa_3974 = t.find("外观") is Some(_); mbt_compat::assert_true(__mbt_aa_3974, "settings_list_test.mbt:96") }
+  { let __mbt_aa_3975 = t.find("通知") is Some(_); mbt_compat::assert_true(__mbt_aa_3975, "settings_list_test.mbt:97") }
+  { let __mbt_aa_3976 = t.find("下方栏") is Option::None; mbt_compat::assert_true(__mbt_aa_3976, "settings_list_test.mbt:98") }
 }
 
 ///|
 test "the settings' list: Station, 连接, Profile and 用量 among its rows while the rail has them too" {
   let t = sfapptest::wide_tester([], mode="settings", h=1200.0, loc="src/sfapp_pages_test/settings_list_test.mbt:103:11@stillfail")
   for place in ["stations", "connects", "profiles", "usage"] {
-    { let __mbt_aa_3819 = sfdesk::rail_items(sffixture::fixture("settings"), "ws1").contains(place); let __mbt_aa_3820 : String = "the rail's: " + place; if !(__mbt_aa_3819) { panic("assertion failed at settings_list_test.mbt:105: " + __mbt_aa_3820) } }
+    { let __mbt_aa_3977 = sfdesk::rail_items(sffixture::fixture("settings"), "ws1").contains(place); let __mbt_aa_3978 : String = "the rail's: " + place; if !(__mbt_aa_3977) { panic("assertion failed at settings_list_test.mbt:105: " + __mbt_aa_3978) } }
   }
   t.key(ui::key_of_char(','), mods=ui::mod_cmd)
   t.run_for(ui::move_most_ms)
   t.tap_text("连接")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_3821 = sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::Connects("")); mbt_compat::assert_true(__mbt_aa_3821, "settings_list_test.mbt:111") }
-  { let __mbt_aa_3822 = sfdesk::lit_place() == "settings"; let __mbt_aa_3823 : String = "still in the settings"; if !(__mbt_aa_3822) { panic("assertion failed at settings_list_test.mbt:112: " + __mbt_aa_3823) } }
+  { let __mbt_aa_3979 = sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::Connects("")); mbt_compat::assert_true(__mbt_aa_3979, "settings_list_test.mbt:111") }
+  { let __mbt_aa_3980 = sfdesk::lit_place() == "settings"; let __mbt_aa_3981 : String = "still in the settings"; if !(__mbt_aa_3980) { panic("assertion failed at settings_list_test.mbt:112: " + __mbt_aa_3981) } }
 }
 
 ///|
@@ -140,15 +140,15 @@ test "the settings' list: how things stand at each row's end, what is wrong in r
   t.run_for(ui::move_most_ms)
   // (the settings' fixture: security mode on, a secret's use asked, a station off, a connect failing)
   for said in ["已开启", "1 个待批准", "1/2 在线", "1 个出错", "浅色"] {
-    { let __mbt_aa_3824 = t.find(said) is Some(_); let __mbt_aa_3825 : String = said; if !(__mbt_aa_3824) { panic("assertion failed at settings_list_test.mbt:128: " + __mbt_aa_3825) } }
+    { let __mbt_aa_3982 = t.find(said) is Some(_); let __mbt_aa_3983 : String = said; if !(__mbt_aa_3982) { panic("assertion failed at settings_list_test.mbt:128: " + __mbt_aa_3983) } }
   }
   // a phone's: its bottom bar, no keys, no station of its own
-  { let __mbt_aa_3826 = t.find("下方栏") is Some(_); mbt_compat::assert_true(__mbt_aa_3826, "settings_list_test.mbt:131") }
-  { let __mbt_aa_3827 = t.find("快捷键") is Option::None; mbt_compat::assert_true(__mbt_aa_3827, "settings_list_test.mbt:132") }
-  { let __mbt_aa_3828 = t.find("本机 Station") is Option::None; mbt_compat::assert_true(__mbt_aa_3828, "settings_list_test.mbt:133") }
+  { let __mbt_aa_3984 = t.find("下方栏") is Some(_); mbt_compat::assert_true(__mbt_aa_3984, "settings_list_test.mbt:131") }
+  { let __mbt_aa_3985 = t.find("快捷键") is Option::None; mbt_compat::assert_true(__mbt_aa_3985, "settings_list_test.mbt:132") }
+  { let __mbt_aa_3986 = t.find("本机 Station") is Option::None; mbt_compat::assert_true(__mbt_aa_3986, "settings_list_test.mbt:133") }
   // what has a page of its own elsewhere: not a row of its own
-  { let __mbt_aa_3829 = t.find("更新日志") is Option::None; mbt_compat::assert_true(__mbt_aa_3829, "settings_list_test.mbt:135") }
-  { let __mbt_aa_3830 = t.find("权限") is Option::None; mbt_compat::assert_true(__mbt_aa_3830, "settings_list_test.mbt:136") }
+  { let __mbt_aa_3987 = t.find("更新日志") is Option::None; mbt_compat::assert_true(__mbt_aa_3987, "settings_list_test.mbt:135") }
+  { let __mbt_aa_3988 = t.find("权限") is Option::None; mbt_compat::assert_true(__mbt_aa_3988, "settings_list_test.mbt:136") }
 }
 
 ///|
@@ -158,6 +158,6 @@ test "settings list shows 本机 Station on Windows and Linux as well as Mac" {
     let src = sfapp::fixture_app("settings-home")
     let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=390.0, h=2400.0, platform=platform, loc="src/sfapp_pages_test/settings_list_test.mbt:144:25@stillfail")
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_3831 = t.find("本机 Station") is Some(_); let __mbt_aa_3832 : String = "platform \{platform}"; if !(__mbt_aa_3831) { panic("assertion failed at settings_list_test.mbt:152: " + __mbt_aa_3832) } }
+    { let __mbt_aa_3989 = t.find("本机 Station") is Some(_); let __mbt_aa_3990 : String = "platform \{platform}"; if !(__mbt_aa_3989) { panic("assertion failed at settings_list_test.mbt:152: " + __mbt_aa_3990) } }
   }
 }

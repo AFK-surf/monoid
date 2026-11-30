@@ -2,8 +2,8 @@
 // source: reader_bars_painted_test.mbt
 // target: native
 // mbt2pion_commit: 469eaf61f6e45db87f86f474cca88866c2a3e6e8
-// toolchain_lock: 900bb66196e747b62a0e6a8ad9decfc7fbd052045b611f49bc75257e8e21d40b
-// source_commit: 0d0586926c8ffbbaeceb9bec11e7b80322a1b139
+// toolchain_lock: d32ba455e6ec04de2ba67b5f3e9f5aa9b1e991552e8887aefa22b9190446ca50
+// source_commit: 7c9b07d46e09b4bc722dfffe1f4566a9dc88888b
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: fa6a2a06864247775f809597d16680f796f1b3f6f5a19cb271d296353d191ba7
@@ -21,12 +21,12 @@ test "a text read, tapped: its bars fade in as each frame is painted, nothing bu
   t.tap_text("长篇小说.txt")
   sfapptest::nav_rested(t)
   t.run_for(sf::reader_place_ms)
-  { let __mbt_aa_3172 = t.find("上一章") is Option::None; mbt_compat::assert_true(__mbt_aa_3172, "reader_bars_painted_test.mbt:10") }
+  { let __mbt_aa_3330 = t.find("上一章") is Option::None; mbt_compat::assert_true(__mbt_aa_3330, "reader_bars_painted_test.mbt:10") }
   // (tapped: built for that, its bars told to come)
   t.tap(195.0, 420.0)
   let alpha = fn() {
     match mbt_compat::arr_filter(t.words(), fn(w) { w.0 == "目录" }) {
-      __mbt_ap_3173 if __mbt_ap_3173.length() == 1 && (match __mbt_ap_3173[0] { w => true, _ => false }) => match __mbt_ap_3173[0] { w => w.5, _ => panic("unreachable") }
+      __mbt_ap_3331 if __mbt_ap_3331.length() == 1 && (match __mbt_ap_3331[0] { w => true, _ => false }) => match __mbt_ap_3331[0] { w => w.5, _ => panic("unreachable") }
       _ => -1.0
     }
   }
@@ -57,7 +57,7 @@ test "a text read, tapped: its bars fade in as each frame is painted, nothing bu
   let ascending = seen.length() > 3 &&
   seen[0] >= 0.0 &&
   mbt_compat::arr_iter(mbt_compat::arr_makei(seen.length() - 1, fn(k) { seen[k] < seen[k + 1] })).all(fn(b) { b })
-  { let __mbt_aa_3174 = ascending; let __mbt_aa_3175 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = seen; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_3174) { panic("assertion failed at reader_bars_painted_test.mbt:46: " + __mbt_aa_3175) } }
-  { let __mbt_aa_3176 = alpha(); let __mbt_aa_3177 = 1.0; if !(__mbt_aa_3176 == __mbt_aa_3177) { panic("assert_eq failed at reader_bars_painted_test.mbt:47") } }
-  { let __mbt_aa_3178 = built; let __mbt_aa_3179 : String = "\{built.length()} frames built: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = built; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_3178 == []) { panic("assert_eq failed at reader_bars_painted_test.mbt:48" + ": " + __mbt_aa_3179) } }
+  { let __mbt_aa_3332 = ascending; let __mbt_aa_3333 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = seen; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_3332) { panic("assertion failed at reader_bars_painted_test.mbt:46: " + __mbt_aa_3333) } }
+  { let __mbt_aa_3334 = alpha(); let __mbt_aa_3335 = 1.0; if !(__mbt_aa_3334 == __mbt_aa_3335) { panic("assert_eq failed at reader_bars_painted_test.mbt:47") } }
+  { let __mbt_aa_3336 = built; let __mbt_aa_3337 : String = "\{built.length()} frames built: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = built; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_3336 == []) { panic("assert_eq failed at reader_bars_painted_test.mbt:48" + ": " + __mbt_aa_3337) } }
 }

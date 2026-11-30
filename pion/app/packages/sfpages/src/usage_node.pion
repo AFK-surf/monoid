@@ -2,11 +2,11 @@
 // source: usage_node.mbt
 // target: native
 // mbt2pion_commit: 469eaf61f6e45db87f86f474cca88866c2a3e6e8
-// toolchain_lock: 900bb66196e747b62a0e6a8ad9decfc7fbd052045b611f49bc75257e8e21d40b
-// source_commit: 0d0586926c8ffbbaeceb9bec11e7b80322a1b139
+// toolchain_lock: d32ba455e6ec04de2ba67b5f3e9f5aa9b1e991552e8887aefa22b9190446ca50
+// source_commit: 7c9b07d46e09b4bc722dfffe1f4566a9dc88888b
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 550d5d9b2d81a7b3a8a15342eefee6a68cfa4e89ae917faec7129938732c0633
+// abi-sha256: 9ba10df97a4a8213ecc1fb43eb964cece27f5b68abcf4d703a5dc4f9dcbf05d8
 
 import "mbt_compat"
 import "paint"
@@ -1066,6 +1066,9 @@ fn usage_workload_node(parent : view::View, wl : () -> Option[mbt_compat::MbtJso
         chart_area.box(fn(r1) {
           r1.gap(.Is(6.0), loc="src/sfpages/usage_node.mbt:1130:14@stillfail") |> ignore
           make_row_head(r1, conc_sum, fn(b) {
+            if settings::flag(conc_sum(), "empty") {
+              return "—"
+            }
             let sers = settings::strings(wl(), "series")
             let s0 = mbt_compat::arr_get(sers, 0).unwrap_or("Agent")
             let s1 = mbt_compat::arr_get(sers, 1).unwrap_or("Job")
@@ -1079,6 +1082,9 @@ fn usage_workload_node(parent : view::View, wl : () -> Option[mbt_compat::MbtJso
               Option::None => base
             }
           }, fn(b) {
+            if settings::flag(conc_sum(), "empty") {
+              return "—"
+            }
             let a = wl_one_dec(settings::number(Some(b), "agent") / 1000.0)
             let j = wl_one_dec(settings::number(Some(b), "job") / 1000.0)
             let t = wl_one_dec(settings::number(Some(b), "task") / 1000.0)
@@ -1092,7 +1098,7 @@ fn usage_workload_node(parent : view::View, wl : () -> Option[mbt_compat::MbtJso
         // Row 2: Whole-machine CPU
         let cpu_sum = fn() { settings::field(wl(), "cpu") }
         chart_area.box(fn(r2) {
-          r2.gap(.Is(6.0), loc="src/sfpages/usage_node.mbt:1163:14@stillfail") |> ignore
+          r2.gap(.Is(6.0), loc="src/sfpages/usage_node.mbt:1169:14@stillfail") |> ignore
           make_row_head(r2, cpu_sum, fn(b) {
             match wl_opt_number(Some(b), "cpu") {
               Some(v) => {
@@ -1113,12 +1119,12 @@ fn usage_workload_node(parent : view::View, wl : () -> Option[mbt_compat::MbtJso
           make_scale_and_plot(r2, wl_metric_h, cpu_sum, fn(w) {
             wl_metric_shapes(buckets_c.get(), "cpu", "cpuPeak", settings::number(cpu_sum(), "top"), wl_opt_number(cpu_sum(), "cap"), w, wl_metric_h, sf::theme().p.accent, active_idx())
           })
-        }, loc="src/sfpages/usage_node.mbt:1162:20@stillfail")
+        }, loc="src/sfpages/usage_node.mbt:1168:20@stillfail")
         |> ignore
         // Row 3: Whole-machine Memory + shared X-axis ticks
         let mem_sum = fn() { settings::field(wl(), "memory") }
         chart_area.box(fn(r3) {
-          r3.gap(.Is(6.0), loc="src/sfpages/usage_node.mbt:1204:14@stillfail") |> ignore
+          r3.gap(.Is(6.0), loc="src/sfpages/usage_node.mbt:1210:14@stillfail") |> ignore
           make_row_head(r3, mem_sum, fn(b) {
             match wl_opt_number(Some(b), "mem") {
               Some(v) => {
@@ -1141,49 +1147,49 @@ fn usage_workload_node(parent : view::View, wl : () -> Option[mbt_compat::MbtJso
           })
           // Shared X-axis ticks aligned directly under the plot column
           r3.box(fn(axis_row) {
-            axis_row.row(.Is(true), loc="src/sfpages/usage_node.mbt:1242:22@stillfail").gap(.Is(wl_scale_gap), loc="src/sfpages/usage_node.mbt:1242:36@stillfail") |> ignore
+            axis_row.row(.Is(true), loc="src/sfpages/usage_node.mbt:1248:22@stillfail").gap(.Is(wl_scale_gap), loc="src/sfpages/usage_node.mbt:1248:36@stillfail") |> ignore
             axis_row.box(fn(spacer) {
-              spacer.width(.By(fn() { Some(scale_col_w() * axis_row.words_scale()) }), loc="src/sfpages/usage_node.mbt:1244:22@stillfail").shrink(.Is(0.0), loc="src/sfpages/usage_node.mbt:1244:87@stillfail") |> ignore
-            }, loc="src/sfpages/usage_node.mbt:1243:22@stillfail")
+              spacer.width(.By(fn() { Some(scale_col_w() * axis_row.words_scale()) }), loc="src/sfpages/usage_node.mbt:1250:22@stillfail").shrink(.Is(0.0), loc="src/sfpages/usage_node.mbt:1250:87@stillfail") |> ignore
+            }, loc="src/sfpages/usage_node.mbt:1249:22@stillfail")
             |> ignore
             axis_row.box(fn(ticks_holder) {
-              ticks_holder.grow(.Is(1.0), loc="src/sfpages/usage_node.mbt:1248:28@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/usage_node.mbt:1248:42@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/usage_node.mbt:1248:63@stillfail") |> ignore
+              ticks_holder.grow(.Is(1.0), loc="src/sfpages/usage_node.mbt:1254:28@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/usage_node.mbt:1254:42@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/usage_node.mbt:1254:63@stillfail") |> ignore
               ticks_holder.by_room(fn(ticks, room) {
-                ticks.row(.Is(true), loc="src/sfpages/usage_node.mbt:1250:23@stillfail") |> ignore
+                ticks.row(.Is(true), loc="src/sfpages/usage_node.mbt:1256:23@stillfail") |> ignore
                 ticks.each(fn() { wl_tick_slots(buckets_c.get(), plot_w=room.width(), words_scale=ticks.words_scale()) }, fn(s) { s.0 }, fn(slot, s) {
                   slot
-                  .row(.Is(true), loc="src/sfpages/usage_node.mbt:1256:22@stillfail")
-                  .grow(.By(fn() { s.get().1 }), loc="src/sfpages/usage_node.mbt:1257:22@stillfail")
-                  .basis(.Is(Some(0.0)), loc="src/sfpages/usage_node.mbt:1258:22@stillfail")
-                  .min_width(.Is(Some(0.0)), loc="src/sfpages/usage_node.mbt:1259:22@stillfail")
+                  .row(.Is(true), loc="src/sfpages/usage_node.mbt:1262:22@stillfail")
+                  .grow(.By(fn() { s.get().1 }), loc="src/sfpages/usage_node.mbt:1263:22@stillfail")
+                  .basis(.Is(Some(0.0)), loc="src/sfpages/usage_node.mbt:1264:22@stillfail")
+                  .min_width(.Is(Some(0.0)), loc="src/sfpages/usage_node.mbt:1265:22@stillfail")
                   .lies_along(.By(fn() {
                     match s.get().3 {
                       0 => .Start
                       2 => .End
                       _ => .Middle
                     }
-                  }), loc="src/sfpages/usage_node.mbt:1260:22@stillfail")
+                  }), loc="src/sfpages/usage_node.mbt:1266:22@stillfail")
                   |> ignore
-                  slot.words(.By(fn() { s.get().2 }), loc="src/sfpages/usage_node.mbt:1268:26@stillfail")
-                  .words_look(.Is(ui::style_words(ug_label)), loc="src/sfpages/usage_node.mbt:1269:22@stillfail")
-                  .ink(.By(fn() { ui::style_ink(ug_label) }), loc="src/sfpages/usage_node.mbt:1270:22@stillfail")
-                  .shorter(.Is([""]), loc="src/sfpages/usage_node.mbt:1271:22@stillfail")
+                  slot.words(.By(fn() { s.get().2 }), loc="src/sfpages/usage_node.mbt:1274:26@stillfail")
+                  .words_look(.Is(ui::style_words(ug_label)), loc="src/sfpages/usage_node.mbt:1275:22@stillfail")
+                  .ink(.By(fn() { ui::style_ink(ug_label) }), loc="src/sfpages/usage_node.mbt:1276:22@stillfail")
+                  .shorter(.Is([""]), loc="src/sfpages/usage_node.mbt:1277:22@stillfail")
                   |> ignore
-                }, loc="src/sfpages/usage_node.mbt:1251:23@stillfail")
-              }, loc="src/sfpages/usage_node.mbt:1249:28@stillfail")
+                }, loc="src/sfpages/usage_node.mbt:1257:23@stillfail")
+              }, loc="src/sfpages/usage_node.mbt:1255:28@stillfail")
               |> ignore
-            }, loc="src/sfpages/usage_node.mbt:1247:22@stillfail")
+            }, loc="src/sfpages/usage_node.mbt:1253:22@stillfail")
             |> ignore
-          }, loc="src/sfpages/usage_node.mbt:1241:14@stillfail")
+          }, loc="src/sfpages/usage_node.mbt:1247:14@stillfail")
           |> ignore
-        }, loc="src/sfpages/usage_node.mbt:1203:20@stillfail")
+        }, loc="src/sfpages/usage_node.mbt:1209:20@stillfail")
         |> ignore
       }, loc="src/sfpages/usage_node.mbt:941:9@stillfail")
       |> ignore
       // Per-station summary & click-to-filter rows (concentric with card corners).
       k.show(fn() { stations_c.get().length() > 0 }, fn(st_block) {
         let out = sf::corner_inset - sf::card_pad
-        st_block.margin(.Is((out, 0.0, out, 0.0)), loc="src/sfpages/usage_node.mbt:1288:18@stillfail").gap(.Is(2.0), loc="src/sfpages/usage_node.mbt:1288:51@stillfail") |> ignore
+        st_block.margin(.Is((out, 0.0, out, 0.0)), loc="src/sfpages/usage_node.mbt:1294:18@stillfail").gap(.Is(2.0), loc="src/sfpages/usage_node.mbt:1294:51@stillfail") |> ignore
         st_block.each(fn() { stations_c.get() }, fn(s) { settings::text(Some(s), "id") }, fn(row, s) {
           let sv = fn() { Some(s.get()) }
           let sid = fn() { settings::text(sv(), "id") }
@@ -1201,53 +1207,53 @@ fn usage_workload_node(parent : view::View, wl : () -> Option[mbt_compat::MbtJso
             })
           }, fn(r) {
             r
-            .row(.Is(true), loc="src/sfpages/usage_node.mbt:1313:18@stillfail")
-            .padding(.Is((sf::card_pad - sf::corner_inset, 8.0, sf::card_pad - sf::corner_inset, 8.0)), loc="src/sfpages/usage_node.mbt:1314:18@stillfail")
-            .gap(.Is(12.0), loc="src/sfpages/usage_node.mbt:1315:18@stillfail")
-            .wraps(.Is(Some(4.0)), loc="src/sfpages/usage_node.mbt:1316:18@stillfail")
-            .lines_up(.Is(Some(.Middle)), loc="src/sfpages/usage_node.mbt:1317:18@stillfail")
-            .radius(.By(ug_row_corner), loc="src/sfpages/usage_node.mbt:1318:18@stillfail")
+            .row(.Is(true), loc="src/sfpages/usage_node.mbt:1319:18@stillfail")
+            .padding(.Is((sf::card_pad - sf::corner_inset, 8.0, sf::card_pad - sf::corner_inset, 8.0)), loc="src/sfpages/usage_node.mbt:1320:18@stillfail")
+            .gap(.Is(12.0), loc="src/sfpages/usage_node.mbt:1321:18@stillfail")
+            .wraps(.Is(Some(4.0)), loc="src/sfpages/usage_node.mbt:1322:18@stillfail")
+            .lines_up(.Is(Some(.Middle)), loc="src/sfpages/usage_node.mbt:1323:18@stillfail")
+            .radius(.By(ug_row_corner), loc="src/sfpages/usage_node.mbt:1324:18@stillfail")
             |> ignore
             sf::hover_ground_node(r)
             let lit = fn() { sf::lit_node(r) || selected() }
             r.box(fn(left) {
-              left.row(.Is(true), loc="src/sfpages/usage_node.mbt:1323:24@stillfail").grow(.Is(1.0), loc="src/sfpages/usage_node.mbt:1323:38@stillfail").basis(.Is(Some(96.0)), loc="src/sfpages/usage_node.mbt:1323:52@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/usage_node.mbt:1323:74@stillfail").gap(.Is(8.0), loc="src/sfpages/usage_node.mbt:1323:99@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/usage_node.mbt:1323:112@stillfail") |> ignore
+              left.row(.Is(true), loc="src/sfpages/usage_node.mbt:1329:24@stillfail").grow(.Is(1.0), loc="src/sfpages/usage_node.mbt:1329:38@stillfail").basis(.Is(Some(96.0)), loc="src/sfpages/usage_node.mbt:1329:52@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/usage_node.mbt:1329:74@stillfail").gap(.Is(8.0), loc="src/sfpages/usage_node.mbt:1329:99@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/usage_node.mbt:1329:112@stillfail") |> ignore
               left.box(fn(dot) {
                 dot
-                .width(.Is(Some(7.0)), loc="src/sfpages/usage_node.mbt:1326:22@stillfail")
-                .height(.Is(Some(7.0)), loc="src/sfpages/usage_node.mbt:1327:22@stillfail")
-                .radius(.Is(1.0e6), loc="src/sfpages/usage_node.mbt:1328:22@stillfail")
-                .shrink(.Is(0.0), loc="src/sfpages/usage_node.mbt:1329:22@stillfail")
+                .width(.Is(Some(7.0)), loc="src/sfpages/usage_node.mbt:1332:22@stillfail")
+                .height(.Is(Some(7.0)), loc="src/sfpages/usage_node.mbt:1333:22@stillfail")
+                .radius(.Is(1.0e6), loc="src/sfpages/usage_node.mbt:1334:22@stillfail")
+                .shrink(.Is(0.0), loc="src/sfpages/usage_node.mbt:1335:22@stillfail")
                 .ground(.By(fn() {
                   let p = sf::theme().p
                   if settings::flag(sv(), "online") { p.green } else { p.subtle }
-                }), loc="src/sfpages/usage_node.mbt:1330:22@stillfail")
+                }), loc="src/sfpages/usage_node.mbt:1336:22@stillfail")
                 |> ignore
-              }, loc="src/sfpages/usage_node.mbt:1324:24@stillfail")
+              }, loc="src/sfpages/usage_node.mbt:1330:24@stillfail")
               |> ignore
               ug_grow_words(left, sname, ug_row_title)
-              .words_look(.By(fn() { ui::style_words(if lit() { ug_row_title_lit } else { ug_row_title }) }), loc="src/sfpages/usage_node.mbt:1338:20@stillfail")
-              .ink(.By(fn() { ui::style_ink(if lit() { ug_row_title_lit } else { ug_row_title }) }), loc="src/sfpages/usage_node.mbt:1339:20@stillfail")
+              .words_look(.By(fn() { ui::style_words(if lit() { ug_row_title_lit } else { ug_row_title }) }), loc="src/sfpages/usage_node.mbt:1344:20@stillfail")
+              .ink(.By(fn() { ui::style_ink(if lit() { ug_row_title_lit } else { ug_row_title }) }), loc="src/sfpages/usage_node.mbt:1345:20@stillfail")
               |> ignore
-            }, loc="src/sfpages/usage_node.mbt:1322:19@stillfail")
+            }, loc="src/sfpages/usage_node.mbt:1328:19@stillfail")
             |> ignore
             r.box(fn(nums) {
-              nums.row(.Is(true), loc="src/sfpages/usage_node.mbt:1344:24@stillfail").gap(.Is(12.0), loc="src/sfpages/usage_node.mbt:1344:38@stillfail").wraps(.Is(Some(4.0)), loc="src/sfpages/usage_node.mbt:1344:52@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/usage_node.mbt:1344:73@stillfail") |> ignore
-              sf::words_node(nums, fn() { settings::text(sv(), "peakText") }, fn() { ug_wl_station_stat }, loc="src/sfpages/usage_node.mbt:1345:19@stillfail") |> ignore
+              nums.row(.Is(true), loc="src/sfpages/usage_node.mbt:1350:24@stillfail").gap(.Is(12.0), loc="src/sfpages/usage_node.mbt:1350:38@stillfail").wraps(.Is(Some(4.0)), loc="src/sfpages/usage_node.mbt:1350:52@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/usage_node.mbt:1350:73@stillfail") |> ignore
+              sf::words_node(nums, fn() { settings::text(sv(), "peakText") }, fn() { ug_wl_station_stat }, loc="src/sfpages/usage_node.mbt:1351:19@stillfail") |> ignore
               sf::words_node(nums, fn() { settings::text(sv(), "cpuText") }, fn() {
                 if settings::flag(sv(), "cpuWarn") { ug_wl_station_warn } else { ug_wl_station_stat }
-              }, loc="src/sfpages/usage_node.mbt:1346:19@stillfail")
+              }, loc="src/sfpages/usage_node.mbt:1352:19@stillfail")
               |> ignore
               sf::words_node(nums, fn() { settings::text(sv(), "memText") }, fn() {
                 if settings::flag(sv(), "memWarn") { ug_wl_station_warn } else { ug_wl_station_stat }
-              }, loc="src/sfpages/usage_node.mbt:1350:19@stillfail")
+              }, loc="src/sfpages/usage_node.mbt:1356:19@stillfail")
               |> ignore
-            }, loc="src/sfpages/usage_node.mbt:1343:19@stillfail")
+            }, loc="src/sfpages/usage_node.mbt:1349:19@stillfail")
             |> ignore
-          }, loc="src/sfpages/usage_node.mbt:1297:13@stillfail")
+          }, loc="src/sfpages/usage_node.mbt:1303:13@stillfail")
           |> ignore
-        }, loc="src/sfpages/usage_node.mbt:1289:18@stillfail")
-      }, loc="src/sfpages/usage_node.mbt:1286:9@stillfail")
+        }, loc="src/sfpages/usage_node.mbt:1295:18@stillfail")
+      }, loc="src/sfpages/usage_node.mbt:1292:9@stillfail")
       usage_notes_node(k, wl)
     })
   }, loc="src/sfpages/usage_node.mbt:885:10@stillfail")
@@ -1259,30 +1265,30 @@ fn usage_workload_node(parent : view::View, wl : () -> Option[mbt_compat::MbtJso
 /// anything below it; the total on the title's line, as a row's cost, where a hero's figure would be cut on a phone.
 fn usage_rates_node(parent : view::View, rates : () -> Option[mbt_compat::MbtJson]) -> Unit {
   parent.show(fn() { rates() is Some(mbt_compat::MbtJson::Object(_)) }, fn(at) {
-    at.padding(.Is((0.0, ug_body_gap, 0.0, 0.0)), loc="src/sfpages/usage_node.mbt:1373:8@stillfail") |> ignore
+    at.padding(.Is((0.0, ug_body_gap, 0.0, 0.0)), loc="src/sfpages/usage_node.mbt:1379:8@stillfail") |> ignore
     ug_card_node(at, fn(k) {
       k.box(fn(summary) {
-        summary.gap(.Is(4.0), loc="src/sfpages/usage_node.mbt:1376:17@stillfail") |> ignore
+        summary.gap(.Is(4.0), loc="src/sfpages/usage_node.mbt:1382:17@stillfail") |> ignore
         ug_line_node(summary, fn(line) {
           ug_grow_words(line, fn() { settings::text(rates(), "title") }, ug_named_title) |> ignore
-          sf::words_node(line, fn() { settings::text(rates(), "total") }, fn() { ug_cost }, loc="src/sfpages/usage_node.mbt:1379:11@stillfail") |> ignore
+          sf::words_node(line, fn() { settings::text(rates(), "total") }, fn() { ug_cost }, loc="src/sfpages/usage_node.mbt:1385:11@stillfail") |> ignore
         }, first=true)
-        sf::words_node(summary, fn() { settings::text(rates(), "status") }, fn() { ug_row_sub_lines }, loc="src/sfpages/usage_node.mbt:1381:9@stillfail") |> ignore
-      }, loc="src/sfpages/usage_node.mbt:1375:9@stillfail") |> ignore
+        sf::words_node(summary, fn() { settings::text(rates(), "status") }, fn() { ug_row_sub_lines }, loc="src/sfpages/usage_node.mbt:1387:9@stillfail") |> ignore
+      }, loc="src/sfpages/usage_node.mbt:1381:9@stillfail") |> ignore
       k.each(fn() { settings::items(rates(), "rows") }, fn(r) { settings::text(Some(r), "key") }, fn(row, r) {
-        row.gap(.Is(2.0), loc="src/sfpages/usage_node.mbt:1384:13@stillfail") |> ignore
+        row.gap(.Is(2.0), loc="src/sfpages/usage_node.mbt:1390:13@stillfail") |> ignore
         ug_line_node(row, fn(line) {
           ug_grow_words(line, fn() { settings::text(Some(r.get()), "title") }, ug_row_title) |> ignore
-          sf::words_node(line, fn() { settings::text(Some(r.get()), "rate") }, fn() { ug_cost }, loc="src/sfpages/usage_node.mbt:1387:11@stillfail") |> ignore
+          sf::words_node(line, fn() { settings::text(Some(r.get()), "rate") }, fn() { ug_cost }, loc="src/sfpages/usage_node.mbt:1393:11@stillfail") |> ignore
         }, first=true)
-        sf::words_node(row, fn() { settings::text(Some(r.get()), "sub") }, fn() { ug_row_sub_lines }, loc="src/sfpages/usage_node.mbt:1389:9@stillfail") |> ignore
-      }, loc="src/sfpages/usage_node.mbt:1383:9@stillfail")
+        sf::words_node(row, fn() { settings::text(Some(r.get()), "sub") }, fn() { ug_row_sub_lines }, loc="src/sfpages/usage_node.mbt:1395:9@stillfail") |> ignore
+      }, loc="src/sfpages/usage_node.mbt:1389:9@stillfail")
       k.show(fn() { settings::text(rates(), "more") != "" }, fn(m) {
-        sf::words_node(m, fn() { settings::text(rates(), "more") }, fn() { ug_note }, loc="src/sfpages/usage_node.mbt:1392:9@stillfail") |> ignore
-      }, loc="src/sfpages/usage_node.mbt:1391:9@stillfail")
+        sf::words_node(m, fn() { settings::text(rates(), "more") }, fn() { ug_note }, loc="src/sfpages/usage_node.mbt:1398:9@stillfail") |> ignore
+      }, loc="src/sfpages/usage_node.mbt:1397:9@stillfail")
       usage_notes_node(k, rates)
     })
-  }, loc="src/sfpages/usage_node.mbt:1372:10@stillfail")
+  }, loc="src/sfpages/usage_node.mbt:1378:10@stillfail")
 }
 
 ///|
@@ -1292,27 +1298,27 @@ fn usage_rates_node(parent : view::View, rates : () -> Option[mbt_compat::MbtJso
 fn usage_body_node(parent : view::View, core : settings::Core, v : () -> Option[mbt_compat::MbtJson], chart : () -> Option[mbt_compat::MbtJson], error : () -> Option[mbt_compat::MbtJson], page_w : () -> Double, press : UsagePress, tips? : sf::TipLayer) -> Unit {
   let details_pending = fn() { settings::flag(v(), "detailsPreparing") || settings::flag(chart(), "detailsPreparing") }
   parent.box(fn(b) {
-    b.gap(.Is(ug_body_gap), loc="src/sfpages/usage_node.mbt:1415:7@stillfail") |> ignore
+    b.gap(.Is(ug_body_gap), loc="src/sfpages/usage_node.mbt:1421:7@stillfail") |> ignore
     b.pick(fn() { usage_pick.summary.get() }, fn(body, is_sum) {
       if is_sum {
         usage_summary_node(body, chart, page_w, tips?=tips)
       } else {
-        body.gap(.Is(ug_body_gap), loc="src/sfpages/usage_node.mbt:1420:14@stillfail") |> ignore
+        body.gap(.Is(ug_body_gap), loc="src/sfpages/usage_node.mbt:1426:14@stillfail") |> ignore
         body.show(details_pending, fn(at) {
           let sample_val = Some(usage_sample())
           let sample = fn() { sample_val }
           sf::waiting_node(at, fn(s) {
             s.box(fn(details) {
-              details.gap(.Is(ug_body_gap), loc="src/sfpages/usage_node.mbt:1426:23@stillfail") |> ignore
+              details.gap(.Is(ug_body_gap), loc="src/sfpages/usage_node.mbt:1432:23@stillfail") |> ignore
               usage_overview_node(details, core.quiet(), sample, sample, press)
               usage_none_node(details)
-            }, loc="src/sfpages/usage_node.mbt:1425:15@stillfail") |> ignore
-          }, note=fn() { sf::WaitNote::{ reading: true, text: sf::t("common.reading"), failing: [] } }, loc="src/sfpages/usage_node.mbt:1424:11@stillfail")
-        }, loc="src/sfpages/usage_node.mbt:1421:14@stillfail")
-        body.show(fn() { !details_pending() }, fn(at) { usage_overview_node(at, core, v, chart, press, tips?=tips) }, loc="src/sfpages/usage_node.mbt:1432:14@stillfail")
+            }, loc="src/sfpages/usage_node.mbt:1431:15@stillfail") |> ignore
+          }, note=fn() { sf::WaitNote::{ reading: true, text: sf::t("common.reading"), failing: [] } }, loc="src/sfpages/usage_node.mbt:1430:11@stillfail")
+        }, loc="src/sfpages/usage_node.mbt:1427:14@stillfail")
+        body.show(fn() { !details_pending() }, fn(at) { usage_overview_node(at, core, v, chart, press, tips?=tips) }, loc="src/sfpages/usage_node.mbt:1438:14@stillfail")
         body.show(fn() { v() is Option::None && error() is Some(_) }, fn(p) {
-          sf::words_node(p, fn() { sf::t("web-pages.settings.usage.failed", args=[("error", settings::error_text(mbt_compat::opt_unwrap(error())))]) }, fn() { ug_failed }, loc="src/sfpages/usage_node.mbt:1434:11@stillfail") |> ignore
-        }, loc="src/sfpages/usage_node.mbt:1433:14@stillfail")
+          sf::words_node(p, fn() { sf::t("web-pages.settings.usage.failed", args=[("error", settings::error_text(mbt_compat::opt_unwrap(error())))]) }, fn() { ug_failed }, loc="src/sfpages/usage_node.mbt:1440:11@stillfail") |> ignore
+        }, loc="src/sfpages/usage_node.mbt:1439:14@stillfail")
         body.show(fn() { v() is Some(_) && !details_pending() }, fn(q) {
           q.pick(fn() { settings::flag(v(), "empty") }, fn(p, empty) {
             if empty {
@@ -1321,20 +1327,20 @@ fn usage_body_node(parent : view::View, core : settings::Core, v : () -> Option[
                 if waits {
                   sf::waiting_node(q, fn(s) { usage_none_node(s) }, note=fn() {
                     sf::WaitNote::{ reading: settings::flag(wait(), "reading"), text: "", failing: settings::failing_of(wait()) }
-                  }, loc="src/sfpages/usage_node.mbt:1442:19@stillfail")
+                  }, loc="src/sfpages/usage_node.mbt:1448:19@stillfail")
                 } else {
                   usage_none_node(q)
                 }
-              }, loc="src/sfpages/usage_node.mbt:1440:17@stillfail")
+              }, loc="src/sfpages/usage_node.mbt:1446:17@stillfail")
             } else {
               usage_ranks_node(p, core, v)
             }
-          }, loc="src/sfpages/usage_node.mbt:1437:13@stillfail")
-        }, loc="src/sfpages/usage_node.mbt:1436:14@stillfail")
+          }, loc="src/sfpages/usage_node.mbt:1443:13@stillfail")
+        }, loc="src/sfpages/usage_node.mbt:1442:14@stillfail")
         usage_notes_node(body, v)
       }
-    }, loc="src/sfpages/usage_node.mbt:1416:7@stillfail")
-  }, loc="src/sfpages/usage_node.mbt:1414:10@stillfail")
+    }, loc="src/sfpages/usage_node.mbt:1422:7@stillfail")
+  }, loc="src/sfpages/usage_node.mbt:1420:10@stillfail")
   |> ignore
 }
 
@@ -1349,36 +1355,36 @@ fn usage_summary_node(parent : view::View, v : () -> Option[mbt_compat::MbtJson]
     ug_card_node(at, fn(k) {
       // (as wide as the card leaves it up to its most, in its middle: ug_sum's w=Full max_w)
       k.box(fn(mid) {
-        mid.row(.Is(true), loc="src/sfpages/usage_node.mbt:1472:13@stillfail").lies_along(.Is(.Middle), loc="src/sfpages/usage_node.mbt:1472:27@stillfail") |> ignore
+        mid.row(.Is(true), loc="src/sfpages/usage_node.mbt:1478:13@stillfail").lies_along(.Is(.Middle), loc="src/sfpages/usage_node.mbt:1478:27@stillfail") |> ignore
         mid.box(fn(sum) {
-          sum.grow(.Is(1.0), loc="src/sfpages/usage_node.mbt:1474:13@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/usage_node.mbt:1474:27@stillfail").max_width(.Is(Some(760.0)), loc="src/sfpages/usage_node.mbt:1474:48@stillfail").gap(.Is(24.0), loc="src/sfpages/usage_node.mbt:1474:75@stillfail") |> ignore
+          sum.grow(.Is(1.0), loc="src/sfpages/usage_node.mbt:1480:13@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/usage_node.mbt:1480:27@stillfail").max_width(.Is(Some(760.0)), loc="src/sfpages/usage_node.mbt:1480:48@stillfail").gap(.Is(24.0), loc="src/sfpages/usage_node.mbt:1480:75@stillfail") |> ignore
           sum.box(fn(figs) {
-            figs.row(.Is(true), loc="src/sfpages/usage_node.mbt:1476:16@stillfail").gap(.Is(16.0), loc="src/sfpages/usage_node.mbt:1476:30@stillfail").wraps(.Is(Some(16.0)), loc="src/sfpages/usage_node.mbt:1476:44@stillfail").lies_along(.Is(.Middle), loc="src/sfpages/usage_node.mbt:1476:66@stillfail") |> ignore
+            figs.row(.Is(true), loc="src/sfpages/usage_node.mbt:1482:16@stillfail").gap(.Is(16.0), loc="src/sfpages/usage_node.mbt:1482:30@stillfail").wraps(.Is(Some(16.0)), loc="src/sfpages/usage_node.mbt:1482:44@stillfail").lies_along(.Is(.Middle), loc="src/sfpages/usage_node.mbt:1482:66@stillfail") |> ignore
             figs.each(fn() { mbt_compat::arr_mapi(mbt_compat::arr_iter(settings::items(sv(), "figures")).take(3).collect(), fn(i, f) { (i, f) }) }, fn(p) { p.0 }, fn(f, p) {
-              f.grow(.Is(1.0), loc="src/sfpages/usage_node.mbt:1478:17@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/usage_node.mbt:1478:31@stillfail").min_width(.Is(Some(96.0)), loc="src/sfpages/usage_node.mbt:1478:52@stillfail").gap(.Is(2.0), loc="src/sfpages/usage_node.mbt:1478:78@stillfail") |> ignore
+              f.grow(.Is(1.0), loc="src/sfpages/usage_node.mbt:1484:17@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/usage_node.mbt:1484:31@stillfail").min_width(.Is(Some(96.0)), loc="src/sfpages/usage_node.mbt:1484:52@stillfail").gap(.Is(2.0), loc="src/sfpages/usage_node.mbt:1484:78@stillfail") |> ignore
               ug_centered_words(f, fn() { settings::text(Some(p.get().1), "value") }, ug_figure_value)
               ug_centered_words(f, fn() { settings::text(Some(p.get().1), "label") }, ug_figure_label)
-            }, loc="src/sfpages/usage_node.mbt:1477:16@stillfail")
-          }, loc="src/sfpages/usage_node.mbt:1475:13@stillfail")
+            }, loc="src/sfpages/usage_node.mbt:1483:16@stillfail")
+          }, loc="src/sfpages/usage_node.mbt:1481:13@stillfail")
           |> ignore
           usage_year_node(sum, fn() { settings::field(sv(), "activity") }, fn() { if page_w() < 600.0 { 26 } else { 52 } }, tips?=tips)
           sum.box(fn(lists) {
-            lists.row(.Is(true), loc="src/sfpages/usage_node.mbt:1486:17@stillfail").gap(.Is(32.0), loc="src/sfpages/usage_node.mbt:1486:31@stillfail").wraps(.Is(Some(32.0)), loc="src/sfpages/usage_node.mbt:1486:45@stillfail").lines_up(.Is(Some(.Start)), loc="src/sfpages/usage_node.mbt:1486:67@stillfail") |> ignore
-            lists.box(fn(n) { usage_named_node(n, fn() { settings::field(sv(), "stations") }) }, loc="src/sfpages/usage_node.mbt:1487:17@stillfail") |> ignore
+            lists.row(.Is(true), loc="src/sfpages/usage_node.mbt:1492:17@stillfail").gap(.Is(32.0), loc="src/sfpages/usage_node.mbt:1492:31@stillfail").wraps(.Is(Some(32.0)), loc="src/sfpages/usage_node.mbt:1492:45@stillfail").lines_up(.Is(Some(.Start)), loc="src/sfpages/usage_node.mbt:1492:67@stillfail") |> ignore
+            lists.box(fn(n) { usage_named_node(n, fn() { settings::field(sv(), "stations") }) }, loc="src/sfpages/usage_node.mbt:1493:17@stillfail") |> ignore
             lists.show(fn() { settings::field(sv(), "places") is Some(mbt_compat::MbtJson::Object(_)) }, fn(n) {
               usage_named_node(n, fn() { settings::field(sv(), "places") })
-            }, loc="src/sfpages/usage_node.mbt:1488:17@stillfail")
-          }, loc="src/sfpages/usage_node.mbt:1485:13@stillfail")
+            }, loc="src/sfpages/usage_node.mbt:1494:17@stillfail")
+          }, loc="src/sfpages/usage_node.mbt:1491:13@stillfail")
           |> ignore
           sum.show(fn() { settings::text(sv(), "partial") != "" }, fn(s) {
-            sf::words_node(s, fn() { settings::text(sv(), "partial") }, fn() { ug_note }, loc="src/sfpages/usage_node.mbt:1494:11@stillfail") |> ignore
-          }, loc="src/sfpages/usage_node.mbt:1493:13@stillfail")
-        }, loc="src/sfpages/usage_node.mbt:1473:11@stillfail")
+            sf::words_node(s, fn() { settings::text(sv(), "partial") }, fn() { ug_note }, loc="src/sfpages/usage_node.mbt:1500:11@stillfail") |> ignore
+          }, loc="src/sfpages/usage_node.mbt:1499:13@stillfail")
+        }, loc="src/sfpages/usage_node.mbt:1479:11@stillfail")
         |> ignore
-      }, loc="src/sfpages/usage_node.mbt:1471:9@stillfail")
+      }, loc="src/sfpages/usage_node.mbt:1477:9@stillfail")
       |> ignore
     })
-  }, loc="src/sfpages/usage_node.mbt:1468:10@stillfail")
+  }, loc="src/sfpages/usage_node.mbt:1474:10@stillfail")
 }
 
 ///|
@@ -1387,20 +1393,20 @@ fn usage_summary_node(parent : view::View, v : () -> Option[mbt_compat::MbtJson]
 /// line leaves it.
 fn usage_named_node(n : view::View, lv : () -> Option[mbt_compat::MbtJson]) -> Unit {
   {
-    n.grow(.Is(1.0), loc="src/sfpages/usage_node.mbt:1510:7@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/usage_node.mbt:1510:21@stillfail").min_width(.Is(Some(240.0)), loc="src/sfpages/usage_node.mbt:1510:42@stillfail").gap(.Is(8.0), loc="src/sfpages/usage_node.mbt:1510:69@stillfail") |> ignore
-    sf::words_node(n, fn() { settings::text(lv(), "title") }, fn() { ug_named_title }, loc="src/sfpages/usage_node.mbt:1511:5@stillfail") |> ignore
+    n.grow(.Is(1.0), loc="src/sfpages/usage_node.mbt:1516:7@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/usage_node.mbt:1516:21@stillfail").min_width(.Is(Some(240.0)), loc="src/sfpages/usage_node.mbt:1516:42@stillfail").gap(.Is(8.0), loc="src/sfpages/usage_node.mbt:1516:69@stillfail") |> ignore
+    sf::words_node(n, fn() { settings::text(lv(), "title") }, fn() { ug_named_title }, loc="src/sfpages/usage_node.mbt:1517:5@stillfail") |> ignore
     n.each(fn() { mbt_compat::arr_mapi(settings::items(lv(), "items"), fn(i, it) { (i, it) }) }, fn(p) { p.0 }, fn(slot, p) {
       ug_line_node(slot, fn(l) {
         ug_grow_words(l, fn() { settings::text(Some(p.get().1), "name") }, ug_named_name) |> ignore
         // (giving way after its name has, to nothing, where the line has not the room: cut short, as the old view's
         // one line beside it comes down as a last resort)
-        sf::words_node(l, fn() { settings::text(Some(p.get().1), "value") }, fn() { ug_named_value }, loc="src/sfpages/usage_node.mbt:1517:9@stillfail")
-        .shrink(.Is(1.0), loc="src/sfpages/usage_node.mbt:1518:10@stillfail")
-        .min_width(.Is(Some(0.0)), loc="src/sfpages/usage_node.mbt:1519:10@stillfail")
-        .allow_ellipsis(.Is(true), loc="src/sfpages/usage_node.mbt:1520:10@stillfail")
+        sf::words_node(l, fn() { settings::text(Some(p.get().1), "value") }, fn() { ug_named_value }, loc="src/sfpages/usage_node.mbt:1523:9@stillfail")
+        .shrink(.Is(1.0), loc="src/sfpages/usage_node.mbt:1524:10@stillfail")
+        .min_width(.Is(Some(0.0)), loc="src/sfpages/usage_node.mbt:1525:10@stillfail")
+        .allow_ellipsis(.Is(true), loc="src/sfpages/usage_node.mbt:1526:10@stillfail")
         |> ignore
       })
-    }, loc="src/sfpages/usage_node.mbt:1512:7@stillfail")
+    }, loc="src/sfpages/usage_node.mbt:1518:7@stillfail")
   }
 }
 
@@ -1428,29 +1434,29 @@ fn usage_year_node(parent : view::View, av : () -> Option[mbt_compat::MbtJson], 
   let year_choice_h = fn() { sf::segmented_node_height(sf::look_node(parent)) }
   let year_title_h = fn() { ui::tree_theme().leading(.L6).unwrap_or(20.0) * parent.words_scale() }
   parent.box(fn(y) {
-    y.gap(.Is(12.0), loc="src/sfpages/usage_node.mbt:1551:7@stillfail") |> ignore
+    y.gap(.Is(12.0), loc="src/sfpages/usage_node.mbt:1557:7@stillfail") |> ignore
     // (its title and how long under it a block of two lines; the choice of how it is drawn on its first, never across
     // the middle of both)
     ug_line_node(y, first=true, fn(l) {
       l.box(fn(h) {
-        h.grow(.Is(1.0), loc="src/sfpages/usage_node.mbt:1556:11@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/usage_node.mbt:1556:25@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/usage_node.mbt:1556:46@stillfail").gap(.Is(1.0), loc="src/sfpages/usage_node.mbt:1556:71@stillfail") |> ignore
+        h.grow(.Is(1.0), loc="src/sfpages/usage_node.mbt:1562:11@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/usage_node.mbt:1562:25@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/usage_node.mbt:1562:46@stillfail").gap(.Is(1.0), loc="src/sfpages/usage_node.mbt:1562:71@stillfail") |> ignore
         // (its title's line set down so its middle is the choice's beside it: by their tops, the shorter set down by
         // half what the other is taller)
-        h.padding(.By(fn() { (0.0, mbt_compat::cmp_maximum(0.0, (year_choice_h() - year_title_h()) / 2.0), 0.0, 0.0) }), loc="src/sfpages/usage_node.mbt:1559:11@stillfail") |> ignore
-        sf::words_node(h, fn() { settings::text(av(), "title") }, fn() { ug_named_title }, loc="src/sfpages/usage_node.mbt:1560:9@stillfail") |> ignore
+        h.padding(.By(fn() { (0.0, mbt_compat::cmp_maximum(0.0, (year_choice_h() - year_title_h()) / 2.0), 0.0, 0.0) }), loc="src/sfpages/usage_node.mbt:1565:11@stillfail") |> ignore
+        sf::words_node(h, fn() { settings::text(av(), "title") }, fn() { ug_named_title }, loc="src/sfpages/usage_node.mbt:1566:9@stillfail") |> ignore
         ug_grow_words(h, fn() { settings::text(av(), "sub") }, ug_named_name) |> ignore
-      }, loc="src/sfpages/usage_node.mbt:1555:9@stillfail")
+      }, loc="src/sfpages/usage_node.mbt:1561:9@stillfail")
       |> ignore
       l.show(fn() { views().length() > 1 }, fn(s) {
-        s.padding(.By(fn() { (0.0, mbt_compat::cmp_maximum(0.0, (year_title_h() - year_choice_h()) / 2.0), 0.0, 0.0) }), loc="src/sfpages/usage_node.mbt:1565:11@stillfail") |> ignore
-        sf::segmented_node(s, views, shown, fn(k) { usage_pick.year.set(k) }, loc="src/sfpages/usage_node.mbt:1566:9@stillfail")
-      }, loc="src/sfpages/usage_node.mbt:1564:9@stillfail")
+        s.padding(.By(fn() { (0.0, mbt_compat::cmp_maximum(0.0, (year_title_h() - year_choice_h()) / 2.0), 0.0, 0.0) }), loc="src/sfpages/usage_node.mbt:1571:11@stillfail") |> ignore
+        sf::segmented_node(s, views, shown, fn(k) { usage_pick.year.set(k) }, loc="src/sfpages/usage_node.mbt:1572:9@stillfail")
+      }, loc="src/sfpages/usage_node.mbt:1570:9@stillfail")
     })
     // the grid: the months' names, then a row a weekday, 2 apart
     y.box(fn(grid) {
-      grid.gap(.Is(2.0), loc="src/sfpages/usage_node.mbt:1571:12@stillfail") |> ignore
+      grid.gap(.Is(2.0), loc="src/sfpages/usage_node.mbt:1577:12@stillfail") |> ignore
       ug_grid_row_node(grid, fn(r) {
-        r.box(fn(lead) { lead.width(.Is(Some(20.0)), loc="src/sfpages/usage_node.mbt:1573:31@stillfail") |> ignore }, loc="src/sfpages/usage_node.mbt:1573:11@stillfail") |> ignore
+        r.box(fn(lead) { lead.width(.Is(Some(20.0)), loc="src/sfpages/usage_node.mbt:1579:31@stillfail") |> ignore }, loc="src/sfpages/usage_node.mbt:1579:11@stillfail") |> ignore
         r.each(fn() {
           let starts = mbt_compat::arr_filter(settings::items(av(), "months"), fn(m) { settings::number(Some(m), "week").to_int() >= first() })
           let out : Array[(String, Int, String)] = []
@@ -1473,38 +1479,38 @@ fn usage_year_node(parent : view::View, av : () -> Option[mbt_compat::MbtJson], 
         }, fn(m) { m.0 }, fn(b, m) {
           // (14 high, or as its name's line where the system's size of words draws it higher: fixed height per row)
           b
-          .grow(.By(fn() { m.get().1.to_double() }), loc="src/sfpages/usage_node.mbt:1599:14@stillfail")
-          .basis(.Is(Some(0.0)), loc="src/sfpages/usage_node.mbt:1600:14@stillfail")
-          .min_width(.Is(Some(0.0)), loc="src/sfpages/usage_node.mbt:1601:14@stillfail")
-          .height(.By(fn() { Some(mbt_compat::cmp_maximum(14.0, ui::tree_theme().leading(.L3).unwrap_or(14.0) * parent.words_scale())) }), loc="src/sfpages/usage_node.mbt:1602:14@stillfail")
-          .clips(.Is(true), loc="src/sfpages/usage_node.mbt:1603:14@stillfail")
+          .grow(.By(fn() { m.get().1.to_double() }), loc="src/sfpages/usage_node.mbt:1605:14@stillfail")
+          .basis(.Is(Some(0.0)), loc="src/sfpages/usage_node.mbt:1606:14@stillfail")
+          .min_width(.Is(Some(0.0)), loc="src/sfpages/usage_node.mbt:1607:14@stillfail")
+          .height(.By(fn() { Some(mbt_compat::cmp_maximum(14.0, ui::tree_theme().leading(.L3).unwrap_or(14.0) * parent.words_scale())) }), loc="src/sfpages/usage_node.mbt:1608:14@stillfail")
+          .clips(.Is(true), loc="src/sfpages/usage_node.mbt:1609:14@stillfail")
           |> ignore
           b.show(fn() { m.get().2 != "" }, fn(w) {
             // (none where its weeks have not the room for it: the year's last month, its first week only)
-            w.words(.By(fn() { m.get().2 }), loc="src/sfpages/usage_node.mbt:1607:17@stillfail").words_look(.Is(ui::style_words(ug_grid_label)), loc="src/sfpages/usage_node.mbt:1607:47@stillfail").ink(.By(fn() { ui::style_ink(ug_grid_label) }), loc="src/sfpages/usage_node.mbt:1607:94@stillfail").shorter(.Is([""]), loc="src/sfpages/usage_node.mbt:1607:141@stillfail")
+            w.words(.By(fn() { m.get().2 }), loc="src/sfpages/usage_node.mbt:1613:17@stillfail").words_look(.Is(ui::style_words(ug_grid_label)), loc="src/sfpages/usage_node.mbt:1613:47@stillfail").ink(.By(fn() { ui::style_ink(ug_grid_label) }), loc="src/sfpages/usage_node.mbt:1613:94@stillfail").shorter(.Is([""]), loc="src/sfpages/usage_node.mbt:1613:141@stillfail")
             |> ignore
-          }, loc="src/sfpages/usage_node.mbt:1605:15@stillfail")
-        }, loc="src/sfpages/usage_node.mbt:1574:11@stillfail")
+          }, loc="src/sfpages/usage_node.mbt:1611:15@stillfail")
+        }, loc="src/sfpages/usage_node.mbt:1580:11@stillfail")
       })
       for row in 0..<7 {
         ug_grid_row_node(grid, fn(r) {
           r.box(fn(lead) {
-            lead.width(.Is(Some(20.0)), loc="src/sfpages/usage_node.mbt:1616:18@stillfail") |> ignore
+            lead.width(.Is(Some(20.0)), loc="src/sfpages/usage_node.mbt:1622:18@stillfail") |> ignore
             // (Monday's, Wednesday's and Friday's, as GitHub's: a name a row is taller than the rows)
             sf::words_node(lead, fn() {
               let weekdays = settings::strings(av(), "weekdays")
               if shown() == 0 && row % 2 == 1 && row < weekdays.length() { weekdays[row] } else { "" }
-            }, fn() { ug_grid_label }, loc="src/sfpages/usage_node.mbt:1618:13@stillfail")
+            }, fn() { ug_grid_label }, loc="src/sfpages/usage_node.mbt:1624:13@stillfail")
             |> ignore
-          }, loc="src/sfpages/usage_node.mbt:1615:13@stillfail")
+          }, loc="src/sfpages/usage_node.mbt:1621:13@stillfail")
           |> ignore
           r.each(fn() { mbt_compat::arr_makei(weeks(), fn(i) { first() + i }) }, fn(w) { w }, fn(cell, w) {
             cell
-            .grow(.Is(1.0), loc="src/sfpages/usage_node.mbt:1627:16@stillfail")
-            .basis(.Is(Some(0.0)), loc="src/sfpages/usage_node.mbt:1628:16@stillfail")
-            .min_width(.Is(Some(0.0)), loc="src/sfpages/usage_node.mbt:1629:16@stillfail")
-            .aspect(.Is(1.0), loc="src/sfpages/usage_node.mbt:1630:16@stillfail")
-            .radius(.By(fn() { ui::tree_theme().corner(.Sm) }), loc="src/sfpages/usage_node.mbt:1631:16@stillfail")
+            .grow(.Is(1.0), loc="src/sfpages/usage_node.mbt:1633:16@stillfail")
+            .basis(.Is(Some(0.0)), loc="src/sfpages/usage_node.mbt:1634:16@stillfail")
+            .min_width(.Is(Some(0.0)), loc="src/sfpages/usage_node.mbt:1635:16@stillfail")
+            .aspect(.Is(1.0), loc="src/sfpages/usage_node.mbt:1636:16@stillfail")
+            .radius(.By(fn() { ui::tree_theme().corner(.Sm) }), loc="src/sfpages/usage_node.mbt:1637:16@stillfail")
             .ground(.By(fn() {
               let wk = w.get()
               if shown() == 0 {
@@ -1517,7 +1523,7 @@ fn usage_year_node(parent : view::View, av : () -> Option[mbt_compat::MbtJson], 
                 let h = if wk < bars.length() { bars[wk].to_int() } else { 0 }
                 if 7 - row <= h { sf::theme().p.accent } else { 0L }
               }
-            }), loc="src/sfpages/usage_node.mbt:1632:16@stillfail")
+            }), loc="src/sfpages/usage_node.mbt:1638:16@stillfail")
             |> ignore
             // (what it is, said as the pointer rests on it: a day's date and tokens; by week, its week's, the whole
             // column)
@@ -1537,38 +1543,38 @@ fn usage_year_node(parent : view::View, av : () -> Option[mbt_compat::MbtJson], 
               |> ignore
               Option::None => ()
             }
-          }, loc="src/sfpages/usage_node.mbt:1625:13@stillfail")
+          }, loc="src/sfpages/usage_node.mbt:1631:13@stillfail")
         })
       }
-    }, loc="src/sfpages/usage_node.mbt:1570:7@stillfail")
+    }, loc="src/sfpages/usage_node.mbt:1576:7@stillfail")
     |> ignore
     y.pick(fn() { shown() == 0 }, fn(p, by_day) {
       if by_day {
         p.box(fn(leg) {
-          leg.row(.Is(true), loc="src/sfpages/usage_node.mbt:1672:15@stillfail").gap(.Is(2.0), loc="src/sfpages/usage_node.mbt:1672:29@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/usage_node.mbt:1672:42@stillfail") |> ignore
-          sf::words_node(leg, fn() { settings::text(av(), "less") }, fn() { ug_grid_label }, loc="src/sfpages/usage_node.mbt:1673:11@stillfail") |> ignore
+          leg.row(.Is(true), loc="src/sfpages/usage_node.mbt:1678:15@stillfail").gap(.Is(2.0), loc="src/sfpages/usage_node.mbt:1678:29@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/usage_node.mbt:1678:42@stillfail") |> ignore
+          sf::words_node(leg, fn() { settings::text(av(), "less") }, fn() { ug_grid_label }, loc="src/sfpages/usage_node.mbt:1679:11@stillfail") |> ignore
           leg.each(at_once=true, fn() { [0, 1, 2, 3, 4] }, fn(l) { l }, fn(c, lv) {
             let l = lv.untracked()
             c
-            .width(.Is(Some(10.0)), loc="src/sfpages/usage_node.mbt:1677:14@stillfail")
-            .height(.Is(Some(10.0)), loc="src/sfpages/usage_node.mbt:1678:14@stillfail")
-            .radius(.By(fn() { ui::tree_theme().corner(.Sm) }), loc="src/sfpages/usage_node.mbt:1679:14@stillfail")
-            .ground(.By(fn() { ink(l) }), loc="src/sfpages/usage_node.mbt:1680:14@stillfail")
+            .width(.Is(Some(10.0)), loc="src/sfpages/usage_node.mbt:1683:14@stillfail")
+            .height(.Is(Some(10.0)), loc="src/sfpages/usage_node.mbt:1684:14@stillfail")
+            .radius(.By(fn() { ui::tree_theme().corner(.Sm) }), loc="src/sfpages/usage_node.mbt:1685:14@stillfail")
+            .ground(.By(fn() { ink(l) }), loc="src/sfpages/usage_node.mbt:1686:14@stillfail")
             |> ignore
-          }, loc="src/sfpages/usage_node.mbt:1674:15@stillfail")
-          sf::words_node(leg, fn() { settings::text(av(), "more") }, fn() { ug_grid_label }, loc="src/sfpages/usage_node.mbt:1683:11@stillfail") |> ignore
-        }, loc="src/sfpages/usage_node.mbt:1671:11@stillfail")
+          }, loc="src/sfpages/usage_node.mbt:1680:15@stillfail")
+          sf::words_node(leg, fn() { settings::text(av(), "more") }, fn() { ug_grid_label }, loc="src/sfpages/usage_node.mbt:1689:11@stillfail") |> ignore
+        }, loc="src/sfpages/usage_node.mbt:1677:11@stillfail")
         |> ignore
         p.show(fn() { mbt_compat::arr_get(settings::strings(av(), "captions"), 0).unwrap_or("") != "" }, fn(c) {
-          sf::words_node(c, fn() { settings::strings(av(), "captions")[0] }, fn() { ug_grid_label }, loc="src/sfpages/usage_node.mbt:1687:11@stillfail") |> ignore
-        }, loc="src/sfpages/usage_node.mbt:1686:11@stillfail")
+          sf::words_node(c, fn() { settings::strings(av(), "captions")[0] }, fn() { ug_grid_label }, loc="src/sfpages/usage_node.mbt:1693:11@stillfail") |> ignore
+        }, loc="src/sfpages/usage_node.mbt:1692:11@stillfail")
       } else {
         p.show(fn() { shown() < settings::strings(av(), "captions").length() }, fn(c) {
-          sf::words_node(c, fn() { mbt_compat::arr_get(settings::strings(av(), "captions"), shown()).unwrap_or("") }, fn() { ug_grid_label }, loc="src/sfpages/usage_node.mbt:1691:11@stillfail") |> ignore
-        }, loc="src/sfpages/usage_node.mbt:1690:11@stillfail")
+          sf::words_node(c, fn() { mbt_compat::arr_get(settings::strings(av(), "captions"), shown()).unwrap_or("") }, fn() { ug_grid_label }, loc="src/sfpages/usage_node.mbt:1697:11@stillfail") |> ignore
+        }, loc="src/sfpages/usage_node.mbt:1696:11@stillfail")
       }
-    }, loc="src/sfpages/usage_node.mbt:1669:7@stillfail")
-  }, loc="src/sfpages/usage_node.mbt:1550:10@stillfail")
+    }, loc="src/sfpages/usage_node.mbt:1675:7@stillfail")
+  }, loc="src/sfpages/usage_node.mbt:1556:10@stillfail")
   |> ignore
 }
 
@@ -1576,9 +1582,9 @@ fn usage_year_node(parent : view::View, av : () -> Option[mbt_compat::MbtJson], 
 /// A row of the year's grid (ug_grid_row): what it holds side by side, 2 apart, across their middle.
 fn ug_grid_row_node(parent : view::View, make : (view::View) -> Unit) -> Unit {
   parent.box(fn(r) {
-    r.row(.Is(true), loc="src/sfpages/usage_node.mbt:1703:7@stillfail").gap(.Is(2.0), loc="src/sfpages/usage_node.mbt:1703:21@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/usage_node.mbt:1703:34@stillfail") |> ignore
+    r.row(.Is(true), loc="src/sfpages/usage_node.mbt:1709:7@stillfail").gap(.Is(2.0), loc="src/sfpages/usage_node.mbt:1709:21@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/usage_node.mbt:1709:34@stillfail") |> ignore
     make(r)
-  }, loc="src/sfpages/usage_node.mbt:1702:10@stillfail")
+  }, loc="src/sfpages/usage_node.mbt:1708:10@stillfail")
   |> ignore
 }
 
@@ -1634,7 +1640,7 @@ pub fn usage_node(v : view::View, core : settings::Core, src : sfbase::Source, h
   // A separate live topic keeps fast rate updates from rebuilding the historical usage view.
   let rates = fn() {
     if (src.asks_agent_rates)() {
-      (core.topic)("agentRates", ({ let __mbt_pairs_1772_34 : Array[(String, mbt_compat::MbtJson)] = [("scope", settings::str(here().workspace))]; mbt_compat::ordered_map_from_array(__mbt_pairs_1772_34) })).get().value
+      (core.topic)("agentRates", ({ let __mbt_pairs_1778_34 : Array[(String, mbt_compat::MbtJson)] = [("scope", settings::str(here().workspace))]; mbt_compat::ordered_map_from_array(__mbt_pairs_1778_34) })).get().value
     } else {
       None
     }
@@ -1650,8 +1656,8 @@ pub fn usage_node(v : view::View, core : settings::Core, src : sfbase::Source, h
     let station = usage_pick.station.get()
     let key = (ws, days, day, station)
     let st = read_of(usage_workload_ask(here(), days, day=day, station=station))
-    { let __mbt_scrut_310 = (st.value); match __mbt_scrut_310 {
-      Option::Some(_) => { let cur = __mbt_scrut_310; {
+    { let __mbt_scrut_313 = (st.value); match __mbt_scrut_313 {
+      Option::Some(_) => { let cur = __mbt_scrut_313; {
         last_workload.v = (key, cur)
         cur
       } }
@@ -1741,9 +1747,9 @@ pub fn usage_node(v : view::View, core : settings::Core, src : sfbase::Source, h
   let actions = fn(l : view::View) {
     // (the card to share of the agents' week, once something was spent, before the days)
     l.show(fn() { value() is Some(_) && !settings::flag(value(), "empty") }, fn(s) {
-      sf::icon_button_node(s, "share", fn() { sf::t("web-main.stations.shareCard") }, fn() { (core.share_card)() }, tips=tips, loc="src/sfpages/usage_node.mbt:1887:7@stillfail") |> ignore
-    }, loc="src/sfpages/usage_node.mbt:1886:7@stillfail")
-    sf::segmented_node(l, head=true, range_labels, range_chosen, range_choose, loc="src/sfpages/usage_node.mbt:1889:5@stillfail")
+      sf::icon_button_node(s, "share", fn() { sf::t("web-main.stations.shareCard") }, fn() { (core.share_card)() }, tips=tips, loc="src/sfpages/usage_node.mbt:1893:7@stillfail") |> ignore
+    }, loc="src/sfpages/usage_node.mbt:1892:7@stillfail")
+    sf::segmented_node(l, head=true, range_labels, range_chosen, range_choose, loc="src/sfpages/usage_node.mbt:1895:5@stillfail")
   }
   match bar_actions {
     Some(f) => f(actions, sf::segmented_node_height)
@@ -1773,7 +1779,7 @@ pub fn usage_node(v : view::View, core : settings::Core, src : sfbase::Source, h
       usage_rates_node(b, rates)
       return
     }
-    sf::narrow_bar_choice_node(b, range_labels, range_chosen, range_choose, loc="src/sfpages/usage_node.mbt:1934:7@stillfail")
+    sf::narrow_bar_choice_node(b, range_labels, range_chosen, range_choose, loc="src/sfpages/usage_node.mbt:1940:7@stillfail")
     b.pick(fn() {
       match (chart(), chart_read().error) {
         (Some(_), _) => 0
@@ -1789,7 +1795,7 @@ pub fn usage_node(v : view::View, core : settings::Core, src : sfbase::Source, h
             Some(e) => sf::t("web-pages.settings.usage.failed", args=[("error", settings::error_text(e))])
             None => ""
           }
-        }, fn() { ug_failed }, loc="src/sfpages/usage_node.mbt:1947:15@stillfail")
+        }, fn() { ug_failed }, loc="src/sfpages/usage_node.mbt:1953:15@stillfail")
         |> ignore
         _ => {
           let quiet = core.quiet()
@@ -1797,13 +1803,13 @@ pub fn usage_node(v : view::View, core : settings::Core, src : sfbase::Source, h
           let sample = fn() { sample_val }
           sf::waiting_node(p, fn(s) {
             usage_body_node(s, quiet, sample, sample, fn() { Option::None }, page_w, choice)
-          }, loc="src/sfpages/usage_node.mbt:1958:15@stillfail")
+          }, loc="src/sfpages/usage_node.mbt:1964:15@stillfail")
         }
       }
-    }, loc="src/sfpages/usage_node.mbt:1935:9@stillfail")
+    }, loc="src/sfpages/usage_node.mbt:1941:9@stillfail")
   }, on_back=on_back, frame=frame, about=fn() { sf::t("web-pages.settings.usage.lead") }, said?=said, width?=width, tips=tips, actions=actions)
   if own_tips {
-    tips_at.v = Some(v.box(fn(l) { l.over(.Is(true), loc="src/sfpages/usage_node.mbt:1975:40@stillfail") |> ignore }, loc="src/sfpages/usage_node.mbt:1975:26@stillfail"))
+    tips_at.v = Some(v.box(fn(l) { l.over(.Is(true), loc="src/sfpages/usage_node.mbt:1981:40@stillfail") |> ignore }, loc="src/sfpages/usage_node.mbt:1981:26@stillfail"))
   }
 }
 
@@ -1817,9 +1823,9 @@ pub fn usage_node(v : view::View, core : settings::Core, src : sfbase::Source, h
 /// wider (an old view's one-line words in a column, capped at its width).
 fn ug_centered_words(parent : view::View, words : () -> String, style : ui::TextStyle) -> Unit {
   parent.box(fn(m) {
-    m.row(.Is(true), loc="src/sfpages/usage_node.mbt:1989:7@stillfail").lies_along(.Is(.Middle), loc="src/sfpages/usage_node.mbt:1989:21@stillfail") |> ignore
-    sf::words_node(m, words, fn() { style }, loc="src/sfpages/usage_node.mbt:1990:5@stillfail").shrink(.Is(1.0), loc="src/sfpages/usage_node.mbt:1990:46@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/usage_node.mbt:1990:62@stillfail").allow_ellipsis(.Is(true), loc="src/sfpages/usage_node.mbt:1990:87@stillfail") |> ignore
-  }, loc="src/sfpages/usage_node.mbt:1988:10@stillfail")
+    m.row(.Is(true), loc="src/sfpages/usage_node.mbt:1995:7@stillfail").lies_along(.Is(.Middle), loc="src/sfpages/usage_node.mbt:1995:21@stillfail") |> ignore
+    sf::words_node(m, words, fn() { style }, loc="src/sfpages/usage_node.mbt:1996:5@stillfail").shrink(.Is(1.0), loc="src/sfpages/usage_node.mbt:1996:46@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/usage_node.mbt:1996:62@stillfail").allow_ellipsis(.Is(true), loc="src/sfpages/usage_node.mbt:1996:87@stillfail") |> ignore
+  }, loc="src/sfpages/usage_node.mbt:1994:10@stillfail")
   |> ignore
 }
 
@@ -1831,7 +1837,7 @@ fn ug_centered_words(parent : view::View, words : () -> String, style : ui::Text
 /// its bones (no core asked for it); the core's `usage` view at `days` read as it changes. What it says of itself told
 /// `said`.
 pub fn usage_prices_node(v : view::View, core : settings::Core, here : () -> settings::Here, days : Int, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, said? : (sf::PageSaid) -> Unit, width? : () -> Double) -> Unit {
-  let topic = fn() { (core.topic)("usage", ({ let __mbt_pairs_2013_44 : Array[(String, mbt_compat::MbtJson)] = [("scope", settings::str(here().workspace)), ("days", mbt_compat::MbtJson::number(days.to_double()))]; mbt_compat::ordered_map_from_array(__mbt_pairs_2013_44) })).get() }
+  let topic = fn() { (core.topic)("usage", ({ let __mbt_pairs_2019_44 : Array[(String, mbt_compat::MbtJson)] = [("scope", settings::str(here().workspace)), ("days", mbt_compat::MbtJson::number(days.to_double()))]; mbt_compat::ordered_map_from_array(__mbt_pairs_2019_44) })).get() }
   let tables = fn() { settings::items(topic().value, "prices") }
   let merged_table = fn() -> Option[mbt_compat::MbtJson] {
     let ts = tables()
@@ -1881,13 +1887,13 @@ pub fn usage_prices_node(v : view::View, core : settings::Core, here : () -> set
           Some(e) => sf::t("web-pages.settings.prices.failed", args=[("error", settings::error_text(e))])
           None => ""
         }
-      }, loc="src/sfpages/usage_node.mbt:2066:11@stillfail")
+      }, loc="src/sfpages/usage_node.mbt:2072:11@stillfail")
       "read" =>
       sf::waiting_node(b, fn(s) { up_card_node(s, fn() { Some(up_sample()) }, tree=fn() { Some(up_sample_tree()) }) }, note=fn() {
         let failing = settings::failing_of(wait())
         sf::WaitNote::{ reading: failing.length() == 0, text: "", failing: failing }
-      }, loc="src/sfpages/usage_node.mbt:2073:11@stillfail")
-      "none" => sf::page_none_node(b, fn() { sf::t("web-main.usage.noPrices") }, loc="src/sfpages/usage_node.mbt:2077:19@stillfail")
+      }, loc="src/sfpages/usage_node.mbt:2079:11@stillfail")
+      "none" => sf::page_none_node(b, fn() { sf::t("web-main.usage.noPrices") }, loc="src/sfpages/usage_node.mbt:2083:19@stillfail")
       _ => up_card_node(b, merged_table)
     }
   }, on_back=on_back, frame=frame, lead=fn() { sf::t("web-pages.settings.prices.lead") }, said?=said, width?=width)
@@ -1900,24 +1906,24 @@ fn up_card_node(parent : view::View, tv : () -> Option[mbt_compat::MbtJson], tre
   let tree = match tree { Some(__mbt_v) => __mbt_v, None => fn() { Option::None } }
 
   sf::page_card_node(parent, fn(k) {
-    sf::words_node(k, fn() { settings::text(tv(), "station") }, fn() { up_station }, loc="src/sfpages/usage_node.mbt:2094:5@stillfail") |> ignore
-    sf::words_node(k, fn() { settings::text(tv(), "note") }, fn() { sf::wide_list_note }, loc="src/sfpages/usage_node.mbt:2095:5@stillfail") |> ignore
+    sf::words_node(k, fn() { settings::text(tv(), "station") }, fn() { up_station }, loc="src/sfpages/usage_node.mbt:2100:5@stillfail") |> ignore
+    sf::words_node(k, fn() { settings::text(tv(), "note") }, fn() { sf::wide_list_note }, loc="src/sfpages/usage_node.mbt:2101:5@stillfail") |> ignore
     k.show(fn() { settings::items(tv(), "rows").length() == 0 }, fn(n) {
-      sf::words_node(n, fn() { sf::t("web-main.usage.noModelUsage") }, fn() { sf::wide_list_note }, loc="src/sfpages/usage_node.mbt:2097:7@stillfail") |> ignore
-    }, loc="src/sfpages/usage_node.mbt:2096:7@stillfail")
+      sf::words_node(n, fn() { sf::t("web-main.usage.noModelUsage") }, fn() { sf::wide_list_note }, loc="src/sfpages/usage_node.mbt:2103:7@stillfail") |> ignore
+    }, loc="src/sfpages/usage_node.mbt:2102:7@stillfail")
     k.show(fn() { settings::items(tv(), "rows").length() > 0 }, fn(t) {
       // (at the card's foot: as far past the card's words under it as its scroll reaches to either side,
       // up_table_across)
-      t.margin(.Is((0.0, 0.0, 0.0, sf::corner_inset - sf::card_pad)), loc="src/sfpages/usage_node.mbt:2102:9@stillfail") |> ignore
+      t.margin(.Is((0.0, 0.0, 0.0, sf::corner_inset - sf::card_pad)), loc="src/sfpages/usage_node.mbt:2108:9@stillfail") |> ignore
       let tree_fn = fn() {
         match tree() {
           Some(x) => Some(x)
           Option::None => up_tree(tv())
         }
       }
-      sf::table_node(t, fn() { up_markdown(tv()) }, bleed=sf::card_pad - sf::corner_inset, tree=tree_fn, loc="src/sfpages/usage_node.mbt:2109:7@stillfail")
-    }, loc="src/sfpages/usage_node.mbt:2099:7@stillfail")
-  }, loc="src/sfpages/usage_node.mbt:2093:3@stillfail")
+      sf::table_node(t, fn() { up_markdown(tv()) }, bleed=sf::card_pad - sf::corner_inset, tree=tree_fn, loc="src/sfpages/usage_node.mbt:2115:7@stillfail")
+    }, loc="src/sfpages/usage_node.mbt:2105:7@stillfail")
+  }, loc="src/sfpages/usage_node.mbt:2099:3@stillfail")
 }
 
 ///|
@@ -1975,7 +1981,7 @@ fn up_sample_tree() -> mbt_compat::MbtJson {
 fn up_sample() -> mbt_compat::MbtJson {
   let w = fn(n : Int) { mbt_compat::MbtJson::string(sf::sample_words(n)) }
   let rows = mbt_compat::arr_map([6, 8, 5, 7], fn(n) {
-    mbt_compat::MbtJson::object(({ let __mbt_pairs_2169_18 : Array[(String, mbt_compat::MbtJson)] = [("model", w(n)), ("rates", mbt_compat::MbtJson::array(mbt_compat::arr_map([0, 1, 2], fn(_) { mbt_compat::MbtJson::object(({ let __mbt_pairs_2169_91 : Array[(String, mbt_compat::MbtJson)] = [("label", w(3)), ("value", w(4))]; mbt_compat::ordered_map_from_array(__mbt_pairs_2169_91) })) })))]; mbt_compat::ordered_map_from_array(__mbt_pairs_2169_18) }))
+    mbt_compat::MbtJson::object(({ let __mbt_pairs_2175_18 : Array[(String, mbt_compat::MbtJson)] = [("model", w(n)), ("rates", mbt_compat::MbtJson::array(mbt_compat::arr_map([0, 1, 2], fn(_) { mbt_compat::MbtJson::object(({ let __mbt_pairs_2175_91 : Array[(String, mbt_compat::MbtJson)] = [("label", w(3)), ("value", w(4))]; mbt_compat::ordered_map_from_array(__mbt_pairs_2175_91) })) })))]; mbt_compat::ordered_map_from_array(__mbt_pairs_2175_18) }))
   })
   mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("station", w(4)), ("note", w(18)), ("rows", mbt_compat::MbtJson::array(rows))]))
 }

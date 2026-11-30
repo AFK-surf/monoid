@@ -2,11 +2,11 @@
 // source: station_net_node_wbtest.mbt
 // target: native
 // mbt2pion_commit: 469eaf61f6e45db87f86f474cca88866c2a3e6e8
-// toolchain_lock: 900bb66196e747b62a0e6a8ad9decfc7fbd052045b611f49bc75257e8e21d40b
-// source_commit: 0d0586926c8ffbbaeceb9bec11e7b80322a1b139
+// toolchain_lock: d32ba455e6ec04de2ba67b5f3e9f5aa9b1e991552e8887aefa22b9190446ca50
+// source_commit: 7c9b07d46e09b4bc722dfffe1f4566a9dc88888b
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: e27415a2e2de00d373d92c7bda55b5af541e20844cd6afda3f010a1cbc66cabc
+// abi-sha256: 49b1d88a50791268dd6b17e32c0bc305966529453c512bb30d4988985c669584
 
 import "halt"
 import "mbt_compat"
@@ -55,22 +55,22 @@ fn net_case(make : (view::View) -> Unit, w? : Double, scale? : Double) -> ui::Te
 ///|
 test "a figure's ink is its level's: the warning's for amber, the danger's for red, the words' else" {
   let base = ui::text_style(size=.Meta, color=.Fg)
-  { let __mbt_aa_77 = level_figure_style("ok", base).base.color; let __mbt_aa_78 = base.base.color; if !(__mbt_aa_77 == __mbt_aa_78) { panic("assert_eq failed at station_net_node_wbtest.mbt:44") } }
-  { let __mbt_aa_79 = level_figure_style("amber", base).base.color; if !(__mbt_aa_79 == Some(.WarnInk)) { panic("assert_eq failed at station_net_node_wbtest.mbt:45") } }
-  { let __mbt_aa_80 = level_figure_style("red", base).base.color; if !(__mbt_aa_80 == Some(.Danger)) { panic("assert_eq failed at station_net_node_wbtest.mbt:46") } }
+  { let __mbt_aa_111 = level_figure_style("ok", base).base.color; let __mbt_aa_112 = base.base.color; if !(__mbt_aa_111 == __mbt_aa_112) { panic("assert_eq failed at station_net_node_wbtest.mbt:44") } }
+  { let __mbt_aa_113 = level_figure_style("amber", base).base.color; if !(__mbt_aa_113 == Some(.WarnInk)) { panic("assert_eq failed at station_net_node_wbtest.mbt:45") } }
+  { let __mbt_aa_114 = level_figure_style("red", base).base.color; if !(__mbt_aa_114 == Some(.Danger)) { panic("assert_eq failed at station_net_node_wbtest.mbt:46") } }
 }
 
 ///|
 test "a card's network line: how it goes and its figures on the left, ↑ and ↓ on the right of one line" {
   let t = net_case(fn(b) { station_net_line_node(b, fn() { Some(net_said) }, loc="src/sfapp/settings/station_net_node_wbtest.mbt:51:28@stillfail") })
   for w in ["中继", "3%", "420 ms", "↑", "1.2 KB/s", "↓", "36 KB/s"] {
-    { let __mbt_aa_81 = t.rect_of(w) is Some(_); let __mbt_aa_82 : String = w; if !(__mbt_aa_81) { panic("assertion failed at station_net_node_wbtest.mbt:53: " + __mbt_aa_82) } }
+    { let __mbt_aa_115 = t.rect_of(w) is Some(_); let __mbt_aa_116 : String = w; if !(__mbt_aa_115) { panic("assertion failed at station_net_node_wbtest.mbt:53: " + __mbt_aa_116) } }
   }
   let (px, py, _, ph) = mbt_compat::opt_unwrap(t.rect_of("中继"))
   let (ux, uy, _, uh) = mbt_compat::opt_unwrap(t.rect_of("↑"))
-  { let __mbt_aa_83 = ux > px; let __mbt_aa_84 : String = "↑ right of how it goes"; if !(__mbt_aa_83) { panic("assertion failed at station_net_node_wbtest.mbt:57: " + __mbt_aa_84) } }
-  { let __mbt_aa_85 = py + ph / 2.0; let __mbt_aa_86 = uy + uh / 2.0; if !(__mbt_aa_85 == __mbt_aa_86) { panic("assert_eq failed at station_net_node_wbtest.mbt:58") } }
-  { let __mbt_aa_87 = t.audit(); if !(__mbt_aa_87 == []) { panic("assert_eq failed at station_net_node_wbtest.mbt:59") } }
+  { let __mbt_aa_117 = ux > px; let __mbt_aa_118 : String = "↑ right of how it goes"; if !(__mbt_aa_117) { panic("assertion failed at station_net_node_wbtest.mbt:57: " + __mbt_aa_118) } }
+  { let __mbt_aa_119 = py + ph / 2.0; let __mbt_aa_120 = uy + uh / 2.0; if !(__mbt_aa_119 == __mbt_aa_120) { panic("assert_eq failed at station_net_node_wbtest.mbt:58") } }
+  { let __mbt_aa_121 = t.audit(); if !(__mbt_aa_121 == []) { panic("assert_eq failed at station_net_node_wbtest.mbt:59") } }
 }
 
 ///|
@@ -80,9 +80,9 @@ test "a network line short of room puts its speeds under the rest, the figures w
     let t = net_case(fn(b) { station_net_line_node(b, fn() { Some(net_said) }, look=look, loc="src/sfapp/settings/station_net_node_wbtest.mbt:66:30@stillfail") }, w=170.0)
     let (_, py, _, ph) = mbt_compat::opt_unwrap(t.rect_of("中继"))
     let (_, uy, _, _) = mbt_compat::opt_unwrap(t.rect_of("↑"))
-    { let __mbt_aa_88 = uy >= py + ph; let __mbt_aa_89 : String = "\{name}: ↑ at \{mbt_compat::double_to_string(uy)}, the path's line ends at \{mbt_compat::double_to_string(py + ph)}"; if !(__mbt_aa_88) { panic("assertion failed at station_net_node_wbtest.mbt:69: " + __mbt_aa_89) } }
-    { let __mbt_aa_90 = t.rect_of("420 ms") is Some(_); let __mbt_aa_91 : String = name; if !(__mbt_aa_90) { panic("assertion failed at station_net_node_wbtest.mbt:70: " + __mbt_aa_91) } }
-    { let __mbt_aa_92 = t.rect_of("36 KB/s") is Some(_); let __mbt_aa_93 : String = name; if !(__mbt_aa_92) { panic("assertion failed at station_net_node_wbtest.mbt:71: " + __mbt_aa_93) } }
+    { let __mbt_aa_122 = uy >= py + ph; let __mbt_aa_123 : String = "\{name}: ↑ at \{mbt_compat::double_to_string(uy)}, the path's line ends at \{mbt_compat::double_to_string(py + ph)}"; if !(__mbt_aa_122) { panic("assertion failed at station_net_node_wbtest.mbt:69: " + __mbt_aa_123) } }
+    { let __mbt_aa_124 = t.rect_of("420 ms") is Some(_); let __mbt_aa_125 : String = name; if !(__mbt_aa_124) { panic("assertion failed at station_net_node_wbtest.mbt:70: " + __mbt_aa_125) } }
+    { let __mbt_aa_126 = t.rect_of("36 KB/s") is Some(_); let __mbt_aa_127 : String = name; if !(__mbt_aa_126) { panic("assertion failed at station_net_node_wbtest.mbt:71: " + __mbt_aa_127) } }
   }
 }
 
@@ -93,18 +93,18 @@ test "where the station's traffic leaves follows its round trip on the left, who
     let t = net_case(fn(b) { station_net_line_node(b, fn() { Some(net_said) }, look=look, egress=fn() { "出口 阿拉伯联合酋长国" }, loc="src/sfapp/settings/station_net_node_wbtest.mbt:79:30@stillfail") }, w=560.0)
     let (rx, ry, rw, rh) = mbt_compat::opt_unwrap(t.rect_of("420 ms"))
     let (ex, ey, _, eh) = mbt_compat::opt_unwrap(t.rect_of("出口 阿拉伯联合酋长国"))
-    { let __mbt_aa_94 = ex > rx + rw; let __mbt_aa_95 : String = "\{name}: after its round trip"; if !(__mbt_aa_94) { panic("assertion failed at station_net_node_wbtest.mbt:82: " + __mbt_aa_95) } }
-    { let __mbt_aa_96 = ey + eh / 2.0; let __mbt_aa_97 = ry + rh / 2.0; let __mbt_aa_98 : String = name; if !(__mbt_aa_96 == __mbt_aa_97) { panic("assert_eq failed at station_net_node_wbtest.mbt:83" + ": " + __mbt_aa_98) } }
+    { let __mbt_aa_128 = ex > rx + rw; let __mbt_aa_129 : String = "\{name}: after its round trip"; if !(__mbt_aa_128) { panic("assertion failed at station_net_node_wbtest.mbt:82: " + __mbt_aa_129) } }
+    { let __mbt_aa_130 = ey + eh / 2.0; let __mbt_aa_131 = ry + rh / 2.0; let __mbt_aa_132 : String = name; if !(__mbt_aa_130 == __mbt_aa_131) { panic("assert_eq failed at station_net_node_wbtest.mbt:83" + ": " + __mbt_aa_132) } }
     let (ux, _, _, _) = mbt_compat::opt_unwrap(t.rect_of("↑"))
-    { let __mbt_aa_99 = ux > ex; let __mbt_aa_100 : String = "\{name}: the speeds still right of it"; if !(__mbt_aa_99) { panic("assertion failed at station_net_node_wbtest.mbt:85: " + __mbt_aa_100) } }
-    { let __mbt_aa_101 = t.audit(); let __mbt_aa_102 : String = name; if !(__mbt_aa_101 == []) { panic("assert_eq failed at station_net_node_wbtest.mbt:86" + ": " + __mbt_aa_102) } }
+    { let __mbt_aa_133 = ux > ex; let __mbt_aa_134 : String = "\{name}: the speeds still right of it"; if !(__mbt_aa_133) { panic("assertion failed at station_net_node_wbtest.mbt:85: " + __mbt_aa_134) } }
+    { let __mbt_aa_135 = t.audit(); let __mbt_aa_136 : String = name; if !(__mbt_aa_135 == []) { panic("assert_eq failed at station_net_node_wbtest.mbt:86" + ": " + __mbt_aa_136) } }
     let none = net_case(fn(b) { station_net_line_node(b, fn() { Some(net_said) }, look=look, loc="src/sfapp/settings/station_net_node_wbtest.mbt:87:33@stillfail") })
-    { let __mbt_aa_103 = mbt_compat::arr_filter(none.words(), fn(w) { w.0 == "·" }).length(); let __mbt_aa_104 = 1; let __mbt_aa_105 : String = "\{name}: one dot, before its round trip"; if !(__mbt_aa_103 == __mbt_aa_104) { panic("assert_eq failed at station_net_node_wbtest.mbt:88" + ": " + __mbt_aa_105) } }
+    { let __mbt_aa_137 = mbt_compat::arr_filter(none.words(), fn(w) { w.0 == "·" }).length(); let __mbt_aa_138 = 1; let __mbt_aa_139 : String = "\{name}: one dot, before its round trip"; if !(__mbt_aa_137 == __mbt_aa_138) { panic("assert_eq failed at station_net_node_wbtest.mbt:88" + ": " + __mbt_aa_139) } }
   }
   // (short of room, the speeds go under and it stays whole)
   let t = net_case(fn(b) { station_net_line_node(b, fn() { Some(net_said) }, egress=fn() { "出口 美国" }, loc="src/sfapp/settings/station_net_node_wbtest.mbt:91:28@stillfail") }, w=200.0)
-  { let __mbt_aa_106 = t.rect_of("出口 美国") is Some(_); mbt_compat::assert_true(__mbt_aa_106, "station_net_node_wbtest.mbt:92") }
-  { let __mbt_aa_107 = t.audit(); if !(__mbt_aa_107 == []) { panic("assert_eq failed at station_net_node_wbtest.mbt:93") } }
+  { let __mbt_aa_140 = t.rect_of("出口 美国") is Some(_); mbt_compat::assert_true(__mbt_aa_140, "station_net_node_wbtest.mbt:92") }
+  { let __mbt_aa_141 = t.audit(); if !(__mbt_aa_141 == []) { panic("assert_eq failed at station_net_node_wbtest.mbt:93") } }
 }
 
 ///|
@@ -113,9 +113,9 @@ test "a network line not read yet is the made-up one, as tall as a real one" {
   let (_, _, _, rh) = mbt_compat::opt_unwrap(real.rect_of("中继"))
   let t = net_case(fn(b) { station_net_line_node(b, fn() { Option::None }, look=.Peek, loc="src/sfapp/settings/station_net_node_wbtest.mbt:100:28@stillfail") })
   let (_, _, _, sh) = mbt_compat::opt_unwrap(t.rect_of("直连"))
-  { let __mbt_aa_108 = rh; let __mbt_aa_109 = sh; if !(__mbt_aa_108 == __mbt_aa_109) { panic("assert_eq failed at station_net_node_wbtest.mbt:102") } }
-  { let __mbt_aa_110 = t.rect_of("0 ms") is Some(_); mbt_compat::assert_true(__mbt_aa_110, "station_net_node_wbtest.mbt:103") }
-  { let __mbt_aa_111 = t.rect_of("0.0 KB/s") is Some(_); mbt_compat::assert_true(__mbt_aa_111, "station_net_node_wbtest.mbt:104") }
+  { let __mbt_aa_142 = rh; let __mbt_aa_143 = sh; if !(__mbt_aa_142 == __mbt_aa_143) { panic("assert_eq failed at station_net_node_wbtest.mbt:102") } }
+  { let __mbt_aa_144 = t.rect_of("0 ms") is Some(_); mbt_compat::assert_true(__mbt_aa_144, "station_net_node_wbtest.mbt:103") }
+  { let __mbt_aa_145 = t.rect_of("0.0 KB/s") is Some(_); mbt_compat::assert_true(__mbt_aa_145, "station_net_node_wbtest.mbt:104") }
 }
 
 ///|
@@ -126,13 +126,13 @@ test "a machine's card: its mark and chevron on its name's line, what is said of
   })
   let (nx, ny, _, nh) = mbt_compat::opt_unwrap(t.rect_of("studio"))
   let (sx, sy, _, _) = mbt_compat::opt_unwrap(t.rect_of("3 个会话在跑 · 2 个任务排队，还有一个很长的说明，要折到第二行才放得下"))
-  { let __mbt_aa_112 = sx; let __mbt_aa_113 = nx; if !(__mbt_aa_112 == __mbt_aa_113) { panic("assert_eq failed at station_net_node_wbtest.mbt:122") } }
-  { let __mbt_aa_114 = sy >= ny + nh; mbt_compat::assert_true(__mbt_aa_114, "station_net_node_wbtest.mbt:123") }
-  { let __mbt_aa_115 = t.rect_of("本机") is Some(_); mbt_compat::assert_true(__mbt_aa_115, "station_net_node_wbtest.mbt:124") }
+  { let __mbt_aa_146 = sx; let __mbt_aa_147 = nx; if !(__mbt_aa_146 == __mbt_aa_147) { panic("assert_eq failed at station_net_node_wbtest.mbt:122") } }
+  { let __mbt_aa_148 = sy >= ny + nh; mbt_compat::assert_true(__mbt_aa_148, "station_net_node_wbtest.mbt:123") }
+  { let __mbt_aa_149 = t.rect_of("本机") is Some(_); mbt_compat::assert_true(__mbt_aa_149, "station_net_node_wbtest.mbt:124") }
   t.tap(nx + 2.0, ny + nh / 2.0)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_116 = pressed.get(); let __mbt_aa_117 = 1; if !(__mbt_aa_116 == __mbt_aa_117) { panic("assert_eq failed at station_net_node_wbtest.mbt:127") } }
-  { let __mbt_aa_118 = t.audit(); if !(__mbt_aa_118 == []) { panic("assert_eq failed at station_net_node_wbtest.mbt:128") } }
+  { let __mbt_aa_150 = pressed.get(); let __mbt_aa_151 = 1; if !(__mbt_aa_150 == __mbt_aa_151) { panic("assert_eq failed at station_net_node_wbtest.mbt:127") } }
+  { let __mbt_aa_152 = t.audit(); if !(__mbt_aa_152 == []) { panic("assert_eq failed at station_net_node_wbtest.mbt:128") } }
 }
 
 ///|
@@ -196,9 +196,9 @@ test "a relay named by its whole address on a phone's card: only its name cut sh
         if net_wide(laid, path) is Some(p) && net_wide(whole, path) is Some(p0) && p < p0 {
 
           let faults = t.audit()
-          match ({ let __mbt_ap_119 = faults; if __mbt_ap_119.length() == 0 { Option::Some({
+          match ({ let __mbt_ap_153 = faults; if __mbt_ap_153.length() == 0 { Option::Some({
 
-          }) } else { Option::None } }) { Option::Some(__mbt_gv_120) => __mbt_gv_120, Option::None => { halt::saying("\{at}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = faults; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}", loc="src/sfapp/settings/station_net_node_wbtest.mbt:193:35@stillfail") } }
+          }) } else { Option::None } }) { Option::Some(__mbt_gv_154) => __mbt_gv_154, Option::None => { halt::saying("\{at}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = faults; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}", loc="src/sfapp/settings/station_net_node_wbtest.mbt:193:35@stillfail") } }
         } else {
           halt::saying("\{at}: its name not cut short: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = laid; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}", loc="src/sfapp/settings/station_net_node_wbtest.mbt:190:11@stillfail")
         }
@@ -229,9 +229,9 @@ test "a short way of going on a narrow line is kept whole, what its round trip i
         }
       }
       let faults = t.audit()
-      match ({ let __mbt_ap_121 = faults; if __mbt_ap_121.length() == 0 { Option::Some({
+      match ({ let __mbt_ap_155 = faults; if __mbt_ap_155.length() == 0 { Option::Some({
 
-      }) } else { Option::None } }) { Option::Some(__mbt_gv_122) => __mbt_gv_122, Option::None => { halt::saying("\{at}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = faults; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}", loc="src/sfapp/settings/station_net_node_wbtest.mbt:219:33@stillfail") } }
+      }) } else { Option::None } }) { Option::Some(__mbt_gv_156) => __mbt_gv_156, Option::None => { halt::saying("\{at}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = faults; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}", loc="src/sfapp/settings/station_net_node_wbtest.mbt:219:33@stillfail") } }
     }
   }
 }

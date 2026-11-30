@@ -2,8 +2,8 @@
 // source: jobs_told_test.mbt
 // target: native
 // mbt2pion_commit: 469eaf61f6e45db87f86f474cca88866c2a3e6e8
-// toolchain_lock: 900bb66196e747b62a0e6a8ad9decfc7fbd052045b611f49bc75257e8e21d40b
-// source_commit: 0d0586926c8ffbbaeceb9bec11e7b80322a1b139
+// toolchain_lock: d32ba455e6ec04de2ba67b5f3e9f5aa9b1e991552e8887aefa22b9190446ca50
+// source_commit: 7c9b07d46e09b4bc722dfffe1f4566a9dc88888b
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: fa6a2a06864247775f809597d16680f796f1b3f6f5a19cb271d296353d191ba7
@@ -46,13 +46,13 @@ fn jobs_dismissed(how : (ui::Tester) -> Unit) -> Array[Bool] {
       seen.push(sfdesk::wide.jobs_open.get())
       seen
     }
-    _ => { { let __mbt_aa_2278 = "no chip"; mbt_compat::fail(__mbt_aa_2278, "jobs_told_test.mbt:13") } }
+    _ => { { let __mbt_aa_2373 = "no chip"; mbt_compat::fail(__mbt_aa_2373, "jobs_told_test.mbt:13") } }
   }
 }
 
 ///|
 test "大屏: what is left up long, its popover dismissed by Escape: closed as the key is taken; the frame after closes nothing more, opened again its own" {
-  { let __mbt_aa_2279 = jobs_dismissed(fn(t) { t.key_told(ui::key_escape, 0, t.time()) }); let __mbt_aa_2280 = [true, false, false, true, true]; if !(__mbt_aa_2279 == __mbt_aa_2280) { panic("assert_eq failed at jobs_told_test.mbt:32") } }
+  { let __mbt_aa_2374 = jobs_dismissed(fn(t) { t.key_told(ui::key_escape, 0, t.time()) }); let __mbt_aa_2375 = [true, false, false, true, true]; if !(__mbt_aa_2374 == __mbt_aa_2375) { panic("assert_eq failed at jobs_told_test.mbt:32") } }
 }
 
 ///|
@@ -63,7 +63,7 @@ test "大屏: what is left up long, its popover dismissed by a press on the page
     down.push(sfdesk::wide.jobs_open.get())
     t.touch_at(2, 900.0, 300.0, t.time())
   })
-  { let __mbt_aa_2281 = (down, seen); let __mbt_aa_2282 = ([false], [true, false, false, true, true]); if !(__mbt_aa_2281 == __mbt_aa_2282) { panic("assert_eq failed at jobs_told_test.mbt:43") } }
+  { let __mbt_aa_2376 = (down, seen); let __mbt_aa_2377 = ([false], [true, false, false, true, true]); if !(__mbt_aa_2376 == __mbt_aa_2377) { panic("assert_eq failed at jobs_told_test.mbt:43") } }
 }
 
 ///|
@@ -72,7 +72,7 @@ test "大屏: what is left up long, its popover dismissed by a press on the page
 fn jobs_tester() -> ui::Tester {
   sfapp::new_run()
   let base = sffixture::fixture("home-jobs")
-  let src : sfbase::Source = { let __mbt_su_b_2283 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+  let src : sfbase::Source = { let __mbt_su_b_2378 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     let got = base.topic(name, params).get().snapshot()
     match (name, got.value) {
       ("prefs", Some(.Object(m))) => {
@@ -84,11 +84,11 @@ fn jobs_tester() -> ui::Tester {
         }
         view.set("by", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("ws1", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("items", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("chats"), mbt_compat::MbtJson::String("files")]))])))])))
         p.set("railView", mbt_compat::MbtJson::object(view))
-        { let __mbt_su_b_2284 : sfbase::Topic = got; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::object(p)), error: __mbt_su_b_2284.error, version: __mbt_su_b_2284.version } }
+        { let __mbt_su_b_2379 : sfbase::Topic = got; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::object(p)), error: __mbt_su_b_2379.error, version: __mbt_su_b_2379.version } }
       }
       _ => got
     }
-  }, topic_key: __mbt_su_b_2283.topic_key, topic_keyed: __mbt_su_b_2283.topic_keyed, topic_scope: __mbt_su_b_2283.topic_scope, topic_alive: __mbt_su_b_2283.topic_alive, topic_lease_own: __mbt_su_b_2283.topic_lease_own, waits: __mbt_su_b_2283.waits, generation: __mbt_su_b_2283.generation, call: __mbt_su_b_2283.call, call_bytes: __mbt_su_b_2283.call_bytes, read_bytes: __mbt_su_b_2283.read_bytes, read_going: __mbt_su_b_2283.read_going, stream: __mbt_su_b_2283.stream, cancel: __mbt_su_b_2283.cancel, sign_in: __mbt_su_b_2283.sign_in, signing_in: __mbt_su_b_2283.signing_in, sign_in_step: __mbt_su_b_2283.sign_in_step, picture: __mbt_su_b_2283.picture, picture_waits: __mbt_su_b_2283.picture_waits, fatal: __mbt_su_b_2283.fatal, file: __mbt_su_b_2283.file, poster: __mbt_su_b_2283.poster, draft_picture: __mbt_su_b_2283.draft_picture, images: __mbt_su_b_2283.images, now: __mbt_su_b_2283.now, leave: __mbt_su_b_2283.leave, release: __mbt_su_b_2283.release, refresh: __mbt_su_b_2283.refresh, read_only: __mbt_su_b_2283.read_only, reads_ahead: __mbt_su_b_2283.reads_ahead, asks_devices: __mbt_su_b_2283.asks_devices, asks_outline: __mbt_su_b_2283.asks_outline, switches_ahead: __mbt_su_b_2283.switches_ahead, asks_station_updates: __mbt_su_b_2283.asks_station_updates, asks_station_move: __mbt_su_b_2283.asks_station_move, asks_station_workspaces: __mbt_su_b_2283.asks_station_workspaces, asks_terminals: __mbt_su_b_2283.asks_terminals, asks_agent_rates: __mbt_su_b_2283.asks_agent_rates, swr_views: __mbt_su_b_2283.swr_views, gates_opens: __mbt_su_b_2283.gates_opens } }
+  }, topic_key: __mbt_su_b_2378.topic_key, topic_keyed: __mbt_su_b_2378.topic_keyed, topic_scope: __mbt_su_b_2378.topic_scope, topic_alive: __mbt_su_b_2378.topic_alive, topic_lease_own: __mbt_su_b_2378.topic_lease_own, waits: __mbt_su_b_2378.waits, generation: __mbt_su_b_2378.generation, call: __mbt_su_b_2378.call, call_bytes: __mbt_su_b_2378.call_bytes, read_bytes: __mbt_su_b_2378.read_bytes, read_going: __mbt_su_b_2378.read_going, stream: __mbt_su_b_2378.stream, cancel: __mbt_su_b_2378.cancel, sign_in: __mbt_su_b_2378.sign_in, signing_in: __mbt_su_b_2378.signing_in, sign_in_step: __mbt_su_b_2378.sign_in_step, picture: __mbt_su_b_2378.picture, picture_waits: __mbt_su_b_2378.picture_waits, fatal: __mbt_su_b_2378.fatal, file: __mbt_su_b_2378.file, poster: __mbt_su_b_2378.poster, draft_picture: __mbt_su_b_2378.draft_picture, images: __mbt_su_b_2378.images, now: __mbt_su_b_2378.now, leave: __mbt_su_b_2378.leave, release: __mbt_su_b_2378.release, refresh: __mbt_su_b_2378.refresh, read_only: __mbt_su_b_2378.read_only, reads_ahead: __mbt_su_b_2378.reads_ahead, asks_devices: __mbt_su_b_2378.asks_devices, asks_outline: __mbt_su_b_2378.asks_outline, switches_ahead: __mbt_su_b_2378.switches_ahead, asks_station_updates: __mbt_su_b_2378.asks_station_updates, asks_station_move: __mbt_su_b_2378.asks_station_move, asks_station_workspaces: __mbt_su_b_2378.asks_station_workspaces, asks_terminals: __mbt_su_b_2378.asks_terminals, asks_agent_rates: __mbt_su_b_2378.asks_agent_rates, swr_views: __mbt_su_b_2378.swr_views, gates_opens: __mbt_su_b_2378.gates_opens } }
   ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp_pages_test/jobs_told_test.mbt:72:15@stillfail")
 }
 
@@ -122,13 +122,13 @@ fn chat_pop_dismissed(label : String, how : (ui::Tester) -> Unit) -> Array[Bool]
       seen.push(open())
       seen
     }
-    _ => { { let __mbt_aa_2285 = "no \{label}"; mbt_compat::fail(__mbt_aa_2285, "jobs_told_test.mbt:83") } }
+    _ => { { let __mbt_aa_2380 = "no \{label}"; mbt_compat::fail(__mbt_aa_2380, "jobs_told_test.mbt:83") } }
   }
 }
 
 ///|
 test "大屏: a chat's info's popover dismissed by Escape: closed as the key is taken; the frame after closes nothing more, opened again its own" {
-  { let __mbt_aa_2286 = chat_pop_dismissed("对话信息", fn(t) { t.key_told(ui::key_escape, 0, t.time()) }); let __mbt_aa_2287 = [true, false, false, true, true]; if !(__mbt_aa_2286 == __mbt_aa_2287) { panic("assert_eq failed at jobs_told_test.mbt:106") } }
+  { let __mbt_aa_2381 = chat_pop_dismissed("对话信息", fn(t) { t.key_told(ui::key_escape, 0, t.time()) }); let __mbt_aa_2382 = [true, false, false, true, true]; if !(__mbt_aa_2381 == __mbt_aa_2382) { panic("assert_eq failed at jobs_told_test.mbt:106") } }
 }
 
 ///|
@@ -139,7 +139,7 @@ test "大屏: a chat's services' popover dismissed by a press on the chat: close
     down.push(sfdesk::chat_pops_open().1)
     t.touch_at(2, 700.0, 500.0, t.time())
   })
-  { let __mbt_aa_2288 = (down, seen); let __mbt_aa_2289 = ([false], [true, false, false, true, true]); if !(__mbt_aa_2288 == __mbt_aa_2289) { panic("assert_eq failed at jobs_told_test.mbt:117") } }
+  { let __mbt_aa_2383 = (down, seen); let __mbt_aa_2384 = ([false], [true, false, false, true, true]); if !(__mbt_aa_2383 == __mbt_aa_2384) { panic("assert_eq failed at jobs_told_test.mbt:117") } }
 }
 
 ///|
@@ -155,7 +155,7 @@ fn button_then_escape(t : ui::Tester, label : String, open : () -> Bool, frames 
       let (x, y) = (s.rect.0 + s.rect.2 / 2.0, s.rect.1 + s.rect.3 / 2.0)
       t.tap(x, y)
       t.frame()
-      { let __mbt_aa_2291 = open(); let __mbt_aa_2292 : String = "opened"; if !(__mbt_aa_2291) { panic("assertion failed at jobs_told_test.mbt:131: " + __mbt_aa_2292) } }
+      { let __mbt_aa_2386 = open(); let __mbt_aa_2387 : String = "opened"; if !(__mbt_aa_2386) { panic("assertion failed at jobs_told_test.mbt:131: " + __mbt_aa_2387) } }
       t.touch_at(0, x, y, t.time())
       t.touch_at(2, x, y, t.time())
       let seen = [open()]
@@ -168,7 +168,7 @@ fn button_then_escape(t : ui::Tester, label : String, open : () -> Bool, frames 
       seen.push(open())
       seen
     }
-    _ => { { let __mbt_aa_2290 = "no \{label}"; mbt_compat::fail(__mbt_aa_2290, "jobs_told_test.mbt:127") } }
+    _ => { { let __mbt_aa_2385 = "no \{label}"; mbt_compat::fail(__mbt_aa_2385, "jobs_told_test.mbt:127") } }
   }
 }
 
@@ -177,7 +177,7 @@ test "大屏: 运行中 pressed again with its popover open, then Escape at once
   let open = fn() { sfdesk::wide.jobs_open.get() }
   let none = button_then_escape(jobs_tester(), "长时间运行的服务和任务", open, false)
   let framed = button_then_escape(jobs_tester(), "长时间运行的服务和任务", open, true)
-  { let __mbt_aa_2293 = (none, framed); let __mbt_aa_2294 = ([false, false, false], [false, false, false]); if !(__mbt_aa_2293 == __mbt_aa_2294) { panic("assert_eq failed at jobs_told_test.mbt:150") } }
+  { let __mbt_aa_2388 = (none, framed); let __mbt_aa_2389 = ([false, false, false], [false, false, false]); if !(__mbt_aa_2388 == __mbt_aa_2389) { panic("assert_eq failed at jobs_told_test.mbt:150") } }
 }
 
 ///|
@@ -186,7 +186,7 @@ test "大屏: a chat's 服务 pressed again with its popover open, then Escape a
   let none = button_then_escape(sfapptest::wide_tester([], mode="chat-jobs", loc="src/sfapp_pages_test/jobs_told_test.mbt:156:33@stillfail"), "服务", open, false)
   let framed = button_then_escape(sfapptest::wide_tester([], mode="chat-jobs", loc="src/sfapp_pages_test/jobs_told_test.mbt:157:35@stillfail"), "服务", open, true)
   // (in-place liquid morph covers the 服务 capsule, so pressing its rest coordinates hits the bottom service row to open the jobs side tab; Escape then clears it)
-  { let __mbt_aa_2295 = (none, framed); let __mbt_aa_2296 = ([false, false, false], [false, false, false]); if !(__mbt_aa_2295 == __mbt_aa_2296) { panic("assert_eq failed at jobs_told_test.mbt:159") } }
+  { let __mbt_aa_2390 = (none, framed); let __mbt_aa_2391 = ([false, false, false], [false, false, false]); if !(__mbt_aa_2390 == __mbt_aa_2391) { panic("assert_eq failed at jobs_told_test.mbt:159") } }
 }
 
 ///|
@@ -195,5 +195,5 @@ test "大屏: a chat's 对话信息 pressed again with its popover open, then Es
   let none = button_then_escape(sfapptest::wide_tester([], mode="chat-jobs", loc="src/sfapp_pages_test/jobs_told_test.mbt:165:33@stillfail"), "对话信息", open, false)
   let framed = button_then_escape(sfapptest::wide_tester([], mode="chat-jobs", loc="src/sfapp_pages_test/jobs_told_test.mbt:166:35@stillfail"), "对话信息", open, true)
   // (in-place liquid morph covers the trigger capsule, so pressing its rest coordinates hits inside the open panel; Escape closes it)
-  { let __mbt_aa_2297 = (none, framed); let __mbt_aa_2298 = ([true, false, false], [true, false, false]); if !(__mbt_aa_2297 == __mbt_aa_2298) { panic("assert_eq failed at jobs_told_test.mbt:168") } }
+  { let __mbt_aa_2392 = (none, framed); let __mbt_aa_2393 = ([true, false, false], [true, false, false]); if !(__mbt_aa_2392 == __mbt_aa_2393) { panic("assert_eq failed at jobs_told_test.mbt:168") } }
 }

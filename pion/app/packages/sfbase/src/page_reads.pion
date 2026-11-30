@@ -2,11 +2,11 @@
 // source: page_reads.mbt
 // target: native
 // mbt2pion_commit: 469eaf61f6e45db87f86f474cca88866c2a3e6e8
-// toolchain_lock: 900bb66196e747b62a0e6a8ad9decfc7fbd052045b611f49bc75257e8e21d40b
-// source_commit: 0d0586926c8ffbbaeceb9bec11e7b80322a1b139
+// toolchain_lock: d32ba455e6ec04de2ba67b5f3e9f5aa9b1e991552e8887aefa22b9190446ca50
+// source_commit: 7c9b07d46e09b4bc722dfffe1f4566a9dc88888b
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 529f8f26735bccc1c6961adfd44302edba70ceab9dcb8c59d14833c6a65ac908
+// abi-sha256: fd3ba25d588703543ca4becd53d50933fe00e4c35e1a3fa3ce8bdd786f85592c
 
 import "mbt_compat"
 import "settings"
@@ -221,15 +221,16 @@ pub fn route_reads(src : Source, ws : String, r : settings::Route) -> OpenReads 
     // (its first page: sfbase bars.mbt place_reads')
     .Archive => reads_of([("archive", ({ let __mbt_pairs_217_38 : Array[(String, mbt_compat::MbtJson)] = [("scope", of), ("limit", mbt_compat::MbtJson::number(60.0))]; mbt_compat::ordered_map_from_array(__mbt_pairs_217_38) }))])
     .AdbShare(_) => reads_of([("adbShare", mbt_compat::ordered_map_new())])
+    .Plugins | .Plugin(_) => reads_of([("passwords", ({ let __mbt_pairs_219_52 : Array[(String, mbt_compat::MbtJson)] = [("workspace", of)]; mbt_compat::ordered_map_from_array(__mbt_pairs_219_52) }))])
     // (the draft of the account it makes is the page's own, opened as it is made: never asked ahead)
     // (the draft of the account it makes is the page's own, opened as it is made: never asked ahead)
     .NewProfile(address) => reads_of([stations, station_ask(ws, address)])
     .ProfileAccount(key) => reads_of(account_page_asks(ws, key))
     // (the vault picked in it, the page's own choice: its items read as it is made)
     // (the vault picked in it, the page's own choice: its items read as it is made)
-    .VaultItems => reads_of([("vaults", ({ let __mbt_pairs_223_40 : Array[(String, mbt_compat::MbtJson)] = [("workspace", of)]; mbt_compat::ordered_map_from_array(__mbt_pairs_223_40) })), ("profiles", scope_)])
+    .VaultItems => reads_of([("vaults", ({ let __mbt_pairs_224_40 : Array[(String, mbt_compat::MbtJson)] = [("workspace", of)]; mbt_compat::ordered_map_from_array(__mbt_pairs_224_40) })), ("profiles", scope_)])
     .VaultItem(vault, item) =>
-    reads_of([("vaults", ({ let __mbt_pairs_226_20 : Array[(String, mbt_compat::MbtJson)] = [("workspace", of)]; mbt_compat::ordered_map_from_array(__mbt_pairs_226_20) })), ("vaultItems", ({ let __mbt_pairs_227_24 : Array[(String, mbt_compat::MbtJson)] = [("workspace", of), ("vault", mbt_compat::MbtJson::string(vault))]; mbt_compat::ordered_map_from_array(__mbt_pairs_227_24) })), ("vaultUses", ({ let __mbt_pairs_228_23 : Array[(String, mbt_compat::MbtJson)] = [("workspace", of), ("vault", mbt_compat::MbtJson::string(vault)), ("item", mbt_compat::MbtJson::string(item))]; mbt_compat::ordered_map_from_array(__mbt_pairs_228_23) }))])
+    reads_of([("vaults", ({ let __mbt_pairs_227_20 : Array[(String, mbt_compat::MbtJson)] = [("workspace", of)]; mbt_compat::ordered_map_from_array(__mbt_pairs_227_20) })), ("vaultItems", ({ let __mbt_pairs_228_24 : Array[(String, mbt_compat::MbtJson)] = [("workspace", of), ("vault", mbt_compat::MbtJson::string(vault))]; mbt_compat::ordered_map_from_array(__mbt_pairs_228_24) })), ("vaultUses", ({ let __mbt_pairs_229_23 : Array[(String, mbt_compat::MbtJson)] = [("workspace", of), ("vault", mbt_compat::MbtJson::string(vault)), ("item", mbt_compat::MbtJson::string(item))]; mbt_compat::ordered_map_from_array(__mbt_pairs_229_23) }))])
     .AutoDecisions | .Progress => reads_of([("settings", scope_)])
     // (the station whose rule it shows, the page's own choice among them)
     // (the station whose rule it shows, the page's own choice among them)
@@ -244,15 +245,15 @@ pub fn route_reads(src : Source, ws : String, r : settings::Route) -> OpenReads 
     // (nothing chosen to move yet, as it opens)
     // (nothing chosen to move yet, as it opens)
     .StationMove(address) =>
-    reads_of([station_ask(ws, address), ("stationMove", ({ let __mbt_pairs_242_25 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::string(address)), ("to", mbt_compat::MbtJson::string("")), ("module", mbt_compat::MbtJson::string(""))]; mbt_compat::ordered_map_from_array(__mbt_pairs_242_25) }))])
-    .Changelog => reads_of([("changelog", ({ let __mbt_pairs_244_42 : Array[(String, mbt_compat::MbtJson)] = [("limit", mbt_compat::MbtJson::number(30.0))]; mbt_compat::ordered_map_from_array(__mbt_pairs_244_42) }))])
-    .Notifications => reads_of([("notices", ({ let __mbt_pairs_245_44 : Array[(String, mbt_compat::MbtJson)] = [("workspace", of)]; mbt_compat::ordered_map_from_array(__mbt_pairs_245_44) }))])
+    reads_of([station_ask(ws, address), ("stationMove", ({ let __mbt_pairs_243_25 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::string(address)), ("to", mbt_compat::MbtJson::string("")), ("module", mbt_compat::MbtJson::string(""))]; mbt_compat::ordered_map_from_array(__mbt_pairs_243_25) }))])
+    .Changelog => reads_of([("changelog", ({ let __mbt_pairs_245_42 : Array[(String, mbt_compat::MbtJson)] = [("limit", mbt_compat::MbtJson::number(30.0))]; mbt_compat::ordered_map_from_array(__mbt_pairs_245_42) }))])
+    .Notifications => reads_of([("notices", ({ let __mbt_pairs_246_44 : Array[(String, mbt_compat::MbtJson)] = [("workspace", of)]; mbt_compat::ordered_map_from_array(__mbt_pairs_246_44) }))])
     // (what this device keeps and its own settings, the build's own words, the lock every shell reads: nothing of the
     // core's waited for)
     // (what this device keeps and its own settings, the build's own words, the lock every shell reads: nothing of the
     // core's waited for)
-    .Projects => reads_of([("projects", ({ let __mbt_pairs_248_40 : Array[(String, mbt_compat::MbtJson)] = [("scope", of)]; mbt_compat::ordered_map_from_array(__mbt_pairs_248_40) }))])
-    .Project(name) => reads_of([("project", ({ let __mbt_pairs_249_44 : Array[(String, mbt_compat::MbtJson)] = [("scope", of), ("name", mbt_compat::MbtJson::string(name))]; mbt_compat::ordered_map_from_array(__mbt_pairs_249_44) }))])
+    .Projects => reads_of([("projects", ({ let __mbt_pairs_249_40 : Array[(String, mbt_compat::MbtJson)] = [("scope", of)]; mbt_compat::ordered_map_from_array(__mbt_pairs_249_40) }))])
+    .Project(name) => reads_of([("project", ({ let __mbt_pairs_250_44 : Array[(String, mbt_compat::MbtJson)] = [("scope", of), ("name", mbt_compat::MbtJson::string(name))]; mbt_compat::ordered_map_from_array(__mbt_pairs_250_44) }))])
     .Appearance | .Experimental | .Security | .BarSettings | .KeptFiles | .KeptChat(_, _) | .About | .Shortcuts | settings::Route::Network | .LocalStation | .Permissions => reads_of([])
   }
 }
@@ -267,7 +268,7 @@ pub fn page_reads(src : Source, ws : String, p : Page, wide : Bool) -> OpenReads
   let drive = fn(at : DriveAt) -> Array[(String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson])] {
     match at.root {
       Some(root) =>
-      [("drive", ({ let __mbt_pairs_274_20 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::string(at.station)), ("root", mbt_compat::MbtJson::string(root)), ("path", mbt_compat::MbtJson::string(at.path))]; mbt_compat::ordered_map_from_array(__mbt_pairs_274_20) }))]
+      [("drive", ({ let __mbt_pairs_275_20 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::string(at.station)), ("root", mbt_compat::MbtJson::string(root)), ("path", mbt_compat::MbtJson::string(at.path))]; mbt_compat::ordered_map_from_array(__mbt_pairs_275_20) }))]
       // (its roots, the first as the station lists them: what decides it the page's own)
       // (its roots, the first as the station lists them: what decides it the page's own)
       Option::None => []
@@ -305,9 +306,9 @@ pub fn page_reads(src : Source, ws : String, p : Page, wide : Bool) -> OpenReads
             Some(mbt_compat::MbtJson::Array(all)) =>
             { for s in all {
               if settings::field(Some(s), "online") == Some(mbt_compat::MbtJson::boolean(true)) && settings::field(Some(s), "station") is Some(mbt_compat::MbtJson::String(address)) {
-                out.push(("screens", ({ let __mbt_pairs_309_40 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::string(address))]; mbt_compat::ordered_map_from_array(__mbt_pairs_309_40) })))
+                out.push(("screens", ({ let __mbt_pairs_310_40 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::string(address))]; mbt_compat::ordered_map_from_array(__mbt_pairs_310_40) })))
                 if terms_on {
-                  out.push(("terminals", ({ let __mbt_pairs_311_44 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::string(address))]; mbt_compat::ordered_map_from_array(__mbt_pairs_311_44) })))
+                  out.push(("terminals", ({ let __mbt_pairs_312_44 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::string(address))]; mbt_compat::ordered_map_from_array(__mbt_pairs_312_44) })))
                 }
               }
             } }
@@ -325,28 +326,28 @@ pub fn page_reads(src : Source, ws : String, p : Page, wide : Bool) -> OpenReads
     Page::Archived => route_reads(src, ws, .Archive)
     Page::Files =>
     reads_of(if wide {
-      [("filesTabs", ({ let __mbt_pairs_330_26 : Array[(String, mbt_compat::MbtJson)] = [("workspace", of)]; mbt_compat::ordered_map_from_array(__mbt_pairs_330_26) })), stations, ("workspace", ({ let __mbt_pairs_330_72 : Array[(String, mbt_compat::MbtJson)] = [("workspace", of)]; mbt_compat::ordered_map_from_array(__mbt_pairs_330_72) }))]
+      [("filesTabs", ({ let __mbt_pairs_331_26 : Array[(String, mbt_compat::MbtJson)] = [("workspace", of)]; mbt_compat::ordered_map_from_array(__mbt_pairs_331_26) })), stations, ("workspace", ({ let __mbt_pairs_331_72 : Array[(String, mbt_compat::MbtJson)] = [("workspace", of)]; mbt_compat::ordered_map_from_array(__mbt_pairs_331_72) }))]
     } else {
-      [("workspace", ({ let __mbt_pairs_332_26 : Array[(String, mbt_compat::MbtJson)] = [("workspace", of)]; mbt_compat::ordered_map_from_array(__mbt_pairs_332_26) })), stations]
+      [("workspace", ({ let __mbt_pairs_333_26 : Array[(String, mbt_compat::MbtJson)] = [("workspace", of)]; mbt_compat::ordered_map_from_array(__mbt_pairs_333_26) })), stations]
     })
     .Drive(at) =>
     reads_of(if wide {
-      ({ let __mbt_sp_558 : Array[(String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson])] = []; let __mbt_sps_560 : Array[(String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson])] = drive(at); for __mbt_spe_559 in __mbt_sps_560 { __mbt_sp_558.push(__mbt_spe_559) }; __mbt_sp_558.push(stations); __mbt_sp_558.push(("filesTabs", ({ let __mbt_pairs_338_49 : Array[(String, mbt_compat::MbtJson)] = [("workspace", of)]; mbt_compat::ordered_map_from_array(__mbt_pairs_338_49) }))); __mbt_sp_558.push(("workspace", ({ let __mbt_pairs_338_85 : Array[(String, mbt_compat::MbtJson)] = [("workspace", of)]; mbt_compat::ordered_map_from_array(__mbt_pairs_338_85) }))); __mbt_sp_558 })
+      ({ let __mbt_sp_558 : Array[(String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson])] = []; let __mbt_sps_560 : Array[(String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson])] = drive(at); for __mbt_spe_559 in __mbt_sps_560 { __mbt_sp_558.push(__mbt_spe_559) }; __mbt_sp_558.push(stations); __mbt_sp_558.push(("filesTabs", ({ let __mbt_pairs_339_49 : Array[(String, mbt_compat::MbtJson)] = [("workspace", of)]; mbt_compat::ordered_map_from_array(__mbt_pairs_339_49) }))); __mbt_sp_558.push(("workspace", ({ let __mbt_pairs_339_85 : Array[(String, mbt_compat::MbtJson)] = [("workspace", of)]; mbt_compat::ordered_map_from_array(__mbt_pairs_339_85) }))); __mbt_sp_558 })
     } else {
-      ({ let __mbt_sp_561 : Array[(String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson])] = []; let __mbt_sps_563 : Array[(String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson])] = drive(at); for __mbt_spe_562 in __mbt_sps_563 { __mbt_sp_561.push(__mbt_spe_562) }; __mbt_sp_561.push(stations); __mbt_sp_561.push(("workspace", ({ let __mbt_pairs_340_49 : Array[(String, mbt_compat::MbtJson)] = [("workspace", of)]; mbt_compat::ordered_map_from_array(__mbt_pairs_340_49) }))); __mbt_sp_561 })
+      ({ let __mbt_sp_561 : Array[(String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson])] = []; let __mbt_sps_563 : Array[(String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson])] = drive(at); for __mbt_spe_562 in __mbt_sps_563 { __mbt_sp_561.push(__mbt_spe_562) }; __mbt_sp_561.push(stations); __mbt_sp_561.push(("workspace", ({ let __mbt_pairs_341_49 : Array[(String, mbt_compat::MbtJson)] = [("workspace", of)]; mbt_compat::ordered_map_from_array(__mbt_pairs_341_49) }))); __mbt_sp_561 })
     })
-    .NewChat => reads_of([("newChat", ({ let __mbt_pairs_343_38 : Array[(String, mbt_compat::MbtJson)] = [("scope", of)]; mbt_compat::ordered_map_from_array(__mbt_pairs_343_38) }))])
+    .NewChat => reads_of([("newChat", ({ let __mbt_pairs_344_38 : Array[(String, mbt_compat::MbtJson)] = [("scope", of)]; mbt_compat::ordered_map_from_array(__mbt_pairs_344_38) }))])
     // (on 小屏 a page of the stack; in the wide frame beside its chat, shown already, what is beside it waited for in
     // its tab: sfdesk's service_tab.mbt beside_follow)
     // (on 小屏 a page of the stack; in the wide frame beside its chat, shown already, what is beside it waited for in
     // its tab: sfdesk's service_tab.mbt beside_follow)
     .Service(station, job) =>
-    reads_of(if wide { [] } else { [("job", ({ let __mbt_pairs_347_47 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::string(station)), ("id", mbt_compat::MbtJson::string(job))]; mbt_compat::ordered_map_from_array(__mbt_pairs_347_47) })), stations] })
+    reads_of(if wide { [] } else { [("job", ({ let __mbt_pairs_348_47 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::string(station)), ("id", mbt_compat::MbtJson::string(job))]; mbt_compat::ordered_map_from_array(__mbt_pairs_348_47) })), stations] })
     .PreviewFile(_, _, _, _) => reads_of(if wide { [] } else { [stations] })
     .DriveRead(at) =>
     reads_of(match at.root {
       Some(root) if !wide =>
-      [stations, ("drivePlace", ({ let __mbt_pairs_357_17 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::string(at.station)), ("root", mbt_compat::MbtJson::string(root)), ("path", mbt_compat::MbtJson::string(at.path))]; mbt_compat::ordered_map_from_array(__mbt_pairs_357_17) }))]
+      [stations, ("drivePlace", ({ let __mbt_pairs_358_17 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::string(at.station)), ("root", mbt_compat::MbtJson::string(root)), ("path", mbt_compat::MbtJson::string(at.path))]; mbt_compat::ordered_map_from_array(__mbt_pairs_358_17) }))]
       _ => []
     })
     // (a film played, a station's screen or terminal: over the whole window, each showing its own wait as its stream

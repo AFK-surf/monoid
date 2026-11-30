@@ -2,11 +2,11 @@
 // source: station_node.mbt
 // target: native
 // mbt2pion_commit: 469eaf61f6e45db87f86f474cca88866c2a3e6e8
-// toolchain_lock: 900bb66196e747b62a0e6a8ad9decfc7fbd052045b611f49bc75257e8e21d40b
-// source_commit: 0d0586926c8ffbbaeceb9bec11e7b80322a1b139
+// toolchain_lock: d32ba455e6ec04de2ba67b5f3e9f5aa9b1e991552e8887aefa22b9190446ca50
+// source_commit: 7c9b07d46e09b4bc722dfffe1f4566a9dc88888b
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 550d5d9b2d81a7b3a8a15342eefee6a68cfa4e89ae917faec7129938732c0633
+// abi-sha256: 9ba10df97a4a8213ecc1fb43eb964cece27f5b68abcf4d703a5dc4f9dcbf05d8
 
 import "hostapi"
 import "mbt_compat"
@@ -525,7 +525,7 @@ fn station_block_asks(core : settings::Core, here : settings::Here, address : St
   match key {
     "diag" => [station_diag_ask(address)]
     "resources" => if settings::flag(s, "online") { [station_net_ask(address), resources_ask(here, address)] } else { [resources_ask(here, address)] }
-    "allScreens" => ({ let __mbt_sp_281 : Array[(String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson])] = []; __mbt_sp_281.push(station_screens_ask(address)); let __mbt_sps_283 : Array[(String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson])] = if terminals_offered(core, s) { [terminals_ask(address)] } else { [] }; for __mbt_spe_282 in __mbt_sps_283 { __mbt_sp_281.push(__mbt_spe_282) }; __mbt_sp_281 })
+    "allScreens" => ({ let __mbt_sp_284 : Array[(String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson])] = []; __mbt_sp_284.push(station_screens_ask(address)); let __mbt_sps_286 : Array[(String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson])] = if terminals_offered(core, s) { [terminals_ask(address)] } else { [] }; for __mbt_spe_285 in __mbt_sps_286 { __mbt_sp_284.push(__mbt_spe_285) }; __mbt_sp_284 })
     "userPages" | "agentPages" | "screens" => [station_screens_ask(address)]
     "devices" => if (core.devices_on)() { [settings::devices_ask(here)] } else { [] }
     "processes" => [resources_ask(here, address)]
@@ -553,7 +553,7 @@ fn station_part_asks(core : settings::Core, here : settings::Here, address : Str
   let keys = match part {
     "processes" => ["processes"]
     "settings" => station_settings_keys(s, manager, (core.workspaces_on)())
-    _ => ({ let __mbt_sp_284 : Array[String] = []; __mbt_sp_284.push("screens"); let __mbt_sps_286 : Array[String] = station_overview_keys_by(s, Option::None, terminals=terminals_offered(core, s), has_devices=true); for __mbt_spe_285 in __mbt_sps_286 { __mbt_sp_284.push(__mbt_spe_285) }; __mbt_sp_284 })
+    _ => ({ let __mbt_sp_287 : Array[String] = []; __mbt_sp_287.push("screens"); let __mbt_sps_289 : Array[String] = station_overview_keys_by(s, Option::None, terminals=terminals_offered(core, s), has_devices=true); for __mbt_spe_288 in __mbt_sps_289 { __mbt_sp_287.push(__mbt_spe_288) }; __mbt_sp_287 })
   }
   let out : Array[(String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson])] = []
   let said : mbt_compat::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
@@ -601,8 +601,8 @@ fn station_head_node(h : view::View, core : settings::Core, here : () -> setting
   let online = fn() { settings::flag(s(), "online") }
   let dot = fn() { if online() { "online" } else { "offline" } }
   let state = fn() {
-    { let __mbt_scrut_287 = (stopped()); match __mbt_scrut_287 {
-      Option::Some(_) => { let st = __mbt_scrut_287; (local_stopped_words(st), settings::text(st, "doing") != "") }
+    { let __mbt_scrut_290 = (stopped()); match __mbt_scrut_290 {
+      Option::Some(_) => { let st = __mbt_scrut_290; (local_stopped_words(st), settings::text(st, "doing") != "") }
       Option::None => (settings::text(s(), "stateText"), settings::flag(s(), "stateBusy"))
     } }
   }
@@ -1203,7 +1203,7 @@ fn screen_views_node(g : view::View, core : settings::Core, here : () -> setting
         }
       }
     }
-    settings::act(core, what, name, settings::obj(({ let __mbt_sp_288 : Array[(String, mbt_compat::MbtJson)] = []; __mbt_sp_288.push(("station", settings::str(address))); __mbt_sp_288.push(("screen", settings::str(id))); __mbt_sp_288.push(("account", settings::str(signals::untracked(here).sub))); let __mbt_sps_290 : Array[(String, mbt_compat::MbtJson)] = params; for __mbt_spe_289 in __mbt_sps_290 { __mbt_sp_288.push(__mbt_spe_289) }; __mbt_sp_288 })))
+    settings::act(core, what, name, settings::obj(({ let __mbt_sp_291 : Array[(String, mbt_compat::MbtJson)] = []; __mbt_sp_291.push(("station", settings::str(address))); __mbt_sp_291.push(("screen", settings::str(id))); __mbt_sp_291.push(("account", settings::str(signals::untracked(here).sub))); let __mbt_sps_293 : Array[(String, mbt_compat::MbtJson)] = params; for __mbt_spe_292 in __mbt_sps_293 { __mbt_sp_291.push(__mbt_spe_292) }; __mbt_sp_291 })))
   }
   g.each(fn() { settings::items(screen(), "views") }, fn(v) { settings::text(Some(v), "id") }, fn(row, vs) {
     let vv = fn() { Some(vs.get()) }
@@ -1500,7 +1500,7 @@ fn station_logins_node(b : view::View, core : settings::Core, station : String, 
             out
           }
           let tool_of = fn(name : String) { mbt_compat::arr_iter(tools()).find_first(fn(t) { settings::text(Some(t), "name") == name }) }
-          g.each(rows, fn(r) { ({ let __mbt_asc_291 : LoginRowKey = LoginRowKey::{ name: r.0, at: r.1 }; __mbt_asc_291 }) }, fn(row, r) {
+          g.each(rows, fn(r) { ({ let __mbt_asc_294 : LoginRowKey = LoginRowKey::{ name: r.0, at: r.1 }; __mbt_asc_294 }) }, fn(row, r) {
             let (name, at) = r.untracked()
             if at < 0 {
               login_tool_row_node(row, station, name, fn() { tool_of(name) })
@@ -1706,8 +1706,8 @@ fn station_env_editor_node(k : view::View, core : settings::Core, address : Stri
     }
   })
   let source = fn() {
-    { let __mbt_scrut_292 = (draft.pending.get()); match __mbt_scrut_292 {
-      Option::Some(_) => { let p = __mbt_scrut_292; p }
+    { let __mbt_scrut_295 = (draft.pending.get()); match __mbt_scrut_295 {
+      Option::Some(_) => { let p = __mbt_scrut_295; p }
       Option::None => known.get()
     } }
   }

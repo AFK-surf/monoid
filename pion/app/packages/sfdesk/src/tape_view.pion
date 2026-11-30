@@ -2,8 +2,8 @@
 // source: tape_view.mbt
 // target: native
 // mbt2pion_commit: 469eaf61f6e45db87f86f474cca88866c2a3e6e8
-// toolchain_lock: 900bb66196e747b62a0e6a8ad9decfc7fbd052045b611f49bc75257e8e21d40b
-// source_commit: 0d0586926c8ffbbaeceb9bec11e7b80322a1b139
+// toolchain_lock: d32ba455e6ec04de2ba67b5f3e9f5aa9b1e991552e8887aefa22b9190446ca50
+// source_commit: 7c9b07d46e09b4bc722dfffe1f4566a9dc88888b
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: b58229ae1c15759a9f9c3df06c374d7968c5c7572e0ca1d7f5557f57c0352806
@@ -1543,12 +1543,13 @@ fn tape_side_node(pane : view::View, src : sfbase::Source) -> Unit {
     }
     let src = q_src
     let shown = fn() { tape_side_shown(src, r) }
+    q.reacts(fn() { shown().0 }, fn(tabs) { tab_closing_prune(r, tabs) })
     q.show(at_once=true, fn() {
       let (tabs, front) = shown()
       !side_own_bar_node(q, tabs, front, true)
     }, fn(b) {
       tape_side_bar_clip_node(b, fn(inner) { side_bar_node(inner, src, r, shown, true, tips) })
-    }, loc="src/sfdesk/tape_view.mbt:1586:7@stillfail")
+    }, loc="src/sfdesk/tape_view.mbt:1587:7@stillfail")
     let front = fn() {
       match shown().1 {
         front if side_node_tab(front) => full_elsewhere(r, front)
@@ -1559,7 +1560,7 @@ fn tape_side_node(pane : view::View, src : sfbase::Source) -> Unit {
     // 往来, 图片、文件和链接 each its nodes, a card across the foot in the panel's corners; 文件 and a station's 文件 the
     // tab's nodes, 添加 in those corners too; a station's page its page's nodes; any other tab its old view)
     q.pick(at_once=true, front, fn(s, agent) {
-      s.grow(.Is(1.0), loc="src/sfdesk/tape_view.mbt:1602:9@stillfail").shrink(.Is(1.0), loc="src/sfdesk/tape_view.mbt:1602:23@stillfail").basis(.Is(Some(0.0)), loc="src/sfdesk/tape_view.mbt:1602:39@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/tape_view.mbt:1602:60@stillfail") |> ignore
+      s.grow(.Is(1.0), loc="src/sfdesk/tape_view.mbt:1603:9@stillfail").shrink(.Is(1.0), loc="src/sfdesk/tape_view.mbt:1603:23@stillfail").basis(.Is(Some(0.0)), loc="src/sfdesk/tape_view.mbt:1603:39@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/tape_view.mbt:1603:60@stillfail") |> ignore
       if agent == tab_full_mark {
         // (over the whole window: nothing of it here meanwhile, tab_full_node.mbt)
         ()
@@ -1605,7 +1606,7 @@ fn tape_side_node(pane : view::View, src : sfbase::Source) -> Unit {
       } else {
         side_history_node(s, src, r, agent, tips)
       }
-    }, loc="src/sfdesk/tape_view.mbt:1601:7@stillfail")
+    }, loc="src/sfdesk/tape_view.mbt:1602:7@stillfail")
     // When the side panel extends past the window's right edge on Windows/Linux (e.g. peeking beside the active chat
     // page on Medium), veil its top-right strip behind the translucent window-controls capsule so inactive top-bar
     // buttons (tabs, single-service nav keys, single-screen tools) do not bleed under `- □ ×`.
@@ -1619,19 +1620,19 @@ fn tape_side_node(pane : view::View, src : sfbase::Source) -> Unit {
       side_right > r.tw - sf::window_in + 0.5
     }, fn(veil) {
       veil
-      .over(.Is(true), loc="src/sfdesk/tape_view.mbt:1674:10@stillfail")
-      .ground(.By(fn() { tape_ground(tape_behind_in(TapePane::Panel, veil)) }), loc="src/sfdesk/tape_view.mbt:1675:10@stillfail")
+      .over(.Is(true), loc="src/sfdesk/tape_view.mbt:1675:10@stillfail")
+      .ground(.By(fn() { tape_ground(tape_behind_in(TapePane::Panel, veil)) }), loc="src/sfdesk/tape_view.mbt:1676:10@stillfail")
       .offset(.By(fn() {
         let r = tape_room_now()
         let t = tape_drawn_at(veil)
         let side_left = tape_x_at(r, t) + tape_col_at(t) + tape_page_at(t) + bar_gap_now()
         let x = sf::dmax(0.0, r.tw - sf::window_keys_room_tape(roots=ui::tree_corner_roots_now()) - 6.0 - side_left)
         (x, 0.0)
-      }), loc="src/sfdesk/tape_view.mbt:1676:10@stillfail")
-      .width(.By(fn() { Some(tape_room_now().tw) }), loc="src/sfdesk/tape_view.mbt:1685:10@stillfail")
-      .height(.By(fn() { Some(sf::wide_bar_h + sf::tape_bar_over()) }), loc="src/sfdesk/tape_view.mbt:1686:10@stillfail")
+      }), loc="src/sfdesk/tape_view.mbt:1677:10@stillfail")
+      .width(.By(fn() { Some(tape_room_now().tw) }), loc="src/sfdesk/tape_view.mbt:1686:10@stillfail")
+      .height(.By(fn() { Some(sf::wide_bar_h + sf::tape_bar_over()) }), loc="src/sfdesk/tape_view.mbt:1687:10@stillfail")
       |> ignore
-    }, loc="src/sfdesk/tape_view.mbt:1661:7@stillfail")
+    }, loc="src/sfdesk/tape_view.mbt:1662:7@stillfail")
   }, loc="src/sfdesk/tape_view.mbt:1544:8@stillfail")
 }
 
@@ -1691,27 +1692,27 @@ fn tape_edge_at(n : view::View, holder : view::View, edge : view::Side, gap : (D
   .width(.By(fn() {
     let (before, after) = tape_edge_reach(edge)
     Some(before + bar_gap_now() + after)
-  }), loc="src/sfdesk/tape_view.mbt:1753:4@stillfail")
-  .height(.By(fn() { Some(tape_room_now().panel_h) }), loc="src/sfdesk/tape_view.mbt:1757:4@stillfail")
+  }), loc="src/sfdesk/tape_view.mbt:1754:4@stillfail")
+  .height(.By(fn() { Some(tape_room_now().panel_h) }), loc="src/sfdesk/tape_view.mbt:1758:4@stillfail")
   .offset(.By(fn() {
     let (before, _) = tape_edge_reach(edge)
     (gap(tape_drawn_at(holder)) - before, tape_room_now().panel_top)
-  }), loc="src/sfdesk/tape_view.mbt:1758:4@stillfail")
+  }), loc="src/sfdesk/tape_view.mbt:1759:4@stillfail")
   |> ignore
   // (dragged on past either end, its line drawn aside as a string, sprung back as it is let go: @sf.EdgePull)
   let pull = sf::EdgePull::new()
   let e = made(n, pull)
   e.box(fn(g) {
     g
-    .over(.Is(true), loc="src/sfdesk/tape_view.mbt:1768:6@stillfail")
+    .over(.Is(true), loc="src/sfdesk/tape_view.mbt:1769:6@stillfail")
     .padding(.By(fn() {
       let (before, _) = tape_edge_reach(edge)
       (before + (bar_gap_now() - sf::handle_w) / 2.0, 0.0, 0.0, 0.0)
-    }), loc="src/sfdesk/tape_view.mbt:1769:6@stillfail")
+    }), loc="src/sfdesk/tape_view.mbt:1770:6@stillfail")
     |> ignore
-    sf::edge_look_node(g, sf::edge_over, fn() { e.pointed() || on.held.get() }, fn() { on.held.get() }, pull=pull, loc="src/sfdesk/tape_view.mbt:1774:5@stillfail")
+    sf::edge_look_node(g, sf::edge_over, fn() { e.pointed() || on.held.get() }, fn() { on.held.get() }, pull=pull, loc="src/sfdesk/tape_view.mbt:1775:5@stillfail")
     |> ignore
-  }, loc="src/sfdesk/tape_view.mbt:1766:5@stillfail")
+  }, loc="src/sfdesk/tape_view.mbt:1767:5@stillfail")
   |> ignore
   n.owns(fn() { on.held.set(false) }) |> ignore
 }
@@ -1739,7 +1740,7 @@ fn tape_side_edge(n : view::View, holder : view::View, src : sfbase::Source, tip
     }, on_beside=fn(x) { x >= tape_edge_reach(.Right).0 + bar_gap_now() }, beside=fn(at) {
       wide.tape_ask.set(Some(TapePane::Page))
       tape_take_ask(at) |> ignore
-    }, tips=tips, side=.Right, pull=pull, loc="src/sfdesk/tape_view.mbt:1794:5@stillfail")
+    }, tips=tips, side=.Right, pull=pull, loc="src/sfdesk/tape_view.mbt:1795:5@stillfail")
   })
 }
 
@@ -1761,7 +1762,7 @@ fn tape_panel_edge(n : view::View, holder : view::View, tips : sf::TipLayer, on 
     }, fn(h) { on.held.set(h) }, on_beside=fn(x) { x < tape_edge_reach(.Left).0 }, beside=fn(at) {
       wide.tape_ask.set(Some(TapePane::Page))
       tape_take_ask(at) |> ignore
-    }, tips=tips, side=.Left, pull=pull, loc="src/sfdesk/tape_view.mbt:1835:5@stillfail")
+    }, tips=tips, side=.Left, pull=pull, loc="src/sfdesk/tape_view.mbt:1836:5@stillfail")
   })
 }
 
@@ -1832,9 +1833,9 @@ fn tape_side_bar_clip_node(parent : view::View, make : (view::View) -> Unit) -> 
       t != mbt_compat::double_inf() && tape_goes.way.goes_at(t)
     }
     c
-    .shrink(.Is(0.0), loc="src/sfdesk/tape_view.mbt:1932:6@stillfail")
-    .clips(.By(sliding_win), loc="src/sfdesk/tape_view.mbt:1933:6@stillfail")
-    .bounds_input(.By(sliding_win), loc="src/sfdesk/tape_view.mbt:1934:6@stillfail")
+    .shrink(.Is(0.0), loc="src/sfdesk/tape_view.mbt:1933:6@stillfail")
+    .clips(.By(sliding_win), loc="src/sfdesk/tape_view.mbt:1934:6@stillfail")
+    .bounds_input(.By(sliding_win), loc="src/sfdesk/tape_view.mbt:1935:6@stillfail")
     .width(.By(fn() {
       if sliding_win() {
         let r = tape_room_now()
@@ -1844,13 +1845,13 @@ fn tape_side_bar_clip_node(parent : view::View, make : (view::View) -> Unit) -> 
       } else {
         Option::None
       }
-    }), loc="src/sfdesk/tape_view.mbt:1935:6@stillfail")
+    }), loc="src/sfdesk/tape_view.mbt:1936:6@stillfail")
     |> ignore
     c.box(fn(inner) {
-      inner.shrink(.Is(0.0), loc="src/sfdesk/tape_view.mbt:1949:13@stillfail").width(.By(fn() { if ui::window_keys_own_now() { Some(tape_room_now().panel_w) } else { Option::None } }), loc="src/sfdesk/tape_view.mbt:1949:29@stillfail") |> ignore
+      inner.shrink(.Is(0.0), loc="src/sfdesk/tape_view.mbt:1950:13@stillfail").width(.By(fn() { if ui::window_keys_own_now() { Some(tape_room_now().panel_w) } else { Option::None } }), loc="src/sfdesk/tape_view.mbt:1950:29@stillfail") |> ignore
       make(inner)
-    }, loc="src/sfdesk/tape_view.mbt:1948:7@stillfail")
+    }, loc="src/sfdesk/tape_view.mbt:1949:7@stillfail")
     |> ignore
-  }, loc="src/sfdesk/tape_view.mbt:1923:10@stillfail")
+  }, loc="src/sfdesk/tape_view.mbt:1924:10@stillfail")
   |> ignore
 }

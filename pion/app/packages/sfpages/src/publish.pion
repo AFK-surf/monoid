@@ -2,11 +2,11 @@
 // source: publish.mbt
 // target: native
 // mbt2pion_commit: 469eaf61f6e45db87f86f474cca88866c2a3e6e8
-// toolchain_lock: 900bb66196e747b62a0e6a8ad9decfc7fbd052045b611f49bc75257e8e21d40b
-// source_commit: 0d0586926c8ffbbaeceb9bec11e7b80322a1b139
+// toolchain_lock: d32ba455e6ec04de2ba67b5f3e9f5aa9b1e991552e8887aefa22b9190446ca50
+// source_commit: 7c9b07d46e09b4bc722dfffe1f4566a9dc88888b
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 550d5d9b2d81a7b3a8a15342eefee6a68cfa4e89ae917faec7129938732c0633
+// abi-sha256: 9ba10df97a4a8213ecc1fb43eb964cece27f5b68abcf4d703a5dc4f9dcbf05d8
 
 import "mbt_compat"
 import "motion"
@@ -294,7 +294,7 @@ fn publish_walk_on(n : view::View, w : PublishWalk) -> Unit {
     return
   }
   let (k, rk) = publishing.todo[w.at]
-  let next = fn() { publishing.walk.set(Some({ let __mbt_su_b_197 : PublishWalk = w; PublishWalk::{ walks: __mbt_su_b_197.walks, at: w.at + 1, step: 0, back: __mbt_su_b_197.back } })) }
+  let next = fn() { publishing.walk.set(Some({ let __mbt_su_b_200 : PublishWalk = w; PublishWalk::{ walks: __mbt_su_b_200.walks, at: w.at + 1, step: 0, back: __mbt_su_b_200.back } })) }
   let step = fn(s : Int) { publishing.walk.set(Some(PublishWalk::{ ..w, step: s })) }
   match (w.step, mbt_compat::ordered_map_get_mapkey(publishing.viz_at, k)) {
     // (not mounted on the page yet: bring its message row into sight, or skip if loading failed)
@@ -521,7 +521,7 @@ fn publish_node(n : view::View, src : sfbase::Source, look : () -> ui::Look) -> 
           (timeout.v)()
           timeout.v = n.at_moment(n.cause_at() + publish_viz_wait_ms, fn() {
             if publishing.walk.untracked() == Some(w) {
-              publishing.walk.set(Some({ let __mbt_su_b_198 : PublishWalk = w; PublishWalk::{ walks: __mbt_su_b_198.walks, at: w.at + 1, step: 0, back: __mbt_su_b_198.back } }))
+              publishing.walk.set(Some({ let __mbt_su_b_201 : PublishWalk = w; PublishWalk::{ walks: __mbt_su_b_201.walks, at: w.at + 1, step: 0, back: __mbt_su_b_201.back } }))
             }
           }, loc="src/sfpages/publish.mbt:543:27@stillfail")
         }
@@ -989,7 +989,7 @@ fn picture_message(m : sfbase::Message, taking : Bool) -> sfbase::Message {
     return m
   }
   let kept = mbt_compat::arr_filter(m.attachments, fn(a) { !publishing.off.contains(file_k(m.seq, a)) })
-  { let __mbt_su_b_199 = m; let __mbt_su_f_200 : Array[sfbase::Attachment] = kept; let __mbt_su_f_201 : Array[String] = mbt_compat::arr_filter(m.placed, fn(n) { mbt_compat::arr_iter(kept).any(fn(a) { a.name == n }) }); let __mbt_su_f_202 : Option[sfbase::Stamp] = mbt_compat::opt_map(m.time, fn(s) { sfbase::Stamp::{ ..s, ago: s.full } }); sfbase::Message::{ ..__mbt_su_b_199, attachments: __mbt_su_f_200, placed: __mbt_su_f_201, time: __mbt_su_f_202 } }
+  { let __mbt_su_b_202 = m; let __mbt_su_f_203 : Array[sfbase::Attachment] = kept; let __mbt_su_f_204 : Array[String] = mbt_compat::arr_filter(m.placed, fn(n) { mbt_compat::arr_iter(kept).any(fn(a) { a.name == n }) }); let __mbt_su_f_205 : Option[sfbase::Stamp] = mbt_compat::opt_map(m.time, fn(s) { sfbase::Stamp::{ ..s, ago: s.full } }); sfbase::Message::{ ..__mbt_su_b_202, attachments: __mbt_su_f_203, placed: __mbt_su_f_204, time: __mbt_su_f_205 } }
 }
 
 ///|

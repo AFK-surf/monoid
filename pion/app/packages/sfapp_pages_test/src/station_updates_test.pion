@@ -2,8 +2,8 @@
 // source: station_updates_test.mbt
 // target: native
 // mbt2pion_commit: 469eaf61f6e45db87f86f474cca88866c2a3e6e8
-// toolchain_lock: 900bb66196e747b62a0e6a8ad9decfc7fbd052045b611f49bc75257e8e21d40b
-// source_commit: 0d0586926c8ffbbaeceb9bec11e7b80322a1b139
+// toolchain_lock: d32ba455e6ec04de2ba67b5f3e9f5aa9b1e991552e8887aefa22b9190446ca50
+// source_commit: 7c9b07d46e09b4bc722dfffe1f4566a9dc88888b
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: fa6a2a06864247775f809597d16680f796f1b3f6f5a19cb271d296353d191ba7
@@ -42,31 +42,31 @@ test "the stations' newer releases, in a wide window and a phone's: their key sa
     ignore(read())
     t.frame()
     let listed = settings::items(read(), "items")
-    { let __mbt_aa_4830 = listed.length() > 0; let __mbt_aa_4831 : String = "\{at}: \{mbt_compat::mbt_debug_render(match (read()) { Some(__mbt_dbg_o_0) => mbt_compat::mbt_debug_some(mbt_compat::mbt_debug_repr_from_json(__mbt_dbg_o_0)), None => mbt_compat::mbt_debug_none() })}"; if !(__mbt_aa_4830) { panic("assertion failed at station_updates_test.mbt:26: " + __mbt_aa_4831) } }
+    { let __mbt_aa_4988 = listed.length() > 0; let __mbt_aa_4989 : String = "\{at}: \{mbt_compat::mbt_debug_render(match (read()) { Some(__mbt_dbg_o_0) => mbt_compat::mbt_debug_some(mbt_compat::mbt_debug_repr_from_json(__mbt_dbg_o_0)), None => mbt_compat::mbt_debug_none() })}"; if !(__mbt_aa_4988) { panic("assertion failed at station_updates_test.mbt:26: " + __mbt_aa_4989) } }
     // (those to press: one under way is not counted)
     let waiting = mbt_compat::arr_filter(listed, fn(s) { settings::text(Some(s), "state") != "updating" }).length()
     let label = "\{waiting} 台 station 有新版本"
     let key = t.query(.Button, label=label)
-    { let __mbt_aa_4832 = key is Some(_); let __mbt_aa_4833 : String = at + ": " + mbt_compat::arr_map(t.words(), fn(x) { x.0 }).join("|"); if !(__mbt_aa_4832) { panic("assertion failed at station_updates_test.mbt:31: " + __mbt_aa_4833) } }
+    { let __mbt_aa_4990 = key is Some(_); let __mbt_aa_4991 : String = at + ": " + mbt_compat::arr_map(t.words(), fn(x) { x.0 }).join("|"); if !(__mbt_aa_4990) { panic("assertion failed at station_updates_test.mbt:31: " + __mbt_aa_4991) } }
     let faults = added(t.audit())
-    { let __mbt_aa_4834 = faults.is_empty(); let __mbt_aa_4835 : String = at + ": " + faults.join(" | "); if !(__mbt_aa_4834) { panic("assertion failed at station_updates_test.mbt:33: " + __mbt_aa_4835) } }
+    { let __mbt_aa_4992 = faults.is_empty(); let __mbt_aa_4993 : String = at + ": " + faults.join(" | "); if !(__mbt_aa_4992) { panic("assertion failed at station_updates_test.mbt:33: " + __mbt_aa_4993) } }
     let (kx, ky, kw, kh) = mbt_compat::opt_unwrap(key).rect
     t.tap(kx + kw / 2.0, ky + kh / 2.0)
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_4836 = t.find("Station 更新") is Some(_); let __mbt_aa_4837 : String = at; if !(__mbt_aa_4836) { panic("assertion failed at station_updates_test.mbt:37: " + __mbt_aa_4837) } }
+    { let __mbt_aa_4994 = t.find("Station 更新") is Some(_); let __mbt_aa_4995 : String = at; if !(__mbt_aa_4994) { panic("assertion failed at station_updates_test.mbt:37: " + __mbt_aa_4995) } }
     for s in listed {
-      { let __mbt_aa_4838 = t.find(settings::text(Some(s), "name")) is Some(_); let __mbt_aa_4839 : String = "\{at}: \{settings::text(Some(s), "name")}"; if !(__mbt_aa_4838) { panic("assertion failed at station_updates_test.mbt:39: " + __mbt_aa_4839) } }
+      { let __mbt_aa_4996 = t.find(settings::text(Some(s), "name")) is Some(_); let __mbt_aa_4997 : String = "\{at}: \{settings::text(Some(s), "name")}"; if !(__mbt_aa_4996) { panic("assertion failed at station_updates_test.mbt:39: " + __mbt_aa_4997) } }
     }
     // (but the dialog's own ×, a pixel over the body of a dialog with no line under its title: the presenter's,
     // panel_centred_node.mbt, where its × stands: the presenter's layout, not what this one holds)
     let faults = mbt_compat::arr_filter(added(t.audit()), fn(f) { !f.contains("panel_centred_node.mbt:147") })
-    { let __mbt_aa_4840 = faults.is_empty(); let __mbt_aa_4841 : String = at + ": " + faults.join(" | "); if !(__mbt_aa_4840) { panic("assertion failed at station_updates_test.mbt:44: " + __mbt_aa_4841) } }
+    { let __mbt_aa_4998 = faults.is_empty(); let __mbt_aa_4999 : String = at + ": " + faults.join(" | "); if !(__mbt_aa_4998) { panic("assertion failed at station_updates_test.mbt:44: " + __mbt_aa_4999) } }
     t.click(.Button, label="更新")
     t.frame()
     let asked = mbt_compat::arr_filter(calls, fn(c) { c.name == "software.update" })
-    { let __mbt_aa_4842 = asked.length(); let __mbt_aa_4843 = 1; let __mbt_aa_4844 : String = at; if !(__mbt_aa_4842 == __mbt_aa_4843) { panic("assert_eq failed at station_updates_test.mbt:48" + ": " + __mbt_aa_4844) } }
-    { let __mbt_aa_4845 = mbt_compat::arr_iter(listed).any(fn(s) { settings::text(Some(s), "station") == settings::text(Some(asked[0].params), "station") }); let __mbt_aa_4846 : String = at; if !(__mbt_aa_4845) { panic("assertion failed at station_updates_test.mbt:49: " + __mbt_aa_4846) } }
-    { let __mbt_aa_4847 = settings::text(Some(asked[0].params), "id"); let __mbt_aa_4848 = "station"; let __mbt_aa_4849 : String = at; if !(__mbt_aa_4847 == __mbt_aa_4848) { panic("assert_eq failed at station_updates_test.mbt:50" + ": " + __mbt_aa_4849) } }
+    { let __mbt_aa_5000 = asked.length(); let __mbt_aa_5001 = 1; let __mbt_aa_5002 : String = at; if !(__mbt_aa_5000 == __mbt_aa_5001) { panic("assert_eq failed at station_updates_test.mbt:48" + ": " + __mbt_aa_5002) } }
+    { let __mbt_aa_5003 = mbt_compat::arr_iter(listed).any(fn(s) { settings::text(Some(s), "station") == settings::text(Some(asked[0].params), "station") }); let __mbt_aa_5004 : String = at; if !(__mbt_aa_5003) { panic("assertion failed at station_updates_test.mbt:49: " + __mbt_aa_5004) } }
+    { let __mbt_aa_5005 = settings::text(Some(asked[0].params), "id"); let __mbt_aa_5006 = "station"; let __mbt_aa_5007 : String = at; if !(__mbt_aa_5005 == __mbt_aa_5006) { panic("assert_eq failed at station_updates_test.mbt:50" + ": " + __mbt_aa_5007) } }
   }
 }
 
@@ -77,7 +77,7 @@ test "no key where the core lists none waiting" {
     let calls : Array[sfapptest::Made] = []
     let t = sfapptest::wide_tester(calls, mode="home", w=w, h=h, platform=platform, loc="src/sfapp_pages_test/station_updates_test.mbt:59:13@stillfail")
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_4850 = t.query(.Button, label="1 台 station 有新版本") is Option::None; let __mbt_aa_4851 : String = "\{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_4850) { panic("assertion failed at station_updates_test.mbt:61: " + __mbt_aa_4851) } }
+    { let __mbt_aa_5008 = t.query(.Button, label="1 台 station 有新版本") is Option::None; let __mbt_aa_5009 : String = "\{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_5008) { panic("assertion failed at station_updates_test.mbt:61: " + __mbt_aa_5009) } }
   }
 }
 
@@ -87,19 +87,19 @@ test "the app's own newer build and the stations' together, in a wide window: on
   let t = sfapptest::wide_tester(calls, mode="home-station-updates-app", before=fn(_) { sffixture::fixture_update("0.1.5640") }, loc="src/sfapp_pages_test/station_updates_test.mbt:68:11@stillfail")
   t.run_for(ui::move_most_ms)
   let key = t.query(.Button, label="有新版本 0.1.5640")
-  { let __mbt_aa_4852 = key is Some(_); let __mbt_aa_4853 : String = mbt_compat::arr_map(t.words(), fn(x) { x.0 }).join("|"); if !(__mbt_aa_4852) { panic("assertion failed at station_updates_test.mbt:71: " + __mbt_aa_4853) } }
+  { let __mbt_aa_5010 = key is Some(_); let __mbt_aa_5011 : String = mbt_compat::arr_map(t.words(), fn(x) { x.0 }).join("|"); if !(__mbt_aa_5010) { panic("assertion failed at station_updates_test.mbt:71: " + __mbt_aa_5011) } }
   // (not a second key of the same mark beside it)
-  { let __mbt_aa_4854 = mbt_compat::arr_iter(t.words()).all(fn(w) { !mbt_compat::str_has_suffix(w.0, "台 station 有新版本") }); mbt_compat::assert_true(__mbt_aa_4854, "station_updates_test.mbt:73") }
+  { let __mbt_aa_5012 = mbt_compat::arr_iter(t.words()).all(fn(w) { !mbt_compat::str_has_suffix(w.0, "台 station 有新版本") }); mbt_compat::assert_true(__mbt_aa_5012, "station_updates_test.mbt:73") }
   let (kx, ky, kw, kh) = mbt_compat::opt_unwrap(key).rect
   t.tap(kx + kw / 2.0, ky + kh / 2.0)
   t.run_for(ui::move_most_ms)
   // (its title 更新 with the app's own among them, not Station 更新)
-  { let __mbt_aa_4855 = t.find("Station 更新") is Option::None; mbt_compat::assert_true(__mbt_aa_4855, "station_updates_test.mbt:78") }
+  { let __mbt_aa_5013 = t.find("Station 更新") is Option::None; mbt_compat::assert_true(__mbt_aa_5013, "station_updates_test.mbt:78") }
   let (_, app_y, _, _) = mbt_compat::opt_unwrap(t.rect_of("当前客户端"))
   let (_, cedar_y, _, _) = mbt_compat::opt_unwrap(t.rect_of("Cedar"))
-  { let __mbt_aa_4856 = app_y < cedar_y; let __mbt_aa_4857 : String = "the app's own first"; if !(__mbt_aa_4856) { panic("assertion failed at station_updates_test.mbt:81: " + __mbt_aa_4857) } }
+  { let __mbt_aa_5014 = app_y < cedar_y; let __mbt_aa_5015 : String = "the app's own first"; if !(__mbt_aa_5014) { panic("assertion failed at station_updates_test.mbt:81: " + __mbt_aa_5015) } }
   // (a station under way, how far; one that failed, why)
-  { let __mbt_aa_4858 = t.find("下载中断：网络连接已断开") is Some(_); let __mbt_aa_4859 : String = mbt_compat::arr_map(t.words(), fn(x) { x.0 }).join("|"); if !(__mbt_aa_4858) { panic("assertion failed at station_updates_test.mbt:83: " + __mbt_aa_4859) } }
+  { let __mbt_aa_5016 = t.find("下载中断：网络连接已断开") is Some(_); let __mbt_aa_5017 : String = mbt_compat::arr_map(t.words(), fn(x) { x.0 }).join("|"); if !(__mbt_aa_5016) { panic("assertion failed at station_updates_test.mbt:83: " + __mbt_aa_5017) } }
 }
 
 ///|
@@ -114,17 +114,17 @@ test "the downloaded app update and its action remain readable in the combined l
     t.tells_update("{\"phase\":\"ready\",\"percent\":-1,\"error\":\"\",\"file\":\"stillfail-beta-0.1.5640.apk\",\"away\":false}")
     t.run_for(ui::move_most_ms)
     let words = mbt_compat::arr_map(mbt_compat::arr_filter(t.words(), fn(x) { x.5 > 0.5 }), fn(x) { x.0 }).join("|")
-    { let __mbt_aa_4860 = words.contains("0.1.1300") && words.contains("0.1.5640") && words.contains("已下载"); let __mbt_aa_4861 : String = "\{mbt_compat::double_to_string(w)}: \{words}"; if !(__mbt_aa_4860) { panic("assertion failed at station_updates_test.mbt:98: " + __mbt_aa_4861) } }
-    { let __mbt_aa_4862 = !words.contains("重启以更新到"); let __mbt_aa_4863 : String = "\{mbt_compat::double_to_string(w)}: \{words}"; if !(__mbt_aa_4862) { panic("assertion failed at station_updates_test.mbt:99: " + __mbt_aa_4863) } }
+    { let __mbt_aa_5018 = words.contains("0.1.1300") && words.contains("0.1.5640") && words.contains("已下载"); let __mbt_aa_5019 : String = "\{mbt_compat::double_to_string(w)}: \{words}"; if !(__mbt_aa_5018) { panic("assertion failed at station_updates_test.mbt:98: " + __mbt_aa_5019) } }
+    { let __mbt_aa_5020 = !words.contains("重启以更新到"); let __mbt_aa_5021 : String = "\{mbt_compat::double_to_string(w)}: \{words}"; if !(__mbt_aa_5020) { panic("assertion failed at station_updates_test.mbt:99: " + __mbt_aa_5021) } }
     let button = t.query(.Button, label="重启更新")
-    { let __mbt_aa_4864 = button is Some(_); let __mbt_aa_4865 : String = "\{mbt_compat::double_to_string(w)}: \{t.semantics_dump()}"; if !(__mbt_aa_4864) { panic("assertion failed at station_updates_test.mbt:101: " + __mbt_aa_4865) } }
+    { let __mbt_aa_5022 = button is Some(_); let __mbt_aa_5023 : String = "\{mbt_compat::double_to_string(w)}: \{t.semantics_dump()}"; if !(__mbt_aa_5022) { panic("assertion failed at station_updates_test.mbt:101: " + __mbt_aa_5023) } }
     let (_, title_y, _, title_h) = mbt_compat::opt_unwrap(t.rect_of("当前客户端"))
     let (_, button_y, _, button_h) = mbt_compat::opt_unwrap(button).rect
     let offset = button_y + button_h / 2.0 - title_y - title_h / 2.0
-    { let __mbt_aa_4866 = offset > -4.0 && offset < 4.0; let __mbt_aa_4867 : String = "\{mbt_compat::double_to_string(w)}: button is \{mbt_compat::double_to_string(offset)} from the first line"; if !(__mbt_aa_4866) { panic("assertion failed at station_updates_test.mbt:105: " + __mbt_aa_4867) } }
+    { let __mbt_aa_5024 = offset > -4.0 && offset < 4.0; let __mbt_aa_5025 : String = "\{mbt_compat::double_to_string(w)}: button is \{mbt_compat::double_to_string(offset)} from the first line"; if !(__mbt_aa_5024) { panic("assertion failed at station_updates_test.mbt:105: " + __mbt_aa_5025) } }
     let faults = mbt_compat::arr_filter(t.squeeze_faults(), fn(f) { f.contains("0.1.1300") || f.contains("0.1.5640") })
-    { let __mbt_aa_4868 = faults.is_empty(); let __mbt_aa_4869 : String = "\{mbt_compat::double_to_string(w)}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = faults; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_4868) { panic("assertion failed at station_updates_test.mbt:107: " + __mbt_aa_4869) } }
+    { let __mbt_aa_5026 = faults.is_empty(); let __mbt_aa_5027 : String = "\{mbt_compat::double_to_string(w)}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = faults; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_5026) { panic("assertion failed at station_updates_test.mbt:107: " + __mbt_aa_5027) } }
     t.click(.Button, label="重启更新")
-    { let __mbt_aa_4870 = t.update_asked().contains("apply"); let __mbt_aa_4871 : String = "\{mbt_compat::double_to_string(w)}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = t.update_asked(); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_4870) { panic("assertion failed at station_updates_test.mbt:109: " + __mbt_aa_4871) } }
+    { let __mbt_aa_5028 = t.update_asked().contains("apply"); let __mbt_aa_5029 : String = "\{mbt_compat::double_to_string(w)}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = t.update_asked(); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_5028) { panic("assertion failed at station_updates_test.mbt:109: " + __mbt_aa_5029) } }
   }
 }

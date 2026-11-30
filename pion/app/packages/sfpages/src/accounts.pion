@@ -2,11 +2,11 @@
 // source: accounts.mbt
 // target: native
 // mbt2pion_commit: 469eaf61f6e45db87f86f474cca88866c2a3e6e8
-// toolchain_lock: 900bb66196e747b62a0e6a8ad9decfc7fbd052045b611f49bc75257e8e21d40b
-// source_commit: 0d0586926c8ffbbaeceb9bec11e7b80322a1b139
+// toolchain_lock: d32ba455e6ec04de2ba67b5f3e9f5aa9b1e991552e8887aefa22b9190446ca50
+// source_commit: 7c9b07d46e09b4bc722dfffe1f4566a9dc88888b
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 550d5d9b2d81a7b3a8a15342eefee6a68cfa4e89ae917faec7129938732c0633
+// abi-sha256: 9ba10df97a4a8213ecc1fb43eb964cece27f5b68abcf4d703a5dc4f9dcbf05d8
 
 import "mbt_compat"
 import "settings"
@@ -961,6 +961,7 @@ pub fn login_steps_node(v : view::View, core : settings::Core, job : () -> Optio
               match provider() {
                 "OpenCode" => sf::t("web-pages.profiles.deviceCodeNoteOpencode")
                 "Kimi" => sf::t("web-pages.profiles.deviceCodeNoteKimi")
+                "Kiro" => sf::t("web-pages.profiles.deviceCodeNoteKiro")
                 "Grok" => sf::t("web-pages.profiles.deviceCodeNoteGrok")
                 _ => sf::t("web-pages.profiles.deviceCodeNote", args=[("name", sf::product())])
               }
@@ -997,16 +998,16 @@ fn profile_trouble_node(b : view::View, core : settings::Core, address : String,
     settings::act(core, sf::t("android-settings.profile.checkWhat"), "profile.check", settings::obj([("station", settings::str(address)), ("id", settings::str(id))]), done=sf::t("android-settings.profile.checked"))
   }
   sf::page_card_node(b, footed=true, fn(k) {
-    sf::card_lines_node(k, fn() { settings::text(issue(), "title") }, words=fn() { trouble_words(settings::text(issue(), "detail")) }, note=fn() { if link() == "" { next() } else { "" } }, bad=fn() { if link() == "" { bad() } else { "" } }, loc="src/sfpages/accounts.mbt:1258:5@stillfail")
+    sf::card_lines_node(k, fn() { settings::text(issue(), "title") }, words=fn() { trouble_words(settings::text(issue(), "detail")) }, note=fn() { if link() == "" { next() } else { "" } }, bad=fn() { if link() == "" { bad() } else { "" } }, loc="src/sfpages/accounts.mbt:1259:5@stillfail")
     k.show(at_once=true, fn() { action() == "command" }, fn(b) {
-      sf::code_block_node(b, fn() { settings::text(p(), "loginCommand") }, fn() { "" }, fn() { Option::None }, command=true, loc="src/sfpages/accounts.mbt:1266:7@stillfail")
-    }, loc="src/sfpages/accounts.mbt:1265:7@stillfail")
+      sf::code_block_node(b, fn() { settings::text(p(), "loginCommand") }, fn() { "" }, fn() { Option::None }, command=true, loc="src/sfpages/accounts.mbt:1267:7@stillfail")
+    }, loc="src/sfpages/accounts.mbt:1266:7@stillfail")
     // (the link its words give to open, on its one line with its copy key: the page's words cannot be selected)
     k.show(at_once=true, fn() { link() != "" }, fn(x) {
-      sf::code_block_node(x, link, fn() { "" }, fn() { Option::None }, command=true, loc="src/sfpages/accounts.mbt:1270:7@stillfail")
-    }, loc="src/sfpages/accounts.mbt:1269:7@stillfail")
+      sf::code_block_node(x, link, fn() { "" }, fn() { Option::None }, command=true, loc="src/sfpages/accounts.mbt:1271:7@stillfail")
+    }, loc="src/sfpages/accounts.mbt:1270:7@stillfail")
     // (what to do, under the link its words lead to)
-    k.show(at_once=true, fn() { link() != "" }, fn(x) { sf::card_lines_node(x, fn() { "" }, note=next, bad=bad, loc="src/sfpages/accounts.mbt:1273:57@stillfail") }, loc="src/sfpages/accounts.mbt:1273:7@stillfail")
+    k.show(at_once=true, fn() { link() != "" }, fn(x) { sf::card_lines_node(x, fn() { "" }, note=next, bad=bad, loc="src/sfpages/accounts.mbt:1274:57@stillfail") }, loc="src/sfpages/accounts.mbt:1274:7@stillfail")
     sf::card_foot_node(k, fn(f) {
       sf::button_node(f, fn() { settings::text(issue(), "label") }, fn() {
         match signals::untracked(action) {
@@ -1016,18 +1017,18 @@ fn profile_trouble_node(b : view::View, core : settings::Core, address : String,
           settings::act(core, sf::t("android-settings.quota.checkWhat"), "profile.quota", settings::obj([("station", settings::str(address)), ("id", settings::str(id))]), done=sf::t("android-settings.quota.updated"))
           _ => check()
         }
-      }, tone=.Primary, busy=fn() { checking() || refreshing() }, disabled=fn() { !online() }, card_words=true, loc="src/sfpages/accounts.mbt:1275:7@stillfail")
+      }, tone=.Primary, busy=fn() { checking() || refreshing() }, disabled=fn() { !online() }, card_words=true, loc="src/sfpages/accounts.mbt:1276:7@stillfail")
       |> ignore
       f.show(at_once=true, fn() { link() != "" }, fn(x) {
-        sf::button_node(x, fn() { sf::t("android-settings.profile.openLink") }, fn() { (core.open_link)(signals::untracked(link)) }, tone=.Ghost, icon="external", loc="src/sfpages/accounts.mbt:1294:9@stillfail")
+        sf::button_node(x, fn() { sf::t("android-settings.profile.openLink") }, fn() { (core.open_link)(signals::untracked(link)) }, tone=.Ghost, icon="external", loc="src/sfpages/accounts.mbt:1295:9@stillfail")
         |> ignore
-      }, loc="src/sfpages/accounts.mbt:1293:9@stillfail")
+      }, loc="src/sfpages/accounts.mbt:1294:9@stillfail")
       f.show(at_once=true, fn() { action() == "key" || action() == "env" }, fn(x) {
-        sf::button_node(x, fn() { sf::t("android-settings.profile.recheck") }, check, tone=.Ghost, busy=checking, disabled=fn() { !online() }, loc="src/sfpages/accounts.mbt:1298:9@stillfail")
+        sf::button_node(x, fn() { sf::t("android-settings.profile.recheck") }, check, tone=.Ghost, busy=checking, disabled=fn() { !online() }, loc="src/sfpages/accounts.mbt:1299:9@stillfail")
         |> ignore
-      }, loc="src/sfpages/accounts.mbt:1297:9@stillfail")
-    }, loc="src/sfpages/accounts.mbt:1274:5@stillfail")
-  }, loc="src/sfpages/accounts.mbt:1257:3@stillfail")
+      }, loc="src/sfpages/accounts.mbt:1298:9@stillfail")
+    }, loc="src/sfpages/accounts.mbt:1275:5@stillfail")
+  }, loc="src/sfpages/accounts.mbt:1258:3@stillfail")
 }
 
 ///|
@@ -1070,13 +1071,13 @@ fn profile_quota_node(b : view::View, core : settings::Core, address : String, i
   let on = [("station", address), ("id", id)]
   let params = fn() { settings::obj([("station", settings::str(address)), ("id", settings::str(id))]) }
   // (each worked out once for each change of the account, what reads it woken only where it comes out otherwise)
-  let quota_now = signals::computed(fn(_) { settings::field(p(), "quota") }, same=json_opt_same, loc="src/sfpages/accounts.mbt:1352:19@stillfail")
+  let quota_now = signals::computed(fn(_) { settings::field(p(), "quota") }, same=json_opt_same, loc="src/sfpages/accounts.mbt:1353:19@stillfail")
   let quota = fn() { quota_now.get() }
-  let windows_now = signals::computed(fn(_) { settings::items(quota(), "windows") }, same=jsons_same, loc="src/sfpages/accounts.mbt:1354:21@stillfail")
+  let windows_now = signals::computed(fn(_) { settings::items(quota(), "windows") }, same=jsons_same, loc="src/sfpages/accounts.mbt:1355:21@stillfail")
   let windows = fn() { windows_now.get() }
-  let credits_now = signals::computed(fn(_) { settings::text(quota(), "creditsText") }, same=fn(a, b) { a == b }, loc="src/sfpages/accounts.mbt:1356:21@stillfail")
+  let credits_now = signals::computed(fn(_) { settings::text(quota(), "creditsText") }, same=fn(a, b) { a == b }, loc="src/sfpages/accounts.mbt:1357:21@stillfail")
   let credits = fn() { credits_now.get() }
-  let credits_note_now = signals::computed(fn(_) { if windows().length() == 0 { settings::opt_text(quota(), "detail").unwrap_or("") } else { "" } }, same=fn(a, b) { a == b }, loc="src/sfpages/accounts.mbt:1358:26@stillfail")
+  let credits_note_now = signals::computed(fn(_) { if windows().length() == 0 { settings::opt_text(quota(), "detail").unwrap_or("") } else { "" } }, same=fn(a, b) { a == b }, loc="src/sfpages/accounts.mbt:1359:26@stillfail")
   let credits_note = fn() { credits_note_now.get() }
   let refreshing = fn() {
     settings::is_doing(core, ["profile.quota"], on) ||
@@ -1122,7 +1123,7 @@ fn profile_quota_node(b : view::View, core : settings::Core, address : String, i
               }
             }, fn() { }, chevron=false, goes=false, tail=fn(rt) {
               doing_mark_node(rt, refreshing, fn() { settings::failed_of(core, ["profile.quota", "profile.check"], on) }, tips?=tips)
-            }, tail_shown=fn() { refreshing() || settings::failed_of(core, ["profile.quota", "profile.check"], on) is Some(_) }, loc="src/sfpages/accounts.mbt:1402:15@stillfail")
+            }, tail_shown=fn() { refreshing() || settings::failed_of(core, ["profile.quota", "profile.check"], on) is Some(_) }, loc="src/sfpages/accounts.mbt:1403:15@stillfail")
           } else if w == 1 {
             sf::link_row_node(x, fn() {
               if refreshing() && settings::opt_text(quota(), "detail").unwrap_or("") == "" {
@@ -1154,17 +1155,17 @@ fn profile_quota_node(b : view::View, core : settings::Core, address : String, i
               }], " · ")
             }, chevron=false, goes=false, tail=fn(rt) {
               doing_mark_node(rt, refreshing, fn() { settings::failed_of(core, ["profile.quota", "profile.check"], on) }, tips?=tips)
-            }, tail_shown=fn() { refreshing() || settings::failed_of(core, ["profile.quota", "profile.check"], on) is Some(_) }, loc="src/sfpages/accounts.mbt:1420:15@stillfail")
+            }, tail_shown=fn() { refreshing() || settings::failed_of(core, ["profile.quota", "profile.check"], on) is Some(_) }, loc="src/sfpages/accounts.mbt:1421:15@stillfail")
           } else if w == 2 {
             sf::block_node(x, fn(bl) {
-              sf::dials_node(bl, fn() { quota_dials_of(windows()) }, lines=2, loc="src/sfpages/accounts.mbt:1468:17@stillfail")
+              sf::dials_node(bl, fn() { quota_dials_of(windows()) }, lines=2, loc="src/sfpages/accounts.mbt:1469:17@stillfail")
               // (`read_under`: when it was read, 12 under its dials, being read said so; quota_section's, where no head
               // says it, as on an account on several stations' page. Dials its turns told (`seenAt`: a login that
               // cannot ask its provider) say when they were last seen, on every page: they are not read)
               let read = fn() { settings::stamp(quota(), "checkedAt", "ago") }
               let seen = fn() { settings::stamp(quota(), "seenAt", "ago") }
               bl.show(fn() { seen() != "" || (read_under && (refreshing() || read() != "")) }, fn(r) {
-                sf::style_node(r, fn() { pq_read_room }, loc="src/sfpages/accounts.mbt:1475:19@stillfail")
+                sf::style_node(r, fn() { pq_read_room }, loc="src/sfpages/accounts.mbt:1476:19@stillfail")
                 sf::words_node(r, fn() {
                   if seen() != "" {
                     sf::t("android-settings.quota.seenAt", args=[("ago", seen())])
@@ -1173,21 +1174,21 @@ fn profile_quota_node(b : view::View, core : settings::Core, address : String, i
                   } else {
                     sf::t("android-settings.quota.checkedAt", args=[("ago", read())])
                   }
-                }, fn() { pq_read_words }, loc="src/sfpages/accounts.mbt:1476:19@stillfail")
+                }, fn() { pq_read_words }, loc="src/sfpages/accounts.mbt:1477:19@stillfail")
                 |> ignore
-              }, loc="src/sfpages/accounts.mbt:1474:20@stillfail")
-            }, loc="src/sfpages/accounts.mbt:1467:15@stillfail")
+              }, loc="src/sfpages/accounts.mbt:1475:20@stillfail")
+            }, loc="src/sfpages/accounts.mbt:1468:15@stillfail")
           }
-        }, loc="src/sfpages/accounts.mbt:1400:13@stillfail")
-      }, loc="src/sfpages/accounts.mbt:1399:11@stillfail")
+        }, loc="src/sfpages/accounts.mbt:1401:13@stillfail")
+      }, loc="src/sfpages/accounts.mbt:1400:11@stillfail")
       g.show(at_once=true, fn() { credits() != "" }, fn(x) {
-        sf::link_row_node(x, fn() { sf::t("android-settings.quota.credits") }, fn() { }, note=credits_note, value=credits, goes=false, loc="src/sfpages/accounts.mbt:1492:11@stillfail")
-      }, loc="src/sfpages/accounts.mbt:1491:11@stillfail")
+        sf::link_row_node(x, fn() { sf::t("android-settings.quota.credits") }, fn() { }, note=credits_note, value=credits, goes=false, loc="src/sfpages/accounts.mbt:1493:11@stillfail")
+      }, loc="src/sfpages/accounts.mbt:1492:11@stillfail")
       // Each kind of reset it holds, a row each: how many are left at its end, where they are seen at once (the user,
       // 2026-11-10), what one gives back and till when under its name; the row pressed asks first, then uses one.
       g.each(fn() { settings::items(quota(), "resets") }, fn(r) { settings::text(Some(r), "kind") }, fn(x, rs) {
         // (this reset alone: another's change wakes nothing of it)
-        let rv_now = signals::computed(fn(_) { Some(rs.get()) }, same=json_opt_same, loc="src/sfpages/accounts.mbt:1505:24@stillfail")
+        let rv_now = signals::computed(fn(_) { Some(rs.get()) }, same=json_opt_same, loc="src/sfpages/accounts.mbt:1506:24@stillfail")
         let rv = fn() { rv_now.get() }
         let busy = fn() { settings::is_doing(core, ["profile.resetQuota"], on) }
         let usable = fn() { sfbase::count(rv(), "left") > 0 && settings::flag(rv(), "usable") }
@@ -1209,9 +1210,9 @@ fn profile_quota_node(b : view::View, core : settings::Core, address : String, i
             settings::confirm(sf::t("web-pages.profiles.resetConfirm"), body, sf::t("web-pages.profiles.resetAction"), fn() {
               settings::act(core, sf::t("web-pages.profiles.resetAction"), "profile.resetQuota", asked, done=sf::t("web-pages.profiles.quotaReset"))
             })
-          }, note=fn() { reset_note(rv()) }, value=fn() { settings::text(rv(), "leftText") }, value_lit=lit, chevron=false, goes=goes, tail=fn(t) { doing_mark_node(t, busy, fn() { settings::failed_of(core, ["profile.resetQuota"], on) }, tips?=tips) }, tail_shown=fn() { busy() || settings::failed_of(core, ["profile.resetQuota"], on) is Some(_) }, loc="src/sfpages/accounts.mbt:1512:13@stillfail")
-        }, loc="src/sfpages/accounts.mbt:1510:13@stillfail")
-      }, loc="src/sfpages/accounts.mbt:1503:11@stillfail")
+          }, note=fn() { reset_note(rv()) }, value=fn() { settings::text(rv(), "leftText") }, value_lit=lit, chevron=false, goes=goes, tail=fn(t) { doing_mark_node(t, busy, fn() { settings::failed_of(core, ["profile.resetQuota"], on) }, tips?=tips) }, tail_shown=fn() { busy() || settings::failed_of(core, ["profile.resetQuota"], on) is Some(_) }, loc="src/sfpages/accounts.mbt:1513:13@stillfail")
+        }, loc="src/sfpages/accounts.mbt:1511:13@stillfail")
+      }, loc="src/sfpages/accounts.mbt:1504:11@stillfail")
       g.each(fn() { profile_users(o(), p()) }, fn(cn) { settings::text(Some(cn), "id") }, fn(r, cn) {
         let cv = fn() { Some(cn.get()) }
         let model = fn() {
@@ -1225,10 +1226,10 @@ fn profile_quota_node(b : view::View, core : settings::Core, address : String, i
           }
         }
         let cid = signals::untracked(fn() { settings::text(cv(), "id") })
-        sf::link_row_node(r, fn() { settings::text(cv(), "name") }, fn() { (core.push)(.Connect(address, cid)) }, value=model, title_cut=true, value_cut=true, lead=.LeadMade(fn(l) { sf::avatar_node(l, fn() { settings::text(cv(), "id") }, fn() { settings::text(cv(), "name") }, fn() { "" }, pf_user_avatar, loc="src/sfpages/accounts.mbt:1566:35@stillfail") }), loc="src/sfpages/accounts.mbt:1559:11@stillfail")
-      }, loc="src/sfpages/accounts.mbt:1546:11@stillfail")
-    }, loc="src/sfpages/accounts.mbt:1396:7@stillfail")
-  }, loc="src/sfpages/accounts.mbt:1386:3@stillfail")
+        sf::link_row_node(r, fn() { settings::text(cv(), "name") }, fn() { (core.push)(.Connect(address, cid)) }, value=model, title_cut=true, value_cut=true, lead=.LeadMade(fn(l) { sf::avatar_node(l, fn() { settings::text(cv(), "id") }, fn() { settings::text(cv(), "name") }, fn() { "" }, pf_user_avatar, loc="src/sfpages/accounts.mbt:1567:35@stillfail") }), loc="src/sfpages/accounts.mbt:1560:11@stillfail")
+      }, loc="src/sfpages/accounts.mbt:1547:11@stillfail")
+    }, loc="src/sfpages/accounts.mbt:1397:7@stillfail")
+  }, loc="src/sfpages/accounts.mbt:1387:3@stillfail")
 }
 
 ///|
@@ -1306,12 +1307,12 @@ fn profile_station_rows_node(g : view::View, core : settings::Core, address : St
         } else {
           ""
         }
-      }, goes=goes, loc="src/sfpages/accounts.mbt:1640:7@stillfail")
-    }, loc="src/sfpages/accounts.mbt:1639:7@stillfail")
-  }, loc="src/sfpages/accounts.mbt:1638:5@stillfail")
+      }, goes=goes, loc="src/sfpages/accounts.mbt:1641:7@stillfail")
+    }, loc="src/sfpages/accounts.mbt:1640:7@stillfail")
+  }, loc="src/sfpages/accounts.mbt:1639:5@stillfail")
   g.show(at_once=true, fn() { has_sharing() && profile_pausable(p()) }, fn(x) {
     sf::control_row_node(x, fn() { sf::t("web-pages.profiles.share.here") }, fn(r) {
-      r.show(busy_put, fn(s) { sf::spinner_node(s, size=sf::spinner_size, loc="src/sfpages/accounts.mbt:1673:34@stillfail") |> ignore }, loc="src/sfpages/accounts.mbt:1673:11@stillfail")
+      r.show(busy_put, fn(s) { sf::spinner_node(s, size=sf::spinner_size, loc="src/sfpages/accounts.mbt:1674:34@stillfail") |> ignore }, loc="src/sfpages/accounts.mbt:1674:11@stillfail")
       sf::switch_node(r, fn() { settings::flag(p(), "enabled") }, fn(next) {
         let label = if next { sf::t("web-pages.connect.enable") } else { sf::t("web-pages.profiles.disable") }
         let change = fn() {
@@ -1322,7 +1323,7 @@ fn profile_station_rows_node(g : view::View, core : settings::Core, address : St
         } else {
           change()
         }
-      }, fn() { sf::t("web-pages.profiles.share.here") }, disabled=busy_put, controlled=true, loc="src/sfpages/accounts.mbt:1674:9@stillfail")
+      }, fn() { sf::t("web-pages.profiles.share.here") }, disabled=busy_put, controlled=true, loc="src/sfpages/accounts.mbt:1675:9@stillfail")
     }, note=fn() {
       if user() && lender() is Option::None {
         copy_note()
@@ -1331,24 +1332,24 @@ fn profile_station_rows_node(g : view::View, core : settings::Core, address : St
       } else {
         ""
       }
-    }, loc="src/sfpages/accounts.mbt:1669:5@stillfail")
-  }, loc="src/sfpages/accounts.mbt:1668:5@stillfail")
+    }, loc="src/sfpages/accounts.mbt:1670:5@stillfail")
+  }, loc="src/sfpages/accounts.mbt:1669:5@stillfail")
   let targets = fn() { mbt_compat::arr_filter(stations(), fn(x) { settings::text(Some(x), "id") != sid() }) }
   let movable = fn() {
     has_sharing() && !user() && !settings::flag(p(), "machine") && ((shared() && subscription()) || mbt_compat::arr_iter(targets()).any(fn(x) { settings::flag(Some(x), "online") }))
   }
   g.show(at_once=true, movable, fn(x) {
     x.pick(at_once=true, fn() { !moving() && targets().length() > 0 }, fn(r, goes) {
-      sf::link_row_node(r, fn() { sf::t("web-pages.profiles.share.where") }, fn() { move_dialog(core, signals::untracked(s), signals::untracked(p), signals::untracked(targets)) }, note=fn() { if goes { sf::t("web-pages.profiles.share.whereNote") } else { "" } }, value=fn() { settings::text(s(), "name") }, value_cut=true, goes=goes, tail=fn(t) { doing_mark_node(t, moving, fn() { settings::failed_of(core, ["profile.move"], on) }) }, tail_shown=fn() { moving() || settings::failed_of(core, ["profile.move"], on) is Some(_) }, loc="src/sfpages/accounts.mbt:1723:7@stillfail")
-    }, loc="src/sfpages/accounts.mbt:1722:7@stillfail")
-  }, loc="src/sfpages/accounts.mbt:1721:5@stillfail")
+      sf::link_row_node(r, fn() { sf::t("web-pages.profiles.share.where") }, fn() { move_dialog(core, signals::untracked(s), signals::untracked(p), signals::untracked(targets)) }, note=fn() { if goes { sf::t("web-pages.profiles.share.whereNote") } else { "" } }, value=fn() { settings::text(s(), "name") }, value_cut=true, goes=goes, tail=fn(t) { doing_mark_node(t, moving, fn() { settings::failed_of(core, ["profile.move"], on) }) }, tail_shown=fn() { moving() || settings::failed_of(core, ["profile.move"], on) is Some(_) }, loc="src/sfpages/accounts.mbt:1724:7@stillfail")
+    }, loc="src/sfpages/accounts.mbt:1723:7@stillfail")
+  }, loc="src/sfpages/accounts.mbt:1722:5@stillfail")
   // A kind of login that cannot be lent yet (the station's `shareable`, absent on one from before) says so in place of
   // the switch, which its station would refuse (the user, 2026-11-15: 「不支持共享的应该有直接提示，而不是依然是一个看起
   // 来能开的开关」); one shared already keeps its switch, to stop sharing it.
   let shareable = fn() { shared() || !(settings::field(p(), "shareable") is Some(mbt_compat::MbtJson::False)) }
   g.show(at_once=true, fn() { has_sharing() && !user() && !shareable() }, fn(x) {
-    sf::link_row_node(x, fn() { sf::t("web-pages.profiles.share.switch") }, fn() { }, value=fn() { sf::t("web-pages.profiles.share.unsupported") }, note=fn() { sf::t("web-pages.profiles.share.unsupportedNote") }, goes=false, loc="src/sfpages/accounts.mbt:1741:5@stillfail")
-  }, loc="src/sfpages/accounts.mbt:1740:5@stillfail")
+    sf::link_row_node(x, fn() { sf::t("web-pages.profiles.share.switch") }, fn() { }, value=fn() { sf::t("web-pages.profiles.share.unsupported") }, note=fn() { sf::t("web-pages.profiles.share.unsupportedNote") }, goes=false, loc="src/sfpages/accounts.mbt:1742:5@stillfail")
+  }, loc="src/sfpages/accounts.mbt:1741:5@stillfail")
   g.show(at_once=true, fn() { has_sharing() && !user() && shareable() }, fn(x) {
     sf::switch_row_node(x, fn() { sf::t("web-pages.profiles.share.switch") }, shared, fn(now) {
       if now {
@@ -1359,8 +1360,8 @@ fn profile_station_rows_node(g : view::View, core : settings::Core, address : St
       } else {
         settings::act(core, sf::t("web-pages.profiles.share.switch"), "profile.share", settings::obj([("station", settings::str(address)), ("id", settings::str(id)), ("on", mbt_compat::MbtJson::boolean(false))]), done=sf::t("web-pages.profiles.share.unshared"))
       }
-    }, note=fn() { sf::t("web-pages.profiles.share.switchNote") }, busy=sharing, loc="src/sfpages/accounts.mbt:1751:5@stillfail")
-  }, loc="src/sfpages/accounts.mbt:1750:5@stillfail")
+    }, note=fn() { sf::t("web-pages.profiles.share.switchNote") }, busy=sharing, loc="src/sfpages/accounts.mbt:1752:5@stillfail")
+  }, loc="src/sfpages/accounts.mbt:1751:5@stillfail")
   g.show(at_once=true, fn() { has_sharing() && !user() && shared() }, fn(x) {
     x.pick(at_once=true, fn() { !sharing() }, fn(r, goes) {
       sf::link_row_node(r, fn() { sf::t("web-pages.profiles.share.stations") }, fn() {
@@ -1376,9 +1377,9 @@ fn profile_station_rows_node(g : view::View, core : settings::Core, address : St
           mbt_compat::arr_map(mbt_compat::arr_filter(stations(), fn(x) { a.contains(settings::text(Some(x), "id")) || settings::text(Some(x), "id") == sid() }), fn(x) { settings::text(Some(x), "name") })
           .join(sf::t("web-main.list.separator"))
         }
-      }, value_cut=true, goes=goes, loc="src/sfpages/accounts.mbt:1789:7@stillfail")
-    }, loc="src/sfpages/accounts.mbt:1788:7@stillfail")
-  }, loc="src/sfpages/accounts.mbt:1787:5@stillfail")
+      }, value_cut=true, goes=goes, loc="src/sfpages/accounts.mbt:1790:7@stillfail")
+    }, loc="src/sfpages/accounts.mbt:1789:7@stillfail")
+  }, loc="src/sfpages/accounts.mbt:1788:5@stillfail")
 }
 
 ///|
@@ -1389,9 +1390,9 @@ fn profile_station_node(b : view::View, core : settings::Core, address : String,
     sf::section_node(s_view, fn() { sf::t("android-misc.bar.place.stations") }, fn(sec) {
       sf::group_node(sec, fn(g) {
         profile_station_rows_node(g, core, address, id, s, o, p, entry)
-      }, loc="src/sfpages/accounts.mbt:1840:7@stillfail")
-    }, loc="src/sfpages/accounts.mbt:1839:5@stillfail")
-  }, loc="src/sfpages/accounts.mbt:1838:5@stillfail")
+      }, loc="src/sfpages/accounts.mbt:1841:7@stillfail")
+    }, loc="src/sfpages/accounts.mbt:1840:5@stillfail")
+  }, loc="src/sfpages/accounts.mbt:1839:5@stillfail")
 }
 
 ///|
@@ -1404,7 +1405,7 @@ fn move_dialog(core : settings::Core, s : Option[mbt_compat::MbtJson], p : Optio
   let shared = settings::field(p, "share") is Some(mbt_compat::MbtJson::Object(_))
   open_dialog_bare_nodes(sf::t("web-pages.profiles.share.moveTo"), description=sf::t(if shared { "web-pages.profiles.share.moveShared" } else { "web-pages.profiles.share.moveOwn" }, args=[("station", settings::text(s, "name"))]), fn(v, shut) {
     v.box(fn(block) {
-      sf::style_node(block, fn() { sf::panel_card_last_node(block) }, loc="src/sfpages/accounts.mbt:1860:9@stillfail")
+      sf::style_node(block, fn() { sf::panel_card_last_node(block) }, loc="src/sfpages/accounts.mbt:1861:9@stillfail")
       sf::group_node(block, fn(g) {
         g.each(fn() { mbt_compat::arr_mapi(targets, fn(i, x) { (i, x) }) }, fn(x) { x.0 }, fn(row, x) {
           let xv = Some(x.untracked().1)
@@ -1415,10 +1416,10 @@ fn move_dialog(core : settings::Core, s : Option[mbt_compat::MbtJson], p : Optio
               (core.pop)()
             }
             settings::act(core, sf::t("web-pages.profiles.share.move"), "profile.move", settings::obj([("station", settings::str(address)), ("id", settings::str(id)), ("to", settings::str(settings::text(xv, "id")))]), done=sf::t("web-pages.profiles.share.moved", args=[("station", settings::text(xv, "name"))]))
-          }, value=fn() { if online { "" } else { sf::t("web-pages.stations.offline") } }, chevron=false, goes=online, lead=.LeadLine(fn(l) { sf::state_dot_node(l, fn() { if online { "online" } else { "offline" } }, loc="src/sfpages/accounts.mbt:1884:37@stillfail") }), loc="src/sfpages/accounts.mbt:1865:13@stillfail")
-        }, loc="src/sfpages/accounts.mbt:1862:13@stillfail")
-      }, loc="src/sfpages/accounts.mbt:1861:9@stillfail")
-    }, loc="src/sfpages/accounts.mbt:1859:9@stillfail")
+          }, value=fn() { if online { "" } else { sf::t("web-pages.stations.offline") } }, chevron=false, goes=online, lead=.LeadLine(fn(l) { sf::state_dot_node(l, fn() { if online { "online" } else { "offline" } }, loc="src/sfpages/accounts.mbt:1885:37@stillfail") }), loc="src/sfpages/accounts.mbt:1866:13@stillfail")
+        }, loc="src/sfpages/accounts.mbt:1863:13@stillfail")
+      }, loc="src/sfpages/accounts.mbt:1862:9@stillfail")
+    }, loc="src/sfpages/accounts.mbt:1860:9@stillfail")
     |> ignore
   })
 }
@@ -1439,7 +1440,7 @@ fn profile_settings_node(b : view::View, core : settings::Core, here : () -> set
     if profile_copy(p()) {
       []
     } else {
-      let m = (core.topic)("memberships", ({ let __mbt_pairs_1923_43 : Array[(String, mbt_compat::MbtJson)] = [("station", settings::str(address))]; mbt_compat::ordered_map_from_array(__mbt_pairs_1923_43) })).get().value
+      let m = (core.topic)("memberships", ({ let __mbt_pairs_1924_43 : Array[(String, mbt_compat::MbtJson)] = [("station", settings::str(address))]; mbt_compat::ordered_map_from_array(__mbt_pairs_1924_43) })).get().value
       if settings::flag(m, "manages") {
         mbt_compat::arr_filter(settings::items(m, "workspaces"), fn(w) { !settings::flag(Some(w), "home") })
       } else {
@@ -1455,16 +1456,16 @@ fn profile_settings_node(b : view::View, core : settings::Core, here : () -> set
       sf::section_node(x, fn() { sf::t("web-pages.profiles.decisionModels") }, fn(sec) {
         sf::loose_node(sec, fn(l) {
           l.show(at_once=true, fn() { settings::strings(p(), "decisionModels").length() > 0 }, fn(chips) {
-            sf::style_node(chips, fn() { pf_chips }, loc="src/sfpages/accounts.mbt:1939:13@stillfail")
-            chips.wraps(.Is(Some(0.0)), loc="src/sfpages/accounts.mbt:1940:19@stillfail") |> ignore
+            sf::style_node(chips, fn() { pf_chips }, loc="src/sfpages/accounts.mbt:1940:13@stillfail")
+            chips.wraps(.Is(Some(0.0)), loc="src/sfpages/accounts.mbt:1941:19@stillfail") |> ignore
             chips.each(fn() { settings::strings(p(), "decisionModels") }, fn(m) { m }, fn(chip, m) {
-              sf::style_node(chip, fn() { pf_chip }, loc="src/sfpages/accounts.mbt:1942:15@stillfail")
-              sf::words_node(chip, fn() { m.get() }, fn() { pf_chip_words }, loc="src/sfpages/accounts.mbt:1943:15@stillfail") |> ignore
-            }, loc="src/sfpages/accounts.mbt:1941:19@stillfail")
-          }, loc="src/sfpages/accounts.mbt:1938:13@stillfail")
-          l.show(at_once=true, fn() { settings::text(p(), "decisionText") != "" }, fn(w) { sf::words_node(w, fn() { settings::text(p(), "decisionText") }, fn() { pf_muted }, loc="src/sfpages/accounts.mbt:1946:82@stillfail") |> ignore }, loc="src/sfpages/accounts.mbt:1946:13@stillfail")
-        }, loc="src/sfpages/accounts.mbt:1937:9@stillfail")
-      }, loc="src/sfpages/accounts.mbt:1936:7@stillfail")
+              sf::style_node(chip, fn() { pf_chip }, loc="src/sfpages/accounts.mbt:1943:15@stillfail")
+              sf::words_node(chip, fn() { m.get() }, fn() { pf_chip_words }, loc="src/sfpages/accounts.mbt:1944:15@stillfail") |> ignore
+            }, loc="src/sfpages/accounts.mbt:1942:19@stillfail")
+          }, loc="src/sfpages/accounts.mbt:1939:13@stillfail")
+          l.show(at_once=true, fn() { settings::text(p(), "decisionText") != "" }, fn(w) { sf::words_node(w, fn() { settings::text(p(), "decisionText") }, fn() { pf_muted }, loc="src/sfpages/accounts.mbt:1947:82@stillfail") |> ignore }, loc="src/sfpages/accounts.mbt:1947:13@stillfail")
+        }, loc="src/sfpages/accounts.mbt:1938:9@stillfail")
+      }, loc="src/sfpages/accounts.mbt:1937:7@stillfail")
     } else {
       let all = fn() { settings::strings(p(), "available") }
       sf::section_node(x, fn() { sf::t("android-misc.settings") }, fn(sec) {
@@ -1517,8 +1518,8 @@ fn profile_settings_node(b : view::View, core : settings::Core, here : () -> set
               } else {
                 settings::text(p(), "modelsText")
               }
-            }, loc="src/sfpages/accounts.mbt:1958:15@stillfail")
-          }, loc="src/sfpages/accounts.mbt:1957:15@stillfail")
+            }, loc="src/sfpages/accounts.mbt:1959:15@stillfail")
+          }, loc="src/sfpages/accounts.mbt:1958:15@stillfail")
           g.show(at_once=true, machine, fn(m_row) {
             let runtime = fn() { settings::runtime_label(settings::text(p(), "runtime")) }
             said_row_node(m_row, fn() {
@@ -1528,7 +1529,7 @@ fn profile_settings_node(b : view::View, core : settings::Core, here : () -> set
                 sf::t("web-pages.profiles.machineLoginHere", args=[("runtime", runtime())])
               }
             }, note=fn() { sf::t("web-pages.profiles.machineLoginAbout", args=[("runtime", runtime())]) })
-          }, loc="src/sfpages/accounts.mbt:2020:15@stillfail")
+          }, loc="src/sfpages/accounts.mbt:2021:15@stillfail")
           g.show(at_once=true, fn() { !machine() && keyed() }, fn(k_row) {
             k_row.pick(at_once=true, fn() { !busy() }, fn(r, goes) {
               sf::link_row_node(r, fn() {
@@ -1539,9 +1540,9 @@ fn profile_settings_node(b : view::View, core : settings::Core, here : () -> set
                 } else {
                   "API key"
                 }
-              }, fn() { ask_key(core, address, signals::untracked(p)) }, note=fn() { if settings::text(access(), "key") != "" { settings::text(access(), "key") } else { sf::t("web-pages.profiles.notSaved") } }, value=fn() { sf::t("web-pages.profiles.replace") }, value_lit=true, chevron=false, goes=goes, tail=fn(t) { doing_mark_node(t, busy, fn() { settings::failed_of(core, ["profile.put"], on) }) }, tail_shown=fn() { busy() || settings::failed_of(core, ["profile.put"], on) is Some(_) }, loc="src/sfpages/accounts.mbt:2036:17@stillfail")
-            }, loc="src/sfpages/accounts.mbt:2035:21@stillfail")
-          }, loc="src/sfpages/accounts.mbt:2034:15@stillfail")
+              }, fn() { ask_key(core, address, signals::untracked(p)) }, note=fn() { if settings::text(access(), "key") != "" { settings::text(access(), "key") } else { sf::t("web-pages.profiles.notSaved") } }, value=fn() { sf::t("web-pages.profiles.replace") }, value_lit=true, chevron=false, goes=goes, tail=fn(t) { doing_mark_node(t, busy, fn() { settings::failed_of(core, ["profile.put"], on) }) }, tail_shown=fn() { busy() || settings::failed_of(core, ["profile.put"], on) is Some(_) }, loc="src/sfpages/accounts.mbt:2037:17@stillfail")
+            }, loc="src/sfpages/accounts.mbt:2036:21@stillfail")
+          }, loc="src/sfpages/accounts.mbt:2035:15@stillfail")
           g.show(at_once=true, fn() { !machine() && keyed() && settings::has(access(), "endpoint") }, fn(ep_row) {
             ep_row.pick(at_once=true, fn() { !busy() }, fn(r, goes) {
               sf::link_row_node(r, fn() { sf::t("common.provider.endpoint") }, fn() {
@@ -1550,33 +1551,33 @@ fn profile_settings_node(b : view::View, core : settings::Core, here : () -> set
                 settings::ask(sf::t("common.provider.endpoint"), endpoint, "https://", sf::t("common.save"), fn(value) {
                   settings::act(core, sf::t("web-pages.profiles.replace"), "profile.put", settings::obj([("station", settings::str(address)), ("id", settings::str(id)), ("input", settings::obj([("access", settings::obj([("kind", settings::str(kind)), ("endpoint", settings::str(mbt_compat::str_to_owned(mbt_compat::str_trim(value, chars=" \t\n"))))]))]))]), done=sf::t("web-pages.profiles.savedChecking"))
                 })
-              }, note=fn() { settings::text(access(), "endpoint") }, value=fn() { sf::t("web-pages.profiles.replace") }, value_lit=true, chevron=false, goes=goes, loc="src/sfpages/accounts.mbt:2060:17@stillfail")
-            }, loc="src/sfpages/accounts.mbt:2059:22@stillfail")
-          }, loc="src/sfpages/accounts.mbt:2058:15@stillfail")
+              }, note=fn() { settings::text(access(), "endpoint") }, value=fn() { sf::t("web-pages.profiles.replace") }, value_lit=true, chevron=false, goes=goes, loc="src/sfpages/accounts.mbt:2061:17@stillfail")
+            }, loc="src/sfpages/accounts.mbt:2060:22@stillfail")
+          }, loc="src/sfpages/accounts.mbt:2059:15@stillfail")
           g.show(at_once=true, fn() { profile_fast(p()) }, fn(r) {
             sf::switch_row_node(r, fn() { sf::t("web-pages.profiles.fast") }, fn() { settings::flag(p(), "fast") }, fn(next) {
               put(sf::t("web-pages.profiles.fastSave"), "fast", next, if next { sf::t("web-pages.profiles.fastOn") } else { sf::t("web-pages.profiles.fastOff") })
-            }, note=fn() { sf::t("web-pages.profiles.fastLead") }, busy=busy, loc="src/sfpages/accounts.mbt:2085:15@stillfail")
-          }, loc="src/sfpages/accounts.mbt:2084:15@stillfail")
+            }, note=fn() { sf::t("web-pages.profiles.fastLead") }, busy=busy, loc="src/sfpages/accounts.mbt:2086:15@stillfail")
+          }, loc="src/sfpages/accounts.mbt:2085:15@stillfail")
           g.show(at_once=true, fn() { profile_background(p()) }, fn(r) {
             sf::switch_row_node(r, fn() { sf::t("web-pages.profiles.background") }, fn() { settings::flag(p(), "backgroundOnMessage") }, fn(next) {
               put(sf::t("web-pages.profiles.background"), "backgroundOnMessage", next, if next { sf::t("web-pages.profiles.turnedOn") } else { sf::t("web-pages.profiles.turnedOff") })
-            }, note=fn() { if settings::flag(p(), "backgroundOnMessage") { sf::t("android-settings.profile.backgroundOn") } else { sf::t("android-settings.profile.backgroundOff") } }, busy=busy, loc="src/sfpages/accounts.mbt:2097:15@stillfail")
-          }, loc="src/sfpages/accounts.mbt:2096:15@stillfail")
+            }, note=fn() { if settings::flag(p(), "backgroundOnMessage") { sf::t("android-settings.profile.backgroundOn") } else { sf::t("android-settings.profile.backgroundOff") } }, busy=busy, loc="src/sfpages/accounts.mbt:2098:15@stillfail")
+          }, loc="src/sfpages/accounts.mbt:2097:15@stillfail")
           // An Antigravity CLI subscription's quota asked of Google's API beside its CLI (only those say `directQuota`).
           g.show(at_once=true, fn() { settings::has(p(), "directQuota") && !profile_copy(p()) }, fn(r) {
             sf::switch_row_node(r, fn() { sf::t("web-pages.profiles.directQuota") }, fn() { settings::flag(p(), "directQuota") }, fn(next) {
               put(sf::t("web-pages.profiles.directQuota"), "directQuota", next, if next { sf::t("web-pages.profiles.turnedOn") } else { sf::t("web-pages.profiles.turnedOff") })
-            }, note=fn() { if settings::flag(p(), "directQuota") { sf::t("web-pages.profiles.directQuotaOn") } else { sf::t("web-pages.profiles.directQuotaOff") } }, busy=busy, loc="src/sfpages/accounts.mbt:2110:15@stillfail")
-          }, loc="src/sfpages/accounts.mbt:2109:15@stillfail")
-          let max_sessions_shown = signals::computed(fn(_) { profile_max_sessions(p()) }, loc="src/sfpages/accounts.mbt:2121:38@stillfail")
-          let max_sessions_protection = signals::computed(fn(_) { profile_in_protection(p()) }, loc="src/sfpages/accounts.mbt:2122:43@stillfail")
+            }, note=fn() { if settings::flag(p(), "directQuota") { sf::t("web-pages.profiles.directQuotaOn") } else { sf::t("web-pages.profiles.directQuotaOff") } }, busy=busy, loc="src/sfpages/accounts.mbt:2111:15@stillfail")
+          }, loc="src/sfpages/accounts.mbt:2110:15@stillfail")
+          let max_sessions_shown = signals::computed(fn(_) { profile_max_sessions(p()) }, loc="src/sfpages/accounts.mbt:2122:38@stillfail")
+          let max_sessions_protection = signals::computed(fn(_) { profile_in_protection(p()) }, loc="src/sfpages/accounts.mbt:2123:43@stillfail")
           let max_sessions_cap = signals::computed(fn(_) {
             match settings::field(p(), "maxConcurrentSessions") {
               Some(mbt_compat::MbtJson::Number(n, _)) if n >= 1.0 => n.to_int()
               _ => 0
             }
-          }, loc="src/sfpages/accounts.mbt:2123:36@stillfail")
+          }, loc="src/sfpages/accounts.mbt:2124:36@stillfail")
           g.show(at_once=true, fn() { max_sessions_shown.get() }, fn(cap_row) {
             cap_row.pick(at_once=true, fn() { !busy() }, fn(r, goes) {
               sf::link_row_node(r, fn() { sf::t("web-pages.profiles.maxConcurrentSessions") }, fn() { ask_max_sessions(core, address, id, p) }, note=fn() {
@@ -1592,23 +1593,23 @@ fn profile_settings_node(b : view::View, core : settings::Core, here : () -> set
                 } else {
                   sf::t("web-pages.profiles.maxConcurrentSessionsUnlimited")
                 }
-              }, goes=goes, loc="src/sfpages/accounts.mbt:2131:17@stillfail")
-            }, loc="src/sfpages/accounts.mbt:2130:23@stillfail")
-          }, loc="src/sfpages/accounts.mbt:2129:15@stillfail")
+              }, goes=goes, loc="src/sfpages/accounts.mbt:2132:17@stillfail")
+            }, loc="src/sfpages/accounts.mbt:2131:23@stillfail")
+          }, loc="src/sfpages/accounts.mbt:2130:15@stillfail")
           g.show(at_once=true, fn() { kind() == "env" }, fn(env_box) {
             env_box.each(fn() { settings::items(p(), "env") }, fn(e) { settings::text(Some(e), "key") }, fn(r, e) {
-              sf::link_row_node(r, fn() { settings::text(Some(e.get()), "key") }, fn() { }, note=fn() { settings::text(Some(e.get()), "value") }, goes=false, loc="src/sfpages/accounts.mbt:2156:17@stillfail")
-            }, loc="src/sfpages/accounts.mbt:2155:23@stillfail")
-            sf::link_row_node(env_box, fn() { if open.env.get() { sf::t("web-pages.profiles.collapse") } else { sf::t("android-settings.env.edit") } }, fn() { open.env.set(!open.env.untracked()) }, chevron=false, tail=fn(t) { doing_mark_node(t, busy, fn() { settings::failed_of(core, ["profile.put"], on) }, tips?=tips) }, tail_shown=fn() { busy() || settings::failed_of(core, ["profile.put"], on) is Some(_) }, loc="src/sfpages/accounts.mbt:2158:15@stillfail")
-          }, loc="src/sfpages/accounts.mbt:2154:15@stillfail")
-        }, loc="src/sfpages/accounts.mbt:1955:11@stillfail")
+              sf::link_row_node(r, fn() { settings::text(Some(e.get()), "key") }, fn() { }, note=fn() { settings::text(Some(e.get()), "value") }, goes=false, loc="src/sfpages/accounts.mbt:2157:17@stillfail")
+            }, loc="src/sfpages/accounts.mbt:2156:23@stillfail")
+            sf::link_row_node(env_box, fn() { if open.env.get() { sf::t("web-pages.profiles.collapse") } else { sf::t("android-settings.env.edit") } }, fn() { open.env.set(!open.env.untracked()) }, chevron=false, tail=fn(t) { doing_mark_node(t, busy, fn() { settings::failed_of(core, ["profile.put"], on) }, tips?=tips) }, tail_shown=fn() { busy() || settings::failed_of(core, ["profile.put"], on) is Some(_) }, loc="src/sfpages/accounts.mbt:2159:15@stillfail")
+          }, loc="src/sfpages/accounts.mbt:2155:15@stillfail")
+        }, loc="src/sfpages/accounts.mbt:1956:11@stillfail")
         sec.show(fn() { kind() == "env" && open.env.get() }, fn(c) {
-          sf::page_card_node(c, footed=true, fn(k) { env_editor_node(k, core, address, id, p, busy) }, loc="src/sfpages/accounts.mbt:2169:13@stillfail")
-        }, loc="src/sfpages/accounts.mbt:2168:15@stillfail")
+          sf::page_card_node(c, footed=true, fn(k) { env_editor_node(k, core, address, id, p, busy) }, loc="src/sfpages/accounts.mbt:2170:13@stillfail")
+        }, loc="src/sfpages/accounts.mbt:2169:15@stillfail")
         sec.show(at_once=true, fn() { settings::failed_of(core, ["profile.put"], on) is Some(_) }, fn(n) {
-          sf::page_note_node(n, fn() { settings::failed_of(core, ["profile.put"], on).unwrap_or("") }, bad=fn() { true }, loc="src/sfpages/accounts.mbt:2172:13@stillfail")
-        }, loc="src/sfpages/accounts.mbt:2171:15@stillfail")
-      }, loc="src/sfpages/accounts.mbt:1951:7@stillfail")
+          sf::page_note_node(n, fn() { settings::failed_of(core, ["profile.put"], on).unwrap_or("") }, bad=fn() { true }, loc="src/sfpages/accounts.mbt:2173:13@stillfail")
+        }, loc="src/sfpages/accounts.mbt:2172:15@stillfail")
+      }, loc="src/sfpages/accounts.mbt:1952:7@stillfail")
       // The workspaces this station joined besides its own: what they are said once over them, each row only its name.
       x.show(at_once=true, fn() { joined().length() > 0 }, fn(ws_sec) {
         sf::section_node(ws_sec, fn() { sf::t("web-pages.profiles.workspaces.title") }, note=fn() { sf::t("web-pages.profiles.workspaces.lead") }, fn(sec) {
@@ -1630,17 +1631,17 @@ fn profile_settings_node(b : view::View, core : settings::Core, here : () -> set
                   let named = signals::untracked(name)
                   settings::act(core, sf::t("web-pages.profiles.workspaces.title"), "profile.put", settings::obj([("station", settings::str(address)), ("id", settings::str(id)), ("input", settings::obj([("workspaces", mbt_compat::MbtJson::array(mbt_compat::arr_map(list, settings::str)))]))]), done=sf::t(if next { "web-pages.profiles.workspaces.turnedOn" } else { "web-pages.profiles.workspaces.turnedOff" }, args=[("name", named)]))
                 }, busy=busy, lead?=if marked {
-                  Some(fn(l) { sf::station_mark_node(l, emoji, icon, profile_ws_mark, fn() { sf::theme().p.text }, stint, loc="src/sfpages/accounts.mbt:2209:34@stillfail") })
+                  Some(fn(l) { sf::station_mark_node(l, emoji, icon, profile_ws_mark, fn() { sf::theme().p.text }, stint, loc="src/sfpages/accounts.mbt:2210:34@stillfail") })
                 } else {
                   Option::None
-                }, loc="src/sfpages/accounts.mbt:2188:17@stillfail")
-              }, loc="src/sfpages/accounts.mbt:2187:17@stillfail")
-            }, loc="src/sfpages/accounts.mbt:2180:15@stillfail")
-          }, loc="src/sfpages/accounts.mbt:2179:11@stillfail")
-        }, loc="src/sfpages/accounts.mbt:2178:9@stillfail")
-      }, loc="src/sfpages/accounts.mbt:2177:9@stillfail")
+                }, loc="src/sfpages/accounts.mbt:2189:17@stillfail")
+              }, loc="src/sfpages/accounts.mbt:2188:17@stillfail")
+            }, loc="src/sfpages/accounts.mbt:2181:15@stillfail")
+          }, loc="src/sfpages/accounts.mbt:2180:11@stillfail")
+        }, loc="src/sfpages/accounts.mbt:2179:9@stillfail")
+      }, loc="src/sfpages/accounts.mbt:2178:9@stillfail")
     }
-  }, loc="src/sfpages/accounts.mbt:1934:5@stillfail")
+  }, loc="src/sfpages/accounts.mbt:1935:5@stillfail")
 }
 
 ///|
@@ -1682,31 +1683,31 @@ fn env_editor_node(k : view::View, core : settings::Core, address : String, id :
     row_of(settings::text(ev, "key"), if secret { "" } else { settings::text(ev, "value") }, if secret { settings::text(ev, "value") } else { "" })
   }), same=fn(x, y) { physical_equal(x, y) })
   k.box(fn(t) {
-    sf::style_node(t, fn() { pf_env_table }, loc="src/sfpages/accounts.mbt:2285:5@stillfail")
+    sf::style_node(t, fn() { pf_env_table }, loc="src/sfpages/accounts.mbt:2286:5@stillfail")
     t.each_of(fn() { rows.get() }, fn(r, row) {
-      sf::style_node(r, fn() { pf_env_row }, loc="src/sfpages/accounts.mbt:2287:7@stillfail")
+      sf::style_node(r, fn() { pf_env_row }, loc="src/sfpages/accounts.mbt:2288:7@stillfail")
       r.box(fn(c) {
-        sf::style_node(c, fn() { pf_env_name }, in_row=true, loc="src/sfpages/accounts.mbt:2289:9@stillfail")
+        sf::style_node(c, fn() { pf_env_name }, in_row=true, loc="src/sfpages/accounts.mbt:2290:9@stillfail")
         sf::input_node(c, row.key, placeholder="NAME") |> ignore
-      }, loc="src/sfpages/accounts.mbt:2288:9@stillfail")
+      }, loc="src/sfpages/accounts.mbt:2289:9@stillfail")
       |> ignore
       r.box(fn(c) {
-        sf::style_node(c, fn() { pf_input_grow }, in_row=true, loc="src/sfpages/accounts.mbt:2294:9@stillfail")
-        c.basis(.Is(Some(0.0)), loc="src/sfpages/accounts.mbt:2295:11@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/accounts.mbt:2295:32@stillfail") |> ignore
+        sf::style_node(c, fn() { pf_input_grow }, in_row=true, loc="src/sfpages/accounts.mbt:2295:9@stillfail")
+        c.basis(.Is(Some(0.0)), loc="src/sfpages/accounts.mbt:2296:11@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/accounts.mbt:2296:32@stillfail") |> ignore
         sf::input_node(c, row.value, placeholder=if row.masked != "" { sf::t("web-pages.profiles.envSaved", args=[("masked", row.masked)]) } else { sf::t("web-pages.profiles.envValue") }, secret=true)
         |> ignore
-      }, loc="src/sfpages/accounts.mbt:2293:9@stillfail")
+      }, loc="src/sfpages/accounts.mbt:2294:9@stillfail")
       |> ignore
       sf::button_node(r, fn() { sf::t("common.delete") }, fn() {
         rows.set(mbt_compat::arr_filter(rows.untracked(), fn(x) { !physical_equal(x, row) }))
-      }, tone=.Ghost, loc="src/sfpages/accounts.mbt:2305:7@stillfail")
+      }, tone=.Ghost, loc="src/sfpages/accounts.mbt:2306:7@stillfail")
       |> ignore
-    }, loc="src/sfpages/accounts.mbt:2286:7@stillfail")
+    }, loc="src/sfpages/accounts.mbt:2287:7@stillfail")
     sf::button_node(t, fn() { sf::t("web-pages.profiles.envAdd") }, fn() {
       rows.set(mbt_compat::arr_concat(rows.untracked(), [row_of("", "", "")]))
-    }, tone=.Ghost, icon="plus", loc="src/sfpages/accounts.mbt:2310:5@stillfail")
+    }, tone=.Ghost, icon="plus", loc="src/sfpages/accounts.mbt:2311:5@stillfail")
     |> ignore
-  }, loc="src/sfpages/accounts.mbt:2284:5@stillfail")
+  }, loc="src/sfpages/accounts.mbt:2285:5@stillfail")
   |> ignore
   sf::card_foot_node(k, at_end=true, fn(f) {
     sf::button_node(f, fn() { sf::t("common.save") }, fn() {
@@ -1733,9 +1734,9 @@ fn env_editor_node(k : view::View, core : settings::Core, address : String, id :
         patch.set(name, settings::str(r.value.text()))
       }
       settings::act(core, sf::t("web-pages.profiles.env"), "profile.put", settings::obj([("station", settings::str(address)), ("id", settings::str(id)), ("input", settings::obj([("env", mbt_compat::MbtJson::object(patch))]))]), done=sf::t("web-pages.profiles.saved"))
-    }, tone=.Primary, busy=busy, loc="src/sfpages/accounts.mbt:2317:5@stillfail")
+    }, tone=.Primary, busy=busy, loc="src/sfpages/accounts.mbt:2318:5@stillfail")
     |> ignore
-  }, loc="src/sfpages/accounts.mbt:2316:3@stillfail")
+  }, loc="src/sfpages/accounts.mbt:2317:3@stillfail")
 }
 
 // ── its models' panel (a presenter's, made as nodes) ─────────────────────────
@@ -1759,7 +1760,7 @@ fn profile_models_node(v : view::View, core : settings::Core, address : String, 
   let busy = fn() { settings::has(p(), "modelsSaving") && !(settings::field(p(), "modelsSaving") is Some(mbt_compat::MbtJson::Null)) }
   // what is starred, as the new chat's model control of this station has it (its options, each `liked`, by spelling)
   let liked = fn(m : String) {
-    let options = settings::items((core.topic)("pick", ({ let __mbt_pairs_2381_46 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::string(address)), ("of", mbt_compat::MbtJson::string("new"))]; mbt_compat::ordered_map_from_array(__mbt_pairs_2381_46) })).get().value, "options")
+    let options = settings::items((core.topic)("pick", ({ let __mbt_pairs_2382_46 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::string(address)), ("of", mbt_compat::MbtJson::string("new"))]; mbt_compat::ordered_map_from_array(__mbt_pairs_2382_46) })).get().value, "options")
     mbt_compat::arr_iter(options).any(fn(o) { settings::flag(Some(o), "liked") && (settings::text(Some(o), "model") == m || settings::strings(Some(o), "ids").contains(m)) })
   }
   // (each series with its models, the Fusion pairs listed in their own section left out of them)
@@ -1792,32 +1793,32 @@ fn profile_models_node(v : view::View, core : settings::Core, address : String, 
   // (what is named by hand and the models as far apart as the panel's body's parts are, on its words' line; giving
   // way, as tall as the panel leaves them, the models scrolling in that)
   v.box(fn(body) {
-    sf::style_node(body, fn() { pf_models_body.then(sf::panel_words_in_node(body)) }, loc="src/sfpages/accounts.mbt:2414:5@stillfail")
-    body.gap(.Is(sf::panel_parts_gap_node(body)), loc="src/sfpages/accounts.mbt:2415:10@stillfail").shrink(.Is(1.0), loc="src/sfpages/accounts.mbt:2415:50@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/accounts.mbt:2415:66@stillfail") |> ignore
+    sf::style_node(body, fn() { pf_models_body.then(sf::panel_words_in_node(body)) }, loc="src/sfpages/accounts.mbt:2415:5@stillfail")
+    body.gap(.Is(sf::panel_parts_gap_node(body)), loc="src/sfpages/accounts.mbt:2416:10@stillfail").shrink(.Is(1.0), loc="src/sfpages/accounts.mbt:2416:50@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/accounts.mbt:2416:66@stillfail") |> ignore
     body.show(at_once=true, fn() { settings::flag(p(), "canAddModel") }, fn(b) {
-      sf::style_node(b, fn() { pf_models_add }, loc="src/sfpages/accounts.mbt:2417:7@stillfail")
+      sf::style_node(b, fn() { pf_models_add }, loc="src/sfpages/accounts.mbt:2418:7@stillfail")
       add_model_node(b, core, address, id)
-    }, loc="src/sfpages/accounts.mbt:2416:10@stillfail")
+    }, loc="src/sfpages/accounts.mbt:2417:10@stillfail")
     sf::capped_node(body, fn() { pf_models_most }, fn(col) {
-      sf::style_node(col, fn() { pf_model_rows.then(pf_models_foot()) }, loc="src/sfpages/accounts.mbt:2421:7@stillfail")
+      sf::style_node(col, fn() { pf_model_rows.then(pf_models_foot()) }, loc="src/sfpages/accounts.mbt:2422:7@stillfail")
       col.each(shown_series, fn(s) { s.0 }, fn(sb, s) {
         // (each row as wide as what it holds, cut short where the panel has not the room: its id's tip just past it)
-        sf::style_node(sb, fn() { pf_model_series }, loc="src/sfpages/accounts.mbt:2424:9@stillfail")
+        sf::style_node(sb, fn() { pf_model_series }, loc="src/sfpages/accounts.mbt:2425:9@stillfail")
         sb.show(at_once=true, fn() { shown_series().length() > 1 }, fn(r) {
-          sf::style_node(r, fn() { pf_series_room }, loc="src/sfpages/accounts.mbt:2426:11@stillfail")
-          sf::words_node(r, fn() { s.get().0 }, fn() { pf_series_words }, loc="src/sfpages/accounts.mbt:2427:11@stillfail") |> ignore
-        }, loc="src/sfpages/accounts.mbt:2425:12@stillfail")
+          sf::style_node(r, fn() { pf_series_room }, loc="src/sfpages/accounts.mbt:2427:11@stillfail")
+          sf::words_node(r, fn() { s.get().0 }, fn() { pf_series_words }, loc="src/sfpages/accounts.mbt:2428:11@stillfail") |> ignore
+        }, loc="src/sfpages/accounts.mbt:2426:12@stillfail")
         sb.each(fn() { s.get().1 }, fn(m) { m }, fn(row, m) {
           let m = m.untracked()
           profile_model_row_node(row, core, address, id, p, m, name, liked, named, busy)
-        }, loc="src/sfpages/accounts.mbt:2429:12@stillfail")
-      }, loc="src/sfpages/accounts.mbt:2422:11@stillfail")
+        }, loc="src/sfpages/accounts.mbt:2430:12@stillfail")
+      }, loc="src/sfpages/accounts.mbt:2423:11@stillfail")
       col.show(at_once=true, fn() { fusion() is Some(mbt_compat::MbtJson::Object(_)) }, fn(f) {
         profile_fusion_node(f, core, address, id, p, fusion, fusion_lead, named, liked, busy)
-      }, loc="src/sfpages/accounts.mbt:2434:11@stillfail")
-    }, loc="src/sfpages/accounts.mbt:2420:5@stillfail")
+      }, loc="src/sfpages/accounts.mbt:2435:11@stillfail")
+    }, loc="src/sfpages/accounts.mbt:2421:5@stillfail")
     |> ignore
-  }, loc="src/sfpages/accounts.mbt:2413:5@stillfail")
+  }, loc="src/sfpages/accounts.mbt:2414:5@stillfail")
   |> ignore
 }
 
@@ -1828,27 +1829,27 @@ fn profile_models_node(v : view::View, core : settings::Core, address : String, 
 fn profile_model_row_node(row : view::View, core : settings::Core, address : String, id : String, p : () -> Option[mbt_compat::MbtJson], m : String, name : (String) -> String, liked : (String) -> Bool, named : () -> Array[String], busy : () -> Bool) -> Unit {
   let tips = sf::panel_tips_of(row)
   let item = row.box(fn(r) {
-    sf::style_node(r, fn() { pf_model_row.then(sf::row_least_h()) }, loc="src/sfpages/accounts.mbt:2461:5@stillfail")
+    sf::style_node(r, fn() { pf_model_row.then(sf::row_least_h()) }, loc="src/sfpages/accounts.mbt:2462:5@stillfail")
     sf::check_node(r, fn() { liked(m) }, fn(on) {
       (core.call)(
         "pick.like",
         settings::obj([("station", settings::str(address)), ("of", settings::str("new")), ("model", settings::str(m)), ("liked", mbt_compat::MbtJson::boolean(on))]),
         sfbase::answer_unread,
       )
-    }, fn() { sf::t("web-main.model.likeModel", args=[("model", name(m))]) }, loc="src/sfpages/accounts.mbt:2462:5@stillfail")
+    }, fn() { sf::t("web-main.model.likeModel", args=[("model", name(m))]) }, loc="src/sfpages/accounts.mbt:2463:5@stillfail")
     let maker = signals::untracked(fn() { settings::text(settings::field(settings::field(p(), "makers"), m), "id") })
     let runtime = signals::untracked(fn() { settings::text(p(), "runtime") })
-    sf::maker_mark_node(r, maker, runtime, pf_chip_glyph, loc="src/sfpages/accounts.mbt:2476:5@stillfail") |> ignore
-    sf::words_node(r, fn() { name(m) }, fn() { pf_model_words }, loc="src/sfpages/accounts.mbt:2477:5@stillfail") |> ignore
+    sf::maker_mark_node(r, maker, runtime, pf_chip_glyph, loc="src/sfpages/accounts.mbt:2477:5@stillfail") |> ignore
+    sf::words_node(r, fn() { name(m) }, fn() { pf_model_words }, loc="src/sfpages/accounts.mbt:2478:5@stillfail") |> ignore
     r.show(at_once=true, fn() { settings::strings(p(), "added").contains(m) }, fn(x) {
       sf::icon_button_node(x, "close", fn() { sf::t("web-pages.profiles.removeModel", args=[("model", name(m))]) }, fn() {
         let label = signals::untracked(fn() { sf::t("web-pages.profiles.removeModel", args=[("model", name(m))]) })
         let rest = mbt_compat::arr_filter(signals::untracked(named), fn(y) { y != m })
         settings::act(core, label, "profile.put", settings::obj([("station", settings::str(address)), ("id", settings::str(id)), ("input", settings::obj([("models", mbt_compat::MbtJson::array(mbt_compat::arr_map(rest, settings::str)))]))]))
-      }, tips?=tips, size=pf_chip_off, icon_size=pf_chip_glyph, disabled=busy, loc="src/sfpages/accounts.mbt:2479:7@stillfail")
+      }, tips?=tips, size=pf_chip_off, icon_size=pf_chip_glyph, disabled=busy, loc="src/sfpages/accounts.mbt:2480:7@stillfail")
       |> ignore
-    }, loc="src/sfpages/accounts.mbt:2478:7@stillfail")
-  }, loc="src/sfpages/accounts.mbt:2460:18@stillfail")
+    }, loc="src/sfpages/accounts.mbt:2479:7@stillfail")
+  }, loc="src/sfpages/accounts.mbt:2461:18@stillfail")
   match tips {
     Some(layer) =>
     sf::tip_node(layer, item, fn() { m }, side=.Right, within=true, repeats=signals::untracked(fn() { name(m) == m }))
@@ -1937,35 +1938,35 @@ fn profile_fusion_node(v : view::View, core : settings::Core, address : String, 
   }
   let heading = fn(parent : view::View, words : String) {
     parent.box(fn(h) {
-      sf::style_node(h, fn() { pf_series_room }, loc="src/sfpages/accounts.mbt:2605:7@stillfail")
-      sf::words_node(h, fn() { sf::t(words) }, fn() { pf_series_words }, loc="src/sfpages/accounts.mbt:2606:7@stillfail") |> ignore
-    }, loc="src/sfpages/accounts.mbt:2604:12@stillfail")
+      sf::style_node(h, fn() { pf_series_room }, loc="src/sfpages/accounts.mbt:2606:7@stillfail")
+      sf::words_node(h, fn() { sf::t(words) }, fn() { pf_series_words }, loc="src/sfpages/accounts.mbt:2607:7@stillfail") |> ignore
+    }, loc="src/sfpages/accounts.mbt:2605:12@stillfail")
     |> ignore
   }
   v.show(at_once=true, fn() { !sides().is_empty() && !leads().is_empty() }, fn(sec) {
-    sf::style_node(sec, fn() { pf_model_series }, loc="src/sfpages/accounts.mbt:2611:5@stillfail")
+    sf::style_node(sec, fn() { pf_model_series }, loc="src/sfpages/accounts.mbt:2612:5@stillfail")
     sec.box(fn(h) {
-      sf::style_node(h, fn() { pf_fusion_head }, loc="src/sfpages/accounts.mbt:2613:7@stillfail")
-      sf::words_node(h, fn() { sf::t("web-pages.profiles.fusionModels") }, fn() { pf_series_words }, loc="src/sfpages/accounts.mbt:2614:7@stillfail") |> ignore
-      sf::words_node(h, fn() { sf::t("web-pages.profiles.fusionHint") }, fn() { pf_muted }, loc="src/sfpages/accounts.mbt:2615:7@stillfail") |> ignore
-    }, loc="src/sfpages/accounts.mbt:2612:9@stillfail")
+      sf::style_node(h, fn() { pf_fusion_head }, loc="src/sfpages/accounts.mbt:2614:7@stillfail")
+      sf::words_node(h, fn() { sf::t("web-pages.profiles.fusionModels") }, fn() { pf_series_words }, loc="src/sfpages/accounts.mbt:2615:7@stillfail") |> ignore
+      sf::words_node(h, fn() { sf::t("web-pages.profiles.fusionHint") }, fn() { pf_muted }, loc="src/sfpages/accounts.mbt:2616:7@stillfail") |> ignore
+    }, loc="src/sfpages/accounts.mbt:2613:9@stillfail")
     |> ignore
     sec.each(ticked, fn(t) { t.0 }, fn(row, t) {
       let (uid, display, maker_id) = t.untracked()
       let item = row.box(fn(r) {
-        sf::style_node(r, fn() { pf_model_row.then(sf::row_least_h()) }, loc="src/sfpages/accounts.mbt:2621:9@stillfail")
+        sf::style_node(r, fn() { pf_model_row.then(sf::row_least_h()) }, loc="src/sfpages/accounts.mbt:2622:9@stillfail")
         sf::check_node(r, fn() { true }, fn(on) { if !on && !signals::untracked(busy) { toggle_pair(uid, false) } }, fn() {
           display
-        }, disabled=busy, loc="src/sfpages/accounts.mbt:2622:9@stillfail")
-        sf::maker_mark_node(r, maker_id, signals::untracked(runtime), pf_chip_glyph, loc="src/sfpages/accounts.mbt:2625:9@stillfail") |> ignore
-        sf::words_node(r, fn() { display }, fn() { pf_model_words }, loc="src/sfpages/accounts.mbt:2626:9@stillfail") |> ignore
-      }, loc="src/sfpages/accounts.mbt:2620:22@stillfail")
+        }, disabled=busy, loc="src/sfpages/accounts.mbt:2623:9@stillfail")
+        sf::maker_mark_node(r, maker_id, signals::untracked(runtime), pf_chip_glyph, loc="src/sfpages/accounts.mbt:2626:9@stillfail") |> ignore
+        sf::words_node(r, fn() { display }, fn() { pf_model_words }, loc="src/sfpages/accounts.mbt:2627:9@stillfail") |> ignore
+      }, loc="src/sfpages/accounts.mbt:2621:22@stillfail")
       tip(item, uid, true)
-    }, loc="src/sfpages/accounts.mbt:2618:9@stillfail")
+    }, loc="src/sfpages/accounts.mbt:2619:9@stillfail")
     heading(sec, "web-pages.profiles.fusionLead")
     sf::radio_chip_group(sec, fn() { sf::t("web-pages.profiles.fusionLead") }, fn() { settings::text(picked_lead(), "id") }, fn(id) { fusion_lead.set(id) }, fn(chips, rg) {
-      sf::style_node(chips, fn() { pf_fusion_leads }, loc="src/sfpages/accounts.mbt:2637:9@stillfail")
-      chips.wraps(.Is(Some(pf_fusion_line_gap)), loc="src/sfpages/accounts.mbt:2638:15@stillfail") |> ignore
+      sf::style_node(chips, fn() { pf_fusion_leads }, loc="src/sfpages/accounts.mbt:2638:9@stillfail")
+      chips.wraps(.Is(Some(pf_fusion_line_gap)), loc="src/sfpages/accounts.mbt:2639:15@stillfail") |> ignore
       chips.each(leads, fn(l) { settings::text(Some(l), "id") }, fn(chip, l) {
         let lv = signals::untracked(fn() { Some(l.get()) })
         let lead_id = settings::text(lv, "id")
@@ -1975,15 +1976,15 @@ fn profile_fusion_node(v : view::View, core : settings::Core, address : String, 
         let active = fn() { settings::text(picked_lead(), "id") == lead_id }
         sf::radio_chip_item(rg, chip, fn() { lead_id }, fn() { lead_name }, fn(b) {
           profile_fusion_chip_content(b, maker_id, rt, lead_name, "", active)
-        }, loc="src/sfpages/accounts.mbt:2646:11@stillfail")
+        }, loc="src/sfpages/accounts.mbt:2647:11@stillfail")
         |> ignore
-      }, loc="src/sfpages/accounts.mbt:2639:15@stillfail")
-    }, loc="src/sfpages/accounts.mbt:2631:5@stillfail")
+      }, loc="src/sfpages/accounts.mbt:2640:15@stillfail")
+    }, loc="src/sfpages/accounts.mbt:2632:5@stillfail")
     |> ignore
     heading(sec, "web-pages.profiles.fusionSidekick")
     sec.box(fn(chips) {
-      sf::style_node(chips, fn() { pf_fusion_leads }, loc="src/sfpages/accounts.mbt:2656:7@stillfail")
-      chips.wraps(.Is(Some(pf_fusion_line_gap)), loc="src/sfpages/accounts.mbt:2657:13@stillfail") |> ignore
+      sf::style_node(chips, fn() { pf_fusion_leads }, loc="src/sfpages/accounts.mbt:2657:7@stillfail")
+      chips.wraps(.Is(Some(pf_fusion_line_gap)), loc="src/sfpages/accounts.mbt:2658:13@stillfail") |> ignore
       chips.each(sidekicks, fn(k) { k.0 }, fn(chip, k) {
         let (uid, side_name, maker_id) = k.untracked()
         let (name_part, eff_part) = match mbt_compat::str_find(side_name, " · ") {
@@ -1996,22 +1997,22 @@ fn profile_fusion_node(v : view::View, core : settings::Core, address : String, 
           if !signals::untracked(busy) {
             toggle_pair(uid, want)
           }
-        }, fn(v) { profile_fusion_chip_content(v, maker_id, rt, name_part, eff_part, on) }, disabled=busy, loc="src/sfpages/accounts.mbt:2666:17@stillfail")
+        }, fn(v) { profile_fusion_chip_content(v, maker_id, rt, name_part, eff_part, on) }, disabled=busy, loc="src/sfpages/accounts.mbt:2667:17@stillfail")
         tip(b, uid, false)
-      }, loc="src/sfpages/accounts.mbt:2658:13@stillfail")
-    }, loc="src/sfpages/accounts.mbt:2655:9@stillfail")
+      }, loc="src/sfpages/accounts.mbt:2659:13@stillfail")
+    }, loc="src/sfpages/accounts.mbt:2656:9@stillfail")
     |> ignore
-  }, loc="src/sfpages/accounts.mbt:2610:5@stillfail")
+  }, loc="src/sfpages/accounts.mbt:2611:5@stillfail")
 }
 
 ///|
 /// Content slot for a Fusion selectable chip (`radio_chip_item` / `check_chip_node`): its maker mark,
 /// its name (semibold while `on`), and optional quieter `more` (effort label).
 fn profile_fusion_chip_content(b : view::View, maker : String, runtime : String, name : String, more : String, on : () -> Bool) -> Unit {
-  sf::maker_mark_node(b, maker, runtime, pf_fusion_mark, loc="src/sfpages/accounts.mbt:2696:3@stillfail") |> ignore
-  sf::words_node(b, fn() { name }, fn() { if on() { pf_fusion_lead_words_on } else { pf_fusion_lead_words } }, loc="src/sfpages/accounts.mbt:2697:3@stillfail") |> ignore
+  sf::maker_mark_node(b, maker, runtime, pf_fusion_mark, loc="src/sfpages/accounts.mbt:2697:3@stillfail") |> ignore
+  sf::words_node(b, fn() { name }, fn() { if on() { pf_fusion_lead_words_on } else { pf_fusion_lead_words } }, loc="src/sfpages/accounts.mbt:2698:3@stillfail") |> ignore
   if more != "" {
-    sf::words_node(b, fn() { more }, fn() { pf_series_words }, loc="src/sfpages/accounts.mbt:2699:5@stillfail") |> ignore
+    sf::words_node(b, fn() { more }, fn() { pf_series_words }, loc="src/sfpages/accounts.mbt:2700:5@stillfail") |> ignore
   }
 }
 
@@ -2037,16 +2038,16 @@ fn add_model_node(b : view::View, core : settings::Core, address : String, id : 
     }
   }
   b.box(fn(r) {
-    sf::style_node(r, fn() { pf_input_row }, loc="src/sfpages/accounts.mbt:2725:5@stillfail")
+    sf::style_node(r, fn() { pf_input_row }, loc="src/sfpages/accounts.mbt:2726:5@stillfail")
     r.box(fn(g) {
-      sf::style_node(g, fn() { pf_input_grow }, in_row=true, loc="src/sfpages/accounts.mbt:2727:7@stillfail")
-      g.min_width(.Is(Some(0.0)), loc="src/sfpages/accounts.mbt:2728:9@stillfail") |> ignore
+      sf::style_node(g, fn() { pf_input_grow }, in_row=true, loc="src/sfpages/accounts.mbt:2728:7@stillfail")
+      g.min_width(.Is(Some(0.0)), loc="src/sfpages/accounts.mbt:2729:9@stillfail") |> ignore
       sf::input_node(g, f, placeholder=sf::t("web-pages.profiles.addModelPlaceholder"), shorter=[sf::t("web-mobile.profiles.addModelPlaceholder")], submitted=fn(_) { add() })
       |> ignore
-    }, loc="src/sfpages/accounts.mbt:2726:7@stillfail")
+    }, loc="src/sfpages/accounts.mbt:2727:7@stillfail")
     |> ignore
-    sf::button_node(r, fn() { sf::t("web-pages.profiles.addModel") }, add, busy=adding, disabled=fn() { mbt_compat::str_is_empty(typed()) }, loc="src/sfpages/accounts.mbt:2739:5@stillfail") |> ignore
-  }, loc="src/sfpages/accounts.mbt:2724:5@stillfail")
+    sf::button_node(r, fn() { sf::t("web-pages.profiles.addModel") }, add, busy=adding, disabled=fn() { mbt_compat::str_is_empty(typed()) }, loc="src/sfpages/accounts.mbt:2740:5@stillfail") |> ignore
+  }, loc="src/sfpages/accounts.mbt:2725:5@stillfail")
   |> ignore
 }
 

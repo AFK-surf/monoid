@@ -2,11 +2,11 @@
 // source: window.mbt
 // target: native
 // mbt2pion_commit: 469eaf61f6e45db87f86f474cca88866c2a3e6e8
-// toolchain_lock: 900bb66196e747b62a0e6a8ad9decfc7fbd052045b611f49bc75257e8e21d40b
-// source_commit: 0d0586926c8ffbbaeceb9bec11e7b80322a1b139
+// toolchain_lock: d32ba455e6ec04de2ba67b5f3e9f5aa9b1e991552e8887aefa22b9190446ca50
+// source_commit: 7c9b07d46e09b4bc722dfffe1f4566a9dc88888b
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 529f8f26735bccc1c6961adfd44302edba70ceab9dcb8c59d14833c6a65ac908
+// abi-sha256: fd3ba25d588703543ca4becd53d50933fe00e4c35e1a3fa3ce8bdd786f85592c
 
 import "mbt_compat"
 import "sf"
@@ -79,8 +79,8 @@ fn side_tab_title(f : TabFull) -> String {
     if mbt_compat::str_has_prefix(f.tab, "service:") {
       svc("android-chat.preview.service")
     } else if mbt_compat::str_has_prefix(f.tab, "file:") {
-      match (match mbt_compat::mbt_json_parse(mbt_compat::str_to_owned(mbt_compat::str_exact_view(f.tab, start=mbt_compat::utf16_len("file:")))) { Ok(__mbt_ok_25) => Some(__mbt_ok_25), Err(_) => None }) {
-        __mbt_mc_1472 => match __mbt_mc_1472 { Some(mbt_compat::MbtJson::Array(__mbt_ap_1471)) => if __mbt_ap_1471.length() == 3 { let __mbt_el_1473 = __mbt_ap_1471[0]; let __mbt_el_1474 = __mbt_ap_1471[1]; let __mbt_el_1475 = __mbt_ap_1471[2]; match (__mbt_el_1473, __mbt_el_1474, __mbt_el_1475) { (_, mbt_compat::MbtJson::String(__mbt_pb_path_1469), mbt_compat::MbtJson::String(__mbt_pb_name_1470)) => { let path = __mbt_pb_path_1469; let name = __mbt_pb_name_1470; if name != "" { name } else { path } }, _ => match __mbt_mc_1472 { _ => "" } } } else { match __mbt_mc_1472 { _ => "" } }, _ => match __mbt_mc_1472 { _ => "" } }
+      match (match mbt_compat::mbt_json_parse(mbt_compat::str_to_owned(mbt_compat::str_exact_view(f.tab, start=mbt_compat::utf16_len("file:")))) { Ok(__mbt_ok_26) => Some(__mbt_ok_26), Err(_) => None }) {
+        __mbt_mc_1494 => match __mbt_mc_1494 { Some(mbt_compat::MbtJson::Array(__mbt_ap_1493)) => if __mbt_ap_1493.length() == 3 { let __mbt_el_1495 = __mbt_ap_1493[0]; let __mbt_el_1496 = __mbt_ap_1493[1]; let __mbt_el_1497 = __mbt_ap_1493[2]; match (__mbt_el_1495, __mbt_el_1496, __mbt_el_1497) { (_, mbt_compat::MbtJson::String(__mbt_pb_path_1491), mbt_compat::MbtJson::String(__mbt_pb_name_1492)) => { let path = __mbt_pb_path_1491; let name = __mbt_pb_name_1492; if name != "" { name } else { path } }, _ => match __mbt_mc_1494 { _ => "" } } } else { match __mbt_mc_1494 { _ => "" } }, _ => match __mbt_mc_1494 { _ => "" } }
       }
     } else {
       ""
@@ -156,7 +156,7 @@ pub fn set_startup_window_owner(owner : Option[String]) -> Unit {
 /// Pure parser: extract the creation `owner` field from a `window_text` JSON payload when it describes a `screen`
 /// window (`Some(owner)` with `""` if missing; `None` for non-screen payloads or invalid JSON). Has no side effects.
 pub fn window_page_owner_of(s : String) -> Option[String] {
-  let v = match mbt_compat::mbt_json_parse(s) { Ok(__mbt_ok_26) => __mbt_ok_26, Err(_) => return Option::None }
+  let v = match mbt_compat::mbt_json_parse(s) { Ok(__mbt_ok_27) => __mbt_ok_27, Err(_) => return Option::None }
   guard v is mbt_compat::MbtJson::Object(m) else { return Option::None }
   match mbt_compat::ordered_map_get_mapkey(m, "screen") {
     Some(mbt_compat::MbtJson::Object(at)) =>
@@ -171,7 +171,7 @@ pub fn window_page_owner_of(s : String) -> Option[String] {
 ///|
 /// The page a window of its own was started to show (window_text's), None when it names none. Pure function (no side effects).
 pub fn window_page(s : String) -> Option[Page] {
-  let v = match mbt_compat::mbt_json_parse(s) { Ok(__mbt_ok_27) => __mbt_ok_27, Err(_) => return Option::None }
+  let v = match mbt_compat::mbt_json_parse(s) { Ok(__mbt_ok_28) => __mbt_ok_28, Err(_) => return Option::None }
   guard v is mbt_compat::MbtJson::Object(m) else { return Option::None }
   match mbt_compat::ordered_map_get_mapkey(m, "screen") {
     Some(mbt_compat::MbtJson::Object(at)) => {

@@ -2,12 +2,13 @@
 // source: downloads.mbt
 // target: native
 // mbt2pion_commit: 469eaf61f6e45db87f86f474cca88866c2a3e6e8
-// toolchain_lock: 900bb66196e747b62a0e6a8ad9decfc7fbd052045b611f49bc75257e8e21d40b
-// source_commit: 0d0586926c8ffbbaeceb9bec11e7b80322a1b139
+// toolchain_lock: d32ba455e6ec04de2ba67b5f3e9f5aa9b1e991552e8887aefa22b9190446ca50
+// source_commit: 7c9b07d46e09b4bc722dfffe1f4566a9dc88888b
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 529f8f26735bccc1c6961adfd44302edba70ceab9dcb8c59d14833c6a65ac908
+// abi-sha256: fd3ba25d588703543ca4becd53d50933fe00e4c35e1a3fa3ce8bdd786f85592c
 
+import "codec"
 import "hostapi"
 import "mbt_compat"
 import "settings"
@@ -100,6 +101,7 @@ pub fn downloads_reset() -> Unit {
   downloads.unread = 0
   saved_paths.clear(loc="src/sfbase/downloads.mbt:85:15@stillfail")
   saved_paths_raw.clear()
+  opens_after.clear()
   viewer_saved_reset()
 }
 
@@ -240,7 +242,7 @@ fn take_ready(src : Source, listed : Array[mbt_compat::MbtJson]) -> Unit {
   // one taken is not taken again while the list still has it ready (the core's word that it is being saved comes a
   // turn later); once it is not, it is forgotten here
   let gone = []
-  { let __mbt_mit_229 = mbt_compat::ordered_map_iter_lazy(downloads.saving); while true { match (__mbt_mit_229.next)() { Some((id, _)) => {
+  { let __mbt_mit_230 = mbt_compat::ordered_map_iter_lazy(downloads.saving); while true { match (__mbt_mit_230.next)() { Some((id, _)) => {
     if !mbt_compat::ordered_map_contains_mapkey(ready, id) {
       gone.push(id)
     }
@@ -309,6 +311,7 @@ fn save_download(src : Source, id : String, name : String, size : Double, saved_
       Option::None => ()
     }
     downloads.unread += 1
+    opens_after.remove(saved_key)
     done("")
   }
   let __mbt_cap_1_done = done; let __mbt_cap_1_failed = failed; let __mbt_cap_1_failed_said = failed_said; let __mbt_cap_1_id = id; let __mbt_cap_1_keep = keep; let __mbt_cap_1_name = name; let __mbt_cap_1_saved = saved; let __mbt_cap_1_saved_key = saved_key; let __mbt_cap_1_size = size; let __mbt_cap_1_src = src; let __mbt_cap_1_way = way; ()
@@ -409,6 +412,49 @@ pub fn reveal_here_ok(at : String, name : String) -> Bool {
 pub fn reveal_here(at : String, name : String) -> Unit {
   reveal_here_ok(at, name) |> ignore
 }
+
+///|
+/// The message's files (saved_key_chat's) handed to the system's browser once they are downloaded here
+/// (open_in_browser): one that could not be saved is let go.
+// kept across runs: put back by downloads_reset
+// moved to 00_init_order.pion: opens_after
+
+///|
+/// Whether a file on this device can be handed to the system's browser: where the device shows its own files in their
+/// folder (reveals_files) and the host's open_url takes a file's address (Windows' takes a web address only).
+pub fn opens_in_browser() -> Bool {
+  hostapi::reveals_files() && ui::platform() != 3
+}
+
+///|
+/// The `file://` address of `path` on this device, each of its parts escaped.
+pub fn file_url(path : String) -> String {
+  "file://" + mbt_compat::arr_to_array(mbt_compat::arr_map(path.split("/"), fn(p) { codec::encode_uri_component(mbt_compat::str_to_owned(p)) })).join("/")
+}
+
+///|
+fn open_file_here(at : String, name : String) -> Unit {
+  if !ui::open_url(file_url(at)) {
+    toast_later(sf::t("web-main.preview.revealGone", args=[("name", name)]))
+  }
+}
+
+///|
+/// A message's file (file_here's `station`, `key`, `name`, `size`, `path`; `title` as people read its name) opened in
+/// the system's default browser: the file itself where it is on this device, else downloaded here first (`from`:
+/// download_start's) and opened once saved. Made in a press's handler.
+pub fn open_in_browser(src : Source, station : String, key : String, name : String, size : Double, path : String, title : String, from? : mbt_compat::MbtJson) -> Unit {
+  file_here(src, station, key, name, size, path, fn(at) {
+    if at != "" {
+      open_file_here(at, title)
+    } else {
+      let saved_key = saved_key_chat(station, key, name)
+      guard saved_key != "" else { return }
+      opens_after.set(saved_key, true)
+      download_start(src, station, key, name, size, from?=from)
+    }
+  })
+}
 fn __mbt_local_save_download_next_1(__mbt_cap_1_done : (String) -> Unit, __mbt_cap_1_failed : () -> Unit, __mbt_cap_1_failed_said : String, __mbt_cap_1_id : String, __mbt_cap_1_keep : mbt_compat::Ref[Option[ui::Keep]], __mbt_cap_1_name : String, __mbt_cap_1_saved : String, __mbt_cap_1_saved_key : String, __mbt_cap_1_size : Double, __mbt_cap_1_src : Source, __mbt_cap_1_way : hostapi::KeepWay, at : Double) -> Unit {
   let p : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::string(__mbt_cap_1_id)), ("offset", mbt_compat::MbtJson::number(at)), ("length", mbt_compat::MbtJson::number(drive_part.to_double()))])
   (__mbt_cap_1_src.read_bytes)("download.read", mbt_compat::MbtJson::object(p), fn(r) {
@@ -446,11 +492,18 @@ fn __mbt_local_save_download_next_1(__mbt_cap_1_done : (String) -> Unit, __mbt_c
                 .KeptAt(at) => {
                   saved_paths_put(__mbt_cap_1_saved_key, at)
                   __mbt_cap_1_done(at)
+                  if mbt_compat::ordered_map_contains_mapkey(opens_after, __mbt_cap_1_saved_key) {
+                    opens_after.remove(__mbt_cap_1_saved_key)
+                    open_file_here(at, __mbt_cap_1_name)
+                  }
                 }
-                _ => __mbt_cap_1_done("")
+                _ => {
+                  opens_after.remove(__mbt_cap_1_saved_key)
+                  __mbt_cap_1_done("")
+                }
               }
             },
-          }, loc="src/sfbase/downloads.mbt:359:22@stillfail")
+          }, loc="src/sfbase/downloads.mbt:361:22@stillfail")
         } else {
           __mbt_local_save_download_next_1(__mbt_cap_1_done, __mbt_cap_1_failed, __mbt_cap_1_failed_said, __mbt_cap_1_id, __mbt_cap_1_keep, __mbt_cap_1_name, __mbt_cap_1_saved, __mbt_cap_1_saved_key, __mbt_cap_1_size, __mbt_cap_1_src, __mbt_cap_1_way, to)
         }

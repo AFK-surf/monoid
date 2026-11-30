@@ -2,8 +2,8 @@
 // source: profiles_scroll_test.mbt
 // target: native
 // mbt2pion_commit: 469eaf61f6e45db87f86f474cca88866c2a3e6e8
-// toolchain_lock: 900bb66196e747b62a0e6a8ad9decfc7fbd052045b611f49bc75257e8e21d40b
-// source_commit: 0d0586926c8ffbbaeceb9bec11e7b80322a1b139
+// toolchain_lock: d32ba455e6ec04de2ba67b5f3e9f5aa9b1e991552e8887aefa22b9190446ca50
+// source_commit: 7c9b07d46e09b4bc722dfffe1f4566a9dc88888b
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: fa6a2a06864247775f809597d16680f796f1b3f6f5a19cb271d296353d191ba7
@@ -32,17 +32,17 @@ test "profiles: the sidebar thumb is outside its rows, dragging it scrolls witho
   t.wheel(260.0, 200.0, 100.0)
   t.run_for(ui::scrollbar_fade_ms)
   let bar = profiles_side_bar(t)
-  { let __mbt_aa_3163 = bar.0 >= row.x + row.w; mbt_compat::assert_true(__mbt_aa_3163, "profiles_scroll_test.mbt:19") }
+  { let __mbt_aa_3321 = bar.0 >= row.x + row.w; mbt_compat::assert_true(__mbt_aa_3321, "profiles_scroll_test.mbt:19") }
   // (as far in from the panel's edge as a bar is from what holds it: what the panel holds reaches its edge, under its
   // line)
-  { let __mbt_aa_3164 = bar.0 + bar.2; let __mbt_aa_3165 = edge - ui::scroll_bar_inset; if !(__mbt_aa_3164 == __mbt_aa_3165) { panic("assert_eq failed at profiles_scroll_test.mbt:22") } }
+  { let __mbt_aa_3322 = bar.0 + bar.2; let __mbt_aa_3323 = edge - ui::scroll_bar_inset; if !(__mbt_aa_3322 == __mbt_aa_3323) { panic("assert_eq failed at profiles_scroll_test.mbt:22") } }
   let x = bar.0 + bar.2 / 2.0
   let y = bar.1 + bar.3 / 2.0
   t.move_to(x, y)
   t.drag(x, y, x, y - 80.0)
-  { let __mbt_aa_3166 = profiles_side_bar(t).1 < bar.1; mbt_compat::assert_true(__mbt_aa_3166, "profiles_scroll_test.mbt:27") }
-  { let __mbt_aa_3167 = sfdesk::wide.side_w.get(); let __mbt_aa_3168 = width; if !(__mbt_aa_3167 == __mbt_aa_3168) { panic("assert_eq failed at profiles_scroll_test.mbt:28") } }
-  { let __mbt_aa_3169 = sfdesk::wide.folded.get(); mbt_compat::assert_false(__mbt_aa_3169, "profiles_scroll_test.mbt:29") }
+  { let __mbt_aa_3324 = profiles_side_bar(t).1 < bar.1; mbt_compat::assert_true(__mbt_aa_3324, "profiles_scroll_test.mbt:27") }
+  { let __mbt_aa_3325 = sfdesk::wide.side_w.get(); let __mbt_aa_3326 = width; if !(__mbt_aa_3325 == __mbt_aa_3326) { panic("assert_eq failed at profiles_scroll_test.mbt:28") } }
+  { let __mbt_aa_3327 = sfdesk::wide.folded.get(); mbt_compat::assert_false(__mbt_aa_3327, "profiles_scroll_test.mbt:29") }
   t.drag(edge + 2.0, 200.0, edge + 62.0, 200.0)
-  { let __mbt_aa_3170 = sfdesk::wide.side_w.get(); let __mbt_aa_3171 = width + 60.0; if !(__mbt_aa_3170 == __mbt_aa_3171) { panic("assert_eq failed at profiles_scroll_test.mbt:31") } }
+  { let __mbt_aa_3328 = sfdesk::wide.side_w.get(); let __mbt_aa_3329 = width + 60.0; if !(__mbt_aa_3328 == __mbt_aa_3329) { panic("assert_eq failed at profiles_scroll_test.mbt:31") } }
 }

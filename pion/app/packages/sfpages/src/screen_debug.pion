@@ -2,11 +2,11 @@
 // source: screen_debug.mbt
 // target: native
 // mbt2pion_commit: 469eaf61f6e45db87f86f474cca88866c2a3e6e8
-// toolchain_lock: 900bb66196e747b62a0e6a8ad9decfc7fbd052045b611f49bc75257e8e21d40b
-// source_commit: 0d0586926c8ffbbaeceb9bec11e7b80322a1b139
+// toolchain_lock: d32ba455e6ec04de2ba67b5f3e9f5aa9b1e991552e8887aefa22b9190446ca50
+// source_commit: 7c9b07d46e09b4bc722dfffe1f4566a9dc88888b
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 550d5d9b2d81a7b3a8a15342eefee6a68cfa4e89ae917faec7129938732c0633
+// abi-sha256: 9ba10df97a4a8213ecc1fb43eb964cece27f5b68abcf4d703a5dc4f9dcbf05d8
 
 import "codec"
 import "dmath"
@@ -1000,7 +1000,7 @@ fn DebugLogs::took(self : DebugLogs, answer : mbt_compat::MbtJson) -> Unit {
   mbt_compat::arr_append(all, lines)
   if all.length() > debug_logs_kept {
     self.dropped += all.length() - debug_logs_kept
-    self.lines.set(({ let __mbt_sl_219 = all; mbt_compat::array_slice_clamp(__mbt_sl_219, all.length() - debug_logs_kept, __mbt_sl_219.length()) }))
+    self.lines.set(({ let __mbt_sl_222 = all; mbt_compat::array_slice_clamp(__mbt_sl_222, all.length() - debug_logs_kept, __mbt_sl_222.length()) }))
   } else if lines.length() > 0 {
     self.lines.set(all)
   }
@@ -1335,7 +1335,7 @@ fn debug_apps_open(s : ScreenSess, u : ScreenUi, from : sf::Anchor, push? : Stri
 fn debug_apps_node(v : view::View, s : ScreenSess, u : ScreenUi, d : DebugApps) -> Unit {
   sf::panel_group_node(v, fn() { "" }, fn(g) {
     g.show(at_once=true, fn() { d.apps.get() is Option::None }, fn(n) { sf::panel_note_node(n, fn() { sf::t("web-pages.screen.debug.appsLoading") }, loc="src/sfpages/screen_debug.mbt:1404:65@stillfail") }, loc="src/sfpages/screen_debug.mbt:1404:7@stillfail")
-    g.show(at_once=true, fn() { (match d.apps.get() { Some(__mbt_isa_220) => (__mbt_isa_220.length() == 0), _ => false }) && d.said.get() == "" }, fn(n) {
+    g.show(at_once=true, fn() { (match d.apps.get() { Some(__mbt_isa_223) => (__mbt_isa_223.length() == 0), _ => false }) && d.said.get() == "" }, fn(n) {
       sf::panel_note_node(n, fn() { sf::t("web-pages.screen.debug.appsNone") }, loc="src/sfpages/screen_debug.mbt:1406:7@stillfail")
     }, loc="src/sfpages/screen_debug.mbt:1405:7@stillfail")
     g.each(at_once=true, fn() { mbt_compat::arr_map(d.apps.get().unwrap_or([]), fn(a) { (settings::text(Some(a), "id"), settings::text(Some(a), "name"), settings::flag(Some(a), "running")) }) }, fn(a) { a.0 }, fn(row, a) {

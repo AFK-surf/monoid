@@ -2,8 +2,8 @@
 // source: marks_node.mbt
 // target: native
 // mbt2pion_commit: 469eaf61f6e45db87f86f474cca88866c2a3e6e8
-// toolchain_lock: 900bb66196e747b62a0e6a8ad9decfc7fbd052045b611f49bc75257e8e21d40b
-// source_commit: 0d0586926c8ffbbaeceb9bec11e7b80322a1b139
+// toolchain_lock: d32ba455e6ec04de2ba67b5f3e9f5aa9b1e991552e8887aefa22b9190446ca50
+// source_commit: 7c9b07d46e09b4bc722dfffe1f4566a9dc88888b
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 017c497e9cbb436c37052dc9691700691f1556d4a495ffdc51400e42a5fdf913
@@ -158,6 +158,7 @@ fn maker_of(maker : String, runtime : String) -> String {
       "agy" => "agy"
       "pi" => "pi"
       "copilot" => "github"
+      "kiro" => "kiro"
       _ => "anthropic"
     }
   }
@@ -171,16 +172,16 @@ pub fn origin_mark_node(parent : view::View, kind : () -> String, size : Double,
   let name = fn() { origin_mark_name(kind()) }
   parent.box(made_for=loc, fn(d) {
     d
-    .width(.Is(Some(size)), loc="src/controls/marks_node.mbt:189:6@ui")
+    .width(.Is(Some(size)), loc="src/controls/marks_node.mbt:190:6@ui")
     .height(.By(fn() {
       match mbt_compat::ordered_map_get_mapkey(drawables.v, name()) {
         Some(v) => Some(size * v.h / v.w)
         Option::None => Some(size)
       }
-    }), loc="src/controls/marks_node.mbt:190:6@ui")
-    .picture(.By(fn() { mbt_compat::ordered_map_get_mapkey(drawables.v, name()) }), loc="src/controls/marks_node.mbt:196:6@ui")
+    }), loc="src/controls/marks_node.mbt:191:6@ui")
+    .picture(.By(fn() { mbt_compat::ordered_map_get_mapkey(drawables.v, name()) }), loc="src/controls/marks_node.mbt:197:6@ui")
     |> ignore
-  }, loc="src/controls/marks_node.mbt:187:10@ui")
+  }, loc="src/controls/marks_node.mbt:188:10@ui")
 }
 
 ///|
@@ -203,23 +204,23 @@ pub fn updating_mark_node(parent : view::View, size : Double, color : () -> Int6
   let top = wmid - length / 2.0
   parent.box(made_for=loc, fn(b) {
     b
-    .width(.Is(Some(size)), loc="src/controls/marks_node.mbt:224:6@ui")
-    .height(.Is(Some(size)), loc="src/controls/marks_node.mbt:225:6@ui")
-    .lines(.By(fn() { [paint::line(paint::arc(mid, mid, 8.5 * k, from=0.0, sweep=2.0 * pi), width=stroke, color=color())] }), loc="src/controls/marks_node.mbt:226:6@ui")
+    .width(.Is(Some(size)), loc="src/controls/marks_node.mbt:225:6@ui")
+    .height(.Is(Some(size)), loc="src/controls/marks_node.mbt:226:6@ui")
+    .lines(.By(fn() { [paint::line(paint::arc(mid, mid, 8.5 * k, from=0.0, sweep=2.0 * pi), width=stroke, color=color())] }), loc="src/controls/marks_node.mbt:227:6@ui")
     |> ignore
     b.box(fn(w) {
       w
-      .over(.Is(true), loc="src/controls/marks_node.mbt:230:8@ui")
-      .width(.Is(Some(window)), loc="src/controls/marks_node.mbt:231:8@ui")
-      .height(.Is(Some(window)), loc="src/controls/marks_node.mbt:232:8@ui")
-      .offset(.Is((mid - wmid, mid - wmid)), loc="src/controls/marks_node.mbt:233:8@ui")
-      .radius(.Is(window / 2.0), loc="src/controls/marks_node.mbt:234:8@ui")
-      .clips(.Is(true), loc="src/controls/marks_node.mbt:235:8@ui")
+      .over(.Is(true), loc="src/controls/marks_node.mbt:231:8@ui")
+      .width(.Is(Some(window)), loc="src/controls/marks_node.mbt:232:8@ui")
+      .height(.Is(Some(window)), loc="src/controls/marks_node.mbt:233:8@ui")
+      .offset(.Is((mid - wmid, mid - wmid)), loc="src/controls/marks_node.mbt:234:8@ui")
+      .radius(.Is(window / 2.0), loc="src/controls/marks_node.mbt:235:8@ui")
+      .clips(.Is(true), loc="src/controls/marks_node.mbt:236:8@ui")
       |> ignore
       w.box(fn(a) {
         a
-        .width(.Is(Some(window)), loc="src/controls/marks_node.mbt:239:10@ui")
-        .height(.Is(Some(window + pitch)), loc="src/controls/marks_node.mbt:240:10@ui")
+        .width(.Is(Some(window)), loc="src/controls/marks_node.mbt:240:10@ui")
+        .height(.Is(Some(window + pitch)), loc="src/controls/marks_node.mbt:241:10@ui")
         .lines(.By(fn() {
           let ink = color()
           let lines = arrow(top, ink)
@@ -228,20 +229,20 @@ pub fn updating_mark_node(parent : view::View, size : Double, color : () -> Int6
             lines.push(next[i])
           }
           lines
-        }), loc="src/controls/marks_node.mbt:241:10@ui")
+        }), loc="src/controls/marks_node.mbt:242:10@ui")
         .offset(.By(fn() {
           let f = a.cycle(updating_rise_ms)
           let g = if f <= updating_stand { 0.0 } else { (f - updating_stand) / (1.0 - updating_stand) }
           let h = 2.0 - 2.0 * g
           let eased = if g < 0.5 { 4.0 * g * g * g } else { 1.0 - h * h * h / 2.0 }
           (0.0, -eased * pitch)
-        }), loc="src/controls/marks_node.mbt:250:10@ui")
+        }), loc="src/controls/marks_node.mbt:251:10@ui")
         |> ignore
-      }, loc="src/controls/marks_node.mbt:237:9@ui")
+      }, loc="src/controls/marks_node.mbt:238:9@ui")
       |> ignore
-    }, loc="src/controls/marks_node.mbt:228:7@ui")
+    }, loc="src/controls/marks_node.mbt:229:7@ui")
     |> ignore
-  }, loc="src/controls/marks_node.mbt:222:10@ui")
+  }, loc="src/controls/marks_node.mbt:223:10@ui")
   |> ignore
 }
 
@@ -254,8 +255,8 @@ pub fn icon_inks_node(parent : view::View, name : String, size : Double, inks : 
   parent.box(made_for=loc, fn(v) {
     made.v = Some(v)
     v
-    .width(.Is(Some(size)), loc="src/controls/marks_node.mbt:281:6@ui")
-    .height(.Is(Some(size)), loc="src/controls/marks_node.mbt:282:6@ui")
+    .width(.Is(Some(size)), loc="src/controls/marks_node.mbt:282:6@ui")
+    .height(.Is(Some(size)), loc="src/controls/marks_node.mbt:283:6@ui")
     .shapes(.By(fn() {
       let out : Array[paint::Shape] = []
       for p in inks(v) {
@@ -265,9 +266,9 @@ pub fn icon_inks_node(parent : view::View, name : String, size : Double, inks : 
         }
       }
       out
-    }), loc="src/controls/marks_node.mbt:283:6@ui")
+    }), loc="src/controls/marks_node.mbt:284:6@ui")
     |> ignore
-  }, loc="src/controls/marks_node.mbt:278:10@ui")
+  }, loc="src/controls/marks_node.mbt:279:10@ui")
   |> ignore
   mbt_compat::opt_unwrap(made.v)
 }
@@ -281,16 +282,16 @@ pub fn provider_logo_node(parent : view::View, runtime : String, kind : String, 
   if kind == "opencode-go" || mark == "opencode" {
     // (OpenCodeMark: a frame half as wide as its size and two thirds as high)
     return parent.box(made_for=loc, fn(b) {
-      b.width(.Is(Some(size)), loc="src/controls/marks_node.mbt:315:9@ui").height(.Is(Some(size)), loc="src/controls/marks_node.mbt:315:31@ui").lines_up(.Is(Some(.Middle)), loc="src/controls/marks_node.mbt:315:54@ui").lies_along(.Is(.Middle), loc="src/controls/marks_node.mbt:315:81@ui") |> ignore
+      b.width(.Is(Some(size)), loc="src/controls/marks_node.mbt:316:9@ui").height(.Is(Some(size)), loc="src/controls/marks_node.mbt:316:31@ui").lines_up(.Is(Some(.Middle)), loc="src/controls/marks_node.mbt:316:54@ui").lies_along(.Is(.Middle), loc="src/controls/marks_node.mbt:316:81@ui") |> ignore
       b.box(fn(f) {
-        style_node(f, fn() { opencode_frame }, loc="src/controls/marks_node.mbt:317:9@ui")
-        f.width(.Is(Some(size * opencode_w)), loc="src/controls/marks_node.mbt:318:11@ui").height(.Is(Some(size * opencode_h)), loc="src/controls/marks_node.mbt:318:46@ui") |> ignore
-      }, loc="src/controls/marks_node.mbt:316:9@ui")
+        style_node(f, fn() { opencode_frame }, loc="src/controls/marks_node.mbt:318:9@ui")
+        f.width(.Is(Some(size * opencode_w)), loc="src/controls/marks_node.mbt:319:11@ui").height(.Is(Some(size * opencode_h)), loc="src/controls/marks_node.mbt:319:46@ui") |> ignore
+      }, loc="src/controls/marks_node.mbt:317:9@ui")
       |> ignore
-    }, loc="src/controls/marks_node.mbt:314:19@ui")
+    }, loc="src/controls/marks_node.mbt:315:19@ui")
   }
   if kind == "env" {
-    return icon_node(parent, "sliders", size, .By(fn() { theme().p.text }), loc="src/controls/marks_node.mbt:324:12@ui")
+    return icon_node(parent, "sliders", size, .By(fn() { theme().p.text }), loc="src/controls/marks_node.mbt:325:12@ui")
   }
   let maker = if kind == "api-provider" || kind == "service" {
     mark
@@ -305,13 +306,14 @@ pub fn provider_logo_node(parent : view::View, runtime : String, kind : String, 
       "hermes" => "hermes"
       "agy" => "agy"
       "pi" => "pi"
+      "kiro" => "kiro"
       _ => ""
     }
   }
   if maker == "" || !has_drawable("maker_" + maker.replace("-", "_")) {
-    icon_node(parent, "plug", size, .By(fn() { theme().p.text }), loc="src/controls/marks_node.mbt:343:5@ui")
+    icon_node(parent, "plug", size, .By(fn() { theme().p.text }), loc="src/controls/marks_node.mbt:345:5@ui")
   } else {
-    maker_mark_node(parent, maker, runtime, size, loc="src/controls/marks_node.mbt:345:5@ui")
+    maker_mark_node(parent, maker, runtime, size, loc="src/controls/marks_node.mbt:347:5@ui")
   }
 }
 
@@ -326,5 +328,5 @@ pub fn tool_mark_node(parent : view::View, mark : String, size : Double, loc~ : 
     return
   }
   let ink = ink_tools.contains(mark)
-  drawable_node(parent, name, size, tint=fn() { if ink { Some(theme().p.text) } else { Option::None } }, loc="src/controls/marks_node.mbt:360:3@ui") |> ignore
+  drawable_node(parent, name, size, tint=fn() { if ink { Some(theme().p.text) } else { Option::None } }, loc="src/controls/marks_node.mbt:362:3@ui") |> ignore
 }

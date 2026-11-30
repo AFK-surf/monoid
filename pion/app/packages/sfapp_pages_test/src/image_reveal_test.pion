@@ -2,8 +2,8 @@
 // source: image_reveal_test.mbt
 // target: native
 // mbt2pion_commit: 469eaf61f6e45db87f86f474cca88866c2a3e6e8
-// toolchain_lock: 900bb66196e747b62a0e6a8ad9decfc7fbd052045b611f49bc75257e8e21d40b
-// source_commit: 0d0586926c8ffbbaeceb9bec11e7b80322a1b139
+// toolchain_lock: d32ba455e6ec04de2ba67b5f3e9f5aa9b1e991552e8887aefa22b9190446ca50
+// source_commit: 7c9b07d46e09b4bc722dfffe1f4566a9dc88888b
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: fa6a2a06864247775f809597d16680f796f1b3f6f5a19cb271d296353d191ba7
@@ -33,10 +33,10 @@ test "a message's image as the web's: what it waits on until decoded; then brush
   let began = t.time()
   // half way: frosted over (its blur going), part of it still waiting under the edge
   t.run_for(reveal_ms / 2.0 - (t.time() - began))
-  { let __mbt_aa_2230 = t.drawn_glass().length() > 0; let __mbt_aa_2231 : String = "blurred on its way"; if !(__mbt_aa_2230) { panic("assertion failed at image_reveal_test.mbt:27: " + __mbt_aa_2231) } }
+  { let __mbt_aa_2325 = t.drawn_glass().length() > 0; let __mbt_aa_2326 : String = "blurred on its way"; if !(__mbt_aa_2325) { panic("assertion failed at image_reveal_test.mbt:27: " + __mbt_aa_2326) } }
   // in: as it is, nothing over it
   t.run_for(began + reveal_ms + 1.0 - t.time())
-  { let __mbt_aa_2232 = t.drawn_glass().length(); let __mbt_aa_2233 = 0; if !(__mbt_aa_2232 == __mbt_aa_2233) { panic("assert_eq failed at image_reveal_test.mbt:30") } }
+  { let __mbt_aa_2327 = t.drawn_glass().length(); let __mbt_aa_2328 = 0; if !(__mbt_aa_2327 == __mbt_aa_2328) { panic("assert_eq failed at image_reveal_test.mbt:30") } }
 }
 
 ///|
@@ -57,9 +57,9 @@ test "a message's image already decoded as it is first shown comes as it is" {
   t.frame()
   shown.set(true)
   t.frame()
-  { let __mbt_aa_2234 = t.drawn_glass().length(); let __mbt_aa_2235 = 0; if !(__mbt_aa_2234 == __mbt_aa_2235) { panic("assert_eq failed at image_reveal_test.mbt:58") } }
+  { let __mbt_aa_2329 = t.drawn_glass().length(); let __mbt_aa_2330 = 0; if !(__mbt_aa_2329 == __mbt_aa_2330) { panic("assert_eq failed at image_reveal_test.mbt:58") } }
   t.run_for(reveal_ms / 2.0)
-  { let __mbt_aa_2236 = t.drawn_glass().length(); let __mbt_aa_2237 = 0; if !(__mbt_aa_2236 == __mbt_aa_2237) { panic("assert_eq failed at image_reveal_test.mbt:60") } }
+  { let __mbt_aa_2331 = t.drawn_glass().length(); let __mbt_aa_2332 = 0; if !(__mbt_aa_2331 == __mbt_aa_2332) { panic("assert_eq failed at image_reveal_test.mbt:60") } }
 }
 
 ///|
@@ -72,9 +72,9 @@ test "a message's image the device had comes as it is once decoded, not brushed 
   t.frame()
   // decoded by the next frame: as it is from then
   t.frame()
-  { let __mbt_aa_2238 = t.drawn_glass().length(); let __mbt_aa_2239 = 0; if !(__mbt_aa_2238 == __mbt_aa_2239) { panic("assert_eq failed at image_reveal_test.mbt:80") } }
+  { let __mbt_aa_2333 = t.drawn_glass().length(); let __mbt_aa_2334 = 0; if !(__mbt_aa_2333 == __mbt_aa_2334) { panic("assert_eq failed at image_reveal_test.mbt:80") } }
   t.run_for(reveal_ms / 2.0)
-  { let __mbt_aa_2240 = t.drawn_glass().length(); let __mbt_aa_2241 = 0; if !(__mbt_aa_2240 == __mbt_aa_2241) { panic("assert_eq failed at image_reveal_test.mbt:82") } }
+  { let __mbt_aa_2335 = t.drawn_glass().length(); let __mbt_aa_2336 = 0; if !(__mbt_aa_2335 == __mbt_aa_2336) { panic("assert_eq failed at image_reveal_test.mbt:82") } }
 }
 
 ///|
@@ -88,10 +88,10 @@ test "a message's image of a message not new while the chat shows: what it waits
   // decoded by the next frame: whole from then, its size its own, nothing laid over it
   t.frame()
   let pics = mbt_compat::arr_filter(t.drawn_images(), fn(i) { i[8] > 0.0 })
-  { let __mbt_aa_2242 = pics.length(); let __mbt_aa_2243 = 1; if !(__mbt_aa_2242 == __mbt_aa_2243) { panic("assert_eq failed at image_reveal_test.mbt:103") } }
-  { let __mbt_aa_2244 = (pics[0][2], pics[0][3]); let __mbt_aa_2245 = (300.0, 200.0); if !(__mbt_aa_2244 == __mbt_aa_2245) { panic("assert_eq failed at image_reveal_test.mbt:104") } }
-  { let __mbt_aa_2246 = t.drawn_glass().length(); let __mbt_aa_2247 = 0; if !(__mbt_aa_2246 == __mbt_aa_2247) { panic("assert_eq failed at image_reveal_test.mbt:105") } }
+  { let __mbt_aa_2337 = pics.length(); let __mbt_aa_2338 = 1; if !(__mbt_aa_2337 == __mbt_aa_2338) { panic("assert_eq failed at image_reveal_test.mbt:103") } }
+  { let __mbt_aa_2339 = (pics[0][2], pics[0][3]); let __mbt_aa_2340 = (300.0, 200.0); if !(__mbt_aa_2339 == __mbt_aa_2340) { panic("assert_eq failed at image_reveal_test.mbt:104") } }
+  { let __mbt_aa_2341 = t.drawn_glass().length(); let __mbt_aa_2342 = 0; if !(__mbt_aa_2341 == __mbt_aa_2342) { panic("assert_eq failed at image_reveal_test.mbt:105") } }
   t.run_for(reveal_ms / 2.0)
-  { let __mbt_aa_2248 = t.drawn_glass().length(); let __mbt_aa_2249 = 0; if !(__mbt_aa_2248 == __mbt_aa_2249) { panic("assert_eq failed at image_reveal_test.mbt:107") } }
-  { let __mbt_aa_2250 = mbt_compat::arr_filter(t.drawn_images(), fn(i) { i[8] > 0.0 }).length(); let __mbt_aa_2251 = 1; if !(__mbt_aa_2250 == __mbt_aa_2251) { panic("assert_eq failed at image_reveal_test.mbt:108") } }
+  { let __mbt_aa_2343 = t.drawn_glass().length(); let __mbt_aa_2344 = 0; if !(__mbt_aa_2343 == __mbt_aa_2344) { panic("assert_eq failed at image_reveal_test.mbt:107") } }
+  { let __mbt_aa_2345 = mbt_compat::arr_filter(t.drawn_images(), fn(i) { i[8] > 0.0 }).length(); let __mbt_aa_2346 = 1; if !(__mbt_aa_2345 == __mbt_aa_2346) { panic("assert_eq failed at image_reveal_test.mbt:108") } }
 }

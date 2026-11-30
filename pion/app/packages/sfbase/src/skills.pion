@@ -2,11 +2,11 @@
 // source: skills.mbt
 // target: native
 // mbt2pion_commit: 469eaf61f6e45db87f86f474cca88866c2a3e6e8
-// toolchain_lock: 900bb66196e747b62a0e6a8ad9decfc7fbd052045b611f49bc75257e8e21d40b
-// source_commit: 0d0586926c8ffbbaeceb9bec11e7b80322a1b139
+// toolchain_lock: d32ba455e6ec04de2ba67b5f3e9f5aa9b1e991552e8887aefa22b9190446ca50
+// source_commit: 7c9b07d46e09b4bc722dfffe1f4566a9dc88888b
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 529f8f26735bccc1c6961adfd44302edba70ceab9dcb8c59d14833c6a65ac908
+// abi-sha256: fd3ba25d588703543ca4becd53d50933fe00e4c35e1a3fa3ce8bdd786f85592c
 
 import "mbt_compat"
 import "settings"
@@ -361,6 +361,7 @@ pub fn skills_runtime_label(runtime : String) -> String {
     "hermes" => "Hermes"
     "dsh" => "DSH"
     "pi" => "Pi"
+    "kiro" => "Kiro"
     _ => ""
   }
 }
@@ -372,7 +373,7 @@ pub fn skills_badge_cut(name : String) -> String {
   let most = 12 // in half-widths
   let wide = fn(ch : Char) { if ch.to_int() < 0x2E80 { 1 } else { 2 } }
   let mut used = 0
-  { let __mbt_s_360 = name; let __mbt_sn_360 = mbt_compat::str_byte_len(__mbt_s_360); let mut __mbt_sp_360 = 0; while __mbt_sp_360 < __mbt_sn_360 { let (__mbt_ch_360, __mbt_spn_360) = mbt_compat::str_cursor_step(__mbt_s_360, __mbt_sp_360); __mbt_sp_360 = __mbt_spn_360; let ch = __mbt_ch_360;
+  { let __mbt_s_361 = name; let __mbt_sn_361 = mbt_compat::str_byte_len(__mbt_s_361); let mut __mbt_sp_361 = 0; while __mbt_sp_361 < __mbt_sn_361 { let (__mbt_ch_361, __mbt_spn_361) = mbt_compat::str_cursor_step(__mbt_s_361, __mbt_sp_361); __mbt_sp_361 = __mbt_spn_361; let ch = __mbt_ch_361;
     used += wide(ch)
   } }
   if used <= most {
@@ -381,7 +382,7 @@ pub fn skills_badge_cut(name : String) -> String {
   // what fits beside the `…` (one wide letter)
   let out = StringBuilder()
   let mut kept = 0
-  { let __mbt_s_369 = name; let __mbt_sn_369 = mbt_compat::str_byte_len(__mbt_s_369); let mut __mbt_sp_369 = 0; while __mbt_sp_369 < __mbt_sn_369 { let (__mbt_ch_369, __mbt_spn_369) = mbt_compat::str_cursor_step(__mbt_s_369, __mbt_sp_369); __mbt_sp_369 = __mbt_spn_369; let ch = __mbt_ch_369;
+  { let __mbt_s_370 = name; let __mbt_sn_370 = mbt_compat::str_byte_len(__mbt_s_370); let mut __mbt_sp_370 = 0; while __mbt_sp_370 < __mbt_sn_370 { let (__mbt_ch_370, __mbt_spn_370) = mbt_compat::str_cursor_step(__mbt_s_370, __mbt_sp_370); __mbt_sp_370 = __mbt_spn_370; let ch = __mbt_ch_370;
     if kept + wide(ch) + 2 > most {
       break
     }

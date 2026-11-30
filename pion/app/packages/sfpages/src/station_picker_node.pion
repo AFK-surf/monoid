@@ -2,11 +2,11 @@
 // source: station_picker_node.mbt
 // target: native
 // mbt2pion_commit: 469eaf61f6e45db87f86f474cca88866c2a3e6e8
-// toolchain_lock: 900bb66196e747b62a0e6a8ad9decfc7fbd052045b611f49bc75257e8e21d40b
-// source_commit: 0d0586926c8ffbbaeceb9bec11e7b80322a1b139
+// toolchain_lock: d32ba455e6ec04de2ba67b5f3e9f5aa9b1e991552e8887aefa22b9190446ca50
+// source_commit: 7c9b07d46e09b4bc722dfffe1f4566a9dc88888b
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 550d5d9b2d81a7b3a8a15342eefee6a68cfa4e89ae917faec7129938732c0633
+// abi-sha256: 9ba10df97a4a8213ecc1fb43eb964cece27f5b68abcf4d703a5dc4f9dcbf05d8
 
 import "mbt_compat"
 import "settings"
@@ -756,7 +756,7 @@ fn sp_search_node(parent : view::View, list : StationPickList, role : StationPic
 /// table.
 fn sp_wide_table_node(body : view::View, list : StationPickList, role : StationPickRole, pill~ : (view::View) -> Unit) -> Unit {
   let tips = body.lent(sf::panel_tips_lent)
-  let __mbt_ds_296 = list; let entries = __mbt_ds_296.entries; let entry_by_key = __mbt_ds_296.entry_by_key; let busy = __mbt_ds_296.busy; let visible_keys = __mbt_ds_296.visible_keys; let sort = __mbt_ds_296.sort
+  let __mbt_ds_299 = list; let entries = __mbt_ds_299.entries; let entry_by_key = __mbt_ds_299.entry_by_key; let busy = __mbt_ds_299.busy; let visible_keys = __mbt_ds_299.visible_keys; let sort = __mbt_ds_299.sort
   let toggle_sort = fn(col : String) { list.toggle_sort(col) }
   // Top bar: full-width search + optional pill
   body.box(fn(top) {
@@ -926,7 +926,7 @@ fn sp_wide_table_node(body : view::View, list : StationPickList, role : StationP
 /// Narrow layout (`room.width() < 560pt`): top search bar, what `head` puts first while nothing is searched, and the
 /// compact two-line station list.
 fn sp_narrow_drawer_node(body : view::View, list : StationPickList, role : StationPickRole, head~ : Option[(view::View) -> Unit]) -> Unit {
-  let __mbt_ds_297 = list; let entries = __mbt_ds_297.entries; let busy = __mbt_ds_297.busy; let visible_indices = __mbt_ds_297.visible_indices
+  let __mbt_ds_300 = list; let entries = __mbt_ds_300.entries; let busy = __mbt_ds_300.busy; let visible_indices = __mbt_ds_300.visible_indices
   body.box(fn(sb) {
     sf::style_node(sb, fn() { sp_narrow_search_wrap.then(sf::panel_field_in_node(sb)) }, loc="src/sfpages/station_picker_node.mbt:1039:5@stillfail")
     sp_search_node(sb, list, role, fn() { sf::t("web-main.newChat.stationSearch") })

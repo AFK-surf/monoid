@@ -2,11 +2,11 @@
 // source: share_senren_chibi.mbt
 // target: native
 // mbt2pion_commit: 469eaf61f6e45db87f86f474cca88866c2a3e6e8
-// toolchain_lock: 900bb66196e747b62a0e6a8ad9decfc7fbd052045b611f49bc75257e8e21d40b
-// source_commit: 0d0586926c8ffbbaeceb9bec11e7b80322a1b139
+// toolchain_lock: d32ba455e6ec04de2ba67b5f3e9f5aa9b1e991552e8887aefa22b9190446ca50
+// source_commit: 7c9b07d46e09b4bc722dfffe1f4566a9dc88888b
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 550d5d9b2d81a7b3a8a15342eefee6a68cfa4e89ae917faec7129938732c0633
+// abi-sha256: 9ba10df97a4a8213ecc1fb43eb964cece27f5b68abcf4d703a5dc4f9dcbf05d8
 
 import "mbt_compat"
 import "paint"
@@ -1141,8 +1141,8 @@ fn parfait_short(name : String) -> String {
 fn parfait_glass(bands : Array[(Double, Double)]) -> Array[paint::Shape] {
   let k = parfait_k
   let inner = match sb_path(parfait_inner, 1.0, 0.0, 0.0) {
-    __mbt_ap_246 if __mbt_ap_246.length() >= 1 && (match __mbt_ap_246[0] { o => true, _ => false }) => match __mbt_ap_246[0] { o => o.0, _ => panic("unreachable") }
-    __mbt_ap_247 if __mbt_ap_247.length() == 0 => []
+    __mbt_ap_249 if __mbt_ap_249.length() >= 1 && (match __mbt_ap_249[0] { o => true, _ => false }) => match __mbt_ap_249[0] { o => o.0, _ => panic("unreachable") }
+    __mbt_ap_250 if __mbt_ap_250.length() == 0 => []
     _ => panic("unreachable")
   }
   let out : Array[paint::Shape] = []
@@ -1228,8 +1228,8 @@ fn parfait_wave(pts : Array[Double], y : Double) -> Unit {
 /// The dotted leads from the glass's edge (by its rim) to each kind's label: across a little, then to the label's middle.
 fn parfait_leads(spots : Array[(Double, Double, Double)]) -> Array[paint::Shape] {
   let rim = match sb_path(parfait_rim, 1.0, 0.0, 0.0) {
-    __mbt_ap_248 if __mbt_ap_248.length() >= 1 && (match __mbt_ap_248[0] { o => true, _ => false }) => match __mbt_ap_248[0] { o => o.0, _ => panic("unreachable") }
-    __mbt_ap_249 if __mbt_ap_249.length() == 0 => []
+    __mbt_ap_251 if __mbt_ap_251.length() >= 1 && (match __mbt_ap_251[0] { o => true, _ => false }) => match __mbt_ap_251[0] { o => o.0, _ => panic("unreachable") }
+    __mbt_ap_252 if __mbt_ap_252.length() == 0 => []
     _ => panic("unreachable")
   }
   let out : Array[paint::Shape] = []

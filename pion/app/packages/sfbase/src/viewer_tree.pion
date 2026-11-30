@@ -2,11 +2,11 @@
 // source: viewer_tree.mbt
 // target: native
 // mbt2pion_commit: 469eaf61f6e45db87f86f474cca88866c2a3e6e8
-// toolchain_lock: 900bb66196e747b62a0e6a8ad9decfc7fbd052045b611f49bc75257e8e21d40b
-// source_commit: 0d0586926c8ffbbaeceb9bec11e7b80322a1b139
+// toolchain_lock: d32ba455e6ec04de2ba67b5f3e9f5aa9b1e991552e8887aefa22b9190446ca50
+// source_commit: 7c9b07d46e09b4bc722dfffe1f4566a9dc88888b
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 529f8f26735bccc1c6961adfd44302edba70ceab9dcb8c59d14833c6a65ac908
+// abi-sha256: fd3ba25d588703543ca4becd53d50933fe00e4c35e1a3fa3ce8bdd786f85592c
 
 import "codec"
 import "hostapi"
@@ -302,7 +302,7 @@ fn image_layer(n : view::View, src : Source, vw : Viewer, stage : () -> (Double,
     // for it here, its thumbnail none)
     ((w, h + n.keyboard_inset()), if vw.played() { (0.0, 0.0) } else { vw.natural_size(src) }, vw.bar_over(w), marks_foot_over())
   }, fn(told) {
-    let (__mbt_tup_1460, __mbt_tup_1461, bar, foot) = told; let (bw, bh) = __mbt_tup_1460; let (nw, nh) = __mbt_tup_1461
+    let (__mbt_tup_1482, __mbt_tup_1483, bar, foot) = told; let (bw, bh) = __mbt_tup_1482; let (nw, nh) = __mbt_tup_1483
     let at = n.cause_at()
     vw.zoom.boxed(bw, bh, at=at)
     vw.zoom.under_bars(bar, foot, at=at)
@@ -625,7 +625,7 @@ fn image_layer(n : view::View, src : Source, vw : Viewer, stage : () -> (Double,
       // (a film's or a song's: its name and its actions there, close, 全屏 and download (vf_native_media), as wide as
       // its player is laid out; filling the window, none: the bars put away, its name none either)
       Some(v) if vw.played() => {
-        let __mbt_ds_1462 = v; let full = __mbt_ds_1462.full; let width = __mbt_ds_1462.width
+        let __mbt_ds_1484 = v; let full = __mbt_ds_1484.full; let width = __mbt_ds_1484.width
         if sf::native_over_up(if full { "" } else { vw.file.name }, alive=fn() { vw.up_still() }, owner="viewer", over=2) &&
         !full {
           vf_native_media(vw, ui::current(), src, width)
@@ -1138,7 +1138,7 @@ fn Viewer::pinch_now(self : Viewer) -> (Double, Double, Double) {
   if ps.length() < 2 {
     return (0.0, 0.0, 0.0)
   }
-  let (__mbt_tup_1463, __mbt_tup_1464) = (ps[0], ps[1]); let (x1, y1) = __mbt_tup_1463; let (x2, y2) = __mbt_tup_1464
+  let (__mbt_tup_1485, __mbt_tup_1486) = (ps[0], ps[1]); let (x1, y1) = __mbt_tup_1485; let (x2, y2) = __mbt_tup_1486
   ((x1 + x2) / 2.0, (y1 + y2) / 2.0, ((x1 - x2) * (x1 - x2) + (y1 - y2) * (y1 - y2)).sqrt())
 }
 
@@ -2264,8 +2264,8 @@ fn film_shared(n : view::View, src : Source, vw : Viewer) -> () -> Bool {
           if settings::flag(dl, "active") {
             Some(settings::number(dl, "progress"))
           } else {
-            { let __mbt_scrut_1465 = (keeping_of(src, vw.station, vw.key, vw.name)); match __mbt_scrut_1465 {
-              Option::Some(_) => { let kept = __mbt_scrut_1465; Some(settings::number(kept, "progress")) }
+            { let __mbt_scrut_1487 = (keeping_of(src, vw.station, vw.key, vw.name)); match __mbt_scrut_1487 {
+              Option::Some(_) => { let kept = __mbt_scrut_1487; Some(settings::number(kept, "progress")) }
               Option::None => Option::None
             } }
           }
@@ -2355,7 +2355,7 @@ fn viewer_player(n : view::View, src : Source, vw : Viewer) -> Unit {
           let (top, foot) = sf::player_room(w)
           ((w, h - top - foot), vw.video_natural(src))
         }, fn(told) {
-          let (__mbt_tup_1466, __mbt_tup_1467) = told; let (bw, bh) = __mbt_tup_1466; let (nw, nh) = __mbt_tup_1467
+          let (__mbt_tup_1488, __mbt_tup_1489) = told; let (bw, bh) = __mbt_tup_1488; let (nw, nh) = __mbt_tup_1489
           let at = s.cause_at()
           vw.vzoom.boxed(bw, bh, at=at)
           if nw > 0.0 && nh > 0.0 {
