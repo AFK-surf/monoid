@@ -376,6 +376,9 @@ test("cancel, a signed-out account, an expired sign-in and a spent quota", async
   // Its spent quota after the turn's own words (2026-11-24): a spent account, not the agent's last words.
   assert.equal(noticeFailure("⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 56m33s."), "rate_limit");
   assert.equal(noticeFailure("All 7 lines are still running.\n⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 4h46m59s.\n"), "rate_limit");
+  // FB-91: third-party model quota reached (single line or after partial output).
+  assert.equal(noticeFailure("⚠ Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 51h30m25s."), "rate_limit");
+  assert.equal(noticeFailure("Checked the build log.\n⚠ Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 51h30m25s.\n"), "rate_limit");
 });
 
 // FB-80: `agy acp` stuck in a request upstream (46 minutes on streamGenerateContent at 0% CPU) never read 停止, and its

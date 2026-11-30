@@ -393,7 +393,8 @@ pub fn notice_failure(said : String) -> String? {
   if lower.has_prefix("\u{26a0} verification required") {
     return Some("auth")
   }
-  if lower.has_prefix("\u{26a0} individual quota reached") {
+  if lower.has_prefix("\u{26a0} individual quota reached") ||
+    lower.has_prefix("\u{26a0} third-party quota reached") {
     // (agy.ts `AGY_QUOTA_REACHED`: its spent quota, even after the turn's own text)
     return Some(classify("agy", last))
   }
