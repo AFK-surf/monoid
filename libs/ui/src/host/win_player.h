@@ -20,6 +20,7 @@
 
 #include <audioclient.h>
 #include <d3d11.h>
+#include <dwmapi.h>
 #include <dxgi1_2.h>
 #include <mfapi.h>
 #include <mferror.h>
@@ -32,14 +33,20 @@
 #pragma comment(lib, "mfreadwrite.lib")
 #pragma comment(lib, "mfuuid.lib")
 #pragma comment(lib, "d3d11.lib")
+#pragma comment(lib, "dwmapi.lib")
 #pragma comment(lib, "dxgi.lib")
+
+static inline size_t win_min_sz(size_t a, size_t b) { return a < b ? a : b; }
+static inline uint64_t win_min_u64(uint64_t a, uint64_t b) { return a < b ? a : b; }
 
 static DWORD win_player_ui_tid = 0;
 static bool win_player_mf_started = false;
 static ComPtr<IMFDXGIDeviceManager> win_player_dxgi_mgr;
 static int win_player_dxgi_state = 0;  // 0 unchecked, 1 available, -1 software-only
 static int win_player_audio_state = 0; // 0 unchecked, 1 has endpoint, -1 headless/no audio device
-static UINT_PTR win_player_timer_id = 0;
+static HANDLE win_player_pacer_stop = NULL;
+static HANDLE win_player_pacer_thread = NULL;
+static volatile LONG win_player_tick_pending = 0;
 
 static bool win_player_ensure_mf(void) {
   if (!win_player_ui_tid) win_player_ui_tid = GetCurrentThreadId();
@@ -247,7 +254,7 @@ struct WinMediaCache {
       if (!SetFilePointerEx(file, pos, NULL, FILE_BEGIN)) return false;
       size_t done = 0;
       while (done < n) {
-        DWORD chunk = (DWORD)(std::min)<size_t>(n - done, 64u * 1024u * 1024u);
+        DWORD chunk = (DWORD)win_min_sz(n - done, 64u * 1024u * 1024u);
         DWORD wrote = 0;
         if (!WriteFile(file, data + done, chunk, &wrote, NULL) || wrote == 0) return false;
         done += wrote;
@@ -268,7 +275,7 @@ struct WinMediaCache {
       if (!SetFilePointerEx(file, pos, NULL, FILE_BEGIN)) return 0;
       size_t done = 0;
       while (done < n) {
-        DWORD chunk = (DWORD)(std::min)<size_t>(n - done, 64u * 1024u * 1024u);
+        DWORD chunk = (DWORD)win_min_sz(n - done, 64u * 1024u * 1024u);
         DWORD got = 0;
         if (!ReadFile(file, dst + done, chunk, &got, NULL) || got == 0) break;
         done += got;
@@ -276,7 +283,7 @@ struct WinMediaCache {
       return done;
     }
     if (off >= mem.size()) return 0;
-    size_t avail = (std::min)<size_t>(n, mem.size() - (size_t)off);
+    size_t avail = win_min_sz(n, mem.size() - (size_t)off);
     memcpy(dst, mem.data() + off, avail);
     return avail;
   }
@@ -404,7 +411,7 @@ struct WinMediaCache {
       }
       uint64_t end = cached_end_locked(cur);
       if (end > cur) {
-        size_t take = (size_t)(std::min)<uint64_t>((uint64_t)(want - total_got), end - cur);
+        size_t take = (size_t)win_min_u64((uint64_t)(want - total_got), end - cur);
         size_t got = read_store_locked(cur, dst + total_got, take);
         LeaveCriticalSection(&mu);
         total_got += (ULONG)got;
@@ -565,7 +572,7 @@ class WinByteStream : public IMFByteStream, public IMFAttributes {
       uint64_t cur = pos;
       uint64_t end = cache->cached_end_locked(cur);
       if (end > cur) {
-        size_t take = (size_t)(std::min)<uint64_t>((uint64_t)cb, end - cur);
+        size_t take = (size_t)win_min_u64((uint64_t)cb, end - cur);
         size_t got = cache->read_store_locked(cur, pb, take);
         pos = cur + got;
         op->cb_read = (ULONG)got;
@@ -682,7 +689,7 @@ inline void WinMediaCache::collect_ready_async_locked(std::vector<ComPtr<IMFAsyn
     }
     uint64_t end = cached_end_locked(it->off);
     if (end > it->off) {
-      size_t take = (size_t)(std::min)<uint64_t>((uint64_t)it->cb, end - it->off);
+      size_t take = (size_t)win_min_u64((uint64_t)it->cb, end - it->off);
       size_t got = read_store_locked(it->off, it->pb, take);
       if (it->owner && it->owner->pos == it->off) it->owner->pos = it->off + got;
       it->op->cb_read = (ULONG)got;
@@ -817,7 +824,7 @@ static std::wstring win_mp4_parse_frames(WinMediaCache *cache) {
   for (int i = 0; i < 64 && off + 8 <= (uint64_t)total; i++) {
     uint8_t hdr[16] = {};
     ULONG got = 0;
-    ULONG ask = (ULONG)(std::min)<uint64_t>(16, (uint64_t)total - off);
+    ULONG ask = (ULONG)win_min_u64(16, (uint64_t)total - off);
     if (FAILED(cache->read_sync(off, hdr, ask, &got, true)) || got < 8) break;
     uint64_t n = mp4_u32(hdr);
     uint64_t hd = 8;
@@ -1393,7 +1400,23 @@ static void win_player_refresh_state(View *v) {
 
 static void win_player_update_timer(void);
 
-static void CALLBACK win_player_tick_proc(HWND, UINT, UINT_PTR, DWORD) {
+static void win_player_stop_pacer(void) {
+  if (win_player_pacer_stop) {
+    SetEvent(win_player_pacer_stop);
+  }
+  if (win_player_pacer_thread) {
+    WaitForSingleObject(win_player_pacer_thread, 200);
+    CloseHandle(win_player_pacer_thread);
+    win_player_pacer_thread = NULL;
+  }
+  if (win_player_pacer_stop) {
+    CloseHandle(win_player_pacer_stop);
+    win_player_pacer_stop = NULL;
+  }
+}
+
+static void win_player_tick_ui(void *) {
+  InterlockedExchange(&win_player_tick_pending, 0);
   bool any_active = false;
   for (auto &kv : views) {
     View *v = kv.second;
@@ -1405,10 +1428,27 @@ static void CALLBACK win_player_tick_proc(HWND, UINT, UINT_PTR, DWORD) {
     win_player_refresh_state(v);
     stood(v);
   }
-  if (!any_active && win_player_timer_id) {
-    KillTimer(NULL, win_player_timer_id);
-    win_player_timer_id = 0;
+  if (!any_active && win_player_pacer_thread) {
+    win_player_stop_pacer();
   }
+}
+
+// Vsync-aligned pacer active only while at least one player is playing (DwmFlush on desktop, WaitForSingleObject
+// fallback on headless sessions without DWM composition). Zero CPU/GPU work when paused or hidden.
+static DWORD WINAPI win_player_pacer_proc(LPVOID arg) {
+  HANDLE stop_ev = (HANDLE)arg;
+  while (WaitForSingleObject(stop_ev, 0) == WAIT_TIMEOUT) {
+    ULONGLONG t0 = GetTickCount64();
+    HRESULT hr = DwmFlush();
+    if (FAILED(hr) || GetTickCount64() - t0 < 2) {
+      if (WaitForSingleObject(stop_ev, 16) != WAIT_TIMEOUT) break;
+    }
+    if (WaitForSingleObject(stop_ev, 0) != WAIT_TIMEOUT) break;
+    if (InterlockedCompareExchange(&win_player_tick_pending, 1, 0) == 0) {
+      mb_app_call(win_player_tick_ui, NULL);
+    }
+  }
+  return 0;
 }
 
 static void win_player_update_timer(void) {
@@ -1421,11 +1461,17 @@ static void win_player_update_timer(void) {
       break;
     }
   }
-  if (need && !win_player_timer_id) {
-    win_player_timer_id = SetTimer(NULL, 0, 16, win_player_tick_proc);
-  } else if (!need && win_player_timer_id) {
-    KillTimer(NULL, win_player_timer_id);
-    win_player_timer_id = 0;
+  if (need && !win_player_pacer_thread) {
+    win_player_pacer_stop = CreateEventW(NULL, TRUE, FALSE, NULL);
+    if (win_player_pacer_stop) {
+      win_player_pacer_thread = CreateThread(NULL, 0, win_player_pacer_proc, win_player_pacer_stop, 0, NULL);
+      if (!win_player_pacer_thread) {
+        CloseHandle(win_player_pacer_stop);
+        win_player_pacer_stop = NULL;
+      }
+    }
+  } else if (!need && win_player_pacer_thread) {
+    win_player_stop_pacer();
   }
 }
 

@@ -153,7 +153,7 @@ jobs:
       - name: "Native Media Foundation player: MP4 frame table, streaming cache, playback, and frame grab without WebView2 (src/host/win_player.h)"
         run: |
           mkdir -p out/win_player
-          cl.exe -nologo -EHsc -W3 -WX -D_CRT_SECURE_NO_WARNINGS -Isrc/host scripts/win_player_test.cpp -Foout/win_player/ -Feout/win_player/win_player_test.exe -link mfplat.lib mfreadwrite.lib mfuuid.lib d3d11.lib dxgi.lib windowscodecs.lib ole32.lib oleaut32.lib user32.lib
+          cl.exe -nologo -EHsc -W3 -WX -D_CRT_SECURE_NO_WARNINGS -Isrc/host scripts/win_player_test.cpp -Foout/win_player/ -Feout/win_player/win_player_test.exe -link mfplat.lib mfreadwrite.lib mfuuid.lib d3d11.lib dwmapi.lib dxgi.lib windowscodecs.lib ole32.lib oleaut32.lib user32.lib
           out/win_player/win_player_test.exe
 
   kitdemo:
