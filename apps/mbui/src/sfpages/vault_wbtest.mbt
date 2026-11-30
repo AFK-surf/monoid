@@ -260,6 +260,10 @@ test "密钥 with no safe mode: 开启, what is left to encrypt, this device app
     ("settings-vault-own-finding", ["此设备尚未获批", "正在找你的其它设备，请打开其中一台的 still.fail app", "Pixel 9 · youdid.wtf Android", "林的 MacBook Pro · monoid 桌面版"], ["去安全设置", "发送批准请求"]),
     ("settings-vault-own-code", ["此设备尚未获批"], ["去安全设置", "发送批准请求", "Pixel 9 · youdid.wtf Android", "林的 MacBook Pro · monoid 桌面版"]),
     ("settings-vault-own-replaced", ["你的受信任设备被重新设置过", "是我做的，继续"], ["去安全设置"]),
+    // (on their own lock, their stations keeping other trusted devices of theirs: told so over 开启, 发送批准请求 there;
+    // asked, the code one of those shows, typed in on the card)
+    ("settings-vault-own-told", [vault_told_words, "发送批准请求", "密钥库未开启", "开启密钥库"], ["去安全设置"]),
+    ("settings-vault-own-told-code", [vault_told_words, "看「林的 MacBook Pro · still.fail 桌面版」上显示的安全码", "14:05 前有效"], ["去安全设置"]),
   ]
   for size in sizes {
     let (w, h, platform, scale) = size
@@ -731,6 +735,32 @@ test "personal lock approval screen shows approver device names on initial/findi
     let faults = t.audit()
     assert_true(faults.is_empty(), msg="\{label} 320x640 @1.3: " + faults.join(" | "))
   }
+}
+
+///|
+/// The core's words for trusted devices of the person's their stations keep beside this device's (the fixture's
+/// `elsewhereText`, core-misc.personal.elsewhere).
+let vault_told_words : String = "你的 station 上还有你的另一组受信任设备：要改用它们，在这台设备上发送批准请求，输入其中一台显示的安全码"
+
+///|
+test "told of other trusted devices of theirs: 发送批准请求 asks them, the code one shows typed on the card, joined the card goes" {
+  let t = setting_tester(Vault, 390.0, platform=2, mode="settings-vault-own-told")
+  t.run_for(@ui.move_most_ms)
+  assert_true(t.find(vault_told_words) is Some(_))
+  assert_true(t.query(Button, label="发送批准请求") is Some(_))
+  let (x, y) = t.find_last("发送批准请求").unwrap()
+  t.tap(x, y)
+  t.run_for(@ui.move_most_ms)
+  assert_true(t.find("看「林的 MacBook Pro · still.fail 桌面版」上显示的安全码") is Some(_))
+  // (its button gone while the code is typed: the core's words say its name too)
+  assert_true(t.query(Button, label="发送批准请求") is None)
+  // (the code typed: approved, this device on those, told of none any more; its vault still to turn on)
+  t.type_text("135791")
+  t.run_for(@ui.move_most_ms)
+  assert_true(t.find(vault_told_words) is None)
+  assert_true(t.find("开启密钥库") is Some(_))
+  let faults = t.audit()
+  assert_true(faults.is_empty(), msg=faults.join(" | "))
 }
 
 ///|

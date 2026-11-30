@@ -1,0 +1,295 @@
+// A person's own lock kept by their stations beside the one a device pinned, of another genesis (src/personal-lock.ts
+// `elsewhere`): the device is told of it and nothing else changes (its standing, its grants, whom it asks to approve);
+// it joins it only by the code a device on it shows (`joined`'s `by`), which leaves the one pinned in the same step.
+// A chain anyone signed (a genesis of their own naming a device) never becomes one this device takes a lock from.
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { countRules, since, snapshot } from "./rules-counted.ts";
+
+await countRules();
+const { Effect } = await import("effect");
+const { CoreError } = await import("../src/error.ts");
+const { entryHash } = await import("../src/lock.ts");
+const { PersonalLock, grantHolds } = await import("../src/personal-lock.ts");
+const { Runner } = await import("../src/runtime.ts");
+const { FakeHost } = await import("../src/testing.ts");
+const { hex, utf8 } = await import("../src/util.ts");
+const { Adb } = await import("../src/adb.ts");
+const { Store } = await import("../src/store.ts");
+const { personalStub } = await import("./adb-personal-stub.ts");
+type Entry = import("../src/lock.ts").Entry;
+type CoreErrorT = import("../src/error.ts").CoreError;
+
+const SUB = "s1";
+const STATION = "ws/st";
+const NOW = 1_800_000_000;
+
+/// A cloud that keeps one chain, as cloud/src/personal-lock.ts does.
+function cloud() {
+  const kept = { entries: [] as Entry[] };
+  return {
+    kept,
+    call: (_sub: string, method: string, _path: string, body: unknown) =>
+      Effect.sync(() => {
+        if (method === "GET") return { entries: kept.entries };
+        const adding = (body as { entries: Entry[] }).entries;
+        kept.entries = adding[0]!.seq === 0 ? adding : [...kept.entries.slice(0, adding[0]!.seq), ...adding];
+        return { entries: kept.entries };
+      }) as import("effect").Effect.Effect<unknown, CoreErrorT>,
+  };
+}
+
+/// The person's stations, by name: what each keeps (`kept`, any chains, as a station that took them), all answering.
+/// Each read gives every chain anew (as JSON over the wire does), and says which station it came from (`keeper`).
+function stations() {
+  const kept = new Map<string, Entry[][]>();
+  const from = new WeakMap<readonly Entry[], string>();
+  const say = { read: 0 };
+  return {
+    kept,
+    say,
+    env: {
+      read: (_sub: string, _at?: string) =>
+        Effect.sync(() => {
+          say.read++;
+          return [...kept].flatMap(([name, cs]) => cs.map((c) => {
+            const copy = JSON.parse(JSON.stringify(c)) as Entry[];
+            from.set(copy, name);
+            return copy;
+          }));
+        }),
+      answered: () => true,
+      keeper: (c: readonly Entry[]) => from.get(c),
+      bring: (_sub: string, _chain: Entry[]) => Effect.succeed(1),
+    },
+  };
+}
+
+/// A device: its host keeps what is sealed apart; `at`, its person's stations (none: the cloud alone).
+function device(name: string, at?: ReturnType<typeof stations>) {
+  const id = name.charCodeAt(0).toString(16).repeat(32);
+  const host = new FakeHost();
+  host.appKeys = true;
+  host.randomBytes = (b: Uint8Array) => void b.fill(name.charCodeAt(0));
+  const sealed = new Map<string, Uint8Array>();
+  host.secureSet = (key: string, value: Uint8Array) => Effect.sync(() => void sealed.set(key, value));
+  host.secureGet = (key: string) => Effect.succeed(sealed.get(key) ?? null);
+  host.secureAsk = () => Effect.void;
+  const runner = new Runner(host.time.clock);
+  const told = { n: 0 };
+  const c = cloud();
+  const lock = new PersonalLock({ host, runner, cloud: c.call, device: () => Effect.succeed(id), label: () => name, changed: () => void told.n++, ...(at ? { stations: at.env } : {}) });
+  return { host, runner, lock, id, told, cloud: c };
+}
+
+const body = (over: Record<string, unknown> = {}) => ({ station: STATION, request: "p1", session: "sess", chat: "chat", scope: "hour" as const, exp: 2_000_000_000, ...over });
+const grantOf = (signed: unknown) => ({ id: "p1", session: "sess", chat: "chat", scope: "hour", status: "granted", exp: 2_000_000_000, at: 1, signed });
+const leftOf = async (d: ReturnType<typeof device>) => {
+  const kept = await d.runner.run(Effect.orElseSucceed(d.host.storageGet(`personal-lock-left-${hex(utf8(SUB))}`), () => null));
+  return kept === null ? [] : (JSON.parse(new TextDecoder().decode(kept)) as string[]);
+};
+
+/// The case: the stations go by lock A (begun by device x, kept by "st1" and "st2"), while device d began lock B (kept
+/// by "st2" too) and is on it with device e. What d pinned, and A's chain.
+async function twoLocks() {
+  const st = stations();
+  const d = device("d", st);
+  await d.runner.run(d.lock.refresh(SUB));
+  await d.runner.run(d.lock.signGrant(SUB, body(), "why"));
+  const e = device("e");
+  const eKey = await e.runner.run(e.lock.makeKey());
+  const b = await d.runner.run(d.lock.addDevice(SUB, { key: eKey, id: e.id, label: "e" }, "why"));
+  const x = device("x");
+  await x.runner.run(x.lock.signGrant(SUB, body(), "why"));
+  const a = x.lock.pinnedOf(SUB) as Entry[];
+  st.kept.set("st1", [a]);
+  st.kept.set("st2", [a, b]);
+  return { st, d, e, x, a, b, rootA: entryHash(a[0]!), rootB: entryHash(b[0]!) };
+}
+
+/// Device x of lock A lets d in (the code shown on x typed on d): the chain it brings back, d on it.
+async function letIn(w: Awaited<ReturnType<typeof twoLocks>>) {
+  const dKey = w.d.lock.keyId(SUB)!;
+  const a2 = await w.x.runner.run(w.x.lock.addDevice(SUB, { key: dKey, id: w.d.id, label: "d" }, "why"));
+  // (x brings it to the stations, as it does)
+  w.st.kept.set("st1", [a2]);
+  w.st.kept.set("st2", [a2, w.b]);
+  return a2;
+}
+
+test("a lock of another genesis the stations keep beside the one pinned is told of: the standing, grants and whom it asks to approve stay as they were", async () => {
+  const w = await twoLocks();
+  const { d } = w;
+  try {
+    const approvers = d.lock.approvers(SUB).map((x) => x.id);
+    assert.deepEqual(approvers, [w.e.id]);
+    const told = d.told.n;
+    await d.runner.run(d.lock.refresh(SUB));
+    assert.equal(d.lock.standing(SUB), "member");
+    assert.equal(d.lock.root(SUB), w.rootB);
+    assert.deepEqual(d.lock.elsewhere(SUB)?.map((c) => entryHash(c[0]!)), [w.rootA]);
+    assert.deepEqual(d.lock.elsewhereDevices(SUB).map((x) => x.id), [w.x.id]);
+    assert.ok(d.told.n > told, "told, so the vaults' page says so");
+    // (who approves: still the devices of the lock pinned, never those of the one told of)
+    assert.deepEqual(d.lock.approvers(SUB).map((x) => x.id), approvers);
+    const signed = await d.runner.run(d.lock.signGrant(SUB, body(), "why"));
+    assert.equal(grantHolds(grantOf(signed), STATION, SUB, d.lock.chain(SUB)!.devices, NOW), 2_000_000_000);
+    // A read of the same chains again tells nothing anew.
+    const again = d.told.n;
+    await d.runner.run(d.lock.refresh(SUB));
+    assert.equal(d.told.n, again);
+  } finally {
+    d.runner.shutdown();
+  }
+});
+
+test("the same chains read again: the lock told of is not checked nor folded again, no rules called", async () => {
+  const w = await twoLocks();
+  const { d } = w;
+  try {
+    await d.runner.run(d.lock.refresh(SUB));
+    assert.notEqual(d.lock.elsewhere(SUB), null);
+    const s = snapshot();
+    await d.runner.run(d.lock.refresh(SUB));
+    assert.deepEqual(since(s).calls, {});
+    assert.notEqual(d.lock.elsewhere(SUB), null);
+  } finally {
+    d.runner.shutdown();
+  }
+});
+
+test("joining the lock told of, by the code its device shows: pinned, and the lock pinned before left in the same step", async () => {
+  const w = await twoLocks();
+  const { d } = w;
+  try {
+    await d.runner.run(d.lock.refresh(SUB));
+    const a2 = await letIn(w);
+    await d.runner.run(d.lock.joined(SUB, a2, new Set([w.x.id])));
+    assert.equal(d.lock.root(SUB), w.rootA);
+    assert.equal(d.lock.standing(SUB), "member");
+    assert.deepEqual(await leftOf(d), [w.rootB]);
+    // (read again, B still kept there: no lock told of now, and A stays pinned)
+    await d.runner.run(d.lock.refresh(SUB));
+    assert.equal(d.lock.elsewhere(SUB), null);
+    assert.equal(d.lock.root(SUB), w.rootA);
+    assert.deepEqual(d.lock.approvers(SUB).map((x) => x.id), [w.x.id]);
+  } finally {
+    d.runner.shutdown();
+  }
+});
+
+test("its answer lost on the way back, the lock joined is found among those told of (the cloud keeping none of it), and the one before left", async () => {
+  const w = await twoLocks();
+  const { d } = w;
+  try {
+    await d.runner.run(d.lock.refresh(SUB));
+    await letIn(w);
+    assert.equal(d.cloud.kept.entries.length > 0 && entryHash(d.cloud.kept.entries[0]!) === w.rootB, true, "the cloud keeps B alone");
+    // (not one this try asked to join: none taken in place of the one this device is on)
+    assert.equal(await d.runner.run(d.lock.recoverJoined(SUB, new Set([w.rootA]))), null);
+    assert.equal(d.lock.root(SUB), w.rootB);
+    const found = await d.runner.run(d.lock.recoverJoined(SUB, new Set([w.rootA]), undefined, new Set([w.x.id])));
+    assert.equal(found === null ? null : entryHash(found[0]!), w.rootA);
+    assert.equal(d.lock.root(SUB), w.rootA);
+    assert.deepEqual(await leftOf(d), [w.rootB]);
+  } finally {
+    d.runner.shutdown();
+  }
+});
+
+test("a self-signed genesis naming this device: not pinned by an unasked approval, nor by a join whose code a device not on it showed", async () => {
+  const w = await twoLocks();
+  const { d } = w;
+  try {
+    // (anyone may begin a lock for the person and put this device's key on it, naming a device they please)
+    const f = device("f");
+    await f.runner.run(f.lock.signGrant(SUB, body(), "why"));
+    const forged = await f.runner.run(f.lock.addDevice(SUB, { key: d.lock.keyId(SUB)!, id: d.id, label: "d" }, "why"));
+    w.st.kept.set("st3", [forged]);
+    await d.runner.run(d.lock.refresh(SUB));
+    // Told of, as any other: whom it would dial, never whom a lock is taken from.
+    assert.equal(d.lock.elsewhere(SUB)?.length, 2);
+    const approvers = d.lock.approvers(SUB).map((x) => x.id);
+    // A workspace's approver bringing it unasked: the lock pinned stays, nothing left.
+    await d.runner.run(d.lock.joined(SUB, forged));
+    assert.equal(d.lock.root(SUB), w.rootB);
+    // A join the person began, the code typed shown on x, which is not on it: refused.
+    const r = await d.runner.run(Effect.result(d.lock.joined(SUB, forged, new Set([w.x.id]))));
+    assert.equal(r._tag === "Failure" ? r.failure.code : "taken", "personal_outside");
+    assert.equal(d.lock.root(SUB), w.rootB);
+    assert.equal(d.lock.standing(SUB), "member");
+    assert.deepEqual(d.lock.approvers(SUB).map((x) => x.id), approvers);
+    assert.deepEqual(await leftOf(d), []);
+    assert.ok(r._tag === "Failure" && r.failure instanceof CoreError);
+  } finally {
+    d.runner.shutdown();
+  }
+});
+
+test("one station saying many geneses of its own does not push out the lock another station keeps", async () => {
+  const w = await twoLocks();
+  const { d } = w;
+  try {
+    // (40 roots, none that holds, each said twice: as many as fit and more)
+    const g = w.a[0]!;
+    const junk = Array.from({ length: 40 }, (_, i) => [{ ...g, body: { ...(g.body as object), salt: `x${i}` } } as Entry]);
+    w.st.kept.set("st0", [...junk, ...junk]);
+    w.st.kept.set("st2", [w.b]);
+    // (st1 alone keeps A, answering after the one that says the 40)
+    const st1 = w.st.kept.get("st1")!;
+    w.st.kept.delete("st1");
+    w.st.kept.set("st1", st1);
+    await d.runner.run(d.lock.refresh(SUB));
+    assert.deepEqual(d.lock.elsewhere(SUB)?.map((c) => entryHash(c[0]!)), [w.rootA]);
+  } finally {
+    d.runner.shutdown();
+  }
+});
+
+test("a station behind on the lock told of (from before a device was taken off it): folded by fork choice, the device taken off is not dialled", async () => {
+  const w = await twoLocks();
+  const { d } = w;
+  try {
+    const y = device("y");
+    const yKey = await y.runner.run(y.lock.makeKey());
+    const withY = await w.x.runner.run(w.x.lock.addDevice(SUB, { key: yKey, id: y.id, label: "y" }, "why"));
+    await w.x.runner.run(w.x.lock.removeDevice(SUB, yKey, "why"));
+    const without = w.x.lock.pinnedOf(SUB) as Entry[];
+    assert.ok(without.length > withY.length);
+    w.st.kept.set("st1", [withY]);
+    w.st.kept.set("st2", [without, w.b]);
+    await d.runner.run(d.lock.refresh(SUB));
+    assert.deepEqual(d.lock.elsewhere(SUB)?.map((c) => c.length), [without.length]);
+    assert.deepEqual(d.lock.elsewhereDevices(SUB).map((x) => x.id), [w.x.id]);
+  } finally {
+    d.runner.shutdown();
+  }
+});
+
+test("asking to be approved on a device on its person's own lock, a lock told of: it asks into that one alone (`personalJoin`), and asks nothing else of it", async () => {
+  const w = await twoLocks();
+  const { d } = w;
+  const host = new FakeHost();
+  const runner = new Runner(host.time.clock);
+  const store = new Store(host, runner);
+  const mesh = { deviceId: () => "phone", link: () => Effect.fail(new CoreError("mesh", "none")) } as never;
+  const begun: [string[], boolean | undefined][] = [];
+  const adb = new Adb({
+    ...personalStub(), host, runner, store, mesh: () => Effect.succeed(mesh), credentials: () => (() => Effect.succeed({} as never)), relays: () => [], lends: () => true,
+    personal: d.lock, subOf: () => SUB, subs: () => [{ sub: SUB, email: "s@x" }],
+    pair: { begin: (subs: string[], elsewhere?: boolean) => Effect.sync(() => (begun.push([subs, elsewhere]), null)), code: () => Effect.succeed(null), cancel: () => {}, state: () => null },
+  });
+  try {
+    await runner.run(adb.run({ kind: "personalJoin", sub: SUB }));
+    assert.deepEqual(begun, [[[SUB], true]]);
+    assert.equal(d.lock.root(SUB), w.rootB, "nothing changed by asking");
+    // (no lock told of: as before, the lock it would join)
+    w.st.kept.set("st1", [w.b]);
+    w.st.kept.set("st2", [w.b]);
+    await runner.run(adb.run({ kind: "personalJoin", sub: SUB }));
+    assert.deepEqual(begun[1], [[SUB], undefined]);
+  } finally {
+    runner.shutdown();
+    d.runner.shutdown();
+  }
+});

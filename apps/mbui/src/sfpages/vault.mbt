@@ -71,9 +71,9 @@ pub fn vault_node(
   // (its blocks' keys, worked out once for each change of what it reads: what holds the page's list reads them alone)
   let keys = @signals.computed(fn(_) {
     match vault_first_keys(ws(), view().value, include_discover=true) {
-      Some(keys) => keys
+      Some(keys) => vault_told_keys(view().value, keys, false)
       None => {
-        let out = vault_library_keys(shown.get())
+        let out = vault_told_keys(view().value, vault_library_keys(shown.get()), true)
         if flag(pw_view(), "enabled") {
           out.push("external-providers")
         }
@@ -1478,6 +1478,7 @@ fn vault_first_node(
     "not-signer" => vault_gate_node(b, core, "web-pages.vault.notSigner", "web-pages.vault.notSignerWhy")
     "tofu-confirm" => vault_tofu_confirm_node(b, core, here, view)
     "personal-lock" => vault_personal_node(b, core, here)
+    "elsewhere" => vault_elsewhere_node(b, core, here, view)
     "confirm-signer" => vault_confirm_node(b, core, ws, view)
     // (what it waits for, in the core's words, nothing to press: it comes by itself)
     "lock-waiting" =>
@@ -1506,6 +1507,60 @@ fn vault_personal_node(b : @view.View, core : Core, here : () -> Here) -> Unit {
     outside_note=fn() { @sf.t("web-pages.vault.outsideNote") },
     restart_note=fn() { @sf.t("web-pages.vault.restartNote") },
   )
+}
+
+///|
+/// 密钥's blocks `keys` (the library's, `library`; else what comes before it, vault_first_keys) with "elsewhere" first
+/// where the core's `vaults` (`v`) tells of trusted devices of the person's their stations keep beside this device's
+/// (`elsewhereText`): over the library, or over 开启 ("off"), never over what this device is to do first.
+fn vault_told_keys(v : Json?, keys : Array[String], library : Bool) -> Array[String] {
+  if text(v, "elsewhereText") == "" || !flag(v, "canSign") || !(library || keys.contains("off")) {
+    keys
+  } else {
+    ["elsewhere"] + keys
+  }
+}
+
+///|
+/// Their stations keeping another set of trusted devices of the person's beside the ones this device is on (the
+/// core's `elsewhereText`, in its words, which name no lock): 发送批准请求 (`adb.personalJoin`) asks those devices to
+/// show a code, typed in here as 共享调试 has it (@settings.personal_join_node). Once one of them approves it, this
+/// device goes by those and the card goes; nothing changes till then. The core's `adbShare` is read only while this
+/// shows.
+fn vault_elsewhere_node(b : @view.View, core : Core, here : () -> Here, view : () -> @settings.Read) -> Unit {
+  let adb = fn() { (core.topic)("adbShare", Map([])).get().value }
+  // (this account's own lock as 共享调试 has it: its try to join, `pair`)
+  let mine = fn() -> Json? {
+    let all = items(adb(), "personal")
+    for l in all {
+      if text(Some(l), "sub") == here().sub {
+        return Some(l)
+      }
+    }
+    all.get(0)
+  }
+  let state = fn() { text(field(mine(), "pair"), "state") }
+  let request = fn() { @sf.t("web-pages.security.request") }
+  let doing = fn() { is_doing(core, ["adb.personalJoin", "adb.personalCode"], []) }
+  @sf.page_card_node(b, footed=true, fn(k) {
+    @sf.card_lines_node(k, fn() { "" }, words=fn() { text(view().value, "elsewhereText") })
+    // (asked: the code one of those devices shows, typed in here, as far as it got)
+    k.show(fn() { state() != "" && state() != "done" }, fn(j) { @settings.personal_join_node(j, core, mine) })
+    @sf.card_foot_node(k, fn(f) {
+      f.show(fn() { state() is ("" | "none" | "failed" | "done") }, fn(s) {
+        @sf.button_node(
+          s,
+          request,
+          fn() { @settings.act(core, @signals.untracked(request), "adb.personalJoin", obj([("sub", str(@signals.untracked(here).sub))])) },
+          tone=Primary,
+          busy=doing,
+          disabled=doing,
+          card_words=true,
+        )
+        |> ignore
+      })
+    })
+  })
 }
 
 ///|

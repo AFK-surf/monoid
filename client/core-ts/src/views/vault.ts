@@ -3476,6 +3476,9 @@ export function vaultsView(inner: Inner, ws: string): J {
   const thisLockCode = !safe && sub !== null && typeof personalLock.lockRootCode === "function" && personalLock.standing(sub) === "member"
     ? personalLock.lockRootCode(sub)
     : null;
+  // (on its person's own lock, their stations keeping another beside it: told, nothing changed, personal-lock.ts
+  // `elsewhere`; joined by `adb.personalJoin` and the code a device on it shows)
+  const elsewhereText = !safe && sub !== null && personalLock.standing(sub) === "member" && personalLock.elsewhere(sub) !== null ? t("core-misc.personal.elsewhere") : null;
   const preMeta = !safe && sub !== null && typeof personalLock.preRegMeta === "function" && personalLock.standing(sub) === "none"
     ? personalLock.preRegMeta(sub)
     : null;
@@ -3515,6 +3518,7 @@ export function vaultsView(inner: Inner, ws: string): J {
     thisDeviceText,
     ...(thisDeviceTofuCode ? { thisDeviceTofuCode } : {}),
     ...(thisLockCode ? { thisLockCode } : {}),
+    ...(elsewhereText !== null ? { elsewhereText } : {}),
     ...(setupPending !== undefined ? { setupPending } : {}),
     ...(tofuCand !== null ? {
       tofuCandidate: {

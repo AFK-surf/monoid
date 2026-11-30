@@ -79,6 +79,9 @@ priv struct SettingsFixture {
   /// the workspace in no safe mode, the vault its person's own (settings-vault-own-…): "" in safe mode; "off" not turned on
   /// yet (开启 begins their own lock); "on" turned on here; "outside" this device to be approved by another of theirs
   mut vault_own : String
+  /// on lin's own lock, their stations keeping another set of trusted devices of theirs beside it (the core's
+  /// `elsewhereText`; settings-vault-own-told, its code being typed: settings-vault-own-told-code)
+  mut vault_told : Bool
   /// first-time personal vault TOFU fixture mode: "" none, "setup" device A preview with candidates, "confirm" device B
   /// confirmation card, "confirm-multi" device B competing-roots fail-closed, "done" unlocked with lock code
   mut vault_tofu : String
@@ -261,6 +264,7 @@ let fx : SettingsFixture = {
   plain_left: 0,
   vault_waits: false,
   vault_own: "",
+  vault_told: false,
   vault_tofu: "",
   vault_workspace: "",
   vault_workspace_members: ["u1", "u2", "u3"],
@@ -702,6 +706,7 @@ fn fixture_reset() -> Unit {
   fx.plain_left = 0
   fx.vault_waits = false
   fx.vault_own = ""
+  fx.vault_told = false
   fx.vault_tofu = ""
   fx.vault_workspace = ""
   fx.vault_workspace_members.clear()
@@ -1429,6 +1434,20 @@ pub fn fixture_page(mode : String) -> String {
       fx.vault_own = "outside"
       fx_adb.val = "lock-replaced"
     }
+    // this device on lin's own lock and its vault not turned on, their stations keeping another set of trusted devices
+    // of theirs (the one their vault goes by): told so, 发送批准请求 asking those; then the code one of them shows typed
+    "settings-vault-own-told" => {
+      fx.vault_own = "off"
+      fx.vault_off = true
+      fx.vault_told = true
+      fx_adb.val = "lock-member"
+    }
+    "settings-vault-own-told-code" => {
+      fx.vault_own = "off"
+      fx.vault_off = true
+      fx.vault_told = true
+      fx_adb.val = "lock-member-code"
+    }
     "settings-lock-prompt" => fx.pairing = true
     "settings-pair-prompt" => {
       fx.pairing = true
@@ -1579,7 +1598,7 @@ pub fn fixture_page(mode : String) -> String {
     | "settings-new-connect-platform-group" | "settings-new-connect-group" => "connects"
     "settings-vault-off" | "settings-vault-elsewhere" | "settings-vault-no-key-code" | "settings-vault-words" | "settings-vault-recover" | "settings-vault-plain" | "settings-vault-waits"
     | "settings-vault-workspace-create" | "settings-vault-workspace" | "settings-vault-workspace-save-picked" | "settings-vault-workspace-members" | "settings-vault-workspace-requests" | "settings-vault-discover" | "settings-vault-discover-pending" | "settings-vault-devices-dialog"
-    | "settings-vault-own-off" | "settings-vault-own-off-dialog" | "settings-vault-own-tofu-setup" | "settings-vault-own-tofu-setup-dialog" | "settings-vault-own-tofu-confirm" | "settings-vault-own-tofu-confirm-multi" | "settings-vault-own-on" | "settings-vault-own-outside" | "settings-vault-own-finding" | "settings-vault-own-code" | "settings-vault-own-replaced"
+    | "settings-vault-own-off" | "settings-vault-own-off-dialog" | "settings-vault-own-tofu-setup" | "settings-vault-own-tofu-setup-dialog" | "settings-vault-own-tofu-confirm" | "settings-vault-own-tofu-confirm-multi" | "settings-vault-own-on" | "settings-vault-own-outside" | "settings-vault-own-finding" | "settings-vault-own-code" | "settings-vault-own-replaced" | "settings-vault-own-told" | "settings-vault-own-told-code"
     | "settings-vault-confirm" | "settings-vault-syncing" | "settings-vault-waiting" | "settings-vault-waiting-was" | "settings-vault-replaced"
     | "settings-vault-replaced-was" => "vault"
     "settings-vault-items" | "settings-vault-add" | "settings-vault-editor" | "settings-vault-workspace-editor" => "vault-items"
@@ -4964,6 +4983,8 @@ pub fn fixture_topic(mode : String, name : String, params : Map[String, Json]) -
             Json::boolean(fx.vault_own != "outside" && !["confirm", "syncing", "waiting", "waiting-was", "replaced", "replaced-was"].contains(fx.lock_case)),
           ),
           ("setUp", Json::boolean(!fx.vault_off)),
+          // (the core's words, core-misc.personal.elsewhere)
+          ..(if fx.vault_told { [("elsewhereText", str("你的 station 上还有你的另一组受信任设备：要改用它们，在这台设备上发送批准请求，输入其中一台显示的安全码"))] } else { [] }),
           ("canCreateWorkspace", Json::boolean(fx.vault_workspace == "create")),
           ("plainLeft", Json::number(fx.plain_left.to_double())),
           (
@@ -5499,6 +5520,19 @@ pub fn fixture_call(name : String, params : Json) -> Result[Json, Json]? {
     }
     // this device asking to be approved by another trusted device of lin's (settings-vault-own-outside): the code it
     // shows typed in here next; typed, approved, on lin's own lock (the vault 开启 here next)
+    // (told of the trusted devices their stations keep: asked, the code one of them shows typed in here next; typed,
+    // this device on those, told of none any more)
+    "adb.personalJoin" if fx.vault_told => {
+      fx_adb.val = "lock-member-code"
+      fx_changed()
+      Some(Ok(obj([])))
+    }
+    "adb.personalCode" if fx.vault_told => {
+      fx_adb.val = "lock-member"
+      fx.vault_told = false
+      fx_changed()
+      Some(Ok(Json::null()))
+    }
     "adb.personalJoin" if fx.vault_own == "outside" => {
       fx_adb.val = "gate-code"
       fx_changed()
@@ -7035,6 +7069,11 @@ fn fx_adb_share() -> Json {
     "lock-finding" =>
       lent("connected", [
         ("personal", Json::array([obj([("sub", str("s")), ("email", str("lin@example.com")), ("standing", str("outside")), ("devices", Json::array([])), ("approvers", personal_lock_approvers(false)), ("pair", obj([("state", str("finding")), ("devices", Json::number(0.0))]))])])),
+      ])
+    // on the person's own lock, joining the one their stations keep beside it: the code one of those devices shows
+    "lock-member-code" =>
+      lent("connected", [
+        ("personal", Json::array([obj([("sub", str("s")), ("email", str("lin@example.com")), ("standing", str("member")), ("devices", Json::array([device("ed25519:aa", "iPhone 16", true)])), ("pair", obj([("state", str("code")), ("devices", Json::number(1.0)), ("untilText", str("14:05 前有效")), ("showing", Json::array([str("林的 MacBook Pro · still.fail 桌面版")]))]))])])),
       ])
     "lock-replaced" => lent("connected", [("personal", Json::array([obj([("sub", str("s")), ("email", str("lin@example.com")), ("standing", str("replaced")), ("devices", Json::array([]))])]))])
     // two accounts signed in here: another's lock has this device on it, the workspace's account (u1) is to be approved
