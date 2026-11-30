@@ -340,10 +340,12 @@ export class LeafLinks {
               slot.lockHolder="follow:configure";
               const previousScope=slot.scope;
               const configured=slot.descriptor!==null;
+              const prior=[...slot.attachments];
               if(previousScope && previousScope!==config.scope && configured){
                 yield* native(slot.endpoint.meshRemove!(previousScope));
                 slot.descriptor=null;
                 slot.scope=null;
+                slot.attachments.clear();
               }
               const descriptor=configured?yield* native(slot.endpoint.meshConfigure!({...config,transit:false})):null;
               state.config=config;
@@ -352,7 +354,10 @@ export class LeafLinks {
               notifySlot(slot);
               if(!descriptor)return;
               const ownerIngress=state.link.conn.remoteId();
-              for(const [target,attachment] of [...slot.attachments]){
+              const detach:{target:string;attachment:IrohLeafAttachment}[]=[];
+              const reattach:string[]=[];
+              // Phase 1a: invalidate every stale cache entry before any async detach or network POST.
+              for(const [target,attachment] of prior){
                 const issuer=config.peers.find(p=>sameBytes(p.binding.endpoint,attachment.issuer.endpoint))?.binding;
                 const ownerIssuer=config.peers.find(p=>hex(new Uint8Array(p.binding.endpoint))===ownerIngress)?.binding;
                 const targetPeer=config.peers.find(p=>hex(new Uint8Array(p.binding.endpoint))===target)?.binding;
@@ -365,15 +370,21 @@ export class LeafLinks {
                   && issuer.generation===attachment.issuer.generation && sameBytes(issuer.neighbor,attachment.issuer.neighbor)
                   && (config.credentialExpiresUnixMs===undefined || config.credentialExpiresUnixMs===attachment.expires_unix_ms);
                 if(valid)continue;
-                slot.lockHolder=`follow:detach:${target.slice(0,8)}`;
-                if(previousScope && previousScope===config.scope)yield* native(slot.endpoint.meshDetachLeaf!({scope:previousScope,attachmentId:attachment.id}));
                 slot.attachments.delete(target);
-                if(inLane && target!==ownerIngress){
-                  slot.lockHolder=`follow:attach:${target.slice(0,8)}`;
-                  const deadline=(yield* Clock.currentTimeMillis)+ATTACH_TIMEOUT_MS;
-                  const res=yield* this.#attach(slot,state,target,deadline);
-                  if(res==="retry")return;
-                }
+                if(previousScope && previousScope===config.scope)detach.push({target,attachment});
+                if(inLane && target!==ownerIngress)reattach.push(target);
+              }
+              // Phase 1b: detach all invalidated same-scope native attachments before any re-attach POST.
+              for(const {target,attachment} of detach){
+                slot.lockHolder=`follow:detach:${target.slice(0,8)}`;
+                yield* native(slot.endpoint.meshDetachLeaf!({scope:previousScope!,attachmentId:attachment.id}));
+              }
+              // Phase 2: proactively re-attach invalidated in-lane targets; a timeout leaves no stale cache entries behind.
+              for(const target of reattach){
+                slot.lockHolder=`follow:attach:${target.slice(0,8)}`;
+                const deadline=(yield* Clock.currentTimeMillis)+ATTACH_TIMEOUT_MS;
+                const res=yield* this.#attach(slot,state,target,deadline);
+                if(res==="retry")return;
               }
             }).pipe(Effect.ensuring(Effect.sync(()=>{slot.lockHolder=null;}))));
           }

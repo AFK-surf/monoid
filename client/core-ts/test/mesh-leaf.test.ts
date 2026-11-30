@@ -741,3 +741,90 @@ test("queue wait exhausting a prepare budget fails only that request without abo
     await runner.run(Fiber.interrupt(f1));
   }
 });
+
+test("scope rotation and generation rotation invalidate all stale cached targets before any re-attach POST",async()=>{
+  const time=new SimTime();
+  const runner=new Runner(time.clock);
+  const peer2="2d".repeat(32);
+  const p2={binding:binding(45,true),address:{id:peer2,addrs:[]}};
+  const scope2="44".repeat(32);
+  const config1:IrohMeshScope={scope,transit:false,relayUrls:[],peers:[issuer,destination,p2]};
+  const config2:IrohMeshScope={scope:scope2,transit:false,relayUrls:[],peers:[issuer,destination,p2]};
+  const issuerGen2={...issuer,binding:{...issuer.binding,generation:2}};
+  const config2Gen2:IrohMeshScope={scope:scope2,transit:false,relayUrls:[],peers:[issuerGen2,destination,p2]};
+  const events=await runner.run(Queue.unbounded<Uint8Array|null>()), reading=await runner.run(Queue.unbounded<void>());
+  const used:{scope:string;target:string}[]=[];
+  const detachedIds:number[]=[];
+  let hangWhich:string|null=null;
+  let targetHung=Deferred.makeUnsafe<void>();
+  let nextId=1;
+  let currentIssuer=issuer.binding;
+  const endpoint={
+    meshConfigure:(c:IrohMeshScope)=>Effect.sync(()=>{currentIssuer=c.peers[0]!.binding;return leaf;}),
+    meshRemove:()=>Effect.void,
+    meshUseLeaf:(req:{scope:string;attachment:IrohLeafAttachment})=>Effect.sync(()=>{
+      used.push({scope:req.scope,target:Array.from(req.attachment.target,(b)=>b.toString(16).padStart(2,"0")).join("")});
+    }),
+    meshDetachLeaf:(req:{scope:string;attachmentId:number[]})=>Effect.sync(()=>{detachedIds.push(req.attachmentId[0]!);}),
+  } as unknown as IrohEndpoint;
+  const link={answer:{meshLeaf:true},closed:()=>null,conn:{remoteId:()=>ingress},request:(h:{method:string},body?:Uint8Array)=>Effect.gen(function*(){
+    if(h.method==="GET")return {status:200,body:{take:Effect.suspend(()=>{Queue.offerUnsafe(reading,undefined);return Queue.take(events);})},cancel:()=>{}} as unknown as Reply;
+    const reqTarget=(JSON.parse(new TextDecoder().decode(body)) as {target:string}).target;
+    if(hangWhich===reqTarget){
+      Deferred.doneUnsafe(targetHung,Effect.void);
+      return yield* Effect.never;
+    }
+    const tByte=parseInt(reqTarget.slice(0,2),16);
+    const idByte=nextId++;
+    const attachment={scope:bytes(19),policy:bytes(0),issuer:currentIssuer,leaf:leaf.binding,target:bytes(tByte),id:bytes(idByte),expires_unix_ms:9000,signature:[]} satisfies IrohLeafAttachment;
+    const response=yield* Queue.unbounded<Uint8Array|null>();
+    Queue.offerUnsafe(response,new TextEncoder().encode(JSON.stringify({attachment})));Queue.offerUnsafe(response,null);
+    return {status:200,body:{take:Queue.take(response)},cancel:()=>{}} as unknown as Reply;
+  })} as unknown as Link;
+
+  const manager=new LeafLinks();
+  const f=runner.fork(manager.linked(`workspace/${ingress}`,link,endpoint));
+  try {
+    await runner.run(Queue.take(reading));
+    Queue.offerUnsafe(events,new TextEncoder().encode(JSON.stringify(config1)+"\n"));
+    await runner.run(Queue.take(reading));
+
+    // Cache two targets on scope1 (insertion order: target, peer2).
+    assert.equal(await runner.run(manager.prepare(`workspace/${target}`,endpoint)),scope);
+    assert.equal(await runner.run(manager.prepare(`workspace/${peer2}`,endpoint)),scope);
+    assert.deepEqual(used,[{scope,target},{scope,target:peer2}]);
+
+    // Rotate to scope2 while the first target's re-attach POST hangs and times out.
+    hangWhich=target;
+    Queue.offerUnsafe(events,new TextEncoder().encode(JSON.stringify(config2)+"\n"));
+    await runner.run(Deferred.await(targetHung));
+    await time.pass(ATTACH_TIMEOUT_MS);
+    await runner.run(Queue.take(reading));
+
+    // Dialing the second target MUST perform a fresh POST + meshUseLeaf on scope2 (never report "cached").
+    const t2:PrepareTrace={now:()=>0,stage:"enter",doneMs:-1};
+    assert.equal(await runner.run(manager.prepare(`workspace/${peer2}`,endpoint,t2)),scope2);
+    assert.equal(t2.stage,"done","second target after scope rotation + first timeout must not hit stale cache");
+    assert.ok(used.some((u)=>u.scope===scope2 && u.target===peer2),JSON.stringify(used));
+
+    // Also attach target on scope2 (insertion order now: peer2=id3, target=id4), then rotate issuer generation
+    // on the SAME scope while peer2's re-attach hangs: BOTH old ids must be detached before any POST,
+    // and target (the second entry) must perform a fresh POST + meshUseLeaf (never report "cached").
+    hangWhich=null;
+    assert.equal(await runner.run(manager.prepare(`workspace/${target}`,endpoint)),scope2);
+    const usedBeforeGen=used.length;
+    targetHung=Deferred.makeUnsafe<void>();
+    hangWhich=peer2;
+    Queue.offerUnsafe(events,new TextEncoder().encode(JSON.stringify(config2Gen2)+"\n"));
+    await runner.run(Deferred.await(targetHung));
+    await time.pass(ATTACH_TIMEOUT_MS);
+    await runner.run(Queue.take(reading));
+    assert.deepEqual(detachedIds,[3,4],"both stale same-scope attachments must be detached before any re-attach POST");
+    const tTargetGen:PrepareTrace={now:()=>0,stage:"enter",doneMs:-1};
+    assert.equal(await runner.run(manager.prepare(`workspace/${target}`,endpoint,tTargetGen)),scope2);
+    assert.equal(tTargetGen.stage,"done","second target after generation rotation + first timeout must not hit stale cache");
+    assert.equal(used.length,usedBeforeGen+1);
+  } finally {
+    await runner.run(Fiber.interrupt(f));
+  }
+});
