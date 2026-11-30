@@ -12,6 +12,7 @@ import { DatabaseSync } from "node:sqlite";
 import { catalog } from "../accounts/catalog.ts";
 import { installerLang, langOf, tr } from "../ops/i18n.ts";
 import { log } from "../ops/log.ts";
+import type { JobEnd } from "../store/job-ends.ts";
 import type { InWorkspace } from "../store/rows.ts";
 import { MinuteReader } from "../usage/minute-reader.ts";
 import { OutflowChatIndex } from "./chat-index-builder.ts";
@@ -211,7 +212,7 @@ const PAGES = new Set(["timeline", "machineSessions"]);
 const HISTORY = new Set(["timeline", "transcriptState", "tailRead"]);
 /// The reads the MoonBit reader answers itself (station/mb src/readops), on readers of their own (`moved`): with HISTORY
 /// and the checkpoint, every read there is.
-const MOVED = new Set(["job", "jobLog", "historyPendingCard", "statePendingCard", "deliveryCardState", "reviewPendingCard", "stateQuestion", "pendingDeliveries", "latestMessages", "chatHistoryMessages", "openedChatSaid", "widgetState", "transcriptFile", "memory", "machineSessions", "machineSession", "sessionsAtWork", "policyChecks", "recentConnectPeople", "usageTurns", "usageCalls", "outflowMessages", "archiveLook", "recentChatList", "searchChatList", "threadList", "sharedOf", "sharedChats", "chatMarks", "entries", "letters", "summary", "sessions", "session", "threads", "thread", "turnNotices", "saidNotices", "chats", "chatRows", "outflowChats", "openJobs", "resourceChats", "usage", "usageWorkload", "outflowUsage", "sessionPlace", "changed", "internalCardEditPage", "internalCardMessagePage", "internalMeshControl"]);
+const MOVED = new Set(["job", "jobLog", "historyPendingCard", "statePendingCard", "deliveryCardState", "reviewPendingCard", "stateQuestion", "pendingDeliveries", "latestMessages", "chatHistoryMessages", "openedChatSaid", "widgetState", "transcriptFile", "memory", "machineSessions", "machineSession", "sessionsAtWork", "policyChecks", "recentConnectPeople", "usageTurns", "usageCalls", "outflowMessages", "archiveLook", "recentChatList", "searchChatList", "threadList", "sharedOf", "sharedChats", "chatMarks", "entries", "letters", "summary", "sessions", "session", "threads", "thread", "turnNotices", "saidNotices", "chats", "chatRows", "outflowChats", "openJobs", "resourceChats", "usage", "usageWorkload", "outflowUsage", "sessionPlace", "changed", "internalCardEditPage", "internalCardMessagePage", "internalMeshControl", "internalJobsEnds"]);
 /// The reads of this machine's own Claude Code and Codex sessions: the MoonBit reader is told where they are kept, from
 /// this process's environment (read/machine.ts `roots`).
 const MACHINE = new Set(["machineSessions", "machineSession"]);
@@ -708,6 +709,14 @@ export class Readers {
 
   async cardMessagePage(thread: number, target: string, before: string | null, signal?: AbortSignal): Promise<CardMessagePage> {
     return JSON.parse(await this.read("internalCardMessagePage", { thread, target, before }, "zh", { background: true, signal })) as CardMessagePage;
+  }
+
+  /// The state and end time of each of `ids` the store has (store/job-ends.ts `readJobsEnds`), behind interactive work:
+  /// Jobs.collect's and the remote tasks' expiry's lookups, whose cold pages held the station's thread 26-30 s after a
+  /// restart on a busy disk (0.1.12235).
+  async jobsEnds(ids: readonly string[], signal?: AbortSignal): Promise<Record<string, JobEnd>> {
+    if (ids.length === 0) return {};
+    return JSON.parse(await this.read("internalJobsEnds", { ids }, "zh", { background: true, signal })) as Record<string, JobEnd>;
   }
 
   /// Share the initial old-message scan between pages waiting for it.

@@ -162,7 +162,7 @@ type FixtureViewer = {
   roles: Record<string, string>;
 };
 
-/** Build a rich deterministic station fixture exercising all 54 ops, policyChecks, usage_15m, and locatable transcripts. */
+/** Build a rich deterministic station fixture exercising all 55 ops, policyChecks, usage_15m, and locatable transcripts. */
 function buildStationFixture(root: string): {
   dataDir: string;
   transcriptRel: string;
@@ -354,7 +354,7 @@ function buildStationFixture(root: string): {
   };
 }
 
-test("all 54 ops (with args.viewer) + raw policyChecks + numeric/separator frame ids + catalog + TranscriptCache parity", async (t) => {
+test("all 55 ops (with args.viewer) + raw policyChecks + numeric/separator frame ids + catalog + TranscriptCache parity", async (t) => {
   const bins = resolveDualBinaries();
   if (!bins) return;
 
@@ -386,7 +386,7 @@ test("all 54 ops (with args.viewer) + raw policyChecks + numeric/separator frame
     clientKeys: [],
   };
 
-  // All 54 normal ops (checkpoint + 53 moved ops), passing `viewer: fx.viewer` INSIDE `args`.
+  // All 55 normal ops (checkpoint + 54 moved ops), passing `viewer: fx.viewer` INSIDE `args`.
   const okCases: Array<{ label: string; op: string; args: Record<string, unknown>; nonEmptyList?: boolean }> = [
     { label: "checkpoint (passive)", op: "checkpoint", args: {} },
     { label: "checkpoint (hard)", op: "checkpoint", args: { hard: true } },
@@ -473,6 +473,8 @@ test("all 54 ops (with args.viewer) + raw policyChecks + numeric/separator frame
       op: "internalMeshControl",
       args: { kind: "announcements", scope: "ws1", nodes: ["node-a"] },
     },
+    { label: "internalJobsEnds", op: "internalJobsEnds", args: { ids: [fx.jobId, "missing-job"] } },
+    { label: "internalJobsEnds (none)", op: "internalJobsEnds", args: { ids: [] } },
     // `changed` across all 4 valid sub-lists with args.viewer
     {
       label: "changed(chats)",
@@ -500,8 +502,8 @@ test("all 54 ops (with args.viewer) + raw policyChecks + numeric/separator frame
     },
   ];
 
-  // Verify all 54 real ops are covered in okCases
-  assert.equal(new Set(okCases.map((c) => c.op)).size, 54, "expected all 54 real ops in okCases");
+  // Verify all 55 real ops are covered in okCases
+  assert.equal(new Set(okCases.map((c) => c.op)).size, 55, "expected all 55 real ops in okCases");
 
   let nextId = 1;
   for (const c of okCases) {
@@ -588,6 +590,10 @@ test("all 54 ops (with args.viewer) + raw policyChecks + numeric/separator frame
     const pVal = norm(pr.body!);
     const mVal = norm(mr.body!);
     assert.deepEqual(pVal, mVal, `${c.label}: body mismatch`);
+    if (c.op === "internalJobsEnds") {
+      assert.equal(pr.body, mr.body, `${c.label}: bytes differ`);
+      assert.deepEqual(Object.keys(pVal as object), (c.args.ids as string[]).filter((id) => id === fx.jobId), `${c.label}: ${pr.body}`);
+    }
 
     if (c.nonEmptyList) {
       if (c.op === "changed") {

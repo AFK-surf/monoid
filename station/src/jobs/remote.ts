@@ -27,6 +27,7 @@ import { recordTracePayload, type Traces } from "../mesh/traces.ts";
 import { log } from "../ops/log.ts";
 import { wall } from "../ops/fibers.ts";
 import { type Cloud, UNPROTECTED } from "../cloud/state.ts";
+import type { JobEnd } from "../store/job-ends.ts";
 import { type Json, type Store } from "../store/store.ts";
 import { type Jobs, jobJson, tail } from "./jobs.ts";
 import { detailed, summary } from "./load.ts";
@@ -120,6 +121,9 @@ export type RemoteOptions = {
   rescueOrigin?: () => string | null;
   /// Optional HTTP fetcher override for `upgrade_rescue` tests.
   rescueFetch?: RescueFetchFn;
+  /// How the program's `store.jobsEnds` (its tasks' expiry) is answered (the readers', off the station's thread:
+  /// read/pool.ts `jobsEnds`). None: the store's, on it (tests).
+  jobsEnds?: (ids: readonly string[]) => Promise<Record<string, JobEnd>>;
 };
 
 /// A start that syncs a directory answers within this, synced or not (the sync goes on): an agent's tool call is given
@@ -335,6 +339,7 @@ const REMOTE_KEY = "#remote";
 export class Remote {
   readonly root: string;
   readonly store: Store;
+  private readonly readJobsEnds: (ids: readonly string[]) => Promise<Record<string, JobEnd>>;
   /// One bounded queue for both this station's workspaces and those of other stations' tasks.
   readonly workspaceReader: WorkspaceReader;
   private data: string;
@@ -403,6 +408,8 @@ export class Remote {
 
   constructor(options: RemoteOptions) {
     this.data = options.data;
+    // (looked up on each call, not bound once: a test may replace the store's)
+    this.readJobsEnds = options.jobsEnds ?? (async (ids) => this.store.jobsEnds(ids));
     this.version = options.version ?? runningVersion();
     this.acceptAutoChats = options.acceptAutoChats ?? null;
     this.traces = options.traces ?? null;
@@ -524,6 +531,7 @@ export class Remote {
 
   /// What the program asks of the station for the remote tasks.
   private async asked(f: string, args: Json[]): Promise<Json> {
+    if (f === "store.jobsEnds") return await this.readJobsEnds(Array.isArray(args[0]) ? (args[0] as string[]) : []);
     if (f.startsWith("store.")) {
       const method = f.slice("store.".length);
       const store = this.store as unknown as Record<string, (...a: Json[]) => Json>;
