@@ -21,7 +21,7 @@
 //     current model's effort. Both are set with `session/set_config_option`, by the option's id (`effortLevel` today:
 //     looked up by category, as `thought_level` given as an id is ignored without an error).
 import { createHash } from "node:crypto";
-import { access, mkdir, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { keepLocal } from "../ops/agent-env.ts";
 import { applyGitIdentityEnv } from "../ops/git-identity.ts";
@@ -31,7 +31,7 @@ import { peerHttpBase } from "../tools/http.ts";
 import { AcpDriver, AcpSession, KeptTranscript, acpOutcome, type AcpStart } from "./acp.ts";
 import { AGY_LEVELS } from "./agy.ts";
 import { parseLine, type Events } from "./own-process.ts";
-import { expandRoute, profileEnv, profileModel } from "./profiles.ts";
+import { accessKind, expandRoute, profileEnv, profileModel } from "./profiles.ts";
 import { cleanEnv, failureOf, uuid, type FailureReason, type OpenOptions, type Profile } from "./runtime.ts";
 
 type Json = any;
@@ -56,23 +56,66 @@ export const classifyFailure = (text: string): FailureReason => failureOf(text);
 /// How a prompt's answer ends the turn.
 export const outcomeOf = (answer: Json) => acpOutcome(answer, classifyFailure);
 
+/// How a Kiro account is signed in to, of those `kiro-cli login` offers (its menu's order: Builder ID, Google, GitHub;
+/// "Your Organization", IAM Identity Center, is not offered here). The same email signed in two ways is two accounts.
+export type KiroMethod = "google" | "github" | "builder-id";
+
+/// The sign-in method of an account type `kiro-cli whoami` says (`SocialGoogle` and `BuilderId` seen on 2.25.0 and
+/// 3.7.1; GitHub's is taken to be `SocialGithub` or `SocialGitHub`, not seen); null for any other.
+export function kiroMethodOf(accountType: unknown): KiroMethod | null {
+  if (typeof accountType !== "string") return null;
+  const type = accountType.toLowerCase();
+  if (type.includes("google")) return "google";
+  if (type.includes("github")) return "github";
+  if (type.includes("builder")) return "builder-id";
+  return null;
+}
+
 /// Parses `kiro-cli whoami --format json`: `{ account: null }` when signed out, `{ accountType, email, ... }` when
-/// signed in.
-export function kiroWhoami(stdout: string): { loggedIn: boolean; email: string | null } {
+/// signed in. `method`: how it is signed in (`kiroMethodOf`).
+export function kiroWhoami(stdout: string): { loggedIn: boolean; email: string | null; method: KiroMethod | null } {
+  const out = { loggedIn: false, email: null, method: null };
   const start = stdout.indexOf("{");
-  if (start < 0) return { loggedIn: false, email: null };
+  if (start < 0) return out;
   let parsed: Json;
   try {
     parsed = JSON.parse(stdout.slice(start));
   } catch {
-    return { loggedIn: false, email: null };
+    return out;
   }
-  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return { loggedIn: false, email: null };
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return out;
   const rawEmail = typeof parsed.email === "string" ? parsed.email : typeof parsed.account?.email === "string" ? parsed.account.email : "";
   const email = rawEmail.trim() !== "" ? rawEmail.trim() : null;
-  if (parsed.account === null && typeof parsed.accountType !== "string" && email === null) return { loggedIn: false, email: null };
+  if (parsed.account === null && typeof parsed.accountType !== "string" && email === null) return out;
   const loggedIn = typeof parsed.accountType === "string" || email !== null || (parsed.account !== null && typeof parsed.account === "object");
-  return { loggedIn, email };
+  return { loggedIn, email, method: kiroMethodOf(parsed.accountType ?? parsed.account?.accountType) };
+}
+
+/// What a profile's `account.json` notes of its Kiro account: whose it is, and how it is signed in (absent in one
+/// written before the method was noted, and for a kind of account not offered here).
+export function kiroNotedIn(text: string): { email: string | null; method: KiroMethod | null } {
+  let noted: Json = null;
+  try {
+    noted = JSON.parse(text);
+  } catch {}
+  const email = typeof noted?.email === "string" && noted.email !== "" ? noted.email : null;
+  const method = noted?.method === "google" || noted?.method === "github" || noted?.method === "builder-id" ? noted.method : null;
+  return { email, method };
+}
+
+/// Notes a profile's Kiro account in its home: what is given replaces what was noted, the rest stays.
+export async function noteKiroAccount(home: string, account: { email?: string; method?: KiroMethod }): Promise<void> {
+  const before = kiroNotedIn(await readFile(kiroAccountFile(home), "utf8").catch(() => ""));
+  const email = account.email ?? before.email;
+  const method = account.method ?? before.method;
+  await mkdir(kiroHome(home), { recursive: true });
+  await writeFile(kiroAccountFile(home), `${JSON.stringify({ ...(email !== null ? { email } : {}), ...(method !== null ? { method } : {}) })}\n`);
+}
+
+/// How a profile signs in again: as its account was noted, AWS Builder ID where it was not (what `kiro-cli login`
+/// chose by itself before the method could be chosen).
+export async function kiroMethodNoted(home: string): Promise<KiroMethod> {
+  return kiroNotedIn(await readFile(kiroAccountFile(home), "utf8").catch(() => "")).method ?? "builder-id";
 }
 
 /// Parses `kiro-cli chat --list-models --format json` (`{ models: [{ model_id, ... }], default_model }`).
@@ -204,6 +247,8 @@ export type KiroDriverOptions = {
   data: string;
   /// The CLI, by name on the agent's PATH or a path.
   command?: string;
+  /// Puts back a Kiro sign-in left set aside by a station that ended mid-sign-in, unless one is under way.
+  restoreSignIn?: (home: string) => Promise<void>;
 };
 
 /// How long one request is waited for as an account's models are walked for their effort levels, how many models are
@@ -233,10 +278,12 @@ export function kiroEnv(options: OpenOptions, steeringHome: string): Record<stri
 export class KiroDriver extends AcpDriver<KiroSession> {
   protected readonly keepsTranscript = true;
   private readonly command: string;
+  private readonly restoreSignIn?: (home: string) => Promise<void>;
 
   constructor(options: KiroDriverOptions) {
     super(options.data);
     this.command = options.command ?? "kiro-cli";
+    this.restoreSignIn = options.restoreSignIn;
   }
 
   runtime(): "kiro" {
@@ -284,6 +331,7 @@ export class KiroDriver extends AcpDriver<KiroSession> {
     const sessions = join(kiroHome(home), SESSIONS);
     await mkdir(sessions, { recursive: true });
     await mkdir(kiroData(home), { recursive: true });
+    if (accessKind(options.profile) === "subscription") await this.restoreSignIn?.(home);
     // Not one the station kept.
     if (options.resume !== undefined && !(await access(join(sessions, `${options.resume}.jsonl`)).then(() => true, () => false))) {
       throw new Error(`no Kiro session ${options.resume}`);

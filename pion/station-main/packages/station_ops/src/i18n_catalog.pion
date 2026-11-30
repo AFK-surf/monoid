@@ -41,11 +41,11 @@ pub fn branded_products() -> Array[ProductZones] {
   ]
 }
 
-pub let CATALOG_ZH_COUNT : Int = 942
-pub let CATALOG_ZH_TW_COUNT : Int = 942
-pub let CATALOG_EN_COUNT : Int = 942
-pub let CATALOG_JA_COUNT : Int = 942
-pub let CATALOG_KO_COUNT : Int = 942
+pub let CATALOG_ZH_COUNT : Int = 945
+pub let CATALOG_ZH_TW_COUNT : Int = 945
+pub let CATALOG_EN_COUNT : Int = 945
+pub let CATALOG_JA_COUNT : Int = 945
+pub let CATALOG_KO_COUNT : Int = 945
 
 pub fn catalog_zh(key : String) -> Option[CatalogEntry] {
   match key {
@@ -414,6 +414,9 @@ pub fn catalog_zh(key : String) -> Option[CatalogEntry] {
     "station.login.kimiExpired" => Some(CatalogEntry::Plain("授权码已过期，请重新登录"))
     "station.login.kimiFailed" => Some(CatalogEntry::Plain("无法登录 Kimi：{error}"))
     "station.login.kimiUnreadable" => Some(CatalogEntry::Plain("已登录，但无法读取 Kimi 的登录信息"))
+    "station.login.kiroAlreadySignedIn" => Some(CatalogEntry::Plain("Kiro 说这里已经登录，没有重新登录。请在这台机器上运行 kiro-cli logout 后再试"))
+    "station.login.kiroNoTerminal" => Some(CatalogEntry::Plain("Kiro 登录需要终端，这台机器提供不了，请在别的 station 上登录"))
+    "station.login.kiroWrongMethod" => Some(CatalogEntry::Plain("Kiro 没有按 {asked} 登录（它选的是 {took}），为免登到另一个账号已停止。请重新登录；仍不行请更新 kiro-cli"))
     "station.login.notWaitingForCode" => Some(CatalogEntry::Plain("此账号未在等待授权码"))
     "station.login.saveFailed" => Some(CatalogEntry::Plain("已登录，但无法保存 Profile：{error}"))
     "station.login.timedOut" => Some(CatalogEntry::Plain("15 分钟内未完成登录，已取消"))
@@ -1362,6 +1365,9 @@ pub fn catalog_zh_tw(key : String) -> Option[CatalogEntry] {
     "station.login.kimiExpired" => Some(CatalogEntry::Plain("授權碼已過期，請重新登入"))
     "station.login.kimiFailed" => Some(CatalogEntry::Plain("無法登入 Kimi：{error}"))
     "station.login.kimiUnreadable" => Some(CatalogEntry::Plain("已登入，但無法讀取 Kimi 的登入資訊"))
+    "station.login.kiroAlreadySignedIn" => Some(CatalogEntry::Plain("Kiro 表示這裡已經登入，沒有重新登入。請在這台機器上執行 kiro-cli logout 後再試"))
+    "station.login.kiroNoTerminal" => Some(CatalogEntry::Plain("Kiro 登入需要終端機，這台機器無法提供，請在別的 station 上登入"))
+    "station.login.kiroWrongMethod" => Some(CatalogEntry::Plain("Kiro 沒有以 {asked} 登入（它選的是 {took}），為免登入到另一個帳號已停止。請重新登入；仍不行請更新 kiro-cli"))
     "station.login.notWaitingForCode" => Some(CatalogEntry::Plain("此帳號未在等待授權碼"))
     "station.login.saveFailed" => Some(CatalogEntry::Plain("已登入，但無法儲存 Profile：{error}"))
     "station.login.timedOut" => Some(CatalogEntry::Plain("15 分鐘內未完成登入，已取消"))
@@ -2310,6 +2316,9 @@ pub fn catalog_en(key : String) -> Option[CatalogEntry] {
     "station.login.kimiExpired" => Some(CatalogEntry::Plain("The code has expired; sign in again"))
     "station.login.kimiFailed" => Some(CatalogEntry::Plain("Couldn't sign in to Kimi: {error}"))
     "station.login.kimiUnreadable" => Some(CatalogEntry::Plain("Signed in, but the Kimi sign-in couldn't be read"))
+    "station.login.kiroAlreadySignedIn" => Some(CatalogEntry::Plain("Kiro says it is already signed in here, so it did not sign in again. Run kiro-cli logout on this machine, then try again"))
+    "station.login.kiroNoTerminal" => Some(CatalogEntry::Plain("Kiro's sign-in needs a terminal, which this machine can't provide; sign in on another station"))
+    "station.login.kiroWrongMethod" => Some(CatalogEntry::Plain("Kiro did not sign in with {asked} (it chose {took}), so the sign-in was stopped before it reached another account. Sign in again; if it still fails, update kiro-cli"))
     "station.login.notWaitingForCode" => Some(CatalogEntry::Plain("Account isn't waiting for a code"))
     "station.login.saveFailed" => Some(CatalogEntry::Plain("Signed in, but couldn't save the Profile: {error}"))
     "station.login.timedOut" => Some(CatalogEntry::Plain("Sign-in not completed within 15 minutes; canceled"))
@@ -3258,6 +3267,9 @@ pub fn catalog_ja(key : String) -> Option[CatalogEntry] {
     "station.login.kimiExpired" => Some(CatalogEntry::Plain("認証コードの有効期限が切れました。再度サインインしてください"))
     "station.login.kimiFailed" => Some(CatalogEntry::Plain("Kimi にサインインできませんでした: {error}"))
     "station.login.kimiUnreadable" => Some(CatalogEntry::Plain("サインインしましたが、Kimi のサインイン情報を読み取れませんでした"))
+    "station.login.kiroAlreadySignedIn" => Some(CatalogEntry::Plain("Kiro はここですでにサインイン済みと応答したため、サインインし直しませんでした。このマシンで kiro-cli logout を実行してから、もう一度お試しください"))
+    "station.login.kiroNoTerminal" => Some(CatalogEntry::Plain("Kiro のサインインにはターミナルが必要ですが、このマシンでは提供できません。別の station でサインインしてください"))
+    "station.login.kiroWrongMethod" => Some(CatalogEntry::Plain("Kiro が {asked} でサインインしなかったため（選ばれたのは {took}）、別のアカウントにサインインする前に中止しました。もう一度サインインしてください。解決しない場合は kiro-cli を更新してください"))
     "station.login.notWaitingForCode" => Some(CatalogEntry::Plain("このアカウントは認証コードの待機中ではありません"))
     "station.login.saveFailed" => Some(CatalogEntry::Plain("サインインしましたが、Profile を保存できませんでした：{error}"))
     "station.login.timedOut" => Some(CatalogEntry::Plain("15 分以内にサインインが完了しなかったためキャンセルされました"))
@@ -4206,6 +4218,9 @@ pub fn catalog_ko(key : String) -> Option[CatalogEntry] {
     "station.login.kimiExpired" => Some(CatalogEntry::Plain("인증 코드가 만료되었습니다. 다시 로그인하세요"))
     "station.login.kimiFailed" => Some(CatalogEntry::Plain("Kimi에 로그인할 수 없습니다: {error}"))
     "station.login.kimiUnreadable" => Some(CatalogEntry::Plain("로그인되었지만 Kimi 로그인 정보를 읽을 수 없습니다"))
+    "station.login.kiroAlreadySignedIn" => Some(CatalogEntry::Plain("Kiro가 여기에 이미 로그인되어 있다고 응답하여 다시 로그인하지 않았습니다. 이 기기에서 kiro-cli logout을 실행한 뒤 다시 시도하세요"))
+    "station.login.kiroNoTerminal" => Some(CatalogEntry::Plain("Kiro 로그인에는 터미널이 필요하지만 이 기기에서는 제공할 수 없습니다. 다른 station에서 로그인하세요"))
+    "station.login.kiroWrongMethod" => Some(CatalogEntry::Plain("Kiro가 {asked}(으)로 로그인하지 않아({took} 선택됨) 다른 계정에 로그인되기 전에 중지했습니다. 다시 로그인하세요. 계속 실패하면 kiro-cli를 업데이트하세요"))
     "station.login.notWaitingForCode" => Some(CatalogEntry::Plain("이 계정은 인증 코드를 기다리는 중이 아닙니다"))
     "station.login.saveFailed" => Some(CatalogEntry::Plain("로그인되었으나 Profile을 저장하지 못했습니다: {error}"))
     "station.login.timedOut" => Some(CatalogEntry::Plain("15분 이내에 로그인이 완료되지 않아 취소되었습니다"))
