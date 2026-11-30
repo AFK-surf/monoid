@@ -1,15 +1,31 @@
-// Isolated cross-workspace smoke test verifying `pion/app` (`app_state`) and
-// `pion/ui` (`sf`) share identical `signals`/`view`/`ui` types with zero
-// package conflict, while keeping `packages/app_state` strictly headless,
-// explicitly parameterized across 60 / 120 / 24 / 7 FPS via `set_frame_period`.
+// Isolated cross-workspace smoke test verifying `pion/app` (`app_state`, `core`,
+// `sfcore`, `gallery`, `settings`, `sfbase`, `sfapp_assets_native`) and `pion/ui`
+// (`sf`) share identical `invar` (`signals`/`view`/`ui`) types with zero package
+// conflict, while keeping `packages/app_state` strictly headless, explicitly
+// parameterized across 60 / 120 / 24 / 7 FPS via `set_frame_period`.
 
 import "app_state"
+import "core"
+import "gallery"
+import "settings"
 import "sf"
+import "sfapp_assets_native"
+import "sfbase"
+import "sfcore"
 import "signals"
 import "ui"
 import "view"
 
 test "cross_workspace_sf_probe_zero_invar_conflict_4fps" {
+  sfapp_assets_native::register_all()
+  debug_assert(sfbase::has_inter_face(), "sfbase registered Inter font")
+  debug_assert(sfbase::share_file_count() == 2, "sfbase registered 2 share fonts")
+  debug_assert(core::served() == 0, "core starts unserved")
+  let _ = sfbase::share_face
+  let _ = settings::Route::Home
+  let _ = gallery::thumbhash_image
+  let _ = sfcore::begin
+
   let fps_tiers : Array[Double] = [60.0, 120.0, 24.0, 7.0]
   for i in 0..<fps_tiers.length() {
     let fps = fps_tiers[i]
