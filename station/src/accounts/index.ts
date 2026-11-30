@@ -699,6 +699,8 @@ export class Accounts {
       });
       if (before.enabled !== false && given.enabled === false) {
         this.deps.hub?.profileGone?.(id).catch((error) => log.warn("accounts", "moving sessions off a paused copy failed", { profile: id, error: (error as Error).message }));
+      } else if (before.enabled === false && given.enabled === true && this.profile(id)?.enabled !== false) {
+        this.deps.loginBack?.(id);
       }
       return;
     }
@@ -861,6 +863,9 @@ export class Accounts {
     }
     if (before?.enabled !== false && given.enabled === false) {
       this.deps.hub?.profileGone?.(id).catch((error) => log.warn("accounts", "moving sessions off a disabled profile failed", { profile: id, error: (error as Error).message }));
+    } else if (before?.enabled === false && given.enabled === true) {
+      this.deps.loginBack?.(id);
+      if (this.quotaFn) this.background.spawn(() => this.readQuota(id, false).catch(() => undefined));
     }
   }
 
@@ -2453,10 +2458,13 @@ export class Accounts {
     this.authRevoked.delete(id);
     if (this.quotas.get(id)?.restricted === true) this.quotas.delete(id);
     const profile = this.profile(id);
-    if (profile?.enabled === false) await this.deps.hub?.profileGone?.(id);
+    if (profile?.enabled === false) {
+      await this.deps.hub?.profileGone?.(id);
+      return;
+    }
     if (!profile || !borrowed(profile)) return;
     if (accessKind(profile) !== "subscription") {
-      if (profile.enabled !== false) await this.check(id, stationLang()).catch(() => undefined);
+      await this.check(id, stationLang()).catch(() => undefined);
       return;
     }
     if (!this.deps.shared) return;

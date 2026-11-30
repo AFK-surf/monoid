@@ -25,6 +25,7 @@ pub let SHARE_NOT_FOR_IT : String = "that share is not for this station"
 pub let SHARE_NOT_THERE : String = "that share is not for this station's workspaces"
 pub let SHARE_STATIONS_UNKNOWN : String = "this station does not know its workspaces' stations yet"
 pub let SHARE_NOT_SHARED : String = "this station does not share that"
+pub let SHARE_HOST_DISABLED : String = "this profile is disabled on its host"
 pub let SHARE_AUTO_UNKNOWN : String = "this station has not heard yet whether the asking one is on the workspace's whitelist"
 pub let SHARE_LOGIN_OVER : String = "the host's login has expired: "
 pub let SHARE_MOVING : String = "the login is being moved to another station"
@@ -76,6 +77,10 @@ pub fn is_share_login_over(err : String) -> Bool {
 
 pub fn is_share_not_ours(err : String) -> Bool {
   err == SHARE_NOT_FOR_IT
+}
+
+pub fn is_share_host_disabled(err : String) -> Bool {
+  err == SHARE_HOST_DISABLED
 }
 
 /// 1:1 with `station/src/agents/agy.ts`:
@@ -325,8 +330,11 @@ pub fn share_lend_authorize_host(
       continue
     }
     // Never onward-lend a borrowed profile or a disabled profile.
-    if json_bool_field(share, "borrowed") || !json_bool_field(p, "enabled", true) {
+    if json_bool_field(share, "borrowed") {
       return Err(SHARE_NOT_SHARED)
+    }
+    if !json_bool_field(p, "enabled", true) {
+      return Err(SHARE_HOST_DISABLED)
     }
     // Check `allow` / `allowAuto` (1:1 with Node `mayUse` / `autoAllow`).
     let allow = base_codec::json_get(share, "allow")
@@ -758,6 +766,10 @@ pub fn apply_share_lend_reply(
       if is_share_not_ours(e) {
         lent_claude.remove(profile.id)
         return Err("auth: this station is no longer allowed to borrow this subscription (" + e + ")")
+      }
+      if is_share_host_disabled(e) {
+        lent_claude.remove(profile.id)
+        return Err("auth: borrowed subscription is disabled on host (" + e + ")")
       }
       // Host unreachable or transient error: fall back to still-valid cached/on-disk credential if not rejected.
       match share_lend_local_reusable(profile, rt_kind, lent_claude, read_file, sep, now_ms, rejected=rejected) {

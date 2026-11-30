@@ -62,7 +62,10 @@ test "W17H: share.lend host authorization (allow, allowAuto, withheld, borrowed,
   }
   // No onward lending of borrowed profile, no disabled profile, no non-subscription
   assert_true(share_lend_authorize_host(fs, "/d", "ws-home", auto_peers, "peer-a", "ws-home", "sh-bor").is_err(), "no onward lending")
-  assert_true(share_lend_authorize_host(fs, "/d", "ws-home", auto_peers, "peer-a", "ws-home", "sh-off").is_err(), "disabled profile refused")
+  match share_lend_authorize_host(fs, "/d", "ws-home", auto_peers, "peer-a", "ws-home", "sh-off") {
+    Err(e) => assert_str_eq(e, SHARE_HOST_DISABLED)
+    Ok(_) => panic("disabled profile must be refused with SHARE_HOST_DISABLED")
+  }
   match share_lend_authorize_host(fs, "/d", "ws-home", auto_peers, "peer-a", "ws-home", "sh-api") {
     Err(e) => assert_str_eq(e, "only a subscription is lent")
     Ok(_) => panic("api-provider profile must not be lent")
@@ -224,6 +227,16 @@ test "W17H: borrower cache, 0600 atomic write (codex/agy), offline fallback & LO
     Ok(_) => panic("NOT_FOR_IT must not reuse cache")
   }
   assert_true(lent_claude.get("sh-cl").is_none(), "NOT_FOR_IT evicted cache")
+  // HOST_DISABLED evicts cache and refuses without fallback
+  match apply_share_lend_reply(p_cl, station_drivers::RuntimeKind::Claude, "sh-cl", Ok(cl_reply), lent_claude, read_fn, mkdir_fn, write_priv, "/", now_ms) {
+    Ok(Some(_)) => ()
+    _ => panic("re-populate claude cache")
+  }
+  match apply_share_lend_reply(p_cl, station_drivers::RuntimeKind::Claude, "sh-cl", Err(SHARE_HOST_DISABLED), lent_claude, read_fn, mkdir_fn, write_priv, "/", now_ms + 60000L) {
+    Err(e) => assert_true(e.contains(SHARE_HOST_DISABLED), "HOST_DISABLED surfaced")
+    Ok(_) => panic("HOST_DISABLED must not reuse cache")
+  }
+  assert_true(lent_claude.get("sh-cl").is_none(), "HOST_DISABLED evicted cache")
 
   // Codex borrower write & reuse
   let p_cx = station_drivers::Profile::{

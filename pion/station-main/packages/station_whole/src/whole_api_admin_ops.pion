@@ -506,7 +506,12 @@ fn dispatch_accounts_op(
         return Err(station_api::ApiError::new(404, "unknown profile " + id))
       }
       let mut entry = cur[idx]
-      if is_borrowed_profile(entry) {
+      let is_machine = json_field_bool(entry, "machine") == Some(true)
+      if is_machine && base_codec::json_get(body, "enabled").is_some() {
+        return Err(station_api::ApiError::new(400, "a machine login cannot be paused here"))
+      }
+      let borrowed = is_borrowed_profile(entry)
+      if borrowed {
         match body {
           base_codec::Json::Obj(bfs) => {
             for bi in 0..<bfs.length() {
@@ -516,6 +521,32 @@ fn dispatch_accounts_op(
             }
           }
           _ => return Err(station_api::ApiError::new(400, "body must be an object"))
+        }
+        match base_codec::json_get(body, "enabled") {
+          None => ()
+          Some(base_codec::Json::Bool(en)) => {
+            let mut sh = match base_codec::json_get(entry, "share") {
+              Some(base_codec::Json::Obj(sfs)) => base_codec::json_obj(sfs)
+              _ => base_codec::json_obj([])
+            }
+            let host_off = json_field_bool(sh, "hostOff") == Some(true) ||
+            (json_field_bool(entry, "enabled") == Some(false) && json_field_bool(sh, "paused") != Some(true))
+            if host_off {
+              sh = json_obj_set(sh, "hostOff", Some(base_codec::json_bool(true)))
+            }
+            if !en {
+              sh = json_obj_set(sh, "paused", Some(base_codec::json_bool(true)))
+            } else {
+              sh = json_obj_set(sh, "paused", None)
+            }
+            entry = json_obj_set(entry, "share", Some(sh))
+            if !en || host_off {
+              entry = json_obj_set(entry, "enabled", Some(base_codec::json_bool(false)))
+            } else {
+              entry = json_obj_set(entry, "enabled", None)
+            }
+          }
+          Some(_) => return Err(station_api::ApiError::new(400, "enabled must be a boolean"))
         }
       }
       match base_codec::json_get(body, "name") {
@@ -529,10 +560,18 @@ fn dispatch_accounts_op(
         }
         Some(_) => return Err(station_api::ApiError::new(400, "name must be a string"))
       }
-      match base_codec::json_get(body, "enabled") {
-        None => ()
-        Some(base_codec::Json::Bool(en)) => entry = json_obj_set(entry, "enabled", Some(base_codec::json_bool(en)))
-        Some(_) => return Err(station_api::ApiError::new(400, "enabled must be a boolean"))
+      if !borrowed {
+        match base_codec::json_get(body, "enabled") {
+          None => ()
+          Some(base_codec::Json::Bool(en)) => {
+            if en {
+              entry = json_obj_set(entry, "enabled", None)
+            } else {
+              entry = json_obj_set(entry, "enabled", Some(base_codec::json_bool(false)))
+            }
+          }
+          Some(_) => return Err(station_api::ApiError::new(400, "enabled must be a boolean"))
+        }
       }
       match base_codec::json_get(body, "runtime") {
         None => ()
