@@ -3430,7 +3430,8 @@ export class StationsSync {
     });
     const state = get(job, "state");
     const open = state === "running" || (state === "exited" && (get(job, "port") ?? null) !== null);
-    // A new one: which chat it is in is the station's to say.
+    // Events carry the full job record (`shown`) and views resolve its chat from the sidebar; putJob places newly
+    // open jobs directly once the station's list is loaded so a job start does not stampede `/jobs?chats=0`.
     if (core.data.putJob(address, job, open)) this.#enqueue(address, "jobs", Priority.shown, this.#read(address, { topic: "jobs", station: address }, JOBS));
     core.confirmWorkspaceAuth?.(ws, { topic: "job", station: address, id }, readGen);
   }

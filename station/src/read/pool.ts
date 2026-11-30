@@ -290,6 +290,9 @@ export class Readers {
   /// A checkpoint is armed or running (`checkpointSoon`), and the store changed again since it was armed.
   private checkpointing = false;
   private again = false;
+  /// Concurrent `openJobs` reads for the same `(workspace, home, chats, lang)` share one reader execution; cleared on
+  /// every store write (`checkpointSoon`) so reads after a write never join an earlier snapshot.
+  private inFlightOpenJobs = new Map<string, { promise: Promise<Text>; controller: AbortController; waiters: number }>();
   /// The station's data directory, whose database they read.
   readonly data: string;
   /// What answers in a program's place: a test's reference (test/reference.ts).
@@ -592,7 +595,77 @@ export class Readers {
     if (op === "outflowChats") return this.outflowChatsRead(args, lang, told, background, signal);
     if (op === "recentChatList") return this.recentChatRead(args, lang, told, signal);
     if (op === "sessions") return this.sessionListRead(args, lang, told, background, signal);
+    if (op === "openJobs" && !told && !background) return this.openJobsRead(args, lang, signal);
     return this.saidRead(op, args, lang, told, background || filling(op, args), signal);
+  }
+
+  private openJobsRead(args: unknown, lang: Ask["lang"], signal?: AbortSignal): Promise<Text> {
+    if (this.closed) return Promise.reject(new HttpError(502, "station stopping"));
+    if (signal?.aborted) return Promise.reject(cancelled());
+    const a = args !== null && typeof args === "object" ? (args as { viewer?: unknown; chats?: unknown }) : null;
+    const rawViewer = a?.viewer;
+    if (rawViewer === null || rawViewer === undefined || typeof rawViewer !== "object" || Array.isArray(rawViewer)) {
+      return this.saidRead("openJobs", args, lang, false, false, signal);
+    }
+    const viewer = rawViewer as { workspace?: unknown; home?: unknown };
+    if (viewer.workspace !== undefined && viewer.workspace !== null && typeof viewer.workspace !== "string") {
+      return this.saidRead("openJobs", args, lang, false, false, signal);
+    }
+    if (viewer.home !== undefined && typeof viewer.home !== "boolean") {
+      return this.saidRead("openJobs", args, lang, false, false, signal);
+    }
+    const chats = a!.chats !== false;
+    const wsKey = typeof viewer.workspace === "string" ? `s:${viewer.workspace}` : "n";
+    const home = viewer.home !== false;
+    const key = `${chats ? "1" : "0"}\0${home ? "1" : "0"}\0${chats ? installerLang(lang) : ""}\0${wsKey}`;
+    let entry = this.inFlightOpenJobs.get(key);
+    if (entry === undefined) {
+      const controller = new AbortController();
+      const created: { promise: Promise<Text>; controller: AbortController; waiters: number } = {
+        promise: null!,
+        controller,
+        waiters: 0,
+      };
+      const promise = this.saidRead("openJobs", args, lang, false, false, controller.signal).finally(() => {
+        if (this.inFlightOpenJobs.get(key) === created) this.inFlightOpenJobs.delete(key);
+      });
+      promise.catch(() => {});
+      created.promise = promise;
+      this.inFlightOpenJobs.set(key, created);
+      entry = created;
+    }
+    entry.waiters++;
+    const shared = entry;
+    return new Promise<Text>((resolve, reject) => {
+      let settled = false;
+      const onAbort = () => {
+        if (settled) return;
+        settled = true;
+        shared.waiters--;
+        if (shared.waiters === 0) {
+          if (this.inFlightOpenJobs.get(key) === shared) this.inFlightOpenJobs.delete(key);
+          shared.controller.abort();
+        }
+        reject(cancelled());
+      };
+      signal?.addEventListener("abort", onAbort, { once: true });
+      shared.promise.then(
+        (text) => {
+          if (settled) return;
+          settled = true;
+          signal?.removeEventListener("abort", onAbort);
+          shared.waiters--;
+          resolve(text);
+        },
+        (err) => {
+          if (settled) return;
+          settled = true;
+          signal?.removeEventListener("abort", onAbort);
+          shared.waiters--;
+          reject(err);
+        },
+      );
+    });
   }
 
   /// Prepare the same old-chat boundary for a sidebar read or the auto-archive check; concurrent requests share work.
@@ -1050,6 +1123,7 @@ export class Readers {
   /// every device while it reached the disk.
   checkpointSoon() {
     if (this.closed) return;
+    this.inFlightOpenJobs.clear();
     if (this.checkpointing) return void (this.again = true);
     this.checkpointing = true;
     this.again = false;
@@ -1109,6 +1183,7 @@ export class Readers {
 
   close() {
     this.closed = true;
+    this.inFlightOpenJobs.clear();
     if (this.minutes !== null) void this.minutes.close();
     if (this.outflowChats !== null) void this.outflowChats.close();
     if (this.said !== null) void this.said.close();
