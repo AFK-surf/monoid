@@ -891,91 +891,91 @@ fn rs_uses_floors(room : Double, size : Double, metrics : Array[(String, String)
 /// reads it. Pressed, `processes` (its page's choice's press of 进程).
 fn station_uses_node(p : @view.View, uv : () -> Json?, processes : () -> Unit) -> Unit {
   let name = fn() { @sf.t("web-pages.stations.uses", args=[("name", @sf.product())]) }
-  p.box(fn(b) {
+  // Measure card inner width in column `p` (never inside a flex row) so live resource ticks never probe `room.width()`
+  // twice or re-evaluate `floors` / `min_width` bindings.
+  p.by_room(fn(b, room) {
     @sf.style_node(b, fn() { rs_uses })
     @sf.presses_node(b, processes)
     b.says(By(fn() { Some(@view.said(Link, label=name())) })) |> ignore
     let lit = fn() { @sf.lit_node(b) }
     // (its figures worked out once a sample, both ways of the line reading them: as they were where the sample
-    // changed none of them)
+    // changed none of them; `has_net` separated so figure-only ticks never invalidate `floors` or `min_width`)
     let shown = @signals.computed(fn(_) {
       let u = field(uv(), "use")
-      (text(u, "cpuText"), text(u, "memoryText"), text(u, "netText"), flag(uv(), "net"))
+      (text(u, "cpuText"), text(u, "memoryText"), text(u, "netText"))
     }, same=fn(a, b) { a == b })
-    // (the line beside its name left out of its row where it has not the room, the one under it there only then:
-    // View::drops; measure available room once so narrow phones scale floor slack instead of wrapping onto a 3rd line)
-    b.box(fn(slot) {
-      @sf.style_node(slot, fn() { rs_uses_ways }, in_row=true)
-      slot.by_room(fn(ways, room) {
-        @sf.style_node(ways, fn() { rs_uses_ways }, in_row=true)
-        ways.fits(Is(true)) |> ignore
-        let floors = @signals.computed(fn(_) {
-          ways.words_redone() |> ignore
-          let size = @sf.node_sp(ways, @ui.tree_theme().text_size(Meta).0)
-          let metrics = if shown.get().3 {
-            [
-              ("CPU", "cpu"),
-              (@sf.t("web-main.resources.column.memory"), "memory"),
-              (@sf.t("web-main.resources.column.net"), "net"),
-            ]
-          } else {
-            [("CPU", "cpu"), (@sf.t("web-main.resources.column.memory"), "memory")]
-          }
-          rs_uses_floors(room.width(), size, metrics)
-        }, same=fn(a, b) { a == b })
-        let look = @signals.untracked(fn() { @ui.style_words(rs_uses_words) })
-        let tab = @ui.style_tabular(rs_uses_words)
-        let figures = fn(f : @view.View) {
-          let figure = fn(idx : Int, label : () -> String, value : () -> String) {
-            f.box(fn(w) {
-              w
-              .min_width(By(fn() { floors.get().get(idx) }))
-              .words_runs(By(fn() {
-                let p = @sf.theme().p
-                [@ui.span(label() + " ", color=p.muted), @ui.span(value(), weight=500, color=p.text)]
-              }))
-              .words_look(Is(look))
-              .words_tabular(Is(tab))
-              |> ignore
-            })
-            |> ignore
-          }
-          figure(0, fn() { "CPU" }, fn() { shown.get().0 })
-          figure(1, fn() { @sf.t("web-main.resources.column.memory") }, fn() { shown.get().1 })
-          let net_label = fn() { @sf.t("web-main.resources.column.net") }
-          f.show(fn() { shown.get().3 }, fn(w) {
-            w
-            .min_width(By(fn() { floors.get().get(2) }))
-            .words_runs(By(fn() {
-              let p = @sf.theme().p
-              [@ui.span(net_label() + " ", color=p.muted), @ui.span(shown.get().2, weight=500, color=p.text)]
-            }))
-            .words_look(Is(look))
-            .words_tabular(Is(tab))
-            |> ignore
-          })
-        }
-        ways.box(fn(beside) {
-          @sf.style_node(beside, fn() { rs_uses_beside }, in_row=true)
-          beside.drops(Is(1)) |> ignore
-          @sf.words_node(beside, name, fn() { if lit() { rs_uses_lit } else { rs_uses_words } }) |> ignore
-          beside.box(fn(f) {
-            @sf.style_node(f, fn() { rs_uses_one_line }, in_row=true)
-            figures(f)
-          })
+    let has_net = @signals.computed(fn(_) { flag(uv(), "net") }, same=fn(a, b) { a == b })
+    let floors = @signals.computed(fn(_) {
+      b.words_redone() |> ignore
+      let size = @sf.node_sp(b, @ui.tree_theme().text_size(Meta).0)
+      let metrics = if has_net.get() {
+        [
+          ("CPU", "cpu"),
+          (@sf.t("web-main.resources.column.memory"), "memory"),
+          (@sf.t("web-main.resources.column.net"), "net"),
+        ]
+      } else {
+        [("CPU", "cpu"), (@sf.t("web-main.resources.column.memory"), "memory")]
+      }
+      let avail = if room.width() > 0.0 { dmax(0.0, room.width() - rs_uses_gap - rs_uses_chevron) } else { 0.0 }
+      rs_uses_floors(avail, size, metrics)
+    }, same=fn(a, b) { a == b })
+    let look = @signals.untracked(fn() { @ui.style_words(rs_uses_words) })
+    let tab = @ui.style_tabular(rs_uses_words)
+    let figures = fn(f : @view.View) {
+      let figure = fn(idx : Int, label : () -> String, value : () -> String) {
+        f.box(fn(w) {
+          w
+          .min_width(By(fn() { floors.get().get(idx) }))
+          .words_runs(By(fn() {
+            let p = @sf.theme().p
+            [@ui.span(label() + " ", color=p.muted), @ui.span(value(), weight=500, color=p.text)]
+          }))
+          .words_look(Is(look))
+          .words_tabular(Is(tab))
           |> ignore
         })
         |> ignore
-        ways.box(fn(over) {
-          @sf.style_node(over, fn() { rs_uses_over }, in_row=true)
-          over.drops(Is(-1)) |> ignore
-          @sf.words_node(over, name, fn() { if lit() { rs_uses_lit } else { rs_uses_words } }) |> ignore
-          over.box(fn(f) {
-            @sf.style_node(f, fn() { rs_uses_figures })
-            f.wraps(Is(Some(rs_uses_gap))) |> ignore
-            figures(f)
-          })
-          |> ignore
+      }
+      figure(0, fn() { "CPU" }, fn() { shown.get().0 })
+      figure(1, fn() { @sf.t("web-main.resources.column.memory") }, fn() { shown.get().1 })
+      let net_label = fn() { @sf.t("web-main.resources.column.net") }
+      f.show(fn() { has_net.get() }, fn(w) {
+        w
+        .min_width(By(fn() { floors.get().get(2) }))
+        .words_runs(By(fn() {
+          let p = @sf.theme().p
+          [@ui.span(net_label() + " ", color=p.muted), @ui.span(shown.get().2, weight=500, color=p.text)]
+        }))
+        .words_look(Is(look))
+        .words_tabular(Is(tab))
+        |> ignore
+      })
+    }
+    // (the line beside its name left out of its row where it has not the room, the one under it there only then:
+    // View::drops)
+    b.box(fn(ways) {
+      @sf.style_node(ways, fn() { rs_uses_ways }, in_row=true)
+      ways.fits(Is(true)) |> ignore
+      ways.box(fn(beside) {
+        @sf.style_node(beside, fn() { rs_uses_beside }, in_row=true)
+        beside.drops(Is(1)) |> ignore
+        @sf.words_node(beside, name, fn() { if lit() { rs_uses_lit } else { rs_uses_words } }) |> ignore
+        beside.box(fn(f) {
+          @sf.style_node(f, fn() { rs_uses_one_line }, in_row=true)
+          figures(f)
+        })
+        |> ignore
+      })
+      |> ignore
+      ways.box(fn(over) {
+        @sf.style_node(over, fn() { rs_uses_over }, in_row=true)
+        over.drops(Is(-1)) |> ignore
+        @sf.words_node(over, name, fn() { if lit() { rs_uses_lit } else { rs_uses_words } }) |> ignore
+        over.box(fn(f) {
+          @sf.style_node(f, fn() { rs_uses_figures })
+          f.wraps(Is(Some(rs_uses_gap))) |> ignore
+          figures(f)
         })
         |> ignore
       })
