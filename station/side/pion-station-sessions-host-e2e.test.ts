@@ -920,12 +920,13 @@ rl.on("line", async (line) => {
 
     // Start S2 on the same data dir; verify S2 adopts snapshots, unlinks handover.json, and sees survivor job!
     step = "s2Takeover";
-    s2 = startStation(stationBin, data, pionReaderBin);
-    await until("s2 ready", () => s2.messages.some((m) => m.ready === true));
-    const addr2 = await until("s2 mesh addr", () => s2.meshAddr());
-    const mcpPort2 = await until("s2 mcp port", () => s2.mcpPort());
-    assert.ok(s2.child.pid && s2.child.pid > 1);
-    const workerPid2 = await until("s2 stillfail-pion --sessions child", () => findSessionsWorkerChildPid(s2.child.pid!));
+    const s2Handle = startStation(stationBin, data, pionReaderBin);
+    s2 = s2Handle;
+    await until("s2 ready", () => s2Handle.messages.some((m) => m.ready === true));
+    const addr2 = await until("s2 mesh addr", () => s2Handle.meshAddr());
+    const mcpPort2 = await until("s2 mcp port", () => s2Handle.mcpPort());
+    assert.ok(s2Handle.child.pid && s2Handle.child.pid > 1);
+    const workerPid2 = await until("s2 stillfail-pion --sessions child", () => findSessionsWorkerChildPid(s2Handle.child.pid!));
     liveExtraPids.add(workerPid2);
     assert.notEqual(workerPid2, workerPid1);
     await until("handover.json unlinked after s2 takeover", () => !existsSync(handoverPath));

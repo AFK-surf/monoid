@@ -532,6 +532,8 @@ test "sessions_host R6: abort failure preserves is_busy, old runner proc_n exit 
       runtime: "claude",
       cwd: "/tmp/ws",
       pid: 2222,
+      runner_pid: 2221,
+      pgid: 2222,
       socket: "/tmp/r2.sock",
     },
   )

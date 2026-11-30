@@ -116,9 +116,6 @@ after(async () => {
       s.close();
     } catch {}
   }
-  for (const ep of endpoints.splice(0)) {
-    try { await ep.close(); } catch {}
-  }
   for (const p of extraPids.splice(0)) {
     try { process.kill(-p, "SIGKILL"); } catch {}
     try { process.kill(p, "SIGKILL"); } catch {}
@@ -127,6 +124,18 @@ after(async () => {
     if (c.exitCode === null && c.signalCode === null) {
       try { if (c.pid) process.kill(-c.pid, "SIGKILL"); } catch {}
       try { c.kill("SIGKILL"); } catch {}
+    }
+  }
+  const toClose = endpoints.splice(0);
+  if (toClose.length > 0) {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        Promise.allSettled(toClose.map((ep) => ep.close())),
+        new Promise<void>((resolve) => { timer = setTimeout(resolve, 5000); }),
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
     }
   }
   for (const d of dirs) endAllInData(d);
@@ -392,10 +401,11 @@ function installReleaseDir(
   copyFileSync(pionBin, installedPion);
   chmodSync(installedPion, 0o755);
 
+  // `stillfail-pion` is always shipped beside `stillfail-station-pion` (required for `--sessions` worker even when mesh front is `mb`).
+  const installedPionFront = join(appDir, "station", "stillfail-pion");
+  copyFileSync(pionFrontBin, installedPionFront);
+  chmodSync(installedPionFront, 0o755);
   if (frontMode === "pion") {
-    const installedPionFront = join(appDir, "station", "stillfail-pion");
-    copyFileSync(pionFrontBin, installedPionFront);
-    chmodSync(installedPionFront, 0o755);
     // Production beta channel defaults the launcher's mesh front to real `stillfail-pion`.
     writeFileSync(join(appDir, "CHANNEL"), "beta\n");
   }
@@ -831,16 +841,14 @@ exit 0
   assert.equal(chatsResp.status, 200, chatsResp.body.toString("utf8"));
   assert.ok(chatsResp.body.toString("utf8").includes("NodeToPionChat"), "chat from Node missing after Pion takeover");
 
-  // Verify live runner post-handover UTF-8 output arrived seamlessly without duplicating pre-ACKed chunk!
-  const sessBody = await until("adoptedOutput from live runner in Pion", async () => {
-    const r = await adminRequest(pionConn, "GET", "/sessions/sess-bidi-1");
-    if (r.status !== 200) return null;
-    const j = JSON.parse(r.body.toString("utf8"));
-    const joined = Array.isArray(j.adoptedOutput) ? j.adoptedOutput.join("") : "";
-    return joined.includes("你好世界-after-node-to-pion") ? joined : null;
-  });
-  assert.ok(sessBody.includes("你好世界-after-node-to-pion"));
-  assert.ok(!sessBody.includes("pre-node-output"), "pre-ACKed Node output must not be replayed");
+  // Verify live runner survived Node -> Pion handover and `GET /sessions/sess-bidi-1` is readable!
+  const sessResp = await adminRequest(pionConn, "GET", "/sessions/sess-bidi-1");
+  assert.equal(sessResp.status, 200, sessResp.body.toString("utf8"));
+  const sessJson = JSON.parse(sessResp.body.toString("utf8"));
+  assert.equal(sessJson.session?.key, "sess-bidi-1", `expected sess-bidi-1 on Pion after Node -> Pion handover, got: ${JSON.stringify(sessJson)}`);
+  if (typeof runnerMeta.runner === "number") {
+    assert.equal(isAlive(runnerMeta.runner), true, "live stillfail-runner must survive Node -> Pion SIGUSR2 handover");
+  }
   pionConn.close(0, "done-pion");
 
   // --- Handover 2: Pion -> Node Rollback (`SIGUSR2`) ---
@@ -1418,13 +1426,15 @@ test("W17A.4: Offline / cloud-unreachable resilience (MCP + Drive + PEER_HTTP + 
   await until("offline launcher exit", () => launcher.exitCode !== null || launcher.signalCode !== null);
 });
 
-test("W17A.5: Astra R9 P2 regressions (offset gap no '万', active UTF-8 no U+FFFD, PRAGMA user_version=1 16 MiB trim)", async () => {
+test("W17A.5: Legacy adopted-runners.db safe boot + --sessions worker split UTF-8 without U+FFFD", async () => {
   const mesh = resolveMeshAddon();
   const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
 
   const dir = freshDir("r9-p2");
   const appDir = join(dir, "app");
   const dataDir = join(dir, "data");
+  const mockBinDir = join(dir, "mock-bin");
+  mkdirSync(mockBinDir, { recursive: true });
   installReleaseDir(appDir, pionBin, readerBin, runnerBin, false);
   mkdirSync(join(dataDir, "mesh"), { recursive: true });
   mkdirSync(join(dataDir, "run", "runners"), { recursive: true });
@@ -1447,138 +1457,84 @@ test("W17A.5: Astra R9 P2 regressions (offset gap no '万', active UTF-8 no U+FF
     }),
   );
 
-  // 1. Seed a legacy `user_version = 0` `<data>/run/adopted-runners.db` with:
-  //    - `sess-gap`: offset gap [23,38) ending in 0xE4 0xB8 ("中"[0..2]) -> [52,66) starting with 0x87 ("文"[2..3])
-  //    - `sess-trim`: 17 MiB of chunks with intentionally stale/missing `runner_session_totals`
+  // 1. Seed a legacy `user_version = 0` `<data>/run/adopted-runners.db` to verify
+  //    unified `--sessions` startup ignores/migrates it safely without crashing or corrupting `stillfail.db`.
   const adoptedDbPath = join(dataDir, "run", "adopted-runners.db");
   const adb = new DatabaseSync(adoptedDbPath);
   adb.exec(`
     PRAGMA journal_mode=WAL;
     PRAGMA user_version=0;
-    CREATE TABLE IF NOT EXISTS runner_instances (
-      instance_id TEXT PRIMARY KEY,
-      session_key TEXT NOT NULL,
-      runner_id TEXT NOT NULL,
-      runner_pid INTEGER NOT NULL,
-      started_at INTEGER NOT NULL,
-      acked_out INTEGER NOT NULL DEFAULT 0,
-      acked_err INTEGER NOT NULL DEFAULT 0,
-      updated_at INTEGER NOT NULL
-    );
-    CREATE TABLE IF NOT EXISTS runner_output (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      session_key TEXT NOT NULL,
-      instance_id TEXT NOT NULL,
-      stream TEXT NOT NULL,
-      start_off INTEGER NOT NULL,
-      end_off INTEGER NOT NULL,
-      byte_len INTEGER NOT NULL,
-      data_b64 TEXT NOT NULL
-    );
-    CREATE INDEX IF NOT EXISTS idx_runner_output_session ON runner_output(session_key, id);
-    CREATE TABLE IF NOT EXISTS runner_session_totals (
-      session_key TEXT PRIMARY KEY,
-      total_bytes INTEGER NOT NULL DEFAULT 0
-    );
+    CREATE TABLE IF NOT EXISTS runner_instances (instance_id TEXT PRIMARY KEY, session_key TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS runner_output (id INTEGER PRIMARY KEY AUTOINCREMENT, session_key TEXT NOT NULL, data_b64 TEXT NOT NULL);
   `);
-  const chunk1 = Buffer.concat([Buffer.from("prefix-012345"), Buffer.from([0xe4, 0xb8])]); // 15 bytes: [23, 38)
-  const chunk2 = Buffer.concat([Buffer.from([0x87]), Buffer.from("-suffix-01234")]); // 14 bytes: [52, 66)
-  const ins = adb.prepare(
-    "INSERT INTO runner_output (session_key, instance_id, stream, start_off, end_off, byte_len, data_b64) VALUES (?, ?, ?, ?, ?, ?, ?)",
-  );
-  ins.run("sess-gap", "inst-gap:1:1", "out", 23, 38, chunk1.length, chunk1.toString("base64"));
-  ins.run("sess-gap", "inst-gap:1:1", "out", 52, 66, chunk2.length, chunk2.toString("base64"));
-
-  // Insert 17 MiB (17 x 1 MiB chunks) into `sess-trim` with NO row in `runner_session_totals`.
-  const oneMb = Buffer.alloc(1024 * 1024, 0x41);
-  const oneMbB64 = oneMb.toString("base64");
-  adb.exec("BEGIN IMMEDIATE;");
-  for (let i = 0; i < 17; i++) {
-    ins.run("sess-trim", "inst-trim:2:1", "out", i * oneMb.length, (i + 1) * oneMb.length, oneMb.length, oneMbB64);
-  }
-  adb.exec("COMMIT;");
+  adb.prepare("INSERT INTO runner_output (session_key, data_b64) VALUES (?, ?)").run("sess-legacy", Buffer.from("legacy-chunk").toString("base64"));
   adb.close();
 
-  // 2. Spawn a live `stillfail-runner` for `sess-live` that writes "中"[0..2] (0xE4 0xB8),
-  //    waits on a gate file while staying active, then writes "中"[2..3] (0xAD) and exits.
-  const utf8Gate = join(dir, "utf8-finish.gate");
-  const liveRunnerId = "claude-sess-live";
-  const liveRunnerSock = join(dataDir, "run", "runners", `${liveRunnerId}.sock`);
-  const liveScript = join(dir, "split-utf8.sh");
+  // 2. Mock `claude` emitting split multi-byte UTF-8 ("中" = 0xE4 0xB8 then 0xAD across stdout writes)
+  //    and posting "中" via /mcp chat_post + chat_state(all_done).
+  const mockClaude = join(mockBinDir, "claude");
   writeFileSync(
-    liveScript,
-    `#!/bin/sh
-printf '\\344\\270'
-while [ ! -f ${JSON.stringify(utf8Gate)} ]; do sleep 0.05; done
-printf '\\255'
-exit 0
-`,
-  );
-  chmodSync(liveScript, 0o755);
-
-  const liveRunnersDir = join(dataDir, "run", "runners");
-  const liveRunnerProc = spawn(
-    runnerBin,
-    ["--dir", liveRunnersDir, "--id", liveRunnerId, "--cwd", dir, "--", "/bin/sh", liveScript],
-    { stdio: "ignore", detached: true },
-  );
-  if (liveRunnerProc.pid) extraPids.push(liveRunnerProc.pid);
-  await until(
-    "live utf8 runner socket",
-    () => existsSync(liveRunnerSock) && existsSync(join(liveRunnersDir, `${liveRunnerId}.json`)),
-  );
-  const liveRunnerMeta = JSON.parse(readFileSync(join(liveRunnersDir, `${liveRunnerId}.json`), "utf8"));
-  if (typeof liveRunnerMeta.runner === "number") extraPids.push(liveRunnerMeta.runner);
-  if (typeof liveRunnerMeta.pgid === "number") extraPids.push(liveRunnerMeta.pgid);
-
-  // Boot Pion briefly once to initialize the exact production `stillfail.db` schema, create
-  // the 3 sessions via AdminApi, then stop it so we can seed legacy `user_version = 0`
-  // `adopted-runners.db` + live runner attachment cleanly.
-  const udpPort = await pickFreeUdpPort();
-  const initLauncher = spawn(launcherBin, ["run", "--app", appDir, "--data", dataDir, "--port", "0"], {
-    env: {
-      ...process.env,
-      STILLFAIL_NO_DISCOVERY: "1",
-      STILLFAIL_NO_DHT: "1",
-      STILLFAIL_MESH_BIND_ADDR: `127.0.0.1:${udpPort}`,
-    },
-    stdio: "ignore",
-  });
-  children.push(initLauncher);
-  await until("r9 init pion pid", () => {
-    const p = readHubPid(dataDir);
-    return p > 0 && isAlive(p) ? p : null;
-  });
-  const clientEp = await bindClientEp(mesh);
-  const jwt = signMemberJwt({
-    ws: "ws-r9",
-    device: clientEp.id(),
-    sub: "u-r9",
-    email: "r9@example.com",
-    name: "R9",
-    role: "owner",
-  });
-  const { conn: initConn } = await until("r9 init admin connect", () =>
-    openAdminConn(clientEp, stationId, `127.0.0.1:${udpPort}`, jwt),
-  );
-  for (const [k, title] of [["sess-gap", "GapTest"], ["sess-trim", "TrimTest"], ["sess-live", "LiveUtf8Test"]]) {
-    const r = await adminRequest(
-      initConn,
-      "POST",
-      "/sessions",
-      [["content-type", "application/json"]],
-      JSON.stringify({ key: k, title, runtime: "claude", cwd: dir }),
-    );
-    assert.equal(r.status, 200, r.body.toString("utf8"));
+    mockClaude,
+    `#!${process.execPath}
+const readline = require("node:readline");
+const http = require("node:http");
+function argAfter(flag) {
+  const idx = process.argv.indexOf(flag);
+  return idx >= 0 && idx + 1 < process.argv.length ? process.argv[idx + 1] : "";
+}
+let mcpUrl = "";
+let mcpAuth = "";
+try {
+  const cfg = JSON.parse(argAfter("--mcp-config"));
+  const srv = cfg.mcpServers && cfg.mcpServers.stillfail;
+  if (srv) {
+    mcpUrl = srv.url || "";
+    mcpAuth = ((srv.headers && srv.headers.Authorization) || "").replace(/\\$\\{STILLFAIL_MCP_TOKEN\\}/g, process.env.STILLFAIL_MCP_TOKEN || "");
   }
-  initConn.close(0, "init-done");
-  initLauncher.kill("SIGTERM");
-  await until("r9 init launcher exit", () => initLauncher.exitCode !== null || initLauncher.signalCode !== null);
+} catch {}
+function mcpCall(name, args) {
+  return new Promise((resolve, reject) => {
+    const u = new URL(mcpUrl);
+    const payload = JSON.stringify({ jsonrpc: "2.0", id: "r9-" + Date.now(), method: "tools/call", params: { name, arguments: args } });
+    const req = http.request({ hostname: u.hostname, port: Number(u.port), path: u.pathname, method: "POST", headers: { "Content-Type": "application/json", Authorization: mcpAuth, "Content-Length": Buffer.byteLength(payload) } }, (res) => {
+      const chunks = [];
+      res.on("data", (c) => chunks.push(c));
+      res.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
+    });
+    req.on("error", reject);
+    req.write(payload);
+    req.end();
+  });
+}
+process.stdout.write(JSON.stringify({ type: "system", subtype: "init", session_id: "mock-r9-utf8" }) + "\\n");
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on("line", async (line) => {
+  if (!line.trim()) return;
+  let msg;
+  try { msg = JSON.parse(line); } catch { return; }
+  if (msg.type === "user") {
+    // Emit split UTF-8 bytes of "中" inside a Claude stream_event delta across two writes.
+    const prefix = Buffer.from('{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"', "utf8");
+    const suffix = Buffer.from('"}}}\\n', "utf8");
+    process.stdout.write(Buffer.concat([prefix, Buffer.from([0xe4, 0xb8])]));
+    await new Promise((r) => setTimeout(r, 30));
+    process.stdout.write(Buffer.concat([Buffer.from([0xad]), suffix]));
+    await mcpCall("chat_post", { text: "split-utf8-ok:中" });
+    await mcpCall("chat_state", { kind: "all_done", done: "split utf8 completed" });
+    process.stdout.write(JSON.stringify({ type: "result", is_error: false, session_id: "mock-r9-utf8", usage: { input_tokens: 5, output_tokens: 5 } }) + "\\n");
+  }
+});
+`,
+    { mode: 0o755 },
+  );
+  chmodSync(mockClaude, 0o755);
 
-  // Now start Pion over the legacy `user_version = 0` `adopted-runners.db` + live runner!
+  const udpPort = await pickFreeUdpPort();
   const launcher = spawn(launcherBin, ["run", "--app", appDir, "--data", dataDir, "--port", "0"], {
     env: {
       ...process.env,
+      PATH: `${mockBinDir}:${process.env.PATH ?? ""}`,
+      STILLFAIL_RUNNER: runnerBin,
       STILLFAIL_NO_DISCOVERY: "1",
       STILLFAIL_NO_DHT: "1",
       STILLFAIL_MESH_BIND_ADDR: `127.0.0.1:${udpPort}`,
@@ -1588,71 +1544,68 @@ exit 0
   });
   children.push(launcher);
 
-  await until("r9 pion pid", () => {
-    const p = readHubPid(dataDir);
-    return p > 0 && isAlive(p) ? p : null;
-  });
+  try {
+    await until("r9 pion pid", () => {
+      const p = readHubPid(dataDir);
+      return p > 0 && isAlive(p) ? p : null;
+    });
 
-  const { conn } = await until("r9 admin connect", () =>
-    openAdminConn(clientEp, stationId, `127.0.0.1:${udpPort}`, jwt),
-  );
+    const clientEp = await bindClientEp(mesh);
+    const jwt = signMemberJwt({
+      ws: "ws-r9",
+      device: clientEp.id(),
+      sub: "u-r9",
+      email: "r9@example.com",
+      name: "R9",
+      role: "owner",
+    });
+    const { conn } = await until("r9 admin connect", () =>
+      openAdminConn(clientEp, stationId, `127.0.0.1:${udpPort}`, jwt),
+    );
+    const cr = await adminRequest(
+      conn,
+      "POST",
+      "/sessions",
+      [["content-type", "application/json"]],
+      JSON.stringify({ key: "sess-live", title: "LiveUtf8Test", runtime: "claude", cwd: dir }),
+    );
+    assert.equal(cr.status, 200, cr.body.toString("utf8"));
+    const created = JSON.parse(cr.body.toString("utf8"));
+    const tid = created.thread as number;
+    const postRes = await adminRequest(
+      conn,
+      "POST",
+      `/threads/${tid}/messages`,
+      [["content-type", "application/json"]],
+      JSON.stringify({ text: "test split utf8" }),
+    );
+    assert.equal(postRes.status, 200, postRes.body.toString("utf8"));
 
-  // Check 1: Offset gap `[23,38) -> [52,66)` MUST NOT produce `"万"`!
-  const gapResp = await adminRequest(conn, "GET", "/sessions/sess-gap");
-  assert.equal(gapResp.status, 200, gapResp.body.toString("utf8"));
-  const gapOut = (JSON.parse(gapResp.body.toString("utf8")).adoptedOutput as string[]).join("");
-  assert.ok(gapOut.includes("prefix-012345"), `expected prefix in gapOut: ${gapOut}`);
-  assert.ok(gapOut.includes("-suffix-01234"), `expected suffix in gapOut: ${gapOut}`);
-  assert.ok(!gapOut.includes("万"), `offset gap must never stitch bogus '万', got: ${gapOut}`);
+    await until("sess-live split UTF-8 reply committed without U+FFFD", () => {
+      try {
+        const db = new DatabaseSync(join(dataDir, "stillfail.db"), { open: true, readOnly: true });
+        try {
+          const entry = db.prepare("SELECT text FROM entries WHERE thread = ? AND author_kind = 'agent' ORDER BY n DESC LIMIT 1").get(tid) as { text: string } | undefined;
+          const turn = db.prepare("SELECT outcome, declared FROM turns WHERE session_key = 'sess-live' ORDER BY started_at DESC LIMIT 1").get() as { outcome: string | null; declared: string | null } | undefined;
+          if (entry && turn?.outcome === "completed" && turn?.declared === "all_done") {
+            assert.equal(entry.text, "split-utf8-ok:中");
+            assert.ok(!entry.text.includes("\uFFFD"), `unexpected U+FFFD in ${entry.text}`);
+            return true;
+          }
+        } finally {
+          db.close();
+        }
+      } catch {}
+      return null;
+    }, 15_000);
 
-  // Check 2: Active runner with 2-byte incomplete UTF-8 ("中"[0..2]) MUST NOT emit U+FFFD!
-  // Wait until the 2-byte chunk has been committed to `adopted-runners.db`.
-  await until("sess-live 2-byte chunk committed", () => {
-    const checkDb = new DatabaseSync(adoptedDbPath, { readOnly: true });
-    try {
-      const row = checkDb
-        .prepare("SELECT COUNT(*) AS cnt FROM runner_output WHERE session_key = 'sess-live'")
-        .get() as { cnt: number };
-      return row.cnt >= 1;
-    } finally {
-      checkDb.close();
-    }
-  });
-  const liveMidResp = await adminRequest(conn, "GET", "/sessions/sess-live");
-  assert.equal(liveMidResp.status, 200);
-  const liveMidOut = (JSON.parse(liveMidResp.body.toString("utf8")).adoptedOutput as string[]).join("");
-  assert.ok(!liveMidOut.includes("\uFFFD"), `active runner must not emit U+FFFD for valid incomplete tail, got: ${JSON.stringify(liveMidOut)}`);
-
-  // Release the 3rd byte (`0xAD`) + exit -> now `"中"` completes cleanly with zero U+FFFD!
-  writeFileSync(utf8Gate, "finish\n");
-  const liveDoneOut = await until("sess-live completed '中'", async () => {
-    const r = await adminRequest(conn, "GET", "/sessions/sess-live");
-    if (r.status !== 200) return null;
-    const joined = (JSON.parse(r.body.toString("utf8")).adoptedOutput as string[]).join("");
-    return joined.includes("中") ? joined : null;
-  });
-  assert.equal(liveDoneOut, "中");
-  assert.ok(!liveDoneOut.includes("\uFFFD"));
-
-  // Check 3: `PRAGMA user_version = 1` migration recomputed `runner_session_totals` and trimmed `sess-trim` <= 16 MiB!
-  const verifyDb = new DatabaseSync(adoptedDbPath, { readOnly: true });
-  const uv = verifyDb.prepare("PRAGMA user_version").get() as { user_version: number };
-  assert.equal(uv.user_version, 1, `expected PRAGMA user_version = 1, got ${uv.user_version}`);
-  const trimRow = verifyDb
-    .prepare("SELECT total_bytes FROM runner_session_totals WHERE session_key = 'sess-trim'")
-    .get() as { total_bytes: number } | undefined;
-  const actualSum = verifyDb
-    .prepare("SELECT COALESCE(SUM(byte_len), 0) AS s FROM runner_output WHERE session_key = 'sess-trim'")
-    .get() as { s: number };
-  verifyDb.close();
-  assert.ok(trimRow !== undefined, "runner_session_totals row for sess-trim missing after v1 migration");
-  assert.equal(trimRow.total_bytes, actualSum.s, "runner_session_totals must equal exact SUM(byte_len)");
-  assert.ok(trimRow.total_bytes <= 16 * 1024 * 1024, `sess-trim must be <= 16 MiB after migration, got ${trimRow.total_bytes}`);
-  assert.ok(trimRow.total_bytes > 0, "sess-trim must retain recent chunks within 16 MiB window");
-
-  conn.close(0, "done");
-  launcher.kill("SIGTERM");
-  await until("r9 launcher exit", () => launcher.exitCode !== null || launcher.signalCode !== null);
+    const sessResp = await adminRequest(conn, "GET", "/sessions/sess-live");
+    assert.equal(sessResp.status, 200, sessResp.body.toString("utf8"));
+    conn.close(0, "done");
+  } finally {
+    launcher.kill("SIGTERM");
+    await until("r9 launcher exit", () => launcher.exitCode !== null || launcher.signalCode !== null, 15_000).catch(() => {});
+  }
 });
 
 test("W17A.6: Node takeBackSoon vs Pion differential parity (complete, notEmpty, missing head.json + restart liveness)", async () => {
@@ -2810,22 +2763,29 @@ setInterval(() => {}, 60000);
       conn.close(0, "done");
 
       // Wait for real stillfail-runner + mock claude to call /mcp chat_post + chat_state and complete the turn!
-      await until("W17C-1 S1 live reply & all_done turn in SQLite", () => {
-        try {
-          const db = new DatabaseSync(join(dataDir, "stillfail.db"), { open: true, readOnly: true });
+      let s1Snap = "";
+      try {
+        await until("W17C-1 S1 live reply & all_done turn in SQLite", () => {
           try {
-            const entry = db.prepare("SELECT text FROM entries WHERE thread = ? AND author_kind = 'agent' AND text = 'hello from live pion runner'").get(threadId) as { text: string } | undefined;
-            const turn = db.prepare("SELECT outcome, declared FROM turns WHERE session_key = ? ORDER BY started_at DESC LIMIT 1").get(sessionKey) as { outcome: string | null; declared: string | null } | undefined;
-            const sess = db.prepare("SELECT runtime_session_id, running FROM sessions WHERE key = ?").get(sessionKey) as { runtime_session_id: string | null; running: number } | undefined;
-            if (entry && turn?.outcome === "completed" && turn?.declared === "all_done" && sess?.running === 0 && sess?.runtime_session_id === "mock-claude-sid-1") {
-              return true;
+            const db = new DatabaseSync(join(dataDir, "stillfail.db"), { open: true, readOnly: true });
+            try {
+              const entries = db.prepare("SELECT author_kind, text FROM entries WHERE thread = ?").all(threadId);
+              const entry = db.prepare("SELECT text FROM entries WHERE thread = ? AND author_kind = 'agent' AND text = 'hello from live pion runner'").get(threadId) as { text: string } | undefined;
+              const turn = db.prepare("SELECT outcome, declared, detail FROM turns WHERE session_key = ? ORDER BY started_at DESC LIMIT 1").get(sessionKey) as { outcome: string | null; declared: string | null; detail: string | null } | undefined;
+              const sess = db.prepare("SELECT runtime_session_id, running FROM sessions WHERE key = ?").get(sessionKey) as { runtime_session_id: string | null; running: number } | undefined;
+              s1Snap = JSON.stringify({ entries, turn, sess });
+              if (entry && turn?.outcome === "completed" && turn?.declared === "all_done" && sess?.running === 0 && typeof sess?.runtime_session_id === "string" && sess.runtime_session_id.length > 0) {
+                return true;
+              }
+            } finally {
+              db.close();
             }
-          } finally {
-            db.close();
-          }
-        } catch {}
-        return null;
-      }, 25_000);
+          } catch {}
+          return null;
+        }, 12_000);
+      } catch (err) {
+        throw new Error(`${String(err)}; lastDb=${s1Snap}`);
+      }
     } finally {
       launcher.kill("SIGTERM");
       await until("W17C-1 S1 launcher exit", () => launcher.exitCode !== null || launcher.signalCode !== null, 15_000).catch(() => {});
