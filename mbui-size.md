@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [93a7ed097](https://github.com/AFK-surf/monoid/commit/93a7ed09737f206c6be8750fa7edd2fc1d46756b) perf(ui): offload Android URL launch IPC and cull  | 3.01 | 4.11 | 17.5 | 39.82 | 62.29 | 34.96 | 71.59 | 113.58 | 135.08 |
 | [b74400873](https://github.com/AFK-surf/monoid/commit/b74400873d2a28253df54f6f3f0fc0815d3a5cd7) perf(core): cover named/namedMany chat lookups and | 3.01 | 4.11 | 17.5 | 39.82 | 62.29 | 34.96 | 71.59 | 113.58 | 135.08 |
 | [c2d721ad8](https://github.com/AFK-surf/monoid/commit/c2d721ad8d768d5e3a85cea2c75a6534229c4785) ci: schedule mbui-android-sdk before mbui-ci and d | 3.01 | 4.11 | 17.5 | 39.82 | 62.29 | 34.96 | 71.59 | 113.69 | 132.92 |
 | [585c3dd85](https://github.com/AFK-surf/monoid/commit/585c3dd8557b44e019ab317e641b1504a0669703) fix(station): stop thrashing between spent 99% sub | 3.01 | 4.11 | 17.5 | 39.82 | 62.29 | 34.96 | 71.59 | 114.03 | 127.24 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [5fe35b142](https://github.com/AFK-surf/monoid/commit/5fe35b1425dcd1c4b52c9ed2a30d046cf42d27bf) feat(station): add JobsHost and RemoteHost to stat | 2.99 | 4.1 | 17.42 | 39.71 | 62.06 | 34.89 | 71.44 | 113.85 | 137.68 |
 | [b94d922b3](https://github.com/AFK-surf/monoid/commit/b94d922b3f40447efa5e505a1577e4bc47e43326) fix(ui): pair quotes past apostrophes, bound width | 2.99 | 4.1 | 17.42 | 39.71 | 62.06 | 34.89 | 71.44 | 113.85 | 137.68 |
 | [a8b619bf4](https://github.com/AFK-surf/monoid/commit/a8b619bf4c581ab07e77a842fe6f2efff3538184) fix(ci): accept newly added // Budget-raise commen | 3 | 4.1 | 17.42 | 39.71 | 62.06 | 34.89 | 71.43 | 114.43 | 122.4 |
-| [4e74812f0](https://github.com/AFK-surf/monoid/commit/4e74812f00849cb4eb0d9930fd7ed5aebe51683e) feat(ui): default small-screen bottom bar slots 2- | 3 | 4.1 | 17.42 | 39.71 | 62.06 | 34.89 | 71.43 | 113.76 | 131.82 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [93a7ed097](https://github.com/AFK-surf/monoid/commit/93a7ed09737f206c6be8750fa7edd2fc1d46756b) perf(ui): offload Android URL launch IPC and cull  | 0.6 | 0.79 | 3.08 | 4.11 | 7.64 | 2.27 | 6.41 | 59.13 |
 | [b74400873](https://github.com/AFK-surf/monoid/commit/b74400873d2a28253df54f6f3f0fc0815d3a5cd7) perf(core): cover named/namedMany chat lookups and | 0.6 | 0.79 | 3.08 | 4.1 | 7.64 | 2.27 | 6.41 | 59.1 |
 | [c2d721ad8](https://github.com/AFK-surf/monoid/commit/c2d721ad8d768d5e3a85cea2c75a6534229c4785) ci: schedule mbui-android-sdk before mbui-ci and d | 0.6 | 0.79 | 3.08 | 4.1 | 7.64 | 2.27 | 6.41 | 59 |
 | [585c3dd85](https://github.com/AFK-surf/monoid/commit/585c3dd8557b44e019ab317e641b1504a0669703) fix(station): stop thrashing between spent 99% sub | 0.6 | 0.79 | 3.08 | 4.1 | 7.64 | 2.27 | 6.41 | 59.43 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [5fe35b142](https://github.com/AFK-surf/monoid/commit/5fe35b1425dcd1c4b52c9ed2a30d046cf42d27bf) feat(station): add JobsHost and RemoteHost to stat | 0.6 | 0.79 | 3.07 | 4.09 | 7.62 | 2.26 | 6.39 | 58.84 |
 | [b94d922b3](https://github.com/AFK-surf/monoid/commit/b94d922b3f40447efa5e505a1577e4bc47e43326) fix(ui): pair quotes past apostrophes, bound width | 0.6 | 0.79 | 3.07 | 4.09 | 7.62 | 2.26 | 6.39 | 58.92 |
 | [a8b619bf4](https://github.com/AFK-surf/monoid/commit/a8b619bf4c581ab07e77a842fe6f2efff3538184) fix(ci): accept newly added // Budget-raise commen | 0.6 | 0.79 | 3.06 | 4.09 | 7.62 | 2.26 | 6.39 | 59.16 |
-| [4e74812f0](https://github.com/AFK-surf/monoid/commit/4e74812f00849cb4eb0d9930fd7ed5aebe51683e) feat(ui): default small-screen bottom bar slots 2- | 0.6 | 0.79 | 3.06 | 4.09 | 7.62 | 2.26 | 6.39 | 58.92 |
