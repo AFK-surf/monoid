@@ -1648,15 +1648,21 @@ rl.on("line", async (line) => {
     const crNoCat = await adminCall(admin1, "POST", "/sessions", { "content-type": "application/json" }, Buffer.from(JSON.stringify({ title: "Wave4 agy-nocat", runtime: "agy", model: "gemini-4-neon" })));
     const noCatObj = JSON.parse(crNoCat.body);
     await adminCall(admin1, "POST", `/threads/${noCatObj.threadId ?? noCatObj.thread}/messages`, { "content-type": "application/json" }, Buffer.from(JSON.stringify({ text: "hello nocat" })));
-    await until("AgyNoCatalog error recorded in stderr or entries", () => {
+    await until("AgyNoCatalog error recorded and session task settled", () => {
       const errOut = s1.stderr();
-      if (errOut.includes("could not load its model catalog")) return true;
+      if (errOut.includes("could not load its model catalog") && errOut.includes("session task failed") && errOut.includes(noCatObj.key)) {
+        return true;
+      }
       const db = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
       try {
         const r = db.prepare("SELECT text FROM entries WHERE thread = ? ORDER BY rowid DESC LIMIT 3").all(noCatObj.threadId ?? noCatObj.thread) as Array<{ text: string }>;
         return r.some((x) => x.text.includes("could not load its model catalog") || x.text.includes("connection failed"));
       } finally { db.close(); }
     }, 8_000);
+    const dbNoCat = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
+    const noCatRow = dbNoCat.prepare("SELECT runtime_session_id FROM sessions WHERE key = ?").get(noCatObj.key) as { runtime_session_id: string | null };
+    dbNoCat.close();
+    assert.equal(noCatRow.runtime_session_id, null, `expected AgyNoCatalog rejection not to persist runtime_session_id, got: ${noCatRow.runtime_session_id}`);
     rmSync(agyEmptyCatalogFlag, { force: true });
 
     // 1d) Devin: authenticate + .devin/rules/stillfail.md + mode=bypass + usage_update KeptTranscript
@@ -1706,7 +1712,11 @@ rl.on("line", async (line) => {
 
     // 7) Hot handover S1 -> S2: verify S2 adopts warm `agy` runner on legacy workspace with ZERO respawn!
     step = "handover_agy";
-    const agyStartsBeforeHandover = (readFileSync(agyLog, "utf8").match(/start pid=/g) ?? []).length;
+    const legacyAgyRealCwd = realpathSync(legacyAgyWs);
+    const countLegacyAgyStarts = (logText: string): number =>
+      logText.split("\n").filter((ln) => ln.startsWith("start pid=") && ln.includes(`cwd=${legacyAgyRealCwd}`)).length;
+    const agyStartsBeforeHandover = countLegacyAgyStarts(readFileSync(agyLog, "utf8"));
+    assert.equal(agyStartsBeforeHandover, 1, `expected exactly 1 legacy agy start before handover, got ${agyStartsBeforeHandover}`);
     const handoverPath = join(data, "run", "handover.json");
     s1.sendCtrl({ op: "handover" });
     await until("handover.json written", () => existsSync(handoverPath));
@@ -1730,7 +1740,7 @@ rl.on("line", async (line) => {
       }
     }, 10_000);
     const agyLogText = readFileSync(agyLog, "utf8");
-    const agyStartsAfterHandover = (agyLogText.match(/start pid=/g) ?? []).length;
+    const agyStartsAfterHandover = countLegacyAgyStarts(agyLogText);
     assert.equal(agyStartsAfterHandover, agyStartsBeforeHandover, `expected warm agy runner adopted across handover without respawn (${agyStartsBeforeHandover} -> ${agyStartsAfterHandover}):\n${agyLogText}`);
     await admin2.close(0, "done");
     s2.sendCtrl({ op: "stop" });

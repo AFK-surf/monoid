@@ -10902,6 +10902,18 @@ fn WholeSessionsHostBridge::attach_hosted_runner_socket(
                       fail_handshake("acp runtime named no session", true)
                       break
                     }
+                    // Validate Agy model catalog BEFORE persisting `runtime_session_id` or writing KeptTranscript,
+                    // so an `AgyNoCatalog` rejection never pollutes SQLite with an uninitialized session id.
+                    let agy_target_model : Option[String] = match runtime_kind {
+                      station_drivers::RuntimeKind::Agy if is_acp => match resolve_agy_ready_model(model, effort, open_res) {
+                        Err(emsg) => {
+                          fail_handshake(emsg, true)
+                          break
+                        }
+                        Ok(target_opt) => target_opt
+                      }
+                      _ => None
+                    }
                     if assigned_sid.length() > 0 {
                       active_rsid = assigned_sid
                       match persist_runtime_sid(assigned_sid) {
@@ -10959,16 +10971,12 @@ fn WholeSessionsHostBridge::attach_hosted_runner_socket(
                           ready_frames.push((cid, build_acp_set_config_option_frame(cid, active_rsid, "mode", "bypass")))
                         }
                         station_drivers::RuntimeKind::Agy => {
-                          match resolve_agy_ready_model(model, effort, open_res) {
-                            Err(emsg) => {
-                              fail_handshake(emsg, true)
-                              break
-                            }
-                            Ok(Some(target)) => {
+                          match agy_target_model {
+                            Some(target) => {
                               let mid = "model:" + station_whole::os_next_uuid()
                               ready_frames.push((mid, build_acp_set_model_frame_with_id(mid, active_rsid, target)))
                             }
-                            Ok(None) => ()
+                            None => ()
                           }
                         }
                         station_drivers::RuntimeKind::Hermes => {
@@ -11785,6 +11793,32 @@ pub fn WholeSessionsHostBridge::handle_sys_event(
             // (a Codex opener cancelled while others still waited: the host is made for them, its own thread is not)
             let opener_live = !is_codex_runtime(sp.runtime_kind) ||
             self.codex_opener_waiting(sp.profile_id, sp.actor_key, sp.open_call_id)
+            // R4 (Opus 5.5 R3 note): While `handover_freezing`, never start a new protocol handshake for a
+            // late-ready spawn (which would race the 8s drain window and abort handover). Dispose the freshly
+            // spawned runner, fail `node.open` cleanly so the successor retries, and advance drain.
+            if self.handover_freezing {
+              if info.runner_pid > 1 {
+                let _ = station_sys::proc_kill(info.runner_pid, station_sys::SIG_TERM, false)
+              }
+              if info.pid > 1 && info.pid != info.runner_pid {
+                let _ = station_sys::proc_kill(info.pid, station_sys::SIG_TERM, false)
+              }
+              if is_codex_runtime(sp.runtime_kind) {
+                self.settle_codex_spawning(sp.profile_id, Err(station_sessions_host::RpcError::simple("handover freezing")))
+              }
+              if opener_live {
+                (sp.reply)(Err(station_sessions_host::RpcError::simple("handover freezing")))
+              }
+              match self.phase {
+                SessionsHostPhase::HandoverDrainingSpawns => {
+                  if self.pending_runner_spawns.length() == 0 && self.pending_handshakes.length() == 0 {
+                    self.start_handover_snapshot_collection(ctx, st)
+                  }
+                }
+                _ => ()
+              }
+              return
+            }
             let defer_reply = opener_live && (is_acp_runtime(sp.runtime_kind) || is_open_handshake_runtime(sp.runtime_kind))
             let deferred_open_val : Array[Option[base_codec::Json]] = [None]
             let on_hs_done = fn(hs_res : Result[Unit, String]) -> Unit {
