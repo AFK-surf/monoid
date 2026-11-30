@@ -1714,7 +1714,7 @@ static void test_perf79_shape_parity(void) {
       L"perf-79", L"Windows", L"DirectWrite", L"hello", L"world", L",", L".", L"-", L" ", L"\n",
       L"\x4E2D", L"\x56FD", L"\x4E00", L"\x4F60", L"\x597D", L"\x6D4B", L"\x8BD5",
       L"\xFF0C", L"\x3002", L"\xFF08", L"\xFF09", L"\xFF1A", L"\xFF01", L"\xFF1F", L"\x00B7", L"\x2014", L"\x2026",
-      L"don\x2019t", L"\x2018a\x2019", L"\x201Cq\x201D", L"1\x20132",
+      L"don\x2019" L"t", L"\x2018" L"a\x2019", L"\x201C" L"q\x201D", L"1\x2013" L"2",
   };
   const int ntok = (int)(sizeof fuzz_tokens / sizeof fuzz_tokens[0]);
   uint32_t rng = 0x5EED79u;
