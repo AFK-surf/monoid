@@ -3409,11 +3409,14 @@ fn glyphs_held_drawn() -> Unit {
   let sc = glyphs_held_sc.val
   tree.each_drawn_laid_or_past(
     fn(c, _x, _y, a, _s, _ux, _uy) {
-      if c.id.at == 0 || a <= 0.002 || c.hosted {
+      if c.id.at == 0 || a <= 0.002 {
         return false
       }
+      // (an old view hosted in the tree, kept as a row is (island_rides), drawn again from what it kept while it reads
+      // as it did (island_still), glyphs and all: its glyphs said drawn from as a row's are, the frame a frame of the
+      // atlas's whether it is built or painted alone)
       match ride_kept.get(c.id) {
-        Some(k) if tree.drawn_rev(c.id) <= k.rev => {
+        Some(k) if (if c.hosted { island_still(c.id, g().build_no) } else { tree.drawn_rev(c.id) <= k.rev }) => {
           for g in k.kept {
             glyphs_still(g, sc) |> ignore
           }
@@ -3421,13 +3424,16 @@ fn glyphs_held_drawn() -> Unit {
         }
         _ => ()
       }
+      if c.hosted {
+        return false
+      }
       match view_blocks.get(c.id) {
         Some(b) => glyphs_still(b.kept, sc) |> ignore
         None => ()
       }
       false
     },
-    draws=fn(c) { view_blocks.contains(c.id) },
+    draws=fn(c) { view_blocks.contains(c.id) || ride_kept.contains(c.id) },
   )
 }
 
