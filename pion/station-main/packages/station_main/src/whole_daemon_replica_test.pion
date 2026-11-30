@@ -1549,3 +1549,63 @@ test "whole_daemon_replica: W3-E restarted station skips listed batches and file
   )
   wdr_assert(!done6.ok, "invalid fileTagKey fails the plan")
 }
+
+test "whole_daemon_replica: W3-E R2 a whole relisting replaces Known, a capped one adds, handover releases" {
+  let ws = "ws_relist"
+  let tk = "s3:backup"
+  let fp = station_replica::s3_known_fingerprint(wdr_known_target("https://s3.example.test", true, "a"))
+  let r = ReplicaDaemonRunner::new()
+  r.s3_known_prepare(ws, tk, fp)
+  let ts = match r.targets.get(ws + "\u{0000}" + tk) {
+    Some(t) => t
+    None => panic("no target state")
+  }
+  let tag_a = "aa" + wdr_zeros(62)
+  let tag_b = "bb" + wdr_zeros(62)
+  let first = station_replica::S3KnownListing::new("w/o/")
+  first.file_tags.push(tag_a)
+  first.batches.push("g-00000001/b1")
+  wdr_assert(r.s3_known_apply(ws, tk, r.s3_known_epoch(ws, tk), first), "first listing")
+  r.record_uploaded_object(ws, tk, "file:" + "cc" + wdr_zeros(62))
+  ts.worker_synced = true
+
+  // The bucket was cleaned from outside: a whole relisting (after a failure) shows only tag_b.
+  r.s3_known_after_failure(ws, tk)
+  wdr_assert(r.s3_known_wants_list(ws, tk, 0L), "relist wanted")
+  let whole = station_replica::S3KnownListing::new("w/o/")
+  whole.file_tags.push(tag_b)
+  wdr_assert(!whole.capped, "whole listing")
+  wdr_assert(r.s3_known_apply(ws, tk, r.s3_known_epoch(ws, tk), whole), "whole relisting")
+  wdr_assert(!ts.uploaded_objects.contains("ftag:" + tag_a), "a file gone from the bucket is no longer held")
+  wdr_assert(!ts.uploaded_objects.contains("batch:g-00000001/b1"), "a batch gone from the bucket is no longer held")
+  wdr_assert(!ts.uploaded_objects.contains("file:" + "cc" + wdr_zeros(62)), "what this run sent but the bucket lost goes again")
+  wdr_assert(ts.uploaded_objects.contains("ftag:" + tag_b) && ts.uploaded_objects.length() == 1, "Known is the bucket now")
+  wdr_assert(!ts.worker_synced && ts.known_tags == 1, "worker resynced from the new Known")
+
+  // A capped relisting saw part of the bucket only: it adds, never drops.
+  r.s3_known_after_failure(ws, tk)
+  let capped = station_replica::S3KnownListing::new("w/o/")
+  capped.file_tags.push(tag_a)
+  capped.capped = true
+  wdr_assert(r.s3_known_apply(ws, tk, r.s3_known_epoch(ws, tk), capped), "capped relisting")
+  wdr_assert(ts.uploaded_objects.contains("ftag:" + tag_a) && ts.uploaded_objects.contains("ftag:" + tag_b), "capped keeps the union")
+  wdr_assert(ts.known_tags == 2, "two tags known")
+
+  // A handover during a listing lets the target go: no error, no backoff, listed again later.
+  wdr_assert(r.try_claim_target(ws, tk, "h9", false, 0L), "claim")
+  r.release_target_for_handover(ws, tk, true)
+  wdr_assert(!ts.busy && !ts.known_listed, "released, listing forgotten")
+  wdr_assert(ts.last_error is None && ts.tries == 0 && ts.next_retry_ms == 0L, "no error or backoff for a handover")
+  wdr_assert(r.try_claim_target(ws, tk, "h9", false, 0L), "claimable again at once")
+  r.release_target_for_handover(ws, tk, false)
+  wdr_assert(!ts.busy && !ts.known_listed, "plan release keeps listing state")
+
+  // Steps: a handover halts a listing whatever its page said; else pages go on or end.
+  wdr_assert(replica_s3_list_next(true, Ok(Some("t"))) is ReplicaS3ListNext::Halt, "halt instead of the next page")
+  wdr_assert(replica_s3_list_next(true, Ok(None)) is ReplicaS3ListNext::Halt, "halt instead of the level")
+  wdr_assert(replica_s3_list_next(true, Err("x")) is ReplicaS3ListNext::Halt, "halt instead of a failure")
+  wdr_assert(replica_s3_list_next(false, Ok(Some("t"))) is ReplicaS3ListNext::Page(_), "next page")
+  wdr_assert(replica_s3_list_next(false, Ok(None)) is ReplicaS3ListNext::Done, "done")
+  wdr_assert(replica_s3_list_next(false, Err("x")) is ReplicaS3ListNext::Failed(_), "failed")
+  wdr_assert(!replica_s3_level_may_start(true) && replica_s3_level_may_start(false), "no level starts in a handover")
+}

@@ -290,6 +290,11 @@ fn match_xml_tag_at(xml : String, pos : Int, tag : String, is_close : Bool) -> I
     while gt < n && xml.code_unit_at(gt) != 62 {
       gt = gt + 1
     }
+    // (`<Key />` is an empty element with no closing tag: taking it as an opening one would read up to the next
+    // `</Key>`, past other elements)
+    if gt < n && gt > after && xml.code_unit_at(gt - 1) == 47 {
+      return -1
+    }
     if gt < n { gt + 1 } else { -1 }
   }
 }

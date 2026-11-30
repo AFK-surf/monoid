@@ -1475,6 +1475,15 @@ pub fn ReplicaDaemonRunner::s3_known_apply(
   if ts.known_epoch != epoch {
     return false
   }
+  // A whole listing is what the bucket holds now (`places.ts` builds `Known` anew from `held`): what this station
+  // remembers sending, but the bucket no longer has (removed from outside), is sent again. A capped listing saw only
+  // part of the bucket, so it only adds to what is known.
+  if !listing.capped {
+    ts.uploaded_objects.clear()
+    ts.uploaded_delta.clear()
+    ts.worker_synced = false
+    ts.known_tags = 0
+  }
   for i in 0..<listing.file_tags.length() {
     let k = "ftag:" + listing.file_tags[i]
     if !ts.uploaded_objects.contains(k) {
@@ -1512,6 +1521,26 @@ pub fn ReplicaDaemonRunner::s3_known_list_failed(
       ts.known_list_tries = ts.known_list_tries + 1
       ts.known_next_list_ms = now_ms + replica_retry_backoff_ms(ts.known_list_tries)
       ts.known_last_error = Some(err)
+    }
+    None => ()
+  }
+}
+
+/// Let `(ws, target_key)` go without a level and without an error or backoff: a handover (`read_only_handover`,
+/// `becoming_rig`) began while it was listed or planned. Its listing, if under way, is asked again by the station
+/// that levels it next.
+pub fn ReplicaDaemonRunner::release_target_for_handover(
+  self : ReplicaDaemonRunner,
+  ws : String,
+  target_key : String,
+  forget_listing : Bool,
+) -> Unit {
+  match self.targets.get(ws + "\u{0000}" + target_key) {
+    Some(ts) => {
+      ts.busy = false
+      if forget_listing {
+        ts.known_listed = false
+      }
     }
     None => ()
   }
@@ -3482,6 +3511,39 @@ fn start_s3_known_list(
   request_s3_known_page(ctx, job, now_ms)
 }
 
+/// What a listing does after a page (or a failure): stop for a handover, ask the next page, or end.
+pub enum ReplicaS3ListNext {
+  Halt
+  Page(String)
+  Done
+  Failed(String)
+}
+
+/// The next step of a listing. A handover (`read_only_handover`, `becoming_rig`) stops it before anything else:
+/// no next page and no level, so no new S3 request starts while the next station may write the same bucket.
+pub fn replica_s3_list_next(read_only : Bool, page : Result[Option[String], String]) -> ReplicaS3ListNext {
+  if read_only {
+    return ReplicaS3ListNext::Halt
+  }
+  match page {
+    Err(e) => ReplicaS3ListNext::Failed(e)
+    Ok(Some(t)) => ReplicaS3ListNext::Page(t)
+    Ok(None) => ReplicaS3ListNext::Done
+  }
+}
+
+/// Whether a planned or planning S3 level may start its uploads: not while a handover is under way.
+pub fn replica_s3_level_may_start(read_only : Bool) -> Bool {
+  !read_only
+}
+
+/// Stop a listing for a handover: close its stream, forget it, and let the target go without error or backoff.
+fn halt_s3_known_list(ctx : DaemonCtx, st : WholeRuntimeState, job : ActiveS3ListJob) -> Unit {
+  close_s3_known_stream(ctx, job)
+  st.replica_runner.active_s3_lists.remove(job.job_id)
+  st.replica_runner.release_target_for_handover(job.ws, job.target_key, true)
+}
+
 /// The listing ended, whole or not: take what it found (or nothing), then level the target.
 fn finish_s3_known_list(
   ctx : DaemonCtx,
@@ -3490,6 +3552,10 @@ fn finish_s3_known_list(
   failure : Option[String],
   now_ms : Int64,
 ) -> Unit {
+  if replica_s3_list_next(replica_is_read_only(st), Ok(None)) is ReplicaS3ListNext::Halt {
+    halt_s3_known_list(ctx, st, job)
+    return
+  }
   close_s3_known_stream(ctx, job)
   st.replica_runner.active_s3_lists.remove(job.job_id)
   match failure {
@@ -3518,6 +3584,17 @@ fn handle_s3_known_list_done(
     }
   }
   let now_ms = host_shim::now_ms()
+  if replica_is_read_only(st) {
+    // (an opened stream is closed with the job)
+    if kind == REPLICA_TOK_S3_LIST_OPEN {
+      match station_http::decode_stream_open_done(d) {
+        Ok(head) => job.stream_id = Some(head.id)
+        Err(_) => ()
+      }
+    }
+    halt_s3_known_list(ctx, st, job)
+    return
+  }
   if kind == REPLICA_TOK_S3_LIST_OPEN {
     match station_http::decode_stream_open_done(d) {
       Err(e) => finish_s3_known_list(ctx, st, job, Some("S3 ListObjectsV2 failed: " + e.message), now_ms)
@@ -3551,13 +3628,14 @@ fn handle_s3_known_list_done(
     Ok(station_http::StreamChunk::End) => {
       let xml = replica_concat_list_body(job.body, job.body_len).to_string()
       close_s3_known_stream(ctx, job)
-      match job.listing.take_page(xml) {
-        Err(e) => finish_s3_known_list(ctx, st, job, Some(e), now_ms)
-        Ok(Some(next)) => {
+      match replica_s3_list_next(replica_is_read_only(st), job.listing.take_page(xml)) {
+        ReplicaS3ListNext::Halt => halt_s3_known_list(ctx, st, job)
+        ReplicaS3ListNext::Failed(e) => finish_s3_known_list(ctx, st, job, Some(e), now_ms)
+        ReplicaS3ListNext::Page(next) => {
           job.token = Some(next)
           request_s3_known_page(ctx, job, now_ms)
         }
-        Ok(None) => finish_s3_known_list(ctx, st, job, None, now_ms)
+        ReplicaS3ListNext::Done => finish_s3_known_list(ctx, st, job, None, now_ms)
       }
     }
   }
@@ -3590,6 +3668,10 @@ fn submit_s3_target_plan(
   enc_key : Bytes,
   now_ms : Int64,
 ) -> Unit {
+  if !replica_s3_level_may_start(replica_is_read_only(st)) {
+    st.replica_runner.release_target_for_handover(ws, tkey, false)
+    return
+  }
   let head = match st.replica_runner.latest_heads.get(ws) {
     Some(h) => h
     None => {
@@ -3614,6 +3696,11 @@ fn submit_s3_target_plan(
     now_ms,
     fn(plan_res : Result[ReplicaPlannedQueue, String]) -> Unit {
       let cb_now = host_shim::now_ms()
+      if !replica_s3_level_may_start(replica_is_read_only(st)) {
+        // (a handover began while the plan was made: no PUT starts beside the next station)
+        st.replica_runner.release_target_for_handover(ws_c, tkey_c, false)
+        return
+      }
       match plan_res {
         Err(e) => st.replica_runner.complete_target_err(ws_c, tkey_c, e, cb_now)
         Ok(plan) => {

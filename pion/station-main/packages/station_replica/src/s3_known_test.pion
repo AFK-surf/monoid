@@ -182,3 +182,12 @@ test "s3_known: list query carries list-type, prefix and the continuation token"
   let q2 = s3_known_list_query("p/w/o/", Some("a+b/c="))
   sk_assert(q2.get("continuation-token") == Some("a+b/c="), "next page")
 }
+
+test "s3_known: an empty <Key /> element is no key and never swallows the next one" {
+  let xml = "<ListBucketResult><Contents><Key /></Contents><Contents><Key/></Contents><Contents><Key>a</Key></Contents><Contents><Key attr=\"1\">b</Key></Contents><IsTruncated>false</IsTruncated></ListBucketResult>"
+  match parse_s3_list_page(xml) {
+    Ok(p) => sk_assert(p.keys == ["a", "b"], "only whole Key elements: " + p.keys.length().to_string())
+    Err(e) => panic("page: " + e)
+  }
+  sk_assert(extract_all_xml_tags("<Key />x</Key><Key>y</Key>", "Key") == ["y"], "self-closing tag not an opening one")
+}
