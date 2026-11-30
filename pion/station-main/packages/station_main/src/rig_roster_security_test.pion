@@ -1786,3 +1786,209 @@ test "R4 closing items: atomic tx rollback, 3-state outbox + delete-err stop + c
   )
   rsec_assert(logged_too_large && !adds_cap.holds(ws, rig_id, "u-alex"), "rig.proof enforces 512 KiB RIG_SIGNED_MAX")
 }
+
+test "R5 RED-1 & RED-2: direct/front real wire refusal settles immediately without retry, queue-full never evicts outbox ask, flushing_outbox unlocks" {
+  // 1. Real wire refusal {"error":"the pin names no lock"} through the production direct/front
+  //    `settle_outbound_reply` -> `peer_outcome_to_rig_outbox_result` -> `rig_outbox_flush_one_with` pipeline!
+  let (retry_refused, _, out_refused) = settle_outbound_reply(
+    "rig.added",
+    true,
+    false,
+    "{\"error\":\"the pin names no lock\"}",
+  )
+  rsec_assert(!retry_refused, "RED-1: direct/front must NOT retry peer JSON error reply on RPC ask")
+  match out_refused {
+    Some(PeerAskOutcome::Refused(msg)) => rsec_assert(msg == "the pin names no lock", "RED-1: exact Refused reason preserved")
+    _ => rsec_assert(false, "RED-1: expected PeerAskOutcome::Refused")
+  }
+  // Transport error (stream_err=true) STILL retries as expected
+  let (retry_stream_err, _, out_stream_err) = settle_outbound_reply("rig.added", true, true, "")
+  rsec_assert(retry_stream_err && out_stream_err is None, "stream error still triggers retry")
+
+  // Wire the real `settle_outbound_reply` + `peer_outcome_to_rig_outbox_result` into `rig_outbox_flush_one_with`:
+  // Row 1 gets real wire reply `{"error":"the pin names no lock"}` -> evicted; Row 2 gets `{"result":{"ok":true}}` -> delivered!
+  let rc = station_rig::default_rig_crypto()
+  let lc = rc.lock_crypto
+  let ws = "ws-r5"
+  let self_id = rsec_hex_repeat("11", 32)
+  let rig_id = rsec_hex_repeat("cc", 32)
+  let lin_key = rsec_make_key(250)
+  let lin_base = rsec_make_key(251)
+  let alex_key = rsec_make_key(252)
+  let alex_base = rsec_make_key(253)
+  let mem_fs = station_cloud::MemCloudFs::new()
+  let fs = mem_fs.as_fs()
+  let data = "/data/r5-test"
+  let cs = rsec_make_cloud_state(
+    self_id,
+    ws,
+    [rsec_peer_json(self_id, "self-box")],
+    [
+      station_cloud::Rig::{
+        id: rig_id,
+        name: "rig-r5",
+        owner: "u-alex",
+        owner_email: "alex@example.com",
+        owner_name: "Alex",
+        version: None,
+      },
+    ],
+  )
+  let _ = station_cloud::write_state(data, cs, fs)
+  let cloud = station_cloud::CloudStore::open(data, fs)
+  let now_i : Int64 = 8000L
+  let now_s : Double = 8000.0
+  let gen = rsec_make_genesis_entry(
+    ws,
+    "u-lin",
+    "lin@example.com",
+    lin_key,
+    lin_base,
+    "u-alex",
+    "alex@example.com",
+    alex_key,
+    alex_base,
+    [(self_id, "self-box")],
+    lc,
+  )
+  rsec_assert(cloud.take_lock([gen], Some(now_s)) is Ok(_), "take_lock genesis")
+  let adds = make_cloud_rig_adds(cloud, fn() -> Int64 { now_i }, rc)
+  let valid_add = rsec_sign_add(ws, rig_id, "u-alex", now_i, alex_key)
+  rsec_assert(adds.take(ws, rig_id, "u-alex", valid_add) is None, "vouch rig")
+
+  let rows : Array[station_store::RigOutboxRow] = [
+    station_store::RigOutboxRow::{ n: 1L, ws: ws, rig: rig_id, kind: "added", body: "{\"pin\":\"stale\"}" },
+    station_store::RigOutboxRow::{ n: 2L, ws: ws, rig: rig_id, kind: "added", body: "{\"pin\":\"fixed\"}" },
+  ]
+  let ob = RigOutboxPort::{
+    put_add_and_enqueue: fn(_w, _r, _ab, _k, _ob) { Ok(()) },
+    enqueue: fn(_w, _r, _k, _b) { Ok(()) },
+    peek: fn(w : String, r : String) -> Result[Option[station_store::RigOutboxRow], String] {
+      for i in 0..<rows.length() {
+        if rows[i].ws == w && rows[i].rig == r { return Ok(Some(rows[i])) }
+      }
+      Ok(None)
+    },
+    remove: fn(n : Int64) -> Result[Unit, String] {
+      let kept : Array[station_store::RigOutboxRow] = []
+      for i in 0..<rows.length() {
+        if rows[i].n != n { kept.push(rows[i]) }
+      }
+      rows.clear()
+      for i in 0..<kept.length() { rows.push(kept[i]) }
+      Ok(())
+    },
+    list_targets: fn(_aw, _ar, _l) { Ok([]) },
+  }
+  let tracker = RigMeetTracker::new()
+  let mut delivered_fixed = false
+  rig_outbox_flush_one_with(
+    tracker,
+    cloud,
+    adds,
+    ob,
+    ws,
+    rig_id,
+    fn() -> Double { now_s },
+    fn(_p : String, _w : String, req : base_codec::Json, cb : (RigOutboxSendResult) -> Unit) -> Unit {
+      let wire_reply = if sh_json_str(req, "pin") == "stale" {
+        "{\"error\":\"the pin names no lock\"}"
+      } else {
+        delivered_fixed = true
+        "{\"result\":{\"ok\":true}}"
+      }
+      // Exercise the exact production direct/front settlement path!
+      let (retry, _, outcome_opt) = settle_outbound_reply("rig.added", true, false, wire_reply)
+      rsec_assert(!retry, "wire reply must not retry")
+      match outcome_opt {
+        Some(o) => cb(peer_outcome_to_rig_outbox_result(o))
+        None => rsec_assert(false, "expected settled outcome")
+      }
+    },
+    fn(_m : String) -> Unit { () },
+  )
+  rsec_assert(delivered_fixed && rows.length() == 0, "RED-1: real wire refusal popped stale row and delivered corrected pin")
+
+  // 2. RED-2: Single `on_ask` prevents queue-full silent eviction of outbox ask, and queue-full failure unlocks `flushing_outbox`
+  let q : Array[OutboundTell] = []
+  let outbox_entry = OutboundTell::{
+    ask_id: 1L,
+    peer: rig_id,
+    ws: Some(ws),
+    method: "rig.added",
+    ref_id: "",
+    payload: Bytes::new(0),
+    attempts: 0,
+    next_at_ms: 1000L,
+    created_at_ms: 1000L,
+    max_retry_ms: 5000L,
+    on_ask: Some(fn(_o : PeerAskOutcome) -> Unit { () }),
+    use_v2_bytes: false,
+    has_bytes: false,
+  }
+  rsec_assert(enqueue_outbound_tell(q, outbox_entry, max_total=2), "enqueue outbox ask")
+  let ask2 = OutboundTell::{
+    ask_id: 2L,
+    peer: "peer-2",
+    ws: Some(ws),
+    method: "describe",
+    ref_id: "",
+    payload: Bytes::new(0),
+    attempts: 0,
+    next_at_ms: 1000L,
+    created_at_ms: 1001L,
+    max_retry_ms: 5000L,
+    on_ask: Some(fn(_o : PeerAskOutcome) -> Unit { () }),
+    use_v2_bytes: false,
+    has_bytes: false,
+  }
+  rsec_assert(enqueue_outbound_tell(q, ask2, max_total=2), "enqueue ask 2")
+  let ask3 = OutboundTell::{
+    ask_id: 3L,
+    peer: "peer-3",
+    ws: Some(ws),
+    method: "describe",
+    ref_id: "",
+    payload: Bytes::new(0),
+    attempts: 0,
+    next_at_ms: 1000L,
+    created_at_ms: 1002L,
+    max_retry_ms: 5000L,
+    on_ask: Some(fn(_o : PeerAskOutcome) -> Unit { () }),
+    use_v2_bytes: false,
+    has_bytes: false,
+  }
+  rsec_assert(!enqueue_outbound_tell(q, ask3, max_total=2), "RED-2: full interactive queue rejects ask3 without evicting outbox ask")
+  rsec_assert(q.length() == 2 && q[0].ask_id == 1L, "RED-2: outbox ask remains intact in queue")
+
+  // Verify queue-full Transport callback unlocks `flushing_outbox` so next flush enters cleanly
+  rows.push(station_store::RigOutboxRow::{ n: 3L, ws: ws, rig: rig_id, kind: "added", body: "{\"pin\":\"after-full\"}" })
+  let mut second_flush_ran = false
+  rig_outbox_flush_one_with(
+    tracker,
+    cloud,
+    adds,
+    ob,
+    ws,
+    rig_id,
+    fn() -> Double { now_s },
+    fn(_p, _w, _r, cb) { cb(peer_outcome_to_rig_outbox_result(PeerAskOutcome::Transport("outbound peer queue full"))) },
+    fn(_m) { () },
+  )
+  rsec_assert(rows.length() == 1, "row retained after queue-full transport failure")
+  rig_outbox_flush_one_with(
+    tracker,
+    cloud,
+    adds,
+    ob,
+    ws,
+    rig_id,
+    fn() -> Double { now_s },
+    fn(_p, _w, _r, cb) {
+      second_flush_ran = true
+      cb(RigOutboxSendResult::Ack)
+    },
+    fn(_m) { () },
+  )
+  rsec_assert(second_flush_ran && rows.length() == 0, "RED-2: flushing_outbox unlocked after queue-full failure and next flush succeeded")
+}

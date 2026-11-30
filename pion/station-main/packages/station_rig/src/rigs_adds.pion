@@ -242,20 +242,27 @@ pub fn RigAdds::get(self : RigAdds, ws : String, rig_id : String) -> Option[form
   }
 }
 
-///| Verify and store a rig add proof for `(ws, rig_id)`. Returns `None` on success or `Some(why)`.
+///| Structured failure kind for `RigAdds::take_result` so callers distinguish
+///| client/signature validation errors (HTTP 422) from local persistence failures (HTTP 500).
+pub enum RigAddTakeError {
+  Validation(String)
+  Persist(String)
+}
+
+///| Verify and store a rig add proof for `(ws, rig_id)`.
 ///| Persists to SQLite (when wired, or via `persist_override` for an atomic multi-table tx)
 ///| BEFORE mutating in-memory `stored` so disk failures fail closed without half-persisted state.
-pub fn RigAdds::take(
+pub fn RigAdds::take_result(
   self : RigAdds,
   ws : String,
   rig_id : String,
   rig_owner : String,
   signed_json : form::Json,
   persist_override : Option[(String, String, form::Json) -> Result[Unit, String]] = None,
-) -> Option[String] {
+) -> Result[Unit, RigAddTakeError] {
   let (lock_state, _) = match (self.deps.lock_for)(ws) {
     Some(pair) => pair
-    None => return Some("this workspace is not in security mode here: its rigs are the control plane's to say")
+    None => return Err(RigAddTakeError::Validation("this workspace is not in security mode here: its rigs are the control plane's to say"))
   }
   let why = add_refusal(
     signed_json,
@@ -268,7 +275,7 @@ pub fn RigAdds::take(
     self.deps.crypto,
   )
   match why {
-    Some(w) => return Some(w)
+    Some(w) => return Err(RigAddTakeError::Validation(w))
     None => ()
   }
   let saver = match persist_override {
@@ -282,7 +289,7 @@ pub fn RigAdds::take(
     Some(save_fn) => {
       match save_fn(ws, rig_id, signed_json) {
         Ok(_) => ()
-        Err(e) => return Some("failed to persist rig add: " + e)
+        Err(e) => return Err(RigAddTakeError::Persist("failed to persist rig add: " + e))
       }
     }
     None => ()
@@ -292,7 +299,23 @@ pub fn RigAdds::take(
   self.remove_missing(k)
   self.checked.remove(k)
   (self.deps.on_changed)()
-  None
+  Ok(())
+}
+
+///| Verify and store a rig add proof for `(ws, rig_id)`. Returns `None` on success or `Some(why)`.
+pub fn RigAdds::take(
+  self : RigAdds,
+  ws : String,
+  rig_id : String,
+  rig_owner : String,
+  signed_json : form::Json,
+  persist_override : Option[(String, String, form::Json) -> Result[Unit, String]] = None,
+) -> Option[String] {
+  match self.take_result(ws, rig_id, rig_owner, signed_json, persist_override=persist_override) {
+    Ok(_) => None
+    Err(RigAddTakeError::Validation(w)) => Some(w)
+    Err(RigAddTakeError::Persist(w)) => Some(w)
+  }
 }
 
 ///| Whether `rig_id` is vouched in `ws` under the workspace's current lock state (memoized by lock/person head).

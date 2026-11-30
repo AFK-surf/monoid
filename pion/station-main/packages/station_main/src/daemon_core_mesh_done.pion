@@ -752,11 +752,7 @@ fn DaemonLoop::on_mesh_out_open_bi_done(self : DaemonLoop, owner_id : Int, kind 
                     Some(cid) => self.evict_and_close_pooled_conn(ob.pool_key, cid, false, "peer revoked")
                     None => ()
                   }
-                  match ob.on_ask_done {
-                    Some(cb) => cb(Err(msg))
-                    None => ()
-                  }
-                  match ob.on_ask_outcome {
+                  match ob.on_ask {
                     Some(cb) => cb(PeerAskOutcome::Transport(msg))
                     None => ()
                   }
@@ -926,22 +922,17 @@ fn DaemonLoop::on_mesh_out_read_done(self : DaemonLoop, owner_id : Int, kind : I
       }
       if done_read {
         let reply_str = bytes_to_str_local(ob.reply_buf, ob.reply_buf.length())
-        let (should_retry, until_opt) = if read_err {
-          (true, None)
-        } else if (ob.method == "share.copilotLease" || ob.method == "share.lend") && ob.on_ask_done.is_some() {
-          (false, None)
-        } else {
-          parse_tell_reply(reply_str)
-        }
+        let (should_retry, until_opt, outcome_opt) = settle_outbound_reply(
+          ob.method,
+          ob.on_ask is Some(_),
+          read_err,
+          reply_str,
+        )
         if !should_retry {
           (hooks.on_outbound_reply)(ctx, ob.method, ob.ref_id, until_opt)
-          match ob.on_ask_done {
-            Some(cb) => if ob.method == "share.copilotLease" { cb(copilot_mesh_reply(reply_str)) } else { cb(self.parse_ask_reply(reply_str)) }
-            None => ()
-          }
-          match ob.on_ask_outcome {
-            Some(cb) => cb(parse_peer_ask_outcome(reply_str))
-            None => ()
+          match (ob.on_ask, outcome_opt) {
+            (Some(cb), Some(outcome)) => cb(outcome)
+            _ => ()
           }
         }
         match ob.conn_id {

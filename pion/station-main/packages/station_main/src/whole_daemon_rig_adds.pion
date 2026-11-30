@@ -725,25 +725,16 @@ pub fn handle_rig_add_http_with(
   let outbox_body_str = base_codec::json_stringify(base_codec::json_obj(outbox_body_fields))
 
   // Atomically validate + persist `rig_adds` (and `rig_outbox` in the same tx when wired) BEFORE mutating RAM or broadcasting.
-  let mut persist_failed = false
   let atomic_persist : Option[(String, String, form::Json) -> Result[Unit, String]] = match outbox {
     Some(ob) => Some(fn(w : String, r : String, s : form::Json) -> Result[Unit, String] {
-      match (ob.put_add_and_enqueue)(w, r, form::json_stringify(s), "added", outbox_body_str) {
-        Ok(_) => Ok(())
-        Err(e) => {
-          persist_failed = true
-          Err(e)
-        }
-      }
+      (ob.put_add_and_enqueue)(w, r, form::json_stringify(s), "added", outbox_body_str)
     })
     None => None
   }
-  match rig_adds.take(viewer_ws, rig.id, rig.owner, signed_form, persist_override=atomic_persist) {
-    Some(why) => {
-      let status = if persist_failed { 500 } else { 422 }
-      return station_api::json_error(status, why)
-    }
-    None => ()
+  match rig_adds.take_result(viewer_ws, rig.id, rig.owner, signed_form, persist_override=atomic_persist) {
+    Err(station_rig::RigAddTakeError::Persist(why)) => return station_api::json_error(500, why)
+    Err(station_rig::RigAddTakeError::Validation(why)) => return station_api::json_error(422, why)
+    Ok(_) => ()
   }
 
   match outbox {

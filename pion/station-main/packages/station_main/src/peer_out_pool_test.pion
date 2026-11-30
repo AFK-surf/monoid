@@ -338,8 +338,8 @@ fn make_test_outbound(
   created_at_ms : Int64,
   interactive : Bool,
 ) -> OutboundTell {
-  let cb : Option[(Result[base_codec::Json, String]) -> Unit] = if interactive {
-    Some(fn(_r : Result[base_codec::Json, String]) -> Unit { () })
+  let cb : Option[(PeerAskOutcome) -> Unit] = if interactive {
+    Some(fn(_r : PeerAskOutcome) -> Unit { () })
   } else {
     None
   }
@@ -354,8 +354,7 @@ fn make_test_outbound(
     next_at_ms: next_at_ms,
     created_at_ms: created_at_ms,
     max_retry_ms: TELL_RETRY_MAX_MS,
-    on_ask_done: cb,
-    on_ask_outcome: None,
+    on_ask: cb,
     use_v2_bytes: false,
     has_bytes: false,
   }

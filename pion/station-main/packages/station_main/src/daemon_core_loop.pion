@@ -869,11 +869,7 @@ fn DaemonLoop::loop_dispatch_outbound(self : DaemonLoop, now : Int64) -> Unit {
       match self.authorize_outbound_now(tell.peer, tell.ws, tell.method, tell.has_bytes) {
         Ok(_) => ()
         Err(msg) => {
-          match tell.on_ask_done {
-            Some(cb) => cb(Err(msg))
-            None => ()
-          }
-          match tell.on_ask_outcome {
+          match tell.on_ask {
             Some(cb) => cb(PeerAskOutcome::Transport(msg))
             None => ()
           }
@@ -906,8 +902,7 @@ fn DaemonLoop::loop_dispatch_outbound(self : DaemonLoop, now : Int64) -> Unit {
         reply_buf: Bytes::new(0),
         sent: false,
         cancelled: false,
-        on_ask_done: tell.on_ask_done,
-        on_ask_outcome: tell.on_ask_outcome,
+        on_ask: tell.on_ask,
       }
       active_outbounds.set(oid, ob)
       match peer_out_pool.dispatch_outbound(pool_key, oid, is_front_out, now) {
@@ -1214,11 +1209,7 @@ fn DaemonLoop::loop_tick(self : DaemonLoop, now : Int64, wall : Int64) -> Unit {
   for eqi in 0..<expired_q.length() {
     let et = expired_q[eqi]
     let tmsg = "peer RPC " + et.method + " to " + et.peer + " timed out"
-    match et.on_ask_done {
-      Some(cb) => cb(Err(tmsg))
-      None => ()
-    }
-    match et.on_ask_outcome {
+    match et.on_ask {
       Some(cb) => cb(PeerAskOutcome::Transport(tmsg))
       None => ()
     }

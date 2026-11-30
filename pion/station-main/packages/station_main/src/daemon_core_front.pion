@@ -63,11 +63,7 @@ fn DaemonLoop::front_send_or_cancel_outbound(self : DaemonLoop, oid : Int64, ob 
         Some(fconn) => self.evict_and_close_pooled_conn(ob.pool_key, fconn, true, "peer revoked")
         None => ()
       }
-      match ob.on_ask_done {
-        Some(cb) => cb(Err(msg))
-        None => ()
-      }
-      match ob.on_ask_outcome {
+      match ob.on_ask {
         Some(cb) => cb(PeerAskOutcome::Transport(msg))
         None => ()
       }
@@ -804,22 +800,17 @@ fn DaemonLoop::on_front_stream_read_done(self : DaemonLoop, owner_id : Int, kind
                   match active_outbounds.get(oid) {
                     Some(ob) => {
                       let reply_str = bytes_to_str_local(fs.payload_buf, fs.payload_buf.length())
-                      let (should_retry, until_opt) = if stream_failed {
-                        (true, None)
-                      } else if (ob.method == "share.copilotLease" || ob.method == "share.lend") && ob.on_ask_done.is_some() {
-                        (false, None)
-                      } else {
-                        parse_tell_reply(reply_str)
-                      }
+                      let (should_retry, until_opt, outcome_opt) = settle_outbound_reply(
+                        ob.method,
+                        ob.on_ask is Some(_),
+                        stream_failed,
+                        reply_str,
+                      )
                       if !should_retry {
                         (hooks.on_outbound_reply)(ctx, ob.method, ob.ref_id, until_opt)
-                        match ob.on_ask_done {
-                          Some(cb) => if ob.method == "share.copilotLease" { cb(copilot_mesh_reply(reply_str)) } else { cb(self.parse_ask_reply(reply_str)) }
-                          None => ()
-                        }
-                        match ob.on_ask_outcome {
-                          Some(cb) => cb(parse_peer_ask_outcome(reply_str))
-                          None => ()
+                        match (ob.on_ask, outcome_opt) {
+                          (Some(cb), Some(outcome)) => cb(outcome)
+                          _ => ()
                         }
                       }
                       match ob.conn_id {

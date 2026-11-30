@@ -1711,6 +1711,27 @@ fn test_rig_adds_sqlite_roundtrip(db_path : String) -> Result[Unit, String] {
     }
     _ => { s3.close(); return Err("keyset cursor page1 mismatch") }
   }
+  // R5 RED-3: BEFORE INSERT ON rig_outbox trigger forces 2nd INSERT failure -> rig_adds MUST roll back to 0 rows!
+  match s3.db.run(
+    "CREATE TEMP TRIGGER fail_rig_outbox_insert BEFORE INSERT ON rig_outbox BEGIN SELECT RAISE(ABORT, 'injected_outbox_fail'); END",
+    [],
+  ) {
+    Ok(_) => ()
+    Err(e) => { s3.close(); return Err("create trigger failed: " + e.message) }
+  }
+  match s3.put_rig_add_and_enqueue_outbox("ws-rb", "rig-rb", "{\"body\":{\"v\":9}}", "added", "{\"signed\":{\"v\":9}}") {
+    Ok(_) => { s3.close(); return Err("put_rig_add_and_enqueue_outbox unexpectedly succeeded despite trigger") }
+    Err(_) => ()
+  }
+  let _ = s3.db.run("DROP TRIGGER IF EXISTS fail_rig_outbox_insert", [])
+  match s3.get_rig_add("ws-rb", "rig-rb") {
+    Ok(None) => ()
+    _ => { s3.close(); return Err("rig_adds row was NOT rolled back after rig_outbox INSERT failure") }
+  }
+  match s3.peek_rig_outbox("ws-rb", "rig-rb") {
+    Ok(None) => ()
+    _ => { s3.close(); return Err("rig_outbox row left behind after rollback") }
+  }
   s3.close()
   Ok(())
 }

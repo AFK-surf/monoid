@@ -257,25 +257,30 @@ fn DaemonLoop::evict_revoked_outbound_conns(self : DaemonLoop, now_s : Double) -
   }
 }
 
+fn wrap_ask_result_cb(cb : (Result[base_codec::Json, String]) -> Unit) -> (PeerAskOutcome) -> Unit {
+  fn(o : PeerAskOutcome) -> Unit {
+    match o {
+      PeerAskOutcome::Ok(j) => cb(Ok(j))
+      PeerAskOutcome::Refused(e) => cb(Err(e))
+      PeerAskOutcome::Transport(e) => cb(Err(e))
+    }
+  }
+}
+
 fn DaemonLoop::enqueue_outbound_inner(
   self : DaemonLoop,
   peer : String,
   ws : String,
   request : base_codec::Json,
-  on_ask_done : Option[(Result[base_codec::Json, String]) -> Unit],
+  on_ask : Option[(PeerAskOutcome) -> Unit],
   max_retry_ms : Int64,
   body_bytes : Option[Bytes],
   use_v2_bytes : Bool,
-  on_ask_outcome : Option[(PeerAskOutcome) -> Unit] = None,
 ) -> Int64 {
   let station_key = self.station_key
   let outbound_queue = self.outbound_queue
   if peer.length() == 0 || peer == station_key.id {
-    match on_ask_done {
-      Some(cb) => cb(Err("invalid peer station id"))
-      None => ()
-    }
-    match on_ask_outcome {
+    match on_ask {
       Some(cb) => cb(PeerAskOutcome::Transport("invalid peer station id"))
       None => ()
     }
@@ -295,11 +300,7 @@ fn DaemonLoop::enqueue_outbound_inner(
   let eff_ws = match self.authorize_outbound_now(peer, ws_opt, method, has_bytes) {
     Ok(w) => w
     Err(msg) => {
-      match on_ask_done {
-        Some(cb) => cb(Err(msg))
-        None => ()
-      }
-      match on_ask_outcome {
+      match on_ask {
         Some(cb) => cb(PeerAskOutcome::Transport(msg))
         None => ()
       }
@@ -310,8 +311,7 @@ fn DaemonLoop::enqueue_outbound_inner(
   let now_t = host_shim::now_ms()
   let eff_max = if max_retry_ms > 0L { max_retry_ms } else { TELL_RETRY_MAX_MS }
   let eff_ws_opt : Option[String] = if eff_ws.length() > 0 { Some(eff_ws) } else { ws_opt }
-  let is_interactive = on_ask_done is Some(_) || on_ask_outcome is Some(_)
-  let ask_id = if is_interactive {
+  let ask_id = if on_ask is Some(_) {
     let aid = self.next_ask_id
     self.next_ask_id = aid + 1L
     aid
@@ -331,18 +331,13 @@ fn DaemonLoop::enqueue_outbound_inner(
       next_at_ms: now_t,
       created_at_ms: now_t,
       max_retry_ms: eff_max,
-      on_ask_done: on_ask_done,
-      on_ask_outcome: on_ask_outcome,
+      on_ask: on_ask,
       use_v2_bytes: use_v2_bytes || has_bytes,
       has_bytes: has_bytes,
     },
   )
   if !enqueued {
-    match on_ask_done {
-      Some(cb) => cb(Err("outbound peer queue full"))
-      None => ()
-    }
-    match on_ask_outcome {
+    match on_ask {
       Some(cb) => cb(PeerAskOutcome::Transport("outbound peer queue full"))
       None => ()
     }
@@ -363,7 +358,7 @@ fn DaemonLoop::ask_peer_rpc_outcome(
   on_done : (PeerAskOutcome) -> Unit,
   timeout_ms : Int64,
 ) -> Int64 {
-  self.enqueue_outbound_inner(peer, ws, request, None, timeout_ms, None, false, on_ask_outcome=Some(on_done))
+  self.enqueue_outbound_inner(peer, ws, request, Some(on_done), timeout_ms, None, false)
 }
 
 fn DaemonLoop::ask_peer_rpc(self : DaemonLoop, peer : String, ws : String, request : base_codec::Json, on_done : (Result[base_codec::Json, String]) -> Unit, timeout_ms : Int64) -> Int64 {
@@ -382,15 +377,15 @@ fn DaemonLoop::ask_peer_rpc(self : DaemonLoop, peer : String, ws : String, reque
   } else {
     on_done
   }
-  self.enqueue_outbound_inner(peer, ws, request, Some(wrapped), timeout_ms, None, false)
+  self.enqueue_outbound_inner(peer, ws, request, Some(wrap_ask_result_cb(wrapped)), timeout_ms, None, false)
 }
 
 fn DaemonLoop::ask_peer_rpc_v2(self : DaemonLoop, peer : String, ws : String, request : base_codec::Json, on_done : (Result[base_codec::Json, String]) -> Unit, timeout_ms : Int64) -> Int64 {
-  self.enqueue_outbound_inner(peer, ws, request, Some(on_done), timeout_ms, None, true)
+  self.enqueue_outbound_inner(peer, ws, request, Some(wrap_ask_result_cb(on_done)), timeout_ms, None, true)
 }
 
 fn DaemonLoop::ask_peer_rpc_with_bytes(self : DaemonLoop, peer : String, ws : String, request : base_codec::Json, body : Bytes, on_done : (Result[base_codec::Json, String]) -> Unit, timeout_ms : Int64) -> Int64 {
-  self.enqueue_outbound_inner(peer, ws, request, Some(on_done), timeout_ms, Some(body), true)
+  self.enqueue_outbound_inner(peer, ws, request, Some(wrap_ask_result_cb(on_done)), timeout_ms, Some(body), true)
 }
 
 fn DaemonLoop::cancel_peer_rpc(self : DaemonLoop, ask_id : Int64) -> Bool {
@@ -1031,11 +1026,7 @@ fn DaemonLoop::requeue_outbound(self : DaemonLoop, ob : ActiveOutbound) -> Unit 
   // (prevents duplicate posts/messages/creates/logins), while still allowing pre-send failures to retry.
   if is_no_retry_after_send_method(ob.method) && ob.sent {
     let msg = "peer RPC " + ob.method + " to " + ob.peer + " failed after send (no auto-retry)"
-    match ob.on_ask_done {
-      Some(cb) => cb(Err(msg))
-      None => ()
-    }
-    match ob.on_ask_outcome {
+    match ob.on_ask {
       Some(cb) => cb(PeerAskOutcome::Transport(msg))
       None => ()
     }
@@ -1045,11 +1036,7 @@ fn DaemonLoop::requeue_outbound(self : DaemonLoop, ob : ActiveOutbound) -> Unit 
   let eff_max = if ob.max_retry_ms > 0L { ob.max_retry_ms } else { TELL_RETRY_MAX_MS }
   if now_t - ob.created_at_ms >= eff_max {
     let msg = "peer RPC " + ob.method + " to " + ob.peer + " failed after retries"
-    match ob.on_ask_done {
-      Some(cb) => cb(Err(msg))
-      None => ()
-    }
-    match ob.on_ask_outcome {
+    match ob.on_ask {
       Some(cb) => cb(PeerAskOutcome::Transport(msg))
       None => ()
     }
@@ -1069,19 +1056,14 @@ fn DaemonLoop::requeue_outbound(self : DaemonLoop, ob : ActiveOutbound) -> Unit 
       next_at_ms: now_t + delay,
       created_at_ms: ob.created_at_ms,
       max_retry_ms: eff_max,
-      on_ask_done: ob.on_ask_done,
-      on_ask_outcome: ob.on_ask_outcome,
+      on_ask: ob.on_ask,
       use_v2_bytes: ob.use_v2_bytes,
       has_bytes: ob.has_bytes,
     },
   )
   if !enqueued {
     let msg = "peer RPC " + ob.method + " to " + ob.peer + " failed after retries"
-    match ob.on_ask_done {
-      Some(cb) => cb(Err(msg))
-      None => ()
-    }
-    match ob.on_ask_outcome {
+    match ob.on_ask {
       Some(cb) => cb(PeerAskOutcome::Transport(msg))
       None => ()
     }

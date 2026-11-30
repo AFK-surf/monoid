@@ -67,8 +67,7 @@ pub struct OutboundTell {
   pub next_at_ms : Int64
   pub created_at_ms : Int64
   pub max_retry_ms : Int64
-  pub on_ask_done : Option[(Result[base_codec::Json, String]) -> Unit]
-  pub on_ask_outcome : Option[(PeerAskOutcome) -> Unit]
+  pub on_ask : Option[(PeerAskOutcome) -> Unit]
   pub use_v2_bytes : Bool
   pub has_bytes : Bool
 }
@@ -95,8 +94,7 @@ pub struct ActiveOutbound {
   pub mut reply_buf : Bytes
   pub mut sent : Bool
   pub mut cancelled : Bool
-  pub on_ask_done : Option[(Result[base_codec::Json, String]) -> Unit]
-  pub on_ask_outcome : Option[(PeerAskOutcome) -> Unit]
+  pub on_ask : Option[(PeerAskOutcome) -> Unit]
 }
 
 /// Selects the wire ALPN for an outbound peer RPC (`stillfail/station/2` when `use_v2_bytes` is true).
@@ -170,14 +168,54 @@ fn remove_outbound_at(queue : Array[OutboundTell], idx : Int) -> Unit {
   }
 }
 
-/// Find the index of the oldest background (`on_ask_done is None`) tell in `queue`.
+/// Unified reply settlement for BOTH direct (`daemon_core_mesh_done.pion`) and front (`daemon_core_front.pion`)
+/// outbound completion paths:
+/// - For RPC asks (`has_on_ask == true`), a valid JSON reply with `"error"` settles IMMEDIATELY as
+///   `PeerAskOutcome::Refused(err)` with `should_retry = false` (never retried via `parse_tell_reply` until timeout!).
+///   Only transport/stream errors or empty/malformed wire replies retry.
+/// - For fire-and-forget background tells (`has_on_ask == false`), preserves `parse_tell_reply` retry behavior.
+pub fn settle_outbound_reply(
+  method : String,
+  has_on_ask : Bool,
+  stream_err : Bool,
+  reply_str : String,
+) -> (Bool, Option[Int64], Option[PeerAskOutcome]) {
+  if stream_err {
+    return (true, None, None)
+  }
+  if has_on_ask {
+    if method == "share.copilotLease" {
+      let outcome = match copilot_mesh_reply(reply_str) {
+        Ok(j) => PeerAskOutcome::Ok(j)
+        Err(e) => PeerAskOutcome::Refused(e)
+      }
+      return (false, None, Some(outcome))
+    }
+    let outcome = parse_peer_ask_outcome(reply_str)
+    match outcome {
+      PeerAskOutcome::Ok(_) | PeerAskOutcome::Refused(_) => (false, None, Some(outcome))
+      PeerAskOutcome::Transport(_) => {
+        if method == "share.lend" {
+          (false, None, Some(outcome))
+        } else {
+          (true, None, None)
+        }
+      }
+    }
+  } else {
+    let (should_retry, until_opt) = parse_tell_reply(reply_str)
+    (should_retry, until_opt, None)
+  }
+}
+
+/// Find the index of the oldest background (`on_ask is None`) tell in `queue`.
 /// When `peer_filter` is `Some(p)`, only considers background tells targeting peer `p`.
 fn find_oldest_bg_tell_index(queue : Array[OutboundTell], peer_filter : Option[String]) -> Option[Int] {
   let mut best_idx : Int = -1
   let mut best_created : Int64 = 0L
   for i in 0..<queue.length() {
     let q = queue[i]
-    if q.on_ask_done is None {
+    if q.on_ask is None {
       let peer_ok = match peer_filter {
         Some(p) => q.peer == p
         None => true
@@ -194,11 +232,11 @@ fn find_oldest_bg_tell_index(queue : Array[OutboundTell], peer_filter : Option[S
 }
 
 /// Enqueue an outbound peer tell/RPC into `queue` with anti-starvation guarantees:
-/// 1. Background tells (`on_ask_done is None`) with non-empty `ref_id` coalesce in place
+/// 1. Background tells (`on_ask is None`) with non-empty `ref_id` coalesce in place
 ///    by `(peer, method, ref_id)`, updating `payload` and `next_at_ms` without stacking duplicates.
 /// 2. Background tells are capped at `max_per_peer` (default `MAX_QUEUED_TELLS_PER_PEER = 32`)
 ///    per peer; exceeding the cap evicts the oldest background tell for that peer.
-/// 3. Interactive RPCs (`on_ask_done is Some(_)`) evict the oldest background tell when
+/// 3. Interactive RPCs (`on_ask is Some(_)`) evict the oldest background tell when
 ///    `queue.length() >= max_total` (default `MAX_OUTBOUND_TELLS = 512`), returning `false`
 ///    only when all `max_total` slots are occupied by interactive RPCs.
 pub fn enqueue_outbound_tell(
@@ -210,12 +248,12 @@ pub fn enqueue_outbound_tell(
   if max_total <= 0 {
     return false
   }
-  match entry.on_ask_done {
+  match entry.on_ask {
     None => {
       if entry.ref_id.length() > 0 {
         for i in 0..<queue.length() {
           let existing = queue[i]
-          if existing.on_ask_done is None
+          if existing.on_ask is None
           && existing.peer == entry.peer
           && existing.method == entry.method
           && existing.ref_id == entry.ref_id
@@ -231,8 +269,7 @@ pub fn enqueue_outbound_tell(
               next_at_ms: entry.next_at_ms,
               created_at_ms: existing.created_at_ms,
               max_retry_ms: existing.max_retry_ms,
-              on_ask_done: None,
-              on_ask_outcome: None,
+              on_ask: None,
               use_v2_bytes: entry.use_v2_bytes,
               has_bytes: entry.has_bytes,
             }
@@ -246,7 +283,7 @@ pub fn enqueue_outbound_tell(
       let mut peer_bg_count = 0
       for i in 0..<queue.length() {
         let q = queue[i]
-        if q.on_ask_done is None && q.peer == entry.peer {
+        if q.on_ask is None && q.peer == entry.peer {
           peer_bg_count = peer_bg_count + 1
         }
       }
@@ -279,8 +316,8 @@ pub fn enqueue_outbound_tell(
 }
 
 /// Pop up to `max_pop` due outbound entries (`now_ms >= next_at_ms`) from `queue`,
-/// strictly prioritizing interactive RPCs (`on_ask_done is Some(_)`) ahead of
-/// background tells (`on_ask_done is None`) to prevent head-of-line blocking by offline peers.
+/// strictly prioritizing interactive RPCs (`on_ask is Some(_)`) ahead of
+/// background tells (`on_ask is None`) to prevent head-of-line blocking by offline peers.
 pub fn pop_due_outbound_tells(
   queue : Array[OutboundTell],
   now_ms : Int64,
@@ -294,25 +331,25 @@ pub fn pop_due_outbound_tells(
   for _ in 0..<queue.length() {
     taken.push(false)
   }
-  // Pass 1: interactive asks (`on_ask_done is Some(_)`) first.
+  // Pass 1: interactive asks (`on_ask is Some(_)`) first.
   for i in 0..<queue.length() {
     if picked.length() >= max_pop {
       break
     }
     let tell = queue[i]
-    if tell.on_ask_done is Some(_) && now_ms >= tell.next_at_ms {
+    if tell.on_ask is Some(_) && now_ms >= tell.next_at_ms {
       taken[i] = true
       picked.push(tell)
     }
   }
-  // Pass 2: background tells (`on_ask_done is None`) with remaining slots.
+  // Pass 2: background tells (`on_ask is None`) with remaining slots.
   for i in 0..<queue.length() {
     if picked.length() >= max_pop {
       break
     }
     if !taken[i] {
       let tell = queue[i]
-      if tell.on_ask_done is None && now_ms >= tell.next_at_ms {
+      if tell.on_ask is None && now_ms >= tell.next_at_ms {
         taken[i] = true
         picked.push(tell)
       }
