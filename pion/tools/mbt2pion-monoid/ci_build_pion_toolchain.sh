@@ -6,23 +6,30 @@
 # commit. Installs the exact relocatable layout expected by `pionc`.
 #
 # Usage:
-#   sh pion/tools/mbt2pion-monoid/ci_build_pion_toolchain.sh <pion-src> <prefix> [--with-mbt2pion]
+#   sh pion/tools/mbt2pion-monoid/ci_build_pion_toolchain.sh <pion-src> <prefix> [--with-mbt2pion] [--use-seed]
 set -eu
 
 if [ $# -lt 2 ]; then
-  echo "usage: $0 <pion-src> <prefix> [--with-mbt2pion]" >&2
+  echo "usage: $0 <pion-src> <prefix> [--with-mbt2pion] [--use-seed]" >&2
   exit 64
 fi
 
 PION_SRC="$(CDPATH= cd -- "$1" && pwd)"
 PREFIX="$2"
+shift 2
 WITH_MBT2PION=0
-if [ "${3:-}" = "--with-mbt2pion" ]; then
-  WITH_MBT2PION=1
-elif [ -n "${3:-}" ]; then
-  echo "unknown flag: $3" >&2
-  exit 64
-fi
+USE_SEED=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --with-mbt2pion) WITH_MBT2PION=1 ;;
+    --use-seed) USE_SEED=1 ;;
+    *)
+      echo "unknown flag: $1" >&2
+      exit 64
+      ;;
+  esac
+  shift
+done
 
 UNAME_S="$(uname -s)"
 UNAME_M="$(uname -m)"
@@ -113,23 +120,28 @@ if [ ! -x "$PREFIX/bin/pionc" ]; then
   # shellcheck disable=SC2086
   "$CC" "$TMP_DIR/seed.o" "$RT_CLI_LIB" $LINK_LIBS -o "$SEED_BIN"
 
-  # 3. Stage 1 (dev) -> Stage 2 (--release)
-  S1_BIN="$TMP_DIR/pionc_s1"
-  (
-    cd "$PION_SRC"
-    export PION_QBE="$QBE"
-    export PION_RT_LIB="$RT_CLI_LIB"
-    unset PION_TARGET PION_SRC PION_REGISTRY || true
-    if [ -n "$STAGE1_TARGET" ]; then
-      PION_TARGET="$STAGE1_TARGET" PION_CACHE_DIR="$TMP_DIR/cas_s1" "$SEED_BIN" build \
-        -o "$S1_BIN" compiler/src/core compiler/src/cli/main.pion
-    else
-      PION_CACHE_DIR="$TMP_DIR/cas_s1" "$SEED_BIN" build \
-        -o "$S1_BIN" compiler/src/core compiler/src/cli/main.pion
-    fi
-    PION_CACHE_DIR="$TMP_DIR/cas_rel" "$S1_BIN" build --release \
-      -o "$RELEASE_BIN" compiler/src/core compiler/src/cli/main.pion
-  )
+  # 3. Either reuse exact fixed-point seed (--use-seed, verified by AFK-surf/pion CI
+  #    Stage 2 == Stage 3 cross-host SSA parity) or run Stage 1 (dev) -> Stage 2 (--release)
+  if [ "$USE_SEED" -eq 1 ]; then
+    cp "$SEED_BIN" "$RELEASE_BIN"
+  else
+    S1_BIN="$TMP_DIR/pionc_s1"
+    (
+      cd "$PION_SRC"
+      export PION_QBE="$QBE"
+      export PION_RT_LIB="$RT_CLI_LIB"
+      unset PION_TARGET PION_SRC PION_REGISTRY || true
+      if [ -n "$STAGE1_TARGET" ]; then
+        PION_TARGET="$STAGE1_TARGET" PION_CACHE_DIR="$TMP_DIR/cas_s1" "$SEED_BIN" build \
+          -o "$S1_BIN" compiler/src/core compiler/src/cli/main.pion
+      else
+        PION_CACHE_DIR="$TMP_DIR/cas_s1" "$SEED_BIN" build \
+          -o "$S1_BIN" compiler/src/core compiler/src/cli/main.pion
+      fi
+      PION_CACHE_DIR="$TMP_DIR/cas_rel" "$S1_BIN" build --release \
+        -o "$RELEASE_BIN" compiler/src/core compiler/src/cli/main.pion
+    )
+  fi
 
   # 4. Install relocatable toolchain layout
   mkdir -p "$PREFIX/bin" "$PREFIX/lib" "$PREFIX/share/pion/runtime"

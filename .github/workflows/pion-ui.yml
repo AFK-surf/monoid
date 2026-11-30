@@ -65,12 +65,18 @@ jobs:
         run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
 
       - uses: actions/checkout@v5
-
-      - uses: ./.github/actions/node
+        with:
+          sparse-checkout: |
+            .github
+            pion
+            libs/ui/src
+            apps/mbui/src
+            apps/mbui/e2e/traces
 
       - name: Static pin, C/C++ header, hygiene & read-only asset gates
         run: |
           set -euo pipefail
+          node -v
           sh pion/tools/mbt2pion-monoid/check_single_invar_pin.sh
           (
             node pion/tools/mbt2pion-monoid/gen_assets.mjs --check
@@ -102,23 +108,37 @@ jobs:
         env:
           PION_TOKEN: ${{ secrets.PION_TOKEN }}
         run: |
+          set -eu
           if [ -n "${PION_TOKEN:-}" ]; then
             auth_b64="$(printf 'x-access-token:%s' "$PION_TOKEN" | base64 | tr -d '\n\r')"
             git config --global http.https://github.com/.extraheader "AUTHORIZATION: basic $auth_b64"
           fi
+          PIDS=""
           for repo in pion pion-packages invar; do
-            if ! GIT_TERMINAL_PROMPT=0 git ls-remote --exit-code "https://github.com/AFK-surf/${repo}.git" HEAD >/dev/null 2>&1; then
-              echo "::error::Cannot reach https://github.com/AFK-surf/${repo}.git (check PION_TOKEN secret scope)."
-              exit 1
-            fi
+            (
+              if ! GIT_TERMINAL_PROMPT=0 git ls-remote --exit-code "https://github.com/AFK-surf/${repo}.git" HEAD >/dev/null 2>&1; then
+                echo "::error::Cannot reach https://github.com/AFK-surf/${repo}.git (check PION_TOKEN secret scope)."
+                exit 1
+              fi
+            ) &
+            PIDS="$PIDS $!"
+          done
+          for p in $PIDS; do
+            wait "$p"
           done
 
       - name: Read pinned mbt2pion commit from manifest.toml
         id: pin
         run: |
           sha="$(sed -n 's/^mbt2pion_commit *= *"\([0-9a-f]\{40\}\)".*/\1/p' pion/tools/mbt2pion-monoid/manifest.toml | head -n 1)"
+          seed_sha="$(sed -n 's/^mbt2pion_seed_commit *= *"\([0-9a-f]\{40\}\)".*/\1/p' pion/tools/mbt2pion-monoid/manifest.toml | head -n 1)"
           test "${#sha}" -eq 40
           echo "pion_sha=$sha" >> "$GITHUB_OUTPUT"
+          if [ "$sha" = "$seed_sha" ]; then
+            echo "use_seed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "use_seed=false" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Restore pinned Pion toolchain
         id: toolchain-cache
@@ -139,7 +159,11 @@ jobs:
             git -C "$PION_SRC" remote add origin https://github.com/AFK-surf/pion.git
             git -C "$PION_SRC" fetch --depth 1 origin "${{ steps.pin.outputs.pion_sha }}"
             git -C "$PION_SRC" checkout -q FETCH_HEAD
-            sh pion/tools/mbt2pion-monoid/ci_build_pion_toolchain.sh "$PION_SRC" "$PREFIX"
+            SEED_FLAG=""
+            if [ "${{ steps.pin.outputs.use_seed }}" = "true" ]; then
+              SEED_FLAG="--use-seed"
+            fi
+            sh pion/tools/mbt2pion-monoid/ci_build_pion_toolchain.sh "$PION_SRC" "$PREFIX" $SEED_FLAG
             rm -rf "$PION_SRC"
           fi
 
@@ -150,69 +174,36 @@ jobs:
           path: ~/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}
           key: pion-ui-toolchain-linux-x64-v3-${{ steps.pin.outputs.pion_sha }}
 
-      - name: Configure Pion toolchain PATH
+      - name: Configure Pion toolchain PATH & fast linker
         run: |
           PREFIX="$HOME/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}"
           echo "$PREFIX/bin" >> "$GITHUB_PATH"
           echo "PIONC=$PREFIX/bin/pionc" >> "$GITHUB_ENV"
           "$PREFIX/bin/pionc" --version
+          for ld_name in lld gold; do
+            if printf 'int main(void){return 0;}\n' | cc -x c - -fuse-ld="$ld_name" -o "$RUNNER_TEMP/ld_probe" 2>/dev/null; then
+              rm -f "$RUNNER_TEMP/ld_probe"
+              printf '#!/bin/sh\nexec cc -fuse-ld=%s "$@"\n' "$ld_name" > "$RUNNER_TEMP/cc-fast"
+              chmod +x "$RUNNER_TEMP/cc-fast"
+              echo "CC=$RUNNER_TEMP/cc-fast" >> "$GITHUB_ENV"
+              echo "Using fast linker: $ld_name"
+              break
+            fi
+          done
 
-      - name: Restore Pion git checkouts
-        id: git-cache
-        uses: actions/cache/restore@v4
-        with:
-          path: ~/.cache/pion/git
-          key: pion-ui-git-v1-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
-          restore-keys: |
-            pion-ui-git-v1-
-
-      - name: Fetch Pion git dependencies (cache miss only)
-        if: steps.git-cache.outputs.cache-hit != 'true'
+      - name: Fetch Pion git dependencies
         run: |
           set -eu
           "$PIONC" fetch pion/app >/dev/null
           "$PIONC" fetch pion/ui >/dev/null
 
-      - name: Save Pion git checkouts
-        if: steps.git-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: ~/.cache/pion/git
-          key: pion-ui-git-v1-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
-
-      - name: Restore Pion CAS
-        id: cas-cache
-        uses: actions/cache/restore@v4
+      - name: Cache Pion CAS
+        uses: actions/cache@v4
         with:
           path: ~/.cache/pion/cas
-          key: pion-ui-cas-full-linux-x64-v3-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+          key: pion-ui-cas-linux-x64-v4-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
           restore-keys: |
-            pion-ui-cas-deps-linux-x64-v3-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
-            pion-ui-cas-full-linux-x64-v3-${{ steps.pin.outputs.pion_sha }}-
-            pion-ui-cas-deps-linux-x64-v3-${{ steps.pin.outputs.pion_sha }}-
-
-      - name: Check whether dep CAS is already warm for this pin
-        id: cas-state
-        run: |
-          WANT="pion-ui-cas-deps-linux-x64-v3-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}"
-          if [ "${{ steps.cas-cache.outputs.cache-hit }}" = "true" ] || [ "${{ steps.cas-cache.outputs.cache-matched-key }}" = "$WANT" ]; then
-            echo "deps_warm=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "deps_warm=false" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Warm shared dep CAS (cold pin miss only)
-        if: steps.cas-state.outputs.deps_warm != 'true'
-        run: |
-          set -euo pipefail
-          "$PIONC" test --release --json -p sfapptest pion/app >/dev/null
-
-      - name: Save shared dep CAS (cold pin miss only)
-        if: steps.cas-state.outputs.deps_warm != 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: ~/.cache/pion/cas
-          key: pion-ui-cas-deps-linux-x64-v3-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+            pion-ui-cas-linux-x64-v4-${{ steps.pin.outputs.pion_sha }}-
 
       - name: Pion fmt, check, unit tests, wasm32 build & 4-FPS app_state/sf_smoke
         run: |
@@ -227,25 +218,23 @@ jobs:
           cat "$RUNNER_TEMP/check_ui.json"
           test "$RC_FMT" -eq 0 && test "$RC_CHK_UI" -eq 0
           "$PIONC" test --release --json pion/app
-          "$PIONC" test --release --json pion/ui > "$RUNNER_TEMP/test_ui.json" &
-          PID_TEST_UI=$!
           "$PIONC" build --target wasm32 pion/ui -o "$RUNNER_TEMP/pion_ui.wasm" &
           PID_WASM_UI=$!
-          RC_TEST_UI=0; RC_WASM_UI=0
-          wait "$PID_TEST_UI" || RC_TEST_UI=$?
+          (
+            set -euo pipefail
+            "$PIONC" check --json pion/app > "$RUNNER_TEMP/check_app.json"
+            "$PIONC" test --release --json pion/ui > "$RUNNER_TEMP/test_ui.json"
+            "$PIONC" build --target wasm32 pion/app/packages/core -o "$RUNNER_TEMP/pion_core.wasm"
+          ) &
+          PID_FOLLOW=$!
+          RC_WASM_UI=0; RC_FOLLOW=0
           wait "$PID_WASM_UI" || RC_WASM_UI=$?
-          cat "$RUNNER_TEMP/test_ui.json"
-          test "$RC_TEST_UI" -eq 0 && test "$RC_WASM_UI" -eq 0
-          "$PIONC" build --target wasm32 pion/app/packages/core -o "$RUNNER_TEMP/pion_core.wasm"
+          wait "$PID_FOLLOW" || RC_FOLLOW=$?
+          [ -f "$RUNNER_TEMP/check_app.json" ] && cat "$RUNNER_TEMP/check_app.json"
+          [ -f "$RUNNER_TEMP/test_ui.json" ] && cat "$RUNNER_TEMP/test_ui.json"
+          test "$RC_WASM_UI" -eq 0 && test "$RC_FOLLOW" -eq 0
           node -e 'const fs=require("fs");const m=new WebAssembly.Module(fs.readFileSync(process.argv[1]));const bad=WebAssembly.Module.imports(m).filter(i=>i.name.startsWith("pion_mbc_"));if(bad.length){console.error("Unexpected native core imports in wasm32:",bad);process.exit(1);}console.log("OK: pion_core.wasm has 0 native pion_mbc_* imports");' "$RUNNER_TEMP/pion_core.wasm"
           ls -lh "$RUNNER_TEMP/pion_ui.wasm" "$RUNNER_TEMP/pion_core.wasm"
-
-      - name: Save full Pion CAS
-        if: steps.cas-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: ~/.cache/pion/cas
-          key: pion-ui-cas-full-linux-x64-v3-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
 
       - name: Warn if job exceeded 60s budget
         if: always()
@@ -264,6 +253,13 @@ jobs:
         run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
 
       - uses: actions/checkout@v5
+        with:
+          sparse-checkout: |
+            .github
+            pion
+            libs/ui/src
+            apps/mbui/src
+            apps/mbui/e2e/traces
 
       - uses: ./.github/actions/node
 
@@ -275,23 +271,37 @@ jobs:
         env:
           PION_TOKEN: ${{ secrets.PION_TOKEN }}
         run: |
+          set -eu
           if [ -n "${PION_TOKEN:-}" ]; then
             auth_b64="$(printf 'x-access-token:%s' "$PION_TOKEN" | base64 | tr -d '\n\r')"
             git config --global http.https://github.com/.extraheader "AUTHORIZATION: basic $auth_b64"
           fi
+          PIDS=""
           for repo in pion pion-packages invar; do
-            if ! GIT_TERMINAL_PROMPT=0 git ls-remote --exit-code "https://github.com/AFK-surf/${repo}.git" HEAD >/dev/null 2>&1; then
-              echo "::error::Cannot reach https://github.com/AFK-surf/${repo}.git (check PION_TOKEN secret scope)."
-              exit 1
-            fi
+            (
+              if ! GIT_TERMINAL_PROMPT=0 git ls-remote --exit-code "https://github.com/AFK-surf/${repo}.git" HEAD >/dev/null 2>&1; then
+                echo "::error::Cannot reach https://github.com/AFK-surf/${repo}.git (check PION_TOKEN secret scope)."
+                exit 1
+              fi
+            ) &
+            PIDS="$PIDS $!"
+          done
+          for p in $PIDS; do
+            wait "$p"
           done
 
       - name: Read pinned mbt2pion commit from manifest.toml
         id: pin
         run: |
           sha="$(sed -n 's/^mbt2pion_commit *= *"\([0-9a-f]\{40\}\)".*/\1/p' pion/tools/mbt2pion-monoid/manifest.toml | head -n 1)"
+          seed_sha="$(sed -n 's/^mbt2pion_seed_commit *= *"\([0-9a-f]\{40\}\)".*/\1/p' pion/tools/mbt2pion-monoid/manifest.toml | head -n 1)"
           test "${#sha}" -eq 40
           echo "pion_sha=$sha" >> "$GITHUB_OUTPUT"
+          if [ "$sha" = "$seed_sha" ]; then
+            echo "use_seed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "use_seed=false" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Restore pinned Pion toolchain & mbt2pion binary
         id: pilot-toolchain-cache
@@ -314,7 +324,11 @@ jobs:
             git -C "$PION_SRC" remote add origin https://github.com/AFK-surf/pion.git
             git -C "$PION_SRC" fetch --depth 1 origin "${{ steps.pin.outputs.pion_sha }}"
             git -C "$PION_SRC" checkout -q FETCH_HEAD
-            sh pion/tools/mbt2pion-monoid/ci_build_pion_toolchain.sh "$PION_SRC" "$PREFIX" --with-mbt2pion
+            SEED_FLAG=""
+            if [ "${{ steps.pin.outputs.use_seed }}" = "true" ]; then
+              SEED_FLAG="--use-seed"
+            fi
+            sh pion/tools/mbt2pion-monoid/ci_build_pion_toolchain.sh "$PION_SRC" "$PREFIX" --with-mbt2pion $SEED_FLAG
             rm -rf "$PION_SRC"
           fi
 
@@ -337,12 +351,11 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cache/pion/cas
-          key: pion-ui-cas-pilot-linux-x64-v3-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+          key: pion-ui-cas-pilot-linux-x64-v4-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
           restore-keys: |
-            pion-ui-cas-full-linux-x64-v3-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
-            pion-ui-cas-deps-linux-x64-v3-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
-            pion-ui-cas-pilot-linux-x64-v3-${{ steps.pin.outputs.pion_sha }}-
-            pion-ui-cas-full-linux-x64-v3-${{ steps.pin.outputs.pion_sha }}-
+            pion-ui-cas-linux-x64-v4-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+            pion-ui-cas-pilot-linux-x64-v4-${{ steps.pin.outputs.pion_sha }}-
+            pion-ui-cas-linux-x64-v4-${{ steps.pin.outputs.pion_sha }}-
 
       - name: Configure toolchain & resolve pinned invar checkout
         run: |
