@@ -408,7 +408,7 @@ fn ScreenSess::part_stream(self : ScreenSess) -> @ui.Stream {
           self.shown_told()
         },
         broken=fn() {
-          if self.is_active_principal() {
+          if self.is_active_principal() && self.call != 0 {
             screen_tell(self.src, "screen.keyframe", { "view": Json::string(self.view) })
           }
         },
@@ -530,7 +530,7 @@ fn ScreenSess::own_stream(self : ScreenSess) -> Unit {
         self.shown_told()
       },
       broken=fn() {
-        if self.is_active_principal() {
+        if self.is_active_principal() && self.call != 0 {
           screen_tell(self.src, "screen.keyframe", { "view": Json::string(self.view) })
         }
       },
@@ -1035,6 +1035,10 @@ fn ScreenSess::open(self : ScreenSess, src : Source) -> Unit {
   self.looked = ""
   // (input waits for the view opened again to say it is live: the state before is the last one's)
   self.heard = false
+  // Flush any prior H.264 decoder state on reopen so a transient failure breaker resets cleanly
+  // while preserving the last displayed picture.
+  match self.stream { Some(st) => st.flush(drain=false); None => () }
+  match self.part { Some(st) => st.flush(drain=false); None => () }
   let quality = screen_quality(src)
   let fps = screen_fps(src)
   let bitrate = screen_bitrate(src)

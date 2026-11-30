@@ -296,3 +296,37 @@ test "stream host events carry optional wait_us through both normal and quiet pa
   assert_eq(s.wait_us(), 0.0)
   s.close()
 }
+
+///|
+test "layered quiet stream coalesces repeated broken events in one batch" {
+  let cell : Ref[Stream?] = Ref(None)
+  let t = Tester::new(
+    fn(c) {
+      match cell.val {
+        Some(s) => c.stream(s, w=Px(320.0), h=Px(180.0), layer=true) |> ignore
+        None => ()
+      }
+    },
+    h264=true,
+  )
+  t.set_stream_layers(true)
+  let broke = Ref(0)
+  let s = Stream::new(
+    shown=fn(_) {  },
+    broken=fn() { broke.val += 1 },
+    layer=true,
+    quiet=Some(fn(_) { true }),
+  )
+  cell.val = Some(s)
+  s.h264(wb_avcc, 640, 360)
+  t.draw()
+  s.frame(b"\x00\x00\x00\x01\x65", true, 1.0)
+  t.stream_shows(s.id(), 1.0, 640, 360)
+  t.draw()
+  for _ in 0..<10 {
+    fake_said(t.fake, s.id(), "b")
+  }
+  t.frame_at(t.fake.time + said_frame_ms)
+  assert_eq(broke.val, 1)
+  s.close()
+}

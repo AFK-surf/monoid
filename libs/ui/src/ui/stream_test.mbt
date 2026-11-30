@@ -459,3 +459,26 @@ test "its sound's volume told the host: one asked before it opened as it opens, 
   v.s.audio_volume(1.0)
   assert_eq(v.t.stream_fed(id).last(), Some("close"))
 }
+
+///|
+test "repeated broken events in one frame coalesce to a single broken callback" {
+  let v = screen()
+  v.s.h264(avcc, 640, 360)
+  v.s.frame(b"\x00\x00\x00\x01\x65", true, 1.0)
+  v.t.stream_shows(v.s.id(), 1.0, 640, 360)
+  v.t.draw()
+  // Consecutive broken events and broken events interleaved with drops within the same frame.
+  v.t.stream_broken(v.s.id())
+  v.t.stream_broken(v.s.id())
+  v.s.frame(b"\x00\x00\x00\x01\x41", false, 2.0)
+  v.t.stream_drops(v.s.id(), 2.0)
+  v.t.stream_broken(v.s.id())
+  v.t.stream_broken(v.s.id())
+  v.t.draw()
+  assert_eq(v.broke.val, 1)
+  // A broken event on a later frame still notifies once.
+  v.t.stream_broken(v.s.id())
+  v.t.draw()
+  assert_eq(v.broke.val, 2)
+  v.s.close()
+}

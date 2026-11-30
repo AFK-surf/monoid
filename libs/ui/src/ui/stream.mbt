@@ -694,13 +694,25 @@ fn Stream::take_said(self : Stream) -> Bool {
   let s = self
   let quiet = s.shows_itself()
   let mut came = false
+  let mut broke_quiet = false
   // (a bound, so a host that says without end cannot hold the frame)
   for _ in 0..<256 {
     let e = h_stream_next(s.id)
     if e == "" {
       break
     }
-    if quiet && s.own.is_empty() && s.take_quietly(e) {
+    if quiet && s.own.is_empty() {
+      if e == "b" && broke_quiet {
+        continue
+      }
+      if s.take_quietly(e) {
+        if e == "b" {
+          broke_quiet = true
+        }
+        continue
+      }
+    }
+    if e == "b" && s.own.last() == Some("b") {
       continue
     }
     s.own.push(e)
@@ -748,6 +760,7 @@ fn streams_frame_start() -> Unit {
     let events = s.own.copy()
     s.own.clear()
     let latch : Ref[Double?] = Ref(None)
+    let broke : Ref[Bool] = Ref(false)
     let take = fn(e : String) {
       let w = e.split(" ").map(fn(x) { x.to_owned() }).to_array()
       match w {
@@ -786,7 +799,10 @@ fn streams_frame_start() -> Unit {
         }
         ["b", ..] => {
           s.need_key = true
-          (s.broken)()
+          if !broke.val {
+            broke.val = true
+            (s.broken)()
+          }
         }
         ["D", ..] => s.take_direct(w)
         _ => ()
