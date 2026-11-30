@@ -1461,6 +1461,44 @@ describe("the accounts routes", { concurrency: true }, () => {
     await t.close();
   });
 
+  test("what a profile can decide with is probed once for its key, not on every check or start", async () => {
+    let probes = 0;
+    let state = "ok";
+    const discover: AccountsDeps["discover"] = async (profile, check) => {
+      probes++;
+      if (check.state === "failed") return { state: "unavailable", detail: "", reason: "signed_out", model: null, provider: null, models: [], fingerprint: fingerprint(profile) };
+      return { state: "ready", detail: "", reason: "found", model: "deepseek-v4-flash", provider: "chat_logprobs", models: ["deepseek-v4-flash"], fingerprint: fingerprint(profile) };
+    };
+    const check: AccountsDeps["check"] = async () => ({ state, detail: "fake", models: [], checkedAt: Date.now() });
+    const store = Store.open(":memory:", null);
+    const t = await rig({ store, discover, check });
+    try {
+      await t.accounts.check("cc");
+      await t.accounts.check("cc");
+      assert.equal(probes, 1, "checked again with the same key: the models found are kept");
+      assert.equal(t.view("cc")!.check.decision.state, "ready");
+      assert.equal((await t.call("POST", "/automatic-decisions/refresh"))[0], 200);
+      assert.equal(probes, 3, "a manager asking probes every profile again");
+      state = "failed";
+      await t.accounts.check("cc");
+      assert.equal(t.view("cc")!.check.decision.reason, "signed_out");
+      state = "ok";
+      await t.accounts.check("cc");
+      assert.equal(t.view("cc")!.check.decision.state, "ready", "working again: probed again");
+      const before = probes;
+      await t.close();
+      // Started again on the same data: what the last run found stands.
+      const again = await rig({ data: t.data, store, discover, check });
+      try {
+        await again.accounts.check("cc");
+        assert.equal(probes, before, "a start does not probe again");
+        await again.call("PUT", "/profiles/cc", { models: ["other"] });
+        await again.accounts.check("cc");
+        assert.equal(probes, before + 1, "an edited profile is probed again");
+      } finally { await again.close(); }
+    } finally { await t.close(); }
+  });
+
   test("a review request reports when its rule was turned off while old checks were being prepared", async () => {
     const entered = Promise.withResolvers<void>(), ready = Promise.withResolvers<number | null>();
     const t = await rig({ review: () => { entered.resolve(); return ready.promise; } });

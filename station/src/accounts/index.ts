@@ -1555,15 +1555,26 @@ export class Accounts {
     this.background.spawn(() => this.checkEach(ids, stationLang()).catch(() => undefined));
   }
 
+  /// What profile `id` can decide with: what was found for the same key, endpoint and models (`fingerprint`) is kept,
+  /// and probed again only when a manager asks (`rediscover`) or the profile changed. Each probe is a billed completion
+  /// on the profile's own key (up to 8 models), and checks run on every start, catalog change and recheck: probing on
+  /// each billed an idle key every day (beta updates restart a station some 50 times a day).
+  private async decisionOf(profile: Profile, check: ProfileCheck, rediscover: boolean): Promise<Capability> {
+    const kept = this.checks.get(profile.id)?.decision;
+    const usable = check.state !== "login" && check.state !== "failed";
+    if (!rediscover && usable && kept && kept.reason !== "signed_out" && kept.fingerprint === fingerprint(profile)) return kept;
+    return this.discoverFn(profile, check);
+  }
+
   /// Checks the profiles, four at a time; throws the first refusal once all are done.
-  private async checkEach(ids: readonly string[], lang: Lang) {
+  private async checkEach(ids: readonly string[], lang: Lang, rediscover = false) {
     const errors: unknown[] = [];
     let next = 0;
     const worker = async () => {
       while (next < ids.length) {
         const id = ids[next++]!;
         try {
-          await this.check(id, lang);
+          await this.check(id, lang, false, false, rediscover);
         } catch (e) {
           errors.push(e);
         }
@@ -1769,7 +1780,8 @@ export class Accounts {
   /// POST /profiles/:id/check: asks the provider or runtime whether the profile works, its models, its reasoning levels
   /// (Codex) and what it can decide with.
   /// `recheck`: asked again after a runtime on it was refused (profiles.ts `CheckOptions.recheck`).
-  async check(id: string, lang: Lang = stationLang(), recheck = false, stands = false): Promise<ProfileCheck> {
+  /// `rediscover`: what the profile can decide with is probed again (POST /automatic-decisions/refresh), not kept.
+  async check(id: string, lang: Lang = stationLang(), recheck = false, stands = false, rediscover = false): Promise<ProfileCheck> {
     const profile = this.profile(id);
     if (!profile) throw new Refusal(404, `unknown profile ${id}`);
     if (profile.enabled === false) throw new Refusal(409, tr(lang, "station.profile.disabled", { profile: profile.name }));
@@ -1886,7 +1898,7 @@ export class Accounts {
         log.warn("accounts", "could not list Kiro models", { profile: id, error: (e as Error).message });
       }
     }
-    if (kind !== "service") check.decision = await this.discoverFn(profile, check);
+    if (kind !== "service") check.decision = await this.decisionOf(profile, check, rediscover);
     // A profile edited during the probe does not inherit the previous account's capabilities.
     const now = this.profile(id);
     if (!now || fingerprint(now) !== fingerprint(profile)) throw new Refusal(409, tr(lang, "station.profile.changedRecheck"));
@@ -2557,10 +2569,10 @@ export class Accounts {
     return queued;
   }
 
-  /// POST /automatic-decisions/refresh: every profile checked again (four at a time).
+  /// POST /automatic-decisions/refresh: every profile checked again (four at a time), its decision models probed anew.
   async refreshDecisionModels(viewer: Viewer, lang: Lang = stationLang()) {
     if (!manages(viewer)) throw new Refusal(403, tr(lang, "station.decisions.managersOnlyRefresh"));
-    await this.checkEach(this.profiles().filter((p) => p.enabled !== false).map((p) => p.id), lang);
+    await this.checkEach(this.profiles().filter((p) => p.enabled !== false).map((p) => p.id), lang, true);
   }
 
   // ── what the overview shows of the accounts ──
