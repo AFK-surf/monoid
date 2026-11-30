@@ -146,6 +146,28 @@ pub(all) struct Card {
   signin : SignInAsk?
   /// an agent's request for a rig of the workspace (MessageCard.rigAsk), drawn in place of the post's words
   rig : RigAsk?
+  /// an agent's request for a Bitwarden plugin item (MessageCard.passwordAsk), drawn in place of the post's words
+  password : PasswordAsk?
+}
+
+///|
+#derive(Eq)
+pub(all) struct PasswordAsk {
+  request : String
+  query : String
+  uri : String
+  kind : String
+  reason : String
+  mode : String
+  hosts : Array[String]
+  how_text : String
+  command : String
+  status : String
+  provider : String
+  matched_name : String
+  answer : String
+  matched_item_id : String
+  matched_item_name : String
 }
 
 ///|
@@ -690,6 +712,27 @@ pub fn message_of(m : Json) -> Message {
                 granted_seconds: count(a, "grantedSeconds"),
                 device: text(a, "device"),
                 device_name: text(a, "deviceName"),
+              })
+            _ => None
+          },
+          password: match field(c, "passwordAsk") {
+            Some(Object(_)) as a =>
+              Some({
+                request: text(a, "request"),
+                query: text(a, "query"),
+                uri: text(a, "uri"),
+                kind: text(a, "kind"),
+                reason: text(a, "reason"),
+                mode: text(a, "mode"),
+                hosts: items(a, "hosts").filter_map(fn(x) { match x { String(s) => Some(s); _ => None } }),
+                how_text: text(a, "howText"),
+                command: text(a, "command"),
+                status: text(a, "status"),
+                provider: text(a, "provider"),
+                matched_name: text(a, "matchedName"),
+                answer: text(a, "answer"),
+                matched_item_id: text(field(a, "matchedItem"), "id"),
+                matched_item_name: text(field(a, "matchedItem"), "name"),
               })
             _ => None
           },

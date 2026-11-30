@@ -36,7 +36,7 @@ fn topic_policy_param_str(params : Json, key : String) -> String? {
 }
 
 ///|
-/// Whether topic `name` is one of the 127 protocol topics in `client/core-ts/src/protocol.ts`.
+/// Whether topic `name` is one of the 128 protocol topics in `client/core-ts/src/protocol.ts`.
 #warnings("-unused_value") // verified by sfbase/topic_policy_wbtest.mbt
 fn topic_policy_known(name : String, _params : Json) -> Bool {
   match name {
@@ -161,6 +161,7 @@ fn topic_policy_known(name : String, _params : Json) -> Bool {
     "lockDraft" => true
     "lockPrompts" => true
     "vaults" => true
+    "passwords" => true
     "vaultItems" => true
     "driveTransfers" => true
     "driveBrowse" => true
@@ -212,6 +213,7 @@ pub fn topic_policy_sensitive(name : String, params : Json) -> Bool {
     | "lockDraft"
     | "lockPrompts"
     | "vaults"
+    | "passwords"
     | "vaultItems"
     | "vaultUses" => true
     "stationPart" =>

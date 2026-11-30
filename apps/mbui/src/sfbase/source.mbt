@@ -399,6 +399,13 @@ pub let topic_policy_enabled : Ref[() -> Bool] = Ref(fn() { true })
 pub let usage_workload_enabled : Ref[() -> Bool] = Ref(fn() { true })
 
 ///|
+/// Whether `MBUI_PASSWORDS_PLUGIN` (subscribing to `passwords` topic on Vault page for built-in password plugins)
+/// is enabled for this run. Production (`stillfail`) keeps it `true`; `sfreplay` wires it to
+/// `@sfcore.trace_switch("MBUI_PASSWORDS_PLUGIN")` so pre-plugin traces do not ask for `passwords`.
+// kept across runs: wired once by host/replay init
+pub let passwords_plugin_enabled : Ref[() -> Bool] = Ref(fn() { true })
+
+///|
 // kept across runs: a value (nothing of it changes)
 let empty_topic_params : Json = Json::object({})
 

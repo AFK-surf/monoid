@@ -221,6 +221,17 @@ fn settings_parts_of(core : Core, here : @settings.Here, bars~ : Bool, kept~ : S
   work_rows.push(settings_row(Progress, "progress", "wait", @sf.t("web-pages.progress.title"), words=settings_words_progress))
   work_rows.push(settings_row(Memories, "memory", "brain", @sf.t("android-settings.memory"), words=settings_words_memory))
   work_rows.push(settings_row(McpServers, "mcp", "plug", @sf.t("web-pages.stations.mcp"), words="MCP mcp server tool 服务 工具"))
+  if @ui.platform() != 4 {
+    work_rows.push(
+      settings_row(
+        Plugins,
+        "plugins",
+        "boxes",
+        @sf.t("web-pages.plugins.title"),
+        words="插件 外掛 plugins extensions bitwarden vaultwarden",
+      ),
+    )
+  }
   work_rows.push(settings_row(Archiving, "archiving", "archive", @sf.t("web-pages.archiving.title"), words=settings_words_archiving))
   work_rows.push(settings_row(Backup, "backup", "disk", @sf.t("web-pages.backup.title"), words=settings_words_backup))
   work_rows.push(settings_row(Usage, "usage", "chart", @sf.t("android-settings.home.usage"), words=settings_words_usage))
@@ -326,6 +337,7 @@ pub fn settings_row_of(r : @settings.Route) -> @settings.Route {
     SecurityOpen => Security
     VaultItems | VaultItem(_, _) => Vault
     AdbShare(_) => AdbShare("")
+    Plugin(_) => Plugins
     Station(_) | StationMove(_) => Stations
     Profile(_, _) | NewProfile(_) | ProfileAccount(_) | ProfilesOverview | ProfilesManage(_) => Profiles("")
     Connects(_) | Connect(_, _) => Connects("")

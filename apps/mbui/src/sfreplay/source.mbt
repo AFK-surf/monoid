@@ -732,6 +732,7 @@ fn init {
   @sfbase.mask_global.val = fn() { @core.client.mask_scope(@core.AuthScope::Global) }
   @sfbase.topic_policy_enabled.val = fn() { @sfcore.trace_switch("MBUI_TOPIC_POLICY") }
   @sfbase.usage_workload_enabled.val = fn() { @sfcore.trace_switch("MBUI_USAGE_WORKLOAD") }
+  @sfbase.passwords_plugin_enabled.val = fn() { @sfcore.trace_switch("MBUI_PASSWORDS_PLUGIN") }
   @core.client.keep(replay_kept, most=replay_kept_most)
   @core.client.show_kept_params(replay_shown_kept_params)
   @core.client.tells_before(replay_tells)

@@ -160,7 +160,7 @@ test "settings: 关于 says the build, as Android's versionName (0.1.<build>), i
   for case in [(4566, "0.1.4566"), (0, "0.1")] {
     new_run()
     let src = fixture("settings")
-    let t = @ui.Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=1600.0, app_version=case.0)
+    let t = @ui.Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=1700.0, app_version=case.0)
     open_setting("home")
     t.draw()
     t.run_for(@ui.move_most_ms)

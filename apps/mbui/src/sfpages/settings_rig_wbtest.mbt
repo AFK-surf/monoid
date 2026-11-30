@@ -130,6 +130,8 @@ fn setting_made(p : @view.View, src : Source, route : @settings.Route, width : (
     UsagePrices(days) => usage_prices_node(p, core, here, days, on_back=core.pop, frame~, width~)
     Workspace => workspace_node(p, core, here, on_back=core.pop, frame~, stint=fn() { 0 }, width~)
     VaultItems => vault_items_node(p, core, here, on_back=core.pop, frame~, width~)
+    Plugins => plugins_node(p, core, here, on_back=core.pop, frame~, width~)
+    Plugin(id) => plugin_detail_node(p, core, here, id, on_back=core.pop, frame~, width~)
     Connects(only) => connects_node(p, src, core, here, only, on_back=core.pop, frame~, stint=fn() { 0 }, width~)
     Connect(station, id) => connect_node(p, src, core, here, station, id, on_back=core.pop, frame~, stint=fn() { 0 }, width~)
     Profile(a, id) => profile_node(p, core, here, a, id, on_back=core.pop, frame~, width~)

@@ -705,6 +705,10 @@ fn narrow_made_as(
       made("adb/" + focus, fn(p, core, here, frame, _stint, _acts) {
         @settings.adb_node(p, core, focus, on_back=core.pop, frame~, sub=fn() { here().sub })
       })
+    Setting(Plugins) =>
+      made("plugins", fn(p, core, here, frame, _stint, _acts) { @sfpages.plugins_node(p, core, here, on_back=core.pop, frame~) })
+    Setting(Plugin(id)) =>
+      made("plugin/" + id, fn(p, core, here, frame, _stint, _acts) { @sfpages.plugin_detail_node(p, core, here, id, on_back=core.pop, frame~) })
     Setting(Vault) => made("vault", fn(p, core, here, frame, _stint, _acts) { @sfpages.vault_node(p, core, here, on_back=core.pop, frame~) })
     // (by its vault and item: another's another page)
     Setting(VaultItem(vault, item)) =>

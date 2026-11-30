@@ -63,6 +63,8 @@ test "PR-B3c sensitive settings zero-residue: leaving sensitive/non-allowlisted 
     ("Vault", Setting(Vault)),
     ("VaultItems", Setting(VaultItems)),
     ("VaultItem", Setting(VaultItem("v1", "i1"))),
+    ("Plugins", Setting(Plugins)),
+    ("Plugin", Setting(Plugin("bitwarden"))),
     ("AdbShare", Setting(AdbShare("ws1/st1"))),
     ("Permissions", Setting(Permissions)),
     ("ProfileAccount", Setting(ProfileAccount("k1"))),

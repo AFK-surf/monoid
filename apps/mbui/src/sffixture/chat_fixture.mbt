@@ -2319,7 +2319,8 @@ pub fn with_cards(f : Fixture, v : Json, session : String) -> Json {
       None => rest
     }
   }
-  if session != "s-c1" || (fix_decided.is_empty() && !seeded && !vault && !vault_browse && !phone && !signin && !ask_end && !ask_text && !notice_many && !file_alone && !rig) {
+  let bitwarden = f.mode == "chat-bitwarden-approve" || f.mode == "chat-bitwarden-disabled"
+  if session != "s-c1" || (fix_decided.is_empty() && !seeded && !vault && !vault_browse && !phone && !signin && !ask_end && !ask_text && !notice_many && !file_alone && !rig && !bitwarden) {
     return v
   }
   match v {
@@ -2448,6 +2449,39 @@ pub fn with_cards(f : Fixture, v : Json, session : String) -> Json {
       // chat-rig's request for a rig, last
       if rig {
         all.push(rig_post(f.mode != "chat-rig-other", device=f.mode == "chat-rig-device"))
+      }
+      if f.mode == "chat-bitwarden-approve" || f.mode == "chat-bitwarden-disabled" {
+        let ans = if f.mode == "chat-bitwarden-approve" { "approve" } else { "disabled" }
+        all.push(
+          msg(
+            60,
+            "agent",
+            by_agent("Anthropic", "claude", "s-c1"),
+            "请求使用 Bitwarden 条目「GitHub Deploy Token」",
+            "刚刚",
+            {
+              "card": {
+                "type": "password",
+                "assignee": "lin@example.com",
+                "passwordAsk": {
+                  "request": "p_01DEMO_BW_1",
+                  "query": "GitHub Deploy Token",
+                  "uri": "https://api.github.com",
+                  "kind": "token",
+                  "reason": "触发生产环境发布流水线",
+                  "mode": "proxy",
+                  "hosts": ["api.github.com"],
+                  "howText": "api.github.com",
+                  "command": "gh workflow run release.yml --ref main",
+                  "provider": "bitwarden",
+                  "answer": ans,
+                  "matchedItem": { "id": "bw-1", "name": "GitHub Deploy Token", "kind": "token" },
+                },
+              },
+              "createdAt": Json::number(1.0e9),
+            },
+          ),
+        )
       }
       // chat-ask-end's card, last of what was there: what was sent since comes after it, as it was said after it (put
       // at the end, words sent under it came to stand over it once the station had them, a whole row up in one frame)
@@ -2618,7 +2652,7 @@ pub fn fixture_card_call(f : Fixture, name : String, params : Json) -> Result[Js
                     "name": "GitHub 个人 Token",
                     "about": "个人仓库 PR 与发布权限",
                     "kind": "token",
-                    "howText": "代理 · 限 api.github.com",
+                    "howText": "api.github.com",
                   },
                   {
                     "vault": "v-p1",

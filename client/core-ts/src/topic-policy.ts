@@ -238,6 +238,7 @@ export const TOPIC_POLICY: Record<TopicName, TopicPolicy> = {
   lockDraft: SENSITIVE,
   lockPrompts: SENSITIVE,
   vaults: SENSITIVE,
+  passwords: SENSITIVE,
   vaultItems: SENSITIVE,
   driveTransfers: { retention: "live", unseen: true },
   driveBrowse: LIVE,

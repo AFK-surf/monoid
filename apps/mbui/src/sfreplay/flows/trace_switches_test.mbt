@@ -81,6 +81,7 @@ let switches_known : Map[String, Int] = {
   "MBUI_TERMINALS": 45,
   "MBUI_AGENT_RATES": 47,
   "MBUI_USAGE_WORKLOAD": 81,
+  "MBUI_PASSWORDS_PLUGIN": 81,
   "MBUI_SWR_VIEWS": 45,
   "MBUI_OPEN_WHOLE": 45,
   "MBUI_PAGE_PICTURES": 45,

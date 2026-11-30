@@ -21,6 +21,8 @@ priv enum InPlace {
   Vault
   /// an ask to sign in to a site
   SignIn
+  /// a request for a Bitwarden plugin item
+  Password
 }
 
 ///|
@@ -31,6 +33,7 @@ fn in_place_of(m : Message) -> InPlace {
     Some({ phone: Some(_), .. }) => Phone
     Some({ signin: Some(_), .. }) => SignIn
     Some({ rig: Some(_), .. }) => Rig
+    Some({ password: Some(_), .. }) => Password
     _ => Words
   }
 }
@@ -47,6 +50,7 @@ fn message_card_node(v : @view.View, here : MessageNodeHere, core : @settings.Co
       Rig => rig_ask_node(p, here, core, m)
       Vault => vault_ask_node(p, here, core, m)
       SignIn => signin_ask_node(p, here, core, m)
+      Password => password_ask_node(p, here, core, m)
       Words => ()
     }
   })
@@ -480,6 +484,78 @@ fn vault_ask_node(v : @view.View, here : MessageNodeHere, core : @settings.Core?
         fn() { ask().scope },
         fn() { message_inline(here) },
         history=card_history_in(here, fn(from) { card_history_node(from, fn(b) { @settings.vault_ask_details_node(b, asked) }) }),
+      )
+    },
+  )
+}
+
+///|
+fn password_ask_none() -> @sfbase.PasswordAsk {
+  {
+    request: "",
+    query: "",
+    uri: "",
+    kind: "",
+    reason: "",
+    mode: "",
+    hosts: [],
+    how_text: "",
+    command: "",
+    status: "",
+    provider: "",
+    matched_name: "",
+    answer: "",
+    matched_item_id: "",
+    matched_item_name: "",
+  }
+}
+
+///|
+fn password_ask_node(v : @view.View, here : MessageNodeHere, core : @settings.Core?, m : () -> Message) -> Unit {
+  let ask_of = fn(m : Message) {
+    match m.card {
+      Some({ password: Some(a), .. }) => a
+      _ => password_ask_none()
+    }
+  }
+  let asking = @signals.computed(fn(_) { ask_of(m()) })
+  let ask = fn() { asking.get() }
+  ask_in_place_node(
+    v,
+    fn() { ask().status != "" },
+    m,
+    fn(_open_m) { @sf.ask_card_room_compact.then(ask_card_under_head) },
+    fn(r, open_m) {
+      let open_asking = @signals.computed(fn(_) { ask_of(open_m()) })
+      let ask = fn() { open_asking.get() }
+      match core {
+        Some(core) =>
+          @settings.password_card_node(
+            r,
+            core,
+            fn() { workspace_of(here.station) },
+            fn() { ask().request },
+            fn() { ask().query },
+            fn() { ask().reason },
+            fn() { ask().how_text },
+            fn() { ask().command },
+            fn() { ask().answer },
+            fn() { ask().matched_item_id },
+            fn() {
+              let a = ask()
+              if a.matched_item_name != "" { a.matched_item_name } else { a.matched_name }
+            },
+            fn() { if ask().status != "" { Some((ask().status, ask().matched_name)) } else { None } },
+          )
+        None => ()
+      }
+    },
+    fn(p) {
+      @settings.password_outcome_node(
+        p,
+        fn() { ask().status },
+        fn() { ask().matched_name },
+        fn() { message_inline(here) },
       )
     },
   )

@@ -35,6 +35,7 @@ fn decision_asks(m : Message) -> Asks {
     Some({ phone: Some(_), .. }) => Nothing
     Some({ signin: Some(_), .. }) => Nothing
     Some({ rig: Some(_), .. }) => Nothing
+    Some({ password: Some(_), .. }) => Nothing
     Some({ kind: "text", vault: "", .. }) => Text
     _ => Options
   }
