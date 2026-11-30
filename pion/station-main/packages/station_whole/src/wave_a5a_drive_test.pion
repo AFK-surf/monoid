@@ -31,7 +31,8 @@ test "wave_a5a_sub2_drive_full_routes_and_anywhere" {
   let _ = (api.drive.fs.write_bytes)(home_root + "/hello.txt", "hello-drive".to_bytes(), 420)
   let _ = (api.drive.fs.write_bytes)(anywhere_root + "/extra.txt", "extra-anywhere".to_bytes(), 420)
 
-  // 1. `GET /drive` (`drive.view`) must NOT return 501; home owner gets `anywhere: true`, joined gets no `anywhere`
+  // 1. `GET /drive` (`drive.view`) must NOT return 501; home owner gets `anywhere: true`, joined gets no `anywhere`;
+  //    unimplemented `watch` / `transfers` / `zip` MUST NOT be advertised as true!
   match (api.admin.host.call)("drive.view", make_test_api_req_as("GET", "/drive", home_owner), [], base_codec::json_null()) {
     Ok(v) => {
       if json_field_bool(v, "anywhere") != Some(true) {
@@ -40,8 +41,33 @@ test "wave_a5a_sub2_drive_full_routes_and_anywhere" {
       if json_field_bool(v, "write") != Some(true) {
         panic("home owner GET /drive must advertise write: true")
       }
+      if json_field_bool(v, "watch") != Some(false) {
+        panic("GET /drive must advertise watch: false when SSE watch is unimplemented")
+      }
+      if json_field_bool(v, "transfers") != Some(false) {
+        panic("GET /drive must advertise transfers: false when transfers.post is unimplemented")
+      }
+      if json_field_bool(v, "zip") == Some(true) {
+        panic("GET /drive must not advertise zip: true when zip is unimplemented")
+      }
     }
     Err(e) => panic("GET /drive failed: " + e.status.to_string() + " " + e.message)
+  }
+  match (api.admin.host.call)("drive.watch.get", make_test_api_req_as("GET", "/drive/watch", home_owner), [], base_codec::json_null()) {
+    Ok(_) => panic("GET /drive/watch must return 501, not fake ok")
+    Err(e) => if e.status != 501 { panic("expected 501 for drive.watch.get, got " + e.status.to_string()) }
+  }
+  match (api.admin.host.call)("drive.folders.get", make_test_api_req_as("GET", "/drive/folders", home_owner), [], base_codec::json_null()) {
+    Ok(v) => {
+      match base_codec::json_get(v, "crumbs") {
+        Some(base_codec::Json::Arr(xs)) => if xs.length() == 0 { panic("drive.folders.get must populate crumbs") }
+        _ => panic("missing crumbs in drive.folders.get")
+      }
+      if json_field_str(v, "parent") is None {
+        panic("drive.folders.get must populate parent for non-root path")
+      }
+    }
+    Err(e) => panic("GET /drive/folders failed: " + e.status.to_string() + " " + e.message)
   }
   match (api.admin.host.call)("drive.view", make_test_api_req_as("GET", "/drive", joined_owner), [], base_codec::json_null()) {
     Ok(v) => {
@@ -160,5 +186,26 @@ test "wave_a5a_sub2_drive_full_routes_and_anywhere" {
   match (api.admin.host.call)("drive.stat.get", escape_req, [], base_codec::json_null()) {
     Err(e) => if e.status != 403 && e.status != 400 { panic("path escape must return 403/400, got " + e.status.to_string()) }
     Ok(_) => panic("path escape must be rejected")
+  }
+}
+
+test "wave_a5a_r2_p0_1_drive_grant_rng_fail_closed" {
+  let (api, _, _, _, _) = make_w17c3a_r2_fixture()
+  let home_owner = make_test_viewer("lin@example.com", "u-lin", "ws-main", true, "owner")
+  let home_root = "/tmp/w17c3a/drive-home"
+  let _ = (api.drive.fs.mkdir_p)(home_root)
+  let _ = (api.drive.fs.write_bytes)(home_root + "/doc.txt", "hello".to_bytes(), 420)
+  // Without an OS CSPRNG hook configured, `drive.grant.post` MUST fail closed and NEVER write a predictable key!
+  match (api.admin.host.call)(
+    "drive.grant.post",
+    make_test_api_req_as("POST", "/drive/grant", home_owner),
+    [],
+    base_codec::json_obj([
+      ("root", base_codec::json_str(home_root)),
+      ("names", base_codec::json_arr([base_codec::json_str("doc.txt")])),
+    ]),
+  ) {
+    Ok(_) => panic("P0-1: drive.grant.post must fail closed without OS CSPRNG (must not use predictable sha256 fallback)")
+    Err(e) => if e.status != 500 { panic("expected 500 fail-closed, got " + e.status.to_string()) }
   }
 }

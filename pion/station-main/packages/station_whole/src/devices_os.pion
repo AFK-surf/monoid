@@ -1468,11 +1468,12 @@ pub fn DevicesOsRuntime::configure_storage(
 ) -> Unit {
   self.data_dir = data_dir
   self.cred_port = Some(DeviceCredentialStoreOs::new(data_dir, station_seed).as_port())
-  // Wire OS CSPRNG ID generator for PhoneGrants (never predictable sequential IDs).
-  self.phone_grants.set_id_generator(fn() -> String {
+  // Wire fail-closed OS CSPRNG ID generator for PhoneGrants (never predictable sequential or timestamp-derived IDs).
+  self.phone_grants.set_id_generator(fn() -> Result[String, String] {
     match station_sys::random_bytes(8) {
-      Ok(b) => "p_" + crypto::bytes_to_hex(b)
-      Err(_) => "p_" + crypto::sha256_hex((host_shim::wall_ms().to_string() + ":" + data_dir).to_bytes()).slice(0, 16)
+      Ok(b) if b.length() == 8 => Ok("p_" + crypto::bytes_to_hex(b))
+      Ok(_) => Err("short read from OS CSPRNG")
+      Err(e) => Err(e)
     }
   })
   // Hydrate persisted PhoneGrants from `<data_dir>/devices/phone-grants.json` and arm atomic 0600 writer.

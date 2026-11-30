@@ -12,7 +12,7 @@ import "station_sys"
 pub struct EnrollmentStore {
   pub redeem : (String, String, String, String, Int64) -> Option[station_mesh::RelayRegistration]
   pub read : (String, String, String) -> Option[station_mesh::RelayRegistration]
-  pub record_signed : (String, station_mesh::RelayRegistration, station_mesh::SignedRelayRecord) -> Unit
+  pub record_signed : (String, station_mesh::RelayRegistration, station_mesh::SignedRelayRecord) -> Result[Unit, String]
 }
 
 fn is_valid_enrollment_token(token : String) -> Bool {
@@ -168,19 +168,58 @@ pub fn enrollment_store_sql(db : sql_db::Db) -> EnrollmentStore {
         Err(_) => None
       }
     },
-    record_signed: fn(scope_id : String, reg : station_mesh::RelayRegistration, signed : station_mesh::SignedRelayRecord) -> Unit {
-      let _ = db.run(
-        "INSERT INTO mesh_relay_records(scope, node, issuer, generation, body, signature) VALUES(?1, ?2, ?3, ?4, ?5, ?6) " +
-        "ON CONFLICT(scope, node) DO UPDATE SET generation = excluded.generation, body = excluded.body, signature = excluded.signature " +
-        "WHERE mesh_relay_records.issuer = excluded.issuer AND mesh_relay_records.generation < excluded.generation",
-        [
-          base_codec::json_str(scope_id),
-          base_codec::json_str(reg.node),
-          base_codec::json_str(reg.issuer),
-          base_codec::json_int64(reg.generation),
-          base_codec::json_str(signed.body),
-          base_codec::json_str(signed.signature),
-        ],
+    record_signed: fn(scope_id : String, reg : station_mesh::RelayRegistration, signed : station_mesh::SignedRelayRecord) -> Result[Unit, String] {
+      db.tx_err(
+        fn(tx : sql_db::Db) -> Result[Unit, String] {
+          let existing = match tx.all(
+            "SELECT issuer, generation FROM mesh_relay_records WHERE scope = ?1 AND node = ?2 LIMIT 1",
+            [base_codec::json_str(scope_id), base_codec::json_str(reg.node)],
+          ) {
+            Ok(rs) => rs
+            Err(e) => return Err(e.message)
+          }
+          if existing.length() > 0 {
+            if row_str_col(existing[0], "issuer") != reg.issuer {
+              return Err("relay record issuer conflict")
+            }
+            let cur_gen = row_i64_col(existing[0], "generation")
+            if reg.generation < cur_gen {
+              return Err("relay record generation regression")
+            }
+            if reg.generation == cur_gen {
+              return Ok(())
+            }
+          } else {
+            let cnt_rows = match tx.all(
+              "SELECT COUNT(*) AS total FROM mesh_relay_records WHERE scope = ?1",
+              [base_codec::json_str(scope_id)],
+            ) {
+              Ok(rs) => rs
+              Err(e) => return Err(e.message)
+            }
+            let total = if cnt_rows.length() > 0 { row_i64_col(cnt_rows[0], "total") } else { 0L }
+            if total >= 256L {
+              return Err("relay record scope limit reached")
+            }
+          }
+          match tx.run(
+            "INSERT INTO mesh_relay_records(scope, node, issuer, generation, body, signature) VALUES(?1, ?2, ?3, ?4, ?5, ?6) " +
+            "ON CONFLICT(scope, node) DO UPDATE SET generation = excluded.generation, body = excluded.body, signature = excluded.signature " +
+            "WHERE mesh_relay_records.issuer = excluded.issuer AND mesh_relay_records.generation < excluded.generation",
+            [
+              base_codec::json_str(scope_id),
+              base_codec::json_str(reg.node),
+              base_codec::json_str(reg.issuer),
+              base_codec::json_int64(reg.generation),
+              base_codec::json_str(signed.body),
+              base_codec::json_str(signed.signature),
+            ],
+          ) {
+            Ok(_) => Ok(())
+            Err(e) => Err(e.message)
+          }
+        },
+        fn(e : sql_db::SqlError) -> String { e.message },
       )
     },
   }
@@ -255,7 +294,15 @@ pub fn whole_daemon_handle_enrollment_alpn_with_store(
           ("code", base_codec::json_str("relay_scope_unavailable")),
         ])
       }
-      (store.record_signed)(reg.scope_id, reg, signed)
+      match (store.record_signed)(reg.scope_id, reg, signed) {
+        Ok(_) => ()
+        Err(msg) => {
+          return base_codec::json_obj([
+            ("error", base_codec::json_str("failed to record signed relay registration: " + msg)),
+            ("code", base_codec::json_str("relay_scope_unavailable")),
+          ])
+        }
+      }
       let rec_json = match base_codec::json_parse(signed.body) {
         base_codec::JsonParseResult::Ok(j) => j
         base_codec::JsonParseResult::Err(_) => base_codec::json_obj([])

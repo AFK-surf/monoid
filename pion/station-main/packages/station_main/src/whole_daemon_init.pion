@@ -565,8 +565,8 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
   let copilot_door = CopilotDoorState::new()
   hydrate_share_auto_peers_from_disk(core.agents.jobs.fs, ctx.data, copilot_door.auto_peers)
   let share_epoch = match station_sys::random_bytes(8) {
-    Ok(b) => crypto::bytes_to_hex(b)
-    Err(_) => host_shim::wall_ms().to_string()
+    Ok(b) if b.length() == 8 => crypto::bytes_to_hex(b)
+    _ => return Err("OS CSPRNG unavailable for share slot epoch")
   }
   let share_rt = ShareRpcRuntime::new(share_epoch)
   let mcp_pending = station_whole::McpPendingTable::new()

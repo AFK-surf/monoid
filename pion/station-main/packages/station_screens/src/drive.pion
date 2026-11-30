@@ -1289,9 +1289,47 @@ pub fn load_or_create_grant_key(
     Err(_) => ()
   }
   let key = rng(32)
+  if key.length() < 32 {
+    return Err(station_ops::FsErr::Other("drive grant key RNG returned fewer than 32 bytes"))
+  }
   match (fs.write_bytes)(path, key, 384) { // 0o600
     Ok(_) => Ok(key)
     Err(e) => Err(e)
+  }
+}
+
+/// Fail-closed variant of `load_or_create_grant_key`: if `rng` fails or returns < 32 bytes,
+/// returns `Err` immediately and NEVER writes a key file to disk.
+pub fn load_or_create_grant_key_checked(
+  fs : DriveFs,
+  data_dir : String,
+  rng : (Int) -> Result[Bytes, String],
+) -> Result[Bytes, String] {
+  let path = data_dir + "/drive-grant.key"
+  match (fs.read_bytes)(path) {
+    Ok(existing) => if existing.length() >= 32 { return Ok(existing) }
+    Err(_) => ()
+  }
+  let key = match rng(32) {
+    Ok(b) if b.length() >= 32 => b
+    Ok(_) => return Err("CSPRNG returned fewer than 32 bytes for drive grant key")
+    Err(e) => return Err("CSPRNG unavailable for drive grant key: " + e)
+  }
+  match (fs.write_bytes)(path, key, 384) {
+    Ok(_) => Ok(key)
+    Err(_) => Err("failed to persist drive grant key")
+  }
+}
+
+/// Read an existing `<data_dir>/drive-grant.key` without creating one (for peer RPC verification).
+pub fn load_existing_grant_key(
+  fs : DriveFs,
+  data_dir : String,
+) -> Result[Bytes, String] {
+  let path = data_dir + "/drive-grant.key"
+  match (fs.read_bytes)(path) {
+    Ok(existing) if existing.length() >= 32 => Ok(existing)
+    _ => Err("permission: that is not a grant of this station's")
   }
 }
 

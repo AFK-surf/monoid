@@ -61,60 +61,11 @@ pub fn handle_terminals_admin_http_with_ports(
       }
     }
     if segs.length() == 2 && segs[1] == "view" {
-      let term_id = percent_decode_segment(segs[0])
-      let body_j = match base_codec::json_parse(body.to_string()) {
-        base_codec::JsonParseResult::Ok(j) => j
-        base_codec::JsonParseResult::Err(_) => base_codec::json_obj([])
-      }
-      let cols = match base_codec::json_get(body_j, "cols") {
-        Some(base_codec::Json::Num(n, _)) if n.to_int() > 0 => n.to_int()
-        _ => 80
-      }
-      let rows = match base_codec::json_get(body_j, "rows") {
-        Some(base_codec::Json::Num(n, _)) if n.to_int() > 0 => n.to_int()
-        _ => 24
-      }
-      if term_id == "new" {
-        if viewer.is_read_only() {
-          return Some(station_api::json_error(403, "read-only members cannot open terminals"))
-        }
-        let cwd = match base_codec::json_get(body_j, "cwd") {
-          Some(base_codec::Json::Str(s)) if s.length() > 0 => Some(s)
-          _ => None
-        }
-        let asked = station_devices::TerminalAsked::{
-          cols: cols,
-          rows: rows,
-          control: true,
-          taken: false,
-          cwd: cwd,
-          chat: None,
-        }
-        match spawn_fn(asked, viewer.email, viewer.workspace, now_ms) {
-          Ok(tid) => return Some(
-            station_api::json_ok(
-              base_codec::json_obj([
-                ("id", base_codec::json_str(tid)),
-                ("ready", base_codec::json_bool(has_screen_fn(tid))),
-              ]),
-            ),
-          )
-          Err(e) => return Some(station_api::json_error(400, e))
-        }
-      }
-      match registry.get(term_id, viewer.workspace) {
-        Some(_) => {
-          return Some(
-            station_api::json_ok(
-              base_codec::json_obj([
-                ("id", base_codec::json_str(term_id)),
-                ("ready", base_codec::json_bool(has_screen_fn(term_id))),
-              ]),
-            ),
-          )
-        }
-        None => return Some(station_api::json_error(404, "no such terminal"))
-      }
+      let _ = body
+      let _ = now_ms
+      let _ = spawn_fn
+      let _ = has_screen_fn
+      return Some(station_api::json_error(501, "terminal view streaming is not yet supported on Pion station"))
     }
   }
   None

@@ -886,7 +886,7 @@ pub struct PhoneRequest {
 pub struct PhoneGrants {
   mut requests : Array[PhoneRequest]
   mut next_id : Int
-  mut id_gen : Option[() -> String]
+  mut id_gen : Option[() -> Result[String, String]]
 }
 
 pub fn PhoneGrants::new() -> PhoneGrants {
@@ -894,7 +894,8 @@ pub fn PhoneGrants::new() -> PhoneGrants {
 }
 
 /// Inject an OS CSPRNG ID generator (e.g. `"p_" + random_hex(8)`) from production wiring.
-pub fn PhoneGrants::set_id_generator(self : PhoneGrants, gen : () -> String) -> Unit {
+/// Fails closed if the generator returns `Err`.
+pub fn PhoneGrants::set_id_generator(self : PhoneGrants, gen : () -> Result[String, String]) -> Unit {
   self.id_gen = Some(gen)
 }
 
@@ -1132,7 +1133,11 @@ pub fn PhoneGrants::ask(
     j = j + 1
   }
   let id = match self.id_gen {
-    Some(gen) => gen()
+    Some(gen) => match gen() {
+      Ok(v) if v.length() >= 10 => v
+      Ok(_) => return Err("OS CSPRNG returned invalid phone grant id")
+      Err(e) => return Err("OS CSPRNG unavailable for phone grant id: " + e)
+    }
     None => {
       let n = self.next_id
       self.next_id = self.next_id + 1

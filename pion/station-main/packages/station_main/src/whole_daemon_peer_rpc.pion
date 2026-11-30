@@ -184,6 +184,17 @@ fn WholeDaemonRuntime::on_peer_rpc(self : WholeDaemonRuntime, ctx : DaemonCtx, s
           method,
           req,
           now_w,
+          host_local_active_fn=fn(_acc_key : String) -> Int {
+            let mut active = 0
+            let keys = st.core.agents.hub.actors.keys()
+            for ki in 0..<keys.length() {
+              match st.core.agents.hub.actors.get(keys[ki]) {
+                Some(a) if a.has_process || a.in_flight_start => active = active + 1
+                _ => ()
+              }
+            }
+            active
+          },
         ) {
           Ok(res_j) => {
             if method == "share.autoChats" {
@@ -302,16 +313,10 @@ fn WholeDaemonRuntime::on_peer_rpc(self : WholeDaemonRuntime, ctx : DaemonCtx, s
 
       // Signed cross-station Drive grant RPCs (`drive.walk`, `drive.part`, `drive.release`).
       if method == "drive.walk" || method == "drive.part" || method == "drive.release" {
-        let rng = fn(n : Int) -> Bytes {
-          match station_sys::random_bytes(n) {
-            Ok(b) => b
-            Err(_) => Bytes::new(n)
-          }
-        }
-        let gkey = match station_screens::load_or_create_grant_key(st.core.api.drive.fs, st.core.config.data_dir, rng) {
+        let gkey = match station_screens::load_existing_grant_key(st.core.api.drive.fs, st.core.config.data_dir) {
           Ok(k) => k
-          Err(_) => {
-            ctx.reply_peer_rpc(sid, station_mesh::encode_peer_answer_err("io: failed to load drive grant key", v2_bytes), None, v2_bytes, is_front)
+          Err(msg) => {
+            ctx.reply_peer_rpc(sid, station_mesh::encode_peer_answer_err(msg, v2_bytes), None, v2_bytes, is_front)
             return
           }
         }

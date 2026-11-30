@@ -69,7 +69,7 @@ test "wave_a5a_sub3_device_tools_and_storage" {
     panic("adb_devices must succeed, got: " + dsb_reply_text(r_adb))
   }
 
-  // 2. `device_use` on whole-station device must succeed
+  // 2. `device_use` and `phone_use` MUST fail-closed honestly (no fake `{ok:true}` or fake pending card)
   let r_use = dsb.handle_device_tool_with_port(
     store_port,
     "st-1",
@@ -78,11 +78,10 @@ test "wave_a5a_sub3_device_tools_and_storage" {
     base_codec::json_obj([("device", base_codec::json_str("0123456789abcdef")), ("reason", base_codec::json_str("play test audio"))]),
     now_cell[0],
   )
-  if r_use.is_error {
-    panic("device_use must succeed, got: " + dsb_reply_text(r_use))
+  if !r_use.is_error {
+    panic("device_use must fail-closed until per-chat tunnel door is wired, got: " + dsb_reply_text(r_use))
   }
 
-  // 3. `phone_use` creates a pending grant request with high-entropy random ID
   let r_puse = dsb.handle_device_tool_with_port(
     store_port,
     "st-1",
@@ -91,15 +90,16 @@ test "wave_a5a_sub3_device_tools_and_storage" {
     base_codec::json_obj([("reason", base_codec::json_str("check android screen"))]),
     now_cell[0],
   )
-  if r_puse.is_error {
-    panic("phone_use must succeed, got: " + dsb_reply_text(r_puse))
+  if !r_puse.is_error {
+    panic("phone_use must fail-closed until owner approval cards are wired, got: " + dsb_reply_text(r_puse))
   }
-  let reqs = devices.phone_grants.list_requests()
-  if reqs.length() != 1 || reqs[0].id == "p_1" {
-    panic("phone_use must create random phone grant request")
+
+  // 3. Direct PhoneGrants approval + `phone_send` still works when granted
+  let req_id = match devices.phone_grants.ask("sess-1", "CHAT/1", "ws-1", "lin@example.com", "check android screen", now_cell[0]) {
+    Ok(r) => r.id
+    Err(e) => panic("phone_grants.ask failed: " + e)
   }
-  // Approve grant, then `phone_send` must succeed
-  let _ = devices.phone_grants.decide("lin@example.com", reqs[0].id, Some(station_devices::PhoneScope::Hour), "ws-1", now_cell[0] + 1000L)
+  let _ = devices.phone_grants.decide("lin@example.com", req_id, Some(station_devices::PhoneScope::Hour), "ws-1", now_cell[0] + 1000L)
   let r_psend = dsb.handle_device_tool_with_port(
     store_port,
     "st-1",
@@ -112,7 +112,7 @@ test "wave_a5a_sub3_device_tools_and_storage" {
     panic("phone_send must succeed once granted, got: " + dsb_reply_text(r_psend))
   }
 
-  // 4. `device_control` with `action: "stream_audio"` must invoke handler (not return unwired error)
+  // 4. `device_control` with `action: "stream_audio"` MUST fail-closed (no sync 100 MB read on main loop)
   let r_audio = dsb.handle_device_tool_with_port(
     store_port,
     "st-1",
@@ -125,7 +125,7 @@ test "wave_a5a_sub3_device_tools_and_storage" {
     ]),
     now_cell[0] + 3000L,
   )
-  if r_audio.is_error {
-    panic("device_control stream_audio must succeed, got: " + dsb_reply_text(r_audio))
+  if !r_audio.is_error {
+    panic("device_control stream_audio must fail-closed without async streaming, got: " + dsb_reply_text(r_audio))
   }
 }

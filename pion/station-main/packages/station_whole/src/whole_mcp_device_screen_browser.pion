@@ -2009,67 +2009,17 @@ pub fn DeviceScreenBrowserRuntime::handle_device_tool_with_port(
   }
 
   if tool == "device_use" {
-    let dev_q = match dsb_arg_str(args, "device") {
-      Some(d) => d
-      None => return station_tools::error_reply("device is required: call device_list first.")
-    }
-    let kept = match self.devices.registry.find_by_name_or_id(caller_ws, dev_q) {
-      Ok(k) => k
-      Err(e) => return station_tools::error_reply(e)
-    }
-    let rig_in = is_rig_device(self.rig_device_ids, caller_ws, kept.device.id)
-    if rig_in && !(self.ports.rig_device_approved)(caller_ws, session, kept.device.id) {
-      return station_tools::error_reply(
-        kept.device.name + " is a rig device and requires owner approval before use.",
-      )
-    }
-    return station_tools::text_reply(
-      base_codec::json_stringify(
-        base_codec::json_obj([
-          ("ok", base_codec::json_bool(true)),
-          ("device", device_entry_json(kept, station_id, rig_in, true)),
-        ]),
-      ),
+    let _ = dsb_arg_str(args, "device")
+    return station_tools::error_reply(
+      "device_use per-chat tunnel door is not yet wired on Pion station; use device_list to inspect registered devices.",
     )
   }
 
   if tool == "phone_use" {
-    let reason = match dsb_arg_str(args, "reason") {
-      Some(r) => r
-      None => return station_tools::error_reply("say why you need the phone (reason)")
-    }
-    let owner = match dsb_arg_str(args, "owner") {
-      Some(o) => o
-      None => match sinfo.creator {
-        Some(c) if c.length() > 0 => c
-        _ => return station_tools::error_reply("phone owner email is required")
-      }
-    }
-    let chat_addr = match sinfo.chat_addr {
-      Some(c) => c
-      None => session
-    }
-    match self.devices.phone_grants.ask(session, chat_addr, caller_ws, owner, reason, now_ms) {
-      Ok(req) => {
-        self.devices.save_phone_grants()
-        let st_str = match req.status {
-          station_devices::PhoneGrantStatus::Pending => "pending"
-          station_devices::PhoneGrantStatus::Granted => "granted"
-          station_devices::PhoneGrantStatus::Denied => "denied"
-          station_devices::PhoneGrantStatus::Ended => "ended"
-        }
-        return station_tools::text_reply(
-          base_codec::json_stringify(
-            base_codec::json_obj([
-              ("id", base_codec::json_str(req.id)),
-              ("status", base_codec::json_str(st_str)),
-              ("owner", base_codec::json_str(req.owner)),
-            ]),
-          ),
-        )
-      }
-      Err(e) => return station_tools::error_reply(e)
-    }
+    let _ = dsb_arg_str(args, "reason")
+    return station_tools::error_reply(
+      "phone_use owner approval card delivery is not yet wired on Pion station.",
+    )
   }
 
   if tool == "phone_send" {
@@ -2123,6 +2073,11 @@ pub fn DeviceScreenBrowserRuntime::handle_device_tool_with_port(
     if is_rig_device(self.rig_device_ids, caller_ws, kept.device.id) && !(self.ports.rig_device_approved)(caller_ws, session, kept.device.id) {
       return station_tools::error_reply(
         kept.device.name + " is a rig device and requires owner approval via device_use first.",
+      )
+    }
+    if action == "stream_audio" {
+      return station_tools::error_reply(
+        "device_control stream_audio is not yet supported on Pion station without async file streaming.",
       )
     }
     let action_args : Option[base_codec::Json] = match base_codec::json_get(args, "args") {

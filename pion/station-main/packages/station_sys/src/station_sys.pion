@@ -2123,19 +2123,30 @@ pub fn resolve_host_for_tunnel(
 }
 
 /// Spawn a detached worker thread to resolve a non-literal hostname via OS `getaddrinfo`.
+/// Returns `1` on start, `-2` when the native in-flight DNS cap is reached (HTTP 503), `0` on spawn failure (HTTP 502).
+/// Emits `SysEvent::DnsResolved(rc, ip)` (`rc == 1` allowed, `-2` blocked loopback/unspec, `-1` error).
+pub fn resolve_host_for_tunnel_async_status(
+  event_id : Int64,
+  host : String,
+  reject_loopback_or_unspec : Bool,
+) -> Int {
+  let rc = sts_resolve_host_for_tunnel_async(
+    event_id,
+    host.as_cstr(),
+    if reject_loopback_or_unspec { 1 } else { 0 },
+  )
+  let _ = host.length()
+  rc
+}
+
+/// Spawn a detached worker thread to resolve a non-literal hostname via OS `getaddrinfo`.
 /// Emits `SysEvent::DnsResolved(rc, ip)` (`rc == 1` allowed, `-2` blocked loopback/unspec, `-1` error).
 pub fn resolve_host_for_tunnel_async(
   event_id : Int64,
   host : String,
   reject_loopback_or_unspec : Bool,
 ) -> Bool {
-  let ok = sts_resolve_host_for_tunnel_async(
-    event_id,
-    host.as_cstr(),
-    if reject_loopback_or_unspec { 1 } else { 0 },
-  )
-  let _ = host.length()
-  ok != 0
+  resolve_host_for_tunnel_async_status(event_id, host, reject_loopback_or_unspec) == 1
 }
 
 /// Spawn a detached worker thread to resolve ALL A/AAAA addresses for `host` via OS `getaddrinfo`.

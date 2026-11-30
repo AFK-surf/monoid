@@ -23,6 +23,16 @@ fn share_state_path(fs : station_jobs::FsPort, data_dir : String) -> String {
   nodepath::join(fs.sep, [data_dir, "share", "state.json"])
 }
 
+fn share_ascii_upper(s : String) -> String {
+  let b = s.to_bytes()
+  let out = Bytes::new(b.length())
+  for i in 0..<b.length() {
+    let c = b[i].to_int() & 0xFF
+    out[i] = (if c >= 97 && c <= 122 { c - 32 } else { c }).to_byte()
+  }
+  out.to_string()
+}
+
 fn is_valid_share_id(id : String) -> Bool {
   if !id.starts_with("sh-") {
     return false
@@ -100,16 +110,77 @@ pub fn load_share_state_map(fs : station_jobs::FsPort, data_dir : String) -> Map
   m
 }
 
-/// Atomically persist `<data>/share/state.json` with mode `0600`.
+/// Atomically replace `<data>/share/state.json` with mode `0600` (`append=false` + tmp + rename).
+/// Propagates write/rename errors instead of silently ignoring them.
 pub fn save_share_state_map(
   fs : station_jobs::FsPort,
   data_dir : String,
   state : Map[String, base_codec::Json],
-) -> Bool {
+) -> Result[Unit, String] {
   let share_dir = nodepath::join(fs.sep, [data_dir, "share"])
-  let _ = (fs.mkdir_p)(share_dir)
+  if !(fs.mkdir_p)(share_dir) {
+    return Err("failed to create share state directory")
+  }
+  let target = share_state_path(fs, data_dir)
+  let tmp = target + ".tmp"
   let body = (base_codec::json_stringify(map_to_json_obj(state)) + "\n").to_bytes()
-  (fs.write_file_mode)(share_state_path(fs, data_dir), body, 384, true)
+  if !(fs.write_file_mode)(tmp, body, 384, false) {
+    return Err("failed to write temporary share state file")
+  }
+  if !(fs.rename)(tmp, target) {
+    let _ = (fs.remove_file)(tmp)
+    return Err("failed to atomically commit share state file")
+  }
+  Ok(())
+}
+
+fn remove_borrowed_profile_from_config(
+  fs : station_jobs::FsPort,
+  data_dir : String,
+  share_id : String,
+) -> Result[Unit, String] {
+  let cfg_path = nodepath::join(fs.sep, [data_dir, "config.json"])
+  let raw_str = match (fs.read_file)(cfg_path) {
+    Some(s) => s
+    None => return Ok(())
+  }
+  let raw = match base_codec::json_parse(raw_str) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(_) => return Ok(())
+  }
+  let profiles = match base_codec::json_get(raw, "profiles") {
+    Some(base_codec::Json::Arr(ps)) => ps
+    _ => return Ok(())
+  }
+  let kept : Array[base_codec::Json] = []
+  let mut removed = false
+  for i in 0..<profiles.length() {
+    let p = profiles[i]
+    let is_target = match base_codec::json_get(p, "share") {
+      Some(sh) => json_str_field(sh, "id") == share_id && json_bool_field(sh, "borrowed")
+      None => false
+    }
+    if is_target {
+      removed = true
+    } else {
+      kept.push(p)
+    }
+  }
+  if !removed {
+    return Ok(())
+  }
+  let m = json_obj_to_map(raw)
+  m.set("profiles", base_codec::json_arr(kept))
+  let tmp = cfg_path + ".share.tmp"
+  let body = (base_codec::json_stringify(map_to_json_obj(m)) + "\n").to_bytes()
+  if !(fs.write_file_mode)(tmp, body, 384, false) {
+    return Err("failed to write updated config.json when dropping borrowed profile")
+  }
+  if !(fs.rename)(tmp, cfg_path) {
+    let _ = (fs.remove_file)(tmp)
+    return Err("failed to commit config.json when dropping borrowed profile")
+  }
+  Ok(())
 }
 
 /// Hydrate persisted `autoPeers` from `<data>/share/state.json` into in-memory `auto_peers` on startup/restart.
@@ -181,12 +252,152 @@ fn share_profile_cap(p : base_codec::Json) -> Option[Int] {
   }
 }
 
+fn is_keyed_access_kind(kind : String) -> Bool {
+  kind == "opencode-go" || kind == "anthropic-api" || kind == "api-provider"
+}
+
+fn is_machine_proxy_env(k : String) -> Bool {
+  let u = share_ascii_upper(k)
+  u == "HTTP_PROXY" || u == "HTTPS_PROXY" || u == "ALL_PROXY" || u == "NO_PROXY"
+}
+
+fn is_copilot_scrubbed_env(k : String) -> Bool {
+  let u = share_ascii_upper(k)
+  u == "COPILOT_HOME" ||
+  u == "GITHUB_COPILOT_API_TOKEN" ||
+  u == "COPILOT_API_URL" ||
+  u == "COPILOT_GITHUB_TOKEN" ||
+  u == "GH_TOKEN" ||
+  u == "GITHUB_TOKEN" ||
+  u == "GH_ENTERPRISE_TOKEN" ||
+  u == "GITHUB_ENTERPRISE_TOKEN" ||
+  u == "COPILOT_PROVIDERS_CONFIG" ||
+  u == "COPILOT_PROVIDER_BASE_URL" ||
+  u == "COPILOT_PROVIDER_API_KEY" ||
+  u == "COPILOT_PROVIDER_TYPE" ||
+  u == "COPILOT_SDK_DEFAULT_CONNECTION" ||
+  u == "STILLFAIL_COPILOT_SDK" ||
+  u == "STILLFAIL_COPILOT_TOKEN"
+}
+
+/// Strict whitelist `portable()` projection matching `station/src/share/index.ts:299-310`:
+/// - Only exports explicit safe profile keys;
+/// - Strips `access.key` unless `access.kind` is `opencode-go | anthropic-api | api-provider`;
+/// - Strips `machineProxy` env vars (`HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY`/`NO_PROXY`);
+/// - Strips `COPILOT_SCRUBBED` env vars for `runtime == "copilot"`.
 fn share_portable_profile(p : base_codec::Json) -> base_codec::Json {
-  let m = json_obj_to_map(p)
-  m.remove("share")
-  m.remove("withheld")
-  m.remove("home")
-  map_to_json_obj(m)
+  let runtime = json_str_field(p, "runtime")
+  let allowed_keys : Array[String] = [
+    "name",
+    "runtime",
+    "access",
+    "env",
+    "model",
+    "models",
+    "backgroundOnMessage",
+    "fast",
+    "enabled",
+    "maxConcurrentSessions",
+    "newAccountProtection",
+    "directQuota",
+    "priority",
+  ]
+  let out : Array[(String, base_codec::Json)] = []
+  for i in 0..<allowed_keys.length() {
+    let k = allowed_keys[i]
+    match base_codec::json_get(p, k) {
+      None => ()
+      Some(v) => {
+        if k == "access" {
+          match v {
+            base_codec::Json::Obj(_) => {
+              let am = json_obj_to_map(v)
+              let kind = json_str_field(v, "kind")
+              if !is_keyed_access_kind(kind) {
+                am.remove("key")
+              }
+              out.push((k, map_to_json_obj(am)))
+            }
+            _ => out.push((k, v))
+          }
+        } else if k == "env" {
+          match v {
+            base_codec::Json::Obj(pairs) => {
+              let clean_env : Array[(String, base_codec::Json)] = []
+              for ei in 0..<pairs.length() {
+                let ek = pairs[ei].0
+                if is_machine_proxy_env(ek) {
+                  continue
+                }
+                if runtime == "copilot" && is_copilot_scrubbed_env(ek) {
+                  continue
+                }
+                clean_env.push((ek, pairs[ei].1))
+              }
+              out.push((k, base_codec::json_obj(clean_env)))
+            }
+            _ => ()
+          }
+        } else {
+          out.push((k, v))
+        }
+      }
+    }
+  }
+  base_codec::json_obj(out)
+}
+
+fn compute_effective_allow_json(
+  share_obj : base_codec::Json,
+  self_id : String,
+  auto_peers : Map[String, Bool],
+  state : Map[String, base_codec::Json],
+) -> base_codec::Json {
+  if !json_bool_field(share_obj, "allowAuto") {
+    return match base_codec::json_get(share_obj, "allow") {
+      Some(a) => a
+      None => base_codec::Json::Null
+    }
+  }
+  let set : Map[String, Bool] = Map::new()
+  if self_id.length() > 0 {
+    set.set(self_id, true)
+  }
+  // Persisted autoPeers first, then live in-memory overrides.
+  let disk_ap = json_sub_map(state, "autoPeers")
+  let dks = disk_ap.keys()
+  for i in 0..<dks.length() {
+    match disk_ap.get(dks[i]) {
+      Some(base_codec::Json::Bool(true)) => set.set(dks[i], true)
+      Some(base_codec::Json::Bool(false)) => set.remove(dks[i])
+      _ => ()
+    }
+  }
+  let mks = auto_peers.keys()
+  for i in 0..<mks.length() {
+    match auto_peers.get(mks[i]) {
+      Some(true) => set.set(mks[i], true)
+      Some(false) => set.remove(mks[i])
+      None => ()
+    }
+  }
+  match base_codec::json_get(share_obj, "allow") {
+    Some(base_codec::Json::Arr(xs)) => {
+      for i in 0..<xs.length() {
+        match xs[i] {
+          base_codec::Json::Str(s) if s.length() > 0 => set.set(s, true)
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  let ks = set.keys()
+  let arr : Array[base_codec::Json] = []
+  for i in 0..<ks.length() {
+    arr.push(base_codec::json_str(ks[i]))
+  }
+  base_codec::json_arr(arr)
 }
 
 fn share_authorize_host_generic(
@@ -200,7 +411,6 @@ fn share_authorize_host_generic(
   id : String,
   state : Map[String, base_codec::Json],
 ) -> Result[(Bool, Option[base_codec::Json], base_codec::Json), String] {
-  // Returns `(is_profile, profile_opt, share_meta_obj)`
   let own_prof = find_own_shared_profile(fs, data_dir, id)
   let hosted_map = json_sub_map(state, "hosted")
   let hosted_entry_opt = hosted_map.get(id)
@@ -216,6 +426,10 @@ fn share_authorize_host_generic(
     None => match hosted_entry_opt {
       Some(h) => {
         if json_str_field(h, "kind") == "skill" {
+          // Hosted skills are strictly home-workspace scoped (`servesIn` home only).
+          if ws != home_ws {
+            return Err(SHARE_NOT_THERE)
+          }
           (false, h, None)
         } else {
           return Err(SHARE_NOT_SHARED)
@@ -266,6 +480,9 @@ fn share_authorize_host_generic(
   let mut reachable = false
   for i in 0..<tried.length() {
     let w = tried[i]
+    if !is_profile && w != home_ws {
+      continue
+    }
     match roster.membership(w) {
       Some(m) => {
         if m.is_rig_here || !station_mesh::CloudRoster::has_peer(m, peer) {
@@ -334,7 +551,7 @@ fn share_record_told(
   id : String,
   peer : String,
   version : Int,
-) -> Unit {
+) -> Result[Unit, String] {
   let hosted = json_sub_map(state, "hosted")
   let entry_m = match hosted.get(id) {
     Some(h) => json_obj_to_map(h)
@@ -349,7 +566,7 @@ fn share_record_told(
   entry_m.set("told", map_to_json_obj(told))
   hosted.set(id, map_to_json_obj(entry_m))
   state.set("hosted", map_to_json_obj(hosted))
-  let _ = save_share_state_map(fs, data_dir, state)
+  save_share_state_map(fs, data_dir, state)
 }
 
 fn is_peer_host_of_borrowed(
@@ -386,6 +603,8 @@ fn is_peer_host_of_borrowed(
 /// Full `share.*` peer RPC dispatcher (1:1 with `station/src/share/index.ts:1583-1697`).
 /// Handles all `share.*` methods except `share.copilotLease` and `share.lend` (which have
 /// dedicated credential-exchange handlers in `copilot_share.pion` and `share_lend.pion`).
+/// Never returns fake success for unported stateful mutations (`share.take`, `share.borrow`,
+/// `share.put`, `share.status`, `share.quotaReset`).
 pub fn handle_share_peer_rpc(
   rt : ShareRpcRuntime,
   roster : station_mesh::CloudRoster,
@@ -399,6 +618,7 @@ pub fn handle_share_peer_rpc(
   method : String,
   req : base_codec::Json,
   now_ms : Int64,
+  host_local_active_fn~ : (String) -> Int = fn(_acc_key : String) -> Int { 0 },
 ) -> Result[base_codec::Json, String] {
   let id = json_str_field(req, "id")
 
@@ -408,13 +628,17 @@ pub fn handle_share_peer_rpc(
 
   if method == "share.autoChats" {
     let on = json_bool_field(req, "acceptAutoChats") && !json_bool_field(req, "tasksOnly")
-    auto_peers.set(peer, on)
     let state = load_share_state_map(fs, data_dir)
     let ap = json_sub_map(state, "autoPeers")
     ap.set(peer, base_codec::json_bool(on))
     state.set("autoPeers", map_to_json_obj(ap))
-    let _ = save_share_state_map(fs, data_dir, state)
-    return Ok(base_codec::json_obj([("heard", base_codec::json_bool(true))]))
+    match save_share_state_map(fs, data_dir, state) {
+      Ok(_) => {
+        auto_peers.set(peer, on)
+        return Ok(base_codec::json_obj([("heard", base_codec::json_bool(true))]))
+      }
+      Err(e) => return Err(e)
+    }
   }
 
   if method == "share.changed" {
@@ -429,194 +653,111 @@ pub fn handle_share_peer_rpc(
       Some(base_codec::Json::Str(_)) => true
       _ => false
     }
-    match borrowed.get(id) {
+    let mut had_opt = borrowed.get(id)
+    // Node `heard()` lines 1715-1721: handover notice from new host updates `host` + `stale`
+    // and then CONTINUES to process version/allow/name updates!
+    match had_opt {
       Some(had) => {
         let had_host = json_str_field(had, "host")
-        if had_host != peer {
-          if has_req_host && req_host == had_host {
-            return Ok(base_codec::json_obj([("heard", base_codec::json_bool(true))]))
-          }
-          if gone || has_req_host {
-            return Err("only the station that has it says so")
-          }
+        if had_host != peer && !gone && !has_req_host {
           let hm = json_obj_to_map(had)
           hm.set("host", base_codec::json_str(peer))
           hm.set("stale", base_codec::json_bool(true))
-          borrowed.set(id, map_to_json_obj(hm))
-        } else if gone {
-          borrowed.remove(id)
-        } else if has_req_host {
+          let updated = map_to_json_obj(hm)
+          borrowed.set(id, updated)
+          had_opt = Some(updated)
+        } else if had_host != peer && has_req_host && req_host == had_host {
+          return Ok(base_codec::json_obj([("heard", base_codec::json_bool(true))]))
+        } else if had_host != peer {
+          return Err("only the station that has it says so")
+        }
+      }
+      None => ()
+    }
+    let mut dropped_borrowed = false
+    if gone {
+      if had_opt.is_some() {
+        borrowed.remove(id)
+        dropped_borrowed = true
+      }
+    } else if has_req_host {
+      match had_opt {
+        Some(had) => {
           let hm = json_obj_to_map(had)
           hm.set("host", base_codec::json_str(req_host))
           hm.set("stale", base_codec::json_bool(true))
           borrowed.set(id, map_to_json_obj(hm))
-        } else {
-          let hm = json_obj_to_map(had)
-          match base_codec::json_get(req, "version") {
-            Some(v) => hm.set("version", v)
-            None => ()
-          }
-          match base_codec::json_get(req, "allow") {
-            Some(a) => hm.set("allow", a)
-            None => ()
-          }
-          match base_codec::json_get(req, "allowAuto") {
-            Some(aa) => hm.set("allowAuto", aa)
-            None => ()
-          }
-          hm.set("stale", base_codec::json_bool(true))
-          borrowed.set(id, map_to_json_obj(hm))
-        }
-      }
-      None => {
-        if !gone && !has_req_host {
-          let fresh : Map[String, base_codec::Json] = Map::new()
-          fresh.set("host", base_codec::json_str(peer))
-          fresh.set("workspace", base_codec::json_str(ws))
-          fresh.set("stale", base_codec::json_bool(true))
-          match base_codec::json_get(req, "kind") {
-            Some(k) => fresh.set("kind", k)
-            None => fresh.set("kind", base_codec::json_str("profile"))
-          }
-          match base_codec::json_get(req, "name") {
-            Some(nm) => fresh.set("name", nm)
-            None => ()
-          }
-          match base_codec::json_get(req, "version") {
-            Some(v) => fresh.set("version", v)
-            None => fresh.set("version", base_codec::json_int(0))
-          }
-          borrowed.set(id, map_to_json_obj(fresh))
-        }
-      }
-    }
-    state.set("borrowed", map_to_json_obj(borrowed))
-    let _ = save_share_state_map(fs, data_dir, state)
-    return Ok(base_codec::json_obj([("heard", base_codec::json_bool(true))]))
-  }
-
-  if method == "share.borrow" {
-    if !is_valid_share_id(id) {
-      return Err("bad share id")
-    }
-    let allow_opt = base_codec::json_get(req, "allow")
-    let allowed = match allow_opt {
-      None => true
-      Some(base_codec::Json::Null) => true
-      Some(_) => copilot_list_has(allow_opt, self_id)
-    }
-    if !allowed {
-      return Err("this station is not among those it is shared with")
-    }
-    let prof = match base_codec::json_get(req, "profile") {
-      Some(base_codec::Json::Obj(_)) => match base_codec::json_get(req, "profile") {
-        Some(p) => p
-        None => return Err("nothing handed over")
-      }
-      _ => return Err("nothing handed over")
-    }
-    let state = load_share_state_map(fs, data_dir)
-    let borrowed = json_sub_map(state, "borrowed")
-    let rec : Map[String, base_codec::Json] = Map::new()
-    rec.set("host", base_codec::json_str(peer))
-    rec.set("kind", base_codec::json_str("profile"))
-    rec.set("name", base_codec::json_str(json_str_field(prof, "name")))
-    rec.set("workspace", base_codec::json_str(ws))
-    rec.set("stale", base_codec::json_bool(false))
-    rec.set("pending", base_codec::json_bool(false))
-    match base_codec::json_get(req, "version") {
-      Some(v) => rec.set("version", v)
-      None => rec.set("version", base_codec::json_int(1))
-    }
-    match allow_opt {
-      Some(a) => rec.set("allow", a)
-      None => rec.set("allow", base_codec::Json::Null)
-    }
-    if json_bool_field(req, "allowAuto") {
-      rec.set("allowAuto", base_codec::json_bool(true))
-    }
-    match base_codec::json_get(req, "quotaRevision") {
-      Some(qr) => rec.set("quotaRevision", qr)
-      None => rec.set("quotaRevision", base_codec::json_int(0))
-    }
-    borrowed.set(id, map_to_json_obj(rec))
-    state.set("borrowed", map_to_json_obj(borrowed))
-    let _ = save_share_state_map(fs, data_dir, state)
-    return Ok(base_codec::json_obj([("borrowed", base_codec::json_bool(true))]))
-  }
-
-  if method == "share.take" {
-    let prof = match base_codec::json_get(req, "profile") {
-      Some(base_codec::Json::Obj(_)) => match base_codec::json_get(req, "profile") {
-        Some(p) => p
-        None => return Err("nothing handed over")
-      }
-      _ => return Err("nothing handed over")
-    }
-    let own_move = json_bool_field(req, "own")
-    let profile_id = json_str_field(req, "profileId")
-    let local_id = if profile_id.length() > 0 { profile_id } else { json_str_field(prof, "id") }
-    let state = load_share_state_map(fs, data_dir)
-    if !own_move {
-      if !is_valid_share_id(id) {
-        return Err("bad share id")
-      }
-      let borrowed = json_sub_map(state, "borrowed")
-      match borrowed.get(id) {
-        Some(had) => {
-          if json_str_field(had, "host") != peer {
-            return Err("only the station that has it can hand it over")
-          }
-          borrowed.remove(id)
         }
         None => ()
       }
-      state.set("borrowed", map_to_json_obj(borrowed))
-      let hosted = json_sub_map(state, "hosted")
-      let hrec : Map[String, base_codec::Json] = Map::new()
-      hrec.set("kind", base_codec::json_str("profile"))
-      hrec.set("name", base_codec::json_str(json_str_field(prof, "name")))
-      match base_codec::json_get(req, "version") {
-        Some(v) => hrec.set("version", v)
-        None => hrec.set("version", base_codec::json_int(1))
-      }
-      match base_codec::json_get(req, "allow") {
-        Some(a) => hrec.set("allow", a)
-        None => hrec.set("allow", base_codec::Json::Null)
-      }
-      match base_codec::json_get(req, "quotaRevision") {
-        Some(qr) => hrec.set("quotaRevision", qr)
-        None => hrec.set("quotaRevision", base_codec::json_int(0))
-      }
-      hrec.set("told", base_codec::json_obj([]))
-      hosted.set(id, map_to_json_obj(hrec))
-      state.set("hosted", map_to_json_obj(hosted))
-    }
-    if local_id.length() > 0 {
-      let taken = json_sub_map(state, "taken")
-      let tk = peer + "/" + local_id
-      let had_before = taken.contains(tk)
-      taken.set(tk, base_codec::json_str(local_id))
-      state.set("taken", map_to_json_obj(taken))
-      let _ = save_share_state_map(fs, data_dir, state)
-      if had_before {
-        return Ok(
-          base_codec::json_obj([
-            ("taken", base_codec::json_bool(true)),
-            ("id", base_codec::json_str(local_id)),
-            ("had", base_codec::json_bool(true)),
-          ]),
-        )
-      }
     } else {
-      let _ = save_share_state_map(fs, data_dir, state)
+      let req_ver : Option[Int] = match base_codec::json_get(req, "version") {
+        Some(base_codec::Json::Num(n, _)) => Some(n.to_int())
+        _ => None
+      }
+      let same_ver = match (had_opt, req_ver) {
+        (Some(had), Some(rv)) => match base_codec::json_get(had, "version") {
+          Some(base_codec::Json::Num(hv, _)) => hv.to_int() == rv
+          _ => false
+        }
+        _ => false
+      }
+      if !same_ver {
+        let hm = match had_opt {
+          Some(had) => json_obj_to_map(had)
+          None => {
+            let fresh : Map[String, base_codec::Json] = Map::new()
+            fresh.set("version", base_codec::json_int(-1))
+            fresh.set("hash", base_codec::json_str(""))
+            fresh
+          }
+        }
+        let kind = if json_str_field(req, "kind") == "skill" { "skill" } else { "profile" }
+        let name = {
+          let n = json_str_field(req, "name")
+          if n.length() > 0 { n } else { id }
+        }
+        hm.set("kind", base_codec::json_str(kind))
+        hm.set("name", base_codec::json_str(name))
+        hm.set("host", base_codec::json_str(peer))
+        hm.set("stale", base_codec::json_bool(true))
+        if kind == "skill" && had_opt.is_none() && ws.length() > 0 && ws != home_ws {
+          hm.set("workspace", base_codec::json_str(ws))
+        }
+        match base_codec::json_get(req, "allow") {
+          Some(base_codec::Json::Arr(xs)) => hm.set("allow", base_codec::json_arr(xs))
+          _ => hm.set("allow", base_codec::Json::Null)
+        }
+        if json_bool_field(req, "allowAuto") {
+          hm.set("allowAuto", base_codec::json_bool(true))
+        } else {
+          hm.remove("allowAuto")
+        }
+        borrowed.set(id, map_to_json_obj(hm))
+      }
     }
-    return Ok(
-      base_codec::json_obj([
-        ("taken", base_codec::json_bool(true)),
-        ("id", base_codec::json_str(local_id)),
-      ]),
-    )
+    state.set("borrowed", map_to_json_obj(borrowed))
+    match save_share_state_map(fs, data_dir, state) {
+      Ok(_) => ()
+      Err(e) => return Err(e)
+    }
+    if dropped_borrowed {
+      match remove_borrowed_profile_from_config(fs, data_dir, id) {
+        Ok(_) => ()
+        Err(e) => return Err(e)
+      }
+    }
+    return Ok(base_codec::json_obj([("heard", base_codec::json_bool(true))]))
+  }
+
+  // Fail-closed: `share.borrow` and `share.take` require full `placeProfile` + credential file placement
+  // before acknowledging; returning fake success would cause Node `moveProfile`/`moveOwn` to delete the
+  // sole copy of the account's credentials!
+  if method == "share.borrow" {
+    return Err("share.borrow is not yet supported on Pion station")
+  }
+  if method == "share.take" {
+    return Err("share.take is not yet supported on Pion station")
   }
 
   if method == "share.slots" {
@@ -680,7 +821,8 @@ pub fn handle_share_peer_rpc(
       match find_own_shared_profile(fs, data_dir, sid_item) {
         Some(p) => {
           let acc_key = share_profile_account_key(p)
-          let oa = rt.slot_host.other_active_for(acc_key, peer, 0)
+          let local_active = host_local_active_fn(acc_key)
+          let oa = rt.slot_host.other_active_for(acc_key, peer, local_active)
           let cap_j = match share_profile_cap(p) {
             Some(c) => base_codec::json_int(c)
             None => base_codec::Json::Null
@@ -755,7 +897,10 @@ pub fn handle_share_peer_rpc(
             hm.set("missing", map_to_json_obj(missing))
             hosted.set(id, map_to_json_obj(hm))
             state.set("hosted", map_to_json_obj(hosted))
-            let _ = save_share_state_map(fs, data_dir, state)
+            match save_share_state_map(fs, data_dir, state) {
+              Ok(_) => ()
+              Err(e) => return Err(e)
+            }
           }
           None => ()
         }
@@ -776,20 +921,22 @@ pub fn handle_share_peer_rpc(
       None => return Err(SHARE_NOT_SHARED)
     }
     if method == "share.get" {
-      share_record_told(fs, data_dir, state, id, peer, version)
+      match share_record_told(fs, data_dir, state, id, peer, version) {
+        Ok(_) => ()
+        Err(e) => return Err(e)
+      }
       let acc_key = share_profile_account_key(p)
       let host_cap = share_profile_cap(p)
-      let other_active = rt.slot_host.other_active_for(acc_key, peer, 0)
-      let allow_j = match base_codec::json_get(share_obj, "allow") {
-        Some(a) => a
-        None => base_codec::Json::Null
-      }
+      let local_active = host_local_active_fn(acc_key)
+      let other_active = rt.slot_host.other_active_for(acc_key, peer, local_active)
+      let allow_j = compute_effective_allow_json(share_obj, self_id, auto_peers, state)
+      // `email` is only reported for `subscription` access (Node `index.ts:1646`).
       let email_j = match base_codec::json_get(p, "access") {
-        Some(acc) => {
+        Some(acc) if json_str_field(acc, "kind") == "subscription" => {
           let em = json_str_field(acc, "account")
           if em.length() > 0 { base_codec::json_str(em) } else { base_codec::Json::Null }
         }
-        None => base_codec::Json::Null
+        _ => base_codec::Json::Null
       }
       let cap_j = match host_cap {
         Some(c) => base_codec::json_int(c)
@@ -817,7 +964,8 @@ pub fn handle_share_peer_rpc(
       let force = json_bool_field(req, "force")
       let acc_key = share_profile_account_key(p)
       let cap = share_profile_cap(p)
-      match rt.slot_host.claim(peer, id, json_str_field(p, "id"), acc_key, session, force, cap, 0, now_ms) {
+      let local_active = host_local_active_fn(acc_key)
+      match rt.slot_host.claim(peer, id, json_str_field(p, "id"), acc_key, session, force, cap, local_active, now_ms) {
         Err(e) => return Err(e)
         Ok(station_replica::SlotClaimOutcome::Granted(oa, cap_opt, ep, _)) => {
           let cap_j = match cap_opt {
@@ -848,105 +996,20 @@ pub fn handle_share_peer_rpc(
       }
     }
 
+    // Fail-closed: live account quota probe & Codex app-server quota reset are not yet wired synchronously.
     if method == "share.status" {
-      return Ok(
-        base_codec::json_obj([
-          ("check", base_codec::json_obj([("ok", base_codec::json_bool(true))])),
-          ("quota", base_codec::Json::Null),
-        ]),
-      )
+      return Err("share.status is not yet supported on Pion station")
     }
-
     if method == "share.quotaReset" {
-      let key = json_str_field(req, "key")
-      let access_kind = match base_codec::json_get(p, "access") {
-        Some(acc) => json_str_field(acc, "kind")
-        None => ""
-      }
-      if key.length() == 0 || json_str_field(p, "runtime") != "codex" || access_kind != "subscription" {
-        return Err("invalid allowance reset")
-      }
-      let hosted = json_sub_map(state, "hosted")
-      let hm = match hosted.get(id) {
-        Some(h) => json_obj_to_map(h)
-        None => Map::new()
-      }
-      let keys_arr : Array[base_codec::Json] = []
-      let mut already = false
-      match hm.get("resetKeys") {
-        Some(base_codec::Json::Arr(xs)) => {
-          for i in 0..<xs.length() {
-            keys_arr.push(xs[i])
-            match xs[i] {
-              base_codec::Json::Str(s) if s == key => already = true
-              _ => ()
-            }
-          }
-        }
-        _ => ()
-      }
-      if !already {
-        keys_arr.push(base_codec::json_str(key))
-        let prev_rev = share_hosted_quota_revision(state, id)
-        hm.set("quotaRevision", base_codec::json_int(prev_rev + 1))
-        hm.set("resetKeys", base_codec::json_arr(keys_arr))
-        hosted.set(id, map_to_json_obj(hm))
-        state.set("hosted", map_to_json_obj(hosted))
-        let _ = save_share_state_map(fs, data_dir, state)
-      }
-      return Ok(base_codec::json_obj([("heard", base_codec::json_bool(true))]))
+      return Err("share.quotaReset is not yet supported on Pion station")
     }
   } else {
-    // Hosted skill RPCs (`share.get`, `share.put`)
+    // Hosted skill RPCs: `share.put` requires `--builder memory` disk write + conflict copy preservation.
     if method == "share.get" {
-      share_record_told(fs, data_dir, state, id, peer, version)
-      let allow_j = match base_codec::json_get(share_obj, "allow") {
-        Some(a) => a
-        None => base_codec::Json::Null
-      }
-      let hash_str = json_str_field(share_obj, "hash")
-      let files_j = match base_codec::json_get(share_obj, "files") {
-        Some(f) => f
-        None => base_codec::json_obj([])
-      }
-      return Ok(
-        base_codec::json_obj([
-          ("version", base_codec::json_int(version)),
-          ("hash", base_codec::json_str(hash_str)),
-          ("files", files_j),
-          ("allow", allow_j),
-        ]),
-      )
+      return Err("share.get for hosted skills is not yet supported on Pion station")
     }
     if method == "share.put" {
-      let base_ver = match base_codec::json_get(req, "base") {
-        Some(base_codec::Json::Num(n, _)) => n.to_int()
-        _ => -1
-      }
-      let next_ver = version + 1
-      let conflict = base_ver != version
-      let hosted = json_sub_map(state, "hosted")
-      let hm = match hosted.get(id) {
-        Some(h) => json_obj_to_map(h)
-        None => Map::new()
-      }
-      hm.set("version", base_codec::json_int(next_ver))
-      match base_codec::json_get(req, "files") {
-        Some(base_codec::Json::Obj(_)) => match base_codec::json_get(req, "files") {
-          Some(f) => hm.set("files", f)
-          None => ()
-        }
-        _ => ()
-      }
-      hosted.set(id, map_to_json_obj(hm))
-      state.set("hosted", map_to_json_obj(hosted))
-      let _ = save_share_state_map(fs, data_dir, state)
-      return Ok(
-        base_codec::json_obj([
-          ("version", base_codec::json_int(next_ver)),
-          ("conflict", base_codec::json_bool(conflict)),
-        ]),
-      )
+      return Err("share.put is not yet supported on Pion station")
     }
   }
 

@@ -11747,7 +11747,7 @@ int32_t sts_resolve_host_for_tunnel_async(
     int prev = atomic_fetch_add(&g_sts_dns_tunnel_inflight, 1);
     if (prev >= STS_DNS_TUNNEL_MAX_INFLIGHT) {
         atomic_fetch_sub(&g_sts_dns_tunnel_inflight, 1);
-        return 0;
+        return -2;
     }
     sts_dns_task_t *task = (sts_dns_task_t *)calloc(1, sizeof(sts_dns_task_t));
     if (task == NULL) {

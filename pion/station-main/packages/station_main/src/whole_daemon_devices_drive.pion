@@ -123,12 +123,15 @@ pub fn handle_drive_grant_peer_rpc(
       return Err("permission: that is not what was granted")
     }
     let offset = match base_codec::json_get(req, "offset") {
+      None => 0L
       Some(base_codec::Json::Num(n, _)) => {
         let v = n.to_int64()
-        if v < 0L { return Err("permission: that is not what was granted") }
+        if v < 0L || v.to_double() != n {
+          return Err("invalid_request: offset must be a non-negative integer")
+        }
         v
       }
-      _ => 0L
+      Some(_) => return Err("invalid_request: offset must be a non-negative integer")
     }
     let whole = match base_codec::json_get(req, "whole") {
       Some(base_codec::Json::Bool(b)) => b
@@ -375,6 +378,49 @@ fn handle_device_tunnel(
         pstream.mode = ProxyStreamMode::Done
         return
       }
+      let resolve_tcp_target = fn(host : String, port : Int) -> Option[(String, Int)] {
+        let reject_lo = own_ports.contains(port)
+        match station_sys::resolve_host_for_tunnel(host, reject_lo) {
+          station_sys::TunnelResolveResult::BlockedLoopback => {
+            send_refusal(ctx, pstream.sid, 403, "that machine refused: device target port is the station's own")
+            pstream.mode = ProxyStreamMode::Done
+            None
+          }
+          station_sys::TunnelResolveResult::NeedsAsyncDns => {
+            if carry.length() > WHOLE_MAX_PRE_CONNECT_BODY {
+              send_refusal(ctx, pstream.sid, 413, "pre-connect payload too large")
+              pstream.mode = ProxyStreamMode::Done
+              return None
+            }
+            if !tunnel_dns_can_start(st.dns_streams, st.proxy_streams) {
+              send_refusal(ctx, pstream.sid, 503, "the device could not be reached there: too many concurrent dns lookups")
+              pstream.mode = ProxyStreamMode::Done
+              return None
+            }
+            let ev_id = st.next_dns_ev_id
+            st.next_dns_ev_id = st.next_dns_ev_id + 1L
+            pstream.mode = ProxyStreamMode::ResolvingHost(ev_id, host, port, is_probe, carry, pstream.peer_ended)
+            st.dns_streams.set(ev_id, pstream.sid)
+            let start_rc = station_sys::resolve_host_for_tunnel_async_status(ev_id, host, reject_lo)
+            if start_rc == -2 {
+              st.dns_streams.remove(ev_id)
+              send_refusal(ctx, pstream.sid, 503, "the device could not be reached there: too many concurrent dns lookups")
+              pstream.mode = ProxyStreamMode::Done
+            } else if start_rc != 1 {
+              st.dns_streams.remove(ev_id)
+              send_refusal(ctx, pstream.sid, 502, "the device could not be reached there: failed to start dns worker for " + host)
+              pstream.mode = ProxyStreamMode::Done
+            }
+            None
+          }
+          station_sys::TunnelResolveResult::Failed => {
+            send_refusal(ctx, pstream.sid, 502, "the device could not be reached there: failed to resolve " + host)
+            pstream.mode = ProxyStreamMode::Done
+            None
+          }
+          station_sys::TunnelResolveResult::Allowed(ip) => Some((ip, port))
+        }
+      }
       let (dial_ip, dial_port) : (String, Int) = match spec.kind {
         station_devices::DeviceKind::Tcp => {
           let hp = match station_devices::host_port(spec.target) {
@@ -385,41 +431,9 @@ fn handle_device_tunnel(
               return
             }
           }
-          let reject_lo = own_ports.contains(hp.port)
-          match station_sys::resolve_host_for_tunnel(hp.host, reject_lo) {
-            station_sys::TunnelResolveResult::BlockedLoopback => {
-              send_refusal(ctx, pstream.sid, 403, "that machine refused: device target port is the station's own")
-              pstream.mode = ProxyStreamMode::Done
-              return
-            }
-            station_sys::TunnelResolveResult::NeedsAsyncDns => {
-              if carry.length() > WHOLE_MAX_PRE_CONNECT_BODY {
-                send_refusal(ctx, pstream.sid, 413, "pre-connect payload too large")
-                pstream.mode = ProxyStreamMode::Done
-                return
-              }
-              if !tunnel_dns_can_start(st.dns_streams, st.proxy_streams) {
-                send_refusal(ctx, pstream.sid, 503, "the device could not be reached there: too many concurrent dns lookups")
-                pstream.mode = ProxyStreamMode::Done
-                return
-              }
-              let ev_id = st.next_dns_ev_id
-              st.next_dns_ev_id = st.next_dns_ev_id + 1L
-              pstream.mode = ProxyStreamMode::ResolvingHost(ev_id, hp.host, hp.port, is_probe, carry, pstream.peer_ended)
-              st.dns_streams.set(ev_id, pstream.sid)
-              if !station_sys::resolve_host_for_tunnel_async(ev_id, hp.host, reject_lo) {
-                st.dns_streams.remove(ev_id)
-                send_refusal(ctx, pstream.sid, 502, "the device could not be reached there: failed to start dns worker for " + hp.host)
-                pstream.mode = ProxyStreamMode::Done
-              }
-              return
-            }
-            station_sys::TunnelResolveResult::Failed => {
-              send_refusal(ctx, pstream.sid, 502, "the device could not be reached there: failed to resolve " + hp.host)
-              pstream.mode = ProxyStreamMode::Done
-              return
-            }
-            station_sys::TunnelResolveResult::Allowed(ip) => (ip, hp.port)
+          match resolve_tcp_target(hp.host, hp.port) {
+            Some(pair) => pair
+            None => return
           }
         }
         station_devices::DeviceKind::Adb => {
@@ -441,22 +455,13 @@ fn handle_device_tunnel(
               return
             }
             ResolvedDeviceTunnel::Tcp(host, port) => {
-              if own_ports.contains(port) && (host == "127.0.0.1" || host == "::1" || host == "localhost") {
-                send_refusal(ctx, pstream.sid, 403, "that machine refused: device target port is the station's own")
-                pstream.mode = ProxyStreamMode::Done
-                return
+              match resolve_tcp_target(host, port) {
+                Some(pair) => pair
+                None => return
               }
-              (host, port)
             }
             ResolvedDeviceTunnel::Serial(_path, _baud) => {
-              if is_probe {
-                ctx.write_peer_http_chunk(pstream.sid, encode_proxy_head_line(200, []))
-                ctx.finish_peer_http(pstream.sid)
-                pstream.mode = ProxyStreamMode::Done
-                return
-              }
-              ctx.write_peer_http_chunk(pstream.sid, encode_proxy_head_line(200, []))
-              ctx.finish_peer_http(pstream.sid)
+              send_refusal(ctx, pstream.sid, 501, "serial device tunnel streaming is not yet supported on Pion station")
               pstream.mode = ProxyStreamMode::Done
               return
             }
@@ -510,12 +515,10 @@ fn handle_device_tunnel(
                   return
                 }
                 None => {
-                  if own_ports.contains(adb_port) && (adb_host == "127.0.0.1" || adb_host == "::1") {
-                    send_refusal(ctx, pstream.sid, 403, "that machine refused: device target port is the station's own")
-                    pstream.mode = ProxyStreamMode::Done
-                    return
+                  match resolve_tcp_target(adb_host, adb_port) {
+                    Some(pair) => pair
+                    None => return
                   }
-                  (adb_host, adb_port)
                 }
               }
             }

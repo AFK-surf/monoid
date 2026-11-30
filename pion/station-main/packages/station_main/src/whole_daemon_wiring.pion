@@ -176,11 +176,10 @@ pub fn resolve_device_tunnel_via_os(
     Ok(station_whole::DeviceTunnelTarget::SerialPort(path, baud)) => ResolvedDeviceTunnel::Serial(path, baud)
     Ok(station_whole::DeviceTunnelTarget::AirPlayHttp(dev_ref)) => ResolvedDeviceTunnel::AirPlay(dev_ref)
     Ok(station_whole::DeviceTunnelTarget::AndroidTvDemux(dev_ref, _, _)) => {
-      let (adb_host, adb_port) = match station_devices::host_port(dev_ref.target) {
-        Some(hp) => (hp.host, 5555)
-        None => ("127.0.0.1", 5037)
+      match station_devices::host_port(dev_ref.target) {
+        Some(hp) => ResolvedDeviceTunnel::AndroidTv(dev_ref, hp.host, 5555)
+        None => ResolvedDeviceTunnel::Refuse(502, "the device could not be reached there: invalid android_tv target " + dev_ref.target)
       }
-      ResolvedDeviceTunnel::AndroidTv(dev_ref, adb_host, adb_port)
     }
     Err((code, msg)) => ResolvedDeviceTunnel::Refuse(code, msg)
   }
@@ -856,6 +855,7 @@ pub fn wire_whole_core_runtime_hooks(
   core.api.hooks.on_session_compact = None
   core.api.hooks.on_session_evict = None
   core.api.hooks.on_job_stop = None
+  core.api.hooks.drive_grant_rng = Some(station_sys::random_bytes)
   core.api.hooks.on_session_warm = None
   core.api.hooks.on_session_reassign = None
   core.api.hooks.on_session_cancel_retry = None
@@ -863,25 +863,6 @@ pub fn wire_whole_core_runtime_hooks(
   core.api.hooks.on_sessions_resume_interrupted = None
   core.api.hooks.on_sessions_dismiss_interrupted = None
   core.api.hooks.on_thread_regenerate_title = None
-  let browser_next_port : Array[Int] = [19222]
-  let ensure_browser_fn = fn(sess : String) -> Result[station_browser::BrowserStatus, String] {
-    match browser.status_of(sess) {
-      Ok(st) if st.running => return Ok(st)
-      _ => ()
-    }
-    let port = browser_next_port[0]
-    browser_next_port[0] = port + 1
-    let profile_dir = nodepath::join(ctx.sep, [ctx.data, "browser", sess])
-    let _ = station_sys::mkdir_mode(profile_dir, 448)
-    let chrome_bin = "google-chrome"
-    let opts = station_browser::ChromeArgsOptions::{
-      port: port,
-      profile: profile_dir,
-      headless: true,
-      user_agent: None,
-    }
-    browser.spawn_chrome(sess, chrome_bin, opts, ctx.data)
-  }
   let base_ports = station_whole::DeviceScreenBrowserPorts::default_os()
   let dsb_ports = station_whole::DeviceScreenBrowserPorts::{
     os_name: base_ports.os_name,
@@ -894,14 +875,8 @@ pub fn wire_whole_core_runtime_hooks(
     browser_available: fn() -> Bool {
       browser.running_count() > 0 || core.api.screens.browser_available
     },
-    wake_browser_target: Some(fn(url : String, key : String) -> Result[String, station_api::ApiError] {
-      let _ = url
-      match ensure_browser_fn(key) {
-        Ok(_) => Ok("browser-" + key)
-        Err(e) => Err(station_api::ApiError::new(502, e))
-      }
-    }),
-    ensure_session_browser: Some(ensure_browser_fn),
+    wake_browser_target: None,
+    ensure_session_browser: None,
     stop_session_browser: fn(sess : String) -> Bool { browser.stop_session(sess) },
     async_signin_driver_available: fn() -> Bool { false },
     has_live_session_tab: fn(session : String, tab : String) -> Bool {

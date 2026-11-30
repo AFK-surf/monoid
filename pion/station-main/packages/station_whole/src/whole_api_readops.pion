@@ -4171,15 +4171,11 @@ pub fn dispatch_wave17c3a_call_op(
       ("roots", base_codec::json_arr(roots_j)),
       ("manage", base_codec::json_bool(req.viewer.manages_station())),
       ("write", base_codec::json_bool(!req.viewer.is_read_only())),
-      ("watch", base_codec::json_bool(true)),
-      ("transfers", base_codec::json_bool(true)),
+      ("watch", base_codec::json_bool(false)),
+      ("transfers", base_codec::json_bool(false)),
     ]
     if anywhere {
       fields.push(("anywhere", base_codec::json_bool(true)))
-      if ws_drive.home.length() > 0 {
-        fields.push(("home", base_codec::json_str(ws_drive.home)))
-      }
-      fields.push(("zip", base_codec::json_bool(true)))
     }
     match ws_drive.trash_kind {
       station_screens::TrashKind::None => ()
@@ -4325,9 +4321,16 @@ pub fn dispatch_wave17c3a_call_op(
       Some(f) => f(req.viewer.workspace)
       None => return Some(Err(station_api::ApiError::new(500, "workspace drive resolver not configured")))
     }
+    let default_target = if ws_drive.roots.length() > 0 {
+      ws_drive.roots[0]
+    } else if ws_drive.is_win {
+      "C:\\"
+    } else {
+      "/"
+    }
     let target = match ro_query_get("path") {
       Some(p) if p.length() > 0 => p
-      _ => ws_drive.home
+      _ => default_target
     }
     let entries_j : Array[base_codec::Json] = []
     let folders_j : Array[base_codec::Json] = []
@@ -4350,24 +4353,54 @@ pub fn dispatch_wave17c3a_call_op(
       }
       Err(_) => unreadable = true
     }
+    // Compute parent & crumbs for POSIX paths.
+    let crumbs_j : Array[base_codec::Json] = []
+    let mut parent_j : base_codec::Json = base_codec::Json::Null
+    if !ws_drive.is_win && target.starts_with("/") {
+      crumbs_j.push(base_codec::json_obj([("name", base_codec::json_str("/")), ("path", base_codec::json_str("/"))]))
+      let parts = target.split("/")
+      let mut acc = ""
+      let mut prev_acc = "/"
+      for pi in 0..<parts.length() {
+        let seg = parts[pi]
+        if seg.length() > 0 {
+          prev_acc = if acc.length() == 0 { "/" } else { acc }
+          acc = acc + "/" + seg
+          crumbs_j.push(base_codec::json_obj([("name", base_codec::json_str(seg)), ("path", base_codec::json_str(acc))]))
+        }
+      }
+      if acc.length() > 0 {
+        parent_j = base_codec::json_str(prev_acc)
+      }
+    }
+    let places_j : Array[base_codec::Json] = []
+    for ri in 0..<ws_drive.roots.length() {
+      let rp = ws_drive.roots[ri]
+      places_j.push(
+        base_codec::json_obj([
+          ("name", base_codec::json_str(station_screens::root_name(rp, ws_drive.is_win))),
+          ("path", base_codec::json_str(rp)),
+        ]),
+      )
+    }
     return Some(
       Ok(
         base_codec::json_obj([
           ("path", base_codec::json_str(target)),
-          ("parent", base_codec::Json::Null),
-          ("home", base_codec::json_str(ws_drive.home)),
+          ("parent", parent_j),
+          ("home", base_codec::json_str(default_target)),
           ("folders", base_codec::json_arr(folders_j)),
           ("entries", base_codec::json_arr(entries_j)),
           ("unreadable", base_codec::json_bool(unreadable)),
-          ("crumbs", base_codec::json_arr([])),
-          ("places", base_codec::json_arr([])),
+          ("crumbs", base_codec::json_arr(crumbs_j)),
+          ("places", base_codec::json_arr(places_j)),
         ]),
       ),
     )
   }
 
   if op == "drive.watch.get" {
-    return Some(Ok(base_codec::json_obj([("changed", base_codec::json_bool(false))])))
+    return Some(Err(station_api::ApiError::new(501, "drive watch SSE is not yet supported on Pion station")))
   }
 
   if op == "drive.grant.post" {
@@ -4385,16 +4418,28 @@ pub fn dispatch_wave17c3a_call_op(
       return Some(Err(station_api::ApiError::new(403, "read-only member cannot create move grant")))
     }
     let names : Array[String] = []
+    let seen_names : Map[String, Bool] = Map::new()
     match base_codec::json_get(body, "names") {
       Some(base_codec::Json::Arr(xs)) => {
+        if xs.length() == 0 || xs.length() > 1000 {
+          return Some(Err(station_api::ApiError::new(400, "names must contain 1 to 1000 entries")))
+        }
         for i in 0..<xs.length() {
           match xs[i] {
-            base_codec::Json::Str(s) if s.length() > 0 => names.push(s)
-            _ => ()
+            base_codec::Json::Str(s) => {
+              if s.length() == 0 || s == "." || s == ".." || s.contains("/") || s.contains("\\") || s.contains("\u{0000}") {
+                return Some(Err(station_api::ApiError::new(400, "invalid entry name in grant: " + s)))
+              }
+              if !seen_names.contains(s) {
+                seen_names.set(s, true)
+                names.push(s)
+              }
+            }
+            _ => return Some(Err(station_api::ApiError::new(400, "names entries must be strings")))
           }
         }
       }
-      _ => ()
+      _ => return Some(Err(station_api::ApiError::new(400, "names is required")))
     }
     if names.length() == 0 {
       return Some(Err(station_api::ApiError::new(400, "names is required")))
@@ -4410,18 +4455,13 @@ pub fn dispatch_wave17c3a_call_op(
         Err(e) => return Some(Err(station_api::ApiError::new(station_screens::drive_code_status(e.code), e.message)))
       }
     }
-    let rng = fn(n : Int) -> Bytes {
-      let seed_src = (now_ms.to_string() + ":" + req.viewer.workspace + ":" + req.viewer.email + ":" + root).to_bytes()
-      let h = crypto::sha256(seed_src)
-      let out = Bytes::new(n)
-      for bi in 0..<n {
-        out[bi] = h[bi % h.length()]
-      }
-      out
+    let rng = match hooks.drive_grant_rng {
+      Some(f) => f
+      None => return Some(Err(station_api::ApiError::new(500, "OS CSPRNG not configured for drive grants")))
     }
-    let key = match station_screens::load_or_create_grant_key(ws_drive.fs, data_dir, rng) {
+    let key = match station_screens::load_or_create_grant_key_checked(ws_drive.fs, data_dir, rng) {
       Ok(k) => k
-      Err(_) => return Some(Err(station_api::ApiError::new(500, "failed to load drive grant key")))
+      Err(e) => return Some(Err(station_api::ApiError::new(500, e)))
     }
     let expires = now_ms + 7L * 24L * 3600L * 1000L
     let grant = station_screens::DriveGrant::{
