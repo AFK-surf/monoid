@@ -700,12 +700,12 @@ test "w3-a2-r11: disposing one WaitInit codex handle never tears down shared hos
   r8_assert(bridge.codex_open_generations.length() == 0, "codex_open_generations cleaned up with zero leaks")
 }
 
-test "w3-a2-r11: codex host attach sends initial keep (including 0) and quarantine syncs keep before route(false)" {
+test "w3-a2-r11: codex host attach carries initial keep (0 and 4096) atomically and quarantine syncs keep before route(false)" {
   let wire = r6_wire()
   let (bridge, b) = r6_bridge(wire)
   let _ = r6_actor(bridge, b, "chat:cx-k1")
   let _ = r6_actor(bridge, b, "chat:cx-k2")
-  // 1. Fresh host with keep=0 MUST send initial `{"keep":proc_n,"at":0}` right after `attach`.
+  // 1. Fresh host with keep=0 MUST embed `"keep":0` inside the `attach` frame itself (no second-frame race).
   let host0 = match bridge.adopt_or_create_codex_shared_host_with(
     r6_birth,
     r6_wall,
@@ -723,20 +723,16 @@ test "w3-a2-r11: codex host attach sends initial keep (including 0) and quaranti
     Ok(h) => h
     Err(e) => panic(e.message)
   }
-  let mut saw_attach = -1
-  let mut saw_keep0 = -1
+  let mut saw_attach_keep0 = false
   for i in 0..<wire.lines.length() {
     let l = wire.lines[i]
-    if saw_attach < 0 && l.contains("\"attach\":" + host0.proc_n.to_string()) {
-      saw_attach = i
-    }
-    if saw_keep0 < 0 && l.contains("\"keep\":" + host0.proc_n.to_string()) && l.contains("\"at\":0") {
-      saw_keep0 = i
+    if l.contains("\"attach\":" + host0.proc_n.to_string()) && l.contains("\"keep\":0") {
+      saw_attach_keep0 = true
     }
   }
-  r8_assert(saw_attach >= 0 && saw_keep0 > saw_attach, "initial keep=0 sent immediately after attach")
-  // 2. Adopted host with non-zero keep=4096 sends `{"keep":proc_n,"at":4096}` immediately after attach, and
-  // quarantining a thread re-syncs keep BEFORE sending `route(on=false)`.
+  r8_assert(saw_attach_keep0, "initial keep=0 embedded atomically in codex attach frame")
+  // 2. Adopted host with non-zero keep=4096 embeds `"keep":4096` inside `attach`, and quarantining a thread
+  // re-syncs keep BEFORE sending `route(on=false)`.
   let host4k = match bridge.adopt_or_create_codex_shared_host_with(
     r6_birth,
     r6_wall,
@@ -754,14 +750,14 @@ test "w3-a2-r11: codex host attach sends initial keep (including 0) and quaranti
     Ok(h) => h
     Err(e) => panic(e.message)
   }
-  let mut saw_keep4k = false
+  let mut saw_attach_keep4k = false
   for i in 0..<wire.lines.length() {
     let l = wire.lines[i]
-    if l.contains("\"keep\":" + host4k.proc_n.to_string()) && l.contains("\"at\":4096") {
-      saw_keep4k = true
+    if l.contains("\"attach\":" + host4k.proc_n.to_string()) && l.contains("\"keep\":4096") {
+      saw_attach_keep4k = true
     }
   }
-  r8_assert(saw_keep4k, "initial keep=4096 sent immediately after adopt attach")
+  r8_assert(saw_attach_keep4k, "initial keep=4096 embedded atomically in codex adopt attach frame")
   r8_assert(r6_mount(bridge, host4k, "chat:cx-k1", "thr-k1", false) is Ok(_), "mount k1")
   r8_assert(r6_mount(bridge, host4k, "chat:cx-k2", "thr-k2", false) is Ok(_), "mount k2")
   bridge.end_undelivered_turn = fn(_k : String) -> Result[Int, String] { Err("locked") }
@@ -780,4 +776,193 @@ test "w3-a2-r11: codex host attach sends initial keep (including 0) and quaranti
     }
   }
   r8_assert(keep_idx >= before_q && route_idx > keep_idx, "quarantine sends keep before route(on=false)")
+}
+
+test "w3-a2-r12: disposing handle A during handover_freezing never detaches shared codex host while B waits; aborting handover lets B finish open and prompt" {
+  let wire = r6_wire()
+  let (bridge, b) = r6_bridge(wire)
+  let actor_a = r6_actor(bridge, b, "chat:cx-ho-a")
+  let actor_b = r6_actor(bridge, b, "chat:cx-ho-b")
+  let host = match bridge.adopt_or_create_codex_shared_host_with(
+    r6_birth,
+    r6_wall,
+    "prof-ho",
+    "prof-ho",
+    "codex-prof-ho",
+    "/tmp/r12-ho.sock",
+    4341,
+    4340,
+    4341,
+    1700000000000L,
+    fresh_init=true,
+  ) {
+    Ok(h) => h
+    Err(e) => panic(e.message)
+  }
+  let open_a = match bridge.mount_codex_thread_on_host_with(
+    0,
+    r6_wall,
+    fn(_k : String, _t : String) -> Unit { () },
+    host,
+    "chat:cx-ho-a",
+    "",
+    fresh_open=true,
+  ) {
+    Ok(j) => j
+    Err(e) => panic(e.message)
+  }
+  let settled_b : Array[String] = []
+  let persisted_b : Array[String] = []
+  let open_b = match bridge.mount_codex_thread_on_host_with(
+    0,
+    r6_wall,
+    fn(_k : String, tid : String) -> Unit { persisted_b.push(tid) },
+    host,
+    "chat:cx-ho-b",
+    "",
+    fresh_open=true,
+    on_handshake_settled=Some(fn(res : Result[Unit, String]) -> Unit {
+      match res {
+        Ok(_) => settled_b.push("ok")
+        Err(e) => settled_b.push("err:" + e)
+      }
+    }),
+  ) {
+    Ok(j) => j
+    Err(e) => panic(e.message)
+  }
+  // Handover begins draining in-flight handshakes (`handover_freezing = true`, non-retiring, no actor closed yet).
+  bridge.handover_freezing = true
+  bridge.ho_retiring = false
+  bridge.ho_actors_closed = false
+  bridge.phase = SessionsHostPhase::HandoverDrainingSpawns
+  // A closes while handover is draining and B is still waiting on initialize: MUST NOT detach `host.proc_n`!
+  let handle_a = r8_int(open_a, "handle")
+  match actor_a.agents.get(handle_a) {
+    Some(sess_a) => (sess_a.dispose)(fn(_r) -> Unit { () })
+    None => panic("missing handle_a")
+  }
+  match b.agents.sessions.get(host.proc_n) {
+    Some(p) => r8_assert(!p.gone && !p.detaching && !p.frozen, "shared codex proc stays attached during handover_freezing")
+    None => panic("missing hosted proc")
+  }
+  r8_assert(r6_count(wire.lines, "\"detach\":") == 0, "no detach sent for shared codex host on A dispose")
+  // Handover aborts before snapshots and unwinds back to Ready.
+  let unwound = bridge.unwind_handover("handover drain timed out")
+  r8_assert(unwound is HandoverResult::AbortedKeepServing(_), "handover aborts cleanly to keep serving")
+  r8_assert(bridge.phase is SessionsHostPhase::Ready && !bridge.handover_freezing, "back in Ready")
+  // B's initialize + thread/start replies arrive on the STILL-CONNECTED shared host, then B sends a prompt!
+  let init_reply = "{\"id\":" + host.init_rpc_id + ",\"result\":{\"userAgent\":\"codex\"}}\n"
+  let init_bytes = init_reply.to_bytes()
+  b.agents.on_frame(
+    station_sessions_host::SaidFrame::{
+      head: base_codec::json_obj([
+        ("lines", base_codec::json_int(host.proc_n)),
+        ("to", base_codec::json_int64(50L)),
+        (
+          "at",
+          base_codec::json_arr([
+            base_codec::json_arr([
+              base_codec::json_int64(0L),
+              base_codec::json_int64(50L),
+              base_codec::json_int(init_bytes.length()),
+            ]),
+          ]),
+        ),
+        ("bytes", base_codec::json_int(init_bytes.length())),
+      ]),
+      body: Some(init_bytes),
+    },
+  )
+  r8_assert(host.pending_thread_opens.length() == 1, "B sent thread/start after handover abort")
+  let b_rpc_id = host.pending_thread_opens.keys()[0]
+  let open_b_reply = "{\"id\":" + b_rpc_id + ",\"result\":{\"thread\":{\"id\":\"thr-ho-b\"}}}\n"
+  let open_b_bytes = open_b_reply.to_bytes()
+  b.agents.on_frame(
+    station_sessions_host::SaidFrame::{
+      head: base_codec::json_obj([
+        ("lines", base_codec::json_int(host.proc_n)),
+        ("to", base_codec::json_int64(120L)),
+        (
+          "at",
+          base_codec::json_arr([
+            base_codec::json_arr([
+              base_codec::json_int64(50L),
+              base_codec::json_int64(120L),
+              base_codec::json_int(open_b_bytes.length()),
+            ]),
+          ]),
+        ),
+        ("bytes", base_codec::json_int(open_b_bytes.length())),
+      ]),
+      body: Some(open_b_bytes),
+    },
+  )
+  r8_assert(settled_b == ["ok"] && persisted_b == ["thr-ho-b"], "B settled ok after handover abort")
+  let handle_b = r8_int(open_b, "handle")
+  let prompt_ok : Array[Bool] = []
+  let before_prompt = wire.lines.length()
+  match actor_b.agents.get(handle_b) {
+    Some(sess_b) => (sess_b.call_method)(
+      "prompt",
+      [base_codec::json_str("continue after abort")],
+      fn(res) -> Unit { prompt_ok.push(res is Ok(_)) },
+    )
+    None => panic("missing handle_b")
+  }
+  r8_assert(prompt_ok == [true], "B prompt succeeded after handover abort")
+  let mut saw_prompt_write = false
+  for i in before_prompt..<wire.lines.length() {
+    if wire.lines[i].contains("\"write\":") && wire.lines[i].contains("continue after abort") {
+      saw_prompt_write = true
+    }
+  }
+  r8_assert(saw_prompt_write, "B prompt written on shared codex host socket")
+}
+
+test "w3-a2-r12: failed !fresh_open codex mount leaves zero residual threads, threads_by_actor, turn_from, or codex_actor_host entries" {
+  let wire = r6_wire()
+  let (bridge, b) = r6_bridge(wire)
+  let _ = r6_actor(bridge, b, "chat:cx-fail-1")
+  let _ = r6_actor(bridge, b, "chat:cx-fail-2")
+  let host = match r6_acquire(bridge, "prof-fail", [r6_runner("codex-prof-fail")]) {
+    Ok(Some(h)) => h
+    _ => panic("host")
+  }
+  // Case 1: `post_codex_thread` fails on `!fresh_open` with `init_busy=true`.
+  wire.refuse = fn(l : String) -> Bool { l.starts_with("{\"codexThread\":") }
+  let r1 = bridge.mount_codex_thread_on_host_with(
+    0,
+    r6_wall,
+    fn(_k : String, _t : String) -> Unit { () },
+    host,
+    "chat:cx-fail-1",
+    "thr-fail-1",
+    init_busy=true,
+    fresh_open=false,
+  )
+  r8_assert(r1 is Err(_), "post_codex_thread failure returns Err")
+  r8_assert(!host.threads.contains("thr-fail-1"), "no residual host.threads on codexThread fail")
+  r8_assert(!host.threads_by_actor.contains("chat:cx-fail-1"), "no residual host.threads_by_actor on codexThread fail")
+  r8_assert(!host.turn_from.contains("thr-fail-1"), "no residual host.turn_from on codexThread fail")
+  r8_assert(!bridge.codex_actor_host.contains("chat:cx-fail-1"), "no residual codex_actor_host on codexThread fail")
+  r8_assert(host.mounted_generations.length() == 0 && bridge.codex_open_generations.length() == 0, "zero generation leaks")
+  // Case 2: `post_codex_thread` succeeds, `post_route` fails on `!fresh_open` with `init_busy=true`.
+  wire.refuse = fn(l : String) -> Bool { l.starts_with("{\"route\":") }
+  let r2 = bridge.mount_codex_thread_on_host_with(
+    0,
+    r6_wall,
+    fn(_k : String, _t : String) -> Unit { () },
+    host,
+    "chat:cx-fail-2",
+    "thr-fail-2",
+    init_busy=true,
+    fresh_open=false,
+  )
+  r8_assert(r2 is Err(_), "post_route failure returns Err")
+  r8_assert(!host.threads.contains("thr-fail-2"), "no residual host.threads on route fail")
+  r8_assert(!host.threads_by_actor.contains("chat:cx-fail-2"), "no residual host.threads_by_actor on route fail")
+  r8_assert(!host.turn_from.contains("thr-fail-2"), "no residual host.turn_from on route fail")
+  r8_assert(!bridge.codex_actor_host.contains("chat:cx-fail-2"), "no residual codex_actor_host on route fail")
+  r8_assert(host.mounted_generations.length() == 0 && bridge.codex_open_generations.length() == 0, "zero generation leaks on route fail")
 }

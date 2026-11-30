@@ -797,6 +797,10 @@ pub fn Agents::told(self : Agents, line : String) -> Unit {
       let h = hosted(n.to_int(), inst, turn, live, kind)
       h.routed = jval_is_true(said, "routed")
       h.confirm_attach = jval_is_true(said, "confirmAttach")
+      match jval_num(said, "keep") {
+        Some(k) => h.keep = Some(k.to_int64())
+        None => ()
+      }
       h.own = own_of(kind, said)
       if jval_is_true(said, "orphans") {
         h.codex.orphans = Some(Map::new())

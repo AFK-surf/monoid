@@ -9051,6 +9051,19 @@ fn WholeSessionsHostBridge::check_handover_snapshots_ready(
     Ok(_) => self.ho_encoded_json = Some(encoded_raw)
   }
   self.shutting_down = true
+  // Detach every frozen runner process once snapshots & size checks are committed, before closing worker stdin,
+  // so shared Codex hosts are never detached early by an individual handle dispose during handover drain/abort.
+  match self.bundle {
+    Some(b) => {
+      for fi in 0..<self.ho_frozen_procs.length() {
+        match b.agents.sessions.get(self.ho_frozen_procs[fi]) {
+          Some(p) => b.agents.detach_process(p)
+          None => ()
+        }
+      }
+    }
+    None => ()
+  }
   // Keep `self.ho_snapshots` in memory and close old `--sessions` worker stdin FIRST;
   // write `<data>/run/handover.json` ONLY inside `finalize_handover_after_worker_exit` after
   // `ProcExit` is confirmed — guaranteeing zero dual-worker overlap and zero stale-file cleanup race!
@@ -12281,16 +12294,11 @@ pub fn WholeSessionsHostBridge::adopt_or_create_codex_shared_host_with(
     on_left: fn() -> Unit { () },
     on_ended: fn() -> Unit { () },
   }
-  let proc = b.agents.new_process(socket, "codex", cbs, router=None, turn=base_codec::json_null(), live=base_codec::json_null())
+  // Carry initial `keep` inside the `attach` frame itself (even when `keep == 0`), so the worker sets `h.keep`
+  // BEFORE starting socket I/O and the very first runner ACK (e.g. from an early stderr line) always includes `"keep"`.
+  let proc = b.agents.new_process(socket, "codex", cbs, router=None, keep=Some(keep), turn=base_codec::json_null(), live=base_codec::json_null())
   if !b.agents.attach(proc) {
     return Err(station_sessions_host::RpcError::simple("agents.attach failed for codex host " + host_key))
-  }
-  // Always synchronize the initial `keep` boundary to the worker immediately after `attach` (even when `keep == 0`),
-  // so the worker's `h.keep` is `Some(keep)` before any runner ACK can fire (otherwise `ack` omits `"keep"` and the
-  // Rust runner discards its keep floor and may trim needed output).
-  if !b.agents.post_keep(proc.n, keep) {
-    b.agents.forget(proc.n)
-    return Err(station_sessions_host::RpcError::simple("agents.post_keep failed for codex host " + host_key))
   }
   let host = CodexSharedHost::{
     host_key: host_key,
@@ -12429,6 +12437,17 @@ pub fn WholeSessionsHostBridge::mount_codex_thread_on_host_with(
     base_codec::Json::Obj(_) => init_live
     _ => base_codec::json_obj([("open", base_codec::json_arr([])), ("phase", base_codec::json_null())])
   }
+  // When restoring an existing thread (`!fresh_open`), register it with the worker BEFORE publishing any
+  // bridge/host indices so a transport failure leaves zero residual state on the shared host or bridge.
+  if !fresh_open && runtime_sid.length() > 0 {
+    if !b.agents.post_codex_thread(host.proc_n, runtime_sid, default_live, routed=true) {
+      return Err(station_sessions_host::RpcError::simple("agents.post_codex_thread failed for " + actor_key))
+    }
+    if !b.agents.post_route(host.proc_n, true, Some(runtime_sid)) {
+      let _ = b.agents.post_codex_drop(host.proc_n, runtime_sid)
+      return Err(station_sessions_host::RpcError::simple("agents.post_route failed for " + actor_key))
+    }
+  }
   let open_gen = self.alloc_open_generation()
   self.codex_open_generations.set(actor_key, open_gen)
   let entry = CodexThreadEntry::{
@@ -12525,20 +12544,7 @@ pub fn WholeSessionsHostBridge::mount_codex_thread_on_host_with(
       None => notify_settled(Ok(()))
     }
   }
-  if !fresh_open {
-    if entry.thread_id.length() > 0 {
-      if !b.agents.post_codex_thread(host.proc_n, entry.thread_id, default_live, routed=true) {
-        let _ = host.mounted_generations.remove(entry.generation)
-        self.release_codex_open_generation(actor_key, entry.generation)
-        return Err(station_sessions_host::RpcError::simple("agents.post_codex_thread failed for " + actor_key))
-      }
-      if !b.agents.post_route(host.proc_n, true, Some(entry.thread_id)) {
-        let _ = host.mounted_generations.remove(entry.generation)
-        self.release_codex_open_generation(actor_key, entry.generation)
-        return Err(station_sessions_host::RpcError::simple("agents.post_route failed for " + actor_key))
-      }
-    }
-  } else {
+  if fresh_open {
     let send_thread_open = fn() -> Unit {
       if !is_still_current_open() || !(thread_state is HandshakeState::WaitOpen) {
         return
@@ -12574,6 +12580,17 @@ pub fn WholeSessionsHostBridge::mount_codex_thread_on_host_with(
                       }
                       None => ()
                     }
+                    if next_tid.length() > 0 {
+                      if !b.agents.post_codex_thread(host.proc_n, next_tid, default_live, routed=true) {
+                        fail_thread_open("agents.post_codex_thread failed")
+                        return
+                      }
+                      if !b.agents.post_route(host.proc_n, true, Some(next_tid)) {
+                        let _ = b.agents.post_codex_drop(host.proc_n, next_tid)
+                        fail_thread_open("agents.post_route failed")
+                        return
+                      }
+                    }
                     if assigned_tid.length() > 0 {
                       entry.thread_id = assigned_tid
                       persist_thread(actor_key, assigned_tid)
@@ -12581,14 +12598,6 @@ pub fn WholeSessionsHostBridge::mount_codex_thread_on_host_with(
                     if entry.thread_id.length() > 0 {
                       host.threads.set(entry.thread_id, entry)
                       host.threads_by_actor.set(actor_key, entry.thread_id)
-                      if !b.agents.post_codex_thread(host.proc_n, entry.thread_id, default_live, routed=true) {
-                        fail_thread_open("agents.post_codex_thread failed")
-                        return
-                      }
-                      if !b.agents.post_route(host.proc_n, true, Some(entry.thread_id)) {
-                        fail_thread_open("agents.post_route failed")
-                        return
-                      }
                     }
                     complete_thread_open()
                   }
@@ -12642,34 +12651,33 @@ pub fn WholeSessionsHostBridge::mount_codex_thread_on_host_with(
         self.release_codex_open_generation(actor_key, entry.generation)
         let _ = self.codex_actor_host.remove(actor_key)
       }
-      if self.handover_freezing {
-        match b.agents.sessions.get(host.proc_n) {
-          Some(p) => b.agents.detach_process(p)
-          None => ()
-        }
-      } else {
-        if entry.thread_id.length() > 0 {
-          match host.threads.get(entry.thread_id) {
-            Some(cur) if cur.generation == entry.generation => {
-              let _ = host.threads.remove(entry.thread_id)
-              if host.threads_by_actor.get(actor_key) == Some(entry.thread_id) {
-                let _ = host.threads_by_actor.remove(actor_key)
-              }
-              // (`codex.ts` `forget`: its turn will not be read to its end here, so it no longer holds what is kept)
-              if host.turn_from.contains(entry.thread_id) {
-                host.turn_from.remove(entry.thread_id)
-                if host.reckon(host.read_to) {
-                  let _ = b.agents.post_keep(host.proc_n, host.keep)
-                }
-              }
-              let _ = b.agents.post_route(host.proc_n, false, Some(entry.thread_id))
+      if entry.thread_id.length() > 0 {
+        match host.threads.get(entry.thread_id) {
+          Some(cur) if cur.generation == entry.generation => {
+            let _ = host.threads.remove(entry.thread_id)
+            if host.threads_by_actor.get(actor_key) == Some(entry.thread_id) {
+              let _ = host.threads_by_actor.remove(actor_key)
             }
-            _ => ()
+            // (`codex.ts` `forget`: its turn will not be read to its end here, so it no longer holds what is kept)
+            if host.turn_from.contains(entry.thread_id) {
+              host.turn_from.remove(entry.thread_id)
+              if host.reckon(host.read_to) {
+                let _ = b.agents.post_keep(host.proc_n, host.keep)
+              }
+            }
+            let _ = b.agents.post_route(host.proc_n, false, Some(entry.thread_id))
           }
+          _ => ()
         }
-        if was_current {
-          let _ = host.threads_by_actor.remove(actor_key)
-        }
+      }
+      if was_current {
+        let _ = host.threads_by_actor.remove(actor_key)
+      }
+      // During handover freezing (`HandoverDrainingSpawns` / `HandoverCollecting`), NEVER detach or tear down the
+      // shared Codex host from an individual handle dispose: sibling handles may still be awaiting initialize/open
+      // on `host.proc_n`, and handover may abort back to Ready; the handover coordinator detaches frozen processes
+      // centrally in `check_handover_snapshots_ready` once snapshots commit.
+      if !self.handover_freezing {
         // Shared Codex host stays alive while any other handle is mounted (including concurrent WaitInit waiters),
         // has a mounted thread, or has a pending thread open; terminate ONLY when the last one is gone.
         if host.mounted_generations.length() == 0 && host.threads.length() == 0 && host.pending_thread_opens.length() == 0 {
