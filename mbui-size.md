@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [5eae74ca8](https://github.com/AFK-surf/monoid/commit/5eae74ca8e70c51bc3363186863693dc8dafa864) ci(pion): keep pionc's CAS per job and gate on the | 3.02 | 4.13 | 17.57 | 39.98 | 62.51 | 35.11 | 71.81 | 115.71 | 150.22 |
 | [fa5ed354a](https://github.com/AFK-surf/monoid/commit/fa5ed354aafa3289334835375511ceb83de272ef) refactor(station): make station_sessions_host defa | 3.02 | 4.13 | 17.57 | 39.98 | 62.51 | 35.11 | 71.81 | 115.71 | 150.22 |
 | [c7e450d64](https://github.com/AFK-surf/monoid/commit/c7e450d64f82b277ec6a148fdba9a13a54ebeed7) fix(core): degrade malformed optional fields and l | 3.02 | 4.13 | 17.57 | 39.98 | 62.51 | 35.11 | 71.81 | 115.71 | 150.22 |
 | [bd970facb](https://github.com/AFK-surf/monoid/commit/bd970facbf0750a81b98b9274bf2ea6c41949498) fix(ui): persist Windows view logs and add player  | 3.02 | 4.13 | 17.57 | 39.98 | 62.51 | 35.11 | 71.81 | 115.67 | 150.09 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [5363a1447](https://github.com/AFK-surf/monoid/commit/5363a1447f7c8632bfe2a8f36746213a9f948519) feat(pion/ui): land full 254-file pure-Pion sf con | 3.01 | 4.11 | 17.49 | 39.8 | 62.26 | 34.95 | 71.57 | 113.77 | 135.63 |
 | [605754947](https://github.com/AFK-surf/monoid/commit/605754947e1909bf6becbc1b01eee538b84aa3e1) fix(core,i18n): replace hardcoded Chinese core UI  | 3.01 | 4.11 | 17.49 | 39.8 | 62.26 | 34.95 | 71.57 | 113.58 | 142.24 |
 | [9cbc0e867](https://github.com/AFK-surf/monoid/commit/9cbc0e86710212d6a3145678709db98b4de48d78) perf(mbui): fix Android cold-start animation stutt | 3.01 | 4.11 | 17.49 | 39.8 | 62.26 | 34.94 | 71.57 | 113.59 | 168.2 |
-| [f69d49667](https://github.com/AFK-surf/monoid/commit/f69d49667e585455640acfaf09ac71515a7ad149) perf(ui,mbui): break stream decoder error retry lo | 3 | 4.11 | 17.49 | 39.79 | 62.25 | 34.94 | 71.56 | 113.9 | 137.82 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [5eae74ca8](https://github.com/AFK-surf/monoid/commit/5eae74ca8e70c51bc3363186863693dc8dafa864) ci(pion): keep pionc's CAS per job and gate on the | 0.6 | 0.79 | 3.08 | 4.12 | 7.65 | 2.27 | 6.41 | 58.92 |
 | [fa5ed354a](https://github.com/AFK-surf/monoid/commit/fa5ed354aafa3289334835375511ceb83de272ef) refactor(station): make station_sessions_host defa | 0.6 | 0.79 | 3.08 | 4.12 | 7.65 | 2.27 | 6.41 | 58.93 |
 | [c7e450d64](https://github.com/AFK-surf/monoid/commit/c7e450d64f82b277ec6a148fdba9a13a54ebeed7) fix(core): degrade malformed optional fields and l | 0.6 | 0.79 | 3.08 | 4.12 | 7.65 | 2.27 | 6.41 | 59.26 |
 | [bd970facb](https://github.com/AFK-surf/monoid/commit/bd970facbf0750a81b98b9274bf2ea6c41949498) fix(ui): persist Windows view logs and add player  | 0.6 | 0.79 | 3.08 | 4.12 | 7.65 | 2.27 | 6.41 | 59.25 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [5363a1447](https://github.com/AFK-surf/monoid/commit/5363a1447f7c8632bfe2a8f36746213a9f948519) feat(pion/ui): land full 254-file pure-Pion sf con | 0.6 | 0.79 | 3.07 | 4.1 | 7.64 | 2.27 | 6.41 | 59.15 |
 | [605754947](https://github.com/AFK-surf/monoid/commit/605754947e1909bf6becbc1b01eee538b84aa3e1) fix(core,i18n): replace hardcoded Chinese core UI  | 0.6 | 0.79 | 3.07 | 4.1 | 7.64 | 2.27 | 6.41 | 58.92 |
 | [9cbc0e867](https://github.com/AFK-surf/monoid/commit/9cbc0e86710212d6a3145678709db98b4de48d78) perf(mbui): fix Android cold-start animation stutt | 0.6 | 0.79 | 3.07 | 4.1 | 7.64 | 2.27 | 6.41 | 58.87 |
-| [f69d49667](https://github.com/AFK-surf/monoid/commit/f69d49667e585455640acfaf09ac71515a7ad149) perf(ui,mbui): break stream decoder error retry lo | 0.6 | 0.79 | 3.07 | 4.1 | 7.64 | 2.27 | 6.41 | 59.26 |
