@@ -855,7 +855,7 @@ export async function threadHistory(hub: Hub, key: string, thread: ThreadRow, co
   const names = new Map<string, string>();
   for (const m of messages.filter((m) => m.authorKind === "person")) {
     if (names.has(m.author)) continue;
-    const name = (await chat?.userName?.(m.author)) ?? null;
+    const name = (await chat?.userName?.(m.author).catch(() => null)) ?? null;
     if (name !== null) names.set(m.author, name);
   }
   const cards = new Map<number, { card: Json; pending: boolean; chose?: { by: string; option: string } }>();
@@ -870,7 +870,7 @@ export async function threadHistory(hub: Hub, key: string, thread: ThreadRow, co
     if (current) current.pending = true;
     // A choice that closed a card sent no message: said on the card, as nothing else in the thread says it.
     for (const [n, c] of hub.store.cardChoices(thread.id, [...cards.keys()])) {
-      const name = (await chat?.userName?.(c.by)) ?? null;
+      const name = (await chat?.userName?.(c.by).catch(() => null)) ?? null;
       cards.get(n)!.chose = { by: name !== null ? `${name} (${c.by})` : c.by, option: c.option };
     }
   }

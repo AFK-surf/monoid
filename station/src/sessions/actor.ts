@@ -631,7 +631,7 @@ export async function formatDelivery(deps: SessionDeps, key: string, said: any[]
       continue;
     }
     if (m.message.authorKind !== "person") continue;
-    const name = await deps.chat(m.connect)?.userName?.(m.message.author);
+    const name = await deps.chat(m.connect)?.userName?.(m.message.author).catch(() => null);
     if (name) names.set(m.message.author, name);
   }
   // What the agent is called in each connect these came through: the bot's name there and its mention.
@@ -740,7 +740,7 @@ async function choicesWith(deps: SessionDeps, key: string, now: number, text: st
   for (const c of chose) {
     if (names.has(c.by)) continue;
     const via = store.threadSessions(c.thread).find((m) => m.session === key)?.connect;
-    const name = via === undefined ? undefined : await deps.chat(via)?.userName?.(c.by);
+    const name = via === undefined ? undefined : await deps.chat(via)?.userName?.(c.by).catch(() => null);
     if (name) names.set(c.by, name);
   }
   const said = formatCardChoices(chose, names, now);

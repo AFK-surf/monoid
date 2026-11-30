@@ -166,6 +166,16 @@ async function bytesIn(bytes: Bytes, limit: number): Promise<Buffer> {
 
 /// A file a chat posts or fetches through another station: at most this.
 const FILE_MAX = 1024 * 1024 * 1024;
+/// Bounded per-surface cache for remote person/channel metadata lookups.
+const REMOTE_NAME_CACHE_CAP = 2000;
+
+function cachePut<V>(map: Map<string, V>, key: string, value: V): void {
+  if (!map.has(key) && map.size >= REMOTE_NAME_CACHE_CAP) {
+    const oldest = map.keys().next().value;
+    if (oldest !== undefined) map.delete(oldest);
+  }
+  map.set(key, value);
+}
 
 /// A connect of another station as the hub here uses it: each call asks that station (`connect.call`), what it said of
 /// the connect answers the rest. Its names go into this station's names book of its kind.
@@ -181,6 +191,10 @@ export class RemoteSurface implements ChatSurface {
   private readonly here: () => string;
   /// The files of the answers `api` gave, as that station read them.
   private readonly files = new WeakMap<object, InboundFile[]>();
+  private readonly userNames = new Map<string, string>();
+  private readonly userEmails = new Map<string, string>();
+  private readonly userByEmail = new Map<string, string>();
+  private readonly channelNames = new Map<string, string>();
 
   constructor(id: string, known: Known, station: string, described: Described, ask: Ask, names: NameBook | null, here: () => string = () => "") {
     this.id = id;
@@ -290,17 +304,82 @@ export class RemoteSurface implements ChatSurface {
     return answer;
   }
 
-  userName(user: string): Promise<string | null> {
-    return this.call("userName", [user]);
+  async userName(user: string): Promise<string | null> {
+    const cached = this.userNames.get(user);
+    if (cached !== undefined) return cached;
+    const bookName = this.names?.cachedPerson(personKey(this.place(), user))?.name ?? "";
+    if (bookName !== "") {
+      cachePut(this.userNames, user, bookName);
+      return bookName;
+    }
+    try {
+      const got = await this.call("userName", [user]);
+      if (typeof got === "string" && got !== "") {
+        cachePut(this.userNames, user, got);
+        return got;
+      }
+      return null;
+    } catch (error) {
+      log.warn("connects", "a call to the connect's station did not go", { connect: this.id, op: "userName", error: (error as Error).message });
+      return null;
+    }
   }
-  userEmail(user: string): Promise<string | null> {
-    return this.call("userEmail", [user]);
+  async userEmail(user: string): Promise<string | null> {
+    const cached = this.userEmails.get(user);
+    if (cached !== undefined) return cached;
+    const bookEmail = this.names?.cachedPerson(personKey(this.place(), user))?.email ?? "";
+    if (bookEmail !== "") {
+      cachePut(this.userEmails, user, bookEmail);
+      return bookEmail;
+    }
+    try {
+      const got = await this.call("userEmail", [user]);
+      if (typeof got === "string" && got !== "") {
+        cachePut(this.userEmails, user, got);
+        return got;
+      }
+      return null;
+    } catch (error) {
+      log.warn("connects", "a call to the connect's station did not go", { connect: this.id, op: "userEmail", error: (error as Error).message });
+      return null;
+    }
   }
-  userOf(email: string): Promise<string | null> {
-    return this.call("userOf", [email]);
+  async userOf(email: string): Promise<string | null> {
+    const key = email.trim().toLowerCase();
+    if (key === "") return null;
+    const cached = this.userByEmail.get(key);
+    if (cached !== undefined) return cached;
+    try {
+      const got = await this.call("userOf", [email]);
+      if (typeof got === "string" && got !== "") {
+        cachePut(this.userByEmail, key, got);
+        return got;
+      }
+      return null;
+    } catch (error) {
+      log.warn("connects", "a call to the connect's station did not go", { connect: this.id, op: "userOf", error: (error as Error).message });
+      return null;
+    }
   }
-  channelName(channel: string): Promise<string | null> {
-    return this.call("channelName", [channel]);
+  async channelName(channel: string): Promise<string | null> {
+    const cached = this.channelNames.get(channel);
+    if (cached !== undefined) return cached;
+    const bookChannel = this.names?.cachedChannel(channelKey(this.place(), channel));
+    if (typeof bookChannel === "string" && bookChannel !== "") {
+      cachePut(this.channelNames, channel, bookChannel);
+      return bookChannel;
+    }
+    try {
+      const got = await this.call("channelName", [channel]);
+      if (typeof got === "string" && got !== "") {
+        cachePut(this.channelNames, channel, got);
+        return got;
+      }
+      return null;
+    } catch (error) {
+      log.warn("connects", "a call to the connect's station did not go", { connect: this.id, op: "channelName", error: (error as Error).message });
+      return null;
+    }
   }
   places(): Promise<Place[]> {
     return this.call("places", []);
