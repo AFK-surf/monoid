@@ -35,6 +35,7 @@ import { sessionKey } from "../sessions/hub.ts";
 import type { Attachment, Store } from "../store/store.ts";
 import { type CommaStats, type IndexRow, type RevIndex, IndexSync, heldFrom, probePage, statsWire, taskWireFor, validRequesterEmail } from "./stats.ts";
 import { type CommaTasks, type Start, type Task, type TaskLinks, type TaskMemory, TASK_CHANNEL, validTaskLinks, validTaskMemory } from "./tasks.ts";
+import { type CommaPeerInfo, commaDisplayName, commaPeerFromFrame, commaTeamLabel } from "./identity.ts";
 
 type Json = any;
 
@@ -403,6 +404,8 @@ export class CommaSurface extends ConnectedSurface {
   /// The files of the Messages being heard, by the id they are named by here, until they are fetched.
   private shared = new Map<string, { task: string; session: string; seq: number; id?: string; index: number }>();
   private handler: Handler | null = null;
+  /// Product & target org/swarm/workspace learned from Salix `connected` frame.
+  private peerInfo: CommaPeerInfo = { product: null, tenantName: null, groupName: null };
 
   constructor(options: CommaSurfaceOptions) {
     super({ connect: options.connect, book: options.book ?? null, pingMs: PING_MS, staleMs: STALE_MS });
@@ -430,8 +433,14 @@ export class CommaSurface extends ConnectedSurface {
 
   // ── the connection ─────────────────────────────────────────────────────────────────────────────────────────────
 
+  commaInfo(): CommaPeerInfo {
+    return { ...this.peerInfo };
+  }
+
   protected async identify(): Promise<BotIdentity> {
-    return { team: "Comma", teamId: "", url: this.server, botUserId: `stillfail:${this.id}`, botName: this.name, botImage: null, botId: "" };
+    const name = commaDisplayName(this.peerInfo.product);
+    const team = commaTeamLabel(this.peerInfo.product, this.peerInfo.tenantName, this.peerInfo.groupName) ?? name;
+    return { team, teamId: "", url: this.server, botUserId: `stillfail:${this.id}`, botName: name, botImage: null, botId: "" };
   }
 
   protected async address(): Promise<string> {
@@ -460,9 +469,27 @@ export class CommaSurface extends ConnectedSurface {
 
   private frame(socket: WebSocket, frame: Json, end: (error: Error | null) => void) {
     switch (frame?.type) {
-      case "connected":
+      case "connected": {
         this.socket_ = socket;
-        log.info("comma", "connected to Comma", { connect: this.id, device: frame.device_id, run: frame.connector_run_id });
+        const learned = commaPeerFromFrame(frame);
+        const switchedProduct = learned.product !== null && this.peerInfo.product !== null && learned.product !== this.peerInfo.product;
+        const nextPeer: CommaPeerInfo = {
+          product: learned.product ?? this.peerInfo.product,
+          tenantName: learned.tenantName ?? (switchedProduct ? null : this.peerInfo.tenantName),
+          groupName: learned.groupName ?? (switchedProduct ? null : this.peerInfo.groupName),
+        };
+        const peerChanged =
+          nextPeer.product !== this.peerInfo.product ||
+          nextPeer.tenantName !== this.peerInfo.tenantName ||
+          nextPeer.groupName !== this.peerInfo.groupName;
+        this.peerInfo = nextPeer;
+        if (this.me !== null) {
+          const displayName = commaDisplayName(nextPeer.product);
+          const team = commaTeamLabel(nextPeer.product, nextPeer.tenantName, nextPeer.groupName) ?? displayName;
+          this.me = { ...this.me, team, botName: displayName };
+        }
+        log.info("comma", "connected to Comma", { connect: this.id, device: frame.device_id, run: frame.connector_run_id, product: nextPeer.product });
+        if (peerChanged) this.changed();
         this.sendMetadata(true);
         if (this.stopWorkspaceMeta === null && this.onWorkspaceMetaChange !== null) {
           this.stopWorkspaceMeta = this.onWorkspaceMetaChange(() => {
@@ -480,6 +507,7 @@ export class CommaSurface extends ConnectedSurface {
           void this.sendIndex(socket, "task.index", taskWireFor(this.id, this.stationId?.() ?? null));
         }
         return;
+      }
       case "heartbeat":
         this.send({ type: "heartbeat" });
         return;

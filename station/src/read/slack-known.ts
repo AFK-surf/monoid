@@ -10,6 +10,7 @@ import { type FSWatcher, readFileSync, watch } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { NAMES_FILE, REMOTE_FILE, personKey } from "../connects/keys.ts";
+import { commaPeerFromConfig, commaTeamLabel } from "../comma/identity.ts";
 import type { Json } from "./store.ts";
 
 /// Each connect's Slack workspace (`slack.team`), as config.json has it; a Feishu, Comma or group connect's names are keyed by
@@ -27,7 +28,8 @@ export function configTeams(raw: Json): Map<string, Team> {
       continue;
     }
     if (c?.kind === "comma") {
-      out.set(c.id, { id: c.id, name: "", book: "comma" });
+      const peer = commaPeerFromConfig(c?.comma);
+      out.set(c.id, { id: c.id, name: commaTeamLabel(peer.product, peer.tenantName, peer.groupName) ?? "", book: "comma" });
       continue;
     }
     if (c?.kind === "group") {
