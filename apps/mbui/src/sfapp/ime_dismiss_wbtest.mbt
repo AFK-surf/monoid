@@ -26,27 +26,59 @@ test "a touch menu keeps an active field's soft keyboard until a choice is made"
   for platform in [1, 2] {
     new_run()
     let field = @ui.Field::new()
-    let open = Ref(false)
+    let open = @signals.signal(false)
+    let anchor : Ref[@view.View?] = Ref(None)
     let chosen : Ref[String?] = Ref(None)
-    let t = @ui.Tester::new(fn(c) {
-      c.column(gap=12.0, fn() {
-        c.editor("example/field", placeholder="输入文字", field~) |> ignore
-        let trigger = @kit.button(c, "选择", key="example/choose")
-        if trigger.clicked { open.val = !open.val }
-        let menu = @kit.dropdown_menu(c, "example/menu", open.val, trigger.id, [@kit.menu_item("one", label="一个选项")])
-        open.val = menu.open
-        if menu.chosen is Some(_) { chosen.val = menu.chosen }
-      }) |> ignore
-    }, w=360.0, h=740.0, platform~)
+    let items = [Some(@sf.menu_item_of("一个选项", fn() {  }))]
+    let t = @ui.Tester::new(fn(_c) {  }, w=360.0, h=740.0, platform~)
+    @ui.set_view_app(fn(root) {
+      @ui.set_tree_theme(@sf.ui_theme_now)
+      root.box(fn(col) {
+        col.padding(Is((16.0, 16.0, 16.0, 16.0))).gap(Is(12.0)) |> ignore
+        @sf.input_node(col, field, placeholder="输入文字", label="输入文字") |> ignore
+        anchor.val = Some(
+          @sf.button_opens_node(col, fn() { "选择" }, fn(v) {
+            anchor.val = Some(v)
+            open.set(!open.untracked())
+          }),
+        )
+      })
+      |> ignore
+      root.box(fn(l) {
+        l.over(Is(true)) |> ignore
+        @sf.menu_node(
+          l,
+          fn() { open.get() },
+          fn(_) { anchor.val.unwrap() },
+          fn() { items },
+          "",
+          Start,
+          6.0,
+          false,
+          true,
+          fn(item) {
+            if item.label == "一个选项" {
+              chosen.val = Some("one")
+            }
+            open.set(false)
+          },
+          fn() { open.set(false) },
+        )
+      })
+      |> ignore
+    })
+    t.draw()
     t.tap_text("输入文字")
     t.type_text("写到一半")
     assert_true(t.ime().0)
     t.click(Button, label="选择")
-    assert_true(open.val)
+    t.run_for(@ui.move_most_ms)
+    assert_true(open.get())
     assert_true(t.ime().0, msg="the keyboard stays while the menu is open (platform \{platform})")
     t.type_text("再写")
     assert_eq(field.text(), "写到一半再写", msg="the open menu does not swallow the input method")
     t.click(MenuItem, label="一个选项")
+    t.run_for(@ui.move_most_ms)
     assert_eq(chosen.val, Some("one"))
     assert_true(t.ime().0, msg="the keyboard stays after the choice (platform \{platform})")
     t.type_text("继续")
@@ -58,21 +90,51 @@ test "a touch menu keeps an active field's soft keyboard until a choice is made"
 test "putting the keyboard away while a touch menu is open does not reopen it" {
   for platform in [1, 2] {
     new_run()
-    let open = Ref(false)
-    let t = @ui.Tester::new(fn(c) {
-      c.column(gap=12.0, fn() {
-        c.editor("example/field", placeholder="输入文字") |> ignore
-        let trigger = @kit.button(c, "选择", key="example/choose")
-        if trigger.clicked { open.val = !open.val }
-        open.val = @kit.dropdown_menu(c, "example/menu", open.val, trigger.id, [@kit.menu_item("one", label="一个选项")]).open
-      }) |> ignore
-    }, w=360.0, h=740.0, platform~)
+    let field = @ui.Field::new()
+    let open = @signals.signal(false)
+    let anchor : Ref[@view.View?] = Ref(None)
+    let items = [Some(@sf.menu_item_of("一个选项", fn() {  }))]
+    let t = @ui.Tester::new(fn(_c) {  }, w=360.0, h=740.0, platform~)
+    @ui.set_view_app(fn(root) {
+      @ui.set_tree_theme(@sf.ui_theme_now)
+      root.box(fn(col) {
+        col.padding(Is((16.0, 16.0, 16.0, 16.0))).gap(Is(12.0)) |> ignore
+        @sf.input_node(col, field, placeholder="输入文字", label="输入文字") |> ignore
+        anchor.val = Some(
+          @sf.button_opens_node(col, fn() { "选择" }, fn(v) {
+            anchor.val = Some(v)
+            open.set(!open.untracked())
+          }),
+        )
+      })
+      |> ignore
+      root.box(fn(l) {
+        l.over(Is(true)) |> ignore
+        @sf.menu_node(
+          l,
+          fn() { open.get() },
+          fn(_) { anchor.val.unwrap() },
+          fn() { items },
+          "",
+          Start,
+          6.0,
+          false,
+          true,
+          fn(_) { open.set(false) },
+          fn() { open.set(false) },
+        )
+      })
+      |> ignore
+    })
+    t.draw()
     t.tap_text("输入文字")
     t.click(Button, label="选择")
+    t.run_for(@ui.move_most_ms)
     assert_true(t.ime().0)
     t.keyboard_gone()
     assert_false(t.ime().0)
     t.click(MenuItem, label="一个选项")
+    t.run_for(@ui.move_most_ms)
     assert_false(t.ime().0, msg="closing the menu does not reopen the keyboard")
   }
 }
@@ -158,19 +220,28 @@ test "touching a slider while writing keeps the soft keyboard" {
   for platform in [1, 2] {
     new_run()
     let field = @ui.Field::new()
-    let value = Ref(20.0)
-    let t = @ui.Tester::new(fn(c) {
-      c.column(gap=12.0, fn() {
-        c.editor("example/field", placeholder="输入文字", field~) |> ignore
-        value.val = @kit.slider(c, "example/slider", value.val, label="音量").value
-      }) |> ignore
-    }, w=360.0, h=740.0, platform~)
+    let value = @signals.signal(20.0)
+    let t = @ui.Tester::new(fn(_c) {  }, w=360.0, h=740.0, platform~)
+    @ui.set_view_app(fn(root) {
+      @ui.set_tree_theme(@sf.ui_theme_now)
+      root.box(fn(col) {
+        col.padding(Is((16.0, 16.0, 16.0, 16.0))).gap(Is(12.0)) |> ignore
+        @sf.input_node(col, field, placeholder="输入文字", label="输入文字") |> ignore
+        col.box(fn(s) {
+          s.width(Is(Some(300.0))) |> ignore
+          @sf.value_slider_node(s, fn() { "音量" }, fn() { value.get() }, fn(v) { value.set(v) }) |> ignore
+        })
+        |> ignore
+      })
+      |> ignore
+    })
+    t.draw()
     t.tap_text("输入文字")
     t.type_text("写到一半")
     let (x, y, w, h) = t.get(Slider, label="音量").rect
     t.tap(x + w * 0.75, y + h / 2.0)
     assert_true(t.ime().0, msg="the slider leaves the keyboard up (platform \{platform})")
-    assert_true(value.val > 20.0)
+    assert_true(value.get() > 20.0)
     t.type_text("继续")
     assert_eq(field.text(), "写到一半继续")
   }
@@ -179,12 +250,23 @@ test "touching a slider while writing keeps the soft keyboard" {
 ///|
 test "a mouse pressing a slider still gives it keyboard focus" {
   new_run()
-  let t = @ui.Tester::new(fn(c) {
-    c.column(gap=12.0, fn() {
-      c.editor("example/field", placeholder="输入文字") |> ignore
-      @kit.slider(c, "example/slider", 20.0, label="音量") |> ignore
-    }) |> ignore
-  }, w=360.0, h=740.0, platform=0)
+  let field = @ui.Field::new()
+  let value = @signals.signal(20.0)
+  let t = @ui.Tester::new(fn(_c) {  }, w=360.0, h=740.0, platform=0)
+  @ui.set_view_app(fn(root) {
+    @ui.set_tree_theme(@sf.ui_theme_now)
+    root.box(fn(col) {
+      col.padding(Is((16.0, 16.0, 16.0, 16.0))).gap(Is(12.0)) |> ignore
+      @sf.input_node(col, field, placeholder="输入文字", label="输入文字") |> ignore
+      col.box(fn(s) {
+        s.width(Is(Some(300.0))) |> ignore
+        @sf.value_slider_node(s, fn() { "音量" }, fn() { value.get() }, fn(v) { value.set(v) }) |> ignore
+      })
+      |> ignore
+    })
+    |> ignore
+  })
+  t.draw()
   t.tap_text("输入文字")
   t.click(Slider, label="音量")
   assert_eq(t.focused().map(fn(n) { n.label }), Some("音量"))

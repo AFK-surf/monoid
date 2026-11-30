@@ -35,7 +35,7 @@ test "a vault item's request asking for a file to be picked is drawn in its post
   // (its card, not nothing: the button that picks the file, 存入 (not yet: nothing picked) and 不存)
   assert_true(t.find("选择文件") is Some(_), msg="the file's button")
   assert_true(t.find("存入") is Some(_), msg="存入")
-  assert_true(t.find("不存") is Some(_), msg="不存")
+  assert_true(t.query(Button, label="不存") is Some(_), msg="不存")
   assert_true(t.get(Button, label="存入").disabled, msg="nothing picked yet")
   // (the system's picker gives deploy.pem: its name and size beside the button)
   t.picks([("deploy.pem", b"abc")])

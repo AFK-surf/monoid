@@ -27,6 +27,7 @@ import { moveTools } from "../src/tools/move.ts";
 import { screenTools } from "../src/tools/screen.ts";
 import { workspaceSizeTools } from "../src/tools/workspace-size.ts";
 import { vaultTools } from "../src/vault/tool.ts";
+import { passwordTools } from "../src/passwords/tool.ts";
 
 /// Every tool a station declares to a session, where it declares the most (a stable station of still.fail cloud, which
 /// has the feedback tools too): those of src/sessions/agents.ts, then the parts' (their modules' `parts.tools(…)`), each
@@ -59,6 +60,7 @@ export function stationTools(): Tool[] {
     ...rigTools(none),
     ...searchTools(none),
     ...vaultTools(none, () => null, none),
+    ...passwordTools(none, () => null),
     ...mcpServerTools(none),
   ];
 }

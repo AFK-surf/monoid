@@ -1605,6 +1605,9 @@ pub struct DaemonCtx {
   mark_role_ready_fn : () -> Unit
   request_stop_fn : () -> Unit
   fail_and_stop_fn : (String) -> Unit
+  fail_stop_with_code_fn : (Int, String) -> Unit
+  begin_async_handover_fn : () -> Unit
+  finish_async_handover_fn : (Result[Unit, String]) -> Unit
   carry_fn : (base_codec::Json) -> Unit
   loopback_port_fn : () -> Int
   shown_loopback_port_fn : () -> Int
@@ -1832,6 +1835,23 @@ pub fn DaemonCtx::request_stop(self : DaemonCtx) -> Unit {
 
 pub fn DaemonCtx::fail_and_stop(self : DaemonCtx, msg : String) -> Unit {
   (self.fail_and_stop_fn)(msg)
+}
+
+/// Request immediate fail-stop exit with a specific process exit code (e.g. `70` for `--sessions`
+/// worker crash/stall per Contract Invariant 4), allowing clean shutdown before exiting.
+pub fn DaemonCtx::fail_stop_with_code(self : DaemonCtx, code : Int, msg : String) -> Unit {
+  (self.fail_stop_with_code_fn)(code, msg)
+}
+
+/// Defer handover completion to the normal main event loop (called inside `on_handover_start`).
+/// The daemon keeps pumping events without nested `pump_one` until `finish_async_handover` is called.
+pub fn DaemonCtx::begin_async_handover(self : DaemonCtx) -> Unit {
+  (self.begin_async_handover_fn)()
+}
+
+/// Complete a deferred async handover with `Ok(())` or `Err(msg)`, updating launcher control and stopping.
+pub fn DaemonCtx::finish_async_handover(self : DaemonCtx, res : Result[Unit, String]) -> Unit {
+  (self.finish_async_handover_fn)(res)
 }
 
 pub fn DaemonCtx::carry(self : DaemonCtx, v : base_codec::Json) -> Unit {
@@ -2347,6 +2367,8 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
   let prev_proc = station_ops::PreviousProcess::new(prev_pid_opt, host_shim::now_ms())
   let mut handover_done = prev_pid_opt is None
   let mut handover_failed = false
+  let mut fail_stop_exit_code : Option[Int] = None
+  let mut async_handover_pending = false
 
   // Control flags & lifecycle state.
   let mut stopping = false
@@ -3941,6 +3963,31 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
       handover_failed = true
       stopping = true
     },
+    fail_stop_with_code_fn: fn(code : Int, msg : String) -> Unit {
+      log(msg)
+      fail_stop_exit_code = Some(code)
+      stopping = true
+    },
+    begin_async_handover_fn: fn() -> Unit {
+      async_handover_pending = true
+    },
+    finish_async_handover_fn: fn(res : Result[Unit, String]) -> Unit {
+      async_handover_pending = false
+      let outcome = resolve_handover_start_outcome(res)
+      match outcome.carry_failed_msg {
+        Some(msg) => {
+          log("handover start failed: " + msg)
+          let _ = control.carry(base_codec::json_obj([("handoverFailed", base_codec::json_str(msg))]))
+          let _ = control.failed("handover start failed: " + msg)
+        }
+        None => ()
+      }
+      handover_failed = outcome.handover_failed
+      handover_stopping = outcome.handover_stopping
+      if outcome.should_stop {
+        stopping = true
+      }
+    },
     carry_fn: fn(v : base_codec::Json) -> Unit {
       let _ = control.carry(v)
     },
@@ -4161,7 +4208,15 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
     (hooks.on_carried)(ctx, v)
   })
   control.on("handover", fn() -> Unit {
-    let outcome = resolve_handover_start_outcome((hooks.on_handover_start)(ctx))
+    if async_handover_pending {
+      return
+    }
+    let start_res = (hooks.on_handover_start)(ctx)
+    if async_handover_pending && start_res is Ok(_) {
+      return
+    }
+    async_handover_pending = false
+    let outcome = resolve_handover_start_outcome(start_res)
     match outcome.carry_failed_msg {
       Some(msg) => {
         log("handover start failed: " + msg)
@@ -8404,5 +8459,8 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
   }
   while edge_hub.pump_one(0L) {}
   host_shim::stop()
-  if handover_failed { 1 } else { 0 }
+  match fail_stop_exit_code {
+    Some(rc) => rc
+    None => if handover_failed { 1 } else { 0 }
+  }
 }

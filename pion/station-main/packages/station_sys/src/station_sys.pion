@@ -96,6 +96,8 @@ extern "C" fn sts_publish_noreplace_under_nofollow(root : Ptr, src_rel : Ptr, ds
 extern "C" fn sts_publish_replace_under_nofollow(root : Ptr, src_rel : Ptr, dst_rel : Ptr) -> Int
 extern "C" fn sts_write_atomic_under_nofollow(root : Ptr, rel : Ptr, data : Ptr, len : Int64, mode : Int) -> Int
 extern "C" fn sts_unlink_under_nofollow(root : Ptr, rel : Ptr) -> Int
+extern "C" fn sts_rmdir_under_nofollow(root : Ptr, rel : Ptr) -> Int
+extern "C" fn sts_ensure_dir_mode_under_nofollow(root : Ptr, rel : Ptr, mode : Int) -> Int
 extern "C" fn sts_file_open_ro(path : Ptr, out_size : Ptr, out_err : Ptr) -> Int64
 extern "C" fn sts_file_pread(
   handle : Int64,
@@ -1486,6 +1488,29 @@ pub fn write_atomic_under_nofollow(
 /// Unlink a file under `root` via dirfd-anchored `unlinkat` (`O_DIRECTORY|O_NOFOLLOW`).
 pub fn unlink_under_nofollow(root : String, rel : String) -> Result[Unit, Int] {
   let rc = sts_unlink_under_nofollow(root.as_cstr(), rel.as_cstr())
+  let _ = root.length()
+  let _ = rel.length()
+  if rc != 0 {
+    return Err(rc)
+  }
+  Ok(())
+}
+
+/// Remove an empty directory under `root` via dirfd-anchored `unlinkat(..., AT_REMOVEDIR)` (`O_DIRECTORY|O_NOFOLLOW`).
+pub fn rmdir_under_nofollow(root : String, rel : String) -> Result[Unit, Int] {
+  let rc = sts_rmdir_under_nofollow(root.as_cstr(), rel.as_cstr())
+  let _ = root.length()
+  let _ = rel.length()
+  if rc != 0 {
+    return Err(rc)
+  }
+  Ok(())
+}
+
+/// Dirfd-anchored `mkdirat` + `openat(O_DIRECTORY|O_NOFOLLOW)` + `fchmod(mode)` under `root`.
+/// Zero path-based `readlink`/`chmod` TOCTOU window!
+pub fn ensure_dir_mode_under_nofollow(root : String, rel : String, mode : Int = 448) -> Result[Unit, Int] {
+  let rc = sts_ensure_dir_mode_under_nofollow(root.as_cstr(), rel.as_cstr(), mode)
   let _ = root.length()
   let _ = rel.length()
   if rc != 0 {

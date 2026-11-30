@@ -49,8 +49,14 @@ test "signed in, its workspaces read: the splash as nodes, the mark and what it 
       @signals.signal(reading_topic(error~), same=fn(a, b) { physical_equal(a, b) }),
       @signals.signal(status, same=fn(a, b) { a == b }),
     )
+    let has_mark = t.drawn_shapes().length() > 0 ||
+      @ui.view_tree()
+      .unwrap()
+      .drawn()
+      .iter()
+      .any(fn(d) { d.w >= 56.0 && d.w < 390.0 && d.h >= 56.0 && d.alpha == 1.0 })
     (
-      t.drawn_shapes().length() > 0,
+      has_mark,
       (t.find("正在读取你的 workspace") is Some(_)) == (error == ""),
       status == "" || t.find(status) is Some(_),
       error == "" || t.find(error) is Some(_),

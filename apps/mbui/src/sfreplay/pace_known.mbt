@@ -184,8 +184,8 @@ let strict_known : Map[String, (String, String)] = Map([
   (
     "settings-add-station",
     (
-      "its motion at rest at 2295.209228515625 ms, 16.55908203125 ms after the run's next step (2278.650146484375 ms; its timeline 13.2421875 ms later from its first step); said since the last step that acted: ",
-      "untraced: a motion at rest 16.6 ms after the run's next step, nothing said since the last step that acted (the list's ＋ a node's press since the stations' list was made once: sfpages' stations_list.mbt, page_add_node)",
+      "its motion at rest at 2294.561279296875 ms, 16.55908203125 ms after the run's next step (2278.002197265625 ms; its timeline 13.2421875 ms later from its first step); said since the last step that acted: ",
+      "untraced: a motion at rest 16.6 ms after the run's next step, nothing said since the last step that acted (the list's ＋ a node's press since the stations' list was made once: sfpages' stations_list.mbt, page_add_node; shifted -0.648 ms earlier when home_cold_opens stopped blocking cold start on longJobs)",
     ),
   ),
   (

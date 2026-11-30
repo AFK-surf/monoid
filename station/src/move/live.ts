@@ -86,6 +86,8 @@ export const MovesLive = Layer.effectDiscard(
         },
       },
       profiles: () => (Array.isArray(agents.config.raw()?.profiles) ? agents.config.raw().profiles : []),
+      // (not read yet: as its profile says)
+      machineSignedIn: (runtime) => agents.accounts.machineLogins().find((l) => l.runtime === runtime)?.loggedIn ?? true,
       moveProfile: (id, to) => agents.sharing.moveProfile(id, to),
       shareMoves: {
         move: (id, to, made) => agents.sharing.moveProfile(id, to, undefined, made), unshare: (share, stations) => agents.sharing.unshareMoved(share, stations),

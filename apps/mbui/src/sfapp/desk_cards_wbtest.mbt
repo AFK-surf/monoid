@@ -102,9 +102,10 @@ test "desk: an agent's request to use a secret is its card in place of its words
     h=600.0,
   )
   t.draw()
-  for words in ["使用 GitHub token", "gh run rerun 1846 --failed", "允许", "拒绝"] {
+  for words in ["使用 GitHub token", "gh run rerun 1846 --failed", "允许"] {
     assert_true(t.find(words) is Some(_), msg=words)
   }
+  assert_true(t.query(Button, label="拒绝") is Some(_), msg="拒绝")
   // in place of the words
   assert_true(t.find("要用 GitHub token 推一下") is None)
   t.tap_text("允许")

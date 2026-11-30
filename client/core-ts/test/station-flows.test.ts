@@ -1433,13 +1433,20 @@ test("jobs_are_put_in_place_from_their_events_and_from_stopping_them", async () 
   assert.equal(sessionOf(core, "a").jobs[0].state, "stopped");
   assert.deepEqual(open(), []);
   assert.equal(reqs(host), reads + 1);
-  // Started again elsewhere (an agent, another device): its event puts it back; which chat it is in, the list read
-  // again says.
+  // Started again elsewhere (an agent, another device): its event puts it back directly without re-reading /jobs.
   push("job", job("j1", "running"));
   await host.time.pass(EVENTS_COALESCE_MS + 100);
   assert.equal(sessionOf(core, "a").jobs[0].state, "running");
   assert.equal(open()[0].chat.id, "7");
-  assert.equal(gets(host, "/admin/api/jobs?chats=0"), 2);
+  assert.equal(gets(host, "/admin/api/jobs?chats=0"), 1);
+  // A brand-new open job goes straight to the front of open jobs without re-reading /jobs.
+  push("job", job("j3", "running"));
+  await host.time.pass(EVENTS_COALESCE_MS + 100);
+  assert.deepEqual(open().map((j: J) => j.id), ["j3", "j1"]);
+  assert.equal(gets(host, "/admin/api/jobs?chats=0"), 1);
+  push("job-removed", { id: "j3", session: "a" });
+  await host.time.pass(EVENTS_COALESCE_MS + 100);
+  assert.deepEqual(open().map((j: J) => j.id), ["j1"]);
   // A new one goes in front of its session's; one listed keeps its chat as it changes.
   push("job", job("j2", "failed"));
   push("job", { ...job("j1", "exited"), restarts: 1 });
@@ -1448,7 +1455,7 @@ test("jobs_are_put_in_place_from_their_events_and_from_stopping_them", async () 
   assert.deepEqual([jobs[0].id, jobs[1].state], ["j2", "exited"]);
   assert.equal(open()[0].restarts, 1);
   assert.equal(open()[0].chat.id, "7");
-  assert.equal(gets(host, "/admin/api/jobs?chats=0"), 2);
+  assert.equal(gets(host, "/admin/api/jobs?chats=0"), 1);
   // One that was over, cleared (here or on another device): out of its chat's.
   push("job-removed", { id: "j2", session: "a" });
   await host.time.pass(EVENTS_COALESCE_MS + 100);

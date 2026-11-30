@@ -237,6 +237,11 @@ fn reports_start() -> Unit {
     @sfbase.cached_workspace.val = last_ws
   }
   @sfbase.on_workspace_pref.val = Some(fn(ws) { host_tell("set_last_workspace", ws, "", 0, 0) |> ignore })
+  let last_lq = @ui.env("MBUI_LAST_LIST_QUERY")
+  if last_lq != "" {
+    @sfbase.cached_list_query.val = last_lq
+  }
+  @sfbase.on_list_query_pref.val = Some(fn(q) { host_tell("set_last_list_query", q, "", 0, 0) |> ignore })
   max_hang_ms.val = 0.0
   android_bar_placed.val = None
   @core.on_restarted.val = Some(fn() {

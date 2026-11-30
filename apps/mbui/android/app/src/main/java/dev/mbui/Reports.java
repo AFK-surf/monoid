@@ -6,8 +6,8 @@ package dev.mbui;
  * thread's hangs.
  */
 final class Reports {
-    private static final String PREFS = "stillfail_ui", WORKSPACE_KEY = "last_workspace";
-    private static boolean workspaceEnvPinned;
+    private static final String PREFS = "stillfail_ui", WORKSPACE_KEY = "last_workspace", LIST_QUERY_KEY = "last_list_query";
+    private static boolean workspaceEnvPinned, listQueryEnvPinned;
 
     private Reports() {}
 
@@ -37,6 +37,35 @@ final class Reports {
             try {
                 if (ws.isEmpty()) android.system.Os.unsetenv("MBUI_LAST_WORKSPACE");
                 else android.system.Os.setenv("MBUI_LAST_WORKSPACE", ws, true);
+            } catch (Throwable ignored) {}
+        }
+    }
+
+    /**
+     * Restores the last active chat list query into {@code MBUI_LAST_LIST_QUERY} before MoonBit starts. Preserves an
+     * explicit process env override if already present.
+     */
+    static void restoreLastListQuery(android.content.Context c) {
+        if (System.getenv("MBUI_LAST_LIST_QUERY") != null) {
+            listQueryEnvPinned = true;
+            return;
+        }
+        try {
+            String q = c.getSharedPreferences(PREFS, android.content.Context.MODE_PRIVATE).getString(LIST_QUERY_KEY, "");
+            if (q != null && !q.isEmpty()) android.system.Os.setenv("MBUI_LAST_LIST_QUERY", q, false);
+        } catch (Throwable ignored) {}
+    }
+
+    static void saveLastListQuery(android.content.Context c, String q) {
+        if (q == null) q = "";
+        android.content.SharedPreferences prefs = c.getSharedPreferences(PREFS, android.content.Context.MODE_PRIVATE);
+        if (!q.equals(prefs.getString(LIST_QUERY_KEY, ""))) {
+            prefs.edit().putString(LIST_QUERY_KEY, q).apply();
+        }
+        if (!listQueryEnvPinned) {
+            try {
+                if (q.isEmpty()) android.system.Os.unsetenv("MBUI_LAST_LIST_QUERY");
+                else android.system.Os.setenv("MBUI_LAST_LIST_QUERY", q, true);
             } catch (Throwable ignored) {}
         }
     }
@@ -110,6 +139,10 @@ final class Reports {
             // the workspace last in view, kept for frame-0 cold-start pre-subscription (Reports.saveLastWorkspace)
             case "set_last_workspace":
                 saveLastWorkspace(app, a);
+                return 1;
+            // the active list filter/grouping last in view, kept for frame-0 cold-start pre-subscription
+            case "set_last_list_query":
+                saveLastListQuery(app, a);
                 return 1;
             default:
                 return 0;

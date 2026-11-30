@@ -80,7 +80,8 @@ fn st_frame_shown(id : Int, data : Bytes, key : Int, ts : Double, show : Int) ->
 }
 
 ///|
-fn st_flush(_id : Int, _drain : Int) -> Unit { () }
+extern "js" fn st_flush(id : Int, drain : Int) -> Unit =
+  #|(i, d) => { if (globalThis.__mbhost && globalThis.__mbhost.streamFlush) globalThis.__mbhost.streamFlush(i, d) }
 
 ///|
 fn st_audio_played(_id : Int) -> Double { 0.0 }

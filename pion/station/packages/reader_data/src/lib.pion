@@ -75,7 +75,7 @@ pub fn Reader::close(self : Reader) -> Unit {
   }
 }
 
-/// The 53 reads moved from TypeScript to the native reader (`station/mb/src/reader/main.mbt:120-124`).
+/// The 54 reads moved from TypeScript to the native reader (`station/mb/src/reader/main.mbt:120-124`).
 pub fn moved(op : String) -> Bool {
   match op {
     "job" => true
@@ -131,6 +131,7 @@ pub fn moved(op : String) -> Bool {
     "internalCardEditPage" => true
     "internalCardMessagePage" => true
     "internalMeshControl" => true
+    "internalJobsEnds" => true
     "changed" => true
     _ => false
   }
@@ -315,6 +316,7 @@ fn Reader::answer_in(
     "internalCardEditPage" => readops_core::card_edit_page(db, args)
     "internalCardMessagePage" => readops_core::card_message_page(db, args)
     "internalMeshControl" => readops_core::mesh_control_read(db, args)
+    "internalJobsEnds" => readops_core::jobs_ends(db, args)
     "changed" => {
       match readops_core::json_val(args, "op") {
         Some(base_codec::Json::Str(list)) => {
@@ -430,7 +432,7 @@ pub fn classify_ask(line : String) -> AskKind {
 }
 
 /// Parse one JSON ask line strictly (rejecting lone-surrogate escapes, last-wins on duplicate keys)
-/// and dispatch `checkpoint` or any of the 53 `moved` ops.
+/// and dispatch `checkpoint` or any of the 54 `moved` ops.
 pub fn Reader::answer(self : Reader, line : String) -> Answer {
   match classify_ask(line) {
     AskKind::ErrStatus(id, status, err) => Answer::ErrStatus(id, status, err)

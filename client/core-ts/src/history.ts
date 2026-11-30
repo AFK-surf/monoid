@@ -672,7 +672,7 @@ export function cleanReceivedMessageText(raw: string): string {
           return p.split(/[/\\]/).filter(Boolean).pop() || p;
         })
         .filter(Boolean);
-      return names.length > 0 ? `\n[附件: ${names.join(", ")}]` : "";
+      return names.length > 0 ? `\n${t("core-logic.history.attached", { names: names.join(", ") })}` : "";
     },
   );
   return cleaned.replace(/\n{3,}/g, "\n\n").trim();
@@ -1403,9 +1403,9 @@ function group(timeline: J[], steps: Step[], rows: Row[], base: number, known: K
   const fileBrief = (files: string[]): string => {
     const names = Array.from(new Set(files.map((f) => f.split(/[/\\]/).filter(Boolean).pop() || f))).filter(Boolean);
     if (names.length === 0) return "";
-    if (names.length === 1) return `（${names[0]}）`;
-    if (names.length === 2) return `（${names[0]}、${names[1]}）`;
-    return `（${names[0]}、${names[1]} 等）`;
+    if (names.length === 1) return t("core-logic.history.brief.one", { a: names[0] });
+    if (names.length === 2) return t("core-logic.history.brief.two", { a: names[0], b: names[1] });
+    return t("core-logic.history.brief.more", { a: names[0], b: names[1] });
   };
   const formatTitle = (list: [string, string[], number][]) => {
     const joined = list.map(([k, files, n]) => did(k, files.length === 0 ? n : files.length)).join(t("core-logic.history.did.sep"));
@@ -1477,10 +1477,10 @@ function group(timeline: J[], steps: Step[], rows: Row[], base: number, known: K
     let stepHint = hint(callText, callTool);
     if (said === null && st.scriptCount !== undefined) {
       if (st.scriptCount >= 2) {
-        said = `执行脚本（含 ${st.scriptCount} 项调用）`;
+        said = t("core-logic.history.script.many", { n: st.scriptCount });
         if (st.scriptTools) stepHint = st.scriptTools;
       } else {
-        said = "执行脚本";
+        said = t("core-logic.history.script.one");
       }
     }
     if (said === null && (name === "Read" || name === "Edit" || name === "Write")) {
@@ -1490,7 +1490,7 @@ function group(timeline: J[], steps: Step[], rows: Row[], base: number, known: K
         const baseName = slash >= 0 ? file.slice(slash + 1) : file;
         const dirName = slash > 0 ? file.slice(0, slash) : "";
         const range = name === "Read" ? lineRangeOf(callText) : null;
-        said = range !== null ? `${baseName} · ${range[0]}–${range[1]} 行` : baseName;
+        said = range !== null ? t("core-logic.history.read.range", { name: baseName, a: range[0], b: range[1] }) : baseName;
         stepHint = dirName;
       }
     }
@@ -1546,13 +1546,13 @@ function group(timeline: J[], steps: Step[], rows: Row[], base: number, known: K
     const baseName = slash >= 0 ? file.slice(slash + 1) : file;
     const dirName = slash > 0 ? file.slice(0, slash) : "";
     const ranges = run.map((m) => lineRangeOf(text(steps[m].call))).filter((r): r is [number, number] => r !== null);
-    let rangeText = `共 ${run.length} 次`;
+    let rangeText = t("core-logic.history.read.times", { n: run.length });
     let minStart: number | undefined;
     let maxEnd: number | undefined;
     if (ranges.length > 0) {
       minStart = Math.min(...ranges.map((r) => r[0]));
       maxEnd = Math.max(...ranges.map((r) => r[1]));
-      rangeText = `${minStart}–${maxEnd} 行（共 ${run.length} 段）`;
+      rangeText = t("core-logic.history.read.segments", { a: minStart, b: maxEnd, n: run.length });
     }
     let totalTook = 0;
     for (const m of run) {
@@ -1632,7 +1632,7 @@ function group(timeline: J[], steps: Step[], rows: Row[], base: number, known: K
     }
     const isBrief = run.some((m) => timeline[steps[m].call]?.brief === true || (steps[m].result !== null && timeline[steps[m].result!]?.brief === true));
     return {
-      said: `${baseName} · ${run.length} 处修改`,
+      said: t("core-logic.history.edit.count", { name: baseName, n: run.length }),
       name: "Edit",
       hint: dirName,
       meta: totalTook >= 50 ? format.duration(totalTook) : "",

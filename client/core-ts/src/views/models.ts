@@ -2,7 +2,7 @@
 // on and their models, what a session can be moved to and who runs it, what is worth a look about a session, an
 // account's allowance in a few words.
 import * as format from "../format.ts";
-import { t } from "../i18n.ts";
+import { current as language, t } from "../i18n.ts";
 import * as jobs from "../jobs.ts";
 import * as present from "../present.ts";
 import * as model from "../shapes/model.ts";
@@ -577,7 +577,7 @@ const copiesHere = (overview: J): Set<string> => new Set(allProfilesOf(overview)
 /// The models profile `p` of a station with `overview` would lend (`models` of the overview with it alone), made once
 /// for that overview and profile, the same objects, while the minute of `now` is the one they were made at: every
 /// draft changed in a model control's panel made every model of every profile every other station up could lend again.
-const lentMade = new WeakMap<object, WeakMap<object, { minute: number; list: readonly J[] }>>();
+const lentMade = new WeakMap<object, WeakMap<object, { minute: number; lang: string; list: readonly J[] }>>();
 function lentModels(overview: J, p: J, now: number): readonly J[] {
   const lone = (): J[] => models({ ...overview, profiles: [p] }, now);
   if (!isObject(overview) || !isObject(p)) return lone();
@@ -585,9 +585,9 @@ function lentModels(overview: J, p: J, now: number): readonly J[] {
   let byProfile = lentMade.get(overview);
   if (byProfile === undefined) lentMade.set(overview, (byProfile = new WeakMap()));
   const was = byProfile.get(p);
-  if (was !== undefined && was.minute === minute) return was.list;
+  if (was !== undefined && was.minute === minute && was.lang === language()) return was.list;
   const list = sharedValue(lone());
-  byProfile.set(p, { minute, list });
+  byProfile.set(p, { minute, lang: language(), list });
   return list;
 }
 
@@ -595,14 +595,14 @@ function lentModels(overview: J, p: J, now: number): readonly J[] {
 /// `now` is the one they were made at: a preset that names a model asked each station up whether it runs it, every
 /// station's models made again (six times) each time the new chat's page was, 40 ms in Hermes on a Mac with four
 /// stations of eight accounts, against 2 ms with no preset: a second and more on a phone before its model showed.
-const stationMade = new WeakMap<object, { minute: number; list: readonly J[] }>();
+const stationMade = new WeakMap<object, { minute: number; lang: string; list: readonly J[] }>();
 export function stationModels(overview: J, now: number): readonly J[] {
   if (!isObject(overview)) return models(overview, now);
   const minute = Math.floor(now / 60_000);
   const was = stationMade.get(overview);
-  if (was !== undefined && was.minute === minute) return was.list;
+  if (was !== undefined && was.minute === minute && was.lang === language()) return was.list;
   const list = sharedValue(models(overview, now));
-  stationMade.set(overview, { minute, list });
+  stationMade.set(overview, { minute, lang: language(), list });
   return list;
 }
 

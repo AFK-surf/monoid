@@ -63,19 +63,37 @@ const describedOf = (answer: Json): Described | null => {
 
 /// What only reads a rig and changes nothing there: asked again as it was, a repeat is the same.
 const READS = new Set(["rig.describe", "rig.proof", "rig.log"]);
+/// Bounded backoff delays (ms) while retrying a rig read after `PeerStopped`: a whole-station-to-rig handover closes
+/// the old process's mesh connections (`STOPPING`) briefly before the new rig process finishes binding the front.
+const HANDOVER_RETRY_MS = [50, 150, 300] as const;
 
-/// `request` of rig `rig` by `ask`; one that only reads (`READS`) asked again once, on a connection dialed anew, where
-/// the rig's process stopped or handed over to its next as it was asked (mesh/peer.ts `PeerStopped`): a whole station
-/// made one that only runs tasks hands over to its rig process just after it is listed so, which a read of its record
-/// then met as "no station reached" (side rigs, made so, 2026-11-26..28). Anything else is not asked again, as whether
-/// the process that stopped took it is not known.
-export async function askRig(ask: (rig: string, request: Json) => Promise<Json>, rig: string, request: Json): Promise<Json> {
-  try {
-    return await ask(rig, request);
-  } catch (error) {
-    if (!(error instanceof PeerStopped) || !READS.has(String(request?.method ?? ""))) throw error;
-    log.info("rigs", "a read of a rig met its process stopping or handing over: asked again once, dialed anew", { rig: rig.slice(0, 12), method: String(request?.method ?? "") });
-    return ask(rig, request);
+/// `request` of rig `rig` by `ask`; one that only reads (`READS`) is retried with short bounded backoff, on a
+/// connection dialed anew, while the rig's process is stopping or handing over to its next (mesh/peer.ts
+/// `PeerStopped`): a whole station made one that only runs tasks hands over to its rig process just after it is listed
+/// so, leaving a brief gap (~30-150 ms) between the old process closing (`STOPPING`) and the new rig process binding
+/// the front, where a single zero-delay retry still met "no station reached" (side rigs, made so, 2026-11-26..30).
+/// Anything else is not asked again, as whether the process that stopped took it is not known.
+export async function askRig(
+  ask: (rig: string, request: Json) => Promise<Json>,
+  rig: string,
+  request: Json,
+  wait: (ms: number) => Promise<void> = (ms) => wall.sleep(ms),
+): Promise<Json> {
+  const method = String(request?.method ?? "");
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await ask(rig, request);
+    } catch (error) {
+      if (!(error instanceof PeerStopped) || !READS.has(method) || attempt >= HANDOVER_RETRY_MS.length) throw error;
+      const delayMs = HANDOVER_RETRY_MS[attempt]!;
+      log.info("rigs", "a read of a rig met its process stopping or handing over: waiting to ask again, dialed anew", {
+        rig: rig.slice(0, 12),
+        method,
+        attempt: attempt + 1,
+        delayMs,
+      });
+      await wait(delayMs);
+    }
   }
 }
 

@@ -4,7 +4,7 @@
 import { type UsageGroup } from "./store.ts";
 import { facts } from "../accounts/catalog.ts";
 import type { ContextCall } from "../store/usage.ts";
-import { key as modelKey, splitAgyTier } from "../../../client/core-ts/src/shapes/model.ts";
+import { key as modelKey, splitAgyTier } from "../../../client/core-ts/src/shapes/model-key.ts";
 
 // ── prices (usage.rs) ──
 

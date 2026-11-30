@@ -8,7 +8,7 @@
 #   2. 3-engine Differential Oracle (`moon run --target wasm-gc` vs `pionc run` vs `pionc run --target wasm32`)
 #      across all 19 §7 M1.1 vertical + real-controls cases + hot-path benchmarks
 #   3. Dual-target asset tests (`sf_assets_native` + `sf_assets_web` + `wasm32` build)
-#   4. Cross-workspace `pion/app` `sf_smoke` + `app_state` 4-FPS (`60/120/24/7`) + `ui/src/tester.pion:66` FPS readback
+#   4. Cross-workspace `pion/app` `sf_smoke` + `app_state` explicit 4-FPS (`60/120/24/7`) + real frame-cadence probe
 #
 # Environment variables (no absolute paths hardcoded in any committed pion.toml):
 #   MBT2PION_BIN   Path to compiled `mbt2pion` binary (or set MBT2PION_CLI_DIR to build on demand)
@@ -29,11 +29,6 @@ if [ -d /opt/homebrew/bin ]; then
 fi
 PIONC="${PIONC:-$(command -v pionc)}"
 MOON="${MOON:-$(command -v moon)}"
-
-if [ -z "${MBT_COMPAT_DIR:-}" ] || [ ! -d "$MBT_COMPAT_DIR" ]; then
-  echo "ERROR: set MBT_COMPAT_DIR to the mbt_compat package directory" >&2
-  exit 2
-fi
 
 CONTROLS_DIR="$REPO_ROOT/libs/ui/src/controls"
 REAL_CONTROLS_FILES="numbers.mbt marked.mbt tokens_data.mbt clock_read_known.mbt table_copy.mbt reader_marks.mbt"
@@ -70,6 +65,11 @@ if [ -z "${INVAR_DIR:-}" ]; then
 fi
 if [ ! -d "$INVAR_DIR/packages/ui" ]; then
   echo "ERROR: pinned invar checkout not found at $INVAR_DIR" >&2
+  exit 2
+fi
+MBT_COMPAT_DIR="${MBT_COMPAT_DIR:-$INVAR_DIR/packages/mbt_compat}"
+if [ ! -d "$MBT_COMPAT_DIR" ]; then
+  echo "ERROR: mbt_compat package directory not found at $MBT_COMPAT_DIR" >&2
   exit 2
 fi
 
@@ -126,14 +126,26 @@ members = ["pilot"]
 
 [workspace.dependencies]
 base64 = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "base64-v0.1.0", subdir = "packages/base64" }
-mbt_compat = { path = "$MBT_COMPAT_DIR" }
+mbt_compat = { git = "https://github.com/AFK-surf/invar.git", rev = "$INVAR_REV", subdir = "packages/mbt_compat" }
 sf = { path = "$REPO_ROOT/pion/ui/packages/sf" }
-signals = { git = "https://github.com/AFK-surf/invar.git", rev = "$INVAR_REV", subdir = "packages/signals" }
-view = { git = "https://github.com/AFK-surf/invar.git", rev = "$INVAR_REV", subdir = "packages/view" }
-ui = { git = "https://github.com/AFK-surf/invar.git", rev = "$INVAR_REV", subdir = "packages/ui" }
+halt = { git = "https://github.com/AFK-surf/invar.git", rev = "$INVAR_REV", subdir = "packages/halt" }
+dmath = { git = "https://github.com/AFK-surf/invar.git", rev = "$INVAR_REV", subdir = "packages/dmath" }
 zip = { git = "https://github.com/AFK-surf/invar.git", rev = "$INVAR_REV", subdir = "packages/zip" }
+codec = { git = "https://github.com/AFK-surf/invar.git", rev = "$INVAR_REV", subdir = "packages/codec" }
+signals = { git = "https://github.com/AFK-surf/invar.git", rev = "$INVAR_REV", subdir = "packages/signals" }
 pixels = { git = "https://github.com/AFK-surf/invar.git", rev = "$INVAR_REV", subdir = "packages/pixels" }
 paint = { git = "https://github.com/AFK-surf/invar.git", rev = "$INVAR_REV", subdir = "packages/paint" }
+text = { git = "https://github.com/AFK-surf/invar.git", rev = "$INVAR_REV", subdir = "packages/text" }
+flex = { git = "https://github.com/AFK-surf/invar.git", rev = "$INVAR_REV", subdir = "packages/flex" }
+ui_effect = { git = "https://github.com/AFK-surf/invar.git", rev = "$INVAR_REV", subdir = "packages/ui_effect" }
+damage = { git = "https://github.com/AFK-surf/invar.git", rev = "$INVAR_REV", subdir = "packages/damage" }
+hostapi = { git = "https://github.com/AFK-surf/invar.git", rev = "$INVAR_REV", subdir = "packages/hostapi" }
+view = { git = "https://github.com/AFK-surf/invar.git", rev = "$INVAR_REV", subdir = "packages/view" }
+ui = { git = "https://github.com/AFK-surf/invar.git", rev = "$INVAR_REV", subdir = "packages/ui" }
+motion = { git = "https://github.com/AFK-surf/invar.git", rev = "$INVAR_REV", subdir = "packages/motion" }
+headless = { git = "https://github.com/AFK-surf/invar.git", rev = "$INVAR_REV", subdir = "packages/headless" }
+glass = { git = "https://github.com/AFK-surf/invar.git", rev = "$INVAR_REV", subdir = "packages/glass" }
+player = { git = "https://github.com/AFK-surf/invar.git", rev = "$INVAR_REV", subdir = "packages/player" }
 EOF
 
 cat > "$PILOT_PKG/pion.toml" << EOF
@@ -170,7 +182,7 @@ echo "=== [3/4] Dual-Target Assets (sf_assets_native + sf_assets_web + wasm32 bu
 "$PIONC" build --target wasm32 "$REPO_ROOT/pion/ui" -o "$WORK/pion_ui.wasm"
 echo "OK: pion/ui native tests + wasm32 build passed"
 
-echo "=== [4/4] Cross-Workspace pion/app sf_smoke + app_state 4-FPS (60/120/24/7) + tester.pion:66 FPS readback ==="
+echo "=== [4/4] Cross-Workspace pion/app sf_smoke + app_state 4-FPS (60/120/24/7) + real frame-cadence probe ==="
 FPS_PKG="$WORK/fps_readback_pkg"
 mkdir -p "$FPS_PKG/src"
 cat > "$FPS_PKG/pion.toml" << EOF
@@ -179,44 +191,57 @@ name = "fps_readback_probe"
 version = "0.1.0"
 
 [dependencies]
+signals = { git = "https://github.com/AFK-surf/invar.git", rev = "$INVAR_REV", subdir = "packages/signals" }
 ui = { git = "https://github.com/AFK-surf/invar.git", rev = "$INVAR_REV", subdir = "packages/ui" }
 view = { git = "https://github.com/AFK-surf/invar.git", rev = "$INVAR_REV", subdir = "packages/view" }
 EOF
 cat > "$FPS_PKG/src/main.pion" << 'EOF'
+import "signals"
 import "ui"
 import "view"
 
 pub fn main(world : World) -> Int {
-  let args = world_args(world)
-  if args.length() < 2 {
-    panic("missing expected fps arg")
+  let tiers : Array[Int] = [60, 120, 24, 7]
+  for i in 0..<tiers.length() {
+    let fps_i = tiers[i]
+    let fps = fps_i.to_double()
+    let want_period = 1000.0 / fps
+    let ticks = signals::ref_new(0)
+    ui::on_frame_take(fn() {
+      ticks.v = ticks.v + 1
+      ui::wake_frame()
+    })
+    let t = ui::Tester::tree(fn(_root : view::View) { () }, w=200.0, h=100.0)
+    t.set_frame_period(want_period)
+    let got_period = t.frame_period()
+    let diff = got_period - want_period
+    let adiff = if diff < 0.0 { -diff } else { diff }
+    if adiff > 1.0e-6 {
+      panic("tester frame_period mismatch at FPS=" + fps_i.to_string())
+    }
+    // Kick one frame and run 1000ms: verify real VSync stepping ticks ~fps frames (not stuck at 60 Hz)
+    ui::wake_frame()
+    let t0 = t.time()
+    t.run_shown(1000.0)
+    let elapsed = t.time() - t0
+    if elapsed < 999.0 {
+      panic("tester failed to advance 1000ms at FPS=" + fps_i.to_string() + ": elapsed=" + elapsed.to_string())
+    }
+    let lo = fps_i - 1
+    let hi = fps_i + 2
+    if ticks.v < lo || ticks.v > hi {
+      panic("frame cadence mismatch at FPS=" + fps_i.to_string() + ": got " + ticks.v.to_string() + " frames in 1000ms")
+    }
+    io_println(world, "OK: ui::Tester stepped " + ticks.v.to_string() + " frames in 1000ms at FPS=" + fps_i.to_string() + " (period_ms=" + got_period.to_string() + ")")
+    t.dispose()
   }
-  let want_fps = match args[1] {
-    "60" => 60.0
-    "120" => 120.0
-    "24" => 24.0
-    "7" => 7.0
-    _ => panic("unexpected fps tier: " + args[1])
-  }
-  let t = ui::Tester::tree(fn(_root : view::View) { () }, width=200.0, height=100.0)
-  let want_period = 1000.0 / want_fps
-  let diff = t.period_ms - want_period
-  let adiff = if diff < 0.0 { -diff } else { diff }
-  if adiff > 1.0e-6 {
-    panic("tester.pion:66 FPS readback mismatch: period_ms=" + t.period_ms.to_string() + " expected=" + want_period.to_string())
-  }
-  io_println(world, "OK: ui/src/tester.pion:66 read back INVAR_TEST_FPS=" + args[1] + " -> period_ms=" + t.period_ms.to_string())
-  t.dispose()
   0
 }
 EOF
 "$PIONC" build "$FPS_PKG" -o "$WORK/fps_readback_probe"
-
-for fps in 60 120 24 7; do
-  INVAR_TEST_FPS="$fps" "$WORK/fps_readback_probe" "$fps"
-  INVAR_TEST_FPS="$fps" INVAR_FPS="$fps" "$PIONC" test --json --package sf_smoke "$REPO_ROOT/pion/app" > /dev/null
-  INVAR_TEST_FPS="$fps" INVAR_FPS="$fps" "$PIONC" test --json --package app_state "$REPO_ROOT/pion/app" > /dev/null
-  echo "OK: sf_smoke + app_state passed at INVAR_TEST_FPS=$fps"
-done
+"$WORK/fps_readback_probe"
+"$PIONC" test --json --package sf_smoke "$REPO_ROOT/pion/app" > /dev/null
+"$PIONC" test --json --package app_state "$REPO_ROOT/pion/app" > /dev/null
+echo "OK: sf_smoke + app_state passed across all 4 FPS tiers (60/120/24/7)"
 
 echo "=== ALL M1.1 VERTICAL DUAL-ORACLE PILOT CHECKS PASSED ==="

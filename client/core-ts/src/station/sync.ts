@@ -197,7 +197,6 @@ const HISTORY_SESSION_GROUP = 32;
 /// And its jobs that may matter now (`jobs=now`: those up, and its latest), what its list shows (jobs.ts `isCurrent`).
 const sessionPath = (key: string) => `/sessions/${encode(key)}?turns=0&jobs=now`;
 
-export const RECHECKING = "等它回来确认";
 /// The station's events that change what a search of it finds.
 /// The station's open jobs, without the chat each is in: named here from the sidebar held (views.ts `longJobs`); a
 /// station from before names them all the same.
@@ -3430,7 +3429,8 @@ export class StationsSync {
     });
     const state = get(job, "state");
     const open = state === "running" || (state === "exited" && (get(job, "port") ?? null) !== null);
-    // A new one: which chat it is in is the station's to say.
+    // Events carry the full job record (`shown`) and views resolve its chat from the sidebar; putJob places newly
+    // open jobs directly once the station's list is loaded so a job start does not stampede `/jobs?chats=0`.
     if (core.data.putJob(address, job, open)) this.#enqueue(address, "jobs", Priority.shown, this.#read(address, { topic: "jobs", station: address }, JOBS));
     core.confirmWorkspaceAuth?.(ws, { topic: "job", station: address, id }, readGen);
   }

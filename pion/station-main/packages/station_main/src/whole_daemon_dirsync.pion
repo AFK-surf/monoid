@@ -691,6 +691,27 @@ pub fn validate_sync_begin_reply(reply : base_codec::Json) -> Result[Option[Stri
   Ok(Some(sid))
 }
 
+fn parse_nonneg_int64_decimal(raw : String) -> Option[Int64] {
+  let bytes = raw.to_bytes()
+  if bytes.length() == 0 {
+    return None
+  }
+  let mut acc = 0L
+  let max_i64 = 9223372036854775807L
+  for i in 0..<bytes.length() {
+    let b = bytes[i].to_int() & 0xFF
+    if b < 48 || b > 57 {
+      return None
+    }
+    let digit = (b - 48).to_int64()
+    if acc > (max_i64 - digit) / 10L {
+      return None
+    }
+    acc = acc * 10L + digit
+  }
+  Some(acc)
+}
+
 /// Parses a `task.files` reply matching the real MoonBit/TS/Pion target wire format
 /// (`{ base, files: [[path, size | null], ...] }`, `remote_target.mbt:498-501`, `rig_helpers.pion:2614`).
 /// Returns `Ok((base_prefix, present_files, missing_entries))`, where `size == null` records `"<p>: not there"`.
@@ -706,8 +727,11 @@ pub fn parse_task_files_reply(
         match xs[i] {
           base_codec::Json::Arr(tuple) if tuple.length() >= 2 => {
             match (tuple[0], tuple[1]) {
-              (base_codec::Json::Str(p), base_codec::Json::Num(sz, _)) if p.length() > 0 => {
-                present.push((p, sz.to_int64()))
+              (base_codec::Json::Str(p), base_codec::Json::Num(_, raw)) if p.length() > 0 => {
+                match parse_nonneg_int64_decimal(raw) {
+                  Some(sz_i) => present.push((p, sz_i))
+                  None => return Err("invalid task.files size: must be non-negative decimal integer")
+                }
               }
               (base_codec::Json::Str(p), base_codec::Json::Null) if p.length() > 0 => {
                 missing.push(p + ": not there")

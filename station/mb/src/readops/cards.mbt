@@ -15,7 +15,7 @@ let card_posts_pending : String = "card posts pending:"
 fn system_card_sql(col : String) -> String {
   "(CASE WHEN \{col} IS NULL OR NOT json_valid(\{col}) THEN 0 ELSE COALESCE(json_extract(\{col}, '$.type') = 'login'" +
   " OR json_type(\{col}, '$.vault') = 'object' OR json_type(\{col}, '$.adb') = 'object'" +
-  " OR json_type(\{col}, '$.rig') = 'object' OR json_type(\{col}, '$.signin') = 'object', 0) END)"
+  " OR json_type(\{col}, '$.rig') = 'object' OR json_type(\{col}, '$.signin') = 'object' OR json_type(\{col}, '$.password') = 'object', 0) END)"
 }
 
 ///|

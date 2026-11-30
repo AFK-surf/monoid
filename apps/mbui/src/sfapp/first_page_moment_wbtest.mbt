@@ -601,3 +601,342 @@ test "list_opens asks active filtered query in parallel once prefs answer withou
     msg="must ask active filtered query in parallel without waiting for base all list: \{Repr(asked)}",
   )
 }
+
+///|
+test "D1: cached_list_query pre-subscribes active filter/group on frame 0 and prefs=None never overwrites cache" {
+  // 1) Parsing & allowlist validation
+  fresh_app()
+  @sfbase.cached_list_query.val = "ws1|mine|"
+  assert_true(@sfbase.cached_list_query_for("ws1") == Some({ filter: "mine", group_by: "", project: All, tag: None }))
+  assert_true(@sfbase.cached_list_query_for("ws2") is None)
+  @sfbase.cached_list_query.val = "ws1|all|project"
+  assert_true(@sfbase.cached_list_query_for("ws1") == Some({ filter: "all", group_by: "project", project: All, tag: None }))
+  @sfbase.cached_list_query.val = "ws1|all|"
+  assert_true(@sfbase.cached_list_query_for("ws1") is None)
+  @sfbase.cached_list_query.val = "ws1|invalid|project"
+  assert_true(@sfbase.cached_list_query_for("ws1") is None)
+
+  // 2) Frame-0 parallel pre-subscription matches `chats_params_query(ws, active_list_query)` and prefs=None never overwrites cache
+  new_run()
+  @sfbase.cached_workspace.val = "ws1"
+  @sfbase.cached_list_query.val = "ws1|mine|project"
+  let saved_lq : Array[String] = []
+  @sfbase.on_list_query_pref.val = Some(fn(q) { saved_lq.push(q) })
+  let prefs_ready = @signals.signal(false)
+  let reads : Array[String] = []
+  let base = fixture("home")
+  let src : Source = {
+    ..base,
+    topic_read: fn(name, params) {
+      reads.push(name + ":" + Json::object(params).stringify())
+      if name == "prefs" && !prefs_ready.get() {
+        return { value: None, error: None, version: 0 }
+      }
+      base.topic(name, params).get().snapshot()
+    },
+  }
+  let expected_params = Json::object(
+    @sfbase.chats_params_query("ws1", { filter: "mine", group_by: "project", project: All, tag: None }),
+  ).stringify()
+  let t = @ui.Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2)
+  assert_true(
+    reads.contains("chats:" + expected_params),
+    msg="frame-0 pre-sub params must match chats_params_query exactly: want \{expected_params}, got \{Repr(reads)}",
+  )
+  assert_false(
+    reads.iter().any(fn(s) { s.has_prefix("longJobs:") }),
+    msg="D2: frame-0 pre-sub must not subscribe longJobs",
+  )
+  assert_eq(saved_lq, [], msg="prefs=None must never overwrite persisted list query")
+  assert_eq(@sfbase.cached_list_query.val, "ws1|mine|project", msg="cached_list_query stays intact while prefs=None")
+  // Once prefs answers with default "all" + "", host is told "" to clear
+  prefs_ready.set(true)
+  t.frame()
+  assert_eq(saved_lq, [""], msg="default prefs clears persisted list query")
+
+  // 3) When projects_cap != On, listGroupBy="project" is NOT persisted; sign-out clears cache
+  new_run()
+  let saved_cap : Array[String] = []
+  @sfbase.on_list_query_pref.val = Some(fn(q) { saved_cap.push(q) })
+  let signed_out = @signals.signal(false)
+  let base2 = fixture("home")
+  let src2 : Source = {
+    ..base2,
+    topic_read: fn(name, params) {
+      if name == "accounts" && signed_out.get() {
+        return { value: Some(Json::array([])), error: None, version: 2 }
+      }
+      if name == "prefs" {
+        return { value: Some({ "listFilter": { "ws1": "mine" }, "listGroupBy": { "ws1": "project" } }), error: None, version: 1 }
+      }
+      base2.topic(name, params).get().snapshot()
+    },
+  }
+  let t2 = @ui.Tester::new(fn(c) { view(c, src2) }, tree=app_tree(src2), w=390.0, h=844.0, platform=2)
+  t2.frame()
+  assert_true(@sfbase.projects_cap(src2, "ws1") == Off, msg="home fixture has projects_cap Off")
+  assert_eq(@sfbase.cached_list_query.val, "ws1|mine|", msg="projects_cap != On must not persist group_by=project")
+  assert_eq(saved_cap, ["ws1|mine|"], msg="host persisted mine without project grouping")
+  signed_out.set(true)
+  t2.frame()
+  assert_eq(@sfbase.cached_list_query.val, "", msg="sign-out clears cached_list_query")
+  assert_eq(saved_cap, ["ws1|mine|", ""], msg="host notified to clear cached_list_query on sign-out")
+}
+
+///|
+test "D2: home_cold_opens releases without longJobs while workspace-switch home_opens still waits for longJobs" {
+  fresh_app()
+  let base = fixture("home")
+  let asked_cold : Array[String] = []
+  let ok_cold = home_cold_opens(base, "ws1", fn(name, params) {
+    asked_cold.push(name)
+    if name == "longJobs" {
+      { value: None, error: None, version: 0, waiting: false }
+    } else {
+      let s = base.topic(name, params).get().snapshot()
+      { value: s.value, error: s.error, version: s.version, waiting: false }
+    }
+  })
+  assert_true(ok_cold, msg="home_cold_opens must not block on longJobs")
+  assert_true(asked_cold.contains("longJobs"), msg="home_cold_opens must still declare longJobs: \{Repr(asked_cold)}")
+
+  // Workspace switch uses `home_opens`, which MUST wait for longJobs so the previous workspace holds until ready.
+  let ok_switch = home_opens(base, "ws1", fn(name, params) {
+    if name == "longJobs" {
+      { value: None, error: None, version: 0, waiting: false }
+    } else {
+      let s = base.topic(name, params).get().snapshot()
+      { value: s.value, error: s.error, version: s.version, waiting: false }
+    }
+  })
+  assert_false(ok_switch, msg="home_opens for workspace switch must still gate on longJobs")
+}
+
+///|
+test "D5: whole-icon t=0 gather + geometric scale-up (never loops) into seamless squircle zoom-through over full-opacity Home, 0pt row shift, and skeleton-to-days pure fade" {
+  // 1) Sync start: no wait -> alpha is 1.0 immediately on frame 0 with zero motion
+  new_run()
+  let sync_src = fixture("home")
+  let _ = @ui.Tester::new(fn(c) { view(c, sync_src) }, tree=app_tree(sync_src), w=390.0, h=844.0, platform=2)
+  let sync_row = @ui.view_tree().unwrap().drawn().iter().find_first(fn(d) { d.words == "整理发布清单" }).unwrap()
+  assert_eq(sync_row.alpha, 1.0, msg="sync first frame must not animate alpha")
+
+  // 2) Cold start waiting on splash -> brand mark starts at exact 56pt on frame 0 (Android splash handoff),
+  //    gathers cleanly (<50pt), scales up smoothly to 56 * launch_rest_scale (134.4pt) in parallel with loading
+  //    (never loops), and on data arrival sweeps straight past the viewport corners as an even_odd squircle window
+  //    over full-opacity (alpha=1.0) Home with 0pt list-row displacement.
+  new_run()
+  let slow = @signals.signal(true)
+  let t_ref : Ref[@ui.Tester?] = Ref(None)
+  let src = first_slow_src(slow, [], fn() { t_ref.val.map(fn(t) { t.time() }).unwrap_or(0.0) })
+  let t = @ui.Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2)
+  t_ref.val = Some(t)
+  assert_true(@sfbase.first_page_waits.get())
+  let mark0 = @ui.view_tree()
+    .unwrap()
+    .drawn()
+    .iter()
+    .filter(fn(d) { d.w >= 55.0 && d.w <= 57.0 && d.x >= 165.0 && d.x <= 169.0 })
+    .last()
+    .unwrap()
+  let mark_id = mark0.id
+  // Gather peak (~10% of launch_intro_ms): crisp tactile pull-in (<50pt)
+  t.run_for(launch_intro_ms * 0.10)
+  let mark_gather = @ui.view_tree().unwrap().drawn().iter().find_first(fn(d) { d.id == mark_id }).unwrap()
+  assert_true(mark_gather.w < 50.0, msg="brand mark must gather cleanly before scaling up (<50pt): w=\{mark_gather.w}")
+  // Mid scale-up (~40% total): whole icon has grown continuously (>160pt)
+  t.run_for(launch_intro_ms * 0.30)
+  let mark_mid = @ui.view_tree().unwrap().drawn().iter().find_first(fn(d) { d.id == mark_id }).unwrap()
+  assert_true(mark_mid.w > 160.0, msg="entire icon must keep scaling up continuously during loading (>160pt): w=\{mark_mid.w}")
+  // Later in load (~75% total): still growing (never freezes early at 400ms)
+  t.run_for(launch_intro_ms * 0.35)
+  let mark_late = @ui.view_tree().unwrap().drawn().iter().find_first(fn(d) { d.id == mark_id }).unwrap()
+  assert_true(mark_late.w > mark_mid.w + 40.0, msg="entire icon must keep expanding through slow loads: late=\{mark_late.w} vs mid=\{mark_mid.w}")
+  // Rest (>launch_intro_ms): settles cleanly dead-center at 56 * launch_rest_scale (100% symmetric, zero jump)
+  t.run_for(launch_intro_ms * 0.30)
+  let mark_rest = @ui.view_tree().unwrap().drawn().iter().find_first(fn(d) { d.id == mark_id }).unwrap()
+  let rest_side = 56.0 * launch_rest_scale
+  let rest_cx = (390.0 - rest_side) / 2.0
+  let rest_cy = (844.0 - rest_side) / 2.0
+  assert_true(
+    (mark_rest.w - rest_side).abs() < 0.01 &&
+    (mark_rest.x - rest_cx).abs() < 0.01 &&
+    (mark_rest.y - rest_cy).abs() < 0.01,
+    msg="brand mark must settle dead-center at \{rest_side}: w=\{mark_rest.w}, x=\{mark_rest.x} vs \{rest_cx}, y=\{mark_rest.y} vs \{rest_cy}",
+  )
+  let (_, exit0_x, exit0_y, _, _, _, _, _) = splash_hollow_eye_geom(390.0, 844.0, launch_rest_scale, 0.0)
+  assert_true(
+    (exit0_x - mark_rest.x).abs() < 0.01 && (exit0_y - mark_rest.y).abs() < 0.01,
+    msg="exit frame 0 must match centered loading mark to 0.01pt: exit=(\{exit0_x}, \{exit0_y}) vs mark=(\{mark_rest.x}, \{mark_rest.y})",
+  )
+  // Data arrives -> Home renders at full alpha=1.0 immediately (0 black flash, 0 fade-out, 0 ring/border) while the
+  // solid brand mark unmounts cleanly and the opaque borderless brand-silhouette mask sweeps past all 4 corners.
+  slow.set(false)
+  t.frame()
+  let mid_row = @ui.view_tree().unwrap().drawn().iter().find_first(fn(d) { d.words == "整理发布清单" }).unwrap()
+  let mid_ws = @ui.view_tree().unwrap().drawn().iter().find_first(fn(d) { d.words == "星火工作室" }).unwrap()
+  assert_eq(mid_row.alpha, 1.0, msg="Home must render at full alpha=1.0 immediately (zero black flash)")
+  assert_true(
+    @ui.view_tree().unwrap().drawn().iter().find_first(fn(d) { d.id == mark_id }) is None,
+    msg="solid brand mark must unmount on leave frame 0 (no semi-transparent wash over Home text)",
+  )
+  t.run_for(splash_leave_ms * 0.45)
+  assert_true(
+    @ui.view_tree().unwrap().drawn().iter().find_first(fn(d) { d.id == mark_id }) is None,
+    msg="no translucent mark over Home mid-leave (opaque borderless silhouette mask only)",
+  )
+  t.run_for(dmax(splash_leave_ms, first_reveal_fade_ms) + 20.0)
+  assert_true(
+    @ui.view_tree().unwrap().drawn().iter().find_first(fn(d) { d.id == mark_id }) is None,
+    msg="splash silhouette mask must unmount cleanly after splash_leave_ms",
+  )
+  let end_row = @ui.view_tree().unwrap().drawn().iter().find_first(fn(d) { d.words == "整理发布清单" }).unwrap()
+  let end_ws = @ui.view_tree().unwrap().drawn().iter().find_first(fn(d) { d.words == "星火工作室" }).unwrap()
+  assert_eq(end_row.alpha, 1.0, msg="Home alpha stays 1.0 after settle")
+  assert_eq(mid_row.y, end_row.y, msg="Home list rows must have exact 0pt displacement on handoff")
+  assert_true(mid_ws.y < end_ws.y, msg="top bar must glide cleanly downward into resting position")
+
+  // 3) Skeleton wait (past first_page_ms) -> real days arrive -> pure alpha fade with zero vertical displacement
+  new_run()
+  let skel = @signals.signal(true)
+  let t2_ref : Ref[@ui.Tester?] = Ref(None)
+  let src2 = first_slow_src(skel, [], fn() { t2_ref.val.map(fn(t) { t.time() }).unwrap_or(0.0) })
+  let t2 = @ui.Tester::new(fn(c) { view(c, src2) }, tree=app_tree(src2), w=390.0, h=844.0, platform=2)
+  t2_ref.val = Some(t2)
+  t2.run_for(first_page_ms + first_reveal_fade_ms + 50.0)
+  assert_false(@sfbase.first_page_waits.get(), msg="past first_page_ms, showing skeleton")
+  skel.set(false)
+  t2.frame()
+  let skel_mid = @ui.view_tree().unwrap().drawn().iter().find_first(fn(d) { d.words == "整理发布清单" }).unwrap()
+  assert_true(skel_mid.alpha > 0.0 && skel_mid.alpha < 1.0, msg="skeleton->days must show mid-fade alpha: \{skel_mid.alpha}")
+  t2.run_for(@motion.presence_in_ms + 20.0)
+  let skel_end = @ui.view_tree().unwrap().drawn().iter().find_first(fn(d) { d.words == "整理发布清单" }).unwrap()
+  assert_eq(skel_end.alpha, 1.0, msg="skeleton->days must reach 1.0 after presence_in_ms")
+  assert_eq(skel_mid.y, skel_end.y, msg="skeleton->days must have zero vertical displacement")
+
+  // 4) Symmetric twin-eye exit invariant: body stays dead-center horizontally (0 veer), body ink > 50% of viewport
+  // must be <= 2 frames at 60fps (no inverse-color flash), eye contours & cheeks stay strictly inside the body and
+  // disjoint from each other at every step, and lp=1.0 emits 0 shapes.
+  let vw = 390.0
+  let vh = 844.0
+  let screen_area = vw * vh
+  let frames = (splash_leave_ms / 16.6667).to_int()
+  for start_scale in [1.0, 2.5, 5.0] {
+    let mut heavy_frames = 0
+    for f in 0..<=frames {
+      let lp = dclamp(f.to_double() / frames.to_double(), 0.0, 1.0)
+      let (side, bx, by, lx, rx, ly, er, ccy) = splash_hollow_eye_geom(vw, vh, start_scale, lp)
+      let s = side / 32.0
+      assert_true((bx + side * 0.5 - vw * 0.5).abs() < 0.01, msg="mascot must stay dead-center horizontally at lp=\{lp}")
+      assert_true(
+        lx - er > bx && rx + er < bx + side && ly - er > by && ly + er < by + side,
+        msg="twin-eye contour must stay strictly inside body at lp=\{lp}",
+      )
+      assert_true(
+        ly + er < ccy - 1.245 * s && ccy + 1.245 * s < by + side,
+        msg="cheeks must stay strictly below eyes & inside body at lp=\{lp}",
+      )
+      let vis_w = dmax(0.0, dmin(vw, bx + side) - dmax(0.0, bx))
+      let vis_h = dmax(0.0, dmin(vh, by + side) - dmax(0.0, by))
+      let body_vis = vis_w * vis_h
+      let d = (rx - lx) * 0.5
+      let eye_area = if er <= d {
+        2.0 * splash_pi * er * er
+      } else {
+        let theta = @dmath.acos(dclamp(d / er, -1.0, 1.0))
+        2.0 * er * er * (splash_pi - theta + @dmath.sin(theta) * (d / er))
+      }
+      let eye_vis = dmin(body_vis, eye_area)
+      if (body_vis - eye_vis) / screen_area > 0.50 {
+        heavy_frames += 1
+      }
+    }
+    assert_true(
+      heavy_frames <= 2,
+      msg="body ink coverage >50% must be <=2 frames at 60fps (start_scale=\{start_scale}, got \{heavy_frames})",
+    )
+    assert_eq(
+      splash_hollow_eye_shapes(vw, vh, start_scale, 1.0, 0x141517FFL, "stillfail_mark_dark", true).length(),
+      0,
+      msg="hollow-eye exit must return 0 shapes at lp=1.0",
+    )
+    assert_eq(
+      splash_hollow_eye_bg_rects(vw, vh, start_scale, 1.0, 0x141517FFL).length(),
+      0,
+      msg="hollow-eye exit must return 0 bg rects at lp=1.0",
+    )
+    assert_eq(
+      splash_hollow_eye_cheek_rects(vw, vh, start_scale, 1.0, "stillfail_mark_dark", true).length(),
+      0,
+      msg="hollow-eye exit must return 0 cheek rects at lp=1.0",
+    )
+  }
+}
+
+///|
+test "D5: Android cold-start loading and exit stay locked at full display refresh rate with SDF frame-0 mark and bounded exit instances" {
+  // Custom 120Hz frame stepping test: return early under rate sweeps (`libs/ui/src/ui/AGENTS.md`).
+  if @ui.test_at_a_rate() {
+    return
+  }
+  new_run()
+  let accounts = @signals.signal(false, same=fn(a, b) { a == b })
+  let workspaces_ready = @signals.signal(false, same=fn(a, b) { a == b })
+  let chats_ready = @signals.signal(false, same=fn(a, b) { a == b })
+  let base = fixture("home")
+  let src : Source = {
+    ..base,
+    topic_read: fn(name, params) {
+      if name == "accounts" && !accounts.get() {
+        return { value: None, error: None, version: 0 }
+      }
+      if (name == "workspaces" || name == "prefs") && !workspaces_ready.get() {
+        return { value: None, error: None, version: 0 }
+      }
+      if (name == "chats" || name == "workspaceMarks" || name == "doing" || name == "lock" || name == "changelog") &&
+        !chats_ready.get() {
+        return { value: None, error: None, version: 0 }
+      }
+      base.topic(name, params).get().snapshot()
+    },
+  }
+  let t = @ui.Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2)
+  let t0 = t.time()
+  let dt = 1000.0 / 120.0
+  // Frame 0 uses pure SDF rects (zero path shapes, zero synchronous MB_PROG_PATH compile stall).
+  assert_eq(t.drawn_shapes().length(), 0, msg="Android frame-0 mark must use SDF rects, not path shapes")
+  assert_true(t.frame_perf().insts <= 10, msg="Android frame-0 insts must stay tiny: \{t.frame_perf().insts}")
+  let made0 = @ui.view_painted().made
+  // Starting phase (0..200ms): 0 paced frames, 0 paint rebuilds on pure Place-only scale.
+  for i in 1..<=24 {
+    t.frame_at(t0 + i.to_double() * dt)
+    assert_eq(t.frames_paced(), 0.0, msg="launch_intro Starting frame \{i} must not be throttled")
+  }
+  assert_eq(@ui.view_painted().made, made0, msg="launch_intro scale must not dirty Paint during Starting")
+  // Reading -> Stacked wait phase: 0 paced frames while loading animation runs.
+  accounts.set(true)
+  t.frame_at(t0 + 25.0 * dt)
+  workspaces_ready.set(true)
+  t.frame_at(t0 + 26.0 * dt)
+  for i in 27..<=110 {
+    t.frame_at(t0 + i.to_double() * dt)
+    assert_eq(t.frames_paced(), 0.0, msg="launch_intro Stacked frame \{i} must not be throttled")
+  }
+  // Exit phase: 0 paced frames and bounded instance overhead over resting Home.
+  chats_ready.set(true)
+  t.frame_at(t0 + 111.0 * dt)
+  let mut max_exit_insts = t.frame_perf().insts
+  for i in 112..<=145 {
+    t.frame_at(t0 + i.to_double() * dt)
+    assert_eq(t.frames_paced(), 0.0, msg="splash exit frame \{i} must not be throttled")
+    let insts = t.frame_perf().insts
+    if insts > max_exit_insts {
+      max_exit_insts = insts
+    }
+  }
+  let rest_insts = t.frame_perf().insts
+  assert_true(
+    max_exit_insts - rest_insts <= 250,
+    msg="hollow-eye exit overhead must stay <=250 insts over resting Home: max=\{max_exit_insts}, rest=\{rest_insts}",
+  )
+}

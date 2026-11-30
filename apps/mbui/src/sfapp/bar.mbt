@@ -2298,9 +2298,11 @@ fn bar_glass_node(v : @view.View, src : Source, ws : () -> Workspace?) -> Unit {
     },
   )
   v.box(fn(b) {
+    let bar_reveal = first_reveal_progress_node(b)
     b
     .over(Is(true))
-    .alpha(By(fn() { if @sfbase.first_page_waits.get() { 0.0 } else { 1.0 } }))
+    .alpha(By(fn() { if @sfbase.first_page_waits.get() { 0.0 } else { 0.45 + 0.55 * bar_reveal() } }))
+    .offset(By(fn() { (0.0, 14.0 * (1.0 - bar_reveal())) }))
     .hides(By(fn() { @sfbase.first_page_waits.get() }))
     .padding(By(fn() { (bar_inset_edge, 0.0, bar_inset_edge, bar_inset_edge + nav_foot()) }))
     .presses(By(fn() {

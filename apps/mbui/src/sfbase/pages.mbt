@@ -1659,6 +1659,8 @@ pub let restart_interrupted_gone : @sf.LiveMap[String, Bool] = @sf.LiveMap::new(
 /// toast's count goes on, as before it was here).
 pub fn reset() -> Unit {
   restart_interrupted_gone.clear()
+  workspace_stations_known.clear()
+  workspaces_made.val = None
   app.nav.clear_side_tables()
   app.nav = new_nav()
   chat_remote_caps_reset()

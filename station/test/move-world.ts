@@ -51,6 +51,8 @@ export type Station = {
   /// The holds of its self-update now (updates/holds.ts, its own here); a move of an account that never ends.
   holds: number;
   profileHangs?: boolean;
+  /// Whether its machine's own logins are signed in (none: they are).
+  machineSignedIn?: boolean;
   /// Called as its config.json is written by a module (a setting taken).
   onUpdate?: () => void;
   /// Waited for before a hand-over's files are placed here (each placing, its index's path): a placing that takes long.
@@ -182,6 +184,7 @@ export function world(ids: string[] = [A, B], o: { answerMs?: boolean; packMost?
           stopNamed: async (s, n) => void (st.jobs = st.jobs.filter((j) => !(j.session === s && j.name === n))),
         },
         profiles: () => rig.raw.profiles,
+        machineSignedIn: () => st.machineSignedIn !== false,
         moveProfile: async (pid, to) => {
           if (st.profileHangs) return await new Promise<never>(() => {});
           const p = rig.raw.profiles.find((x: Json) => x.id === pid);

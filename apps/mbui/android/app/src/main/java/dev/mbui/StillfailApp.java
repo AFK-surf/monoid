@@ -19,6 +19,7 @@ public final class StillfailApp extends Application {
         super.onCreate();
         app = this;
         Reports.restoreLastWorkspace(this);
+        Reports.restoreLastListQuery(this);
         Crashes.install(this);
         coreAhead();
         MemoryWatch.start(this);

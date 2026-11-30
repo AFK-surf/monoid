@@ -108,3 +108,21 @@ test "a list flung gently, its rows moved by their header: drawn at every frame 
   assert_true(!list_heads.is_empty(), msg="the list said by its group's header")
   assert_eq(rates.filter(fn(r) { r > 0.0 }), [])
 }
+
+///|
+test "a finite eased motion (drawn_while): drawn at every display frame even through slow ease-in/out tails" {
+  let rates = paced_by(n=24, fn(v) {
+    let end = v.cause_at() + 900.0
+    v.scale(
+      By(fn() {
+        let now = v.drawn_while(fn(at) { at < end })
+        let u = dclamp((now - (end - 900.0)) / 900.0, 0.0, 1.0)
+        // Smoothstep ease-in/out whose instantaneous edge velocity passes through 0 at both ends.
+        1.0 + 0.15 * (u * u * (3.0 - 2.0 * u))
+      }),
+      about=At(0.5, 0.5),
+    )
+    |> ignore
+  })
+  assert_eq(rates.filter(fn(r) { r > 0.0 }), [])
+}

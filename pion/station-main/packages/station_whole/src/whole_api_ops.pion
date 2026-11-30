@@ -189,6 +189,7 @@ pub struct WholeApiRuntimePort {
   pub put_archive_policy : (Option[String], String, String, String, Int64) -> Result[Unit, station_api::ApiError]
   pub mut get_entry_card : (Int64, Int64) -> Result[Option[(String, Option[base_codec::Json])], station_api::ApiError]
   pub mut close_card_atomic : (Int64, Int64, String, String, Int64) -> Result[(Bool, Option[String]), station_api::ApiError]
+  pub mut enqueue_password_card_outcome : (Int64, String, String, String) -> Result[Unit, station_api::ApiError]
   pub set_read : (String, Int64, Int64, Int64) -> Result[Int64, station_api::ApiError]
   pub set_chat_hidden : (String, Int64, Bool) -> Result[Unit, station_api::ApiError]
   pub set_chat_muted : (String, Int64, Bool) -> Result[Unit, station_api::ApiError]
@@ -343,6 +344,9 @@ pub fn WholeApiRuntimePort::in_memory() -> WholeApiRuntimePort {
       }
       closed_cards_mem.set(k, true)
       Ok((true, None))
+    },
+    enqueue_password_card_outcome: fn(_tid : Int64, _ts : String, _agent : String, _outcome : String) -> Result[Unit, station_api::ApiError] {
+      Ok(())
     },
     set_read: fn(viewer : String, tid : Int64, n : Int64, _now : Int64) -> Result[Int64, station_api::ApiError] {
       let k = viewer + "|" + tid.to_string()
@@ -859,6 +863,18 @@ pub fn WholeApiRuntimePort::production(
         Err(e) => Err(station_api::ApiError::new(500, e.message))
       }
     },
+    enqueue_password_card_outcome: fn(tid : Int64, ts : String, agent : String, outcome_json : String) -> Result[Unit, station_api::ApiError] {
+      let st = match whole_store.require_open() {
+        Ok(s) => s
+        Err(e) => return Err(station_api::ApiError::new(503, e))
+      }
+      match st.db.tx(fn(txdb : sql_db::Db) -> Result[String, sql_db::SqlError] {
+        station_store::enqueue_card_outcome(txdb, tid, ts, agent, "password", true, outcome_json, dedup=true)
+      }) {
+        Ok(_) => Ok(())
+        Err(e) => Err(station_api::ApiError::new(500, e.message))
+      }
+    },
     close_card_atomic: fn(tid : Int64, entry_n : Int64, viewer : String, option : String, now_ms : Int64) -> Result[(Bool, Option[String]), station_api::ApiError] {
       let st = match whole_store.require_open() {
         Ok(s) => s
@@ -886,7 +902,7 @@ pub fn WholeApiRuntimePort::production(
           Err(e) => return Err(e)
         }
         match txdb.first(
-          "SELECT 1 AS x FROM entries e WHERE e.thread = ?1 AND e.n > ?2 AND e.kind = 'message' AND (e.card IS NOT NULL OR e.options IS NOT NULL) AND NOT (CASE WHEN e.card IS NULL OR NOT json_valid(e.card) THEN 0 ELSE COALESCE(json_extract(e.card, '$.type') = 'login' OR json_type(e.card, '$.vault') = 'object' OR json_type(e.card, '$.adb') = 'object' OR json_type(e.card, '$.rig') = 'object' OR json_type(e.card, '$.signin') = 'object', 0) END) LIMIT 1",
+          "SELECT 1 AS x FROM entries e WHERE e.thread = ?1 AND e.n > ?2 AND e.kind = 'message' AND (e.card IS NOT NULL OR e.options IS NOT NULL) AND NOT (CASE WHEN e.card IS NULL OR NOT json_valid(e.card) THEN 0 ELSE COALESCE(json_extract(e.card, '$.type') = 'login' OR json_type(e.card, '$.vault') = 'object' OR json_type(e.card, '$.adb') = 'object' OR json_type(e.card, '$.rig') = 'object' OR json_type(e.card, '$.signin') = 'object' OR json_type(e.card, '$.password') = 'object', 0) END) LIMIT 1",
           [sql_db::int64_to_json(tid), sql_db::int64_to_json(entry_n)],
         ) {
           Ok(Some(_)) => return Ok((false, None))

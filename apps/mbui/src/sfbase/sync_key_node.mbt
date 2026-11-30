@@ -17,6 +17,7 @@ pub fn sync_key_node(
   mark : Double,
   syncing : () -> String?,
   delay_ms? : Double = @sf.later_ms,
+  grace_until? : () -> Double = fn() { 0.0 },
   loc~ : SourceLoc,
 ) -> Unit {
   parent.box(made_for=loc, fn(k) {
@@ -47,12 +48,13 @@ pub fn sync_key_node(
         back.put(0.0)
         ticked.put(0.0)
         // (a time nothing waits for, as a toast's on screen: what is idle is idle while it goes on; delay_ms <= 0 shows immediately)
-        if delay_ms <= 0.0 {
+        let wait_ms = @sf.dmax(delay_ms, grace_until() - at)
+        if wait_ms <= 0.0 {
           waited.set(true)
           seen.set(true)
         } else {
           off_wait.val = k.at_moment(
-            at + delay_ms,
+            at + wait_ms,
             fn() {
               waited.set(true)
               seen.set(true)

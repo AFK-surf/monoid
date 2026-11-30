@@ -66,17 +66,59 @@ pub struct SyncLandingFs {
 pub fn SyncLandingFs::live(sep : String = "/") -> SyncLandingFs {
   SyncLandingFs::{
     sep: sep,
-    mkdir_p: station_sys::mkdir_p,
+    mkdir_p: fn(dir : String) -> Bool {
+      // Anchor at `<data>/run` (parent of `landing` when `dir` is `<run>/landing/<pid>`) via
+      // dirfd `ensure_dir_mode_under_nofollow(..., 0700)` — never path-based `mkdir_p` 0755!
+      let parent = nodepath::dirname(sep, dir)
+      let base = nodepath::basename(sep, dir)
+      if parent.length() == 0 || base.length() == 0 || base == "." || base == ".." {
+        return false
+      }
+      let grand = nodepath::dirname(sep, parent)
+      let parent_base = nodepath::basename(sep, parent)
+      if parent_base == "landing" && grand.length() > 0 && grand != parent {
+        match station_sys::ensure_dir_mode_under_nofollow(grand, nodepath::join(sep, ["landing", base]), 448) {
+          Ok(_) => true
+          Err(_) => false
+        }
+      } else {
+        match station_sys::ensure_dir_mode_under_nofollow(parent, base, 448) {
+          Ok(_) => true
+          Err(_) => false
+        }
+      }
+    },
     is_symlink: fn(path : String) -> Bool {
       match station_sys::readlink(path) {
         Some(_) => true
         None => false
       }
     },
-    create_excl_nofollow: station_sys::create_excl_open_under_nofollow,
+    create_excl_nofollow: fn(root : String, rel : String, mode : Int) -> Result[Int64, Int] {
+      // When `root` is `<run>/landing/<pid>`, anchor at trusted `<run>` with rel `landing/<pid>/<file>`!
+      let parent = nodepath::dirname(sep, root)
+      let base = nodepath::basename(sep, root)
+      let grand = nodepath::dirname(sep, parent)
+      let parent_base = nodepath::basename(sep, parent)
+      if parent_base == "landing" && grand.length() > 0 && grand != parent {
+        station_sys::create_excl_open_under_nofollow(grand, nodepath::join(sep, ["landing", base, rel]), mode)
+      } else {
+        station_sys::create_excl_open_under_nofollow(root, rel, mode)
+      }
+    },
     pwrite: station_sys::file_pwrite,
     close_handle: station_sys::file_rw_close,
-    unlink_nofollow: station_sys::unlink_under_nofollow,
+    unlink_nofollow: fn(root : String, rel : String) -> Result[Unit, Int] {
+      let parent = nodepath::dirname(sep, root)
+      let base = nodepath::basename(sep, root)
+      let grand = nodepath::dirname(sep, parent)
+      let parent_base = nodepath::basename(sep, parent)
+      if parent_base == "landing" && grand.length() > 0 && grand != parent {
+        station_sys::unlink_under_nofollow(grand, nodepath::join(sep, ["landing", base, rel]))
+      } else {
+        station_sys::unlink_under_nofollow(root, rel)
+      }
+    },
   }
 }
 
@@ -407,6 +449,9 @@ pub fn validate_relative_transfer_parts(
       let c = b[i].to_int() & 0xFF
       if c == 0 {
         return Err("file path contains NUL byte")
+      }
+      if c < 32 || c == 127 {
+        return Err("file path contains illegal control character")
       }
       if is_windows && c == 58 {
         return Err("file path must be relative, without . or ..")
@@ -1519,6 +1564,7 @@ pub fn RemoteHost::handle_peer_request(
   request : base_codec::Json,
   incoming_bytes : Option[Bytes],
   on_done : (Result[HandleResult, RpcError]) -> Unit,
+  recheck_peer_auth~ : Option[(String, String, String, base_codec::Json) -> Result[Unit, String]] = None,
 ) -> Unit {
   if self.closed {
     on_done(Err(RpcError::actor_closed()))
@@ -1595,6 +1641,19 @@ pub fn RemoteHost::handle_peer_request(
                   (self.ports.unlink_landed_async)(landed_path, fn() -> Unit { () })
                   on_done(Err(RpcError::actor_closed()))
                   return
+                }
+                match recheck_peer_auth {
+                  Some(recheck) => {
+                    match recheck(workspace, peer, method, asked) {
+                      Err(auth_err) => {
+                        (self.ports.unlink_landed_async)(landed_path, fn() -> Unit { () })
+                        on_done(Err(RpcError::simple(auth_err)))
+                        return
+                      }
+                      Ok(_) => ()
+                    }
+                  }
+                  None => ()
                 }
                 self.active_landed.set(counter, landed_path)
                 let with_landed = json_obj_set_key(asked, "landed", base_codec::json_str(landed_path))

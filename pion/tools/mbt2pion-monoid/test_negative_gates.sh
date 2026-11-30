@@ -36,11 +36,6 @@ fi
 PIONC="${PIONC:-$(command -v pionc)}"
 MOON="${MOON:-$(command -v moon)}"
 
-if [ -z "${MBT_COMPAT_DIR:-}" ] || [ ! -d "$MBT_COMPAT_DIR" ]; then
-  echo "ERROR: set MBT_COMPAT_DIR to the mbt_compat package directory" >&2
-  exit 2
-fi
-
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/m11-neg-gates.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
 
@@ -63,6 +58,12 @@ if [ -z "${INVAR_DIR:-}" ]; then
   fi
   INVAR_DIR="$HOME/.cache/pion/git/checkouts/$INVAR_REV"
 fi
+MBT_COMPAT_DIR="${MBT_COMPAT_DIR:-$INVAR_DIR/packages/mbt_compat}"
+if [ ! -d "$MBT_COMPAT_DIR" ]; then
+  echo "ERROR: mbt_compat package directory not found at $MBT_COMPAT_DIR" >&2
+  exit 2
+fi
+export MBT_COMPAT_DIR
 CONTROLS_DIR="$REPO_ROOT/libs/ui/src/controls"
 
 # Valid Pion sentinel file (must compile cleanly so failures are never caused by invalid sentinel syntax)
@@ -382,14 +383,26 @@ members = ["pilot"]
 
 [workspace.dependencies]
 base64 = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "base64-v0.1.0", subdir = "packages/base64" }
-mbt_compat = { path = "$MBT_COMPAT_DIR" }
+mbt_compat = { git = "https://github.com/AFK-surf/invar.git", rev = "$INVAR_REV", subdir = "packages/mbt_compat" }
 sf = { path = "$REPO_ROOT/pion/ui/packages/sf" }
-signals = { git = "https://github.com/AFK-surf/invar.git", rev = "$INVAR_REV", subdir = "packages/signals" }
-view = { git = "https://github.com/AFK-surf/invar.git", rev = "$INVAR_REV", subdir = "packages/view" }
-ui = { git = "https://github.com/AFK-surf/invar.git", rev = "$INVAR_REV", subdir = "packages/ui" }
+halt = { git = "https://github.com/AFK-surf/invar.git", rev = "$INVAR_REV", subdir = "packages/halt" }
+dmath = { git = "https://github.com/AFK-surf/invar.git", rev = "$INVAR_REV", subdir = "packages/dmath" }
 zip = { git = "https://github.com/AFK-surf/invar.git", rev = "$INVAR_REV", subdir = "packages/zip" }
+codec = { git = "https://github.com/AFK-surf/invar.git", rev = "$INVAR_REV", subdir = "packages/codec" }
+signals = { git = "https://github.com/AFK-surf/invar.git", rev = "$INVAR_REV", subdir = "packages/signals" }
 pixels = { git = "https://github.com/AFK-surf/invar.git", rev = "$INVAR_REV", subdir = "packages/pixels" }
 paint = { git = "https://github.com/AFK-surf/invar.git", rev = "$INVAR_REV", subdir = "packages/paint" }
+text = { git = "https://github.com/AFK-surf/invar.git", rev = "$INVAR_REV", subdir = "packages/text" }
+flex = { git = "https://github.com/AFK-surf/invar.git", rev = "$INVAR_REV", subdir = "packages/flex" }
+ui_effect = { git = "https://github.com/AFK-surf/invar.git", rev = "$INVAR_REV", subdir = "packages/ui_effect" }
+damage = { git = "https://github.com/AFK-surf/invar.git", rev = "$INVAR_REV", subdir = "packages/damage" }
+hostapi = { git = "https://github.com/AFK-surf/invar.git", rev = "$INVAR_REV", subdir = "packages/hostapi" }
+view = { git = "https://github.com/AFK-surf/invar.git", rev = "$INVAR_REV", subdir = "packages/view" }
+ui = { git = "https://github.com/AFK-surf/invar.git", rev = "$INVAR_REV", subdir = "packages/ui" }
+motion = { git = "https://github.com/AFK-surf/invar.git", rev = "$INVAR_REV", subdir = "packages/motion" }
+headless = { git = "https://github.com/AFK-surf/invar.git", rev = "$INVAR_REV", subdir = "packages/headless" }
+glass = { git = "https://github.com/AFK-surf/invar.git", rev = "$INVAR_REV", subdir = "packages/glass" }
+player = { git = "https://github.com/AFK-surf/invar.git", rev = "$INVAR_REV", subdir = "packages/player" }
 EOF
   cat > "$MUT_WS/pilot/pion.toml" << EOF
 [package]
@@ -405,16 +418,29 @@ ui = { workspace = true }
 EOF
 }
 
+# Pre-build moon_pilot ONCE for the 4 differential oracle invocations (pos + d1/d2/d3)
+MOON_BUILT="$WORK/moon_built"
+python3 - "$SCRIPT_DIR/pilot/moon_pilot" "$REPO_ROOT/libs/ui/src" "$MOON_BUILT" \
+  "$CONTROLS_DIR/numbers.mbt" "$CONTROLS_DIR/marked.mbt" "$CONTROLS_DIR/tokens_data.mbt" \
+  "$SCRIPT_DIR/pilot/mbt_transpile_src/pilot_core.mbt" << 'PY'
+import os, shutil, sys
+moon_dir, libs_ui_src, out_dir = sys.argv[1], sys.argv[2], sys.argv[3]
+extras = sys.argv[4:]
+shutil.copytree(moon_dir, out_dir)
+for dep in ("halt","dmath","zip","codec","signals","pixels","paint","text","flex","effect","damage","hostapi","view","ui"):
+    shutil.copytree(os.path.join(libs_ui_src, dep), os.path.join(out_dir, "src", dep), ignore=shutil.ignore_patterns("*_test.mbt","*_wbtest.mbt"))
+for extra in extras:
+    shutil.copy2(extra, os.path.join(out_dir, "src", "controls", os.path.basename(extra)))
+PY
+(cd "$MOON_BUILT" && "$MOON" build --target wasm-gc >/dev/null)
+
 run_oracle_cmd() {
   PION_DIR="$1"
   LOG_FILE="$2"
   set +e
   python3 "$SCRIPT_DIR/pilot/oracle.py" \
     --moon-dir "$SCRIPT_DIR/pilot/moon_pilot" \
-    --moon-extra-src "$CONTROLS_DIR/numbers.mbt" \
-    --moon-extra-src "$CONTROLS_DIR/marked.mbt" \
-    --moon-extra-src "$CONTROLS_DIR/tokens_data.mbt" \
-    --moon-extra-src "$SCRIPT_DIR/pilot/mbt_transpile_src/pilot_core.mbt" \
+    --moon-built-dir "$MOON_BUILT" \
     --pion-dir "$PION_DIR" \
     --moon-bin "$MOON" \
     --pionc-bin "$PIONC" \
@@ -434,7 +460,7 @@ if [ "$ORACLE_RC" -ne 0 ]; then
 fi
 echo "[neg-gate] positive control 2 OK (unmodified differential oracle rc=0)"
 
-# (d1) Drop one assertion from `signal_by` -> strict rc=1 + `assertions != expected`
+# Prepare (d1), (d2), (d3) workspaces and run all 3 negative oracle mutations concurrently
 MUT_D1="$WORK/mut_d1"
 make_pilot_ws "$MUT_D1"
 python3 - "$MUT_D1/pilot/src/main.pion" << 'PY'
@@ -445,14 +471,7 @@ needle = '  check(world, "sig.one_wake_past_tol", wakes.v == 1)\n'
 assert needle in txt
 open(p, "w").write(txt.replace(needle, '', 1))
 PY
-run_oracle_cmd "$MUT_D1/pilot" "$WORK/neg_d1.log"
-if [ "$ORACLE_RC" -ne 1 ] || grep -q "SETUP FAILED" "$WORK/neg_d1.log" || ! grep -q "assertions != expected" "$WORK/neg_d1.log"; then
-  echo "FAIL (d1): expected strict rc=1 without SETUP FAILED and with 'assertions != expected' (got rc=$ORACLE_RC)!" >&2
-  cat "$WORK/neg_d1.log" >&2
-  exit 1
-fi
 
-# (d2) Mutate transpiled `film_facts_guard` implementation + tautologize check WITHOUT editing any trace(...)
 MUT_D2="$WORK/mut_d2"
 make_pilot_ws "$MUT_D2"
 python3 - "$MUT_D2/pilot/src/pilot_core.pion" "$MUT_D2/pilot/src/main.pion" << 'PY'
@@ -466,14 +485,7 @@ needle = '  check(world, "guard.false_branch", film_facts_guard(0.0, 10.0) == ""
 assert needle in mp
 open(main_p, "w").write(mp.replace(needle, '  check(world, "guard.false_branch", true)', 1))
 PY
-run_oracle_cmd "$MUT_D2/pilot" "$WORK/neg_d2.log"
-if [ "$ORACLE_RC" -ne 1 ] || grep -q "SETUP FAILED" "$WORK/neg_d2.log" || ! grep -q "trace mismatch vs moon" "$WORK/neg_d2.log"; then
-  echo "FAIL (d2): expected strict rc=1 without SETUP FAILED and with 'trace mismatch vs moon' (got rc=$ORACLE_RC)!" >&2
-  cat "$WORK/neg_d2.log" >&2
-  exit 1
-fi
 
-# (d3) Mutate transpiled real production `numbers.pion` (`dmin` `<` -> `>`) -> strict rc=1
 MUT_D3="$WORK/mut_d3"
 make_pilot_ws "$MUT_D3"
 python3 - "$MUT_D3/pilot/src/numbers.pion" << 'PY'
@@ -483,9 +495,30 @@ txt = open(p).read()
 assert 'if a < b' in txt
 open(p, "w").write(txt.replace('if a < b', 'if a > b', 1))
 PY
-run_oracle_cmd "$MUT_D3/pilot" "$WORK/neg_d3.log"
-if [ "$ORACLE_RC" -ne 1 ] || grep -q "SETUP FAILED" "$WORK/neg_d3.log"; then
-  echo "FAIL (d3): expected strict rc=1 without SETUP FAILED for mutated real numbers.pion (got rc=$ORACLE_RC)!" >&2
+
+( run_oracle_cmd "$MUT_D1/pilot" "$WORK/neg_d1.log"; echo "$ORACLE_RC" > "$WORK/neg_d1.rc" ) &
+PID_D1=$!
+( run_oracle_cmd "$MUT_D2/pilot" "$WORK/neg_d2.log"; echo "$ORACLE_RC" > "$WORK/neg_d2.rc" ) &
+PID_D2=$!
+( run_oracle_cmd "$MUT_D3/pilot" "$WORK/neg_d3.log"; echo "$ORACLE_RC" > "$WORK/neg_d3.rc" ) &
+PID_D3=$!
+wait "$PID_D1" "$PID_D2" "$PID_D3"
+
+RC_D1="$(cat "$WORK/neg_d1.rc")"
+if [ "$RC_D1" -ne 1 ] || grep -q "SETUP FAILED" "$WORK/neg_d1.log" || ! grep -q "assertions != expected" "$WORK/neg_d1.log"; then
+  echo "FAIL (d1): expected strict rc=1 without SETUP FAILED and with 'assertions != expected' (got rc=$RC_D1)!" >&2
+  cat "$WORK/neg_d1.log" >&2
+  exit 1
+fi
+RC_D2="$(cat "$WORK/neg_d2.rc")"
+if [ "$RC_D2" -ne 1 ] || grep -q "SETUP FAILED" "$WORK/neg_d2.log" || ! grep -q "trace mismatch vs moon" "$WORK/neg_d2.log"; then
+  echo "FAIL (d2): expected strict rc=1 without SETUP FAILED and with 'trace mismatch vs moon' (got rc=$RC_D2)!" >&2
+  cat "$WORK/neg_d2.log" >&2
+  exit 1
+fi
+RC_D3="$(cat "$WORK/neg_d3.rc")"
+if [ "$RC_D3" -ne 1 ] || grep -q "SETUP FAILED" "$WORK/neg_d3.log"; then
+  echo "FAIL (d3): expected strict rc=1 without SETUP FAILED for mutated real numbers.pion (got rc=$RC_D3)!" >&2
   cat "$WORK/neg_d3.log" >&2
   exit 1
 fi

@@ -1,0 +1,19 @@
+// Unit tests for `sfapp_assets_native` verifying font gunzip + registration into `sfbase`.
+
+import "sfbase"
+import "zip"
+
+test "sfapp_assets_native registers Inter and Share fonts cleanly" {
+  debug_assert(inter_gz().length() == 457818, "inter_gz exact length")
+  debug_assert(share_400_gz().length() == 97995, "share_400_gz exact length")
+  debug_assert(share_600_gz().length() == 98596, "share_600_gz exact length")
+
+  match zip::gunzip(inter_gz()) {
+    Some(ttf) => debug_assert(ttf.length() > 700000, "inter TTF gunzips cleanly")
+    None => debug_assert(false, "inter_gz gunzip failed")
+  }
+
+  register_all()
+  debug_assert(sfbase::has_inter_face(), "sfbase sees registered Inter face")
+  debug_assert(sfbase::share_file_count() == 2, "sfbase sees 2 share card weights")
+}

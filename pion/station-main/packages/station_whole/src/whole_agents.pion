@@ -400,6 +400,8 @@ pub struct WholeAgents {
   pub mut session_history_fn : Option[(String, Int, Int, Int) -> Result[String, String]]
   held_posts : Map[String, Array[(String, base_codec::Json)]]
   mut held_counter : Int64
+  pub mut busy_timeout_restore_failures : Int
+  pub mut last_busy_timeout_restore_error : Option[String]
 }
 
 /// Pure dependency-injected `WholeAgents` constructor (no OS FFI references).
@@ -493,6 +495,8 @@ pub fn WholeAgents::new_with_deps(
     session_history_fn: None,
     held_posts: Map::new(),
     held_counter: 0L,
+    busy_timeout_restore_failures: 0,
+    last_busy_timeout_restore_error: None,
   }
 }
 
@@ -1699,6 +1703,7 @@ pub fn WholeAgents::archive_session(
     let (sk, dropped_ids, ended_signins) = archived_entries[i]
     let _ = self.revoke_session_token(sk)
     purge_vault_mem_for_archived_session(whole_store, sk, dropped_ids)
+    archive_passwords_for_session(whole_store, sk, now_ms / 1000L)
     match self.on_session_archived_dsb {
       Some(f) => f(sk, ended_signins, now_ms)
       None => ()
@@ -1757,6 +1762,7 @@ pub fn WholeAgents::delete_session(
     Err(e) => return Err("delete_session failed: " + e.message)
   }
   let _ = self.revoke_session_token(key)
+  archive_passwords_for_session(whole_store, key, 0L)
   let _ = self.hub.actors.remove(key)
   let _ = self.session_runtimes.remove(key)
   if deleted {
@@ -2234,6 +2240,10 @@ fn WholeAgents::adopted_db_path(self : WholeAgents) -> String {
 
 /// Close the independent `<data_dir>/run/adopted-runners.db` handle cleanly on handover or shutdown
 /// and forbid lazy reopen afterwards so the predecessor never re-opens WAL during handover exit.
+pub fn WholeAgents::is_adopted_db_open(self : WholeAgents) -> Bool {
+  self.adopted_db is Some(_)
+}
+
 pub fn WholeAgents::close_adopted_db(self : WholeAgents) -> Unit {
   self.adopted_db_closed = true
   match self.adopted_db {
@@ -7062,11 +7072,16 @@ fn WholeAgents::build_domain_handlers(
     None => base.browser
   }
 
+  let password_handler = fn(session : String, tool : String, args : base_codec::Json) -> station_tools::ToolReply {
+    handle_password_mcp_tool(whole_store, session, tool, args, home_ws, now_ms, events_opt=eff_vault_deps.events)
+  }
+
   station_tools::DomainHandlers::{
     chat: chat_handler,
     job: job_handler,
     remote: remote_handler,
     secret: secret_handler,
+    password: password_handler,
     device: device_handler,
     screen: screen_handler,
     browser: browser_handler,
@@ -8002,4 +8017,226 @@ pub fn WholeAgents::fetch_deferred_file_for_session(
     Ok(())
   })
   Ok(local_path)
+}
+
+/// Validates a `/mcp` `chat_state` payload using the exact same rules as `WholeAgents`
+/// (`parse_turn_declared`, `need_human` visible-question/card check) and atomically persists
+/// `turns.{declared,wait_seconds,wait_for,need,about_ts,wait_watch}` + `sessions.running`
+/// in an immediate SQLite transaction. Returns `Err((is_busy, message))` on failure.
+pub fn WholeAgents::validate_and_persist_turn_state(
+  self : WholeAgents,
+  st : station_store::Store,
+  session : String,
+  turn_id : String,
+  args : base_codec::Json,
+  caller_ws : String,
+  home_ws : String,
+  deadline_ms : Int64 = 0L,
+) -> Result[Unit, (Bool, String)] {
+  let kind = match mcp_arg_str(args, "kind") {
+    Some(k) => k
+    None => return Err((false, "kind is required"))
+  }
+  if kind == "need_decision" {
+    return Err(
+      (
+        false,
+        "need_decision is posted with chat_post: the question in the text, its options in a card; then the turn ends need_human",
+      ),
+    )
+  }
+  let decl = match parse_turn_declared(kind, args, has_active_watch=self.has_active_watch_job(session)) {
+    Ok(d) => d
+    Err(e) => return Err((false, e))
+  }
+  let state_tid = match resolve_scoped_thread_id(st, session, mcp_arg_str(args, "to"), caller_ws, home_ws) {
+    Ok(id) => id
+    Err(_) => 0L
+  }
+  let about_ts_opt : Option[String] = match mcp_arg_str(args, "about") {
+    Some(s) => {
+      let tr = s.trim()
+      if tr.length() > 0 { Some(tr) } else { None }
+    }
+    None => None
+  }
+  match decl {
+    station_sessions::TurnDeclared::NeedHuman(_) => {
+      if kind != "block" {
+        let candidate_tids : Array[Int64] = match st.session_thread_ids(session, limit=64) {
+          Ok(ids) => ids
+          Err(_) => []
+        }
+        if state_tid > 0L {
+          let mut seen = false
+          for i in 0..<candidate_tids.length() {
+            if candidate_tids[i] == state_tid {
+              seen = true
+              break
+            }
+          }
+          if !seen {
+            candidate_tids.push(state_tid)
+          }
+        }
+        match about_ts_opt {
+          Some(ats) => {
+            let mut found_msg = false
+            for i in 0..<candidate_tids.length() {
+              match st.is_own_visible_asking_message(session, candidate_tids[i], ats) {
+                Ok(true) => {
+                  found_msg = true
+                  break
+                }
+                _ => ()
+              }
+            }
+            if !found_msg {
+              return Err(
+                (
+                  false,
+                  "about must be the ts of your own visible question message in one of your conversations (or leave it out), got " +
+                  ats,
+                ),
+              )
+            }
+          }
+          None => {
+            let mut has_card = false
+            for i in 0..<candidate_tids.length() {
+              match st.has_pending_card(candidate_tids[i]) {
+                Ok(true) => {
+                  has_card = true
+                  break
+                }
+                _ => ()
+              }
+            }
+            if !has_card {
+              return Err((false, NEED_VISIBLE_QUESTION))
+            }
+          }
+        }
+      }
+    }
+    _ => ()
+  }
+  let (decl_str, wait_secs_j, wait_for_j, need_j, wait_watch_j, is_waiting) = match decl {
+    station_sessions::TurnDeclared::AllDone(d) => (
+      "all_done",
+      base_codec::json_null(),
+      base_codec::json_null(),
+      base_codec::json_str(d),
+      base_codec::json_null(),
+      false,
+    )
+    station_sessions::TurnDeclared::NeedHuman(nd) => (
+      kind,
+      base_codec::json_null(),
+      base_codec::json_null(),
+      base_codec::json_str(nd),
+      base_codec::json_null(),
+      false,
+    )
+    station_sessions::TurnDeclared::Waiting(wf, secs, watch) => (
+      "waiting",
+      if secs > 0 { base_codec::json_int(secs) } else { base_codec::json_null() },
+      base_codec::json_str(wf),
+      base_codec::json_null(),
+      base_codec::json_int(if watch { 1 } else { 0 }),
+      true,
+    )
+    station_sessions::TurnDeclared::None => (
+      "none",
+      base_codec::json_null(),
+      base_codec::json_null(),
+      base_codec::json_null(),
+      base_codec::json_null(),
+      false,
+    )
+  }
+  let about_ts_j = match about_ts_opt {
+    Some(s) => base_codec::json_str(s)
+    None => base_codec::json_null()
+  }
+  // Read & save original `PRAGMA busy_timeout` before switching to 0 so SQLite lock contention
+  // immediately surfaces `SQLITE_BUSY` (`StateWriteBusy`) for `ActorsHost` async retry without
+  // blocking the main event loop, then restore the exact saved value on exit.
+  let saved_busy_ms = match st.db.first("PRAGMA busy_timeout", []) {
+    Ok(Some(row)) => match row.get("timeout") {
+      Some(base_codec::Json::Num(n, _)) => n.to_int()
+      _ => match row.get("busy_timeout") {
+        Some(base_codec::Json::Num(n, _)) => n.to_int()
+        _ => 5000
+      }
+    }
+    Ok(None) => 5000
+    Err(e) => return Err((sql_db::is_busy(e), "failed to read busy_timeout: " + e.message))
+  }
+  match st.db.exec("PRAGMA busy_timeout = 0") {
+    Ok(_) => ()
+    Err(e) => return Err((sql_db::is_busy(e), "failed to set busy_timeout=0: " + e.message))
+  }
+  let tx_res = st.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    if deadline_ms > 0L && host_shim::now_ms() >= deadline_ms {
+      return Err(sql_db::SqlError::{ code: 0, message: "stateWrite deadline exceeded before commit" })
+    }
+    match t.run(
+      "UPDATE turns SET declared = ?1, wait_seconds = ?2, wait_for = ?3, need = ?4, about_ts = ?5, wait_watch = ?6 WHERE id = ?7 AND session_key = ?8 AND ended_at IS NULL",
+      [
+        base_codec::json_str(decl_str),
+        wait_secs_j,
+        wait_for_j,
+        need_j,
+        about_ts_j,
+        wait_watch_j,
+        base_codec::json_str(turn_id),
+        base_codec::json_str(session),
+      ],
+    ) {
+      Ok(changed) => {
+        if changed <= 0 {
+          return Err(sql_db::SqlError::{ code: 0, message: "no matching active turn row for " + turn_id })
+        }
+      }
+      Err(e) => return Err(e)
+    }
+    match t.run(
+      "UPDATE sessions SET running = ?1 WHERE key = ?2",
+      [base_codec::json_int(if is_waiting { 1 } else { 0 }), base_codec::json_str(session)],
+    ) {
+      Ok(_) => ()
+      Err(e) => return Err(e)
+    }
+    // Re-check monotonic deadline strictly AFTER all writes and immediately BEFORE `COMMIT`
+    // so a slow write past the deadline rolls back cleanly instead of committing late!
+    if deadline_ms > 0L && host_shim::now_ms() >= deadline_ms {
+      return Err(sql_db::SqlError::{ code: 0, message: "stateWrite deadline exceeded before commit" })
+    }
+    Ok(())
+  })
+  let restore_err : Option[String] = match st.db.exec("PRAGMA busy_timeout = " + saved_busy_ms.to_string()) {
+    Ok(_) => None
+    Err(re) => {
+      self.busy_timeout_restore_failures = self.busy_timeout_restore_failures + 1
+      self.last_busy_timeout_restore_error = Some(re.message)
+      Some(re.message)
+    }
+  }
+  match tx_res {
+    Ok(_) => {
+      match self.hub.actors.get(session) {
+        Some(a) => a.record_state(decl)
+        None => ()
+      }
+      Ok(())
+    }
+    Err(e) => {
+      let msg = match restore_err {
+        Some(re) => e.message + " (also failed to restore busy_timeout: " + re + ")"
+        None => e.message
+      }
+      Err((sql_db::is_busy(e), msg))
+    }
+  }
 }

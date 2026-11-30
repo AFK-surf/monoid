@@ -8,9 +8,9 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { mbStationBinary } from "./mb-harness.ts";
 import type { Held } from "../src/vault/keeper.ts";
-import { Proxy } from "../src/vault/proxy.ts";
+import { Proxy } from "../src/secret-run/proxy.ts";
 import { runWith } from "../src/vault/run.ts";
-import { makeCa, makeLeaf, pem } from "../src/vault/x509.ts";
+import { makeCa, makeLeaf, pem } from "../src/secret-run/x509.ts";
 
 const binary = mbStationBinary();
 const skip = binary === null ? "the MoonBit program (stillfail-reader) is not built here" : false;
