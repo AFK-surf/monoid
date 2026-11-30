@@ -6,31 +6,32 @@ import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BooleanSupplier;
 
-/** Runs on a JVM without Android; see scripts/urlopener_test.sh. */
+/** Host-independent JVM unit tests for {@link UrlLaunchQueue}. */
 public final class UrlLaunchQueueTest {
     private static int failures;
 
-    private static void expect(String name, Object actual, Object expected) {
-        if (!java.util.Objects.equals(actual, expected)) {
-            System.err.println("FAIL " + name + ": got " + actual + ", expected " + expected);
+    private static void expect(String name, Object got, Object want) {
+        if (got == null ? want != null : !got.equals(want)) {
+            System.err.println("FAIL " + name + ": got=" + got + " want=" + want);
             failures++;
         }
     }
 
     public static void main(String[] args) throws Exception {
-        // 1. FIFO ordering + validation + bounded capacity (synchronous manual drain).
+        // 1. Deterministic FIFO ordering, bounded capacity, cancellation gate, and failure/error isolation.
         List<String> seen = new ArrayList<>();
         List<String> failed = new ArrayList<>();
         List<String> errors = new ArrayList<>();
         UrlLaunchQueue manual = new UrlLaunchQueue(new UrlLaunchQueue.Ops() {
             @Override
-            public boolean launch(boolean customTab, String url, Runnable onFailed) {
+            public boolean launch(boolean customTab, String url, Runnable onFailed, BooleanSupplier stillWanted) {
                 seen.add((customTab ? "tab:" : "url:") + url);
-                if (url.contains("throw")) throw new RuntimeException("boom");
-                if (url.contains("none")) return false;
-                return true;
+                if ("https://throw.example".equals(url)) throw new RuntimeException("boom");
+                return !"https://none.example".equals(url);
             }
 
             @Override
@@ -42,29 +43,72 @@ public final class UrlLaunchQueueTest {
             public void logError(String msg, Throwable error) {
                 errors.add(msg + ":" + error.getMessage());
             }
-        }, 3, false);
+        }, 4, false);
 
-        expect("reject null url", manual.enqueue(false, null, null), false);
-        expect("reject empty url", manual.enqueue(true, "", null), false);
-        expect("enqueue 1", manual.enqueue(false, "https://a.example", null), true);
+        expect("reject null", manual.enqueue(false, null, null), false);
+        expect("reject empty", manual.enqueue(true, "", null), false);
+        expect("enqueue 1", manual.enqueue(false, "https://a.example", () -> failed.add("a")), true);
         expect("enqueue 2", manual.enqueue(true, "https://none.example", () -> failed.add("none")), true);
         expect("enqueue 3", manual.enqueue(true, "https://throw.example", () -> failed.add("throw")), true);
-        expect("reject when full", manual.enqueue(false, "https://overflow.example", null), false);
-        expect("pending count at cap", manual.pendingCount(), 3);
+        AtomicBoolean cancelledFlag = new AtomicBoolean(true);
+        expect("enqueue 4 gated", manual.enqueue(true, "https://cancelled.example", () -> failed.add("cancelled"), cancelledFlag::get), true);
+        expect("reject full", manual.enqueue(false, "https://overflow.example", () -> failed.add("overflow")), false);
+        expect("pending count at cap", manual.pendingCount(), 4);
+
+        // Cancel task 4 before it is drained: neither launch nor onFailed may run.
+        cancelledFlag.set(false);
 
         expect("drain 1", manual.drainOne(), true);
         expect("drain 2", manual.drainOne(), true);
         expect("drain 3", manual.drainOne(), true);
+        expect("drain 4 (cancelled)", manual.drainOne(), true);
         expect("drain empty", manual.drainOne(), false);
 
-        expect("fifo order", seen, Arrays.asList(
+        expect("fifo order (cancelled skipped)", seen, Arrays.asList(
                 "url:https://a.example",
                 "tab:https://none.example",
                 "tab:https://throw.example"));
-        expect("failure callbacks fired for none + throw", failed, Arrays.asList("none", "throw"));
+        expect("failure callbacks fired for none + throw only", failed, Arrays.asList("none", "throw"));
         expect("error logged for throw", errors, Collections.singletonList("url-launch worker failed:boom"));
 
-        // 2. Async daemon worker thread isolation, non-blocking enqueue, and survival after RuntimeException.
+        // 2. Worker thread start() OOM recovery: queue must NOT wedge, pending task rolled back, next enqueue recovers.
+        AtomicBoolean failStart = new AtomicBoolean(true);
+        List<String> startErrors = Collections.synchronizedList(new ArrayList<>());
+        List<String> recoveredSeen = Collections.synchronizedList(new ArrayList<>());
+        UrlLaunchQueue startFail = new UrlLaunchQueue(new UrlLaunchQueue.Ops() {
+            @Override
+            public boolean launch(boolean customTab, String url, Runnable onFailed, BooleanSupplier stillWanted) {
+                recoveredSeen.add(url);
+                return true;
+            }
+
+            @Override
+            public void onFailure(Runnable onFailed) {
+                if (onFailed != null) onFailed.run();
+            }
+
+            @Override
+            public void logError(String msg, Throwable error) {
+                startErrors.add(msg + ":" + error.getClass().getSimpleName());
+            }
+        }, 4, true, t -> {
+            if (failStart.get()) throw new OutOfMemoryError("pthread_create failed");
+            t.start();
+        });
+
+        expect("enqueue fails when worker start throws OOM", startFail.enqueue(false, "https://first.example", null), false);
+        expect("worker stays null after failed start", startFail.hasWorker(), false);
+        expect("pending rolled back after failed start", startFail.pendingCount(), 0);
+        expect("start error logged", startErrors, Collections.singletonList("url-launch worker start failed:OutOfMemoryError"));
+
+        failStart.set(false);
+        expect("enqueue recovers once start succeeds", startFail.enqueue(false, "https://recovered.example", null), true);
+        expect("worker present after recovery", startFail.hasWorker(), true);
+        expect("awaitIdle(Long.MAX_VALUE) no overflow", startFail.awaitIdle(Long.MAX_VALUE), true);
+        startFail.shutdown();
+        expect("recovered task ran", recoveredSeen, Collections.singletonList("https://recovered.example"));
+
+        // 3. Async daemon worker thread isolation, non-blocking enqueue, default failure delivery, and survival after RuntimeException.
         CountDownLatch blockFirst = new CountDownLatch(1);
         CountDownLatch enteredFirst = new CountDownLatch(1);
         List<String> asyncSeen = Collections.synchronizedList(new ArrayList<>());
@@ -75,7 +119,7 @@ public final class UrlLaunchQueueTest {
 
         UrlLaunchQueue async = new UrlLaunchQueue(new UrlLaunchQueue.Ops() {
             @Override
-            public boolean launch(boolean customTab, String url, Runnable onFailed) {
+            public boolean launch(boolean customTab, String url, Runnable onFailed, BooleanSupplier stillWanted) {
                 workerThreads.add(Thread.currentThread().getName());
                 if ("https://slow.example".equals(url)) {
                     enteredFirst.countDown();

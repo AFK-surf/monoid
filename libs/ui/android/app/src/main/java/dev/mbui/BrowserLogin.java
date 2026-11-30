@@ -101,14 +101,14 @@ final class BrowserLogin {
      * or in the system's browser where none takes a tab; package resolution runs off the UI thread.
      */
     static boolean openTab(String url) {
-        return openTab(url, null);
+        return openTab(url, () -> Host.notifyUrlOpenFailed(url), null);
     }
 
-    static boolean openTab(String url, Runnable onFailed) {
+    static boolean openTab(String url, Runnable onFailed, java.util.function.BooleanSupplier stillWanted) {
         Activity a = Host.activity;
         if (a == null || url == null || url.isEmpty()) return false;
         Host.urlAppCtx = a.getApplicationContext();
-        return Host.urlLaunchQueue.enqueue(true, url, onFailed);
+        return Host.urlLaunchQueue.enqueue(true, url, onFailed, stillWanted);
     }
 
     static String back(int bid) {

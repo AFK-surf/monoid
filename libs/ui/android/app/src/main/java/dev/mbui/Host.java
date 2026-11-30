@@ -527,8 +527,9 @@ final class Host {
 
     static final UrlLaunchQueue urlLaunchQueue = new UrlLaunchQueue(new UrlLaunchQueue.Ops() {
         @Override
-        public boolean launch(boolean customTab, String url, Runnable onFailed) {
-            return launchUrlOnWorker(customTab, url, onFailed);
+        public boolean launch(
+                boolean customTab, String url, Runnable onFailed, java.util.function.BooleanSupplier stillWanted) {
+            return launchUrlOnWorker(customTab, url, onFailed, stillWanted);
         }
 
         @Override
@@ -542,33 +543,42 @@ final class Host {
         }
     });
 
+    /** Reports an async external URL / Custom Tab launch failure back to MoonBit so the user still sees a toast. */
+    static void notifyUrlOpenFailed(String url) {
+        try {
+            Native.post("system", new org.json.JSONObject().put("url_failed", url != null ? url : "").toString());
+        } catch (org.json.JSONException ignored) {
+            Native.post("system", "{\"url_failed\":\"\"}");
+        }
+        requestFrame();
+    }
+
     /**
      * A URL handed to the system (ACTION_VIEW: the browser, or the app that takes such links), from a task of its own;
      * false when invalid, no activity is present, or the async launch queue is full.
      */
     static boolean openUrl(String url) {
-        return openUrlAsync(url, null);
+        return openUrlAsync(url, () -> notifyUrlOpenFailed(url), null);
     }
 
-    static boolean openUrlAsync(String url, Runnable onFailed) {
+    static boolean openUrlAsync(String url, Runnable onFailed, java.util.function.BooleanSupplier stillWanted) {
         MainActivity a = activity;
         if (a == null || url == null || url.isEmpty()) return false;
-        Context appCtx = a.getApplicationContext();
-        urlAppCtx = appCtx;
-        android.net.Uri uri = android.net.Uri.parse(url);
-        String webScheme = UrlOpener.webScheme(uri.getScheme());
-        if (webScheme == null) {
-            postNonWebUrl(appCtx, url, uri, onFailed);
-            return true;
-        }
-        return urlLaunchQueue.enqueue(false, url, onFailed);
+        urlAppCtx = a.getApplicationContext();
+        return urlLaunchQueue.enqueue(false, url, onFailed, stillWanted);
     }
 
-    private static void postNonWebUrl(Context appCtx, String url, android.net.Uri uri, Runnable onFailed) {
+    private static void postNonWebUrl(
+            Context appCtx,
+            String url,
+            android.net.Uri uri,
+            Runnable onFailed,
+            java.util.function.BooleanSupplier stillWanted) {
         android.content.Intent i = new android.content.Intent(android.content.Intent.ACTION_VIEW, uri);
         i.addCategory(android.content.Intent.CATEGORY_BROWSABLE);
         i.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
         main.post(() -> {
+            if (stillWanted != null && !stillWanted.getAsBoolean()) return;
             Context target = launchContext(appCtx);
             try {
                 target.startActivity(i);
@@ -580,12 +590,12 @@ final class Host {
         });
     }
 
-    private static boolean launchUrlOnWorker(boolean customTab, String url, Runnable onFailed) {
+    private static boolean launchUrlOnWorker(
+            boolean customTab,
+            String url,
+            Runnable onFailed,
+            java.util.function.BooleanSupplier stillWanted) {
         Context appCtx = urlAppCtx;
-        if (appCtx == null) {
-            MainActivity cur = activity;
-            if (cur != null) appCtx = cur.getApplicationContext();
-        }
         if (appCtx == null) return false;
         if (customTab) {
             android.content.Intent view = new android.content.Intent(
@@ -598,12 +608,14 @@ final class Host {
                 log("open-tab: " + e.getClass().getSimpleName());
                 hasTabHandler = false;
             }
+            if (stillWanted != null && !stillWanted.getAsBoolean()) return true;
             if (hasTabHandler) {
                 android.os.Bundle session = new android.os.Bundle();
                 session.putBinder("android.support.customtabs.extra.SESSION", null);
                 view.putExtras(session);
                 view.putExtra("android.support.customtabs.extra.TITLE_VISIBILITY", 1);
                 main.post(() -> {
+                    if (stillWanted != null && !stillWanted.getAsBoolean()) return;
                     MainActivity cur = activity;
                     if (cur != null && !cur.isFinishing() && !cur.isDestroyed()) {
                         try {
@@ -613,7 +625,7 @@ final class Host {
                         } catch (android.content.ActivityNotFoundException | SecurityException ignored) {
                         }
                     }
-                    if (!openUrlAsync(url, onFailed) && onFailed != null) {
+                    if (!openUrlAsync(url, onFailed, stillWanted) && onFailed != null) {
                         onFailed.run();
                     }
                 });
@@ -623,7 +635,7 @@ final class Host {
         android.net.Uri uri = android.net.Uri.parse(url);
         String webScheme = UrlOpener.webScheme(uri.getScheme());
         if (webScheme == null) {
-            postNonWebUrl(appCtx, url, uri, onFailed);
+            postNonWebUrl(appCtx, url, uri, onFailed, stillWanted);
             return true;
         }
         android.net.Uri norm = uri.normalizeScheme();
@@ -637,12 +649,16 @@ final class Host {
             log("open-url: " + e.getClass().getSimpleName());
             return false;
         }
+        if (stillWanted != null && !stillWanted.getAsBoolean()) return true;
         if (plan.kind == UrlOpener.Kind.NONE) {
             log("open-url: nothing takes " + url);
             return false;
         }
         final Context ctx = appCtx;
-        main.post(() -> launchWebPlan(ctx, url, base, plan, onFailed));
+        main.post(() -> {
+            if (stillWanted != null && !stillWanted.getAsBoolean()) return;
+            launchWebPlan(ctx, url, base, plan, onFailed);
+        });
         return true;
     }
 

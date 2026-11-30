@@ -2,6 +2,7 @@ package dev.mbui;
 
 import java.util.ArrayDeque;
 import java.util.Objects;
+import java.util.function.BooleanSupplier;
 
 /**
  * Pure-Java single-lock bounded FIFO worker queue for Android external URL / Custom Tab launching (no Android imports
@@ -19,7 +20,7 @@ final class UrlLaunchQueue {
          * Resolves and schedules a launch on the background worker thread. Must not block on UI locks; if resolution
          * finds no handler, invokes {@link #onFailure(Runnable)} or returns {@code false}.
          */
-        boolean launch(boolean customTab, String url, Runnable onFailed);
+        boolean launch(boolean customTab, String url, Runnable onFailed, BooleanSupplier stillWanted);
 
         /** Delivers {@code onFailed} (when non-null) on the caller's main thread. */
         void onFailure(Runnable onFailed);
@@ -28,21 +29,28 @@ final class UrlLaunchQueue {
         void logError(String msg, Throwable error);
     }
 
+    interface ThreadStarter {
+        void start(Thread t);
+    }
+
     private static final class Task {
         final boolean customTab;
         final String url;
         final Runnable onFailed;
+        final BooleanSupplier stillWanted;
 
-        Task(boolean customTab, String url, Runnable onFailed) {
+        Task(boolean customTab, String url, Runnable onFailed, BooleanSupplier stillWanted) {
             this.customTab = customTab;
             this.url = url;
             this.onFailed = onFailed;
+            this.stillWanted = stillWanted;
         }
     }
 
     private final Ops ops;
     private final int maxPending;
     private final boolean autoStart;
+    private final ThreadStarter starter;
     private final Object lock = new Object();
     private final ArrayDeque<Task> pending = new ArrayDeque<>();
     private Thread worker;
@@ -50,25 +58,42 @@ final class UrlLaunchQueue {
     private boolean closed;
 
     UrlLaunchQueue(Ops ops) {
-        this(ops, DEFAULT_MAX_PENDING, true);
+        this(ops, DEFAULT_MAX_PENDING, true, Thread::start);
     }
 
     UrlLaunchQueue(Ops ops, int maxPending, boolean autoStart) {
+        this(ops, maxPending, autoStart, Thread::start);
+    }
+
+    UrlLaunchQueue(Ops ops, int maxPending, boolean autoStart, ThreadStarter starter) {
         this.ops = Objects.requireNonNull(ops, "ops");
         this.maxPending = Math.max(1, maxPending);
         this.autoStart = autoStart;
+        this.starter = Objects.requireNonNull(starter, "starter");
     }
 
-    /** Enqueues a URL or Custom Tab launch; returns false when invalid, closed, or queue is full. */
+    /** Enqueues a URL or Custom Tab launch; returns false when invalid, closed, full, or worker start fails. */
     boolean enqueue(boolean customTab, String url, Runnable onFailed) {
+        return enqueue(customTab, url, onFailed, null);
+    }
+
+    /** Enqueues a URL or Custom Tab launch with an optional cancellation gate. */
+    boolean enqueue(boolean customTab, String url, Runnable onFailed, BooleanSupplier stillWanted) {
         if (url == null || url.isEmpty()) return false;
         synchronized (lock) {
             if (closed || pending.size() >= maxPending) return false;
-            pending.addLast(new Task(customTab, url, onFailed));
+            pending.addLast(new Task(customTab, url, onFailed, stillWanted));
             if (autoStart && worker == null) {
-                worker = new Thread(this::workerLoop, "mbui-url-launch");
-                worker.setDaemon(true);
-                worker.start();
+                Thread t = new Thread(this::workerLoop, "mbui-url-launch");
+                t.setDaemon(true);
+                try {
+                    starter.start(t);
+                    worker = t;
+                } catch (Throwable err) {
+                    pending.pollLast();
+                    logErrorSafely("url-launch worker start failed", err);
+                    return false;
+                }
             }
             lock.notifyAll();
             return true;
@@ -96,7 +121,11 @@ final class UrlLaunchQueue {
 
     /** Waits until all currently queued and in-flight tasks finish (returns false on timeout/interrupt). */
     boolean awaitIdle(long timeoutMs) {
-        long deadline = System.nanoTime() + Math.max(0L, timeoutMs) * 1_000_000L;
+        long clampedMs = Math.max(0L, timeoutMs);
+        long waitNs = clampedMs >= (Long.MAX_VALUE / 2L) / 1_000_000L
+                ? Long.MAX_VALUE / 2L
+                : clampedMs * 1_000_000L;
+        long deadline = System.nanoTime() + waitNs;
         synchronized (lock) {
             while (!pending.isEmpty() || busy) {
                 long remNs = deadline - System.nanoTime();
@@ -125,6 +154,12 @@ final class UrlLaunchQueue {
     int pendingCount() {
         synchronized (lock) {
             return pending.size();
+        }
+    }
+
+    boolean hasWorker() {
+        synchronized (lock) {
+            return worker != null;
         }
     }
 
@@ -158,24 +193,41 @@ final class UrlLaunchQueue {
     }
 
     private void runTask(Task task) {
-        boolean ok = false;
-        try {
-            ok = ops.launch(task.customTab, task.url, task.onFailed);
-        } catch (Throwable t) {
+        if (task.stillWanted != null) {
             try {
-                ops.logError("url-launch worker failed", t);
-            } catch (Throwable ignored) {
+                if (!task.stillWanted.getAsBoolean()) return;
+            } catch (Throwable t) {
+                logErrorSafely("url-launch gate failed", t);
+                return;
             }
         }
+        boolean ok = false;
+        try {
+            ok = ops.launch(task.customTab, task.url, task.onFailed, task.stillWanted);
+        } catch (Throwable t) {
+            logErrorSafely("url-launch worker failed", t);
+        }
         if (!ok && task.onFailed != null) {
+            if (task.stillWanted != null) {
+                try {
+                    if (!task.stillWanted.getAsBoolean()) return;
+                } catch (Throwable t) {
+                    logErrorSafely("url-launch gate failed", t);
+                    return;
+                }
+            }
             try {
                 ops.onFailure(task.onFailed);
             } catch (Throwable t) {
-                try {
-                    ops.logError("url-launch failure callback failed", t);
-                } catch (Throwable ignored) {
-                }
+                logErrorSafely("url-launch failure callback failed", t);
             }
+        }
+    }
+
+    private void logErrorSafely(String msg, Throwable error) {
+        try {
+            ops.logError(msg, error);
+        } catch (Throwable ignored) {
         }
     }
 }

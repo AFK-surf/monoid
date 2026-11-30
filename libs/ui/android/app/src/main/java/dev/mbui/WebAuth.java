@@ -16,9 +16,9 @@ import android.net.Uri;
  */
 final class WebAuth {
     /** A session's page is out, its end not told yet. */
-    private static boolean waiting;
-    /** Monotonic generation of {@link #open(String)} to ignore stale async launch failures. */
-    private static int gen;
+    private static volatile boolean waiting;
+    /** Monotonic generation of {@link #open(String)} to ignore stale async launches and failures. */
+    private static volatile int gen;
     /** The app has left the front since (the tab came over it): its coming back without the way back is giving up. */
     private static boolean left;
 
@@ -37,14 +37,21 @@ final class WebAuth {
             int myGen = ++gen;
             waiting = true;
             left = false;
+            java.util.function.BooleanSupplier stillWanted = () -> waiting && gen == myGen;
             Runnable failed = () -> {
                 if (!waiting || gen != myGen) return;
                 waiting = false;
                 Native.webAuthBack(null, "no browser here to open the page");
                 Host.requestFrame();
             };
-            if (!BrowserLogin.openTab(url, failed)) {
-                failed.run();
+            if (!BrowserLogin.openTab(url, failed, stillWanted)) {
+                if (!waiting || gen != myGen) return;
+                waiting = false;
+                String msg = Host.activity == null
+                        ? "no browser here to open the page"
+                        : "could not open browser right now";
+                Native.webAuthBack(null, msg);
+                Host.requestFrame();
             }
         });
         return true;
