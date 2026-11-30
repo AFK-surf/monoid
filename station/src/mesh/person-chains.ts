@@ -45,15 +45,20 @@ export class PersonFull extends LockRefusal {
 /// writing the chains.
 export const resetsPath = (chainsPath: string) => join(dirname(chainsPath), "person-reset.json");
 
-/// The persons a reset request names.
-export function resetsOf(text: string): string[] {
+/// What a reset request asks: room for one more of `sub`'s, once an `id` (a request granted is never granted again:
+/// a run cut short after the room was written, or a request read again by a command adding to it).
+export type ResetAsk = { sub: string; id: string };
+export function resetsOf(text: string): ResetAsk[] {
   try {
-    const said = JSON.parse(text)?.subs;
-    return Array.isArray(said) ? said.filter((s: unknown): s is string => typeof s === "string" && s.length > 0) : [];
+    const said = JSON.parse(text)?.asks;
+    return Array.isArray(said) ? said.filter((a: any): a is ResetAsk => typeof a?.sub === "string" && a.sub.length > 0 && typeof a?.id === "string" && a.id.length > 0) : [];
   } catch {
     return [];
   }
 }
+
+/// How many requests granted are remembered, so none is granted twice.
+const GRANTED_KEPT = 256;
 
 /// Whose a chain is: its entries name the person's lock (`person:<sub>`).
 export function subOf(chain: readonly unknown[]): string | null {
@@ -94,6 +99,8 @@ export class PersonChains {
   /// Room granted past `CHAINS_A_PERSON` (`stillfail lock reset --person`), by person: each new chain of theirs taken
   /// past it, from a device or a peer alike, uses one.
   readonly #room = new Map<string, number>();
+  /// The requests granted (their ids, the latest `GRANTED_KEPT`), kept with the room.
+  #granted: string[] = [];
   /// The request being taken (`applyResets`, one at a time).
   #applying: Promise<number> = Promise.resolve(0);
 
@@ -117,26 +124,52 @@ export class PersonChains {
     if (this.#path === null) return 0;
     const at = resetsPath(this.#path);
     const taking = `${at}.taking`;
-    try {
-      await rename(at, taking);
-    } catch {
-      // (none asked, or one left taking by a run cut short: taken now)
+    let n = 0;
+    // (one left taking by a run cut short first, then the one asked now: never one renamed over the other)
+    for (const first of [true, false]) {
+      if (!first) {
+        try {
+          await rename(at, taking);
+        } catch {
+          return n;
+        }
+      }
+      let text: string;
+      try {
+        text = await readFile(taking, "utf8");
+      } catch {
+        continue;
+      }
+      const asks = resetsOf(text).filter((a) => !this.#granted.includes(a.id));
+      if (asks.length > 0) {
+        const room = new Map(this.#room), granted = this.#granted;
+        for (const a of asks) this.#room.set(a.sub, (this.#room.get(a.sub) ?? 0) + 1);
+        this.#granted = [...granted, ...asks.map((a) => a.id)].slice(-GRANTED_KEPT);
+        this.#persist();
+        try {
+          await this.written();
+        } catch {
+          // (not written: not granted, the request kept to take again)
+          this.#room.clear();
+          for (const [k, v] of room) this.#room.set(k, v);
+          this.#granted = granted;
+          return n;
+        }
+        n += asks.length;
+        // (a peer's chain refused for want of room is brought again: what the stations are brought level by changed)
+        this.#version++;
+        for (const f of [...this.#changed]) f("");
+      }
+      await rm(taking, { force: true }).catch(() => {});
     }
-    let text: string;
-    try {
-      text = await readFile(taking, "utf8");
-    } catch {
-      return 0;
-    }
-    const subs = resetsOf(text);
-    for (const sub of subs) this.#room.set(sub, (this.#room.get(sub) ?? 0) + 1);
-    if (subs.length > 0) {
-      this.#persist();
-      await this.written().catch(() => {});
-    }
-    await rm(taking, { force: true }).catch(() => {});
-    return subs.length;
+    return n;
   }
+
+  /// The room granted, as a word that changes when it does (person-sync.ts `headsIn`).
+  roomWord(): string {
+    return [...this.#room].map(([sub, n]) => `${sub}=${n}`).sort().join(",");
+  }
+
 
   /// The room `sub` has past `CHAINS_A_PERSON` here.
   roomOf(sub: string): number {
@@ -151,6 +184,7 @@ export class PersonChains {
       for (const [genesis, chain] of Object.entries(chains ?? {})) if (Array.isArray(chain)) this.#kept.set(genesis, chain);
       for (const [genesis, ws] of Object.entries(read?.heard ?? {})) if (Array.isArray(ws)) this.#heard.set(genesis, new Set(ws.filter((w): w is string => typeof w === "string")));
       for (const [sub, n] of Object.entries(read?.room ?? {})) if (typeof n === "number" && Number.isInteger(n) && n > 0) this.#room.set(sub, n);
+      if (Array.isArray(read?.granted)) this.#granted = read.granted.filter((g: unknown): g is string => typeof g === "string").slice(-GRANTED_KEPT);
       // Absent from files of before 2026-11-12 and while none is: the entries kept off each chain, the chain chosen
       // again among all as it is read.
       for (const [genesis, aside] of Object.entries(read?.aside ?? {})) {
@@ -337,7 +371,7 @@ export class PersonChains {
     if (this.#path !== null) {
       const heardOut = Object.fromEntries([...this.#heard].filter(([g]) => this.#kept.has(g)).map(([g, s]) => [g, [...s]]));
       const asideOut = this.#aside.size === 0 ? {} : { aside: Object.fromEntries([...this.#aside].filter(([g]) => this.#kept.has(g))) };
-      const roomOut = this.#room.size === 0 ? {} : { room: Object.fromEntries(this.#room) };
+      const roomOut = { ...(this.#room.size === 0 ? {} : { room: Object.fromEntries(this.#room) }), ...(this.#granted.length === 0 ? {} : { granted: this.#granted }) };
       this.#latest = JSON.stringify({ chains: Object.fromEntries(this.#kept), heard: heardOut, ...asideOut, ...roomOut });
       if (this.#writing === null) {
         const writing = this.#flush(this.#path);

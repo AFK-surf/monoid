@@ -1372,8 +1372,13 @@ fn DaemonLoop::dispatch_sys_event(self : DaemonLoop, ev_id : Int64, payload : By
           } else if local_id == CORE_EV_MESH_WATCH_LOCAL {
             let reload_kind = match sev {
               station_sys::SysEvent::FsChange(kind, name) => {
-                // `lock reset --person` at the machine: room for a person's chain granted by this process (`apply_person_resets`)
-                if name == "person-reset.json" {
+                // `lock reset --person` at the machine: room for a person's chain granted by this process (`apply_person_resets`);
+                // an event naming no file, or several lost, may be it too
+                let overflow = match kind {
+                  station_sys::FsChangeKind::Overflow => true
+                  _ => false
+                }
+                if name == "person-reset.json" || name.length() == 0 || overflow {
                   let _ = cloud.apply_person_resets()
                 }
                 classify_mesh_watch_file(kind, name)

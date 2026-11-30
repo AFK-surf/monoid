@@ -613,7 +613,7 @@ export class Cloud {
         if (name === "cloud.json" && !this.writing) this.reload();
         if (name === "lock.json" && !this.writing) this.reloadLock();
         // `lock reset --person`: room for a person's chain asked at the machine, granted by this process (`applyResets`)
-        if (name === "person-reset.json") void personChains.get(this)?.applyResets();
+        if (name === null || name === "person-reset.json") void personChains.get(this)?.applyResets();
       });
       // The watch failing later (macOS turning it down: EMFILE) ends it, not the station.
       this.watcher.on("error", (error) => {

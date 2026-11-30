@@ -177,7 +177,8 @@ async function skipFull(work: Promise<unknown> | (() => Promise<unknown>)): Prom
   try {
     await (typeof work === "function" ? work() : work);
   } catch (e) {
-    if (e instanceof PersonFull || String((e as Error)?.message ?? "").includes(PERSON_FULL)) return;
+    // (a peer says it in its own words: any station's carries the step it names)
+    if (e instanceof PersonFull || String((e as Error)?.message ?? "").includes(PERSON_FULL) || String((e as Error)?.message ?? "").includes("lock reset --person")) return;
     throw e;
   }
 }
@@ -273,4 +274,4 @@ export function followPersons(cloud: Cloud, chains: PersonChains, call: PeerCall
 
 /// What this station heard in `ws`, as a word that changes when any of it does.
 const headsIn = (chains: PersonChains, ws: string) =>
-  chains.heardIn(ws).map(([g, c]) => `${g}:${c.length}:${headOf(c).hash}:${chains.asideOf(g)}`).sort().join(",");
+  `${chains.heardIn(ws).map(([g, c]) => `${g}:${c.length}:${headOf(c).hash}:${chains.asideOf(g)}`).sort().join(",")}|${chains.roomWord()}`;

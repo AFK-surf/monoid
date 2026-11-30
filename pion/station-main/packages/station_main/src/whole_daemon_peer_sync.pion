@@ -16,7 +16,7 @@ import "station_rules_bridge"
 pub let PERSON_CHAINS_A_PERSON : Int = 8
 /// The refusal of a chain of a person past `PERSON_CHAINS_A_PERSON` (1:1 with `person-chains.ts` `PERSON_FULL`), told
 /// to the device with `code` `person_full`.
-pub let PERSON_FULL : String = "this station keeps as many locks of this person's as it keeps; its owner can set them aside with `stillfail lock reset --person`"
+pub let PERSON_FULL : String = "this station keeps as many locks of this person's as it keeps; its owner can grant room for one more with `stillfail lock reset --person`"
 let PERSON_CHAIN_MOST : Int = 1024
 let PERSON_AT_ODDS : String = "this device brought a lock at odds with the one its person has here"
 let MESH_EXCHANGE_PAGE_MAX : Int = 16

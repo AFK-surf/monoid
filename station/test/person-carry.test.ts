@@ -126,7 +126,13 @@ test("planted locks of a person never push the one kept out: past the cap a new 
   const chains = personChainsOf(cloud);
   await chains.written();
   assert.match(lockCommand(data, "reset", undefined, "carol"), /carol/);
+  const request = readFileSync(join(data, "mesh", "person-reset.json"), "utf8");
   assert.equal(await chains.applyResets(), 1);
+  assert.equal(chains.roomOf("carol"), 1);
+  // The same request again (a run cut short after the room was written, left taking): never granted twice.
+  writeFileSync(join(data, "mesh", "person-reset.json.taking"), request);
+  writeFileSync(join(data, "mesh", "person-reset.json"), request);
+  assert.equal(await chains.applyResets(), 0);
   assert.equal(chains.roomOf("carol"), 1);
   assert.ok(!readdirSync(join(data, "mesh")).some((f) => f.startsWith("person-reset.json")), "the request let go of once granted");
   assert.equal(chains.of("carol").length, CHAINS_A_PERSON, "nothing let go");

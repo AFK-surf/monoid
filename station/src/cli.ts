@@ -3,6 +3,7 @@
 import { CloudTransport, cloudEntry } from "./cloud/transport.ts";
 import { ConfigFile } from "./ops/config.ts";
 import { existsSync, mkdirSync, readFileSync, renameSync } from "node:fs";
+import { randomBytes } from "node:crypto";
 import { dirname, join } from "node:path";
 import { loadKey } from "./cloud/key.ts";
 import { Cloud, bodiesPath, joinedLockPath, joinedPendingPath, lockPath, meshDir, pendingLockPath, readLock, readState, writeState, type CloudState, type RigSelf } from "./cloud/state.ts";
@@ -317,8 +318,8 @@ export function resetPersonChains(data: string, sub: string): number {
   const n = Object.values(chains).filter((c) => Array.isArray(c) && subOf(c) === sub).length;
   if (n === 0) return 0;
   const asked = resetsPath(path);
-  const subs = existsSync(asked) ? resetsOf(readFileSync(asked, "utf8")) : [];
-  writePrivate(asked, JSON.stringify({ subs: [...subs, sub] }));
+  const asks = existsSync(asked) ? resetsOf(readFileSync(asked, "utf8")) : [];
+  writePrivate(asked, JSON.stringify({ asks: [...asks, { sub, id: randomBytes(12).toString("hex") }] }));
   return n;
 }
 

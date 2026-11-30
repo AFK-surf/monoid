@@ -86,16 +86,18 @@ pub fn reset_person_chains(data : String, sub : String, ports : CliPorts) -> Int
     return 0
   }
   let asked = station_cloud::person_resets_path(data, sep=ports.sep)
-  let subs = match (ports.cloud_fs.read_text)(asked) {
+  let asks = match (ports.cloud_fs.read_text)(asked) {
     Ok(Some(t)) => station_cloud::person_resets_of(t)
     _ => []
   }
-  subs.push(sub)
+  // (once an id: a request granted is never granted again, 1:1 with `station/src/cli.ts`)
+  asks.push((sub, (ports.random_hex)(12) + "." + asks.length().to_string()))
   let items : Array[form::Json] = []
-  for i in 0..<subs.length() {
-    items.push(form::Json::Str(subs[i]))
+  for i in 0..<asks.length() {
+    let (s2, id) = asks[i]
+    items.push(form::Json::Obj([("sub", form::Json::Str(s2)), ("id", form::Json::Str(id))]))
   }
-  match (ports.cloud_fs.write_private_text)(asked, form::json_stringify(form::Json::Obj([("subs", form::Json::Arr(items))]))) {
+  match (ports.cloud_fs.write_private_text)(asked, form::json_stringify(form::Json::Obj([("asks", form::Json::Arr(items))]))) {
     Ok(_) => n
     Err(_) => -1
   }
