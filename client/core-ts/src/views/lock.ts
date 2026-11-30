@@ -2621,8 +2621,9 @@ export function personalStations(inner: Inner): NonNullable<PersonalEnv["station
     words: (sub) => {
       const at = now(inner);
       const required = new Set<string>();
+      // (of the workspaces this device reaches, as `personStations` asks them: one never asked says nothing)
       for (const [ws, owner] of inner.workspaces.owned()) {
-        if (owner !== sub) continue;
+        if (owner !== sub || !workspaceLinked(inner, ws)) continue;
         for (const s of arr(get(view(inner, ws), "stations"))) {
           if (typeof s?.id === "string" && typeof s.last_seen === "number" && at - s.last_seen <= SEEN_SECS) required.add(s.id);
         }

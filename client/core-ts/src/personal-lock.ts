@@ -1047,7 +1047,8 @@ export class PersonalLock {
   /// cloud can serve one, and only the signatures of the devices on a lock decide, so one station's word is no word of
   /// theirs: `replaced` only where every station that may keep the lock said it keeps a lock of another genesis that
   /// holds and none said it keeps the one pinned (as after `stillfail lock reset` and a lock begun again elsewhere).
-  /// One that keeps the one pinned says it was not; one that said nothing yet, or keeps nothing, decides nothing.
+  /// One that keeps the one pinned, listed lately or not, says it was not; one that said nothing yet, or keeps nothing,
+  /// holds it back.
   #seenBeside(sub: string, from: Heard): void {
     const pinned = this.#pinned.get(sub) ?? [];
     const words = this.#env.stations?.words?.(sub);
@@ -1055,7 +1056,8 @@ export class PersonalLock {
     const root = entryHash(pinned[0]!);
     const ids = words.required.length > 0 ? words.required : [...words.said.keys()];
     const rejected = this.#rejectedTofu.get(sub);
-    let keeps = false;
+    // (kept by any station that said it, listed lately or not)
+    const keeps = [...words.said.values()].some((said) => said.some((c) => c.length > 0 && !this.#isLeft(sub, c) && rootOf(c) === root));
     let every = ids.length > 0;
     let other: Entry[] | null = null;
     for (const id of ids) {
@@ -1063,8 +1065,7 @@ export class PersonalLock {
       for (const c of words.said.get(id) ?? []) {
         if (c.length === 0 || this.#isLeft(sub, c)) continue;
         const r = rootOf(c);
-        if (r === root) keeps = true;
-        else if (!(rejected?.has(r) ?? false) && checkChain(c, sub) !== null) {
+        if (r !== root && !(rejected?.has(r) ?? false) && checkChain(c, sub) !== null) {
           theirs = true;
           other = c;
         }
@@ -2009,8 +2010,10 @@ export class PersonalLock {
   #beginWith(sub: string, reason: string, extraKeys: readonly string[], over: string | null, decidedOn: number | null): Effect.Effect<{ seed: Uint8Array; extra: (Uint8Array | null)[] }, CoreError> {
     const { host } = this.#env;
     return Effect.gen({ self: this }, function* () {
-      // (the lock seen as it was asked for, before the person is: one heard while they were asked is one begun meanwhile)
+      // (the lock seen as it was asked for, before the person is: one heard while they were asked is one begun meanwhile.
+      // A begin on a read, not the person's `restart`, begins none over a lock seen: this device asks to join it)
       const seenAt = this.#seen.get(sub);
+      if (decidedOn !== null && seenAt !== undefined && this.root(sub) === null) return yield* Effect.fail(new CoreError("personal_outside", t("core-misc.personal.outside")));
       const seen = seenAt === undefined ? null : rootOf(seenAt);
       const hasExtraRead = extraKeys.length > 0 && (host.secureGetMany !== undefined || host.secureGet !== undefined);
       const { id: key, seed: made } = yield* this.#madeKey(hasExtraRead ? null : reason);
@@ -2125,8 +2128,8 @@ export class PersonalLock {
       // would be over once they answered, and stations that answer would not be waited on for what is signed: the
       // cloud alone would take it (the root AGENTS.md, The cloud is the account system).
       let read = yield* Effect.result(this.refresh(sub, body.station, this.asked()));
-      // (none known of its own station: all of them read before one is begun, `heardNone`)
-      if (read._tag === "Success" && this.standing(sub) === "none") read = yield* Effect.result(this.refresh(sub, undefined, this.asked()));
+      // (not on it as its own station tells: all of them read, before one is begun (`heardNone`) or the act refused)
+      if (read._tag === "Success" && this.standing(sub) !== "member") read = yield* Effect.result(this.refresh(sub, undefined, this.asked()));
       const standing = this.standing(sub);
       // Not heard from the cloud, no lock known here is not no lock: one begun now would take its place.
       if (read._tag === "Failure" && standing === "none") return yield* Effect.fail(read.failure);
@@ -2148,7 +2151,9 @@ export class PersonalLock {
   /// is one. `station`: the station it goes through, read of alone.
   signRig<B>(sub: string, kind: RigKind, body: B, reason: string, station?: string): Effect.Effect<RigSigned<B>, CoreError> {
     return Effect.gen({ self: this }, function* () {
-      yield* Effect.result(this.refresh(sub, station, this.asked()));
+      const one = yield* Effect.result(this.refresh(sub, station, this.asked()));
+      // (not on it as that station tells: all of them read before the act is refused)
+      if (one._tag === "Success" && station !== undefined && this.standing(sub) !== "member") yield* Effect.result(this.refresh(sub, undefined, this.asked()));
       const standing = this.standing(sub);
       // (a rig pinned its person's lock as it was added: with none known here, this device is not on the one it pinned)
       if (standing === "none" || standing === "outside") return yield* Effect.fail(new CoreError("personal_outside", t("core-misc.personal.outside")));
@@ -2184,7 +2189,9 @@ export class PersonalLock {
   /// lock. `station`: the station it goes through, read of alone.
   signRevokes(sub: string, bodies: Omit<RevokeBody, "v" | "sub">[], reason: string, station?: string): Effect.Effect<SignedRevoke[], CoreError> {
     return Effect.gen({ self: this }, function* () {
-      yield* Effect.result(this.refresh(sub, station, this.asked()));
+      const one = yield* Effect.result(this.refresh(sub, station, this.asked()));
+      // (not on it as that station tells: all of them read before the act is refused)
+      if (one._tag === "Success" && station !== undefined && this.standing(sub) !== "member") yield* Effect.result(this.refresh(sub, undefined, this.asked()));
       const standing = this.standing(sub);
       if (standing === "replaced") return yield* Effect.fail(new CoreError("personal_replaced", t("core-misc.personal.replaced")));
       if (standing !== "member") return yield* Effect.fail(new CoreError("personal_outside", t("core-misc.personal.outside")));
@@ -3623,12 +3630,15 @@ export class PersonalLock {
         tookByStations = res.took.length > 0;
         if (!tookByStations && res.asked > 0) {
           // Stations were reachable/configured but none accepted within timeout: fail cleanly while retaining WAL for safe retry.
+          // (its genesis may land yet: a begin decided on a read from before begins none, `#doubted`)
+          this.#doubted.set(sub, this.#readNo.get(sub) ?? 0);
           return yield* Effect.fail(cloudSilent());
         }
       } else if (stations) {
         const brought = yield* Effect.result(stations.bring(sub, wal.chain, within));
         if (brought._tag === "Failure") {
           if (brought.failure.code === "lock_refused") yield* this.clearTofuWal(sub);
+          else this.#doubted.set(sub, this.#readNo.get(sub) ?? 0);
           return yield* Effect.fail(brought.failure);
         }
         tookByStations = typeof brought.success === "number" && brought.success > 0;
@@ -3639,7 +3649,7 @@ export class PersonalLock {
         const cloudTakes = Effect.retry(toCloud, { times: LIMITED_TRIES, schedule: Schedule.spaced(LIMITED_WAIT), while: (e) => e.code === "rate_limited" }); // timer: a retry after a failure (429)
         // (in the person's turn: always by CLOUD_WRITE_MS, the WAL kept to resume where the cloud is silent)
         const inTime = Effect.flatMap(Effect.timeoutOption(cloudTakes, CLOUD_WRITE_MS), (o) => (o._tag === "Some" ? Effect.void : Effect.fail(cloudSilent()))); // timer: a deadline (the turn is held meanwhile)
-        yield* inTime;
+        yield* Effect.tapError(inTime, () => Effect.sync(() => void this.#doubted.set(sub, this.#readNo.get(sub) ?? 0)));
       } else {
         this.#env.runner.fork(Effect.ignore(toCloud));
       }

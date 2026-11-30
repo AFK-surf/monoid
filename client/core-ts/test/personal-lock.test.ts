@@ -1606,3 +1606,72 @@ test("one station that answers keeping nothing and another serving a foreign loc
     a.runner.shutdown();
   }
 });
+
+test("a station that said the pinned lock keeps the device on it though it is not listed among those seen lately", async () => {
+  const st = stations();
+  const words = { said: new Map<string, Entry[][]>() };
+  const at = { env: { ...st.env, words: () => ({ required: ["y"], said: words.said }) } } as unknown as ReturnType<typeof stations>;
+  const a = device(cloud(), "a", at);
+  try {
+    await a.runner.run(a.lock.signGrant(SUB, body(), "why"));
+    const lockA = a.lock.entries(SUB);
+    const g = await beganBy("g");
+    // (X, listed long ago but reached, keeps the pinned lock; Y, seen lately, serves G)
+    words.said.set("x", [lockA]);
+    words.said.set("y", [g]);
+    await a.runner.run(a.lock.heardFrom(SUB, [g]));
+    assert.equal(a.lock.standing(SUB), "member");
+  } finally {
+    a.runner.shutdown();
+  }
+});
+
+test("a lock of theirs seen, none pinned: a begin on a read begins none over it, whoever calls; the person's restart still may", async () => {
+  const st = stations();
+  const p = device(cloud(), "p", st);
+  try {
+    const f = await beganBy("f");
+    st.kept.set(JSON.stringify(f[0]), f);
+    const read = await p.runner.run(p.lock.refresh(SUB));
+    assert.equal(p.lock.standing(SUB), "outside");
+    assert.equal((await failed(p, p.lock.begin(SUB, "why", read)))?.code, "personal_outside");
+    assert.equal(st.kept.size, 1, "no genesis brought");
+    await p.runner.run(p.lock.restart(SUB, "why"));
+    assert.equal(p.lock.standing(SUB), "member");
+  } finally {
+    p.runner.shutdown();
+  }
+});
+
+test("a vault's setup whose genesis no station took and the cloud did not answer: a begin decided on a read from before begins none", async () => {
+  const c = cloud();
+  c.say.down = true;
+  const st = stations();
+  const at = { env: { ...st.env, bring: () => Effect.succeed(0) } } as unknown as ReturnType<typeof stations>;
+  const p = device(c, "p", at);
+  p.signs.key = `ed25519:${"ab".repeat(32)}`;
+  try {
+    const read = await p.runner.run(p.lock.refresh(SUB));
+    assert.ok(await failed(p, p.lock.beginBatch(SUB, { ws: "ws", devices: [], certs: {}, reason: "why" })));
+    assert.equal(p.lock.tofuWal(SUB)?.stage, "publishing");
+    assert.equal((await failed(p, p.lock.begin(SUB, "why", read)))?.code, "personal_unknown");
+  } finally {
+    p.runner.shutdown();
+  }
+});
+
+test("a lock seen that its station no longer keeps: a grant signed reads them all, and begins where none keeps one", async () => {
+  const st = stations();
+  const p = device(cloud(), "p", st);
+  try {
+    const f = await beganBy("f");
+    st.kept.set(JSON.stringify(f[0]), f);
+    await p.runner.run(p.lock.refresh(SUB));
+    assert.equal(p.lock.standing(SUB), "outside");
+    st.kept.clear();
+    await p.runner.run(p.lock.signGrant(SUB, body(), "why"));
+    assert.equal(p.lock.standing(SUB), "member");
+  } finally {
+    p.runner.shutdown();
+  }
+});
