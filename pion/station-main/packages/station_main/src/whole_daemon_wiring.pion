@@ -185,48 +185,93 @@ pub fn resolve_device_tunnel_via_os(
   }
 }
 
-/// Parse an HTTP/1.1 request carried on a `device:` tunnel into `(method, path, headers, body)`.
-/// Returns `None` if `carry` does not begin with a valid HTTP request line (e.g. Android TV ADB wire stream).
-pub fn parse_device_tunnel_http_req(carry : Bytes) -> Option[(String, String, Array[(String, String)], Bytes)] {
-  let n = carry.length()
-  if n < 14 {
-    return None
+pub enum DeviceTunnelHttpParse {
+  NeedMore
+  Complete(String, String, Array[(String, String)], Bytes)
+  NotHttp
+  TooLarge
+}
+
+fn bytes_match_http_method_prefix(buf : Bytes) -> Bool {
+  let n = buf.length()
+  if n == 0 {
+    return true
   }
-  // Find `\r\n\r\n` header terminator
+  let methods = ["GET ", "POST ", "PUT ", "DELETE ", "HEAD ", "PATCH ", "OPTIONS "]
+  for mi in 0..<methods.length() {
+    let mb = methods[mi].to_bytes()
+    let cmp_len = if n < mb.length() { n } else { mb.length() }
+    let mut matched = true
+    for i in 0..<cmp_len {
+      if buf[i] != mb[i] {
+        matched = false
+        break
+      }
+    }
+    if matched {
+      return true
+    }
+  }
+  false
+}
+
+/// Bounded, chunk-safe HTTP/1.1 request parser for AirPlay / Android TV `device:` tunnels.
+/// Distinguishes incomplete fragmented headers/body (`NeedMore`), non-HTTP wire protocols like ADB (`NotHttp`),
+/// oversized requests (`TooLarge`), and complete HTTP requests (`Complete`).
+pub fn parse_device_tunnel_http_req_buffered(buf : Bytes, peer_ended : Bool) -> DeviceTunnelHttpParse {
+  let max_head = 16384
+  let max_total = WHOLE_MAX_PRE_CONNECT_BODY
+  let n = buf.length()
+  if n > max_total {
+    return DeviceTunnelHttpParse::TooLarge
+  }
+  if n == 0 {
+    return if peer_ended { DeviceTunnelHttpParse::NotHttp } else { DeviceTunnelHttpParse::NeedMore }
+  }
+  if !bytes_match_http_method_prefix(buf) {
+    return DeviceTunnelHttpParse::NotHttp
+  }
   let mut head_end = -1
   let mut i = 0
   while i + 3 < n {
-    if (carry[i].to_int() & 0xFF) == 13 &&
-    (carry[i + 1].to_int() & 0xFF) == 10 &&
-    (carry[i + 2].to_int() & 0xFF) == 13 &&
-    (carry[i + 3].to_int() & 0xFF) == 10 {
+    if (buf[i].to_int() & 0xFF) == 13 &&
+    (buf[i + 1].to_int() & 0xFF) == 10 &&
+    (buf[i + 2].to_int() & 0xFF) == 13 &&
+    (buf[i + 3].to_int() & 0xFF) == 10 {
       head_end = i
       break
     }
     i = i + 1
   }
-  if head_end <= 0 {
-    return None
+  if head_end < 0 {
+    if n > max_head {
+      return DeviceTunnelHttpParse::TooLarge
+    }
+    return if peer_ended { DeviceTunnelHttpParse::NotHttp } else { DeviceTunnelHttpParse::NeedMore }
+  }
+  if head_end > max_head {
+    return DeviceTunnelHttpParse::TooLarge
   }
   let head_bytes = Bytes::new(head_end)
   for j in 0..<head_end {
-    head_bytes[j] = carry[j]
+    head_bytes[j] = buf[j]
   }
   let head_str = head_bytes.to_string()
   let lines = head_str.split("\r\n")
   if lines.length() == 0 {
-    return None
+    return DeviceTunnelHttpParse::NotHttp
   }
   let parts = lines[0].split(" ")
   if parts.length() < 3 || !parts[2].starts_with("HTTP/") {
-    return None
+    return DeviceTunnelHttpParse::NotHttp
   }
   let method = parts[0].trim()
   let path = parts[1].trim()
   if method != "GET" && method != "POST" && method != "PUT" && method != "DELETE" && method != "HEAD" && method != "PATCH" && method != "OPTIONS" {
-    return None
+    return DeviceTunnelHttpParse::NotHttp
   }
   let hdrs : Array[(String, String)] = []
+  let mut content_len : Option[Int] = None
   for li in 1..<lines.length() {
     let line = lines[li]
     let mut colon = -1
@@ -237,16 +282,45 @@ pub fn parse_device_tunnel_http_req(carry : Bytes) -> Option[(String, String, Ar
       }
     }
     if colon > 0 {
-      hdrs.push((line.slice(0, colon).trim(), line.slice(colon + 1, line.length()).trim()))
+      let hk = line.slice(0, colon).trim()
+      let hv = line.slice(colon + 1, line.length()).trim()
+      hdrs.push((hk, hv))
+      if station_http::ascii_eq_ci(hk, "content-length") {
+        match base_codec::parse_int64_str(hv) {
+          Some(cl) if cl >= 0L && cl <= max_total.to_int64() => content_len = Some(cl.to_int())
+          _ => return DeviceTunnelHttpParse::NotHttp
+        }
+      }
     }
   }
   let body_start = head_end + 4
-  let body_len = n - body_start
-  let body = Bytes::new(body_len)
-  for bi in 0..<body_len {
-    body[bi] = carry[body_start + bi]
+  let avail = n - body_start
+  let take_len = match content_len {
+    Some(cl) => {
+      if body_start + cl > max_total {
+        return DeviceTunnelHttpParse::TooLarge
+      }
+      if avail < cl {
+        return if peer_ended { DeviceTunnelHttpParse::NotHttp } else { DeviceTunnelHttpParse::NeedMore }
+      }
+      cl
+    }
+    None => avail
   }
-  Some((method, path, hdrs, body))
+  let body = Bytes::new(take_len)
+  for bi in 0..<take_len {
+    body[bi] = buf[body_start + bi]
+  }
+  DeviceTunnelHttpParse::Complete(method, path, hdrs, body)
+}
+
+/// Parse an HTTP/1.1 request carried on a `device:` tunnel into `(method, path, headers, body)`.
+/// Returns `None` if `carry` does not begin with a valid HTTP request line (e.g. Android TV ADB wire stream).
+pub fn parse_device_tunnel_http_req(carry : Bytes) -> Option[(String, String, Array[(String, String)], Bytes)] {
+  match parse_device_tunnel_http_req_buffered(carry, true) {
+    DeviceTunnelHttpParse::Complete(m, p, h, b) => Some((m, p, h, b))
+    _ => None
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -856,6 +930,12 @@ pub fn wire_whole_core_runtime_hooks(
   core.api.hooks.on_session_evict = None
   core.api.hooks.on_job_stop = None
   core.api.hooks.drive_grant_rng = Some(station_sys::random_bytes)
+  core.api.hooks.drive_home_dir = Some(fn() -> Option[String] {
+    match station_sys::env_get("HOME") {
+      Some(h) if h.length() > 0 => Some(h)
+      _ => station_sys::env_get("USERPROFILE")
+    }
+  })
   core.api.hooks.on_session_warm = None
   core.api.hooks.on_session_reassign = None
   core.api.hooks.on_session_cancel_retry = None

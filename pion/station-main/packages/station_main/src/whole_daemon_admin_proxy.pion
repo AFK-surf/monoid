@@ -477,6 +477,7 @@ struct AdminStreamState {
 
 enum ProxyStreamMode {
   ReadingHeadLine
+  ReadingDeviceHttp(ResolvedDeviceTunnel, Bytes, Map[Int, Bool])
   ResolvingHost(Int64, String, Int, Bool, Bytes, Bool)
   OpeningTcp(Int, Bytes, Bool)
   Tunneling(Int64)

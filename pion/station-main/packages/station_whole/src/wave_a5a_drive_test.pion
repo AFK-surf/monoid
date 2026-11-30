@@ -209,3 +209,28 @@ test "wave_a5a_r2_p0_1_drive_grant_rng_fail_closed" {
     Err(e) => if e.status != 500 { panic("expected 500 fail-closed, got " + e.status.to_string()) }
   }
 }
+
+test "wave_a5a_r3_p2_2_drive_grant_key_io_err_no_rotation" {
+  let mem = station_screens::MemDriveFs::new()
+  let base = mem.fs()
+  let writes : Array[Int] = [0]
+  let fs = station_screens::DriveFs::{
+    ..base,
+    read_bytes: fn(_p : String) -> Result[Bytes, station_ops::FsErr] {
+      Err(station_ops::FsErr::PermissionDenied("EACCES"))
+    },
+    write_bytes: fn(_p : String, _b : Bytes, _m : Int) -> Result[Unit, station_ops::FsErr] {
+      writes[0] = writes[0] + 1
+      Ok(())
+    },
+  }
+  match station_screens::load_or_create_grant_key_checked(fs, "/tmp/ioerr", fn(_n : Int) -> Result[Bytes, String] {
+    Ok(Bytes::new(32))
+  }) {
+    Ok(_) => panic("P2-2: load_or_create_grant_key_checked must fail on EACCES, not rotate key")
+    Err(_) => ()
+  }
+  if writes[0] != 0 {
+    panic("P2-2: drive-grant.key must NOT be overwritten on EACCES read error")
+  }
+}

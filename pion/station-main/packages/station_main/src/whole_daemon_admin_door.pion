@@ -1376,6 +1376,7 @@ fn WholeDaemonRuntime::on_alpn_line_rpc(self : WholeDaemonRuntime, ctx : DaemonC
             remote_id,
             line,
             host_shim::wall_ms(),
+            door_opt=Some(st.enrollment_door),
           )
           Err(_) => base_codec::json_obj([
             ("error", base_codec::json_str("relay enrollment is not available for this scope")),

@@ -906,3 +906,215 @@ test "wave_a5a_r2_p0_4_share_get_portable_whitelist_scrubs_secrets" {
     Err(e) => panic("share.get failed: " + e)
   }
 }
+
+test "wave_a5a_r3_p1_2_slot_renew_filters_unauthorized" {
+  let files : Map[String, String] = Map::new()
+  let sh_ok = "sh-authok12345678"
+  let sh_no = "sh-noauth12345678"
+  let peer_id = "peer-1"
+  let ws = "ws-home"
+  files.set(
+    "/d/config.json",
+    "{\"profiles\":[" +
+    "{\"id\":\"p1\",\"name\":\"P1\",\"runtime\":\"codex\",\"enabled\":true,\"access\":{\"kind\":\"subscription\",\"account\":\"a@example.com\"},\"share\":{\"id\":\"" + sh_ok + "\",\"allow\":[\"" + peer_id + "\"],\"cap\":2}}," +
+    "{\"id\":\"p2\",\"name\":\"P2\",\"runtime\":\"codex\",\"enabled\":true,\"access\":{\"kind\":\"subscription\",\"account\":\"b@example.com\"},\"share\":{\"id\":\"" + sh_no + "\",\"allow\":[\"other-peer\"],\"cap\":2}}" +
+    "]}",
+  )
+  let fs = a5a_faithful_mem_fs(files)
+  let roster = a5a_share_roster(ws, peer_id)
+  let rt = ShareRpcRuntime::new("epoch-r3")
+  let auto_peers : Map[String, Bool] = Map::new()
+  match handle_share_peer_rpc(
+    rt, roster, fs, "/d", "self-1", ws, auto_peers, peer_id, ws, "share.slotRenew",
+    base_codec::json_obj([
+      (
+        "active",
+        base_codec::json_arr([
+          base_codec::json_obj([("id", base_codec::json_str(sh_ok)), ("session", base_codec::json_str("s1"))]),
+          base_codec::json_obj([("id", base_codec::json_str(sh_no)), ("session", base_codec::json_str("s2"))]),
+        ]),
+      ),
+    ]),
+    1700000000000L,
+  ) {
+    Ok(res) => {
+      let slots = match base_codec::json_get(res, "slots") {
+        Some(s) => s
+        None => panic("missing slots")
+      }
+      if base_codec::json_get(slots, sh_ok) is None {
+        panic("authorized share missing from slotRenew slots")
+      }
+      if base_codec::json_get(slots, sh_no).is_some() {
+        panic("P1-2: unauthorized share leaked into slotRenew slots!")
+      }
+    }
+    Err(e) => panic("slotRenew failed: " + e)
+  }
+}
+
+test "wave_a5a_r3_p1_3_changed_gone_keeps_state_on_config_error" {
+  let files : Map[String, String] = Map::new()
+  let share_id = "sh-gonecfgerr1234"
+  files.set("/d/config.json", "{corrupt-json-cannot-parse")
+  files.set(
+    "/d/share/state.json",
+    "{\"hosted\":{},\"borrowed\":{\"" + share_id + "\":{\"host\":\"peer-1\",\"kind\":\"profile\",\"name\":\"B1\",\"version\":1,\"stale\":false}},\"moved\":{},\"taken\":{},\"autoPeers\":{}}",
+  )
+  let fs = a5a_faithful_mem_fs(files)
+  let ws = "ws-home"
+  let roster = a5a_share_roster(ws, "peer-1")
+  let rt = ShareRpcRuntime::new("epoch-r3")
+  let auto_peers : Map[String, Bool] = Map::new()
+  match handle_share_peer_rpc(
+    rt, roster, fs, "/d", "self-1", ws, auto_peers, "peer-1", ws, "share.changed",
+    base_codec::json_obj([("id", base_codec::json_str(share_id)), ("gone", base_codec::json_bool(true))]),
+    1700000000000L,
+  ) {
+    Ok(_) => panic("P1-3: share.changed gone must return Err when config.json cannot be parsed/updated")
+    Err(_) => ()
+  }
+  let state_after = match files.get("/d/share/state.json") {
+    Some(s) => s
+    None => ""
+  }
+  if !state_after.contains(share_id) {
+    panic("P1-3: state.json must preserve borrowed entry when config update fails so retry can succeed")
+  }
+}
+
+test "wave_a5a_r3_p1_4_corrupt_state_json_not_overwritten" {
+  let files : Map[String, String] = Map::new()
+  let corrupt = "{corrupt-state-do-not-wipe"
+  files.set("/d/share/state.json", corrupt)
+  let fs = a5a_faithful_mem_fs(files)
+  let ws = "ws-home"
+  let roster = a5a_share_roster(ws, "peer-1")
+  let rt = ShareRpcRuntime::new("epoch-r3")
+  let auto_peers : Map[String, Bool] = Map::new()
+  match handle_share_peer_rpc(
+    rt, roster, fs, "/d", "self-1", ws, auto_peers, "peer-1", ws, "share.autoChats",
+    base_codec::json_obj([("acceptAutoChats", base_codec::json_bool(true))]),
+    1700000000000L,
+  ) {
+    Ok(_) => panic("P1-4: share.autoChats must fail on corrupt state.json instead of overwriting")
+    Err(_) => ()
+  }
+  let after = match files.get("/d/share/state.json") {
+    Some(s) => s
+    None => ""
+  }
+  if after != corrupt {
+    panic("P1-4: corrupt state.json was overwritten! got: " + after)
+  }
+}
+
+test "wave_a5a_r3_p1_2_local_active_filters_by_account" {
+  let hub = station_sessions::SessionHub::new()
+  let a1 = hub.ensure_actor("sess-other-acc-1", "codex")
+  a1.has_process = true
+  let a2 = hub.ensure_actor("sess-other-acc-2", "codex")
+  a2.in_flight_start = true
+  let cfg_str =
+  "{\"profiles\":[" +
+  "{\"id\":\"p-busy\",\"runtime\":\"codex\",\"access\":{\"kind\":\"subscription\",\"account\":\"busy@example.com\"}}," +
+  "{\"id\":\"p-idle\",\"runtime\":\"codex\",\"access\":{\"kind\":\"subscription\",\"account\":\"idle@example.com\"}}" +
+  "]}"
+  let cfg = match base_codec::json_parse(cfg_str) {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("bad cfg")
+  }
+  let prof_of = fn(skey : String) -> Option[String] {
+    if skey == "sess-other-acc-1" || skey == "sess-other-acc-2" { Some("p-busy") } else { None }
+  }
+  let idle_key = share_profile_account_key(
+    base_codec::json_obj([
+      ("id", base_codec::json_str("p-idle")),
+      ("runtime", base_codec::json_str("codex")),
+      ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription")), ("account", base_codec::json_str("idle@example.com"))])),
+    ]),
+  )
+  let busy_key = share_profile_account_key(
+    base_codec::json_obj([
+      ("id", base_codec::json_str("p-busy")),
+      ("runtime", base_codec::json_str("codex")),
+      ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription")), ("account", base_codec::json_str("busy@example.com"))])),
+    ]),
+  )
+  let idle_cnt = count_local_active_for_account(hub, prof_of, cfg, idle_key)
+  let busy_cnt = count_local_active_for_account(hub, prof_of, cfg, busy_key)
+  if idle_cnt != 0 || busy_cnt != 2 {
+    panic("P1-2: expected idle=0 busy=2, got idle=" + idle_cnt.to_string() + " busy=" + busy_cnt.to_string())
+  }
+}
+
+test "wave_a5a_r3_p1_5_device_tunnel_http_chunked_buffering" {
+  // 1. Split HTTP headers & Content-Length body across chunks must return NeedMore until complete
+  let chunk1 = "POST /play HTTP/1.1\r\nHost: tv\r\nContent-".to_bytes()
+  match parse_device_tunnel_http_req_buffered(chunk1, false) {
+    DeviceTunnelHttpParse::NeedMore => ()
+    _ => panic("P1-5: partial HTTP header must return NeedMore")
+  }
+  let chunk2 = "POST /play HTTP/1.1\r\nHost: tv\r\nContent-Length: 10\r\n\r\n12345".to_bytes()
+  match parse_device_tunnel_http_req_buffered(chunk2, false) {
+    DeviceTunnelHttpParse::NeedMore => ()
+    _ => panic("P1-5: partial HTTP body (< Content-Length) must return NeedMore")
+  }
+  let full = "POST /play HTTP/1.1\r\nHost: tv\r\nContent-Length: 10\r\n\r\n1234567890".to_bytes()
+  match parse_device_tunnel_http_req_buffered(full, false) {
+    DeviceTunnelHttpParse::Complete(m, p, _, b) => {
+      if m != "POST" || p != "/play" || b.to_string() != "1234567890" {
+        panic("P1-5: unexpected parsed HTTP request")
+      }
+    }
+    _ => panic("P1-5: complete HTTP request must parse as Complete")
+  }
+  // 2. Non-HTTP ADB wire packet (`CNXN`) must immediately return NotHttp (no waiting for EOF)
+  match parse_device_tunnel_http_req_buffered("CNXN\u{0000}\u{0000}".to_bytes(), false) {
+    DeviceTunnelHttpParse::NotHttp => ()
+    _ => panic("P1-5: ADB CNXN bytes must return NotHttp immediately")
+  }
+}
+
+test "wave_a5a_r3_p1_6_enrollment_door_shared_cap_and_watch" {
+  let self_k = a5a_mk_station_key(51)
+  let relay_k = a5a_mk_station_key(52)
+  let origin = "https://app.still.fail"
+  let cloud = wdc_test_cloud_store("ws-r3", origin, [], "peer-1")
+  let scope_id = station_mesh::workspace_scope(origin, "ws-r3")
+  let now_ms = 1700000000000L
+  let reg = station_mesh::RelayRegistration::{
+    scope_id: scope_id,
+    node: relay_k.id,
+    issuer: self_k.id,
+    generation: 1L,
+    name: "r3",
+    made_by: "lin@example.com",
+    revoked: 0,
+  }
+  let store = EnrollmentStore::{
+    redeem: fn(_sc : String, _tok : String, _node : String, _iss : String, _now : Int64) -> Option[station_mesh::RelayRegistration] { None },
+    read: fn(sc : String, node : String, iss : String) -> Option[station_mesh::RelayRegistration] {
+      if sc == scope_id && node == relay_k.id && iss == self_k.id { Some(reg) } else { None }
+    },
+    record_signed: fn(_sc : String, _reg : station_mesh::RelayRegistration, _s : station_mesh::SignedRelayRecord) -> Result[Unit, String] { Ok(()) },
+  }
+  // 1. Saturated shared door (`max_active: 1`, 1 already entered) MUST return relay_enrollment_busy
+  let door = station_mesh::EnrollmentDoorState::new(self_k.id, 1)
+  if !door.try_enter() { panic("expected first enter to succeed") }
+  let watch_req = base_codec::json_stringify(base_codec::json_obj([("op", base_codec::json_str("watch")), ("scope", base_codec::json_str(scope_id))]))
+  let busy_res = whole_daemon_handle_enrollment_alpn_with_store(cloud, store, self_k, relay_k.id, watch_req, now_ms, door_opt=Some(door))
+  if json_str_field(busy_res, "code") != "relay_enrollment_busy" {
+    panic("P1-6: saturated shared door must return relay_enrollment_busy, got: " + base_codec::json_stringify(busy_res))
+  }
+  door.leave()
+  // 2. Authenticated registered relay calling `watch` gets `relay_directory_unavailable`; unregistered gets `relay_not_registered`
+  let w_ok = whole_daemon_handle_enrollment_alpn_with_store(cloud, store, self_k, relay_k.id, watch_req, now_ms, door_opt=Some(door))
+  if json_str_field(w_ok, "code") != "relay_directory_unavailable" {
+    panic("P1-6: registered watch must return relay_directory_unavailable, got: " + base_codec::json_stringify(w_ok))
+  }
+  let w_unreg = whole_daemon_handle_enrollment_alpn_with_store(cloud, store, self_k, "unregistered-node", watch_req, now_ms, door_opt=Some(door))
+  if json_str_field(w_unreg, "code") != "relay_not_registered" {
+    panic("P1-6: unregistered watch must return relay_not_registered, got: " + base_codec::json_stringify(w_unreg))
+  }
+}

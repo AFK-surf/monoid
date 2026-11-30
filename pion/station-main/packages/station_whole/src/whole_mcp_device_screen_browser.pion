@@ -2039,7 +2039,7 @@ pub fn DeviceScreenBrowserRuntime::handle_device_tool_with_port(
       }
     }
     if !granted {
-      return station_tools::error_reply("no active phone grant for this session: call phone_use first.")
+      return station_tools::error_reply("phone_use / phone_send owner approval flow is not yet wired on Pion station.")
     }
     let name = match dsb_arg_str(args, "name") {
       Some(n) => n

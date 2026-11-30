@@ -184,17 +184,28 @@ fn WholeDaemonRuntime::on_peer_rpc(self : WholeDaemonRuntime, ctx : DaemonCtx, s
           method,
           req,
           now_w,
-          host_local_active_fn=fn(_acc_key : String) -> Int {
-            let mut active = 0
-            let keys = st.core.agents.hub.actors.keys()
-            for ki in 0..<keys.length() {
-              match st.core.agents.hub.actors.get(keys[ki]) {
-                Some(a) if a.has_process || a.in_flight_start => active = active + 1
-                _ => ()
-              }
-            }
-            active
+          host_local_active_fn=fn(acc_key : String) -> Int {
+            count_local_active_for_account(
+              st.core.agents.hub,
+              fn(skey : String) -> Option[String] {
+                match st.core.store.require_open() {
+                  Ok(st_db) => match st_db.get_session(skey) {
+                    Ok(Some(row)) => Some(row.profile)
+                    _ => None
+                  }
+                  Err(_) => None
+                }
+              },
+              ctx.config_file.raw(),
+              acc_key,
+            )
           },
+          update_config_fn=Some(fn(edit : (base_codec::Json) -> base_codec::Json) -> Result[Unit, String] {
+            match ctx.config_file.update(edit) {
+              Ok(_) => Ok(())
+              Err(e) => Err(station_ops::config_err_msg(e))
+            }
+          }),
         ) {
           Ok(res_j) => {
             if method == "share.autoChats" {

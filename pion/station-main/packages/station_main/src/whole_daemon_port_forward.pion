@@ -451,6 +451,28 @@ fn WholeDaemonRuntime::process_proxy_stream_rx(self : WholeDaemonRuntime, ctx : 
         }
       }
     }
+    ProxyStreamMode::ReadingDeviceHttp(target, buf, own_ports) => {
+      if pstream.rx_buf.length() > 0 {
+        if buf.length() + pstream.rx_buf.length() > WHOLE_MAX_PRE_CONNECT_BODY {
+          self.send_proxy_refusal_and_finish(ctx, pstream.sid, 413, "device tunnel HTTP request too large")
+          pstream.mode = ProxyStreamMode::Done
+          pstream.rx_buf = Bytes::new(0)
+          return Ok(())
+        }
+        let next_buf = concat_bytes_local(buf, pstream.rx_buf)
+        pstream.rx_buf = Bytes::new(0)
+        step_device_tunnel_http(
+          ctx,
+          st,
+          pstream,
+          target,
+          next_buf,
+          own_ports,
+          fn(a0 : DaemonCtx, a1 : Int64, a2 : Int, a3 : String) -> Unit { self.send_proxy_refusal_and_finish(a0, a1, a2, a3) },
+        )
+      }
+      return Ok(())
+    }
     ProxyStreamMode::ResolvingHost(ev_id, host, port, is_probe, carry, ended) => {
       if pstream.rx_buf.length() > 0 {
         if carry.length() + pstream.rx_buf.length() > WHOLE_MAX_PRE_CONNECT_BODY {
@@ -827,6 +849,24 @@ fn WholeDaemonRuntime::on_peer_http_end(self : WholeDaemonRuntime, ctx : DaemonC
         Some(pstream) => {
           pstream.peer_ended = true
           match pstream.mode {
+            ProxyStreamMode::ReadingDeviceHttp(target, buf, own_ports) => {
+              let full_buf = if pstream.rx_buf.length() > 0 {
+                let merged = concat_bytes_local(buf, pstream.rx_buf)
+                pstream.rx_buf = Bytes::new(0)
+                merged
+              } else {
+                buf
+              }
+              step_device_tunnel_http(
+                ctx,
+                st,
+                pstream,
+                target,
+                full_buf,
+                own_ports,
+                fn(a0 : DaemonCtx, a1 : Int64, a2 : Int, a3 : String) -> Unit { self.send_proxy_refusal_and_finish(a0, a1, a2, a3) },
+              )
+            }
             ProxyStreamMode::ReadingHeadLine => {
               if pstream.rx_buf.length() > 0 {
                 self.send_proxy_refusal_and_finish(ctx, sid, 400, "incomplete head line")

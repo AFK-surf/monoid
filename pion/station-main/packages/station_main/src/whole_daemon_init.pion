@@ -651,6 +651,7 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
   let st_made = WholeRuntimeState::{
     copilot: copilot_door,
     share_rt: share_rt,
+    enrollment_door: station_mesh::EnrollmentDoorState::new(ctx.station_key.id),
     core: core,
     replica: replica,
     replica_rpc: station_whole::ReplicaRpcState::new(ctx.data, ctx.sep),

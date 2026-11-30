@@ -6,6 +6,7 @@ import "nodepath"
 import "station_jobs"
 import "station_mesh"
 import "station_replica"
+import "station_sessions"
 
 pub struct ShareRpcRuntime {
   pub slot_host : station_replica::SlotHostCoordinator
@@ -88,10 +89,7 @@ fn json_sub_map(root : Map[String, base_codec::Json], key : String) -> Map[Strin
   }
 }
 
-/// Load `<data>/share/state.json` preserving all known top-level sections (`hosted`, `borrowed`, `moved`, `taken`, `autoPeers`).
-pub fn load_share_state_map(fs : station_jobs::FsPort, data_dir : String) -> Map[String, base_codec::Json] {
-  let raw = copilot_json_file(fs.read_file, share_state_path(fs, data_dir))
-  let m = json_obj_to_map(raw)
+fn ensure_share_state_sections(m : Map[String, base_codec::Json]) -> Map[String, base_codec::Json] {
   if !(m.get("hosted") is Some(base_codec::Json::Obj(_))) {
     m.set("hosted", base_codec::json_obj([]))
   }
@@ -108,6 +106,84 @@ pub fn load_share_state_map(fs : station_jobs::FsPort, data_dir : String) -> Map
     m.set("autoPeers", base_codec::json_obj([]))
   }
   m
+}
+
+/// Fail-closed loader for `<data>/share/state.json`:
+/// - Initializes an empty state map ONLY when the file genuinely does not exist (`!fs.exists(path)`).
+/// - Returns `Err` on I/O read errors or corrupt/non-object JSON so callers never overwrite corrupt state with `{}`.
+pub fn load_share_state_map_checked(
+  fs : station_jobs::FsPort,
+  data_dir : String,
+) -> Result[Map[String, base_codec::Json], String] {
+  let path = share_state_path(fs, data_dir)
+  if !(fs.exists)(path) {
+    return Ok(ensure_share_state_sections(Map::new()))
+  }
+  let raw_str = match (fs.read_file)(path) {
+    Some(s) => s
+    None => return Err("failed to read share state file: " + path)
+  }
+  match base_codec::json_parse(raw_str) {
+    base_codec::JsonParseResult::Ok(base_codec::Json::Obj(pairs)) => {
+      let m : Map[String, base_codec::Json] = Map::new()
+      for i in 0..<pairs.length() {
+        m.set(pairs[i].0, pairs[i].1)
+      }
+      Ok(ensure_share_state_sections(m))
+    }
+    base_codec::JsonParseResult::Ok(_) => Err("corrupt share state.json: top-level value is not an object")
+    base_codec::JsonParseResult::Err(e) => Err("corrupt share state.json: " + e)
+  }
+}
+
+/// Load `<data>/share/state.json` preserving all known top-level sections (`hosted`, `borrowed`, `moved`, `taken`, `autoPeers`).
+pub fn load_share_state_map(fs : station_jobs::FsPort, data_dir : String) -> Map[String, base_codec::Json] {
+  match load_share_state_map_checked(fs, data_dir) {
+    Ok(m) => m
+    Err(_) => ensure_share_state_sections(Map::new())
+  }
+}
+
+/// Count locally active sessions on this station whose profile maps to `acc_key`
+/// (1:1 with Node `hub.localActiveForAccount(accountKey)` in `station/src/sessions/hub.ts:2735-2741`).
+pub fn count_local_active_for_account(
+  hub : station_sessions::SessionHub,
+  profile_of_session : (String) -> Option[String],
+  config_raw : base_codec::Json,
+  acc_key : String,
+) -> Int {
+  if acc_key.length() == 0 {
+    return 0
+  }
+  let profiles = match base_codec::json_get(config_raw, "profiles") {
+    Some(base_codec::Json::Arr(ps)) => ps
+    _ => return 0
+  }
+  let prof_acc : Map[String, String] = Map::new()
+  for i in 0..<profiles.length() {
+    let pid = json_str_field(profiles[i], "id")
+    if pid.length() > 0 {
+      prof_acc.set(pid, share_profile_account_key(profiles[i]))
+    }
+  }
+  let mut active = 0
+  let keys = hub.actors.keys()
+  for ki in 0..<keys.length() {
+    let skey = keys[ki]
+    match hub.actors.get(skey) {
+      Some(a) if a.has_process || a.in_flight_start => {
+        match profile_of_session(skey) {
+          Some(pid) => match prof_acc.get(pid) {
+            Some(ak) if ak == acc_key => active = active + 1
+            _ => ()
+          }
+          None => ()
+        }
+      }
+      _ => ()
+    }
+  }
+  active
 }
 
 /// Atomically replace `<data>/share/state.json` with mode `0600` (`append=false` + tmp + rename).
@@ -134,23 +210,10 @@ pub fn save_share_state_map(
   Ok(())
 }
 
-fn remove_borrowed_profile_from_config(
-  fs : station_jobs::FsPort,
-  data_dir : String,
-  share_id : String,
-) -> Result[Unit, String] {
-  let cfg_path = nodepath::join(fs.sep, [data_dir, "config.json"])
-  let raw_str = match (fs.read_file)(cfg_path) {
-    Some(s) => s
-    None => return Ok(())
-  }
-  let raw = match base_codec::json_parse(raw_str) {
-    base_codec::JsonParseResult::Ok(j) => j
-    base_codec::JsonParseResult::Err(_) => return Ok(())
-  }
+fn filter_out_borrowed_profile(raw : base_codec::Json, share_id : String) -> (base_codec::Json, Bool) {
   let profiles = match base_codec::json_get(raw, "profiles") {
     Some(base_codec::Json::Arr(ps)) => ps
-    _ => return Ok(())
+    _ => return (raw, false)
   }
   let kept : Array[base_codec::Json] = []
   let mut removed = false
@@ -167,18 +230,78 @@ fn remove_borrowed_profile_from_config(
     }
   }
   if !removed {
-    return Ok(())
+    return (raw, false)
   }
   let m = json_obj_to_map(raw)
   m.set("profiles", base_codec::json_arr(kept))
+  (map_to_json_obj(m), true)
+}
+
+fn remove_borrowed_profile_from_config(
+  fs : station_jobs::FsPort,
+  data_dir : String,
+  share_id : String,
+  update_config_fn : Option[((base_codec::Json) -> base_codec::Json) -> Result[Unit, String]],
+) -> Result[Unit, String] {
+  match update_config_fn {
+    Some(upd) => {
+      return upd(fn(raw : base_codec::Json) -> base_codec::Json {
+        let (next, _) = filter_out_borrowed_profile(raw, share_id)
+        next
+      })
+    }
+    None => ()
+  }
+  let cfg_path = nodepath::join(fs.sep, [data_dir, "config.json"])
+  if !(fs.exists)(cfg_path) {
+    return Ok(())
+  }
+  let raw_str = match (fs.read_file)(cfg_path) {
+    Some(s) => s
+    None => return Err("failed to read config.json when dropping borrowed profile")
+  }
+  let raw = match base_codec::json_parse(raw_str) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => return Err("corrupt config.json when dropping borrowed profile: " + e)
+  }
+  let (next, removed) = filter_out_borrowed_profile(raw, share_id)
+  if !removed {
+    return Ok(())
+  }
   let tmp = cfg_path + ".share.tmp"
-  let body = (base_codec::json_stringify(map_to_json_obj(m)) + "\n").to_bytes()
+  let body = (base_codec::json_stringify(next) + "\n").to_bytes()
   if !(fs.write_file_mode)(tmp, body, 384, false) {
     return Err("failed to write updated config.json when dropping borrowed profile")
   }
   if !(fs.rename)(tmp, cfg_path) {
     let _ = (fs.remove_file)(tmp)
     return Err("failed to commit config.json when dropping borrowed profile")
+  }
+  Ok(())
+}
+
+fn is_safe_skill_name(name : String) -> Bool {
+  if name.length() == 0 || name == "." || name == ".." {
+    return false
+  }
+  !name.contains("/") && !name.contains("\\") && !name.contains("\u{0000}")
+}
+
+fn remove_borrowed_skill_artifacts(
+  fs : station_jobs::FsPort,
+  data_dir : String,
+  share_id : String,
+  skill_name : String,
+) -> Result[Unit, String] {
+  if is_safe_skill_name(skill_name) {
+    let link_path = nodepath::join(fs.sep, [data_dir, "skills", skill_name])
+    if (fs.exists)(link_path) && !(fs.remove_file)(link_path) {
+      return Err("failed to remove borrowed skill link: " + link_path)
+    }
+  }
+  let mirror_path = nodepath::join(fs.sep, [data_dir, "share", "skills", share_id])
+  if (fs.exists)(mirror_path) && !(fs.remove_file)(mirror_path) {
+    return Err("failed to remove borrowed skill mirror: " + mirror_path)
   }
   Ok(())
 }
@@ -619,6 +742,7 @@ pub fn handle_share_peer_rpc(
   req : base_codec::Json,
   now_ms : Int64,
   host_local_active_fn~ : (String) -> Int = fn(_acc_key : String) -> Int { 0 },
+  update_config_fn~ : Option[((base_codec::Json) -> base_codec::Json) -> Result[Unit, String]] = None,
 ) -> Result[base_codec::Json, String] {
   let id = json_str_field(req, "id")
 
@@ -628,7 +752,10 @@ pub fn handle_share_peer_rpc(
 
   if method == "share.autoChats" {
     let on = json_bool_field(req, "acceptAutoChats") && !json_bool_field(req, "tasksOnly")
-    let state = load_share_state_map(fs, data_dir)
+    let state = match load_share_state_map_checked(fs, data_dir) {
+      Ok(s) => s
+      Err(e) => return Err(e)
+    }
     let ap = json_sub_map(state, "autoPeers")
     ap.set(peer, base_codec::json_bool(on))
     state.set("autoPeers", map_to_json_obj(ap))
@@ -645,7 +772,10 @@ pub fn handle_share_peer_rpc(
     if !is_valid_share_id(id) {
       return Err("bad share id")
     }
-    let state = load_share_state_map(fs, data_dir)
+    let state = match load_share_state_map_checked(fs, data_dir) {
+      Ok(s) => s
+      Err(e) => return Err(e)
+    }
     let borrowed = json_sub_map(state, "borrowed")
     let gone = json_bool_field(req, "gone")
     let req_host = json_str_field(req, "host")
@@ -674,11 +804,17 @@ pub fn handle_share_peer_rpc(
       }
       None => ()
     }
+    let mut had_kind = "profile"
+    let mut had_name = ""
     let mut dropped_borrowed = false
     if gone {
-      if had_opt.is_some() {
-        borrowed.remove(id)
-        dropped_borrowed = true
+      match had_opt {
+        Some(had) => {
+          had_kind = json_str_field(had, "kind")
+          had_name = json_str_field(had, "name")
+          dropped_borrowed = true
+        }
+        None => ()
       }
     } else if has_req_host {
       match had_opt {
@@ -736,16 +872,26 @@ pub fn handle_share_peer_rpc(
         borrowed.set(id, map_to_json_obj(hm))
       }
     }
+    // Clean up borrowed config/skill BEFORE removing from `state.json` so a failed cleanup
+    // leaves `state.json` intact for retry (zero orphaned profiles or skills).
+    if dropped_borrowed {
+      if had_kind == "skill" {
+        match remove_borrowed_skill_artifacts(fs, data_dir, id, had_name) {
+          Ok(_) => ()
+          Err(e) => return Err(e)
+        }
+      } else {
+        match remove_borrowed_profile_from_config(fs, data_dir, id, update_config_fn) {
+          Ok(_) => ()
+          Err(e) => return Err(e)
+        }
+      }
+      borrowed.remove(id)
+    }
     state.set("borrowed", map_to_json_obj(borrowed))
     match save_share_state_map(fs, data_dir, state) {
       Ok(_) => ()
       Err(e) => return Err(e)
-    }
-    if dropped_borrowed {
-      match remove_borrowed_profile_from_config(fs, data_dir, id) {
-        Ok(_) => ()
-        Err(e) => return Err(e)
-      }
     }
     return Ok(base_codec::json_obj([("heard", base_codec::json_bool(true))]))
   }
@@ -761,7 +907,10 @@ pub fn handle_share_peer_rpc(
   }
 
   if method == "share.slots" {
-    let state = load_share_state_map(fs, data_dir)
+    let state = match load_share_state_map_checked(fs, data_dir) {
+      Ok(s) => s
+      Err(e) => return Err(e)
+    }
     if id.length() == 0 || !is_peer_host_of_borrowed(fs, data_dir, state, id, peer) {
       return Ok(base_codec::json_obj([("heard", base_codec::json_bool(false))]))
     }
@@ -785,7 +934,10 @@ pub fn handle_share_peer_rpc(
   }
 
   if method == "share.slotRenew" {
-    let state = load_share_state_map(fs, data_dir)
+    let state = match load_share_state_map_checked(fs, data_dir) {
+      Ok(s) => s
+      Err(e) => return Err(e)
+    }
     let active_in : Array[(String, String, String, String)] = []
     match base_codec::json_get(req, "active") {
       Some(base_codec::Json::Arr(xs)) => {
@@ -812,12 +964,38 @@ pub fn handle_share_peer_rpc(
     )
     let slots_pairs : Array[(String, base_codec::Json)] = []
     let seen_ids : Map[String, Bool] = Map::new()
+    // Report slots ONLY for shares authorized for this peer (Node `share/index.ts:2160, 2232`),
+    // covering both renewed shares and any other own shared profiles authorized for `peer`.
+    let candidate_ids : Array[String] = []
     for i in 0..<active_in.length() {
-      let sid_item = active_in[i].0
+      candidate_ids.push(active_in[i].0)
+    }
+    let cfg_raw = copilot_json_file(fs.read_file, nodepath::join(fs.sep, [data_dir, "config.json"]))
+    match base_codec::json_get(cfg_raw, "profiles") {
+      Some(base_codec::Json::Arr(ps)) => {
+        for i in 0..<ps.length() {
+          match base_codec::json_get(ps[i], "share") {
+            Some(sh) if !json_bool_field(sh, "borrowed") => {
+              let sid_own = json_str_field(sh, "id")
+              if sid_own.length() > 0 {
+                candidate_ids.push(sid_own)
+              }
+            }
+            _ => ()
+          }
+        }
+      }
+      _ => ()
+    }
+    for i in 0..<candidate_ids.length() {
+      let sid_item = candidate_ids[i]
       if seen_ids.contains(sid_item) {
         continue
       }
       seen_ids.set(sid_item, true)
+      if share_authorize_host_generic(roster, fs, data_dir, home_ws, auto_peers, peer, ws, sid_item, state).is_err() {
+        continue
+      }
       match find_own_shared_profile(fs, data_dir, sid_item) {
         Some(p) => {
           let acc_key = share_profile_account_key(p)
@@ -850,7 +1028,10 @@ pub fn handle_share_peer_rpc(
   }
 
   // Post-share-lookup RPCs: common host authorization gate (Node `index.ts:1608-1630`).
-  let state = load_share_state_map(fs, data_dir)
+  let state = match load_share_state_map_checked(fs, data_dir) {
+    Ok(s) => s
+    Err(e) => return Err(e)
+  }
   if method == "share.version" {
     let moved = json_sub_map(state, "moved")
     match moved.get(id) {

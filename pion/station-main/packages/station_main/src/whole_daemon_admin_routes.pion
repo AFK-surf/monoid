@@ -54,7 +54,9 @@ pub fn handle_terminals_admin_http_with_ports(
       match registry.get(term_id, viewer.workspace) {
         Some(_) => {
           let _ = kill_fn(term_id)
-          let _ = registry.end_terminal(term_id, viewer.email)
+          if !registry.end_terminal(term_id, viewer.workspace) {
+            return Some(station_api::json_error(404, "no such terminal"))
+          }
           return Some(station_api::json_ok(base_codec::json_obj([])))
         }
         None => return Some(station_api::json_error(404, "no such terminal"))

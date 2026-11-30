@@ -345,6 +345,150 @@ fn lookup_registered_device_sql(
   }
 }
 
+fn resolve_and_dial_device_tcp(
+  ctx : DaemonCtx,
+  st : WholeRuntimeState,
+  pstream : ProxyStreamState,
+  host : String,
+  port : Int,
+  is_probe : Bool,
+  carry : Bytes,
+  own_ports : Map[Int, Bool],
+  send_refusal : (DaemonCtx, Int64, Int, String) -> Unit,
+) -> Unit {
+  let reject_lo = own_ports.contains(port)
+  let (dial_ip, dial_port) = match station_sys::resolve_host_for_tunnel(host, reject_lo) {
+    station_sys::TunnelResolveResult::BlockedLoopback => {
+      send_refusal(ctx, pstream.sid, 403, "that machine refused: device target port is the station's own")
+      pstream.mode = ProxyStreamMode::Done
+      return
+    }
+    station_sys::TunnelResolveResult::NeedsAsyncDns => {
+      if carry.length() > WHOLE_MAX_PRE_CONNECT_BODY {
+        send_refusal(ctx, pstream.sid, 413, "pre-connect payload too large")
+        pstream.mode = ProxyStreamMode::Done
+        return
+      }
+      if !tunnel_dns_can_start(st.dns_streams, st.proxy_streams) {
+        send_refusal(ctx, pstream.sid, 503, "the device could not be reached there: too many concurrent dns lookups")
+        pstream.mode = ProxyStreamMode::Done
+        return
+      }
+      let ev_id = st.next_dns_ev_id
+      st.next_dns_ev_id = st.next_dns_ev_id + 1L
+      pstream.mode = ProxyStreamMode::ResolvingHost(ev_id, host, port, is_probe, carry, pstream.peer_ended)
+      st.dns_streams.set(ev_id, pstream.sid)
+      let start_rc = station_sys::resolve_host_for_tunnel_async_status(ev_id, host, reject_lo)
+      if start_rc == -2 {
+        st.dns_streams.remove(ev_id)
+        send_refusal(ctx, pstream.sid, 503, "the device could not be reached there: too many concurrent dns lookups")
+        pstream.mode = ProxyStreamMode::Done
+      } else if start_rc != 1 {
+        st.dns_streams.remove(ev_id)
+        send_refusal(ctx, pstream.sid, 502, "the device could not be reached there: failed to start dns worker for " + host)
+        pstream.mode = ProxyStreamMode::Done
+      }
+      return
+    }
+    station_sys::TunnelResolveResult::Failed => {
+      send_refusal(ctx, pstream.sid, 502, "the device could not be reached there: failed to resolve " + host)
+      pstream.mode = ProxyStreamMode::Done
+      return
+    }
+    station_sys::TunnelResolveResult::Allowed(ip) => (ip, port)
+  }
+  if is_probe {
+    ctx.write_peer_http_chunk(pstream.sid, encode_proxy_head_line(200, []))
+    ctx.finish_peer_http(pstream.sid)
+    pstream.mode = ProxyStreamMode::Done
+    return
+  }
+  if carry.length() > WHOLE_MAX_PRE_CONNECT_BODY {
+    send_refusal(ctx, pstream.sid, 413, "pre-connect payload too large")
+    pstream.mode = ProxyStreamMode::Done
+    return
+  }
+  pstream.mode = ProxyStreamMode::OpeningTcp(dial_port, carry, pstream.peer_ended)
+  let dial_args = base_codec::json_obj([
+    ("host", base_codec::json_str(dial_ip)),
+    ("port", base_codec::json_int(dial_port)),
+    ("timeoutMs", base_codec::json_int(5000)),
+  ])
+  let _ = ctx.mux_role.call_async_raw(
+    builders_core::MuxToken::Tagged(0, PROXY_TOK_TCP_OPEN, pstream.sid),
+    "tcp.dial",
+    base_codec::json_stringify(dial_args),
+    None,
+  )
+}
+
+fn step_device_tunnel_http(
+  ctx : DaemonCtx,
+  st : WholeRuntimeState,
+  pstream : ProxyStreamState,
+  target : ResolvedDeviceTunnel,
+  buf : Bytes,
+  own_ports : Map[Int, Bool],
+  send_refusal : (DaemonCtx, Int64, Int, String) -> Unit,
+) -> Unit {
+  match parse_device_tunnel_http_req_buffered(buf, pstream.peer_ended) {
+    DeviceTunnelHttpParse::NeedMore => {
+      pstream.mode = ProxyStreamMode::ReadingDeviceHttp(target, buf, own_ports)
+    }
+    DeviceTunnelHttpParse::TooLarge => {
+      send_refusal(ctx, pstream.sid, 413, "device tunnel HTTP request too large")
+      pstream.mode = ProxyStreamMode::Done
+    }
+    DeviceTunnelHttpParse::Complete(http_m, http_p, http_h, http_b) => {
+      match target {
+        ResolvedDeviceTunnel::AirPlay(dev_ref) => {
+          let dresp = st.devices.handle_airplay_http(dev_ref, http_m, http_p, http_h, http_b)
+          ctx.write_peer_http_chunk(
+            pstream.sid,
+            encode_proxy_head_line(dresp.status, [("content-type", dresp.content_type)]),
+          )
+          if dresp.body.length() > 0 {
+            ctx.write_peer_http_chunk(pstream.sid, dresp.body)
+          }
+          ctx.finish_peer_http(pstream.sid)
+          pstream.mode = ProxyStreamMode::Done
+        }
+        ResolvedDeviceTunnel::AndroidTv(dev_ref, _, _) => {
+          let dresp = st.devices.handle_android_tv_http(dev_ref, http_m, http_p, http_b)
+          ctx.write_peer_http_chunk(
+            pstream.sid,
+            encode_proxy_head_line(dresp.status, [("content-type", dresp.content_type)]),
+          )
+          if dresp.body.length() > 0 {
+            ctx.write_peer_http_chunk(pstream.sid, dresp.body)
+          }
+          ctx.finish_peer_http(pstream.sid)
+          pstream.mode = ProxyStreamMode::Done
+        }
+        _ => {
+          send_refusal(ctx, pstream.sid, 500, "unexpected device tunnel state")
+          pstream.mode = ProxyStreamMode::Done
+        }
+      }
+    }
+    DeviceTunnelHttpParse::NotHttp => {
+      match target {
+        ResolvedDeviceTunnel::AirPlay(_) => {
+          send_refusal(ctx, pstream.sid, 400, "airplay device tunnel requires HTTP/1.1 request")
+          pstream.mode = ProxyStreamMode::Done
+        }
+        ResolvedDeviceTunnel::AndroidTv(_, adb_host, adb_port) => {
+          resolve_and_dial_device_tcp(ctx, st, pstream, adb_host, adb_port, false, buf, own_ports, send_refusal)
+        }
+        _ => {
+          send_refusal(ctx, pstream.sid, 400, "invalid device tunnel request")
+          pstream.mode = ProxyStreamMode::Done
+        }
+      }
+    }
+  }
+}
+
 fn handle_device_tunnel(
   ctx : DaemonCtx,
   st : WholeRuntimeState,
@@ -378,62 +522,14 @@ fn handle_device_tunnel(
         pstream.mode = ProxyStreamMode::Done
         return
       }
-      let resolve_tcp_target = fn(host : String, port : Int) -> Option[(String, Int)] {
-        let reject_lo = own_ports.contains(port)
-        match station_sys::resolve_host_for_tunnel(host, reject_lo) {
-          station_sys::TunnelResolveResult::BlockedLoopback => {
-            send_refusal(ctx, pstream.sid, 403, "that machine refused: device target port is the station's own")
-            pstream.mode = ProxyStreamMode::Done
-            None
-          }
-          station_sys::TunnelResolveResult::NeedsAsyncDns => {
-            if carry.length() > WHOLE_MAX_PRE_CONNECT_BODY {
-              send_refusal(ctx, pstream.sid, 413, "pre-connect payload too large")
-              pstream.mode = ProxyStreamMode::Done
-              return None
-            }
-            if !tunnel_dns_can_start(st.dns_streams, st.proxy_streams) {
-              send_refusal(ctx, pstream.sid, 503, "the device could not be reached there: too many concurrent dns lookups")
-              pstream.mode = ProxyStreamMode::Done
-              return None
-            }
-            let ev_id = st.next_dns_ev_id
-            st.next_dns_ev_id = st.next_dns_ev_id + 1L
-            pstream.mode = ProxyStreamMode::ResolvingHost(ev_id, host, port, is_probe, carry, pstream.peer_ended)
-            st.dns_streams.set(ev_id, pstream.sid)
-            let start_rc = station_sys::resolve_host_for_tunnel_async_status(ev_id, host, reject_lo)
-            if start_rc == -2 {
-              st.dns_streams.remove(ev_id)
-              send_refusal(ctx, pstream.sid, 503, "the device could not be reached there: too many concurrent dns lookups")
-              pstream.mode = ProxyStreamMode::Done
-            } else if start_rc != 1 {
-              st.dns_streams.remove(ev_id)
-              send_refusal(ctx, pstream.sid, 502, "the device could not be reached there: failed to start dns worker for " + host)
-              pstream.mode = ProxyStreamMode::Done
-            }
-            None
-          }
-          station_sys::TunnelResolveResult::Failed => {
-            send_refusal(ctx, pstream.sid, 502, "the device could not be reached there: failed to resolve " + host)
-            pstream.mode = ProxyStreamMode::Done
-            None
-          }
-          station_sys::TunnelResolveResult::Allowed(ip) => Some((ip, port))
-        }
-      }
-      let (dial_ip, dial_port) : (String, Int) = match spec.kind {
+      match spec.kind {
         station_devices::DeviceKind::Tcp => {
-          let hp = match station_devices::host_port(spec.target) {
-            Some(parsed) => parsed
+          match station_devices::host_port(spec.target) {
+            Some(hp) => resolve_and_dial_device_tcp(ctx, st, pstream, hp.host, hp.port, is_probe, carry, own_ports, send_refusal)
             None => {
               send_refusal(ctx, pstream.sid, 502, "the device could not be reached there: invalid target " + spec.target)
               pstream.mode = ProxyStreamMode::Done
-              return
             }
-          }
-          match resolve_tcp_target(hp.host, hp.port) {
-            Some(pair) => pair
-            None => return
           }
         }
         station_devices::DeviceKind::Adb => {
@@ -443,7 +539,7 @@ fn handle_device_tunnel(
             pstream.mode = ProxyStreamMode::Done
             return
           }
-          ("127.0.0.1", adb_port)
+          resolve_and_dial_device_tcp(ctx, st, pstream, "127.0.0.1", adb_port, is_probe, carry, own_ports, send_refusal)
         }
         station_devices::DeviceKind::Serial
         | station_devices::DeviceKind::AirPlay
@@ -452,18 +548,13 @@ fn handle_device_tunnel(
             ResolvedDeviceTunnel::Refuse(code, msg) => {
               send_refusal(ctx, pstream.sid, code, msg)
               pstream.mode = ProxyStreamMode::Done
-              return
             }
             ResolvedDeviceTunnel::Tcp(host, port) => {
-              match resolve_tcp_target(host, port) {
-                Some(pair) => pair
-                None => return
-              }
+              resolve_and_dial_device_tcp(ctx, st, pstream, host, port, is_probe, carry, own_ports, send_refusal)
             }
             ResolvedDeviceTunnel::Serial(_path, _baud) => {
               send_refusal(ctx, pstream.sid, 501, "serial device tunnel streaming is not yet supported on Pion station")
               pstream.mode = ProxyStreamMode::Done
-              return
             }
             ResolvedDeviceTunnel::AirPlay(dev_ref) => {
               if is_probe {
@@ -472,26 +563,7 @@ fn handle_device_tunnel(
                 pstream.mode = ProxyStreamMode::Done
                 return
               }
-              match parse_device_tunnel_http_req(carry) {
-                Some((http_m, http_p, http_h, http_b)) => {
-                  let dresp = st.devices.handle_airplay_http(dev_ref, http_m, http_p, http_h, http_b)
-                  ctx.write_peer_http_chunk(
-                    pstream.sid,
-                    encode_proxy_head_line(dresp.status, [("content-type", dresp.content_type)]),
-                  )
-                  if dresp.body.length() > 0 {
-                    ctx.write_peer_http_chunk(pstream.sid, dresp.body)
-                  }
-                  ctx.finish_peer_http(pstream.sid)
-                  pstream.mode = ProxyStreamMode::Done
-                  return
-                }
-                None => {
-                  send_refusal(ctx, pstream.sid, 400, "airplay device tunnel requires HTTP/1.1 request")
-                  pstream.mode = ProxyStreamMode::Done
-                  return
-                }
-              }
+              step_device_tunnel_http(ctx, st, pstream, ResolvedDeviceTunnel::AirPlay(dev_ref), carry, own_ports, send_refusal)
             }
             ResolvedDeviceTunnel::AndroidTv(dev_ref, adb_host, adb_port) => {
               if is_probe {
@@ -500,54 +572,11 @@ fn handle_device_tunnel(
                 pstream.mode = ProxyStreamMode::Done
                 return
               }
-              match parse_device_tunnel_http_req(carry) {
-                Some((http_m, http_p, _, http_b)) => {
-                  let dresp = st.devices.handle_android_tv_http(dev_ref, http_m, http_p, http_b)
-                  ctx.write_peer_http_chunk(
-                    pstream.sid,
-                    encode_proxy_head_line(dresp.status, [("content-type", dresp.content_type)]),
-                  )
-                  if dresp.body.length() > 0 {
-                    ctx.write_peer_http_chunk(pstream.sid, dresp.body)
-                  }
-                  ctx.finish_peer_http(pstream.sid)
-                  pstream.mode = ProxyStreamMode::Done
-                  return
-                }
-                None => {
-                  match resolve_tcp_target(adb_host, adb_port) {
-                    Some(pair) => pair
-                    None => return
-                  }
-                }
-              }
+              step_device_tunnel_http(ctx, st, pstream, ResolvedDeviceTunnel::AndroidTv(dev_ref, adb_host, adb_port), carry, own_ports, send_refusal)
             }
           }
         }
       }
-      if is_probe {
-        ctx.write_peer_http_chunk(pstream.sid, encode_proxy_head_line(200, []))
-        ctx.finish_peer_http(pstream.sid)
-        pstream.mode = ProxyStreamMode::Done
-        return
-      }
-      if carry.length() > WHOLE_MAX_PRE_CONNECT_BODY {
-        send_refusal(ctx, pstream.sid, 413, "pre-connect payload too large")
-        pstream.mode = ProxyStreamMode::Done
-        return
-      }
-      pstream.mode = ProxyStreamMode::OpeningTcp(dial_port, carry, pstream.peer_ended)
-      let dial_args = base_codec::json_obj([
-        ("host", base_codec::json_str(dial_ip)),
-        ("port", base_codec::json_int(dial_port)),
-        ("timeoutMs", base_codec::json_int(5000)),
-      ])
-      let _ = ctx.mux_role.call_async_raw(
-        builders_core::MuxToken::Tagged(0, PROXY_TOK_TCP_OPEN, pstream.sid),
-        "tcp.dial",
-        base_codec::json_stringify(dial_args),
-        None,
-      )
     }
   }
 }

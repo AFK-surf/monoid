@@ -209,7 +209,7 @@ It mounts `station_whole::WholeCore` and the 4 edge OS adapters:
 - `DevicesOsRuntime` + `TerminalsOsRuntime` + `LoginsOsRuntime`: `on_sys_event`, `on_tick` with split `(mono_ms, wall_ms)` expiry, `on_shutdown`. `stillfail/http/1` `device:` tunnels:
   - live SQLite `devices` queries; a miss or cross-workspace device is a single `404`; `rig_in` is `403`;
   - a pure-C11, zero-FD literal IP/localhost parser blocks `127.0.0.0/8`, `0.0.0.0`, `::1`, `::`, `::ffff:127.0.0.0/104`, `::ffff:0.0.0.0`, `2130706433`, `0x7f000001`, `0177.0.0.1`, `localhost`;
-  - hostnames resolve on the detached async DNS worker `sts_resolve_host_for_tunnel_async`, which emits `STS_EV_DNS_RESOLVED` (`60`); `tcp` dials the resolved IP; `adb` goes to `127.0.0.1:5037`; `serial`/`airplay`/`android_tv` answer `501`.
+  - hostnames resolve on the detached async DNS worker `sts_resolve_host_for_tunnel_async`, which emits `STS_EV_DNS_RESOLVED` (`60`); `tcp` dials the resolved IP; `adb` goes to `127.0.0.1:5037`; `airplay` and `android_tv` dispatch through `DevicesOsRuntime` with bounded buffered HTTP/1.1 control (and SSRF-safe ADB TCP fallback for `android_tv`); `serial` answers `501`.
 - `BrowserOsManager`: `ProcExit`, `on_tick`, `stop_all`, `drain_kills_with_hub`.
 - `ConnectsOsRuntime`, wired directly into the `WholeCore` `Hub`; the temporary external-connects Node fallback gate is gone:
   - Inbound Slack/Feishu/Comma/Group and cross-station `connect.event` persist to `threads`/`entries`/`deliveries` with `left_at`/edit/dedupe parity, start `SessionHub` actor turns, and push live `"thread"` SSE.

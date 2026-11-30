@@ -61,6 +61,7 @@ pub struct WholeApiRuntimeHooks {
   pub mut on_screens_browser_open : Option[(String, Option[String]) -> Result[String, station_api::ApiError]]
   pub mut drive_for_ws : Option[(String) -> station_screens::Drive]
   pub mut drive_grant_rng : Option[(Int) -> Result[Bytes, String]]
+  pub mut drive_home_dir : Option[() -> Option[String]]
   pub mut on_session_retry : Option[(String, Int64, Int64) -> Result[Unit, station_api::ApiError]]
   pub mut on_session_compact : Option[(String) -> Result[Unit, station_api::ApiError]]
   pub mut on_session_evict : Option[(String) -> Result[Unit, station_api::ApiError]]
@@ -113,6 +114,7 @@ pub fn WholeApiRuntimeHooks::new() -> WholeApiRuntimeHooks {
     on_screens_browser_open: None,
     drive_for_ws: None,
     drive_grant_rng: None,
+    drive_home_dir: None,
     on_session_retry: None,
     on_session_compact: None,
     on_session_evict: None,

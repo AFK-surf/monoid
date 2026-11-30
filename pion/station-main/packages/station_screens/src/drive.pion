@@ -1286,7 +1286,8 @@ pub fn load_or_create_grant_key(
   let path = data_dir + "/drive-grant.key"
   match (fs.read_bytes)(path) {
     Ok(existing) => if existing.length() >= 32 { return Ok(existing) }
-    Err(_) => ()
+    Err(station_ops::FsErr::NotFound) => ()
+    Err(e) => return Err(e)
   }
   let key = rng(32)
   if key.length() < 32 {
@@ -1308,7 +1309,8 @@ pub fn load_or_create_grant_key_checked(
   let path = data_dir + "/drive-grant.key"
   match (fs.read_bytes)(path) {
     Ok(existing) => if existing.length() >= 32 { return Ok(existing) }
-    Err(_) => ()
+    Err(station_ops::FsErr::NotFound) => ()
+    Err(e) => return Err("failed to read drive grant key: " + station_ops::fs_err_msg(e))
   }
   let key = match rng(32) {
     Ok(b) if b.length() >= 32 => b

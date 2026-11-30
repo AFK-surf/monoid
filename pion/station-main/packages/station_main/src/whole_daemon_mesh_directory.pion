@@ -241,10 +241,37 @@ fn enrollment_scope_allowed(cloud : station_cloud::CloudStore, scope_id : String
 
 /// Pure, testable `ENROLLMENT_ALPN` (`stillfail/mesh-enrollment/1`) handler for `whole_daemon`
 /// (1:1 with `station/src/mesh/enrollment-door.ts`).
+/// Enforces shared `door.try_enter()` concurrency cap (32) and `door.leave()` release on every path,
+/// and authenticates `watch` requests before reporting directory-watch availability.
 pub fn whole_daemon_handle_enrollment_alpn_with_store(
   cloud : station_cloud::CloudStore,
   store : EnrollmentStore,
   station_key : station_cloud::StationKey,
+  remote_id : String,
+  line : String,
+  now_ms : Int64,
+  door_opt~ : Option[station_mesh::EnrollmentDoorState] = None,
+) -> base_codec::Json {
+  let door = match door_opt {
+    Some(d) => d
+    None => station_mesh::EnrollmentDoorState::new(station_key.id)
+  }
+  if !door.try_enter() {
+    return base_codec::json_obj([
+      ("error", base_codec::json_str("relay enrollment busy")),
+      ("code", base_codec::json_str("relay_enrollment_busy")),
+    ])
+  }
+  let resp = whole_daemon_handle_enrollment_alpn_inner(cloud, store, station_key, door, remote_id, line, now_ms)
+  door.leave()
+  resp
+}
+
+fn whole_daemon_handle_enrollment_alpn_inner(
+  cloud : station_cloud::CloudStore,
+  store : EnrollmentStore,
+  station_key : station_cloud::StationKey,
+  door : station_mesh::EnrollmentDoorState,
   remote_id : String,
   line : String,
   now_ms : Int64,
@@ -262,13 +289,12 @@ pub fn whole_daemon_handle_enrollment_alpn_with_store(
     Some(base_codec::Json::Str(s)) => s
     _ => ""
   }
-  if op != "enroll" && op != "resume" {
+  if op != "enroll" && op != "resume" && op != "watch" {
     return base_codec::json_obj([
       ("error", base_codec::json_str("relay enrollment is not available for this scope")),
       ("code", base_codec::json_str("relay_scope_unavailable")),
     ])
   }
-  let door = station_mesh::EnrollmentDoorState::new(station_key.id)
   let answer = door.answer(
     req,
     remote_id,
@@ -288,6 +314,14 @@ pub fn whole_daemon_handle_enrollment_alpn_with_store(
   )
   match answer {
     Ok((reg, signed)) => {
+      if op == "watch" {
+        // Authenticated registered relay (aligned with Node `enrollment-door.ts:54-56`);
+        // watch streaming is not attached on this single-line ALPN handler yet.
+        return base_codec::json_obj([
+          ("error", base_codec::json_str("relay directory is not available")),
+          ("code", base_codec::json_str("relay_directory_unavailable")),
+        ])
+      }
       if signed.signature.length() == 0 {
         return base_codec::json_obj([
           ("error", base_codec::json_str("failed to sign relay registration")),

@@ -4321,12 +4321,22 @@ pub fn dispatch_wave17c3a_call_op(
       Some(f) => f(req.viewer.workspace)
       None => return Some(Err(station_api::ApiError::new(500, "workspace drive resolver not configured")))
     }
-    let default_target = if ws_drive.roots.length() > 0 {
-      ws_drive.roots[0]
-    } else if ws_drive.is_win {
-      "C:\\"
-    } else {
-      "/"
+    let os_home = match hooks.drive_home_dir {
+      Some(f) => match f() {
+        Some(h) if h.length() > 0 => Some(h)
+        _ => None
+      }
+      None => None
+    }
+    let default_target = match os_home {
+      Some(h) => h
+      None => if ws_drive.roots.length() > 0 {
+        ws_drive.roots[0]
+      } else if ws_drive.is_win {
+        "C:\\"
+      } else {
+        "/"
+      }
     }
     let target = match ro_query_get("path") {
       Some(p) if p.length() > 0 => p
@@ -4339,7 +4349,8 @@ pub fn dispatch_wave17c3a_call_op(
       Ok(listed) => {
         for ei in 0..<listed.entries.length() {
           if listed.entries[ei].dir {
-            let child_path = if target.ends_with("/") { target + listed.entries[ei].name } else { target + "/" + listed.entries[ei].name }
+            let sep = if ws_drive.is_win { "\\" } else { "/" }
+            let child_path = if target.ends_with(sep) { target + listed.entries[ei].name } else { target + sep + listed.entries[ei].name }
             folders_j.push(base_codec::json_str(listed.entries[ei].name))
             entries_j.push(
               base_codec::json_obj([
@@ -4353,10 +4364,33 @@ pub fn dispatch_wave17c3a_call_op(
       }
       Err(_) => unreadable = true
     }
-    // Compute parent & crumbs for POSIX paths.
+    // Compute parent & crumbs for both POSIX and Windows paths.
     let crumbs_j : Array[base_codec::Json] = []
     let mut parent_j : base_codec::Json = base_codec::Json::Null
-    if !ws_drive.is_win && target.starts_with("/") {
+    if ws_drive.is_win {
+      let norm = target.replace("/", "\\")
+      if norm.length() >= 2 && norm.code_unit_at(1) == 58 {
+        let drive_root = norm.slice(0, 2) + "\\"
+        crumbs_j.push(base_codec::json_obj([("name", base_codec::json_str(drive_root)), ("path", base_codec::json_str(drive_root))]))
+        let rest = if norm.length() > 3 { norm.slice(3, norm.length()) } else { "" }
+        let parts = rest.split("\\")
+        let mut acc = drive_root
+        let mut prev_acc = drive_root
+        let mut depth = 0
+        for pi in 0..<parts.length() {
+          let seg = parts[pi]
+          if seg.length() > 0 {
+            prev_acc = acc
+            acc = if acc.ends_with("\\") { acc + seg } else { acc + "\\" + seg }
+            depth = depth + 1
+            crumbs_j.push(base_codec::json_obj([("name", base_codec::json_str(seg)), ("path", base_codec::json_str(acc))]))
+          }
+        }
+        if depth > 0 {
+          parent_j = base_codec::json_str(prev_acc)
+        }
+      }
+    } else if target.starts_with("/") {
       crumbs_j.push(base_codec::json_obj([("name", base_codec::json_str("/")), ("path", base_codec::json_str("/"))]))
       let parts = target.split("/")
       let mut acc = ""

@@ -183,6 +183,7 @@ pub fn BgSidAllocator::next(self : BgSidAllocator) -> Int64 {
 struct WholeRuntimeState {
   copilot : CopilotDoorState
   share_rt : ShareRpcRuntime
+  enrollment_door : station_mesh::EnrollmentDoorState
   core : station_whole::WholeCore
   replica : station_whole::ReplicaOsRuntime
   replica_rpc : station_whole::ReplicaRpcState
