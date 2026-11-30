@@ -137,6 +137,8 @@ void mb_images_tell(mb_outside_fn f);
 
 // app (win_app.c): asks for a frame from any thread
 void mb_app_wake(void);
+// append one UTF-8 line to the app's log file (win_logs.h: log-*.log)
+void mb_win_log_utf8(const char *text, size_t n);
 // what the host did for the app (`kind`, as hostcall.mbt's outside_*, for `id`) done on another thread: the app told
 // on the window's thread, between frames (win_app.c's WM_MB_TOLD)
 void mb_app_told(int kind, int id);

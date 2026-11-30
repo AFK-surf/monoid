@@ -82,24 +82,36 @@ video,canvas{position:absolute;left:0;top:0;width:100%;height:100%;display:block
 video{object-fit:fill;background:#000}canvas{visibility:hidden;pointer-events:none}
 </style><video id=v preload=auto playsinline disablepictureinpicture disableremoteplayback></video><canvas id=k></canvas><script>
 const v=document.getElementById('v'),k=document.getElementById('k');
-let want=false,scrubbing=false,pending=null,wantMs=-1,shownAt=-1,lastAsked=-1,dir=0;
+let want=false,scrubbing=false,pending=null,wantMs=-1,shownAt=-1,lastAsked=-1,dir=0,lastEv='',stallTimer=null,stallLogged=false;
 const post=o=>window.chrome.webview.postMessage(JSON.stringify(o));
 const doSeek=(ms,near)=>{if(near&&v.fastSeek)v.fastSeek(ms/1000);else v.currentTime=ms/1000};
+const logStall=()=>{stallTimer=null;if(!want||v.paused||v.ended||v.readyState>=3)return;stallLogged=true;
+const b=v.buffered,rs=[];for(let i=0;i<b.length;i++)rs.push(b.start(i).toFixed(2)+'-'+b.end(i).toFixed(2));
+const q=v.getVideoPlaybackQuality?v.getVideoPlaybackQuality():null;
+const dec=q?q.totalVideoFrames+'/'+q.droppedVideoFrames:'-';
+post({t:'l',m:'stall ct='+v.currentTime.toFixed(3)+' d='+(isFinite(v.duration)?v.duration.toFixed(3):'-')+
+' rs='+v.readyState+' ns='+v.networkState+' sk='+(v.seeking?1:0)+' want='+(want?1:0)+
+' pau='+(v.paused?1:0)+' end='+(v.ended?1:0)+' sz='+v.videoWidth+'x'+v.videoHeight+
+' ev='+lastEv+' buf=['+rs.join(',')+'] dec='+dec})};
 const say=at=>{const b=v.buffered,t=shownAt>=0?shownAt/1000:typeof at==='number'?at:v.currentTime;let ahead=0;
 for(let i=0;i<b.length;i++)if(b.start(i)<=t+0.05&&b.end(i)>ahead)ahead=b.end(i);
-post({t:'s',d:isFinite(v.duration)?v.duration*1000:-1,p:t*1000,r:v.playbackRate,
+const buf=want&&!v.paused&&!v.ended&&v.readyState<3?1:0;
+if(typeof setTimeout==='function'){if(buf){if(!stallTimer&&!stallLogged)stallTimer=setTimeout(logStall,3000)}
+else{stallLogged=false;if(stallTimer){clearTimeout(stallTimer);stallTimer=null}}}
+const msg={t:'s',d:isFinite(v.duration)?v.duration*1000:-1,p:t*1000,r:v.playbackRate,
 playing:!v.paused&&!v.ended?1:0,w:v.videoWidth,h:v.videoHeight,drawn:v.readyState>=2?1:0,
-buf:want&&!v.paused&&!v.ended&&v.readyState<3?1:0,ahead:ahead*1000,ended:v.ended?1:0,
-ready:v.readyState>=1?1:0,err:v.error?v.error.code:0});};
+buf,ahead:ahead*1000,ended:v.ended?1:0,ready:v.readyState>=1?1:0,err:v.error?v.error.code:0};
+if(v.error&&v.error.message)msg.emsg=v.error.message;
+post(msg);};
 for(const e of['loadedmetadata','loadeddata','durationchange','timeupdate','play','playing','pause','waiting',
 'canplay','canplaythrough','seeking','progress','ended','error','ratechange','stalled','suspend'])
-v.addEventListener(e,say);
+v.addEventListener(e,()=>{lastEv=e;say()});
 // The frame kept over it (kept below) let go of once the <video> shows the one it went to, drawn.
 const unkeep=()=>{if(shownAt<0)return;shownAt=-1;k.style.visibility='hidden';say()};
 const landed=()=>{if(shownAt<0||scrubbing||v.seeking||pending)return;
 if(Math.abs(v.currentTime*1000-wantMs)>1){doSeek(wantMs,false);return}
 if(v.requestVideoFrameCallback)v.requestVideoFrameCallback(unkeep);else unkeep()};
-v.addEventListener('seeked',()=>{if(pending!==null){const p=pending;pending=null;doSeek(p.ms,p.near)}else landed();say()});
+v.addEventListener('seeked',()=>{lastEv='seeked';if(pending!==null){const p=pending;pending=null;doSeek(p.ms,p.near)}else landed();say()});
 let going=false;const frame=(now,m)=>{say(m?m.mediaTime:undefined);if(!v.paused&&!v.ended)go();else going=false};
 const go=()=>{if(v.videoWidth&&v.requestVideoFrameCallback)v.requestVideoFrameCallback(frame);else requestAnimationFrame(frame)};
 v.addEventListener('playing',()=>{if(!going){going=true;go()}});
@@ -222,7 +234,8 @@ const keepable=async()=>{const t=await tableOf();if(!t||!t.dec||!window.VideoDec
 try{if(!(await VideoDecoder.isConfigSupported(t.dec)).supported)t.dec=null}catch(e){t.dec=null}
 if(t.dec){t.byUs=new Map(t.shown.map((x,i)=>[Math.round(x.ms*1000),i]))}};
 window.mbuiPlayer={
-play(){want=true;pending=null;if(shownAt>=0){doSeek(wantMs,false);unkeep()}v.play().catch(()=>{});say()},
+play(){want=true;pending=null;if(shownAt>=0){doSeek(wantMs,false);unkeep()}
+Promise.resolve(v.play()).catch(e=>post({t:'l',m:'play rejected: '+(e&&e.name?e.name+': '+e.message:String(e))}));say()},
 pause(){want=false;pending=null;v.pause();say()},
 scrub(on){scrubbing=!!on;if(scrubbing){dir=0;lastAsked=-1;keepable();say();return}
 if(shownAt>=0){if(v.seeking)pending={ms:wantMs,near:false};else landed()}
@@ -253,8 +266,23 @@ v.src='/media';
 </script>
 )JS";
 
-// "view N: …" lines on stdout, as the other hosts log theirs
+// "view N: …" lines on stdout and the app's log file (win_logs.h: log-*.log)
 static void vlog(const char *fmt, ...) {
+  char buf[2048];
+  va_list a;
+  va_start(a, fmt);
+  int n = vsnprintf(buf, sizeof buf, fmt, a);
+  va_end(a);
+  if (n < 0) return;
+  size_t len = (size_t)n < sizeof buf ? (size_t)n : sizeof buf - 1;
+  fwrite(buf, 1, len, stdout);
+  fputc('\n', stdout);
+  fflush(stdout);
+  mb_win_log_utf8(buf, len);
+}
+
+// host-contract trace lines (VIEWAT, VIEWSTACK): stdout only, not the app's log file
+static void vlog_stdout(const char *fmt, ...) {
   va_list a;
   va_start(a, fmt);
   vfprintf(stdout, fmt, a);
@@ -532,7 +560,7 @@ static void say_stack(void) {
   std::sort(order.begin(), order.end(), [](View *a, View *b) { return a->z < b->z; });
   std::string line = "VIEWSTACK";
   for (View *v : order) line += " " + std::to_string(v->vid);
-  vlog("%s", line.c_str());
+  vlog_stdout("%s", line.c_str());
 }
 
 // Taken to the window in place where it is in another (a window's frames placing it: the app's tree draws it there now):
@@ -609,8 +637,8 @@ static void apply_place(View *v) {
   if (v->shown) {
     double k0 = v->round ? fmax(0, v->r[0]) * s : 0.0, k1 = v->round ? fmax(0, v->r[1]) * s : 0.0;
     double k2 = v->round ? fmax(0, v->r[2]) * s : 0.0, k3 = v->round ? fmax(0, v->r[3]) * s : 0.0;
-    vlog("VIEWAT %d %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f", v->vid, px0, py0, pw, ph, bx, by,
-         bx + clip.right, by + clip.bottom, fmax(fmax(k0, k1), fmax(k2, k3)), k0, k1, k2, k3);
+    vlog_stdout("VIEWAT %d %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f", v->vid, px0, py0, pw, ph, bx, by,
+                bx + clip.right, by + clip.bottom, fmax(fmax(k0, k1), fmax(k2, k3)), k0, k1, k2, k3);
   }
 }
 
@@ -942,8 +970,35 @@ static double jnum(const wchar_t *t, const wchar_t *key, double none) {
   return wcstod(at + k.size(), NULL);
 }
 
-// What a player's page says: how it stands ({"t":"s"}: ready, then failed or not), or a frame grabbed ({"t":"g"}).
+// A string of a player's page's JSON by its key (empty where the page said none).
+static std::wstring jstr_get(const wchar_t *t, const wchar_t *key) {
+  std::wstring k = L"\"" + std::wstring(key) + L"\":\"";
+  const wchar_t *p = wcsstr(t, k.c_str());
+  if (!p) return std::wstring();
+  p += k.size();
+  std::wstring out;
+  for (; *p && *p != L'"'; p++) {
+    if (*p == L'\\' && p[1]) {
+      p++;
+      if (*p == L'n') out += L' ';
+      else if (*p == L'r') continue;
+      else if (*p == L't') out += L' ';
+      else out += *p;
+    } else {
+      out += *p;
+    }
+  }
+  return out;
+}
+
+// What a player's page says: how it stands ({"t":"s"}: ready, then failed or not), a diagnostic log line ({"t":"l"}),
+// or a frame grabbed ({"t":"g"}).
 static void player_said(View *v, const wchar_t *t) {
+  if (wcsstr(t, L"\"t\":\"l\"")) {
+    std::wstring msg = jstr_get(t, L"m");
+    if (!msg.empty()) vlog("view %d: player %s", v->vid, utf8(msg.c_str()).c_str());
+    return;
+  }
   if (wcsstr(t, L"\"t\":\"f\"")) {
     const wchar_t *f = wcsstr(t, L"\"f\":\"");
     const wchar_t *end = f ? wcschr(f + 5, L'"') : NULL;
@@ -986,6 +1041,9 @@ static void player_said(View *v, const wchar_t *t) {
   v->ended = (int)jnum(t, L"ended", 0);
   int error = (int)jnum(t, L"err", 0);
   if (error > 0 && !v->failed) {
+    std::wstring emsg = jstr_get(t, L"emsg");
+    if (!emsg.empty()) vlog("view %d: player error %d (%s)", v->vid, error, utf8(emsg.c_str()).c_str());
+    else vlog("view %d: player error %d", v->vid, error);
     // A source or decode error can mean an unsupported format or a damaged file. A read error is already marked.
     v->player_failure = error == 4 || error == 3 ? -4 : -1;
     fail(v, "the player cannot play it", E_FAIL);
@@ -1140,6 +1198,30 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
         mb_host_request_frame();
         return S_OK;
       }).Get(),
+      &tok);
+  v->web->add_ProcessFailed(
+      Callback<ICoreWebView2ProcessFailedEventHandler>(
+          [vid](ICoreWebView2 *, ICoreWebView2ProcessFailedEventArgs *a) -> HRESULT {
+            COREWEBVIEW2_PROCESS_FAILED_KIND kind = COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED;
+            a->get_ProcessFailedKind(&kind);
+            int reason = -1, exit_code = 0;
+            std::string desc;
+            ComPtr<ICoreWebView2ProcessFailedEventArgs2> a2;
+            if (SUCCEEDED(a->QueryInterface(IID_PPV_ARGS(&a2)))) {
+              COREWEBVIEW2_PROCESS_FAILED_REASON r = COREWEBVIEW2_PROCESS_FAILED_REASON_UNEXPECTED;
+              if (SUCCEEDED(a2->get_Reason(&r))) reason = (int)r;
+              a2->get_ExitCode(&exit_code);
+              LPWSTR d = NULL;
+              if (SUCCEEDED(a2->get_ProcessDescription(&d)) && d) desc = utf8(d);
+              CoTaskMemFree(d);
+            }
+            if (!desc.empty())
+              vlog("view %d: WebView2 process failed (kind=%d, reason=%d, exit=%d, desc=%s)", vid, (int)kind, reason,
+                   exit_code, desc.c_str());
+            else
+              vlog("view %d: WebView2 process failed (kind=%d, reason=%d, exit=%d)", vid, (int)kind, reason, exit_code);
+            return S_OK;
+          }).Get(),
       &tok);
   cc->add_CursorChanged(Callback<ICoreWebView2CursorChangedEventHandler>(
                             [vid](ICoreWebView2CompositionController *c, IUnknown *) -> HRESULT {
@@ -1328,7 +1410,7 @@ extern "C" void mb_host_view_place(int32_t vid, double x, double y, double w, do
   v->r[0] = r0; v->r[1] = r1; v->r[2] = r2; v->r[3] = r3;
   moved_here(v);
   apply_place(v);
-  if (resized) refresh_snap(v);
+  if (resized && v->kind != 1) refresh_snap(v);
 }
 
 extern "C" void mb_host_view_close(int32_t vid) {
