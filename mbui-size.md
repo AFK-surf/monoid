@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [41c4f77d7](https://github.com/AFK-surf/monoid/commit/41c4f77d78b703c3e92e7a54af36cd58159a7bed) feat(pion-ui,mbui): upgrade invar@c0a819c7 + pion@ | 3 | 4.11 | 17.49 | 39.79 | 62.25 | 34.94 | 71.56 | 113.89 | 135.54 |
 | [33f5d3923](https://github.com/AFK-surf/monoid/commit/33f5d392358ff7e0c351b2cfa45ea63c762d3b03) fix(core,station): eliminate openJobs thundering h | 3 | 4.11 | 17.49 | 39.79 | 62.25 | 34.94 | 71.56 | 113.72 | 137.48 |
 | [d4e967b74](https://github.com/AFK-surf/monoid/commit/d4e967b7443761c1f3aae22f4d3fda37c1f19c33) feat(mbui): cold-start speed, Android splash conti | 3 | 4.11 | 17.49 | 39.79 | 62.25 | 34.94 | 71.56 | 113.64 | 141.32 |
 | [da0507d7a](https://github.com/AFK-surf/monoid/commit/da0507d7a0c2d5f0b40f130ce27a49b5ee8f72ba) fix(station): compute media facts inside single-fl | 3 | 4.11 | 17.48 | 39.77 | 62.22 | 34.92 | 71.52 | 113.59 | 145.54 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [247b86aab](https://github.com/AFK-surf/monoid/commit/247b86aabc3be15015a73da9030f223ef1a021ec) feat(website): render still.fail's phone from Appl | 2.99 | 4.09 | 17.41 | 39.7 | 62.04 | 34.88 | 71.41 | 113.64 | 128.43 |
 | [3bef8f002](https://github.com/AFK-surf/monoid/commit/3bef8f002fc41db825444045d563391d21870885) perf(ui/web): optimize H.shape O(L) shaping, per-f | 2.99 | 4.09 | 17.41 | 39.7 | 62.04 | 34.88 | 71.41 | 113.64 | 128.43 |
 | [c658f5a99](https://github.com/AFK-surf/monoid/commit/c658f5a99e53b6abf256acf870d54904942ca935) docs(station): freeze --sessions host contract and | 2.99 | 4.09 | 17.41 | 39.7 | 62.04 | 34.88 | 71.41 | 113.64 | 128.43 |
-| [36443aea5](https://github.com/AFK-surf/monoid/commit/36443aea5a054174b5101543947749970ea2b9ff) docs(releases): 0.1.12076 stable notes (#9368) | 2.99 | 4.09 | 17.41 | 39.7 | 62.04 | 34.88 | 71.41 | 113.64 | 128.43 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [41c4f77d7](https://github.com/AFK-surf/monoid/commit/41c4f77d78b703c3e92e7a54af36cd58159a7bed) feat(pion-ui,mbui): upgrade invar@c0a819c7 + pion@ | 0.6 | 0.79 | 3.07 | 4.1 | 7.64 | 2.27 | 6.41 | 58.97 |
 | [33f5d3923](https://github.com/AFK-surf/monoid/commit/33f5d392358ff7e0c351b2cfa45ea63c762d3b03) fix(core,station): eliminate openJobs thundering h | 0.6 | 0.79 | 3.07 | 4.1 | 7.64 | 2.27 | 6.41 | 58.95 |
 | [d4e967b74](https://github.com/AFK-surf/monoid/commit/d4e967b7443761c1f3aae22f4d3fda37c1f19c33) feat(mbui): cold-start speed, Android splash conti | 0.6 | 0.79 | 3.07 | 4.1 | 7.64 | 2.27 | 6.41 | 58.98 |
 | [da0507d7a](https://github.com/AFK-surf/monoid/commit/da0507d7a0c2d5f0b40f130ce27a49b5ee8f72ba) fix(station): compute media facts inside single-fl | 0.6 | 0.79 | 3.07 | 4.1 | 7.64 | 2.27 | 6.41 | 58.87 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [247b86aab](https://github.com/AFK-surf/monoid/commit/247b86aabc3be15015a73da9030f223ef1a021ec) feat(website): render still.fail's phone from Appl | 0.6 | 0.79 | 3.06 | 4.09 | 7.62 | 2.26 | 6.39 | 59.07 |
 | [3bef8f002](https://github.com/AFK-surf/monoid/commit/3bef8f002fc41db825444045d563391d21870885) perf(ui/web): optimize H.shape O(L) shaping, per-f | 0.6 | 0.79 | 3.06 | 4.09 | 7.62 | 2.26 | 6.39 | 59.13 |
 | [c658f5a99](https://github.com/AFK-surf/monoid/commit/c658f5a99e53b6abf256acf870d54904942ca935) docs(station): freeze --sessions host contract and | 0.6 | 0.79 | 3.06 | 4.09 | 7.62 | 2.26 | 6.39 | 59.05 |
-| [36443aea5](https://github.com/AFK-surf/monoid/commit/36443aea5a054174b5101543947749970ea2b9ff) docs(releases): 0.1.12076 stable notes (#9368) | 0.6 | 0.79 | 3.06 | 4.09 | 7.62 | 2.26 | 6.39 | 58.8 |
