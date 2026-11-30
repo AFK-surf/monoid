@@ -152,7 +152,8 @@ final class MBText {
      * A font's clusters and their keys: by the cluster, and a cluster of one UTF-16 unit (a letter, a Han ideograph, a
      * mark of the full width: nearly every one) by that unit too, a page of 256 at a time (-1: none yet), its key found
      * with no string made and none hashed. Also caches exact Minikin layout-piece advances (1-char pieces in
-     * {@code unitAdv}, multi-char pieces up to {@link #PIECE_MAX_LEN} chars in a 2-way set-associative flat table).
+     * {@code unitAdv}, multi-char pieces up to {@link #PIECE_MAX_LEN} chars in a 2-way set-associative flat table)
+     * and verified uniform monospaced ASCII advances ({@code monoAsciiState}).
      */
     static final class Clusters {
         final int slotGen;
@@ -165,6 +166,10 @@ final class MBText {
         byte[] pieceNextWay;
         float advScale;
         int advFaces;
+        byte monoAsciiState; // 0: unprobed, 1: verified uniform mono ASCII, 2: rejected
+        byte shapeCalls;     // saturating counter for lazy mono probe gating (>= 6)
+        float monoAdv;       // verified uniform advance in pixels for printable ASCII 0x20..0x7E
+        float monoNlAdv;     // verified advance in pixels for '\n'
 
         Clusters(int slotGen) {
             this.slotGen = slotGen;
@@ -559,7 +564,67 @@ final class MBText {
     }
 
     static final int SCAN_UNITS = 1;
+    static final int SCAN_MONO_ASCII = 2;
     static final int SCAN_TAB = 4;
+
+    /**
+     * Probe string verifying uniform monospaced ASCII advances (all 95 printable ASCII chars 0x20..0x7E plus common
+     * kerning and programming-ligature sequences plus in-context newlines) in one getTextRunAdvances JNI call.
+     */
+    private static final char[] MONO_PROBE_CHARS = (
+        " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~"
+        + " fi fl ff ffi ffl AV To Wa Va Yo"
+        + " -> <- => <= >= != == === !== :: ;; && || ++ -- --- ... /* */ // /** <=> <> ~= := >>= <<= ** //= a\nb\n"
+    ).toCharArray();
+    private static final float[] MONO_PROBE_ADV = new float[MONO_PROBE_CHARS.length];
+
+    static void invalidateAdvIfStale(Clusters font, float scale) {
+        if (font.advScale != scale || font.advFaces != faces) {
+            Arrays.fill(font.unitAdv, null);
+            if (font.pieceKeys != null) {
+                Arrays.fill(font.pieceKeys, null);
+                Arrays.fill(font.pieceAdvs, null);
+            }
+            font.monoAsciiState = 0;
+            font.shapeCalls = 0;
+            font.monoAdv = 0f;
+            font.monoNlAdv = 0f;
+            font.advScale = scale;
+            font.advFaces = faces;
+        }
+    }
+
+    static boolean probeMonoAscii(Paint p, Clusters font) {
+        int m = MONO_PROBE_CHARS.length;
+        p.getTextRunAdvances(MONO_PROBE_CHARS, 0, m, 0, m, false, MONO_PROBE_ADV, 0);
+        float w = MONO_PROBE_ADV[0];
+        if (!(w > 0f)) {
+            font.monoAsciiState = 2;
+            return false;
+        }
+        int wBits = Float.floatToRawIntBits(w);
+        float nlAdv = Float.NaN;
+        int nlBits = 0;
+        for (int i = 0; i < m; i++) {
+            float a = MONO_PROBE_ADV[i];
+            if (MONO_PROBE_CHARS[i] == '\n') {
+                if (Float.isNaN(nlAdv)) {
+                    nlAdv = a;
+                    nlBits = Float.floatToRawIntBits(a);
+                } else if (Float.floatToRawIntBits(a) != nlBits) {
+                    font.monoAsciiState = 2;
+                    return false;
+                }
+            } else if (Float.floatToRawIntBits(a) != wBits) {
+                font.monoAsciiState = 2;
+                return false;
+            }
+        }
+        font.monoAdv = w;
+        font.monoNlAdv = Float.isNaN(nlAdv) ? 0f : nlAdv;
+        font.monoAsciiState = 1;
+        return true;
+    }
 
     static int shape(String text, double size, int weight, int style, double[] out) {
         // measured in pixels, as the screen has them (at the size in points the font's hinting rounds each
@@ -568,7 +633,6 @@ final class MBText {
         if (n == 0) return 0;
         float d = density();
         float fsize = (float) size;
-        Paint p = paint(fsize * d, weight, style);
         if (adv.length < n) adv = new float[n * 2];
         if (MBText.chars.length < n) MBText.chars = new char[n * 2];
         char[] chars = MBText.chars;
@@ -576,6 +640,48 @@ final class MBText {
         Clusters font = clusters(fsize, weight, style);
         int flags = scanChars(chars, n);
         boolean units = (flags & SCAN_UNITS) != 0;
+        int cap = out.length / 4;
+        // Verified uniform monospaced ASCII fast path (zero JNI calls for both cold and warm code blocks once lazily
+        // verified after 6 calls on a style & 2 font).
+        if ((flags & SCAN_MONO_ASCII) != 0 && (style & 2) != 0) {
+            invalidateAdvIfStale(font, d);
+            if (font.monoAsciiState == 0) {
+                if (font.shapeCalls < 6) {
+                    font.shapeCalls++;
+                } else {
+                    probeMonoAscii(paint(fsize * d, weight, style), font);
+                }
+            }
+            if (font.monoAsciiState == 1) {
+                float advPt = font.monoAdv / d;
+                float nlAdvPt = font.monoNlAdv / d;
+                int limit = Math.min(n, cap);
+                for (int i = 0; i < limit; i++) {
+                    char c = chars[i];
+                    int base = i * 4;
+                    out[base] = i;
+                    out[base + 1] = 1;
+                    if (c == '\n') {
+                        adv[i] = nlAdvPt;
+                        out[base + 2] = 0.0;
+                        out[base + 3] = -1;
+                    } else if (c == ' ') {
+                        adv[i] = advPt;
+                        out[base + 2] = advPt;
+                        out[base + 3] = -1;
+                    } else {
+                        adv[i] = advPt;
+                        out[base + 2] = advPt;
+                        out[base + 3] = unitKey(font, c, fsize, weight, style);
+                    }
+                }
+                for (int i = limit; i < n; i++) {
+                    adv[i] = chars[i] == '\n' ? nlAdvPt : advPt;
+                }
+                return limit;
+            }
+        }
+        Paint p = paint(fsize * d, weight, style);
         // a run at a time in its own direction (shaped left to right, Arabic came out in letters that do not join,
         // wider than the system draws the word); any pure LTR run reuses cached Minikin layout-piece advances
         // (isolated 1-char pieces and multi-char words) even when non-unit clusters (emoji, combining marks) appear
@@ -598,7 +704,6 @@ final class MBText {
             }
         }
         for (int i = 0; i < n; i++) adv[i] /= d;
-        int cap = out.length / 4;
         if (units) {
             int limit = Math.min(n, cap);
             int prevKey = -1;
@@ -625,37 +730,73 @@ final class MBText {
             }
             return limit;
         }
-        // (words whose every unit is a cluster of its own, as ASCII's and nearly all of Chinese, Japanese and Korean
-        // are, cut a unit at a time; the rest where ICU's grapheme rules cut them)
-        graphemes.setText(text);
+        // Emit safe standalone unit clusters directly in O(1), and only invoke ICU BreakIterator on contiguous
+        // non-unit spans bounded on both sides by unconditional (unitChar, unitChar) UAX #29 boundaries.
         int k = 0;
-        int start = graphemes.first();
-        for (int end = graphemes.next(); end != BreakIterator.DONE && k < cap;
-                start = end, end = graphemes.next()) {
-            double a = 0;
-            for (int i = start; i < end; i++) a += adv[i];
-            char c = chars[start];
-            int key;
-            if (c == '\n') {
-                a = 0;
-                key = -1;
-            } else if (c == ' ' || c == '\t') {
-                key = -1;
-            } else if (a == 0 && k > 0 && out[(k - 1) * 4 + 3] != -1) {
-                // no advance of its own: the shaper drew it as part of the glyph before it, a ligature ("fl"),
-                // whose whole advance Paint puts on its first letter; MoonBit draws the ligature from that one
-                // (drawn on its own, "flex" came out "f ɭex")
-                key = -2;
-            } else if (end - start == 1) {
-                key = unitKey(font, c, fsize, weight, style);
-            } else {
-                key = intern(font.map, text.substring(start, end), fsize, weight, style);
+        int i = 0;
+        while (i < n && k < cap) {
+            if (isUnitChar(chars[i]) && (i + 1 >= n || isUnitChar(chars[i + 1]))) {
+                double a = adv[i];
+                char c = chars[i];
+                int key;
+                if (c == '\n') {
+                    a = 0;
+                    key = -1;
+                } else if (c == ' ' || c == '\t') {
+                    key = -1;
+                } else if (a == 0 && k > 0 && out[(k - 1) * 4 + 3] != -1) {
+                    key = -2;
+                } else {
+                    key = unitKey(font, c, fsize, weight, style);
+                }
+                int base = k * 4;
+                out[base] = i;
+                out[base + 1] = 1;
+                out[base + 2] = a;
+                out[base + 3] = key;
+                k++;
+                i++;
+                continue;
             }
-            out[k * 4] = start;
-            out[k * 4 + 1] = end - start;
-            out[k * 4 + 2] = a;
-            out[k * 4 + 3] = key;
-            k++;
+            int segStart = i;
+            int segEnd = i + 1;
+            while (segEnd < n && !(isUnitChar(chars[segEnd - 1]) && isUnitChar(chars[segEnd]))) {
+                segEnd++;
+            }
+            String sub = (segStart == 0 && segEnd == n) ? text : text.substring(segStart, segEnd);
+            graphemes.setText(sub);
+            int start = graphemes.first();
+            for (int end = graphemes.next(); end != BreakIterator.DONE && k < cap;
+                    start = end, end = graphemes.next()) {
+                int gs = segStart + start;
+                int ge = segStart + end;
+                double a = 0;
+                for (int j = gs; j < ge; j++) a += adv[j];
+                char c = chars[gs];
+                int key;
+                if (c == '\n') {
+                    a = 0;
+                    key = -1;
+                } else if (c == ' ' || c == '\t') {
+                    key = -1;
+                } else if (a == 0 && k > 0 && out[(k - 1) * 4 + 3] != -1) {
+                    // no advance of its own: the shaper drew it as part of the glyph before it, a ligature ("fl"),
+                    // whose whole advance Paint puts on its first letter; MoonBit draws the ligature from that one
+                    // (drawn on its own, "flex" came out "f ɭex")
+                    key = -2;
+                } else if (ge - gs == 1) {
+                    key = unitKey(font, c, fsize, weight, style);
+                } else {
+                    key = intern(font.map, text.substring(gs, ge), fsize, weight, style);
+                }
+                int base = k * 4;
+                out[base] = gs;
+                out[base + 1] = ge - gs;
+                out[base + 2] = a;
+                out[base + 3] = key;
+                k++;
+            }
+            i = segEnd;
         }
         return k;
     }
@@ -779,15 +920,7 @@ final class MBText {
      * one {@code getTextRunAdvances} JNI call so cold text on a warm font never fragments into per-word JNI calls.
      */
     static void measurePieces(Paint p, Clusters font, char[] text, int n, float scale, boolean units) {
-        if (font.advScale != scale || font.advFaces != faces) {
-            Arrays.fill(font.unitAdv, null);
-            if (font.pieceKeys != null) {
-                Arrays.fill(font.pieceKeys, null);
-                Arrays.fill(font.pieceAdvs, null);
-            }
-            font.advScale = scale;
-            font.advFaces = faces;
-        }
+        invalidateAdvIfStale(font, scale);
         int missStart = -1;
         int hitRunStart = -1;
         int i = 0;
@@ -885,13 +1018,15 @@ final class MBText {
 
     /**
      * Single-pass scan of `chars[0..n)`: returns SCAN_UNITS if every unit is an extended grapheme cluster of its own
-     * (matching unitClusters), and SCAN_TAB if any tab appears.
+     * (matching unitClusters), SCAN_MONO_ASCII if every unit is printable ASCII or '\n', and SCAN_TAB if any tab appears.
      */
     static int scanChars(char[] chars, int n) {
-        int flags = SCAN_UNITS;
+        int flags = SCAN_UNITS | SCAN_MONO_ASCII;
         for (int i = 0; i < n; i++) {
             char c = chars[i];
             if (c >= 0x20 && c <= 0x7E) continue;
+            if (c == '\n') continue;
+            flags &= ~SCAN_MONO_ASCII;
             if (c == '\t') {
                 flags |= SCAN_TAB;
                 continue;

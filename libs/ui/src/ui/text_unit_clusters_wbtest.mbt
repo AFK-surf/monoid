@@ -320,3 +320,74 @@ test "rich_lines defers line_breaks until overflow and matches eager breaks acro
   ignore(rich_lines(one_r, p2, 80.0))
   assert_true(physical_equal(p1.brk, p2.brk))
 }
+
+///|
+test "scan_shape_flags bidi/joining flags and segmented non-joining grapheme path match reference" {
+  // 1. is_unit_char matches unit_clusters for every BMP code unit 0..0xFFFF.
+  for cp in 0..<0xD800 {
+    let s = Int::unsafe_to_char(cp).to_string()
+    assert_eq(is_unit_char(cp), unit_clusters(s), msg="is_unit_char mismatch at U+\{cp}")
+  }
+  for cp in 0xE000..<=0xFFFF {
+    let s = Int::unsafe_to_char(cp).to_string()
+    assert_eq(is_unit_char(cp), unit_clusters(s), msg="is_unit_char mismatch at U+\{cp}")
+  }
+  // 2. may_be_joining_cu is an exact superset of joining() across all BMP + SMP code points.
+  for cp in 0..<0xD800 {
+    let s = Int::unsafe_to_char(cp).to_string()
+    if joining(s, 0) {
+      assert_true(may_be_joining_cu(cp), msg="may_be_joining_cu missed BMP U+\{cp}")
+    }
+  }
+  for cp in 0xE000..<=0xFFFF {
+    let s = Int::unsafe_to_char(cp).to_string()
+    if joining(s, 0) {
+      assert_true(may_be_joining_cu(cp), msg="may_be_joining_cu missed BMP U+\{cp}")
+    }
+  }
+  for cp in [0x10D00, 0x10D20, 0x10D3F, 0x11000, 0x11100, 0x111FF] {
+    let s = Int::unsafe_to_char(cp).to_string()
+    assert_true(joining(s, 0), msg="expected joining for SMP U+\{cp}")
+    assert_true(may_be_joining_cu(s.unsafe_get(0).to_int()), msg="may_be_joining_cu missed SMP U+\{cp}")
+  }
+  // 3. Emoji/accent/symbol messages clear bidi and joining flags while RTL/Arabic/Indic/ZWJ set them.
+  let emoji_msg = "完成任务 ✅ 下一步 → 延迟 ≤ 16ms 🎉 状态 📊 指标 👍🏽 café e\u{0301} line1\r\nline2"
+  let ef = scan_shape_flags(emoji_msg)
+  assert_eq(ef & shape_flag_simple, 0)
+  assert_eq(ef & shape_flag_bidi, 0)
+  assert_eq(ef & shape_flag_joining, 0)
+  let rtl_msg = "hello שלום world"
+  assert_true((scan_shape_flags(rtl_msg) & shape_flag_bidi) != 0)
+  assert_eq(scan_shape_flags(rtl_msg) & shape_flag_joining, 0)
+  let ar_msg = "hello مرحبا world"
+  assert_true((scan_shape_flags(ar_msg) & shape_flag_bidi) != 0)
+  assert_true((scan_shape_flags(ar_msg) & shape_flag_joining) != 0)
+  let zwj_msg = "dev 👩\u{200D}💻 ok"
+  assert_true((scan_shape_flags(zwj_msg) & shape_flag_joining) != 0)
+  // 4. Verify shape() produces exact UAX #29 clusters and bidi for non-joining complex strings (including
+  //    when the host splits a multi-unit grapheme like e + \u0301 or \r + \n into separate clusters).
+  let _ = Tester::new(fn(_) {  }, w=400.0, h=300.0)
+  let complex_samples = [
+    emoji_msg,
+    "a\r\nb\r\nc",
+    "e\u{0301}x\u{0308}y",
+    "prefix 👍🏽 suffix 📊 end",
+    "hello שלום 123 ✅ end",
+    "hello مرحبا ✅ end",
+    "a\u{200D}b ✅ c",
+  ]
+  for sample in complex_samples {
+    clear_shapes()
+    let sh = shape(sample, 14.0, 400)
+    let want_gb = @text.graphemes(sample)
+    if (scan_shape_flags(sample) & shape_flag_joining) == 0 {
+      assert_eq(sh.starts.length(), want_gb.length() - 1, msg="cluster count mismatch for \{sample}")
+      for i in 0..<sh.starts.length() {
+        assert_eq(sh.starts[i], want_gb[i], msg="cluster start \{i} mismatch for \{sample}")
+        assert_eq(sh.lens[i], want_gb[i + 1] - want_gb[i], msg="cluster len \{i} mismatch for \{sample}")
+      }
+    }
+    let want_bidi = @text.bidi_mixed(sample)
+    assert_eq(sh.bidi is Some(_), want_bidi is Some(_), msg="bidi presence mismatch for \{sample}")
+  }
+}
