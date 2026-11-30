@@ -5607,6 +5607,56 @@ test("a session another runtime's API provider took on when its subscriptions ra
   }
 });
 
+test("cross-runtime return off a billed-per-use fallback skips near-exhausted subscriptions, and spent stays held on a 99% poll", async () => {
+  const time = testClock();
+  const r = new Rig({ clock: time.clock });
+  try {
+    r.edit((raw) => {
+      raw.profiles = [
+        { id: "cc", name: "Claude", runtime: "claude", home: "homes/cc", access: { kind: "subscription" }, models: ["gemini-4-argon"] },
+        { id: "cc2", name: "Claude 2", runtime: "claude", home: "homes/cc2", access: { kind: "subscription" }, models: ["gemini-4-argon"] },
+        { id: "vx", name: "Google Vertex AI", runtime: "agy", home: "homes/vx", access: { kind: "api-provider", provider: "google-vertex", key: "{}" }, models: ["gemini-4-argon"] },
+      ];
+    });
+    const now = () => time.clock.currentTimeMillisUnsafe();
+    const weekReset = now() + 3 * 86_400_000;
+    let ccChecked = now() - 1000;
+    let ccWeek = 99;
+    let cc2Week = 100;
+    r.hub.accounts.setHealth((id) => ({
+      account: id,
+      check: { state: "ok" },
+      quota:
+        id === "cc"
+          ? { state: "ok", checkedAt: ccChecked, windows: [{ label: "每周", usedPercent: ccWeek, resetsAt: weekReset, minutes: 10_080 }] }
+          : id === "cc2"
+            ? { state: "ok", checkedAt: ccChecked, windows: [{ label: "每周", usedPercent: cc2Week, resetsAt: weekReset, minutes: 10_080 }] }
+            : { state: "unsupported", windows: [], checkedAt: ccChecked },
+    }));
+    const [key] = await newSession(r.hub, { runtime: "claude", model: "gemini-4-argon", createdBy: "local" });
+    assert.equal(r.session(key).profile, "cc");
+
+    // cc at 99% hits its limit -> cross-runtime fallback to Vertex.
+    assert.ok(r.hub.accounts.spend(key, "cc") !== null);
+    assert.deepEqual([r.session(key).runtime, r.session(key).profile], ["agy", "vx"]);
+
+    // Newer poll still shows cc at 99% (spent stays held) and cc2 drips to 98% (too full to pull off Vertex).
+    await time.adjust(5 * 60_000);
+    ccChecked = now();
+    ccWeek = 99;
+    cc2Week = 98;
+    assert.equal(r.hub.accounts.healthOf("cc").spent, true, "99% poll does not clear spent");
+    assert.equal(r.hub.accounts.runOn(key, false, false, true).id, "vx", "98% cross-runtime subscription does not pull off Vertex");
+
+    // Once cc2 has >= 5% headroom (95%), cross-runtime return moves back to Claude Code.
+    cc2Week = 95;
+    assert.equal(r.hub.accounts.runOn(key, false, false, true).id, "cc2");
+    assert.deepEqual([r.session(key).runtime, r.session(key).profile], ["claude", "cc2"]);
+  } finally {
+    await r.close();
+  }
+});
+
 test("a session's process opens with its person's memory: a still.fail starter's email, a platform starter's as the platform says it, none when it fails", async () => {
   const r = new Rig();
   const linked: [string, string][] = [];

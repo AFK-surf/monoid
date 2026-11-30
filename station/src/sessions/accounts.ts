@@ -11,7 +11,7 @@ import type { Store } from "../store/store.ts";
 import type { SessionRow } from "../store/rows.ts";
 import { type HubConfig, noProfileHere, type Profile, runs, runtimeNamed, runtimeTitle, sameModel, spelling } from "./config.ts";
 import { modelKey } from "../read/usage.ts";
-import { apiKeyPriority, availableEfforts, cheapToLeave, commonEfforts, isSessionCapped, overageCredits, type ProfileHealth, pickProfile, quotaUnavailable, reportedEfforts, serves, signsIn, urgency, usable, windowsOf, withinWindows } from "./pool.ts";
+import { apiKeyPriority, availableEfforts, canReturnToPaid, cheapToLeave, commonEfforts, hasHeadroom, isSessionCapped, overageCredits, type ProfileHealth, pickProfile, quotaUnavailable, reportedEfforts, serves, signsIn, urgency, usable, windowsOf, withinWindows } from "./pool.ts";
 import { agyScopeForModel } from "../accounts/agy-quota.ts";
 import { accountRestricted, isCreditFailure, type RuntimeKind } from "../agents/runtime.ts";
 import { accessKind, billedPerUse, FAST_RUNTIMES } from "../agents/profiles.ts";
@@ -346,11 +346,11 @@ export class Accounts {
     const now = this.deps.clock.currentTimeMillisUnsafe();
     const at = this.spent.get(key);
     if (at !== undefined) {
-      // Read again since: what it says now counts, except when its windows remain full (an overage-credit account that
-      // actually hit a provider rate limit stays spent until a window refills, an explicit reset clears it, or SPENT_FOR_MS).
-      // Only a reading of the allowance says so: one that cannot tell it (`unsupported`, say) is not one.
+      // Read again since: clear early only when a newer ok reading shows real headroom (not a 96–99% near-full window
+      // that still hits provider rate limits, or an overage-credit account whose base windows remain full); otherwise
+      // stay spent until an explicit reset or SPENT_FOR_MS.
       const checked = health.quota?.state === "ok" ? health.quota.checkedAt : undefined;
-      if ((typeof checked === "number" && checked > at && (!overageCredits(health.quota) || withinWindows(health.quota, now))) || now - at > SPENT_FOR_MS) this.spent.delete(key);
+      if ((typeof checked === "number" && checked > at && hasHeadroom(health.quota, now)) || now - at > SPENT_FOR_MS) this.spent.delete(key);
       else health.spent = true;
     }
     const creditAt = this.creditSpent.get(key);
@@ -431,8 +431,10 @@ export class Accounts {
     const k = `${this.accountKey(id, health)}\0${agyScopeForModel(chosen)}`;
     const at = this.scopeSpent.get(k);
     if (at === undefined) return undefined;
-    const checked = health.quota?.checkedAt;
-    if ((typeof checked === "number" && checked > at) || this.deps.clock.currentTimeMillisUnsafe() - at > SPENT_FOR_MS) {
+    const now = this.deps.clock.currentTimeMillisUnsafe();
+    const checked = health.quota?.state === "ok" ? health.quota.checkedAt : undefined;
+    const scopedQuota = this.quotaForModel(id, health.quota, chosen);
+    if ((typeof checked === "number" && checked > at && hasHeadroom(scopedQuota, now)) || now - at > SPENT_FOR_MS) {
       this.scopeSpent.delete(k);
       return undefined;
     }
@@ -440,14 +442,17 @@ export class Accounts {
   }
 
   /// When `model` (null: profile `id`'s default) ran into its own limit on `id`'s account, while it is passed over: for
-  /// SPENT_FOR_MS, or until its allowance read again says that model's own window (`scoped`), which then weighs on it
-  /// itself (`modelQuota`).
+  /// SPENT_FOR_MS, or until its allowance read again says that model's own window (`scoped`) has headroom.
   private modelSpentAt(id: string, model: string | null | undefined, health = this.healthOf(id)): number | undefined {
     const key = this.accountKey(id, health);
     const now = this.deps.clock.currentTimeMillisUnsafe();
     const quota = health.quota;
     const readSince = (s: { named: string; at: number }) =>
-      quota?.state === "ok" && typeof quota.checkedAt === "number" && quota.checkedAt > s.at && Array.isArray(quota.scoped) && quota.scoped.some((w: any) => typeof w?.scope === "string" && sameWords(w.scope, s.named));
+      quota?.state === "ok" &&
+      typeof quota.checkedAt === "number" &&
+      quota.checkedAt > s.at &&
+      Array.isArray(quota.scoped) &&
+      quota.scoped.some((w: any) => typeof w?.scope === "string" && sameWords(w.scope, s.named) && hasHeadroom({ state: "ok", windows: [w] }, now));
     const kept = (this.modelSpent.get(key) ?? []).filter((s) => now - s.at <= SPENT_FOR_MS && !readSince(s));
     if (kept.length > 0) this.modelSpent.set(key, kept);
     else this.modelSpent.delete(key);
@@ -634,18 +639,21 @@ export class Accounts {
           throw new AccountCapError(current.name, current.id, activeOf(current), capOf(current)!, this.accountInProtection(current.id));
         }
       } else {
-        // It moves from one billed per use to one paid for already on the next turn without waiting for `cheapToLeave`,
-        // and from a crowded paid-for account to an uncrowded one (the pool puts those last) only when that loses little
+        // It moves from one billed per use to one paid for already on the next turn without waiting for `cheapToLeave`
+        // (provided the subscription has headroom below NEAR_EXHAUSTED_PERCENT or usable overage credits, so a dying
+        // 96–99% subscription does not yank a warm fallback session back only to hit its limit again), and from a
+        // crowded paid-for account to an uncrowded one (the pool puts those last) only when that loses little
         // (`cheapToLeave`); never from one paid for already to one billed per use.
         const unavailable = (p: Profile) => quotaUnavailable(this.healthOf(p.id));
         const higherApiPriority = (p: Profile) => !paid(current) && !paid(p) && apiKeyPriority(p) < apiKeyPriority(current);
+        const returnable = (p: Profile) => canReturnToPaid(this.healthFor(p.id, row.model).quota, now);
         const better = (p: Profile) =>
           p.id !== current.id &&
           fits(p) &&
           this.can(p.id, row.model) &&
           (paid(p) === paid(current)
             ? ((unavailable(current) && !unavailable(p)) || (!unavailable(p) && overage(current) && !overage(p) && !crowded(p)) || (!unavailable(p) && !overage(p) && crowded(current) && !crowded(p)) || higherApiPriority(p)) && (forceCap || !capped(p))
-            : paid(p) && (capOf(p) === undefined || (!capped(p) && !crowded(p))));
+            : paid(p) && returnable(p) && (capOf(p) === undefined || (!capped(p) && !crowded(p))));
         among = candidates.filter(better);
         // Billed per use, none of its runtime's paid for able to take it: back to another runtime's paid for that can
         // (or a strictly higher-priority API key on another runtime when cheap to leave / fresh session), as above.
@@ -1025,9 +1033,10 @@ export class Accounts {
   /// (lifecycle.ts `configure`): its runtime session kept as one it ran in, the new one started afresh (afresh.ts). Its
   /// effort, speed and most context go along only where the new runtime takes them. Told (`moved`) unless `quiet`. The
   /// profile taken; null when none can.
-  /// `avoidCrowdedCapped`: none with a concurrency cap whose windows for the model are crowded, as `runOn` leaves for
-  /// one paid for only then.
-  private takeAcross(key: string, row: SessionRow, left: string | null, said: string, quiet: boolean, onlyPaid = false, forceCap = false, avoidCrowdedCapped = false, excludeCapped?: ReadonlySet<string>, excludeProfiles?: ReadonlySet<string>, maxApiPriority?: number): Profile | null {
+  /// `returningFromBilled`: returning off a billed-per-use fallback, so skip subscriptions with a concurrency cap
+  /// whose windows for the model are crowded and subscriptions too close to exhausted without overage credits, as
+  /// `runOn` does within the same runtime.
+  private takeAcross(key: string, row: SessionRow, left: string | null, said: string, quiet: boolean, onlyPaid = false, forceCap = false, returningFromBilled = false, excludeCapped?: ReadonlySet<string>, excludeProfiles?: ReadonlySet<string>, maxApiPriority?: number): Profile | null {
     const runtime = runtimeNamed(row.runtime);
     const model = row.model;
     if (!runtime || model === null || row.speed === "ultrafast") return null;
@@ -1045,8 +1054,9 @@ export class Accounts {
     const active = forceCap ? null : this.activeMap(key);
     const capped = (p: Profile) => active !== null && !billedPerUse(p) && (excludeCapped?.has(p.id) === true || isSessionCapped(p, this.accountMaxSessions(p.id), active.get(this.accountKey(p.id)) ?? 0));
     const now = this.deps.clock.currentTimeMillisUnsafe();
-    const crowdedCapped = (p: Profile) => avoidCrowdedCapped && this.accountMaxSessions(p.id) !== undefined && urgency(this.healthFor(p.id, model).quota, now).crowded;
-    const candidates = matching.filter((p) => !capped(p) && !crowdedCapped(p));
+    const crowdedCapped = (p: Profile) => returningFromBilled && this.accountMaxSessions(p.id) !== undefined && urgency(this.healthFor(p.id, model).quota, now).crowded;
+    const unreturnablePaid = (p: Profile) => returningFromBilled && !billedPerUse(p) && !canReturnToPaid(this.healthFor(p.id, model).quota, now);
+    const candidates = matching.filter((p) => !capped(p) && !crowdedCapped(p) && !unreturnablePaid(p));
     if (candidates.length === 0) return null;
     const next = this.pick(candidates, model, true, key, excludeCapped);
     const target = targetOf(next);
