@@ -1509,6 +1509,7 @@ fn handle_connect_inbound_event(
   on_login_code : (String, String) -> Unit = fn(_lid : String, _code : String) -> Unit { () },
   on_done : Option[(Bool) -> Unit] = None,
   on_moved_to : Option[(String, String, base_codec::Json, base_codec::Json, (Bool) -> Unit) -> Unit] = None,
+  on_thread_delivered : Option[(Int64) -> Unit] = None,
 ) -> Bool {
   let finish = fn(ok : Bool) -> Bool {
     match on_done {
@@ -1596,6 +1597,7 @@ fn handle_connect_inbound_event(
     existing_tid,
     on_stop_session,
     on_login_code,
+    on_thread_delivered=on_thread_delivered,
   )
   finish(ok)
 }
@@ -1612,6 +1614,7 @@ fn handle_connect_inbound_event_local(
   existing_tid : Option[Int64],
   on_stop_session : (String) -> Unit,
   on_login_code : (String, String) -> Unit,
+  on_thread_delivered : Option[(Int64) -> Unit] = None,
 ) -> Bool {
   match decide_connect_inbound(meta.single, meta.require_mention, routed_elsewhere, existing_tid is Some(_), ev) {
     ConnectInboundDecision::IgnoreAndAck => true
@@ -1883,6 +1886,10 @@ fn handle_connect_inbound_event_local(
                 let _ = actor.submit_input(m.text, handed=[(tid, n, false)])
               }
               emit_thread_sse_event(core, meta.ws, tid, n, "message", "person", m.user, m.text, now_ms, ts=Some(m.ts))
+              match on_thread_delivered {
+                Some(cb) => cb(tid)
+                None => ()
+              }
             }
             true
           }
@@ -2519,6 +2526,7 @@ struct WholeRuntimeState {
   bg_sids : BgSidAllocator
   station_marks : station_mesh::StationMarksStore
   mut marks_write_seq : Int
+  sessions_host : WholeSessionsHostBridge
 }
 
 fn WholeRuntimeState::next_bg_sid(self : WholeRuntimeState) -> Int64 {
@@ -6263,7 +6271,16 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
                   astream.mode = AdminStreamMode::Done
                   return
                 }
-                let stopped = st.live_runners.stop_session(ctx, stop_skey, host_shim::now_ms())
+                let stopped = if st.sessions_host.enabled {
+                  if !st.sessions_host.is_active() {
+                    send_admin_resp_and_finish(ctx, astream.sid, station_api::json_error(503, "sessions host not ready or handing over"))
+                    astream.mode = AdminStreamMode::Done
+                    return
+                  }
+                  st.sessions_host.stop_session(ctx, st, stop_skey)
+                } else {
+                  st.live_runners.stop_session(ctx, stop_skey, host_shim::now_ms())
+                }
                 let body_s = base_codec::json_stringify(
                   base_codec::json_obj([("ok", base_codec::json_bool(true)), ("stopped", base_codec::json_bool(stopped))]),
                 )
@@ -6780,9 +6797,17 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
         if resp.status >= 200 && resp.status < 300 {
           match extract_session_stop_key(head.method, head.path) {
             Some(stop_skey) => {
-              let _ = st.live_runners.stop_session(ctx, stop_skey, host_shim::now_ms())
+              if st.sessions_host.enabled {
+                let _ = st.sessions_host.stop_session(ctx, st, stop_skey)
+              } else {
+                let _ = st.live_runners.stop_session(ctx, stop_skey, host_shim::now_ms())
+              }
             }
-            None => ()
+            None => {
+              if st.sessions_host.enabled {
+                st.sessions_host.on_admin_http_success(ctx, st, head.method, head.path, resp.body)
+              }
+            }
           }
         }
         astream.mode = AdminStreamMode::Done
@@ -9578,6 +9603,12 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
                 },
                 on_done=Some(on_done),
                 on_moved_to=Some(make_local_moved_fwd(connect_id)),
+                on_thread_delivered=Some(fn(tid : Int64) -> Unit {
+                  match state_opt {
+                    Some(st) if st.sessions_host.enabled => st.sessions_host.notify_thread_delivered(ctx, st, tid)
+                    _ => ()
+                  }
+                }),
               )
             }
             None => on_done(false)
@@ -10002,7 +10033,13 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
       let mcp_defer_capture = station_whole::DeferredMcpCapture::new()
       let mcp_srv = station_http::HttpServer::with_defaults(ctx.mux_door)
       mcp_srv.set_conn_closed_hook(
-        Some(fn(cid : Int) -> Unit { on_mcp_conn_closed(ctx, core.agents.jobs.fs, mcp_pending, cid) }),
+        Some(fn(cid : Int) -> Unit {
+          on_mcp_conn_closed(ctx, core.agents.jobs.fs, mcp_pending, cid)
+          match state_opt {
+            Some(st) => st.sessions_host.on_mcp_conn_closed(cid)
+            None => ()
+          }
+        }),
       )
       let secret_runs = SecretRunManager::new(ctx.data, ctx.sep)
       secret_runs.attach_store(core.store)
@@ -10125,6 +10162,7 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
           let mut rpc_id_opt : Option[base_codec::Json] = None
           let mut is_chat_post = false
           let mut is_chat_state = false
+          let mut is_chat_create = false
           let mut post_to_raw = ""
           match base_codec::json_parse(req_body) {
             base_codec::JsonParseResult::Ok(j) => {
@@ -10139,6 +10177,9 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
                     let tname = match base_codec::json_get(p, "name") {
                       Some(base_codec::Json::Str(s)) => s
                       _ => ""
+                    }
+                    if tname == "chat_create" {
+                      is_chat_create = true
                     }
                     if tname == "chat_post" || tname == "chat_state" {
                       is_chat_post = tname == "chat_post"
@@ -10327,6 +10368,19 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
             None => ""
           }
           let mut mresp_opt : Option[station_whole::McpHttpResponse] = None
+          let deferred_mcp_tools = match state_opt {
+            Some(st) if st.sessions_host.enabled => [
+              "secret_run",
+              "chat_state",
+              "job_start",
+              "job_list",
+              "job_log",
+              "job_stop",
+              "station_task",
+              "station_file",
+            ]
+            _ => ["secret_run"]
+          }
           match core.handle_mcp_http_or_defer(
             req.method,
             req.path,
@@ -10335,10 +10389,32 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
             auth_hdr,
             req_body,
             host_shim::wall_ms(),
-            ["secret_run"],
+            deferred_mcp_tools,
             station_name=this_station_name,
           ) {
-            station_whole::McpHttpOrDefer::DeferredCall(sr_sess, _sr_tool, sr_args, sr_rpc_id, ended_meta) => {
+            station_whole::McpHttpOrDefer::DeferredCall(sr_sess, sr_tool, sr_args, sr_rpc_id, ended_meta) => {
+              if sr_tool != "secret_run" {
+                match state_opt {
+                  Some(st) if st.sessions_host.enabled => {
+                    if !st.sessions_host.is_active() {
+                      return station_http::HandlerAction::Respond(
+                        station_http::HttpResponse::json(503, "{\"error\":\"sessions host not ready or handing over\"}"),
+                      )
+                    }
+                    return st.sessions_host.handle_deferred_mcp_tool(
+                      ctx,
+                      st,
+                      req.conn_id,
+                      sr_sess,
+                      sr_tool,
+                      sr_args,
+                      sr_rpc_id,
+                      ended_meta,
+                    )
+                  }
+                  _ => ()
+                }
+              }
               let now_m = host_shim::now_ms()
               let wall_m = host_shim::wall_ms()
               match station_whole::prepare_secret_run(
@@ -10453,6 +10529,61 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
                   }
                 }
               }
+            }
+          }
+          // Notify sessions-host on successful `/mcp` `chat_post` or `chat_create`.
+          if (is_chat_post || is_chat_create) && mresp.status == 200 {
+            match state_opt {
+              Some(st) if st.sessions_host.enabled => {
+                match base_codec::json_parse(mresp.body) {
+                  base_codec::JsonParseResult::Ok(rj) => {
+                    let is_err = match base_codec::json_get(rj, "result") {
+                      Some(res_obj) => match base_codec::json_get(res_obj, "isError") {
+                        Some(base_codec::Json::Bool(true)) => true
+                        _ => false
+                      }
+                      None => true
+                    }
+                    if !is_err {
+                      match base_codec::json_get(rj, "result") {
+                        Some(res_obj) => match base_codec::json_get(res_obj, "content") {
+                          Some(base_codec::Json::Arr(carr)) if carr.length() > 0 => {
+                            let ctxt = match base_codec::json_get(carr[0], "text") {
+                              Some(base_codec::Json::Str(s)) => s
+                              _ => ""
+                            }
+                            match base_codec::json_parse(ctxt) {
+                              base_codec::JsonParseResult::Ok(pj) => {
+                                let tid = match base_codec::json_get(pj, "thread") {
+                                  Some(base_codec::Json::Num(n, _)) => n.to_int64()
+                                  _ => 0L
+                                }
+                                if tid > 0L {
+                                  st.sessions_host.notify_thread_delivered(ctx, st, tid)
+                                }
+                                if is_chat_create {
+                                  let skey = match base_codec::json_get(pj, "key") {
+                                    Some(base_codec::Json::Str(s)) => s
+                                    _ => ""
+                                  }
+                                  if skey.length() > 0 {
+                                    st.sessions_host.notify_session_message(ctx, st, skey)
+                                  }
+                                }
+                              }
+                              _ => ()
+                            }
+                          }
+                          _ => ()
+                        }
+                        None => ()
+                      }
+                    }
+                  }
+                  _ => ()
+                }
+              }
+              _ => ()
             }
           }
           // Apply `#9052` Feishu status-card gating on successful `chat_post` / `chat_state`
@@ -10702,6 +10833,13 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
         bg_sids: BgSidAllocator::new(),
         station_marks: station_marks,
         marks_write_seq: 0,
+        sessions_host: WholeSessionsHostBridge::new(
+          sessions_host_enabled_from_env(),
+          ctx.data,
+          ctx.sep,
+          station_sys::os_name(),
+          ctx.self_pid,
+        ),
       }
       live_runners.set_rate_limit(
         Some(fn(pid : String, info : base_codec::Json) -> Unit { live_claude_rate_limit(ctx, st_made, pid, info) }),
@@ -10795,12 +10933,15 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
           let ho_path = nodepath::join(ctx.sep, [ctx.run_dir, WHOLE_HANDOVER_FILE])
           let mut snap_valid_to_remove = false
           let mut snap_opt : Option[station_whole::WholeHandoverSnapshot] = None
+          // Parse `whole-handover.json` even when `sessions_host.enabled` (OFF->ON upgrade) so
+          // `WholeCore` restores `keptSends` + `activeJobIds`; when `sessions_host.enabled`, defer
+          // unlink until `sessions_host` finishes all `cutOffByRestart` commits and checks `unlink`!
           match ctx.ops_fs.read_text(ho_path) {
             Ok(raw) => {
               match station_whole::WholeHandoverSnapshot::from_json(raw) {
                 Ok(s) => {
                   snap_opt = Some(s)
-                  snap_valid_to_remove = true
+                  snap_valid_to_remove = !st.sessions_host.enabled
                 }
                 Err(e) => {
                   // Snapshot exists on disk but is corrupt/unparseable: KEEP the file AND fail takeover!
@@ -10982,6 +11123,16 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
           ) {
             Ok(_) => {
               let _ = read_opened.fetch_add(1)
+              if st.sessions_host.enabled {
+                match st.sessions_host.begin_async_startup(ctx, st, live_runners.length()) {
+                  Ok(_) => ()
+                  Err(e) => {
+                    ctx.log("[sessions-host] startup failed: " + e)
+                    ctx.fail_and_stop(e)
+                    return false
+                  }
+                }
+              }
               ctx.sync_rescue_trust_now()
               st.replica.after_store(home_ws, ctx.station_key.id, host_shim::wall_ms())
               recover_pending_workspace_join(ctx, st)
@@ -11065,6 +11216,7 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
                       ("stopped", base_codec::json_bool(st.connects.is_stopped())),
                     ]),
                   ),
+                  ("sessionsHost", st.sessions_host.status_json()),
                   (
                     "mux",
                     base_codec::json_obj([
@@ -11499,11 +11651,20 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
                       chat_ev,
                       now_w,
                       on_stop_session=fn(skey : String) -> Unit {
-                        let _ = st.live_runners.stop_session(ctx, skey, host_shim::now_ms())
+                        if st.sessions_host.enabled {
+                          let _ = st.sessions_host.stop_session(ctx, st, skey)
+                        } else {
+                          let _ = st.live_runners.stop_session(ctx, skey, host_shim::now_ms())
+                        }
                       },
                       on_login_code=fn(lid : String, code : String) -> Unit {
                         let _ = st.logins.send_input(lid, Some(code), None)
                       },
+                      on_thread_delivered=Some(fn(tid : Int64) -> Unit {
+                        if st.sessions_host.enabled {
+                          st.sessions_host.notify_thread_delivered(ctx, st, tid)
+                        }
+                      }),
                     )
                     if ok {
                       let res_j = base_codec::json_obj([("ok", base_codec::json_bool(true))])
@@ -11602,11 +11763,20 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
                       chat_ev,
                       now_w,
                       on_stop_session=fn(skey : String) -> Unit {
-                        let _ = st.live_runners.stop_session(ctx, skey, host_shim::now_ms())
+                        if st.sessions_host.enabled {
+                          let _ = st.sessions_host.stop_session(ctx, st, skey)
+                        } else {
+                          let _ = st.live_runners.stop_session(ctx, skey, host_shim::now_ms())
+                        }
                       },
                       on_login_code=fn(lid : String, code : String) -> Unit {
                         let _ = st.logins.send_input(lid, Some(code), None)
                       },
+                      on_thread_delivered=Some(fn(tid : Int64) -> Unit {
+                        if st.sessions_host.enabled {
+                          st.sessions_host.notify_thread_delivered(ctx, st, tid)
+                        }
+                      }),
                     )
                     if ok {
                       let rec = RemoteConnectRecord::{ station: auth.remote_id, described: desc }
@@ -11717,6 +11887,21 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
 
           // Wave 17F-1: Full-station & mixed-rig inbound remote tasks (`task.*`, `sync.*`, `file.*`, `session.{size,close}`).
           if is_whole_peer_task_method(method) {
+            if st.sessions_host.enabled {
+              let _ = st.sessions_host.handle_authorized_peer_remote_rpc(
+                ctx,
+                st,
+                sid,
+                ws,
+                auth.remote_id,
+                method,
+                req,
+                bin_opt,
+                v2_bytes,
+                is_front,
+              )
+              return
+            }
             handle_whole_peer_task_rpc_request(ctx, st.core, sid, line, bin_opt, auth, v2_bytes, is_front)
             return
           }
@@ -12505,15 +12690,23 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
           spawn(s, fn() -> Unit {
             let worker = ReplicaBulkWorker::new(data_dir, sep)
             read_pool.serve(true, station_pool::HostBell::new(), fn(job : station_pool::Job) -> station_pool::Done {
-              worker.run(job)
+              match run_sessions_host_pool_bulk_job(job) {
+                Some(d) => d
+                None => worker.run(job)
+              }
             })
           })
-          st.replica_runner.set_bulk_submit(
-            fn(op : String, args : String, deadline_ms : Int64, on_done : (station_pool::Done) -> Unit) -> Option[Int64] {
-              read_client.submit(op, args, true, deadline_ms, on_done)
-            },
-            fn(id : Int64) -> Unit { read_client.forget(id) },
-          )
+          let bulk_submit = fn(
+            op : String,
+            args : String,
+            deadline_ms : Int64,
+            on_done : (station_pool::Done) -> Unit,
+          ) -> Option[Int64] {
+            read_client.submit(op, args, true, deadline_ms, on_done)
+          }
+          let bulk_forget = fn(id : Int64) -> Unit { read_client.forget(id) }
+          st.replica_runner.set_bulk_submit(bulk_submit, bulk_forget)
+          st.sessions_host.set_bulk_submit(bulk_submit, bulk_forget)
           if interactive <= 0 {
             return
           }
@@ -12602,6 +12795,7 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
         Some(st) => {
           st.core.api.read_offload.clear_submit()
           st.replica_runner.clear_bulk_submit()
+          st.sessions_host.clear_bulk_submit()
         }
         None => ()
       }
@@ -12613,6 +12807,9 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
           if route_whole_config_fs_event(st.core, ev_id, sev) {
             copilot_recheck_recipients(ctx, st)
             replica_daemon_on_cloud_changed(st, host_shim::now_ms())
+            return
+          }
+          if st.sessions_host.handle_sys_event(ctx, st, ev_id, sev) {
             return
           }
           if handle_peer_inbound_sys_event(ctx, st, ev_id, sev) {
@@ -12822,7 +13019,7 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
               }
               None => ()
             }
-            if st.mcp_srv.is_listening() {
+            if st.mcp_srv.is_listening() && (!st.sessions_host.enabled || st.sessions_host.is_ready()) {
               let mport = st.mcp_srv.port()
               st.core.agents.config.mcp_port = mport
               st.core.agents.jobs.notify_url = "http://127.0.0.1:" + mport.to_string() + "/job-notify"
@@ -12838,7 +13035,9 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
           let _ = st.managed_mcp.cancel_disconnected_calls(fn(cid : Int) -> Bool {
             st.mcp_srv.is_deferred_open(cid)
           })
-          st.live_runners.pump(ctx, st.core, live_config_raw(st.core, ctx.cfg_raw), _now, _wall)
+          if !st.sessions_host.enabled {
+            st.live_runners.pump(ctx, st.core, live_config_raw(st.core, ctx.cfg_raw), _now, _wall)
+          }
         }
         None => ()
       }
@@ -12847,6 +13046,7 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
       match state_opt {
         Some(st) => {
           st.core.on_tick(wall)
+          st.sessions_host.on_tick(ctx, st, now, wall)
           if st.core.store.is_primary_open() {
             let _ = station_whole::drain_card_outbox_once(st.core.store, Some(st.core.api.events), wall)
           }
@@ -12932,8 +13132,10 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
           tick_deferred_downloads(ctx, st, now, send_admin_resp_and_finish)
           tick_durable_joins(ctx, st, now, send_admin_resp_and_finish)
           tick_durable_project_ops(ctx, st, now, send_admin_resp_and_finish)
-          st.live_runners.tick(ctx, st.core, now, wall)
-          st.live_runners.pump(ctx, st.core, live_config_raw(st.core, ctx.cfg_raw), now, wall)
+          if !st.sessions_host.enabled {
+            st.live_runners.tick(ctx, st.core, now, wall)
+            st.live_runners.pump(ctx, st.core, live_config_raw(st.core, ctx.cfg_raw), now, wall)
+          }
           let _ = st.managed_mcp.tick(now)
           w17e4d_tick(ctx, st, now)
           replica_daemon_tick(ctx, st, now, wall)
@@ -13240,6 +13442,10 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
           if st.handover_exported || !st.core.store.is_primary_open() {
             return Ok(())
           }
+          if st.sessions_host.enabled {
+            st.memory_sync.suspend(MemoryRpcTransport::from_daemon(ctx))
+            return st.sessions_host.begin_async_handover(ctx, st)
+          }
           st.memory_sync.suspend(MemoryRpcTransport::from_daemon(ctx))
           let ho_wall_ms = host_shim::wall_ms()
           let lr_ho_path = nodepath::join(ctx.sep, [ctx.run_dir, WHOLE_LIVE_RUNNERS_HANDOVER_FILE])
@@ -13374,6 +13580,7 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
           st.drive_rpc_puts.clear()
           st.rig_put_streams.clear()
           st.mcp_srv.close_with_callbacks(st.mcp_cb)
+          st.sessions_host.shutdown(is_handover=ctx.is_handover_shutdown())
 
           // Cleanly stop all Wave 16C/17E edge OS adapters with zero orphan processes / leaked FDs.
           st.managed_mcp.shutdown(host_shim::now_ms())

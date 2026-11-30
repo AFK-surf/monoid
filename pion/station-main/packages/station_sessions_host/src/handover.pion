@@ -38,9 +38,10 @@ pub fn HandoverFs::live(sep : String = "/") -> HandoverFs {
     },
     unlink: station_sys::unlink,
     exists: fn(path : String) -> Bool {
-      match station_sys::lstat_raw(path) {
-        Some(_) => true
-        None => false
+      // Distinguish `ENOENT` (`-2`) from real stat/permission errors: never treat I/O errors as missing!
+      match station_sys::lstat_raw_err(path) {
+        Err(-2) => false
+        _ => true
       }
     },
     mkdir_p: station_sys::mkdir_p,
@@ -215,7 +216,7 @@ pub fn plan_legacy_migration(
         let item = sessions_arr[i]
         let key = json_str_field(item, "key", "")
         if key.length() == 0 {
-          continue
+          return Err("corrupt legacy whole-handover.json: session entry missing non-empty key")
         }
         let runtime = json_str_field(item, "runtime", "claude")
         let has_agent = json_bool_field(item, "hasAgent")

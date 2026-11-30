@@ -330,6 +330,8 @@ int32_t sts_write_atomic_under_nofollow(
     int64_t len,
     int32_t mode);
 int32_t sts_unlink_under_nofollow(const char *root, const char *rel);
+int32_t sts_rmdir_under_nofollow(const char *root, const char *rel);
+int32_t sts_ensure_dir_mode_under_nofollow(const char *root, const char *rel, int32_t mode);
 
 // Pure C11 V8 String.prototype.toLowerCase() (1:1 aligned with `jscase::lower`).
 // Returns 1 on success (exact byte length written to `*out_len`), 0 on invalid args / small cap / OOM.
