@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [ac9c27073](https://github.com/AFK-surf/monoid/commit/ac9c27073e8795cb4425565514f9cdbb2df9a5cd) feat(station,core,mbui,cloud): add switch-to-monoi | 3.03 | 4.14 | 17.64 | 40.09 | 62.7 | 35.21 | 71.96 | 121.54 | 126.47 |
 | [3da180dca](https://github.com/AFK-surf/monoid/commit/3da180dca733155b7e11c5a57a60bc830cce58ac) fix(client): derive Bitwarden PBKDF2 keys natively | 3.02 | 4.14 | 17.62 | 40.07 | 62.67 | 35.2 | 71.92 | 121.69 | 133.42 |
 | [384fbed2d](https://github.com/AFK-surf/monoid/commit/384fbed2dca3cbdea4ee3f6eb91198b20940ff32) docs(releases): renumber tonight's stable notes to | 3.02 | 4.14 | 17.62 | 40.07 | 62.67 | 35.2 | 71.92 | 121.31 | 138.7 |
 | [6c6672cfa](https://github.com/AFK-surf/monoid/commit/6c6672cfa23c5a592d2433ada5c972768dfba9c6) ci(mbui): keep ui_view/ui_motion/ui_headless at -O | 3.02 | 4.14 | 17.62 | 40.07 | 62.67 | 35.2 | 71.92 | 121.31 | 138.7 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [275dbd228](https://github.com/AFK-surf/monoid/commit/275dbd22885a66769108246da50af89694e340ad) fix(station-main): send Host on Pion S3 PUTs and s | 3.02 | 4.13 | 17.57 | 40 | 62.51 | 35.13 | 71.81 | 115.71 | 150.22 |
 | [6ad426c66](https://github.com/AFK-surf/monoid/commit/6ad426c66311f26871a8ef5ea1f088d42089c0af) feat(cloud,mesh,core,station): optimize relay quar | 3.02 | 4.13 | 17.57 | 40 | 62.51 | 35.13 | 71.81 | 115.71 | 150.22 |
 | [9c3d212db](https://github.com/AFK-surf/monoid/commit/9c3d212db8aec52a8eda4f3aa8956bb4441d982f) refactor(station-main): split daemon_core and whol | 3.02 | 4.13 | 17.57 | 39.98 | 62.51 | 35.11 | 71.81 | 115.71 | 150.22 |
-| [5eae74ca8](https://github.com/AFK-surf/monoid/commit/5eae74ca8e70c51bc3363186863693dc8dafa864) ci(pion): keep pionc's CAS per job and gate on the | 3.02 | 4.13 | 17.57 | 39.98 | 62.51 | 35.11 | 71.81 | 115.71 | 150.22 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [ac9c27073](https://github.com/AFK-surf/monoid/commit/ac9c27073e8795cb4425565514f9cdbb2df9a5cd) feat(station,core,mbui,cloud): add switch-to-monoi | 0.61 | 0.79 | 3.09 | 4.13 | 7.66 | 2.28 | 6.42 | 58.97 |
 | [3da180dca](https://github.com/AFK-surf/monoid/commit/3da180dca733155b7e11c5a57a60bc830cce58ac) fix(client): derive Bitwarden PBKDF2 keys natively | 0.61 | 0.79 | 3.09 | 4.13 | 7.66 | 2.28 | 6.42 | 59.1 |
 | [384fbed2d](https://github.com/AFK-surf/monoid/commit/384fbed2dca3cbdea4ee3f6eb91198b20940ff32) docs(releases): renumber tonight's stable notes to | 0.61 | 0.79 | 3.09 | 4.13 | 7.66 | 2.28 | 6.42 | 58.95 |
 | [6c6672cfa](https://github.com/AFK-surf/monoid/commit/6c6672cfa23c5a592d2433ada5c972768dfba9c6) ci(mbui): keep ui_view/ui_motion/ui_headless at -O | 0.61 | 0.79 | 3.09 | 4.13 | 7.66 | 2.28 | 6.42 | 58.87 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [275dbd228](https://github.com/AFK-surf/monoid/commit/275dbd22885a66769108246da50af89694e340ad) fix(station-main): send Host on Pion S3 PUTs and s | 0.6 | 0.79 | 3.08 | 4.12 | 7.65 | 2.27 | 6.41 | 59.05 |
 | [6ad426c66](https://github.com/AFK-surf/monoid/commit/6ad426c66311f26871a8ef5ea1f088d42089c0af) feat(cloud,mesh,core,station): optimize relay quar | 0.6 | 0.79 | 3.08 | 4.12 | 7.65 | 2.27 | 6.41 | 59.02 |
 | [9c3d212db](https://github.com/AFK-surf/monoid/commit/9c3d212db8aec52a8eda4f3aa8956bb4441d982f) refactor(station-main): split daemon_core and whol | 0.6 | 0.79 | 3.08 | 4.12 | 7.65 | 2.27 | 6.41 | 59.02 |
-| [5eae74ca8](https://github.com/AFK-surf/monoid/commit/5eae74ca8e70c51bc3363186863693dc8dafa864) ci(pion): keep pionc's CAS per job and gate on the | 0.6 | 0.79 | 3.08 | 4.12 | 7.65 | 2.27 | 6.41 | 58.92 |
