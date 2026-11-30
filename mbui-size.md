@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [5652a0db5](https://github.com/AFK-surf/monoid/commit/5652a0db5a4a7287b30dc19b5a3bfc7baeb8f74c) perf(ui): promote visible Windows paint glyphs and | 3.02 | 4.14 | 17.61 | 40.03 | 62.65 | 35.18 | 71.91 | 116 | 151.78 |
 | [8443cc53a](https://github.com/AFK-surf/monoid/commit/8443cc53af236f230cb1bc12b1b081ac67e93330) fix(core-ts): release retiring leaf ingress and re | 3.02 | 4.14 | 17.61 | 40.03 | 62.65 | 35.18 | 71.91 | 116 | 151.78 |
 | [f4186c461](https://github.com/AFK-surf/monoid/commit/f4186c4612be4bce0fb266b7eeae3d58f86e5dd6) fix(station): ignore stale agy 1.5.14 redraws duri | 3.02 | 4.14 | 17.61 | 40.03 | 62.65 | 35.17 | 71.91 | 116 | 151.78 |
 | [e4d4b386c](https://github.com/AFK-surf/monoid/commit/e4d4b386cd6749402966a7077b3617bcd9817b88) feat(comma): distinguish Comma for Teams and Perso | 3.02 | 4.14 | 17.61 | 40.03 | 62.65 | 35.17 | 71.91 | 116 | 151.78 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [585c3dd85](https://github.com/AFK-surf/monoid/commit/585c3dd8557b44e019ab317e641b1504a0669703) fix(station): stop thrashing between spent 99% sub | 3.01 | 4.11 | 17.5 | 39.82 | 62.29 | 34.96 | 71.59 | 114.03 | 127.24 |
 | [744a09261](https://github.com/AFK-surf/monoid/commit/744a09261d71615e3beab3461d3914c41c936a24) fix(station): pace auto-archive backlog passes and | 3.01 | 4.11 | 17.5 | 39.82 | 62.29 | 34.96 | 71.59 | 114.03 | 127.24 |
 | [a30a609da](https://github.com/AFK-surf/monoid/commit/a30a609daa1ada21b696991da6296d2004dc5aa1) feat(pion/app): land Wave 4A sfreplay/sfkept/sfapp | 3.01 | 4.11 | 17.5 | 39.82 | 62.29 | 34.96 | 71.59 | 114.03 | 127.24 |
-| [a589d1236](https://github.com/AFK-surf/monoid/commit/a589d12360d6c275ba5eee1982353e88159769bb) fix(mesh): skip no-op SQLite writes for cached mes | 3.01 | 4.11 | 17.5 | 39.82 | 62.29 | 34.96 | 71.59 | 114.03 | 127.24 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [5652a0db5](https://github.com/AFK-surf/monoid/commit/5652a0db5a4a7287b30dc19b5a3bfc7baeb8f74c) perf(ui): promote visible Windows paint glyphs and | 0.61 | 0.79 | 3.08 | 4.12 | 7.65 | 2.27 | 6.42 | 59.15 |
 | [8443cc53a](https://github.com/AFK-surf/monoid/commit/8443cc53af236f230cb1bc12b1b081ac67e93330) fix(core-ts): release retiring leaf ingress and re | 0.6 | 0.79 | 3.08 | 4.12 | 7.65 | 2.27 | 6.41 | 59.05 |
 | [f4186c461](https://github.com/AFK-surf/monoid/commit/f4186c4612be4bce0fb266b7eeae3d58f86e5dd6) fix(station): ignore stale agy 1.5.14 redraws duri | 0.6 | 0.79 | 3.08 | 4.12 | 7.65 | 2.27 | 6.41 | 59.05 |
 | [e4d4b386c](https://github.com/AFK-surf/monoid/commit/e4d4b386cd6749402966a7077b3617bcd9817b88) feat(comma): distinguish Comma for Teams and Perso | 0.6 | 0.79 | 3.08 | 4.12 | 7.65 | 2.27 | 6.41 | 59.1 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [585c3dd85](https://github.com/AFK-surf/monoid/commit/585c3dd8557b44e019ab317e641b1504a0669703) fix(station): stop thrashing between spent 99% sub | 0.6 | 0.79 | 3.08 | 4.1 | 7.64 | 2.27 | 6.41 | 59.43 |
 | [744a09261](https://github.com/AFK-surf/monoid/commit/744a09261d71615e3beab3461d3914c41c936a24) fix(station): pace auto-archive backlog passes and | 0.6 | 0.79 | 3.08 | 4.1 | 7.64 | 2.27 | 6.41 | 58.97 |
 | [a30a609da](https://github.com/AFK-surf/monoid/commit/a30a609daa1ada21b696991da6296d2004dc5aa1) feat(pion/app): land Wave 4A sfreplay/sfkept/sfapp | 0.6 | 0.79 | 3.08 | 4.1 | 7.64 | 2.27 | 6.41 | 58.85 |
-| [a589d1236](https://github.com/AFK-surf/monoid/commit/a589d12360d6c275ba5eee1982353e88159769bb) fix(mesh): skip no-op SQLite writes for cached mes | 0.6 | 0.79 | 3.08 | 4.1 | 7.64 | 2.27 | 6.41 | 58.75 |
