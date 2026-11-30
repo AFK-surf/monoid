@@ -927,7 +927,12 @@ export function ownLogFor(inner: Inner, workspaces: readonly string[]): Effect.E
       // station that did not answer holds nobody out of the workspace, as it did not before a move: the lead,
       // 2026-11-14, after the owner refused a wait said in words), else the person asked once in this device's own
       // words, never the approver's (the locks' end to end after #6102: a newcomer's first app was asked 「批准你的新设备」).
-      if (!(personal.mayBeginQuietly(sub) && (yield* personal.beginQuietly(sub, true, read.success)))) yield* personal.begin(sub, t("core-misc.personal.reason.open"), read.success);
+      if (!(personal.mayBeginQuietly(sub) && (yield* personal.beginQuietly(sub, true, read.success)))) {
+        // (another ask of this device's beginning it meanwhile, its lock the one this device is on once it is done:
+        // nobody asked for nothing)
+        yield* personal.settled(sub);
+        if (personal.standing(sub) !== "member") yield* personal.begin(sub, t("core-misc.personal.reason.open"), read.success);
+      }
     }
     if (personal.standing(sub) !== "member") return null;
     const log = personal.entries(sub);

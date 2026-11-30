@@ -1702,8 +1702,12 @@ test("the person's restart, a device outside, goes on whichever lock a station t
     p.host.secureAsk = (() => Effect.asVoid(Effect.ignore(p.lock.heardFrom(SUB, [l2])))) as never;
     await p.runner.run(p.lock.restart(SUB, "why"));
     assert.equal(p.lock.standing(SUB), "member");
-    // Neither is taken for one begun elsewhere after.
+    // Neither is taken for one begun elsewhere after, the station's word keeping only L2 too.
     await p.runner.run(p.lock.heardFrom(SUB, [l1, l2]));
+    assert.equal(p.lock.standing(SUB), "member");
+    st.kept.clear();
+    st.kept.set(JSON.stringify(l2[0]), l2);
+    await p.runner.run(p.lock.refresh(SUB));
     assert.equal(p.lock.standing(SUB), "member");
   } finally {
     p.runner.shutdown();

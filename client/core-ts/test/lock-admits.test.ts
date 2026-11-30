@@ -516,6 +516,23 @@ test("a device with no log of its person's where the chain moved: one begun as i
   assert.deepEqual(w.r.host.secureAsked.slice(before), [], "nobody asked");
 });
 
+test("two asks to be let in at once where the chain moved: one log begun, nobody asked for the one that lost the race", async () => {
+  const w = await setUp({ own: "none" });
+  // (each station answers about the person's lock a second after it is asked: both asks read none, then one begins it
+  // while the other waits for its turn)
+  const call = w.inner.stations.requests.call.bind(w.inner.stations.requests);
+  w.inner.stations.requests.call = ((addr: unknown, method: string, path: string, ...rest: unknown[]) => {
+    const asked = () => (call as (...x: unknown[]) => Effect.Effect<unknown, CoreError>)(addr, method, path, ...rest);
+    return path === "/lock/person" ? Effect.andThen(Effect.sleep("1 second"), Effect.suspend(asked)) : asked();
+  }) as typeof w.inner.stations.requests.call;
+  const before = w.asked();
+  const both = await w.run(Effect.all([ownLogFor(w.inner, ["ws"]), ownLogFor(w.inner, ["ws"])], { concurrency: 2 }));
+  assert.equal(both.error, undefined, both.error?.message);
+  const [a, b] = both.ok as (Entry[] | null)[];
+  assert.equal(entryHash(a![0]!), entryHash(b![0]!), "one log");
+  assert.deepEqual(w.r.host.secureAsked.slice(before), [], "nobody asked");
+});
+
 // (before 2026-11-14 it waited for the station, told so in words the owner refused: kept out of the workspace on a
 // machine the person may not be able to turn on, where before a move they got in)
 test("a device with no log of its person's where the chain moved, a station of theirs seen lately not answering: its log begun as it asks, nobody asked, not held out", async () => {
