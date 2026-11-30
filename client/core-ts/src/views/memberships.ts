@@ -275,6 +275,7 @@ function joinError(e: CoreError): CoreError {
   if (m.includes("locked_workspace")) return as("core-misc.join.lockedTarget");
   if (m.includes("workspace is locked")) return as("core-misc.join.lockedStation");
   if (m.includes("too_many_stations")) return as("core-misc.join.tooMany");
+  if (m.includes("too_many_rigs")) return as("core-misc.join.tooManyRigs");
   if (m.includes("enrollment_not_found")) return as("core-misc.join.expired");
   if (m.includes("rig_enrollment")) return as("core-misc.join.rigEnrollment");
   if (m.includes("station_enrollment")) return as("core-misc.join.stationEnrollment");

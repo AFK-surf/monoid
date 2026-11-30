@@ -1,5 +1,5 @@
 import { ulid } from "ulid";
-import { STATIONS_PER_WORKSPACE } from "../../../client/limits.ts";
+import { RIGS_PER_WORKSPACE, STATIONS_PER_WORKSPACE } from "../../../client/limits.ts";
 import { b64url, digest, nowSeconds, pastedSecret } from "../auth";
 import { publicOrigins } from "../compat";
 import { langOf, type Lang } from "../i18n.ts";
@@ -55,7 +55,7 @@ export class DirectoryStations {
 
   async enrollment(sub: string, workspace: string, name: unknown, rig = false): Promise<{ token: string; expires_at: number }> {
     const clean = cleanName(name) ?? fail(400, "invalid_name");
-    if (this.#stationsFull(workspace)) fail(429, "too_many_stations");
+    if (rig ? this.#rigsFull(workspace) : this.#stationsFull(workspace)) fail(429, rig ? "too_many_rigs" : "too_many_stations");
     // (pasted after a command: never beginning with `-`, auth.ts pastedSecret)
     const token = pastedSecret();
     const expires = nowSeconds() + ENROLLMENT_TTL_SEC;
@@ -138,8 +138,13 @@ export class DirectoryStations {
   }
 
   #stationsFull(workspace: string): boolean {
-    const stations = this.#db.one("SELECT COUNT(*) AS n FROM station_members WHERE workspace = ?", workspace)!.n as number;
+    const stations = this.#db.one("SELECT COUNT(*) AS n FROM station_members WHERE workspace = ? AND rig IS NULL", workspace)!.n as number;
     return stations >= STATIONS_PER_WORKSPACE;
+  }
+
+  #rigsFull(workspace: string): boolean {
+    const rigs = this.#db.one("SELECT COUNT(*) AS n FROM station_members WHERE workspace = ? AND rig = 1", workspace)!.n as number;
+    return rigs >= RIGS_PER_WORKSPACE;
   }
 
   /**
@@ -162,10 +167,8 @@ export class DirectoryStations {
     if (rig && !this.#db.one("SELECT 1 AS x FROM members WHERE workspace = ? AND sub = ?", workspace, row!.created_by)) fail(404, "enrollment_not_found");
     const was = this.#db.memberships(station);
     const member = was.includes(workspace);
-    if (join && member) {
-      const existing = this.#db.one("SELECT rig FROM station_members WHERE workspace = ? AND station = ?", workspace, station);
-      if ((existing?.rig === 1) !== rig) fail(409, row!.rig === 1 ? "rig_enrollment" : "station_enrollment");
-    }
+    const existing = member ? this.#db.one("SELECT rig FROM station_members WHERE workspace = ? AND station = ?", workspace, station) : undefined;
+    if (join && member && (existing?.rig === 1) !== rig) fail(409, row!.rig === 1 ? "rig_enrollment" : "station_enrollment");
     // Across a lock: any locked workspace into an unlocked workspace; or into a locked one, by a station that would not pin it.
     // A chain moved is on or off by its root's log, which this cloud never reads: into one as into a locked one; out
     // of one as the home, no refusal on a guess (the asker's own check comes first, the station's own after: it takes
@@ -173,7 +176,9 @@ export class DirectoryStations {
     const anyLockedOn = was.some((w) => this.#host.locked(w) && !this.#host.moved(w));
     if (join && !member && was.length > 0 && (anyLockedOn ? !this.#host.locked(workspace) : this.#host.locked(workspace) && !locks)) fail(409, "locked_workspace");
     // Several tokens may be out at once: the last free place goes to the first redeemed.
-    if (!member && this.#stationsFull(workspace)) fail(429, "too_many_stations");
+    // Re-enrolling in the same workspace under the other mode counts toward that mode's cap.
+    const sameKind = member && (existing?.rig === 1) === rig;
+    if (!sameKind && (rig ? this.#rigsFull(workspace) : this.#stationsFull(workspace))) fail(429, rig ? "too_many_rigs" : "too_many_stations");
     const left = join ? [] : was.filter((w) => w !== workspace);
     this.#db.ctx.storage.transactionSync(() => {
       this.#db.run("DELETE FROM enrollments WHERE token_hash = ?", hash);
@@ -237,10 +242,12 @@ export class DirectoryStations {
       if (mode === "tasks") {
         if (!mine && !MANAGERS.includes(role)) fail(403, "forbidden");
         if (!this.#db.one("SELECT 1 AS x FROM station_members WHERE workspace = ? AND rig IS NULL AND station != ?", workspace, station)) fail(409, "last_station");
+        if (this.#rigsFull(workspace)) fail(429, "too_many_rigs");
         // Theirs already, or (an owner's or admin's doing) theirs now: the rig's owner is who made it one.
         this.#db.run("UPDATE station_members SET rig = 1, enrolled_by = ? WHERE station = ? AND workspace = ?", sub, station, workspace);
       } else {
         if (!mine || !MANAGERS.includes(role)) fail(403, "forbidden");
+        if (this.#stationsFull(workspace)) fail(429, "too_many_stations");
         this.#db.run("UPDATE station_members SET rig = NULL WHERE station = ? AND workspace = ?", station, workspace);
       }
       const newHome = this.#db.memberships(station)[0];

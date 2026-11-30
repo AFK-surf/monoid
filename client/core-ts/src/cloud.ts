@@ -160,6 +160,7 @@ function message(code: string): string | null {
     too_many_invitations: "core-misc.cloud.too_many_invitations",
     too_many_members: "core-misc.cloud.too_many_members",
     too_many_stations: "core-misc.cloud.too_many_stations",
+    too_many_rigs: "core-misc.cloud.too_many_rigs",
     invalid_session: "core-misc.cloud.invalid_session",
     rate_limited: "core-misc.cloud.rate_limited",
     [NOT_BETA]: "core-misc.cloud.not_beta",

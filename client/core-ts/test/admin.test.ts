@@ -120,10 +120,13 @@ test("an unlimited station count is shown without a cap and the admin can set on
   assert.deepEqual(page.limits, { members: 2, stations: null });
   delete input.workspaces[0].stations_unlimited;
   input.workspaces[0].station_seats = 64;
+  input.workspaces[0].rig_seats = 256;
   page = workspace("w1", input, users(), NOW);
   assert.equal(page.stationCount, "2 / 64");
+  assert.equal(page.rigCount, "0 / 256");
   assert.deepEqual(page.limits, { members: 2, stations: 64 });
   delete input.workspaces[0].station_seats;
+  delete input.workspaces[0].rig_seats;
   assert.equal(workspace("w1", input, users(), NOW).limits, null, "an older cloud gives no station limit");
 });
 
@@ -372,7 +375,17 @@ test("a_machine_in_several_workspaces_is_counted_once_and_those_that_only_run_ta
   assert.equal(count(list("workspaces", v, "", null, null, null, NOW), "bare"), 0);
   const page = workspace("w2", v, users(), NOW);
   assert.deepEqual(page.rigs.map((r: J) => [r.name, r.ownerTitle, r.version, r.outdated, r.state]), [["ci-runner", "Ann", "0.1.1213", false, "online"]]);
-  assert.equal(page.stationCount, "2");
+  assert.equal(page.stationCount, "1");
+  assert.equal(page.rigCount, "1");
+  assert.equal(list("workspaces", v, "ci-runner", null, null, null, NOW).rows[0].line, "前成员 创建 · 0 人 · 1 台 station · 1 台 Rig");
+  v.workspaces[1].station_seats = 64;
+  // Older cloud without rig_seats still counted rigs against station_seats.
+  let capped = workspace("w2", v, users(), NOW);
+  assert.deepEqual([capped.stationCount, capped.rigCount], ["2 / 64", "1"]);
+  // Current cloud sends separate caps for full stations and rigs.
+  v.workspaces[1].rig_seats = 256;
+  capped = workspace("w2", v, users(), NOW);
+  assert.deepEqual([capped.stationCount, capped.rigCount], ["1 / 64", "1 / 256"]);
   assert.equal(workspace("w1", v, users(), NOW).stations[0].outdated, true);
   assert.deepEqual(ids(list("workspaces", v, "ci-runner", null, null, null, NOW)), ["w2"]);
 });

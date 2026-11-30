@@ -427,20 +427,24 @@ function row(list: string, v: J, now: number): J {
     };
   }
   if (list === "workspaces") {
-    const stations = machinesOf(v);
+    const fullStations = items(v, "stations");
+    const rigs = items(v, "rigs");
+    const machines = machinesOf(v);
     const c = get(v, "created_by");
     const creator = isObj(c) ? strOf(c, "name") || strOf(c, "email") : t("core-views.admin.someone_gone");
     const marks: J[] = [];
     if (strOf(v, "plan") === "enterprise") marks.push(mark(t("core-views.admin.enterprise"), "accent"));
-    if (stations.length === 0) marks.push(mark(t("core-views.admin.no_station"), "amber"));
+    if (machines.length === 0) marks.push(mark(t("core-views.admin.no_station"), "amber"));
     const latest = latestStation(v);
+    const parts = [t("core-views.admin.created_by", { name: creator }), t("core-views.admin.people", { n: items(v, "members").length }), t("core-views.admin.stations", { n: fullStations.length })];
+    if (rigs.length > 0) parts.push(t("core-views.admin.rigs", { n: rigs.length }));
     return {
       id: strOf(v, "id"),
       title: strOf(v, "name"),
-      line: [t("core-views.admin.created_by", { name: creator }), t("core-views.admin.people", { n: items(v, "members").length }), t("core-views.admin.stations", { n: stations.length })].join(" · "),
+      line: parts.join(" · "),
       marks,
       last_seen: latest,
-      state: stations.length > 0 ? stationState(latest, now) : null,
+      state: machines.length > 0 ? stationState(latest, now) : null,
       created_at: orNull(get(v, "created_at")),
     };
   }
@@ -594,12 +598,15 @@ export function user(id: string, users: J, workspaces: J, codes: J, now: number)
   const theirs = items(u, "workspaces").map((m) => {
     const w = byId.get(strOf(m, "id"));
     const stations = w !== undefined ? items(w, "stations").length : 0;
+    const rigs = w !== undefined ? items(w, "rigs").length : 0;
     const people = w !== undefined ? items(w, "members").length : 0;
+    const parts = [roleLabel(strOf(m, "role")), t("core-views.admin.people", { n: people }), t("core-views.admin.stations", { n: stations })];
+    if (rigs > 0) parts.push(t("core-views.admin.rigs", { n: rigs }));
     return {
       id: strOf(m, "id"),
       name: strOf(m, "name"),
       role: roleLabel(strOf(m, "role")),
-      line: [roleLabel(strOf(m, "role")), t("core-views.admin.people", { n: people }), t("core-views.admin.stations", { n: stations })].join(" · "),
+      line: parts.join(" · "),
     };
   });
   const admission = typeof get(u, "admission") === "string" ? (u.admission as string) : null;
@@ -726,6 +733,7 @@ export function workspace(id: string, workspaces: J, users: J, now: number): J {
   const whole = (v: J): v is number => typeof v === "number" && Number.isInteger(v) && v >= 0;
   const seats = get(w, "seats");
   const stationSeats = get(w, "station_seats");
+  const rigSeats = get(w, "rig_seats");
   const plan = strOf(w, "plan");
   return {
     id,
@@ -734,8 +742,11 @@ export function workspace(id: string, workspaces: J, users: J, now: number): J {
     created_at: orNull(get(w, "created_at")),
     // Those added count as the cloud counts them: each holds a seat.
     people: whole(seats) ? `${members.length + added.length} / ${seats}` : String(members.length),
-    // (a rig holds a station's place: the cloud's cap counts both)
-    stationCount: whole(stationSeats) ? `${stations.length + rigs.length} / ${stationSeats}` : String(stations.length + rigs.length),
+    // Full stations and rigs have separate caps; older clouds without rig_seats counted both under station_seats.
+    stationCount: whole(stationSeats)
+      ? `${whole(rigSeats) ? stations.length : stations.length + rigs.length} / ${stationSeats}`
+      : String(stations.length),
+    ...(whole(rigSeats) || rigs.length > 0 ? { rigCount: whole(rigSeats) ? `${rigs.length} / ${rigSeats}` : String(rigs.length) } : {}),
     plan: planLabel(plan),
     // Limits of its own (made for a company): they can be given back to its creator's plan.
     customLimits: plan === "enterprise",

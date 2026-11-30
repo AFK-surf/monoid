@@ -157,8 +157,10 @@ export interface AdminWorkspace {
   invitations: (InvitationView & { inviter: string })[];
   /** How many people it may hold. Missing from a cloud from before. */
   seats?: number;
-  /** How many stations it may hold. Missing from older clouds. */
+  /** How many full stations it may hold. Missing from older clouds. */
   station_seats?: number;
+  /** How many tasks-only stations (rigs) it may hold. Missing from older clouds. */
+  rig_seats?: number;
   /** Older clouds said this when the free plan had no station limit. */
   stations_unlimited?: true;
   /** Its creator's plan, or `enterprise`: limits of its own, the admin made it for a company. Missing from a cloud from before. */

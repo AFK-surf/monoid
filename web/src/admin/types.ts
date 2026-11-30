@@ -34,7 +34,7 @@ export type Machine = Timed & { id: string; name: string; version: string | null
 export type WorkspacePage = Timed & {
   id: string; title: string; creator: { id: string; title: string } | null; people: string;
   /** Missing from a core from before. */
-  stationCount?: string; plan?: string | null; limits?: { members: number; stations: number | null } | null; enrollable?: boolean;
+  stationCount?: string; rigCount?: string; plan?: string | null; limits?: { members: number; stations: number | null } | null; enrollable?: boolean;
   /** Limits of its own (made for a company), which can be given back to its creator's plan. */
   customLimits?: boolean;
   members: (Timed & { id: string; title: string; person: PersonLike; role: string })[];
