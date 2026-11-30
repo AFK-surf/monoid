@@ -6,11 +6,16 @@ import os
 import signal
 import sys
 import threading
+import time
 
 spec = importlib.util.spec_from_file_location("stillfail_linux_portal", os.path.join(os.path.dirname(__file__), "linux-portal.py"))
 core = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(core)
 GLib, Gst = core.GLib, core.Gst
+
+MAX_SPARE_KEYS = 32
+REUSE_COOLDOWN_S = 0.3
+RESTORE_IDLE_MS = 1000
 
 
 def function(library, name, result, args):
@@ -20,7 +25,7 @@ def function(library, name, result, args):
 
 
 class X11Input:
-    def __init__(self):
+    def __init__(self, now=time.monotonic):
         self.x = ctypes.CDLL("libX11.so.6")
         self.xtest = ctypes.CDLL("libXtst.so.6")
         pointer, integer, uint, ulong = ctypes.c_void_p, ctypes.c_int, ctypes.c_uint, ctypes.c_ulong
@@ -48,9 +53,16 @@ class X11Input:
             self.close_display(self.display)
             self.display = None
             raise RuntimeError("invalid X11 display size")
+        self.now = now
         self.keys, self.buttons = set(), set()
         self.wheel = {"x": 0.0, "y": 0.0}
-        self.spare, self.original, self.text_pressed, self.text_mapped = None, None, False, False
+        # Keep a pool of unused keycodes mapped across a text burst instead of overwriting one keycode every 40 ms:
+        # X11 clients refresh their keymap asynchronously on MappingNotify, so reusing or clearing a keycode while
+        # an earlier KeyPress is still queued makes them translate the earlier press with the new (or empty) keysym.
+        self.spares, self.original = [], None
+        self.mapped, self.keysym_to_code = {}, {}
+        self.released_at = {}
+        self.text_pressed = None
 
     def point(self, event):
         x = int(min(1.0, max(0.0, float(event.get("x", 0)))) * (self.size[0] - 1))
@@ -86,51 +98,91 @@ class X11Input:
                 self.keys.add(code) if down else self.keys.discard(code)
         self.flush(self.display)
 
-    def reserve_key(self):
-        if self.spare is not None:
+    def reserve_keys(self):
+        if self.spares:
             return
         first, last, per = ctypes.c_int(), ctypes.c_int(), ctypes.c_int()
         self.display_keycodes(self.display, ctypes.byref(first), ctypes.byref(last))
         mapping = self.get_mapping(self.display, first.value, last.value - first.value + 1, ctypes.byref(per))
         if not mapping or per.value <= 0:
             raise RuntimeError("cannot inspect the X11 keyboard map")
+        spares = []
         try:
             for code in range(last.value, first.value - 1, -1):
+                if code in self.keys:
+                    continue
                 current = [mapping[(code - first.value) * per.value + index] for index in range(per.value)]
                 if not any(current):
-                    self.spare, self.original = code, (ctypes.c_ulong * per.value)(*current)
-                    return
+                    spares.append(code)
+                    if len(spares) >= MAX_SPARE_KEYS:
+                        break
         finally:
             self.free(mapping)
-        raise RuntimeError("the X11 keyboard has no spare key for text")
+        if not spares:
+            raise RuntimeError("the X11 keyboard has no spare key for text")
+        self.spares = spares
+        self.original = (ctypes.c_ulong * per.value)()
 
     def text_press(self, keysym):
-        self.reserve_key()
-        replacement = (ctypes.c_ulong * len(self.original))(keysym, *([0] * (len(self.original) - 1)))
-        self.change_mapping(self.display, self.spare, len(replacement), replacement, 1)
-        self.text_mapped = True
-        self.sync(self.display, 0)
-        self.key(self.display, self.spare, 1, 0)
-        self.text_pressed = True
+        if self.text_pressed is not None:
+            self.text_release()
+        self.reserve_keys()
+        code = self.keysym_to_code.get(keysym)
+        if code is not None and code not in self.keys:
+            self.mapped[code] = self.mapped.pop(code)
+        else:
+            candidates = [slot for slot in self.spares if slot not in self.mapped and slot not in self.keys]
+            if candidates:
+                code = min(candidates, key=lambda slot: self.released_at.get(slot, float("-inf")))
+                evict = None
+            else:
+                evictable = [slot for slot in self.mapped if slot not in self.keys]
+                if not evictable:
+                    raise RuntimeError("the X11 keyboard has no spare key for text")
+                code = min(evictable, key=lambda slot: self.released_at.get(slot, float("-inf")))
+                evict = self.mapped[code]
+            released = self.released_at.get(code)
+            if released is not None:
+                wait_s = REUSE_COOLDOWN_S - (self.now() - released)
+                if wait_s > 0:
+                    return max(1, int(wait_s * 1000) + 1)
+            if evict is not None:
+                if self.keysym_to_code.get(evict) == code:
+                    del self.keysym_to_code[evict]
+                self.mapped.pop(code, None)
+            replacement = (ctypes.c_ulong * len(self.original))(keysym, *([0] * (len(self.original) - 1)))
+            self.change_mapping(self.display, code, len(replacement), replacement, 1)
+            self.mapped[code] = keysym
+            self.keysym_to_code[keysym] = code
+            self.sync(self.display, 0)
+        self.key(self.display, code, 1, 0)
+        self.text_pressed = code
         self.flush(self.display)
+        return 0
 
     def text_release(self):
-        if self.text_pressed:
-            self.key(self.display, self.spare, 0, 0)
-            self.text_pressed = False
+        if self.text_pressed is not None:
+            code = self.text_pressed
+            self.key(self.display, code, 0, 0)
+            self.text_pressed = None
+            self.released_at[code] = self.now()
             self.flush(self.display)
 
-    def restore_key(self):
-        if self.text_mapped:
-            self.change_mapping(self.display, self.spare, len(self.original), self.original, 1)
+    def restore_keys(self):
+        if self.display and self.mapped:
+            for code in list(self.mapped):
+                self.change_mapping(self.display, code, len(self.original), self.original, 1)
             self.sync(self.display, 0)
-            self.text_mapped = False
+        self.mapped.clear()
+        self.keysym_to_code.clear()
+        self.spares = []
+        self.original = None
 
     def close(self):
         if not self.display:
             return
         self.text_release()
-        self.restore_key()
+        self.restore_keys()
         for key in self.keys:
             self.key(self.display, key, 0, 0)
         for button in self.buttons:
@@ -144,6 +196,7 @@ class X11(core.Portal):
     def __init__(self):
         super().__init__(session_bus=False)
         self.device = None
+        self.restore_timer = None
 
     def prepare(self):
         self.device = X11Input()
@@ -161,7 +214,23 @@ class X11(core.Portal):
         if self.started:
             self.device.event(event)
 
+    def cancel_restore(self):
+        if self.restore_timer is not None:
+            GLib.source_remove(self.restore_timer)
+            self.restore_timer = None
+
+    def schedule_restore(self):
+        self.cancel_restore()
+        self.restore_timer = GLib.timeout_add(RESTORE_IDLE_MS, self.restore_idle)
+
+    def restore_idle(self):
+        self.restore_timer = None
+        if not self.typing and self.pipeline and self.device and self.device.text_pressed is None:
+            self.device.restore_keys()
+        return False
+
     def type_text(self, value):
+        self.cancel_restore()
         self.type_character(value, 0)
 
     def type_character(self, text, index, pressed=False):
@@ -170,23 +239,26 @@ class X11(core.Portal):
             return False
         if pressed:
             self.device.text_release()
-            GLib.timeout_add(20, self.finish_character, text, index)
+            GLib.timeout_add(20, self.type_character, text, index + 1)
             return False
         if index >= len(text):
             self.typing = False
+            self.schedule_restore()
             self.drain_input()
             return False
         char = text[index]
         codepoint = ord(char)
         keysym = {"\n": 0xff0d, "\r": 0xff0d, "\t": 0xff09}.get(char, codepoint if codepoint < 256 else 0x01000000 | codepoint)
-        self.device.text_press(keysym)
+        wait_ms = self.device.text_press(keysym)
+        if wait_ms:
+            GLib.timeout_add(wait_ms, self.type_character, text, index)
+            return False
         GLib.timeout_add(20, self.type_character, text, index, True)
         return False
 
-    def finish_character(self, text, index):
-        self.device.restore_key()
-        self.type_character(text, index + 1)
-        return False
+    def stop(self):
+        self.cancel_restore()
+        return super().stop()
 
     def close(self):
         self.stop()
