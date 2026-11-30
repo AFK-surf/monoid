@@ -4487,6 +4487,26 @@ test("W17F-1 real binary: inbound full-station Peer RPC describe (real version+l
   const logRes = (await peerRpc(epPeer, stationId, addr, ws, { method: "task.log", session: sess, key, lines: 20 })).result;
   assert.ok(String(logRes.log ?? "").includes("w17f1-hello-log"), `unexpected log: ${JSON.stringify(logRes)}`);
 
+  // The job's own shell appends its output to the log and writes its exit file (`lasting_job_args`): output on both
+  // streams, written across a pause before a non-zero exit, is all in the log once the task reads as ended.
+  const exitKey = "task-w17f1-exit3";
+  const exitPrep = (await peerRpc(epPeer, stationId, addr, ws, {
+    method: "task.prepare",
+    session: sess,
+    key: exitKey,
+    spec: { name: "w17f1-exit3", command: "echo g5-out-a; sleep 0.1; echo g5-err-b >&2; exit 3" },
+  })).result;
+  assert.equal(exitPrep.prepared, true, JSON.stringify(exitPrep));
+  await peerRpc(epPeer, stationId, addr, ws, { method: "task.start", session: sess, key: exitKey });
+  const exitDone = await until("w17f1 exit-3 task ended", async () => {
+    const g = (await peerRpc(epPeer, stationId, addr, ws, { method: "task.get", session: sess, key: exitKey })).result;
+    return g?.job?.state === "exited" ? g : null;
+  }, 10_000);
+  assert.equal(exitDone.job.exitCode, 3, JSON.stringify(exitDone));
+  const exitLog = (await peerRpc(epPeer, stationId, addr, ws, { method: "task.log", session: sess, key: exitKey, lines: 20 })).result;
+  assert.equal(exitLog.log, "g5-out-a\ng5-err-b\n", JSON.stringify(exitLog));
+  assert.equal(readFileSync(join(data, "jobs/exit", exitDone.job.id), "utf8"), "3");
+
   const listRes = (await peerRpc(epPeer, stationId, addr, ws, { method: "task.list", session: sess })).result;
   assert.ok(Array.isArray(listRes.tasks) && listRes.tasks.some((t: any) => t.key === key), JSON.stringify(listRes));
 

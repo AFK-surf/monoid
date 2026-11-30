@@ -629,6 +629,7 @@ pub fn JobManager::prepare_job_files(self : JobManager, job : JobRecord) -> Stri
     let _ = (self.fs.write_file_mode)(job.log_path, Bytes::new(0), 384, false)
   }
   let exit_p = self.exit_file(job.id)
+  let _ = (self.fs.mkdir_p)(nodepath::dirname(self.fs.sep, exit_p))
   let _ = (self.fs.remove_file)(exit_p)
   let _ = (self.fs.remove_file)(exit_p + ".tmp")
   let _ = (self.fs.remove_file)(exit_p + ".lost")
@@ -1225,6 +1226,17 @@ pub fn JobManager::adopt_from_store(
       }
     }
   }
+  true
+}
+
+/// Stops following an adopted job here, as another owner (the whole station's `#jobs`) follows it to
+/// its end: two followers would both end it, with different states and notices. Answers whether it
+/// was followed.
+pub fn JobManager::unfollow(self : JobManager, id : String) -> Bool {
+  if !self.followed_jobs.contains(id) {
+    return false
+  }
+  self.followed_jobs.remove(id)
   true
 }
 
