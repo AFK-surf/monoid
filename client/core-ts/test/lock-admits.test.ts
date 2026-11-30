@@ -21,7 +21,7 @@ import { added, enrolled, held, inForceOf, lockView, offOwnLock, outOf, read, ro
 import * as format from "../src/format.ts";
 import { hooks } from "../src/core/execute.ts";
 import { t } from "../src/i18n.ts";
-import { buildPairHello, dialer, ownLogFor, ownLogsFor, serveTrusted, tryOne } from "../src/views/pair.ts";
+import { buildPairHello, buildPairHelloForPeer, dialer, ownLogFor, ownLogsFor, serveTrusted, tryOne } from "../src/views/pair.ts";
 import { ME, committed, genesis, grant, pipe, rig } from "./lock-rig.ts";
 
 const A = "aa".repeat(32);
@@ -997,22 +997,41 @@ test("buildPairHello enforces UTF-8 byte cap across oversized credentials, boxCe
   };
   // 1) Base frame alone exceeds maxBytes: drops optional boxCerts and trims workspaces to stay within cap.
   const trimmed = buildPairHello(base, null, null, 2000);
-  assert.ok(Buffer.byteLength(JSON.stringify(trimmed), "utf8") <= 2000, "trimmed hello fits within byte budget");
+  assert.ok(trimmed !== null && Buffer.byteLength(JSON.stringify(trimmed), "utf8") <= 2000, "trimmed hello fits within byte budget");
   assert.equal(trimmed.boxCerts, undefined, "dropped optional boxCerts when base frame exceeded budget");
   assert.ok(Array.isArray(trimmed.workspaces) && trimmed.workspaces.length < 10 && trimmed.workspaces.length >= 1, "trimmed excess credentials");
 
-  // 2) Two logs where only one fits degrades to single `log` field without `logs`.
+  // 2) Non-droppable fields alone exceed maxBytes -> returns null rather than an oversized frame.
+  const impossible = buildPairHello({ t: "hello", v: 1, kind: "app", label: "x".repeat(400), workspaces: [] }, null, null, 200);
+  assert.equal(impossible, null, "returns null when even minimal frame cannot fit maxBytes");
+
+  // 3) Two logs where only one fits degrades to single `log` field without `logs`.
   const logA = [{ kind: "genesis", body: { pad: "a".repeat(500) } }] as unknown as Entry[];
   const logB = [{ kind: "genesis", body: { pad: "b".repeat(500) } }] as unknown as Entry[];
   const smallBase = { t: "hello", v: 1, kind: "app", label: "Mac", workspaces: [{ ws: "w0", credential: "c" }] };
   const oneLog = buildPairHello(smallBase, { a: logA, b: logB }, logA, 900);
-  assert.ok(Buffer.byteLength(JSON.stringify(oneLog), "utf8") <= 900);
+  assert.ok(oneLog !== null && Buffer.byteLength(JSON.stringify(oneLog), "utf8") <= 900);
   assert.equal(oneLog.logs, undefined, "degraded to single log when second log did not fit");
   assert.deepEqual(oneLog.log, logA);
 
-  // 3) Two logs fit in `logs`, but duplicating `log` would exceed budget -> sends `logs` only.
+  // 4) Per-peer scoping delivers account B's log to B's approver even when baseHello fits alone and A+B logs exceed cap.
+  const multiCreds = [{ ws: "wA", credential: "cA" }, { ws: "wB", credential: "cB" }];
+  const peerB = buildPairHelloForPeer(
+    { t: "hello", v: 1, kind: "app", label: "Mac", workspaces: multiCreds },
+    multiCreds,
+    { a: logA, b: logB },
+    logA,
+    new Set(["wB"]),
+    (ws) => (ws === "wB" ? "b" : "a"),
+    900,
+  );
+  assert.ok(peerB !== null && Buffer.byteLength(JSON.stringify(peerB), "utf8") <= 900);
+  assert.deepEqual(peerB.workspaces, [{ ws: "wB", credential: "cB" }]);
+  assert.deepEqual(peerB.log, logB, "account B's approver receives account B's log");
+
+  // 5) Two logs fit in `logs`, but duplicating `log` would exceed budget -> sends `logs` only.
   const twoOnly = buildPairHello(smallBase, { a: logA, b: logB }, logA, 1500);
-  assert.ok(Buffer.byteLength(JSON.stringify(twoOnly), "utf8") <= 1500);
+  assert.ok(twoOnly !== null && Buffer.byteLength(JSON.stringify(twoOnly), "utf8") <= 1500);
   assert.deepEqual(Object.keys(twoOnly.logs), ["a", "b"]);
   assert.equal(twoOnly.log, undefined, "omitted redundant legacy log when duplicating it would exceed budget");
 });
@@ -1072,7 +1091,21 @@ test("carried unbound approver (beginsHere) refuses to show a code when personal
   const res1 = await run(Effect.andThen(p1.send({ t: "hello", v: 1, workspaces: [{ ws: "ws", credential: g.credential("ws", NEW, "r9") }], kind: "app", label: "Pixel", sign_key: "ed25519:" + "11".repeat(32), log: nc.chain }), p1.next()));
   assert.deepEqual(res1.ok, { t: "no", error: "retry" }, "failed beginsHere personal refresh returns retry instead of showing code");
 
-  // 2) Another device created s1's personal lock on the station: refresh discovers `outside`, returns `not_here`, no code.
+  // 2) Personal-lock refresh returns Success but `keptNone: false` (e.g. station returned unheld/unconfirmed result):
+  // must STILL return `retry` instead of showing a code that `seedForWith` would refuse at signing time.
+  failPerson = false;
+  const realPersonal = inner.adb.personal();
+  const origRefresh = realPersonal.refresh.bind(realPersonal);
+  realPersonal.refresh = ((sub: string, at?: string, within?: any) => (
+    sub === "s1" ? Effect.succeed({ no: 99, heardNone: false, keptNone: false }) : origRefresh(sub, at, within)
+  )) as typeof realPersonal.refresh;
+  const [t1b, p1b] = await pipe();
+  inner.runner.fork(serveTrusted(inner, NEW, ME, t1b));
+  const res1b = await run(Effect.andThen(p1b.send({ t: "hello", v: 1, workspaces: [{ ws: "ws", credential: g.credential("ws", NEW, "r9") }], kind: "app", label: "Pixel", sign_key: "ed25519:" + "11".repeat(32), log: nc.chain }), p1b.next()));
+  assert.deepEqual(res1b.ok, { t: "no", error: "retry" }, "Success refresh with keptNone=false returns retry instead of showing code");
+  realPersonal.refresh = origRefresh;
+
+  // 3) Another device created s1's personal lock on the station: refresh discovers `outside`, returns `not_here`, no code.
   failPerson = false;
   const otherS1 = person("s1", 6299, key(6399).hex);
   remoteOwn = otherS1.chain as unknown as Entry[];
