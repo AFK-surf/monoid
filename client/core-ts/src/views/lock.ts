@@ -3540,7 +3540,15 @@ function managed(inner: Inner, sub: string, ws: string, within: Asked): Effect.E
 /// cloud asked too past it (see `ASKED_MS`).
 export function roster(inner: Inner, sub: string, ws: string, what: Roster): Effect.Effect<unknown, CoreError> {
   return Effect.gen(function* () {
-    if (movedHere(inner, ws)) return yield* rosterMoved(inner, sub, ws, what);
+    if (movedHere(inner, ws)) {
+      if (inForceOf(inner, ws).said === "off") return null;
+      const within = asked(inner);
+      if (lockToRead(inner, ws)) yield* within.wait(Effect.ignore(read(inner, ws), { log: "Unhandled", message: "lock read before a roster change" }));
+      if (movedHere(inner, ws)) {
+        if (inForceOf(inner, ws).said === "off") return null;
+        return yield* rosterMoved(inner, sub, ws, what);
+      }
+    }
     const within = asked(inner);
     const m = yield* managed(inner, sub, ws, within);
     if (m === null) return null;
@@ -4315,6 +4323,7 @@ export function added(inner: Inner, sub: string, ws: string, role: string, answe
     // which an owner's or admin's device names with the log of their own it brings; a credential lets nobody in. The
     // role chosen here is noted here alone, `note`, for that admission: as on a chain, an owner's only by an owner)
     if (movedHere(inner, ws)) {
+      if (inForceOf(inner, ws).said === "off") return null;
       if (role === "owner" && stateOf(inner, ws).members.get(sub)?.role !== "owner") return null;
       const listed = stateOf(inner, ws).members;
       const members = arr(get(get(answer, "view"), "members"));
