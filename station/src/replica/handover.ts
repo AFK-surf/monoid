@@ -48,6 +48,7 @@ import { LACK_MOST, type MadeGit, RETRY_MOST_MS, RETRY_MS, connectsThere, gather
 import type { ReaderSelectConfig } from "../read/reader-select.ts";
 import { PACK_ENCODING, flushOnce, flushesOnce, lackingIn, receiveFile, receivePack, sendGathered } from "./sending.ts";
 import { carriedTo, moved } from "./restore.ts";
+import { roomOfSoon } from "../sessions/footprint.ts";
 import type { Told } from "../move/told.ts";
 import { stationLang, tr } from "../ops/i18n.ts";
 
@@ -143,6 +144,9 @@ export type Out = {
   projects?: boolean;
   /// The station it goes to carries `deferred_files` (`handover.begin`'s `deferredFiles`).
   deferredFiles?: boolean;
+  /// Other names of this station's data directory its sessions' rooms go by (`linkedRooms`: the data directory reached
+  /// through a link, /home/yf → /home/YF): paths under one go said under the data directory as this station names it.
+  aliases?: string[];
 };
 /// A step of one on the station it goes to: being put in (`coming`), shown (`shown`), taken out (`dropped`).
 /// `stoppedFor`: it arrives stopped, waiting for that; `bindings`: the single-session connects (as known here) bound to
@@ -209,7 +213,10 @@ export type HandoverDeps = {
   /// What a profile here is known by elsewhere (null: none here), and the profile here of one so known (null: none).
   /// `present`: whether profile `id` is one of this station's (in its config): one that is not is a login of no
   /// station's to its chats unless the station they go to has it (the plan's rule, move/accounts.ts), no need of them.
-  accounts: { of(id: string): AccountOf | null; here(a: AccountOf): string | null; present?(id: string): boolean };
+  /// `machineOf`: the tool (runtime) of profile `id` where it is this machine's own login; `machineHere`: this
+  /// station's own login of that tool, signed in (its profile's id; null: none), which a chat on another machine's own
+  /// login goes on as it comes (move/accounts.ts `machineThere`).
+  accounts: { of(id: string): AccountOf | null; here(a: AccountOf): string | null; present?(id: string): boolean; machineOf?(id: string): string | null; machineHere?(runtime: string): string | null };
   reposDir: string;
   room?: () => Promise<{ free: number | null; total?: number | null }>;
   hasGit?: () => Promise<boolean>;
@@ -827,6 +834,28 @@ export class Handover {
     return this.together(home ?? key)[0] ?? key;
   }
 
+  /// Of sessions `keys`, those whose workspace is not named under this station's sessions directory but is a room of it
+  /// all the same by its real path (its data directory reached through a link, or once named through one: /home/yf →
+  /// /home/YF), as the gathering finds a room (carry.mbt `room_for`, footprint.ts `roomOfSoon`): by workspace, the
+  /// other name of the data directory it goes by. Its files go with it; its paths go said under the data directory as
+  /// this station names it (`aliases`), which the other station knows (store/handover.ts `moved`). Only a workspace
+  /// not named under it is looked at, its links followed without waiting on the disk (fs/promises `realpath`).
+  async linkedRooms(keys: readonly string[], reads: SessionReads = this.#reads): Promise<Map<string, string>> {
+    const out = new Map<string, string>();
+    const sessions = join(this.#d.data, "sessions");
+    for (const k of keys) {
+      const w = reads.session(k)?.workspace;
+      if (typeof w !== "string" || w === "" || w.startsWith(sessions) || out.has(w)) continue;
+      const room = await roomOfSoon(this.#d.data, w).catch(() => null);
+      // (sessions/<connect>/<session>/workspace under another name of the data directory: that name, its last four
+      // parts taken off, as the room's own last three are)
+      const parts = w.split(sep).filter((x) => x !== "");
+      if (room === null || parts.length < 5 || parts.at(-1) !== "workspace" || parts.at(-4) !== "sessions" || parts.at(-2) !== basename(room) || parts.at(-3) !== basename(dirname(room))) continue;
+      out.set(w, dirname(dirname(dirname(dirname(w)))));
+    }
+    return out;
+  }
+
   /// Why chat `key` cannot be handed to `to` now, in words that say what to do (null: it can). `ignoreFiles`: one whose
   /// room is not the station's own goes without its files.
   /// Chat `key` as people call it: its title, else its key without still.fail's own prefix.
@@ -836,7 +865,9 @@ export class Handover {
 
   /// `planning`: as a plan lists it (a chat of a connect that is not routed needs that connect there, which the plan
   /// says by its needs); else as it is to go now (`stoppedFor`: it may go while that is not there).
-  check(key: string, to: string, opts: { ignoreFiles?: boolean; planning?: boolean; stoppedFor?: Need | null; reads?: SessionReads } = {}): string | null {
+  /// `linked`: the workspaces of its sessions in a room of this station all the same by another name of its data
+  /// directory (`linkedRooms`).
+  check(key: string, to: string, opts: { ignoreFiles?: boolean; planning?: boolean; stoppedFor?: Need | null; reads?: SessionReads; linked?: ReadonlyMap<string, string> } = {}): string | null {
     const reads = opts.reads ?? this.#reads;
     const here = this.#d.here();
     const row = reads.session(key);
@@ -858,7 +889,7 @@ export class Handover {
       if (kind !== null && !routed(kind) && !opts.planning && opts.stoppedFor?.module !== "connects" && this.#d.connects?.runsOn(s.connect) !== to) {
         return why("connectFirst", { chat: this.#chatName(k), connect: s.connect, kind: kind.mode === "single-session" ? why("oneSession") : kind.kind });
       }
-      if (!opts.ignoreFiles && s.archivedAt === null && !s.workspace.startsWith(join(this.#d.data, "sessions"))) {
+      if (!opts.ignoreFiles && s.archivedAt === null && !s.workspace.startsWith(join(this.#d.data, "sessions")) && opts.linked?.has(s.workspace) !== true) {
         return why("filesOutside", { chat: this.#chatName(k), dir: s.workspace });
       }
     }
@@ -895,7 +926,8 @@ export class Handover {
   async handOver(key: string, to: string, opts: { wait?: boolean; ignoreFiles?: boolean; progress?: (p: { done: number; total: number; unit: string }) => void; stoppedFor?: Need } = {}): Promise<Out> {
     // (begun only once the process before is gone: never two processes of this station on one chat's hand-over)
     await this.loadedWithin();
-    const refused = this.check(key, to, { ...opts, stoppedFor: opts.stoppedFor ?? null });
+    const linked = await this.linkedRooms(this.together(key));
+    const refused = this.check(key, to, { ...opts, stoppedFor: opts.stoppedFor ?? null, linked });
     if (refused !== null) throw new Refused(refused);
     const keys = this.together(key);
     const ws = this.#d.hub.wsOf(key)!;
@@ -904,6 +936,7 @@ export class Handover {
     const o: Out = {
       id: handoverId(keys, to, this.#d.fibers.now()), keys, to, toName: name, ws, at: this.#d.fibers.now(), step: "files", error: null, jobs: [], dropOwed: false,
       sent: {}, counts: null, there: {}, routes: [], routed: 0, shown: false, done: 0, total: 0, held: false, v: 2,
+      ...(linked.size > 0 ? { aliases: [...new Set(linked.values())] } : {}),
     };
     this.#keepOut(o);
     // (said as moving from here on, its page's composer shut, till it went or stayed: `moving`)
@@ -1026,7 +1059,13 @@ export class Handover {
     // machine's own logins it only ran on before or lists, which cannot go (`pastLeft`): it goes on the one it runs on)
     const left = new Set(this.pastLeft(this.accountsOf(o.keys), o.keys));
     const nowhere = Object.keys(accounts).filter((pid) => d.accounts.present?.(pid) === false || left.has(pid));
-    return await ask({ method: "handover.begin", keys: o.keys, ws: o.ws, dataDir: d.data, accounts, nowhere, connects, described, stoppedFor, bindings: this.#bindingsOf(o.keys) });
+    // (this machine's own logins it runs on, by their tool: there it goes on that station's own login of the same tool)
+    const machines: Record<string, string> = {};
+    for (const [pid, a] of Object.entries(accounts)) {
+      const runtime = a === null && !left.has(pid) ? (d.accounts.machineOf?.(pid) ?? null) : null;
+      if (runtime !== null) machines[pid] = runtime;
+    }
+    return await ask({ method: "handover.begin", keys: o.keys, ws: o.ws, dataDir: d.data, accounts, nowhere, machines, connects, described, stoppedFor, bindings: this.#bindingsOf(o.keys) });
   }
 
   /// Its files: gathered alone (what the first pass hashed taken by path, size and time: its lists in the same
@@ -1161,6 +1200,26 @@ export class Handover {
     log.info("handover", "a chat went to another station", { id: o.id, to: o.to, keys: o.keys.length, ms, total });
   }
 
+  /// Rows of `table` as they go: the paths in them under another name of this station's data directory (`o.aliases`)
+  /// said under the data directory as this station names it, as the other station maps them to its own
+  /// (store/handover.ts `moved`: a session's workspace and cwd, an entry's or letter's attachments, a usage file).
+  #saidHere(o: Out, table: ChatTable, rows: Json[]): Json[] {
+    const aliases = o.aliases ?? [];
+    if (aliases.length === 0) return rows;
+    const said = (p: unknown) => (typeof p === "string" ? aliases.reduce((at, alias) => moved(at, alias, this.#d.data), p) : p);
+    return rows.map((r) => {
+      if (table === "sessions") return { ...r, workspace: said(r.workspace), cwd: said(r.cwd) };
+      if (table === "usage_files") return { ...r, path: said(r.path) };
+      if ((table === "entries" || table === "letters") && typeof r.attachments === "string" && r.attachments !== "") {
+        try {
+          const list = JSON.parse(r.attachments);
+          if (Array.isArray(list)) return { ...r, attachments: JSON.stringify(list.map((a) => (a !== null && typeof a === "object" && typeof a.path === "string" ? { ...a, path: said(a.path) } : a))) };
+        } catch {}
+      }
+      return r;
+    });
+  }
+
   /// The chat's rows sent a page at a time (`from`: each thread's entries and letters after what was sent, alone):
   /// what was sent, counted as the station it goes to counts it.
   async #sendRows(o: Out, ask: (r: Json) => Promise<Json>, from: Out["sent"] | null): Promise<Counts> {
@@ -1188,8 +1247,9 @@ export class Handover {
       else await ask({ method: "handover.rows", tables, page: id });
       for (const t of tables) counted(t.table, t.rows);
     };
-    const page = async (table: ChatTable, rows: Json[]) => {
-      if (rows.length === 0) return;
+    const page = async (table: ChatTable, read: Json[]) => {
+      if (read.length === 0) return;
+      const rows = this.#saidHere(o, table, read);
       if (!batching) {
         await ask({ method: "handover.rows", table, rows, page: randomBytes(8).toString("hex") });
         counted(table, rows);
@@ -1663,10 +1723,14 @@ export class Handover {
     const profiles: Record<string, string> = {};
     const missing: string[] = [];
     const nowhere = new Set<string>(Array.isArray(request.nowhere) ? request.nowhere.filter((x: unknown): x is string => typeof x === "string") : []);
+    const machines = (request.machines ?? {}) as Record<string, unknown>;
     for (const [pid, a] of Object.entries((request.accounts ?? {}) as Record<string, AccountOf | null>)) {
-      const here = a === null ? null : this.#d.accounts.here(a);
+      let here = a === null ? null : this.#d.accounts.here(a);
       // (a login of no station's, here neither: no need of the chat's, which goes on as one whose account is missing)
       if (here === null && nowhere.has(pid)) continue;
+      // (that machine's own login: this station's own of the same tool, signed in, is the one it goes on here)
+      const runtime = machines[pid];
+      if (here === null && a === null && typeof runtime === "string") here = this.#d.accounts.machineHere?.(runtime) ?? null;
       if (here === null) missing.push(a?.name || pid);
       else profiles[pid] = here;
     }

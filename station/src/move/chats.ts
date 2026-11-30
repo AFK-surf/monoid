@@ -126,7 +126,9 @@ export function chatsModule(d: ChatsDeps): Module {
           if (handed === null) d.sizes?.seen(keys[0]!, keys.map((k) => ({ key: k, stamp: stampOf(reads.session(k), jobs.get(k)) })));
           const live = handed !== null ? [] : keys.filter((k) => liveThere.has(k));
           const unknown = handed === null && failed !== null;
-          const why = handed !== null ? null : unknown ? unanswered(failed) : live.length > 0 ? liveHereWords(live, thereName) : d.handover.check(key, to, { planning: true, reads });
+          // (a room of this station's by another name of its data directory, a link, is its own: its files go)
+          const linked = handed !== null || unknown || live.length > 0 ? undefined : await d.handover.linkedRooms(keys, reads);
+          const why = handed !== null ? null : unknown ? unanswered(failed) : live.length > 0 ? liveHereWords(live, thereName) : d.handover.check(key, to, { planning: true, reads, linked });
           const leaves = left.length > 0 ? tr(stationLang(), "station.move.leavesLogins", { names: left.join(", ") }) : null;
           items.push({ module: "chats", id: keys[0]!, label: row.title ?? key, needs, ...(why !== null ? { cannot: why } : {}), ...(unknown ? { again: true as const } : {}), ...(leaves !== null ? { leaves } : {}) });
         }
