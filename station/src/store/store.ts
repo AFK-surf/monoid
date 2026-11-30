@@ -5434,7 +5434,15 @@ export class Store {
 
   /// Every profile's allowances' hours from `fromHour` on, by profile and hour.
   profileQuotaHours(fromHour: number): QuotaHour[] {
-    return this.#all(QUOTA_HOURS_READ, fromHour).map(quotaHourOf);
+    const out = this.#all(QUOTA_HOURS_READ, fromHour).map(quotaHourOf);
+    for (let i = 1; i < out.length; i++) {
+      const a = out[i - 1]!, b = out[i]!;
+      if (a.profile > b.profile || (a.profile === b.profile && a.hour > b.hour)) {
+        out.sort((x, y) => (x.profile < y.profile ? -1 : x.profile > y.profile ? 1 : 0) || x.hour - y.hour);
+        break;
+      }
+    }
+    return out;
   }
 
   /// One profile's allowances' hours from `fromHour` on, by hour: what an allowance of it kept changed alone.
