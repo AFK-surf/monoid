@@ -969,3 +969,69 @@ test("deleting a session lets go of what Claude kept of it in /tmp before its ro
     await r.close();
   }
 });
+
+test("ColdRooms.pack serializes concurrent packs across sessions and cancelPack drops queued sessions immediately", async () => {
+  const active: string[] = [];
+  let maxConcurrent = 0;
+  const started: string[] = [];
+  const entered = new Map<string, ReturnType<typeof Promise.withResolvers<void>>>();
+  const gates = new Map<string, ReturnType<typeof Promise.withResolvers<void>>>();
+  const onEnter = (room: string) => {
+    let w = entered.get(room);
+    if (!w) entered.set(room, (w = Promise.withResolvers<void>()));
+    return w;
+  };
+  const [r, cold] = coldRig({}, {
+    packWorkspace: async (room) => {
+      active.push(room);
+      maxConcurrent = Math.max(maxConcurrent, active.length);
+      started.push(room);
+      const gate = Promise.withResolvers<void>();
+      gates.set(room, gate);
+      onEnter(room).resolve();
+      try {
+        await gate.promise;
+      } finally {
+        const i = active.indexOf(room);
+        if (i !== -1) active.splice(i, 1);
+      }
+    },
+  });
+  try {
+    const s1 = await idleSession(r);
+    const s2 = await idleSession(r);
+    const s3 = await idleSession(r);
+    const r1 = dirname(r.session(s1.key).workspace);
+    const r2 = dirname(r.session(s2.key).workspace);
+    const r3 = dirname(r.session(s3.key).workspace);
+    r.store.setArchived(s1.key, true, MANUAL);
+    r.store.setArchived(s2.key, true, MANUAL);
+    r.store.setArchived(s3.key, true, MANUAL);
+
+    const p1 = cold.pack(s1.key);
+    const p2 = cold.pack(s2.key);
+    const p3 = cold.pack(s3.key);
+
+    await onEnter(r1).promise;
+    assert.deepEqual(started, [r1], "s2 and s3 must wait behind s1");
+    assert.equal(maxConcurrent, 1);
+
+    // Cancel s2 while it is queued: p2 must settle immediately without waiting on s1.
+    cold.cancelPack(s2.key);
+    await p2;
+    assert.ok(!existsSync(join(r2, "cold")), "cancelled s2 is not marked cold");
+
+    // Release s1 -> s3 starts next and finishes cleanly.
+    gates.get(r1)!.resolve();
+    await p1;
+    await onEnter(r3).promise;
+    assert.deepEqual(started, [r1, r3], "s2 was skipped and s3 ran after s1");
+    assert.equal(maxConcurrent, 1);
+    gates.get(r3)!.resolve();
+    await p3;
+    assert.ok(existsSync(join(r1, "cold")) && existsSync(join(r3, "cold")));
+  } finally {
+    for (const g of gates.values()) g.resolve();
+    await r.close();
+  }
+});
