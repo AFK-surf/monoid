@@ -1148,6 +1148,16 @@ test "sessions_host W3-A2 R3: eval_node_words 27-key parity and Codex/ACP cold-o
   sh_t_assert(a_res.contains("\"session/load\"") && a_res.contains("\"sess-7\""), "acp resume uses session/load")
   let a_model = build_acp_set_model_frame("sess-7", "gemini-4-neon")
   sh_t_assert(a_model.contains("\"session/set_model\"") && a_model.contains("gemini-4-neon"), "acp set_model frame")
+  let k_asked = build_kiro_effort_options_frame("sess-7")
+  sh_t_assert(
+    k_asked.contains("\"_kiro.dev/commands/options\"") && k_asked.contains("\"command\":\"effort\"") && k_asked.contains("\"sessionId\":\"sess-7\""),
+    "kiro effort options frame names the effort command as a string",
+  )
+  let k_effort = build_kiro_effort_frame("sess-7", "high")
+  sh_t_assert(
+    k_effort.contains("\"_kiro.dev/commands/execute\"") && k_effort.contains("\"command\":{\"command\":\"effort\",\"args\":{\"value\":\"high\"}}"),
+    "kiro effort frame carries the command object Kiro CLI parses",
+  )
   match parse_handshake_response_line("{\"id\":\"open\",\"result\":{\"sessionId\":\"sess-99\"}}", false) {
     Some(("open", Ok(sid))) => sh_t_assert(sid == "sess-99", "acp open response extracts sessionId")
     _ => panic("failed to parse acp open response")
