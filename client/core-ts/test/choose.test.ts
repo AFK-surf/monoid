@@ -1089,3 +1089,72 @@ test("auto station allowlist: skips allowlisted stations where the resolved runt
   setFullOverview("worker", [{ id: "claude", installed: false }]);
   assert.equal(view().station.id, "prover");
 });
+
+test("the runtime can be set whichever model is picked, and its models are then the ones listed", () => {
+  const { choose, setStations, setOverview, view } = makeAllowlistRig();
+  const station = "ws1/st1";
+  const account = (id: string, runtime: string, models: string[]) => ({ id, name: `${id}@example.test`, runtime, runtimes: [runtime], models, efforts: ["low", "high"], access: { kind: "subscription" }, check: { state: "ok" } });
+  setStations([{ id: "st1", station, name: "Willow", online: true }]);
+  setOverview("st1", [
+    account("claude-1", "claude", ["claude-opus-5-5", "claude-sonnet-4-6", "claude-haiku-4-5"]),
+    account("codex-1", "codex", ["gpt-5.4"]),
+    account("kiro-1", "kiro", ["claude-sonnet-4-6", "claude-opus-5-5", "kiro-auto"]),
+  ]);
+  const panel = (): J => {
+    const res = choose.compute({ topic: "pick", station, of: "new" });
+    assert.ok(res !== undefined && "ok" in res);
+    const shaped = conform("PickView", res.ok);
+    assert.ok("ok" in shaped, JSON.stringify(shaped));
+    return shaped.ok;
+  };
+  const listed = () => panel().options.map((o: J) => o.model).sort();
+  const row = (id: string): J => panel().options.find((o: J) => o.model === id);
+  // (what pressing a model's row asks: the model as it would run, `usual`)
+  const press = (id: string) => choose.save(station, "new", { model: id, ...row(id).usual });
+  const picked = () => [view().pick.value.model, view().pick.value.runtime];
+
+  // Sonnet last ran on Claude Code here; a model of one runtime is the one picked.
+  choose.used(station, { model: "claude-sonnet-4-6", runtime: "claude", effort: "high" });
+  choose.pickNew("ws1", { station: "st1", model: "gpt-5.4", runtime: "codex" });
+  choose.set(station, "new", { open: true });
+  assert.deepEqual(panel().runtimes, ["claude", "codex", "kiro"], "every runtime of the station, though the model picked runs on one");
+  assert.equal(listed().length, 5);
+  assert.equal(row("claude-sonnet-4-6").usual.runtime, "claude");
+
+  // A runtime the model picked does not run on: its first model, and its models alone listed.
+  choose.save(station, "new", { runtime: "kiro" });
+  assert.deepEqual([panel().draft.model, panel().draft.runtime], ["claude-opus-5-5", "kiro"]);
+  assert.deepEqual(picked(), ["claude-opus-5-5", "kiro"]);
+  assert.deepEqual(listed(), ["claude-opus-5-5", "claude-sonnet-4-6", "kiro-auto"]);
+  assert.deepEqual(panel().runtimes, ["claude", "codex", "kiro"]);
+
+  // A model pressed keeps the runtime set by hand, though it last ran on another.
+  assert.equal(row("claude-sonnet-4-6").usual.runtime, "kiro");
+  press("claude-sonnet-4-6");
+  assert.deepEqual(picked(), ["claude-sonnet-4-6", "kiro"]);
+
+  // A runtime the model picked runs on too: the model kept.
+  choose.save(station, "new", { runtime: "claude" });
+  assert.deepEqual(picked(), ["claude-sonnet-4-6", "claude"]);
+  assert.deepEqual(listed(), ["claude-haiku-4-5", "claude-opus-5-5", "claude-sonnet-4-6"]);
+
+  // Opened again, every model; a runtime set then goes to the model a new chat last started on with it.
+  choose.used(station, { model: "kiro-auto", runtime: "kiro", effort: null });
+  choose.set(station, "new", { open: true });
+  assert.equal(listed().length, 5);
+  press("claude-haiku-4-5");
+  choose.set(station, "new", { open: true });
+  choose.save(station, "new", { runtime: "kiro" });
+  assert.deepEqual(picked(), ["kiro-auto", "kiro"]);
+});
+
+test("a station of one runtime offers no runtime to set", () => {
+  const { choose, setStations, setOverview } = makeAllowlistRig();
+  const station = "ws1/st1";
+  setStations([{ id: "st1", station, name: "Willow", online: true }]);
+  setOverview("st1", [{ id: "claude-1", name: "c@example.test", runtime: "claude", runtimes: ["claude"], models: ["claude-opus-5-5", "claude-haiku-4-5"], access: { kind: "subscription" }, check: { state: "ok" } }]);
+  choose.pickNew("ws1", { station: "st1", model: "claude-opus-5-5", runtime: "claude" });
+  const res = choose.compute({ topic: "pick", station, of: "new" });
+  assert.ok(res !== undefined && "ok" in res);
+  assert.deepEqual([(res.ok as J).runtimes, (res.ok as J).runtimeFixed], [[], false]);
+});
