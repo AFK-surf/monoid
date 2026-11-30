@@ -407,6 +407,110 @@ fn run_smoke_sys() -> Int {
                             r10_step = "P1-3 single-station allowlist refusal did not fall back locally"
                           }
                         }
+                        // R4 P1-2: `autoStation` with 0 opted-in candidates MUST notify and refuse local fallback!
+                        if r10_ok {
+                          c_meta.set("fs-auto", ConnectMeta::{ ..ConnectMeta::basic("ws-home", "feishu:fs-auto", false, true, "claude", "default"), auto_station: true })
+                          let ev_au = station_connects::ChatEvent::Message(station_connects::InboundMessage::{
+                            channel: "oc_au",
+                            thread_ts: "om_au",
+                            ts: "om_au_1",
+                            user: "ou_lin",
+                            text: "auto station empty",
+                            addressed: true,
+                            files: [],
+                            quoted: None,
+                          })
+                          let woke_b3 = woke.length()
+                          let auto_notices : Array[String] = []
+                          let _ = handle_connect_inbound_event(
+                            wa2_core,
+                            c_rt,
+                            c_meta,
+                            "fs-auto",
+                            ev_au,
+                            3400L,
+                            ws_roster=[],
+                            on_route_notice=Some(fn(_c, _ch, _t, r) { auto_notices.push(r) }),
+                            on_thread_delivered=Some(fn(tid) { woke.push(tid) }),
+                          )
+                          if woke.length() != woke_b3 || auto_notices.length() != 1 || auto_notices[0] != "noStationAvailable" {
+                            r10_ok = false
+                            r10_step = "R4 P1-2 autoStation empty roster fell back locally or missed notice"
+                          }
+                        }
+                        // R4 P0-4: `chat_post` direct Feishu send end-to-end (creates thread, joins session, ends turn on kind=all_done)
+                        if r10_ok {
+                          let dir_skey = "s-direct-r4"
+                          let _ = wst.insert_session(station_store::NewSession::{
+                            key: dir_skey,
+                            connect: "fs-card",
+                            sess_scope: "direct",
+                            title: None,
+                            created_by: Some("lin@example.com"),
+                            created_by_sub: None,
+                            runtime: "claude",
+                            profile: "default",
+                            model: None,
+                            effort: None,
+                            workspace: wa2_dir,
+                            cwd: None,
+                            token: "tok-direct-r4",
+                            created_at: 3500L,
+                            last_active_at: 3500L,
+                            ws: Some("ws-home"),
+                            told_notes: 0L,
+                          })
+                          wa2_core.agents.register_adopted_token(dir_skey, "tok-direct-r4")
+                          let dir_called : Array[Bool] = [false]
+                          wa2_core.agents.on_direct_post = Some(fn(_ws, tgt, _txt, _files, _card) {
+                            dir_called[0] = true
+                            Ok(("fs-card", tgt, "om_dir_1", "om_dir_1"))
+                          })
+                          let mcp_body = base_codec::json_stringify(
+                            base_codec::json_obj([
+                              ("jsonrpc", base_codec::json_str("2.0")),
+                              ("id", base_codec::json_int(99)),
+                              ("method", base_codec::json_str("tools/call")),
+                              (
+                                "params",
+                                base_codec::json_obj([
+                                  ("name", base_codec::json_str("chat_post")),
+                                  (
+                                    "arguments",
+                                    base_codec::json_obj([
+                                      ("to", base_codec::json_str("oc_dir_r4")),
+                                      ("text", base_codec::json_str("hello direct")),
+                                      ("kind", base_codec::json_str("all_done")),
+                                      ("done", base_codec::json_str("posted direct message")),
+                                    ]),
+                                  ),
+                                ]),
+                              ),
+                            ]),
+                          )
+                          let mcp_resp = wa2_core.agents.handle_mcp_http(
+                            wa2_core.store,
+                            "POST",
+                            "/mcp",
+                            Some("127.0.0.1:0"),
+                            None,
+                            Some("Bearer tok-direct-r4"),
+                            mcp_body,
+                            3600L,
+                          )
+                          let resp_str = mcp_resp.body
+                          let joined_row = match wst.db.first(
+                            "SELECT t.id AS tid FROM threads t JOIN thread_sessions ts ON ts.thread = t.id WHERE t.channel = 'oc_dir_r4' AND ts.session = ?1 LIMIT 1",
+                            [base_codec::json_str(dir_skey)],
+                          ) {
+                            Ok(r) => r
+                            Err(_) => None
+                          }
+                          if !dir_called[0] || mcp_resp.status != 200 || !resp_str.contains("endTurn") || joined_row is None {
+                            r10_ok = false
+                            r10_step = "R4 P0-4 direct Feishu chat_post failed end-to-end: " + resp_str
+                          }
+                        }
                         c_rt.stop()
                       }
                     }

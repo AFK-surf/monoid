@@ -920,6 +920,7 @@ pub fn run_rig_daemon(argv : Array[String], world : World) -> Int {
       })
       Ok(())
     },
+    on_peer_describe: fn(_peer : String, _desc : base_codec::Json) -> Unit {},
     on_predecessor_gone: fn(ctx : DaemonCtx) -> Bool {
       match state_opt {
         Some(st) => {

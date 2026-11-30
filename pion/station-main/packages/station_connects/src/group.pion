@@ -588,9 +588,9 @@ struct GroupSaid {
   mut deleted : Bool
 }
 
-struct SpaceDeviceState {
-  mut dseq : Int64
-  mut prev : String
+pub struct SpaceDeviceState {
+  pub mut dseq : Int64
+  pub mut prev : String
 }
 
 /// Group IM (`im/2`) connector.
@@ -1269,6 +1269,43 @@ fn group_upload_file(
 /// Matches TS `threads.said(connect, space, n, "")`: ignores smaller `dseq`, and
 /// when `dseq` advances clears `prev` to `""` so stale `prev` hashes never cause
 /// the anchor to reject subsequent events.
+pub fn GroupConnector::get_device_state(self : GroupConnector, space : String) -> Option[SpaceDeviceState] {
+  self.device_state.get(space)
+}
+
+pub fn GroupConnector::set_device_state(self : GroupConnector, space : String, st : SpaceDeviceState) -> Unit {
+  self.device_state.set(space, st)
+}
+
+pub fn GroupConnector::apply_sync_dseq_response(self : GroupConnector, space : String, resp : HttpResponse) -> Result[Unit, String] {
+  if resp.status != 200 {
+    return Err("group sync failed: HTTP " + resp.status.to_string())
+  }
+  match base_codec::json_parse(bytes_to_string(resp.body)) {
+    base_codec::JsonParseResult::Ok(j) => {
+      match base_codec::json_get(j, "dseq") {
+        Some(dseq_obj) => {
+          match json_safe_count_field(dseq_obj, space) {
+            Some(n) => {
+              let cur_dseq = match self.device_state.get(space) {
+                Some(st) => st.dseq
+                None => 0.to_int64()
+              }
+              if n > cur_dseq {
+                self.device_state.set(space, SpaceDeviceState::{ dseq: n, prev: "" })
+              }
+            }
+            None => {}
+          }
+        }
+        None => {}
+      }
+      Ok(())
+    }
+    base_codec::JsonParseResult::Err(e) => Err("group sync invalid json: " + e)
+  }
+}
+
 fn group_sync_dseq(
   self : GroupConnector,
   transport : ConnectTransport,

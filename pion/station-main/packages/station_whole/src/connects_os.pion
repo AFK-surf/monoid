@@ -1358,6 +1358,7 @@ pub struct ConnectsOsRuntime {
   pending_feishu_catchup : Map[String, Bool]
   feishu_catchup_retry_at : Map[String, Int64]
   feishu_status_lines : Map[String, station_connects::StatusLineState]
+  feishu_status_opening : Map[String, Option[(String, Option[String], Int64)]]
   mut feishu_threads_dir : Option[String]
   mut comma_tasks_path : Option[String]
   mut on_comma_read_file : Option[(String, station_connects::CommaReadFileReq) -> Result[base_codec::Json, String]]
@@ -1368,6 +1369,7 @@ pub struct ConnectsOsRuntime {
   mut on_comma_index_reply : Option[(String, String, Result[base_codec::Json, String]) -> Unit]
   comma_inflight_asks : Map[String, String]
   comma_index_asks : Map[String, String]
+  comma_ask_callbacks : Map[String, (Result[base_codec::Json, String]) -> Unit]
   comma_ask_results : Map[String, Result[base_codec::Json, String]]
   download_flights : Map[String, Bool]
   pub mut read_only_handover : Bool
@@ -1403,6 +1405,7 @@ pub fn ConnectsOsRuntime::new(
     pending_feishu_catchup: Map::new(),
     feishu_catchup_retry_at: Map::new(),
     feishu_status_lines: Map::new(),
+    feishu_status_opening: Map::new(),
     feishu_threads_dir: None,
     comma_tasks_path: None,
     on_comma_read_file: None,
@@ -1413,6 +1416,7 @@ pub fn ConnectsOsRuntime::new(
     on_comma_index_reply: None,
     comma_inflight_asks: Map::new(),
     comma_index_asks: Map::new(),
+    comma_ask_callbacks: Map::new(),
     comma_ask_results: Map::new(),
     download_flights: Map::new(),
     read_only_handover: false,
@@ -2199,6 +2203,20 @@ fn ConnectsOsRuntime::fail_comma_inflight_asks(
       None => ()
     }
   }
+  let pfx = connect_id + "\u{0000}"
+  let cks = self.comma_ask_callbacks.keys()
+  for i in 0..<cks.length() {
+    let k = cks[i]
+    if k.starts_with(pfx) {
+      match self.comma_ask_callbacks.get(k) {
+        Some(cb) => {
+          self.comma_ask_callbacks.remove(k)
+          cb(Err(reason))
+        }
+        None => ()
+      }
+    }
+  }
 }
 
 fn ConnectsOsRuntime::bump_connect_gen(self : ConnectsOsRuntime, connect_id : String) -> Int64 {
@@ -2553,6 +2571,13 @@ fn ConnectsOsRuntime::dispatch_ws_frame(
           self.comma_inflight_asks.remove(k)
           self.comma_ask_results.set(k, Ok(res))
         }
+        match self.comma_ask_callbacks.get(k) {
+          Some(cb) => {
+            self.comma_ask_callbacks.remove(k)
+            cb(Ok(res))
+          }
+          None => ()
+        }
         match self.comma_index_asks.get(k) {
           Some(method) => {
             self.comma_index_asks.remove(k)
@@ -2570,6 +2595,13 @@ fn ConnectsOsRuntime::dispatch_ws_frame(
         if self.comma_inflight_asks.contains(k) {
           self.comma_inflight_asks.remove(k)
           self.comma_ask_results.set(k, Err(err))
+        }
+        match self.comma_ask_callbacks.get(k) {
+          Some(cb) => {
+            self.comma_ask_callbacks.remove(k)
+            cb(Err(err))
+          }
+          None => ()
         }
         match self.comma_index_asks.get(k) {
           Some(method) => {
@@ -4413,6 +4445,13 @@ pub fn ConnectsOsRuntime::tick(self : ConnectsOsRuntime, now_ms : Int64) -> Arra
             self.comma_inflight_asks.remove(k)
             self.comma_ask_results.set(k, Err(emsg))
           }
+          match self.comma_ask_callbacks.get(k) {
+            Some(cb) => {
+              self.comma_ask_callbacks.remove(k)
+              cb(Err(emsg))
+            }
+            None => ()
+          }
           match self.comma_index_asks.get(k) {
             Some(method) => {
               self.comma_index_asks.remove(k)
@@ -5050,50 +5089,238 @@ fn ConnectsOsRuntime::feishu_api_async(
   query : String,
   body_opt : Option[base_codec::Json],
   on_done : (Result[base_codec::Json, String]) -> Unit,
+  attempt : Int = 0,
 ) -> Unit {
+  let params_j = match body_opt {
+    Some(j) => j
+    None => base_codec::json_null()
+  }
+  let (url, req_body, method_label) = match station_connects::feishu_build_api_request(f.tokens.base_url, method_name, path, query, params_j) {
+    Ok(v) => v
+    Err(e) => {
+      on_done(Err(e))
+      return
+    }
+  }
   self.feishu_token_async(f, fn(tres : Result[String, String]) -> Unit {
     match tres {
       Err(e) => on_done(Err(e))
       Ok(tok) => {
-        let url = f.tokens.base_url + path + (if query.length() > 0 { "?" + query } else { "" })
-        let headers : Array[(String, String)] = [
-          ("authorization", "Bearer " + tok),
-          ("content-type", "application/json; charset=utf-8"),
-        ]
-        let body_bytes = match body_opt {
-          Some(j) => Some(base_codec::json_stringify(j).to_bytes())
-          None => None
+        let headers : Array[(String, String)] = [("authorization", "Bearer " + tok)]
+        if req_body.is_some() {
+          headers.push(("content-type", "application/json; charset=utf-8"))
         }
-        let req = station_connects::HttpRequest::new(method_name, url, headers, body_bytes, self.bridge.default_timeout_ms)
+        let req = station_connects::HttpRequest::new(method_name, url, headers, req_body, self.bridge.default_timeout_ms)
         self.fetch_async(req, fn(resp : station_connects::HttpResponse) -> Unit {
           match resp.error {
             Some(err) if err.length() > 0 => {
-              on_done(Err("feishu " + path + ": " + err))
+              on_done(Err("feishu " + method_label + ": " + err))
               return
             }
             _ => ()
           }
-          if resp.status < 200 || resp.status >= 300 {
-            on_done(Err("feishu " + path + " HTTP " + resp.status.to_string()))
-            return
-          }
           match base_codec::json_parse(resp.body.to_string()) {
             base_codec::JsonParseResult::Ok(j) => {
               let code = match base_codec::json_get(j, "code") {
-                Some(base_codec::Json::Num(n, _)) => n.to_int()
-                _ => 0
+                Some(base_codec::Json::Num(n, _)) => n.to_int64()
+                _ => 0L
               }
-              if code != 0 {
+              if code == 0L {
+                if resp.status < 200 || resp.status >= 300 {
+                  on_done(Err("feishu " + method_label + " HTTP " + resp.status.to_string()))
+                } else {
+                  on_done(Ok(j))
+                }
+              } else if station_connects::is_feishu_token_expired_code(code) && attempt == 0 {
+                f.tokens.invalidate()
+                self.feishu_api_async(f, method_name, path, query, body_opt, on_done, attempt=1)
+              } else {
                 let msg = match base_codec::json_get(j, "msg") {
-                  Some(base_codec::Json::Str(s)) => s
+                  Some(base_codec::Json::Str(s)) if s.length() > 0 => s
                   _ => "code " + code.to_string()
                 }
-                on_done(Err("feishu " + path + ": " + msg))
-              } else {
-                on_done(Ok(j))
+                on_done(Err("feishu " + method_label + ": " + code.to_string() + " " + msg))
               }
             }
-            _ => on_done(Err("feishu " + path + ": invalid JSON"))
+            _ => {
+              if resp.status < 200 || resp.status >= 300 {
+                on_done(Err("feishu " + method_label + " HTTP " + resp.status.to_string()))
+              } else {
+                on_done(Err("feishu " + method_label + ": invalid JSON"))
+              }
+            }
+          }
+        })
+      }
+    }
+  })
+}
+
+fn ConnectsOsRuntime::feishu_send_typed_async(
+  self : ConnectsOsRuntime,
+  f : station_connects::FeishuConnector,
+  chat_id : String,
+  reply_root : Option[String],
+  msg_type : String,
+  content_json : String,
+  on_done : (Result[String, String]) -> Unit,
+  attempt : Int = 0,
+) -> Unit {
+  let now = (self.bridge.now_fn)()
+  if !f.throttle.can_send(now) {
+    on_done(Err("feishu rate_limited; retry in " + f.throttle.wait_ms(now).to_string() + "ms"))
+    return
+  }
+  self.feishu_token_async(f, fn(tres : Result[String, String]) -> Unit {
+    match tres {
+      Err(e) => on_done(Err(e))
+      Ok(tok) => {
+        let req = station_connects::feishu_send_message_request(f.tokens.base_url, tok, chat_id, reply_root, msg_type, content_json)
+        self.fetch_async(req, fn(resp : station_connects::HttpResponse) -> Unit {
+          match resp.error {
+            Some(e) if e.length() > 0 => {
+              on_done(Err("feishu send " + msg_type + ": " + e))
+              return
+            }
+            _ => ()
+          }
+          let cur_now = (self.bridge.now_fn)()
+          if resp.status == 429 {
+            let sec = station_connects::feishu_ratelimit_sec(resp.headers)
+            match f.throttle.on_rate_limited(cur_now, sec) {
+              Some(w) => on_done(Err("feishu rate_limited; retry in " + w.to_string() + "ms"))
+              None => on_done(Err("feishu send " + msg_type + ": rate_limited (429 retries exhausted)"))
+            }
+            return
+          }
+          match base_codec::json_parse(resp.body.to_string()) {
+            base_codec::JsonParseResult::Ok(parsed) => {
+              let code = match base_codec::json_get(parsed, "code") {
+                Some(base_codec::Json::Num(n, _)) => n.to_int64()
+                _ => 0L
+              }
+              if code == 0L {
+                f.throttle.on_success()
+                let msg_id = match base_codec::json_get(parsed, "data") {
+                  Some(d) => match base_codec::json_get(d, "message_id") {
+                    Some(base_codec::Json::Str(s)) => s
+                    _ => ""
+                  }
+                  None => ""
+                }
+                if msg_id == "" {
+                  on_done(Err("feishu gave no message_id"))
+                } else {
+                  f.was_said(msg_id)
+                  on_done(Ok(msg_id))
+                }
+              } else if station_connects::is_feishu_token_expired_code(code) && attempt == 0 {
+                f.tokens.invalidate()
+                self.feishu_send_typed_async(f, chat_id, reply_root, msg_type, content_json, on_done, attempt=1)
+              } else if station_connects::is_feishu_rate_limited_code(code) {
+                let sec = station_connects::feishu_ratelimit_sec(resp.headers)
+                match f.throttle.on_rate_limited(cur_now, sec) {
+                  Some(w) => on_done(Err("feishu rate_limited; retry in " + w.to_string() + "ms"))
+                  None => on_done(Err("feishu send " + msg_type + ": rate_limited (" + code.to_string() + ")"))
+                }
+              } else {
+                let m = match base_codec::json_get(parsed, "msg") {
+                  Some(base_codec::Json::Str(s)) => s
+                  _ => ""
+                }
+                on_done(Err("feishu send " + msg_type + ": " + code.to_string() + " " + m))
+              }
+            }
+            base_codec::JsonParseResult::Err(e) => on_done(Err("feishu send " + msg_type + ": " + e))
+          }
+        })
+      }
+    }
+  })
+}
+
+fn ConnectsOsRuntime::feishu_upload_files_async(
+  self : ConnectsOsRuntime,
+  f : station_connects::FeishuConnector,
+  files : Array[station_connects::OutboundFile],
+  idx : Int,
+  acc : Array[(String, String)],
+  on_done : (Result[Array[(String, String)], String]) -> Unit,
+  attempt : Int = 0,
+) -> Unit {
+  if idx >= files.length() {
+    on_done(Ok(acc))
+    return
+  }
+  let file = files[idx]
+  let as_img = station_connects::feishu_is_image_name(file.name) && file.bytes.length() <= station_connects::FEISHU_MAX_IMAGE_BYTES
+  let boundary = "----stillfail-feishu-upload-" + idx.to_string() + "-" + (self.bridge.now_fn)().to_string()
+  let (path, fields, file_field, msg_type, key_field) = if as_img {
+    ("/open-apis/im/v1/images", [("image_type", "message")], "image", "image", "image_key")
+  } else {
+    let kind = station_connects::feishu_file_type(file.name)
+    ("/open-apis/im/v1/files", [("file_type", kind), ("file_name", file.name)], "file", station_connects::feishu_file_msg_type(kind), "file_key")
+  }
+  let body = station_connects::feishu_build_multipart(boundary, fields, file_field, file.name, file.mime, file.bytes)
+  self.feishu_token_async(f, fn(tres : Result[String, String]) -> Unit {
+    match tres {
+      Err(e) => on_done(Err(e))
+      Ok(tok) => {
+        let req = station_connects::HttpRequest::new(
+          "POST",
+          f.tokens.base_url + path,
+          [
+            ("authorization", "Bearer " + tok),
+            ("content-type", "multipart/form-data; boundary=" + boundary),
+          ],
+          Some(body),
+          300000L,
+        )
+        self.fetch_async(req, fn(resp : station_connects::HttpResponse) -> Unit {
+          match resp.error {
+            Some(e) if e.length() > 0 => {
+              on_done(Err("feishu upload " + file.name + ": " + e))
+              return
+            }
+            _ => ()
+          }
+          if resp.status == 429 {
+            on_done(Err("feishu upload " + file.name + ": rate_limited (HTTP 429)"))
+            return
+          }
+          match base_codec::json_parse(resp.body.to_string()) {
+            base_codec::JsonParseResult::Ok(parsed) => {
+              let code = match base_codec::json_get(parsed, "code") {
+                Some(base_codec::Json::Num(n, _)) => n.to_int64()
+                _ => 0L
+              }
+              if code == 0L {
+                let k = match base_codec::json_get(parsed, "data") {
+                  Some(d) => match base_codec::json_get(d, key_field) {
+                    Some(base_codec::Json::Str(s)) => s
+                    _ => ""
+                  }
+                  None => ""
+                }
+                if k == "" {
+                  on_done(Err("feishu upload " + file.name + ": missing " + key_field))
+                } else {
+                  let content_json = base_codec::json_stringify(base_codec::json_obj([(key_field, base_codec::json_str(k))]))
+                  acc.push((msg_type, content_json))
+                  self.feishu_upload_files_async(f, files, idx + 1, acc, on_done)
+                }
+              } else if station_connects::is_feishu_token_expired_code(code) && attempt == 0 {
+                f.tokens.invalidate()
+                self.feishu_upload_files_async(f, files, idx, acc, on_done, attempt=1)
+              } else {
+                let m = match base_codec::json_get(parsed, "msg") {
+                  Some(base_codec::Json::Str(s)) => s
+                  _ => ""
+                }
+                on_done(Err("feishu upload " + file.name + ": " + code.to_string() + " " + m))
+              }
+            }
+            base_codec::JsonParseResult::Err(e) => on_done(Err("feishu upload " + file.name + ": " + e))
           }
         })
       }
@@ -5545,7 +5772,53 @@ pub fn ConnectsOsRuntime::find_notice_in_history_async(
   }
 }
 
+fn ConnectsOsRuntime::feishu_begin_send_step(
+  self : ConnectsOsRuntime,
+  f : station_connects::FeishuConnector,
+  recv_type : String,
+  recv_id : String,
+  queue_items : Array[(String, String)],
+  idx : Int,
+  first_ch : String,
+  first_mid : String,
+  on_done : (Result[(String, String, String), String]) -> Unit,
+) -> Unit {
+  if idx >= queue_items.length() {
+    on_done(Ok((first_ch, first_mid, first_mid)))
+    return
+  }
+  let (msg_type, content_str) = queue_items[idx]
+  let body = base_codec::json_obj([
+    ("receive_id", base_codec::json_str(recv_id)),
+    ("msg_type", base_codec::json_str(msg_type)),
+    ("content", base_codec::json_str(content_str)),
+  ])
+  self.feishu_api_async(f, "POST", "/open-apis/im/v1/messages", "receive_id_type=" + recv_type, Some(body), fn(res) {
+    match res {
+      Err(e) => on_done(Err(e))
+      Ok(j) => {
+        let data = match base_codec::json_get(j, "data") { Some(d) => d, None => base_codec::json_obj([]) }
+        let mid = match base_codec::json_get(data, "message_id") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+        let cid_out = match base_codec::json_get(data, "chat_id") {
+          Some(base_codec::Json::Str(s)) if s.length() > 0 => s
+          _ => recv_id
+        }
+        if mid.length() == 0 {
+          on_done(Err("feishu begin returned empty message_id"))
+        } else {
+          f.was_said(mid)
+          let nch = if first_mid.length() == 0 { cid_out } else { first_ch }
+          let nmid = if first_mid.length() == 0 { mid } else { first_mid }
+          self.feishu_begin_send_step(f, recv_type, recv_id, queue_items, idx + 1, nch, nmid, on_done)
+        }
+      }
+    }
+  })
+}
+
 /// Non-blocking `connect.call` `begin` and proactive Feishu direct send (zero `await_call`).
+/// Reuses `feishu_text_posts` (rich-text `post` + `<at>` rewrite + splitting), `feishu_upload_files_async`,
+/// and Slack `send_message_async` (full `split_for_slack` + file uploads).
 pub fn ConnectsOsRuntime::begin_thread_async(
   self : ConnectsOsRuntime,
   connect_id : String,
@@ -5553,6 +5826,7 @@ pub fn ConnectsOsRuntime::begin_thread_async(
   text : String,
   _title : String,
   on_done : (Result[(String, String, String), String]) -> Unit,
+  files : Array[station_connects::OutboundFile] = [],
   card : Option[base_codec::Json] = None,
 ) -> Unit {
   if self.stopped {
@@ -5568,30 +5842,33 @@ pub fn ConnectsOsRuntime::begin_thread_async(
     Some(ConnectorEntry::Feishu(f)) => {
       let target = channel.trim()
       let send_to_receive_id = fn(recv_type : String, recv_id : String) -> Unit {
-        let (msg_type, content_str) = match card {
-          Some(c) => ("interactive", station_connects::feishu_build_interactive_card_json(text, c, station_connects::ThreadRef::new(recv_id, "")))
-          None => ("text", base_codec::json_stringify(base_codec::json_obj([("text", base_codec::json_str(text))])))
-        }
-        let body = base_codec::json_obj([
-          ("receive_id", base_codec::json_str(recv_id)),
-          ("msg_type", base_codec::json_str(msg_type)),
-          ("content", base_codec::json_str(content_str)),
-        ])
-        self.feishu_api_async(f, "POST", "/open-apis/im/v1/messages", "receive_id_type=" + recv_type, Some(body), fn(res) {
-          match res {
+        self.feishu_upload_files_async(f, files, 0, [], fn(ures) {
+          match ures {
             Err(e) => on_done(Err(e))
-            Ok(j) => {
-              let data = match base_codec::json_get(j, "data") { Some(d) => d, None => base_codec::json_obj([]) }
-              let mid = match base_codec::json_get(data, "message_id") { Some(base_codec::Json::Str(s)) => s, _ => "" }
-              let cid_out = match base_codec::json_get(data, "chat_id") {
-                Some(base_codec::Json::Str(s)) if s.length() > 0 => s
-                _ => recv_id
+            Ok(uploaded) => {
+              let queue_items : Array[(String, String)] = []
+              match card {
+                Some(c) => {
+                  let card_json = station_connects::feishu_build_interactive_card_json(text, c, station_connects::ThreadRef::new(recv_id, ""))
+                  queue_items.push(("interactive", card_json))
+                }
+                None => {
+                  if text.trim().length() > 0 {
+                    let posts = station_connects::feishu_text_posts(text)
+                    for pi in 0..<posts.length() {
+                      queue_items.push(("post", posts[pi]))
+                    }
+                  }
+                }
               }
-              if mid.length() == 0 {
-                on_done(Err("feishu begin returned empty message_id"))
-              } else {
-                on_done(Ok((cid_out, mid, mid)))
+              for ui in 0..<uploaded.length() {
+                queue_items.push(uploaded[ui])
               }
+              if queue_items.length() == 0 {
+                on_done(Err("nothing to post"))
+                return
+              }
+              self.feishu_begin_send_step(f, recv_type, recv_id, queue_items, 0, "", "", on_done)
             }
           }
         })
@@ -5612,43 +5889,14 @@ pub fn ConnectsOsRuntime::begin_thread_async(
         send_to_receive_id("chat_id", target)
       }
     }
-    Some(ConnectorEntry::Slack(s)) => {
+    Some(ConnectorEntry::Slack(_)) => {
       let tref = station_connects::ThreadRef::new(channel, "")
-      let blocks_opt : Option[String] = match card {
-        Some(c) => {
-          let arr : Array[base_codec::Json] = []
-          if text.trim().length() > 0 {
-            let md = station_connects::slack_markdown_blocks(text)
-            for i in 0..<md.length() { arr.push(md[i]) }
-          }
-          let cb = station_connects::slack_card_blocks(c, tref)
-          for i in 0..<cb.length() { arr.push(cb[i]) }
-          Some(base_codec::json_stringify(base_codec::json_arr(arr)))
+      self.send_message_async(connect_id, tref, text, fn(res) {
+        match res {
+          Err(e) => on_done(Err(e))
+          Ok(ts) => on_done(Ok((channel, ts, ts)))
         }
-        None => None
-      }
-      let blocks_str = match blocks_opt {
-        Some(b) => b
-        None => base_codec::json_stringify(base_codec::json_arr(station_connects::slack_markdown_blocks(text)))
-      }
-      self.slack_api_async(
-        s,
-        "chat.postMessage",
-        [("channel", channel), ("text", text), ("blocks", blocks_str), ("unfurl_links", "false")],
-        fn(res) {
-          match res {
-            Err(e) => on_done(Err(e))
-            Ok(j) => {
-              let ts = match base_codec::json_get(j, "ts") { Some(base_codec::Json::Str(v)) => v, _ => "" }
-              if ts.length() == 0 {
-                on_done(Err("slack chat.postMessage returned empty ts"))
-              } else {
-                on_done(Ok((channel, ts, ts)))
-              }
-            }
-          }
-        },
-      )
+      }, files=files, card=card)
     }
     Some(_) => on_done(Err("begin is not supported for connect " + connect_id))
   }
@@ -5779,64 +6027,588 @@ pub fn ConnectsOsRuntime::update_working_async(
       }
     }
     Some(ConnectorEntry::Feishu(f)) => {
-      // P1-1: Real async Feishu CardKit status card lifecycle via `feishu_api_async` (zero `await_call`).
-      let card_json = if status.trim().length() > 0 {
-        station_connects::feishu_working_card_json(status)
-      } else {
-        station_connects::feishu_done_card_json(0L, page_url=page_url)
+      // P0-3: Async driver of `FeishuConnector::update_status_card` (`feishu.pion:3611-3780`)
+      // reusing `status_cards` / `spoke_threads` / `is_called` / `is_heard` / `resolve_reply_root`
+      // with a per-thread `feishu_status_opening` coalescing guard so concurrent calls never spawn >1 card.
+      let key = thread.channel + "/" + thread.thread_ts
+      let open_key = connect_id + "\u{0000}" + key
+      if self.feishu_status_opening.contains(open_key) {
+        self.feishu_status_opening.set(open_key, Some((status, page_url, now_ms)))
+        on_done(Ok(()))
+        return
       }
-      let create_body = base_codec::json_obj([
-        ("type", base_codec::json_str("card_json")),
-        ("data", base_codec::json_str(card_json)),
-      ])
-      self.feishu_api_async(f, "POST", "/open-apis/cardkit/v1/cards", "", Some(create_body), fn(cres) {
-        match cres {
-          Err(_) => on_done(Ok(()))
-          Ok(cj) => {
-            let card_id = match base_codec::json_get(cj, "data") {
-              Some(d) => match base_codec::json_get(d, "card_id") { Some(base_codec::Json::Str(s)) => s, _ => "" }
-              None => ""
+      if status == "" {
+        let spoke_before = f.take_spoke_flag(key)
+        match f.take_status_card_by_key(key) {
+          None => {
+            on_done(Ok(()))
+            return
+          }
+          Some(sc) => {
+            let finish_done_card = fn() -> Unit {
+              let elapsed = if now_ms > sc.started_at_ms { now_ms - sc.started_at_ms } else { 1000L }
+              let done_json = station_connects::feishu_done_card_json(elapsed, page_url=page_url)
+              match sc.card_id {
+                Some(cid) => {
+                  sc.sequence = sc.sequence + 1
+                  let body = base_codec::json_obj([
+                    (
+                      "card",
+                      base_codec::json_obj([
+                        ("type", base_codec::json_str("card_json")),
+                        ("data", base_codec::json_str(done_json)),
+                      ]),
+                    ),
+                    ("sequence", base_codec::json_int(sc.sequence)),
+                  ])
+                  self.feishu_api_async(f, "PUT", "/open-apis/cardkit/v1/cards/" + cid, "", Some(body), fn(r) {
+                    match r { Ok(_) => on_done(Ok(())), Err(e) => on_done(Err(e)) }
+                  })
+                }
+                None => match sc.message_id {
+                  Some(mid) => {
+                    let body = base_codec::json_obj([("content", base_codec::json_str(done_json))])
+                    self.feishu_api_async(f, "PATCH", "/open-apis/im/v1/messages/" + mid, "", Some(body), fn(r) {
+                      match r { Ok(_) => on_done(Ok(())), Err(e) => on_done(Err(e)) }
+                    })
+                  }
+                  None => on_done(Ok(()))
+                }
+              }
             }
-            if card_id.length() == 0 {
-              on_done(Ok(()))
-              return
+            if !sc.said && !spoke_before {
+              match sc.message_id {
+                Some(mid) => {
+                  self.feishu_api_async(f, "DELETE", "/open-apis/im/v1/messages/" + mid, "", None, fn(r) {
+                    match r {
+                      Ok(_) => on_done(Ok(()))
+                      Err(_) => finish_done_card()
+                    }
+                  })
+                  return
+                }
+                None => ()
+              }
             }
-            let content = station_connects::feishu_card_entity_content(card_id)
-            let reply_target = match message_ts {
-              Some(m) if m.length() > 0 => m
-              _ => thread.thread_ts
-            }
-            if reply_target.length() > 0 && !reply_target.starts_with("omt_") {
-              let rbody = base_codec::json_obj([
-                ("content", base_codec::json_str(content)),
-                ("msg_type", base_codec::json_str("interactive")),
-                ("reply_in_thread", base_codec::json_bool(true)),
+            finish_done_card()
+            return
+          }
+        }
+      }
+      let card_json = station_connects::feishu_working_card_json(status)
+      match f.get_status_card(thread) {
+        Some(sc) => {
+          match sc.card_id {
+            Some(cid) => {
+              sc.sequence = sc.sequence + 1
+              let body = base_codec::json_obj([
+                (
+                  "card",
+                  base_codec::json_obj([
+                    ("type", base_codec::json_str("card_json")),
+                    ("data", base_codec::json_str(card_json)),
+                  ]),
+                ),
+                ("sequence", base_codec::json_int(sc.sequence)),
               ])
-              let rpath = "/open-apis/im/v1/messages/" + station_connects::url_encode_component(reply_target) + "/reply"
-              self.feishu_api_async(f, "POST", rpath, "", Some(rbody), fn(_) { on_done(Ok(())) })
-            } else {
-              let sbody = base_codec::json_obj([
-                ("receive_id", base_codec::json_str(thread.channel)),
-                ("msg_type", base_codec::json_str("interactive")),
-                ("content", base_codec::json_str(content)),
-              ])
-              self.feishu_api_async(f, "POST", "/open-apis/im/v1/messages", "receive_id_type=chat_id", Some(sbody), fn(_) { on_done(Ok(())) })
+              self.feishu_api_async(f, "PUT", "/open-apis/cardkit/v1/cards/" + cid, "", Some(body), fn(r) {
+                match r { Ok(_) => on_done(Ok(())), Err(e) => on_done(Err(e)) }
+              })
+            }
+            None => match sc.message_id {
+              Some(mid) => {
+                let body = base_codec::json_obj([("content", base_codec::json_str(card_json))])
+                self.feishu_api_async(f, "PATCH", "/open-apis/im/v1/messages/" + mid, "", Some(body), fn(r) {
+                  match r { Ok(_) => on_done(Ok(())), Err(e) => on_done(Err(e)) }
+                })
+              }
+              None => on_done(Ok(()))
             }
           }
         }
-      })
+        None => {
+          let extra_idle = [
+            station_ops::tr(station_ops::Lang::En, "station.status.thinking"),
+            station_ops::tr(station_ops::Lang::Zh, "station.status.thinking"),
+            station_ops::tr(station_ops::Lang::En, "station.status.readingChat"),
+            station_ops::tr(station_ops::Lang::Zh, "station.status.readingChat"),
+          ]
+          let called = match message_ts {
+            Some(ts) => ts != "" && f.is_called(ts)
+            None => false
+          }
+          let heard = match message_ts {
+            Some(ts) => ts != "" && f.is_heard(ts)
+            None => false
+          }
+          let is_idle = station_connects::feishu_is_idle_status(status, extra_idle=extra_idle)
+          let has_msg = match message_ts {
+            Some(ts) => ts != ""
+            None => false
+          }
+          if !called && (!has_msg || !heard || is_idle) {
+            on_done(Ok(()))
+            return
+          }
+          f.clear_spoke_flag(key)
+          self.feishu_status_opening.set(open_key, None)
+          let flush_pending_open = fn(open_res : Result[Unit, String]) -> Unit {
+            let queued_opt = match self.feishu_status_opening.get(open_key) {
+              Some(v) => v
+              None => None
+            }
+            self.feishu_status_opening.remove(open_key)
+            on_done(open_res)
+            match (open_res, queued_opt) {
+              (Ok(()), Some((next_st, next_url, next_now))) => {
+                self.update_working_async(connect_id, thread, message_ts, next_st, next_url, next_now, fn(_) { () })
+              }
+              _ => ()
+            }
+          }
+          let reply_root = f.resolve_reply_root(thread.thread_ts, thread.reply_to)
+          let create_body = base_codec::json_obj([
+            ("type", base_codec::json_str("card_json")),
+            ("data", base_codec::json_str(card_json)),
+          ])
+          let fallback_inline = fn() -> Unit {
+            self.feishu_send_typed_async(f, thread.channel, reply_root, "interactive", card_json, fn(mres) {
+              match mres {
+                Ok(mid) => {
+                  f.put_status_card_by_key(
+                    key,
+                    station_connects::FeishuStatusCard::{
+                      card_id: None,
+                      message_id: Some(mid),
+                      sequence: 0,
+                      started_at_ms: now_ms,
+                      said: false,
+                      no_entity: true,
+                    },
+                  )
+                  flush_pending_open(Ok(()))
+                }
+                Err(e) => flush_pending_open(Err(e))
+              }
+            })
+          }
+          self.feishu_api_async(f, "POST", "/open-apis/cardkit/v1/cards", "", Some(create_body), fn(cres) {
+            match cres {
+              Ok(res) => {
+                let cid = match base_codec::json_get(res, "data") {
+                  Some(d) => match base_codec::json_get(d, "card_id") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+                  None => ""
+                }
+                if cid != "" {
+                  self.feishu_send_typed_async(f, thread.channel, reply_root, "interactive", station_connects::feishu_card_entity_content(cid), fn(mres) {
+                    match mres {
+                      Ok(mid) => {
+                        f.put_status_card_by_key(
+                          key,
+                          station_connects::FeishuStatusCard::{
+                            card_id: Some(cid),
+                            message_id: Some(mid),
+                            sequence: 0,
+                            started_at_ms: now_ms,
+                            said: false,
+                            no_entity: false,
+                          },
+                        )
+                        flush_pending_open(Ok(()))
+                      }
+                      Err(e) => flush_pending_open(Err(e))
+                    }
+                  })
+                } else {
+                  fallback_inline()
+                }
+              }
+              Err(_) => fallback_inline()
+            }
+          })
+        }
+      }
     }
     Some(_) => on_done(Ok(()))
   }
 }
 
-/// Non-blocking `send_message` for Slack/Feishu (zero `await_call`, P1-5).
+fn ConnectsOsRuntime::slack_send_parts_step(
+  self : ConnectsOsRuntime,
+  s : station_connects::SlackConnector,
+  thread : station_connects::ThreadRef,
+  parts : Array[String],
+  card_blocks : Array[base_codec::Json],
+  uploaded : Array[(String, String)],
+  idx : Int,
+  first_ts : String,
+  on_done : (Result[String, String]) -> Unit,
+) -> Unit {
+  if idx >= parts.length() {
+    if uploaded.length() == 0 {
+      if first_ts == "" {
+        on_done(Err("nothing to post"))
+      } else {
+        on_done(Ok(first_ts))
+      }
+      return
+    }
+    let req = station_connects::slack_complete_upload_request(s.base_url, s.bot_token, uploaded, thread)
+    self.fetch_async(req, fn(resp) {
+      match station_connects::parse_slack_api_response("files.completeUploadExternal", resp) {
+        station_connects::SlackApiOutcome::Ok(completed) => {
+          s.throttle.on_success()
+          if first_ts != "" {
+            on_done(Ok(first_ts))
+            return
+          }
+          let mut found_ts = ""
+          match base_codec::json_get(completed, "files") {
+            Some(base_codec::Json::Arr(flist)) if flist.length() > 0 => {
+              match station_connects::slack_file_shared_ts(flist[0], thread.channel) {
+                Some(ts) => found_ts = ts
+                None => ()
+              }
+            }
+            _ => ()
+          }
+          if found_ts != "" {
+            on_done(Ok(found_ts))
+            return
+          }
+          self.slack_api_async(s, "files.info", [("file", uploaded[0].0)], fn(ires) {
+            let mut info_ts = ""
+            match ires {
+              Ok(info_j) => match base_codec::json_get(info_j, "file") {
+                Some(fobj) => match station_connects::slack_file_shared_ts(fobj, thread.channel) {
+                  Some(ts) => info_ts = ts
+                  None => ()
+                }
+                None => ()
+              }
+              Err(_) => ()
+            }
+            if info_ts == "" {
+              info_ts = ((self.bridge.now_fn)() / 1000L).to_string() + ".000000"
+            }
+            on_done(Ok(info_ts))
+          })
+        }
+        station_connects::SlackApiOutcome::RateLimited(sec) => {
+          match s.throttle.on_rate_limited((self.bridge.now_fn)(), sec) {
+            Some(w) => on_done(Err("slack rate_limited; retry in " + w.to_string() + "ms"))
+            None => on_done(Err("slack files.completeUploadExternal: rate_limited (retries exhausted)"))
+          }
+        }
+        station_connects::SlackApiOutcome::ApiError(e) => on_done(Err(e))
+      }
+    })
+    return
+  }
+  let part = parts[idx]
+  let is_last = idx + 1 == parts.length()
+  let blocks_opt : Option[String] = if is_last && card_blocks.length() > 0 {
+    let arr : Array[base_codec::Json] = []
+    if part.trim().length() > 0 {
+      let md_blocks = station_connects::slack_markdown_blocks(part)
+      for mi in 0..<md_blocks.length() { arr.push(md_blocks[mi]) }
+    }
+    for bi in 0..<card_blocks.length() { arr.push(card_blocks[bi]) }
+    Some(base_codec::json_stringify(base_codec::json_arr(arr)))
+  } else {
+    None
+  }
+  let req = station_connects::slack_post_message_request(s.base_url, s.bot_token, thread, part, blocks_json=blocks_opt)
+  self.fetch_async(req, fn(resp) {
+    match station_connects::parse_slack_api_response("chat.postMessage", resp) {
+      station_connects::SlackApiOutcome::Ok(j) => {
+        s.throttle.on_success()
+        let ts = match base_codec::json_get(j, "ts") { Some(base_codec::Json::Str(v)) => v, _ => "" }
+        let nts = if first_ts == "" && ts != "" { ts } else { first_ts }
+        self.slack_send_parts_step(s, thread, parts, card_blocks, uploaded, idx + 1, nts, on_done)
+      }
+      station_connects::SlackApiOutcome::RateLimited(sec) => {
+        match s.throttle.on_rate_limited((self.bridge.now_fn)(), sec) {
+          Some(w) => on_done(Err("slack rate_limited; retry in " + w.to_string() + "ms"))
+          None => on_done(Err("slack chat.postMessage: rate_limited (retries exhausted)"))
+        }
+      }
+      station_connects::SlackApiOutcome::ApiError(e) => on_done(Err(e))
+    }
+  })
+}
+
+fn ConnectsOsRuntime::slack_upload_files_step(
+  self : ConnectsOsRuntime,
+  s : station_connects::SlackConnector,
+  thread : station_connects::ThreadRef,
+  markdown : String,
+  card : Option[base_codec::Json],
+  files : Array[station_connects::OutboundFile],
+  fi : Int,
+  uploaded : Array[(String, String)],
+  on_done : (Result[String, String]) -> Unit,
+) -> Unit {
+  if fi >= files.length() {
+    let raw_parts = station_connects::split_for_slack(markdown, station_connects::SLACK_POST_SPLIT_LIMIT)
+    let parts : Array[String] = []
+    for i in 0..<raw_parts.length() {
+      if raw_parts[i] != "" {
+        parts.push(raw_parts[i])
+      }
+    }
+    let card_blocks = match card {
+      Some(c) => station_connects::slack_card_blocks(c, thread)
+      None => []
+    }
+    if parts.length() == 0 && card_blocks.length() > 0 {
+      parts.push(" ")
+    }
+    self.slack_send_parts_step(s, thread, parts, card_blocks, uploaded, 0, "", on_done)
+    return
+  }
+  let f = files[fi]
+  let req1 = station_connects::slack_api_request(
+    s.base_url,
+    s.bot_token,
+    "files.getUploadURLExternal",
+    [("filename", f.name), ("length", f.bytes.length().to_string())],
+  )
+  self.fetch_async(req1, fn(resp1) {
+    match station_connects::parse_slack_api_response("files.getUploadURLExternal", resp1) {
+      station_connects::SlackApiOutcome::Ok(j) => {
+        s.throttle.on_success()
+        let up_url = match base_codec::json_get(j, "upload_url") { Some(base_codec::Json::Str(v)) => v, _ => "" }
+        let file_id = match base_codec::json_get(j, "file_id") { Some(base_codec::Json::Str(v)) => v, _ => "" }
+        if up_url == "" || file_id == "" {
+          on_done(Err("slack files.getUploadURLExternal: missing upload_url or file_id"))
+          return
+        }
+        self.fetch_async(station_connects::slack_upload_bytes_request(up_url, f.bytes), fn(r2) {
+          match r2.error {
+            Some(e) if e.length() > 0 => {
+              on_done(Err("slack upload of " + f.name + ": " + e))
+              return
+            }
+            _ => ()
+          }
+          if r2.status < 200 || r2.status >= 300 {
+            on_done(Err("slack upload of " + f.name + ": HTTP " + r2.status.to_string()))
+            return
+          }
+          uploaded.push((file_id, f.name))
+          self.slack_upload_files_step(s, thread, markdown, card, files, fi + 1, uploaded, on_done)
+        })
+      }
+      station_connects::SlackApiOutcome::RateLimited(sec) => {
+        match s.throttle.on_rate_limited((self.bridge.now_fn)(), sec) {
+          Some(w) => on_done(Err("slack rate_limited; retry in " + w.to_string() + "ms"))
+          None => on_done(Err("slack files.getUploadURLExternal: rate_limited (retries exhausted)"))
+        }
+      }
+      station_connects::SlackApiOutcome::ApiError(e) => on_done(Err(e))
+    }
+  })
+}
+
+fn ConnectsOsRuntime::feishu_send_queue_step(
+  self : ConnectsOsRuntime,
+  f : station_connects::FeishuConnector,
+  channel : String,
+  root : Option[String],
+  queue_items : Array[(String, String)],
+  idx : Int,
+  first_id : String,
+  on_done : (Result[String, String]) -> Unit,
+) -> Unit {
+  if idx >= queue_items.length() {
+    on_done(Ok(first_id))
+    return
+  }
+  let (mt, cs) = queue_items[idx]
+  self.feishu_send_typed_async(f, channel, root, mt, cs, fn(r) {
+    match r {
+      Err(e) => on_done(Err(e))
+      Ok(mid) => {
+        let nid = if first_id == "" { mid } else { first_id }
+        self.feishu_send_queue_step(f, channel, root, queue_items, idx + 1, nid, on_done)
+      }
+    }
+  })
+}
+
+fn ConnectsOsRuntime::group_send_event_step(
+  self : ConnectsOsRuntime,
+  g : station_connects::GroupConnector,
+  space : String,
+  topic : String,
+  markdown : String,
+  file_refs : Array[base_codec::Json],
+  again : Int,
+  on_done : (Result[String, String]) -> Unit,
+) -> Unit {
+  let body_obj = base_codec::json_obj([
+    ("text", base_codec::json_str(markdown)),
+    ("files", base_codec::json_arr(file_refs)),
+  ])
+  let (cur_dseq, cur_prev) = match g.get_device_state(space) {
+    Some(st) => (st.dseq, st.prev)
+    None => (0L, "")
+  }
+  let next_dseq = cur_dseq + 1L
+  let (hlc_ms, hlc_n) = g.hlc.next((self.bridge.now_fn)())
+  let (ev_id, signed_ev) = match station_connects::group_sign_event(
+    g.seed_hex,
+    space,
+    g.bot_user_id,
+    next_dseq,
+    hlc_ms,
+    hlc_n,
+    cur_prev,
+    topic,
+    "msg.post",
+    body_obj,
+  ) {
+    Ok(pair) => pair
+    Err(e) => {
+      on_done(Err(e))
+      return
+    }
+  }
+  g.set_device_state(space, station_connects::SpaceDeviceState::{ dseq: next_dseq, prev: ev_id })
+  let req_body = base_codec::json_stringify(base_codec::json_obj([("events", base_codec::json_arr([signed_ev]))]))
+  let req = station_connects::HttpRequest::new(
+    "POST",
+    g.anchor_url + "/events",
+    [("content-type", "application/json; charset=utf-8")],
+    Some(req_body.to_bytes()),
+    30000L,
+  )
+  self.fetch_async(req, fn(resp) {
+    match resp.error {
+      Some(e) if e.length() > 0 => {
+        on_done(Err("group post: " + e))
+        return
+      }
+      _ => ()
+    }
+    if resp.status != 200 {
+      on_done(Err("group post: HTTP " + resp.status.to_string()))
+      return
+    }
+    match base_codec::json_parse(resp.body.to_string()) {
+      base_codec::JsonParseResult::Err(e) => on_done(Err("group post: invalid json (" + e + ")"))
+      base_codec::JsonParseResult::Ok(parsed) => {
+        let first_res = match base_codec::json_get(parsed, "results") {
+          Some(base_codec::Json::Arr(arr)) if arr.length() > 0 => arr[0]
+          _ => base_codec::json_null()
+        }
+        match base_codec::json_get(first_res, "aseq") {
+          Some(base_codec::Json::Num(n, _)) => {
+            on_done(Ok(n.to_int64().to_string()))
+            return
+          }
+          _ => ()
+        }
+        let why = match base_codec::json_get(first_res, "why") {
+          Some(base_codec::Json::Str(s)) => s
+          _ => ""
+        }
+        if why == "dseq" && again == 0 {
+          let sync_body = base_codec::json_stringify(
+            base_codec::json_obj([("since", base_codec::json_obj([(space, base_codec::json_int64(g.cursor(space)))]))]),
+          )
+          let sync_req = station_connects::HttpRequest::new(
+            "POST",
+            g.anchor_url + "/sync",
+            [("content-type", "application/json; charset=utf-8")],
+            Some(sync_body.to_bytes()),
+            30000L,
+          )
+          self.fetch_async(sync_req, fn(sresp) {
+            match g.apply_sync_dseq_response(space, sresp) {
+              Ok(()) => self.group_send_event_step(g, space, topic, markdown, file_refs, 1, on_done)
+              Err(e) => on_done(Err(e))
+            }
+          })
+          return
+        }
+        let reason = if why != "" { why } else { "refused" }
+        on_done(Err("the anchor did not take the message (" + reason + ")"))
+      }
+    }
+  })
+}
+
+fn ConnectsOsRuntime::group_upload_files_step(
+  self : ConnectsOsRuntime,
+  g : station_connects::GroupConnector,
+  space : String,
+  topic : String,
+  markdown : String,
+  files : Array[station_connects::OutboundFile],
+  fi : Int,
+  file_refs : Array[base_codec::Json],
+  on_done : (Result[String, String]) -> Unit,
+) -> Unit {
+  if fi >= files.length() {
+    self.group_send_event_step(g, space, topic, markdown, file_refs, 0, on_done)
+    return
+  }
+  let f = files[fi]
+  let mime = if f.mime != "" { f.mime } else { "application/octet-stream" }
+  let up_req = station_connects::HttpRequest::new(
+    "POST",
+    g.anchor_url + "/spaces/" + station_connects::url_encode_component(space) + "/files",
+    [("content-type", mime)],
+    Some(f.bytes),
+    120000L,
+  )
+  self.fetch_async(up_req, fn(uresp) {
+    match uresp.error {
+      Some(e) if e.length() > 0 => {
+        on_done(Err("group upload " + f.name + ": " + e))
+        return
+      }
+      _ => ()
+    }
+    if uresp.status < 200 || uresp.status >= 300 {
+      on_done(Err("group upload " + f.name + ": HTTP " + uresp.status.to_string()))
+      return
+    }
+    match base_codec::json_parse(uresp.body.to_string()) {
+      base_codec::JsonParseResult::Ok(j) => {
+        let sha = match base_codec::json_get(j, "sha256") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+        if sha == "" {
+          on_done(Err("group upload " + f.name + ": missing sha256"))
+          return
+        }
+        file_refs.push(
+          base_codec::json_obj([
+            ("sha256", base_codec::json_str(sha)),
+            ("name", base_codec::json_str(f.name)),
+            ("mime", base_codec::json_str(mime)),
+            ("size", base_codec::json_int(f.bytes.length())),
+          ]),
+        )
+        self.group_upload_files_step(g, space, topic, markdown, files, fi + 1, file_refs, on_done)
+      }
+      base_codec::JsonParseResult::Err(e) => on_done(Err("group upload " + f.name + ": " + e))
+    }
+  })
+}
+
+/// Non-blocking `send_message` for Slack, Feishu, Comma, and Group (zero `await_call`, P0-2 + P1-3).
+/// Reuses `split_for_slack`, `feishu_text_posts`, `feishu_send_typed_async`, `feishu_upload_files_async`,
+/// `CommaConnector::send_post`, and `GroupConnector` signing + `dseq` sync retry.
 pub fn ConnectsOsRuntime::send_message_async(
   self : ConnectsOsRuntime,
   connect_id : String,
   thread : station_connects::ThreadRef,
   markdown : String,
   on_done : (Result[String, String]) -> Unit,
+  files : Array[station_connects::OutboundFile] = [],
+  post_key : String = "",
   card : Option[base_codec::Json] = None,
 ) -> Unit {
   if self.stopped {
@@ -5850,95 +6622,81 @@ pub fn ConnectsOsRuntime::send_message_async(
   match self.connectors.get(connect_id) {
     None => on_done(Err("unknown connect_id: " + connect_id))
     Some(ConnectorEntry::Slack(s)) => {
-      let blocks_str = match card {
-        Some(c) => {
-          let arr : Array[base_codec::Json] = []
-          if markdown.trim().length() > 0 {
-            let md = station_connects::slack_markdown_blocks(markdown)
-            for i in 0..<md.length() { arr.push(md[i]) }
-          }
-          let cb = station_connects::slack_card_blocks(c, thread)
-          for i in 0..<cb.length() { arr.push(cb[i]) }
-          base_codec::json_stringify(base_codec::json_arr(arr))
-        }
-        None => base_codec::json_stringify(base_codec::json_arr(station_connects::slack_markdown_blocks(markdown)))
+      let now = (self.bridge.now_fn)()
+      if !s.throttle.can_send(now) {
+        on_done(Err("slack rate_limited; retry in " + s.throttle.wait_ms(now).to_string() + "ms"))
+        return
       }
-      let params : Array[(String, String)] = [
-        ("channel", thread.channel),
-        ("text", markdown),
-        ("blocks", blocks_str),
-        ("unfurl_links", "false"),
-      ]
-      if thread.thread_ts.length() > 0 {
-        params.push(("thread_ts", thread.thread_ts))
-      }
-      self.slack_api_async(s, "chat.postMessage", params, fn(res) {
-        match res {
+      self.slack_upload_files_step(s, thread, markdown, card, files, 0, [], on_done)
+    }
+    Some(ConnectorEntry::Feishu(f)) => {
+      f.mark_status_spoke(thread)
+      let root = f.resolve_reply_root(thread.thread_ts, thread.reply_to)
+      self.feishu_upload_files_async(f, files, 0, [], fn(ures) {
+        match ures {
           Err(e) => on_done(Err(e))
-          Ok(j) => {
-            let ts = match base_codec::json_get(j, "ts") { Some(base_codec::Json::Str(v)) => v, _ => "" }
-            if ts.length() == 0 {
-              on_done(Err("slack chat.postMessage returned empty ts"))
-            } else {
-              on_done(Ok(ts))
+          Ok(uploaded) => {
+            let queue_items : Array[(String, String)] = []
+            match card {
+              Some(c) => {
+                let card_json = station_connects::feishu_build_interactive_card_json(markdown, c, thread)
+                queue_items.push(("interactive", card_json))
+              }
+              None => {
+                if markdown.trim().length() > 0 {
+                  let posts = station_connects::feishu_text_posts(markdown)
+                  for pi in 0..<posts.length() {
+                    queue_items.push(("post", posts[pi]))
+                  }
+                }
+              }
             }
+            for ui in 0..<uploaded.length() {
+              queue_items.push(uploaded[ui])
+            }
+            if queue_items.length() == 0 {
+              on_done(Err("nothing to post"))
+              return
+            }
+            self.feishu_send_queue_step(f, thread.channel, root, queue_items, 0, "", on_done)
           }
         }
       })
     }
-    Some(ConnectorEntry::Feishu(f)) => {
-      let (msg_type, content_str) = match card {
-        Some(c) => ("interactive", station_connects::feishu_build_interactive_card_json(markdown, c, thread))
-        None => ("text", base_codec::json_stringify(base_codec::json_obj([("text", base_codec::json_str(markdown))])))
-      }
-      let reply_target = match thread.reply_to {
-        Some(r) if r.length() > 0 => r
-        _ => thread.thread_ts
-      }
-      if reply_target.length() > 0 && !reply_target.starts_with("omt_") {
-        let body = base_codec::json_obj([
-          ("content", base_codec::json_str(content_str)),
-          ("msg_type", base_codec::json_str(msg_type)),
-          ("reply_in_thread", base_codec::json_bool(true)),
-        ])
-        let path = "/open-apis/im/v1/messages/" + station_connects::url_encode_component(reply_target) + "/reply"
-        self.feishu_api_async(f, "POST", path, "", Some(body), fn(res) {
-          match res {
-            Err(e) => on_done(Err(e))
-            Ok(j) => {
-              let mid = match base_codec::json_get(j, "data") {
-                Some(d) => match base_codec::json_get(d, "message_id") { Some(base_codec::Json::Str(v)) => v, _ => "" }
-                None => ""
+    Some(ConnectorEntry::Comma(c)) => {
+      let tr = self.bridge.transport(async_ws_writes=true)
+      let pk = if post_key.length() > 0 { post_key } else { thread.channel + "/" + thread.thread_ts }
+      match c.send_post(tr, thread, markdown, pk, files=files, card=card) {
+        Err(e) => on_done(Err(e))
+        Ok(req_id) => {
+          let k = connect_id + "\u{0000}" + req_id
+          self.comma_ask_callbacks.set(k, fn(res : Result[base_codec::Json, String]) -> Unit {
+            match res {
+              Err(e) => {
+                let _ = c.settle_ask(req_id)
+                on_done(Err(e))
               }
-              if mid.length() == 0 { on_done(Err("feishu reply returned empty message_id")) } else { on_done(Ok(mid)) }
-            }
-          }
-        })
-      } else {
-        let body = base_codec::json_obj([
-          ("receive_id", base_codec::json_str(thread.channel)),
-          ("msg_type", base_codec::json_str(msg_type)),
-          ("content", base_codec::json_str(content_str)),
-        ])
-        self.feishu_api_async(f, "POST", "/open-apis/im/v1/messages", "receive_id_type=chat_id", Some(body), fn(res) {
-          match res {
-            Err(e) => on_done(Err(e))
-            Ok(j) => {
-              let mid = match base_codec::json_get(j, "data") {
-                Some(d) => match base_codec::json_get(d, "message_id") { Some(base_codec::Json::Str(v)) => v, _ => "" }
-                None => ""
+              Ok(ans) => match station_connects::comma_parse_post_seq(ans) {
+                Ok(seq) => on_done(Ok(station_connects::comma_seq_ts(seq)))
+                Err(e) => on_done(Err(e))
               }
-              if mid.length() == 0 { on_done(Err("feishu send returned empty message_id")) } else { on_done(Ok(mid)) }
             }
-          }
-        })
+          })
+        }
       }
     }
-    Some(_) => on_done(Err("async send_message not supported for connect " + connect_id))
+    Some(ConnectorEntry::Group(g)) => {
+      if files.length() > station_connects::GROUP_FILES_MAX {
+        on_done(Err("group post carries at most " + station_connects::GROUP_FILES_MAX.to_string() + " files"))
+        return
+      }
+      let (space, topic) = station_connects::group_stream_of(thread)
+      self.group_upload_files_step(g, space, topic, markdown, files, 0, [], on_done)
+    }
   }
 }
 
-/// Non-blocking `edit_message` for Slack/Feishu (zero `await_call`, P1-5).
+/// Non-blocking `edit_message` for Slack/Feishu (zero `await_call`, P0-2: reuses `split_for_slack` & `feishu_text_posts`).
 pub fn ConnectsOsRuntime::edit_message_async(
   self : ConnectsOsRuntime,
   connect_id : String,
@@ -5958,17 +6716,32 @@ pub fn ConnectsOsRuntime::edit_message_async(
   match self.connectors.get(connect_id) {
     None => on_done(Err("unknown connect_id: " + connect_id))
     Some(ConnectorEntry::Slack(s)) => {
+      if station_connects::split_for_slack(message, station_connects::SLACK_POST_SPLIT_LIMIT).length() > 1 {
+        on_done(Ok(false))
+        return
+      }
       let blocks_str = base_codec::json_stringify(base_codec::json_arr(station_connects::slack_markdown_blocks(message)))
       self.slack_api_async(s, "chat.update", [("channel", thread.channel), ("ts", ts), ("text", message), ("blocks", blocks_str)], fn(res) {
         match res {
-          Ok(_) => on_done(Ok(true))
+          Ok(_) => {
+            s.throttle.on_success()
+            on_done(Ok(true))
+          }
           Err(e) => on_done(Err(e))
         }
       })
     }
     Some(ConnectorEntry::Feishu(f)) => {
-      let content = base_codec::json_stringify(base_codec::json_obj([("text", base_codec::json_str(message))]))
-      let body = base_codec::json_obj([("msg_type", base_codec::json_str("text")), ("content", base_codec::json_str(content))])
+      if ts.trim().length() == 0 {
+        on_done(Err("message_id is required"))
+        return
+      }
+      let posts = station_connects::feishu_text_posts(message)
+      if posts.length() != 1 {
+        on_done(Ok(false))
+        return
+      }
+      let body = base_codec::json_obj([("msg_type", base_codec::json_str("post")), ("content", base_codec::json_str(posts[0]))])
       let path = "/open-apis/im/v1/messages/" + station_connects::url_encode_component(ts)
       self.feishu_api_async(f, "PUT", path, "", Some(body), fn(res) {
         match res {
@@ -5977,11 +6750,137 @@ pub fn ConnectsOsRuntime::edit_message_async(
         }
       })
     }
-    Some(_) => on_done(Ok(false))
+    Some(_) => on_done(Err("edit is not supported for connect " + connect_id))
   }
 }
 
-/// Non-blocking `lookup_person` for Slack/Feishu (zero `await_call`, P1-5).
+/// Non-blocking `close_card` for Slack/Feishu (zero `await_call`, P1-3).
+pub fn ConnectsOsRuntime::close_card_async(
+  self : ConnectsOsRuntime,
+  connect_id : String,
+  thread : station_connects::ThreadRef,
+  ts : String,
+  text : String,
+  end_words : String,
+  on_done : (Result[Unit, String]) -> Unit,
+) -> Unit {
+  if self.stopped {
+    on_done(Err("connects runtime is stopped"))
+    return
+  }
+  if self.read_only_handover {
+    on_done(Err("read-only handover active: external platform writes forbidden"))
+    return
+  }
+  match self.connectors.get(connect_id) {
+    None => on_done(Err("unknown connect_id: " + connect_id))
+    Some(ConnectorEntry::Slack(s)) => {
+      if s.is_card_answered(ts) {
+        on_done(Ok(()))
+        return
+      }
+      let blocks_str = base_codec::json_stringify(base_codec::json_arr(station_connects::slack_ended_blocks(text, end_words)))
+      self.slack_api_async(s, "chat.update", [("channel", thread.channel), ("ts", ts), ("text", text), ("blocks", blocks_str)], fn(res) {
+        match res {
+          Ok(_) => {
+            let _ = s.mark_card_answered(ts)
+            on_done(Ok(()))
+          }
+          Err(e) => on_done(Err(e))
+        }
+      })
+    }
+    Some(ConnectorEntry::Feishu(f)) => {
+      if ts.trim().length() == 0 {
+        on_done(Err("message_id is required"))
+        return
+      }
+      let body = base_codec::json_obj([("content", base_codec::json_str(station_connects::feishu_ended_card_json(text, end_words)))])
+      self.feishu_api_async(f, "PATCH", "/open-apis/im/v1/messages/" + station_connects::url_encode_component(ts), "", Some(body), fn(res) {
+        match res {
+          Ok(_) => on_done(Ok(()))
+          Err(e) => on_done(Err(e))
+        }
+      })
+    }
+    Some(_) => on_done(Ok(()))
+  }
+}
+
+/// Non-blocking `standsAt` for Slack (zero `await_call`, P1-3).
+pub fn ConnectsOsRuntime::update_stands_at_async(
+  self : ConnectsOsRuntime,
+  connect_id : String,
+  thread : station_connects::ThreadRef,
+  kind_opt : Option[String],
+  words_opt : Option[String],
+  on_done : (Result[Unit, String]) -> Unit,
+  lang : String = "en",
+) -> Unit {
+  if self.stopped {
+    on_done(Err("connects runtime is stopped"))
+    return
+  }
+  if self.read_only_handover {
+    on_done(Err("read-only handover active: external platform writes forbidden"))
+    return
+  }
+  match self.connectors.get(connect_id) {
+    None => on_done(Err("unknown connect_id: " + connect_id))
+    Some(ConnectorEntry::Slack(s)) => {
+      let key = thread.channel + "/" + thread.thread_ts
+      match kind_opt {
+        None => match s.get_stands_ts(key) {
+          None => on_done(Ok(()))
+          Some(prev_ts) => {
+            s.remove_stands_ts(key)
+            self.slack_api_async(s, "chat.delete", [("channel", thread.channel), ("ts", prev_ts)], fn(res) {
+              match res { Ok(_) => on_done(Ok(())), Err(e) => on_done(Err(e)) }
+            }, timeout_ms=5000L)
+          }
+        }
+        Some(kind) => {
+          let blk = station_connects::slack_stands_block(kind, words_opt, lang=lang)
+          let blocks_str = base_codec::json_stringify(base_codec::json_arr([blk]))
+          let fallback = station_connects::slack_stands_text(kind, words_opt, lang=lang)
+          let post_fresh = fn() -> Unit {
+            let req = station_connects::slack_post_message_request(s.base_url, s.bot_token, thread, fallback, blocks_json=Some(blocks_str))
+            self.fetch_async(req, fn(resp) {
+              match station_connects::parse_slack_api_response("chat.postMessage", resp) {
+                station_connects::SlackApiOutcome::Ok(j) => {
+                  let new_ts = match base_codec::json_get(j, "ts") { Some(base_codec::Json::Str(v)) => v, _ => "" }
+                  if new_ts != "" {
+                    s.set_stands_ts(key, new_ts)
+                  }
+                  on_done(Ok(()))
+                }
+                station_connects::SlackApiOutcome::RateLimited(sec) => on_done(Err("slack chat.postMessage: rate_limited (" + sec.to_string() + "s)"))
+                station_connects::SlackApiOutcome::ApiError(e) => on_done(Err(e))
+              }
+            })
+          }
+          match s.get_stands_ts(key) {
+            Some(prev_ts) => {
+              self.slack_api_async(s, "chat.update", [("channel", thread.channel), ("ts", prev_ts), ("text", fallback), ("blocks", blocks_str)], fn(res) {
+                match res {
+                  Ok(_) => on_done(Ok(()))
+                  Err(_) => {
+                    s.remove_stands_ts(key)
+                    post_fresh()
+                  }
+                }
+              })
+            }
+            None => post_fresh()
+          }
+        }
+      }
+    }
+    Some(_) => on_done(Ok(()))
+  }
+}
+
+/// Non-blocking `lookup_person` for Slack/Feishu with `user_cache` / `person_cache` (zero `await_call`, P2-3).
 pub fn ConnectsOsRuntime::lookup_person_async(
   self : ConnectsOsRuntime,
   connect_id : String,
@@ -5999,6 +6898,13 @@ pub fn ConnectsOsRuntime::lookup_person_async(
   }
   match self.connectors.get(connect_id) {
     Some(ConnectorEntry::Slack(s)) => {
+      match s.cached_person(clean) {
+        Some(cached) => {
+          on_done(Ok(Some(cached)))
+          return
+        }
+        None => ()
+      }
       self.slack_api_async(s, "users.info", [("user", clean)], fn(res) {
         match res {
           Err(e) => on_done(Err(e))
@@ -6013,14 +6919,28 @@ pub fn ConnectsOsRuntime::lookup_person_async(
                 }
               }
               let email = match base_codec::json_get(prof, "email") { Some(base_codec::Json::Str(v)) => v.trim(), _ => "" }
-              if name.length() > 0 || email.length() > 0 { on_done(Ok(Some((name, email)))) } else { on_done(Ok(None)) }
+              if name.length() > 0 {
+                s.cache_person(clean, name, email)
+                on_done(Ok(Some((name, email))))
+              } else if email.length() > 0 {
+                on_done(Ok(Some((name, email))))
+              } else {
+                on_done(Ok(None))
+              }
             }
             None => on_done(Ok(None))
           }
         }
-      })
+      }, timeout_ms=5000L)
     }
     Some(ConnectorEntry::Feishu(f)) => {
+      match f.cached_person(clean) {
+        Some(cached) => {
+          on_done(Ok(Some(cached)))
+          return
+        }
+        None => ()
+      }
       let path = "/open-apis/contact/v3/users/" + station_connects::url_encode_component(clean)
       self.feishu_api_async(f, "GET", path, "user_id_type=open_id", None, fn(res) {
         match res {
@@ -6028,9 +6948,22 @@ pub fn ConnectsOsRuntime::lookup_person_async(
           Ok(ans) => match base_codec::json_get(ans, "data") {
             Some(d) => match base_codec::json_get(d, "user") {
               Some(u) => {
-                let name = match base_codec::json_get(u, "name") { Some(base_codec::Json::Str(v)) => v.trim(), _ => "" }
-                let email = match base_codec::json_get(u, "email") { Some(base_codec::Json::Str(v)) => v.trim(), _ => "" }
-                if name.length() > 0 || email.length() > 0 { on_done(Ok(Some((name, email)))) } else { on_done(Ok(None)) }
+                let mut name = match base_codec::json_get(u, "name") { Some(base_codec::Json::Str(v)) => v.trim(), _ => "" }
+                if name.length() == 0 {
+                  name = match base_codec::json_get(u, "en_name") { Some(base_codec::Json::Str(v)) => v.trim(), _ => "" }
+                }
+                let mut email = match base_codec::json_get(u, "email") { Some(base_codec::Json::Str(v)) => v.trim(), _ => "" }
+                if email.length() == 0 {
+                  email = match base_codec::json_get(u, "enterprise_email") { Some(base_codec::Json::Str(v)) => v.trim(), _ => "" }
+                }
+                if name.length() > 0 {
+                  f.cache_person(clean, name, email)
+                  on_done(Ok(Some((name, email))))
+                } else if email.length() > 0 {
+                  on_done(Ok(Some((name, email))))
+                } else {
+                  on_done(Ok(None))
+                }
               }
               None => on_done(Ok(None))
             }
@@ -6044,7 +6977,74 @@ pub fn ConnectsOsRuntime::lookup_person_async(
   }
 }
 
-/// Non-blocking `connect.call api` for Slack/Feishu (zero `await_call`, P1-5).
+/// Non-blocking `lookup_user_name` reusing `lookup_person_async` + cache (zero `await_call`, P1-3).
+pub fn ConnectsOsRuntime::lookup_user_name_async(
+  self : ConnectsOsRuntime,
+  connect_id : String,
+  user_id : String,
+  on_done : (Result[Option[String], String]) -> Unit,
+) -> Unit {
+  self.lookup_person_async(connect_id, user_id, fn(res) {
+    match res {
+      Ok(Some((name, _))) => on_done(Ok(if name.length() > 0 { Some(name) } else { None }))
+      Ok(None) => on_done(Ok(None))
+      Err(e) => on_done(Err(e))
+    }
+  })
+}
+
+/// Non-blocking `lookup_channel_name` for Slack with `channel_cache` (zero `await_call`, P1-3).
+pub fn ConnectsOsRuntime::lookup_channel_name_async(
+  self : ConnectsOsRuntime,
+  connect_id : String,
+  channel_id : String,
+  on_done : (Result[Option[String], String]) -> Unit,
+) -> Unit {
+  if self.stopped {
+    on_done(Err("connects runtime is stopped"))
+    return
+  }
+  let clean = channel_id.trim()
+  if clean.length() == 0 {
+    on_done(Ok(None))
+    return
+  }
+  match self.connectors.get(connect_id) {
+    Some(ConnectorEntry::Slack(s)) => {
+      match s.cached_channel(clean) {
+        Some(cached) => {
+          on_done(Ok(Some(cached)))
+          return
+        }
+        None => ()
+      }
+      self.slack_api_async(s, "conversations.info", [("channel", clean)], fn(res) {
+        match res {
+          Err(e) => on_done(Err(e))
+          Ok(ans) => match base_codec::json_get(ans, "channel") {
+            Some(c) => {
+              let name = match base_codec::json_get(c, "name") { Some(base_codec::Json::Str(v)) => v.trim(), _ => "" }
+              if name.length() > 0 {
+                s.cache_channel(clean, name)
+                on_done(Ok(Some(name)))
+              } else {
+                on_done(Ok(None))
+              }
+            }
+            None => on_done(Ok(None))
+          }
+        }
+      }, timeout_ms=5000L)
+    }
+    Some(_) => on_done(Err("channelName lookup not supported for connect " + connect_id))
+    None => on_done(Err("unknown connect_id: " + connect_id))
+  }
+}
+
+/// Non-blocking `connect.call api` for Slack/Feishu (zero `await_call`, P0-1 + P2-4):
+/// - Feishu: strictly parses & validates `<VERB> /open-apis/...` via `feishu_parse_api_method` + `feishu_build_api_request`
+///   (zero HTTP requests on invalid/injected paths, full GET/DELETE query encoding, 99991663 retry).
+/// - Slack: sends JSON body (`application/json; charset=utf-8`) matching `SlackConnector::call_api` 1:1.
 pub fn ConnectsOsRuntime::call_api_async(
   self : ConnectsOsRuntime,
   connect_id : String,
@@ -6059,29 +7059,34 @@ pub fn ConnectsOsRuntime::call_api_async(
   match self.connectors.get(connect_id) {
     None => on_done(Err("unknown connect_id: " + connect_id))
     Some(ConnectorEntry::Feishu(f)) => {
-      let sp = method_str.split(" ")
-      let verb = if sp.length() >= 1 { sp[0] } else { "GET" }
-      let path = if sp.length() >= 2 { sp[1] } else { method_str }
-      let body_opt : Option[base_codec::Json] = if verb == "GET" || verb == "DELETE" { None } else { Some(params) }
-      self.feishu_api_async(f, verb, path, "", body_opt, on_done)
+      match station_connects::feishu_parse_api_method(method_str) {
+        Err(e) => on_done(Err(e))
+        Ok((verb, clean_path, raw_query)) => {
+          self.feishu_api_async(f, verb, clean_path, raw_query, Some(params), on_done)
+        }
+      }
     }
     Some(ConnectorEntry::Slack(s)) => {
-      let form : Array[(String, String)] = []
-      match params {
-        base_codec::Json::Obj(fs) => {
-          for i in 0..<fs.length() {
-            let (k, v) = fs[i]
-            match v {
-              base_codec::Json::Str(sv) => form.push((k, sv))
-              base_codec::Json::Bool(b) => form.push((k, if b { "true" } else { "false" }))
-              base_codec::Json::Num(n, _) => form.push((k, n.to_string()))
-              _ => form.push((k, base_codec::json_stringify(v)))
-            }
-          }
+      let base = if s.base_url.ends_with("/") { s.base_url.slice(0, s.base_url.length() - 1) } else { s.base_url }
+      let url = base + "/" + method_str
+      let body = base_codec::json_stringify(params).to_bytes()
+      let req = station_connects::HttpRequest::new(
+        "POST",
+        url,
+        [
+          ("authorization", "Bearer " + s.bot_token),
+          ("content-type", "application/json; charset=utf-8"),
+        ],
+        Some(body),
+        30000L,
+      )
+      self.fetch_async(req, fn(resp : station_connects::HttpResponse) -> Unit {
+        match station_connects::parse_slack_api_response(method_str, resp) {
+          station_connects::SlackApiOutcome::Ok(j) => on_done(Ok(j))
+          station_connects::SlackApiOutcome::RateLimited(sec) => on_done(Err("slack " + method_str + ": rate_limited (retry after " + sec.to_string() + "s)"))
+          station_connects::SlackApiOutcome::ApiError(e) => on_done(Err(e))
         }
-        _ => ()
-      }
-      self.slack_api_async(s, method_str, form, on_done)
+      })
     }
     Some(_) => on_done(Err("api call not supported for connect " + connect_id))
   }

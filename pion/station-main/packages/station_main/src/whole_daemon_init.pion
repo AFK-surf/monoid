@@ -164,20 +164,36 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
             remote_peer_ids=remote_peer_ids,
             on_route_notice=Some(fn(cid_n : String, ch_n : String, tts_n : String, reason : String) -> Unit {
               ctx.log("[connects] route notice (" + cid_n + " " + ch_n + "/" + tts_n + "): " + reason)
-              let notice_key = cid_n + "\u{0000}" + ch_n + "/" + tts_n + "\u{0000}" + reason
+              let thread_key = cid_n + "\u{0000}" + ch_n + "/" + tts_n
+              let notice_key = thread_key + "\u{0000}" + reason
               if !away_noticed.contains(notice_key) {
                 away_noticed.set(notice_key, true)
+                let lang = station_lang_from_config(live_config_raw(core, ctx.cfg_raw))
                 let msg_text = if reason.starts_with("stationGone:") {
-                  "The station previously handling this conversation left the workspace; mention the bot to continue here." + station_connects::NOTICE_MARK
+                  let st_name = reason.slice(12, reason.length())
+                  "⚠️ " + station_ops::tr(lang, "station.connect.stationGone", [("station", st_name)]) + station_connects::NOTICE_MARK
                 } else if reason.starts_with("stationAway:") {
-                  "The station handling this conversation is currently unreachable. Please retry in a moment." + station_connects::NOTICE_MARK
+                  let st_name = reason.slice(12, reason.length())
+                  "⚠️ " + station_ops::tr(lang, "station.connect.stationAway", [("station", st_name)]) + station_connects::NOTICE_MARK
                 } else {
-                  "No station is currently available to start this conversation. Please check station availability and retry." + station_connects::NOTICE_MARK
+                  "⚠️ " + station_ops::tr(lang, "station.connect.stationAway", [("station", "auto")]) + station_connects::NOTICE_MARK
                 }
                 crt.send_message_async(cid_n, station_connects::ThreadRef::new(ch_n, tts_n), msg_text, fn(_) { () })
               }
             }),
+            on_route_cleared=Some(fn(cid_c : String, ch_c : String, tts_c : String) -> Unit {
+              let pfx = cid_c + "\u{0000}" + ch_c + "/" + tts_c + "\u{0000}"
+              let ks = away_noticed.keys()
+              for ki in 0..<ks.length() {
+                if ks[ki].starts_with(pfx) {
+                  away_noticed.remove(ks[ki])
+                }
+              }
+            }),
             awaiting=Some(awaiting_connects),
+            awaiting_fs=Some(ctx.ops_fs),
+            awaiting_data_dir=ctx.data,
+            awaiting_sep=ctx.sep,
             inflight_routes=Some(inflight_routes),
           )
         }
@@ -853,9 +869,22 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
     }
     if connects.has_connect(cid) {
       let conn_id = mcp_defer_capture.cur_conn_id
-      let is_async_surf = req.surface.starts_with("slack:") || req.surface.starts_with("feishu:")
-      if conn_id < 0 || !is_async_surf || req.files.length() > 0 {
+      if conn_id < 0 {
         return false
+      }
+      let outbound_files : Array[station_connects::OutboundFile] = []
+      for fi in 0..<req.files.length() {
+        let att = req.files[fi]
+        match (core.agents.jobs.fs.read_bytes)(att.path) {
+          Some(b) => outbound_files.push(
+            station_connects::OutboundFile::{
+              name: att.name,
+              mime: station_whole::guess_mime_for_filename(att.name),
+              bytes: b,
+            },
+          )
+          None => return false
+        }
       }
       let rpc_id = match mcp_defer_capture.cur_rpc_id {
         Some(id) => id
@@ -897,6 +926,8 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
             )
           }
         },
+        files=outbound_files,
+        post_key=req.post_key,
         card=req.card,
       )
       in_handler[0] = false
@@ -942,8 +973,22 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
     finalize_cb : (Result[(String, String, String, String), String]) -> station_tools::ToolReply,
   ) -> Bool {
     let conn_id = mcp_defer_capture.cur_conn_id
-    if conn_id < 0 || dreq.files.length() > 0 {
+    if conn_id < 0 {
       return false
+    }
+    let outbound_files : Array[station_connects::OutboundFile] = []
+    for fi in 0..<dreq.files.length() {
+      let att = dreq.files[fi]
+      match (core.agents.jobs.fs.read_bytes)(att.path) {
+        Some(b) => outbound_files.push(
+          station_connects::OutboundFile::{
+            name: att.name,
+            mime: station_whole::guess_mime_for_filename(att.name),
+            bytes: b,
+          },
+        )
+        None => return false
+      }
     }
     let rpc_id = match mcp_defer_capture.cur_rpc_id {
       Some(id) => id
@@ -1038,8 +1083,73 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
           )
         }
       },
+      files=outbound_files,
       card=dreq.card,
     )
+    in_handler[0] = false
+    true
+  })
+  // P1-3: Non-blocking `chat_history(fetch=[...])` platform download via `connects.download_file_async` + `DeferredMcpCapture`.
+  core.agents.on_platform_download_async = Some(fn(
+    reqs : Array[station_whole::PlatformDownloadRequest],
+    finalize_cb : (Map[String, Result[Bytes, String]]) -> station_tools::ToolReply,
+  ) -> Bool {
+    let conn_id = mcp_defer_capture.cur_conn_id
+    if conn_id < 0 || reqs.length() == 0 {
+      return false
+    }
+    let rpc_id = match mcp_defer_capture.cur_rpc_id {
+      Some(id) => id
+      None => base_codec::json_null()
+    }
+    let in_handler : Array[Bool] = [true]
+    mcp_defer_capture.mark_custom_deferred()
+    let results : Map[String, Result[Bytes, String]] = Map::new()
+    let remaining : Array[Int] = [reqs.length()]
+    let settle_one = fn(fid : String, r : Result[Bytes, String]) -> Unit {
+      results.set(fid, r)
+      remaining[0] = remaining[0] - 1
+      if remaining[0] == 0 {
+        let reply = finalize_cb(results)
+        let mut txt = ""
+        if reply.content.length() > 0 {
+          match reply.content[0] {
+            station_tools::ContentItem::Text(s) => txt = s
+            _ => ()
+          }
+        }
+        let body = encode_mcp_tool_rpc_result(rpc_id, txt, reply.is_error)
+        if in_handler[0] {
+          mcp_defer_capture.set_custom_immediate_body(body)
+        } else if mcp_srv.has_live_conn(conn_id) {
+          let _ = mcp_srv.respond_with_callbacks(
+            conn_id,
+            station_http::HandlerAction::Respond(station_http::HttpResponse::json(200, body)),
+            mcp_cb,
+          )
+        }
+      }
+    }
+    for ri in 0..<reqs.length() {
+      let r = reqs[ri]
+      if r.connect_id.length() == 0 || !connects.has_connect(r.connect_id) {
+        settle_one(r.file_id, Err("platform download unavailable for " + r.file_id))
+      } else {
+        connects.download_file_async(
+          r.connect_id,
+          station_connects::InboundFile::{
+            id: r.file_id,
+            name: r.name,
+            size: r.size,
+            url: r.url,
+            thumb_url: None,
+            width: None,
+            height: None,
+          },
+          fn(res : Result[Bytes, String]) -> Unit { settle_one(r.file_id, res) },
+        )
+      }
+    }
     in_handler[0] = false
     true
   })
@@ -1312,6 +1422,28 @@ fn WholeDaemonRuntime::on_predecessor_gone(self : WholeDaemonRuntime, ctx : Daem
             Err(_) => ()
           }
           load_connects_from_config(ctx.cfg_raw, st.connects, st.connect_meta, home_ws)
+          // P1-2: Populate `peer_describes` asynchronously for workspace peers right after startup.
+          refresh_peer_describes_for_workspaces(ctx, st, host_shim::wall_ms())
+          // P1-1: If any chats awaited by `connect.take` have already arrived (e.g. via replica restore),
+          // drain their persisted `awaiting/<hash>.jsonl` events in order now.
+          match st.core.store.require_open() {
+            Ok(sdb) => match sdb.db.all("SELECT key FROM sessions", []) {
+              Ok(rows) => {
+                let present_keys : Array[String] = []
+                for ri in 0..<rows.length() {
+                  match rows[ri].get("key") {
+                    Some(base_codec::Json::Str(k)) if k.length() > 0 => present_keys.push(k)
+                    _ => ()
+                  }
+                }
+                if present_keys.length() > 0 {
+                  let _ = notify_awaiting_chats_arrived(ctx, st, present_keys, host_shim::wall_ms())
+                }
+              }
+              Err(_) => ()
+            }
+            Err(_) => ()
+          }
           st.managed_mcp.start(live_config_raw(st.core, ctx.cfg_raw), host_shim::now_ms())
           let enabled_in_cfg = enabled_external_connects_in_config(ctx.cfg_raw).length()
           // Refresh edge status closure flag after `ReplicaOsRuntime::before_store` succeeds.

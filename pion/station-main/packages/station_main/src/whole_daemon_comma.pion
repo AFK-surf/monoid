@@ -1527,63 +1527,137 @@ pub fn handle_connect_call_async(
   }
 
   if op == "post" {
-    let has_files = if args.length() >= 3 {
-      match args[2] {
-        base_codec::Json::Arr(a) => a.length() > 0
-        _ => false
-      }
-    } else {
-      false
+    if args.length() < 2 {
+      on_reply(Err("connect.call post requires thread and text"))
+      return
     }
-    if !has_files {
-      if args.length() < 2 {
-        on_reply(Err("connect.call post requires thread and text"))
-        return
-      }
-      let ch = wdc_str(args[0], "channel")
-      let tts = wdc_str(args[0], "threadTs")
-      let reply_to_opt = wdc_opt_str(args[0], "replyTo")
-      if ch.length() == 0 {
-        on_reply(Err("channel is required"))
-        return
-      }
-      let text = match args[1] { base_codec::Json::Str(s) => s, _ => "" }
-      let card_opt : Option[base_codec::Json] = if args.length() >= 4 {
-        match args[3] { base_codec::Json::Null => None, c => Some(c) }
-      } else {
-        None
-      }
-      let tref = station_connects::ThreadRef::new(ch, tts, reply_to=reply_to_opt)
-      st.connects.send_message_async(local_id, tref, text, fn(res) {
-        match res {
-          Err(e) => on_reply(Err("connect " + local_id + " failed to send message: " + e))
-          Ok(real_ts) => {
-            if real_ts.length() == 0 {
-              on_reply(Err("connect " + local_id + " returned empty platform ts"))
-            } else {
-              on_reply(
-                Ok(
-                  (
-                    base_codec::json_obj([
-                      ("result", base_codec::json_str(real_ts)),
-                      (
-                        "thread",
-                        base_codec::json_obj([
-                          ("channel", base_codec::json_str(ch)),
-                          ("threadTs", base_codec::json_str(if tts.length() > 0 { tts } else { real_ts })),
-                        ]),
-                      ),
-                    ]),
-                    None,
-                  ),
-                ),
-              )
+    let ch = wdc_str(args[0], "channel")
+    let tts = wdc_str(args[0], "threadTs")
+    let reply_to_opt = wdc_opt_str(args[0], "replyTo")
+    if ch.length() == 0 {
+      on_reply(Err("channel is required"))
+      return
+    }
+    let text = match args[1] { base_codec::Json::Str(s) => s, _ => "" }
+    let uploads_root = nodepath::join(ctx.sep, [ctx.data, "run", "connect-uploads"])
+    let outbound_files : Array[station_connects::OutboundFile] = []
+    let cleanup_paths : Array[String] = []
+    if args.length() >= 3 {
+      match args[2] {
+        base_codec::Json::Null => ()
+        base_codec::Json::Arr(att_arr) => {
+          if att_arr.length() > 20 {
+            on_reply(Err("too many attachments"))
+            return
+          }
+          let real_root = match station_sys::realpath(uploads_root) {
+            Some(r) => r
+            None => uploads_root
+          }
+          for i in 0..<att_arr.length() {
+            let a = att_arr[i]
+            let apath = wdc_str(a, "path")
+            let aname = wdc_safe_basename(wdc_str(a, "name"))
+            if apath.length() == 0 {
+              wdc_cleanup_staged_files(st.core.agents.jobs.fs.remove_file, cleanup_paths, ctx.sep)
+              on_reply(Err("that file did not come here"))
+              return
+            }
+            match station_sys::lstat_raw(apath) {
+              Some(ls) => {
+                let parts = ls.split("|")
+                if parts.length() == 0 || parts[0] != "file" {
+                  wdc_cleanup_staged_files(st.core.agents.jobs.fs.remove_file, cleanup_paths, ctx.sep)
+                  on_reply(Err("that file did not come here"))
+                  return
+                }
+              }
+              None => {
+                wdc_cleanup_staged_files(st.core.agents.jobs.fs.remove_file, cleanup_paths, ctx.sep)
+                on_reply(Err("that file did not come here"))
+                return
+              }
+            }
+            let norm = match station_sys::realpath(apath) {
+              Some(rp) => rp
+              None => {
+                wdc_cleanup_staged_files(st.core.agents.jobs.fs.remove_file, cleanup_paths, ctx.sep)
+                on_reply(Err("that file did not come here"))
+                return
+              }
+            }
+            if !station_whole::comma_path_strictly_within(norm, real_root, ctx.sep) {
+              wdc_cleanup_staged_files(st.core.agents.jobs.fs.remove_file, cleanup_paths, ctx.sep)
+              on_reply(Err("that file did not come here"))
+              return
+            }
+            match (st.core.agents.jobs.fs.read_bytes)(norm) {
+              Some(b) => {
+                if b.length() > station_whole::CONNECTS_MAX_ATTACHMENT_BYTES {
+                  cleanup_paths.push(norm)
+                  wdc_cleanup_staged_files(st.core.agents.jobs.fs.remove_file, cleanup_paths, ctx.sep)
+                  on_reply(Err("attachment exceeds 50 MiB limit"))
+                  return
+                }
+                outbound_files.push(
+                  station_connects::OutboundFile::{
+                    name: aname,
+                    mime: station_whole::guess_mime_for_filename(aname),
+                    bytes: b,
+                  },
+                )
+                cleanup_paths.push(norm)
+              }
+              None => {
+                wdc_cleanup_staged_files(st.core.agents.jobs.fs.remove_file, cleanup_paths, ctx.sep)
+                on_reply(Err("failed to read staged attachment: " + aname))
+                return
+              }
             }
           }
         }
-      }, card=card_opt)
-      return
+        _ => {
+          on_reply(Err("invalid attachments argument"))
+          return
+        }
+      }
     }
+    let card_opt : Option[base_codec::Json] = if args.length() >= 4 {
+      match args[3] { base_codec::Json::Null => None, c => Some(c) }
+    } else {
+      None
+    }
+    let tref = station_connects::ThreadRef::new(ch, tts, reply_to=reply_to_opt)
+    st.connects.send_message_async(local_id, tref, text, fn(res) {
+      wdc_cleanup_staged_files(st.core.agents.jobs.fs.remove_file, cleanup_paths, ctx.sep)
+      match res {
+        Err(e) => on_reply(Err("connect " + local_id + " failed to send message: " + e))
+        Ok(real_ts) => {
+          if real_ts.length() == 0 {
+            on_reply(Err("connect " + local_id + " returned empty platform ts"))
+          } else {
+            on_reply(
+              Ok(
+                (
+                  base_codec::json_obj([
+                    ("result", base_codec::json_str(real_ts)),
+                    (
+                      "thread",
+                      base_codec::json_obj([
+                        ("channel", base_codec::json_str(ch)),
+                        ("threadTs", base_codec::json_str(if tts.length() > 0 { tts } else { real_ts })),
+                      ]),
+                    ),
+                  ]),
+                  None,
+                ),
+              ),
+            )
+          }
+        }
+      }
+    }, files=outbound_files, card=card_opt)
+    return
   }
 
   if op == "edit" {
@@ -1808,85 +1882,246 @@ pub fn handle_connect_call_async(
     return
   }
 
-  if op == WIRE_OP_BEGIN {
-    let has_files = if args.length() >= 4 {
-      match args[3] {
-        base_codec::Json::Arr(a) => a.length() > 0
-        _ => false
-      }
-    } else {
-      false
-    }
-    if !has_files {
-      if args.length() < 2 {
-        on_reply(Err("connect.call begin requires channel and message"))
-        return
-      }
-      let ch = match args[0] { base_codec::Json::Str(s) => s, _ => "" }
-      let text = match args[1] { base_codec::Json::Str(s) => s, _ => "" }
-      let title = if args.length() >= 3 { match args[2] { base_codec::Json::Str(s) => s, _ => "" } } else { "" }
-      if ch.length() == 0 {
-        on_reply(Err("channel is required"))
-        return
-      }
-      let card_opt : Option[base_codec::Json] = if args.length() >= 5 {
-        match args[4] { base_codec::Json::Null => None, c => Some(c) }
-      } else {
-        None
-      }
-      st.connects.begin_thread_async(local_id, ch, text, title, fn(res) {
-        match res {
-          Err(e) => on_reply(Err(e))
-          Ok((res_ch, res_tts, res_ts)) => {
-            if peer.length() > 0 && peer != "self" && peer != here {
-              let is_routed = match st.connect_meta.get(local_id) {
-                Some(m) => !m.single && (m.config_surface.starts_with("slack:") || m.config_surface.starts_with("feishu:"))
-                None => false
-              }
-              if is_routed {
-                match st.core.store.require_open() {
-                  Ok(st_db) => {
-                    let _ = st_db.db.run(
-                      "INSERT OR REPLACE INTO connect_threads (connect, channel, thread_ts, station) VALUES (?1, ?2, ?3, ?4)",
-                      [
-                        base_codec::json_str(local_id),
-                        base_codec::json_str(res_ch),
-                        base_codec::json_str(res_tts),
-                        base_codec::json_str(peer),
-                      ],
-                    )
-                  }
-                  Err(_) => ()
-                }
-              }
-            }
-            on_reply(
-              Ok(
-                (
-                  base_codec::json_obj([
-                    (
-                      "result",
-                      base_codec::json_obj([
-                        ("ts", base_codec::json_str(res_ts)),
-                        (
-                          "thread",
-                          base_codec::json_obj([
-                            ("channel", base_codec::json_str(res_ch)),
-                            ("threadTs", base_codec::json_str(res_tts)),
-                          ]),
-                        ),
-                      ]),
-                    ),
-                  ]),
-                  None,
-                ),
-              ),
-            )
-          }
-        }
-      }, card=card_opt)
+  if op == "cardEnded" {
+    if args.length() < 5 {
+      on_reply(Err("connect.call cardEnded requires thread, ts, text, card, and end"))
       return
     }
+    let ch = wdc_str(args[0], "channel")
+    let tts = wdc_str(args[0], "threadTs")
+    let ts = match args[1] { base_codec::Json::Str(s) => s, _ => "" }
+    let text = match args[2] { base_codec::Json::Str(s) => s, _ => "" }
+    let why = wdc_str(args[4], "why")
+    let end_words = if why == "withdrawn" {
+      "Withdrawn"
+    } else if why == "message" {
+      "Answered in thread"
+    } else {
+      "Closed"
+    }
+    st.connects.close_card_async(local_id, station_connects::ThreadRef::new(ch, tts), ts, text, end_words, fn(res) {
+      match res {
+        Ok(()) => on_reply(Ok((base_codec::json_obj([("result", base_codec::json_bool(true))]), None)))
+        Err(e) => on_reply(Err(e))
+      }
+    })
+    return
+  }
+
+  if op == "standsAt" {
+    if args.length() < 2 {
+      on_reply(Err("connect.call standsAt requires thread and stands"))
+      return
+    }
+    let ch = wdc_str(args[0], "channel")
+    let tts = wdc_str(args[0], "threadTs")
+    let (kind_opt, words_opt) : (Option[String], Option[String]) = match args[1] {
+      base_codec::Json::Null => (None, None)
+      st_obj => {
+        let kind = wdc_str(st_obj, "kind")
+        let words = wdc_opt_str(st_obj, "words")
+        if kind.length() > 0 { (Some(kind), words) } else { (None, None) }
+      }
+    }
+    let default_lang = {
+      let live_cfg = live_config_raw(st.core, ctx.cfg_raw)
+      let l1 = wdc_str(live_cfg, "lang")
+      if l1.length() > 0 { l1 } else {
+        let l2 = wdc_str(live_cfg, "language")
+        if l2.length() > 0 { l2 } else { "en" }
+      }
+    }
+    let lang = if args.length() >= 3 {
+      match args[2] { base_codec::Json::Str(s) if s.length() > 0 => s, _ => default_lang }
+    } else {
+      default_lang
+    }
+    st.connects.update_stands_at_async(local_id, station_connects::ThreadRef::new(ch, tts), kind_opt, words_opt, fn(res) {
+      match res {
+        Ok(()) => on_reply(Ok((base_codec::json_obj([("result", base_codec::json_bool(true))]), None)))
+        Err(e) => on_reply(Err(e))
+      }
+    }, lang=lang)
+    return
+  }
+
+  if op == "userName" {
+    let uid = if args.length() >= 1 { match args[0] { base_codec::Json::Str(s) => s, _ => "" } } else { "" }
+    st.connects.lookup_user_name_async(local_id, uid, fn(res) {
+      match res {
+        Ok(Some(n)) => on_reply(Ok((base_codec::json_obj([("result", base_codec::json_str(n))]), None)))
+        Ok(None) => on_reply(Ok((base_codec::json_obj([("result", base_codec::json_null())]), None)))
+        Err(e) => if wdc_lookup_is_fatal(e) { on_reply(Err(e)) } else { on_reply(Ok((base_codec::json_obj([("result", base_codec::json_null())]), None))) }
+      }
+    })
+    return
+  }
+
+  if op == "channel" || op == "channelName" {
+    let ch_id = if args.length() >= 1 { match args[0] { base_codec::Json::Str(s) => s, _ => "" } } else { "" }
+    st.connects.lookup_channel_name_async(local_id, ch_id, fn(res) {
+      match res {
+        Ok(Some(n)) => on_reply(Ok((base_codec::json_obj([("result", base_codec::json_str(n))]), None)))
+        Ok(None) => on_reply(Ok((base_codec::json_obj([("result", base_codec::json_null())]), None)))
+        Err(e) => if wdc_lookup_is_fatal(e) { on_reply(Err(e)) } else { on_reply(Ok((base_codec::json_obj([("result", base_codec::json_null())]), None))) }
+      }
+    })
+    return
+  }
+
+  if op == WIRE_OP_BEGIN {
+    if args.length() < 2 {
+      on_reply(Err("connect.call begin requires channel and message"))
+      return
+    }
+    let ch = match args[0] { base_codec::Json::Str(s) => s, _ => "" }
+    let text = match args[1] { base_codec::Json::Str(s) => s, _ => "" }
+    let title = if args.length() >= 3 { match args[2] { base_codec::Json::Str(s) => s, _ => "" } } else { "" }
+    if ch.length() == 0 {
+      on_reply(Err("channel is required"))
+      return
+    }
+    let uploads_root = nodepath::join(ctx.sep, [ctx.data, "run", "connect-uploads"])
+    let outbound_files : Array[station_connects::OutboundFile] = []
+    let cleanup_paths : Array[String] = []
+    if args.length() >= 4 {
+      match args[3] {
+        base_codec::Json::Null => ()
+        base_codec::Json::Arr(att_arr) => {
+          if att_arr.length() > 20 {
+            on_reply(Err("too many attachments"))
+            return
+          }
+          let real_root = match station_sys::realpath(uploads_root) {
+            Some(r) => r
+            None => uploads_root
+          }
+          for i in 0..<att_arr.length() {
+            let a = att_arr[i]
+            let apath = wdc_str(a, "path")
+            let aname = wdc_safe_basename(wdc_str(a, "name"))
+            if apath.length() == 0 {
+              wdc_cleanup_staged_files(st.core.agents.jobs.fs.remove_file, cleanup_paths, ctx.sep)
+              on_reply(Err("that file did not come here"))
+              return
+            }
+            match station_sys::lstat_raw(apath) {
+              Some(ls) => {
+                let parts = ls.split("|")
+                if parts.length() == 0 || parts[0] != "file" {
+                  wdc_cleanup_staged_files(st.core.agents.jobs.fs.remove_file, cleanup_paths, ctx.sep)
+                  on_reply(Err("that file did not come here"))
+                  return
+                }
+              }
+              None => {
+                wdc_cleanup_staged_files(st.core.agents.jobs.fs.remove_file, cleanup_paths, ctx.sep)
+                on_reply(Err("that file did not come here"))
+                return
+              }
+            }
+            let norm = match station_sys::realpath(apath) {
+              Some(rp) => rp
+              None => {
+                wdc_cleanup_staged_files(st.core.agents.jobs.fs.remove_file, cleanup_paths, ctx.sep)
+                on_reply(Err("that file did not come here"))
+                return
+              }
+            }
+            if !station_whole::comma_path_strictly_within(norm, real_root, ctx.sep) {
+              wdc_cleanup_staged_files(st.core.agents.jobs.fs.remove_file, cleanup_paths, ctx.sep)
+              on_reply(Err("that file did not come here"))
+              return
+            }
+            match (st.core.agents.jobs.fs.read_bytes)(norm) {
+              Some(b) => {
+                if b.length() > station_whole::CONNECTS_MAX_ATTACHMENT_BYTES {
+                  cleanup_paths.push(norm)
+                  wdc_cleanup_staged_files(st.core.agents.jobs.fs.remove_file, cleanup_paths, ctx.sep)
+                  on_reply(Err("attachment exceeds 50 MiB limit"))
+                  return
+                }
+                outbound_files.push(
+                  station_connects::OutboundFile::{
+                    name: aname,
+                    mime: station_whole::guess_mime_for_filename(aname),
+                    bytes: b,
+                  },
+                )
+                cleanup_paths.push(norm)
+              }
+              None => {
+                wdc_cleanup_staged_files(st.core.agents.jobs.fs.remove_file, cleanup_paths, ctx.sep)
+                on_reply(Err("failed to read staged attachment: " + aname))
+                return
+              }
+            }
+          }
+        }
+        _ => {
+          on_reply(Err("invalid attachments argument"))
+          return
+        }
+      }
+    }
+    let card_opt : Option[base_codec::Json] = if args.length() >= 5 {
+      match args[4] { base_codec::Json::Null => None, c => Some(c) }
+    } else {
+      None
+    }
+    st.connects.begin_thread_async(local_id, ch, text, title, fn(res) {
+      wdc_cleanup_staged_files(st.core.agents.jobs.fs.remove_file, cleanup_paths, ctx.sep)
+      match res {
+        Err(e) => on_reply(Err(e))
+        Ok((res_ch, res_tts, res_ts)) => {
+          if peer.length() > 0 && peer != "self" && peer != here {
+            let is_routed = match st.connect_meta.get(local_id) {
+              Some(m) => !m.single && (m.config_surface.starts_with("slack:") || m.config_surface.starts_with("feishu:"))
+              None => false
+            }
+            if is_routed {
+              match st.core.store.require_open() {
+                Ok(st_db) => {
+                  let _ = st_db.db.run(
+                    "INSERT OR REPLACE INTO connect_threads (connect, channel, thread_ts, station) VALUES (?1, ?2, ?3, ?4)",
+                    [
+                      base_codec::json_str(local_id),
+                      base_codec::json_str(res_ch),
+                      base_codec::json_str(res_tts),
+                      base_codec::json_str(peer),
+                    ],
+                  )
+                }
+                Err(_) => ()
+              }
+            }
+          }
+          on_reply(
+            Ok(
+              (
+                base_codec::json_obj([
+                  (
+                    "result",
+                    base_codec::json_obj([
+                      ("ts", base_codec::json_str(res_ts)),
+                      (
+                        "thread",
+                        base_codec::json_obj([
+                          ("channel", base_codec::json_str(res_ch)),
+                          ("threadTs", base_codec::json_str(res_tts)),
+                        ]),
+                      ),
+                    ]),
+                  ),
+                ]),
+                None,
+              ),
+            ),
+          )
+        }
+      }
+    }, files=outbound_files, card=card_opt)
+    return
   }
 
   on_reply(handle_connect_call_full(ctx, st, ws, req, bin_opt, v2_bytes, now_ms, peer=peer))

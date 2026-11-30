@@ -419,7 +419,8 @@ fn DaemonLoop::peer_probe_step(self : DaemonLoop, targets : Array[station_ops::P
         return
       }
       match res {
-        Ok(_) => {
+        Ok(desc_j) => {
+          (self.hooks.on_peer_describe)(target.id, desc_j)
           let rtt = host_shim::now_ms() - t0
           self.peer_probe_inflight = false
           self.last_peer_probe = Some(station_ops::PeerProbe::{

@@ -432,30 +432,65 @@ test "Wave A-2 R3 P1-3: production build_workspace_station_roster filters rigs/o
   assert_true(cands.length() == 1 && cands[0].id == "st-good" && cands[0].running_turns == 2 && cands[0].cpus == 8, "auto_station must pick only st-good with real load")
 }
 
-test "Wave A-2 R3 P1-8: ConnectAwaitingBuffer persists awaiting keys, holds events, and drains in order" {
+test "Wave A-2 R4 P1-1: ConnectAwaitingBuffer persists awaiting.json and awaiting/<hash>.jsonl across restarts and replays in order on arrived()" {
   let mem = station_ops::MemFs::new()
   let _ = (mem.ops().mkdir_p)("/data/replica")
+  let _ = (mem.ops().mkdir_p)("/data/replica/awaiting")
   let aw1 = ConnectAwaitingBuffer::new()
-  aw1.add_awaiting("sl-mv", ["C1/1700.1"])
+  aw1.add_awaiting("sl-mv", ["c-chat-1", "c-chat-2"])
   aw1.save_to_disk(mem.ops(), "/data/replica/awaiting.json")
-  let aw2 = ConnectAwaitingBuffer::new()
-  aw2.load_from_disk(mem.ops(), "/data/replica/awaiting.json")
-  assert_true(aw2.is_awaiting("sl-mv", "C1", "1700.1"), "awaiting key restored from disk")
-  assert_true(!aw2.is_awaiting("sl-mv", "C1", "1700.9"), "non-awaiting thread must not match")
   let ev1 = station_connects::ChatEvent::Message(station_connects::InboundMessage::{
     channel: "C1",
     thread_ts: "1700.1",
     ts: "1700.2",
     user: "U1",
-    text: "buffered msg",
+    text: "first buffered",
     addressed: true,
     files: [],
     quoted: None,
   })
-  aw2.hold_event("sl-mv", "C1", "1700.1", ev1, fn(_) { () })
-  let drained = aw2.release_and_drain("sl-mv", "C1", "1700.1")
-  assert_true(drained.length() == 1, "drained 1 held event")
-  assert_true(!aw2.is_awaiting("sl-mv", "C1", "1700.1"), "cleared after release_and_drain")
+  let ev2 = station_connects::ChatEvent::Message(station_connects::InboundMessage::{
+    channel: "C1",
+    thread_ts: "1700.1",
+    ts: "1700.3",
+    user: "U1",
+    text: "second buffered",
+    addressed: false,
+    files: [],
+    quoted: None,
+  })
+  aw1.keep_event(Some(mem.ops()), "/data", "/", "sl-mv", ev1)
+  aw1.keep_event(Some(mem.ops()), "/data", "/", "sl-mv", ev2)
+
+  // Simulate process restart: load from disk into fresh ConnectAwaitingBuffer!
+  let aw2 = ConnectAwaitingBuffer::new()
+  aw2.load_from_disk(mem.ops(), "/data/replica/awaiting.json")
+  assert_true(aw2.has_awaiting("sl-mv"), "awaiting connect restored from disk")
+  assert_true(!aw2.has_awaiting("other-conn"), "unrelated connect must not be awaiting")
+
+  let replayed : Array[String] = []
+  // Only 1 of 2 chats arrived -> must NOT replay yet!
+  let n1 = aw2.arrived(Some(mem.ops()), "/data", "/", ["c-chat-1"], fn(_cid, ev) {
+    match ev {
+      station_connects::ChatEvent::Message(m) => replayed.push(m.text)
+      _ => ()
+    }
+  })
+  assert_true(n1 == 0 && replayed.length() == 0 && aw2.has_awaiting("sl-mv"), "must keep waiting until all awaiting chats arrive")
+
+  // 2nd chat arrives -> drains JSONL in order, unlinks file, clears awaiting!
+  let n2 = aw2.arrived(Some(mem.ops()), "/data", "/", ["c-chat-2"], fn(_cid, ev) {
+    match ev {
+      station_connects::ChatEvent::Message(m) => replayed.push(m.text)
+      _ => ()
+    }
+  })
+  assert_true(n2 == 2 && replayed.length() == 2, "expected 2 replayed events")
+  assert_str_eq(replayed[0], "first buffered")
+  assert_str_eq(replayed[1], "second buffered")
+  assert_true(!aw2.has_awaiting("sl-mv"), "awaiting cleared after all chats arrived")
+  let jpath = ConnectAwaitingBuffer::awaiting_file_path("/data", "/", "sl-mv")
+  assert_true(mem.ops().read_text(jpath) is Err(_), "awaiting jsonl file unlinked after replay")
 }
 
 test "Wave A-2 R2 P2-2: build_overview_with_counts returns non-empty overview.connects with live connection.state" {

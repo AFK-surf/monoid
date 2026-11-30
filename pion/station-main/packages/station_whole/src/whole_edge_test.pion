@@ -2595,7 +2595,11 @@ test "Wave A-2 R3 P1-1+P1-6: Feishu update_working_async and download_file_async
   if dl_res.length() != 1 || dl_res[0] != "FEISHU-FILE-BYTES" {
     panic("P1-6 FAIL: Feishu download_file_async failed on cold token cache: " + (if dl_res.length() > 0 { dl_res[0] } else { "none" }))
   }
-  // P1-1: Feishu update_working_async MUST send real async HTTP (not no-op!)
+  // P1-1: Feishu update_working_async MUST send real async HTTP when `om_1` is called (not no-op!)
+  match rt.connectors.get("fs-r3") {
+    Some(ConnectorEntry::Feishu(f)) => f.was_called("om_1")
+    _ => panic("missing fs-r3")
+  }
   let urls_before = seen_urls.length()
   let wk_done : Array[Bool] = [false]
   rt.update_working_async("fs-r3", station_connects::ThreadRef::new("oc_1", "om_1"), Some("om_1"), "Running tests...", Some("https://app.still.fail/c/1"), 5000L, fn(r) {
@@ -2628,4 +2632,444 @@ test "Wave A-2 R3 P2: conn_slack_msg_is_own_notice rejects arbitrary bot_id when
     Some(ts) => panic("P2 FAIL: matched foreign bot_id when own bot identity is unknown: " + ts)
     None => ()
   }
+}
+
+test "Wave A-2 R4 P0-1+P2-4: call_api_async rejects Feishu host injection with 0 HTTP, encodes GET query, and sends Slack JSON body" {
+  let queue : Array[host_shim::HostEvent] = []
+  let mut nsid = 400
+  let bodies : Map[Int, String] = Map::new()
+  let done_m : Map[Int, Bool] = Map::new()
+  let seen_reqs : Array[String] = []
+  let tr = builders_core::MuxTransport::{
+    call_async: fn(id : Int64, op : String, args : String, _bin : Option[Bytes]) -> Unit {
+      if op == "stream.open" {
+        seen_reqs.push(args)
+        let sid = nsid
+        nsid = nsid + 1
+        let body = if args.contains("tenant_access_token") {
+          "{\"code\":0,\"tenant_access_token\":\"t-r4-secret\",\"expire\":7200}"
+        } else if args.contains("slack.test") {
+          "{\"ok\":true,\"echo\":true}"
+        } else {
+          "{\"code\":0,\"data\":{\"ok\":true}}"
+        }
+        bodies.set(sid, body)
+        done_m.set(sid, false)
+        queue.push(host_shim::HostEvent::ShellDone(host_shim::ShellDone::{ id: id, error: "", json: "{\"id\":" + sid.to_string() + ",\"status\":200,\"headers\":[]}", bytes: None }))
+      } else if op == "stream.read" {
+        let sid = match base_codec::json_parse(args) {
+          base_codec::JsonParseResult::Ok(j) => match base_codec::json_get(j, "id") {
+            Some(base_codec::Json::Num(n, _)) => n.to_int()
+            _ => -1
+          }
+          _ => -1
+        }
+        if done_m.get(sid) == Some(false) {
+          done_m.set(sid, true)
+          let b = match bodies.get(sid) { Some(s) => s, None => "" }
+          queue.push(host_shim::HostEvent::ShellDone(host_shim::ShellDone::{ id: id, error: "", json: "{\"end\":false}", bytes: Some(b.to_bytes()) }))
+        } else {
+          queue.push(host_shim::HostEvent::ShellDone(host_shim::ShellDone::{ id: id, error: "", json: "{\"end\":true}", bytes: None }))
+        }
+      }
+    },
+    call_sync: fn(_op : String, _args : String) -> String { "{}" },
+    write_stdout_line: fn(_s : String) -> Bool { true },
+    write_stdout_frame: fn(_hdr : Array[(String, base_codec::Json)], _b : Bytes) -> Bool { true },
+    now_ms: fn() -> Int64 { 1000L },
+    wall_ms: fn() -> Int64 { 1000L },
+    wait: fn(_t : Int64) -> Option[host_shim::HostEvent] { None },
+  }
+  let hub = EdgeMuxHub::from_transport(tr)
+  let bridge = ConnectMuxBridge::with_hub(hub, station_ops::MemFs::new().ops())
+  let rt = ConnectsOsRuntime::new(bridge, "st-self", ConnectsCallbacks::noop())
+  let drain = fn() -> Unit {
+    while queue.length() > 0 {
+      let ev = queue[0]
+      let rest : Array[host_shim::HostEvent] = []
+      for i in 1..<queue.length() { rest.push(queue[i]) }
+      queue.clear()
+      for i in 0..<rest.length() { queue.push(rest[i]) }
+      hub.deliver_host_event(ev)
+    }
+  }
+  edge_assert(rt.register_feishu("fs-sec", "cli_sec", "sec_sec", base_url=Some("https://feishu.test")) is Ok(_))
+  edge_assert(rt.register_slack("sl-sec", "xapp-1-sec", "xoxb-sec", base_url="https://slack.test/api") is Ok(_))
+
+  // 1) Host/authority injection and non-/open-apis/ paths MUST fail with ZERO HTTP requests!
+  let bad_methods = [
+    "GET .attacker.example/x",
+    "GET @attacker.example/x",
+    "GET //attacker.example/x",
+    "GET /v1/other",
+    "POST https://attacker.example/open-apis/im/v1/chats",
+  ]
+  for bi in 0..<bad_methods.length() {
+    let mut got_err = false
+    rt.call_api_async("fs-sec", bad_methods[bi], base_codec::json_obj([]), fn(r) {
+      match r {
+        Err(_) => got_err = true
+        Ok(_) => panic("P0-1 FAIL: accepted dangerous Feishu API method: " + bad_methods[bi])
+      }
+    })
+    drain()
+    if !got_err {
+      panic("P0-1 FAIL: callback not invoked with error for: " + bad_methods[bi])
+    }
+  }
+  if seen_reqs.length() != 0 {
+    panic("P0-1 FAIL: dangerous Feishu API methods leaked HTTP requests: count=" + seen_reqs.length().to_string())
+  }
+
+  // 2) Valid Feishu GET with params MUST encode params into query string!
+  let mut fs_ok = false
+  rt.call_api_async(
+    "fs-sec",
+    "GET /open-apis/im/v1/chats",
+    base_codec::json_obj([("page_size", base_codec::json_int(50)), ("user_id_type", base_codec::json_str("open_id"))]),
+    fn(r) {
+      match r {
+        Ok(_) => fs_ok = true
+        Err(e) => panic("P0-1 FAIL: valid Feishu GET failed: " + e)
+      }
+    },
+  )
+  drain()
+  edge_assert(fs_ok)
+  let mut found_query = false
+  for ri in 0..<seen_reqs.length() {
+    if seen_reqs[ri].contains("/open-apis/im/v1/chats?") && seen_reqs[ri].contains("page_size=50") && seen_reqs[ri].contains("user_id_type=open_id") {
+      found_query = true
+    }
+  }
+  if !found_query {
+    panic("P0-1 FAIL: Feishu GET params were not encoded into query string")
+  }
+
+  // 3) P2-4: Slack call_api_async MUST send JSON body (application/json), preserving nested objects/arrays!
+  let mut sl_ok = false
+  let sl_params = base_codec::json_obj([
+    ("channel", base_codec::json_str("C1")),
+    ("blocks", base_codec::json_arr([base_codec::json_obj([("type", base_codec::json_str("section"))])])),
+  ])
+  rt.call_api_async("sl-sec", "chat.postMessage", sl_params, fn(r) {
+    match r {
+      Ok(_) => sl_ok = true
+      Err(e) => panic("P2-4 FAIL: Slack call_api_async failed: " + e)
+    }
+  })
+  drain()
+  edge_assert(sl_ok)
+  let mut found_json_ct = false
+  for ri in 0..<seen_reqs.length() {
+    if seen_reqs[ri].contains("slack.test/api/chat.postMessage") && seen_reqs[ri].contains("application/json") {
+      found_json_ct = true
+    }
+  }
+  if !found_json_ct {
+    panic("P2-4 FAIL: Slack call_api_async did not send application/json body")
+  }
+  rt.stop()
+}
+
+test "Wave A-2 R4 P0-2+P0-3: Feishu async post uses rich-text/split/99991663-retry, Slack splits, Group sends, and Feishu status card is idempotent (1 card)" {
+  let queue : Array[host_shim::HostEvent] = []
+  let mut nsid = 500
+  let bodies : Map[Int, String] = Map::new()
+  let done_m : Map[Int, Bool] = Map::new()
+  let seen_reqs : Array[String] = []
+  let mut expired_once = false
+  let mut card_creates = 0
+  let mut card_puts = 0
+  let mut card_deletes = 0
+  let mut msg_posts = 0
+  let mut slack_posts = 0
+  let seen_bodies : Array[String] = []
+  let tr = builders_core::MuxTransport::{
+    call_async: fn(id : Int64, op : String, args : String, bin : Option[Bytes]) -> Unit {
+      if op == "stream.open" {
+        seen_reqs.push(args)
+        let req_body_str = match bin { Some(b) => b.to_string(), None => "" }
+        seen_bodies.push(req_body_str)
+        let sid = nsid
+        nsid = nsid + 1
+        let body = if args.contains("tenant_access_token") {
+          "{\"code\":0,\"tenant_access_token\":\"t-tok-" + sid.to_string() + "\",\"expire\":7200}"
+        } else if args.contains("/cardkit/v1/cards/card_id_1") && args.contains("\"PUT\"") {
+          card_puts = card_puts + 1
+          "{\"code\":0,\"data\":{}}"
+        } else if args.contains("/cardkit/v1/cards") && args.contains("\"POST\"") {
+          card_creates = card_creates + 1
+          "{\"code\":0,\"data\":{\"card_id\":\"card_id_1\"}}"
+        } else if args.contains("/open-apis/im/v1/messages/") && args.contains("\"DELETE\"") {
+          card_deletes = card_deletes + 1
+          "{\"code\":0,\"data\":{}}"
+        } else if args.contains("/open-apis/im/v1/messages") && args.contains("\"POST\"") {
+          if !expired_once && req_body_str.contains("\"post\"") {
+            expired_once = true
+            "{\"code\":99991663,\"msg\":\"token expired\"}"
+          } else {
+            msg_posts = msg_posts + 1
+            "{\"code\":0,\"data\":{\"message_id\":\"om_sent_" + msg_posts.to_string() + "\"}}"
+          }
+        } else if args.contains("slack.test/api/chat.postMessage") {
+          slack_posts = slack_posts + 1
+          "{\"ok\":true,\"ts\":\"1700." + slack_posts.to_string() + "\"}"
+        } else if args.contains("group.test/events") {
+          "{\"results\":[{\"aseq\":42}]}"
+        } else {
+          "{\"code\":0,\"data\":{}}"
+        }
+        bodies.set(sid, body)
+        done_m.set(sid, false)
+        queue.push(host_shim::HostEvent::ShellDone(host_shim::ShellDone::{ id: id, error: "", json: "{\"id\":" + sid.to_string() + ",\"status\":200,\"headers\":[]}", bytes: None }))
+      } else if op == "stream.read" {
+        let sid = match base_codec::json_parse(args) {
+          base_codec::JsonParseResult::Ok(j) => match base_codec::json_get(j, "id") {
+            Some(base_codec::Json::Num(n, _)) => n.to_int()
+            _ => -1
+          }
+          _ => -1
+        }
+        if done_m.get(sid) == Some(false) {
+          done_m.set(sid, true)
+          let b = match bodies.get(sid) { Some(s) => s, None => "" }
+          queue.push(host_shim::HostEvent::ShellDone(host_shim::ShellDone::{ id: id, error: "", json: "{\"end\":false}", bytes: Some(b.to_bytes()) }))
+        } else {
+          queue.push(host_shim::HostEvent::ShellDone(host_shim::ShellDone::{ id: id, error: "", json: "{\"end\":true}", bytes: None }))
+        }
+      }
+    },
+    call_sync: fn(_op : String, _args : String) -> String { "{}" },
+    write_stdout_line: fn(_s : String) -> Bool { true },
+    write_stdout_frame: fn(_hdr : Array[(String, base_codec::Json)], _b : Bytes) -> Bool { true },
+    now_ms: fn() -> Int64 { 2000L },
+    wall_ms: fn() -> Int64 { 2000L },
+    wait: fn(_t : Int64) -> Option[host_shim::HostEvent] { None },
+  }
+  let hub = EdgeMuxHub::from_transport(tr)
+  let bridge = ConnectMuxBridge::with_hub(hub, station_ops::MemFs::new().ops())
+  let rt = ConnectsOsRuntime::new(bridge, "st-self", ConnectsCallbacks::noop())
+  let drain = fn() -> Unit {
+    while queue.length() > 0 {
+      let ev = queue[0]
+      let rest : Array[host_shim::HostEvent] = []
+      for i in 1..<queue.length() { rest.push(queue[i]) }
+      queue.clear()
+      for i in 0..<rest.length() { queue.push(rest[i]) }
+      hub.deliver_host_event(ev)
+    }
+  }
+  edge_assert(rt.register_feishu("fs-r4", "cli_r4", "sec_r4", base_url=Some("https://feishu.test")) is Ok(_))
+  edge_assert(rt.register_slack("sl-r4", "xapp-1-r4", "xoxb-r4", base_url="https://slack.test/api") is Ok(_))
+  edge_assert(rt.register_group("gr-r4", "https://group.test", "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20", "bot1", "Bot") is Ok(_))
+
+  // Mark `om_req_1` as called so Feishu status card opens.
+  match rt.connectors.get("fs-r4") {
+    Some(ConnectorEntry::Feishu(f)) => f.was_called("om_req_1")
+    _ => panic("missing fs-r4")
+  }
+
+  // P0-3: 3 consecutive working updates -> MUST create ONLY 1 card and PUT the next 2, then finish on ""!
+  let tref = station_connects::ThreadRef::new("oc_r4", "om_req_1")
+  let mut w_ok = 0
+  rt.update_working_async("fs-r4", tref, Some("om_req_1"), "Step 1", Some("https://app.still.fail/c/1"), 2000L, fn(r) { if r is Ok(()) { w_ok = w_ok + 1 } })
+  drain()
+  rt.update_working_async("fs-r4", tref, Some("om_req_1"), "Step 2", Some("https://app.still.fail/c/1"), 3000L, fn(r) { if r is Ok(()) { w_ok = w_ok + 1 } })
+  drain()
+  rt.update_working_async("fs-r4", tref, Some("om_req_1"), "Step 3", Some("https://app.still.fail/c/1"), 4000L, fn(r) { if r is Ok(()) { w_ok = w_ok + 1 } })
+  drain()
+  if card_creates != 1 || card_puts != 2 || w_ok != 3 {
+    panic("P0-3 FAIL: Feishu status card spam/mismatch: creates=" + card_creates.to_string() + " puts=" + card_puts.to_string() + " w_ok=" + w_ok.to_string())
+  }
+  // Finish without speaking -> deletes card message!
+  rt.update_working_async("fs-r4", tref, Some("om_req_1"), "", Some("https://app.still.fail/c/1"), 5000L, fn(r) { if r is Ok(()) { w_ok = w_ok + 1 } })
+  drain()
+  if card_deletes != 1 || w_ok != 4 {
+    panic("P0-3 FAIL: Feishu status card idle finish did not delete unspoken card: deletes=" + card_deletes.to_string())
+  }
+
+  // P0-2a: Feishu send_message_async uses `post` rich text + `<at id=...>` -> `<at user_id=...>` + 99991663 retry + split!
+  let mut fs_ts = ""
+  rt.send_message_async("fs-r4", tref, "Hello <at id=ou_123></at> **bold**", fn(r) {
+    match r {
+      Ok(ts) => fs_ts = ts
+      Err(e) => panic("P0-2 FAIL: Feishu send_message_async failed: " + e)
+    }
+  })
+  drain()
+  edge_assert(fs_ts.length() > 0)
+  edge_assert(expired_once)
+  let mut found_post_rich = false
+  for ri in 0..<seen_bodies.length() {
+    if seen_bodies[ri].contains("\"msg_type\":\"post\"") && seen_bodies[ri].contains("user_id") {
+      found_post_rich = true
+    }
+  }
+  if !found_post_rich {
+    panic("P0-2 FAIL: Feishu send_message_async did not send rich-text `post` with rewritten `user_id` mention")
+  }
+
+  // P0-2b: Slack send_message_async splits long messages (> SLACK_POST_SPLIT_LIMIT) into >= 2 parts!
+  let sb = StringBuilder::new()
+  for _ in 0..<500 {
+    sb.write_string("0123456789")
+  }
+  let mut sl_ts = ""
+  rt.send_message_async("sl-r4", station_connects::ThreadRef::new("C1", "1700.0"), sb.to_string(), fn(r) {
+    match r {
+      Ok(ts) => sl_ts = ts
+      Err(e) => panic("P0-2 FAIL: Slack long send_message_async failed: " + e)
+    }
+  })
+  drain()
+  if sl_ts == "" || slack_posts < 2 {
+    panic("P0-2 FAIL: Slack send_message_async did not split long message: slack_posts=" + slack_posts.to_string())
+  }
+
+  // P0-2c: Group send_message_async succeeds and returns anchor aseq!
+  let mut gr_ts = ""
+  rt.send_message_async("gr-r4", station_connects::ThreadRef::new("sp1", "general"), "hi group", fn(r) {
+    match r {
+      Ok(ts) => gr_ts = ts
+      Err(e) => panic("P0-2 FAIL: Group send_message_async failed: " + e)
+    }
+  })
+  drain()
+  if gr_ts != "42" {
+    panic("P0-2 FAIL: Group send_message_async did not return aseq 42, got: " + gr_ts)
+  }
+  rt.stop()
+}
+
+test "Wave A-2 R4 P0-2+P1-3+P2-3: edit_message_async, close_card_async, update_stands_at_async, and person/channel caches" {
+  let queue : Array[host_shim::HostEvent] = []
+  let mut nsid = 600
+  let bodies : Map[Int, String] = Map::new()
+  let done_m : Map[Int, Bool] = Map::new()
+  let mut wait_calls = 0
+  let mut users_info_calls = 0
+  let mut conv_info_calls = 0
+  let mut feishu_user_calls = 0
+  let mut feishu_edit_puts = 0
+  let tr = builders_core::MuxTransport::{
+    call_async: fn(id : Int64, op : String, args : String, bin : Option[Bytes]) -> Unit {
+      if op == "stream.open" {
+        let req_b = match bin { Some(b) => b.to_string(), None => "" }
+        let sid = nsid
+        nsid = nsid + 1
+        let body = if args.contains("tenant_access_token") {
+          "{\"code\":0,\"tenant_access_token\":\"t-r4c\",\"expire\":7200}"
+        } else if args.contains("users.info") {
+          users_info_calls = users_info_calls + 1
+          "{\"ok\":true,\"user\":{\"name\":\"alice\",\"profile\":{\"display_name\":\"Alice\",\"email\":\"alice@example.com\"}}}"
+        } else if args.contains("conversations.info") {
+          conv_info_calls = conv_info_calls + 1
+          "{\"ok\":true,\"channel\":{\"name\":\"engineering\"}}"
+        } else if args.contains("/open-apis/contact/v3/users/") {
+          feishu_user_calls = feishu_user_calls + 1
+          "{\"code\":0,\"data\":{\"user\":{\"name\":\"Lin\",\"email\":\"lin@example.com\"}}}"
+        } else if args.contains("/open-apis/im/v1/messages/") && args.contains("\"PUT\"") {
+          if req_b.contains("\"msg_type\":\"post\"") {
+            feishu_edit_puts = feishu_edit_puts + 1
+          }
+          "{\"code\":0,\"data\":{}}"
+        } else if args.contains("chat.postMessage") {
+          "{\"ok\":true,\"ts\":\"1700.99\"}"
+        } else if args.contains("chat.update") || args.contains("chat.delete") {
+          "{\"ok\":true}"
+        } else {
+          "{\"code\":0,\"data\":{}}"
+        }
+        bodies.set(sid, body)
+        done_m.set(sid, false)
+        queue.push(host_shim::HostEvent::ShellDone(host_shim::ShellDone::{ id: id, error: "", json: "{\"id\":" + sid.to_string() + ",\"status\":200,\"headers\":[]}", bytes: None }))
+      } else if op == "stream.read" {
+        let sid = match base_codec::json_parse(args) {
+          base_codec::JsonParseResult::Ok(j) => match base_codec::json_get(j, "id") {
+            Some(base_codec::Json::Num(n, _)) => n.to_int()
+            _ => -1
+          }
+          _ => -1
+        }
+        if done_m.get(sid) == Some(false) {
+          done_m.set(sid, true)
+          let b = match bodies.get(sid) { Some(s) => s, None => "" }
+          queue.push(host_shim::HostEvent::ShellDone(host_shim::ShellDone::{ id: id, error: "", json: "{\"end\":false}", bytes: Some(b.to_bytes()) }))
+        } else {
+          queue.push(host_shim::HostEvent::ShellDone(host_shim::ShellDone::{ id: id, error: "", json: "{\"end\":true}", bytes: None }))
+        }
+      }
+    },
+    call_sync: fn(_op : String, _args : String) -> String { "{}" },
+    write_stdout_line: fn(_s : String) -> Bool { true },
+    write_stdout_frame: fn(_hdr : Array[(String, base_codec::Json)], _b : Bytes) -> Bool { true },
+    now_ms: fn() -> Int64 { 3000L },
+    wall_ms: fn() -> Int64 { 3000L },
+    wait: fn(_t : Int64) -> Option[host_shim::HostEvent] {
+      wait_calls = wait_calls + 1
+      None
+    },
+  }
+  let hub = EdgeMuxHub::from_transport(tr)
+  let bridge = ConnectMuxBridge::with_hub(hub, station_ops::MemFs::new().ops())
+  let rt = ConnectsOsRuntime::new(bridge, "st-self", ConnectsCallbacks::noop())
+  let drain = fn() -> Unit {
+    while queue.length() > 0 {
+      let ev = queue[0]
+      let rest : Array[host_shim::HostEvent] = []
+      for i in 1..<queue.length() { rest.push(queue[i]) }
+      queue.clear()
+      for i in 0..<rest.length() { queue.push(rest[i]) }
+      hub.deliver_host_event(ev)
+    }
+  }
+  edge_assert(rt.register_slack("sl-c", "xapp-1-c", "xoxb-c", base_url="https://slack.test/api") is Ok(_))
+  edge_assert(rt.register_feishu("fs-c", "cli_c", "sec_c", base_url=Some("https://feishu.test")) is Ok(_))
+
+  // P2-3: Slack lookup_person_async + lookup_user_name_async share user_cache (only 1 HTTP call!)
+  let mut p1 = ""
+  let mut u1 = ""
+  rt.lookup_person_async("sl-c", "U_ALICE", fn(r) { match r { Ok(Some((n, _))) => p1 = n, _ => () } })
+  drain()
+  rt.lookup_user_name_async("sl-c", "U_ALICE", fn(r) { match r { Ok(Some(n)) => u1 = n, _ => () } })
+  drain()
+  edge_assert(p1 == "Alice" && u1 == "Alice" && users_info_calls == 1)
+
+  // P1-3: Slack lookup_channel_name_async uses channel_cache (only 1 HTTP call!)
+  let mut ch1 = ""
+  let mut ch2 = ""
+  rt.lookup_channel_name_async("sl-c", "C_ENG", fn(r) { match r { Ok(Some(n)) => ch1 = n, _ => () } })
+  drain()
+  rt.lookup_channel_name_async("sl-c", "C_ENG", fn(r) { match r { Ok(Some(n)) => ch2 = n, _ => () } })
+  drain()
+  edge_assert(ch1 == "engineering" && ch2 == "engineering" && conv_info_calls == 1)
+
+  // P2-3: Feishu lookup_person_async uses person_cache (only 1 HTTP call!)
+  let mut fp1 = ""
+  let mut fp2 = ""
+  rt.lookup_person_async("fs-c", "ou_lin", fn(r) { match r { Ok(Some((n, _))) => fp1 = n, _ => () } })
+  drain()
+  rt.lookup_person_async("fs-c", "ou_lin", fn(r) { match r { Ok(Some((n, _))) => fp2 = n, _ => () } })
+  drain()
+  edge_assert(fp1 == "Lin" && fp2 == "Lin" && feishu_user_calls == 1)
+
+  // P0-2: Feishu edit_message_async sends `msg_type: "post"`; Slack/Feishu close_card_async & update_stands_at_async succeed with 0 wait!
+  let mut ed_ok = false
+  rt.edit_message_async("fs-c", station_connects::ThreadRef::new("oc_1", "om_1"), "om_1", "updated **md**", fn(r) { if r is Ok(true) { ed_ok = true } })
+  drain()
+  edge_assert(ed_ok && feishu_edit_puts == 1)
+
+  let mut cc_ok = false
+  rt.close_card_async("sl-c", station_connects::ThreadRef::new("C1", "1700.1"), "1700.2", "Question", "Closed", fn(r) { if r is Ok(()) { cc_ok = true } })
+  drain()
+  edge_assert(cc_ok)
+
+  let mut st_ok = 0
+  rt.update_stands_at_async("sl-c", station_connects::ThreadRef::new("C1", "1700.1"), Some("done"), Some("All set"), fn(r) { if r is Ok(()) { st_ok = st_ok + 1 } })
+  drain()
+  rt.update_stands_at_async("sl-c", station_connects::ThreadRef::new("C1", "1700.1"), None, None, fn(r) { if r is Ok(()) { st_ok = st_ok + 1 } })
+  drain()
+  edge_assert(st_ok == 2 && wait_calls == 0)
+  rt.stop()
 }

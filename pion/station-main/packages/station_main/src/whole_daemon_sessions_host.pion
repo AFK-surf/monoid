@@ -4002,11 +4002,19 @@ fn build_actor_dispatch_ports(
         match sdb.set_session_running(key, running) {
           Ok(changed) => {
             if changed {
+              let custom_st = if args.length() >= 3 { sh_arg_str(args, 2, "") } else { "" }
+              let status_text = if !running {
+                ""
+              } else if custom_st.length() > 0 {
+                custom_st
+              } else {
+                station_ops::tr(station_lang_from_config(live_config_raw(st.core, ctx.cfg_raw)), "station.status.thinking")
+              }
               notify_session_working_async(
-                st.core,
-                st.connects,
+                ctx,
+                st,
                 key,
-                if running { "Working..." } else { "" },
+                status_text,
                 host_shim::wall_ms(),
               )
             }

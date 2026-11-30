@@ -755,6 +755,7 @@ pub fn WholeCore::shutdown_pre_handover(self : WholeCore) -> Unit {
   self.agents.on_external_post_async = None
   self.agents.on_direct_post = None
   self.agents.on_platform_download = None
+  self.agents.on_platform_download_async = None
   self.agents.on_resolve_slack_connect = None
   self.agents.on_slack_api = None
   self.agents.on_feishu_api = None
@@ -1689,6 +1690,7 @@ pub fn WholeCore::shutdown(self : WholeCore) -> Unit {
   self.agents.on_external_post_async = None
   self.agents.on_direct_post = None
   self.agents.on_platform_download = None
+  self.agents.on_platform_download_async = None
   self.agents.on_resolve_slack_connect = None
   self.agents.on_slack_api = None
   self.agents.on_feishu_api = None

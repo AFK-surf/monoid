@@ -3,6 +3,7 @@
 // connects from `config.json`.
 
 import "base_codec"
+import "crypto"
 import "host_shim"
 import "nodepath"
 import "sql_db"
@@ -913,12 +914,16 @@ pub fn build_workspace_station_roster(
   (cands, remote_peer_ids)
 }
 
-/// P1-8: In-memory + disk-persisted `awaiting` buffer for chats migrating onto this station
-/// via `connect.take` (1:1 with Node `workspace.ts:550-566`). Holds inbound platform events
-/// until the migrated chat arrives so no duplicate session is ever spawned.
+/// P1-1: In-memory + disk-persisted `awaiting` buffer for chats migrating onto this station
+/// via `connect.take` (1:1 with Node `workspace.ts:550-607`).
+/// - `keys` maps `connect_id -> Set<chat_key>`.
+/// - While `keys` has a non-empty entry for `connect_id`, every inbound event for `connect_id`
+///   is durably appended to `<data>/replica/awaiting/<sha256(connect_id)[0..32]>.jsonl`.
+/// - When `arrived(keys)` clears the last pending chat key for `connect_id`, `awaiting.json` is
+///   updated, the `.jsonl` file is read & unlinked, and every kept event is replayed in order.
 pub struct ConnectAwaitingBuffer {
   keys : Map[String, Map[String, Bool]]
-  held : Map[String, Array[(station_connects::ChatEvent, (Bool) -> Unit)]]
+  held : Map[String, Array[station_connects::ChatEvent]]
 }
 
 pub fn ConnectAwaitingBuffer::new() -> ConnectAwaitingBuffer {
@@ -928,9 +933,9 @@ pub fn ConnectAwaitingBuffer::new() -> ConnectAwaitingBuffer {
 pub fn ConnectAwaitingBuffer::add_awaiting(
   self : ConnectAwaitingBuffer,
   connect_id : String,
-  thread_keys : Array[String],
+  chat_keys : Array[String],
 ) -> Unit {
-  if connect_id.length() == 0 || thread_keys.length() == 0 {
+  if connect_id.length() == 0 || chat_keys.length() == 0 {
     return
   }
   let set = match self.keys.get(connect_id) {
@@ -941,47 +946,172 @@ pub fn ConnectAwaitingBuffer::add_awaiting(
       m
     }
   }
-  for i in 0..<thread_keys.length() {
-    let k = thread_keys[i].trim()
+  for i in 0..<chat_keys.length() {
+    let k = chat_keys[i].trim()
     if k.length() > 0 {
       set.set(k, true)
     }
   }
 }
 
+pub fn ConnectAwaitingBuffer::has_awaiting(self : ConnectAwaitingBuffer, connect_id : String) -> Bool {
+  match self.keys.get(connect_id) {
+    Some(set) => set.length() > 0
+    None => false
+  }
+}
+
 pub fn ConnectAwaitingBuffer::is_awaiting(
   self : ConnectAwaitingBuffer,
   connect_id : String,
-  channel : String,
-  thread_ts : String,
+  _channel : String,
+  _thread_ts : String,
 ) -> Bool {
-  match self.keys.get(connect_id) {
-    Some(set) => {
-      let full_k = channel + "/" + thread_ts
-      set.contains(full_k) || set.contains(channel) || set.contains(connect_id + ":" + full_k)
+  self.has_awaiting(connect_id)
+}
+
+pub fn ConnectAwaitingBuffer::awaiting_file_path(
+  data_dir : String,
+  sep : String,
+  connect_id : String,
+) -> String {
+  let h = crypto::bytes_to_hex(crypto::sha256(connect_id.to_bytes()))
+  let h32 = if h.length() > 32 { h.slice(0, 32) } else { h }
+  nodepath::join(sep, [data_dir, "replica", "awaiting", h32 + ".jsonl"])
+}
+
+pub fn ConnectAwaitingBuffer::keep_event(
+  self : ConnectAwaitingBuffer,
+  ops_fs : Option[station_ops::OpsFs],
+  data_dir : String,
+  sep : String,
+  connect_id : String,
+  ev : station_connects::ChatEvent,
+) -> Unit {
+  match ops_fs {
+    Some(fs) if data_dir.length() > 0 => {
+      let dir = nodepath::join(sep, [data_dir, "replica", "awaiting"])
+      let _ = (fs.mkdir_p)(dir)
+      let file_path = ConnectAwaitingBuffer::awaiting_file_path(data_dir, sep, connect_id)
+      let existing = match fs.read_text(file_path) {
+        Ok(s) => s
+        Err(_) => ""
+      }
+      let line = base_codec::json_stringify(encode_wire_chat_event(ev)) + "\n"
+      let _ = (fs.write_bytes)(file_path, (existing + line).to_bytes(), 384)
+      return
     }
-    None => false
+    _ => ()
   }
+  let arr = match self.held.get(connect_id) {
+    Some(a) => a
+    None => {
+      let a : Array[station_connects::ChatEvent] = []
+      self.held.set(connect_id, a)
+      a
+    }
+  }
+  arr.push(ev)
+}
+
+pub fn ConnectAwaitingBuffer::arrived(
+  self : ConnectAwaitingBuffer,
+  ops_fs : Option[station_ops::OpsFs],
+  data_dir : String,
+  sep : String,
+  arrived_keys : Array[String],
+  on_replay : (String, station_connects::ChatEvent) -> Unit,
+) -> Int {
+  if arrived_keys.length() == 0 || self.keys.length() == 0 {
+    return 0
+  }
+  let mut replayed = 0
+  let mut dirty = false
+  let cids = self.keys.keys()
+  for ci in 0..<cids.length() {
+    let cid = cids[ci]
+    match self.keys.get(cid) {
+      Some(waiting) => {
+        for ki in 0..<arrived_keys.length() {
+          let k = arrived_keys[ki].trim()
+          if waiting.contains(k) {
+            waiting.remove(k)
+            dirty = true
+          }
+        }
+        if waiting.length() > 0 {
+          continue
+        }
+        self.keys.remove(cid)
+        dirty = true
+        let aw_json_path = if data_dir.length() > 0 { nodepath::join(sep, [data_dir, "replica", "awaiting.json"]) } else { "" }
+        match ops_fs {
+          Some(fs) if aw_json_path.length() > 0 => self.save_to_disk(fs, aw_json_path)
+          _ => ()
+        }
+        let events : Array[station_connects::ChatEvent] = []
+        match ops_fs {
+          Some(fs) if data_dir.length() > 0 => {
+            let fpath = ConnectAwaitingBuffer::awaiting_file_path(data_dir, sep, cid)
+            match fs.read_text(fpath) {
+              Ok(raw) => {
+                let _ = (fs.remove)(fpath)
+                let lines = raw.split("\n")
+                for li in 0..<lines.length() {
+                  let ln = lines[li].trim()
+                  if ln.length() == 0 { continue }
+                  match base_codec::json_parse(ln) {
+                    base_codec::JsonParseResult::Ok(j) => match parse_wire_chat_event(j) {
+                      Some(ev) => events.push(ev)
+                      None => ()
+                    }
+                    _ => ()
+                  }
+                }
+              }
+              Err(_) => ()
+            }
+          }
+          _ => ()
+        }
+        match self.held.get(cid) {
+          Some(mem_arr) => {
+            self.held.remove(cid)
+            for mi in 0..<mem_arr.length() {
+              events.push(mem_arr[mi])
+            }
+          }
+          None => ()
+        }
+        for ei in 0..<events.length() {
+          on_replay(cid, events[ei])
+          replayed = replayed + 1
+        }
+      }
+      None => ()
+    }
+  }
+  if dirty {
+    match ops_fs {
+      Some(fs) if data_dir.length() > 0 => {
+        self.save_to_disk(fs, nodepath::join(sep, [data_dir, "replica", "awaiting.json"]))
+      }
+      _ => ()
+    }
+  }
+  replayed
 }
 
 pub fn ConnectAwaitingBuffer::hold_event(
   self : ConnectAwaitingBuffer,
   connect_id : String,
-  channel : String,
-  thread_ts : String,
+  _channel : String,
+  _thread_ts : String,
   ev : station_connects::ChatEvent,
   on_done : (Bool) -> Unit,
 ) -> Unit {
-  let hk = connect_id + "\u{0000}" + channel + "/" + thread_ts
-  let arr = match self.held.get(hk) {
-    Some(a) => a
-    None => {
-      let a : Array[(station_connects::ChatEvent, (Bool) -> Unit)] = []
-      self.held.set(hk, a)
-      a
-    }
-  }
-  arr.push((ev, on_done))
+  self.keep_event(None, "", "/", connect_id, ev)
+  on_done(true)
 }
 
 pub fn ConnectAwaitingBuffer::release_and_drain(
@@ -990,26 +1120,11 @@ pub fn ConnectAwaitingBuffer::release_and_drain(
   channel : String,
   thread_ts : String,
 ) -> Array[(station_connects::ChatEvent, (Bool) -> Unit)] {
-  let full_k = channel + "/" + thread_ts
-  match self.keys.get(connect_id) {
-    Some(set) => {
-      set.remove(full_k)
-      set.remove(channel)
-      set.remove(connect_id + ":" + full_k)
-      if set.length() == 0 {
-        self.keys.remove(connect_id)
-      }
-    }
-    None => ()
-  }
-  let hk = connect_id + "\u{0000}" + full_k
-  match self.held.get(hk) {
-    Some(arr) => {
-      self.held.remove(hk)
-      arr
-    }
-    None => []
-  }
+  let out : Array[(station_connects::ChatEvent, (Bool) -> Unit)] = []
+  let _ = self.arrived(None, "", "/", [channel + "/" + thread_ts, channel, connect_id + ":" + channel + "/" + thread_ts], fn(_c, ev) {
+    out.push((ev, fn(_) { () }))
+  })
+  out
 }
 
 pub fn ConnectAwaitingBuffer::load_from_disk(
@@ -1291,41 +1406,178 @@ pub fn effective_bind_profile(profile : String, profiles : Array[String]) -> Str
   }
 }
 
-/// P1-1: Non-blocking local Slack/Feishu "working / processing" status update when a local
-/// session starts or ends a turn (zero `await_call` / zero main-loop blocking).
+pub fn station_lang_from_config(cfg_raw : base_codec::Json) -> station_ops::Lang {
+  let raw = match base_codec::json_get(cfg_raw, "lang") {
+    Some(base_codec::Json::Str(s)) if s.trim().length() > 0 => s.trim()
+    _ => match base_codec::json_get(cfg_raw, "language") {
+      Some(base_codec::Json::Str(s)) if s.trim().length() > 0 => s.trim()
+      _ => "en"
+    }
+  }
+  let lower = station_connects::str_to_lower_ascii(raw)
+  if lower == "zh-hant" || lower == "zh-tw" || lower == "zh-hk" {
+    station_ops::Lang::ZhTw
+  } else if lower == "zh" || lower.starts_with("zh-") {
+    station_ops::Lang::Zh
+  } else if lower == "ja" || lower.starts_with("ja-") {
+    station_ops::Lang::Ja
+  } else if lower == "ko" || lower.starts_with("ko-") {
+    station_ops::Lang::Ko
+  } else {
+    station_ops::Lang::En
+  }
+}
+
+/// P0-3 + P2-2: Non-blocking Slack/Feishu "working / processing" status update for BOTH local
+/// and remote connects when a session starts or ends a turn, passing real status text + `page_url`.
 pub fn notify_session_working_async(
-  core : station_whole::WholeCore,
-  connects : station_whole::ConnectsOsRuntime,
+  ctx : DaemonCtx,
+  st : WholeRuntimeState,
   session_key : String,
   status : String,
   now_ms : Int64,
 ) -> Unit {
-  let st_db = match core.store.require_open() {
+  let st_db = match st.core.store.require_open() {
     Ok(s) => s
     Err(_) => return
   }
   match st_db.db.first(
-    "SELECT ts.connect AS connect, t.surface AS surface, t.channel AS channel, t.thread_ts AS thread_ts FROM thread_sessions ts JOIN threads t ON t.id = ts.thread WHERE ts.session = ?1 AND ts.left_at IS NULL AND (t.surface LIKE 'slack:%' OR t.surface LIKE 'feishu:%') ORDER BY ts.joined_at DESC LIMIT 1",
+    "SELECT ts.connect AS connect, t.surface AS surface, t.channel AS channel, t.thread_ts AS thread_ts, s.ws AS ws FROM thread_sessions ts JOIN threads t ON t.id = ts.thread LEFT JOIN sessions s ON s.key = ts.session WHERE ts.session = ?1 AND ts.left_at IS NULL AND (t.surface LIKE 'slack:%' OR t.surface LIKE 'feishu:%') ORDER BY ts.joined_at DESC LIMIT 1",
     [base_codec::json_str(session_key)],
   ) {
     Ok(Some(row)) => {
       let cid = match row.get("connect") { Some(base_codec::Json::Str(s)) => s, _ => "" }
       let ch = match row.get("channel") { Some(base_codec::Json::Str(s)) => s, _ => "" }
       let tts = match row.get("thread_ts") { Some(base_codec::Json::Str(s)) => s, _ => "" }
-      if cid.length() > 0 && ch.length() > 0 && connects.has_connect(cid) {
-        connects.update_working_async(
+      let ws = match row.get("ws") {
+        Some(base_codec::Json::Str(s)) if s.length() > 0 => s
+        _ => st.core.config.home_workspace
+      }
+      let page_url : Option[String] = match st.core.agents.chat_link_fn {
+        Some(lfn) => {
+          let u = lfn(ws, session_key)
+          if u.length() > 0 { Some(u) } else { None }
+        }
+        None => None
+      }
+      if cid.length() == 0 || ch.length() == 0 {
+        return
+      }
+      if st.connects.has_connect(cid) {
+        st.connects.update_working_async(
           cid,
           station_connects::ThreadRef::new(ch, tts),
           if tts.length() > 0 { Some(tts) } else { None },
           status,
-          None,
+          page_url,
           now_ms,
           fn(_) { () },
         )
+      } else {
+        match st.remote_connects.get(cid) {
+          Some(rec) => {
+            let (raw_id, raw_origin) = known_of(cid, rec.station)
+            let w_args : Array[base_codec::Json] = [
+              base_codec::json_obj([
+                ("channel", base_codec::json_str(ch)),
+                ("threadTs", base_codec::json_str(tts)),
+              ]),
+              if tts.length() > 0 { base_codec::json_str(tts) } else { base_codec::json_null() },
+              base_codec::json_str(status),
+              match page_url { Some(u) => base_codec::json_str(u), None => base_codec::json_null() },
+            ]
+            let rpc_req = base_codec::json_obj([
+              ("method", base_codec::json_str("connect.call")),
+              ("workspace", base_codec::json_str(ws)),
+              (
+                "connect",
+                base_codec::json_obj([
+                  ("id", base_codec::json_str(raw_id)),
+                  ("origin", base_codec::json_str(raw_origin)),
+                ]),
+              ),
+              ("op", base_codec::json_str("working")),
+              ("args", base_codec::json_arr(w_args)),
+            ])
+            let _ = ctx.ask_peer_rpc(rec.station, ws, rpc_req, fn(_) { () })
+          }
+          None => ()
+        }
       }
     }
     _ => ()
   }
+}
+
+/// P1-2: Proactively asks workspace peers for `describe` (non-blocking) so `st.peer_describes`
+/// has real `acceptAutoChats` / `mode` / `load` for `autoStation` routing.
+pub fn refresh_peer_describes_for_workspaces(ctx : DaemonCtx, st : WholeRuntimeState, now_ms : Int64) -> Unit {
+  let here = ctx.station_key.id
+  let ms = ctx.cloud.full_memberships(now_ms.to_double() / 1000.0)
+  let asked : Map[String, Bool] = Map::new()
+  for mi in 0..<ms.length() {
+    let ws = ms[mi].workspace
+    for pi in 0..<ms[mi].peers.length() {
+      let raw_pid = match base_codec::json_get(ms[mi].peers[pi], "id") {
+        Some(base_codec::Json::Str(s)) => s
+        _ => ""
+      }
+      let pid = bare_station_id(raw_pid)
+      if pid.length() == 0 || pid == here || asked.contains(pid) {
+        continue
+      }
+      asked.set(pid, true)
+      let req = base_codec::json_obj([
+        ("method", base_codec::json_str("describe")),
+        ("workspace", base_codec::json_str(ws)),
+      ])
+      let _ = ctx.ask_peer_rpc(pid, ws, req, fn(res : Result[base_codec::Json, String]) -> Unit {
+        match res {
+          Ok(desc_j) => {
+            st.peer_describes.set(pid, desc_j)
+            let accept_auto = match base_codec::json_get(desc_j, "acceptAutoChats") { Some(base_codec::Json::Bool(b)) => b, _ => false }
+            let is_tasks = match base_codec::json_get(desc_j, "mode") { Some(base_codec::Json::Str(s)) => s == "tasks", _ => false }
+            st.copilot.auto_peers.set(pid, accept_auto && !is_tasks)
+          }
+          Err(_) => ()
+        }
+      })
+    }
+  }
+}
+
+/// P1-1: Production `arrived(keys)` hook — drains persisted `awaiting/<hash>.jsonl` events
+/// once migrating chats arrive on this station and replays them in order into `handle_connect_inbound_event`.
+pub fn notify_awaiting_chats_arrived(
+  ctx : DaemonCtx,
+  st : WholeRuntimeState,
+  arrived_keys : Array[String],
+  now_ms : Int64,
+) -> Int {
+  st.awaiting_connects.arrived(Some(ctx.ops_fs), ctx.data, ctx.sep, arrived_keys, fn(cid : String, ev : station_connects::ChatEvent) -> Unit {
+    let _ = handle_connect_inbound_event(
+      st.core,
+      st.connects,
+      st.connect_meta,
+      cid,
+      ev,
+      now_ms,
+      on_stop_session=fn(skey : String) -> Unit {
+        let _ = st.sessions_host.stop_session(ctx, st, skey)
+      },
+      on_login_code=fn(lid : String, code : String) -> Unit {
+        let _ = st.logins.send_input(lid, Some(code), None)
+      },
+      on_thread_delivered=Some(fn(tid : Int64) -> Unit {
+        st.sessions_host.notify_thread_delivered(ctx, st, tid)
+      }),
+      awaiting=Some(st.awaiting_connects),
+      awaiting_fs=Some(ctx.ops_fs),
+      awaiting_data_dir=ctx.data,
+      awaiting_sep=ctx.sep,
+      inflight_routes=Some(st.inflight_routes),
+    )
+  })
 }
 
 fn describe_connect_meta(connect_id : String, meta : ConnectMeta) -> base_codec::Json {
@@ -1506,7 +1758,11 @@ fn handle_connect_inbound_event(
   ws_roster : Array[station_connects::StationCandidate] = [],
   remote_peer_ids : Array[String] = [],
   on_route_notice : Option[(String, String, String, String) -> Unit] = None,
+  on_route_cleared : Option[(String, String, String) -> Unit] = None,
   awaiting : Option[ConnectAwaitingBuffer] = None,
+  awaiting_fs : Option[station_ops::OpsFs] = None,
+  awaiting_data_dir : String = "",
+  awaiting_sep : String = "/",
   inflight_routes : Option[Map[String, Array[(station_connects::ChatEvent, (Bool) -> Unit)]]] = None,
 ) -> Bool {
   let finish = fn(ok : Bool) -> Bool {
@@ -1532,16 +1788,13 @@ fn handle_connect_inbound_event(
     station_connects::ChatEvent::Stop(c, t, _, _) => (c, t)
     station_connects::ChatEvent::LoginCode(c, t, _, _, _) => (c, t)
   }
-  // P1-8: If this thread is awaiting migration via `connect.take`, hold the event without opening a new session.
+  // P1-1: If this connect has chats awaiting migration (`connect.take` awaiting), durably persist
+  // the event to `<data>/replica/awaiting/<hash>.jsonl` and ACK without opening a duplicate session.
   match awaiting {
     Some(aw) => {
-      if aw.is_awaiting(connect_id, ch, tts) {
-        let done_cb = match on_done {
-          Some(cb) => cb
-          None => fn(_ok : Bool) -> Unit { () }
-        }
-        aw.hold_event(connect_id, ch, tts, ev, done_cb)
-        return true
+      if aw.has_awaiting(connect_id) {
+        aw.keep_event(awaiting_fs, awaiting_data_dir, awaiting_sep, connect_id, ev)
+        return finish(true)
       }
     }
     None => ()
@@ -1596,6 +1849,10 @@ fn handle_connect_inbound_event(
             "DELETE FROM connect_threads WHERE connect = ?1 AND channel = ?2 AND thread_ts = ?3",
             [base_codec::json_str(connect_id), base_codec::json_str(ch), base_codec::json_str(tts)],
           )
+          match on_route_cleared {
+            Some(ccb) => ccb(connect_id, ch, tts)
+            None => ()
+          }
           match on_route_notice {
             Some(ncb) => ncb(connect_id, ch, tts, "stationGone:" + target_station)
             None => ()
@@ -1621,7 +1878,12 @@ fn handle_connect_inbound_event(
         describe_connect_meta(connect_id, meta),
         encode_wire_chat_event(ev),
         fn(ok : Bool) -> Unit {
-          if !ok {
+          if ok {
+            match on_route_cleared {
+              Some(ccb) => ccb(connect_id, ch, tts)
+              None => ()
+            }
+          } else {
             match on_route_notice {
               Some(ncb) => ncb(connect_id, ch, tts, "stationAway:" + target_station)
               None => ()
@@ -1769,10 +2031,13 @@ fn handle_connect_inbound_event(
           _ => ()
         }
       } else if meta.auto_station {
+        // P1-2 (1:1 with Node `workspace.ts:789-797`): In `autoStation` mode with 0 reachable
+        // opted-in stations, refuse local fallback — log + notify once and return without spawning a local session.
         match on_route_notice {
           Some(ncb) => ncb(connect_id, ch, tts, "noStationAvailable")
           None => ()
         }
+        return finish(true)
       }
     }
   }

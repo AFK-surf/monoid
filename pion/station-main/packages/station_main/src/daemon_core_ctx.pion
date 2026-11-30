@@ -536,6 +536,8 @@ pub struct DaemonRoleHooks {
   /// Roles must open exclusive primary-writer state here and call `ctx.mark_role_ready()` once
   /// ready to release `pending_handover_rpcs`.
   pub on_predecessor_gone : (DaemonCtx) -> Bool
+  /// Called when a peer `describe` RPC succeeds (e.g. peer probe), allowing roles to cache peer describe metadata.
+  pub on_peer_describe : (String, base_codec::Json) -> Unit
   /// Handle an authenticated inbound peer RPC (`sid`, `line`, `bin_opt`, `auth`, `v2_bytes`, `is_front`).
   /// Only invoked after `daemon_core` verifies `auth` via `authenticate_peer_rpc` (fail-closed).
   pub on_peer_rpc : (DaemonCtx, Int64, String, Option[Bytes], PeerAuthInfo, Bool, Bool) -> Unit

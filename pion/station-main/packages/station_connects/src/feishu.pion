@@ -1698,7 +1698,7 @@ pub fn FeishuConnector::handle_frame(
   }
 }
 
-fn feishu_ratelimit_sec(headers : Array[(String, String)]) -> Int64 {
+pub fn feishu_ratelimit_sec(headers : Array[(String, String)]) -> Int64 {
   let raw = match header_get(headers, "x-ogw-ratelimit-reset") {
     Some(v) => v
     None => {
@@ -2029,7 +2029,7 @@ pub fn FeishuConnector::post_card(
   Err("feishu send card: failed after token refresh")
 }
 
-fn feishu_is_image_name(name : String) -> Bool {
+pub fn feishu_is_image_name(name : String) -> Bool {
   let lower = str_to_lower_ascii(name)
   str_ends_with(lower, ".png")
   || str_ends_with(lower, ".jpg")
@@ -2056,7 +2056,7 @@ fn feishu_sanitize_multipart_value(raw : String) -> String {
   sb.to_string()
 }
 
-fn feishu_build_multipart(
+pub fn feishu_build_multipart(
   boundary : String,
   fields : Array[(String, String)],
   file_field : String,
@@ -2368,18 +2368,62 @@ pub fn FeishuConnector::download_file(
   Err("feishu resource: failed after token refresh")
 }
 
-/// Call a Feishu/Lark OpenAPI method using already-validated `(verb, clean_path, raw_query)` components,
-/// retrying once on token expiry. Never re-parses a raw `method` string.
-pub fn FeishuConnector::call_api_parsed(
-  self : FeishuConnector,
-  transport : ConnectTransport,
+/// Strict validation for Feishu OpenAPI paths (shared by sync `call_api_parsed` and async `feishu_api_async`):
+/// - Must start with `/open-apis/`
+/// - Must not contain authority/host injection (`://`, `//`, `@`, `\`), path traversal (`..`), or whitespace/control bytes.
+pub fn feishu_validate_api_path(clean_path : String) -> Result[Unit, String] {
+  if !str_starts_with(clean_path, "/open-apis/") {
+    return Err("feishu path must start with /open-apis/, got " + clean_path)
+  }
+  if str_contains(clean_path, "://") || str_contains(clean_path, "//") || str_contains(clean_path, "@") || str_contains(clean_path, "\\") || str_contains(clean_path, "..") {
+    return Err("feishu path contains disallowed authority or traversal sequence: " + clean_path)
+  }
+  let bs = clean_path.to_bytes()
+  for i in 0..<bs.length() {
+    let c = bs[i].to_int() & 0xFF
+    if c <= 0x20 || c == 0x7F {
+      return Err("feishu path contains whitespace or control character")
+    }
+  }
+  Ok(())
+}
+
+/// Parses `"VERB /open-apis/...[?query]"` strictly into `(verb, clean_path, raw_query)`.
+pub fn feishu_parse_api_method(method_str : String) -> Result[(String, String, String), String] {
+  let trimmed = str_trim(method_str)
+  let sp = str_index_of(trimmed, " ", 0)
+  if sp <= 0 {
+    return Err("feishu api method must be '<VERB> /open-apis/...', got " + method_str)
+  }
+  let verb = str_trim(str_slice(trimmed, 0, sp))
+  if verb != "GET" && verb != "POST" && verb != "PUT" && verb != "PATCH" && verb != "DELETE" {
+    return Err("feishu api unsupported HTTP verb: " + verb)
+  }
+  let rest = str_trim(str_slice(trimmed, sp + 1, trimmed.to_bytes().length()))
+  let q_idx = str_index_of(rest, "?", 0)
+  let (clean_path, raw_query) = if q_idx >= 0 {
+    (str_slice(rest, 0, q_idx), str_slice(rest, q_idx + 1, rest.to_bytes().length()))
+  } else {
+    (rest, "")
+  }
+  match feishu_validate_api_path(clean_path) {
+    Ok(()) => Ok((verb, clean_path, raw_query))
+    Err(e) => Err(e)
+  }
+}
+
+/// Shared pure request builder for Feishu OpenAPI calls (used by both sync `call_api_parsed`
+/// and async `feishu_api_async`). Returns `(url, req_body_opt, method_label)`.
+pub fn feishu_build_api_request(
+  base_url : String,
   verb : String,
   clean_path : String,
   raw_query : String,
   params : base_codec::Json,
-) -> Result[base_codec::Json, String] {
-  if !str_starts_with(clean_path, "/open-apis/") {
-    return Err("feishu path must start with /open-apis/, got " + clean_path)
+) -> Result[(String, Option[Bytes], String), String] {
+  match feishu_validate_api_path(clean_path) {
+    Ok(()) => ()
+    Err(e) => return Err(e)
   }
   let base_path = if raw_query.length() > 0 { clean_path + "?" + raw_query } else { clean_path }
   let method_label = verb + " " + clean_path
@@ -2429,11 +2473,28 @@ pub fn FeishuConnector::call_api_parsed(
   } else {
     ""
   }
-  let url = feishu_base_url(self.domain) + base_path + qs
+  let url = base_url + base_path + qs
   let req_body : Option[Bytes] = if verb == "GET" || verb == "HEAD" {
     None
   } else {
     Some(base_codec::json_stringify(base_codec::json_obj(body_fields)).to_bytes())
+  }
+  Ok((url, req_body, method_label))
+}
+
+/// Call a Feishu/Lark OpenAPI method using already-validated `(verb, clean_path, raw_query)` components,
+/// retrying once on token expiry. Never re-parses a raw `method` string.
+pub fn FeishuConnector::call_api_parsed(
+  self : FeishuConnector,
+  transport : ConnectTransport,
+  verb : String,
+  clean_path : String,
+  raw_query : String,
+  params : base_codec::Json,
+) -> Result[base_codec::Json, String] {
+  let (url, req_body, method_label) = match feishu_build_api_request(feishu_base_url(self.domain), verb, clean_path, raw_query, params) {
+    Ok(v) => v
+    Err(e) => return Err(e)
   }
   for attempt in 0..<2 {
     let tok = match self.tokens.get_or_refresh(transport) {
@@ -3604,6 +3665,52 @@ pub fn FeishuConnector::mark_status_spoke(self : FeishuConnector, thread : Threa
 
 pub fn FeishuConnector::get_status_card(self : FeishuConnector, thread : ThreadRef) -> Option[FeishuStatusCard] {
   self.status_cards.get(thread.channel + "/" + thread.thread_ts)
+}
+
+pub fn FeishuConnector::take_status_card_by_key(self : FeishuConnector, key : String) -> Option[FeishuStatusCard] {
+  let out = self.status_cards.get(key)
+  if out.is_some() {
+    self.status_cards.remove(key)
+  }
+  out
+}
+
+pub fn FeishuConnector::put_status_card_by_key(self : FeishuConnector, key : String, card : FeishuStatusCard) -> Unit {
+  self.store_status_card(key, card)
+}
+
+pub fn FeishuConnector::take_spoke_flag(self : FeishuConnector, key : String) -> Bool {
+  let had = self.spoke_threads.contains(key)
+  self.spoke_threads.remove(key)
+  had
+}
+
+pub fn FeishuConnector::clear_spoke_flag(self : FeishuConnector, key : String) -> Unit {
+  self.spoke_threads.remove(key)
+}
+
+pub fn FeishuConnector::cached_person(self : FeishuConnector, user_id : String) -> Option[(String, String)] {
+  self.person_cache.get(str_trim(user_id))
+}
+
+pub fn FeishuConnector::cache_person(self : FeishuConnector, user_id : String, name : String, email : String) -> Unit {
+  let uid = str_trim(user_id)
+  if uid == "" || name == "" {
+    return
+  }
+  if !self.person_cache.contains(uid) {
+    self.person_cache_order.push(uid)
+    if self.person_cache_order.length() > 500 {
+      let oldest = self.person_cache_order[0]
+      let rest : Array[String] = []
+      for i in 1..<self.person_cache_order.length() {
+        rest.push(self.person_cache_order[i])
+      }
+      self.person_cache_order = rest
+      self.person_cache.remove(oldest)
+    }
+  }
+  self.person_cache.set(uid, (name, email))
 }
 
 /// Opens, updates, or finishes a Feishu CardKit status card for `thread`, falling back to

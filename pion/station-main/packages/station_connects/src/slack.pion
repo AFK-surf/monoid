@@ -1685,7 +1685,11 @@ pub fn SlackConnector::edit_message(
   }
 }
 
-fn SlackConnector::mark_card_answered(self : SlackConnector, ts : String) -> Bool {
+pub fn SlackConnector::is_card_answered(self : SlackConnector, ts : String) -> Bool {
+  self.answered_cards.contains(ts)
+}
+
+pub fn SlackConnector::mark_card_answered(self : SlackConnector, ts : String) -> Bool {
   if self.answered_cards.contains(ts) {
     return false
   }
@@ -1798,6 +1802,78 @@ pub fn SlackConnector::update_stands_at(
       }
     }
   }
+}
+
+pub fn SlackConnector::get_stands_ts(self : SlackConnector, key : String) -> Option[String] {
+  self.stands_ts.get(key)
+}
+
+pub fn SlackConnector::remove_stands_ts(self : SlackConnector, key : String) -> Unit {
+  self.stands_ts.remove(key)
+}
+
+pub fn SlackConnector::set_stands_ts(self : SlackConnector, key : String, ts : String) -> Unit {
+  if !self.stands_ts.contains(key) {
+    self.stands_order.push(key)
+    if self.stands_order.length() > 500 {
+      let oldest = self.stands_order[0]
+      let rest : Array[String] = []
+      for i in 1..<self.stands_order.length() {
+        rest.push(self.stands_order[i])
+      }
+      self.stands_order = rest
+      self.stands_ts.remove(oldest)
+    }
+  }
+  self.stands_ts.set(key, ts)
+}
+
+pub fn SlackConnector::cached_person(self : SlackConnector, user_id : String) -> Option[(String, String)] {
+  self.user_cache.get(str_trim(user_id))
+}
+
+pub fn SlackConnector::cache_person(self : SlackConnector, user_id : String, name : String, email : String) -> Unit {
+  let uid = str_trim(user_id)
+  if uid == "" || name == "" {
+    return
+  }
+  if !self.user_cache.contains(uid) {
+    self.user_cache_order.push(uid)
+    if self.user_cache_order.length() > 500 {
+      let oldest = self.user_cache_order[0]
+      let rest : Array[String] = []
+      for i in 1..<self.user_cache_order.length() {
+        rest.push(self.user_cache_order[i])
+      }
+      self.user_cache_order = rest
+      self.user_cache.remove(oldest)
+    }
+  }
+  self.user_cache.set(uid, (name, email))
+}
+
+pub fn SlackConnector::cached_channel(self : SlackConnector, channel_id : String) -> Option[String] {
+  self.channel_cache.get(str_trim(channel_id))
+}
+
+pub fn SlackConnector::cache_channel(self : SlackConnector, channel_id : String, name : String) -> Unit {
+  let cid = str_trim(channel_id)
+  if cid == "" || name == "" {
+    return
+  }
+  if !self.channel_cache.contains(cid) {
+    self.channel_cache_order.push(cid)
+    if self.channel_cache_order.length() > 500 {
+      let oldest = self.channel_cache_order[0]
+      let rest : Array[String] = []
+      for i in 1..<self.channel_cache_order.length() {
+        rest.push(self.channel_cache_order[i])
+      }
+      self.channel_cache_order = rest
+      self.channel_cache.remove(oldest)
+    }
+  }
+  self.channel_cache.set(cid, name)
 }
 
 /// Resolves a Slack user's `(name, email)` via `users.info` with a bounded 500-entry FIFO cache

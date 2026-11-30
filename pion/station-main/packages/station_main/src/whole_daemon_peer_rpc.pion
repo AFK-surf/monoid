@@ -166,7 +166,19 @@ fn WholeDaemonRuntime::on_peer_rpc(self : WholeDaemonRuntime, ctx : DaemonCtx, s
       }
       if method == "share.autoChats" || method == "share.copilotInvalidate" {
         if method == "share.autoChats" {
-          st.copilot.auto_peers.set(auth.remote_id, json_bool_field(req, "acceptAutoChats") && !json_bool_field(req, "tasksOnly"))
+          let accept_auto = json_bool_field(req, "acceptAutoChats")
+          let tasks_only = json_bool_field(req, "tasksOnly")
+          st.copilot.auto_peers.set(auth.remote_id, accept_auto && !tasks_only)
+          let pid = bare_station_id(auth.remote_id)
+          if pid.length() > 0 && !st.peer_describes.contains(pid) {
+            st.peer_describes.set(
+              pid,
+              base_codec::json_obj([
+                ("acceptAutoChats", base_codec::json_bool(accept_auto)),
+                ("mode", base_codec::json_str(if tasks_only { "tasks" } else { "whole" })),
+              ]),
+            )
+          }
           copilot_recheck_recipients(ctx, st)
         } else { st.copilot.forget(auth.remote_id, json_str_field(req, "id")) }
         let answer = base_codec::json_obj([("heard", base_codec::json_bool(true))])

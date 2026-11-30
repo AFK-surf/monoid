@@ -111,6 +111,20 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
     validate_mode: fn(data : String, ops_fs : station_ops::OpsFs, cloud : station_cloud::CloudStore, now_secs : Double, sep : String) -> Result[Unit, String] { rt.validate_mode(data, ops_fs, cloud, now_secs, sep) },
     on_init: fn(ctx : DaemonCtx) -> Result[Unit, String] { rt.on_init(ctx) },
     on_predecessor_gone: fn(ctx : DaemonCtx) -> Bool { rt.on_predecessor_gone(ctx) },
+    on_peer_describe: fn(peer : String, desc : base_codec::Json) -> Unit {
+      match rt.state_opt {
+        Some(st) => {
+          let pid = bare_station_id(peer)
+          if pid.length() > 0 {
+            st.peer_describes.set(pid, desc)
+            let accept_auto = match base_codec::json_get(desc, "acceptAutoChats") { Some(base_codec::Json::Bool(b)) => b, _ => false }
+            let is_tasks = match base_codec::json_get(desc, "mode") { Some(base_codec::Json::Str(s)) => s == "tasks", _ => false }
+            st.copilot.auto_peers.set(pid, accept_auto && !is_tasks)
+          }
+        }
+        None => ()
+      }
+    },
     on_peer_rpc: fn(ctx : DaemonCtx, sid : Int64, line : String, bin_opt : Option[Bytes], auth : PeerAuthInfo, v2_bytes : Bool, is_front : Bool) -> Unit { rt.on_peer_rpc(ctx, sid, line, bin_opt, auth, v2_bytes, is_front) },
     on_stream_start: fn(ctx : DaemonCtx, sid : Int64, _line : String, auth : PeerAuthInfo, _v2_bytes : Bool) -> StreamStartAction { rt.on_stream_start(ctx, sid, _line, auth, _v2_bytes) },
     on_stream_chunk: fn(_ctx : DaemonCtx, sid : Int64, chunk : Bytes) -> Result[Unit, String] { rt.on_stream_chunk(_ctx, sid, chunk) },
