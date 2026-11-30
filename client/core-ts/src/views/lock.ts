@@ -2369,8 +2369,7 @@ export function tellStations(inner: Inner, sub: string, chain: Entry[]): void {
 /// face to face), and what a read of them all hears of each that refuses it (`personalStations`), its own word, never
 /// another station's.
 const refusedChains = new WeakMap<Inner, Map<string, Map<string, Entry[][]>>>();
-/// `station`: the one that refused, which is all the person's stations where no other of theirs was seen lately (as
-/// `personalStations` `freshAnswered` counts them): its word then is what a read of them all would hear.
+/// `station`: the one that refused: what it told is its word (`personalStations` `words`).
 function heardRefused(inner: Inner, ws: string, person: unknown, station: string): void {
   const sub = inner.workspaces.owner(ws);
   if (sub === null || !Array.isArray(person)) return;
@@ -2380,23 +2379,20 @@ function heardRefused(inner: Inner, ws: string, person: unknown, station: string
   let of = m.get(sub);
   if (!of) m.set(sub, (of = new Map()));
   of.set(station, chains);
-  inner.runner.fork(Effect.ignore(inner.adb.personal().heardFrom(sub, chains, onlyStationOf(inner, sub, station)), { log: "Unhandled", message: "personal lock heard of a refusal" }));
+  said(inner, sub, `${ws}/${station}`, chains);
+  inner.runner.fork(Effect.ignore(inner.adb.personal().heardFrom(sub, chains), { log: "Unhandled", message: "personal lock heard of a refusal" }));
 }
 
-/// Whether `station` is every station of `sub`'s seen in SEEN_SECS (`personalStations` `freshAnswered`'s count): one a
-/// list held names, and none other seen lately (no list held: not known, so no).
-function onlyStationOf(inner: Inner, sub: string, station: string): boolean {
-  const at = now(inner);
-  let named = false;
-  for (const [ws, owner] of inner.workspaces.owned()) {
-    if (owner !== sub) continue;
-    for (const s of arr(get(view(inner, ws), "stations"))) {
-      if (typeof s?.id !== "string") continue;
-      if (s.id === station) named = true;
-      else if (typeof s.last_seen === "number" && at - s.last_seen <= SEEN_SECS) return false;
-    }
-  }
-  return named;
+/// What each station of a person's said last of their own lock this run, its own word, by its address (a station of
+/// several workspaces is asked in each): an answer to a read of it, or a refusal of this device telling the chains it
+/// keeps (one telling none says nothing). Per core.
+const wordsOf = new WeakMap<Inner, Map<string, Map<string, Entry[][]>>>();
+function said(inner: Inner, sub: string, address: string, chains: Entry[][]): void {
+  let m = wordsOf.get(inner);
+  if (m === undefined) wordsOf.set(inner, (m = new Map()));
+  let of = m.get(sub);
+  if (of === undefined) m.set(sub, (of = new Map()));
+  of.set(address, chains);
 }
 
 /// The last entries of the lock a station refusing this device told, as they go on from an entry of the lock held here
@@ -2577,6 +2573,7 @@ export function personalStations(inner: Inner): NonNullable<PersonalEnv["station
         }
         last.set(at.toString(), has);
         for (const h of has) shown.add(h);
+        said(inner, sub, at.toString(), arr(get(answer, "chains")).map((c) => arr(get(c, "entries")) as Entry[]));
       });
       const ask = (at: StationAddr) => {
         const noted = Effect.sync(() => {
@@ -2621,6 +2618,22 @@ export function personalStations(inner: Inner): NonNullable<PersonalEnv["station
     },
     answered,
     freshAnswered: (sub) => freshAnsweredOf.get(inner)?.get(sub) === true,
+    words: (sub) => {
+      const at = now(inner);
+      const required = new Set<string>();
+      for (const [ws, owner] of inner.workspaces.owned()) {
+        if (owner !== sub) continue;
+        for (const s of arr(get(view(inner, ws), "stations"))) {
+          if (typeof s?.id === "string" && typeof s.last_seen === "number" && at - s.last_seen <= SEEN_SECS) required.add(s.id);
+        }
+      }
+      const said = new Map<string, Entry[][]>();
+      for (const [address, chains] of wordsOf.get(inner)?.get(sub) ?? []) {
+        const id = address.slice(address.lastIndexOf("/") + 1);
+        said.set(id, [...(said.get(id) ?? []), ...chains]);
+      }
+      return { required: [...required], said };
+    },
     bringBatch: (sub, chain, within) => {
       const asked = personStations(inner, sub);
       const answering = answersOf(

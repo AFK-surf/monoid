@@ -45,13 +45,15 @@ function cloud() {
 /// meanwhile, answered first), once.
 function stations() {
   const kept = new Map<string, Entry[]>();
-  const say = { up: true, read: 0, brought: 0, at: [] as (string | undefined)[], taking: null as (() => Effect.Effect<void, CoreError>) | null };
+  const say = { up: true, read: 0, brought: 0, at: [] as (string | undefined)[], taking: null as (() => Effect.Effect<void, CoreError>) | null, said: null as Entry[][] | null };
   const root = (c: Entry[]) => JSON.stringify(c[0]);
   return {
     kept,
     say,
     env: {
-      read: (_sub: string, at?: string) => Effect.sync(() => (say.read++, say.at.push(at), say.up ? [...kept.values()] : null)),
+      // (what it answers is its word, views/lock.ts `personalStations` `words`)
+      read: (_sub: string, at?: string) => Effect.sync(() => (say.read++, say.at.push(at), say.up ? (say.said = [...kept.values()]) : null)),
+      words: (_sub: string) => ({ required: ["st"], said: new Map(say.said === null ? [] : [["st", say.said]]) }),
       // (each of them answered the last read: all reached or none, `up`)
       answered: (_sub: string) => say.up,
       bring: (_sub: string, chain: Entry[]) =>
@@ -910,10 +912,11 @@ function both(x: ReturnType<typeof stations>, y: ReturnType<typeof stations>) {
   const up = () => [x, y].filter((s) => s.say.up);
   return {
     env: {
-      read: (_sub: string, _at?: string) => Effect.sync(() => (up().length === 0 ? null : up().flatMap((s) => [...s.kept.values()]))),
+      read: (_sub: string, _at?: string) => Effect.sync(() => (up().length === 0 ? null : up().flatMap((s) => (s.say.said = [...s.kept.values()])))),
       bring: (sub: string, chain: Entry[]) =>
         Effect.map(Effect.all(up().map((s) => Effect.orElseSucceed(s.env.bring(sub, chain), () => null))), (took) => (took.some((n) => n === 1) ? took.filter((n) => n === 1).length : null)),
       answered: (_sub: string) => x.say.up && y.say.up,
+      words: (_sub: string) => ({ required: ["x", "y"], said: new Map([["x", x.say.said], ["y", y.say.said]].filter(([, w]) => w !== null) as [string, Entry[][]][]) }),
     },
   } as unknown as ReturnType<typeof stations>;
 }
@@ -1463,73 +1466,6 @@ test("a genesis the stations do not take and the cloud never answers gives up th
   }
 });
 
-test("a refusal that tells another lock in place of the one pinned: all the stations read, once at a time and only for a lock the last read did not hear, never as a refusal of that read asks", async () => {
-  const stX = stations();
-  const stY = stations();
-  const two = both(stX, stY);
-  // (`refusing`: a station refusing each read, telling the lock it returns, which the read hears among the others, as
-  // views/lock.ts `personalStations` merges a refusal's chains into its read)
-  const reads = { n: 0, refusing: null as (() => Entry[]) | null };
-  const at = { env: { ...two.env, read: (sub: string, only?: string) => Effect.suspend(() => {
-    if (only === undefined) reads.n++;
-    const told = reads.refusing?.() ?? null;
-    if (told !== null) a.runner.fork(a.lock.heardFrom(SUB, [told]));
-    return Effect.map(two.env.read(sub, only), (kept) => (told === null ? kept : [...(kept ?? []), told]));
-  }) } } as unknown as ReturnType<typeof stations>;
-  const a = device(cloud(), "a", at);
-  try {
-    await a.runner.run(a.lock.signGrant(SUB, body(), "why"));
-    const others = [await beganBy("m"), await beganBy("n"), await beganBy("o")];
-    // Each read of them all refused by a station telling yet another lock: no read more for those.
-    let i = 0;
-    reads.refusing = () => others[i++ % others.length]!;
-    reads.n = 0;
-    await a.runner.run(a.lock.heardFrom(SUB, [others[0]!]));
-    await a.host.time.pass(100);
-    assert.ok(reads.n <= 2, `bounded: ${reads.n} reads`);
-    reads.refusing = null;
-    assert.equal(a.lock.standing(SUB), "member");
-    // The lock begun anew where every station keeps it, X asleep at the first refusal's read: not decided yet.
-    const g = others[0]!;
-    for (const s of [stX, stY]) {
-      s.kept.clear();
-      s.kept.set(JSON.stringify(g[0]), g);
-    }
-    stX.say.up = false;
-    await a.runner.run(a.lock.heardFrom(SUB, [g]));
-    assert.equal(a.lock.standing(SUB), "member", "not every station answered");
-    // X back: the next read of them all says the lock was begun anew.
-    stX.say.up = true;
-    await a.runner.run(a.lock.refresh(SUB));
-    assert.equal(a.lock.standing(SUB), "replaced");
-  } finally {
-    a.runner.shutdown();
-  }
-});
-
-test("a refusal of the person's only station decides by itself only where the latest read of them all heard none keep the lock pinned", async () => {
-  const st = stations();
-  const a = device(cloud(), "a", st);
-  try {
-    await a.runner.run(a.lock.signGrant(SUB, body(), "why"));
-    const lockA = a.lock.entries(SUB);
-    const g = await beganBy("g");
-    // The station keeps both (as one workspace of theirs still serves the one pinned): its refusal elsewhere tells G alone.
-    st.kept.set(JSON.stringify(g[0]), g);
-    await a.runner.run(a.lock.refresh(SUB));
-    await a.runner.run(a.lock.heardFrom(SUB, [g], true));
-    assert.equal(a.lock.standing(SUB), "member", "the latest read heard the pinned lock kept");
-    // (another read of them all since, as the lock is read: the station kept both still)
-    await a.runner.run(a.lock.refresh(SUB));
-    // Reset, it keeps G alone now; the latest read heard the pinned one: its refusal has it read again, and says so.
-    st.kept.delete(JSON.stringify(lockA[0]));
-    await a.runner.run(a.lock.heardFrom(SUB, [g], true));
-    assert.equal(a.lock.standing(SUB), "replaced");
-  } finally {
-    a.runner.shutdown();
-  }
-});
-
 test("with none pinned, a read of one station keeping nothing, begun after a read of them all, does not undo the lock that read found", async () => {
   const lock = await beganBy("a");
   const st = heldReads([]);
@@ -1544,26 +1480,6 @@ test("with none pinned, a read of one station keeping nothing, begun after a rea
     assert.equal(p.lock.standing(SUB), "outside", "the lock the read of them all found");
   } finally {
     p.runner.shutdown();
-  }
-});
-
-test("a read of one station alone keeping only another lock has them all read: begun anew where they all keep it", async () => {
-  const stX = stations();
-  const stY = stations();
-  const a = device(cloud(), "a", both(stX, stY));
-  try {
-    await a.runner.run(a.lock.signGrant(SUB, body(), "why"));
-    // `stillfail lock reset` and a lock begun again elsewhere: every station keeps G alone.
-    const g = await beganBy("g");
-    for (const s of [stX, stY]) {
-      s.kept.clear();
-      s.kept.set(JSON.stringify(g[0]), g);
-    }
-    await a.runner.run(a.lock.refresh(SUB, STATION));
-    await a.host.time.pass(10);
-    assert.equal(a.lock.standing(SUB), "replaced");
-  } finally {
-    a.runner.shutdown();
   }
 });
 
@@ -1631,5 +1547,62 @@ test("a lock of theirs heard while the person is asked to begin one: none begun,
     assert.equal(p.lock.standing(SUB), "outside", "F, which it may ask to join");
   } finally {
     p.runner.shutdown();
+  }
+});
+
+test("each station by its own latest word: one that said the pinned lock keeps the device on it while asleep; once every one says another lock, it was begun anew, read of one of them alone or refused", async () => {
+  // (two stations, each read alone or with the other, each answer its word)
+  const st = { x: stations(), y: stations() };
+  const up = { x: true, y: true };
+  const ask = (k: "x" | "y") => (up[k] ? (st[k].say.said = [...st[k].kept.values()]) : null);
+  const at = {
+    env: {
+      read: (_sub: string, only?: string) => Effect.sync(() => {
+        const keys = only === undefined ? (["x", "y"] as const) : ([only as "x" | "y"] as const);
+        const answers = keys.map(ask).filter((a): a is Entry[][] => a !== null);
+        return answers.length === 0 ? null : answers.flat();
+      }),
+      bring: (sub: string, chain: Entry[]) => Effect.map(Effect.all((["x", "y"] as const).filter((k) => up[k]).map((k) => Effect.orElseSucceed(st[k].env.bring(sub, chain), () => null))), (took) => (took.some((n) => n === 1) ? 1 : null)),
+      answered: () => up.x && up.y,
+      words: () => ({ required: ["x", "y"], said: new Map((["x", "y"] as const).flatMap((k) => (st[k].say.said === null ? [] : [[k, st[k].say.said] as [string, Entry[][]]]))) }),
+    },
+  } as unknown as ReturnType<typeof stations>;
+  const a = device(cloud(), "a", at);
+  try {
+    await a.runner.run(a.lock.signGrant(SUB, body(), "why"));
+    // `stillfail lock reset` and a lock begun again elsewhere: both keep G alone; Y asleep, its word still the old lock.
+    const g = await beganBy("g");
+    for (const k of ["x", "y"] as const) {
+      st[k].kept.clear();
+      st[k].kept.set(JSON.stringify(g[0]), g);
+    }
+    up.y = false;
+    await a.runner.run(a.lock.refresh(SUB, "x"));
+    await a.runner.run(a.lock.refresh(SUB));
+    assert.equal(a.lock.standing(SUB), "member", "Y said the pinned lock last");
+    // Y awake, read of it alone: every station's word now another lock.
+    up.y = true;
+    await a.runner.run(a.lock.refresh(SUB, "y"));
+    assert.equal(a.lock.standing(SUB), "replaced");
+  } finally {
+    a.runner.shutdown();
+  }
+});
+
+test("one station that answers keeping nothing and another serving a foreign lock do not make a pinned device `replaced`", async () => {
+  const stX = stations();
+  const stY = stations();
+  const a = device(cloud(), "a", both(stX, stY));
+  try {
+    await a.runner.run(a.lock.signGrant(SUB, body(), "why"));
+    // X reset and empty; Y (hostile) serves a forged lock alone.
+    stX.kept.clear();
+    stY.kept.clear();
+    const forged = await beganBy("m");
+    stY.kept.set(JSON.stringify(forged[0]), forged);
+    await a.runner.run(a.lock.refresh(SUB));
+    assert.equal(a.lock.standing(SUB), "member");
+  } finally {
+    a.runner.shutdown();
   }
 });

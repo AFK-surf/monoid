@@ -370,6 +370,10 @@ export type PersonalEnv = {
     carry?: (sub: string, chain: Entry[]) => void;
     /// The names of the person's stations, as their workspaces' views name them: what a pending entry waits for.
     names?: (sub: string) => string[];
+    /// What each station of the person's last said of their lock this run, its own word (a read of it answered, or a
+    /// refusal of this device telling the chains it keeps), by station: every address of it together; and the stations
+    /// that may keep it (`required`: those seen lately; none listed, those that said something). `#seenBeside`.
+    words?: (sub: string) => { required: readonly string[]; said: ReadonlyMap<string, readonly Entry[][]> };
   };
   /// A wait of ASKED_MS for a call a person waits on (views/lock.ts `asked`); none, the calls wait as long as the
   /// stations and the cloud take.
@@ -388,8 +392,8 @@ export type Statements = (after: readonly Entry[]) => { bodies: unknown[]; shown
 
 /// Where a chain `PersonalLock` `#heard` takes came from: `chains`, all a read of the stations kept, or a refusal told
 /// (null: the cloud's); `n`, the read's number as it began (`#heardNo`); `no`, of a read of them all, its number
-/// (`#readNo`), and `fresh`, whether every one that may keep the lock answered it.
-type Heard = { readonly chains: readonly Entry[][] | null; readonly n: number; readonly no: number | null; readonly fresh: boolean };
+/// (`#readNo`).
+type Heard = { readonly chains: readonly Entry[][] | null; readonly n: number; readonly no: number | null };
 
 /// What a read made within a call's wait brings past it (`refresh`): nothing yet.
 const LATE = Symbol("late");
@@ -397,8 +401,8 @@ const LATE = Symbol("late");
 /// What the latest read of all of a person's stations heard of their lock (`PersonalLock` `heardNone`): its number,
 /// and whether every station that may keep it answered keeping none of it (`heardNone`), or those that answered did
 /// (`keptNone`); whether every one that may keep it answered (`fresh`), and the roots of the chains they kept, holding
-/// or not, but those this device left (`roots`), which the cloud said where none of them answered (`cloud`).
-export type LockRead = { readonly no: number; readonly heardNone: boolean; readonly keptNone: boolean; readonly fresh: boolean; readonly roots: readonly string[]; readonly cloud: boolean };
+/// or not, but those this device left (`roots`).
+export type LockRead = { readonly no: number; readonly heardNone: boolean; readonly keptNone: boolean; readonly fresh: boolean; readonly roots: readonly string[] };
 
 /// The root of a chain a station or the cloud keeps: the hash of its first entry, or of none that is one ("": a chain
 /// that is no lock of anyone's, still kept).
@@ -494,12 +498,6 @@ export class PersonalLock {
   /// Of each person, the root a genesis this device signs now goes in place of (null: none pinned), from its turn
   /// until it is pinned or failed (`#beginHere`): reads meanwhile decide nothing (`#heard`), it decides.
   readonly #beginning = new Map<string, string | null>();
-  /// The people whose stations are being read for a refusal that told another lock in place of the one pinned
-  /// (`heardFrom`): one such read at a time.
-  readonly #rereading = new Set<string>();
-  /// Of each person, the number of the read of them all made for such a refusal (`heardFrom`): none more for one heard
-  /// after it, till another read of them all.
-  readonly #rereadAt = new Map<string, number>();
   /// Of each person, a genesis of this device's not known taken nor refused (`#beginHere`): the number of the read of
   /// them all begun last as it failed.
   readonly #doubted = new Map<string, number>();
@@ -719,11 +717,9 @@ export class PersonalLock {
           this.#freshAnswered.set(sub, stations.freshAnswered?.(sub) ?? stations.answered?.(sub) ?? false);
           this.#recordCandidates(sub, chains, at === undefined);
           const { chain, more } = this.#best(sub, chains);
-          yield* this.#heard(sub, chain, more, { chains, n, no, fresh: this.#freshAnswered.get(sub) === true });
-          // (a read of one station alone keeping another lock and not the one pinned: them all read, as for a refusal)
-          if (at !== undefined) this.#env.runner.fork(this.#readAllFor(sub, chains, false));
+          yield* this.#heard(sub, chain, more, { chains, n, no });
           stations.carry?.(sub, this.#pinned.get(sub) ?? []);
-          if (no !== null) made = this.#heardOf(sub, no, chains, this.#freshAnswered.get(sub) === true, false);
+          if (no !== null) made = this.#heardOf(sub, no, chains, this.#freshAnswered.get(sub) === true);
         }
         return chains !== null;
       }));
@@ -732,9 +728,9 @@ export class PersonalLock {
         const said = (yield* env.cloud(sub, "GET", PATH, null)) as { entries?: Entry[] } | null;
         const entries = Array.isArray(said?.entries) ? said.entries : [];
         if (entries.length > 0) this.#recordCandidates(sub, [entries], false);
-        yield* this.#heard(sub, entries, [], { chains: null, n, no, fresh: true });
+        yield* this.#heard(sub, entries, [], { chains: null, n, no });
         // (none of them answered, or there are none: older stations only, the cloud's word as before)
-        if (no !== null) made = this.#heardOf(sub, no, [entries], true, true);
+        if (no !== null) made = this.#heardOf(sub, no, [entries], true);
       }));
       return made;
     });
@@ -745,10 +741,10 @@ export class PersonalLock {
   /// A chain kept, holding or not, is not none (2026-11-30: a new phone read `{chains: []}` of a station while the one
   /// keeping the lock its person's desktop had begun was offline, took it for none, and began a second one as its vault
   /// was turned on, which the stations then never went by).
-  #heardOf(sub: string, no: number, chains: readonly Entry[][], fresh: boolean, cloud: boolean): LockRead {
+  #heardOf(sub: string, no: number, chains: readonly Entry[][], fresh: boolean): LockRead {
     const roots = [...new Set(chains.flatMap((c) => (c.length === 0 || this.#isLeft(sub, c) ? [] : [rootOf(c)])))];
     const none = (this.#pinned.get(sub)?.length ?? 0) === 0 && roots.length === 0;
-    const read: LockRead = { no, heardNone: none && fresh, keptNone: none, fresh, roots, cloud };
+    const read: LockRead = { no, heardNone: none && fresh, keptNone: none, fresh, roots };
     if (this.#readNo.get(sub) === no) this.#lastRead.set(sub, read);
     return read;
   }
@@ -777,55 +773,12 @@ export class PersonalLock {
   }
 
   /// The chains a station told (refusing this device): taken as a read of them is, once what is pinned here was read
-  /// (before, the next read takes them: the stations' refusals are what it reads then). Told another lock in place of
-  /// the one pinned, it is one station's word (`#seenBeside`): its word decides only where that station is every station
-  /// of the person's that may keep the lock (`only`) and the latest read of them all, done, heard none keep the one
-  /// pinned; else all of them are read now (their refusals their answers there) where it told a lock the latest read
-  /// of them all did not hear, one such read at a time: a refusal of that read is heard in it, and asks no other.
-  heardFrom(sub: string, chains: Entry[][], only = false): Effect.Effect<void, CoreError> {
+  /// (before, the next read takes them: the stations' refusals are what it reads then).
+  heardFrom(sub: string, chains: Entry[][]): Effect.Effect<void, CoreError> {
     if (chains.length === 0 || !this.#loaded.has(sub)) return Effect.void;
     this.#recordCandidates(sub, chains, false);
     const { chain, more } = this.#best(sub, chains);
-    return Effect.andThen(this.#heard(sub, chain, more, { chains, n: this.#nextHeard(sub), no: null, fresh: false }), this.#readAllFor(sub, chains, only));
-  }
-
-  /// What one station said (`told`: refusing this device, or answering a read of it alone) where it kept another lock and
-  /// not the one pinned: decided by its word only where it is the only one (`only`, `heardFrom`) and the latest read of
-  /// them all heard none keep the one pinned; else all of them read, once after each read of them all (not where the
-  /// latest read is the one read for this, whose own refusals it heard) and, for a station not the only one, only for a
-  /// lock that read did not hear. The cloud's word, where none of them answered, is none of theirs.
-  #readAllFor(sub: string, chains: readonly Entry[][], only: boolean): Effect.Effect<void> {
-    return Effect.suspend(() => {
-      const told = chains.filter((c) => c.length > 0 && !this.#isLeft(sub, c));
-      const kept = (): readonly string[] | null => {
-        const last = this.#lastRead.get(sub);
-        return last === undefined || last.no !== this.#readNo.get(sub) ? null : last.cloud ? [] : last.roots;
-      };
-      const other = () => {
-        const root = this.root(sub);
-        return root !== null && told.length > 0 && !told.some((c) => rootOf(c) === root);
-      };
-      const whole = () => {
-        const k = kept();
-        if (!only || !other() || k === null || k.includes(this.root(sub)!)) return false;
-        const was = this.#stands(sub);
-        this.#seenBeside(sub, { chains: told, n: this.#nextHeard(sub), no: this.#readNo.get(sub) ?? 0, fresh: true });
-        if (this.#stands(sub) !== was) this.#env.changed();
-        return true;
-      };
-      if (!other() || whole() || this.#rereading.has(sub)) return Effect.void;
-      const k = kept();
-      if (k !== null && this.#rereadAt.get(sub) === this.#readNo.get(sub)) return Effect.void;
-      if (!only && k !== null && told.every((c) => k.includes(rootOf(c)))) return Effect.void;
-      this.#rereading.add(sub);
-      return Effect.ensuring(
-        Effect.andThen(Effect.ignore(this.refresh(sub)), Effect.sync(() => void whole())),
-        Effect.sync(() => {
-          this.#rereading.delete(sub);
-          this.#rereadAt.set(sub, this.#readNo.get(sub) ?? 0);
-        }),
-      );
-    });
+    return this.#heard(sub, chain, more, { chains, n: this.#nextHeard(sub), no: null });
   }
 
   /// The number of a read of `sub`'s lock begun now (`#heardNo`).
@@ -1088,24 +1041,39 @@ export class PersonalLock {
     });
   }
 
-  /// Beside the chain pinned, what a read of the stations (`from`; the cloud's, none) says of another lock of the
-  /// person's (`#seen`, `replaced`): anyone can sign a genesis and any station or the cloud can serve one, and only the
-  /// signatures of the devices on a lock decide, so a chain of another genesis is no word of theirs. It is taken only
-  /// where the stations the person goes by keep it in place of the one pinned: the latest read of them all (`no`), every
-  /// station that may keep the lock answering (`fresh`), none keeping the one pinned (as after `stillfail lock reset`
-  /// and a lock begun again elsewhere). A station that keeps the one pinned says it is not (`#seen` let go of); a read
-  /// of one station, a refusal told, a read not answered by them all, or the cloud's, says nothing more.
+  /// Beside the chain pinned, what the person's stations say of another lock of theirs (`#seen`, `replaced`), each by
+  /// its own latest word this run (`stations.words`: a read of it answered, or a refusal of this device telling what it
+  /// keeps), whatever station spoke now (`from`; the cloud's, never). Anyone can sign a genesis and any station or the
+  /// cloud can serve one, and only the signatures of the devices on a lock decide, so one station's word is no word of
+  /// theirs: `replaced` only where every station that may keep the lock said it keeps a lock of another genesis that
+  /// holds and none said it keeps the one pinned (as after `stillfail lock reset` and a lock begun again elsewhere).
+  /// One that keeps the one pinned says it was not; one that said nothing yet, or keeps nothing, decides nothing.
   #seenBeside(sub: string, from: Heard): void {
     const pinned = this.#pinned.get(sub) ?? [];
-    if (from.chains === null || pinned.length === 0) return;
+    const words = this.#env.stations?.words?.(sub);
+    if (from.chains === null || pinned.length === 0 || words === undefined) return;
     const root = entryHash(pinned[0]!);
-    const kept = from.chains.filter((c) => c.length > 0 && !this.#isLeft(sub, c));
-    if (kept.some((c) => rootOf(c) === root)) return this.#putSeen(sub, null, from.n);
-    if (from.no === null || !from.fresh || this.#readNo.get(sub) !== from.no) return;
+    const ids = words.required.length > 0 ? words.required : [...words.said.keys()];
     const rejected = this.#rejectedTofu.get(sub);
+    let keeps = false;
+    let every = ids.length > 0;
     let other: Entry[] | null = null;
-    for (const c of kept) if (!(rejected?.has(rootOf(c)) ?? false) && checkChain(c, sub) !== null) other = c;
-    this.#putSeen(sub, other, from.n);
+    for (const id of ids) {
+      let theirs = false;
+      for (const c of words.said.get(id) ?? []) {
+        if (c.length === 0 || this.#isLeft(sub, c)) continue;
+        const r = rootOf(c);
+        if (r === root) keeps = true;
+        else if (!(rejected?.has(r) ?? false) && checkChain(c, sub) !== null) {
+          theirs = true;
+          other = c;
+        }
+      }
+      if (!theirs) every = false;
+    }
+    // (what they said, as it stands now: put as an act is, so no read begun before puts what it heard over it)
+    if (keeps) this.#putSeen(sub, null);
+    else if (every && other !== null) this.#putSeen(sub, other);
   }
 
   /// The chain pinned brought to the stations where a read (`heard`, its best chain) showed none of it, or one behind on
@@ -1991,9 +1959,15 @@ export class PersonalLock {
     return out;
   }
 
-  /// A lock begun here, this device its first, where none is pinned (`restart` begins one in place of the one pinned).
-  begin(sub: string, reason: string): Effect.Effect<Uint8Array, CoreError> {
-    return Effect.map(this.#beginWith(sub, reason, [], null), (r) => r.seed);
+  /// A lock begun here, this device its first, where none is pinned (`restart` begins one in place of the one pinned),
+  /// on the caller's read of them all (`read`, `heardNone`'s; none given, the latest).
+  begin(sub: string, reason: string, read?: LockRead | null): Effect.Effect<Uint8Array, CoreError> {
+    return Effect.map(this.#beginWith(sub, reason, [], null, this.#decidedOn(sub, read)), (r) => r.seed);
+  }
+
+  /// The number of the read of them all a begin goes by (`#beginHere`'s `decidedOn`): the caller's, else the latest.
+  #decidedOn(sub: string, read?: LockRead | null): number {
+    return read?.no ?? this.#lastRead.get(sub)?.no ?? 0;
   }
 
   /// In `sub`'s turn, a genesis (`body`) signed with `seed` in place of the lock pinned with root `over` (null: none),
@@ -2002,24 +1976,25 @@ export class PersonalLock {
   /// went by gone (`#begunMeanwhile`): the lock is begun, which it then goes by (`#beginWith`). Reads meanwhile decide
   /// nothing (`#beginning`, `#heard`).
   /// `seen`: the root of the lock seen (one this device is outside of) as the begin was asked for: another heard since
-  /// (while the person was asked) is a lock begun meanwhile too. A genesis of this device's whose fate is not known
-  /// (not taken in time, maybe on its way still) lets no other be begun where none is pinned until a read of them all
-  /// is done after it (`#doubted`).
-  #beginHere(sub: string, seed: Uint8Array, body: unknown, over: string | null, seen: string | null, within?: Asked): Effect.Effect<void, CoreError> {
+  /// (while the person was asked) is a lock begun meanwhile too. `decidedOn`: the number of the read of them all the
+  /// begin was decided on (`heardNone`), none for one the person asked whatever was read (`restart`). A genesis of this
+  /// device's whose fate is not known (not taken nor refused in time, or its ask given up, maybe on its way still)
+  /// refuses a begin decided on a read begun before it gave up (`#doubted`): a read begun after hears it where it
+  /// landed.
+  #beginHere(sub: string, seed: Uint8Array, body: unknown, over: string | null, seen: string | null, decidedOn: number | null, within?: Asked): Effect.Effect<void, CoreError> {
     return this.#turn(sub).withPermits(1)(Effect.gen({ self: this }, function* () {
       const seenNow = this.#seen.get(sub);
       if (this.#beginning.has(sub) || this.root(sub) !== over || (seenNow === undefined ? null : rootOf(seenNow)) !== seen) return yield* Effect.fail(this.#begunMeanwhile());
       const doubt = this.#doubted.get(sub);
-      if (over === null && doubt !== undefined && (this.#lastRead.get(sub)?.no ?? 0) <= doubt) return yield* Effect.fail(this.#notKnownNone());
+      if (decidedOn !== null && doubt !== undefined && decidedOn <= doubt) return yield* Effect.fail(this.#notKnownNone());
       this.#beginning.set(sub, over);
-      const signed = yield* Effect.result(Effect.flatten(Effect.ensuring(this.#signHere(sub, seed, "genesis", body, false, within, 0, null), Effect.sync(() => void this.#beginning.delete(sub)))));
-      if (signed._tag === "Success") {
-        this.#doubted.delete(sub);
-        return;
-      }
-      // (refused where it was heard: none of it out; else it may land yet)
-      if (signed.failure.code !== "lock_refused") this.#doubted.set(sub, this.#readNo.get(sub) ?? 0);
-      return yield* Effect.fail(signed.failure);
+      let refused = false;
+      const signing = Effect.tapError(Effect.flatten(Effect.ensuring(this.#signHere(sub, seed, "genesis", body, false, within, 0, null), Effect.sync(() => void this.#beginning.delete(sub)))), (e) => Effect.sync(() => void (refused = e.code === "lock_refused")));
+      // (refused where it was heard: none of it out; failed or given up otherwise, it may land yet)
+      yield* Effect.onExit(signing, (exit) => Effect.sync(() => {
+        if (exit._tag === "Success") this.#doubted.delete(sub);
+        else if (!refused) this.#doubted.set(sub, this.#readNo.get(sub) ?? 0);
+      }));
     }));
   }
 
@@ -2031,7 +2006,7 @@ export class PersonalLock {
   /// Like `begin`, also reading `extraKeys` in the same single biometric prompt (`#unsealWith`) when the personal
   /// signer key already exists (`made === null`), or reading `extraKeys` as the single prompt when generating it anew.
   /// `over`: the root of the lock pinned it is begun in place of (`restart`), none for one begun where none is.
-  #beginWith(sub: string, reason: string, extraKeys: readonly string[], over: string | null): Effect.Effect<{ seed: Uint8Array; extra: (Uint8Array | null)[] }, CoreError> {
+  #beginWith(sub: string, reason: string, extraKeys: readonly string[], over: string | null, decidedOn: number | null): Effect.Effect<{ seed: Uint8Array; extra: (Uint8Array | null)[] }, CoreError> {
     const { host } = this.#env;
     return Effect.gen({ self: this }, function* () {
       // (the lock seen as it was asked for, before the person is: one heard while they were asked is one begun meanwhile)
@@ -2067,7 +2042,7 @@ export class PersonalLock {
         ? yield* Effect.orElseSucceed(this.#env.signBase(tofuGenesisBaseBytes({ sub, base: id, key, sign_key: signKey })), () => null)
         : null;
       // (its wait made after the key's prompt: its time begins at the stations)
-      const begun = yield* Effect.result(this.#beginHere(sub, seed, { sub, device: { key, id, label: this.#env.label(), ...(signKey !== null ? { sign_key: signKey } : {}), ...(baseSig !== null ? { base_sig: baseSig } : {}) } }, over, seen, this.asked()));
+      const begun = yield* Effect.result(this.#beginHere(sub, seed, { sub, device: { key, id, label: this.#env.label(), ...(signKey !== null ? { sign_key: signKey } : {}), ...(baseSig !== null ? { base_sig: baseSig } : {}) } }, over, seen, decidedOn, this.asked()));
       if (begun._tag === "Failure") {
         // (begun meanwhile by another ask of this device's, by the same key: that lock is the one asked for, its seed in
         // hand; another pinned meanwhile is told as the refusal says)
@@ -2110,7 +2085,7 @@ export class PersonalLock {
       if (seed === null) return false;
       const id = yield* this.#env.device();
       const signKey = this.#mySignKey();
-      const begun = yield* Effect.result(this.#beginHere(sub, seed, { sub, device: { key, id, label: this.#env.label(), ...(signKey !== null ? { sign_key: signKey } : {}) } }, null, null));
+      const begun = yield* Effect.result(this.#beginHere(sub, seed, { sub, device: { key, id, label: this.#env.label(), ...(signKey !== null ? { sign_key: signKey } : {}) } }, null, null, this.#decidedOn(sub, read)));
       if (begun._tag === "Failure") {
         // Not begun (no station nor the cloud took it, or begun meanwhile by another ask): the key just made is forgotten
         // where nothing else took it up meanwhile (`#keyFresh`), being on no chain and said nowhere, so the next try makes
@@ -2136,7 +2111,7 @@ export class PersonalLock {
       const read = yield* this.refresh(sub, undefined, this.asked());
       if (this.standing(sub) !== "none") return null;
       if (!this.heardNone(sub, false, read)) return yield* Effect.fail(this.#notKnownNone());
-      yield* this.begin(sub, reason);
+      yield* this.begin(sub, reason, read);
       return null;
     });
   }
@@ -2158,7 +2133,7 @@ export class PersonalLock {
       if (standing === "none" && !this.heardNone(sub, false, read._tag === "Success" ? read.success : null)) return yield* Effect.fail(this.#notKnownNone());
       if (standing === "outside") return yield* Effect.fail(new CoreError("personal_outside", t("core-misc.personal.outside")));
       if (standing === "replaced") return yield* Effect.fail(new CoreError("personal_replaced", t("core-misc.personal.replaced")));
-      const seed = standing === "none" ? yield* this.begin(sub, reason) : yield* this.#unseal(sub, reason);
+      const seed = standing === "none" ? yield* this.begin(sub, reason, read._tag === "Success" ? read.success : null) : yield* this.#unseal(sub, reason);
       const within = this.asked();
       yield* this.#signAgain(sub, seed, within);
       yield* this.#restate(sub, seed, within);
@@ -2259,7 +2234,7 @@ export class PersonalLock {
           if (read._tag === "Failure") return yield* Effect.fail(read.failure);
           if (!this.heardNone(sub, true, read.success)) return yield* Effect.fail(this.#notKnownNone());
           if (!(this.mayBeginQuietly(sub) && (yield* this.beginQuietly(sub, true, read.success)))) {
-            return yield* this.#beginWith(sub, reason, extraKeys, null);
+            return yield* this.#beginWith(sub, reason, extraKeys, null, this.#decidedOn(sub, read.success));
           }
         }
       }
@@ -2711,7 +2686,7 @@ export class PersonalLock {
   /// biometric prompt leaves a TOFU-joined device intact as `member`.
   restart(sub: string, reason: string): Effect.Effect<null, CoreError> {
     return Effect.gen({ self: this }, function* () {
-      yield* this.#beginWith(sub, reason, [], this.root(sub));
+      yield* this.#beginWith(sub, reason, [], this.root(sub), null);
       this.#prereg.delete(sub);
       yield* Effect.ignore(this.#write(preregMetaAs(sub), null));
       yield* this.retireTofuWal(sub);
