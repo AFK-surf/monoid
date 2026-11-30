@@ -62,6 +62,8 @@ type Kept = {
   devices: Record<string, Record<string, Signed<DeviceBody>>>;
   /// Device settings per workspace, keyed by `ws -> deviceId`.
   deviceSettings: Record<string, Record<string, Signed<SettingsBody>>>;
+  /// Bound personal lock genesis per workspace (passed through 1:1 with Pion `grants.pion`).
+  wsPersons: Record<string, string>;
   /// Monotonic anti-replay `seq` floor per `(ws, person)` for rig-wide settings.
   settingsFloors: Record<string, Record<string, number>>;
   /// Monotonic anti-replay `seq` floor per `(ws, person, device)` for device settings.
@@ -83,6 +85,7 @@ function emptyKept(): Kept {
     scopedReleased: {},
     devices: {},
     deviceSettings: {},
+    wsPersons: {},
     settingsFloors: {},
     deviceSettingsFloors: {},
     deviceFloors: {},
@@ -103,10 +106,10 @@ function recordDeviceSettingsFloor(kept: Kept, ws: string, person: string, devId
 }
 
 function recordDeviceFloor(kept: Kept, ws: string, person: string, devId: string, at: number): void {
-  if (!person || !devId || at <= 0) return;
+  if (!person || !devId || at < 0) return;
   const wsMap = (kept.deviceFloors[ws] ??= {});
   const pMap = (wsMap[person] ??= {});
-  if (at > (pMap[devId] ?? 0)) pMap[devId] = at;
+  if (pMap[devId] === undefined || at > pMap[devId]!) pMap[devId] = at;
 }
 
 export type GrantsDeps = {
@@ -376,11 +379,13 @@ export class RigGrants {
     const self = this.#selfFor(workspace);
     const s = this.#checked<DeviceBody>(workspace, "device", signed);
     const id = s.body.device.id;
-    const devFloor = this.#kept.deviceFloors[workspace]?.[self.person]?.[id] ?? 0;
-    if (s.body.removed) {
-      if (devFloor > 0 && s.body.at < devFloor) throw new Refusal("older than what this rig has of the device");
-    } else if (devFloor > 0 && s.body.at <= devFloor) {
-      throw new Refusal("older than what this rig has of the device");
+    const devFloor = this.#kept.deviceFloors[workspace]?.[self.person]?.[id];
+    if (devFloor !== undefined) {
+      if (s.body.removed) {
+        if (s.body.at < devFloor) throw new Refusal("older than what this rig has of the device");
+      } else if (s.body.at <= devFloor) {
+        throw new Refusal("older than what this rig has of the device");
+      }
     }
     const wsDevices = (this.#kept.devices[workspace] ??= {});
     const had = wsDevices[id];
@@ -511,12 +516,12 @@ export class RigGrants {
     for (const id of Object.keys(this.#kept.devices[ws] ?? {})) {
       this.#d.cut?.(ws, id, null, null);
     }
-    const self = this.#d.selfFor(ws);
-    if (self !== null) {
+    const person = this.#d.selfFor(ws)?.person ?? this.#kept.wsPersons[ws];
+    if (person !== undefined) {
       const existingS = this.#kept.settings[ws];
-      if (existingS !== undefined) recordSettingsFloor(this.#kept, ws, self.person, existingS.body.seq);
+      if (existingS !== undefined) recordSettingsFloor(this.#kept, ws, person, existingS.body.seq);
       for (const [devId, ds] of Object.entries(this.#kept.deviceSettings[ws] ?? {})) {
-        recordDeviceSettingsFloor(this.#kept, ws, self.person, devId, ds.body.seq);
+        recordDeviceSettingsFloor(this.#kept, ws, person, devId, ds.body.seq);
       }
     }
     let changed = false;
@@ -525,6 +530,7 @@ export class RigGrants {
     if (ws in this.#kept.adds) { delete this.#kept.adds[ws]; changed = true; }
     if (ws in this.#kept.devices) { delete this.#kept.devices[ws]; changed = true; }
     if (ws in this.#kept.deviceSettings) { delete this.#kept.deviceSettings[ws]; changed = true; }
+    if (ws in this.#kept.wsPersons) { delete this.#kept.wsPersons[ws]; changed = true; }
     if (changed) {
       this.#save();
       this.#look();
@@ -870,6 +876,12 @@ function parseKept(raw: any): Kept {
     return out;
   };
 
+  const wsPersons: Record<string, string> = {};
+  if (raw?.wsPersons !== null && typeof raw?.wsPersons === "object" && !Array.isArray(raw?.wsPersons)) {
+    for (const [ws, p] of Object.entries(raw.wsPersons as Record<string, unknown>)) {
+      if (typeof p === "string" && p.length > 0) wsPersons[ws] = p;
+    }
+  }
   const settingsFloors = parseTwoLevelFloors(raw?.settingsFloors);
   const deviceSettingsFloors = parseThreeLevelFloors(raw?.deviceSettingsFloors);
   const deviceFloors = parseThreeLevelFloors(raw?.deviceFloors);
@@ -886,6 +898,7 @@ function parseKept(raw: any): Kept {
     scopedReleased,
     devices,
     deviceSettings,
+    wsPersons,
     settingsFloors,
     deviceSettingsFloors,
     deviceFloors,

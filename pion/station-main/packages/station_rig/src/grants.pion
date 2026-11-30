@@ -204,7 +204,7 @@ fn empty_kept() -> KeptState {
 }
 
 fn record_device_floor(k : KeptState, ws : String, person : String, dev_id : String, at : Int64) -> Unit {
-  if person.length() == 0 || dev_id.length() == 0 || at <= 0.to_int64() {
+  if person.length() == 0 || dev_id.length() == 0 || at < 0.to_int64() {
     return
   }
   let ws_m = match k.device_floors.get(ws) {
@@ -223,29 +223,21 @@ fn record_device_floor(k : KeptState, ws : String, person : String, dev_id : Str
       m
     }
   }
-  let prev = match p_m.get(dev_id) {
-    Some(p) => p
-    None => 0.to_int64()
-  }
-  if at > prev {
-    p_m.set(dev_id, at)
+  match p_m.get(dev_id) {
+    Some(prev) => if at > prev { p_m.set(dev_id, at) }
+    None => p_m.set(dev_id, at)
   }
 }
 
-fn get_device_floor(k : KeptState, ws : String, person : String, dev_id : String) -> Int64 {
+fn get_device_floor(k : KeptState, ws : String, person : String, dev_id : String) -> Option[Int64] {
   match k.device_floors.get(ws) {
     Some(ws_m) => {
       match ws_m.get(person) {
-        Some(p_m) => {
-          match p_m.get(dev_id) {
-            Some(v) => v
-            None => 0.to_int64()
-          }
-        }
-        None => 0.to_int64()
+        Some(p_m) => p_m.get(dev_id)
+        None => None
       }
     }
-    None => 0.to_int64()
+    None => None
   }
 }
 
@@ -2444,6 +2436,9 @@ pub fn RigGrants::take_chain(
       }
       i = i + 1
     }
+    if self.dirty {
+      return self.save()
+    }
     return Ok(())
   }
   let mut j = 0
@@ -2460,13 +2455,72 @@ pub fn RigGrants::take_chain(
     }
   }
   let prev_chain = self.kept.chains.get(self_ws.person)
-  self.kept.chains.set(self_ws.person, brought)
+  let brought_copy : Array[form::Json] = []
+  let mut bi = 0
+  while bi < brought.length() {
+    brought_copy.push(brought[bi])
+    bi = bi + 1
+  }
+  self.kept.chains.set(self_ws.person, brought_copy)
   self.folded_person_cache.clear()
-  if self.has_stale_person_records(workspace) {
-    match self.purge_stale_workspace_records(workspace) {
-      Ok(_) => return Ok(())
-      Err(e) => return Err(e)
+  // Collect all workspaces sharing `self_ws.person` so removing a device purges & stops EVERY sibling workspace.
+  let target_seen : Map[String, Bool] = Map::new()
+  let target_ws : Array[String] = []
+  let add_target = fn(w : String) -> Unit {
+    if !target_seen.contains(w) {
+      target_seen.set(w, true)
+      target_ws.push(w)
     }
+  }
+  add_target(workspace)
+  let active = self.active_workspaces()
+  let mut ai = 0
+  while ai < active.length() {
+    let w = active[ai]
+    let matches_person = match (self.deps.self_for)(w) {
+      Some(sw) => sw.person == self_ws.person
+      None => self.kept.ws_persons.get(w) == Some(self_ws.person)
+    }
+    if matches_person {
+      add_target(w)
+    }
+    ai = ai + 1
+  }
+  let all_ws = (self.deps.workspaces)()
+  let mut wi = 0
+  while wi < all_ws.length() {
+    if all_ws[wi].person == self_ws.person {
+      add_target(all_ws[wi].workspace)
+    }
+    wi = wi + 1
+  }
+  let purged_list : Array[(String, Array[String])] = []
+  let mut ti = 0
+  while ti < target_ws.length() {
+    let tw = target_ws[ti]
+    if self.has_stale_person_records(tw) {
+      match (self.deps.self_for)(tw) {
+        Some(sw) => {
+          let (changed, removed_devs) = self.purge_stale_person_state_tracked(tw, sw)
+          if changed {
+            purged_list.push((tw, removed_devs))
+          }
+        }
+        None => ()
+      }
+    }
+    ti = ti + 1
+  }
+  if purged_list.length() > 0 {
+    let save_res = self.save()
+    let mut pi = 0
+    while pi < purged_list.length() {
+      let (pw, rdevs) = purged_list[pi]
+      self.enforce_stop_and_cut_after_purge(pw, rdevs)
+      pi = pi + 1
+    }
+    self.look()
+    return save_res
   }
   match self.save() {
     Ok(_) => Ok(())
@@ -2945,15 +2999,17 @@ pub fn RigGrants::device(
       m
     }
   }
-  let dev_floor = get_device_floor(self.kept, workspace, self_ws.person, id)
-  if b.removed {
-    if dev_floor > 0.to_int64() && b.at < dev_floor {
-      return Err(refusal_err(RefusalCode::StaleDevice, "older than what this rig has of the device"))
+  match get_device_floor(self.kept, workspace, self_ws.person, id) {
+    Some(dev_floor) => {
+      if b.removed {
+        if b.at < dev_floor {
+          return Err(refusal_err(RefusalCode::StaleDevice, "older than what this rig has of the device"))
+        }
+      } else if b.at <= dev_floor {
+        return Err(refusal_err(RefusalCode::StaleDevice, "older than what this rig has of the device"))
+      }
     }
-  } else {
-    if dev_floor > 0.to_int64() && b.at <= dev_floor {
-      return Err(refusal_err(RefusalCode::StaleDevice, "older than what this rig has of the device"))
-    }
+    None => ()
   }
   match ws_devs.get(id) {
     Some((had, _)) => {

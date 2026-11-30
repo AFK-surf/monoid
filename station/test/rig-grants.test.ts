@@ -602,3 +602,41 @@ test("r9_p2_2_node_scoped_grants_and_scoped_revoked_isolate_same_request_across_
     await w.close();
   }
 });
+
+test("r10_node_preserves_ws_persons_and_records_floor_on_clear_workspace_and_at_zero_device_floor", async () => {
+  const w = await world([WS2]);
+  try {
+    const personGen = w.owner.genesis();
+    const open10 = w.owner.says("settings", { v: 1 as const, sub: "pat", ws: WS, rig: RIG, seq: 10, open: true, at: w.now() });
+    // WS is NOT in active workspaces (`selfFor(WS)` returns null), but Pion snapshot carries `wsPersons` for WS & WS2
+    writeFileSync(join(w.dir, "grants.json"), JSON.stringify({
+      v: 2,
+      chains: { [personGen]: w.owner.chain },
+      settings: { [WS]: open10 },
+      adds: {},
+      grants: {},
+      revoked: {},
+      wsPersons: { [WS]: personGen, [WS2]: personGen },
+      devices: {},
+      deviceSettings: {},
+    }));
+    const rig = w.make([WS2]);
+    // 1) clearWorkspace(WS) when selfFor(WS) === null MUST still record settingsFloors[WS][personGen]=10 using wsPersons[WS],
+    //    and preserve wsPersons[WS2] across Node save!
+    rig.clearWorkspace(WS);
+    await rig.written();
+    const afterClear = JSON.parse(await import("node:fs").then((fs) => fs.readFileSync(join(w.dir, "grants.json"), "utf8")));
+    assert.equal(afterClear.settingsFloors?.[WS]?.[personGen], 10, "clearWorkspace MUST use wsPersons fallback to record settingsFloors");
+    assert.equal(afterClear.wsPersons?.[WS2], personGen, "Node save MUST preserve wsPersons for other workspaces");
+
+    // 2) deviceFloors with at=0: attach at=0, remove at=0 -> reattach at=0 MUST throw!
+    const cam = { id: "0123456789abcdef", name: "cam", kind: "tcp" as const, target: "192.168.1.20:554" };
+    const devStmt = (at: number, removed: boolean) =>
+      w.owner.says("device", { v: 1 as const, sub: "pat", ws: WS2, rig: RIG, device: cam, removed, at });
+    rig.device(WS2, devStmt(0, false));
+    rig.device(WS2, devStmt(0, true));
+    assert.throws(() => rig.device(WS2, devStmt(0, false)), /older than what this rig has of the device/);
+  } finally {
+    await w.close();
+  }
+});
