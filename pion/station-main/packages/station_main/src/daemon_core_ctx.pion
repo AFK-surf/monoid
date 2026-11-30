@@ -91,10 +91,15 @@ pub struct DaemonCtx {
   current_health_fn : () -> station_ops::Health
   current_front_and_online_fn : () -> (station_ops::FrontLink, Bool)
   relay_load_fn : () -> Option[station_jobs::RelayLoad]
+  reconnect_presence_fn : (String) -> Unit
 }
 
 pub fn DaemonCtx::log(self : DaemonCtx, msg : String) -> Unit {
   (self.log_fn)(msg)
+}
+
+pub fn DaemonCtx::reconnect_presence(self : DaemonCtx, reason : String) -> Unit {
+  (self.reconnect_presence_fn)(reason)
 }
 
 pub fn DaemonCtx::persist_ways(self : DaemonCtx) -> Result[Unit, String] {

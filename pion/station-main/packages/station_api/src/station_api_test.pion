@@ -1385,3 +1385,26 @@ test "search_skill_relevance_cjk_bigrams_and_partial_fallback" {
     Err(e) => panic("search_pick noise failed: " + e.message)
   }
 }
+
+test "station_cloud_origin_route_manager_gate" {
+  let called : Array[String] = []
+  let stub = ApiHost::stub()
+  let host = ApiHost::{
+    ..stub,
+    call: fn(op : String, _req : ApiRequest, _params : Array[String], _body : base_codec::Json) -> Result[base_codec::Json, ApiError] {
+      called.push(op)
+      Ok(base_codec::json_obj([("origin", base_codec::json_str("https://app.monoid.build"))]))
+    },
+  }
+  let api = AdminApi::new(host, SeenStore::empty(), "0.1.9000")
+  let member = Viewer::member("m@example.com", "ws-1")
+  let joined_owner = Viewer::{ ..Viewer::owner("j@example.com", "ws-2"), home: false }
+  let owner = Viewer::owner("a@example.com", "ws-1")
+  let body = "{\"origin\":\"https://app.monoid.build\"}"
+  assert(unwrap_resp(api.handle_http(make_req("POST", "/station/cloud-origin", [], body), member, 1000L)).status == 403)
+  assert(unwrap_resp(api.handle_http(make_req("POST", "/station/cloud-origin", [], body), joined_owner, 1000L)).status == 403)
+  assert(called.length() == 0)
+  let ok = unwrap_resp(api.handle_http(make_req("POST", "/station/cloud-origin", [], body), owner, 1000L))
+  assert(ok.status == 200)
+  assert(called.length() == 1 && called[0] == "network.station.cloud_origin")
+}

@@ -711,6 +711,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
     current_health_fn: fn() -> station_ops::Health { lp.current_health_snapshot() },
     current_front_and_online_fn: fn() -> (station_ops::FrontLink, Bool) { (lp.current_front_link(), cloud.reached) },
     relay_load_fn: fn() -> Option[station_jobs::RelayLoad] { net_relay.seen() },
+    reconnect_presence_fn: fn(reason : String) -> Unit { lp.reconnect_presence_now(reason) },
   }
   lp.ctx_opt = Some(ctx)
 

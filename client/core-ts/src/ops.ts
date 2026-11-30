@@ -93,6 +93,7 @@ export const PARAMS: Record<string, string> = {
   "move.back": "from:string module?:string item?:string all?:boolean",
   "move.stop": "",
   "station.restart": "",
+  "station.switchToMonoid": "",
   "station.resumeInterrupted": "keys?:strings",
   "station.dismissInterrupted": "keys?:strings",
   "context.setAfresh": "afreshWhenCold?:boolean afreshAbove?:number",
@@ -448,6 +449,9 @@ function stationOp(name: string, params: unknown): Request | null {
     // The station started again by its launcher (its routes/network.ts), managers only.
     case "station.restart":
       return op("POST", () => "/station/restart", null, OVERVIEW);
+    // Switch a legacy still.fail station's cloud origin to monoid (`app.monoid.build`), managers only.
+    case "station.switchToMonoid":
+      return op("POST", () => "/station/cloud-origin", { origin: "https://app.monoid.build" }, OVERVIEW);
     case "station.resumeInterrupted":
       return op("POST", () => "/sessions/resume-interrupted", p.has("keys") ? p.pick(["keys"]) : null, OVERVIEW);
     case "station.dismissInterrupted":

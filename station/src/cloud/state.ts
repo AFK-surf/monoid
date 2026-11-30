@@ -1323,19 +1323,23 @@ export class Cloud {
   /// write and its sync on the main thread, the same bytes each time), tells the listeners.
   update(change: (s: CloudState) => void) {
     if (!this.state) return;
+    const prev = structuredClone(this.state);
     change(this.state);
-    setStationCloud(this.state.origin);
     const text = stateText(this.state);
     if (text !== this.written) {
       this.writing = true;
       try {
         writePrivate(statePath(this.data), text);
         this.written = text;
+      } catch (e) {
+        this.state = prev;
+        throw e;
       } finally {
         // Its own write, seen by the file's watch a moment later (the file system's time).
         wall.after(100, () => (this.writing = false)); // timer: a debounce of a burst (its own write, which the watch of cloud.json sees a moment later)
       }
     }
+    setStationCloud(this.state.origin);
     this.tell();
   }
 

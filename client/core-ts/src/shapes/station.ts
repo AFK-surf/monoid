@@ -451,6 +451,7 @@ export const STATION_SHAPES: Record<string, Shape> = {
     ["joined", "bool", { default: true, doc: "Its home is another workspace: this one it joined, and only the owners and\nadmins of that one manage the machine." }],
     ["home", opt("String"), { said: true, doc: "With `joined`: its home workspace's name, when the viewer is in that one too." }],
     ["mine", "bool", { default: true, doc: "The viewer may change its mode: they own or administer the workspace, or they added it." }],
+    ["legacyOrigin", opt("String"), { doc: "The station's control plane is still enrolled on a legacy still.fail origin (`app.still.fail`, `app.youdid.wtf`,\n`ember.3720.org`), eligible to switch to monoid (`station.switchToMonoid`). Absent once switched or on another cloud." }],
   ], { doc: "One station's page (the `station` topic): all of what it shows of it but the models it can run, which only a\nmodel's choice reads (`pick`, `newChat`). Its face and line under its name in a list, when it was last seen\n(`face`, `line`, `lastSeen`, its `time`) are the rows' (StationRow), the core's here." }),
   StationRow: struct([
     ["station", "String"],

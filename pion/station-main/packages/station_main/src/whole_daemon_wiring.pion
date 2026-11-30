@@ -774,6 +774,20 @@ pub fn wire_whole_core_runtime_hooks(
       fn(pid : Int) -> Int { station_sys::proc_kill(pid, station_sys::SIG_USR2, false) },
     )
   })
+  core.api.hooks.on_cloud_origin = Some(fn(target : String, ops_lang : station_ops::Lang) -> Result[base_codec::Json, station_api::ApiError] {
+    match ctx.cloud.switch_to_monoid_origin(target) {
+      Ok(changed) => {
+        if changed {
+          let _ = ctx.config_file.i18n.set_station_cloud(Some(station_cloud::MONOID_ORIGIN))
+          ctx.reconnect_presence("cloud origin changed")
+        }
+        Ok(base_codec::json_obj([("origin", base_codec::json_str(station_cloud::MONOID_ORIGIN))]))
+      }
+      Err((400, msg)) => Err(station_api::ApiError::new(400, msg))
+      Err((409, _)) => Err(station_api::ApiError::new(409, station_ops::tr(ops_lang, "station.cloudOrigin.cannot")))
+      Err((code, msg)) => Err(station_api::ApiError::new(code, msg))
+    }
+  })
   core.api.hooks.on_session_retry = None
   core.api.hooks.on_session_compact = None
   core.api.hooks.on_session_evict = None
