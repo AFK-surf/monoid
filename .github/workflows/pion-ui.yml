@@ -75,6 +75,15 @@ jobs:
           path: ~/.cache/pion-ui-toolchain
           key: pion-ui-toolchain-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}
 
+      - name: Cache Pion CAS & git checkouts
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pion
+          key: pion-ui-cas-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+          restore-keys: |
+            pion-ui-cas-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
+            pion-ui-cas-linux-x64-v1-
+
       - name: Build or restore pinned pionc
         run: |
           PREFIX="$HOME/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}"
@@ -96,10 +105,8 @@ jobs:
           "$PIONC" test --json pion/ui
           "$PIONC" build --target wasm32 pion/ui -o "$RUNNER_TEMP/pion_ui.wasm"
           ls -lh "$RUNNER_TEMP/pion_ui.wasm"
-          for fps in 60 120 24 7; do
-            INVAR_TEST_FPS="$fps" INVAR_FPS="$fps" "$PIONC" test --json --package sf_smoke pion/app
-            INVAR_TEST_FPS="$fps" INVAR_FPS="$fps" "$PIONC" test --json --package app_state pion/app
-          done
+          "$PIONC" test --json --package sf_smoke pion/app
+          "$PIONC" test --json --package app_state pion/app
 
       - name: Warn if job exceeded 60s budget
         if: always()
@@ -151,7 +158,18 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cache/pion-ui-toolchain
-          key: pion-ui-toolchain-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}
+          key: pion-ui-toolchain-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}
+          restore-keys: |
+            pion-ui-toolchain-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}
+
+      - name: Cache Pion CAS & git checkouts
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pion
+          key: pion-ui-cas-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+          restore-keys: |
+            pion-ui-cas-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
+            pion-ui-cas-linux-x64-v1-
 
       - name: Build or restore pinned pionc, mbt2pion, and mbt_compat
         run: |

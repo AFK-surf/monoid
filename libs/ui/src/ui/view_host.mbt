@@ -135,6 +135,29 @@ priv enum ViewHeld {
 let view_held : Ref[ViewHeld?] = Ref(None)
 
 ///|
+/// True while dispatching a `Down` drag event to a tree node: mirrors `Ctx::focus_on_press` so a finger pressing a
+/// non-editor control (such as a slider's `focus_on_press`) leaves an active field's focus and soft keyboard intact.
+// kept across runs: put back as a run begins (view_forget)
+let view_drag_down : Ref[Bool] = Ref(false)
+
+///|
+fn view_drag_down_at(
+  tree : @view.Tree,
+  id : @view.NodeId,
+  x : Double,
+  y : Double,
+  at : Double,
+  finger~ : Int,
+  track? : Array[(Double, Double, Double)] = [],
+) -> Bool {
+  let prev = view_drag_down.val
+  view_drag_down.val = true
+  let ok = tree.drag_at(id, Down, x, y, at, finger~, track~)
+  view_drag_down.val = prev
+  ok
+}
+
+///|
 /// Where the press held by nothing went down, on nothing of the tree's (view_pointer): a tap where it is let go near it.
 // kept across runs: put back as a run begins (view_forget)
 let view_nothing_down : Ref[(Double, Double)?] = Ref(None)
@@ -558,10 +581,20 @@ fn view_made_now(make : (@view.View) -> Unit) -> Unit {
   // painted for it (frame_watch.mbt's list_looks); painted anew where the last paint drew it in the window's terms)
   t.on_offset(view_offset_moved)
   // (a node asking for the focus (View::ask_focus): the old frame's focus moved there, the tree told back as of any
-  // move: one focus on either side)
+  // move: one focus on either side; mirroring Ctx::focus_on_press, a finger pressing a non-editor drag control leaves
+  // an active text field's focus and soft keyboard intact)
   t.on_focus_asked(fn(id, visible) {
     if @signals.untracked(fn() { t.can_focus(id) }) {
-      g().focus_moved(tree_said_id(id), visible~)
+      let target = tree_said_id(id)
+      let c = g()
+      let field_keeps = !visible &&
+        view_drag_down.val &&
+        pointing() is Finger &&
+        c.editors.contains(c.focus) &&
+        !c.editors.contains(target)
+      if !field_keeps {
+        c.focus_moved(target, visible~)
+      }
     }
   })
   // (a layer of the tree's giving the focus as it opens, given back as it goes: either side's, as the old frame's
@@ -683,6 +716,7 @@ fn view_forget() -> Unit {
     tree_finger_read.val.set(None)
   })
   view_held.val = None
+  view_drag_down.val = false
   view_nothing_down.val = None
   view_down.val = None
   view_down_slot0.val = false
@@ -4561,7 +4595,7 @@ fn view_claimed(tree : @view.Tree, x : Double, y : Double, at : Double) -> Bool 
       let g = view_fingers[2]
       view_fingers[1] = g
       view_fingers[2] = g + 1
-      tree.drag_at(id, Down, x2, y2, at, finger=g) |> ignore
+      view_drag_down_at(tree, id, x2, y2, at, finger=g) |> ignore
     }
     None => ()
   }
@@ -4569,14 +4603,14 @@ fn view_claimed(tree : @view.Tree, x : Double, y : Double, at : Double) -> Bool 
     let g = view_fingers[2]
     view_fingers[2] = g + 1
     view_fingers_extra[e.0] = g
-    tree.drag_at(id, Down, e.1, e.2, at, finger=g) |> ignore
+    view_drag_down_at(tree, id, e.1, e.2, at, finger=g) |> ignore
   }
   // (down where it went down, its events since its own: how fast it goes from them, Drag's `vy`; this move told next)
   let before = events.copy()
   if before.length() > 1 && before[before.length() - 1] == (at, x, y) {
     before.pop() |> ignore
   }
-  tree.drag_at(id, Down, x0, y0, at, finger=0, track=before) |> ignore
+  view_drag_down_at(tree, id, x0, y0, at, finger=0, track=before) |> ignore
   tree.drag_at(id, Moved, x, y, at, finger=0) |> ignore
   h_frame_owed()
   true
@@ -4620,13 +4654,13 @@ fn view_claimed_second(tree : @view.Tree, x : Double, y : Double, at : Double) -
       Some((_, ex, ey)) => (ex, ey)
       None => (x1, y1)
     }
-    tree.drag_at(id, Down, f1x, f1y, at, finger=g) |> ignore
+    view_drag_down_at(tree, id, f1x, f1y, at, finger=g) |> ignore
   }
   for e in extras {
     let g = view_fingers[2]
     view_fingers[2] = g + 1
     view_fingers_extra[e.0] = g
-    tree.drag_at(id, Down, e.1, e.2, at, finger=g) |> ignore
+    view_drag_down_at(tree, id, e.1, e.2, at, finger=g) |> ignore
   }
   let g2 = view_fingers[2]
   view_fingers[1] = g2
@@ -4636,7 +4670,7 @@ fn view_claimed_second(tree : @view.Tree, x : Double, y : Double, at : Double) -
   if before.length() > 1 && before[before.length() - 1] == (at, x, y) {
     before.pop() |> ignore
   }
-  tree.drag_at(id, Down, x2, y2, at, finger=g2, track=before) |> ignore
+  view_drag_down_at(tree, id, x2, y2, at, finger=g2, track=before) |> ignore
   tree.drag_at(id, Moved, x, y, at, finger=g2) |> ignore
   h_frame_owed()
   true
@@ -4689,14 +4723,14 @@ fn view_claimed_extra(tree : @view.Tree, slot : Int, x : Double, y : Double, at 
       Some((_, ex, ey)) => (ex, ey)
       None => (x1, y1)
     }
-    tree.drag_at(id, Down, f1x, f1y, at, finger=g) |> ignore
+    view_drag_down_at(tree, id, f1x, f1y, at, finger=g) |> ignore
   }
   match second {
     Some((x2, y2)) => {
       let g = view_fingers[2]
       view_fingers[1] = g
       view_fingers[2] = g + 1
-      tree.drag_at(id, Down, x2, y2, at, finger=g) |> ignore
+      view_drag_down_at(tree, id, x2, y2, at, finger=g) |> ignore
     }
     None => ()
   }
@@ -4704,7 +4738,7 @@ fn view_claimed_extra(tree : @view.Tree, slot : Int, x : Double, y : Double, at 
     let g = view_fingers[2]
     view_fingers[2] = g + 1
     view_fingers_extra[e.0] = g
-    tree.drag_at(id, Down, e.1, e.2, at, finger=g) |> ignore
+    view_drag_down_at(tree, id, e.1, e.2, at, finger=g) |> ignore
   }
   let ge = view_fingers[2]
   view_fingers[2] = ge + 1
@@ -4713,7 +4747,7 @@ fn view_claimed_extra(tree : @view.Tree, slot : Int, x : Double, y : Double, at 
   if before.length() > 1 && before[before.length() - 1] == (at, x, y) {
     before.pop() |> ignore
   }
-  tree.drag_at(id, Down, xe, ye, at, finger=ge, track=before) |> ignore
+  view_drag_down_at(tree, id, xe, ye, at, finger=ge, track=before) |> ignore
   tree.drag_at(id, Moved, x, y, at, finger=ge) |> ignore
   h_frame_owed()
   true
@@ -4753,10 +4787,10 @@ fn view_caught(tree : @view.Tree, x : Double, y : Double, at : Double) -> Bool {
     view_fingers[1] = -1
     view_fingers[2] = 1
     view_fingers_extra.clear()
-    tree.drag_at(id, Down, x, y, at, finger=0) |> ignore
+    view_drag_down_at(tree, id, x, y, at, finger=0) |> ignore
   } else {
     // (stopped where it is, as a hold set going on it and called off at once does: Scroll's Down, then its Off)
-    tree.drag_at(id, Down, x, y, at, finger=0) |> ignore
+    view_drag_down_at(tree, id, x, y, at, finger=0) |> ignore
     tree.drag_at(id, Off, x, y, at, finger=0) |> ignore
     view_held.val = Some(Nowhere)
   }
@@ -5091,7 +5125,7 @@ fn view_pointer_now(tree : @view.Tree, kind : Int, x : Double, y : Double, butto
           view_fingers[1] = -1
           view_fingers[2] = 1
           view_fingers_extra.clear()
-          tree.drag_at(id, Down, x, y, at, finger=0) |> ignore
+          view_drag_down_at(tree, id, x, y, at, finger=0) |> ignore
           h_frame_owed()
           true
         }
@@ -5248,7 +5282,7 @@ fn view_pointer_now(tree : @view.Tree, kind : Int, x : Double, y : Double, butto
         4 => {
           view_fingers[1] = view_fingers[2]
           view_fingers[2] = view_fingers[2] + 1
-          tree.drag_at(id, Down, x, y, at, finger=view_fingers[1])
+          view_drag_down_at(tree, id, x, y, at, finger=view_fingers[1])
         }
         5 => tree.drag_at(id, Moved, x, y, at, finger=view_fingers[1])
         // (the second let go; or the first, the second the host's first from here: the same finger, its id)
@@ -5267,7 +5301,7 @@ fn view_pointer_now(tree : @view.Tree, kind : Int, x : Double, y : Double, butto
           let g = view_fingers[2]
           view_fingers[2] = g + 1
           view_fingers_extra[button] = g
-          tree.drag_at(id, Down, x, y, at, finger=g)
+          view_drag_down_at(tree, id, x, y, at, finger=g)
         }
         16 =>
           match view_fingers_extra.get(button) {
