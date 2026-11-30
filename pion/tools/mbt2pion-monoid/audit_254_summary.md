@@ -1,5 +1,7 @@
 # Wave M1.1 Production Audit Diagnostic Histogram (`libs/ui/src/controls`)
 
+> Historical Wave M1.1 baseline snapshot (`pion@6d22ff1f` + `invar@339c271e`, prior to Wave M1.2/Wave 1 upgrades).
+
 - **Reproduce**: `MBT2PION_BIN=<path> MBT_COMPAT_DIR=<dir> sh pion/tools/mbt2pion-monoid/run_audit_histogram.sh`
 - **File Accounting**: **255** tracked production `.mbt` files in `libs/ui/src/controls` − **2** JS-only files excluded by `moon.pkg` (`font_assets_js.mbt`, `math_glyphs_js.mbt`) = **253** native-target `.pion` files + **1** `00_init_order.pion` = **254** generated `.pion` files (**0 hand edits**, **real Stage A.5 probes**).
 - **Toolchain**: `AFK-surf/pion@6d22ff1f` (`mbt2pion` + `mbt_compat`), `AFK-surf/invar@339c271e`, `pionc 0.1.0`

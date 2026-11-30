@@ -184,6 +184,14 @@ fn case_style_css() -> Unit {
     }
     Err(_) => check("css.afirstline_supported", false)
   }
+  // Both MoonBit @ui.css_read and Pion sf::css_read strictly reject JAround (no silent downgrade)
+  match @ui.css_read("row justify=JAround") {
+    Err(e) => {
+      check("css.err_jaround", e == "css: no Justify JAround at 19 in \"row justify=JAround\"")
+      trace("css.err_jaround", e)
+    }
+    Ok(_) => check("css.err_jaround", false)
+  }
 }
 
 // --- 4. value guard + indirect forward scalar/heap let + fn init (from real pilot_core.mbt!) ---

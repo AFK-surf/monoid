@@ -65,4 +65,18 @@ test "css_read reports exact error text and cursor offsets matching libs/ui/src/
     )
     Err(e) => panic("unexpected css_read error for AFirstLine: " + e)
   }
+  match css_read("row justify=JAround") {
+    Err(e) => debug_assert(
+      e == "css: no Justify JAround at 19 in \"row justify=JAround\"",
+      "JAround error mismatch: " + e,
+    )
+    Ok(_) => panic("expected Err for JAround (must not silently downgrade to JBetween)")
+  }
+  match css_read("hovered{justify=JEvenly}") {
+    Err(e) => debug_assert(
+      e == "css: no Justify JEvenly at 23 in \"hovered{justify=JEvenly}\"",
+      "JEvenly error mismatch: " + e,
+    )
+    Ok(_) => panic("expected Err for JEvenly (must not silently downgrade to JBetween)")
+  }
 }

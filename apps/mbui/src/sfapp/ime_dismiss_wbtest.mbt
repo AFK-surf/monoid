@@ -31,7 +31,6 @@ test "a touch menu keeps an active field's soft keyboard until a choice is made"
     let chosen : Ref[String?] = Ref(None)
     let items = [Some(@sf.menu_item_of("一个选项", fn() {  }))]
     let t = @ui.Tester::new(fn(_c) {  }, w=360.0, h=740.0, platform~)
-    t.check_looks(false)
     @ui.set_view_app(fn(root) {
       @ui.set_tree_theme(@sf.ui_theme_now)
       root.box(fn(col) {
@@ -96,7 +95,6 @@ test "putting the keyboard away while a touch menu is open does not reopen it" {
     let anchor : Ref[@view.View?] = Ref(None)
     let items = [Some(@sf.menu_item_of("一个选项", fn() {  }))]
     let t = @ui.Tester::new(fn(_c) {  }, w=360.0, h=740.0, platform~)
-    t.check_looks(false)
     @ui.set_view_app(fn(root) {
       @ui.set_tree_theme(@sf.ui_theme_now)
       root.box(fn(col) {
@@ -224,23 +222,15 @@ test "touching a slider while writing keeps the soft keyboard" {
     let field = @ui.Field::new()
     let value = @signals.signal(20.0)
     let t = @ui.Tester::new(fn(_c) {  }, w=360.0, h=740.0, platform~)
-    t.check_looks(false)
     @ui.set_view_app(fn(root) {
       @ui.set_tree_theme(@sf.ui_theme_now)
       root.box(fn(col) {
         col.padding(Is((16.0, 16.0, 16.0, 16.0))).gap(Is(12.0)) |> ignore
         @sf.input_node(col, field, placeholder="输入文字", label="输入文字") |> ignore
-        @headless.slider(
-          col,
-          fn() { "音量" },
-          fn() { value.get() },
-          fn(v) { value.set(v) },
-          fn(v, _s) { v.width(Is(Some(300.0))).height(Is(Some(32.0))) |> ignore },
-          min=0.0,
-          max=100.0,
-          step=1.0,
-          focus_on_press=false,
-        )
+        col.box(fn(s) {
+          s.width(Is(Some(300.0))) |> ignore
+          @sf.value_slider_node(s, fn() { "音量" }, fn() { value.get() }, fn(v) { value.set(v) }) |> ignore
+        })
         |> ignore
       })
       |> ignore
@@ -263,7 +253,6 @@ test "a mouse pressing a slider still gives it keyboard focus" {
   let field = @ui.Field::new()
   let value = @signals.signal(20.0)
   let t = @ui.Tester::new(fn(_c) {  }, w=360.0, h=740.0, platform=0)
-  t.check_looks(false)
   @ui.set_view_app(fn(root) {
     @ui.set_tree_theme(@sf.ui_theme_now)
     root.box(fn(col) {

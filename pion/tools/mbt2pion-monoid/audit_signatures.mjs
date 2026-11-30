@@ -32,7 +32,7 @@ function parseArgs(argv) {
 }
 
 const args = parseArgs(process.argv);
-const INVAR_SHA = args['invar-sha'] || '2a9fbd367fc2443042059626c535f4ea42e49a53';
+const INVAR_SHA = args['invar-sha'] || 'c0a819c7ca8009a7e0dcf836a0aea3032c9573ef';
 const MONOID_SHA = execFileSync('git', ['-C', REPO_ROOT, 'log', '-n', '1', '--format=%H', '--', 'libs/ui/src/controls'], { encoding: 'utf8' }).trim();
 
 function loadInvarDoc() {

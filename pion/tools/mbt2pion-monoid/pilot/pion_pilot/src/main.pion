@@ -160,6 +160,14 @@ fn case_style_css(world : World) -> Unit {
     }
     Err(_) => check(world, "css.afirstline_supported", false)
   }
+  // Both MoonBit @ui.css_read and Pion sf::css_read strictly reject JAround (no silent downgrade)
+  match sf::css_read("row justify=JAround") {
+    Err(e) => {
+      check(world, "css.err_jaround", e == "css: no Justify JAround at 19 in \"row justify=JAround\"")
+      trace(world, "css.err_jaround", e)
+    }
+    Ok(_) => check(world, "css.err_jaround", false)
+  }
 }
 
 // --- 4. Live mbt2pion-generated guard + 00_init_order + cross-pkg invar-before-sf init ---
