@@ -12,7 +12,9 @@ import { afterEach, test } from "node:test";
 import { Effect, Exit, Scope, type Clock } from "effect";
 import { TestClock } from "effect/testing";
 import { PeerBus, bytesOf, withBytes } from "../src/mesh/bus.ts";
+import type { Traces } from "../src/mesh/traces.ts";
 import { Fibers } from "../src/ops/fibers.ts";
+import { hearLines, type Line } from "../src/ops/log.ts";
 import { MbProcess, mbReaderBinary } from "../src/read/mb-reader.ts";
 import { claudeProject, resetTranscriptLocateCache } from "../src/read/transcript.ts";
 import type { NormalizedBackupConfig, NormalizedS3Target } from "../src/replica/backup-config.ts";
@@ -892,6 +894,123 @@ test("Copies.close() closes runner before awaiting hung pass so closeGraceMs for
   // copies.close() must call runner.close() first, triggering fake.kill() after ~25ms and returning cleanly.
   await copies.close();
   assert.equal(fake.killed, true, "Copies.close() triggered ProgramRunner force-kill without deadlocking on #passing");
+});
+
+test("Copies.close() suppresses false export failure warning, error span, and changed() push on shutdown", async () => {
+  class FakeHungThread extends EventEmitter {
+    killed = false;
+    postMessage(_m: unknown) {}
+    kill() {
+      this.killed = true;
+    }
+  }
+  const fake = new FakeHungThread();
+  const data = dataDir("tr-copies-close-quiet");
+  const clock = testClock();
+  const fibers = new Fibers("copies-close-quiet", clock);
+  closing.push(async () => fibers.close());
+  const runner = new ProgramRunner(
+    { db: join(data, "stillfail.db"), replica: join(data, "replica"), dataDir: data, origin: sid("a") },
+    () => fake,
+    25,
+  );
+  const lines: Line[] = [];
+  const ended: { name: string; attrs: [string, string | number | boolean][]; error: boolean }[] = [];
+  const fakeTraces = {
+    startRoot: () => ({ traceId: "t", spanId: "s", startNs: 0n }),
+    endInternal: (_span: unknown, name: string, attrs: [string, string | number | boolean][], error: boolean) => {
+      ended.push({ name, attrs, error });
+    },
+  } as unknown as Traces;
+  let changedCalls = 0;
+  const copies = new Copies({
+    data,
+    here: () => sid("a"),
+    places: () => ({ home: HOME, workspaces: [{ workspace: HOME, name: "a" }] }),
+    roster: () => [{ id: sid("a"), name: "a" }],
+    ask: async () => { throw new Error("offline"); },
+    runner,
+    fibers,
+    changed: () => { changedCalls++; },
+    restart: async () => null,
+    traces: () => fakeTraces,
+  });
+
+  hearLines((line) => lines.push(line));
+  try {
+    copies.told({ type: "session", key: "s-close-quiet" });
+    await clock.move(1_000);
+    await copies.close();
+    assert.equal(fake.killed, true);
+    assert.equal(
+      lines.filter((l) => l.level === "WARN" && l.at === "copies" && l.message === "an export failed").length,
+      0,
+      "closing an in-flight export pass must not log 'an export failed'",
+    );
+    assert.equal(changedCalls, 0, "closing an in-flight export pass must not push changed(0)");
+    assert.equal((copies.overview(HOME) as { stopped: unknown }).stopped, null);
+    assert.equal(ended.length, 1);
+    assert.equal(ended[0]!.name, "replica.export");
+    assert.equal(ended[0]!.error, false);
+    assert.ok(ended[0]!.attrs.some(([k, v]) => k === "stillfail.cancelled" && v === true));
+
+    // placesChanged() called after close() must be a quiet no-op.
+    await copies.placesChanged();
+    assert.equal(
+      lines.filter((l) => l.level === "WARN" && l.at === "copies" && l.message === "an export failed").length,
+      0,
+    );
+  } finally {
+    hearLines(null);
+  }
+});
+
+test("Copies.placesChanged() racing with close() does not start #pass or log export failure", async () => {
+  const data = dataDir("tr-copies-places-race");
+  const clock = testClock();
+  const fibers = new Fibers("copies-places-race", clock);
+  closing.push(async () => fibers.close());
+  let releasePlaces!: () => void;
+  let passCalls = 0;
+  const runner = {
+    places: () => new Promise<void>((resolve) => { releasePlaces = resolve; }),
+    pass: async () => {
+      passCalls++;
+      throw new Error("the copies' thread is closed");
+    },
+    newGenerations: async () => {},
+    sources: async () => ({}),
+    close: async () => {},
+  };
+  const lines: Line[] = [];
+  let changedCalls = 0;
+  const copies = new Copies({
+    data,
+    here: () => sid("a"),
+    places: () => ({ home: HOME, workspaces: [{ workspace: HOME, name: "a" }] }),
+    roster: () => [{ id: sid("a"), name: "a" }],
+    ask: async () => { throw new Error("offline"); },
+    runner,
+    fibers,
+    changed: () => { changedCalls++; },
+    restart: async () => null,
+  });
+
+  hearLines((line) => lines.push(line));
+  try {
+    const p = copies.placesChanged();
+    await copies.close();
+    releasePlaces();
+    await p;
+    assert.equal(passCalls, 0, "placesChanged() must not invoke #pass() once closed");
+    assert.equal(changedCalls, 0);
+    assert.equal(
+      lines.filter((l) => l.level === "WARN" && l.at === "copies" && l.message === "an export failed").length,
+      0,
+    );
+  } finally {
+    hearLines(null);
+  }
 });
 
 test("Copies pass failure strictly respects exponential backoff even when told() arrives during retry window", async () => {

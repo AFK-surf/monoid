@@ -475,6 +475,7 @@ export class Copies {
 
   /// One pass at a time; what is told meanwhile goes in the next.
   async #pass(): Promise<void> {
+    if (this.#closed) return;
     if (this.#passing !== null) {
       this.#again = true;
       return;
@@ -494,6 +495,7 @@ export class Copies {
         const passed = await this.#d.runner.pass(told);
         if (span && traces) traces.endInternal(span, "replica.export", [["stillfail.reason", reason], ["stillfail.changed", passed.wrote]], false, { alwaysKeep: true });
         this.#passed = passed;
+        if (this.#closed) return;
         this.#retrying?.();
         this.#retrying = null;
         if (this.#exportError !== null) {
@@ -504,6 +506,13 @@ export class Copies {
         for (const [ws, head] of Object.entries(passed.heads)) if (head.batches.length > 0) this.#levelAll(ws);
         if (passed.more) this.#again = true;
       } catch (e) {
+        if (this.#closed) {
+          // Expected when `close()` tears down the export runner while a pass is in flight (handover/shutdown).
+          if (span && traces) traces.endInternal(span, "replica.export", [["stillfail.reason", reason], ["stillfail.cancelled", true]], false, { alwaysKeep: true });
+          this.#merge(told);
+          this.#again = false;
+          return;
+        }
         if (span && traces) {
           const msg = ((e as Error).message ?? "").toLowerCase();
           const errType = msg.includes("locked") || msg.includes("busy") ? "locked" : msg.includes("enoent") || msg.includes("no such") ? "enoent" : "export";
@@ -573,8 +582,10 @@ export class Copies {
   /// The workspaces or their stations changed (or the station started): the export told, what is no longer this
   /// station's to keep let go, the stations told this one is up, the places brought level.
   async placesChanged(): Promise<void> {
+    if (this.#closed) return;
     const places = this.#d.places();
     await this.#d.runner.places(places);
+    if (this.#closed) return;
     const ins = new Set(places.workspaces.map((w) => w.workspace));
     // (a workspace this station is not in any more: nothing of it kept here)
     const keptRoot = keptDir(this.#d.data);
@@ -586,6 +597,7 @@ export class Copies {
         }
       }
     }
+    if (this.#closed) return;
     for (const k of [...this.#keeping.keys()]) if (!ins.has(k.split("\n")[0]!)) this.#keeping.delete(k);
     const s3Ids = new Set(this.#backup().s3.map((t) => `s3:${t.id}`));
     for (const ws of ins) {
@@ -599,7 +611,7 @@ export class Copies {
       }
     }
     void this.#pass().then(() => {
-      if (this.#passed?.empty === true) for (const ws of ins) void this.look(ws).catch(() => {});
+      if (!this.#closed && this.#passed?.empty === true) for (const ws of ins) void this.look(ws).catch(() => {});
     });
     this.#hello();
     this.#handOverSoon();
