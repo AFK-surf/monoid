@@ -196,6 +196,7 @@ fn side_change_from(src : Source, r : ChatRef, action : String, tab : String?, n
       }
     ("clear", _) => for t in tabs { tab_let_go(src, r, t) }
     ("open", Some(t)) => tab_kept(r, t)
+    ("reopen", _) => tab_closing_clear_chat(r)
     _ => ()
   }
   side_ask(src, r, action, tab)

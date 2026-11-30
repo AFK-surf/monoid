@@ -45,6 +45,40 @@ let held_full : @sf.LiveMap[String, Int] = @sf.LiveMap::new()
 let held_window : @sf.LiveMap[String, Int] = @sf.LiveMap::new()
 
 ///|
+/// Tabs of a chat's panel that have been let go while drawn outside the panel (tab_let_go), until the core's async
+/// chat.tabs.close / replace removes them from side_shown or they are opened again (tab_kept): kept out of the panel
+/// meanwhile (full_elsewhere) so the panel never mounts a second view after the fullscreen layer unmounts.
+// kept across runs: put back by sv_reset, each cleared as its tab leaves side_shown or is opened again
+let tab_closing : @sf.LiveMap[String, Bool] = @sf.LiveMap::new()
+
+///|
+/// Drop entries of `tab_closing` for chat `r` that are no longer in `tabs`.
+fn tab_closing_prune(r : ChatRef, tabs : Array[String]) -> Unit {
+  if @signals.untracked(fn() { tab_closing.is_empty() }) {
+    return
+  }
+  let prefix = tabs_key(r) + "\n"
+  tab_closing.retain(fn(k, _) {
+    if k.has_prefix(prefix) {
+      let tab = k.unsafe_substring(start=prefix.length(), end=k.length())
+      tabs.contains(tab)
+    } else {
+      true
+    }
+  })
+}
+
+///|
+/// Drop all entries of `tab_closing` for chat `r` (when closed tabs are reopened via `chat.tabs.reopen`).
+fn tab_closing_clear_chat(r : ChatRef) -> Unit {
+  if @signals.untracked(fn() { tab_closing.is_empty() }) {
+    return
+  }
+  let prefix = tabs_key(r) + "\n"
+  tab_closing.retain(fn(k, _) { !k.has_prefix(prefix) })
+}
+
+///|
 fn tab_hold_key(r : ChatRef, tab : String) -> String {
   tabs_key(r) + "\n" + tab
 }
@@ -87,7 +121,8 @@ fn full_elsewhere(r : ChatRef, front : String) -> String {
   if @sfbase.tab_full_is(r.station, r.session, front) ||
     held_full.contains(key) ||
     @sfbase.window_has_tab(r.station, r.session, front) ||
-    held_window.contains(key) {
+    held_window.contains(key) ||
+    tab_closing.contains(key) {
     tab_full_mark
   } else {
     front
@@ -350,7 +385,7 @@ fn tab_window_left(f : @sfbase.TabFull) -> Unit {
   match tab_window_srcs.get(key) {
     Some(src) => {
       tab_window_srcs.remove(key)
-      tab_let_go(src, f.chat, f.tab)
+      tab_let_go(src, f.chat, f.tab, closing_tab=false)
     }
     None => ()
   }

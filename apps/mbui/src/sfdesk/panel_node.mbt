@@ -335,6 +335,7 @@ fn side_panel_node(v : @view.View, src : Source, serial : Int, tips : @sf.TipLay
       },
       at_start=false,
     )
+    col.reacts(fn() { side_shown(src, r).0 }, fn(tabs) { tab_closing_prune(r, tabs) })
     // (its page kept under another, shown no more: what a file's tab plays here paused, as when its tab is let go)
     col.reacts(fn() { app.nav.shows(serial) }, fn(shows) {
       if !shows {

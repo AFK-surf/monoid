@@ -1583,6 +1583,7 @@ fn tape_side_node(pane : @view.View, src : Source) -> Unit {
     }
     let src = q_src
     let shown = fn() { tape_side_shown(src, r) }
+    q.reacts(fn() { shown().0 }, fn(tabs) { tab_closing_prune(r, tabs) })
     q.show(at_once=true, fn() {
       let (tabs, front) = shown()
       !side_own_bar_node(q, tabs, front, true)
