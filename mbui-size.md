@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [f8daa156e](https://github.com/AFK-surf/monoid/commit/f8daa156ebc4ebc7029bf23670ec1a1d9f1085a0) fix(core): keep a pinned personal lock against one | 3.02 | 4.14 | 17.62 | 40.06 | 62.67 | 35.19 | 71.92 | 121.23 | 136.34 |
 | [bdbda8499](https://github.com/AFK-surf/monoid/commit/bdbda8499cad1fcc3a8f0235378f1f58a455f399) docs(releases): renumber tonight's stable notes to | 3.02 | 4.14 | 17.62 | 40.06 | 62.67 | 35.19 | 71.92 | 121.23 | 136.34 |
 | [f21f847cb](https://github.com/AFK-surf/monoid/commit/f21f847cb8bc715afa488235ec81134d4119a74c) fix(station): handle peer head-read timeouts, add  | 3.02 | 4.14 | 17.62 | 40.06 | 62.67 | 35.19 | 71.92 | 121.39 | 132.23 |
 | [debb7b757](https://github.com/AFK-surf/monoid/commit/debb7b757a75037f60f6fbfb67974840e535d096) fix(ui): follow the selected range in marked text  | 3.02 | 4.14 | 17.62 | 40.06 | 62.67 | 35.19 | 71.92 | 121.57 | 131.87 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [bd970facb](https://github.com/AFK-surf/monoid/commit/bd970facbf0750a81b98b9274bf2ea6c41949498) fix(ui): persist Windows view logs and add player  | 3.02 | 4.13 | 17.57 | 39.98 | 62.51 | 35.11 | 71.81 | 115.67 | 150.09 |
 | [66f2d623c](https://github.com/AFK-surf/monoid/commit/66f2d623c304abfba7b4917a25475e2248097d21) fix(station,core): include card type on password_u | 3.02 | 4.13 | 17.57 | 39.98 | 62.51 | 35.11 | 71.81 | 115.98 | 137.35 |
 | [c6ff7a10b](https://github.com/AFK-surf/monoid/commit/c6ff7a10b199128d1a9034290753eff7f0cc5f8f) fix(mbui): prevent ghost web views when closing fu | 3.02 | 4.13 | 17.57 | 39.98 | 62.51 | 35.11 | 71.81 | 115.84 | 141.78 |
-| [d9cf76a8e](https://github.com/AFK-surf/monoid/commit/d9cf76a8ede71fb1b99af30e650c71a5626e7407) fix(cloud,station,pion): harden safe-mode multi-wo | 3.02 | 4.13 | 17.57 | 39.98 | 62.51 | 35.11 | 71.81 | 115.84 | 134.52 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [f8daa156e](https://github.com/AFK-surf/monoid/commit/f8daa156ebc4ebc7029bf23670ec1a1d9f1085a0) fix(core): keep a pinned personal lock against one | 0.61 | 0.79 | 3.09 | 4.13 | 7.66 | 2.28 | 6.42 | 59 |
 | [bdbda8499](https://github.com/AFK-surf/monoid/commit/bdbda8499cad1fcc3a8f0235378f1f58a455f399) docs(releases): renumber tonight's stable notes to | 0.61 | 0.79 | 3.09 | 4.13 | 7.66 | 2.28 | 6.42 | 58.98 |
 | [f21f847cb](https://github.com/AFK-surf/monoid/commit/f21f847cb8bc715afa488235ec81134d4119a74c) fix(station): handle peer head-read timeouts, add  | 0.61 | 0.79 | 3.08 | 4.12 | 7.65 | 2.27 | 6.42 | 59.07 |
 | [debb7b757](https://github.com/AFK-surf/monoid/commit/debb7b757a75037f60f6fbfb67974840e535d096) fix(ui): follow the selected range in marked text  | 0.61 | 0.79 | 3.09 | 4.13 | 7.66 | 2.28 | 6.42 | 58.85 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [bd970facb](https://github.com/AFK-surf/monoid/commit/bd970facbf0750a81b98b9274bf2ea6c41949498) fix(ui): persist Windows view logs and add player  | 0.6 | 0.79 | 3.08 | 4.12 | 7.65 | 2.27 | 6.41 | 59.25 |
 | [66f2d623c](https://github.com/AFK-surf/monoid/commit/66f2d623c304abfba7b4917a25475e2248097d21) fix(station,core): include card type on password_u | 0.6 | 0.79 | 3.08 | 4.12 | 7.65 | 2.27 | 6.41 | 59.21 |
 | [c6ff7a10b](https://github.com/AFK-surf/monoid/commit/c6ff7a10b199128d1a9034290753eff7f0cc5f8f) fix(mbui): prevent ghost web views when closing fu | 0.6 | 0.79 | 3.08 | 4.12 | 7.65 | 2.27 | 6.41 | 58.92 |
-| [d9cf76a8e](https://github.com/AFK-surf/monoid/commit/d9cf76a8ede71fb1b99af30e650c71a5626e7407) fix(cloud,station,pion): harden safe-mode multi-wo | 0.6 | 0.79 | 3.08 | 4.12 | 7.65 | 2.27 | 6.41 | 58.92 |
