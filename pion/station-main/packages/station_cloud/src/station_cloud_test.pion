@@ -173,6 +173,8 @@ fn sample_cloud_state(ws : String) -> CloudState {
     relay_url: "https://relay.still.fail",
     relay_urls: ["https://relay.still.fail"],
     stillfail_relays: None,
+    relay_entries: [],
+    relay_entry_targets: Map::new(),
     mesh_relays: None,
     grant_keys: base_codec::json_obj([("keys", base_codec::json_arr([]))]),
     peers: [],
@@ -2230,4 +2232,39 @@ test "apply_frame with wrong_home preserves home metadata, skips rig_due, and sk
     None => assert_true(false)
   }
   assert_true(res.outbound.length() == 0)
+}
+
+test "cloud state persists relay_entries and relay_entry_targets and filters by active relays" {
+  let st = sample_cloud_state("ws-entries")
+  st.relay_url = "https://relay-a.still.fail/"
+  st.relay_urls = ["https://relay-a.still.fail/", "https://relay-b.still.fail/"]
+  st.relay_entries = ["https://entry-a.still.fail/", "https://entry-b.still.fail/"]
+  let targets : Map[String, String] = Map::new()
+  targets.set("https://entry-a.still.fail", "https://relay-a.still.fail")
+  targets.set("https://entry-b.still.fail", "https://relay-b.still.fail")
+  st.relay_entry_targets = targets
+
+  let serialized = serialize_cloud_state(st)
+  let parsed = match parse_cloud_state(serialized) {
+    Ok(v) => v
+    Err(e) => panic("parse_cloud_state failed: " + e)
+  }
+  assert_true(parsed.relay_entries.length() == 2)
+  assert_true(parsed.relay_entries[0] == "https://entry-a.still.fail/")
+  assert_opt_str(parsed.relay_entry_targets.get("https://entry-a.still.fail"), Some("https://relay-a.still.fail"))
+
+  // Both relays active -> both entries returned paired with their active canonical relay URLs.
+  let both = relay_entries_for(parsed, ["https://relay-a.still.fail/", "https://relay-b.still.fail"])
+  assert_true(both.length() == 2)
+  assert_true(both[0].0 == "https://entry-a.still.fail/" && both[0].1 == "https://relay-a.still.fail/")
+  assert_true(both[1].0 == "https://entry-b.still.fail/" && both[1].1 == "https://relay-b.still.fail")
+
+  // Only relay-a active -> entry-b filtered out.
+  let only_a = relay_entries_for(parsed, ["https://relay-a.still.fail"])
+  assert_true(only_a.length() == 1)
+  assert_true(only_a[0].0 == "https://entry-a.still.fail/" && only_a[0].1 == "https://relay-a.still.fail")
+
+  // No active relays -> empty list.
+  let none = relay_entries_for(parsed, [])
+  assert_true(none.length() == 0)
 }

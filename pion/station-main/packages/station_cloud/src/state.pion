@@ -95,6 +95,8 @@ pub struct CloudState {
   pub mut relay_url : String
   pub mut relay_urls : Array[String]
   pub mut stillfail_relays : Option[Array[String]]
+  pub mut relay_entries : Array[String]
+  pub mut relay_entry_targets : Map[String, String]
   pub mut mesh_relays : Option[base_codec::Json]
   pub mut grant_keys : base_codec::Json
   pub mut peers : Array[base_codec::Json]
@@ -564,8 +566,23 @@ pub fn move_former_host_text(text : String) -> Option[String] {
         base_codec::Json::Str(s) => out_fields.push((k, base_codec::json_str(migrate_url(s))))
         _ => out_fields.push((k, v))
       }
-    } else if k == "relay_urls" || k == "stillfail_relays" {
+    } else if k == "relay_urls" || k == "stillfail_relays" || k == "relay_entries" {
       out_fields.push((k, migrate_arr(v)))
+    } else if k == "relay_entry_targets" {
+      match v {
+        base_codec::Json::Obj(tfs) => {
+          let next_tfs : Array[(String, base_codec::Json)] = []
+          for ti in 0..<tfs.length() {
+            let (tk, tv) = tfs[ti]
+            match tv {
+              base_codec::Json::Str(ts) => next_tfs.push((migrate_url(tk), base_codec::json_str(migrate_url(ts))))
+              _ => ()
+            }
+          }
+          out_fields.push((k, base_codec::json_obj(next_tfs)))
+        }
+        _ => out_fields.push((k, v))
+      }
     } else {
       out_fields.push((k, v))
     }
@@ -592,6 +609,20 @@ pub fn parse_cloud_state(text : String) -> Result[CloudState, String] {
   let stillfail_relays : Option[Array[String]] = match base_codec::json_obj_get(fields, "stillfail_relays") {
     Some(base_codec::Json::Arr(_)) => Some(json_str_array(base_codec::json_obj_get(fields, "stillfail_relays")))
     _ => None
+  }
+  let relay_entries = json_str_array(base_codec::json_obj_get(fields, "relay_entries"))
+  let relay_entry_targets : Map[String, String] = Map::new()
+  match base_codec::json_obj_get(fields, "relay_entry_targets") {
+    Some(base_codec::Json::Obj(tfs)) => {
+      for ti in 0..<tfs.length() {
+        let (tk, tv) = tfs[ti]
+        match tv {
+          base_codec::Json::Str(ts) => relay_entry_targets.set(tk, ts)
+          _ => ()
+        }
+      }
+    }
+    _ => ()
   }
   let gateway_keys : Option[Array[String]] = match base_codec::json_obj_get(fields, "gateway_keys") {
     Some(base_codec::Json::Arr(_)) => Some(json_str_array(base_codec::json_obj_get(fields, "gateway_keys")))
@@ -709,6 +740,8 @@ pub fn parse_cloud_state(text : String) -> Result[CloudState, String] {
     relay_url: json_str_or(base_codec::json_obj_get(fields, "relay_url"), ""),
     relay_urls: json_str_array(base_codec::json_obj_get(fields, "relay_urls")),
     stillfail_relays: stillfail_relays,
+    relay_entries: relay_entries,
+    relay_entry_targets: relay_entry_targets,
     mesh_relays: base_codec::json_obj_get(fields, "mesh_relays"),
     grant_keys: grant_keys,
     peers: peers,
@@ -854,6 +887,21 @@ pub fn serialize_cloud_state(s : CloudState) -> String {
   match s.stillfail_relays {
     Some(sr) => fields.push(("stillfail_relays", str_arr_to_json(sr)))
     None => ()
+  }
+  if s.relay_entries.length() > 0 {
+    fields.push(("relay_entries", str_arr_to_json(s.relay_entries)))
+  }
+  let target_keys = s.relay_entry_targets.keys()
+  if target_keys.length() > 0 {
+    let tfs : Array[(String, base_codec::Json)] = []
+    for ti in 0..<target_keys.length() {
+      let tk = target_keys[ti]
+      match s.relay_entry_targets.get(tk) {
+        Some(tv) => tfs.push((tk, base_codec::json_str(tv)))
+        None => ()
+      }
+    }
+    fields.push(("relay_entry_targets", base_codec::json_obj(tfs)))
   }
   match s.mesh_relays {
     Some(mr) => fields.push(("mesh_relays", mr))
@@ -3379,6 +3427,79 @@ pub fn apply_join_workspace_response(
 /// Consumed directly by Wave 12 `station_rig`.
 /// `post_redeem`: `(url, body_json) -> Result[(status_code, response_text), String]`.
 /// Pass `store = Some(cs)` so moved workspaces (`moved {root}`) are checked by effective state (`locked`).
+fn norm_relay_entry_url(url : String) -> String {
+  let b = url.to_bytes()
+  let mut end = b.length()
+  while end > 0 && (b[end - 1].to_int() & 0xFF) == 47 {
+    end = end - 1
+  }
+  if end == b.length() {
+    return url
+  }
+  let sb = StringBuilder::new()
+  for i in 0..<end {
+    sb.write_byte(b[i])
+  }
+  sb.to_string()
+}
+
+/// Forwarding entrances whose target relay is in `active_relays`, paired with the canonical active relay URL.
+pub fn relay_entries_for(s : CloudState, active_relays : Array[String]) -> Array[(String, String)] {
+  if s.relay_entries.length() == 0 {
+    return []
+  }
+  let by_norm : Map[String, String] = Map::new()
+  for i in 0..<active_relays.length() {
+    let r = active_relays[i]
+    if r.starts_with("http://") || r.starts_with("https://") {
+      by_norm.set(norm_relay_entry_url(r), r)
+    }
+  }
+  let target_keys = s.relay_entry_targets.keys()
+  let seen : Map[String, Bool] = Map::new()
+  let out : Array[(String, String)] = []
+  for i in 0..<s.relay_entries.length() {
+    let entry = s.relay_entries[i]
+    if !(entry.starts_with("http://") || entry.starts_with("https://")) {
+      continue
+    }
+    let ne = norm_relay_entry_url(entry)
+    if seen.get(ne) is Some(_) || by_norm.get(ne) is Some(_) {
+      continue
+    }
+    let mut matched_target : Option[String] = None
+    for ti in 0..<target_keys.length() {
+      let tk = target_keys[ti]
+      if norm_relay_entry_url(tk) == ne {
+        matched_target = s.relay_entry_targets.get(tk)
+        break
+      }
+    }
+    match matched_target {
+      Some(t) => {
+        if t.starts_with("http://") || t.starts_with("https://") {
+          match by_norm.get(norm_relay_entry_url(t)) {
+            Some(relay) => {
+              seen.set(ne, true)
+              out.push((entry, relay))
+            }
+            None => ()
+          }
+        }
+      }
+      None => ()
+    }
+  }
+  out
+}
+
+pub fn CloudStore::relay_entries(self : CloudStore, active_relays : Array[String]) -> Array[(String, String)] {
+  match self.state {
+    Some(s) => relay_entries_for(s, active_relays)
+    None => []
+  }
+}
+
 pub fn join_workspace(
   data : String,
   fs : CloudFs,

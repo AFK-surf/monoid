@@ -120,6 +120,29 @@ pub fn build_front_keep_ask(urls : Array[String]) -> front_wire::FrontAsk {
   front_wire::FrontAsk::Keep(base_codec::json_obj([("urls", base_codec::json_arr(arr))]))
 }
 
+pub fn build_front_set_relay_entries_ask(entries : Array[(String, String)]) -> front_wire::FrontAsk {
+  let arr : Array[base_codec::Json] = []
+  for i in 0..<entries.length() {
+    let (entry, relay) = entries[i]
+    arr.push(base_codec::json_obj([("entry", base_codec::json_str(entry)), ("relay", base_codec::json_str(relay))]))
+  }
+  front_wire::FrontAsk::SetRelayEntries(base_codec::json_obj([("entries", base_codec::json_arr(arr))]))
+}
+
+fn relay_entries_equal(a : Array[(String, String)], b : Array[(String, String)]) -> Bool {
+  if a.length() != b.length() {
+    return false
+  }
+  for i in 0..<a.length() {
+    let (ea, ra) = a[i]
+    let (eb, rb) = b[i]
+    if ea != eb || ra != rb {
+      return false
+    }
+  }
+  true
+}
+
 pub fn build_front_connect_ask(
   peer : String,
   relays : Array[String],

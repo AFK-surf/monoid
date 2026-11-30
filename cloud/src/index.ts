@@ -9,7 +9,7 @@ import { windowsInstallScript } from "./install-windows.ts";
 import { cloudProduct, requestLang, setCloud, tr } from "./i18n.ts";
 import { latestDownload, serveRelease, unavailable, upstreamRelease } from "./releases.ts";
 import { appleConfigured } from "./apple";
-import { authConfigured, bearerToken, clock, denied, digest, readJson, readText, reply, validId, validSecret, verifyToken } from "./auth";
+import { authConfigured, bearerToken, clock, denied, digest, nowSeconds, readJson, readText, reply, validId, validSecret, verifyToken } from "./auth";
 import { devicePage, googleStart, consumeLoginRate, signedInPage } from "./login";
 import { passwordSignIn } from "./password";
 import { adminOrigins, betaOrigin, header, publicOrigins } from "./compat";
@@ -31,7 +31,8 @@ import { sampleOwnRelay } from "./relay-load";
 import { checkServices, stageNative } from "./status";
 import { checkModels } from "./models";
 import { PROBE_EVERY_MIN, probeRelays } from "./probes";
-import { relayUrls } from "./relays";
+import { evaluateRelayQuarantine, QUARANTINE_CHECK_EVERY_MIN, type QuarantineChange } from "./relay-registry";
+import { allRelayUrls, sameUrl } from "./relays";
 
 /** The minute of each hour the models' catalog is made afresh (`scheduled`). */
 const MODELS_MINUTE = 7;
@@ -199,7 +200,11 @@ async function scheduled(controller: ScheduledController, env: Env, ctx: Executi
     }),
   );
   if (minute % 60 === MODELS_MINUTE && !env.FORWARD_TO) ctx.waitUntil(runCron(env, ctx, "checkModels", undefined, () => checkModels(env)));
-  if (env.RELAY_PROBES === "globalping" && minute % PROBE_EVERY_MIN === 0) ctx.waitUntil(runCron(env, ctx, "probeAndSay", undefined, () => probeAndSay(env)));
+  const willProbe = env.RELAY_PROBES === "globalping" && minute % PROBE_EVERY_MIN === 0;
+  if (willProbe) ctx.waitUntil(runCron(env, ctx, "probeAndSay", undefined, () => probeAndSay(env)));
+  else if (minute % QUARANTINE_CHECK_EVERY_MIN === 0 && !env.FORWARD_TO) {
+    ctx.waitUntil(runCron(env, ctx, "reconcileRelayQuarantine", [] as QuarantineChange[], () => reconcileRelayQuarantine(env)));
+  }
 }
 
 /** Whether the request carries FEEDBACK_TOKEN, the team's feedback monitor's (unset or short: nobody's). */
@@ -461,13 +466,32 @@ const assetLinks = () => (cloudProduct().id === "stillfail" ? ["fail.still.andro
   },
 }));
 
-/** The relays probed (probes.ts), each probe's result a `relay probe` line of that relay in Cloud Logging. */
+/** Reconcile auto-quarantine of long-term disconnected official relays from load-sample freshness and latest probes. */
+export async function reconcileRelayQuarantine(env: Env): Promise<QuarantineChange[]> {
+  const dir = env.DIRECTORY.getByName("primary");
+  const state = await dir.relayQuarantineState();
+  const ownNorm = sameUrl(state.own);
+  const candidates = state.relays.filter((r) => r.target === null && sameUrl(r.url) !== ownNorm).map((r) => r.url);
+  if (candidates.length === 0) return [];
+  const health = await env.RELAY_LOAD.getByName("primary").healthSnapshot(candidates);
+  const changes = evaluateRelayQuarantine(state.own, state.relays, health, nowSeconds());
+  if (changes.length === 0) return [];
+  const applied = await dir.relaySetQuarantined(changes);
+  for (const change of applied) {
+    await relayToTelemetry(env, change.url, null, [{ what: "relay quarantine", fields: { quarantined: change.quarantined_at !== null } }]).catch(() => undefined);
+  }
+  return applied;
+}
+
+/** The relays probed (probes.ts), each probe's result a `relay probe` line of that relay in Cloud Logging.
+ * Quarantined relays stay included so they automatically recover as soon as a probe succeeds. */
 async function probeAndSay(env: Env): Promise<void> {
-  const found = await probeRelays(relayUrls(await env.DIRECTORY.getByName("primary").relaysNow()), (input, init) => fetch(input, init), (ms) => new Promise((resolve) => setTimeout(resolve, ms)));
+  const found = await probeRelays(allRelayUrls(await env.DIRECTORY.getByName("primary").relaysNow()), (input, init) => fetch(input, init), (ms) => new Promise((resolve) => setTimeout(resolve, ms)));
   for (const [relay, lines] of found) await relayToTelemetry(env, relay, null, lines.map((fields) => ({ what: "relay probe", fields })));
   // Kept for the console's 中继 page too (its latest by relay), which is told to read again.
   if (found.size > 0) {
     await env.RELAY_LOAD.getByName("primary").recordProbes(Object.fromEntries(found)).catch(() => undefined);
+    await reconcileRelayQuarantine(env).catch(() => undefined);
     await env.DIRECTORY.getByName("primary").tellAdmins({ type: "relays" }).catch(() => undefined);
   }
 }

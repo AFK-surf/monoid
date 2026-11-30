@@ -367,7 +367,7 @@ export class DirectorySockets {
     // (`ways`: the workspace's own relays and the ways it turned off, as kept here before its stations kept them: what a
     // station takes as its first of them, station/src/mesh/ways.ts), but one of still.fail's a workspace also added as its
     // own before it was still.fail's: kept as both, a station took it for neither (2026-11-16, 上海 in hypershell-算法)
-    const told = relays(this.#db.relays(this.#host.meshRelays()));
+    const told = relays(this.#db.relays(this.#host.meshRelays()), true);
     const ours = told.relay_urls.map(sameUrl);
     const theirs = (raw: unknown) => parseRelays(raw).filter((u) => !ours.includes(sameUrl(u)));
     const [home, ...joined] = found.map(({ relays: wsRelays, ways_off, rig, enrolled_by, workspace_emoji, workspace_icon, ...row }) => ({

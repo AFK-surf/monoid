@@ -131,8 +131,9 @@ pub const STREAMS: u64 = 8;
 /// take up. Recorded when it starts (`state`'s `generation`; none recorded: 0), and a front from before a raise is
 /// replaced once by the launcher that takes it up (`current`), its devices dialing again. 1: `MALLOC_ARENA_MAX` for
 /// Linux fronts (#9279) and stream buffers released while idle and handles dropped as Node's socket goes (#9304);
-/// 2: `front_wire` typed ask validation rejecting dangerous `close`+`conn` and missing-`conn` `conn.close` frames.
-pub const GENERATION: u64 = 2;
+/// 2: `front_wire` typed ask validation rejecting dangerous `close`+`conn` and missing-`conn` `conn.close` frames;
+/// 3: loss-weighted path selector with fast degraded failover, default BBRv3 congestion control, and 6s `PATH_IDLE`.
+pub const GENERATION: u64 = 3;
 
 /// Metadata stamp of a Pion binary that failed probing or startup, so subsequent `SIGUSR2`/`renew` handovers keep
 /// the healthy fallback MB front until the Pion binary actually changes on disk or config switches away and back.

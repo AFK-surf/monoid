@@ -67,6 +67,9 @@ export type CloudState = {
   /// still.fail's own relays alone, as the control plane says them apart from the workspaces' own it puts in
   /// `relay_urls` (mesh/ways.ts `stillFails`); absent from planes of before it.
   stillfail_relays?: string[];
+  /// Forwarding entrances into official relays, and which relay each entrance reaches (cloud/src/relays.ts).
+  relay_entries?: string[];
+  relay_entry_targets?: Record<string, string>;
   grant_keys: any;
   /// The workspace's stations this one may call (peer RPC); none from old clouds.
   peers: any[];
@@ -357,6 +360,12 @@ export function moveFormerHost(data: string) {
   if (raw.relay_url !== undefined) raw.relay_url = moved(raw.relay_url);
   if (Array.isArray(raw.relay_urls)) raw.relay_urls = raw.relay_urls.map(moved);
   if (Array.isArray(raw.stillfail_relays)) raw.stillfail_relays = raw.stillfail_relays.map(moved);
+  if (Array.isArray(raw.relay_entries)) raw.relay_entries = raw.relay_entries.map(moved);
+  if (raw.relay_entry_targets && typeof raw.relay_entry_targets === "object" && !Array.isArray(raw.relay_entry_targets)) {
+    const nextTargets: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(raw.relay_entry_targets)) nextTargets[String(moved(k))] = moved(v);
+    raw.relay_entry_targets = nextTargets;
+  }
   writePrivate(statePath(data), JSON.stringify(raw, null, 2));
   log.info("cloud", "moved to still.fail cloud's host", { from: FORMER_HOST, to: HOST });
 }
@@ -378,6 +387,13 @@ export function readState(data: string): CloudState | null {
   else delete state.ways;
   if (Array.isArray(raw.stillfail_relays)) state.stillfail_relays = raw.stillfail_relays.filter((u: unknown): u is string => typeof u === "string");
   else delete state.stillfail_relays;
+  if (Array.isArray(raw.relay_entries)) state.relay_entries = raw.relay_entries.filter((u: unknown): u is string => typeof u === "string");
+  else delete state.relay_entries;
+  if (raw.relay_entry_targets !== null && typeof raw.relay_entry_targets === "object" && !Array.isArray(raw.relay_entry_targets)) {
+    const targets: Record<string, string> = {};
+    for (const [k, v] of Object.entries(raw.relay_entry_targets)) if (typeof v === "string") targets[k] = v;
+    state.relay_entry_targets = targets;
+  } else delete state.relay_entry_targets;
   const rig = rigSelfOf(raw.rig);
   if (rig !== null) state.rig = rig;
   else delete state.rig;
@@ -452,6 +468,8 @@ function stateText(s: CloudState): string {
     relay_url: s.relay_url, relay_urls: s.relay_urls, grant_keys: s.grant_keys, peers: s.peers, revocations: s.revocations,
   };
   if (s.stillfail_relays !== undefined) out.stillfail_relays = s.stillfail_relays;
+  if (s.relay_entries !== undefined && s.relay_entries.length > 0) out.relay_entries = s.relay_entries;
+  if (s.relay_entry_targets !== undefined && Object.keys(s.relay_entry_targets).length > 0) out.relay_entry_targets = s.relay_entry_targets;
   if (s.mesh_relays !== undefined) out.mesh_relays = s.mesh_relays;
   if (s.gateway_keys !== undefined) out.gateway_keys = s.gateway_keys;
   if (s.removed_at !== undefined) out.removed_at = s.removed_at;
@@ -1463,6 +1481,30 @@ export class Cloud {
     const s = this.state;
     if (!s) return [];
     return (s.relay_urls.length > 0 ? s.relay_urls : [s.relay_url]).filter((u) => URL.canParse(u));
+  }
+
+  /// Forwarding entrances whose target relay is in `activeRelays` (defaults to `this.relays()`), paired with the
+  /// canonical active relay URL so iroh matches them inside the same relay connection.
+  relayEntries(activeRelays: readonly string[] = this.relays()): { entry: string; relay: string }[] {
+    const s = this.state;
+    if (!s?.relay_entries?.length || !s.relay_entry_targets) return [];
+    const norm = (u: string) => (URL.canParse(u) ? new URL(u).href : u).replace(/\/+$/, "");
+    const byNorm = new Map<string, string>();
+    for (const r of activeRelays) if (URL.canParse(r)) byNorm.set(norm(r), r);
+    const out: { entry: string; relay: string }[] = [];
+    const seen = new Set<string>();
+    for (const entry of s.relay_entries) {
+      if (!URL.canParse(entry)) continue;
+      const ne = norm(entry);
+      if (seen.has(ne) || byNorm.has(ne)) continue;
+      const target = Object.entries(s.relay_entry_targets).find(([k]) => norm(k) === ne)?.[1];
+      if (!target || !URL.canParse(target)) continue;
+      const relay = byNorm.get(norm(target));
+      if (relay === undefined) continue;
+      seen.add(ne);
+      out.push({ entry, relay });
+    }
+    return out;
   }
 
   /// The roster said last is no longer the socket's (presence.ts `lapse`): still taken, unless the station was removed;

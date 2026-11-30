@@ -15,7 +15,7 @@ test("network choices persist, validate and belong to station managers", async (
     const config = new ConfigFile(dir);
     config.check = (raw) => checkNetwork(raw.network);
     config.update((raw) => { raw.unrelated = true; });
-    assert.equal(congestionOf(config.raw()), "cubic");
+    assert.equal(congestionOf(config.raw()), "bbr");
     let changed = 0;
     const route = routes({ config, changed: () => changed++ })[0]!;
     const request = (role: string, congestion: unknown): Request => ({
@@ -23,11 +23,11 @@ test("network choices persist, validate and belong to station managers", async (
       body: Buffer.from(JSON.stringify({ congestion })),
       viewer: { sub: "a", email: "a@x", name: "A", role, workspace: "w", device: "d" },
     });
-    assert.equal((await route.handle(request("member", "bbr"), [])).status, 403);
-    assert.equal(congestionOf(config.raw()), "cubic");
+    assert.equal((await route.handle(request("member", "cubic"), [])).status, 403);
+    assert.equal(congestionOf(config.raw()), "bbr");
     for (const bad of ["reno", null, 3]) assert.equal((await route.handle(request("owner", bad), [])).status, 400);
     assert.equal(changed, 0);
-    for (const choice of ["bbr", "cubic"]) {
+    for (const choice of ["cubic", "bbr"]) {
       assert.equal((await route.handle(request("admin", choice), [])).status, 200);
       const restarted = new ConfigFile(dir);
       assert.equal(congestionOf(restarted.raw()), choice);
@@ -35,7 +35,7 @@ test("network choices persist, validate and belong to station managers", async (
     }
     assert.equal(changed, 2);
     assert.throws(() => config.update((raw) => { raw.network.congestion = "bad"; }), /cubic or bbr/);
-    assert.equal(congestionOf(new ConfigFile(dir).raw()), "cubic");
+    assert.equal(congestionOf(new ConfigFile(dir).raw()), "bbr");
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -120,12 +120,12 @@ test("the running mesh takes the network settings as they are saved, each once i
     const off = applyNetwork({ setCongestion: (c) => void said.push(`congestion ${c}`) }, config);
     config.update((raw) => { raw.unrelated = 1; });
     assert.deepEqual(said, []);
-    config.update((raw) => { raw.network = { congestion: "bbr" }; });
-    config.update((raw) => { raw.network = { congestion: "bbr", other: true }; });
     config.update((raw) => { raw.network = { congestion: "cubic" }; });
-    assert.deepEqual(said, ["congestion bbr", "congestion cubic"]);
-    off();
+    config.update((raw) => { raw.network = { congestion: "cubic", other: true }; });
     config.update((raw) => { raw.network = { congestion: "bbr" }; });
+    assert.deepEqual(said, ["congestion cubic", "congestion bbr"]);
+    off();
+    config.update((raw) => { raw.network = { congestion: "cubic" }; });
     assert.equal(said.length, 2);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

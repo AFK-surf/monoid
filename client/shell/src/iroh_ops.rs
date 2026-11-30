@@ -308,7 +308,7 @@ fn transport(congestion: &str) -> Result<QuicTransportConfig, String> {
         .datagram_send_buffer_size(4 * 1024 * 1024)
         .datagram_receive_buffer_size(Some(4 * 1024 * 1024))
         .default_path_keep_alive_interval(std::time::Duration::from_secs(1))
-        .default_path_max_idle_timeout(std::time::Duration::from_secs(3))
+        .default_path_max_idle_timeout(std::time::Duration::from_secs(6))
         .max_idle_timeout(Some(iroh::endpoint::VarInt::from_u32(10 * 60_000).into()))
         .build())
 }
@@ -664,7 +664,7 @@ impl Inner {
         mark_with_dscp(a.get("dscp"))?;
         let bind_addr = a.get("bindAddr").and_then(Value::as_str).map(|addr| addr.parse::<std::net::SocketAddr>().map_err(err)).transpose()?;
         let kept = Arc::new(Kept { homes: Mutex::new(relays.clone()), bound: relays.clone(), entries: tokio::sync::Mutex::new(entries.clone()), lookup_relays: lookup_relays.clone(), ..Kept::default() });
-        let congestion = a.get("congestion").and_then(Value::as_str).unwrap_or("cubic");
+        let congestion = a.get("congestion").and_then(Value::as_str).unwrap_or("bbr");
         // (made again for each try: a bind consumes it)
         let builder = || -> Result<iroh::endpoint::Builder, String> {
             let key = key.clone();

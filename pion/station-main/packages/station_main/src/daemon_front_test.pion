@@ -705,4 +705,18 @@ test "daemon_front: TypedFrontClient error propagation, meshScopes cap, disconne
   }
   df_assert(re_id == 1L, "reconnected client restarts id sequence at 1")
   df_str_eq(df_bytes_to_str(re_bytes), "{\"id\":1,\"op\":\"accept\"}\n", "reconnected accept wire")
+
+  // setRelayEntries ask encodes entry->relay pairs cleanly.
+  let (ent_id, ent_bytes) = match client.build_ask(
+    build_front_set_relay_entries_ask([("https://entry-a.still.fail", "https://relay-a.still.fail")]),
+  ) {
+    Ok(p) => p
+    Err(e) => panic("setRelayEntries build_ask failed: " + e)
+  }
+  df_assert(ent_id == 2L, "setRelayEntries gets sequential ask id")
+  df_str_eq(
+    df_bytes_to_str(ent_bytes),
+    "{\"id\":2,\"op\":\"setRelayEntries\",\"args\":{\"entries\":[{\"entry\":\"https://entry-a.still.fail\",\"relay\":\"https://relay-a.still.fail\"}]}}\n",
+    "setRelayEntries wire format",
+  )
 }

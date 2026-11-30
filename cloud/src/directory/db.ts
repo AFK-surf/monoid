@@ -97,7 +97,12 @@ export class DirectoryDb {
 
   /** The relays as this cloud has them: its own, and its list in the order its relays were put on it. */
   relays(mesh: MeshRelay[] = this.meshRelays()): Relays {
-    const listed = this.rows("SELECT url, name, target FROM relays ORDER BY added_at, rowid").map((r) => ({ url: r.url as string, name: r.name as string, target: (r.target as string | null) ?? null }));
+    const listed = this.rows("SELECT url, name, target, quarantined_at FROM relays ORDER BY added_at, rowid").map((r) => ({
+      url: r.url as string,
+      name: r.name as string,
+      target: (r.target as string | null) ?? null,
+      ...(r.quarantined_at !== null ? { quarantined: true } : {}),
+    }));
     return { own: ownRelay(this.env), listed, mesh };
   }
 }

@@ -38,10 +38,18 @@ export async function enroll(data: string, origin: string, token: string, provid
   if (rig !== undefined && typeof body.rig?.owner !== "string") throw new Error(`${plane.name} did not say whose rig this is`);
   const text = (k: string) => (typeof body[k] === "string" ? body[k] : "");
   const relays = strings(body.relay_urls);
+  const relayEntries = strings(body.relay_entries);
+  const relayEntryTargets: Record<string, string> = {};
+  if (body.relay_entry_targets && typeof body.relay_entry_targets === "object" && !Array.isArray(body.relay_entry_targets)) {
+    for (const [k, v] of Object.entries(body.relay_entry_targets)) if (typeof v === "string") relayEntryTargets[k] = v;
+  }
   const state: CloudState = {
     origin, station: key.id, workspace: text("workspace"), workspace_name: text("workspace_name"), name: text("name"),
     // Comma names no relay of its own apart from the list: its first is the station's home.
-    relay_url: text("relay_url") || (provider === "comma" ? (relays[0] ?? "") : ""), relay_urls: relays, grant_keys: body.grant_keys ?? null, peers: [], revocations: [],
+    relay_url: text("relay_url") || (provider === "comma" ? (relays[0] ?? "") : ""), relay_urls: relays,
+    ...(relayEntries.length > 0 ? { relay_entries: relayEntries } : {}),
+    ...(Object.keys(relayEntryTargets).length > 0 ? { relay_entry_targets: relayEntryTargets } : {}),
+    grant_keys: body.grant_keys ?? null, peers: [], revocations: [],
   };
   if (provider !== "stillfail") {
     state.provider = provider;

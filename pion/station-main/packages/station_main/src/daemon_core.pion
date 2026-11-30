@@ -512,6 +512,8 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
     }
   }
 
+  let mut bound_relay_entries : Array[(String, String)] = []
+
   let direct_send_keep = fn(ep : Int64, urls : Array[String]) -> Unit {
     let arr : Array[base_codec::Json] = []
     for i in 0..<urls.length() {
@@ -525,43 +527,78 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
     )
   }
 
+  let direct_send_relay_entries = fn(ep : Int64, entries : Array[(String, String)]) -> Unit {
+    let arr : Array[base_codec::Json] = []
+    for i in 0..<entries.length() {
+      let (entry, relay) = entries[i]
+      arr.push(base_codec::json_obj([("entry", base_codec::json_str(entry)), ("relay", base_codec::json_str(relay))]))
+    }
+    let _ = mux_mesh.call_async_raw(
+      builders_core::MuxToken::Tagged(0, MESH_TOK_OUT_CLOSE, 0L),
+      "iroh.setRelayEntries",
+      base_codec::json_stringify(base_codec::json_obj([("id", base_codec::json_int64(ep)), ("entries", base_codec::json_arr(arr))])),
+      None,
+    )
+  }
+
   let sync_mesh_relays = fn() -> Unit {
     let next = current_bind_relays()
-    if next.length() == 0 || relays_equal(bound_relays, next) {
+    if next.length() == 0 {
       return
     }
-    let (to_insert, to_remove) = diff_relay_sets(bound_relays, next)
-    bound_relays = next
-    schedule_rescue_trust_sync()
+    let relays_changed = !relays_equal(bound_relays, next)
+    let next_entries = cloud.relay_entries(next)
+    let entries_changed = !relay_entries_equal(bound_relay_entries, next_entries)
+    if !relays_changed && !entries_changed {
+      return
+    }
+    let (to_insert, to_remove) = if relays_changed { diff_relay_sets(bound_relays, next) } else { ([], []) }
+    if relays_changed {
+      bound_relays = next
+      schedule_rescue_trust_sync()
+    }
+    if entries_changed {
+      bound_relay_entries = next_entries
+    }
     match mesh_ep_id {
       Some(ep) => {
-        for i in 0..<to_insert.length() {
-          let _ = mux_mesh.call_async_raw(
-            builders_core::MuxToken::Tagged(0, MESH_TOK_OUT_CLOSE, 0L),
-            "iroh.insertRelay",
-            base_codec::json_stringify(base_codec::json_obj([("id", base_codec::json_int64(ep)), ("url", base_codec::json_str(to_insert[i]))])),
-            None,
-          )
+        if relays_changed {
+          for i in 0..<to_insert.length() {
+            let _ = mux_mesh.call_async_raw(
+              builders_core::MuxToken::Tagged(0, MESH_TOK_OUT_CLOSE, 0L),
+              "iroh.insertRelay",
+              base_codec::json_stringify(base_codec::json_obj([("id", base_codec::json_int64(ep)), ("url", base_codec::json_str(to_insert[i]))])),
+              None,
+            )
+          }
+          for i in 0..<to_remove.length() {
+            let _ = mux_mesh.call_async_raw(
+              builders_core::MuxToken::Tagged(0, MESH_TOK_OUT_CLOSE, 0L),
+              "iroh.removeRelay",
+              base_codec::json_stringify(base_codec::json_obj([("id", base_codec::json_int64(ep)), ("url", base_codec::json_str(to_remove[i]))])),
+              None,
+            )
+          }
+          direct_send_keep(ep, next)
         }
-        for i in 0..<to_remove.length() {
-          let _ = mux_mesh.call_async_raw(
-            builders_core::MuxToken::Tagged(0, MESH_TOK_OUT_CLOSE, 0L),
-            "iroh.removeRelay",
-            base_codec::json_stringify(base_codec::json_obj([("id", base_codec::json_int64(ep)), ("url", base_codec::json_str(to_remove[i]))])),
-            None,
-          )
+        if entries_changed {
+          direct_send_relay_entries(ep, next_entries)
         }
-        direct_send_keep(ep, next)
       }
       None => {
         if front_ctrl_id is Some(_) && mesh_bound {
-          for i in 0..<to_insert.length() {
-            let _ = front_send_ask(build_front_insert_relay_ask(to_insert[i]), "relay_sync", 0L)
+          if relays_changed {
+            for i in 0..<to_insert.length() {
+              let _ = front_send_ask(build_front_insert_relay_ask(to_insert[i]), "relay_sync", 0L)
+            }
+            for i in 0..<to_remove.length() {
+              let _ = front_send_ask(build_front_remove_relay_ask(to_remove[i]), "relay_sync", 0L)
+            }
+            let _ = front_send_ask(build_front_keep_ask(next), "keep", 0L)
           }
-          for i in 0..<to_remove.length() {
-            let _ = front_send_ask(build_front_remove_relay_ask(to_remove[i]), "relay_sync", 0L)
+          if entries_changed {
+            let _ = front_send_ask(build_front_set_relay_entries_ask(next_entries), "relay_sync", 0L)
           }
-          let _ = front_send_ask(build_front_keep_ask(next), "keep", 0L)
         }
       }
     }
@@ -3569,6 +3606,11 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
                           log("mesh listening " + hooks.role_name + "=" + station_key.id + " sockets=" + sockets_str)
                           if bound_relays.length() > 0 {
                             direct_send_keep(ep, bound_relays)
+                            let init_entries = cloud.relay_entries(bound_relays)
+                            bound_relay_entries = init_entries
+                            if init_entries.length() > 0 {
+                              direct_send_relay_entries(ep, init_entries)
+                            }
                           }
                           call_envelope(mux_mesh, 0, MESH_TOK_ACCEPT, ep, mesh_door::direct_iroh_accept(ep))
                         }
@@ -4419,6 +4461,11 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
                                     let keep_relays = current_bind_relays()
                                     bound_relays = keep_relays
                                     let _ = front_send_ask(build_front_keep_ask(keep_relays), "keep", 0L)
+                                    let init_entries = cloud.relay_entries(keep_relays)
+                                    bound_relay_entries = init_entries
+                                    if init_entries.length() > 0 {
+                                      let _ = front_send_ask(build_front_set_relay_entries_ask(init_entries), "relay_sync", 0L)
+                                    }
                                     let _ = front_send_ask(front_wire::accept_ask(), "accept", 0L)
                                   } else if k == "accept" {
                                     let is_end = match base_codec::json_get(ok_val, "en" + "d") {

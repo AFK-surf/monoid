@@ -734,3 +734,51 @@ test("concurrent 5s rank failure falls back to sequential 10s check and preserve
   assert.deepEqual(r.publicCalls, [false, true, false]);
   assert.equal(r.net.seen()?.ping?.relay, fast);
 });
+
+test("keepRelays syncs relay_entries on startup and updates when active relays change", async (t) => {
+  const ENTRY = "https://relay-cn.still.example";
+  const seenEntries: { entry: string; relay: string }[][] = [];
+  const endpoint = {
+    home: () => OURS,
+    insertRelay: async () => {},
+    removeRelay: async () => {},
+    publicRelays: async () => {},
+    keep: () => {},
+    setRelayEntries: async (entries: { entry: string; relay: string }[]) => {
+      seenEntries.push(entries);
+    },
+  } as unknown as Endpoint;
+  const cloud = {
+    data: mkdtempSync(join(tmpdir(), "keep-relays-entries-")),
+    state: null,
+    relays: () => [OURS],
+    relayEntries: (active: readonly string[]) => {
+      const bare = (u: string) => u.replace(/\/+$/, "");
+      const hasOurs = active.some((u) => bare(u) === bare(OURS));
+      return hasOurs ? [{ entry: ENTRY, relay: bare(OURS) }] : [];
+    },
+    memberships: () => [{ workspace: "w" }],
+    waysSaid: () => ({ relays: [THEIRS], off: [] }),
+  };
+  const fetched = globalThis.fetch;
+  globalThis.fetch = (async () => new Response("pong")) as typeof fetch;
+  t.after(() => void (globalThis.fetch = fetched));
+  const clock = testClock();
+  const plane = { state: cloud, changes: Stream.never } as never;
+  const fiber = Effect.runFork(keepRelays(endpoint).pipe(Effect.provideService(ControlPlane, plane), Effect.provideService(Clock.Clock, clock.clock)));
+  t.after(() => Effect.runPromise(Fiber.interrupt(fiber)));
+
+  await settle(10);
+  assert.deepEqual(seenEntries, [[{ entry: ENTRY, relay: OURS.replace(/\/+$/, "") }]]);
+
+  // Turning off still.fail's relays removes OURS from active relays -> entries cleared.
+  const ways = waysOf(cloud as never);
+  setWay(ways, "w", "ours", false);
+  await settle(10);
+  assert.deepEqual(seenEntries, [[{ entry: ENTRY, relay: OURS.replace(/\/+$/, "") }], []]);
+
+  // Turning still.fail's relays back on -> entries restored.
+  setWay(ways, "w", "ours", true);
+  await settle(10);
+  assert.deepEqual(seenEntries, [[{ entry: ENTRY, relay: OURS.replace(/\/+$/, "") }], [], [{ entry: ENTRY, relay: OURS.replace(/\/+$/, "") }]]);
+});

@@ -268,7 +268,7 @@ async fn Mesh::accepted(self : Mesh, endpoint : Json) -> Unit {
 
 ///|
 /// The congestion controller an endpoint is bound with where its options name none (the shell's `transport`).
-let default_congestion : String = "cubic"
+let default_congestion : String = "bbr"
 
 ///|
 /// Field `k` of an object, null where there is none.

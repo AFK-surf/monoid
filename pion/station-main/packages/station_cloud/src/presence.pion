@@ -806,6 +806,24 @@ pub fn apply_frame(
           Some(base_codec::Json::Arr(_)) => st.stillfail_relays = Some(json_str_array(base_codec::json_get(body, "stillfail_relays")))
           _ => st.stillfail_relays = None
         }
+        match base_codec::json_get(body, "relay_entries") {
+          Some(base_codec::Json::Arr(_)) => st.relay_entries = json_str_array(base_codec::json_get(body, "relay_entries"))
+          _ => st.relay_entries = []
+        }
+        let next_targets : Map[String, String] = Map::new()
+        match base_codec::json_get(body, "relay_entry_targets") {
+          Some(base_codec::Json::Obj(tfs)) => {
+            for ti in 0..<tfs.length() {
+              let (tk, tv) = tfs[ti]
+              match tv {
+                base_codec::Json::Str(ts) => next_targets.set(tk, ts)
+                _ => ()
+              }
+            }
+          }
+          _ => ()
+        }
+        st.relay_entry_targets = next_targets
         if !wrong_home {
           st.ways = parse_ways_said(base_codec::json_get(body, "ways"))
         }

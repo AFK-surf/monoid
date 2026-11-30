@@ -49,6 +49,9 @@ struct Options {
     relay_entries: Vec<RelayEntry>,
     #[serde(default)]
     relay_allowlist: Option<Vec<String>>,
+    /// Congestion controller ("bbr" by default; "cubic" supported for rollback).
+    #[serde(default)]
+    congestion: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -60,20 +63,37 @@ struct RelayEntry {
 /// Through a relay a round trip is hundreds of milliseconds: a first window of 256 KB sends what a screen needs in
 /// one (client/core-ts mesh.ts `INITIAL_WINDOW`, the station's too), and a 4 MiB per-stream receive window matches
 /// 4 MiB transfer chunks across web, native clients, and station (`noq-proto` includes fixes for `noq#852` and `noq#802`).
-fn transport() -> QuicTransportConfig {
-    let mut cubic = noq_proto::congestion::CubicConfig::default();
-    cubic.initial_window(256 * 1024);
-    // Each path kept alive each second, given up after 3 s of silence (the station's mesh addon: PATH_KEEP_ALIVE,
-    // PATH_IDLE): the connection goes on through another relay meanwhile.
-    QuicTransportConfig::builder()
-        .congestion_controller_factory(Arc::new(cubic))
+/// BBRv3 is the default with `loss_thresh(0.30)` + `gate_lower_bounds_on_loss_thresh(true)` so cross-border random
+/// packet loss does not collapse cwnd; "cubic" remains selectable for rollback.
+fn transport(congestion: &str) -> Result<QuicTransportConfig, JsValue> {
+    let controller: Arc<dyn noq_proto::congestion::ControllerFactory + Send + Sync> = match congestion {
+        "cubic" => {
+            let mut config = noq_proto::congestion::CubicConfig::default();
+            config.initial_window(256 * 1024);
+            Arc::new(config)
+        }
+        "bbr" => {
+            let mut config = noq_proto::congestion::Bbr3Config::default();
+            config
+                .initial_window(256 * 1024)
+                .loss_thresh(0.30)
+                .gate_lower_bounds_on_loss_thresh(true);
+            Arc::new(config)
+        }
+        _ => return Err(failed("congestion: expected cubic or bbr")),
+    };
+    // Each path kept alive each second, given up after 6 s of silence (matching PATH_IDLE on native/station;
+    // `selection.rs` STALE_PATH_MS = 3 s switches faster whenever a backup path is alive while 6 s tolerates brief
+    // cross-border jitter on a sole path).
+    Ok(QuicTransportConfig::builder()
+        .congestion_controller_factory(controller)
         .stream_receive_window(iroh::endpoint::VarInt::from_u32(4 * 1024 * 1024))
         .default_path_keep_alive_interval(std::time::Duration::from_secs(1))
-        .default_path_max_idle_timeout(std::time::Duration::from_secs(3))
+        .default_path_max_idle_timeout(std::time::Duration::from_secs(6))
         // A link kept 10 minutes in silence, as the station's (its CONNECTION_IDLE_MS): a phone's browser freezes a tab
         // in the background.
         .max_idle_timeout(Some(iroh::endpoint::VarInt::from_u32(10 * 60_000).into()))
-        .build()
+        .build())
 }
 
 /// An endpoint with the device's key on still.fail's relays (none: relays off).
@@ -89,6 +109,7 @@ pub fn bind(options: JsValue) -> Promise {
             iroh::RelayConfig::from(relay.clone()).with_entries(entries.iter().filter(|(_, target)| target == relay).map(|(entry, _)| entry.clone()))
         }));
         let mesh = Arc::new(mesh::Scopes::default());
+        let transport_config = transport(options.congestion.as_deref().unwrap_or("bbr"))?;
         let mut builder = IrohEndpoint::builder(Minimal)
             .add_custom_transport(mesh.hub.clone())
             .path_selector(Arc::new(mesh_transport::selection::Selector::new(mesh.hub.clone())))
@@ -96,7 +117,7 @@ pub fn bind(options: JsValue) -> Promise {
             .relay_mode(if relays.is_empty() { RelayMode::Disabled } else { RelayMode::Custom(relay_map) })
             .home_on_every_relay()
             .net_report_config(iroh::NetReportConfig::minimal())
-            .transport_config(transport());
+            .transport_config(transport_config);
         if let Some(urls) = options.relay_allowlist {
             let mut allowlist: Vec<RelayUrl> = urls.iter().map(|u| relay_url(u)).collect::<Result<_, _>>()?;
             allowlist.extend(entries.iter().flat_map(|(entry, relay)| [entry.clone(), relay.clone()]));

@@ -13,8 +13,9 @@ import type { BudgetStanding, RelayBudget } from "./relay";
 import { relayConns, relayLoad, type Load } from "./relay-metrics";
 import { GAP, relayLoadView, relayMinute, type RelayLoadView, type RelayMinute } from "./relay-load-view";
 import { relayToTelemetry } from "./tracing";
-import { ownRelay, relayName, relayUrls } from "./relays";
+import { allRelayUrls, ownRelay, relayName } from "./relays";
 import type { ProbeLine } from "./probes";
+import type { RelayHealthSnapshot } from "./relay-registry";
 
 /** How long samples are kept: the week the console shows, and a day more. */
 const KEEP = 8 * 86_400;
@@ -57,6 +58,21 @@ export class RelayLoad extends DurableObject<Env> {
   /** When a relay's counters last came (status.ts); null: never, or none kept. */
   lastSampled(relay: string): number | null {
     return this.ctx.storage.sql.exec<{ at: number }>("SELECT at FROM samples WHERE relay = ? ORDER BY at DESC LIMIT 1", relay).toArray()[0]?.at ?? null;
+  }
+
+  /** Latest sample timestamp and latest probe lines for each requested relay (for auto-quarantine reconciliation). */
+  healthSnapshot(relays: string[]): RelayHealthSnapshot {
+    const now = nowSeconds();
+    const sampled = new Map(this.ctx.storage.sql.exec<{ relay: string; at: number }>("SELECT relay, MAX(at) AS at FROM samples GROUP BY relay").toArray().map((r) => [r.relay, r.at] as const));
+    const probed = new Map(this.ctx.storage.sql.exec<{ relay: string; at: number; lines: string }>("SELECT relay, at, lines FROM probes WHERE at >= ?", now - KEEP).toArray().map((r) => [r.relay, r] as const));
+    const lastSampled: Record<string, number | null> = {};
+    const probes: Record<string, { at: number; lines: ProbeLine[] }> = {};
+    for (const url of relays) {
+      lastSampled[url] = sampled.get(url) ?? null;
+      const p = probed.get(url);
+      if (p) probes[url] = { at: p.at, lines: JSON.parse(p.lines) as ProbeLine[] };
+    }
+    return { lastSampled, probes };
   }
 
   /** The relays' views, in the order given; with the latest probes of each probed (none said of one not). */
@@ -185,7 +201,7 @@ type RelayRegistry = ReturnType<Directory["relayList"]>;
 export async function relaysLoad(env: Env): Promise<{ relays: (RelayLoadView & { name: string; limits?: { bytes: number; frames: number } })[]; directory: DirectoryLoad; registry: RelayRegistry }> {
   const dir = env.DIRECTORY.getByName("primary");
   const listed = await dir.relaysNow();
-  const urls = relayUrls(listed);
+  const urls = allRelayUrls(listed);
   const [views, directory, registry] = await Promise.all([env.RELAY_LOAD.getByName("primary").view(urls), dir.adminLoad(), dir.relayList()]);
   return {
     directory,

@@ -96,6 +96,8 @@ export type Endpoint = {
   /// to it has through one is given up, its direct paths kept. Absent from an addon or a front from before.
   disabledRelays?(id: string, relays: string[], noPublic: boolean): Promise<void>;
   keep(urls: string[]): void;
+  /// Forwarding entrances into active relays (`{entry, relay}`); absent from an addon or front from before.
+  setRelayEntries?(entries: { entry: string; relay: string }[]): Promise<void>;
   /// The advanced network setting changed while running (lib.rs): the controller of the connections made from now
   /// on. Absent from an addon from before.
   setCongestion?(congestion: "cubic" | "bbr"): void;
@@ -113,7 +115,7 @@ export type Endpoint = {
 /// What an endpoint is bound with. `relayOnly`: through the relays alone, no IP transports (what measures the way
 /// through a relay). `dht`: false leaves the DHT out of `discovery`, mDNS kept (on when not said). `dscp`: the DSCP
 /// (1 to 63) every packet of the process's iroh is marked with from this bind on.
-export type Bind = { secretKey: Buffer; alpns: Buffer[]; relayUrls: string[]; discovery?: boolean; dht?: boolean; bindAddr?: string; relayOnly?: boolean; congestion?: "cubic" | "bbr"; dscp?: number };
+export type Bind = { secretKey: Buffer; alpns: Buffer[]; relayUrls: string[]; relayEntries?: { entry: string; relay: string }[]; discovery?: boolean; dht?: boolean; bindAddr?: string; relayOnly?: boolean; congestion?: "cubic" | "bbr"; dscp?: number };
 /// What binds endpoints: the addon, or what stands in for it (a test's mesh in memory).
 export type Endpoints = { bind(options: Bind): Promise<Endpoint> };
 

@@ -348,11 +348,11 @@ fn diagnostics_view(raw : J) -> J {
 
 ///|
 fn network_view(raw : J) -> J {
-  let bbr = match raw.get("network") {
-    Some(n) => text_of(n.get("congestion")) == Some("bbr")
+  let cubic = match raw.get("network") {
+    Some(n) => text_of(n.get("congestion")) == Some("cubic")
     None => false
   }
-  jo([("congestion", js(if bbr { "bbr" } else { "cubic" }))])
+  jo([("congestion", js(if cubic { "cubic" } else { "bbr" }))])
 }
 
 ///|

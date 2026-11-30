@@ -179,6 +179,9 @@ export const keepRelays = (endpoint: Endpoint, net?: Net, bound?: string[], watc
     const cloud = yield* ControlPlane;
     const ways = waysOf(cloud.state);
     const wanted = () => wantedRelays(cloud.state);
+    const wantedEntries = (relays: string[]) => cloud.state.relayEntries?.(relays) ?? [];
+    const entriesKey = (entries: { entry: string; relay: string }[]) =>
+      entries.map((e) => `${sameUrl(e.entry)}->${sameUrl(e.relay)}`).sort().join("\n");
     let ours = wanted();
     const was = bound ?? cloud.state.relays();
     for (const url of ours.filter((u) => !among(was, u))) {
@@ -186,6 +189,11 @@ export const keepRelays = (endpoint: Endpoint, net?: Net, bound?: string[], watc
     }
     for (const url of was.filter((u) => !among(ours, u))) {
       yield* Effect.promise(() => endpoint.removeRelay(url).catch((e) => log.warn("mesh", "a relay turned off was not removed", { relay: url, error: (e as Error).message })));
+    }
+    let curEntries = wantedEntries(ours);
+    let curEntriesKey = entriesKey(curEntries);
+    if (curEntries.length > 0 && endpoint.setRelayEntries !== undefined) {
+      yield* Effect.promise(() => endpoint.setRelayEntries!(curEntries).catch((e) => log.warn("mesh", "relay entries were not set", { error: (e as Error).message })));
     }
     endpoint.keep(ours);
     // Whether iroh's public relays are on: not known at first, since an endpoint kept across a handover (the front's)
@@ -197,13 +205,27 @@ export const keepRelays = (endpoint: Endpoint, net?: Net, bound?: string[], watc
     const changed = () => (changing = changing.then(async () => {
       const now = wanted();
       // (none: not in a workspace now, cloud.json gone; the relays stay as they are)
-      if (now.length === 0 || (now.length === ours.length && now.every((u, i) => sameUrl(u) === sameUrl(ours[i]!)))) return;
-      log.info("mesh", "the relays kept changed", { relays: now });
-      const was = ours;
-      ours = now;
-      for (const url of now.filter((u) => !among(was, u))) await endpoint.insertRelay(url);
-      for (const url of was.filter((u) => !among(now, u))) await endpoint.removeRelay(url);
-      endpoint.keep(now);
+      if (now.length === 0) return;
+      const relaysChanged = now.length !== ours.length || !now.every((u, i) => sameUrl(u) === sameUrl(ours[i]!));
+      const nextEntries = wantedEntries(now);
+      const nextKey = entriesKey(nextEntries);
+      const entriesChanged = nextKey !== curEntriesKey;
+      if (!relaysChanged && !entriesChanged) return;
+      if (relaysChanged) {
+        log.info("mesh", "the relays kept changed", { relays: now });
+        const prev = ours;
+        ours = now;
+        for (const url of now.filter((u) => !among(prev, u))) await endpoint.insertRelay(url);
+        for (const url of prev.filter((u) => !among(now, u))) await endpoint.removeRelay(url);
+        endpoint.keep(now);
+      }
+      if (entriesChanged) {
+        curEntries = nextEntries;
+        curEntriesKey = nextKey;
+        if (endpoint.setRelayEntries !== undefined) {
+          await endpoint.setRelayEntries(nextEntries);
+        }
+      }
     }).catch((e) => log.warn("mesh", "the relays kept were not changed", { error: (e as Error).message })));
     const follow = cloud.changes.pipe(Stream.runForEach(() => Effect.promise(changed)));
     const stopWays = ways.listen(() => void changed());

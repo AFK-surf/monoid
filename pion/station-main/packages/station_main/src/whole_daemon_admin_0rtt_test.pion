@@ -34,6 +34,8 @@ fn make_test_cloud_store(ws : String, ws_station_name : String, state_station_na
     relay_url: "",
     relay_urls: [],
     stillfail_relays: None,
+    relay_entries: [],
+    relay_entry_targets: Map::new(),
     mesh_relays: None,
     grant_keys: base_codec::json_arr([]),
     peers: [],

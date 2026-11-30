@@ -16,7 +16,7 @@ import { HEDGE } from "../src/host.ts";
 import { loadAddon, nodeIroh } from "../src/hosts/node-iroh.ts";
 import { holdLanguage, t } from "../src/i18n.ts";
 import type { BindOptions, Iroh, IrohConnection } from "../src/iroh.ts";
-import { onARelay, ONTO_MAX_MS, ADDRESSES_KEY, BULK_SLOW_BPS, clearlyBetter, CONNECT_TIMEOUT_MS, cost, DEVICE_KEY, DIRECT, DIRECT_HOLD_MAX_MS, EXPLORE_MS, fencedOf, HANDSHAKE_RESCUE_COOLDOWN_MS, HEDGE_FLOOR_MS, HEDGE_MAX_MS, HOT_RELAYS, HOT_SETTLE_MS, IDLE_HOT_RELAYS, IDLE_TICK_MS, KEEP_WAYS, LAN, MAIN_RECOVER_MS, Mesh, MIN_STAY_MS, PING_TIMEOUT_MS, PROBE_MS, RACE_GRACE_MS, REBIND_MS, REDIAL_MAIN_MS, RENEW_MS, RETIRE_MS, SPEED_CRAWL_MIN_BYTES, SPEED_FRESH_MS, SPEED_KEPT_MS, SPEED_MIN_BYTES, SPEED_SAID_MS, SPEED_SLOW_KEPT_MS, SPEED_SLOW_MIN_BYTES, SPEED_SLOW_MIN_MS, TAILNET, TICK_MS, type CredentialSource, type Link } from "../src/mesh.ts";
+import { onARelay, ONTO_MAX_MS, ADDRESSES_KEY, BULK_SLOW_BPS, clearlyBetter, CONNECT_TIMEOUT_MS, cost, DEVICE_KEY, DIRECT, DIRECT_HOLD_MAX_MS, EXPLORE_MS, FALLBACK_ONTO_GRACE_MS, fencedOf, HANDSHAKE_RESCUE_COOLDOWN_MS, HEDGE_DIAL_MS, HEDGE_FLOOR_MS, HEDGE_MAX_MS, HOT_RELAYS, HOT_SETTLE_MS, IDLE_HOT_RELAYS, IDLE_TICK_MS, KEEP_WAYS, LAN, lossPenaltyMs, MAIN_RECOVER_MS, Mesh, MIN_STAY_MS, PING_TIMEOUT_MS, PROBE_MS, RACE_GRACE_MS, REBIND_MS, REDIAL_MAIN_MS, RELAY_QUALITY_KEY, RENEW_MS, RETIRE_MS, SPEED_CRAWL_MIN_BYTES, SPEED_FRESH_MS, SPEED_KEPT_MS, SPEED_MIN_BYTES, SPEED_SAID_MS, SPEED_SLOW_KEPT_MS, SPEED_SLOW_MIN_BYTES, SPEED_SLOW_MIN_MS, TAILNET, TALLY_EVERY_MS, TICK_MS, type CredentialSource, type Link } from "../src/mesh.ts";
 import { claimBy, lockClaim } from "../src/lock.ts";
 import { TRACES } from "../src/route.ts";
 import { keptFirst } from "../src/station/calls.ts";
@@ -5076,7 +5076,8 @@ sim("frozen_opening_skips_stuck_and_unansweredAt_while_preserving_wsl_one_way_la
   await s.run(wslSeed.close(), 20_000);
 
   // Part A: WSL one-way LAN hint survives non-network background sleep (`away >= STREAM_AWAY_MS`, `network = false`).
-  const wslMesh = await s.run(Mesh.make(env(s), [a, b]));
+  // Single relay (no Happy Eyeballs hedge candidates) so the first dial times out and records `#unansweredAt`.
+  const wslMesh = await s.run(Mesh.make(env(s), [a]));
   try {
     // First dial learns `#unansweredAt` after CONNECT_TIMEOUT_MS.
     const first = await s.run(Effect.result(wslMesh.link(wslId, grants("ok", { n: 0 }))), 30_000);
@@ -5750,6 +5751,189 @@ sim("healthChange_interrupt_removes_cancelled_waiters_without_disturbing_active_
   } finally {
     await close(s, station, mesh);
   }
+});
+
+sim("happy_eyeballs_hedges_slow_main_dial_within_3s_and_learns_unanswered_at", async (s) => {
+  const { station, mesh: seed, id, a, b } = await onTailnet(s, 1);
+  s.net.oneWay = true;
+  station.tailnet = [];
+  station.lan = station.addr().ips;
+  await reach(s, seed, id);
+  await s.until(() => s.host.storage.has(STATION_MESH.addressesKey));
+  await s.run(seed.close(), 20_000);
+
+  const mesh = await s.run(Mesh.make(env(s), [a, b]));
+  try {
+    const started = s.time.now();
+    // Main hangs on one-way LAN, so Happy Eyeballs hedges onto pinned relay `b` after HEDGE_DIAL_MS (3s)
+    // and succeeds on the very first dial instead of failing after CONNECT_TIMEOUT_MS (10s).
+    const link = await s.run(mesh.link(id, grants("ok", { n: 0 })), 20_000);
+    const elapsed = s.time.now() - started;
+    assert.equal(link.usable(), true);
+    assert.ok(elapsed >= HEDGE_DIAL_MS && elapsed < CONNECT_TIMEOUT_MS - 1_000, `expected Happy Eyeballs hedge win ~3s, got ${elapsed} ms`);
+    assert.equal((await request(s, link, head("/admin/api/overview"))).status, 200);
+
+    // Drop and reconnect after non-network sleep: `#unansweredAt` was recorded when hedge rescued one-way LAN,
+    // so reconnect rescues immediately without waiting HEDGE_DIAL_MS again.
+    mesh.dropLink(id);
+    s.wakes.wake(new Wake(s.time.now(), 120_000, false, false));
+    await s.time.pass(100);
+    const redialStarted = s.time.now();
+    const link2 = await s.run(mesh.link(id, grants("ok", { n: 0 })), 20_000);
+    assert.ok(s.time.now() - redialStarted < HEDGE_DIAL_MS, `expected immediate post-sleep rescue, took ${s.time.now() - redialStarted} ms`);
+    assert.equal(link2.usable(), true);
+  } finally {
+    await close(s, station, mesh);
+  }
+});
+
+sim("relay_quality_persists_preferred_relay_ranks_main_dial_and_clears_on_network_wake", async (s) => {
+  const cf = s.relay("https://198.51.100.1/", { device: { ms: 200 }, station: { ms: 200 } });
+  const slow = s.relay("https://203.0.113.10/", { device: { ms: 160 }, station: { ms: 160 } });
+  const fast = s.relay("https://192.0.2.10/", { device: { ms: 20 }, station: { ms: 20 } });
+  const station = await s.stationOn(cf, [slow, fast]);
+  const id = `w/${station.id()}`;
+  const observedDialRelays: string[][] = [];
+  const baseIroh = s.net.iroh({ relayControls: true });
+  const spyIroh: Iroh = {
+    bind: (opts) =>
+      Effect.map(baseIroh.bind(opts), (ep) => ({
+        ...ep,
+        connect: (addr, alpn, add, givenUp) => {
+          if (opts.relayOnly !== true && addr.relays) observedDialRelays.push([...addr.relays]);
+          return ep.connect(addr, alpn, add, givenUp);
+        },
+      })),
+  };
+
+  const mesh1 = await s.run(Mesh.make({ ...env(s), iroh: spyIroh }, [cf, slow, fast]));
+  try {
+    const link = await s.run(mesh1.link(id, grants("ok", { n: 0 })), 20_000);
+    assert.equal(link.usable(), true);
+    // Run steer ticks + tally so relay quality and per-station preferred relay persist to storage.
+    await s.time.pass(TALLY_EVERY_MS + TICK_MS);
+    assert.ok(s.host.storage.has(RELAY_QUALITY_KEY), "relay quality must persist to storage");
+  } finally {
+    await s.run(mesh1.close(), 20_000);
+  }
+
+  // Fresh Mesh instance loads persisted relay quality and puts the station's proven fast relay first in main dial.
+  observedDialRelays.length = 0;
+  const mesh2 = await s.run(Mesh.make({ ...env(s), iroh: spyIroh }, [cf, slow, fast]));
+  try {
+    const link2 = await s.run(mesh2.link(id, grants("ok", { n: 0 })), 20_000);
+    assert.equal(link2.usable(), true);
+    assert.ok(observedDialRelays.length > 0);
+    assert.ok(sameRelay(observedDialRelays[0]![0]!, fast), `expected persisted fast relay first, got ${observedDialRelays[0]!.join(", ")}`);
+
+    // Network wake clears persisted relay quality.
+    s.wakes.wake(new Wake(s.time.now(), 0, true, false));
+    await s.time.pass(50);
+    const saved = JSON.parse(new TextDecoder().decode(s.host.storage.get(RELAY_QUALITY_KEY)!));
+    assert.deepEqual(saved, { relays: {}, best: {} });
+  } finally {
+    await close(s, station, mesh2);
+  }
+});
+
+sim("hot_relays_penalizes_lossy_low_rtt_relay_and_proactively_relaxes_on_sustained_loss", async (s) => {
+  assert.equal(lossPenaltyMs(0.01), 0);
+  assert.equal(lossPenaltyMs(0.02), 0);
+  assert.equal(lossPenaltyMs(0.05), 300);
+  assert.ok(lossPenaltyMs(0.15) >= 1_800);
+
+  const a = s.relay("https://198.51.100.1/", { device: { ms: 20 }, station: { ms: 20 } });
+  const b = s.relay("https://203.0.113.1/", { device: { ms: 60 }, station: { ms: 60 } });
+  const c = s.relay("https://192.0.2.1/", { device: { ms: 80 }, station: { ms: 80 } });
+  const d = s.relay("https://198.18.0.1/", { device: { ms: 100 }, station: { ms: 100 } });
+  const station = await s.stationOn(a, [b, c, d]);
+  const id = `w/${station.id()}`;
+  const baseIroh = s.net.iroh({ relayControls: true });
+
+  let injectLossOnSelected = false;
+  let extraTx = 0;
+  let extraLost = 0;
+  let disabledHistory: string[][] = [];
+  const lossSpyIroh: Iroh = {
+    bind: (opts) =>
+      Effect.map(baseIroh.bind(opts), (ep) => {
+        const origSetDisabled = ep.setDisabledRelays!.bind(ep);
+        const origConnect = ep.connect.bind(ep);
+        ep.setDisabledRelays = (remote, relays) => {
+          disabledHistory.push([...relays]);
+          return origSetDisabled(remote, relays);
+        };
+        ep.connect = (addr, alpn, add, givenUp) =>
+          Effect.map(origConnect(addr, alpn, add, givenUp), (conn) => {
+            const origPaths = conn.paths.bind(conn);
+            conn.paths = () =>
+              origPaths().map((p) => {
+                if (injectLossOnSelected && p.selected) {
+                  return { ...p, txPackets: p.txPackets + extraTx, lostPackets: p.lostPackets + extraLost };
+                }
+                return p;
+              });
+            return conn;
+          });
+        return ep;
+      }),
+  };
+
+  const mesh = await s.run(Mesh.make({ ...env(s), iroh: lossSpyIroh, hotRelays: HOT_RELAYS }, [a, b, c, d]));
+  try {
+    const link = await s.run(mesh.link(id, grants("ok", { n: 0 })), 20_000);
+    assert.equal(link.usable(), true);
+    // Let hot-relay narrowing settle across steer ticks (narrows 4 relays -> 2 hot relays, disabling 2).
+    for (let t = 0; t < HOT_SETTLE_MS + TICK_MS * 2; t += TICK_MS) await s.time.pass(TICK_MS);
+    assert.ok(disabledHistory.some((l) => l.length === 2), `expected narrowing to disable 2 relays, saw ${JSON.stringify(disabledHistory)}`);
+
+    // Now inject 20% packet loss (20 lost / 100 tx) on the selected hot path while pings still answer (missed === 0).
+    // `#updateHotOnTick` must proactively relax hot narrowing (`disabled === []`) before any ping times out!
+    disabledHistory = [];
+    injectLossOnSelected = true;
+    extraTx = 100;
+    extraLost = 20;
+    await s.time.pass(TICK_MS);
+    await s.time.pass(TICK_MS);
+    assert.ok(disabledHistory.some((l) => l.length === 0), `expected proactive relax on 20% loss, saw ${JSON.stringify(disabledHistory)}`);
+  } finally {
+    await close(s, station, mesh);
+  }
+});
+
+sim("onARelay_grants_fallback_grace_when_only_primary_fallback_connects_first", async (s) => {
+  const fallback = "https://fallback.relay.test/";
+  const primary = "https://primary.relay.test/";
+  let fallbackUp = false;
+  let primaryUp = false;
+  const endpoint = {
+    relayStatus: () => [
+      { url: fallback, connected: fallbackUp, access: "" },
+      { url: primary, connected: primaryUp, access: "" },
+    ],
+  };
+
+  // Case 1: fallback connects at t=100ms, primary connects at t=500ms -> wakes once primary connects (< FALLBACK_ONTO_GRACE_MS).
+  const started1 = s.time.now();
+  const f1 = s.runner.fork(onARelay(endpoint, false, fallback));
+  await s.time.pass(100);
+  fallbackUp = true;
+  await s.time.pass(400);
+  primaryUp = true;
+  await s.run(Fiber.join(f1), 5_000);
+  const elapsed1 = s.time.now() - started1;
+  assert.ok(elapsed1 >= 500 && elapsed1 < 1_000, `expected wake shortly after primary connects at 500ms, got ${elapsed1}ms`);
+
+  // Case 2: only fallback ever connects -> finishes after FALLBACK_ONTO_GRACE_MS instead of stalling forever.
+  fallbackUp = false;
+  primaryUp = false;
+  const started2 = s.time.now();
+  const f2 = s.runner.fork(onARelay(endpoint, false, fallback));
+  await s.time.pass(100);
+  fallbackUp = true;
+  await s.run(Fiber.join(f2), 10_000);
+  const elapsed2 = s.time.now() - started2;
+  assert.ok(elapsed2 >= 100 + FALLBACK_ONTO_GRACE_MS && elapsed2 < 100 + FALLBACK_ONTO_GRACE_MS + 1_000, `expected wake after fallback grace, got ${elapsed2}ms`);
 });
 
 suite("mesh", { concurrency: true }, () => {

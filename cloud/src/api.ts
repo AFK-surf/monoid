@@ -235,7 +235,7 @@ export async function api(request: Request, env: Env, url: URL): Promise<Respons
       // `rig`: it enrolls as a rig, which a rig's token alone makes (directory.ts `enroll`).
       ...(await env.DIRECTORY.getByName("primary").enroll(input.token as string, input.station as string, version, path === "/v1/stations/join", input.locks === true, input.rig === true)),
       station: input.station,
-      ...relays(await env.DIRECTORY.getByName("primary").relaysNow()),
+      ...relays(await env.DIRECTORY.getByName("primary").relaysNow(), true),
       grant_keys: grantKeys(env),
     }));
   }
