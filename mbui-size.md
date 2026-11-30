@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [2f0027356](https://github.com/AFK-surf/monoid/commit/2f0027356734b21f6ba7885b7b299ec83131269b) fix(station): wire all 11 runtimes hosting, handsh | 3.03 | 4.14 | 17.64 | 40.09 | 62.71 | 35.22 | 71.96 | 121.85 | 141.66 |
 | [a45168c21](https://github.com/AFK-surf/monoid/commit/a45168c2187d52c8438e763d50cac4b61ae9136e) fix(core): never take a station that was not asked | 3.03 | 4.14 | 17.64 | 40.09 | 62.71 | 35.22 | 71.96 | 121.85 | 141.66 |
 | [cae76438e](https://github.com/AFK-surf/monoid/commit/cae76438efe36e5b6454e6048f81e02ec5b9a94c) fix(station): let a Kiro sign-in choose Google, Gi | 3.03 | 4.14 | 17.64 | 40.09 | 62.71 | 35.22 | 71.96 | 121.83 | 136.2 |
 | [9000453b4](https://github.com/AFK-surf/monoid/commit/9000453b420eb860dc13b2b9c6268eab97ddabb0) fix(pion-station): enforce fail-closed RigAdds vou | 3.03 | 4.14 | 17.64 | 40.09 | 62.7 | 35.21 | 71.96 | 121.64 | 126.47 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [273252f01](https://github.com/AFK-surf/monoid/commit/273252f01e998c7e71ebc4021add738b725f36bf) perf(cloud): cap the changelog answer and keep it  | 3.02 | 4.14 | 17.61 | 40.03 | 62.65 | 35.16 | 71.91 | 116 | 151.78 |
 | [a2befaeea](https://github.com/AFK-surf/monoid/commit/a2befaeeab71466aebfe8cf68e453db1e62c4de3) fix(core): scope non-safe-mode workspace vault mem | 3.02 | 4.14 | 17.61 | 40.03 | 62.65 | 35.16 | 71.91 | 116 | 151.78 |
 | [05e6d05d7](https://github.com/AFK-surf/monoid/commit/05e6d05d7e23b034f51389d8ff0b39af91218adf) perf(station): decouple memory.blobs from workspac | 3.02 | 4.14 | 17.61 | 40.03 | 62.65 | 35.16 | 71.91 | 116 | 151.78 |
-| [7be201047](https://github.com/AFK-surf/monoid/commit/7be20104752e233efc791ca1f37a6bba88053d3c) feat(ui): replace Windows WebView2 media player wi | 3.02 | 4.14 | 17.61 | 40.03 | 62.65 | 35.16 | 71.91 | 116 | 151.78 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [2f0027356](https://github.com/AFK-surf/monoid/commit/2f0027356734b21f6ba7885b7b299ec83131269b) fix(station): wire all 11 runtimes hosting, handsh | 0.61 | 0.79 | 3.09 | 4.13 | 7.66 | 2.28 | 6.42 | 59.07 |
 | [a45168c21](https://github.com/AFK-surf/monoid/commit/a45168c2187d52c8438e763d50cac4b61ae9136e) fix(core): never take a station that was not asked | 0.61 | 0.79 | 3.09 | 4.13 | 7.66 | 2.28 | 6.42 | 59.08 |
 | [cae76438e](https://github.com/AFK-surf/monoid/commit/cae76438efe36e5b6454e6048f81e02ec5b9a94c) fix(station): let a Kiro sign-in choose Google, Gi | 0.61 | 0.79 | 3.09 | 4.13 | 7.66 | 2.28 | 6.42 | 59 |
 | [9000453b4](https://github.com/AFK-surf/monoid/commit/9000453b420eb860dc13b2b9c6268eab97ddabb0) fix(pion-station): enforce fail-closed RigAdds vou | 0.61 | 0.79 | 3.09 | 4.13 | 7.66 | 2.28 | 6.42 | 59.07 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [273252f01](https://github.com/AFK-surf/monoid/commit/273252f01e998c7e71ebc4021add738b725f36bf) perf(cloud): cap the changelog answer and keep it  | 0.6 | 0.79 | 3.08 | 4.12 | 7.65 | 2.27 | 6.41 | 59.1 |
 | [a2befaeea](https://github.com/AFK-surf/monoid/commit/a2befaeeab71466aebfe8cf68e453db1e62c4de3) fix(core): scope non-safe-mode workspace vault mem | 0.6 | 0.79 | 3.08 | 4.12 | 7.65 | 2.27 | 6.41 | 59.1 |
 | [05e6d05d7](https://github.com/AFK-surf/monoid/commit/05e6d05d7e23b034f51389d8ff0b39af91218adf) perf(station): decouple memory.blobs from workspac | 0.6 | 0.79 | 3.08 | 4.12 | 7.65 | 2.27 | 6.41 | 59.62 |
-| [7be201047](https://github.com/AFK-surf/monoid/commit/7be20104752e233efc791ca1f37a6bba88053d3c) feat(ui): replace Windows WebView2 media player wi | 0.6 | 0.79 | 3.08 | 4.12 | 7.65 | 2.27 | 6.41 | 58.8 |
