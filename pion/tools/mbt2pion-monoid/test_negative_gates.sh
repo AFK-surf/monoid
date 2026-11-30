@@ -394,6 +394,15 @@ run_gate_b >"$WORK/gate_b.out" 2>&1 &
 PID_B=$!
 run_gate_c >"$WORK/gate_c.out" 2>&1 &
 PID_C=$!
+RC_A=0; RC_B=0; RC_C=0
+wait "$PID_A" || RC_A=$?
+wait "$PID_B" || RC_B=$?
+wait "$PID_C" || RC_C=$?
+cat "$WORK/gate_a.out" "$WORK/gate_b.out" "$WORK/gate_c.out"
+if [ "$RC_A" -ne 0 ] || [ "$RC_B" -ne 0 ] || [ "$RC_C" -ne 0 ]; then
+  echo "FAIL: parallel negative gate failed (a=$RC_A b=$RC_B c=$RC_C)" >&2
+  exit 1
+fi
 
 # =============================================================================
 # (d) Differential Oracle: Positive baseline MUST exit 0, then (d1)/(d2)/(d3) MUST exit 1!
@@ -530,9 +539,9 @@ PY
 PID_D1=$!
 ( run_oracle_cmd "$MUT_D2/pilot" "$WORK/neg_d2.log"; echo "$ORACLE_RC" > "$WORK/neg_d2.rc" ) &
 PID_D2=$!
-( run_oracle_cmd "$MUT_D3/pilot" "$WORK/neg_d3.log"; echo "$ORACLE_RC" > "$WORK/neg_d3.rc" ) &
-PID_D3=$!
-wait "$PID_D1" "$PID_D2" "$PID_D3"
+wait "$PID_D1" "$PID_D2"
+run_oracle_cmd "$MUT_D3/pilot" "$WORK/neg_d3.log"
+echo "$ORACLE_RC" > "$WORK/neg_d3.rc"
 
 RC_D1="$(cat "$WORK/neg_d1.rc")"
 if [ "$RC_D1" -ne 1 ] || grep -q "SETUP FAILED" "$WORK/neg_d1.log" || ! grep -q "assertions != expected" "$WORK/neg_d1.log"; then
@@ -587,15 +596,5 @@ EOF
   fi
 done
 echo "[neg-gate] PASS (e): check_single_invar_pin.sh rejected all 4 invar URL variants (no .git, lowercase, ssh://, git@)"
-
-RC_A=0; RC_B=0; RC_C=0
-wait "$PID_A" || RC_A=$?
-wait "$PID_B" || RC_B=$?
-wait "$PID_C" || RC_C=$?
-cat "$WORK/gate_a.out" "$WORK/gate_b.out" "$WORK/gate_c.out"
-if [ "$RC_A" -ne 0 ] || [ "$RC_B" -ne 0 ] || [ "$RC_C" -ne 0 ]; then
-  echo "FAIL: parallel negative gate failed (a=$RC_A b=$RC_B c=$RC_C)" >&2
-  exit 1
-fi
 
 echo "=== ALL 5 NEGATIVE MUTATION CI GATES + 2 POSITIVE CONTROLS PASSED ==="

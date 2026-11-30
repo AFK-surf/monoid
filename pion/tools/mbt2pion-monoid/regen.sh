@@ -145,7 +145,7 @@ MANIFEST="$SCRIPT_DIR/manifest.toml"
 M2P_COMMIT="$(sed -n 's/^mbt2pion_commit *= *"\([^"]*\)".*/\1/p' "$MANIFEST" | head -n 1)"
 TC_LOCK="$(sed -n 's/^toolchain_lock *= *"\([^"]*\)".*/\1/p' "$MANIFEST" | head -n 1)"
 SRC_COMMIT="$(sed -n 's/^monoid_source_commit *= *"\([^"]*\)".*/\1/p' "$MANIFEST" | head -n 1)"
-M2P_COMMIT="${M2P_COMMIT:-5804ee67bfbb76b0d4530c2c387bb4cf7f504fce}"
+M2P_COMMIT="${M2P_COMMIT:-3b126de5dc48a3269d7a0b98988cdb5d921b40a6}"
 TC_LOCK="${TC_LOCK:-unpinned}"
 SRC_COMMIT="${SRC_COMMIT:-working-tree}"
 

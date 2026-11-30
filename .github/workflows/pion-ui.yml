@@ -70,22 +70,33 @@ jobs:
 
       - name: Static pin, C/C++ header, hygiene & read-only asset gates
         run: |
+          set -euo pipefail
           sh pion/tools/mbt2pion-monoid/check_single_invar_pin.sh
-          node pion/tools/mbt2pion-monoid/gen_assets.mjs --check
-          node pion/tools/mbt2pion-monoid/gen_app_assets.mjs --check
-          sh pion/tools/mbt2pion-monoid/regen.sh --assets-only --check
-          SKIP_PIN_CHECK=1 sh pion/tools/mbt2pion-monoid/regen_sf.sh --check-inputs --warn-upstream-drift
-          SKIP_PIN_CHECK=1 sh pion/tools/mbt2pion-monoid/regen_app.sh --check-inputs --warn-upstream-drift
-          ! grep -rn "Glass::liquid" pion/app/packages/
-          ! grep -rn "pion_mbc_test_" pion/app/packages/core/
-          ! grep -rn "debug_assert(" pion/app/ pion/ui/
-          grep -q '"src/platform_native.pion" = \["native"\]' pion/app/packages/sfreplay/pion.toml
-          ! grep -rn 'extern "C"' pion/app/packages/sfreplay/src/platform_wasm.pion
-          printf '#include "pion_core_engine.h"\n' | cc -std=c11 -Wall -Wextra -Werror -fsyntax-only -Iapps/mbui/src/host -Ipion/app/packages/core/native -x c -
-          printf '#include "pion_core_engine.h"\n' | c++ -std=c++17 -Wall -Wextra -Werror -fsyntax-only -Iapps/mbui/src/host -Ipion/app/packages/core/native -x c++ -
-          cc -std=c11 -Wall -Wextra -Werror -fsyntax-only pion/app/packages/core/native/pion_core_bridge.c
-          cc -std=c11 -Wall -Wextra -Werror -fsyntax-only pion/app/packages/sfreplay/native/pion_sfreplay_trace.c
-          cc -std=c11 -Wall -Wextra -Werror -fsyntax-only pion/app/packages/sf_smoke/native/pion_core_bridge_loopback.c
+          (
+            node pion/tools/mbt2pion-monoid/gen_assets.mjs --check
+            node pion/tools/mbt2pion-monoid/gen_app_assets.mjs --check
+            sh pion/tools/mbt2pion-monoid/regen.sh --assets-only --check
+            ! grep -rn "Glass::liquid" pion/app/packages/
+            ! grep -rn "pion_mbc_test_" pion/app/packages/core/
+            ! grep -rn "debug_assert(" pion/app/ pion/ui/
+            grep -q '"src/platform_native.pion" = \["native"\]' pion/app/packages/sfreplay/pion.toml
+            ! grep -rn 'extern "C"' pion/app/packages/sfreplay/src/platform_wasm.pion
+            printf '#include "pion_core_engine.h"\n' | cc -std=c11 -Wall -Wextra -Werror -fsyntax-only -Iapps/mbui/src/host -Ipion/app/packages/core/native -x c -
+            printf '#include "pion_core_engine.h"\n' | c++ -std=c++17 -Wall -Wextra -Werror -fsyntax-only -Iapps/mbui/src/host -Ipion/app/packages/core/native -x c++ -
+            cc -std=c11 -Wall -Wextra -Werror -fsyntax-only pion/app/packages/core/native/pion_core_bridge.c
+            cc -std=c11 -Wall -Wextra -Werror -fsyntax-only pion/app/packages/sfreplay/native/pion_sfreplay_trace.c
+            cc -std=c11 -Wall -Wextra -Werror -fsyntax-only pion/app/packages/sf_smoke/native/pion_core_bridge_loopback.c
+          ) &
+          PID_STATIC=$!
+          (
+            SKIP_PIN_CHECK=1 sh pion/tools/mbt2pion-monoid/regen_sf.sh --check-inputs --warn-upstream-drift
+            SKIP_PIN_CHECK=1 sh pion/tools/mbt2pion-monoid/regen_app.sh --check-inputs --warn-upstream-drift
+          ) &
+          PID_REGEN=$!
+          RC_STATIC=0; RC_REGEN=0
+          wait "$PID_STATIC" || RC_STATIC=$?
+          wait "$PID_REGEN" || RC_REGEN=$?
+          test "$RC_STATIC" -eq 0 && test "$RC_REGEN" -eq 0
 
       - name: Verify access to AFK-surf/pion, pion-packages, and invar (fail loudly)
         env:
@@ -146,55 +157,95 @@ jobs:
           echo "PIONC=$PREFIX/bin/pionc" >> "$GITHUB_ENV"
           "$PREFIX/bin/pionc" --version
 
-      - name: Cache Pion git checkouts
-        uses: actions/cache@v4
+      - name: Restore Pion git checkouts
+        id: git-cache
+        uses: actions/cache/restore@v4
         with:
           path: ~/.cache/pion/git
           key: pion-ui-git-v1-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
           restore-keys: |
             pion-ui-git-v1-
 
-      - name: Cache Pion CAS
-        uses: actions/cache@v4
+      - name: Fetch Pion git dependencies (cache miss only)
+        if: steps.git-cache.outputs.cache-hit != 'true'
+        run: |
+          set -eu
+          "$PIONC" fetch pion/app >/dev/null
+          "$PIONC" fetch pion/ui >/dev/null
+
+      - name: Save Pion git checkouts
+        if: steps.git-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.cache/pion/git
+          key: pion-ui-git-v1-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+
+      - name: Restore Pion CAS
+        id: cas-cache
+        uses: actions/cache/restore@v4
         with:
           path: ~/.cache/pion/cas
-          key: pion-ui-cas-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+          key: pion-ui-cas-full-linux-x64-v3-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
           restore-keys: |
-            pion-ui-cas-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-
+            pion-ui-cas-deps-linux-x64-v3-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+            pion-ui-cas-full-linux-x64-v3-${{ steps.pin.outputs.pion_sha }}-
+            pion-ui-cas-deps-linux-x64-v3-${{ steps.pin.outputs.pion_sha }}-
+
+      - name: Check whether dep CAS is already warm for this pin
+        id: cas-state
+        run: |
+          WANT="pion-ui-cas-deps-linux-x64-v3-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}"
+          if [ "${{ steps.cas-cache.outputs.cache-hit }}" = "true" ] || [ "${{ steps.cas-cache.outputs.cache-matched-key }}" = "$WANT" ]; then
+            echo "deps_warm=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "deps_warm=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Warm shared dep CAS (cold pin miss only)
+        if: steps.cas-state.outputs.deps_warm != 'true'
+        run: |
+          set -euo pipefail
+          "$PIONC" test --release --json -p sfapptest pion/app >/dev/null
+
+      - name: Save shared dep CAS (cold pin miss only)
+        if: steps.cas-state.outputs.deps_warm != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.cache/pion/cas
+          key: pion-ui-cas-deps-linux-x64-v3-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
 
       - name: Pion fmt, check, unit tests, wasm32 build & 4-FPS app_state/sf_smoke
         run: |
           set -euo pipefail
-          "$PIONC" fetch pion/ui >/dev/null
-          "$PIONC" fetch pion/app >/dev/null
           "$PIONC" fmt --check pion/ui pion/app &
           PID_FMT=$!
           "$PIONC" check --json pion/ui > "$RUNNER_TEMP/check_ui.json" &
           PID_CHK_UI=$!
-          "$PIONC" check --json pion/app > "$RUNNER_TEMP/check_app.json" &
-          PID_CHK_APP=$!
-          RC_FMT=0; RC_CHK_UI=0; RC_CHK_APP=0
+          RC_FMT=0; RC_CHK_UI=0
           wait "$PID_FMT" || RC_FMT=$?
           wait "$PID_CHK_UI" || RC_CHK_UI=$?
-          wait "$PID_CHK_APP" || RC_CHK_APP=$?
           cat "$RUNNER_TEMP/check_ui.json"
-          cat "$RUNNER_TEMP/check_app.json"
-          test "$RC_FMT" -eq 0 && test "$RC_CHK_UI" -eq 0 && test "$RC_CHK_APP" -eq 0
+          test "$RC_FMT" -eq 0 && test "$RC_CHK_UI" -eq 0
           "$PIONC" test --release --json pion/app
           "$PIONC" test --release --json pion/ui > "$RUNNER_TEMP/test_ui.json" &
           PID_TEST_UI=$!
           "$PIONC" build --target wasm32 pion/ui -o "$RUNNER_TEMP/pion_ui.wasm" &
           PID_WASM_UI=$!
-          "$PIONC" build --target wasm32 pion/app/packages/core -o "$RUNNER_TEMP/pion_core.wasm" &
-          PID_WASM_CORE=$!
-          RC_TEST_UI=0; RC_WASM_UI=0; RC_WASM_CORE=0
+          RC_TEST_UI=0; RC_WASM_UI=0
           wait "$PID_TEST_UI" || RC_TEST_UI=$?
           wait "$PID_WASM_UI" || RC_WASM_UI=$?
-          wait "$PID_WASM_CORE" || RC_WASM_CORE=$?
           cat "$RUNNER_TEMP/test_ui.json"
-          test "$RC_TEST_UI" -eq 0 && test "$RC_WASM_UI" -eq 0 && test "$RC_WASM_CORE" -eq 0
+          test "$RC_TEST_UI" -eq 0 && test "$RC_WASM_UI" -eq 0
+          "$PIONC" build --target wasm32 pion/app/packages/core -o "$RUNNER_TEMP/pion_core.wasm"
           node -e 'const fs=require("fs");const m=new WebAssembly.Module(fs.readFileSync(process.argv[1]));const bad=WebAssembly.Module.imports(m).filter(i=>i.name.startsWith("pion_mbc_"));if(bad.length){console.error("Unexpected native core imports in wasm32:",bad);process.exit(1);}console.log("OK: pion_core.wasm has 0 native pion_mbc_* imports");' "$RUNNER_TEMP/pion_core.wasm"
           ls -lh "$RUNNER_TEMP/pion_ui.wasm" "$RUNNER_TEMP/pion_core.wasm"
+
+      - name: Save full Pion CAS
+        if: steps.cas-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.cache/pion/cas
+          key: pion-ui-cas-full-linux-x64-v3-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
 
       - name: Warn if job exceeded 60s budget
         if: always()
@@ -286,9 +337,12 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cache/pion/cas
-          key: pion-ui-cas-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+          key: pion-ui-cas-pilot-linux-x64-v3-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
           restore-keys: |
-            pion-ui-cas-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-
+            pion-ui-cas-full-linux-x64-v3-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+            pion-ui-cas-deps-linux-x64-v3-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+            pion-ui-cas-pilot-linux-x64-v3-${{ steps.pin.outputs.pion_sha }}-
+            pion-ui-cas-full-linux-x64-v3-${{ steps.pin.outputs.pion_sha }}-
 
       - name: Configure toolchain & resolve pinned invar checkout
         run: |
@@ -299,7 +353,6 @@ jobs:
           echo "MBT2PION_BIN=$PREFIX/bin/mbt2pion" >> "$GITHUB_ENV"
           "$PREFIX/bin/pionc" --version
           "$PREFIX/bin/pionc" fetch pion/ui >/dev/null
-          "$PREFIX/bin/pionc" fetch pion/app >/dev/null
           INVAR_REV="$(sed -n 's/.*AFK-surf\/invar\.git.*rev *= *"\([0-9a-f]\{40\}\)".*/\1/p' pion/ui/pion.toml | head -n 1)"
           test "${#INVAR_REV}" -eq 40
           echo "INVAR_DIR=$HOME/.cache/pion/git/checkouts/$INVAR_REV" >> "$GITHUB_ENV"
@@ -322,19 +375,11 @@ jobs:
           PY
           (cd "$MOON_BUILT_DIR" && moon build --target wasm-gc >/dev/null)
           export MOON_BUILT_DIR
-          sh pion/tools/mbt2pion-monoid/test_negative_gates.sh > "$RUNNER_TEMP/neg_gates.log" 2>&1 &
-          PID_NEG=$!
-          sh pion/tools/mbt2pion-monoid/pilot/run_pilot.sh > "$RUNNER_TEMP/pilot.log" 2>&1 &
-          PID_PILOT=$!
-          RC_NEG=0
-          RC_PILOT=0
-          wait "$PID_NEG" || RC_NEG=$?
-          wait "$PID_PILOT" || RC_PILOT=$?
-          echo "=== test_negative_gates.sh (rc=$RC_NEG) ==="
-          cat "$RUNNER_TEMP/neg_gates.log"
-          echo "=== pilot/run_pilot.sh (rc=$RC_PILOT) ==="
-          cat "$RUNNER_TEMP/pilot.log"
-          test "$RC_NEG" -eq 0 && test "$RC_PILOT" -eq 0
+          # Run pilot first so shared `invar`/`sf` CAS warms cleanly without 2-vCPU contention;
+          # SKIP_WORKSPACE_TESTS=1 avoids duplicating `pion/ui` + `pion/app` (`sf_smoke`/`app_state`)
+          # already verified on the same commit by `pion-ui-check`.
+          SKIP_WORKSPACE_TESTS=1 sh pion/tools/mbt2pion-monoid/pilot/run_pilot.sh
+          sh pion/tools/mbt2pion-monoid/test_negative_gates.sh
 
       - name: Warn if job exceeded 60s budget
         if: always()
