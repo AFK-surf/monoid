@@ -1151,10 +1151,10 @@ test "r2_p1_4_grants_path_unified_and_migrates_legacy_and_resolves_conflicts" {
   let mtimes : Map[String, Int64] = Map::new()
   files.set("/data/rig-grants.json", "{\"legacy\":1}".to_bytes())
   mtimes.set("/data/rig-grants.json", 1000L)
-  let read_fn = fn(p : String) -> Result[Bytes, String] {
+  let read_fn = fn(p : String) -> station_whole::RigGrantsReadOutcome {
     match files.get(p) {
-      Some(b) => Ok(b)
-      None => Err("ENOENT")
+      Some(b) => station_whole::RigGrantsReadOutcome::Loaded(b)
+      None => station_whole::RigGrantsReadOutcome::Missing
     }
   }
   let write_fn = fn(p : String, b : Bytes) -> Result[Unit, String] {
@@ -1162,14 +1162,11 @@ test "r2_p1_4_grants_path_unified_and_migrates_legacy_and_resolves_conflicts" {
     Ok(())
   }
   let remove_fn = fn(p : String) -> Unit { files.remove(p) }
-  let mtime_fn = fn(p : String) -> Int64 {
-    match mtimes.get(p) {
-      Some(m) => m
-      None => 0L
-    }
+  let mtime_fn = fn(p : String) -> Option[Int64] {
+    mtimes.get(p)
   }
   let got1 = station_whole::resolve_and_read_rig_grants("/data", "/", read_fn, write_fn, remove_fn, mtime_fn)
-  test_wd_assert(got1 == Some("{\"legacy\":1}"), "legacy grants must be read on migration")
+  test_wd_assert(got1 == Ok(Some("{\"legacy\":1}")), "legacy grants must be read on migration")
   test_wd_assert(files.contains("/data/rig/grants.json"), "legacy grants must be migrated to canonical path")
   test_wd_assert(!files.contains("/data/rig-grants.json"), "legacy grants file must be removed after migration")
 
@@ -1179,7 +1176,7 @@ test "r2_p1_4_grants_path_unified_and_migrates_legacy_and_resolves_conflicts" {
   files.set("/data/rig-grants.json", "{\"stale_legacy\":1}".to_bytes())
   mtimes.set("/data/rig-grants.json", 1500L)
   let got2 = station_whole::resolve_and_read_rig_grants("/data", "/", read_fn, write_fn, remove_fn, mtime_fn)
-  test_wd_assert(got2 == Some("{\"canonical\":2}"), "newer canonical grants must win dual-file conflict")
+  test_wd_assert(got2 == Ok(Some("{\"canonical\":2}")), "newer canonical grants must win dual-file conflict")
   test_wd_assert(!files.contains("/data/rig-grants.json"), "stale legacy file must be removed")
 
   // 4) Dual-file conflict: legacy strictly newer wins, overwrites canonical, and removes legacy
@@ -1188,7 +1185,7 @@ test "r2_p1_4_grants_path_unified_and_migrates_legacy_and_resolves_conflicts" {
   files.set("/data/rig-grants.json", "{\"newer_legacy\":3}".to_bytes())
   mtimes.set("/data/rig-grants.json", 3000L)
   let got3 = station_whole::resolve_and_read_rig_grants("/data", "/", read_fn, write_fn, remove_fn, mtime_fn)
-  test_wd_assert(got3 == Some("{\"newer_legacy\":3}"), "strictly newer legacy grants must win and migrate")
+  test_wd_assert(got3 == Ok(Some("{\"newer_legacy\":3}")), "strictly newer legacy grants must win and migrate")
   match files.get("/data/rig/grants.json") {
     Some(b) => test_wd_assert(b.to_string() == "{\"newer_legacy\":3}", "canonical path must be updated")
     None => panic("canonical grants missing")
@@ -1788,4 +1785,281 @@ test "r2_p1_3_readonly_recheck_must_not_mutate_idle_used_at_and_fixed_timeout_ki
     Some(ProxyStreamKick::StreamOnly(_, _)) => ()
     _ => panic("rig workspace device tunnel without device approval must be StreamOnly kicked")
   }
+}
+
+test "r3_p2_1_pure_rig_http_proxy_handles_1xx_provisional_same_and_split_read" {
+  let ws_rig = "ws-rig-1xx"
+  let now_ms = 1796000000000L
+  let now_s = 1796000000L
+  let (_, self_st, _) = test_wd_seed(121)
+  let (_, peer_st, _) = test_wd_seed(122)
+  let (owner_seed, owner_pub, _) = test_wd_seed(123)
+  let (pgen, person_genesis) = wa1_make_person_gen(owner_seed, owner_pub, "sub-lin", "lin@example.com", "Lin Mac")
+  let mfs = station_cloud::MemCloudFs::new()
+  let fs = mfs.as_fs()
+  let peer_j = base_codec::json_obj([("id", base_codec::json_str(peer_st)), ("name", base_codec::json_str("Peer"))])
+  let cs = station_cloud::CloudState::{
+    provider: None, origin: "https://app.still.fail", station: self_st, workspace: ws_rig,
+    workspace_name: "RigWS", workspace_emoji: None, workspace_icon: None, name: "PureRig",
+    relay_url: "https://r.example", relay_urls: ["https://r.example"], stillfail_relays: None,
+    relay_entries: [], relay_entry_targets: Map::new(), mesh_relays: None,
+    grant_keys: base_codec::json_obj([]), peers: [peer_j], revocations: [], gateway_keys: None,
+    removed_at: None, removed_code: None, joined: [], rigs: [], ways: None,
+    rig: Some(station_cloud::RigSelf::{ owner: "sub-lin", owner_email: "lin@example.com", owner_name: "Lin", person: person_genesis }),
+    rig_pending: Map::new(), full_pending: Map::new(), rig_due: [],
+  }
+  test_wd_assert(station_cloud::write_state("/p1xx", cs, fs) is Ok(_), "write_state")
+  let cloud = station_cloud::CloudStore::open("/p1xx", fs)
+  let rig = wa1_make_test_rig(ws_rig, self_st, "sub-lin", person_genesis, true, now_ms)
+  let grant_s = wa1_make_rig_stmt(
+    owner_seed, owner_pub, station_rig::Kind::Grant,
+    form::Json::Obj([
+      ("v", form::Json::Num(1.0)), ("ws", form::Json::Str(ws_rig)), ("rig", form::Json::Str(self_st)),
+      ("sub", form::Json::Str("sub-lin")), ("request", form::Json::Str("req-1xx")),
+      ("station", form::Json::Str(peer_st)), ("session", form::Json::Str("sess-1xx")),
+      ("chat", form::Json::Str("CHAT/1xx")), ("title", form::Json::Str("1xx")),
+      ("by", form::Json::Str("lin@example.com")),
+      ("timeout", form::Json::Obj([("kind", form::Json::Str("fixed")), ("seconds", form::Json::Num(600.0))])),
+      ("at", form::Json::Num(now_s.to_double())), ("exp", form::Json::Num((now_s + 600L).to_double())),
+    ]),
+  )
+  match rig.grants.grant(ws_rig, peer_st, grant_s, Some([pgen])) {
+    Ok(_) => ()
+    Err(e) => panic("grant failed: " + e.message)
+  }
+
+  let http_head = base_codec::json_stringify(base_codec::json_obj([
+    ("workspace", base_codec::json_str(ws_rig)),
+    ("port", base_codec::json_int(8080)),
+    ("method", base_codec::json_str("GET")),
+    ("path", base_codec::json_str("/hints")),
+  ])) + "\n"
+
+  // Mode 0: 103 + 200 in same tcp.read; Mode 1: 103 in first read, 200 in second read
+  for mode in 0..<2 {
+    let tr = builders_core::MuxTransport::{
+      call_async: fn(_id : Int64, _op : String, _json_str : String, _payload : Option[Bytes]) -> Unit {},
+      call_sync: fn(_op : String, _json_str : String) -> String { "{\"value\":{}}" },
+      write_stdout_line: fn(_line : String) -> Bool { true },
+      write_stdout_frame: fn(_fields : Array[(String, base_codec::Json)], _body : Bytes) -> Bool { true },
+      now_ms: fn() -> Int64 { now_ms },
+      wall_ms: fn() -> Int64 { now_ms },
+      wait: fn(_ms : Int64) -> Option[host_shim::HostEvent] { None },
+    }
+    let mux = builders_core::ShellMux::new(tr, start_stdin=false)
+    let written : Array[(Int64, Bytes)] = []
+    let finished : Array[Int64] = []
+    let closed_s : Array[Int64] = []
+    let closed_c : Array[(Int64, Bool, Int, String)] = []
+    let io = r2_make_mock_proxy_io(mux, written, finished, closed_s, closed_c)
+    let proxy = RigPeerHttpProxy::new()
+    let sid = (401 + mode).to_int64()
+    test_wd_assert(proxy.on_open_with_io(io, sid, peer_st, station_mesh::PEER_HTTP_ALPN, false) is Ok(_), "open")
+    test_wd_assert(proxy.on_data_with_io(io, cloud, rig, Map::new(), now_s.to_double(), sid, http_head.to_bytes()) is Ok(_), "head")
+    proxy.on_role_done_with_io(
+      io,
+      builders_core::MuxToken::Tagged(0, PROXY_TOK_TCP_OPEN, sid),
+      host_shim::ShellDone::{ id: 1L, json: "{\"id\":90}", bytes: None, error: "" },
+    )
+    let h103 = "HTTP/1.1 103 Early Hints\r\nLink: </app.css>; rel=preload\r\n\r\n"
+    let h200 = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"
+    if mode == 0 {
+      proxy.on_role_done_with_io(
+        io,
+        builders_core::MuxToken::Tagged(0, PROXY_TOK_TCP_READ, sid),
+        host_shim::ShellDone::{ id: 2L, json: "{}", bytes: Some((h103 + h200).to_bytes()), error: "" },
+      )
+    } else {
+      proxy.on_role_done_with_io(
+        io,
+        builders_core::MuxToken::Tagged(0, PROXY_TOK_TCP_READ, sid),
+        host_shim::ShellDone::{ id: 2L, json: "{}", bytes: Some(h103.to_bytes()), error: "" },
+      )
+      test_wd_assert(finished.length() == 0, "103 Early Hints MUST NOT finish stream")
+      proxy.on_role_done_with_io(
+        io,
+        builders_core::MuxToken::Tagged(0, PROXY_TOK_TCP_READ, sid),
+        host_shim::ShellDone::{ id: 3L, json: "{}", bytes: Some(h200.to_bytes()), error: "" },
+      )
+    }
+    let mut saw_200 = false
+    let mut saw_ok = false
+    for wi in 0..<written.length() {
+      let s = written[wi].1.to_string()
+      if s.contains("\"status\":200") { saw_200 = true }
+      if s == "ok" { saw_ok = true }
+    }
+    test_wd_assert(saw_200 && saw_ok, "pure rig HTTP proxy MUST skip 1xx provisional and forward final 200 + body")
+    test_wd_assert(finished.length() == 1 && finished[0] == sid, "stream must finish after final 200 body")
+  }
+}
+
+test "r3_p1_1_and_p1_2_stat_raw_pipe_mtime_io_error_fail_closed_and_held_handover_migration" {
+  // 1) Real `sts_stat_err` pipe format (`kind|size|exec|mtime_ms|dev|ino|mode|uid`)
+  test_wd_assert(
+    station_whole::parse_stat_raw_mtime_ms("file|256|0|1796070000123|2049|99999|384|1000") == Some(1796070000123L),
+    "parse_stat_raw_mtime_ms must parse column 3 of sts_stat_err pipe output",
+  )
+  test_wd_assert(station_whole::parse_stat_raw_mtime_ms("{\"mtime_ms\":123}") is None, "non-pipe format must return None")
+
+  // 2) Dual-file conflict using production `parse_stat_raw_mtime_ms`: newer legacy revocation beats older canonical open!
+  let files : Map[String, Bytes] = Map::new()
+  let raw_stats : Map[String, String] = Map::new()
+  files.set("/data/rig/grants.json", "{\"open\":true}".to_bytes())
+  raw_stats.set("/data/rig/grants.json", "file|13|0|1796000001000|1|1|384|1000")
+  files.set("/data/rig-grants.json", "{\"revoked\":true}".to_bytes())
+  raw_stats.set("/data/rig-grants.json", "file|16|0|1796000009000|1|2|384|1000")
+
+  let writes : Array[String] = []
+  let removes : Array[String] = []
+  let read_fn = fn(p : String) -> station_whole::RigGrantsReadOutcome {
+    match files.get(p) {
+      Some(b) => station_whole::RigGrantsReadOutcome::Loaded(b)
+      None => station_whole::RigGrantsReadOutcome::Missing
+    }
+  }
+  let write_fn = fn(p : String, b : Bytes) -> Result[Unit, String] {
+    writes.push(p)
+    files.set(p, b)
+    Ok(())
+  }
+  let remove_fn = fn(p : String) -> Unit {
+    removes.push(p)
+    files.remove(p)
+  }
+  let mtime_fn = fn(p : String) -> Option[Int64] {
+    match raw_stats.get(p) {
+      Some(r) => station_whole::parse_stat_raw_mtime_ms(r)
+      None => None
+    }
+  }
+
+  // P1-2: Pre-handover (`migrate=false` / `held=true`): MUST NOT write or delete either file!
+  let pre = station_whole::resolve_and_read_rig_grants("/data", "/", read_fn, write_fn, remove_fn, mtime_fn, migrate=false)
+  test_wd_assert(pre == Ok(Some("{\"revoked\":true}")), "pre-handover must read newer legacy revocation via pipe mtime")
+  test_wd_assert(writes.length() == 0 && removes.length() == 0, "held=true MUST perform ZERO writes or deletes")
+
+  // Predecessor updates legacy with an even newer revocation right before exiting, then successor takes over (`migrate=true`):
+  files.set("/data/rig-grants.json", "{\"revoked_latest\":2}".to_bytes())
+  raw_stats.set("/data/rig-grants.json", "file|20|0|1796000020000|1|2|384|1000")
+  let post = station_whole::resolve_and_read_rig_grants("/data", "/", read_fn, write_fn, remove_fn, mtime_fn, migrate=true)
+  test_wd_assert(post == Ok(Some("{\"revoked_latest\":2}")), "post-takeover must load predecessor's latest revocation")
+  test_wd_assert(writes.length() == 1 && removes.length() == 1, "post-takeover must migrate to canonical and remove legacy")
+  test_wd_assert(!files.contains("/data/rig-grants.json"), "legacy file removed after takeover migration")
+
+  // P1-1: Real I/O error on either file MUST return Err (fail-closed) and NEVER delete either file!
+  files.set("/data/rig-grants.json", "{\"revoked_latest\":2}".to_bytes())
+  let io_err_read = fn(p : String) -> station_whole::RigGrantsReadOutcome {
+    if p == "/data/rig-grants.json" {
+      station_whole::RigGrantsReadOutcome::IoErr("EACCES")
+    } else {
+      read_fn(p)
+    }
+  }
+  let err_res = station_whole::resolve_and_read_rig_grants("/data", "/", io_err_read, write_fn, remove_fn, mtime_fn, migrate=true)
+  test_wd_assert(err_res is Err(_), "real I/O error MUST fail closed (Err)")
+  test_wd_assert(files.contains("/data/rig/grants.json") && files.contains("/data/rig-grants.json"), "I/O error MUST NOT delete either file")
+}
+
+test "r3_p1_5_workspace_leave_and_rejoin_clears_old_open_and_grants_without_touching_other_rig" {
+  let now_ms = 1796000000000L
+  let now_s = 1796000000L
+  let (lin_seed, lin_pub, _) = test_wd_seed(131)
+  let (mei_seed, mei_pub, _) = test_wd_seed(132)
+  let (_, st_pub, _) = test_wd_seed(133)
+  let (_, peer_st, _) = test_wd_seed(134)
+  let (lin_gen, lin_lock) = wa1_make_person_gen(lin_seed, lin_pub, "sub-lin", "lin@example.com", "Lin Mac")
+  let (mei_gen, mei_lock) = wa1_make_person_gen(mei_seed, mei_pub, "sub-mei", "mei@example.com", "Mei Mac")
+
+  let mfs = station_cloud::MemCloudFs::new()
+  let fs = mfs.as_fs()
+  let make_joined = fn(ws : String, rig_opt : Option[station_cloud::RigSelf]) -> station_cloud::Joined {
+    station_cloud::Joined::{
+      workspace: ws, workspace_name: ws, workspace_emoji: None, workspace_icon: None,
+      name: "MixedSt", locked: false, peers: [], revocations: [], rigs: None, ways: None, rig: rig_opt,
+    }
+  }
+  let rig_a_lin = station_cloud::RigSelf::{ owner: "sub-lin", owner_email: "lin@example.com", owner_name: "Lin", person: lin_lock }
+  let rig_b_mei = station_cloud::RigSelf::{ owner: "sub-mei", owner_email: "mei@example.com", owner_name: "Mei", person: mei_lock }
+  let cs = station_cloud::CloudState::{
+    provider: None, origin: "https://app.still.fail", station: st_pub, workspace: "ws-home",
+    workspace_name: "Home", workspace_emoji: None, workspace_icon: None, name: "MixedSt",
+    relay_url: "https://r.example", relay_urls: ["https://r.example"], stillfail_relays: None,
+    relay_entries: [], relay_entry_targets: Map::new(), mesh_relays: None,
+    grant_keys: base_codec::json_obj([]), peers: [], revocations: [], gateway_keys: None,
+    removed_at: None, removed_code: None,
+    joined: [make_joined("ws-a", Some(rig_a_lin)), make_joined("ws-b", Some(rig_b_mei))],
+    rigs: [], ways: None, rig: None, rig_pending: Map::new(), full_pending: Map::new(), rig_due: [],
+  }
+  test_wd_assert(station_cloud::write_state("/r3p15", cs, fs) is Ok(_), "write_state")
+  let cloud = station_cloud::CloudStore::open("/r3p15", fs)
+
+  let cfg = station_whole::WholeCoreConfig::{
+    station_id: st_pub, station_build: "0.1.0", data_dir: "/r3p15", drive_roots: [], drive_protected: [],
+    assets_dir: "/r3p15/assets", runner_bin: "", mcp_port: 0, home_workspace: "ws-home",
+    allowed_workspaces: ["ws-home"], rig_workspaces: ["ws-a", "ws-b"],
+    rig_owner_email: "", rig_owner_name: "", rig_person_lock_id: "",
+  }
+  let core = station_whole::WholeCore::init_pre_handover_with_deps(
+    cfg, station_screens::MemDriveFs::new().fs(), None, test_noop_fs(), test_noop_proc_backend(),
+    fn(n : Int) -> Result[Bytes, String] { Ok(Bytes::new(n)) }, None, fn() -> Int64 { now_ms }, held_rig=false,
+  )
+  wire_whole_rig_persistence(core, cloud, station_ops::MemFs::new().ops(), "/r3p15", "/", 99)
+  let prev_owners = snapshot_rig_owners(cloud, now_s.to_double())
+
+  // Open ws-a + grant ws-a and ws-b
+  let open_a = wa1_make_rig_stmt(
+    lin_seed, lin_pub, station_rig::Kind::Settings,
+    form::Json::Obj([
+      ("v", form::Json::Num(1.0)), ("ws", form::Json::Str("ws-a")), ("rig", form::Json::Str(st_pub)),
+      ("sub", form::Json::Str("sub-lin")), ("open", form::Json::Bool(true)),
+      ("seq", form::Json::Num(1.0)), ("at", form::Json::Num(now_s.to_double())),
+    ]),
+  )
+  test_wd_assert(core.rig.grants.settings("ws-a", open_a, Some([lin_gen])) is Ok(_), "open ws-a")
+  let grant_a = wa1_make_rig_stmt(
+    lin_seed, lin_pub, station_rig::Kind::Grant,
+    form::Json::Obj([
+      ("v", form::Json::Num(1.0)), ("ws", form::Json::Str("ws-a")), ("rig", form::Json::Str(st_pub)),
+      ("sub", form::Json::Str("sub-lin")), ("request", form::Json::Str("req-a")),
+      ("station", form::Json::Str(peer_st)), ("session", form::Json::Str("sess-a")),
+      ("chat", form::Json::Str("CHAT/a")), ("title", form::Json::Str("A")), ("by", form::Json::Str("lin@example.com")),
+      ("timeout", form::Json::Obj([("kind", form::Json::Str("fixed")), ("seconds", form::Json::Num(600.0))])),
+      ("at", form::Json::Num(now_s.to_double())), ("exp", form::Json::Num((now_s + 600L).to_double())),
+    ]),
+  )
+  test_wd_assert(core.rig.grants.grant("ws-a", peer_st, grant_a, None) is Ok(_), "grant ws-a")
+  let grant_b = wa1_make_rig_stmt(
+    mei_seed, mei_pub, station_rig::Kind::Grant,
+    form::Json::Obj([
+      ("v", form::Json::Num(1.0)), ("ws", form::Json::Str("ws-b")), ("rig", form::Json::Str(st_pub)),
+      ("sub", form::Json::Str("sub-mei")), ("request", form::Json::Str("req-b")),
+      ("station", form::Json::Str(peer_st)), ("session", form::Json::Str("sess-b")),
+      ("chat", form::Json::Str("CHAT/b")), ("title", form::Json::Str("B")), ("by", form::Json::Str("mei@example.com")),
+      ("timeout", form::Json::Obj([("kind", form::Json::Str("fixed")), ("seconds", form::Json::Num(600.0))])),
+      ("at", form::Json::Num(now_s.to_double())), ("exp", form::Json::Num((now_s + 600L).to_double())),
+    ]),
+  )
+  test_wd_assert(core.rig.grants.grant("ws-b", peer_st, grant_b, Some([mei_gen])) is Ok(_), "grant ws-b")
+  test_wd_assert(core.rig.grants.open("ws-a"), "ws-a initially open")
+  test_wd_assert(core.rig.grants.refusal("ws-b", peer_st, "sess-b") is None, "ws-b initially granted")
+
+  // ws-a leaves rig mode (`rig: None`) -> sync_rig_workspace_memberships clears ws-a ONLY, preserving ws-b!
+  match cloud.state {
+    Some(st) => st.joined[0] = make_joined("ws-a", None)
+    None => ()
+  }
+  let cleared1 = sync_rig_workspace_memberships(cloud, core.rig, prev_owners, now_s.to_double())
+  test_wd_assert(cleared1.length() == 1 && cleared1[0] == "ws-a", "ws-a must be cleared on rig leave")
+  test_wd_assert(core.rig.grants.refusal("ws-b", peer_st, "sess-b") is None, "ws-b grant MUST remain intact")
+
+  // ws-a re-enrolls as rig (same owner OR new owner): old open setting and old grant MUST NOT resurrect!
+  match cloud.state {
+    Some(st) => st.joined[0] = make_joined("ws-a", Some(rig_a_lin))
+    None => ()
+  }
+  let _ = sync_rig_workspace_memberships(cloud, core.rig, prev_owners, now_s.to_double())
+  test_wd_assert(!core.rig.grants.open("ws-a"), "ws-a old open setting MUST NOT resurrect after re-enroll")
+  test_wd_assert(core.rig.grants.refusal("ws-a", peer_st, "sess-a") is Some(_), "ws-a old grant MUST NOT resurrect after re-enroll")
+  test_wd_assert(core.rig.grants.refusal("ws-b", peer_st, "sess-b") is None, "ws-b grant MUST still be intact")
 }

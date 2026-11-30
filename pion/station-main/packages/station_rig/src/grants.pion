@@ -732,6 +732,9 @@ pub struct RigGrants {
   mut closed_flag : Bool
   mut rev_num : Int64
   mut next_deadline : Option[Int64]
+  pub mut load_failed : Bool
+  mut dirty : Bool
+  pending_releases : Map[String, Bool]
 }
 
 pub fn RigGrants::new(deps : GrantsDeps) -> RigGrants {
@@ -742,6 +745,9 @@ pub fn RigGrants::new(deps : GrantsDeps) -> RigGrants {
     closed_flag: false,
     rev_num: 0.to_int64(),
     next_deadline: None,
+    load_failed: false,
+    dirty: false,
+    pending_releases: Map::new(),
   }
   g.take_text((g.deps.read_text)())
   g.look()
@@ -790,6 +796,8 @@ pub fn RigGrants::reload(self : RigGrants) -> Unit {
   }
   self.take_text((self.deps.read_text)())
   self.held_flag = false
+  self.dirty = false
+  self.pending_releases.clear()
   self.rev_num = self.rev_num + 1.to_int64()
   self.look()
 }
@@ -809,10 +817,14 @@ fn RigGrants::save(self : RigGrants) -> Result[Unit, Refusal] {
   }
   match (self.deps.write_text)(serialize_kept(self.kept)) {
     Ok(_) => {
+      self.dirty = false
       self.rev_num = self.rev_num + 1.to_int64()
       Ok(())
     }
-    Err(msg) => Err(refusal_err(RefusalCode::IoError, "failed to persist rig grants: " + msg))
+    Err(msg) => {
+      self.dirty = true
+      Err(refusal_err(RefusalCode::IoError, "failed to persist rig grants: " + msg))
+    }
   }
 }
 
@@ -1039,7 +1051,15 @@ pub fn RigGrants::revoke(
 }
 
 ///| Release a grant voluntarily by its own station.
-pub fn RigGrants::release(self : RigGrants, workspace : String, peer : String, request : String) -> Bool {
+///| Propagates disk persistence errors (`IoError`) while keeping the grant removed in memory,
+///| and allows retrying the same release request until persistence succeeds.
+pub fn RigGrants::release(
+  self : RigGrants,
+  workspace : String,
+  peer : String,
+  request : String,
+) -> Result[Bool, Refusal] {
+  let rel_key = workspace + "\u{0000}" + peer + "\u{0000}" + request
   let live_opt = match self.kept.grants.get(workspace) {
     Some(ws_grants) => ws_grants.get(request)
     None => None
@@ -1047,12 +1067,32 @@ pub fn RigGrants::release(self : RigGrants, workspace : String, peer : String, r
   match live_opt {
     Some(live) => {
       if live.signed.body.ws != workspace || live.signed.body.station != peer {
-        return false
+        return Ok(false)
       }
-      let _ = self.end_grant(workspace, request, live, EndedWhy::Released)
-      true
+      match self.end_grant(workspace, request, live, EndedWhy::Released) {
+        Ok(_) => {
+          self.pending_releases.remove(rel_key)
+          Ok(true)
+        }
+        Err(e) => {
+          self.pending_releases.set(rel_key, true)
+          Err(e)
+        }
+      }
     }
-    None => false
+    None => {
+      if self.pending_releases.contains(rel_key) {
+        match self.save() {
+          Ok(_) => {
+            self.pending_releases.remove(rel_key)
+            Ok(true)
+          }
+          Err(e) => Err(e)
+        }
+      } else {
+        Ok(false)
+      }
+    }
   }
 }
 
@@ -1085,6 +1125,9 @@ pub fn RigGrants::settings(
     Some((h, _)) => {
       if b.seq <= h.body.seq {
         if b.seq == h.body.seq && h.sig.sig == s.sig.sig {
+          if self.dirty {
+            return self.save()
+          }
           return Ok(())
         }
         return Err(refusal_err(RefusalCode::StaleSettings, "older than the settings this rig has"))
@@ -1169,6 +1212,9 @@ fn RigGrants::apply_device_settings(
     Some((h, _)) => {
       if s.body.seq <= h.body.seq {
         if s.body.seq == h.body.seq && h.sig.sig == s.sig.sig {
+          if self.dirty {
+            return self.save()
+          }
           return Ok(())
         }
         return Err(refusal_err(RefusalCode::StaleSettings, "older than the settings this device has"))
@@ -1353,6 +1399,9 @@ pub fn RigGrants::device_refusal_detail(
   id : String,
   use_grant : Bool,
 ) -> Option[Refusal] {
+  if self.load_failed {
+    return Some(refusal_err(RefusalCode::IoError, "rig grants file is unreadable"))
+  }
   match (self.deps.self_for)(workspace) {
     None => return Some(refusal_err(RefusalCode::WrongWorkspace, "this rig is of another workspace"))
     Some(_) => ()
@@ -1629,12 +1678,15 @@ pub fn RigGrants::proof_json(self : RigGrants, workspace : String) -> Option[for
 }
 
 pub fn RigGrants::open(self : RigGrants, workspace : String) -> Bool {
+  if self.load_failed {
+    return false
+  }
   let self_ws = match (self.deps.self_for)(workspace) {
     Some(s) => s
     None => return false
   }
   match self.kept.settings.get(workspace) {
-    Some((s, _)) => s.body.open && s.body.rig == self_ws.id && s.body.ws == self_ws.workspace
+    Some((s, _)) => s.body.open && s.body.rig == self_ws.id && s.body.ws == self_ws.workspace && s.body.sub == self_ws.owner
     None => false
   }
 }
@@ -1673,6 +1725,9 @@ pub fn RigGrants::refusal_detail(
   station : String,
   session : String,
 ) -> Option[Refusal] {
+  if self.load_failed {
+    return Some(refusal_err(RefusalCode::IoError, "rig grants file is unreadable"))
+  }
   match (self.deps.self_for)(workspace) {
     None => return Some(refusal_err(RefusalCode::WrongWorkspace, "this rig is of another workspace"))
     Some(_) => ()
@@ -1723,6 +1778,9 @@ pub fn RigGrants::station_refusal_detail(
   station : String,
   use_grant : Bool = true,
 ) -> Option[Refusal] {
+  if self.load_failed {
+    return Some(refusal_err(RefusalCode::IoError, "rig grants file is unreadable"))
+  }
   match (self.deps.self_for)(workspace) {
     None => return Some(refusal_err(RefusalCode::WrongWorkspace, "this rig is of another workspace"))
     Some(_) => ()

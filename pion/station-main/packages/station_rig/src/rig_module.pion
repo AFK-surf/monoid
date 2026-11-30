@@ -704,8 +704,10 @@ pub fn Rig::heard(
       Some(form::Json::Str(s)) => s
       _ => ""
     }
-    let released = self.grants.release(workspace, peer, req_id)
-    return Ok(form::Json::Obj([("released", form::Json::Bool(released))]))
+    match self.grants.release(workspace, peer, req_id) {
+      Ok(released) => return Ok(form::Json::Obj([("released", form::Json::Bool(released))]))
+      Err(e) => return Err(e)
+    }
   } else if method == "rig.settings" {
     match self.grants.settings(workspace, signed, chain) {
       Ok(_) => return Ok(form::Json::Obj([("ok", form::Json::Bool(true))]))

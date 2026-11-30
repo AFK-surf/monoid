@@ -2116,3 +2116,173 @@ test "r2_p1_5_write_failure_on_added_without_pin_and_revoke_returns_io_error_not
   assert_true(reloaded.proof(ws) is Some(_), "reloaded rig must have persisted proof")
   assert_true(!is_none(reloaded.refusal(ws, station, "sess-1")), "reloaded rig must keep revoked state")
 }
+
+test "r3_p1_3_settings_close_write_failure_retries_on_same_seq_and_persists" {
+  let rc = default_rig_crypto()
+  let owner = make_person("lin", 83, rc.lock_crypto)
+  let ws = "ws-r3-p1-3"
+  let rig_id = hex_repeat("ce", 32)
+  let station = hex_repeat("de", 32)
+  let now_ms = 1796000000000L
+  let now_s = 1796000000L
+  let fail_disk : Array[Bool] = [false]
+  let saved_box : Array[Option[String]] = [None]
+  let make_g = fn(init_text : Option[String]) -> RigGrants {
+    RigGrants::new(GrantsDeps::{
+      read_text: fn() -> Option[String] { init_text },
+      write_text: fn(s : String) -> Result[Unit, String] {
+        if fail_disk[0] {
+          return Err("ENOSPC")
+        }
+        saved_box[0] = Some(s)
+        Ok(())
+      },
+      now_ms: fn() -> Int64 { now_ms },
+      self_for: fn(w : String) -> Option[RigWs] {
+        if w == ws { Some(RigWs::{ id: rig_id, workspace: w, owner: "lin", person: owner.genesis }) } else { None }
+      },
+      workspaces: fn() -> Array[RigWs] { [RigWs::{ id: rig_id, workspace: ws, owner: "lin", person: owner.genesis }] },
+      busy: fn(_w : String, _st : String, _s : String) -> Bool { false },
+      stop: fn(_w : String, _st : String, _s : String) -> Unit {},
+      running: fn() -> Array[RunningChat] { [] },
+      ended: fn(_e : Ended) -> Unit {},
+      cut: fn(_w : String, _d : String, _st : Option[String], _s : Option[String]) -> Unit {},
+      changed: fn(_w : String) -> Unit {},
+      held: false,
+      crypto: rc,
+    })
+  }
+  let g = make_g(None)
+  // 1) Open rig (seq=1) and persist to disk
+  let open_body = form::Json::Obj([
+    ("v", form::Json::Num(1.0)),
+    ("ws", form::Json::Str(ws)),
+    ("rig", form::Json::Str(rig_id)),
+    ("sub", form::Json::Str("lin")),
+    ("open", form::Json::Bool(true)),
+    ("seq", form::Json::Num(1.0)),
+    ("at", form::Json::Num(now_s.to_double())),
+  ])
+  let open_s = sign_rig_stmt(Kind::Settings, open_body, owner.first)
+  match g.settings(ws, open_s, Some(owner.chain)) {
+    Ok(_) => ()
+    Err(r) => panic("open settings failed: " + r.message)
+  }
+  assert_true(g.open(ws), "rig must be open")
+
+  // 2) Close rig (seq=2) with disk write failing -> MUST return IoError while keeping memory closed!
+  fail_disk[0] = true
+  let close_body = form::Json::Obj([
+    ("v", form::Json::Num(1.0)),
+    ("ws", form::Json::Str(ws)),
+    ("rig", form::Json::Str(rig_id)),
+    ("sub", form::Json::Str("lin")),
+    ("open", form::Json::Bool(false)),
+    ("seq", form::Json::Num(2.0)),
+    ("at", form::Json::Num((now_s + 1L).to_double())),
+  ])
+  let close_s = sign_rig_stmt(Kind::Settings, close_body, owner.first)
+  match g.settings(ws, close_s, None) {
+    Err(r) => assert_true(refusal_code_eq(r.code, RefusalCode::IoError), "close write failure must return IoError")
+    Ok(_) => panic("close write failure must NOT return Ok")
+  }
+  assert_true(!g.open(ws), "rig must stay closed in memory after failed write")
+
+  // 3) Disk STILL failing -> retry same signed close_s MUST still return IoError (NOT skip save as idempotent Ok!)
+  match g.settings(ws, close_s, None) {
+    Err(r) => assert_true(refusal_code_eq(r.code, RefusalCode::IoError), "retry while disk still failing MUST return IoError")
+    Ok(_) => panic("retry while dirty & disk failing MUST NOT skip save and return Ok")
+  }
+
+  // 4) Disk recovers -> retry same signed close_s MUST persist and return Ok, and reload MUST stay closed!
+  fail_disk[0] = false
+  match g.settings(ws, close_s, None) {
+    Ok(_) => ()
+    Err(r) => panic("retry after disk recovery failed: " + r.message)
+  }
+  let reloaded = make_g(saved_box[0])
+  assert_true(!reloaded.open(ws), "reloaded rig MUST remain closed after retry persisted")
+  assert_true(!is_none(reloaded.refusal(ws, station, "sess-any")), "reloaded closed rig must refuse ungranted chat")
+}
+
+test "r3_p1_4_release_write_failure_returns_io_error_and_retries_without_resurrecting" {
+  let rc = default_rig_crypto()
+  let owner = make_person("lin", 84, rc.lock_crypto)
+  let ws = "ws-r3-p1-4"
+  let rig_id = hex_repeat("cf", 32)
+  let station = hex_repeat("df", 32)
+  let now_ms = 1796000000000L
+  let now_s = 1796000000L
+  let fail_disk : Array[Bool] = [false]
+  let saved_box : Array[Option[String]] = [None]
+  let make_g = fn(init_text : Option[String]) -> RigGrants {
+    RigGrants::new(GrantsDeps::{
+      read_text: fn() -> Option[String] { init_text },
+      write_text: fn(s : String) -> Result[Unit, String] {
+        if fail_disk[0] {
+          return Err("ENOSPC")
+        }
+        saved_box[0] = Some(s)
+        Ok(())
+      },
+      now_ms: fn() -> Int64 { now_ms },
+      self_for: fn(w : String) -> Option[RigWs] {
+        if w == ws { Some(RigWs::{ id: rig_id, workspace: w, owner: "lin", person: owner.genesis }) } else { None }
+      },
+      workspaces: fn() -> Array[RigWs] { [RigWs::{ id: rig_id, workspace: ws, owner: "lin", person: owner.genesis }] },
+      busy: fn(_w : String, _st : String, _s : String) -> Bool { false },
+      stop: fn(_w : String, _st : String, _s : String) -> Unit {},
+      running: fn() -> Array[RunningChat] { [] },
+      ended: fn(_e : Ended) -> Unit {},
+      cut: fn(_w : String, _d : String, _st : Option[String], _s : Option[String]) -> Unit {},
+      changed: fn(_w : String) -> Unit {},
+      held: false,
+      crypto: rc,
+    })
+  }
+  let g = make_g(None)
+  let rig = Rig::new(
+    g,
+    CommandLog::new("/tmp/r3-p1-4.log", MemLogFs::new().backend()),
+    RigModuleDeps::{
+      boot: rig_id,
+      now_ms: fn() -> Int64 { now_ms },
+      is_rig_workspace: fn(w : String) -> Bool { w == ws },
+      owner_meta: fn(_w : String) -> Option[RigOwnerMeta] { None },
+      on_pending_lock: fn(_w : String, _h : String) -> Result[Unit, String] { Ok(()) },
+      on_full_pending: fn(_w : String, _a : Int64) -> Result[Unit, String] { Ok(()) },
+      on_join: fn(_t : String, _p : String, _l : Option[String], _w : String) -> Result[JoinResult, String] { Err("disabled") },
+      reach_device: fn(_d : Device) -> Result[() -> Unit, String] { Err("disabled") },
+      stop_session: fn(_w : String, _st : String, _s : String) -> Unit {},
+      running: fn() -> Array[RunningChat] { [] },
+    },
+  )
+  let t = Timeout::{ kind: TimeoutKind::Fixed, seconds: 600L }
+  let grant_s = sign_rig_stmt(Kind::Grant, make_grant_body("lin", ws, rig_id, station, "sess-rel", "req-rel-1", t, now_s, now_s + 600L, None), owner.first)
+  match g.grant(ws, station, grant_s, Some(owner.chain)) {
+    Ok(_) => ()
+    Err(r) => panic("grant failed: " + r.message)
+  }
+  assert_true(is_none(g.refusal(ws, station, "sess-rel")), "grant must be active")
+
+  // Inject write failure on `rig.release` RPC: MUST return IoError and keep memory denied!
+  fail_disk[0] = true
+  let rel_req = form::Json::Obj([
+    ("method", form::Json::Str("rig.release")),
+    ("request", form::Json::Str("req-rel-1")),
+  ])
+  match rig.heard(station, rel_req, ws) {
+    Err(r) => assert_true(refusal_code_eq(r.code, RefusalCode::IoError), "release write failure MUST return IoError")
+    Ok(_) => panic("release write failure MUST NOT return Ok")
+  }
+  assert_true(!is_none(g.refusal(ws, station, "sess-rel")), "released grant MUST remain denied in memory")
+
+  // Retry while disk recovers -> MUST persist and return {released: true}, and reload stays released!
+  fail_disk[0] = false
+  match rig.heard(station, rel_req, ws) {
+    Ok(v) => assert_true(form::json_stringify(v).contains("\"released\":true"), "retry release must confirm released:true")
+    Err(r) => panic("retry release failed: " + r.message)
+  }
+  let reloaded = make_g(saved_box[0])
+  assert_true(!is_none(reloaded.refusal(ws, station, "sess-rel")), "reloaded rig MUST keep grant released")
+}

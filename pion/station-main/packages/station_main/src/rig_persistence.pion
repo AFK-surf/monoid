@@ -150,3 +150,56 @@ fn wire_whole_rig_persistence(
     Err("rig.join requires live control-plane enrollment")
   }
 }
+
+/// Snapshot current `(workspace -> owner\0person)` rig membership signatures from `CloudStore`.
+fn snapshot_rig_owners(cloud : station_cloud::CloudStore, now_s : Double) -> Map[String, String] {
+  let out : Map[String, String] = Map::new()
+  if cloud.removed() {
+    return out
+  }
+  let rms = cloud.rig_memberships(now_s)
+  for i in 0..<rms.length() {
+    match rms[i].rig {
+      Some(r) => out.set(rms[i].workspace, r.owner + "\u{0000}" + r.person)
+      None => ()
+    }
+  }
+  out
+}
+
+/// Diff `prev_rig_owners` against live `cloud.rig_memberships(now_s)`:
+/// whenever a workspace leaves rig mode (`rig.full` or removal) or changes rig owner / personal lock,
+/// call `rig.grants.clear_workspace(ws)` (removing open settings & active grants while keeping
+/// unexpired revocations and leaving other rig workspaces untouched, 1:1 with Node `rig/module.ts:140`).
+fn sync_rig_workspace_memberships(
+  cloud : station_cloud::CloudStore,
+  rig : station_rig::Rig,
+  prev_rig_owners : Map[String, String],
+  now_s : Double,
+) -> Array[String] {
+  let cur = snapshot_rig_owners(cloud, now_s)
+  let cleared : Array[String] = []
+  let prev_keys = prev_rig_owners.keys()
+  for i in 0..<prev_keys.length() {
+    let ws = prev_keys[i]
+    let should_clear = match (prev_rig_owners.get(ws), cur.get(ws)) {
+      (Some(old_sig), Some(new_sig)) => old_sig != new_sig
+      (Some(_), None) => true
+      _ => false
+    }
+    if should_clear {
+      rig.grants.clear_workspace(ws)
+      cleared.push(ws)
+    }
+  }
+  prev_rig_owners.clear()
+  let cur_keys = cur.keys()
+  for i in 0..<cur_keys.length() {
+    let ws = cur_keys[i]
+    match cur.get(ws) {
+      Some(sig) => prev_rig_owners.set(ws, sig)
+      None => ()
+    }
+  }
+  cleared
+}

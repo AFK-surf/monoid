@@ -429,6 +429,8 @@ pub struct WholeCore {
   pub mut on_read_only_handover_change : Option[(Bool) -> Unit]
   pending_job_notices : Array[(String, String)]
   job_notify_ready : Array[Bool]
+  rig_can_migrate : Array[Bool]
+  rig_load_failed : Array[Bool]
 }
 
 /// Synchronously updates `self.api.read_only_handover` and notifies any registered listener
@@ -555,47 +557,97 @@ pub fn legacy_rig_grants_file_path(data_dir : String, sep : String = "/") -> Str
   nodepath::join(sep, [data_dir, "rig-grants.json"])
 }
 
-/// Read `<data>/rig/grants.json` with smooth migration & conflict resolution against legacy `<data>/rig-grants.json`:
-/// - Both exist: pick whichever has the strictly newer mtime (defaulting to canonical on tie), persist to canonical if
-///   legacy won, and remove the stale legacy file.
-/// - Only legacy exists: read legacy, migrate atomically to canonical, and remove legacy once canonical is written.
-/// - Only canonical exists: read canonical.
+/// Parse `mtime_ms` (column 3, 0-indexed) from `station_sys::stat_raw`'s pipe-delimited output
+/// (`kind|size|exec|mtime_ms|dev|ino|mode|uid`, `station_sys.c:7939`).
+pub fn parse_stat_raw_mtime_ms(raw : String) -> Option[Int64] {
+  let parts = split_pipe_fields(raw)
+  if parts.length() < 4 {
+    return None
+  }
+  let s = parts[3].trim()
+  if s.length() == 0 {
+    return None
+  }
+  let bs = s.to_bytes()
+  let mut idx = 0
+  if (bs[0].to_int() & 0xFF) == 45 {
+    if bs.length() == 1 {
+      return None
+    }
+    idx = 1
+  }
+  while idx < bs.length() {
+    let c = bs[idx].to_int() & 0xFF
+    if c < 48 || c > 57 {
+      return None
+    }
+    idx = idx + 1
+  }
+  Some(parse_i64_dec(s))
+}
+
+/// Strict outcome for reading a rig grants file, separating ENOENT (`Missing`) from real I/O errors (`IoErr`).
+pub enum RigGrantsReadOutcome {
+  Missing
+  Loaded(Bytes)
+  IoErr(String)
+}
+
+/// Read `<data>/rig/grants.json` with fail-closed error handling and gated one-way migration from
+/// legacy `<data>/rig-grants.json`:
+/// - `migrate=false` (pre-handover `held=true`): strictly read-only (ZERO writes or deletes).
+/// - Any real I/O error (`IoErr`) or missing mtime on dual-file conflict: keep BOTH files untouched
+///   and return `Err(...)` so the caller fails closed.
+/// - Both exist with valid mtimes: newer mtime wins (canonical on tie); only when `migrate=true`
+///   is the canonical file updated and the legacy file removed (after write succeeds).
 pub fn resolve_and_read_rig_grants(
   data_dir : String,
   sep : String,
-  read_fn : (String) -> Result[Bytes, String],
+  read_fn : (String) -> RigGrantsReadOutcome,
   write_fn : (String, Bytes) -> Result[Unit, String],
   remove_fn : (String) -> Unit,
-  mtime_fn : (String) -> Int64,
-) -> Option[String] {
+  mtime_fn : (String) -> Option[Int64],
+  migrate : Bool = true,
+) -> Result[Option[String], String] {
   let canonical = rig_grants_file_path(data_dir, sep=sep)
   let legacy = legacy_rig_grants_file_path(data_dir, sep=sep)
   let can_res = read_fn(canonical)
   let leg_res = read_fn(legacy)
   match (can_res, leg_res) {
-    (Ok(cb), Ok(lb)) => {
-      let cm = mtime_fn(canonical)
-      let lm = mtime_fn(legacy)
-      if lm > cm {
+    (RigGrantsReadOutcome::IoErr(msg), _) => Err("canonical rig grants read error: " + msg)
+    (_, RigGrantsReadOutcome::IoErr(msg)) => Err("legacy rig grants read error: " + msg)
+    (RigGrantsReadOutcome::Loaded(cb), RigGrantsReadOutcome::Loaded(lb)) => {
+      match (mtime_fn(canonical), mtime_fn(legacy)) {
+        (Some(cm), Some(lm)) => {
+          if lm > cm {
+            if migrate {
+              match write_fn(canonical, lb) {
+                Ok(_) => remove_fn(legacy)
+                Err(_) => ()
+              }
+            }
+            Ok(Some(lb.to_string()))
+          } else {
+            if migrate {
+              remove_fn(legacy)
+            }
+            Ok(Some(cb.to_string()))
+          }
+        }
+        _ => Err("cannot determine mtime for conflicting rig grants files")
+      }
+    }
+    (RigGrantsReadOutcome::Loaded(cb), RigGrantsReadOutcome::Missing) => Ok(Some(cb.to_string()))
+    (RigGrantsReadOutcome::Missing, RigGrantsReadOutcome::Loaded(lb)) => {
+      if migrate {
         match write_fn(canonical, lb) {
           Ok(_) => remove_fn(legacy)
           Err(_) => ()
         }
-        Some(lb.to_string())
-      } else {
-        remove_fn(legacy)
-        Some(cb.to_string())
       }
+      Ok(Some(lb.to_string()))
     }
-    (Ok(cb), Err(_)) => Some(cb.to_string())
-    (Err(_), Ok(lb)) => {
-      match write_fn(canonical, lb) {
-        Ok(_) => remove_fn(legacy)
-        Err(_) => ()
-      }
-      Some(lb.to_string())
-    }
-    (Err(_), Err(_)) => None
+    (RigGrantsReadOutcome::Missing, RigGrantsReadOutcome::Missing) => Ok(None)
   }
 }
 
@@ -785,6 +837,8 @@ pub fn WholeCore::init_pre_handover_with_deps(
     on_read_only_handover_change: None,
     pending_job_notices: [],
     job_notify_ready: [false],
+    rig_can_migrate: [true],
+    rig_load_failed: [false],
   }
 }
 
@@ -980,6 +1034,8 @@ pub fn WholeCore::init_pre_handover(
   } else {
     os_command_log_backend()
   }
+  let rig_can_migrate : Array[Bool] = [false]
+  let rig_load_failed : Array[Bool] = [false]
   let write_grants_os = fn(p : String, b : Bytes) -> Result[Unit, String] {
     if !station_sys::mkdir_p(rig_dir) {
       return Err("mkdir rig dir failed")
@@ -997,35 +1053,40 @@ pub fn WholeCore::init_pre_handover(
     verify_fn,
     fn() -> Option[String] {
       if use_mem_rig_log {
+        rig_load_failed[0] = false
         return None
       }
-      resolve_and_read_rig_grants(
+      match resolve_and_read_rig_grants(
         config.data_dir,
         sep,
-        fn(p : String) -> Result[Bytes, String] {
+        fn(p : String) -> RigGrantsReadOutcome {
           match station_sys::read_file_strict(p) {
-            Ok(b) => Ok(b)
-            Err(_) => Err("read failed")
+            Ok(b) => RigGrantsReadOutcome::Loaded(b)
+            Err(station_sys::StrictReadErr::NotFound) => RigGrantsReadOutcome::Missing
+            Err(station_sys::StrictReadErr::PermissionDenied) => RigGrantsReadOutcome::IoErr("EACCES")
+            Err(station_sys::StrictReadErr::TooLarge) => RigGrantsReadOutcome::IoErr("EFBIG")
+            Err(station_sys::StrictReadErr::Other) => RigGrantsReadOutcome::IoErr("EIO")
           }
         },
         write_grants_os,
         fn(p : String) -> Unit { let _ = station_sys::unlink(p) },
-        fn(p : String) -> Int64 {
+        fn(p : String) -> Option[Int64] {
           match station_sys::stat_raw(p) {
-            Some(raw) => match base_codec::json_parse(raw) {
-              base_codec::JsonParseResult::Ok(j) => match base_codec::json_get(j, "mtime_ms") {
-                Some(base_codec::Json::Num(n, _)) => n.to_int64()
-                _ => match base_codec::json_get(j, "mtimeMs") {
-                  Some(base_codec::Json::Num(n, _)) => n.to_int64()
-                  _ => 0L
-                }
-              }
-              _ => 0L
-            }
-            None => 0L
+            Some(raw) => parse_stat_raw_mtime_ms(raw)
+            None => None
           }
         },
-      )
+        migrate=rig_can_migrate[0],
+      ) {
+        Ok(text_opt) => {
+          rig_load_failed[0] = false
+          text_opt
+        }
+        Err(_) => {
+          rig_load_failed[0] = true
+          None
+        }
+      }
     },
     fn(text : String) -> Result[Unit, String] {
       if use_mem_rig_log {
@@ -1037,6 +1098,7 @@ pub fn WholeCore::init_pre_handover(
     log_backend,
     true,
   )
+  rig.grants.load_failed = rig_load_failed[0]
   WholeCore::{
     config: config,
     config_file: cfg_opt,
@@ -1059,6 +1121,8 @@ pub fn WholeCore::init_pre_handover(
     on_read_only_handover_change: None,
     pending_job_notices: pending_job_notices,
     job_notify_ready: job_notify_ready,
+    rig_can_migrate: rig_can_migrate,
+    rig_load_failed: rig_load_failed,
   }
 }
 
@@ -1344,7 +1408,9 @@ pub fn WholeCore::open_after_predecessor_gone(
   // Only after EVERY step succeeds do we lift the read-only handover, MCP readiness & Rig held barriers!
   // Note: `job_notify_ready` stays `false` until the daemon finishes live runner adoption,
   // orphan open-turn recovery, and carried prompt restoration, then calls `release_job_notices()`.
+  self.rig_can_migrate[0] = true
   self.rig.grants.reload()
+  self.rig.grants.load_failed = self.rig_load_failed[0]
   self.set_read_only_handover(false)
   self.ready = true
   Ok(())

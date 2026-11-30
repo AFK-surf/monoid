@@ -67,6 +67,7 @@ struct RigRuntimeState {
   active_put_streams : Map[Int64, StreamPutCtx]
   peer_http : RigPeerHttpProxy
   rig_recheck_dirty : Array[Bool]
+  prev_rig_owners : Map[String, String]
   prev_peers_by_ws : Map[String, Array[String]]
   prev_workspaces : Array[String]
   finish_vault_run : (ActiveVaultRun) -> Unit
@@ -905,6 +906,7 @@ pub fn run_rig_daemon(argv : Array[String], world : World) -> Int {
         active_put_streams: Map::new(),
         peer_http: RigPeerHttpProxy::new(),
         rig_recheck_dirty: rig_recheck_dirty,
+        prev_rig_owners: snapshot_rig_owners(cloud, (host_shim::wall_ms() / 1000L).to_double()),
         prev_peers_by_ws: prev_peers_by_ws,
         prev_workspaces: prev_workspaces,
         finish_vault_run: finish_vault_run,
@@ -1329,6 +1331,7 @@ pub fn run_rig_daemon(argv : Array[String], world : World) -> Int {
     on_cloud_changed: fn(ctx : DaemonCtx, w_s : Int64, w_ms : Int64, connected : Bool) -> Unit {
       match state_opt {
         Some(st) => {
+          let _ = sync_rig_workspace_memberships(ctx.cloud, st.rig, st.prev_rig_owners, w_s.to_double())
           st.peer_http.recheck_streams(ctx, st.rig, w_s.to_double(), ctx.cloud.peers_current || ctx.cloud.removed())
           if !connected {
             if ctx.cloud.removed() {

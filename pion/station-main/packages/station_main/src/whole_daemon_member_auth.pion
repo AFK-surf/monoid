@@ -893,10 +893,39 @@ fn lock_removal_subject(b : form::Json) -> Option[String] {
   }
 }
 
-/// 1:1 port of Node `Cloud.givenTo` + `Cloud.outOf` (`station/src/cloud/state.ts:837-900`):
-/// - Returns `LockGivenTo::All` when `key` is currently named by the workspace lock state;
-/// - Returns `LockGivenTo::Hashes(removal_chain)` when `key` was removed in a moved workspace;
-/// - Returns `LockGivenTo::Hashes([])` otherwise.
+struct LockOutOfCacheEntry {
+  word : String
+  out : Map[String, Array[String]]
+}
+
+let lock_out_of_cache : Map[String, LockOutOfCacheEntry] = Map::new()
+
+fn lock_out_of_word(
+  ws : String,
+  kl : station_cloud::KeptLock,
+  bodies_ver : Int64,
+  person_chains : Array[(String, Array[form::Json])],
+) -> String {
+  let sb = StringBuilder::new()
+  sb.write_string(ws)
+  sb.write_string("|")
+  sb.write_string(kl.entries.length().to_string())
+  sb.write_string("|")
+  sb.write_string(bodies_ver.to_string())
+  sb.write_string("|")
+  sb.write_string(person_chains.length().to_string())
+  for ci in 0..<person_chains.length() {
+    sb.write_string("|")
+    sb.write_string(person_chains[ci].0)
+    sb.write_string(":")
+    sb.write_string(person_chains[ci].1.length().to_string())
+  }
+  sb.to_string()
+}
+
+/// 1:1 port of Node `Cloud.givenTo` + `Cloud.outOf` (`station/src/cloud/state.ts:837-900`),
+/// with per-workspace memoization keyed by `(chain_len, bodies.version, person_chains)` so
+/// repeated refused-device reconnects do not re-run `lock::roster_moved` signature verification.
 fn lock_given_to(
   cloud : station_cloud::CloudStore,
   ws : String,
@@ -934,11 +963,22 @@ fn lock_given_to(
     }
     None => return LockGivenTo::Hashes([])
   }
+  let bodies_store = cloud.bodies(ws=ws_opt)
+  let word = lock_out_of_word(ws, kl, bodies_store.version.to_int64(), cloud.person_chains)
+  match lock_out_of_cache.get(ws) {
+    Some(cached) if cached.word == word => {
+      return match cached.out.get(key) {
+        Some(hs) => LockGivenTo::Hashes(hs)
+        None => LockGivenTo::Hashes([])
+      }
+    }
+    _ => ()
+  }
   let chains : Array[Array[form::Json]] = []
   for ci in 0..<cloud.person_chains.length() {
     chains.push(cloud.person_chains[ci].1)
   }
-  let kept_entries = cloud.bodies(ws=ws_opt).all_entries()
+  let kept_entries = bodies_store.all_entries()
   let kept_map : Map[String, form::Json] = Map::new()
   let bodies : Array[form::Json] = []
   for ki in 0..<kept_entries.length() {
@@ -984,11 +1024,7 @@ fn lock_given_to(
       None => ()
     }
   }
-  if named.contains(key) {
-    return LockGivenTo::All
-  }
-  let out_set : Map[String, Bool] = Map::new()
-  let out_list : Array[String] = []
+  let out_by_key : Map[String, Array[String]] = Map::new()
   let subj_keys = subjects.keys()
   for si in 0..<subj_keys.length() {
     let subj = subj_keys[si]
@@ -997,42 +1033,25 @@ fn lock_given_to(
       None => continue
     }
     let r = lock::roster_moved(ws, kl.entries, chains, bodies, removals, lc)
-    let mut admits_key = false
+    let r_keys : Array[String] = []
     for ri in 0..<r.stations.length() {
-      if r.stations[ri] == key {
-        admits_key = true
-        break
-      }
+      r_keys.push(r.stations[ri])
     }
-    if !admits_key {
-      for mi in 0..<r.members.length() {
-        match r.members[mi].keys {
-          Some(mks) => {
-            for mki in 0..<mks.length() {
-              if mks[mki] == key {
-                admits_key = true
-                break
-              }
-            }
+    for mi in 0..<r.members.length() {
+      match r.members[mi].keys {
+        Some(mks) => {
+          for mki in 0..<mks.length() {
+            r_keys.push(mks[mki])
           }
-          None => ()
         }
-        if admits_key {
-          break
-        }
+        None => ()
       }
     }
-    if !admits_key {
-      for ci in 0..<r.carried_keys.length() {
-        if r.carried_keys[ci].0 == key {
-          admits_key = true
-          break
-        }
-      }
+    for ci in 0..<r.carried_keys.length() {
+      r_keys.push(r.carried_keys[ci].0)
     }
-    if !admits_key {
-      continue
-    }
+    let told_chain : Array[String] = []
+    let told_seen : Map[String, Bool] = Map::new()
     for ki in 0..<kept_entries.length() {
       let (h, b) = kept_entries[ki]
       match lock_removal_subject(b) {
@@ -1046,9 +1065,9 @@ fn lock_given_to(
             }
             match kept_map.get(p) {
               Some(q) => {
-                if !out_set.contains(p) {
-                  out_set.set(p, true)
-                  out_list.push(p)
+                if !told_seen.contains(p) {
+                  told_seen.set(p, true)
+                  told_chain.push(p)
                 }
                 cur = match form::json_field(Some(q), "prev") {
                   Some(form::Json::Str(prev_h)) => Some(prev_h)
@@ -1063,8 +1082,36 @@ fn lock_given_to(
         _ => ()
       }
     }
+    for rki in 0..<r_keys.length() {
+      let rk = r_keys[rki]
+      if named.contains(rk) {
+        continue
+      }
+      let existing = match out_by_key.get(rk) {
+        Some(a) => a
+        None => []
+      }
+      let ex_set : Map[String, Bool] = Map::new()
+      for ei in 0..<existing.length() {
+        ex_set.set(existing[ei], true)
+      }
+      for ti in 0..<told_chain.length() {
+        if !ex_set.contains(told_chain[ti]) {
+          ex_set.set(told_chain[ti], true)
+          existing.push(told_chain[ti])
+        }
+      }
+      out_by_key.set(rk, existing)
+    }
   }
-  LockGivenTo::Hashes(out_list)
+  if lock_out_of_cache.length() >= 64 {
+    lock_out_of_cache.clear()
+  }
+  lock_out_of_cache.set(ws, LockOutOfCacheEntry::{ word: word, out: out_by_key })
+  match out_by_key.get(key) {
+    Some(hs) => LockGivenTo::Hashes(hs)
+    None => LockGivenTo::Hashes([])
+  }
 }
 
 /// Build the Node-parity `refusalOf` payload fields (`lock`, `person`, `entries`, `out`, `left`)

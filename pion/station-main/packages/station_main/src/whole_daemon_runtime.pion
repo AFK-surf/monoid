@@ -784,6 +784,8 @@ fn WholeDaemonRuntime::on_cloud_changed(self : WholeDaemonRuntime, ctx : DaemonC
           None => ()
         }
       }
+      // Immediately clear per-workspace rig settings/grants when a workspace leaves rig mode or changes owner.
+      let _ = sync_rig_workspace_memberships(ctx.cloud, st.core.rig, st.prev_rig_owners, now_s)
       // Immediately re-check every live `stillfail/http/1` peer-http / `device:` tunnel on fresh cloud roster,
       // station removal, OR rig grant/freeze change (preserving full-workspace tunnels during pure cloud outages).
       self.recheck_live_proxy_streams(ctx, st, now_s, ctx.cloud.peers_current || ctx.cloud.removed())

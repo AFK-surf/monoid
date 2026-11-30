@@ -698,6 +698,7 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
     proxy_streams: Map::new(),
     proxy_by_sock: Map::new(),
     rig_recheck_dirty: rig_recheck_dirty,
+    prev_rig_owners: snapshot_rig_owners(ctx.cloud, (host_shim::wall_ms() / 1000L).to_double()),
     drive_rpc_puts: Map::new(),
     rig_put_streams: Map::new(),
     w17e4d: W17e4dRuntime::new(),

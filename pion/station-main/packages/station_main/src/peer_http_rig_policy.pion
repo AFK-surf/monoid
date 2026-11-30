@@ -1163,79 +1163,88 @@ fn RigPeerHttpProxy::on_role_done_with_io(self : RigPeerHttpProxy, io : ProxyIo,
                     self.feed_ws_upstream_io(io, pstream, lsock, dec, chunk)
                   }
                   ProxyStreamMode::ProxyHttpReadingHead(lsock, acc, is_head) => {
-                    let buf = concat_bytes_local(acc, chunk)
-                    let sep_idx = find_crlf_crlf(buf)
-                    if sep_idx < 0 {
-                      if buf.length() > WHOLE_MAX_PROXY_HEAD {
-                        self.close_local_resources_io(io, pstream)
-                        rig_proxy_send_refusal_io(io, sid, 502, "upstream http header too large")
-                        pstream.mode = ProxyStreamMode::Done
+                    let mut buf = concat_bytes_local(acc, chunk)
+                    while true {
+                      let sep_idx = find_crlf_crlf(buf)
+                      if sep_idx < 0 {
+                        if buf.length() > WHOLE_MAX_PROXY_HEAD {
+                          self.close_local_resources_io(io, pstream)
+                          rig_proxy_send_refusal_io(io, sid, 502, "upstream http header too large")
+                          pstream.mode = ProxyStreamMode::Done
+                          return
+                        }
+                        pstream.mode = ProxyStreamMode::ProxyHttpReadingHead(lsock, buf, is_head)
+                        self.issue_tcp_read_or_pause_io(io, pstream)
                         return
                       }
-                      pstream.mode = ProxyStreamMode::ProxyHttpReadingHead(lsock, buf, is_head)
-                      self.issue_tcp_read_or_pause_io(io, pstream)
-                      return
-                    }
-                    let head_str = bytes_to_str_local(buf, sep_idx)
-                    let tail = slice_bytes_local(buf, sep_idx + 4, buf.length())
-                    match parse_upstream_http_head(head_str) {
-                      Err(e) => {
-                        self.close_local_resources_io(io, pstream)
-                        rig_proxy_send_refusal_io(io, sid, 502, e)
-                        pstream.mode = ProxyStreamMode::Done
-                      }
-                      Ok((status, hdrs, is_chunked, cl_opt)) => {
-                        (io.write_peer_http_chunk)(sid, encode_proxy_head_line(status, hdrs))
-                        if is_head || status < 200 || status == 204 || status == 304 {
+                      let head_str = bytes_to_str_local(buf, sep_idx)
+                      let tail = slice_bytes_local(buf, sep_idx + 4, buf.length())
+                      match parse_upstream_http_head(head_str) {
+                        Err(e) => {
                           self.close_local_resources_io(io, pstream)
-                          (io.finish_peer_http)(sid)
+                          rig_proxy_send_refusal_io(io, sid, 502, e)
                           pstream.mode = ProxyStreamMode::Done
-                        } else if is_chunked {
-                          let dec = http1::ChunkedDecoder::with_limits(http1::Limits::default())
-                          if tail.length() > 0 {
-                            dec.feed(tail)
+                          return
+                        }
+                        Ok((status, hdrs, is_chunked, cl_opt)) => {
+                          // Skip 1xx provisional responses (e.g. 100 Continue, 103 Early Hints) and keep reading until final response.
+                          if status >= 100 && status < 200 && status != 101 {
+                            buf = tail
+                            continue
                           }
-                          let mut finished = false
-                          while true {
-                            match dec.next() {
-                              Ok(http1::ChunkStep::Data(c)) => {
-                                if c.length() > 0 {
-                                  (io.write_peer_http_chunk)(sid, c)
+                          (io.write_peer_http_chunk)(sid, encode_proxy_head_line(status, hdrs))
+                          if is_head || status < 200 || status == 204 || status == 304 {
+                            self.close_local_resources_io(io, pstream)
+                            (io.finish_peer_http)(sid)
+                            pstream.mode = ProxyStreamMode::Done
+                          } else if is_chunked {
+                            let dec = http1::ChunkedDecoder::with_limits(http1::Limits::default())
+                            if tail.length() > 0 {
+                              dec.feed(tail)
+                            }
+                            let mut finished = false
+                            while true {
+                              match dec.next() {
+                                Ok(http1::ChunkStep::Data(c)) => {
+                                  if c.length() > 0 {
+                                    (io.write_peer_http_chunk)(sid, c)
+                                  }
+                                }
+                                Ok(http1::ChunkStep::NeedMore) => break
+                                Ok(http1::ChunkStep::Done(_)) | Err(_) => {
+                                  finished = true
+                                  break
                                 }
                               }
-                              Ok(http1::ChunkStep::NeedMore) => break
-                              Ok(http1::ChunkStep::Done(_)) | Err(_) => {
-                                finished = true
-                                break
-                              }
+                            }
+                            if finished {
+                              self.close_local_resources_io(io, pstream)
+                              (io.finish_peer_http)(sid)
+                              pstream.mode = ProxyStreamMode::Done
+                            } else {
+                              pstream.mode = ProxyStreamMode::ProxyHttpChunkedBody(lsock, dec, is_head)
+                              self.issue_tcp_read_or_pause_io(io, pstream)
+                            }
+                          } else {
+                            let mut sent = 0L
+                            if tail.length() > 0 {
+                              (io.write_peer_http_chunk)(sid, tail)
+                              sent = tail.length().to_int64()
+                            }
+                            let finished = match cl_opt {
+                              Some(cl) => sent >= cl
+                              None => false
+                            }
+                            if finished {
+                              self.close_local_resources_io(io, pstream)
+                              (io.finish_peer_http)(sid)
+                              pstream.mode = ProxyStreamMode::Done
+                            } else {
+                              pstream.mode = ProxyStreamMode::ProxyHttpRawBody(lsock, cl_opt, sent, is_head)
+                              self.issue_tcp_read_or_pause_io(io, pstream)
                             }
                           }
-                          if finished {
-                            self.close_local_resources_io(io, pstream)
-                            (io.finish_peer_http)(sid)
-                            pstream.mode = ProxyStreamMode::Done
-                          } else {
-                            pstream.mode = ProxyStreamMode::ProxyHttpChunkedBody(lsock, dec, is_head)
-                            self.issue_tcp_read_or_pause_io(io, pstream)
-                          }
-                        } else {
-                          let mut sent = 0L
-                          if tail.length() > 0 {
-                            (io.write_peer_http_chunk)(sid, tail)
-                            sent = tail.length().to_int64()
-                          }
-                          let finished = match cl_opt {
-                            Some(cl) => sent >= cl
-                            None => false
-                          }
-                          if finished {
-                            self.close_local_resources_io(io, pstream)
-                            (io.finish_peer_http)(sid)
-                            pstream.mode = ProxyStreamMode::Done
-                          } else {
-                            pstream.mode = ProxyStreamMode::ProxyHttpRawBody(lsock, cl_opt, sent, is_head)
-                            self.issue_tcp_read_or_pause_io(io, pstream)
-                          }
+                          return
                         }
                       }
                     }
