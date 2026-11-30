@@ -145,8 +145,8 @@ export function chatsModule(d: ChatsDeps): Module {
       }
       return items;
     },
-    abandon() {
-      d.handover.abandon();
+    abandon(by) {
+      d.handover.abandon(by);
     },
     async ready(item) {
       // (one in a turn, not to be waited for: refused as its hand-over would refuse it, before anything moves for it)
