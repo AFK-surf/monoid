@@ -23,6 +23,7 @@ import { platform } from "../platform/index.ts";
 import { type ColabAccount, type Sandbox, type SandboxPlace, isColab, sandboxCommand } from "../agents/sandbox.ts";
 import { outputAt, tail } from "../read/jobs.ts";
 import { ActorsProgram } from "../sessions/mb-actor.ts";
+import type { JobEnd } from "../store/job-ends.ts";
 import { type JobRow, type Json, type ProcessRow, type Store } from "../store/store.ts";
 import { endGroup, groupAlive, pidAlive, signalGroup, stillOurs } from "../ops/group.ts";
 import type { Pressure, Why } from "./admit.ts";
@@ -166,6 +167,9 @@ export type JobsOptions = {
   machine?: Machine;
   /// The program the hub's actors run in (sessions/hub.ts `program`): the jobs' too. None: one of their own.
   program?: ActorsProgram | null;
+  /// How `collect` reads its files' jobs' ends (the readers', off the station's thread: read/pool.ts `jobsEnds`). None:
+  /// the store's, on it (tests).
+  jobsEnds?: (ids: readonly string[]) => Promise<Record<string, JobEnd>>;
 };
 
 /// What the program knows the jobs' shell by (as it knows an actor by its session).
@@ -250,6 +254,7 @@ type Running = {
 /// at the machine looked at, the store; and what the station asks of them, said to the program.
 export class Jobs {
   readonly store: Store;
+  private readonly readJobsEnds: (ids: readonly string[]) => Promise<Record<string, JobEnd>>;
   readonly dir: string;
   private readonly data: string;
   private notify: Notify;
@@ -287,6 +292,8 @@ export class Jobs {
 
   constructor(options: JobsOptions) {
     this.store = options.store;
+    // (looked up on each call, not bound once: a test may replace the store's)
+    this.readJobsEnds = options.jobsEnds ?? (async (ids) => this.store.jobsEnds(ids));
     this.notify = options.notify;
     this.link = options.link;
     const dir = join(options.data, "jobs");
@@ -631,7 +638,7 @@ export class Jobs {
         if (need.length > 0) {
           let found: Record<string, { state: string; endedAt: number | null }>;
           try {
-            found = this.store.jobsEnds(need);
+            found = await this.readJobsEnds(need);
           } catch (error) {
             // (the store could not say: nothing of these files is removed, and they are looked at again next time)
             log.warn("jobs", "jobs' ends not read: their files kept for now", { jobs: need.length, error: (error as Error).message });

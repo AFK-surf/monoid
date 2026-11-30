@@ -8,7 +8,7 @@ fn assert(cond : Bool) -> Unit {
   }
 }
 
-test "reader_data: moved covers all 53 moved ops and excludes checkpoint/unknown" {
+test "reader_data: moved covers all 54 moved ops and excludes checkpoint/unknown" {
   let expected : Array[String] = [
     "job",
     "jobLog",
@@ -62,9 +62,10 @@ test "reader_data: moved covers all 53 moved ops and excludes checkpoint/unknown
     "internalCardEditPage",
     "internalCardMessagePage",
     "internalMeshControl",
+    "internalJobsEnds",
     "changed",
   ]
-  assert(expected.length() == 53)
+  assert(expected.length() == 54)
   for i in 0..<expected.length() {
     assert(moved(expected[i]))
   }

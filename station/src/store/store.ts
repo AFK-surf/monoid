@@ -50,7 +50,7 @@ import { DELETE_EXPIRED_REMOTE_RUNS, installRemoteRuns } from "./remote-runs.ts"
 import { HAS_ACTIVE_WATCH, HAS_SESSION_ACTIVE_WATCH, HAS_ACTIVE_WATCH_BEFORE_UPGRADE, HAS_SESSION_ACTIVE_WATCH_BEFORE_UPGRADE, installActiveWatches } from "./watch-jobs.ts";
 import { AWAKE_JOBS, REMOTE_QUEUE_JOBS, RUNNING_LIMIT, RUNNING_JOB_SESSIONS, RUNNING_WAIT_JOBS, UP_JOBS_OF_SESSION, AWAKE_JOBS_BEFORE_UPGRADE, REMOTE_QUEUE_BEFORE_UPGRADE, RUNNING_LIMIT_BEFORE_UPGRADE, RUNNING_JOB_SESSIONS_BEFORE_UPGRADE, RUNNING_WAIT_JOBS_BEFORE_UPGRADE, UP_JOBS_BEFORE_UPGRADE, installOtherActiveJobs, installRemoteQueueIndex } from "./active-jobs.ts";
 import { activeRemoteJobsAvailable, REMOTE_QUEUE_PREPARED } from "./active-jobs-upgrade.ts";
-import { installJobEnds, jobEndsReady, JOBS_ENDS, JOBS_ENDS_BEFORE_BACKFILL } from "./job-ends.ts";
+import { installJobEnds, type JobEnd, jobEndsReady, JOBS_ENDS, JOBS_ENDS_BEFORE_BACKFILL, readJobsEnds } from "./job-ends.ts";
 import { installJobEndedTime } from "./job-ended-time.ts";
 import { installWorkspaceActivity, workspaceActivityReady, WORKSPACE_ACTIVITY } from "./workspace-activity.ts";
 import { installRecoverWaits, recoverWaitsReady, RECOVER_AWAKE_WAITS, RECOVER_WAITS } from "./recover-waits.ts";
@@ -5525,15 +5525,12 @@ export class Store {
     return r ? toJob(r) : null;
   }
 
-  /// Lightweight batch lookup of job state and end time by id (used by upkeep collect and remote expire).
-  jobsEnds(ids: readonly string[]): Record<string, { state: string; endedAt: number | null }> {
-    const out: Record<string, { state: string; endedAt: number | null }> = {};
-    if (ids.length === 0) return out;
+  /// Lightweight batch lookup of job state and end time by id (the readers' `internalJobsEnds` reads the same off the
+  /// station's thread for upkeep collect and remote expire: read/pool.ts `jobsEnds`).
+  jobsEnds(ids: readonly string[]): Record<string, JobEnd> {
+    if (ids.length === 0) return {};
     if (!this.#jobEndsReady) this.#jobEndsReady = jobEndsReady(this.db);
-    for (const r of this.#all(this.#jobEndsReady ? JOBS_ENDS : JOBS_ENDS_BEFORE_BACKFILL, JSON.stringify(ids)) as { id: string; state: string; ended_at: number | null }[]) {
-      out[r.id] = { state: r.state, endedAt: r.ended_at };
-    }
-    return out;
+    return readJobsEnds(this.db, ids, this.#jobEndsReady);
   }
 
   jobByToken(token: string): JobRow | null {

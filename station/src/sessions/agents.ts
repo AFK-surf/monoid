@@ -407,6 +407,7 @@ export const AgentsLive = (control: Control) =>
         store,
         data,
         program: hub.program(),
+        jobsEnds: (ids) => readers.jobsEnds(ids),
         notify: (session, text) => {
           try {
             hub.notify(session, text);
@@ -426,6 +427,7 @@ export const AgentsLive = (control: Control) =>
         data,
         store,
         jobs,
+        jobsEnds: (ids) => readers.jobsEnds(ids),
         notify: (session, text) => hub.notify(session, text),
         places: hub.places,
         bus: meshBus,

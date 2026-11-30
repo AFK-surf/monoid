@@ -91,6 +91,21 @@ export function jobEndsReady(db: DatabaseSync): boolean {
   return hasJobEnds(db) && jobEndsMeta(db)?.complete === 1;
 }
 
+/// A job's state and end time, as Jobs.collect and the remote tasks' expiry read them.
+export type JobEnd = { state: string; endedAt: number | null };
+
+/// The state and end time of each job of `ids` the store has (a job it has not is left out): from job_ends once it holds
+/// every job (`ready`, else asked of the store), from jobs until then. The station's writer (Store.jobsEnds) and the
+/// readers' reference (test/reference-worker.ts `internalJobsEnds`) read it so; the readers' own is readops `jobs_ends`.
+export function readJobsEnds(db: DatabaseSync, ids: readonly string[], ready?: boolean): Record<string, JobEnd> {
+  const out: Record<string, JobEnd> = {};
+  if (ids.length === 0) return out;
+  const rows = db.prepare(ready ?? jobEndsReady(db) ? JOBS_ENDS : JOBS_ENDS_BEFORE_BACKFILL).all(JSON.stringify(ids)) as
+    { id: string; state: string; ended_at: number | null }[];
+  for (const r of rows) out[r.id] = { state: r.state, endedAt: r.ended_at };
+  return out;
+}
+
 export function jobEndsNeedsWork(db: DatabaseSync): boolean {
   return hasJobEnds(db) && installed(db) && jobEndsMeta(db)!.complete === 0;
 }
