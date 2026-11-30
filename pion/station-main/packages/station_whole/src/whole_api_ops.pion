@@ -2273,13 +2273,21 @@ pub fn dispatch_extra_call_op(
     let jobs = agents.jobs.list()
     let mut stopped = 0
     for i in 0..<jobs.length() {
-      if jobs[i].session == key {
+      let j = jobs[i]
+      let active = match j.state {
+        station_jobs::JobState::Running => true
+        station_jobs::JobState::Stopping => true
+        station_jobs::JobState::Queued => true
+        station_jobs::JobState::Exited => j.port is Some(_)
+        _ => false
+      }
+      if j.session == key && active {
         match hooks.on_job_stop {
           Some(f) => {
-            let _ = f(jobs[i].id)
+            let _ = f(j.id)
           }
           None => {
-            let _ = agents.jobs.stop(jobs[i].id, now_ms)
+            let _ = agents.jobs.stop(j.id, now_ms)
           }
         }
         stopped = stopped + 1
@@ -2371,16 +2379,18 @@ pub fn dispatch_extra_call_op(
         if !station_api::session_seen(seen_store, req.viewer, rec.session) {
           return Some(Err(station_api::ApiError::new(404, "no job " + id)))
         }
-        let stop_res = match hooks.on_job_stop {
-          Some(f) => f(id)
-          None => match agents.jobs.stop(id, now_ms) {
-            Ok(_) => Ok(())
-            Err(e) => Err(e)
+        match hooks.on_job_stop {
+          Some(f) => match f(id) {
+            Ok(_) => return Some(Ok(base_codec::json_obj([("stopped", base_codec::json_bool(true)), ("id", base_codec::json_str(id))])))
+            Err(e) => {
+              let code = if e == "sessions host not ready" || e == "sessions host jobs channel closed" { 503 } else { 404 }
+              return Some(Err(station_api::ApiError::new(code, e)))
+            }
           }
-        }
-        match stop_res {
-          Ok(_) => return Some(Ok(base_codec::json_obj([("stopped", base_codec::json_bool(true)), ("id", base_codec::json_str(id))])))
-          Err(e) => return Some(Err(station_api::ApiError::new(404, e)))
+          None => match agents.jobs.stop(id, now_ms) {
+            Ok(_) => return Some(Ok(base_codec::json_obj([("stopped", base_codec::json_bool(true)), ("id", base_codec::json_str(id))])))
+            Err(e) => return Some(Err(station_api::ApiError::new(404, e)))
+          }
         }
       }
       None => return Some(Err(station_api::ApiError::new(404, "no job " + id)))

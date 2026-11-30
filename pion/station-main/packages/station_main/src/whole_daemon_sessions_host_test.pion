@@ -1838,16 +1838,22 @@ test "Wave 4 R2: build_jobs_up_rows matches JOBS_UP (exited+port, running, stopp
       stop_deadline_at: None,
     }
   }
+  let stopping_live = mk("j-stopping", "s1", station_jobs::JobState::Stopping, None, Some(102), false)
+  let stopping_dead = mk("j-stopping-nopgid", "s1", station_jobs::JobState::Stopping, None, None, false)
   let rows = build_jobs_up_rows([
     mk("j-run", "s1", station_jobs::JobState::Running, None, Some(101), false),
     mk("j-svc-exited", "s1", station_jobs::JobState::Exited, Some(8080), None, false),
     mk("j-oneshot-exited", "s1", station_jobs::JobState::Exited, None, None, false),
-    mk("j-stopping", "s1", station_jobs::JobState::Stopping, None, Some(102), false),
+    stopping_live,
+    stopping_dead,
     mk("j-svc-queued", "s1", station_jobs::JobState::Queued, Some(8081), None, false),
     mk("remote_q1", "remote:ws:peer:s1", station_jobs::JobState::Queued, None, None, false),
   ])
-  // Must include 5 rows (all except j-oneshot-exited).
+  // Must include 5 rows (excludes j-oneshot-exited AND j-stopping-nopgid which normalizes to stopped),
+  // and must NOT mutate stopping_live in place!
   sh_t_assert(rows.length() == 5, "expected 5 jobsUp rows, got " + rows.length().to_string())
+  sh_t_assert(job_state_to_str(stopping_live.state) == "stopping", "normalize_job_for_sessions_host must not mutate input record in place")
+  sh_t_assert(job_state_to_str(station_whole::normalize_job_for_sessions_host(stopping_dead).state) == "stopped", "stopping without pgid normalizes to stopped")
 
   // 1. j-run: running with full metadata
   sh_t_assert(sh_json_str(rows[0], "id") == "j-run" && sh_json_str(rows[0], "state") == "running" && sh_json_int(rows[0], "pgid") == 101 && sh_json_str(rows[0], "name") == "n-j-run", "running job row intact")
