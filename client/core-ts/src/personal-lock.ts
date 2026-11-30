@@ -1976,16 +1976,16 @@ export class PersonalLock {
   /// `open` the person pressed, two presses), each past its checks, sign one genesis, and the other finds the root it
   /// went by gone (`#begunMeanwhile`): the lock is begun, which it then goes by (`#beginWith`). Reads meanwhile decide
   /// nothing (`#beginning`, `#heard`).
-  /// `seen`: the root of the lock seen (one this device is outside of) as the begin was asked for: another heard since
-  /// (while the person was asked) is a lock begun meanwhile too. `decidedOn`: the number of the read of them all the
+  /// `decidedOn`: the number of the read of them all the
   /// begin was decided on (`heardNone`), none for one the person asked whatever was read (`restart`). A genesis of this
   /// device's whose fate is not known (not taken nor refused in time, or its ask given up, maybe on its way still)
   /// refuses a begin decided on a read begun before it gave up (`#doubted`): a read begun after hears it where it
   /// landed.
-  #beginHere(sub: string, seed: Uint8Array, body: unknown, over: string | null, seen: string | null, decidedOn: number | null, within?: Asked): Effect.Effect<void, CoreError> {
+  #beginHere(sub: string, seed: Uint8Array, body: unknown, over: string | null, decidedOn: number | null, within?: Asked): Effect.Effect<void, CoreError> {
     return this.#turn(sub).withPermits(1)(Effect.gen({ self: this }, function* () {
-      const seenNow = this.#seen.get(sub);
-      if (this.#beginning.has(sub) || this.root(sub) !== over || (seenNow === undefined ? null : rootOf(seenNow)) !== seen) return yield* Effect.fail(this.#begunMeanwhile());
+      // (a begin on a read, none seen as it was decided (`#beginWith`): one seen now was heard meanwhile; the person's
+      // `restart` goes on whatever is seen, as `#seen` of a device outside is only the chain a station told last)
+      if (this.#beginning.has(sub) || this.root(sub) !== over || (decidedOn !== null && this.#seen.has(sub))) return yield* Effect.fail(this.#begunMeanwhile());
       const doubt = this.#doubted.get(sub);
       if (decidedOn !== null && doubt !== undefined && decidedOn <= doubt) return yield* Effect.fail(this.#notKnownNone());
       this.#beginning.set(sub, over);
@@ -2044,14 +2044,17 @@ export class PersonalLock {
         ? yield* Effect.orElseSucceed(this.#env.signBase(tofuGenesisBaseBytes({ sub, base: id, key, sign_key: signKey })), () => null)
         : null;
       // (its wait made after the key's prompt: its time begins at the stations)
-      const begun = yield* Effect.result(this.#beginHere(sub, seed, { sub, device: { key, id, label: this.#env.label(), ...(signKey !== null ? { sign_key: signKey } : {}), ...(baseSig !== null ? { base_sig: baseSig } : {}) } }, over, seen, decidedOn, this.asked()));
+      const begun = yield* Effect.result(this.#beginHere(sub, seed, { sub, device: { key, id, label: this.#env.label(), ...(signKey !== null ? { sign_key: signKey } : {}), ...(baseSig !== null ? { base_sig: baseSig } : {}) } }, over, decidedOn, this.asked()));
       if (begun._tag === "Failure") {
         // (begun meanwhile by another ask of this device's, by the same key: that lock is the one asked for, its seed in
         // hand; another pinned meanwhile is told as the refusal says)
         if (begun.failure.code === "personal_begun" && over === null && this.#myKey === key && this.#keyOf(sub) === key && this.standing(sub) === "member") return { seed, extra };
         return yield* Effect.fail(begun.failure);
       }
-      yield* this.#leave(sub, leaving);
+      // (and what is seen now: a `restart` leaves every lock it knew of, a station's last word changing as the person was
+      // asked)
+      const now = this.#seen.get(sub);
+      yield* this.#leave(sub, now === undefined ? leaving : [...leaving, rootOf(now)]);
       // (the chain seen where it stood outside is one it left: no lock begun elsewhere to this device, which began this
       // one. A device still on the one left goes on hearing it was replaced, `#heard`.)
       this.#putSeen(sub, null);
@@ -2087,7 +2090,7 @@ export class PersonalLock {
       if (seed === null) return false;
       const id = yield* this.#env.device();
       const signKey = this.#mySignKey();
-      const begun = yield* Effect.result(this.#beginHere(sub, seed, { sub, device: { key, id, label: this.#env.label(), ...(signKey !== null ? { sign_key: signKey } : {}) } }, null, null, this.#decidedOn(sub, read)));
+      const begun = yield* Effect.result(this.#beginHere(sub, seed, { sub, device: { key, id, label: this.#env.label(), ...(signKey !== null ? { sign_key: signKey } : {}) } }, null, this.#decidedOn(sub, read)));
       if (begun._tag === "Failure") {
         // Not begun (no station nor the cloud took it, or begun meanwhile by another ask): the key just made is forgotten
         // where nothing else took it up meanwhile (`#keyFresh`), being on no chain and said nowhere, so the next try makes

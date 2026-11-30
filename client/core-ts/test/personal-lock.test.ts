@@ -1688,3 +1688,24 @@ test("a genesis one station refused while it may be on its way to another: a beg
     p.runner.shutdown();
   }
 });
+
+test("the person's restart, a device outside, goes on whichever lock a station told last while they were asked, and leaves both", async () => {
+  const st = stations();
+  const p = device(cloud(), "p", st);
+  try {
+    const l1 = await beganBy("f");
+    const l2 = await beganBy("g");
+    st.kept.set(JSON.stringify(l1[0]), l1);
+    await p.runner.run(p.lock.refresh(SUB));
+    assert.equal(p.lock.standing(SUB), "outside");
+    // (while the system's prompt is up, another station's refusal tells L2)
+    p.host.secureAsk = (() => Effect.asVoid(Effect.ignore(p.lock.heardFrom(SUB, [l2])))) as never;
+    await p.runner.run(p.lock.restart(SUB, "why"));
+    assert.equal(p.lock.standing(SUB), "member");
+    // Neither is taken for one begun elsewhere after.
+    await p.runner.run(p.lock.heardFrom(SUB, [l1, l2]));
+    assert.equal(p.lock.standing(SUB), "member");
+  } finally {
+    p.runner.shutdown();
+  }
+});
