@@ -1534,7 +1534,7 @@ pub fn fixture_page(mode : String) -> String {
     // trusted here by the workspace's lock, its person's own lock begun on another device not naming it: 完成此设备的批准
     // offered on its security page, nothing waiting in front of the app (views/lock.ts `confirmedOffOwn`, FB-45)
     "settings-security-own-outside" => fx.lock_case = "own-outside"
-    "settings-security-legacy" => fx.lock_case = "legacy"
+    "settings-workspace-legacy" => fx.lock_case = "legacy"
     // what the upgrade of safe mode waits for (security.mbt upgrade_keys): a station this person may update, one they
     // may not, a member, a device, more than six, a station of another workspace, a station updating
     m if m.has_prefix("settings-security-upgrade-") => fx.upgrade = m.unsafe_substring(start=26, end=m.length())
@@ -1601,7 +1601,7 @@ pub fn fixture_page(mode : String) -> String {
     "settings-about-flow" | "settings-about-traced" => "about"
     "settings-fonts-coming" | "settings-fonts-code" => "fonts"
     "settings-prices" => "prices:7"
-    "settings-add-people" | "settings-workspace-mark" | "settings-workspace-motion" => "workspace"
+    "settings-add-people" | "settings-workspace-mark" | "settings-workspace-motion" | "settings-workspace-legacy" => "workspace"
     "settings-stations-motion" | "settings-stations-incompatible" | "settings-stations-low" | "settings-stations-unmarked" | "settings-stations-os" =>
       "stations"
     "settings-connects-motion" => "connects"
@@ -1609,7 +1609,7 @@ pub fn fixture_page(mode : String) -> String {
     "settings-local-fonts" | "settings-fonts-advanced" => "fonts"
     "settings-security-join" | "settings-security-off" | "settings-security-protecting" | "settings-security-pending"
     | "settings-security-confirm" | "settings-security-root" | "settings-security-root-off" | "settings-security-again"
-    | "settings-security-own-outside" | "settings-security-legacy" => "security"
+    | "settings-security-own-outside" => "security"
     m if m.has_prefix("settings-security-upgrade-") => "security"
     "settings-stations-tasks" | "settings-stations-tasks-outside" | "settings-stations-tasks-theirs" | "settings-stations-tasks-doing" | "settings-stations-devices" => "stations"
     "settings-station-devices" => "station:ws1/st1"

@@ -3868,7 +3868,7 @@ let zh : Map[String, String] = {
   "web-pages.security.switchMonoidAction": "切换为 monoid",
   "web-pages.security.switchMonoidConfirmBody": "切换后，此工作区的新链接将改用 app.monoid.build；已审批的成员、设备和 Station 保持不变。",
   "web-pages.security.switchMonoidDone": "已切换为 monoid",
-  "web-pages.security.switchMonoidLead": "当前安全模式仍绑定旧域名 {origin}，工作区发出的链接会继续指向 still.fail。切换后将改为 app.monoid.build，成员与设备无需重新审批。",
+  "web-pages.security.switchMonoidLead": "当前工作区仍绑定旧域名 {origin}，发出的链接会继续指向 still.fail。切换后将改为 app.monoid.build，成员与设备无需重新审批。",
   "web-pages.security.switchMonoidTitle": "切换为 monoid",
   "web-pages.stations.switchMonoidAction": "切换为 monoid",
   "web-pages.stations.switchMonoidConfirmBody": "切换后，此 Station 将立即断开旧连接并连至 app.monoid.build，正在运行的对话不受影响。",

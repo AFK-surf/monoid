@@ -1090,11 +1090,11 @@ test "安全 trusted here, its own lock not naming it, at 1.3x words on a narrow
 }
 
 ///|
-test "安全: legacyOrigin shows 切换为 monoid card and confirm dialog with facts, calls lock.switchToMonoid, and hides when cleared" {
+test "工作区设置: legacyOrigin shows 切换为 monoid card and confirm dialog with facts, calls lock.switchToMonoid, hides when cleared, and does not appear in 安全" {
   for (w, platform) in page_cases {
     let legacy = Ref(true)
     let asked : Array[(String, Json)] = []
-    let t = setting_tester(Security, w, platform~, over=fn(base) {
+    let t = setting_tester(Workspace, w, platform~, over=fn(base) {
       {
         ..base,
         call: fn(name, params, done) {
@@ -1151,8 +1151,31 @@ test "安全: legacyOrigin shows 切换为 monoid card and confirm dialog with f
     assert_false(@sf.presenting(), msg=at)
     assert_false(drawn_whole(t, "切换为 monoid"), msg=at)
   }
+  // 安全 page must NOT show the workspace switch-to-monoid card even when legacyOrigin is set.
+  let sec = setting_tester(Security, 1024.0, platform=0, over=fn(base) {
+    {
+      ..base,
+      topic_read: fn(name, params) {
+        let r = (base.topic_read)(name, params)
+        if name == "lock" {
+          match r.value {
+            Some(Object(m)) => {
+              let copy = m.copy()
+              copy["legacyOrigin"] = Json::string("https://app.still.fail")
+              { ..r, value: Some(Json::object(copy)) }
+            }
+            _ => r
+          }
+        } else {
+          r
+        }
+      },
+    }
+  })
+  sec.run_for(@ui.move_most_ms)
+  assert_false(drawn_whole(sec, "切换为 monoid"))
   // 1.3x font scale on narrow phone passes audit cleanly.
-  let narrow = setting_tester(Security, 390.0, platform=2, over=fn(base) {
+  let narrow = setting_tester(Workspace, 390.0, platform=2, over=fn(base) {
     {
       ..base,
       topic_read: fn(name, params) {
