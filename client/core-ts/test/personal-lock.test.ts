@@ -1286,8 +1286,16 @@ test("a lock begun with nobody asked and one the person asks for at once: the ke
     Deferred.doneUnsafe(hold, Effect.fail(new CoreError("network", "not reached")));
     await p.host.time.pass(10);
     assert.equal(quiet.r, "Failure");
-    assert.equal(asked.r, "Success");
+    // (that genesis may have reached the station: the ask waiting meanwhile begins none on a read from before it)
+    assert.equal(asked.r, "Failure");
     assert.equal(p.lock.keyId(), key, "the key the person's ask took up is kept");
+    // Asked again: read of them all anew, none kept, begun with that key.
+    const again: { r?: string } = {};
+    p.runner.fork(Effect.map(Effect.result(p.lock.open(SUB, "why")), (r) => void (again.r = r._tag)));
+    await p.host.time.pass(10);
+    st.answer(2, []);
+    await p.host.time.pass(10);
+    assert.equal(again.r, "Success");
     assert.equal(p.lock.standing(SUB), "member");
     assert.equal(p.lock.chain(SUB)!.devices.has(key!), true);
   } finally {
@@ -1519,5 +1527,109 @@ test("a refusal of the person's only station decides by itself only where the la
     assert.equal(a.lock.standing(SUB), "replaced");
   } finally {
     a.runner.shutdown();
+  }
+});
+
+test("with none pinned, a read of one station keeping nothing, begun after a read of them all, does not undo the lock that read found", async () => {
+  const lock = await beganBy("a");
+  const st = heldReads([]);
+  const p = device(cloud(), "p", st.at);
+  try {
+    p.runner.fork(p.lock.refresh(SUB));
+    await p.host.time.pass(10);
+    // (a station's link opens: read of it alone, keeping nothing)
+    await p.runner.run(p.lock.refresh(SUB, STATION));
+    st.answer(0, [lock]);
+    await p.host.time.pass(10);
+    assert.equal(p.lock.standing(SUB), "outside", "the lock the read of them all found");
+  } finally {
+    p.runner.shutdown();
+  }
+});
+
+test("a read of one station alone keeping only another lock has them all read: begun anew where they all keep it", async () => {
+  const stX = stations();
+  const stY = stations();
+  const a = device(cloud(), "a", both(stX, stY));
+  try {
+    await a.runner.run(a.lock.signGrant(SUB, body(), "why"));
+    // `stillfail lock reset` and a lock begun again elsewhere: every station keeps G alone.
+    const g = await beganBy("g");
+    for (const s of [stX, stY]) {
+      s.kept.clear();
+      s.kept.set(JSON.stringify(g[0]), g);
+    }
+    await a.runner.run(a.lock.refresh(SUB, STATION));
+    await a.host.time.pass(10);
+    assert.equal(a.lock.standing(SUB), "replaced");
+  } finally {
+    a.runner.shutdown();
+  }
+});
+
+test("a vault's setup resumed whose genesis is pinned already: given way to as before, never held back by a station asleep", async () => {
+  const kept = { x: [] as Entry[][], y: [] as Entry[][] };
+  const up = { x: true, y: true };
+  const at = {
+    env: {
+      read: () => Effect.sync(() => (!up.x && !up.y ? null : [...(up.x ? kept.x : []), ...(up.y ? kept.y : [])])),
+      answered: () => up.x && up.y,
+      bring: (_sub: string, chain: Entry[]) => Effect.sync(() => {
+        if (up.x) kept.x = [chain];
+        if (up.y) kept.y = [chain];
+        return 1;
+      }),
+    },
+  } as unknown as ReturnType<typeof stations>;
+  const p = device(cloud(), "p", at);
+  p.signs.key = `ed25519:${"ab".repeat(32)}`;
+  const opts = { ws: "ws", devices: [], certs: {}, reason: "why" };
+  try {
+    await p.runner.run(p.lock.beginBatch(SUB, opts));
+    assert.equal(p.lock.standing(SUB), "member");
+    // (its stage written back as before it was taken: the app stopped between pinning and the stage's write)
+    await p.runner.run(p.lock.setTofuWalStage(SUB, "publishing"));
+    up.y = false;
+    assert.equal((await failed(p, p.lock.beginBatch(SUB, opts)))?.code, "tofu_already_pinned");
+    assert.equal(p.lock.tofuWal(SUB), null, "the WAL let go of, nothing left to publish");
+  } finally {
+    p.runner.shutdown();
+  }
+});
+
+test("a genesis not known taken (the cloud silent past its wait): another begin waiting meanwhile signs none, and one after a read of them all may", async () => {
+  const c = cloud();
+  const st = stations();
+  const brought: Entry[][] = [];
+  const at = { env: { ...st.env, bring: (_sub: string, chain: Entry[]) => Effect.sync(() => (brought.push(chain), 0)) } } as unknown as ReturnType<typeof stations>;
+  const call = (sub: string, method: string, path: string, b: unknown) => (method === "POST" ? Effect.never : c.call(sub, method, path, b));
+  const p = device({ ...c, call } as ReturnType<typeof cloud>, "p", at);
+  try {
+    const out: string[] = [];
+    p.runner.fork(Effect.map(Effect.result(p.lock.open(SUB, "why")), (r) => void out.push(r._tag === "Failure" ? r.failure.code : "ok")));
+    await p.host.time.pass(10);
+    p.runner.fork(Effect.map(Effect.result(p.lock.open(SUB, "why")), (r) => void out.push(r._tag === "Failure" ? r.failure.code : "ok")));
+    await p.host.time.pass(CLOUD_WRITE_MS + 1_000);
+    assert.equal(geneses(brought), 1, "one genesis signed");
+    assert.equal(out.length, 2, JSON.stringify(out));
+    assert.ok(out.includes("personal_unknown"), `the one waiting is told to try again: ${JSON.stringify(out)}`);
+    assert.equal(p.lock.standing(SUB), "none");
+  } finally {
+    p.runner.shutdown();
+  }
+});
+
+test("a lock of theirs heard while the person is asked to begin one: none begun, and it is not taken for one left behind", async () => {
+  const st = stations();
+  const p = device(cloud(), "p", st);
+  try {
+    const f = await beganBy("f");
+    // (while the system's prompt is up, a station tells of F)
+    p.host.secureAsk = (() => Effect.asVoid(Effect.ignore(p.lock.heardFrom(SUB, [f])))) as never;
+    assert.equal((await failed(p, p.lock.open(SUB, "why")))?.code, "personal_begun");
+    assert.equal(st.kept.size, 0, "no genesis brought");
+    assert.equal(p.lock.standing(SUB), "outside", "F, which it may ask to join");
+  } finally {
+    p.runner.shutdown();
   }
 });
