@@ -521,7 +521,9 @@ pub fn session_tmp_dir_opt(row_cwd : Option[String], row_workspace : String, sep
   Some(nodepath::join(sep, [parent, "tmp"]))
 }
 
-/// Read preset instructions from `<workspace>/.stillfail-preset.json` if present (1:1 with `presets.ts`).
+/// Read preset instructions from `<workspace>/.stillfail-preset.json` if present (1:1 with `station/src/sessions/presets.ts:681-722`).
+/// Emits header, dirs/repo/skills, `<folder-instructions>` from `AGENTS.md`/`CLAUDE.md` in `dirs`, and `<preset-instructions>`
+/// even when `instructions` is empty.
 pub fn read_preset_instructions_with(
   row_cwd : Option[String],
   workspace : String,
@@ -539,16 +541,102 @@ pub fn read_preset_instructions_with(
   }
   match base_codec::json_parse(raw) {
     base_codec::JsonParseResult::Ok(j) => {
+      let name = sh_json_str(j, "name").trim()
       let instr = sh_json_str(j, "instructions").trim()
-      if instr.length() == 0 {
+      let repo = sh_json_str(j, "repo").trim()
+      let elsewhere = sh_json_bool(j, "elsewhere")
+      let dirs : Array[String] = []
+      match base_codec::json_get(j, "dirs") {
+        Some(base_codec::Json::Arr(arr)) => {
+          for i in 0..<arr.length() {
+            match arr[i] {
+              base_codec::Json::Str(s) if s.trim().length() > 0 => dirs.push(s.trim())
+              _ => ()
+            }
+          }
+        }
+        _ => ()
+      }
+      let skills : Array[String] = []
+      match base_codec::json_get(j, "skills") {
+        Some(base_codec::Json::Arr(arr)) => {
+          for i in 0..<arr.length() {
+            match arr[i] {
+              base_codec::Json::Str(s) if s.trim().length() > 0 => skills.push(s.trim())
+              _ => ()
+            }
+          }
+        }
+        _ => ()
+      }
+      if name.length() == 0 && instr.length() == 0 && dirs.length() == 0 && repo.length() == 0 && skills.length() == 0 {
         return ""
       }
-      let name = sh_json_str(j, "name").trim()
+      let parts : Array[String] = []
       if name.length() > 0 {
-        "\n\n<preset name=\"" + station_drivers::escape_attr(name) + "\">\n" + instr + "\n</preset>"
-      } else {
-        "\n\n<preset>\n" + instr + "\n</preset>"
+        parts.push("This chat was opened with the preset \"" + name + "\".")
       }
+      if repo.length() > 0 {
+        if elsewhere {
+          parts.push("Repository: " + repo + " (checked out elsewhere).")
+        } else {
+          parts.push("Repository: " + repo + ".")
+        }
+      }
+      if dirs.length() > 0 {
+        let ds = StringBuilder::new()
+        for i in 0..<dirs.length() {
+          if i > 0 {
+            ds.write_string(", ")
+          }
+          ds.write_string("`")
+          ds.write_string(dirs[i])
+          ds.write_string("`")
+        }
+        parts.push("Working folders in this workspace: " + ds.to_string() + ".")
+      }
+      if skills.length() > 0 {
+        let ss = StringBuilder::new()
+        for i in 0..<skills.length() {
+          if i > 0 {
+            ss.write_string(", ")
+          }
+          ss.write_string("`")
+          ss.write_string(skills[i])
+          ss.write_string("`")
+        }
+        parts.push("Preset skills: " + ss.to_string() + ".")
+      }
+      for di in 0..<dirs.length() {
+        let d = dirs[di]
+        let is_abs_d = d.starts_with("/") || (sep == "\\" && d.length() >= 3 && d.slice(1, 3) == ":\\")
+        let base_dir = if is_abs_d { d } else { nodepath::join(sep, [workspace, d]) }
+        let cand_files = ["AGENTS.md", "CLAUDE.md"]
+        for fi in 0..<cand_files.length() {
+          let fpath = nodepath::join(sep, [base_dir, cand_files[fi]])
+          match read_file_fn(fpath) {
+            Some(content) if content.trim().length() > 0 => {
+              parts.push(
+                "<folder-instructions path=\"" + station_drivers::escape_attr(d + "/" + cand_files[fi]) + "\">\n" + content.trim() + "\n</folder-instructions>",
+              )
+              break
+            }
+            _ => ()
+          }
+        }
+      }
+      if instr.length() > 0 {
+        parts.push("<preset-instructions>\n" + instr + "\n</preset-instructions>")
+      }
+      if parts.length() == 0 {
+        return ""
+      }
+      let out = StringBuilder::new()
+      for pi in 0..<parts.length() {
+        out.write_string("\n\n")
+        out.write_string(parts[pi])
+      }
+      out.to_string()
     }
     _ => ""
   }
@@ -612,9 +700,13 @@ pub fn build_open_result_json(
 
 pub struct HandleToolsTrack {
   pub runtime : String
+  pub profile_id : String
   pub heard_at_open : Int
   pub mut nudge_heard : Option[Int]
 }
+
+/// 1:1 with Node `TOOLS_OUT_MS` (5 minutes): how long a `(profile, runtime)` is skipped after `toolsUnheard`.
+pub let TOOLS_OUT_COOLDOWN_MS : Int64 = 300000L
 
 /// Evaluates `node.toolsUnheard(handle, nudged)` against the current MCP heard count `cur`.
 /// Returns `Some(reason)` when the process lost tools, or `None` (JSON `null`) otherwise.
@@ -640,42 +732,324 @@ pub fn eval_tools_unheard(
 }
 
 // ---------------------------------------------------------------------------
-// P1-6: `node.limitAfter` pure quota evaluation (1:1 with `accounts.ts:197`)
+// P0-1: `node.retune` honest fail-closed evaluation (1:1 with `actor.ts:390`)
 // ---------------------------------------------------------------------------
 
-/// Inspects a profile's stored quota JSON after a failure whose message did not name a limit:
-/// returns `Some(Some(model))` for a model-specific exhausted window, `Some(None)` for an account-level
-/// exhausted window, or `None` when no window is exhausted at `now_ms`.
+/// `node.retune` MUST return `null` unless a live config change was actually pushed to and confirmed
+/// by the running runtime process. Because live in-process retune is not yet wired, always return `null`
+/// so the actor reopens cleanly on the new profile/runtime/model/effort instead of silently dropping edits.
+pub fn eval_node_retune() -> base_codec::Json {
+  base_codec::json_null()
+}
+
+// ---------------------------------------------------------------------------
+// P1-4: Cold archive restore state machine (1:1 with `cold.ts:375-430`)
+// ---------------------------------------------------------------------------
+
+/// Fail-closed cold archive restore:
+/// - If `<cold_marker>` does not exist, returns `Ok(false)`.
+/// - If `<archive_path>` (`workspace.tar.zst`) exists, unpacks it into `<workspace>` via `unpack_tar_zst_fn`
+///   and unlinks `<archive_path>` ONLY on success; on error, KEEPS `<cold_marker>` and returns `Err`.
+/// - Otherwise ensures `<workspace>` exists via `mkdir_p_fn`.
+/// - If `<packed_transcript_zst>` is `Some((zst_path, jsonl_path))` and `zst_path` exists, unpacks it via
+///   `unpack_zstd_file_fn` and unlinks `zst_path` ONLY on success; on error, KEEPS `<cold_marker>` and returns `Err`.
+/// - ONLY after all restore steps succeed, unlinks `<cold_marker>` and returns `Ok(true)`.
+pub fn restore_cold_archive_with(
+  cold_marker : String,
+  archive_path : String,
+  workspace : String,
+  packed_transcript_zst : Option[(String, String)],
+  exists_fn : (String) -> Bool,
+  mkdir_p_fn : (String) -> Bool,
+  unlink_fn : (String) -> Bool,
+  unpack_tar_zst_fn : (String, String) -> Result[Unit, String],
+  unpack_zstd_file_fn : (String, String) -> Result[Unit, String],
+) -> Result[Bool, String] {
+  if !exists_fn(cold_marker) {
+    return Ok(false)
+  }
+  if exists_fn(archive_path) {
+    if !mkdir_p_fn(workspace) {
+      return Err("cold archive restore failed: mkdir workspace failed: " + workspace)
+    }
+    match unpack_tar_zst_fn(archive_path, workspace) {
+      Ok(_) => {
+        let _ = unlink_fn(archive_path)
+      }
+      Err(e) => return Err("cold archive restore failed: " + e)
+    }
+  } else {
+    let _ = mkdir_p_fn(workspace)
+  }
+  match packed_transcript_zst {
+    Some((zst_path, jsonl_path)) if zst_path.length() > 0 && exists_fn(zst_path) => {
+      match unpack_zstd_file_fn(zst_path, jsonl_path) {
+        Ok(_) => {
+          let _ = unlink_fn(zst_path)
+        }
+        Err(e) => return Err("cold transcript restore failed: " + e)
+      }
+    }
+    _ => ()
+  }
+  if !unlink_fn(cold_marker) {
+    return Err("cold archive restore failed: unlink cold marker failed: " + cold_marker)
+  }
+  Ok(true)
+}
+
+// ---------------------------------------------------------------------------
+// P1-6 / P1-11: `node.limitAfter` pure quota evaluation (1:1 with `accounts.ts:197-211`)
+// ---------------------------------------------------------------------------
+
+fn quota_window_is_full(w : station_drivers::QuotaWindow, now_ms : Int64) -> Bool {
+  if w.used_percent < 100 {
+    return false
+  }
+  match w.resets_at {
+    Some(r) => r > now_ms
+    None => true
+  }
+}
+
+fn scoped_window_owned_by(w : station_drivers::QuotaWindow, model : String) -> Bool {
+  let sc = match w.model_scope {
+    Some(s) if s.trim().length() > 0 => sh_ascii_lower(s.trim())
+    _ => return false
+  }
+  let ml = sh_ascii_lower(model.trim())
+  if ml.length() == 0 {
+    return false
+  }
+  if station_sessions::same_model(sc, ml) {
+    return true
+  }
+  ml.contains(sc)
+}
+
+/// 1:1 with `station/src/sessions/accounts.ts:197-211` `limitAfter`:
+/// 1. Check account windows filtered by `agy_scope_for_model` when windows carry `"gemini"`/`"3p"` scope:
+///    if any window is full at `now_ms`, return `Some(None)` (`{ limit: null }`).
+/// 2. Else let `runs = model ?? profile_default_model`. If `runs` is present and `quota.state == "ok"`,
+///    find the first `quota.scoped` window that is full and owned by `runs`, returning `Some(Some(own.scope))`.
+/// 3. Else return `None` (`null`).
 pub fn eval_limit_after_quota(
   quota_opt : Option[station_drivers::ProfileQuota],
   model : Option[String],
   now_ms : Int64,
+  profile_default_model~ : Option[String] = None,
 ) -> Option[Option[String]] {
   let q = match quota_opt {
     Some(v) => v
     None => return None
   }
-  if station_drivers::quota_has_headroom(Some(q), now_ms) {
+  if q.state != "ok" {
     return None
   }
-  // Check whether a specific model window is exhausted.
-  match model {
-    Some(m) if m.trim().length() > 0 => {
-      let mscope = station_drivers::agy_scope_for_model(m.trim())
-      for i in 0..<q.windows.length() {
-        let w = q.windows[i]
-        let expired = match w.resets_at {
-          Some(r) => r <= now_ms
-          None => false
-        }
-        if !expired && w.used_percent >= 100 {
-          if w.label == m.trim() || (mscope.length() > 0 && w.label == mscope) {
-            return Some(Some(m.trim()))
+  let runs : Option[String] = match model {
+    Some(m) if m.trim().length() > 0 => Some(m.trim())
+    _ => match profile_default_model {
+      Some(pm) if pm.trim().length() > 0 => Some(pm.trim())
+      _ => None
+    }
+  }
+  // `quotaForModel`: filter by agy scope only when windows carry "gemini" or "3p" scope.
+  let mut has_agy_scope = false
+  for i in 0..<q.windows.length() {
+    match q.windows[i].model_scope {
+      Some("gemini") | Some("3p") => {
+        has_agy_scope = true
+        break
+      }
+      _ => ()
+    }
+  }
+  let acct_windows : Array[station_drivers::QuotaWindow] = if has_agy_scope {
+    let want = match runs {
+      Some(m) => station_drivers::agy_scope_for_model(m)
+      None => ""
+    }
+    let filtered : Array[station_drivers::QuotaWindow] = []
+    for i in 0..<q.windows.length() {
+      let w = q.windows[i]
+      match w.model_scope {
+        None => filtered.push(w)
+        Some(sc) if sc == want => filtered.push(w)
+        _ => ()
+      }
+    }
+    if filtered.length() > 0 { filtered } else { q.windows }
+  } else {
+    q.windows
+  }
+  for i in 0..<acct_windows.length() {
+    if quota_window_is_full(acct_windows[i], now_ms) {
+      return Some(None)
+    }
+  }
+  match runs {
+    Some(m) => {
+      for i in 0..<q.scoped.length() {
+        let sw = q.scoped[i]
+        if quota_window_is_full(sw, now_ms) && scoped_window_owned_by(sw, m) {
+          match sw.model_scope {
+            Some(sc) if sc.trim().length() > 0 => return Some(Some(sc.trim()))
+            _ => ()
           }
         }
       }
     }
-    _ => ()
+    None => ()
   }
-  Some(None)
+  None
+}
+
+// ---------------------------------------------------------------------------
+// `#jobs` item 5: Linux memory pressure (`MemAvailable` + `/proc/pressure/memory` PSI `full avg10`)
+// 1:1 with `station/src/platform/text.ts:19-91`
+// ---------------------------------------------------------------------------
+
+fn parse_meminfo_kib_field(text : String, prefix : String) -> Option[Double] {
+  let lines = text.split("\n")
+  for i in 0..<lines.length() {
+    let line = lines[i].trim()
+    if line.starts_with(prefix) {
+      let rest = line.slice(prefix.length(), line.length()).trim()
+      let b = rest.to_bytes()
+      let mut end = 0
+      while end < b.length() {
+        let c = b[end].to_int() & 0xFF
+        if c >= 48 && c <= 57 {
+          end = end + 1
+        } else {
+          break
+        }
+      }
+      if end > 0 {
+        let num_s = rest.slice(0, end)
+        match parse_nonneg_int64_decimal(num_s) {
+          Some(v) => return Some(v.to_double() * 1024.0)
+          None => ()
+        }
+      }
+    }
+  }
+  None
+}
+
+fn parse_psi_full_avg10(text : String) -> Option[Double] {
+  let lines = text.split("\n")
+  for i in 0..<lines.length() {
+    let line = lines[i].trim()
+    if !line.starts_with("full ") {
+      continue
+    }
+    let parts = line.split(" ")
+    for pi in 0..<parts.length() {
+      let tok = parts[pi].trim()
+      if tok.starts_with("avg10=") {
+        let raw = tok.slice(6, tok.length())
+        if raw.length() == 0 {
+          return None
+        }
+        // Parse non-negative decimal float `ddd(.ddd)?`.
+        let b = raw.to_bytes()
+        let mut int_part = 0.0
+        let mut frac_part = 0.0
+        let mut frac_scale = 0.1
+        let mut seen_dot = false
+        let mut seen_digit = false
+        let mut ok = true
+        for bi in 0..<b.length() {
+          let c = b[bi].to_int() & 0xFF
+          if c >= 48 && c <= 57 {
+            seen_digit = true
+            let d = (c - 48).to_double()
+            if !seen_dot {
+              int_part = int_part * 10.0 + d
+            } else {
+              frac_part = frac_part + d * frac_scale
+              frac_scale = frac_scale * 0.1
+            }
+          } else if c == 46 && !seen_dot {
+            seen_dot = true
+          } else {
+            ok = false
+            break
+          }
+        }
+        if ok && seen_digit {
+          return Some(int_part + frac_part)
+        }
+        return None
+      }
+    }
+  }
+  None
+}
+
+fn pressure_rank(level : String) -> Int {
+  if level == "critical" {
+    2
+  } else if level == "high" {
+    1
+  } else {
+    0
+  }
+}
+
+/// 1:1 with `station/src/platform/unix.ts:786` (`worsePressure(pressureOfAvailable, pressureOfMemoryPsi)`):
+/// returns `Some("normal" | "high" | "critical")` or `None` if neither source is readable.
+pub fn parse_linux_mem_pressure(
+  meminfo_opt : Option[String],
+  psi_opt : Option[String],
+) -> Option[String] {
+  let (avail_opt, total_opt) : (Option[Double], Option[Double]) = match meminfo_opt {
+    Some(mi) => (parse_meminfo_kib_field(mi, "MemAvailable:"), parse_meminfo_kib_field(mi, "MemTotal:"))
+    None => (None, None)
+  }
+  let p_avail : Option[String] = match (avail_opt, total_opt) {
+    (Some(a), Some(t)) if t > 0.0 && a >= 0.0 && a <= t => {
+      let share = a / t
+      if share < 0.04 {
+        Some("critical")
+      } else if share < 0.10 {
+        Some("high")
+      } else {
+        Some("normal")
+      }
+    }
+    _ => None
+  }
+  let p_psi : Option[String] = match psi_opt {
+    Some(psi) => match parse_psi_full_avg10(psi) {
+      Some(full) => {
+        if full >= 50.0 {
+          Some("critical")
+        } else {
+          let tight = match (avail_opt, total_opt) {
+            (Some(a), Some(t)) if t > 0.0 && a >= 0.0 && a <= t => a / t < 0.25
+            _ => true
+          }
+          if !tight {
+            Some("normal")
+          } else if full >= 20.0 {
+            Some("critical")
+          } else if full >= 10.0 {
+            Some("high")
+          } else {
+            Some("normal")
+          }
+        }
+      }
+      None => None
+    }
+    None => None
+  }
+  match (p_avail, p_psi) {
+    (None, None) => None
+    (Some(a), None) => Some(a)
+    (None, Some(b)) => Some(b)
+    (Some(a), Some(b)) => Some(if pressure_rank(a) >= pressure_rank(b) { a } else { b })
+  }
 }

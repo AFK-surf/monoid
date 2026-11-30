@@ -981,6 +981,36 @@ pub fn parse_stored_profile_quota(raw : String) -> Option[ProfileQuota] {
     }
     _ => ()
   }
+  let scoped : Array[QuotaWindow] = []
+  match json_get_field(obj, "scoped") {
+    Some(base_codec::Json::Arr(arr)) => {
+      for i in 0..<arr.length() {
+        let w = arr[i]
+        let label = match json_get_str(w, "label") {
+          Some(l) => l
+          None => ""
+        }
+        let used = match json_get_num(w, "usedPercent") {
+          Some(n) => percent_clamped(n)
+          None => 0
+        }
+        let resets_at = parse_epoch_ms(json_get_field(w, "resetsAt"))
+        let minutes = match json_get_num(w, "minutes") {
+          Some(m) if m > 0.0 => Some(m.to_int())
+          _ => None
+        }
+        let model_scope = json_get_str(w, "scope")
+        scoped.push(QuotaWindow::{
+          label: label,
+          used_percent: used,
+          resets_at: resets_at,
+          minutes: minutes,
+          model_scope: model_scope,
+        })
+      }
+    }
+    _ => ()
+  }
   let credits = match json_get_field(obj, "credits") {
     Some(c) => {
       let has = match json_get_bool(c, "hasCredits") {
@@ -1002,6 +1032,7 @@ pub fn parse_stored_profile_quota(raw : String) -> Option[ProfileQuota] {
     }
     None => None
   }
+  let extra_usage = json_get_bool(obj, "extraUsage")
   let checked_at = match parse_epoch_ms(json_get_field(obj, "checkedAt")) {
     Some(ms) => ms
     None => 0L
@@ -1009,13 +1040,46 @@ pub fn parse_stored_profile_quota(raw : String) -> Option[ProfileQuota] {
   Some(ProfileQuota::{
     state: state,
     windows: windows,
-    scoped: [],
+    scoped: scoped,
     resets: [],
     credits: credits,
-    extra_usage: None,
+    extra_usage: extra_usage,
     detail: json_get_str(obj, "detail"),
     checked_at: checked_at,
   })
+}
+
+/// Parses a persisted `profile_status.check_json` string into `ProfileCheck`.
+pub fn parse_stored_profile_check(raw : String, fallback_checked_at : Int64) -> Option[ProfileCheck] {
+  let obj = match base_codec::json_parse(raw) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(_) => return None
+  }
+  let state = match json_get_str(obj, "state") {
+    Some(s) if s.length() > 0 => s
+    _ => return None
+  }
+  let detail = match json_get_str(obj, "detail") {
+    Some(d) => d
+    None => ""
+  }
+  let models : Array[String] = []
+  match json_get_field(obj, "models") {
+    Some(base_codec::Json::Arr(arr)) => {
+      for i in 0..<arr.length() {
+        match arr[i] {
+          base_codec::Json::Str(m) if m.trim().length() > 0 => models.push(m.trim())
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  let checked_at = match parse_epoch_ms(json_get_field(obj, "checkedAt")) {
+    Some(ms) => ms
+    None => fallback_checked_at
+  }
+  Some(ProfileCheck::{ state: state, detail: detail, models: models, checked_at: checked_at })
 }
 
 /// Returns `Some((epoch_key, since_ms, credits))` when `quota` has full allowance window(s) covered by usable overage credits.

@@ -1369,8 +1369,14 @@ fn main(world : World) -> Unit {
       }
     }
     match smoke_sessions_host_notice_sqlite() {
-      Ok(_) => {
-        let _ = host_shim::write_stdout_line("{\"ok\":true,\"sessions_host_notice_sqlite\":true}")
+      Ok(_) => match smoke_sessions_host_a3a_r2_sqlite() {
+        Ok(_) => {
+          let _ = host_shim::write_stdout_line("{\"ok\":true,\"sessions_host_notice_sqlite\":true,\"sessions_host_a3a_r2_sqlite\":true}")
+        }
+        Err(e) => {
+          let _ = host_shim::write_stderr_line("smoke-sessions-host-sqlite (a3a-r2): " + e)
+          host_shim::exit_process(1)
+        }
       }
       Err(e) => {
         let _ = host_shim::write_stderr_line("smoke-sessions-host-sqlite: " + e)

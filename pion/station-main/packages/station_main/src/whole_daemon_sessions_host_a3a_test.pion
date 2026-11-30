@@ -283,13 +283,14 @@ test "wa3a P1-4: mount_codex_thread_on_host returns full node.open metadata and 
       None
     }
   })
-  a3a_assert(preset_txt.contains("<preset name=\"Architect\">\nLead carefully.\n</preset>"), "preset instructions formatted")
+  a3a_assert(preset_txt.contains("This chat was opened with the preset \"Architect\"."), "preset header exact")
+  a3a_assert(preset_txt.contains("<preset-instructions>\nLead carefully.\n</preset-instructions>"), "preset instructions formatted")
 }
 
 // ── P1-5: `eval_tools_unheard` protocol contract ──
 
 test "wa3a P1-5: eval_tools_unheard returns reason string on unheard/un-nudged and null when tools reached" {
-  let track = HandleToolsTrack::{ runtime: "claude", heard_at_open: 3, nudge_heard: None }
+  let track = HandleToolsTrack::{ runtime: "claude", profile_id: "p-a", heard_at_open: 3, nudge_heard: None }
   a3a_assert(
     eval_tools_unheard(track, 3, false) == Some("its process never reached the station's tools"),
     "unchanged heard_at_open reports tools never reached",
@@ -299,7 +300,7 @@ test "wa3a P1-5: eval_tools_unheard returns reason string on unheard/un-nudged a
     eval_tools_unheard(track, 5, true) == Some("its process made no tool requests even after being nudged"),
     "unchanged after nudge reports post-nudge failure",
   )
-  let codex_track = HandleToolsTrack::{ runtime: "codex", heard_at_open: 0, nudge_heard: None }
+  let codex_track = HandleToolsTrack::{ runtime: "codex", profile_id: "p-cx", heard_at_open: 0, nudge_heard: None }
   a3a_assert(eval_tools_unheard(codex_track, 0, false) == None, "codex shared host skips never-reached check")
 }
 
@@ -366,4 +367,141 @@ test "wa3a P1-6: format_timed_text, format_card_choices, and eval_limit_after_qu
     checked_at: 0L,
   }
   a3a_assert(eval_limit_after_quota(Some(q_ok), Some("claude-opus-5-5"), 1700000000000L) == None, "headroom returns None")
+}
+
+// ── R2 RED TESTS (written before fixes; must fail on R1 code) ──
+
+test "wa3a R2 P1-7: presetInstructions emits header/dirs/skills/folder-instructions even with empty instructions" {
+  let txt = read_preset_instructions_with(None, "/ws", "/", fn(p : String) -> Option[String] {
+    if p == "/ws/.stillfail-preset.json" {
+      Some("{\"name\":\"Backend\",\"instructions\":\"\",\"dirs\":[\"app\"],\"repo\":\"AFK-surf/monoid\",\"skills\":[\"pion\"]}")
+    } else if p == "/ws/app/AGENTS.md" {
+      Some("Always run tests.")
+    } else {
+      None
+    }
+  })
+  a3a_assert(txt.contains("This chat was opened with the preset \"Backend\"."), "preset header even when instructions empty")
+  a3a_assert(txt.contains("app"), "preset dirs included")
+  a3a_assert(txt.contains("AFK-surf/monoid"), "preset repo included")
+  a3a_assert(txt.contains("pion"), "preset skills included")
+  a3a_assert(txt.contains("<folder-instructions") && txt.contains("Always run tests."), "folder AGENTS.md included")
+}
+
+test "wa3a R2 P1-11: eval_limit_after_quota checks scoped model windows and returns own.scope" {
+  let q_scoped = station_drivers::ProfileQuota::{
+    state: "ok",
+    windows: [
+      station_drivers::QuotaWindow::{
+        label: "5h",
+        used_percent: 25,
+        resets_at: Some(1700003600000L),
+        minutes: Some(300),
+        model_scope: None,
+      },
+    ],
+    scoped: [
+      station_drivers::QuotaWindow::{
+        label: "Fable weekly",
+        used_percent: 100,
+        resets_at: Some(1700086400000L),
+        minutes: Some(10080),
+        model_scope: Some("fable"),
+      },
+    ],
+    resets: [],
+    credits: None,
+    extra_usage: None,
+    detail: None,
+    checked_at: 0L,
+  }
+  a3a_assert(
+    eval_limit_after_quota(Some(q_scoped), Some("claude-fable-4-5"), 1700000000000L) == Some(Some("fable")),
+    "scoped exhausted window must return Some(Some(own.scope))",
+  )
+  a3a_assert(
+    eval_limit_after_quota(Some(q_scoped), Some("claude-opus-5-5"), 1700000000000L) == None,
+    "other model must not be flagged by fable scoped window",
+  )
+}
+
+test "wa3a R2 P1-10: adopt mount does not register handle_tools_track and fresh dispose removes it" {
+  let wire = r6_wire()
+  let (bridge, b) = r6_bridge(wire)
+  let _ = r6_actor(bridge, b, "chat:cx-adopt")
+  let host = match r6_acquire(bridge, "prof-a", [r6_runner("codex-prof-a")]) {
+    Ok(Some(h)) => h
+    _ => panic("host")
+  }
+  // fresh_open = false (adopt / takeUp path) MUST NOT register handle_tools_track
+  let opened_adopt = match r6_mount(bridge, host, "chat:cx-adopt", "thr-adopt", false) {
+    Ok(j) => j
+    Err(e) => panic(e.message)
+  }
+  let h_adopt = sh_json_int(opened_adopt, "handle", 0)
+  a3a_assert(h_adopt > 0, "valid handle")
+  a3a_assert(bridge.handle_tools_track.get(h_adopt) is None, "adopted handle must NOT register handle_tools_track")
+}
+
+test "wa3a R2 P1-3: cancel_pending_handshake releases in_flight_claims" {
+  let wire = r6_wire()
+  let (bridge, _b) = r6_bridge(wire)
+  bridge.in_flight_claims.set("chat:c-leak", "prof-a")
+  bridge.pending_handshake_cancels.set(99, ("chat:c-leak", 42, fn(_w : String) -> Unit { () }))
+  a3a_assert(bridge.cancel_pending_handshake("chat:c-leak", 42), "handshake cancelled")
+  a3a_assert(bridge.in_flight_claims.get("chat:c-leak") is None, "in_flight_claims must be released on cancel_pending_handshake")
+}
+
+test "wa3a R2 P0-1 & P1-4 & #jobs-5: eval_node_retune, restore_cold_archive_with, parse_linux_mem_pressure" {
+  // P0-1: retune returns null honestly
+  a3a_assert(eval_node_retune() is base_codec::Json::Null, "eval_node_retune must return null")
+  // P1-4: cold archive restore keeps `cold` on unpack error, unlinks only on success
+  let existing : Map[String, Bool] = Map::new()
+  existing.set("/s/cold", true)
+  existing.set("/s/workspace.tar.zst", true)
+  let unlinked : Array[String] = []
+  let fail_res = restore_cold_archive_with(
+    "/s/cold",
+    "/s/workspace.tar.zst",
+    "/s/workspace",
+    None,
+    fn(p : String) -> Bool { existing.contains(p) },
+    fn(_d : String) -> Bool { true },
+    fn(p : String) -> Bool {
+      unlinked.push(p)
+      let _ = existing.remove(p)
+      true
+    },
+    fn(_a : String, _w : String) -> Result[Unit, String] { Err("corrupt zstd") },
+    fn(_z : String, _j : String) -> Result[Unit, String] { Ok(()) },
+  )
+  a3a_assert(fail_res is Err(_), "corrupt archive must fail restore")
+  a3a_assert(existing.contains("/s/cold"), "cold marker MUST be kept when unpack fails")
+  let ok_res = restore_cold_archive_with(
+    "/s/cold",
+    "/s/workspace.tar.zst",
+    "/s/workspace",
+    None,
+    fn(p : String) -> Bool { existing.contains(p) },
+    fn(_d : String) -> Bool { true },
+    fn(p : String) -> Bool {
+      unlinked.push(p)
+      let _ = existing.remove(p)
+      true
+    },
+    fn(_a : String, _w : String) -> Result[Unit, String] { Ok(()) },
+    fn(_z : String, _j : String) -> Result[Unit, String] { Ok(()) },
+  )
+  a3a_assert(ok_res == Ok(true), "valid archive restore returns Ok(true)")
+  a3a_assert(!existing.contains("/s/cold") && !existing.contains("/s/workspace.tar.zst"), "both archive and cold marker removed after success")
+  // `#jobs-5`: Linux memory pressure (MemAvailable + PSI full avg10)
+  let tight_mem = Some("MemTotal:       16000000 kB\nMemAvailable:    2000000 kB\n")
+  let loose_mem = Some("MemTotal:       16000000 kB\nMemAvailable:    8000000 kB\n")
+  let psi_high = Some("some avg10=15.00 avg60=5.00 avg300=1.00 total=100\nfull avg10=12.50 avg60=4.00 avg300=1.00 total=50\n")
+  let psi_crit = Some("some avg10=30.00 avg60=10.00 avg300=2.00 total=100\nfull avg10=22.00 avg60=8.00 avg300=2.00 total=90\n")
+  let psi_severe = Some("some avg10=60.00 avg60=20.00 avg300=5.00 total=100\nfull avg10=55.00 avg60=18.00 avg300=4.00 total=99\n")
+  a3a_assert(parse_linux_mem_pressure(tight_mem, psi_high) == Some("high"), "tight mem + full avg10=12.5 => high")
+  a3a_assert(parse_linux_mem_pressure(loose_mem, psi_high) == Some("normal"), "loose mem (50%) + full avg10=12.5 => normal")
+  a3a_assert(parse_linux_mem_pressure(tight_mem, psi_crit) == Some("critical"), "tight mem + full avg10=22.0 => critical")
+  a3a_assert(parse_linux_mem_pressure(loose_mem, psi_severe) == Some("critical"), "full avg10=55.0 => critical unconditionally")
 }
