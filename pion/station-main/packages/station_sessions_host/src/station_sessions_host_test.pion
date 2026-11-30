@@ -999,7 +999,7 @@ test "Handover: unified <data>/run/handover.json roundtrip, legacy migration, an
     ("runtime", base_codec::json_str("claude")),
     ("agent", base_codec::json_obj([("runtime", base_codec::json_str("claude")), ("runnerId", base_codec::json_str("r-1"))])),
   ])
-  let written_path = match write_handover_file(fs, "/data", HandoverFile::{ sessions: [snap1] }) {
+  let written_path = match write_handover_file(fs, "/data", HandoverFile::{ sessions: [snap1], kept_sends: [] }) {
     Ok(p) => p
     Err(e) => panic("write_handover_file failed: " + e)
   }

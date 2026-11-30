@@ -528,12 +528,14 @@ test "sessions_host R6: abort failure preserves is_busy, old runner proc_n exit 
     "s1",
     RegisteredRunnerMeta::{
       proc_n: 2,
+      runner_id: "claude-s1-2",
       profile_id: "p1",
       runtime: "claude",
       cwd: "/tmp/ws",
       pid: 2222,
       runner_pid: 2221,
       pgid: 2222,
+      started_at_ms: 1700000000000L,
       socket: "/tmp/r2.sock",
     },
   )
@@ -889,4 +891,201 @@ test "sessions_host: recorded_groups excludes ended jobs and persists restarted 
   sh_t_assert(sh_json_str(g1, "label") == "svc-live", "active restarted job label reported")
   sh_t_assert(sh_json_int(g1, "pgid") == 4001, "active restarted job pgid reported")
   sh_t_assert(sh_json_bool(g1, "ours", false), "restarted job must verify ours=true via persisted ran_at")
+}
+
+test "sessions_host W3-A2 R3: ShutdownReason zero-kill guard, PID/birth-time verification, exact runner matching, and driver snapshot" {
+  // 1. Side-effect-free signal recorder: FailStop / Handover / TakeoverFailed MUST make ZERO terminate calls!
+  let reg : Map[String, RegisteredRunnerMeta] = Map::new()
+  reg.set(
+    "s-live",
+    RegisteredRunnerMeta::{
+      proc_n: 10,
+      runner_id: "claude-s-live-1",
+      profile_id: "p1",
+      runtime: "claude",
+      cwd: "/tmp/ws1",
+      pid: 3001,
+      runner_pid: 3000,
+      pgid: 3001,
+      started_at_ms: 1000000L,
+      socket: "/tmp/r1.sock",
+    },
+  )
+  reg.set(
+    "s-reused",
+    RegisteredRunnerMeta::{
+      proc_n: 11,
+      runner_id: "claude-s-reused-2",
+      profile_id: "p1",
+      runtime: "claude",
+      cwd: "/tmp/ws2",
+      pid: 4001,
+      runner_pid: 4000,
+      pgid: 4001,
+      started_at_ms: 1000000L,
+      socket: "/tmp/r2.sock",
+    },
+  )
+  reg.set(
+    "s-self",
+    RegisteredRunnerMeta::{
+      proc_n: 12,
+      runner_id: "claude-s-self-3",
+      profile_id: "p1",
+      runtime: "claude",
+      cwd: "/tmp/ws3",
+      pid: 9999,
+      runner_pid: 9999,
+      pgid: 9999,
+      started_at_ms: 1000000L,
+      socket: "/tmp/r3.sock",
+    },
+  )
+  let signals : Array[(Int, Int, Bool)] = []
+  let posted : Array[Int] = []
+  let probe_alive = fn(_p : Int) -> Int { 0 }
+  let start_times = fn(p : Int) -> Option[Int64] {
+    if p == 4000 {
+      // Reused PID born 120s AFTER started_at_ms (> 60s slack) -> MUST NOT signal!
+      Some(1120000L)
+    } else {
+      Some(1000500L)
+    }
+  }
+  let rec_sig = fn(pid : Int, sig : Int, grp : Bool) -> Int {
+    signals.push((pid, sig, grp))
+    0
+  }
+  let rec_post = fn(pn : Int) -> Unit { posted.push(pn) }
+
+  for reason in [ShutdownReason::Handover, ShutdownReason::FailStop, ShutdownReason::TakeoverFailed] {
+    let n = shutdown_runners_with(reason, reg, 9999, 9999, probe_alive, start_times, rec_sig, rec_post)
+    sh_t_assert(n == 0, "non-NormalStop shutdown must signal 0 runners")
+    sh_t_assert(signals.length() == 0, "non-NormalStop shutdown must make 0 signal calls")
+    sh_t_assert(posted.length() == 0, "non-NormalStop shutdown must make 0 post_signal/done calls")
+  }
+
+  let n_norm = shutdown_runners_with(ShutdownReason::NormalStop, reg, 9999, 9999, probe_alive, start_times, rec_sig, rec_post)
+  sh_t_assert(n_norm == 1, "NormalStop must signal ONLY the 1 verified live runner (skipping reused & self PID)")
+  sh_t_assert(posted.length() == 1 && posted[0] == 10, "NormalStop posted signal/done only for proc_n=10")
+  sh_t_assert(signals.length() == 2, "NormalStop signaled pgid=3001 (group) and runner_pid=3000")
+  sh_t_assert(signals[0].0 == 3001 && signals[0].2 == true, "first signal targets verified child pgid")
+  sh_t_assert(signals[1].0 == 3000 && signals[1].2 == false, "second signal targets verified runner pid")
+
+  // 2. Exact runner ID matching (`^<rid>(-\d+)?$`): prevents `claude-abc` from matching `claude-abc-def`!
+  sh_t_assert(runner_id_matches_exact("claude-abc", "claude-abc"), "exact match allowed")
+  sh_t_assert(runner_id_matches_exact("claude-abc-101", "claude-abc"), "numeric suffix allowed")
+  sh_t_assert(!runner_id_matches_exact("claude-abc-def", "claude-abc"), "non-numeric suffix must be rejected")
+  sh_t_assert(!runner_id_matches_exact("claude-abc-", "claude-abc"), "empty suffix must be rejected")
+  sh_t_assert(!runner_id_matches_exact("claude-abcdef", "claude-abc"), "prefix without dash must be rejected")
+
+  // 3. Cross-engine driver snapshot translation (never leaks worker numeric handle into handover.json).
+  let worker_snap = base_codec::json_obj([
+    ("key", base_codec::json_str("s-live")),
+    ("runtime", base_codec::json_str("claude")),
+    ("turn", base_codec::json_obj([("id", base_codec::json_str("t1"))])),
+    ("agent", base_codec::json_int(7)),
+  ])
+  let frozen = base_codec::json_obj([
+    ("turn", base_codec::json_obj([("busy", base_codec::json_bool(true)), ("aborting", base_codec::json_bool(false))])),
+    ("live", base_codec::json_obj([("phase", base_codec::json_str("thinking"))])),
+  ])
+  let translated = build_handover_driver_snapshot(worker_snap, reg.get("s-live"), "rsid-42", Some(frozen))
+  match base_codec::json_get(translated, "agent") {
+    Some(base_codec::Json::Obj(_)) => {
+      let ag = base_codec::json_get(translated, "agent").unwrap_or(base_codec::json_null())
+      sh_t_assert(sh_json_str(ag, "runner") == "claude-s-live-1", "driver snapshot carries exact runner id")
+      sh_t_assert(sh_json_str(ag, "id") == "rsid-42", "driver snapshot carries runtime session id")
+      sh_t_assert(sh_json_str(ag, "runtime") == "claude", "driver snapshot carries runtime")
+    }
+    _ => panic("translated handover snapshot must replace numeric handle with driver snapshot object")
+  }
+}
+
+test "sessions_host W3-A2 R3: eval_node_words 27-key parity and Codex/ACP cold-open handshake frames" {
+  let lang = station_ops::Lang::En
+  let const_keys = [
+    "GO_ON_AFTER_AUTH", "GO_ON_AFTER_CODEX_UPDATE", "GO_ON_AFTER_FAILED", "GO_ON_AFTER_CONTINUE",
+    "GO_ON_AFTER_OVERLOADED", "GO_ON_AFTER_UNANSWERED", "GO_ON_AFTER_REFILL", "GO_ON_AFTER_SPENT",
+    "NUDGE", "RESUME_AFTER_RESTART", "TOOLS_LOST", "BACKGROUND_STOPPED_WAITING",
+  ]
+  for i in 0..<const_keys.length() {
+    match eval_node_words(const_keys[i], [], lang, 15, "remind") {
+      Ok(base_codec::Json::Str(s)) => sh_t_assert(s.length() > 20, "constant word " + const_keys[i] + " non-empty")
+      _ => panic("expected string for " + const_keys[i])
+    }
+  }
+  match eval_node_words("NUDGE", [], lang, 15, "remind") {
+    Ok(base_codec::Json::Str(s)) => sh_t_assert(s == station_drivers::NUDGE, "NUDGE matches station_drivers::NUDGE")
+    _ => panic("NUDGE mismatch")
+  }
+  match eval_node_words("RESUME_AFTER_RESTART", [], lang, 15, "remind") {
+    Ok(base_codec::Json::Str(s)) => sh_t_assert(s == station_drivers::RESUME_AFTER_RESTART, "RESUME_AFTER_RESTART matches constant")
+    _ => panic("RESUME_AFTER_RESTART mismatch")
+  }
+  // silentProgress throttling: returns null below threshold, string above threshold.
+  match eval_node_words("silentProgress", [base_codec::json_int(60000), base_codec::json_null()], lang, 15, "remind") {
+    Ok(base_codec::Json::Null) => ()
+    _ => panic("silentProgress below threshold must return null")
+  }
+  match eval_node_words("silentProgress", [base_codec::json_int(1200000), base_codec::json_null()], lang, 15, "require") {
+    Ok(base_codec::Json::Str(s)) => sh_t_assert(s.contains("20 minutes") && s.contains("chat_post"), "silentProgress above threshold")
+    _ => panic("silentProgress above threshold must return string")
+  }
+  // shownLimitOf: returns { model } or null, NEVER a raw string.
+  match eval_node_words("shownLimitOf", [base_codec::json_str("limit:opus: exhausted")], lang, 15, "remind") {
+    Ok(base_codec::Json::Obj(_)) => ()
+    _ => panic("shownLimitOf must return object for limit: detail")
+  }
+  match eval_node_words("shownLimitOf", [base_codec::json_str("other: boom")], lang, 15, "remind") {
+    Ok(base_codec::Json::Null) => ()
+    _ => panic("shownLimitOf must return null for non-limit detail")
+  }
+  // spentBefore: returns array of 2 strings.
+  match eval_node_words("spentBefore", [], lang, 15, "remind") {
+    Ok(base_codec::Json::Arr(a)) => sh_t_assert(a.length() == 2, "spentBefore returns 2 prefixes")
+    _ => panic("spentBefore must return array")
+  }
+  // codexTooOld: returns Bool.
+  match eval_node_words("codexTooOld", [base_codec::json_str("This model requires a newer version of Codex. Please upgrade to the latest app or CLI and try again.")], lang, 15, "remind") {
+    Ok(base_codec::Json::Bool(b)) => sh_t_assert(b, "codexTooOld detects message")
+    _ => panic("codexTooOld must return bool")
+  }
+  // quoted: prefixes every line with "> ".
+  match eval_node_words("quoted", [base_codec::json_str("line1\nline2")], lang, 15, "remind") {
+    Ok(base_codec::Json::Str(s)) => sh_t_assert(s == "> line1\n> line2", "quoted prefixes each line")
+    _ => panic("quoted must return string")
+  }
+  // Remaining keys return expected types and unknown key returns Err("no words named ...").
+  for k in ["nameUntitled", "waitOver", "runtimeLabel", "compactFailed", "cannotStartWords", "compactFailedNotice", "failureNotice", "limitShownNotice", "codexStillOld", "modelLimitOf"] {
+    sh_t_assert(eval_node_words(k, [base_codec::json_str("x")], lang, 15, "remind") is Ok(_), "word key " + k + " supported")
+  }
+  match eval_node_words("unknownWordKey", [], lang, 15, "remind") {
+    Err(e) => sh_t_assert(e == "no words named unknownWordKey", "unknown key returns exact error")
+    Ok(_) => panic("unknown key must fail")
+  }
+
+  // Codex & ACP cold-open and resume handshake frames + response parsing.
+  let c_init = build_codex_init_frame()
+  sh_t_assert(c_init.contains("\"method\":\"initialize\""), "codex init frame")
+  let c_fresh = build_codex_open_frames("/tmp/w", "", Some("gpt-5"))
+  sh_t_assert(c_fresh.length() == 2 && c_fresh[0].contains("\"initialized\"") && c_fresh[1].contains("\"thread/start\""), "codex fresh open")
+  let c_res = build_codex_open_frames("/tmp/w", "thr-9", None)
+  sh_t_assert(c_res[1].contains("\"thread/resume\"") && c_res[1].contains("\"thr-9\""), "codex resume open")
+  match parse_handshake_response_line("{\"id\":\"open\",\"result\":{\"thread\":{\"id\":\"thr-new\"}}}", true) {
+    Some(("open", Ok(tid))) => sh_t_assert(tid == "thr-new", "codex open response extracts thread.id")
+    _ => panic("failed to parse codex open response")
+  }
+  let a_init = build_acp_init_frame()
+  sh_t_assert(a_init.contains("\"initialize\"") && a_init.contains("\"protocolVersion\":1"), "acp init frame")
+  let a_fresh = build_acp_open_frame(station_drivers::RuntimeKind::Agy, "/tmp/w", "", "sys-prompt", base_codec::json_arr([]))
+  sh_t_assert(a_fresh.contains("\"session/new\"") && a_fresh.contains("\"antigravity\"") && a_fresh.contains("sys-prompt"), "acp agy cold open includes systemPrompt.append")
+  let a_res = build_acp_open_frame(station_drivers::RuntimeKind::Agy, "/tmp/w", "sess-7", "", base_codec::json_arr([]))
+  sh_t_assert(a_res.contains("\"session/load\"") && a_res.contains("\"sess-7\""), "acp resume uses session/load")
+  let a_model = build_acp_set_model_frame("sess-7", "gemini-4-neon")
+  sh_t_assert(a_model.contains("\"session/set_model\"") && a_model.contains("gemini-4-neon"), "acp set_model frame")
+  match parse_handshake_response_line("{\"id\":\"open\",\"result\":{\"sessionId\":\"sess-99\"}}", false) {
+    Some(("open", Ok(sid))) => sh_t_assert(sid == "sess-99", "acp open response extracts sessionId")
+    _ => panic("failed to parse acp open response")
+  }
 }

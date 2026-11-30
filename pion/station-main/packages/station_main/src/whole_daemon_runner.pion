@@ -708,6 +708,200 @@ pub fn parse_runner_ready_line(stdout_text : String) -> Option[station_drivers::
   None
 }
 
+/// Builds Codex app-server `initialize` JSON-RPC request frame.
+pub fn build_codex_init_frame() -> String {
+  base_codec::json_stringify(
+    base_codec::json_obj([
+      ("jsonrpc", base_codec::json_str("2.0")),
+      ("id", base_codec::json_str("init")),
+      ("method", base_codec::json_str("initialize")),
+      (
+        "params",
+        base_codec::json_obj([
+          (
+            "clientInfo",
+            base_codec::json_obj([
+              ("name", base_codec::json_str("still.fail")),
+              ("title", base_codec::json_str("still.fail")),
+              ("version", base_codec::json_str("1")),
+            ]),
+          ),
+        ]),
+      ),
+    ]),
+  ) + "\n"
+}
+
+/// Builds Codex `initialized` notification + `thread/start` or `thread/resume` request frames.
+pub fn build_codex_open_frames(
+  cwd : String,
+  resume_sid : String,
+  model : Option[String],
+) -> Array[String] {
+  let initialized_notif = "{\"jsonrpc\":\"2.0\",\"method\":\"initialized\"}\n"
+  let is_resume = resume_sid.length() > 0
+  let method = if is_resume { "thread/resume" } else { "thread/start" }
+  let pfields : Array[(String, base_codec::Json)] = [("cwd", base_codec::json_str(cwd))]
+  if is_resume {
+    pfields.push(("threadId", base_codec::json_str(resume_sid)))
+  }
+  match model {
+    Some(m) if m.length() > 0 => pfields.push(("model", base_codec::json_str(m)))
+    _ => ()
+  }
+  let open_frame = base_codec::json_stringify(
+    base_codec::json_obj([
+      ("jsonrpc", base_codec::json_str("2.0")),
+      ("id", base_codec::json_str("open")),
+      ("method", base_codec::json_str(method)),
+      ("params", base_codec::json_obj(pfields)),
+    ]),
+  ) + "\n"
+  [initialized_notif, open_frame]
+}
+
+/// Builds ACP `initialize` JSON-RPC request frame (`station/src/agents/acp.ts`).
+pub fn build_acp_init_frame() -> String {
+  station_drivers::acp_rpc_frame(
+    "init",
+    "initialize",
+    base_codec::json_obj([
+      ("protocolVersion", base_codec::json_int(1)),
+      (
+        "clientInfo",
+        base_codec::json_obj([
+          ("name", base_codec::json_str("still.fail")),
+          ("version", base_codec::json_str("1")),
+        ]),
+      ),
+      ("clientCapabilities", base_codec::json_obj([])),
+    ]),
+  ) + "\n"
+}
+
+/// Builds ACP `session/new` or `session/load` request frame, attaching `_meta.antigravity.systemPrompt.append`
+/// for Antigravity (`agy`) cold opens.
+pub fn build_acp_open_frame(
+  kind : station_drivers::RuntimeKind,
+  cwd : String,
+  resume_sid : String,
+  instructions : String,
+  mcp_servers : base_codec::Json,
+) -> String {
+  let is_resume = resume_sid.length() > 0
+  let method = if is_resume { "session/load" } else { "session/new" }
+  let pfields : Array[(String, base_codec::Json)] = [
+    ("cwd", base_codec::json_str(cwd)),
+    ("mcpServers", mcp_servers),
+  ]
+  if is_resume {
+    pfields.push(("sessionId", base_codec::json_str(resume_sid)))
+  }
+  match kind {
+    station_drivers::RuntimeKind::Agy if instructions.length() > 0 => {
+      pfields.push(
+        (
+          "_meta",
+          base_codec::json_obj([
+            (
+              "antigravity",
+              base_codec::json_obj([
+                (
+                  "systemPrompt",
+                  base_codec::json_obj([("append", base_codec::json_str(instructions))]),
+                ),
+              ]),
+            ),
+          ]),
+        ),
+      )
+    }
+    _ => ()
+  }
+  station_drivers::acp_rpc_frame("open", method, base_codec::json_obj(pfields)) + "\n"
+}
+
+/// Builds ACP `session/set_model` request frame.
+pub fn build_acp_set_model_frame(session_id : String, model : String) -> String {
+  station_drivers::acp_rpc_frame(
+    "set_model",
+    "session/set_model",
+    base_codec::json_obj([
+      ("sessionId", base_codec::json_str(session_id)),
+      ("modelId", base_codec::json_str(model)),
+    ]),
+  ) + "\n"
+}
+
+/// Parses a JSON-RPC response line for `"init"` or `"open"` handshake steps, returning
+/// `Some((rpc_id, Ok(assigned_session_or_thread_id) | Err(error_message)))`.
+pub fn parse_handshake_response_line(line : String, is_codex : Bool) -> Option[(String, Result[String, String])] {
+  let trimmed = line.trim()
+  if !trimmed.starts_with("{") {
+    return None
+  }
+  let j = match base_codec::json_parse(trimmed) {
+    base_codec::JsonParseResult::Ok(v) => v
+    _ => return None
+  }
+  let rpc_id = match base_codec::json_get(j, "id") {
+    Some(base_codec::Json::Str(s)) => s
+    _ => return None
+  }
+  if rpc_id != "init" && rpc_id != "open" {
+    return None
+  }
+  match base_codec::json_get(j, "error") {
+    Some(err_v) => {
+      match err_v {
+        base_codec::Json::Null => ()
+        _ => {
+          let emsg = match base_codec::json_get(err_v, "message") {
+            Some(base_codec::Json::Str(s)) if s.length() > 0 => s
+            _ => base_codec::json_stringify(err_v)
+          }
+          return Some((rpc_id, Err(emsg)))
+        }
+      }
+    }
+    None => ()
+  }
+  if rpc_id == "init" {
+    return Some(("init", Ok("")))
+  }
+  match base_codec::json_get(j, "result") {
+    Some(res) => {
+      if is_codex {
+        let tid = match base_codec::json_get(res, "thread") {
+          Some(t) => match base_codec::json_get(t, "id") {
+            Some(base_codec::Json::Str(s)) if s.length() > 0 => s
+            _ => ""
+          }
+          None => ""
+        }
+        if tid.length() > 0 {
+          return Some(("open", Ok(tid)))
+        }
+        match base_codec::json_get(res, "threadId") {
+          Some(base_codec::Json::Str(s)) if s.length() > 0 => return Some(("open", Ok(s)))
+          _ => ()
+        }
+        match base_codec::json_get(res, "id") {
+          Some(base_codec::Json::Str(s)) if s.length() > 0 => return Some(("open", Ok(s)))
+          _ => ()
+        }
+        Some(("open", Ok("")))
+      } else {
+        match base_codec::json_get(res, "sessionId") {
+          Some(base_codec::Json::Str(s)) if s.length() > 0 => Some(("open", Ok(s)))
+          _ => Some(("open", Ok("")))
+        }
+      }
+    }
+    None => Some(("open", Ok("")))
+  }
+}
+
 /// Encodes a prompt frame for the target runtime's stdin protocol.
 pub fn encode_runtime_prompt(
   kind : station_drivers::RuntimeKind,

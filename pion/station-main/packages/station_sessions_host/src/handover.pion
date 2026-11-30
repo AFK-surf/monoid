@@ -63,20 +63,23 @@ pub fn legacy_adopted_runners_db_path(data_dir : String, sep : String = "/") -> 
   nodepath::join(sep, [data_dir, "run", "adopted-runners.db"])
 }
 
-/// Unified handover payload: `{ "sessions": Snapshot[] }` (`station/src/sessions/hub.ts:197`).
-/// Byte-for-byte structurally compatible between Node and Pion hosts.
+/// Unified handover payload: `{ "sessions": Snapshot[], "keptSends"?: KeptSend[] }` (`station/src/sessions/hub.ts:197`).
+/// Byte-for-byte structurally compatible between Node and Pion hosts (Node ignores optional `keptSends`).
 pub struct HandoverFile {
   pub sessions : Array[base_codec::Json]
+  pub kept_sends : Array[base_codec::Json]
 }
 
 pub fn HandoverFile::empty() -> HandoverFile {
-  HandoverFile::{ sessions: [] }
+  HandoverFile::{ sessions: [], kept_sends: [] }
 }
 
 pub fn encode_handover_json(file : HandoverFile) -> String {
-  base_codec::json_stringify(
-    base_codec::json_obj([("sessions", base_codec::json_arr(file.sessions))]),
-  )
+  let fields : Array[(String, base_codec::Json)] = [("sessions", base_codec::json_arr(file.sessions))]
+  if file.kept_sends.length() > 0 {
+    fields.push(("keptSends", base_codec::json_arr(file.kept_sends)))
+  }
+  base_codec::json_stringify(base_codec::json_obj(fields))
 }
 
 pub fn decode_handover_json(raw : String) -> Result[HandoverFile, String] {
@@ -85,8 +88,12 @@ pub fn decode_handover_json(raw : String) -> Result[HandoverFile, String] {
     base_codec::JsonParseResult::Ok(j) => {
       match j {
         base_codec::Json::Obj(_) => {
+          let kept_sends : Array[base_codec::Json] = match base_codec::json_get(j, "keptSends") {
+            Some(base_codec::Json::Arr(ks)) => ks
+            _ => []
+          }
           match base_codec::json_get(j, "sessions") {
-            Some(base_codec::Json::Arr(items)) => Ok(HandoverFile::{ sessions: items })
+            Some(base_codec::Json::Arr(items)) => Ok(HandoverFile::{ sessions: items, kept_sends: kept_sends })
             Some(_) => Err("invalid handover.json: sessions must be an array")
             None => Err("invalid handover.json: missing sessions array")
           }

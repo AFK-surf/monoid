@@ -2626,7 +2626,7 @@ fn WholeAgents::other_station_arg(self : WholeAgents, station_opt : Option[Strin
   }
 }
 
-fn WholeAgents::is_comma_memory_managed(self : WholeAgents, session : String) -> Bool {
+pub fn WholeAgents::is_comma_memory_managed(self : WholeAgents, session : String) -> Bool {
   match self.comma_memory_managed_fn {
     Some(f) => f(session)
     None => false

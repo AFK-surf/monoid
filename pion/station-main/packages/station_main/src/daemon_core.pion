@@ -1572,6 +1572,15 @@ pub fn authorize_peer_http_conn(
   }
 }
 
+/// Explicit daemon shutdown reason so handover / fail-stop / takeover failure NEVER fall into
+/// normal-stop runner cleanup.
+pub enum ShutdownReason {
+  NormalStop
+  Handover
+  FailStop
+  TakeoverFailed
+}
+
 /// Handle passed to every role callback so roles interact with `daemon_core` without duplicating
 /// transport, launcher IPC, or handover state.
 /// Note: internal `mux_mesh` is intentionally private to `daemon_core` so role code cannot
@@ -1601,6 +1610,7 @@ pub struct DaemonCtx {
   has_predecessor_fn : () -> Bool
   is_stopping_fn : () -> Bool
   is_handover_shutdown_fn : () -> Bool
+  shutdown_reason_fn : () -> ShutdownReason
   is_role_ready_fn : () -> Bool
   mark_role_ready_fn : () -> Unit
   request_stop_fn : () -> Unit
@@ -1768,6 +1778,11 @@ pub fn DaemonCtx::is_stopping(self : DaemonCtx) -> Bool {
 /// True when shutdown was initiated by a graceful `SIGUSR2` / launcher `handover` (never full stop).
 pub fn DaemonCtx::is_handover_shutdown(self : DaemonCtx) -> Bool {
   (self.is_handover_shutdown_fn)()
+}
+
+/// Explicit shutdown reason distinguishing normal stop from handover, worker fail-stop, and takeover failure.
+pub fn DaemonCtx::shutdown_reason(self : DaemonCtx) -> ShutdownReason {
+  (self.shutdown_reason_fn)()
 }
 
 /// Return the bound loopback HTTP port (or 0 if not yet listening).
@@ -3944,6 +3959,17 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
     has_predecessor_fn: fn() -> Bool { has_predecessor },
     is_stopping_fn: fn() -> Bool { stopping },
     is_handover_shutdown_fn: fn() -> Bool { handover_stopping },
+    shutdown_reason_fn: fn() -> ShutdownReason {
+      if fail_stop_exit_code is Some(_) {
+        ShutdownReason::FailStop
+      } else if handover_stopping {
+        ShutdownReason::Handover
+      } else if handover_failed {
+        ShutdownReason::TakeoverFailed
+      } else {
+        ShutdownReason::NormalStop
+      }
+    },
     is_role_ready_fn: fn() -> Bool { role_ready },
     mark_role_ready_fn: fn() -> Unit {
       if !handover_done {

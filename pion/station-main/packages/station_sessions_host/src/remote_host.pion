@@ -1583,8 +1583,8 @@ pub fn RemoteHost::handle_peer_request(
       on_done(Err(RpcError::actor_closed()))
       return
     }
-    // Security invariant: NEVER trust peer-supplied `landed` path!
-    let mut asked = json_obj_strip_key(request, "landed")
+    // Security invariant: NEVER trust peer-supplied host-reserved fields (`landed`, `bytes`)!
+    let mut asked = json_obj_strip_key(json_obj_strip_key(request, "landed"), "bytes")
     match canonical_sb {
       Some(cname) => {
         asked = json_obj_set_key(asked, "sandbox", base_codec::json_str(cname))
@@ -1677,6 +1677,18 @@ pub fn RemoteHost::handle_peer_request(
           })
           return
         }
+        match recheck_peer_auth {
+          Some(recheck) => {
+            match recheck(workspace, peer, method, asked) {
+              Err(auth_err) => {
+                on_done(Err(RpcError::simple(auth_err)))
+                return
+              }
+              Ok(_) => ()
+            }
+          }
+          None => ()
+        }
         self.bytes_next = self.bytes_next + 1
         let bid = self.bytes_next
         self.in_bytes.set(bid, raw_bytes)
@@ -1691,6 +1703,18 @@ pub fn RemoteHost::handle_peer_request(
         )
       }
       None => {
+        match recheck_peer_auth {
+          Some(recheck) => {
+            match recheck(workspace, peer, method, asked) {
+              Err(auth_err) => {
+                on_done(Err(RpcError::simple(auth_err)))
+                return
+              }
+              Ok(_) => ()
+            }
+          }
+          None => ()
+        }
         let _ = self.call_remote(
           "handle",
           [base_codec::json_str(workspace), base_codec::json_str(peer), asked],

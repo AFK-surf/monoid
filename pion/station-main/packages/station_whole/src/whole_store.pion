@@ -81,7 +81,7 @@ fn parse_str_array_field(obj : base_codec::Json, key : String) -> Array[String] 
   out
 }
 
-fn kept_send_to_json(ks : station_api::KeptSend) -> base_codec::Json {
+pub fn kept_send_to_json(ks : station_api::KeptSend) -> base_codec::Json {
   let hdrs : Array[base_codec::Json] = []
   for i in 0..<ks.headers.length() {
     hdrs.push(
@@ -129,7 +129,7 @@ pub fn read_projects_info_map(
   }
 }
 
-fn kept_send_from_json(v : base_codec::Json) -> Result[station_api::KeptSend, String] {
+pub fn kept_send_from_json(v : base_codec::Json) -> Result[station_api::KeptSend, String] {
   let viewer = match json_opt_str(v, "viewer") {
     Some(s) => s
     None => return Err("missing keptSend viewer")

@@ -849,6 +849,15 @@ exit 0
   if (typeof runnerMeta.runner === "number") {
     assert.equal(isAlive(runnerMeta.runner), true, "live stillfail-runner must survive Node -> Pion SIGUSR2 handover");
   }
+  // Post a new message on Pion after Node -> Pion handover and verify it commits cleanly once (zero replay).
+  const postOnPion = await adminRequest(
+    pionConn,
+    "POST",
+    "/threads/101/messages",
+    [["content-type", "application/json"]],
+    JSON.stringify({ text: "bidi-work-on-pion-1" }),
+  );
+  assert.equal(postOnPion.status, 200, postOnPion.body.toString("utf8"));
   pionConn.close(0, "done-pion");
 
   // --- Handover 2: Pion -> Node Rollback (`SIGUSR2`) ---
@@ -880,6 +889,8 @@ exit 0
   assert.equal(ic.integrity_check, "ok");
   const sessRow = dbAfter.prepare("SELECT title FROM sessions WHERE key = 'sess-bidi-1'").get() as { title: string } | undefined;
   assert.equal(sessRow?.title, "NodeToPionChat");
+  const pionMsgCount = dbAfter.prepare("SELECT COUNT(*) AS c FROM entries WHERE thread = 101 AND text = 'bidi-work-on-pion-1'").get() as { c: number };
+  assert.equal(pionMsgCount.c, 1, `expected post-handover message committed exactly once across roundtrip, got ${pionMsgCount.c}`);
   dbAfter.close();
 
   launcher.kill("SIGTERM");
@@ -1513,15 +1524,14 @@ rl.on("line", async (line) => {
   let msg;
   try { msg = JSON.parse(line); } catch { return; }
   if (msg.type === "user") {
-    // Emit split UTF-8 bytes of "中" inside a Claude stream_event delta across two writes.
-    const prefix = Buffer.from('{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"', "utf8");
-    const suffix = Buffer.from('"}}}\\n', "utf8");
+    // Emit split UTF-8 bytes of "中" (0xE4 0xB8 + 0xAD) ONLY via stdout in the result error string
+    // (zero hardcoded "中" in MCP chat_post!) so the ONLY way "split-utf8-err:中" reaches entries
+    // is accurate cross-chunk UTF-8 reassembly by Pion's --sessions runner reader!
+    const prefix = Buffer.from('{"type":"result","is_error":true,"session_id":"mock-r9-utf8","result":"model: split-utf8-err:', "utf8");
+    const suffix = Buffer.from('","usage":{"input_tokens":5,"output_tokens":5}}\\n', "utf8");
     process.stdout.write(Buffer.concat([prefix, Buffer.from([0xe4, 0xb8])]));
     await new Promise((r) => setTimeout(r, 30));
     process.stdout.write(Buffer.concat([Buffer.from([0xad]), suffix]));
-    await mcpCall("chat_post", { text: "split-utf8-ok:中" });
-    await mcpCall("chat_state", { kind: "all_done", done: "split utf8 completed" });
-    process.stdout.write(JSON.stringify({ type: "result", is_error: false, session_id: "mock-r9-utf8", usage: { input_tokens: 5, output_tokens: 5 } }) + "\\n");
   }
 });
 `,
@@ -1581,16 +1591,14 @@ rl.on("line", async (line) => {
     );
     assert.equal(postRes.status, 200, postRes.body.toString("utf8"));
 
-    await until("sess-live split UTF-8 reply committed without U+FFFD", () => {
+    const got = await until("sess-live split UTF-8 stdout decoded into station notice without U+FFFD", () => {
       try {
         const db = new DatabaseSync(join(dataDir, "stillfail.db"), { open: true, readOnly: true });
         try {
-          const entry = db.prepare("SELECT text FROM entries WHERE thread = ? AND author_kind = 'agent' ORDER BY n DESC LIMIT 1").get(tid) as { text: string } | undefined;
-          const turn = db.prepare("SELECT outcome, declared FROM turns WHERE session_key = 'sess-live' ORDER BY started_at DESC LIMIT 1").get() as { outcome: string | null; declared: string | null } | undefined;
-          if (entry && turn?.outcome === "completed" && turn?.declared === "all_done") {
-            assert.equal(entry.text, "split-utf8-ok:中");
-            assert.ok(!entry.text.includes("\uFFFD"), `unexpected U+FFFD in ${entry.text}`);
-            return true;
+          const entry = db.prepare("SELECT text FROM entries WHERE thread = ? AND author_kind = 'station' ORDER BY n DESC LIMIT 1").get(tid) as { text: string } | undefined;
+          const turn = db.prepare("SELECT outcome, detail FROM turns WHERE session_key = 'sess-live' ORDER BY started_at DESC LIMIT 1").get() as { outcome: string | null; detail: string | null } | undefined;
+          if (entry && turn?.outcome === "failed") {
+            return { entry, turn };
           }
         } finally {
           db.close();
@@ -1598,13 +1606,17 @@ rl.on("line", async (line) => {
       } catch {}
       return null;
     }, 15_000);
+    assert.ok(got.entry.text.includes("split-utf8-err:中"), `expected decoded split UTF-8 text in station notice, got: ${JSON.stringify(got)}`);
+    assert.ok(!got.entry.text.includes("\uFFFD"), `unexpected U+FFFD in ${got.entry.text}`);
+    assert.ok((got.turn.detail ?? "").includes("split-utf8-err:中"), `expected decoded split UTF-8 text in turn detail, got: ${JSON.stringify(got.turn)}`);
+    assert.ok(!(got.turn.detail ?? "").includes("\uFFFD"), `unexpected U+FFFD in ${got.turn.detail}`);
 
     const sessResp = await adminRequest(conn, "GET", "/sessions/sess-live");
     assert.equal(sessResp.status, 200, sessResp.body.toString("utf8"));
     conn.close(0, "done");
   } finally {
     launcher.kill("SIGTERM");
-    await until("r9 launcher exit", () => launcher.exitCode !== null || launcher.signalCode !== null, 15_000).catch(() => {});
+    await until("r9 launcher exit", () => launcher.exitCode !== null || launcher.signalCode !== null, 15_000);
   }
 });
 

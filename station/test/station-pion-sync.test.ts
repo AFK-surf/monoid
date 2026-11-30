@@ -28,10 +28,18 @@ test("station-pion-sync: control-plane host modules remain strictly enforced", (
     "station/src/agents/cursor.ts",
     "station/src/agents/copilot.ts",
     "station/src/agents/runner.ts",
-    // Host-side session control plane stays enforced.
+    // Host-side session & jobs/remote control plane stays strictly enforced.
     "station/src/sessions/hub.ts",
     "station/src/sessions/chat.ts",
     "station/src/sessions/archive.ts",
+    "station/src/sessions/mb-actor.ts",
+    "station/src/sessions/live.ts",
+    "station/src/jobs/jobs.ts",
+    "station/src/jobs/remote.ts",
+    "station/src/jobs/dirsync.ts",
+    "station/src/agents/mb-program.ts",
+    "station/src/agents/mb-agents.ts",
+    "station/src/agents/own-process.ts",
   ];
   for (const p of mustSync) {
     assert.equal(requiresPionSync(p), true, `expected ${p} to require pion/station-main sync`);
@@ -47,24 +55,16 @@ test("station-pion-sync: control-plane host modules remain strictly enforced", (
   assert.equal(okWithPion.ok, true);
 });
 
-test("station-pion-sync: modules 100% offloaded to --sessions / --builder workers are precisely exempted", () => {
+test("station-pion-sync: pure --builder / worker wrapper modules are precisely exempted", () => {
   const offloaded = [
     "station/src/sessions/actor.ts",
-    "station/src/sessions/mb-actor.ts",
-    "station/src/sessions/live.ts",
     "station/src/sessions/live-locator.ts",
     "station/src/sessions/live-location-protocol.ts",
     "station/src/sessions/packed-mb.ts",
     "station/src/sessions/footprint.ts",
     "station/src/sessions/conversation-backfill.ts",
-    "station/src/jobs/jobs.ts",
-    "station/src/jobs/remote.ts",
-    "station/src/jobs/dirsync.ts",
     "station/src/jobs/admit.ts",
     "station/src/jobs/process-jobs-builder.ts",
-    "station/src/agents/mb-program.ts",
-    "station/src/agents/mb-agents.ts",
-    "station/src/agents/own-process.ts",
     "station/src/read/pool.ts",
     "station/src/ops/heap.ts",
     "station/src/mesh/front.test.ts",
@@ -72,7 +72,7 @@ test("station-pion-sync: modules 100% offloaded to --sessions / --builder worker
   for (const p of offloaded) {
     assert.equal(requiresPionSync(p), false, `expected offloaded worker module ${p} to be exempt`);
   }
-  const okExempt = judge(["station/src/jobs/dirsync.ts", "station/src/sessions/actor.ts"], ["refactor(station): clean worker glue"]);
+  const okExempt = judge(["station/src/jobs/admit.ts", "station/src/sessions/actor.ts"], ["refactor(station): clean worker glue"]);
   assert.equal(okExempt.ok, true);
   assert.deepEqual(okExempt.requiring, []);
 });

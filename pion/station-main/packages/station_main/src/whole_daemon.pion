@@ -4531,6 +4531,9 @@ pub fn probe_runner_metadata_file_with(
   kill_probe_fn : (Int) -> Int,
   start_time_fn : (Int) -> Option[Int64],
 ) -> RunnerFileProbe {
+  if readlink_fn(fpath) is Some(_) {
+    return RunnerFileProbe::Uncertain("refused symlink runner metadata: " + fpath, None)
+  }
   let raw = match ops_fs.read_text(fpath) {
     Ok(s) => s
     Err(e) => match realpath_fn(fpath) {
@@ -4538,6 +4541,9 @@ pub fn probe_runner_metadata_file_with(
       Ok(_) => return RunnerFileProbe::Uncertain("read " + fpath + " failed while file exists: " + station_ops::fs_err_msg(e), None)
       Err(re) => return RunnerFileProbe::Uncertain("read/realpath " + fpath + ": " + station_ops::fs_err_msg(re), None)
     }
+  }
+  if raw.length() > 65536 {
+    return RunnerFileProbe::Uncertain("runner metadata exceeds 64KiB: " + fpath, None)
   }
   let j = match base_codec::json_parse(raw) {
     base_codec::JsonParseResult::Ok(v) => v
@@ -4737,8 +4743,25 @@ pub fn discover_live_runners_scan(
   data : String,
   sep : String,
 ) -> RunnerScanResult {
+  let safe_fs = station_ops::OpsFs::{
+    ..ops_fs,
+    read_bytes: fn(p : String) -> Result[Bytes, station_ops::FsErr] {
+      match station_sys::lstat_raw(p) {
+        Some(raw) => {
+          if !raw.starts_with("file|") {
+            return Err(station_ops::FsErr::Other("refused non-regular runner metadata: " + p))
+          }
+          if parse_stat_size(raw) > 65536L {
+            return Err(station_ops::FsErr::Other("runner metadata exceeds 64KiB: " + p))
+          }
+          (ops_fs.read_bytes)(p)
+        }
+        None => Err(station_ops::FsErr::NotFound)
+      }
+    },
+  }
   discover_live_runners_scan_with(
-    ops_fs,
+    safe_fs,
     data,
     sep,
     sys_realpath_checked,
@@ -13043,7 +13066,7 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
           st.drive_rpc_puts.clear()
           st.rig_put_streams.clear()
           st.mcp_srv.close_with_callbacks(st.mcp_cb)
-          st.sessions_host.shutdown(is_handover=ctx.is_handover_shutdown())
+          st.sessions_host.shutdown(ctx.shutdown_reason())
 
           // Cleanly stop all Wave 16C/17E edge OS adapters with zero orphan processes / leaked FDs.
           st.managed_mcp.shutdown(host_shim::now_ms())

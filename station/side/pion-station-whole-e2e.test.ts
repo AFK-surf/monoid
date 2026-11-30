@@ -2243,23 +2243,50 @@ test("W16B.11: Corrupt snapshot fails takeover while preserved on disk + real la
   const addon = resolveMeshAddon();
   const { grantKeys } = makeGrantKeysAndSigner();
 
-  // Part A: Corrupt unified `run/handover.json` -> daemon emits `failed`, never takes over, preserves corrupt file!
-  const dataCorrupt = freshDir("ho-corrupt-data");
-  const driveCorrupt = freshDir("ho-corrupt-drive");
+  // Part A1: Cold start (no predecessor) with corrupt unified `run/handover.json` -> daemon quarantines
+  // to `run/handover.json.corrupt` and enters ready cleanly (avoids permanent cold-start crash loop).
+  const dataCorruptCold = freshDir("ho-corrupt-cold-data");
+  const driveCorruptCold = freshDir("ho-corrupt-cold-drive");
   const stSeed = randomBytes(32);
   const probe = await addon.bind({ secretKey: stSeed, alpns: [], relayUrls: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
   const stationId = probe.id();
   await probe.close();
 
+  seedWholeDataDir(dataCorruptCold, stSeed, stationId, stationId, driveCorruptCold, "ws-corrupt-cold", grantKeys);
+  mkdirSync(join(dataCorruptCold, "run"), { recursive: true });
+  writeFileSync(join(dataCorruptCold, "run/handover.json"), "{corrupt-handover-json");
+
+  const wdCorruptCold = startWholeDaemon(bin, dataCorruptCold);
+  await until("cold-start daemon quarantined corrupt handover.json and became ready", () =>
+    wdCorruptCold.messages.some((m) => m.ready === true) && existsSync(join(dataCorruptCold, "run/handover.json.corrupt")), 10_000);
+  assert.equal(existsSync(join(dataCorruptCold, "run/handover.json")), false, "cold start must move corrupt handover.json aside");
+  wdCorruptCold.sendCtrl({ op: "stop" });
+  assert.equal(await wdCorruptCold.waitExit(10_000), 0, wdCorruptCold.stderr());
+
+  // Part A2: Hot handover (with live predecessor in `run/hub.json`) reading corrupt `run/handover.json`
+  // -> after predecessor exits, daemon emits `failed`, exits non-zero, never opens MCP (`run/mcp.json` absent),
+  // and preserves corrupt `run/handover.json` on disk!
+  const dataCorrupt = freshDir("ho-corrupt-data");
+  const driveCorrupt = freshDir("ho-corrupt-drive");
   seedWholeDataDir(dataCorrupt, stSeed, stationId, stationId, driveCorrupt, "ws-corrupt", grantKeys);
   mkdirSync(join(dataCorrupt, "run"), { recursive: true });
   writeFileSync(join(dataCorrupt, "run/handover.json"), "{corrupt-handover-json");
+  const dummyPred = spawn("/bin/sleep", ["60"], { stdio: "ignore" });
+  children.push(dummyPred);
+  writeFileSync(
+    join(dataCorrupt, "run/hub.json"),
+    JSON.stringify({ pid: dummyPred.pid, startedAt: Date.now() }) + "\n",
+  );
 
   const wdCorrupt = startWholeDaemon(bin, dataCorrupt);
-  await until("failed message emitted for corrupt snapshot", () => wdCorrupt.messages.find((m) => typeof m.failed === "string"), 10_000);
-  await wdCorrupt.waitExit(10_000);
-  assert.equal(wdCorrupt.messages.some((m) => m.taken === true), false, "corrupt handover.json must never emit taken");
-  assert.equal(existsSync(join(dataCorrupt, "run/handover.json")), true, "corrupt handover.json must be preserved on disk");
+  await until("hot-handover daemon emitted ready while waiting on predecessor", () =>
+    wdCorrupt.messages.some((m) => m.ready === true), 10_000);
+  dummyPred.kill("SIGKILL");
+  await until("failed message emitted for hot-handover corrupt snapshot", () => wdCorrupt.messages.find((m) => typeof m.failed === "string"), 10_000);
+  const corruptExit = await wdCorrupt.waitExit(10_000);
+  assert.notEqual(corruptExit, 0, "hot-handover corrupt snapshot must exit non-zero");
+  assert.equal(existsSync(join(dataCorrupt, "run/mcp.json")), false, "corrupt hot-handover must never open/announce MCP");
+  assert.equal(existsSync(join(dataCorrupt, "run/handover.json")), true, "hot-handover corrupt handover.json must be preserved on disk");
 
   // Part B: Real Rust Launcher `SIGUSR2` handover where `run/handover.json` is blocked (pre-created directory)
   // -> predecessor fails handover write -> launcher writes `handoff-failed` without successor taking over!
@@ -2742,6 +2769,8 @@ setInterval(() => {}, 60000);
     return null;
   }, 10_000);
   const liveRunnerPid = Number(rInfo.runner);
+  const liveChildPid = Number(rInfo.pid);
+  assert.ok(liveChildPid > 1, `expected live child pid in runner metadata: ${JSON.stringify(rInfo)}`);
   extraPids.push(liveRunnerPid, Number(rInfo.pgid));
 
   // 1st SIGUSR2 handover: pid1 -> pid2
@@ -2800,15 +2829,26 @@ setInterval(() => {}, 60000);
   assert.equal(msg2.status, 200, msg2.body.toString("utf8"));
   await adminConn3.close(0, "done");
 
-  await until("r7 turn2 completed on reused runner", () => {
+  const turn2Entry = await until("r7 turn2 completed on reused runner", () => {
     const db = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
     try {
-      const e = db.prepare("SELECT text FROM entries WHERE thread = ? AND author_kind = 'agent' AND text LIKE 'r7-turn2-reused-pid=%'").get(tid);
-      return Boolean(e);
+      const e = db.prepare("SELECT text FROM entries WHERE thread = ? AND author_kind = 'agent' AND text LIKE 'r7-turn2-reused-pid=%'").get(tid) as { text: string } | undefined;
+      const t = db.prepare("SELECT outcome, declared FROM turns WHERE session_key = 'sess-r7-real' ORDER BY started_at DESC LIMIT 1").get() as { outcome: string | null; declared: string | null } | undefined;
+      return e && t?.outcome === "completed" && t?.declared === "all_done" ? e : null;
     } finally {
       db.close();
     }
   }, 15_000);
+  assert.equal(turn2Entry.text, `r7-turn2-reused-pid=${liveChildPid}`, "turn2 MUST reuse the exact same child PID across 2 SIGUSR2 handovers");
+  const countDb = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
+  try {
+    const c1 = countDb.prepare("SELECT COUNT(*) AS c FROM entries WHERE thread = ? AND author_kind = 'agent' AND text = 'r7-turn1-after-2-handovers:中文OK'").get(tid) as { c: number };
+    const c2 = countDb.prepare("SELECT COUNT(*) AS c FROM entries WHERE thread = ? AND author_kind = 'agent' AND text = ?").get(tid, `r7-turn2-reused-pid=${liveChildPid}`) as { c: number };
+    assert.equal(c1.c, 1, `turn1 output must appear exactly once (no replay), got ${c1.c}`);
+    assert.equal(c2.c, 1, `turn2 output must appear exactly once (no replay), got ${c2.c}`);
+  } finally {
+    countDb.close();
+  }
   assert.equal(isAlive(liveRunnerPid), true, "live runner PID must remain alive after turn2 reuse");
 
   lc.kill("SIGTERM");
@@ -4082,10 +4122,21 @@ test("W17E-3A: real SQLite about.{thread,seq,ts}, retry (2 failures + ordinary n
   // Verify retrying the real startup-recovered turn succeeds with 200 and posts a station failure notice!
   const retryRecovered = await adminCall(conn2, "POST", `/sessions/${encodeURIComponent(orphanKey)}/retry`, { "content-type": "application/json" }, Buffer.from(JSON.stringify({ thread: orphanThread, seq: recoveredTurn.about_n })));
   assert.equal(retryRecovered.status, 200, `retry on startup-recovered cutOffByRestart must be 200, got ${retryRecovered.status}: ${retryRecovered.body.toString()}`);
-  await until("sessions_actors wrote station failure notice for orphanKey retry", () => {
-    const r = db.prepare(`SELECT n FROM entries WHERE thread = ? AND n > ? AND author_kind = 'station' ORDER BY n DESC LIMIT 1`).get(orphanThread, recoveredTurn.about_n) as any;
+  const retryNotice = await until("sessions_actors wrote station failure notice for orphanKey retry", () => {
+    const r = db.prepare(`SELECT n, ts, text FROM entries WHERE thread = ? AND n > ? AND author_kind = 'station' ORDER BY n DESC LIMIT 1`).get(orphanThread, recoveredTurn.about_n) as { n: number; ts: string; text: string } | undefined;
     return r ?? null;
   }, 8_000);
+  assert.ok(retryNotice.text.length > 0, "retry fail_before_spawn must post non-empty station failure notice");
+  const resumeTurn = db.prepare(`SELECT id, kind, outcome, detail, about_thread, about_n, about_ts FROM turns WHERE session_key = ? AND id != 't-orphan-1' ORDER BY started_at DESC LIMIT 1`).get(orphanKey) as any;
+  if (resumeTurn) {
+    assert.equal(resumeTurn.kind, "resume", `expected kind='resume' on retry turn, got ${JSON.stringify(resumeTurn)}`);
+    assert.equal(resumeTurn.outcome, "failed", `expected outcome='failed' on fail_before_spawn retry turn, got ${JSON.stringify(resumeTurn)}`);
+    if (resumeTurn.about_n != null) {
+      assert.equal(resumeTurn.about_thread, orphanThread);
+      assert.equal(resumeTurn.about_n, retryNotice.n);
+      assert.equal(resumeTurn.about_ts, retryNotice.ts);
+    }
+  }
 
   // Verify surviving orphan-compaction session resets `running=0, context_before=NULL` on startup!
   const orphanCompactSess = db.prepare(`SELECT running, context_before FROM sessions WHERE key = ?`).get(orphanCompactKey) as any;

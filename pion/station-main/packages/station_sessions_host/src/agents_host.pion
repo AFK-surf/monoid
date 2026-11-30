@@ -485,6 +485,8 @@ pub fn AgentsHost::new_process(
   flavor : Option[String] = None,
   kept : Bool = false,
   orphans : Bool = false,
+  turn : base_codec::Json = base_codec::json_null(),
+  live : base_codec::Json = base_codec::json_null(),
 ) -> HostedProcess {
   let n = self.next_agent_id()
   let effective_router = if kind == "codex" { None } else { router }
@@ -495,8 +497,8 @@ pub fn AgentsHost::new_process(
     flavor: flavor,
     kept: kept,
     orphans: orphans,
-    turn: base_codec::json_null(),
-    live: base_codec::json_null(),
+    turn: turn,
+    live: live,
     frozen: false,
     gone: false,
     detaching: false,
