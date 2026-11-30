@@ -109,6 +109,7 @@ extern "C" fn sts_file_pread(
 extern "C" fn sts_file_close(handle : Int64) -> Int
 extern "C" fn sts_getuid() -> Int
 extern "C" fn sts_geteuid() -> Int
+extern "C" fn sts_getpgrp() -> Int
 extern "C" fn sts_write_file_mode(
   path : Ptr,
   data : Ptr,
@@ -1214,6 +1215,11 @@ pub fn geteuid() -> Int {
   sts_geteuid()
 }
 
+/// Real POSIX `getpgrp()`, or `-1` on Windows.
+pub fn getpgrp() -> Int {
+  sts_getpgrp()
+}
+
 /// Positioned range read (`pread` / `ReadFile`+`OVERLAPPED`) returning `(bytes, total_size, mtime_ms)`
 /// or error code (`-2` ENOENT, `-3` EACCES, `-4` EISDIR, `-1` IO).
 pub fn read_range_meta(path : String, offset : Int64, len : Int64) -> Result[(Bytes, Int64, Int64), Int] {
@@ -1324,6 +1330,70 @@ pub fn file_open_ro_under_nofollow(root : String, rel : String) -> Result[ReadOn
     return Err(if err != 0 { err } else { -1 })
   }
   Ok(ReadOnlyFile::{ handle: h, size: sz })
+}
+
+/// Single-open TOCTOU-free capped read under `root`: opens via `file_open_ro_under_nofollow`
+/// (verifying `O_DIRECTORY|O_NOFOLLOW` + regular file via `fstat` on the SAME fd), enforces
+/// `size <= max_bytes`, and reads all bytes from that same fd via `pread`.
+/// Returns `Ok(bytes)` or `Err(code)` (`-2` ENOENT, `-3` EACCES, `-5` symlink/non-regular, `-6` too large, `-1` IO).
+pub fn read_file_under_nofollow_capped(
+  root : String,
+  rel : String,
+  max_bytes : Int64,
+) -> Result[Bytes, Int] {
+  if max_bytes < 0L {
+    return Err(-6)
+  }
+  let ro = match file_open_ro_under_nofollow(root, rel) {
+    Ok(f) => f
+    Err(rc) => return Err(rc)
+  }
+  if ro.size > max_bytes {
+    let _ = ro.close()
+    return Err(-6)
+  }
+  let chunks : Array[Bytes] = []
+  let mut off = 0L
+  let mut total = 0L
+  while true {
+    let want = max_bytes - total + 1L
+    let step = if want > 65536L { 65536L } else { want }
+    match ro.pread(off, step) {
+      Ok(chunk) => {
+        if chunk.length() == 0 {
+          break
+        }
+        total = total + chunk.length().to_int64()
+        if total > max_bytes {
+          let _ = ro.close()
+          return Err(-6)
+        }
+        chunks.push(chunk)
+        off = off + chunk.length().to_int64()
+      }
+      Err(rc) => {
+        let _ = ro.close()
+        return Err(rc)
+      }
+    }
+  }
+  let _ = ro.close()
+  if chunks.length() == 0 {
+    return Ok(Bytes::new(0))
+  }
+  if chunks.length() == 1 {
+    return Ok(chunks[0])
+  }
+  let out = Bytes::new(total.to_int())
+  let mut pos = 0
+  for i in 0..<chunks.length() {
+    let c = chunks[i]
+    for j in 0..<c.length() {
+      out[pos + j] = c[j]
+    }
+    pos = pos + c.length()
+  }
+  Ok(out)
 }
 
 /// Exclusively create and return an open writable handle under `root` (`O_CREAT|O_EXCL|O_NOFOLLOW` / `CREATE_NEW`).

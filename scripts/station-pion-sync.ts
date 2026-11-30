@@ -28,9 +28,8 @@ const STATION_SRC_EXEMPT: readonly RegExp[] = [
   /\.test\.ts$/,
   // Modules 100% offloaded to pure `--builder` / worker wrappers (`packed`, `footprint`, `builders_*`,
   // `admit`, `locate`) with zero host control-plane or security-boundary logic. Mixed-responsibility
-  // host/control-plane files (`mb-actor.ts`, `jobs.ts`, `remote.ts`, `dirsync.ts`, `live.ts`,
+  // host/control-plane files (`actor.ts`, `mb-actor.ts`, `jobs.ts`, `remote.ts`, `dirsync.ts`, `live.ts`,
   // `mb-program.ts`, `mb-agents.ts`, `own-process.ts`) remain strictly enforced!
-  /^station\/src\/sessions\/actor\.ts$/,
   /^station\/src\/sessions\/live-locator\.ts$/,
   /^station\/src\/sessions\/live-location-protocol\.ts$/,
   // - `--builder` index/archive/footprint wrappers (`packed`, `footprint`, `builders_*`):

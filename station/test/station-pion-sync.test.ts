@@ -29,6 +29,7 @@ test("station-pion-sync: control-plane host modules remain strictly enforced", (
     "station/src/agents/copilot.ts",
     "station/src/agents/runner.ts",
     // Host-side session & jobs/remote control plane stays strictly enforced.
+    "station/src/sessions/actor.ts",
     "station/src/sessions/hub.ts",
     "station/src/sessions/chat.ts",
     "station/src/sessions/archive.ts",
@@ -57,7 +58,6 @@ test("station-pion-sync: control-plane host modules remain strictly enforced", (
 
 test("station-pion-sync: pure --builder / worker wrapper modules are precisely exempted", () => {
   const offloaded = [
-    "station/src/sessions/actor.ts",
     "station/src/sessions/live-locator.ts",
     "station/src/sessions/live-location-protocol.ts",
     "station/src/sessions/packed-mb.ts",
@@ -72,7 +72,7 @@ test("station-pion-sync: pure --builder / worker wrapper modules are precisely e
   for (const p of offloaded) {
     assert.equal(requiresPionSync(p), false, `expected offloaded worker module ${p} to be exempt`);
   }
-  const okExempt = judge(["station/src/jobs/admit.ts", "station/src/sessions/actor.ts"], ["refactor(station): clean worker glue"]);
+  const okExempt = judge(["station/src/jobs/admit.ts", "station/src/sessions/packed-mb.ts"], ["refactor(station): clean worker glue"]);
   assert.equal(okExempt.ok, true);
   assert.deepEqual(okExempt.requiring, []);
 });

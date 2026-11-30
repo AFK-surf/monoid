@@ -1065,27 +1065,301 @@ test "sessions_host W3-A2 R3: eval_node_words 27-key parity and Codex/ACP cold-o
     Ok(_) => panic("unknown key must fail")
   }
 
-  // Codex & ACP cold-open and resume handshake frames + response parsing.
+  // Codex & ACP cold-open and resume handshake frames + response parsing (reusing `station_drivers` 1:1).
   let c_init = build_codex_init_frame()
   sh_t_assert(c_init.contains("\"method\":\"initialize\""), "codex init frame")
-  let c_fresh = build_codex_open_frames("/tmp/w", "", Some("gpt-5"))
-  sh_t_assert(c_fresh.length() == 2 && c_fresh[0].contains("\"initialized\"") && c_fresh[1].contains("\"thread/start\""), "codex fresh open")
-  let c_res = build_codex_open_frames("/tmp/w", "thr-9", None)
-  sh_t_assert(c_res[1].contains("\"thread/resume\"") && c_res[1].contains("\"thr-9\""), "codex resume open")
+  let cx_profile = station_drivers::Profile::default(
+    "cx-prof-1",
+    Some(station_drivers::RuntimeKind::Codex),
+    "/tmp/cx-home",
+  )
+  let cx_opts_fresh = station_drivers::OpenOptions::{
+    ..station_drivers::OpenOptions::new(
+      "chat:cx-1",
+      cx_profile,
+      "/tmp/w",
+      "http://127.0.0.1:4761/mcp",
+      "tok-cx-secret",
+      "/tmp/data",
+      fn(_ : String) -> Bool { false },
+      fn() -> String { "uuid-1" },
+    ),
+    assets_dir: "/tmp/assets",
+    instructions: "follow repo rules",
+    model: Some("gpt-5"),
+  }
+  let cx_params_fresh = station_drivers::codex_thread_start_params_json(cx_opts_fresh, [], [])
+  match build_codex_open_frames(cx_params_fresh, false) {
+    Ok(c_fresh) => {
+      sh_t_assert(c_fresh.length() == 2 && c_fresh[0].contains("\"initialized\"") && c_fresh[1].contains("\"thread/start\""), "codex fresh open")
+      sh_t_assert(c_fresh[1].contains("mcp_servers.stillfail.url") && c_fresh[1].contains("http://127.0.0.1:4761/mcp"), "codex thread/start has stillfail mcp url")
+      sh_t_assert(c_fresh[1].contains("Bearer tok-cx-secret"), "codex thread/start has Bearer token")
+      sh_t_assert(c_fresh[1].contains("\"approvalPolicy\":\"never\""), "codex thread/start has approvalPolicy never")
+      sh_t_assert(c_fresh[1].contains("\"sandbox\":\"danger-full-access\""), "codex thread/start has danger-full-access sandbox")
+      sh_t_assert(c_fresh[1].contains("\"developerInstructions\":\"follow repo rules\""), "codex thread/start has developerInstructions")
+    }
+    Err(e) => panic("codex fresh open failed: " + e)
+  }
+  let cx_opts_res = station_drivers::OpenOptions::{
+    ..cx_opts_fresh,
+    resume: Some("thr-9"),
+  }
+  let cx_params_res = station_drivers::codex_thread_start_params_json(cx_opts_res, [], [])
+  match build_codex_open_frames(cx_params_res, true) {
+    Ok(c_res) => {
+      sh_t_assert(c_res[1].contains("\"thread/resume\"") && c_res[1].contains("\"thr-9\"") && c_res[1].contains("\"excludeTurns\":true"), "codex resume open")
+    }
+    Err(e) => panic("codex resume open failed: " + e)
+  }
   match parse_handshake_response_line("{\"id\":\"open\",\"result\":{\"thread\":{\"id\":\"thr-new\"}}}", true) {
     Some(("open", Ok(tid))) => sh_t_assert(tid == "thr-new", "codex open response extracts thread.id")
     _ => panic("failed to parse codex open response")
   }
   let a_init = build_acp_init_frame()
   sh_t_assert(a_init.contains("\"initialize\"") && a_init.contains("\"protocolVersion\":1"), "acp init frame")
-  let a_fresh = build_acp_open_frame(station_drivers::RuntimeKind::Agy, "/tmp/w", "", "sys-prompt", base_codec::json_arr([]))
+  let acp_mcp = match resolve_acp_mcp_servers(None, "http://127.0.0.1:4761/mcp", "tok-acp-1") {
+    Ok(arr) => arr
+    Err(e) => panic("resolve_acp_mcp_servers failed: " + e)
+  }
+  let a_fresh = build_acp_open_frame(station_drivers::RuntimeKind::Agy, "/tmp/w", "", "sys-prompt", acp_mcp)
   sh_t_assert(a_fresh.contains("\"session/new\"") && a_fresh.contains("\"antigravity\"") && a_fresh.contains("sys-prompt"), "acp agy cold open includes systemPrompt.append")
-  let a_res = build_acp_open_frame(station_drivers::RuntimeKind::Agy, "/tmp/w", "sess-7", "", base_codec::json_arr([]))
+  sh_t_assert(a_fresh.contains("http://127.0.0.1:4761/mcp") && a_fresh.contains("Bearer tok-acp-1"), "acp session/new includes real mcpServers")
+  let a_res = build_acp_open_frame(station_drivers::RuntimeKind::Agy, "/tmp/w", "sess-7", "", acp_mcp)
   sh_t_assert(a_res.contains("\"session/load\"") && a_res.contains("\"sess-7\""), "acp resume uses session/load")
   let a_model = build_acp_set_model_frame("sess-7", "gemini-4-neon")
   sh_t_assert(a_model.contains("\"session/set_model\"") && a_model.contains("gemini-4-neon"), "acp set_model frame")
   match parse_handshake_response_line("{\"id\":\"open\",\"result\":{\"sessionId\":\"sess-99\"}}", false) {
     Some(("open", Ok(sid))) => sh_t_assert(sid == "sess-99", "acp open response extracts sessionId")
     _ => panic("failed to parse acp open response")
+  }
+
+  // Codex active-turn bidirectional Pion -> Node -> Pion snapshot roundtrip.
+  let cx_snap_in = base_codec::json_obj([
+    ("key", base_codec::json_str("chat:cx-bidi")),
+    ("runtime", base_codec::json_str("codex")),
+    ("agent", base_codec::json_int(7)),
+    ("turn", base_codec::json_obj([("id", base_codec::json_str("turn-cx-1"))])),
+  ])
+  let cx_rm = RegisteredRunnerMeta::{
+    proc_n: 7,
+    runner_id: "codex-cx-bidi-1",
+    profile_id: "prof-cx",
+    runtime: "codex",
+    cwd: "/tmp/w",
+    pid: 1001,
+    runner_pid: 1000,
+    pgid: 1001,
+    started_at_ms: 1700000000000L,
+    socket: "/tmp/cx.sock",
+  }
+  let cx_frozen = base_codec::json_obj([
+    (
+      "threads",
+      base_codec::json_obj([
+        (
+          "thr-live-1",
+          base_codec::json_obj([
+            ("open", base_codec::json_arr([base_codec::json_str("item-1")])),
+            ("phase", base_codec::json_str("thinking")),
+          ]),
+        ),
+      ]),
+    ),
+  ])
+  let exported_cx = build_handover_driver_snapshot(cx_snap_in, Some(cx_rm), "thr-live-1", Some(cx_frozen))
+  let cx_agent = match base_codec::json_get(exported_cx, "agent") {
+    Some(base_codec::Json::Obj(es)) => base_codec::Json::Obj(es)
+    _ => panic("expected CodexSnapshot object in exported agent")
+  }
+  sh_t_assert(sh_json_str(cx_agent, "runtime") == "codex", "codex snapshot runtime")
+  sh_t_assert(sh_json_str(cx_agent, "threadId") == "thr-live-1", "codex snapshot threadId")
+  sh_t_assert(sh_json_str(cx_agent, "profile") == "prof-cx", "codex snapshot profile")
+  sh_t_assert(sh_json_bool(cx_agent, "busy") == true, "codex snapshot busy=true")
+  sh_t_assert(sh_json_str(cx_agent, "turnId") == "turn-cx-1", "codex snapshot turnId")
+  let decoded_cx = decode_handover_driver_snapshot(cx_agent, "codex")
+  sh_t_assert(decoded_cx.wanted_runner == "codex-cx-bidi-1", "decoded codex host.runner")
+  sh_t_assert(decoded_cx.runtime_sid == "thr-live-1", "decoded codex threadId")
+  sh_t_assert(decoded_cx.codex_host_key == "prof-cx", "decoded codex host.key")
+  sh_t_assert(base_codec::json_stringify(decoded_cx.init_live).contains("item-1"), "decoded codex thread live state")
+}
+
+test "w3-a2-r4: shutdown_runners_with fake signal backend (non-leader self_pgid, recycled child pgid, unreadable start_time)" {
+  let signals : Array[(Int, Int, Bool)] = []
+  let reg : Map[String, RegisteredRunnerMeta] = Map::new()
+  // Case 1: station is NOT process group leader (`self_pid=500`, `self_pgid=400`); runner pgid==400 must NEVER be signaled!
+  reg.set(
+    "s-self-pgid",
+    RegisteredRunnerMeta::{
+      proc_n: 1,
+      runner_id: "claude-s1",
+      profile_id: "p1",
+      runtime: "claude",
+      cwd: "/tmp/w",
+      pid: 400,
+      runner_pid: 601,
+      pgid: 400,
+      started_at_ms: 100000L,
+      socket: "/tmp/s1.sock",
+    },
+  )
+  // Case 2: runner_pid=602 is alive & same generation, but child pgid=702 was recycled (born much later: 900000L)!
+  reg.set(
+    "s-recycled-pgid",
+    RegisteredRunnerMeta::{
+      proc_n: 2,
+      runner_id: "claude-s2",
+      profile_id: "p1",
+      runtime: "claude",
+      cwd: "/tmp/w",
+      pid: 702,
+      runner_pid: 602,
+      pgid: 702,
+      started_at_ms: 100000L,
+      socket: "/tmp/s2.sock",
+    },
+  )
+  // Case 3: runner_pid=603 has unreadable `proc_start_time_ms` (`None`) -> fail-closed, ZERO signals!
+  reg.set(
+    "s-unreadable",
+    RegisteredRunnerMeta::{
+      proc_n: 3,
+      runner_id: "claude-s3",
+      profile_id: "p1",
+      runtime: "claude",
+      cwd: "/tmp/w",
+      pid: 703,
+      runner_pid: 603,
+      pgid: 703,
+      started_at_ms: 100000L,
+      socket: "/tmp/s3.sock",
+    },
+  )
+  let count = shutdown_runners_with(
+    ShutdownReason::NormalStop,
+    reg,
+    500,
+    400,
+    fn(_p : Int) -> Int { 0 },
+    fn(p : Int) -> Option[Int64] {
+      if p == 601 || p == 602 { Some(100500L) }
+      else if p == 702 { Some(900000L) }
+      else { None }
+    },
+    fn(p : Int, sig : Int, grp : Bool) -> Int {
+      signals.push((p, sig, grp))
+      0
+    },
+    fn(_pn : Int) -> Unit { () },
+  )
+  sh_t_assert(count == 2, "only verified runners 601 and 602 signaled, got " + count.to_string())
+  for i in 0..<signals.length() {
+    let (p, _, grp) = signals[i]
+    sh_t_assert(p != 400 && p != 500, "must never signal self_pgid=400 or self_pid=500")
+    sh_t_assert(p != 702, "must never signal recycled child pgid 702")
+    sh_t_assert(p != 603 && p != 703, "must fail-closed on unreadable start_time_ms (603/703)")
+    sh_t_assert(!grp, "no unverified process group signaled")
+  }
+}
+
+test "w3-a2-r4: node.words modelLimitOf, silentProgress require/custom, filePut truncate+sync, split UTF-8" {
+  // 1. modelLimitOf aligned with runtime.ts regex (excludes account-level limits)
+  sh_t_assert(words_model_limit_of("You have reached your Claude Opus 4.5 limit for today.") == Some("Claude Opus 4.5"), "model limit extracted")
+  sh_t_assert(words_model_limit_of("You hit your 5-hour limit.") is None, "5-hour account limit excluded")
+  sh_t_assert(words_model_limit_of("You reached your weekly limit.") is None, "weekly account limit excluded")
+
+  // 2. silentProgress custom interval (10m) + require strength
+  let lang = station_ops::Lang::En
+  match eval_node_words("silentProgress", [base_codec::json_int64(10L * 60000L)], lang, 10, "require") {
+    Ok(base_codec::Json::Str(txt)) => sh_t_assert(txt.contains("Before you wait again"), "require strength wording")
+    _ => panic("expected silentProgress require prompt at 10m")
+  }
+  match eval_node_words("silentProgress", [base_codec::json_int64(9L * 60000L)], lang, 10, "require") {
+    Ok(base_codec::Json::Null) => ()
+    _ => panic("expected null below custom 10m interval")
+  }
+
+  // 3. filePut final truncation (short overwrite + empty final) and sync_file error propagation
+  let mut got_trunc : Option[Int64] = None
+  let mut write_calls = 0
+  let r1 = execute_file_put_chunk_with(
+    0L,
+    "short".to_bytes(),
+    true,
+    true,
+    100L,
+    fn(_off : Int64, _d : Bytes, _c : Bool, _al : Option[Int64], tr : Option[Int64], _s : Bool) -> Result[(Int64, Bool), Int] {
+      write_calls = write_calls + 1
+      got_trunc = tr
+      Ok((5L, false))
+    },
+    fn() -> Result[Unit, Int] { Ok(()) },
+  )
+  sh_t_assert(r1 is Ok(_) && write_calls == 1 && got_trunc == Some(5L), "short overwrite final truncates to 5")
+
+  // Empty final chunk MUST NOT be skipped; must truncate to offset!
+  got_trunc = None
+  write_calls = 0
+  let r2 = execute_file_put_chunk_with(
+    12L,
+    Bytes::new(0),
+    true,
+    true,
+    100L,
+    fn(_off : Int64, _d : Bytes, _c : Bool, _al : Option[Int64], tr : Option[Int64], _s : Bool) -> Result[(Int64, Bool), Int] {
+      write_calls = write_calls + 1
+      got_trunc = tr
+      Ok((12L, false))
+    },
+    fn() -> Result[Unit, Int] { Ok(()) },
+  )
+  sh_t_assert(r2 is Ok(_) && write_calls == 1 && got_trunc == Some(12L), "empty final chunk truncates to offset=12")
+
+  // sync_file failure MUST propagate Err!
+  let r3 = execute_file_put_chunk_with(
+    0L,
+    "abc".to_bytes(),
+    true,
+    false,
+    0L,
+    fn(_off : Int64, _d : Bytes, _c : Bool, _al : Option[Int64], _tr : Option[Int64], _s : Bool) -> Result[(Int64, Bool), Int] {
+      Ok((3L, false))
+    },
+    fn() -> Result[Unit, Int] { Err(-1) },
+  )
+  sh_t_assert(r3 is Err(_), "sync_file failure must propagate error")
+
+  // 4. Deterministic cross-chunk split UTF-8 `text_delta` parsing (multi-byte CJK split mid-codepoint)
+  let full_utf8 = "{\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"你好世界-跨块UTF8\"}}\n".to_bytes()
+  let mut split_at = 0
+  for ui in 0..<full_utf8.length() {
+    if (full_utf8[ui].to_int() & 0xFF) == 0xE4 {
+      split_at = ui + 1
+      break
+    }
+  }
+  sh_t_assert(split_at > 0 && split_at < full_utf8.length(), "found CJK byte boundary")
+  let part1 = Bytes::new(split_at)
+  for pi in 0..<split_at {
+    part1[pi] = full_utf8[pi]
+  }
+  let part2 = Bytes::new(full_utf8.length() - split_at)
+  for pi in split_at..<full_utf8.length() {
+    part2[pi - split_at] = full_utf8[pi]
+  }
+  let reassembled = Bytes::new(part1.length() + part2.length())
+  for pi in 0..<part1.length() {
+    reassembled[pi] = part1[pi]
+  }
+  for pi in 0..<part2.length() {
+    reassembled[part1.length() + pi] = part2[pi]
+  }
+  match base_codec::json_parse(reassembled.to_string()) {
+    base_codec::JsonParseResult::Ok(j) => {
+      match base_codec::json_get(j, "delta") {
+        Some(dj) => sh_t_assert(sh_json_str(dj, "text") == "你好世界-跨块UTF8", "split UTF-8 text_delta decoded losslessly")
+        None => panic("missing delta")
+      }
+    }
+    _ => panic("failed to parse reassembled split UTF-8 line")
   }
 }

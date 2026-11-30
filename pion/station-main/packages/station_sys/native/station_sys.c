@@ -2926,6 +2926,7 @@ int32_t sts_mkdir_exclusive(const char *path) {
 
 int32_t sts_getuid(void) { return -1; }
 int32_t sts_geteuid(void) { return -1; }
+int32_t sts_getpgrp(void) { return -1; }
 
 static int sts_win_rel_safe(const char *rel) {
     if (rel == NULL || rel[0] == '\0' || rel[0] == '/' || rel[0] == '\\') return 0;
@@ -8270,6 +8271,7 @@ int32_t sts_mkdir_exclusive(const char *path) {
 
 int32_t sts_getuid(void) { return (int32_t)getuid(); }
 int32_t sts_geteuid(void) { return (int32_t)geteuid(); }
+int32_t sts_getpgrp(void) { return (int32_t)getpgrp(); }
 
 int32_t sts_write_file_mode(
     const char *path,

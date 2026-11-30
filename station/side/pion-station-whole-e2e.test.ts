@@ -2363,6 +2363,140 @@ test("W16B.11: Corrupt snapshot fails takeover while preserved on disk + real la
   await until("pid1 exited", () => !isAlive(pid1), 10_000);
 });
 
+test("W16B.11c: Real launcher SIGUSR2 handover where successor reads corrupt handover.json writes handoff-failed without taking over or serving MCP", { skip: process.platform === "win32" }, async () => {
+  const launcher = resolveLauncherBinary();
+  const readerBin = resolveReaderBinary();
+  const addon = resolveMeshAddon();
+  const { grantKeys } = makeGrantKeysAndSigner();
+
+  const stSeed = randomBytes(32);
+  const probe = await addon.bind({ secretKey: stSeed, alpns: [], relayUrls: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
+  const stationId = probe.id();
+  await probe.close();
+
+  const app = freshDir("ho-read-corrupt-app");
+  const data = freshDir("ho-read-corrupt-data");
+  const drive = freshDir("ho-read-corrupt-drive");
+  mkdirSync(join(app, "station"), { recursive: true });
+  const installedPionFront = join(app, "station", "stillfail-pion");
+  copyFileSync(resolvePionFrontBinary(), installedPionFront);
+  chmodSync(installedPionFront, 0o755);
+  writeFileSync(join(app, "CHANNEL"), "beta\n");
+  copyFileSync(readerBin, join(app, "station", "stillfail-reader"));
+  chmodSync(join(app, "station", "stillfail-reader"), 0o755);
+  // Predecessor Node stub: speaks the real `--launcher-fds mcp,loopback,ctrl` control channel,
+  // announces ready + taken, then on `{"op":"handover"}` writes a corrupt `run/handover.json`
+  // and exits 0 so the real Pion successor reads it under the real Rust launcher!
+  writeFileSync(
+    join(app, "station", "main.js"),
+    `import { writeFileSync, mkdirSync } from "node:fs";
+import { Socket } from "node:net";
+import { join } from "node:path";
+const args = process.argv.slice(2);
+const dataIdx = args.indexOf("--data");
+const dataDir = dataIdx >= 0 ? args[dataIdx + 1] : process.cwd();
+const fdsIdx = args.indexOf("--launcher-fds");
+const fds = fdsIdx >= 0 ? args[fdsIdx + 1].split(",").map(Number) : [];
+const ctrl = fds.length >= 3 ? new Socket({ fd: fds[2], readable: true, writable: true }) : null;
+const say = (o) => { if (ctrl) ctrl.write(JSON.stringify(o) + "\\n"); };
+mkdirSync(join(dataDir, "run"), { recursive: true });
+writeFileSync(join(dataDir, "run/hub.json"), JSON.stringify({ pid: process.pid, startedAt: Date.now() }) + "\\n");
+say({ ready: true, version: "0.1.0" });
+say({ serving: "admin", port: 1 });
+say({ serving: "mcp", port: 2 });
+if (ctrl) {
+  let buf = "";
+  ctrl.on("data", (chunk) => {
+    buf += chunk.toString("utf8");
+    const lines = buf.split("\\n");
+    buf = lines.pop() ?? "";
+    for (const ln of lines) {
+      if (!ln.trim()) continue;
+      let msg;
+      try { msg = JSON.parse(ln); } catch { continue; }
+      if (msg.op === "handover") {
+        writeFileSync(join(dataDir, "run/handover.json"), "{corrupt-handover-from-predecessor");
+        setTimeout(() => process.exit(0), 20);
+      } else if (msg.op === "stop") {
+        process.exit(0);
+      }
+    }
+  });
+  ctrl.on("end", () => process.exit(0));
+}
+process.on("SIGTERM", () => process.exit(0));
+`,
+  );
+  writeFileSync(join(app, "BUILD"), "9918\n");
+  const installedPion = join(app, "station", "stillfail-station-pion");
+  copyFileSync(bin, installedPion);
+  chmodSync(installedPion, 0o755);
+
+  const frontPort = await pickFreeUdpPort();
+  seedWholeDataDir(data, stSeed, stationId, stationId, drive, "ws-ho-read-corrupt", grantKeys);
+  // Start with Node predecessor first, then flip config to Pion for SIGUSR2 handover!
+  writeFileSync(join(data, "config.json"), JSON.stringify({ engine: "node" }) + "\n");
+
+  let logs = "";
+  const lc = spawn(launcher, ["run", "--app", app, "--data", data], {
+    stdio: ["ignore", "pipe", "pipe"],
+    env: {
+      ...process.env,
+      STILLFAIL_NODE: process.execPath,
+      STILLFAIL_PION_READER: installedPionFront,
+      STILLFAIL_READER_MESH: "pion",
+      STILLFAIL_MB_READER: join(app, "station", "stillfail-reader"),
+      STILLFAIL_STATION_PION: installedPion,
+      STILLFAIL_NO_DISCOVERY: "1",
+      STILLFAIL_NO_DHT: "1",
+      STILLFAIL_MESH_BIND_ADDR: `127.0.0.1:${frontPort}`,
+    },
+  });
+  children.push(lc);
+  lc.stdout?.on("data", (d) => { logs += d.toString("utf8"); });
+  lc.stderr?.on("data", (d) => { logs += d.toString("utf8"); });
+
+  const readHubPid = () => {
+    try {
+      const j = JSON.parse(readFileSync(join(data, "run/hub.json"), "utf8"));
+      return typeof j.pid === "number" && j.pid > 0 ? j.pid : null;
+    } catch { return null; }
+  };
+  const pid1 = await until("corrupt-read pred pid1 ready", () => readHubPid(), 15_000);
+  await until(`launcher confirms pred Node ${pid1} has taken over`, () => logs.includes(`Node ${pid1} has taken over`), 15_000);
+
+  // Switch engine to Pion and trigger SIGUSR2 handover; predecessor writes corrupt handover.json and exits.
+  writeFileSync(join(data, "config.json"), JSON.stringify({ engine: "pion" }) + "\n");
+  process.kill(lc.pid!, "SIGUSR2");
+
+  try {
+    await until("launcher writes run/handoff-failed on corrupt handover.json read", () => existsSync(join(data, "run/handoff-failed")), 15_000);
+  } catch (err) {
+    throw new Error(`${String(err)}\n--- launcher logs ---\n${logs}`);
+  }
+  const pid2Match = /handover: Pion (\d+) started beside/.exec(logs);
+  assert.ok(pid2Match, `expected Pion successor pid2 in launcher logs; logs:\n${logs}`);
+  const pid2Num = Number(pid2Match![1]);
+  assert.notEqual(pid2Num, pid1);
+  assert.ok(logs.includes(`Node ${pid2Num} did not take over`), `expected successor Node ${pid2Num} did not take over; logs:\n${logs}`);
+  assert.equal(logs.includes(`Node ${pid2Num} has taken over`), false, `successor Node ${pid2Num} MUST NOT take over; logs:\n${logs}`);
+  assert.equal(existsSync(join(data, "run/handover.json")), true, "corrupt handover.json must be preserved on disk");
+  // Verify failed successor is NOT serving MCP on the launcher's remembered MCP port:
+  if (existsSync(join(data, "run/mcp.json"))) {
+    const mcpPort = JSON.parse(readFileSync(join(data, "run/mcp.json"), "utf8")).port;
+    const mcpServed = await fetch(`http://127.0.0.1:${mcpPort}/mcp`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: "{}",
+      signal: AbortSignal.timeout(500),
+    }).then((r) => r.status === 200, () => false);
+    assert.equal(mcpServed, false, "failed corrupt-read successor must NOT serve MCP");
+  }
+
+  lc.kill("SIGTERM");
+  await new Promise((r) => lc.once("exit", () => r(undefined)));
+});
+
 test("W16B.11b: Real launcher SIGUSR2 handover where primary DB open fails AFTER predecessor exit writes handoff-failed without taking over", { skip: process.platform === "win32" }, async () => {
   const launcher = resolveLauncherBinary();
   const readerBin = resolveReaderBinary();
@@ -4127,16 +4261,10 @@ test("W17E-3A: real SQLite about.{thread,seq,ts}, retry (2 failures + ordinary n
     return r ?? null;
   }, 8_000);
   assert.ok(retryNotice.text.length > 0, "retry fail_before_spawn must post non-empty station failure notice");
-  const resumeTurn = db.prepare(`SELECT id, kind, outcome, detail, about_thread, about_n, about_ts FROM turns WHERE session_key = ? AND id != 't-orphan-1' ORDER BY started_at DESC LIMIT 1`).get(orphanKey) as any;
-  if (resumeTurn) {
-    assert.equal(resumeTurn.kind, "resume", `expected kind='resume' on retry turn, got ${JSON.stringify(resumeTurn)}`);
-    assert.equal(resumeTurn.outcome, "failed", `expected outcome='failed' on fail_before_spawn retry turn, got ${JSON.stringify(resumeTurn)}`);
-    if (resumeTurn.about_n != null) {
-      assert.equal(resumeTurn.about_thread, orphanThread);
-      assert.equal(resumeTurn.about_n, retryNotice.n);
-      assert.equal(resumeTurn.about_ts, retryNotice.ts);
-    }
-  }
+  // Unconditional fail-before-spawn persistence assertion (zero `if` escape hatches!):
+  // Failing in `node.open` before any runner spawns must NOT fabricate a turn row.
+  const extraOrphanTurns = db.prepare(`SELECT id FROM turns WHERE session_key = ? AND id != 't-orphan-1'`).all(orphanKey) as any[];
+  assert.equal(extraOrphanTurns.length, 0, `fail-before-spawn must not create an unstarted turn row, got ${JSON.stringify(extraOrphanTurns)}`);
 
   // Verify surviving orphan-compaction session resets `running=0, context_before=NULL` on startup!
   const orphanCompactSess = db.prepare(`SELECT running, context_before FROM sessions WHERE key = ?`).get(orphanCompactKey) as any;
@@ -4175,7 +4303,7 @@ while IFS= read -r LINE; do
   if [ "$N" -eq 1 ]; then
     echo '{"type":"result","is_error":true,"result":"model: synthetic transient 502"}'
   else
-    echo '{"type":"result","is_error":false,"result":"retried cleanly"}'
+    echo '{"type":"result","is_error":true,"result":"model: synthetic retry 503"}'
   fi
 done
 `,
@@ -4221,10 +4349,16 @@ done
   }, 10_000);
   assert.equal(failedTurn.outcome, "failed", JSON.stringify(failedTurn));
   assert.ok(String(failedTurn.detail ?? "").includes("synthetic transient 502"), JSON.stringify(failedTurn));
+  const failNotice1 = db3.prepare(`SELECT n, ts FROM entries WHERE thread = ? AND n = ? AND author_kind = 'station'`).get(flowThread, failedTurn.about_n) as any;
+  assert.ok(failNotice1, `expected bound station notice for failedTurn: ${JSON.stringify(failedTurn)}`);
+  assert.equal(failedTurn.about_thread, flowThread);
+  assert.equal(failedTurn.about_n, failNotice1.n);
+  assert.equal(failedTurn.about_ts, failNotice1.ts);
   const pendingAfterFail = db3.prepare(`SELECT COUNT(*) AS c FROM deliveries WHERE session = ? AND delivered_at IS NULL`).get(flowKey) as any;
   assert.equal(pendingAfterFail.c, 0, "R5 P1-2: deliveries up to turn watermark MUST be marked delivered once prompt is written to runner");
 
-  // Now click retry (`POST /sessions/:key/retry`) -> MUST return 200 (NOT 409!) and launch mock claude call 2!
+  // Now click retry (`POST /sessions/:key/retry`) -> MUST return 200 (NOT 409!), launch mock claude call 2,
+  // create a real `kind='resume'` turn that fails with 503, and bind all 3 `about_*` fields unconditionally!
   const retryFlow = await adminCall(
     conn3,
     "POST",
@@ -4238,6 +4372,17 @@ done
       return readFileSync(mockClaudeLog, "utf8").includes("call=2");
     } catch { return false; }
   }, 10_000);
+  const failedResumeTurn = await until("retry created failed resume turn with bound about_*", () => {
+    const r = db3.prepare(`SELECT id, kind, outcome, detail, about_thread, about_n, about_ts FROM turns WHERE session_key = ? AND id != ? AND ended_at IS NOT NULL ORDER BY started_at DESC LIMIT 1`).get(flowKey, failedTurn.id) as any;
+    return r && r.outcome === "failed" && r.about_n != null ? r : null;
+  }, 10_000);
+  const retryNotice2 = db3.prepare(`SELECT n, ts FROM entries WHERE thread = ? AND n = ? AND author_kind = 'station'`).get(flowThread, failedResumeTurn.about_n) as any;
+  assert.ok(retryNotice2, `expected bound station notice for failedResumeTurn: ${JSON.stringify(failedResumeTurn)}`);
+  assert.equal(failedResumeTurn.kind, "resume", `expected kind='resume', got ${JSON.stringify(failedResumeTurn)}`);
+  assert.equal(failedResumeTurn.outcome, "failed", `expected outcome='failed', got ${JSON.stringify(failedResumeTurn)}`);
+  assert.equal(failedResumeTurn.about_thread, flowThread);
+  assert.equal(failedResumeTurn.about_n, retryNotice2.n);
+  assert.equal(failedResumeTurn.about_ts, retryNotice2.ts);
 
   db3.close();
   await conn3.close(0, "done");

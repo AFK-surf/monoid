@@ -712,12 +712,14 @@ test("W17A.2: Real Node Station <-> Pion Whole Station bidirectional SIGUSR2 han
   const runnerId = "claude-sess-bidi-1";
   const runnerSock = join(dataDir, "run", "runners", `${runnerId}.sock`);
   const runnerScript = join(dir, "live-agent.sh");
+  const exitGateFile = join(dir, "bidi-exit-gate");
   writeFileSync(
     runnerScript,
     `#!/bin/sh
 printf 'pre-node-output\\n'
 while [ ! -f ${JSON.stringify(gateFile)} ]; do sleep 0.05; done
 printf '你好世界-after-node-to-pion\\n'
+while [ ! -f ${JSON.stringify(exitGateFile)} ]; do sleep 0.05; done
 exit 0
 `,
   );
@@ -841,23 +843,83 @@ exit 0
   assert.equal(chatsResp.status, 200, chatsResp.body.toString("utf8"));
   assert.ok(chatsResp.body.toString("utf8").includes("NodeToPionChat"), "chat from Node missing after Pion takeover");
 
-  // Verify live runner survived Node -> Pion handover and `GET /sessions/sess-bidi-1` is readable!
+  // Verify live runner survived Node -> Pion handover unconditionally (zero `if (typeof ...)` guard!)
+  // and `GET /sessions/sess-bidi-1` is readable on Pion!
+  assert.equal(typeof runnerMeta.runner, "number", `expected numeric runner PID in metadata: ${JSON.stringify(runnerMeta)}`);
+  assert.ok(runnerMeta.runner > 1, `expected valid runner PID, got ${runnerMeta.runner}`);
+  assert.equal(isAlive(runnerMeta.runner), true, "live stillfail-runner must survive Node -> Pion SIGUSR2 handover");
   const sessResp = await adminRequest(pionConn, "GET", "/sessions/sess-bidi-1");
   assert.equal(sessResp.status, 200, sessResp.body.toString("utf8"));
   const sessJson = JSON.parse(sessResp.body.toString("utf8"));
   assert.equal(sessJson.session?.key, "sess-bidi-1", `expected sess-bidi-1 on Pion after Node -> Pion handover, got: ${JSON.stringify(sessJson)}`);
-  if (typeof runnerMeta.runner === "number") {
-    assert.equal(isAlive(runnerMeta.runner), true, "live stillfail-runner must survive Node -> Pion SIGUSR2 handover");
-  }
-  // Post a new message on Pion after Node -> Pion handover and verify it commits cleanly once (zero replay).
+
+  // Verify the surviving runner produces post-handover output AFTER `gateFile` with ZERO replay of
+  // already-ACKed `pre-node-output` bytes!
+  const runnerOutAfter = await new Promise<string>((resolve, reject) => {
+    const sock = createConnection(runnerSock);
+    let buf = "";
+    let collected = "";
+    const timer = setTimeout(() => {
+      sock.destroy();
+      reject(new Error(`timeout reading post-handover runner output (got: ${JSON.stringify(collected)})`));
+    }, 10_000);
+    sock.on("connect", () => {
+      sock.write('{"op":"attach"}\n');
+    });
+    sock.on("data", (chunk) => {
+      buf += chunk.toString("utf8");
+      let nl = buf.indexOf("\n");
+      while (nl >= 0) {
+        const line = buf.slice(0, nl).trim();
+        buf = buf.slice(nl + 1);
+        if (line) {
+          const msg = JSON.parse(line);
+          if (msg.op === "out" && msg.stream === "out" && typeof msg.data === "string") {
+            collected += Buffer.from(msg.data, "base64").toString("utf8");
+            if (collected.includes("你好世界-after-node-to-pion")) {
+              clearTimeout(timer);
+              sock.write('{"op":"leave"}\n');
+              sock.end();
+              resolve(collected);
+              return;
+            }
+          }
+        }
+        nl = buf.indexOf("\n");
+      }
+    });
+    sock.on("error", (e) => {
+      clearTimeout(timer);
+      reject(e);
+    });
+  });
+  assert.ok(runnerOutAfter.includes("你好世界-after-node-to-pion"), `expected post-handover runner output, got ${JSON.stringify(runnerOutAfter)}`);
+  assert.equal(runnerOutAfter.includes("pre-node-output"), false, `already-ACKed pre-handover output MUST NOT replay: ${JSON.stringify(runnerOutAfter)}`);
+
+  // Post a new message on Pion with an idempotency key and replay it to verify zero duplicate commit.
+  const bidiIdemKey = "idem-bidi-pion-1";
   const postOnPion = await adminRequest(
     pionConn,
     "POST",
     "/threads/101/messages",
-    [["content-type", "application/json"]],
+    [
+      ["content-type", "application/json"],
+      ["idempotency-key", bidiIdemKey],
+    ],
     JSON.stringify({ text: "bidi-work-on-pion-1" }),
   );
   assert.equal(postOnPion.status, 200, postOnPion.body.toString("utf8"));
+  const postOnPionDup = await adminRequest(
+    pionConn,
+    "POST",
+    "/threads/101/messages",
+    [
+      ["content-type", "application/json"],
+      ["idempotency-key", bidiIdemKey],
+    ],
+    JSON.stringify({ text: "bidi-work-on-pion-1" }),
+  );
+  assert.equal(postOnPionDup.status, 200, postOnPionDup.body.toString("utf8"));
   pionConn.close(0, "done-pion");
 
   // --- Handover 2: Pion -> Node Rollback (`SIGUSR2`) ---
@@ -893,6 +955,7 @@ exit 0
   assert.equal(pionMsgCount.c, 1, `expected post-handover message committed exactly once across roundtrip, got ${pionMsgCount.c}`);
   dbAfter.close();
 
+  writeFileSync(exitGateFile, "bye\n");
   launcher.kill("SIGTERM");
   await until("bidi launcher exit", () => launcher.exitCode !== null || launcher.signalCode !== null);
 });

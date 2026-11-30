@@ -494,9 +494,73 @@ pub fn read_local_file_get_chunk_under(
   rel : String,
   offset : Int64,
   chunk_size : Int64 = SESSIONS_REMOTE_FILE_CHUNK,
+  whole : Bool = false,
 ) -> Result[base_codec::Json, String] {
   if root.length() == 0 || rel.length() == 0 {
     return Err("fileGet root or rel is empty")
+  }
+  if whole {
+    let f = match station_sys::file_open_ro_under_nofollow(root, rel) {
+      Ok(ro) => ro
+      Err(-5) => return Err("only regular files can be transferred")
+      Err(-2) => return Err("file not found")
+      Err(-4) => return Err("only regular files can be transferred")
+      Err(rc) => return Err("failed to open file: " + rc.to_string())
+    }
+    let size = f.size
+    if size > SESSIONS_REMOTE_MAX_FILE {
+      let _ = f.close()
+      return Err("file limit exceeded")
+    }
+    if offset < 0L || offset > size {
+      let _ = f.close()
+      return Err("offset past end")
+    }
+    let chunks : Array[Bytes] = []
+    let mut cur = offset
+    let mut total_read = 0L
+    while cur < size {
+      let rem = size - cur
+      let step = if rem > SESSIONS_REMOTE_FILE_CHUNK { SESSIONS_REMOTE_FILE_CHUNK } else { rem }
+      match f.pread(cur, step) {
+        Ok(b) => {
+          if b.length() == 0 {
+            break
+          }
+          chunks.push(b)
+          cur = cur + b.length().to_int64()
+          total_read = total_read + b.length().to_int64()
+        }
+        Err(rc) => {
+          let _ = f.close()
+          return Err("file read failed: " + rc.to_string())
+        }
+      }
+    }
+    let _ = f.close()
+    let all_bytes = if chunks.length() == 0 {
+      Bytes::new(0)
+    } else if chunks.length() == 1 {
+      chunks[0]
+    } else {
+      let out = Bytes::new(total_read.to_int())
+      let mut pos = 0
+      for ci in 0..<chunks.length() {
+        let c = chunks[ci]
+        for j in 0..<c.length() {
+          out[pos + j] = c[j]
+        }
+        pos = pos + c.length()
+      }
+      out
+    }
+    return Ok(
+      base_codec::json_obj([
+        ("data", base_codec::json_str(base64::encode(all_bytes))),
+        ("size", base_codec::json_int64(size)),
+        ("eof", base_codec::json_bool(true)),
+      ]),
+    )
   }
   read_local_file_get_chunk_with(
     fn(off : Int64, max_len : Int64) -> Result[(Int64, Bytes), String] {
@@ -537,6 +601,49 @@ pub fn read_local_file_get_chunk_under(
   )
 }
 
+/// Injectable `filePut` chunk writer aligned 1:1 with `station/src/jobs/remote.ts:64, 1405-1413`:
+/// - Enforces `SESSIONS_REMOTE_FILE_CHUNK` (256 KiB) and `SESSIONS_REMOTE_MAX_FILE` (1 GiB).
+/// - On `is_final == true`, ALWAYS passes `truncate_to = Some(offset + chunk_len)` (even when `chunk_len == 0`)
+///   so overwriting a longer file truncates the old tail cleanly.
+/// - Propagates `write_at` and `sync_file` errors directly to the RPC response (never silently ignored).
+pub fn execute_file_put_chunk_with(
+  offset : Int64,
+  chunk_bytes : Bytes,
+  is_final : Bool,
+  exists : Bool,
+  cur_size : Int64,
+  write_at_fn : (Int64, Bytes, Bool, Option[Int64], Option[Int64], Bool) -> Result[(Int64, Bool), Int],
+  sync_fn : () -> Result[Unit, Int],
+) -> Result[(Int64, Bool), String] {
+  if offset < 0L {
+    return Err("offset is required")
+  }
+  let chunk_len = chunk_bytes.length().to_int64()
+  if chunk_len > SESSIONS_REMOTE_FILE_CHUNK || offset > SESSIONS_REMOTE_MAX_FILE || offset + chunk_len > SESSIONS_REMOTE_MAX_FILE {
+    return Err("file limit exceeded")
+  }
+  if offset > cur_size {
+    return Err("file offset leaves a gap")
+  }
+  let truncate_opt : Option[Int64] = if is_final { Some(offset + chunk_len) } else { None }
+  let at_least_opt : Option[Int64] = if offset > 0L { Some(offset) } else { None }
+  if chunk_len > 0L || !exists || is_final {
+    match write_at_fn(offset, chunk_bytes, !exists, at_least_opt, truncate_opt, is_final) {
+      Ok((_, true)) => return Err("file offset leaves a gap")
+      Ok(_) => ()
+      Err(-5) => return Err("only regular files can be transferred")
+      Err(rc) => return Err("failed to write filePut chunk (" + rc.to_string() + ")")
+    }
+  }
+  if is_final {
+    match sync_fn() {
+      Ok(_) => ()
+      Err(rc) => return Err("failed to sync filePut target (" + rc.to_string() + ")")
+    }
+  }
+  Ok((chunk_len, is_final))
+}
+
 /// Exact runner ID matcher: matches `dr_id == rid` OR `^<rid>-\d+$` (digits only after `-`),
 /// preventing `claude-abc` from ever matching `claude-abc-def`!
 pub fn runner_id_matches_exact(dr_id : String, rid : String) -> Bool {
@@ -558,8 +665,10 @@ pub fn runner_id_matches_exact(dr_id : String, rid : String) -> Bool {
   true
 }
 
-/// Select the newest verified, unclaimed, non-PTY runner matching `wanted_runner_id` (if non-empty)
-/// or `^<rid>(-\d+)?$` with exact `cwd` match and `liveRunner` birth-time verification.
+/// Select a verified, unclaimed, non-PTY runner matching `^<rid>(-\d+)?$` (and `wanted_runner_id` if
+/// non-empty — even an explicit snapshot ID MUST still satisfy `runner_id_matches_exact(dr.id, rid)`!)
+/// with exact `cwd` match and fail-closed birth-time verification.
+/// When `wanted_runner_id` is empty and multiple verified candidates exist, refuses ambiguity (`None`).
 fn select_best_matching_runner(
   disk_runners : Array[station_drivers::RunnerInfo],
   rid : String,
@@ -568,18 +677,19 @@ fn select_best_matching_runner(
   self_pid : Int,
   claimed_ids : Map[String, Bool],
 ) -> Option[station_drivers::RunnerInfo] {
+  let self_pgid = station_sys::getpgrp()
   let mut best : Option[station_drivers::RunnerInfo] = None
+  let mut match_count = 0
   for ri in 0..<disk_runners.length() {
     let dr = disk_runners[ri]
     if dr.pty || claimed_ids.contains(dr.id) {
       continue
     }
-    let id_ok = if wanted_runner_id.length() > 0 {
-      dr.id == wanted_runner_id
-    } else {
-      runner_id_matches_exact(dr.id, rid)
+    // Always enforce exact session-bound runner prefix even when snapshot supplies `wanted_runner_id`!
+    if !runner_id_matches_exact(dr.id, rid) {
+      continue
     }
-    if !id_ok {
+    if wanted_runner_id.length() > 0 && dr.id != wanted_runner_id {
       continue
     }
     let cwd_ok = match dr.cwd {
@@ -593,7 +703,7 @@ fn select_best_matching_runner(
       dr.runner_pid,
       dr.started_at,
       self_pid,
-      self_pid,
+      self_pgid,
       fn(p : Int) -> Int { station_sys::proc_kill(p, 0, false) },
       station_sys::proc_start_time_ms,
     ) {
@@ -602,20 +712,101 @@ fn select_best_matching_runner(
     if station_sys::lstat_raw(dr.socket) is None {
       continue
     }
-    match best {
-      None => best = Some(dr)
-      Some(prev) => {
-        if dr.started_at > prev.started_at {
-          best = Some(dr)
-        }
-      }
+    match_count = match_count + 1
+    if wanted_runner_id.length() == 0 && match_count > 1 {
+      // Ambiguous unclaimed live runners for the same session without an explicit snapshot ID: refuse!
+      return None
     }
+    best = Some(dr)
   }
   best
 }
 
+/// Decoded cross-engine driver snapshot from `handover.json` `snap.agent` (handles both
+/// Node `CodexSnapshot` `{ runtime: "codex", threadId, profile, busy, turnId, live, host: { runner, key, ... } }`
+/// and single-process driver snapshots `{ runtime, id, runner, turn, live }`).
+pub struct DecodedDriverSnapshot {
+  pub wanted_runner : String
+  pub runtime_sid : String
+  pub init_turn : base_codec::Json
+  pub init_live : base_codec::Json
+  pub codex_profile : String
+  pub codex_host_key : String
+}
+
+pub fn decode_handover_driver_snapshot(
+  sa : base_codec::Json,
+  runtime_str : String,
+) -> DecodedDriverSnapshot {
+  let sa_rt = sh_json_str(sa, "runtime")
+  let is_cx = runtime_str == "codex" || sa_rt == "codex"
+  if is_cx {
+    let tid_raw = sh_json_str(sa, "threadId")
+    let rsid = if tid_raw.length() > 0 { tid_raw } else { sh_json_str(sa, "id") }
+    let mut wanted_runner = ""
+    let mut host_key = ""
+    match base_codec::json_get(sa, "host") {
+      Some(base_codec::Json::Obj(hentries)) => {
+        let hj = base_codec::Json::Obj(hentries)
+        wanted_runner = sh_json_str(hj, "runner")
+        host_key = sh_json_str(hj, "key")
+      }
+      _ => ()
+    }
+    if wanted_runner.length() == 0 {
+      wanted_runner = sh_json_str(sa, "runner")
+    }
+    let profile = sh_json_str(sa, "profile")
+    let live = match base_codec::json_get(sa, "live") {
+      Some(base_codec::Json::Obj(lentries)) => base_codec::Json::Obj(lentries)
+      _ => base_codec::json_obj([("open", base_codec::json_arr([])), ("phase", base_codec::json_null())])
+    }
+    let turn = match base_codec::json_get(sa, "turn") {
+      Some(base_codec::Json::Obj(tentries)) => base_codec::Json::Obj(tentries)
+      _ => {
+        let busy = sh_json_bool(sa, "busy")
+        base_codec::json_obj([
+          ("busy", base_codec::json_bool(busy)),
+          ("aborting", base_codec::json_bool(false)),
+          ("authFailure", base_codec::json_null()),
+        ])
+      }
+    }
+    return DecodedDriverSnapshot::{
+      wanted_runner: wanted_runner,
+      runtime_sid: rsid,
+      init_turn: turn,
+      init_live: live,
+      codex_profile: profile,
+      codex_host_key: if host_key.length() > 0 { host_key } else { profile },
+    }
+  }
+  let wanted_runner = sh_json_str(sa, "runner")
+  let rsid = sh_json_str(sa, "id")
+  let turn = match base_codec::json_get(sa, "turn") {
+    Some(tv) => tv
+    None => base_codec::json_null()
+  }
+  let live = match base_codec::json_get(sa, "live") {
+    Some(lv) => lv
+    None => base_codec::json_null()
+  }
+  DecodedDriverSnapshot::{
+    wanted_runner: wanted_runner,
+    runtime_sid: rsid,
+    init_turn: turn,
+    init_live: live,
+    codex_profile: "",
+    codex_host_key: "",
+  }
+}
+
 /// Translate worker's local numeric `snap.agent` handle into a cross-engine Node-compatible driver
-/// snapshot object (`{ runtime, id, runner, turn, live }`), or `null` when no agent is held.
+/// snapshot object:
+/// - For Codex: Node `CodexSnapshot` (`{ runtime: "codex", threadId, profile, busy, turnId, live, host }`),
+///   reading per-thread live state from the worker's frozen `threads` map (`agents.pion:853`).
+/// - For other runtimes: `{ runtime, id, runner, turn, live }`.
+/// Returns `null` when no agent is held.
 pub fn build_handover_driver_snapshot(
   snap_j : base_codec::Json,
   rm_opt : Option[RegisteredRunnerMeta],
@@ -629,39 +820,89 @@ pub fn build_handover_driver_snapshot(
   }
   let driver_agent = match (has_worker_agent, rm_opt) {
     (true, Some(rm)) => {
-      let has_turn = match base_codec::json_get(snap_j, "turn") {
-        Some(base_codec::Json::Obj(_)) => true
-        _ => false
+      let (has_turn, turn_id_j) = match base_codec::json_get(snap_j, "turn") {
+        Some(base_codec::Json::Obj(tentries)) => {
+          let tj = base_codec::Json::Obj(tentries)
+          let tid_j = match base_codec::json_get(tj, "id") {
+            Some(base_codec::Json::Str(s)) if s.length() > 0 => base_codec::json_str(s)
+            _ => base_codec::json_null()
+          }
+          (true, tid_j)
+        }
+        _ => (false, base_codec::json_null())
       }
-      let turn_j = match frozen_opt {
-        Some(fj) => match base_codec::json_get(fj, "turn") {
-          Some(base_codec::Json::Obj(entries)) => base_codec::Json::Obj(entries)
-          _ => base_codec::json_obj([
+      if rm.runtime == "codex" {
+        let default_live = base_codec::json_obj([
+          ("open", base_codec::json_arr([])),
+          ("phase", base_codec::json_null()),
+        ])
+        let live_j = match frozen_opt {
+          Some(fj) => match base_codec::json_get(fj, "threads") {
+            Some(base_codec::Json::Obj(th_entries)) => {
+              let th_map = base_codec::Json::Obj(th_entries)
+              if runtime_sid.length() > 0 {
+                match base_codec::json_get(th_map, runtime_sid) {
+                  Some(base_codec::Json::Obj(lv_entries)) => base_codec::Json::Obj(lv_entries)
+                  _ => default_live
+                }
+              } else {
+                default_live
+              }
+            }
+            _ => match base_codec::json_get(fj, "live") {
+              Some(base_codec::Json::Obj(lv_entries)) => base_codec::Json::Obj(lv_entries)
+              _ => default_live
+            }
+          }
+          None => default_live
+        }
+        let host_j = base_codec::json_obj([
+          ("runner", base_codec::json_str(rm.runner_id)),
+          ("signature", base_codec::json_str("")),
+          ("nextId", base_codec::json_int(1)),
+          ("ready", base_codec::json_bool(true)),
+          ("key", base_codec::json_str(rm.profile_id)),
+        ])
+        base_codec::json_obj([
+          ("runtime", base_codec::json_str("codex")),
+          ("threadId", base_codec::json_str(runtime_sid)),
+          ("profile", base_codec::json_str(rm.profile_id)),
+          ("busy", base_codec::json_bool(has_turn)),
+          ("turnId", turn_id_j),
+          ("live", live_j),
+          ("host", host_j),
+        ])
+      } else {
+        let turn_j = match frozen_opt {
+          Some(fj) => match base_codec::json_get(fj, "turn") {
+            Some(base_codec::Json::Obj(entries)) => base_codec::Json::Obj(entries)
+            _ => base_codec::json_obj([
+              ("busy", base_codec::json_bool(has_turn)),
+              ("aborting", base_codec::json_bool(false)),
+              ("authFailure", base_codec::json_null()),
+            ])
+          }
+          None => base_codec::json_obj([
             ("busy", base_codec::json_bool(has_turn)),
             ("aborting", base_codec::json_bool(false)),
             ("authFailure", base_codec::json_null()),
           ])
         }
-        None => base_codec::json_obj([
-          ("busy", base_codec::json_bool(has_turn)),
-          ("aborting", base_codec::json_bool(false)),
-          ("authFailure", base_codec::json_null()),
-        ])
-      }
-      let live_j = match frozen_opt {
-        Some(fj) => match base_codec::json_get(fj, "live") {
-          Some(lv) => lv
+        let live_j = match frozen_opt {
+          Some(fj) => match base_codec::json_get(fj, "live") {
+            Some(lv) => lv
+            None => base_codec::json_null()
+          }
           None => base_codec::json_null()
         }
-        None => base_codec::json_null()
+        base_codec::json_obj([
+          ("runtime", base_codec::json_str(rm.runtime)),
+          ("id", base_codec::json_str(runtime_sid)),
+          ("runner", base_codec::json_str(rm.runner_id)),
+          ("turn", turn_j),
+          ("live", live_j),
+        ])
       }
-      base_codec::json_obj([
-        ("runtime", base_codec::json_str(rm.runtime)),
-        ("id", base_codec::json_str(runtime_sid)),
-        ("runner", base_codec::json_str(rm.runner_id)),
-        ("turn", turn_j),
-        ("live", live_j),
-      ])
     }
     _ => base_codec::json_null()
   }
@@ -770,22 +1011,9 @@ fn words_find_sub(hay : String, needle : String) -> Option[Int] {
 }
 
 fn words_failure_of(msg : String) -> String {
-  let lo = words_ascii_lower(msg)
-  if lo.contains("unauthorized") || lo.contains("invalid api key") || lo.contains("authentication") || lo.contains("not logged in") || lo.contains("401") {
-    "auth"
-  } else if lo.contains("rate limit") || lo.contains("too many requests") || lo.contains("429") || lo.contains("quota") {
-    "rate_limit"
-  } else if lo.contains("overloaded") || lo.contains("529") || lo.contains("capacity") {
-    "overloaded"
-  } else if lo.contains("econnrefused") || lo.contains("etimedout") || lo.contains("enotfound") || lo.contains("network") || lo.contains("fetch failed") {
-    "network"
-  } else if lo.contains("blocked") || lo.contains("forbidden") || lo.contains("403") {
-    "blocked"
-  } else if lo.contains("refused") {
-    "refused"
-  } else {
-    "other"
-  }
+  station_drivers::failure_reason_to_str(
+    station_drivers::failure_of(msg, station_drivers::FailureWords::empty()),
+  )
 }
 
 fn words_failure_label(lang : station_ops::Lang, reason : String) -> String {
@@ -799,60 +1027,191 @@ fn words_failure_label(lang : station_ops::Lang, reason : String) -> String {
   station_ops::tr(lang, "station.failure." + mapped)
 }
 
-fn words_model_limit_of(msg : String) -> Option[String] {
-  let lo = words_ascii_lower(msg)
-  let markers = ["usage limit for ", "rate limit for "]
-  for mi in 0..<markers.length() {
-    let mk = markers[mi]
-    match words_find_sub(lo, mk) {
-      Some(idx) => {
-        let start = idx + mk.length()
-        if start < msg.length() {
-          let rest = station_connects::str_slice(msg, start, msg.length()).trim()
-          let rb = rest.to_bytes()
-          let mut end = rb.length()
-          for i in 0..<rb.length() {
-            let c = rb[i].to_int() & 0xFF
-            if c == 10 || c == 13 || c == 46 || c == 44 || c == 59 {
-              end = i
-              break
-            }
-          }
-          let name = station_connects::str_slice(rest, 0, end).trim()
-          if name.length() > 0 {
-            return Some(name)
-          }
+fn is_ascii_word_byte(c : Int) -> Bool {
+  (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95
+}
+
+fn is_model_limit_char(c : Int) -> Bool {
+  is_ascii_word_byte(c) || c == 46 || c == 45 || c == 32
+}
+
+/// Exclude account-level limits (`/\b(?:usage|session|weekly|daily|monthly|spend|rate|\d+[- ]hour)\b/i`),
+/// matching `station/src/agents/runtime.ts:232`.
+fn is_account_level_limit_name(name : String) -> Bool {
+  let lo = words_ascii_lower(name)
+  let b = lo.to_bytes()
+  let n = b.length()
+  let mut i = 0
+  while i < n {
+    if !is_ascii_word_byte(b[i].to_int() & 0xFF) {
+      i = i + 1
+      continue
+    }
+    let start = i
+    while i < n && is_ascii_word_byte(b[i].to_int() & 0xFF) {
+      i = i + 1
+    }
+    let tok = station_connects::str_slice(lo, start, i)
+    if tok == "usage" || tok == "session" || tok == "weekly" || tok == "daily" || tok == "monthly" || tok == "spend" || tok == "rate" {
+      return true
+    }
+    // Match `\d+[- ]hour`
+    let mut all_digits = tok.length() > 0
+    for di in start..<i {
+      let dc = b[di].to_int() & 0xFF
+      if dc < 48 || dc > 57 {
+        all_digits = false
+        break
+      }
+    }
+    if all_digits && i + 5 <= n {
+      let sep = b[i].to_int() & 0xFF
+      if (sep == 45 || sep == 32) && station_connects::str_slice(lo, i + 1, i + 5) == "hour" {
+        let after = i + 5
+        if after == n || !is_ascii_word_byte(b[after].to_int() & 0xFF) {
+          return true
         }
       }
-      None => ()
+    }
+  }
+  false
+}
+
+/// 1:1 port of `station/src/agents/runtime.ts:228-232`:
+/// `/\b(?:reached|hit) your ([\w.\- ]+?) limit\b/i`, excluding `ACCOUNT_LIMIT`.
+pub fn words_model_limit_of(msg : String) -> Option[String] {
+  let lo = words_ascii_lower(msg)
+  let lb = lo.to_bytes()
+  let n = lb.length()
+  let prefixes = ["reached your ", "hit your "]
+  for pi in 0..<prefixes.length() {
+    let pfx = prefixes[pi]
+    let plen = pfx.length()
+    let mut pos = 0
+    while pos + plen <= n {
+      let sub = station_connects::str_slice(lo, pos, n)
+      match words_find_sub(sub, pfx) {
+        None => break
+        Some(rel) => {
+          let idx = pos + rel
+          let left_ok = idx == 0 || !is_ascii_word_byte(lb[idx - 1].to_int() & 0xFF)
+          if left_ok {
+            let cap_start = idx + plen
+            let mut cur = cap_start
+            while cur < n && is_model_limit_char(lb[cur].to_int() & 0xFF) {
+              // Check for non-greedy ` limit\b` starting at `cur`
+              if cur > cap_start && cur + 6 <= n && station_connects::str_slice(lo, cur, cur + 6) == " limit" {
+                let after = cur + 6
+                if after == n || !is_ascii_word_byte(lb[after].to_int() & 0xFF) {
+                  let candidate = station_connects::str_slice(msg, cap_start, cur).trim()
+                  if candidate.length() > 0 && !is_account_level_limit_name(candidate) {
+                    return Some(candidate)
+                  }
+                  break
+                }
+              }
+              cur = cur + 1
+            }
+          }
+          pos = idx + 1
+        }
+      }
     }
   }
   None
 }
 
 fn words_runtime_label(rt : String) -> String {
-  if rt == "claude" {
-    "Claude Code"
-  } else if rt == "codex" {
-    "Codex"
-  } else if rt == "dsh" {
-    "DeepSeek Harness"
-  } else if rt == "cursor" {
-    "Cursor"
-  } else if rt == "copilot" {
-    "GitHub Copilot"
-  } else if rt == "agy" {
-    "Antigravity"
-  } else if rt == "grok" {
-    "Grok"
-  } else if rt == "devin" {
-    "Devin"
-  } else if rt == "hermes" {
-    "Hermes"
-  } else if rt == "pi" {
-    "Pi"
-  } else {
-    rt
+  match station_drivers::runtime_kind_from_str(rt) {
+    Some(k) => station_drivers::runtime_label(k)
+    None => rt
+  }
+}
+
+/// Query persisted per-person/session progress reminder preferences from `progress_prefs`
+/// (1:1 with `station/src/store/store.ts:1497-1514` `progressOf`).
+pub fn query_session_progress_prefs(
+  sdb : station_store::Store,
+  session_key : String,
+  home_ws : String,
+) -> (Int, String) {
+  let def_min = 15
+  let def_str = "remind"
+  let row = match sdb.get_session(session_key) {
+    Ok(Some(r)) => r
+    _ => return (def_min, def_str)
+  }
+  let ws = match row.ws {
+    Some(w) if w.length() > 0 => w
+    _ => home_ws
+  }
+  let mut json_opt : Option[String] = None
+  let mut creator_sub : Option[String] = None
+  let mut creator_email_lower = ""
+  match sdb.db.first(
+    "SELECT sub, email_lower FROM session_creators WHERE session_key = ?1 LIMIT 1",
+    [base_codec::json_str(session_key)],
+  ) {
+    Ok(Some(cr)) => {
+      match cr.get("sub") {
+        Some(base_codec::Json::Str(s)) if s.length() > 0 => creator_sub = Some(s)
+        _ => ()
+      }
+      match cr.get("email_lower") {
+        Some(base_codec::Json::Str(e)) if e.length() > 0 => creator_email_lower = e
+        _ => ()
+      }
+    }
+    _ => ()
+  }
+  match creator_sub {
+    Some(sub) => {
+      match sdb.db.first(
+        "SELECT json FROM progress_prefs WHERE ws = ?1 AND sub = ?2 LIMIT 1",
+        [base_codec::json_str(ws), base_codec::json_str(sub)],
+      ) {
+        Ok(Some(pr)) => match pr.get("json") {
+          Some(base_codec::Json::Str(j)) => json_opt = Some(j)
+          _ => ()
+        }
+        _ => ()
+      }
+    }
+    None => {
+      let of_email = if creator_email_lower.length() > 0 {
+        creator_email_lower
+      } else {
+        match row.created_by {
+          Some(cb) => words_ascii_lower(cb.trim())
+          None => ""
+        }
+      }
+      if of_email.length() > 0 {
+        match sdb.db.all(
+          "SELECT json FROM progress_prefs WHERE ws = ?1 AND email = ?2 LIMIT 2",
+          [base_codec::json_str(ws), base_codec::json_str(of_email)],
+        ) {
+          Ok(found) if found.length() == 1 => match found[0].get("json") {
+            Some(base_codec::Json::Str(j)) => json_opt = Some(j)
+            _ => ()
+          }
+          _ => ()
+        }
+      }
+    }
+  }
+  match json_opt {
+    Some(raw) => match base_codec::json_parse(raw) {
+      base_codec::JsonParseResult::Ok(j) => {
+        let mins_raw = sh_json_int(j, "minutes", def_min)
+        let mins = if mins_raw < 5 { 5 } else if mins_raw > 1440 { 1440 } else { mins_raw }
+        let strength_raw = sh_json_str(j, "strength", def_str)
+        let strength = if strength_raw == "require" { "require" } else { "remind" }
+        (mins, strength)
+      }
+      _ => (def_min, def_str)
+    }
+    None => (def_min, def_str)
   }
 }
 
@@ -1173,10 +1532,11 @@ pub struct NoticeTarget {
 
 /// Query the active thread target for `node.notice`, 1:1 aligned with `station/src/store/store.ts:3324`
 /// (`latestThread`), restricted to active memberships (`ts.left_at IS NULL`).
+/// Returns `Result[Option[NoticeTarget], String]` so SQLite errors are NEVER conflated with "no target"!
 pub fn query_active_notice_target(
   sdb : station_store::Store,
   session_key : String,
-) -> Option[NoticeTarget] {
+) -> Result[Option[NoticeTarget], String] {
   match sdb.db.first(
     "SELECT t.id AS id, t.surface AS surface, t.channel AS channel, t.thread_ts AS thread_ts, ts.connect AS connect FROM thread_sessions ts JOIN threads t ON t.id = ts.thread WHERE ts.session = ?1 AND ts.left_at IS NULL ORDER BY (SELECT d.rowid FROM deliveries d WHERE d.session = ts.session AND d.thread = ts.thread ORDER BY d.rowid DESC LIMIT 1) DESC, ts.joined_at DESC, ts.rowid DESC LIMIT 1",
     [base_codec::json_str(session_key)],
@@ -1187,32 +1547,35 @@ pub fn query_active_notice_target(
         _ => 0L
       }
       if tid > 0L {
-        Some(
-          NoticeTarget::{
-            tid: tid,
-            surface: match r.get("surface") {
-              Some(base_codec::Json::Str(s)) => s
-              _ => "stillfail"
+        Ok(
+          Some(
+            NoticeTarget::{
+              tid: tid,
+              surface: match r.get("surface") {
+                Some(base_codec::Json::Str(s)) => s
+                _ => "stillfail"
+              },
+              channel: match r.get("channel") {
+                Some(base_codec::Json::Str(s)) => s
+                _ => ""
+              },
+              thread_ts: match r.get("thread_ts") {
+                Some(base_codec::Json::Str(s)) => s
+                _ => ""
+              },
+              connect_id: match r.get("connect") {
+                Some(base_codec::Json::Str(s)) => s
+                _ => ""
+              },
             },
-            channel: match r.get("channel") {
-              Some(base_codec::Json::Str(s)) => s
-              _ => ""
-            },
-            thread_ts: match r.get("thread_ts") {
-              Some(base_codec::Json::Str(s)) => s
-              _ => ""
-            },
-            connect_id: match r.get("connect") {
-              Some(base_codec::Json::Str(s)) => s
-              _ => ""
-            },
-          },
+          ),
         )
       } else {
-        None
+        Ok(None)
       }
     }
-    _ => None
+    Ok(None) => Ok(None)
+    Err(e) => Err(e.message)
   }
 }
 
@@ -1249,15 +1612,109 @@ pub fn smoke_sessions_host_notice_sqlite() -> Result[Unit, String] {
     }
   }
   let res = match query_active_notice_target(sdb, "s-notice-1") {
-    Some(t) => if t.tid == 1L && t.channel == "C1" && t.connect_id == "conn-slack-1" {
+    Ok(Some(t)) => if t.tid == 1L && t.channel == "C1" && t.connect_id == "conn-slack-1" {
       Ok(())
     } else {
       Err("expected thread 1 (conn-slack-1), got tid=" + t.tid.to_string() + " connect=" + t.connect_id)
     }
-    None => Err("expected thread 1, got None")
+    Ok(None) => Err("expected thread 1, got None")
+    Err(e) => Err("unexpected SQLite error: " + e)
+  }
+  match res {
+    Err(e) => {
+      sdb.close()
+      return Err(e)
+    }
+    Ok(_) => ()
+  }
+  // 2. W3-A2 R4: Verify stable-key cursor pagination covers ALL 513 open turns & 513 running sessions (zero 512 truncation)!
+  let seed_513 = sdb.db.tx(fn(txdb : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    for i in 0..<513 {
+      let skey = "sess-p513-" + i.to_string()
+      let tid = "turn-p513-" + i.to_string()
+      match txdb.run(
+        "INSERT INTO sessions (key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at, running, ws) VALUES (?1, 'chat', 'chat', 'claude', 'default', '/tmp', ?2, 100, 100, 1, 'ws-1')",
+        [base_codec::json_str(skey), base_codec::json_str("tok-p513-" + i.to_string())],
+      ) {
+        Ok(_) => ()
+        Err(e) => return Err(e)
+      }
+      match txdb.run(
+        "INSERT INTO turns (id, session_key, kind, started_at, profile) VALUES (?1, ?2, 'turn', 100, 'default')",
+        [base_codec::json_str(tid), base_codec::json_str(skey)],
+      ) {
+        Ok(_) => ()
+        Err(e) => return Err(e)
+      }
+    }
+    Ok(())
+  })
+  match seed_513 {
+    Err(e) => {
+      sdb.close()
+      return Err("seed 513 failed: " + e.message)
+    }
+    Ok(_) => ()
+  }
+  match query_all_open_turn_sessions(sdb.db) {
+    Ok(v) if v.length() == 513 => ()
+    Ok(v) => {
+      sdb.close()
+      return Err("expected 513 open turns, got " + v.length().to_string())
+    }
+    Err(e) => {
+      sdb.close()
+      return Err("query_all_open_turn_sessions failed: " + e)
+    }
+  }
+  match query_all_running_sessions(sdb.db) {
+    Ok(v) if v.length() == 513 => ()
+    Ok(v) => {
+      sdb.close()
+      return Err("expected 513 running sessions, got " + v.length().to_string())
+    }
+    Err(e) => {
+      sdb.close()
+      return Err("query_all_running_sessions failed: " + e)
+    }
+  }
+  // 3. W3-A2 R4: Verify `progress_prefs` custom interval (10m) & `"require"` strength lookup!
+  let _ = sdb.db.exec("INSERT INTO sessions (key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at, ws, created_by) VALUES ('s-prog', 'chat', 'chat', 'claude', 'default', '/tmp', 'tok-p', 100, 100, 'ws-1', 'lin@example.com')")
+  let _ = sdb.db.exec("INSERT INTO progress_prefs (ws, sub, email, json) VALUES ('ws-1', 'sub-1', 'lin@example.com', '{\"minutes\":10,\"strength\":\"require\"}')")
+  let (pmin, pstr) = query_session_progress_prefs(sdb, "s-prog", "ws-1")
+  if pmin != 10 || pstr != "require" {
+    sdb.close()
+    return Err("expected progress_prefs (10, require), got (" + pmin.to_string() + ", " + pstr + ")")
   }
   sdb.close()
-  res
+  // 4. W3-A2 R4: Verify `whole: true` `read_local_file_get_chunk_under` reads >256 KiB (300 KiB) completely!
+  let tmp_root = "/tmp/sf-w3a2r4-fg-" + host_shim::wall_ms().to_string()
+  let _ = station_sys::mkdir_p(tmp_root)
+  let big_len = 300 * 1024
+  let big_buf = Bytes::new(big_len)
+  for bi in 0..<big_len {
+    big_buf[bi] = ((bi % 251) + 1).to_byte()
+  }
+  let big_path = tmp_root + "/big.bin"
+  if !station_sys::write_file_atomic(big_path, big_buf) {
+    let _ = station_sys::rmdir(tmp_root)
+    return Err("write 300KiB test file failed")
+  }
+  let fg_res = read_local_file_get_chunk_under(tmp_root, "big.bin", 0L, whole=true)
+  let _ = station_sys::unlink(big_path)
+  let _ = station_sys::rmdir(tmp_root)
+  match fg_res {
+    Ok(j) => {
+      if sh_json_i64(j, "size", 0L) != big_len.to_int64() || !sh_json_bool(j, "eof") {
+        return Err("whole fileGet size/eof mismatch")
+      }
+      match base64::decode(sh_json_str(j, "data")) {
+        Ok(dec) if dec.length() == big_len && dec[big_len - 1] == big_buf[big_len - 1] => Ok(())
+        _ => Err("whole fileGet truncated or corrupted 300KiB payload")
+      }
+    }
+    Err(e) => Err("whole fileGet failed: " + e)
+  }
 }
 
 /// Fail-closed `node.notice` planner:
@@ -1443,7 +1900,8 @@ pub fn run_sessions_host_pool_bulk_job(job : station_pool::Job) -> Option[statio
     let root = sh_json_str(parsed, "root")
     let rel = sh_json_str(parsed, "rel")
     let offset = sh_json_i64(parsed, "offset", 0L)
-    match read_local_file_get_chunk_under(root, rel, offset) {
+    let whole = sh_json_bool(parsed, "whole")
+    match read_local_file_get_chunk_under(root, rel, offset, whole=whole) {
       Ok(j) => return Some(station_pool::Done::{ id: job.id, ok: true, body: base_codec::json_stringify(j) })
       Err(e) => return Some(station_pool::Done::failed(job.id, e))
     }
@@ -1920,6 +2378,20 @@ struct PendingMcpStateWrite {
   rpc_id : base_codec::Json
 }
 
+/// Strict state machine for Codex / ACP cold-open protocol handshakes (`initialize` -> `thread/start` | `session/new`).
+/// Error branches transition to `Failed(reason)` (NEVER `Ready`) so late prompts fail fast.
+pub enum HandshakeState {
+  Ready
+  WaitInit
+  WaitOpen
+  Failed(String)
+}
+
+struct PendingHandshake {
+  deadline_ms : Int64
+  on_timeout : () -> Unit
+}
+
 /// Tracks an async `stillfail-runner` spawn initiated by `node.open` in `EventDomain::SessionsWorker`.
 struct PendingHostedRunnerSpawn {
   actor_key : String
@@ -1930,6 +2402,7 @@ struct PendingHostedRunnerSpawn {
   model : Option[String]
   runtime_sid : String
   instructions : String
+  handshake_params_json : Option[String]
   runners_dir : String
   runner_id : String
   child : station_sys::ChildProcess
@@ -2019,6 +2492,7 @@ pub struct WholeSessionsHostBridge {
   job_procs_by_id : Map[String, HostedJobProc]
   mut next_job_ev_local : Int64
   pending_runner_spawns : Map[Int64, PendingHostedRunnerSpawn]
+  pending_handshakes : Map[Int, PendingHandshake]
   registered_runners : Map[String, RegisteredRunnerMeta]
   claimed_runner_ids : Map[String, Bool]
   mut next_runner_spawn_local : Int64
@@ -2095,6 +2569,7 @@ pub fn WholeSessionsHostBridge::new(
     job_procs_by_id: Map::new(),
     next_job_ev_local: 1L,
     pending_runner_spawns: Map::new(),
+    pending_handshakes: Map::new(),
     registered_runners: Map::new(),
     claimed_runner_ids: Map::new(),
     next_runner_spawn_local: 100L,
@@ -2469,6 +2944,11 @@ fn build_actor_dispatch_ports(
             return
           }
         }
+        // Reject archived sessions BEFORE any in-memory/on-disk runner reuse or workspace mutation!
+        if row.archived_at is Some(_) {
+          reply(Err(station_sessions_host::RpcError::simple("refused to open archived session: " + actor_key)))
+          return
+        }
         let runner_bin = match resolve_live_runner_bin(st.core.agents.config.runner_bin, bridge.sep, bridge.os) {
           Some(p) => p
           None => {
@@ -2585,15 +3065,28 @@ fn build_actor_dispatch_ports(
         let eff_person = match row.created_by {
           Some(p) => {
             let pt = p.trim()
-            if pt.length() == 0 || pt.starts_with("slack:") || pt.starts_with("feishu:") || pt.starts_with("comma:") {
+            if pt.length() == 0 || pt.starts_with("feishu:") || pt.starts_with("comma:") {
               ""
+            } else if pt.starts_with("slack:") {
+              // Resolve cached Slack starter email from `session_creators` (`actor.ts` `personOf`).
+              match sdb.db.first(
+                "SELECT email_lower FROM session_creators WHERE session_key = ?1 LIMIT 1",
+                [base_codec::json_str(actor_key)],
+              ) {
+                Ok(Some(cr)) => match cr.get("email_lower") {
+                  Some(base_codec::Json::Str(em)) if em.length() > 0 => em
+                  _ => ""
+                }
+                _ => ""
+              }
             } else {
               pt
             }
           }
           None => ""
         }
-        let comma_managed = st.core.agents.is_comma_memory_managed(actor_key)
+        let comma_mem_opt : Option[String] = st.connects.comma_task_memory(actor_key)
+        let comma_managed = comma_mem_opt is Some(_) || st.core.agents.is_comma_memory_managed(actor_key)
         let eff_station_name = match ctx.cloud.state {
           Some(cs) => cs.name.trim()
           None => st.core.config.station_id
@@ -2677,7 +3170,7 @@ fn build_actor_dispatch_ports(
           Err(_) => ""
         }
         let move_on = ctx.cloud.state is Some(_)
-        let comma_mem_opt : Option[String] = if comma_managed { Some("") } else { None }
+        let projects_on = pw_projects_on(ctx, st)
         let instr = station_drivers::session_instructions(
           policy.cwd,
           row.cwd,
@@ -2687,14 +3180,10 @@ fn build_actor_dispatch_ports(
           site_text,
           eff_station_name,
           move_on,
-          true,
+          projects_on,
           eff_person,
           comma_memory=comma_mem_opt,
         )
-        if row.archived_at is Some(_) {
-          reply(Err(station_sessions_host::RpcError::simple("refused to open archived session: " + actor_key)))
-          return
-        }
         if st.core.agents.token_for_session(actor_key) is None && row.token.length() > 0 {
           st.core.agents.register_adopted_token(actor_key, row.token)
         }
@@ -2771,6 +3260,7 @@ fn build_actor_dispatch_ports(
                 model: row.model,
                 runtime_sid: rsid,
                 instructions: instr,
+                handshake_params_json: spec.mcp_config_json,
                 runners_dir: rdir,
                 runner_id: unique_rid,
                 child: child,
@@ -3048,7 +3538,13 @@ fn build_actor_dispatch_ports(
             }
           }
           let ws_res = station_whole::session_effective_ws(sdb, actor_key, st.core.config.home_workspace)
-          let target_opt = query_active_notice_target(sdb, actor_key)
+          let target_opt = match query_active_notice_target(sdb, actor_key) {
+            Ok(t) => t
+            Err(e) => {
+              reply(Err(station_sessions_host::RpcError::simple("node.notice target query failed: " + e)))
+              return
+            }
+          }
           let now_w = host_shim::wall_ms()
           match plan_actor_notice_delivery(ws_res, target_opt, text, "") {
             Err(e) => {
@@ -3169,7 +3665,11 @@ fn build_actor_dispatch_ports(
           word_args.push(args[ai])
         }
         let lang = station_ops::station_lang()
-        match eval_node_words(name, word_args, lang, 15, "remind") {
+        let (p_min, p_str) = match st.core.store.require_open() {
+          Ok(sdb) => query_session_progress_prefs(sdb, actor_key, st.core.config.home_workspace)
+          Err(_) => (15, "remind")
+        }
+        match eval_node_words(name, word_args, lang, p_min, p_str) {
           Ok(res_j) => reply(Ok(res_j))
           Err(e) => reply(Err(station_sessions_host::RpcError::simple(e)))
         }
@@ -3320,7 +3820,11 @@ fn build_actor_dispatch_ports(
       args : Array[base_codec::Json],
       reply : (Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit,
     ) -> Unit {
-      match eval_node_words(key, args, station_ops::station_lang(), 15, "remind") {
+      let (p_min, p_str) = match st.core.store.require_open() {
+        Ok(sdb) => query_session_progress_prefs(sdb, actor_key, st.core.config.home_workspace)
+        Err(_) => (15, "remind")
+      }
+      match eval_node_words(key, args, station_ops::station_lang(), p_min, p_str) {
         Ok(res_j) => reply(Ok(res_j))
         Err(e) => reply(Err(station_sessions_host::RpcError::simple(e)))
       }
@@ -4895,12 +5399,21 @@ fn build_remote_host_ports(
         let req = if args.length() > 1 { args[1] } else { base_codec::json_obj([]) }
         let remote_root = nodepath::join(bridge.sep, [bridge.data_dir, "remote"])
         let root_prefix = remote_root + bridge.sep
-        if !local_path.starts_with(root_prefix) {
+        if !local_path.starts_with(root_prefix) || local_path.length() <= root_prefix.length() {
           reply(Err(station_sessions_host::RpcError::simple("filePut path outside trusted remote root")))
           return
         }
-        let parent_dir = nodepath::dirname(bridge.sep, local_path)
-        let _ = station_sys::mkdir_p(parent_dir)
+        let rel_path = station_connects::str_slice(local_path, root_prefix.length(), local_path.length())
+        let rel_parent = nodepath::dirname(bridge.sep, rel_path)
+        if rel_parent.length() > 0 && rel_parent != "." {
+          match station_sys::ensure_dir_mode_under_nofollow(remote_root, rel_parent, 493) {
+            Ok(_) => ()
+            Err(rc) => {
+              reply(Err(station_sessions_host::RpcError::simple("failed to ensure filePut parent dir (" + rc.to_string() + ")")))
+              return
+            }
+          }
+        }
         let incoming_bid = sh_json_int(req, "bytes", 0)
         if incoming_bid > 0 {
           let raw_opt = match bridge.bundle {
@@ -4963,12 +5476,6 @@ fn build_remote_host_ports(
         } else {
           Bytes::new()
         }
-        let chunk_len = chunk_bytes.length().to_int64()
-        // 1:1 with `station/src/jobs/remote.ts:1405` (`CHUNK` & `MAX_FILE = 1 GiB`): check 64-bit bounds before writing!
-        if chunk_len > 4194304L || offset > 1073741824L || offset + chunk_len > 1073741824L {
-          reply(Err(station_sessions_host::RpcError::simple("file limit exceeded")))
-          return
-        }
         if station_sys::readlink(local_path) is Some(_) {
           reply(Err(station_sessions_host::RpcError::simple("only regular files can be transferred")))
           return
@@ -4983,34 +5490,29 @@ fn build_remote_host_ports(
           }
           None => (false, 0L)
         }
-        if offset > cur_size {
-          reply(Err(station_sessions_host::RpcError::simple("file offset leaves a gap")))
-          return
-        }
-        // Positioned write via `station_sys::write_at` — O(chunk), zero full-file re-read, zero 32-bit offset narrowing!
-        let write_ok = if chunk_len > 0L || !exists {
-          match station_sys::write_at(local_path, offset, chunk_bytes, !exists, None, None, is_final) {
-            Ok(_) => true
-            Err(_) => false
+        match execute_file_put_chunk_with(
+          offset,
+          chunk_bytes,
+          is_final,
+          exists,
+          cur_size,
+          fn(off : Int64, data : Bytes, create : Bool, at_least : Option[Int64], trunc_to : Option[Int64], sync : Bool) -> Result[(Int64, Bool), Int] {
+            station_sys::write_at(local_path, off, data, create, at_least, trunc_to, sync)
+          },
+          fn() -> Result[Unit, Int] { station_sys::sync_file(local_path) },
+        ) {
+          Ok((written_len, whole_done)) => {
+            reply(
+              Ok(
+                base_codec::json_obj([
+                  ("bytes", base_codec::json_int64(written_len)),
+                  ("whole", base_codec::json_bool(whole_done)),
+                ]),
+              ),
+            )
           }
-        } else {
-          true
+          Err(e) => reply(Err(station_sessions_host::RpcError::simple(e)))
         }
-        if !write_ok {
-          reply(Err(station_sessions_host::RpcError::simple("failed to write filePut chunk")))
-          return
-        }
-        if is_final {
-          let _ = station_sys::sync_file(local_path)
-        }
-        reply(
-          Ok(
-            base_codec::json_obj([
-              ("bytes", base_codec::json_int64(chunk_len)),
-              ("whole", base_codec::json_bool(is_final)),
-            ]),
-          ),
-        )
         return
       }
       if op == "fileGet" {
@@ -5034,6 +5536,7 @@ fn build_remote_host_ports(
                 ("root", base_codec::json_str(remote_root)),
                 ("rel", base_codec::json_str(rel_path)),
                 ("offset", base_codec::json_int64(offset)),
+                ("whole", base_codec::json_bool(sh_json_bool(req, "whole"))),
               ]),
             )
             let deadline = host_shim::now_ms() + SESSIONS_LAND_BULK_DEADLINE_MS
@@ -5900,12 +6403,16 @@ fn WholeSessionsHostBridge::begin_takeover_after_remote_start(
     }
     Ok(v) => v
   }
+  let mut claimed_is_io_err = false
   let claimed_unified : Option[Result[station_sessions_host::HandoverFile, String]] = match source_rel_opt {
     None => None
     Some(src_rel) => match station_sys::file_open_ro_under_nofollow(run_dir, src_rel) {
       Err(-2) => None
       Err(-5) => Some(Err("refused symlink or non-regular unified snapshot: " + src_rel))
-      Err(rc) => Some(Err("failed to open unified snapshot " + src_rel + " (" + rc.to_string() + ")"))
+      Err(rc) => {
+        claimed_is_io_err = true
+        Some(Err("failed to open unified snapshot " + src_rel + " (" + rc.to_string() + ")"))
+      }
       Ok(ro) => {
         let _ = ro.close()
         let claim_ok = if src_rel == claimed_name {
@@ -5914,13 +6421,25 @@ fn WholeSessionsHostBridge::begin_takeover_after_remote_start(
           station_sys::publish_replace_under_nofollow(run_dir, src_rel, claimed_name)
         }
         match claim_ok {
-          Err(rc) => Some(Err("failed to claim unified snapshot " + src_rel + " (" + rc.to_string() + ")"))
+          Err(rc) => {
+            claimed_is_io_err = true
+            Some(Err("failed to claim unified snapshot " + src_rel + " (" + rc.to_string() + ")"))
+          }
           Ok(_) => {
             self.adopt_claimed_rel = Some(claimed_name)
-            match (hfs.read_file)(claimed_path) {
-              Ok(Some(raw)) => Some(station_sessions_host::decode_handover_json(raw))
-              Ok(None) => Some(Err("claimed handover snapshot disappeared"))
-              Err(e) => Some(Err(e))
+            // Single-open dirfd-anchored O_NOFOLLOW + fstat(S_ISREG, <= 16 MiB) + pread on the SAME fd.
+            match station_sys::read_file_under_nofollow_capped(run_dir, claimed_name, 16777216L) {
+              Ok(raw_bytes) => Some(station_sessions_host::decode_handover_json(raw_bytes.to_string()))
+              Err(-2) => {
+                claimed_is_io_err = true
+                Some(Err("claimed handover snapshot disappeared"))
+              }
+              Err(-5) => Some(Err("refused symlink or non-regular claimed handover snapshot"))
+              Err(-6) => Some(Err("claimed handover snapshot exceeds 16 MiB limit"))
+              Err(rc) => {
+                claimed_is_io_err = true
+                Some(Err("failed reading claimed handover snapshot (" + rc.to_string() + ")"))
+              }
             }
           }
         }
@@ -5941,8 +6460,8 @@ fn WholeSessionsHostBridge::begin_takeover_after_remote_start(
       None => ()
     }
   }
-  let handle_corrupt_handover = fn(msg : String) -> Unit {
-    if ctx.has_predecessor() {
+  let handle_corrupt_handover = fn(msg : String, is_io_err : Bool) -> Unit {
+    if ctx.has_predecessor() || is_io_err {
       restore_claimed()
       self.phase = SessionsHostPhase::Stopped
       ctx.fail_and_stop(msg)
@@ -5950,8 +6469,14 @@ fn WholeSessionsHostBridge::begin_takeover_after_remote_start(
       ctx.log("[sessions-host] cold start encountered corrupt handover.json; quarantining to handover.json.corrupt: " + msg)
       match self.adopt_claimed_rel {
         Some(rel) => {
-          let _ = station_sys::publish_replace_under_nofollow(run_dir, rel, "handover.json.corrupt")
-          self.adopt_claimed_rel = None
+          match station_sys::publish_replace_under_nofollow(run_dir, rel, "handover.json.corrupt") {
+            Ok(_) => self.adopt_claimed_rel = None
+            Err(rc) => {
+              self.phase = SessionsHostPhase::Stopped
+              ctx.fail_and_stop("failed to quarantine corrupt handover.json (" + rc.to_string() + "): " + msg)
+              return
+            }
+          }
         }
         None => ()
       }
@@ -5960,7 +6485,7 @@ fn WholeSessionsHostBridge::begin_takeover_after_remote_start(
   }
   match claimed_unified {
     Some(Err(e)) => {
-      handle_corrupt_handover("corrupt or unreadable unified handover.json (preserving file): " + e)
+      handle_corrupt_handover("corrupt or unreadable unified handover.json (preserving file): " + e, claimed_is_io_err)
       return
     }
     Some(Ok(ho_file)) => {
@@ -5983,11 +6508,11 @@ fn WholeSessionsHostBridge::begin_takeover_after_remote_start(
       for i in 0..<total {
         let skey = sh_json_str(ho_file.sessions[i], "key")
         if skey.length() == 0 {
-          handle_corrupt_handover("invalid unified handover.json: session entry missing non-empty key (preserving file)")
+          handle_corrupt_handover("invalid unified handover.json: session entry missing non-empty key (preserving file)", false)
           return
         }
         if seen_keys.contains(skey) {
-          handle_corrupt_handover("invalid unified handover.json: duplicate session key " + skey + " (preserving file)")
+          handle_corrupt_handover("invalid unified handover.json: duplicate session key " + skey + " (preserving file)", false)
           return
         }
         seen_keys.set(skey, true)
@@ -6030,16 +6555,17 @@ fn WholeSessionsHostBridge::begin_takeover_after_remote_start(
           Ok(s) => match s.get_session(skey) {
             Ok(Some(r)) => {
               if r.archived_at is Some(_) {
-                ctx.log("[sessions-host] handover adopt refused archived session " + skey)
-                self.adopt_err = self.adopt_err + 1
+                // Single-session degradation: archived sessions are logged and skipped (never station crash-loop).
+                ctx.log("[sessions-host] handover adopt skipped archived session " + skey)
+                self.adopt_ok = self.adopt_ok + 1
                 self.check_adopt_complete(ctx, st)
                 continue
               }
               let eff_rt_str = if r.runtime.length() > 0 { r.runtime } else { sh_json_str(snap, "runtime", "claude") }
               match station_drivers::runtime_kind_from_str(eff_rt_str) {
                 None => {
-                  ctx.log("[sessions-host] handover adopt unknown runtime " + eff_rt_str + " for " + skey)
-                  self.adopt_err = self.adopt_err + 1
+                  ctx.log("[sessions-host] handover adopt skipped unknown runtime " + eff_rt_str + " for " + skey)
+                  self.adopt_ok = self.adopt_ok + 1
                   self.check_adopt_complete(ctx, st)
                   continue
                 }
@@ -6054,8 +6580,8 @@ fn WholeSessionsHostBridge::begin_takeover_after_remote_start(
                 ) {
                   Ok(pol) => (s, r, rk, pol)
                   Err(e) => {
-                    ctx.log("[sessions-host] handover adopt launch policy refused for " + skey + ": " + e)
-                    self.adopt_err = self.adopt_err + 1
+                    ctx.log("[sessions-host] handover adopt skipped session with refused launch policy " + skey + ": " + e)
+                    self.adopt_ok = self.adopt_ok + 1
                     self.check_adopt_complete(ctx, st)
                     continue
                   }
@@ -6063,8 +6589,9 @@ fn WholeSessionsHostBridge::begin_takeover_after_remote_start(
               }
             }
             Ok(None) => {
-              ctx.log("[sessions-host] handover adopt missing DB row for " + skey)
-              self.adopt_err = self.adopt_err + 1
+              // Single-session degradation: deleted session row is logged and skipped (Node: "session handed over is gone").
+              ctx.log("[sessions-host] handover adopt skipped missing DB row for " + skey)
+              self.adopt_ok = self.adopt_ok + 1
               self.check_adopt_complete(ctx, st)
               continue
             }
@@ -6089,19 +6616,14 @@ fn WholeSessionsHostBridge::begin_takeover_after_remote_start(
         match base_codec::json_get(snap, "agent") {
           Some(base_codec::Json::Obj(sa_entries)) => {
             let sa = base_codec::Json::Obj(sa_entries)
-            wanted_runner = sh_json_str(sa, "runner")
-            let sa_id = sh_json_str(sa, "id")
-            if sa_id.length() > 0 {
-              snap_rsid = sa_id
+            let dec = decode_handover_driver_snapshot(sa, srt)
+            wanted_runner = dec.wanted_runner
+            // Never let a snapshot overwrite a non-empty DB `runtime_session_id`!
+            if rsid_db.length() == 0 && dec.runtime_sid.length() > 0 {
+              snap_rsid = dec.runtime_sid
             }
-            match base_codec::json_get(sa, "turn") {
-              Some(tv) => init_turn = tv
-              None => ()
-            }
-            match base_codec::json_get(sa, "live") {
-              Some(lv) => init_live = lv
-              None => ()
-            }
+            init_turn = dec.init_turn
+            init_live = dec.init_live
           }
           _ => ()
         }
@@ -6136,16 +6658,24 @@ fn WholeSessionsHostBridge::begin_takeover_after_remote_start(
               }
               None => ()
             }
-            // Do NOT pass `agent = null` to `actor_adopt` when snapshot carries an active turn —
-            // failing takeover here prevents silently ACKing a shell with no live runner!
+            // Single-session degradation: when a handed-over active turn has no verified live runner,
+            // cut off ONLY that session via `cutOffByRestart` (never crash-loop the whole station!).
             let agent_attached = match agent_arg {
               base_codec::Json::Obj(_) => true
               _ => false
             }
             if has_active_turn && !agent_attached {
-              ctx.log("[sessions-host] handover adopt refused active turn without verified live runner for " + skey)
-              self.adopt_err = self.adopt_err + 1
-              self.check_adopt_complete(ctx, st)
+              ctx.log("[sessions-host] handover active turn lost runner for " + skey + "; degrading to cutOffByRestart")
+              let _ = b.actors.actor_cut_off_by_restart(actor, fn(r : Result[base_codec::Json, String]) -> Unit {
+                match r {
+                  Ok(_) => self.adopt_ok = self.adopt_ok + 1
+                  Err(e) => {
+                    self.adopt_err = self.adopt_err + 1
+                    ctx.log("[sessions-host] handover degraded cutOffByRestart failed for " + skey + ": " + e)
+                  }
+                }
+                self.check_adopt_complete(ctx, st)
+              })
               continue
             }
             let row_fields : Array[(String, base_codec::Json)] = [
@@ -6250,17 +6780,163 @@ fn WholeSessionsHostBridge::begin_takeover_after_remote_start(
   }
 }
 
-/// Transition into `SessionsHostPhase::Ready` and immediately sweep all pending `deliveries`
-/// so messages that arrived during startup, handover freeze, or restart are never stranded!
+/// Stable-key cursor-paginated query of ALL sessions with an unended turn (`ended_at IS NULL`).
+/// Eliminates the 512-row truncation ceiling by looping `WHERE session_key > ?1 ORDER BY session_key ASC LIMIT 512`.
+pub fn query_all_open_turn_sessions(db : sql_db::Db) -> Result[Array[String], String] {
+  let out : Array[String] = []
+  let mut cursor = ""
+  while true {
+    let rows = match db.all(
+      "SELECT DISTINCT session_key FROM turns WHERE ended_at IS NULL AND session_key > ?1 ORDER BY session_key ASC LIMIT 512",
+      [base_codec::json_str(cursor)],
+    ) {
+      Ok(r) => r
+      Err(e) => return Err(e.message)
+    }
+    if rows.length() == 0 {
+      break
+    }
+    let mut last_key = cursor
+    for i in 0..<rows.length() {
+      match rows[i].get("session_key") {
+        Some(base_codec::Json::Str(skey)) if skey.length() > 0 => {
+          out.push(skey)
+          last_key = skey
+        }
+        _ => ()
+      }
+    }
+    if rows.length() < 512 || last_key == cursor {
+      break
+    }
+    cursor = last_key
+  }
+  Ok(out)
+}
+
+/// Stable-key cursor-paginated query of ALL sessions marked `running = 1`.
+/// Eliminates the 512-row truncation ceiling by looping `WHERE key > ?1 ORDER BY key ASC LIMIT 512`.
+pub fn query_all_running_sessions(db : sql_db::Db) -> Result[Array[String], String] {
+  let out : Array[String] = []
+  let mut cursor = ""
+  while true {
+    let rows = match db.all(
+      "SELECT key FROM sessions WHERE running = 1 AND key > ?1 ORDER BY key ASC LIMIT 512",
+      [base_codec::json_str(cursor)],
+    ) {
+      Ok(r) => r
+      Err(e) => return Err(e.message)
+    }
+    if rows.length() == 0 {
+      break
+    }
+    let mut last_key = cursor
+    for i in 0..<rows.length() {
+      match rows[i].get("key") {
+        Some(base_codec::Json::Str(skey)) if skey.length() > 0 => {
+          out.push(skey)
+          last_key = skey
+        }
+        _ => ()
+      }
+    }
+    if rows.length() < 512 || last_key == cursor {
+      break
+    }
+    cursor = last_key
+  }
+  Ok(out)
+}
+
+/// Build a cold-recovery snapshot JSON from the latest unended DB turn row (aligned with Node `hub.ts::takeUp`)
+/// so `actor_adopt` restores the worker's active turn state instead of leaving it stranded.
+fn build_cold_recovery_snapshot(
+  sdb : station_store::Store,
+  skey : String,
+  runtime : String,
+  turn_row : Map[String, base_codec::Json],
+  dr : station_drivers::RunnerInfo,
+  profile_id : String,
+  rsid : String,
+) -> base_codec::Json {
+  let _ = sdb
+  let turn_id = match turn_row.get("id") {
+    Some(v) => v
+    None => base_codec::json_null()
+  }
+  let started_at = match turn_row.get("started_at") {
+    Some(v) => v
+    None => base_codec::json_int64(host_shim::wall_ms())
+  }
+  let kind = match turn_row.get("kind") {
+    Some(base_codec::Json::Str(s)) => s
+    _ => "turn"
+  }
+  let detail = match turn_row.get("detail") {
+    Some(v) => v
+    None => base_codec::json_null()
+  }
+  let thread_j = match turn_row.get("thread") {
+    Some(v) => v
+    None => base_codec::json_null()
+  }
+  let turn_obj = base_codec::json_obj([
+    ("id", turn_id),
+    ("startedAt", started_at),
+    ("kind", base_codec::json_str(kind)),
+    ("detail", detail),
+    ("thread", thread_j),
+  ])
+  let agent_obj = if runtime == "codex" {
+    base_codec::json_obj([
+      ("runtime", base_codec::json_str("codex")),
+      ("threadId", base_codec::json_str(rsid)),
+      ("profile", base_codec::json_str(profile_id)),
+      ("busy", base_codec::json_bool(true)),
+      ("turnId", turn_id),
+      ("live", base_codec::json_obj([("open", base_codec::json_arr([])), ("phase", base_codec::json_null())])),
+      (
+        "host",
+        base_codec::json_obj([
+          ("runner", base_codec::json_str(dr.id)),
+          ("signature", base_codec::json_str("")),
+          ("nextId", base_codec::json_int(1)),
+          ("ready", base_codec::json_bool(true)),
+          ("key", base_codec::json_str(profile_id)),
+        ]),
+      ),
+    ])
+  } else {
+    base_codec::json_obj([
+      ("runtime", base_codec::json_str(runtime)),
+      ("id", base_codec::json_str(rsid)),
+      ("runner", base_codec::json_str(dr.id)),
+      (
+        "turn",
+        base_codec::json_obj([
+          ("busy", base_codec::json_bool(true)),
+          ("aborting", base_codec::json_bool(false)),
+          ("authFailure", base_codec::json_null()),
+        ]),
+      ),
+      ("live", base_codec::json_null()),
+    ])
+  }
+  base_codec::json_obj([
+    ("key", base_codec::json_str(skey)),
+    ("runtime", base_codec::json_str(runtime)),
+    ("turn", turn_obj),
+    ("agent", agent_obj),
+  ])
+}
+
+/// Transition into `SessionsHostPhase::Ready` ONLY after full paginated crash-recovery reconciliation,
+/// real worker `actor_adopt` / `actor_cut_off_by_restart` ACKs, and orphan compaction DB writes succeed!
 fn WholeSessionsHostBridge::enter_ready_and_sweep(
   self : WholeSessionsHostBridge,
   ctx : DaemonCtx,
   st : WholeRuntimeState,
 ) -> Unit {
-  // Crash recovery: NEVER swallow SQLite query errors silently before entering Ready!
-  // Bounded queries (`LIMIT 512`) align with Node `takeUp` semantics: if an un-adopted open-turn
-  // session has an identity-verified live runner on disk, attach & take it up; ONLY call
-  // `actor_cut_off_by_restart` when no verified live runner exists!
   let (b, sdb) = match (self.bundle, st.core.store.require_open()) {
     (Some(bundle), Ok(store_db)) => (bundle, store_db)
     (_, Err(e)) => {
@@ -6274,124 +6950,222 @@ fn WholeSessionsHostBridge::enter_ready_and_sweep(
       return
     }
   }
-  let trows = match sdb.db.all("SELECT DISTINCT session_key FROM turns WHERE ended_at IS NULL LIMIT 512", []) {
+  let open_turn_list = match query_all_open_turn_sessions(sdb.db) {
     Ok(r) => r
     Err(e) => {
       self.phase = SessionsHostPhase::Stopped
-      ctx.fail_and_stop("[sessions-host] crash recovery open-turns query failed: " + e.message)
+      ctx.fail_and_stop("[sessions-host] crash recovery open-turns query failed: " + e)
       return
     }
   }
-  let srows = match sdb.db.all("SELECT key FROM sessions WHERE running = 1 LIMIT 512", []) {
+  let running_list = match query_all_running_sessions(sdb.db) {
     Ok(r) => r
     Err(e) => {
       self.phase = SessionsHostPhase::Stopped
-      ctx.fail_and_stop("[sessions-host] crash recovery running-sessions query failed: " + e.message)
+      ctx.fail_and_stop("[sessions-host] crash recovery running-sessions query failed: " + e)
       return
     }
   }
-  let disk_runners = if trows.length() > 0 {
+  let disk_runners = if open_turn_list.length() > 0 {
     discover_live_runners(ctx.ops_fs, self.data_dir, self.sep)
   } else {
     []
   }
   let live_cfg = ctx.cfg_raw
   let open_turn_keys : Map[String, Bool] = Map::new()
-  for i in 0..<trows.length() {
-    match trows[i].get("session_key") {
-      Some(base_codec::Json::Str(skey)) if skey.length() > 0 => {
-        open_turn_keys.set(skey, true)
-        if !self.actors_by_key.contains(skey) {
-          let mut took_up = false
-          match sdb.get_session(skey) {
-            Ok(Some(row)) if row.archived_at is None => {
-              match station_drivers::runtime_kind_from_str(row.runtime) {
-                Some(rt_kind) => {
-                  match resolve_session_launch_policy(
-                    live_cfg,
-                    sys_realpath_checked,
-                    row,
-                    rt_kind,
-                    st.core.config.home_workspace,
-                    self.data_dir,
-                    self.sep,
-                  ) {
-                    Ok(policy) => {
-                      let rid = station_drivers::runner_id(rt_kind, skey)
-                      match select_best_matching_runner(
-                        disk_runners,
-                        rid,
-                        "",
-                        policy.cwd,
-                        self.self_pid,
-                        self.claimed_runner_ids,
-                      ) {
-                        Some(dr) => {
-                          match self.ensure_actor(ctx, st, skey, row.runtime) {
-                            Some(_) => {
-                              let rsid = lookup_latest_runtime_session_id(sdb, skey).unwrap_or("")
-                              match self.attach_hosted_runner_socket(
-                                st,
-                                skey,
-                                rt_kind,
-                                row.runtime,
-                                row.model,
-                                rsid,
-                                dr.socket,
-                                register_meta=Some((policy.profile.id, policy.cwd, dr.pid, dr.runner_pid, dr.pgid, dr.id, dr.started_at)),
-                              ) {
-                                Ok(_) => took_up = true
-                                Err(e) => ctx.log("[sessions-host] cold takeUp attach failed for " + skey + ": " + e.message)
-                              }
-                            }
-                            None => ()
+  let recovery_state : Array[Int] = [0, 0] // [pending_count, failed_count]
+  let recovery_err : Array[Option[String]] = [None]
+  let finalize_ready = fn() -> Unit {
+    if recovery_state[0] > 0 {
+      return
+    }
+    match recovery_err[0] {
+      Some(emsg) => {
+        self.phase = SessionsHostPhase::Stopped
+        ctx.fail_and_stop("[sessions-host] crash recovery barrier failed: " + emsg)
+      }
+      None => {
+        self.phase = SessionsHostPhase::Ready
+        ctx.log("[sessions-host] started --sessions worker (" + self.binary_path + ")")
+        let _ = self.kick_all_pending_deliveries(ctx, st)
+      }
+    }
+  }
+  let on_recovery_ack = fn(skey : String, op_label : String, res : Result[base_codec::Json, String]) -> Unit {
+    recovery_state[0] = recovery_state[0] - 1
+    match res {
+      Ok(_) => ()
+      Err(e) => {
+        recovery_state[1] = recovery_state[1] + 1
+        if recovery_err[0] is None {
+          recovery_err[0] = Some(op_label + " failed for " + skey + ": " + e)
+        }
+        ctx.log("[sessions-host] crash recovery " + op_label + " failed for " + skey + ": " + e)
+      }
+    }
+    finalize_ready()
+  }
+  for i in 0..<open_turn_list.length() {
+    let skey = open_turn_list[i]
+    open_turn_keys.set(skey, true)
+    // Skip ONLY when an actor was already adopted WITH an active turn (hot handover whose snapshot
+    // omitted `turn` still needs reconciliation against the open DB turn!).
+    let already_has_turn = match self.actors_by_key.get(skey) {
+      Some(existing_actor) => existing_actor.current_turn_id() is Some(_)
+      None => false
+    }
+    if already_has_turn {
+      continue
+    }
+    let row_opt = match sdb.get_session(skey) {
+      Ok(r) => r
+      Err(e) => {
+        // Distinguish SQLite read errors from missing rows: NEVER fall through to cut-off on DB error!
+        self.phase = SessionsHostPhase::Stopped
+        ctx.fail_and_stop("[sessions-host] crash recovery get_session failed for " + skey + ": " + e.message)
+        return
+      }
+    }
+    let mut took_up = false
+    match row_opt {
+      Some(row) if row.archived_at is None => {
+        let latest_turn_opt = match sdb.db.all(
+          "SELECT id, started_at, kind, detail, thread FROM turns WHERE session_key = ?1 AND ended_at IS NULL ORDER BY started_at DESC LIMIT 1",
+          [base_codec::json_str(skey)],
+        ) {
+          Ok(rows) if rows.length() > 0 => Some(rows[0])
+          Ok(_) => None
+          Err(e) => {
+            self.phase = SessionsHostPhase::Stopped
+            ctx.fail_and_stop("[sessions-host] crash recovery latest turn query failed for " + skey + ": " + e.message)
+            return
+          }
+        }
+        match (station_drivers::runtime_kind_from_str(row.runtime), latest_turn_opt) {
+          (Some(rt_kind), Some(turn_row)) => {
+            match resolve_session_launch_policy(
+              live_cfg,
+              sys_realpath_checked,
+              row,
+              rt_kind,
+              st.core.config.home_workspace,
+              self.data_dir,
+              self.sep,
+            ) {
+              Ok(policy) => {
+                let rid = station_drivers::runner_id(rt_kind, skey)
+                match select_best_matching_runner(
+                  disk_runners,
+                  rid,
+                  "",
+                  policy.cwd,
+                  self.self_pid,
+                  self.claimed_runner_ids,
+                ) {
+                  Some(dr) => {
+                    match self.ensure_actor(ctx, st, skey, row.runtime) {
+                      Some(actor) => {
+                        let rsid = lookup_latest_runtime_session_id(sdb, skey).unwrap_or("")
+                        let init_turn = base_codec::json_obj([
+                          ("busy", base_codec::json_bool(true)),
+                          ("aborting", base_codec::json_bool(false)),
+                          ("authFailure", base_codec::json_null()),
+                        ])
+                        match self.attach_hosted_runner_socket(
+                          st,
+                          skey,
+                          rt_kind,
+                          row.runtime,
+                          row.model,
+                          rsid,
+                          dr.socket,
+                          register_meta=Some((policy.profile.id, policy.cwd, dr.pid, dr.runner_pid, dr.pgid, dr.id, dr.started_at)),
+                          init_turn=init_turn,
+                        ) {
+                          Ok(agent_arg) => {
+                            let rec_snap = build_cold_recovery_snapshot(
+                              sdb,
+                              skey,
+                              row.runtime,
+                              turn_row,
+                              dr,
+                              policy.profile.id,
+                              rsid,
+                            )
+                            let row_fields : Array[(String, base_codec::Json)] = [
+                              ("key", base_codec::json_str(skey)),
+                              ("runtime", base_codec::json_str(row.runtime)),
+                              ("model", match row.model { Some(m) => base_codec::json_str(m); None => base_codec::json_null() }),
+                              ("effort", match row.effort { Some(e) => base_codec::json_str(e); None => base_codec::json_null() }),
+                            ]
+                            recovery_state[0] = recovery_state[0] + 1
+                            let _ = b.actors.actor_adopt(
+                              actor,
+                              rec_snap,
+                              agent_arg,
+                              policy.profile.id,
+                              base_codec::json_obj(row_fields),
+                              fn(res : Result[base_codec::Json, String]) -> Unit {
+                                on_recovery_ack(skey, "cold actor_adopt", res)
+                              },
+                            )
+                            took_up = true
                           }
+                          Err(e) => ctx.log("[sessions-host] cold takeUp attach failed for " + skey + ": " + e.message)
                         }
-                        None => ()
                       }
+                      None => ()
                     }
-                    Err(_) => ()
                   }
+                  None => ()
                 }
-                None => ()
               }
-            }
-            _ => ()
-          }
-          if !took_up {
-            match self.ensure_actor(ctx, st, skey) {
-              Some(actor) => {
-                let _ = b.actors.actor_cut_off_by_restart(actor, fn(_) { () })
-              }
-              None => ()
+              Err(_) => ()
             }
           }
+          _ => ()
         }
       }
       _ => ()
     }
-  }
-  for i in 0..<srows.length() {
-    match srows[i].get("key") {
-      Some(base_codec::Json::Str(skey)) if skey.length() > 0 => {
-        if !self.actors_by_key.contains(skey) && !open_turn_keys.contains(skey) {
-          let _ = sdb.db.tx(fn(txdb : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-            match txdb.run(
-              "UPDATE sessions SET running = 0, context_before = NULL WHERE key = ?1",
-              [base_codec::json_str(skey)],
-            ) {
-              Ok(_) => Ok(())
-              Err(e) => Err(e)
-            }
+    if !took_up && row_opt is Some(_) {
+      match self.ensure_actor(ctx, st, skey) {
+        Some(actor) => {
+          recovery_state[0] = recovery_state[0] + 1
+          let _ = b.actors.actor_cut_off_by_restart(actor, fn(res : Result[base_codec::Json, String]) -> Unit {
+            on_recovery_ack(skey, "cutOffByRestart", res)
           })
         }
+        None => {
+          self.phase = SessionsHostPhase::Stopped
+          ctx.fail_and_stop("[sessions-host] crash recovery ensure_actor failed for " + skey)
+          return
+        }
       }
-      _ => ()
     }
   }
-  self.phase = SessionsHostPhase::Ready
-  ctx.log("[sessions-host] started --sessions worker (" + self.binary_path + ")")
-  let _ = self.kick_all_pending_deliveries(ctx, st)
+  for i in 0..<running_list.length() {
+    let skey = running_list[i]
+    if !self.actors_by_key.contains(skey) && !open_turn_keys.contains(skey) {
+      match sdb.db.tx(fn(txdb : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+        match txdb.run(
+          "UPDATE sessions SET running = 0, context_before = NULL WHERE key = ?1",
+          [base_codec::json_str(skey)],
+        ) {
+          Ok(_) => Ok(())
+          Err(e) => Err(e)
+        }
+      }) {
+        Ok(_) => ()
+        Err(e) => {
+          self.phase = SessionsHostPhase::Stopped
+          ctx.fail_and_stop("[sessions-host] crash recovery orphan running=0 reset failed for " + skey + ": " + e.message)
+          return
+        }
+      }
+    }
+  }
+  finalize_ready()
 }
 
 /// Barrier 1: cursor-paginated sweep of ALL `deliveries WHERE delivered_at IS NULL`
@@ -6548,9 +7322,9 @@ pub fn WholeSessionsHostBridge::begin_async_handover(
   self.ho_frozen_agents.clear()
   self.ho_failed_err = None
   self.ho_worker_kill_sent = false
-  if self.pending_runner_spawns.length() > 0 {
+  if self.pending_runner_spawns.length() > 0 || self.pending_handshakes.length() > 0 {
     self.phase = SessionsHostPhase::HandoverDrainingSpawns
-    // timer: bounded async wait for in-flight runner spawns to publish handover-ready identity (8s)
+    // timer: bounded async wait for in-flight runner spawns and protocol handshakes to settle (8s)
     self.ho_deadline_ms = host_shim::now_ms() + SESSIONS_RUNNER_SPAWN_TIMEOUT_MS
     return Ok(())
   }
@@ -6804,6 +7578,8 @@ fn WholeSessionsHostBridge::attach_hosted_runner_socket(
   fresh_open : Bool = false,
   cwd_for_handshake : String = "",
   instructions_for_handshake : String = "",
+  handshake_params_json : Option[String] = None,
+  on_handshake_settled : Option[(Result[Unit, String]) -> Unit] = None,
 ) -> Result[base_codec::Json, station_sessions_host::RpcError] {
   let (b, actor) = match (self.bundle, self.actors_by_key.get(actor_key)) {
     (Some(bundle), Some(a)) => (bundle, a)
@@ -6819,20 +7595,33 @@ fn WholeSessionsHostBridge::attach_hosted_runner_socket(
   } else {
     None
   }
+  let mcp_url_str = match mcp_url_opt {
+    Some(u) => u
+    None => ""
+  }
+  let mcp_token_str = match st.core.agents.token_for_session(actor_key) {
+    Some(t) => t
+    None => ""
+  }
   let is_codex = is_codex_runtime(runtime_kind)
   let is_acp = is_acp_runtime(runtime_kind)
   let needs_handshake = fresh_open && (is_codex || is_acp)
-  let mut handshake_phase = if needs_handshake { 1 } else { 0 } // 0=ready, 1=wait_init, 2=wait_open
-  let mut pending_prompt : Option[(String, Int, (Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit)] = None
+  let mut handshake_state : HandshakeState = if needs_handshake {
+    HandshakeState::WaitInit
+  } else {
+    HandshakeState::Ready
+  }
+  let mut handshake_settled = !needs_handshake
+  let pending_prompts : Array[(String, Int, (Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit)] = []
   let proc_n_ref : Array[Int] = [-1]
-  let persist_runtime_sid = fn(sid : String) -> Unit {
+  let persist_runtime_sid = fn(sid : String) -> Result[Unit, String] {
     if sid.length() == 0 {
-      return
+      return Ok(())
     }
     match st.core.store.require_open() {
       Ok(sdb) => {
         let now_w = host_shim::wall_ms()
-        let _ = sdb.db.tx(fn(txdb : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+        match sdb.db.tx(fn(txdb : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
           match txdb.run(
             "UPDATE sessions SET compactions = CASE WHEN runtime_session_id IS ?1 THEN compactions ELSE NULL END, runtime_session_id = ?1 WHERE key = ?2",
             [base_codec::json_str(sid), base_codec::json_str(actor_key)],
@@ -6847,10 +7636,38 @@ fn WholeSessionsHostBridge::attach_hosted_runner_socket(
             Ok(_) => Ok(())
             Err(e) => Err(e)
           }
-        })
+        }) {
+          Ok(_) => Ok(())
+          Err(e) => Err(e.message)
+        }
       }
-      Err(_) => ()
+      Err(e) => Err(e)
     }
+  }
+  let notify_handshake_settled = fn(res : Result[Unit, String]) -> Unit {
+    if handshake_settled {
+      return
+    }
+    handshake_settled = true
+    let _ = self.pending_handshakes.remove(proc_n_ref[0])
+    match on_handshake_settled {
+      Some(cb) => cb(res)
+      None => ()
+    }
+  }
+  let fail_handshake = fn(reason : String) -> Unit {
+    match handshake_state {
+      HandshakeState::Failed(_) => return
+      _ => ()
+    }
+    handshake_state = HandshakeState::Failed(reason)
+    let err = station_sessions_host::RpcError::simple("runtime handshake failed: " + reason)
+    for pi in 0..<pending_prompts.length() {
+      let (_, _, pdone) = pending_prompts[pi]
+      pdone(Err(err))
+    }
+    pending_prompts.clear()
+    notify_handshake_settled(Err(reason))
   }
   let send_prompt_now = fn(
     text : String,
@@ -6865,66 +7682,140 @@ fn WholeSessionsHostBridge::attach_hosted_runner_socket(
     is_busy = true
     done(Ok(base_codec::json_bool(true)))
   }
+  let complete_handshake = fn() -> Unit {
+    handshake_state = HandshakeState::Ready
+    notify_handshake_settled(Ok(()))
+    let queued : Array[(String, Int, (Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit)] = []
+    for pi in 0..<pending_prompts.length() {
+      queued.push(pending_prompts[pi])
+    }
+    pending_prompts.clear()
+    for pi in 0..<queued.length() {
+      let (ptxt, pseq, pdone) = queued[pi]
+      send_prompt_now(ptxt, pseq, pdone)
+    }
+  }
   let cbs = station_sessions_host::HostedProcessCallbacks::{
     on_heard: fn(batch : station_sessions_host::HeardBatch, done : (Bool, Option[base_codec::Json]) -> Unit) -> Unit {
       // Advance Codex / ACP cold-open handshake when waiting on `initialize` or `thread/start`/`session/new`.
-      if handshake_phase > 0 {
-        for li in 0..<batch.lines.length() {
-          match parse_handshake_response_line(batch.lines[li].text, is_codex) {
-            Some(("init", Ok(_))) if handshake_phase == 1 => {
-              handshake_phase = 2
-              if is_codex {
-                let frames = build_codex_open_frames(cwd_for_handshake, active_rsid, model)
-                for fi in 0..<frames.length() {
-                  let _ = b.agents.post_write(proc_n_ref[0], frames[fi])
-                }
-              } else {
-                let open_frame = build_acp_open_frame(
-                  runtime_kind,
-                  cwd_for_handshake,
-                  active_rsid,
-                  instructions_for_handshake,
-                  base_codec::json_arr([]),
-                )
-                let _ = b.agents.post_write(proc_n_ref[0], open_frame)
-              }
-            }
-            Some(("open", Ok(assigned_sid))) if handshake_phase == 2 => {
-              if assigned_sid.length() > 0 {
-                active_rsid = assigned_sid
-                persist_runtime_sid(assigned_sid)
-              }
-              if is_codex && active_rsid.length() > 0 {
-                let _ = b.agents.post_route(proc_n_ref[0], true, Some(active_rsid))
-              } else if is_acp && active_rsid.length() > 0 {
-                match model {
-                  Some(m) if m.length() > 0 => {
-                    let _ = b.agents.post_write(proc_n_ref[0], build_acp_set_model_frame(active_rsid, m))
+      match handshake_state {
+        HandshakeState::WaitInit | HandshakeState::WaitOpen => {
+          for li in 0..<batch.lines.length() {
+            match parse_handshake_response_line(batch.lines[li].text, is_codex) {
+              Some(("init", Ok(_))) => match handshake_state {
+                HandshakeState::WaitInit => {
+                  handshake_state = HandshakeState::WaitOpen
+                  if is_codex {
+                    let params_str = match handshake_params_json {
+                      Some(s) if s.length() > 0 => s
+                      _ => ""
+                    }
+                    match build_codex_open_frames(params_str, active_rsid.length() > 0) {
+                      Ok(frames) => {
+                        let mut write_ok = true
+                        for fi in 0..<frames.length() {
+                          if !b.agents.post_write(proc_n_ref[0], frames[fi]) {
+                            write_ok = false
+                            break
+                          }
+                        }
+                        if !write_ok {
+                          fail_handshake("agents.post_write failed on codex open")
+                        }
+                      }
+                      Err(emsg) => fail_handshake(emsg)
+                    }
+                  } else {
+                    match resolve_acp_mcp_servers(handshake_params_json, mcp_url_str, mcp_token_str) {
+                      Ok(mcp_arr) => {
+                        let open_frame = build_acp_open_frame(
+                          runtime_kind,
+                          cwd_for_handshake,
+                          active_rsid,
+                          instructions_for_handshake,
+                          mcp_arr,
+                        )
+                        if !b.agents.post_write(proc_n_ref[0], open_frame) {
+                          fail_handshake("agents.post_write failed on acp open")
+                        }
+                      }
+                      Err(emsg) => fail_handshake(emsg)
+                    }
                   }
-                  _ => ()
                 }
+                _ => ()
               }
-              handshake_phase = 0
-              match pending_prompt {
-                Some((ptxt, pseq, pdone)) => {
-                  pending_prompt = None
-                  send_prompt_now(ptxt, pseq, pdone)
+              Some(("open", Ok(assigned_sid))) => match handshake_state {
+                HandshakeState::WaitOpen => {
+                  if assigned_sid.length() > 0 {
+                    active_rsid = assigned_sid
+                    match persist_runtime_sid(assigned_sid) {
+                      Ok(_) => ()
+                      Err(emsg) => {
+                        fail_handshake("persist runtime_session_id failed: " + emsg)
+                        break
+                      }
+                    }
+                  }
+                  if is_codex && active_rsid.length() > 0 {
+                    // Register thread in `--sessions` worker via `codexThread` BEFORE `route`!
+                    let codex_live = match init_live {
+                      base_codec::Json::Obj(_) => init_live
+                      _ => base_codec::json_obj([("open", base_codec::json_arr([])), ("phase", base_codec::json_null())])
+                    }
+                    if !b.agents.post_codex_thread(proc_n_ref[0], active_rsid, codex_live, routed=true) {
+                      fail_handshake("agents.post_codex_thread failed")
+                      break
+                    }
+                    if !b.agents.post_route(proc_n_ref[0], true, Some(active_rsid)) {
+                      fail_handshake("agents.post_route failed for codex thread")
+                      break
+                    }
+                  } else if is_acp && active_rsid.length() > 0 {
+                    match model {
+                      Some(m) if m.length() > 0 => {
+                        if !b.agents.post_write(proc_n_ref[0], build_acp_set_model_frame(active_rsid, m)) {
+                          fail_handshake("agents.post_write failed on acp set_model")
+                          break
+                        }
+                      }
+                      _ => ()
+                    }
+                  }
+                  complete_handshake()
                 }
-                None => ()
+                _ => ()
               }
+              Some((_, Err(emsg))) => {
+                fail_handshake(emsg)
+                break
+              }
+              _ => ()
             }
-            Some((_, Err(emsg))) => {
-              handshake_phase = 0
-              match pending_prompt {
-                Some((_, _, pdone)) => {
-                  pending_prompt = None
-                  pdone(Err(station_sessions_host::RpcError::simple("runtime handshake failed: " + emsg)))
-                }
-                None => ()
+          }
+        }
+        _ => ()
+      }
+      // For Codex, route per-thread batches directly to the owning actor and suppress immediate ACK
+      // so the worker advances ACK only after the actor consumes the routed batch!
+      if is_codex && batch.threads.length() > 0 {
+        let mut had_thread_batch = false
+        for ti in 0..<batch.threads.length() {
+          let th = batch.threads[ti]
+          match base_codec::json_get(th, "batch") {
+            Some(base_codec::Json::Num(bn, _)) => {
+              let th_id = sh_json_str(th, "thread")
+              if active_rsid.length() == 0 || th_id.length() == 0 || th_id == active_rsid {
+                let _ = b.actors.post_routed(actor_key, proc_n_ref[0], bn.to_int(), actor.instance_id, None)
+                had_thread_batch = true
               }
             }
             _ => ()
           }
+        }
+        if had_thread_batch {
+          done(true, None)
+          return
         }
       }
       // Pass `None` for outcome override so each `turnEnded` event in the batch preserves its own outcome!
@@ -6932,13 +7823,7 @@ fn WholeSessionsHostBridge::attach_hosted_runner_socket(
     },
     on_exit: fn(_code : Option[Int], _sig : Option[String], _stderr : String, done : () -> Unit) -> Unit {
       is_busy = false
-      match pending_prompt {
-        Some((_, _, pdone)) => {
-          pending_prompt = None
-          pdone(Err(station_sessions_host::RpcError::simple("runner exited during handshake")))
-        }
-        None => ()
-      }
+      fail_handshake("runner exited during handshake")
       match self.registered_runners.get(actor_key) {
         Some(rm) if rm.proc_n == proc_n_ref[0] => {
           let _ = self.claimed_runner_ids.remove(rm.runner_id)
@@ -6950,13 +7835,7 @@ fn WholeSessionsHostBridge::attach_hosted_runner_socket(
     },
     on_closed: fn(_stderr : String, done : () -> Unit) -> Unit {
       is_busy = false
-      match pending_prompt {
-        Some((_, _, pdone)) => {
-          pending_prompt = None
-          pdone(Err(station_sessions_host::RpcError::simple("runner closed during handshake")))
-        }
-        None => ()
-      }
+      fail_handshake("runner closed during handshake")
       match self.registered_runners.get(actor_key) {
         Some(rm) if rm.proc_n == proc_n_ref[0] => {
           let _ = self.claimed_runner_ids.remove(rm.runner_id)
@@ -6981,6 +7860,14 @@ fn WholeSessionsHostBridge::attach_hosted_runner_socket(
   }
   if is_codex {
     if !needs_handshake && active_rsid.length() > 0 {
+      let codex_live = match init_live {
+        base_codec::Json::Obj(_) => init_live
+        _ => base_codec::json_obj([("open", base_codec::json_arr([])), ("phase", base_codec::json_null())])
+      }
+      if !b.agents.post_codex_thread(proc.n, active_rsid, codex_live, routed=true) {
+        b.agents.forget(proc.n)
+        return Err(station_sessions_host::RpcError::simple("agents.post_codex_thread failed for codex " + actor_key))
+      }
       if !b.agents.post_route(proc.n, true, Some(active_rsid)) {
         b.agents.forget(proc.n)
         return Err(station_sessions_host::RpcError::simple("agents.post_route failed for codex " + actor_key))
@@ -6995,6 +7882,14 @@ fn WholeSessionsHostBridge::attach_hosted_runner_socket(
       b.agents.forget(proc.n)
       return Err(station_sessions_host::RpcError::simple("agents.post_write failed on handshake initialize"))
     }
+    // timer: bounded async protocol handshake timeout for Codex/ACP cold open (8s)
+    self.pending_handshakes.set(
+      proc.n,
+      PendingHandshake::{
+        deadline_ms: host_shim::now_ms() + SESSIONS_RUNNER_SPAWN_TIMEOUT_MS,
+        on_timeout: fn() -> Unit { fail_handshake("runtime handshake timed out") },
+      },
+    )
   }
   let sess = station_sessions_host::AgentSessionHandle::{
     busy: fn() -> Bool { is_busy && !disposed && actor.current_turn_id() is Some(_) },
@@ -7004,13 +7899,7 @@ fn WholeSessionsHostBridge::attach_hosted_runner_socket(
     dispose: fn(done : (Result[Unit, station_sessions_host::RpcError]) -> Unit) -> Unit {
       disposed = true
       is_busy = false
-      match pending_prompt {
-        Some((_, _, pdone)) => {
-          pending_prompt = None
-          pdone(Err(station_sessions_host::RpcError::actor_closed()))
-        }
-        None => ()
-      }
+      fail_handshake("actor closed")
       if self.handover_freezing {
         b.agents.detach_process(proc)
       } else {
@@ -7039,14 +7928,29 @@ fn WholeSessionsHostBridge::attach_hosted_runner_socket(
       req_seq = req_seq + 1
       if method == "prompt" {
         let text = sh_arg_str(margs, 0)
-        if handshake_phase > 0 {
-          pending_prompt = Some((text, req_seq, done))
-          return
+        match handshake_state {
+          HandshakeState::Ready => send_prompt_now(text, req_seq, done)
+          HandshakeState::WaitInit | HandshakeState::WaitOpen => {
+            pending_prompts.push((text, req_seq, done))
+          }
+          HandshakeState::Failed(msg) => {
+            done(Err(station_sessions_host::RpcError::simple("runtime handshake failed: " + msg)))
+          }
         }
-        send_prompt_now(text, req_seq, done)
         return
       }
       if method == "steer" {
+        match handshake_state {
+          HandshakeState::Failed(msg) => {
+            done(Err(station_sessions_host::RpcError::simple("runtime handshake failed: " + msg)))
+            return
+          }
+          HandshakeState::WaitInit | HandshakeState::WaitOpen => {
+            done(Err(station_sessions_host::RpcError::simple("runtime handshake still in progress")))
+            return
+          }
+          HandshakeState::Ready => ()
+        }
         let text = sh_arg_str(margs, 0)
         let line = encode_runtime_steer(runtime_kind, text, active_rsid, req_seq)
         if !b.agents.post_write(proc.n, line) {
@@ -7092,7 +7996,40 @@ fn WholeSessionsHostBridge::attach_hosted_runner_socket(
         return
       }
       if method == "lentExpired" || method == "signInExpired" {
-        done(Ok(base_codec::json_bool(false)))
+        let now_w = host_shim::wall_ms()
+        let lease_opt : Option[station_drivers::CredentialLease] = match register_meta {
+          Some((pid_str, _, _, _, _, _, started_ms)) => {
+            let mut is_borrowed = false
+            match st.core.agents.profiles_json_fn {
+              Some(pfn) => {
+                let ps = pfn()
+                for pi in 0..<ps.length() {
+                  if sh_json_str(ps[pi], "id") == pid_str {
+                    is_borrowed = sh_json_bool(ps[pi], "borrowed")
+                    break
+                  }
+                }
+              }
+              None => ()
+            }
+            if is_borrowed {
+              let until_ms = started_ms + station_drivers::AGY_LENT_RENEW_MS
+              Some(station_drivers::agy_credential_lease(pid_str, Some(until_ms), Some(started_ms)))
+            } else {
+              Some(station_drivers::agy_credential_lease(pid_str, None, None))
+            }
+          }
+          None => None
+        }
+        let expired = match lease_opt {
+          Some(lease) => if method == "lentExpired" {
+            station_drivers::agy_lease_lent_expired(lease, now_w)
+          } else {
+            station_drivers::agy_lease_sign_in_expired(lease, now_w)
+          }
+          None => false
+        }
+        done(Ok(base_codec::json_bool(expired)))
         return
       }
       done(Err(station_sessions_host::RpcError::simple("unsupported agent method: " + method)))
@@ -7219,6 +8156,23 @@ pub fn WholeSessionsHostBridge::handle_sys_event(
           let finish_ready = fn(info : station_drivers::RunnerInfo) -> Unit {
             let _ = sp.child.close()
             let _ = self.pending_runner_spawns.remove(ev_id)
+            let on_hs_done = fn(hs_res : Result[Unit, String]) -> Unit {
+              match self.phase {
+                SessionsHostPhase::HandoverDrainingSpawns => match hs_res {
+                  Ok(_) => {
+                    if self.pending_runner_spawns.length() == 0 && self.pending_handshakes.length() == 0 {
+                      self.start_handover_snapshot_collection(ctx, st)
+                    }
+                  }
+                  Err(emsg) => {
+                    self.handover_freezing = false
+                    self.phase = SessionsHostPhase::Ready
+                    ctx.finish_async_handover(Err("in-flight open handshake failed during handover: " + emsg))
+                  }
+                }
+                _ => ()
+              }
+            }
             let attach_res = self.attach_hosted_runner_socket(
               st,
               sp.actor_key,
@@ -7231,12 +8185,21 @@ pub fn WholeSessionsHostBridge::handle_sys_event(
               fresh_open=true,
               cwd_for_handshake=sp.cwd,
               instructions_for_handshake=sp.instructions,
+              handshake_params_json=sp.handshake_params_json,
+              on_handshake_settled=Some(on_hs_done),
             )
             (sp.reply)(attach_res)
             match self.phase {
-              SessionsHostPhase::HandoverDrainingSpawns => {
-                if self.pending_runner_spawns.length() == 0 {
-                  self.start_handover_snapshot_collection(ctx, st)
+              SessionsHostPhase::HandoverDrainingSpawns => match attach_res {
+                Ok(_) => {
+                  if self.pending_runner_spawns.length() == 0 && self.pending_handshakes.length() == 0 {
+                    self.start_handover_snapshot_collection(ctx, st)
+                  }
+                }
+                Err(e) => {
+                  self.handover_freezing = false
+                  self.phase = SessionsHostPhase::Ready
+                  ctx.finish_async_handover(Err("in-flight open attach failed during handover: " + e.message))
                 }
               }
               _ => ()
@@ -7248,9 +8211,10 @@ pub fn WholeSessionsHostBridge::handle_sys_event(
             (sp.reply)(Err(station_sessions_host::RpcError::simple(msg)))
             match self.phase {
               SessionsHostPhase::HandoverDrainingSpawns => {
-                if self.pending_runner_spawns.length() == 0 {
-                  self.start_handover_snapshot_collection(ctx, st)
-                }
+                // Cleanly abort handover rather than collecting a partial snapshot when an in-flight spawn fails.
+                self.handover_freezing = false
+                self.phase = SessionsHostPhase::Ready
+                ctx.finish_async_handover(Err("in-flight runner spawn failed during handover: " + msg))
               }
               _ => ()
             }
@@ -7427,13 +8391,15 @@ pub fn WholeSessionsHostBridge::on_tick(
       }
     }
     SessionsHostPhase::HandoverDrainingSpawns => {
-      if self.pending_runner_spawns.length() == 0 {
+      if self.pending_runner_spawns.length() == 0 && self.pending_handshakes.length() == 0 {
         self.start_handover_snapshot_collection(ctx, st)
         return
       }
       if now_ms >= self.ho_deadline_ms {
-        self.phase = SessionsHostPhase::Stopped
-        ctx.finish_async_handover(Err("timed out waiting for in-flight runner spawns during handover"))
+        // Cleanly roll back handover without killing in-flight spawns so live resources remain owned.
+        self.handover_freezing = false
+        self.phase = SessionsHostPhase::Ready
+        ctx.finish_async_handover(Err("timed out waiting for in-flight runner opens/handshakes during handover"))
         return
       }
     }
@@ -7488,28 +8454,35 @@ pub fn WholeSessionsHostBridge::on_tick(
     }
     _ => ()
   }
-  // Sweep timed-out async `stillfail-runner` spawns cleanly.
-  let sp_evs = self.pending_runner_spawns.keys()
-  for si in 0..<sp_evs.length() {
-    let sev_id = sp_evs[si]
-    match self.pending_runner_spawns.get(sev_id) {
-      Some(sp) if now_ms >= sp.deadline_ms => {
-        let _ = sp.child.kill(station_sys::SIG_KILL, false)
-        let _ = sp.child.close()
-        let _ = self.pending_runner_spawns.remove(sev_id)
-        (sp.reply)(Err(station_sessions_host::RpcError::simple("stillfail-runner ready handshake timed out")))
-      }
-      _ => ()
-    }
-  }
-  // Also check if `HandoverDrainingSpawns` finished draining after a timed-out pending spawn.
-  match self.phase {
-    SessionsHostPhase::HandoverDrainingSpawns => {
-      if self.pending_runner_spawns.length() == 0 {
-        self.start_handover_snapshot_collection(ctx, st)
+  // Never kill in-flight spawns/handshakes while `handover_freezing == true`: during `HandoverDrainingSpawns`,
+  // expiry cleanly aborts the handover above while preserving owned resources!
+  if !self.handover_freezing {
+    // Sweep timed-out Codex/ACP protocol handshakes cleanly.
+    let hs_keys = self.pending_handshakes.keys()
+    for hi in 0..<hs_keys.length() {
+      let pn = hs_keys[hi]
+      match self.pending_handshakes.get(pn) {
+        Some(ph) if now_ms >= ph.deadline_ms => {
+          let _ = self.pending_handshakes.remove(pn)
+          (ph.on_timeout)()
+        }
+        _ => ()
       }
     }
-    _ => ()
+    // Sweep timed-out async `stillfail-runner` spawns cleanly.
+    let sp_evs = self.pending_runner_spawns.keys()
+    for si in 0..<sp_evs.length() {
+      let sev_id = sp_evs[si]
+      match self.pending_runner_spawns.get(sev_id) {
+        Some(sp) if now_ms >= sp.deadline_ms => {
+          let _ = sp.child.kill(station_sys::SIG_KILL, false)
+          let _ = sp.child.close()
+          let _ = self.pending_runner_spawns.remove(sev_id)
+          (sp.reply)(Err(station_sessions_host::RpcError::simple("stillfail-runner ready handshake timed out")))
+        }
+        _ => ()
+      }
+    }
   }
   if !self.started || self.fail_stopped {
     return
@@ -8232,17 +9205,69 @@ pub fn runner_pid_verified_for_signal(
   if kill_probe_fn(runner_pid) != 0 {
     return false
   }
+  // Fail-closed: missing/unreadable OS birth time MUST return false; enforce two-sided birth window.
   match start_time_fn(runner_pid) {
-    Some(actual_ms) => actual_ms <= started_at_ms + 60000L
-    None => true
+    Some(actual_ms) => actual_ms >= started_at_ms - 5000L && actual_ms <= started_at_ms + 60000L
+    None => false
   }
+}
+
+/// Signal a single runner instance safely: verifies `runner_pid` AND independently verifies any
+/// separate `pgid` / `pid` target before signaling it so a recycled child PGID is NEVER killed!
+fn signal_verified_runner(
+  runner_pid : Int,
+  child_pid : Int,
+  child_pgid : Int,
+  started_at_ms : Int64,
+  self_pid : Int,
+  self_pgid : Int,
+  kill_probe_fn : (Int) -> Int,
+  start_time_fn : (Int) -> Option[Int64],
+  signal_fn : (Int, Int, Bool) -> Int,
+) -> Bool {
+  if !runner_pid_verified_for_signal(
+    runner_pid,
+    started_at_ms,
+    self_pid,
+    self_pgid,
+    kill_probe_fn,
+    start_time_fn,
+  ) {
+    return false
+  }
+  // Only signal a separate process group or child PID if that target PID ITSELF passes birth-time
+  // and non-self verification; otherwise terminate only the verified `runner_pid` and preserve the rest.
+  if child_pgid > 1 && child_pgid != self_pid && (self_pgid <= 1 || child_pgid != self_pgid) {
+    if runner_pid_verified_for_signal(
+      child_pgid,
+      started_at_ms,
+      self_pid,
+      self_pgid,
+      kill_probe_fn,
+      start_time_fn,
+    ) {
+      let _ = signal_fn(child_pgid, station_sys::SIG_KILL, true)
+    }
+  } else if child_pid > 1 && child_pid != self_pid && (self_pgid <= 1 || child_pid != self_pgid) {
+    if runner_pid_verified_for_signal(
+      child_pid,
+      started_at_ms,
+      self_pid,
+      self_pgid,
+      kill_probe_fn,
+      start_time_fn,
+    ) {
+      let _ = signal_fn(child_pid, station_sys::SIG_KILL, false)
+    }
+  }
+  let _ = signal_fn(runner_pid, station_sys::SIG_KILL, false)
+  true
 }
 
 /// Pure, side-effect-injectable runner termination helper for `WholeSessionsHostBridge::shutdown`:
 /// - ONLY `ShutdownReason::NormalStop` is ever allowed to signal runners; `Handover`, `FailStop`, and
 ///   `TakeoverFailed` perform ZERO terminate calls so live runners survive failed upgrades/crashes!
-/// - Rejects `pid <= 1`, `pgid <= 1`, self PID/PGID, and stale/reused PIDs whose OS birth time exceeds
-///   `started_at_ms + 60_000`.
+/// - Rejects `pid <= 1`, `pgid <= 1`, self PID/PGID, unreadable birth time, and stale/reused PIDs/PGIDs.
 pub fn shutdown_runners_with(
   reason : ShutdownReason,
   registered : Map[String, RegisteredRunnerMeta],
@@ -8273,13 +9298,19 @@ pub fn shutdown_runners_with(
           continue
         }
         post_signal_done_fn(rm.proc_n)
-        if rm.pgid > 1 && rm.pgid != self_pid && (self_pgid <= 1 || rm.pgid != self_pgid) {
-          let _ = signal_fn(rm.pgid, station_sys::SIG_KILL, true)
-        } else if rm.pid > 1 && rm.pid != self_pid && (self_pgid <= 1 || rm.pid != self_pgid) {
-          let _ = signal_fn(rm.pid, station_sys::SIG_KILL, false)
+        if signal_verified_runner(
+          rm.runner_pid,
+          rm.pid,
+          rm.pgid,
+          rm.started_at_ms,
+          self_pid,
+          self_pgid,
+          kill_probe_fn,
+          start_time_fn,
+          signal_fn,
+        ) {
+          signaled = signaled + 1
         }
-        let _ = signal_fn(rm.runner_pid, station_sys::SIG_KILL, false)
-        signaled = signaled + 1
       }
       None => ()
     }
@@ -8312,7 +9343,9 @@ pub fn WholeSessionsHostBridge::shutdown(
   self.shutting_down = true
   self.phase = SessionsHostPhase::Stopped
   self.remote_task_lanes.clear()
-  let self_pgid = self.self_pid
+  self.pending_handshakes.clear()
+  // Real POSIX `getpgrp()` (returns -1 on Windows); NEVER substitute `self_pid`!
+  let self_pgid = station_sys::getpgrp()
   let _ = shutdown_runners_with(
     eff_reason,
     self.registered_runners,
@@ -8350,10 +9383,9 @@ pub fn WholeSessionsHostBridge::shutdown(
       Some(sp) => {
         if is_normal_stop {
           let _ = sp.child.kill(station_sys::SIG_KILL, false)
-          // If `stillfail-runner` already wrote its metadata file before `sp.child` died, verify
-          // via nofollow regular-file read (<= 64KiB) and `liveRunner` birth time before signaling.
-          match station_sys::read_under_nofollow(sp.runners_dir, sp.runner_id + ".json", 0L, 65537L) {
-            Some((raw, sz)) if sz <= 65536L => {
+          // Single-open dirfd-anchored O_NOFOLLOW + fstat(S_ISREG, <= 64 KiB) + pread on the SAME fd.
+          match station_sys::read_file_under_nofollow_capped(sp.runners_dir, sp.runner_id + ".json", 65536L) {
+            Ok(raw) => {
               match base_codec::json_parse(raw.to_string()) {
                 base_codec::JsonParseResult::Ok(j) => {
                   let rpid = match base_codec::json_get(j, "runner") {
@@ -8372,26 +9404,22 @@ pub fn WholeSessionsHostBridge::shutdown(
                     Some(base_codec::Json::Num(n, _)) => n.to_int64()
                     _ => 0L
                   }
-                  if runner_pid_verified_for_signal(
+                  let _ = signal_verified_runner(
                     rpid,
+                    cpid,
+                    cpgid,
                     started_at,
                     self.self_pid,
                     self_pgid,
                     fn(p : Int) -> Int { station_sys::proc_kill(p, 0, false) },
                     station_sys::proc_start_time_ms,
-                  ) {
-                    if cpgid > 1 && cpgid != self.self_pid && cpgid != self_pgid {
-                      let _ = station_sys::proc_kill(cpgid, station_sys::SIG_KILL, true)
-                    } else if cpid > 1 && cpid != self.self_pid && cpid != self_pgid {
-                      let _ = station_sys::proc_kill(cpid, station_sys::SIG_KILL, false)
-                    }
-                    let _ = station_sys::proc_kill(rpid, station_sys::SIG_KILL, false)
-                  }
+                    station_sys::proc_kill,
+                  )
                 }
                 _ => ()
               }
             }
-            _ => ()
+            Err(_) => ()
           }
         }
         let _ = sp.child.close()

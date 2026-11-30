@@ -4743,20 +4743,22 @@ pub fn discover_live_runners_scan(
   data : String,
   sep : String,
 ) -> RunnerScanResult {
+  let rdir = nodepath::join(sep, [data, "run", "runners"])
   let safe_fs = station_ops::OpsFs::{
     ..ops_fs,
     read_bytes: fn(p : String) -> Result[Bytes, station_ops::FsErr] {
-      match station_sys::lstat_raw(p) {
-        Some(raw) => {
-          if !raw.starts_with("file|") {
-            return Err(station_ops::FsErr::Other("refused non-regular runner metadata: " + p))
-          }
-          if parse_stat_size(raw) > 65536L {
-            return Err(station_ops::FsErr::Other("runner metadata exceeds 64KiB: " + p))
-          }
-          (ops_fs.read_bytes)(p)
-        }
-        None => Err(station_ops::FsErr::NotFound)
+      let dir = nodepath::dirname(sep, p)
+      let rel = nodepath::basename(sep, p)
+      if dir != rdir || rel.length() == 0 || rel == "." || rel == ".." {
+        return Err(station_ops::FsErr::Other("refused runner metadata outside runners dir: " + p))
+      }
+      // Single-open dirfd-anchored O_NOFOLLOW + fstat(S_ISREG, <= 64 KiB) + pread on the SAME fd.
+      match station_sys::read_file_under_nofollow_capped(rdir, rel, 65536L) {
+        Ok(b) => Ok(b)
+        Err(-2) => Err(station_ops::FsErr::NotFound)
+        Err(-5) => Err(station_ops::FsErr::Other("refused symlink or non-regular runner metadata: " + p))
+        Err(-6) => Err(station_ops::FsErr::Other("runner metadata exceeds 64KiB: " + p))
+        Err(rc) => Err(station_ops::FsErr::Other("failed reading runner metadata " + p + " (" + rc.to_string() + ")"))
       }
     },
   }
@@ -10097,6 +10099,11 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
                   match secret_runs.start_run(ctx.mux_role, req.conn_id, sr_rpc_id, ended_meta, prep, now_m, wall_m) {
                     Ok(_) => return station_http::HandlerAction::Defer
                     Err(e) => {
+                      // Settle the one-shot password grant on any pre-spawn failure (SSH key parse,
+                      // private dir creation, base64/file write, etc.) so it is never left in-flight!
+                      if sr_tool == "password_run" {
+                        core.store.passwords.keeper.finish_once(prep.grant_id)
+                      }
                       let err_json = encode_mcp_tool_rpc_result(sr_rpc_id, e, true, ended_meta=ended_meta)
                       return station_http::HandlerAction::Respond(station_http::HttpResponse::json(200, err_json))
                     }
