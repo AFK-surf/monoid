@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [dc383588d](https://github.com/AFK-surf/monoid/commit/dc383588d28e955c47124d90f863f41db353436c) fix(station-pion): close Wave A-1 rig auth, sessio | 3.03 | 4.15 | 17.65 | 40.12 | 62.75 | 35.24 | 71.99 | 121.85 | 132.92 |
 | [8b6164c02](https://github.com/AFK-surf/monoid/commit/8b6164c02aa1f13356e4d59cfcdf05ef1fe074cb) perf(ci): speed up desktop-build and desktop-win c | 3.03 | 4.15 | 17.65 | 40.12 | 62.75 | 35.24 | 71.99 | 121.85 | 132.92 |
 | [df37bc133](https://github.com/AFK-surf/monoid/commit/df37bc1338f90acbb4a94931397dee58806df4f7) perf(ui): reuse flex nodes, hoist immutable defaul | 3.03 | 4.15 | 17.65 | 40.12 | 62.75 | 35.24 | 71.99 | 121.49 | 135.86 |
 | [ee0437228](https://github.com/AFK-surf/monoid/commit/ee043722818f4459559e1117c5ca1073da524e1b) feat(station,pion,core,mbui): support local Antigr | 3.03 | 4.15 | 17.65 | 40.12 | 62.75 | 35.24 | 71.99 | 121.49 | 142.61 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [ad32595d6](https://github.com/AFK-surf/monoid/commit/ad32595d63f6df5979fd6a0a7ade3858a60fb1c3) fix(station): detect agy third-party quota reached | 3.02 | 4.14 | 17.61 | 40.04 | 62.65 | 35.18 | 71.91 | 116 | 151.78 |
 | [5652a0db5](https://github.com/AFK-surf/monoid/commit/5652a0db5a4a7287b30dc19b5a3bfc7baeb8f74c) perf(ui): promote visible Windows paint glyphs and | 3.02 | 4.14 | 17.61 | 40.03 | 62.65 | 35.18 | 71.91 | 116 | 151.78 |
 | [8443cc53a](https://github.com/AFK-surf/monoid/commit/8443cc53af236f230cb1bc12b1b081ac67e93330) fix(core-ts): release retiring leaf ingress and re | 3.02 | 4.14 | 17.61 | 40.03 | 62.65 | 35.18 | 71.91 | 116 | 151.78 |
-| [f4186c461](https://github.com/AFK-surf/monoid/commit/f4186c4612be4bce0fb266b7eeae3d58f86e5dd6) fix(station): ignore stale agy 1.5.14 redraws duri | 3.02 | 4.14 | 17.61 | 40.03 | 62.65 | 35.17 | 71.91 | 116 | 151.78 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [dc383588d](https://github.com/AFK-surf/monoid/commit/dc383588d28e955c47124d90f863f41db353436c) fix(station-pion): close Wave A-1 rig auth, sessio | 0.61 | 0.8 | 3.09 | 4.13 | 7.67 | 2.28 | 6.44 | 58.98 |
 | [8b6164c02](https://github.com/AFK-surf/monoid/commit/8b6164c02aa1f13356e4d59cfcdf05ef1fe074cb) perf(ci): speed up desktop-build and desktop-win c | 0.61 | 0.8 | 3.09 | 4.13 | 7.67 | 2.28 | 6.44 | 58.85 |
 | [df37bc133](https://github.com/AFK-surf/monoid/commit/df37bc1338f90acbb4a94931397dee58806df4f7) perf(ui): reuse flex nodes, hoist immutable defaul | 0.61 | 0.8 | 3.09 | 4.13 | 7.67 | 2.28 | 6.44 | 59.34 |
 | [ee0437228](https://github.com/AFK-surf/monoid/commit/ee043722818f4459559e1117c5ca1073da524e1b) feat(station,pion,core,mbui): support local Antigr | 0.61 | 0.79 | 3.09 | 4.13 | 7.66 | 2.28 | 6.42 | 59.21 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [ad32595d6](https://github.com/AFK-surf/monoid/commit/ad32595d63f6df5979fd6a0a7ade3858a60fb1c3) fix(station): detect agy third-party quota reached | 0.6 | 0.79 | 3.08 | 4.12 | 7.65 | 2.27 | 6.41 | 59.15 |
 | [5652a0db5](https://github.com/AFK-surf/monoid/commit/5652a0db5a4a7287b30dc19b5a3bfc7baeb8f74c) perf(ui): promote visible Windows paint glyphs and | 0.61 | 0.79 | 3.08 | 4.12 | 7.65 | 2.27 | 6.42 | 59.15 |
 | [8443cc53a](https://github.com/AFK-surf/monoid/commit/8443cc53af236f230cb1bc12b1b081ac67e93330) fix(core-ts): release retiring leaf ingress and re | 0.6 | 0.79 | 3.08 | 4.12 | 7.65 | 2.27 | 6.41 | 59.05 |
-| [f4186c461](https://github.com/AFK-surf/monoid/commit/f4186c4612be4bce0fb266b7eeae3d58f86e5dd6) fix(station): ignore stale agy 1.5.14 redraws duri | 0.6 | 0.79 | 3.08 | 4.12 | 7.65 | 2.27 | 6.41 | 59.05 |
