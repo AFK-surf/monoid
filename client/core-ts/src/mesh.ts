@@ -186,10 +186,12 @@ const meshError = (message: string) => new CoreError("mesh", message);
 class OpeningTimeout extends CoreError {
   readonly connected: boolean;
   readonly frozen: boolean;
-  constructor(connected: boolean, frozen = false) {
+  readonly inPrepare: boolean;
+  constructor(connected: boolean, frozen = false, inPrepare = false) {
     super("mesh", noAnswer());
     this.connected = connected;
     this.frozen = frozen;
+    this.inPrepare = inPrepare;
   }
 }
 /// Whether a native QUIC/TLS `endpoint.connect` error indicates the handshake hit a peer with a different ALPN
@@ -1129,7 +1131,7 @@ export class Mesh {
   readonly #links = new Map<string, Opening>();
   #changed: Deferred.Deferred<void>[] = [];
   readonly #racing = new Set<string>();
-  #stuck = false;
+  #stuck: { endpoint: IrohEndpoint; wakeGen: number } | null = null;
   /// What each link had sent and taken as the record last said it (#recordWays).
   readonly #recorded = new WeakMap<Link, { rx: number; tx: number; paths: Map<string, [number, number]> }>();
   #reboundAt = -Infinity;
@@ -1141,6 +1143,7 @@ export class Mesh {
   readonly #checking = new Set<string>();
   #serials = 0;
   readonly #pinned = new Map<string, Deferred.Deferred<IrohEndpoint | null>>();
+  readonly #pinnedNotifying = new WeakSet<Deferred.Deferred<IrohEndpoint | null>>();
   /// Monotonic wake generation bumped on UI-back / network wakes (immune to same-ms wakes and wall-clock jumps).
   #wakeGen = 0;
   /// Monotonic network-reset generation bumped whenever `#deadRelays` is cleared (`wake.network || wake.retry`).
@@ -1152,6 +1155,8 @@ export class Mesh {
   readonly #steering = new Set<string>();
   /// Ways let go, closed RETIRE_MS later (what is still coming on them comes meanwhile).
   readonly #retiring = new Set<Link>();
+  /// Completed when a link is retired so `env.linked` yields ingress ownership at once instead of waiting RETIRE_MS.
+  readonly #linkEnded = new WeakMap<Link, Deferred.Deferred<void>>();
   readonly #exploring = new Set<string>();
   readonly #exploredAt = new Map<string, number>();
   /// By address: when a way to it was last seen going direct, and when the main endpoint last dialled it again.
@@ -1964,8 +1969,42 @@ export class Mesh {
     this.#known.push(addr);
   }
 
+  #openMainLinks(): [string, Link][] {
+    const seen = new Set<Link>();
+    const out: [string, Link][] = [];
+    for (const [addr, o] of this.#links) {
+      if (o.result && "ok" in o.result && o.result.ok.usable() && o.result.ok.pinned === null && o.result.ok.endpoint === this.#endpoint) {
+        seen.add(o.result.ok);
+        out.push([addr, o.result.ok]);
+      }
+    }
+    for (const [addr, ways] of this.#ways) {
+      for (const w of ways) {
+        if (!seen.has(w.link) && w.link.usable() && w.link.pinned === null && w.link.endpoint === this.#endpoint) {
+          seen.add(w.link);
+          out.push([addr, w.link]);
+        }
+      }
+    }
+    return out;
+  }
+
   #anyOpen(): boolean {
-    return this.#openLinks().length > 0 || this.#peersOpen(this.#endpoint);
+    return this.#openMainLinks().length > 0 || this.#peersOpen(this.#endpoint);
+  }
+
+  #isStuck(endpoint = this.#endpoint): boolean {
+    return this.#stuck !== null && this.#stuck.endpoint === endpoint && this.#stuck.wakeGen === this.#wakeGen;
+  }
+
+  #markStuck(endpoint: IrohEndpoint, wakeGen: number): void {
+    if (endpoint === this.#endpoint && wakeGen === this.#wakeGen && !this.#anyOpen()) {
+      this.#stuck = { endpoint, wakeGen };
+    }
+  }
+
+  #clearStuck(endpoint: IrohEndpoint | undefined): void {
+    if (endpoint !== undefined && this.#stuck !== null && this.#stuck.endpoint === endpoint) this.#stuck = null;
   }
 
   /// The endpoint bound anew with the same key, the old one closed: at most once in REBIND_MS (`always`: whenever).
@@ -1997,7 +2036,11 @@ export class Mesh {
               return;
             }
             const endpoint = bound.success;
-            if (self.#closed) {
+            if (self.#closed || (!always && self.#anyOpen())) {
+              if (!self.#closed) {
+                self.#clearStuck(self.#endpoint);
+                record(self.#env.host, "conn rebind", () => "discarded candidate: a main link opened while binding");
+              }
               self.#env.runner.fork(endpoint.close());
               Deferred.doneUnsafe(d, Effect.succeed(self.#endpoint));
               return;
@@ -2011,7 +2054,7 @@ export class Mesh {
             self.#hot.clear();
             self.#relaxedAt.clear();
             self.#syncDirty = false;
-            self.#stuck = false;
+            self.#stuck = null;
             self.#closeOld(old);
             Deferred.doneUnsafe(d, Effect.succeed(endpoint));
           }),
@@ -2672,7 +2715,7 @@ export class Mesh {
     const fallbackRelay = this.relays.length > 1 ? this.relays[0] : undefined;
     const noteMainFail = (e: CoreError) =>
       Effect.sync(() => {
-        if (!(e instanceof OpeningTimeout) || e.connected || e.frozen || this.#netGen !== startNetGen) return;
+        if (!(e instanceof OpeningTimeout) || e.connected || e.frozen || e.inPrepare || this.#netGen !== startNetGen) return;
         const status = endpoint.relayStatus();
         const anyUp = status.some((s) => s.connected);
         if (!anyUp) return;
@@ -2751,10 +2794,10 @@ export class Mesh {
       span.own("station", endpointId(addr));
       if (asker !== undefined) span.own("asker", asker);
       let endpoint = this.#endpoint;
-      if (this.#stuck && !this.#anyOpen()) {
+      if (this.#isStuck(endpoint) && !this.#anyOpen()) {
         span.own("rebound", true);
         endpoint = yield* this.#rebind();
-      } else if (this.#stuck) record(this.#env.host, "conn stuck", () => `${stationTag(addr)} not rebound: ${this.#openLinks().length} link(s) open`);
+      } else if (this.#isStuck(endpoint)) record(this.#env.host, "conn stuck", () => `${stationTag(addr)} not rebound: ${this.#openMainLinks().length} main link(s) open`);
       span.own("relay", relayStatus(endpoint));
       const serial = ++this.#serials;
       const hedged = Deferred.makeUnsafe<Link, CoreError>();
@@ -2835,7 +2878,8 @@ export class Mesh {
             winnerControl = null;
             const redialControl = makeDialControl(false);
             opening.controls?.push(redialControl);
-            link = yield* Effect.result(self.#dialAll(addr, self.#endpoint, credentials, fresh, span.context, redialControl));
+            endpoint = self.#endpoint;
+            link = yield* Effect.result(self.#dialAll(addr, endpoint, credentials, fresh, span.context, redialControl));
             if (link._tag === "Success") winnerControl = redialControl;
           }
         }
@@ -2860,7 +2904,7 @@ export class Mesh {
         const timeout = link._tag === "Failure" && link.failure instanceof OpeningTimeout ? link.failure : null;
         const unanswered = timeout !== null;
         if (link._tag === "Success") {
-          self.#stuck = false;
+          if (link.success.pinned === null) self.#clearStuck(link.success.endpoint);
           const path = link.success.path();
           if (path !== null) span.own("path", path);
           const via = link.success.via();
@@ -2876,7 +2920,7 @@ export class Mesh {
           span.own("paths", link.success.paths());
         } else {
           const frozenOrWoken = (timeout !== null && timeout.frozen) || self.#wakeGen !== openingWakeGen;
-          if (timeout !== null && !timeout.connected && !frozenOrWoken) self.#stuck = true;
+          if (timeout !== null && !timeout.connected && !timeout.inPrepare && !frozenOrWoken) self.#markStuck(endpoint, openingWakeGen);
           failedIn(span, link.failure);
           span.own("relay", relayStatus(endpoint));
           // What a dial that failed was given and had beside it: the addresses it was told the station is reached straight
@@ -3153,6 +3197,7 @@ export class Mesh {
               Effect.map(Effect.result(withCancelMain(rankedDial)), (r) => {
                 mainFinished = true;
                 if (r._tag === "Success") {
+                  if (r.success.pinned === null) self.#clearStuck(r.success.endpoint);
                   if (Deferred.doneUnsafe(won, Effect.succeed(r.success))) {
                     wonSettled = true;
                     Deferred.doneUnsafe(hedgeAbort, Effect.void);
@@ -3172,6 +3217,15 @@ export class Mesh {
                     if (self.#dialing === 0) self.#env.runner.fork(self.#letGo());
                   }
                 } else {
+                  if (
+                    r.failure instanceof OpeningTimeout &&
+                    !r.failure.connected &&
+                    !r.failure.frozen &&
+                    !r.failure.inPrepare &&
+                    !control?.cancelled
+                  ) {
+                    self.#markStuck(endpoint, dialWakeGen);
+                  }
                   Deferred.doneUnsafe(hedgeAbort, Effect.void);
                   if (Deferred.doneUnsafe(won, Effect.fail(r.failure))) {
                     wonSettled = true;
@@ -3311,6 +3365,7 @@ export class Mesh {
       const won = Deferred.makeUnsafe<Link, CoreError>();
       const extraAbort = Deferred.makeUnsafe<void>();
       const dialStarted = this.now();
+      const dialWakeGen = this.#wakeGen;
       const dialNetGen = this.#netGen;
       const roundDeadline = dialStarted + ONTO_MAX_MS + CONNECT_TIMEOUT_MS;
       let wonSettled = false;
@@ -3365,6 +3420,7 @@ export class Mesh {
             const r = yield* Effect.result(withCancel(isInitial ? entry.effect : capExtra(entry.effect)));
             entry.done = true;
             if (r._tag === "Success") {
+              if (r.success.pinned === null) self.#clearStuck(r.success.endpoint);
               if (control?.cancelled) {
                 r.success.close();
                 if (self.#dialing === 0) self.#env.runner.fork(self.#letGo());
@@ -3386,7 +3442,18 @@ export class Mesh {
               }
               return;
             }
-            if (isPrimaryMain) mainFailure = r.failure;
+            if (isPrimaryMain) {
+              mainFailure = r.failure;
+              if (
+                r.failure instanceof OpeningTimeout &&
+                !r.failure.connected &&
+                !r.failure.frozen &&
+                !r.failure.inPrepare &&
+                !control?.cancelled
+              ) {
+                self.#markStuck(endpoint, dialWakeGen);
+              }
+            }
             if (isInitial) initialLeft--;
             if (initialLeft === 0) {
               if (Deferred.doneUnsafe(won, Effect.fail(mainFailure ?? r.failure))) {
@@ -3581,7 +3648,7 @@ export class Mesh {
           ),
           Effect.tapError((e) =>
             Effect.sync(() => {
-              if (!singleRelay || !(e instanceof OpeningTimeout) || e.connected || e.frozen || this.#netGen !== startNetGen) return;
+              if (!singleRelay || !(e instanceof OpeningTimeout) || e.connected || e.frozen || e.inPrepare || this.#netGen !== startNetGen) return;
               const k = relayKey(relay);
               this.#noteRelayFailure(relay);
               if (!endpointOnARelay(endpoint)) {
@@ -3705,8 +3772,13 @@ export class Mesh {
     const nextWays = this.#live(addr);
     this.#ways.set(addr, [...nextWays, new Way(link)]);
     if (this.#env.linked && link.endpoint && (link.pinned === null || isFenced(link.pinned))) {
+      let ended = this.#linkEnded.get(link);
+      if (ended === undefined) {
+        ended = Deferred.makeUnsafe<void>();
+        this.#linkEnded.set(link, ended);
+      }
       const follow=Effect.andThen(link.admitted(),()=>this.#env.linked!(addr,link,link.endpoint!));
-      this.#env.runner.fork(Effect.ignore(Effect.raceFirst(follow,Effect.asVoid(link.conn.closed())),{log:"Unhandled",message:"link transport admission"}));
+      this.#env.runner.fork(Effect.ignore(Effect.raceFirst(follow,Effect.raceFirst(Effect.asVoid(link.conn.closed()),Deferred.await(ended))),{log:"Unhandled",message:"link transport admission"}));
     }
     if (this.#hasHotMode()) {
       if (link.pinned !== null && this.#hot.has(endpointId(addr))) this.#relaxStation(endpointId(addr));
@@ -3996,6 +4068,8 @@ export class Mesh {
       addr,
       (this.#ways.get(addr) ?? []).filter((w) => w !== way),
     );
+    const ended = this.#linkEnded.get(way.link);
+    if (ended !== undefined) Deferred.doneUnsafe(ended, Effect.void);
     this.#retiring.add(way.link);
     this.#env.runner.fork(
       Effect.andThen(
@@ -4069,25 +4143,49 @@ export class Mesh {
     return Effect.gen({ self: this }, function* () {
       if (this.#exploring.has(addr)) return;
       this.#exploring.add(addr);
-      this.#mainDialledAt.set(addr, this.now());
-      if (!mainOnly) this.#exploredAt.set(addr, this.now());
-      const have = new Set(this.#live(addr).map((w) => pinnedIdentity(w.link.pinned)));
-      const relays = this.relaysFor(addr);
-      const tries: Effect.Effect<Link, CoreError>[] = [];
-      // Not while the LAN endpoint reaches it: the requests keep off the main endpoint then (LAN_RECALL_MS).
-      const onLan = this.now() - (this.#lanAt.get(addr) ?? -Infinity) < LAN_RECALL_MS;
-      if (!have.has("main") && !onLan && this.#mainOn(addr)) tries.push(this.#dialMain(addr, this.#endpoint, this.#rankedRelaysFor(addr), credentials, false, undefined));
-      if (!mainOnly) {
-        const candidates = this.#pinnable(addr).filter((r) => !have.has(pinnedIdentity(r)) && !this.#isDialingPinned(addr, r));
-        for (const r of this.#filterDeadRelays(candidates, tries.length > 0 || have.size > 0)) {
-          tries.push(this.#dialPinned(addr, r, credentials, false, undefined));
-        }
-      }
-      yield* Effect.all(
-        tries.map((attempt) => Effect.map(Effect.result(attempt), (r) => (r._tag === "Success" ? this.#adopt(addr, r.success) : undefined))),
-        { concurrency: "unbounded" },
+      yield* Effect.ensuring(
+        Effect.gen({ self: this }, function* () {
+          this.#mainDialledAt.set(addr, this.now());
+          if (!mainOnly) this.#exploredAt.set(addr, this.now());
+          const have = new Set(this.#live(addr).map((w) => pinnedIdentity(w.link.pinned)));
+          const tries: Effect.Effect<Link, CoreError>[] = [];
+          // Not while the LAN endpoint reaches it: the requests keep off the main endpoint then (LAN_RECALL_MS).
+          const onLan = this.now() - (this.#lanAt.get(addr) ?? -Infinity) < LAN_RECALL_MS;
+          if (!have.has("main") && !onLan && this.#mainOn(addr)) {
+            let endpoint = this.#endpoint;
+            if (this.#isStuck(endpoint) && !this.#anyOpen()) endpoint = yield* this.#rebind();
+            const exploreWakeGen = this.#wakeGen;
+            tries.push(
+              Effect.flatMap(
+                Effect.result(this.#dialMain(addr, endpoint, this.#rankedRelaysFor(addr), credentials, false, undefined)),
+                (r) => {
+                  if (r._tag === "Success") {
+                    if (r.success.pinned === null) this.#clearStuck(r.success.endpoint);
+                    return Effect.succeed(r.success);
+                  }
+                  if (r.failure instanceof OpeningTimeout && !r.failure.connected && !r.failure.frozen && !r.failure.inPrepare) {
+                    this.#markStuck(endpoint, exploreWakeGen);
+                  }
+                  return Effect.fail(r.failure);
+                },
+              ),
+            );
+          }
+          if (!mainOnly) {
+            const candidates = this.#pinnable(addr).filter((r) => !have.has(pinnedIdentity(r)) && !this.#isDialingPinned(addr, r));
+            for (const r of this.#filterDeadRelays(candidates, tries.length > 0 || have.size > 0)) {
+              tries.push(this.#dialPinned(addr, r, credentials, false, undefined));
+            }
+          }
+          yield* Effect.all(
+            tries.map((attempt) => Effect.map(Effect.result(attempt), (r) => (r._tag === "Success" ? this.#adopt(addr, r.success) : undefined))),
+            { concurrency: "unbounded" },
+          );
+        }),
+        Effect.sync(() => {
+          this.#exploring.delete(addr);
+        }),
       );
-      this.#exploring.delete(addr);
     });
   }
 
@@ -4527,8 +4625,28 @@ export class Mesh {
         this.#relaxAll();
         for (const addr of [...this.#steerWakes.keys()]) this.#wakeSteer(addr);
         this.#env.runner.fork(this.#endpoint.networkChange());
+        const pinnedEntries = [...this.#pinned.entries()];
+        let pinnedTold = 0;
+        for (const [relay, d] of pinnedEntries) {
+          if (this.#pinnedNotifying.has(d)) continue;
+          this.#pinnedNotifying.add(d);
+          pinnedTold++;
+          this.#env.runner.fork(
+            Effect.ensuring(
+              Effect.ignore(
+                Effect.flatMap(Deferred.await(d), (ep) =>
+                  ep !== null && !this.#closed && this.#pinned.get(relay) === d ? ep.networkChange() : Effect.void,
+                ),
+                { log: "Unhandled", message: "pinned networkChange" },
+              ),
+              Effect.sync(() => {
+                this.#pinnedNotifying.delete(d);
+              }),
+            ),
+          );
+        }
         recordDht(this.#env.host, this.#endpoint);
-        record(this.#env.host, "conn network-change", () => `told the main endpoint (${wake.network ? "the network changed" : wake.retry ? "retry" : `the UI back after ${Math.round(wake.away / 1000)}s`}), ${this.#openLinks().length} link(s) open, ${this.#pinned.size} relay endpoint(s) not told`);
+        record(this.#env.host, "conn network-change", () => `told the main endpoint (${wake.network ? "the network changed" : wake.retry ? "retry" : `the UI back after ${Math.round(wake.away / 1000)}s`}), ${this.#openMainLinks().length}/${this.#openLinks().length} main/total link(s) open, ${pinnedTold} relay endpoint(s) told`);
         // On another network, the speeds seen on the last say nothing of how fast each way is from here (a laptop taken
         // from home would keep the relay it was fast through there, however slowly it brings replies now): found anew.
         if (wake.network) {
@@ -4932,10 +5050,21 @@ function open(
     // station until the connection's idle timeout, ten minutes, beside every dial after it.
     const givenUp = Deferred.makeUnsafe<void>();
     let connection: IrohConnection | null = null;
+    let inPrepare = false;
     const establish = Effect.gen(function* () {
       if (!/^[0-9a-f]{64}$/.test(stationId)) return yield* Effect.fail(CoreError.invalid(t("core-logic.mesh.bad_station_id", { id: stationId })));
       const device = endpoint.id();
-      const meshScope = env.prepare ? yield* env.prepare(address, endpoint, leafTrace) : undefined;
+      const meshScope = env.prepare
+        ? yield* Effect.ensuring(
+            Effect.suspend(() => {
+              inPrepare = true;
+              return env.prepare!(address, endpoint, leafTrace);
+            }),
+            Effect.sync(() => {
+              inPrepare = false;
+            }),
+          )
+        : undefined;
       if (leafTrace && leafTrace.doneMs < 0 && !leafTrace.stage.startsWith("skip:")) leafTrace.doneMs = leafTrace.now();
       // A host may finish its native handshake after its caller is interrupted. Keep taking that answer, and close
       // it if this opening has ended. Until the Link is handed out, this opening owns the connection.
@@ -5014,7 +5143,7 @@ function open(
         opened.onto > ONTO_MAX_MS + 3_000 ||
         env.host.nowMs() - sleepStarted > CONNECT_TIMEOUT_MS + 3_000 ||
         env.host.monotonicMs() - monoSleepStarted > CONNECT_TIMEOUT_MS + 3_000;
-      return yield* Effect.fail(new OpeningTimeout(connection !== null, frozen));
+      return yield* Effect.fail(new OpeningTimeout(connection !== null, frozen, inPrepare));
     });
     return Effect.raceFirst(establish, deadline).pipe(Effect.onExit((exit) => Effect.sync(() => {
       if (exit._tag === "Failure") {

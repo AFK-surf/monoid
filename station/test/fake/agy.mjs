@@ -126,10 +126,14 @@ async function signIn() {
   // to be had, back (Esc) to the project and how to pay; Pay As You Go asks the project and its region again.
   // FAKE_AGY_STUCK: once its region is chosen it goes no further.
   const newer = process.env.FAKE_AGY_VERSION === '1.5.14';
+  const staleRedraw = process.env.FAKE_AGY_STALE_REDRAW ?? '';
   let project = '';
   let via = '';
   const billing14 = () => process.stdout.write(' Select billing model:\n > 1. Subscriptions \u2013 Use Antigravity through your Gemini subscription.\n2. Pay As You Go \u2013 Pay only for the tokens you use, billed through Gemini platform.\n');
-  const projectAsked = (extra) => process.stdout.write(` Provide Google Cloud project:\n Your Antigravity use will be associated with provided project.\n > my-gcp-project\n${extra}`);
+  const projectPrompt = (extra) => ` Provide Google Cloud project:\n Your Antigravity use will be associated with provided project.\n > my-gcp-project\n${extra}`;
+  const projectAsked = (extra) => process.stdout.write(projectPrompt(extra));
+  const region = ' Choose region:\n > global\nus\n   eu\n For a full list of available locations and deployment endpoints, please refer to the official documentation\n';
+  const none = ' Select subscription:\n Licenses are provided by your organization admin.\n No license available for this project and location. Contact your administrator to setup Gemini Enterprise for this project.\n   esc Back\n';
   process.stdin.on('data', (chunk) => {
     if (chunk.toString('utf8') === '\u001b') {
       if (dump) appendFileSync(dump + '.keys', JSON.stringify({ step, esc: true }) + '\n');
@@ -143,6 +147,9 @@ async function signIn() {
       return;
     }
     typed += chunk.toString('utf8');
+    if (staleRedraw && step === 'billing14' && !typed.includes('\r') && typed.includes('\u001b[B')) {
+      process.stdout.write(staleRedraw === 'all' ? `${region}${none}${projectPrompt('')}` : region);
+    }
     let enter;
     while ((enter = typed.indexOf('\r')) >= 0) {
       const down = typed.slice(0, enter).includes('\u001b[B');
@@ -178,14 +185,15 @@ async function signIn() {
         }
       } else if (step === 'billing14') {
         step = 'project-pay';
-        projectAsked('');
+        if (staleRedraw === 'all') process.stdout.write(`${projectPrompt('')}${region}${none}`);
+        else if (staleRedraw) process.stdout.write(`${region}${projectPrompt('')}`);
+        else projectAsked('');
       } else if ((step === 'project-sub' || step === 'project-pay') && line !== '') {
         [project, via] = [line, step];
         step = 'region';
-        const region = ' Choose region:\n > global\nus\n   eu\n For a full list of available locations and deployment endpoints, please refer to the official documentation\n';
         process.stdout.write(region);
         // (drawn again a moment later, after its Enter too, as its spinner redraws it: still one question)
-        setTimeout(() => { if (step !== 'stuck') process.stdout.write(region); }, 20);
+        setTimeout(() => { if (step !== 'stuck' && step !== 'in') process.stdout.write(region); }, 20);
       } else if (step === 'region' && process.env.FAKE_AGY_STUCK) {
         process.stdout.write(' Setting up your project...\n');
         step = 'stuck';
@@ -193,7 +201,6 @@ async function signIn() {
         signedIn({ project_id: project, region: 'global', user_tier: 'gcp-ge-standard-tier', tier_display_name: 'Gemini Enterprise' });
       } else if (step === 'region' && via === 'project-sub') {
         step = 'assign';
-        const none = ' Select subscription:\n Licenses are provided by your organization admin.\n No license available for this project and location. Contact your administrator to setup Gemini Enterprise for this project.\n   esc Back\n';
         process.stdout.write(none);
         // (drawn again, after its Esc too, while it is still on its way back)
         setTimeout(() => { if (step === 'assign' || step === 'project-sub') process.stdout.write(none); }, 20);

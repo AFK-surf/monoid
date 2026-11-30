@@ -839,7 +839,10 @@ rl.on("line", async (line) => {
     assert.ok(falseState.body.includes('"isError":true') && falseState.body.includes("worker rejected chat_state: no active turn matched"), `expected worker Ok(Bool(false)) rejection, got: ${falseState.body}`);
 
     const survivorRunLog = join(data, "survivor-runs.log");
-    const jobStart1 = await mcpCall(mcpPort1, "job_start", { command: `echo run >> ${JSON.stringify(survivorRunLog)} && echo hello-from-sessions-jobs && sleep 30`, name: "e2e-survivor" });
+    // Runs until the test makes `survivor-stop` (at most 30 s), then writes a last line and exits 5.
+    const survivorStop = join(data, "survivor-stop");
+    const survivorCmd = `echo run >> ${JSON.stringify(survivorRunLog)} && echo hello-from-sessions-jobs && i=0; while [ ! -e ${JSON.stringify(survivorStop)} ] && [ $i -lt 600 ]; do sleep 0.05; i=$((i+1)); done; echo survivor-done; exit 5`;
+    const jobStart1 = await mcpCall(mcpPort1, "job_start", { command: survivorCmd, name: "e2e-survivor" });
     assert.equal(jobStart1.status, 200, jobStart1.body);
     assert.ok(!jobStart1.body.includes('"isError":true'), `jobStart1 error: ${jobStart1.body}`);
     const jobStart2 = await mcpCall(mcpPort1, "job_start", { command: "sleep 30", name: "e2e-stop-me" });
@@ -956,6 +959,25 @@ rl.on("line", async (line) => {
     assert.equal(adoptedSurvivor?.restarts, 0, "S2 must adopt live survivor job with restarts=0");
     const runLines = readFileSync(survivorRunLog, "utf8").trim().split("\n").filter(Boolean);
     assert.equal(runLines.length, 1, `survivor job command MUST have run exactly once across handover, got ${runLines.length}`);
+
+    // The survivor's end after the takeover: S2 follows it (`node.follow`), reads the code its shell wrote to the
+    // exit file and ends it in `#jobs`; the output it wrote after S1 left is in its log (no pipe to S1 broke).
+    step = "followedSurvivorEnds";
+    writeFileSync(survivorStop, "");
+    const survivorEnded = await until("S2 ends the followed survivor job", () => {
+      const dbEnd = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
+      try {
+        const row = dbEnd.prepare("SELECT state, exit_code FROM jobs WHERE id = ?").get(survivorRow!.id) as { state: string; exit_code: number | null } | undefined;
+        return row && row.state !== "running" ? row : null;
+      } finally {
+        dbEnd.close();
+      }
+    }, 10_000);
+    assert.equal(survivorEnded.state, "exited", JSON.stringify(survivorEnded));
+    assert.equal(survivorEnded.exit_code, 5, JSON.stringify(survivorEnded));
+    const survivorLog = await mcpCall(mcpPort2, "job_log", { id: survivorRow!.id, lines: 20 });
+    assert.ok(survivorLog.status === 200 && survivorLog.body.includes("survivor-done"), survivorLog.body);
+    liveExtraPids.delete(survivorRow!.pgid);
 
     const { conn: adminConn2 } = await openAdminConn(memberEp, stationId, addr2, memberJwt);
     const status2 = await adminCall(adminConn2, "GET", "/status");
