@@ -828,3 +828,96 @@ test("scope rotation and generation rotation invalidate all stale cached targets
     await runner.run(Fiber.interrupt(f));
   }
 });
+
+test("handover interrupting mid-batch detach preserves pending detaches on slot so next owner completes all detaches before POST",async()=>{
+  const ingress2="2e".repeat(32);
+  const peer2="2f".repeat(32);
+  const issuer2={binding:binding(46,true),address:{id:ingress2,addrs:[]}};
+  const p2={binding:binding(47,true),address:{id:peer2,addrs:[]}};
+  const configGen1:IrohMeshScope={scope,transit:false,relayUrls:[],peers:[issuer,issuer2,destination,p2]};
+  const issuerGen2={...issuer,binding:{...issuer.binding,generation:2}};
+  const configGen2:IrohMeshScope={scope,transit:false,relayUrls:[],peers:[issuerGen2,issuer2,destination,p2]};
+
+  const events1=await run(Queue.unbounded<Uint8Array|null>()), reading1=await run(Queue.unbounded<void>());
+  const events2=await run(Queue.unbounded<Uint8Array|null>()), reading2=await run(Queue.unbounded<void>());
+  const firstDetachEntered=Deferred.makeUnsafe<void>();
+  const releaseFirstDetach=Deferred.makeUnsafe<void>();
+  let holdFirstDetach=true;
+  const ops:string[]=[];
+  const completedDetaches:number[]=[];
+  let nextId=1;
+
+  const endpoint={
+    meshConfigure:()=>Effect.succeed(leaf),
+    meshRemove:()=>Effect.sync(()=>{ops.push("remove");}),
+    meshUseLeaf:()=>Effect.void,
+    meshDetachLeaf:(req:{scope:string;attachmentId:number[]})=>Effect.gen(function*(){
+      const id=req.attachmentId[0]!;
+      ops.push(`detach:start:${id}`);
+      if(holdFirstDetach){
+        holdFirstDetach=false;
+        Deferred.doneUnsafe(firstDetachEntered,Effect.void);
+        yield* Deferred.await(releaseFirstDetach);
+      }
+      completedDetaches.push(id);
+      ops.push(`detach:done:${id}`);
+    }),
+  } as unknown as IrohEndpoint;
+
+  const makeLink=(name:string,stationId:string,events:Queue.Queue<Uint8Array|null>,reading:Queue.Queue<void>)=>{
+    const iss=stationId===ingress?issuer.binding:issuer2.binding;
+    return {answer:{meshLeaf:true},closed:()=>null,conn:{remoteId:()=>stationId},request:(h:{method:string},body?:Uint8Array)=>Effect.gen(function*(){
+      if(h.method==="GET")return {status:200,body:{take:Effect.suspend(()=>{Queue.offerUnsafe(reading,undefined);return Queue.take(events);})},cancel:()=>{}} as unknown as Reply;
+      const reqTarget=(JSON.parse(new TextDecoder().decode(body)) as {target:string}).target;
+      ops.push(`post:${name}:${reqTarget.slice(0,2)}`);
+      const tByte=parseInt(reqTarget.slice(0,2),16);
+      const idByte=nextId++;
+      const attachment={scope:bytes(19),policy:bytes(0),issuer:iss,leaf:leaf.binding,target:bytes(tByte),id:bytes(idByte),expires_unix_ms:9000,signature:[]} satisfies IrohLeafAttachment;
+      const response=yield* Queue.unbounded<Uint8Array|null>();
+      Queue.offerUnsafe(response,new TextEncoder().encode(JSON.stringify({attachment})));Queue.offerUnsafe(response,null);
+      return {status:200,body:{take:Queue.take(response)},cancel:()=>{}} as unknown as Reply;
+    })} as unknown as Link;
+  };
+
+  const link1=makeLink("l1",ingress,events1,reading1);
+  const link2=makeLink("l2",ingress2,events2,reading2);
+  const manager=new LeafLinks();
+  const f1=Effect.runFork(manager.linked(`workspace/${ingress}`,link1,endpoint));
+  const f2=Effect.runFork(manager.linked(`workspace/${ingress2}`,link2,endpoint));
+  try {
+    await run(Queue.take(reading1));
+    Queue.offerUnsafe(events1,new TextEncoder().encode(JSON.stringify(configGen1)+"\n"));
+    await run(Queue.take(reading1));
+
+    // Attach two targets (id=1 for target, id=2 for peer2) on link1.
+    assert.equal(await run(manager.prepare(`workspace/${target}`,endpoint)),scope);
+    assert.equal(await run(manager.prepare(`workspace/${peer2}`,endpoint)),scope);
+
+    // Push a generation change on link1 so both id=1 and id=2 need detach; suspend inside id=1's detach.
+    Queue.offerUnsafe(events1,new TextEncoder().encode(JSON.stringify(configGen2)+"\n"));
+    await run(Deferred.await(firstDetachEntered));
+
+    // Retire link1 mid-detach before id=2's detach or any re-attach POST runs, handing over to link2.
+    await run(Fiber.interrupt(f1));
+    assert.ok(!ops.includes("remove"),`same-scope handover must preserve runtime: ${ops.join(",")}`);
+    assert.deepEqual(completedDetaches,[],"neither detach finished before f1 was retired");
+
+    // link2 takes over on the same scope: its first /events frame MUST drain BOTH pending detaches (1 and 2)
+    // before any new POST on link2 is sent.
+    await run(Queue.take(reading2));
+    Queue.offerUnsafe(events2,new TextEncoder().encode(JSON.stringify(configGen2)+"\n"));
+    await run(Queue.take(reading2));
+    assert.deepEqual(completedDetaches,[1,2],"replacement owner must complete both interrupted pending detaches");
+
+    // Now prepare target and peer2 on link2: both attach cleanly after detaches completed.
+    assert.equal(await run(manager.prepare(`workspace/${target}`,endpoint)),scope);
+    assert.equal(await run(manager.prepare(`workspace/${peer2}`,endpoint)),scope);
+    const detach2Done=ops.indexOf("detach:done:2");
+    const firstL2Post=ops.findIndex((o)=>o.startsWith("post:l2:"));
+    assert.ok(detach2Done>=0 && firstL2Post>detach2Done,`expected all detaches before l2 POSTs, saw ${ops.join(",")}`);
+  } finally {
+    Deferred.doneUnsafe(releaseFirstDetach,Effect.void);
+    await run(Fiber.interrupt(f1));
+    await run(Fiber.interrupt(f2));
+  }
+});

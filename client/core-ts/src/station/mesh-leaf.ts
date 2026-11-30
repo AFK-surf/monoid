@@ -26,6 +26,7 @@ function json(reply:Reply):Effect.Effect<unknown,CoreError> {
 }
 type State={link:Link;endpoint:IrohEndpoint;config:LeafConfig|null;done:Deferred.Deferred<void>;abort:Deferred.Deferred<void>;aborted:boolean;stalled:boolean;gen:number};
 type HandoverPolicy={scope:string;policy:readonly number[];targets:Set<string>};
+type PendingDetach={scope:string;target:string;attachmentId:number[]};
 type WorkspaceSlot={
   endpoint:IrohEndpoint;
   workspace:string;
@@ -40,8 +41,10 @@ type WorkspaceSlot={
   scope:string|null;
   descriptor:IrohMeshDescriptor|null;
   attachments:Map<string,IrohLeafAttachment>;
+  pendingDetach:Map<string,PendingDetach>;
   handoverPolicy:HandoverPolicy|null;
 };
+const detachKey=(scope:string,id:readonly number[])=>`${scope}:${hex(new Uint8Array(id))}`;
 const abortState=(state:State)=>{if(state.aborted)return;state.aborted=true;Deferred.doneUnsafe(state.abort,Effect.void);};
 const notifySlot=(slot:WorkspaceSlot)=>{const prev=slot.ownerChanged;slot.ownerChanged=Deferred.makeUnsafe();Deferred.doneUnsafe(prev,Effect.void);};
 function activePolicyTargets(config:LeafConfig,ingress:string,descriptor:IrohMeshDescriptor|null):HandoverPolicy|null{
@@ -62,7 +65,7 @@ export class LeafLinks {
     if(!byWs){if(!create)return undefined;byWs=new Map();this.#slots.set(endpoint,byWs);}
     let slot=byWs.get(workspace);
     if(!slot && create){
-      slot={endpoint,workspace,lock:Semaphore.makeUnsafe(1),lockHolder:null,owner:null,ownerGen:0,waiters:0,activeLinks:0,removing:null,ownerChanged:Deferred.makeUnsafe(),scope:null,descriptor:null,attachments:new Map(),handoverPolicy:null};
+      slot={endpoint,workspace,lock:Semaphore.makeUnsafe(1),lockHolder:null,owner:null,ownerGen:0,waiters:0,activeLinks:0,removing:null,ownerChanged:Deferred.makeUnsafe(),scope:null,descriptor:null,attachments:new Map(),pendingDetach:new Map(),handoverPolicy:null};
       byWs.set(workspace,slot);
     }
     return slot;
@@ -139,6 +142,7 @@ export class LeafLinks {
             yield* Effect.ignore(slot.endpoint.meshRemove!(slot.scope));
             slot.descriptor=null;
             slot.attachments.clear();
+            slot.pendingDetach.clear();
           }
           const cfgAt=trace?.now();
           if(trace)trace.stage="configure";
@@ -146,6 +150,7 @@ export class LeafLinks {
           slot.scope=state.config.scope;
           if(trace&&cfgAt!==undefined)trace.configureMs=Math.max(0,trace.now()-cfgAt);
         }
+        yield* this.#drainDetaches(slot);
         if(slot.owner!==state || state.aborted || !state.config || state.link.closed()!==null){
           return {retry:true as const};
         }
@@ -172,6 +177,16 @@ export class LeafLinks {
       if(remaining<=0)return yield* Effect.fail(error("leaf attach timed out"));
     }
   });
+  #drainDetaches(slot:WorkspaceSlot):Effect.Effect<void,CoreError>{
+    return Effect.gen(function*(){
+      for(const [k,item] of [...slot.pendingDetach]){
+        if(slot.scope!==item.scope){slot.pendingDetach.delete(k);continue;}
+        slot.lockHolder=`detach:${item.target.slice(0,8)}`;
+        yield* native(slot.endpoint.meshDetachLeaf!({scope:item.scope,attachmentId:item.attachmentId}));
+        slot.pendingDetach.delete(k);
+      }
+    });
+  }
   #attach(slot:WorkspaceSlot,state:State,target:string,deadline:number,trace?:PrepareTrace):Effect.Effect<string|"retry",CoreError>{
     return Effect.gen(function*(){
       if(slot.owner!==state || state.aborted || !state.config || !slot.descriptor || state.link.closed()!==null)return "retry";
@@ -298,7 +313,7 @@ export class LeafLinks {
           slot.removing=done;
           yield* Effect.gen({self:this},function*(){
             if(slot.scope && slot.descriptor)yield* Effect.ignore(endpoint.meshRemove!(slot.scope));
-            slot.scope=null;slot.descriptor=null;slot.attachments.clear();
+            slot.scope=null;slot.descriptor=null;slot.attachments.clear();slot.pendingDetach.clear();
             // If a replacement link arrived while async meshRemove was running, preserve slot and handoverPolicy for it.
             if(slot.activeLinks===0){
               slot.handoverPolicy=null;
@@ -346,6 +361,7 @@ export class LeafLinks {
                 slot.descriptor=null;
                 slot.scope=null;
                 slot.attachments.clear();
+                slot.pendingDetach.clear();
               }
               const descriptor=configured?yield* native(slot.endpoint.meshConfigure!({...config,transit:false})):null;
               state.config=config;
@@ -354,9 +370,8 @@ export class LeafLinks {
               notifySlot(slot);
               if(!descriptor)return;
               const ownerIngress=state.link.conn.remoteId();
-              const detach:{target:string;attachment:IrohLeafAttachment}[]=[];
               const reattach:string[]=[];
-              // Phase 1a: invalidate every stale cache entry before any async detach or network POST.
+              // Phase 1a: invalidate every stale cache entry and record pending same-scope detaches on the slot before any async detach or POST.
               for(const [target,attachment] of prior){
                 const issuer=config.peers.find(p=>sameBytes(p.binding.endpoint,attachment.issuer.endpoint))?.binding;
                 const ownerIssuer=config.peers.find(p=>hex(new Uint8Array(p.binding.endpoint))===ownerIngress)?.binding;
@@ -371,14 +386,13 @@ export class LeafLinks {
                   && (config.credentialExpiresUnixMs===undefined || config.credentialExpiresUnixMs===attachment.expires_unix_ms);
                 if(valid)continue;
                 slot.attachments.delete(target);
-                if(previousScope && previousScope===config.scope)detach.push({target,attachment});
+                if(previousScope && previousScope===config.scope){
+                  slot.pendingDetach.set(detachKey(previousScope,attachment.id),{scope:previousScope,target,attachmentId:attachment.id});
+                }
                 if(inLane && target!==ownerIngress)reattach.push(target);
               }
-              // Phase 1b: detach all invalidated same-scope native attachments before any re-attach POST.
-              for(const {target,attachment} of detach){
-                slot.lockHolder=`follow:detach:${target.slice(0,8)}`;
-                yield* native(slot.endpoint.meshDetachLeaf!({scope:previousScope!,attachmentId:attachment.id}));
-              }
+              // Phase 1b: drain all pending same-scope detaches (including any carried over from an interrupted handover) before any re-attach POST.
+              yield* this.#drainDetaches(slot);
               // Phase 2: proactively re-attach invalidated in-lane targets; a timeout leaves no stale cache entries behind.
               for(const target of reattach){
                 slot.lockHolder=`follow:attach:${target.slice(0,8)}`;
