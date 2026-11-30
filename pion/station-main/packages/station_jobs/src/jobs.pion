@@ -943,7 +943,7 @@ pub fn JobManager::handle_sys_event(
 /// Checks whether a persisted `pgid` still belongs to `job` (`station/src/ops/group.ts` `stillOurs`):
 /// verifies the process start time matches within `STILL_OURS_TOLERANCE_MS` (5 seconds) so a reused
 /// PID is never adopted or signalled.
-fn JobManager::still_ours(self : JobManager, job : JobRecord, pgid : Int) -> Bool {
+pub fn JobManager::still_ours(self : JobManager, job : JobRecord, pgid : Int) -> Bool {
   if pgid <= 0 {
     return false
   }
