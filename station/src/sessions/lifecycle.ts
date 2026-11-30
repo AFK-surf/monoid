@@ -8,6 +8,8 @@ import { COPY as PRESET_COPY_FILE, NoPreset, type PresetCopy, keepCopy, presetRe
 import { createHash } from "node:crypto";
 import { lstat, mkdir, readdir, readFile, realpath, rename, rm, rmdir, stat } from "node:fs/promises";
 import { basename, dirname, join, relative, sep } from "node:path";
+import { agyConversations } from "../agents/agy.ts";
+import { withAgyMachineFiles } from "./agy-machine.ts";
 import { cloneFile } from "../ops/clone.ts";
 import { DISK_LOW_BYTES } from "../ops/disk.ts";
 import { PlaceRefused } from "../ops/places.ts";
@@ -1493,21 +1495,39 @@ export async function deleteSession(hub: Hub, key: string) {
   const realData = await realpath(dataDir).catch(() => null);
   const exclusiveFiles: string[] = [];
   const exclusiveDirs: string[] = [];
+  const exclusiveAgy = new Map<string, string[]>();
+  const addAgyExclusive = (id: string, path: string) => {
+    const list = exclusiveAgy.get(id);
+    if (list) list.push(path);
+    else exclusiveAgy.set(id, [path]);
+  };
   if (realData !== null) {
     for (const source of sources) {
       if (hub.store.transcriptReferenced(source.runtime, source.id, key)) continue;
       const runtime = runtimeNamed(source.runtime);
       if (!runtime) continue;
       const found = (await transcriptPathsSoon(runtime, dataDir, homesFirst(profiles, source.profile), [source.id], places)).paths[0];
-      if (found === undefined) continue;
-      const parent = await realpath(dirname(found)).catch((error: NodeJS.ErrnoException) => (error.code === "ENOENT" ? null : Promise.reject(error)));
-      if (parent === null || !within(parent, realData)) continue;
-      const logical = join(parent, basename(found));
-      exclusiveFiles.push(logical);
-      if (runtime === "claude") {
-        const subDir = join(parent, basename(found, ".jsonl"));
-        await jsonlFilesSoon(subDir, exclusiveFiles);
-        exclusiveDirs.push(subDir);
+      if (found !== undefined) {
+        const parent = await realpath(dirname(found)).catch((error: NodeJS.ErrnoException) => (error.code === "ENOENT" ? null : Promise.reject(error)));
+        if (parent !== null && within(parent, realData)) {
+          const logical = join(parent, basename(found));
+          if (runtime === "agy") addAgyExclusive(source.id, logical);
+          else exclusiveFiles.push(logical);
+          if (runtime === "claude") {
+            const subDir = join(parent, basename(found, ".jsonl"));
+            await jsonlFilesSoon(subDir, exclusiveFiles);
+            exclusiveDirs.push(subDir);
+          }
+        }
+      }
+      if (runtime === "agy" && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(source.id)) {
+        for (const home of homesFirst(profiles, source.profile)) {
+          const convDir = await realpath(agyConversations(home)).catch(() => null);
+          if (convDir === null || !within(convDir, realData)) continue;
+          for (const suffix of ["", "-wal", "-shm", "-journal"]) {
+            addAgyExclusive(source.id, join(convDir, `${source.id}.db${suffix}`));
+          }
+        }
       }
     }
   }
@@ -1517,7 +1537,7 @@ export async function deleteSession(hub: Hub, key: string) {
   await rm(transcriptCopy(hub, key), { force: true });
   await forgetMarksSoon(marksDir(dataDir), transcripts);
   if (realData !== null) {
-    for (const logical of new Set(exclusiveFiles)) {
+    const removeExclusive = async (logical: string) => {
       for (const candidate of [logical, packed(logical)]) {
         const st = await lstat(candidate).catch(() => null);
         if (st === null || st.isSymbolicLink()) continue;
@@ -1525,6 +1545,19 @@ export async function deleteSession(hub: Hub, key: string) {
         if (realPath === null || !within(realPath, realData)) continue;
         await rm(candidate, { force: true }).catch((error) => log.warn("hub", "exclusive transcript not removed", { session: key, path: candidate, error: (error as Error).message }));
       }
+    };
+    for (const logical of new Set(exclusiveFiles)) {
+      await removeExclusive(logical);
+    }
+    if (exclusiveAgy.size > 0) {
+      const agyLockDir = sharedTranscripts(dataDir, "agy");
+      await mkdir(agyLockDir, { recursive: true });
+      await withLock(agyLockDir, async () => {
+        for (const [agyId, paths] of exclusiveAgy) {
+          if (hub.store.sessionOfRuntime("agy", agyId) !== null) continue;
+          for (const logical of new Set(paths)) await removeExclusive(logical);
+        }
+      });
     }
     for (const dir of new Set(exclusiveDirs)) {
       const st = await lstat(dir).catch(() => null);
@@ -1592,19 +1625,25 @@ async function copyTranscript(roots: Roots, session: MachineSession, shared: str
   return join(shared, under(session.path));
 }
 
-/// Goes on in a chat with a session the machine's own Claude Code or Codex kept (run in a terminal). Its transcript is
-/// copied into the shared transcripts (the original is left as it was, and can go on in the terminal on its own); the
-/// new session resumes it, running in the directory it ran in. The chat starts with a note of where it came from,
-/// linking to the session's execution history, which shows what was said before (it is not copied into the chat). A
-/// session already going on with it is that one's chat, brought back if archived. `ws`: the workspace the new chat is in
-/// (null: the home one's).
+/// Opens the existing chat, or copies a local session into a new one. Claude Code and Codex keep their working
+/// directory. Antigravity imports its native database and text history into a station profile and uses the chat's
+/// working directory. Each chat links to the conversation as it was at import.
 export async function continueMachineSession(hub: Hub, roots: Roots, found: MachineSession, createdBy: string, lang: Lang = stationLang(), ws: string | null = null): Promise<[string, ThreadRow]> {
+  if (found.runtime !== "agy") return continueFound(hub, roots, found, createdBy, lang, ws);
+  if (ws !== null) throw new Error(tr(lang, "station.session.agyHomeOnly"));
+  const dir = sharedTranscripts(hub.config().dataDir, "agy");
+  await mkdir(dir, { recursive: true });
+  return withLock(dir, () => continueFound(hub, roots, found, createdBy, lang, ws));
+}
+
+async function continueFound(hub: Hub, roots: Roots, found: MachineSession, createdBy: string, lang: Lang, ws: string | null): Promise<[string, ThreadRow]> {
   const { store } = hub;
   const runtime = found.runtime;
   // One it went on in (a runtime session left for a new one included).
   const going = store.sessionOfRuntime(runtime, found.id);
   if (going) {
-    const thread = store.homeChat(going.key);
+    if (runtime === "agy" && going.ws != null) throw new Error(tr(lang, "station.session.agyInUse"));
+    const thread = store.homeChat(going.key) ?? (runtime === "agy" ? openChat(hub, going.key, createdBy, going.title) : null);
     if (thread) {
       if (going.archivedAt !== null) {
         // Its files come back before its runtime starts in any case: a failure here is only told.
@@ -1617,7 +1656,7 @@ export async function continueMachineSession(hub: Hub, roots: Roots, found: Mach
   }
   // Looked at as ops/places.ts does: never on this thread in a folder macOS protects (still.fail Helper asked instead).
   try {
-    await hub.places.directory(found.cwd, { lang });
+    if (found.runtime !== "agy") await hub.places.directory(found.cwd, { lang });
   } catch (e) {
     if (e instanceof PlaceRefused && (e.code === "gone" || e.code === "not_a_directory")) throw new Error(tr(lang, "station.session.cwdGone", { cwd: found.cwd }));
     throw e;
@@ -1636,46 +1675,52 @@ export async function continueMachineSession(hub: Hub, roots: Roots, found: Mach
   const keptModel = found.model !== null && profiles.some((p) => p.models.includes(found.model!)) ? found.model : null;
   const profile = hub.accounts.pick(profiles, keptModel, false);
   const model = keptModel ?? profile.model ?? profile.models[0] ?? null;
-  const copy = await copyTranscript(roots, found, sharedTranscripts(config.dataDir, runtime));
-  // Where its execution history is when it comes here: its last entry, counted as the history reads it (from the shared
-  // place, read/transcript.ts `transcriptPathsSoon`), by the readers, not on this thread.
-  const entries = await hub.live.counted(runtime, copy);
-  const last = entries > 0 ? entries - 1 : null;
-  const key = newChatKey();
-  const workspace = chatWorkspace(config.dataDir, key);
-  await mkdir(workspace, { recursive: true });
-  await mkdir(join(config.dataDir, "repos"), { recursive: true });
-  const now = hub.now();
-  const titleOf = found.title ?? found.first;
-  const title = titleOf !== null ? Array.from(titleOf).slice(0, 80).join("") : null;
-  store.insertSession({
-    key,
-    connect: INTERNAL_CONNECT,
-    scope: "all",
-    title,
-    createdBy,
-    runtime,
-    profile: profile.id,
-    profilePinned: false,
-    model,
-    effort: null,
-    fast: null,
-    workspace,
-    cwd: found.cwd,
-    runtimeSessionId: found.id,
-    token: newToken(),
-    createdAt: now,
-    toldNotes: latestNote({ projectsOn: hub.deps.projectsOn?.() ?? false }),
-    lastActiveAt: now,
-    ...(ws !== null ? { ws } : {}),
-  });
-  log.info("hub", "session continued from the machine's own", { session: key, runtime, profile: profile.id, from: found.id, cwd: found.cwd });
-  const thread = openChat(hub, key, createdBy, title);
-  // What was said before stays in its transcript: the note links to the session's execution history, which shows it, at
-  // where it was when it came here (the pages open `?history=<session>&entry=<n>` links there).
-  const at = last !== null ? `&entry=${last}` : "";
-  const note = tr(lang, "station.session.continued", { runtime: runtimeTitle(runtime), cwd: found.cwd, link: `?history=${key}${at}` });
-  store.insertMessage({ thread: thread.id, ts: hub.nextTs(), authorKind: STATION_AUTHOR, author: STATION_AUTHOR, text: note });
-  store.setRead(createdBy, thread.id, store.lastEntry(thread.id));
-  return [key, thread];
+  const imported = async (copy: string): Promise<[string, ThreadRow]> => {
+    // Where its execution history is when it comes here: its last entry, counted as the history reads it (from the shared
+    // place, read/transcript.ts `transcriptPathsSoon`), by the readers, not on this thread.
+    const entries = await hub.live.counted(runtime, copy);
+    const last = entries > 0 ? entries - 1 : null;
+    const key = newChatKey();
+    const workspace = chatWorkspace(config.dataDir, key);
+    await mkdir(workspace, { recursive: true });
+    await mkdir(join(config.dataDir, "repos"), { recursive: true });
+    const now = hub.now();
+    const titleOf = found.title ?? found.first;
+    const title = titleOf !== null ? Array.from(titleOf).slice(0, 80).join("") : null;
+    store.insertSession({
+      key,
+      connect: INTERNAL_CONNECT,
+      scope: "all",
+      title,
+      createdBy,
+      runtime,
+      profile: profile.id,
+      profilePinned: false,
+      model,
+      effort: null,
+      fast: null,
+      workspace,
+      cwd: found.cwd || null,
+      runtimeSessionId: found.id,
+      token: newToken(),
+      createdAt: now,
+      toldNotes: latestNote({ projectsOn: hub.deps.projectsOn?.() ?? false }),
+      lastActiveAt: now,
+      ...(ws !== null ? { ws } : {}),
+    });
+    log.info("hub", "session continued from the machine's own", { session: key, runtime, profile: profile.id, from: found.id, cwd: found.cwd });
+    const thread = openChat(hub, key, createdBy, title);
+    // What was said before stays in its transcript: the note links to the session's execution history, which shows it, at
+    // where it was when it came here (the pages open `?history=<session>&entry=<n>` links there).
+    const at = last !== null ? `&entry=${last}` : "";
+    const origin = { runtime: runtimeTitle(runtime), link: `?history=${key}${at}` };
+    const note = runtime === "agy" ? tr(lang, "station.session.imported", origin) : tr(lang, "station.session.continued", { ...origin, cwd: found.cwd });
+    store.insertMessage({ thread: thread.id, ts: hub.nextTs(), authorKind: STATION_AUTHOR, author: STATION_AUTHOR, text: note });
+    store.setRead(createdBy, thread.id, store.lastEntry(thread.id));
+    return [key, thread];
+  };
+  if (runtime === "agy") {
+    return withAgyMachineFiles(found.id, found.path, profile.home, lang, imported, () => store.sessionOfRuntime("agy", found.id) !== null);
+  }
+  return imported(await copyTranscript(roots, found, sharedTranscripts(config.dataDir, runtime)));
 }
