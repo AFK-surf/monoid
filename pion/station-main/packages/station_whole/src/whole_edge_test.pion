@@ -3073,3 +3073,222 @@ test "Wave A-2 R4 P0-2+P1-3+P2-3: edit_message_async, close_card_async, update_s
   edge_assert(st_ok == 2 && wait_calls == 0)
   rt.stop()
 }
+
+test "Wave A-2 R5 P1-1: per-space serial queue serializes Group async posts and commits dseq/prev only after HTTP 2xx" {
+  let pending_ids : Array[(Int64, String)] = []
+  let bodies : Map[Int, String] = Map::new()
+  let done_m : Map[Int, Bool] = Map::new()
+  let mut nsid = 700
+  let queue : Array[host_shim::HostEvent] = []
+  let seen_dseqs : Array[Int64] = []
+  let seen_prevs : Array[String] = []
+  let tr = builders_core::MuxTransport::{
+    call_async: fn(id : Int64, op : String, args : String, bin : Option[Bytes]) -> Unit {
+      if op == "stream.open" {
+        let req_b = match bin { Some(b) => b.to_string(), None => "" }
+        match base_codec::json_parse(req_b) {
+          base_codec::JsonParseResult::Ok(j) => match base_codec::json_get(j, "events") {
+            Some(base_codec::Json::Arr(arr)) if arr.length() > 0 => {
+              match base_codec::json_get(arr[0], "dseq") {
+                Some(base_codec::Json::Num(n, _)) => seen_dseqs.push(n.to_int64())
+                _ => ()
+              }
+              match base_codec::json_get(arr[0], "prev") {
+                Some(base_codec::Json::Str(s)) => seen_prevs.push(s)
+                _ => seen_prevs.push("")
+              }
+            }
+            _ => ()
+          }
+          _ => ()
+        }
+        // Defer stream.open reply manually so we can assert #2 does NOT start while #1 is in flight!
+        pending_ids.push((id, args))
+      } else if op == "stream.read" {
+        let sid = match base_codec::json_parse(args) {
+          base_codec::JsonParseResult::Ok(j) => match base_codec::json_get(j, "id") {
+            Some(base_codec::Json::Num(n, _)) => n.to_int()
+            _ => -1
+          }
+          _ => -1
+        }
+        if done_m.get(sid) == Some(false) {
+          done_m.set(sid, true)
+          let b = match bodies.get(sid) { Some(s) => s, None => "" }
+          queue.push(host_shim::HostEvent::ShellDone(host_shim::ShellDone::{ id: id, error: "", json: "{\"end\":false}", bytes: Some(b.to_bytes()) }))
+        } else {
+          queue.push(host_shim::HostEvent::ShellDone(host_shim::ShellDone::{ id: id, error: "", json: "{\"end\":true}", bytes: None }))
+        }
+      }
+    },
+    call_sync: fn(_op : String, _args : String) -> String { "{}" },
+    write_stdout_line: fn(_s : String) -> Bool { true },
+    write_stdout_frame: fn(_hdr : Array[(String, base_codec::Json)], _b : Bytes) -> Bool { true },
+    now_ms: fn() -> Int64 { 4000L },
+    wall_ms: fn() -> Int64 { 4000L },
+    wait: fn(_t : Int64) -> Option[host_shim::HostEvent] { None },
+  }
+  let hub = EdgeMuxHub::from_transport(tr)
+  let bridge = ConnectMuxBridge::with_hub(hub, station_ops::MemFs::new().ops())
+  let rt = ConnectsOsRuntime::new(bridge, "st-self", ConnectsCallbacks::noop())
+  let drain = fn() -> Unit {
+    while queue.length() > 0 {
+      let ev = queue[0]
+      let rest : Array[host_shim::HostEvent] = []
+      for i in 1..<queue.length() { rest.push(queue[i]) }
+      queue.clear()
+      for i in 0..<rest.length() { queue.push(rest[i]) }
+      hub.deliver_host_event(ev)
+    }
+  }
+  let reply_next_open = fn(status : Int, body : String) -> Unit {
+    if pending_ids.length() == 0 {
+      panic("no pending stream.open")
+    }
+    let (id, _a) = pending_ids[0]
+    let rest : Array[(Int64, String)] = []
+    for i in 1..<pending_ids.length() { rest.push(pending_ids[i]) }
+    pending_ids.clear()
+    for i in 0..<rest.length() { pending_ids.push(rest[i]) }
+    let sid = nsid
+    nsid = nsid + 1
+    bodies.set(sid, body)
+    done_m.set(sid, false)
+    hub.deliver_host_event(host_shim::HostEvent::ShellDone(host_shim::ShellDone::{ id: id, error: "", json: "{\"id\":" + sid.to_string() + ",\"status\":" + status.to_string() + ",\"headers\":[]}", bytes: None }))
+    drain()
+  }
+  edge_assert(rt.register_group("gr-ser", "https://group.test", "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20", "bot1", "Bot") is Ok(_))
+  let tref = station_connects::ThreadRef::new("sp-ser", "general")
+  let mut r1_err = false
+  let mut r2_ok = ""
+  rt.send_message_async("gr-ser", tref, "msg 1 (fails)", fn(r) { if r is Err(_) { r1_err = true } })
+  rt.send_message_async("gr-ser", tref, "msg 2 (must wait)", fn(r) { match r { Ok(ts) => r2_ok = ts, Err(e) => panic("msg 2 failed: " + e) } })
+
+  // While msg 1 is in flight, msg 2 MUST NOT have issued a stream.open!
+  if pending_ids.length() != 1 {
+    panic("P1-1 FAIL: expected 1 in-flight Group HTTP request (serialized), got " + pending_ids.length().to_string())
+  }
+  // Fail msg 1 with HTTP 500 -> device_state MUST NOT advance!
+  reply_next_open(500, "internal error")
+  edge_assert(r1_err)
+  // Now msg 2 MUST have started, and MUST use dseq=1, prev="" (not polluted by failed msg 1)!
+  if pending_ids.length() != 1 {
+    panic("P1-1 FAIL: msg 2 did not start after msg 1 settled")
+  }
+  reply_next_open(200, "{\"results\":[{\"aseq\":101}]}")
+  edge_assert(r2_ok == "101")
+  if seen_dseqs.length() != 2 || seen_dseqs[0] != 1L || seen_dseqs[1] != 1L || seen_prevs[1] != "" {
+    panic("P1-1 FAIL: failed msg 1 polluted Group dseq/prev chain")
+  }
+  rt.stop()
+}
+
+test "Wave A-2 R5 P2-3: Slack edit_message and edit_message_async parity (single-part Ok(true), multi-part Ok(false) with 0 HTTP)" {
+  let queue : Array[host_shim::HostEvent] = []
+  let mut nsid = 750
+  let bodies : Map[Int, String] = Map::new()
+  let done_m : Map[Int, Bool] = Map::new()
+  let mut update_calls = 0
+  let tr = builders_core::MuxTransport::{
+    call_async: fn(id : Int64, op : String, args : String, _bin : Option[Bytes]) -> Unit {
+      if op == "stream.open" {
+        if args.contains("chat.update") {
+          update_calls = update_calls + 1
+        }
+        let sid = nsid
+        nsid = nsid + 1
+        bodies.set(sid, "{\"ok\":true}")
+        done_m.set(sid, false)
+        queue.push(host_shim::HostEvent::ShellDone(host_shim::ShellDone::{ id: id, error: "", json: "{\"id\":" + sid.to_string() + ",\"status\":200,\"headers\":[]}", bytes: None }))
+      } else if op == "stream.read" {
+        let sid = match base_codec::json_parse(args) {
+          base_codec::JsonParseResult::Ok(j) => match base_codec::json_get(j, "id") {
+            Some(base_codec::Json::Num(n, _)) => n.to_int()
+            _ => -1
+          }
+          _ => -1
+        }
+        if done_m.get(sid) == Some(false) {
+          done_m.set(sid, true)
+          let b = match bodies.get(sid) { Some(s) => s, None => "" }
+          queue.push(host_shim::HostEvent::ShellDone(host_shim::ShellDone::{ id: id, error: "", json: "{\"end\":false}", bytes: Some(b.to_bytes()) }))
+        } else {
+          queue.push(host_shim::HostEvent::ShellDone(host_shim::ShellDone::{ id: id, error: "", json: "{\"end\":true}", bytes: None }))
+        }
+      }
+    },
+    call_sync: fn(_op : String, _args : String) -> String { "{}" },
+    write_stdout_line: fn(_s : String) -> Bool { true },
+    write_stdout_frame: fn(_hdr : Array[(String, base_codec::Json)], _b : Bytes) -> Bool { true },
+    now_ms: fn() -> Int64 { 5000L },
+    wall_ms: fn() -> Int64 { 5000L },
+    wait: fn(_t : Int64) -> Option[host_shim::HostEvent] { None },
+  }
+  let hub = EdgeMuxHub::from_transport(tr)
+  let bridge = ConnectMuxBridge::with_hub(hub, station_ops::MemFs::new().ops())
+  let rt = ConnectsOsRuntime::new(bridge, "st-self", ConnectsCallbacks::noop())
+  let drain = fn() -> Unit {
+    while queue.length() > 0 {
+      let ev = queue[0]
+      let rest : Array[host_shim::HostEvent] = []
+      for i in 1..<queue.length() { rest.push(queue[i]) }
+      queue.clear()
+      for i in 0..<rest.length() { queue.push(rest[i]) }
+      hub.deliver_host_event(ev)
+    }
+  }
+  edge_assert(rt.register_slack("sl-p23", "xapp-1-p23", "xoxb-p23", base_url="https://slack.test/api") is Ok(_))
+  let tref = station_connects::ThreadRef::new("C_P23", "1700.1")
+
+  // 1. Single-part edit (<= 3500 chars) -> Ok(true), 1 HTTP call
+  let mut async_short : Option[Bool] = None
+  rt.edit_message_async("sl-p23", tref, "1700.2", "short edit", fn(r) {
+    match r {
+      Ok(b) => async_short = Some(b)
+      Err(e) => panic("P2-3 short edit_message_async failed: " + e)
+    }
+  })
+  drain()
+  edge_assert(async_short == Some(true) && update_calls == 1)
+
+  // 2. Multi-part edit (> 3500 chars) -> Ok(false), 0 additional HTTP calls
+  let sb = StringBuilder::new()
+  for _ in 0..<400 {
+    sb.write_string("0123456789")
+  }
+  let long_md = sb.to_string()
+  let mut async_long : Option[Bool] = None
+  rt.edit_message_async("sl-p23", tref, "1700.2", long_md, fn(r) {
+    match r {
+      Ok(b) => async_long = Some(b)
+      Err(e) => panic("P2-3 long edit_message_async failed: " + e)
+    }
+  })
+  drain()
+  edge_assert(async_long == Some(false) && update_calls == 1)
+
+  // 3. Sync SlackConnector::edit_message parity on both short and long payloads
+  let mut sync_http_calls = 0
+  let sync_tr = station_connects::ConnectTransport::{
+    fetch: fn(_req : station_connects::HttpRequest) -> station_connects::HttpResponse {
+      sync_http_calls = sync_http_calls + 1
+      station_connects::HttpResponse::ok(200, "{\"ok\":true}".to_bytes())
+    },
+    ws_open: fn(_r : station_connects::WsOpenRequest) -> Result[Int64, String] { Err("unused") },
+    ws_next: fn(_id : Int64) -> Result[Option[station_connects::WsFrame], String] { Err("unused") },
+    ws_send: fn(_id : Int64, _f : station_connects::WsFrame) -> Result[Unit, String] { Err("unused") },
+    ws_ping: fn(_id : Int64) -> Result[Unit, String] { Err("unused") },
+    ws_close: fn(_id : Int64) -> Unit { () },
+    now_ms: fn() -> Int64 { 5000L },
+  }
+  match rt.connectors.get("sl-p23") {
+    Some(ConnectorEntry::Slack(s)) => {
+      edge_assert(s.edit_message(sync_tr, tref, "1700.2", "short sync") == Ok(true))
+      edge_assert(sync_http_calls == 1)
+      edge_assert(s.edit_message(sync_tr, tref, "1700.2", long_md) == Ok(false))
+      edge_assert(sync_http_calls == 1)
+    }
+    _ => panic("missing sl-p23")
+  }
+  rt.stop()
+}

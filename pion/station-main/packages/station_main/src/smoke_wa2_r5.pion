@@ -1,0 +1,674 @@
+// Wave A-2 R5 P0-1/P0-2/P1-2/P1-3/P2-1/P2-2/P2-3 real-SQLite + real-DaemonCtx production smoke tests.
+// Exercised by `stillfail-station-pion --smoke-sys`.
+
+import "base_codec"
+import "builders_core"
+import "host_shim"
+import "nodepath"
+import "station_cloud"
+import "station_connects"
+import "station_jobs"
+import "station_mesh"
+import "station_ops"
+import "station_pool"
+import "station_store"
+import "station_sys"
+import "station_tools"
+import "station_whole"
+
+fn smoke_r5_sys_ops_fs() -> station_ops::OpsFs {
+  station_ops::OpsFs::{
+    ..station_ops::MemFs::new().ops(),
+    read_bytes: fn(p : String) -> Result[Bytes, station_ops::FsErr] {
+      match station_sys::read_file_strict(p) {
+        Ok(b) => Ok(b)
+        Err(station_sys::StrictReadErr::NotFound) => Err(station_ops::FsErr::NotFound)
+        Err(_) => Err(station_ops::FsErr::Other("read_file_strict failed"))
+      }
+    },
+    write_bytes: fn(p : String, b : Bytes, mode : Int) -> Result[Unit, station_ops::FsErr] {
+      if station_sys::write_file_mode(p, b, mode=mode, append=false) {
+        Ok(())
+      } else {
+        Err(station_ops::FsErr::Other("write_file_mode failed"))
+      }
+    },
+    mkdir_p: fn(p : String) -> Result[Unit, station_ops::FsErr] {
+      if station_sys::mkdir_p(p) { Ok(()) } else { Err(station_ops::FsErr::Other("mkdir_p failed")) }
+    },
+    rename: fn(a : String, b : String) -> Result[Unit, station_ops::FsErr] {
+      if station_sys::rename(a, b) { Ok(()) } else { Err(station_ops::FsErr::Other("rename failed")) }
+    },
+    remove: fn(p : String) -> Result[Unit, station_ops::FsErr] {
+      let _ = station_sys::unlink(p)
+      Ok(())
+    },
+    readdir: fn(p : String) -> Result[Array[String], station_ops::FsErr] {
+      match station_sys::read_dir(p) {
+        Some(xs) => Ok(xs)
+        None => Err(station_ops::FsErr::NotFound)
+      }
+    },
+  }
+}
+
+fn smoke_wa2_r5_production(data_dir : String) -> Result[Unit, String] {
+  let _ = station_sys::mkdir_p(data_dir + "/run")
+  let _ = station_sys::mkdir_p(data_dir + "/mesh")
+  let _ = station_sys::mkdir_p(data_dir + "/replica")
+  let cfg_path = data_dir + "/config.json"
+  if !station_sys::write_file_atomic(cfg_path, "{\"connects\":[]}".to_bytes()) {
+    return Err("failed to write config.json")
+  }
+  let cloud_path = data_dir + "/mesh/cloud.json"
+  let cloud_json = "{\"origin\":\"https://cloud.test\",\"provider\":\"comma\",\"station\":\"st-wa2-r5\",\"workspace\":\"ws-home\",\"workspace_name\":\"Home\",\"name\":\"wa2-r5\",\"email\":\"lin@example.com\",\"token\":\"tok\",\"relay_url\":\"https://r1.example.com\",\"relay_urls\":[\"https://r1.example.com\"],\"grant_keys\":{},\"revocations\":[],\"peers\":[{\"id\":\"st-src\",\"name\":\"src\"}],\"gateway_keys\":[]}"
+  if !station_sys::write_file_atomic(cloud_path, cloud_json.to_bytes()) {
+    return Err("failed to write cloud.json")
+  }
+
+  let real_ops = smoke_r5_sys_ops_fs()
+  let parsed_args = match parse_daemon_run_args(["run", "--data", data_dir], None, data_dir, sep="/") {
+    Ok(a) => a
+    Err(e) => return Err("parse_daemon_run_args failed: " + e)
+  }
+  let config_file = match station_ops::ConfigFile::open(real_ops, data_dir) {
+    Ok(cf) => cf
+    Err(_) => return Err("ConfigFile::open failed")
+  }
+  let cloud_fs = make_daemon_cloud_fs("/")
+  let cloud = station_cloud::CloudStore::open(data_dir, cloud_fs)
+  let station_key = station_cloud::StationKey::{
+    seed: Bytes::new(32),
+    id: "st-wa2-r5",
+  }
+  let ways_store = station_mesh::WaysStore::new("st-wa2-r5", [])
+  let control = station_ops::LauncherChannel::new(parsed_args.launcher)
+
+  let queue : Array[host_shim::HostEvent] = []
+  let mut nsid = 900
+  let bodies : Map[Int, String] = Map::new()
+  let done_m : Map[Int, Bool] = Map::new()
+  let mut evil_hits = 0
+  let mut slack_edit_calls = 0
+  let tr = builders_core::MuxTransport::{
+    call_async: fn(id : Int64, op : String, args : String, _bin : Option[Bytes]) -> Unit {
+      if op == "stream.open" {
+        if args.contains("evil.test") {
+          evil_hits = evil_hits + 1
+        }
+        let sid = nsid
+        nsid = nsid + 1
+        let body = if args.contains("tenant_access_token") {
+          "{\"code\":0,\"tenant_access_token\":\"t-r5\",\"expire\":7200}"
+        } else if args.contains("/open-apis/im/v1/messages/") && args.contains("\"PUT\"") {
+          "{\"code\":0,\"data\":{}}"
+        } else if args.contains("/open-apis/im/v1/messages") && args.contains("\"POST\"") {
+          "{\"code\":0,\"data\":{\"message_id\":\"om_r5_1\",\"chat_id\":\"oc_r5_1\"}}"
+        } else if args.contains("/cardkit/v1/cards/") && args.contains("\"PUT\"") {
+          "{\"code\":0,\"data\":{}}"
+        } else if args.contains("/cardkit/v1/cards") && args.contains("\"POST\"") {
+          "{\"code\":0,\"data\":{\"card_id\":\"cid_r5\"}}"
+        } else if args.contains("/open-apis/im/v1/chats") {
+          "{\"code\":0,\"data\":{\"items\":[]}}"
+        } else if args.contains("/open-apis/contact/v3/users/") {
+          "{\"code\":0,\"data\":{\"user\":{\"name\":\"Lin\",\"email\":\"lin@example.com\"}}}"
+        } else if args.contains("chat.postMessage") {
+          "{\"ok\":true,\"ts\":\"1700.55\"}"
+        } else if args.contains("chat.update") {
+          slack_edit_calls = slack_edit_calls + 1
+          "{\"ok\":true}"
+        } else if args.contains("chat.delete") || args.contains("auth.test") {
+          "{\"ok\":true}"
+        } else if args.contains("users.info") {
+          "{\"ok\":true,\"user\":{\"name\":\"lin\",\"profile\":{\"display_name\":\"Lin\",\"email\":\"lin@example.com\"}}}"
+        } else if args.contains("conversations.info") {
+          "{\"ok\":true,\"channel\":{\"name\":\"general\"}}"
+        } else if args.contains("group.test/events") {
+          "{\"results\":[{\"aseq\":77}]}"
+        } else {
+          "{\"ok\":true,\"code\":0,\"data\":{}}"
+        }
+        bodies.set(sid, body)
+        done_m.set(sid, false)
+        queue.push(
+          host_shim::HostEvent::ShellDone(host_shim::ShellDone::{
+            id: id,
+            error: "",
+            json: "{\"id\":" + sid.to_string() + ",\"status\":200,\"headers\":[]}",
+            bytes: None,
+          }),
+        )
+      } else if op == "stream.read" {
+        let sid = match base_codec::json_parse(args) {
+          base_codec::JsonParseResult::Ok(j) => match base_codec::json_get(j, "id") {
+            Some(base_codec::Json::Num(n, _)) => n.to_int()
+            _ => -1
+          }
+          _ => -1
+        }
+        if done_m.get(sid) == Some(false) {
+          done_m.set(sid, true)
+          let b = match bodies.get(sid) { Some(s) => s, None => "" }
+          queue.push(
+            host_shim::HostEvent::ShellDone(host_shim::ShellDone::{
+              id: id,
+              error: "",
+              json: "{\"end\":false}",
+              bytes: Some(b.to_bytes()),
+            }),
+          )
+        } else {
+          queue.push(
+            host_shim::HostEvent::ShellDone(host_shim::ShellDone::{
+              id: id,
+              error: "",
+              json: "{\"end\":true}",
+              bytes: None,
+            }),
+          )
+        }
+      }
+    },
+    call_sync: fn(_op : String, _args : String) -> String { "{}" },
+    write_stdout_line: fn(_s : String) -> Bool { true },
+    write_stdout_frame: fn(_hdr : Array[(String, base_codec::Json)], _b : Bytes) -> Bool { true },
+    now_ms: fn() -> Int64 { 5000L },
+    wall_ms: fn() -> Int64 { 5000L },
+    wait: fn(_t : Int64) -> Option[host_shim::HostEvent] { None },
+  }
+  let edge_hub = station_whole::EdgeMuxHub::from_transport(tr)
+  let drain = fn() -> Unit {
+    while queue.length() > 0 {
+      let ev = queue[0]
+      let rest : Array[host_shim::HostEvent] = []
+      for i in 1..<queue.length() { rest.push(queue[i]) }
+      queue.clear()
+      for i in 0..<rest.length() { queue.push(rest[i]) }
+      edge_hub.deliver_host_event(ev)
+    }
+  }
+  let mux_dummy = builders_core::ShellMux::new(tr)
+  let told_peers : Array[String] = []
+  let ctx = DaemonCtx::{
+    role_name: "whole",
+    station_version: "0.1.0",
+    args: parsed_args,
+    data: data_dir,
+    run_dir: data_dir + "/run",
+    sep: "/",
+    self_pid: host_shim::pid(),
+    ops_fs: real_ops,
+    shell_client: builders_core::ShellClient::new(),
+    config_file: config_file,
+    cfg_raw: base_codec::json_obj([("connects", base_codec::json_arr([]))]),
+    cloud: cloud,
+    station_key: station_key,
+    ways_store: ways_store,
+    control: control,
+    edge_hub: edge_hub,
+    mux_door: mux_dummy,
+    mux_role: mux_dummy,
+    slot_role: MuxSlot::{ next_ev: None },
+    log_fn: fn(_m : String) -> Unit { () },
+    persist_ways_fn: fn() -> Result[Unit, String] { Ok(()) },
+    has_predecessor_fn: fn() -> Bool { false },
+    is_stopping_fn: fn() -> Bool { false },
+    is_handover_shutdown_fn: fn() -> Bool { false },
+    shutdown_reason_fn: fn() -> ShutdownReason { ShutdownReason::NormalStop },
+    is_role_ready_fn: fn() -> Bool { true },
+    mark_role_ready_fn: fn() -> Unit { () },
+    request_stop_fn: fn() -> Unit { () },
+    fail_and_stop_fn: fn(_m : String) -> Unit { () },
+    fail_stop_with_code_fn: fn(_c : Int, _m : String) -> Unit { () },
+    begin_async_handover_fn: fn() -> Unit { () },
+    finish_async_handover_fn: fn(_r : HandoverResult) -> Unit { () },
+    carry_fn: fn(_v : base_codec::Json) -> Unit { () },
+    loopback_port_fn: fn() -> Int { 0 },
+    shown_loopback_port_fn: fn() -> Int { 0 },
+    announce_mcp_port_fn: fn(_p : Int) -> Bool { true },
+    enqueue_tell_fn: fn(pid : String, _ws : String, _msg : base_codec::Json) -> Unit { told_peers.push(pid) },
+    ask_peer_rpc_fn: fn(_p, _w, _q, _cb, _t) -> Int64 { 0L },
+    ask_peer_rpc_v2_bytes_fn: fn(_p, _w, _q, _s, _sz, _t, _cb) -> Int64 { 0L },
+    ask_peer_rpc_v2_fn: fn(_p, _w, _q, _cb, _t) -> Int64 { 0L },
+    ask_peer_rpc_with_bytes_fn: fn(_p, _w, _q, _b, _cb, _t) -> Int64 { 0L },
+    cancel_peer_rpc_fn: fn(_id : Int64) -> Bool { false },
+    reply_peer_rpc_fn: fn(_sid, _b, _p, _v2, _f) -> Unit { () },
+    unpack_zstd_fn: fn(_id, _b, _m, _cb) -> Unit { () },
+    write_peer_http_chunk_fn: fn(_sid, _b) -> Unit { () },
+    finish_peer_http_fn: fn(_sid) -> Unit { () },
+    close_peer_http_fn: fn(_sid) -> Unit { () },
+    stream_conn_id_fn: fn(_sid) -> Int64 { -1L },
+    stream_index_fn: fn(_sid) -> Option[Int64] { None },
+    mesh_sockets_fn: fn() -> Array[String] { [] },
+    peer_http_write_queued_bytes_fn: fn(_sid) -> Int { 0 },
+    set_stream_idle_exempt_fn: fn(_sid, _e) -> Unit { () },
+    set_peer_http_read_paused_fn: fn(_sid, _p) -> Unit { () },
+    close_mesh_conn_fn: fn(_cid, _f, _c, _r) -> Unit { () },
+    sync_rescue_trust_now_fn: fn() -> Unit { () },
+    record_rescue_describe_fn: fn(_p, _n, _w, _d) -> Unit { () },
+    resolve_rescue_target_fn: fn(_p, _w) -> Result[ResolvedRescueTarget, String] { Err("unused") },
+    dial_rescue_once_fn: fn(_p, _a, _b, _c, _d, _t, _cb) -> Int64 { 0L },
+    cancel_rescue_dial_fn: fn(_id) -> Bool { false },
+    fetch_url_once_fn: fn(_u, _t, _cb) -> Int64 { 0L },
+    cancel_fetch_once_fn: fn(_id) -> Bool { false },
+    emit_taking_fn: fn() -> Unit { () },
+    current_health_fn: fn() -> station_ops::Health {
+      station_ops::Health::{
+        pid: 1,
+        updated_at: 0L,
+        held_max_ms: 0L,
+        front: station_ops::FrontLink::Ok,
+        presence_online: false,
+        front_attached: None,
+        mesh_reachable: None,
+        loop_lag: None,
+        peer_probe: None,
+        relay_conflict: false,
+        open_fds: None,
+        rss_bytes: None,
+      }
+    },
+    current_front_and_online_fn: fn() -> (station_ops::FrontLink, Bool) { (station_ops::FrontLink::Ok, false) },
+    relay_load_fn: fn() -> Option[station_jobs::RelayLoad] { None },
+  }
+
+  let read_pool = station_pool::Pool::new(1)
+  let read_client = station_pool::Client::of(read_pool)
+  let rt = WholeDaemonRuntime::{
+    state_opt: None,
+    shutdown_exit_code: 0,
+    read_pool: read_pool,
+    read_client: read_client,
+    read_opened: AtomicInt::new(0),
+    read_first_told: false,
+    read_workers_active: false,
+    wal_ckpt_inflight: false,
+    wal_ckpt_started_ms: 0L,
+    read_jobs_by_sid: Map::new(),
+    read_sid: 0L,
+  }
+  match rt.on_init(ctx) {
+    Ok(()) => ()
+    Err(e) => return Err("WholeDaemonRuntime::on_init failed: " + e)
+  }
+  let st = match rt.state_opt {
+    Some(s) => s
+    None => return Err("state_opt missing after on_init")
+  }
+  match st.core.open_after_predecessor_gone(true, fn(_d : String) -> Result[Unit, String] { Ok(()) }, adopt_jobs=false) {
+    Ok(_) => ()
+    Err(e) => return Err("open_after_predecessor_gone failed: " + e)
+  }
+  let st_db = match st.core.store.require_open() {
+    Ok(s) => s
+    Err(e) => return Err("store.require_open failed: " + e)
+  }
+
+  // -------------------------------------------------------------------------
+  // 1. Real `connect.take` + collision + `connect_threads` + O(1) `awaiting` + runtime `connect.arrived`
+  // -------------------------------------------------------------------------
+  let take_req = base_codec::json_obj([
+    ("method", base_codec::json_str("connect.take")),
+    ("workspace", base_codec::json_str("ws-home")),
+    ("connect", base_codec::json_obj([("id", base_codec::json_str("fs-mv")), ("origin", base_codec::json_str("st-src"))])),
+    (
+      "entry",
+      base_codec::json_obj([
+        ("id", base_codec::json_str("fs-mv")),
+        ("workspace", base_codec::json_str("ws-home")),
+        ("kind", base_codec::json_str("feishu")),
+        ("appId", base_codec::json_str("cli_mv")),
+        ("appSecret", base_codec::json_str("sec_mv")),
+        ("baseUrl", base_codec::json_str("https://feishu.test")),
+      ]),
+    ),
+    (
+      "threads",
+      base_codec::json_arr([
+        base_codec::json_obj([
+          ("channel", base_codec::json_str("oc_rem")),
+          ("threadTs", base_codec::json_str("om_rem")),
+          ("station", base_codec::json_str("st-remote")),
+        ]),
+        base_codec::json_obj([
+          ("channel", base_codec::json_str("oc_self")),
+          ("threadTs", base_codec::json_str("om_self")),
+          ("station", base_codec::json_str("st-wa2-r5")),
+        ]),
+      ]),
+    ),
+    ("awaiting", base_codec::json_arr([base_codec::json_str("s-mig-r5")])),
+  ])
+  match handle_connect_peer_rpc(ctx, st, "st-src", "ws-home", "connect.take", take_req) {
+    Some(Ok(_)) => ()
+    Some(Err(e)) => { st.connects.stop(); st.core.shutdown(); return Err("connect.take failed: " + e) }
+    None => { st.connects.stop(); st.core.shutdown(); return Err("connect.take returned None") }
+  }
+  let local_mv = "fs-mv@st-src"
+  // Collision guard: second take MUST fail with exact error!
+  match handle_connect_peer_rpc(ctx, st, "st-src", "ws-home", "connect.take", take_req) {
+    Some(Err(e)) if e.contains("runs on this station already") => ()
+    other => {
+      st.connects.stop()
+      st.core.shutdown()
+      return Err("connect.take collision guard failed")
+    }
+  }
+  // Verify config.json normalized `id: fs-mv@st-src` and omitted home `workspace`
+  match station_sys::read_file_strict(cfg_path) {
+    Ok(raw) => {
+      let s = raw.to_string()
+      if !s.contains("fs-mv@st-src") {
+        st.connects.stop(); st.core.shutdown()
+        return Err("connect.take did not persist normalized id@origin in config.json: " + s)
+      }
+    }
+    Err(_) => { st.connects.stop(); st.core.shutdown(); return Err("failed to read config.json after connect.take") }
+  }
+  // Verify `connect_threads` stored `oc_rem` -> `st-remote` and skipped `oc_self` (`station == here`)
+  if query_thread_moved_to(st_db, "feishu:" + local_mv, local_mv, "oc_rem", "om_rem", "ws-home", "ws-home") != Some("st-remote") {
+    st.connects.stop(); st.core.shutdown()
+    return Err("connect.take did not persist remote thread in connect_threads")
+  }
+  if query_thread_moved_to(st_db, "feishu:" + local_mv, local_mv, "oc_self", "om_self", "ws-home", "ws-home") is Some(_) {
+    st.connects.stop(); st.core.shutdown()
+    return Err("connect.take erroneously persisted self station thread in connect_threads")
+  }
+  if !st.awaiting_connects.has_awaiting(local_mv) {
+    st.connects.stop(); st.core.shutdown()
+    return Err("connect.take did not register awaiting keys")
+  }
+  // Inbound event while awaiting -> buffered via real POSIX O_APPEND without opening a session
+  let ev_aw = station_connects::ChatEvent::Message(station_connects::InboundMessage::{
+    channel: "oc_aw_r5",
+    thread_ts: "om_aw_r5",
+    ts: "om_aw_r5_1",
+    user: "ou_lin",
+    text: "buffered during move",
+    addressed: true,
+    files: [],
+    quoted: None,
+  })
+  let ack_aw = handle_connect_inbound_event(
+    st.core,
+    st.connects,
+    st.connect_meta,
+    local_mv,
+    ev_aw,
+    5100L,
+    awaiting=Some(st.awaiting_connects),
+    awaiting_fs=Some(ctx.ops_fs),
+    awaiting_data_dir=ctx.data,
+    awaiting_sep=ctx.sep,
+    awaiting_append=Some(fn(p : String, b : Bytes, mode : Int) -> Bool {
+      station_sys::write_file_mode(p, b, mode=mode, append=true)
+    }),
+  )
+  if !ack_aw {
+    st.connects.stop(); st.core.shutdown()
+    return Err("awaiting inbound event was not ACKed")
+  }
+  let jpath = ConnectAwaitingBuffer::awaiting_file_path(ctx.data, ctx.sep, local_mv)
+  if station_sys::lstat_raw(jpath) is None {
+    st.connects.stop(); st.core.shutdown()
+    return Err("awaiting jsonl file not written via real O_APPEND")
+  }
+  // Runtime `connect.arrived` RPC replays buffered event in order and unlinks `.jsonl`
+  let arrived_req = base_codec::json_obj([
+    ("method", base_codec::json_str("connect.arrived")),
+    ("keys", base_codec::json_arr([base_codec::json_str("s-mig-r5")])),
+  ])
+  match handle_connect_peer_rpc(ctx, st, "st-src", "ws-home", "connect.arrived", arrived_req) {
+    Some(Ok(ans)) => {
+      let rep = match base_codec::json_get(ans, "replayed") {
+        Some(base_codec::Json::Num(n, _)) => n.to_int()
+        _ => -1
+      }
+      if rep != 1 {
+        st.connects.stop(); st.core.shutdown()
+        return Err("connect.arrived expected replayed=1, got " + rep.to_string())
+      }
+    }
+    Some(Err(e)) => { st.connects.stop(); st.core.shutdown(); return Err("connect.arrived failed: " + e) }
+    None => { st.connects.stop(); st.core.shutdown(); return Err("connect.arrived returned None") }
+  }
+  if st.awaiting_connects.has_awaiting(local_mv) || station_sys::lstat_raw(jpath) is Some(_) {
+    st.connects.stop(); st.core.shutdown()
+    return Err("connect.arrived did not clear awaiting or unlink jsonl")
+  }
+
+  // -------------------------------------------------------------------------
+  // 2. Real `handle_connect_call_async` dispatcher across all core ops
+  // -------------------------------------------------------------------------
+  if !(st.connects.register_slack("sl-call", "xapp-1-call", "xoxb-call", base_url="https://slack.test/api") is Ok(_)) {
+    st.connects.stop(); st.core.shutdown(); return Err("register_slack failed")
+  }
+  st.connect_meta.set("sl-call", ConnectMeta::basic("ws-home", "slack:sl-call", false, true, "claude", "default"))
+  if !(st.connects.register_group("gr-call", "https://group.test", "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20", "bot1", "Bot") is Ok(_)) {
+    st.connects.stop(); st.core.shutdown(); return Err("register_group failed")
+  }
+  st.connect_meta.set("gr-call", ConnectMeta::basic("ws-home", "group:gr-call", false, true, "claude", "default"))
+
+  let run_call = fn(cid : String, orig : String, op : String, args : Array[base_codec::Json]) -> Result[base_codec::Json, String] {
+    let mut out : Option[Result[base_codec::Json, String]] = None
+    let req = base_codec::json_obj([
+      ("method", base_codec::json_str("connect.call")),
+      ("connect", base_codec::json_obj([("id", base_codec::json_str(cid)), ("origin", base_codec::json_str(orig))])),
+      ("op", base_codec::json_str(op)),
+      ("args", base_codec::json_arr(args)),
+    ])
+    handle_connect_call_async(ctx, st, "ws-home", req, None, true, 5200L, "st-src", fn(r) {
+      match r {
+        Ok((j, _)) => out = Some(Ok(j))
+        Err(e) => out = Some(Err(e))
+      }
+    })
+    drain()
+    match out {
+      Some(res) => res
+      None => Err("handle_connect_call_async did not invoke callback for op=" + op)
+    }
+  }
+  let th_fs = base_codec::json_obj([("channel", base_codec::json_str("oc_1")), ("threadTs", base_codec::json_str("om_1"))])
+  let th_sl = base_codec::json_obj([("channel", base_codec::json_str("C1")), ("threadTs", base_codec::json_str("1700.1"))])
+  let th_gr = base_codec::json_obj([("channel", base_codec::json_str("sp1")), ("threadTs", base_codec::json_str("general"))])
+
+  // post on Feishu, Slack, Group
+  match run_call("fs-mv", "st-src", "post", [th_fs, base_codec::json_str("hi feishu")]) {
+    Ok(_) => ()
+    Err(e) => { st.connects.stop(); st.core.shutdown(); return Err("connect.call post feishu failed: " + e) }
+  }
+  match run_call("sl-call", "st-wa2-r5", "post", [th_sl, base_codec::json_str("hi slack")]) {
+    Ok(_) => ()
+    Err(e) => { st.connects.stop(); st.core.shutdown(); return Err("connect.call post slack failed: " + e) }
+  }
+  match run_call("gr-call", "st-wa2-r5", "post", [th_gr, base_codec::json_str("hi group")]) {
+    Ok(j) => {
+      if !base_codec::json_stringify(j).contains("77") {
+        st.connects.stop(); st.core.shutdown(); return Err("connect.call post group missing aseq 77: " + base_codec::json_stringify(j))
+      }
+    }
+    Err(e) => { st.connects.stop(); st.core.shutdown(); return Err("connect.call post group failed: " + e) }
+  }
+  // edit on Slack (short Ok(true), long >3500 Ok(false) with 0 HTTP) + Feishu (Ok(true))
+  let edits_before = slack_edit_calls
+  match run_call("sl-call", "st-wa2-r5", "edit", [th_sl, base_codec::json_str("1700.2"), base_codec::json_str("short")]) {
+    Ok(j) => match base_codec::json_get(j, "result") {
+      Some(base_codec::Json::Bool(true)) => ()
+      _ => { st.connects.stop(); st.core.shutdown(); return Err("slack short edit expected true") }
+    }
+    Err(e) => { st.connects.stop(); st.core.shutdown(); return Err("slack short edit failed: " + e) }
+  }
+  let long_sb = StringBuilder::new()
+  for _ in 0..<400 { long_sb.write_string("0123456789") }
+  match run_call("sl-call", "st-wa2-r5", "edit", [th_sl, base_codec::json_str("1700.2"), base_codec::json_str(long_sb.to_string())]) {
+    Ok(j) => match base_codec::json_get(j, "result") {
+      Some(base_codec::Json::Bool(false)) if slack_edit_calls == edits_before + 1 => ()
+      _ => { st.connects.stop(); st.core.shutdown(); return Err("slack long edit expected false with 0 HTTP") }
+    }
+    Err(e) => { st.connects.stop(); st.core.shutdown(); return Err("slack long edit failed: " + e) }
+  }
+  match run_call("fs-mv", "st-src", "edit", [th_fs, base_codec::json_str("om_1"), base_codec::json_str("updated")]) {
+    Ok(_) => ()
+    Err(e) => { st.connects.stop(); st.core.shutdown(); return Err("feishu edit failed: " + e) }
+  }
+  // api SSRF/path injection guard on Feishu + valid Feishu & Slack api
+  match run_call("fs-mv", "st-src", "api", [base_codec::json_str("GET https://evil.test/steal"), base_codec::json_obj([])]) {
+    Err(_) if evil_hits == 0 => ()
+    _ => { st.connects.stop(); st.core.shutdown(); return Err("feishu api SSRF guard failed") }
+  }
+  match run_call("fs-mv", "st-src", "api", [base_codec::json_str("GET /open-apis/im/v1/chats"), base_codec::json_obj([])]) {
+    Ok(_) => ()
+    Err(e) => { st.connects.stop(); st.core.shutdown(); return Err("feishu valid api failed: " + e) }
+  }
+  match run_call("sl-call", "st-wa2-r5", "api", [base_codec::json_str("auth.test"), base_codec::json_obj([])]) {
+    Ok(_) => ()
+    Err(e) => { st.connects.stop(); st.core.shutdown(); return Err("slack api failed: " + e) }
+  }
+  // working, cardEnded, standsAt, person, userName, channelName, unknown op
+  match run_call("sl-call", "st-wa2-r5", "working", [th_sl, base_codec::json_str("running"), base_codec::json_null()]) {
+    Ok(_) => ()
+    Err(e) => { st.connects.stop(); st.core.shutdown(); return Err("working failed: " + e) }
+  }
+  match run_call("sl-call", "st-wa2-r5", "cardEnded", [th_sl, base_codec::json_str("1700.2"), base_codec::json_str("Q"), base_codec::json_obj([]), base_codec::json_str("Done")]) {
+    Ok(_) => ()
+    Err(e) => { st.connects.stop(); st.core.shutdown(); return Err("cardEnded failed: " + e) }
+  }
+  match run_call("sl-call", "st-wa2-r5", "standsAt", [th_sl, base_codec::json_str("done"), base_codec::json_str("All good")]) {
+    Ok(_) => ()
+    Err(e) => { st.connects.stop(); st.core.shutdown(); return Err("standsAt failed: " + e) }
+  }
+  match run_call("sl-call", "st-wa2-r5", "person", [base_codec::json_str("U1")]) {
+    Ok(_) => ()
+    Err(e) => { st.connects.stop(); st.core.shutdown(); return Err("person failed: " + e) }
+  }
+  match run_call("sl-call", "st-wa2-r5", "userName", [base_codec::json_str("U1")]) {
+    Ok(_) => ()
+    Err(e) => { st.connects.stop(); st.core.shutdown(); return Err("userName failed: " + e) }
+  }
+  match run_call("sl-call", "st-wa2-r5", "channelName", [base_codec::json_str("C1")]) {
+    Ok(_) => ()
+    Err(e) => { st.connects.stop(); st.core.shutdown(); return Err("channelName failed: " + e) }
+  }
+  match run_call("sl-call", "st-wa2-r5", "unknown_op_r5", []) {
+    Err(e) if e.contains("unsupported connect.call op") => ()
+    _ => { st.connects.stop(); st.core.shutdown(); return Err("unknown connect.call op did not return unsupported error") }
+  }
+
+  // -------------------------------------------------------------------------
+  // 3. Real deferred `on_direct_post_async` via `handle_mcp_http_or_defer` + `begin_thread_async`
+  // -------------------------------------------------------------------------
+  let dir_skey = "s-dir-async-r5"
+  let _ = st_db.insert_session(station_store::NewSession::{
+    key: dir_skey,
+    connect: local_mv,
+    sess_scope: "direct",
+    title: None,
+    created_by: Some("lin@example.com"),
+    created_by_sub: None,
+    runtime: "claude",
+    profile: "default",
+    model: None,
+    effort: None,
+    workspace: data_dir,
+    cwd: None,
+    token: "tok-dir-async-r5",
+    created_at: 5300L,
+    last_active_at: 5300L,
+    ws: Some("ws-home"),
+    told_notes: 0L,
+  })
+  st.core.agents.register_adopted_token(dir_skey, "tok-dir-async-r5")
+  let cap = station_whole::DeferredMcpCapture::new()
+  cap.cur_conn_id = 42
+  cap.cur_rpc_id = Some(base_codec::json_int(105))
+  st.core.agents.on_direct_post = None
+  let deferred_bodies : Array[String] = []
+  st.core.agents.on_direct_post_async = Some(fn(
+    dreq : station_whole::DirectPostRequest,
+    finalize_cb : (Result[(String, String, String, String), String]) -> station_tools::ToolReply,
+  ) -> Bool {
+    cap.mark_custom_deferred()
+    st.connects.begin_thread_async(
+      local_mv,
+      dreq.target,
+      dreq.text,
+      "",
+      fn(res : Result[(String, String, String), String]) -> Unit {
+        let fin = match res {
+          Ok((ch, tts, mts)) => finalize_cb(Ok((local_mv, ch, tts, mts)))
+          Err(e) => finalize_cb(Err(e))
+        }
+        let mut txt = ""
+        if fin.content.length() > 0 {
+          match fin.content[0] {
+            station_tools::ContentItem::Text(s) => txt = s
+            _ => ()
+          }
+        }
+        let meta = if fin.ends_turn {
+          Some(base_codec::json_obj([("claude/endTurn", base_codec::json_bool(true))]))
+        } else {
+          None
+        }
+        deferred_bodies.push(encode_mcp_tool_rpc_result(base_codec::json_int(105), txt, fin.is_error, ended_meta=meta, ends_turn=fin.ends_turn))
+      },
+    )
+    true
+  })
+  let mcp_body = base_codec::json_stringify(
+    base_codec::json_obj([
+      ("jsonrpc", base_codec::json_str("2.0")),
+      ("id", base_codec::json_int(105)),
+      ("method", base_codec::json_str("tools/call")),
+      (
+        "params",
+        base_codec::json_obj([
+          ("name", base_codec::json_str("chat_post")),
+          (
+            "arguments",
+            base_codec::json_obj([
+              ("to", base_codec::json_str("oc_r5_1")),
+              ("text", base_codec::json_str("hello async direct")),
+              ("kind", base_codec::json_str("all_done")),
+              ("done", base_codec::json_str("posted async direct")),
+            ]),
+          ),
+        ]),
+      ),
+    ]),
+  )
+  let _ = st.core.agents.handle_mcp_http_or_defer(
+    st.core.store,
+    "POST",
+    "/mcp",
+    Some("127.0.0.1:0"),
+    None,
+    Some("Bearer tok-dir-async-r5"),
+    mcp_body,
+    5400L,
+    [],
+  )
+  if !cap.custom_deferred {
+    st.connects.stop(); st.core.shutdown()
+    return Err("on_direct_post_async did not mark custom_deferred")
+  }
+  drain()
+  let joined_async = match st_db.db.first(
+    "SELECT t.id AS tid FROM threads t JOIN thread_sessions ts ON ts.thread = t.id WHERE t.channel = 'oc_r5_1' AND ts.session = ?1 LIMIT 1",
+    [base_codec::json_str(dir_skey)],
+  ) {
+    Ok(r) => r
+    Err(_) => None
+  }
+  if deferred_bodies.length() != 1 || !deferred_bodies[0].contains("endTurn") || joined_async is None {
+    st.connects.stop(); st.core.shutdown()
+    let b0 = if deferred_bodies.length() > 0 { deferred_bodies[0] } else { "<none>" }
+    return Err("on_direct_post_async deferred settle failed: bodies=" + deferred_bodies.length().to_string() + " joined=" + (joined_async is Some(_)).to_string() + " b0=" + b0)
+  }
+
+  let _ = told_peers
+  st.connects.stop()
+  st.core.shutdown()
+  Ok(())
+}

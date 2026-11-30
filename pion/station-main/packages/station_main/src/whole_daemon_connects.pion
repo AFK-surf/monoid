@@ -961,6 +961,29 @@ pub fn ConnectAwaitingBuffer::has_awaiting(self : ConnectAwaitingBuffer, connect
   }
 }
 
+/// Returns all distinct chat keys currently awaited across all connects (O(|awaiting|), zero DB scan).
+pub fn ConnectAwaitingBuffer::pending_keys(self : ConnectAwaitingBuffer) -> Array[String] {
+  let out : Array[String] = []
+  let seen : Map[String, Bool] = Map::new()
+  let cids = self.keys.keys()
+  for ci in 0..<cids.length() {
+    match self.keys.get(cids[ci]) {
+      Some(set) => {
+        let ks = set.keys()
+        for ki in 0..<ks.length() {
+          let k = ks[ki]
+          if k.length() > 0 && !seen.contains(k) {
+            seen.set(k, true)
+            out.push(k)
+          }
+        }
+      }
+      None => ()
+    }
+  }
+  out
+}
+
 pub fn ConnectAwaitingBuffer::is_awaiting(
   self : ConnectAwaitingBuffer,
   connect_id : String,
@@ -980,6 +1003,8 @@ pub fn ConnectAwaitingBuffer::awaiting_file_path(
   nodepath::join(sep, [data_dir, "replica", "awaiting", h32 + ".jsonl"])
 }
 
+/// P1-3: Appends `ev` in O(1) via `append_fn` (`O_APPEND`, mode `0600`) when provided,
+/// avoiding whole-file read+rewrite truncation hazards.
 pub fn ConnectAwaitingBuffer::keep_event(
   self : ConnectAwaitingBuffer,
   ops_fs : Option[station_ops::OpsFs],
@@ -987,21 +1012,33 @@ pub fn ConnectAwaitingBuffer::keep_event(
   sep : String,
   connect_id : String,
   ev : station_connects::ChatEvent,
+  append_fn : Option[(String, Bytes, Int) -> Bool] = None,
 ) -> Unit {
-  match ops_fs {
-    Some(fs) if data_dir.length() > 0 => {
-      let dir = nodepath::join(sep, [data_dir, "replica", "awaiting"])
-      let _ = (fs.mkdir_p)(dir)
-      let file_path = ConnectAwaitingBuffer::awaiting_file_path(data_dir, sep, connect_id)
-      let existing = match fs.read_text(file_path) {
-        Ok(s) => s
-        Err(_) => ""
-      }
-      let line = base_codec::json_stringify(encode_wire_chat_event(ev)) + "\n"
-      let _ = (fs.write_bytes)(file_path, (existing + line).to_bytes(), 384)
-      return
+  if data_dir.length() > 0 {
+    let dir = nodepath::join(sep, [data_dir, "replica", "awaiting"])
+    match ops_fs {
+      Some(fs) => { let _ = (fs.mkdir_p)(dir) }
+      None => ()
     }
-    _ => ()
+    let file_path = ConnectAwaitingBuffer::awaiting_file_path(data_dir, sep, connect_id)
+    let line = base_codec::json_stringify(encode_wire_chat_event(ev)) + "\n"
+    match append_fn {
+      Some(af) => {
+        let _ = af(file_path, line.to_bytes(), 384)
+        return
+      }
+      None => match ops_fs {
+        Some(fs) => {
+          let existing = match fs.read_text(file_path) {
+            Ok(s) => s
+            Err(_) => ""
+          }
+          let _ = (fs.write_bytes)(file_path, (existing + line).to_bytes(), 384)
+          return
+        }
+        None => ()
+      }
+    }
   }
   let arr = match self.held.get(connect_id) {
     Some(a) => a
@@ -1763,6 +1800,7 @@ fn handle_connect_inbound_event(
   awaiting_fs : Option[station_ops::OpsFs] = None,
   awaiting_data_dir : String = "",
   awaiting_sep : String = "/",
+  awaiting_append : Option[(String, Bytes, Int) -> Bool] = None,
   inflight_routes : Option[Map[String, Array[(station_connects::ChatEvent, (Bool) -> Unit)]]] = None,
 ) -> Bool {
   let finish = fn(ok : Bool) -> Bool {
@@ -1788,12 +1826,12 @@ fn handle_connect_inbound_event(
     station_connects::ChatEvent::Stop(c, t, _, _) => (c, t)
     station_connects::ChatEvent::LoginCode(c, t, _, _, _) => (c, t)
   }
-  // P1-1: If this connect has chats awaiting migration (`connect.take` awaiting), durably persist
-  // the event to `<data>/replica/awaiting/<hash>.jsonl` and ACK without opening a duplicate session.
+  // P1-1 + P1-3: If this connect has chats awaiting migration (`connect.take` awaiting), durably
+  // append the event in O(1) to `<data>/replica/awaiting/<hash>.jsonl` and ACK without opening a duplicate session.
   match awaiting {
     Some(aw) => {
       if aw.has_awaiting(connect_id) {
-        aw.keep_event(awaiting_fs, awaiting_data_dir, awaiting_sep, connect_id, ev)
+        aw.keep_event(awaiting_fs, awaiting_data_dir, awaiting_sep, connect_id, ev, append_fn=awaiting_append)
         return finish(true)
       }
     }

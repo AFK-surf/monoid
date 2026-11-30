@@ -1359,6 +1359,8 @@ pub struct ConnectsOsRuntime {
   feishu_catchup_retry_at : Map[String, Int64]
   feishu_status_lines : Map[String, station_connects::StatusLineState]
   feishu_status_opening : Map[String, Option[(String, Option[String], Int64)]]
+  serial_active : Map[String, Bool]
+  serial_queues : Map[String, Array[(() -> Unit) -> Unit]]
   mut feishu_threads_dir : Option[String]
   mut comma_tasks_path : Option[String]
   mut on_comma_read_file : Option[(String, station_connects::CommaReadFileReq) -> Result[base_codec::Json, String]]
@@ -1406,6 +1408,8 @@ pub fn ConnectsOsRuntime::new(
     feishu_catchup_retry_at: Map::new(),
     feishu_status_lines: Map::new(),
     feishu_status_opening: Map::new(),
+    serial_active: Map::new(),
+    serial_queues: Map::new(),
     feishu_threads_dir: None,
     comma_tasks_path: None,
     on_comma_read_file: None,
@@ -4538,6 +4542,10 @@ pub fn ConnectsOsRuntime::stop(self : ConnectsOsRuntime) -> Unit {
   self.group_sse_streams.clear()
   self.sse_stream_to_connect.clear()
   self.group_utf8_decoders.clear()
+  self.feishu_status_opening.clear()
+  self.comma_ask_callbacks.clear()
+  self.serial_active.clear()
+  self.serial_queues.clear()
   self.bridge.hub.clear_router()
   self.bridge.close_all()
 }
@@ -5873,18 +5881,18 @@ pub fn ConnectsOsRuntime::begin_thread_async(
           }
         })
       }
-      if station_connects::feishu_is_direct_target(target) {
-        if target.starts_with("ou_") {
-          send_to_receive_id("open_id", target)
-        } else {
-          self.lookup_user_of_async(connect_id, target, fn(ures) {
-            match ures {
-              Err(e) => on_done(Err(e))
-              Ok(None) => on_done(Err("feishu user not found for email: " + target))
-              Ok(Some(uid)) => send_to_receive_id("open_id", uid)
-            }
-          })
-        }
+      if target.starts_with("oc_") {
+        send_to_receive_id("chat_id", target)
+      } else if target.starts_with("ou_") {
+        send_to_receive_id("open_id", target)
+      } else if target.contains("@") {
+        self.lookup_user_of_async(connect_id, target, fn(ures) {
+          match ures {
+            Err(e) => on_done(Err(e))
+            Ok(None) => on_done(Err("feishu user not found for email: " + target))
+            Ok(Some(uid)) => send_to_receive_id("open_id", uid)
+          }
+        })
       } else {
         send_to_receive_id("chat_id", target)
       }
@@ -5902,8 +5910,94 @@ pub fn ConnectsOsRuntime::begin_thread_async(
   }
 }
 
+fn ConnectsOsRuntime::serial_key_for(
+  self : ConnectsOsRuntime,
+  connect_id : String,
+  thread : station_connects::ThreadRef,
+) -> String {
+  match self.connectors.get(connect_id) {
+    Some(ConnectorEntry::Group(_)) => {
+      let (space, _) = station_connects::group_stream_of(thread)
+      connect_id + "\u{0000}space:" + space
+    }
+    _ => connect_id + "\u{0000}thread:" + thread.channel + "/" + thread.thread_ts
+  }
+}
+
+fn ConnectsOsRuntime::finish_serial(self : ConnectsOsRuntime, key : String) -> Unit {
+  if self.stopped {
+    self.serial_active.remove(key)
+    self.serial_queues.remove(key)
+    return
+  }
+  match self.serial_queues.get(key) {
+    Some(q) if q.length() > 0 => {
+      let next_fn = q[0]
+      let rest : Array[(() -> Unit) -> Unit] = []
+      for i in 1..<q.length() {
+        rest.push(q[i])
+      }
+      if rest.length() == 0 {
+        self.serial_queues.remove(key)
+      } else {
+        self.serial_queues.set(key, rest)
+      }
+      next_fn(fn() -> Unit { self.finish_serial(key) })
+    }
+    _ => {
+      self.serial_queues.remove(key)
+      self.serial_active.remove(key)
+    }
+  }
+}
+
+fn ConnectsOsRuntime::enqueue_serial(
+  self : ConnectsOsRuntime,
+  key : String,
+  work : (() -> Unit) -> Unit,
+) -> Unit {
+  if self.serial_active.contains(key) {
+    let q = match self.serial_queues.get(key) {
+      Some(arr) => arr
+      None => {
+        let arr : Array[(() -> Unit) -> Unit] = []
+        self.serial_queues.set(key, arr)
+        arr
+      }
+    }
+    q.push(work)
+    return
+  }
+  self.serial_active.set(key, true)
+  work(fn() -> Unit { self.finish_serial(key) })
+}
+
 /// Non-blocking `working` status update for Slack & Feishu (zero `await_call`, P1-1).
 pub fn ConnectsOsRuntime::update_working_async(
+  self : ConnectsOsRuntime,
+  connect_id : String,
+  thread : station_connects::ThreadRef,
+  message_ts : Option[String],
+  status : String,
+  page_url : Option[String],
+  now_ms : Int64,
+  on_done : (Result[Unit, String]) -> Unit,
+) -> Unit {
+  let skey = self.serial_key_for(connect_id, thread)
+  self.enqueue_serial(skey, fn(release : () -> Unit) -> Unit {
+    let released : Array[Bool] = [false]
+    let finish = fn(r : Result[Unit, String]) -> Unit {
+      if !released[0] {
+        released[0] = true
+        on_done(r)
+        release()
+      }
+    }
+    self.update_working_async_inner(connect_id, thread, message_ts, status, page_url, now_ms, finish)
+  })
+}
+
+fn ConnectsOsRuntime::update_working_async_inner(
   self : ConnectsOsRuntime,
   connect_id : String,
   thread : station_connects::ThreadRef,
@@ -6475,7 +6569,6 @@ fn ConnectsOsRuntime::group_send_event_step(
       return
     }
   }
-  g.set_device_state(space, station_connects::SpaceDeviceState::{ dseq: next_dseq, prev: ev_id })
   let req_body = base_codec::json_stringify(base_codec::json_obj([("events", base_codec::json_arr([signed_ev]))]))
   let req = station_connects::HttpRequest::new(
     "POST",
@@ -6505,6 +6598,8 @@ fn ConnectsOsRuntime::group_send_event_step(
         }
         match base_codec::json_get(first_res, "aseq") {
           Some(base_codec::Json::Num(n, _)) => {
+            // R5 P1-1: Commit `(dseq, prev)` ONLY after HTTP 200 + anchor `aseq` succeeds!
+            g.set_device_state(space, station_connects::SpaceDeviceState::{ dseq: next_dseq, prev: ev_id })
             on_done(Ok(n.to_int64().to_string()))
             return
           }
@@ -6598,10 +6693,33 @@ fn ConnectsOsRuntime::group_upload_files_step(
   })
 }
 
-/// Non-blocking `send_message` for Slack, Feishu, Comma, and Group (zero `await_call`, P0-2 + P1-3).
-/// Reuses `split_for_slack`, `feishu_text_posts`, `feishu_send_typed_async`, `feishu_upload_files_async`,
-/// `CommaConnector::send_post`, and `GroupConnector` signing + `dseq` sync retry.
+/// Non-blocking `send_message` for Slack, Feishu, Comma, and Group (zero `await_call`, P0-2 + P1-3 + R5 P1-1).
+/// Serialized per-thread (Slack/Feishu/Comma) or per-space (Group) via `enqueue_serial`.
 pub fn ConnectsOsRuntime::send_message_async(
+  self : ConnectsOsRuntime,
+  connect_id : String,
+  thread : station_connects::ThreadRef,
+  markdown : String,
+  on_done : (Result[String, String]) -> Unit,
+  files : Array[station_connects::OutboundFile] = [],
+  post_key : String = "",
+  card : Option[base_codec::Json] = None,
+) -> Unit {
+  let skey = self.serial_key_for(connect_id, thread)
+  self.enqueue_serial(skey, fn(release : () -> Unit) -> Unit {
+    let released : Array[Bool] = [false]
+    let finish = fn(r : Result[String, String]) -> Unit {
+      if !released[0] {
+        released[0] = true
+        on_done(r)
+        release()
+      }
+    }
+    self.send_message_async_inner(connect_id, thread, markdown, finish, files=files, post_key=post_key, card=card)
+  })
+}
+
+fn ConnectsOsRuntime::send_message_async_inner(
   self : ConnectsOsRuntime,
   connect_id : String,
   thread : station_connects::ThreadRef,
@@ -6696,8 +6814,30 @@ pub fn ConnectsOsRuntime::send_message_async(
   }
 }
 
-/// Non-blocking `edit_message` for Slack/Feishu (zero `await_call`, P0-2: reuses `split_for_slack` & `feishu_text_posts`).
+/// Non-blocking `edit_message` for Slack/Feishu (zero `await_call`, P0-2 + R5 P1-1: per-thread serialized).
 pub fn ConnectsOsRuntime::edit_message_async(
+  self : ConnectsOsRuntime,
+  connect_id : String,
+  thread : station_connects::ThreadRef,
+  ts : String,
+  message : String,
+  on_done : (Result[Bool, String]) -> Unit,
+) -> Unit {
+  let skey = self.serial_key_for(connect_id, thread)
+  self.enqueue_serial(skey, fn(release : () -> Unit) -> Unit {
+    let released : Array[Bool] = [false]
+    let finish = fn(r : Result[Bool, String]) -> Unit {
+      if !released[0] {
+        released[0] = true
+        on_done(r)
+        release()
+      }
+    }
+    self.edit_message_async_inner(connect_id, thread, ts, message, finish)
+  })
+}
+
+fn ConnectsOsRuntime::edit_message_async_inner(
   self : ConnectsOsRuntime,
   connect_id : String,
   thread : station_connects::ThreadRef,

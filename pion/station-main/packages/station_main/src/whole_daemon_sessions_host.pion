@@ -4017,6 +4017,11 @@ fn build_actor_dispatch_ports(
                 status_text,
                 host_shim::wall_ms(),
               )
+              // R5 P0-1: If a migrated chat becomes active at runtime while awaited by `connect.take`,
+              // trigger `arrived([key])` immediately so buffered events replay without waiting for restart.
+              if st.awaiting_connects.pending_keys().length() > 0 {
+                let _ = notify_awaiting_chats_arrived(ctx, st, [key], host_shim::wall_ms())
+              }
             }
             reply(Ok(base_codec::json_bool(changed)))
           }

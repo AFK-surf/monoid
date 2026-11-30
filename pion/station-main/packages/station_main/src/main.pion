@@ -512,6 +512,18 @@ fn run_smoke_sys() -> Int {
                           }
                         }
                         c_rt.stop()
+                        if r10_ok {
+                          let r5_dir = vroot + "/wa2-r5"
+                          let _ = station_sys::mkdir_p(r5_dir)
+                          match smoke_wa2_r5_production(r5_dir) {
+                            Ok(()) => ()
+                            Err(e) => {
+                              r10_ok = false
+                              r10_step = "R5 production smoke failed: " + e
+                            }
+                          }
+                          smoke_remove_tree(r5_dir, 0)
+                        }
                       }
                     }
                     Err(e) => {

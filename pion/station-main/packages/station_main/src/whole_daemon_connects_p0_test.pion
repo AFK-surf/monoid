@@ -493,6 +493,68 @@ test "Wave A-2 R4 P1-1: ConnectAwaitingBuffer persists awaiting.json and awaitin
   assert_true(mem.ops().read_text(jpath) is Err(_), "awaiting jsonl file unlinked after replay")
 }
 
+test "Wave A-2 R5 P1-3: ConnectAwaitingBuffer::keep_event uses O(1) append_fn (mode 0600) without re-reading existing file" {
+  let mem = station_ops::MemFs::new()
+  let _ = (mem.ops().mkdir_p)("/data/replica")
+  let aw = ConnectAwaitingBuffer::new()
+  aw.add_awaiting("sl-app", ["c-app-1"])
+  let append_modes : Array[Int] = []
+  let append_chunks : Array[String] = []
+  let mut read_during_append = 0
+  let base_ops = mem.ops()
+  let spy_ops = station_ops::OpsFs::{
+    ..base_ops,
+    read_bytes: fn(p : String) -> Result[Bytes, station_ops::FsErr] {
+      if p.ends_with(".jsonl") {
+        read_during_append = read_during_append + 1
+      }
+      (base_ops.read_bytes)(p)
+    },
+  }
+  let append_fn = fn(p : String, b : Bytes, mode : Int) -> Bool {
+    append_modes.push(mode)
+    append_chunks.push(b.to_string())
+    let prev = match base_ops.read_text(p) {
+      Ok(s) => s
+      Err(_) => ""
+    }
+    base_ops.write_text(p, prev + b.to_string(), mode) is Ok(_)
+  }
+  let ev1 = station_connects::ChatEvent::Message(station_connects::InboundMessage::{
+    channel: "C1",
+    thread_ts: "1700.1",
+    ts: "1700.2",
+    user: "U1",
+    text: "line one",
+    addressed: true,
+    files: [],
+    quoted: None,
+  })
+  let ev2 = station_connects::ChatEvent::Message(station_connects::InboundMessage::{
+    channel: "C1",
+    thread_ts: "1700.1",
+    ts: "1700.3",
+    user: "U1",
+    text: "line two",
+    addressed: false,
+    files: [],
+    quoted: None,
+  })
+  aw.keep_event(Some(spy_ops), "/data", "/", "sl-app", ev1, append_fn=Some(append_fn))
+  aw.keep_event(Some(spy_ops), "/data", "/", "sl-app", ev2, append_fn=Some(append_fn))
+  assert_true(read_during_append == 0, "O(1) append must NOT read existing jsonl file")
+  assert_true(append_modes.length() == 2 && append_modes[0] == 384 && append_modes[1] == 384, "append must use mode 0600 (384)")
+  assert_true(append_chunks[0].contains("line one") && !append_chunks[1].contains("line one") && append_chunks[1].contains("line two"), "each append must write only its single line")
+  let out : Array[String] = []
+  let n = aw.arrived(Some(base_ops), "/data", "/", ["c-app-1"], fn(_c, ev) {
+    match ev {
+      station_connects::ChatEvent::Message(m) => out.push(m.text)
+      _ => ()
+    }
+  })
+  assert_true(n == 2 && out.length() == 2 && out[0] == "line one" && out[1] == "line two", "replayed both appended lines in order")
+}
+
 test "Wave A-2 R2 P2-2: build_overview_with_counts returns non-empty overview.connects with live connection.state" {
   let mem = station_ops::MemFs::new()
   let _ = (mem.ops().mkdir_p)("/data")

@@ -164,6 +164,11 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
             remote_peer_ids=remote_peer_ids,
             on_route_notice=Some(fn(cid_n : String, ch_n : String, tts_n : String, reason : String) -> Unit {
               ctx.log("[connects] route notice (" + cid_n + " " + ch_n + "/" + tts_n + "): " + reason)
+              // R5 P1-2 (1:1 with Node `workspace.ts:796`): When `autoStation` has 0 opted-in candidates,
+              // log only and DO NOT post a confusing `stationAway("auto")` notice to the platform thread.
+              if reason == "noStationAvailable" {
+                return
+              }
               let thread_key = cid_n + "\u{0000}" + ch_n + "/" + tts_n
               let notice_key = thread_key + "\u{0000}" + reason
               if !away_noticed.contains(notice_key) {
@@ -176,7 +181,7 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
                   let st_name = reason.slice(12, reason.length())
                   "⚠️ " + station_ops::tr(lang, "station.connect.stationAway", [("station", st_name)]) + station_connects::NOTICE_MARK
                 } else {
-                  "⚠️ " + station_ops::tr(lang, "station.connect.stationAway", [("station", "auto")]) + station_connects::NOTICE_MARK
+                  return
                 }
                 crt.send_message_async(cid_n, station_connects::ThreadRef::new(ch_n, tts_n), msg_text, fn(_) { () })
               }
@@ -194,6 +199,9 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
             awaiting_fs=Some(ctx.ops_fs),
             awaiting_data_dir=ctx.data,
             awaiting_sep=ctx.sep,
+            awaiting_append=Some(fn(p : String, b : Bytes, m : Int) -> Bool {
+              station_sys::write_file_mode(p, b, mode=m, append=true)
+            }),
             inflight_routes=Some(inflight_routes),
           )
         }
@@ -915,7 +923,7 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
           } else {
             None
           }
-          let body = encode_mcp_tool_rpc_result(rpc_id, txt, reply.is_error, ended_meta=ended_meta)
+          let body = encode_mcp_tool_rpc_result(rpc_id, txt, reply.is_error, ended_meta=ended_meta, ends_turn=reply.ends_turn)
           if in_handler[0] {
             mcp_defer_capture.set_custom_immediate_body(body)
           } else if mcp_srv.has_live_conn(conn_id) {
@@ -1072,7 +1080,7 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
         } else {
           None
         }
-        let body = encode_mcp_tool_rpc_result(rpc_id, txt, reply.is_error, ended_meta=ended_meta)
+        let body = encode_mcp_tool_rpc_result(rpc_id, txt, reply.is_error, ended_meta=ended_meta, ends_turn=reply.ends_turn)
         if in_handler[0] {
           mcp_defer_capture.set_custom_immediate_body(body)
         } else if mcp_srv.has_live_conn(conn_id) {
@@ -1424,15 +1432,16 @@ fn WholeDaemonRuntime::on_predecessor_gone(self : WholeDaemonRuntime, ctx : Daem
           load_connects_from_config(ctx.cfg_raw, st.connects, st.connect_meta, home_ws)
           // P1-2: Populate `peer_describes` asynchronously for workspace peers right after startup.
           refresh_peer_describes_for_workspaces(ctx, st, host_shim::wall_ms())
-          // P1-1: If any chats awaited by `connect.take` have already arrived (e.g. via replica restore),
-          // drain their persisted `awaiting/<hash>.jsonl` events in order now.
-          match st.core.store.require_open() {
-            Ok(sdb) => match sdb.db.all("SELECT key FROM sessions", []) {
-              Ok(rows) => {
+          // R5 P0-1: Check ONLY the exact awaited keys (no full-table `SELECT key FROM sessions` scan!).
+          let pending_aw_keys = st.awaiting_connects.pending_keys()
+          if pending_aw_keys.length() > 0 {
+            match st.core.store.require_open() {
+              Ok(sdb) => {
                 let present_keys : Array[String] = []
-                for ri in 0..<rows.length() {
-                  match rows[ri].get("key") {
-                    Some(base_codec::Json::Str(k)) if k.length() > 0 => present_keys.push(k)
+                for pi in 0..<pending_aw_keys.length() {
+                  let k = pending_aw_keys[pi]
+                  match sdb.db.first("SELECT key FROM sessions WHERE key = ?1 LIMIT 1", [base_codec::json_str(k)]) {
+                    Ok(Some(_)) => present_keys.push(k)
                     _ => ()
                   }
                 }
@@ -1442,7 +1451,6 @@ fn WholeDaemonRuntime::on_predecessor_gone(self : WholeDaemonRuntime, ctx : Daem
               }
               Err(_) => ()
             }
-            Err(_) => ()
           }
           st.managed_mcp.start(live_config_raw(st.core, ctx.cfg_raw), host_shim::now_ms())
           let enabled_in_cfg = enabled_external_connects_in_config(ctx.cfg_raw).length()

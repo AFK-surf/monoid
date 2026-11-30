@@ -398,7 +398,6 @@ pub struct WholeAgents {
   pub mut on_direct_post_async : Option[(DirectPostRequest, (Result[(String, String, String, String), String]) -> station_tools::ToolReply) -> Bool]
   pub mut on_platform_download : Option[(PlatformDownloadRequest) -> Result[Bytes, String]]
   pub mut on_platform_download_async : Option[(Array[PlatformDownloadRequest], (Map[String, Result[Bytes, String]]) -> station_tools::ToolReply) -> Bool]
-  prefetched_downloads : Map[String, Result[Bytes, String]]
   pub mut on_resolve_slack_connect : Option[(String, Option[String], Option[String], Option[String]) -> Result[(String, String), String]]
   pub mut on_slack_api : Option[(String, String, String, String, base_codec::Json, Bool) -> Result[String, String]]
   pub mut on_feishu_api : Option[(String, String, String, String, String, base_codec::Json, Option[String]) -> Result[String, String]]
@@ -495,7 +494,6 @@ pub fn WholeAgents::new_with_deps(
     on_direct_post_async: None,
     on_platform_download: None,
     on_platform_download_async: None,
-    prefetched_downloads: Map::new(),
     on_resolve_slack_connect: None,
     on_slack_api: None,
     on_feishu_api: None,
@@ -4492,9 +4490,424 @@ fn WholeAgents::build_domain_handlers(
         let max_fetch = if fetch_ids.length() > 20 { 20 } else { fetch_ids.length() }
         let sep = self.jobs.fs.sep
         let uploads_dir = nodepath::join(sep, [sess_row.workspace, "uploads"])
-        // P1-3: Non-blocking async prefetch for `chat_history(fetch=[...])` when `on_platform_download_async` is wired.
+        let finish_chat_history_after_fetch = fn(prefetched : Map[String, Result[Bytes, String]]) -> station_tools::ToolReply {
+          for fi in 0..<max_fetch {
+            let fid = fetch_ids[fi].trim()
+            if fid.length() == 0 {
+              continue
+            }
+            let matches = match st.db.all(
+              "SELECT n, file_id, name, size, url, upload_name, resolved_at FROM deferred_files WHERE thread = ?1 AND file_id = ?2 ORDER BY n, ord LIMIT 50",
+              [sql_db::int64_to_json(tid), base_codec::json_str(fid)],
+            ) {
+              Ok(ms) => ms
+              Err(e) => return station_tools::error_reply("deferred_files lookup failed: " + e.message)
+            }
+            if matches.length() == 0 {
+              fetched_json.push(
+                base_codec::json_obj([
+                  ("id", base_codec::json_str(fid)),
+                  ("error", base_codec::json_str("no unfetched file " + fid + " in thread")),
+                ]),
+              )
+              continue
+            }
+            let fname = match matches[0].get("name") {
+              Some(base_codec::Json::Str(s)) => s
+              _ => "attachment"
+            }
+            let fsize = match matches[0].get("size") {
+              Some(base_codec::Json::Num(v, _)) => v.to_int64()
+              _ => 0L
+            }
+            let furl : Option[String] = match matches[0].get("url") {
+              Some(base_codec::Json::Str(s)) => if s.length() > 0 { Some(s) } else { None }
+              _ => None
+            }
+            let sanitize_seg = fn(raw : String, max_bytes : Int) -> String {
+              let bs = raw.to_bytes()
+              let sb = StringBuilder::new()
+              let mut written = 0
+              for bi in 0..<bs.length() {
+                if written >= max_bytes {
+                  break
+                }
+                let b = bs[bi].to_int()
+                if b < 32 || b == 127 || b == 47 || b == 92 {
+                  sb.write_char('_')
+                } else {
+                  sb.write_byte(bs[bi])
+                }
+                written = written + 1
+              }
+              let out = sb.to_string()
+              if out.length() == 0 || out == "." || out == ".." { "file" } else { out }
+            }
+            let stored_upload_nm = match matches[0].get("upload_name") {
+              Some(base_codec::Json::Str(s)) => if s.length() > 0 { s } else { "" }
+              _ => ""
+            }
+            let safe_fid = sanitize_seg(fid, 64)
+            let safe_nm = sanitize_seg(fname, 120)
+            let dest_path = nodepath::join(sep, [uploads_dir, if stored_upload_nm.length() > 0 { stored_upload_nm } else { safe_fid + "-" + safe_nm }])
+            let mut ready_path : Option[String] = None
+            let mut ready_size = 0L
+            let mut dl_error : Option[String] = None
+            match (self.jobs.fs.lstat)(dest_path) {
+              Some(ls) => if ls.is_file() {
+                ready_path = Some(dest_path)
+                ready_size = ls.size
+              }
+              None => ()
+            }
+            if ready_path.is_none() {
+              match st.db.first(
+                "SELECT path, size FROM downloaded_files WHERE scope = ?1 AND file_id = ?2 LIMIT 1",
+                [base_codec::json_str(dl_scope), base_codec::json_str(fid)],
+              ) {
+                Ok(Some(cr)) => match cr.get("path") {
+                  Some(base_codec::Json::Str(cpath)) => match (self.jobs.fs.lstat)(cpath) {
+                    Some(cs) => if cs.is_file() {
+                      if cpath == dest_path {
+                        ready_path = Some(dest_path)
+                        ready_size = cs.size
+                      } else {
+                        match (self.jobs.fs.read_bytes)(cpath) {
+                          Some(raw_bytes) => {
+                            let _ = (self.jobs.fs.mkdir_p)(uploads_dir)
+                            let cpart_sfx = match (self.random_bytes_fn)(4) {
+                              Ok(rb) => crypto::bytes_to_hex(rb)
+                              Err(_) => now_ms.to_string()
+                            }
+                            let part = dest_path + ".part-" + cpart_sfx
+                            if (self.jobs.fs.write_bytes)(part, raw_bytes) && (self.jobs.fs.rename)(part, dest_path) {
+                              ready_path = Some(dest_path)
+                              ready_size = raw_bytes.length().to_int64()
+                            } else {
+                              let _ = (self.jobs.fs.remove_file)(part)
+                            }
+                          }
+                          None => ()
+                        }
+                      }
+                    }
+                    None => ()
+                  }
+                  _ => ()
+                }
+                _ => ()
+              }
+            }
+            if ready_path.is_none() {
+              let eff_dl_cb : Option[(PlatformDownloadRequest) -> Result[Bytes, String]] = match prefetched.get(fid) {
+                Some(pre_res) => Some(fn(_r : PlatformDownloadRequest) -> Result[Bytes, String] { pre_res })
+                None => self.on_platform_download
+              }
+              match download_and_stage_deferred_attachment(
+                self.jobs.fs,
+                self.random_bytes_fn,
+                eff_dl_cb,
+                PlatformDownloadRequest::{
+                  workspace: caller_ws,
+                  surface: thr_row.surface,
+                  connect_id: thread_connect,
+                  file_id: fid,
+                  name: fname,
+                  size: fsize,
+                  url: furl,
+                },
+                uploads_dir,
+                dest_path,
+                now_ms,
+              ) {
+                Err(e) => dl_error = Some(e)
+                Ok((staged_path, rlen)) => {
+                  ready_path = Some(staged_path)
+                  ready_size = rlen
+                  let cutoff_ms = now_ms - 30L * 86400L * 1000L
+                  let _ = st.db.run(
+                    "INSERT OR REPLACE INTO downloaded_files (scope, file_id, name, size, path, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                    [
+                      base_codec::json_str(dl_scope),
+                      base_codec::json_str(fid),
+                      base_codec::json_str(fname),
+                      sql_db::int64_to_json(rlen),
+                      base_codec::json_str(staged_path),
+                      sql_db::int64_to_json(now_ms),
+                    ],
+                  )
+                  let _ = st.db.run(
+                    "DELETE FROM downloaded_files WHERE at < ?1",
+                    [sql_db::int64_to_json(cutoff_ms)],
+                  )
+                }
+              }
+            }
+            match ready_path {
+              None => fetched_json.push(
+                base_codec::json_obj([
+                  ("id", base_codec::json_str(fid)),
+                  (
+                    "error",
+                    base_codec::json_str(
+                      match dl_error {
+                        Some(e) => e
+                        None => "platform download unavailable for " + fid
+                      },
+                    ),
+                  ),
+                ]),
+              )
+              Some(local_path) => {
+                let att_fields : Array[(String, base_codec::Json)] = [
+                  ("name", base_codec::json_str(fname)),
+                  ("path", base_codec::json_str(local_path)),
+                  ("size", base_codec::json_int64(ready_size)),
+                ]
+                match probe_file_dimensions(self.jobs.fs, local_path) {
+                  Some((w, h)) => {
+                    att_fields.push(("width", base_codec::json_int(w)))
+                    att_fields.push(("height", base_codec::json_int(h)))
+                  }
+                  None => ()
+                }
+                let att_obj = base_codec::json_obj(att_fields)
+                let inserted_edits : Array[(Int64, Int64, String, String, String, base_codec::Json)] = []
+                match st.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+                  let unresolved = match t.all(
+                    "SELECT DISTINCT n FROM deferred_files WHERE thread = ?1 AND file_id = ?2 AND resolved_at IS NULL ORDER BY n LIMIT 50",
+                    [sql_db::int64_to_json(tid), base_codec::json_str(fid)],
+                  ) {
+                    Ok(ns) => ns
+                    Err(e) => return Err(e)
+                  }
+                  for ui in 0..<unresolved.length() {
+                    let target_n = match unresolved[ui].get("n") {
+                      Some(base_codec::Json::Num(v, _)) => v.to_int64()
+                      _ => continue
+                    }
+                    let msg_row = match t.first(
+                      "SELECT author_kind, author, text, attachments, quotes FROM entries WHERE thread = ?1 AND n = ?2 AND kind = 'message' LIMIT 1",
+                      [sql_db::int64_to_json(tid), sql_db::int64_to_json(target_n)],
+                    ) {
+                      Ok(Some(mr)) => mr
+                      _ => continue
+                    }
+                    let latest_edit = match t.first(
+                      "SELECT text, attachments FROM entries WHERE thread = ?1 AND target = ?2 AND n > ?2 AND kind = 'edit' ORDER BY n DESC LIMIT 1",
+                      [sql_db::int64_to_json(tid), sql_db::int64_to_json(target_n)],
+                    ) {
+                      Ok(le) => le
+                      Err(_) => None
+                    }
+                    let cur_text = match latest_edit {
+                      Some(le) => match le.get("text") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+                      None => match msg_row.get("text") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+                    }
+                    let cur_att_raw = match latest_edit {
+                      Some(le) => match le.get("attachments") { Some(base_codec::Json::Str(s)) => s, _ => "[]" }
+                      None => match msg_row.get("attachments") { Some(base_codec::Json::Str(s)) => s, _ => "[]" }
+                    }
+                    let att_list : Array[base_codec::Json] = match base_codec::json_parse(cur_att_raw) {
+                      base_codec::JsonParseResult::Ok(base_codec::Json::Arr(arr)) => arr
+                      _ => []
+                    }
+                    let mut has_path = false
+                    for ai in 0..<att_list.length() {
+                      match base_codec::json_get(att_list[ai], "path") {
+                        Some(base_codec::Json::Str(p)) => if p == local_path { has_path = true }
+                        _ => ()
+                      }
+                    }
+                    if !has_path {
+                      att_list.push(att_obj)
+                      let att_arr_j = base_codec::json_arr(att_list)
+                      let next_n = match t.first(
+                        "SELECT COALESCE(MAX(n), 0) + 1 AS next_n FROM entries WHERE thread = ?1",
+                        [sql_db::int64_to_json(tid)],
+                      ) {
+                        Ok(Some(nr)) => match nr.get("next_n") { Some(base_codec::Json::Num(v, _)) => v.to_int64(), _ => 1L }
+                        _ => 1L
+                      }
+                      let ak = match msg_row.get("author_kind") { Some(base_codec::Json::Str(s)) => s, _ => "person" }
+                      let au = match msg_row.get("author") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+                      let qt = match msg_row.get("quotes") { Some(v) => v, None => base_codec::json_null() }
+                      match t.run(
+                        "INSERT INTO entries (thread, n, kind, ts, author_kind, author, text, attachments, quotes, target, at) VALUES (?1, ?2, 'edit', NULL, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                        [
+                          sql_db::int64_to_json(tid),
+                          sql_db::int64_to_json(next_n),
+                          base_codec::json_str(ak),
+                          base_codec::json_str(au),
+                          base_codec::json_str(cur_text),
+                          base_codec::json_str(base_codec::json_stringify(att_arr_j)),
+                          qt,
+                          sql_db::int64_to_json(target_n),
+                          sql_db::int64_to_json(now_ms),
+                        ],
+                      ) {
+                        Ok(_) => inserted_edits.push((next_n, target_n, ak, au, cur_text, att_arr_j))
+                        Err(e) => return Err(e)
+                      }
+                    }
+                  }
+                  match t.run(
+                    "UPDATE deferred_files SET resolved_at = ?1 WHERE thread = ?2 AND file_id = ?3 AND resolved_at IS NULL",
+                    [sql_db::int64_to_json(now_ms), sql_db::int64_to_json(tid), base_codec::json_str(fid)],
+                  ) {
+                    Ok(_) => ()
+                    Err(e) => return Err(e)
+                  }
+                  Ok(())
+                }) {
+                  Ok(()) => {
+                    match self.on_thread_entry {
+                      Some(cb) => {
+                        for ei in 0..<inserted_edits.length() {
+                          let (en, tn, ak, au, tx, att_arr_j) = inserted_edits[ei]
+                          let fb = build_thread_entry_json(
+                            tid,
+                            en,
+                            "",
+                            ak,
+                            au,
+                            Some(tx),
+                            now_ms,
+                            kind="edit",
+                            target=Some(tn),
+                            allow_null_ts=true,
+                            attachments=att_arr_j,
+                          )
+                          let entry_j = load_thread_entry_view(st, self, self.config.data_dir, tid, en, None, fb)
+                          cb(caller_ws, tid, entry_j, now_ms)
+                        }
+                      }
+                      None => ()
+                    }
+                    fetched_json.push(
+                      base_codec::json_obj([
+                        ("id", base_codec::json_str(fid)),
+                        ("name", base_codec::json_str(fname)),
+                        ("size", base_codec::json_int64(ready_size)),
+                        ("path", base_codec::json_str(local_path)),
+                      ]),
+                    )
+                  }
+                  Err(e) => fetched_json.push(
+                    base_codec::json_obj([
+                      ("id", base_codec::json_str(fid)),
+                      ("error", base_codec::json_str("failed to record fetched file: " + e.message)),
+                    ]),
+                  )
+                }
+              }
+            }
+          }
+          let has_before = mcp_arg_str(args, "before").is_some()
+          let has_limit = match base_codec::json_get(args, "limit") {
+            Some(base_codec::Json::Num(_, _)) => true
+            _ => false
+          }
+          if !has_before && !has_limit {
+            return station_tools::text_reply(
+              base_codec::json_stringify(
+                base_codec::json_obj([
+                  ("thread", base_codec::json_int64(tid)),
+                  ("fetched", base_codec::json_arr(fetched_json)),
+                ]),
+              ),
+            )
+          }
+          let limit = mcp_arg_int(args, "limit", 30)
+          let before_n : Option[Int64] = match mcp_arg_str(args, "before") {
+            Some(bts) => if bts.length() > 0 {
+              match st.db.first(
+                "SELECT n FROM entries WHERE thread = ?1 AND ts = ?2 AND kind = 'message' LIMIT 1",
+                [sql_db::int64_to_json(tid), base_codec::json_str(bts)],
+              ) {
+                Ok(Some(br)) => match br.get("n") { Some(base_codec::Json::Num(v, _)) => Some(v.to_int64()), _ => None }
+                _ => None
+              }
+            } else { None }
+            None => None
+          }
+          let query_res = match before_n {
+            Some(bn) => st.db.all(
+              "SELECT n, author_kind, author, text, at FROM entries WHERE thread = ?1 AND kind = 'message' AND n < ?2 ORDER BY n DESC LIMIT ?3",
+              [sql_db::int64_to_json(tid), sql_db::int64_to_json(bn), base_codec::json_int(limit)],
+            )
+            None => st.db.all(
+              "SELECT n, author_kind, author, text, at FROM entries WHERE thread = ?1 AND kind = 'message' ORDER BY n DESC LIMIT ?2",
+              [sql_db::int64_to_json(tid), base_codec::json_int(limit)],
+            )
+          }
+          match query_res {
+            Ok(rows) => {
+              let msgs : Array[base_codec::Json] = []
+              let page_ns : Array[base_codec::Json] = []
+              let mut idx = rows.length() - 1
+              while idx >= 0 {
+                let r = rows[idx]
+                let n_j = match r.get("n") { Some(v) => v, None => base_codec::json_int(0) }
+                page_ns.push(n_j)
+                let ak_j = match r.get("author_kind") { Some(v) => v, None => base_codec::json_str("") }
+                let au_j = match r.get("author") { Some(v) => v, None => base_codec::json_str("") }
+                let tx_j = match r.get("text") { Some(v) => v, None => base_codec::json_str("") }
+                let at_j = match r.get("at") { Some(v) => v, None => base_codec::json_int(0) }
+                msgs.push(
+                  base_codec::json_obj([
+                    ("n", n_j),
+                    ("authorKind", ak_j),
+                    ("author", au_j),
+                    ("text", tx_j),
+                    ("at", at_j),
+                  ]),
+                )
+                idx = idx - 1
+              }
+              let deferred_rows = if page_ns.length() > 0 {
+                match st.db.all(
+                  "SELECT n, file_id, name, size FROM deferred_files WHERE thread = ?1 AND n IN (SELECT value FROM json_each(?2)) AND resolved_at IS NULL ORDER BY n, ord LIMIT 200",
+                  [sql_db::int64_to_json(tid), base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(page_ns)))],
+                ) {
+                  Ok(drows) => drows
+                  Err(_) => []
+                }
+              } else {
+                []
+              }
+              let deferred_json : Array[base_codec::Json] = []
+              for di in 0..<deferred_rows.length() {
+                let dr = deferred_rows[di]
+                let dn = match dr.get("n") { Some(v) => v, None => base_codec::json_int(0) }
+                let did = match dr.get("file_id") { Some(v) => v, None => base_codec::json_str("") }
+                let dname = match dr.get("name") { Some(v) => v, None => base_codec::json_str("") }
+                let dsize = match dr.get("size") { Some(v) => v, None => base_codec::json_int(0) }
+                deferred_json.push(
+                  base_codec::json_obj([
+                    ("n", dn),
+                    ("id", did),
+                    ("name", dname),
+                    ("size", dsize),
+                  ]),
+                )
+              }
+              let out_fields : Array[(String, base_codec::Json)] = [
+                ("thread", base_codec::json_int64(tid)),
+                ("messages", base_codec::json_arr(msgs)),
+                ("deferredFiles", base_codec::json_arr(deferred_json)),
+              ]
+              if fetched_json.length() > 0 {
+                out_fields.push(("fetched", base_codec::json_arr(fetched_json)))
+              }
+              return station_tools::text_reply(base_codec::json_stringify(base_codec::json_obj(out_fields)))
+            }
+            Err(e) => return station_tools::error_reply("chat_history failed: " + e.message)
+          }
+        }
+        // R5 P2-4: Non-blocking async prefetch invokes ONLY `finish_chat_history_after_fetch(dl_map)` (zero replay of prior logic).
         match self.on_platform_download_async {
-          Some(async_dl_cb) if self.prefetched_downloads.length() == 0 => {
+          Some(async_dl_cb) => {
             let missing_reqs : Array[PlatformDownloadRequest] = []
             for fi in 0..<max_fetch {
               let fid = fetch_ids[fi].trim()
@@ -4528,353 +4941,14 @@ fn WholeAgents::build_domain_handlers(
               }
             }
             if missing_reqs.length() > 0 {
-              if async_dl_cb(missing_reqs, fn(dl_map : Map[String, Result[Bytes, String]]) -> station_tools::ToolReply {
-                self.prefetched_downloads.clear()
-                let dks = dl_map.keys()
-                for di in 0..<dks.length() {
-                  match dl_map.get(dks[di]) {
-                    Some(v) => self.prefetched_downloads.set(dks[di], v)
-                    None => ()
-                  }
-                }
-                let dh = self.build_domain_handlers(whole_store, now_ms, vault_deps=vault_deps)
-                let rep = (dh.chat)(session, tool, args)
-                self.prefetched_downloads.clear()
-                rep
-              }) {
+              if async_dl_cb(missing_reqs, finish_chat_history_after_fetch) {
                 return station_tools::text_reply("{}")
               }
             }
           }
-          _ => ()
+          None => ()
         }
-        for fi in 0..<max_fetch {
-          let fid = fetch_ids[fi].trim()
-          if fid.length() == 0 {
-            continue
-          }
-          let matches = match st.db.all(
-            "SELECT n, file_id, name, size, url, upload_name, resolved_at FROM deferred_files WHERE thread = ?1 AND file_id = ?2 ORDER BY n, ord LIMIT 50",
-            [sql_db::int64_to_json(tid), base_codec::json_str(fid)],
-          ) {
-            Ok(ms) => ms
-            Err(e) => return station_tools::error_reply("deferred_files lookup failed: " + e.message)
-          }
-          if matches.length() == 0 {
-            fetched_json.push(
-              base_codec::json_obj([
-                ("id", base_codec::json_str(fid)),
-                ("error", base_codec::json_str("no unfetched file " + fid + " in thread")),
-              ]),
-            )
-            continue
-          }
-          let fname = match matches[0].get("name") {
-            Some(base_codec::Json::Str(s)) => s
-            _ => "attachment"
-          }
-          let fsize = match matches[0].get("size") {
-            Some(base_codec::Json::Num(v, _)) => v.to_int64()
-            _ => 0L
-          }
-          let furl : Option[String] = match matches[0].get("url") {
-            Some(base_codec::Json::Str(s)) => if s.length() > 0 { Some(s) } else { None }
-            _ => None
-          }
-          let sanitize_seg = fn(raw : String, max_bytes : Int) -> String {
-            let bs = raw.to_bytes()
-            let sb = StringBuilder::new()
-            let mut written = 0
-            for bi in 0..<bs.length() {
-              if written >= max_bytes {
-                break
-              }
-              let b = bs[bi].to_int()
-              if b < 32 || b == 127 || b == 47 || b == 92 {
-                sb.write_char('_')
-              } else {
-                sb.write_byte(bs[bi])
-              }
-              written = written + 1
-            }
-            let out = sb.to_string()
-            if out.length() == 0 || out == "." || out == ".." { "file" } else { out }
-          }
-          let stored_upload_nm = match matches[0].get("upload_name") {
-            Some(base_codec::Json::Str(s)) => if s.length() > 0 { s } else { "" }
-            _ => ""
-          }
-          let safe_fid = sanitize_seg(fid, 64)
-          let safe_nm = sanitize_seg(fname, 120)
-          let dest_path = nodepath::join(sep, [uploads_dir, if stored_upload_nm.length() > 0 { stored_upload_nm } else { safe_fid + "-" + safe_nm }])
-          let mut ready_path : Option[String] = None
-          let mut ready_size = 0L
-          let mut dl_error : Option[String] = None
-          match (self.jobs.fs.lstat)(dest_path) {
-            Some(ls) => if ls.is_file() {
-              ready_path = Some(dest_path)
-              ready_size = ls.size
-            }
-            None => ()
-          }
-          if ready_path.is_none() {
-            match st.db.first(
-              "SELECT path, size FROM downloaded_files WHERE scope = ?1 AND file_id = ?2 LIMIT 1",
-              [base_codec::json_str(dl_scope), base_codec::json_str(fid)],
-            ) {
-              Ok(Some(cr)) => match cr.get("path") {
-                Some(base_codec::Json::Str(cpath)) => match (self.jobs.fs.lstat)(cpath) {
-                  Some(cs) => if cs.is_file() {
-                    if cpath == dest_path {
-                      ready_path = Some(dest_path)
-                      ready_size = cs.size
-                    } else {
-                      match (self.jobs.fs.read_bytes)(cpath) {
-                        Some(raw_bytes) => {
-                          let _ = (self.jobs.fs.mkdir_p)(uploads_dir)
-                          let cpart_sfx = match (self.random_bytes_fn)(4) {
-                            Ok(rb) => crypto::bytes_to_hex(rb)
-                            Err(_) => now_ms.to_string()
-                          }
-                          let part = dest_path + ".part-" + cpart_sfx
-                          if (self.jobs.fs.write_bytes)(part, raw_bytes) && (self.jobs.fs.rename)(part, dest_path) {
-                            ready_path = Some(dest_path)
-                            ready_size = raw_bytes.length().to_int64()
-                          } else {
-                            let _ = (self.jobs.fs.remove_file)(part)
-                          }
-                        }
-                        None => ()
-                      }
-                    }
-                  }
-                  None => ()
-                }
-                _ => ()
-              }
-              _ => ()
-            }
-          }
-          if ready_path.is_none() {
-            let eff_dl_cb : Option[(PlatformDownloadRequest) -> Result[Bytes, String]] = match self.prefetched_downloads.get(fid) {
-              Some(pre_res) => Some(fn(_r : PlatformDownloadRequest) -> Result[Bytes, String] { pre_res })
-              None => self.on_platform_download
-            }
-            match download_and_stage_deferred_attachment(
-              self.jobs.fs,
-              self.random_bytes_fn,
-              eff_dl_cb,
-              PlatformDownloadRequest::{
-                workspace: caller_ws,
-                surface: thr_row.surface,
-                connect_id: thread_connect,
-                file_id: fid,
-                name: fname,
-                size: fsize,
-                url: furl,
-              },
-              uploads_dir,
-              dest_path,
-              now_ms,
-            ) {
-              Err(e) => dl_error = Some(e)
-              Ok((staged_path, rlen)) => {
-                ready_path = Some(staged_path)
-                ready_size = rlen
-                let cutoff_ms = now_ms - 30L * 86400L * 1000L
-                let _ = st.db.run(
-                  "INSERT OR REPLACE INTO downloaded_files (scope, file_id, name, size, path, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                  [
-                    base_codec::json_str(dl_scope),
-                    base_codec::json_str(fid),
-                    base_codec::json_str(fname),
-                    sql_db::int64_to_json(rlen),
-                    base_codec::json_str(staged_path),
-                    sql_db::int64_to_json(now_ms),
-                  ],
-                )
-                let _ = st.db.run(
-                  "DELETE FROM downloaded_files WHERE at < ?1",
-                  [sql_db::int64_to_json(cutoff_ms)],
-                )
-              }
-            }
-          }
-          match ready_path {
-            None => fetched_json.push(
-              base_codec::json_obj([
-                ("id", base_codec::json_str(fid)),
-                (
-                  "error",
-                  base_codec::json_str(
-                    match dl_error {
-                      Some(e) => e
-                      None => "platform download unavailable for " + fid
-                    },
-                  ),
-                ),
-              ]),
-            )
-            Some(local_path) => {
-              let att_fields : Array[(String, base_codec::Json)] = [
-                ("name", base_codec::json_str(fname)),
-                ("path", base_codec::json_str(local_path)),
-                ("size", base_codec::json_int64(ready_size)),
-              ]
-              match probe_file_dimensions(self.jobs.fs, local_path) {
-                Some((w, h)) => {
-                  att_fields.push(("width", base_codec::json_int(w)))
-                  att_fields.push(("height", base_codec::json_int(h)))
-                }
-                None => ()
-              }
-              let att_obj = base_codec::json_obj(att_fields)
-              let inserted_edits : Array[(Int64, Int64, String, String, String, base_codec::Json)] = []
-              match st.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-                let unresolved = match t.all(
-                  "SELECT DISTINCT n FROM deferred_files WHERE thread = ?1 AND file_id = ?2 AND resolved_at IS NULL ORDER BY n LIMIT 50",
-                  [sql_db::int64_to_json(tid), base_codec::json_str(fid)],
-                ) {
-                  Ok(ns) => ns
-                  Err(e) => return Err(e)
-                }
-                for ui in 0..<unresolved.length() {
-                  let target_n = match unresolved[ui].get("n") {
-                    Some(base_codec::Json::Num(v, _)) => v.to_int64()
-                    _ => continue
-                  }
-                  let msg_row = match t.first(
-                    "SELECT author_kind, author, text, attachments, quotes FROM entries WHERE thread = ?1 AND n = ?2 AND kind = 'message' LIMIT 1",
-                    [sql_db::int64_to_json(tid), sql_db::int64_to_json(target_n)],
-                  ) {
-                    Ok(Some(mr)) => mr
-                    _ => continue
-                  }
-                  let latest_edit = match t.first(
-                    "SELECT text, attachments FROM entries WHERE thread = ?1 AND target = ?2 AND n > ?2 AND kind = 'edit' ORDER BY n DESC LIMIT 1",
-                    [sql_db::int64_to_json(tid), sql_db::int64_to_json(target_n)],
-                  ) {
-                    Ok(le) => le
-                    Err(_) => None
-                  }
-                  let cur_text = match latest_edit {
-                    Some(le) => match le.get("text") { Some(base_codec::Json::Str(s)) => s, _ => "" }
-                    None => match msg_row.get("text") { Some(base_codec::Json::Str(s)) => s, _ => "" }
-                  }
-                  let cur_att_raw = match latest_edit {
-                    Some(le) => match le.get("attachments") { Some(base_codec::Json::Str(s)) => s, _ => "[]" }
-                    None => match msg_row.get("attachments") { Some(base_codec::Json::Str(s)) => s, _ => "[]" }
-                  }
-                  let att_list : Array[base_codec::Json] = match base_codec::json_parse(cur_att_raw) {
-                    base_codec::JsonParseResult::Ok(base_codec::Json::Arr(arr)) => arr
-                    _ => []
-                  }
-                  let mut has_path = false
-                  for ai in 0..<att_list.length() {
-                    match base_codec::json_get(att_list[ai], "path") {
-                      Some(base_codec::Json::Str(p)) => if p == local_path { has_path = true }
-                      _ => ()
-                    }
-                  }
-                  if !has_path {
-                    att_list.push(att_obj)
-                    let att_arr_j = base_codec::json_arr(att_list)
-                    let next_n = match t.first(
-                      "SELECT COALESCE(MAX(n), 0) + 1 AS next_n FROM entries WHERE thread = ?1",
-                      [sql_db::int64_to_json(tid)],
-                    ) {
-                      Ok(Some(nr)) => match nr.get("next_n") { Some(base_codec::Json::Num(v, _)) => v.to_int64(), _ => 1L }
-                      _ => 1L
-                    }
-                    let ak = match msg_row.get("author_kind") { Some(base_codec::Json::Str(s)) => s, _ => "person" }
-                    let au = match msg_row.get("author") { Some(base_codec::Json::Str(s)) => s, _ => "" }
-                    let qt = match msg_row.get("quotes") { Some(v) => v, None => base_codec::json_null() }
-                    match t.run(
-                      "INSERT INTO entries (thread, n, kind, ts, author_kind, author, text, attachments, quotes, target, at) VALUES (?1, ?2, 'edit', NULL, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-                      [
-                        sql_db::int64_to_json(tid),
-                        sql_db::int64_to_json(next_n),
-                        base_codec::json_str(ak),
-                        base_codec::json_str(au),
-                        base_codec::json_str(cur_text),
-                        base_codec::json_str(base_codec::json_stringify(att_arr_j)),
-                        qt,
-                        sql_db::int64_to_json(target_n),
-                        sql_db::int64_to_json(now_ms),
-                      ],
-                    ) {
-                      Ok(_) => inserted_edits.push((next_n, target_n, ak, au, cur_text, att_arr_j))
-                      Err(e) => return Err(e)
-                    }
-                  }
-                }
-                match t.run(
-                  "UPDATE deferred_files SET resolved_at = ?1 WHERE thread = ?2 AND file_id = ?3 AND resolved_at IS NULL",
-                  [sql_db::int64_to_json(now_ms), sql_db::int64_to_json(tid), base_codec::json_str(fid)],
-                ) {
-                  Ok(_) => ()
-                  Err(e) => return Err(e)
-                }
-                Ok(())
-              }) {
-                Ok(()) => {
-                  match self.on_thread_entry {
-                    Some(cb) => {
-                      for ei in 0..<inserted_edits.length() {
-                        let (en, tn, ak, au, tx, att_arr_j) = inserted_edits[ei]
-                        let fb = build_thread_entry_json(
-                          tid,
-                          en,
-                          "",
-                          ak,
-                          au,
-                          Some(tx),
-                          now_ms,
-                          kind="edit",
-                          target=Some(tn),
-                          allow_null_ts=true,
-                          attachments=att_arr_j,
-                        )
-                        let entry_j = load_thread_entry_view(st, self, self.config.data_dir, tid, en, None, fb)
-                        cb(caller_ws, tid, entry_j, now_ms)
-                      }
-                    }
-                    None => ()
-                  }
-                  fetched_json.push(
-                    base_codec::json_obj([
-                      ("id", base_codec::json_str(fid)),
-                      ("name", base_codec::json_str(fname)),
-                      ("size", base_codec::json_int64(ready_size)),
-                      ("path", base_codec::json_str(local_path)),
-                    ]),
-                  )
-                }
-                Err(e) => fetched_json.push(
-                  base_codec::json_obj([
-                    ("id", base_codec::json_str(fid)),
-                    ("error", base_codec::json_str("failed to record fetched file: " + e.message)),
-                  ]),
-                )
-              }
-            }
-          }
-        }
-        let has_before = mcp_arg_str(args, "before").is_some()
-        let has_limit = match base_codec::json_get(args, "limit") {
-          Some(base_codec::Json::Num(_, _)) => true
-          _ => false
-        }
-        if !has_before && !has_limit {
-          return station_tools::text_reply(
-            base_codec::json_stringify(
-              base_codec::json_obj([
-                ("thread", base_codec::json_int64(tid)),
-                ("fetched", base_codec::json_arr(fetched_json)),
-              ]),
-            ),
-          )
-        }
+        return finish_chat_history_after_fetch(Map::new())
       }
       let limit = mcp_arg_int(args, "limit", 30)
       let before_n : Option[Int64] = match mcp_arg_str(args, "before") {

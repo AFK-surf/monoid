@@ -1178,6 +1178,26 @@ fn handle_connect_peer_rpc(
                 }
               }
             }
+            // R5 P0-1: If any `awaiting` keys are already present in SQLite, trigger `arrived()` immediately!
+            let pending_after_take = st.awaiting_connects.pending_keys()
+            if pending_after_take.length() > 0 {
+              match st.core.store.require_open() {
+                Ok(sdb) => {
+                  let already_here : Array[String] = []
+                  for ai in 0..<pending_after_take.length() {
+                    let ak = pending_after_take[ai]
+                    match sdb.db.first("SELECT key FROM sessions WHERE key = ?1 LIMIT 1", [base_codec::json_str(ak)]) {
+                      Ok(Some(_)) => already_here.push(ak)
+                      _ => ()
+                    }
+                  }
+                  if already_here.length() > 0 {
+                    let _ = notify_awaiting_chats_arrived(ctx, st, already_here, host_shim::wall_ms())
+                  }
+                }
+                Err(_) => ()
+              }
+            }
             return Some(Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))])))
           }
           Err(_) => return Some(Err("connect.take failed to persist config.json"))
@@ -1185,6 +1205,28 @@ fn handle_connect_peer_rpc(
       }
       None => return Some(Err("config file unavailable for connect.take"))
     }
+  }
+  // R5 P0-1: Runtime `connect.arrived` notification (1:1 with Node `move/live.ts:74` `arrived(keys)`):
+  // when migrated chats finish arriving at runtime, replay buffered `awaiting/<hash>.jsonl` events in order.
+  if method == "connect.arrived" {
+    let keys : Array[String] = []
+    match base_codec::json_get(req, "keys") {
+      Some(base_codec::Json::Arr(arr)) => {
+        for i in 0..<arr.length() {
+          match arr[i] {
+            base_codec::Json::Str(s) if s.trim().length() > 0 => keys.push(s.trim())
+            _ => ()
+          }
+        }
+      }
+      _ => ()
+    }
+    let replayed = if keys.length() > 0 {
+      notify_awaiting_chats_arrived(ctx, st, keys, host_shim::wall_ms())
+    } else {
+      0
+    }
+    return Some(Ok(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("replayed", base_codec::json_int(replayed))])))
   }
   None
 }
