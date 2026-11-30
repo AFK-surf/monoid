@@ -1,0 +1,710 @@
+// Mesh network interfaces and the SQLite mesh directory store for `run_whole_daemon`
+// (`whole_daemon.pion`).
+
+import "base_codec"
+import "crypto"
+import "sql_db"
+import "station_cloud"
+import "station_mesh"
+import "station_store"
+import "station_sys"
+
+/// Parse `station_sys::network_interfaces_json()` into `station_mesh::NetIfaceAddr` entries.
+pub fn parse_network_interfaces_for_mesh(raw_json : String) -> Array[station_mesh::NetIfaceAddr] {
+  let out : Array[station_mesh::NetIfaceAddr] = []
+  match base_codec::json_parse(raw_json) {
+    base_codec::JsonParseResult::Ok(base_codec::Json::Arr(items)) => {
+      for i in 0..<items.length() {
+        let it = items[i]
+        let name = match base_codec::json_get(it, "name") {
+          Some(base_codec::Json::Str(s)) => s
+          _ => ""
+        }
+        let family = match base_codec::json_get(it, "family") {
+          Some(base_codec::Json::Str(s)) => s
+          _ => ""
+        }
+        let address = match base_codec::json_get(it, "address") {
+          Some(base_codec::Json::Str(s)) => s
+          _ => ""
+        }
+        let netmask = match base_codec::json_get(it, "netmask") {
+          Some(base_codec::Json::Str(s)) => s
+          _ => ""
+        }
+        let internal = match base_codec::json_get(it, "internal") {
+          Some(base_codec::Json::Bool(b)) => b
+          _ => false
+        }
+        if name.length() > 0 && address.length() > 0 {
+          out.push(station_mesh::NetIfaceAddr::{
+            name: name,
+            family: family,
+            address: address,
+            netmask: netmask,
+            internal: internal,
+          })
+        }
+      }
+    }
+    _ => ()
+  }
+  out
+}
+
+fn mesh_directory_store_sql(db : sql_db::Db) -> MeshDirectoryStore {
+  MeshDirectoryStore::{
+    list_relays: fn(scope_id : String) -> Result[Array[MeshRelayRow], String] {
+      let rows = match db.all(
+        "SELECT node, issuer, generation, body, signature FROM mesh_relay_records WHERE scope = ?1 ORDER BY node LIMIT 256",
+        [base_codec::json_str(scope_id)],
+      ) {
+        Ok(rs) => rs
+        Err(e) => return Err(e.message)
+      }
+      let out : Array[MeshRelayRow] = []
+      for i in 0..<rows.length() {
+        let row = rows[i]
+        out.push(
+          MeshRelayRow::{
+            node: row_str_col(row, "node"),
+            issuer: row_str_col(row, "issuer"),
+            generation: row_i64_col(row, "generation"),
+            body: row_str_col(row, "body"),
+            signature: row_str_col(row, "signature"),
+          },
+        )
+      }
+      Ok(out)
+    },
+    upsert_relays: fn(
+      scope_id : String,
+      verified : Array[(station_mesh::RelayRegistration, station_mesh::SignedRelayRecord)],
+    ) -> Result[Unit, String] {
+      if verified.length() == 0 {
+        return Ok(())
+      }
+      db.tx_err(
+        fn(tx : sql_db::Db) -> Result[Unit, String] {
+          for i in 0..<verified.length() {
+            let (reg, signed) = verified[i]
+            let existing = match tx.all(
+              "SELECT issuer, generation FROM mesh_relay_records WHERE scope = ?1 AND node = ?2 LIMIT 1",
+              [base_codec::json_str(scope_id), base_codec::json_str(reg.node)],
+            ) {
+              Ok(rs) => rs
+              Err(e) => return Err(e.message)
+            }
+            if existing.length() > 0 {
+              if row_str_col(existing[0], "issuer") != reg.issuer {
+                return Err("relay identity already has another issuer")
+              }
+            } else {
+              let cnt_rows = match tx.all(
+                "SELECT COUNT(*) AS n FROM mesh_relay_records WHERE scope = ?1",
+                [base_codec::json_str(scope_id)],
+              ) {
+                Ok(rs) => rs
+                Err(e) => return Err(e.message)
+              }
+              let cnt = if cnt_rows.length() > 0 { row_i64_col(cnt_rows[0], "n") } else { 0L }
+              if cnt >= 256L {
+                return Err("too many relay identities in this scope")
+              }
+            }
+            let _ = match tx.run(
+              "INSERT INTO mesh_relay_records(scope,node,issuer,generation,body,signature) VALUES(?1,?2,?3,?4,?5,?6) " +
+              "ON CONFLICT(scope,node) DO UPDATE SET generation=excluded.generation,body=excluded.body,signature=excluded.signature " +
+              "WHERE mesh_relay_records.issuer=excluded.issuer AND mesh_relay_records.generation<excluded.generation",
+              [
+                base_codec::json_str(scope_id),
+                base_codec::json_str(reg.node),
+                base_codec::json_str(reg.issuer),
+                base_codec::json_int64(reg.generation),
+                base_codec::json_str(signed.body),
+                base_codec::json_str(signed.signature),
+              ],
+            ) {
+              Ok(n) => n
+              Err(e) => return Err(e.message)
+            }
+          }
+          Ok(())
+        },
+        fn(e : sql_db::SqlError) -> String { e.message },
+      )
+    },
+    revoke_relay: fn(
+      scope_id : String,
+      node : String,
+      issuer : String,
+      sign_fn : (station_mesh::RelayRegistration) -> Result[station_mesh::SignedRelayRecord, String],
+    ) -> Result[station_mesh::SignedRelayRecord, String] {
+      db.tx_err(
+        fn(tx : sql_db::Db) -> Result[station_mesh::SignedRelayRecord, String] {
+          let reg_rows = match tx.all(
+            "SELECT issuer, generation, name, made_by, revoked FROM mesh_relay_registrations WHERE scope = ?1 AND node = ?2 LIMIT 1",
+            [base_codec::json_str(scope_id), base_codec::json_str(node)],
+          ) {
+            Ok(rs) => rs
+            Err(e) => return Err(e.message)
+          }
+          if reg_rows.length() == 0 {
+            return Err("relay is not registered in this workspace")
+          }
+          let row = reg_rows[0]
+          if row_str_col(row, "issuer") != issuer {
+            return Err("only the issuing station can revoke this relay")
+          }
+          let cur_gen = row_i64_col(row, "generation")
+          let cur_revoked = row_i64_col(row, "revoked")
+          // Check `mesh_relay_records` inside the same transaction so issuer binding,
+          // strict cross-station generation monotonicity, idempotency, and the 256-row
+          // scope cap are enforced atomically across both tables.
+          let rec_rows = match tx.all(
+            "SELECT issuer, generation, body, signature FROM mesh_relay_records WHERE scope = ?1 AND node = ?2 LIMIT 1",
+            [base_codec::json_str(scope_id), base_codec::json_str(node)],
+          ) {
+            Ok(rs) => rs
+            Err(e) => return Err(e.message)
+          }
+          let mut rec_gen = 0L
+          if rec_rows.length() > 0 {
+            let rr = rec_rows[0]
+            if row_str_col(rr, "issuer") != issuer {
+              return Err("relay identity already has another issuer")
+            }
+            rec_gen = row_i64_col(rr, "generation")
+            let rec_body = row_str_col(rr, "body")
+            let rec_sig = row_str_col(rr, "signature")
+            let rec_revoked = match base_codec::json_parse(rec_body) {
+              Ok(parsed_rec) => json_int_field(parsed_rec, "revoked") != 0
+              Err(_) => return Err("invalid stored relay record")
+            }
+            // Retry reuses generation ONLY when both tables already persist the exact same revocation.
+            if cur_revoked != 0L && rec_revoked && rec_gen == cur_gen {
+              return Ok(station_mesh::SignedRelayRecord::{ body: rec_body, signature: rec_sig })
+            }
+          } else {
+            let cnt_rows = match tx.all(
+              "SELECT COUNT(*) AS n FROM mesh_relay_records WHERE scope = ?1",
+              [base_codec::json_str(scope_id)],
+            ) {
+              Ok(rs) => rs
+              Err(e) => return Err(e.message)
+            }
+            let cnt = if cnt_rows.length() > 0 { row_i64_col(cnt_rows[0], "n") } else { 0L }
+            if cnt >= 256L {
+              return Err("too many relay identities in this scope")
+            }
+          }
+          // Every newly published revocation MUST have a generation strictly greater than BOTH
+          // `mesh_relay_registrations.generation` and `mesh_relay_records.generation`, ensuring
+          // neighbor Node/Pion stations holding an active record at `rec_gen` strictly adopt it.
+          let max_gen = if cur_gen > rec_gen { cur_gen } else { rec_gen }
+          if max_gen < 0L || max_gen >= 9007199254740991L {
+            return Err("relay generation exhausted")
+          }
+          let next_gen = max_gen + 1L
+          let reg = station_mesh::RelayRegistration::{
+            scope_id: scope_id,
+            node: node,
+            issuer: issuer,
+            generation: next_gen,
+            name: row_str_col(row, "name"),
+            made_by: row_str_col(row, "made_by"),
+            revoked: 1,
+          }
+          let signed = match sign_fn(reg) {
+            Ok(s) => s
+            Err(e) => return Err(e)
+          }
+          let updated = match tx.run(
+            "UPDATE mesh_relay_registrations SET revoked = 1, generation = ?1 WHERE scope = ?2 AND node = ?3 AND issuer = ?4",
+            [
+              base_codec::json_int64(next_gen),
+              base_codec::json_str(scope_id),
+              base_codec::json_str(node),
+              base_codec::json_str(issuer),
+            ],
+          ) {
+            Ok(n) => n
+            Err(e) => return Err(e.message)
+          }
+          if updated <= 0 {
+            return Err("relay registration is not held by this issuer")
+          }
+          let rec_updated = match tx.run(
+            "INSERT INTO mesh_relay_records(scope,node,issuer,generation,body,signature) VALUES(?1,?2,?3,?4,?5,?6) " +
+            "ON CONFLICT(scope,node) DO UPDATE SET generation=excluded.generation,body=excluded.body,signature=excluded.signature " +
+            "WHERE mesh_relay_records.issuer=excluded.issuer AND mesh_relay_records.generation<excluded.generation",
+            [
+              base_codec::json_str(scope_id),
+              base_codec::json_str(node),
+              base_codec::json_str(issuer),
+              base_codec::json_int64(next_gen),
+              base_codec::json_str(signed.body),
+              base_codec::json_str(signed.signature),
+            ],
+          ) {
+            Ok(n) => n
+            Err(e) => return Err(e.message)
+          }
+          if rec_updated <= 0 {
+            return Err("relay directory record not updated")
+          }
+          let check_rows = match tx.all(
+            "SELECT issuer, generation, body, signature FROM mesh_relay_records WHERE scope = ?1 AND node = ?2 LIMIT 1",
+            [base_codec::json_str(scope_id), base_codec::json_str(node)],
+          ) {
+            Ok(rs) => rs
+            Err(e) => return Err(e.message)
+          }
+          let check_ok = check_rows.length() == 1 && row_str_col(check_rows[0], "issuer") == issuer && row_i64_col(check_rows[0], "generation") == next_gen && row_str_col(check_rows[0], "body") == signed.body && row_str_col(check_rows[0], "signature") == signed.signature
+          if !check_ok {
+            return Err("relay directory revocation verification mismatch")
+          }
+          Ok(signed)
+        },
+        fn(e : sql_db::SqlError) -> String { e.message },
+      )
+    },
+    list_announcements: fn(scope_id : String, nodes : Array[String]) -> Result[Array[MeshAnnouncementRow], String] {
+      let out : Array[MeshAnnouncementRow] = []
+      for ni in 0..<nodes.length() {
+        let rows = match db.all(
+          "SELECT node, revision, body, signature FROM mesh_announcements WHERE scope = ?1 AND node = ?2 LIMIT 1",
+          [base_codec::json_str(scope_id), base_codec::json_str(nodes[ni])],
+        ) {
+          Ok(rs) => rs
+          Err(e) => return Err(e.message)
+        }
+        if rows.length() > 0 {
+          let row = rows[0]
+          out.push(
+            MeshAnnouncementRow::{
+              node: row_str_col(row, "node"),
+              revision: row_i64_col(row, "revision"),
+              body: row_str_col(row, "body"),
+              signature: row_str_col(row, "signature"),
+            },
+          )
+        }
+      }
+      Ok(out)
+    },
+    upsert_announcements: fn(
+      scope_id : String,
+      verified_anns : Array[(String, Int64, String, String)],
+    ) -> Result[Unit, String] {
+      if verified_anns.length() == 0 {
+        return Ok(())
+      }
+      db.tx_err(
+        fn(tx : sql_db::Db) -> Result[Unit, String] {
+          for i in 0..<verified_anns.length() {
+            let (node, rev, body, sig) = verified_anns[i]
+            let _ = match tx.run(
+              "INSERT INTO mesh_announcements(scope,node,revision,body,signature) VALUES(?1,?2,?3,?4,?5) " +
+              "ON CONFLICT(scope,node) DO UPDATE SET revision=excluded.revision,body=excluded.body,signature=excluded.signature " +
+              "WHERE excluded.revision>mesh_announcements.revision",
+              [
+                base_codec::json_str(scope_id),
+                base_codec::json_str(node),
+                base_codec::json_int64(rev),
+                base_codec::json_str(body),
+                base_codec::json_str(sig),
+              ],
+            ) {
+              Ok(n) => n
+              Err(e) => return Err(e.message)
+            }
+          }
+          Ok(())
+        },
+        fn(e : sql_db::SqlError) -> String { e.message },
+      )
+    },
+  }
+}
+
+fn handle_whole_peer_mesh_directory_sync(
+  db : sql_db::Db,
+  cloud : station_cloud::CloudStore,
+  station_key : station_cloud::StationKey,
+  ws : String,
+  peer : String,
+  req : base_codec::Json,
+  now_secs : Double,
+) -> Result[base_codec::Json, String] {
+  handle_whole_peer_mesh_directory_sync_with_store(
+    mesh_directory_store_sql(db),
+    cloud,
+    station_key,
+    ws,
+    peer,
+    req,
+    now_secs,
+  )
+}
+
+/// Real in-memory SQLite smoke test exercising `mesh_directory_store_sql` against production
+/// `station_store::core_schema_ddl()` (`mesh_relay_registrations`, `mesh_relay_records`, `mesh_announcements`).
+fn smoke_mesh_directory_sqlite() -> Result[Unit, String] {
+  let st = match station_store::Store::open(":memory:", wait_ms=1000, now_ms=1700000000000L) {
+    Ok(s) => s
+    Err(e) => return Err("store open: " + e.message)
+  }
+  let store = mesh_directory_store_sql(st.db)
+  let mk_key = fn(seed_b : Int) -> Result[station_cloud::StationKey, String] {
+    let seed = Bytes::new(32)
+    for i in 0..<32 {
+      seed[i] = ((seed_b + i * 7) & 0xFF).to_byte()
+    }
+    match crypto::ed25519_public_key(seed) {
+      Ok(pub_b) => Ok(station_cloud::StationKey::{ id: crypto::bytes_to_hex(pub_b), seed: seed })
+      Err(_) => Err("ed25519_public_key failed")
+    }
+  }
+  let self_k = match mk_key(71) {
+    Ok(k) => k
+    Err(e) => { st.close(); return Err(e) }
+  }
+  let peer_k = match mk_key(72) {
+    Ok(k) => k
+    Err(e) => { st.close(); return Err(e) }
+  }
+  let relay_k = match mk_key(73) {
+    Ok(k) => k
+    Err(e) => { st.close(); return Err(e) }
+  }
+  let scope_id = station_mesh::workspace_scope("https://app.still.fail", "ws-sql")
+  // Seed an active registration in `mesh_relay_registrations` held by `self_k.id`.
+  let _ = match st.db.run(
+    "INSERT INTO mesh_relay_registrations(scope,node,issuer,generation,name,made_by,revoked) VALUES(?1,?2,?3,1,'edge-sql','alice@example.com',0)",
+    [base_codec::json_str(scope_id), base_codec::json_str(relay_k.id), base_codec::json_str(self_k.id)],
+  ) {
+    Ok(n) => n
+    Err(e) => { st.close(); return Err("seed registration: " + e.message) }
+  }
+  let reg1 = station_mesh::RelayRegistration::{
+    scope_id: scope_id,
+    node: relay_k.id,
+    issuer: self_k.id,
+    generation: 1L,
+    name: "edge-sql",
+    made_by: "alice@example.com",
+    revoked: 0,
+  }
+  let signed1 = match station_mesh::sign_relay_record_ed25519(reg1, self_k.seed) {
+    Ok(s) => s
+    Err(e) => { st.close(); return Err("sign relay1: " + e) }
+  }
+  match (store.upsert_relays)(scope_id, [(reg1, signed1)]) {
+    Ok(_) => ()
+    Err(e) => { st.close(); return Err("upsert_relays: " + e) }
+  }
+  // Revoke once: must update BOTH `mesh_relay_registrations` (revoked=1, generation=2) AND `mesh_relay_records`.
+  let rev1 = match (store.revoke_relay)(
+    scope_id,
+    relay_k.id,
+    self_k.id,
+    fn(reg : station_mesh::RelayRegistration) -> Result[station_mesh::SignedRelayRecord, String] {
+      station_mesh::sign_relay_record_ed25519(reg, self_k.seed)
+    },
+  ) {
+    Ok(s) => s
+    Err(e) => { st.close(); return Err("revoke_relay 1: " + e) }
+  }
+  match station_mesh::verify_relay_record(rev1, scope_id, [self_k.id]) {
+    Ok(r) => {
+      if r.generation != 2L || r.revoked != 1 {
+        st.close()
+        return Err("revoke 1 expected gen=2 revoked=1")
+      }
+    }
+    Err(e) => { st.close(); return Err("verify rev1: " + e) }
+  }
+  // Verify `mesh_relay_registrations` row in real SQLite was updated!
+  match st.db.all(
+    "SELECT generation, revoked FROM mesh_relay_registrations WHERE scope = ?1 AND node = ?2",
+    [base_codec::json_str(scope_id), base_codec::json_str(relay_k.id)],
+  ) {
+    Ok(rows) => {
+      if rows.length() != 1 || row_i64_col(rows[0], "generation") != 2L || row_i64_col(rows[0], "revoked") != 1L {
+        st.close()
+        return Err("mesh_relay_registrations was not updated to gen=2 revoked=1")
+      }
+    }
+    Err(e) => { st.close(); return Err("select registration: " + e.message) }
+  }
+  // Idempotent second revoke must keep generation at 2 (not bump to 3).
+  let rev2 = match (store.revoke_relay)(
+    scope_id,
+    relay_k.id,
+    self_k.id,
+    fn(reg : station_mesh::RelayRegistration) -> Result[station_mesh::SignedRelayRecord, String] {
+      station_mesh::sign_relay_record_ed25519(reg, self_k.seed)
+    },
+  ) {
+    Ok(s) => s
+    Err(e) => { st.close(); return Err("revoke_relay 2: " + e) }
+  }
+  match station_mesh::verify_relay_record(rev2, scope_id, [self_k.id]) {
+    Ok(r) => {
+      if r.generation != 2L || r.revoked != 1 {
+        st.close()
+        return Err("idempotent revoke must keep generation=2")
+      }
+    }
+    Err(e) => { st.close(); return Err("verify rev2: " + e) }
+  }
+  // Non-issuer revoke must fail cleanly.
+  match (store.revoke_relay)(
+    scope_id,
+    relay_k.id,
+    peer_k.id,
+    fn(reg : station_mesh::RelayRegistration) -> Result[station_mesh::SignedRelayRecord, String] {
+      station_mesh::sign_relay_record_ed25519(reg, peer_k.seed)
+    },
+  ) {
+    Ok(_) => { st.close(); return Err("non-issuer revoke must fail") }
+    Err(_) => ()
+  }
+  // Insert 260 historical announcements sorting before `peer_k.id`; `list_announcements` queried
+  // by admitted nodes must still return `peer_k.id` without truncation.
+  for hi in 0..<260 {
+    let hex_pref = if hi < 10 {
+      "0000000" + hi.to_string()
+    } else if hi < 100 {
+      "000000" + hi.to_string()
+    } else {
+      "00000" + hi.to_string()
+    }
+    let hist_node = hex_pref + "00000000000000000000000000000000000000000000000000000000"
+    let _ = match st.db.run(
+      "INSERT INTO mesh_announcements(scope,node,revision,body,signature) VALUES(?1,?2,1,'{}','00')",
+      [base_codec::json_str(scope_id), base_codec::json_str(hist_node)],
+    ) {
+      Ok(n) => n
+      Err(e) => { st.close(); return Err("insert hist ann: " + e.message) }
+    }
+  }
+  match (store.upsert_announcements)(scope_id, [(peer_k.id, 9L, "{\"node\":\"peer\"}", "aa")]) {
+    Ok(_) => ()
+    Err(e) => { st.close(); return Err("upsert_announcements: " + e) }
+  }
+  match (store.list_announcements)(scope_id, [peer_k.id]) {
+    Ok(rows) => {
+      if rows.length() != 1 || rows[0].node != peer_k.id || rows[0].revision != 9L {
+        st.close()
+        return Err("list_announcements failed to return admitted node past 260 historical rows")
+      }
+    }
+    Err(e) => { st.close(); return Err("list_announcements: " + e) }
+  }
+  // Same-generation active record divergence test (Codex R3 P1-2):
+  // `mesh_relay_registrations` has (gen=1, revoked=0) while `mesh_relay_records` ALREADY holds
+  // an active (gen=2, revoked=0) record (e.g. after issuer backup restore + peer exchange).
+  // `revoke_relay` MUST advance strictly past BOTH tables to gen=3 so neighbor Node/Pion stations
+  // holding gen=2 (which enforce strict `generation < excluded.generation`) adopt the revocation!
+  let diverge_k = match mk_key(74) {
+    Ok(k) => k
+    Err(e) => { st.close(); return Err(e) }
+  }
+  let _ = match st.db.run(
+    "INSERT INTO mesh_relay_registrations(scope,node,issuer,generation,name,made_by,revoked) VALUES(?1,?2,?3,1,'div-reg','alice@example.com',0)",
+    [base_codec::json_str(scope_id), base_codec::json_str(diverge_k.id), base_codec::json_str(self_k.id)],
+  ) {
+    Ok(n) => n
+    Err(e) => { st.close(); return Err("seed diverge reg: " + e.message) }
+  }
+  let active_gen2 = station_mesh::RelayRegistration::{
+    scope_id: scope_id,
+    node: diverge_k.id,
+    issuer: self_k.id,
+    generation: 2L,
+    name: "div-reg",
+    made_by: "alice@example.com",
+    revoked: 0,
+  }
+  let signed_active2 = match station_mesh::sign_relay_record_ed25519(active_gen2, self_k.seed) {
+    Ok(s) => s
+    Err(e) => { st.close(); return Err("sign active2: " + e) }
+  }
+  let _ = match st.db.run(
+    "INSERT INTO mesh_relay_records(scope,node,issuer,generation,body,signature) VALUES(?1,?2,?3,2,?4,?5)",
+    [
+      base_codec::json_str(scope_id),
+      base_codec::json_str(diverge_k.id),
+      base_codec::json_str(self_k.id),
+      base_codec::json_str(signed_active2.body),
+      base_codec::json_str(signed_active2.signature),
+    ],
+  ) {
+    Ok(n) => n
+    Err(e) => { st.close(); return Err("seed diverge rec: " + e.message) }
+  }
+  let rev_div = match (store.revoke_relay)(
+    scope_id,
+    diverge_k.id,
+    self_k.id,
+    fn(reg : station_mesh::RelayRegistration) -> Result[station_mesh::SignedRelayRecord, String] {
+      station_mesh::sign_relay_record_ed25519(reg, self_k.seed)
+    },
+  ) {
+    Ok(s) => s
+    Err(e) => { st.close(); return Err("diverge revoke failed: " + e) }
+  }
+  let parsed_div = match station_mesh::verify_relay_record(rev_div, scope_id, [self_k.id]) {
+    Ok(r) => {
+      if r.generation != 3L || r.revoked != 1 {
+        st.close()
+        return Err("same-gen active divergence must advance strictly to gen=3 revoked=1")
+      }
+      r
+    }
+    Err(e) => { st.close(); return Err("verify rev_div: " + e) }
+  }
+  // Verify Node/Pion neighbor holding active gen=2 strictly accepts `rev_div` (gen=3 > 2).
+  let neighbor_st = match station_store::Store::open(":memory:", wait_ms=1000, now_ms=1700000000000L) {
+    Ok(s) => s
+    Err(e) => { st.close(); return Err("open neighbor db: " + e.message) }
+  }
+  let neighbor_store = mesh_directory_store_sql(neighbor_st.db)
+  match (neighbor_store.upsert_relays)(scope_id, [(active_gen2, signed_active2)]) {
+    Ok(_) => ()
+    Err(e) => { neighbor_st.close(); st.close(); return Err("neighbor seed active2: " + e) }
+  }
+  match (neighbor_store.upsert_relays)(scope_id, [(parsed_div, rev_div)]) {
+    Ok(_) => ()
+    Err(e) => { neighbor_st.close(); st.close(); return Err("neighbor accept rev_div: " + e) }
+  }
+  match (neighbor_store.list_relays)(scope_id) {
+    Ok(nrs) => {
+      if nrs.length() != 1 || nrs[0].generation != 3L || !nrs[0].body.contains("\"revoked\":1") {
+        neighbor_st.close()
+        st.close()
+        return Err("neighbor station did not adopt gen=3 revocation over gen=2 active record")
+      }
+    }
+    Err(e) => { neighbor_st.close(); st.close(); return Err("neighbor list: " + e) }
+  }
+  neighbor_st.close()
+  // Retry on the now-revoked gen=3 record must stay idempotent at gen=3.
+  match (store.revoke_relay)(
+    scope_id,
+    diverge_k.id,
+    self_k.id,
+    fn(reg : station_mesh::RelayRegistration) -> Result[station_mesh::SignedRelayRecord, String] {
+      station_mesh::sign_relay_record_ed25519(reg, self_k.seed)
+    },
+  ) {
+    Ok(s2) => {
+      match station_mesh::verify_relay_record(s2, scope_id, [self_k.id]) {
+        Ok(r2) => {
+          if r2.generation != 3L || r2.revoked != 1 {
+            st.close()
+            return Err("retry after diverge revoke must stay at gen=3")
+          }
+        }
+        Err(e) => { st.close(); return Err("verify retry div: " + e) }
+      }
+    }
+    Err(e) => { st.close(); return Err("retry div revoke: " + e) }
+  }
+  // Conflict & rollback test: different issuer in `mesh_relay_records` must fail AND roll back `mesh_relay_registrations`.
+  let conflict_k = match mk_key(75) {
+    Ok(k) => k
+    Err(e) => { st.close(); return Err(e) }
+  }
+  let _ = match st.db.run(
+    "INSERT INTO mesh_relay_registrations(scope,node,issuer,generation,name,made_by,revoked) VALUES(?1,?2,?3,1,'c-reg','alice@example.com',0)",
+    [base_codec::json_str(scope_id), base_codec::json_str(conflict_k.id), base_codec::json_str(self_k.id)],
+  ) {
+    Ok(n) => n
+    Err(e) => { st.close(); return Err("seed conflict reg: " + e.message) }
+  }
+  let _ = match st.db.run(
+    "INSERT INTO mesh_relay_records(scope,node,issuer,generation,body,signature) VALUES(?1,?2,?3,1,'{\"revoked\":0}','00')",
+    [base_codec::json_str(scope_id), base_codec::json_str(conflict_k.id), base_codec::json_str(peer_k.id)],
+  ) {
+    Ok(n) => n
+    Err(e) => { st.close(); return Err("seed conflict rec: " + e.message) }
+  }
+  match (store.revoke_relay)(
+    scope_id,
+    conflict_k.id,
+    self_k.id,
+    fn(reg : station_mesh::RelayRegistration) -> Result[station_mesh::SignedRelayRecord, String] {
+      station_mesh::sign_relay_record_ed25519(reg, self_k.seed)
+    },
+  ) {
+    Ok(_) => { st.close(); return Err("divergent issuer revoke must fail") }
+    Err(_) => ()
+  }
+  match st.db.all(
+    "SELECT generation, revoked FROM mesh_relay_registrations WHERE scope = ?1 AND node = ?2",
+    [base_codec::json_str(scope_id), base_codec::json_str(conflict_k.id)],
+  ) {
+    Ok(rows) => {
+      if rows.length() != 1 || row_i64_col(rows[0], "revoked") != 0L || row_i64_col(rows[0], "generation") != 1L {
+        st.close()
+        return Err("failed revoke must roll back mesh_relay_registrations")
+      }
+    }
+    Err(e) => { st.close(); return Err("verify rollback reg: " + e.message) }
+  }
+  // 256-row capacity test: in a full scope (`scope_cap`), revoking a registration that lacks a
+  // `mesh_relay_records` row must fail AND roll back `mesh_relay_registrations`.
+  let scope_cap = station_mesh::workspace_scope("https://app.still.fail", "ws-cap")
+  for ci in 0..<256 {
+    let pref = if ci < 10 {
+      "0000000" + ci.to_string()
+    } else if ci < 100 {
+      "000000" + ci.to_string()
+    } else {
+      "00000" + ci.to_string()
+    }
+    let fill_node = pref + "11111111111111111111111111111111111111111111111111111111"
+    let _ = match st.db.run(
+      "INSERT INTO mesh_relay_records(scope,node,issuer,generation,body,signature) VALUES(?1,?2,?3,1,'{}','00')",
+      [base_codec::json_str(scope_cap), base_codec::json_str(fill_node), base_codec::json_str(self_k.id)],
+    ) {
+      Ok(n) => n
+      Err(e) => { st.close(); return Err("seed cap rec: " + e.message) }
+    }
+  }
+  let _ = match st.db.run(
+    "INSERT INTO mesh_relay_registrations(scope,node,issuer,generation,name,made_by,revoked) VALUES(?1,?2,?3,1,'cap-reg','alice@example.com',0)",
+    [base_codec::json_str(scope_cap), base_codec::json_str(conflict_k.id), base_codec::json_str(self_k.id)],
+  ) {
+    Ok(n) => n
+    Err(e) => { st.close(); return Err("seed cap reg: " + e.message) }
+  }
+  match (store.revoke_relay)(
+    scope_cap,
+    conflict_k.id,
+    self_k.id,
+    fn(reg : station_mesh::RelayRegistration) -> Result[station_mesh::SignedRelayRecord, String] {
+      station_mesh::sign_relay_record_ed25519(reg, self_k.seed)
+    },
+  ) {
+    Ok(_) => { st.close(); return Err("revoke over 256-row scope cap must fail") }
+    Err(_) => ()
+  }
+  match st.db.all(
+    "SELECT revoked FROM mesh_relay_registrations WHERE scope = ?1 AND node = ?2",
+    [base_codec::json_str(scope_cap), base_codec::json_str(conflict_k.id)],
+  ) {
+    Ok(rows) => {
+      if rows.length() != 1 || row_i64_col(rows[0], "revoked") != 0L {
+        st.close()
+        return Err("cap-rejected revoke must roll back mesh_relay_registrations")
+      }
+    }
+    Err(e) => { st.close(); return Err("verify cap rollback reg: " + e.message) }
+  }
+  st.close()
+  Ok(())
+}

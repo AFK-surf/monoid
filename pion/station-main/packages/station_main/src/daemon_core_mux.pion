@@ -1,0 +1,366 @@
+// Typed `front.sock` control client, `ShellMux` tag encoding and run-arg parsing for `run_daemon`
+// (`daemon_core.pion`).
+
+import "base_codec"
+import "builders_core"
+import "front_wire"
+import "host_shim"
+import "mesh_door"
+import "station_cloud"
+import "station_ops"
+
+// ── Strongly-typed `front.sock` control client over `front_wire::FrontAsk` ──
+//
+// Isolates connection-level `FrontAsk::ConnClose` (`"conn.close"`, requiring `conn`) from
+// client-level `FrontAsk::ShutdownClient` (`"close"`, taking no arguments) at compile time.
+
+pub struct TypedFrontClient {
+  mut next_id : Int64
+  mut pending : Map[Int64, String]
+  mut gone : Option[String]
+}
+
+pub fn TypedFrontClient::new() -> TypedFrontClient {
+  TypedFrontClient::{ next_id: 0L, pending: Map::new(), gone: None }
+}
+
+pub fn TypedFrontClient::is_gone(self : TypedFrontClient) -> Bool {
+  match self.gone {
+    Some(_) => true
+    None => false
+  }
+}
+
+pub fn TypedFrontClient::pending_count(self : TypedFrontClient) -> Int {
+  self.pending.length()
+}
+
+/// Encode a strongly-typed `front_wire::FrontAsk` as an NDJSON line and register its request id.
+pub fn TypedFrontClient::build_ask(
+  self : TypedFrontClient,
+  ask : front_wire::FrontAsk,
+) -> Result[(Int64, Bytes), String] {
+  match self.gone {
+    Some(reason) => return Err(reason)
+    None => ()
+  }
+  self.next_id = self.next_id + 1L
+  let id = self.next_id
+  self.pending.set(id, front_wire::op_name(ask))
+  let line = front_wire::encode_ask_line(base_codec::json_int64(id), ask) + "\n"
+  Ok((id, line.to_bytes()))
+}
+
+/// Parse one NDJSON reply line from `front.sock` and retire its pending request id.
+/// Enforces the `mesh_door::MAX_MESH_SCOPES` upper bound on `meshScopes` events.
+pub fn TypedFrontClient::on_line(self : TypedFrontClient, line : String) -> mesh_door::FrontReply {
+  let obj = match base_codec::json_parse(line) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(_) => return mesh_door::FrontReply::Ignored
+  }
+  match base_codec::json_get(obj, "event") {
+    Some(base_codec::Json::Str("meshScopes")) => {
+      match base_codec::json_get(obj, "scopes") {
+        Some(base_codec::Json::Arr(items)) => {
+          if items.length() <= mesh_door::MAX_MESH_SCOPES {
+            return mesh_door::FrontReply::MeshScopesEvent(base_codec::json_arr(items))
+          }
+          return mesh_door::FrontReply::Ignored
+        }
+        _ => return mesh_door::FrontReply::Ignored
+      }
+    }
+    _ => ()
+  }
+  let id : Int64 = match base_codec::json_get(obj, "id") {
+    Some(base_codec::Json::Num(n, _)) => n.to_int64()
+    _ => return mesh_door::FrontReply::Ignored
+  }
+  if !self.pending.contains(id) {
+    return mesh_door::FrontReply::Ignored
+  }
+  self.pending.remove(id)
+  match base_codec::json_get(obj, "error") {
+    Some(base_codec::Json::Str(msg)) => mesh_door::FrontReply::Err(id, msg)
+    _ => {
+      let ok_val = match base_codec::json_get(obj, "ok") {
+        Some(v) => v
+        None => base_codec::json_null()
+      }
+      mesh_door::FrontReply::Ok(id, ok_val)
+    }
+  }
+}
+
+/// Mark the front control link closed and return all abandoned request IDs.
+pub fn TypedFrontClient::close(self : TypedFrontClient, reason : String) -> Array[Int64] {
+  self.gone = Some(reason)
+  let abandoned : Array[Int64] = []
+  let keys = self.pending.keys()
+  for i in 0..<keys.length() {
+    abandoned.push(keys[i])
+  }
+  self.pending = Map::new()
+  abandoned
+}
+
+pub fn build_front_insert_relay_ask(url : String) -> front_wire::FrontAsk {
+  front_wire::FrontAsk::InsertRelay(base_codec::json_obj([("url", base_codec::json_str(url))]))
+}
+
+pub fn build_front_remove_relay_ask(url : String) -> front_wire::FrontAsk {
+  front_wire::FrontAsk::RemoveRelay(base_codec::json_obj([("url", base_codec::json_str(url))]))
+}
+
+pub fn build_front_keep_ask(urls : Array[String]) -> front_wire::FrontAsk {
+  let arr : Array[base_codec::Json] = []
+  for i in 0..<urls.length() {
+    arr.push(base_codec::json_str(urls[i]))
+  }
+  front_wire::FrontAsk::Keep(base_codec::json_obj([("urls", base_codec::json_arr(arr))]))
+}
+
+pub fn build_front_connect_ask(
+  peer : String,
+  relays : Array[String],
+  disabled_relays : Array[String],
+  ips : Array[String],
+  alpn : String,
+  additional : Array[String] = [],
+) -> front_wire::FrontAsk {
+  let relays_j : Array[base_codec::Json] = []
+  for i in 0..<relays.length() {
+    relays_j.push(base_codec::json_str(relays[i]))
+  }
+  let ips_j : Array[base_codec::Json] = []
+  for i in 0..<ips.length() {
+    ips_j.push(base_codec::json_str(ips[i]))
+  }
+  let addr_fields : Array[(String, base_codec::Json)] = [
+    ("id", base_codec::json_str(peer)),
+    ("relays", base_codec::json_arr(relays_j)),
+    ("ips", base_codec::json_arr(ips_j)),
+  ]
+  if disabled_relays.length() > 0 {
+    let dis_j : Array[base_codec::Json] = []
+    for i in 0..<disabled_relays.length() {
+      dis_j.push(base_codec::json_str(disabled_relays[i]))
+    }
+    addr_fields.push(("disabledRelays", base_codec::json_arr(dis_j)))
+  }
+  let add_arr : Array[base_codec::Json] = []
+  for i in 0..<additional.length() {
+    add_arr.push(base_codec::json_str(base_codec::hex_encode(additional[i].to_bytes())))
+  }
+  front_wire::connect_ask(
+    base_codec::json_obj(addr_fields),
+    base_codec::hex_encode(alpn.to_bytes()),
+    additional=Some(base_codec::json_arr(add_arr)),
+  )
+}
+
+pub fn build_front_rescue_connect_ask(
+  rescue_node_id : String,
+  relays : Array[String],
+  disabled_relays : Array[String],
+  direct_addrs : Array[String] = [],
+) -> front_wire::FrontAsk {
+  let relays_j : Array[base_codec::Json] = []
+  for i in 0..<relays.length() {
+    relays_j.push(base_codec::json_str(relays[i]))
+  }
+  let validated = validate_direct_dial_candidates(
+    direct_addrs,
+    station_cloud::DirectDialPolicy::{ allow_loopback: false },
+  )
+  let ips_j : Array[base_codec::Json] = []
+  for i in 0..<validated.accepted.length() {
+    ips_j.push(base_codec::json_str(validated.accepted[i]))
+  }
+  let addr_fields : Array[(String, base_codec::Json)] = [
+    ("id", base_codec::json_str(rescue_node_id)),
+    ("relays", base_codec::json_arr(relays_j)),
+    ("ips", base_codec::json_arr(ips_j)),
+  ]
+  if disabled_relays.length() > 0 {
+    let dis_j : Array[base_codec::Json] = []
+    for i in 0..<disabled_relays.length() {
+      dis_j.push(base_codec::json_str(disabled_relays[i]))
+    }
+    addr_fields.push(("disabledRelays", base_codec::json_arr(dis_j)))
+  }
+  front_wire::connect_ask(
+    base_codec::json_obj(addr_fields),
+    station_cloud::RESCUE_ALPN_HEX,
+    additional=Some(base_codec::json_arr([])),
+  )
+}
+
+pub fn encode_mux_id(id : Int64, tag : Int64) -> Int64 {
+  id * 4L + tag
+}
+
+pub fn decode_mux_id(encoded : Int64) -> (Int64, Int64) {
+  (encoded / 4L, encoded % 4L)
+}
+
+/// Rewrite synchronous `fetch.cancel` JSON `"id"` to `id * 4L + tag` so it matches the
+/// encoded call ID submitted by `call_async` in `make_tagged_mux`.
+pub fn rewrite_tagged_sync_args(op : String, json_str : String, tag : Int64) -> String {
+  if op != "fetch.cancel" {
+    return json_str
+  }
+  match base_codec::json_parse(json_str) {
+    base_codec::JsonParseResult::Ok(base_codec::Json::Obj(fields)) => {
+      let out : Array[(String, base_codec::Json)] = []
+      for i in 0..<fields.length() {
+        let (k, v) = fields[i]
+        if k == "id" {
+          match v {
+            base_codec::Json::Num(n, raw) => {
+              let id64 = match base_codec::parse_int64_str(raw) {
+                Some(i64v) => i64v
+                None => n.to_int64()
+              }
+              out.push((k, base_codec::json_int64(encode_mux_id(id64, tag))))
+            }
+            _ => out.push((k, v))
+          }
+        } else {
+          out.push((k, v))
+        }
+      }
+      base_codec::json_stringify(base_codec::json_obj(out))
+    }
+    _ => json_str
+  }
+}
+
+pub struct MuxSlot {
+  pub mut next_ev : Option[host_shim::HostEvent]
+}
+
+pub fn make_tagged_mux_on(
+  base : builders_core::MuxTransport,
+  tag : Int64,
+  slot : MuxSlot,
+) -> builders_core::ShellMux {
+  let transport = builders_core::MuxTransport::{
+    call_async: fn(id : Int64, op : String, json : String, bytes : Option[Bytes]) -> Unit {
+      (base.call_async)(encode_mux_id(id, tag), op, json, bytes)
+    },
+    call_sync: fn(op : String, json : String) -> String {
+      // sync: ShellMux transport sync callback (rewrites fetch.cancel IDs)
+      (base.call_sync)(op, rewrite_tagged_sync_args(op, json, tag))
+    },
+    write_stdout_line: base.write_stdout_line,
+    write_stdout_frame: base.write_stdout_frame,
+    now_ms: base.now_ms,
+    wall_ms: base.wall_ms,
+    wait: fn(_ms : Int64) -> Option[host_shim::HostEvent] {
+      let ev = slot.next_ev
+      slot.next_ev = None
+      ev
+    },
+  }
+  builders_core::ShellMux::new(transport, start_stdin=false)
+}
+
+pub fn make_tagged_mux(tag : Int64, slot : MuxSlot) -> builders_core::ShellMux {
+  make_tagged_mux_on(builders_core::MuxTransport::host(), tag, slot)
+}
+
+/// Create a `ShellMux` bound to `MUX_TAG_ROLE` (tag 3) for role-owned async work
+/// (e.g. `image.thumb`, connects, browser, or inherited MCP fd in `whole_daemon`).
+pub fn make_role_mux(slot : MuxSlot) -> builders_core::ShellMux {
+  make_tagged_mux(MUX_TAG_ROLE, slot)
+}
+
+pub struct DaemonRunArgs {
+  pub app : Option[String]
+  pub data : String
+  pub port : Option[Int]
+  pub launcher : station_ops::LauncherArgs
+}
+
+fn daemon_parse_non_neg_int(s : String) -> Option[Int] {
+  if s.length() == 0 {
+    return None
+  }
+  let mut acc = 0
+  for i in 0..<s.length() {
+    let c = s.code_unit_at(i) & 0xFF
+    if c < 48 || c > 57 {
+      return None
+    }
+    acc = acc * 10 + (c - 48)
+  }
+  Some(acc)
+}
+
+/// Parse `stillfail-station-pion run [--app DIR] [--port N] [--data DIR] [--control-fd N] [--launcher-*]`
+/// arguments into a normalized `DaemonRunArgs`.
+pub fn parse_daemon_run_args(
+  argv : Array[String],
+  env_data : Option[String],
+  home : String,
+  sep : String = "/",
+) -> Result[DaemonRunArgs, String] {
+  let args : Array[String] = []
+  let start = if argv.length() > 1 && argv[1] == "run" { 2 } else { 1 }
+  for i in start..<argv.length() {
+    args.push(argv[i])
+  }
+  let app = station_ops::flag(args, "--app")
+  let data = station_ops::data_dir(args, env_data, home, sep=sep)
+  let port : Option[Int] = match station_ops::flag(args, "--port") {
+    Some(p) => {
+      match daemon_parse_non_neg_int(p) {
+        Some(n) => {
+          if n > 65535 {
+            return Err("invalid --port value: " + p)
+          }
+          Some(n)
+        }
+        None => return Err("invalid --port value: " + p)
+      }
+    }
+    None => None
+  }
+  let base_launcher = station_ops::parse_launcher_args(args)
+  let launcher = match (base_launcher.fds, station_ops::flag(args, "--control-fd")) {
+    (None, Some(fd_raw)) => {
+      match daemon_parse_non_neg_int(fd_raw) {
+        Some(fd) => {
+          station_ops::LauncherArgs::{
+            fds: Some(station_ops::LauncherFds::{ mcp: -1, loopback: -1, control: fd }),
+            pipe: base_launcher.pipe,
+            ports: base_launcher.ports,
+            carries: base_launcher.carries,
+            heartbeats: base_launcher.heartbeats,
+            installer: base_launcher.installer,
+          }
+        }
+        None => return Err("invalid --control-fd value: " + fd_raw)
+      }
+    }
+    _ => base_launcher
+  }
+  Ok(DaemonRunArgs::{ app: app, data: data, port: port, launcher: launcher })
+}
+
+fn parse_sockets_json(v : base_codec::Json) -> Array[String] {
+  let out : Array[String] = []
+  match v {
+    base_codec::Json::Arr(items) => {
+      for i in 0..<items.length() {
+        match items[i] {
+          base_codec::Json::Str(s) => if s.length() > 0 { out.push(s) }
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  out
+}

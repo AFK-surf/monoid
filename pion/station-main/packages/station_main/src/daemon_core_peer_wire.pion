@@ -1,0 +1,716 @@
+// Mesh peer connection/stream state, outbound `OutboundTell` retry queue, front frame codecs and
+// byte helpers for `run_daemon` (`daemon_core.pion`).
+
+import "base_codec"
+import "builders_core"
+import "host_shim"
+import "mesh_door"
+import "station_cloud"
+import "station_mesh"
+import "station_sys"
+
+pub struct ActivePeerConn {
+  pub id : Int64
+  pub remote_id : String
+  pub alpn : String
+}
+
+pub struct ActivePeerStream {
+  pub stream_id : Int64
+  pub conn_id : Int64
+  pub remote_id : String
+  pub alpn : String
+  pub v2_bytes : Bool
+  pub opened_at : Int64
+  pub mut last_activity_ms : Int64
+  pub mut header_line : Option[String]
+  pub mut expect_binary : Bool
+  pub mut max_binary_buf : Int
+  pub mut rx_buf : Bytes
+  pub mut streaming_active : Bool
+}
+
+pub struct ActivePeerHttpStream {
+  pub stream_id : Int64
+  pub conn_id : Int64
+  pub stream_index : Option[Int64]
+  pub remote_id : String
+  pub alpn : String
+  pub is_front : Bool
+  pub opened_at : Int64
+  pub mut last_activity_ms : Int64
+  pub mut opened_delivered : Bool
+  pub mut early_chunks : Array[Bytes]
+  pub mut early_bytes : Int
+  pub mut early_ended : Bool
+  pub mut peer_ended : Bool
+  pub mut local_finished : Bool
+  pub mut local_finish_sent : Bool
+  pub mut closed : Bool
+  pub mut write_queue : Array[Bytes]
+  pub mut write_queue_bytes : Int
+  pub mut write_in_flight : Bool
+  pub mut finish_pending : Bool
+  pub mut idle_exempt : Bool
+  pub mut read_paused : Bool
+  pub mut read_in_flight : Bool
+}
+
+pub struct OutboundTell {
+  pub ask_id : Int64
+  pub peer : String
+  pub ws : Option[String]
+  pub method : String
+  pub ref_id : String
+  pub payload : Bytes
+  pub attempts : Int
+  pub next_at_ms : Int64
+  pub created_at_ms : Int64
+  pub max_retry_ms : Int64
+  pub on_ask_done : Option[(Result[base_codec::Json, String]) -> Unit]
+  pub use_v2_bytes : Bool
+}
+
+pub struct ActiveOutbound {
+  pub id : Int64
+  pub ask_id : Int64
+  pub peer : String
+  pub pool_key : String
+  pub ws : Option[String]
+  pub method : String
+  pub ref_id : String
+  pub payload : Bytes
+  pub attempts : Int
+  pub created_at_ms : Int64
+  pub started_at_ms : Int64
+  pub max_retry_ms : Int64
+  pub use_v2_bytes : Bool
+  pub mut alpn : String
+  pub mut conn_id : Option[Int64]
+  pub mut stream_id : Option[Int64]
+  pub mut sock_id : Option[Int64]
+  pub mut reply_buf : Bytes
+  pub mut sent : Bool
+  pub mut cancelled : Bool
+  pub on_ask_done : Option[(Result[base_codec::Json, String]) -> Unit]
+}
+
+/// Selects the wire ALPN for an outbound peer RPC (`stillfail/station/2` when `use_v2_bytes` is true).
+pub fn select_outbound_alpn(use_v2_bytes : Bool) -> String {
+  if use_v2_bytes { station_mesh::PEER_BYTES_ALPN } else { station_mesh::PEER_ALPN }
+}
+
+/// Encodes an outbound peer RPC wire frame: `{"workspace":ws,"request":req}\n` (or with `"bytes":true`
+/// plus raw trailing bytes for v2 binary uploads such as `connect.call upload`).
+pub fn encode_v2_peer_request_frame(
+  ws : String,
+  request : base_codec::Json,
+  body : Option[Bytes],
+) -> Bytes {
+  match body {
+    Some(b) => {
+      let env = base_codec::json_obj([
+        ("workspace", base_codec::json_str(ws)),
+        ("request", request),
+        ("bytes", base_codec::json_bool(true)),
+      ])
+      concat_bytes_local((base_codec::json_stringify(env) + "\n").to_bytes(), b)
+    }
+    None => {
+      let env = base_codec::json_obj([
+        ("workspace", base_codec::json_str(ws)),
+        ("request", request),
+      ])
+      (base_codec::json_stringify(env) + "\n").to_bytes()
+    }
+  }
+}
+
+/// Remove queued outbound peer tells whose finite `max_retry_ms` deadline has elapsed
+/// (even when mesh is disconnected or all outbound slots are busy), returning the expired entries.
+pub fn expire_queued_outbound_tells(queue : Array[OutboundTell], now_ms : Int64) -> Array[OutboundTell] {
+  let expired : Array[OutboundTell] = []
+  let keep : Array[OutboundTell] = []
+  for i in 0..<queue.length() {
+    let tell = queue[i]
+    let limit = if tell.max_retry_ms > 0L { tell.max_retry_ms } else { TELL_RETRY_MAX_MS }
+    if now_ms - tell.created_at_ms >= limit {
+      expired.push(tell)
+    } else {
+      keep.push(tell)
+    }
+  }
+  if expired.length() > 0 {
+    queue.clear()
+    for i in 0..<keep.length() {
+      queue.push(keep[i])
+    }
+  }
+  expired
+}
+
+/// Remove one entry at `idx` from `queue` while preserving order.
+fn remove_outbound_at(queue : Array[OutboundTell], idx : Int) -> Unit {
+  if idx < 0 || idx >= queue.length() {
+    return
+  }
+  let keep : Array[OutboundTell] = []
+  for i in 0..<queue.length() {
+    if i != idx {
+      keep.push(queue[i])
+    }
+  }
+  queue.clear()
+  for i in 0..<keep.length() {
+    queue.push(keep[i])
+  }
+}
+
+/// Find the index of the oldest background (`on_ask_done is None`) tell in `queue`.
+/// When `peer_filter` is `Some(p)`, only considers background tells targeting peer `p`.
+fn find_oldest_bg_tell_index(queue : Array[OutboundTell], peer_filter : Option[String]) -> Option[Int] {
+  let mut best_idx : Int = -1
+  let mut best_created : Int64 = 0L
+  for i in 0..<queue.length() {
+    let q = queue[i]
+    if q.on_ask_done is None {
+      let peer_ok = match peer_filter {
+        Some(p) => q.peer == p
+        None => true
+      }
+      if peer_ok {
+        if best_idx < 0 || q.created_at_ms < best_created {
+          best_idx = i
+          best_created = q.created_at_ms
+        }
+      }
+    }
+  }
+  if best_idx >= 0 { Some(best_idx) } else { None }
+}
+
+/// Enqueue an outbound peer tell/RPC into `queue` with anti-starvation guarantees:
+/// 1. Background tells (`on_ask_done is None`) with non-empty `ref_id` coalesce in place
+///    by `(peer, method, ref_id)`, updating `payload` and `next_at_ms` without stacking duplicates.
+/// 2. Background tells are capped at `max_per_peer` (default `MAX_QUEUED_TELLS_PER_PEER = 32`)
+///    per peer; exceeding the cap evicts the oldest background tell for that peer.
+/// 3. Interactive RPCs (`on_ask_done is Some(_)`) evict the oldest background tell when
+///    `queue.length() >= max_total` (default `MAX_OUTBOUND_TELLS = 512`), returning `false`
+///    only when all `max_total` slots are occupied by interactive RPCs.
+pub fn enqueue_outbound_tell(
+  queue : Array[OutboundTell],
+  entry : OutboundTell,
+  max_total~ : Int = MAX_OUTBOUND_TELLS,
+  max_per_peer~ : Int = MAX_QUEUED_TELLS_PER_PEER,
+) -> Bool {
+  if max_total <= 0 {
+    return false
+  }
+  match entry.on_ask_done {
+    None => {
+      if entry.ref_id.length() > 0 {
+        for i in 0..<queue.length() {
+          let existing = queue[i]
+          if existing.on_ask_done is None
+          && existing.peer == entry.peer
+          && existing.method == entry.method
+          && existing.ref_id == entry.ref_id
+          {
+            queue[i] = OutboundTell::{
+              ask_id: existing.ask_id,
+              peer: existing.peer,
+              ws: entry.ws,
+              method: existing.method,
+              ref_id: existing.ref_id,
+              payload: entry.payload,
+              attempts: entry.attempts,
+              next_at_ms: entry.next_at_ms,
+              created_at_ms: existing.created_at_ms,
+              max_retry_ms: existing.max_retry_ms,
+              on_ask_done: None,
+              use_v2_bytes: entry.use_v2_bytes,
+            }
+            return true
+          }
+        }
+      }
+      if max_per_peer <= 0 {
+        return false
+      }
+      let mut peer_bg_count = 0
+      for i in 0..<queue.length() {
+        let q = queue[i]
+        if q.on_ask_done is None && q.peer == entry.peer {
+          peer_bg_count = peer_bg_count + 1
+        }
+      }
+      while peer_bg_count >= max_per_peer {
+        match find_oldest_bg_tell_index(queue, Some(entry.peer)) {
+          Some(evict_idx) => {
+            remove_outbound_at(queue, evict_idx)
+            peer_bg_count = peer_bg_count - 1
+          }
+          None => break
+        }
+      }
+      if queue.length() >= max_total {
+        return false
+      }
+      queue.push(entry)
+      true
+    }
+    Some(_) => {
+      if queue.length() >= max_total {
+        match find_oldest_bg_tell_index(queue, None) {
+          Some(evict_idx) => remove_outbound_at(queue, evict_idx)
+          None => return false
+        }
+      }
+      queue.push(entry)
+      true
+    }
+  }
+}
+
+/// Pop up to `max_pop` due outbound entries (`now_ms >= next_at_ms`) from `queue`,
+/// strictly prioritizing interactive RPCs (`on_ask_done is Some(_)`) ahead of
+/// background tells (`on_ask_done is None`) to prevent head-of-line blocking by offline peers.
+pub fn pop_due_outbound_tells(
+  queue : Array[OutboundTell],
+  now_ms : Int64,
+  max_pop : Int,
+) -> Array[OutboundTell] {
+  let picked : Array[OutboundTell] = []
+  if max_pop <= 0 || queue.length() == 0 {
+    return picked
+  }
+  let taken : Array[Bool] = []
+  for _ in 0..<queue.length() {
+    taken.push(false)
+  }
+  // Pass 1: interactive asks (`on_ask_done is Some(_)`) first.
+  for i in 0..<queue.length() {
+    if picked.length() >= max_pop {
+      break
+    }
+    let tell = queue[i]
+    if tell.on_ask_done is Some(_) && now_ms >= tell.next_at_ms {
+      taken[i] = true
+      picked.push(tell)
+    }
+  }
+  // Pass 2: background tells (`on_ask_done is None`) with remaining slots.
+  for i in 0..<queue.length() {
+    if picked.length() >= max_pop {
+      break
+    }
+    if !taken[i] {
+      let tell = queue[i]
+      if tell.on_ask_done is None && now_ms >= tell.next_at_ms {
+        taken[i] = true
+        picked.push(tell)
+      }
+    }
+  }
+  if picked.length() > 0 {
+    let rem : Array[OutboundTell] = []
+    for i in 0..<queue.length() {
+      if !taken[i] {
+        rem.push(queue[i])
+      }
+    }
+    queue.clear()
+    for i in 0..<rem.length() {
+      queue.push(rem[i])
+    }
+  }
+  picked
+}
+
+struct PendingZstdTask {
+  on_done : (Result[Bytes, String]) -> Unit
+}
+
+pub struct PendingHandoverRpc {
+  pub sid : Int64
+  pub line : String
+  pub bin_opt : Option[Bytes]
+  pub remote_id : String
+  pub alpn : String
+  pub v2_bytes : Bool
+  pub is_front : Bool
+  pub queued_at_ms : Int64
+}
+
+/// Authenticated peer identity & route classification passed by `daemon_core` to role callbacks
+/// after passing fail-closed `authenticate_peer_rpc` against the live `CloudRoster`.
+pub struct PeerAuthInfo {
+  pub remote_id : String
+  pub alpn : String
+  pub route : station_mesh::PeerRouteTarget
+  pub env : station_mesh::PeerRequestEnvelope
+}
+
+pub enum PeerBytesSource {
+  InMemory(Bytes)
+  DiskFile(String, Int64)
+}
+
+struct ActiveV2BytesUpload {
+  id : Int64
+  peer : String
+  header : Bytes
+  source : PeerBytesSource
+  mut ro_file : Option[station_sys::ReadOnlyFile]
+  mut offset : Int64
+  mut header_sent : Bool
+  mut eof_sent : Bool
+  mut waiting_pace : Bool
+  mut next_send_ms : Int64
+  mut is_front : Bool
+  mut conn_id : Option[Int64]
+  mut stream_id : Option[Int64]
+  mut sock_id : Option[Int64]
+  mut reply_buf : Bytes
+  timeout_ms : Int64
+  mut deadline_ms : Int64
+  pace_wait_fn : (Int, Int64) -> Int64
+  on_done : (Result[base_codec::Json, String]) -> Unit
+}
+
+pub struct DaemonFileStreamPlan {
+  pub root : String
+  pub rel : String
+  pub offset : Int64
+  pub size : Int64
+  pub ro_file : Option[station_sys::ReadOnlyFile]
+}
+
+struct PendingFileStream {
+  plan : DaemonFileStreamPlan
+  mut ro_file : Option[station_sys::ReadOnlyFile]
+  mut cur_offset : Int64
+  v2_bytes : Bool
+  is_front : Bool
+}
+
+fn close_pending_file_stream(pf : PendingFileStream) -> Unit {
+  match pf.ro_file {
+    Some(rf) => {
+      let _ = rf.close()
+      pf.ro_file = None
+    }
+    None => ()
+  }
+}
+
+fn read_pending_file_chunk(pf : PendingFileStream) -> Option[Bytes] {
+  let rem = pf.plan.size - pf.cur_offset
+  if rem <= 0L {
+    return Some(Bytes::new(0))
+  }
+  let take = if rem > FILE_STREAM_CHUNK_BYTES { FILE_STREAM_CHUNK_BYTES } else { rem }
+  match pf.ro_file {
+    Some(rf) => match rf.pread(pf.cur_offset, take) {
+      Ok(b) => Some(b)
+      Err(_) => None
+    }
+    None => None
+  }
+}
+
+pub struct FrontStreamState {
+  pub sock_id : Int64
+  pub opened_at : Int64
+  pub mut last_activity_ms : Int64
+  pub mut header_done : Bool
+  pub mut conn_id : Int64
+  pub mut stream_id : Int64
+  pub mut stream_index : Option[Int64]
+  pub mut kind : Int
+  pub mut head_buf : Bytes
+  pub mut frame_left : Int
+  pub mut payload_buf : Bytes
+  pub mut rpc_header_line : Option[String]
+  pub mut rpc_expect_binary : Bool
+  pub mut max_binary_buf : Int
+  pub mut rpc_dispatched : Bool
+  pub mut awaiting_accept : Bool
+  pub mut pending_eof : Bool
+  pub mut streaming_active : Bool
+}
+
+pub enum StreamStartAction {
+  /// Role does not stream this request incrementally; buffer binary tail up to `max_buf` bytes.
+  BufferBinary(Int)
+  /// Role accepted this stream for incremental `on_stream_chunk` / `on_stream_end` delivery.
+  Streaming
+  /// Role rejected this stream immediately with an error message.
+  Reject(String)
+}
+
+pub enum DaemonExtraEvent {
+  SysEvent(Int64, station_sys::SysEvent)
+  DoorDone(builders_core::MuxToken, host_shim::ShellDone)
+  RoleDone(builders_core::MuxToken, host_shim::ShellDone)
+}
+
+pub enum FrontFrameTag {
+  Data(Int)
+  End
+  Failed
+}
+
+pub fn decode_front_frame_header(b : Bytes, off : Int = 0) -> Option[FrontFrameTag] {
+  if off < 0 || off + 4 > b.length() {
+    return None
+  }
+  let n = read_u32_be(b, off)
+  if n == FRONT_FRAME_END {
+    Some(FrontFrameTag::End)
+  } else if n == FRONT_FRAME_FAILED {
+    Some(FrontFrameTag::Failed)
+  } else {
+    Some(FrontFrameTag::Data(n.to_int()))
+  }
+}
+
+pub fn is_zstd_magic(b : Bytes) -> Bool {
+  b.length() >= 4
+  && (b[0].to_int() & 0xFF) == 0x28
+  && (b[1].to_int() & 0xFF) == 0xB5
+  && (b[2].to_int() & 0xFF) == 0x2F
+  && (b[3].to_int() & 0xFF) == 0xFD
+}
+
+pub fn is_permanent_tell_refusal(err_msg : String) -> Bool {
+  err_msg.contains("unknown task")
+  || err_msg.contains("ref is required")
+  || err_msg.contains("refused")
+  || err_msg.contains("not a rig")
+  || err_msg.contains("unknown method")
+}
+
+pub fn read_u32_be(b : Bytes, off : Int) -> Int64 {
+  let b0 = (b[off].to_int() & 0xFF).to_int64()
+  let b1 = (b[off + 1].to_int() & 0xFF).to_int64()
+  let b2 = (b[off + 2].to_int() & 0xFF).to_int64()
+  let b3 = (b[off + 3].to_int() & 0xFF).to_int64()
+  (b0 * 16777216L) + (b1 * 65536L) + (b2 * 256L) + b3
+}
+
+pub fn read_u64_be(b : Bytes, off : Int) -> Int64 {
+  let hi = read_u32_be(b, off)
+  let lo = read_u32_be(b, off + 4)
+  (hi * 4294967296L) + lo
+}
+
+pub fn write_u32_be(buf : Bytes, off : Int, v : Int64) -> Unit {
+  buf[off] = ((v / 16777216L) & 0xFFL).to_int() as Byte
+  buf[off + 1] = ((v / 65536L) & 0xFFL).to_int() as Byte
+  buf[off + 2] = ((v / 256L) & 0xFFL).to_int() as Byte
+  buf[off + 3] = (v & 0xFFL).to_int() as Byte
+}
+
+pub fn front_encode_frames(data : Bytes) -> Bytes {
+  let n = data.length()
+  if n == 0 {
+    return Bytes::new(0)
+  }
+  let num_chunks = (n + FRONT_FRAME_MOST - 1) / FRONT_FRAME_MOST
+  let out = Bytes::new(n + num_chunks * 4)
+  let mut at = 0
+  let mut dst = 0
+  while at < n {
+    let take = if n - at > FRONT_FRAME_MOST { FRONT_FRAME_MOST } else { n - at }
+    write_u32_be(out, dst, take.to_int64())
+    dst = dst + 4
+    for i in 0..<take {
+      out[dst + i] = data[at + i]
+    }
+    dst = dst + take
+    at = at + take
+  }
+  out
+}
+
+pub fn front_encode_end_frame() -> Bytes {
+  let out = Bytes::new(4)
+  write_u32_be(out, 0, FRONT_FRAME_END)
+  out
+}
+
+pub fn front_encode_failed_frame(msg : String) -> Bytes {
+  let mb = msg.to_bytes()
+  let out = Bytes::new(8 + mb.length())
+  write_u32_be(out, 0, FRONT_FRAME_FAILED)
+  write_u32_be(out, 4, mb.length().to_int64())
+  for i in 0..<mb.length() {
+    out[8 + i] = mb[i]
+  }
+  out
+}
+
+/// Inspect a completed outbound tell reply JSON: returns `(should_retry, optional_vault_until_sec)`.
+pub fn parse_tell_reply(reply_str : String) -> (Bool, Option[Int64]) {
+  let trimmed = reply_str.trim()
+  if trimmed.length() == 0 {
+    return (true, None)
+  }
+  match base_codec::json_parse(trimmed) {
+    base_codec::JsonParseResult::Ok(base_codec::Json::Obj(_)) => {
+      let rj = match base_codec::json_parse(trimmed) {
+        base_codec::JsonParseResult::Ok(j) => j
+        _ => base_codec::json_null()
+      }
+      match base_codec::json_get(rj, "error") {
+        Some(base_codec::Json::Str(emsg)) => (!is_permanent_tell_refusal(emsg), None)
+        Some(_) => (true, None)
+        None => {
+          let until_opt : Option[Int64] = match base_codec::json_get(rj, "result") {
+            Some(res_obj) => match base_codec::json_get(res_obj, "until") {
+              Some(base_codec::Json::Num(d, _)) => if d.to_int64() > 0L { Some(d.to_int64()) } else { None }
+              _ => None
+            }
+            None => match base_codec::json_get(rj, "until") {
+              Some(base_codec::Json::Num(d, _)) => if d.to_int64() > 0L { Some(d.to_int64()) } else { None }
+              _ => None
+            }
+          }
+          (false, until_opt)
+        }
+      }
+    }
+    _ => (true, None)
+  }
+}
+
+pub fn concat_bytes_local(a : Bytes, b : Bytes) -> Bytes {
+  if a.length() == 0 {
+    return b
+  }
+  if b.length() == 0 {
+    return a
+  }
+  let out = Bytes::new(a.length() + b.length())
+  for i in 0..<a.length() {
+    out[i] = a[i]
+  }
+  for j in 0..<b.length() {
+    out[a.length() + j] = b[j]
+  }
+  out
+}
+
+pub fn slice_bytes_local(b : Bytes, start : Int, end : Int) -> Bytes {
+  let s = if start < 0 { 0 } else if start > b.length() { b.length() } else { start }
+  let e = if end < s { s } else if end > b.length() { b.length() } else { end }
+  let out = Bytes::new(e - s)
+  for i in 0..<(e - s) {
+    out[i] = b[s + i]
+  }
+  out
+}
+
+pub fn find_newline_byte(b : Bytes) -> Int {
+  for i in 0..<b.length() {
+    if (b[i].to_int() & 0xFF) == 10 {
+      return i
+    }
+  }
+  -1
+}
+
+pub fn bytes_to_str_local(b : Bytes, len : Int) -> String {
+  let sb = StringBuilder::new()
+  let n = if len < b.length() { len } else { b.length() }
+  for i in 0..<n {
+    sb.write_byte(b[i])
+  }
+  sb.to_string()
+}
+
+pub fn call_envelope(
+  mux : builders_core::ShellMux,
+  owner : Int,
+  kind : Int,
+  tag : Int64,
+  env : mesh_door::ShellEnvelope,
+) -> Unit {
+  let _ = mux.call_async_raw(
+    builders_core::MuxToken::Tagged(owner, kind, tag),
+    env.op,
+    base_codec::json_stringify(env.args),
+    env.bytes,
+  )
+}
+
+pub fn call_envelope_id(
+  mux : builders_core::ShellMux,
+  owner : Int,
+  kind : Int,
+  tag : Int64,
+  env : mesh_door::ShellEnvelope,
+) -> Int64 {
+  mux.call_async_raw(
+    builders_core::MuxToken::Tagged(owner, kind, tag),
+    env.op,
+    base_codec::json_stringify(env.args),
+    env.bytes,
+  )
+}
+
+pub fn append_capped(buf : Bytes, chunk : Bytes, max_len : Int) -> (Bytes, Bool) {
+  if buf.length() >= max_len {
+    return (buf, true)
+  }
+  let avail = max_len - buf.length()
+  if chunk.length() <= avail {
+    (concat_bytes_local(buf, chunk), false)
+  } else {
+    (concat_bytes_local(buf, slice_bytes_local(chunk, 0, avail)), true)
+  }
+}
+
+pub fn tell_backoff_ms(attempts : Int) -> Int64 {
+  let mut ms = 1000L
+  let mut i = 0
+  while i < attempts && ms < TELL_BACKOFF_CAP_MS {
+    ms = ms * 2L
+    i = i + 1
+  }
+  if ms > TELL_BACKOFF_CAP_MS { TELL_BACKOFF_CAP_MS } else { ms }
+}
+
+pub fn extract_peer_ips(cloud : station_cloud::CloudStore, now_secs : Double) -> Map[String, Array[String]] {
+  let out : Map[String, Array[String]] = Map::new()
+  let ms = cloud.memberships(now_secs)
+  for i in 0..<ms.length() {
+    for pi in 0..<ms[i].peers.length() {
+      let p = ms[i].peers[pi]
+      let pid = match base_codec::json_get(p, "id") {
+        Some(base_codec::Json::Str(s)) => s
+        _ => ""
+      }
+      if pid.length() == 0 {
+        continue
+      }
+      match base_codec::json_get(p, "ips") {
+        Some(base_codec::Json::Arr(arr)) => {
+          let ips : Array[String] = []
+          for ii in 0..<arr.length() {
+            match arr[ii] {
+              base_codec::Json::Str(ip) => if ip.length() > 0 { ips.push(ip) }
+              _ => ()
+            }
+          }
+          if ips.length() > 0 {
+            out.set(pid, ips)
+          }
+        }
+        _ => ()
+      }
+    }
+  }
+  out
+}

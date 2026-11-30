@@ -1,0 +1,740 @@
+// `stillfail/admin/1` early-stream queue, admin/proxy stream state, admin head encoding and upstream
+// HTTP/WebSocket head parsing for `run_whole_daemon` (`whole_daemon.pion`).
+
+import "base_codec"
+import "http1"
+import "mesh_wire"
+import "station_mesh"
+import "station_screens"
+import "station_whole"
+import "websocket"
+
+pub fn admin_max_body_bytes(method : String, norm_path : String) -> Int64 {
+  if norm_path == "/lock/device-keys" {
+    return station_vault::TOFU_MAX_BODY_BYTES.to_int64()
+  }
+  if method == "POST" && norm_path == "/uploads" {
+    return WHOLE_MAX_UPLOAD_BODY
+  }
+  if method == "POST" && norm_path == "/uploads/parts" {
+    return WHOLE_MAX_UPLOAD_PART_BODY
+  }
+  WHOLE_MAX_HTTP_BODY
+}
+
+pub fn flatten_bytes_chunks(chunks : Array[Bytes], total_len : Int) -> Bytes {
+  if chunks.length() == 0 || total_len <= 0 {
+    return Bytes::new(0)
+  }
+  if chunks.length() == 1 && chunks[0].length() == total_len {
+    return chunks[0]
+  }
+  let out = Bytes::new(total_len)
+  let mut off = 0
+  for i in 0..<chunks.length() {
+    let c = chunks[i]
+    for j in 0..<c.length() {
+      if off < total_len {
+        out[off] = c[j]
+        off = off + 1
+      }
+    }
+  }
+  out
+}
+
+struct DriveUploadStreamState {
+  workspace : String
+  root : String
+  rel : String
+  upload_id : String
+  total : Int64
+  replace : Bool
+  expected_cl : Option[Int64]
+  mut received_bytes : Int64
+  mut cur_offset : Int64
+  mut pending_commit_chunk : Option[Bytes]
+  mut last_entry : Option[station_screens::DriveEntry]
+  mut failed : Option[station_screens::DriveError]
+}
+
+struct DriveDownloadStreamState {
+  workspace : String
+  root : String
+  rel : String
+  mut cur_offset : Int64
+  mut remaining : Int64
+}
+
+struct SessionFileDownloadState {
+  path : String
+  mut cur_offset : Int64
+  mut remaining : Int64
+  unlink_on_done : Bool
+}
+
+struct AdminBodySendingState {
+  body : Bytes
+  mut offset : Int
+}
+
+struct AdminReqHead {
+  method : String
+  path : String
+  headers : Array[http1::Header]
+  expected_cl : Option[Int64]
+}
+
+fn wd_ascii_lower(s : String) -> String {
+  let b = s.to_bytes()
+  let out = Bytes::new(b.length())
+  for i in 0..<b.length() {
+    let c = b[i].to_int() & 0xFF
+    out[i] = if c >= 65 && c <= 90 { (c + 32).to_byte() } else { b[i] }
+  }
+  out.to_string()
+}
+
+fn wd_encode_header_pairs(hdrs : Array[(String, String)]) -> base_codec::Json {
+  let out : Array[base_codec::Json] = []
+  for i in 0..<hdrs.length() {
+    out.push(base_codec::json_arr([base_codec::json_str(hdrs[i].0), base_codec::json_str(hdrs[i].1)]))
+  }
+  base_codec::json_arr(out)
+}
+
+struct LinkPreviewAsyncState {
+  mut hop : Int
+  mut url : String
+  mut target_port : Int
+  mut dns_ev_id : Int64
+  mut call_id : Int64
+  mut stream_id : Int
+  mut content_type : String
+  mut body_buf : Bytes
+  mut head_tail : String
+  deadline_ms : Int64
+}
+
+enum AdminStreamMode {
+  DetectingControl
+  ControlStream
+  AwaitingAuth
+  ReadingHeadLine
+  ReadingBody(AdminReqHead, Array[Bytes], Int64, Int64)
+  StreamingDriveUpload(DriveUploadStreamState)
+  DriveDownloading(DriveDownloadStreamState)
+  SessionFileDownloading(SessionFileDownloadState)
+  WaitingArchiveExtract(station_whole::SessionArchiveExtractSpec)
+  WaitingDeferredDownload(String)
+  WaitingAsyncOp(AsyncAdminHttpState)
+  WaitingLinkPreview(LinkPreviewAsyncState)
+  WaitingFeedbackReport(Int64)
+  /// A read handed to the read workers; their answer comes through the pool's doorbell.
+  WaitingRead
+  SendingBody(AdminBodySendingState)
+  SseStreaming(Int)
+  Done
+}
+
+pub struct AdminEarlyBuf {
+  pub sid : Int64
+  pub has_stream_index : Bool
+  pub order_key : Int64
+  pub mut buf : Bytes
+  pub mut eof : Bool
+}
+
+pub enum EarlyClassifyResult {
+  NeedMore
+  EarlyRequest(Int64)
+  ControlStream(Int64, Bytes, Bool)
+  RejectSingleStream(Int64)
+}
+
+pub struct AdminEarlyQueue {
+  pub max_streams : Int
+  pub max_bytes_per_stream : Int
+  pub max_head_bytes : Int
+  pub mut next_arrival_seq : Int64
+  pub mut early_req_sids : Array[Int64]
+  pub mut detecting_sids : Array[Int64]
+  pub mut buffers : Map[Int64, AdminEarlyBuf]
+}
+
+fn remove_sid_from_array(arr : Array[Int64], sid : Int64) -> Unit {
+  let kept : Array[Int64] = []
+  let mut removed = false
+  for i in 0..<arr.length() {
+    if arr[i] == sid {
+      removed = true
+    } else {
+      kept.push(arr[i])
+    }
+  }
+  if removed {
+    arr.clear()
+    for i in 0..<kept.length() {
+      arr.push(kept[i])
+    }
+  }
+}
+
+/// Strictly recognize a `stillfail/admin/1` control-stream hello line (`{"credential":"..."}\n`)
+/// on indexless transports so malformed/cancelled request streams are never promoted to `ControlStream`.
+pub fn is_admin_control_hello_line(line : String) -> Bool {
+  match base_codec::json_parse(line) {
+    base_codec::JsonParseResult::Ok(j) => {
+      match base_codec::json_get(j, "credential") {
+        Some(base_codec::Json::Str(_)) => true
+        _ => false
+      }
+    }
+    base_codec::JsonParseResult::Err(_) => false
+  }
+}
+
+/// Distinguish an out-of-order `stillfail/admin/1` request head line (`{"method":...,"path":"/..."}\n`)
+/// from a control hello line (`{"credential":...}\n`) when the transport does not expose QUIC stream index.
+pub fn is_early_admin_request_line(line : String) -> Bool {
+  match base_codec::json_parse(line) {
+    base_codec::JsonParseResult::Ok(j) => {
+      if base_codec::json_get(j, "credential") is Some(_) {
+        return false
+      }
+      match base_codec::json_get(j, "path") {
+        Some(base_codec::Json::Str(_)) => true
+        _ => false
+      }
+    }
+    base_codec::JsonParseResult::Err(_) => false
+  }
+}
+
+pub fn AdminEarlyQueue::new(
+  max_streams : Int = WHOLE_MAX_EARLY_ADMIN_STREAMS,
+  max_bytes_per_stream : Int = WHOLE_MAX_EARLY_ADMIN_STREAM_BYTES,
+  max_head_bytes : Int = WHOLE_MAX_ADMIN_HEAD,
+) -> AdminEarlyQueue {
+  AdminEarlyQueue::{
+    max_streams: max_streams,
+    max_bytes_per_stream: max_bytes_per_stream,
+    max_head_bytes: max_head_bytes,
+    next_arrival_seq: 1L,
+    early_req_sids: [],
+    detecting_sids: [],
+    buffers: Map::new(),
+  }
+}
+
+pub fn AdminEarlyQueue::total_pending(self : AdminEarlyQueue) -> Int {
+  self.early_req_sids.length() + self.detecting_sids.length()
+}
+
+pub fn AdminEarlyQueue::enqueue_early_request(
+  self : AdminEarlyQueue,
+  sid : Int64,
+  stream_index : Option[Int64] = None,
+) -> Bool {
+  if self.early_req_sids.length() >= self.max_streams {
+    return false
+  }
+  let (has_idx, order_key) = match stream_index {
+    Some(idx) => (true, idx)
+    None => {
+      let seq = self.next_arrival_seq
+      self.next_arrival_seq = seq + 1L
+      (false, seq)
+    }
+  }
+  self.early_req_sids.push(sid)
+  self.buffers.set(
+    sid,
+    AdminEarlyBuf::{
+      sid: sid,
+      has_stream_index: has_idx,
+      order_key: order_key,
+      buf: Bytes::new(0),
+      eof: false,
+    },
+  )
+  true
+}
+
+/// Reserve 1 dedicated control-stream handshake slot beyond `max_streams` so saturating
+/// the early request queue never blocks a legitimate hello stream on indexless transports.
+pub fn AdminEarlyQueue::enqueue_detecting(self : AdminEarlyQueue, sid : Int64) -> Bool {
+  if self.early_req_sids.length() + self.detecting_sids.length() >= self.max_streams + 1 {
+    return false
+  }
+  let seq = self.next_arrival_seq
+  self.next_arrival_seq = seq + 1L
+  self.detecting_sids.push(sid)
+  self.buffers.set(
+    sid,
+    AdminEarlyBuf::{
+      sid: sid,
+      has_stream_index: false,
+      order_key: seq,
+      buf: Bytes::new(0),
+      eof: false,
+    },
+  )
+  true
+}
+
+pub fn AdminEarlyQueue::append_bytes(self : AdminEarlyQueue, sid : Int64, chunk : Bytes) -> Bool {
+  match self.buffers.get(sid) {
+    Some(entry) => {
+      if entry.buf.length() + chunk.length() > self.max_bytes_per_stream {
+        self.remove(sid)
+        return false
+      }
+      if chunk.length() > 0 {
+        entry.buf = concat_bytes_local(entry.buf, chunk)
+      }
+      true
+    }
+    None => false
+  }
+}
+
+pub fn AdminEarlyQueue::mark_eof(self : AdminEarlyQueue, sid : Int64) -> Unit {
+  match self.buffers.get(sid) {
+    Some(entry) => entry.eof = true
+    None => ()
+  }
+}
+
+pub fn AdminEarlyQueue::try_classify_detecting(self : AdminEarlyQueue, sid : Int64) -> EarlyClassifyResult {
+  match self.buffers.get(sid) {
+    None => EarlyClassifyResult::NeedMore
+    Some(entry) => {
+      let nl = find_newline_byte(entry.buf)
+      if nl < 0 {
+        if entry.buf.length() > self.max_head_bytes {
+          self.remove(sid)
+          return EarlyClassifyResult::RejectSingleStream(sid)
+        }
+        return EarlyClassifyResult::NeedMore
+      }
+      if nl > self.max_head_bytes {
+        self.remove(sid)
+        return EarlyClassifyResult::RejectSingleStream(sid)
+      }
+      let line = bytes_to_str_local(entry.buf, nl)
+      remove_sid_from_array(self.detecting_sids, sid)
+      if is_admin_control_hello_line(line) {
+        self.buffers.remove(sid)
+        EarlyClassifyResult::ControlStream(sid, entry.buf, entry.eof)
+      } else if is_early_admin_request_line(line) {
+        if self.early_req_sids.length() >= self.max_streams {
+          self.buffers.remove(sid)
+          return EarlyClassifyResult::RejectSingleStream(sid)
+        }
+        self.early_req_sids.push(sid)
+        EarlyClassifyResult::EarlyRequest(sid)
+      } else {
+        self.buffers.remove(sid)
+        EarlyClassifyResult::RejectSingleStream(sid)
+      }
+    }
+  }
+}
+
+pub fn AdminEarlyQueue::remove(self : AdminEarlyQueue, sid : Int64) -> Unit {
+  remove_sid_from_array(self.early_req_sids, sid)
+  remove_sid_from_array(self.detecting_sids, sid)
+  self.buffers.remove(sid)
+}
+
+fn early_buf_before(a : AdminEarlyBuf, b : AdminEarlyBuf) -> Bool {
+  if a.has_stream_index != b.has_stream_index {
+    return a.has_stream_index
+  }
+  a.order_key < b.order_key
+}
+
+pub fn AdminEarlyQueue::drain_all_for_replay(self : AdminEarlyQueue) -> Array[AdminEarlyBuf] {
+  let out : Array[AdminEarlyBuf] = []
+  for i in 0..<self.early_req_sids.length() {
+    let sid = self.early_req_sids[i]
+    match self.buffers.get(sid) {
+      Some(entry) => out.push(entry)
+      None => ()
+    }
+  }
+  for i in 0..<self.detecting_sids.length() {
+    let sid = self.detecting_sids[i]
+    match self.buffers.get(sid) {
+      Some(entry) => out.push(entry)
+      None => ()
+    }
+  }
+  // Stable insertion sort by `(stream_index asc)` or `(original arrival_seq asc)`.
+  for i in 1..<out.length() {
+    let key = out[i]
+    let mut j = i - 1
+    while j >= 0 && early_buf_before(key, out[j]) {
+      out[j + 1] = out[j]
+      j = j - 1
+    }
+    out[j + 1] = key
+  }
+  self.early_req_sids.clear()
+  self.detecting_sids.clear()
+  self.buffers = Map::new()
+  out
+}
+
+pub fn AdminEarlyQueue::drain_all_for_reset(self : AdminEarlyQueue) -> Array[Int64] {
+  let out : Array[Int64] = []
+  for i in 0..<self.early_req_sids.length() {
+    out.push(self.early_req_sids[i])
+  }
+  for i in 0..<self.detecting_sids.length() {
+    out.push(self.detecting_sids[i])
+  }
+  self.early_req_sids.clear()
+  self.detecting_sids.clear()
+  self.buffers = Map::new()
+  out
+}
+
+/// Idempotently clean up all state for a closed `stillfail/admin/1` connection (`admin_conns`,
+/// `ServeEndpoint` door/member, queued early streams, and any remaining streams bound to `conn_id`).
+pub fn cleanup_admin_conn_state(
+  serve : station_mesh::ServeEndpoint,
+  admin_conns : Map[Int64, AdminConnState],
+  admin_streams : Map[Int64, AdminStreamState],
+  conn_id : Int64,
+  close_stream_fn : (Int64) -> Unit,
+  on_stream_cleanup : (AdminStreamState) -> Unit,
+) -> Unit {
+  match admin_conns.get(conn_id) {
+    Some(aconn) => {
+      let early_sids = aconn.early.drain_all_for_reset()
+      for i in 0..<early_sids.length() {
+        let esid = early_sids[i]
+        match admin_streams.get(esid) {
+          Some(es) => {
+            es.rx_buf = Bytes::new(0)
+            es.mode = AdminStreamMode::Done
+            admin_streams.remove(esid)
+          }
+          None => ()
+        }
+        close_stream_fn(esid)
+      }
+      let all_sids = admin_streams.keys()
+      for i in 0..<all_sids.length() {
+        let sid = all_sids[i]
+        match admin_streams.get(sid) {
+          Some(as_st) => {
+            if as_st.conn_id == conn_id {
+              on_stream_cleanup(as_st)
+              as_st.rx_buf = Bytes::new(0)
+              as_st.mode = AdminStreamMode::Done
+              admin_streams.remove(sid)
+              close_stream_fn(sid)
+            }
+          }
+          None => ()
+        }
+      }
+      let _ = serve.close_connection(conn_id, aconn.remote_id)
+      admin_conns.remove(conn_id)
+    }
+    None => ()
+  }
+}
+
+struct AdminConnState {
+  conn_id : Int64
+  remote_id : String
+  is_front : Bool
+  mut control_sid : Option[Int64]
+  early : AdminEarlyQueue
+  mut iat : Int64
+  mut sid_claim : String
+  mut cred_role : String
+  mut effective_role : String
+  mut lock_base : Option[String]
+  mut lock_proof : Option[String]
+}
+
+struct AdminStreamState {
+  sid : Int64
+  conn_id : Int64
+  remote_id : String
+  is_front : Bool
+  mut mode : AdminStreamMode
+  mut rx_buf : Bytes
+  mut last_sse_ping_ms : Int64
+}
+
+enum ProxyStreamMode {
+  ReadingHeadLine
+  ResolvingHost(Int64, String, Int, Bool, Bytes, Bool)
+  OpeningTcp(Int, Bytes, Bool)
+  Tunneling(Int64)
+  OpeningHttp(Int, String, String, Array[(String, String)], Bool, Bytes, Bool)
+  ProxyHttpReadingHead(Int64, Bytes, Bool)
+  ProxyHttpRawBody(Int64, Option[Int64], Int64, Bool)
+  ProxyHttpChunkedBody(Int64, http1::ChunkedDecoder, Bool)
+  OpeningWsTcp(Int, String, Array[(String, String)], Bytes)
+  WsHandshaking(Int64, String, Bytes, Bytes)
+  WsForwarding(Int64, websocket::Decoder, Bytes)
+  Done
+}
+
+struct ProxyStreamState {
+  sid : Int64
+  conn_id : Int64
+  remote_id : String
+  is_front : Bool
+  mut ws : Option[String]
+  mut mode : ProxyStreamMode
+  mut rx_buf : Bytes
+  mut local_sock : Int64
+  mut req_chunked : Bool
+  mut peer_ended : Bool
+  mut tcp_write_queue : Array[Bytes]
+  mut tcp_write_queue_bytes : Int
+  mut tcp_write_in_flight : Bool
+  mut tcp_end_pending : Bool
+  mut tcp_read_paused : Bool
+  mut downstream_pending : Array[Bytes]
+  mut downstream_pending_idx : Int
+  mut downstream_finish_after : Bool
+  mut mesh_read_paused : Bool
+  preview_port : Int
+}
+
+struct WholeDriveRpcPutState {
+  workspace : String
+  root : String
+  rel : String
+  upload_id : String
+  total : Int64
+  replace : Bool
+  mut cur_offset : Int64
+  mut last_entry : Option[station_screens::DriveEntry]
+}
+
+fn parse_admin_headers(j_opt : Option[base_codec::Json]) -> Array[http1::Header] {
+  let out : Array[http1::Header] = []
+  match j_opt {
+    Some(base_codec::Json::Obj(fields)) => {
+      for i in 0..<fields.length() {
+        let (k, v) = fields[i]
+        match v {
+          base_codec::Json::Str(s) => out.push(http1::Header::new(k, s))
+          _ => ()
+        }
+      }
+    }
+    Some(base_codec::Json::Arr(items)) => {
+      for i in 0..<items.length() {
+        match items[i] {
+          base_codec::Json::Arr(pair) => {
+            if pair.length() >= 2 {
+              match (pair[0], pair[1]) {
+                (base_codec::Json::Str(k), base_codec::Json::Str(v)) => out.push(http1::Header::new(k, v))
+                _ => ()
+              }
+            }
+          }
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  out
+}
+
+fn encode_admin_head_line(status : Int, headers : Array[http1::Header], body_len : Option[Int64]) -> Bytes {
+  let hfields : Array[(String, base_codec::Json)] = []
+  let mut has_cl = false
+  let mut has_ce = false
+  for i in 0..<headers.length() {
+    let k = mesh_wire::ascii_lower(headers[i].name)
+    if k == "content-length" {
+      has_cl = true
+    } else if k == "content-encoding" {
+      has_ce = true
+    }
+    hfields.push((k, base_codec::json_str(headers[i].value)))
+  }
+  match body_len {
+    Some(n) => {
+      if !has_cl && !has_ce {
+        hfields.push(("content-length", base_codec::json_str(n.to_string())))
+      }
+    }
+    None => ()
+  }
+  let head_j = base_codec::json_obj([
+    ("status", base_codec::json_int(status)),
+    ("headers", base_codec::json_obj(hfields)),
+  ])
+  (base_codec::json_stringify(head_j) + "\n").to_bytes()
+}
+
+fn encode_proxy_head_line(status : Int, headers : Array[(String, String)]) -> Bytes {
+  let h_arr : Array[base_codec::Json] = []
+  for i in 0..<headers.length() {
+    let (k, v) = headers[i]
+    h_arr.push(base_codec::json_arr([base_codec::json_str(k), base_codec::json_str(v)]))
+  }
+  let head_j = base_codec::json_obj([
+    ("status", base_codec::json_int(status)),
+    ("headers", base_codec::json_arr(h_arr)),
+  ])
+  (base_codec::json_stringify(head_j) + "\n").to_bytes()
+}
+
+/// Encode a `preview.ts` WebSocket frame: `[kind: u8][length: u32be][payload]`.
+fn encode_ws_proxy_frame(kind : Int, payload : Bytes) -> Bytes {
+  let out = Bytes::new(5 + payload.length())
+  out[0] = (kind & 0xFF) as Byte
+  write_u32_be(out, 1, payload.length().to_int64())
+  for i in 0..<payload.length() {
+    out[5 + i] = payload[i]
+  }
+  out
+}
+
+fn find_crlf_crlf(b : Bytes) -> Int {
+  let n = b.length()
+  if n < 4 {
+    return -1
+  }
+  for i in 0..<(n - 3) {
+    if (b[i].to_int() & 0xFF) == 13
+    && (b[i + 1].to_int() & 0xFF) == 10
+    && (b[i + 2].to_int() & 0xFF) == 13
+    && (b[i + 3].to_int() & 0xFF) == 10
+    {
+      return i
+    }
+  }
+  -1
+}
+
+/// Parse an upstream HTTP/1.1 response head (`status`, `headers`, `is_chunked`, `content_length`).
+fn parse_upstream_http_head(raw_head : String) -> Result[(Int, Array[(String, String)], Bool, Option[Int64]), String] {
+  let lines = raw_head.split("\r\n")
+  if lines.length() == 0 {
+    return Err("empty upstream http response")
+  }
+  let status_parts = lines[0].split(" ")
+  if status_parts.length() < 2 {
+    return Err("malformed upstream status line")
+  }
+  let status = match base_codec::parse_int64_str(status_parts[1]) {
+    Some(n) => n.to_int()
+    None => return Err("invalid upstream status code")
+  }
+  let raw_headers : Array[(String, String)] = []
+  let mut is_chunked = false
+  let mut content_len : Option[Int64] = None
+  for i in 1..<lines.length() {
+    let line = lines[i]
+    if line.length() == 0 {
+      continue
+    }
+    let colon = line.index_of(":")
+    if colon <= 0 {
+      continue
+    }
+    let k = mesh_wire::ascii_lower(line.slice(0, colon).trim())
+    let v = line.slice(colon + 1, line.length()).trim()
+    if k == "transfer-encoding" && mesh_wire::ascii_lower(v).contains("chunked") {
+      is_chunked = true
+    } else if k == "content-length" {
+      match base_codec::parse_int64_str(v) {
+        Some(n) => if n >= 0L { content_len = Some(n) }
+        None => ()
+      }
+    }
+    raw_headers.push((k, v))
+  }
+  let extra_hop = [
+    "expect",
+    "sec-websocket-key",
+    "sec-websocket-version",
+    "sec-websocket-extensions",
+    "sec-websocket-accept",
+  ]
+  let filtered = mesh_wire::filter_hop_headers(raw_headers, extra_hop)
+  Ok((status, filtered, is_chunked, content_len))
+}
+
+fn parse_upstream_ws_head(raw_head : String) -> Result[(Int, Array[(String, String)]), String] {
+  let lines = raw_head.split("\r\n")
+  if lines.length() == 0 {
+    return Err("empty upstream websocket response")
+  }
+  let status_parts = lines[0].split(" ")
+  if status_parts.length() < 2 {
+    return Err("malformed upstream websocket status line")
+  }
+  let status = match base_codec::parse_int64_str(status_parts[1]) {
+    Some(n) => n.to_int()
+    None => return Err("invalid upstream websocket status code")
+  }
+  let raw_headers : Array[(String, String)] = []
+  for i in 1..<lines.length() {
+    let line = lines[i]
+    if line.length() == 0 {
+      continue
+    }
+    let colon = line.index_of(":")
+    if colon <= 0 {
+      continue
+    }
+    let k = mesh_wire::ascii_lower(line.slice(0, colon).trim())
+    let v = line.slice(colon + 1, line.length()).trim()
+    raw_headers.push((k, v))
+  }
+  Ok((status, raw_headers))
+}
+
+fn build_upstream_http_request(
+  port : Int,
+  method : String,
+  path : String,
+  headers : Array[(String, String)],
+  has_body : Bool,
+) -> (Bytes, Bool) {
+  let sb = StringBuilder::new()
+  sb.write_string(method)
+  sb.write_string(" ")
+  sb.write_string(path)
+  sb.write_string(" HTTP/1.1\r\nHost: 127.0.0.1:")
+  sb.write_string(port.to_string())
+  sb.write_string("\r\nConnection: close\r\n")
+  let mut has_cl = false
+  for i in 0..<headers.length() {
+    let (k, v) = headers[i]
+    let kl = mesh_wire::ascii_lower(k)
+    if kl == "host" || kl == "connection" || kl == "transfer-encoding" || kl == "keep-alive" || kl == "proxy-connection" || kl == "upgrade" || kl == "te" || kl == "trailer" {
+      continue
+    }
+    if kl == "content-length" {
+      has_cl = true
+    }
+    sb.write_string(k)
+    sb.write_string(": ")
+    sb.write_string(v)
+    sb.write_string("\r\n")
+  }
+  let use_chunked = has_body && !has_cl
+  if use_chunked {
+    sb.write_string("Transfer-Encoding: chunked\r\n")
+  }
+  sb.write_string("\r\n")
+  (sb.to_string().to_bytes(), use_chunked)
+}

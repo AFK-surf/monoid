@@ -1,0 +1,398 @@
+// Readiness/health gates, mesh watch reload classification, presence WebSocket guard, handover RPC
+// queue and centralized peer admission for `run_daemon` (`daemon_core.pion`).
+
+import "base_codec"
+import "station_cloud"
+import "station_mesh"
+import "station_ops"
+import "station_sys"
+
+/// Pure guard for `DaemonCtx::mark_role_ready`: refuses premature readiness before `handover_done`.
+pub fn can_mark_role_ready(handover_done : Bool, role_ready : Bool) -> Bool {
+  handover_done && !role_ready
+}
+
+/// Pure guard for `DaemonCtx::announce_mcp_port`: refuses premature `serving("mcp")` before
+/// `handover_done && role_ready && ready_sent` so the launcher never marks `has taken over`
+/// (and lets the updater delete `app.old`) before primary store open and role takeover succeed.
+pub fn can_announce_mcp_port(handover_done : Bool, role_ready : Bool, ready_sent : Bool) -> Bool {
+  handover_done && role_ready && ready_sent
+}
+
+/// Pure guard for `<data>/run/health.json` and `<data>/run/presence.json` writes:
+/// never overwrite predecessor files before `handover_done`, and stop writing once `stopping`.
+pub fn should_write_health(handover_done : Bool, stopping : Bool) -> Bool {
+  handover_done && !stopping
+}
+
+/// Compute `FrontLink` state from whether a shared mesh front is configured and currently connected.
+pub fn compute_front_link(uses_front : Bool, front_connected : Bool) -> station_ops::FrontLink {
+  if !uses_front {
+    station_ops::FrontLink::Direct
+  } else if front_connected {
+    station_ops::FrontLink::Ok
+  } else {
+    station_ops::FrontLink::Reconnecting
+  }
+}
+
+/// Compute whether this process is currently attached to its mesh/front endpoint.
+pub fn compute_front_attached(uses_front : Bool, front_connected : Bool, mesh_bound : Bool) -> Bool {
+  if !mesh_bound {
+    false
+  } else if uses_front {
+    front_connected
+  } else {
+    true
+  }
+}
+
+/// Combine monotonic pre-wait work, wait wakeup overrun, and post-wait work into one loop-lag sample (ms).
+pub fn compute_iter_loop_lag(work1_ms : Int64, wakeup_overrun_ms : Int64, work2_ms : Int64) -> Int64 {
+  let w1 = if work1_ms > 0L { work1_ms } else { 0L }
+  let ov = if wakeup_overrun_ms > 0L { wakeup_overrun_ms } else { 0L }
+  let w2 = if work2_ms > 0L { work2_ms } else { 0L }
+  w1 + ov + w2
+}
+
+/// Extract home-workspace peer candidates for authenticated peer `describe` probes from `CloudStore`.
+/// Cloud peer entries (`{ id, name, version }`) omit `online`; only explicit `"online": false` is excluded.
+pub fn extract_probe_targets(
+  cloud : station_cloud::CloudStore,
+  now_secs : Double,
+  live_peers : Map[String, Bool] = Map::new(),
+) -> Array[station_ops::ProbeTarget] {
+  let out : Array[station_ops::ProbeTarget] = []
+  let ms = cloud.memberships(now_secs)
+  for i in 0..<ms.length() {
+    if !ms[i].home {
+      continue
+    }
+    let ws = ms[i].workspace
+    for pi in 0..<ms[i].peers.length() {
+      let p = ms[i].peers[pi]
+      let pid = match base_codec::json_get(p, "id") {
+        Some(base_codec::Json::Str(s)) => s
+        _ => ""
+      }
+      let online_opt = match base_codec::json_get(p, "online") {
+        Some(base_codec::Json::Bool(b)) => Some(b)
+        _ => None
+      }
+      if pid.length() > 0 && !(online_opt is Some(false)) {
+        let is_live = live_peers.get(pid) is Some(true)
+        out.push(station_ops::ProbeTarget::{ id: pid, workspace: ws, home: true, online: online_opt, live: is_live })
+      }
+    }
+  }
+  out
+}
+
+/// Extract an HTTP status code from a `client/shell` `ws.open` refusal message.
+/// Strictly matches only the `"websocket refused (<3-digit-code>)"` prefix emitted by
+/// `client/shell/src/net.rs::ws_error` so arbitrary body text (e.g. `"upstream answered 404"`)
+/// can never be misclassified as a 404 station removal.
+pub fn parse_ws_http_status(msg : String) -> Option[Int] {
+  let prefix = "websocket refused ("
+  if !msg.starts_with(prefix) {
+    return None
+  }
+  let b = msg.to_bytes()
+  let off = prefix.to_bytes().length()
+  if b.length() < off + 4 {
+    return None
+  }
+  let d0 = (b[off].to_int() & 0xFF) - 48
+  let d1 = (b[off + 1].to_int() & 0xFF) - 48
+  let d2 = (b[off + 2].to_int() & 0xFF) - 48
+  let close_paren = b[off + 3].to_int() & 0xFF
+  if d0 >= 1 && d0 <= 5 && d1 >= 0 && d1 <= 9 && d2 >= 0 && d2 <= 9 && close_paren == 41 {
+    Some(d0 * 100 + d1 * 10 + d2)
+  } else {
+    None
+  }
+}
+
+/// Which `<data>/mesh` file(s) need to be checked after an `fs_watch` event.
+pub enum MeshWatchReload {
+  Ignore
+  CloudOnly
+  LockOnly
+  Both
+}
+
+/// Classify a `<data>/mesh` filesystem watch event so `cloud.json` changes never re-verify
+/// `lock.json` and unrelated files are ignored.
+pub fn classify_mesh_watch_file(kind : station_sys::FsChangeKind, name : String) -> MeshWatchReload {
+  match kind {
+    station_sys::FsChangeKind::Error => MeshWatchReload::Ignore
+    station_sys::FsChangeKind::Overflow => MeshWatchReload::Both
+    _ => {
+      if name.length() == 0 {
+        MeshWatchReload::Both
+      } else if name == "cloud.json" {
+        MeshWatchReload::CloudOnly
+      } else if name == "lock.json" {
+        MeshWatchReload::LockOnly
+      } else {
+        MeshWatchReload::Ignore
+      }
+    }
+  }
+}
+
+/// Decide whether a `<data>/mesh` filesystem watch event should trigger any reload.
+pub fn should_reload_mesh_file(kind : station_sys::FsChangeKind, name : String) -> Bool {
+  match classify_mesh_watch_file(kind, name) {
+    MeshWatchReload::Ignore => false
+    _ => true
+  }
+}
+
+/// Generation-isolated presence WebSocket lifecycle guard:
+/// - Prevents stale `CLIENT_TOK_WS_NEXT` events from a replaced socket from clearing or closing the live socket.
+/// - Prevents concurrent in-flight `ws.open` calls when `cloud.json` reloads mid-connect by marking the
+///   in-flight `open_gen` stale and closing its socket as soon as `CLIENT_TOK_WS_OPEN` returns.
+pub struct PresenceWsGuard {
+  pub mut gen : Int64
+  pub mut handle : Option[Int]
+  pub mut connecting : Bool
+  pub mut open_gen : Int64
+}
+
+pub fn PresenceWsGuard::new() -> PresenceWsGuard {
+  PresenceWsGuard::{ gen: 0L, handle: None, connecting: false, open_gen: 0L }
+}
+
+pub fn PresenceWsGuard::can_start_connect(self : PresenceWsGuard) -> Bool {
+  self.handle is None && !self.connecting
+}
+
+pub fn PresenceWsGuard::begin_open(self : PresenceWsGuard) -> Int64 {
+  self.gen = self.gen + 1L
+  self.connecting = true
+  self.open_gen = self.gen
+  self.open_gen
+}
+
+/// Invalidate the current connection and any in-flight `ws.open` without clearing `connecting`
+/// (so a new `ws.open` waits for the stale in-flight open to finish and close).
+/// Returns any active socket handle that the caller must close.
+pub fn PresenceWsGuard::invalidate(self : PresenceWsGuard) -> Option[Int] {
+  self.gen = self.gen + 1L
+  let old = self.handle
+  self.handle = None
+  old
+}
+
+/// Handle `CLIENT_TOK_WS_OPEN` `Ok(wid)`. Returns `true` if `wid` belongs to the current generation;
+/// returns `false` if stale (caller must immediately `close_async(wid)` without adopting it).
+pub fn PresenceWsGuard::on_open_ok(self : PresenceWsGuard, wid : Int) -> Bool {
+  self.connecting = false
+  if self.open_gen != self.gen {
+    return false
+  }
+  self.handle = Some(wid)
+  true
+}
+
+/// Handle `CLIENT_TOK_WS_OPEN` `Err(_)`. Returns `true` if the failure belongs to the current generation;
+/// returns `false` if stale (caller should ignore backoff/error handling and reconnect if needed).
+pub fn PresenceWsGuard::on_open_err(self : PresenceWsGuard) -> Bool {
+  self.connecting = false
+  self.open_gen == self.gen
+}
+
+pub fn PresenceWsGuard::is_current_handle(self : PresenceWsGuard, owner_id : Int) -> Bool {
+  match self.handle {
+    Some(wid) => wid == owner_id
+    None => false
+  }
+}
+
+pub fn PresenceWsGuard::clear_if_current(self : PresenceWsGuard, owner_id : Int) -> Bool {
+  if self.is_current_handle(owner_id) {
+    self.handle = None
+    true
+  } else {
+    false
+  }
+}
+
+/// Connection-relevant identity tuple of `CloudState` (`origin`, `workspace`, `station`, `removed`).
+/// Any change requires reconnecting or disconnecting the presence WebSocket.
+pub fn cloud_connection_identity(st : Option[station_cloud::CloudState]) -> (String, String, String, Bool) {
+  match st {
+    Some(s) => (s.origin, s.workspace, s.station, s.removed_at is Some(_))
+    None => ("", "", "", false)
+  }
+}
+
+/// Atomically write `<data>/run/presence.json` via `<path>.<pid>` + `rename_retrying` (matches `write_health`).
+pub fn write_presence_atomic(
+  fs : station_ops::OpsFs,
+  data : String,
+  pid : Int,
+  body : String,
+  sep : String = "/",
+) -> Result[Unit, station_ops::FsErr] {
+  let path = station_cloud::presence_status_path(data, sep=sep)
+  let own = path + "." + pid.to_string()
+  match fs.write_text(own, body, 384) {
+    Ok(_) => ()
+    Err(e) => {
+      let _ = (fs.remove)(own)
+      return Err(e)
+    }
+  }
+  match station_ops::rename_retrying(fs, own, path, fn(_ms : Int) -> Unit { () }) {
+    Ok(_) => Ok(())
+    Err(e) => {
+      let _ = (fs.remove)(own)
+      Err(e)
+    }
+  }
+}
+
+/// Pure FIFO handover queue helper (enforces `max_items` cap and `limit_ms` expiration).
+pub fn enqueue_handover_rpc(
+  queue : Array[PendingHandoverRpc],
+  item : PendingHandoverRpc,
+  max_items : Int = MAX_ACTIVE_STREAMS,
+) -> Bool {
+  if queue.length() >= max_items {
+    return false
+  }
+  queue.push(item)
+  true
+}
+
+/// Replay queued handover RPCs in FIFO order, re-reading `now_ms()` immediately before each item
+/// so an earlier synchronous dispatch cannot allow a subsequently expired item to execute.
+pub fn replay_handover_rpcs(
+  queue : Array[PendingHandoverRpc],
+  now_ms : () -> Int64,
+  on_dispatch : (PendingHandoverRpc) -> Unit,
+  on_expired : (PendingHandoverRpc) -> Unit,
+  limit_ms : Int64 = station_ops::PREVIOUS_LIMIT_MS,
+) -> Unit {
+  let items : Array[PendingHandoverRpc] = []
+  for i in 0..<queue.length() {
+    items.push(queue[i])
+  }
+  queue.clear()
+  for i in 0..<items.length() {
+    let item = items[i]
+    if now_ms() - item.queued_at_ms >= limit_ms {
+      on_expired(item)
+    } else {
+      on_dispatch(item)
+    }
+  }
+}
+
+pub fn expire_handover_rpcs(
+  queue : Array[PendingHandoverRpc],
+  now_ms : Int64,
+  limit_ms : Int64 = station_ops::PREVIOUS_LIMIT_MS,
+) -> Array[PendingHandoverRpc] {
+  let expired : Array[PendingHandoverRpc] = []
+  let kept : Array[PendingHandoverRpc] = []
+  for i in 0..<queue.length() {
+    if now_ms - queue[i].queued_at_ms >= limit_ms {
+      expired.push(queue[i])
+    } else {
+      kept.push(queue[i])
+    }
+  }
+  queue.clear()
+  for i in 0..<kept.length() {
+    queue.push(kept[i])
+  }
+  expired
+}
+
+pub fn drop_front_handover_rpcs(queue : Array[PendingHandoverRpc]) -> Unit {
+  if queue.length() == 0 {
+    return
+  }
+  let kept : Array[PendingHandoverRpc] = []
+  for i in 0..<queue.length() {
+    if !queue[i].is_front {
+      kept.push(queue[i])
+    }
+  }
+  queue.clear()
+  for i in 0..<kept.length() {
+    queue.push(kept[i])
+  }
+}
+
+/// Check whether `prev_identity` is still alive using `is_alive`, returning `Some(pid)` if we
+/// must wait on the handover barrier or `None` for immediate 0ms takeover.
+pub fn resolve_predecessor_pid(
+  prev_identity : Option[station_ops::PreviousIdentity],
+  is_alive : (station_ops::PreviousIdentity) -> Bool,
+) -> Option[Int] {
+  match prev_identity {
+    Some(id) => if is_alive(id) { Some(id.pid) } else { None }
+    None => None
+  }
+}
+
+/// Authenticate an incoming peer RPC against `station_mesh::route_incoming_peer` (fail-closed;
+/// unknown/empty peers are never admitted).
+pub fn authenticate_peer_rpc(
+  roster : station_mesh::CloudRoster,
+  remote_id : String,
+  env : station_mesh::PeerRequestEnvelope,
+  hears_outside : Bool = false,
+  has_mesh_directory : Bool = false,
+) -> Result[station_mesh::PeerRouteTarget, String] {
+  if remote_id.length() == 0 {
+    return Err("peer identity missing")
+  }
+  station_mesh::route_incoming_peer(roster, remote_id, env, hears_outside, has_mesh_directory)
+}
+
+/// Parse an inbound peer RPC JSON line and authenticate it against the live `CloudRoster`.
+pub fn parse_and_authenticate_peer_line(
+  line : String,
+  remote_id : String,
+  alpn : String,
+  roster : station_mesh::CloudRoster,
+  hears_outside : Bool = false,
+  has_mesh_directory : Bool = false,
+) -> Result[PeerAuthInfo, String] {
+  let parsed = match base_codec::json_parse(line) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => return Err("invalid peer json: " + e)
+  }
+  let env = match station_mesh::decode_peer_request(parsed) {
+    Ok(e) => e
+    Err(e) => return Err(e)
+  }
+  match authenticate_peer_rpc(roster, remote_id, env, hears_outside=hears_outside, has_mesh_directory=has_mesh_directory) {
+    Ok(route) => Ok(PeerAuthInfo::{ remote_id: remote_id, alpn: alpn, route: route, env: env })
+    Err(e) => Err(e)
+  }
+}
+
+/// Authenticate an incoming `PEER_HTTP_ALPN` connection against the live `CloudRoster` (fail-closed).
+pub fn authorize_peer_http_conn(
+  roster : station_mesh::CloudRoster,
+  remote_id : String,
+  accept_peer_http : Bool,
+  role_name : String = "station",
+) -> Result[String, (Int, String)] {
+  if !accept_peer_http {
+    return Err((1, "unsupported alpn on " + role_name))
+  }
+  if remote_id.length() == 0 {
+    return Err((3, "peer identity missing"))
+  }
+  match station_mesh::check_peer_http_conn_open(roster, remote_id) {
+    Ok(ws) => Ok(ws)
+    Err(msg) => Err((3, msg))
+  }
+}
