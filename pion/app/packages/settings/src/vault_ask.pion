@@ -4,9 +4,9 @@
 // mbt2pion_commit: 1267d0a8269413bef5ec5b205246d12476296c16
 // toolchain_lock: db399b6d5cf7ba80aa72152a0a8203dac306fba9fbf259e8c86942ceb353bc26
 // source_commit: 6ef00a71b63a0221bab1d9b77220477597aca57e
-// api_map_sha256: none
-// recipes_sha256: 8b2f1dddf765244a1580de51236f5103213c13de9395b80839e1755c882f4295
-// abi-sha256: dc7cb2aeb3e07f42ad0319fef6abfabd143c931d9ff697a9f681880be8cf9b42
+// api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
+// recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
+// abi-sha256: e27415a2e2de00d373d92c7bda55b5af541e20844cd6afda3f010a1cbc66cabc
 
 import "mbt_compat"
 import "sf"
@@ -135,12 +135,6 @@ fn describe_about_lines(ask : Asked) -> Array[Array[text::Run]] {
 // moved to 00_init_order.pion: ask_describe_words
 
 ///|
-/// A part of what renaming changes, apart from what is over it by room alone (no ground of its own: the card's one edge
-/// for all its words): what it is (名称, 说明), quiet, over its lines.
-// kept across runs: a value (no field of it changes)
-// moved to 00_init_order.pion: ask_describe_part
-
-///|
 /// A secret to keep that the person types in here (`save.typed`: the agent has none): its kind, and the account the
 /// agent named (empty: a login's is asked for too).
 
@@ -254,14 +248,14 @@ fn vault_save_targets(core : Core, ws : String) -> Array[(String, String, Bool)]
 
 ///|
 fn vault_ask_reset() -> Unit {
-  vault_timeout_minutes.clear(loc="apps/mbui/src/sfapp/settings/vault_ask.mbt:244:25")
-  vault_picked.clear(loc="apps/mbui/src/sfapp/settings/vault_ask.mbt:245:16")
-  vault_target_picked.clear(loc="apps/mbui/src/sfapp/settings/vault_ask.mbt:246:23")
-  vault_browse_picked.clear(loc="apps/mbui/src/sfapp/settings/vault_ask.mbt:247:23")
+  vault_timeout_minutes.clear(loc="stillfail/src/sfapp/settings/vault_ask.mbt:238:25")
+  vault_picked.clear(loc="stillfail/src/sfapp/settings/vault_ask.mbt:239:16")
+  vault_target_picked.clear(loc="stillfail/src/sfapp/settings/vault_ask.mbt:240:23")
+  vault_browse_picked.clear(loc="stillfail/src/sfapp/settings/vault_ask.mbt:241:23")
   vault_browse_seq.v = 0
-  vault_pending.clear(loc="apps/mbui/src/sfapp/settings/vault_ask.mbt:249:17")
-  vault_typed.clear(loc="apps/mbui/src/sfapp/settings/vault_ask.mbt:250:15")
-  vault_files.clear(loc="apps/mbui/src/sfapp/settings/vault_ask.mbt:251:15")
+  vault_pending.clear(loc="stillfail/src/sfapp/settings/vault_ask.mbt:243:17")
+  vault_typed.clear(loc="stillfail/src/sfapp/settings/vault_ask.mbt:244:15")
+  vault_files.clear(loc="stillfail/src/sfapp/settings/vault_ask.mbt:245:15")
 }
 
 ///|
@@ -486,7 +480,7 @@ fn ended_name(name : String) -> text::Run {
 ///|
 /// The workspace's vaults as the core has them (`vaults`: its requests, whether keys are kept here).
 fn vaults_of(core : Core, ws : String) -> Option[mbt_compat::MbtJson] {
-  (core.topic)("vaults", ({ let __mbt_pairs_480_26 : Array[(String, mbt_compat::MbtJson)] = [("workspace", str(ws))]; mbt_compat::ordered_map_from_array(__mbt_pairs_480_26) })).get().value
+  (core.topic)("vaults", ({ let __mbt_pairs_474_26 : Array[(String, mbt_compat::MbtJson)] = [("workspace", str(ws))]; mbt_compat::ordered_map_from_array(__mbt_pairs_474_26) })).get().value
 }
 
 ///|
@@ -549,12 +543,12 @@ fn vault_timeout_open(request : String, minutes : Int, max_minutes : Int, scope_
   }
   sf::panel_nodes(tr("android-settings.vault.timeout.title"), from=.Unanchored, form=true, fn(v, _) {
     v.box(fn(b) {
-      sf::style_node(b, fn() { sf::panel_words_in_node(b).then(vault_timeout_panel) }, loc="apps/mbui/src/sfapp/settings/vault_ask.mbt:547:9")
+      sf::style_node(b, fn() { sf::panel_words_in_node(b).then(vault_timeout_panel) }, loc="stillfail/src/sfapp/settings/vault_ask.mbt:541:9")
       sf::field_node(b, fn() { tr("android-settings.vault.timeout.duration") }, fn(f) {
         sf::select_node(f, fn() { duration.get() }, fn() { options }, fn(x) { duration.set(x) }, label=fn() {
           tr("android-settings.vault.timeout.duration")
-        }, loc="apps/mbui/src/sfapp/settings/vault_ask.mbt:549:11")
-      }, loc="apps/mbui/src/sfapp/settings/vault_ask.mbt:548:9")
+        }, loc="stillfail/src/sfapp/settings/vault_ask.mbt:543:11")
+      }, loc="stillfail/src/sfapp/settings/vault_ask.mbt:542:9")
       b.show(fn() { duration.get() == "custom" }, fn(s) {
         sf::field_node(s, fn() { tr("android-settings.vault.timeout.custom") }, fn(f) {
           sf::input_node(f, field, label=tr("android-settings.vault.timeout.custom"), solid=true, edited=fn(w) {
@@ -570,20 +564,20 @@ fn vault_timeout_open(request : String, minutes : Int, max_minutes : Int, scope_
               typed.set(field.text())
               unit.set(u)
             }
-          }, loc="apps/mbui/src/sfapp/settings/vault_ask.mbt:564:15")
+          }, loc="stillfail/src/sfapp/settings/vault_ask.mbt:558:15")
           |> ignore
-        }, loc="apps/mbui/src/sfapp/settings/vault_ask.mbt:554:11")
-      }, loc="apps/mbui/src/sfapp/settings/vault_ask.mbt:553:11")
+        }, loc="stillfail/src/sfapp/settings/vault_ask.mbt:548:11")
+      }, loc="stillfail/src/sfapp/settings/vault_ask.mbt:547:11")
       b.show(fn() { duration.get() != "once" }, fn(s) {
         sf::field_node(s, fn() { tr("android-settings.vault.timeout.method") }, fn(f) {
           let method_row = fn(k : String) {
-            sf::choice_row_node(f, fn() { tr("android-settings.vault.timeout." + k) }, fn() { chosen.get() == k }, note=fn() { tr("android-settings.vault.timeout.detail." + k) }, press=fn() { chosen.set(k) }, loc="apps/mbui/src/sfapp/settings/vault_ask.mbt:586:15")
+            sf::choice_row_node(f, fn() { tr("android-settings.vault.timeout." + k) }, fn() { chosen.get() == k }, note=fn() { tr("android-settings.vault.timeout.detail." + k) }, press=fn() { chosen.set(k) }, loc="stillfail/src/sfapp/settings/vault_ask.mbt:580:15")
           }
           method_row("idle")
           method_row("fixed")
-        }, loc="apps/mbui/src/sfapp/settings/vault_ask.mbt:584:11")
-      }, loc="apps/mbui/src/sfapp/settings/vault_ask.mbt:583:11")
-    }, loc="apps/mbui/src/sfapp/settings/vault_ask.mbt:546:9")
+        }, loc="stillfail/src/sfapp/settings/vault_ask.mbt:578:11")
+      }, loc="stillfail/src/sfapp/settings/vault_ask.mbt:577:11")
+    }, loc="stillfail/src/sfapp/settings/vault_ask.mbt:540:9")
     |> ignore
   }, foot=fn(v, close) {
     let n = fn() { if duration.get() == "custom" { typed_minutes(typed.get(), unit.get()) } else { int_of(duration.get(), 0) } }
@@ -595,7 +589,7 @@ fn vault_timeout_open(request : String, minutes : Int, max_minutes : Int, scope_
         vault_timeout_minutes.put(request, signals::untracked(n))
       }
       close()
-    }, tone=.Primary, disabled=fn() { !once() && (n() < 1 || n() > max_minutes) }, loc="apps/mbui/src/sfapp/settings/vault_ask.mbt:604:7")
+    }, tone=.Primary, disabled=fn() { !once() && (n() < 1 || n() > max_minutes) }, loc="stillfail/src/sfapp/settings/vault_ask.mbt:598:7")
     |> ignore
   })
 }
@@ -734,8 +728,8 @@ fn vault_browse_picker_show(request : String, v : mbt_compat::MbtJson) -> Unit {
   }
   sf::panel_nodes(tr("android-settings.vault.browse.title"), from=.Unanchored, form=true, fn(p, _) {
     p.box(fn(b) {
-      sf::style_node(b, fn() { sf::panel_words_in_node(b).then(vault_browse_panel) }, loc="apps/mbui/src/sfapp/settings/vault_ask.mbt:761:9")
-      sf::words_node(b, fn() { tr("android-settings.vault.browse.lead") }, fn() { sf::ask_note }, loc="apps/mbui/src/sfapp/settings/vault_ask.mbt:762:9") |> ignore
+      sf::style_node(b, fn() { sf::panel_words_in_node(b).then(vault_browse_panel) }, loc="stillfail/src/sfapp/settings/vault_ask.mbt:755:9")
+      sf::words_node(b, fn() { tr("android-settings.vault.browse.lead") }, fn() { sf::ask_note }, loc="stillfail/src/sfapp/settings/vault_ask.mbt:756:9") |> ignore
       for w in workspaces {
         let ws_id = w.id
         let ws_name = w.name
@@ -754,23 +748,23 @@ fn vault_browse_picker_show(request : String, v : mbt_compat::MbtJson) -> Unit {
         let is_open = fn() { expanded.get(ws_id).unwrap_or(false) }
         let toggle_open = fn() { expanded.put(ws_id, !signals::untracked(is_open)) }
         b.box(fn(g) {
-          sf::style_node(g, fn() { vault_browse_group }, loc="apps/mbui/src/sfapp/settings/vault_ask.mbt:781:13")
+          sf::style_node(g, fn() { vault_browse_group }, loc="stillfail/src/sfapp/settings/vault_ask.mbt:775:13")
           g.box(fn(head) {
-            sf::style_node(head, fn() { vault_browse_head }, in_row=true, loc="apps/mbui/src/sfapp/settings/vault_ask.mbt:783:15")
+            sf::style_node(head, fn() { vault_browse_head }, in_row=true, loc="stillfail/src/sfapp/settings/vault_ask.mbt:777:15")
             sf::check_node(head, all_on, fn(on) {
               for it in ws_items {
                 picked.put(item_key(ws_id, it), on)
               }
-            }, fn() { fill("android-settings.vault.browse.selectWorkspace", [("name", ws_name)]) }, loc="apps/mbui/src/sfapp/settings/vault_ask.mbt:784:15")
-            sf::words_node(head, fn() { ws_name }, fn() { vault_browse_ws_name }, loc="apps/mbui/src/sfapp/settings/vault_ask.mbt:794:15").grow(.Is(1.0), loc="apps/mbui/src/sfapp/settings/vault_ask.mbt:794:85").shrink(.Is(1.0), loc="apps/mbui/src/sfapp/settings/vault_ask.mbt:794:99").min_width(.Is(Some(0.0)), loc="apps/mbui/src/sfapp/settings/vault_ask.mbt:794:115") |> ignore
-            sf::words_node(head, fn() { ws_selected().to_string() + "/" + ws_total.to_string() }, fn() { vault_browse_ws_count }, loc="apps/mbui/src/sfapp/settings/vault_ask.mbt:795:15") |> ignore
+            }, fn() { fill("android-settings.vault.browse.selectWorkspace", [("name", ws_name)]) }, loc="stillfail/src/sfapp/settings/vault_ask.mbt:778:15")
+            sf::words_node(head, fn() { ws_name }, fn() { vault_browse_ws_name }, loc="stillfail/src/sfapp/settings/vault_ask.mbt:788:15").grow(.Is(1.0), loc="stillfail/src/sfapp/settings/vault_ask.mbt:788:85").shrink(.Is(1.0), loc="stillfail/src/sfapp/settings/vault_ask.mbt:788:99").min_width(.Is(Some(0.0)), loc="stillfail/src/sfapp/settings/vault_ask.mbt:788:115") |> ignore
+            sf::words_node(head, fn() { ws_selected().to_string() + "/" + ws_total.to_string() }, fn() { vault_browse_ws_count }, loc="stillfail/src/sfapp/settings/vault_ask.mbt:789:15") |> ignore
             sf::disclosure_key_node(head, fn() {
               fill(if is_open() { "android-settings.vault.browse.collapse" } else { "android-settings.vault.browse.expand" }, [("name", ws_name)])
-            }, is_open, toggle_open, side=18.0, icon_size=14.0, loc="apps/mbui/src/sfapp/settings/vault_ask.mbt:796:15")
-          }, loc="apps/mbui/src/sfapp/settings/vault_ask.mbt:782:15")
+            }, is_open, toggle_open, side=18.0, icon_size=14.0, loc="stillfail/src/sfapp/settings/vault_ask.mbt:790:15")
+          }, loc="stillfail/src/sfapp/settings/vault_ask.mbt:776:15")
           |> ignore
           g.show(is_open, fn(list) {
-            sf::style_node(list, fn() { vault_browse_items }, loc="apps/mbui/src/sfapp/settings/vault_ask.mbt:812:15")
+            sf::style_node(list, fn() { vault_browse_items }, loc="stillfail/src/sfapp/settings/vault_ask.mbt:806:15")
             list.each(fn() { mbt_compat::arr_mapi(ws_items, fn(i, _) { i }) }, fn(i) { i }, fn(row, idx) {
               let it = ws_items[idx.untracked()]
               let k = item_key(ws_id, it)
@@ -781,10 +775,10 @@ fn vault_browse_picker_show(request : String, v : mbt_compat::MbtJson) -> Unit {
               } else {
                 it.about
               }
-              sf::check_row_node(row, fn() { it.name }, fn() { picked.get(k).unwrap_or(false) }, fn(on) { picked.put(k, on) }, note=fn() { note }, loc="apps/mbui/src/sfapp/settings/vault_ask.mbt:826:19")
-            }, loc="apps/mbui/src/sfapp/settings/vault_ask.mbt:813:20")
-          }, loc="apps/mbui/src/sfapp/settings/vault_ask.mbt:811:15")
-        }, loc="apps/mbui/src/sfapp/settings/vault_ask.mbt:780:13")
+              sf::check_row_node(row, fn() { it.name }, fn() { picked.get(k).unwrap_or(false) }, fn(on) { picked.put(k, on) }, note=fn() { note }, loc="stillfail/src/sfapp/settings/vault_ask.mbt:820:19")
+            }, loc="stillfail/src/sfapp/settings/vault_ask.mbt:807:20")
+          }, loc="stillfail/src/sfapp/settings/vault_ask.mbt:805:15")
+        }, loc="stillfail/src/sfapp/settings/vault_ask.mbt:774:13")
         |> ignore
       }
       if unkeyed > 0 {
@@ -794,10 +788,10 @@ fn vault_browse_picker_show(request : String, v : mbt_compat::MbtJson) -> Unit {
           } else {
             fill("android-settings.vault.browse.unkeyed", [("n", unkeyed.to_string())])
           }
-        }, fn() { sf::ask_note }, loc="apps/mbui/src/sfapp/settings/vault_ask.mbt:840:11")
+        }, fn() { sf::ask_note }, loc="stillfail/src/sfapp/settings/vault_ask.mbt:834:11")
         |> ignore
       }
-    }, loc="apps/mbui/src/sfapp/settings/vault_ask.mbt:760:9")
+    }, loc="stillfail/src/sfapp/settings/vault_ask.mbt:754:9")
     |> ignore
   }, foot=fn(f, close) {
     sf::button_node(f, fn() { tr("android-settings.vault.browse.confirm") }, fn() {
@@ -817,9 +811,9 @@ fn vault_browse_picker_show(request : String, v : mbt_compat::MbtJson) -> Unit {
       }
       vault_browse_picked.put(request, BrowsePick::{ workspaces: ws_count, items: chosen })
       close()
-    }, tone=.Primary, disabled=fn() { picked_total() == 0 }, loc="apps/mbui/src/sfapp/settings/vault_ask.mbt:857:7")
+    }, tone=.Primary, disabled=fn() { picked_total() == 0 }, loc="stillfail/src/sfapp/settings/vault_ask.mbt:851:7")
     |> ignore
-    sf::button_node(f, fn() { tr("common.cancel") }, close, tone=.Ghost, loc="apps/mbui/src/sfapp/settings/vault_ask.mbt:882:7") |> ignore
+    sf::button_node(f, fn() { tr("common.cancel") }, close, tone=.Ghost, loc="stillfail/src/sfapp/settings/vault_ask.mbt:876:7") |> ignore
   })
 }
 

@@ -5,8 +5,8 @@
 // toolchain_lock: db399b6d5cf7ba80aa72152a0a8203dac306fba9fbf259e8c86942ceb353bc26
 // source_commit: 6ef00a71b63a0221bab1d9b77220477597aca57e
 // api_map_sha256: none
-// recipes_sha256: 8b2f1dddf765244a1580de51236f5103213c13de9395b80839e1755c882f4295
-// abi-sha256: ffc0c2fb113a9c8d2419f5c98adf76aee31a49d037d24f931516fe8b39683012
+// recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
+// abi-sha256: 017c497e9cbb436c37052dc9691700691f1556d4a495ffdc51400e42a5fdf913
 
 import "mbt_compat"
 import "ui"
@@ -52,12 +52,12 @@ pub fn avatar_stack_node(parent : view::View, faces : Array[StackFace], size : D
   // own stacks were, no box more than they made)
   parent.box(made_for=loc, fn(row) {
     row
-    .row(.Is(true), loc="libs/ui/src/controls/avatar_stack_node.mbt:50:6")
-    .lines_up(.Is(Some(.Middle)), loc="libs/ui/src/controls/avatar_stack_node.mbt:51:6")
-    .shrink(.Is(0.0), loc="libs/ui/src/controls/avatar_stack_node.mbt:52:6")
-    .width(.Is(if more > 0 { Option::None } else { Some(faces_w) }), loc="libs/ui/src/controls/avatar_stack_node.mbt:53:6")
-    .min_width(.Is(Some(faces_w)), loc="libs/ui/src/controls/avatar_stack_node.mbt:54:6")
-    .height(.Is(Some(ringed)), loc="libs/ui/src/controls/avatar_stack_node.mbt:55:6")
+    .row(.Is(true), loc="ui/src/controls/avatar_stack_node.mbt:50:6")
+    .lines_up(.Is(Some(.Middle)), loc="ui/src/controls/avatar_stack_node.mbt:51:6")
+    .shrink(.Is(0.0), loc="ui/src/controls/avatar_stack_node.mbt:52:6")
+    .width(.Is(if more > 0 { Option::None } else { Some(faces_w) }), loc="ui/src/controls/avatar_stack_node.mbt:53:6")
+    .min_width(.Is(Some(faces_w)), loc="ui/src/controls/avatar_stack_node.mbt:54:6")
+    .height(.Is(Some(ringed)), loc="ui/src/controls/avatar_stack_node.mbt:55:6")
     |> ignore
     // (first over them all: the last made first, each under the one after it in the tree's order; else in their order)
     for j in 0..<n {
@@ -65,58 +65,58 @@ pub fn avatar_stack_node(parent : view::View, faces : Array[StackFace], size : D
       let p = shown[i]
       row.box(fn(d) {
         d
-        .over(.Is(true), loc="libs/ui/src/controls/avatar_stack_node.mbt:63:10")
-        .width(.Is(Some(ringed)), loc="libs/ui/src/controls/avatar_stack_node.mbt:64:10")
-        .height(.Is(Some(ringed)), loc="libs/ui/src/controls/avatar_stack_node.mbt:65:10")
-        .radius(.Is(ringed / 2.0), loc="libs/ui/src/controls/avatar_stack_node.mbt:66:10")
-        .offset(.Is((step * i.to_double(), 0.0)), loc="libs/ui/src/controls/avatar_stack_node.mbt:67:10")
-        .ground(.By(ring), loc="libs/ui/src/controls/avatar_stack_node.mbt:68:10")
-        .row(.Is(true), loc="libs/ui/src/controls/avatar_stack_node.mbt:69:10")
-        .lines_up(.Is(Some(.Middle)), loc="libs/ui/src/controls/avatar_stack_node.mbt:70:10")
-        .lies_along(.Is(.Middle), loc="libs/ui/src/controls/avatar_stack_node.mbt:71:10")
+        .over(.Is(true), loc="ui/src/controls/avatar_stack_node.mbt:63:10")
+        .width(.Is(Some(ringed)), loc="ui/src/controls/avatar_stack_node.mbt:64:10")
+        .height(.Is(Some(ringed)), loc="ui/src/controls/avatar_stack_node.mbt:65:10")
+        .radius(.Is(ringed / 2.0), loc="ui/src/controls/avatar_stack_node.mbt:66:10")
+        .offset(.Is((step * i.to_double(), 0.0)), loc="ui/src/controls/avatar_stack_node.mbt:67:10")
+        .ground(.By(ring), loc="ui/src/controls/avatar_stack_node.mbt:68:10")
+        .row(.Is(true), loc="ui/src/controls/avatar_stack_node.mbt:69:10")
+        .lines_up(.Is(Some(.Middle)), loc="ui/src/controls/avatar_stack_node.mbt:70:10")
+        .lies_along(.Is(.Middle), loc="ui/src/controls/avatar_stack_node.mbt:71:10")
         |> ignore
         match letter {
           Some((ground, look)) if !p.pictured =>
           d.box(fn(l) {
             l
-            .width(.Is(Some(size)), loc="libs/ui/src/controls/avatar_stack_node.mbt:77:16")
-            .height(.Is(Some(size)), loc="libs/ui/src/controls/avatar_stack_node.mbt:78:16")
-            .radius(.Is(size / 2.0), loc="libs/ui/src/controls/avatar_stack_node.mbt:79:16")
-            .row(.Is(true), loc="libs/ui/src/controls/avatar_stack_node.mbt:80:16")
-            .lines_up(.Is(Some(.Middle)), loc="libs/ui/src/controls/avatar_stack_node.mbt:81:16")
-            .lies_along(.Is(.Middle), loc="libs/ui/src/controls/avatar_stack_node.mbt:82:16")
-            .ground(.By(ground), loc="libs/ui/src/controls/avatar_stack_node.mbt:83:16")
+            .width(.Is(Some(size)), loc="ui/src/controls/avatar_stack_node.mbt:77:16")
+            .height(.Is(Some(size)), loc="ui/src/controls/avatar_stack_node.mbt:78:16")
+            .radius(.Is(size / 2.0), loc="ui/src/controls/avatar_stack_node.mbt:79:16")
+            .row(.Is(true), loc="ui/src/controls/avatar_stack_node.mbt:80:16")
+            .lines_up(.Is(Some(.Middle)), loc="ui/src/controls/avatar_stack_node.mbt:81:16")
+            .lies_along(.Is(.Middle), loc="ui/src/controls/avatar_stack_node.mbt:82:16")
+            .ground(.By(ground), loc="ui/src/controls/avatar_stack_node.mbt:83:16")
             |> ignore
-            words_node(l, fn() { initial(p.name) }, look, loc="libs/ui/src/controls/avatar_stack_node.mbt:85:15") |> ignore
-          }, loc="libs/ui/src/controls/avatar_stack_node.mbt:75:15")
+            words_node(l, fn() { initial(p.name) }, look, loc="ui/src/controls/avatar_stack_node.mbt:85:15") |> ignore
+          }, loc="ui/src/controls/avatar_stack_node.mbt:75:15")
           |> ignore
-          _ => avatar_node(d, fn() { p.id }, fn() { p.name }, p.picture, size, loc="libs/ui/src/controls/avatar_stack_node.mbt:88:16")
+          _ => avatar_node(d, fn() { p.id }, fn() { p.name }, p.picture, size, loc="ui/src/controls/avatar_stack_node.mbt:88:16")
         }
-      }, loc="libs/ui/src/controls/avatar_stack_node.mbt:61:11")
+      }, loc="ui/src/controls/avatar_stack_node.mbt:61:11")
       |> ignore
     }
     if more > 0 {
       row.box(fn(m) {
-        style_node(m, fn() { avatar_stack_more_box }, in_row=true, loc="libs/ui/src/controls/avatar_stack_node.mbt:95:9")
+        style_node(m, fn() { avatar_stack_more_box }, in_row=true, loc="ui/src/controls/avatar_stack_node.mbt:95:9")
         // (after the faces, which take no room of the row: laid over it)
-        m.margin(.Is((faces_w, 0.0, 0.0, 0.0)), loc="libs/ui/src/controls/avatar_stack_node.mbt:97:11") |> ignore
-        words_node(m, fn() { "+\{more}" }, more_look, loc="libs/ui/src/controls/avatar_stack_node.mbt:98:9") |> ignore
-      }, loc="libs/ui/src/controls/avatar_stack_node.mbt:94:11")
+        m.margin(.Is((faces_w, 0.0, 0.0, 0.0)), loc="ui/src/controls/avatar_stack_node.mbt:97:11") |> ignore
+        words_node(m, fn() { "+\{more}" }, more_look, loc="ui/src/controls/avatar_stack_node.mbt:98:9") |> ignore
+      }, loc="ui/src/controls/avatar_stack_node.mbt:94:11")
       |> ignore
     }
     // (read out as a group named by what it shows: nothing pressed in it)
     match label {
-      Some(f) => row.says(view::Live::By(fn() { Some(view::said(view::Role::Group, label=f())) }), loc="libs/ui/src/controls/avatar_stack_node.mbt:104:22") |> ignore
+      Some(f) => row.says(view::Live::By(fn() { Some(view::said(view::Role::Group, label=f())) }), loc="ui/src/controls/avatar_stack_node.mbt:104:22") |> ignore
       Option::None => {
         let named = (mbt_compat::arr_concat(mbt_compat::arr_map(shown, fn(p) { initial(p.name) }), (if more > 0 { ["+\{more}"] } else { [] }))).join(" ")
-        row.says(view::Live::Is(Some(view::said(view::Role::Group, label=named))), loc="libs/ui/src/controls/avatar_stack_node.mbt:107:13") |> ignore
+        row.says(view::Live::Is(Some(view::said(view::Role::Group, label=named))), loc="ui/src/controls/avatar_stack_node.mbt:107:13") |> ignore
       }
     }
     match (tips, tip) {
       (Some(layer), Some(f)) => tip_node(layer, row, f, within=true) |> ignore
       _ => ()
     }
-  }, loc="libs/ui/src/controls/avatar_stack_node.mbt:48:10")
+  }, loc="ui/src/controls/avatar_stack_node.mbt:48:10")
 }
 
 ///|

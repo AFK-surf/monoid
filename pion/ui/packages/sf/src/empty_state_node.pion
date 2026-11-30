@@ -5,8 +5,8 @@
 // toolchain_lock: db399b6d5cf7ba80aa72152a0a8203dac306fba9fbf259e8c86942ceb353bc26
 // source_commit: 6ef00a71b63a0221bab1d9b77220477597aca57e
 // api_map_sha256: none
-// recipes_sha256: 8b2f1dddf765244a1580de51236f5103213c13de9395b80839e1755c882f4295
-// abi-sha256: ffc0c2fb113a9c8d2419f5c98adf76aee31a49d037d24f931516fe8b39683012
+// recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
+// abi-sha256: 017c497e9cbb436c37052dc9691700691f1556d4a495ffdc51400e42a5fdf913
 
 import "view"
 
@@ -24,39 +24,39 @@ pub fn empty_state_node(parent : view::View, icon : String, title : () -> String
   let note = match note { Some(__mbt_v) => __mbt_v, None => fn() { "" } }
 
   parent.box(made_for=loc, fn(b) {
-    style_node(b, fn() { empty_state_box }, loc="libs/ui/src/controls/empty_state_node.mbt:20:5")
+    style_node(b, fn() { empty_state_box }, loc="ui/src/controls/empty_state_node.mbt:20:5")
     b.box(fn(mark) {
-      style_node(mark, fn() { empty_state_mark }, loc="libs/ui/src/controls/empty_state_node.mbt:22:7")
-      icon_node(mark, icon, empty_state_icon, .By(fn() { theme().p.muted }), loc="libs/ui/src/controls/empty_state_node.mbt:23:7") |> ignore
-    }, loc="libs/ui/src/controls/empty_state_node.mbt:21:7")
+      style_node(mark, fn() { empty_state_mark }, loc="ui/src/controls/empty_state_node.mbt:22:7")
+      icon_node(mark, icon, empty_state_icon, .By(fn() { theme().p.muted }), loc="ui/src/controls/empty_state_node.mbt:23:7") |> ignore
+    }, loc="ui/src/controls/empty_state_node.mbt:21:7")
     |> ignore
     // (its words 320 wide at most, in the middle of a line across it)
     b.box(fn(line) {
-      style_node(line, fn() { empty_state_words_line }, loc="libs/ui/src/controls/empty_state_node.mbt:28:7")
+      style_node(line, fn() { empty_state_words_line }, loc="ui/src/controls/empty_state_node.mbt:28:7")
       line.box(fn(words) {
-        style_node(words, fn() { empty_state_words }, loc="libs/ui/src/controls/empty_state_node.mbt:30:9")
+        style_node(words, fn() { empty_state_words }, loc="ui/src/controls/empty_state_node.mbt:30:9")
         // (each line in the middle, a title or note wrapped as well: the style's `center` is an old view's, not the tree's)
-        words_node(words, title, fn() { empty_state_title }, loc="libs/ui/src/controls/empty_state_node.mbt:32:9").words_centered(.Is(true), loc="libs/ui/src/controls/empty_state_node.mbt:32:62") |> ignore
+        words_node(words, title, fn() { empty_state_title }, loc="ui/src/controls/empty_state_node.mbt:32:9").words_centered(.Is(true), loc="ui/src/controls/empty_state_node.mbt:32:62") |> ignore
         words.show(fn() { note() != "" }, at_once=true, fn(n) {
-          style_node(n, fn() { empty_state_note_box }, loc="libs/ui/src/controls/empty_state_node.mbt:34:11")
-          words_node(n, note, fn() { empty_state_note }, loc="libs/ui/src/controls/empty_state_node.mbt:35:11").words_centered(.Is(true), loc="libs/ui/src/controls/empty_state_node.mbt:35:58") |> ignore
-        }, loc="libs/ui/src/controls/empty_state_node.mbt:33:15")
-      }, loc="libs/ui/src/controls/empty_state_node.mbt:29:12")
+          style_node(n, fn() { empty_state_note_box }, loc="ui/src/controls/empty_state_node.mbt:34:11")
+          words_node(n, note, fn() { empty_state_note }, loc="ui/src/controls/empty_state_node.mbt:35:11").words_centered(.Is(true), loc="ui/src/controls/empty_state_node.mbt:35:58") |> ignore
+        }, loc="ui/src/controls/empty_state_node.mbt:33:15")
+      }, loc="ui/src/controls/empty_state_node.mbt:29:12")
       |> ignore
-    }, loc="libs/ui/src/controls/empty_state_node.mbt:27:7")
+    }, loc="ui/src/controls/empty_state_node.mbt:27:7")
     |> ignore
     match action {
       Some(f) =>
       b.box(fn(a) {
-        style_node(a, fn() { empty_state_actions }, loc="libs/ui/src/controls/empty_state_node.mbt:44:11")
+        style_node(a, fn() { empty_state_actions }, loc="ui/src/controls/empty_state_node.mbt:44:11")
         // (where they have not the room, going on in lines over the first, which keeps the foot)
-        a.wraps(.Is(Some(empty_state_lines_gap)), reverse=true, loc="libs/ui/src/controls/empty_state_node.mbt:46:13") |> ignore
+        a.wraps(.Is(Some(empty_state_lines_gap)), reverse=true, loc="ui/src/controls/empty_state_node.mbt:46:13") |> ignore
         f(a)
-      }, loc="libs/ui/src/controls/empty_state_node.mbt:43:11")
+      }, loc="ui/src/controls/empty_state_node.mbt:43:11")
       |> ignore
       Option::None => ()
     }
-  }, loc="libs/ui/src/controls/empty_state_node.mbt:19:10")
+  }, loc="ui/src/controls/empty_state_node.mbt:19:10")
 }
 
 ///|

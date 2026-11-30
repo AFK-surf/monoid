@@ -5,8 +5,8 @@
 // toolchain_lock: db399b6d5cf7ba80aa72152a0a8203dac306fba9fbf259e8c86942ceb353bc26
 // source_commit: 6ef00a71b63a0221bab1d9b77220477597aca57e
 // api_map_sha256: none
-// recipes_sha256: 8b2f1dddf765244a1580de51236f5103213c13de9395b80839e1755c882f4295
-// abi-sha256: ffc0c2fb113a9c8d2419f5c98adf76aee31a49d037d24f931516fe8b39683012
+// recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
+// abi-sha256: 017c497e9cbb436c37052dc9691700691f1556d4a495ffdc51400e42a5fdf913
 
 import "mbt_compat"
 import "paint"
@@ -52,7 +52,7 @@ pub fn waited_past_node(v : view::View, since : () -> Double, ms : Double, going
           past.set(true)
         } else {
           past.set(false)
-          due.v = v.at_moment(seen, fn() { past.set(true) }, loc="libs/ui/src/controls/waiting.mbt:42:23")
+          due.v = v.at_moment(seen, fn() { past.set(true) }, loc="ui/src/controls/waiting.mbt:42:23")
         }
       }
       None => past.set(false)
@@ -148,13 +148,13 @@ pub fn spinner_node(parent : view::View, size? : Double, stroke? : Double, ring?
   let part = at.turning(sweep)
   parent.box(made_for=loc, fn(v) {
     v
-    .width(.Is(Some(size)), loc="libs/ui/src/controls/waiting.mbt:142:6")
-    .height(.Is(Some(size)), loc="libs/ui/src/controls/waiting.mbt:143:6")
-    .lines(.By(fn() { [paint::line(round, width=stroke, color=ring()), paint::line(part, width=stroke, color=arc())] }), loc="libs/ui/src/controls/waiting.mbt:144:6")
+    .width(.Is(Some(size)), loc="ui/src/controls/waiting.mbt:142:6")
+    .height(.Is(Some(size)), loc="ui/src/controls/waiting.mbt:143:6")
+    .lines(.By(fn() { [paint::line(round, width=stroke, color=ring()), paint::line(part, width=stroke, color=arc())] }), loc="ui/src/controls/waiting.mbt:144:6")
     // (about the middle of what its pieces cover, as the old one's cycle look turns it)
-    .turn(.By(fn() { v.cycle(period) * 2.0 * spin_pi }), drawn=true, loc="libs/ui/src/controls/waiting.mbt:146:6")
+    .turn(.By(fn() { v.cycle(period) * 2.0 * spin_pi }), drawn=true, loc="ui/src/controls/waiting.mbt:146:6")
     |> ignore
-  }, loc="libs/ui/src/controls/waiting.mbt:140:10")
+  }, loc="ui/src/controls/waiting.mbt:140:10")
 }
 
 ///|
@@ -198,43 +198,43 @@ pub fn wait_line_node(parent : view::View, words : () -> String, loc~ : String =
   let long = signals::signal(false)
   parent.box(made_for=loc, fn(l) {
     l
-    .row(.Is(true), loc="libs/ui/src/controls/waiting.mbt:192:6")
-    .gap(.Is(8.0), loc="libs/ui/src/controls/waiting.mbt:193:6")
-    .lines_up(.Is(Some(view::Along::Start)), loc="libs/ui/src/controls/waiting.mbt:194:6")
-    .min_height(.Is(Some(18.0)), loc="libs/ui/src/controls/waiting.mbt:195:6")
+    .row(.Is(true), loc="ui/src/controls/waiting.mbt:192:6")
+    .gap(.Is(8.0), loc="ui/src/controls/waiting.mbt:193:6")
+    .lines_up(.Is(Some(view::Along::Start)), loc="ui/src/controls/waiting.mbt:194:6")
+    .min_height(.Is(Some(18.0)), loc="ui/src/controls/waiting.mbt:195:6")
     |> ignore
-    l.at_moment(l.cause_at() + later_ms, fn() { long.set(true) }, loc="libs/ui/src/controls/waiting.mbt:197:7") |> ignore
+    l.at_moment(l.cause_at() + later_ms, fn() { long.set(true) }, loc="ui/src/controls/waiting.mbt:197:7") |> ignore
     // (the spinner on the words' first line, in the middle of it: never on the middle of words of two lines)
     l.box(fn(g) {
       g
-      .width(.Is(Some(12.0)), loc="libs/ui/src/controls/waiting.mbt:201:8")
-      .height(.By(fn() { Some(wait_words_line()) }), loc="libs/ui/src/controls/waiting.mbt:202:8")
-      .lines_up(.Is(Some(.Middle)), loc="libs/ui/src/controls/waiting.mbt:203:8")
-      .lies_along(.Is(.Middle), loc="libs/ui/src/controls/waiting.mbt:204:8")
+      .width(.Is(Some(12.0)), loc="ui/src/controls/waiting.mbt:201:8")
+      .height(.By(fn() { Some(wait_words_line()) }), loc="ui/src/controls/waiting.mbt:202:8")
+      .lines_up(.Is(Some(.Middle)), loc="ui/src/controls/waiting.mbt:203:8")
+      .lies_along(.Is(.Middle), loc="ui/src/controls/waiting.mbt:204:8")
       |> ignore
       // (the spinner's room while it is not yet there: one in the other's place, at once)
       g.pick(fn() { long.get() }, at_once=true, fn(s, on) {
         if on {
-          spinner_node(s, size=12.0, loc="libs/ui/src/controls/waiting.mbt:209:11") |> ignore
+          spinner_node(s, size=12.0, loc="ui/src/controls/waiting.mbt:209:11") |> ignore
         } else {
-          s.width(.Is(Some(12.0)), loc="libs/ui/src/controls/waiting.mbt:211:13").height(.Is(Some(12.0)), loc="libs/ui/src/controls/waiting.mbt:211:35") |> ignore
+          s.width(.Is(Some(12.0)), loc="ui/src/controls/waiting.mbt:211:13").height(.Is(Some(12.0)), loc="ui/src/controls/waiting.mbt:211:35") |> ignore
         }
-      }, loc="libs/ui/src/controls/waiting.mbt:207:9")
-    }, loc="libs/ui/src/controls/waiting.mbt:199:7")
+      }, loc="ui/src/controls/waiting.mbt:207:9")
+    }, loc="ui/src/controls/waiting.mbt:199:7")
     |> ignore
     l.box(fn(w) {
-      w.shrink(.Is(1.0), loc="libs/ui/src/controls/waiting.mbt:217:9").min_width(.Is(Some(0.0)), loc="libs/ui/src/controls/waiting.mbt:217:25").hides(.By(fn() { !long.get() }), loc="libs/ui/src/controls/waiting.mbt:217:50") |> ignore
+      w.shrink(.Is(1.0), loc="ui/src/controls/waiting.mbt:217:9").min_width(.Is(Some(0.0)), loc="ui/src/controls/waiting.mbt:217:25").hides(.By(fn() { !long.get() }), loc="ui/src/controls/waiting.mbt:217:50") |> ignore
       w
-      .words(.By(words), loc="libs/ui/src/controls/waiting.mbt:219:8")
+      .words(.By(words), loc="ui/src/controls/waiting.mbt:219:8")
       .words_look(.By(fn() {
         let (size, _) = ui::tree_theme().text_size(.Ui)
-        view::WordsLook::{ size: size, weight: 400, line: wait_words_line(), wrap: true, tracking: view::letters_own, balance: false, max_lines: 0 , tabular: Option::None, diagonal_fractions: false }
-      }), loc="libs/ui/src/controls/waiting.mbt:220:8")
-      .ink(.By(fn() { if long.get() { theme().p.muted } else { alpha(theme().p.muted, 0.0) } }), loc="libs/ui/src/controls/waiting.mbt:224:8")
+        view::WordsLook::{ size: size, weight: 400, line: wait_words_line(), wrap: true, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, tabular: Option::None }
+      }), loc="ui/src/controls/waiting.mbt:220:8")
+      .ink(.By(fn() { if long.get() { theme().p.muted } else { alpha(theme().p.muted, 0.0) } }), loc="ui/src/controls/waiting.mbt:224:8")
       |> ignore
-    }, loc="libs/ui/src/controls/waiting.mbt:216:7")
+    }, loc="ui/src/controls/waiting.mbt:216:7")
     |> ignore
-  }, loc="libs/ui/src/controls/waiting.mbt:190:10")
+  }, loc="ui/src/controls/waiting.mbt:190:10")
 }
 
 ///|
@@ -274,14 +274,14 @@ pub fn waiting_node(parent : view::View, sample : (view::View) -> Unit, error? :
   }
   let reading = fn() { error() == "" && note().reading }
   parent.box(made_for=loc, fn(w) {
-    w.min_width(.Is(Some(0.0)), loc="libs/ui/src/controls/waiting.mbt:271:7") |> ignore
+    w.min_width(.Is(Some(0.0)), loc="ui/src/controls/waiting.mbt:271:7") |> ignore
     // (`fits`: in a row that fits what it holds to its room (View::fits), its sample as narrow as that leaves it, what
     // it drops to fit dropped; what failed said over it, a column again, its pills on a line of their own)
     if fits {
-      w.row(.By(fn() { failing().is_empty() }), loc="libs/ui/src/controls/waiting.mbt:275:9").shrink(.Is(1.0), loc="libs/ui/src/controls/waiting.mbt:275:48").fits(.Is(true), loc="libs/ui/src/controls/waiting.mbt:275:64") |> ignore
+      w.row(.By(fn() { failing().is_empty() }), loc="ui/src/controls/waiting.mbt:275:9").shrink(.Is(1.0), loc="ui/src/controls/waiting.mbt:275:48").fits(.Is(true), loc="ui/src/controls/waiting.mbt:275:64") |> ignore
     }
     if fill {
-      w.grow(.Is(1.0), loc="libs/ui/src/controls/waiting.mbt:278:9") |> ignore
+      w.grow(.Is(1.0), loc="ui/src/controls/waiting.mbt:278:9") |> ignore
     }
     w.says(.By(fn() {
       if reading() && note().text != "" {
@@ -289,24 +289,24 @@ pub fn waiting_node(parent : view::View, sample : (view::View) -> Unit, error? :
       } else {
         Option::None
       }
-    }), loc="libs/ui/src/controls/waiting.mbt:280:7")
+    }), loc="ui/src/controls/waiting.mbt:280:7")
     |> ignore
     w.show(fn() { failing().length() > 0 }, fn(p) {
       p
-      .padding(.Is((wait_pills_x, wait_pills_top, wait_pills_x, wait_pills_foot)), loc="libs/ui/src/controls/waiting.mbt:290:8")
-      .gap(.Is(wait_pills_gap), loc="libs/ui/src/controls/waiting.mbt:291:8")
-      .lines_up(.Is(Some(.Middle)), loc="libs/ui/src/controls/waiting.mbt:292:8")
+      .padding(.Is((wait_pills_x, wait_pills_top, wait_pills_x, wait_pills_foot)), loc="ui/src/controls/waiting.mbt:290:8")
+      .gap(.Is(wait_pills_gap), loc="ui/src/controls/waiting.mbt:291:8")
+      .lines_up(.Is(Some(.Middle)), loc="ui/src/controls/waiting.mbt:292:8")
       |> ignore
-      p.each(failing, fn(f) { f }, fn(pill, f) { wait_pill_node(pill, fn() { f.get() }, loc="libs/ui/src/controls/waiting.mbt:294:50") }, loc="libs/ui/src/controls/waiting.mbt:294:9")
-    }, loc="libs/ui/src/controls/waiting.mbt:288:7")
+      p.each(failing, fn(f) { f }, fn(pill, f) { wait_pill_node(pill, fn() { f.get() }, loc="ui/src/controls/waiting.mbt:294:50") }, loc="ui/src/controls/waiting.mbt:294:9")
+    }, loc="ui/src/controls/waiting.mbt:288:7")
     w.box(fn(b) {
       // (as narrow as `w` comes to, what it holds laid out in that)
-      b.min_width(.Is(Some(0.0)), loc="libs/ui/src/controls/waiting.mbt:298:9") |> ignore
+      b.min_width(.Is(Some(0.0)), loc="ui/src/controls/waiting.mbt:298:9") |> ignore
       if fits {
-        b.row(.Is(true), loc="libs/ui/src/controls/waiting.mbt:300:11").shrink(.Is(1.0), loc="libs/ui/src/controls/waiting.mbt:300:25").min_width(.Is(Some(0.0)), loc="libs/ui/src/controls/waiting.mbt:300:41").fits(.Is(true), loc="libs/ui/src/controls/waiting.mbt:300:66") |> ignore
+        b.row(.Is(true), loc="ui/src/controls/waiting.mbt:300:11").shrink(.Is(1.0), loc="ui/src/controls/waiting.mbt:300:25").min_width(.Is(Some(0.0)), loc="ui/src/controls/waiting.mbt:300:41").fits(.Is(true), loc="ui/src/controls/waiting.mbt:300:66") |> ignore
       }
       if fill {
-        b.grow(.Is(1.0), loc="libs/ui/src/controls/waiting.mbt:303:11") |> ignore
+        b.grow(.Is(1.0), loc="ui/src/controls/waiting.mbt:303:11") |> ignore
       }
       b
       .bones(.By(fn() { theme().p.line }))
@@ -318,12 +318,12 @@ pub fn waiting_node(parent : view::View, sample : (view::View) -> Unit, error? :
           let way = if f < 0.5 { f * 2.0 } else { 2.0 - f * 2.0 }
           1.0 - (1.0 - wait_low) * ui::Ease::InOut.at(way)
         }
-      }), loc="libs/ui/src/controls/waiting.mbt:307:8")
+      }), loc="ui/src/controls/waiting.mbt:307:8")
       |> ignore
       sample(b)
-    }, loc="libs/ui/src/controls/waiting.mbt:296:7")
+    }, loc="ui/src/controls/waiting.mbt:296:7")
     |> ignore
-  }, loc="libs/ui/src/controls/waiting.mbt:270:10")
+  }, loc="ui/src/controls/waiting.mbt:270:10")
   |> ignore
 }
 
@@ -351,25 +351,25 @@ pub fn waiting_node(parent : view::View, sample : (view::View) -> Unit, error? :
 fn wait_pill_node(parent : view::View, words : () -> String, loc~ : String = "") -> Unit {
   parent.box(made_for=loc, fn(p) {
     p
-    .row(.Is(true), loc="libs/ui/src/controls/waiting.mbt:348:6")
-    .padding(.Is((12.0, 6.0, 12.0, 6.0)), loc="libs/ui/src/controls/waiting.mbt:349:6")
-    .radius(.Is(15.0), loc="libs/ui/src/controls/waiting.mbt:350:6")
-    .ground(.By(fn() { theme().p.neutral_bg }), loc="libs/ui/src/controls/waiting.mbt:351:6")
-    .lines_up(.Is(Some(.Middle)), loc="libs/ui/src/controls/waiting.mbt:352:6")
+    .row(.Is(true), loc="ui/src/controls/waiting.mbt:348:6")
+    .padding(.Is((12.0, 6.0, 12.0, 6.0)), loc="ui/src/controls/waiting.mbt:349:6")
+    .radius(.Is(15.0), loc="ui/src/controls/waiting.mbt:350:6")
+    .ground(.By(fn() { theme().p.neutral_bg }), loc="ui/src/controls/waiting.mbt:351:6")
+    .lines_up(.Is(Some(.Middle)), loc="ui/src/controls/waiting.mbt:352:6")
     |> ignore
     p.box(fn(w) {
       w
-      .words(.By(words), loc="libs/ui/src/controls/waiting.mbt:356:8")
+      .words(.By(words), loc="ui/src/controls/waiting.mbt:356:8")
       .words_look(.By(fn() {
         let th = ui::tree_theme()
         let (size, _) = th.text_size(.Meta)
-        view::WordsLook::{ size: size, weight: 400, line: 18.0, wrap: true, tracking: view::letters_own, balance: false, max_lines: 0 , tabular: Option::None, diagonal_fractions: false }
-      }), loc="libs/ui/src/controls/waiting.mbt:357:8")
-      .ink(.By(fn() { theme().p.red }), loc="libs/ui/src/controls/waiting.mbt:362:8")
-      .words_centered(.Is(true), loc="libs/ui/src/controls/waiting.mbt:363:8")
+        view::WordsLook::{ size: size, weight: 400, line: 18.0, wrap: true, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, tabular: Option::None }
+      }), loc="ui/src/controls/waiting.mbt:357:8")
+      .ink(.By(fn() { theme().p.red }), loc="ui/src/controls/waiting.mbt:362:8")
+      .words_centered(.Is(true), loc="ui/src/controls/waiting.mbt:363:8")
       |> ignore
-    }, loc="libs/ui/src/controls/waiting.mbt:354:7")
+    }, loc="ui/src/controls/waiting.mbt:354:7")
     |> ignore
-  }, loc="libs/ui/src/controls/waiting.mbt:346:10")
+  }, loc="ui/src/controls/waiting.mbt:346:10")
   |> ignore
 }

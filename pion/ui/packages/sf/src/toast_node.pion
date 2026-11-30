@@ -5,8 +5,8 @@
 // toolchain_lock: db399b6d5cf7ba80aa72152a0a8203dac306fba9fbf259e8c86942ceb353bc26
 // source_commit: 6ef00a71b63a0221bab1d9b77220477597aca57e
 // api_map_sha256: none
-// recipes_sha256: 8b2f1dddf765244a1580de51236f5103213c13de9395b80839e1755c882f4295
-// abi-sha256: ffc0c2fb113a9c8d2419f5c98adf76aee31a49d037d24f931516fe8b39683012
+// recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
+// abi-sha256: 017c497e9cbb436c37052dc9691700691f1556d4a495ffdc51400e42a5fdf913
 
 import "glass"
 import "headless"
@@ -85,7 +85,7 @@ pub fn toaster_node(parent : view::View, toasts : () -> Array[Toast], duration :
       }
     }
     // (over all else of the window, the old frame's sheets and dialogs and the tree's modal layers too: View::over_all)
-    v.transitions_only().over(.Is(true), loc="libs/ui/src/controls/toast_node.mbt:70:26").over_all(.Is(true)) |> ignore
+    v.transitions_only().over(.Is(true), loc="ui/src/controls/toast_node.mbt:70:26").over_all(.Is(true)) |> ignore
     let shown_toasts = signals::signal(signals::untracked(toasts), same=fn(a, b) { a == b })
     v.reacts(toasts, fn(next) { view::transition(within=v, fn() { shown_toasts.set(next) }) }, at_start=false)
     // (while one is given, and as the last given goes out: none, nothing of it)
@@ -93,18 +93,18 @@ pub fn toaster_node(parent : view::View, toasts : () -> Array[Toast], duration :
       // (clear of the system's bars: `bottom` over what they leave of the window's foot, in the middle of what they
       // leave of its width)
       room
-      .grow(.Is(1.0), loc="libs/ui/src/controls/toast_node.mbt:78:8")
-      .lines_up(.Is(Some(.Middle)), loc="libs/ui/src/controls/toast_node.mbt:79:8")
+      .grow(.Is(1.0), loc="ui/src/controls/toast_node.mbt:78:8")
+      .lines_up(.Is(Some(.Middle)), loc="ui/src/controls/toast_node.mbt:79:8")
       .padding(.By(fn() {
         let (_, right, foot, left) = v.clear()
         (left, 0.0, right, foot + bottom())
-      }), loc="libs/ui/src/controls/toast_node.mbt:80:8")
+      }), loc="ui/src/controls/toast_node.mbt:80:8")
       |> ignore
-      room.box(fn(s) { s.grow(.Is(1.0), loc="libs/ui/src/controls/toast_node.mbt:87:26") |> ignore }, loc="libs/ui/src/controls/toast_node.mbt:87:12") |> ignore
-      headless::toaster(room, fn() { shown_toasts.get() }, fn(to) { to.id }, fn(to) { (to.title, to.description) }, duration, fn(region) { region.width(.By(fn() { Some(width()) }), loc="libs/ui/src/controls/toast_node.mbt:94:29").lines_up(.Is(Some(.Middle)), loc="libs/ui/src/controls/toast_node.mbt:94:63") |> ignore }, fn(b, s) { toast_look(b, s, key, width, loc="libs/ui/src/controls/toast_node.mbt:95:20") }, acted, gone, key=key, label=label, leave=motion::presence_out_ms, loc="libs/ui/src/controls/toast_node.mbt:88:7")
+      room.box(fn(s) { s.grow(.Is(1.0), loc="ui/src/controls/toast_node.mbt:87:26") |> ignore }, loc="ui/src/controls/toast_node.mbt:87:12") |> ignore
+      headless::toaster(room, fn() { shown_toasts.get() }, fn(to) { to.id }, fn(to) { (to.title, to.description) }, duration, fn(region) { region.width(.By(fn() { Some(width()) }), loc="ui/src/controls/toast_node.mbt:94:29").lines_up(.Is(Some(.Middle)), loc="ui/src/controls/toast_node.mbt:94:63") |> ignore }, fn(b, s) { toast_look(b, s, key, width, loc="ui/src/controls/toast_node.mbt:95:20") }, acted, gone, key=key, label=label, leave=motion::presence_out_ms, loc="ui/src/controls/toast_node.mbt:88:7")
       |> ignore
-    }, leave=motion::presence_out_ms, loc="libs/ui/src/controls/toast_node.mbt:74:7")
-  }, loc="libs/ui/src/controls/toast_node.mbt:58:10")
+    }, leave=motion::presence_out_ms, loc="ui/src/controls/toast_node.mbt:74:7")
+  }, loc="ui/src/controls/toast_node.mbt:58:10")
 }
 
 ///|
@@ -170,7 +170,7 @@ fn toast_look(b : view::View, s : headless::ToastItem[Toast], key : String, widt
   // (its room, and the 8 over it, opening as it comes in and closing as it goes, it on its foot: those over it moved up
   // and down with it, not at once, sizes_steady.mbt)
   row
-  .padding(.Is((0.0, 8.0, 0.0, 0.0)), loc="libs/ui/src/controls/toast_node.mbt:176:4")
+  .padding(.Is((0.0, 8.0, 0.0, 0.0)), loc="ui/src/controls/toast_node.mbt:176:4")
   .opens(.By(fn() {
     let k = shown.shown(row)
     if k >= 1.0 {
@@ -178,7 +178,7 @@ fn toast_look(b : view::View, s : headless::ToastItem[Toast], key : String, widt
     } else {
       Some(dmax(0.0, k))
     }
-  }), from_foot=true, loc="libs/ui/src/controls/toast_node.mbt:177:4")
+  }), from_foot=true, loc="ui/src/controls/toast_node.mbt:177:4")
   |> ignore
   let action = fn() { s.toast().action }
   // (its action while it is there: going out, none)
@@ -195,53 +195,53 @@ fn toast_look(b : view::View, s : headless::ToastItem[Toast], key : String, widt
   }
   b.box(made_for=loc, fn(tb) {
     tb
-    .row(.Is(true), loc="libs/ui/src/controls/toast_node.mbt:204:6")
-    .lines_up(.Is(Some(.Middle)), loc="libs/ui/src/controls/toast_node.mbt:205:6")
-    .gap(.Is(ui::Space::px(.S3)), loc="libs/ui/src/controls/toast_node.mbt:206:6")
-    .padding(.By(fn() { (toast_px, toast_action_in, if acting() { toast_action_in } else { toast_px }, toast_action_in) }), loc="libs/ui/src/controls/toast_node.mbt:207:6")
-    .max_width(.Is(Some(toast_max)), loc="libs/ui/src/controls/toast_node.mbt:208:6")
+    .row(.Is(true), loc="ui/src/controls/toast_node.mbt:204:6")
+    .lines_up(.Is(Some(.Middle)), loc="ui/src/controls/toast_node.mbt:205:6")
+    .gap(.Is(ui::Space::px(.S3)), loc="ui/src/controls/toast_node.mbt:206:6")
+    .padding(.By(fn() { (toast_px, toast_action_in, if acting() { toast_action_in } else { toast_px }, toast_action_in) }), loc="ui/src/controls/toast_node.mbt:207:6")
+    .max_width(.Is(Some(toast_max)), loc="ui/src/controls/toast_node.mbt:208:6")
     |> ignore
     glass::liquid_toast_surface_decorate(tb, radius=toast_r, shadow=glass_overlay_shadow)
-    .alpha(.By(ground), loc="libs/ui/src/controls/toast_node.mbt:215:6")
+    .alpha(.By(ground), loc="ui/src/controls/toast_node.mbt:215:6")
     // (in from below as it comes, moved across as it is swiped and put away: where it is, pressed and read out there
     // too)
-    .offset(.By(fn() { (dx(), (1.0 - t()) * toast_rise) }), loc="libs/ui/src/controls/toast_node.mbt:218:6")
+    .offset(.By(fn() { (dx(), (1.0 - t()) * toast_rise) }), loc="ui/src/controls/toast_node.mbt:218:6")
     |> ignore
     tb.box(fn(w) {
-      w.padding(.Is((0.0, toast_py - toast_action_in, 0.0, toast_py - toast_action_in)), loc="libs/ui/src/controls/toast_node.mbt:221:9").shrink(.Is(1.0), loc="libs/ui/src/controls/toast_node.mbt:221:89") |> ignore
+      w.padding(.Is((0.0, toast_py - toast_action_in, 0.0, toast_py - toast_action_in)), loc="ui/src/controls/toast_node.mbt:221:9").shrink(.Is(1.0), loc="ui/src/controls/toast_node.mbt:221:89") |> ignore
       w.box(fn(x) {
         x
-        .words(.By(fn() { s.toast().title }), look=toast_words_look(.Ui, .L6, 400, true), loc="libs/ui/src/controls/toast_node.mbt:224:10")
-        .ink(.By(fn() { library_theme().p.text }), loc="libs/ui/src/controls/toast_node.mbt:225:10")
-        .alpha(.By(words), loc="libs/ui/src/controls/toast_node.mbt:226:10")
+        .words(.By(fn() { s.toast().title }), look=toast_words_look(.Ui, .L6, 400, true), loc="ui/src/controls/toast_node.mbt:224:10")
+        .ink(.By(fn() { library_theme().p.text }), loc="ui/src/controls/toast_node.mbt:225:10")
+        .alpha(.By(words), loc="ui/src/controls/toast_node.mbt:226:10")
         |> ignore
-      }, loc="libs/ui/src/controls/toast_node.mbt:222:9")
+      }, loc="ui/src/controls/toast_node.mbt:222:9")
       |> ignore
-    }, loc="libs/ui/src/controls/toast_node.mbt:220:8")
+    }, loc="ui/src/controls/toast_node.mbt:220:8")
     |> ignore
     // its action: a capsule in its end, concentric with it, while it has one
     tb.show(acting, fn(a) {
       let lit = fn() { a.pointed() || a.press_shown() }
       a
-      .row(.Is(true), loc="libs/ui/src/controls/toast_node.mbt:236:8")
-      .min_height(.Is(Some(toast_action_h)), loc="libs/ui/src/controls/toast_node.mbt:237:8")
-      .padding(.Is((toast_px - toast_action_in, 1.0, toast_px - toast_action_in, 1.0)), loc="libs/ui/src/controls/toast_node.mbt:238:8")
-      .radius(.Is(toast_action_h / 2.0), loc="libs/ui/src/controls/toast_node.mbt:239:8")
-      .lines_up(.Is(Some(.Middle)), loc="libs/ui/src/controls/toast_node.mbt:240:8")
-      .ground(.By(fn() { alpha(library_theme().p.text, if lit() { 0.16 } else { 0.09 }) }), loc="libs/ui/src/controls/toast_node.mbt:241:8")
+      .row(.Is(true), loc="ui/src/controls/toast_node.mbt:236:8")
+      .min_height(.Is(Some(toast_action_h)), loc="ui/src/controls/toast_node.mbt:237:8")
+      .padding(.Is((toast_px - toast_action_in, 1.0, toast_px - toast_action_in, 1.0)), loc="ui/src/controls/toast_node.mbt:238:8")
+      .radius(.Is(toast_action_h / 2.0), loc="ui/src/controls/toast_node.mbt:239:8")
+      .lines_up(.Is(Some(.Middle)), loc="ui/src/controls/toast_node.mbt:240:8")
+      .ground(.By(fn() { alpha(library_theme().p.text, if lit() { 0.16 } else { 0.09 }) }), loc="ui/src/controls/toast_node.mbt:241:8")
       |> ignore
       s.action(a, action) |> ignore
       a.box(fn(w) {
         // (its words faded in after the ground, as the toast's are)
         w
-        .words(.By(action), look=toast_words_look(.Ui, .L5, 600, false), loc="libs/ui/src/controls/toast_node.mbt:247:10")
-        .ink(.By(fn() { library_theme().p.text }), loc="libs/ui/src/controls/toast_node.mbt:248:10")
-        .alpha(.By(words), loc="libs/ui/src/controls/toast_node.mbt:249:10")
+        .words(.By(action), look=toast_words_look(.Ui, .L5, 600, false), loc="ui/src/controls/toast_node.mbt:247:10")
+        .ink(.By(fn() { library_theme().p.text }), loc="ui/src/controls/toast_node.mbt:248:10")
+        .alpha(.By(words), loc="ui/src/controls/toast_node.mbt:249:10")
         |> ignore
-      }, loc="libs/ui/src/controls/toast_node.mbt:244:9")
+      }, loc="ui/src/controls/toast_node.mbt:244:9")
       |> ignore
-    }, loc="libs/ui/src/controls/toast_node.mbt:233:8")
-  }, loc="libs/ui/src/controls/toast_node.mbt:202:5")
+    }, loc="ui/src/controls/toast_node.mbt:233:8")
+  }, loc="ui/src/controls/toast_node.mbt:202:5")
   |> ignore
 }
 
@@ -268,9 +268,9 @@ fn ToastWay::new(v : Double, name : String) -> ToastWay {
 ///|
 fn ToastWay::go(self : ToastWay, n : view::View, to : Double, spec : motion::Spec) -> Unit {
   (self.due)()
-  self.way.go(to, spec, at=n.cause_at(), loc="libs/ui/src/controls/toast_node.mbt:281:12")
+  self.way.go(to, spec, at=n.cause_at(), loc="ui/src/controls/toast_node.mbt:281:12")
   self.due = if self.way.ends_at() >= 0.0 {
-    n.at_moment(self.way.end(), fn() { self.ended.set(self.ended.untracked() + 1) }, loc="libs/ui/src/controls/toast_node.mbt:283:7")
+    n.at_moment(self.way.end(), fn() { self.ended.set(self.ended.untracked() + 1) }, loc="ui/src/controls/toast_node.mbt:283:7")
   } else {
     fn() { }
   }
@@ -289,5 +289,5 @@ fn ToastWay::shown(self : ToastWay, n : view::View) -> Double {
 fn toast_words_look(size : ui::TextSize, line : ui::Leading, weight : Int, wrap : Bool) -> view::WordsLook {
   let th = ui::tree_theme()
   let (px, own) = th.text_size(size)
-  view::WordsLook::{ size: px, weight: weight, line: th.leading(line).unwrap_or(own), wrap: wrap, tracking: view::letters_own, balance: false, max_lines: 0 , tabular: Option::None, diagonal_fractions: false }
+  view::WordsLook::{ size: px, weight: weight, line: th.leading(line).unwrap_or(own), wrap: wrap, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, tabular: Option::None }
 }

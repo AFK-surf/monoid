@@ -1,0 +1,24 @@
+// Test-only icon registration for `sfbase` unit/whitebox tests (excluded from production builds).
+// Keeps `sfbase` decoupled from `sf_assets_native` while providing the vector strokes used by
+// `quota_chip_wbtest` and `sync_key_node_wbtest`.
+
+import "sf"
+
+fn register_sfbase_test_icons() -> Int {
+  let m : Map[String, String] = Map::new()
+  m.set("check", "0 1.75 3 4.5 12 9.5 17 19.5 6.5")
+  m.set("plus", "0 1.75 2 12 4.5 12 19.5 0 1.75 2 4.5 12 19.5 12")
+  m.set(
+    "refresh",
+    "0 1.75 17 20 9 19.547 7.711 18.938 6.594 18.172 5.648 17.25 4.875 16.172 4.273 14.938 3.844 13.547 3.586 12 3.5 10.906 3.555 9.875 3.719 8.906 3.992 8 4.375 7.156 4.867 6.375 5.469 5.656 6.18 5 7 0 1.75 3 20 4 20 9 15 9 0 1.75 17 4 15 4.453 16.289 5.062 17.406 5.828 18.352 6.75 19.125 7.828 19.727 9.062 20.156 10.453 20.414 12 20.5 13.094 20.445 14.125 20.281 15.094 20.008 16 19.625 16.844 19.133 17.625 18.531 18.344 17.82 19 17 0 1.75 3 4 20 4 15 9 15",
+  )
+  sf::register_icons(m)
+  m.length()
+}
+
+let _sfbase_test_icons_registered : Int = register_sfbase_test_icons()
+
+test "sfbase test icon registration provides sync and refill vector strokes" {
+  debug_assert(_sfbase_test_icons_registered == 3, "registered 3 test icons")
+  debug_assert(sf::icon_count() >= 3, "sf reports test icons registered")
+}

@@ -5,8 +5,8 @@
 // toolchain_lock: db399b6d5cf7ba80aa72152a0a8203dac306fba9fbf259e8c86942ceb353bc26
 // source_commit: 6ef00a71b63a0221bab1d9b77220477597aca57e
 // api_map_sha256: none
-// recipes_sha256: 8b2f1dddf765244a1580de51236f5103213c13de9395b80839e1755c882f4295
-// abi-sha256: ffc0c2fb113a9c8d2419f5c98adf76aee31a49d037d24f931516fe8b39683012
+// recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
+// abi-sha256: 017c497e9cbb436c37052dc9691700691f1556d4a495ffdc51400e42a5fdf913
 
 import "mbt_compat"
 import "motion"
@@ -58,24 +58,24 @@ pub fn found_words_node(parent : view::View, text : () -> String, marks : () -> 
   // (its strokes drawn in as it is made: one way over all of them, from the moment it is made)
   let drawn = motion::NodeWay::new(0.0)
   parent.box(made_for=loc, fn(o) {
-    o.grow(.Is(1.0), loc="libs/ui/src/controls/marked_node.mbt:51:7").shrink(.Is(1.0), loc="libs/ui/src/controls/marked_node.mbt:51:21").min_width(.Is(Some(0.0)), loc="libs/ui/src/controls/marked_node.mbt:51:37") |> ignore
+    o.grow(.Is(1.0), loc="ui/src/controls/marked_node.mbt:51:7").shrink(.Is(1.0), loc="ui/src/controls/marked_node.mbt:51:21").min_width(.Is(Some(0.0)), loc="ui/src/controls/marked_node.mbt:51:37") |> ignore
     o.by_room(loc=loc, fn(held, given) {
       let w = held.box(fn(w) {
         w
-        .words_runs(.By(runs), loc="libs/ui/src/controls/marked_node.mbt:55:10")
-        .words_look(.By(fn() { ui::style_words(style()) }), loc="libs/ui/src/controls/marked_node.mbt:56:10")
-        .ink(.By(fn() { ui::style_ink(style()) }), loc="libs/ui/src/controls/marked_node.mbt:57:10")
-        .cuts(.Is(true), loc="libs/ui/src/controls/marked_node.mbt:58:10")
-        .allow_ellipsis(.Is(true), loc="libs/ui/src/controls/marked_node.mbt:59:10")
-        .min_width(.Is(Some(0.0)), loc="libs/ui/src/controls/marked_node.mbt:60:10")
+        .words_runs(.By(runs), loc="ui/src/controls/marked_node.mbt:55:10")
+        .words_look(.By(fn() { ui::style_words(style()) }), loc="ui/src/controls/marked_node.mbt:56:10")
+        .ink(.By(fn() { ui::style_ink(style()) }), loc="ui/src/controls/marked_node.mbt:57:10")
+        .cuts(.Is(true), loc="ui/src/controls/marked_node.mbt:58:10")
+        .allow_ellipsis(.Is(true), loc="ui/src/controls/marked_node.mbt:59:10")
+        .min_width(.Is(Some(0.0)), loc="ui/src/controls/marked_node.mbt:60:10")
         |> ignore
-      }, loc="libs/ui/src/controls/marked_node.mbt:53:20")
+      }, loc="ui/src/controls/marked_node.mbt:53:20")
       // (again as what it marks changes: its strokes drawn in anew)
       w.reacts(fn() { (text(), kept()) }, fn(now) {
         let total = strokes_ms(now.1.length())
-        drawn.put(0.0, loc="libs/ui/src/controls/marked_node.mbt:66:15")
+        drawn.put(0.0, loc="ui/src/controls/marked_node.mbt:66:15")
         if now.1.length() > 0 {
-          drawn.go_ms(w, total, total, ease=.Linear, loc="libs/ui/src/controls/marked_node.mbt:68:17")
+          drawn.go_ms(w, total, total, ease=.Linear, loc="ui/src/controls/marked_node.mbt:68:17")
         }
       })
       // (how wide a part of the words is drawn on their one line: the marked ones bold, at the line's size as the
@@ -120,10 +120,10 @@ pub fn found_words_node(parent : view::View, text : () -> String, marks : () -> 
           ui::line_baseline(line, size=size) + 3.0 - cy
         }
         s
-        .over(.Is(true), loc="libs/ui/src/controls/marked_node.mbt:113:10")
-        .offset(.By(fn() { (start() - 2.0 - cx, under()) }), loc="libs/ui/src/controls/marked_node.mbt:114:10")
-        .width(.By(fn() { Some(wide() + line_stroke.width) }), loc="libs/ui/src/controls/marked_node.mbt:115:10")
-        .height(.Is(Some(cy + dmax(dmax(0.0, line_stroke.up), dmax(line_stroke.down, line_stroke.end)) + line_stroke.width / 2.0)), loc="libs/ui/src/controls/marked_node.mbt:116:10")
+        .over(.Is(true), loc="ui/src/controls/marked_node.mbt:113:10")
+        .offset(.By(fn() { (start() - 2.0 - cx, under()) }), loc="ui/src/controls/marked_node.mbt:114:10")
+        .width(.By(fn() { Some(wide() + line_stroke.width) }), loc="ui/src/controls/marked_node.mbt:115:10")
+        .height(.Is(Some(cy + dmax(dmax(0.0, line_stroke.up), dmax(line_stroke.down, line_stroke.end)) + line_stroke.width / 2.0)), loc="ui/src/controls/marked_node.mbt:116:10")
         .lines(.By(fn() {
           let part = stroke_part(drawn.shown(s), i)
           if part <= 0.0 || !shown() {
@@ -132,12 +132,12 @@ pub fn found_words_node(parent : view::View, text : () -> String, marks : () -> 
             let pts = mbt_compat::arr_map(stroke_points(line_stroke, wide()), fn(p) { (p.0 + cx, p.1 + cy) })
             [paint::line(pts, width=line_stroke.width, color=theme().p.accent, upto=dmin(part, 1.0))]
           }
-        }), loc="libs/ui/src/controls/marked_node.mbt:117:10")
+        }), loc="ui/src/controls/marked_node.mbt:117:10")
         |> ignore
-      }, loc="libs/ui/src/controls/marked_node.mbt:99:12")
+      }, loc="ui/src/controls/marked_node.mbt:99:12")
     })
     |> ignore
-  }, loc="libs/ui/src/controls/marked_node.mbt:50:10")
+  }, loc="ui/src/controls/marked_node.mbt:50:10")
 }
 
 ///|

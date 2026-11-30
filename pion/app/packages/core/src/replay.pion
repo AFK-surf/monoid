@@ -4,9 +4,9 @@
 // mbt2pion_commit: 1267d0a8269413bef5ec5b205246d12476296c16
 // toolchain_lock: db399b6d5cf7ba80aa72152a0a8203dac306fba9fbf259e8c86942ceb353bc26
 // source_commit: 6ef00a71b63a0221bab1d9b77220477597aca57e
-// api_map_sha256: none
-// recipes_sha256: 8b2f1dddf765244a1580de51236f5103213c13de9395b80839e1755c882f4295
-// abi-sha256: 6d2c9b7651e5524ca1443dae2fe645751562580e0a970c5cf6cb646801bfccc7
+// api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
+// recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
+// abi-sha256: 641d52930045922dc388dcdeeecc8e775785f02d12eb136daf4b7f23ffe79ad4
 
 import "codec"
 import "hostapi"
@@ -184,7 +184,7 @@ pub fn Replay::parse(log : String) -> Replay {
       Some(i) => i + 10
       None => if mbt_compat::str_has_prefix(line, "{") { 0 } else { continue }
     }
-    let j = match mbt_compat::mbt_json_parse(mbt_compat::str_to_owned(mbt_compat::str_exact_view(line, start=start))) { Ok(__mbt_ok_5) => __mbt_ok_5, Err(_) => continue }
+    let j = match mbt_compat::mbt_json_parse(mbt_compat::str_to_owned(mbt_compat::str_exact_view(line, start=start))) { Ok(__mbt_ok_34) => __mbt_ok_34, Err(_) => continue }
     guard j is mbt_compat::MbtJson::Object(m) else { continue }
     match (mbt_compat::ordered_map_get_mapkey(m, "out"), mbt_compat::ordered_map_get_mapkey(m, "in")) {
       (Some(o), _) => {
@@ -920,13 +920,13 @@ fn handed_part(p : mbt_compat::OrderedMap[String, mbt_compat::MbtJson], bytes : 
         match (o.get(key), o.get("blob")) {
           (Some(String(v)), Some(.Object(b))) if ok(v) =>
           match b.get("hostBytes") {
-            __mbt_mc_8 => match __mbt_mc_8 { Option::Some(mbt_compat::MbtJson::Array(__mbt_ap_7)) => if __mbt_ap_7.length() == 2 { let __mbt_el_9 = __mbt_ap_7[0]; let __mbt_el_10 = __mbt_ap_7[1]; match (__mbt_el_9, __mbt_el_10) { (mbt_compat::MbtJson::Number(__mbt_pb_start_5, _), mbt_compat::MbtJson::Number(__mbt_pb_len_6, _)) => { let start = __mbt_pb_start_5; let len = __mbt_pb_len_6; {
+            __mbt_mc_1080 => match __mbt_mc_1080 { Option::Some(mbt_compat::MbtJson::Array(__mbt_ap_1079)) => if __mbt_ap_1079.length() == 2 { let __mbt_el_1081 = __mbt_ap_1079[0]; let __mbt_el_1082 = __mbt_ap_1079[1]; match (__mbt_el_1081, __mbt_el_1082) { (mbt_compat::MbtJson::Number(__mbt_pb_start_1077, _), mbt_compat::MbtJson::Number(__mbt_pb_len_1078, _)) => { let start = __mbt_pb_start_1077; let len = __mbt_pb_len_1078; {
               let s = start.to_int()
               let n = len.to_int()
               if s >= 0 && n >= 0 && s + n <= all.length() {
                 return Some(mbt_compat::bytes_makei(n, fn(i) { all[s + i] }))
               }
-            } }, _ => match __mbt_mc_8 { _ => () } } } else { match __mbt_mc_8 { _ => () } }, _ => match __mbt_mc_8 { _ => () } }
+            } }, _ => match __mbt_mc_1080 { _ => () } } } else { match __mbt_mc_1080 { _ => () } }, _ => match __mbt_mc_1080 { _ => () } }
           }
           _ => ()
         }
@@ -1397,7 +1397,7 @@ pub fn Replay::has_jobs_summary(self : Replay) -> Bool {
 ///|
 /// One message the app sends, matched to the run's.
 fn Replay::out(self : Replay, text : String) -> Unit {
-  let msg = match mbt_compat::mbt_json_parse(text) { Ok(__mbt_ok_6) => __mbt_ok_6, Err(_) => {
+  let msg = match mbt_compat::mbt_json_parse(text) { Ok(__mbt_ok_35) => __mbt_ok_35, Err(_) => {
     self.diverge(text)
     return
   } }

@@ -5,8 +5,8 @@
 // toolchain_lock: db399b6d5cf7ba80aa72152a0a8203dac306fba9fbf259e8c86942ceb353bc26
 // source_commit: 6ef00a71b63a0221bab1d9b77220477597aca57e
 // api_map_sha256: none
-// recipes_sha256: 8b2f1dddf765244a1580de51236f5103213c13de9395b80839e1755c882f4295
-// abi-sha256: ffc0c2fb113a9c8d2419f5c98adf76aee31a49d037d24f931516fe8b39683012
+// recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
+// abi-sha256: 017c497e9cbb436c37052dc9691700691f1556d4a495ffdc51400e42a5fdf913
 
 import "headless"
 import "mbt_compat"
@@ -50,7 +50,7 @@ pub fn step_circle_node(parent : view::View, n : () -> String, look? : StepLook,
     at.box(made_for=loc, fn(c) {
       made.v = Some(c)
       step_circle_look(c, n, look, loc=loc)
-    }, loc="libs/ui/src/controls/step_circle_node.mbt:33:8")
+    }, loc="ui/src/controls/step_circle_node.mbt:33:8")
     |> ignore
   }
   match first_line {
@@ -71,7 +71,7 @@ pub fn step_circle_button_node(parent : view::View, n : () -> String, label : ()
   headless::button(made_for=loc, parent, label, press, fn(c, _) {
     focus_ring_node(c)
     step_circle_look(c, n, look, loc=loc)
-  }, loc="libs/ui/src/controls/step_circle_node.mbt:59:3")
+  }, loc="ui/src/controls/step_circle_node.mbt:59:3")
 }
 
 ///|
@@ -79,16 +79,16 @@ pub fn step_circle_button_node(parent : view::View, n : () -> String, label : ()
 fn step_circle_look(c : view::View, n : () -> String, look : StepLook, loc~ : String = "") -> Unit {
   match look {
     StepLook::Step => {
-      style_node(c, fn() { step_circle }, loc="libs/ui/src/controls/step_circle_node.mbt:70:7")
-      mark_words_node(c, n, fn() { step_circle_words }, loc="libs/ui/src/controls/step_circle_node.mbt:71:7") |> ignore
+      style_node(c, fn() { step_circle }, loc="ui/src/controls/step_circle_node.mbt:70:7")
+      mark_words_node(c, n, fn() { step_circle_words }, loc="ui/src/controls/step_circle_node.mbt:71:7") |> ignore
     }
     .Pin => {
-      style_node(c, fn() { step_pin }, loc="libs/ui/src/controls/step_circle_node.mbt:74:7")
-      c.shadow(.Is((pin_raised.sigma, pin_raised.dy, pin_raised.color)), loc="libs/ui/src/controls/step_circle_node.mbt:75:9") |> ignore
+      style_node(c, fn() { step_pin }, loc="ui/src/controls/step_circle_node.mbt:74:7")
+      c.shadow(.Is((pin_raised.sigma, pin_raised.dy, pin_raised.color)), loc="ui/src/controls/step_circle_node.mbt:75:9") |> ignore
       c.box(made_for=loc, fn(i) {
-        style_node(i, fn() { step_pin_in }, loc="libs/ui/src/controls/step_circle_node.mbt:77:9")
-        mark_words_node(i, n, fn() { step_pin_words }, loc="libs/ui/src/controls/step_circle_node.mbt:78:9") |> ignore
-      }, loc="libs/ui/src/controls/step_circle_node.mbt:76:9")
+        style_node(i, fn() { step_pin_in }, loc="ui/src/controls/step_circle_node.mbt:77:9")
+        mark_words_node(i, n, fn() { step_pin_words }, loc="ui/src/controls/step_circle_node.mbt:78:9") |> ignore
+      }, loc="ui/src/controls/step_circle_node.mbt:76:9")
       |> ignore
     }
   }

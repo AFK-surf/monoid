@@ -4,9 +4,9 @@
 // mbt2pion_commit: 1267d0a8269413bef5ec5b205246d12476296c16
 // toolchain_lock: db399b6d5cf7ba80aa72152a0a8203dac306fba9fbf259e8c86942ceb353bc26
 // source_commit: 6ef00a71b63a0221bab1d9b77220477597aca57e
-// api_map_sha256: none
-// recipes_sha256: 8b2f1dddf765244a1580de51236f5103213c13de9395b80839e1755c882f4295
-// abi-sha256: 6d2c9b7651e5524ca1443dae2fe645751562580e0a970c5cf6cb646801bfccc7
+// api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
+// recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
+// abi-sha256: 641d52930045922dc388dcdeeecc8e775785f02d12eb136daf4b7f23ffe79ad4
 
 import "mbt_compat"
 import "signals"
@@ -231,7 +231,7 @@ struct Later {
 fn Later::now(self : Later) -> Option[mbt_compat::MbtJson] {
   let mut v = self.base
   for i, text in self.raw {
-    let msg = match mbt_compat::mbt_json_parse(text) { Ok(__mbt_ok_0) => __mbt_ok_0, Err(_) => {
+    let msg = match mbt_compat::mbt_json_parse(text) { Ok(__mbt_ok_1) => __mbt_ok_1, Err(_) => {
       self.base = Option::None
       self.raw.clear()
       self.whole = false
@@ -1307,10 +1307,10 @@ pub fn Client::refresh_topic(self : Client, topic : String, params? : mbt_compat
       self.subs.set(id, s)
       let pending = self.echo_waits.to_array()
       for p in pending {
-        let (call, __mbt_tup_1) = p; let (sub, answered, seen) = __mbt_tup_1
+        let (call, __mbt_tup_266) = p; let (sub, answered, seen) = __mbt_tup_266
         if sub == old_id { self.echo_waits.set(call, (id, answered, seen)) }
       }
-      (self.send)(({ let __mbt_asc_2 : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::number(old_id.to_double())), ("unsubscribe", mbt_compat::MbtJson::True)])); __mbt_asc_2 }).stringify())
+      (self.send)(({ let __mbt_asc_267 : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::number(old_id.to_double())), ("unsubscribe", mbt_compat::MbtJson::True)])); __mbt_asc_267 }).stringify())
       if s.error is Some(_) {
         s.error = Option::None
         s.changes.set(s.changes.untracked() + 1)
@@ -1341,7 +1341,7 @@ fn Client::came_from(self : Client, s : Sub) -> Unit {
     Some(o) if o.ending && !mbt_compat::ordered_map_values_iter(self.subs).any(fn(x) { x.from == Some(f) }) => {
       self.subs.remove(f)
       self.let_go(f, "topic " + topic_name(o.topic))
-      (self.send)(({ let __mbt_asc_3 : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::number(f.to_double())), ("unsubscribe", mbt_compat::MbtJson::True)])); __mbt_asc_3 }).stringify())
+      (self.send)(({ let __mbt_asc_268 : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::number(f.to_double())), ("unsubscribe", mbt_compat::MbtJson::True)])); __mbt_asc_268 }).stringify())
     }
     _ => ()
   }
@@ -2088,7 +2088,7 @@ fn Client::text_wire_check(self : Client, text : String, s : Sub) -> WireCheck {
     }
     Option::None => ()
   }
-  let parsed = match mbt_compat::mbt_json_parse(text) { Ok(__mbt_ok_1) => __mbt_ok_1, Err(_) => return .Corrupt }
+  let parsed = match mbt_compat::mbt_json_parse(text) { Ok(__mbt_ok_2) => __mbt_ok_2, Err(_) => return .Corrupt }
   match parsed {
     mbt_compat::MbtJson::Object(m) => if self.msg_stale_for_resolved(m, s, is_device, is_vault) { .Stale } else { .Fresh }
     _ => .Corrupt
@@ -2213,7 +2213,7 @@ pub fn Client::receive(self : Client, text : String) -> Bool {
   if self.later(text) {
     return true
   }
-  let msg = match mbt_compat::mbt_json_parse(text) { Ok(__mbt_ok_2) => __mbt_ok_2, Err(_) => return false }
+  let msg = match mbt_compat::mbt_json_parse(text) { Ok(__mbt_ok_3) => __mbt_ok_3, Err(_) => return false }
   self.receive_json(msg)
   true
 }
@@ -2500,7 +2500,7 @@ fn Client::take_auth(self : Client, auth : mbt_compat::OrderedMap[String, mbt_co
             }
             if !first_handshake && !(first_full && prev == 0) {
               match mbt_compat::str_find(k, "/") {
-                Some(i) => self.invalidate_scope(AuthScope::Vault(mbt_compat::utf16_slice(k, 0, i), ({ let __mbt_sl_4 = k; mbt_compat::utf16_slice(__mbt_sl_4, i + 1, mbt_compat::utf16_len(__mbt_sl_4)) })))
+                Some(i) => self.invalidate_scope(AuthScope::Vault(mbt_compat::utf16_slice(k, 0, i), ({ let __mbt_sl_269 = k; mbt_compat::utf16_slice(__mbt_sl_269, i + 1, mbt_compat::utf16_len(__mbt_sl_269)) })))
                 None => self.invalidate_scope(AuthScope::VaultWorkspace(k))
               }
             }

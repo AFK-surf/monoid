@@ -5,8 +5,8 @@
 // toolchain_lock: db399b6d5cf7ba80aa72152a0a8203dac306fba9fbf259e8c86942ceb353bc26
 // source_commit: 6ef00a71b63a0221bab1d9b77220477597aca57e
 // api_map_sha256: none
-// recipes_sha256: 8b2f1dddf765244a1580de51236f5103213c13de9395b80839e1755c882f4295
-// abi-sha256: ffc0c2fb113a9c8d2419f5c98adf76aee31a49d037d24f931516fe8b39683012
+// recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
+// abi-sha256: 017c497e9cbb436c37052dc9691700691f1556d4a495ffdc51400e42a5fdf913
 
 import "text"
 import "ui"
@@ -52,25 +52,25 @@ pub fn link_opens_node(parent : view::View, words : () -> String, open : (view::
 
 fn link_made(parent : view::View, words : () -> String, press : (view::View) -> Unit, icon : String, chevron : Bool, style : () -> ui::TextStyle, ink : () -> Int64, on : () -> Bool, shrink : Double, role : view::Role, loc~ : String = "") -> view::View {
   parent.box(made_for=loc, fn(b) {
-    style_node(b, fn() { link_box }, in_row=true, loc="libs/ui/src/controls/link_node.mbt:61:5")
-    b.shrink(.Is(shrink), loc="libs/ui/src/controls/link_node.mbt:62:7") |> ignore
+    style_node(b, fn() { link_box }, in_row=true, loc="ui/src/controls/link_node.mbt:61:5")
+    b.shrink(.Is(shrink), loc="ui/src/controls/link_node.mbt:62:7") |> ignore
     presses_node(b, fn() { press(b) }, on=on)
-    b.says(.By(fn() { Some(view::said(role, label=words())) }), loc="libs/ui/src/controls/link_node.mbt:64:7") |> ignore
+    b.says(.By(fn() { Some(view::said(role, label=words())) }), loc="ui/src/controls/link_node.mbt:64:7") |> ignore
     if icon != "" {
-      icon_node(b, icon, link_icon, .By(ink), loc="libs/ui/src/controls/link_node.mbt:66:7") |> ignore
+      icon_node(b, icon, link_icon, .By(ink), loc="ui/src/controls/link_node.mbt:66:7") |> ignore
     }
     b.box(fn(w) {
       w
-      .words_runs(.By(fn() { [text::span(words(), underline=on() && lit_node(b))] }), loc="libs/ui/src/controls/link_node.mbt:70:8")
-      .words_look(.By(fn() { ui::style_words(style()) }), loc="libs/ui/src/controls/link_node.mbt:71:8")
-      .ink(.By(fn() { ui::style_ink(style()) }), loc="libs/ui/src/controls/link_node.mbt:72:8")
+      .words_runs(.By(fn() { [text::span(words(), underline=on() && lit_node(b))] }), loc="ui/src/controls/link_node.mbt:70:8")
+      .words_look(.By(fn() { ui::style_words(style()) }), loc="ui/src/controls/link_node.mbt:71:8")
+      .ink(.By(fn() { ui::style_ink(style()) }), loc="ui/src/controls/link_node.mbt:72:8")
       |> ignore
-    }, loc="libs/ui/src/controls/link_node.mbt:68:7")
+    }, loc="ui/src/controls/link_node.mbt:68:7")
     |> ignore
     if chevron {
-      icon_node(b, "chevron-right", link_icon, .By(ink), loc="libs/ui/src/controls/link_node.mbt:77:7") |> ignore
+      icon_node(b, "chevron-right", link_icon, .By(ink), loc="ui/src/controls/link_node.mbt:77:7") |> ignore
     }
-  }, loc="libs/ui/src/controls/link_node.mbt:60:10")
+  }, loc="ui/src/controls/link_node.mbt:60:10")
 }
 
 ///|

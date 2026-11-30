@@ -1,5 +1,6 @@
-// Isolated cross-workspace smoke test verifying `pion/app` (`app_state`, `core`,
-// `sfcore`, `gallery`, `settings`, `sfbase`, `sfapp_assets_native`) and `pion/ui`
+// Isolated cross-workspace smoke test verifying all Wave 3A+3B `pion/app` packages
+// (`app_state`, `core`, `sfcore`, `gallery`, `settings`, `sfbase`, `sfgraphic`,
+// `sffixture`, `sfpages`, `sfdesk`, `sfapp`, `sfapp_assets_native`) and `pion/ui`
 // (`sf`) share identical `invar` (`signals`/`view`/`ui`) types with zero package
 // conflict, while keeping `packages/app_state` strictly headless, explicitly
 // parameterized across 60 / 120 / 24 / 7 FPS via `set_frame_period`.
@@ -9,9 +10,14 @@ import "core"
 import "gallery"
 import "settings"
 import "sf"
+import "sfapp"
 import "sfapp_assets_native"
 import "sfbase"
 import "sfcore"
+import "sfdesk"
+import "sffixture"
+import "sfgraphic"
+import "sfpages"
 import "signals"
 import "ui"
 import "view"
@@ -20,11 +26,17 @@ test "cross_workspace_sf_probe_zero_invar_conflict_4fps" {
   sfapp_assets_native::register_all()
   debug_assert(sfbase::has_inter_face(), "sfbase registered Inter font")
   debug_assert(sfbase::share_file_count() == 2, "sfbase registered 2 share fonts")
+  debug_assert(sfbase::share_file_count() == 2, "sfbase cached share fonts stable on second read")
   debug_assert(core::served() == 0, "core starts unserved")
   let _ = sfbase::share_face
   let _ = settings::Route::Home
   let _ = gallery::thumbhash_image
   let _ = sfcore::begin
+  let _ = sfgraphic::graphic_scene
+  let _ = sffixture::fix_browse_changed
+  let _ = sfpages::reader_page_node
+  let _ = sfdesk::rail_overlays_node
+  let _ = sfapp::fixture_app
 
   let fps_tiers : Array[Double] = [60.0, 120.0, 24.0, 7.0]
   for i in 0..<fps_tiers.length() {

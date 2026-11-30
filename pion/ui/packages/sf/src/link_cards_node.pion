@@ -5,8 +5,8 @@
 // toolchain_lock: db399b6d5cf7ba80aa72152a0a8203dac306fba9fbf259e8c86942ceb353bc26
 // source_commit: 6ef00a71b63a0221bab1d9b77220477597aca57e
 // api_map_sha256: none
-// recipes_sha256: 8b2f1dddf765244a1580de51236f5103213c13de9395b80839e1755c882f4295
-// abi-sha256: ffc0c2fb113a9c8d2419f5c98adf76aee31a49d037d24f931516fe8b39683012
+// recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
+// abi-sha256: 017c497e9cbb436c37052dc9691700691f1556d4a495ffdc51400e42a5fdf913
 
 import "mbt_compat"
 import "signals"
@@ -52,7 +52,7 @@ pub struct LinkCard {
 pub fn link_cards_node(v : view::View, layer : TipLayer, words : view::View, links : ui::RunsLinks, shown : () -> Array[(String, String, Int)], card_of : (LinkOf) -> Option[LinkCard], loc~ : String = "") -> mbt_compat::OrderedMap[Int, HoverHand] {
   let hands : mbt_compat::OrderedMap[Int, HoverHand] = mbt_compat::ordered_map_new()
   v.box(made_for=loc, fn(h) {
-    h.over(.Is(true), loc="libs/ui/src/controls/link_cards_node.mbt:48:7") |> ignore
+    h.over(.Is(true), loc="ui/src/controls/link_cards_node.mbt:48:7") |> ignore
     h.each(shown, fn(l) { LinkCardKey::{ first: l.2, href: l.0 } }, fn(row, l) {
       let (href, _, first) = l.untracked()
       let pointed = fn() { links.pointed.get() == first }
@@ -66,13 +66,13 @@ pub fn link_cards_node(v : view::View, layer : TipLayer, words : view::View, lin
         reading: fn() { pointed() || made.get() },
       }
       guard card_of(link) is Some(card) else { return }
-      let hand = hover_card_node(layer, words, card.body, tile=card.tile, piece=ui::runs_link_piece(words, first, href), pointed=pointed, owner=row, loc="libs/ui/src/controls/link_cards_node.mbt:62:18")
+      let hand = hover_card_node(layer, words, card.body, tile=card.tile, piece=ui::runs_link_piece(words, first, href), pointed=pointed, owner=row, loc="ui/src/controls/link_cards_node.mbt:62:18")
       row.reacts(fn() { (hand.card)() is Some(_) }, fn(m) { made.set(m) })
       hands.set(first, hand)
       row.owns(fn() { if mbt_compat::opt_map(mbt_compat::ordered_map_get_mapkey(hands, first), fn(x) { physical_equal(x, hand) }).unwrap_or(false) { hands.remove(first) } })
       |> ignore
-    }, loc="libs/ui/src/controls/link_cards_node.mbt:49:7")
-  }, loc="libs/ui/src/controls/link_cards_node.mbt:47:5")
+    }, loc="ui/src/controls/link_cards_node.mbt:49:7")
+  }, loc="ui/src/controls/link_cards_node.mbt:47:5")
   |> ignore
   hands
 }

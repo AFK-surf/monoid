@@ -4,9 +4,9 @@
 // mbt2pion_commit: 1267d0a8269413bef5ec5b205246d12476296c16
 // toolchain_lock: db399b6d5cf7ba80aa72152a0a8203dac306fba9fbf259e8c86942ceb353bc26
 // source_commit: 6ef00a71b63a0221bab1d9b77220477597aca57e
-// api_map_sha256: none
-// recipes_sha256: 8b2f1dddf765244a1580de51236f5103213c13de9395b80839e1755c882f4295
-// abi-sha256: 86d693974717c962deb07cb53686356ee667b961d6b14236e243951f950a02b7
+// api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
+// recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
+// abi-sha256: 956b4d7b8ef02cbb05a1ea070aae0c44c148bab7e972b29b4f7d3c2eb3082ac5
 
 import "mbt_compat"
 import "settings"
@@ -135,7 +135,7 @@ pub fn chat_remote_first(r : ChatRef, screens : Array[ChatScreen], can_terminal 
   let src = match src { Some(__mbt_v) => __mbt_v, None => Option::None }
 
   match screens {
-    __mbt_ap_22 if __mbt_ap_22.length() >= 1 && (match __mbt_ap_22[0] { s => true, _ => false }) => match __mbt_ap_22[0] { s => {
+    __mbt_ap_187 if __mbt_ap_187.length() >= 1 && (match __mbt_ap_187[0] { s => true, _ => false }) => match __mbt_ap_187[0] { s => {
       match src {
         Some(source) => {
           let sr = signals::untracked(fn() { source.topic("screens", ({ let __mbt_pairs_121_70 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::string(r.station))]; mbt_compat::ordered_map_from_array(__mbt_pairs_121_70) })).get() })
@@ -158,7 +158,7 @@ pub fn chat_remote_first(r : ChatRef, screens : Array[ChatScreen], can_terminal 
         Option::None => open_screen(r.station, s.id, Some(s.title))
       }
     }, _ => panic("unreachable") }
-    __mbt_ap_23 if __mbt_ap_23.length() == 0 => if can_terminal && (terminals_capable_fn.v)() {
+    __mbt_ap_188 if __mbt_ap_188.length() == 0 => if can_terminal && (terminals_capable_fn.v)() {
       match src {
         Some(source) => {
           let tr = signals::untracked(fn() { source.topic("terminals", ({ let __mbt_pairs_150_74 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::string(r.station))]; mbt_compat::ordered_map_from_array(__mbt_pairs_150_74) })).get() })
@@ -211,11 +211,11 @@ fn chat_remote_menu_show(src : Option[Source], r : ChatRef, screens : Array[Chat
   let term_ok = can_terminal && (terminals_capable_fn.v)()
   if !can_browser && !term_ok {
     match screens {
-      __mbt_ap_24 if __mbt_ap_24.length() == 0 => {
+      __mbt_ap_189 if __mbt_ap_189.length() == 0 => {
         release_once()
         return
       }
-      __mbt_ap_25 if __mbt_ap_25.length() == 1 && (match __mbt_ap_25[0] { s => true, _ => false }) => match __mbt_ap_25[0] { s => {
+      __mbt_ap_190 if __mbt_ap_190.length() == 1 && (match __mbt_ap_190[0] { s => true, _ => false }) => match __mbt_ap_190[0] { s => {
         let ok = match screens_sig {
           Some(ssig) => live_screen_confirmed(ssig.untracked(), s.id)
           Option::None => true

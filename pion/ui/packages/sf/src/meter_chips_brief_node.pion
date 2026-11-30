@@ -5,8 +5,8 @@
 // toolchain_lock: db399b6d5cf7ba80aa72152a0a8203dac306fba9fbf259e8c86942ceb353bc26
 // source_commit: 6ef00a71b63a0221bab1d9b77220477597aca57e
 // api_map_sha256: none
-// recipes_sha256: 8b2f1dddf765244a1580de51236f5103213c13de9395b80839e1755c882f4295
-// abi-sha256: ffc0c2fb113a9c8d2419f5c98adf76aee31a49d037d24f931516fe8b39683012
+// recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
+// abi-sha256: 017c497e9cbb436c37052dc9691700691f1556d4a495ffdc51400e42a5fdf913
 
 import "mbt_compat"
 import "ui"
@@ -67,9 +67,9 @@ pub fn meter_chips_brief_node(parent : view::View, meters : () -> Array[mbt_comp
       n
     }
     held.box(fn(r) {
-      style_node(r, fn() { meter_chips_line }, loc="libs/ui/src/controls/meter_chips_brief_node.mbt:56:7")
+      style_node(r, fn() { meter_chips_line }, loc="ui/src/controls/meter_chips_brief_node.mbt:56:7")
       // (its chips left out of it where it has not the room for all, as the old line's `drop`s)
-      r.fits(.Is(true), loc="libs/ui/src/controls/meter_chips_brief_node.mbt:58:9") |> ignore
+      r.fits(.Is(true), loc="ui/src/controls/meter_chips_brief_node.mbt:58:9") |> ignore
       r.each(fn() {
         let all = meters()
         let lows = mbt_compat::arr_filter(all, fn(x) { low(Some(x)) }).length()
@@ -93,14 +93,14 @@ pub fn meter_chips_brief_node(parent : view::View, meters : () -> Array[mbt_comp
         // (kept whole while what may be left out is (View::fit_whole, the old chip's `keep`); once nothing more may,
         // each gives way, its figure cut short (squeezes), never narrower than with two of its characters left)
         c
-        .fit_whole(.Is(true), loc="libs/ui/src/controls/meter_chips_brief_node.mbt:85:12")
-        .shrink(.Is(1.0), loc="libs/ui/src/controls/meter_chips_brief_node.mbt:86:12")
+        .fit_whole(.Is(true), loc="ui/src/controls/meter_chips_brief_node.mbt:85:12")
+        .shrink(.Is(1.0), loc="ui/src/controls/meter_chips_brief_node.mbt:86:12")
         .min_width(.By(fn() {
           match m() {
             Some(x) if short() => Some(meter_brief_wide(c, x, cut=true))
             _ => Some(0.0)
           }
-        }), loc="libs/ui/src/controls/meter_chips_brief_node.mbt:87:12")
+        }), loc="ui/src/controls/meter_chips_brief_node.mbt:87:12")
         |> ignore
         c.drops(.By(fn() {
           let all = meters()
@@ -116,7 +116,7 @@ pub fn meter_chips_brief_node(parent : view::View, meters : () -> Array[mbt_comp
             }
             plenty - nth + 1
           }
-        }), loc="libs/ui/src/controls/meter_chips_brief_node.mbt:94:13")
+        }), loc="ui/src/controls/meter_chips_brief_node.mbt:94:13")
         |> ignore
         fill_chip_node(c, fn() { 100 - chip_left(m()) }, fn() { chip_str(m(), "level") }, fn() { chip_str(m(), "short") }, fn() { meter_brief_figure(m()) }, small=true, squeezes=true, said=fn() {
           let note = chip_str(m(), "note")
@@ -124,13 +124,13 @@ pub fn meter_chips_brief_node(parent : view::View, meters : () -> Array[mbt_comp
             "" => ""
             label => label + " " + chip_str(m(), "value") + (if note != "" { " · " + note } else { "" })
           }
-        }, tips?=tips, loc="libs/ui/src/controls/meter_chips_brief_node.mbt:110:11")
+        }, tips?=tips, loc="ui/src/controls/meter_chips_brief_node.mbt:110:11")
         |> ignore
-      }, loc="libs/ui/src/controls/meter_chips_brief_node.mbt:59:9")
-    }, loc="libs/ui/src/controls/meter_chips_brief_node.mbt:55:10")
+      }, loc="ui/src/controls/meter_chips_brief_node.mbt:59:9")
+    }, loc="ui/src/controls/meter_chips_brief_node.mbt:55:10")
     |> ignore
   })
-  style_node(line, fn() { meter_brief_room }, in_row=true, loc="libs/ui/src/controls/meter_chips_brief_node.mbt:133:3")
+  style_node(line, fn() { meter_brief_room }, in_row=true, loc="ui/src/controls/meter_chips_brief_node.mbt:133:3")
 }
 
 ///|

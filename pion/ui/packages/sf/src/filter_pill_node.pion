@@ -5,8 +5,8 @@
 // toolchain_lock: db399b6d5cf7ba80aa72152a0a8203dac306fba9fbf259e8c86942ceb353bc26
 // source_commit: 6ef00a71b63a0221bab1d9b77220477597aca57e
 // api_map_sha256: none
-// recipes_sha256: 8b2f1dddf765244a1580de51236f5103213c13de9395b80839e1755c882f4295
-// abi-sha256: ffc0c2fb113a9c8d2419f5c98adf76aee31a49d037d24f931516fe8b39683012
+// recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
+// abi-sha256: 017c497e9cbb436c37052dc9691700691f1556d4a495ffdc51400e42a5fdf913
 
 import "headless"
 import "mbt_compat"
@@ -34,29 +34,29 @@ pub fn filter_pill_node(parent : view::View, words : () -> String, open : (view:
 
   let clears = fn() { clear is Some(_) && picked() }
   parent.box(made_for=loc, fn(pill) {
-    style_node(pill, fn() { if picked() { filter_pill_picked } else { filter_pill } }, in_row=true, loc="libs/ui/src/controls/filter_pill_node.mbt:28:5")
-    pill.shrink(.Is(1.0), loc="libs/ui/src/controls/filter_pill_node.mbt:29:10").min_width(.Is(Some(0.0)), loc="libs/ui/src/controls/filter_pill_node.mbt:29:26") |> ignore
+    style_node(pill, fn() { if picked() { filter_pill_picked } else { filter_pill } }, in_row=true, loc="ui/src/controls/filter_pill_node.mbt:28:5")
+    pill.shrink(.Is(1.0), loc="ui/src/controls/filter_pill_node.mbt:29:10").min_width(.Is(Some(0.0)), loc="ui/src/controls/filter_pill_node.mbt:29:26") |> ignore
     let btn_lit : mbt_compat::Ref[() -> Bool] = mbt_compat::ref_new(fn() { false })
     let btn_focused : mbt_compat::Ref[() -> Bool] = mbt_compat::ref_new(fn() { false })
     headless::button(pill, words, fn(_) { open(pill) }, fn(btn, b) {
       btn_lit.v = fn() { b.hovered() || b.pressed() || b.focus_shown() }
       btn_focused.v = fn() { b.focus_shown() }
-      style_node(btn, fn() { if clears() { filter_pill_button_cleared } else { filter_pill_button } }, in_row=true, loc="libs/ui/src/controls/filter_pill_node.mbt:35:7")
-      btn.shrink(.Is(1.0), loc="libs/ui/src/controls/filter_pill_node.mbt:36:11").min_width(.Is(Some(0.0)), loc="libs/ui/src/controls/filter_pill_node.mbt:36:27") |> ignore
+      style_node(btn, fn() { if clears() { filter_pill_button_cleared } else { filter_pill_button } }, in_row=true, loc="ui/src/controls/filter_pill_node.mbt:35:7")
+      btn.shrink(.Is(1.0), loc="ui/src/controls/filter_pill_node.mbt:36:11").min_width(.Is(Some(0.0)), loc="ui/src/controls/filter_pill_node.mbt:36:27") |> ignore
       match lead {
         Some(f) => f(btn)
         Option::None => ()
       }
-      words_node(btn, words, fn() { if picked() { filter_pill_words } else { filter_pill_words_quiet } }, loc="libs/ui/src/controls/filter_pill_node.mbt:41:7")
-      .shrink(.Is(1.0), loc="libs/ui/src/controls/filter_pill_node.mbt:42:8")
-      .min_width(.Is(Some(0.0)), loc="libs/ui/src/controls/filter_pill_node.mbt:43:8")
-      .cuts(.Is(true), loc="libs/ui/src/controls/filter_pill_node.mbt:44:8")
-      .allow_ellipsis(.Is(true), loc="libs/ui/src/controls/filter_pill_node.mbt:45:8")
+      words_node(btn, words, fn() { if picked() { filter_pill_words } else { filter_pill_words_quiet } }, loc="ui/src/controls/filter_pill_node.mbt:41:7")
+      .shrink(.Is(1.0), loc="ui/src/controls/filter_pill_node.mbt:42:8")
+      .min_width(.Is(Some(0.0)), loc="ui/src/controls/filter_pill_node.mbt:43:8")
+      .cuts(.Is(true), loc="ui/src/controls/filter_pill_node.mbt:44:8")
+      .allow_ellipsis(.Is(true), loc="ui/src/controls/filter_pill_node.mbt:45:8")
       |> ignore
       if chevron {
-        icon_node(btn, "chevron-down", filter_pill_chevron, .By(fn() { theme().p.muted }), loc="libs/ui/src/controls/filter_pill_node.mbt:48:9") |> ignore
+        icon_node(btn, "chevron-down", filter_pill_chevron, .By(fn() { theme().p.muted }), loc="ui/src/controls/filter_pill_node.mbt:48:9") |> ignore
       }
-    }, loc="libs/ui/src/controls/filter_pill_node.mbt:32:5")
+    }, loc="ui/src/controls/filter_pill_node.mbt:32:5")
     |> ignore
     let lit = btn_lit.v
     let focused = btn_focused.v
@@ -64,19 +64,19 @@ pub fn filter_pill_node(parent : view::View, words : () -> String, open : (view:
     // leaving the concentric × button with its own quiet circle hover so no nested pill-in-pill appears.
     hover_ground_node(pill, lit=Some(lit))
     pill
-    .edge(.By(fn() { control_edge(hot=lit()) }), loc="libs/ui/src/controls/filter_pill_node.mbt:58:6")
-    .ring(.By(fn() { if focused() { (-1.0, 0.0, 0L) } else { (0.0, 0.0, 0L) } }), loc="libs/ui/src/controls/filter_pill_node.mbt:59:6")
+    .edge(.By(fn() { control_edge(hot=lit()) }), loc="ui/src/controls/filter_pill_node.mbt:58:6")
+    .ring(.By(fn() { if focused() { (-1.0, 0.0, 0L) } else { (0.0, 0.0, 0L) } }), loc="ui/src/controls/filter_pill_node.mbt:59:6")
     |> ignore
     match clear {
       Some(f) =>
       pill.show(at_once=true, clears, fn(c) {
-        style_node(c, fn() { filter_pill_clear_room }, in_row=true, loc="libs/ui/src/controls/filter_pill_node.mbt:64:11")
-        c.shrink(.Is(0.0), loc="libs/ui/src/controls/filter_pill_node.mbt:65:13") |> ignore
-        icon_button_node(c, "close", clear_label, f, size=filter_pill_clear, icon_size=filter_pill_clear_icon, loc="libs/ui/src/controls/filter_pill_node.mbt:66:11") |> ignore
-      }, loc="libs/ui/src/controls/filter_pill_node.mbt:63:14")
+        style_node(c, fn() { filter_pill_clear_room }, in_row=true, loc="ui/src/controls/filter_pill_node.mbt:64:11")
+        c.shrink(.Is(0.0), loc="ui/src/controls/filter_pill_node.mbt:65:13") |> ignore
+        icon_button_node(c, "close", clear_label, f, size=filter_pill_clear, icon_size=filter_pill_clear_icon, loc="ui/src/controls/filter_pill_node.mbt:66:11") |> ignore
+      }, loc="ui/src/controls/filter_pill_node.mbt:63:14")
       Option::None => ()
     }
-  }, loc="libs/ui/src/controls/filter_pill_node.mbt:27:10")
+  }, loc="ui/src/controls/filter_pill_node.mbt:27:10")
 }
 
 ///|
@@ -137,13 +137,13 @@ pub fn count_chip_node(parent : view::View, label : () -> String, choose : (view
   let body = fn(chip : view::View, lit : () -> Bool) {
     match look {
       ChipLook::Fill => {
-        style_node(chip, fn() { count_chip_fill }, in_row=true, loc="libs/ui/src/controls/filter_pill_node.mbt:132:9")
+        style_node(chip, fn() { count_chip_fill }, in_row=true, loc="ui/src/controls/filter_pill_node.mbt:132:9")
         chip
-        .padding(view::Live::Is((12.0, 7.0, 12.0, 7.0)), loc="libs/ui/src/controls/filter_pill_node.mbt:134:10")
-        .basis(view::Live::Is(Some(0.0)), loc="libs/ui/src/controls/filter_pill_node.mbt:135:10")
-        .min_width(view::Live::Is(Some(0.0)), loc="libs/ui/src/controls/filter_pill_node.mbt:136:10")
-        .min_height(view::Live::By(fn() { Some(theme().items.least) }), loc="libs/ui/src/controls/filter_pill_node.mbt:137:10")
-        .radius(view::Live::By(corner), loc="libs/ui/src/controls/filter_pill_node.mbt:138:10")
+        .padding(view::Live::Is((12.0, 7.0, 12.0, 7.0)), loc="ui/src/controls/filter_pill_node.mbt:134:10")
+        .basis(view::Live::Is(Some(0.0)), loc="ui/src/controls/filter_pill_node.mbt:135:10")
+        .min_width(view::Live::Is(Some(0.0)), loc="ui/src/controls/filter_pill_node.mbt:136:10")
+        .min_height(view::Live::By(fn() { Some(theme().items.least) }), loc="ui/src/controls/filter_pill_node.mbt:137:10")
+        .radius(view::Live::By(corner), loc="ui/src/controls/filter_pill_node.mbt:138:10")
         .ground(view::Live::By(fn() {
           let t = theme()
           if is_chosen() {
@@ -151,16 +151,16 @@ pub fn count_chip_node(parent : view::View, label : () -> String, choose : (view
           } else {
             ui::tree_theme().color(ui::Color::Tint)
           }
-        }), loc="libs/ui/src/controls/filter_pill_node.mbt:139:10")
+        }), loc="ui/src/controls/filter_pill_node.mbt:139:10")
         |> ignore
       }
-      ChipLook::Small => style_node(chip, fn() { count_chip_small }, in_row=true, loc="libs/ui/src/controls/filter_pill_node.mbt:149:16")
+      ChipLook::Small => style_node(chip, fn() { count_chip_small }, in_row=true, loc="ui/src/controls/filter_pill_node.mbt:149:16")
       ChipLook::Row => {
-        style_node(chip, fn() { count_chip_row }, in_row=true, loc="libs/ui/src/controls/filter_pill_node.mbt:151:9")
-        chip.shrink(view::Live::Is(1.0), loc="libs/ui/src/controls/filter_pill_node.mbt:152:14").min_width(view::Live::Is(Some(0.0)), loc="libs/ui/src/controls/filter_pill_node.mbt:152:30") |> ignore
+        style_node(chip, fn() { count_chip_row }, in_row=true, loc="ui/src/controls/filter_pill_node.mbt:151:9")
+        chip.shrink(view::Live::Is(1.0), loc="ui/src/controls/filter_pill_node.mbt:152:14").min_width(view::Live::Is(Some(0.0)), loc="ui/src/controls/filter_pill_node.mbt:152:30") |> ignore
       }
     }
-    chip.focus_ring_theme(loc="libs/ui/src/controls/filter_pill_node.mbt:155:10") |> ignore
+    chip.focus_ring_theme(loc="ui/src/controls/filter_pill_node.mbt:155:10") |> ignore
     hover_ground_node(chip, on=fn() { !is_chosen() }, lit=Some(lit))
     match lead {
       Some(f) => f(chip)
@@ -169,7 +169,7 @@ pub fn count_chip_node(parent : view::View, label : () -> String, choose : (view
     // (in Small, the dot before the words: a band's chip says its state first)
     if look is ChipLook::Small {
       match dot {
-        Some(d) => state_dot_node(chip, d, loc="libs/ui/src/controls/filter_pill_node.mbt:164:20")
+        Some(d) => state_dot_node(chip, d, loc="ui/src/controls/filter_pill_node.mbt:164:20")
         Option::None => ()
       }
     }
@@ -185,12 +185,12 @@ pub fn count_chip_node(parent : view::View, label : () -> String, choose : (view
       } else {
         count_chip_words
       }
-    }, loc="libs/ui/src/controls/filter_pill_node.mbt:168:13")
-    w.shrink(.Is(1.0), loc="libs/ui/src/controls/filter_pill_node.mbt:181:7").min_width(.Is(Some(0.0)), loc="libs/ui/src/controls/filter_pill_node.mbt:181:23").allow_ellipsis(.Is(true), loc="libs/ui/src/controls/filter_pill_node.mbt:181:48") |> ignore
+    }, loc="ui/src/controls/filter_pill_node.mbt:168:13")
+    w.shrink(.Is(1.0), loc="ui/src/controls/filter_pill_node.mbt:181:7").min_width(.Is(Some(0.0)), loc="ui/src/controls/filter_pill_node.mbt:181:23").allow_ellipsis(.Is(true), loc="ui/src/controls/filter_pill_node.mbt:181:48") |> ignore
     if (match look { ChipLook::Fill | ChipLook::Row => true, _ => false }) {
-      w.grow(.Is(1.0), loc="libs/ui/src/controls/filter_pill_node.mbt:183:9").basis(.Is(Some(0.0)), loc="libs/ui/src/controls/filter_pill_node.mbt:183:23") |> ignore
+      w.grow(.Is(1.0), loc="ui/src/controls/filter_pill_node.mbt:183:9").basis(.Is(Some(0.0)), loc="ui/src/controls/filter_pill_node.mbt:183:23") |> ignore
       match dot {
-        Some(d) => state_dot_node(chip, d, loc="libs/ui/src/controls/filter_pill_node.mbt:185:20")
+        Some(d) => state_dot_node(chip, d, loc="ui/src/controls/filter_pill_node.mbt:185:20")
         Option::None => ()
       }
     }
@@ -198,9 +198,9 @@ pub fn count_chip_node(parent : view::View, label : () -> String, choose : (view
     match count {
       Some(f) =>
       chip.show(at_once=true, fn() { f() != "" }, fn(n) {
-        n.shrink(view::Live::Is(0.0), loc="libs/ui/src/controls/filter_pill_node.mbt:193:13") |> ignore
-        words_node(n, f, fn() { count_chip_count }, loc="libs/ui/src/controls/filter_pill_node.mbt:194:11") |> ignore
-      }, loc="libs/ui/src/controls/filter_pill_node.mbt:192:14")
+        n.shrink(view::Live::Is(0.0), loc="ui/src/controls/filter_pill_node.mbt:193:13") |> ignore
+        words_node(n, f, fn() { count_chip_count }, loc="ui/src/controls/filter_pill_node.mbt:194:11") |> ignore
+      }, loc="ui/src/controls/filter_pill_node.mbt:192:14")
       Option::None => ()
     }
   }
@@ -208,11 +208,11 @@ pub fn count_chip_node(parent : view::View, label : () -> String, choose : (view
     Some(now) =>
     headless::choice(made_for=loc, parent, .Button, said, now, choose, fn(chip, c) {
       body(chip, fn() { c.hovered() || c.pressed() || c.focus_shown() })
-    }, loc="libs/ui/src/controls/filter_pill_node.mbt:201:7")
+    }, loc="ui/src/controls/filter_pill_node.mbt:201:7")
     Option::None =>
     headless::button(made_for=loc, parent, said, choose, fn(chip, b) {
       body(chip, fn() { b.hovered() || b.pressed() || b.focus_shown() })
-    }, loc="libs/ui/src/controls/filter_pill_node.mbt:205:7")
+    }, loc="ui/src/controls/filter_pill_node.mbt:205:7")
   }
 }
 
@@ -227,26 +227,26 @@ pub fn filter_toggle_chip_node(parent : view::View, label : () -> String, on : (
 
   headless::toggle(made_for=loc, parent, .Button, label, on, fn(_) { toggle() }, fn(chip, b) {
     chip
-    .row(.Is(true), loc="libs/ui/src/controls/filter_pill_node.mbt:227:6")
-    .lines_up(.Is(Some(.Middle)), loc="libs/ui/src/controls/filter_pill_node.mbt:228:6")
-    .max_width(.Is(Some(max_w)), loc="libs/ui/src/controls/filter_pill_node.mbt:229:6")
-    .min_width(.Is(Some(0.0)), loc="libs/ui/src/controls/filter_pill_node.mbt:230:6")
-    .min_height(.By(fn() { Some(theme().items.least) }), loc="libs/ui/src/controls/filter_pill_node.mbt:231:6")
-    .focus_ring_theme(loc="libs/ui/src/controls/filter_pill_node.mbt:232:6")
+    .row(.Is(true), loc="ui/src/controls/filter_pill_node.mbt:227:6")
+    .lines_up(.Is(Some(.Middle)), loc="ui/src/controls/filter_pill_node.mbt:228:6")
+    .max_width(.Is(Some(max_w)), loc="ui/src/controls/filter_pill_node.mbt:229:6")
+    .min_width(.Is(Some(0.0)), loc="ui/src/controls/filter_pill_node.mbt:230:6")
+    .min_height(.By(fn() { Some(theme().items.least) }), loc="ui/src/controls/filter_pill_node.mbt:231:6")
+    .focus_ring_theme(loc="ui/src/controls/filter_pill_node.mbt:232:6")
     |> ignore
     chip.box(made_for=loc, fn(pill) {
       pill
-      .row(.Is(true), loc="libs/ui/src/controls/filter_pill_node.mbt:236:8")
-      .lines_up(.Is(Some(.Middle)), loc="libs/ui/src/controls/filter_pill_node.mbt:237:8")
-      .max_width(.Is(Some(max_w)), loc="libs/ui/src/controls/filter_pill_node.mbt:238:8")
-      .min_width(.Is(Some(0.0)), loc="libs/ui/src/controls/filter_pill_node.mbt:239:8")
-      .min_height(.Is(Some(30.0)), loc="libs/ui/src/controls/filter_pill_node.mbt:240:8")
-      .padding(.Is((10.0, 4.0, 10.0, 4.0)), loc="libs/ui/src/controls/filter_pill_node.mbt:241:8")
-      .radius(.By(fn() { ui::tree_theme().corner(.Full) }), loc="libs/ui/src/controls/filter_pill_node.mbt:242:8")
+      .row(.Is(true), loc="ui/src/controls/filter_pill_node.mbt:236:8")
+      .lines_up(.Is(Some(.Middle)), loc="ui/src/controls/filter_pill_node.mbt:237:8")
+      .max_width(.Is(Some(max_w)), loc="ui/src/controls/filter_pill_node.mbt:238:8")
+      .min_width(.Is(Some(0.0)), loc="ui/src/controls/filter_pill_node.mbt:239:8")
+      .min_height(.Is(Some(30.0)), loc="ui/src/controls/filter_pill_node.mbt:240:8")
+      .padding(.Is((10.0, 4.0, 10.0, 4.0)), loc="ui/src/controls/filter_pill_node.mbt:241:8")
+      .radius(.By(fn() { ui::tree_theme().corner(.Full) }), loc="ui/src/controls/filter_pill_node.mbt:242:8")
       .edge(.By(fn() {
         let t = theme()
         (control_edge_w, if on() { alpha(t.p.accent, 0.35) } else { t.p.line })
-      }), loc="libs/ui/src/controls/filter_pill_node.mbt:243:8")
+      }), loc="ui/src/controls/filter_pill_node.mbt:243:8")
       .ground(.By(fn() {
         let t = theme()
         if on() {
@@ -254,18 +254,18 @@ pub fn filter_toggle_chip_node(parent : view::View, label : () -> String, on : (
         } else {
           ui::tree_theme().color(.Tint)
         }
-      }), loc="libs/ui/src/controls/filter_pill_node.mbt:247:8")
+      }), loc="ui/src/controls/filter_pill_node.mbt:247:8")
       |> ignore
       hover_ground_node(pill, on=fn() { !on() }, lit=Some(fn() { b.hovered() || b.pressed() || b.focus_shown() }))
-      words_node(pill, label, fn() { if on() { toggle_chip_words_on } else { count_chip_words } }, loc="libs/ui/src/controls/filter_pill_node.mbt:257:7")
-      .shrink(.Is(1.0), loc="libs/ui/src/controls/filter_pill_node.mbt:258:8")
-      .min_width(.Is(Some(0.0)), loc="libs/ui/src/controls/filter_pill_node.mbt:259:8")
-      .cuts(.Is(true), loc="libs/ui/src/controls/filter_pill_node.mbt:260:8")
-      .allow_ellipsis(.Is(true), loc="libs/ui/src/controls/filter_pill_node.mbt:261:8")
+      words_node(pill, label, fn() { if on() { toggle_chip_words_on } else { count_chip_words } }, loc="ui/src/controls/filter_pill_node.mbt:257:7")
+      .shrink(.Is(1.0), loc="ui/src/controls/filter_pill_node.mbt:258:8")
+      .min_width(.Is(Some(0.0)), loc="ui/src/controls/filter_pill_node.mbt:259:8")
+      .cuts(.Is(true), loc="ui/src/controls/filter_pill_node.mbt:260:8")
+      .allow_ellipsis(.Is(true), loc="ui/src/controls/filter_pill_node.mbt:261:8")
       |> ignore
-    }, loc="libs/ui/src/controls/filter_pill_node.mbt:234:10")
+    }, loc="ui/src/controls/filter_pill_node.mbt:234:10")
     |> ignore
-  }, loc="libs/ui/src/controls/filter_pill_node.mbt:225:3")
+  }, loc="ui/src/controls/filter_pill_node.mbt:225:3")
 }
 
 ///|
@@ -297,8 +297,8 @@ pub fn radio_rows_node(parent : view::View, label : () -> String, choices : () -
   let gap = match gap { Some(__mbt_v) => __mbt_v, None => 0.0 }
 
   headless::radio_group(made_for=loc, parent, label, now, pick, axis=.Vertical, fn(g, rg) {
-    style_node(g, fn() { radio_rows_list }, loc="libs/ui/src/controls/filter_pill_node.mbt:304:5")
-    g.gap(.Is(gap), loc="libs/ui/src/controls/filter_pill_node.mbt:305:7") |> ignore
+    style_node(g, fn() { radio_rows_list }, loc="ui/src/controls/filter_pill_node.mbt:304:5")
+    g.gap(.Is(gap), loc="ui/src/controls/filter_pill_node.mbt:305:7") |> ignore
     let by_value = g.keyed_by(choices, fn(c) { c.0 })
     g.each(fn() { by_value.keys() }, fn(v) { v }, fn(slot, v) {
       let v = v.untracked()
@@ -308,8 +308,8 @@ pub fn radio_rows_node(parent : view::View, label : () -> String, choices : () -
         row(r, words, RadioRow::{ item: item, node: r })
       })
       |> ignore
-    }, loc="libs/ui/src/controls/filter_pill_node.mbt:307:7")
-  }, loc="libs/ui/src/controls/filter_pill_node.mbt:303:3")
+    }, loc="ui/src/controls/filter_pill_node.mbt:307:7")
+  }, loc="ui/src/controls/filter_pill_node.mbt:303:3")
 }
 
 ///|
@@ -329,7 +329,7 @@ pub fn chip_tabs_node(parent : view::View, label : () -> String, keys : Array[St
         f(key, chip)
       }
     }
-  }, loc="libs/ui/src/controls/filter_pill_node.mbt:337:3")
+  }, loc="ui/src/controls/filter_pill_node.mbt:337:3")
 }
 
 ///|

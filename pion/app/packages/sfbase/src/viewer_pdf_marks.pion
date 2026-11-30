@@ -4,9 +4,9 @@
 // mbt2pion_commit: 1267d0a8269413bef5ec5b205246d12476296c16
 // toolchain_lock: db399b6d5cf7ba80aa72152a0a8203dac306fba9fbf259e8c86942ceb353bc26
 // source_commit: 6ef00a71b63a0221bab1d9b77220477597aca57e
-// api_map_sha256: none
-// recipes_sha256: 8b2f1dddf765244a1580de51236f5103213c13de9395b80839e1755c882f4295
-// abi-sha256: 86d693974717c962deb07cb53686356ee667b961d6b14236e243951f950a02b7
+// api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
+// recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
+// abi-sha256: 956b4d7b8ef02cbb05a1ea070aae0c44c148bab7e972b29b4f7d3c2eb3082ac5
 
 import "mbt_compat"
 import "pdftext"
@@ -568,18 +568,18 @@ fn Viewer::pdf_doc_notes(self : Viewer) -> DocNotes {
 ///|
 /// Boxes in `b` over a page `page_w()` wide and `tall()` high, each at `rects()`'s place, in `color`.
 fn pdf_rects_node(b : view::View, rects : () -> Array[(Double, Double, Double, Double)], color : () -> Int64, page_w : () -> Double, tall : () -> Double) -> Unit {
-  b.over(.Is(true), loc="apps/mbui/src/sfbase/viewer_pdf_marks.mbt:570:5").presses(.Is(false)) |> ignore
+  b.over(.Is(true), loc="stillfail/src/sfbase/viewer_pdf_marks.mbt:570:5").presses(.Is(false)) |> ignore
   // (one box a rect, by its place in the list: a drag moves the boxes it has, never makes them all again)
   b.each(fn() { mbt_compat::arr_mapi(rects(), fn(k, r) { (k, r) }) }, fn(x) { x.0 }, fn(q, r) {
     q
-    .over(.Is(true), loc="apps/mbui/src/sfbase/viewer_pdf_marks.mbt:577:8")
+    .over(.Is(true), loc="stillfail/src/sfbase/viewer_pdf_marks.mbt:577:8")
     .presses(.Is(false))
-    .offset(.By(fn() { (r.get().1 .0 * page_w(), r.get().1 .1 * tall()) }), loc="apps/mbui/src/sfbase/viewer_pdf_marks.mbt:579:8")
-    .width(.By(fn() { Some((r.get().1 .2 - r.get().1 .0) * page_w()) }), loc="apps/mbui/src/sfbase/viewer_pdf_marks.mbt:580:8")
-    .height(.By(fn() { Some((r.get().1 .3 - r.get().1 .1) * tall()) }), loc="apps/mbui/src/sfbase/viewer_pdf_marks.mbt:581:8")
-    .ground(.By(color), loc="apps/mbui/src/sfbase/viewer_pdf_marks.mbt:582:8")
+    .offset(.By(fn() { (r.get().1 .0 * page_w(), r.get().1 .1 * tall()) }), loc="stillfail/src/sfbase/viewer_pdf_marks.mbt:579:8")
+    .width(.By(fn() { Some((r.get().1 .2 - r.get().1 .0) * page_w()) }), loc="stillfail/src/sfbase/viewer_pdf_marks.mbt:580:8")
+    .height(.By(fn() { Some((r.get().1 .3 - r.get().1 .1) * tall()) }), loc="stillfail/src/sfbase/viewer_pdf_marks.mbt:581:8")
+    .ground(.By(color), loc="stillfail/src/sfbase/viewer_pdf_marks.mbt:582:8")
     |> ignore
-  }, at_once=true, loc="apps/mbui/src/sfbase/viewer_pdf_marks.mbt:572:5")
+  }, at_once=true, loc="stillfail/src/sfbase/viewer_pdf_marks.mbt:572:5")
 }
 
 ///|
@@ -597,7 +597,7 @@ fn pdf_page_marks_node(page : view::View, vw : Viewer, i : Int, count : Int, pag
       }
       out
     }, fn() { sf::alpha(0xF5C518FFL, 0.38) }, page_w, tall)
-  }, loc="apps/mbui/src/sfbase/viewer_pdf_marks.mbt:605:8")
+  }, loc="stillfail/src/sfbase/viewer_pdf_marks.mbt:605:8")
   |> ignore
   // (the note open (written, or opened from the list) a step stronger over its own)
   page.box(fn(b) {
@@ -610,7 +610,7 @@ fn pdf_page_marks_node(page : view::View, vw : Viewer, i : Int, count : Int, pag
       }
       []
     }, fn() { sf::alpha(0xF5A30FFFL, 0.36) }, page_w, tall)
-  }, loc="apps/mbui/src/sfbase/viewer_pdf_marks.mbt:622:8")
+  }, loc="stillfail/src/sfbase/viewer_pdf_marks.mbt:622:8")
   |> ignore
   page.box(fn(b) {
     pdf_rects_node(b, fn() {
@@ -619,7 +619,7 @@ fn pdf_page_marks_node(page : view::View, vw : Viewer, i : Int, count : Int, pag
         Option::None => []
       }
     }, fn() { sf::alpha(sf::theme().p.accent, 0.3) }, page_w, tall)
-  }, loc="apps/mbui/src/sfbase/viewer_pdf_marks.mbt:640:8")
+  }, loc="stillfail/src/sfbase/viewer_pdf_marks.mbt:640:8")
   |> ignore
   page.box(fn(o) {
     // (where a point of this page's node lies: on this page, or past its top or foot on the pages round it)
@@ -708,8 +708,8 @@ fn pdf_page_marks_node(page : view::View, vw : Viewer, i : Int, count : Int, pag
       }
     }
     o
-    .over(.Is(true), loc="apps/mbui/src/sfbase/viewer_pdf_marks.mbt:742:6")
-    .cursor(.Is(Some(.IBeam)), loc="apps/mbui/src/sfbase/viewer_pdf_marks.mbt:743:6")
+    .over(.Is(true), loc="stillfail/src/sfbase/viewer_pdf_marks.mbt:742:6")
+    .cursor(.Is(Some(.IBeam)), loc="stillfail/src/sfbase/viewer_pdf_marks.mbt:743:6")
     .gesture(ui::touch_slop(), tap=fn(_) {
       if m.picked.untracked() is Some(_) {
         m.let_go()
@@ -817,11 +817,11 @@ fn pdf_page_marks_node(page : view::View, vw : Viewer, i : Int, count : Int, pag
           Some((x0 * w, y0 * h, (x1 - x0) * w, (y1 - y0) * h))
         })
         |> ignore
-        sf::pick_bar_node(bar, items, loc="apps/mbui/src/sfbase/viewer_pdf_marks.mbt:863:11") |> ignore
-      }, loc="apps/mbui/src/sfbase/viewer_pdf_marks.mbt:857:15")
+        sf::pick_bar_node(bar, items, loc="stillfail/src/sfbase/viewer_pdf_marks.mbt:863:11") |> ignore
+      }, loc="stillfail/src/sfbase/viewer_pdf_marks.mbt:857:15")
       |> ignore
-    }, loc="apps/mbui/src/sfbase/viewer_pdf_marks.mbt:812:10")
-  }, loc="apps/mbui/src/sfbase/viewer_pdf_marks.mbt:655:8")
+    }, loc="stillfail/src/sfbase/viewer_pdf_marks.mbt:812:10")
+  }, loc="stillfail/src/sfbase/viewer_pdf_marks.mbt:655:8")
   |> ignore
 }
 

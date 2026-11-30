@@ -4,9 +4,9 @@
 // mbt2pion_commit: 1267d0a8269413bef5ec5b205246d12476296c16
 // toolchain_lock: db399b6d5cf7ba80aa72152a0a8203dac306fba9fbf259e8c86942ceb353bc26
 // source_commit: 6ef00a71b63a0221bab1d9b77220477597aca57e
-// api_map_sha256: none
-// recipes_sha256: 8b2f1dddf765244a1580de51236f5103213c13de9395b80839e1755c882f4295
-// abi-sha256: 86d693974717c962deb07cb53686356ee667b961d6b14236e243951f950a02b7
+// api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
+// recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
+// abi-sha256: 956b4d7b8ef02cbb05a1ea070aae0c44c148bab7e972b29b4f7d3c2eb3082ac5
 
 import "hostapi"
 import "mbt_compat"
@@ -214,7 +214,7 @@ pub fn set_update_source(s : Option[UpdateSource]) -> Unit {
         }
         Option::None => ()
       }
-    }, loc="apps/mbui/src/sfbase/updates.mbt:188:35"))
+    }, loc="stillfail/src/sfbase/updates.mbt:188:35"))
   }
 }
 
@@ -560,10 +560,10 @@ pub fn update_first(src : Source) -> Unit {
 /// a check as it is shown again, nothing said unless a newer build is found.
 pub fn update_again(c : ui::Ctx, src : Source) -> Unit {
   let n = update_again_n.v
-  if c.held("update-again/\{n}", true, update_again_ms, later=true, loc="apps/mbui/src/sfbase/updates.mbt:581:8") {
+  if c.held("update-again/\{n}", true, update_again_ms, later=true, loc="stillfail/src/sfbase/updates.mbt:581:8") {
     update_again_n.v = n + 1
     // (the next hour asked for now, not as a later build of this frame happens to come: none may)
-    c.held("update-again/\{n + 1}", true, update_again_ms, later=true, loc="apps/mbui/src/sfbase/updates.mbt:584:7") |> ignore
+    c.held("update-again/\{n + 1}", true, update_again_ms, later=true, loc="stillfail/src/sfbase/updates.mbt:584:7") |> ignore
     c.tell("update-again", fn() { update_check(src, false) })
   }
 }
@@ -607,7 +607,7 @@ pub fn update_stands() -> settings::VersionNow {
     // the bar sweeping), not in other words for the while it takes
     .Checking if update.available.get() is Some(_) => {
       let under = update_stands_of(update_known())
-      { let __mbt_su_b_102 : settings::VersionNow = under; settings::VersionNow::{ newer: __mbt_su_b_102.newer, label: __mbt_su_b_102.label, note: sf::t("android-misc.updates.checking"), going: true, part: Option::None, ready: __mbt_su_b_102.ready, asks: __mbt_su_b_102.asks } }
+      { let __mbt_su_b_1371 : settings::VersionNow = under; settings::VersionNow::{ newer: __mbt_su_b_1371.newer, label: __mbt_su_b_1371.label, note: sf::t("android-misc.updates.checking"), going: true, part: Option::None, ready: __mbt_su_b_1371.ready, asks: __mbt_su_b_1371.asks } }
     }
     now => update_stands_of(now)
   }
@@ -795,13 +795,13 @@ fn update_dialog_body(v : view::View) -> Unit {
         update_newer_node(b)
       } else {
         b.box(fn(col) {
-          sf::style_node(col, fn() { update_body.then(sf::panel_words_in_node(col)) }, loc="apps/mbui/src/sfbase/updates.mbt:852:11")
+          sf::style_node(col, fn() { update_body.then(sf::panel_words_in_node(col)) }, loc="stillfail/src/sfbase/updates.mbt:852:11")
           update_bar(col, fn() { Option::None })
-        }, loc="apps/mbui/src/sfbase/updates.mbt:851:11")
+        }, loc="stillfail/src/sfbase/updates.mbt:851:11")
         |> ignore
       }
-    }, loc="apps/mbui/src/sfbase/updates.mbt:847:7")
-  }, loc="apps/mbui/src/sfbase/updates.mbt:846:5")
+    }, loc="stillfail/src/sfbase/updates.mbt:847:7")
+  }, loc="stillfail/src/sfbase/updates.mbt:846:5")
 }
 
 ///|
@@ -822,18 +822,18 @@ fn update_newer_node(v : view::View) -> Unit {
     out
   }
   v.box(fn(col) {
-    sf::style_node(col, fn() { update_body.then(sf::panel_words_in_node(col)) }, loc="apps/mbui/src/sfbase/updates.mbt:879:5")
+    sf::style_node(col, fn() { update_body.then(sf::panel_words_in_node(col)) }, loc="stillfail/src/sfbase/updates.mbt:879:5")
     // (its first few, by where they stand)
     col.each(fn() {
       let all = news()
       mbt_compat::arr_filter(mbt_compat::arr_mapi(all, fn(i, line) { (i, line) }), fn(x) { x.0 < update_news_most })
-    }, fn(x) { x.0 }, fn(row, x) { sf::words_node(row, fn() { x.get().1 }, fn() { update_news_line }, loc="apps/mbui/src/sfbase/updates.mbt:887:20") |> ignore }, loc="apps/mbui/src/sfbase/updates.mbt:881:9")
+    }, fn(x) { x.0 }, fn(row, x) { sf::words_node(row, fn() { x.get().1 }, fn() { update_news_line }, loc="stillfail/src/sfbase/updates.mbt:887:20") |> ignore }, loc="stillfail/src/sfbase/updates.mbt:881:9")
     col.show(fn() { news().length() > update_news_most }, fn(more) {
-      sf::words_node(more, fn() { sf::t("android-settings.changelog.more", args=[("n", (news().length() - update_news_most).to_string())]) }, fn() { sf::pg_note }, loc="apps/mbui/src/sfbase/updates.mbt:890:7")
+      sf::words_node(more, fn() { sf::t("android-settings.changelog.more", args=[("n", (news().length() - update_news_most).to_string())]) }, fn() { sf::pg_note }, loc="stillfail/src/sfbase/updates.mbt:890:7")
       |> ignore
-    }, loc="apps/mbui/src/sfbase/updates.mbt:889:9")
+    }, loc="stillfail/src/sfbase/updates.mbt:889:9")
     col.box(fn(going) {
-      sf::style_node(going, fn() { update_going }, loc="apps/mbui/src/sfbase/updates.mbt:898:7")
+      sf::style_node(going, fn() { update_going }, loc="stillfail/src/sfbase/updates.mbt:898:7")
       let part = fn() {
         let stands = update_stands()
         if stands.going {
@@ -845,9 +845,9 @@ fn update_newer_node(v : view::View) -> Unit {
         }
       }
       going.box(fn(room) {
-        sf::style_node(room, fn() { update_bar_room }, loc="apps/mbui/src/sfbase/updates.mbt:910:9")
+        sf::style_node(room, fn() { update_bar_room }, loc="stillfail/src/sfbase/updates.mbt:910:9")
         update_bar(room, part)
-      }, loc="apps/mbui/src/sfbase/updates.mbt:909:13")
+      }, loc="stillfail/src/sfbase/updates.mbt:909:13")
       |> ignore
       let said = fn() {
         let stands = update_stands()
@@ -857,11 +857,11 @@ fn update_newer_node(v : view::View) -> Unit {
         }
       }
       going.show(fn() { said() != "" }, fn(w) {
-        sf::words_node(w, said, fn() { if now() is UpdateNow::Failed(_, _) { sf::pg_note_bad } else { sf::pg_note } }, loc="apps/mbui/src/sfbase/updates.mbt:922:9") |> ignore
-      }, loc="apps/mbui/src/sfbase/updates.mbt:921:13")
-    }, loc="apps/mbui/src/sfbase/updates.mbt:897:9")
+        sf::words_node(w, said, fn() { if now() is UpdateNow::Failed(_, _) { sf::pg_note_bad } else { sf::pg_note } }, loc="stillfail/src/sfbase/updates.mbt:922:9") |> ignore
+      }, loc="stillfail/src/sfbase/updates.mbt:921:13")
+    }, loc="stillfail/src/sfbase/updates.mbt:897:9")
     |> ignore
-  }, loc="apps/mbui/src/sfbase/updates.mbt:878:5")
+  }, loc="stillfail/src/sfbase/updates.mbt:878:5")
   |> ignore
 }
 
@@ -869,7 +869,7 @@ fn update_newer_node(v : view::View) -> Unit {
 /// The dialog's bar in `parent`, as wide as it, how far `part` says (None: sweeping), in the accent on the line's ink
 /// (@sf.progress's).
 fn update_bar(parent : view::View, part : () -> Option[Double]) -> Unit {
-  sf::progress_node(parent, part, fn() { ui::tree_theme().line }, fn() { sf::theme().p.accent }, loc="apps/mbui/src/sfbase/updates.mbt:934:3") |> ignore
+  sf::progress_node(parent, part, fn() { ui::tree_theme().line }, fn() { sf::theme().p.accent }, loc="stillfail/src/sfbase/updates.mbt:934:3") |> ignore
 }
 
 ///|
@@ -887,9 +887,9 @@ fn update_dialog_foot(v : view::View, src : Source, close : () -> Unit) -> Unit 
         UpdateNow::Quiet | .Checking | UpdateNow::CouldNot(_) => sf::t("common.cancel")
         _ => sf::t(if going() { "common.close" } else { "desktop.update.later" })
       }
-    }, close, tone=.Ghost, loc="apps/mbui/src/sfbase/updates.mbt:947:5")
+    }, close, tone=.Ghost, loc="stillfail/src/sfbase/updates.mbt:947:5")
     |> ignore
-  }, loc="apps/mbui/src/sfbase/updates.mbt:946:3")
+  }, loc="stillfail/src/sfbase/updates.mbt:946:3")
   // (still.fail cloud asked: its 取消 alone)
   sf::foot_place_node(v, fn() { !((match now() { UpdateNow::Quiet | .Checking => true, _ => false })) }, fn(b) {
     sf::button_node(b, fn() {
@@ -906,9 +906,9 @@ fn update_dialog_foot(v : view::View, src : Source, close : () -> Unit) -> Unit 
         UpdateNow::CouldNot(_) => update_ask_now(src)
         _ => update_go(src)
       }
-    }, tone=.Primary, busy=fn() { !((match now() { .Latest | UpdateNow::CouldNot(_) => true, _ => false })) && (going() || update.checking.get()) }, loc="apps/mbui/src/sfbase/updates.mbt:962:5")
+    }, tone=.Primary, busy=fn() { !((match now() { .Latest | UpdateNow::CouldNot(_) => true, _ => false })) && (going() || update.checking.get()) }, loc="stillfail/src/sfbase/updates.mbt:962:5")
     |> ignore
-  }, loc="apps/mbui/src/sfbase/updates.mbt:961:3")
+  }, loc="stillfail/src/sfbase/updates.mbt:961:3")
 }
 
 ///|
@@ -1035,5 +1035,5 @@ fn __mbt_local_update_again_node_arm_4(__mbt_cap_4_cancel : () -> Unit, __mbt_ca
     update_again_at.v = now + update_again_ms
     __mbt_local_update_again_node_arm_4(__mbt_cap_4_cancel, __mbt_cap_4_src, __mbt_cap_4_stop, __mbt_cap_4_v)
     update_check(__mbt_cap_4_src, false)
-  }, loc="apps/mbui/src/sfbase/updates.mbt:608:18")
+  }, loc="stillfail/src/sfbase/updates.mbt:608:18")
 }

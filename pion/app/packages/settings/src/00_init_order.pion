@@ -4,11 +4,12 @@
 // mbt2pion_commit: 1267d0a8269413bef5ec5b205246d12476296c16
 // toolchain_lock: db399b6d5cf7ba80aa72152a0a8203dac306fba9fbf259e8c86942ceb353bc26
 // source_commit: 6ef00a71b63a0221bab1d9b77220477597aca57e
-// api_map_sha256: none
-// recipes_sha256: 8b2f1dddf765244a1580de51236f5103213c13de9395b80839e1755c882f4295
-// abi-sha256: dc7cb2aeb3e07f42ad0319fef6abfabd143c931d9ff697a9f681880be8cf9b42
+// api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
+// recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
+// abi-sha256: e27415a2e2de00d373d92c7bda55b5af541e20844cd6afda3f010a1cbc66cabc
 
 import "mbt_compat"
+import "paint"
 import "sf"
 import "signals"
 import "ui"
@@ -1106,7 +1107,7 @@ let zh_tw_packed : String = "android-chat.new.machine.all\u{1f}全部\u{1e}andro
 pub let vault_kinds : Array[String] = ["token", "ssh_key", "login", "file"]
 
 // origin: vault.mbt:14:5:44:44
-pub let vault_item_kinds : Array[String] = ({ let __mbt_sp_63 : Array[String] = []; let __mbt_sps_65 : Array[String] = vault_kinds; for __mbt_spe_64 in __mbt_sps_65 { __mbt_sp_63.push(__mbt_spe_64) }; __mbt_sp_63.push("browser"); __mbt_sp_63 })
+pub let vault_item_kinds : Array[String] = ({ let __mbt_sp_127 : Array[String] = []; let __mbt_sps_129 : Array[String] = vault_kinds; for __mbt_spe_128 in __mbt_sps_129 { __mbt_sp_127.push(__mbt_spe_128) }; __mbt_sp_127.push("browser"); __mbt_sp_127 })
 
 // origin: vault.mbt:73:5:40:40
 pub let vault_scopes : Array[String] = ["once", "hour", "chat"]
@@ -1117,104 +1118,128 @@ pub let vault_lasts : Array[String] = ["default", "once", "hour", "chat"]
 // origin: vault_ask.mbt:122:1:42:42
 let ask_describe_words : ui::TextStyle = ui::text_style(size=.Ui, leading=.L5, color=.Fg, w=.Full)
 
-// origin: vault_ask.mbt:128:1:37:37
-let ask_describe_part : ui::Style = ui::css("w=Full gap=S0_5 pt=S3")
-
-// origin: vault_ask.mbt:164:1:50:50
+// origin: vault_ask.mbt:158:1:50:50
 let vault_picked : sf::LiveMap[String, String] = sf::LiveMap::new()
 
-// origin: vault_ask.mbt:169:1:56:56
+// origin: vault_ask.mbt:163:1:56:56
 let vault_timeout_minutes : sf::LiveMap[String, Int] = sf::LiveMap::new()
 
-// origin: vault_ask.mbt:173:1:39:39
+// origin: vault_ask.mbt:167:1:39:39
 let vault_timeout_panel : ui::Style = ui::css("w=Full gap=S4")
 
-// origin: vault_ask.mbt:178:1:49:49
+// origin: vault_ask.mbt:172:1:49:49
 let vault_pending : sf::LiveMap[String, Bool] = sf::LiveMap::new()
 
-// origin: vault_ask.mbt:183:1:52:52
+// origin: vault_ask.mbt:177:1:52:52
 let vault_typed : sf::LiveMap[String, ui::Field] = sf::LiveMap::new()
 
-// origin: vault_ask.mbt:188:1:59:59
+// origin: vault_ask.mbt:182:1:59:59
 let vault_files : sf::LiveMap[String, (String, String)] = sf::LiveMap::new()
 
-// origin: vault_ask.mbt:208:1:61:61
+// origin: vault_ask.mbt:202:1:61:61
 let vault_browse_picked : sf::LiveMap[String, BrowsePick] = sf::LiveMap::new()
 
-// origin: vault_ask.mbt:212:1:35:47
+// origin: vault_ask.mbt:206:1:35:47
 let vault_browse_seq : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
 
-// origin: vault_ask.mbt:216:1:73:73
+// origin: vault_ask.mbt:210:1:73:73
 let vault_target_picked : sf::LiveMap[String, (String, String, Bool)] = sf::LiveMap::new()
 
-// origin: vault_ask.mbt:486:1:35:35
+// origin: vault_ask.mbt:480:1:35:35
 let ask_command : ui::TextStyle = ui::text_style(size=.Caption, leading=.L4_75, color=.Muted, wrap=false, max_lines=1, w=.Full)
 
-// origin: vault_ask.mbt:491:1:29:29
+// origin: vault_ask.mbt:485:1:29:29
 let ask_typed : ui::Style = ui::css("w=Full gap=S2")
 
-// origin: vault_ask.mbt:496:1:28:28
+// origin: vault_ask.mbt:490:1:28:28
 let ask_file : ui::Style = ui::css("row w=Full gap=S2 align=ACenter")
 
-// origin: vault_ask.mbt:500:1:37:37
+// origin: vault_ask.mbt:494:1:37:37
 let ask_file_name : ui::TextStyle = ui::text_style(size=.Ui, leading=.L5, color=.Fg, wrap=false, w=.Cut)
 
-// origin: vault_ask.mbt:505:1:28:28
+// origin: vault_ask.mbt:499:1:28:28
 let ask_over : ui::Style = ui::css("row mb=S2")
 
-// origin: vault_ask.mbt:643:1:38:38
+// origin: vault_ask.mbt:637:1:38:38
 let vault_browse_panel : ui::Style = ui::css("w=Full gap=S3")
 
-// origin: vault_ask.mbt:647:1:38:38
+// origin: vault_ask.mbt:641:1:38:38
 let vault_browse_group : ui::Style = ui::css("w=Full gap=S1")
 
-// origin: vault_ask.mbt:651:1:37:37
+// origin: vault_ask.mbt:645:1:37:37
 let vault_browse_head : ui::Style = ui::css("row w=Full gap=S2 align=ACenter min_h=S11")
 
-// origin: vault_ask.mbt:655:1:44:44
+// origin: vault_ask.mbt:649:1:44:44
 let vault_browse_ws_name : ui::TextStyle = ui::text_style(size=.Ui, leading=.L5, weight=.Medium, color=.Fg, w=sf::grow)
 
-// origin: vault_ask.mbt:659:1:45:45
+// origin: vault_ask.mbt:653:1:45:45
 let vault_browse_ws_count : ui::TextStyle = ui::text_style(size=.Ui, leading=.L5, color=.Muted, wrap=false)
 
-// origin: vault_ask.mbt:663:1:38:38
+// origin: vault_ask.mbt:657:1:38:38
 let vault_browse_items : ui::Style = ui::css("w=Full pl=S6 gap=S0_5")
 
-// origin: vault_ask.mbt:891:1:34:34
+// origin: vault_ask.mbt:885:1:34:34
 let ask_ended_past : ui::Style = sf::ask_ended_past
 
-// origin: vault_ask.mbt:895:1:32:32
+// origin: vault_ask.mbt:889:1:32:32
 let ask_ended_at : ui::Style = sf::ask_ended_at
 
-// origin: vault_ask_node.mbt:799:1:51:51
+// origin: vault_ask_node.mbt:862:1:51:51
 let vault_oauth_lines : Array[(String, String)] = [("search", "read"), ("send", "write"), ("shield-check", "kept")]
 
-// origin: vault_ask_node.mbt:804:1:36:36
+// origin: vault_ask_node.mbt:867:1:36:36
 let vault_oauth_head : ui::Style = ui::css("row w=Full gap=S3 align=AStart")
 
-// origin: vault_ask_node.mbt:809:1:33:33
+// origin: vault_ask_node.mbt:872:1:33:33
 let vault_oauth_mark : Double = 28.0
 
-// origin: vault_ask_node.mbt:814:1:37:37
+// origin: vault_ask_node.mbt:877:1:37:37
 let vault_oauth_words : ui::Style = ui::style(w=sf::grow, gap=.S0_5)
 
-// origin: vault_ask_node.mbt:819:1:41:41
+// origin: vault_ask_node.mbt:882:1:41:41
 let vault_oauth_title : ui::TextStyle = ui::text_style(size=.Ui, leading=.L5, color=.Fg, weight=.Semibold, w=.Full)
 
-// origin: vault_ask_node.mbt:824:1:37:37
+// origin: vault_ask_node.mbt:887:1:37:37
 let vault_oauth_gives : ui::Style = ui::css("w=Full gap=S1 pt=S1")
 
-// origin: vault_ask_node.mbt:829:1:36:36
+// origin: vault_ask_node.mbt:892:1:36:36
 let vault_oauth_give : ui::Style = ui::css("row w=Full gap=S2 align=AStart")
 
-// origin: vault_ask_node.mbt:834:1:41:41
+// origin: vault_ask_node.mbt:897:1:41:41
 let vault_oauth_give_icon : ui::Style = ui::css("h=S5 align=ACenter justify=JCenter")
 
-// origin: vault_ask_node.mbt:839:1:34:34
+// origin: vault_ask_node.mbt:902:1:34:34
 let vault_oauth_glyph : Double = 14.0
 
-// origin: vault_ask_node.mbt:844:1:46:46
+// origin: vault_ask_node.mbt:907:1:46:46
 let vault_oauth_give_words : ui::TextStyle = ui::text_style(size=.Caption, leading=.L5, color=.Fg, w=.Full)
+
+// origin: vault_ask_node.mbt:973:1:35:35
+let vault_head_wrap : ui::Style = ui::css("row w=Full gap=S2 align=AStart")
+
+// origin: vault_ask_node.mbt:978:1:36:36
+let vault_head_title : ui::Style = ui::style(w=sf::grow)
+
+// origin: vault_ask_node.mbt:983:1:35:35
+let vault_dismiss_side : Double = 28.0
+
+// origin: vault_ask_node.mbt:986:1:33:33
+let vault_dismiss_mt : Double = paint::capsule_in(sf::card_corner, vault_dismiss_side) - 18.0
+
+// origin: vault_ask_node.mbt:989:1:33:33
+let vault_dismiss_mr : Double = paint::capsule_in(sf::card_corner, vault_dismiss_side) - sf::card_pad
+
+// origin: vault_ask_node.mbt:993:1:39:39
+let vault_dismiss_style : ui::Style = ui::css("w=S7 h=S7 radius=Full align=ACenter justify=JCenter hovered{bg=Hover}").then(ui::style(mt=sf::room_of(vault_dismiss_mt), mr=sf::room_of(vault_dismiss_mr)))
+
+// origin: vault_ask_node.mbt:999:1:37:37
+let vault_dismiss_lit : ui::Style = vault_dismiss_style.then(ui::css("bg=Hover"))
+
+// origin: vault_ask_node.mbt:1004:1:39:39
+let vault_pass_hero : ui::TextStyle = ui::text_style(size=.Title, leading=.L6, color=.Fg, weight=.Semibold, w=.Full)
+
+// origin: vault_ask_node.mbt:1009:1:42:42
+let vault_describe_section : ui::Style = ui::css("w=Full gap=S0_5")
 
 // origin: vault_more.mbt:21:5:27:27
 pub let file_most : Int = 64 * 1024
