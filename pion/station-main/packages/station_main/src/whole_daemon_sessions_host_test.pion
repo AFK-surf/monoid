@@ -1434,6 +1434,7 @@ test "w3-a2-r5: CodexSharedHost multi-cwd sharing, exact OS birth, cancelOpen ID
   let e_a = CodexThreadEntry::{
     actor_key: "chat:cx-a",
     actor_instance_id: 11,
+    generation: 11,
     thread_id: "thr-a",
     runtime_turn_id: Some("rt-turn-a"),
     busy: true,
@@ -1443,6 +1444,7 @@ test "w3-a2-r5: CodexSharedHost multi-cwd sharing, exact OS birth, cancelOpen ID
   let e_b = CodexThreadEntry::{
     actor_key: "chat:cx-b",
     actor_instance_id: 12,
+    generation: 12,
     thread_id: "thr-b",
     runtime_turn_id: Some("rt-turn-b"),
     busy: true,

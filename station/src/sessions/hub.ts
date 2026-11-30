@@ -284,8 +284,10 @@ const atomicIo: AtomicWriteIo = { open, rename, rm };
 /// over it. Whatever fails, the temporary file is removed and `file` is left as it was (absent or its old content).
 export async function writeFileAtomic(file: string, text: string, io: AtomicWriteIo = atomicIo): Promise<void> {
   const tmp = `${file}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
+  let created = false;
   try {
     const handle = await io.open(tmp, fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL, 0o600);
+    created = true;
     try {
       await handle.writeFile(text);
       await handle.sync();
@@ -294,7 +296,7 @@ export async function writeFileAtomic(file: string, text: string, io: AtomicWrit
     }
     await io.rename(tmp, file);
   } catch (error) {
-    await io.rm(tmp, { force: true }).catch(() => {});
+    if (created) await io.rm(tmp, { force: true }).catch(() => {});
     throw error;
   }
 }

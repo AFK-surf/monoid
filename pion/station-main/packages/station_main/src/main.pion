@@ -1342,13 +1342,19 @@ fn main(world : World) -> Unit {
     return
   }
   if argv.length() == 2 && argv[1] == "--smoke-sessions-host-sqlite" {
-    let r7_dir = nodepath::join("/", [smoke_tmp_root(), "stillfail-r7-smoke-" + host_shim::pid().to_string()])
-    let _ = station_sys::mkdir_p(r7_dir)
+    let r7_dir = nodepath::join(
+      "/",
+      [smoke_tmp_root(), "stillfail-r7-smoke-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()],
+    )
+    if !station_sys::mkdir_exclusive(r7_dir) {
+      let _ = host_shim::write_stderr_line("smoke-sessions-host-sqlite (r7): failed to exclusively create " + r7_dir)
+      host_shim::exit_process(1)
+    }
     let r7 = match smoke_sessions_host_r7_sqlite(r7_dir) {
       Ok(_) => smoke_sessions_host_r8_kept_sends(r7_dir)
       Err(e) => Err(e)
     }
-    // (whatever a failed step left behind goes too)
+    // (whatever a failed step left behind goes too; only our exclusively created dir is ever removed)
     smoke_remove_tree(r7_dir, 0)
     let left = station_sys::lstat_raw(r7_dir) is Some(_)
     match r7 {

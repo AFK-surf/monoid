@@ -751,11 +751,13 @@ fn key_part_has_hash_suffix(part : String) -> Bool {
 /// Whether a Codex runner found on disk (`codex-<key_part(id)>`, no profile in its record) can only be the policy
 /// profile's, before it is taken up without a snapshot naming it:
 /// 1. no other configured profile has the same `key_part` (its file name would be the same);
-/// 2. `key_part` returns a safe id as it is and a cleaned one as `<clean>-<10 hex>`, so the two codings overlap
-///    exactly on names ending `-<10 hex>`: a policy id whose `key_part` ends so (cleaned, or literally so) names a file
-///    another, unconfigured id may have made. It is taken up only with positive evidence (a snapshot that named this
-///    runner, `wanted_runner_id`, or a `/homes/<id>/` path in the runner's args); otherwise refused (fail-closed: a
-///    new runner is started). Ids not ending `-<10 hex>` (`default`, `work`, `prof-1`) are never refused by (2).
+/// 2. `key_part` returns a safe id (`<= 24` chars) as it is and a cleaned/long id as `<clean(<=24)>-<10 hex>`.
+///    So an uncleaned safe id (`<= 24` chars) can overlap a cleaned id's encoding ONLY when `own.length() <= 24`
+///    AND `own` ends in `-<10 hex>`: a long id (`> 24` chars, e.g. a 25-char safe id -> 35-char `<24>-<10 hex>`)
+///    never collides with any uncleaned safe id (and configured collisions were already rejected by (1)), so Node's
+///    normal `codex app-server` (which passes `CODEX_HOME` in env, not argv) is adopted cleanly on cold sweep.
+///    Short overlapping names (`own.length() <= 24` ending `-<10 hex>`) require positive evidence (`wanted_runner_id`
+///    or `/homes/<id>/` in args); otherwise refused fail-closed.
 pub fn codex_profile_disk_identity_unambiguous(
   profile_ids : Array[String],
   policy_profile_id : String,
@@ -772,7 +774,7 @@ pub fn codex_profile_disk_identity_unambiguous(
       return false
     }
   }
-  if !key_part_has_hash_suffix(own) {
+  if own.length() > 24 || !key_part_has_hash_suffix(own) {
     return true
   }
   if wanted_runner_id.length() > 0 && dr.id == wanted_runner_id {
@@ -3077,6 +3079,9 @@ pub struct RegisteredRunnerMeta {
 pub struct CodexThreadEntry {
   pub actor_key : String
   pub actor_instance_id : Int
+  /// Strictly increasing per-open generation (1:1 with Node `mb-actor.ts` `nextGeneration()`): reopening the same
+  /// actor always yields a fresh generation so stale events from a closed open never pass the worker's `is_current`.
+  pub generation : Int
   pub mut thread_id : String
   pub mut runtime_turn_id : Option[String]
   pub mut busy : Bool
@@ -3490,6 +3495,7 @@ pub struct WholeSessionsHostBridge {
   /// The most of a claimed `handover.json` read before it is set aside as `.oversized` (`HANDOVER_MAX_BYTES`).
   pub mut handover_max_bytes : Int64
   claimed_runner_ids : Map[String, Bool]
+  mut next_open_generation : Int
   mut next_runner_spawn_local : Int64
   told_callbacks : Map[Int, () -> Unit]
   mut next_told_id : Int
@@ -3582,6 +3588,7 @@ pub fn WholeSessionsHostBridge::new(
     turn_settled: fn(_k : String) -> Result[Bool, String] { Err("store not wired") },
     handover_max_bytes: station_sessions_host::HANDOVER_MAX_BYTES,
     claimed_runner_ids: Map::new(),
+    next_open_generation: 0,
     next_runner_spawn_local: 100L,
     told_callbacks: Map::new(),
     next_told_id: 0,
@@ -9174,6 +9181,7 @@ fn WholeSessionsHostBridge::attach_hosted_runner_socket(
     (Some(bundle), Some(a)) => (bundle, a)
     _ => return Err(station_sessions_host::RpcError::simple("actor unavailable after runner ready"))
   }
+  let open_gen = self.alloc_open_generation()
   let mut is_busy = false
   let mut disposed = false
   let mut req_seq = 0
@@ -9402,7 +9410,7 @@ fn WholeSessionsHostBridge::attach_hosted_runner_socket(
           batch.threads,
           fn(th_id : String, bn : Int) -> Option[Bool] {
             if active_rsid.length() == 0 || th_id.length() == 0 || th_id == active_rsid {
-              Some(b.actors.post_routed(actor_key, proc_n_ref[0], bn, actor.instance_id, None))
+              Some(b.actors.post_routed(actor_key, proc_n_ref[0], bn, open_gen, None))
             } else {
               None
             }
@@ -9452,7 +9460,7 @@ fn WholeSessionsHostBridge::attach_hosted_runner_socket(
   let router_opt = if is_codex {
     None
   } else {
-    Some(station_sessions_host::make_actors_batch_router(b.actors, actor_key, actor.instance_id))
+    Some(station_sessions_host::make_actors_batch_router(b.actors, actor_key, open_gen))
   }
   let proc = b.agents.new_process(socket, runtime_str, cbs, router=router_opt, turn=init_turn, live=init_live)
   proc_n_ref[0] = proc.n
@@ -9718,7 +9726,7 @@ fn WholeSessionsHostBridge::attach_hosted_runner_socket(
   Ok(
     base_codec::json_obj([
       ("handle", base_codec::json_int(h)),
-      ("generation", base_codec::json_int(actor.instance_id)),
+      ("generation", base_codec::json_int(open_gen)),
       ("runtime", base_codec::json_str(runtime_str)),
     ]),
   )
@@ -11698,6 +11706,13 @@ fn WholeSessionsHostBridge::drop_settled_codex_thread(
   let _ = b.agents.post_codex_drop(h.proc_n, tid)
 }
 
+/// Allocate a strictly increasing per-open generation (1:1 with Node `mb-actor.ts` `nextGeneration()`): reopening the
+/// same actor always gets a fresh generation so late events from a prior open never pass the worker's `is_current`.
+fn WholeSessionsHostBridge::alloc_open_generation(self : WholeSessionsHostBridge) -> Int {
+  self.next_open_generation = self.next_open_generation + 1
+  self.next_open_generation
+}
+
 /// A thread whose batch its actor channel refused (`post_routed == false`). The session's open turn is ended first,
 /// in SQLite (`end_undelivered_turn`: `ended_at` set, `running = 0`), and its actor told the turn failed under the
 /// generation its open returned (the actor's own `cutOffByRestart` does nothing while it holds a turn). Only once
@@ -11716,6 +11731,11 @@ fn WholeSessionsHostBridge::fail_undelivered_codex_thread(
     None => return
   }
   let key = entry.actor_key
+  // Already quarantined: keep its route and pinned `turn_from` untouched until `repair_quarantined_session` settles
+  // both sides and lifts quarantine.
+  if self.recovery_quarantined.contains(key) {
+    return
+  }
   match (self.end_undelivered_turn)(key) {
     Err(e) => {
       self.quarantine_session(key, "undelivered codex batch and its turn could not be ended: " + e)
@@ -11723,7 +11743,7 @@ fn WholeSessionsHostBridge::fail_undelivered_codex_thread(
     }
     Ok(_) => ()
   }
-  if !post_undelivered_turn_ended(b, key, entry.actor_instance_id) {
+  if !post_undelivered_turn_ended(b, key, entry.generation) {
     self.quarantine_session(key, "undelivered codex batch: its actor did not take the turn's end")
     return
   }
@@ -11754,14 +11774,18 @@ pub fn WholeSessionsHostBridge::quarantined_why(self : WholeSessionsHostBridge, 
 }
 
 /// Repair a quarantined session, leaving the quarantine only once BOTH sides are settled, never on a bare `Ok`:
-/// 1. SQLite: `end_undelivered_turn` ends its open turns and clears `running` in one transaction, and
-///    `turn_settled` reads back that no turn of it is open and `running = 0`;
-/// 2. its actor: a Codex thread still mounted for it is told the turn failed under its open's generation, and the
-///    actor channel must take it (`post_event == true`);
-/// 3. `cut_off` (`cutOffByRestart`, queued behind that event on the actor's serial queue) answers `Ok`.
-/// Only then is the thread let go of (`forget`, `codexDrop`), the session leaves the quarantine and `on_repaired`
-/// runs (its waiting deliveries are kicked). Any step failing keeps it quarantined, its route and `turn_from` held.
-/// One attempt per session at a time.
+/// - When a Codex thread is still mounted for `skey` (quarantined by an undelivered Codex batch):
+///   1. SQLite: `end_undelivered_turn` ends its open turns and clears `running` in one transaction, and
+///      `turn_settled` reads back that no turn of it is open and `running = 0`;
+///   2. its actor: told the turn failed under its open's `entry.generation`, and the actor channel must take it;
+///   3. `cut_off` (`cutOffByRestart`, queued behind that event on the actor's serial queue) answers `Ok`.
+/// - When no Codex thread is mounted (non-Codex cold/crash recovery whose `cutOffByRestart` failed on startup):
+///   1. do NOT overwrite the turn with Codex's undelivered-batch failure; run `cut_off` (`cutOffByRestart`) first so
+///      the worker writes the real restart-interrupted outcome and user notice;
+///   2. on `Ok(_)`, read back `turn_settled(skey)` == `Ok(true)` (open turns == 0 and `running == 0`), so a no-op
+///      `cutOffByRestart` while an actor still holds a turn NEVER lifts quarantine.
+/// Only once settled is any mounted thread dropped (`forget`, `codexDrop`), the session leaves quarantine, and
+/// `on_repaired` runs (its waiting deliveries are kicked). One attempt per session at a time.
 pub fn WholeSessionsHostBridge::repair_quarantined_session(
   self : WholeSessionsHostBridge,
   skey : String,
@@ -11774,35 +11798,37 @@ pub fn WholeSessionsHostBridge::repair_quarantined_session(
   let still = fn(why : String) -> Unit {
     (self.log_sink)("[sessions-host] session " + skey + " still quarantined: " + why)
   }
-  match (self.end_undelivered_turn)(skey) {
-    Err(e) => {
-      still("its turn could not be ended in SQLite: " + e)
-      return
-    }
-    Ok(_) => ()
-  }
-  match (self.turn_settled)(skey) {
-    Ok(true) => ()
-    Ok(false) => {
-      still("SQLite still holds an open turn or running = 1")
-      return
-    }
-    Err(e) => {
-      still("its SQLite state could not be read: " + e)
-      return
-    }
-  }
   let mounted = self.lookup_codex_host_and_thread(skey)
   match mounted {
-    Some((_, entry)) => match self.bundle {
-      Some(b) =>
-      if !post_undelivered_turn_ended(b, skey, entry.actor_instance_id) {
-        still("its actor did not take the turn's end")
-        return
+    Some((_, entry)) => {
+      match (self.end_undelivered_turn)(skey) {
+        Err(e) => {
+          still("its turn could not be ended in SQLite: " + e)
+          return
+        }
+        Ok(_) => ()
       }
-      None => {
-        still("no sessions worker to tell its actor")
-        return
+      match (self.turn_settled)(skey) {
+        Ok(true) => ()
+        Ok(false) => {
+          still("SQLite still holds an open turn or running = 1")
+          return
+        }
+        Err(e) => {
+          still("its SQLite state could not be read: " + e)
+          return
+        }
+      }
+      match self.bundle {
+        Some(b) =>
+        if !post_undelivered_turn_ended(b, skey, entry.generation) {
+          still("its actor did not take the turn's end")
+          return
+        }
+        None => {
+          still("no sessions worker to tell its actor")
+          return
+        }
       }
     }
     None => ()
@@ -11812,6 +11838,17 @@ pub fn WholeSessionsHostBridge::repair_quarantined_session(
     let _ = self.recovery_repairing.remove(skey)
     match r {
       Ok(_) => {
+        match (self.turn_settled)(skey) {
+          Ok(true) => ()
+          Ok(false) => {
+            still("cutOffByRestart returned Ok but SQLite still holds an open turn or running = 1")
+            return
+          }
+          Err(e) => {
+            still("its SQLite state could not be read after cutOffByRestart: " + e)
+            return
+          }
+        }
         match (mounted, self.bundle) {
           (Some((h, entry)), Some(b)) => self.drop_settled_codex_thread(b, h, entry.thread_id, skey)
           _ => ()
@@ -12117,10 +12154,15 @@ pub fn WholeSessionsHostBridge::adopt_or_create_codex_shared_host_with(
               }
             }
           }
-          // Route each thread's batch to its actor first; a thread whose actor channel refuses it is let go of
-          // (or quarantined) and its session recovered alone, and NOTHING of this batch is acknowledged.
+          // Route each thread's batch to its actor first; an already-quarantined session stays refused (so a later
+          // `turnEnded` for that thread can never clear its pinned `turn_from`), and any newly refused thread is
+          // settled/quarantined while NOTHING of this batch is acknowledged.
           let routing = h.route_thread_batches(batch.threads, fn(_tid : String, bn : Int, entry : CodexThreadEntry) -> Bool {
-            b.actors.post_routed(entry.actor_key, h.proc_n, bn, entry.actor_instance_id, None)
+            if self.recovery_quarantined.contains(entry.actor_key) {
+              false
+            } else {
+              b.actors.post_routed(entry.actor_key, h.proc_n, bn, entry.generation, None)
+            }
           })
           // Only then each thread's turn from the worker's own thread events (a normal `turn/started` /
           // `turn/completed` arrives there, never in `lines`): a refused thread keeps its `turn_from` pinned, so a
@@ -12336,9 +12378,11 @@ pub fn WholeSessionsHostBridge::mount_codex_thread_on_host_with(
     base_codec::Json::Obj(_) => init_live
     _ => base_codec::json_obj([("open", base_codec::json_arr([])), ("phase", base_codec::json_null())])
   }
+  let open_gen = self.alloc_open_generation()
   let entry = CodexThreadEntry::{
     actor_key: actor_key,
     actor_instance_id: actor.instance_id,
+    generation: open_gen,
     thread_id: runtime_sid,
     runtime_turn_id: init_turn_id,
     busy: init_busy,
@@ -12357,7 +12401,7 @@ pub fn WholeSessionsHostBridge::mount_codex_thread_on_host_with(
   let mut thread_state : HandshakeState = if fresh_open { HandshakeState::WaitOpen } else { HandshakeState::Ready }
   let mut settled = !fresh_open
   let pending_prompts : Array[(String, (Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit)] = []
-  let hs_key = host.proc_n * 100000 + actor.instance_id
+  let hs_key = host.proc_n * 100000 + entry.generation
   let notify_settled = fn(res : Result[Unit, String]) -> Unit {
     if settled {
       return
@@ -12626,9 +12670,10 @@ pub fn WholeSessionsHostBridge::mount_codex_thread_on_host_with(
   Ok(
     base_codec::json_obj([
       ("handle", base_codec::json_int(h)),
-      // The actor matches every routed batch and event against this generation (`is_current`): the same
-      // `actor.instance_id` the batches and a compensating `turnEnded` carry (`entry.actor_instance_id`).
-      ("generation", base_codec::json_int(entry.actor_instance_id)),
+      // The actor matches every routed batch and event against this per-open generation (`is_current`): each open
+      // allocates a fresh strictly increasing generation (`entry.generation`, 1:1 with Node `mb-actor.ts`), carried
+      // on both routed batches and compensating `turnEnded` events.
+      ("generation", base_codec::json_int(entry.generation)),
       ("runtime", base_codec::json_str("codex")),
       ("id", base_codec::json_str(entry.thread_id)),
       ("proc", base_codec::json_int(host.proc_n)),

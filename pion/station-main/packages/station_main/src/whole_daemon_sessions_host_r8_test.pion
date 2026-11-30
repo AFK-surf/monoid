@@ -28,7 +28,7 @@ fn r8_runner(id : String, args : Array[String]) -> station_drivers::RunnerInfo {
   station_drivers::RunnerInfo::{ ..r6_runner(id), args: args }
 }
 
-test "w3-a2-r8: a codex open answers the generation its batches and compensating turnEnded carry" {
+test "w3-a2-r8: a codex open answers a fresh per-open generation its batches and compensating turnEnded carry" {
   let wire = r6_wire()
   let (bridge, b) = r6_bridge(wire)
   bridge.end_undelivered_turn = fn(_k : String) -> Result[Int, String] { Ok(1) }
@@ -43,11 +43,12 @@ test "w3-a2-r8: a codex open answers the generation its batches and compensating
     Err(e) => panic(e.message)
   }
   // The worker's `actor_run_agent` reads these two (a missing generation was 0, never `is_current`).
-  r8_assert(r8_int(opened, "generation") == actor.instance_id, "open answers generation == actor.instance_id")
+  let gen1 = r8_int(opened, "generation")
+  r8_assert(gen1 > 0, "open answers positive generation")
   r8_assert(sh_json_str(opened, "runtime") == "codex", "open answers runtime codex")
   // A routed batch carries that same generation, and so does the compensating turnEnded of a refused one.
   b.agents.on_frame(r6_lines_frame(host.proc_n, 100L, "thr-1", r6_thread_events("turn/started", "{\"threadId\":\"thr-1\",\"turn\":{\"id\":\"a\"}}", 40L, 100L), 1))
-  let gen_field = "\"generation\":" + actor.instance_id.to_string()
+  let gen_field = "\"generation\":" + gen1.to_string()
   r8_assert(r6_count(wire.lines, "{\"routed\":") == 1 && r6_count(wire.lines, gen_field) >= 1, "batch routed under the open's generation")
   wire.refuse = fn(l : String) -> Bool { l.starts_with("{\"routed\":") }
   b.agents.on_frame(r6_lines_frame(host.proc_n, 200L, "thr-1", r6_thread_events("turn/completed", "{\"threadId\":\"thr-1\",\"turn\":{\"id\":\"a\",\"status\":\"completed\"}}", 150L, 200L), 2))
@@ -59,6 +60,15 @@ test "w3-a2-r8: a codex open answers the generation its batches and compensating
   }
   r8_assert(told == 1, "the compensating turnEnded names the open's generation")
   r8_assert(!host.threads.contains("thr-1") && !bridge.recovery_quarantined.contains("chat:cx-1"), "both sides settled: dropped")
+  // Reopening the SAME actor allocates a strictly newer generation (1:1 with Node `mb-actor.ts` `nextGeneration()`),
+  // so stale events from open #1 cannot pass the worker's `is_current`.
+  wire.refuse = fn(_l : String) -> Bool { false }
+  let opened2 = match r6_mount(bridge, host, "chat:cx-1", "thr-1b", false) {
+    Ok(j) => j
+    Err(e) => panic(e.message)
+  }
+  let gen2 = r8_int(opened2, "generation")
+  r8_assert(gen2 > gen1, "second open on same actor allocates strictly greater generation (" + gen1.to_string() + " -> " + gen2.to_string() + ")")
 }
 
 test "w3-a2-r8: a compensating turnEnded the actor channel refuses keeps the route and quarantines the session" {
@@ -104,6 +114,10 @@ test "w3-a2-r8: a refused batch's turnEnded never lets another thread's batch mo
   b.agents.on_frame(r6_lines_frame(host.proc_n, 600L, "thr-2", r6_thread_events("turn/started", "{\"threadId\":\"thr-2\",\"turn\":{\"id\":\"b\"}}", 550L, 600L), 3))
   r8_assert(r6_count(wire.lines, "\"chat:cx-2\"") >= 1 && host.read_to == 600L, "thread 2 delivered")
   r8_assert(host.keep == 40L, "shared keep not moved past thread 1's unsettled batch (got " + host.keep.to_string() + ")")
+  // Even if another `turnEnded` batch arrives for the ALREADY-quarantined thread 1 while the wire is healthy,
+  // it stays refused and NEVER clears thread 1's pinned `turn_from` or moves `keep`.
+  b.agents.on_frame(r6_lines_frame(host.proc_n, 640L, "thr-1", r6_thread_events("turn/completed", "{\"threadId\":\"thr-1\",\"turn\":{\"id\":\"a\",\"status\":\"completed\"}}", 620L, 640L), 4))
+  r8_assert(host.threads.contains("thr-1") && host.turn_from.get("thr-1") == Some(40L) && host.keep == 40L, "later turnEnded on quarantined thread never unpins keep")
   // Repair: every side must settle before the quarantine is lifted.
   let kicked : Array[String] = []
   let cut_offs : Array[(Result[base_codec::Json, String]) -> Unit] = []
@@ -138,7 +152,7 @@ test "w3-a2-r8: a refused batch's turnEnded never lets another thread's batch mo
   (cut_offs[1])(Ok(base_codec::json_null()))
   r8_assert(!bridge.recovery_quarantined.contains("chat:cx-1") && kicked == ["chat:cx-1"], "repaired and kicked")
   r8_assert(!host.threads.contains("thr-1") && !host.turn_from.contains("thr-1") && r6_count(wire.lines, "\"codexDrop\"") == 1, "settled thread dropped")
-  b.agents.on_frame(r6_lines_frame(host.proc_n, 700L, "thr-2", r6_thread_events("item/started", "{\"threadId\":\"thr-2\",\"item\":{\"type\":\"agentMessage\",\"id\":\"m\"}}", 650L, 700L), 4))
+  b.agents.on_frame(r6_lines_frame(host.proc_n, 700L, "thr-2", r6_thread_events("item/started", "{\"threadId\":\"thr-2\",\"item\":{\"type\":\"agentMessage\",\"id\":\"m\"}}", 650L, 700L), 5))
   r8_assert(host.keep == 550L, "keep now held only by thread 2's turn (got " + host.keep.to_string() + ")")
 }
 
@@ -160,9 +174,50 @@ test "w3-a2-r8: a disk runner's file name is a profile's only when no other codi
   // Ordinary ids are never in the overlap.
   r8_assert(codex_profile_disk_identity_unambiguous(["prof-a", "work"], "prof-a", r8_runner("codex-prof-a", ["app-server"]), ""), "prof-a taken up")
   r8_assert(codex_profile_disk_identity_unambiguous(["default"], "default", r8_runner("codex-default", []), ""), "default taken up")
-  // A literal id that happens to end `-<10 hex>` is in the overlap too (refused without evidence, a new runner).
+  // A literal id that happens to end `-<10 hex>` (length <= 24) is in the overlap too (refused without evidence).
   r8_assert(!codex_profile_disk_identity_unambiguous(["prof-1234567890"], "prof-1234567890", r8_runner("codex-prof-1234567890", []), ""), "literal -<10 hex> refused")
   r8_assert(codex_profile_disk_identity_unambiguous(["prof-123456789"], "prof-123456789", r8_runner("codex-prof-123456789", []), ""), "nine digits are not the hash shape")
+  // A normal long profile id (> 24 chars, e.g. 25 safe chars -> 35-char `<24>-<10 hex>`) can NEVER collide with any
+  // uncleaned safe id (max 24 chars), so Node's real `codex app-server` (which passes CODEX_HOME in env, not argv)
+  // is adopted cleanly on cold sweep (`wanted_runner_id == ""`).
+  let long_id = "abcdefghijklmnopqrstuvwxy"
+  let long_part = station_drivers::key_part(long_id)
+  r8_assert(long_part.length() == 35, "25-char id hashes to 35 chars: " + long_part)
+  r8_assert(
+    codex_profile_disk_identity_unambiguous([long_id], long_id, r8_runner("codex-" + long_part, ["app-server"]), ""),
+    "long profile id (> 24 chars) adopted cleanly on cold sweep without argv --home",
+  )
+}
+
+test "w3-a2-r9: non-codex crash recovery quarantine preserves cutOffByRestart without overwriting with codex failure" {
+  let wire = r6_wire()
+  let (bridge, _b) = r6_bridge(wire)
+  let codex_end_calls = [0]
+  bridge.end_undelivered_turn = fn(_k : String) -> Result[Int, String] {
+    codex_end_calls[0] = codex_end_calls[0] + 1
+    Ok(1)
+  }
+  bridge.quarantine_session("chat:claude-1", "crash recovery cutOffByRestart failed: database is locked")
+  let cut_offs : Array[(Result[base_codec::Json, String]) -> Unit] = []
+  let kicked : Array[String] = []
+  let repair = fn() -> Unit {
+    bridge.repair_quarantined_session("chat:claude-1", fn(done : (Result[base_codec::Json, String]) -> Unit) -> Unit {
+      cut_offs.push(done)
+    }, fn() -> Unit { kicked.push("chat:claude-1") })
+  }
+  // (a) cutOffByRestart returns Ok, but SQLite still shows an open turn (no-op cutOff): stay quarantined!
+  bridge.turn_settled = fn(_k : String) -> Result[Bool, String] { Ok(false) }
+  repair()
+  r8_assert(codex_end_calls[0] == 0, "non-codex repair must NOT call codex end_undelivered_turn")
+  r8_assert(cut_offs.length() == 1, "cutOffByRestart invoked directly")
+  (cut_offs[0])(Ok(base_codec::json_null()))
+  r8_assert(bridge.recovery_quarantined.contains("chat:claude-1") && kicked.length() == 0, "unsettled SQLite keeps non-codex session quarantined")
+  // (b) cutOffByRestart settles the turn in SQLite (`turn_settled == Ok(true)`): quarantine lifted and kicked.
+  bridge.turn_settled = fn(_k : String) -> Result[Bool, String] { Ok(true) }
+  repair()
+  r8_assert(codex_end_calls[0] == 0 && cut_offs.length() == 2, "still 0 codex end calls on retry")
+  (cut_offs[1])(Ok(base_codec::json_null()))
+  r8_assert(!bridge.recovery_quarantined.contains("chat:claude-1") && kicked == ["chat:claude-1"], "settled non-codex session repaired and kicked")
 }
 
 test "w3-a2-r8: a runner taken up from disk is stopped only through its socket; one this station spawned keeps its exact identity" {

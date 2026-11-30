@@ -220,6 +220,15 @@ test("writeFileAtomic leaves the file whole or absent: a write cut halfway, a fa
     await assert.rejects(writeFileAtomic(file, text));
     assert.ok(existsSync(join(file, "keep")) && tmps(dir).length === 0, "target untouched, nothing left");
     rmSync(file, { recursive: true, force: true });
+    // Open fails with EEXIST: temporary file not owned by this call, so rm MUST NOT be invoked.
+    let rmCalls = 0;
+    const openFail = {
+      open: (async () => { throw Object.assign(new Error("EEXIST: file already exists"), { code: "EEXIST" }); }) as typeof open,
+      rename,
+      rm: (async (...args: Parameters<typeof rm>) => { rmCalls++; return rm(...args); }) as typeof rm,
+    };
+    await assert.rejects(writeFileAtomic(file, text, openFail), /EEXIST/);
+    assert.equal(rmCalls, 0, "failed O_EXCL open never removes an unowned temp file");
     // And when all goes well the whole text is there.
     await writeFileAtomic(file, text);
     assert.equal(readFileSync(file, "utf8"), text);
