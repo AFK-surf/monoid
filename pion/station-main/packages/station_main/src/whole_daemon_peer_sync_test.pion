@@ -1720,3 +1720,96 @@ test "peer_sync_r4: presence state frame atomic home switch and locked wrong_hom
     Err(e) => panic("expected locked ws-locked peer to remain admitted: " + e)
   }
 }
+
+test "peer_sync: meshScopes.exchange skips upsert_announcements on duplicate or stale revisions" {
+  let self_k = ps_make_key(41)
+  let peer_k = ps_make_key(42)
+  let neighbor_k = ps_make_key(43)
+  let mem = station_cloud::MemCloudFs::new()
+  let cloud = ps_make_cloud("ws-1", self_k.id, [peer_k.id], mem)
+  let scope_id = station_mesh::workspace_scope("https://app.still.fail", "ws-1")
+  let base_store = ps_mem_dir_store()
+  let upsert_calls : Array[Int] = [0]
+  let counting_store = MeshDirectoryStore::{
+    list_relays: base_store.list_relays,
+    upsert_relays: base_store.upsert_relays,
+    revoke_relay: base_store.revoke_relay,
+    list_announcements: base_store.list_announcements,
+    upsert_announcements: fn(scope_id : String, anns : Array[(String, Int64, String, String)]) -> Result[Unit, String] {
+      upsert_calls[0] = upsert_calls[0] + 1
+      (base_store.upsert_announcements)(scope_id, anns)
+    },
+  }
+  let (b2, s2) = ps_make_signed_announcement(peer_k, neighbor_k, scope_id, 2L, 1L)
+  let (b3, s3) = ps_make_signed_announcement(peer_k, neighbor_k, scope_id, 3L, 1L)
+  let (b4, s4) = ps_make_signed_announcement(peer_k, neighbor_k, scope_id, 4L, 1L)
+
+  // First sync with rev 3 writes once.
+  match handle_whole_peer_mesh_directory_sync_with_store(
+    counting_store,
+    cloud,
+    self_k,
+    "ws-1",
+    peer_k.id,
+    base_codec::json_obj([
+      ("method", base_codec::json_str("meshScopes.exchange")),
+      ("give", base_codec::json_arr([signed_pair_json(b3, s3)])),
+    ]),
+    1700000000.0,
+  ) {
+    Ok(res) => {
+      ps_assert(upsert_calls[0] == 1, "first rev must upsert once")
+      match base_codec::json_get(res, "versions") {
+        Some(v) => ps_assert(json_int_field(v, peer_k.id) == 3, "version should be 3")
+        None => panic("missing versions")
+      }
+    }
+    Err(e) => panic("first meshScopes.exchange failed: " + e)
+  }
+
+  // Duplicate rev 3 and stale rev 2 must skip upsert_announcements completely.
+  match handle_whole_peer_mesh_directory_sync_with_store(
+    counting_store,
+    cloud,
+    self_k,
+    "ws-1",
+    peer_k.id,
+    base_codec::json_obj([
+      ("method", base_codec::json_str("meshScopes.exchange")),
+      ("give", base_codec::json_arr([signed_pair_json(b3, s3), signed_pair_json(b2, s2)])),
+    ]),
+    1700000001.0,
+  ) {
+    Ok(res) => {
+      ps_assert(upsert_calls[0] == 1, "duplicate/stale revisions must not trigger upsert_announcements")
+      match base_codec::json_get(res, "versions") {
+        Some(v) => ps_assert(json_int_field(v, peer_k.id) == 3, "version must stay 3")
+        None => panic("missing versions")
+      }
+    }
+    Err(e) => panic("duplicate meshScopes.exchange failed: " + e)
+  }
+
+  // Strictly newer rev 4 persists via upsert_announcements.
+  match handle_whole_peer_mesh_directory_sync_with_store(
+    counting_store,
+    cloud,
+    self_k,
+    "ws-1",
+    peer_k.id,
+    base_codec::json_obj([
+      ("method", base_codec::json_str("meshScopes.exchange")),
+      ("give", base_codec::json_arr([signed_pair_json(b4, s4)])),
+    ]),
+    1700000002.0,
+  ) {
+    Ok(res) => {
+      ps_assert(upsert_calls[0] == 2, "newer rev must upsert")
+      match base_codec::json_get(res, "versions") {
+        Some(v) => ps_assert(json_int_field(v, peer_k.id) == 4, "version should advance to 4")
+        None => panic("missing versions")
+      }
+    }
+    Err(e) => panic("newer meshScopes.exchange failed: " + e)
+  }
+}

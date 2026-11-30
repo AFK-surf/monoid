@@ -1156,15 +1156,54 @@ pub fn handle_whole_peer_mesh_directory_sync_with_store(
       Err(e) => return Err(e)
     }
   }
-  if verified_anns.length() > 0 {
-    match (store.upsert_announcements)(scope_id, verified_anns) {
-      Ok(_) => ()
-      Err(e) => return Err(e)
-    }
-  }
-  let ann_rows = match (store.list_announcements)(scope_id, allowed_nodes) {
+  let mut ann_rows = match (store.list_announcements)(scope_id, allowed_nodes) {
     Ok(rs) => rs
     Err(e) => return Err(e)
+  }
+  if verified_anns.length() > 0 {
+    let existing_revs : Map[String, Int64] = Map::new()
+    for i in 0..<ann_rows.length() {
+      existing_revs.set(ann_rows[i].node, ann_rows[i].revision)
+    }
+    let pending_nodes : Array[String] = []
+    let pending_anns : Map[String, (Int64, String, String)] = Map::new()
+    for i in 0..<verified_anns.length() {
+      let (node, rev, body, sig) = verified_anns[i]
+      let cur_rev = match pending_anns.get(node) {
+        Some((r, _, _)) => r
+        None => {
+          match existing_revs.get(node) {
+            Some(r) => r
+            None => 0L
+          }
+        }
+      }
+      if rev > cur_rev {
+        match pending_anns.get(node) {
+          Some(_) => ()
+          None => pending_nodes.push(node)
+        }
+        pending_anns.set(node, (rev, body, sig))
+      }
+    }
+    if pending_nodes.length() > 0 {
+      let to_upsert : Array[(String, Int64, String, String)] = []
+      for i in 0..<pending_nodes.length() {
+        let node = pending_nodes[i]
+        match pending_anns.get(node) {
+          Some((rev, body, sig)) => to_upsert.push((node, rev, body, sig))
+          None => ()
+        }
+      }
+      match (store.upsert_announcements)(scope_id, to_upsert) {
+        Ok(_) => ()
+        Err(e) => return Err(e)
+      }
+      ann_rows = match (store.list_announcements)(scope_id, allowed_nodes) {
+        Ok(rs) => rs
+        Err(e) => return Err(e)
+      }
+    }
   }
   let versions_fields : Array[(String, base_codec::Json)] = []
   let records_arr : Array[base_codec::Json] = []
