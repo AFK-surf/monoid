@@ -345,6 +345,10 @@ fn restore_build_in_db(
           Ok(()) => ()
           Err(e) => return Err(RestoreError::Other(e.message))
         }
+        match tx_db.exec("CREATE TEMP TABLE imported_rows (tbl TEXT NOT NULL, rid INTEGER NOT NULL, PRIMARY KEY (tbl, rid)) WITHOUT ROWID") {
+          Ok(()) => ()
+          Err(e) => return Err(RestoreError::Other(e.message))
+        }
         match tx_db.exec("CREATE TEMP TABLE restore_transcripts (path TEXT PRIMARY KEY, room TEXT, mode INTEGER NOT NULL, chunks_json TEXT NOT NULL) WITHOUT ROWID") {
           Ok(()) => ()
           Err(e) => return Err(RestoreError::Other(e.message))
@@ -532,6 +536,12 @@ fn restore_build_in_db(
                   Ok(n) => n
                   Err(e) => return Err(e.message)
                 }
+                if changed > 0 && (table == "entries" || table == "letters") {
+                  match tx_db.run("INSERT OR IGNORE INTO temp.imported_rows (tbl, rid) VALUES (?, last_insert_rowid())", [base_codec::json_str(table)]) {
+                    Ok(_) => ()
+                    Err(e) => return Err(e.message)
+                  }
+                }
                 if merging {
                   let prev_c = match put_rows.get(table) {
                     Some(v) => v
@@ -658,8 +668,13 @@ fn restore_build_in_db(
           let ctable = check_tables[cti]
           let mut cafter = 0.0
           while true {
+            let check_sql = if merging {
+              "SELECT t.rowid AS r, t.thread, t.attachments FROM " + ctable + " t JOIN temp.imported_rows ir ON ir.tbl = '" + ctable + "' AND ir.rid = t.rowid WHERE t.rowid > ? AND t.attachments IS NOT NULL AND t.attachments <> '[]' ORDER BY t.rowid LIMIT 500"
+            } else {
+              "SELECT rowid AS r, thread, attachments FROM " + ctable + " WHERE rowid > ? AND attachments IS NOT NULL AND attachments <> '[]' ORDER BY rowid LIMIT 500"
+            }
             let crows = match tx_db.all_ordered(
-              "SELECT rowid AS r, thread, attachments FROM " + ctable + " WHERE rowid > ? AND attachments IS NOT NULL AND attachments <> '[]' ORDER BY rowid LIMIT 500",
+              check_sql,
               [sql_db::double_to_json(cafter)],
             ) {
               Ok(rs) => rs
@@ -704,8 +719,19 @@ fn restore_build_in_db(
                 }
                 match files.valid_restore_attachment_shape(data_dir, cpath) {
                   Ok(shaped_path) => {
-                    // Always enforce internal room boundary even on mixed (internal + external workspace) threads.
-                    if allowed_rooms.length() > 0 {
+                    // Always enforce internal room boundary; when allowed_rooms is empty, fail closed
+                    // by stripping local path + counting missing (never allow writing into an unowned room).
+                    if allowed_rooms.length() == 0 {
+                      strip_set.set(cpath, true)
+                      need_strip = true
+                      if f_hit {
+                        match tx_db.run("DELETE FROM replica_restore_files WHERE path = ?", [base_codec::json_str(cpath)]) {
+                          Ok(_) => ()
+                          Err(de) => return Err(RestoreError::Other(de.message))
+                        }
+                        stripped_missing = stripped_missing + 1
+                      }
+                    } else {
                       let att_room = files.session_room_of_path(data_dir, shaped_path)
                       let mut matched_room = false
                       match att_room {
@@ -728,10 +754,10 @@ fn restore_build_in_db(
                     if files.session_room_of_path(data_dir, cpath) is Some(_) {
                       return Err(RestoreError::Other(e))
                     }
-                    if f_hit && !has_external_ws {
+                    if f_hit && !has_external_ws && !files.is_legacy_data_uploads(data_dir, cpath) {
                       return Err(RestoreError::Other(e))
                     }
-                    // Strip untrusted/external local attachment path before commit so subsequent export can never read it.
+                    // Strip untrusted/external/legacy local attachment path before commit so subsequent export can never read it.
                     strip_set.set(cpath, true)
                     need_strip = true
                     if f_hit {

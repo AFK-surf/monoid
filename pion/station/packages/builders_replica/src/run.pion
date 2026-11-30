@@ -595,7 +595,7 @@ fn handle_carry_line(client : builders_core::ShellClient, sep : String, line : S
         _ => None
       }
       let allowed_transcripts = texts("allowedTranscripts")
-      carry_place(files, data_dir, index, from, text("made"), text("aside"), text("placed"), yes("projects"), allowed_rooms=allowed_rooms, allowed_workspaces=allowed_workspaces, allowed_transcripts=allowed_transcripts)
+      carry_place(files, data_dir, index, from, text("made"), text("aside"), text("placed"), yes("projects"), allowed_rooms=allowed_rooms, allowed_workspaces=allowed_workspaces, allowed_transcripts=allowed_transcripts, skip_unallowed_transcripts=yes("skipUnallowedTranscripts"))
     }
     Some("preview") => {
       let data_dir = match need("dataDir") {

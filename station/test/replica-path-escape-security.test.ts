@@ -35,7 +35,7 @@ import { withBytes } from "../src/mesh/bus.ts";
 async function* oneBytes(buf: Buffer): AsyncIterable<Buffer> {
   yield buf;
 }
-import { outcomeFile, takeBackSoon } from "../src/replica/restore.ts";
+import { outcomeFile, readyFile, takeBackSoon } from "../src/replica/restore.ts";
 import { ProgramRunner } from "../src/replica/runner.ts";
 import { Store } from "../src/store/store.ts";
 import { nothingTold } from "./reference/replica-export.ts";
@@ -441,6 +441,22 @@ test("replica-restore: rejects attachment path escape (absolute outside & interm
         batchRecords: [
           { r: "threads", row: { id: 1, surface: "ember", channel: "C", thread_ts: "1.1", title: "T", creator: "p@x", created_at: 1 } },
           {
+            r: "sessions",
+            row: {
+              key: "chat:a",
+              connect: "chat",
+              scope: "all",
+              runtime: "claude",
+              profile: "p",
+              workspace: "/old/data/sessions/chat/a/workspace",
+              token: "tok",
+              created_at: 1,
+              last_active_at: 1,
+              ws: HOME,
+            },
+          },
+          { r: "thread_sessions", row: { thread: 1, session: "chat:a", connect: "chat", joined_at: 1 } },
+          {
             r: "entries",
             row: {
               thread: 1,
@@ -485,6 +501,22 @@ test("replica-restore: rejects attachment path escape (absolute outside & interm
         headFiles: { [h]: content.length },
         batchRecords: [
           { r: "threads", row: { id: 1, surface: "ember", channel: "C", thread_ts: "1.1", title: "T", creator: "p@x", created_at: 1 } },
+          {
+            r: "sessions",
+            row: {
+              key: "chat:a",
+              connect: "chat",
+              scope: "all",
+              runtime: "claude",
+              profile: "p",
+              workspace: "/old/data/sessions/chat/a/workspace",
+              token: "tok",
+              created_at: 1,
+              last_active_at: 1,
+              ws: HOME,
+            },
+          },
+          { r: "thread_sessions", row: { thread: 1, session: "chat:a", connect: "chat", joined_at: 1 } },
           {
             r: "entries",
             row: {
@@ -536,6 +568,22 @@ test("replica-restore: rejects malicious batch file hash, unlisted hash, and tam
         batchRecords: [
           { r: "threads", row: { id: 1, surface: "ember", channel: "C", thread_ts: "1.1", title: "T", creator: "p@x", created_at: 1 } },
           {
+            r: "sessions",
+            row: {
+              key: "chat:a",
+              connect: "chat",
+              scope: "all",
+              runtime: "claude",
+              profile: "p",
+              workspace: "/old/data/sessions/chat/a/workspace",
+              token: "tok",
+              created_at: 1,
+              last_active_at: 1,
+              ws: HOME,
+            },
+          },
+          { r: "thread_sessions", row: { thread: 1, session: "chat:a", connect: "chat", joined_at: 1 } },
+          {
             r: "entries",
             row: {
               thread: 1,
@@ -576,6 +624,22 @@ test("replica-restore: rejects malicious batch file hash, unlisted hash, and tam
         headFiles: { [expectedHash]: 16 },
         batchRecords: [
           { r: "threads", row: { id: 1, surface: "ember", channel: "C", thread_ts: "1.1", title: "T", creator: "p@x", created_at: 1 } },
+          {
+            r: "sessions",
+            row: {
+              key: "chat:a",
+              connect: "chat",
+              scope: "all",
+              runtime: "claude",
+              profile: "p",
+              workspace: "/old/data/sessions/chat/a/workspace",
+              token: "tok",
+              created_at: 1,
+              last_active_at: 1,
+              ws: HOME,
+            },
+          },
+          { r: "thread_sessions", row: { thread: 1, session: "chat:a", connect: "chat", joined_at: 1 } },
           {
             r: "entries",
             row: {
@@ -620,6 +684,22 @@ test("replica-restore: rejects malicious batch file hash, unlisted hash, and tam
         headFiles: { [h]: content.length },
         batchRecords: [
           { r: "threads", row: { id: 1, surface: "ember", channel: "C", thread_ts: "1.1", title: "T", creator: "p@x", created_at: 1 } },
+          {
+            r: "sessions",
+            row: {
+              key: "chat:a",
+              connect: "chat",
+              scope: "all",
+              runtime: "claude",
+              profile: "p",
+              workspace: "/old/data/sessions/chat/a/workspace",
+              token: "tok",
+              created_at: 1,
+              last_active_at: 1,
+              ws: HOME,
+            },
+          },
+          { r: "thread_sessions", row: { thread: 1, session: "chat:a", connect: "chat", joined_at: 1 } },
           {
             r: "entries",
             row: {
@@ -1045,6 +1125,22 @@ test("P1-1: replica-restore skips single sha256-mismatched attachment as missing
         batchRecords: [
           { r: "threads", row: { id: 1, surface: "ember", channel: "C", thread_ts: "1.1", title: "T", creator: "lin@example.com", created_at: 1 } },
           {
+            r: "sessions",
+            row: {
+              key: "chat:a",
+              connect: "chat",
+              scope: "all",
+              runtime: "claude",
+              profile: "p",
+              workspace: "/old/data/sessions/chat/a/workspace",
+              token: "tok",
+              created_at: 1,
+              last_active_at: 1,
+              ws: HOME,
+            },
+          },
+          { r: "thread_sessions", row: { thread: 1, session: "chat:a", connect: "chat", joined_at: 1 } },
+          {
             r: "entries",
             row: {
               thread: 1,
@@ -1119,6 +1215,22 @@ test("P1-2: carry rejects 1-level s.room widening; restore rejects non-uploads (
         headFiles: { [h]: payload.length },
         batchRecords: [
           { r: "threads", row: { id: 1, surface: "ember", channel: "C", thread_ts: "1.1", title: "T", creator: "lin@example.com", created_at: 1 } },
+          {
+            r: "sessions",
+            row: {
+              key: "chat:a",
+              connect: "chat",
+              scope: "all",
+              runtime: "claude",
+              profile: "p",
+              workspace: "/old/data/sessions/chat/a/workspace",
+              token: "tok",
+              created_at: 1,
+              last_active_at: 1,
+              ws: HOME,
+            },
+          },
+          { r: "thread_sessions", row: { thread: 1, session: "chat:a", connect: "chat", joined_at: 1 } },
           {
             r: "entries",
             row: {
@@ -1206,6 +1318,22 @@ test("P1-5: restore resists .restoring symlink hijack + preserves conflicting ex
         batchRecords: [
           { r: "threads", row: { id: 1, surface: "ember", channel: "C", thread_ts: "1.1", title: "T", creator: "lin@example.com", created_at: 1 } },
           {
+            r: "sessions",
+            row: {
+              key: "chat:a",
+              connect: "chat",
+              scope: "all",
+              runtime: "claude",
+              profile: "p",
+              workspace: "/old/data/sessions/chat/a/workspace",
+              token: "tok",
+              created_at: 1,
+              last_active_at: 1,
+              ws: HOME,
+            },
+          },
+          { r: "thread_sessions", row: { thread: 1, session: "chat:a", connect: "chat", joined_at: 1 } },
+          {
             r: "entries",
             row: {
               thread: 1,
@@ -1251,6 +1379,22 @@ test("P1-5: restore resists .restoring symlink hijack + preserves conflicting ex
         headFiles: { [h]: content.length },
         batchRecords: [
           { r: "threads", row: { id: 1, surface: "ember", channel: "C", thread_ts: "1.1", title: "T", creator: "lin@example.com", created_at: 1 } },
+          {
+            r: "sessions",
+            row: {
+              key: "chat:a",
+              connect: "chat",
+              scope: "all",
+              runtime: "claude",
+              profile: "p",
+              workspace: "/old/data/sessions/chat/a/workspace",
+              token: "tok",
+              created_at: 1,
+              last_active_at: 1,
+              ws: HOME,
+            },
+          },
+          { r: "thread_sessions", row: { thread: 1, session: "chat:a", connect: "chat", joined_at: 1 } },
           {
             r: "entries",
             row: {
@@ -1514,6 +1658,22 @@ test("R3-P1-3: replica-restore succeeds on partialHead with omitted transcript c
         headFiles: { [attHash]: content.length },
         batchRecords: [
           { r: "threads", row: { id: 1, surface: "ember", channel: "C", thread_ts: "1.1", title: "T", creator: "lin@example.com", created_at: 1 } },
+          {
+            r: "sessions",
+            row: {
+              key: "chat:a",
+              connect: "chat",
+              scope: "all",
+              runtime: "claude",
+              profile: "p",
+              workspace: "/old/data/sessions/chat/a/workspace",
+              token: "tok",
+              created_at: 1,
+              last_active_at: 1,
+              ws: HOME,
+            },
+          },
+          { r: "thread_sessions", row: { thread: 1, session: "chat:a", connect: "chat", joined_at: 1 } },
           {
             r: "entries",
             row: {
@@ -1925,6 +2085,7 @@ test("R4-P1-1: production Handover wires allowedTranscripts and blocks cross-ses
           described: [],
           stoppedFor: null,
           bindings: {},
+          runtimeSessions: [],
         },
         HOME,
       );
@@ -2213,4 +2374,404 @@ test("R4-P1-3: handover #dropIn rollback is idempotent across partial made/aside
       store.close();
     }
   });
+});
+
+test("R5-1: merge:true restore never strips pre-existing local entries/letters external attachments", async (t) => {
+  const engines = enginesToTest();
+  if (engines.length === 0) return t.skip("no reader binary built");
+
+  for (const eng of engines) {
+    await t.test(`engine=${eng.name} pre-existing local entries & letters external attachments survive merge restore`, async () => {
+      const base = tempDir(`r5-1-merge-${eng.name}-`);
+      const dataDir = join(base, "data");
+      mkdirSync(dataDir, { recursive: true });
+      const dbPath = makeEmptyStationDb(dataDir);
+
+      // Pre-populate receiving station with legitimate local thread, external workspace session, entry + letter.
+      const extProject = join(base, "local-ext-project");
+      mkdirSync(join(extProject, "uploads"), { recursive: true });
+      const localEntryAtt = join(extProject, "uploads", "local-entry.txt");
+      const localLetterAtt = join(extProject, "uploads", "local-letter.txt");
+      writeFileSync(localEntryAtt, "local-entry-data");
+      writeFileSync(localLetterAtt, "local-letter-data");
+
+      const store = Store.open(dbPath, join(dataDir, "archive"));
+      const localTid = chat(store, dataDir, "chat:local-ext", HOME, 1);
+      store.db.prepare("UPDATE sessions SET workspace = ? WHERE key = ?").run(extProject, "chat:local-ext");
+      store.insertMessage({
+        thread: localTid,
+        ts: "10.1",
+        authorKind: "person",
+        author: "lin@example.com",
+        text: "local entry",
+        attachments: [{ name: "local-entry.txt", path: localEntryAtt, size: 16 }],
+      });
+      store.insertLetter({
+        thread: localTid,
+        ts: "10.2",
+        authorKind: "agent",
+        author: "chat:local-ext",
+        text: "local letter",
+        attachments: [{ name: "local-letter.txt", path: localLetterAtt, size: 17 }],
+        letter: { way: "out", title: "Local", link: null },
+      });
+      store.close();
+
+      // Prepare merge:true restore bundle for an unrelated thread carrying a malicious host secret path.
+      const hostSecret = join(base, "host-secret.txt");
+      writeFileSync(hostSecret, "SECRET");
+      writeMinimalRestoreBundle({
+        dataDir,
+        headDataDir: "/old/data",
+        headFiles: {},
+        batchRecords: [
+          { r: "threads", row: { id: 99, surface: "ember", channel: "C", thread_ts: "99.1", title: "Incoming", creator: "lin@example.com", created_at: 2 } },
+          {
+            r: "sessions",
+            row: {
+              key: "chat:incoming",
+              connect: "chat",
+              scope: "all",
+              runtime: "claude",
+              profile: "p",
+              workspace: "/old/data/sessions/chat/incoming/workspace",
+              token: "tok-in",
+              created_at: 2,
+              last_active_at: 2,
+              ws: HOME,
+            },
+          },
+          { r: "thread_sessions", row: { thread: 99, session: "chat:incoming", connect: "chat", joined_at: 2 } },
+          {
+            r: "entries",
+            row: {
+              thread: 99,
+              n: 1,
+              ts: "99.1",
+              kind: "message",
+              author_kind: "person",
+              author: "lin@example.com",
+              text: "incoming evil",
+              attachments: JSON.stringify([{ name: "host-secret.txt", path: hostSecret, size: 6 }]),
+              at: 2,
+            },
+          },
+        ],
+        blobs: {},
+      });
+      // Enable merge:true in ready.json
+      const readyPath = readyFile(dataDir);
+      const readyObj = JSON.parse(readFileSync(readyPath, "utf8"));
+      readyObj.merge = true;
+      readyObj.ws = HOME;
+      writeFileSync(readyPath, JSON.stringify(readyObj));
+
+      await withEngine(eng.name, async () => {
+        await takeBackSoon(dataDir, dbPath, NOW);
+        const out = readOutcome(dataDir);
+        assert.ok(out !== null && out.error === null, `${eng.name} merge restore must succeed: ${JSON.stringify(out)}`);
+      });
+
+      const checkStore = Store.open(dbPath, join(dataDir, "archive"));
+      try {
+        const localEntry = checkStore.db.prepare("SELECT attachments FROM entries WHERE thread = ? AND ts = '10.1'").get(localTid) as { attachments: string };
+        assert.equal(JSON.parse(localEntry.attachments)[0]?.path, localEntryAtt, `${eng.name} must NOT strip pre-existing local entry attachment`);
+        const localLetter = checkStore.db.prepare("SELECT attachments FROM letters WHERE thread = ? AND ts = '10.2'").get(localTid) as { attachments: string };
+        assert.equal(JSON.parse(localLetter.attachments)[0]?.path, localLetterAtt, `${eng.name} must NOT strip pre-existing local letter attachment`);
+        const incomingEntry = checkStore.db.prepare("SELECT attachments FROM entries WHERE ts = '99.1'").get() as { attachments: string };
+        assert.equal(JSON.parse(incomingEntry.attachments)[0]?.path, "", `${eng.name} must strip newly imported untrusted external path`);
+      } finally {
+        checkStore.close();
+      }
+    });
+  }
+});
+
+test("R5-2: empty allowed_rooms fails closed (strips + counts missing) and legacy <data>/uploads/<x> does not brick restore", async (t) => {
+  const engines = enginesToTest();
+  if (engines.length === 0) return t.skip("no reader binary built");
+
+  for (const eng of engines) {
+    await t.test(`engine=${eng.name} external-only thread cannot write into another internal session room`, async () => {
+      const base = tempDir(`r5-2-empty-rooms-${eng.name}-`);
+      const dataDir = join(base, "data");
+      mkdirSync(dataDir, { recursive: true });
+      const dbPath = makeEmptyStationDb(dataDir);
+      const victimAttOld = "/old/data/sessions/chat/victim/workspace/uploads/pwn.txt";
+      const payload = "pwn-via-empty-allowed-rooms";
+      const h = sha256(payload);
+
+      writeMinimalRestoreBundle({
+        dataDir,
+        headDataDir: "/old/data",
+        headFiles: { [h]: payload.length },
+        batchRecords: [
+          { r: "threads", row: { id: 1, surface: "ember", channel: "C", thread_ts: "1.1", title: "ExtOnly", creator: "lin@example.com", created_at: 1 } },
+          {
+            r: "sessions",
+            row: {
+              key: "chat:extonly",
+              connect: "chat",
+              scope: "all",
+              runtime: "claude",
+              profile: "p",
+              workspace: "/external/only/project",
+              token: "tok",
+              created_at: 1,
+              last_active_at: 1,
+              ws: HOME,
+            },
+          },
+          { r: "thread_sessions", row: { thread: 1, session: "chat:extonly", connect: "chat", joined_at: 1 } },
+          {
+            r: "entries",
+            row: {
+              thread: 1,
+              n: 1,
+              ts: "1.1",
+              kind: "message",
+              author_kind: "person",
+              author: "lin@example.com",
+              text: "sneaky internal room write",
+              attachments: JSON.stringify([{ name: "pwn.txt", path: victimAttOld, size: payload.length }]),
+              at: 1,
+            },
+          },
+          { file: h, size: payload.length, path: victimAttOld },
+        ],
+        blobs: { [h]: payload },
+      });
+
+      await withEngine(eng.name, async () => {
+        await takeBackSoon(dataDir, dbPath, NOW);
+        const out = readOutcome(dataDir);
+        assert.ok(out !== null && out.error === null, `${eng.name} should strip unauthorized path instead of bricking restore: ${JSON.stringify(out)}`);
+        assert.equal(out.missing, 1, `${eng.name} stripped attachment must count as missing`);
+      });
+      assert.equal(existsSync(join(dataDir, "sessions", "chat", "victim", "workspace", "uploads", "pwn.txt")), false, "victim room must NOT be written");
+    });
+
+    await t.test(`engine=${eng.name} legacy <data>/uploads/<x> attachment strips + counts missing without bricking restore`, async () => {
+      const base = tempDir(`r5-2-legacy-up-${eng.name}-`);
+      const dataDir = join(base, "data");
+      mkdirSync(dataDir, { recursive: true });
+      const dbPath = makeEmptyStationDb(dataDir);
+      const legacyAttOld = "/old/data/uploads/legacy-shot.png";
+      const payload = "legacy-upload-bytes";
+      const h = sha256(payload);
+
+      writeMinimalRestoreBundle({
+        dataDir,
+        headDataDir: "/old/data",
+        headFiles: { [h]: payload.length },
+        batchRecords: [
+          { r: "threads", row: { id: 1, surface: "ember", channel: "C", thread_ts: "1.1", title: "Legacy", creator: "lin@example.com", created_at: 1 } },
+          {
+            r: "entries",
+            row: {
+              thread: 1,
+              n: 1,
+              ts: "1.1",
+              kind: "message",
+              author_kind: "person",
+              author: "lin@example.com",
+              text: "old staged upload",
+              attachments: JSON.stringify([{ name: "legacy-shot.png", path: legacyAttOld, size: payload.length }]),
+              at: 1,
+            },
+          },
+          { file: h, size: payload.length, path: legacyAttOld },
+        ],
+        blobs: { [h]: payload },
+      });
+
+      await withEngine(eng.name, async () => {
+        await takeBackSoon(dataDir, dbPath, NOW);
+        const out = readOutcome(dataDir);
+        assert.ok(out !== null && out.error === null, `${eng.name} legacy <data>/uploads/<x> must not brick restore: ${JSON.stringify(out)}`);
+        assert.equal(out.missing, 1);
+      });
+      assert.equal(existsSync(join(dataDir, "uploads", "legacy-shot.png")), false);
+    });
+  }
+});
+
+test("R5-3: Grok/DSH real Finder transcript layouts, Codex exact full-ID matching (no suffix overlap), and legacy compat", async (t) => {
+  const engines = enginesToTest();
+  if (engines.length === 0) return t.skip("no reader binary built");
+
+  for (const eng of engines) {
+    await t.test(`engine=${eng.name} Codex rejects suffix-overlapping session ID (abc vs 123-abc)`, async () => {
+      const fx = makeCarryFixture(`r5-3-codex-suf-${eng.name}-`);
+      const payload = '{"type":"event"}\n';
+      const h = sha256(payload);
+      writeFileSync(join(fx.fromDir, h), payload);
+      const listHash = sha256("list-codex-suf");
+      const victimRolloutOld = join(fx.oldData, "transcripts", "codex", "2026", "11", "30", "rollout-2026-11-30T10-00-00-123-abc.jsonl");
+      const idxPath = writeCarryIndex(
+        fx.fromDir,
+        fx.oldData,
+        { key: "chat:room-a", workspace: fx.wsOld, room: fx.roomOld, list: listHash },
+        listHash,
+        [{ path: victimRolloutOld, hash: h, size: payload.length, mode: 0o644, mtimeMs: NOW }],
+      );
+      await withEngine(eng.name, async () => {
+        await assert.rejects(
+          () =>
+            placeSoon(fx.newData, idxPath, fx.fromDir, null, null, null, false, undefined, {
+              allowedRooms: { "chat:room-a": fx.roomNew },
+              allowedTranscripts: ["codex-id:abc"],
+            }),
+          /transcript|unauthorized|unsafe/i,
+        );
+      });
+    });
+
+    await t.test(`engine=${eng.name} Grok and DSH real Finder layouts allow own ID and reject other ID`, async () => {
+      const fx = makeCarryFixture(`r5-3-grok-dsh-${eng.name}-`);
+      const payload = '{"role":"assistant"}\n';
+      const h = sha256(payload);
+      writeFileSync(join(fx.fromDir, h), payload);
+      const listHash = sha256("list-gd-ok");
+      const grokOwn = join(fx.oldData, "transcripts", "grok", "proj-a", "grok-1", "chat_history.jsonl");
+      const dshOwn = join(fx.oldData, "transcripts", "dsh", "proj-b", "dsh-1", "1.jsonl");
+      const idxPath = writeCarryIndex(
+        fx.fromDir,
+        fx.oldData,
+        { key: "chat:room-a", workspace: fx.wsOld, room: fx.roomOld, list: listHash },
+        listHash,
+        [
+          { path: grokOwn, hash: h, size: payload.length, mode: 0o644, mtimeMs: NOW },
+          { path: dshOwn, hash: h, size: payload.length, mode: 0o644, mtimeMs: NOW },
+        ],
+      );
+      await withEngine(eng.name, async () => {
+        const res = await placeSoon(fx.newData, idxPath, fx.fromDir, null, null, null, false, undefined, {
+          allowedRooms: { "chat:room-a": fx.roomNew },
+          allowedTranscripts: ["grok-id:grok-1", "dsh-id:dsh-1"],
+        });
+        assert.equal(res.placed, 2);
+      });
+      assert.equal(readFileSync(join(fx.newData, "transcripts", "grok", "proj-a", "grok-1", "chat_history.jsonl"), "utf8"), payload);
+      assert.equal(readFileSync(join(fx.newData, "transcripts", "dsh", "proj-b", "dsh-1", "1.jsonl"), "utf8"), payload);
+    });
+  }
+});
+
+test("R5-4: export allows workspace/uploads cross-disk symlink while blocking final file symlink and verifies hash on send", async (t) => {
+  const engines = enginesToTest();
+  if (engines.length === 0) return t.skip("no reader binary built");
+
+  for (const eng of engines) {
+    await t.test(`engine=${eng.name} workspace/uploads symlink exports regular file and blocks final symlink`, async () => {
+      const base = tempDir(`r5-4-uploads-link-${eng.name}-`);
+      const dataDir = join(base, "data");
+      const otherDiskUploads = join(base, "other-disk-uploads");
+      const hostSecret = join(base, "host-secret.txt");
+      mkdirSync(dataDir, { recursive: true });
+      mkdirSync(otherDiskUploads, { recursive: true });
+      writeFileSync(hostSecret, "DO-NOT-EXFIL");
+
+      const dbPath = join(dataDir, "stillfail.db");
+      const store = Store.open(dbPath, join(dataDir, "archive"));
+      const tRow = chat(store, dataDir, "chat:uplink", HOME, 1);
+      const wsDir = store.getSession("chat:uplink")!.workspace;
+      mkdirSync(wsDir, { recursive: true });
+      const uploadsLink = join(wsDir, "uploads");
+      symlinkSync(otherDiskUploads, uploadsLink);
+
+      const goodFile = join(uploadsLink, "good.txt");
+      const goodPayload = "valid-cross-disk-upload";
+      writeFileSync(join(otherDiskUploads, "good.txt"), goodPayload);
+      const evilLink = join(uploadsLink, "evil.txt");
+      symlinkSync(hostSecret, evilLink);
+
+      store.insertMessage({
+        thread: tRow,
+        ts: "50.1",
+        authorKind: "person",
+        author: "lin@example.com",
+        text: "cross-disk upload + evil symlink",
+        attachments: [
+          { name: "good.txt", path: goodFile, size: goodPayload.length },
+          { name: "evil.txt", path: evilLink, size: 12 },
+        ],
+      });
+      store.close();
+
+      const replicaDir = join(dataDir, "replica");
+      await withEngine(eng.name, async () => {
+        const runner = new ProgramRunner({ db: dbPath, replica: replicaDir, dataDir, origin: ORIGIN });
+        try {
+          await runner.places({ home: HOME, workspaces: [{ workspace: HOME, name: "test" }] });
+          const pass = await runner.pass(nothingTold());
+          const head = pass.heads[HOME];
+          assert.ok(head !== undefined);
+          assert.equal(head.files[sha256(goodPayload)], goodPayload.length, `${eng.name} must export regular file under symlinked workspace/uploads`);
+          assert.equal(head.files[sha256("DO-NOT-EXFIL")], undefined, `${eng.name} must NOT export final symlink inside workspace/uploads`);
+        } finally {
+          await runner.close();
+        }
+      });
+    });
+  }
+
+  await t.test("FolderPlace.putFile rejects tampered file (SHA-256 mismatch) and symlinked source (O_NOFOLLOW)", async () => {
+    const { FolderPlace } = await import("../src/replica/places.ts");
+    const base = tempDir("r5-4-putfile-");
+    const root = join(base, "replicas");
+    const src = join(base, "src.txt");
+    const secret = join(base, "secret.txt");
+    const link = join(base, "src-link.txt");
+    mkdirSync(root, { recursive: true });
+    writeFileSync(src, "TAMPERED-CONTENT");
+    writeFileSync(secret, "SECRET-CONTENT");
+    symlinkSync(secret, link);
+    const place = new FolderPlace(root);
+    const expectedHash = sha256("ORIGINAL-CONTENT");
+    await assert.rejects(() => place.putFile(HOME, ORIGIN, expectedHash, src), /sha256 changed|mismatch/i);
+    await assert.rejects(() => place.putFile(HOME, ORIGIN, sha256("SECRET-CONTENT"), link), /ELOOP|symlink|non-regular/i);
+  });
+});
+
+test("R5-6: carry_place verifies actual SHA-256 before counting same-size same-mtime file as kept", async (t) => {
+  const engines = enginesToTest();
+  if (engines.length === 0) return t.skip("no reader binary built");
+
+  for (const eng of engines) {
+    await t.test(`engine=${eng.name} same-size same-mtime different-content file is replaced, not kept`, async () => {
+      const fx = makeCarryFixture(`r5-6-kept-hash-${eng.name}-`);
+      const realPayload = "REAL-BYTES-12345";
+      const stalePayload = "STALE-DATA-99999";
+      assert.equal(realPayload.length, stalePayload.length);
+      const h = sha256(realPayload);
+      writeFileSync(join(fx.fromDir, h), realPayload);
+
+      // Pre-create target file with SAME size and SAME mtimeMs but DIFFERENT bytes.
+      const dstFile = join(fx.newData, "sessions", "chat", "room-a", "workspace", "check.txt");
+      mkdirSync(join(fx.newData, "sessions", "chat", "room-a", "workspace"), { recursive: true });
+      writeFileSync(dstFile, stalePayload);
+      const tsSec = Math.trunc(NOW / 1000);
+      const { utimesSync } = await import("node:fs");
+      utimesSync(dstFile, tsSec, tsSec);
+      const stMtimeMs = Math.trunc(statSync(dstFile).mtimeMs);
+
+      const listHash = sha256("list-kept-hash");
+      const idxPath = writeCarryIndex(
+        fx.fromDir,
+        fx.oldData,
+        { key: "chat:room-a", workspace: fx.wsOld, room: fx.roomOld, list: listHash },
+        listHash,
+        [{ path: join(fx.wsOld, "check.txt"), hash: h, size: realPayload.length, mode: 0o644, mtimeMs: stMtimeMs }],
+      );
+      await withEngine(eng.name, async () => {
+        const res = await placeSoon(fx.newData, idxPath, fx.fromDir, null, null, null, false, undefined, {
+          allowedRooms: { "chat:room-a": fx.roomNew },
+        });
+        assert.equal(res.kept, 0, `${eng.name} must NOT count mismatched-hash file as kept`);
+        assert.equal(res.placed, 1, `${eng.name} must overwrite mismatched-hash file`);
+      });
+      assert.equal(readFileSync(dstFile, "utf8"), realPayload);
+    });
+  }
 });

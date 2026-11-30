@@ -509,29 +509,37 @@ test "wave17e4d: R4 history.json Node schema, rollback holdAuto guard, Windows a
   }
 }
 
-test "R4-P2: w17e4d batch 8-hex sha256 prefix extraction and stream spec wiring" {
-  match w17e4d_batch_sha256_prefix("0000000001-0000000005-a1b2c3d4.zst") {
-    Some(p) => if p != "a1b2c3d4" { panic("wrong prefix: " + p) }
-    None => panic("expected valid 8-hex prefix for .zst batch")
+test "R5-5: w17e4d real .ndjson.zst batch 8-hex sha256 prefix extraction, mismatch, and fail-closed" {
+  match w17e4d_batch_sha256_prefix("0000000001-0000000005-a1b2c3d4.ndjson.zst") {
+    Some(p) => if p != "a1b2c3d4" { panic("wrong .ndjson.zst prefix: " + p) }
+    None => panic("expected valid 8-hex prefix for real production .ndjson.zst batch")
   }
-  match w17e4d_batch_sha256_prefix("0000000001-0000000005-deadbeef.jsonl") {
-    Some(p) => if p != "deadbeef" { panic("wrong prefix: " + p) }
-    None => panic("expected valid 8-hex prefix for .jsonl batch")
+  match w17e4d_batch_sha256_prefix("0000000001-0000000005-deadbeef.jsonl.zst") {
+    Some(p) => if p != "deadbeef" { panic("wrong .jsonl.zst prefix: " + p) }
+    None => panic("expected valid 8-hex prefix for .jsonl.zst batch")
   }
-  if w17e4d_batch_sha256_prefix("0000000001-0000000005-ZZZZZZZZ.zst").is_some() {
+  if w17e4d_batch_sha256_prefix("0000000001-0000000005-ZZZZZZZZ.ndjson.zst").is_some() {
     panic("uppercase/non-hex prefix must not match")
   }
-  if w17e4d_batch_sha256_prefix("bad-name.zst").is_some() {
+  if w17e4d_batch_sha256_prefix("bad-name.ndjson.zst").is_some() {
     panic("malformed batch name must return None")
   }
   let payload = "tampered-batch-bytes".to_bytes()
   let actual = crypto::sha256_hex(payload)
-  let wrong_prefix = if actual.starts_with("00000000") { "ffffffff" } else { "00000000" }
-  if actual.starts_with(wrong_prefix) {
-    panic("expected mismatching prefix")
+  let good_prefix = actual.slice(0, 8)
+  let wrong_prefix = if good_prefix == "00000000" { "ffffffff" } else { "00000000" }
+  let good_batch = "0000000001-0000000002-" + good_prefix + ".ndjson.zst"
+  let bad_batch = "0000000001-0000000002-" + wrong_prefix + ".ndjson.zst"
+  match w17e4d_s3_item_stream_spec("/", "/tmp/stage", "g1", RestoreFetchItem::Batch(good_batch)) {
+    Some((_, _, Some(expected_p))) => if expected_p != good_prefix { panic("stream spec must carry .ndjson.zst sha256 prefix") }
+    _ => panic("stream spec must enable sha256 prefix verification for .ndjson.zst Batch items")
   }
-  match w17e4d_s3_item_stream_spec("/", "/tmp/stage", "g1", RestoreFetchItem::Batch("0000000001-0000000002-" + wrong_prefix + ".zst")) {
-    Some((_, _, Some(expected_p))) => if expected_p != wrong_prefix { panic("stream spec must carry batch sha256 prefix") }
-    _ => panic("stream spec must enable sha256 prefix verification for Batch items")
+  match w17e4d_s3_item_stream_spec("/", "/tmp/stage", "g1", RestoreFetchItem::Batch(bad_batch)) {
+    Some((_, _, Some(expected_p))) => if actual.starts_with(expected_p) { panic("expected mismatching prefix") }
+    _ => panic("stream spec must carry mismatching prefix for bad batch")
+  }
+  match w17e4d_s3_item_stream_spec("/", "/tmp/stage", "g1", RestoreFetchItem::Batch("malformed.ndjson.zst")) {
+    Some((_, _, Some(expected_p))) => if expected_p != "" { panic("malformed batch must still arm hasher to fail closed") }
+    _ => panic("malformed batch must arm hasher to fail closed")
   }
 }

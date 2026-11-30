@@ -2087,7 +2087,10 @@ fn w17e4d_handle_restore_item_bytes(
             return
           }
         }
-        None => ()
+        None => {
+          fail_copies_restore_job(ctx, st, "invalid batch filename without sha256 prefix: " + b, "error")
+          return
+        }
       }
       let dst = nodepath::join(ctx.sep, [job.stage_dir, job.gen, "log", b])
       match station_whole::rep_write_binary_atomic(dst, plain) {
@@ -2154,12 +2157,18 @@ fn w17e4d_handle_restore_item_bytes(
 }
 
 /// Extract the 8-char lowercase hex SHA-256 prefix from a replica batch filename
-/// (`<from>-<to>-<8hex>.zst` or `.jsonl`), mirroring `copies.ts`.
+/// (`<from>-<to>-<8hex>.ndjson.zst`, `.jsonl.zst`, `.zst`, `.ndjson`, or `.jsonl`), mirroring `format.pion:batch_name`.
 pub fn w17e4d_batch_sha256_prefix(name : String) -> Option[String] {
-  let stem = if name.ends_with(".zst") {
-    name.slice(0, name.length() - 4)
+  let stem = if name.ends_with(".ndjson.zst") {
+    name.slice(0, name.length() - 11)
+  } else if name.ends_with(".jsonl.zst") {
+    name.slice(0, name.length() - 10)
+  } else if name.ends_with(".ndjson") {
+    name.slice(0, name.length() - 7)
   } else if name.ends_with(".jsonl") {
     name.slice(0, name.length() - 6)
+  } else if name.ends_with(".zst") {
+    name.slice(0, name.length() - 4)
   } else {
     return None
   }
@@ -2195,8 +2204,14 @@ fn w17e4d_s3_item_stream_spec(
   item : RestoreFetchItem,
 ) -> Option[(String, String, Option[String])] {
   match item {
-    RestoreFetchItem::Batch(b) =>
-    Some(("log/" + gen + "/" + b, nodepath::join(sep, [stage_dir, gen, "log", b]), w17e4d_batch_sha256_prefix(b)))
+    RestoreFetchItem::Batch(b) => {
+      // Always enable streaming sha256 hasher for Batch items (even malformed names fail closed on finalize).
+      let expected = match w17e4d_batch_sha256_prefix(b) {
+        Some(p) => p
+        None => ""
+      }
+      Some(("log/" + gen + "/" + b, nodepath::join(sep, [stage_dir, gen, "log", b]), Some(expected)))
+    }
     RestoreFetchItem::ChatFile(h) =>
     Some(("files/" + h, nodepath::join(sep, [stage_dir, "files", h]), Some(h)))
     RestoreFetchItem::TranscriptFile(h) =>
@@ -2335,7 +2350,11 @@ fn w17e4d_step_local_kept_tick(ctx : DaemonCtx, st : WholeRuntimeState, job : Co
                         return
                       }
                     }
-                    None => ()
+                    None => {
+                      let _ = station_sys::unlink(part_p)
+                      fail_copies_restore_job(ctx, st, "invalid batch filename without sha256 prefix: " + b, "error")
+                      return
+                    }
                   }
                 }
                 (RestoreFetchItem::ChatFile(expected_h), Some(h)) | (RestoreFetchItem::TranscriptFile(expected_h), Some(h)) => {
@@ -3794,7 +3813,11 @@ pub fn w17e4d_handle_role_done(
                           return true
                         }
                       }
-                      None => ()
+                      None => {
+                        let _ = station_sys::unlink(part_p)
+                        fail_copies_restore_job(ctx, st, "invalid batch filename without sha256 prefix: " + b, "error")
+                        return true
+                      }
                     }
                   }
                   (RestoreFetchItem::ChatFile(expected_h), Some(h)) | (RestoreFetchItem::TranscriptFile(expected_h), Some(h)) => {

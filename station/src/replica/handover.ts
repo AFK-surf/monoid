@@ -173,7 +173,9 @@ export type In = { id: string; origin: string; keys: string[]; ws: string; at: n
   /// dropped (`#load`); none, one begun by a station from before, its files flushed one by one.
   boot?: number;
   /// Runtime sessions declared at `handover.begin` for `keys` (receiver-filtered against other local sessions).
-  runtimeSessions?: { key: string; runtime: string; id: string; profile?: string | null }[] };
+  runtimeSessions?: { key: string; runtime: string; id: string; profile?: string | null }[];
+  /// Whether `handover.begin` came from a sender that sends `runtimeSessions` (false/absent on legacy stations).
+  hasRuntimeSessions?: boolean };
 
 /// What a hand-over's steps took (ms), from when each began to when the next did, the last to `end`; and the whole.
 function tookOf(began: Record<string, number> | undefined, end: number): { ms: Record<string, number>; total: number } {
@@ -1099,10 +1101,10 @@ export class Handover {
         seenIds.add(`${s.runtime}\0${s.runtimeSessionId}`);
         runtimeSessions.push({ key: k, runtime: s.runtime, id: s.runtimeSessionId, profile: s.profile ?? null });
       }
-      for (const r of d.store.chatPage("runtime_sessions", k, null, 500)) {
-        const rid = typeof r.id === "string" ? r.id : "";
-        const rt = typeof r.runtime === "string" && r.runtime !== "" ? r.runtime : (s?.runtime ?? "");
-        const prof = typeof r.profile === "string" ? r.profile : (s?.profile ?? null);
+      for (const r of d.store.allRuntimeSessions(k)) {
+        const rid = r.id;
+        const rt = r.runtime ?? (s?.runtime ?? "");
+        const prof = r.profile ?? (s?.profile ?? null);
         if (rid === "" || rt === "") continue;
         const tag = `${rt}\0${rid}`;
         if (seenIds.has(tag)) continue;
@@ -1812,9 +1814,11 @@ export class Handover {
         runtimeSessions.push({ key: rk, runtime: rt, id: rid, profile: rprof });
       }
     }
+    const hasRuntimeSessions = Array.isArray(request.runtimeSessions);
     const i: In = was ?? {
       id, origin, keys, ws, at: this.#d.fibers.now(), step: "coming", carry: null, error: null, stoppedFor, bindings, boot: (this.#d.boot ?? bootHere)(),
       ...(runtimeSessions.length > 0 ? { runtimeSessions } : {}),
+      ...(hasRuntimeSessions ? { hasRuntimeSessions: true } : {}),
       ctx: newCtx({ from: origin, here: this.#d.here() ?? undefined, fromData: String(request.dataDir ?? ""), toData: this.#d.data, connects: strings(request.connects), profiles, ws: comingWs(ws) }),
     };
     this.#keepIn(i);
@@ -1842,39 +1846,32 @@ export class Handover {
     return auth !== null && auth === room;
   }
 
-  /// Whether a runtime session ID already belongs to another session (`key NOT IN allowedKeys`) on this receiver.
-  #runtimeIdOwnedByOther(id: string, allowedKeys: ReadonlySet<string>): boolean {
-    const db = this.#d.store.db;
-    const sRows = db.prepare("SELECT key FROM sessions WHERE runtime_session_id = ?").all(id) as { key: string }[];
-    for (const r of sRows) if (!allowedKeys.has(r.key)) return true;
-    const rsRows = db.prepare("SELECT session_key FROM runtime_sessions WHERE id = ?").all(id) as { session_key: string }[];
-    for (const r of rsRows) if (!allowedKeys.has(r.session_key)) return true;
-    return false;
-  }
-
   /// Derive exact allowed transcript files/directories for handover `i` (never undefined; empty `[]` rejects all transcripts).
-  async #allowedTranscriptsFor(i: In, allowedWorkspacesMap: Record<string, string>): Promise<string[]> {
+  async #allowedTranscriptsFor(
+    i: In,
+    allowedWorkspacesMap: Record<string, string>,
+  ): Promise<{ allowedTranscripts: string[]; skipUnallowedTranscripts: boolean }> {
     const allowedKeys = new Set(i.keys);
     const entries: { key: string; runtime: string; id: string; profile: string | null }[] = [];
     const seen = new Set<string>();
     const addEntry = (key: string, runtime: string, id: string, profile: string | null) => {
       if (!allowedKeys.has(key) || !validSingleFilename(runtime) || !validSingleFilename(id)) return;
-      if (this.#runtimeIdOwnedByOther(id, allowedKeys)) return;
+      if (this.#d.store.runtimeIdOwnedByOther(id, allowedKeys)) return;
       const tag = `${key}\0${runtime}\0${id}\0${profile ?? ""}`;
       if (seen.has(tag)) return;
       seen.add(tag);
       entries.push({ key, runtime, id, profile });
     };
-    // 1. Receiver-owned store rows for `i.keys` (always authoritative).
+    // 1. Receiver-owned store rows for `i.keys` (full pagination via Store.allRuntimeSessions).
     for (const k of i.keys) {
       const s = this.#d.store.getSession(k);
       if (s !== null && typeof s.runtimeSessionId === "string" && s.runtimeSessionId !== "") {
         addEntry(k, s.runtime, s.runtimeSessionId, s.profile ?? null);
       }
-      for (const r of this.#d.store.chatPage("runtime_sessions", k, null, 500)) {
-        const rid = typeof r.id === "string" ? r.id : "";
-        const rt = typeof r.runtime === "string" && r.runtime !== "" ? r.runtime : (s?.runtime ?? "");
-        const prof = typeof r.profile === "string" ? r.profile : (s?.profile ?? null);
+      for (const r of this.#d.store.allRuntimeSessions(k)) {
+        const rid = r.id;
+        const rt = r.runtime ?? (s?.runtime ?? "");
+        const prof = r.profile ?? (s?.profile ?? null);
         if (rid !== "" && rt !== "") addEntry(k, rt, rid, prof);
       }
     }
@@ -1888,12 +1885,16 @@ export class Handover {
       }
     }
     const out = new Set<string>();
+    let claudeNullProject = false;
     for (const e of entries) {
       if (e.runtime === "claude") {
         const wsPath = allowedWorkspacesMap[e.key];
         if (wsPath) {
           const realWs = await realOfSoon(wsPath);
           const projs = new Set([claudeProject(wsPath), claudeProject(realWs)].filter((p): p is string => p !== null));
+          if (projs.size === 0) {
+            claudeNullProject = true;
+          }
           for (const proj of projs) {
             for (const base of ["transcripts", "transcripts-old"]) {
               const dirP = join(this.#d.data, base, "claude", proj);
@@ -1916,6 +1917,14 @@ export class Handover {
         out.add(join(this.#d.data, "transcripts", "codex", `${e.id}.jsonl.zst`));
         out.add(join(this.#d.data, "transcripts", "codex", e.id));
         out.add(`codex-id:${e.id}`);
+      } else if (e.runtime === "grok") {
+        out.add(join(this.#d.data, "transcripts", "grok", `${e.id}.jsonl`));
+        out.add(join(this.#d.data, "transcripts", "grok", `${e.id}.jsonl.zst`));
+        out.add(`grok-id:${e.id}`);
+      } else if (e.runtime === "dsh") {
+        out.add(join(this.#d.data, "transcripts", "dsh", `${e.id}.jsonl`));
+        out.add(join(this.#d.data, "transcripts", "dsh", `${e.id}.jsonl.zst`));
+        out.add(`dsh-id:${e.id}`);
       } else {
         out.add(join(this.#d.data, "transcripts", e.runtime, `${e.id}.jsonl`));
         out.add(join(this.#d.data, "transcripts", e.runtime, `${e.id}.jsonl.zst`));
@@ -1923,7 +1932,10 @@ export class Handover {
         out.add(join(this.#d.data, "transcripts", e.runtime, e.id));
       }
     }
-    return [...out];
+    return {
+      allowedTranscripts: [...out],
+      skipUnallowedTranscripts: i.hasRuntimeSessions !== true || claudeNullProject,
+    };
   }
 
   async #place(i: In, carry: string): Promise<Json> {
@@ -1956,7 +1968,7 @@ export class Handover {
         throw new Refused(why("badRequest", { detail: "no authoritative room for handover session key" }));
       }
     }
-    const allowedTranscripts = await this.#allowedTranscriptsFor(i, allowedWorkspacesMap);
+    const { allowedTranscripts, skipUnallowedTranscripts } = await this.#allowedTranscriptsFor(i, allowedWorkspacesMap);
     // Pass receiver-derived authoritative rooms, workspaces, and transcript allowlist directly to the builder.
     const placed = await this.#work.place(
       this.#d.data,
@@ -1967,7 +1979,7 @@ export class Handover {
       join(dir(this.#d.data), "in", i.id, "placed.txt"),
       true,
       undefined,
-      { allowedRooms: allowedRoomsMap, allowedWorkspaces: allowedWorkspacesMap, allowedTranscripts },
+      { allowedRooms: allowedRoomsMap, allowedWorkspaces: allowedWorkspacesMap, allowedTranscripts, skipUnallowedTranscripts },
     );
     // (each worktree git makes for it kept, as the files it makes are: a drop takes it out again)
     const gits = inGits(this.#d.data, i.id);
@@ -2563,35 +2575,60 @@ export class Handover {
       }
       asideEntries.push({ path: checkedPath, name: parsed.name, alreadyRestored: false });
     }
-    await this.#work.drop?.(i.id);
-    // What git made for it: each worktree's own `.git` taken out and its registration with it (`worktree prune`), the
-    // branch and the ref it made there deleted; the repository and all it had before stay.
+    // Pre-validate gits.txt before mutating anything (never swallow corrupt JSON).
+    const gitsPath = inGits(this.#d.data, i.id);
     const gits = new Map<string, MadeGit>();
-    for (const line of (await readRollbackLog(inGits(this.#d.data, i.id))).split("\n")) {
+    for (const line of (await readRollbackLog(gitsPath)).split("\n")) {
       if (line === "") continue;
+      let m: MadeGit;
       try {
-        const m = JSON.parse(line) as MadeGit;
-        const was = gits.get(m.dir);
-        gits.set(m.dir, { ...m, branch: m.branch ?? was?.branch ?? null, ref: m.ref ?? was?.ref ?? null });
-      } catch {}
+        m = JSON.parse(line) as MadeGit;
+      } catch {
+        throw new Error("ambiguous or corrupt gits.txt rollback log; stopping rollback to preserve state");
+      }
+      if (m === null || typeof m !== "object" || typeof m.dir !== "string" || typeof m.repo !== "string") {
+        throw new Error("invalid gits.txt rollback record; stopping rollback to preserve state");
+      }
+      const was = gits.get(m.dir);
+      gits.set(m.dir, { ...m, branch: m.branch ?? was?.branch ?? null, ref: m.ref ?? was?.ref ?? null });
     }
+    await this.#work.drop?.(i.id);
+    // What git made for it: each worktree's own `.git` taken out and its registration with it, the
+    // branch and the ref it made there deleted; never swallow failures — keep unfinished entries for retry.
+    let firstError: unknown = null;
+    const remainingGits: MadeGit[] = [];
     for (const m of gits.values()) {
       if (this.#d.git === undefined || !carriedPlace(this.#d.data, join(m.dir, ".git"))) continue;
-      // (its registration is the directory its `.git` names in the repository: that one alone, never a prune of others)
-      for (const at of [join(m.dir, ".git"), join(`${m.dir}.git-carrying`, ".git")]) {
-        const named = /^gitdir: (.+)$/m.exec(await readFile(at, "utf8").catch(() => ""))?.[1]?.trim();
-        const ours = named === undefined ? false : (await realpath(dirname(named)).catch(() => "")) === (await realpath(join(m.repo, ".git", "worktrees")).catch(() => null));
-        if (ours) await rm(named!, { recursive: true, force: true }).catch(() => {});
-        await rm(at, { force: true }).catch(() => {});
+      let gitFailed = false;
+      try {
+        for (const at of [join(m.dir, ".git"), join(`${m.dir}.git-carrying`, ".git")]) {
+          const atText = await readRollbackLog(at);
+          const named = /^gitdir: (.+)$/m.exec(atText)?.[1]?.trim();
+          const ours = named === undefined ? false : (await realpath(dirname(named)).catch(() => "")) === (await realpath(join(m.repo, ".git", "worktrees")).catch(() => null));
+          if (ours) await rm(named!, { recursive: true, force: true });
+          await rm(at, { force: true });
+        }
+        await rm(`${m.dir}.git-carrying`, { recursive: true, force: true });
+        if (m.branch !== null) {
+          await this.#d.git(m.repo, ["branch", "-D", m.branch]).catch((e) => {
+            if (!/not found/i.test((e as Error).message)) throw e;
+          });
+        }
+        if (m.ref !== null) {
+          await this.#d.git(m.repo, ["update-ref", "-d", m.ref]);
+        }
+        await this.#emptied(m.dir);
+      } catch (e) {
+        gitFailed = true;
+        if (firstError === null) firstError = e;
       }
-      await rm(`${m.dir}.git-carrying`, { recursive: true, force: true }).catch(() => {});
-      if (m.branch !== null) await this.#d.git(m.repo, ["branch", "-D", m.branch]).catch(() => {});
-      if (m.ref !== null) await this.#d.git(m.repo, ["update-ref", "-d", m.ref]).catch(() => {});
-      await this.#emptied(m.dir);
+      if (gitFailed) remainingGits.push(m);
+    }
+    if (gits.size > 0) {
+      await persistRemainingLog(gitsPath, remainingGits.map((m) => `${JSON.stringify(m)}\n`));
     }
     // Remove placed files incrementally; persist remaining log (or remove when empty) without swallowing write errors.
     const remainingMade: string[] = [];
-    let firstError: unknown = null;
     for (let idx = 0; idx < madePaths.length; idx++) {
       const path = madePaths[idx]!;
       try {

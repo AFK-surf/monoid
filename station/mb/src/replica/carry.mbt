@@ -545,6 +545,71 @@ fn Files::session_room_from_meta(self : Files, root : String, was : String, data
 }
 
 ///|
+fn is_ascii_digit(c : Int) -> Bool {
+  c >= '0' && c <= '9'
+}
+
+///|
+/// Extract exact full Codex session ID from `rollout-YYYY-MM-DDTHH-MM-SS-<id>.jsonl(.zst)`,
+/// `rollout-<id>.jsonl(.zst)`, or `<id>.jsonl(.zst)` — never suffix-overlap matching.
+fn codex_rollout_session_id(base : String) -> String? {
+  let stem = if base.has_suffix(".jsonl.zst") {
+    base.view(end_offset=base.length() - 10).to_string()
+  } else if base.has_suffix(".jsonl") {
+    base.view(end_offset=base.length() - 6).to_string()
+  } else {
+    return None
+  }
+  if stem == "" {
+    return None
+  }
+  if !stem.has_prefix("rollout-") {
+    return Some(stem)
+  }
+  let rest = stem.view(start_offset=8).to_string()
+  if rest.length() > 20 &&
+    is_ascii_digit(rest.unsafe_charcode_at(0)) &&
+    is_ascii_digit(rest.unsafe_charcode_at(1)) &&
+    is_ascii_digit(rest.unsafe_charcode_at(2)) &&
+    is_ascii_digit(rest.unsafe_charcode_at(3)) &&
+    rest.unsafe_charcode_at(4) == '-' &&
+    is_ascii_digit(rest.unsafe_charcode_at(5)) &&
+    is_ascii_digit(rest.unsafe_charcode_at(6)) &&
+    rest.unsafe_charcode_at(7) == '-' &&
+    is_ascii_digit(rest.unsafe_charcode_at(8)) &&
+    is_ascii_digit(rest.unsafe_charcode_at(9)) &&
+    rest.unsafe_charcode_at(10) == 'T' &&
+    is_ascii_digit(rest.unsafe_charcode_at(11)) &&
+    is_ascii_digit(rest.unsafe_charcode_at(12)) &&
+    rest.unsafe_charcode_at(13) == '-' &&
+    is_ascii_digit(rest.unsafe_charcode_at(14)) &&
+    is_ascii_digit(rest.unsafe_charcode_at(15)) &&
+    rest.unsafe_charcode_at(16) == '-' &&
+    is_ascii_digit(rest.unsafe_charcode_at(17)) &&
+    is_ascii_digit(rest.unsafe_charcode_at(18)) &&
+    rest.unsafe_charcode_at(19) == '-' {
+    Some(rest.view(start_offset=20).to_string())
+  } else if rest != "" {
+    Some(rest)
+  } else {
+    None
+  }
+}
+
+///|
+/// Whether `path` is a legacy pre-session `<data_dir>/uploads/<single_safe_file>` staging attachment.
+fn Files::is_legacy_data_uploads(self : Files, data_dir : String, path : String) -> Bool {
+  if has_nul(path) {
+    return false
+  }
+  let resolved_root = self.resolve(data_dir)
+  let resolved_path = self.resolve(path)
+  guard self.under_of(resolved_root, resolved_path) is Some(rel) else { return false }
+  let parts = self.segments(rel)
+  parts.length() == 2 && parts[0] == "uploads" && valid_single_filename(parts[1])
+}
+
+///|
 fn Files::transcript_path_allowed(self : Files, data_dir : String, path : String, allowed : Array[String]) -> Bool {
   if allowed.length() == 0 {
     return false
@@ -562,12 +627,37 @@ fn Files::transcript_path_allowed(self : Files, data_dir : String, path : String
       let cid = raw.view(start_offset=9).to_string()
       if cid != "" && valid_single_filename(cid) && parts.length() >= 3 && parts[0] == "transcripts" && parts[1] == "codex" {
         let base = parts[parts.length() - 1]
-        if base == "\{cid}.jsonl" ||
-          base == "\{cid}.jsonl.zst" ||
-          base.has_suffix("-\{cid}.jsonl") ||
-          base.has_suffix("-\{cid}.jsonl.zst") {
+        if codex_rollout_session_id(base) == Some(cid) {
           return true
         }
+      }
+      continue
+    }
+    if raw.has_prefix("grok-id:") {
+      let gid = raw.view(start_offset=8).to_string()
+      if gid != "" &&
+        valid_single_filename(gid) &&
+        parts.length() == 5 &&
+        parts[0] == "transcripts" &&
+        parts[1] == "grok" &&
+        valid_single_filename(parts[2]) &&
+        parts[3] == gid &&
+        (parts[4] == "chat_history.jsonl" || parts[4] == "chat_history.jsonl.zst") {
+        return true
+      }
+      continue
+    }
+    if raw.has_prefix("dsh-id:") {
+      let did = raw.view(start_offset=7).to_string()
+      if did != "" &&
+        valid_single_filename(did) &&
+        parts.length() == 5 &&
+        parts[0] == "transcripts" &&
+        parts[1] == "dsh" &&
+        valid_single_filename(parts[2]) &&
+        parts[3] == did &&
+        valid_single_filename(parts[4]) {
+        return true
       }
       continue
     }
@@ -585,8 +675,9 @@ fn Files::transcript_path_allowed(self : Files, data_dir : String, path : String
 
 ///|
 /// Unified export authorization boundary: verify `path` is a regular file strictly inside one of `allowed_roots`
-/// (each root is a thread's authorized session room or external session workspace), with zero symlinks from that
-/// root down to the file and `real_of(path)` staying within `real_of(root)`.
+/// (each root is a thread's authorized session room or external session workspace). Allows the `uploads` directory
+/// itself to be a cross-disk symlink (`ops/files.ts`), while rejecting any other intermediate symlink, any final
+/// file symlink, and requiring `real_of(file)` to stay within `real_of(root)` (or `real_of(uploads)`).
 fn Files::export_attachment_allowed(self : Files, path : String, allowed_roots : Array[String]) -> Bool {
   if path == "" || has_nul(path) || !self.absolute(path) || allowed_roots.length() == 0 {
     return false
@@ -605,6 +696,7 @@ fn Files::export_attachment_allowed(self : Files, path : String, allowed_roots :
     }
     let mut bad = false
     let mut cur = resolved_root
+    let mut real_anchor = self.real_of(resolved_root)
     for pi in 0..<parts.length() {
       let seg = parts[pi]
       if seg == "" || seg == "." || seg == ".." || has_nul(seg) {
@@ -613,9 +705,21 @@ fn Files::export_attachment_allowed(self : Files, path : String, allowed_roots :
       }
       cur = self.join([cur, seg])
       if pi + 1 < parts.length() {
-        if !(self.lstat(cur) is Some(("dir", _, _, _))) {
-          bad = true
-          break
+        let is_uploads_mount = seg == "uploads" && (pi == 0 || (pi == 1 && parts[0] == "workspace"))
+        match self.lstat(cur) {
+          Some(("dir", _, _, _)) => ()
+          Some(("link", _, _, _)) if is_uploads_mount =>
+            match self.real(cur) {
+              Some(real_up) if self.lstat(real_up) is Some(("dir", _, _, _)) => real_anchor = real_up
+              _ => {
+                bad = true
+                break
+              }
+            }
+          _ => {
+            bad = true
+            break
+          }
         }
       } else if !(self.lstat(cur) is Some(("file", _, _, _))) {
         bad = true
@@ -625,7 +729,7 @@ fn Files::export_attachment_allowed(self : Files, path : String, allowed_roots :
     if bad {
       continue
     }
-    if self.within(self.real_of(resolved_path), self.real_of(resolved_root)) {
+    if self.within(self.real_of(resolved_path), real_anchor) {
       return true
     }
   }
@@ -1919,6 +2023,7 @@ pub fn carry_place(
   allowed_rooms? : Map[String, String],
   allowed_workspaces? : Map[String, String],
   allowed_transcripts? : Array[String],
+  skip_unallowed_transcripts? : Bool = false,
 ) -> JValue raise {
   let files : Files = { host, sep }
   guard files.read(index_path) is Some(text) else { fail("ENOENT: no such file or directory, open '\{index_path}'") }
@@ -2052,6 +2157,10 @@ pub fn carry_place(
         }
       } else if allowed_transcripts is Some(trs) {
         if !files.transcript_path_allowed(root, safe_path, trs) {
+          if skip_unallowed_transcripts {
+            missing += 1
+            return
+          }
           fail("unsafe carry transcript path outside authorized sessions: \{safe_path}")
         }
       }
@@ -2066,12 +2175,16 @@ pub fn carry_place(
       if !link && !hash_ok(hash) {
         fail("invalid carry blob hash: \{hash}")
       }
-      // (placed by this placing before as the index says it now: not looked at again)
-      if !link && p.known.get(safe_path) == Some(same) {
+      // (placed by this placing before: verify regular file + size + actual SHA-256 before counting kept)
+      let there = files.lstat(safe_path)
+      if !link &&
+        p.known.get(safe_path) == Some(same) &&
+        there is Some(("file", tsize, _, _)) &&
+        tsize == size &&
+        files.hash(safe_path) == Some(hash) {
         kept += 1
         return
       }
-      let there = files.lstat(safe_path)
       if link {
         let given_link = text_of(get(f, "link")).unwrap_or("")
         let target = if files.absolute(given_link) { moved(files, given_link, was, data) } else { given_link }
@@ -2093,10 +2206,10 @@ pub fn carry_place(
         n_placed += 1
         return
       }
-      if there is Some((kind, tsize, _, tmtime)) &&
+      if there is Some((kind, tsize, _, _)) &&
         kind == "file" &&
         tsize == size &&
-        (@math.trunc(tmtime) == @math.trunc(mtime) || files.hash(safe_path) == Some(hash)) {
+        files.hash(safe_path) == Some(hash) {
         p.now(safe_path, same)
         kept += 1
         return

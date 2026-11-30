@@ -1452,6 +1452,73 @@ pub fn Files::session_room_from_meta(
 
 /// Check whether a transcript or CLI-kept path under `data_dir` matches at least one authorized
 /// transcript token (exact prefix, path segment, or filename stem).
+fn is_ascii_digit(b : Int) -> Bool {
+  b >= 48 && b <= 57
+}
+
+/// Extract exact full Codex session ID from `rollout-YYYY-MM-DDTHH-MM-SS-<id>.jsonl(.zst)`,
+/// `rollout-<id>.jsonl(.zst)`, or `<id>.jsonl(.zst)` — never suffix-overlap matching.
+fn codex_rollout_session_id(base : String) -> Option[String] {
+  let stem = if str_has_suffix(base, ".jsonl.zst") {
+    str_slice(base, 0, base.to_bytes().length() - 10)
+  } else if str_has_suffix(base, ".jsonl") {
+    str_slice(base, 0, base.to_bytes().length() - 6)
+  } else {
+    return None
+  }
+  if stem == "" {
+    return None
+  }
+  if !str_has_prefix(stem, "rollout-") {
+    return Some(stem)
+  }
+  let rest = str_slice(stem, 8, stem.to_bytes().length())
+  let rb = rest.to_bytes()
+  // Standard timestamp prefix: YYYY-MM-DDTHH-MM-SS- (20 bytes)
+  if rb.length() > 20 &&
+  is_ascii_digit(rb[0].to_int()) &&
+  is_ascii_digit(rb[1].to_int()) &&
+  is_ascii_digit(rb[2].to_int()) &&
+  is_ascii_digit(rb[3].to_int()) &&
+  rb[4].to_int() == 45 &&
+  is_ascii_digit(rb[5].to_int()) &&
+  is_ascii_digit(rb[6].to_int()) &&
+  rb[7].to_int() == 45 &&
+  is_ascii_digit(rb[8].to_int()) &&
+  is_ascii_digit(rb[9].to_int()) &&
+  rb[10].to_int() == 84 &&
+  is_ascii_digit(rb[11].to_int()) &&
+  is_ascii_digit(rb[12].to_int()) &&
+  rb[13].to_int() == 45 &&
+  is_ascii_digit(rb[14].to_int()) &&
+  is_ascii_digit(rb[15].to_int()) &&
+  rb[16].to_int() == 45 &&
+  is_ascii_digit(rb[17].to_int()) &&
+  is_ascii_digit(rb[18].to_int()) &&
+  rb[19].to_int() == 45 {
+    Some(str_slice(rest, 20, rb.length()))
+  } else if rest != "" {
+    Some(rest)
+  } else {
+    None
+  }
+}
+
+/// Whether `path` is a legacy pre-session `<data_dir>/uploads/<single_safe_file>` staging attachment.
+pub fn Files::is_legacy_data_uploads(self : Files, data_dir : String, path : String) -> Bool {
+  if has_nul(path) {
+    return false
+  }
+  let resolved_root = self.resolve(data_dir)
+  let resolved_path = self.resolve(path)
+  let rel = match self.under_of(resolved_root, resolved_path) {
+    Some(r) => r
+    None => return false
+  }
+  let parts = self.segments(rel)
+  parts.length() == 2 && parts[0] == "uploads" && valid_single_filename(parts[1])
+}
+
 pub fn Files::transcript_path_allowed(
   self : Files,
   data_dir : String,
@@ -1478,12 +1545,38 @@ pub fn Files::transcript_path_allowed(
       let cid = str_slice(raw, 9, raw.to_bytes().length())
       if cid != "" && valid_single_filename(cid) && parts.length() >= 3 && parts[0] == "transcripts" && parts[1] == "codex" {
         let base = parts[parts.length() - 1]
-        if base == cid + ".jsonl" ||
-        base == cid + ".jsonl.zst" ||
-        str_has_suffix(base, "-" + cid + ".jsonl") ||
-        str_has_suffix(base, "-" + cid + ".jsonl.zst") {
-          return true
+        match codex_rollout_session_id(base) {
+          Some(parsed_id) if parsed_id == cid => return true
+          _ => ()
         }
+      }
+      continue
+    }
+    if str_has_prefix(raw, "grok-id:") {
+      let gid = str_slice(raw, 8, raw.to_bytes().length())
+      if gid != "" &&
+      valid_single_filename(gid) &&
+      parts.length() == 5 &&
+      parts[0] == "transcripts" &&
+      parts[1] == "grok" &&
+      valid_single_filename(parts[2]) &&
+      parts[3] == gid &&
+      (parts[4] == "chat_history.jsonl" || parts[4] == "chat_history.jsonl.zst") {
+        return true
+      }
+      continue
+    }
+    if str_has_prefix(raw, "dsh-id:") {
+      let did = str_slice(raw, 7, raw.to_bytes().length())
+      if did != "" &&
+      valid_single_filename(did) &&
+      parts.length() == 5 &&
+      parts[0] == "transcripts" &&
+      parts[1] == "dsh" &&
+      valid_single_filename(parts[2]) &&
+      parts[3] == did &&
+      valid_single_filename(parts[4]) {
+        return true
       }
       continue
     }
@@ -1504,8 +1597,9 @@ pub fn Files::transcript_path_allowed(
 }
 
 /// Unified export authorization boundary: verify `path` is a regular file strictly inside one of `allowed_roots`
-/// (each root is a thread's authorized session room or external session workspace), with zero symlinks from that
-/// root down to the file and `real_of(path)` staying within `real_of(root)`.
+/// (each root is a thread's authorized session room or external session workspace). Allows the `uploads` directory
+/// itself to be a cross-disk symlink (`ops/files.ts`), while rejecting any other intermediate symlink, any final
+/// file symlink, and requiring `real_of(file)` to stay within `real_of(root)` (or `real_of(uploads)`).
 pub fn Files::export_attachment_allowed(
   self : Files,
   path : String,
@@ -1535,6 +1629,7 @@ pub fn Files::export_attachment_allowed(
     }
     let mut bad = false
     let mut cur = resolved_root
+    let mut real_anchor = self.real_of(resolved_root)
     for pi in 0..<parts.length() {
       let seg = parts[pi]
       if seg == "" || seg == "." || seg == ".." || has_nul(seg) {
@@ -1543,8 +1638,28 @@ pub fn Files::export_attachment_allowed(
       }
       cur = self.join([cur, seg])
       if pi + 1 < parts.length() {
+        let is_uploads_mount = seg == "uploads" && (pi == 0 || (pi == 1 && parts[0] == "workspace"))
         match self.lstat(cur) {
           Some(("dir", _, _, _)) => ()
+          Some(("link", _, _, _)) if is_uploads_mount => {
+            // Ops may mount workspace/uploads on another disk via symlink: verify target is a real directory
+            // and re-anchor realpath containment at the resolved uploads directory.
+            match self.real(cur) {
+              Some(real_up) => {
+                match self.lstat(real_up) {
+                  Some(("dir", _, _, _)) => real_anchor = real_up
+                  _ => {
+                    bad = true
+                    break
+                  }
+                }
+              }
+              None => {
+                bad = true
+                break
+              }
+            }
+          }
           _ => {
             bad = true
             break
@@ -1563,9 +1678,8 @@ pub fn Files::export_attachment_allowed(
     if bad {
       continue
     }
-    let real_root = self.real_of(resolved_root)
     let real_file = self.real_of(resolved_path)
-    if self.within(real_file, real_root) {
+    if self.within(real_file, real_anchor) {
       return true
     }
   }

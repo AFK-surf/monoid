@@ -1418,6 +1418,7 @@ pub fn carry_place(
   allowed_rooms : Option[Map[String, String]] = None,
   allowed_workspaces : Option[Map[String, String]] = None,
   allowed_transcripts : Option[Array[String]] = None,
+  skip_unallowed_transcripts : Bool = false,
 ) -> Result[js_json::JValue, String] {
   let text = match files.read(index_path) {
     Ok(Some(t)) => t
@@ -1513,7 +1514,7 @@ pub fn carry_place(
     made_out: made_out,
     aside: aside,
   }
-  let res = carry_place_body(placing, data, index, from, projects, allowed_rooms, allowed_workspaces, allowed_transcripts)
+  let res = carry_place_body(placing, data, index, from, projects, allowed_rooms, allowed_workspaces, allowed_transcripts, skip_unallowed_transcripts)
   match made_out {
     Some(w) => w.close()
     None => ()
@@ -1534,6 +1535,7 @@ fn carry_place_body(
   allowed_rooms : Option[Map[String, String]],
   allowed_workspaces : Option[Map[String, String]],
   allowed_transcripts : Option[Array[String]],
+  skip_unallowed_transcripts : Bool,
 ) -> Result[js_json::JValue, String] {
   let files = p.files
   let mut n_placed = 0
@@ -1637,6 +1639,10 @@ fn carry_place_body(
         match allowed_transcripts {
           Some(trs) => {
             if !files.transcript_path_allowed(root, safe_path, trs) {
+              if skip_unallowed_transcripts {
+                missing = missing + 1
+                return Ok(())
+              }
               return Err("unsafe carry transcript path outside authorized sessions: " + safe_path)
             }
           }
@@ -1651,11 +1657,21 @@ fn carry_place_body(
       if !is_link && !hash_ok(hash) {
         return Err("invalid carry blob hash: " + hash)
       }
-      if !is_link && opt_str_is(p.known.get(safe_path), same) {
-        kept = kept + 1
-        return Ok(())
-      }
       let there = files.lstat(safe_path)
+      if !is_link && opt_str_is(p.known.get(safe_path), same) {
+        match there {
+          Some((kind, tsize, _, _)) if kind == "file" && tsize == size => {
+            match files.hash(safe_path) {
+              Ok(Some(h)) if h == hash => {
+                kept = kept + 1
+                return Ok(())
+              }
+              _ => ()
+            }
+          }
+          _ => ()
+        }
+      }
       if is_link {
         let given_link = text_or(jval_get(f, "link"), "")
         let target = if files.absolute(given_link) { moved(files, given_link, was, data) } else { given_link }
@@ -1703,16 +1719,11 @@ fn carry_place_body(
         return Ok(())
       }
       match there {
-        Some((kind, tsize, _, tmtime)) => {
+        Some((kind, tsize, _, _)) => {
           if kind == "file" && tsize == size {
-            let same_mtime = js_json::js_trunc(tmtime) == js_json::js_trunc(mtime)
-            let same_hash = if same_mtime {
-              true
-            } else {
-              match files.hash(safe_path) {
-                Ok(Some(h)) => h == hash
-                _ => false
-              }
+            let same_hash = match files.hash(safe_path) {
+              Ok(Some(h)) => h == hash
+              _ => false
             }
             if same_hash {
               match p.now(safe_path, same) {

@@ -1,6 +1,7 @@
 // Zero-dependency AWS SigV4 S3/R2 client and end-to-end encrypted `S3Place` implementing `Place` + restore.
 // Compatible with Cloudflare R2, AWS S3, MinIO, Backblaze B2 (path-style and virtual-hosted URLs).
 import { createHash, createHmac } from "node:crypto";
+import { constants as fsConstants } from "node:fs";
 import { open } from "node:fs/promises";
 import { wall } from "../ops/fibers.ts";
 import { oneBytes } from "../mesh/files.ts";
@@ -469,13 +470,33 @@ export class S3Client {
   }
 }
 
-async function* fileChunks(path: string): AsyncIterable<Buffer> {
-  const f = await open(path, "r");
+async function* fileChunks(path: string, expectedHash?: string): AsyncIterable<Buffer> {
+  const flags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0);
+  const f = await open(path, flags);
   try {
+    const st = await f.stat();
+    if (!st.isFile()) throw new Error(`refusing to send non-regular file: ${path}`);
+    if (expectedHash !== undefined) {
+      const h = createHash("sha256");
+      let pos = 0;
+      for (;;) {
+        const piece = Buffer.allocUnsafe(FILE_READ_PIECE);
+        const { bytesRead } = await f.read(piece, 0, FILE_READ_PIECE, pos);
+        if (bytesRead === 0) break;
+        h.update(piece.subarray(0, bytesRead));
+        pos += bytesRead;
+      }
+      const actual = h.digest("hex");
+      if (actual !== expectedHash) {
+        throw new Error(`refusing to send file whose sha256 changed (${expectedHash} != ${actual}): ${path}`);
+      }
+    }
+    let pos = 0;
     for (;;) {
       const piece = Buffer.allocUnsafe(FILE_READ_PIECE);
-      const { bytesRead } = await f.read(piece, 0, FILE_READ_PIECE, null);
+      const { bytesRead } = await f.read(piece, 0, FILE_READ_PIECE, pos);
       if (bytesRead === 0) return;
+      pos += bytesRead;
       yield piece.subarray(0, bytesRead);
     }
   } finally {
@@ -833,7 +854,7 @@ export class S3Place implements Place {
 
   async putFile(ws: string, origin: string, hash: string, source: string | Buffer): Promise<void> {
     if (!WORKSPACE.test(ws) || !STATION.test(origin) || !HASH.test(hash)) throw new Error("not a file's hash");
-    const chunks = Buffer.isBuffer(source) ? oneChunk(source) : fileChunks(source);
+    const chunks = Buffer.isBuffer(source) ? oneChunk(source) : fileChunks(source, hash);
     const encStream = sfb1SealStream(this.#key, { ws, origin, logicalPath: `files/${hash}` }, chunks);
     await this.client.putStream(this.#fileKey(ws, origin, hash), encStream);
     const tag = this.fileTag(hash);

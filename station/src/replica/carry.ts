@@ -304,6 +304,7 @@ export type PlaceAuth = {
   allowedRooms?: Record<string, string>;
   allowedWorkspaces?: Record<string, string>;
   allowedTranscripts?: readonly string[];
+  skipUnallowedTranscripts?: boolean;
 };
 
 export const placeSoon = (
@@ -330,6 +331,7 @@ export const placeSoon = (
       ...(auth?.allowedRooms !== undefined ? { allowedRooms: auth.allowedRooms } : {}),
       ...(auth?.allowedWorkspaces !== undefined ? { allowedWorkspaces: auth.allowedWorkspaces } : {}),
       ...(auth?.allowedTranscripts !== undefined ? { allowedTranscripts: [...auth.allowedTranscripts] } : {}),
+      ...(auth?.skipUnallowedTranscripts === true ? { skipUnallowedTranscripts: true } : {}),
     },
     undefined,
     undefined,

@@ -199,6 +199,7 @@ async fn build(host : @host.Host, files : Files, db_path : String, dir : String,
             }
           }
           d.exec("CREATE TEMP TABLE restore_files (path TEXT PRIMARY KEY, hash TEXT NOT NULL) WITHOUT ROWID")
+          d.exec("CREATE TEMP TABLE imported_rows (tbl TEXT NOT NULL, rid INTEGER NOT NULL, PRIMARY KEY (tbl, rid)) WITHOUT ROWID")
           d.exec("CREATE TEMP TABLE restore_transcripts (path TEXT PRIMARY KEY, room TEXT, mode INTEGER NOT NULL, chunks_json TEXT NOT NULL) WITHOUT ROWID")
           let work = "\{db_path}.restore-fold"
           files.remove(work)
@@ -279,6 +280,9 @@ async fn build(host : @host.Host, files : Files, db_path : String, dir : String,
                 let have = columns_of(table)
                 let cols = keys_of(row).filter(c => have.contains(c))
                 let changed = d.run("INSERT\{if merging { " OR IGNORE" } else { "" }} INTO \{table} (\{cols.join(", ")}) VALUES (\{cols.map(_ => "?").join(", ")})", cols.map(c => param(get(row, c))))
+                if changed > 0 && (table == "entries" || table == "letters") {
+                  ignore(d.run("INSERT OR IGNORE INTO temp.imported_rows (tbl, rid) VALUES (?, last_insert_rowid())", [s(table)]))
+                }
                 if merging {
                   put_rows[table] = put_rows.get(table).unwrap_or(0.0) + changed.to_double()
                   if table == "threads" {
@@ -354,7 +358,12 @@ async fn build(host : @host.Host, files : Files, db_path : String, dir : String,
           for ctable in ["entries", "letters"] {
             let mut cafter = 0.0
             while true {
-              let crows = d.all("SELECT rowid AS r, thread, attachments FROM \{ctable} WHERE rowid > ? AND attachments IS NOT NULL AND attachments <> '[]' ORDER BY rowid LIMIT 500", [Json::number(cafter)])
+              let check_sql = if merging {
+                "SELECT t.rowid AS r, t.thread, t.attachments FROM \{ctable} t JOIN temp.imported_rows ir ON ir.tbl = '\{ctable}' AND ir.rid = t.rowid WHERE t.rowid > ? AND t.attachments IS NOT NULL AND t.attachments <> '[]' ORDER BY t.rowid LIMIT 500"
+              } else {
+                "SELECT rowid AS r, thread, attachments FROM \{ctable} WHERE rowid > ? AND attachments IS NOT NULL AND attachments <> '[]' ORDER BY rowid LIMIT 500"
+              }
+              let crows = d.all(check_sql, [Json::number(cafter)])
               for crow in crows {
                 let cpaths = attached_paths(row_of(crow))
                 if cpaths.length() == 0 {
@@ -383,8 +392,15 @@ async fn build(host : @host.Host, files : Files, db_path : String, dir : String,
                   let shape_res : Result[String, Error] = try Ok(files.valid_restore_attachment_shape(data_dir, cpath)) catch { e => Err(e) }
                   match shape_res {
                     Ok(shaped_path) =>
-                      // Always enforce internal room boundary even on mixed (internal + external workspace) threads.
-                      if allowed_rooms.length() > 0 {
+                      // Always enforce internal room boundary; when allowed_rooms is empty, fail closed
+                      // by stripping local path + counting missing (never allow writing into an unowned room).
+                      if allowed_rooms.length() == 0 {
+                        strip_set.add(cpath)
+                        if f_hit {
+                          ignore(d.run("DELETE FROM replica_restore_files WHERE path = ?", [s(cpath)]))
+                          stripped_missing += 1
+                        }
+                      } else {
                         let mut matched_room = false
                         if files.session_room_of_path(data_dir, shaped_path) is Some(ar) {
                           for r in allowed_rooms {
@@ -402,10 +418,10 @@ async fn build(host : @host.Host, files : Files, db_path : String, dir : String,
                       if files.session_room_of_path(data_dir, cpath) is Some(_) {
                         raise e
                       }
-                      if f_hit && !has_external_ws {
+                      if f_hit && !has_external_ws && !files.is_legacy_data_uploads(data_dir, cpath) {
                         raise e
                       }
-                      // Strip untrusted/external local attachment path before commit so subsequent export can never read it.
+                      // Strip untrusted/external/legacy local attachment path before commit so subsequent export can never read it.
                       strip_set.add(cpath)
                       if f_hit {
                         ignore(d.run("DELETE FROM replica_restore_files WHERE path = ?", [s(cpath)]))

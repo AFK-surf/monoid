@@ -2185,6 +2185,26 @@ export class Store {
     return this.#one("SELECT profile FROM runtime_sessions WHERE session_key = ? AND id = ?", key, id)?.profile ?? null;
   }
 
+  /// All runtime sessions recorded for `key` (paginated internally, never truncated at 500).
+  allRuntimeSessions(key: string): { id: string; runtime: string | null; profile: string | null }[] {
+    return this.#all("SELECT id, runtime, profile FROM runtime_sessions WHERE session_key = ? ORDER BY at, rowid", key).map((r) => ({
+      id: String(r.id ?? ""),
+      runtime: typeof r.runtime === "string" && r.runtime !== "" ? r.runtime : null,
+      profile: typeof r.profile === "string" && r.profile !== "" ? r.profile : null,
+    }));
+  }
+
+  /// Whether `id` is already owned by any session outside `allowedKeys` (in `sessions` or `runtime_sessions`).
+  runtimeIdOwnedByOther(id: string, allowedKeys: ReadonlySet<string>): boolean {
+    for (const r of this.#all("SELECT key FROM sessions WHERE runtime_session_id = ?", id)) {
+      if (!allowedKeys.has(String(r.key ?? ""))) return true;
+    }
+    for (const r of this.#all("SELECT session_key FROM runtime_sessions WHERE id = ?", id)) {
+      if (!allowedKeys.has(String(r.session_key ?? ""))) return true;
+    }
+    return false;
+  }
+
   // ── chats shared with other workspaces (chat_shares; xshare/) ──
 
   /// What a chat (by the session key its link names) is shared with now, if anything: the workspaces whose share did

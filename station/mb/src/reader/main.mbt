@@ -846,6 +846,7 @@ async fn replica_carry(host : @host.Host, sep : String) -> Unit {
             allowed_rooms?,
             allowed_workspaces?,
             allowed_transcripts?,
+            skip_unallowed_transcripts=yes("skipUnallowedTranscripts"),
           ),
         )
       }

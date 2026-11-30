@@ -7,8 +7,9 @@
 //
 // A place keeps every generation it was given: what goes is only a generation's batches its head no longer names
 // (folded into another) and files no head it holds names any more (their chat deleted).
+import { constants as fsConstants } from "node:fs";
 import { open } from "node:fs/promises";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { dirname, join } from "node:path";
 import { type Fs, type Stat, direct } from "../drive/fs.ts";
 import { BATCH, GEN, HASH, STATION, WORKSPACE, type Head, asHead, genMade } from "./format.ts";
@@ -40,13 +41,35 @@ function check(ws: string, origin: string, gen?: string): void {
 const PIECE = 1 << 20;
 
 /// The bytes of a file of this station's, a piece at a time.
-async function* fileOf(path: string): AsyncIterable<Buffer> {
-  const f = await open(path, "r");
+/// Opens with `O_NOFOLLOW`, verifies regular file via `fstat`, and when `expectedHash` is provided
+/// verifies the exact open inode's SHA-256 BEFORE yielding any bytes (prevents TOCTOU/symlink exfiltration).
+async function* fileOf(path: string, expectedHash?: string): AsyncIterable<Buffer> {
+  const flags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0);
+  const f = await open(path, flags);
   try {
+    const st = await f.stat();
+    if (!st.isFile()) throw new Error(`refusing to send non-regular file: ${path}`);
+    if (expectedHash !== undefined) {
+      const h = createHash("sha256");
+      let pos = 0;
+      for (;;) {
+        const piece = Buffer.allocUnsafe(PIECE);
+        const { bytesRead } = await f.read(piece, 0, PIECE, pos);
+        if (bytesRead === 0) break;
+        h.update(piece.subarray(0, bytesRead));
+        pos += bytesRead;
+      }
+      const actual = h.digest("hex");
+      if (actual !== expectedHash) {
+        throw new Error(`refusing to send file whose sha256 changed (${expectedHash} != ${actual}): ${path}`);
+      }
+    }
+    let pos = 0;
     for (;;) {
       const piece = Buffer.allocUnsafe(PIECE);
-      const { bytesRead } = await f.read(piece, 0, PIECE, null);
+      const { bytesRead } = await f.read(piece, 0, PIECE, pos);
       if (bytesRead === 0) return;
+      pos += bytesRead;
       yield piece.subarray(0, bytesRead);
     }
   } finally {
@@ -548,7 +571,7 @@ export class FolderPlace implements Place {
   }
 
   async putFile(ws: string, origin: string, hash: string, source: string | Buffer): Promise<void> {
-    await this.putFileFrom(ws, origin, hash, Buffer.isBuffer(source) ? oneOf(source) : fileOf(source));
+    await this.putFileFrom(ws, origin, hash, Buffer.isBuffer(source) ? oneOf(source) : fileOf(source, hash));
   }
 
   /// Takes a file sent as it comes.
