@@ -806,8 +806,16 @@ export class PersonalLock {
     const r = read === undefined ? this.#lastRead.get(sub) : read;
     const root = this.root(sub);
     if (r === undefined || r === null || root === null) return null;
-    const all = r.elsewhere.filter((c) => entryHash(c[0]!) !== root && !this.#isLeft(sub, c));
+    const rejected = this.#rejectedTofu.get(sub);
+    const all = r.elsewhere.filter((c) => entryHash(c[0]!) !== root && !this.#isLeft(sub, c) && !(rejected?.has(entryHash(c[0]!)) ?? false));
     return all.length > 0 ? all : null;
+  }
+
+  /// The person says the devices told of are not theirs (这不是我的): each genesis told now (`elsewhere`) is kept as
+  /// turned down on this device, as `rejectTofu` keeps one, and never told again. Nothing else changes, and nobody is
+  /// asked: it only stops a notice.
+  rejectElsewhere(sub: string): Effect.Effect<void, CoreError> {
+    return Effect.forEach(this.elsewhere(sub) ?? [], (c) => this.rejectTofu(sub, entryHash(c[0]!)), { discard: true });
   }
 
   /// Whom this device dials to join one of the locks its stations keep beside the one pinned (`elsewhere`): the devices

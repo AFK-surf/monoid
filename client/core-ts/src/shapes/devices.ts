@@ -145,6 +145,7 @@ export const DEVICE_SHAPES: Record<string, Shape> = {
     ["untilText", opt("String"), { said: true }],
     ["checkingText", opt("String"), { said: true, doc: "While `checking`, once the trusted device asks its person there: where to look." }],
     ["showing", vec("String"), { default: true, said: true, doc: "The devices showing the code, by name." }],
+    ["unverifiedText", opt("String"), { said: true, doc: "Joining a lock the stations keep beside the one this device is on (views/pair.ts `personalBegin`'s `elsewhere`): `showing`'s names are the stations' word alone, said so, with what to do." }],
   ], { doc: "How far this device's try to join the person's own lock got." }),
   AdbPersonal: struct([
     ["sub", "String"],

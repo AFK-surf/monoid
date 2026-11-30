@@ -28,12 +28,15 @@ export type AdbCall =
   /// asking; a device taken off; the lock pinned here left, and one begun anew.
   /// (`sub`: whose: a device may be signed in to several accounts, each with a lock of its own.)
   | { kind: "personalOpen"; sub: string }
-  | { kind: "personalJoin"; sub: string }
+  /// `elsewhere`: asked from the notice of devices their stations keep beside this device's (the vaults'
+  /// `elsewhereText`): that join only, never another.
+  | { kind: "personalJoin"; sub: string; elsewhere?: true }
   | { kind: "personalCode"; code: string }
   | { kind: "personalCancel" }
   | { kind: "personalRemove"; sub: string; key: string }
   | { kind: "personalPendingDismiss"; sub: string; id: string }
   | { kind: "personalForget"; sub: string }
+  | { kind: "personalNotMine"; sub: string }
   | { kind: "personalRestart"; sub: string }
   /// The grants made before they were signed, signed now at one go (the person asked once).
   | { kind: "personalConfirm" }
@@ -75,7 +78,7 @@ export function parseAdb(name: string, params: unknown): AdbCall | null {
     case "adb.personalOpen":
       return { kind: "personalOpen", sub: text("sub") };
     case "adb.personalJoin":
-      return { kind: "personalJoin", sub: text("sub") };
+      return { kind: "personalJoin", sub: text("sub"), ...(get(params, "elsewhere") === true ? { elsewhere: true as const } : {}) };
     case "adb.personalCode":
       return { kind: "personalCode", code: text("code") };
     case "adb.personalCancel":
@@ -86,6 +89,8 @@ export function parseAdb(name: string, params: unknown): AdbCall | null {
       return { kind: "personalPendingDismiss", sub: text("sub"), id: text("id") };
     case "adb.personalForget":
       return { kind: "personalForget", sub: text("sub") };
+    case "adb.personalNotMine":
+      return { kind: "personalNotMine", sub: text("sub") };
     case "adb.personalRestart":
       return { kind: "personalRestart", sub: text("sub") };
     case "adb.personalConfirm":

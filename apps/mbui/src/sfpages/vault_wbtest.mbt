@@ -262,8 +262,8 @@ test "密钥 with no safe mode: 开启, what is left to encrypt, this device app
     ("settings-vault-own-replaced", ["你的受信任设备被重新设置过", "是我做的，继续"], ["去安全设置"]),
     // (on their own lock, their stations keeping other trusted devices of theirs: told so over 开启, 发送批准请求 there;
     // asked, the code one of those shows, typed in on the card)
-    ("settings-vault-own-told", [vault_told_words, "发送批准请求", "密钥库未开启", "开启密钥库"], ["去安全设置"]),
-    ("settings-vault-own-told-code", [vault_told_words, "看「林的 MacBook Pro · still.fail 桌面版」上显示的安全码", "14:05 前有效"], ["去安全设置"]),
+    ("settings-vault-own-told", [vault_told_words, "发送批准请求", "这不是我的"], ["去安全设置", "密钥库未开启", "开启密钥库"]),
+    ("settings-vault-own-told-code", [vault_told_words, "看「林的 MacBook Pro · still.fail 桌面版」上显示的安全码", vault_unverified_words, "14:05 前有效"], ["去安全设置", "开启密钥库"]),
   ]
   for size in sizes {
     let (w, h, platform, scale) = size
@@ -740,13 +740,19 @@ test "personal lock approval screen shows approver device names on initial/findi
 ///|
 /// The core's words for trusted devices of the person's their stations keep beside this device's (the fixture's
 /// `elsewhereText`, core-misc.personal.elsewhere).
-let vault_told_words : String = "你的 station 上还有你的另一组受信任设备：要改用它们，在这台设备上发送批准请求，输入其中一台显示的安全码"
+let vault_told_words : String = "你的 station 上有另一组设备自称是你的受信任设备：如果是你的，在这台设备上发送批准请求，输入其中一台显示的安全码，之后改用它们；如果不是，选「这不是我的」"
+
+///|
+/// The core's words for those devices' names, the stations' word alone (core-misc.personal.elsewhereUnverified).
+let vault_unverified_words : String = "这些设备名称来自 station，尚未核实：只输入你面前那台设备上显示的安全码"
 
 ///|
 test "told of other trusted devices of theirs: 发送批准请求 asks them, the code one shows typed on the card, joined the card goes" {
   let t = setting_tester(Vault, 390.0, platform=2, mode="settings-vault-own-told")
   t.run_for(@ui.move_most_ms)
   assert_true(t.find(vault_told_words) is Some(_))
+  // (开启 not offered meanwhile: a vault made here would be one the stations do not go by)
+  assert_true(t.find("开启密钥库") is None)
   assert_true(t.query(Button, label="发送批准请求") is Some(_))
   let (x, y) = t.find_last("发送批准请求").unwrap()
   t.tap(x, y)
@@ -756,6 +762,20 @@ test "told of other trusted devices of theirs: 发送批准请求 asks them, the
   assert_true(t.query(Button, label="发送批准请求") is None)
   // (the code typed: approved, this device on those, told of none any more; its vault still to turn on)
   t.type_text("135791")
+  t.run_for(@ui.move_most_ms)
+  assert_true(t.find(vault_told_words) is None)
+  assert_true(t.find("开启密钥库") is Some(_))
+  let faults = t.audit()
+  assert_true(faults.is_empty(), msg=faults.join(" | "))
+}
+
+///|
+test "told of devices that are not theirs: 这不是我的 and the card goes, 开启 back, nothing asked" {
+  let t = setting_tester(Vault, 390.0, platform=2, mode="settings-vault-own-told")
+  t.run_for(@ui.move_most_ms)
+  assert_true(t.query(Button, label="这不是我的") is Some(_))
+  let (x, y) = t.find_last("这不是我的").unwrap()
+  t.tap(x, y)
   t.run_for(@ui.move_most_ms)
   assert_true(t.find(vault_told_words) is None)
   assert_true(t.find("开启密钥库") is Some(_))

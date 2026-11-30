@@ -1511,13 +1511,14 @@ fn vault_personal_node(b : @view.View, core : Core, here : () -> Here) -> Unit {
 
 ///|
 /// 密钥's blocks `keys` (the library's, `library`; else what comes before it, vault_first_keys) with "elsewhere" first
-/// where the core's `vaults` (`v`) tells of trusted devices of the person's their stations keep beside this device's
-/// (`elsewhereText`): over the library, or over 开启 ("off"), never over what this device is to do first.
+/// where the core's `vaults` (`v`) tells of devices their stations keep beside this device's (`elsewhereText`): over
+/// the library, or in the place of 开启 ("off"), which would make a vault the stations do not go by; never over what
+/// this device is to do first.
 fn vault_told_keys(v : Json?, keys : Array[String], library : Bool) -> Array[String] {
   if text(v, "elsewhereText") == "" || !flag(v, "canSign") || !(library || keys.contains("off")) {
     keys
   } else {
-    ["elsewhere"] + keys
+    ["elsewhere"] + keys.filter(fn(k) { k != "off" })
   }
 }
 
@@ -1541,17 +1542,18 @@ fn vault_elsewhere_node(b : @view.View, core : Core, here : () -> Here, view : (
   }
   let state = fn() { text(field(mine(), "pair"), "state") }
   let request = fn() { @sf.t("web-pages.security.request") }
-  let doing = fn() { is_doing(core, ["adb.personalJoin", "adb.personalCode"], []) }
+  let doing = fn() { is_doing(core, ["adb.personalJoin", "adb.personalCode", "adb.personalNotMine"], []) }
+  let not_mine = fn() { @sf.t("core-misc.personal.elsewhereNotMine") }
   @sf.page_card_node(b, footed=true, fn(k) {
     @sf.card_lines_node(k, fn() { "" }, words=fn() { text(view().value, "elsewhereText") })
-    // (asked: the code one of those devices shows, typed in here, as far as it got)
-    k.show(fn() { state() != "" && state() != "done" }, fn(j) { @settings.personal_join_node(j, core, mine) })
     @sf.card_foot_node(k, fn(f) {
       f.show(fn() { state() is ("" | "none" | "failed" | "done") }, fn(s) {
         @sf.button_node(
           s,
           request,
-          fn() { @settings.act(core, @signals.untracked(request), "adb.personalJoin", obj([("sub", str(@signals.untracked(here).sub))])) },
+          fn() {
+            @settings.act(core, @signals.untracked(request), "adb.personalJoin", obj([("sub", str(@signals.untracked(here).sub)), ("elsewhere", Json::boolean(true))]))
+          },
           tone=Primary,
           busy=doing,
           disabled=doing,
@@ -1559,9 +1561,33 @@ fn vault_elsewhere_node(b : @view.View, core : Core, here : () -> Here, view : (
         )
         |> ignore
       })
+      // (not theirs, they say: never told again on this device, nothing else changed)
+      f.show(fn() { state() is ("" | "none" | "failed" | "done") }, fn(s) {
+        @sf.button_node(
+          s,
+          not_mine,
+          fn() { @settings.act(core, @signals.untracked(not_mine), "adb.personalNotMine", obj([("sub", str(@signals.untracked(here).sub))])) },
+          tone=Ghost,
+          disabled=doing,
+          card_words=true,
+        )
+        |> ignore
+      })
     })
   })
+  // (asked: the code one of those devices shows, typed in here, as far as it got; under the card at the page's width,
+  // as the page that waits for approval has it, so its six boxes stand as there)
+  b.show(fn() { state() != "" && state() != "done" }, fn(j) {
+    @sf.style_node(j, fn() { vault_elsewhere_join })
+    @settings.personal_join_node(j, core, mine)
+  })
 }
+
+///|
+/// The code typed under the card (vault_elsewhere_node): as wide as the page that waits for approval keeps it
+/// (@sf.waiting_page_node's column), its words in the middle.
+// kept across runs: a value (no field of it changes)
+let vault_elsewhere_join : @ui.Style = @ui.css("w=Full px=S7 align=ACenter")
 
 ///|
 /// What the vault waits for before anything else (Gate, ToSecurity): said on a card (`title`, `why`: their words'

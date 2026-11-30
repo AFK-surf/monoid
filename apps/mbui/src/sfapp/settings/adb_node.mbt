@@ -390,7 +390,8 @@ pub fn personal_lock_node(
 ///|
 /// Joining the person's own lock `p` (as it is now: personal_join's, as nodes) in `j`, as far as it got: looking for a
 /// device on it; where to read the code and the code's boxes (six); what stopped it. Its words in the middle. Also 密钥's
-/// card for the trusted devices their stations keep beside this device's (@sfpages's vault_elsewhere_node).
+/// card for the trusted devices their stations keep beside this device's (@sfpages's vault_elsewhere_node), where the
+/// names of those showing a code are the stations' word alone (`unverifiedText`, said under it).
 pub fn personal_join_node(j : @view.View, core : Core, p : () -> Json?) -> Unit {
   let pair = fn() { field(p(), "pair") }
   let state = fn() { text(pair(), "state") }
@@ -414,6 +415,10 @@ pub fn personal_join_node(j : @view.View, core : Core, p : () -> Json?) -> Unit 
               fill("android-misc.personal.codeOn", [("device", names.join("、"))])
             }
           }
+        })
+        // (those names the stations' word alone, in a join of devices they keep beside this one's: said so)
+        s.show(fn() { state() != "wrong" && text(pair(), "unverifiedText") != "" }, fn(u) {
+          note(u, fn() { text(pair(), "unverifiedText") })
         })
         @ui.code_field_node(
           s,

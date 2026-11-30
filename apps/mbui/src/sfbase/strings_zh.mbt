@@ -796,6 +796,7 @@ let zh : Map[String, String] = {
   "core-logic.decisions.you": "你",
   "core-logic.format.ago.now": "刚刚",
   "core-misc.auth.stale": "授权或锁定状态已变化，请重试",
+  "core-misc.personal.elsewhereNotMine": "这不是我的",
   "core-views.new_chat": "新对话",
   "core-views.present.done": "已完成",
   "core-views.screen.control": "控制",

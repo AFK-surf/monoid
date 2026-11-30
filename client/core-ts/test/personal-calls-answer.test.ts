@@ -806,3 +806,30 @@ test("a person's lock: the same, another device put on at the station meanwhile:
     "移除设备 tablet：没有生效。受信任设备在这之后又被改过，请查看现在的状态，仍然需要的话再操作一次",
   ]);
 });
+
+// A new device asking to join a lock its stations keep beside the one it is on (views/pair.ts `personalBegin`'s
+// `elsewhere`) says its key, name, signer and box certificates only with its confirmation, to a device that proved it
+// knows the code: a trusted device here shows the code for its hello all the same, and puts it on the lock by what the
+// confirmation said; a confirmation that says no key signs nothing.
+for (const said of ["with its key", "with no key"] as const) {
+  test(`a hello whose personal part comes with the confirmation: the code shown, and the new device put on the lock ${said === "with its key" ? "by what it said then" : "not at all, saying nothing of itself"}`, async () => {
+    const s = await setUp({ phone: true });
+    cloudAs(s.r, "all");
+    const prompts = await s.r.watch({ topic: "lockPrompts" });
+    const [trusted, phone] = await pipe();
+    s.inner.runner.fork(serveTrusted(s.inner, NEW, ME, trusted));
+    const hello = await s.run(Effect.andThen(phone.send({ t: "hello", v: 1, workspaces: [], kind: "app", label: "", sign_key: null, personal: { subs: ["s1"], later: true } }), phone.next()));
+    assert.deepEqual(hello, { t: "code", workspaces: ["person:s1"] });
+    const code = (await prompts()).pairing.find((p: { device: string }) => p.device === NEW).code as string;
+    const later = said === "with its key" ? { label: "Pixel 9", sign_key: NEW_SIGNS, personal: { subs: ["s1"], key: NEW_KEY } } : { label: "Pixel 9" };
+    const out = await s.run(Effect.result(tryOne(s.inner, { id: ME, d: phone, workspaces: ["person:s1"] }, NEW, code, Infinity, undefined, later)));
+    const on = s.personal.chain("s1")?.devices.get(NEW_KEY);
+    if (said === "with its key") {
+      assert.equal(out._tag, "Success", JSON.stringify(out));
+      assert.deepEqual([on?.id, on?.label, on?.sign_key], [NEW, "Pixel 9", NEW_SIGNS]);
+    } else {
+      assert.equal(out._tag === "Failure" ? out.failure.code : "approved", "pair_denied");
+      assert.equal(on, undefined);
+    }
+  });
+}

@@ -4984,7 +4984,7 @@ pub fn fixture_topic(mode : String, name : String, params : Map[String, Json]) -
           ),
           ("setUp", Json::boolean(!fx.vault_off)),
           // (the core's words, core-misc.personal.elsewhere)
-          ..(if fx.vault_told { [("elsewhereText", str("你的 station 上还有你的另一组受信任设备：要改用它们，在这台设备上发送批准请求，输入其中一台显示的安全码"))] } else { [] }),
+          ..(if fx.vault_told { [("elsewhereText", str(fx_told_words))] } else { [] }),
           ("canCreateWorkspace", Json::boolean(fx.vault_workspace == "create")),
           ("plainLeft", Json::number(fx.plain_left.to_double())),
           (
@@ -5526,6 +5526,12 @@ pub fn fixture_call(name : String, params : Json) -> Result[Json, Json]? {
       fx_adb.val = "lock-member-code"
       fx_changed()
       Some(Ok(obj([])))
+    }
+    // (not theirs, they say: told of none any more, 开启 back)
+    "adb.personalNotMine" if fx.vault_told => {
+      fx.vault_told = false
+      fx_changed()
+      Some(Ok(Json::null()))
     }
     "adb.personalCode" if fx.vault_told => {
       fx_adb.val = "lock-member"
@@ -6998,6 +7004,10 @@ fn fx_resources() -> Json {
 let fx_adb : Ref[String] = Ref("")
 
 ///|
+/// The core's words for devices their stations keep beside this device's (core-misc.personal.elsewhere).
+let fx_told_words : String = "你的 station 上有另一组设备自称是你的受信任设备：如果是你的，在这台设备上发送批准请求，输入其中一台显示的安全码，之后改用它们；如果不是，选「这不是我的」"
+
+///|
 /// The core's `adbShare` for fx_adb: lent to Willow (ws1/st1) and how its adb holds the phone, the ports the app found.
 fn fx_adb_share() -> Json {
   let lent = fn(adb : String, fields : Array[(String, Json)]) {
@@ -7073,7 +7083,7 @@ fn fx_adb_share() -> Json {
     // on the person's own lock, joining the one their stations keep beside it: the code one of those devices shows
     "lock-member-code" =>
       lent("connected", [
-        ("personal", Json::array([obj([("sub", str("s")), ("email", str("lin@example.com")), ("standing", str("member")), ("devices", Json::array([device("ed25519:aa", "iPhone 16", true)])), ("pair", obj([("state", str("code")), ("devices", Json::number(1.0)), ("untilText", str("14:05 前有效")), ("showing", Json::array([str("林的 MacBook Pro · still.fail 桌面版")]))]))])])),
+        ("personal", Json::array([obj([("sub", str("s")), ("email", str("lin@example.com")), ("standing", str("member")), ("devices", Json::array([device("ed25519:aa", "iPhone 16", true)])), ("pair", obj([("state", str("code")), ("devices", Json::number(1.0)), ("untilText", str("14:05 前有效")), ("showing", Json::array([str("林的 MacBook Pro · still.fail 桌面版")])), ("unverifiedText", str("这些设备名称来自 station，尚未核实：只输入你面前那台设备上显示的安全码"))]))])])),
       ])
     "lock-replaced" => lent("connected", [("personal", Json::array([obj([("sub", str("s")), ("email", str("lin@example.com")), ("standing", str("replaced")), ("devices", Json::array([]))])]))])
     // two accounts signed in here: another's lock has this device on it, the workspace's account (u1) is to be approved

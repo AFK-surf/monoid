@@ -3478,7 +3478,7 @@ export function vaultsView(inner: Inner, ws: string): J {
     : null;
   // (on its person's own lock, their stations keeping another beside it: told, nothing changed, personal-lock.ts
   // `elsewhere`; joined by `adb.personalJoin` and the code a device on it shows)
-  const elsewhereText = !safe && sub !== null && personalLock.standing(sub) === "member" && personalLock.elsewhere(sub) !== null ? t("core-misc.personal.elsewhere") : null;
+  const elsewhereText = !safe && sub !== null && typeof personalLock.elsewhere === "function" && personalLock.standing(sub) === "member" && personalLock.elsewhere(sub) !== null ? t("core-misc.personal.elsewhere") : null;
   const preMeta = !safe && sub !== null && typeof personalLock.preRegMeta === "function" && personalLock.standing(sub) === "none"
     ? personalLock.preRegMeta(sub)
     : null;

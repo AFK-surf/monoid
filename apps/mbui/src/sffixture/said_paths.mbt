@@ -22,6 +22,7 @@ pub let said_paths : Map[String, Array[String]] = {
     "personal.*.pair.untilText",
     "personal.*.pair.checkingText",
     "personal.*.pair.showing.*",
+    "personal.*.pair.unverifiedText",
     "personal.*.pending.*.text",
     "personal.*.pending.*.stations.*",
     "personal.*.pending.*.why",

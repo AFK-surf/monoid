@@ -126,7 +126,7 @@ export type AdbEnv = {
   stationsOf?: (sub: string) => string[];
   /// The accounts signed in here: each has a lock of its own.
   subs: () => { sub: string; email: string }[];
-  pair: { begin(subs: string[], elsewhere?: boolean): Effect.Effect<unknown, CoreError>; code(typed: string): Effect.Effect<unknown, CoreError>; cancel(): void; state(sub: string): J };
+  pair: { begin(subs: string[], elsewhere?: readonly PersonalDevice[]): Effect.Effect<unknown, CoreError>; code(typed: string): Effect.Effect<unknown, CoreError>; cancel(): void; state(sub: string): J };
 };
 
 function head(): RequestHead {
@@ -925,11 +925,17 @@ export class Adb {
           yield* Effect.forEach(this.#env.subs(), (a) => Effect.ignore(this.#env.personal.refresh(a.sub, undefined, within), { log: "Unhandled", message: "personal lock read" }), { discard: true });
           const read = yield* this.#env.personal.refresh(sub, undefined, within);
           yield* this.#env.personal.makeKey();
-          // On its person's own lock already, their stations keeping another beside it (the vaults' `elsewhereText`): it
-          // asks to join that one, for this person alone (views/pair.ts `personalBegin`'s `elsewhere`), by this read.
-          if (this.#env.personal.standing(sub) === "member" && this.#env.personal.elsewhere(sub, read) !== null) return yield* this.#env.pair.begin([sub], true);
           // Every account here the other device can let it in to, on the one code.
           const others = this.#env.personal.outside(this.#env.subs().map((a) => a.sub));
+          // On its person's own lock already, their stations keeping another beside it (the vaults' `elsewhereText`): it
+          // asks to join that one, for this person alone (views/pair.ts `personalBegin`'s `elsewhere`), dialling the
+          // devices of the read that decided so: this one's, or, where it ran past the call's wait, the latest.
+          if (this.#env.personal.standing(sub) === "member" && !others.includes(sub)) {
+            const told = this.#env.personal.elsewhereDevices(sub, read ?? undefined);
+            if (told.length > 0) return yield* this.#env.pair.begin([sub], told);
+            // (asked from the notice, none told now: said so, never its own lock's devices asked instead)
+            if (call.elsewhere === true) return yield* Effect.fail(new CoreError("personal_elsewhere_unknown", t("core-misc.personal.elsewhereUnknown")));
+          }
           return yield* this.#env.pair.begin(others.includes(sub) ? others : [sub, ...others]);
         }));
       case "personalCode":
@@ -949,6 +955,9 @@ export class Adb {
       // A failed pending change to their lock, read: dropped.
       case "personalPendingDismiss":
         return this.#of(call.sub, (sub) => Effect.sync(() => (this.#env.personal.dismissPending(sub, call.id), null)));
+      // The devices told of (the vaults' `elsewhereText`) not theirs, the person says (这不是我的): never told again.
+      case "personalNotMine":
+        return this.#of(call.sub, (sub) => Effect.as(this.#env.personal.rejectElsewhere(sub), null));
       case "personalForget":
         return this.#of(call.sub, (sub) => this.#env.personal.forget(sub, t("core-misc.personal.reason.forget")));
       case "personalRestart":

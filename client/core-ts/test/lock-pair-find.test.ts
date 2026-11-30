@@ -35,7 +35,7 @@ type Way = "away" | "silent" | "code" | "code-ends-on-proof" | "code-ends-after-
 
 /// What a trusted device of way `shows-gives` brings as it approves: the person's own lock (`person:s1` and its chain),
 /// as one that put this device on it does, whatever it was asked for.
-const gives = { chain: [] as Entry[] };
+const gives = { chain: [] as Entry[], confirms: [] as unknown[] };
 
 /// The code a trusted device of way `shows` or `shows-late` shows, and the exchange it answers with it (each another).
 const SHOWN: Record<string, string> = { [PHONE_APP]: "135791", [LAPTOP_APP]: "246802" };
@@ -85,6 +85,7 @@ async function waiting(ways: Record<string, Way>, secondWorkspace = false) {
                 const keys = pakeKeys(pk, unhex(m.y), "trusted")!;
                 yield* there.send({ t: "pake", y: hex(pk.share), mac: hex(keys.mine) });
                 const said = (yield* there.next()) as { t: string };
+                if (said.t === "confirm") gives.confirms.push(said);
                 const given = way === "shows-gives" ? { workspaces: [...new Set([...where, "person:s1"])], chains: { s1: gives.chain } } : { workspaces: where };
                 yield* there.send(said.t === "confirm" ? { t: "approved", ...given } : { t: "wrong", left: 2 });
                 return;
@@ -860,14 +861,21 @@ test("joining a lock kept elsewhere by the code its device shows: that lock pinn
   const { personal, myKey, root: before } = await onLockOf(w, await deviceOf("cd".repeat(32), 9));
   const theirs = await deviceOf(PHONE_APP, 7);
   gives.chain = await Effect.runPromise(theirs.addDevice("s1", { key: myKey, id: ME, label: "this" }, "why"));
-  // (whom it dials: the devices of the lock its stations keep elsewhere, personal-lock.ts `elsewhereDevices`)
-  personal.elsewhereDevices = () => [{ id: PHONE_APP, key: "ed25519:" + "77".repeat(32), label: "phone" }];
-  await Effect.runPromise(personalBegin(w.core.inner, ["s1"], true));
+  // (whom it dials: the devices of the lock its stations keep elsewhere, as the read that decided it told them)
+  await Effect.runPromise(personalBegin(w.core.inner, ["s1"], [{ id: PHONE_APP, key: "ed25519:" + "77".repeat(32), label: "phone" }]));
   await w.host.time.pass(1_000);
   assert.equal(personalPairState(w.core.inner, "s1").state, "code");
   assert.deepEqual(personalPairState(w.core.inner, "s1").showing, ["phone"]);
+  // (those names the stations' word alone: said so)
+  assert.equal(typeof personalPairState(w.core.inner, "s1").unverifiedText, "string");
+  // (the hello says only whom it asks for: its keys, name and box certificates go with the confirmation alone)
+  const hello = w.hellos.at(-1) as Record<string, unknown>;
+  assert.deepEqual([hello.label, hello.sign_key, hello.boxCerts, hello.personal], ["", null, undefined, { subs: ["s1"], later: true }]);
+  gives.confirms.length = 0;
   const out = await typeCode(w, Effect.runPromise(personalProve(w.core.inner, SHOWN[PHONE_APP]!)));
   assert.deepEqual(Object.keys(out), ["ok"], `approved: ${JSON.stringify(out)}`);
+  const later = (gives.confirms[0] as { later?: { personal?: { key?: string } } }).later;
+  assert.equal(later?.personal?.key, myKey, "its key, with the confirmation");
   assert.equal(personal.root("s1"), entryHash(gives.chain[0]!), "the lock joined pinned");
   assert.equal(personal.standing("s1"), "member");
   // (the one before left: a chain of it read again is no lock of this device's, `#isLeft`)
@@ -882,8 +890,7 @@ test("joining a lock kept elsewhere, the device whose code was typed bringing a 
   const { personal, myKey, root } = await onLockOf(w, await deviceOf("cd".repeat(32), 9));
   const forged = await deviceOf("ab".repeat(32), 5);
   gives.chain = await Effect.runPromise(forged.addDevice("s1", { key: myKey, id: ME, label: "this" }, "why"));
-  personal.elsewhereDevices = () => [{ id: PHONE_APP, key: "ed25519:" + "77".repeat(32), label: "phone" }];
-  await Effect.runPromise(personalBegin(w.core.inner, ["s1"], true));
+  await Effect.runPromise(personalBegin(w.core.inner, ["s1"], [{ id: PHONE_APP, key: "ed25519:" + "77".repeat(32), label: "phone" }]));
   await w.host.time.pass(1_000);
   const out = await typeCode(w, Effect.runPromise(personalProve(w.core.inner, SHOWN[PHONE_APP]!)));
   assert.equal(out.error, "personal_outside", JSON.stringify(out));

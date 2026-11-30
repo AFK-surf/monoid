@@ -5,6 +5,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { countRules, since, snapshot } from "./rules-counted.ts";
+// (still.fail's words over the base's, loaded with this file: scripts/base.ts; they call no rules)
+import "../src/i18n.ts";
 
 await countRules();
 const { Effect } = await import("effect");
@@ -66,7 +68,7 @@ function stations() {
 }
 
 /// A device: its host keeps what is sealed apart; `at`, its person's stations (none: the cloud alone).
-function device(name: string, at?: ReturnType<typeof stations>) {
+function device(name: string, at?: ReturnType<typeof stations>, asked?: () => import("../src/views/lock.ts").Asked) {
   const id = name.charCodeAt(0).toString(16).repeat(32);
   const host = new FakeHost();
   host.appKeys = true;
@@ -78,7 +80,7 @@ function device(name: string, at?: ReturnType<typeof stations>) {
   const runner = new Runner(host.time.clock);
   const told = { n: 0 };
   const c = cloud();
-  const lock = new PersonalLock({ host, runner, cloud: c.call, device: () => Effect.succeed(id), label: () => name, changed: () => void told.n++, ...(at ? { stations: at.env } : {}) });
+  const lock = new PersonalLock({ host, runner, cloud: c.call, device: () => Effect.succeed(id), label: () => name, changed: () => void told.n++, ...(at ? { stations: at.env } : {}), ...(asked ? { asked } : {}) });
   return { host, runner, lock, id, told, cloud: c };
 }
 
@@ -266,30 +268,94 @@ test("a station behind on the lock told of (from before a device was taken off i
   }
 });
 
-test("asking to be approved on a device on its person's own lock, a lock told of: it asks into that one alone (`personalJoin`), and asks nothing else of it", async () => {
+test("asking to be approved on a device on its person's own lock, a lock told of: it asks into that one alone (`personalJoin`); none told any more, it says so and asks nobody", async () => {
   const w = await twoLocks();
   const { d } = w;
   const host = new FakeHost();
   const runner = new Runner(host.time.clock);
   const store = new Store(host, runner);
   const mesh = { deviceId: () => "phone", link: () => Effect.fail(new CoreError("mesh", "none")) } as never;
-  const begun: [string[], boolean | undefined][] = [];
+  const begun: [string[], string[] | undefined][] = [];
   const adb = new Adb({
     ...personalStub(), host, runner, store, mesh: () => Effect.succeed(mesh), credentials: () => (() => Effect.succeed({} as never)), relays: () => [], lends: () => true,
     personal: d.lock, subOf: () => SUB, subs: () => [{ sub: SUB, email: "s@x" }],
-    pair: { begin: (subs: string[], elsewhere?: boolean) => Effect.sync(() => (begun.push([subs, elsewhere]), null)), code: () => Effect.succeed(null), cancel: () => {}, state: () => null },
+    pair: { begin: (subs: string[], elsewhere?: readonly { id: string }[]) => Effect.sync(() => (begun.push([subs, elsewhere?.map((x) => x.id)]), null)), code: () => Effect.succeed(null), cancel: () => {}, state: () => null },
   });
   try {
     await runner.run(adb.run({ kind: "personalJoin", sub: SUB }));
-    assert.deepEqual(begun, [[[SUB], true]]);
+    assert.deepEqual(begun, [[[SUB], [w.x.id]]]);
     assert.equal(d.lock.root(SUB), w.rootB, "nothing changed by asking");
-    // (no lock told of: as before, the lock it would join)
+    // (none told of any more: it says so and what to do, never asking its own lock's devices to let it in again)
     w.st.kept.set("st1", [w.b]);
     w.st.kept.set("st2", [w.b]);
-    await runner.run(adb.run({ kind: "personalJoin", sub: SUB }));
-    assert.deepEqual(begun[1], [[SUB], undefined]);
+    const none = await runner.run(Effect.result(adb.run({ kind: "personalJoin", sub: SUB, elsewhere: true })));
+    assert.equal(none._tag === "Failure" ? none.failure.code : "begun", "personal_elsewhere_unknown");
+    assert.equal(begun.length, 1);
   } finally {
     runner.shutdown();
+    d.runner.shutdown();
+  }
+});
+
+/// An Adb on device `d`'s lock: what `personalJoin` begins, by whom it dials.
+function adbOn(d: ReturnType<typeof device>) {
+  const host = new FakeHost();
+  const runner = new Runner(host.time.clock);
+  const store = new Store(host, runner);
+  const mesh = { deviceId: () => "phone", link: () => Effect.fail(new CoreError("mesh", "none")) } as never;
+  const begun: [string[], string[] | undefined][] = [];
+  const adb = new Adb({
+    ...personalStub(), host, runner, store, mesh: () => Effect.succeed(mesh), credentials: () => (() => Effect.succeed({} as never)), relays: () => [], lends: () => true,
+    personal: d.lock, subOf: () => SUB, subs: () => [{ sub: SUB, email: "s@x" }],
+    pair: { begin: (subs: string[], elsewhere?: readonly { id: string }[]) => Effect.sync(() => (begun.push([subs, elsewhere?.map((x) => x.id)]), null)), code: () => Effect.succeed(null), cancel: () => {}, state: () => null },
+  });
+  return { adb, runner, begun };
+}
+
+test("the call's own read past its wait (a slow station): the join goes by the latest read, dialling those it told of, never the lock this device is on", async () => {
+  const st = stations();
+  // (a call's wait that its read never makes: the station is slow)
+  const late = (): import("../src/views/lock.ts").Asked => ({ first: (work) => Effect.succeed({ later: work }), wait: () => Effect.succeed(undefined), begin: () => Effect.void });
+  const d = device("d", st, late);
+  const w = await twoLocks();
+  try {
+    await d.runner.run(d.lock.refresh(SUB));
+    await d.runner.run(d.lock.signGrant(SUB, body(), "why"));
+    st.kept.set("st1", [w.a]);
+    st.kept.set("st2", [w.a, d.lock.pinnedOf(SUB) as Entry[]]);
+    await d.runner.run(d.lock.refresh(SUB));
+    assert.notEqual(d.lock.elsewhere(SUB), null);
+    const reads = st.say.read;
+    const a = adbOn(d);
+    await a.runner.run(a.adb.run({ kind: "personalJoin", sub: SUB }));
+    assert.equal(st.say.read, reads, "its own read made nothing by the wait");
+    assert.deepEqual(a.begun, [[[SUB], [w.x.id]]]);
+    a.runner.shutdown();
+  } finally {
+    d.runner.shutdown();
+    w.d.runner.shutdown();
+  }
+});
+
+test("这不是我的: the devices told of are never told again on this device, kept as it starts again; nothing else changes", async () => {
+  const w = await twoLocks();
+  const { d } = w;
+  try {
+    await d.runner.run(d.lock.refresh(SUB));
+    assert.notEqual(d.lock.elsewhere(SUB), null);
+    const a = adbOn(d);
+    await a.runner.run(a.adb.run({ kind: "personalNotMine", sub: SUB }));
+    a.runner.shutdown();
+    assert.equal(d.lock.elsewhere(SUB), null);
+    await d.runner.run(d.lock.refresh(SUB));
+    assert.equal(d.lock.elsewhere(SUB), null, "read again: still none told");
+    assert.equal(d.lock.root(SUB), w.rootB);
+    assert.equal(d.lock.standing(SUB), "member");
+    // (kept on the device: a lock made anew on the same host reads it)
+    const again = new PersonalLock({ host: d.host, runner: d.runner, cloud: d.cloud.call, device: () => Effect.succeed(d.id), label: () => "d", changed: () => {}, stations: w.st.env });
+    await d.runner.run(again.refresh(SUB));
+    assert.equal(again.elsewhere(SUB), null);
+  } finally {
     d.runner.shutdown();
   }
 });
