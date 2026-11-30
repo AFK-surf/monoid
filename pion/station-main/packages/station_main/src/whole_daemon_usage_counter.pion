@@ -22,6 +22,19 @@ pub let USAGE_COUNTER_EV_END : Int64 = event_domain_end(EventDomain::UsageCounte
 pub let USAGE_COUNTER_IDLE_MS : Int64 = 60000L
 /// Grace window before escalating an exiting `--builder usage-counter` process to `SIG_KILL` (3s).
 pub let USAGE_COUNTER_STOP_GRACE_MS : Int64 = 3000L
+/// Maximum time an in-flight `--builder usage-counter` read request may run before being recycled (120s).
+pub let USAGE_COUNTER_REQ_TIMEOUT_MS : Int64 = 120000L
+/// Initial and maximum exponential backoff when spawning `--builder usage-counter` fails (5s..300s).
+pub let USAGE_COUNTER_RETRY_BASE_MS : Int64 = 5000L
+pub let USAGE_COUNTER_RETRY_MAX_MS : Int64 = 300000L
+
+/// Completed sweep result handed from `UsageCounterProcess` to `WholeDaemonRuntime` for `keepUsage` + SSE emission.
+pub struct UsageSweepNotice {
+  pub sessions : Array[String]
+  pub from_ms : Option[Int64]
+  pub is_full : Bool
+  pub added : Int
+}
 
 /// Exact CLI argv for `stillfail-pion --builder usage-counter --db <db_path> --sep <sep>`.
 pub fn build_usage_counter_argv(db_path : String, sep : String) -> Array[String] {
@@ -192,6 +205,7 @@ pub struct UsageCounterProcess {
   pub counter_state : station_api::UsageCounterState
   mut started : Bool
   mut closed : Bool
+  mut suspended_for_handover : Bool
   mut binary_path : Option[String]
   mut child_opt : Option[station_sys::ChildProcess]
   mut child_ev_id : Int64
@@ -200,17 +214,22 @@ pub struct UsageCounterProcess {
   mut inflight_req_id : Int64
   mut inflight_is_full : Bool
   mut inflight_started_wall_ms : Int64
+  mut inflight_started_mono_ms : Int64
+  mut inflight_sessions : Array[String]
   mut last_sweep_wall_ms : Int64
   mut need_full_sweep : Bool
   mut pending_time_from : Option[Int64]
   mut settle_due_ms : Int64
   mut next_safety_due_ms : Int64
   mut idle_deadline_ms : Int64
-  mut stopping : Option[StoppingUsageChild]
+  mut spawn_fail_count : Int
+  mut next_spawn_retry_ms : Int64
+  stopping : Array[StoppingUsageChild]
   dirty_sessions : Array[String]
-  mut stdout_buf : String
+  stdout_buf : Array[Byte]
   mut hints : base_codec::Json
   mut overview_dirty : Bool
+  completed_sweeps : Array[UsageSweepNotice]
   pub mut spawns : Int
 }
 
@@ -240,6 +259,7 @@ pub fn UsageCounterProcess::new(
     counter_state: state,
     started: false,
     closed: false,
+    suspended_for_handover: false,
     binary_path: None,
     child_opt: None,
     child_ev_id: 0L,
@@ -248,17 +268,22 @@ pub fn UsageCounterProcess::new(
     inflight_req_id: 0L,
     inflight_is_full: false,
     inflight_started_wall_ms: 0L,
+    inflight_started_mono_ms: 0L,
+    inflight_sessions: [],
     last_sweep_wall_ms: 0L,
     need_full_sweep: false,
     pending_time_from: None,
     settle_due_ms: 0L,
     next_safety_due_ms: 0L,
     idle_deadline_ms: 0L,
-    stopping: None,
+    spawn_fail_count: 0,
+    next_spawn_retry_ms: 0L,
+    stopping: [],
     dirty_sessions: [],
-    stdout_buf: "",
+    stdout_buf: [],
     hints: base_codec::json_obj([]),
     overview_dirty: false,
+    completed_sweeps: [],
     spawns: 0,
   }
 }
@@ -273,11 +298,46 @@ pub fn UsageCounterProcess::is_running(self : UsageCounterProcess) -> Bool {
   self.child_opt.is_some()
 }
 
+/// Number of old child processes currently in the stopping grace list.
+pub fn UsageCounterProcess::stopping_count(self : UsageCounterProcess) -> Int {
+  self.stopping.length()
+}
+
+/// Whether the process is currently suspended for an in-flight handover.
+pub fn UsageCounterProcess::is_suspended_for_handover(self : UsageCounterProcess) -> Bool {
+  self.suspended_for_handover && self.closed
+}
+
 /// Consume the pending `overview_changed("usage")` notification flag.
 pub fn UsageCounterProcess::take_overview_dirty(self : UsageCounterProcess) -> Bool {
   let v = self.overview_dirty
   self.overview_dirty = false
   v
+}
+
+/// Consume all completed sweep notices (`sessions`, `from_ms`, `is_full`, `added`) since the last call.
+pub fn UsageCounterProcess::take_completed_sweeps(self : UsageCounterProcess) -> Array[UsageSweepNotice] {
+  let out : Array[UsageSweepNotice] = []
+  for i in 0..<self.completed_sweeps.length() {
+    out.push(self.completed_sweeps[i])
+  }
+  self.completed_sweeps.clear()
+  out
+}
+
+/// Whether `on_tick(now_ms, ...)` will attempt to dispatch a sweep right now (used to avoid
+/// recomputing `extract_profile_homes` on idle 100ms ticks).
+pub fn UsageCounterProcess::needs_dispatch(self : UsageCounterProcess, now_ms : Int64) -> Bool {
+  if self.closed || !self.started || self.inflight_req_id > 0L {
+    return false
+  }
+  if self.next_spawn_retry_ms > 0L && now_ms < self.next_spawn_retry_ms {
+    return false
+  }
+  if self.need_full_sweep || (self.next_safety_due_ms > 0L && now_ms >= self.next_safety_due_ms) {
+    return true
+  }
+  self.dirty_sessions.length() > 0 && self.settle_due_ms > 0L && now_ms >= self.settle_due_ms
 }
 
 /// Enable the usage counter after `on_predecessor_gone` opens the primary SQLite store.
@@ -295,6 +355,15 @@ pub fn UsageCounterProcess::start(
   self.pending_time_from = Some(if tf > 0L { tf } else { 0L })
   // timer: periodic usage safety sweep (10m)
   self.next_safety_due_ms = now_ms + station_api::USAGE_SAFETY_MS
+}
+
+/// Schedule a debounced incremental sweep for `session_key` (alias of `mark_dirty`, matching Node `counter.soon`).
+pub fn UsageCounterProcess::soon(
+  self : UsageCounterProcess,
+  session_key : String,
+  now_ms : Int64,
+) -> Unit {
+  self.mark_dirty(session_key, now_ms)
 }
 
 /// Schedule a debounced incremental sweep for `session_key` (e.g. after a turn ends).
@@ -323,10 +392,31 @@ pub fn UsageCounterProcess::mark_dirty(
   }
 }
 
-fn UsageCounterProcess::ensure_child(self : UsageCounterProcess) -> Result[station_sys::ChildProcess, String] {
+fn UsageCounterProcess::record_spawn_failure(self : UsageCounterProcess, now_ms : Int64) -> Unit {
+  let mut delay = USAGE_COUNTER_RETRY_BASE_MS
+  let mut shift = self.spawn_fail_count
+  if shift > 6 {
+    shift = 6
+  }
+  for _ in 0..<shift {
+    delay = delay * 2L
+    if delay >= USAGE_COUNTER_RETRY_MAX_MS {
+      delay = USAGE_COUNTER_RETRY_MAX_MS
+      break
+    }
+  }
+  self.spawn_fail_count = self.spawn_fail_count + 1
+  // timer: exponential backoff retry after usage-counter spawn failure
+  self.next_spawn_retry_ms = now_ms + delay
+}
+
+fn UsageCounterProcess::ensure_child(self : UsageCounterProcess, now_ms : Int64) -> Result[station_sys::ChildProcess, String] {
   match self.child_opt {
     Some(ch) => return Ok(ch)
     None => ()
+  }
+  if self.next_spawn_retry_ms > 0L && now_ms < self.next_spawn_retry_ms {
+    return Err("usage-counter spawn retry backoff active")
   }
   let bin = match self.binary_path {
     Some(p) => p
@@ -335,12 +425,18 @@ fn UsageCounterProcess::ensure_child(self : UsageCounterProcess) -> Result[stati
         self.binary_path = Some(p)
         p
       }
-      None => return Err("stillfail-pion binary not found for --builder usage-counter")
+      None => {
+        self.record_spawn_failure(now_ms)
+        return Err("stillfail-pion binary not found for --builder usage-counter")
+      }
     }
   }
   let ev_id = match encode_event_id(EventDomain::UsageCounter, self.next_ev_local) {
     Ok(id) => id
-    Err(e) => return Err(e)
+    Err(e) => {
+      self.record_spawn_failure(now_ms)
+      return Err(e)
+    }
   }
   self.next_ev_local = self.next_ev_local + 1L
   let opts = station_sys::SpawnOptions::{
@@ -358,11 +454,16 @@ fn UsageCounterProcess::ensure_child(self : UsageCounterProcess) -> Result[stati
     Ok(ch) => {
       self.child_opt = Some(ch)
       self.child_ev_id = ev_id
-      self.stdout_buf = ""
+      self.stdout_buf.clear()
+      self.spawn_fail_count = 0
+      self.next_spawn_retry_ms = 0L
       self.spawns = self.spawns + 1
       Ok(ch)
     }
-    Err(e) => Err(e)
+    Err(e) => {
+      self.record_spawn_failure(now_ms)
+      Err(e)
+    }
   }
 }
 
@@ -374,11 +475,13 @@ fn UsageCounterProcess::begin_stop_child(self : UsageCounterProcess, now_ms : In
       self.child_ev_id = 0L
       self.idle_deadline_ms = 0L
       self.inflight_req_id = 0L
-      self.stdout_buf = ""
+      self.inflight_started_mono_ms = 0L
+      self.inflight_sessions.clear()
+      self.stdout_buf.clear()
       let _ = (self.io.close_stdin)(ch)
       let _ = (self.io.kill_handle)(ch, station_sys::SIG_TERM, false)
       // timer: grace deadline before SIGKILL on exiting usage-counter child (3s)
-      self.stopping = Some(StoppingUsageChild::{
+      self.stopping.push(StoppingUsageChild::{
         child: ch,
         ev_id: ev_id,
         kill_deadline_ms: now_ms + USAGE_COUNTER_STOP_GRACE_MS,
@@ -396,7 +499,7 @@ fn UsageCounterProcess::dispatch_sweep(
   wall_ms : Int64,
   homes : Array[String],
 ) -> Bool {
-  let ch = match self.ensure_child() {
+  let ch = match self.ensure_child(now_ms) {
     Ok(c) => c
     Err(_) => return false
   }
@@ -420,11 +523,22 @@ fn UsageCounterProcess::dispatch_sweep(
   let line = base_codec::json_stringify(req_json) + "\n"
   if !(self.io.write_stdin)(ch, line.to_bytes()) {
     self.begin_stop_child(now_ms)
+    self.record_spawn_failure(now_ms)
     return false
   }
   self.inflight_req_id = req_id
   self.inflight_is_full = is_full
   self.inflight_started_wall_ms = wall_ms
+  self.inflight_started_mono_ms = now_ms
+  self.inflight_sessions.clear()
+  match only {
+    Some(arr) => {
+      for i in 0..<arr.length() {
+        self.inflight_sessions.push(arr[i])
+      }
+    }
+    None => ()
+  }
   self.idle_deadline_ms = 0L
   if is_full {
     self.need_full_sweep = false
@@ -435,32 +549,60 @@ fn UsageCounterProcess::dispatch_sweep(
   true
 }
 
-/// Drive settle debounce, periodic safety sweeps, idle child release, and stop-grace SIGKILL escalation.
+/// Drive settle debounce, periodic safety sweeps, in-flight timeouts, idle child release,
+/// and stop-grace SIGKILL escalation across all stopping children.
 pub fn UsageCounterProcess::on_tick(
   self : UsageCounterProcess,
   now_ms : Int64,
   wall_ms : Int64,
   homes : Array[String],
 ) -> Unit {
-  match self.stopping {
-    Some(st) => {
-      if !st.killed && now_ms >= st.kill_deadline_ms {
-        let _ = (self.io.kill_handle)(st.child, station_sys::SIG_KILL, false)
-        st.killed = true
-      }
+  for si in 0..<self.stopping.length() {
+    let st = self.stopping[si]
+    if !st.killed && now_ms >= st.kill_deadline_ms {
+      let _ = (self.io.kill_handle)(st.child, station_sys::SIG_KILL, false)
+      st.killed = true
     }
-    None => ()
   }
   if self.closed || !self.started {
     return
   }
   if self.inflight_req_id > 0L {
+    if self.inflight_started_mono_ms > 0L && now_ms - self.inflight_started_mono_ms >= USAGE_COUNTER_REQ_TIMEOUT_MS {
+      let was_full = self.inflight_is_full
+      let pending_sess : Array[String] = []
+      for i in 0..<self.inflight_sessions.length() {
+        pending_sess.push(self.inflight_sessions[i])
+      }
+      self.begin_stop_child(now_ms)
+      if was_full {
+        self.need_full_sweep = true
+      } else {
+        for i in 0..<pending_sess.length() {
+          self.mark_dirty(pending_sess[i], now_ms)
+        }
+      }
+    }
+    return
+  }
+  if self.next_spawn_retry_ms > 0L && now_ms < self.next_spawn_retry_ms {
     return
   }
   if self.need_full_sweep || (self.next_safety_due_ms > 0L && now_ms >= self.next_safety_due_ms) {
+    let saved_dirty : Array[String] = []
+    for i in 0..<self.dirty_sessions.length() {
+      saved_dirty.push(self.dirty_sessions[i])
+    }
+    let saved_settle = self.settle_due_ms
     self.dirty_sessions.clear()
     self.settle_due_ms = 0L
-    let _ = self.dispatch_sweep(None, now_ms, wall_ms, homes)
+    if !self.dispatch_sweep(None, now_ms, wall_ms, homes) {
+      // Restore dirty sessions if dispatch failed (e.g. spawn backoff) so nothing is dropped.
+      for i in 0..<saved_dirty.length() {
+        self.dirty_sessions.push(saved_dirty[i])
+      }
+      self.settle_due_ms = saved_settle
+    }
     return
   }
   if self.dirty_sessions.length() > 0 && self.settle_due_ms > 0L && now_ms >= self.settle_due_ms {
@@ -470,7 +612,13 @@ pub fn UsageCounterProcess::on_tick(
     }
     self.dirty_sessions.clear()
     self.settle_due_ms = 0L
-    let _ = self.dispatch_sweep(Some(batch), now_ms, wall_ms, homes)
+    if !self.dispatch_sweep(Some(batch), now_ms, wall_ms, homes) {
+      for i in 0..<batch.length() {
+        self.dirty_sessions.push(batch[i])
+      }
+      // timer: burst debounce retry after failed incremental dispatch (2s)
+      self.settle_due_ms = now_ms + station_api::USAGE_SETTLE_MS
+    }
     return
   }
   if self.child_opt.is_some() && self.idle_deadline_ms > 0L && now_ms >= self.idle_deadline_ms {
@@ -498,7 +646,10 @@ fn UsageCounterProcess::handle_answer_line(
   if ans_id == 0L || ans_id != self.inflight_req_id {
     return
   }
+  let was_full = self.inflight_is_full
   self.inflight_req_id = 0L
+  self.inflight_started_mono_ms = 0L
+  self.inflight_sessions.clear()
   // timer: idle deadline to release usage-counter child (60s)
   self.idle_deadline_ms = now_ms + USAGE_COUNTER_IDLE_MS
   if base_codec::json_get(parsed, "error").is_some() {
@@ -510,17 +661,42 @@ fn UsageCounterProcess::handle_answer_line(
     }
     _ => ()
   }
-  if self.inflight_is_full {
+  if was_full {
     self.last_sweep_wall_ms = self.inflight_started_wall_ms
     let _ = self.counter_state.run_sweep(None, self.inflight_started_wall_ms)
   }
+  let added = match base_codec::json_get(parsed, "added") {
+    Some(base_codec::Json::Num(n, _)) => n.to_int()
+    _ => 0
+  }
+  let from_ms : Option[Int64] = match base_codec::json_get(parsed, "from") {
+    Some(base_codec::Json::Num(n, _)) => Some(n.to_int64())
+    _ => None
+  }
+  let sessions : Array[String] = []
   match base_codec::json_get(parsed, "sessions") {
     Some(base_codec::Json::Arr(items)) => {
-      if items.length() > 0 {
-        self.overview_dirty = true
+      for i in 0..<items.length() {
+        match items[i] {
+          base_codec::Json::Str(s) => {
+            if s.length() > 0 {
+              sessions.push(s)
+            }
+          }
+          _ => ()
+        }
       }
     }
     _ => ()
+  }
+  if sessions.length() > 0 || added > 0 {
+    self.overview_dirty = true
+    self.completed_sweeps.push(UsageSweepNotice::{
+      sessions: sessions,
+      from_ms: from_ms,
+      is_full: was_full,
+      added: added,
+    })
   }
 }
 
@@ -534,20 +710,27 @@ pub fn UsageCounterProcess::handle_sys_event(
   if !event_domain_contains(EventDomain::UsageCounter, ev_id) {
     return false
   }
-  match self.stopping {
-    Some(st) => {
-      if st.ev_id == ev_id {
-        match sev {
-          station_sys::SysEvent::ProcExit(_) => {
-            let _ = (self.io.close_handle)(st.child)
-            self.stopping = None
+  for si in 0..<self.stopping.length() {
+    let st = self.stopping[si]
+    if st.ev_id == ev_id {
+      match sev {
+        station_sys::SysEvent::ProcExit(_) => {
+          let _ = (self.io.close_handle)(st.child)
+          let kept : Array[StoppingUsageChild] = []
+          for ki in 0..<self.stopping.length() {
+            if ki != si {
+              kept.push(self.stopping[ki])
+            }
           }
-          _ => ()
+          self.stopping.clear()
+          for ki in 0..<kept.length() {
+            self.stopping.push(kept[ki])
+          }
         }
-        return true
+        _ => ()
       }
+      return true
     }
-    None => ()
   }
   if !self.child_opt.is_some() || ev_id != self.child_ev_id {
     return true
@@ -555,21 +738,38 @@ pub fn UsageCounterProcess::handle_sys_event(
   match sev {
     station_sys::SysEvent::ProcStdout(bytes) => {
       if bytes.length() > 0 {
-        self.stdout_buf = self.stdout_buf + bytes.to_string()
-        while true {
-          let mut nl = -1
-          for i in 0..<self.stdout_buf.length() {
-            if self.stdout_buf.code_unit_at(i) == 10 {
-              nl = i
-              break
+        for bi in 0..<bytes.length() {
+          self.stdout_buf.push(bytes[bi])
+        }
+        let mut consumed = 0
+        let total = self.stdout_buf.length()
+        let mut scan = 0
+        while scan < total {
+          if (self.stdout_buf[scan].to_int() & 0xFF) == 10 {
+            let line_len = scan - consumed
+            let line_bytes = Bytes::new(line_len)
+            for li in 0..<line_len {
+              line_bytes[li] = self.stdout_buf[consumed + li]
+            }
+            consumed = scan + 1
+            self.handle_answer_line(line_bytes.to_string(), now_ms)
+          }
+          scan = scan + 1
+        }
+        if consumed > 0 {
+          let rem = total - consumed
+          if rem == 0 {
+            self.stdout_buf.clear()
+          } else {
+            let kept : Array[Byte] = []
+            for ki in consumed..<total {
+              kept.push(self.stdout_buf[ki])
+            }
+            self.stdout_buf.clear()
+            for ki in 0..<kept.length() {
+              self.stdout_buf.push(kept[ki])
             }
           }
-          if nl < 0 {
-            break
-          }
-          let line = self.stdout_buf.slice(0, nl)
-          self.stdout_buf = self.stdout_buf.slice(nl + 1, self.stdout_buf.length())
-          self.handle_answer_line(line, now_ms)
         }
       }
       true
@@ -581,32 +781,77 @@ pub fn UsageCounterProcess::handle_sys_event(
         }
         None => ()
       }
+      let was_inflight_full = self.inflight_req_id > 0L && self.inflight_is_full
       self.child_opt = None
       self.child_ev_id = 0L
       self.inflight_req_id = 0L
+      self.inflight_started_mono_ms = 0L
+      self.inflight_sessions.clear()
       self.idle_deadline_ms = 0L
-      self.stdout_buf = ""
+      self.stdout_buf.clear()
+      if was_inflight_full {
+        self.need_full_sweep = true
+        self.record_spawn_failure(now_ms)
+      }
       true
     }
     _ => true
   }
 }
 
-/// Cleanly stop the usage-counter child process on handover or daemon shutdown so `stillfail.db` is released.
+/// Temporarily suspend the usage counter for handover (releasing `stillfail.db` handles).
+/// If handover aborts (`AbortedKeepServing`), `resume_after_abort` restores normal serving.
+pub fn UsageCounterProcess::suspend_for_handover(self : UsageCounterProcess, now_ms : Int64) -> Unit {
+  self.suspended_for_handover = true
+  self.closed = true
+  self.begin_stop_child(now_ms)
+  for si in 0..<self.stopping.length() {
+    let st = self.stopping[si]
+    if !st.killed {
+      let _ = (self.io.kill_handle)(st.child, station_sys::SIG_KILL, false)
+      st.killed = true
+    }
+    let _ = (self.io.close_handle)(st.child)
+  }
+  self.stopping.clear()
+}
+
+/// Restore the usage counter if an in-flight handover aborted with `AbortedKeepServing`.
+pub fn UsageCounterProcess::resume_after_abort(
+  self : UsageCounterProcess,
+  now_ms : Int64,
+  wall_ms : Int64,
+) -> Unit {
+  if !self.suspended_for_handover {
+    return
+  }
+  self.suspended_for_handover = false
+  self.closed = false
+  if self.started {
+    if self.last_sweep_wall_ms == 0L {
+      self.need_full_sweep = true
+      let tf = wall_ms - station_api::USAGE_TIMED_BACK_MS
+      self.pending_time_from = Some(if tf > 0L { tf } else { 0L })
+    }
+    // timer: periodic usage safety sweep after handover abort (10m)
+    self.next_safety_due_ms = now_ms + station_api::USAGE_SAFETY_MS
+  }
+}
+
+/// Permanently stop the usage-counter child process on daemon shutdown so `stillfail.db` is released.
 pub fn UsageCounterProcess::shutdown(self : UsageCounterProcess, now_ms : Int64) -> Unit {
+  self.suspended_for_handover = false
   self.closed = true
   self.dirty_sessions.clear()
   self.settle_due_ms = 0L
   self.begin_stop_child(now_ms)
-  match self.stopping {
-    Some(st) => {
-      if !st.killed {
-        let _ = (self.io.kill_handle)(st.child, station_sys::SIG_KILL, false)
-        st.killed = true
-      }
-      let _ = (self.io.close_handle)(st.child)
-      self.stopping = None
+  for si in 0..<self.stopping.length() {
+    let st = self.stopping[si]
+    if !st.killed {
+      let _ = (self.io.kill_handle)(st.child, station_sys::SIG_KILL, false)
+      st.killed = true
     }
-    None => ()
+    let _ = (self.io.close_handle)(st.child)
   }
+  self.stopping.clear()
 }

@@ -260,27 +260,56 @@ pub struct ArchiveEntry {
   pub author_kind : String
   pub author : String
   pub text : Option[String]
+  pub attachments : Option[String]
+  pub quotes : Option[String]
   pub declared : Option[String]
   pub client : Option[String]
   pub profile : Option[String]
   pub runtime : Option[String]
+  pub options : Option[String]
+  pub card : Option[String]
   pub at : Int64
+  pub agent_identity : Option[String]
+  pub letter : Option[String]
+  pub change : Option[String]
+  pub proposal : Option[String]
+  pub has_old_options_card : Bool
 }
 
 pub fn archive_entry_to_json(e : ArchiveEntry) -> base_codec::Json {
-  let fields : Array[(String, base_codec::Json)] = [
-    ("thread", sql_db::int64_to_json(e.thread)),
-    ("n", sql_db::int64_to_json(e.n)),
-    ("kind", base_codec::json_str(e.kind)),
-    ("target", opt_i64_to_json(e.target)),
-    ("ts", opt_str_to_json(e.ts)),
-    ("authorKind", base_codec::json_str(e.author_kind)),
-    ("author", base_codec::json_str(e.author)),
-    ("text", opt_str_to_json(e.text)),
-    ("attachments", base_codec::json_arr([])),
-    ("quotes", base_codec::json_arr([])),
-    ("declared", opt_str_to_json(e.declared)),
-  ]
+  let att_j = match e.attachments {
+    Some(s) => match sql_db::parse_json(s) {
+      base_codec::JsonParseResult::Ok(j) => j
+      base_codec::JsonParseResult::Err(_) => base_codec::json_arr([])
+    }
+    None => base_codec::json_arr([])
+  }
+  let quotes_j = match e.quotes {
+    Some(s) => match sql_db::parse_json(s) {
+      base_codec::JsonParseResult::Ok(j) => j
+      base_codec::JsonParseResult::Err(_) => base_codec::json_arr([])
+    }
+    None => base_codec::json_arr([])
+  }
+  let fields : Array[(String, base_codec::Json)] = []
+  match e.agent_identity {
+    Some(s) => match sql_db::parse_json(s) {
+      base_codec::JsonParseResult::Ok(j) => fields.push(("agentIdentity", j))
+      base_codec::JsonParseResult::Err(_) => ()
+    }
+    None => ()
+  }
+  fields.push(("thread", sql_db::int64_to_json(e.thread)))
+  fields.push(("n", sql_db::int64_to_json(e.n)))
+  fields.push(("kind", base_codec::json_str(e.kind)))
+  fields.push(("target", opt_i64_to_json(e.target)))
+  fields.push(("ts", opt_str_to_json(e.ts)))
+  fields.push(("authorKind", base_codec::json_str(e.author_kind)))
+  fields.push(("author", base_codec::json_str(e.author)))
+  fields.push(("text", opt_str_to_json(e.text)))
+  fields.push(("attachments", att_j))
+  fields.push(("quotes", quotes_j))
+  fields.push(("declared", opt_str_to_json(e.declared)))
   match e.client {
     Some(c) => fields.push(("client", base_codec::json_str(c)))
     None => ()
@@ -293,7 +322,42 @@ pub fn archive_entry_to_json(e : ArchiveEntry) -> base_codec::Json {
     Some(r) => fields.push(("runtime", base_codec::json_str(r)))
     None => ()
   }
+  match e.options {
+    Some(s) => match sql_db::parse_json(s) {
+      base_codec::JsonParseResult::Ok(j) => fields.push(("options", j))
+      base_codec::JsonParseResult::Err(_) => ()
+    }
+    None => ()
+  }
+  match e.card {
+    Some(s) => match sql_db::parse_json(s) {
+      base_codec::JsonParseResult::Ok(j) => fields.push(("card", j))
+      base_codec::JsonParseResult::Err(_) => ()
+    }
+    None => ()
+  }
   fields.push(("at", sql_db::int64_to_json(e.at)))
+  match e.letter {
+    Some(s) => match sql_db::parse_json(s) {
+      base_codec::JsonParseResult::Ok(j) => fields.push(("letter", j))
+      base_codec::JsonParseResult::Err(_) => ()
+    }
+    None => ()
+  }
+  match e.change {
+    Some(s) => match sql_db::parse_json(s) {
+      base_codec::JsonParseResult::Ok(j) => fields.push(("change", j))
+      base_codec::JsonParseResult::Err(_) => ()
+    }
+    None => ()
+  }
+  match e.proposal {
+    Some(s) => match sql_db::parse_json(s) {
+      base_codec::JsonParseResult::Ok(j) => fields.push(("proposal", j))
+      base_codec::JsonParseResult::Err(_) => ()
+    }
+    None => ()
+  }
   base_codec::json_obj(fields)
 }
 
@@ -317,6 +381,58 @@ fn json_field_i64_opt(j : base_codec::Json, k : String) -> Option[Int64] {
       }
     }
     _ => None
+  }
+}
+
+fn json_field_json_opt(j : base_codec::Json, k : String) -> Option[String] {
+  match base_codec::json_get(j, k) {
+    Some(base_codec::Json::Null) => None
+    Some(v) => Some(base_codec::json_stringify(v))
+    None => None
+  }
+}
+
+fn json_field_nonempty_arr_opt(j : base_codec::Json, k : String) -> Option[String] {
+  match base_codec::json_get(j, k) {
+    Some(base_codec::Json::Arr(items)) => {
+      if items.length() > 0 {
+        Some(base_codec::json_stringify(base_codec::Json::Arr(items)))
+      } else {
+        None
+      }
+    }
+    _ => None
+  }
+}
+
+fn entry_has_old_options_card(kind : String, ak : String, j : base_codec::Json) -> Bool {
+  if kind != "message" || ak != "agent" {
+    return false
+  }
+  match base_codec::json_get(j, "card") {
+    Some(card_j) => {
+      match card_j {
+        base_codec::Json::Null => ()
+        _ => {
+          let is_opts = match base_codec::json_get(card_j, "type") {
+            Some(base_codec::Json::Str("options")) => true
+            _ => false
+          }
+          if is_opts {
+            match base_codec::json_get(card_j, "options") {
+              Some(base_codec::Json::Arr(_)) => return true
+              _ => ()
+            }
+          }
+          return false
+        }
+      }
+    }
+    None => ()
+  }
+  match base_codec::json_get(j, "options") {
+    Some(base_codec::Json::Arr(_)) => true
+    _ => false
   }
 }
 
@@ -362,11 +478,20 @@ pub fn archive_entry_from_json(j : base_codec::Json) -> Result[ArchiveEntry, Str
       author_kind: ak,
       author: author,
       text: json_field_str_opt(j, "text"),
+      attachments: json_field_nonempty_arr_opt(j, "attachments"),
+      quotes: json_field_nonempty_arr_opt(j, "quotes"),
       declared: json_field_str_opt(j, "declared"),
       client: json_field_str_opt(j, "client"),
       profile: json_field_str_opt(j, "profile"),
       runtime: json_field_str_opt(j, "runtime"),
+      options: json_field_json_opt(j, "options"),
+      card: json_field_json_opt(j, "card"),
       at: at,
+      agent_identity: json_field_json_opt(j, "agentIdentity"),
+      letter: json_field_json_opt(j, "letter"),
+      change: json_field_json_opt(j, "change"),
+      proposal: json_field_json_opt(j, "proposal"),
+      has_old_options_card: entry_has_old_options_card(kind, ak, j),
     },
   )
 }

@@ -128,7 +128,7 @@ pub fn Store::open(
     Ok(d) => d
     Err(e) => return Err(e)
   }
-  let ver = match init_schema(db, wait_ms=wait_ms, now_ms=now_ms) {
+  let ver = match init_schema(db, wait_ms=wait_ms, now_ms=now_ms, db_path=path) {
     Ok(v) => v
     Err(e) => {
       db.close()

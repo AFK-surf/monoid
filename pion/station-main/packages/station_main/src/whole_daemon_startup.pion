@@ -242,6 +242,8 @@ struct WholeRuntimeState {
   mut handover_exported : Bool
   mut becoming_rig : Bool
   mut next_upkeep_ms : Int64
+  mut last_pressure_sample_ms : Int64
+  mut cached_host_pressure : Option[station_jobs::Pressure]
   durable_joins : Map[Int64, DurableJoinTx]
   durable_project_ops : Map[Int64, DurableProjectOp]
   inflight_project_rpcs : Map[String, (Int64, Bool)]
@@ -255,6 +257,8 @@ struct WholeRuntimeState {
   rig_meet_tracker : RigMeetTracker
   sessions_host : WholeSessionsHostBridge
   usage_counter : UsageCounterProcess
+  mut usage_chat_needs_drain : Bool
+  mut usage_chat_moved_any : Bool
 }
 
 fn WholeRuntimeState::next_bg_sid(self : WholeRuntimeState) -> Int64 {

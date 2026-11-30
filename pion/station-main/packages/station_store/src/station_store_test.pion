@@ -161,19 +161,29 @@ test "archive_entry JSONL roundtrip normalizes legacy authorKind and rejects inv
     target: None,
     ts: Some("1700.1"),
     author_kind: "person",
-    author: "alice@cue.surf",
+    author: "lin@example.com",
     text: Some("hello"),
+    attachments: Some("[{\"name\":\"a.png\"}]"),
+    quotes: None,
     declared: None,
     client: Some("web"),
     profile: None,
     runtime: None,
+    options: None,
+    card: None,
     at: 1700000.to_int64(),
+    agent_identity: None,
+    letter: None,
+    change: None,
+    proposal: None,
+    has_old_options_card: false,
   }
   let line = base_codec::json_stringify(archive_entry_to_json(e))
   match parse_archive_jsonl(line + "\r\n\n") {
     Ok(list) => {
       expect(list.length() == 1, "1 parsed entry")
       expect(list[0].thread == 7.to_int64() && opt_str_eq(list[0].text, Some("hello")) && opt_str_eq(list[0].client, Some("web")), "entry roundtrip")
+      expect(match list[0].attachments { Some(a) => str_contains(a, "a.png"), None => false }, "attachments preserved")
     }
     Err(err) => panic(err)
   }
@@ -182,6 +192,25 @@ test "archive_entry JSONL roundtrip normalizes legacy authorKind and rejects inv
     Ok(list) => expect(list.length() == 1 && list[0].author_kind == "station", "ember -> station")
     Err(err) => panic(err)
   }
+  let card_line = "{\"thread\":1,\"n\":2,\"kind\":\"message\",\"authorKind\":\"agent\",\"author\":\"bot\",\"card\":{\"type\":\"options\",\"options\":[{\"label\":\"OK\"}]},\"at\":11}"
+  match parse_archive_jsonl(card_line) {
+    Ok(list) => expect(list.length() == 1 && list[0].has_old_options_card && list[0].card.is_some(), "old options card detected")
+    Err(err) => panic(err)
+  }
+  expect(
+    match archive_dir_for_db("/data/station/stillfail.db") {
+      Some((d, sep)) => d == "/data/station/archive" && sep == "/"
+      None => false
+    },
+    "archive_dir_for_db posix",
+  )
+  expect(
+    match archive_dir_for_db(":memory:") {
+      None => true
+      Some(_) => false
+    },
+    "archive_dir_for_db :memory: is None",
+  )
   expect(
     match parse_archive_jsonl("{\"thread\":1,\"n\":1,\"kind\":\"bogus\",\"authorKind\":\"person\",\"author\":\"a\",\"at\":1}") {
       Err(_) => true

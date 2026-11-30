@@ -115,12 +115,98 @@ test "wave_a3b: UsageCounterProcess spawns --builder usage-counter, tracks readi
   uc_assert(closed_handle_n == 2, "shutdown closes child handle")
 }
 
-test "wave_a3b: whole_daemon_notify_url uses /jobs/notify so STILLFAIL_JOB_SCREEN and STILLFAIL_PEER_HTTP resolve without 404" {
+test "wave_a3b: UsageCounterProcess hardening (stopping list, backoff, timeout, split UTF-8, AbortedKeepServing resume, sweep notice)" {
+  let mut next_pid = 5100
+  let mut fail_spawn = true
+  let killed_handles : Array[(Int64, Int)] = []
+  let closed_handles : Array[Int64] = []
+  let io = UsageCounterIo::{
+    resolve_binary: fn() -> Option[String] { Some("/opt/station/stillfail-pion") },
+    spawn_proc: fn(_ev_id : Int64, _opts : station_sys::SpawnOptions) -> Result[station_sys::ChildProcess, String] {
+      if fail_spawn {
+        return Err("ENOENT")
+      }
+      next_pid = next_pid + 1
+      Ok(station_sys::ChildProcess::{ handle: next_pid.to_int64(), pid: next_pid })
+    },
+    write_stdin: fn(_child : station_sys::ChildProcess, _data : Bytes) -> Bool { true },
+    close_stdin: fn(_child : station_sys::ChildProcess) -> Bool { true },
+    kill_handle: fn(child : station_sys::ChildProcess, sig : Int, _group : Bool) -> Int {
+      killed_handles.push((child.handle, sig))
+      0
+    },
+    close_handle: fn(child : station_sys::ChildProcess) -> Bool {
+      closed_handles.push(child.handle)
+      true
+    },
+  }
+  let uc = UsageCounterProcess::new("/data", "/data/stillfail.db", "/", io=io)
+  let t0 = 1000L
+  let w0 = 1796000000000L
+  uc.start(t0, w0)
+  // 1. Spawn failure triggers exponential backoff (5s), not 100ms spam.
+  uc_assert(uc.needs_dispatch(t0), "needs_dispatch true initially")
+  uc.on_tick(t0, w0, [])
+  uc_assert(!uc.is_running() && uc.spawns == 0, "failed spawn")
+  uc_assert(!uc.needs_dispatch(t0 + 100L), "backoff suppresses 100ms retry")
+  uc_assert(!uc.needs_dispatch(t0 + 4999L), "backoff holds until 5s")
+  fail_spawn = false
+  uc_assert(uc.needs_dispatch(t0 + 5000L), "retry allowed after 5s backoff")
+  uc.on_tick(t0 + 5000L, w0 + 5000L, [])
+  uc_assert(uc.spawns == 1 && uc.is_running(), "child spawned after backoff")
+  uc_assert(!uc.needs_dispatch(t0 + 5100L), "needs_dispatch false while request in-flight")
+
+  // 2. Multi-byte UTF-8 split across two ProcStdout chunks decodes cleanly and produces UsageSweepNotice.
+  let ev1 = must_encode_event_id(EventDomain::UsageCounter, 2L)
+  let full_reply = "{\"id\":1,\"added\":2,\"sessions\":[\"s-中文-1\"],\"from\":1796000000123,\"hints\":{}}\n".to_bytes()
+  // Split right inside the 3-byte UTF-8 sequence of '中' (0xE4 0xB8 0xAD).
+  let split_at = 36
+  let part1 = Bytes::new(split_at)
+  let part2 = Bytes::new(full_reply.length() - split_at)
+  for i in 0..<split_at {
+    part1[i] = full_reply[i]
+  }
+  for i in split_at..<full_reply.length() {
+    part2[i - split_at] = full_reply[i]
+  }
+  uc_assert(uc.handle_sys_event(ev1, station_sys::SysEvent::ProcStdout(part1), t0 + 5050L), "chunk 1 claimed")
+  uc_assert(uc.reading_all(), "still waiting for newline")
+  uc_assert(uc.handle_sys_event(ev1, station_sys::SysEvent::ProcStdout(part2), t0 + 5060L), "chunk 2 claimed")
+  uc_assert(!uc.reading_all(), "reading_all flips false after complete UTF-8 line")
+  let sweeps = uc.take_completed_sweeps()
+  uc_assert(sweeps.length() == 1 && sweeps[0].sessions.length() == 1 && sweeps[0].sessions[0] == "s-中文-1", "UTF-8 session key preserved intact")
+  uc_assert(sweeps[0].from_ms == Some(1796000000123L), "from_ms preserved for usage SSE event")
+
+  // 3. In-flight request timeout recycles hung child into stopping list and re-queues dirty session.
+  uc.soon("s-hung", t0 + 6000L)
+  uc.on_tick(t0 + 8100L, w0 + 8100L, [])
+  uc_assert(uc.stopping_count() == 0, "no stopping child yet")
+  uc.on_tick(t0 + 8100L + USAGE_COUNTER_REQ_TIMEOUT_MS, w0 + 8100L + USAGE_COUNTER_REQ_TIMEOUT_MS, [])
+  uc_assert(!uc.is_running() && uc.stopping_count() == 1, "hung child moved to stopping list on timeout")
+
+  // 4. Spawn a second child before first exits -> stopping list holds BOTH if second also times out (no overwrite/leak!).
+  let t2 = t0 + 8100L + USAGE_COUNTER_REQ_TIMEOUT_MS + station_api::USAGE_SETTLE_MS + 10L
+  uc.on_tick(t2, w0 + 200000L, [])
+  uc_assert(uc.spawns == 2 && uc.is_running(), "second child spawned while first still stopping")
+  uc.on_tick(t2 + USAGE_COUNTER_REQ_TIMEOUT_MS, w0 + 350000L, [])
+  uc_assert(uc.stopping_count() == 2, "stopping list preserves both un-exited children without overwriting")
+
+  // 5. suspend_for_handover + resume_after_abort (AbortedKeepServing) restores closed=false and resumes serving.
+  uc.suspend_for_handover(t2 + USAGE_COUNTER_REQ_TIMEOUT_MS + 100L)
+  uc_assert(uc.is_suspended_for_handover(), "suspended_for_handover flag set")
+  uc_assert(uc.stopping_count() == 0, "suspend kills and closes stopping children")
+  uc.resume_after_abort(t2 + USAGE_COUNTER_REQ_TIMEOUT_MS + 200L, w0 + 360000L)
+  uc_assert(!uc.is_suspended_for_handover(), "resume_after_abort clears suspended state")
+  uc.soon("s-after-abort", t2 + USAGE_COUNTER_REQ_TIMEOUT_MS + 300L)
+  uc.on_tick(t2 + USAGE_COUNTER_REQ_TIMEOUT_MS + 300L + station_api::USAGE_SETTLE_MS, w0 + 363000L, [])
+  uc_assert(uc.spawns == 3 && uc.is_running(), "usage counter resumes sweeping after AbortedKeepServing")
+  uc.shutdown(t2 + USAGE_COUNTER_REQ_TIMEOUT_MS + 5000L)
+  uc_assert(!uc.is_running() && !uc.is_suspended_for_handover(), "permanent shutdown stays closed")
+}
+
+test "wave_a3b: whole_daemon_notify_url uses /jobs/notify so STILLFAIL_JOB_SCREEN resolves without 404" {
   let url = whole_daemon_notify_url(4750)
   uc_assert(url == "http://127.0.0.1:4750/jobs/notify", "notify_url must be /jobs/notify, got " + url)
-  uc_assert(url.ends_with("/jobs/notify"), "notify_url ends with /jobs/notify for STILLFAIL_PEER_HTTP derivation")
-  let peer_url = url.slice(0, url.length() - 12) + "/peer"
   let screen_url = url.slice(0, url.length() - 7) + "/screen"
-  uc_assert(peer_url == "http://127.0.0.1:4750/peer", "derived peer_url matches /peer")
   uc_assert(screen_url == "http://127.0.0.1:4750/jobs/screen", "derived screen_url matches /jobs/screen")
 }

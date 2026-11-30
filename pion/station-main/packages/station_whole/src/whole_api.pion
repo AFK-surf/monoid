@@ -2613,7 +2613,12 @@ pub fn WholeApi::new(
     host_sample: host_sample_fn,
     search: search_fn,
     events: Some(events),
-    usage_reading_all: fn() -> Bool { false },
+    usage_reading_all: fn() -> Bool {
+      match hooks.usage_reading_all {
+        Some(f) => f()
+        None => false
+      }
+    },
     session_exists: seen_store.session_exists,
     held_sessions: fn() -> Array[String] { [] },
     dev_enabled: false,

@@ -77,6 +77,8 @@ pub struct PsiPressure {
   pub cpu_some : Int64
   pub memory_some : Int64
   pub memory_full : Int64
+  pub memory_some_avg10 : Option[Double]
+  pub memory_full_avg10 : Option[Double]
   pub compact_stalls : Int64
   pub alloc_stalls : Int64
 }
@@ -111,6 +113,7 @@ pub struct ParsedMachineStats {
   pub total_mem : Option[Int64]
   pub free_mem : Option[Int64]
   pub load_avg : Option[Array[Double]]
+  pub memory_pressure_level : Option[Int]
 }
 
 pub struct ParsedDisk {
@@ -178,6 +181,7 @@ pub fn parse_machine_stats(json_str : String) -> ParsedMachineStats {
     total_mem: None,
     free_mem: None,
     load_avg: None,
+    memory_pressure_level: None,
   }
   let v = match base_codec::json_parse(json_str) {
     base_codec::JsonParseResult::Ok(j) => j
@@ -261,6 +265,10 @@ pub fn parse_machine_stats(json_str : String) -> ParsedMachineStats {
     }
     _ => None
   }
+  let mem_pressure_level : Option[Int] = match load_json_i64(v, "memoryPressureLevel") {
+    Some(x) => if x > 0L { Some(x.to_int()) } else { None }
+    None => None
+  }
   ParsedMachineStats::{
     cpus: cpu_count,
     cpu_model: model,
@@ -269,6 +277,7 @@ pub fn parse_machine_stats(json_str : String) -> ParsedMachineStats {
     total_mem: total_mem,
     free_mem: free_mem,
     load_avg: load_avg,
+    memory_pressure_level: mem_pressure_level,
   }
 }
 
@@ -289,6 +298,13 @@ pub fn parse_disk_of(json_str : String) -> ParsedDisk {
   }
 }
 
+fn load_json_f64(v : base_codec::Json, key : String) -> Option[Double] {
+  match base_codec::json_get(v, key) {
+    Some(base_codec::Json::Num(n, _)) => if n >= 0.0 { Some(n) } else { None }
+    _ => None
+  }
+}
+
 pub fn parse_psi_pressure(json_str : String) -> Option[PsiPressure] {
   let v = match base_codec::json_parse(json_str) {
     base_codec::JsonParseResult::Ok(j) => j
@@ -306,6 +322,8 @@ pub fn parse_psi_pressure(json_str : String) -> Option[PsiPressure] {
     Some(x) => x
     None => return None
   }
+  let mem_some_avg10 = load_json_f64(v, "memorySomeAvg10")
+  let mem_full_avg10 = load_json_f64(v, "memoryFullAvg10")
   let compact_stalls = match load_json_i64(v, "compactStalls") {
     Some(x) => x
     None => 0.to_int64()
@@ -318,6 +336,8 @@ pub fn parse_psi_pressure(json_str : String) -> Option[PsiPressure] {
     cpu_some: cpu_some,
     memory_some: mem_some,
     memory_full: mem_full,
+    memory_some_avg10: mem_some_avg10,
+    memory_full_avg10: mem_full_avg10,
     compact_stalls: compact_stalls,
     alloc_stalls: alloc_stalls,
   })
@@ -401,19 +421,36 @@ pub fn measure(
   (load, curr_sample)
 }
 
+pub let PSI_FULL_HIGH : Double = 10.0
+pub let PSI_FULL_CRITICAL : Double = 20.0
+pub let PSI_FULL_SEVERE : Double = 50.0
+pub let PSI_TIGHT_SHARE : Double = 0.25
+
+fn worse_pressure(a : Option[Pressure], b : Option[Pressure]) -> Option[Pressure] {
+  match (a, b) {
+    (None, x) => x
+    (x, None) => x
+    (Some(Pressure::Critical), _) => Some(Pressure::Critical)
+    (_, Some(Pressure::Critical)) => Some(Pressure::Critical)
+    (Some(Pressure::High), _) => Some(Pressure::High)
+    (_, Some(Pressure::High)) => Some(Pressure::High)
+    _ => Some(Pressure::Normal)
+  }
+}
+
 /// Evaluate real host memory pressure (`Normal` / `High` / `Critical`) from raw `machine_stats_json`
-/// and optional `psi_pressure_json`, matching `station/src/platform/platform.ts`.
+/// and optional `psi_pressure_json`, 1:1 matching `station/src/platform/text.ts`
+/// (`pressureOfAvailable`, `pressureOfLevel`, `pressureOfMemoryPsi`, `worsePressure`).
 pub fn sample_memory_pressure_from(
   machine_stats_json : String,
   psi_pressure_json : Option[String],
 ) -> Option[Pressure] {
   let stats = parse_machine_stats(machine_stats_json)
-  let mut level : Option[Pressure] = match (stats.total_mem, stats.free_mem) {
+  let avail_level : Option[Pressure] = match (stats.total_mem, stats.free_mem) {
     (Some(total), Some(free)) => {
-      if total > 0L {
-        let avail = if free < 0L { 0L } else { free }
+      if total > 0L && free >= 0L && free <= total {
         // < 4% available => Critical, < 10% => High, else Normal
-        let pct_x100 = (avail * 10000L) / total
+        let pct_x100 = (free * 10000L) / total
         if pct_x100 < 400L {
           Some(Pressure::Critical)
         } else if pct_x100 < 1000L {
@@ -427,22 +464,46 @@ pub fn sample_memory_pressure_from(
     }
     _ => None
   }
+  // macOS kern.memorystatus_vm_pressure_level (1 normal, 2 warn, 4 critical)
+  let mut level : Option[Pressure] = match stats.memory_pressure_level {
+    Some(1) => match avail_level { Some(p) => Some(p), None => Some(Pressure::Normal) }
+    Some(2) => match avail_level { Some(p) => Some(p), None => Some(Pressure::High) }
+    Some(4) => Some(Pressure::Critical)
+    _ => avail_level
+  }
+  // Linux `/proc/pressure/memory` PSI `full avg10` percentage (NEVER cumulative `total=`!).
   match psi_pressure_json {
     Some(raw_psi) => {
       match parse_psi_pressure(raw_psi) {
         Some(psi) => {
-          let psi_level = if psi.memory_full >= 1000000L {
-            Some(Pressure::Critical)
-          } else if psi.memory_some >= 1000000L {
-            Some(Pressure::High)
-          } else {
-            None
-          }
-          match (level, psi_level) {
-            (_, Some(Pressure::Critical)) => level = Some(Pressure::Critical)
-            (Some(Pressure::Normal), Some(Pressure::High)) => level = Some(Pressure::High)
-            (None, Some(p)) => level = Some(p)
-            _ => ()
+          match psi.memory_full_avg10 {
+            Some(full_avg10) => {
+              let psi_level = if full_avg10 >= PSI_FULL_SEVERE {
+                Some(Pressure::Critical)
+              } else {
+                let tight = match (stats.total_mem, stats.free_mem) {
+                  (Some(total), Some(free)) => {
+                    if total > 0L && free >= 0L && free <= total {
+                      (free.to_double() / total.to_double()) < PSI_TIGHT_SHARE
+                    } else {
+                      true
+                    }
+                  }
+                  _ => true
+                }
+                if !tight {
+                  Some(Pressure::Normal)
+                } else if full_avg10 >= PSI_FULL_CRITICAL {
+                  Some(Pressure::Critical)
+                } else if full_avg10 >= PSI_FULL_HIGH {
+                  Some(Pressure::High)
+                } else {
+                  Some(Pressure::Normal)
+                }
+              }
+              level = worse_pressure(level, psi_level)
+            }
+            None => ()
           }
         }
         None => ()
@@ -461,13 +522,6 @@ pub fn sample_memory_pressure(probe : SysLoadProbe) -> Option[Pressure] {
 /// Evaluate real host memory pressure directly from `station_sys` (zero closure allocation).
 pub fn sample_host_memory_pressure() -> Option[Pressure] {
   sample_memory_pressure_from(station_sys::machine_stats_json(), station_sys::psi_pressure_json())
-}
-
-/// Sample host user input idle time in milliseconds (`platform.inputIdleMs()`).
-/// Returns `None` on headless Linux stations without a GUI input session.
-pub fn sample_input_idle_ms(probe : SysLoadProbe) -> Option[Int64] {
-  let _ = probe
-  None
 }
 
 /// Relay home + last ping tracker (`station/src/jobs/load.ts` `Net`).

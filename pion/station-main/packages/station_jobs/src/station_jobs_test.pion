@@ -3337,7 +3337,7 @@ test "wave_a3b: job_start rejects duplicate port via jobAtPort" {
   }
 }
 
-test "wave_a3b: job_stop sends SIGTERM with grace and escalates SIGKILL for pgid-tracked running job" {
+test "wave_a3b: job_stop does not hijack catalog-hydrated #jobs running job into followed_jobs" {
   let mfs = MemFs::new(1000L)
   let fs = mfs.to_port()
   let (backend, killed, _spawned, alive, starts) = make_test_backend_with_starts()
@@ -3352,23 +3352,18 @@ test "wave_a3b: job_stop sends SIGTERM with grace and escalates SIGKILL for pgid
   alive.set(5501, true)
   starts.set(5501, 1000L)
   let running_job = g5_job("job_stop_pgid", JobState::Running, Some(5501))
-  expect(jm.load_from_store(running_job), "loaded pgid-tracked running job")
+  expect(jm.load_from_store(running_job), "loaded catalog-hydrated running job")
 
   match jm.stop("job_stop_pgid", 2000L) {
-    Ok(rec) => {
-      expect(job_state_to_str(rec.state) == "stopping", "job_stop must enter stopping state with grace, got " + job_state_to_str(rec.state))
-      expect(rec.stop_deadline_at is Some(_), "job_stop must arm stop_deadline_at")
-    }
+    Ok(_) => ()
     Err(e) => panic("stop failed: " + e)
   }
-  expect(killed.length() == 1, "SIGTERM must be sent to live pgid")
-  let esc = jm.tick_stops(2000L + JOB_STOP_GRACE_MS)
-  expect(esc.length() == 1 && esc[0] == "job_stop_pgid", "tick_stops must escalate SIGKILL after grace")
-  expect(killed.length() == 2, "SIGKILL must be sent after grace timeout")
+  expect(killed.length() == 0, "JobManager::stop must not signal catalog-hydrated #jobs pgid")
 }
 
 test "wave_a3b: sample_memory_pressure evaluates Normal, High, and Critical from memory ratio and PSI" {
   let ok_stats = "{\"totalmem\":10000000000,\"freemem\":5000000000}"
+  let tight_stats = "{\"totalmem\":10000000000,\"freemem\":2000000000}"
   let high_stats = "{\"totalmem\":10000000000,\"freemem\":700000000}"
   let crit_stats = "{\"totalmem\":10000000000,\"freemem\":200000000}"
   match sample_memory_pressure_from(ok_stats, None) {
@@ -3383,11 +3378,45 @@ test "wave_a3b: sample_memory_pressure evaluates Normal, High, and Critical from
     Some(Pressure::Critical) => ()
     _ => panic("2% free mem must be Critical")
   }
-  // PSI memory_full stall upgrades Normal -> Critical.
-  let psi_crit = Some("{\"cpuSome\":0,\"memorySome\":2000000,\"memoryFull\":1500000,\"compactStalls\":0,\"allocStalls\":0}")
-  match sample_memory_pressure_from(ok_stats, psi_crit) {
+  // P0-2 regression: huge cumulative PSI total= with avg10=0.00 MUST stay Normal (never Critical!).
+  let psi_idle_high_total = Some("{\"cpuSome\":99999999,\"memorySome\":99999999,\"memoryFull\":99999999,\"memorySomeAvg10\":0.0,\"memoryFullAvg10\":0.0,\"compactStalls\":0,\"allocStalls\":0}")
+  match sample_memory_pressure_from(ok_stats, psi_idle_high_total) {
+    Some(Pressure::Normal) => ()
+    _ => panic("PSI avg10=0.00 with huge cumulative total= must remain Normal")
+  }
+  // PSI full avg10=15% when NOT tight (50% free >= 25%) stays Normal.
+  let psi_15 = Some("{\"cpuSome\":0,\"memorySome\":0,\"memoryFull\":0,\"memorySomeAvg10\":20.0,\"memoryFullAvg10\":15.0,\"compactStalls\":0,\"allocStalls\":0}")
+  match sample_memory_pressure_from(ok_stats, psi_15) {
+    Some(Pressure::Normal) => ()
+    _ => panic("PSI avg10=15% with 50% free (>= PSI_TIGHT_SHARE) must remain Normal")
+  }
+  // PSI full avg10=15% when tight (20% free < 25%) escalates to High.
+  match sample_memory_pressure_from(tight_stats, psi_15) {
+    Some(Pressure::High) => ()
+    _ => panic("PSI avg10=15% with 20% free (< PSI_TIGHT_SHARE) must escalate to High")
+  }
+  // PSI full avg10=25% when tight (20% free < 25%) escalates to Critical.
+  let psi_25 = Some("{\"cpuSome\":0,\"memorySome\":0,\"memoryFull\":0,\"memorySomeAvg10\":30.0,\"memoryFullAvg10\":25.0,\"compactStalls\":0,\"allocStalls\":0}")
+  match sample_memory_pressure_from(tight_stats, psi_25) {
     Some(Pressure::Critical) => ()
-    _ => panic("PSI memoryFull stall must escalate to Critical")
+    _ => panic("PSI avg10=25% with 20% free (< PSI_TIGHT_SHARE) must escalate to Critical")
+  }
+  // PSI full avg10>=50% (severe) escalates to Critical unconditionally even with 50% free.
+  let psi_55 = Some("{\"cpuSome\":0,\"memorySome\":0,\"memoryFull\":0,\"memorySomeAvg10\":60.0,\"memoryFullAvg10\":55.0,\"compactStalls\":0,\"allocStalls\":0}")
+  match sample_memory_pressure_from(ok_stats, psi_55) {
+    Some(Pressure::Critical) => ()
+    _ => panic("PSI avg10=55% (>= PSI_FULL_SEVERE) must escalate to Critical unconditionally")
+  }
+  // macOS kern.memorystatus_vm_pressure_level: 4=Critical, 2=warn defers to available ratio when known.
+  let mac_crit = "{\"totalmem\":10000000000,\"freemem\":5000000000,\"memoryPressureLevel\":4}"
+  match sample_memory_pressure_from(mac_crit, None) {
+    Some(Pressure::Critical) => ()
+    _ => panic("macOS memoryPressureLevel=4 must be Critical")
+  }
+  let mac_warn_ok = "{\"totalmem\":10000000000,\"freemem\":5000000000,\"memoryPressureLevel\":2}"
+  match sample_memory_pressure_from(mac_warn_ok, None) {
+    Some(Pressure::Normal) => ()
+    _ => panic("macOS memoryPressureLevel=2 with 50% free must stay Normal")
   }
 }
 

@@ -1645,31 +1645,8 @@ pub fn JobManager::stop(
     }
     None => ()
   }
-  // Catalog-hydrated running job (e.g. owned by `#jobs` / loaded from SQLite with a live `pgid`):
-  // verify ownership with `still_ours`, send SIGTERM (or SIGKILL), and arm non-blocking grace escalation.
-  match job.state {
-    JobState::Running => {
-      match job.pgid {
-        Some(pgid) => {
-          if pgid > 0 && self.still_ours(job, pgid) {
-            self.followed_jobs.set(id, pgid)
-            job.state = JobState::Stopping
-            let sig = if force_kill { station_sys::SIG_KILL } else { station_sys::SIG_TERM }
-            let _ = (self.backend.kill_pid)(pgid, sig, true)
-            if force_kill {
-              self.kill_sent_jobs.set(id, true)
-            }
-            job.stop_deadline_at = Some(now_ms + JOB_STOP_GRACE_MS)
-            self.persist_job(job)
-            return Ok(job)
-          }
-        }
-        None => ()
-      }
-    }
-    _ => ()
-  }
-  // Not running (Queued backoff or already ended): never signal a stale pgid!
+  // Not running (Queued backoff, catalog-hydrated `#jobs` job, or already ended):
+  // never signal a stale or `#jobs`-owned pgid from `JobManager`!
   if job_state_is_up(job.state) {
     job.state = JobState::Stopped
     job.pgid = None

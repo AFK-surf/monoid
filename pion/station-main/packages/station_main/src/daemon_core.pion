@@ -580,6 +580,9 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
     begin_async_handover_fn: fn() -> Unit {
       lp.async_handover_pending = true
     },
+    is_handover_pending_fn: fn() -> Bool {
+      lp.async_handover_pending
+    },
     finish_async_handover_fn: fn(res : HandoverResult) -> Unit {
       lp.async_handover_pending = false
       match res {

@@ -21,6 +21,7 @@
 //   are rejected without modifying `user_version`.
 
 import "base_codec"
+import "host_shim"
 import "sql_db"
 
 pub let SCHEMA_VERSION : Int = 13
@@ -1681,23 +1682,265 @@ pub fn install_usage_chat_stats(db : sql_db::Db) -> Result[Unit, sql_db::SqlErro
   })
 }
 
+/// Derive `<dirname(db_path)>/archive` and path separator for v12 archived thread restoration.
+pub fn archive_dir_for_db(db_path : String) -> Option[(String, String)] {
+  if db_path.length() == 0 || db_path == ":memory:" {
+    return None
+  }
+  let mut has_slash = false
+  let mut has_backslash = false
+  let mut last_sep = -1
+  for i in 0..<db_path.length() {
+    let cu = db_path.code_unit_at(i)
+    if cu == 47 {
+      has_slash = true
+      last_sep = i
+    } else if cu == 92 {
+      has_backslash = true
+      last_sep = i
+    }
+  }
+  let sep = if has_backslash && !has_slash { "\\" } else { "/" }
+  let parent = if last_sep < 0 {
+    "."
+  } else if last_sep == 0 {
+    sep
+  } else {
+    db_path.slice(0, last_sep)
+  }
+  Some((parent + sep + "archive", sep))
+}
+
+fn read_v12_archive_via_shell(path : String) -> Result[Option[String], String] {
+  if !host_shim::shell_active() {
+    return Err("v12 archive restore requires active shell host for zstd decompression (" + path + ")")
+  }
+  let req = base_codec::json_stringify(
+    base_codec::json_obj([("path", base_codec::json_str(path)), ("zstd", base_codec::json_bool(true))]),
+  )
+  // sync: once, as a database of version 12 is upgraded to v13 before serving
+  let raw = host_shim::shell_sync("fs.read", req)
+  if raw.length() == 0 {
+    return Err("v12 archive zstd read returned empty response for " + path)
+  }
+  match sql_db::parse_json(raw) {
+    base_codec::JsonParseResult::Ok(j) => {
+      match base_codec::json_get(j, "error") {
+        Some(base_codec::Json::Str(e)) => return Err("v12 archive zstd decompress failed for " + path + ": " + e)
+        Some(_) => return Err("v12 archive zstd decompress failed for " + path)
+        None => ()
+      }
+      match base_codec::json_get(j, "value") {
+        Some(base_codec::Json::Str(text)) => Ok(Some(text))
+        Some(base_codec::Json::Null) => {
+          // Confirm the file is genuinely absent (ENOENT) rather than unreadable (EACCES).
+          let mreq = base_codec::json_stringify(base_codec::json_obj([("path", base_codec::json_str(path))]))
+          // sync: once, confirm missing v12 archive file vs permission error before clearing archived_at
+          let mraw = host_shim::shell_sync("fs.meta", mreq)
+          match sql_db::parse_json(mraw) {
+            base_codec::JsonParseResult::Ok(mj) => {
+              match base_codec::json_get(mj, "error") {
+                Some(_) => Err("v12 archive stat failed for " + path)
+                None => match base_codec::json_get(mj, "value") {
+                  Some(base_codec::Json::Null) => Ok(None)
+                  _ => Err("v12 archive file exists but could not be read: " + path)
+                }
+              }
+            }
+            base_codec::JsonParseResult::Err(_) => Err("v12 archive stat parse error for " + path)
+          }
+        }
+        _ => Err("v12 archive read returned unexpected payload for " + path)
+      }
+    }
+    base_codec::JsonParseResult::Err(e) => Err("v12 archive read response parse error: " + e)
+  }
+}
+
+fn remove_v12_archive_via_shell(path : String) -> Unit {
+  if !host_shim::shell_active() {
+    return
+  }
+  let req = base_codec::json_stringify(base_codec::json_obj([("path", base_codec::json_str(path))]))
+  // sync: once, delete restored v12 archive file after upgrade transaction commits
+  let _ = host_shim::shell_sync("fs.remove", req)
+}
+
+fn insert_restored_entry(t : sql_db::Db, e : ArchiveEntry) -> Result[Unit, sql_db::SqlError] {
+  match t.run(
+    "INSERT INTO entries (thread, n, kind, target, ts, author_kind, author, text, attachments, quotes, declared, client, profile, runtime, options, card, at, agent_identity, letter, change, proposal) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)",
+    [
+      sql_db::int64_to_json(e.thread),
+      sql_db::int64_to_json(e.n),
+      base_codec::json_str(e.kind),
+      opt_i64_to_json(e.target),
+      opt_str_to_json(e.ts),
+      base_codec::json_str(e.author_kind),
+      base_codec::json_str(e.author),
+      opt_str_to_json(e.text),
+      opt_str_to_json(e.attachments),
+      opt_str_to_json(e.quotes),
+      opt_str_to_json(e.declared),
+      opt_str_to_json(e.client),
+      opt_str_to_json(e.profile),
+      opt_str_to_json(e.runtime),
+      opt_str_to_json(e.options),
+      opt_str_to_json(e.card),
+      sql_db::int64_to_json(e.at),
+      opt_str_to_json(e.agent_identity),
+      opt_str_to_json(e.letter),
+      opt_str_to_json(e.change),
+      opt_str_to_json(e.proposal),
+    ],
+  ) {
+    Ok(_) => Ok(())
+    Err(err) => Err(err)
+  }
+}
+
 /// Smoothly upgrade a Node/Rust v12 database to v13 in-place (`station/src/store/store.ts` `#upgradeFrom12`).
-fn upgrade_from_v12(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-  let has_archived = match db.first("SELECT 1 FROM threads WHERE archived_at IS NOT NULL LIMIT 1", []) {
-    Ok(Some(_)) => true
-    Ok(None) => false
+/// Restores `archive/threads/<id>.jsonl.zst` into `entries` with trigger save/drop/reinstall, and returns
+/// the archive file paths to delete AFTER the outer transaction commits. Fails closed on any decompression
+/// or parse error so `archived_at` and `user_version = 12` stay intact.
+fn upgrade_from_v12(
+  t : sql_db::Db,
+  archive_dir : Option[(String, String)],
+  read_archive : (String) -> Result[Option[String], String],
+) -> Result[Array[String], sql_db::SqlError] {
+  let rows = match t.all("SELECT id FROM threads WHERE archived_at IS NOT NULL ORDER BY id", []) {
+    Ok(r) => r
     Err(e) => return Err(e)
   }
-  if has_archived {
-    match db.exec(
-      "CREATE TABLE IF NOT EXISTS card_outcomes_incomplete (id INTEGER PRIMARY KEY);" +
-      "UPDATE threads SET archived_at = NULL WHERE archived_at IS NOT NULL;",
+  let files_to_remove : Array[String] = []
+  for i in 0..<rows.length() {
+    let tid = row_i64(rows[i], "id", 0.to_int64())
+    let (adir, sep) = match archive_dir {
+      Some(pair) => pair
+      None => {
+        return Err(
+          sql_db::sql_error(
+            1,
+            "cannot upgrade v12 archived thread " + tid.to_string() + " without archive directory",
+          ),
+        )
+      }
+    }
+    let file = adir + sep + "threads" + sep + tid.to_string() + ".jsonl.zst"
+    let entries : Array[ArchiveEntry] = match read_archive(file) {
+      Ok(Some(text)) => match parse_archive_jsonl(text) {
+        Ok(es) => es
+        Err(e) => return Err(sql_db::sql_error(1, "invalid v12 archive jsonl for thread " + tid.to_string() + ": " + e))
+      }
+      Ok(None) => []
+      Err(e) => return Err(sql_db::sql_error(1, e))
+    }
+    let mut old_cards = false
+    let mut last_person : Option[Int64] = None
+    for ei in 0..<entries.length() {
+      let e = entries[ei]
+      if e.has_old_options_card {
+        old_cards = true
+      }
+      if e.kind == "message" && e.author_kind == "person" {
+        match last_person {
+          Some(prev) => if e.n > prev { last_person = Some(e.n) }
+          None => last_person = Some(e.n)
+        }
+      }
+    }
+    let may_answer = match last_person {
+      Some(lp) => match t.first(
+        "SELECT 1 FROM card_outcomes WHERE thread = ?1 AND n < ?2 LIMIT 1",
+        [sql_db::int64_to_json(tid), sql_db::int64_to_json(lp)],
+      ) {
+        Ok(Some(_)) => true
+        Ok(None) => false
+        Err(e) => return Err(e)
+      }
+      None => false
+    }
+    let saved_triggers : Array[String] = []
+    if old_cards || may_answer {
+      let trows = match t.all(
+        "SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND name IN ('card_outcomes_asked', 'card_outcomes_answered') ORDER BY name",
+        [],
+      ) {
+        Ok(tr) => tr
+        Err(e) => return Err(e)
+      }
+      for ti in 0..<trows.length() {
+        let tname = row_str(trows[ti], "name", "")
+        let tsql = row_str(trows[ti], "sql", "")
+        if tsql.length() > 0 && ((tname == "card_outcomes_asked" && old_cards) || (tname == "card_outcomes_answered" && may_answer)) {
+          saved_triggers.push(tsql)
+        }
+      }
+    }
+    if old_cards {
+      match t.exec("DROP TRIGGER IF EXISTS card_outcomes_asked") {
+        Ok(_) => ()
+        Err(e) => return Err(e)
+      }
+    }
+    if may_answer {
+      match t.exec("DROP TRIGGER IF EXISTS card_outcomes_answered") {
+        Ok(_) => ()
+        Err(e) => return Err(e)
+      }
+    }
+    for ei in 0..<entries.length() {
+      match insert_restored_entry(t, entries[ei]) {
+        Ok(_) => ()
+        Err(e) => return Err(e)
+      }
+    }
+    if entries.length() == 0 || old_cards || may_answer {
+      match t.exec("CREATE TABLE IF NOT EXISTS card_outcomes_incomplete (id INTEGER PRIMARY KEY)") {
+        Ok(_) => ()
+        Err(e) => return Err(e)
+      }
+    }
+    for ti in 0..<saved_triggers.length() {
+      match t.exec(saved_triggers[ti]) {
+        Ok(_) => ()
+        Err(e) => return Err(e)
+      }
+    }
+    match t.run("UPDATE threads SET archived_at = NULL WHERE id = ?1", [sql_db::int64_to_json(tid)]) {
+      Ok(_) => ()
+      Err(e) => return Err(e)
+    }
+    files_to_remove.push(file)
+  }
+  match t.exec("DROP INDEX IF EXISTS threads_archived; DROP TABLE IF EXISTS items;") {
+    Ok(_) => Ok(files_to_remove)
+    Err(e) => Err(e)
+  }
+}
+
+/// Install `usage_counter` table and `usage_files` counter columns (`station/src/store/usage.ts` `installUsageCounter`).
+pub fn install_usage_counter(db : sql_db::Db, now_ms : Int64) -> Result[Unit, sql_db::SqlError] {
+  with_write_tx(db, "st_install_usage_counter", fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    match t.exec(
+      "CREATE TABLE IF NOT EXISTS usage_counter (" +
+      "  id INTEGER PRIMARY KEY CHECK (id = 1), since INTEGER NOT NULL, through INTEGER NOT NULL" +
+      ");",
     ) {
       Ok(_) => ()
       Err(e) => return Err(e)
     }
-  }
-  db.exec("DROP INDEX IF EXISTS threads_archived; DROP TABLE IF EXISTS items;")
+    match t.run(
+      "INSERT OR IGNORE INTO usage_counter (id, since, through) VALUES (1, ?1, ?2)",
+      [sql_db::int64_to_json(now_ms), sql_db::int64_to_json(now_ms)],
+    ) {
+      Ok(_) => ()
+      Err(e) => return Err(e)
+    }
+    match add_column_if_missing(t, "usage_files", "counter_cutoff", "INTEGER") { Ok(_) => (), Err(e) => return Err(e) }
+    match add_column_if_missing(t, "usage_files", "counter_anchor", "TEXT") { Ok(_) => (), Err(e) => return Err(e) }
+    match add_column_if_missing(t, "usage_files", "speed", "TEXT") { Ok(_) => (), Err(e) => return Err(e) }
+    Ok(())
+  })
 }
 
 fn run_v13_migrations(db : sql_db::Db, now_ms : Int64) -> Result[Unit, sql_db::SqlError] {
@@ -1713,6 +1956,7 @@ fn run_v13_migrations(db : sql_db::Db, now_ms : Int64) -> Result[Unit, sql_db::S
   match install_card_outcomes(db) { Ok(_) => (), Err(e) => return Err(e) }
   match add_derived_state_tables(db, now_ms) { Ok(_) => (), Err(e) => return Err(e) }
   match install_usage_15m(db, now_ms) { Ok(_) => (), Err(e) => return Err(e) }
+  match install_usage_counter(db, now_ms) { Ok(_) => (), Err(e) => return Err(e) }
   match install_usage_chat_stats(db) { Ok(_) => (), Err(e) => return Err(e) }
   match install_active_watches(db) { Ok(_) => (), Err(e) => return Err(e) }
   match install_other_active_jobs(db) { Ok(_) => (), Err(e) => return Err(e) }
@@ -1730,6 +1974,26 @@ pub fn init_schema(
   db : sql_db::Db,
   wait_ms : Int = 5000,
   now_ms : Int64 = 0.to_int64(),
+  db_path : String = "",
+) -> Result[Int, sql_db::SqlError] {
+  init_schema_with_archive_io(
+    db,
+    wait_ms=wait_ms,
+    now_ms=now_ms,
+    db_path=db_path,
+    read_archive=read_v12_archive_via_shell,
+    remove_archive=remove_v12_archive_via_shell,
+  )
+}
+
+/// Injectable-I/O variant of `init_schema` for deterministic v12 archive restoration tests.
+pub fn init_schema_with_archive_io(
+  db : sql_db::Db,
+  wait_ms : Int = 5000,
+  now_ms : Int64 = 0.to_int64(),
+  db_path : String = "",
+  read_archive : (String) -> Result[Option[String], String] = read_v12_archive_via_shell,
+  remove_archive : (String) -> Unit = remove_v12_archive_via_shell,
 ) -> Result[Int, sql_db::SqlError] {
   match db.exec(
     "PRAGMA busy_timeout = " +
@@ -1776,22 +2040,28 @@ pub fn init_schema(
     )
   }
   if has_any_table && cur_ver == 12 {
-    // Smoothly upgrade an existing Node/Rust v12 database to v13 atomically without losing data.
-    match db.tx(fn(t : sql_db::Db) -> Result[Int, sql_db::SqlError] {
+    // Smoothly upgrade an existing Node/Rust v12 database to v13 atomically without losing archived messages.
+    let adir = archive_dir_for_db(db_path)
+    match db.tx(fn(t : sql_db::Db) -> Result[Array[String], sql_db::SqlError] {
       match run_v13_migrations(t, now_ms) {
         Ok(_) => ()
         Err(e) => return Err(e)
       }
-      match upgrade_from_v12(t) {
-        Ok(_) => ()
+      let files = match upgrade_from_v12(t, adir, read_archive) {
+        Ok(fs) => fs
         Err(e) => return Err(e)
       }
       match t.exec("PRAGMA user_version = " + SCHEMA_VERSION.to_string()) {
-        Ok(_) => Ok(SCHEMA_VERSION)
+        Ok(_) => Ok(files)
         Err(e) => Err(e)
       }
     }) {
-      Ok(v) => Ok(v)
+      Ok(files) => {
+        for fi in 0..<files.length() {
+          remove_archive(files[fi])
+        }
+        Ok(SCHEMA_VERSION)
+      }
       Err(e) => Err(e)
     }
   } else if !has_any_table && cur_ver < SCHEMA_VERSION {
@@ -1859,8 +2129,8 @@ pub fn ensure_restore_target_schema(
       Err(e) => return Err(e)
     }
     if has_any_table && cur_ver == 12 {
-      // Node's Store.open upgrades v12->v13 (restoring archive/threads/<id>.jsonl.zst);
-      // leave the v12 DB untouched (0 writes) and hand off directly to Node.
+      // `Store::open` upgrades v12->v13 in-place (restoring `archive/threads/<id>.jsonl.zst`);
+      // leave an existing v12 restore target untouched here so `Store::open` performs the full upgrade.
       return Ok(())
     }
     if has_any_table && cur_ver != SCHEMA_VERSION {

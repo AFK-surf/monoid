@@ -194,21 +194,21 @@ pub fn normalize_tags(raw : Array[String], strict : Bool = false) -> Result[Arra
   Ok(out)
 }
 
-fn row_str_opt(row : Map[String, base_codec::Json], name : String) -> Option[String] {
+pub fn row_str_opt(row : Map[String, base_codec::Json], name : String) -> Option[String] {
   match row.get(name) {
     Some(base_codec::Json::Str(s)) => Some(s)
     _ => None
   }
 }
 
-fn row_str(row : Map[String, base_codec::Json], name : String, default_val : String = "") -> String {
+pub fn row_str(row : Map[String, base_codec::Json], name : String, default_val : String = "") -> String {
   match row_str_opt(row, name) {
     Some(s) => s
     None => default_val
   }
 }
 
-fn row_i64_opt(row : Map[String, base_codec::Json], name : String) -> Option[Int64] {
+pub fn row_i64_opt(row : Map[String, base_codec::Json], name : String) -> Option[Int64] {
   match row.get(name) {
     Some(base_codec::Json::Num(d, repr)) => {
       if repr.length() > 0 {
@@ -224,7 +224,7 @@ fn row_i64_opt(row : Map[String, base_codec::Json], name : String) -> Option[Int
   }
 }
 
-fn row_i64(row : Map[String, base_codec::Json], name : String, default_val : Int64 = 0.to_int64()) -> Int64 {
+pub fn row_i64(row : Map[String, base_codec::Json], name : String, default_val : Int64 = 0.to_int64()) -> Int64 {
   match row_i64_opt(row, name) {
     Some(v) => v
     None => default_val

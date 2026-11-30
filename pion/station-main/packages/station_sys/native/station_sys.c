@@ -11206,6 +11206,12 @@ static void posix_mem_part(sbuf_t *b) {
         sb_str(b, ",\"freemem\":");
         sb_fmt_f64(b, "%.0f", free_b);
     }
+    int32_t vm_pressure = 0;
+    sz = sizeof(vm_pressure);
+    if (sysctlbyname("kern.memorystatus_vm_pressure_level", &vm_pressure, &sz, NULL, 0) == 0 && vm_pressure > 0) {
+        sb_str(b, ",\"memoryPressureLevel\":");
+        sb_fmt_i64(b, (long long)vm_pressure);
+    }
     struct timeval boot;
     sz = sizeof(boot);
     int mib[2] = { CTL_KERN, KERN_BOOTTIME };
@@ -11329,7 +11335,7 @@ void *sts_machine_stats(int64_t *out_len) {
 }
 
 #ifdef __linux__
-static int parse_psi_total(const char *path, const char *which, unsigned long long *out_val) {
+static int parse_psi_line(const char *path, const char *which, unsigned long long *out_total, double *out_avg10) {
     FILE *f = fopen(path, "r");
     if (f == NULL) return 0;
     char line[256];
@@ -11339,10 +11345,20 @@ static int parse_psi_total(const char *path, const char *which, unsigned long lo
         if (strncmp(line, which, wlen) == 0 && line[wlen] == ' ') {
             const char *t = strstr(line, "total=");
             if (t != NULL) {
-                *out_val = strtoull(t + 6, NULL, 10);
+                *out_total = strtoull(t + 6, NULL, 10);
                 found = 1;
-                break;
             }
+            if (out_avg10 != NULL) {
+                const char *a = strstr(line, "avg10=");
+                if (a != NULL) {
+                    char *endp = NULL;
+                    double v = strtod(a + 6, &endp);
+                    if (endp != a + 6 && v >= 0.0) {
+                        *out_avg10 = v;
+                    }
+                }
+            }
+            if (found) break;
         }
     }
     fclose(f);
@@ -11353,9 +11369,10 @@ static int parse_psi_total(const char *path, const char *which, unsigned long lo
 void *sts_psi_pressure(int64_t *out_len) {
 #ifdef __linux__
     unsigned long long cpu_some = 0, mem_some = 0, mem_full = 0;
-    if (!parse_psi_total("/proc/pressure/cpu", "some", &cpu_some) ||
-        !parse_psi_total("/proc/pressure/memory", "some", &mem_some) ||
-        !parse_psi_total("/proc/pressure/memory", "full", &mem_full)) {
+    double mem_some_avg10 = -1.0, mem_full_avg10 = -1.0;
+    if (!parse_psi_line("/proc/pressure/cpu", "some", &cpu_some, NULL) ||
+        !parse_psi_line("/proc/pressure/memory", "some", &mem_some, &mem_some_avg10) ||
+        !parse_psi_line("/proc/pressure/memory", "full", &mem_full, &mem_full_avg10)) {
         if (out_len != NULL) *out_len = 0;
         return NULL;
     }
@@ -11382,6 +11399,14 @@ void *sts_psi_pressure(int64_t *out_len) {
     sb_fmt_u64(&b, mem_some);
     sb_str(&b, ",\"memoryFull\":");
     sb_fmt_u64(&b, mem_full);
+    if (mem_some_avg10 >= 0.0) {
+        sb_str(&b, ",\"memorySomeAvg10\":");
+        sb_fmt_f64(&b, "%.2f", mem_some_avg10);
+    }
+    if (mem_full_avg10 >= 0.0) {
+        sb_str(&b, ",\"memoryFullAvg10\":");
+        sb_fmt_f64(&b, "%.2f", mem_full_avg10);
+    }
     sb_str(&b, ",\"compactStalls\":");
     sb_fmt_u64(&b, compact_stalls);
     sb_str(&b, ",\"allocStalls\":");

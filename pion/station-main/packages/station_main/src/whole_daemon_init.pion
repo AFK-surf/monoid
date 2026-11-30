@@ -707,6 +707,8 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
     becoming_rig: false,
     // timer: periodic jobs and remote upkeep (10m)
     next_upkeep_ms: now0 + WHOLE_UPKEEP_EVERY_MS,
+    last_pressure_sample_ms: 0L,
+    cached_host_pressure: None,
     durable_joins: Map::new(),
     durable_project_ops: Map::new(),
     inflight_project_rpcs: Map::new(),
@@ -729,7 +731,21 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
       core.store.db_path,
       ctx.sep,
     ),
+    usage_chat_needs_drain: true,
+    usage_chat_moved_any: false,
   }
+  st_made.core.api.hooks.usage_reading_all = Some(fn() -> Bool {
+    st_made.usage_counter.reading_all()
+  })
+  let prev_session_changed = st_made.core.api.hooks.on_session_changed
+  st_made.core.api.hooks.on_session_changed = Some(fn(key : String) -> Unit {
+    match prev_session_changed {
+      Some(f) => f(key)
+      None => ()
+    }
+    st_made.usage_counter.soon(key, host_shim::now_ms())
+    st_made.usage_chat_needs_drain = true
+  })
   st_made.core.api.hooks.on_session_retry = Some(fn(key : String, tid : Int64, seq : Int64) -> Result[Unit, station_api::ApiError] {
     st_made.sessions_host.retry_session(ctx, st_made, key, tid, seq)
   })
@@ -1041,6 +1057,7 @@ fn WholeDaemonRuntime::on_predecessor_gone(self : WholeDaemonRuntime, ctx : Daem
           }
           ctx.sync_rescue_trust_now()
           st.usage_counter.start(host_shim::now_ms(), host_shim::wall_ms())
+          st.usage_chat_needs_drain = true
           st.replica.after_store(home_ws, ctx.station_key.id, host_shim::wall_ms())
           recover_pending_workspace_join(ctx, st)
           run_pending_project_rename_continuations(ctx, st)

@@ -461,6 +461,40 @@ fn WholeDaemonRuntime::on_sys_event(self : WholeDaemonRuntime, ctx : DaemonCtx, 
       }
       let now_sys = host_shim::now_ms()
       if st.usage_counter.handle_sys_event(ev_id, sev, now_sys) {
+        let sweeps = st.usage_counter.take_completed_sweeps()
+        if sweeps.length() > 0 {
+          let wall_sys = host_shim::wall_ms()
+          let mut earliest_from : Option[Int64] = None
+          let mut any_null_from = false
+          for si in 0..<sweeps.length() {
+            let sw = sweeps[si]
+            match sw.from_ms {
+              Some(ms) => match earliest_from {
+                Some(prev) => if ms < prev { earliest_from = Some(ms) }
+                None => earliest_from = Some(ms)
+              }
+              None => any_null_from = true
+            }
+            match st.core.store.require_open() {
+              Ok(open_st) => {
+                for ki in 0..<sw.sessions.length() {
+                  let _ = station_whole::keep_session_usage(open_st.db, ctx.sep, sw.sessions[ki])
+                }
+              }
+              Err(_) => ()
+            }
+          }
+          let usage_payload = if any_null_from {
+            base_codec::json_obj([])
+          } else {
+            match earliest_from {
+              Some(ms) => base_codec::json_obj([("from", base_codec::json_int64(ms))])
+              None => base_codec::json_obj([])
+            }
+          }
+          let _ = st.core.api.events.emit("usage", usage_payload, station_api::EventTarget::everyone(), wall_sys, None)
+          st.usage_chat_needs_drain = true
+        }
         if st.usage_counter.take_overview_dirty() {
           st.core.api.events.overview_changed("usage")
         }
@@ -577,8 +611,37 @@ fn WholeDaemonRuntime::on_tick(self : WholeDaemonRuntime, ctx : DaemonCtx, now :
       st.sessions_host.on_tick(ctx, st, now, wall)
       if st.core.store.is_primary_open() {
         let _ = station_whole::drain_card_outbox_once(st.core.store, Some(st.core.api.events), wall)
-        let uc_homes = extract_profile_homes(live_config_raw(st.core, ctx.cfg_raw), ctx.data, ctx.sep)
+        if st.usage_counter.is_suspended_for_handover() && !ctx.is_handover_pending() && !st.handover_exported {
+          st.usage_counter.resume_after_abort(now, wall)
+        }
+        let uc_homes : Array[String] = if st.usage_counter.needs_dispatch(now) {
+          extract_profile_homes(live_config_raw(st.core, ctx.cfg_raw), ctx.data, ctx.sep)
+        } else {
+          []
+        }
         st.usage_counter.on_tick(now, wall, uc_homes)
+        if st.usage_chat_needs_drain {
+          match st.core.store.require_open() {
+            Ok(open_st) => {
+              match station_store::backfill_usage_chat_stats(open_st.db, limit=32) {
+                Ok(step) => {
+                  if step.processed > 0 {
+                    st.usage_chat_moved_any = true
+                  }
+                  if step.done {
+                    st.usage_chat_needs_drain = false
+                    if st.usage_chat_moved_any {
+                      st.usage_chat_moved_any = false
+                      let _ = st.core.api.events.emit("usage", base_codec::json_obj([]), station_api::EventTarget::everyone(), wall, None)
+                    }
+                  }
+                }
+                Err(_) => ()
+              }
+            }
+            Err(_) => ()
+          }
+        }
       }
       let clones_active = if st.upkeep.wants_repo_scan(now) {
         has_active_cloning_dir(st.core.agents.jobs.fs, ctx.data, wall)
@@ -666,12 +729,14 @@ fn WholeDaemonRuntime::on_tick(self : WholeDaemonRuntime, ctx : DaemonCtx, now :
       w17e4d_tick(ctx, st, now)
       replica_daemon_tick(ctx, st, now, wall)
       st.secret_runs.tick(st.mcp_srv, st.mcp_cb, ctx.mux_role, now, wall)
-      // Advance non-blocking `stop_deadline_at` grace -> SIGKILL escalation for any stopping jobs.
-      let _ = st.core.agents.jobs.tick_stops(now)
-      // Whole mode delegates running-job lifecycle tracking (`poll_followed`, restarts) to `#jobs` + `#remote`.
+      // Whole mode delegates all running/stopping job lifecycle tracking (`poll_followed`, `tick_stops`, restarts) to `#jobs` + `#remote`.
       if st.core.manage_jobs && ctx.is_role_ready() && st.core.agents.config.mcp_port > 0 {
-        let host_pressure = station_jobs::sample_host_memory_pressure()
-        let _ = st.core.remote.drain_queue(wall, pressure=host_pressure)
+        if st.last_pressure_sample_ms == 0L || now - st.last_pressure_sample_ms >= 3000L {
+          // timer: local machine memory pressure sampling (3s)
+          st.last_pressure_sample_ms = now
+          st.cached_host_pressure = station_jobs::sample_host_memory_pressure()
+        }
+        let _ = st.core.remote.drain_queue(wall, pressure=st.cached_host_pressure)
       }
       let _ = st.devices.tick_expiry(now, wall)
       let _ = st.devices.adb_runner.tick(now)
@@ -815,7 +880,6 @@ fn WholeDaemonRuntime::on_tick(self : WholeDaemonRuntime, ctx : DaemonCtx, now :
 
       if now >= st.next_upkeep_ms {
         let _ = st.core.agents.jobs.upkeep(wall)
-        let _ = st.core.agents.jobs.prune_ended_jobs(512)
         let dt_opt = match station_ops::disk_space(ctx.data) {
           Some(ds) => Some(ds.total)
           None => None
@@ -970,8 +1034,13 @@ fn WholeDaemonRuntime::on_handover_start(self : WholeDaemonRuntime, ctx : Daemon
         return Ok(())
       }
       st.memory_sync.suspend(MemoryRpcTransport::from_daemon(ctx))
-      st.usage_counter.shutdown(host_shim::now_ms())
-      st.sessions_host.begin_async_handover(ctx, st)
+      let now_ho = host_shim::now_ms()
+      st.usage_counter.suspend_for_handover(now_ho)
+      let res = st.sessions_host.begin_async_handover(ctx, st)
+      if res is Err(_) {
+        st.usage_counter.resume_after_abort(now_ho, host_shim::wall_ms())
+      }
+      res
     }
     None => Ok(())
   }

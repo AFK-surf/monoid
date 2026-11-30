@@ -1,0 +1,354 @@
+// Incremental backfill and dirty-session drain for `usage_chat_*` summary tables
+// (`station/src/store/usage-chat-stats.ts` `usageChatStatsReady`, `drainUsageChatDirty`,
+// `backfillUsageChatStats`). Zero raw transaction SQL (all writes via `sql_db::Db::tx`).
+
+import "base_codec"
+import "sql_db"
+
+pub struct UsageChatStep {
+  pub done : Bool
+  pub processed : Int
+}
+
+fn surface_place(surface : String) -> String {
+  for i in 0..<surface.length() {
+    if surface.code_unit_at(i) == 58 {
+      return surface.slice(0, i)
+    }
+  }
+  surface
+}
+
+/// Whether `card_outcomes` covers the full thread history (no `card_outcomes_incomplete` marker table).
+pub fn usage_card_outcomes_complete(db : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
+  match db.first("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'card_outcomes_incomplete' LIMIT 1", []) {
+    Ok(Some(_)) => Ok(false)
+    Ok(None) => Ok(true)
+    Err(e) => Err(e)
+  }
+}
+
+/// Whether `usage_chat_totals` is ready to serve `/usage?history=1` for `viewer_ws` (`None` = unscoped/all).
+pub fn usage_chat_stats_ready(
+  db : sql_db::Db,
+  viewer_ws : Option[String],
+  viewer_home : Bool,
+  allow_incomplete_cards : Bool = false,
+) -> Result[Bool, sql_db::SqlError] {
+  if !allow_incomplete_cards {
+    match usage_card_outcomes_complete(db) {
+      Ok(true) => ()
+      Ok(false) => return Ok(false)
+      Err(e) => return Err(e)
+    }
+  }
+  let prog_done = match db.first("SELECT done FROM usage_chat_progress WHERE id = 1", []) {
+    Ok(Some(r)) => row_i64(r, "done", 0L) == 1L
+    Ok(None) => false
+    Err(e) => return Err(e)
+  }
+  if !prog_done {
+    return Ok(false)
+  }
+  match viewer_ws {
+    None => match db.first("SELECT 1 FROM usage_chat_dirty LIMIT 1", []) {
+      Ok(Some(_)) => Ok(false)
+      Ok(None) => Ok(true)
+      Err(e) => Err(e)
+    }
+    Some(ws) => {
+      match db.first(
+        "SELECT 1 FROM usage_chat_dirty_scope WHERE kind = 2 AND ws = ?1 LIMIT 1",
+        [base_codec::json_str(ws)],
+      ) {
+        Ok(Some(_)) => return Ok(false)
+        Ok(None) => ()
+        Err(e) => return Err(e)
+      }
+      if !viewer_home {
+        return Ok(true)
+      }
+      match db.first("SELECT 1 FROM usage_chat_dirty_scope WHERE kind = 1 AND ws = '' LIMIT 1", []) {
+        Ok(Some(_)) => Ok(false)
+        Ok(None) => Ok(true)
+        Err(e) => Err(e)
+      }
+    }
+  }
+}
+
+/// Drain at most `limit` membership rows for the first dirty session in `usage_chat_dirty`.
+/// Returns `Ok(None)` when `usage_chat_dirty` is empty.
+fn drain_dirty_in_tx(t : sql_db::Db, limit : Int) -> Result[Option[UsageChatStep], sql_db::SqlError] {
+  let dirty = match t.first("SELECT session, thread_after FROM usage_chat_dirty ORDER BY session LIMIT 1", []) {
+    Ok(Some(r)) => r
+    Ok(None) => return Ok(None)
+    Err(e) => return Err(e)
+  }
+  let sess = row_str(dirty, "session", "")
+  let thread_after = row_i64_opt(dirty, "thread_after")
+  let sess_row = match t.first("SELECT ws FROM sessions WHERE key = ?1", [base_codec::json_str(sess)]) {
+    Ok(r) => r
+    Err(e) => return Err(e)
+  }
+  let (ws_opt, present) : (Option[String], Int64) = match sess_row {
+    Some(sr) => (row_str_opt(sr, "ws"), 1L)
+    None => (None, 0L)
+  }
+  let rows = match thread_after {
+    None => match t.all(
+      "SELECT thread FROM usage_chat_members INDEXED BY usage_chat_members_session WHERE session = ?1 ORDER BY thread LIMIT ?2",
+      [base_codec::json_str(sess), sql_db::int64_to_json(limit.to_int64())],
+    ) {
+      Ok(rs) => rs
+      Err(e) => return Err(e)
+    }
+    Some(ta) => match t.all(
+      "SELECT thread FROM usage_chat_members INDEXED BY usage_chat_members_session WHERE session = ?1 AND thread > ?2 ORDER BY thread LIMIT ?3",
+      [base_codec::json_str(sess), sql_db::int64_to_json(ta), sql_db::int64_to_json(limit.to_int64())],
+    ) {
+      Ok(rs) => rs
+      Err(e) => return Err(e)
+    }
+  }
+  for i in 0..<rows.length() {
+    let tid = row_i64(rows[i], "thread", 0L)
+    match t.run(
+      "UPDATE usage_chat_members SET ws = ?1, present = ?2 WHERE session = ?3 AND thread = ?4 AND (ws IS NOT ?1 OR present IS NOT ?2)",
+      [opt_str_to_json(ws_opt), sql_db::int64_to_json(present), base_codec::json_str(sess), sql_db::int64_to_json(tid)],
+    ) {
+      Ok(_) => ()
+      Err(e) => return Err(e)
+    }
+  }
+  if rows.length() < limit {
+    match t.run("DELETE FROM usage_chat_dirty_scope WHERE session = ?1", [base_codec::json_str(sess)]) {
+      Ok(_) => ()
+      Err(e) => return Err(e)
+    }
+    match t.run("DELETE FROM usage_chat_dirty WHERE session = ?1", [base_codec::json_str(sess)]) {
+      Ok(_) => ()
+      Err(e) => return Err(e)
+    }
+  } else {
+    let last_tid = row_i64(rows[rows.length() - 1], "thread", 0L)
+    match t.run(
+      "UPDATE usage_chat_dirty SET thread_after = ?1 WHERE session = ?2",
+      [sql_db::int64_to_json(last_tid), base_codec::json_str(sess)],
+    ) {
+      Ok(_) => ()
+      Err(e) => return Err(e)
+    }
+  }
+  let done = match t.first("SELECT 1 FROM usage_chat_dirty LIMIT 1", []) {
+    Ok(Some(_)) => false
+    Ok(None) => true
+    Err(e) => return Err(e)
+  }
+  Ok(Some(UsageChatStep::{ done: done, processed: rows.length() }))
+}
+
+/// Drain one batch of `usage_chat_dirty` inside a write transaction (`drainUsageChatDirty`).
+pub fn drain_usage_chat_dirty(
+  db : sql_db::Db,
+  limit : Int = 32,
+) -> Result[UsageChatStep, sql_db::SqlError] {
+  let lim = if limit > 0 { limit } else { 32 }
+  db.tx(fn(t : sql_db::Db) -> Result[UsageChatStep, sql_db::SqlError] {
+    match drain_dirty_in_tx(t, lim) {
+      Ok(Some(step)) => Ok(step)
+      Ok(None) => Ok(UsageChatStep::{ done: true, processed: 0 })
+      Err(e) => Err(e)
+    }
+  })
+}
+
+/// Incrementally backfill `usage_chat_progress` (threads -> thread_sessions -> card_outcomes)
+/// and drain `usage_chat_dirty` (`backfillUsageChatStats`).
+pub fn backfill_usage_chat_stats(
+  db : sql_db::Db,
+  limit : Int = 32,
+) -> Result[UsageChatStep, sql_db::SqlError] {
+  let lim = if limit > 0 { limit } else { 32 }
+  db.tx(fn(t : sql_db::Db) -> Result[UsageChatStep, sql_db::SqlError] {
+    let prog = match t.first("SELECT * FROM usage_chat_progress WHERE id = 1", []) {
+      Ok(Some(r)) => r
+      Ok(None) => return Ok(UsageChatStep::{ done: true, processed: 0 })
+      Err(e) => return Err(e)
+    }
+    let prog_done = row_i64(prog, "done", 0L) == 1L
+    match drain_dirty_in_tx(t, lim) {
+      Ok(Some(moved)) => return Ok(UsageChatStep::{ done: prog_done && moved.done, processed: moved.processed })
+      Ok(None) => ()
+      Err(e) => return Err(e)
+    }
+    if prog_done {
+      return Ok(UsageChatStep::{ done: true, processed: 0 })
+    }
+    let stage = row_i64(prog, "stage", 0L)
+    let mut processed = 0
+    if stage == 0L {
+      let thread_after = row_i64_opt(prog, "thread_after")
+      let thread_end = row_i64_opt(prog, "thread_end")
+      let rows = match thread_end {
+        None => []
+        Some(te) => match thread_after {
+          None => match t.all(
+            "SELECT id, surface, hidden_at FROM threads WHERE id <= ?1 ORDER BY id LIMIT ?2",
+            [sql_db::int64_to_json(te), sql_db::int64_to_json(lim.to_int64())],
+          ) {
+            Ok(rs) => rs
+            Err(e) => return Err(e)
+          }
+          Some(ta) => match t.all(
+            "SELECT id, surface, hidden_at FROM threads WHERE id > ?1 AND id <= ?2 ORDER BY id LIMIT ?3",
+            [sql_db::int64_to_json(ta), sql_db::int64_to_json(te), sql_db::int64_to_json(lim.to_int64())],
+          ) {
+            Ok(rs) => rs
+            Err(e) => return Err(e)
+          }
+        }
+      }
+      for i in 0..<rows.length() {
+        let tid = row_i64(rows[i], "id", 0L)
+        let surf = row_str(rows[i], "surface", "")
+        let archived : Int64 = if row_i64_opt(rows[i], "hidden_at").is_some() { 1L } else { 0L }
+        match t.run(
+          "INSERT OR IGNORE INTO usage_chat_stats VALUES (?1, ?2, 1, ?3, 0, 0)",
+          [sql_db::int64_to_json(tid), base_codec::json_str(surface_place(surf)), sql_db::int64_to_json(archived)],
+        ) {
+          Ok(_) => ()
+          Err(e) => return Err(e)
+        }
+      }
+      processed = rows.length()
+      let next_after = if rows.length() > 0 { Some(row_i64(rows[rows.length() - 1], "id", 0L)) } else { thread_after }
+      let next_stage : Int64 = if rows.length() < lim { 1L } else { 0L }
+      match t.run(
+        "UPDATE usage_chat_progress SET thread_after = ?1, stage = ?2 WHERE id = 1",
+        [opt_i64_to_json(next_after), sql_db::int64_to_json(next_stage)],
+      ) {
+        Ok(_) => ()
+        Err(e) => return Err(e)
+      }
+    } else if stage == 1L {
+      let member_after = row_i64_opt(prog, "member_after")
+      let member_end = row_i64_opt(prog, "member_end")
+      let rows = match member_end {
+        None => []
+        Some(me) => match member_after {
+          None => match t.all(
+            "SELECT rowid AS seq, thread, session FROM thread_sessions WHERE rowid <= ?1 ORDER BY rowid LIMIT ?2",
+            [sql_db::int64_to_json(me), sql_db::int64_to_json(lim.to_int64())],
+          ) {
+            Ok(rs) => rs
+            Err(e) => return Err(e)
+          }
+          Some(ma) => match t.all(
+            "SELECT rowid AS seq, thread, session FROM thread_sessions WHERE rowid > ?1 AND rowid <= ?2 ORDER BY rowid LIMIT ?3",
+            [sql_db::int64_to_json(ma), sql_db::int64_to_json(me), sql_db::int64_to_json(lim.to_int64())],
+          ) {
+            Ok(rs) => rs
+            Err(e) => return Err(e)
+          }
+        }
+      }
+      let ensure_sql =
+      "INSERT OR IGNORE INTO usage_chat_stats " +
+      "SELECT ?1, CASE WHEN t.id IS NULL THEN '' ELSE CASE WHEN instr(t.surface, ':') = 0 THEN t.surface ELSE substr(t.surface, 1, instr(t.surface, ':') - 1) END END, " +
+      "t.id IS NOT NULL, t.id IS NOT NULL AND t.hidden_at IS NOT NULL, 0, 0 FROM (SELECT 1) LEFT JOIN threads t ON t.id = ?1"
+      let ins_sql =
+      "INSERT OR IGNORE INTO usage_chat_members VALUES (?1, ?2, " +
+      "(SELECT ws FROM sessions WHERE key = ?2), EXISTS (SELECT 1 FROM sessions WHERE key = ?2))"
+      for i in 0..<rows.length() {
+        let tid = row_i64(rows[i], "thread", 0L)
+        let sess = row_str(rows[i], "session", "")
+        match t.run(ensure_sql, [sql_db::int64_to_json(tid)]) {
+          Ok(_) => ()
+          Err(e) => return Err(e)
+        }
+        match t.run(ins_sql, [sql_db::int64_to_json(tid), base_codec::json_str(sess)]) {
+          Ok(_) => ()
+          Err(e) => return Err(e)
+        }
+      }
+      processed = rows.length()
+      let next_after = if rows.length() > 0 { Some(row_i64(rows[rows.length() - 1], "seq", 0L)) } else { member_after }
+      let next_stage : Int64 = if rows.length() < lim { 2L } else { 1L }
+      match t.run(
+        "UPDATE usage_chat_progress SET member_after = ?1, stage = ?2 WHERE id = 1",
+        [opt_i64_to_json(next_after), sql_db::int64_to_json(next_stage)],
+      ) {
+        Ok(_) => ()
+        Err(e) => return Err(e)
+      }
+    } else {
+      let card_thread = row_i64_opt(prog, "card_thread")
+      let card_n = row_i64_opt(prog, "card_n")
+      let card_end_thread = row_i64_opt(prog, "card_end_thread")
+      let card_end_n = row_i64_opt(prog, "card_end_n")
+      let rows = match (card_end_thread, card_end_n) {
+        (Some(cet), Some(cen)) => match (card_thread, card_n) {
+          (Some(ct), Some(cn)) => match t.all(
+            "SELECT thread, n FROM card_outcomes WHERE (thread, n) > (?1, ?2) AND (thread, n) <= (?3, ?4) ORDER BY thread, n LIMIT ?5",
+            [
+              sql_db::int64_to_json(ct),
+              sql_db::int64_to_json(cn),
+              sql_db::int64_to_json(cet),
+              sql_db::int64_to_json(cen),
+              sql_db::int64_to_json(lim.to_int64()),
+            ],
+          ) {
+            Ok(rs) => rs
+            Err(e) => return Err(e)
+          }
+          _ => match t.all(
+            "SELECT thread, n FROM card_outcomes WHERE (thread, n) <= (?1, ?2) ORDER BY thread, n LIMIT ?3",
+            [sql_db::int64_to_json(cet), sql_db::int64_to_json(cen), sql_db::int64_to_json(lim.to_int64())],
+          ) {
+            Ok(rs) => rs
+            Err(e) => return Err(e)
+          }
+        }
+        _ => []
+      }
+      let ensure_sql =
+      "INSERT OR IGNORE INTO usage_chat_stats " +
+      "SELECT ?1, CASE WHEN t.id IS NULL THEN '' ELSE CASE WHEN instr(t.surface, ':') = 0 THEN t.surface ELSE substr(t.surface, 1, instr(t.surface, ':') - 1) END END, " +
+      "t.id IS NOT NULL, t.id IS NOT NULL AND t.hidden_at IS NOT NULL, 0, 0 FROM (SELECT 1) LEFT JOIN threads t ON t.id = ?1"
+      let ins_sql =
+      "INSERT OR IGNORE INTO usage_chat_cards " +
+      "SELECT c.thread, c.n, (c.said != 0 OR EXISTS (SELECT 1 FROM closed_cards x WHERE x.thread = c.thread AND x.n = c.n AND x.viewer != c.author)) " +
+      "FROM card_outcomes c WHERE c.thread = ?1 AND c.n = ?2"
+      for i in 0..<rows.length() {
+        let tid = row_i64(rows[i], "thread", 0L)
+        let cn = row_i64(rows[i], "n", 0L)
+        match t.run(ensure_sql, [sql_db::int64_to_json(tid)]) {
+          Ok(_) => ()
+          Err(e) => return Err(e)
+        }
+        match t.run(ins_sql, [sql_db::int64_to_json(tid), sql_db::int64_to_json(cn)]) {
+          Ok(_) => ()
+          Err(e) => return Err(e)
+        }
+      }
+      processed = rows.length()
+      let next_ct = if rows.length() > 0 { Some(row_i64(rows[rows.length() - 1], "thread", 0L)) } else { card_thread }
+      let next_cn = if rows.length() > 0 { Some(row_i64(rows[rows.length() - 1], "n", 0L)) } else { card_n }
+      let next_done : Int64 = if rows.length() < lim { 1L } else { 0L }
+      match t.run(
+        "UPDATE usage_chat_progress SET card_thread = ?1, card_n = ?2, done = ?3 WHERE id = 1",
+        [opt_i64_to_json(next_ct), opt_i64_to_json(next_cn), sql_db::int64_to_json(next_done)],
+      ) {
+        Ok(_) => ()
+        Err(e) => return Err(e)
+      }
+    }
+    let done = match t.first("SELECT done FROM usage_chat_progress WHERE id = 1", []) {
+      Ok(Some(r)) => row_i64(r, "done", 0L) == 1L
+      Ok(None) => true
+      Err(e) => return Err(e)
+    }
+    Ok(UsageChatStep::{ done: done, processed: processed })
+  })
+}

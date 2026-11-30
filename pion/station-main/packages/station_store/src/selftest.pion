@@ -138,6 +138,7 @@ fn test_version_guards(v12_path : String, v0_path : String, fut_empty_path : Str
     "CREATE TABLE items (id TEXT PRIMARY KEY, body TEXT);" +
     "INSERT INTO sessions VALUES ('s-v12', 'chat', 'all', 'V12 Chat', 'lin@example.com', 'claude', 'p1', 0, 'claude-opus-5-5', 'high', NULL, '/ws/v12', 'tok-v12', 0, 1000, 2000, NULL);" +
     "INSERT INTO threads (id, surface, channel, thread_ts, title, created_by, created_at, archived_at) VALUES (1, 'chat', 'CHAT', '1000.000001', 'V12 Thread', 'lin@example.com', 1000, NULL);" +
+    "INSERT INTO threads (id, surface, channel, thread_ts, title, created_by, created_at, archived_at) VALUES (2, 'chat', 'CHAT', '1000.000002', 'V12 Archived', 'lin@example.com', 1000, 1500);" +
     "INSERT INTO thread_sessions VALUES (1, 's-v12', 'chat', 1000);" +
     "INSERT INTO entries VALUES (1, 1, 'message', NULL, '1000.000001', 'person', 'lin@example.com', 'hello from v12', NULL, NULL, NULL, 1000);",
   ) {
@@ -145,6 +146,28 @@ fn test_version_guards(v12_path : String, v0_path : String, fut_empty_path : Str
     Err(e) => { raw12.close(); return Err("v12 seed failed: " + e.message) }
   }
   raw12.close()
+  // Write a real zstd-compressed `archive/threads/2.jsonl.zst` beside `v12_path`.
+  let arch_file = match archive_dir_for_db(v12_path) {
+    Some((adir, sep)) => adir + sep + "threads" + sep + "2.jsonl.zst"
+    None => return Err("v12 archive_dir_for_db returned None")
+  }
+  let archived_jsonl =
+  "{\"thread\":2,\"n\":1,\"kind\":\"message\",\"target\":null,\"ts\":\"1000.000002\",\"authorKind\":\"person\",\"author\":\"lin@example.com\",\"text\":\"archived message 1\",\"attachments\":[{\"name\":\"doc.pdf\"}],\"quotes\":[],\"declared\":null,\"at\":1001}\n" +
+  "{\"thread\":2,\"n\":2,\"kind\":\"message\",\"target\":null,\"ts\":\"1000.000003\",\"authorKind\":\"agent\",\"author\":\"s-v12\",\"text\":\"archived reply 2\",\"attachments\":[],\"quotes\":[],\"declared\":\"all_done\",\"card\":{\"type\":\"options\",\"options\":[{\"label\":\"Ship\"}]},\"at\":1002}\n"
+  if host_shim::shell_active() {
+    let wreq = base_codec::json_stringify(
+      base_codec::json_obj([
+        ("path", base_codec::json_str(arch_file)),
+        ("text", base_codec::json_str(archived_jsonl)),
+        ("zstd", base_codec::json_bool(true)),
+      ]),
+    )
+    // sync: selftest fixture setup
+    let wraw = host_shim::shell_sync("fs.write", wreq)
+    if str_contains(wraw, "\"error\"") {
+      return Err("v12 archive zstd fixture write failed: " + wraw)
+    }
+  }
   let s12 = match Store::open(v12_path, wait_ms=2000, now_ms=5000.to_int64()) {
     Ok(s) => s
     Err(e) => return Err("v12 DB smooth upgrade failed: " + e.message)
@@ -156,6 +179,105 @@ fn test_version_guards(v12_path : String, v0_path : String, fut_empty_path : Str
   match user_version(s12.db) {
     Ok(13) => ()
     _ => { s12.close(); return Err("v12 upgrade did not persist user_version=13") }
+  }
+  // Verify archived thread 2 messages were restored into `entries`, `archived_at` cleared, and `.jsonl.zst` removed.
+  match s12.db.all("SELECT n, text, attachments, card FROM entries WHERE thread = 2 ORDER BY n", []) {
+    Ok(erows) => {
+      if erows.length() != 2 {
+        s12.close()
+        return Err("v12 upgrade lost archived entries: expected 2, got " + erows.length().to_string())
+      }
+      if row_str(erows[0], "text", "") != "archived message 1" || !str_contains(row_str(erows[0], "attachments", ""), "doc.pdf") {
+        s12.close()
+        return Err("v12 restored entry 1 text/attachments mismatch")
+      }
+      if row_str(erows[1], "text", "") != "archived reply 2" || !str_contains(row_str(erows[1], "card", ""), "Ship") {
+        s12.close()
+        return Err("v12 restored entry 2 text/card mismatch")
+      }
+    }
+    Err(e) => { s12.close(); return Err("v12 query restored entries failed: " + e.message) }
+  }
+  match s12.db.first("SELECT archived_at FROM threads WHERE id = 2", []) {
+    Ok(Some(r)) => {
+      if row_i64_opt(r, "archived_at").is_some() {
+        s12.close()
+        return Err("v12 upgrade did not clear archived_at on restored thread 2")
+      }
+    }
+    _ => { s12.close(); return Err("v12 thread 2 missing after upgrade") }
+  }
+  if host_shim::shell_active() {
+    let mreq = base_codec::json_stringify(base_codec::json_obj([("path", base_codec::json_str(arch_file))]))
+    // sync: selftest verification
+    let mraw = host_shim::shell_sync("fs.meta", mreq)
+    if !str_contains(mraw, "\"value\":null") {
+      s12.close()
+      return Err("v12 upgrade did not remove restored archive file: " + mraw)
+    }
+  }
+  // Also verify fail-closed when a v12 archive `.jsonl.zst` is corrupt: must refuse upgrade and keep v12 + archived_at.
+  if host_shim::shell_active() {
+    let bad_path = v12_path + ".corrupt"
+    let raw_bad = match sql_db::Db::create(bad_path, wait_ms=1000) {
+      Ok(d) => d
+      Err(e) => { s12.close(); return Err("v12 corrupt create failed: " + e.message) }
+    }
+    match raw_bad.exec(
+      "PRAGMA user_version = 12;" +
+      "CREATE TABLE sessions (key TEXT PRIMARY KEY, connect TEXT NOT NULL, scope TEXT NOT NULL, title TEXT, created_by TEXT, runtime TEXT NOT NULL, profile TEXT NOT NULL, profile_pinned INTEGER NOT NULL DEFAULT 0, model TEXT, effort TEXT, runtime_session_id TEXT, workspace TEXT NOT NULL, token TEXT NOT NULL UNIQUE, running INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, last_active_at INTEGER NOT NULL, archived_at INTEGER);" +
+      "CREATE TABLE threads (id INTEGER PRIMARY KEY AUTOINCREMENT, surface TEXT NOT NULL, channel TEXT NOT NULL, thread_ts TEXT NOT NULL, title TEXT, created_by TEXT, created_at INTEGER NOT NULL, archived_at INTEGER, UNIQUE (surface, channel, thread_ts));" +
+      "CREATE TABLE thread_sessions (thread INTEGER NOT NULL, session TEXT NOT NULL, connect TEXT NOT NULL, joined_at INTEGER NOT NULL, PRIMARY KEY (thread, session));" +
+      "CREATE TABLE entries (thread INTEGER NOT NULL, n INTEGER NOT NULL, kind TEXT NOT NULL, target INTEGER, ts TEXT, author_kind TEXT NOT NULL, author TEXT NOT NULL, text TEXT, attachments TEXT, quotes TEXT, declared TEXT, at INTEGER NOT NULL, PRIMARY KEY (thread, n));" +
+      "CREATE TABLE turns (id TEXT PRIMARY KEY, session_key TEXT NOT NULL, kind TEXT NOT NULL, started_at INTEGER NOT NULL, ended_at INTEGER, outcome TEXT, detail TEXT, declared TEXT);" +
+      "CREATE TABLE jobs (id TEXT PRIMARY KEY, session_key TEXT NOT NULL, name TEXT NOT NULL, command TEXT NOT NULL, cwd TEXT NOT NULL, port INTEGER, token TEXT NOT NULL UNIQUE, state TEXT NOT NULL, pgid INTEGER, exit_code INTEGER, started_at INTEGER NOT NULL, ended_at INTEGER, restarts INTEGER NOT NULL DEFAULT 0, log TEXT NOT NULL);" +
+      "INSERT INTO threads (id, surface, channel, thread_ts, title, created_by, created_at, archived_at) VALUES (9, 'chat', 'CHAT', '1000.000009', 'Corrupt', 'lin@example.com', 1000, 1900);",
+    ) {
+      Ok(_) => ()
+      Err(e) => { raw_bad.close(); s12.close(); return Err("v12 corrupt seed failed: " + e.message) }
+    }
+    raw_bad.close()
+    let bad_arch = match archive_dir_for_db(bad_path) {
+      Some((adir, sep)) => adir + sep + "threads" + sep + "9.jsonl.zst"
+      None => { s12.close(); return Err("bad_path archive_dir_for_db None") }
+    }
+    // Write non-zstd garbage to `archive/threads/9.jsonl.zst`
+    let bwreq = base_codec::json_stringify(
+      base_codec::json_obj([
+        ("path", base_codec::json_str(bad_arch)),
+        ("text", base_codec::json_str("NOT-VALID-ZSTD-DATA")),
+        ("zstd", base_codec::json_bool(false)),
+      ]),
+    )
+    // sync: selftest fixture setup
+    let _ = host_shim::shell_sync("fs.write", bwreq)
+    match Store::open(bad_path, wait_ms=2000, now_ms=5000.to_int64()) {
+      Ok(s) => { s.close(); s12.close(); return Err("v12 upgrade must fail-closed on corrupt .jsonl.zst") }
+      Err(_) => ()
+    }
+    // Verify v12 & archived_at were NOT cleared and corrupt archive file was preserved.
+    let chk = match sql_db::Db::create(bad_path, wait_ms=1000) {
+      Ok(d) => d
+      Err(e) => { s12.close(); return Err("v12 corrupt reopen failed: " + e.message) }
+    }
+    match user_version(chk) {
+      Ok(12) => ()
+      _ => { chk.close(); s12.close(); return Err("corrupt v12 upgrade must preserve user_version=12") }
+    }
+    match chk.first("SELECT archived_at FROM threads WHERE id = 9", []) {
+      Ok(Some(r)) => {
+        if row_i64_opt(r, "archived_at") != Some(1900L) {
+          chk.close()
+          s12.close()
+          return Err("corrupt v12 upgrade must preserve archived_at")
+        }
+      }
+      _ => { chk.close(); s12.close(); return Err("corrupt v12 thread 9 missing") }
+    }
+    chk.close()
+    let rm_bad = base_codec::json_stringify(base_codec::json_obj([("path", base_codec::json_str(bad_arch))]))
+    // sync: selftest cleanup
+    let _ = host_shim::shell_sync("fs.remove", rm_bad)
   }
   match s12.get_session("s-v12") {
     Ok(Some(row)) => {
@@ -189,8 +311,78 @@ fn test_version_guards(v12_path : String, v0_path : String, fut_empty_path : Str
     }
   }
   match s12.db.first("SELECT done FROM usage_chat_progress WHERE id = 1", []) {
-    Ok(Some(_)) => ()
+    Ok(Some(r)) => {
+      // Old DB with threads/members starts with usage_chat_progress.done = 0 until backfill runs!
+      if row_i64(r, "done", 1L) != 0L {
+        s12.close()
+        return Err("existing v12 DB must start with usage_chat_progress.done=0 before backfill")
+      }
+    }
     _ => { s12.close(); return Err("usage_chat_progress row missing after v12 upgrade") }
+  }
+  match usage_chat_stats_ready(s12.db, None, true, allow_incomplete_cards=true) {
+    Ok(false) => ()
+    _ => { s12.close(); return Err("usage_chat_stats_ready must be false before backfill") }
+  }
+  // P1-4: Incrementally backfill usage_chat_progress until done=1 -> ready becomes true.
+  let mut bf_done = false
+  for _ in 0..<20 {
+    match backfill_usage_chat_stats(s12.db, limit=1) {
+      Ok(step) => {
+        if step.done {
+          bf_done = true
+          break
+        }
+      }
+      Err(e) => { s12.close(); return Err("backfill_usage_chat_stats failed: " + e.message) }
+    }
+  }
+  if !bf_done {
+    s12.close()
+    return Err("backfill_usage_chat_stats did not reach done=true")
+  }
+  match usage_chat_stats_ready(s12.db, None, true, allow_incomplete_cards=true) {
+    Ok(true) => ()
+    _ => { s12.close(); return Err("usage_chat_stats_ready must be true after backfill") }
+  }
+  // P1-4: Mutating a session's workspace marks usage_chat_dirty -> ready flips false -> drainDirty restores ready=true.
+  match s12.db.run("UPDATE sessions SET ws = 'ws-moved' WHERE key = 's-v12'", []) {
+    Ok(_) => ()
+    Err(e) => { s12.close(); return Err("update session ws failed: " + e.message) }
+  }
+  match usage_chat_stats_ready(s12.db, Some("ws-moved"), false, allow_incomplete_cards=true) {
+    Ok(false) => ()
+    _ => { s12.close(); return Err("usage_chat_stats_ready must be false while usage_chat_dirty has moved session") }
+  }
+  match drain_usage_chat_dirty(s12.db, limit=32) {
+    Ok(step) => {
+      if !step.done || step.processed < 1 {
+        s12.close()
+        return Err("drain_usage_chat_dirty did not drain moved session")
+      }
+    }
+    Err(e) => { s12.close(); return Err("drain_usage_chat_dirty failed: " + e.message) }
+  }
+  match usage_chat_stats_ready(s12.db, Some("ws-moved"), false, allow_incomplete_cards=true) {
+    Ok(true) => ()
+    _ => { s12.close(); return Err("usage_chat_stats_ready must return true after drain_usage_chat_dirty") }
+  }
+  // Also test session deletion marks dirty and drain clears it.
+  match s12.db.run("DELETE FROM sessions WHERE key = 's-v12'", []) {
+    Ok(_) => ()
+    Err(e) => { s12.close(); return Err("delete session failed: " + e.message) }
+  }
+  match usage_chat_stats_ready(s12.db, None, true, allow_incomplete_cards=true) {
+    Ok(false) => ()
+    _ => { s12.close(); return Err("usage_chat_stats_ready must be false after session delete before drain") }
+  }
+  match drain_usage_chat_dirty(s12.db, limit=32) {
+    Ok(step) => if !step.done { s12.close(); return Err("drain after delete not done") }
+    Err(e) => { s12.close(); return Err("drain after delete failed: " + e.message) }
+  }
+  match usage_chat_stats_ready(s12.db, None, true, allow_incomplete_cards=true) {
+    Ok(true) => ()
+    _ => { s12.close(); return Err("usage_chat_stats_ready must return true after draining deleted session") }
   }
   s12.close()
 

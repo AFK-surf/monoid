@@ -60,6 +60,7 @@ pub struct DaemonCtx {
   fail_stop_with_code_fn : (Int, String) -> Unit
   begin_async_handover_fn : () -> Unit
   finish_async_handover_fn : (HandoverResult) -> Unit
+  is_handover_pending_fn : () -> Bool
   carry_fn : (base_codec::Json) -> Unit
   loopback_port_fn : () -> Int
   shown_loopback_port_fn : () -> Int
@@ -324,6 +325,10 @@ pub fn DaemonCtx::finish_async_handover(self : DaemonCtx, res : Result[Unit, Str
 /// failed after the entrances already left (stop, keeping every runner for the next station).
 pub fn DaemonCtx::finish_async_handover_result(self : DaemonCtx, res : HandoverResult) -> Unit {
   (self.finish_async_handover_fn)(res)
+}
+
+pub fn DaemonCtx::is_handover_pending(self : DaemonCtx) -> Bool {
+  (self.is_handover_pending_fn)()
 }
 
 pub fn DaemonCtx::carry(self : DaemonCtx, v : base_codec::Json) -> Unit {
