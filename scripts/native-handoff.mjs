@@ -22,6 +22,7 @@ const redirects = [301, 302, 303, 307, 308];
 
 const log = (line) => process.stderr.write("native-handoff: " + line + "\n");
 const reason = (error) => (error?.message ?? String(error)) + (error?.cause?.message ? " (" + error.cause.message + ")" : "");
+const isRedirectError = (error) => Boolean(error?.redirect) || error?.cause?.message === "unexpected redirect";
 
 /** The DNS server STILLFAIL_DIRECT_DNS names for release and R2 requests, or "" for the machine's routing. */
 function directDns(url) {
@@ -135,7 +136,7 @@ export async function fetchHandoff(at, init = {}, options = {}) {
       if (response.status >= 500) preferredRoutes.delete(routeKey);
       return response;
     } catch (error) {
-      if (init.signal?.aborted) throw error;
+      if (isRedirectError(error) || init.signal?.aborted) throw error;
       preferredRoutes.delete(routeKey);
       triedUsual = true;
       lastError = error;
@@ -174,7 +175,9 @@ const getTimeoutsMs = [20_000, 30_000, 45_000, 60_000];
 // instead of aborting healthy streams at 20 s and 30 s (#45632883823, #8703).
 const directGetTimeoutsMs = [60_000, 60_000, 90_000];
 const writeTimeoutsMs = [60_000, 60_000, 60_000];
-const r2UploadTimeoutsMs = [40_000, 40_000, 40_000];
+const r2UploadTimeoutsMs = [35_000, 35_000, 35_000];
+// Presigned R2 PUT URLs expire after 120 s (NATIVE_UPLOAD_TTL_SECONDS): stop retrying before expiry.
+const r2UploadDeadlineMs = 95_000;
 const knownTargets = [
   "ios-sim-arm64", "android-arm64", "darwin-arm64", "darwin-x64",
   "linux-arm64", "linux-x64", "win32-arm64", "win32-x64", "ios-arm64", "wasm32",
@@ -301,8 +304,11 @@ export async function uploadToR2(upload, key, bytes, policy = {}) {
   const maxAttempts = timeouts.length;
   const backoffMs = policy.backoffMs ?? ((attempt) => attempt * 1000);
   const fetcher = policy.fetcher ?? fetchHandoff;
+  const now = policy.now ?? Date.now;
+  const deadline = now() + (policy.deadlineMs ?? r2UploadDeadlineMs);
   for (let attempt = 1; ; attempt++) {
-    const timeoutMs = timeouts[Math.min(attempt - 1, timeouts.length - 1)];
+    const remaining = deadline - now();
+    const timeoutMs = Math.min(timeouts[Math.min(attempt - 1, timeouts.length - 1)], Math.max(1, remaining));
     let response;
     try {
       response = await fetcher(
@@ -312,14 +318,17 @@ export async function uploadToR2(upload, key, bytes, policy = {}) {
           headers: { "content-length": String(bytes.byteLength), "if-none-match": "*" },
           body: bytes,
           redirect: "error",
-          ...(direct ? {} : { signal: AbortSignal.timeout(timeoutMs) }),
+          signal: AbortSignal.timeout(timeoutMs),
         },
-        direct ? { routeMs: timeoutMs, usualMs: timeoutMs } : undefined,
+        direct ? { routeMs: Math.min(timeoutMs, 15_000), usualMs: timeoutMs } : undefined,
       );
     } catch (error) {
-      if (direct && !error?.redirect) preferredRoutes.delete(direct + "\0" + url.origin);
-      if (error?.redirect || attempt >= maxAttempts) throw new Error("The direct R2 upload did not respond");
+      const redirected = isRedirectError(error);
+      if (direct && !redirected) preferredRoutes.delete(direct + "\0" + url.origin);
       const delay = backoffMs(attempt);
+      if (redirected || attempt >= maxAttempts || now() + delay >= deadline) {
+        throw new Error("The direct R2 upload did not respond");
+      }
       log("PUT R2 object attempt " + attempt + " failed (did not respond); again in " + (delay / 1000) + " s");
       await new Promise((resolve) => setTimeout(resolve, delay));
       continue;
@@ -329,8 +338,10 @@ export async function uploadToR2(upload, key, bytes, policy = {}) {
     if (response.ok || response.status === 412) return;
     const retryable = response.status === 429 || response.status >= 500;
     if (direct && retryable) preferredRoutes.delete(direct + "\0" + url.origin);
-    if (!retryable || attempt >= maxAttempts) throw new Error("R2 upload returned HTTP " + response.status);
     const delay = backoffMs(attempt);
+    if (!retryable || attempt >= maxAttempts || now() + delay >= deadline) {
+      throw new Error("R2 upload returned HTTP " + response.status);
+    }
     log("PUT R2 object attempt " + attempt + " failed (HTTP " + response.status + "); again in " + (delay / 1000) + " s");
     await new Promise((resolve) => setTimeout(resolve, delay));
   }

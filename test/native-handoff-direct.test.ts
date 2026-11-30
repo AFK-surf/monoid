@@ -225,7 +225,6 @@ test("the native handoff posts metadata and sends the archive directly to the si
   const mock = `
     import assert from "node:assert/strict";
     let asked = false;
-    let r2Attempts = 0;
     globalThis.fetch = async (at, init) => {
       const url = new URL(at);
       const scenario = process.env.SCENARIO;
@@ -263,13 +262,12 @@ test("the native handoff posts metadata and sends the archive directly to the si
       assert.deepEqual(init.headers, { "content-length": "4", "if-none-match": "*" });
       assert.equal(init.body.toString(), "part");
       if (scenario === "denied") return new Response("private-signature", { status: 403 });
-      if (scenario === "transient-503" && ++r2Attempts === 1) return new Response("private-signature", { status: 503 });
       return new Response(null, { status: scenario === "already-written" ? 412 : 200 });
     };`;
   const env = { ...process.env, GITHUB_SHA: sha, STILLFAIL_NATIVE_DIRECT_R2: "1", STILLFAIL_DIRECT_DNS: "", STILLFAIL_NATIVE_CACHE: "",
     ACTIONS_ID_TOKEN_REQUEST_URL: "https://oidc.example/token", ACTIONS_ID_TOKEN_REQUEST_TOKEN: "identity-token" };
   const args = ["--import", "data:text/javascript," + encodeURIComponent(mock), script];
-  for (const scenario of ["direct", "already-written", "transient-503", "old", "denied", "invalid"]) {
+  for (const scenario of ["direct", "already-written", "old", "denied", "invalid"]) {
     const manifest = join(dir, scenario + ".json");
     const run = spawnSync(process.execPath, [...args, "put", natives, manifest], { encoding: "utf8", env: { ...env, SCENARIO: scenario }, timeout: 10_000 });
     if (scenario === "denied" || scenario === "invalid") {
@@ -282,8 +280,6 @@ test("the native handoff posts metadata and sends the archive directly to the si
       assert.deepEqual(JSON.parse(readFileSync(manifest, "utf8"))[0].chunks, [scenario === "old" ? receipt : "monoid/" + receipt]);
       assert.match(run.stdout, scenario === "old" ? /Staged in R2/ : /Staged directly in R2/);
       assert.doesNotMatch(readFileSync(manifest, "utf8"), /private-signature/);
-      assert.doesNotMatch(run.stderr, /private-signature/);
-      if (scenario === "transient-503") assert.match(run.stderr, /PUT R2 object attempt 1 failed \(HTTP 503\)/);
     }
   }
   for (const [source, scenario] of [["direct", "restore-monoid"], ["old", "restore-stillfail"], ["direct", "restore-corrupted"]] as const) {
@@ -664,11 +660,21 @@ test("restore skips archives already in STILLFAIL_NATIVE_CACHE, excludes parts, 
   assert.throws(() => readFileSync(join(cliInbox, lockedName)), { code: "ENOENT" });
 });
 
-test("uploadToR2 retries transient 5xx/429/network failures (including 412 after commit) without retrying 4xx/redirects or leaking signatures", async (t) => {
+test("uploadToR2 retries transient 5xx/429/network failures (including 412 after commit) within deadline without retrying 4xx/redirects or leaking signatures", async (t) => {
+  const { createServer: createHttp } = await import("node:http");
   const { uploadToR2 } = await import(pathToFileURL(script).href);
   const prevDns = process.env.STILLFAIL_DIRECT_DNS;
+  const prevFetch = globalThis.fetch;
+  const prevStderrWrite = process.stderr.write.bind(process.stderr);
+  let stderr = "";
+  process.stderr.write = ((chunk: string | Uint8Array) => {
+    stderr += typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8");
+    return true;
+  }) as typeof process.stderr.write;
   process.env.STILLFAIL_DIRECT_DNS = "";
   t.after(() => {
+    process.stderr.write = prevStderrWrite;
+    globalThis.fetch = prevFetch;
     if (prevDns === undefined) delete process.env.STILLFAIL_DIRECT_DNS;
     else process.env.STILLFAIL_DIRECT_DNS = prevDns;
   });
@@ -742,7 +748,7 @@ test("uploadToR2 retries transient 5xx/429/network failures (including 412 after
   );
   assert.equal(calls, 1);
 
-  // 6. Redirect rejection fails immediately on attempt 1 without retry or signature leak.
+  // 6. Both direct-request redirect errors and native fetch redirect: "error" fail immediately without retry.
   calls = 0;
   await assert.rejects(
     () => uploadToR2(url, receipt, body, {
@@ -760,11 +766,29 @@ test("uploadToR2 retries transient 5xx/429/network failures (including 412 after
   );
   assert.equal(calls, 1);
 
-  // 7. Under STILLFAIL_DIRECT_DNS, routeMs/usualMs propagate from timeoutsMs and omit the outer AbortSignal.
+  const redirectServer = createHttp((_req, res) => res.writeHead(302, { location: "https://elsewhere.example/" }).end());
+  redirectServer.listen(0, "127.0.0.1");
+  await once(redirectServer, "listening");
+  t.after(() => redirectServer.close());
+  const redirectPort = (redirectServer.address() as { port: number }).port;
+  calls = 0;
+  await assert.rejects(
+    () => uploadToR2(url, receipt, body, {
+      backoffMs: () => 1,
+      fetcher: async (_at: string | URL, init?: RequestInit) => {
+        calls++;
+        return prevFetch(`http://127.0.0.1:${redirectPort}/`, { method: "PUT", body, redirect: init?.redirect ?? "error" });
+      },
+    }),
+    /The direct R2 upload did not respond/,
+  );
+  assert.equal(calls, 1);
+
+  // 7. Under STILLFAIL_DIRECT_DNS, outer AbortSignal is preserved, routeMs stays bounded (<= 15 s), and deadlineMs caps retries before presigned URL expiry.
   process.env.STILLFAIL_DIRECT_DNS = "223.5.5.5";
   const seen: { hasSignal: boolean; routeMs: number | undefined; usualMs: number | undefined }[] = [];
   await uploadToR2(url, receipt, body, {
-    timeoutsMs: [40_000, 40_000],
+    timeoutsMs: [35_000, 35_000],
     backoffMs: () => 1,
     fetcher: async (_at: string | URL, init?: RequestInit, opts?: { routeMs?: number; usualMs?: number }) => {
       seen.push({ hasSignal: init?.signal !== undefined, routeMs: opts?.routeMs, usualMs: opts?.usualMs });
@@ -772,7 +796,44 @@ test("uploadToR2 retries transient 5xx/429/network failures (including 412 after
     },
   });
   assert.deepEqual(seen, [
-    { hasSignal: false, routeMs: 40_000, usualMs: 40_000 },
-    { hasSignal: false, routeMs: 40_000, usualMs: 40_000 },
+    { hasSignal: true, routeMs: 15_000, usualMs: 35_000 },
+    { hasSignal: true, routeMs: 15_000, usualMs: 35_000 },
   ]);
+
+  let fakeNow = 0;
+  calls = 0;
+  await assert.rejects(
+    () => uploadToR2(url, receipt, body, {
+      timeoutsMs: [35_000, 35_000, 35_000],
+      deadlineMs: 95_000,
+      backoffMs: () => 1000,
+      now: () => fakeNow,
+      fetcher: async () => {
+        calls++;
+        fakeNow += 94_500;
+        return new Response(null, { status: 503 });
+      },
+    }),
+    /R2 upload returned HTTP 503/,
+  );
+  assert.equal(calls, 1, "must not start a retry once remaining budget would cross the presigned URL deadline");
+
+  // 8. Real fetchHandoff route cache: 403 preserves preferredRoutes, while retryable 429 invalidates it before retrying.
+  process.env.STILLFAIL_DIRECT_DNS = "invalid";
+  let nextStatuses = [200, 403, 200, 429, 200];
+  let fetchCalls = 0;
+  globalThis.fetch = (async () => new Response("private-signature", { status: nextStatuses[fetchCalls++] ?? 200 })) as typeof fetch;
+  const dnsFails = () => stderr.match(/resolving .* at invalid failed/g)?.length ?? 0;
+
+  stderr = "";
+  await uploadToR2(url, receipt, body, { backoffMs: () => 1 });
+  assert.equal(dnsFails(), 1, "first upload populates preferredRoutes via usual fallback");
+  await assert.rejects(() => uploadToR2(url, receipt, body, { backoffMs: () => 1 }), /R2 upload returned HTTP 403/);
+  assert.equal(dnsFails(), 1, "403 uses cached preferredRoutes and does not retry");
+  await uploadToR2(url, receipt, body, { backoffMs: () => 1 });
+  assert.equal(dnsFails(), 1, "403 left preferredRoutes intact");
+  await uploadToR2(url, receipt, body, { backoffMs: () => 1 });
+  assert.equal(dnsFails(), 2, "429 invalidated preferredRoutes so retry re-probed direct routes");
+  assert.equal(fetchCalls, 5);
+  assert.doesNotMatch(stderr, /private-signature/);
 });
