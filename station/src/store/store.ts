@@ -1421,12 +1421,25 @@ export class Store {
     this.setTranscriptLengths(new Map([[key, n]]));
   }
 
-  /// Several sessions' (`setTranscriptLength`), in one transaction.
-  setTranscriptLengths(lengths: ReadonlyMap<string, number>): void {
+  /// Several sessions' (`setTranscriptLength`), in one atomic statement. `tryWrite`: fail at once with
+  /// `MessageWriteBusy` instead of waiting on SQLite's `busy_timeout`, so coalesced background flushes
+  /// (`Hub.writeLengths`) never hold the main thread behind another process's write lock.
+  setTranscriptLengths(lengths: ReadonlyMap<string, number>, tryWrite = false): void {
     if (lengths.size === 0) return;
-    this.#tx(() => {
-      for (const [key, n] of lengths) this.#run("INSERT INTO transcript_lengths (session, n) VALUES (?1, ?2) ON CONFLICT (session) DO UPDATE SET n = excluded.n", key, n);
-    });
+    const entries = [...lengths.entries()];
+    const write = () => {
+      if (entries.length === 1) {
+        const [key, n] = entries[0]!;
+        this.#run("INSERT INTO transcript_lengths (session, n) VALUES (?1, ?2) ON CONFLICT (session) DO UPDATE SET n = excluded.n", key, n);
+        return;
+      }
+      this.#run(
+        "INSERT INTO transcript_lengths (session, n) SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]') FROM json_each(?1) WHERE true ON CONFLICT (session) DO UPDATE SET n = excluded.n",
+        JSON.stringify(entries),
+      );
+    };
+    if (tryWrite) this.#tryNow(write);
+    else write();
   }
 
   /// What a session's calls used, as just counted (usage/module.ts): its summary says it from then on. While it works
