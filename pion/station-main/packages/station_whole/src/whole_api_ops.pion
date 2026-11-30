@@ -62,6 +62,7 @@ pub struct WholeApiRuntimeHooks {
   pub mut on_session_retry : Option[(String, Int64, Int64) -> Result[Unit, station_api::ApiError]]
   pub mut on_session_compact : Option[(String) -> Result[Unit, station_api::ApiError]]
   pub mut on_session_evict : Option[(String) -> Result[Unit, station_api::ApiError]]
+  pub mut on_job_stop : Option[(String) -> Result[Unit, String]]
   pub mut on_session_warm : Option[(String) -> Result[Unit, station_api::ApiError]]
   pub mut on_session_reassign : Option[(String, Int64, Int64) -> Result[Unit, station_api::ApiError]]
   pub mut on_session_cancel_retry : Option[(String, Int64, Int64) -> Result[Unit, station_api::ApiError]]
@@ -111,6 +112,7 @@ pub fn WholeApiRuntimeHooks::new() -> WholeApiRuntimeHooks {
     on_session_retry: None,
     on_session_compact: None,
     on_session_evict: None,
+    on_job_stop: None,
     on_session_warm: None,
     on_session_reassign: None,
     on_session_cancel_retry: None,
@@ -2271,8 +2273,23 @@ pub fn dispatch_extra_call_op(
     let jobs = agents.jobs.list()
     let mut stopped = 0
     for i in 0..<jobs.length() {
-      if jobs[i].session == key {
-        let _ = agents.jobs.stop(jobs[i].id, now_ms)
+      let j = jobs[i]
+      let active = match j.state {
+        station_jobs::JobState::Running => true
+        station_jobs::JobState::Stopping => true
+        station_jobs::JobState::Queued => true
+        station_jobs::JobState::Exited => j.port is Some(_)
+        _ => false
+      }
+      if j.session == key && active {
+        match hooks.on_job_stop {
+          Some(f) => {
+            let _ = f(j.id)
+          }
+          None => {
+            let _ = agents.jobs.stop(j.id, now_ms)
+          }
+        }
         stopped = stopped + 1
       }
     }
@@ -2362,9 +2379,18 @@ pub fn dispatch_extra_call_op(
         if !station_api::session_seen(seen_store, req.viewer, rec.session) {
           return Some(Err(station_api::ApiError::new(404, "no job " + id)))
         }
-        match agents.jobs.stop(id, now_ms) {
-          Ok(_) => return Some(Ok(base_codec::json_obj([("stopped", base_codec::json_bool(true)), ("id", base_codec::json_str(id))])))
-          Err(e) => return Some(Err(station_api::ApiError::new(404, e)))
+        match hooks.on_job_stop {
+          Some(f) => match f(id) {
+            Ok(_) => return Some(Ok(base_codec::json_obj([("stopped", base_codec::json_bool(true)), ("id", base_codec::json_str(id))])))
+            Err(e) => {
+              let code = if e == "sessions host not ready" || e == "sessions host jobs channel closed" { 503 } else { 404 }
+              return Some(Err(station_api::ApiError::new(code, e)))
+            }
+          }
+          None => match agents.jobs.stop(id, now_ms) {
+            Ok(_) => return Some(Ok(base_codec::json_obj([("stopped", base_codec::json_bool(true)), ("id", base_codec::json_str(id))])))
+            Err(e) => return Some(Err(station_api::ApiError::new(404, e)))
+          }
         }
       }
       None => return Some(Err(station_api::ApiError::new(404, "no job " + id)))

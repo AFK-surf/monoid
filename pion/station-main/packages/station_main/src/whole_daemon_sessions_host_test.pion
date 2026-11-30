@@ -1703,3 +1703,209 @@ test "sessions_host G5: a followed leader reads alive only while its pid answers
   let unknown = FollowedJob::{ pgid: 4201, started_at_ms: 1000L, leader_start_ms: None }
   sh_t_assert(followed_leader_alive(unknown, false, Some(999999L)), "no recorded start time: the pid answer decides")
 }
+
+test "Wave 4: followed_jobs and pending_job_exits survive bundle == None and report once when bundle attaches" {
+  let bridge = WholeSessionsHostBridge::new("/tmp/w4-sh", "/", "linux", 100)
+  bridge.followed_jobs.set(
+    "job_w4_f1",
+    FollowedJob::{ pgid: 5100, started_at_ms: 1000L, leader_start_ms: Some(1000L) },
+  )
+  bridge.pending_job_exits.push(PendingJobExit::{
+    job_id: "job_w4_h1",
+    pgid: 5101,
+    code: Some(0),
+    ran_ms: 250L,
+  })
+  let told : Array[String] = []
+  let read_exit = fn(id : String) -> Option[Int] {
+    if id == "job_w4_f1" { Some(1) } else { None }
+  }
+  let leader_alive = fn(_fj : FollowedJob) -> Bool { false }
+  let tell_ok = fn(id : String, pgid : Int, code : Option[Int], ran_ms : Int64) -> Bool {
+    let cs = match code {
+      Some(c) => c.to_string()
+      None => "null"
+    }
+    told.push(id + ":" + pgid.to_string() + ":" + cs + ":" + ran_ms.to_string())
+    true
+  }
+
+  // 1. While bundle == None: nothing is dropped, nothing is reported, and `followed_looked_ms` is NOT advanced.
+  let n0 = bridge.tick_followed_jobs_with(false, 5000L, 5000L, read_exit, leader_alive, tell_ok)
+  sh_t_assert(n0 == 0, "no exits reported while bundle == None")
+  sh_t_assert(told.length() == 0, "tell_exited not called while bundle == None")
+  sh_t_assert(bridge.followed_jobs.contains("job_w4_f1"), "followed_jobs entry preserved when bundle == None")
+  sh_t_assert(bridge.pending_job_exits.length() == 1, "pending_job_exits preserved when bundle == None")
+  sh_t_assert(bridge.followed_looked_ms == 0L, "followed_looked_ms not advanced while bundle == None")
+
+  // 2. Bundle present but tell_exited returns false (e.g. closed transport): still retained for retry.
+  let n_fail = bridge.tick_followed_jobs_with(
+    true,
+    5010L,
+    5010L,
+    read_exit,
+    leader_alive,
+    fn(_id : String, _pg : Int, _c : Option[Int], _r : Int64) -> Bool { false },
+  )
+  sh_t_assert(n_fail == 0, "failed tell_exited counts 0")
+  sh_t_assert(bridge.followed_jobs.contains("job_w4_f1"), "followed_jobs retained when tell_exited fails")
+  sh_t_assert(bridge.pending_job_exits.length() == 1, "pending_job_exits retained when tell_exited fails")
+
+  // 3. Once bundle is attached and tell_exited succeeds: both exits are reported accurately ONCE and cleared.
+  let n1 = bridge.tick_followed_jobs_with(true, 6010L, 6500L, read_exit, leader_alive, tell_ok)
+  sh_t_assert(n1 == 2, "both pending hosted exit and followed exit reported")
+  sh_t_assert(told.length() == 2, "two exits emitted")
+  sh_t_assert(told[0] == "job_w4_h1:5101:0:250", "hosted exit flushed first with exact args")
+  sh_t_assert(told[1] == "job_w4_f1:5100:1:5500", "followed exit reported with exact exit code and ran_ms")
+  sh_t_assert(!bridge.followed_jobs.contains("job_w4_f1"), "followed_jobs entry removed after report")
+  sh_t_assert(bridge.pending_job_exits.length() == 0, "pending_job_exits drained")
+
+  // 4. Subsequent tick does not double-report.
+  let n2 = bridge.tick_followed_jobs_with(true, 8000L, 8000L, read_exit, leader_alive, tell_ok)
+  sh_t_assert(n2 == 0 && told.length() == 2, "never double-reported")
+}
+
+test "Wave 4: reap_child_proc_with waits boundedly for graceful exit and escalates to SIGKILL on timeout" {
+  // Case A: Child exits gracefully within grace window -> NO kill_hard, handle closed after exit.
+  let mut now_a = 1000L
+  let mut alive_a = true
+  let mut kills_a = 0
+  let mut closed_a = false
+  let mut steps_a = 0
+  let escalated_a = reap_child_proc_with(
+    fn() -> Bool { alive_a },
+    fn() -> Unit {
+      kills_a = kills_a + 1
+      alive_a = false
+    },
+    fn() -> Unit { closed_a = true },
+    fn() -> Int64 { now_a },
+    fn(ms : Int64) -> Unit {
+      steps_a = steps_a + 1
+      now_a = now_a + ms
+      if steps_a >= 3 {
+        alive_a = false
+      }
+    },
+    800L,
+  )
+  sh_t_assert(!escalated_a && kills_a == 0, "graceful exit must not escalate to SIGKILL")
+  sh_t_assert(steps_a == 3 && closed_a, "waited 3 steps until dead then closed handle")
+
+  // Case B: Child ignores SIGTERM past grace window -> escalates to SIGKILL, confirms exit, closes handle.
+  let mut now_b = 2000L
+  let mut alive_b = true
+  let mut kills_b = 0
+  let mut post_kill_steps = 0
+  let mut closed_b = false
+  let escalated_b = reap_child_proc_with(
+    fn() -> Bool { alive_b },
+    fn() -> Unit { kills_b = kills_b + 1 },
+    fn() -> Unit { closed_b = true },
+    fn() -> Int64 { now_b },
+    fn(ms : Int64) -> Unit {
+      now_b = now_b + ms
+      if kills_b > 0 {
+        post_kill_steps = post_kill_steps + 1
+        if post_kill_steps >= 2 {
+          alive_b = false
+        }
+      }
+    },
+    100L,
+    kill_wait_ms=200L,
+    poll_step_ms=25L,
+  )
+  sh_t_assert(escalated_b && kills_b == 1, "hung child escalated to SIGKILL once")
+  sh_t_assert(!alive_b && post_kill_steps == 2 && closed_b, "confirmed exit after SIGKILL then closed handle")
+}
+
+test "Wave 4 R2: build_jobs_up_rows matches JOBS_UP (exited+port, running, stopping/queued) and clear_pending_job_exit drops stale exits" {
+  let mk = fn(id : String, session : String, state : station_jobs::JobState, port : Option[Int], pgid : Option[Int], queued : Bool) -> station_jobs::JobRecord {
+    station_jobs::JobRecord::{
+      id: id,
+      session: session,
+      name: "n-" + id,
+      command: "echo " + id,
+      cwd: "/tmp",
+      port: port,
+      token: "tok-" + id,
+      state: state,
+      pgid: pgid,
+      start_time_ms: Some(1000L),
+      exit_code: None,
+      started_at: 1000L,
+      ended_at: None,
+      restarts: 0,
+      log_path: "/tmp/" + id + ".log",
+      watch: false,
+      queued: queued,
+      screen: false,
+      small: false,
+      ran_at: Some(1000L),
+      notices: [],
+      next_restart_at: None,
+      stop_deadline_at: None,
+    }
+  }
+  let stopping_live = mk("j-stopping", "s1", station_jobs::JobState::Stopping, None, Some(102), false)
+  let stopping_dead = mk("j-stopping-nopgid", "s1", station_jobs::JobState::Stopping, None, None, false)
+  let rows = build_jobs_up_rows([
+    mk("j-run", "s1", station_jobs::JobState::Running, None, Some(101), false),
+    mk("j-svc-exited", "s1", station_jobs::JobState::Exited, Some(8080), None, false),
+    mk("j-oneshot-exited", "s1", station_jobs::JobState::Exited, None, None, false),
+    stopping_live,
+    stopping_dead,
+    mk("j-svc-queued", "s1", station_jobs::JobState::Queued, Some(8081), None, false),
+    mk("remote_q1", "remote:ws:peer:s1", station_jobs::JobState::Queued, None, None, false),
+  ])
+  // Must include 5 rows (excludes j-oneshot-exited AND j-stopping-nopgid which normalizes to stopped),
+  // and must NOT mutate stopping_live in place!
+  sh_t_assert(rows.length() == 5, "expected 5 jobsUp rows, got " + rows.length().to_string())
+  sh_t_assert(job_state_to_str(stopping_live.state) == "stopping", "normalize_job_for_sessions_host must not mutate input record in place")
+  sh_t_assert(job_state_to_str(station_whole::normalize_job_for_sessions_host(stopping_dead).state) == "stopped", "stopping without pgid normalizes to stopped")
+
+  // 1. j-run: running with full metadata
+  sh_t_assert(sh_json_str(rows[0], "id") == "j-run" && sh_json_str(rows[0], "state") == "running" && sh_json_int(rows[0], "pgid") == 101 && sh_json_str(rows[0], "name") == "n-j-run", "running job row intact")
+  // 2. j-svc-exited: exited + port preserved for #jobs relaunch Pass 2
+  sh_t_assert(sh_json_str(rows[1], "id") == "j-svc-exited" && sh_json_str(rows[1], "state") == "exited" && sh_json_int(rows[1], "port") == 8080 && !sh_json_bool(rows[1], "queued"), "exited+port service exposed with port for Pass 2")
+  // 3. j-stopping: normalized to running so #jobs relaunch Pass 1 adopts/cleans it up instead of stranding
+  sh_t_assert(sh_json_str(rows[2], "id") == "j-stopping" && sh_json_str(rows[2], "state") == "running" && sh_json_int(rows[2], "pgid") == 102, "stopping normalized to running")
+  // 4. j-svc-queued: port service normalized to exited+port for Pass 2
+  sh_t_assert(sh_json_str(rows[3], "id") == "j-svc-queued" && sh_json_str(rows[3], "state") == "exited" && sh_json_int(rows[3], "port") == 8081, "queued port service normalized to exited+port")
+  // 5. remote_q1: queued remote task normalized to running + queued=true
+  sh_t_assert(sh_json_str(rows[4], "id") == "remote_q1" && sh_json_str(rows[4], "state") == "running" && sh_json_bool(rows[4], "queued"), "queued remote task normalized to running+queued")
+
+  // P2-1: end_hosted_job with bundle == None queues pending_job_exits; clear_pending_job_exit drops matching ID only.
+  let bridge = WholeSessionsHostBridge::new("/tmp/w4-r2-sh", "/", "linux", 200)
+  let jp1 = g5_hosted_job(false)
+  let jp2 = HostedJobProc::{
+    job_id: "job_keep",
+    ev_id: 2L,
+    pgid: 9002,
+    started_at_ms: 1000L,
+    log_path: "/tmp/keep.log",
+    child: station_sys::ChildProcess::{ handle: 0L, pid: 9002 },
+    piped: false,
+    stdout_eof: true,
+    stderr_eof: true,
+    exited: None,
+  }
+  bridge.job_procs_by_ev.set(jp1.ev_id, jp1)
+  bridge.job_procs_by_id.set(jp1.job_id, jp1)
+  bridge.job_procs_by_ev.set(jp2.ev_id, jp2)
+  bridge.job_procs_by_id.set(jp2.job_id, jp2)
+  let mut closed_count = 0
+  let close_stub = fn(_c : station_sys::ChildProcess) -> Bool {
+    closed_count = closed_count + 1
+    true
+  }
+  bridge.end_hosted_job_with(jp1, Some(0), 50L, close_stub)
+  bridge.end_hosted_job_with(jp2, Some(2), 75L, close_stub)
+  sh_t_assert(closed_count == 2, "end_hosted_job_with closed both child handles")
+  sh_t_assert(bridge.job_procs_by_id.length() == 0 && bridge.job_procs_by_ev.length() == 0, "end_hosted_job_with removed both procs from maps")
+  sh_t_assert(bridge.pending_job_exits.length() == 2, "end_hosted_job_with with bundle == None queued both exits")
+  sh_t_assert(bridge.clear_pending_job_exit(jp1.job_id) == 1, "clear_pending_job_exit removed stale exit for jp1")
+  sh_t_assert(bridge.pending_job_exits.length() == 1 && bridge.pending_job_exits[0].job_id == "job_keep", "only unrelated pending exit remains")
+  sh_t_assert(bridge.stop_job("job_keep") is Err(_), "stop_job returns Err when bundle == None")
+}

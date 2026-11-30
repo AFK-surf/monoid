@@ -423,6 +423,9 @@ pub struct WholeCore {
   pub mut started_at_ms : Int64
   pub mut ready : Bool
   pub mut shut_down : Bool
+  /// Whether `WholeCore` manages `JobManager` lifecycle (`adopt_active_jobs`, `poll_followed`,
+  /// `tick_stops`, `tick_restarts`). Set to `false` in `whole_daemon` where `#jobs` is sole owner.
+  pub mut manage_jobs : Bool
   pub mut on_read_only_handover_change : Option[(Bool) -> Unit]
   pending_job_notices : Array[(String, String)]
   job_notify_ready : Array[Bool]
@@ -719,6 +722,7 @@ pub fn WholeCore::init_pre_handover_with_deps(
     started_at_ms: clock_ms(),
     ready: false,
     shut_down: false,
+    manage_jobs: true,
     on_read_only_handover_change: None,
     pending_job_notices: [],
     job_notify_ready: [false],
@@ -957,6 +961,7 @@ pub fn WholeCore::init_pre_handover(
     started_at_ms: live_clock(),
     ready: false,
     shut_down: false,
+    manage_jobs: true,
     on_read_only_handover_change: None,
     pending_job_notices: pending_job_notices,
     job_notify_ready: job_notify_ready,
@@ -1159,6 +1164,7 @@ pub fn WholeCore::open_after_predecessor_gone(
   runners : Array[station_drivers::RunnerInfo] = [],
   wait_ms : Int = 5000,
   now_ms : Int64 = 0L,
+  adopt_jobs : Bool = true,
 ) -> Result[Unit, String] {
   self.agents.read_only_handover = self.api.read_only_handover
   let eff_now = if now_ms > 0L { now_ms } else { (self.clock_ms)() }
@@ -1203,29 +1209,42 @@ pub fn WholeCore::open_after_predecessor_gone(
       }
     }
   }
-  // Adopt persisted running jobs from SQLite.
-  match self.store.adopt_active_jobs(self.agents.jobs, eff_now) {
-    Ok(_) => ()
-    Err(e) => return Err(e)
+  // Adopt persisted running jobs from SQLite when `JobManager` owns job lifecycles (rig/tests).
+  // When `adopt_jobs == false` (whole daemon with `#jobs` as sole job runtime), hydrate catalog
+  // records passively without adopting, following, finalizing, signaling, or restarting them.
+  self.manage_jobs = adopt_jobs
+  if adopt_jobs {
+    match self.store.adopt_active_jobs(self.agents.jobs, eff_now) {
+      Ok(_) => ()
+      Err(e) => return Err(e)
+    }
+  } else {
+    match self.store.load_active_jobs(self.agents.jobs) {
+      Ok(_) => ()
+      Err(e) => return Err(e)
+    }
   }
-  // Adopt persisted remote rooms, mirrors, and incoming tasks (Node/MB and Pion formats)
-  // so Node -> Pion hot cutover preserves pre-cutover remote tasks, logs, and mirrors.
+  // Adopt persisted remote rooms and mirrors; only adopt incoming tasks into `RemoteManager`
+  // when `JobManager` owns job lifecycles (`adopt_jobs == true`). In whole mode (`adopt_jobs == false`),
+  // `#remote` + `#jobs` in `station_sessions_host` own incoming remote tasks exclusively.
   let _ = self.remote.adopt_existing(eff_now)
-  let _ = self.remote.adopt_incoming_tasks(
-    eff_now,
-    lookup_job=Some(fn(jid : String) -> Result[Option[(String, Option[Int], Option[Int64])], String] {
-      match self.store.require_open() {
-        Ok(st_db) => station_store::lookup_job_status(st_db.db, jid)
-        Err(e) => Err(e)
-      }
-    }),
-    lookup_job_started_at=Some(fn(jid : String) -> Option[Int64] {
-      match self.store.require_open() {
-        Ok(st_db) => station_store::lookup_job_started_at(st_db.db, jid)
-        Err(_) => None
-      }
-    }),
-  )
+  if adopt_jobs {
+    let _ = self.remote.adopt_incoming_tasks(
+      eff_now,
+      lookup_job=Some(fn(jid : String) -> Result[Option[(String, Option[Int], Option[Int64])], String] {
+        match self.store.require_open() {
+          Ok(st_db) => station_store::lookup_job_status(st_db.db, jid)
+          Err(e) => Err(e)
+        }
+      }),
+      lookup_job_started_at=Some(fn(jid : String) -> Option[Int64] {
+        match self.store.require_open() {
+          Ok(st_db) => station_store::lookup_job_started_at(st_db.db, jid)
+          Err(_) => None
+        }
+      }),
+    )
+  }
   // Load station-level `disabledRuntimes` from `<data_dir>/config.json`.
   let _ = self.reload_config()
   // Only after EVERY step succeeds do we lift the read-only handover, MCP readiness & Rig held barriers!
@@ -1575,10 +1594,12 @@ pub fn WholeCore::on_tick(self : WholeCore, now_ms : Int64) -> Unit {
   }
   let _ = self.api.events.flush_workload(eff_now)
   let _ = self.api.screens.prune_held(eff_now)
-  let _ = self.agents.jobs.poll_followed(eff_now)
-  let _ = self.agents.jobs.tick_stops(eff_now)
-  if self.agents.config.mcp_port > 0 {
-    let _ = self.agents.jobs.tick_restarts(eff_now)
+  if self.manage_jobs {
+    let _ = self.agents.jobs.poll_followed(eff_now)
+    let _ = self.agents.jobs.tick_stops(eff_now)
+    if self.agents.config.mcp_port > 0 {
+      let _ = self.agents.jobs.tick_restarts(eff_now)
+    }
   }
   if self.api.events.is_overview_dirty() || self.api.events.fire_overview_soon(eff_now) {
     let _ = self.api.events.flush_overviews(
