@@ -1462,16 +1462,17 @@ test "Windows view_paint_ahead_visible promotes layout-queued visible blocks in 
 }
 
 ///|
-test "Windows view_paint_ahead_visible skips fractional horizontal scroll subtrees to prevent wrong-phase fanout" {
+test "Windows view_paint_ahead_visible preserves exact phase across fractional horizontal scroll and ListRiding vertical scroll" {
   let look = { ..@view.words_plain, size: 15.3, line: 22.0, wrap: false }
   let h_scroll = @view.Scroll::across()
+  let v_scroll = @view.Scroll::list()
   let ping = @signals.signal(0)
-  let t = Tester::new(fn(_c) {  }, w=320.0, h=140.0, scale=2.0, platform=3)
+  let t = Tester::new(fn(_c) {  }, w=320.0, h=220.0, scale=2.0, platform=3)
   t.check_looks(false)
   set_view_app(fn(root) {
     root.box(fn(p) {
-      p.width(Is(Some(320.0))).height(Is(Some(140.0))) |> ignore
-      // Sibling ground changes on frame 2 to force `need_prescan == true` while horizontal scroll stays at 0.3px.
+      p.width(Is(Some(320.0))).height(Is(Some(220.0))) |> ignore
+      // Sibling ground changes on frame 2 to force `need_prescan == true` while scrolls stay active.
       p.box(fn(dot) {
         dot
         .width(Is(Some(10.0)))
@@ -1480,43 +1481,60 @@ test "Windows view_paint_ahead_visible skips fractional horizontal scroll subtre
         |> ignore
       })
       |> ignore
+      // Horizontal scroll (`Scroll::across`, uses `drawn_off`) at fractional 0.3px offset.
       p.box(fn(h) {
         h
         .width(Is(Some(300.0)))
-        .height(Is(Some(80.0)))
+        .height(Is(Some(60.0)))
         .scrolls(h_scroll, fn(held) {
           held.row(Is(true)) |> ignore
           held.box(fn(r) {
-            r.width(Is(Some(500.0))).shrink(Is(0.0)).words(Is("横向分组滚动非整像素偏移测试abcdefg"), look~) |> ignore
+            r.width(Is(Some(500.0))).shrink(Is(0.0)).words(Is("横向滚动非整像素偏移测试abcdefg"), look~) |> ignore
           })
           |> ignore
         })
-        // Disable edge fade so the scroll container genuinely enters ListRiding (`offsets=false`, GPU group offset).
-        .fades(Is((0.0, 0.0, 0.0, 0.0)))
+        |> ignore
+      })
+      |> ignore
+      // Vertical list scroll (`Scroll::list`, enters `ListRiding` GPU group with `offsets=false`).
+      p.box(fn(v) {
+        v
+        .width(Is(Some(300.0)))
+        .height(Is(Some(120.0)))
+        .clips(Is(true))
+        .scrolls(v_scroll, fn(held) {
+          held.box(fn(r) {
+            r.width(Is(Some(300.0))).shrink(Is(0.0)).words(Is("纵向分组列表预扫相位测试012345"), look~) |> ignore
+          })
+          |> ignore
+          held.box(fn(r) { r.height(Is(Some(240.0))).shrink(Is(0.0)) |> ignore }) |> ignore
+        })
         |> ignore
       })
       |> ignore
     })
     |> ignore
   })
-  // Scroll to a fractional device-pixel offset (0.3px at scale=2.0 -> 0.15pt) and draw frame 1.
+  // Scroll horizontal container to fractional 0.3px (0.15pt at scale=2.0) and vertical ListRiding to 12.3px, draw frame 1.
   h_scroll.put(0.3 / 2.0)
+  v_scroll.put(12.3 / 2.0)
   t.draw()
-  assert_true(!list_heads.is_empty(), msg="expected horizontal scroll container to enter ListRiding group")
+  assert_true(!list_heads.is_empty(), msg="expected vertical Scroll::list container to enter ListRiding group")
   // Frame 2: trigger a sibling redraw so `tree_changed == true` (runs `view_paint_ahead_visible`); must emit ZERO
-  // wrong-phase dispatches for the horizontally scrolled grouped subtree.
+  // wrong-phase dispatches for both the fractional horizontal scroll and the ListRiding vertical list.
   let asked : Array[Int] = []
   fake_ahead.val = Some(asked)
   let scans_before = paint_ahead_scans.val
   ping.set(1)
   t.draw()
-  assert_true(!list_heads.is_empty(), msg="expected horizontal scroll container to remain ListRiding on frame 2")
+  assert_true(!list_heads.is_empty(), msg="expected vertical Scroll::list container to remain ListRiding on frame 2")
   assert_eq(paint_ahead_scans.val, scans_before + 1, msg="expected prescan to run when sibling changed")
-  assert_eq(asked.length(), 0, msg="expected zero dispatches on frame 2 for fractional horizontal scroll, got \{asked.length()}")
-  // Positive control: integer device-pixel offset (2.0px -> 1.0pt) after glyphs_forget IS prewarmed by prescan.
+  assert_eq(asked.length(), 0, msg="expected zero dispatches on frame 2 for scrolled subtrees, got \{asked.length()}")
+  // Positive control: integer device-pixel offset after glyphs_forget IS prewarmed by prescan.
   glyphs_forget()
   asked.clear()
   h_scroll.put(1.0)
+  v_scroll.put(4.0)
   t.draw()
   fake_ahead.val = None
   let mut prio_n = 0
@@ -1525,5 +1543,5 @@ test "Windows view_paint_ahead_visible skips fractional horizontal scroll subtre
       prio_n = prio_n + 1
     }
   }
-  assert_true(prio_n >= 10, msg="expected integer-pixel horizontal scroll to be prewarmed by prescan, got \{prio_n}")
+  assert_true(prio_n >= 20, msg="expected integer-pixel scrolled subtrees to be prewarmed by prescan, got \{prio_n}")
 }
