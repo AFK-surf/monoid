@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [b47b57dae](https://github.com/AFK-surf/monoid/commit/b47b57daecd23b8779f398e07366ef55fcf774d1) docs(releases): 0.1.12189 stable notes (#9504) | 3.02 | 4.14 | 17.62 | 40.06 | 62.67 | 35.19 | 71.92 | 121.57 | 131.87 |
 | [a38630df0](https://github.com/AFK-surf/monoid/commit/a38630df00e03c62ae529002d85176367091ae4a) fix(station): let a Kiro session's effort be chose | 3.02 | 4.14 | 17.62 | 40.06 | 62.67 | 35.19 | 71.92 | 121.57 | 131.87 |
 | [c49ea2a01](https://github.com/AFK-surf/monoid/commit/c49ea2a01be02f57de97006645c5b462afa46603) perf(cloud): warm feedback fixes/releases on relea | 3.02 | 4.14 | 17.62 | 40.05 | 62.66 | 35.19 | 71.92 | 121.39 | 151.78 |
 | [f49382545](https://github.com/AFK-surf/monoid/commit/f49382545239e8c5c2b4855360497916efd1e57b) fix(ui): start an atlas frame on every drawn frame | 3.02 | 4.14 | 17.62 | 40.05 | 62.66 | 35.19 | 71.91 | 116 | 151.78 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [0d89768ef](https://github.com/AFK-surf/monoid/commit/0d89768efb6e7e72483f2c87604362c04130ca53) fix(station): pool X11 spare keycodes across text  | 3.02 | 4.13 | 17.57 | 39.98 | 62.51 | 35.1 | 71.81 | 115.71 | 147.4 |
 | [ad619dd55](https://github.com/AFK-surf/monoid/commit/ad619dd559e7a6fa9b5b0ae8fff2c8e2986b02ab) perf(ui): cull off-clip group instances in hosts a | 3.02 | 4.13 | 17.57 | 39.98 | 62.51 | 35.1 | 71.81 | 115.71 | 147.4 |
 | [304267fcb](https://github.com/AFK-surf/monoid/commit/304267fcb89be18b045a1551674bf02c9e1d1129) fix(connects): cache remote name lookups and degra | 3.02 | 4.13 | 17.57 | 39.97 | 62.5 | 35.1 | 71.79 | 115.71 | 147.4 |
-| [082179749](https://github.com/AFK-surf/monoid/commit/08217974967a8ede657b1128ec748f9fdd889716) fix(core-ts): drop forceExit in core-ts tests and  | 3.02 | 4.13 | 17.57 | 39.97 | 62.5 | 35.1 | 71.79 | 115.71 | 147.4 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [b47b57dae](https://github.com/AFK-surf/monoid/commit/b47b57daecd23b8779f398e07366ef55fcf774d1) docs(releases): 0.1.12189 stable notes (#9504) | 0.61 | 0.79 | 3.08 | 4.12 | 7.65 | 2.27 | 6.42 | 59 |
 | [a38630df0](https://github.com/AFK-surf/monoid/commit/a38630df00e03c62ae529002d85176367091ae4a) fix(station): let a Kiro session's effort be chose | 0.61 | 0.79 | 3.08 | 4.12 | 7.65 | 2.27 | 6.42 | 59.07 |
 | [c49ea2a01](https://github.com/AFK-surf/monoid/commit/c49ea2a01be02f57de97006645c5b462afa46603) perf(cloud): warm feedback fixes/releases on relea | 0.61 | 0.79 | 3.08 | 4.12 | 7.65 | 2.27 | 6.42 | 58.95 |
 | [f49382545](https://github.com/AFK-surf/monoid/commit/f49382545239e8c5c2b4855360497916efd1e57b) fix(ui): start an atlas frame on every drawn frame | 0.61 | 0.79 | 3.08 | 4.12 | 7.65 | 2.27 | 6.42 | 58.56 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [0d89768ef](https://github.com/AFK-surf/monoid/commit/0d89768efb6e7e72483f2c87604362c04130ca53) fix(station): pool X11 spare keycodes across text  | 0.6 | 0.79 | 3.08 | 4.12 | 7.65 | 2.27 | 6.41 | 59.02 |
 | [ad619dd55](https://github.com/AFK-surf/monoid/commit/ad619dd559e7a6fa9b5b0ae8fff2c8e2986b02ab) perf(ui): cull off-clip group instances in hosts a | 0.6 | 0.79 | 3.08 | 4.12 | 7.65 | 2.27 | 6.41 | 58.95 |
 | [304267fcb](https://github.com/AFK-surf/monoid/commit/304267fcb89be18b045a1551674bf02c9e1d1129) fix(connects): cache remote name lookups and degra | 0.6 | 0.79 | 3.08 | 4.11 | 7.64 | 2.27 | 6.41 | 58.95 |
-| [082179749](https://github.com/AFK-surf/monoid/commit/08217974967a8ede657b1128ec748f9fdd889716) fix(core-ts): drop forceExit in core-ts tests and  | 0.6 | 0.79 | 3.08 | 4.11 | 7.64 | 2.27 | 6.41 | 59.18 |
