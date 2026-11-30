@@ -1461,44 +1461,6 @@ describe("the accounts routes", { concurrency: true }, () => {
     await t.close();
   });
 
-  test("what a profile can decide with is probed once for its key, not on every check or start", async () => {
-    let probes = 0;
-    let state = "ok";
-    const discover: AccountsDeps["discover"] = async (profile, check) => {
-      probes++;
-      if (check.state === "failed") return { state: "unavailable", detail: "", reason: "signed_out", model: null, provider: null, models: [], fingerprint: fingerprint(profile) };
-      return { state: "ready", detail: "", reason: "found", model: "deepseek-v4-flash", provider: "chat_logprobs", models: ["deepseek-v4-flash"], fingerprint: fingerprint(profile) };
-    };
-    const check: AccountsDeps["check"] = async () => ({ state, detail: "fake", models: [], checkedAt: Date.now() });
-    const store = Store.open(":memory:", null);
-    const t = await rig({ store, discover, check });
-    try {
-      await t.accounts.check("cc");
-      await t.accounts.check("cc");
-      assert.equal(probes, 1, "checked again with the same key: the models found are kept");
-      assert.equal(t.view("cc")!.check.decision.state, "ready");
-      assert.equal((await t.call("POST", "/automatic-decisions/refresh"))[0], 200);
-      assert.equal(probes, 3, "a manager asking probes every profile again");
-      state = "failed";
-      await t.accounts.check("cc");
-      assert.equal(t.view("cc")!.check.decision.reason, "signed_out");
-      state = "ok";
-      await t.accounts.check("cc");
-      assert.equal(t.view("cc")!.check.decision.state, "ready", "working again: probed again");
-      const before = probes;
-      await t.close();
-      // Started again on the same data: what the last run found stands.
-      const again = await rig({ data: t.data, store, discover, check });
-      try {
-        await again.accounts.check("cc");
-        assert.equal(probes, before, "a start does not probe again");
-        await again.call("PUT", "/profiles/cc", { models: ["other"] });
-        await again.accounts.check("cc");
-        assert.equal(probes, before + 1, "an edited profile is probed again");
-      } finally { await again.close(); }
-    } finally { await t.close(); }
-  });
-
   test("a review request reports when its rule was turned off while old checks were being prepared", async () => {
     const entered = Promise.withResolvers<void>(), ready = Promise.withResolvers<number | null>();
     const t = await rig({ review: () => { entered.resolve(); return ready.promise; } });
@@ -2576,6 +2538,61 @@ test("sharedAdded checks newly borrowed keyed and subscription profiles without 
     assert.deepEqual(t.accounts.health("bv").check?.models, ["gemini-4-neon", "gemini-4-pro"]);
     assert.equal(lendCalls, 0);
   } finally {
+    await t.close();
+  }
+});
+
+test("what a profile can decide with is probed once for its key, not on every check or start", async () => {
+  let probes = 0;
+  let checked: { state: string; models: string[] | null } = { state: "ok", models: ["deepseek-v4-flash", "deepseek-v4-pro"] };
+  const discover: AccountsDeps["discover"] = async (profile, check) => {
+    probes++;
+    if (check.state === "failed") return { state: "unavailable", detail: "", reason: "signed_out", model: null, provider: null, models: [], fingerprint: fingerprint(profile) };
+    return { state: "ready", detail: "", reason: "found", model: "deepseek-v4-flash", provider: "chat_logprobs", models: ["deepseek-v4-flash"], fingerprint: fingerprint(profile) };
+  };
+  const check: AccountsDeps["check"] = async () => ({ state: checked.state, detail: "fake", models: checked.models === null ? null : [...checked.models], checkedAt: Date.now() });
+  const store = Store.open(":memory:", null);
+  const t = await rig({ store, discover, check });
+  let again: Awaited<ReturnType<typeof rig>> | undefined;
+  try {
+    await t.accounts.check("cc");
+    await t.accounts.check("cc");
+    assert.equal(probes, 1, "checked again with the same key: what was found is kept");
+    assert.equal(t.view("cc")!.check.decision.state, "ready");
+    checked = { state: "ok", models: null };
+    await t.accounts.check("cc");
+    assert.equal(probes, 1, "a list not read this time keeps it");
+    checked = { state: "ok", models: ["deepseek-v4-pro"] };
+    await t.accounts.check("cc");
+    assert.equal(probes, 2, "the provider lists other models: probed again");
+    assert.equal((await t.call("POST", "/automatic-decisions/refresh"))[0], 200);
+    assert.equal(probes, 4, "a manager asking probes every profile again");
+    checked = { state: "failed", models: null };
+    await t.accounts.check("cc");
+    assert.equal(probes, 5);
+    assert.equal(t.view("cc")!.check.decision.reason, "signed_out");
+    checked = { state: "ok", models: ["deepseek-v4-pro"] };
+    await t.accounts.check("cc");
+    assert.equal(probes, 6, "working again: probed again");
+    assert.equal(t.view("cc")!.check.decision.state, "ready");
+    // One kept from before `reason` (a sign-out's, maybe) is found again once.
+    const old = store.profileStatus().get("cc")!.check as any;
+    const { reason: _reason, ...noReason } = old.decision;
+    store.setProfileCheck("cc", { ...old, decision: noReason });
+    await t.close();
+    // Started again on the same data: what the last run found stands.
+    again = await rig({ data: t.data, store, discover, check });
+    await again.accounts.check("cc");
+    assert.equal(probes, 7, "one from before reason is probed again");
+    await again.accounts.check("cc");
+    assert.equal(probes, 7, "a start, and checks after it, do not probe again");
+    // An edited profile is checked by the route in the background, and probed again there once.
+    await again.call("PUT", "/profiles/cc", { models: ["other"] });
+    await until(() => probes === 8 && again!.view("cc")?.check?.decision?.state === "ready", "the edited profile probed again and kept");
+    await again.accounts.check("cc");
+    assert.equal(probes, 8);
+  } finally {
+    await again?.close();
     await t.close();
   }
 });
