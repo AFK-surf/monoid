@@ -45,6 +45,7 @@ on:
       - "scripts/mesh-base.ts"
       - "scripts/ci-timeouts.py"
       - ".github/workflows/pion-station-main.yml"
+      - ".github/actions/pion-cas/**"
   schedule:
     - cron: "17 4 * * *"
   workflow_dispatch:
@@ -65,7 +66,10 @@ jobs:
       shell_missing: ${{ steps.shell-check.outputs.missing }}
     steps:
       - name: Record job start time
-        run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
+        run: |
+          now=$(date +%s)
+          echo "JOB_START_EPOCH=$now" >> "$GITHUB_ENV"
+          echo "JOB_END=$(( now + 3 * 60 - 5 ))" >> "$GITHUB_ENV"
 
       - uses: actions/checkout@v5
       - uses: ./.github/actions/node
@@ -103,6 +107,11 @@ jobs:
           path: ~/.cache/pion-station-toolchain
           key: pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN') }}
 
+      - id: pion-cas
+        name: Restore Pion CAS & git checkouts
+        uses: ./.github/actions/pion-cas
+        with: { slot: main-unit-linux-x64 }
+
       - name: Configure git credentials for private AFK-surf/pion-packages
         env:
           PION_TOKEN: ${{ secrets.PION_TOKEN }}
@@ -129,6 +138,12 @@ jobs:
           "$PIONC" fmt --check pion/station-main
           "$PIONC" check --json pion/station-main
           "$PIONC" test --json pion/station-main
+
+      - name: Save Pion CAS & git checkouts
+        if: always() && !cancelled()
+        uses: ./.github/actions/pion-cas
+        timeout-minutes: 1
+        with: { mode: save, slot: main-unit-linux-x64, key: "${{ steps.pion-cas.outputs.key }}", hit: "${{ steps.pion-cas.outputs.hit }}" }
 
       - name: Warn if job exceeded 60s budget
         if: always()
@@ -398,6 +413,11 @@ jobs:
           key: pion-station-zig-sysroot-v1-linux-x64-0.16.0
           restore-keys: pion-station-zig-sysroot-v1-linux-x64-0.16.0-
 
+      - id: pion-cas
+        name: Restore Pion CAS & git checkouts (linux-x64)
+        uses: ./.github/actions/pion-cas
+        with: { slot: station-pion-linux-x64 }
+
       - name: Configure git credentials for private AFK-surf/pion-packages
         env:
           PION_TOKEN: ${{ secrets.PION_TOKEN }}
@@ -526,6 +546,12 @@ jobs:
           set -e
           test "$rc" -eq 2
 
+      - name: Save Pion CAS & git checkouts (linux-x64)
+        if: always() && !cancelled()
+        uses: ./.github/actions/pion-cas
+        timeout-minutes: 1
+        with: { mode: save, slot: station-pion-linux-x64, key: "${{ steps.pion-cas.outputs.key }}", hit: "${{ steps.pion-cas.outputs.hit }}" }
+
       - id: zig-save-budget
         if: always() && !cancelled() && steps.zig-cache.outputs.cache-hit != 'true'
         run: |
@@ -597,6 +623,11 @@ jobs:
           path: ~/.cache/zig
           key: pion-station-main-zig-sysroot-v1-linux-arm64-0.16.0
           restore-keys: pion-station-main-zig-sysroot-v1-linux-arm64-0.16.0-
+
+      - id: pion-cas
+        name: Restore Pion CAS & git checkouts (linux-arm64)
+        uses: ./.github/actions/pion-cas
+        with: { slot: station-pion-linux-arm64 }
 
       - name: Configure git credentials for private AFK-surf/pion-packages
         env:
@@ -693,6 +724,12 @@ jobs:
           ls -lh "$BIN"
           file "$BIN" | grep -E 'ELF 64-bit.*ARM aarch64'
 
+      - name: Save Pion CAS & git checkouts (linux-arm64)
+        if: always() && !cancelled()
+        uses: ./.github/actions/pion-cas
+        timeout-minutes: 1
+        with: { mode: save, slot: station-pion-linux-arm64, key: "${{ steps.pion-cas.outputs.key }}", hit: "${{ steps.pion-cas.outputs.hit }}" }
+
       - id: zig-save-budget
         if: always() && !cancelled() && steps.zig-cache.outputs.cache-hit != 'true'
         run: |
@@ -764,6 +801,11 @@ jobs:
           path: ~/.cache/zig
           key: pion-station-main-zig-sysroot-v1-win32-x64-0.16.0
           restore-keys: pion-station-main-zig-sysroot-v1-win32-x64-0.16.0-
+
+      - id: pion-cas
+        name: Restore Pion CAS & git checkouts (win32-x64)
+        uses: ./.github/actions/pion-cas
+        with: { slot: station-pion-win32-x64 }
 
       - name: Configure git credentials for private AFK-surf/pion-packages
         env:
@@ -859,6 +901,12 @@ jobs:
           bash scripts/with-timeout.sh @$((JOB_END - 15)) env PION_REQUIRE_PINNED=1 ZIG_LOCAL_CACHE_DIR="$RUNNER_TEMP/zig-local" bash pion/station-main/scripts/build.sh win32-x64 "$BIN"
           ls -lh "$BIN"
           file "$BIN" | grep -E 'PE32\+ executable.*x86-64'
+
+      - name: Save Pion CAS & git checkouts (win32-x64)
+        if: always() && !cancelled()
+        uses: ./.github/actions/pion-cas
+        timeout-minutes: 1
+        with: { mode: save, slot: station-pion-win32-x64, key: "${{ steps.pion-cas.outputs.key }}", hit: "${{ steps.pion-cas.outputs.hit }}" }
 
       - id: zig-save-budget
         if: always() && !cancelled() && steps.zig-cache.outputs.cache-hit != 'true'

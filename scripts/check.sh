@@ -382,6 +382,10 @@ if part ts; then
   if touches '^scripts/gate-rerun-check'; then
     step "CI gate: a rerun only before work or after infrastructure failure" node --test scripts/gate-rerun-check.test.mjs
   fi
+  # The Pion station's closed loop (G3) a merge check where what it runs changed, and pionc's CAS kept job by job.
+  if touches '^scripts/(check|plan)\.sh$|^test/g3-gate-plan\.test\.ts$|^\.github/workflows/(pipeline|pion-station-main)\.yml$|^\.github/actions/pion-cas/'; then
+    step "CI: G3 in gate, pionc's CAS by job" node --test test/g3-gate-plan.test.ts
+  fi
   # A prebuilt native part's download: asked again after a 5xx or a broken connection, never after a 404.
   if touches '^scripts/native(\.ts|-download-test\.mjs)$'; then
     step "natives: a download asked again after a 5xx" node scripts/native-download-test.mjs
@@ -858,6 +862,18 @@ if [ $full = 1 ]; then
     # (STILLFAIL_NODE_TEST_JOBS: that many files at a time rather than Node's own count)
     # shellcheck disable=SC2016 # the command's own variables, expanded by its shell
     remembered "tests: station${slice:+ $slice}" "station shared client/i18n client/shell libs/mesh-transport vendor rules/js pion/rules/js rules/src rules/moon.mod libs/base/src libs/base/moon.mod libs/ui/src/effect scripts/native.ts scripts/station-slice.sh pion/station pion/base/packages/base_codec client/Cargo.toml client/Cargo.lock" after station env STATION_SLICE="$slice" STATION_NATIVES="$station_natives" sh -c 'cd station && files=$(sh ../scripts/station-slice.sh "${STATION_SLICE:-0/1}") && [ -n "$files" ] && node ../scripts/native.ts run $STATION_NATIVES -- node ./test/run-files.mjs $files'
+  fi
+  # The full Pion station's real-process closed loop (G3, station/side/pion-station-sessions-host-e2e.test.ts): the
+  # prebuilt stillfail-station-pion with STILLFAIL_PION_SESSIONS_HOST=1 (said here too, whatever its default) running
+  # a real `stillfail-pion --sessions` worker and real stillfail-runner turns, a handover and a fail-stop, in seconds
+  # (each test held to 15). Part station: CI's check-base, in gate.needs, runs it on every branch where what it runs
+  # changed (g3_paths; the binaries come from this run's natives jobs when their keys changed, plan.sh's station).
+  g3_paths='^pion/station-main/|^pion/station/(TOOLCHAIN$|pion\.(toml|lock)$|scripts/|packages/)|^pion/rules/packages/|^pion/base/packages/base_codec/|^station/side/pion-station-sessions-host-e2e\.test\.ts$|^station/native/(runner|mesh)/|^station/src/mesh/endpoint\.ts$|^station/test/(setup-env\.mjs|left-running\.ts|pion-pinned\.ts|sessions-host-ops\.json)$|^client/shell/|^client/Cargo\.(toml|lock)$|^libs/mesh-transport/|^client/i18n/(catalog/[^/]+/station\.json|brand\.ts)$|^vendor/|^scripts/(native\.ts|check\.sh)$'
+  g3_paths_but='^pion/.*(_test\.(pion|c)|/(README|AGENTS|CLAUDE)\.md)$'
+  case "$(uname -s)-$(uname -m)" in Darwin-arm64|Linux-x86_64) g3_host=1 ;; *) g3_host="" ;; esac
+  if part station && [ -n "$g3_host" ] && touches_but "$g3_paths" "$g3_paths_but"; then
+    prep station deps station
+    remembered "tests: Pion station sessions host (G3)" "pion/station-main pion/station pion/rules/packages pion/base/packages/base_codec station/side/pion-station-sessions-host-e2e.test.ts station/native/runner station/native/mesh station/src/mesh/endpoint.ts station/test/setup-env.mjs station/test/left-running.ts station/test/pion-pinned.ts station/test/sessions-host-ops.json client/shell client/Cargo.toml client/Cargo.lock libs/mesh-transport client/i18n vendor scripts/native.ts" after station sh -c 'cd station && STILLFAIL_PION_SESSIONS_HOST=1 node ../scripts/native.ts run mesh runner pion-reader station-pion -- node --disable-warning=ExperimentalWarning --import ./test/setup-env.mjs --test --test-timeout=15000 side/pion-station-sessions-host-e2e.test.ts'
   fi
   # The usage stream exercises the real station reader and the client together. Keep it out of either side's own
   # typecheck and prepare both sides before checking and running it, including on a fresh checkout.
