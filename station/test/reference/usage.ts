@@ -18,7 +18,7 @@ import { HISTORY_AFTER, HISTORY_DAYS, HISTORY_SCOPES, HISTORY_TOTAL, hasUsage15m
 import { shownTitleOf } from "./views.ts";
 import { profileRuntimes } from "../../src/agents/profiles.ts";
 import { log } from "../../src/ops/log.ts";
-import { key as modelKey, splitAgyTier } from "../../../client/core-ts/src/shapes/model.ts";
+import { key as modelKey, splitAgyTier } from "../../../client/core-ts/src/shapes/model-key.ts";
 import { STILLFAIL_CONNECT } from "../../src/store/rows.ts";
 import { PRICES, price, cost } from "../../src/read/usage.ts";
 
@@ -43,7 +43,7 @@ export function priceTable(lang: Lang, models: (string | null)[] = []): Json {
   };
 }
 
-/// What a model is, however it is spelled (the core's, client/core-ts/src/shapes/model.ts `key`).
+/// What a model is, however it is spelled (the core's, client/core-ts/src/shapes/model-key.ts `key`).
 
 /// Usage::summary: every day's calls from `from` until `to`, by thread, person, profile and model (UsageRow).
 function summary(s: Store, from: bigint, to: bigint, utcOffsetMin: bigint, viewer: InWorkspace | null): Json[] {
