@@ -721,3 +721,147 @@ test "用量 · 实时输出速度: live row count changes at the page foot neve
     assert_true((rates_y - rates_y0).abs() < 0.01, msg="n=\{n}: live rates top shifted from \{rates_y0} to \{rates_y}")
   }
 }
+
+///|
+test "用量 · 并行与整机资源: selecting an unreported/offline station keeps the card and filter chip mounted so the user can dismiss it" {
+  usage_reset()
+  let empty_sum = fn(title : String, top : Double, top_lbl : String, mid_lbl : String) -> Json {
+    {
+      "title": Json::string(title),
+      "peakLabel": "峰值",
+      "peakValue": "—",
+      "avgLabel": "平均",
+      "avgValue": "—",
+      "top": Json::number(top),
+      "topLabel": Json::string(top_lbl),
+      "midLabel": Json::string(mid_lbl),
+      "zeroLabel": "0",
+      "empty": Json::boolean(true),
+    }
+  }
+  let ash_row : Json = {
+    "id": "ws/ash",
+    "name": "Ash",
+    "online": Json::boolean(false),
+    "reported": Json::boolean(false),
+    "peakText": "—",
+    "cpuText": "—",
+    "cpuWarn": Json::boolean(false),
+    "memText": "—",
+    "memWarn": Json::boolean(false),
+  }
+  let ash_wl : Json = {
+    "title": "并行与整机资源",
+    "station": "ws/ash",
+    "stationName": "Ash",
+    "empty": Json::boolean(false),
+    "reading": Json::boolean(false),
+    "concurrent": empty_sum("并行任务", 1000.0, "1", "0.5"),
+    "cpu": empty_sum("整机 CPU", 4000.0, "4 核", "2 核"),
+    "memory": empty_sum("整机内存", 16777216.0, "16 GB", "8 GB"),
+    "series": ["Agent", "后台任务", "跨站任务"],
+    "buckets": [
+      { "at": 1790812800000.0, "label": "今天 00:00–02:00", "tick": "今天", "agent": 0.0, "job": 0.0, "task": 0.0 },
+    ],
+    "stations": [
+      {
+        "id": "ws/willow",
+        "name": "Willow",
+        "online": Json::boolean(true),
+        "reported": Json::boolean(true),
+        "peakText": "峰值 8",
+        "cpuText": "10.2 / 24 核",
+        "cpuWarn": Json::boolean(false),
+        "memText": "62.4 GB / 128 GB",
+        "memWarn": Json::boolean(false),
+      },
+      ash_row,
+    ],
+    "notes": ["并行数按留存会话与任务记录还原，CPU 与内存为设备整机读数"],
+  }
+  let t = setting_tester(Usage, 1280.0, platform=0, h=2800.0, over=fn(base) {
+    {
+      ..base,
+      topic_read: fn(name, params) {
+        if name == "usageWorkload" {
+          let st = match params.get("station") {
+            Some(String(s)) => s
+            _ => ""
+          }
+          if st == "ws/ash" {
+            { value: Some(ash_wl), error: None, version: 2 }
+          } else {
+            let snap = base.topic(name, params).get().snapshot()
+            let patched = match snap.value {
+              Some(Object(m)) => {
+                let copy = m.copy()
+                let sts = match m.get("stations") {
+                  Some(Array(arr)) => {
+                    let a = arr.copy()
+                    a.push(ash_row)
+                    a
+                  }
+                  _ => [ash_row]
+                }
+                copy["stations"] = Json::array(sts)
+                Some(Json::object(copy))
+              }
+              other => other
+            }
+            { ..snap, value: patched }
+          }
+        } else {
+          base.topic(name, params).get().snapshot()
+        }
+      },
+    }
+  })
+  t.run_for(@ui.move_most_ms)
+  let ash_label = @sf.t("web-main.usage.only", args=[("name", "Ash")]) + " —"
+  let off_ash = @sf.t("web-main.usage.onlyOff", args=[("name", "Ash")])
+  t.click(Button, label=ash_label)
+  t.run_for(@ui.move_most_ms)
+  assert_eq(usage_pick.station.get(), "ws/ash")
+  assert_true(t.find("并行与整机资源") is Some(_), msg="card must remain mounted for unreported single station")
+  assert_true(t.query(Button, label=off_ash) is Some(_), msg="dismiss chip must remain reachable")
+  t.click(Button, label=off_ash)
+  t.run_for(@ui.move_most_ms)
+  assert_eq(usage_pick.station.get(), "")
+
+  // 3-digit multi-station Y-axis scale (`300 GB`) on 390pt touch (`platform=2`) must never truncate to `300…`.
+  usage_reset()
+  let tn = setting_tester(Usage, 390.0, platform=2, h=2800.0, over=fn(base) {
+    {
+      ..base,
+      topic_read: fn(name, params) {
+        let snap = base.topic(name, params).get().snapshot()
+        if name != "usageWorkload" {
+          return snap
+        }
+        let patched = match snap.value {
+          Some(Object(m)) => {
+            let copy = m.copy()
+            match m.get("memory") {
+              Some(Object(mm)) => {
+                let mc = mm.copy()
+                mc["top"] = Json::number(314572800.0)
+                mc["topLabel"] = "300 GB"
+                mc["midLabel"] = "150 GB"
+                copy["memory"] = Json::object(mc)
+              }
+              _ => ()
+            }
+            Some(Json::object(copy))
+          }
+          other => other
+        }
+        { ..snap, value: patched }
+      },
+    }
+  })
+  tn.run_for(@ui.move_most_ms)
+  assert_true(
+    tn.drawn_words_found().iter().any(fn(d) { d.3 == "300 GB" }),
+    msg="390pt touch scale column must fit '300 GB' without ellipsis truncation",
+  )
+}

@@ -149,6 +149,7 @@ jobs:
       MBUI_CACHE: ${{ github.workspace }}/.ci/release
       MBC_STORE: ${{ github.workspace }}/.ci/mbc-store
       HBC_CACHE: ${{ github.workspace }}/.ci/hbc
+      HBC_CACHE_KEEP: '3'
     steps:
       # (when the job is cut, its timeout-minutes above, for its build's own limit to the second (scripts/with-timeout.sh))
       # (less the 1-5 s of "Set up job" before it, as windows')
@@ -505,6 +506,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       MBC_STORE: ${{ github.workspace }}/.ci/mbc-store
       HBC_CACHE: ${{ github.workspace }}/.ci/hbc
+      HBC_CACHE_KEEP: '3'
       DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
       # (the shell's cargo build in the checkout, as mac-app.sh's is, for the cache below)
       CARGO_TARGET_DIR: ${{ github.workspace }}/apps/mbui/out/core-target
@@ -907,6 +909,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       MSYS: winsymlinks:nativestrict
       HBC_CACHE: ${{ github.workspace }}/.ci/hbc
+      HBC_CACHE_KEEP: '3'
       # the units kept for the next push (MBC_STORE, beside the app's build cache, which is main's alone): main's (m-)
       # and a branch's own (b-), saved however the build ended, as the Linux jobs' are (below)
       MBC_STORE: ${{ github.workspace }}/.ci/mbc-store
@@ -1447,7 +1450,7 @@ jobs:
         with:
           path: .ci/mbc-store
           key: ${{ env.STORE_KEY }}
-      # main's core.hbc kept (HBC_CACHE: the newest 8, beside the put and the e2e flow, and after mbc-store when a
+      # main's core.hbc kept (HBC_CACHE: the newest 3 in CI via HBC_CACHE_KEEP=3, beside the put and the e2e flow, and after mbc-store when a
       # build was cut short so the next push finds core.hbc kept and skips pnpm + Hermes instead of rebuilding both:
       # 44100344729, 44101911655, 44108899153, 2026-11-17)
       - if: always() && !cancelled() && github.ref == 'refs/heads/main' && env.HBC_KEY != '' && env.HBC_KEY != steps.hbc.outputs.cache-matched-key

@@ -500,6 +500,47 @@ pub fn HostWorkloadAccumulator::has_pending(self : HostWorkloadAccumulator) -> B
   self.cpu_buf.length() > 0 || self.mem_buf.length() > 0
 }
 
+pub fn HostWorkloadAccumulator::has_cpu_baseline(self : HostWorkloadAccumulator, at_ms : Int64) -> Bool {
+  match self.prev_cpu {
+    Some(p) => at_ms - p.at_ms <= HOST_MAX_GAP_MS
+    None => false
+  }
+}
+
+pub fn HostWorkloadAccumulator::has_baseline(self : HostWorkloadAccumulator, at_ms : Int64) -> Bool {
+  let mem_ok = match self.held_mem {
+    Some(hm) => at_ms - hm.sampled_at <= 1200000L
+    None => false
+  }
+  self.has_cpu_baseline(at_ms) && mem_ok
+}
+
+pub fn HostWorkloadAccumulator::take_pending_in_memory(
+  self : HostWorkloadAccumulator,
+  now_ms : Int64,
+) -> (Array[CpuSegment], Array[MemSegment], Bool) {
+  let cur_q = floor_quarter(now_ms)
+  let quarter_changed = match self.last_flushed_quarter {
+    Some(lq) => cur_q != lq
+    None => false
+  }
+  let cpus : Array[CpuSegment] = []
+  for i in 0..<self.cpu_buf.length() {
+    cpus.push(self.cpu_buf[i])
+  }
+  let mems : Array[MemSegment] = []
+  for i in 0..<self.mem_buf.length() {
+    mems.push(self.mem_buf[i])
+  }
+  self.cpu_buf.clear()
+  self.mem_buf.clear()
+  if cpus.length() > 0 || mems.length() > 0 {
+    self.last_flush_at = now_ms
+  }
+  self.last_flushed_quarter = Some(cur_q)
+  (cpus, mems, quarter_changed)
+}
+
 pub fn HostWorkloadAccumulator::drain_to(
   self : HostWorkloadAccumulator,
   db : sql_db::Db,

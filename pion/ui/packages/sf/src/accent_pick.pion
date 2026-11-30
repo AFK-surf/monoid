@@ -5,8 +5,8 @@
 // toolchain_lock: db399b6d5cf7ba80aa72152a0a8203dac306fba9fbf259e8c86942ceb353bc26
 // source_commit: 6ef00a71b63a0221bab1d9b77220477597aca57e
 // api_map_sha256: none
-// recipes_sha256: 8b2f1dddf765244a1580de51236f5103213c13de9395b80839e1755c882f4295
-// abi-sha256: ffc0c2fb113a9c8d2419f5c98adf76aee31a49d037d24f931516fe8b39683012
+// recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
+// abi-sha256: 017c497e9cbb436c37052dc9691700691f1556d4a495ffdc51400e42a5fdf913
 
 import "dmath"
 import "glass"
@@ -63,12 +63,12 @@ pub fn accent_pick_node(parent : view::View, names : () -> Array[String], rainbo
     }
     // (narrow, a section's own: in from the page's edge as far as its heading's words, as its note is)
     let start = if look_node(col) is .Narrow { accent_narrow_in } else { 0.0 }
-    col.gap(.Is(accent_column_gap), loc="libs/ui/src/controls/accent_pick.mbt:57:9").padding(.Is((start, 0.0, 0.0, 0.0)), loc="libs/ui/src/controls/accent_pick.mbt:57:36") |> ignore
+    col.gap(.Is(accent_column_gap), loc="ui/src/controls/accent_pick.mbt:57:9").padding(.Is((start, 0.0, 0.0, 0.0)), loc="ui/src/controls/accent_pick.mbt:57:36") |> ignore
     headless::radio_group(col, fn() { "" }, chosen, choose, selected=true, fn(row, rg) {
       row
-      .row(.Is(true), loc="libs/ui/src/controls/accent_pick.mbt:60:8")
-      .gap(.Is(8.0), loc="libs/ui/src/controls/accent_pick.mbt:61:8")
-      .lines_up(.Is(Some(.Middle)), loc="libs/ui/src/controls/accent_pick.mbt:62:8")
+      .row(.Is(true), loc="ui/src/controls/accent_pick.mbt:60:8")
+      .gap(.Is(8.0), loc="ui/src/controls/accent_pick.mbt:61:8")
+      .lines_up(.Is(Some(.Middle)), loc="ui/src/controls/accent_pick.mbt:62:8")
       |> ignore
       let a_dot = fn(key : () -> String, ink : () -> Option[Int64], name : () -> String, wheel : Bool) {
         rg.item(row, key, name, fn(d, item) {
@@ -126,9 +126,9 @@ pub fn accent_pick_node(parent : view::View, names : () -> Array[String], rainbo
             })
             Option::None => ()
           }
-          d.show(on, fn(c) { icon_node(c, "check", mark, .Is(0xFFFFFFFFL), loc="libs/ui/src/controls/accent_pick.mbt:120:30") |> ignore })
+          d.show(on, fn(c) { icon_node(c, "check", mark, .Is(0xFFFFFFFFL), loc="ui/src/controls/accent_pick.mbt:120:30") |> ignore })
           d.show(fn() { !wheel && !on() && ink() is Option::None }, fn(c) {
-            icon_node(c, "plus", mark, .By(fn() { theme().p.muted }), loc="libs/ui/src/controls/accent_pick.mbt:122:13") |> ignore
+            icon_node(c, "plus", mark, .By(fn() { theme().p.muted }), loc="ui/src/controls/accent_pick.mbt:122:13") |> ignore
           })
         })
         |> ignore
@@ -139,16 +139,16 @@ pub fn accent_pick_node(parent : view::View, names : () -> Array[String], rainbo
       }
       a_dot(fn() { rainbow_accent_key }, fn() { Option::None }, rainbow, true)
       a_dot(fn() { "custom:" + own().unwrap_or(custom_hue_kept.v).to_string() }, fn() { mbt_compat::opt_map(own(), fn(h) { ink_of(custom_tone(h)) }) }, custom, false)
-    }, loc="libs/ui/src/controls/accent_pick.mbt:58:5")
+    }, loc="ui/src/controls/accent_pick.mbt:58:5")
     |> ignore
     // 自定义's hues, as wide as the dots
     col.show(fn() { own() is Some(_) }, fn(s) {
       hue_slider_node(s, fn() { own().unwrap_or(custom_hue_kept.v) }, hue, fn(h) {
         custom_hue_kept.v = h
         choose("custom:" + h.to_string())
-      }, loc="libs/ui/src/controls/accent_pick.mbt:142:7")
-    }, loc="libs/ui/src/controls/accent_pick.mbt:141:9")
-  }, loc="libs/ui/src/controls/accent_pick.mbt:42:10")
+      }, loc="ui/src/controls/accent_pick.mbt:142:7")
+    }, loc="ui/src/controls/accent_pick.mbt:141:9")
+  }, loc="ui/src/controls/accent_pick.mbt:42:10")
   |> ignore
 }
 
@@ -210,9 +210,9 @@ fn hue_slider_node(parent : view::View, now : () -> Int, label : () -> String, s
       }
     })
     s
-    .width(.By(fn() { Some(wide()) }), loc="libs/ui/src/controls/accent_pick.mbt:231:8")
-    .height(.Is(Some(hue_slider_h)), loc="libs/ui/src/controls/accent_pick.mbt:232:8")
-    .lies_along(.Is(.Middle), loc="libs/ui/src/controls/accent_pick.mbt:233:8")
+    .width(.By(fn() { Some(wide()) }), loc="ui/src/controls/accent_pick.mbt:231:8")
+    .height(.Is(Some(hue_slider_h)), loc="ui/src/controls/accent_pick.mbt:232:8")
+    .lies_along(.Is(.Middle), loc="ui/src/controls/accent_pick.mbt:233:8")
     |> ignore
     let look = glass::SliderLook::new(track_h=hue_track_h, track_inset=hue_track_in, travel_inset=Option::None, thumb_w=glass::slider_thumb_w, thumb_h=glass::slider_thumb_h, flush=true, track_color=fn() { 0L }, fill_color=Option::None, track_image=Some(fn() {
       let tw = dmax(1.0, wide() - 2.0 * hue_track_in)
@@ -220,9 +220,9 @@ fn hue_slider_node(parent : view::View, now : () -> Int, label : () -> String, s
     }), thumb_color=Option::None, thumb_edge=Option::None, focus_shown=Some(fn() { sl.focus_shown() }), focus_color=Some(fn() { ui::tree_theme().focus }), lens_enabled=true, held_mark=Some(fn(m) {
       m.box(fn(bar) {
         bar
-        .width(.Is(Some(5.0)), loc="libs/ui/src/controls/accent_pick.mbt:256:14")
-        .height(.Is(Some(16.0)), loc="libs/ui/src/controls/accent_pick.mbt:257:14")
-        .radius(.Is(2.5), loc="libs/ui/src/controls/accent_pick.mbt:258:14")
+        .width(.Is(Some(5.0)), loc="ui/src/controls/accent_pick.mbt:256:14")
+        .height(.Is(Some(16.0)), loc="ui/src/controls/accent_pick.mbt:257:14")
+        .radius(.Is(2.5), loc="ui/src/controls/accent_pick.mbt:258:14")
         .ground(.By(fn() {
           let h = (dd.progress(bar) * custom_hue_most).round().to_int()
           let a = custom_tone(h)
@@ -231,19 +231,19 @@ fn hue_slider_node(parent : view::View, now : () -> Int, label : () -> String, s
           } else {
             a.light
           }
-        }), loc="libs/ui/src/controls/accent_pick.mbt:259:14")
-        .edge(.Is((1.0, 0xFFFFFFFFL)), loc="libs/ui/src/controls/accent_pick.mbt:268:14")
-        .shadow(.Is((2.0, 0.0, 0x00000044L)), loc="libs/ui/src/controls/accent_pick.mbt:269:14")
+        }), loc="ui/src/controls/accent_pick.mbt:259:14")
+        .edge(.Is((1.0, 0xFFFFFFFFL)), loc="ui/src/controls/accent_pick.mbt:268:14")
+        .shadow(.Is((2.0, 0.0, 0x00000044L)), loc="ui/src/controls/accent_pick.mbt:269:14")
         |> ignore
-      }, loc="libs/ui/src/controls/accent_pick.mbt:254:13")
+      }, loc="ui/src/controls/accent_pick.mbt:254:13")
       |> ignore
     }))
     s.box(fn(slot) {
-      slot.height(.Is(Some(glass::slider_thumb_h)), loc="libs/ui/src/controls/accent_pick.mbt:276:14") |> ignore
+      slot.height(.Is(Some(glass::slider_thumb_h)), loc="ui/src/controls/accent_pick.mbt:276:14") |> ignore
       glass::liquid_slider_look(slot, fn(n) { dd.progress(n) }, fn(n) { dd.pressed(n) }, look, velocity=fn(n) { dd.velocity(n) }, loc=loc)
-    }, loc="libs/ui/src/controls/accent_pick.mbt:275:9")
+    }, loc="ui/src/controls/accent_pick.mbt:275:9")
     |> ignore
-  }, loc="libs/ui/src/controls/accent_pick.mbt:212:3")
+  }, loc="ui/src/controls/accent_pick.mbt:212:3")
   |> ignore
 }
 

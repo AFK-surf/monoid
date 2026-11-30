@@ -404,3 +404,66 @@ test("aborting every waiter of a coalesced openJobs read cancels the underlying 
   assert.deepEqual(settled.map((s) => s.status), ["rejected", "rejected", "fulfilled"]);
   assert.equal(Atomics.load(state, 0), 2, "only one coalesced openJobs started and was cancelled when all waiters aborted");
 });
+
+test("background slow-read warnings ignore intentional rest waits, tag slow background executions, and keep foreground wait warnings", { timeout: 30_000 }, async () => {
+  const { wall } = await import("../src/ops/fibers.ts");
+  const { hearLines } = await import("../src/ops/log.ts");
+  const [now, after] = [wall.now, wall.after];
+  let clock = 1_000;
+  const due: (() => void)[] = [];
+  const slowLogs: Record<string, unknown>[] = [];
+  wall.now = () => clock;
+  wall.after = (ms, f) => (ms < 60_000 && due.push(f), () => {});
+  hearLines((line) => {
+    if (line.level === "WARN" && line.at === "readers" && line.message === "a read went slowly") {
+      slowLogs.push(line.fields);
+    }
+  });
+  const bg = gated(2);
+  const fg = gated(1);
+  try {
+    // 1. Slow background timeline read (> SLOW_MS) warns with `background: true` and arms `line.rested`.
+    const first = bg.readers.read("timeline", { ...bg.args(true), key: "s1" }, "en", { background: true });
+    await bg.started(1);
+    clock += 2_500;
+    // 2. Next fast background read queues while the first finishes and then sleeps through the 2.5 s rest window.
+    const second = bg.readers.read("timeline", { ...bg.args(false), key: "s2" }, "en", { background: true });
+    Atomics.store(bg.state, 2, 1);
+    Atomics.notify(bg.state, 2);
+    assert.equal(await first, "{}");
+    assert.equal(slowLogs.length, 1);
+    assert.equal(slowLogs[0]!.op, "timeline");
+    assert.equal(slowLogs[0]!.background, true);
+    assert.equal(slowLogs[0]!.waitedMs, 0);
+    assert.equal(slowLogs[0]!.ms, 2_500);
+    assert.equal(Atomics.load(bg.state, 0), 1, "the second background read rests before running");
+    clock += 2_500;
+    for (const f of due.splice(0)) f();
+    assert.equal(await second, "{}");
+    assert.equal(Atomics.load(bg.state, 0), 2);
+    assert.equal(slowLogs.length, 1, "fast background read delayed only by rest does not emit a slow-read warning");
+
+    // 3. Foreground reads still warn when queued past SLOW_MS even if their own execution is fast, without `background`.
+    const fg1 = fg.readers.read("thread", fg.args(true), "en");
+    await fg.started(1);
+    const fg2 = fg.readers.read("thread", fg.args(false), "en");
+    clock += 2_500;
+    Atomics.store(fg.state, 2, 1);
+    Atomics.notify(fg.state, 2);
+    assert.equal(await fg1, "{}");
+    assert.equal(await fg2, "{}");
+    assert.equal(slowLogs.length, 3);
+    assert.equal(slowLogs[1]!.op, "thread");
+    assert.equal(slowLogs[1]!.background, undefined);
+    assert.equal(slowLogs[1]!.ms, 2_500);
+    assert.equal(slowLogs[2]!.op, "thread");
+    assert.equal(slowLogs[2]!.background, undefined);
+    assert.equal(slowLogs[2]!.waitedMs, 2_500);
+    assert.equal(slowLogs[2]!.ms, 0);
+  } finally {
+    hearLines(null);
+    [wall.now, wall.after] = [now, after];
+    await bg.open([]);
+    await fg.open([]);
+  }
+});

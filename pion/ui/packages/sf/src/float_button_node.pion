@@ -5,8 +5,8 @@
 // toolchain_lock: db399b6d5cf7ba80aa72152a0a8203dac306fba9fbf259e8c86942ceb353bc26
 // source_commit: 6ef00a71b63a0221bab1d9b77220477597aca57e
 // api_map_sha256: none
-// recipes_sha256: 8b2f1dddf765244a1580de51236f5103213c13de9395b80839e1755c882f4295
-// abi-sha256: ffc0c2fb113a9c8d2419f5c98adf76aee31a49d037d24f931516fe8b39683012
+// recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
+// abi-sha256: 017c497e9cbb436c37052dc9691700691f1556d4a495ffdc51400e42a5fdf913
 
 import "glass"
 import "headless"
@@ -40,11 +40,11 @@ pub fn float_button_node(parent : view::View, icon : String, label : () -> Strin
   parent.box(made_for=loc, fn(o) {
     let room = float_button_reach
     o
-    .padding(.Is((room, room, room, room)), loc="libs/ui/src/controls/float_button_node.mbt:31:6")
-    .min_width(.Is(Some(float_button_side + 2.0 * room)), loc="libs/ui/src/controls/float_button_node.mbt:32:6")
+    .padding(.Is((room, room, room, room)), loc="ui/src/controls/float_button_node.mbt:31:6")
+    .min_width(.Is(Some(float_button_side + 2.0 * room)), loc="ui/src/controls/float_button_node.mbt:32:6")
     |> ignore
     headless::button(made_for=loc, o, label, fn(_) { press() }, disabled=busy.unwrap_or(fn() { false }), fn(b, btn) {
-      style_node(b, fn() { float_button_look }, loc="libs/ui/src/controls/float_button_node.mbt:35:7")
+      style_node(b, fn() { float_button_look }, loc="ui/src/controls/float_button_node.mbt:35:7")
       hover_ground_node(b, color=fn() {
         if b.pressed() && !b.glass_solid() {
           0xFFFFFF2EL
@@ -60,7 +60,7 @@ pub fn float_button_node(parent : view::View, icon : String, label : () -> Strin
           b.scale(.By(fn() {
             let (_, _, sx, sy) = ih.stretch(b)
             (sx + sy) / 2.0
-          }), about=view::Pivot::At(0.5, 0.5), moves_besides=false, loc="libs/ui/src/controls/float_button_node.mbt:59:13")
+          }), about=view::Pivot::At(0.5, 0.5), moves_besides=false, loc="ui/src/controls/float_button_node.mbt:59:13")
           |> ignore
         }
       }
@@ -97,17 +97,17 @@ pub fn float_button_node(parent : view::View, icon : String, label : () -> Strin
         } else {
           (0.0, 0.0, 0L)
         }
-      }), loc="libs/ui/src/controls/float_button_node.mbt:101:8")
+      }), loc="ui/src/controls/float_button_node.mbt:101:8")
       |> ignore
       float_icon(b, icon, busy, loc=loc)
-      b.show(fn() { count() != "" }, fn(w) { words_node(w, count, fn() { float_button_count }, loc="libs/ui/src/controls/float_button_node.mbt:113:46") |> ignore }, loc="libs/ui/src/controls/float_button_node.mbt:113:9")
+      b.show(fn() { count() != "" }, fn(w) { words_node(w, count, fn() { float_button_count }, loc="ui/src/controls/float_button_node.mbt:113:46") |> ignore }, loc="ui/src/controls/float_button_node.mbt:113:9")
       match tips {
         Some(t) => tip_node(t, b, label, side=view::Side::Top, shortcut=shortcut) |> ignore
         Option::None => ()
       }
-    }, loc="libs/ui/src/controls/float_button_node.mbt:34:5")
+    }, loc="ui/src/controls/float_button_node.mbt:34:5")
     |> ignore
-  }, loc="libs/ui/src/controls/float_button_node.mbt:28:10")
+  }, loc="ui/src/controls/float_button_node.mbt:28:10")
 }
 
 ///|
@@ -161,16 +161,16 @@ fn float_icon(b : view::View, icon : String, busy : Option[() -> Bool], loc~ : S
       b.reacts(busy, fn(on) {
         let to = if on { 1.0 } else { 0.0 }
         if view::answering_now() {
-          turning.put(to, loc="libs/ui/src/controls/float_button_node.mbt:174:19")
+          turning.put(to, loc="ui/src/controls/float_button_node.mbt:174:19")
         } else {
-          turning.go_ms(b, to, dur_ms, loc="libs/ui/src/controls/float_button_node.mbt:176:19")
+          turning.go_ms(b, to, dur_ms, loc="ui/src/controls/float_button_node.mbt:176:19")
         }
       }, at_start=false)
       b.box(made_for=loc, fn(i) {
         let u = fn() { dmin(1.0, dmax(turning.shown(i), 0.0)) }
         i
-        .width(.Is(Some(float_button_icon)), loc="libs/ui/src/controls/float_button_node.mbt:182:10")
-        .height(.Is(Some(float_button_icon)), loc="libs/ui/src/controls/float_button_node.mbt:183:10")
+        .width(.Is(Some(float_button_icon)), loc="ui/src/controls/float_button_node.mbt:182:10")
+        .height(.Is(Some(float_button_icon)), loc="ui/src/controls/float_button_node.mbt:183:10")
         .shapes(.By(fn() {
           if u() <= 0.5 {
             match icon_numbers(icon) {
@@ -180,7 +180,7 @@ fn float_icon(b : view::View, icon : String, busy : Option[() -> Bool], loc~ : S
           } else {
             []
           }
-        }), loc="libs/ui/src/controls/float_button_node.mbt:184:10")
+        }), loc="ui/src/controls/float_button_node.mbt:184:10")
         .lines(.By(fn() {
           if u() > 0.5 {
             let p = theme().p
@@ -188,9 +188,9 @@ fn float_icon(b : view::View, icon : String, busy : Option[() -> Bool], loc~ : S
           } else {
             []
           }
-        }), loc="libs/ui/src/controls/float_button_node.mbt:194:10")
-        .tint(.By(fn() { if u() <= 0.5 { theme().p.text } else { 0L } }), loc="libs/ui/src/controls/float_button_node.mbt:202:10")
-        .drawn_as(.By(fn() { if u() <= 0.5 { "/icon/" + icon + "/" } else { "/spinner/" } }), loc="libs/ui/src/controls/float_button_node.mbt:203:10")
+        }), loc="ui/src/controls/float_button_node.mbt:194:10")
+        .tint(.By(fn() { if u() <= 0.5 { theme().p.text } else { 0L } }), loc="ui/src/controls/float_button_node.mbt:202:10")
+        .drawn_as(.By(fn() { if u() <= 0.5 { "/icon/" + icon + "/" } else { "/spinner/" } }), loc="ui/src/controls/float_button_node.mbt:203:10")
         .alpha(.By(fn() {
           let t = u()
           if t <= 0.5 {
@@ -198,7 +198,7 @@ fn float_icon(b : view::View, icon : String, busy : Option[() -> Bool], loc~ : S
           } else {
             seen_at(t)
           }
-        }), loc="libs/ui/src/controls/float_button_node.mbt:204:10")
+        }), loc="ui/src/controls/float_button_node.mbt:204:10")
         .scale(.By(fn() {
           let t = u()
           if t <= 0.5 {
@@ -206,10 +206,10 @@ fn float_icon(b : view::View, icon : String, busy : Option[() -> Bool], loc~ : S
           } else {
             t
           }
-        }), about=view::Pivot::At(0.5, 0.5), loc="libs/ui/src/controls/float_button_node.mbt:212:10")
-        .turn(.By(fn() { if u() > 0.5 { i.cycle(spinner_turn_ms) * 2.0 * pi } else { 0.0 } }), drawn=true, loc="libs/ui/src/controls/float_button_node.mbt:220:10")
+        }), about=view::Pivot::At(0.5, 0.5), loc="ui/src/controls/float_button_node.mbt:212:10")
+        .turn(.By(fn() { if u() > 0.5 { i.cycle(spinner_turn_ms) * 2.0 * pi } else { 0.0 } }), drawn=true, loc="ui/src/controls/float_button_node.mbt:220:10")
         |> ignore
-      }, loc="libs/ui/src/controls/float_button_node.mbt:179:9")
+      }, loc="ui/src/controls/float_button_node.mbt:179:9")
       |> ignore
     }
     Option::None => icon_node(b, icon, float_button_icon, .By(fn() { theme().p.text }), loc=loc) |> ignore

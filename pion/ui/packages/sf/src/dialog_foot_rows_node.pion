@@ -5,8 +5,8 @@
 // toolchain_lock: db399b6d5cf7ba80aa72152a0a8203dac306fba9fbf259e8c86942ceb353bc26
 // source_commit: 6ef00a71b63a0221bab1d9b77220477597aca57e
 // api_map_sha256: none
-// recipes_sha256: 8b2f1dddf765244a1580de51236f5103213c13de9395b80839e1755c882f4295
-// abi-sha256: ffc0c2fb113a9c8d2419f5c98adf76aee31a49d037d24f931516fe8b39683012
+// recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
+// abi-sha256: 017c497e9cbb436c37052dc9691700691f1556d4a495ffdc51400e42a5fdf913
 
 import "paint"
 import "ui"
@@ -26,14 +26,14 @@ pub fn dialog_foot_rows_node(parent : view::View, style : ui::Style, body : (vie
   let centred = panel_in_of(parent).centred
   parent.box(made_for=loc, fn(b) {
     if !centred {
-      style_node(b, fn() { style }, loc="libs/ui/src/controls/dialog_foot_rows_node.mbt:20:7")
+      style_node(b, fn() { style }, loc="ui/src/controls/dialog_foot_rows_node.mbt:20:7")
       body(b)
       return
     }
-    style_node(b, fn() { style.then(ui::style(mb=room(-foot_rows_out_node()))) }, loc="libs/ui/src/controls/dialog_foot_rows_node.mbt:24:5")
+    style_node(b, fn() { style.then(ui::style(mb=room(-foot_rows_out_node()))) }, loc="ui/src/controls/dialog_foot_rows_node.mbt:24:5")
     b.lends(foot_rows_lent, foot_rows_out_node) |> ignore
     body(b)
-  }, loc="libs/ui/src/controls/dialog_foot_rows_node.mbt:18:10")
+  }, loc="ui/src/controls/dialog_foot_rows_node.mbt:18:10")
   |> ignore
 }
 

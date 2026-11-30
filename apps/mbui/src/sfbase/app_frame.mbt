@@ -445,6 +445,9 @@ pub let nav_tapped_place : @signals.Signal[(Double, Double, Double, Double)] = @
 /// {away}`, client/core-ts src/wake.ts), and a newer build is asked for again (onStart's checkUpdates); the default
 /// network changed, every link it had is taken for dead (NetworkWatch: `client.wake {away: 0, network: true}`).
 fn system_said(json : String) -> Unit {
+  if (@json.parse(json) catch { _ => Json::null() }) is Object(m) && m.get("url_failed") is Some(True) {
+    toast_later(@sf.t("android-misc.link.cantOpen"))
+  }
   let said = @hostapi.system_said(json)
   for s in said {
     match s {

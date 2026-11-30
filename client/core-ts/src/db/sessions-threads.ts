@@ -254,10 +254,18 @@ export class SessionsThreadsStore {
     return this.#env.sql.all("SELECT 1 FROM session WHERE station = ? AND key = ? AND detail IS NOT NULL", [station, key]).length > 0;
   }
 
-  #detailThreads(station: string, key: string, ids: number[]): J[] {
-    const where = `station = ? AND (id IN (SELECT thread FROM thread_member WHERE station = ? AND session = ?)${ids.length > 0 ? ` OR id IN (${ids.map(() => "?").join(", ")})` : ""}) ORDER BY sort_at DESC, created_at DESC, id DESC`;
-    const found = this.#env.sql.all(`SELECT id FROM thread WHERE ${where}`, [station, station, key, ...ids]);
-    const made = this.threadsFound(station, found, () => this.#env.sql.all(`SELECT id, json, last, read, unread FROM thread WHERE ${where}`, [station, station, key, ...ids]));
+  /// A session's threads: those whose members it is among (`thread_member`, of its key alone) and those its detail named
+  /// (`ids`), each once, in the station's order. Their ids gathered first and each looked up by the primary key (CROSS
+  /// JOIN: the ids walked, never the station's threads): `id IN (subquery) OR id IN (...)` was planned as a walk of every
+  /// thread of the station (`sqlite_autoindex_thread_1 (station=?)`), 35–100 ms of a chat's open on a phone, 2026-11-29.
+  #detailThreads(station: string, key: string, ids: unknown[]): J[] {
+    const members = this.#env.sql.all("SELECT thread FROM thread_member WHERE station = ? AND session = ?", [station, key]).map((r) => r[0] as number);
+    const all = [...new Set([...members, ...ids.filter((id): id is number => typeof id === "number" && Number.isFinite(id))])];
+    if (all.length === 0) return [];
+    const asked = JSON.stringify(all);
+    const from = "json_each(?) AS k CROSS JOIN thread AS t WHERE t.station = ? AND t.id = k.value ORDER BY t.sort_at DESC, t.created_at DESC, t.id DESC";
+    const found = this.#env.sql.all(`SELECT t.id FROM ${from}`, [asked, station]);
+    const made = this.threadsFound(station, found, () => this.#env.sql.all(`SELECT t.id, t.json, t.last, t.read, t.unread FROM ${from}`, [asked, station]));
     return made.filter((t) => t !== undefined);
   }
 

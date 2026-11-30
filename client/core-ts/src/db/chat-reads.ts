@@ -187,8 +187,9 @@ export const CHAT_READS = {
   /// (`archived_mark`: a row of the archive's list without the mark is one gone).
   named: {
     name: "$chat-named", bound: "one", records: true,
-    // (by its id, listed or archived, through the primary key, and by its session through `chat_session`: the two found
-    // apart, so that neither walks the station's rows; one found both ways is the same first either way)
+    // (by its id, listed or archived, through `chat_named_id`, and by its session through `chat_session`, each covering
+    // every column named here (schema.ts ensureChatColumns): the two found apart, so that neither walks the station's
+    // rows nor reads a row of the table; one found both ways is the same first either way)
     sql: `SELECT station, archived, id, title, mine, thread, archived_mark FROM (
         SELECT station, archived, id, title, mine, thread, archived_mark, ord FROM chat WHERE station = ? AND archived IN (0, 1) AND id = ?
         UNION ALL SELECT station, archived, id, title, mine, thread, archived_mark, ord FROM chat WHERE station = ? AND session = ?)
@@ -204,7 +205,7 @@ export const CHAT_READS = {
   /// chat's opened chats rather than one for each (a chat that leads others opens hundreds).
   namedMany: {
     name: "$chat-named-many", bound: "one", records: true,
-    // (each pair's rows found by the primary key and through `chat_session`, as `named` finds one's)
+    // (each pair's rows found through `chat_named_id` and `chat_session`, as `named` finds one's: of the indexes alone)
     // (CROSS JOIN: the pairs walked, each looked up in `chat`, never the other way)
     sql: `SELECT c.station, c.archived, c.id, json_extract(k.value, '$[1]') AS req_id, c.ord, c.title, c.thread
         FROM json_each(?1) AS k CROSS JOIN chat AS c WHERE c.station = json_extract(k.value, '$[0]') AND c.archived IN (0, 1) AND c.id = json_extract(k.value, '$[1]')

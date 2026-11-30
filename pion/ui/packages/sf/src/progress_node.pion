@@ -5,8 +5,8 @@
 // toolchain_lock: db399b6d5cf7ba80aa72152a0a8203dac306fba9fbf259e8c86942ceb353bc26
 // source_commit: 6ef00a71b63a0221bab1d9b77220477597aca57e
 // api_map_sha256: none
-// recipes_sha256: 8b2f1dddf765244a1580de51236f5103213c13de9395b80839e1755c882f4295
-// abi-sha256: ffc0c2fb113a9c8d2419f5c98adf76aee31a49d037d24f931516fe8b39683012
+// recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
+// abi-sha256: 017c497e9cbb436c37052dc9691700691f1556d4a495ffdc51400e42a5fdf913
 
 import "dmath"
 import "headless"
@@ -43,16 +43,16 @@ pub fn progress_node(parent : view::View, part : () -> Option[Double], track : (
   let known = motion::NodeWay::new(if first is Some(_) { 1.0 } else { 0.0 })
   parent.box(made_for=loc, fn(bar) {
     bar
-    .row(.Is(true), loc="libs/ui/src/controls/progress_node.mbt:33:6")
-    .height(.Is(Some(h)), loc="libs/ui/src/controls/progress_node.mbt:34:6")
-    .radius(.Is(h / 2.0), loc="libs/ui/src/controls/progress_node.mbt:35:6")
-    .ground(.By(track), loc="libs/ui/src/controls/progress_node.mbt:36:6")
+    .row(.Is(true), loc="ui/src/controls/progress_node.mbt:33:6")
+    .height(.Is(Some(h)), loc="ui/src/controls/progress_node.mbt:34:6")
+    .radius(.Is(h / 2.0), loc="ui/src/controls/progress_node.mbt:35:6")
+    .ground(.By(track), loc="ui/src/controls/progress_node.mbt:36:6")
     // (its part cut to it at its round ends, as the old one's track cuts it: @kit.progress_look_of's clip)
-    .clips(.Is(true), loc="libs/ui/src/controls/progress_node.mbt:38:6")
+    .clips(.Is(true), loc="ui/src/controls/progress_node.mbt:38:6")
     |> ignore
     // (what it is to a screen reader the headless progress bar's, on this node: how far as a share and as a number of
     // 100, none while it is not known; finishing, read whole as it is drawn)
-    headless::progress(bar, fn() { mbt_compat::opt_map(part(), fn(k) { k * 100.0 }) }, fn(_, _) { }, finishing=finishing, in_node=true, made_for=loc, loc="libs/ui/src/controls/progress_node.mbt:42:5")
+    headless::progress(bar, fn() { mbt_compat::opt_map(part(), fn(k) { k * 100.0 }) }, fn(_, _) { }, finishing=finishing, in_node=true, made_for=loc, loc="ui/src/controls/progress_node.mbt:42:5")
     |> ignore
     bar.reacts(told, fn(p) {
       match p {
@@ -60,13 +60,13 @@ pub fn progress_node(parent : view::View, part : () -> Option[Double], track : (
           // (known, told anew: from where it is drawn; coming from not known, there at once, what ran along it drawn
           // into it, as the old one's part come is laid out as told and reshaped only while known)
           if signals::untracked(fn() { known.target() }) >= 1.0 {
-            at.go_ms(bar, k, motion::progress_ms, ease=.Out, loc="libs/ui/src/controls/progress_node.mbt:57:16")
+            at.go_ms(bar, k, motion::progress_ms, ease=.Out, loc="ui/src/controls/progress_node.mbt:57:16")
           } else {
-            at.put(k, loc="libs/ui/src/controls/progress_node.mbt:59:16")
+            at.put(k, loc="ui/src/controls/progress_node.mbt:59:16")
           }
-          known.go_ms(bar, 1.0, motion::progress_known_ms, ease=.InOut, loc="libs/ui/src/controls/progress_node.mbt:61:17")
+          known.go_ms(bar, 1.0, motion::progress_known_ms, ease=.InOut, loc="ui/src/controls/progress_node.mbt:61:17")
         }
-        None => known.go_ms(bar, 0.0, motion::progress_known_ms, ease=.InOut, loc="libs/ui/src/controls/progress_node.mbt:63:23")
+        None => known.go_ms(bar, 0.0, motion::progress_known_ms, ease=.InOut, loc="ui/src/controls/progress_node.mbt:63:23")
       }
     })
     // (the part drawn, from `lo` to `hi` of the track, as of when it is drawn)
@@ -91,29 +91,29 @@ pub fn progress_node(parent : view::View, part : () -> Option[Double], track : (
     // (painted directly over the track with ground_drawn: zero relayout while progress or indeterminate sweep animates)
     bar
     .by_room(fn(inner, room) {
-      inner.over(.Is(true), loc="libs/ui/src/controls/progress_node.mbt:88:13") |> ignore
+      inner.over(.Is(true), loc="ui/src/controls/progress_node.mbt:88:13") |> ignore
       inner.box(fn(piece) {
         piece
-        .over(.Is(true), loc="libs/ui/src/controls/progress_node.mbt:91:10")
-        .width(.Is(Some(0.0)), loc="libs/ui/src/controls/progress_node.mbt:92:10")
-        .height(.Is(Some(h)), loc="libs/ui/src/controls/progress_node.mbt:93:10")
-        .radius(.Is(h / 2.0), loc="libs/ui/src/controls/progress_node.mbt:94:10")
-        .ground(.By(fill), loc="libs/ui/src/controls/progress_node.mbt:95:10")
+        .over(.Is(true), loc="ui/src/controls/progress_node.mbt:91:10")
+        .width(.Is(Some(0.0)), loc="ui/src/controls/progress_node.mbt:92:10")
+        .height(.Is(Some(h)), loc="ui/src/controls/progress_node.mbt:93:10")
+        .radius(.Is(h / 2.0), loc="ui/src/controls/progress_node.mbt:94:10")
+        .ground(.By(fill), loc="ui/src/controls/progress_node.mbt:95:10")
         .ground_drawn(.By(fn() {
           let (lo, hi) = span()
           let w = room.width()
           let x = lo * w
           let pw = if hi > lo { (hi - lo) * w } else { 0.0 }
           view::GroundShape::{ dx: x, dy: 0.0, dw: pw, dh: 0.0, corners: Option::None }
-        }), loc="libs/ui/src/controls/progress_node.mbt:96:10")
+        }), loc="ui/src/controls/progress_node.mbt:96:10")
         |> ignore
-      }, loc="libs/ui/src/controls/progress_node.mbt:89:13")
+      }, loc="ui/src/controls/progress_node.mbt:89:13")
       |> ignore
       // (finishing: a light over the full part, a band a third as wide running across it once a period, faded in as it
       // comes on at the start and out as it leaves at the end; while it shows, a wait drawn by View::cycle, nothing of it
       // made else)
       inner.show(fn() { finishing() && !ui::reduced_motion() }, at_once=true, fn(o) {
-        o.over(.Is(true), loc="libs/ui/src/controls/progress_node.mbt:110:11") |> ignore
+        o.over(.Is(true), loc="ui/src/controls/progress_node.mbt:110:11") |> ignore
         let wave = fn() -> (Double, Double, Double) {
           let f = bar.cycle(period)
           let start = -progress_wave_w + (1.0 + progress_wave_w) * f
@@ -123,26 +123,26 @@ pub fn progress_node(parent : view::View, part : () -> Option[Double], track : (
         }
         o.box(fn(band) {
           band
-          .over(.Is(true), loc="libs/ui/src/controls/progress_node.mbt:120:12")
-          .width(.Is(Some(0.0)), loc="libs/ui/src/controls/progress_node.mbt:121:12")
-          .height(.Is(Some(h)), loc="libs/ui/src/controls/progress_node.mbt:122:12")
-          .radius(.Is(h / 2.0), loc="libs/ui/src/controls/progress_node.mbt:123:12")
-          .ground(.By(fn() { alpha(0xFFFFFFFFL, progress_wave_light * wave().2) }), loc="libs/ui/src/controls/progress_node.mbt:124:12")
+          .over(.Is(true), loc="ui/src/controls/progress_node.mbt:120:12")
+          .width(.Is(Some(0.0)), loc="ui/src/controls/progress_node.mbt:121:12")
+          .height(.Is(Some(h)), loc="ui/src/controls/progress_node.mbt:122:12")
+          .radius(.Is(h / 2.0), loc="ui/src/controls/progress_node.mbt:123:12")
+          .ground(.By(fn() { alpha(0xFFFFFFFFL, progress_wave_light * wave().2) }), loc="ui/src/controls/progress_node.mbt:124:12")
           .ground_drawn(.By(fn() {
             let (lo, hi, _) = wave()
             let w = room.width()
             let x = lo * w
             let bw = if hi > lo { (hi - lo) * w } else { 0.0 }
             view::GroundShape::{ dx: x, dy: 0.0, dw: bw, dh: 0.0, corners: Option::None }
-          }), loc="libs/ui/src/controls/progress_node.mbt:125:12")
+          }), loc="ui/src/controls/progress_node.mbt:125:12")
           |> ignore
-        }, loc="libs/ui/src/controls/progress_node.mbt:118:11")
+        }, loc="ui/src/controls/progress_node.mbt:118:11")
         |> ignore
-      }, loc="libs/ui/src/controls/progress_node.mbt:109:13")
-    }, loc="libs/ui/src/controls/progress_node.mbt:87:6")
-    .grow(.Is(1.0), loc="libs/ui/src/controls/progress_node.mbt:137:6")
+      }, loc="ui/src/controls/progress_node.mbt:109:13")
+    }, loc="ui/src/controls/progress_node.mbt:87:6")
+    .grow(.Is(1.0), loc="ui/src/controls/progress_node.mbt:137:6")
     |> ignore
-  }, loc="libs/ui/src/controls/progress_node.mbt:31:10")
+  }, loc="ui/src/controls/progress_node.mbt:31:10")
 }
 
 ///|

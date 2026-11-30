@@ -2477,7 +2477,17 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       self.ride_spot(c, x, y, s, a, false)
       -1
     } else {
-      let r_at = self.view_drawn(tree, c, x, y, a, s, ux, uy, turn, ground_drawn)
+      let can_cull = s == 1.0 &&
+        turn == 0.0 &&
+        !c.clips_self &&
+        grown_cut <= 0.0 &&
+        stretching.length() == 0 &&
+        unveiling.length() == 0 &&
+        particling.length() == 0 &&
+        lens_open.length() == 0 &&
+        list_riding.val is None &&
+        !(reveals && tree.spatial_reveal_of(c.id, self.clock) is Some(_))
+      let r_at = self.view_drawn(tree, c, x, y, a, s, ux, uy, turn, ground_drawn, can_cull~)
       if c.adaptive_ink &&
         glass_paint.ink_r > 0.0 &&
         !glass_paint.ink_bare &&
@@ -2856,6 +2866,7 @@ fn Ctx::view_drawn(
   uy : Double,
   turn : Double,
   ground_drawn : @view.GroundShape,
+  can_cull? : Bool = false,
 ) -> Int {
   // (nothing of its own drawn (view_draws: no ground, edge, words, picture, field...): no block made or composed, what
   // was kept of what it drew before let go (its block, its picture's shapes, their bands, as view_made lets them go),
@@ -2924,7 +2935,18 @@ fn Ctx::view_drawn(
   // (drawn bigger or smaller than laid out, what holds it with it: about where it is drawn, as a look's scale is; its
   // glyphs set on the pixels where they would be were nothing grown or shrunk, as an old view's are painted where they
   // are laid out and then its looks)
-  self.view_blit(c.id, block, x, y, a, ux, uy, ground=ground_drawn, adaptive_ink=c.adaptive_ink)
+  self.view_blit(
+    c.id,
+    block,
+    x,
+    y,
+    a,
+    ux,
+    uy,
+    ground=ground_drawn,
+    adaptive_ink=c.adaptive_ink,
+    can_cull=can_cull && plain_glyphs && tree.magnifies_of(c.id) is None && tree.words_edge_of(c.id).0 <= 0.0,
+  )
   if s != 1.0 {
     let (outer, outer_r, outer_s) = clip_at(clip_top())
     self.transform_insts(i0, self.ninst, x, y, s, s, 0.0, 0.0, outer, outer_r, outer_s)
@@ -3096,8 +3118,9 @@ fn Ctx::view_picture(self : Ctx, c : @view.Content, x : Double, y : Double, s : 
     // View::image_contains; fading in where it says so,
     // View::image_fades; a GIF that moves going through its frames, each woken for, as an old view's: moving_key)
     None => {
-      let shown = self.moving_key(shown, w, h, fit)
-      self.draw_image(shown, x, y, w, h, fit, c.radius * s, a, fade=c.image_fade, max_px=most, decode_size~)
+      let frame = self.moving_key(shown, w, h, fit)
+      let fade = c.image_fade && moving_fades(shown)
+      self.draw_image(frame, x, y, w, h, fit, c.radius * s, a, fade~, max_px=most, decode_size~)
     }
   }
   inst_owners.painting = was
@@ -4074,6 +4097,86 @@ fn Ctx::view_rephase(self : Ctx, b : ViewBlock, origin_x : Double) -> Bool {
 }
 
 ///|
+/// Per-instance fixup shared by both the culled and unculled paths of `Ctx::view_blit`: fades colour/border opacity,
+/// offsets banded shape segment indices, applies adaptive glass ink overrides, shifts rotation pivots, and writes the
+/// 24-double clip slice from `clip_stack[ck..]`.
+fn view_blit_fix_inst(
+  s : FixedArray[Double],
+  b : Int,
+  x : Double,
+  y : Double,
+  a : Double,
+  seg_base : Double,
+  ck : Int,
+  adaptive_ink : Bool,
+  ink_r : Double,
+  ink_bare : Bool,
+  ink_x : Double,
+  ink_y : Double,
+  bare_cx : Double,
+  bare_cy : Double,
+  bare_ink : Double,
+  bare_who : Double,
+) -> Unit {
+  let kind = s.unsafe_get(b + 5)
+  // (its colour's opacity faded with it; a glass's 11 is its tint's own, faded by its opacity (15) as glass_inst
+  // fades it, not twice)
+  if kind != 5.0 && kind != 6.0 {
+    s.unsafe_set(b + 11, s.unsafe_get(b + 11) * a)
+  }
+  if kind == 11.0 {
+    s.unsafe_set(b + 12, s.unsafe_get(b + 12) + seg_base)
+  }
+  if ink_r > 0.0 {
+    if kind == 1.0 && ink_bare {
+      // (bare: one ink for the whole text, from the box it is drawn in, bare_text_ink)
+      s.unsafe_set(b + 5, 7.0)
+      s.unsafe_set(b + 21, bare_cx)
+      s.unsafe_set(b + 22, bare_cy)
+      s.unsafe_set(b + 23, bare_ink)
+      // (whose they are: the host's per-element state over time for 90ms ink easing)
+      s.unsafe_set(b + 6, bare_who)
+    } else if kind == 1.0 {
+      s.unsafe_set(b + 5, 7.0)
+      s.unsafe_set(b + 21, ink_x)
+      s.unsafe_set(b + 22, ink_y)
+      s.unsafe_set(b + 23, ink_r)
+    } else if kind == 10.0 || kind == 11.0 {
+      s.unsafe_set(b + 21, ink_x)
+      s.unsafe_set(b + 22, ink_y)
+      s.unsafe_set(b + 23, if ink_bare { -ink_r } else { ink_r })
+    } else if !ink_bare &&
+      kind == 0.0 &&
+      s.unsafe_get(b + 6) <= 0.0 &&
+      s.unsafe_get(b + 22) <= 0.0 &&
+      s.unsafe_get(b + 11) > 0.0 &&
+      (s.unsafe_get(b + 11) < 0.75 || adaptive_ink) {
+      s.unsafe_set(b + 21, ink_x)
+      s.unsafe_set(b + 22, ink_y)
+      s.unsafe_set(b + 23, -ink_r)
+    }
+  }
+  // (a box's, a shadow's, frosted glass's border colour, liquid glass's opacity: faded with it; a glyph's 12-15 are
+  // where it is in the atlas)
+  if kind == 0.0 || kind == 2.0 || kind == 5.0 || kind == 6.0 {
+    s.unsafe_set(b + 15, s.unsafe_get(b + 15) * a)
+  }
+  if s.unsafe_get(b + 32) != 0.0 {
+    s.unsafe_set(b + 33, s.unsafe_get(b + 33) + x)
+    s.unsafe_set(b + 34, s.unsafe_get(b + 34) + y)
+  }
+  for j in 0..<4 {
+    s.unsafe_set(b + 16 + j, clip_stack.unsafe_get(ck + j))
+  }
+  for j in 0..<8 {
+    s.unsafe_set(b + 24 + j, clip_stack.unsafe_get(ck + 4 + j))
+  }
+  for j in 0..<12 {
+    s.unsafe_set(b + 40 + j, clip_stack.unsafe_get(ck + 12 + j))
+  }
+}
+
+///|
 /// A content's instances (`block`, where it is its own) into the frame, composed where the scene draws it: moved to
 /// (x, y), as opaque as `a` (each instance: as the old view fades what it paints), cut by the clip painted in now.
 fn Ctx::view_blit(
@@ -4087,26 +4190,12 @@ fn Ctx::view_blit(
   ly : Double,
   ground? : @view.GroundShape = @view.ground_as_laid,
   adaptive_ink? : Bool = false,
+  can_cull? : Bool = false,
 ) -> Unit {
   let block = made.inst
   let n = block.length() / inst_size
-  // (its shapes' pieces after the frame's: its bands told where they are now)
-  let seg_base = if made.segs.is_empty() {
-    0.0
-  } else {
-    self.segs_whole()
-    let base = (self.segs.length() / 4).to_double()
-    self.segs_put(made.segs, made.pack)
-    base
-  }
-  while (self.ninst + n) * inst_size > self.inst.length() {
-    self.grow()
-  }
-  let at = self.ninst * inst_size
-  block.blit_to(self.inst, len=block.length(), dst_offset=at)
-  let s = self.inst
   let k = clip_top()
-  // (each instance's numbers written unchecked, every one composed each frame: the room for them grown above, the
+  // (each instance's numbers written unchecked, every one composed each frame: the room for them grown below, the
   // clip's level whole)
   guard k >= 0 else { @halt.saying("view_blit: no clip pushed") }
   // (what it cuts to its own box (a line cut short: made.cut) clipped as a box of its own pushed within the clip it is
@@ -4121,6 +4210,121 @@ fn Ctx::view_blit(
     }
     _ => -1
   }
+  // (its shapes' pieces after the frame's: its bands told where they are now)
+  let seg_base = if made.segs.is_empty() {
+    0.0
+  } else {
+    self.segs_whole()
+    let base = (self.segs.length() / 4).to_double()
+    self.segs_put(made.segs, made.pack)
+    base
+  }
+  let ink_r = glass_paint.ink_r
+  let ink_bare = glass_paint.ink_bare
+  let ink_x = glass_paint.ink_x
+  let ink_y = glass_paint.ink_y
+  let bare_cx = x + made.w / 2.0
+  let bare_cy = y + made.h / 2.0
+  let bare_ink = if ink_r > 0.0 && ink_bare { bare_text_ink(made.w / 2.0, made.h / 2.0) } else { 0.0 }
+  let bare_who = if ink_r > 0.0 && ink_bare { bare_text_who(id) } else { 0.0 }
+  let cx0 = clip_stack.unsafe_get(k)
+  let cy0 = clip_stack.unsafe_get(k + 1)
+  let cx1 = clip_stack.unsafe_get(k + 2)
+  let cy1 = clip_stack.unsafe_get(k + 3)
+  let empty_clip = cx0 >= cx1 || cy0 >= cy1
+  let cull_y = empty_clip || y < cy0 || y + made.h > cy1
+  let cull_x = empty_clip || x < cx0 || x + made.w > cx1
+  // (a tall or wide text block crossing the active clip: skip glyph instances strictly outside the clip before copying
+  // `inst_size` (60) doubles per glyph into the frame buffer or uploading them to the GPU; 1 pt guard margin keeps
+  // boundary AA exact and culling only along axes the block actually crosses keeps RideKept replay invariant on the
+  // uncrossed axis)
+  if can_cull &&
+    (cull_y || cull_x) &&
+    n >= 32 &&
+    !made.glyphs.is_empty() &&
+    made.glass_at < 0 &&
+    made.ring_at < 0 &&
+    !has_cut &&
+    k_ground < 0 &&
+    !ground.reshaped() {
+    let sc = self.scale
+    let gls = made.glyphs
+    let gl_len = gls.length()
+    let mut g_idx = 0
+    let mut s = self.inst
+    let owned = inst_owners_kept()
+    let (was_owner, was_tree) = if owned {
+      let prev = (inst_owners.painting, inst_owners.tree_painting)
+      inst_owners.painting = -1
+      inst_owners.tree_painting = Some(id)
+      prev
+    } else {
+      (-1, None)
+    }
+    for i in 0..<n {
+      let src = i * inst_size
+      let is_glyph = g_idx < gl_len && gls.unsafe_get(g_idx).at == i
+      let mut gx = 0.0
+      let mut gy = 0.0
+      if is_glyph {
+        let gl = gls.unsafe_get(g_idx)
+        g_idx = g_idx + 1
+        gy = (if ly == y { on_glyph_row(y, gl.base, gl.oy, sc) } else { y + on_glyph_row(ly, gl.base, gl.oy, sc) - ly }) +
+          gl.own_y
+        let rot = block.unsafe_get(src + 32)
+        let gh = block.unsafe_get(src + 3)
+        if cull_y && rot == 0.0 && gh >= 0.0 && (empty_clip || gy + gh <= cy0 - 1.0 || gy >= cy1 + 1.0) {
+          continue
+        }
+        gx = (if lx == x {
+          on_glyph_col(x + gl.x, gl.ox, sc, z=gl.z)
+        } else {
+          x + on_glyph_col(lx + gl.x, gl.ox, sc, z=gl.z) - lx
+        }) + gl.own_x
+        let gw = block.unsafe_get(src + 2)
+        if cull_x && rot == 0.0 && gw >= 0.0 && (empty_clip || gx + gw <= cx0 - 1.0 || gx >= cx1 + 1.0) {
+          continue
+        }
+      }
+      if (self.ninst + 1) * inst_size > s.length() {
+        self.grow()
+        s = self.inst
+      }
+      let ki = self.ninst
+      let dst = ki * inst_size
+      block.blit_to(s, len=inst_size, src_offset=src, dst_offset=dst)
+      if is_glyph {
+        s.unsafe_set(dst, gx)
+        s.unsafe_set(dst + 1, gy)
+      } else {
+        s.unsafe_set(dst, s.unsafe_get(dst) + x)
+        s.unsafe_set(dst + 1, s.unsafe_get(dst + 1) + y)
+      }
+      view_blit_fix_inst(
+        s, dst, x, y, a, seg_base, k, adaptive_ink, ink_r, ink_bare, ink_x, ink_y, bare_cx, bare_cy, bare_ink, bare_who,
+      )
+      if owned {
+        inst_owned(ki)
+        inst_owners.cell[ki] = if i < made.cells.length() { made.cells[i] } else { (0.0, 1.0) }
+        inst_owners.mark[ki] = if i < made.marks.length() { made.marks[i] } else { 0 }
+        if i < made.marks.length() && made.marks[i] == 3 {
+          bone_insts.insert(ki)
+        }
+      }
+      self.ninst = ki + 1
+    }
+    if owned {
+      inst_owners.painting = was_owner
+      inst_owners.tree_painting = was_tree
+    }
+    return
+  }
+  while (self.ninst + n) * inst_size > self.inst.length() {
+    self.grow()
+  }
+  let at = self.ninst * inst_size
+  block.blit_to(self.inst, len=block.length(), dst_offset=at)
+  let s = self.inst
   let k_cut = if has_cut {
     push_box_clip(x, y, made.w, made.h, 0.0, 0.0, 0.0, 0.0)
     clip_top()
@@ -4131,53 +4335,6 @@ fn Ctx::view_blit(
     let b = at + i * inst_size
     s.unsafe_set(b, s.unsafe_get(b) + x)
     s.unsafe_set(b + 1, s.unsafe_get(b + 1) + y)
-    let kind = s.unsafe_get(b + 5)
-    // (its colour's opacity faded with it; a glass's 11 is its tint's own, faded by its opacity (15) as glass_inst
-    // fades it, not twice)
-    if kind != 5.0 && kind != 6.0 {
-      s.unsafe_set(b + 11, s.unsafe_get(b + 11) * a)
-    }
-    if kind == 11.0 {
-      s.unsafe_set(b + 12, s.unsafe_get(b + 12) + seg_base)
-    }
-    if glass_paint.ink_r > 0.0 {
-      if kind == 1.0 && glass_paint.ink_bare {
-        // (bare: one ink for the whole text, from the box it is drawn in, bare_text_ink)
-        s.unsafe_set(b + 5, 7.0)
-        s.unsafe_set(b + 21, x + made.w / 2.0)
-        s.unsafe_set(b + 22, y + made.h / 2.0)
-        s.unsafe_set(b + 23, bare_text_ink(made.w / 2.0, made.h / 2.0))
-        // (whose they are: the host's per-element state over time for 90ms ink easing)
-        s.unsafe_set(b + 6, bare_text_who(id))
-      } else if kind == 1.0 {
-        s.unsafe_set(b + 5, 7.0)
-        s.unsafe_set(b + 21, glass_paint.ink_x)
-        s.unsafe_set(b + 22, glass_paint.ink_y)
-        s.unsafe_set(b + 23, glass_paint.ink_r)
-      } else if kind == 10.0 || kind == 11.0 {
-        s.unsafe_set(b + 21, glass_paint.ink_x)
-        s.unsafe_set(b + 22, glass_paint.ink_y)
-        s.unsafe_set(b + 23, if glass_paint.ink_bare { -glass_paint.ink_r } else { glass_paint.ink_r })
-      } else if !glass_paint.ink_bare &&
-        kind == 0.0 &&
-        s.unsafe_get(b + 6) <= 0.0 &&
-        s.unsafe_get(b + 22) <= 0.0 &&
-        s.unsafe_get(b + 11) > 0.0 &&
-        (s.unsafe_get(b + 11) < 0.75 || adaptive_ink) {
-        s.unsafe_set(b + 21, glass_paint.ink_x)
-        s.unsafe_set(b + 22, glass_paint.ink_y)
-        s.unsafe_set(b + 23, -glass_paint.ink_r)
-      }
-    }
-    // (a box's, a shadow's, frosted glass's border colour, liquid glass's opacity: faded with it; a glyph's 12-15 are
-    // where it is in the atlas)
-    if kind == 0.0 || kind == 2.0 || kind == 5.0 || kind == 6.0 {
-      s.unsafe_set(b + 15, s.unsafe_get(b + 15) * a)
-    }
-    if s.unsafe_get(b + 32) != 0.0 {
-      s.unsafe_set(b + 33, s.unsafe_get(b + 33) + x)
-      s.unsafe_set(b + 34, s.unsafe_get(b + 34) + y)
-    }
     let ck = if k_ground >= 0 && i < made.ground_n {
       k_ground
     } else if i >= made.cut.0 && i < made.cut.1 {
@@ -4185,15 +4342,9 @@ fn Ctx::view_blit(
     } else {
       k
     }
-    for j in 0..<4 {
-      s.unsafe_set(b + 16 + j, clip_stack.unsafe_get(ck + j))
-    }
-    for j in 0..<8 {
-      s.unsafe_set(b + 24 + j, clip_stack.unsafe_get(ck + 4 + j))
-    }
-    for j in 0..<12 {
-      s.unsafe_set(b + 40 + j, clip_stack.unsafe_get(ck + 12 + j))
-    }
+    view_blit_fix_inst(
+      s, b, x, y, a, seg_base, ck, adaptive_ink, ink_r, ink_bare, ink_x, ink_y, bare_cx, bare_cy, bare_ink, bare_who,
+    )
   }
   if has_cut {
     pop_clip()

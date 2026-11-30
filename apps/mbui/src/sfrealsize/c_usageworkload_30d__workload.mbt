@@ -5,6 +5,6 @@ fn init {
   let asked =
     #|{"topic":"usageWorkload","scope":"ws","days":30}
   let messages =
-    #|[[{"path":["buckets"],"key":["at"],"patch":1791266400000,"ops":[{"path":["agent"],"set":5860}]}]]
+    #|[[{"path":["buckets"],"key":["at"],"patch":1791266400000,"ops":[{"path":["agent"],"set":5860},{"path":["cpu"],"set":18400},{"path":["mem"],"set":218701496}]}]]
   put_changes(asked, "workload", messages)
 }

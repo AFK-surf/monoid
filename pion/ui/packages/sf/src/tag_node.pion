@@ -5,8 +5,8 @@
 // toolchain_lock: db399b6d5cf7ba80aa72152a0a8203dac306fba9fbf259e8c86942ceb353bc26
 // source_commit: 6ef00a71b63a0221bab1d9b77220477597aca57e
 // api_map_sha256: none
-// recipes_sha256: 8b2f1dddf765244a1580de51236f5103213c13de9395b80839e1755c882f4295
-// abi-sha256: ffc0c2fb113a9c8d2419f5c98adf76aee31a49d037d24f931516fe8b39683012
+// recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
+// abi-sha256: 017c497e9cbb436c37052dc9691700691f1556d4a495ffdc51400e42a5fdf913
 
 import "mbt_compat"
 import "text"
@@ -43,25 +43,25 @@ fn static_tag_in(b : view::View, kind : TagKind, words : () -> String, ink : () 
 
   style_node(b, fn() { box_at(kind.kept, kind.box, kind.h, kind.words, b.words_scale()) }, in_row=in_row, loc=loc)
   match ground {
-    Some(g) => b.ground(.By(g), loc="libs/ui/src/controls/tag_node.mbt:38:18").bone_whole(.Is(true), loc="libs/ui/src/controls/tag_node.mbt:38:32") |> ignore
+    Some(g) => b.ground(.By(g), loc="ui/src/controls/tag_node.mbt:38:18").bone_whole(.Is(true), loc="ui/src/controls/tag_node.mbt:38:32") |> ignore
     Option::None => ()
   }
   if cuts {
-    b.shrink(.Is(1.0), loc="libs/ui/src/controls/tag_node.mbt:42:7").min_width(.Is(Some(0.0)), loc="libs/ui/src/controls/tag_node.mbt:42:23") |> ignore
+    b.shrink(.Is(1.0), loc="ui/src/controls/tag_node.mbt:42:7").min_width(.Is(Some(0.0)), loc="ui/src/controls/tag_node.mbt:42:23") |> ignore
   } else {
-    b.shrink(.Is(0.0), loc="libs/ui/src/controls/tag_node.mbt:44:7") |> ignore
+    b.shrink(.Is(0.0), loc="ui/src/controls/tag_node.mbt:44:7") |> ignore
   }
   match lead {
     Some(f) => f(b)
     Option::None => ()
   }
   b.box(fn(w) {
-    let said = if read { w.words_runs(.By(fn() { [text::span(words())] }), loc="libs/ui/src/controls/tag_node.mbt:51:28") } else { w.words(.By(words), loc="libs/ui/src/controls/tag_node.mbt:51:86") }
-    said.words_look(.By(fn() { ui::style_words(kind.words) }), loc="libs/ui/src/controls/tag_node.mbt:52:10").ink(.By(ink), loc="libs/ui/src/controls/tag_node.mbt:52:63") |> ignore
+    let said = if read { w.words_runs(.By(fn() { [text::span(words())] }), loc="ui/src/controls/tag_node.mbt:51:28") } else { w.words(.By(words), loc="ui/src/controls/tag_node.mbt:51:86") }
+    said.words_look(.By(fn() { ui::style_words(kind.words) }), loc="ui/src/controls/tag_node.mbt:52:10").ink(.By(ink), loc="ui/src/controls/tag_node.mbt:52:63") |> ignore
     if cuts {
-      w.cuts(.Is(true), loc="libs/ui/src/controls/tag_node.mbt:54:9").min_width(.Is(Some(0.0)), loc="libs/ui/src/controls/tag_node.mbt:54:24").allow_ellipsis(.Is(true), loc="libs/ui/src/controls/tag_node.mbt:54:49") |> ignore
+      w.cuts(.Is(true), loc="ui/src/controls/tag_node.mbt:54:9").min_width(.Is(Some(0.0)), loc="ui/src/controls/tag_node.mbt:54:24").allow_ellipsis(.Is(true), loc="ui/src/controls/tag_node.mbt:54:49") |> ignore
     }
-  }, loc="libs/ui/src/controls/tag_node.mbt:50:5")
+  }, loc="ui/src/controls/tag_node.mbt:50:5")
   |> ignore
 }
 

@@ -935,18 +935,59 @@ pub fn WholeStore::backfill_job_ended_time_step(self : WholeStore, limit : Int =
   }
 }
 
+/// Seed CPU and memory baseline in `host_workload` without touching SQLite so side-by-side `SIGUSR2`
+/// handovers and `open_after_predecessor_gone` transitions never drop the first 15-second beat.
+pub fn WholeStore::seed_host_workload(self : WholeStore, now_ms : Int64) -> Unit {
+  if self.host_workload.has_baseline(now_ms) {
+    return
+  }
+  self.last_workload_beat_ms = now_ms
+  let stats = station_jobs::parse_machine_stats((self.machine_stats_json_fn)())
+  if !self.host_workload.has_cpu_baseline(now_ms) {
+    match stats.cpus {
+      Some(n) => {
+        if n > 0 && stats.cpu_total_ms > 0L {
+          let busy = if stats.cpu_total_ms > stats.cpu_idle_ms {
+            stats.cpu_total_ms - stats.cpu_idle_ms
+          } else {
+            0L
+          }
+          self.host_workload.note_cpu_ticks(now_ms, busy, stats.cpu_total_ms, n)
+        }
+      }
+      None => ()
+    }
+  }
+  if self.host_workload.needs_memory_sample(now_ms, false) {
+    match (stats.total_mem, stats.free_mem) {
+      (Some(tot), Some(free)) => {
+        if tot > 0L {
+          let used = if tot > free { tot - free } else { 0L }
+          self.host_workload.note_memory(now_ms, used, tot)
+        }
+      }
+      _ => ()
+    }
+  }
+}
+
 /// Record a 15-second host CPU/memory beat into `host_workload` and flush to `host_15m` when due
 /// (every 60s when active, on 15m quarter rollover when idle). Returns true if `host_15m` wrote or rolled over.
 pub fn WholeStore::beat_host_workload(self : WholeStore, now_ms : Int64) -> Bool {
-  if !self.is_primary_open() {
+  if now_ms - self.last_workload_beat_ms < station_store::HOST_CPU_BEAT_MS {
+    return false
+  }
+  let hooks_ready = match self.phase {
+    StorePhase::PrimaryOpen => self.workload_db_hooks.is_some()
+    _ => false
+  }
+  if !hooks_ready {
+    self.seed_host_workload(now_ms)
     return false
   }
   let hooks = match self.workload_db_hooks {
     Some(h) => h
     None => return false
-  }
-  if now_ms - self.last_workload_beat_ms < station_store::HOST_CPU_BEAT_MS {
-    return false
   }
   self.last_workload_beat_ms = now_ms
   let stats = station_jobs::parse_machine_stats((self.machine_stats_json_fn)())
@@ -984,7 +1025,11 @@ pub fn WholeStore::beat_host_workload(self : WholeStore, now_ms : Int64) -> Bool
 /// Flush any buffered in-memory CPU and memory tail up to `up_to_ms` into `host_15m` before answering
 /// `GET /usage/workload` or handing over / shutting down.
 pub fn WholeStore::flush_host_workload(self : WholeStore, up_to_ms : Int64) -> Bool {
-  if !self.is_primary_open() {
+  let hooks_ready = match self.phase {
+    StorePhase::PrimaryOpen => self.workload_db_hooks.is_some()
+    _ => false
+  }
+  if !hooks_ready {
     return false
   }
   let hooks = match self.workload_db_hooks {

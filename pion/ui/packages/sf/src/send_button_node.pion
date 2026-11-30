@@ -5,8 +5,8 @@
 // toolchain_lock: db399b6d5cf7ba80aa72152a0a8203dac306fba9fbf259e8c86942ceb353bc26
 // source_commit: 6ef00a71b63a0221bab1d9b77220477597aca57e
 // api_map_sha256: none
-// recipes_sha256: 8b2f1dddf765244a1580de51236f5103213c13de9395b80839e1755c882f4295
-// abi-sha256: ffc0c2fb113a9c8d2419f5c98adf76aee31a49d037d24f931516fe8b39683012
+// recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
+// abi-sha256: 017c497e9cbb436c37052dc9691700691f1556d4a495ffdc51400e42a5fdf913
 
 import "headless"
 import "mbt_compat"
@@ -35,42 +35,42 @@ pub fn send_button_node(parent : view::View, label : () -> String, ready : () ->
     let side = signals::untracked(fn() { theme().round.side })
     // (able: whether it can go; lit: the hand on it while it can; each eased as a control answers, from its change)
     let able = motion::NodeWay::new(if signals::untracked(ready) { 1.0 } else { 0.0 })
-    v.reacts(ready, fn(on) { able.go_ms(v, if on { 1.0 } else { 0.0 }, dur_ms, loc="libs/ui/src/controls/send_button_node.mbt:42:37") })
+    v.reacts(ready, fn(on) { able.go_ms(v, if on { 1.0 } else { 0.0 }, dur_ms, loc="ui/src/controls/send_button_node.mbt:42:37") })
     let lit = motion::NodeWay::new(0.0)
     v.reacts(fn() { ready() && (b.focus_shown() || b.hovered() || b.pressed()) }, fn(on) {
-      lit.go_ms(v, if on { 1.0 } else { 0.0 }, dur_ms, loc="libs/ui/src/controls/send_button_node.mbt:45:13")
+      lit.go_ms(v, if on { 1.0 } else { 0.0 }, dur_ms, loc="ui/src/controls/send_button_node.mbt:45:13")
     })
     v
-    .focus_ring_theme(loc="libs/ui/src/controls/send_button_node.mbt:48:8")
-    .width(.Is(Some(side)), loc="libs/ui/src/controls/send_button_node.mbt:49:8")
-    .height(.Is(Some(side)), loc="libs/ui/src/controls/send_button_node.mbt:50:8")
-    .min_width(.Is(Some(side)), loc="libs/ui/src/controls/send_button_node.mbt:51:8")
-    .radius(.Is(side / 2.0), loc="libs/ui/src/controls/send_button_node.mbt:52:8")
-    .row(.Is(true), loc="libs/ui/src/controls/send_button_node.mbt:53:8")
-    .lines_up(.Is(Some(.Middle)), loc="libs/ui/src/controls/send_button_node.mbt:54:8")
-    .lies_along(.Is(.Middle), loc="libs/ui/src/controls/send_button_node.mbt:55:8")
-    .ground(.By(fn() { send_ground(able.shown(v), lit.shown(v)) }), loc="libs/ui/src/controls/send_button_node.mbt:56:8")
+    .focus_ring_theme(loc="ui/src/controls/send_button_node.mbt:48:8")
+    .width(.Is(Some(side)), loc="ui/src/controls/send_button_node.mbt:49:8")
+    .height(.Is(Some(side)), loc="ui/src/controls/send_button_node.mbt:50:8")
+    .min_width(.Is(Some(side)), loc="ui/src/controls/send_button_node.mbt:51:8")
+    .radius(.Is(side / 2.0), loc="ui/src/controls/send_button_node.mbt:52:8")
+    .row(.Is(true), loc="ui/src/controls/send_button_node.mbt:53:8")
+    .lines_up(.Is(Some(.Middle)), loc="ui/src/controls/send_button_node.mbt:54:8")
+    .lies_along(.Is(.Middle), loc="ui/src/controls/send_button_node.mbt:55:8")
+    .ground(.By(fn() { send_ground(able.shown(v), lit.shown(v)) }), loc="ui/src/controls/send_button_node.mbt:56:8")
     |> ignore
     // (pressed while what is written cannot go (no new chat being made for it), shaken where it is drawn:
     // refused_shake; when ready, pressed sink & spring release matches button_node / icon_button_node)
-    motion::press_feel(v, live=ready, hovers=false, loc="libs/ui/src/controls/send_button_node.mbt:60:7") |> ignore
-    refused_shake(v, fn() { !ready() && !starting() }, loc="libs/ui/src/controls/send_button_node.mbt:61:7")
+    motion::press_feel(v, live=ready, hovers=false, loc="ui/src/controls/send_button_node.mbt:60:7") |> ignore
+    refused_shake(v, fn() { !ready() && !starting() }, loc="ui/src/controls/send_button_node.mbt:61:7")
     v.pick(starting, fn(i, turning) {
       if turning {
-        spinner_node(i, size=theme().round.glyph, loc="libs/ui/src/controls/send_button_node.mbt:64:11") |> ignore
+        spinner_node(i, size=theme().round.glyph, loc="ui/src/controls/send_button_node.mbt:64:11") |> ignore
       } else {
         icon_node(i, "arrow-up", theme().round.glyph, .By(fn() {
           let p = theme().p
           mix(p.canvas, able.shown(v), p.raised)
-        }), name_now=icon_now, loc="libs/ui/src/controls/send_button_node.mbt:66:11")
+        }), name_now=icon_now, loc="ui/src/controls/send_button_node.mbt:66:11")
         |> ignore
       }
-    }, loc="libs/ui/src/controls/send_button_node.mbt:62:9")
+    }, loc="ui/src/controls/send_button_node.mbt:62:9")
     tip.v = match tips {
       Some(t) => Some(tip_node(t, v, label, side=view::Side::Top))
       Option::None => Option::None
     }
-  }, loc="libs/ui/src/controls/send_button_node.mbt:24:3")
+  }, loc="ui/src/controls/send_button_node.mbt:24:3")
 }
 
 ///|

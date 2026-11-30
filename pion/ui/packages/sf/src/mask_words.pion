@@ -5,8 +5,8 @@
 // toolchain_lock: db399b6d5cf7ba80aa72152a0a8203dac306fba9fbf259e8c86942ceb353bc26
 // source_commit: 6ef00a71b63a0221bab1d9b77220477597aca57e
 // api_map_sha256: none
-// recipes_sha256: 8b2f1dddf765244a1580de51236f5103213c13de9395b80839e1755c882f4295
-// abi-sha256: ffc0c2fb113a9c8d2419f5c98adf76aee31a49d037d24f931516fe8b39683012
+// recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
+// abi-sha256: 017c497e9cbb436c37052dc9691700691f1556d4a495ffdc51400e42a5fdf913
 
 import "mbt_compat"
 import "pixels"
@@ -24,27 +24,27 @@ import "view"
 
 pub fn masked_words_box(parent : view::View, masked : Option[() -> Bool], make : (view::View) -> Unit, loc~ : String = "") -> Unit {
   match masked {
-    Option::None => parent.box(made_for=loc, make, loc="libs/ui/src/controls/mask_words.mbt:17:20") |> ignore
+    Option::None => parent.box(made_for=loc, make, loc="ui/src/controls/mask_words.mbt:17:20") |> ignore
     Some(m) =>
     parent.box(made_for=loc, fn(h) {
-      h.shrink(.Is(1.0), loc="libs/ui/src/controls/mask_words.mbt:20:11").min_width(.Is(Some(0.0)), loc="libs/ui/src/controls/mask_words.mbt:20:27") |> ignore
+      h.shrink(.Is(1.0), loc="ui/src/controls/mask_words.mbt:20:11").min_width(.Is(Some(0.0)), loc="ui/src/controls/mask_words.mbt:20:27") |> ignore
       // (the words drawn none while it says so: their room as it was)
       h.box(fn(w) {
         make(w)
-        w.alpha(.By(fn() { if m() { 0.0 } else { 1.0 } }), loc="libs/ui/src/controls/mask_words.mbt:24:13") |> ignore
-      }, loc="libs/ui/src/controls/mask_words.mbt:22:11")
+        w.alpha(.By(fn() { if m() { 0.0 } else { 1.0 } }), loc="ui/src/controls/mask_words.mbt:24:13") |> ignore
+      }, loc="ui/src/controls/mask_words.mbt:22:11")
       |> ignore
       // (over them, a little past their ends, round as a small block, cut to it: its dots while it says so, none and
       // nothing read out otherwise)
       h.box(fn(k) {
         k
-        .over(.Is(true), edges=(Some(-mask_past), Some(0.0), Some(-mask_past), Some(0.0)), loc="libs/ui/src/controls/mask_words.mbt:31:12")
-        .radius(.Is(mask_corner), loc="libs/ui/src/controls/mask_words.mbt:32:12")
-        .clips(.Is(true), loc="libs/ui/src/controls/mask_words.mbt:33:12")
-        .says(.By(fn() { if m() { Some(view::said(view::Role::Image, label=t("web-main.share.masked"))) } else { Option::None } }), loc="libs/ui/src/controls/mask_words.mbt:34:12")
+        .over(.Is(true), edges=(Some(-mask_past), Some(0.0), Some(-mask_past), Some(0.0)), loc="ui/src/controls/mask_words.mbt:31:12")
+        .radius(.Is(mask_corner), loc="ui/src/controls/mask_words.mbt:32:12")
+        .clips(.Is(true), loc="ui/src/controls/mask_words.mbt:33:12")
+        .says(.By(fn() { if m() { Some(view::said(view::Role::Image, label=t("web-main.share.masked"))) } else { Option::None } }), loc="ui/src/controls/mask_words.mbt:34:12")
         |> ignore
         k.show(at_once=true, m, fn(d) {
-          d.over(.Is(true), edges=(Some(0.0), Some(0.0), Option::None, Option::None), loc="libs/ui/src/controls/mask_words.mbt:37:15").row(.Is(true), loc="libs/ui/src/controls/mask_words.mbt:37:72") |> ignore
+          d.over(.Is(true), edges=(Some(0.0), Some(0.0), Option::None, Option::None), loc="ui/src/controls/mask_words.mbt:37:15").row(.Is(true), loc="ui/src/controls/mask_words.mbt:37:72") |> ignore
           spoiler_tile_node(d, loc=loc)
           spoiler_tile_node(d, loc=loc)
           spoiler_tile_node(d, loc=loc)
@@ -53,10 +53,10 @@ pub fn masked_words_box(parent : view::View, masked : Option[() -> Bool], make :
           spoiler_tile_node(d, loc=loc)
           spoiler_tile_node(d, loc=loc)
           spoiler_tile_node(d, loc=loc)
-        }, loc="libs/ui/src/controls/mask_words.mbt:36:13")
-      }, loc="libs/ui/src/controls/mask_words.mbt:29:11")
+        }, loc="ui/src/controls/mask_words.mbt:36:13")
+      }, loc="ui/src/controls/mask_words.mbt:29:11")
       |> ignore
-    }, loc="libs/ui/src/controls/mask_words.mbt:19:14")
+    }, loc="ui/src/controls/mask_words.mbt:19:14")
     |> ignore
   }
 }
@@ -66,13 +66,13 @@ pub fn masked_words_box(parent : view::View, masked : Option[() -> Bool], make :
 fn spoiler_tile_node(parent : view::View, loc~ : String = "") -> Unit {
   parent.box(made_for=loc, fn(tile) {
     tile
-    .width(.Is(Some(spoiler_tile_w)), loc="libs/ui/src/controls/mask_words.mbt:59:6")
-    .height(.Is(Some(spoiler_h)), loc="libs/ui/src/controls/mask_words.mbt:60:6")
-    .shrink(.Is(0.0), loc="libs/ui/src/controls/mask_words.mbt:61:6")
-    .image(.By(fn() { Some((spoiler_image_key(theme().p.text), "", 256)) }), loc="libs/ui/src/controls/mask_words.mbt:62:6")
-    .image_fades(.Is(false), loc="libs/ui/src/controls/mask_words.mbt:63:6")
+    .width(.Is(Some(spoiler_tile_w)), loc="ui/src/controls/mask_words.mbt:59:6")
+    .height(.Is(Some(spoiler_h)), loc="ui/src/controls/mask_words.mbt:60:6")
+    .shrink(.Is(0.0), loc="ui/src/controls/mask_words.mbt:61:6")
+    .image(.By(fn() { Some((spoiler_image_key(theme().p.text), "", 256)) }), loc="ui/src/controls/mask_words.mbt:62:6")
+    .image_fades(.Is(false), loc="ui/src/controls/mask_words.mbt:63:6")
     |> ignore
-  }, loc="libs/ui/src/controls/mask_words.mbt:57:10")
+  }, loc="ui/src/controls/mask_words.mbt:57:10")
   |> ignore
 }
 

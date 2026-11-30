@@ -5,8 +5,8 @@
 // toolchain_lock: db399b6d5cf7ba80aa72152a0a8203dac306fba9fbf259e8c86942ceb353bc26
 // source_commit: 6ef00a71b63a0221bab1d9b77220477597aca57e
 // api_map_sha256: none
-// recipes_sha256: 8b2f1dddf765244a1580de51236f5103213c13de9395b80839e1755c882f4295
-// abi-sha256: ffc0c2fb113a9c8d2419f5c98adf76aee31a49d037d24f931516fe8b39683012
+// recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
+// abi-sha256: 017c497e9cbb436c37052dc9691700691f1556d4a495ffdc51400e42a5fdf913
 
 import "ui"
 import "view"
@@ -26,7 +26,7 @@ pub struct OpenGate {
 
 ///|
 pub fn OpenGate::new() -> OpenGate {
-  OpenGate::{ gate: view::HoldGate::new(once=true, loc="libs/ui/src/controls/open_gate.mbt:16:27") }
+  OpenGate::{ gate: view::HoldGate::new(once=true, loc="ui/src/controls/open_gate.mbt:16:27") }
 }
 
 ///|
@@ -44,7 +44,7 @@ pub fn open_gate_collecting() -> Bool {
 /// Wait for the decode of a picture if the device already has its bytes.
 pub fn open_gate_picture(key : String) -> Unit {
   if key != "" && view::hold_collecting() && ui::has_image(key) && !ui::image_any_ready(key) {
-    view::hold_note(fn() { ui::image_any_ready(key) }, loc="libs/ui/src/controls/open_gate.mbt:34:5")
+    view::hold_note(fn() { ui::image_any_ready(key) }, loc="ui/src/controls/open_gate.mbt:34:5")
   }
 }
 
@@ -60,7 +60,7 @@ pub fn OpenGate::seal(self : OpenGate, n : view::View) -> Unit {
 
 ///|
 pub fn OpenGate::go(self : OpenGate, v : view::View, go : () -> Unit) -> Unit {
-  self.gate.go(v, most=open_hold_ms, go, loc="libs/ui/src/controls/open_gate.mbt:50:13")
+  self.gate.go(v, most=open_hold_ms, go, loc="ui/src/controls/open_gate.mbt:50:13")
 }
 
 ///|

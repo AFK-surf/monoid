@@ -43,6 +43,9 @@ export const CAPPED_ACCOUNT_MAX_PACE = 1;
 /// A short window this full puts its profile last, and its sessions move off it before their next turn when another
 /// has room: a session sent or kept there would soon run into it.
 const CROWDED_PERCENT = 80;
+/// Usage at or above this percent leaves too little headroom (< 5%) to clear a post-rate-limit cooldown on a quota
+/// poll or to pull a session back off a billed-per-use fallback onto a nearly spent subscription.
+export const NEAR_EXHAUSTED_PERCENT = 96;
 /// The least weight: a profile with nothing to lose still takes a session when every other is busier.
 const MIN_WEIGHT = 0.01;
 
@@ -142,6 +145,18 @@ export function quotaUnavailable(health?: ProfileHealth): boolean {
 /// Whether none of a profile's included windows is used up (counting windows past their refill time as empty).
 export function withinWindows(quota: Json | null | undefined, now?: number): boolean {
   return used(quota, now) < 100;
+}
+
+/// Whether a profile's quota has meaningful headroom below the near-exhausted cliff (counting windows past their
+/// refill time as empty; unknown / windowless quota counts as 50% and has headroom).
+export function hasHeadroom(quota: Json | null | undefined, now?: number): boolean {
+  return used(quota, now) < NEAR_EXHAUSTED_PERCENT;
+}
+
+/// Whether a subscription's quota is healthy enough to pull a session back off a billed-per-use fallback:
+/// either it has meaningful headroom below NEAR_EXHAUSTED_PERCENT, or it has usable overage credits.
+export function canReturnToPaid(quota: Json | null | undefined, now?: number): boolean {
+  return hasHeadroom(quota, now) || overageCredits(quota);
 }
 
 /// Whether a subscription quota reports usable overage credits beyond its included windows (e.g. ChatGPT / Codex credits,

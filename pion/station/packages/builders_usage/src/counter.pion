@@ -256,6 +256,10 @@ fn arr_contains_str(arr : Array[String], target : String) -> Bool {
   false
 }
 
+fn should_flush_pending(pending_calls : Int, pending_writes : Int) -> Bool {
+  pending_calls >= WRITE_BATCH || pending_writes >= WRITE_BATCH
+}
+
 fn Counter::flush(self : Counter) -> Result[Int, String] {
   let pending = self.pending
   self.pending = []
@@ -870,7 +874,7 @@ fn Counter::read_file(
           ),
         )
         self.pending_calls = self.pending_calls + batch.length()
-        if self.pending_calls >= WRITE_BATCH {
+        if should_flush_pending(self.pending_calls, self.pending.length()) {
           match self.flush() {
             Ok(n) => added = added + n
             Err(e) => return Err(e)

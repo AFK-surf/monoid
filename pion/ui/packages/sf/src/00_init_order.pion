@@ -5,8 +5,8 @@
 // toolchain_lock: db399b6d5cf7ba80aa72152a0a8203dac306fba9fbf259e8c86942ceb353bc26
 // source_commit: 6ef00a71b63a0221bab1d9b77220477597aca57e
 // api_map_sha256: none
-// recipes_sha256: 8b2f1dddf765244a1580de51236f5103213c13de9395b80839e1755c882f4295
-// abi-sha256: ffc0c2fb113a9c8d2419f5c98adf76aee31a49d037d24f931516fe8b39683012
+// recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
+// abi-sha256: 017c497e9cbb436c37052dc9691700691f1556d4a495ffdc51400e42a5fdf913
 
 import "glass"
 import "headless"
@@ -170,10 +170,10 @@ let ask_history_line : ui::Style = ui::css("row gap=S1 align=AStart")
 // origin: ask.mbt:43:1:36:36
 let ask_history_mark : ui::Style = ui::css("justify=JCenter")
 
-// origin: ask_card_node.mbt:107:1:35:35
+// origin: ask_card_node.mbt:140:1:35:35
 let ask_foot_across : ui::Style = ui::css("w=Full justify=JBetween")
 
-// origin: ask_card_node.mbt:111:1:29:29
+// origin: ask_card_node.mbt:144:1:29:29
 let ask_card_gap : Double = 14.0
 
 // origin: ask_outcome_node.mbt:124:5:37:37
@@ -579,8 +579,8 @@ let code_display_look : view::WordsLook = view::WordsLook::{
   wrap: false,
   tracking: view::Spacing::Ems(0.15),
   balance: false,
-  max_lines: 0,
-  tabular: Option::None, diagonal_fractions: false }
+  max_lines: 0, diagonal_fractions: false, tabular: Option::None
+}
 
 // origin: confirm_node.mbt:360:1:34:34
 let confirm_ground_ms : Double = 180.0
@@ -6104,40 +6104,43 @@ pub let login_card_most : ui::Len = .Fixed(560.0)
 // origin: tokens.mbt:2383:5:37:37
 pub let ask_card_room : ui::Style = ui::css("w=Cut min_w=Within(320) max_w=Fixed(560)")
 
-// origin: tokens.mbt:2389:5:42:42
+// origin: tokens.mbt:2388:5:45:45
+pub let ask_card_room_compact : ui::Style = ui::css("w=Cut min_w=Within(320) max_w=Fixed(380)")
+
+// origin: tokens.mbt:2394:5:42:42
 pub let ask_card_room_most : ui::Style = ui::css("w=Cut min_w=Within(560) max_w=Fixed(560)")
 
-// origin: tokens.mbt:2396:5:30:30
+// origin: tokens.mbt:2401:5:30:30
 pub let name_max : ui::Len = .Fixed(240.0)
 
-// origin: tokens.mbt:2400:5:34:34
+// origin: tokens.mbt:2405:5:34:34
 pub let small_button : ui::Len = .Fixed(22.0)
 
-// origin: tokens.mbt:2405:5:37:37
+// origin: tokens.mbt:2410:5:37:37
 pub let page_narrow_most : Double = 640.0
 
-// origin: tokens.mbt:2410:5:37:37
+// origin: tokens.mbt:2415:5:37:37
 pub let glass_chooser_h : ui::Len = .Fixed(30.0)
 
-// origin: tokens.mbt:2413:5:48:48
+// origin: tokens.mbt:2418:5:48:48
 pub let glass_chooser_station_most : ui::Len = .Fixed(128.0)
 
-// origin: tokens.mbt:2417:5:31:31
+// origin: tokens.mbt:2422:5:31:31
 pub let wide_bar_h : Double = 45.0
 
-// origin: tokens.mbt:2421:5:33:33
+// origin: tokens.mbt:2426:5:33:33
 pub let bar_key_side : Double = 32.0
 
-// origin: tokens.mbt:2441:5:32:32
+// origin: tokens.mbt:2446:5:32:32
 pub let tools_apart : Double = 6.0
 
-// origin: tokens.mbt:2451:1:33:33
+// origin: tokens.mbt:2456:1:33:33
 let keys_row_look : ui::Style = ui::css("row align=ACenter")
 
-// origin: tokens.mbt:2593:1:27:27
+// origin: tokens.mbt:2598:1:27:27
 let hairline_h : Double = 1.0
 
-// origin: tokens.mbt:2598:5:34:34
+// origin: tokens.mbt:2603:5:34:34
 pub let hover_card_w : ui::Len = .Fixed(320.0)
 
 // origin: hover_card_node.mbt:500:1:30:30
@@ -6146,7 +6149,7 @@ let hover_card_px : Double = match hover_card_w {
   _ => 320.0
 }
 
-// origin: tokens.mbt:2601:5:38:38
+// origin: tokens.mbt:2606:5:38:38
 pub let hover_tile_least : ui::Len = .Fixed(220.0)
 
 // origin: hover_card_node.mbt:506:1:36:36
@@ -6155,7 +6158,7 @@ let hover_tile_least_px : Double = match hover_tile_least {
   _ => 220.0
 }
 
-// origin: tokens.mbt:2604:5:37:37
+// origin: tokens.mbt:2609:5:37:37
 pub let hover_tile_most : ui::Len = .Fixed(420.0)
 
 // origin: hover_card_node.mbt:512:1:35:35
@@ -6164,13 +6167,13 @@ let hover_tile_most_px : Double = match hover_tile_most {
   _ => 420.0
 }
 
-// origin: tokens.mbt:2607:5:34:34
+// origin: tokens.mbt:2612:5:34:34
 pub let agent_card_w : ui::Len = .Fixed(288.0)
 
-// origin: tokens.mbt:2613:5:29:29
+// origin: tokens.mbt:2618:5:29:29
 pub let switch_w : Double = 50.0
 
-// origin: tokens.mbt:2616:5:29:29
+// origin: tokens.mbt:2621:5:29:29
 pub let switch_h : Double = 22.0
 
 // origin: tokens.mbt:1084:1:26:26
@@ -6186,13 +6189,13 @@ let narrow_rows : Rows = Rows::{
   switch_h: 28.0,
 }
 
-// origin: tokens.mbt:2619:5:30:30
+// origin: tokens.mbt:2624:5:30:30
 pub let switch_in : Double = 2.0
 
-// origin: tokens.mbt:2622:5:27:27
+// origin: tokens.mbt:2627:5:27:27
 pub let pill_h : Double = 22.0
 
-// origin: tokens.mbt:2625:5:28:28
+// origin: tokens.mbt:2630:5:28:28
 pub let pill_in : Double = 9.0
 
 // origin: tag_node.mbt:102:1:27:27
@@ -6203,49 +6206,49 @@ let pill_kind : TagKind = TagKind::{
   kept: mbt_compat::ref_new(Option::None),
 }
 
-// origin: tokens.mbt:2628:5:32:32
+// origin: tokens.mbt:2633:5:32:32
 pub let status_ring : Double = 1.5
 
-// origin: tokens.mbt:2631:5:37:37
+// origin: tokens.mbt:2636:5:37:37
 pub let section_note_gap : Double = 3.0
 
-// origin: tokens.mbt:2634:5:39:39
+// origin: tokens.mbt:2639:5:39:39
 pub let section_note_most : ui::Len = .Fixed(624.0)
 
-// origin: tokens.mbt:2637:5:32:32
+// origin: tokens.mbt:2642:5:32:32
 pub let first_most : ui::Len = .Fixed(480.0)
 
 // origin: parts.mbt:470:1:29:29
 let first_box : ui::Style = ui::style(w=.Full, max_w=first_most, pt=.S2, pb=.S6, gap=.S2, align=.ACenter)
 
-// origin: tokens.mbt:2640:5:37:37
+// origin: tokens.mbt:2645:5:37:37
 pub let first_lead_most : ui::Len = .Fixed(442.0)
 
 // origin: parts.mbt:486:1:34:34
 let first_lead_box : ui::Style = ui::style(max_w=first_lead_most, align=.ACenter)
 
-// origin: tokens.mbt:2643:5:33:33
+// origin: tokens.mbt:2648:5:33:33
 pub let spinner_size : Double = 14.0
 
-// origin: tokens.mbt:2646:5:35:35
+// origin: tokens.mbt:2651:5:35:35
 pub let spinner_inline : Double = 12.0
 
-// origin: tokens.mbt:2651:5:29:29
+// origin: tokens.mbt:2656:5:29:29
 pub let dialog_w : Double = 520.0
 
-// origin: tokens.mbt:2654:5:34:34
+// origin: tokens.mbt:2659:5:34:34
 pub let dialog_wide_w : Double = 640.0
 
-// origin: tokens.mbt:2657:5:34:34
+// origin: tokens.mbt:2662:5:34:34
 pub let dialog_margin : Double = 32.0
 
-// origin: tokens.mbt:2660:5:33:33
+// origin: tokens.mbt:2665:5:33:33
 pub let dialog_close : Double = 32.0
 
 // origin: presenters.mbt:2122:1:31:31
 let step_back_side : Double = dialog_close
 
-// origin: tokens.mbt:2665:5:29:29
+// origin: tokens.mbt:2670:5:29:29
 pub let dialog_r : Double = 38.0
 
 // origin: glass.mbt:153:1:28:28
@@ -6254,31 +6257,31 @@ let sheet_under : Double = dialog_r
 // origin: sheet_node.mbt:1880:1:34:34
 let sheet_step_key_at : Double = paint::capsule_in(dialog_r, sheet_step_back_side)
 
-// origin: tokens.mbt:2677:5:34:34
+// origin: tokens.mbt:2682:5:34:34
 pub let dialog_shadow : Double = 32.0
 
-// origin: tokens.mbt:2680:5:36:36
+// origin: tokens.mbt:2685:5:36:36
 pub let dialog_shadow_y : Double = 24.0
 
-// origin: tokens.mbt:2685:5:29:29
+// origin: tokens.mbt:2690:5:29:29
 pub let select_w : Double = 200.0
 
-// origin: tokens.mbt:2688:5:35:35
+// origin: tokens.mbt:2693:5:35:35
 pub let select_chevron : Double = 14.0
 
-// origin: tokens.mbt:2691:5:31:31
+// origin: tokens.mbt:2696:5:31:31
 pub let choice_gap : Double = 8.0
 
-// origin: tokens.mbt:2694:5:30:30
+// origin: tokens.mbt:2699:5:30:30
 pub let confirm_w : Double = 420.0
 
-// origin: tokens.mbt:2697:5:36:36
+// origin: tokens.mbt:2702:5:36:36
 pub let panel_icon_size : Double = 16.0
 
-// origin: tokens.mbt:2700:5:36:36
+// origin: tokens.mbt:2705:5:36:36
 pub let chooser_chevron : Double = 12.0
 
-// origin: tokens.mbt:2708:5:33:33
+// origin: tokens.mbt:2713:5:33:33
 pub let menu_row_min : Double = 36.0
 
 // origin: tokens.mbt:1005:1:31:31
@@ -6297,25 +6300,25 @@ let wide_rows : Rows = Rows::{
   switch_h: 22.0,
 }
 
-// origin: tokens.mbt:2733:1:34:34
+// origin: tokens.mbt:2738:1:34:34
 let pick_high_wide : ui::Style = ui::style(min_h=.Fixed(wide_rows.pick))
 
-// origin: tokens.mbt:2737:1:36:36
+// origin: tokens.mbt:2742:1:36:36
 let pick_high_narrow : ui::Style = ui::style(min_h=.Fixed(narrow_rows.pick))
 
-// origin: tokens.mbt:2741:5:34:34
+// origin: tokens.mbt:2746:5:34:34
 pub let menu_row_over : Double = 7.0
 
-// origin: tokens.mbt:2756:5:27:27
+// origin: tokens.mbt:2761:5:27:27
 pub let rule_w : Double = 0.5
 
 // origin: tokens.mbt:1855:5:30:30
 pub let hairline : ui::Len = .Fixed(rule_w)
 
-// origin: tokens.mbt:2760:5:32:32
+// origin: tokens.mbt:2765:5:32:32
 pub let rule_ink : ui::Color = .A(ui::Color::Line, .O60)
 
-// origin: tokens.mbt:2770:5:33:33
+// origin: tokens.mbt:2775:5:33:33
 pub let rule_line : ui::Style = ui::style(w=.Full, h=.Fixed(rule_w), bg=rule_ink)
 
 // origin: accordion_node.mbt:112:1:34:34
@@ -6333,7 +6336,7 @@ let sheet_foot_rule : ui::Style = rule_line.then(ui::style(mt=room(sheet_rule_ov
 // origin: tabs_node.mbt:637:1:29:29
 let tabs_rule : ui::Style = rule_line
 
-// origin: tokens.mbt:2774:5:33:33
+// origin: tokens.mbt:2779:5:33:33
 pub let rule_down : ui::Style = ui::style(w=.Fixed(rule_w), bg=rule_ink)
 
 // origin: pick_bar_node.mbt:244:1:33:33
@@ -6342,85 +6345,85 @@ let pick_bar_rule : ui::Style = rule_down.then(ui::css("h=S4 mx=S1"))
 // origin: pick_bar_node.mbt:270:1:38:38
 let pick_bar_desk_rule : ui::Style = rule_down.then(ui::css("h=S3 mx=S1"))
 
-// origin: tokens.mbt:2778:5:29:29
+// origin: tokens.mbt:2783:5:29:29
 pub let no_ground : Int64 = 0L
 
-// origin: tokens.mbt:2804:5:28:28
+// origin: tokens.mbt:2809:5:28:28
 pub let toast_r : Double = 20.0
 
-// origin: tokens.mbt:2814:5:29:29
+// origin: tokens.mbt:2819:5:29:29
 pub let toast_px : Double = 18.0
 
-// origin: tokens.mbt:2817:5:35:35
+// origin: tokens.mbt:2822:5:35:35
 pub let toast_action_h : Double = 28.0
 
-// origin: tokens.mbt:2820:5:36:36
+// origin: tokens.mbt:2825:5:36:36
 pub let toast_action_in : Double = paint::capsule_in(toast_r, toast_action_h, room=toast_r)
 
-// origin: tokens.mbt:2823:5:30:30
+// origin: tokens.mbt:2828:5:30:30
 pub let toast_max : Double = 560.0
 
-// origin: tokens.mbt:2826:5:33:33
+// origin: tokens.mbt:2831:5:33:33
 pub let toast_bottom : Double = 24.0
 
-// origin: tokens.mbt:2829:5:33:33
+// origin: tokens.mbt:2834:5:33:33
 pub let toast_shadow : Double = 12.0
 
-// origin: tokens.mbt:2832:5:35:35
+// origin: tokens.mbt:2837:5:35:35
 pub let toast_shadow_y : Double = 8.0
 
-// origin: tokens.mbt:2835:5:31:31
+// origin: tokens.mbt:2840:5:31:31
 pub let toast_rise : Double = 8.0
 
-// origin: tokens.mbt:2841:5:29:29
+// origin: tokens.mbt:2846:5:29:29
 pub let handle_w : Double = 7.0
 
-// origin: tokens.mbt:2844:5:31:31
+// origin: tokens.mbt:2849:5:31:31
 pub let handle_out : Double = 4.0
 
-// origin: tokens.mbt:2847:5:31:31
+// origin: tokens.mbt:2852:5:31:31
 pub let edge_bar_w : Double = 5.0
 
-// origin: tokens.mbt:2850:5:33:33
+// origin: tokens.mbt:2855:5:33:33
 pub let edge_line_steps : Int = 40
 
-// origin: tokens.mbt:2855:5:38:38
+// origin: tokens.mbt:2860:5:38:38
 pub let edge_finger_reach : Double = 24.0
 
-// origin: tokens.mbt:2859:5:32:32
+// origin: tokens.mbt:2864:5:32:32
 pub let edge_tip_ms : Double = 300.0
 
-// origin: tokens.mbt:2862:5:33:33
+// origin: tokens.mbt:2867:5:33:33
 pub let edge_tip_gap : Double = 14.0
 
-// origin: tokens.mbt:2870:5:33:33
+// origin: tokens.mbt:2875:5:33:33
 pub let mark_blue : ui::Color = .Exact(0x3B82F6FFL)
 
-// origin: tokens.mbt:2873:5:32:32
+// origin: tokens.mbt:2878:5:32:32
 pub let mark_red : ui::Color = .Exact(0xE5484DFFL)
 
 // origin: count_badge_node.mbt:107:1:36:36
 let count_dot_danger : ui::Style = ui::style(w=.S2, h=.S2, radius=.Full, bg=mark_red)
 
-// origin: tokens.mbt:2974:5:37:37
+// origin: tokens.mbt:2979:5:37:37
 pub let rail_ground_side : Double = 30.0
 
-// origin: tokens.mbt:3021:5:31:31
+// origin: tokens.mbt:3026:5:31:31
 pub let edge_in : ui::Space = room(3.0)
 
-// origin: tokens.mbt:3028:5:29:29
+// origin: tokens.mbt:3033:5:29:29
 pub let row_in_y : Double = 7.0
 
-// origin: tokens.mbt:3025:5:30:30
+// origin: tokens.mbt:3030:5:30:30
 pub let row_in : ui::Space = room(row_in_y)
 
-// origin: tokens.mbt:3048:5:34:34
+// origin: tokens.mbt:3053:5:34:34
 pub let job_action_h : ui::Len = .Fixed(26.0)
 
-// origin: tokens.mbt:3051:5:32:32
+// origin: tokens.mbt:3056:5:32:32
 pub let jobs_row_h : ui::Len = .Fixed(38.0)
 
-// origin: tokens.mbt:3058:5:34:34
+// origin: tokens.mbt:3063:5:34:34
 pub let side_tab_side : Double = 30.0
 
 // origin: tab_bar_node.mbt:406:1:29:29
@@ -6452,7 +6455,7 @@ let tab_strip_body_style : ui::Style = ui::style(row=true, h=.Full, min_w=.S0, p
 // origin: tab_strip_node.mbt:68:1:39:39
 let tab_strip_body_no_x : ui::Style = tab_strip_body_style.then(ui::style(pr=room_of(tab_strip_mark_in)))
 
-// origin: tokens.mbt:3055:5:32:32
+// origin: tokens.mbt:3060:5:32:32
 pub let side_tab_h : ui::Len = .Fixed(side_tab_side)
 
 // origin: tab_bar_node.mbt:398:1:31:31
@@ -6473,67 +6476,67 @@ let tab_strip_capsule : ui::Style = ui::style(row=true, h=side_tab_h, min_w=.S0,
 // origin: tab_strip_node.mbt:53:1:41:41
 let tab_strip_capsule_lit : ui::Style = tab_strip_capsule.then(ui::css("bg=Hover"))
 
-// origin: tokens.mbt:3063:5:40:40
+// origin: tokens.mbt:3068:5:40:40
 pub let code_big_size : ui::TextSize = .Exact(28.0, 36.4)
 
 // origin: page.mbt:267:1:33:33
 let dl_number : ui::TextStyle = ui::text_style(size=code_big_size, weight=.Semibold, color=.Fg, wrap=false)
 
-// origin: tokens.mbt:3068:5:39:39
+// origin: tokens.mbt:3073:5:39:39
 pub let chat_station_most : ui::Len = .Fixed(160.0)
 
-// origin: tokens.mbt:3071:5:39:39
+// origin: tokens.mbt:3076:5:39:39
 pub let chat_station_in : ui::Space = room(7.0)
 
-// origin: tokens.mbt:3074:5:40:40
+// origin: tokens.mbt:3079:5:40:40
 pub let agent_station_most : ui::Len = .Fixed(140.0)
 
-// origin: tokens.mbt:3086:5:40:40
+// origin: tokens.mbt:3091:5:40:40
 pub let agent_station_in : ui::Space = room(20.0 * 0.19 + 1.0)
 
-// origin: tokens.mbt:3092:1:34:34
+// origin: tokens.mbt:3097:1:34:34
 let usage_light : Array[Int64] = [0xEF6A3CFFL, 0x2A78D6FFL, 0x1BAF7AFFL, 0x4A3AA7FFL]
 
-// origin: tokens.mbt:3096:1:33:33
+// origin: tokens.mbt:3101:1:33:33
 let usage_dark : Array[Int64] = [0xE0602FFFL, 0x3987E5FFL, 0x199E70FFL, 0x9085E9FFL]
 
-// origin: tokens.mbt:3105:5:32:32
+// origin: tokens.mbt:3110:5:32:32
 pub let wait_bar_h : ui::Len = .Fixed(3.0)
 
-// origin: tokens.mbt:3108:5:36:36
+// origin: tokens.mbt:3113:5:36:36
 pub let diff_line_in : ui::Space = room(22.0)
 
-// origin: tokens.mbt:3111:5:36:36
+// origin: tokens.mbt:3116:5:36:36
 pub let diff_mark_in : ui::Space = room(9.0)
 
-// origin: tokens.mbt:3116:5:41:41
+// origin: tokens.mbt:3121:5:41:41
 pub let message_avatar_reach : Double = 29.0
 
-// origin: tokens.mbt:3121:5:42:42
+// origin: tokens.mbt:3126:5:42:42
 pub let message_avatar_out : ui::Space = room(-message_avatar_reach)
 
 // origin: ask_outcome_node.mbt:154:5:40:40
 pub let ask_dot_line_out : ui::Style = ask_dot_line.then(ui::style(ml=message_avatar_out))
 
-// origin: tokens.mbt:3124:5:43:43
+// origin: tokens.mbt:3129:5:43:43
 pub let message_avatar_down : ui::Space = room(3.0)
 
-// origin: tokens.mbt:3128:5:39:39
+// origin: tokens.mbt:3133:5:39:39
 pub let message_head_in : ui::Space = room(25.0)
 
 // origin: ask_outcome_node.mbt:134:5:38:38
 pub let ask_ended_past : ui::Style = ui::style(w=.Full, pl=message_head_in)
 
-// origin: tokens.mbt:3133:5:36:36
+// origin: tokens.mbt:3138:5:36:36
 pub let video_ground : ui::Color = .Data(0x000000FFL)
 
-// origin: tokens.mbt:3136:5:35:35
+// origin: tokens.mbt:3141:5:35:35
 pub let video_shade : ui::Color = .Data(0x000000A6L)
 
 // origin: icons.mbt:264:1:37:37
 let video_capsule_box : ui::Style = ui::style(row=true, h=.Fixed(video_capsule_h), px=media_badge_pl, radius=.Full, bg=video_shade, align=.ACenter)
 
-// origin: tokens.mbt:3139:5:33:33
+// origin: tokens.mbt:3144:5:33:33
 pub let white_ink : ui::Color = .Data(0xFFFFFFFFL)
 
 // origin: media_badge_node.mbt:48:5:45:45
@@ -6542,10 +6545,10 @@ pub let media_badge_words : ui::TextStyle = ui::text_style(size=.Caption, weight
 // origin: icons.mbt:283:1:43:43
 let video_capsule_words : ui::TextStyle = media_badge_words
 
-// origin: tokens.mbt:3142:5:25:25
+// origin: tokens.mbt:3147:5:25:25
 pub let white : Int64 = 0xFFFFFFFFL
 
-// origin: tokens.mbt:3155:5:48:48
+// origin: tokens.mbt:3160:5:48:48
 pub let top_bar_title_look : view::WordsLook = view::WordsLook::{
   size: 24.0,
   weight: 700,
@@ -6553,10 +6556,10 @@ pub let top_bar_title_look : view::WordsLook = view::WordsLook::{
   wrap: false,
   tracking: .ScaledPoints(-0.4),
   balance: false,
-  max_lines: 0,
-  tabular: Option::None, diagonal_fractions: false }
+  max_lines: 0, diagonal_fractions: false, tabular: Option::None
+}
 
-// origin: tokens.mbt:3167:5:55:55
+// origin: tokens.mbt:3172:5:55:55
 pub let home_workspace_title_look : view::WordsLook = view::WordsLook::{
   size: 20.0,
   weight: 700,
@@ -6564,8 +6567,8 @@ pub let home_workspace_title_look : view::WordsLook = view::WordsLook::{
   wrap: false,
   tracking: .ScaledPoints(-0.4),
   balance: false,
-  max_lines: 0,
-  tabular: Option::None, diagonal_fractions: false }
+  max_lines: 0, diagonal_fractions: false, tabular: Option::None
+}
 
 // origin: tokens_data.mbt:4:1:35:35
 let token_wide_caption : Double = 11.0
@@ -6712,11 +6715,11 @@ pub let leading_scale : ui::LeadingScale = ui::LeadingScale::{
   l7: token_leading_l7,
 }
 
-// origin: tokens.mbt:2808:5:31:31
+// origin: tokens.mbt:2813:5:31:31
 pub let toast_line : Double = leading_scale.l6
 
-// origin: tokens.mbt:2811:5:29:29
-// origin-probes: mbt_div_probe=2811:50
+// origin: tokens.mbt:2816:5:29:29
+// origin-probes: mbt_div_probe=2816:50
 pub let toast_py : Double = toast_r - toast_line / 2.0
 
 // origin: tokens_data.mbt:82:1:34:34
@@ -6809,10 +6812,10 @@ let quote_pin_in : Double = paint::capsule_in(quote_corner, quote_pin_h)
 // origin: files.mbt:377:1:36:36
 let quote_source_pin : ui::Style = quote_source.then(ui::style(pl=room(quote_pin_in - quote_card_in), pt=room(quote_pin_in - quote_card_in)))
 
-// origin: tokens.mbt:2392:5:42:42
+// origin: tokens.mbt:2397:5:42:42
 pub let login_card_corner : ui::Radius = rounded(card_corner)
 
-// origin: tokens.mbt:2668:1:35:35
+// origin: tokens.mbt:2673:1:35:35
 let dialog_card_corner : Double = paint::concentric(dialog_r, panel_card_in)
 
 // origin: agent_stats_node.mbt:17:5:38:38
@@ -6821,7 +6824,7 @@ pub let quiet_card_corner : Double = dialog_card_corner
 // origin: page.mbt:534:1:36:36
 let panel_card_group : ui::Style = panel_card_ground.then(ui::style(radius=rounded(dialog_card_corner)))
 
-// origin: tokens.mbt:2926:5:40:52
+// origin: tokens.mbt:2931:5:40:52
 pub let composer_round : mbt_compat::Ref[Double] = mbt_compat::ref_new(card_corner)
 
 // origin: tokens_data.mbt:88:1:35:35
@@ -7080,7 +7083,7 @@ pub let peek_card_in_px : Double = corner_inset
 // origin: tokens.mbt:2321:5:34:34
 pub let peek_frame_px : Double = peek_card_px - 2.0 * peek_card_in_px
 
-// origin: tokens.mbt:2671:1:34:34
+// origin: tokens.mbt:2676:1:34:34
 let dialog_row_corner : Double = paint::concentric(dialog_card_corner, corner_inset)
 
 // origin: agent_stats_node.mbt:20:5:37:37
@@ -7089,7 +7092,7 @@ pub let quiet_row_corner : Double = dialog_row_corner
 // origin: panel_row_in_node.mbt:33:1:35:35
 let panel_row_round : ui::Style = ui::style(radius=rounded(dialog_row_corner))
 
-// origin: tokens.mbt:2674:1:36:36
+// origin: tokens.mbt:2679:1:36:36
 let dialog_small_corner : Double = paint::concentric(dialog_row_corner, corner_inset)
 
 // origin: tokens.mbt:247:1:44:44
@@ -7098,23 +7101,23 @@ let dialog_corner_ladder : Array[Double] = [dialog_r, dialog_card_corner, dialog
 // origin: tokens.mbt:252:1:43:43
 let theme_corner_ladder : Array[Double] = [pane_corner, card_corner, r_menu, row_corner, small_corner, dialog_r, dialog_card_corner, dialog_row_corner, dialog_small_corner]
 
-// origin: tokens.mbt:2747:5:36:36
-// origin-probes: mbt_div_probe=2748:42,2748:79,2749:61
+// origin: tokens.mbt:2752:5:36:36
+// origin-probes: mbt_div_probe=2753:42,2753:79,2754:61
 pub let menu_row_end : ui::Style = ui::style(mr=room(paint::capsule_in(menu_row_min / 2.0, panel_pill, room=menu_row_min / 2.0) - text_in - menu_row_reach(menu_row_min)), my=room((menu_row_min - 2.0 * menu_row_over - panel_pill) / 2.0))
 
 // origin: menu_node.mbt:1489:1:32:32
 let menu_end_box : ui::Style = ui::css("w=S6 h=S6 radius=Full align=ACenter justify=JCenter").then(menu_row_end)
 
-// origin: tokens.mbt:2992:5:33:33
+// origin: tokens.mbt:2997:5:33:33
 pub let panel_in : ui::Radius = rounded(small_panel_inner(r_menu))
 
-// origin: tokens.mbt:2997:5:40:40
+// origin: tokens.mbt:3002:5:40:40
 pub let ref_menu_corner : ui::Radius = rounded(r_menu)
 
 // origin: offers_node.mbt:43:1:30:30
 let offers_box : ui::Style = ui::style(p=room_of(panel_pad), radius=ref_menu_corner)
 
-// origin: tokens.mbt:3000:5:40:40
+// origin: tokens.mbt:3005:5:40:40
 pub let ref_item_corner : ui::Radius = panel_in
 
 // origin: offers_node.mbt:62:1:30:30
@@ -7123,11 +7126,11 @@ let offers_row : ui::Style = ui::style(row=true, w=.Full, px=.S2_5, py=room_of(m
 // origin: offers_node.mbt:74:1:33:33
 let offers_row_on : ui::Style = offers_row.then(ui::css("bg=Hover"))
 
-// origin: tokens.mbt:3034:5:33:33
-// origin-probes: mbt_div_probe=3034:59
+// origin: tokens.mbt:3039:5:33:33
+// origin-probes: mbt_div_probe=3039:59
 pub let row_top_in_y : Double = row_corner - mouse_head_h / 2.0
 
-// origin: tokens.mbt:3037:5:34:34
+// origin: tokens.mbt:3042:5:34:34
 pub let row_foot_in_y : Double = 2.0 * row_in_y - row_top_in_y
 
 // origin: chat_list.mbt:107:5:38:38

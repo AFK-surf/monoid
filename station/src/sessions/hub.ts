@@ -41,7 +41,7 @@ import { iso, sessionPlaces } from "../read/transcript.ts";
 import type { ReaderSelectConfig } from "../read/reader-select.ts";
 import * as titles from "../../../client/core-ts/src/titles.ts";
 import { transcriptSourcesSoon } from "../read/transcript-soon.ts";
-import { type ArchivedWorkspace, type Attachment, type DeferredFileRow, deferredFileId, MANUAL, safeUploadName, type SessionRow, type Store, STILLFAIL_SURFACE, feishuSurface, commaSurface, groupSurface, slackSurface, type MessageRow, type ThreadRow, type ThreadSummary } from "../store/store.ts";
+import { type ArchivedWorkspace, type Attachment, type DeferredFileRow, deferredFileId, MANUAL, MessageWriteBusy, safeUploadName, type SessionRow, type Store, STILLFAIL_SURFACE, feishuSurface, commaSurface, groupSurface, slackSurface, type MessageRow, type ThreadRow, type ThreadSummary } from "../store/store.ts";
 import { dir as thumbsDir } from "../drive/thumbs.ts";
 import type { DeliveryCardState, InWorkspace, PendingMessage } from "../store/rows.ts";
 import { comingWs, handedWs, sees } from "../store/rows.ts";
@@ -2344,26 +2344,37 @@ export class Hub {
       this.writeLengths([key]);
       return;
     }
+    this.scheduleLengths();
+  }
+
+  private scheduleLengths() {
     if (this.lengthsDue) return;
     this.lengthsDue = true;
     this.fork(Effect.sleep(LENGTHS_GATHER_MS).pipe(Effect.andThen(Effect.sync(() => this.writeLengths()))));
   }
 
-  private writeLengths(only?: string[]) {
+  private writeLengths(only?: string[], blocking = false) {
     if (only === undefined) this.lengthsDue = false;
     const lengths = only === undefined ? this.lengths : new Map(only.flatMap((key) => this.lengths.has(key) ? [[key, this.lengths.get(key)!] as const] : []));
     if (only === undefined) this.lengths = new Map();
     else for (const key of only) this.lengths.delete(key);
     if (lengths.size === 0) return;
     try {
-      this.store.setTranscriptLengths(lengths);
+      this.store.setTranscriptLengths(lengths, !blocking);
     } catch (error) {
+      if (error instanceof MessageWriteBusy) {
+        // Another process holds the SQLite write lock: put back anything not superseded and retry on the next gather
+        // tick instead of stalling the main thread behind SQLite's busy_timeout.
+        for (const [key, n] of lengths) if (!this.lengths.has(key)) this.lengths.set(key, n);
+        if (!blocking) this.scheduleLengths();
+        return;
+      }
       log.warn("hub", "transcripts' lengths not written", { error: (error as Error).message });
     }
   }
 
   private stopTimers() {
-    this.writeLengths();
+    this.writeLengths(undefined, true);
     for (const fiber of [...this.deadlines.values(), ...this.fibers]) this.interrupt(fiber);
     this.deadlines.clear();
     this.fibers.clear();

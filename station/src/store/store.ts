@@ -50,7 +50,7 @@ import { DELETE_EXPIRED_REMOTE_RUNS, installRemoteRuns } from "./remote-runs.ts"
 import { HAS_ACTIVE_WATCH, HAS_SESSION_ACTIVE_WATCH, HAS_ACTIVE_WATCH_BEFORE_UPGRADE, HAS_SESSION_ACTIVE_WATCH_BEFORE_UPGRADE, installActiveWatches } from "./watch-jobs.ts";
 import { AWAKE_JOBS, REMOTE_QUEUE_JOBS, RUNNING_LIMIT, RUNNING_JOB_SESSIONS, RUNNING_WAIT_JOBS, UP_JOBS_OF_SESSION, AWAKE_JOBS_BEFORE_UPGRADE, REMOTE_QUEUE_BEFORE_UPGRADE, RUNNING_LIMIT_BEFORE_UPGRADE, RUNNING_JOB_SESSIONS_BEFORE_UPGRADE, RUNNING_WAIT_JOBS_BEFORE_UPGRADE, UP_JOBS_BEFORE_UPGRADE, installOtherActiveJobs, installRemoteQueueIndex } from "./active-jobs.ts";
 import { activeRemoteJobsAvailable, REMOTE_QUEUE_PREPARED } from "./active-jobs-upgrade.ts";
-import { installJobEnds, jobEndsReady, JOBS_ENDS, JOBS_ENDS_BEFORE_BACKFILL } from "./job-ends.ts";
+import { installJobEnds, type JobEnd, jobEndsReady, JOBS_ENDS, JOBS_ENDS_BEFORE_BACKFILL, readJobsEnds } from "./job-ends.ts";
 import { installJobEndedTime } from "./job-ended-time.ts";
 import { installWorkspaceActivity, workspaceActivityReady, WORKSPACE_ACTIVITY } from "./workspace-activity.ts";
 import { installRecoverWaits, recoverWaitsReady, RECOVER_AWAKE_WAITS, RECOVER_WAITS } from "./recover-waits.ts";
@@ -1421,12 +1421,25 @@ export class Store {
     this.setTranscriptLengths(new Map([[key, n]]));
   }
 
-  /// Several sessions' (`setTranscriptLength`), in one transaction.
-  setTranscriptLengths(lengths: ReadonlyMap<string, number>): void {
+  /// Several sessions' (`setTranscriptLength`), in one atomic statement. `tryWrite`: fail at once with
+  /// `MessageWriteBusy` instead of waiting on SQLite's `busy_timeout`, so coalesced background flushes
+  /// (`Hub.writeLengths`) never hold the main thread behind another process's write lock.
+  setTranscriptLengths(lengths: ReadonlyMap<string, number>, tryWrite = false): void {
     if (lengths.size === 0) return;
-    this.#tx(() => {
-      for (const [key, n] of lengths) this.#run("INSERT INTO transcript_lengths (session, n) VALUES (?1, ?2) ON CONFLICT (session) DO UPDATE SET n = excluded.n", key, n);
-    });
+    const entries = [...lengths.entries()];
+    const write = () => {
+      if (entries.length === 1) {
+        const [key, n] = entries[0]!;
+        this.#run("INSERT INTO transcript_lengths (session, n) VALUES (?1, ?2) ON CONFLICT (session) DO UPDATE SET n = excluded.n", key, n);
+        return;
+      }
+      this.#run(
+        "INSERT INTO transcript_lengths (session, n) SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]') FROM json_each(?1) WHERE true ON CONFLICT (session) DO UPDATE SET n = excluded.n",
+        JSON.stringify(entries),
+      );
+    };
+    if (tryWrite) this.#tryNow(write);
+    else write();
   }
 
   /// What a session's calls used, as just counted (usage/module.ts): its summary says it from then on. While it works
@@ -5525,15 +5538,12 @@ export class Store {
     return r ? toJob(r) : null;
   }
 
-  /// Lightweight batch lookup of job state and end time by id (used by upkeep collect and remote expire).
-  jobsEnds(ids: readonly string[]): Record<string, { state: string; endedAt: number | null }> {
-    const out: Record<string, { state: string; endedAt: number | null }> = {};
-    if (ids.length === 0) return out;
+  /// Lightweight batch lookup of job state and end time by id (the readers' `internalJobsEnds` reads the same off the
+  /// station's thread for upkeep collect and remote expire: read/pool.ts `jobsEnds`).
+  jobsEnds(ids: readonly string[]): Record<string, JobEnd> {
+    if (ids.length === 0) return {};
     if (!this.#jobEndsReady) this.#jobEndsReady = jobEndsReady(this.db);
-    for (const r of this.#all(this.#jobEndsReady ? JOBS_ENDS : JOBS_ENDS_BEFORE_BACKFILL, JSON.stringify(ids)) as { id: string; state: string; ended_at: number | null }[]) {
-      out[r.id] = { state: r.state, endedAt: r.ended_at };
-    }
-    return out;
+    return readJobsEnds(this.db, ids, this.#jobEndsReady);
   }
 
   jobByToken(token: string): JobRow | null {

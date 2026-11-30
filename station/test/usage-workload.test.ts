@@ -301,3 +301,41 @@ test("drainTo retains buffered samples on write failure, ignores non-monotonic t
     store.close();
   }
 });
+
+test("Host pre-handover follow beat + attachWorkloadStore preserves continuous baseline without dropping the first 15s segment", async () => {
+  const { Host } = await import("../src/api/host.ts");
+  const prevTestHost = process.env.STILLFAIL_TEST_HOST;
+  process.env.STILLFAIL_TEST_HOST = "1";
+  const store = Store.open(":memory:");
+  try {
+    const host = new Host(":memory:", { read: async () => [], cached: () => [] });
+    const t0 = Date.now() - 30_000;
+    // Simulate side-by-side SIGUSR2 startup where initial beat fires at t0 BEFORE `attachWorkloadStore(db)` runs:
+    (host as any).recordWorkloadBeat(t0, [100, 1000]);
+    await new Promise((r) => setImmediate(r));
+    assert.equal((host as any).workload.hasBaseline(t0 + 200), true, "pre-attach beat must seed both CPU and memory baseline");
+
+    host.attachWorkloadStore(store.db);
+    // Next 15s beat at t0 + 15s captures the full [t0, t0 + 15s] segment and flushes the initial quarter row immediately:
+    (host as any).recordWorkloadBeat(t0 + 15_000, [150, 1100]);
+    const totals1 = store.db
+      .prepare("SELECT COALESCE(SUM(cpu_up_ms), 0) AS cpu_up_ms, COALESCE(SUM(mem_up_ms), 0) AS mem_up_ms FROM host_15m")
+      .get() as Record<string, number | bigint>;
+    assert.equal(Number(totals1.cpu_up_ms), 15_000, "first 15s post-handover segment must be captured in full");
+    assert.equal(Number(totals1.mem_up_ms), 15_000, "first 15s post-handover memory segment must be captured in full");
+
+    // Subsequent beat at t0 + 30s buffers and drains cleanly to 30s cumulative coverage:
+    (host as any).recordWorkloadBeat(t0 + 30_000, [200, 1200]);
+    const { wrote } = (host as any).workload.drainTo(store.db, t0 + 30_000);
+    assert.equal(wrote, true);
+    const totals2 = store.db
+      .prepare("SELECT COALESCE(SUM(cpu_up_ms), 0) AS cpu_up_ms, COALESCE(SUM(mem_up_ms), 0) AS mem_up_ms FROM host_15m")
+      .get() as Record<string, number | bigint>;
+    assert.equal(Number(totals2.cpu_up_ms), 30_000);
+    assert.equal(Number(totals2.mem_up_ms), 30_000);
+  } finally {
+    if (prevTestHost === undefined) delete process.env.STILLFAIL_TEST_HOST;
+    else process.env.STILLFAIL_TEST_HOST = prevTestHost;
+    store.close();
+  }
+});

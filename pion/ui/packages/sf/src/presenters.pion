@@ -5,8 +5,8 @@
 // toolchain_lock: db399b6d5cf7ba80aa72152a0a8203dac306fba9fbf259e8c86942ceb353bc26
 // source_commit: 6ef00a71b63a0221bab1d9b77220477597aca57e
 // api_map_sha256: none
-// recipes_sha256: 8b2f1dddf765244a1580de51236f5103213c13de9395b80839e1755c882f4295
-// abi-sha256: ffc0c2fb113a9c8d2419f5c98adf76aee31a49d037d24f931516fe8b39683012
+// recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
+// abi-sha256: 017c497e9cbb436c37052dc9691700691f1556d4a495ffdc51400e42a5fdf913
 
 import "mbt_compat"
 import "signals"
@@ -123,17 +123,17 @@ pub enum ChoiceMark {
 
 pub fn choice_mark_node(parent : view::View, m : ChoiceMark, size : Double, loc~ : String = "") -> Unit {
   parent.box(made_for=loc, fn(b) {
-    b.width(.Is(Some(size)), loc="libs/ui/src/controls/presenters.mbt:107:7").height(.Is(Some(size)), loc="libs/ui/src/controls/presenters.mbt:107:29") |> ignore
+    b.width(.Is(Some(size)), loc="ui/src/controls/presenters.mbt:107:7").height(.Is(Some(size)), loc="ui/src/controls/presenters.mbt:107:29") |> ignore
     match m {
       .OfStation(emoji, icon, here, ink) =>
       if has_station_mark(emoji, icon) {
-        station_mark_node(b, fn() { emoji }, fn() { icon }, size, ink, fn() { 0 }, loc="libs/ui/src/controls/presenters.mbt:111:11")
+        station_mark_node(b, fn() { emoji }, fn() { icon }, size, ink, fn() { 0 }, loc="ui/src/controls/presenters.mbt:111:11")
       } else {
-        icon_node(b, if here { "monitor" } else { "server" }, size, .By(ink), loc="libs/ui/src/controls/presenters.mbt:113:11") |> ignore
+        icon_node(b, if here { "monitor" } else { "server" }, size, .By(ink), loc="ui/src/controls/presenters.mbt:113:11") |> ignore
       }
-      ChoiceMark::Drawn(name) => place_mark_node(b, name, size, loc="libs/ui/src/controls/presenters.mbt:115:22") |> ignore
+      ChoiceMark::Drawn(name) => place_mark_node(b, name, size, loc="ui/src/controls/presenters.mbt:115:22") |> ignore
     }
-  }, loc="libs/ui/src/controls/presenters.mbt:106:10")
+  }, loc="ui/src/controls/presenters.mbt:106:10")
   |> ignore
 }
 
@@ -488,7 +488,7 @@ fn present(shows : Shows, from : Anchor, line? : String, gone? : () -> Unit) -> 
         sheet_pick_node(col, choices, chosen, ui::Field::new(text=""), false, false, fn(k) {
           close()
           chosen_in(serial, fn() { choose(k) })
-        }, loc="libs/ui/src/controls/presenters.mbt:526:9")
+        }, loc="ui/src/controls/presenters.mbt:526:9")
       })
       panel_page(old, page, from, gone)
       return
@@ -500,7 +500,7 @@ fn present(shows : Shows, from : Anchor, line? : String, gone? : () -> Unit) -> 
       let next_n = old.steps_made + 1
       let a11y_desc = confirm_description(facts, words, warning)
       let page = sheet_nodes_panel(title, 0.0, fn(col, _close) {
-        sheet_confirm_node(col, words, warning, action, danger, fn() { dismissed_now(serial) }, fn() { confirm_menu_run(serial, next_n, run) }, facts=facts, body?=body, disabled=disabled, loc="libs/ui/src/controls/presenters.mbt:540:9")
+        sheet_confirm_node(col, words, warning, action, danger, fn() { dismissed_now(serial) }, fn() { confirm_menu_run(serial, next_n, run) }, facts=facts, body?=body, disabled=disabled, loc="ui/src/controls/presenters.mbt:540:9")
       })
       panel_page(old, page, from, gone, is_confirm=true, a11y_description=a11y_desc)
       return
@@ -1888,7 +1888,7 @@ pub fn ChoiceHeld::answer(self : ChoiceHeld, still_pressed : () -> Bool, go : ()
   match ui::view_tree() {
     Some(tree) => {
       let root = tree.root()
-      root.at_moment(root.cause_at(), done, loc="libs/ui/src/controls/presenters.mbt:2029:12") |> ignore
+      root.at_moment(root.cause_at(), done, loc="ui/src/controls/presenters.mbt:2029:12") |> ignore
     }
     Option::None => done()
   }

@@ -5,8 +5,8 @@
 // toolchain_lock: db399b6d5cf7ba80aa72152a0a8203dac306fba9fbf259e8c86942ceb353bc26
 // source_commit: 6ef00a71b63a0221bab1d9b77220477597aca57e
 // api_map_sha256: none
-// recipes_sha256: 8b2f1dddf765244a1580de51236f5103213c13de9395b80839e1755c882f4295
-// abi-sha256: ffc0c2fb113a9c8d2419f5c98adf76aee31a49d037d24f931516fe8b39683012
+// recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
+// abi-sha256: 017c497e9cbb436c37052dc9691700691f1556d4a495ffdc51400e42a5fdf913
 
 import "headless"
 import "mbt_compat"
@@ -28,10 +28,10 @@ import "view"
 pub fn nav_ground_node(v : view::View, on : () -> Bool, lit? : Int64) -> Unit {
   let hover = motion::NodeWay::new(0.0)
   let chosen = motion::NodeWay::new(if signals::untracked(on) { 1.0 } else { 0.0 })
-  v.reacts(fn() { lit_in_node(v) }, fn(h) { hover.go_ms(v, if h { 1.0 } else { 0.0 }, dur_ms, loc="libs/ui/src/controls/side_rows_node.mbt:13:51") })
-  v.reacts(on, fn(o) { chosen.go_ms(v, if o { 1.0 } else { 0.0 }, dur_ms, loc="libs/ui/src/controls/side_rows_node.mbt:14:31") })
+  v.reacts(fn() { lit_in_node(v) }, fn(h) { hover.go_ms(v, if h { 1.0 } else { 0.0 }, dur_ms, loc="ui/src/controls/side_rows_node.mbt:13:51") })
+  v.reacts(on, fn(o) { chosen.go_ms(v, if o { 1.0 } else { 0.0 }, dur_ms, loc="ui/src/controls/side_rows_node.mbt:14:31") })
   v
-  .focus_ring_theme(loc="libs/ui/src/controls/side_rows_node.mbt:16:4")
+  .focus_ring_theme(loc="ui/src/controls/side_rows_node.mbt:16:4")
   .ground(.By(fn() {
     let t = theme()
     let lit = lit.unwrap_or(t.p.selected)
@@ -42,7 +42,7 @@ pub fn nav_ground_node(v : view::View, on : () -> Bool, lit? : Int64) -> Unit {
     } else {
       over(alpha(lit, o), alpha(t.p.hover, h * (1.0 - 0.35 * o)))
     }
-  }), loc="libs/ui/src/controls/side_rows_node.mbt:17:4")
+  }), loc="ui/src/controls/side_rows_node.mbt:17:4")
   |> ignore
 }
 
@@ -55,20 +55,20 @@ pub fn nav_ground_node(v : view::View, on : () -> Bool, lit? : Int64) -> Unit {
 pub fn band_row_node(parent : view::View, on : () -> Bool, label : () -> String, press : () -> Unit, at : ListAt, body : (view::View) -> Unit, loc~ : String = "") -> Unit {
   headless::button(made_for=loc, parent, label, fn(_) { press() }, fn(r, _) {
     r
-    .row(.Is(true), loc="libs/ui/src/controls/side_rows_node.mbt:48:6")
-    .grow(.Is(1.0), loc="libs/ui/src/controls/side_rows_node.mbt:49:6")
-    .gap(.Is(ui::Space::px(.S2)), loc="libs/ui/src/controls/side_rows_node.mbt:50:6")
-    .lines_up(.Is(Some(.Middle)), loc="libs/ui/src/controls/side_rows_node.mbt:51:6")
-    .radius(.By(fn() { ui::tree_theme().corner(side_row_radius) }), loc="libs/ui/src/controls/side_rows_node.mbt:52:6")
-    .min_height(.By(fn() { Some(theme().chat_list.band_h) }), loc="libs/ui/src/controls/side_rows_node.mbt:53:6")
+    .row(.Is(true), loc="ui/src/controls/side_rows_node.mbt:48:6")
+    .grow(.Is(1.0), loc="ui/src/controls/side_rows_node.mbt:49:6")
+    .gap(.Is(ui::Space::px(.S2)), loc="ui/src/controls/side_rows_node.mbt:50:6")
+    .lines_up(.Is(Some(.Middle)), loc="ui/src/controls/side_rows_node.mbt:51:6")
+    .radius(.By(fn() { ui::tree_theme().corner(side_row_radius) }), loc="ui/src/controls/side_rows_node.mbt:52:6")
+    .min_height(.By(fn() { Some(theme().chat_list.band_h) }), loc="ui/src/controls/side_rows_node.mbt:53:6")
     .padding(.By(fn() {
       let x = band_pad_in(at)
       (x, 0.0, x, 0.0)
-    }), loc="libs/ui/src/controls/side_rows_node.mbt:54:6")
+    }), loc="ui/src/controls/side_rows_node.mbt:54:6")
     |> ignore
     nav_ground_node(r, on)
     body(r)
-  }, loc="libs/ui/src/controls/side_rows_node.mbt:46:3")
+  }, loc="ui/src/controls/side_rows_node.mbt:46:3")
   |> ignore
 }
 
@@ -80,9 +80,9 @@ pub fn nav_words_node(parent : view::View, words : () -> String, faint? : () -> 
   let faint = match faint { Some(__mbt_v) => __mbt_v, None => fn() { false } }
 
   parent.box(made_for=loc, fn(w) {
-    w.grow(.Is(1.0), loc="libs/ui/src/controls/side_rows_node.mbt:71:7").min_width(.Is(Some(0.0)), loc="libs/ui/src/controls/side_rows_node.mbt:71:21") |> ignore
-    words_node(w, words, fn() { if faint() { theme().chat_list.title.then(nav_cut_faint) } else { theme().chat_list.title.then(nav_cut) } }, loc="libs/ui/src/controls/side_rows_node.mbt:72:5") |> ignore
-  }, loc="libs/ui/src/controls/side_rows_node.mbt:70:10")
+    w.grow(.Is(1.0), loc="ui/src/controls/side_rows_node.mbt:71:7").min_width(.Is(Some(0.0)), loc="ui/src/controls/side_rows_node.mbt:71:21") |> ignore
+    words_node(w, words, fn() { if faint() { theme().chat_list.title.then(nav_cut_faint) } else { theme().chat_list.title.then(nav_cut) } }, loc="ui/src/controls/side_rows_node.mbt:72:5") |> ignore
+  }, loc="ui/src/controls/side_rows_node.mbt:70:10")
   |> ignore
 }
 
@@ -113,21 +113,21 @@ pub fn update_key_node(parent : view::View, tips : TipLayer, side : Double, mark
     headless::button(o, label, fn(_) { press() }, disabled=busy, fn(k, b) {
       key.v = Some(k)
       k
-      .width(.Is(Some(side)), loc="libs/ui/src/controls/side_rows_node.mbt:114:8")
-      .height(.Is(Some(side)), loc="libs/ui/src/controls/side_rows_node.mbt:115:8")
+      .width(.Is(Some(side)), loc="ui/src/controls/side_rows_node.mbt:114:8")
+      .height(.Is(Some(side)), loc="ui/src/controls/side_rows_node.mbt:115:8")
       // (round as its ground is while there is one, as an old view's key's hovered{} look; round at rest too, its
       // ground none: in a sidebar's corner (the settings', where it is last on its band) concentric with it, as the
       // corner rule takes it whatever it shows)
-      .radius(.Is(side / 2.0), loc="libs/ui/src/controls/side_rows_node.mbt:119:8")
+      .radius(.Is(side / 2.0), loc="ui/src/controls/side_rows_node.mbt:119:8")
       // (its mark in its middle both ways, as update_key_box's: a box lays what it holds down from its top)
-      .lines_up(.Is(Some(.Middle)), loc="libs/ui/src/controls/side_rows_node.mbt:121:8")
-      .lies_along(.Is(.Middle), loc="libs/ui/src/controls/side_rows_node.mbt:122:8")
-      .focus_ring_theme(loc="libs/ui/src/controls/side_rows_node.mbt:123:8")
+      .lines_up(.Is(Some(.Middle)), loc="ui/src/controls/side_rows_node.mbt:121:8")
+      .lies_along(.Is(.Middle), loc="ui/src/controls/side_rows_node.mbt:122:8")
+      .focus_ring_theme(loc="ui/src/controls/side_rows_node.mbt:123:8")
       |> ignore
       hover_ground_node(k, on=fn() { !b.disabled() })
       // (pressed while it is not busy: a press's ripple on it, its press then; read out unable to be pressed while busy)
       // (a pointer's press lights its ground: press_ripple's)
-      let rippled = press_look(k, .Is(side / 2.0), fn() { false }, pointer=false, loc="libs/ui/src/controls/side_rows_node.mbt:128:21")
+      let rippled = press_look(k, .Is(side / 2.0), fn() { false }, pointer=false, loc="ui/src/controls/side_rows_node.mbt:128:21")
       let on_it = fn(d : view::Drag) { k.finger_target(d.wx, d.wy) }
       k.gesture(ui::touch_slop(), press=fn(d) { if !b.disabled() { (rippled.down)(d) } }, tap=fn(d) {
         (rippled.tapped)(d)
@@ -137,10 +137,10 @@ pub fn update_key_node(parent : view::View, tips : TipLayer, side : Double, mark
       }, drag=fn(d) { if d.kind == .Up && ui::pointing() is .Mouse && on_it(d) { b.press() } })
       |> ignore
       k.box(fn(m) {
-        update_mark_node(m, mark, fn() { theme().p.text }, busy, coming, offered=offered, loc="libs/ui/src/controls/side_rows_node.mbt:143:9")
-      }, loc="libs/ui/src/controls/side_rows_node.mbt:142:9")
+        update_mark_node(m, mark, fn() { theme().p.text }, busy, coming, offered=offered, loc="ui/src/controls/side_rows_node.mbt:143:9")
+      }, loc="ui/src/controls/side_rows_node.mbt:142:9")
       |> ignore
-    }, loc="libs/ui/src/controls/side_rows_node.mbt:111:5")
+    }, loc="ui/src/controls/side_rows_node.mbt:111:5")
     |> ignore
     ignore(tip_node(tips, o, why, within=true, pressed=fn() {
       match key.v {
@@ -148,7 +148,7 @@ pub fn update_key_node(parent : view::View, tips : TipLayer, side : Double, mark
         Option::None => false
       }
     }))
-  }, loc="libs/ui/src/controls/side_rows_node.mbt:108:10")
+  }, loc="ui/src/controls/side_rows_node.mbt:108:10")
   |> ignore
 }
 
@@ -162,8 +162,8 @@ pub fn update_mark_node(parent : view::View, size : Double, color : () -> Int64,
   let offered = match offered { Some(__mbt_v) => __mbt_v, None => fn() { false } }
 
   let progress = motion::NodeWay::new(if signals::untracked(coming) is Some(_) { 1.0 } else { 0.0 })
-  parent.reacts(fn() { coming() is Some(_) }, fn(on) { progress.go_ms(parent, if on { 1.0 } else { 0.0 }, dur_ms, loc="libs/ui/src/controls/side_rows_node.mbt:183:65") })
-  parent.width(.Is(Some(size)), loc="libs/ui/src/controls/side_rows_node.mbt:184:10").height(.Is(Some(size)), loc="libs/ui/src/controls/side_rows_node.mbt:184:32") |> ignore
+  parent.reacts(fn() { coming() is Some(_) }, fn(on) { progress.go_ms(parent, if on { 1.0 } else { 0.0 }, dur_ms, loc="ui/src/controls/side_rows_node.mbt:183:65") })
+  parent.width(.Is(Some(size)), loc="ui/src/controls/side_rows_node.mbt:184:10").height(.Is(Some(size)), loc="ui/src/controls/side_rows_node.mbt:184:32") |> ignore
   // (0: offered download mark, 1: ready arrow-in-ring, 2: busy rising arrow)
   let stage = fn() {
     if busy() {
@@ -175,7 +175,7 @@ pub fn update_mark_node(parent : view::View, size : Double, color : () -> Int64,
     }
   }
   parent.pick(stage, fn(r, st) {
-    r.over(.Is(true), loc="libs/ui/src/controls/side_rows_node.mbt:196:7").alpha(.By(fn() { 1.0 - progress.shown(r) }), loc="libs/ui/src/controls/side_rows_node.mbt:196:22") |> ignore
+    r.over(.Is(true), loc="ui/src/controls/side_rows_node.mbt:196:7").alpha(.By(fn() { 1.0 - progress.shown(r) }), loc="ui/src/controls/side_rows_node.mbt:196:22") |> ignore
     match st {
       2 => updating_node(r, size, color, loc=loc)
       0 => icon_node(r, "download", size, .By(color), loc=loc) |> ignore
@@ -184,7 +184,7 @@ pub fn update_mark_node(parent : view::View, size : Double, color : () -> Int64,
   }, loc=loc)
   // (coming: how far, in the mark's place, faded in as it starts)
   parent.show(fn() { coming() is Some(_) || progress.shown(parent) > 0.0 }, fn(c) {
-    c.over(.Is(true), loc="libs/ui/src/controls/side_rows_node.mbt:205:7").alpha(.By(fn() { progress.shown(c) }), loc="libs/ui/src/controls/side_rows_node.mbt:205:22") |> ignore
+    c.over(.Is(true), loc="ui/src/controls/side_rows_node.mbt:205:7").alpha(.By(fn() { progress.shown(c) }), loc="ui/src/controls/side_rows_node.mbt:205:22") |> ignore
     coming_node(c, fn() { coming().unwrap_or(Some(1.0)) }, size, color, loc=loc)
   }, loc=loc)
 }
@@ -198,20 +198,20 @@ fn coming_node(parent : view::View, coming : () -> Option[Double], size : Double
   let stroke = size * icon_stroke / 24.0
   let ring = size * coming_ring / 24.0 + stroke
   parent.box(made_for=loc, fn(b) {
-    b.width(.Is(Some(size)), loc="libs/ui/src/controls/side_rows_node.mbt:225:7").height(.Is(Some(size)), loc="libs/ui/src/controls/side_rows_node.mbt:225:29").lines_up(.Is(Some(.Middle)), loc="libs/ui/src/controls/side_rows_node.mbt:225:52") |> ignore
+    b.width(.Is(Some(size)), loc="ui/src/controls/side_rows_node.mbt:225:7").height(.Is(Some(size)), loc="ui/src/controls/side_rows_node.mbt:225:29").lines_up(.Is(Some(.Middle)), loc="ui/src/controls/side_rows_node.mbt:225:52") |> ignore
     b.box(fn(r) {
-      r.width(.Is(Some(size)), loc="libs/ui/src/controls/side_rows_node.mbt:227:9").height(.Is(Some(size)), loc="libs/ui/src/controls/side_rows_node.mbt:227:31").padding(.Is(((size - ring) / 2.0, (size - ring) / 2.0, 0.0, 0.0)), loc="libs/ui/src/controls/side_rows_node.mbt:227:54") |> ignore
+      r.width(.Is(Some(size)), loc="ui/src/controls/side_rows_node.mbt:227:9").height(.Is(Some(size)), loc="ui/src/controls/side_rows_node.mbt:227:31").padding(.Is(((size - ring) / 2.0, (size - ring) / 2.0, 0.0, 0.0)), loc="ui/src/controls/side_rows_node.mbt:227:54") |> ignore
       r.pick(fn() { coming() is Some(_) }, fn(p, known) {
         if known {
           let pi = 3.141592653589793
           let mid = ring / 2.0
           let rad = mid - stroke / 2.0
           let at = motion::NodeWay::new(signals::untracked(coming).unwrap_or(0.0))
-          p.reacts(fn() { coming().unwrap_or(0.0) }, fn(k) { at.go_ms(p, if k < 0.0 { 0.0 } else if k > 1.0 { 1.0 } else { k }, motion::progress_ms, loc="libs/ui/src/controls/side_rows_node.mbt:234:65") })
+          p.reacts(fn() { coming().unwrap_or(0.0) }, fn(k) { at.go_ms(p, if k < 0.0 { 0.0 } else if k > 1.0 { 1.0 } else { k }, motion::progress_ms, loc="ui/src/controls/side_rows_node.mbt:234:65") })
           p.box(fn(l) {
             l
-            .width(.Is(Some(ring)), loc="libs/ui/src/controls/side_rows_node.mbt:237:14")
-            .height(.Is(Some(ring)), loc="libs/ui/src/controls/side_rows_node.mbt:238:14")
+            .width(.Is(Some(ring)), loc="ui/src/controls/side_rows_node.mbt:237:14")
+            .height(.Is(Some(ring)), loc="ui/src/controls/side_rows_node.mbt:238:14")
             .lines(.By(fn() {
               let t = theme()
               let shown = at.shown(l)
@@ -220,22 +220,22 @@ fn coming_node(parent : view::View, coming : () -> Option[Double], size : Double
                 lines.push(paint::line(paint::arc(mid, mid, rad, from=-0.5 * pi, sweep=shown * 2.0 * pi), width=stroke, color=t.p.accent))
               }
               lines
-            }), loc="libs/ui/src/controls/side_rows_node.mbt:239:14")
+            }), loc="ui/src/controls/side_rows_node.mbt:239:14")
             |> ignore
-          }, loc="libs/ui/src/controls/side_rows_node.mbt:235:13")
+          }, loc="ui/src/controls/side_rows_node.mbt:235:13")
           |> ignore
         } else {
-          spinner_node(p, size=ring, stroke=stroke, loc="libs/ui/src/controls/side_rows_node.mbt:252:11") |> ignore
+          spinner_node(p, size=ring, stroke=stroke, loc="ui/src/controls/side_rows_node.mbt:252:11") |> ignore
         }
-      }, loc="libs/ui/src/controls/side_rows_node.mbt:228:9")
-    }, loc="libs/ui/src/controls/side_rows_node.mbt:226:7")
+      }, loc="ui/src/controls/side_rows_node.mbt:228:9")
+    }, loc="ui/src/controls/side_rows_node.mbt:226:7")
     |> ignore
     b.box(fn(i) {
-      i.over(.Is(true), loc="libs/ui/src/controls/side_rows_node.mbt:258:9") |> ignore
-      icon_node(i, "download-ring", size, .By(color), loc="libs/ui/src/controls/side_rows_node.mbt:259:7") |> ignore
-    }, loc="libs/ui/src/controls/side_rows_node.mbt:257:7")
+      i.over(.Is(true), loc="ui/src/controls/side_rows_node.mbt:258:9") |> ignore
+      icon_node(i, "download-ring", size, .By(color), loc="ui/src/controls/side_rows_node.mbt:259:7") |> ignore
+    }, loc="ui/src/controls/side_rows_node.mbt:257:7")
     |> ignore
-  }, loc="libs/ui/src/controls/side_rows_node.mbt:224:10")
+  }, loc="ui/src/controls/side_rows_node.mbt:224:10")
   |> ignore
 }
 
@@ -259,23 +259,23 @@ fn updating_node(parent : view::View, size : Double, color : () -> Int64, loc~ :
   let top = wmid - length / 2.0
   parent.box(made_for=loc, fn(b) {
     b
-    .width(.Is(Some(size)), loc="libs/ui/src/controls/side_rows_node.mbt:289:6")
-    .height(.Is(Some(size)), loc="libs/ui/src/controls/side_rows_node.mbt:290:6")
-    .lines(.By(fn() { [paint::line(paint::arc(mid, mid, 8.5 * k, from=0.0, sweep=2.0 * pi), width=stroke, color=color())] }), loc="libs/ui/src/controls/side_rows_node.mbt:291:6")
+    .width(.Is(Some(size)), loc="ui/src/controls/side_rows_node.mbt:289:6")
+    .height(.Is(Some(size)), loc="ui/src/controls/side_rows_node.mbt:290:6")
+    .lines(.By(fn() { [paint::line(paint::arc(mid, mid, 8.5 * k, from=0.0, sweep=2.0 * pi), width=stroke, color=color())] }), loc="ui/src/controls/side_rows_node.mbt:291:6")
     |> ignore
     b.box(fn(w) {
       w
-      .over(.Is(true), loc="libs/ui/src/controls/side_rows_node.mbt:295:8")
-      .width(.Is(Some(window)), loc="libs/ui/src/controls/side_rows_node.mbt:296:8")
-      .height(.Is(Some(window)), loc="libs/ui/src/controls/side_rows_node.mbt:297:8")
-      .offset(.Is((mid - wmid, mid - wmid)), loc="libs/ui/src/controls/side_rows_node.mbt:298:8")
-      .radius(.Is(window / 2.0), loc="libs/ui/src/controls/side_rows_node.mbt:299:8")
-      .clips(.Is(true), loc="libs/ui/src/controls/side_rows_node.mbt:300:8")
+      .over(.Is(true), loc="ui/src/controls/side_rows_node.mbt:295:8")
+      .width(.Is(Some(window)), loc="ui/src/controls/side_rows_node.mbt:296:8")
+      .height(.Is(Some(window)), loc="ui/src/controls/side_rows_node.mbt:297:8")
+      .offset(.Is((mid - wmid, mid - wmid)), loc="ui/src/controls/side_rows_node.mbt:298:8")
+      .radius(.Is(window / 2.0), loc="ui/src/controls/side_rows_node.mbt:299:8")
+      .clips(.Is(true), loc="ui/src/controls/side_rows_node.mbt:300:8")
       |> ignore
       w.box(fn(a) {
         a
-        .width(.Is(Some(window)), loc="libs/ui/src/controls/side_rows_node.mbt:304:10")
-        .height(.Is(Some(window + pitch)), loc="libs/ui/src/controls/side_rows_node.mbt:305:10")
+        .width(.Is(Some(window)), loc="ui/src/controls/side_rows_node.mbt:304:10")
+        .height(.Is(Some(window + pitch)), loc="ui/src/controls/side_rows_node.mbt:305:10")
         .lines(.By(fn() {
           let ink = color()
           let lines = arrow(top, ink)
@@ -284,20 +284,20 @@ fn updating_node(parent : view::View, size : Double, color : () -> Int64, loc~ :
             lines.push(next[i])
           }
           lines
-        }), loc="libs/ui/src/controls/side_rows_node.mbt:306:10")
+        }), loc="ui/src/controls/side_rows_node.mbt:306:10")
         .offset(.By(fn() {
           let f = a.cycle(updating_rise_ms)
           let g = if f <= updating_stand { 0.0 } else { (f - updating_stand) / (1.0 - updating_stand) }
           let h = 2.0 - 2.0 * g
           let eased = if g < 0.5 { 4.0 * g * g * g } else { 1.0 - h * h * h / 2.0 }
           (0.0, -eased * pitch)
-        }), loc="libs/ui/src/controls/side_rows_node.mbt:315:10")
+        }), loc="ui/src/controls/side_rows_node.mbt:315:10")
         |> ignore
-      }, loc="libs/ui/src/controls/side_rows_node.mbt:302:9")
+      }, loc="ui/src/controls/side_rows_node.mbt:302:9")
       |> ignore
-    }, loc="libs/ui/src/controls/side_rows_node.mbt:293:7")
+    }, loc="ui/src/controls/side_rows_node.mbt:293:7")
     |> ignore
-  }, loc="libs/ui/src/controls/side_rows_node.mbt:287:10")
+  }, loc="ui/src/controls/side_rows_node.mbt:287:10")
   |> ignore
 }
 
@@ -314,18 +314,18 @@ pub fn progress_key_node(parent : view::View, tips : TipLayer, side : Double, ma
     headless::button(o, label, fn(_) { press() }, fn(k, b) {
       made.v = Some(k)
       let progress = motion::NodeWay::new(if signals::untracked(coming) is Some(_) { 1.0 } else { 0.0 })
-      k.reacts(fn() { coming() is Some(_) }, fn(on) { progress.go_ms(k, if on { 1.0 } else { 0.0 }, dur_ms, loc="libs/ui/src/controls/side_rows_node.mbt:355:64") })
+      k.reacts(fn() { coming() is Some(_) }, fn(on) { progress.go_ms(k, if on { 1.0 } else { 0.0 }, dur_ms, loc="ui/src/controls/side_rows_node.mbt:355:64") })
       k
-      .width(.Is(Some(side)), loc="libs/ui/src/controls/side_rows_node.mbt:357:8")
-      .height(.Is(Some(side)), loc="libs/ui/src/controls/side_rows_node.mbt:358:8")
-      .radius(.Is(side / 2.0), loc="libs/ui/src/controls/side_rows_node.mbt:359:8")
-      .lines_up(.Is(Some(.Middle)), loc="libs/ui/src/controls/side_rows_node.mbt:360:8")
-      .lies_along(.Is(.Middle), loc="libs/ui/src/controls/side_rows_node.mbt:361:8")
-      .focus_ring_theme(loc="libs/ui/src/controls/side_rows_node.mbt:362:8")
+      .width(.Is(Some(side)), loc="ui/src/controls/side_rows_node.mbt:357:8")
+      .height(.Is(Some(side)), loc="ui/src/controls/side_rows_node.mbt:358:8")
+      .radius(.Is(side / 2.0), loc="ui/src/controls/side_rows_node.mbt:359:8")
+      .lines_up(.Is(Some(.Middle)), loc="ui/src/controls/side_rows_node.mbt:360:8")
+      .lies_along(.Is(.Middle), loc="ui/src/controls/side_rows_node.mbt:361:8")
+      .focus_ring_theme(loc="ui/src/controls/side_rows_node.mbt:362:8")
       |> ignore
       hover_ground_node(k, on=fn() { !b.disabled() })
       // (a finger's press ripples on it; a pointer's lights its ground)
-      let rippled = press_look(k, .Is(side / 2.0), fn() { false }, pointer=false, loc="libs/ui/src/controls/side_rows_node.mbt:366:21")
+      let rippled = press_look(k, .Is(side / 2.0), fn() { false }, pointer=false, loc="ui/src/controls/side_rows_node.mbt:366:21")
       let on_it = fn(d : view::Drag) { k.finger_target(d.wx, d.wy) }
       k.gesture(ui::touch_slop(), press=rippled.down, tap=fn(d) {
         (rippled.tapped)(d)
@@ -335,32 +335,32 @@ pub fn progress_key_node(parent : view::View, tips : TipLayer, side : Double, ma
       }, drag=fn(d) { if d.kind == .Up && ui::pointing() is .Mouse && on_it(d) { b.press() } })
       |> ignore
       k.box(fn(m) {
-        m.width(.Is(Some(mark)), loc="libs/ui/src/controls/side_rows_node.mbt:381:11").height(.Is(Some(mark)), loc="libs/ui/src/controls/side_rows_node.mbt:381:33") |> ignore
+        m.width(.Is(Some(mark)), loc="ui/src/controls/side_rows_node.mbt:381:11").height(.Is(Some(mark)), loc="ui/src/controls/side_rows_node.mbt:381:33") |> ignore
         m.box(fn(still) {
-          still.over(.Is(true), loc="libs/ui/src/controls/side_rows_node.mbt:383:17").alpha(.By(fn() { 1.0 - progress.shown(still) }), loc="libs/ui/src/controls/side_rows_node.mbt:383:32") |> ignore
-          icon_node(still, glyph, mark, .By(fn() { theme().p.text }), loc="libs/ui/src/controls/side_rows_node.mbt:384:11") |> ignore
-        }, loc="libs/ui/src/controls/side_rows_node.mbt:382:11")
+          still.over(.Is(true), loc="ui/src/controls/side_rows_node.mbt:383:17").alpha(.By(fn() { 1.0 - progress.shown(still) }), loc="ui/src/controls/side_rows_node.mbt:383:32") |> ignore
+          icon_node(still, glyph, mark, .By(fn() { theme().p.text }), loc="ui/src/controls/side_rows_node.mbt:384:11") |> ignore
+        }, loc="ui/src/controls/side_rows_node.mbt:382:11")
         |> ignore
         m.show(fn() { coming() is Some(_) || progress.shown(m) > 0.0 }, fn(c) {
-          c.over(.Is(true), loc="libs/ui/src/controls/side_rows_node.mbt:388:13").alpha(.By(fn() { progress.shown(c) }), loc="libs/ui/src/controls/side_rows_node.mbt:388:28") |> ignore
-          coming_node(c, fn() { Some(coming().unwrap_or(1.0)) }, mark, fn() { theme().p.text }, loc="libs/ui/src/controls/side_rows_node.mbt:389:11")
-        }, loc="libs/ui/src/controls/side_rows_node.mbt:387:11")
-      }, loc="libs/ui/src/controls/side_rows_node.mbt:380:9")
+          c.over(.Is(true), loc="ui/src/controls/side_rows_node.mbt:388:13").alpha(.By(fn() { progress.shown(c) }), loc="ui/src/controls/side_rows_node.mbt:388:28") |> ignore
+          coming_node(c, fn() { Some(coming().unwrap_or(1.0)) }, mark, fn() { theme().p.text }, loc="ui/src/controls/side_rows_node.mbt:389:11")
+        }, loc="ui/src/controls/side_rows_node.mbt:387:11")
+      }, loc="ui/src/controls/side_rows_node.mbt:380:9")
       |> ignore
       // (one failed: red's dot hung on its corner, ringed in the ground it stands on)
       k.show(failed, at_once=true, fn(d) {
-        d.over(.Is(true), loc="libs/ui/src/controls/side_rows_node.mbt:395:11").presses(.Is(false)) |> ignore
-        style_node(d, fn() { update_dot_at }, loc="libs/ui/src/controls/side_rows_node.mbt:396:9")
+        d.over(.Is(true), loc="ui/src/controls/side_rows_node.mbt:395:11").presses(.Is(false)) |> ignore
+        style_node(d, fn() { update_dot_at }, loc="ui/src/controls/side_rows_node.mbt:396:9")
         d.box(fn(ring) {
-          style_node(ring, fn() { update_dot_ring }, loc="libs/ui/src/controls/side_rows_node.mbt:398:11")
-          ring.box(fn(bad) { style_node(bad, fn() { update_dot_bad }, loc="libs/ui/src/controls/side_rows_node.mbt:399:30") }, loc="libs/ui/src/controls/side_rows_node.mbt:399:16") |> ignore
-        }, loc="libs/ui/src/controls/side_rows_node.mbt:397:11")
+          style_node(ring, fn() { update_dot_ring }, loc="ui/src/controls/side_rows_node.mbt:398:11")
+          ring.box(fn(bad) { style_node(bad, fn() { update_dot_bad }, loc="ui/src/controls/side_rows_node.mbt:399:30") }, loc="ui/src/controls/side_rows_node.mbt:399:16") |> ignore
+        }, loc="ui/src/controls/side_rows_node.mbt:397:11")
         |> ignore
-      }, loc="libs/ui/src/controls/side_rows_node.mbt:394:9")
-    }, loc="libs/ui/src/controls/side_rows_node.mbt:352:5")
+      }, loc="ui/src/controls/side_rows_node.mbt:394:9")
+    }, loc="ui/src/controls/side_rows_node.mbt:352:5")
     |> ignore
     ignore(tip_node(tips, o, label, within=true))
-  }, loc="libs/ui/src/controls/side_rows_node.mbt:351:10")
+  }, loc="ui/src/controls/side_rows_node.mbt:351:10")
   |> ignore
   mbt_compat::opt_unwrap(made.v)
 }

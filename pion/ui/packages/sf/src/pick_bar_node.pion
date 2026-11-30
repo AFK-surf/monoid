@@ -5,8 +5,8 @@
 // toolchain_lock: db399b6d5cf7ba80aa72152a0a8203dac306fba9fbf259e8c86942ceb353bc26
 // source_commit: 6ef00a71b63a0221bab1d9b77220477597aca57e
 // api_map_sha256: none
-// recipes_sha256: 8b2f1dddf765244a1580de51236f5103213c13de9395b80839e1755c882f4295
-// abi-sha256: ffc0c2fb113a9c8d2419f5c98adf76aee31a49d037d24f931516fe8b39683012
+// recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
+// abi-sha256: 017c497e9cbb436c37052dc9691700691f1556d4a495ffdc51400e42a5fdf913
 
 import "glass"
 import "headless"
@@ -41,20 +41,20 @@ pub fn pick_bar_node(parent : view::View, items : Array[PickBarItem], compact? :
   let bar = glass::liquid_pill_group_node(parent, height=pick_bar_h, pad=pick_bar_pad, gap=0.0, solid=panel_ground, fn(bar) {
     for it in items {
       if !it.mark {
-        pick_bar_button(bar, it, compact=compact, loc="libs/ui/src/controls/pick_bar_node.mbt:37:11") |> ignore
+        pick_bar_button(bar, it, compact=compact, loc="ui/src/controls/pick_bar_node.mbt:37:11") |> ignore
       }
     }
     let marks = mbt_compat::arr_filter(items, fn(it) { it.mark })
     if !marks.is_empty() {
-      bar.box(fn(r) { style_node(r, fn() { pick_bar_rule }, loc="libs/ui/src/controls/pick_bar_node.mbt:42:25") }, loc="libs/ui/src/controls/pick_bar_node.mbt:42:13") |> ignore
+      bar.box(fn(r) { style_node(r, fn() { pick_bar_rule }, loc="ui/src/controls/pick_bar_node.mbt:42:25") }, loc="ui/src/controls/pick_bar_node.mbt:42:13") |> ignore
     }
     for it in marks {
-      pick_bar_button(bar, it, compact=compact, loc="libs/ui/src/controls/pick_bar_node.mbt:45:9") |> ignore
+      pick_bar_button(bar, it, compact=compact, loc="ui/src/controls/pick_bar_node.mbt:45:9") |> ignore
     }
   }, loc=loc)
   bar
-  .edge(.By(fn() { if bar.glass_solid() { (control_edge_w, theme().p.line) } else { (0.0, 0L) } }), loc="libs/ui/src/controls/pick_bar_node.mbt:51:4")
-  .shadow(.By(fn() { glass_control_shadow() }), loc="libs/ui/src/controls/pick_bar_node.mbt:52:4")
+  .edge(.By(fn() { if bar.glass_solid() { (control_edge_w, theme().p.line) } else { (0.0, 0L) } }), loc="ui/src/controls/pick_bar_node.mbt:51:4")
+  .shadow(.By(fn() { glass_control_shadow() }), loc="ui/src/controls/pick_bar_node.mbt:52:4")
   // (it floats over what was picked: a wheel turned over it scrolls what is under it, as over the words themselves)
   .wheel_passes()
   |> ignore
@@ -77,16 +77,16 @@ fn pick_bar_button(parent : view::View, it : PickBarItem, compact? : Bool, loc~ 
       } else {
         pick_bar_button_look
       }
-    }, loc="libs/ui/src/controls/pick_bar_node.mbt:70:5")
+    }, loc="ui/src/controls/pick_bar_node.mbt:70:5")
     if it.icon != "" {
-      icon_node(v, it.icon, pick_bar_icon, .By(fn() { theme().p.text }), loc="libs/ui/src/controls/pick_bar_node.mbt:80:7") |> ignore
+      icon_node(v, it.icon, pick_bar_icon, .By(fn() { theme().p.text }), loc="ui/src/controls/pick_bar_node.mbt:80:7") |> ignore
     }
     if !it.mark {
-      words_node(v, fn() { it.label }, fn() { pick_bar_words }, loc="libs/ui/src/controls/pick_bar_node.mbt:83:7") |> ignore
+      words_node(v, fn() { it.label }, fn() { pick_bar_words }, loc="ui/src/controls/pick_bar_node.mbt:83:7") |> ignore
     }
     // (its ripple: MessagePick.kt's clip(Smooth(16)).clickable, plus outer liquid glass pill GPU spot)
     glass::bind_pill_press(v)
-    let rippled = press_look(v, .Is(pick_bar_round), fn() { false }, loc="libs/ui/src/controls/pick_bar_node.mbt:87:19")
+    let rippled = press_look(v, .Is(pick_bar_round), fn() { false }, loc="ui/src/controls/pick_bar_node.mbt:87:19")
     v.gesture(ui::touch_slop(), press=fn(d) {
       if !b.disabled() {
         (rippled.down)(d)
@@ -105,7 +105,7 @@ fn pick_bar_button(parent : view::View, it : PickBarItem, compact? : Bool, loc~ 
       }
     })
     |> ignore
-  }, loc="libs/ui/src/controls/pick_bar_node.mbt:69:3")
+  }, loc="ui/src/controls/pick_bar_node.mbt:69:3")
 }
 
 ///|
@@ -137,7 +137,7 @@ pub fn pick_bar_desk_node(parent : view::View, actions : Array[PickBarAction], l
   let bar = glass::liquid_pill_group_node(parent, height=pick_bar_desk_h, pad=pick_bar_desk_pad, gap=0.0, floating=false, solid=panel_ground, shadow=glass_control_shadow, solid_edge=fn() { (control_edge_w, theme().p.line) }, fn(bar) {
     for i, act in actions {
       if i > 0 {
-        bar.box(fn(sep) { style_node(sep, fn() { pick_bar_desk_rule }, loc="libs/ui/src/controls/pick_bar_node.mbt:158:29") }, loc="libs/ui/src/controls/pick_bar_node.mbt:158:15") |> ignore
+        bar.box(fn(sep) { style_node(sep, fn() { pick_bar_desk_rule }, loc="ui/src/controls/pick_bar_node.mbt:158:29") }, loc="ui/src/controls/pick_bar_node.mbt:158:15") |> ignore
       }
       pick_bar_desk_button(bar, act, loc=loc) |> ignore
     }
@@ -156,13 +156,13 @@ pub fn pick_bar_desk_node(parent : view::View, actions : Array[PickBarAction], l
 
 fn pick_bar_desk_button(parent : view::View, act : PickBarAction, loc~ : String = "") -> view::View {
   headless::button(made_for=loc, parent, act.label, fn(v) { (act.press_at)(v.placed_window_now()) }, fn(v, b) {
-    style_node(v, fn() { pick_bar_desk_button_look }, loc="libs/ui/src/controls/pick_bar_node.mbt:188:7")
+    style_node(v, fn() { pick_bar_desk_button_look }, loc="ui/src/controls/pick_bar_node.mbt:188:7")
     hover_ground_node(v)
     focus_ring_node(v)
     if act.icon != "" {
-      icon_node(v, act.icon, pick_bar_desk_icon, .By(fn() { theme().p.text }), loc="libs/ui/src/controls/pick_bar_node.mbt:192:9") |> ignore
+      icon_node(v, act.icon, pick_bar_desk_icon, .By(fn() { theme().p.text }), loc="ui/src/controls/pick_bar_node.mbt:192:9") |> ignore
     }
-    words_node(v, act.label, fn() { pick_bar_desk_words }, loc="libs/ui/src/controls/pick_bar_node.mbt:194:7") |> ignore
+    words_node(v, act.label, fn() { pick_bar_desk_words }, loc="ui/src/controls/pick_bar_node.mbt:194:7") |> ignore
     glass::bind_pill_press(v)
     let rippled = press_look(loc=loc, v, .Is(pick_bar_desk_round), fn() { false }, pointer=false)
     v.gesture(ui::touch_slop(), press=fn(d) {
@@ -185,7 +185,7 @@ fn pick_bar_desk_button(parent : view::View, act : PickBarAction, loc~ : String 
       }
     })
     |> ignore
-  }, loc="libs/ui/src/controls/pick_bar_node.mbt:182:3")
+  }, loc="ui/src/controls/pick_bar_node.mbt:182:3")
 }
 
 ///|

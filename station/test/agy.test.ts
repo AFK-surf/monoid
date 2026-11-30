@@ -2441,6 +2441,115 @@ test("agy subscription falls back to google-vertex when spent (notifying billedF
   assert.equal(sessions.get("s-fb").profile, "ag-sub");
 });
 
+test("agy scopeSpent is not cleared by a near-exhausted or unavailable quota poll, and Vertex fallback does not return to a near-exhausted subscription", () => {
+  const sa = JSON.stringify({
+    type: "service_account",
+    project_id: "proj-thrash",
+    client_email: "bot@proj-thrash.iam.gserviceaccount.com",
+    private_key: "-----BEGIN PRIVATE KEY-----\nk\n-----END PRIVATE KEY-----\n",
+  });
+  const cfg = hubConfig(
+    {
+      profiles: [
+        { id: "ag-sub1", name: "Sub 1", runtime: "agy", home: "/h/sub1", access: { kind: "subscription" }, models: ["gemini-4-neon", "claude-opus-5-5"] },
+        { id: "ag-sub2", name: "Sub 2", runtime: "agy", home: "/h/sub2", access: { kind: "subscription" }, models: ["gemini-4-neon", "claude-opus-5-5"] },
+        { id: "ag-vertex", name: "Google Vertex AI", home: "/h/vx", access: { kind: "api-provider", provider: "google-vertex", key: sa }, models: ["gemini-4-neon"] },
+      ],
+    },
+    "/x",
+  );
+  const sessions = new Map<string, any>([
+    ["s-gem", { key: "s-gem", runtime: "agy", profile: "ag-sub1", profilePinned: false, model: "gemini-4-neon", effort: "medium" }],
+    ["s-3p", { key: "s-3p", runtime: "agy", profile: "ag-sub1", profilePinned: false, model: "claude-opus-5-5", effort: "medium" }],
+  ]);
+  let now = 10_000;
+  const hour = 60 * 60 * 1000;
+  const agyQuota = (checkedAt: number, gemWeek: number, gemReset = now + 76 * hour, p3Week = 20) => ({
+    state: "ok",
+    checkedAt,
+    windows: [
+      { label: "每周 · Gemini", usedPercent: gemWeek, resetsAt: gemReset, minutes: 10080, scope: "gemini" },
+      { label: "5 小时 · Gemini", usedPercent: 2, resetsAt: now + 3 * hour, minutes: 300, scope: "gemini" },
+      { label: "每周 · Claude / GPT", usedPercent: p3Week, resetsAt: now + 76 * hour, minutes: 10080, scope: "3p" },
+      { label: "5 小时 · Claude / GPT", usedPercent: 5, resetsAt: now + 3 * hour, minutes: 300, scope: "3p" },
+    ],
+  });
+  let sub1Quota: any = agyQuota(9_000, 99);
+  let sub2Quota: any = agyQuota(9_000, 100);
+  const pool = new SessionAccounts({
+    config: () => cfg,
+    store: {
+      getSession: (k: string) => sessions.get(k),
+      setSessionProfile: (k: string, p: string, pinned: boolean) => {
+        const row = sessions.get(k);
+        if (row) {
+          row.profile = p;
+          row.profilePinned = pinned;
+        }
+      },
+      lastTurn: () => ({ endedAt: 1000 }),
+      recentlyCompacted: () => false,
+      compactionsReady: () => false,
+      lastContexts: () => [],
+      compactionPoints: () => new Map(),
+    } as never,
+    running: () => [],
+    clock: { currentTimeMillisUnsafe: () => now } as never,
+  });
+  pool.setHealth((id) => ({
+    account: id,
+    check: { state: "ok", detail: "ok", models: id === "ag-vertex" ? ["gemini-4-neon"] : ["gemini-4-neon", "claude-opus-5-5"], checkedAt: 9_000 },
+    quota: id === "ag-sub1" ? sub1Quota : id === "ag-sub2" ? sub2Quota : { state: "unsupported", windows: [], checkedAt: 9_000 },
+  }));
+
+  // Sub 1 at 99% hits Individual quota reached -> moves to Google Vertex AI (Sub 2 is 100%).
+  assert.deepEqual(pool.spend("s-gem", "ag-sub1"), ["Sub 1", "Google Vertex AI"]);
+  assert.equal(sessions.get("s-gem").profile, "ag-vertex");
+  // The other group (Claude / GPT) on Sub 1 is still unaffected.
+  assert.equal(pool.runOn("s-3p").id, "ag-sub1");
+
+  // 5 minutes later, quota polls return 99%, unavailable, 100%, and bounce back to 98% / 99%:
+  // neither clears Sub 1's scopeSpent nor pulls the Vertex session onto near-exhausted Sub 2 (99% / 98% / 96%).
+  now += 5 * 60_000;
+  sub1Quota = agyQuota(now, 99);
+  sub2Quota = agyQuota(now, 99);
+  assert.equal(pool.runOn("s-gem").id, "ag-vertex", "99% poll does not clear scopeSpent or pull off Vertex");
+
+  now += 5 * 60_000;
+  sub1Quota = { state: "unavailable", windows: [], checkedAt: now };
+  sub2Quota = agyQuota(now, 96);
+  assert.equal(pool.runOn("s-gem").id, "ag-vertex", "unavailable poll does not clear scopeSpent and 96% Sub 2 stays too full");
+
+  // Sub 1 briefly reads 100% then drips back to 98%: scopeSpent was not prematurely deleted at 100%.
+  now += 5 * 60_000;
+  sub1Quota = agyQuota(now, 100);
+  assert.equal(pool.runOn("s-gem").id, "ag-vertex");
+  now += 5 * 60_000;
+  sub1Quota = agyQuota(now, 98);
+  assert.equal(pool.runOn("s-gem").id, "ag-vertex", "100% -> 98% drip does not clear scopeSpent");
+
+  // Even after SPENT_FOR_MS (1h) expires, Vertex does not jump back to 98% Sub 1.
+  now += hour + 1000;
+  assert.equal(pool.runOn("s-gem").id, "ag-vertex", "expired scopeSpent still does not return off Vertex to 98% subscription");
+
+  // Once Sub 2 genuinely recovers to <= 95% (at least 5% headroom), runOn returns from Vertex immediately.
+  sub2Quota = agyQuota(now, 95);
+  assert.equal(pool.runOn("s-gem").id, "ag-sub2");
+  assert.equal(sessions.get("s-gem").profile, "ag-sub2");
+
+  // Returning to Sub 1 when its weekly window resets (resetsAt <= now) clears scopeSpent immediately on a newer poll.
+  sessions.get("s-gem").profile = "ag-sub1";
+  const resetAt = now + 20 * 60_000;
+  sub1Quota = agyQuota(now, 99, resetAt);
+  sub2Quota = agyQuota(now, 100);
+  assert.deepEqual(pool.spend("s-gem", "ag-sub1"), ["Sub 1", "Google Vertex AI"]);
+  now += 5 * 60_000;
+  sub1Quota = agyQuota(now, 100, resetAt);
+  assert.equal(pool.runOn("s-gem").id, "ag-vertex");
+  now = resetAt + 1000;
+  assert.equal(pool.runOn("s-gem").id, "ag-sub1", "past resetsAt with checked > at clears scopeSpent and returns off Vertex");
+});
+
 test("agy is given the skills that fit beside the station's tools: the session's own first, then the shared ones smallest first", async () => {
   assert.equal(agySkillBytes("---\nname: a\ndescription: bb\n---\nbody that is not declared", "/w/.agent/skills/a/SKILL.md"), "name: a\ndescription: bb".length + "/w/.agent/skills/a/SKILL.md".length + 64);
   const { kept, left } = agySkillsFitted([

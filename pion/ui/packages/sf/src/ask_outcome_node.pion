@@ -5,8 +5,8 @@
 // toolchain_lock: db399b6d5cf7ba80aa72152a0a8203dac306fba9fbf259e8c86942ceb353bc26
 // source_commit: 6ef00a71b63a0221bab1d9b77220477597aca57e
 // api_map_sha256: none
-// recipes_sha256: 8b2f1dddf765244a1580de51236f5103213c13de9395b80839e1755c882f4295
-// abi-sha256: ffc0c2fb113a9c8d2419f5c98adf76aee31a49d037d24f931516fe8b39683012
+// recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
+// abi-sha256: 017c497e9cbb436c37052dc9691700691f1556d4a495ffdc51400e42a5fdf913
 
 import "mbt_compat"
 import "motion"
@@ -28,49 +28,49 @@ pub fn answered_in_place_node(v : view::View, ended : () -> Option[(Bool, Array[
   let was = motion::NodeWay::new(if first { 0.0 } else { 1.0 })
   let now = motion::NodeWay::new(if first { 1.0 } else { 0.0 })
   v.box(made_for=loc, fn(whole) {
-    style_node(whole, fn() { answered_whole }, loc="libs/ui/src/controls/ask_outcome_node.mbt:19:5")
+    style_node(whole, fn() { answered_whole }, loc="ui/src/controls/ask_outcome_node.mbt:19:5")
     whole.reacts(gone, fn(g) {
       if g {
-        was.go_ms(whole, 0.0, answered_fade_ms, ease=.Leave, loc="libs/ui/src/controls/ask_outcome_node.mbt:22:13")
-        now.go(whole, 1.0, motion::tween(answered_fade_ms, ease=.Out, delay=answered_fade_ms), loc="libs/ui/src/controls/ask_outcome_node.mbt:23:13")
+        was.go_ms(whole, 0.0, answered_fade_ms, ease=.Leave, loc="ui/src/controls/ask_outcome_node.mbt:22:13")
+        now.go(whole, 1.0, motion::tween(answered_fade_ms, ease=.Out, delay=answered_fade_ms), loc="ui/src/controls/ask_outcome_node.mbt:23:13")
       } else {
-        now.put(0.0, loc="libs/ui/src/controls/ask_outcome_node.mbt:25:13")
-        was.put(1.0, loc="libs/ui/src/controls/ask_outcome_node.mbt:26:13")
+        now.put(0.0, loc="ui/src/controls/ask_outcome_node.mbt:25:13")
+        was.put(1.0, loc="ui/src/controls/ask_outcome_node.mbt:26:13")
       }
     })
     whole.box(fn(a) {
-      style_node(a, fn() { answered_room }, loc="libs/ui/src/controls/ask_outcome_node.mbt:30:7")
-      a.alpha(.By(fn() { was.shown(a) }), loc="libs/ui/src/controls/ask_outcome_node.mbt:31:9").presses(.By(fn() { !gone() })) |> ignore
+      style_node(a, fn() { answered_room }, loc="ui/src/controls/ask_outcome_node.mbt:30:7")
+      a.alpha(.By(fn() { was.shown(a) }), loc="ui/src/controls/ask_outcome_node.mbt:31:9").presses(.By(fn() { !gone() })) |> ignore
       answer(a)
-    }, loc="libs/ui/src/controls/ask_outcome_node.mbt:29:11")
+    }, loc="ui/src/controls/ask_outcome_node.mbt:29:11")
     |> ignore
     // (over the answer's room, the whole of it)
     whole.box(fn(o) {
-      o.over(.Is(true), loc="libs/ui/src/controls/ask_outcome_node.mbt:37:9").alpha(.By(fn() { now.shown(o) }), loc="libs/ui/src/controls/ask_outcome_node.mbt:37:24") |> ignore
+      o.over(.Is(true), loc="ui/src/controls/ask_outcome_node.mbt:37:9").alpha(.By(fn() { now.shown(o) }), loc="ui/src/controls/ask_outcome_node.mbt:37:24") |> ignore
       o.box(fn(r) {
-        style_node(r, fn() { answered_over }, loc="libs/ui/src/controls/ask_outcome_node.mbt:39:9")
+        style_node(r, fn() { answered_over }, loc="ui/src/controls/ask_outcome_node.mbt:39:9")
         r.box(fn(d) {
           style_node(d, fn() {
             match ended() {
               Some((true, _)) => ask_dot_on
               _ => ask_dot
             }
-          }, loc="libs/ui/src/controls/ask_outcome_node.mbt:41:11")
-        }, loc="libs/ui/src/controls/ask_outcome_node.mbt:40:11")
+          }, loc="ui/src/controls/ask_outcome_node.mbt:41:11")
+        }, loc="ui/src/controls/ask_outcome_node.mbt:40:11")
         |> ignore
         r.box(fn(w) {
           w
-          .words_runs(.By(fn() { mbt_compat::opt_map(ended(), fn(e) { e.1 }).unwrap_or([]) }), loc="libs/ui/src/controls/ask_outcome_node.mbt:51:12")
-          .words_look(.By(fn() { ui::style_words(ask_ended_words) }), loc="libs/ui/src/controls/ask_outcome_node.mbt:52:12")
-          .ink(.By(fn() { ui::style_ink(ask_ended_words) }), loc="libs/ui/src/controls/ask_outcome_node.mbt:53:12")
+          .words_runs(.By(fn() { mbt_compat::opt_map(ended(), fn(e) { e.1 }).unwrap_or([]) }), loc="ui/src/controls/ask_outcome_node.mbt:51:12")
+          .words_look(.By(fn() { ui::style_words(ask_ended_words) }), loc="ui/src/controls/ask_outcome_node.mbt:52:12")
+          .ink(.By(fn() { ui::style_ink(ask_ended_words) }), loc="ui/src/controls/ask_outcome_node.mbt:53:12")
           |> ignore
-        }, loc="libs/ui/src/controls/ask_outcome_node.mbt:49:11")
+        }, loc="ui/src/controls/ask_outcome_node.mbt:49:11")
         |> ignore
-      }, loc="libs/ui/src/controls/ask_outcome_node.mbt:38:9")
+      }, loc="ui/src/controls/ask_outcome_node.mbt:38:9")
       |> ignore
-    }, loc="libs/ui/src/controls/ask_outcome_node.mbt:36:11")
+    }, loc="ui/src/controls/ask_outcome_node.mbt:36:11")
     |> ignore
-  }, loc="libs/ui/src/controls/ask_outcome_node.mbt:18:5")
+  }, loc="ui/src/controls/ask_outcome_node.mbt:18:5")
   |> ignore
 }
 
@@ -86,7 +86,7 @@ pub fn ask_outcome_node(v : view::View, granted : () -> Bool, words : () -> Arra
   let th = ui_theme()
   let line = th.leading(ask_ended_leading).unwrap_or(th.text_size(ask_ended_size).1)
   v.box(made_for=loc, fn(o) {
-    style_node(o, fn() { ask_ended }, loc="libs/ui/src/controls/ask_outcome_node.mbt:82:5")
+    style_node(o, fn() { ask_ended }, loc="ui/src/controls/ask_outcome_node.mbt:82:5")
     o.box(fn(w) {
       style_node(w, fn() {
         let base = if inline() { ask_ended_past } else { ask_ended_at }
@@ -95,34 +95,34 @@ pub fn ask_outcome_node(v : view::View, granted : () -> Bool, words : () -> Arra
         } else {
           base
         }
-      }, loc="libs/ui/src/controls/ask_outcome_node.mbt:84:7")
+      }, loc="ui/src/controls/ask_outcome_node.mbt:84:7")
       match history {
-        Some(open) => ask_history_trigger_node(w, words, fn() { ask_ended_words }, line, open, loc="libs/ui/src/controls/ask_outcome_node.mbt:93:23") |> ignore
+        Some(open) => ask_history_trigger_node(w, words, fn() { ask_ended_words }, line, open, loc="ui/src/controls/ask_outcome_node.mbt:93:23") |> ignore
         Option::None =>
         w.box(fn(t) {
           t
-          .words_runs(.By(words), loc="libs/ui/src/controls/ask_outcome_node.mbt:97:14")
-          .words_look(.By(fn() { ui::style_words(ask_ended_words) }), loc="libs/ui/src/controls/ask_outcome_node.mbt:98:14")
-          .ink(.By(fn() { ui::style_ink(ask_ended_words) }), loc="libs/ui/src/controls/ask_outcome_node.mbt:99:14")
+          .words_runs(.By(words), loc="ui/src/controls/ask_outcome_node.mbt:97:14")
+          .words_look(.By(fn() { ui::style_words(ask_ended_words) }), loc="ui/src/controls/ask_outcome_node.mbt:98:14")
+          .ink(.By(fn() { ui::style_ink(ask_ended_words) }), loc="ui/src/controls/ask_outcome_node.mbt:99:14")
           |> ignore
-        }, loc="libs/ui/src/controls/ask_outcome_node.mbt:95:13")
+        }, loc="ui/src/controls/ask_outcome_node.mbt:95:13")
         |> ignore
       }
-    }, loc="libs/ui/src/controls/ask_outcome_node.mbt:83:7")
+    }, loc="ui/src/controls/ask_outcome_node.mbt:83:7")
     |> ignore
     // (over the line, the whole of it: the dot's room)
     o.box(fn(l) {
-      l.over(.Is(true), loc="libs/ui/src/controls/ask_outcome_node.mbt:108:9") |> ignore
+      l.over(.Is(true), loc="ui/src/controls/ask_outcome_node.mbt:108:9") |> ignore
       l.box(fn(d) {
         style_node(d, fn() {
           (if inline() { ask_dot_line } else { ask_dot_line_out }).then(ui::style(h=.Fixed(node_sp(d, line))))
-        }, loc="libs/ui/src/controls/ask_outcome_node.mbt:110:9")
-        d.box(fn(x) { style_node(x, fn() { if granted() { ask_dot_on } else { ask_dot } }, loc="libs/ui/src/controls/ask_outcome_node.mbt:113:23") }, loc="libs/ui/src/controls/ask_outcome_node.mbt:113:11") |> ignore
-      }, loc="libs/ui/src/controls/ask_outcome_node.mbt:109:9")
+        }, loc="ui/src/controls/ask_outcome_node.mbt:110:9")
+        d.box(fn(x) { style_node(x, fn() { if granted() { ask_dot_on } else { ask_dot } }, loc="ui/src/controls/ask_outcome_node.mbt:113:23") }, loc="ui/src/controls/ask_outcome_node.mbt:113:11") |> ignore
+      }, loc="ui/src/controls/ask_outcome_node.mbt:109:9")
       |> ignore
-    }, loc="libs/ui/src/controls/ask_outcome_node.mbt:107:7")
+    }, loc="ui/src/controls/ask_outcome_node.mbt:107:7")
     |> ignore
-  }, loc="libs/ui/src/controls/ask_outcome_node.mbt:81:5")
+  }, loc="ui/src/controls/ask_outcome_node.mbt:81:5")
   |> ignore
 }
 

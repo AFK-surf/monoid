@@ -5,26 +5,46 @@ on:
     paths:
       - "pion/ui/**"
       - "pion/app/**"
+      - "pion/client-core/**"
+      - "pion/base/**"
+      - "pion/rules/**"
       - "pion/tools/mbt2pion-monoid/**"
       - "libs/ui/src/controls/**"
       - "libs/ui/src/codec/**"
       - "libs/ui/src/damage/**"
       - "libs/ui/src/dmath/**"
       - "libs/ui/src/effect/**"
+      - "libs/ui/src/figure/**"
       - "libs/ui/src/flex/**"
       - "libs/ui/src/glass/**"
       - "libs/ui/src/halt/**"
       - "libs/ui/src/headless/**"
       - "libs/ui/src/hostapi/**"
+      - "libs/ui/src/kit/**"
       - "libs/ui/src/motion/**"
       - "libs/ui/src/paint/**"
+      - "libs/ui/src/pdftext/**"
       - "libs/ui/src/pixels/**"
       - "libs/ui/src/player/**"
+      - "libs/ui/src/runfs/**"
       - "libs/ui/src/signals/**"
       - "libs/ui/src/text/**"
       - "libs/ui/src/ui/**"
       - "libs/ui/src/view/**"
       - "libs/ui/src/zip/**"
+      - "apps/mbui/src/host/core_api.h"
+      - "apps/mbui/src/core/**"
+      - "apps/mbui/src/sfcore/**"
+      - "apps/mbui/src/gallery/**"
+      - "apps/mbui/src/sfbase/**"
+      - "apps/mbui/src/sfkept/**"
+      - "apps/mbui/src/sfgraphic/**"
+      - "apps/mbui/src/sffixture/**"
+      - "apps/mbui/src/sfpages/**"
+      - "apps/mbui/src/sfdesk/**"
+      - "apps/mbui/src/sfapp/**"
+      - "apps/mbui/src/sfapptest/**"
+      - "apps/mbui/src/sfreplay/**"
       - ".github/workflows/pion-ui.yml"
   workflow_dispatch:
 
@@ -47,12 +67,23 @@ jobs:
 
       - uses: ./.github/actions/node
 
-      - name: Static pin & read-only asset gates
+      - name: Static pin, C/C++ header, hygiene & read-only asset gates
         run: |
           sh pion/tools/mbt2pion-monoid/check_single_invar_pin.sh
           node pion/tools/mbt2pion-monoid/gen_assets.mjs --check
+          node pion/tools/mbt2pion-monoid/gen_app_assets.mjs --check
           sh pion/tools/mbt2pion-monoid/regen.sh --assets-only --check
-          sh pion/tools/mbt2pion-monoid/regen_sf.sh --check-inputs --warn-upstream-drift
+          SKIP_PIN_CHECK=1 sh pion/tools/mbt2pion-monoid/regen_sf.sh --check-inputs --warn-upstream-drift
+          SKIP_PIN_CHECK=1 sh pion/tools/mbt2pion-monoid/regen_app.sh --check-inputs --warn-upstream-drift
+          ! grep -rn "Glass::liquid" pion/app/packages/
+          ! grep -rn "pion_mbc_test_" pion/app/packages/core/
+          grep -q '"src/platform_native.pion" = \["native"\]' pion/app/packages/sfreplay/pion.toml
+          ! grep -rn 'extern "C"' pion/app/packages/sfreplay/src/platform_wasm.pion
+          printf '#include "pion_core_engine.h"\n' | cc -std=c11 -Wall -Wextra -Werror -fsyntax-only -Iapps/mbui/src/host -Ipion/app/packages/core/native -x c -
+          printf '#include "pion_core_engine.h"\n' | c++ -std=c++17 -Wall -Wextra -Werror -fsyntax-only -Iapps/mbui/src/host -Ipion/app/packages/core/native -x c++ -
+          cc -std=c11 -Wall -Wextra -Werror -fsyntax-only pion/app/packages/core/native/pion_core_bridge.c
+          cc -std=c11 -Wall -Wextra -Werror -fsyntax-only pion/app/packages/sfreplay/native/pion_sfreplay_trace.c
+          cc -std=c11 -Wall -Wextra -Werror -fsyntax-only pion/app/packages/sf_smoke/native/pion_core_bridge_loopback.c
 
       - name: Verify access to AFK-surf/pion, pion-packages, and invar (fail loudly)
         env:
@@ -105,14 +136,17 @@ jobs:
 
       - name: Pion fmt, check, unit tests, wasm32 build & 4-FPS app_state/sf_smoke
         run: |
-          "$PIONC" fmt --check pion/ui pion/app
+          "$PIONC" fmt --check pion/ui pion/app &
+          PID_FMT=$!
           "$PIONC" check --json pion/ui
           "$PIONC" check --json pion/app
           "$PIONC" test --json pion/ui
+          "$PIONC" test --json pion/app
+          wait "$PID_FMT"
           "$PIONC" build --target wasm32 pion/ui -o "$RUNNER_TEMP/pion_ui.wasm"
-          ls -lh "$RUNNER_TEMP/pion_ui.wasm"
-          "$PIONC" test --json --package sf_smoke pion/app
-          "$PIONC" test --json --package app_state pion/app
+          "$PIONC" build --target wasm32 pion/app/packages/core -o "$RUNNER_TEMP/pion_core.wasm"
+          node -e 'const fs=require("fs");const m=new WebAssembly.Module(fs.readFileSync(process.argv[1]));const bad=WebAssembly.Module.imports(m).filter(i=>i.name.startsWith("pion_mbc_"));if(bad.length){console.error("Unexpected native core imports in wasm32:",bad);process.exit(1);}console.log("OK: pion_core.wasm has 0 native pion_mbc_* imports");' "$RUNNER_TEMP/pion_core.wasm"
+          ls -lh "$RUNNER_TEMP/pion_ui.wasm" "$RUNNER_TEMP/pion_core.wasm"
 
       - name: Warn if job exceeded 60s budget
         if: always()

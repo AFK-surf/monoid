@@ -47,3 +47,18 @@ test "a table's cells of the message's pictures (MBUI_FIXTURE=chat-table-images)
   t.run_for(@ui.move_most_ms / 2.0)
   assert_true(t.find("phone.png") is Some(_))
 }
+
+///|
+test "file links: a link to the message's page held with a finger: the file's menu, the page not opened" {
+  let t = chat_tester("chat-file-links")
+  t.frame()
+  let (x, y, w, h) = t.run_rects("发布节奏")[0]
+  t.press_at(x + w / 2.0, y + h / 2.0)
+  t.run_for(long_press_ms)
+  t.release(x + w / 2.0, y + h / 2.0)
+  t.run_for(@sf.presented_rest() - t.time())
+  assert_true(t.find("release.html") is None, msg="the page opened")
+  assert_true(t.find(@sf.t("web-main.preview.download")) is Some(_))
+  assert_true(t.find(@sf.t("web-main.preview.copyPath")) is Some(_))
+  assert_true(t.find(@sf.t("web-main.preview.openInBrowser")) is None)
+}

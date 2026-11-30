@@ -95,11 +95,11 @@ test "panel fits, the model's (model_pop): where it is, its models and how hard 
   }
   debug_inspect(out, content=(
     #|[
-    #|  "newchat-model: dialog Some((650, 136, 352, 390)) opus Some((656, 172, 188, 36)) high Some((885, 246, 111, 36))",
+    #|  "newchat-model: dialog Some((650, 136, 332, 390)) opus Some((656, 172, 168, 36)) high Some((865, 246, 111, 36))",
     #|  "newchat-tall-model: dialog Some((650, 62, 520, 464)) opus Some((656, -50, 369, 36)) high Some((1066, 209, 98, 36))",
-    #|  "newchat-crowded-model: dialog Some((650, 75.5, 391, 450.5)) opus Some((656, 27.5, 254, 36)) high Some((951, 185.5, 84, 36))",
-    #|  "newchat-crowded-model 低: dialog Some((650, 75.5, 391, 450.5)) high Some((951, 185.5, 84, 36))",
-    #|  "newchat-crowded-model 最高: dialog Some((650, 75.5, 391, 450.5)) high Some((951, 185.5, 84, 36))",
+    #|  "newchat-crowded-model: dialog Some((650, 75.5, 371, 450.5)) opus Some((656, 27.5, 234, 36)) high Some((931, 185.5, 84, 36))",
+    #|  "newchat-crowded-model 低: dialog Some((650, 75.5, 371, 450.5)) high Some((931, 185.5, 84, 36))",
+    #|  "newchat-crowded-model 最高: dialog Some((650, 75.5, 371, 450.5)) high Some((931, 185.5, 84, 36))",
     #|]
   ))
   assert_eq(drawn, [true, true, true])

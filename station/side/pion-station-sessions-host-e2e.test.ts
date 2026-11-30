@@ -22,7 +22,7 @@
 import assert from "node:assert/strict";
 import { type ChildProcess, execFileSync, spawn, spawnSync } from "node:child_process";
 import { generateKeyPairSync, randomBytes, sign as cryptoSign } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -55,6 +55,71 @@ function isAlive(pid: number): boolean {
   } catch {
     return false;
   }
+}
+
+function isGroupAlive(pgid: number): boolean {
+  if (!Number.isInteger(pgid) || pgid <= 1) return false;
+  try {
+    process.kill(-pgid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function readProcCmdline(pid: number): string | null {
+  if (!Number.isInteger(pid) || pid <= 1) return null;
+  if (process.platform === "linux") {
+    try {
+      return readFileSync(`/proc/${pid}/cmdline`, "utf8").replace(/\0/g, " ");
+    } catch {
+      return null;
+    }
+  }
+  const r = spawnSync("ps", ["-o", "args=", "-p", String(pid)], { encoding: "utf8" });
+  if (r.status !== 0) return null;
+  const out = r.stdout.trim();
+  return out.length > 0 ? out : null;
+}
+
+function collectOwnedRunnerTargets(dataDir: string, ownedDirs: readonly string[]): Array<{ pid: number; killGroup: boolean }> {
+  const runnersDir = join(dataDir, "run", "runners");
+  if (!existsSync(runnersDir)) return [];
+  const needles: string[] = [];
+  for (const d of ownedDirs) {
+    needles.push(d);
+    try {
+      const rp = realpathSync(d);
+      if (rp !== d) needles.push(rp);
+    } catch {}
+  }
+  const targets: Array<{ pid: number; killGroup: boolean }> = [];
+  for (const name of readdirSync(runnersDir)) {
+    if (!name.endsWith(".json")) continue;
+    try {
+      const info = JSON.parse(readFileSync(join(runnersDir, name), "utf8")) as {
+        runner?: unknown;
+        pid?: unknown;
+        pgid?: unknown;
+      };
+      const entries: Array<{ v: unknown; killGroup: boolean }> = [
+        { v: info.runner, killGroup: false },
+        { v: info.pid, killGroup: false },
+        { v: info.pgid, killGroup: true },
+      ];
+      for (const { v, killGroup } of entries) {
+        if (typeof v !== "number" || !Number.isInteger(v) || v <= 1) continue;
+        if (v === process.pid || v === process.ppid) continue;
+        // Verify process identity via command line containing one of this test's unique temp dirs
+        // so a stale runner.json whose PID wrapped and was reused by another process is never killed.
+        const cmd = readProcCmdline(v);
+        if (cmd && needles.some((d) => cmd.includes(d))) {
+          targets.push({ pid: v, killGroup });
+        }
+      }
+    } catch {}
+  }
+  return targets;
 }
 
 function findSessionsWorkerChildPid(parentPid: number): number | null {
@@ -379,20 +444,48 @@ async function peerRpcRaw(
 }
 
 after(async () => {
-  // Only kill PIDs that have NOT already been confirmed exited (prevents PID-reuse kills!).
-  for (const p of Array.from(liveExtraPids)) {
-    liveExtraPids.delete(p);
-    if (isAlive(p)) {
-      try { process.kill(-p, "SIGKILL"); } catch {}
+  // Collect live extra PIDs (workers, background jobs) AND any identity-verified detached
+  // `stillfail-runner` + child processes recorded under this test's own `<data>/run/runners/*.json` files.
+  const targets = new Map<number, boolean>();
+  for (const p of liveExtraPids) {
+    if (p > 1 && p !== process.pid && p !== process.ppid) targets.set(p, true);
+  }
+  liveExtraPids.clear();
+  for (const d of dirs) {
+    for (const t of collectOwnedRunnerTargets(d, dirs)) {
+      targets.set(t.pid, (targets.get(t.pid) ?? false) || t.killGroup);
+    }
+  }
+  const killedPids: Array<{ pid: number; killGroup: boolean }> = [];
+  for (const [p, killGroup] of targets) {
+    if (isAlive(p) || (killGroup && isGroupAlive(p))) {
+      killedPids.push({ pid: p, killGroup });
+      if (killGroup) {
+        try { process.kill(-p, "SIGKILL"); } catch {}
+      }
       try { process.kill(p, "SIGKILL"); } catch {}
     }
   }
+  const childExits: Promise<void>[] = [];
   for (const c of Array.from(liveChildren)) {
     liveChildren.delete(c);
     if (c.exitCode === null && c.signalCode === null) {
+      childExits.push(new Promise<void>((resolve) => c.once("exit", () => resolve())));
       try { if (c.pid) process.kill(-c.pid, "SIGKILL"); } catch {}
       try { c.kill("SIGKILL"); } catch {}
     }
+  }
+  // Wait for every killed process/group to finish exiting before `after()` returns so `setup-env.mjs`'s
+  // `process.on("exit")` orphan detector never races with asynchronous kernel teardown.
+  if (killedPids.length > 0) {
+    await until(
+      "cleanup pids exited",
+      () => killedPids.every(({ pid, killGroup }) => !isAlive(pid) && (!killGroup || !isGroupAlive(pid))),
+      3_000,
+    ).catch(() => {});
+  }
+  if (childExits.length > 0) {
+    await Promise.race([Promise.allSettled(childExits), new Promise<void>((r) => setTimeout(r, 3_000))]);
   }
   const toClose = endpoints.splice(0);
   if (toClose.length > 0) {
@@ -841,6 +934,11 @@ rl.on("line", async (line) => {
     const s2JobsParsed = JSON.parse(JSON.parse(s2JobList.body).result.content[0].text) as Array<{ name: string; state: string; trackedByWorker: boolean }>;
     const survivorView = s2JobsParsed.find((j) => j.name === "e2e-survivor");
     assert.ok(survivorView && survivorView.state === "running" && survivorView.trackedByWorker === true, `S2 job_list missing survivor: ${s2JobList.body}`);
+    const dbAfterTakeover = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
+    const adoptedSurvivor = dbAfterTakeover.prepare("SELECT pgid, restarts FROM jobs WHERE id = ?").get(survivorRow!.id) as { pgid: number; restarts: number } | undefined;
+    dbAfterTakeover.close();
+    assert.equal(adoptedSurvivor?.pgid, survivorRow!.pgid, "S2 must follow surviving job pgid without double-spawning");
+    assert.equal(adoptedSurvivor?.restarts, 0, "S2 must adopt live survivor job with restarts=0");
 
     const { conn: adminConn2 } = await openAdminConn(memberEp, stationId, addr2, memberJwt);
     const status2 = await adminCall(adminConn2, "GET", "/status");

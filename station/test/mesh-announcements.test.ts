@@ -605,3 +605,61 @@ test("ScopeDirectory bounds excessive local underlay addresses while keeping sma
     assert.throws(() => descriptorOf(withCustom, scope, node), /invalid mesh neighbor address/);
   } finally { directory.close(); db.close(); }
 });
+
+test("Announcements.take and publish skip SQLite writes when cached state is already current", async () => {
+  const { mkdtempSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const dir = mkdtempSync(join(tmpdir(), "mesh-announcements-lock-"));
+  const dbPath = join(dir, "mesh.db");
+  const source = new DatabaseSync(":memory:");
+  const target = new DatabaseSync(dbPath);
+  const blocker = new DatabaseSync(dbPath);
+  try {
+    target.exec("PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 1;");
+    blocker.exec("PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 1;");
+    const origin = new Announcements(source);
+    const rev1 = origin.publish(scope, descriptor(1234), signer);
+    const rev2 = origin.publish(scope, descriptor(1235), signer);
+    const rev3 = origin.publish(scope, descriptor(1236), signer);
+
+    const kept = new Announcements(target);
+    assert.equal(kept.take(rev2, scope, allowed), true);
+    const published = kept.publish(scope, descriptor(1235), signer);
+    assert.equal(JSON.parse(published.body).revision, 2);
+
+    // Hold the SQLite write lock from a second connection: no-op take (equal/older rev) and
+    // no-op publish (unchanged descriptor) must return from cache without blocking on SQLite.
+    blocker.exec("BEGIN IMMEDIATE");
+    try {
+      assert.equal(kept.take(rev2, scope, allowed), false);
+      assert.equal(kept.take(rev1, scope, allowed), false);
+      assert.deepEqual(kept.publish(scope, descriptor(1235), signer), published);
+      // Validation still runs before the cache short-circuit.
+      assert.throws(() => kept.take({ body: rev2.body, signature: "00".repeat(64) }, scope, allowed), /signature/);
+    } finally {
+      blocker.exec("ROLLBACK");
+    }
+
+    // Once unlocked, a strictly newer revision and a changed descriptor persist normally.
+    assert.equal(kept.take(rev3, scope, allowed), true);
+    assert.equal(JSON.parse(kept.list(scope, allowed)[0]!.body).revision, 3);
+    const bumped = kept.publish(scope, descriptor(1237), signer);
+    assert.equal(JSON.parse(bumped.body).revision, 4);
+
+    // If another process/instance advances the DB revision during a handover (e.g. rev 4 -> rev 5
+    // with a different descriptor), republishing the cached descriptor must notice the newer DB
+    // revision and advance to rev 6 rather than returning stale rev 4.
+    const handoverPeer = new Announcements(blocker);
+    const peerRev = handoverPeer.publish(scope, descriptor(1238), signer);
+    assert.equal(JSON.parse(peerRev.body).revision, 5);
+    const restored = kept.publish(scope, descriptor(1237), signer);
+    assert.equal(JSON.parse(restored.body).revision, 6);
+    assert.deepEqual(JSON.parse(restored.body).descriptor, descriptor(1237));
+  } finally {
+    blocker.close();
+    target.close();
+    source.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

@@ -5,8 +5,8 @@
 // toolchain_lock: db399b6d5cf7ba80aa72152a0a8203dac306fba9fbf259e8c86942ceb353bc26
 // source_commit: 6ef00a71b63a0221bab1d9b77220477597aca57e
 // api_map_sha256: none
-// recipes_sha256: 8b2f1dddf765244a1580de51236f5103213c13de9395b80839e1755c882f4295
-// abi-sha256: ffc0c2fb113a9c8d2419f5c98adf76aee31a49d037d24f931516fe8b39683012
+// recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
+// abi-sha256: 017c497e9cbb436c37052dc9691700691f1556d4a495ffdc51400e42a5fdf913
 
 import "headless"
 import "motion"
@@ -53,11 +53,11 @@ pub fn accordion_node[K](parent : view::View, sections : Array[AccordionSection[
   let disabled = match disabled { Some(__mbt_v) => __mbt_v, None => fn() { false } }
 
   headless::accordion(made_for=loc, parent, is_open, toggle, kind=kind, disabled=disabled, fn(card, a) {
-    style_node(card, fn() { accordion_card }, loc="libs/ui/src/controls/accordion_node.mbt:49:5")
+    style_node(card, fn() { accordion_card }, loc="ui/src/controls/accordion_node.mbt:49:5")
     for i, s in sections {
       // (a hairline between this one and the one before: never before the first, never after the last)
       if i > 0 {
-        card.box(fn(rule) { style_node(rule, fn() { accordion_rule }, loc="libs/ui/src/controls/accordion_node.mbt:53:29") }, loc="libs/ui/src/controls/accordion_node.mbt:53:14") |> ignore
+        card.box(fn(rule) { style_node(rule, fn() { accordion_rule }, loc="ui/src/controls/accordion_node.mbt:53:29") }, loc="ui/src/controls/accordion_node.mbt:53:14") |> ignore
       }
       let key = s.key
       let open = fn() { a.is_open(key) }
@@ -67,31 +67,31 @@ pub fn accordion_node[K](parent : view::View, sections : Array[AccordionSection[
       |> ignore
       card.show(open, fn(p) {
         a.panel(p, key, s.title, made_for=loc, fn(body) {
-          style_node(body, fn() { accordion_panel }, loc="libs/ui/src/controls/accordion_node.mbt:63:11")
+          style_node(body, fn() { accordion_panel }, loc="ui/src/controls/accordion_node.mbt:63:11")
           (s.content)(body)
         })
         |> ignore
-      }, loc="libs/ui/src/controls/accordion_node.mbt:61:12")
+      }, loc="ui/src/controls/accordion_node.mbt:61:12")
     }
-  }, loc="libs/ui/src/controls/accordion_node.mbt:48:3")
+  }, loc="ui/src/controls/accordion_node.mbt:48:3")
 }
 
 ///|
 /// A header's look on its disclosure's node `h`: its title and its chevron on the title's first line.
 fn accordion_head(h : view::View, d : headless::Disclosure, title : () -> String, open : () -> Bool) -> Unit {
-  style_node(h, fn() { accordion_head_row }, loc="libs/ui/src/controls/accordion_node.mbt:75:3")
-  h.focus_ring_theme(loc="libs/ui/src/controls/accordion_node.mbt:76:5").alpha(.By(fn() { if d.disabled() { accordion_off_alpha } else { 1.0 } }), loc="libs/ui/src/controls/accordion_node.mbt:76:24") |> ignore
+  style_node(h, fn() { accordion_head_row }, loc="ui/src/controls/accordion_node.mbt:75:3")
+  h.focus_ring_theme(loc="ui/src/controls/accordion_node.mbt:76:5").alpha(.By(fn() { if d.disabled() { accordion_off_alpha } else { 1.0 } }), loc="ui/src/controls/accordion_node.mbt:76:24") |> ignore
   let lit = fn() { !d.disabled() && (d.hovered() || d.pressed()) }
-  words_node(h, title, fn() { accordion_title }, loc="libs/ui/src/controls/accordion_node.mbt:78:3").grow(.Is(1.0), loc="libs/ui/src/controls/accordion_node.mbt:78:50").shrink(.Is(1.0), loc="libs/ui/src/controls/accordion_node.mbt:78:64").min_width(.Is(Some(0.0)), loc="libs/ui/src/controls/accordion_node.mbt:78:80") |> ignore
+  words_node(h, title, fn() { accordion_title }, loc="ui/src/controls/accordion_node.mbt:78:3").grow(.Is(1.0), loc="ui/src/controls/accordion_node.mbt:78:50").shrink(.Is(1.0), loc="ui/src/controls/accordion_node.mbt:78:64").min_width(.Is(Some(0.0)), loc="ui/src/controls/accordion_node.mbt:78:80") |> ignore
   // (its chevron at its end on its title's first line, turned up as its section opens and back as it closes, each
   // from its press: a control answering the hand)
   let turned = motion::NodeWay::new(if signals::untracked(open) { 1.0 } else { 0.0 })
-  h.reacts(at_start=false, open, fn(o) { turned.go_ms(h, if o { 1.0 } else { 0.0 }, dur_ms, loc="libs/ui/src/controls/accordion_node.mbt:82:49") })
+  h.reacts(at_start=false, open, fn(o) { turned.go_ms(h, if o { 1.0 } else { 0.0 }, dur_ms, loc="ui/src/controls/accordion_node.mbt:82:49") })
   first_line_node(h, .Ui, leading=.L6, fn(m) {
-    icon_node(m, "chevron-down", accordion_chevron, .By(fn() { if lit() { theme().p.text } else { theme().p.muted } }), loc="libs/ui/src/controls/accordion_node.mbt:84:5")
-    .turn(.By(fn() { turned.shown(h) * accordion_pi }), loc="libs/ui/src/controls/accordion_node.mbt:85:6")
+    icon_node(m, "chevron-down", accordion_chevron, .By(fn() { if lit() { theme().p.text } else { theme().p.muted } }), loc="ui/src/controls/accordion_node.mbt:84:5")
+    .turn(.By(fn() { turned.shown(h) * accordion_pi }), loc="ui/src/controls/accordion_node.mbt:85:6")
     |> ignore
-  }, loc="libs/ui/src/controls/accordion_node.mbt:83:3")
+  }, loc="ui/src/controls/accordion_node.mbt:83:3")
   |> ignore
 }
 

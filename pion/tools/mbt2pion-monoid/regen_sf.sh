@@ -28,7 +28,9 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-sh "$SCRIPT_DIR/check_single_invar_pin.sh"
+if [ "${SKIP_PIN_CHECK:-0}" != "1" ]; then
+  sh "$SCRIPT_DIR/check_single_invar_pin.sh"
+fi
 INVAR_REV="$(grep 'AFK-surf/invar\.git' "$REPO_ROOT/pion/ui/pion.toml" | head -n 1 | sed -n 's/.*rev *= *"\([0-9a-f]\{40\}\)".*/\1/p')"
 
 if [ "$MODE" = "check-inputs" ]; then
@@ -248,7 +250,18 @@ if expected_pionc_ver_m:
 
 recipes_path = os.path.join(work, "recipes_step1.toml")
 open(recipes_path, "w").write(
-    '[ref]\ntype_name = "mbt_compat::Ref"\nctor_call = "mbt_compat::ref_new"\nfield_name = "v"\n'
+    '[ref]\n'
+    'type_name = "mbt_compat::Ref"\n'
+    'ctor_call = "mbt_compat::ref_new"\n'
+    'field_name = "v"\n'
+    '\n'
+    '[struct_defaults."view::WordsLook"]\n'
+    'tabular = "Option::None"\n'
+    'diagonal_fractions = "false"\n'
+    '\n'
+    '[struct_defaults."text::Run"]\n'
+    'tabular = "Option::None"\n'
+    'diagonal_fractions = "false"\n'
 )
 
 # 7 raw asset blobs excluded from controls transpilation (served via assets.pion + sf_assets_*)
@@ -319,17 +332,59 @@ step1_root = os.path.join(work, "step1")
 step1_map = {}
 
 def prepare_ui_src(k):
+    if k == "ui/text":
+        dst_staged = os.path.join(work, "staged", "text")
+        shutil.copytree(ui_pkgs[k]["dir"], dst_staged)
+        run_p = os.path.join(dst_staged, "run.mbt")
+        assert os.path.isfile(run_p), f"missing expected {run_p}"
+        t = open(run_p).read()
+        t, n = re.subn(
+            r'(pub\(all\)\s+struct\s+Run\s*\{[\s\S]*?drawing\s*:\s*InlineDrawing\?\s*\n)(\})',
+            r'\1  tabular : Bool?\n  diagonal_fractions : Bool\n\2',
+            t,
+            count=1,
+        )
+        assert n == 1, f"prepare_ui_src(ui/text): expected 1 match for struct Run in {run_p}, got {n}"
+        open(run_p, "w").write(t)
+        return dst_staged
+    if k == "ui/view":
+        dst_staged = os.path.join(work, "staged", "view")
+        shutil.copytree(ui_pkgs[k]["dir"], dst_staged)
+        words_p = os.path.join(dst_staged, "words.mbt")
+        assert os.path.isfile(words_p), f"missing expected {words_p}"
+        t = open(words_p).read()
+        t, n = re.subn(
+            r'(pub\(all\)\s+struct\s+WordsLook\s*\{[\s\S]*?max_lines\s*:\s*Int\s*\n)(\})',
+            r'\1  tabular : Bool?\n  diagonal_fractions : Bool\n\2',
+            t,
+            count=1,
+        )
+        assert n == 1, f"prepare_ui_src(ui/view): expected 1 match for struct WordsLook in {words_p}, got {n}"
+        open(words_p, "w").write(t)
+        return dst_staged
     if k != "ui/ui":
         return ui_pkgs[k]["dir"]
     dst_staged = os.path.join(work, "staged", "ui")
     shutil.copytree(ui_pkgs[k]["dir"], dst_staged)
     fx_p = os.path.join(dst_staged, "fx.mbt")
-    if os.path.isfile(fx_p):
-        t = open(fx_p).read()
-        t = re.sub(r'pub fn\[X\] Ctx::fork\([\s\S]*?\n\}', 'pub fn[X] Ctx::fork(_self : Ctx, _f : () -> X, name? : String = "") -> @effect.Fiber[X] { let _ = name; abort("stub") }', t)
-        t = re.sub(r'pub fn Ctx::effect\([\s\S]*?\n\}', 'pub fn Ctx::effect(_self : Ctx, _key : String, _f : (@effect.EffectScope) -> Unit) -> Unit { () }', t)
-        t = t.replace("@effect.Scope", "@effect.EffectScope")
-        open(fx_p, "w").write(t)
+    assert os.path.isfile(fx_p), f"missing expected {fx_p}"
+    t = open(fx_p).read()
+    t, n_fork = re.subn(
+        r'pub fn\[X\] Ctx::fork\([\s\S]*?\n\}',
+        'pub fn[X] Ctx::fork(_self : Ctx, _f : () -> X, name? : String = "") -> @effect.Fiber[X] { let _ = name; abort("stub") }',
+        t,
+        count=1,
+    )
+    assert n_fork == 1, f"prepare_ui_src(ui/ui): expected 1 match for Ctx::fork in {fx_p}, got {n_fork}"
+    t, n_eff = re.subn(
+        r'pub fn Ctx::effect\([\s\S]*?\n\}',
+        'pub fn Ctx::effect(_self : Ctx, _key : String, _f : (@effect.EffectScope) -> Unit) -> Unit { () }',
+        t,
+        count=1,
+    )
+    assert n_eff == 1, f"prepare_ui_src(ui/ui): expected 1 match for Ctx::effect in {fx_p}, got {n_eff}"
+    t = t.replace("@effect.Scope", "@effect.EffectScope")
+    open(fx_p, "w").write(t)
     return dst_staged
 
 for k in topo:
@@ -353,7 +408,7 @@ for k in topo:
         mbt2pion,
         "--src", prepare_ui_src(k),
         "--out", os.path.join(dst, "src"),
-        "--src-prefix", f"libs/ui/src/{k.split('/', 1)[1]}",
+        "--src-prefix", f"ui/src/{k.split('/', 1)[1]}",
         "--target", "native",
         "--mode", "audit",
         "--pionc", pionc,
@@ -428,7 +483,7 @@ cmd = [
     mbt2pion,
     "--src", stage_src,
     "--out", gen_src,
-    "--src-prefix", "libs/ui/src/controls",
+    "--src-prefix", "ui/src/controls",
     "--target", "native",
     "--mode", "audit",
     "--mbt2pion-commit", m2p_commit,
@@ -478,7 +533,7 @@ if collisions:
     sys.stderr.write(f"ERROR: generated file(s) collide with hand-maintained files in sf/src: {collisions}\n")
     sys.exit(1)
 
-# 5. Assemble temporary check package with hand-maintained files + invar deps to autofix INVAR-EXT fields & verify 0 diags
+# 5. Assemble temporary check package with hand-maintained files + invar deps & verify 0 diags
 for hf in sorted(HAND_FILES):
     shutil.copy2(os.path.join(dst_src, hf), os.path.join(gen_src, hf))
 
@@ -500,66 +555,6 @@ def parse_diags(out):
             except Exception:
                 pass
     return []
-
-def autofix_invar_ext(diags):
-    by_file = {}
-    for d in diags:
-        msg = d.get("message", "")
-        if d.get("code") == "E_TYPE_MISMATCH" and "missing field" in msg and "`tabular`" in msg:
-            by_file.setdefault(d["file"], []).append((d["line"], d["col"]))
-    fixed = 0
-    for fpath, locs in by_file.items():
-        if not os.path.isfile(fpath) or os.path.basename(fpath) in HAND_FILES:
-            continue
-        txt = open(fpath).read()
-        lines = txt.splitlines(True)
-        offsets, acc = [], 0
-        for ln in lines:
-            offsets.append(acc)
-            acc += len(ln)
-        edits = []
-        for line_no, col_no in locs:
-            start = offsets[line_no - 1] + (col_no - 1)
-            ob = txt.find("{", start)
-            if ob < 0 or ob - start > 60:
-                continue
-            depth, i, in_str = 1, ob + 1, False
-            while i < len(txt) and depth > 0:
-                ch = txt[i]
-                if in_str:
-                    if ch == "\\":
-                        i += 2
-                        continue
-                    if ch == '"':
-                        in_str = False
-                else:
-                    if ch == '"':
-                        in_str = True
-                    elif ch == "{":
-                        depth += 1
-                    elif ch == "}":
-                        depth -= 1
-                i += 1
-            if depth == 0:
-                cp = i - 1
-                body = txt[ob + 1 : cp]
-                if "tabular:" not in body and "diagonal_fractions:" not in body:
-                    sep = ", " if body.strip() and not body.rstrip().endswith(",") else " "
-                    edits.append((cp, f"{sep}tabular: Option::None, diagonal_fractions: false "))
-        for pos, ins in sorted(set(edits), reverse=True):
-            txt = txt[:pos] + ins + txt[pos:]
-            fixed += 1
-        if edits:
-            open(fpath, "w").write(txt)
-    return fixed
-
-for _ in range(4):
-    chk = subprocess.run([pionc, "check", "--json", gen_pkg], capture_output=True, text=True)
-    diags = parse_diags((chk.stdout or "") + "\n" + (chk.stderr or ""))
-    if chk.returncode == 0 and not diags:
-        break
-    if autofix_invar_ext(diags) == 0:
-        break
 
 chk = subprocess.run([pionc, "check", "--json", gen_pkg], capture_output=True, text=True)
 diags = parse_diags((chk.stdout or "") + "\n" + (chk.stderr or ""))

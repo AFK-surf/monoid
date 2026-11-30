@@ -314,6 +314,16 @@ test "archive-policy validation, mass, recommendation, and watching exemption" {
   expect(should_auto_archive(false, false, false, 0L, 2000L, 1000L), "idle non-watching archives")
 }
 
+test "unread holds a still.fail starter's chat a week, a Slack or Feishu starter's not at all" {
+  let day = 86400000L
+  expect(unread_holds("lin@example.com", true, Some(0L), 3L * day), "unread for three days holds")
+  expect(!unread_holds("lin@example.com", true, Some(0L), 8L * day), "unread past a week does not")
+  expect(unread_holds("lin@example.com", true, None, 8L * day), "quiet since not known holds")
+  expect(!unread_holds("lin@example.com", false, Some(0L), 0L), "nothing unread holds nothing")
+  expect(!unread_holds("st1:ou_1", true, Some(0L), 0L), "a Feishu starter never reads here")
+  expect(!unread_holds("slack:U1", true, Some(0L), 0L), "a Slack starter never reads here")
+}
+
 test "LISTINGS per runtime and context-cap rules" {
   let claude_print = listing_for("claude", false)
   expect(claude_print.always_load_meta && claude_print.end_turn_meta, "claude print has alwaysLoad + endTurn")

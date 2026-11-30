@@ -5,8 +5,8 @@
 // toolchain_lock: db399b6d5cf7ba80aa72152a0a8203dac306fba9fbf259e8c86942ceb353bc26
 // source_commit: 6ef00a71b63a0221bab1d9b77220477597aca57e
 // api_map_sha256: none
-// recipes_sha256: 8b2f1dddf765244a1580de51236f5103213c13de9395b80839e1755c882f4295
-// abi-sha256: ffc0c2fb113a9c8d2419f5c98adf76aee31a49d037d24f931516fe8b39683012
+// recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
+// abi-sha256: 017c497e9cbb436c37052dc9691700691f1556d4a495ffdc51400e42a5fdf913
 
 import "paint"
 import "ui"
@@ -24,18 +24,18 @@ import "view"
 pub fn item_row_node(parent : view::View, body : (view::View) -> Unit, loc~ : String = "") -> Unit {
   let at = part_of(parent)
   parent.box(made_for=loc, fn(r) {
-    r.row(.Is(true), loc="libs/ui/src/controls/item_row_node.mbt:13:7").gap(.Is(item_row_gap), loc="libs/ui/src/controls/item_row_node.mbt:13:21").min_height(.By(fn() { Some(theme().items.least) }), loc="libs/ui/src/controls/item_row_node.mbt:13:43").lines_up(.Is(Some(.Middle)), loc="libs/ui/src/controls/item_row_node.mbt:13:94") |> ignore
+    r.row(.Is(true), loc="ui/src/controls/item_row_node.mbt:13:7").gap(.Is(item_row_gap), loc="ui/src/controls/item_row_node.mbt:13:21").min_height(.By(fn() { Some(theme().items.least) }), loc="ui/src/controls/item_row_node.mbt:13:43").lines_up(.Is(Some(.Middle)), loc="ui/src/controls/item_row_node.mbt:13:94") |> ignore
     // (its corner following its card's, what is in its corners in them, not the card's: the old view's row's Inner, a
     // container to the corner rule, as a face's row in a wide list is: page_wide_node's)
-    r.clips(.Is(true), loc="libs/ui/src/controls/item_row_node.mbt:16:7") |> ignore
+    r.clips(.Is(true), loc="ui/src/controls/item_row_node.mbt:16:7") |> ignore
     match at.look {
       .Narrow => {
-        r.padding(view::Live::Is((text_in, text_in, text_in, text_in)), loc="libs/ui/src/controls/item_row_node.mbt:19:11") |> ignore
-        concentric_radius_node(r, fn() { paint::concentric(group_corner, list_pad) }, loc="libs/ui/src/controls/item_row_node.mbt:20:9")
+        r.padding(view::Live::Is((text_in, text_in, text_in, text_in)), loc="ui/src/controls/item_row_node.mbt:19:11") |> ignore
+        concentric_radius_node(r, fn() { paint::concentric(group_corner, list_pad) }, loc="ui/src/controls/item_row_node.mbt:20:9")
       }
       Look::Wide =>
       r
-      .padding(view::Live::Is((text_in, wide_row_over, text_in, wide_row_over)), loc="libs/ui/src/controls/item_row_node.mbt:24:10")
+      .padding(view::Live::Is((text_in, wide_row_over, text_in, wide_row_over)), loc="ui/src/controls/item_row_node.mbt:24:10")
       .radius(view::Live::By(fn() {
         if !at.list {
           ui::tree_theme().corner(ui::Radius::Xl2)
@@ -44,11 +44,11 @@ pub fn item_row_node(parent : view::View, body : (view::View) -> Unit, loc~ : St
         } else {
           list_row_corner(r)
         }
-      }), loc="libs/ui/src/controls/item_row_node.mbt:25:10")
+      }), loc="ui/src/controls/item_row_node.mbt:25:10")
       |> ignore
     }
     body(r)
-  }, loc="libs/ui/src/controls/item_row_node.mbt:12:10")
+  }, loc="ui/src/controls/item_row_node.mbt:12:10")
   |> ignore
 }
 
@@ -61,14 +61,14 @@ pub fn row_lines_node(parent : view::View, head : (view::View) -> Unit, under : 
   let spaced = match spaced { Some(__mbt_v) => __mbt_v, None => false }
 
   parent.box(made_for=loc, fn(w) {
-    w.grow(.Is(1.0), loc="libs/ui/src/controls/item_row_node.mbt:54:7").shrink(.Is(1.0), loc="libs/ui/src/controls/item_row_node.mbt:54:21").min_width(.Is(Some(0.0)), loc="libs/ui/src/controls/item_row_node.mbt:54:37").gap(.Is(if spaced { row_lines_spaced } else { 0.0 }), loc="libs/ui/src/controls/item_row_node.mbt:54:62") |> ignore
+    w.grow(.Is(1.0), loc="ui/src/controls/item_row_node.mbt:54:7").shrink(.Is(1.0), loc="ui/src/controls/item_row_node.mbt:54:21").min_width(.Is(Some(0.0)), loc="ui/src/controls/item_row_node.mbt:54:37").gap(.Is(if spaced { row_lines_spaced } else { 0.0 }), loc="ui/src/controls/item_row_node.mbt:54:62") |> ignore
     w.box(fn(first) {
-      first.row(.Is(true), loc="libs/ui/src/controls/item_row_node.mbt:56:13").gap(.Is(item_row_gap), loc="libs/ui/src/controls/item_row_node.mbt:56:27").lines_up(.Is(Some(.Middle)), loc="libs/ui/src/controls/item_row_node.mbt:56:49") |> ignore
+      first.row(.Is(true), loc="ui/src/controls/item_row_node.mbt:56:13").gap(.Is(item_row_gap), loc="ui/src/controls/item_row_node.mbt:56:27").lines_up(.Is(Some(.Middle)), loc="ui/src/controls/item_row_node.mbt:56:49") |> ignore
       head(first)
-    }, loc="libs/ui/src/controls/item_row_node.mbt:55:7")
+    }, loc="ui/src/controls/item_row_node.mbt:55:7")
     |> ignore
     under(w)
-  }, loc="libs/ui/src/controls/item_row_node.mbt:53:10")
+  }, loc="ui/src/controls/item_row_node.mbt:53:10")
   |> ignore
 }
 
@@ -87,8 +87,8 @@ pub fn row_lines_node(parent : view::View, head : (view::View) -> Unit, under : 
 pub fn group_rows_node(parent : view::View, rows : (view::View) -> Unit, loc~ : String = "") -> Unit {
   let at = part_of(parent)
   parent.box(made_for=loc, fn(b) {
-    b.gap(.Is(if at.look is Look::Wide && at.list { desk_list_gap } else { 0.0 }), loc="libs/ui/src/controls/item_row_node.mbt:80:7") |> ignore
+    b.gap(.Is(if at.look is Look::Wide && at.list { desk_list_gap } else { 0.0 }), loc="ui/src/controls/item_row_node.mbt:80:7") |> ignore
     rows(b)
-  }, loc="libs/ui/src/controls/item_row_node.mbt:79:10")
+  }, loc="ui/src/controls/item_row_node.mbt:79:10")
   |> ignore
 }

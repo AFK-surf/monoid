@@ -5,8 +5,8 @@
 // toolchain_lock: db399b6d5cf7ba80aa72152a0a8203dac306fba9fbf259e8c86942ceb353bc26
 // source_commit: 6ef00a71b63a0221bab1d9b77220477597aca57e
 // api_map_sha256: none
-// recipes_sha256: 8b2f1dddf765244a1580de51236f5103213c13de9395b80839e1755c882f4295
-// abi-sha256: ffc0c2fb113a9c8d2419f5c98adf76aee31a49d037d24f931516fe8b39683012
+// recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
+// abi-sha256: 017c497e9cbb436c37052dc9691700691f1556d4a495ffdc51400e42a5fdf913
 
 import "glass"
 import "headless"
@@ -66,26 +66,26 @@ pub fn tabs_node[K : Eq](parent : view::View, label : () -> String, tabs : Array
     TabsLook::Pill => tabs_pill_h
   }
   parent.box(made_for=loc, fn(col) {
-    style_node(col, fn() { tabs_column }, loc="libs/ui/src/controls/tabs_node.mbt:51:5")
+    style_node(col, fn() { tabs_column }, loc="ui/src/controls/tabs_node.mbt:51:5")
     let panel_way = motion::NodeWay::new(1.0)
     let panel_dir : mbt_compat::Ref[Double] = mbt_compat::ref_new(1.0)
     // its tab list (a row as wide as where it is, its track as wide as its tabs)
     col.box(fn(line) {
-      style_node(line, fn() { tabs_line }, loc="libs/ui/src/controls/tabs_node.mbt:56:7")
+      style_node(line, fn() { tabs_line }, loc="ui/src/controls/tabs_node.mbt:56:7")
       headless::Tabs::list(t, line, label, made_for=loc, fn(list, rg) {
         style_node(list, fn() {
           match look {
             .Underline => tabs_list_line
             TabsLook::Pill => tabs_list_pill
           }
-        }, loc="libs/ui/src/controls/tabs_node.mbt:58:9")
+        }, loc="ui/src/controls/tabs_node.mbt:58:9")
         // (underlined, across its line, its hairline under the room after its tabs too; a pill's track as wide as its
         // tabs)
         if look is .Underline {
-          list.grow(.Is(1.0), loc="libs/ui/src/controls/tabs_node.mbt:67:16") |> ignore
+          list.grow(.Is(1.0), loc="ui/src/controls/tabs_node.mbt:67:16") |> ignore
         }
         list.box(fn(strip) {
-          style_node(strip, fn() { tabs_strip }, loc="libs/ui/src/controls/tabs_node.mbt:70:11")
+          style_node(strip, fn() { tabs_strip }, loc="ui/src/controls/tabs_node.mbt:70:11")
           // (each tab as wide as its words, 500, at the system's size of words, with its sides: measured again as all
           // words are, the size of words changed)
           let w_of = fn(i : Int) {
@@ -168,7 +168,7 @@ pub fn tabs_node[K : Eq](parent : view::View, label : () -> String, tabs : Array
             }
             if to_k != from_k {
               panel_dir.v = if to_k > from_k { 1.0 } else { -1.0 }
-              panel_way.go_from(strip, 0.0, 1.0, motion::tween(180.0, ease=.Out), loc="libs/ui/src/controls/tabs_node.mbt:153:25")
+              panel_way.go_from(strip, 0.0, 1.0, motion::tween(180.0, ease=.Out), loc="ui/src/controls/tabs_node.mbt:153:25")
             }
           })
           let no_lens = fn() { !(look is TabsLook::Pill) || strip.glass_solid() || ui::glass_material() != ui::GlassMaterial::Liquid }
@@ -297,15 +297,15 @@ pub fn tabs_node[K : Eq](parent : view::View, label : () -> String, tabs : Array
                 } else {
                   Option::None
                 }
-              }, spec=motion::snappy_damped, loc="libs/ui/src/controls/tabs_node.mbt:276:26")
+              }, spec=motion::snappy_damped, loc="ui/src/controls/tabs_node.mbt:276:26")
               strip.box(fn(mark) {
                 mark
-                .over(.Is(true), loc="libs/ui/src/controls/tabs_node.mbt:290:18")
+                .over(.Is(true), loc="ui/src/controls/tabs_node.mbt:290:18")
                 .points(.Is(false))
-                .width(.Is(Some(0.0)), loc="libs/ui/src/controls/tabs_node.mbt:292:18")
-                .height(.Is(Some(tabs_bar_h)), loc="libs/ui/src/controls/tabs_node.mbt:293:18")
-                .radius(.Is(tabs_bar_h / 2.0), loc="libs/ui/src/controls/tabs_node.mbt:294:18")
-                .ground(.By(fn() { theme().p.text }), loc="libs/ui/src/controls/tabs_node.mbt:295:18")
+                .width(.Is(Some(0.0)), loc="ui/src/controls/tabs_node.mbt:292:18")
+                .height(.Is(Some(tabs_bar_h)), loc="ui/src/controls/tabs_node.mbt:293:18")
+                .radius(.Is(tabs_bar_h / 2.0), loc="ui/src/controls/tabs_node.mbt:294:18")
+                .ground(.By(fn() { theme().p.text }), loc="ui/src/controls/tabs_node.mbt:295:18")
                 .ground_drawn(.By(fn() {
                   match rect() {
                     Some((x, _, w, _)) => view::GroundShape::{
@@ -317,9 +317,9 @@ pub fn tabs_node[K : Eq](parent : view::View, label : () -> String, tabs : Array
                     }
                     Option::None => view::ground_as_laid
                   }
-                }), loc="libs/ui/src/controls/tabs_node.mbt:296:18")
+                }), loc="ui/src/controls/tabs_node.mbt:296:18")
                 |> ignore
-              }, loc="libs/ui/src/controls/tabs_node.mbt:288:21")
+              }, loc="ui/src/controls/tabs_node.mbt:288:21")
               |> ignore
               None
             }
@@ -345,15 +345,15 @@ pub fn tabs_node[K : Eq](parent : view::View, label : () -> String, tabs : Array
                 .words(view::Live::By(words))
                 .words_look(view::Live::By(fn() {
                   // (its line so many times its size as drawn, at the system's size of words: seg_node's)
-                  {
+                  view::WordsLook::{
                     size: theme().t.ui,
                     weight: 500,
                     line: -ui::tree_theme().text_line,
                     wrap: false,
                     tracking: view::letters_own,
                     balance: false,
-                    max_lines: 0,
-                    tabular: Option::None, diagonal_fractions: false }
+                    max_lines: 0, diagonal_fractions: false, tabular: Option::None
+                  }
                 }))
                 .ink(view::Live::By(fn() {
                   if look is TabsLook::Pill {
@@ -548,22 +548,22 @@ pub fn tabs_node[K : Eq](parent : view::View, label : () -> String, tabs : Array
             Some(mount) => mount()
             None => ()
           }
-        }, loc="libs/ui/src/controls/tabs_node.mbt:69:14")
+        }, loc="ui/src/controls/tabs_node.mbt:69:14")
         |> ignore
         if look is .Underline {
-          list.box(fn(rule) { style_node(rule, fn() { tabs_rule }, loc="libs/ui/src/controls/tabs_node.mbt:561:31") }, loc="libs/ui/src/controls/tabs_node.mbt:561:16") |> ignore
+          list.box(fn(rule) { style_node(rule, fn() { tabs_rule }, loc="ui/src/controls/tabs_node.mbt:561:31") }, loc="ui/src/controls/tabs_node.mbt:561:16") |> ignore
         }
-      }, loc="libs/ui/src/controls/tabs_node.mbt:57:23")
+      }, loc="ui/src/controls/tabs_node.mbt:57:23")
       |> ignore
-    }, loc="libs/ui/src/controls/tabs_node.mbt:55:9")
+    }, loc="ui/src/controls/tabs_node.mbt:55:9")
     |> ignore
     // the panels: the chosen one's laid out, the others (kept) taking no room
     col.box(fn(panels) {
-      style_node(panels, fn() { tabs_panels }, loc="libs/ui/src/controls/tabs_node.mbt:569:7")
+      style_node(panels, fn() { tabs_panels }, loc="ui/src/controls/tabs_node.mbt:569:7")
       for tab in tabs {
         let (key, words) = tab
         t.panel(panels, key, words, made_for=loc, keep_mounted=keep_mounted, fn(p, shown) {
-          style_node(p, fn() { tabs_panel }, loc="libs/ui/src/controls/tabs_node.mbt:579:13")
+          style_node(p, fn() { tabs_panel }, loc="ui/src/controls/tabs_node.mbt:579:13")
           p
           .laid_nowhere(view::Live::By(fn() { !shown.selected() }))
           .offset(view::Live::By(fn() {
@@ -576,9 +576,9 @@ pub fn tabs_node[K : Eq](parent : view::View, label : () -> String, tabs : Array
         }, fn(p) { content(p, key) })
         |> ignore
       }
-    }, loc="libs/ui/src/controls/tabs_node.mbt:568:9")
+    }, loc="ui/src/controls/tabs_node.mbt:568:9")
     |> ignore
-  }, loc="libs/ui/src/controls/tabs_node.mbt:50:10")
+  }, loc="ui/src/controls/tabs_node.mbt:50:10")
 }
 
 ///|

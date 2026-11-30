@@ -900,6 +900,70 @@ pub fn handle_l3_op(
     return Some(ok_resp(base_codec::json_obj(out)))
   }
 
+  if op == "views.projectUsageWorkload" {
+    let ws = match j_os(args, "workspace") { Some(s) => s; None => "ws" }
+    let now_ms = match j_oi64(args, "nowMs") { Some(v) => v; None => 1795442000000L }
+    let utc_offset_min = match j_oi(args, "utcOffsetMin") { Some(v) => v; None => 0 }
+    let lang = match j_os(args, "lang") { Some(s) => s; None => "zh" }
+    let days = match j_oi(args, "days") { Some(v) => v; None => 7 }
+    let day_opt = j_os(args, "day")
+    let station_opt = j_os(args, "station")
+    let raw_sources = match base_codec::json_get(args, "sources") {
+      Some(base_codec::Json::Arr(a)) => a
+      _ => []
+    }
+    let briefs : Array[views::StationBrief] = []
+    let docs : Map[String, base_codec::Json] = Map::new()
+    for i in 0..<raw_sources.length() {
+      let rs = raw_sources[i]
+      let addr = j_s(rs, "address")
+      let name = j_s(rs, "name")
+      let online = j_b(rs, "online")
+      let mut id = addr
+      for ci in 0..<addr.length() {
+        if addr.slice(ci, ci + 1) == "/" {
+          id = addr.slice(ci + 1, addr.length())
+          break
+        }
+      }
+      briefs.push(views::StationBrief::{
+        id: id,
+        address: addr,
+        name: name,
+        emoji: None,
+        icon: None,
+        online: online,
+        updating: false,
+        offline_text: None,
+        reconnecting_text: None,
+        running: 0,
+      })
+      match base_codec::json_get(rs, "doc") {
+        Some(base_codec::Json::Null) | None => ()
+        Some(d) => docs.set(addr, d)
+      }
+    }
+    let fresh = ParityCoreSession::new(ws, ws + "/s1")
+    let lookup = fn(addr : String, _f : Int64, _t : Int64, _s : Int) -> Option[base_codec::Json] {
+      docs.get(addr)
+    }
+    match views::project_usage_workload(
+      fresh.db,
+      ws,
+      briefs,
+      now_ms,
+      utc_offset_min=utc_offset_min,
+      lang=lang,
+      days_asked=days,
+      day_opt=day_opt,
+      station_opt=station_opt,
+      mem_lookup=Some(lookup),
+    ) {
+      sql::SqlResult::Ok(v) => return Some(ok_resp(v))
+      sql::SqlResult::Err(e) => return Some(err_resp(e.to_string()))
+    }
+  }
+
   // ── Sub-suite 4: Stateful `ClientCore` wire session driver ──
   if op == "core.reset" {
     let ws = match j_os(args, "workspace") { Some(s) => s; None => "ws1" }
