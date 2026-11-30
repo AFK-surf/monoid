@@ -2595,7 +2595,8 @@ export function personalStations(inner: Inner): NonNullable<PersonalEnv["station
           let fm = freshAnsweredOf.get(inner);
           if (fm === undefined) freshAnsweredOf.set(inner, (fm = new Map()));
           let allRecent = answeredNow.size > 0;
-          let reached = answeredNow.size > 0;
+          // (every station asked that may keep it answered: those of workspaces not linked, not asked, aside)
+          let reached = true;
           const atSec = now(inner);
           for (const [ws, owner] of inner.workspaces.owned()) {
             if (owner !== sub) continue;
@@ -2630,10 +2631,12 @@ export function personalStations(inner: Inner): NonNullable<PersonalEnv["station
     reachedAnswered: (sub) => reachedAnsweredOf.get(inner)?.get(sub) === true,
     unasked: (sub) => {
       const at = now(inner);
+      // (a station also of a workspace linked is asked there)
+      const asked = new Set(personStations(inner, sub).map((a) => a.station));
       const out: string[] = [];
       for (const [ws, owner] of inner.workspaces.owned()) {
         if (owner !== sub || workspaceLinked(inner, ws)) continue;
-        const recent = arr(get(view(inner, ws), "stations")).some((s) => typeof s?.id === "string" && typeof s.last_seen === "number" && at - s.last_seen <= SEEN_SECS);
+        const recent = arr(get(view(inner, ws), "stations")).some((s) => typeof s?.id === "string" && !asked.has(s.id) && typeof s.last_seen === "number" && at - s.last_seen <= SEEN_SECS);
         if (recent) out.push(str(get(view(inner, ws), "name")) || ws);
       }
       return out;

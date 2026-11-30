@@ -7,7 +7,7 @@ import { Effect } from "effect";
 import { personStations, personalStations, read as readLock } from "../src/views/lock.ts";
 import { t } from "../src/i18n.ts";
 import { call } from "./helpers.ts";
-import { base, started, stationReplies } from "./station-fixture.ts";
+import { Status, base, started, stationReplies } from "./station-fixture.ts";
 
 const S = "ws/st";
 
@@ -157,6 +157,33 @@ test("with otherWorkspaces off, a station of a workspace not in view is never ta
     assert.equal(o?.error?.message, t("core-misc.personal.unreached", { workspaces: "Acme" }));
     assert.equal(personal.standing(sub), "none", "no lock begun");
     assert.deepEqual(dialed, [], "the workspace not in view is not dialed for it");
+  } finally {
+    s.core.close();
+  }
+});
+
+// Where a station asked did not answer either, the cause is not the workspace not in view alone: the refusal is the one
+// of stations offline, not the step of syncing every workspace.
+test("with otherWorkspaces off, a station asked not answering beside a workspace not in view: the refusal is that stations are offline", async () => {
+  const s = await started({ ...base(), "GET /lock/person": new Status(503, { error: "down" }), "GET /v1/me/personal-lock": { entries: [] } }, 0, undefined, (x) => {
+    const at = Math.floor(x.host.nowMs() / 1000);
+    x.cloud.also = { name: "Acme", stations: [{ id: "st", name: "studio", online: true, last_seen: at }] };
+    x.cloud.more = [{ id: "w2", name: "Beta", stations: [{ id: "st2", name: "lab", online: true, last_seen: at }] }];
+  });
+  const ui = s.core.connect();
+  try {
+    call(s.core, ui, 1, "prefs.set", { otherWorkspaces: "off" });
+    call(s.core, ui, 2, "client.focus", { visible: true, focused: true, workspace: "ws" });
+    await s.host.time.pass(500, 10);
+    const sub = s.core.inner.workspaces.owner("ws")!;
+    const personal = s.core.inner.adb.personal();
+    let out: { code: string; message: string } | null = null;
+    s.core.inner.runner.fork(Effect.match(personal.open(sub, "why"), { onSuccess: () => void (out = { code: "", message: "" }), onFailure: (e) => void (out = { code: e.code, message: e.message }) }));
+    await s.host.time.passUntil(20_000, () => out !== null);
+    const o = out as { code: string; message: string } | null;
+    assert.equal(o?.code, "personal_unknown");
+    assert.equal(o?.message, t("core-misc.personal.unknown"));
+    assert.equal(personal.standing(sub), "none");
   } finally {
     s.core.close();
   }

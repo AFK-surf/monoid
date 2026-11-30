@@ -407,9 +407,10 @@ const LATE = Symbol("late");
 /// and whether every station that may keep it answered keeping none of it (`heardNone`), or those that answered did
 /// (`keptNone`); whether every one that may keep it answered (`fresh`), and the roots of the chains they kept, holding
 /// or not, but those this device left (`roots`).
-/// `unreached`: where it did not hear none only as stations of workspaces this device does not reach now were not asked
-/// (`otherWorkspaces` off, views/lock.ts `personStations`), every other station keeping none: those workspaces' names.
-export type LockRead = { readonly no: number; readonly heardNone: boolean; readonly keptNone: boolean; readonly fresh: boolean; readonly roots: readonly string[]; readonly unreached: readonly string[] };
+/// `unasked`: where it was not fresh only as stations of workspaces this device does not reach now were not asked
+/// (`otherWorkspaces` off, views/lock.ts `personStations`), every station asked answering: those workspaces' names;
+/// `unreached`, the same where every station asked kept none (what alone held a begin back).
+export type LockRead = { readonly no: number; readonly heardNone: boolean; readonly keptNone: boolean; readonly fresh: boolean; readonly roots: readonly string[]; readonly unasked: readonly string[]; readonly unreached: readonly string[] };
 
 /// The root of a chain a station or the cloud keeps: the hash of its first entry, or of none that is one ("": a chain
 /// that is no lock of anyone's, still kept).
@@ -741,7 +742,7 @@ export class PersonalLock {
         yield* this.#heard(sub, entries, [], { chains: null, n, no });
         // (none of them answered, or there are none: older stations only, the cloud's word as before; never where a
         // station that may keep it was not asked, a workspace this device does not reach now: not asked is not none)
-        if (no !== null) made = this.#heardOf(sub, no, [entries], (stations?.unasked?.(sub) ?? []).length === 0, true);
+        if (no !== null) made = this.#heardOf(sub, no, [entries], (stations?.unasked?.(sub) ?? []).length === 0, stations?.reachedAnswered?.(sub) ?? true);
       }));
       return made;
     });
@@ -756,8 +757,8 @@ export class PersonalLock {
   #heardOf(sub: string, no: number, chains: readonly Entry[][], fresh: boolean, reached: boolean): LockRead {
     const roots = [...new Set(chains.flatMap((c) => (c.length === 0 || this.#isLeft(sub, c) ? [] : [rootOf(c)])))];
     const none = (this.#pinned.get(sub)?.length ?? 0) === 0 && roots.length === 0;
-    const unreached = none && !fresh && reached ? (this.#env.stations?.unasked?.(sub) ?? []) : [];
-    const read: LockRead = { no, heardNone: none && fresh, keptNone: none, fresh, roots, unreached };
+    const unasked = !fresh && reached ? (this.#env.stations?.unasked?.(sub) ?? []) : [];
+    const read: LockRead = { no, heardNone: none && fresh, keptNone: none, fresh, roots, unasked, unreached: none ? unasked : [] };
     if (this.#readNo.get(sub) === no) this.#lastRead.set(sub, read);
     return read;
   }
@@ -3495,7 +3496,8 @@ export class PersonalLock {
           // (a lock pinned already: nothing more to publish, gone by below as before)
           if ((this.#pinned.get(sub)?.length ?? 0) === 0) {
             if (read._tag === "Failure") return yield* Effect.fail(read.failure);
-            if (read.success === null || !read.success.fresh || read.success.roots.some((r) => r !== wal!.root)) return yield* Effect.fail(this.notKnownNone(read.success));
+            // (none but the WAL's kept by the stations asked: what holds it back is the workspaces not asked, said so)
+            if (read.success === null || !read.success.fresh || read.success.roots.some((r) => r !== wal!.root)) return yield* Effect.fail(this.notKnownNone(read.success === null || read.success.roots.some((r) => r !== wal!.root) ? read.success : { ...read.success, unreached: read.success.unasked }));
           }
           // Then: refuse cross-workspace broadcast, enforce capability, require live-verification targets for all added
           // devices, and re-verify live selected-device records & tombstones before any POST /lock/person.
