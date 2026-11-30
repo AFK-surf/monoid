@@ -5537,7 +5537,7 @@ pub fn fixture_call(name : String, params : Json) -> Result[Json, Json]? {
     }
     // (not theirs, they say: told of none any more, 开启 back)
     // (only with the geneses the card showed, as the core turns down no others)
-    "adb.personalNotMine" if fx.vault_told && items(Some(params), "roots").map(fn(r) { r.as_string() }).contains(Some("ab".repeat(32))) => {
+    "adb.personalNotMine" if fx.vault_told && items(Some(params), "roots").map(fn(r) { if r is String(s) { Some(s) } else { None } }).contains(Some("ab".repeat(32))) => {
       fx.vault_told = false
       fx_changed()
       Some(Ok(Json::null()))
