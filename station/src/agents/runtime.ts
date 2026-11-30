@@ -7,12 +7,12 @@ import type { Router } from "./mb-agents.ts";
 import { startEnv } from "../ops/agent-env.ts";
 
 /// The runtimes a station runs, in the order they are offered.
-export type RuntimeKind = "claude" | "codex" | "dsh" | "grok" | "cursor" | "devin" | "hermes" | "agy" | "pi" | "copilot";
-export const RUNTIME_KINDS: RuntimeKind[] = ["claude", "codex", "dsh", "grok", "cursor", "devin", "hermes", "agy", "pi", "copilot"];
+export type RuntimeKind = "claude" | "codex" | "dsh" | "grok" | "cursor" | "devin" | "hermes" | "agy" | "pi" | "copilot" | "kiro";
+export const RUNTIME_KINDS: RuntimeKind[] = ["claude", "codex", "dsh", "grok", "cursor", "devin", "hermes", "agy", "pi", "copilot", "kiro"];
 /// A runtime as stored or sent (a name of one of them), none for anything else.
 export const runtimeKind = (v: unknown): RuntimeKind | undefined => (RUNTIME_KINDS as unknown[]).includes(v) ? (v as RuntimeKind) : undefined;
 /// How a runtime is named to people.
-export const runtimeLabel = (r: RuntimeKind) => (r === "claude" ? "Claude Code" : r === "codex" ? "Codex" : r === "dsh" ? "DeepSeek Harness" : r === "grok" ? "Grok Build" : r === "cursor" ? "Cursor" : r === "hermes" ? "Hermes Agent" : r === "agy" ? "Antigravity CLI" : r === "pi" ? "Pi" : r === "copilot" ? "GitHub Copilot" : "Devin");
+export const runtimeLabel = (r: RuntimeKind) => (r === "claude" ? "Claude Code" : r === "codex" ? "Codex" : r === "dsh" ? "DeepSeek Harness" : r === "grok" ? "Grok Build" : r === "cursor" ? "Cursor" : r === "hermes" ? "Hermes Agent" : r === "agy" ? "Antigravity CLI" : r === "pi" ? "Pi" : r === "copilot" ? "GitHub Copilot" : r === "kiro" ? "Kiro" : "Devin");
 
 /// What failed a turn, as people are told it (sessions/actor.ts `failureNotice`, the client's `failureText`): the account
 /// (`auth`), the provider turning away where the request comes from (`refused`: a region it does not serve, an address
@@ -346,6 +346,7 @@ export const DRIVER_CAPABILITIES: Readonly<Record<RuntimeKind, DriverCapabilitie
   agy: { outlived: true, signInExpired: true, setModel: true, openMeta: true, noticeFailure: true },
   pi: { outlived: false, signInExpired: false, setModel: false, openMeta: false, noticeFailure: false },
   copilot: { outlived: false, signInExpired: false, setModel: true, openMeta: false, noticeFailure: false },
+  kiro: { outlived: false, signInExpired: false, setModel: true, openMeta: false, noticeFailure: false },
 };
 
 export function driverCapabilities(runtime: RuntimeKind): DriverCapabilities {

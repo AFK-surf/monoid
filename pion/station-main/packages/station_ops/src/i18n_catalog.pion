@@ -41,11 +41,11 @@ pub fn branded_products() -> Array[ProductZones] {
   ]
 }
 
-pub let CATALOG_ZH_COUNT : Int = 922
-pub let CATALOG_ZH_TW_COUNT : Int = 922
-pub let CATALOG_EN_COUNT : Int = 922
-pub let CATALOG_JA_COUNT : Int = 922
-pub let CATALOG_KO_COUNT : Int = 922
+pub let CATALOG_ZH_COUNT : Int = 926
+pub let CATALOG_ZH_TW_COUNT : Int = 926
+pub let CATALOG_EN_COUNT : Int = 926
+pub let CATALOG_JA_COUNT : Int = 926
+pub let CATALOG_KO_COUNT : Int = 926
 
 pub fn catalog_zh(key : String) -> Option[CatalogEntry] {
   match key {
@@ -640,6 +640,7 @@ pub fn catalog_zh(key : String) -> Option[CatalogEntry] {
     "station.profile.keyRefused" => Some(CatalogEntry::Plain("{provider} 拒绝了这个 key（{status}）"))
     "station.profile.keyRequired" => Some(CatalogEntry::Plain("要填 key"))
     "station.profile.kimiSignedOut" => Some(CatalogEntry::Plain("Kimi 登录已失效"))
+    "station.profile.kiroSubscription" => Some(CatalogEntry::Plain("Kiro 账号"))
     "station.profile.lastForRuntime" => Some(CatalogEntry::Plain("这是最后一个 {runtime} Profile，{users} 仍在使用它运行"))
     "station.profile.modelOff" => Some(CatalogEntry::Plain("「{profile}」无法运行 {model}"))
     "station.profile.modelsStale" => Some(CatalogEntry::Plain("{detail}，模型列表暂时无法刷新"))
@@ -678,6 +679,7 @@ pub fn catalog_zh(key : String) -> Option[CatalogEntry] {
     "station.quota.grokNoWindows" => Some(CatalogEntry::Plain("SuperGrok 没有返回额度信息"))
     "station.quota.kimiNoWindows" => Some(CatalogEntry::Plain("Kimi Code 没有返回额度信息"))
     "station.quota.kimiNone" => Some(CatalogEntry::Plain("Kimi Code 未提供此账号的额度信息"))
+    "station.quota.kiroUnsupported" => Some(CatalogEntry::Plain("Kiro 不向 station 提供套餐用量"))
     "station.quota.noCredit" => Some(CatalogEntry::Plain("没有可用的重置次数"))
     "station.quota.nothingToReset" => Some(CatalogEntry::Plain("当前没有可重置的额度"))
     "station.quota.payAsYouGo" => Some(CatalogEntry::Plain("按量计费，无额度上限"))
@@ -923,6 +925,7 @@ pub fn catalog_zh(key : String) -> Option[CatalogEntry] {
     "station.updates.installerExit" => Some(CatalogEntry::Plain("安装脚本退出，退出码 {code}"))
     "station.updates.installerTimedOut" => Some(CatalogEntry::Plain("安装脚本 20 分钟未结束，请查看 ~/.stillfail/run/update.log"))
     "station.updates.installing" => Some(CatalogEntry::Plain("正在安装"))
+    "station.updates.kiroUnsupported" => Some(CatalogEntry::Plain("Kiro CLI 没有适用于此系统的官方安装脚本，请在这台机器上自行安装 kiro-cli"))
     "station.updates.moduleBadPackage" => Some(CatalogEntry::Plain("包打不开，没有安装（{why}）"))
     "station.updates.moduleName" => Some(CatalogEntry::Plain("模块 {id}"))
     "station.updates.moduleNeedsStation" => Some(CatalogEntry::Plain("{version} 需要 station 0.1.{needs} 或更新（这台是 {current}），请先更新 station"))
@@ -960,6 +963,7 @@ pub fn catalog_zh(key : String) -> Option[CatalogEntry] {
     "station.updates.uninstallCodexStandalone" => Some(CatalogEntry::Plain("Codex 是用它的独立安装脚本装的（{path}），没有官方卸载命令，不能在这里卸载；请在这台机器上删掉 PATH 上的 codex 和 ~/.codex/packages/standalone（登录和设置在 ~/.codex 的其余部分，可以保留）"))
     "station.updates.uninstallElsewhere" => Some(CatalogEntry::Plain("{name} 安装在 {path}，不是 Station 认得的装法，不能在这里卸载；请在这台机器上按当初的安装方式卸载"))
     "station.updates.uninstallHermes" => Some(CatalogEntry::Plain("Hermes 由它自己管理，不能在这里卸载；请在这台机器上按 Hermes 的说明卸载"))
+    "station.updates.uninstallKiro" => Some(CatalogEntry::Plain("Kiro CLI 不能在这里卸载；请在这台机器上删掉 {path}（登录和设置可以保留）"))
     "station.updates.uninstallNotInstalled" => Some(CatalogEntry::Plain("这台 Station 上没有安装 {name}"))
     "station.updates.uninstallPi" => Some(CatalogEntry::Plain("Pi 是用它的安装脚本装的（{path}），只能在终端里卸载；请在这台机器上运行 curl -fsSL https://pi.dev/install.sh | sh，选「Uninstall Pi」"))
     "station.updates.uninstallTurns" => Some(CatalogEntry::Plain("{name} 上还有对话正在回复，等这些回复结束后再卸载"))
@@ -1568,6 +1572,7 @@ pub fn catalog_zh_tw(key : String) -> Option[CatalogEntry] {
     "station.profile.keyRefused" => Some(CatalogEntry::Plain("{provider} 拒絕了此 key（{status}）"))
     "station.profile.keyRequired" => Some(CatalogEntry::Plain("需填寫 key"))
     "station.profile.kimiSignedOut" => Some(CatalogEntry::Plain("Kimi 登入已失效"))
+    "station.profile.kiroSubscription" => Some(CatalogEntry::Plain("Kiro 帳號"))
     "station.profile.lastForRuntime" => Some(CatalogEntry::Plain("這是最後一個 {runtime} Profile，{users} 仍在使用它執行"))
     "station.profile.modelOff" => Some(CatalogEntry::Plain("「{profile}」無法執行 {model}"))
     "station.profile.modelsStale" => Some(CatalogEntry::Plain("{detail}，模型清單暫時無法重新整理"))
@@ -1606,6 +1611,7 @@ pub fn catalog_zh_tw(key : String) -> Option[CatalogEntry] {
     "station.quota.grokNoWindows" => Some(CatalogEntry::Plain("SuperGrok 未傳回額度資訊"))
     "station.quota.kimiNoWindows" => Some(CatalogEntry::Plain("Kimi Code 未傳回額度資訊"))
     "station.quota.kimiNone" => Some(CatalogEntry::Plain("Kimi Code 未提供此帳號的額度資訊"))
+    "station.quota.kiroUnsupported" => Some(CatalogEntry::Plain("Kiro 不向 station 提供方案用量"))
     "station.quota.noCredit" => Some(CatalogEntry::Plain("沒有可用的重設次數"))
     "station.quota.nothingToReset" => Some(CatalogEntry::Plain("目前沒有可重設的額度"))
     "station.quota.payAsYouGo" => Some(CatalogEntry::Plain("依量計費，無額度上限"))
@@ -1851,6 +1857,7 @@ pub fn catalog_zh_tw(key : String) -> Option[CatalogEntry] {
     "station.updates.installerExit" => Some(CatalogEntry::Plain("安裝程式結束，結束代碼 {code}"))
     "station.updates.installerTimedOut" => Some(CatalogEntry::Plain("安裝程式逾 20 分鐘未結束，請查看 ~/.stillfail/run/update.log"))
     "station.updates.installing" => Some(CatalogEntry::Plain("正在安裝"))
+    "station.updates.kiroUnsupported" => Some(CatalogEntry::Plain("Kiro CLI 沒有適用於此作業系統的官方安裝指令碼，請在這台機器上自行安裝 kiro-cli"))
     "station.updates.moduleBadPackage" => Some(CatalogEntry::Plain("無法開啟套件，未安裝（{why}）"))
     "station.updates.moduleName" => Some(CatalogEntry::Plain("模組 {id}"))
     "station.updates.moduleNeedsStation" => Some(CatalogEntry::Plain("{version} 需要 station 0.1.{needs} 或更新版本（這台為 {current}），請先更新 station"))
@@ -1888,6 +1895,7 @@ pub fn catalog_zh_tw(key : String) -> Option[CatalogEntry] {
     "station.updates.uninstallCodexStandalone" => Some(CatalogEntry::Plain("Codex 是透過其獨立安裝指令碼安裝的（{path}），沒有官方解除安裝指令，無法在這裡解除安裝；請在這台機器上刪掉 PATH 上的 codex 與 ~/.codex/packages/standalone（登入與設定位於 ~/.codex 的其餘部分，可以保留）"))
     "station.updates.uninstallElsewhere" => Some(CatalogEntry::Plain("{name} 安裝於 {path}，不是 Station 支援的安裝方式，無法在這裡解除安裝；請在這台機器上依當初的安裝方式解除安裝"))
     "station.updates.uninstallHermes" => Some(CatalogEntry::Plain("Hermes 由其自行管理，無法在這裡解除安裝；請在這台機器上依 Hermes 的說明解除安裝"))
+    "station.updates.uninstallKiro" => Some(CatalogEntry::Plain("Kiro CLI 無法在這裡解除安裝；請在這台機器上刪掉 {path}（登入與設定可以保留）"))
     "station.updates.uninstallNotInstalled" => Some(CatalogEntry::Plain("這台 Station 上未安裝 {name}"))
     "station.updates.uninstallPi" => Some(CatalogEntry::Plain("Pi 是透過其安裝指令碼安裝的（{path}），只能在終端機中解除安裝；請在這台機器上執行 curl -fsSL https://pi.dev/install.sh | sh，選擇「Uninstall Pi」"))
     "station.updates.uninstallTurns" => Some(CatalogEntry::Plain("{name} 上還有對話正在回覆，待這些回覆結束後再解除安裝"))
@@ -2496,6 +2504,7 @@ pub fn catalog_en(key : String) -> Option[CatalogEntry] {
     "station.profile.keyRefused" => Some(CatalogEntry::Plain("{provider} refused this key ({status})"))
     "station.profile.keyRequired" => Some(CatalogEntry::Plain("Key required"))
     "station.profile.kimiSignedOut" => Some(CatalogEntry::Plain("Kimi sign-in expired"))
+    "station.profile.kiroSubscription" => Some(CatalogEntry::Plain("Kiro account"))
     "station.profile.lastForRuntime" => Some(CatalogEntry::Plain("This is the last {runtime} Profile, and {users} still use it"))
     "station.profile.modelOff" => Some(CatalogEntry::Plain("“{profile}” can't run {model}"))
     "station.profile.modelsStale" => Some(CatalogEntry::Plain("{detail}; can't refresh models now"))
@@ -2534,6 +2543,7 @@ pub fn catalog_en(key : String) -> Option[CatalogEntry] {
     "station.quota.grokNoWindows" => Some(CatalogEntry::Plain("SuperGrok returned no usage limits"))
     "station.quota.kimiNoWindows" => Some(CatalogEntry::Plain("Kimi Code returned no usage limits"))
     "station.quota.kimiNone" => Some(CatalogEntry::Plain("Kimi Code doesn't report usage limits for this account"))
+    "station.quota.kiroUnsupported" => Some(CatalogEntry::Plain("Kiro doesn't report plan usage to the station"))
     "station.quota.noCredit" => Some(CatalogEntry::Plain("No resets left"))
     "station.quota.nothingToReset" => Some(CatalogEntry::Plain("Nothing to reset now"))
     "station.quota.payAsYouGo" => Some(CatalogEntry::Plain("Pay as you go; no usage limit"))
@@ -2779,6 +2789,7 @@ pub fn catalog_en(key : String) -> Option[CatalogEntry] {
     "station.updates.installerExit" => Some(CatalogEntry::Plain("Installer exited with {code}"))
     "station.updates.installerTimedOut" => Some(CatalogEntry::Plain("Installer didn't finish in 20 min; see ~/.stillfail/run/update.log"))
     "station.updates.installing" => Some(CatalogEntry::Plain("Installing"))
+    "station.updates.kiroUnsupported" => Some(CatalogEntry::Plain("Kiro CLI has no native installer for this OS; install kiro-cli on this machine yourself"))
     "station.updates.moduleBadPackage" => Some(CatalogEntry::Plain("The package can't be opened; not installed ({why})"))
     "station.updates.moduleName" => Some(CatalogEntry::Plain("Module {id}"))
     "station.updates.moduleNeedsStation" => Some(CatalogEntry::Plain("{version} needs station 0.1.{needs} or newer (this one is {current}); update the station first"))
@@ -2816,6 +2827,7 @@ pub fn catalog_en(key : String) -> Option[CatalogEntry] {
     "station.updates.uninstallCodexStandalone" => Some(CatalogEntry::Plain("Codex was installed by its standalone installer ({path}), which has no official uninstall command, so it can't be uninstalled here; on this machine delete the codex on PATH and ~/.codex/packages/standalone (its sign-in and settings in the rest of ~/.codex can stay)"))
     "station.updates.uninstallElsewhere" => Some(CatalogEntry::Plain("{name} is installed at {path} in a way the station doesn't recognize, so it can't be uninstalled here; uninstall it on this machine the way it was installed"))
     "station.updates.uninstallHermes" => Some(CatalogEntry::Plain("Hermes manages itself and can't be uninstalled here; uninstall it on this machine as Hermes's docs say"))
+    "station.updates.uninstallKiro" => Some(CatalogEntry::Plain("Kiro CLI can't be uninstalled here; remove {path} on this machine (its sign-in and settings can stay)"))
     "station.updates.uninstallNotInstalled" => Some(CatalogEntry::Plain("{name} isn't installed on this station"))
     "station.updates.uninstallPi" => Some(CatalogEntry::Plain("Pi was installed by its own installer ({path}) and uninstalls only in a terminal; on this machine run curl -fsSL https://pi.dev/install.sh | sh and choose Uninstall Pi"))
     "station.updates.uninstallTurns" => Some(CatalogEntry::Plain("Chats on {name} are still replying; uninstall it once those replies finish"))
@@ -3424,6 +3436,7 @@ pub fn catalog_ja(key : String) -> Option[CatalogEntry] {
     "station.profile.keyRefused" => Some(CatalogEntry::Plain("{provider} がこのキーを拒否しました（{status}）"))
     "station.profile.keyRequired" => Some(CatalogEntry::Plain("キーが必要です"))
     "station.profile.kimiSignedOut" => Some(CatalogEntry::Plain("Kimi のサインインの有効期限が切れました"))
+    "station.profile.kiroSubscription" => Some(CatalogEntry::Plain("Kiro アカウント"))
     "station.profile.lastForRuntime" => Some(CatalogEntry::Plain("これは最後の {runtime} Profile であり、{users} がまだ使用しています"))
     "station.profile.modelOff" => Some(CatalogEntry::Plain("「{profile}」では {model} を実行できません"))
     "station.profile.modelsStale" => Some(CatalogEntry::Plain("{detail}。現在モデル一覧を更新できません"))
@@ -3462,6 +3475,7 @@ pub fn catalog_ja(key : String) -> Option[CatalogEntry] {
     "station.quota.grokNoWindows" => Some(CatalogEntry::Plain("SuperGrok から利用枠の情報が返されませんでした"))
     "station.quota.kimiNoWindows" => Some(CatalogEntry::Plain("Kimi Code から利用枠の情報が返されませんでした"))
     "station.quota.kimiNone" => Some(CatalogEntry::Plain("Kimi Code はこのアカウントの利用枠情報を提供していません"))
+    "station.quota.kiroUnsupported" => Some(CatalogEntry::Plain("Kiro は station へプランの使用量を提供していません"))
     "station.quota.noCredit" => Some(CatalogEntry::Plain("利用可能なリセット回数がありません"))
     "station.quota.nothingToReset" => Some(CatalogEntry::Plain("現在リセットできる利用枠はありません"))
     "station.quota.payAsYouGo" => Some(CatalogEntry::Plain("従量課金・利用枠の上限なし"))
@@ -3707,6 +3721,7 @@ pub fn catalog_ja(key : String) -> Option[CatalogEntry] {
     "station.updates.installerExit" => Some(CatalogEntry::Plain("インストーラが終了コード {code} で終了しました"))
     "station.updates.installerTimedOut" => Some(CatalogEntry::Plain("インストーラが 20 分以内に完了しませんでした。~/.stillfail/run/update.log を確認してください"))
     "station.updates.installing" => Some(CatalogEntry::Plain("インストール中"))
+    "station.updates.kiroUnsupported" => Some(CatalogEntry::Plain("Kiro CLI にはこの OS 向けの公式インストーラがありません。このマシン上で kiro-cli を手動でインストールしてください"))
     "station.updates.moduleBadPackage" => Some(CatalogEntry::Plain("パッケージを開けなかったため、インストールしませんでした（{why}）"))
     "station.updates.moduleName" => Some(CatalogEntry::Plain("モジュール {id}"))
     "station.updates.moduleNeedsStation" => Some(CatalogEntry::Plain("{version} には station 0.1.{needs} 以降が必要です（現在は {current}）。先に station を更新してください"))
@@ -3744,6 +3759,7 @@ pub fn catalog_ja(key : String) -> Option[CatalogEntry] {
     "station.updates.uninstallCodexStandalone" => Some(CatalogEntry::Plain("Codex はスタンドアロンインストーラでインストールされており（{path}）、公式のアンインストールコマンドがないため、ここではアンインストールできません。このマシン上で PATH 上の codex と ~/.codex/packages/standalone を削除してください（~/.codex の残りの部分にあるサインイン情報と設定は残しておけます）"))
     "station.updates.uninstallElsewhere" => Some(CatalogEntry::Plain("{name} は Station が認識できない方法で {path} にインストールされているため、ここではアンインストールできません。インストールしたときの方法でこのマシン上からアンインストールしてください"))
     "station.updates.uninstallHermes" => Some(CatalogEntry::Plain("Hermes は自己管理されているため、ここではアンインストールできません。Hermes のドキュメントに従ってこのマシン上でアンインストールしてください"))
+    "station.updates.uninstallKiro" => Some(CatalogEntry::Plain("Kiro CLI はここではアンインストールできません。このマシン上で {path} を削除してください（サインイン情報と設定は残しておけます）"))
     "station.updates.uninstallNotInstalled" => Some(CatalogEntry::Plain("この Station には {name} がインストールされていません"))
     "station.updates.uninstallPi" => Some(CatalogEntry::Plain("Pi は専用インストーラでインストールされているため（{path}）、ターミナルからのみアンインストールできます。このマシン上で curl -fsSL https://pi.dev/install.sh | sh を実行し、「Uninstall Pi」を選択してください"))
     "station.updates.uninstallTurns" => Some(CatalogEntry::Plain("{name} で返信中のチャットがあります。返信が完了してからアンインストールしてください"))
@@ -4352,6 +4368,7 @@ pub fn catalog_ko(key : String) -> Option[CatalogEntry] {
     "station.profile.keyRefused" => Some(CatalogEntry::Plain("{provider}에서 이 키를 거부했습니다 ({status})"))
     "station.profile.keyRequired" => Some(CatalogEntry::Plain("키 입력 필요"))
     "station.profile.kimiSignedOut" => Some(CatalogEntry::Plain("Kimi 로그인이 만료되었습니다"))
+    "station.profile.kiroSubscription" => Some(CatalogEntry::Plain("Kiro 계정"))
     "station.profile.lastForRuntime" => Some(CatalogEntry::Plain("마지막 {runtime} Profile이며, {users}에서 아직 사용 중입니다"))
     "station.profile.modelOff" => Some(CatalogEntry::Plain("“{profile}”에서는 {model}을(를) 실행할 수 없습니다"))
     "station.profile.modelsStale" => Some(CatalogEntry::Plain("{detail} — 지금은 모델 목록을 새로고침할 수 없습니다"))
@@ -4390,6 +4407,7 @@ pub fn catalog_ko(key : String) -> Option[CatalogEntry] {
     "station.quota.grokNoWindows" => Some(CatalogEntry::Plain("SuperGrok에서 한도 정보를 반환하지 않았습니다"))
     "station.quota.kimiNoWindows" => Some(CatalogEntry::Plain("Kimi Code에서 한도 정보를 반환하지 않았습니다"))
     "station.quota.kimiNone" => Some(CatalogEntry::Plain("Kimi Code는 이 계정의 한도 정보를 제공하지 않습니다"))
+    "station.quota.kiroUnsupported" => Some(CatalogEntry::Plain("Kiro는 station에 요금제 사용량을 제공하지 않습니다"))
     "station.quota.noCredit" => Some(CatalogEntry::Plain("남은 초기화 횟수가 없습니다"))
     "station.quota.nothingToReset" => Some(CatalogEntry::Plain("현재 초기화할 수 있는 한도가 없습니다"))
     "station.quota.payAsYouGo" => Some(CatalogEntry::Plain("종량제 과금, 사용 한도 없음"))
@@ -4635,6 +4653,7 @@ pub fn catalog_ko(key : String) -> Option[CatalogEntry] {
     "station.updates.installerExit" => Some(CatalogEntry::Plain("설치 스크립트가 종료 코드 {code}(으)로 종료됨"))
     "station.updates.installerTimedOut" => Some(CatalogEntry::Plain("설치 스크립트가 20분 내에 끝나지 않았습니다. ~/.stillfail/run/update.log 파일을 확인하세요"))
     "station.updates.installing" => Some(CatalogEntry::Plain("설치 중"))
+    "station.updates.kiroUnsupported" => Some(CatalogEntry::Plain("Kiro CLI는 이 OS용 공식 설치 스크립트를 제공하지 않습니다. 이 머신에 kiro-cli를 직접 설치하세요"))
     "station.updates.moduleBadPackage" => Some(CatalogEntry::Plain("패키지를 열 수 없어 설치하지 않았습니다 ({why})"))
     "station.updates.moduleName" => Some(CatalogEntry::Plain("모듈 {id}"))
     "station.updates.moduleNeedsStation" => Some(CatalogEntry::Plain("{version}에는 station 0.1.{needs} 이상이 필요합니다(현재 {current}). 먼저 station을 업데이트하세요"))
@@ -4672,6 +4691,7 @@ pub fn catalog_ko(key : String) -> Option[CatalogEntry] {
     "station.updates.uninstallCodexStandalone" => Some(CatalogEntry::Plain("Codex는 단독 설치 스크립트({path})로 설치되었으며 공식 제거 명령어가 없어 여기서 제거할 수 없습니다. 이 머신에서 PATH의 codex 및 ~/.codex/packages/standalone 디렉터리를 삭제하세요(~/.codex의 나머지 로그인 정보와 설정은 그대로 두어도 됩니다)"))
     "station.updates.uninstallElsewhere" => Some(CatalogEntry::Plain("{name}이(가) station이 인식하지 못하는 방식으로 {path}에 설치되어 있어 여기서 제거할 수 없습니다. 이 머신에서 처음 설치했던 방식대로 제거하세요"))
     "station.updates.uninstallHermes" => Some(CatalogEntry::Plain("Hermes는 자체적으로 관리되므로 여기서 제거할 수 없습니다. 이 머신에서 Hermes 문서의 안내에 따라 제거하세요"))
+    "station.updates.uninstallKiro" => Some(CatalogEntry::Plain("Kiro CLI는 여기서 제거할 수 없습니다. 이 머신에서 {path}을(를) 삭제하세요(로그인 정보와 설정은 그대로 두어도 됩니다)"))
     "station.updates.uninstallNotInstalled" => Some(CatalogEntry::Plain("이 station에는 {name}이(가) 설치되어 있지 않습니다"))
     "station.updates.uninstallPi" => Some(CatalogEntry::Plain("Pi는 자체 설치 스크립트({path})로 설치되어 터미널에서만 제거할 수 있습니다. 이 머신에서 curl -fsSL https://pi.dev/install.sh | sh 명령을 실행하고 “Uninstall Pi”를 선택하세요"))
     "station.updates.uninstallTurns" => Some(CatalogEntry::Plain("{name}에서 아직 응답 중인 대화가 있습니다. 응답이 끝난 후 제거하세요"))

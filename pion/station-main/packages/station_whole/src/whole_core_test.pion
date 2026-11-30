@@ -1016,7 +1016,7 @@ test "wave17b3 E2E: disabledRuntimes ConfigFile load, hot-reload, PUT /runtimes,
   )
   let hdrs = [
     http1::Header::{ name: "stillfail-core", value: "0.1.99999" },
-    http1::Header::{ name: "stillfail-runtimes", value: "claude,codex,dsh,grok,cursor,devin,hermes,agy,pi,copilot" },
+    http1::Header::{ name: "stillfail-runtimes", value: "claude,codex,dsh,grok,cursor,devin,hermes,agy,pi,copilot,kiro" },
     http1::Header::{ name: "stillfail-profile-services", value: "1" },
     http1::Header::{ name: "stillfail-lang", value: "en" },
   ]
@@ -1300,7 +1300,7 @@ test "wave17b3 P1-A: unreadable config.json fails closed without overwriting dis
   )
   let hdrs = [
     http1::Header::{ name: "stillfail-core", value: "0.1.99999" },
-    http1::Header::{ name: "stillfail-runtimes", value: "claude,codex,dsh,grok,cursor,devin,hermes,agy,pi,copilot" },
+    http1::Header::{ name: "stillfail-runtimes", value: "claude,codex,dsh,grok,cursor,devin,hermes,agy,pi,copilot,kiro" },
     http1::Header::{ name: "stillfail-profile-services", value: "1" },
   ]
   let put_act = core.api.handle_authenticated_api_with_status(

@@ -20,6 +20,7 @@ import { shareRefusal } from "../share/index.ts";
 import { HERMES_MODEL_LIMIT } from "../agents/hermes.ts";
 import { agyAccountFile, agyCompany, agyEmailIn, agyToken, classifyFailure as agyClassifyFailure, type AgyCatalog } from "../agents/agy.ts";
 import { expandDevinFusion } from "../agents/devin.ts";
+import { kiroAccountFile } from "../agents/kiro.ts";
 import { accountRestricted, RUNTIME_KINDS, runtimeKind, runtimeLabel } from "../agents/runtime.ts";
 import type { Clock } from "effect";
 import { createHash, randomBytes } from "node:crypto";
@@ -170,6 +171,8 @@ export type AccountsDeps = {
   agy?: () => { models(profile: Profile): Promise<string[]>; catalog?(profile: Profile): Promise<AgyCatalog> } | undefined;
   /// Copilot's SDK lists every model its GitHub account may use (agents/copilot.ts).
   copilot?: () => { models(profile: Profile): Promise<string[]> } | undefined;
+  /// Kiro CLI lists its available models via ACP session/new when checking env profiles or fallback.
+  kiro?: () => { models(profile: Profile): Promise<string[]> } | undefined;
   /// Whether someone follows the events or a turn runs (allowances are asked again on a round only then).
   following?: () => boolean;
   /// The station's environment (where the machine's logins are, and the CLIs found); process.env by default.
@@ -1297,6 +1300,7 @@ export class Accounts {
       if (p.runtime === "cursor") return tr(lang, "station.profile.cursorSubscription");
       if (p.runtime === "devin") return tr(lang, "station.profile.devinSubscription");
       if (p.runtime === "agy") return tr(lang, "station.profile.agySubscription");
+      if (p.runtime === "kiro") return tr(lang, "station.profile.kiroSubscription");
       return profileId;
     };
     const name = signedIn
@@ -1865,6 +1869,21 @@ export class Accounts {
           check.state = "failed";
           check.detail = tr(lang, "station.profile.agyFailed", { error });
         }
+      }
+    }
+    if (profile.runtime === "kiro" && (check.state === "ok" || check.state === "unknown") && check.models === null && this.deps.kiro?.()) {
+      try {
+        const models = await this.deps.kiro()!.models(profile);
+        if (models.length > 0) {
+          check.models = models;
+          if (check.state === "unknown") {
+            check.state = "ok";
+            check.detail = tr(lang, "station.profile.works", { n: models.length });
+          }
+        }
+      } catch (e) {
+        if (check.state === "unknown") check.models = this.checks.get(id)?.models ?? null;
+        log.warn("accounts", "could not list Kiro models", { profile: id, error: (e as Error).message });
       }
     }
     if (kind !== "service") check.decision = await this.discoverFn(profile, check);
@@ -3112,6 +3131,7 @@ function accountFiles(runtime: Runtime, home: string): AccountFile[] {
   if (runtime === "cursor") return [{ path: cursorAuthFile(home), email: (text) => cursorIn(text)?.email ?? null }];
   if (runtime === "devin") return [{ path: devinAccountFile(home), email: devinNotedIn }];
   if (runtime === "agy") return [{ path: agyToken(home), email: agyEmailIn }, { path: agyAccountFile(home), email: devinNotedIn }];
+  if (runtime === "kiro") return [{ path: kiroAccountFile(home), email: devinNotedIn }];
   if (runtime === "codex") {
     const email = (text: string) => {
       const claims = codexClaimsIn(text);

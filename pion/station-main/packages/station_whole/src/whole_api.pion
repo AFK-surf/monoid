@@ -242,6 +242,8 @@ pub fn profile_login_command(runtime : String, home : String, machine : Bool, se
     "XDG_DATA_HOME=" + home + sep + "devin" + sep + "data devin auth login --force-manual-token-flow"
   } else if runtime == "agy" {
     "AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true SSH_CLIENT='1' HOME=" + home + sep + "agy agy"
+  } else if runtime == "kiro" {
+    "XDG_DATA_HOME=" + home + sep + "kiro" + sep + "data KIRO_HOME=" + home + sep + "kiro kiro-cli login --use-device-flow"
   } else {
     ""
   }

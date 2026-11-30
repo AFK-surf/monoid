@@ -44,6 +44,7 @@ import { CURSOR, type CursorUrls, cursorHandshake, mintCursorKey, pollCursor, wr
 import { copilotDeviceToken, startCopilotDevice, writeCopilotToken } from "./copilot.ts";
 import { cleanEnv } from "../agents/runtime.ts";
 import { devinData } from "../agents/devin.ts";
+import { kiroData, kiroHome } from "../agents/kiro.ts";
 import { AGY_FILE_TOKENS, agyToken, agyTokenIn, agyTokenReady, noteAgyEmail } from "../agents/agy.ts";
 import { writePrivateSoon } from "../ops/files.ts";
 import type { Runtime } from "../agents/profiles.ts";
@@ -89,13 +90,13 @@ export const VERIFY_WAIT_MS = 90_000;
 /// then waits for Enter and another code, never ending by itself.
 const CLAUDE_CODE_REFUSED = "make sure the full code was copied";
 /// Variables that would make the login command talk to something other than the subscription.
-const SCRUBBED = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "CLAUDE_CONFIG_DIR", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CODEX_HOME", "OPENAI_API_KEY", "GROK_HOME", "GROK_AUTH", "GROK_AUTH_PATH", "XAI_API_KEY", "WINDSURF_API_KEY", "XDG_DATA_HOME", "GEMINI_API_KEY", "GOOGLE_API_KEY", "AGY_ADC_AUTH", "AGY_ACCOUNT", "ANTIGRAVITY_GEMINI_DIR"];
+const SCRUBBED = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "CLAUDE_CONFIG_DIR", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CODEX_HOME", "OPENAI_API_KEY", "GROK_HOME", "GROK_AUTH", "GROK_AUTH_PATH", "XAI_API_KEY", "WINDSURF_API_KEY", "XDG_DATA_HOME", "GEMINI_API_KEY", "GOOGLE_API_KEY", "AGY_ADC_AUTH", "AGY_ACCOUNT", "ANTIGRAVITY_GEMINI_DIR", "KIRO_HOME", "KIRO_DATA_DIR", "KIRO_API_KEY", "KIRO_MODEL"];
 /// The terminal Devin's login runs in: wide, so that its link is printed on one line.
 const DEVIN_COLS = 1000;
 const DEVIN_ROWS = 40;
 
 /// The login commands, by runtime.
-export type LoginCommands = { claude: string; codex: string; grok?: string; devin?: string; agy?: string };
+export type LoginCommands = { claude: string; codex: string; grok?: string; devin?: string; agy?: string; kiro?: string };
 /// How often the Antigravity CLI's sign-in file is looked for once its code went in, and for how long.
 const AGY_POLL_MS = 500;
 const AGY_WAIT_MS = 90_000;
@@ -354,6 +355,14 @@ export class LoginManager {
       env.GROK_DISABLE_AUTOUPDATER = "1";
       dirs.push(env.GROK_HOME);
       [command, args] = [this.commands.grok ?? "grok", ["login", "--device-auth"]];
+    } else if (profile.runtime === "kiro") {
+      env.KIRO_HOME = kiroHome(profile.home);
+      env.XDG_DATA_HOME = kiroData(profile.home);
+      env.KIRO_DATA_DIR = join(env.XDG_DATA_HOME, "kiro-cli");
+      env.KIRO_NO_AUTO_UPDATE = "1";
+      env.KIRO_DISABLE_TELEMETRY = "1";
+      dirs.push(env.KIRO_HOME, env.XDG_DATA_HOME);
+      [command, args] = [this.commands.kiro ?? "kiro-cli", ["login", "--use-device-flow"]];
     } else if (profile.runtime === "devin") {
       env.XDG_DATA_HOME = devinData(profile.home);
       dirs.push(env.XDG_DATA_HOME);
@@ -1042,6 +1051,15 @@ export function parse(job: LoginJob, output: string): boolean {
     if (url !== undefined && output.toLowerCase().includes("paste it")) {
       job.url = url;
       job.state = "needs_code";
+      return true;
+    }
+  } else if (job.runtime === "kiro") {
+    const url = urls.find((u) => (u.includes("awsapps.com/") || u.includes("kiro.dev/")) && u.includes("device"));
+    const code = deviceCode(output);
+    if (url !== undefined && code !== null) {
+      job.url = url;
+      job.userCode = code;
+      job.state = "needs_approval";
       return true;
     }
   } else {

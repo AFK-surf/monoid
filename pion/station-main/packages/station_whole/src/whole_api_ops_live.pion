@@ -708,7 +708,7 @@ fn live_viewer_home_ws(viewer : station_api::Viewer) -> Option[String] {
 /// Runtimes that have a real interactive CLI login command wired in Wave 17E-4C.
 /// (`agy` and `devin` require PTY + isolated temp HOME and return honest `501` until PTY login lands.)
 pub fn live_supports_cli_login(rt : String) -> Bool {
-  rt == "claude" || rt == "codex" || rt == "grok"
+  rt == "claude" || rt == "codex" || rt == "grok" || rt == "kiro"
 }
 
 fn live_login_needs_deferred_protocol(kind : String, rt : String, prov : String) -> Bool {
@@ -1085,6 +1085,13 @@ pub fn dispatch_live_accounts_op(
     }
     if kind == "subscription" && rt == "devin" {
       let q = make_quota_json("unsupported", [], Some(station_ops::tr(ops_lang, "station.quota.devinUnsupported")), now_ms)
+      let _ = (accounts_store.save_quota)(id, q, now_ms)
+      hooks.pace_cache.mark_quotas_dirty()
+      hooks_notify_overview(hooks, "profiles")
+      return Some(Ok(q))
+    }
+    if kind == "subscription" && rt == "kiro" {
+      let q = make_quota_json("unsupported", [], Some(station_ops::tr(ops_lang, "station.quota.kiroUnsupported")), now_ms)
       let _ = (accounts_store.save_quota)(id, q, now_ms)
       hooks.pace_cache.mark_quotas_dirty()
       hooks_notify_overview(hooks, "profiles")
