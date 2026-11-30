@@ -765,6 +765,42 @@ test "w17e2a system tools: station_version, archive_policy, relays, station_move
   )
   rs_assert(mm.is_error, "station_move move without executor must error")
 
+  // A chat to another workspace of this station: refused in words on this engine, nothing moved; back takes none.
+  let mw = handle_system_domain_tool(
+    port,
+    "/tmp/rs-t5",
+    "ws-1",
+    st,
+    "ws-1",
+    "sess-ws1",
+    "station_move",
+    base_codec::json_obj([
+      ("action", base_codec::json_str("move")),
+      ("module", base_codec::json_str("chats")),
+      ("item", base_codec::json_str("sess-ws1")),
+      ("workspace", base_codec::json_str("ws-2")),
+    ]),
+    50000L,
+  )
+  rs_assert(mw.is_error && rs_reply_text(mw).contains("not yet available on the Pion engine: nothing was moved"), "station_move move with workspace must honestly error")
+  let bw = handle_system_domain_tool(
+    port,
+    "/tmp/rs-t5",
+    "ws-1",
+    st,
+    "ws-1",
+    "sess-ws1",
+    "station_move",
+    base_codec::json_obj([
+      ("action", base_codec::json_str("back")),
+      ("module", base_codec::json_str("chats")),
+      ("item", base_codec::json_str("sess-ws1")),
+      ("workspace", base_codec::json_str("ws-2")),
+    ]),
+    50000L,
+  )
+  rs_assert(bw.is_error && rs_reply_text(bw).contains("back does not take workspace"), "station_move back with workspace must be refused")
+
   let sr = handle_system_domain_tool(port, "/tmp/rs-t5", "ws-1", st, "ws-1", "sess-ws1", "station_retire", base_codec::json_obj([("action", base_codec::json_str("status"))]), 50000L)
   rs_assert(sr.is_error, "station_retire must honestly error")
 

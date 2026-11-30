@@ -11,7 +11,8 @@
 // - Path safety: `station_file` rejects `..`, absolute escapes, symlinks, non-regular uploads, >1 GiB
 //   files, and refuses to overwrite existing local files on download.
 // - Zero fake success: unimplemented sub-actions (`station_use`, `station_version update/back/wait`,
-//   `workspace_limit` without watcher, `relays add/enroll/revoke`, `station_move move/back`,
+//   `workspace_limit` without watcher, `relays add/enroll/revoke`, `station_move move/back` (and `move` with
+//   `workspace`, a chat to another workspace of this station),
 //   `station_retire`, `peer_forward` outbound) return explicit, actionable errors.
 
 import "base_codec"
@@ -2697,6 +2698,20 @@ fn handle_station_move_tool(
   let action = rs_arg_trim(args, "action")
   if action != "plan" && action != "move" && action != "back" && action != "status" && action != "stop" {
     return station_tools::error_reply("action is one of plan, move, back, status, stop")
+  }
+  // A chat to another workspace of this station (station/src/move/workspaces.ts): a chat leaves a workspace only from a
+  // chat in it, so `back` takes no workspace. The move itself (a card an owner or admin confirms, the chat held, its
+  // jobs stopped, its workspace switched, what it held of the one it left ended) needs the move executor this engine
+  // does not have yet: refused in words, nothing changed.
+  if rs_arg_trim(args, "workspace").length() > 0 && (action == "move" || action == "back") {
+    if action == "back" {
+      return station_tools::error_reply(
+        "back does not take workspace: a chat leaves a workspace only from a chat in that workspace. To bring it back, run move {module: \"chats\", item, workspace: \"<the workspace to bring it to>\"} from a chat in the workspace it is in now",
+      )
+    }
+    return station_tools::error_reply(
+      "station_move move with workspace is not yet available on the Pion engine: nothing was moved. Open a chat in that workspace instead (chat_create from a chat there) and point it at this chat's files, or ask the station's owner to run it on the Node engine (config.json engine) for the move",
+    )
   }
   let sched = match port.move_scheduler {
     Some(s) => s
