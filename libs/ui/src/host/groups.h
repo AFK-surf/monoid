@@ -1,9 +1,9 @@
 // The groups of instances the host keeps (@hostapi.group_set): a list's row kept as it was drawn, which the app then
 // says among a frame's instances by a header alone (kind 13, mbui/src/ui/scene.mbt), moved, instead of writing every
 // instance of it again each frame. Each host's renderer draws the headers out here as it takes a frame (mb_groups_floats),
-// as mbui/src/ui/view_ride.mbt's ride_put writes them, straight into the floats it draws from: so a renderer, its
-// shaders, what compares a frame with the last (apple_render.m's same_as_shown) and what draws the last frame again all
-// take the instances as before, with no copy of the frame in doubles between.
+// as mbui/src/ui/view_ride.mbt's ride_put writes them, straight into the floats it draws from, compacting out cullable
+// off-clip geometry (kinds 0/1/2/3/10/11 outside active lens children and preserving kind 12 payloads) and returning the
+// compacted instance count (`<= count`) that every downstream pass, comparator (`same_as_shown`), and redraw must use.
 //
 // A header's numbers: 0, 1 how far its group's instances are moved; 5 13; 12 the group; 13 the first of its instances,
 // 14 how many (the header and the room after it the frame gives them, unwritten), 15 how far on its shapes' pieces
@@ -131,9 +131,9 @@ static inline int mb_inst_cull_grow(const double *e, double *grow_out) {
 }
 
 // Whether an already-moved, cullable instance `t` (with vertex expansion `grow`) lies strictly outside its own active
-// clip(s) with a conservative 2 pt safety margin (matching fmain / corner.sl mb_sd_clip: rounded clips clamp hs >= 0 so
-// an inverted rounded clip can still cover near its top-left corner, whereas square clips hard-discard whenever c2 < c0
-// or c3 < c1).
+// clip(s) with a conservative 2 pt safety margin (covers rounded-clip AA half-pixel band 0.5/scale for all display
+// scales >= 0.25; matching fmain / corner.sl mb_sd_clip where rounded clips clamp hs >= 0 so an inverted rounded clip
+// can still cover near its top-left corner, whereas square clips hard-discard whenever c2 < c0 or c3 < c1).
 static inline int mb_inst_clipped_out(const double *t, double grow) {
   double qx0 = (t[2] < 0.0 ? t[0] + t[2] : t[0]) - grow;
   double qx1 = (t[2] < 0.0 ? t[0] : t[0] + t[2]) + grow;

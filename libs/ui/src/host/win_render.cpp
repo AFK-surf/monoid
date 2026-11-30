@@ -5799,7 +5799,8 @@ static int submit(const double *inst, int32_t count, double r, double g, double 
   // (and the frame's ground after its instances: a rect over all the window, opaque, a part drawn again first)
   size_t room = need + stride_bytes;
   size_t n = (size_t)out_count * MB_INST;
-  if (last_cap < need || !last_inst) {
+  int can_swap = (src == rw->next_inst && rw->next_inst != NULL && rw->next_cap >= need);
+  if (!can_swap && (last_cap < need || !last_inst)) {
     size_t cap = need <= (SIZE_MAX / 2) ? need * 2 : need;
     float *grown = (float *)realloc(last_inst, cap);
     if (!grown && cap != need) {
@@ -5819,7 +5820,16 @@ static int submit(const double *inst, int32_t count, double r, double g, double 
     return 0;
   }
   float *f = (float *)m.pData;
-  if (n > 0) memcpy(last_inst, src, n * sizeof(float));
+  if (can_swap) {
+    float *was = last_inst;
+    size_t was_cap = last_cap;
+    last_inst = rw->next_inst;
+    last_cap = rw->next_cap;
+    rw->next_inst = was;
+    rw->next_cap = was ? was_cap : 0;
+  } else if (n > 0) {
+    memcpy(last_inst, src, n * sizeof(float));
+  }
   veil_assign(rw, last_inst, out_count, rw->ad_frame_serial);
   if (n > 0) memcpy(f, last_inst, n * sizeof(float));
   float *gr = f + n;
