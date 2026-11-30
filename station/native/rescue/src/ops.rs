@@ -165,7 +165,7 @@ fn pid_alive(pid: i32) -> bool {
         const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
         const WAIT_TIMEOUT: u32 = 0x0000_0102;
         const ERROR_ACCESS_DENIED: u32 = 5;
-        extern "system" {
+        unsafe extern "system" {
             fn OpenProcess(access: u32, inherit: i32, pid: u32) -> Handle;
             fn WaitForSingleObject(handle: Handle, ms: u32) -> u32;
             fn CloseHandle(handle: Handle) -> i32;
@@ -576,6 +576,7 @@ fn handle_file_write(args: &Value, body: &[u8]) -> OpOutcome {
         path.file_name().and_then(|s| s.to_str()).unwrap_or("file"),
         hex::encode(rand)
     ));
+    #[cfg(unix)]
     let mode = args.get("mode").and_then(Value::as_u64).map(|m| (m & 0o777) as u32);
 
     let res = (|| -> std::io::Result<()> {
@@ -990,7 +991,6 @@ async fn run_service_action(ctx: &OpsContext, action: &str) -> Result<Value, Str
     }
     #[cfg(target_os = "windows")]
     {
-        use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         let task = resolve_windows_station_task(&ctx.data_dir);
         let run_schtasks = |sub: &str| {
@@ -1086,7 +1086,7 @@ async fn run_service_action(ctx: &OpsContext, action: &str) -> Result<Value, Str
         }));
     }
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         // Fallback (container/headless): inspect or SIGTERM station PID from run/station.json.
         let pid = read_json_bounded(&ctx.data_dir.join("run/station.json"), 64 * 1024)

@@ -50,6 +50,7 @@
 #include <psapi.h>
 #include <sys/stat.h>
 #include <tlhelp32.h>
+#include <wchar.h>
 #else
 #include <arpa/inet.h>
 #include <dirent.h>
@@ -1462,7 +1463,7 @@ int64_t sts_proc_spawn(
         return -1;
     }
     wchar_t *resolved_w = win_resolve_program_pathext(program);
-    char *resolved_utf8 = resolved_w ? wide_to_utf8(resolved_w, NULL) : NULL;
+    char *resolved_utf8 = resolved_w ? wide_to_utf8(resolved_w) : NULL;
     int is_batch = resolved_w ? win_has_batch_ext_w(resolved_w) : 0;
     const char *eff_prog = (resolved_utf8 && resolved_utf8[0] != '\0') ? resolved_utf8 : program;
     sbuf_t cmd = { 0, 0, 0 };
