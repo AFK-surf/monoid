@@ -5,8 +5,8 @@
 // toolchain_lock: db399b6d5cf7ba80aa72152a0a8203dac306fba9fbf259e8c86942ceb353bc26
 // source_commit: 6ef00a71b63a0221bab1d9b77220477597aca57e
 // api_map_sha256: none
-// recipes_sha256: 8b2f1dddf765244a1580de51236f5103213c13de9395b80839e1755c882f4295
-// abi-sha256: ffc0c2fb113a9c8d2419f5c98adf76aee31a49d037d24f931516fe8b39683012
+// recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
+// abi-sha256: 017c497e9cbb436c37052dc9691700691f1556d4a495ffdc51400e42a5fdf913
 
 import "mbt_compat"
 import "signals"
@@ -31,12 +31,12 @@ pub fn quiet_action_node(parent : view::View, label : () -> String, press : () -
   action_box_node(loc=loc, parent, label, fn(_) { press() }, fn(b) {
     b.box(fn(w) {
       w
-      .words_runs(.By(fn() { [text::span(label(), underline=true)] }), loc="libs/ui/src/controls/form_swatch_node.mbt:18:8")
+      .words_runs(.By(fn() { [text::span(label(), underline=true)] }), loc="ui/src/controls/form_swatch_node.mbt:18:8")
       // (its look by the theme as it is now, followed: worked out as it is made, it read the theme untracked)
-      .words_look(.By(fn() { ui::style_words(quiet_action_words) }), loc="libs/ui/src/controls/form_swatch_node.mbt:20:8")
-      .ink(.By(fn() { ui::style_ink(if b.pointed() { quiet_action_lit } else { quiet_action_words }) }), loc="libs/ui/src/controls/form_swatch_node.mbt:21:8")
+      .words_look(.By(fn() { ui::style_words(quiet_action_words) }), loc="ui/src/controls/form_swatch_node.mbt:20:8")
+      .ink(.By(fn() { ui::style_ink(if b.pointed() { quiet_action_lit } else { quiet_action_words }) }), loc="ui/src/controls/form_swatch_node.mbt:21:8")
       |> ignore
-    }, loc="libs/ui/src/controls/form_swatch_node.mbt:16:7")
+    }, loc="ui/src/controls/form_swatch_node.mbt:16:7")
     |> ignore
   })
 }
@@ -50,19 +50,19 @@ pub fn quiet_action_node(parent : view::View, label : () -> String, press : () -
 pub fn icon_well_node(parent : view::View, label : () -> String, press : () -> Unit, ground : () -> Int64, ink : () -> Int64, shown : () -> String, empty : () -> String, px : Int, loc~ : String = "") -> view::View {
   action_box_node(loc=loc, parent, label, fn(_) { press() }, fn(a) {
     style_node(loc=loc, a, fn() { icon_well }, in_row=true)
-    a.ground(.By(ground), loc="libs/ui/src/controls/form_swatch_node.mbt:47:7").clips(.Is(true), loc="libs/ui/src/controls/form_swatch_node.mbt:47:26") |> ignore
+    a.ground(.By(ground), loc="ui/src/controls/form_swatch_node.mbt:47:7").clips(.Is(true), loc="ui/src/controls/form_swatch_node.mbt:47:26") |> ignore
     a.pick(shown, at_once=true, fn(s, now) {
       if now != "" {
-        s.over(.Is(true), loc="libs/ui/src/controls/form_swatch_node.mbt:50:11").image(.Is(Some((now, "", px))), loc="libs/ui/src/controls/form_swatch_node.mbt:50:26").image_covers(.Is(true), loc="libs/ui/src/controls/form_swatch_node.mbt:50:57").image_fades(.Is(false), loc="libs/ui/src/controls/form_swatch_node.mbt:50:80") |> ignore
+        s.over(.Is(true), loc="ui/src/controls/form_swatch_node.mbt:50:11").image(.Is(Some((now, "", px))), loc="ui/src/controls/form_swatch_node.mbt:50:26").image_covers(.Is(true), loc="ui/src/controls/form_swatch_node.mbt:50:57").image_fades(.Is(false), loc="ui/src/controls/form_swatch_node.mbt:50:80") |> ignore
       } else {
         s.box(fn(e) {
           style_node(loc=loc, e, fn() { icon_well_empty })
-          icon_node(e, "image-upload", icon_well_mark, .By(ink), loc="libs/ui/src/controls/form_swatch_node.mbt:54:11") |> ignore
-          words_node(loc=loc, e, empty, fn() { wide_list_note }).ink(.By(ink), loc="libs/ui/src/controls/form_swatch_node.mbt:55:63") |> ignore
-        }, loc="libs/ui/src/controls/form_swatch_node.mbt:52:11")
+          icon_node(e, "image-upload", icon_well_mark, .By(ink), loc="ui/src/controls/form_swatch_node.mbt:54:11") |> ignore
+          words_node(loc=loc, e, empty, fn() { wide_list_note }).ink(.By(ink), loc="ui/src/controls/form_swatch_node.mbt:55:63") |> ignore
+        }, loc="ui/src/controls/form_swatch_node.mbt:52:11")
         |> ignore
       }
-    }, loc="libs/ui/src/controls/form_swatch_node.mbt:48:7")
+    }, loc="ui/src/controls/form_swatch_node.mbt:48:7")
   })
 }
 
@@ -76,19 +76,19 @@ pub fn swatch_field_node(parent : view::View, hex : ui::Field, ground : () -> In
     style_node(loc=loc, c, fn() { swatch_line })
     c.box(fn(w) {
       style_node(loc=loc, w, fn() { swatch }, in_row=true)
-      w.ground(.By(ground), loc="libs/ui/src/controls/form_swatch_node.mbt:80:9") |> ignore
-    }, loc="libs/ui/src/controls/form_swatch_node.mbt:78:7")
+      w.ground(.By(ground), loc="ui/src/controls/form_swatch_node.mbt:80:9") |> ignore
+    }, loc="ui/src/controls/form_swatch_node.mbt:78:7")
     |> ignore
     c.box(fn(h) {
       style_node(loc=loc, h, fn() { swatch_hex }, in_row=true)
       input_node(h, hex, label=label) |> ignore
-    }, loc="libs/ui/src/controls/form_swatch_node.mbt:83:7")
+    }, loc="ui/src/controls/form_swatch_node.mbt:83:7")
     |> ignore
     match after {
       Some(f) => f(c)
       Option::None => ()
     }
-  }, loc="libs/ui/src/controls/form_swatch_node.mbt:76:10")
+  }, loc="ui/src/controls/form_swatch_node.mbt:76:10")
 }
 
 ///|
@@ -175,7 +175,7 @@ pub fn check_groups_node(parent : view::View, sections : () -> Array[CheckSectio
           } else {
             "chevron-right"
           }
-        }, loc="libs/ui/src/controls/form_swatch_node.mbt:175:9")
+        }, loc="ui/src/controls/form_swatch_node.mbt:175:9")
         |> ignore
         words_node(loc=loc, s, summary, fn() { check_groups_said }) |> ignore
       })
@@ -187,8 +187,8 @@ pub fn check_groups_node(parent : view::View, sections : () -> Array[CheckSectio
           }
         })
         |> ignore
-      }, loc="libs/ui/src/controls/form_swatch_node.mbt:186:9")
-    }, loc="libs/ui/src/controls/form_swatch_node.mbt:170:7")
+      }, loc="ui/src/controls/form_swatch_node.mbt:186:9")
+    }, loc="ui/src/controls/form_swatch_node.mbt:170:7")
     |> ignore
     b.show(open, fn(ss) {
       style_node(loc=loc, ss, fn() { check_sections })
@@ -215,13 +215,13 @@ pub fn check_groups_node(parent : view::View, sections : () -> Array[CheckSectio
               }
             })
             |> ignore
-          }, loc="libs/ui/src/controls/form_swatch_node.mbt:211:13")
+          }, loc="ui/src/controls/form_swatch_node.mbt:211:13")
           |> ignore
           // (as many to a line as the room has for each, three at most, a line's last ones as wide as the others
           // and where they would be under them: a width each, bound to the room, never a structure by it)
           s.by_room(fn(grid, room) {
             style_node(loc=loc, grid, fn() { check_grid })
-            grid.wraps(.Is(Some(check_grid_lines)), loc="libs/ui/src/controls/form_swatch_node.mbt:227:18") |> ignore
+            grid.wraps(.Is(Some(check_grid_lines)), loc="ui/src/controls/form_swatch_node.mbt:227:18") |> ignore
             let each_w = fn() {
               let w = room.width()
               if w <= 0.0 {
@@ -236,12 +236,12 @@ pub fn check_groups_node(parent : view::View, sections : () -> Array[CheckSectio
             for g in groups {
               check_group_node(loc=loc, grid, g, on, set, said, tips, each_w)
             }
-          }, loc="libs/ui/src/controls/form_swatch_node.mbt:225:13")
+          }, loc="ui/src/controls/form_swatch_node.mbt:225:13")
           |> ignore
-        }, loc="libs/ui/src/controls/form_swatch_node.mbt:209:13")
+        }, loc="ui/src/controls/form_swatch_node.mbt:209:13")
         |> ignore
-      }, loc="libs/ui/src/controls/form_swatch_node.mbt:198:10")
-    }, loc="libs/ui/src/controls/form_swatch_node.mbt:196:7")
+      }, loc="ui/src/controls/form_swatch_node.mbt:198:10")
+    }, loc="ui/src/controls/form_swatch_node.mbt:196:7")
   })
 }
 
@@ -253,23 +253,23 @@ pub fn check_groups_node(parent : view::View, sections : () -> Array[CheckSectio
 fn check_group_node(r : view::View, g : CheckGroup, on : (String) -> Bool, set : (String, Bool) -> Unit, said : CheckGroupsSaid, tips : TipLayer, width : () -> Option[Double], loc~ : String = "") -> Unit {
   let item = r.box(made_for=loc, fn(b) {
     style_node(loc=loc, b, fn() { check_group }, in_row=true)
-    b.width(.By(width), loc="libs/ui/src/controls/form_swatch_node.mbt:268:7") |> ignore
+    b.width(.By(width), loc="ui/src/controls/form_swatch_node.mbt:268:7") |> ignore
     hover_ground_node(b)
     if g.fixed {
-      icon_node(b, "check", check_group_tick, .By(fn() { theme().p.accent }), loc="libs/ui/src/controls/form_swatch_node.mbt:271:7") |> ignore
+      icon_node(b, "check", check_group_tick, .By(fn() { theme().p.accent }), loc="ui/src/controls/form_swatch_node.mbt:271:7") |> ignore
     } else {
-      check_node(b, fn() { on(g.id) }, fn(now) { set(g.id, now) }, fn() { g.label }, loc="libs/ui/src/controls/form_swatch_node.mbt:273:7")
+      check_node(b, fn() { on(g.id) }, fn(now) { set(g.id, now) }, fn() { g.label }, loc="ui/src/controls/form_swatch_node.mbt:273:7")
     }
     b.box(fn(l) {
       style_node(loc=loc, l, fn() { check_group_label }, in_row=true)
-      l.shrink(.Is(1.0), loc="libs/ui/src/controls/form_swatch_node.mbt:277:9").min_width(.Is(Some(0.0)), loc="libs/ui/src/controls/form_swatch_node.mbt:277:25") |> ignore
+      l.shrink(.Is(1.0), loc="ui/src/controls/form_swatch_node.mbt:277:9").min_width(.Is(Some(0.0)), loc="ui/src/controls/form_swatch_node.mbt:277:25") |> ignore
       words_node(loc=loc, l, fn() { g.label }, fn() { check_group_words }) |> ignore
-    }, loc="libs/ui/src/controls/form_swatch_node.mbt:275:7")
+    }, loc="ui/src/controls/form_swatch_node.mbt:275:7")
     |> ignore
     if g.admin {
       words_node(loc=loc, b, said.admin, fn() { wide_list_note }) |> ignore
     }
-  }, loc="libs/ui/src/controls/form_swatch_node.mbt:266:16")
+  }, loc="ui/src/controls/form_swatch_node.mbt:266:16")
   tip_node(tips, item, fn() { g.tip }) |> ignore
 }
 
@@ -285,11 +285,11 @@ pub fn place_row_node(parent : view::View, name : () -> String, mark : (view::Vi
 
   let look = fn(b : view::View) {
     style_node(loc=loc, b, fn() { place_row })
-    b.ground(.By(fn() { if on() { ui::tree_theme().color(.AccentBg) } else { 0L } }), loc="libs/ui/src/controls/form_swatch_node.mbt:308:7") |> ignore
+    b.ground(.By(fn() { if on() { ui::tree_theme().color(.AccentBg) } else { 0L } }), loc="ui/src/controls/form_swatch_node.mbt:308:7") |> ignore
     hover_ground_node(b, on=fn() { !on() && press is Some(_) && can() })
     mark(b)
     words_node(loc=loc, b, name, fn() { if on() { place_name_on } else if can() { place_name } else { place_name_out } }) |> ignore
-    b.box(fn(g) { style_node(loc=loc, g, fn() { place_grow }, in_row=true) }, loc="libs/ui/src/controls/form_swatch_node.mbt:312:7") |> ignore
+    b.box(fn(g) { style_node(loc=loc, g, fn() { place_grow }, in_row=true) }, loc="ui/src/controls/form_swatch_node.mbt:312:7") |> ignore
     match end {
       Some(f) => f(b)
       Option::None => ()
@@ -298,7 +298,7 @@ pub fn place_row_node(parent : view::View, name : () -> String, mark : (view::Vi
   match (press, selected) {
     (Some(f), Some(sel)) => action_box_node(loc=loc, parent, name, selected=sel, fn(_) { f() }, look) |> ignore
     (Some(f), None) => action_box_node(loc=loc, parent, name, fn(_) { f() }, look) |> ignore
-    (None, _) => parent.box(made_for=loc, look, loc="libs/ui/src/controls/form_swatch_node.mbt:321:25") |> ignore
+    (None, _) => parent.box(made_for=loc, look, loc="ui/src/controls/form_swatch_node.mbt:321:25") |> ignore
   }
 }
 
@@ -314,11 +314,11 @@ pub fn place_note_node(parent : view::View, note : () -> String, on : () -> Bool
         Some(c) => [text::span(note() + " · "), text::span(c(), weight=place_change_weight)]
         Option::None => [text::span(note())]
       }
-    }), loc="libs/ui/src/controls/form_swatch_node.mbt:338:6")
-    .words_look(.By(fn() { ui::style_words(place_note_look(on())) }), loc="libs/ui/src/controls/form_swatch_node.mbt:344:6")
-    .ink(.By(fn() { ui::style_ink(place_note_look(on())) }), loc="libs/ui/src/controls/form_swatch_node.mbt:345:6")
+    }), loc="ui/src/controls/form_swatch_node.mbt:338:6")
+    .words_look(.By(fn() { ui::style_words(place_note_look(on())) }), loc="ui/src/controls/form_swatch_node.mbt:344:6")
+    .ink(.By(fn() { ui::style_ink(place_note_look(on())) }), loc="ui/src/controls/form_swatch_node.mbt:345:6")
     |> ignore
-  }, loc="libs/ui/src/controls/form_swatch_node.mbt:336:10")
+  }, loc="ui/src/controls/form_swatch_node.mbt:336:10")
 }
 
 ///|
@@ -338,10 +338,10 @@ pub fn place_note_look(on : Bool) -> ui::TextStyle {
 
 pub fn head_state_node(st : view::View, doing : () -> String, failing : () -> String, presence : () -> String, status : () -> String, failed : (view::View) -> Unit, loc~ : String = "") -> Unit {
   st.pick(fn() { if doing() != "" { 1 } else if failing() != "" { 2 } else { 0 } }, fn(p, k) {
-    p.row(.Is(true), loc="libs/ui/src/controls/form_swatch_node.mbt:375:7").gap(.Is(head_state_gap), loc="libs/ui/src/controls/form_swatch_node.mbt:375:21").lines_up(.Is(Some(.Middle)), loc="libs/ui/src/controls/form_swatch_node.mbt:375:45") |> ignore
+    p.row(.Is(true), loc="ui/src/controls/form_swatch_node.mbt:375:7").gap(.Is(head_state_gap), loc="ui/src/controls/form_swatch_node.mbt:375:21").lines_up(.Is(Some(.Middle)), loc="ui/src/controls/form_swatch_node.mbt:375:45") |> ignore
     match k {
       1 => {
-        spinner_node(p, size=head_state_icon, loc="libs/ui/src/controls/form_swatch_node.mbt:378:9") |> ignore
+        spinner_node(p, size=head_state_icon, loc="ui/src/controls/form_swatch_node.mbt:378:9") |> ignore
         words_node(loc=loc, p, doing, fn() { head_state_words }) |> ignore
       }
       2 => {
@@ -349,11 +349,11 @@ pub fn head_state_node(st : view::View, doing : () -> String, failing : () -> St
         words_node(loc=loc, p, failing, fn() { head_state_words }) |> ignore
       }
       _ => {
-        state_dot_node(p, presence, loc="libs/ui/src/controls/form_swatch_node.mbt:386:9")
+        state_dot_node(p, presence, loc="ui/src/controls/form_swatch_node.mbt:386:9")
         words_node(loc=loc, p, status, fn() { head_state_words }) |> ignore
       }
     }
-  }, loc="libs/ui/src/controls/form_swatch_node.mbt:374:6")
+  }, loc="ui/src/controls/form_swatch_node.mbt:374:6")
 }
 
 ///|
@@ -364,7 +364,7 @@ pub fn head_state_node(st : view::View, doing : () -> String, failing : () -> St
 
 pub fn bot_tile_node(m : view::View, key : () -> String, side : Double, mark : (view::View, Double) -> Unit, loc~ : String = "") -> view::View {
   m.box(made_for=loc, fn(d) {
-    d.width(.Is(Some(side)), loc="libs/ui/src/controls/form_swatch_node.mbt:407:7").height(.Is(Some(side)), loc="libs/ui/src/controls/form_swatch_node.mbt:407:29") |> ignore
+    d.width(.Is(Some(side)), loc="ui/src/controls/form_swatch_node.mbt:407:7").height(.Is(Some(side)), loc="ui/src/controls/form_swatch_node.mbt:407:29") |> ignore
     // (its picture's node made only once it is decoded: its decode asked here, nothing drawn of it asking it before)
     let ready = fn() {
       let k = key()
@@ -376,20 +376,20 @@ pub fn bot_tile_node(m : view::View, key : () -> String, side : Double, mark : (
     }
     d.show(ready, fn(p) {
       p
-      .width(.Is(Some(side)), loc="libs/ui/src/controls/form_swatch_node.mbt:419:8")
-      .height(.Is(Some(side)), loc="libs/ui/src/controls/form_swatch_node.mbt:420:8")
-      .radius(.By(fn() { ui::tree_theme().corner(.Lg) }), loc="libs/ui/src/controls/form_swatch_node.mbt:421:8")
-      .image(.By(fn() { Some((key(), "", 8192)) }), loc="libs/ui/src/controls/form_swatch_node.mbt:422:8")
-      .image_covers(.Is(true), loc="libs/ui/src/controls/form_swatch_node.mbt:423:8")
+      .width(.Is(Some(side)), loc="ui/src/controls/form_swatch_node.mbt:419:8")
+      .height(.Is(Some(side)), loc="ui/src/controls/form_swatch_node.mbt:420:8")
+      .radius(.By(fn() { ui::tree_theme().corner(.Lg) }), loc="ui/src/controls/form_swatch_node.mbt:421:8")
+      .image(.By(fn() { Some((key(), "", 8192)) }), loc="ui/src/controls/form_swatch_node.mbt:422:8")
+      .image_covers(.Is(true), loc="ui/src/controls/form_swatch_node.mbt:423:8")
       |> ignore
-    }, loc="libs/ui/src/controls/form_swatch_node.mbt:417:7")
+    }, loc="ui/src/controls/form_swatch_node.mbt:417:7")
     // (its kind's mark three fifths of it, on a tile of its side: no larger than the room its head gives it)
     d.show(fn() { !ready() }, fn(t) {
       style_node(loc=loc, t, fn() { bot_tile_box })
-      t.width(.Is(Some(side)), loc="libs/ui/src/controls/form_swatch_node.mbt:429:9").height(.Is(Some(side)), loc="libs/ui/src/controls/form_swatch_node.mbt:429:31").ground(.By(fn() { theme().p.paper }), loc="libs/ui/src/controls/form_swatch_node.mbt:429:54") |> ignore
+      t.width(.Is(Some(side)), loc="ui/src/controls/form_swatch_node.mbt:429:9").height(.Is(Some(side)), loc="ui/src/controls/form_swatch_node.mbt:429:31").ground(.By(fn() { theme().p.paper }), loc="ui/src/controls/form_swatch_node.mbt:429:54") |> ignore
       mark(t, (side * bot_tile_mark).round())
-    }, loc="libs/ui/src/controls/form_swatch_node.mbt:427:7")
-  }, loc="libs/ui/src/controls/form_swatch_node.mbt:406:5")
+    }, loc="ui/src/controls/form_swatch_node.mbt:427:7")
+  }, loc="ui/src/controls/form_swatch_node.mbt:406:5")
 }
 
 ///|

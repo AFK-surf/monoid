@@ -5,8 +5,8 @@
 // toolchain_lock: db399b6d5cf7ba80aa72152a0a8203dac306fba9fbf259e8c86942ceb353bc26
 // source_commit: 6ef00a71b63a0221bab1d9b77220477597aca57e
 // api_map_sha256: none
-// recipes_sha256: 8b2f1dddf765244a1580de51236f5103213c13de9395b80839e1755c882f4295
-// abi-sha256: ffc0c2fb113a9c8d2419f5c98adf76aee31a49d037d24f931516fe8b39683012
+// recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
+// abi-sha256: 017c497e9cbb436c37052dc9691700691f1556d4a495ffdc51400e42a5fdf913
 
 import "headless"
 import "view"
@@ -38,16 +38,16 @@ pub fn button_while_node(parent : view::View, on : () -> Bool, label : () -> Str
   // (what holds it given way to as it gives way itself)
   let laid = fn(v : view::View) {
     if fills {
-      v.grow(.Is(1.0), loc="libs/ui/src/controls/button_while_node.mbt:36:9") |> ignore
+      v.grow(.Is(1.0), loc="ui/src/controls/button_while_node.mbt:36:9") |> ignore
     }
     if in_row {
-      v.shrink(.Is(1.0), loc="libs/ui/src/controls/button_while_node.mbt:39:9").min_width(.Is(Some(0.0)), loc="libs/ui/src/controls/button_while_node.mbt:39:25") |> ignore
+      v.shrink(.Is(1.0), loc="ui/src/controls/button_while_node.mbt:39:9").min_width(.Is(Some(0.0)), loc="ui/src/controls/button_while_node.mbt:39:25") |> ignore
     }
   }
   parent.pick(loc=loc, on, at_once=true, fn(p, pressed) {
     laid(p)
     if over {
-      p.over(.Is(true), loc="libs/ui/src/controls/button_while_node.mbt:45:9") |> ignore
+      p.over(.Is(true), loc="ui/src/controls/button_while_node.mbt:45:9") |> ignore
     }
     if !pressed {
       // (the pick's own box is the part while it is no button)
@@ -57,7 +57,7 @@ pub fn button_while_node(parent : view::View, on : () -> Bool, label : () -> Str
       return
     }
     if across is Some(along) {
-      p.fills_across(.Is(true), loc="libs/ui/src/controls/button_while_node.mbt:55:9").lines_up(.Is(Some(along)), loc="libs/ui/src/controls/button_while_node.mbt:55:32") |> ignore
+      p.fills_across(.Is(true), loc="ui/src/controls/button_while_node.mbt:55:9").lines_up(.Is(Some(along)), loc="ui/src/controls/button_while_node.mbt:55:32") |> ignore
     }
     let drawn = fn(v : view::View) {
       laid(v)
@@ -65,8 +65,8 @@ pub fn button_while_node(parent : view::View, on : () -> Bool, label : () -> Str
       look(v, true)
     }
     match open {
-      Some(o) => headless::disclosure(made_for=loc, p, label, o, press, fn(v, _) { drawn(v) }, loc="libs/ui/src/controls/button_while_node.mbt:63:18") |> ignore
-      Option::None => headless::button(made_for=loc, p, label, press, fn(v, _) { drawn(v) }, loc="libs/ui/src/controls/button_while_node.mbt:64:15") |> ignore
+      Some(o) => headless::disclosure(made_for=loc, p, label, o, press, fn(v, _) { drawn(v) }, loc="ui/src/controls/button_while_node.mbt:63:18") |> ignore
+      Option::None => headless::button(made_for=loc, p, label, press, fn(v, _) { drawn(v) }, loc="ui/src/controls/button_while_node.mbt:64:15") |> ignore
     }
   })
 }

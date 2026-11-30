@@ -4,9 +4,9 @@
 // mbt2pion_commit: 1267d0a8269413bef5ec5b205246d12476296c16
 // toolchain_lock: db399b6d5cf7ba80aa72152a0a8203dac306fba9fbf259e8c86942ceb353bc26
 // source_commit: 6ef00a71b63a0221bab1d9b77220477597aca57e
-// api_map_sha256: none
-// recipes_sha256: 8b2f1dddf765244a1580de51236f5103213c13de9395b80839e1755c882f4295
-// abi-sha256: 86d693974717c962deb07cb53686356ee667b961d6b14236e243951f950a02b7
+// api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
+// recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
+// abi-sha256: 956b4d7b8ef02cbb05a1ea070aae0c44c148bab7e972b29b4f7d3c2eb3082ac5
 
 import "mbt_compat"
 import "settings"
@@ -452,7 +452,7 @@ fn normalize_collapse_state(def : Bool, raw_exc : Array[String]) -> CollapseStat
     }
   }
   let kept = if uniq.length() > group_collapsed_kept {
-    ({ let __mbt_sl_52 = uniq; mbt_compat::array_slice_clamp(__mbt_sl_52, uniq.length() - group_collapsed_kept, __mbt_sl_52.length()) })
+    ({ let __mbt_sl_720 = uniq; mbt_compat::array_slice_clamp(__mbt_sl_720, uniq.length() - group_collapsed_kept, __mbt_sl_720.length()) })
   } else {
     uniq
   }
@@ -468,7 +468,7 @@ fn parse_group_collapsed(raw : String) -> CollapseState {
   if raw == "" || utf8_byte_len(raw) > group_collapsed_json_max {
     return CollapseState::{ def: false, exc: [] }
   }
-  let parsed : Option[mbt_compat::MbtJson] = match mbt_compat::mbt_json_parse(raw) { Ok(__mbt_ok_3) => Some(__mbt_ok_3), Err(_) => Option::None }
+  let parsed : Option[mbt_compat::MbtJson] = match mbt_compat::mbt_json_parse(raw) { Ok(__mbt_ok_5) => Some(__mbt_ok_5), Err(_) => Option::None }
   match parsed {
     v if (match v { Some(mbt_compat::MbtJson::Object(_)) => true, _ => false }) => {
       let def = settings::flag(v, "d")
@@ -1025,8 +1025,8 @@ fn ProjectListChain::plan(self : ProjectListChain, src : Source) -> ChainAction 
       missing.push(cur)
     }
     let ts = src.topic("projects", self.page_params(cur)).get()
-    { let __mbt_scrut_53 = (ts.value); match __mbt_scrut_53 {
-      Option::Some(_) => { let v = __mbt_scrut_53; {
+    { let __mbt_scrut_721 = (ts.value); match __mbt_scrut_721 {
+      Option::Some(_) => { let v = __mbt_scrut_721; {
         if settings::flag(v, "staleCursor") {
           return ChainAction::Reset
         }
@@ -1113,9 +1113,9 @@ pub fn ProjectListChain::read(self : ProjectListChain, src : Source) -> Projects
       Some(e) => if error is Option::None { error = Some(settings::text(Some(e), "message")) }
       None => ()
     }
-    { let __mbt_scrut_54 = (ts.value); match __mbt_scrut_54 {
+    { let __mbt_scrut_722 = (ts.value); match __mbt_scrut_722 {
       None => loading = true
-      Option::Some(_) => { let v = __mbt_scrut_54; {
+      Option::Some(_) => { let v = __mbt_scrut_722; {
         if settings::flag(v, "staleCursor") {
           stale = true
           break
@@ -1273,8 +1273,8 @@ fn TagListChain::plan(self : TagListChain, src : Source) -> ChainAction {
       missing.push(cur)
     }
     let ts = src.topic("tags", self.page_params(cur)).get()
-    { let __mbt_scrut_55 = (ts.value); match __mbt_scrut_55 {
-      Option::Some(_) => { let v = __mbt_scrut_55; {
+    { let __mbt_scrut_723 = (ts.value); match __mbt_scrut_723 {
+      Option::Some(_) => { let v = __mbt_scrut_723; {
         if settings::flag(v, "staleCursor") {
           return ChainAction::Reset
         }
@@ -1357,9 +1357,9 @@ pub fn TagListChain::read(self : TagListChain, src : Source) -> TagsSnapshot {
       Some(e) => if error is Option::None { error = Some(settings::text(Some(e), "message")) }
       None => ()
     }
-    { let __mbt_scrut_56 = (ts.value); match __mbt_scrut_56 {
+    { let __mbt_scrut_724 = (ts.value); match __mbt_scrut_724 {
       None => loading = true
-      Option::Some(_) => { let v = __mbt_scrut_56; {
+      Option::Some(_) => { let v = __mbt_scrut_724; {
         if settings::flag(v, "staleCursor") {
           stale = true
           break
@@ -1528,9 +1528,9 @@ fn ProjectDetailChain::plan(self : ProjectDetailChain, src : Source) -> ChainAct
     if ts.error is Some(_) {
       has_error = true
     }
-    { let __mbt_scrut_57 = (ts.value); match __mbt_scrut_57 {
+    { let __mbt_scrut_725 = (ts.value); match __mbt_scrut_725 {
       None => loading = true
-      Option::Some(_) => { let v = __mbt_scrut_57; {
+      Option::Some(_) => { let v = __mbt_scrut_725; {
         let rev = settings::text(v, "infoRevision")
         if i == 0 {
           first_rev = rev
@@ -1661,9 +1661,9 @@ pub fn ProjectDetailChain::read(self : ProjectDetailChain, src : Source) -> Proj
       Some(e) => if error is Option::None { error = Some(settings::text(Some(e), "message")) }
       None => ()
     }
-    { let __mbt_scrut_58 = (ts.value); match __mbt_scrut_58 {
+    { let __mbt_scrut_726 = (ts.value); match __mbt_scrut_726 {
       None => loading = true
-      Option::Some(_) => { let v = __mbt_scrut_58; {
+      Option::Some(_) => { let v = __mbt_scrut_726; {
         let rev = settings::text(v, "infoRevision")
         if i == 0 {
           first_rev = rev

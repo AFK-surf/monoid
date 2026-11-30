@@ -4,9 +4,9 @@
 // mbt2pion_commit: 1267d0a8269413bef5ec5b205246d12476296c16
 // toolchain_lock: db399b6d5cf7ba80aa72152a0a8203dac306fba9fbf259e8c86942ceb353bc26
 // source_commit: 6ef00a71b63a0221bab1d9b77220477597aca57e
-// api_map_sha256: none
-// recipes_sha256: 8b2f1dddf765244a1580de51236f5103213c13de9395b80839e1755c882f4295
-// abi-sha256: dc7cb2aeb3e07f42ad0319fef6abfabd143c931d9ff697a9f681880be8cf9b42
+// api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
+// recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
+// abi-sha256: e27415a2e2de00d373d92c7bda55b5af541e20844cd6afda3f010a1cbc66cabc
 
 import "mbt_compat"
 import "sf"
@@ -52,18 +52,18 @@ pub fn phone_card_node(v : view::View, core : Option[Core], station : String, ca
   let how = match how { Some(__mbt_v) => __mbt_v, None => fn() { } }
 
   sf::ask_card_node(v, fn(k) {
-    sf::ask_words_node(k, fn() { tr("android-misc.adb.ask.chat.title") }, fn() { card().reason }, loc="apps/mbui/src/sfapp/settings/phone_ask_node.mbt:42:5") |> ignore
+    sf::ask_words_node(k, fn() { tr("android-misc.adb.ask.chat.title") }, fn() { card().reason }, loc="stillfail/src/sfapp/settings/phone_ask_node.mbt:42:5") |> ignore
     let answers = fn() { core is Some(_) && card().mine }
     k.show(fn() { answers() || card().who.unwrap_or("") != "" }, fn(s) {
       s.pick(answers, fn(p, here) {
         match (here, core) {
           (true, Some(core)) =>
           answered_in_place_node(p, fn() { mbt_compat::opt_map(card().ended, fn(e) { (e.0 == "granted", [text::span(phone_outcome_words(e.0, e.1, e.2))]) }) }, fn(a) { phone_foot_node(a, core, station, card, how) })
-          _ => sf::words_node(p, fn() { card().who.unwrap_or("") }, fn() { sf::ask_note }, loc="apps/mbui/src/sfapp/settings/phone_ask_node.mbt:53:16") |> ignore
+          _ => sf::words_node(p, fn() { card().who.unwrap_or("") }, fn() { sf::ask_note }, loc="stillfail/src/sfapp/settings/phone_ask_node.mbt:53:16") |> ignore
         }
-      }, loc="apps/mbui/src/sfapp/settings/phone_ask_node.mbt:45:9")
-    }, loc="apps/mbui/src/sfapp/settings/phone_ask_node.mbt:44:7")
-  }, loc="apps/mbui/src/sfapp/settings/phone_ask_node.mbt:41:3")
+      }, loc="stillfail/src/sfapp/settings/phone_ask_node.mbt:45:9")
+    }, loc="stillfail/src/sfapp/settings/phone_ask_node.mbt:44:7")
+  }, loc="stillfail/src/sfapp/settings/phone_ask_node.mbt:41:3")
   |> ignore
 }
 
@@ -124,7 +124,7 @@ fn phone_foot_node(v : view::View, core : Core, station : String, card : () -> P
     (core.call)("adb.decide", obj(params), fn(r) {
       match r {
         Err(e) => {
-          vault_pending.remove(k, loc="apps/mbui/src/sfapp/settings/phone_ask_node.mbt:118:25")
+          vault_pending.remove(k, loc="stillfail/src/sfapp/settings/phone_ask_node.mbt:118:25")
           let what = tr(if yes { "android-settings.vault.act.allowWhat" } else { "android-settings.vault.act.denyWhat" })
           (core.say)(fill("android-misc.act.failed", [("what", what), ("error", error_text(e))]))
         }
@@ -133,26 +133,26 @@ fn phone_foot_node(v : view::View, core : Core, station : String, card : () -> P
     })
   }
   v.show(fn() { lacks() is Some(_) }, fn(s) {
-    sf::words_node(s, fn() { fill("android-misc.adb.ask.first", [("step", mbt_compat::opt_map(lacks(), fn(l) { l.0 }).unwrap_or(""))]) }, fn() { sf::ask_note }, loc="apps/mbui/src/sfapp/settings/phone_ask_node.mbt:127:5")
+    sf::words_node(s, fn() { fill("android-misc.adb.ask.first", [("step", mbt_compat::opt_map(lacks(), fn(l) { l.0 }).unwrap_or(""))]) }, fn() { sf::ask_note }, loc="stillfail/src/sfapp/settings/phone_ask_node.mbt:127:5")
     |> ignore
-  }, loc="apps/mbui/src/sfapp/settings/phone_ask_node.mbt:126:5")
+  }, loc="stillfail/src/sfapp/settings/phone_ask_node.mbt:126:5")
   let picks = fn() { scopes().length() >= 2 && lacks() is Option::None }
   let allow_btn = fn(p : view::View) {
-    sf::button_node(p, fn() { tr("android-settings.vault.act.allow") }, fn() { decide(true) }, tone=.Primary, busy=fn() { pending() == Some(true) }, disabled=under, card_words=true, loc="apps/mbui/src/sfapp/settings/phone_ask_node.mbt:136:5")
+    sf::button_node(p, fn() { tr("android-settings.vault.act.allow") }, fn() { decide(true) }, tone=.Primary, busy=fn() { pending() == Some(true) }, disabled=under, card_words=true, loc="stillfail/src/sfapp/settings/phone_ask_node.mbt:136:5")
     |> ignore
   }
   let deny_btn = fn(p : view::View) {
-    sf::button_node(p, fn() { tr("android-settings.vault.act.deny") }, fn() { decide(false) }, tone=.Ghost, busy=fn() { pending() == Some(false) }, disabled=under, card_words=true, loc="apps/mbui/src/sfapp/settings/phone_ask_node.mbt:148:5")
+    sf::button_node(p, fn() { tr("android-settings.vault.act.deny") }, fn() { decide(false) }, tone=.Ghost, busy=fn() { pending() == Some(false) }, disabled=under, card_words=true, loc="stillfail/src/sfapp/settings/phone_ask_node.mbt:148:5")
     |> ignore
   }
   let choice = fn(at : view::View) {
-    sf::foot_chooser_node(at, fn() { tr("android-settings.vault.scope." + scope_()) }, fn() { mbt_compat::arr_map(scopes(), fn(x) { (x, tr("android-settings.vault.scope." + x)) }) }, scope_, fn(x) { vault_picked.put(signals::untracked(key), x) }, loc="apps/mbui/src/sfapp/settings/phone_ask_node.mbt:160:5")
+    sf::foot_chooser_node(at, fn() { tr("android-settings.vault.scope." + scope_()) }, fn() { mbt_compat::arr_map(scopes(), fn(x) { (x, tr("android-settings.vault.scope." + x)) }) }, scope_, fn(x) { vault_picked.put(signals::untracked(key), x) }, loc="stillfail/src/sfapp/settings/phone_ask_node.mbt:160:5")
     |> ignore
   }
   // its buttons, last in the card's foot corners; how long beside them across the foot where it has the room
   // (concentric with the end corner), else on a line of its own over them (vault_foot_node's one_of)
   v.pick(picks, fn(r, two) {
-    r.width_share(.Is(1.0), loc="apps/mbui/src/sfapp/settings/phone_ask_node.mbt:172:7") |> ignore
+    r.width_share(.Is(1.0), loc="stillfail/src/sfapp/settings/phone_ask_node.mbt:172:7") |> ignore
     if !two {
       sf::ask_buttons_node(r, fn(f) {
         // (0: 允许; 1: 查看步骤; 2: neither, a station from before)
@@ -168,43 +168,43 @@ fn phone_foot_node(v : view::View, core : Core, station : String, card : () -> P
             if allow {
               allow_btn(p)
             } else {
-              sf::button_node(p, fn() { tr("android-misc.adb.ask.how") }, how, tone=.Primary, card_words=true, loc="apps/mbui/src/sfapp/settings/phone_ask_node.mbt:188:15") |> ignore
+              sf::button_node(p, fn() { tr("android-misc.adb.ask.how") }, how, tone=.Primary, card_words=true, loc="stillfail/src/sfapp/settings/phone_ask_node.mbt:188:15") |> ignore
             }
-          }, loc="apps/mbui/src/sfapp/settings/phone_ask_node.mbt:184:13")
-        }, loc="apps/mbui/src/sfapp/settings/phone_ask_node.mbt:183:11")
+          }, loc="stillfail/src/sfapp/settings/phone_ask_node.mbt:184:13")
+        }, loc="stillfail/src/sfapp/settings/phone_ask_node.mbt:183:11")
         deny_btn(f)
-      }, loc="apps/mbui/src/sfapp/settings/phone_ask_node.mbt:174:7")
+      }, loc="stillfail/src/sfapp/settings/phone_ask_node.mbt:174:7")
       |> ignore
     } else {
       // (the first that has the room whole: how long beside the buttons, else on its own line over them)
-      r.row(.Is(true), loc="apps/mbui/src/sfapp/settings/phone_ask_node.mbt:197:9").one_of(.Is(true), loc="apps/mbui/src/sfapp/settings/phone_ask_node.mbt:197:23") |> ignore
+      r.row(.Is(true), loc="stillfail/src/sfapp/settings/phone_ask_node.mbt:197:9").one_of(.Is(true), loc="stillfail/src/sfapp/settings/phone_ask_node.mbt:197:23") |> ignore
       r.box(fn(f) {
-        sf::style_node(f, fn() { sf::ask_foot_chosen_end() }, in_row=true, loc="apps/mbui/src/sfapp/settings/phone_ask_node.mbt:199:9")
-        f.wraps(.By(fn() { Some(sf::ask_foot_lines()) }), reverse=true, loc="apps/mbui/src/sfapp/settings/phone_ask_node.mbt:200:11") |> ignore
+        sf::style_node(f, fn() { sf::ask_foot_chosen_end() }, in_row=true, loc="stillfail/src/sfapp/settings/phone_ask_node.mbt:199:9")
+        f.wraps(.By(fn() { Some(sf::ask_foot_lines()) }), reverse=true, loc="stillfail/src/sfapp/settings/phone_ask_node.mbt:200:11") |> ignore
         f.box(fn(g) {
-          sf::style_node(g, fn() { sf::ask_foot }, loc="apps/mbui/src/sfapp/settings/phone_ask_node.mbt:202:11")
+          sf::style_node(g, fn() { sf::ask_foot }, loc="stillfail/src/sfapp/settings/phone_ask_node.mbt:202:11")
           allow_btn(g)
           deny_btn(g)
-        }, loc="apps/mbui/src/sfapp/settings/phone_ask_node.mbt:201:11")
+        }, loc="stillfail/src/sfapp/settings/phone_ask_node.mbt:201:11")
         |> ignore
         choice(f)
-      }, loc="apps/mbui/src/sfapp/settings/phone_ask_node.mbt:198:9")
+      }, loc="stillfail/src/sfapp/settings/phone_ask_node.mbt:198:9")
       |> ignore
       r.box(fn(w) {
         w.box(fn(o) {
-          sf::style_node(o, fn() { ask_over.then(sf::over_foot_reach(sf::button_height())) }, loc="apps/mbui/src/sfapp/settings/phone_ask_node.mbt:212:11")
+          sf::style_node(o, fn() { ask_over.then(sf::over_foot_reach(sf::button_height())) }, loc="stillfail/src/sfapp/settings/phone_ask_node.mbt:212:11")
           choice(o)
-        }, loc="apps/mbui/src/sfapp/settings/phone_ask_node.mbt:211:11")
+        }, loc="stillfail/src/sfapp/settings/phone_ask_node.mbt:211:11")
         |> ignore
         sf::ask_buttons_node(w, fn(f) {
           allow_btn(f)
           deny_btn(f)
-        }, loc="apps/mbui/src/sfapp/settings/phone_ask_node.mbt:216:9")
+        }, loc="stillfail/src/sfapp/settings/phone_ask_node.mbt:216:9")
         |> ignore
-      }, loc="apps/mbui/src/sfapp/settings/phone_ask_node.mbt:210:9")
+      }, loc="stillfail/src/sfapp/settings/phone_ask_node.mbt:210:9")
       |> ignore
     }
-  }, loc="apps/mbui/src/sfapp/settings/phone_ask_node.mbt:171:5")
+  }, loc="stillfail/src/sfapp/settings/phone_ask_node.mbt:171:5")
 }
 
 ///|
@@ -225,7 +225,7 @@ pub fn phone_outcome_node(v : view::View, status : () -> String, scope_ : () -> 
   }, inline, history=history)
   // (elsewhere than on the phone: where it is paired, under the line's words where they start)
   v.show(fn() { granted() && link() == "unpaired" && !step_here() }, fn(s) {
-    sf::style_node(s, fn() { if inline() { ask_ended_past } else { ask_ended_at } }, loc="apps/mbui/src/sfapp/settings/phone_ask_node.mbt:257:5")
-    sf::words_node(s, fn() { tr("android-misc.adb.ask.link.onPhone") }, fn() { sf::ask_note }, loc="apps/mbui/src/sfapp/settings/phone_ask_node.mbt:258:5") |> ignore
-  }, loc="apps/mbui/src/sfapp/settings/phone_ask_node.mbt:256:5")
+    sf::style_node(s, fn() { if inline() { ask_ended_past } else { ask_ended_at } }, loc="stillfail/src/sfapp/settings/phone_ask_node.mbt:257:5")
+    sf::words_node(s, fn() { tr("android-misc.adb.ask.link.onPhone") }, fn() { sf::ask_note }, loc="stillfail/src/sfapp/settings/phone_ask_node.mbt:258:5") |> ignore
+  }, loc="stillfail/src/sfapp/settings/phone_ask_node.mbt:256:5")
 }

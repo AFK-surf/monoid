@@ -5,8 +5,8 @@
 // toolchain_lock: db399b6d5cf7ba80aa72152a0a8203dac306fba9fbf259e8c86942ceb353bc26
 // source_commit: 6ef00a71b63a0221bab1d9b77220477597aca57e
 // api_map_sha256: none
-// recipes_sha256: 8b2f1dddf765244a1580de51236f5103213c13de9395b80839e1755c882f4295
-// abi-sha256: ffc0c2fb113a9c8d2419f5c98adf76aee31a49d037d24f931516fe8b39683012
+// recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
+// abi-sha256: 017c497e9cbb436c37052dc9691700691f1556d4a495ffdc51400e42a5fdf913
 
 import "mbt_compat"
 import "view"
@@ -106,7 +106,7 @@ pub fn page_fixed_node(v : view::View, title : () -> String, build : (PageFixedS
     Some(f) => v.reacts(fn() { PageSaid::{ title: title(), about: about(), back: "" } }, f)
     Option::None => ()
   }
-  v.grow(.Is(1.0), loc="libs/ui/src/controls/page_fixed_node.mbt:108:5").min_height(.Is(Some(0.0)), loc="libs/ui/src/controls/page_fixed_node.mbt:108:19") |> ignore
+  v.grow(.Is(1.0), loc="ui/src/controls/page_fixed_node.mbt:108:5").min_height(.Is(Some(0.0)), loc="ui/src/controls/page_fixed_node.mbt:108:19") |> ignore
   let look = match width {
     Some(w) => fn() { look_for(w()) }
     Option::None => fn() { Look::Narrow }
@@ -119,7 +119,7 @@ pub fn page_fixed_node(v : view::View, title : () -> String, build : (PageFixedS
     Option::None => TipLayer::new(fn() { tips_at.v })
   }
   v.pick(look, fn(p, l) {
-    p.grow(.Is(1.0), loc="libs/ui/src/controls/page_fixed_node.mbt:121:7").min_height(.Is(Some(0.0)), loc="libs/ui/src/controls/page_fixed_node.mbt:121:21").lends(part_at, PartAt::{ look: l, section: false, list: false, card: false }) |> ignore
+    p.grow(.Is(1.0), loc="ui/src/controls/page_fixed_node.mbt:121:7").min_height(.Is(Some(0.0)), loc="ui/src/controls/page_fixed_node.mbt:121:21").lends(part_at, PartAt::{ look: l, section: false, list: false, card: false }) |> ignore
     match l {
       .Narrow => {
         let nb = s.narrow_blocks_fn.unwrap_or(fn() { [] })
@@ -130,8 +130,8 @@ pub fn page_fixed_node(v : view::View, title : () -> String, build : (PageFixedS
         p.lends(lane_most_lent, max_width) |> ignore
         // Fixed top inset (status bar / frame top)
         p.show(fn() { frame().top > 0.0 }, at_once=true, fn(top) {
-          top.height(.By(fn() { Some(frame().top) }), loc="libs/ui/src/controls/page_fixed_node.mbt:148:15").shrink(.Is(0.0), loc="libs/ui/src/controls/page_fixed_node.mbt:148:54") |> ignore
-        }, loc="libs/ui/src/controls/page_fixed_node.mbt:147:11")
+          top.height(.By(fn() { Some(frame().top) }), loc="ui/src/controls/page_fixed_node.mbt:148:15").shrink(.Is(0.0), loc="ui/src/controls/page_fixed_node.mbt:148:54") |> ignore
+        }, loc="ui/src/controls/page_fixed_node.mbt:147:11")
         // Fixed wide header (reuses `wide_head_node` and `WideLead` when `frame().named`)
         p.pick(fn() {
           if !frame().named {
@@ -142,44 +142,44 @@ pub fn page_fixed_node(v : view::View, title : () -> String, build : (PageFixedS
             0
           }
         }, fn(hw, mode) {
-          hw.shrink(.Is(0.0), loc="libs/ui/src/controls/page_fixed_node.mbt:162:16") |> ignore
+          hw.shrink(.Is(0.0), loc="ui/src/controls/page_fixed_node.mbt:162:16") |> ignore
           if mode == 2 {
             lane_node(loc=loc, hw, fn(col) { wide_head_node(loc=loc, col, title, on_back, frame, lead, s.actions_fn, about, tips) })
           } else if mode == 1 {
             lane_node(loc=loc, hw, fn(col) {
-              col.padding(.Is((head_in(col), 0.0, head_in(col), desk_head_foot)), loc="libs/ui/src/controls/page_fixed_node.mbt:167:21") |> ignore
-              words_node(col, lead, fn() { desk_muted }, loc="libs/ui/src/controls/page_fixed_node.mbt:168:17") |> ignore
+              col.padding(.Is((head_in(col), 0.0, head_in(col), desk_head_foot)), loc="ui/src/controls/page_fixed_node.mbt:167:21") |> ignore
+              words_node(col, lead, fn() { desk_muted }, loc="ui/src/controls/page_fixed_node.mbt:168:17") |> ignore
             })
           }
-        }, loc="libs/ui/src/controls/page_fixed_node.mbt:151:11")
+        }, loc="ui/src/controls/page_fixed_node.mbt:151:11")
         // Non-scrolling flex column body
         match s.wide_body_fn {
           Some(make_body) =>
           lane_grow_node(loc=loc, p, fn(col) {
             col.box(made_for=loc, fn(room) {
               room
-              .grow(.Is(1.0), loc="libs/ui/src/controls/page_fixed_node.mbt:179:18")
-              .shrink(.Is(1.0), loc="libs/ui/src/controls/page_fixed_node.mbt:180:18")
-              .min_height(.Is(Some(0.0)), loc="libs/ui/src/controls/page_fixed_node.mbt:181:18")
+              .grow(.Is(1.0), loc="ui/src/controls/page_fixed_node.mbt:179:18")
+              .shrink(.Is(1.0), loc="ui/src/controls/page_fixed_node.mbt:180:18")
+              .min_height(.Is(Some(0.0)), loc="ui/src/controls/page_fixed_node.mbt:181:18")
               .padding(.By(fn() {
                 let foot = if in_pane_node(col) { page_foot(col) } else { fixed_page_foot }
                 (desk_column_in, desk_first_top, desk_column_in, foot + frame().foot)
-              }), loc="libs/ui/src/controls/page_fixed_node.mbt:182:18")
+              }), loc="ui/src/controls/page_fixed_node.mbt:182:18")
               |> ignore
               make_body(room)
-            }, loc="libs/ui/src/controls/page_fixed_node.mbt:177:19")
+            }, loc="ui/src/controls/page_fixed_node.mbt:177:19")
             |> ignore
           })
           Option::None => ()
         }
       }
     }
-  }, loc="libs/ui/src/controls/page_fixed_node.mbt:120:5")
+  }, loc="ui/src/controls/page_fixed_node.mbt:120:5")
   if own_tips {
     v.show(fn() { about() != "" }, fn(t) {
-      t.over(.Is(true), loc="libs/ui/src/controls/page_fixed_node.mbt:198:9") |> ignore
+      t.over(.Is(true), loc="ui/src/controls/page_fixed_node.mbt:198:9") |> ignore
       tips_at.v = Some(t)
-    }, loc="libs/ui/src/controls/page_fixed_node.mbt:197:7")
+    }, loc="ui/src/controls/page_fixed_node.mbt:197:7")
   }
 }
 

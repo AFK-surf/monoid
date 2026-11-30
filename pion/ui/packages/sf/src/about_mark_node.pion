@@ -5,8 +5,8 @@
 // toolchain_lock: db399b6d5cf7ba80aa72152a0a8203dac306fba9fbf259e8c86942ceb353bc26
 // source_commit: 6ef00a71b63a0221bab1d9b77220477597aca57e
 // api_map_sha256: none
-// recipes_sha256: 8b2f1dddf765244a1580de51236f5103213c13de9395b80839e1755c882f4295
-// abi-sha256: ffc0c2fb113a9c8d2419f5c98adf76aee31a49d037d24f931516fe8b39683012
+// recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
+// abi-sha256: 017c497e9cbb436c37052dc9691700691f1556d4a495ffdc51400e42a5fdf913
 
 import "glass"
 import "headless"
@@ -38,11 +38,11 @@ pub fn about_mark_node(parent : view::View, words : () -> String, label : () -> 
     let side = if in_back_bar { 34.0 } else { ui::Space::px(.S5) }
     let icon_sz = if in_back_bar { 20.0 } else { about_icon }
     v
-    .width(.Is(Some(side)), loc="libs/ui/src/controls/about_mark_node.mbt:31:6")
-    .height(.Is(Some(side)), loc="libs/ui/src/controls/about_mark_node.mbt:32:6")
-    .lines_up(.Is(Some(.Middle)), loc="libs/ui/src/controls/about_mark_node.mbt:33:6")
-    .lies_along(.Is(.Middle), loc="libs/ui/src/controls/about_mark_node.mbt:34:6")
-    .radius(.Is(side / 2.0), loc="libs/ui/src/controls/about_mark_node.mbt:35:6")
+    .width(.Is(Some(side)), loc="ui/src/controls/about_mark_node.mbt:31:6")
+    .height(.Is(Some(side)), loc="ui/src/controls/about_mark_node.mbt:32:6")
+    .lines_up(.Is(Some(.Middle)), loc="ui/src/controls/about_mark_node.mbt:33:6")
+    .lies_along(.Is(.Middle), loc="ui/src/controls/about_mark_node.mbt:34:6")
+    .radius(.Is(side / 2.0), loc="ui/src/controls/about_mark_node.mbt:35:6")
     |> ignore
     if in_back_bar {
       hover_ground_node(v, color=fn() {
@@ -52,10 +52,10 @@ pub fn about_mark_node(parent : view::View, words : () -> String, label : () -> 
           glass::liquid_pill_hover_ink(solid=v.glass_solid())
         }
       })
-      v.focus_ring(.Is(Some((-1.5, -1.5, 0L))), loc="libs/ui/src/controls/about_mark_node.mbt:48:9") |> ignore
+      v.focus_ring(.Is(Some((-1.5, -1.5, 0L))), loc="ui/src/controls/about_mark_node.mbt:48:9") |> ignore
       bind_pill_press(v)
     }
-    icon_node(v, "info", icon_sz, .By(fn() { if in_back_bar || lit() { theme().p.text } else { theme().p.subtle } }), weighed=in_back_bar, loc="libs/ui/src/controls/about_mark_node.mbt:51:5")
+    icon_node(v, "info", icon_sz, .By(fn() { if in_back_bar || lit() { theme().p.text } else { theme().p.subtle } }), weighed=in_back_bar, loc="ui/src/controls/about_mark_node.mbt:51:5")
     |> ignore
     let tip = tip_node(tips, v, words, side=.Bottom)
     // (a finger's tap shows what it says till the next tap, wherever it lands; that one on it shuts it and no more: as
@@ -74,5 +74,5 @@ pub fn about_mark_node(parent : view::View, words : () -> String, label : () -> 
       }
     })
     |> ignore
-  }, loc="libs/ui/src/controls/about_mark_node.mbt:26:3")
+  }, loc="ui/src/controls/about_mark_node.mbt:26:3")
 }

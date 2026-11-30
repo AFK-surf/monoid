@@ -4,9 +4,9 @@
 // mbt2pion_commit: 1267d0a8269413bef5ec5b205246d12476296c16
 // toolchain_lock: db399b6d5cf7ba80aa72152a0a8203dac306fba9fbf259e8c86942ceb353bc26
 // source_commit: 6ef00a71b63a0221bab1d9b77220477597aca57e
-// api_map_sha256: none
-// recipes_sha256: 8b2f1dddf765244a1580de51236f5103213c13de9395b80839e1755c882f4295
-// abi-sha256: 86d693974717c962deb07cb53686356ee667b961d6b14236e243951f950a02b7
+// api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
+// recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
+// abi-sha256: 956b4d7b8ef02cbb05a1ea070aae0c44c148bab7e972b29b4f7d3c2eb3082ac5
 
 import "hostapi"
 import "mbt_compat"
@@ -57,7 +57,7 @@ fn saved_paths_put(key : String, at : String) -> Unit {
 /// Clear a stale saved path from the global run map and from every open viewer holding `at`.
 fn forget_saved(key : String, at : String) -> Unit {
   if key != "" {
-    saved_paths.remove(key, loc="apps/mbui/src/sfbase/downloads.mbt:44:17")
+    saved_paths.remove(key, loc="stillfail/src/sfbase/downloads.mbt:44:17")
     saved_paths_raw.remove(key)
   }
   if at != "" {
@@ -68,7 +68,7 @@ fn forget_saved(key : String, at : String) -> Unit {
       }
     }, None => break } } }
     for k in gone {
-      saved_paths.remove(k, loc="apps/mbui/src/sfbase/downloads.mbt:55:19")
+      saved_paths.remove(k, loc="stillfail/src/sfbase/downloads.mbt:55:19")
       saved_paths_raw.remove(k)
     }
     viewer_saved_forget(at)
@@ -98,7 +98,7 @@ fn saved_key_drive(station : String, root : String, path : String, mtime : Doubl
 pub fn downloads_reset() -> Unit {
   downloads.saving.clear()
   downloads.unread = 0
-  saved_paths.clear(loc="apps/mbui/src/sfbase/downloads.mbt:85:15")
+  saved_paths.clear(loc="stillfail/src/sfbase/downloads.mbt:85:15")
   saved_paths_raw.clear()
   viewer_saved_reset()
 }
@@ -450,7 +450,7 @@ fn __mbt_local_save_download_next_1(__mbt_cap_1_done : (String) -> Unit, __mbt_c
                 _ => __mbt_cap_1_done("")
               }
             },
-          }, loc="apps/mbui/src/sfbase/downloads.mbt:359:22")
+          }, loc="stillfail/src/sfbase/downloads.mbt:359:22")
         } else {
           __mbt_local_save_download_next_1(__mbt_cap_1_done, __mbt_cap_1_failed, __mbt_cap_1_failed_said, __mbt_cap_1_id, __mbt_cap_1_keep, __mbt_cap_1_name, __mbt_cap_1_saved, __mbt_cap_1_saved_key, __mbt_cap_1_size, __mbt_cap_1_src, __mbt_cap_1_way, to)
         }

@@ -4,9 +4,9 @@
 // mbt2pion_commit: 1267d0a8269413bef5ec5b205246d12476296c16
 // toolchain_lock: db399b6d5cf7ba80aa72152a0a8203dac306fba9fbf259e8c86942ceb353bc26
 // source_commit: 6ef00a71b63a0221bab1d9b77220477597aca57e
-// api_map_sha256: none
-// recipes_sha256: 8b2f1dddf765244a1580de51236f5103213c13de9395b80839e1755c882f4295
-// abi-sha256: 86d693974717c962deb07cb53686356ee667b961d6b14236e243951f950a02b7
+// api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
+// recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
+// abi-sha256: 956b4d7b8ef02cbb05a1ea070aae0c44c148bab7e972b29b4f7d3c2eb3082ac5
 
 import "mbt_compat"
 import "settings"
@@ -172,7 +172,7 @@ pub fn selection_intent_unpin(id : Int) -> Unit {
 /// Toggles collapsed/expanded state of a pinned reply card.
 pub fn selection_intent_toggle_collapse(id : Int) -> Unit {
   let cur = signals::untracked(fn() { pinned_intents.get() })
-  pinned_intents.set(mbt_compat::arr_map(cur, fn(p : PinnedIntent) { if p.id == id { { let __mbt_su_b_65 : PinnedIntent = p; PinnedIntent::{ id: __mbt_su_b_65.id, draft: __mbt_su_b_65.draft, selection: __mbt_su_b_65.selection, intent: __mbt_su_b_65.intent, reply: __mbt_su_b_65.reply, model: __mbt_su_b_65.model, collapsed: !p.collapsed } } } else { p } }))
+  pinned_intents.set(mbt_compat::arr_map(cur, fn(p : PinnedIntent) { if p.id == id { { let __mbt_su_b_848 : PinnedIntent = p; PinnedIntent::{ id: __mbt_su_b_848.id, draft: __mbt_su_b_848.draft, selection: __mbt_su_b_848.selection, intent: __mbt_su_b_848.intent, reply: __mbt_su_b_848.reply, model: __mbt_su_b_848.model, collapsed: !p.collapsed } } } else { p } }))
 }
 
 ///|
@@ -243,9 +243,9 @@ fn intent_note_run(src : Source, id : Int) -> Unit {
     match res {
       Ok(v) =>
       intent_note_set(id, fn(n) {
-        { let __mbt_su_b_66 : IntentNote = n; IntentNote::{ id: __mbt_su_b_66.id, draft: __mbt_su_b_66.draft, row: __mbt_su_b_66.row, at: __mbt_su_b_66.at, before: __mbt_su_b_66.before, station: __mbt_su_b_66.station, thread: __mbt_su_b_66.thread, selection: __mbt_su_b_66.selection, message_ts: __mbt_su_b_66.message_ts, author: __mbt_su_b_66.author, loading: false, intent: settings::text(Some(v), "intent"), reply: settings::text(Some(v), "reply"), model: settings::text(Some(v), "model"), error: __mbt_su_b_66.error } }
+        { let __mbt_su_b_849 : IntentNote = n; IntentNote::{ id: __mbt_su_b_849.id, draft: __mbt_su_b_849.draft, row: __mbt_su_b_849.row, at: __mbt_su_b_849.at, before: __mbt_su_b_849.before, station: __mbt_su_b_849.station, thread: __mbt_su_b_849.thread, selection: __mbt_su_b_849.selection, message_ts: __mbt_su_b_849.message_ts, author: __mbt_su_b_849.author, loading: false, intent: settings::text(Some(v), "intent"), reply: settings::text(Some(v), "reply"), model: settings::text(Some(v), "model"), error: __mbt_su_b_849.error } }
       })
-      Err(e) => intent_note_set(id, fn(n) { { let __mbt_su_b_67 : IntentNote = n; IntentNote::{ id: __mbt_su_b_67.id, draft: __mbt_su_b_67.draft, row: __mbt_su_b_67.row, at: __mbt_su_b_67.at, before: __mbt_su_b_67.before, station: __mbt_su_b_67.station, thread: __mbt_su_b_67.thread, selection: __mbt_su_b_67.selection, message_ts: __mbt_su_b_67.message_ts, author: __mbt_su_b_67.author, loading: false, intent: __mbt_su_b_67.intent, reply: __mbt_su_b_67.reply, model: __mbt_su_b_67.model, error: error_words(e) } } })
+      Err(e) => intent_note_set(id, fn(n) { { let __mbt_su_b_850 : IntentNote = n; IntentNote::{ id: __mbt_su_b_850.id, draft: __mbt_su_b_850.draft, row: __mbt_su_b_850.row, at: __mbt_su_b_850.at, before: __mbt_su_b_850.before, station: __mbt_su_b_850.station, thread: __mbt_su_b_850.thread, selection: __mbt_su_b_850.selection, message_ts: __mbt_su_b_850.message_ts, author: __mbt_su_b_850.author, loading: false, intent: __mbt_su_b_850.intent, reply: __mbt_su_b_850.reply, model: __mbt_su_b_850.model, error: error_words(e) } } })
     }
   })
 }

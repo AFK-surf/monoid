@@ -5,8 +5,8 @@
 // toolchain_lock: db399b6d5cf7ba80aa72152a0a8203dac306fba9fbf259e8c86942ceb353bc26
 // source_commit: 6ef00a71b63a0221bab1d9b77220477597aca57e
 // api_map_sha256: none
-// recipes_sha256: 8b2f1dddf765244a1580de51236f5103213c13de9395b80839e1755c882f4295
-// abi-sha256: ffc0c2fb113a9c8d2419f5c98adf76aee31a49d037d24f931516fe8b39683012
+// recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
+// abi-sha256: 017c497e9cbb436c37052dc9691700691f1556d4a495ffdc51400e42a5fdf913
 
 import "mbt_compat"
 import "ui"
@@ -40,7 +40,7 @@ pub fn facts_list_node(parent : view::View, labels : Array[String], rows : (Fact
   let style = match style { Some(__mbt_v) => __mbt_v, None => fn() { facts_list_box } }
 
   parent.box(made_for=loc, fn(list) {
-    style_node(list, style, loc="libs/ui/src/controls/facts_list_node.mbt:33:5")
+    style_node(list, style, loc="ui/src/controls/facts_list_node.mbt:33:5")
     // (words of a length known, whole: measured again as the system's size of words changes)
     let label_w = fn() {
       list.words_redone() |> ignore
@@ -55,7 +55,7 @@ pub fn facts_list_node(parent : view::View, labels : Array[String], rows : (Fact
       })
     }
     rows(FactsList::{ list: list, label_w: label_w })
-  }, loc="libs/ui/src/controls/facts_list_node.mbt:32:10")
+  }, loc="ui/src/controls/facts_list_node.mbt:32:10")
 }
 
 ///|
@@ -67,7 +67,7 @@ pub fn fact_row_node(facts : FactsList, label : String, value : (view::View) -> 
   let show = match show { Some(__mbt_v) => __mbt_v, None => fn() { true } }
 
   facts.list.show(loc=loc, show, fn(row) {
-    style_node(row, fn() { fact_row }, loc="libs/ui/src/controls/facts_list_node.mbt:64:5")
+    style_node(row, fn() { fact_row }, loc="ui/src/controls/facts_list_node.mbt:64:5")
     // (its label and its value each as far in from the row's top as a line of words is from a row's least's: one line
     // across a row's middle, and of several the first where the label is)
     let in_ = fn(v : view::View) {
@@ -81,16 +81,16 @@ pub fn fact_row_node(facts : FactsList, label : String, value : (view::View) -> 
       }
     }
     row.box(fn(l) {
-      style_node(l, fn() { fact_cell }, in_row=true, loc="libs/ui/src/controls/facts_list_node.mbt:78:7")
-      l.width(.By(fn() { Some((facts.label_w)()) }), loc="libs/ui/src/controls/facts_list_node.mbt:79:9").shrink(.Is(0.0), loc="libs/ui/src/controls/facts_list_node.mbt:79:53").padding(.By(fn() { (0.0, in_(l), 0.0, in_(l)) }), loc="libs/ui/src/controls/facts_list_node.mbt:79:69") |> ignore
-      words_node(l, fn() { label }, fn() { fact_label_words }, loc="libs/ui/src/controls/facts_list_node.mbt:80:7") |> ignore
-    }, loc="libs/ui/src/controls/facts_list_node.mbt:77:9")
+      style_node(l, fn() { fact_cell }, in_row=true, loc="ui/src/controls/facts_list_node.mbt:78:7")
+      l.width(.By(fn() { Some((facts.label_w)()) }), loc="ui/src/controls/facts_list_node.mbt:79:9").shrink(.Is(0.0), loc="ui/src/controls/facts_list_node.mbt:79:53").padding(.By(fn() { (0.0, in_(l), 0.0, in_(l)) }), loc="ui/src/controls/facts_list_node.mbt:79:69") |> ignore
+      words_node(l, fn() { label }, fn() { fact_label_words }, loc="ui/src/controls/facts_list_node.mbt:80:7") |> ignore
+    }, loc="ui/src/controls/facts_list_node.mbt:77:9")
     |> ignore
     row.box(fn(v) {
-      style_node(v, fn() { fact_value }, in_row=true, loc="libs/ui/src/controls/facts_list_node.mbt:84:7")
-      v.shrink(.Is(1.0), loc="libs/ui/src/controls/facts_list_node.mbt:85:9").padding(.By(fn() { (0.0, in_(v), 0.0, in_(v)) }), loc="libs/ui/src/controls/facts_list_node.mbt:85:25") |> ignore
+      style_node(v, fn() { fact_value }, in_row=true, loc="ui/src/controls/facts_list_node.mbt:84:7")
+      v.shrink(.Is(1.0), loc="ui/src/controls/facts_list_node.mbt:85:9").padding(.By(fn() { (0.0, in_(v), 0.0, in_(v)) }), loc="ui/src/controls/facts_list_node.mbt:85:25") |> ignore
       value(v)
-    }, loc="libs/ui/src/controls/facts_list_node.mbt:83:9")
+    }, loc="ui/src/controls/facts_list_node.mbt:83:9")
     |> ignore
   })
 }

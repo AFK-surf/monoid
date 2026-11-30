@@ -4,9 +4,9 @@
 // mbt2pion_commit: 1267d0a8269413bef5ec5b205246d12476296c16
 // toolchain_lock: db399b6d5cf7ba80aa72152a0a8203dac306fba9fbf259e8c86942ceb353bc26
 // source_commit: 6ef00a71b63a0221bab1d9b77220477597aca57e
-// api_map_sha256: none
-// recipes_sha256: 8b2f1dddf765244a1580de51236f5103213c13de9395b80839e1755c882f4295
-// abi-sha256: 86d693974717c962deb07cb53686356ee667b961d6b14236e243951f950a02b7
+// api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
+// recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
+// abi-sha256: 956b4d7b8ef02cbb05a1ea070aae0c44c148bab7e972b29b4f7d3c2eb3082ac5
 
 import "mbt_compat"
 import "sf"
@@ -77,18 +77,18 @@ pub fn composer_notice_node(parent : view::View, tips : sf::TipLayer, mark : () 
   let inset = fn() { sf::dmax(0.0, plus_mid() - outer() / 2.0) }
   // (each part's room on that line: its middle the line's)
   let on_head = fn(v : view::View) {
-    v.height(.By(fn() { Some(head()) }), loc="apps/mbui/src/sfbase/composer_notice_node.mbt:74:7").row(.Is(true), loc="apps/mbui/src/sfbase/composer_notice_node.mbt:74:41").lines_up(.Is(Some(.Middle)), loc="apps/mbui/src/sfbase/composer_notice_node.mbt:74:55") |> ignore
+    v.height(.By(fn() { Some(head()) }), loc="stillfail/src/sfbase/composer_notice_node.mbt:74:7").row(.Is(true), loc="stillfail/src/sfbase/composer_notice_node.mbt:74:41").lines_up(.Is(Some(.Middle)), loc="stillfail/src/sfbase/composer_notice_node.mbt:74:55") |> ignore
   }
   parent.box(made_for=loc, fn(b) {
-    sf::style_node(b, fn() { if with_x { notice_box_x } else { notice_box } }, loc="apps/mbui/src/sfbase/composer_notice_node.mbt:77:5")
+    sf::style_node(b, fn() { if with_x { notice_box_x } else { notice_box } }, loc="stillfail/src/sfbase/composer_notice_node.mbt:77:5")
     // (with a choice at its end: that choice's capsule as far in as makes it concentric with the notice's round end, as
     // the old one's inline_end)
     if with_choice {
-      b.padding(.By(fn() { (0.0, notice_pad, (outer() - ui::Space::S7.px()) / 2.0, notice_pad) }), loc="apps/mbui/src/sfbase/composer_notice_node.mbt:81:9") |> ignore
+      b.padding(.By(fn() { (0.0, notice_pad, (outer() - ui::Space::S7.px()) / 2.0, notice_pad) }), loc="stillfail/src/sfbase/composer_notice_node.mbt:81:9") |> ignore
     }
     b
-    .margin(.By(fn() { (inset(), 0.0, inset(), notice_over) }), loc="apps/mbui/src/sfbase/composer_notice_node.mbt:84:6")
-    .radius(.By(fn() { outer() / 2.0 }), loc="apps/mbui/src/sfbase/composer_notice_node.mbt:85:6")
+    .margin(.By(fn() { (inset(), 0.0, inset(), notice_over) }), loc="stillfail/src/sfbase/composer_notice_node.mbt:84:6")
+    .radius(.By(fn() { outer() / 2.0 }), loc="stillfail/src/sfbase/composer_notice_node.mbt:85:6")
     |> ignore
     sf::glass_capsule_node(b, sharing=false) |> ignore
     // its line: the mark, what it says, then what it offers, its ×, or its choice (wrapping under what it says where
@@ -97,61 +97,61 @@ pub fn composer_notice_node(parent : view::View, tips : sf::TipLayer, mark : () 
       // (what it offers and its × on its line whatever its words wrap to; a choice beside them where the line has the
       // room for both as they lie on one line (their own width, not grown), else on the line under them: the row
       // wrapping, laid out so)
-      line.row(.Is(true), loc="apps/mbui/src/sfbase/composer_notice_node.mbt:94:12").lines_up(.Is(Some(.Start)), loc="apps/mbui/src/sfbase/composer_notice_node.mbt:94:26") |> ignore
+      line.row(.Is(true), loc="stillfail/src/sfbase/composer_notice_node.mbt:94:12").lines_up(.Is(Some(.Start)), loc="stillfail/src/sfbase/composer_notice_node.mbt:94:26") |> ignore
       if with_choice {
-        line.wraps(.Is(Some(ui::Space::S1.px())), loc="apps/mbui/src/sfbase/composer_notice_node.mbt:96:14").lies_along(.Is(.Between), loc="apps/mbui/src/sfbase/composer_notice_node.mbt:96:50") |> ignore
+        line.wraps(.Is(Some(ui::Space::S1.px())), loc="stillfail/src/sfbase/composer_notice_node.mbt:96:14").lies_along(.Is(.Between), loc="stillfail/src/sfbase/composer_notice_node.mbt:96:50") |> ignore
       }
       line.box(fn(title) {
-        title.row(.Is(true), loc="apps/mbui/src/sfbase/composer_notice_node.mbt:99:15").lines_up(.Is(Some(.Start)), loc="apps/mbui/src/sfbase/composer_notice_node.mbt:99:29").shrink(.Is(1.0), loc="apps/mbui/src/sfbase/composer_notice_node.mbt:99:55").min_width(.Is(Some(0.0)), loc="apps/mbui/src/sfbase/composer_notice_node.mbt:99:71") |> ignore
+        title.row(.Is(true), loc="stillfail/src/sfbase/composer_notice_node.mbt:99:15").lines_up(.Is(Some(.Start)), loc="stillfail/src/sfbase/composer_notice_node.mbt:99:29").shrink(.Is(1.0), loc="stillfail/src/sfbase/composer_notice_node.mbt:99:55").min_width(.Is(Some(0.0)), loc="stillfail/src/sfbase/composer_notice_node.mbt:99:71") |> ignore
         if !with_choice {
-          title.grow(.Is(1.0), loc="apps/mbui/src/sfbase/composer_notice_node.mbt:101:17") |> ignore
+          title.grow(.Is(1.0), loc="stillfail/src/sfbase/composer_notice_node.mbt:101:17") |> ignore
         }
         title.box(fn(m) {
           m
-          .width(.By(fn() { Some(outer()) }), loc="apps/mbui/src/sfbase/composer_notice_node.mbt:105:12")
-          .height(.By(fn() { Some(head()) }), loc="apps/mbui/src/sfbase/composer_notice_node.mbt:106:12")
-          .lines_up(.Is(Some(.Middle)), loc="apps/mbui/src/sfbase/composer_notice_node.mbt:107:12")
-          .lies_along(.Is(.Middle), loc="apps/mbui/src/sfbase/composer_notice_node.mbt:108:12")
+          .width(.By(fn() { Some(outer()) }), loc="stillfail/src/sfbase/composer_notice_node.mbt:105:12")
+          .height(.By(fn() { Some(head()) }), loc="stillfail/src/sfbase/composer_notice_node.mbt:106:12")
+          .lines_up(.Is(Some(.Middle)), loc="stillfail/src/sfbase/composer_notice_node.mbt:107:12")
+          .lies_along(.Is(.Middle), loc="stillfail/src/sfbase/composer_notice_node.mbt:108:12")
           |> ignore
           m.pick(fn() { mark() == "updating" }, fn(i, turning) {
             if turning {
-              sf::updating_mark_node(i, notice_mark, fn() { sf::theme().p.muted }, loc="apps/mbui/src/sfbase/composer_notice_node.mbt:112:15")
+              sf::updating_mark_node(i, notice_mark, fn() { sf::theme().p.muted }, loc="stillfail/src/sfbase/composer_notice_node.mbt:112:15")
             } else {
-              sf::icon_node(i, "", notice_mark, .By(fn() { sf::theme().p.muted }), name_now=mark, loc="apps/mbui/src/sfbase/composer_notice_node.mbt:114:15") |> ignore
+              sf::icon_node(i, "", notice_mark, .By(fn() { sf::theme().p.muted }), name_now=mark, loc="stillfail/src/sfbase/composer_notice_node.mbt:114:15") |> ignore
             }
-          }, loc="apps/mbui/src/sfbase/composer_notice_node.mbt:110:13")
-        }, loc="apps/mbui/src/sfbase/composer_notice_node.mbt:103:15")
+          }, loc="stillfail/src/sfbase/composer_notice_node.mbt:110:13")
+        }, loc="stillfail/src/sfbase/composer_notice_node.mbt:103:15")
         |> ignore
         title.box(fn(words) {
-          words.row(.Is(true), loc="apps/mbui/src/sfbase/composer_notice_node.mbt:120:17").wraps(.Is(Some(ui::Space::S1.px())), loc="apps/mbui/src/sfbase/composer_notice_node.mbt:120:31").gap(.Is(ui::Space::S2.px()), loc="apps/mbui/src/sfbase/composer_notice_node.mbt:120:67").shrink(.Is(1.0), loc="apps/mbui/src/sfbase/composer_notice_node.mbt:120:95").min_width(.Is(Some(0.0)), loc="apps/mbui/src/sfbase/composer_notice_node.mbt:120:111") |> ignore
+          words.row(.Is(true), loc="stillfail/src/sfbase/composer_notice_node.mbt:120:17").wraps(.Is(Some(ui::Space::S1.px())), loc="stillfail/src/sfbase/composer_notice_node.mbt:120:31").gap(.Is(ui::Space::S2.px()), loc="stillfail/src/sfbase/composer_notice_node.mbt:120:67").shrink(.Is(1.0), loc="stillfail/src/sfbase/composer_notice_node.mbt:120:95").min_width(.Is(Some(0.0)), loc="stillfail/src/sfbase/composer_notice_node.mbt:120:111") |> ignore
           // (its first line's middle the head's: as far down as that puts it, what wraps under it going on down)
-          words.padding(.By(fn() { (0.0, (head() - sf::theme().t.meta_line) / 2.0, 0.0, 0.0) }), loc="apps/mbui/src/sfbase/composer_notice_node.mbt:122:17") |> ignore
+          words.padding(.By(fn() { (0.0, (head() - sf::theme().t.meta_line) / 2.0, 0.0, 0.0) }), loc="stillfail/src/sfbase/composer_notice_node.mbt:122:17") |> ignore
           words.pick(fn() { mbt_compat::opt_map(summary, fn(f) { f() is Some(_) }).unwrap_or(false) }, fn(w, parts) {
             if parts {
               // (side by side, the line wrapping under them where it has not the room: the status and its detail
               // together, as the words' box lays what it holds; the pick's own box a row as that one is)
-              w.row(.Is(true), loc="apps/mbui/src/sfbase/composer_notice_node.mbt:127:17").wraps(.Is(Some(ui::Space::S1.px())), loc="apps/mbui/src/sfbase/composer_notice_node.mbt:127:31").gap(.Is(ui::Space::S2.px()), loc="apps/mbui/src/sfbase/composer_notice_node.mbt:127:67").shrink(.Is(1.0), loc="apps/mbui/src/sfbase/composer_notice_node.mbt:127:95").min_width(.Is(Some(0.0)), loc="apps/mbui/src/sfbase/composer_notice_node.mbt:127:111") |> ignore
-              sf::words_node(w, fn() { mbt_compat::opt_map(mbt_compat::opt_bind(summary, fn(f) { f() }), fn(s) { s.0 }).unwrap_or("") }, fn() { notice_status }, loc="apps/mbui/src/sfbase/composer_notice_node.mbt:128:15")
+              w.row(.Is(true), loc="stillfail/src/sfbase/composer_notice_node.mbt:127:17").wraps(.Is(Some(ui::Space::S1.px())), loc="stillfail/src/sfbase/composer_notice_node.mbt:127:31").gap(.Is(ui::Space::S2.px()), loc="stillfail/src/sfbase/composer_notice_node.mbt:127:67").shrink(.Is(1.0), loc="stillfail/src/sfbase/composer_notice_node.mbt:127:95").min_width(.Is(Some(0.0)), loc="stillfail/src/sfbase/composer_notice_node.mbt:127:111") |> ignore
+              sf::words_node(w, fn() { mbt_compat::opt_map(mbt_compat::opt_bind(summary, fn(f) { f() }), fn(s) { s.0 }).unwrap_or("") }, fn() { notice_status }, loc="stillfail/src/sfbase/composer_notice_node.mbt:128:15")
               |> ignore
-              sf::words_node(w, fn() { mbt_compat::opt_map(mbt_compat::opt_bind(summary, fn(f) { f() }), fn(s) { s.1 }).unwrap_or("") }, fn() { notice_words }, loc="apps/mbui/src/sfbase/composer_notice_node.mbt:130:15")
+              sf::words_node(w, fn() { mbt_compat::opt_map(mbt_compat::opt_bind(summary, fn(f) { f() }), fn(s) { s.1 }).unwrap_or("") }, fn() { notice_words }, loc="stillfail/src/sfbase/composer_notice_node.mbt:130:15")
               |> ignore
             } else {
-              sf::words_node(w, said, fn() { notice_words }, loc="apps/mbui/src/sfbase/composer_notice_node.mbt:133:15") |> ignore
+              sf::words_node(w, said, fn() { notice_words }, loc="stillfail/src/sfbase/composer_notice_node.mbt:133:15") |> ignore
             }
-          }, loc="apps/mbui/src/sfbase/composer_notice_node.mbt:123:17")
-        }, loc="apps/mbui/src/sfbase/composer_notice_node.mbt:119:15")
+          }, loc="stillfail/src/sfbase/composer_notice_node.mbt:123:17")
+        }, loc="stillfail/src/sfbase/composer_notice_node.mbt:119:15")
         |> ignore
-      }, loc="apps/mbui/src/sfbase/composer_notice_node.mbt:98:12")
+      }, loc="stillfail/src/sfbase/composer_notice_node.mbt:98:12")
       |> ignore
       match offer {
         Some(o) =>
         line.box(fn(at) {
-          sf::style_node(at, fn() { notice_offer_at }, in_row=true, loc="apps/mbui/src/sfbase/composer_notice_node.mbt:143:13")
+          sf::style_node(at, fn() { notice_offer_at }, in_row=true, loc="stillfail/src/sfbase/composer_notice_node.mbt:143:13")
           on_head(at)
           // (its words a step heavier in the words' ink, quiet while out of reach: a press on them what it offers)
-          sf::link_node(at, o.words, o.press, style=fn() { notice_offer_words }, ink=fn() { if (o.off)() { sf::theme().p.muted } else { sf::theme().p.text } }, on=fn() { !(o.off)() }, loc="apps/mbui/src/sfbase/composer_notice_node.mbt:146:13")
+          sf::link_node(at, o.words, o.press, style=fn() { notice_offer_words }, ink=fn() { if (o.off)() { sf::theme().p.muted } else { sf::theme().p.text } }, on=fn() { !(o.off)() }, loc="stillfail/src/sfbase/composer_notice_node.mbt:146:13")
           |> ignore
-        }, loc="apps/mbui/src/sfbase/composer_notice_node.mbt:142:16")
+        }, loc="stillfail/src/sfbase/composer_notice_node.mbt:142:16")
         |> ignore
         Option::None => ()
       }
@@ -159,32 +159,32 @@ pub fn composer_notice_node(parent : view::View, tips : sf::TipLayer, mark : () 
         Some(d) =>
         line.box(fn(at) {
           on_head(at)
-          sf::icon_button_node(at, "close", d.name, d.press, tips=tips, size=signals::untracked(side), icon_size=notice_mark, disabled=d.off, loc="apps/mbui/src/sfbase/composer_notice_node.mbt:163:13") |> ignore
-        }, loc="apps/mbui/src/sfbase/composer_notice_node.mbt:161:16")
+          sf::icon_button_node(at, "close", d.name, d.press, tips=tips, size=signals::untracked(side), icon_size=notice_mark, disabled=d.off, loc="stillfail/src/sfbase/composer_notice_node.mbt:163:13") |> ignore
+        }, loc="stillfail/src/sfbase/composer_notice_node.mbt:161:16")
         |> ignore
         Option::None => ()
       }
       match choice {
-        Option::Some(__mbt_sp_27) => match (__mbt_sp_27.choices, __mbt_sp_27.chosen, __mbt_sp_27.choose, __mbt_sp_27.on_open) { (cs, now, f, on_open) => line.box(fn(at) {
+        Option::Some(__mbt_sp_192) => match (__mbt_sp_192.choices, __mbt_sp_192.chosen, __mbt_sp_192.choose, __mbt_sp_192.on_open) { (cs, now, f, on_open) => line.box(fn(at) {
           // (wrapped under what it says: its words where those begin)
-          at.margin(.By(fn() { (outer() - ui::Space::S2.px(), 0.0, 0.0, 0.0) }), loc="apps/mbui/src/sfbase/composer_notice_node.mbt:172:16") |> ignore
+          at.margin(.By(fn() { (outer() - ui::Space::S2.px(), 0.0, 0.0, 0.0) }), loc="stillfail/src/sfbase/composer_notice_node.mbt:172:16") |> ignore
           on_head(at)
           // (a quiet choice, round as a capsule concentric with the notice's round end: the old one's `capsule`)
           sf::capsule_chooser_node(at, fn() {
             let id = now()
             mbt_compat::opt_map(mbt_compat::arr_iter(cs()).find_first(fn(c) { c.0 == id }), fn(c) { c.1 }).unwrap_or("")
-          }, cs, now, fn(id) { if !held() { f(id) } }, side=view::Side::Top, disabled=held, on_open?=on_open, loc="apps/mbui/src/sfbase/composer_notice_node.mbt:175:13") |> ignore
-        }, loc="apps/mbui/src/sfbase/composer_notice_node.mbt:170:16")
+          }, cs, now, fn(id) { if !held() { f(id) } }, side=view::Side::Top, disabled=held, on_open?=on_open, loc="stillfail/src/sfbase/composer_notice_node.mbt:175:13") |> ignore
+        }, loc="stillfail/src/sfbase/composer_notice_node.mbt:170:16")
         |> ignore, _ => panic("unreachable") }
         _ => ()
       }
-    }, loc="apps/mbui/src/sfbase/composer_notice_node.mbt:90:7")
+    }, loc="stillfail/src/sfbase/composer_notice_node.mbt:90:7")
     |> ignore
     b.show(fn() { failed() != "" }, fn(e) {
-      e.padding(.By(fn() { (outer(), 0.0, 0.0, 0.0) }), loc="apps/mbui/src/sfbase/composer_notice_node.mbt:186:9") |> ignore
-      sf::words_node(e, failed, fn() { notice_failed }, loc="apps/mbui/src/sfbase/composer_notice_node.mbt:187:7") |> ignore
-    }, loc="apps/mbui/src/sfbase/composer_notice_node.mbt:185:7")
-  }, loc="apps/mbui/src/sfbase/composer_notice_node.mbt:76:10")
+      e.padding(.By(fn() { (outer(), 0.0, 0.0, 0.0) }), loc="stillfail/src/sfbase/composer_notice_node.mbt:186:9") |> ignore
+      sf::words_node(e, failed, fn() { notice_failed }, loc="stillfail/src/sfbase/composer_notice_node.mbt:187:7") |> ignore
+    }, loc="stillfail/src/sfbase/composer_notice_node.mbt:185:7")
+  }, loc="stillfail/src/sfbase/composer_notice_node.mbt:76:10")
 }
 
 ///|

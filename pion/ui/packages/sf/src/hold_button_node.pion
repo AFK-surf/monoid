@@ -5,8 +5,8 @@
 // toolchain_lock: db399b6d5cf7ba80aa72152a0a8203dac306fba9fbf259e8c86942ceb353bc26
 // source_commit: 6ef00a71b63a0221bab1d9b77220477597aca57e
 // api_map_sha256: none
-// recipes_sha256: 8b2f1dddf765244a1580de51236f5103213c13de9395b80839e1755c882f4295
-// abi-sha256: ffc0c2fb113a9c8d2419f5c98adf76aee31a49d037d24f931516fe8b39683012
+// recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
+// abi-sha256: 017c497e9cbb436c37052dc9691700691f1556d4a495ffdc51400e42a5fdf913
 
 import "headless"
 import "mbt_compat"
@@ -55,7 +55,7 @@ pub fn hold_button_node(parent : view::View, label : () -> String, confirm : () 
         undo_due.v = v.at_moment(v.cause_at() + ms, fn() {
           undo_due.v = fn() { }
           view::transition(within=v, fn() { undoing.set(false) })
-        }, loc="libs/ui/src/controls/hold_button_node.mbt:44:26")
+        }, loc="ui/src/controls/hold_button_node.mbt:44:26")
       }
       Option::None => ()
     }
@@ -83,56 +83,56 @@ pub fn hold_button_node(parent : view::View, label : () -> String, confirm : () 
     }
     let ink_on_fill = fn() { if theme().dark && !danger { theme().p.bg } else { 0xFFFFFFFFL } }
     // (its hold: from the press as it is held, done at its full)
-    let hold = motion::hold_way(v, hold_ms, live=live, fn() { done(v) }, loc="libs/ui/src/controls/hold_button_node.mbt:85:16")
+    let hold = motion::hold_way(v, hold_ms, live=live, fn() { done(v) }, loc="ui/src/controls/hold_button_node.mbt:85:16")
     v.owns(fn() { (undo_due.v)() }) |> ignore
     let hand = motion::NodeWay::new(0.0)
-    v.reacts(fn() { live() && (b.focus_shown() || b.hovered()) }, fn(on) { hand.go_ms(v, if on { 1.0 } else { 0.0 }, dur_ms, loc="libs/ui/src/controls/hold_button_node.mbt:88:81") })
+    v.reacts(fn() { live() && (b.focus_shown() || b.hovered()) }, fn(on) { hand.go_ms(v, if on { 1.0 } else { 0.0 }, dur_ms, loc="ui/src/controls/hold_button_node.mbt:88:81") })
     let seen = motion::NodeWay::new(if signals::untracked(disabled) { 0.45 } else { 1.0 })
-    v.reacts(disabled, fn(off) { seen.go_ms(v, if off { 0.45 } else { 1.0 }, dur_ms, loc="libs/ui/src/controls/hold_button_node.mbt:90:39") })
+    v.reacts(disabled, fn(off) { seen.go_ms(v, if off { 0.45 } else { 1.0 }, dur_ms, loc="ui/src/controls/hold_button_node.mbt:90:39") })
     let words_ink = fn() { if undoing.get() { theme().p.text } else { fill_ink() } }
     v
-    .focus_ring_theme(loc="libs/ui/src/controls/hold_button_node.mbt:93:6")
-    .row(.Is(true), loc="libs/ui/src/controls/hold_button_node.mbt:94:6")
-    .min_height(.Is(Some(height)), loc="libs/ui/src/controls/hold_button_node.mbt:95:6")
-    .padding(.Is((button_padx, 2.0, button_padx, 2.0)), loc="libs/ui/src/controls/hold_button_node.mbt:96:6")
-    .lines_up(.Is(Some(.Middle)), loc="libs/ui/src/controls/hold_button_node.mbt:97:6")
-    .radius(.Is(1.0e6), loc="libs/ui/src/controls/hold_button_node.mbt:98:6")
-    .clips(.Is(true), loc="libs/ui/src/controls/hold_button_node.mbt:99:6")
+    .focus_ring_theme(loc="ui/src/controls/hold_button_node.mbt:93:6")
+    .row(.Is(true), loc="ui/src/controls/hold_button_node.mbt:94:6")
+    .min_height(.Is(Some(height)), loc="ui/src/controls/hold_button_node.mbt:95:6")
+    .padding(.Is((button_padx, 2.0, button_padx, 2.0)), loc="ui/src/controls/hold_button_node.mbt:96:6")
+    .lines_up(.Is(Some(.Middle)), loc="ui/src/controls/hold_button_node.mbt:97:6")
+    .radius(.Is(1.0e6), loc="ui/src/controls/hold_button_node.mbt:98:6")
+    .clips(.Is(true), loc="ui/src/controls/hold_button_node.mbt:99:6")
     .ground(.By(fn() {
       let p = theme().p
       over(if undoing.get() { p.chip } else { alpha(fill_ink(), hold_button_ground) }, alpha(p.hover, hand.shown(v)))
-    }), loc="libs/ui/src/controls/hold_button_node.mbt:100:6")
-    .alpha(.By(fn() { seen.shown(v) }), loc="libs/ui/src/controls/hold_button_node.mbt:104:6")
+    }), loc="ui/src/controls/hold_button_node.mbt:100:6")
+    .alpha(.By(fn() { seen.shown(v) }), loc="ui/src/controls/hold_button_node.mbt:104:6")
     |> ignore
     let th = signals::untracked(theme)
-    let look : view::WordsLook = view::WordsLook::{ size: th.t.ui, weight: if th.touch { 600 } else { 500 }, line: th.t.ui_line, wrap: false, tracking: view::letters_own, balance: false, max_lines: 0 , tabular: Option::None, diagonal_fractions: false }
-    v.box(fn(s) { s.grow(.Is(1.0), loc="libs/ui/src/controls/hold_button_node.mbt:108:21") |> ignore }, loc="libs/ui/src/controls/hold_button_node.mbt:108:7") |> ignore
-    let said = v.box(fn(w) { w.words(.By(words), look=look, loc="libs/ui/src/controls/hold_button_node.mbt:109:32").ink(.By(words_ink), loc="libs/ui/src/controls/hold_button_node.mbt:109:56") |> ignore }, loc="libs/ui/src/controls/hold_button_node.mbt:109:18")
-    v.box(fn(s) { s.grow(.Is(1.0), loc="libs/ui/src/controls/hold_button_node.mbt:110:21") |> ignore }, loc="libs/ui/src/controls/hold_button_node.mbt:110:7") |> ignore
+    let look : view::WordsLook = view::WordsLook::{ size: th.t.ui, weight: if th.touch { 600 } else { 500 }, line: th.t.ui_line, wrap: false, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, tabular: Option::None }
+    v.box(fn(s) { s.grow(.Is(1.0), loc="ui/src/controls/hold_button_node.mbt:108:21") |> ignore }, loc="ui/src/controls/hold_button_node.mbt:108:7") |> ignore
+    let said = v.box(fn(w) { w.words(.By(words), look=look, loc="ui/src/controls/hold_button_node.mbt:109:32").ink(.By(words_ink), loc="ui/src/controls/hold_button_node.mbt:109:56") |> ignore }, loc="ui/src/controls/hold_button_node.mbt:109:18")
+    v.box(fn(s) { s.grow(.Is(1.0), loc="ui/src/controls/hold_button_node.mbt:110:21") |> ignore }, loc="ui/src/controls/hold_button_node.mbt:110:7") |> ignore
     // (the fill: over all of it, slid in from its start as far as the hold has come, what it holds slid back as far so it
     // stays where it is laid out: its edge the fill's, the words under it in the ground's ink; by its own width at the
     // moment drawn, nothing laid out again; made while it is held or draining)
     v.show(fn() { hold.holding() || hold.progress_on(v) > 0.0 }, at_once=true, fn(f) {
       f
-      .over(.Is(true), loc="libs/ui/src/controls/hold_button_node.mbt:116:8")
-      .clips(.Is(true), loc="libs/ui/src/controls/hold_button_node.mbt:117:8")
-      .ground(.By(fill_ink), loc="libs/ui/src/controls/hold_button_node.mbt:118:8")
-      .moved_by(fn(w, _h, at) { (-w * (1.0 - dmin(1.0, dmax(0.0, hold.at(at)))), 0.0) }, fn(_w, _h) { hold.end() }, loc="libs/ui/src/controls/hold_button_node.mbt:119:8")
+      .over(.Is(true), loc="ui/src/controls/hold_button_node.mbt:116:8")
+      .clips(.Is(true), loc="ui/src/controls/hold_button_node.mbt:117:8")
+      .ground(.By(fill_ink), loc="ui/src/controls/hold_button_node.mbt:118:8")
+      .moved_by(fn(w, _h, at) { (-w * (1.0 - dmin(1.0, dmax(0.0, hold.at(at)))), 0.0) }, fn(_w, _h) { hold.end() }, loc="ui/src/controls/hold_button_node.mbt:119:8")
       |> ignore
       f.box(fn(inner) {
         inner
-        .over(.Is(true), loc="libs/ui/src/controls/hold_button_node.mbt:123:10")
-        .row(.Is(true), loc="libs/ui/src/controls/hold_button_node.mbt:124:10")
-        .padding(.Is((button_padx, 2.0, button_padx, 2.0)), loc="libs/ui/src/controls/hold_button_node.mbt:125:10")
-        .lines_up(.Is(Some(.Middle)), loc="libs/ui/src/controls/hold_button_node.mbt:126:10")
-        .moved_by(fn(w, _h, at) { (w * (1.0 - dmin(1.0, dmax(0.0, hold.at(at)))), 0.0) }, fn(_w, _h) { hold.end() }, loc="libs/ui/src/controls/hold_button_node.mbt:127:10")
+        .over(.Is(true), loc="ui/src/controls/hold_button_node.mbt:123:10")
+        .row(.Is(true), loc="ui/src/controls/hold_button_node.mbt:124:10")
+        .padding(.Is((button_padx, 2.0, button_padx, 2.0)), loc="ui/src/controls/hold_button_node.mbt:125:10")
+        .lines_up(.Is(Some(.Middle)), loc="ui/src/controls/hold_button_node.mbt:126:10")
+        .moved_by(fn(w, _h, at) { (w * (1.0 - dmin(1.0, dmax(0.0, hold.at(at)))), 0.0) }, fn(_w, _h) { hold.end() }, loc="ui/src/controls/hold_button_node.mbt:127:10")
         |> ignore
-        inner.box(fn(s) { s.grow(.Is(1.0), loc="libs/ui/src/controls/hold_button_node.mbt:129:29") |> ignore }, loc="libs/ui/src/controls/hold_button_node.mbt:129:15") |> ignore
-        inner.box(fn(w) { w.words(.By(label), look=look, loc="libs/ui/src/controls/hold_button_node.mbt:130:29").ink(.By(ink_on_fill), loc="libs/ui/src/controls/hold_button_node.mbt:130:53") |> ignore }, loc="libs/ui/src/controls/hold_button_node.mbt:130:15") |> ignore
-        inner.box(fn(s) { s.grow(.Is(1.0), loc="libs/ui/src/controls/hold_button_node.mbt:131:29") |> ignore }, loc="libs/ui/src/controls/hold_button_node.mbt:131:15") |> ignore
-      }, loc="libs/ui/src/controls/hold_button_node.mbt:121:9")
+        inner.box(fn(s) { s.grow(.Is(1.0), loc="ui/src/controls/hold_button_node.mbt:129:29") |> ignore }, loc="ui/src/controls/hold_button_node.mbt:129:15") |> ignore
+        inner.box(fn(w) { w.words(.By(label), look=look, loc="ui/src/controls/hold_button_node.mbt:130:29").ink(.By(ink_on_fill), loc="ui/src/controls/hold_button_node.mbt:130:53") |> ignore }, loc="ui/src/controls/hold_button_node.mbt:130:15") |> ignore
+        inner.box(fn(s) { s.grow(.Is(1.0), loc="ui/src/controls/hold_button_node.mbt:131:29") |> ignore }, loc="ui/src/controls/hold_button_node.mbt:131:15") |> ignore
+      }, loc="ui/src/controls/hold_button_node.mbt:121:9")
       |> ignore
-    }, loc="libs/ui/src/controls/hold_button_node.mbt:114:7")
+    }, loc="ui/src/controls/hold_button_node.mbt:114:7")
     // (turned into its undo and back: its ground and its words together, in place)
     let m = motion::moves_for(v, words, spec=button_reshape)
     m.reshapes(v)
@@ -141,7 +141,7 @@ pub fn hold_button_node(parent : view::View, label : () -> String, confirm : () 
       Some(f) => f(m)
       Option::None => ()
     }
-  }, loc="libs/ui/src/controls/hold_button_node.mbt:52:3")
+  }, loc="ui/src/controls/hold_button_node.mbt:52:3")
 }
 
 ///|

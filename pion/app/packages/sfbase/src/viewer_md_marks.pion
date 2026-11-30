@@ -4,9 +4,9 @@
 // mbt2pion_commit: 1267d0a8269413bef5ec5b205246d12476296c16
 // toolchain_lock: db399b6d5cf7ba80aa72152a0a8203dac306fba9fbf259e8c86942ceb353bc26
 // source_commit: 6ef00a71b63a0221bab1d9b77220477597aca57e
-// api_map_sha256: none
-// recipes_sha256: 8b2f1dddf765244a1580de51236f5103213c13de9395b80839e1755c882f4295
-// abi-sha256: 86d693974717c962deb07cb53686356ee667b961d6b14236e243951f950a02b7
+// api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
+// recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
+// abi-sha256: 956b4d7b8ef02cbb05a1ea070aae0c44c148bab7e972b29b4f7d3c2eb3082ac5
 
 import "mbt_compat"
 import "settings"
@@ -147,7 +147,7 @@ fn md_chars(s : String, n : Int, last : Bool) -> String {
   if cs.length() <= n {
     s
   } else if last {
-    mbt_compat::str_from_char_array(({ let __mbt_sl_121 = cs; mbt_compat::array_slice_clamp(__mbt_sl_121, cs.length() - n, __mbt_sl_121.length()) }))
+    mbt_compat::str_from_char_array(({ let __mbt_sl_1450 = cs; mbt_compat::array_slice_clamp(__mbt_sl_1450, cs.length() - n, __mbt_sl_1450.length()) }))
   } else {
     mbt_compat::str_from_char_array(mbt_compat::array_slice_clamp(cs, 0, n))
   }
@@ -297,7 +297,7 @@ pub fn md_where_of(mark : String, from? : Int) -> Option[((Int, Int), Int, (Int,
   guard end < mbt_compat::utf16_len(mark) && pdf_mark_ints(mark, from, until=end) is Some(n) && n.length() == 5 && n[0] <= n[1] else {
     return Option::None
   }
-  Some(((n[0], n[1]), n[2], (n[3], n[4]), ({ let __mbt_sl_122 = mark; mbt_compat::utf16_slice(__mbt_sl_122, end + 1, mbt_compat::utf16_len(__mbt_sl_122)) })))
+  Some(((n[0], n[1]), n[2], (n[3], n[4]), ({ let __mbt_sl_1451 = mark; mbt_compat::utf16_slice(__mbt_sl_1451, end + 1, mbt_compat::utf16_len(__mbt_sl_1451)) })))
 }
 
 ///|
@@ -561,8 +561,8 @@ fn md_pick_bar_node(stage : view::View, vw : Viewer) -> Unit {
       ui::keeps_picked(b)
       .beside(p.ends_in, side=view::Side::Top, offset=md_pick_bar_over, piece=ui::picked_end_piece(p), while_seen=true)
       |> ignore
-      sf::pick_bar_node(b, items, loc="apps/mbui/src/sfbase/viewer_md_marks.mbt:559:7") |> ignore
-    }, loc="apps/mbui/src/sfbase/viewer_md_marks.mbt:555:11")
+      sf::pick_bar_node(b, items, loc="stillfail/src/sfbase/viewer_md_marks.mbt:559:7") |> ignore
+    }, loc="stillfail/src/sfbase/viewer_md_marks.mbt:555:11")
     |> ignore
-  }, loc="apps/mbui/src/sfbase/viewer_md_marks.mbt:526:8")
+  }, loc="stillfail/src/sfbase/viewer_md_marks.mbt:526:8")
 }

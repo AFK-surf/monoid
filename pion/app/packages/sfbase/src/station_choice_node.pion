@@ -4,9 +4,9 @@
 // mbt2pion_commit: 1267d0a8269413bef5ec5b205246d12476296c16
 // toolchain_lock: db399b6d5cf7ba80aa72152a0a8203dac306fba9fbf259e8c86942ceb353bc26
 // source_commit: 6ef00a71b63a0221bab1d9b77220477597aca57e
-// api_map_sha256: none
-// recipes_sha256: 8b2f1dddf765244a1580de51236f5103213c13de9395b80839e1755c882f4295
-// abi-sha256: 86d693974717c962deb07cb53686356ee667b961d6b14236e243951f950a02b7
+// api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
+// recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
+// abi-sha256: 956b4d7b8ef02cbb05a1ea070aae0c44c148bab7e972b29b4f7d3c2eb3082ac5
 
 import "mbt_compat"
 import "sf"
@@ -72,34 +72,34 @@ pub fn station_choice_node(parent : view::View, stations : () -> Array[StationCh
       } else {
         station_choice_box
       }
-    }, in_row=true, loc="apps/mbui/src/sfbase/station_choice_node.mbt:65:7")
+    }, in_row=true, loc="stillfail/src/sfbase/station_choice_node.mbt:65:7")
     if chooser {
       // (as wide as what it holds: the model's control beside it leaves out its parts first; a finger reaches it from
       // round it, as that one, press_reach)
-      b.shrink(.Is(0.0), loc="apps/mbui/src/sfbase/station_choice_node.mbt:81:11") |> ignore
+      b.shrink(.Is(0.0), loc="stillfail/src/sfbase/station_choice_node.mbt:81:11") |> ignore
     } else {
       // (shrinking to its words' least where the line is short: its name cut short, its mark and chevron whole)
-      b.shrink(.Is(1.0), loc="apps/mbui/src/sfbase/station_choice_node.mbt:84:11").min_width(.Is(Some(0.0)), loc="apps/mbui/src/sfbase/station_choice_node.mbt:84:27").min_height(.By(fn() { Some(if round { sf::button_height() } else { sf::theme().items.least }) }), loc="apps/mbui/src/sfbase/station_choice_node.mbt:84:52") |> ignore
+      b.shrink(.Is(1.0), loc="stillfail/src/sfbase/station_choice_node.mbt:84:11").min_width(.Is(Some(0.0)), loc="stillfail/src/sfbase/station_choice_node.mbt:84:27").min_height(.By(fn() { Some(if round { sf::button_height() } else { sf::theme().items.least }) }), loc="stillfail/src/sfbase/station_choice_node.mbt:84:52") |> ignore
     }
     if pressed {
       sf::hover_ground_node(b)
     }
     let ink = fn() { if chooser { sf::theme().p.text } else { sf::theme().p.muted } }
     // (its mark a small label's, as its pick's rows have it: station_mark_at_node)
-    station_mark_at_node(b, fn() { now().station }, fn() { now().emoji }, fn() { now().icon }, StationMarkAt::Chip, words=ink, loc="apps/mbui/src/sfbase/station_choice_node.mbt:91:7")
+    station_mark_at_node(b, fn() { now().station }, fn() { now().emoji }, fn() { now().icon }, StationMarkAt::Chip, words=ink, loc="stillfail/src/sfbase/station_choice_node.mbt:91:7")
     let name = sf::words_node(b, fn() { now().name }, fn() {
       if chooser {
         station_choice_chooser_words
       } else {
         station_choice_words
       }
-    }, loc="apps/mbui/src/sfbase/station_choice_node.mbt:92:18")
-    name.shrink(.Is(1.0), loc="apps/mbui/src/sfbase/station_choice_node.mbt:99:12").min_width(.Is(Some(0.0)), loc="apps/mbui/src/sfbase/station_choice_node.mbt:99:28") |> ignore
+    }, loc="stillfail/src/sfbase/station_choice_node.mbt:92:18")
+    name.shrink(.Is(1.0), loc="stillfail/src/sfbase/station_choice_node.mbt:99:12").min_width(.Is(Some(0.0)), loc="stillfail/src/sfbase/station_choice_node.mbt:99:28") |> ignore
     if chooser {
-      sf::style_node(name, fn() { station_choice_name_most }, loc="apps/mbui/src/sfbase/station_choice_node.mbt:101:9")
+      sf::style_node(name, fn() { station_choice_name_most }, loc="stillfail/src/sfbase/station_choice_node.mbt:101:9")
     }
     if pressed {
-      sf::icon_node(b, "chevron-down", station_choice_chevron, .By(fn() { sf::theme().p.muted }), loc="apps/mbui/src/sfbase/station_choice_node.mbt:104:9") |> ignore
+      sf::icon_node(b, "chevron-down", station_choice_chevron, .By(fn() { sf::theme().p.muted }), loc="stillfail/src/sfbase/station_choice_node.mbt:104:9") |> ignore
     }
   }, loc=loc)
 }

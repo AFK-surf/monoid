@@ -5,8 +5,8 @@
 // toolchain_lock: db399b6d5cf7ba80aa72152a0a8203dac306fba9fbf259e8c86942ceb353bc26
 // source_commit: 6ef00a71b63a0221bab1d9b77220477597aca57e
 // api_map_sha256: none
-// recipes_sha256: 8b2f1dddf765244a1580de51236f5103213c13de9395b80839e1755c882f4295
-// abi-sha256: ffc0c2fb113a9c8d2419f5c98adf76aee31a49d037d24f931516fe8b39683012
+// recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
+// abi-sha256: 017c497e9cbb436c37052dc9691700691f1556d4a495ffdc51400e42a5fdf913
 
 import "headless"
 import "view"
@@ -27,11 +27,11 @@ pub fn bar_meter_button_node(parent : view::View, label : () -> String, press : 
   // changes)
   headless::button(made_for=loc, parent, label, press, value=value, range=fn() { Some((0.0, part(), 100.0)) }, fn(v, _) {
     v
-    .width(.By(fn() { Some(theme().bars.key) }), loc="libs/ui/src/controls/bar_meter_button_node.mbt:26:6")
-    .height(.By(fn() { Some(theme().bars.key) }), loc="libs/ui/src/controls/bar_meter_button_node.mbt:27:6")
-    .lines_up(.Is(Some(.Middle)), loc="libs/ui/src/controls/bar_meter_button_node.mbt:28:6")
-    .lies_along(.Is(.Middle), loc="libs/ui/src/controls/bar_meter_button_node.mbt:29:6")
+    .width(.By(fn() { Some(theme().bars.key) }), loc="ui/src/controls/bar_meter_button_node.mbt:26:6")
+    .height(.By(fn() { Some(theme().bars.key) }), loc="ui/src/controls/bar_meter_button_node.mbt:27:6")
+    .lines_up(.Is(Some(.Middle)), loc="ui/src/controls/bar_meter_button_node.mbt:28:6")
+    .lies_along(.Is(.Middle), loc="ui/src/controls/bar_meter_button_node.mbt:29:6")
     |> ignore
-    progress_ring_node(v, ring, fn() { part() / 100.0 }, color, loc="libs/ui/src/controls/bar_meter_button_node.mbt:31:5") |> ignore
-  }, loc="libs/ui/src/controls/bar_meter_button_node.mbt:24:3")
+    progress_ring_node(v, ring, fn() { part() / 100.0 }, color, loc="ui/src/controls/bar_meter_button_node.mbt:31:5") |> ignore
+  }, loc="ui/src/controls/bar_meter_button_node.mbt:24:3")
 }

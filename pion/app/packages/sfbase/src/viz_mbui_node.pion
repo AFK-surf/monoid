@@ -4,9 +4,9 @@
 // mbt2pion_commit: 1267d0a8269413bef5ec5b205246d12476296c16
 // toolchain_lock: db399b6d5cf7ba80aa72152a0a8203dac306fba9fbf259e8c86942ceb353bc26
 // source_commit: 6ef00a71b63a0221bab1d9b77220477597aca57e
-// api_map_sha256: none
-// recipes_sha256: 8b2f1dddf765244a1580de51236f5103213c13de9395b80839e1755c882f4295
-// abi-sha256: 86d693974717c962deb07cb53686356ee667b961d6b14236e243951f950a02b7
+// api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
+// recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
+// abi-sha256: 956b4d7b8ef02cbb05a1ea070aae0c44c148bab7e972b29b4f7d3c2eb3082ac5
 
 import "mbt_compat"
 import "sf"
@@ -308,7 +308,7 @@ fn viz_good() -> ui::TextStyle {
 
 ///|
 fn viz_parse_num(s : String, fallback : Double) -> Double {
-  match (match mbt_compat::mbt_json_parse(mbt_compat::str_to_owned(s.trim())) { Ok(__mbt_ok_17) => Some(__mbt_ok_17), Err(_) => None }) {
+  match (match mbt_compat::mbt_json_parse(mbt_compat::str_to_owned(s.trim())) { Ok(__mbt_ok_19) => Some(__mbt_ok_19), Err(_) => None }) {
     Some(mbt_compat::MbtJson::Number(n, _)) => n
     _ => fallback
   }
@@ -429,7 +429,7 @@ pub fn viz_mbui_parse(name : String, raw : String) -> Option[VizMbuiWidget] {
   if !is_mbui_viz(name) && !mbt_compat::str_has_prefix(trimmed, "{") {
     return Option::None
   }
-  let parsed : mbt_compat::MbtJson = match mbt_compat::mbt_json_parse(raw) { Ok(__mbt_ok_18) => __mbt_ok_18, Err(_) => return Option::None }
+  let parsed : mbt_compat::MbtJson = match mbt_compat::mbt_json_parse(raw) { Ok(__mbt_ok_20) => __mbt_ok_20, Err(_) => return Option::None }
   match parsed {
     mbt_compat::MbtJson::Object(obj) => {
       let is_widget = is_mbui_viz(name) ||
@@ -546,7 +546,7 @@ fn viz_sync_state_to_wasm(store : VizMbuiStore, inst : VizWasmInstance) -> Unit 
 
 ///|
 fn viz_apply_wasm_json_output(store : VizMbuiStore, hears : Option[VizHears], json_str : String) -> Unit {
-  let parsed : mbt_compat::MbtJson = match mbt_compat::mbt_json_parse(json_str) { Ok(__mbt_ok_19) => __mbt_ok_19, Err(_) => return }
+  let parsed : mbt_compat::MbtJson = match mbt_compat::mbt_json_parse(json_str) { Ok(__mbt_ok_21) => __mbt_ok_21, Err(_) => return }
   match parsed {
     mbt_compat::MbtJson::Object(obj) => {
       match mbt_compat::ordered_map_get_mapkey(obj, "title") {
@@ -627,7 +627,7 @@ fn viz_sync_from_wasm(store : VizMbuiStore, inst : VizWasmInstance, ret_vals : A
       Ok(st_ret) =>
       match viz_wasm_extract_string(inst, st_ret) {
         Ok(Some(st_str)) => {
-          let parsed : mbt_compat::MbtJson = match mbt_compat::mbt_json_parse(st_str) { Ok(__mbt_ok_20) => __mbt_ok_20, Err(_) => mbt_compat::MbtJson::null() }
+          let parsed : mbt_compat::MbtJson = match mbt_compat::mbt_json_parse(st_str) { Ok(__mbt_ok_22) => __mbt_ok_22, Err(_) => mbt_compat::MbtJson::null() }
           match parsed {
             mbt_compat::MbtJson::Object(m) =>
             { { let __mbt_mit_643 = mbt_compat::ordered_map_iter_lazy(m); while true { match (__mbt_mit_643.next)() { Some((k, v)) => {
@@ -1507,17 +1507,17 @@ fn viz_render_node(parent : view::View, store : VizMbuiStore, hears : VizHears, 
     mbt_compat::MbtJson::String(s) =>
     parent.box(fn(w) {
       let st = if in_row_grow { ui::style(w=sf::grow, min_w=viz_zero_len) } else { ui::style() }
-      sf::style_node(w, fn() { st }, in_row=in_row, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:1593:9")
-      sf::read_words_node(w, fn() { viz_interp(store, s) }, fn() { sf::body }, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:1594:9") |> ignore
-    }, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:1591:14")
+      sf::style_node(w, fn() { st }, in_row=in_row, loc="stillfail/src/sfbase/viz_mbui_node.mbt:1593:9")
+      sf::read_words_node(w, fn() { viz_interp(store, s) }, fn() { sf::body }, loc="stillfail/src/sfbase/viz_mbui_node.mbt:1594:9") |> ignore
+    }, loc="stillfail/src/sfbase/viz_mbui_node.mbt:1591:14")
     |> ignore
     mbt_compat::MbtJson::Array(items) =>
     parent.box(fn(col) {
-      sf::style_node(col, fn() { viz_col_s2 }, in_row=in_row, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:1599:9")
+      sf::style_node(col, fn() { viz_col_s2 }, in_row=in_row, loc="stillfail/src/sfbase/viz_mbui_node.mbt:1599:9")
       for let mut i = 0; i < items.length(); i = i + 1 {
         viz_render_node(col, store, hears, items[i], path + "/a\{i}", depth + 1, in_card=in_card)
       }
-    }, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:1598:14")
+    }, loc="stillfail/src/sfbase/viz_mbui_node.mbt:1598:14")
     |> ignore
     mbt_compat::MbtJson::Object(obj) => {
       if mbt_compat::ordered_map_contains_mapkey(obj, "when") || mbt_compat::ordered_map_contains_mapkey(obj, "if") {
@@ -1532,9 +1532,9 @@ fn viz_render_node(parent : view::View, store : VizMbuiStore, hears : VizHears, 
           }
         }, None => break } } }
         parent.show(fn() { viz_eval_cond(store, cond_json) }, fn(s) {
-          sf::style_node(s, fn() { ui::style(w=.Full) }, in_row=in_row, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:1620:13")
+          sf::style_node(s, fn() { ui::style(w=.Full) }, in_row=in_row, loc="stillfail/src/sfbase/viz_mbui_node.mbt:1620:13")
           viz_render_node(s, store, hears, mbt_compat::MbtJson::object(stripped), path + "/w", depth + 1, in_row_grow=in_row_grow, in_card=in_card)
-        }, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:1617:16")
+        }, loc="stillfail/src/sfbase/viz_mbui_node.mbt:1617:16")
         return
       }
       let kind = sf::lower(viz_json_str(obj, "type", viz_json_str(obj, "kind", if mbt_compat::ordered_map_contains_mapkey(obj, "chart") { "chart" } else { "col" })))
@@ -1547,23 +1547,23 @@ fn viz_render_node(parent : view::View, store : VizMbuiStore, hears : VizHears, 
           let children = viz_children_of(obj)
           let gap = viz_json_num(obj, "gap", 8.0)
           parent.show(fn() { viz_eval_cond(store, cond_json) }, fn(s) {
-            sf::style_node(s, fn() { ui::style(w=.Full, gap=sf::room_of(gap)) }, in_row=in_row, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:1644:15")
+            sf::style_node(s, fn() { ui::style(w=.Full, gap=sf::room_of(gap)) }, in_row=in_row, loc="stillfail/src/sfbase/viz_mbui_node.mbt:1644:15")
             s.each(at_once=true, fn() { mbt_compat::arr_mapi(children, fn(i, c) { (i, c) }) }, fn(p) { p.0 }, fn(slot, p) {
               let (i, child) = p.untracked()
               viz_render_node(slot, store, hears, child, path + "/s\{i}", depth + 1, in_card=in_card)
-            }, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:1645:17")
-          }, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:1641:18")
+            }, loc="stillfail/src/sfbase/viz_mbui_node.mbt:1645:17")
+          }, loc="stillfail/src/sfbase/viz_mbui_node.mbt:1641:18")
         }
         "col" | "column" | "widget" | "stack" | "vstack" => {
           let gap = viz_json_num(obj, "gap", 10.0)
           let align = viz_align_of(viz_json_str(obj, "align", "stretch"))
           let children = viz_children_of(obj)
           parent.box(fn(col) {
-            sf::style_node(col, fn() { ui::style(w=.Full, gap=sf::room_of(gap), align=align) }, in_row=in_row, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:1662:13")
+            sf::style_node(col, fn() { ui::style(w=.Full, gap=sf::room_of(gap), align=align) }, in_row=in_row, loc="stillfail/src/sfbase/viz_mbui_node.mbt:1662:13")
             for let mut i = 0; i < children.length(); i = i + 1 {
               viz_render_node(col, store, hears, children[i], path + "/c\{i}", depth + 1, in_card=in_card)
             }
-          }, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:1661:18")
+          }, loc="stillfail/src/sfbase/viz_mbui_node.mbt:1661:18")
           |> ignore
         }
         "row" | "controls" | "hstack" => {
@@ -1578,14 +1578,14 @@ fn viz_render_node(parent : view::View, store : VizMbuiStore, hears : VizHears, 
           let row_w : ui::Len = if in_row { .Hug } else { .Full }
           parent.box(fn(r) {
             if wrap {
-              r.wraps(.Is(Some(gap)), loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:1685:17") |> ignore
+              r.wraps(.Is(Some(gap)), loc="stillfail/src/sfbase/viz_mbui_node.mbt:1685:17") |> ignore
             }
-            sf::style_node(r, fn() { ui::style(row=true, w=row_w, gap=sf::room_of(gap), align=align, justify=justify) }, in_row=in_row, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:1687:13")
+            sf::style_node(r, fn() { ui::style(row=true, w=row_w, gap=sf::room_of(gap), align=align, justify=justify) }, in_row=in_row, loc="stillfail/src/sfbase/viz_mbui_node.mbt:1687:13")
             for let mut i = 0; i < children.length(); i = i + 1 {
               let grow_text = !wrap && i == last_text && justify == .JStart
               viz_render_node(r, store, hears, children[i], path + "/r\{i}", depth + 1, in_row=true, in_row_grow=grow_text, in_card=in_card)
             }
-          }, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:1683:18")
+          }, loc="stillfail/src/sfbase/viz_mbui_node.mbt:1683:18")
           |> ignore
         }
         "grid" => {
@@ -1593,27 +1593,27 @@ fn viz_render_node(parent : view::View, store : VizMbuiStore, hears : VizHears, 
           let gap = viz_json_num(obj, "gap", 10.0)
           let children = viz_children_of(obj)
           parent.box(fn(grid_col) {
-            sf::style_node(grid_col, fn() { ui::style(w=.Full, gap=sf::room_of(gap)) }, in_row=in_row, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:1714:13")
+            sf::style_node(grid_col, fn() { ui::style(w=.Full, gap=sf::room_of(gap)) }, in_row=in_row, loc="stillfail/src/sfbase/viz_mbui_node.mbt:1714:13")
             let mut idx = 0
             while idx < children.length() {
               let row_start = idx
               let row_end = if idx + cols < children.length() { idx + cols } else { children.length() }
               grid_col.box(fn(r) {
-                sf::style_node(r, fn() { ui::style(row=true, w=.Full, gap=sf::room_of(gap), align=.AStretch) }, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:1720:17")
+                sf::style_node(r, fn() { ui::style(row=true, w=.Full, gap=sf::room_of(gap), align=.AStretch) }, loc="stillfail/src/sfbase/viz_mbui_node.mbt:1720:17")
                 for let mut c_idx = row_start; c_idx < row_end; c_idx = c_idx + 1 {
                   let child = children[c_idx]
                   let ci = c_idx
                   r.box(fn(cell) {
-                    sf::style_node(cell, fn() { ui::style(w=sf::grow, min_w=viz_zero_len) }, in_row=true, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:1725:21")
+                    sf::style_node(cell, fn() { ui::style(w=sf::grow, min_w=viz_zero_len) }, in_row=true, loc="stillfail/src/sfbase/viz_mbui_node.mbt:1725:21")
                     viz_render_node(cell, store, hears, child, path + "/g\{ci}", depth + 1, in_card=in_card)
-                  }, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:1724:21")
+                  }, loc="stillfail/src/sfbase/viz_mbui_node.mbt:1724:21")
                   |> ignore
                 }
-              }, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:1719:24")
+              }, loc="stillfail/src/sfbase/viz_mbui_node.mbt:1719:24")
               |> ignore
               idx = row_end
             }
-          }, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:1713:18")
+          }, loc="stillfail/src/sfbase/viz_mbui_node.mbt:1713:18")
           |> ignore
         }
         "card" => {
@@ -1624,40 +1624,40 @@ fn viz_render_node(parent : view::View, store : VizMbuiStore, hears : VizHears, 
           let children = viz_children_of(obj)
           let card_style = if in_card { viz_inner_card_box } else { viz_card_box }
           parent.box(fn(card) {
-            sf::style_node(card, fn() { card_style }, in_row=in_row, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:1745:13")
+            sf::style_node(card, fn() { card_style }, in_row=in_row, loc="stillfail/src/sfbase/viz_mbui_node.mbt:1745:13")
             if title != "" || subtitle != "" || badge != "" {
               card.box(fn(head) {
-                sf::style_node(head, fn() { viz_row_between_start_s2 }, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:1748:17")
+                sf::style_node(head, fn() { viz_row_between_start_s2 }, loc="stillfail/src/sfbase/viz_mbui_node.mbt:1748:17")
                 head.box(fn(titles) {
-                  sf::style_node(titles, fn() { viz_col_s0_5.then(ui::style(w=sf::grow, min_w=viz_zero_len)) }, in_row=true, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:1750:19")
+                  sf::style_node(titles, fn() { viz_col_s0_5.then(ui::style(w=sf::grow, min_w=viz_zero_len)) }, in_row=true, loc="stillfail/src/sfbase/viz_mbui_node.mbt:1750:19")
                   if title != "" {
                     titles.box(fn(w) {
-                      sf::read_words_node(w, fn() { viz_interp(store, title) }, fn() { sf::card_title }, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:1753:23") |> ignore
-                    }, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:1752:28")
+                      sf::read_words_node(w, fn() { viz_interp(store, title) }, fn() { sf::card_title }, loc="stillfail/src/sfbase/viz_mbui_node.mbt:1753:23") |> ignore
+                    }, loc="stillfail/src/sfbase/viz_mbui_node.mbt:1752:28")
                     |> ignore
                   }
                   if subtitle != "" {
                     titles.box(fn(w) {
-                      sf::read_words_node(w, fn() { viz_interp(store, subtitle) }, fn() { sf::caption }, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:1759:23") |> ignore
-                    }, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:1758:28")
+                      sf::read_words_node(w, fn() { viz_interp(store, subtitle) }, fn() { sf::caption }, loc="stillfail/src/sfbase/viz_mbui_node.mbt:1759:23") |> ignore
+                    }, loc="stillfail/src/sfbase/viz_mbui_node.mbt:1758:28")
                     |> ignore
                   }
-                }, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:1749:22")
+                }, loc="stillfail/src/sfbase/viz_mbui_node.mbt:1749:22")
                 |> ignore
                 if badge != "" {
                   head.box(fn(pr) {
-                    sf::style_node(pr, fn() { viz_row_first_line }, in_row=true, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:1767:21")
-                    sf::pill_node(pr, fn() { viz_interp(store, badge) }, tone=viz_pill_tone(badge_tone), read=true, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:1768:21") |> ignore
-                  }, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:1766:24")
+                    sf::style_node(pr, fn() { viz_row_first_line }, in_row=true, loc="stillfail/src/sfbase/viz_mbui_node.mbt:1767:21")
+                    sf::pill_node(pr, fn() { viz_interp(store, badge) }, tone=viz_pill_tone(badge_tone), read=true, loc="stillfail/src/sfbase/viz_mbui_node.mbt:1768:21") |> ignore
+                  }, loc="stillfail/src/sfbase/viz_mbui_node.mbt:1766:24")
                   |> ignore
                 }
-              }, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:1747:20")
+              }, loc="stillfail/src/sfbase/viz_mbui_node.mbt:1747:20")
               |> ignore
             }
             for let mut i = 0; i < children.length(); i = i + 1 {
               viz_render_node(card, store, hears, children[i], path + "/cd\{i}", depth + 1, in_card=true)
             }
-          }, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:1744:18")
+          }, loc="stillfail/src/sfbase/viz_mbui_node.mbt:1744:18")
           |> ignore
         }
         "stat" | "metric" | "kpi" => {
@@ -1669,28 +1669,28 @@ fn viz_render_node(parent : view::View, store : VizMbuiStore, hears : VizHears, 
           let spark = viz_json_num_arr(obj, "spark")
           let stat_style = if in_card { viz_inner_stat_box } else { viz_stat_box }
           parent.box(fn(card) {
-            sf::style_node(card, fn() { stat_style }, in_row=in_row, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:1790:13")
+            sf::style_node(card, fn() { stat_style }, in_row=in_row, loc="stillfail/src/sfbase/viz_mbui_node.mbt:1790:13")
             if label != "" {
               card.box(fn(w) {
-                sf::read_words_node(w, fn() { viz_interp(store, label) }, fn() { sf::caption }, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:1793:17") |> ignore
-              }, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:1792:20")
+                sf::read_words_node(w, fn() { viz_interp(store, label) }, fn() { sf::caption }, loc="stillfail/src/sfbase/viz_mbui_node.mbt:1793:17") |> ignore
+              }, loc="stillfail/src/sfbase/viz_mbui_node.mbt:1792:20")
               |> ignore
             }
             card.box(fn(val_row) {
-              sf::style_node(val_row, fn() { viz_row_end_s1 }, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:1798:15")
+              sf::style_node(val_row, fn() { viz_row_end_s1 }, loc="stillfail/src/sfbase/viz_mbui_node.mbt:1798:15")
               val_row.box(fn(w) {
-                sf::style_node(w, fn() { ui::style() }, in_row=true, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:1800:17")
-                sf::read_words_node(w, fn() { viz_interp(store, val_raw) }, fn() { viz_stat_val }, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:1801:17") |> ignore
-              }, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:1799:23")
+                sf::style_node(w, fn() { ui::style() }, in_row=true, loc="stillfail/src/sfbase/viz_mbui_node.mbt:1800:17")
+                sf::read_words_node(w, fn() { viz_interp(store, val_raw) }, fn() { viz_stat_val }, loc="stillfail/src/sfbase/viz_mbui_node.mbt:1801:17") |> ignore
+              }, loc="stillfail/src/sfbase/viz_mbui_node.mbt:1799:23")
               |> ignore
               if unit != "" {
                 val_row.box(fn(w) {
-                  sf::style_node(w, fn() { ui::style() }, in_row=true, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:1806:19")
-                  sf::read_words_node(w, fn() { viz_interp(store, unit) }, fn() { viz_stat_unit }, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:1807:19") |> ignore
-                }, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:1805:25")
+                  sf::style_node(w, fn() { ui::style() }, in_row=true, loc="stillfail/src/sfbase/viz_mbui_node.mbt:1806:19")
+                  sf::read_words_node(w, fn() { viz_interp(store, unit) }, fn() { viz_stat_unit }, loc="stillfail/src/sfbase/viz_mbui_node.mbt:1807:19") |> ignore
+                }, loc="stillfail/src/sfbase/viz_mbui_node.mbt:1805:25")
                 |> ignore
               }
-            }, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:1797:18")
+            }, loc="stillfail/src/sfbase/viz_mbui_node.mbt:1797:18")
             |> ignore
             if delta != "" || spark.length() >= 2 {
               let tone_l = sf::lower(tone)
@@ -1703,39 +1703,39 @@ fn viz_render_node(parent : view::View, store : VizMbuiStore, hears : VizHears, 
                 }
               }
               card.box(fn(foot_row) {
-                sf::style_node(foot_row, fn() { viz_row_between_s2 }, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:1824:17")
+                sf::style_node(foot_row, fn() { viz_row_between_s2 }, loc="stillfail/src/sfbase/viz_mbui_node.mbt:1824:17")
                 if delta != "" {
                   foot_row.box(fn(w) {
-                    sf::style_node(w, fn() { ui::style() }, in_row=true, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:1827:21")
-                    sf::read_words_node(w, fn() { viz_interp(store, delta) }, delta_style, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:1828:21") |> ignore
-                  }, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:1826:28")
+                    sf::style_node(w, fn() { ui::style() }, in_row=true, loc="stillfail/src/sfbase/viz_mbui_node.mbt:1827:21")
+                    sf::read_words_node(w, fn() { viz_interp(store, delta) }, delta_style, loc="stillfail/src/sfbase/viz_mbui_node.mbt:1828:21") |> ignore
+                  }, loc="stillfail/src/sfbase/viz_mbui_node.mbt:1826:28")
                   |> ignore
                 }
                 if spark.length() >= 2 {
                   viz_spark_node(foot_row, path + "/spark", fn() { spark }, tone, 36.0, 16.0, in_row=true)
                 }
-              }, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:1823:20")
+              }, loc="stillfail/src/sfbase/viz_mbui_node.mbt:1823:20")
               |> ignore
             }
-          }, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:1789:18")
+          }, loc="stillfail/src/sfbase/viz_mbui_node.mbt:1789:18")
           |> ignore
         }
         "text" | "p" | "h1" | "h2" | "h3" | "label" => {
           let raw = viz_json_str(obj, "text", viz_json_str(obj, "value", viz_json_str(obj, "label", "")))
           let box_st = if in_row_grow { ui::style(w=sf::grow, min_w=viz_zero_len) } else { ui::style() }
           parent.box(fn(w) {
-            sf::style_node(w, fn() { box_st }, in_row=in_row, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:1845:13")
-            sf::read_words_node(w, fn() { viz_interp(store, raw) }, fn() { viz_text_style_of(obj) }, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:1846:13") |> ignore
-          }, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:1844:18")
+            sf::style_node(w, fn() { box_st }, in_row=in_row, loc="stillfail/src/sfbase/viz_mbui_node.mbt:1845:13")
+            sf::read_words_node(w, fn() { viz_interp(store, raw) }, fn() { viz_text_style_of(obj) }, loc="stillfail/src/sfbase/viz_mbui_node.mbt:1846:13") |> ignore
+          }, loc="stillfail/src/sfbase/viz_mbui_node.mbt:1844:18")
           |> ignore
         }
         "badge" | "pill" => {
           let raw = viz_json_str(obj, "text", viz_json_str(obj, "label", ""))
           let tone = viz_pill_tone(viz_json_str(obj, "tone", viz_json_str(obj, "color", "")))
           parent.box(fn(pr) {
-            sf::style_node(pr, fn() { if in_row { viz_row_first_line } else { viz_row_s1_5 } }, in_row=in_row, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:1854:13")
-            sf::pill_node(pr, fn() { viz_interp(store, raw) }, tone=tone, read=true, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:1855:13") |> ignore
-          }, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:1853:18")
+            sf::style_node(pr, fn() { if in_row { viz_row_first_line } else { viz_row_s1_5 } }, in_row=in_row, loc="stillfail/src/sfbase/viz_mbui_node.mbt:1854:13")
+            sf::pill_node(pr, fn() { viz_interp(store, raw) }, tone=tone, read=true, loc="stillfail/src/sfbase/viz_mbui_node.mbt:1855:13") |> ignore
+          }, loc="stillfail/src/sfbase/viz_mbui_node.mbt:1853:18")
           |> ignore
         }
         "dot" | "status" => {
@@ -1743,22 +1743,22 @@ fn viz_render_node(parent : view::View, store : VizMbuiStore, hears : VizHears, 
           let tone = viz_json_str(obj, "tone", viz_json_str(obj, "color", "green"))
           let dot_idx = 0
           parent.box(fn(r) {
-            sf::style_node(r, fn() { viz_row_s1_5 }, in_row=in_row, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:1864:13")
+            sf::style_node(r, fn() { viz_row_s1_5 }, in_row=in_row, loc="stillfail/src/sfbase/viz_mbui_node.mbt:1864:13")
             r.box(fn(dot) {
               sf::style_node(dot, fn() {
                 let dc = viz_tone_color(tone, dot_idx)
                 ui::style(w=viz_dot_len, h=viz_dot_len, radius=.Full, bg=.Data(dc))
-              }, in_row=true, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:1866:15")
-            }, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:1865:15")
+              }, in_row=true, loc="stillfail/src/sfbase/viz_mbui_node.mbt:1866:15")
+            }, loc="stillfail/src/sfbase/viz_mbui_node.mbt:1865:15")
             |> ignore
             if raw != "" {
               r.box(fn(w) {
-                sf::style_node(w, fn() { ui::style() }, in_row=true, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:1878:17")
-                sf::read_words_node(w, fn() { viz_interp(store, raw) }, fn() { sf::body }, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:1879:17") |> ignore
-              }, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:1877:17")
+                sf::style_node(w, fn() { ui::style() }, in_row=true, loc="stillfail/src/sfbase/viz_mbui_node.mbt:1878:17")
+                sf::read_words_node(w, fn() { viz_interp(store, raw) }, fn() { sf::body }, loc="stillfail/src/sfbase/viz_mbui_node.mbt:1879:17") |> ignore
+              }, loc="stillfail/src/sfbase/viz_mbui_node.mbt:1877:17")
               |> ignore
             }
-          }, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:1863:18")
+          }, loc="stillfail/src/sfbase/viz_mbui_node.mbt:1863:18")
           |> ignore
         }
         "callout" | "alert" | "banner" => {
@@ -1775,39 +1775,39 @@ fn viz_render_node(parent : view::View, store : VizMbuiStore, hears : VizHears, 
           }
           let box_style = if in_card { viz_inner_card_box } else { viz_card_box }
           parent.box(fn(b) {
-            sf::style_node(b, fn() { box_style }, in_row=in_row, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:1900:13")
+            sf::style_node(b, fn() { box_style }, in_row=in_row, loc="stillfail/src/sfbase/viz_mbui_node.mbt:1900:13")
             if title != "" {
               b.box(fn(w) {
-                sf::read_words_node(w, fn() { viz_interp(store, title) }, title_style, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:1903:17") |> ignore
-              }, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:1902:17")
+                sf::read_words_node(w, fn() { viz_interp(store, title) }, title_style, loc="stillfail/src/sfbase/viz_mbui_node.mbt:1903:17") |> ignore
+              }, loc="stillfail/src/sfbase/viz_mbui_node.mbt:1902:17")
               |> ignore
             }
             if text != "" {
               b.box(fn(w) {
-                sf::read_words_node(w, fn() { viz_interp(store, text) }, fn() { sf::body }, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:1909:17") |> ignore
-              }, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:1908:17")
+                sf::read_words_node(w, fn() { viz_interp(store, text) }, fn() { sf::body }, loc="stillfail/src/sfbase/viz_mbui_node.mbt:1909:17") |> ignore
+              }, loc="stillfail/src/sfbase/viz_mbui_node.mbt:1908:17")
               |> ignore
             }
-          }, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:1899:18")
+          }, loc="stillfail/src/sfbase/viz_mbui_node.mbt:1899:18")
           |> ignore
         }
         "code" | "pre" => {
           let text = viz_json_str(obj, "text", viz_json_str(obj, "code", ""))
           let box_style = if in_card { viz_inner_code_box } else { viz_code_box }
           parent.box(fn(b) {
-            sf::style_node(b, fn() { box_style }, in_row=in_row, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:1920:13")
+            sf::style_node(b, fn() { box_style }, in_row=in_row, loc="stillfail/src/sfbase/viz_mbui_node.mbt:1920:13")
             b.box(fn(w) {
               ui::words_shaped(w, fn() { ui::WordsShape::Code(b.id()) }) |> ignore
-              sf::read_words_node(w, fn() { viz_interp(store, text) }, fn() { sf::code }, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:1923:15") |> ignore
-            }, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:1921:15")
+              sf::read_words_node(w, fn() { viz_interp(store, text) }, fn() { sf::code }, loc="stillfail/src/sfbase/viz_mbui_node.mbt:1923:15") |> ignore
+            }, loc="stillfail/src/sfbase/viz_mbui_node.mbt:1921:15")
             |> ignore
-          }, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:1919:18")
+          }, loc="stillfail/src/sfbase/viz_mbui_node.mbt:1919:18")
           |> ignore
         }
         "kv" | "descriptions" => {
           let items = viz_json_arr(obj, "items")
           parent.box(fn(col) {
-            sf::style_node(col, fn() { viz_col_s1 }, in_row=in_row, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:1932:13")
+            sf::style_node(col, fn() { viz_col_s1 }, in_row=in_row, loc="stillfail/src/sfbase/viz_mbui_node.mbt:1932:13")
             for item in items {
               match item {
                 mbt_compat::MbtJson::Object(iobj) => {
@@ -1817,35 +1817,35 @@ fn viz_render_node(parent : view::View, store : VizMbuiStore, hears : VizHears, 
                   let tone = viz_json_str(iobj, "tone", "")
                   let is_mono = viz_json_bool(iobj, "mono", false)
                   col.box(fn(r) {
-                    sf::style_node(r, fn() { viz_row_between_start_s2 }, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:1942:21")
+                    sf::style_node(r, fn() { viz_row_between_start_s2 }, loc="stillfail/src/sfbase/viz_mbui_node.mbt:1942:21")
                     r.box(fn(w) {
-                      sf::style_node(w, fn() { ui::style() }, in_row=true, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:1944:23")
-                      sf::read_words_node(w, fn() { viz_interp(store, k) }, fn() { sf::caption }, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:1945:23") |> ignore
-                    }, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:1943:23")
+                      sf::style_node(w, fn() { ui::style() }, in_row=true, loc="stillfail/src/sfbase/viz_mbui_node.mbt:1944:23")
+                      sf::read_words_node(w, fn() { viz_interp(store, k) }, fn() { sf::caption }, loc="stillfail/src/sfbase/viz_mbui_node.mbt:1945:23") |> ignore
+                    }, loc="stillfail/src/sfbase/viz_mbui_node.mbt:1943:23")
                     |> ignore
                     if badge != "" {
                       r.box(fn(pr) {
-                        sf::style_node(pr, fn() { viz_row_first_line }, in_row=true, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:1950:25")
-                        sf::pill_node(pr, fn() { viz_interp(store, badge) }, tone=viz_pill_tone(tone), read=true, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:1951:25") |> ignore
-                      }, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:1949:25")
+                        sf::style_node(pr, fn() { viz_row_first_line }, in_row=true, loc="stillfail/src/sfbase/viz_mbui_node.mbt:1950:25")
+                        sf::pill_node(pr, fn() { viz_interp(store, badge) }, tone=viz_pill_tone(tone), read=true, loc="stillfail/src/sfbase/viz_mbui_node.mbt:1951:25") |> ignore
+                      }, loc="stillfail/src/sfbase/viz_mbui_node.mbt:1949:25")
                       |> ignore
                     } else {
                       r.box(fn(w) {
-                        sf::style_node(w, fn() { ui::style() }, in_row=true, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:1956:25")
+                        sf::style_node(w, fn() { ui::style() }, in_row=true, loc="stillfail/src/sfbase/viz_mbui_node.mbt:1956:25")
                         sf::read_words_node(w, fn() { viz_interp(store, v) }, fn() {
                           if is_mono { sf::code } else { viz_text_style_of(iobj) }
-                        }, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:1957:25")
+                        }, loc="stillfail/src/sfbase/viz_mbui_node.mbt:1957:25")
                         |> ignore
-                      }, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:1955:25")
+                      }, loc="stillfail/src/sfbase/viz_mbui_node.mbt:1955:25")
                       |> ignore
                     }
-                  }, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:1941:23")
+                  }, loc="stillfail/src/sfbase/viz_mbui_node.mbt:1941:23")
                   |> ignore
                 }
                 _ => ()
               }
             }
-          }, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:1931:18")
+          }, loc="stillfail/src/sfbase/viz_mbui_node.mbt:1931:18")
           |> ignore
         }
         "table" => {
@@ -1855,7 +1855,7 @@ fn viz_render_node(parent : view::View, store : VizMbuiStore, hears : VizHears, 
           }
           let rows = viz_json_arr(obj, "rows")
           parent.box(fn(tbl) {
-            sf::style_node(tbl, fn() { viz_table_box }, in_row=in_row, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:1980:13")
+            sf::style_node(tbl, fn() { viz_table_box }, in_row=in_row, loc="stillfail/src/sfbase/viz_mbui_node.mbt:1980:13")
             // (a cell's words picked from anywhere in it, copied with tabs between a row's: table_node's)
             let table_id = view::Scroll::new().serial()
             let cell_read = fn(cell : view::View, row : Int, col : Int, head : Bool) {
@@ -1864,33 +1864,33 @@ fn viz_render_node(parent : view::View, store : VizMbuiStore, hears : VizHears, 
             }
             if cols.length() > 0 {
               tbl.box(fn(head) {
-                sf::style_node(head, fn() { viz_row_between_s2 }, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:1989:17")
+                sf::style_node(head, fn() { viz_row_between_s2 }, loc="stillfail/src/sfbase/viz_mbui_node.mbt:1989:17")
                 for c_idx, col_name in cols {
                   let cn = col_name
                   let at = c_idx
                   head.box(fn(cell) {
                     cell_read(cell, 0, at, true)
-                    sf::style_node(cell, fn() { ui::style(w=sf::grow, min_w=viz_zero_len) }, in_row=true, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:1995:21")
-                    sf::read_words_node(cell, fn() { viz_interp(store, cn) }, fn() { sf::caption.then(sf::strong) }, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:1996:21") |> ignore
-                  }, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:1993:24")
+                    sf::style_node(cell, fn() { ui::style(w=sf::grow, min_w=viz_zero_len) }, in_row=true, loc="stillfail/src/sfbase/viz_mbui_node.mbt:1995:21")
+                    sf::read_words_node(cell, fn() { viz_interp(store, cn) }, fn() { sf::caption.then(sf::strong) }, loc="stillfail/src/sfbase/viz_mbui_node.mbt:1996:21") |> ignore
+                  }, loc="stillfail/src/sfbase/viz_mbui_node.mbt:1993:24")
                   |> ignore
                 }
-              }, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:1988:19")
+              }, loc="stillfail/src/sfbase/viz_mbui_node.mbt:1988:19")
               |> ignore
-              tbl.box(fn(d) { sf::style_node(d, fn() { viz_divider_line }, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:2002:31") }, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:2002:19") |> ignore
+              tbl.box(fn(d) { sf::style_node(d, fn() { viz_divider_line }, loc="stillfail/src/sfbase/viz_mbui_node.mbt:2002:31") }, loc="stillfail/src/sfbase/viz_mbui_node.mbt:2002:19") |> ignore
             }
             for let mut r_idx = 0; r_idx < rows.length(); r_idx = r_idx + 1 {
               match rows[r_idx] {
                 mbt_compat::MbtJson::Array(cells) =>
                 tbl.box(fn(r) {
-                  sf::style_node(r, fn() { viz_row_between_s2 }, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:2008:21")
+                  sf::style_node(r, fn() { viz_row_between_s2 }, loc="stillfail/src/sfbase/viz_mbui_node.mbt:2008:21")
                   for let mut c_idx = 0; c_idx < cells.length(); c_idx = c_idx + 1 {
                     let cell_json = cells[c_idx]
                     let cell_path = path + "/t\{r_idx}_\{c_idx}"
                     let at = (r_idx + 1, c_idx)
                     r.box(fn(cell) {
                       cell_read(cell, at.0, at.1, false)
-                      sf::style_node(cell, fn() { ui::style(w=sf::grow, min_w=viz_zero_len) }, in_row=true, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:2015:25")
+                      sf::style_node(cell, fn() { ui::style(w=sf::grow, min_w=viz_zero_len) }, in_row=true, loc="stillfail/src/sfbase/viz_mbui_node.mbt:2015:25")
                       match cell_json {
                         mbt_compat::MbtJson::Object(cobj) => {
                           let c_kind = sf::lower(viz_json_str(cobj, "type", viz_json_str(cobj, "kind", "")))
@@ -1898,9 +1898,9 @@ fn viz_render_node(parent : view::View, store : VizMbuiStore, hears : VizHears, 
                             let b_txt = viz_json_str(cobj, "badge", viz_json_str(cobj, "text", viz_json_str(cobj, "label", "")))
                             let b_tone = viz_pill_tone(viz_json_str(cobj, "tone", ""))
                             cell.box(fn(pr) {
-                              sf::style_node(pr, fn() { viz_row_s1_5 }, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:2027:33")
-                              sf::pill_node(pr, fn() { viz_interp(store, b_txt) }, tone=b_tone, read=true, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:2028:33") |> ignore
-                            }, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:2026:36")
+                              sf::style_node(pr, fn() { viz_row_s1_5 }, loc="stillfail/src/sfbase/viz_mbui_node.mbt:2027:33")
+                              sf::pill_node(pr, fn() { viz_interp(store, b_txt) }, tone=b_tone, read=true, loc="stillfail/src/sfbase/viz_mbui_node.mbt:2028:33") |> ignore
+                            }, loc="stillfail/src/sfbase/viz_mbui_node.mbt:2026:36")
                             |> ignore
                           } else if mbt_compat::ordered_map_contains_mapkey(cobj, "spark") {
                             let sp = viz_json_num_arr(cobj, "spark")
@@ -1908,23 +1908,23 @@ fn viz_render_node(parent : view::View, store : VizMbuiStore, hears : VizHears, 
                             viz_spark_node(cell, cell_path, fn() { sp }, sp_tone, 72.0, 20.0)
                           } else {
                             let txt = viz_json_str(cobj, "text", viz_json_str(cobj, "value", viz_json_str(cobj, "label", "")))
-                            sf::read_words_node(cell, fn() { viz_interp(store, txt) }, fn() { viz_text_style_of(cobj) }, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:2037:31") |> ignore
+                            sf::read_words_node(cell, fn() { viz_interp(store, txt) }, fn() { viz_text_style_of(cobj) }, loc="stillfail/src/sfbase/viz_mbui_node.mbt:2037:31") |> ignore
                           }
                         }
                         _ => {
                           let txt = viz_json_val_str(cell_json)
-                          sf::read_words_node(cell, fn() { viz_interp(store, txt) }, fn() { sf::body }, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:2042:29") |> ignore
+                          sf::read_words_node(cell, fn() { viz_interp(store, txt) }, fn() { sf::body }, loc="stillfail/src/sfbase/viz_mbui_node.mbt:2042:29") |> ignore
                         }
                       }
-                    }, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:2013:25")
+                    }, loc="stillfail/src/sfbase/viz_mbui_node.mbt:2013:25")
                     |> ignore
                   }
-                }, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:2007:23")
+                }, loc="stillfail/src/sfbase/viz_mbui_node.mbt:2007:23")
                 |> ignore
                 _ => ()
               }
             }
-          }, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:1979:18")
+          }, loc="stillfail/src/sfbase/viz_mbui_node.mbt:1979:18")
           |> ignore
         }
         "flow" | "steps" | "pipeline" => {
@@ -1933,14 +1933,14 @@ fn viz_render_node(parent : view::View, store : VizMbuiStore, hears : VizHears, 
             if n.length() > 0 { n } else { viz_children_of(obj) }
           }
           parent.box(fn(row) {
-            row.wraps(.Is(Some(ui::Space::px(.S2))), loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:2062:17") |> ignore
-            sf::style_node(row, fn() { viz_row_wrap_s2 }, in_row=in_row, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:2063:13")
+            row.wraps(.Is(Some(ui::Space::px(.S2))), loc="stillfail/src/sfbase/viz_mbui_node.mbt:2062:17") |> ignore
+            sf::style_node(row, fn() { viz_row_wrap_s2 }, in_row=in_row, loc="stillfail/src/sfbase/viz_mbui_node.mbt:2063:13")
             for let mut i = 0; i < nodes.length(); i = i + 1 {
               if i > 0 {
                 row.box(fn(arr) {
-                  sf::style_node(arr, fn() { ui::style() }, in_row=true, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:2067:19")
-                  sf::words_node(arr, fn() { "→" }, fn() { sf::caption }, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:2068:19") |> ignore
-                }, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:2066:21")
+                  sf::style_node(arr, fn() { ui::style() }, in_row=true, loc="stillfail/src/sfbase/viz_mbui_node.mbt:2067:19")
+                  sf::words_node(arr, fn() { "→" }, fn() { sf::caption }, loc="stillfail/src/sfbase/viz_mbui_node.mbt:2068:19") |> ignore
+                }, loc="stillfail/src/sfbase/viz_mbui_node.mbt:2066:21")
                 |> ignore
               }
               match nodes[i] {
@@ -1960,33 +1960,33 @@ fn viz_render_node(parent : view::View, store : VizMbuiStore, hears : VizHears, 
                   }
                   let flow_style = if in_card { viz_inner_flow_node_box } else { viz_flow_node_box }
                   row.box(fn(nb) {
-                    sf::style_node(nb, fn() { flow_style }, in_row=true, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:2093:21")
+                    sf::style_node(nb, fn() { flow_style }, in_row=true, loc="stillfail/src/sfbase/viz_mbui_node.mbt:2093:21")
                     if title != "" {
                       nb.box(fn(w) {
-                        sf::read_words_node(w, fn() { viz_interp(store, title) }, title_style, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:2096:25") |> ignore
-                      }, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:2095:26")
+                        sf::read_words_node(w, fn() { viz_interp(store, title) }, title_style, loc="stillfail/src/sfbase/viz_mbui_node.mbt:2096:25") |> ignore
+                      }, loc="stillfail/src/sfbase/viz_mbui_node.mbt:2095:26")
                       |> ignore
                     }
                     if body != "" {
                       nb.box(fn(w) {
-                        sf::read_words_node(w, fn() { viz_interp(store, body) }, fn() { sf::caption }, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:2102:25") |> ignore
-                      }, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:2101:26")
+                        sf::read_words_node(w, fn() { viz_interp(store, body) }, fn() { sf::caption }, loc="stillfail/src/sfbase/viz_mbui_node.mbt:2102:25") |> ignore
+                      }, loc="stillfail/src/sfbase/viz_mbui_node.mbt:2101:26")
                       |> ignore
                     }
                     if badge != "" {
                       nb.box(fn(pr) {
-                        sf::style_node(pr, fn() { viz_row_s1_5 }, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:2108:25")
-                        sf::pill_node(pr, fn() { viz_interp(store, badge) }, tone=viz_pill_tone(tone), read=true, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:2109:25") |> ignore
-                      }, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:2107:26")
+                        sf::style_node(pr, fn() { viz_row_s1_5 }, loc="stillfail/src/sfbase/viz_mbui_node.mbt:2108:25")
+                        sf::pill_node(pr, fn() { viz_interp(store, badge) }, tone=viz_pill_tone(tone), read=true, loc="stillfail/src/sfbase/viz_mbui_node.mbt:2109:25") |> ignore
+                      }, loc="stillfail/src/sfbase/viz_mbui_node.mbt:2107:26")
                       |> ignore
                     }
-                  }, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:2092:23")
+                  }, loc="stillfail/src/sfbase/viz_mbui_node.mbt:2092:23")
                   |> ignore
                 }
                 _ => ()
               }
             }
-          }, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:2061:18")
+          }, loc="stillfail/src/sfbase/viz_mbui_node.mbt:2061:18")
           |> ignore
         }
         "progress" => {
@@ -2010,29 +2010,29 @@ fn viz_render_node(parent : view::View, store : VizMbuiStore, hears : VizHears, 
             }
           }
           parent.box(fn(col) {
-            sf::style_node(col, fn() { viz_col_s1 }, in_row=in_row, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:2143:13")
+            sf::style_node(col, fn() { viz_col_s1 }, in_row=in_row, loc="stillfail/src/sfbase/viz_mbui_node.mbt:2143:13")
             if label != "" {
               col.box(fn(r) {
-                sf::style_node(r, fn() { viz_row_between_s2 }, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:2146:17")
+                sf::style_node(r, fn() { viz_row_between_s2 }, loc="stillfail/src/sfbase/viz_mbui_node.mbt:2146:17")
                 r.box(fn(w) {
-                  sf::style_node(w, fn() { ui::style() }, in_row=true, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:2148:19")
-                  sf::read_words_node(w, fn() { viz_interp(store, label) }, fn() { sf::body }, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:2149:19") |> ignore
-                }, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:2147:19")
+                  sf::style_node(w, fn() { ui::style() }, in_row=true, loc="stillfail/src/sfbase/viz_mbui_node.mbt:2148:19")
+                  sf::read_words_node(w, fn() { viz_interp(store, label) }, fn() { sf::body }, loc="stillfail/src/sfbase/viz_mbui_node.mbt:2149:19") |> ignore
+                }, loc="stillfail/src/sfbase/viz_mbui_node.mbt:2147:19")
                 |> ignore
                 r.box(fn(w) {
-                  sf::style_node(w, fn() { ui::style() }, in_row=true, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:2153:19")
-                  sf::read_words_node(w, calc_txt, fn() { sf::code }, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:2154:19") |> ignore
-                }, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:2152:19")
+                  sf::style_node(w, fn() { ui::style() }, in_row=true, loc="stillfail/src/sfbase/viz_mbui_node.mbt:2153:19")
+                  sf::read_words_node(w, calc_txt, fn() { sf::code }, loc="stillfail/src/sfbase/viz_mbui_node.mbt:2154:19") |> ignore
+                }, loc="stillfail/src/sfbase/viz_mbui_node.mbt:2152:19")
                 |> ignore
-              }, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:2145:19")
+              }, loc="stillfail/src/sfbase/viz_mbui_node.mbt:2145:19")
               |> ignore
             }
             col.box(fn(bar) {
-              sf::progress_node(bar, fn() { Some(calc_frac()) }, fn() { sf::theme().p.card2 }, fn() { viz_tone_color(viz_interp(store, tone), 0) }, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:2161:15")
+              sf::progress_node(bar, fn() { Some(calc_frac()) }, fn() { sf::theme().p.card2 }, fn() { viz_tone_color(viz_interp(store, tone), 0) }, loc="stillfail/src/sfbase/viz_mbui_node.mbt:2161:15")
               |> ignore
-            }, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:2160:17")
+            }, loc="stillfail/src/sfbase/viz_mbui_node.mbt:2160:17")
             |> ignore
-          }, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:2142:18")
+          }, loc="stillfail/src/sfbase/viz_mbui_node.mbt:2142:18")
           |> ignore
         }
         "tabs" => {
@@ -2076,24 +2076,24 @@ fn viz_render_node(parent : view::View, store : VizMbuiStore, hears : VizHears, 
               viz_col_s2
             }
             parent.box(fn(col) {
-              sf::style_node(col, fn() { viz_col_s2_5 }, in_row=in_row, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:2218:15")
+              sf::style_node(col, fn() { viz_col_s2_5 }, in_row=in_row, loc="stillfail/src/sfbase/viz_mbui_node.mbt:2218:15")
               sf::seg_node(col, fn() { mbt_compat::arr_map(labels, fn(l) { viz_interp(store, l) }) }, active_idx, fn(picked) {
                 if picked >= 0 && picked < ids.length() {
                   viz_state_set(store, hears, state_key, mbt_compat::MbtJson::string(ids[picked]))
                 }
-              }, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:2219:15")
+              }, loc="stillfail/src/sfbase/viz_mbui_node.mbt:2219:15")
               |> ignore
               col.pick(active_idx, fn(panel, tab_idx) {
-                sf::style_node(panel, fn() { tb_style }, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:2233:19")
+                sf::style_node(panel, fn() { tb_style }, loc="stillfail/src/sfbase/viz_mbui_node.mbt:2233:19")
                 if tab_idx >= 0 && tab_idx < bodies.length() {
                   let tab_body = bodies[tab_idx]
                   panel.each(at_once=true, fn() { mbt_compat::arr_mapi(tab_body, fn(j, c) { (j, c) }) }, fn(p) { p.0 }, fn(slot, p) {
                     let (j, child) = p.untracked()
                     viz_render_node(slot, store, hears, child, path + "/tb\{tab_idx}_\{j}", depth + 1, in_card=in_card)
-                  }, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:2236:27")
+                  }, loc="stillfail/src/sfbase/viz_mbui_node.mbt:2236:27")
                 }
-              }, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:2230:19")
-            }, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:2217:20")
+              }, loc="stillfail/src/sfbase/viz_mbui_node.mbt:2230:19")
+            }, loc="stillfail/src/sfbase/viz_mbui_node.mbt:2217:20")
             |> ignore
           }
         }
@@ -2108,7 +2108,7 @@ fn viz_render_node(parent : view::View, store : VizMbuiStore, hears : VizHears, 
           let children = viz_children_of(obj)
           let head_style = if in_card { viz_details_head_in_card } else { viz_details_head }
           parent.box(fn(col) {
-            sf::style_node(col, fn() { viz_w_full }, in_row=in_row, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:2267:13")
+            sf::style_node(col, fn() { viz_w_full }, in_row=in_row, loc="stillfail/src/sfbase/viz_mbui_node.mbt:2267:13")
             let label_fn = fn() {
               let lbl = viz_interp(store, title)
               let note = viz_interp(store, subtitle)
@@ -2118,42 +2118,42 @@ fn viz_render_node(parent : view::View, store : VizMbuiStore, hears : VizHears, 
               let next = !viz_json_truthy(sig.untracked())
               viz_state_set(store, hears, state_key, mbt_compat::MbtJson::boolean(next))
             }, expanded=open, fn(head) {
-              sf::style_node(head, fn() { head_style }, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:2282:17")
+              sf::style_node(head, fn() { head_style }, loc="stillfail/src/sfbase/viz_mbui_node.mbt:2282:17")
               head
-              .ground(.By(fn() { if head.press_shown() { ui::tree_theme().color(.TintStrong) } else { 0L } }), loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:2284:18")
+              .ground(.By(fn() { if head.press_shown() { ui::tree_theme().color(.TintStrong) } else { 0L } }), loc="stillfail/src/sfbase/viz_mbui_node.mbt:2284:18")
               |> ignore
               sf::hover_ground_node(head, on=fn() { !head.press_shown() })
               head.box(fn(titles) {
-                sf::style_node(titles, fn() { viz_col_s0_5.then(ui::style(w=sf::grow, min_w=viz_zero_len)) }, in_row=true, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:2288:19")
+                sf::style_node(titles, fn() { viz_col_s0_5.then(ui::style(w=sf::grow, min_w=viz_zero_len)) }, in_row=true, loc="stillfail/src/sfbase/viz_mbui_node.mbt:2288:19")
                 titles.box(fn(w) {
-                  sf::words_node(w, fn() { viz_interp(store, title) }, fn() { sf::body.then(sf::strong) }, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:2290:21") |> ignore
-                }, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:2289:26")
+                  sf::words_node(w, fn() { viz_interp(store, title) }, fn() { sf::body.then(sf::strong) }, loc="stillfail/src/sfbase/viz_mbui_node.mbt:2290:21") |> ignore
+                }, loc="stillfail/src/sfbase/viz_mbui_node.mbt:2289:26")
                 |> ignore
                 if subtitle != "" {
                   titles.box(fn(w) {
-                    sf::words_node(w, fn() { viz_interp(store, subtitle) }, fn() { sf::caption }, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:2295:23") |> ignore
-                  }, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:2294:28")
+                    sf::words_node(w, fn() { viz_interp(store, subtitle) }, fn() { sf::caption }, loc="stillfail/src/sfbase/viz_mbui_node.mbt:2295:23") |> ignore
+                  }, loc="stillfail/src/sfbase/viz_mbui_node.mbt:2294:28")
                   |> ignore
                 }
-              }, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:2287:22")
+              }, loc="stillfail/src/sfbase/viz_mbui_node.mbt:2287:22")
               |> ignore
               head.box(fn(ic) {
-                sf::style_node(ic, fn() { viz_row_first_line }, in_row=true, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:2302:19")
-                sf::icon_node(ic, "chevron-down", 14.0, .By(fn() { ui::tree_theme().color(.Muted) }), name_now=fn() { if open() { "chevron-up" } else { "chevron-down" } }, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:2303:19")
+                sf::style_node(ic, fn() { viz_row_first_line }, in_row=true, loc="stillfail/src/sfbase/viz_mbui_node.mbt:2302:19")
+                sf::icon_node(ic, "chevron-down", 14.0, .By(fn() { ui::tree_theme().color(.Muted) }), name_now=fn() { if open() { "chevron-up" } else { "chevron-down" } }, loc="stillfail/src/sfbase/viz_mbui_node.mbt:2303:19")
                 |> ignore
-              }, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:2301:22")
+              }, loc="stillfail/src/sfbase/viz_mbui_node.mbt:2301:22")
               |> ignore
-            }, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:2273:13")
+            }, loc="stillfail/src/sfbase/viz_mbui_node.mbt:2273:13")
             |> ignore
             col.show(open, fn(body) {
-              body.fills_across(.Is(true), loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:2319:22").cuts_softly(.Is(true), loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:2319:45") |> ignore
-              sf::style_node(body, fn() { viz_details_body }, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:2320:17")
+              body.fills_across(.Is(true), loc="stillfail/src/sfbase/viz_mbui_node.mbt:2319:22").cuts_softly(.Is(true), loc="stillfail/src/sfbase/viz_mbui_node.mbt:2319:45") |> ignore
+              sf::style_node(body, fn() { viz_details_body }, loc="stillfail/src/sfbase/viz_mbui_node.mbt:2320:17")
               body.each(at_once=true, fn() { mbt_compat::arr_mapi(children, fn(i, c) { (i, c) }) }, fn(p) { p.0 }, fn(slot, p) {
                 let (i, child) = p.untracked()
                 viz_render_node(slot, store, hears, child, path + "/d\{i}", depth + 1, in_card=in_card)
-              }, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:2321:22")
-            }, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:2316:17")
-          }, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:2266:18")
+              }, loc="stillfail/src/sfbase/viz_mbui_node.mbt:2321:22")
+            }, loc="stillfail/src/sfbase/viz_mbui_node.mbt:2316:17")
+          }, loc="stillfail/src/sfbase/viz_mbui_node.mbt:2266:18")
           |> ignore
         }
         "switch" | "toggle" | "check" | "checkbox" => {
@@ -2163,16 +2163,16 @@ fn viz_render_node(parent : view::View, store : VizMbuiStore, hears : VizHears, 
           let label = viz_json_str(obj, "label", viz_json_str(obj, "title", key))
           let note = viz_json_str(obj, "note", viz_json_str(obj, "subtitle", ""))
           parent.box(fn(b) {
-            sf::style_node(b, fn() { ui::style(w=.Full) }, in_row=in_row, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:2346:13")
-            sf::switch_row_node(b, fn() { viz_interp(store, label) }, fn() { viz_json_truthy(sig.get()) }, fn(next) { viz_state_set(store, hears, key, mbt_compat::MbtJson::boolean(next)) }, note=fn() { viz_interp(store, note) }, in_words=true, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:2347:13")
-          }, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:2345:18")
+            sf::style_node(b, fn() { ui::style(w=.Full) }, in_row=in_row, loc="stillfail/src/sfbase/viz_mbui_node.mbt:2346:13")
+            sf::switch_row_node(b, fn() { viz_interp(store, label) }, fn() { viz_json_truthy(sig.get()) }, fn(next) { viz_state_set(store, hears, key, mbt_compat::MbtJson::boolean(next)) }, note=fn() { viz_interp(store, note) }, in_words=true, loc="stillfail/src/sfbase/viz_mbui_node.mbt:2347:13")
+          }, loc="stillfail/src/sfbase/viz_mbui_node.mbt:2345:18")
           |> ignore
         }
         "button" | "action" | "btn" => {
           let label = viz_json_str(obj, "label", viz_json_str(obj, "text", "操作"))
           let tone = viz_btn_tone(viz_json_str(obj, "variant", viz_json_str(obj, "tone", "secondary")))
           let icon = viz_json_str(obj, "icon", "")
-          sf::button_node(parent, fn() { viz_interp(store, label) }, fn() { viz_run_action(store, hears, obj) }, tone=tone, icon=icon, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:2362:11")
+          sf::button_node(parent, fn() { viz_interp(store, label) }, fn() { viz_run_action(store, hears, obj) }, tone=tone, icon=icon, loc="stillfail/src/sfbase/viz_mbui_node.mbt:2362:11")
           |> ignore
         }
         "chart" => {
@@ -2194,16 +2194,16 @@ fn viz_render_node(parent : view::View, store : VizMbuiStore, hears : VizHears, 
           viz_svg_node(parent, path + "/svg", fn() { (viz_prepare_svg(viz_interp(store, raw), vb_w, vb_h), vb_w, vb_h) }, in_row=in_row)
         }
         "divider" | "sep" | "hr" =>
-        parent.box(fn(d) { sf::style_node(d, fn() { viz_divider_line }, in_row=in_row, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:2395:30") }, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:2395:18") |> ignore
+        parent.box(fn(d) { sf::style_node(d, fn() { viz_divider_line }, in_row=in_row, loc="stillfail/src/sfbase/viz_mbui_node.mbt:2395:30") }, loc="stillfail/src/sfbase/viz_mbui_node.mbt:2395:18") |> ignore
         _ => {
           let children = viz_children_of(obj)
           if children.length() > 0 {
             parent.box(fn(col) {
-              sf::style_node(col, fn() { viz_col_s2 }, in_row=in_row, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:2400:15")
+              sf::style_node(col, fn() { viz_col_s2 }, in_row=in_row, loc="stillfail/src/sfbase/viz_mbui_node.mbt:2400:15")
               for let mut i = 0; i < children.length(); i = i + 1 {
                 viz_render_node(col, store, hears, children[i], path + "/u\{i}", depth + 1, in_card=in_card)
               }
-            }, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:2399:20")
+            }, loc="stillfail/src/sfbase/viz_mbui_node.mbt:2399:20")
             |> ignore
           }
         }
@@ -2236,29 +2236,29 @@ pub fn viz_mbui_node(parent : view::View, place : String, widget : VizMbuiWidget
     sf::style_node(root, fn() {
       let _ = viz_store_of(place, widget, state())
       viz_root_col
-    }, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:2440:5")
+    }, loc="stillfail/src/sfbase/viz_mbui_node.mbt:2440:5")
     root.show(fn() {
       let t = if in_shell { "" } else { store.title_sig.get() }
       let sub = store.subtitle_sig.get()
       !viz_root_has_title(store.root_sig.get(), store.title_sig.get()) && (t != "" || sub != "")
     }, fn(head) {
-      sf::style_node(head, fn() { viz_col_s0_5 }, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:2451:9")
+      sf::style_node(head, fn() { viz_col_s0_5 }, loc="stillfail/src/sfbase/viz_mbui_node.mbt:2451:9")
       head.show(fn() { !in_shell && store.title_sig.get() != "" }, fn(w) {
-        sf::read_words_node(w, fn() { viz_interp(store, store.title_sig.get()) }, fn() { sf::title }, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:2455:13") |> ignore
-      }, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:2452:14")
+        sf::read_words_node(w, fn() { viz_interp(store, store.title_sig.get()) }, fn() { sf::title }, loc="stillfail/src/sfbase/viz_mbui_node.mbt:2455:13") |> ignore
+      }, loc="stillfail/src/sfbase/viz_mbui_node.mbt:2452:14")
       head.show(fn() { store.subtitle_sig.get() != "" }, fn(w) {
-        sf::read_words_node(w, fn() { viz_interp(store, store.subtitle_sig.get()) }, fn() { sf::caption }, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:2461:13") |> ignore
-      }, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:2458:14")
-    }, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:2444:10")
+        sf::read_words_node(w, fn() { viz_interp(store, store.subtitle_sig.get()) }, fn() { sf::caption }, loc="stillfail/src/sfbase/viz_mbui_node.mbt:2461:13") |> ignore
+      }, loc="stillfail/src/sfbase/viz_mbui_node.mbt:2458:14")
+    }, loc="stillfail/src/sfbase/viz_mbui_node.mbt:2444:10")
     root.show(fn() { store.wasm_error.get() != "" }, fn(err_box) {
-      sf::style_node(err_box, fn() { viz_card_box }, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:2469:9")
-      sf::read_words_node(err_box, fn() { "Wasm 沙箱拦截: " + store.wasm_error.get() }, fn() { sf::body.then(sf::bad) }, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:2470:9")
+      sf::style_node(err_box, fn() { viz_card_box }, loc="stillfail/src/sfbase/viz_mbui_node.mbt:2469:9")
+      sf::read_words_node(err_box, fn() { "Wasm 沙箱拦截: " + store.wasm_error.get() }, fn() { sf::body.then(sf::bad) }, loc="stillfail/src/sfbase/viz_mbui_node.mbt:2470:9")
       |> ignore
-    }, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:2466:10")
+    }, loc="stillfail/src/sfbase/viz_mbui_node.mbt:2466:10")
     root.pick(fn() { store.tree_ver.get() }, fn(p, _) {
-      sf::style_node(p, fn() { viz_root_col }, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:2481:9")
+      sf::style_node(p, fn() { viz_root_col }, loc="stillfail/src/sfbase/viz_mbui_node.mbt:2481:9")
       viz_render_node(p, store, hears, store.root_sig.untracked(), place, 0)
-    }, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:2478:10")
-  }, loc="apps/mbui/src/sfbase/viz_mbui_node.mbt:2436:10")
+    }, loc="stillfail/src/sfbase/viz_mbui_node.mbt:2478:10")
+  }, loc="stillfail/src/sfbase/viz_mbui_node.mbt:2436:10")
   |> ignore
 }

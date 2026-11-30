@@ -4,9 +4,9 @@
 // mbt2pion_commit: 1267d0a8269413bef5ec5b205246d12476296c16
 // toolchain_lock: db399b6d5cf7ba80aa72152a0a8203dac306fba9fbf259e8c86942ceb353bc26
 // source_commit: 6ef00a71b63a0221bab1d9b77220477597aca57e
-// api_map_sha256: none
-// recipes_sha256: 8b2f1dddf765244a1580de51236f5103213c13de9395b80839e1755c882f4295
-// abi-sha256: 86d693974717c962deb07cb53686356ee667b961d6b14236e243951f950a02b7
+// api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
+// recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
+// abi-sha256: 956b4d7b8ef02cbb05a1ea070aae0c44c148bab7e972b29b4f7d3c2eb3082ac5
 
 import "halt"
 import "mbt_compat"
@@ -415,9 +415,9 @@ fn sent_here_view(r : ChatRef, v : ChatView, list : Array[Entry]) -> (ChatView, 
   let said = sf::t("core-logic.decisions.replied", args=[("name", sf::t("core-logic.decisions.you"))])
   let messages = v.messages.copy()
   // (no more asked: letting it go is not offered under it)
-  messages[at] = { let __mbt_su_b_13 = m; let __mbt_su_f_14 : Bool = false; let __mbt_su_f_15 : Option[Decision] = Some(Decision::{ resolved: true, dismissed: false, text: Some(said), chosen: Option::None }); Message::{ ..__mbt_su_b_13, asked: __mbt_su_f_14, decision: __mbt_su_f_15 } }
+  messages[at] = { let __mbt_su_b_178 = m; let __mbt_su_f_179 : Bool = false; let __mbt_su_f_180 : Option[Decision] = Some(Decision::{ resolved: true, dismissed: false, text: Some(said), chosen: Option::None }); Message::{ ..__mbt_su_b_178, asked: __mbt_su_f_179, decision: __mbt_su_f_180 } }
   let asks = mbt_compat::arr_filter(v.asks, fn(seq) { seq != m.seq })
-  let made = { let __mbt_su_b_16 = v; let __mbt_su_f_17 : Array[Message] = messages; let __mbt_su_f_18 : Array[Double] = asks; let __mbt_su_f_19 : Bool = v.ask_clear && !asks.is_empty(); let __mbt_su_f_20 : Option[(String, String, String)] = Option::None; let __mbt_su_f_21 : Option[Double] = Option::None; ChatView::{ ..__mbt_su_b_16, messages: __mbt_su_f_17, asks: __mbt_su_f_18, ask_clear: __mbt_su_f_19, state: __mbt_su_f_20, state_ask: __mbt_su_f_21 } }
+  let made = { let __mbt_su_b_181 = v; let __mbt_su_f_182 : Array[Message] = messages; let __mbt_su_f_183 : Array[Double] = asks; let __mbt_su_f_184 : Bool = v.ask_clear && !asks.is_empty(); let __mbt_su_f_185 : Option[(String, String, String)] = Option::None; let __mbt_su_f_186 : Option[Double] = Option::None; ChatView::{ ..__mbt_su_b_181, messages: __mbt_su_f_182, asks: __mbt_su_f_183, ask_clear: __mbt_su_f_184, state: __mbt_su_f_185, state_ask: __mbt_su_f_186 } }
   let out = (made, chat_entries(made).0)
   // (of other words sent, or more than its readers are: let go)
   mbt_compat::arr_retain(kept, fn(m) { m.sending == sig })
@@ -532,7 +532,7 @@ pub fn view_of_chat(src : Source, r : ChatRef) -> (Option[ChatView], Array[Entry
       // the old subscription ends; a reader still in use obtains a new input on its next read.
       match was {
         Some(before) => ChatInput::{ source: before.source, read: before.read, topic: before.topic, live: live }
-        None => halt::saying("a chat input was left before it was read", loc="apps/mbui/src/sfbase/chat_list.mbt:614:17")
+        None => halt::saying("a chat input was left before it was read", loc="stillfail/src/sfbase/chat_list.mbt:614:17")
       }
     } else {
       let (read, topic) = chat_read.read(src, chat_params(r))

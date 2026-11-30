@@ -1,0 +1,58 @@
+// Pure-Pion Wasm32 core bridge (`apps/mbui/src/core/wasm.mbt` parity).
+// Zero native `pion_mbc_*` extern imports so `pion_core.wasm` instantiates cleanly
+// on Web/Node; tests and headless runs use `core::use_fake` / recorded cores, and
+// a Web host plugs in via `register_web_bridge` once wired.
+
+import "hostapi"
+
+fn ffi_start(_data_dir : String, _cloud : String, _beta : Int) -> Int {
+  0
+}
+
+fn ffi_send(_json : String) -> Unit {
+  ()
+}
+
+fn ffi_send_bytes(_json : String, _bytes : Bytes) -> Unit {
+  ()
+}
+
+fn ffi_stop() -> Unit {
+  ()
+}
+
+fn ffi_has_web_auth() -> Int {
+  0
+}
+
+fn ffi_web_auth(_token : Int, _url : String, _scheme : String) -> Int {
+  0
+}
+
+fn ffi_now() -> Double {
+  hostapi::now()
+}
+
+fn ffi_wall_ms() -> Double {
+  hostapi::now()
+}
+
+fn ffi_screen_ack(_call : Double, _ts : Double) -> Int {
+  0
+}
+
+fn ffi_screen_input(_call : Double, _input : String) -> Int {
+  0
+}
+
+fn auth_scheme() -> String {
+  "stillfail"
+}
+
+fn auth_redirect() -> String {
+  "stillfail://auth/callback"
+}
+
+fn auth_return_to() -> String {
+  "/"
+}

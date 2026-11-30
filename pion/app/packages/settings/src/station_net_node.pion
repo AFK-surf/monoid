@@ -4,9 +4,9 @@
 // mbt2pion_commit: 1267d0a8269413bef5ec5b205246d12476296c16
 // toolchain_lock: db399b6d5cf7ba80aa72152a0a8203dac306fba9fbf259e8c86942ceb353bc26
 // source_commit: 6ef00a71b63a0221bab1d9b77220477597aca57e
-// api_map_sha256: none
-// recipes_sha256: 8b2f1dddf765244a1580de51236f5103213c13de9395b80839e1755c882f4295
-// abi-sha256: dc7cb2aeb3e07f42ad0319fef6abfabd143c931d9ff697a9f681880be8cf9b42
+// api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
+// recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
+// abi-sha256: e27415a2e2de00d373d92c7bda55b5af541e20844cd6afda3f010a1cbc66cabc
 
 import "mbt_compat"
 import "sf"
@@ -85,8 +85,8 @@ pub fn station_net_line_node(parent : view::View, net : () -> Option[mbt_compat:
     return net_page_line(parent, net, egress, loc=loc)
   }
   let n = fn() {
-    { let __mbt_scrut_58 = (net()); match __mbt_scrut_58 {
-      Option::Some(_) => { let x = __mbt_scrut_58; x }
+    { let __mbt_scrut_76 = (net()); match __mbt_scrut_76 {
+      Option::Some(_) => { let x = __mbt_scrut_76; x }
       Option::None => Some(station_net_sample)
     } }
   }
@@ -94,13 +94,13 @@ pub fn station_net_line_node(parent : view::View, net : () -> Option[mbt_compat:
   // (each look's words: plain, cut short where the line is, a figure by its level, a speed)
   let words = fn(p : view::View, said : () -> String) {
     match look {
-      .Peek => net_peek_words(p, said, fn() { sf::theme().p.muted }, loc="apps/mbui/src/sfapp/settings/station_net_node.mbt:84:15")
-      _ => sf::words_node(p, said, fn() { net_card_words }, loc="apps/mbui/src/sfapp/settings/station_net_node.mbt:85:12") |> ignore
+      .Peek => net_peek_words(p, said, fn() { sf::theme().p.muted }, loc="stillfail/src/sfapp/settings/station_net_node.mbt:84:15")
+      _ => sf::words_node(p, said, fn() { net_card_words }, loc="stillfail/src/sfapp/settings/station_net_node.mbt:85:12") |> ignore
     }
   }
   // (how it is reached long: it is what is cut short, its round trip's words kept; else those words, it kept. Worked
   // out once of it, told only as it comes out otherwise: its figures and speeds changing run nothing of how it is cut)
-  let long_now = signals::computed(fn(_) { net_path_long(net_text(n(), "path")) }, loc="apps/mbui/src/sfapp/settings/station_net_node.mbt:90:18")
+  let long_now = signals::computed(fn(_) { net_path_long(net_text(n(), "path")) }, loc="stillfail/src/sfapp/settings/station_net_node.mbt:90:18")
   let long_path = fn() { long_now.get() }
   let short_path = fn() { !long_path() }
   // (its round trip's words cut short only where nothing else is: where it leaves, said by the station and of no length
@@ -108,8 +108,8 @@ pub fn station_net_line_node(parent : view::View, net : () -> Option[mbt_compat:
   let rtt_cut = fn() { short_path() && egress() == "" }
   let words_cut = fn(p : view::View, said : () -> String, cut : () -> Bool) {
     match look {
-      .Peek => net_peek_words(p, said, fn() { sf::theme().p.muted }, cut=cut, loc="apps/mbui/src/sfapp/settings/station_net_node.mbt:98:15")
-      _ => net_words_cut_by(p, said, fn() { net_card_words }, cut, loc="apps/mbui/src/sfapp/settings/station_net_node.mbt:99:12")
+      .Peek => net_peek_words(p, said, fn() { sf::theme().p.muted }, cut=cut, loc="stillfail/src/sfapp/settings/station_net_node.mbt:98:15")
+      _ => net_words_cut_by(p, said, fn() { net_card_words }, cut, loc="stillfail/src/sfapp/settings/station_net_node.mbt:99:12")
     }
   }
   let figure = fn(p : view::View, key : String) {
@@ -122,55 +122,55 @@ pub fn station_net_line_node(parent : view::View, net : () -> Option[mbt_compat:
           "amber" => t.p.warn_ink
           _ => t.p.text
         }
-      }, weight=500, loc="apps/mbui/src/sfapp/settings/station_net_node.mbt:105:9")
-      _ => level_figure_node(p, fn() { net_field(n(), key) }, loc="apps/mbui/src/sfapp/settings/station_net_node.mbt:118:12") |> ignore
+      }, weight=500, loc="stillfail/src/sfapp/settings/station_net_node.mbt:105:9")
+      _ => level_figure_node(p, fn() { net_field(n(), key) }, loc="stillfail/src/sfapp/settings/station_net_node.mbt:118:12") |> ignore
     }
   }
   let speed = fn(p : view::View, key : String) {
     match look {
-      .Peek => net_peek_words(p, fn() { net_text(n(), key) }, fn() { sf::theme().p.text }, weight=500, loc="apps/mbui/src/sfapp/settings/station_net_node.mbt:123:15")
-      _ => sf::words_node(p, fn() { net_text(n(), key) }, fn() { net_card_figure }, loc="apps/mbui/src/sfapp/settings/station_net_node.mbt:124:12") |> ignore
+      .Peek => net_peek_words(p, fn() { net_text(n(), key) }, fn() { sf::theme().p.text }, weight=500, loc="stillfail/src/sfapp/settings/station_net_node.mbt:123:15")
+      _ => sf::words_node(p, fn() { net_text(n(), key) }, fn() { net_card_figure }, loc="stillfail/src/sfapp/settings/station_net_node.mbt:124:12") |> ignore
     }
   }
   parent.box(made_for=loc, fn(row) {
-    sf::style_node(row, fn() { net_row }, loc="apps/mbui/src/sfapp/settings/station_net_node.mbt:128:5")
-    row.wraps(.Is(Some(net_lines)), loc="apps/mbui/src/sfapp/settings/station_net_node.mbt:129:9") |> ignore
+    sf::style_node(row, fn() { net_row }, loc="stillfail/src/sfapp/settings/station_net_node.mbt:128:5")
+    row.wraps(.Is(Some(net_lines)), loc="stillfail/src/sfapp/settings/station_net_node.mbt:129:9") |> ignore
     row.box(fn(left) {
-      sf::style_node(left, fn() { net_left }, in_row=true, loc="apps/mbui/src/sfapp/settings/station_net_node.mbt:131:7")
+      sf::style_node(left, fn() { net_left }, in_row=true, loc="stillfail/src/sfapp/settings/station_net_node.mbt:131:7")
       left.box(fn(l) {
-        sf::style_node(l, fn() { if long_path() { net_path_cut } else { net_path } }, in_row=true, loc="apps/mbui/src/sfapp/settings/station_net_node.mbt:133:9")
+        sf::style_node(l, fn() { if long_path() { net_path_cut } else { net_path } }, in_row=true, loc="stillfail/src/sfapp/settings/station_net_node.mbt:133:9")
         words_cut(l, fn() { net_text(n(), "path") }, long_path)
-        l.show(fn() { has("loss") }, fn(x) { figure(x, "loss") }, loc="apps/mbui/src/sfapp/settings/station_net_node.mbt:135:11")
-      }, loc="apps/mbui/src/sfapp/settings/station_net_node.mbt:132:12")
+        l.show(fn() { has("loss") }, fn(x) { figure(x, "loss") }, loc="stillfail/src/sfapp/settings/station_net_node.mbt:135:11")
+      }, loc="stillfail/src/sfapp/settings/station_net_node.mbt:132:12")
       |> ignore
       left.show(fn() { has("rtt") }, fn(x) {
-        sf::style_node(x, fn() { if rtt_cut() { net_rtt } else { net_way } }, in_row=true, loc="apps/mbui/src/sfapp/settings/station_net_node.mbt:139:9")
+        sf::style_node(x, fn() { if rtt_cut() { net_rtt } else { net_way } }, in_row=true, loc="stillfail/src/sfapp/settings/station_net_node.mbt:139:9")
         words(x, fn() { "·" })
         words_cut(x, fn() { sf::t("android-settings.stations.rtt") }, rtt_cut)
         figure(x, "rtt")
-      }, loc="apps/mbui/src/sfapp/settings/station_net_node.mbt:138:12")
+      }, loc="stillfail/src/sfapp/settings/station_net_node.mbt:138:12")
       // (where it leaves: said by the station, of no length it promises, so cut short where the line has not the room)
       left.show(fn() { egress() != "" }, fn(x) {
-        sf::style_node(x, fn() { net_egress }, in_row=true, loc="apps/mbui/src/sfapp/settings/station_net_node.mbt:146:9")
+        sf::style_node(x, fn() { net_egress }, in_row=true, loc="stillfail/src/sfapp/settings/station_net_node.mbt:146:9")
         words(x, fn() { "·" })
         words_cut(x, egress, fn() { true })
-      }, loc="apps/mbui/src/sfapp/settings/station_net_node.mbt:145:12")
-    }, loc="apps/mbui/src/sfapp/settings/station_net_node.mbt:130:9")
+      }, loc="stillfail/src/sfapp/settings/station_net_node.mbt:145:12")
+    }, loc="stillfail/src/sfapp/settings/station_net_node.mbt:130:9")
     |> ignore
     row.box(fn(right) {
-      sf::style_node(right, fn() { net_right }, in_row=true, loc="apps/mbui/src/sfapp/settings/station_net_node.mbt:153:7")
-      right.wraps(.Is(Some(net_lines)), loc="apps/mbui/src/sfapp/settings/station_net_node.mbt:154:13") |> ignore
+      sf::style_node(right, fn() { net_right }, in_row=true, loc="stillfail/src/sfapp/settings/station_net_node.mbt:153:7")
+      right.wraps(.Is(Some(net_lines)), loc="stillfail/src/sfapp/settings/station_net_node.mbt:154:13") |> ignore
       for way in [("↑", "up"), ("↓", "down")] {
         right.box(fn(l) {
-          sf::style_node(l, fn() { net_way }, in_row=true, loc="apps/mbui/src/sfapp/settings/station_net_node.mbt:157:11")
+          sf::style_node(l, fn() { net_way }, in_row=true, loc="stillfail/src/sfapp/settings/station_net_node.mbt:157:11")
           words(l, fn() { way.0 })
           speed(l, way.1)
-        }, loc="apps/mbui/src/sfapp/settings/station_net_node.mbt:156:15")
+        }, loc="stillfail/src/sfapp/settings/station_net_node.mbt:156:15")
         |> ignore
       }
-    }, loc="apps/mbui/src/sfapp/settings/station_net_node.mbt:152:9")
+    }, loc="stillfail/src/sfapp/settings/station_net_node.mbt:152:9")
     |> ignore
-  }, loc="apps/mbui/src/sfapp/settings/station_net_node.mbt:127:10")
+  }, loc="stillfail/src/sfapp/settings/station_net_node.mbt:127:10")
   |> ignore
 }
 
@@ -183,59 +183,59 @@ pub fn station_net_line_node(parent : view::View, net : () -> Option[mbt_compat:
 fn net_page_line(parent : view::View, net : () -> Option[mbt_compat::MbtJson], egress : () -> String, loc~ : String = "") -> Unit {
   let has = fn(key : String) { net_field(net(), key) is Some(mbt_compat::MbtJson::Object(_)) }
   // (worked out once of how it goes, told only as it comes out otherwise, as station_net_line_node's)
-  let long_now = signals::computed(fn(_) { net_path_long(net_text(net(), "path")) }, loc="apps/mbui/src/sfapp/settings/station_net_node.mbt:178:18")
+  let long_now = signals::computed(fn(_) { net_path_long(net_text(net(), "path")) }, loc="stillfail/src/sfapp/settings/station_net_node.mbt:178:18")
   let long_path = fn() { long_now.get() }
   let short_path = fn() { !long_path() }
   let rtt_cut = fn() { short_path() && egress() == "" }
   parent.box(made_for=loc, fn(r) {
-    sf::style_node(r, fn() { net_page_row }, loc="apps/mbui/src/sfapp/settings/station_net_node.mbt:183:5")
-    r.wraps(.Is(Some(net_page_lines)), loc="apps/mbui/src/sfapp/settings/station_net_node.mbt:184:7") |> ignore
+    sf::style_node(r, fn() { net_page_row }, loc="stillfail/src/sfapp/settings/station_net_node.mbt:183:5")
+    r.wraps(.Is(Some(net_page_lines)), loc="stillfail/src/sfapp/settings/station_net_node.mbt:184:7") |> ignore
     r.box(fn(part) {
-      sf::style_node(part, fn() { net_left }, in_row=true, loc="apps/mbui/src/sfapp/settings/station_net_node.mbt:186:7")
+      sf::style_node(part, fn() { net_left }, in_row=true, loc="stillfail/src/sfapp/settings/station_net_node.mbt:186:7")
       part.box(fn(l) {
-        sf::style_node(l, fn() { if long_path() { net_page_cut_box } else { net_page_line_box } }, in_row=true, loc="apps/mbui/src/sfapp/settings/station_net_node.mbt:188:9")
-        net_words_cut_by(l, fn() { net_text(net(), "path") }, fn() { net_page_words }, long_path, loc="apps/mbui/src/sfapp/settings/station_net_node.mbt:189:9")
+        sf::style_node(l, fn() { if long_path() { net_page_cut_box } else { net_page_line_box } }, in_row=true, loc="stillfail/src/sfapp/settings/station_net_node.mbt:188:9")
+        net_words_cut_by(l, fn() { net_text(net(), "path") }, fn() { net_page_words }, long_path, loc="stillfail/src/sfapp/settings/station_net_node.mbt:189:9")
         l.show(fn() { has("loss") }, fn(f) {
-          level_figure_node(f, fn() { net_field(net(), "loss") }, style=fn() { net_page_figure }, loc="apps/mbui/src/sfapp/settings/station_net_node.mbt:191:11") |> ignore
-        }, loc="apps/mbui/src/sfapp/settings/station_net_node.mbt:190:11")
-      }, loc="apps/mbui/src/sfapp/settings/station_net_node.mbt:187:12")
+          level_figure_node(f, fn() { net_field(net(), "loss") }, style=fn() { net_page_figure }, loc="stillfail/src/sfapp/settings/station_net_node.mbt:191:11") |> ignore
+        }, loc="stillfail/src/sfapp/settings/station_net_node.mbt:190:11")
+      }, loc="stillfail/src/sfapp/settings/station_net_node.mbt:187:12")
       |> ignore
       part.show(fn() { has("rtt") }, fn(x) {
-        sf::style_node(x, fn() { if rtt_cut() { net_page_cut_box } else { net_page_line_box } }, in_row=true, loc="apps/mbui/src/sfapp/settings/station_net_node.mbt:196:9")
-        sf::words_node(x, fn() { "·" }, fn() { net_page_words }, loc="apps/mbui/src/sfapp/settings/station_net_node.mbt:197:9") |> ignore
+        sf::style_node(x, fn() { if rtt_cut() { net_page_cut_box } else { net_page_line_box } }, in_row=true, loc="stillfail/src/sfapp/settings/station_net_node.mbt:196:9")
+        sf::words_node(x, fn() { "·" }, fn() { net_page_words }, loc="stillfail/src/sfapp/settings/station_net_node.mbt:197:9") |> ignore
         let parts = fn() {
           let words = sf::t("web-pages.stations.latency", args=[("latency", "\u{0}")])
           mbt_compat::arr_to_array(mbt_compat::arr_map(words.split("\u{0}"), fn(p) { mbt_compat::str_to_owned(p) }))
         }
-        net_words_cut_by(x, fn() { mbt_compat::arr_get(parts(), 0).unwrap_or("") }, fn() { net_page_words }, rtt_cut, loc="apps/mbui/src/sfapp/settings/station_net_node.mbt:202:9")
-        level_figure_node(x, fn() { net_field(net(), "rtt") }, style=fn() { net_page_figure }, loc="apps/mbui/src/sfapp/settings/station_net_node.mbt:203:9") |> ignore
+        net_words_cut_by(x, fn() { mbt_compat::arr_get(parts(), 0).unwrap_or("") }, fn() { net_page_words }, rtt_cut, loc="stillfail/src/sfapp/settings/station_net_node.mbt:202:9")
+        level_figure_node(x, fn() { net_field(net(), "rtt") }, style=fn() { net_page_figure }, loc="stillfail/src/sfapp/settings/station_net_node.mbt:203:9") |> ignore
         // (the words after it, where the language says some: an empty one would leave a gap before where it leaves)
         x.show(fn() { mbt_compat::arr_get(parts(), 1).unwrap_or("") != "" }, fn(y) {
-          net_words_cut_by(y, fn() { mbt_compat::arr_get(parts(), 1).unwrap_or("") }, fn() { net_page_words }, rtt_cut, loc="apps/mbui/src/sfapp/settings/station_net_node.mbt:206:11")
-        }, loc="apps/mbui/src/sfapp/settings/station_net_node.mbt:205:11")
-      }, loc="apps/mbui/src/sfapp/settings/station_net_node.mbt:195:12")
+          net_words_cut_by(y, fn() { mbt_compat::arr_get(parts(), 1).unwrap_or("") }, fn() { net_page_words }, rtt_cut, loc="stillfail/src/sfapp/settings/station_net_node.mbt:206:11")
+        }, loc="stillfail/src/sfapp/settings/station_net_node.mbt:205:11")
+      }, loc="stillfail/src/sfapp/settings/station_net_node.mbt:195:12")
       part.show(fn() { egress() != "" }, fn(x) {
         // (cut short where the line has not the room, its round trip kept whole: station_net_line_node's)
-        sf::style_node(x, fn() { net_page_cut_box }, in_row=true, loc="apps/mbui/src/sfapp/settings/station_net_node.mbt:211:9")
-        sf::words_node(x, fn() { "·" }, fn() { net_page_words }, loc="apps/mbui/src/sfapp/settings/station_net_node.mbt:212:9") |> ignore
-        net_words_cut_by(x, egress, fn() { net_page_words }, fn() { true }, loc="apps/mbui/src/sfapp/settings/station_net_node.mbt:213:9")
-      }, loc="apps/mbui/src/sfapp/settings/station_net_node.mbt:209:12")
-    }, loc="apps/mbui/src/sfapp/settings/station_net_node.mbt:185:7")
+        sf::style_node(x, fn() { net_page_cut_box }, in_row=true, loc="stillfail/src/sfapp/settings/station_net_node.mbt:211:9")
+        sf::words_node(x, fn() { "·" }, fn() { net_page_words }, loc="stillfail/src/sfapp/settings/station_net_node.mbt:212:9") |> ignore
+        net_words_cut_by(x, egress, fn() { net_page_words }, fn() { true }, loc="stillfail/src/sfapp/settings/station_net_node.mbt:213:9")
+      }, loc="stillfail/src/sfapp/settings/station_net_node.mbt:209:12")
+    }, loc="stillfail/src/sfapp/settings/station_net_node.mbt:185:7")
     |> ignore
     r.box(fn(rates) {
-      sf::style_node(rates, fn() { net_right }, in_row=true, loc="apps/mbui/src/sfapp/settings/station_net_node.mbt:218:7")
-      rates.wraps(.Is(Some(net_page_lines)), loc="apps/mbui/src/sfapp/settings/station_net_node.mbt:219:13") |> ignore
+      sf::style_node(rates, fn() { net_right }, in_row=true, loc="stillfail/src/sfapp/settings/station_net_node.mbt:218:7")
+      rates.wraps(.Is(Some(net_page_lines)), loc="stillfail/src/sfapp/settings/station_net_node.mbt:219:13") |> ignore
       for way in [("↑", "up"), ("↓", "down")] {
         rates.box(fn(l) {
-          sf::style_node(l, fn() { net_page_rate }, in_row=true, loc="apps/mbui/src/sfapp/settings/station_net_node.mbt:222:11")
-          sf::words_node(l, fn() { way.0 }, fn() { net_page_words }, loc="apps/mbui/src/sfapp/settings/station_net_node.mbt:223:11") |> ignore
-          sf::words_node(l, fn() { net_text(net(), way.1) }, fn() { net_page_figure }, loc="apps/mbui/src/sfapp/settings/station_net_node.mbt:224:11") |> ignore
-        }, loc="apps/mbui/src/sfapp/settings/station_net_node.mbt:221:15")
+          sf::style_node(l, fn() { net_page_rate }, in_row=true, loc="stillfail/src/sfapp/settings/station_net_node.mbt:222:11")
+          sf::words_node(l, fn() { way.0 }, fn() { net_page_words }, loc="stillfail/src/sfapp/settings/station_net_node.mbt:223:11") |> ignore
+          sf::words_node(l, fn() { net_text(net(), way.1) }, fn() { net_page_figure }, loc="stillfail/src/sfapp/settings/station_net_node.mbt:224:11") |> ignore
+        }, loc="stillfail/src/sfapp/settings/station_net_node.mbt:221:15")
         |> ignore
       }
-    }, loc="apps/mbui/src/sfapp/settings/station_net_node.mbt:217:7")
+    }, loc="stillfail/src/sfapp/settings/station_net_node.mbt:217:7")
     |> ignore
-  }, loc="apps/mbui/src/sfapp/settings/station_net_node.mbt:182:10")
+  }, loc="stillfail/src/sfapp/settings/station_net_node.mbt:182:10")
   |> ignore
 }
 
@@ -250,11 +250,11 @@ fn net_peek_words(p : view::View, words : () -> String, ink : () -> Int64, weigh
   p.box(made_for=loc, fn(w) {
     net_cut_by(w, cut)
     w
-    .words(.By(words), loc="apps/mbui/src/sfapp/settings/station_net_node.mbt:249:6")
-    .words_look(.By(fn() { view::WordsLook::{ size: sf::theme().t.meta, weight: weight, line: net_peek_line, wrap: false, tracking: view::letters_own, balance: false, max_lines: 0 , tabular: Option::None, diagonal_fractions: false } }), loc="apps/mbui/src/sfapp/settings/station_net_node.mbt:250:6")
-    .ink(.By(ink), loc="apps/mbui/src/sfapp/settings/station_net_node.mbt:251:6")
+    .words(.By(words), loc="stillfail/src/sfapp/settings/station_net_node.mbt:249:6")
+    .words_look(.By(fn() { view::WordsLook::{ size: sf::theme().t.meta, weight: weight, line: net_peek_line, wrap: false, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, tabular: Option::None } }), loc="stillfail/src/sfapp/settings/station_net_node.mbt:250:6")
+    .ink(.By(ink), loc="stillfail/src/sfapp/settings/station_net_node.mbt:251:6")
     |> ignore
-  }, loc="apps/mbui/src/sfapp/settings/station_net_node.mbt:246:5")
+  }, loc="stillfail/src/sfapp/settings/station_net_node.mbt:246:5")
   |> ignore
 }
 
@@ -266,7 +266,7 @@ fn net_words_cut_by(p : view::View, words : () -> String, style : () -> ui::Text
   p.box(made_for=loc, fn(w) {
     sf::styled_words(w, words, style) |> ignore
     net_cut_by(w, cut)
-  }, loc="apps/mbui/src/sfapp/settings/station_net_node.mbt:268:5")
+  }, loc="stillfail/src/sfapp/settings/station_net_node.mbt:268:5")
   |> ignore
 }
 
@@ -275,9 +275,9 @@ fn net_words_cut_by(p : view::View, words : () -> String, style : () -> ui::Text
 /// says so (styled_words' `w=Cut`, as it changes); kept whole else.
 fn net_cut_by(w : view::View, cut : () -> Bool) -> Unit {
   w
-  .cuts(.By(cut), loc="apps/mbui/src/sfapp/settings/station_net_node.mbt:280:4")
-  .min_width(.By(fn() { if cut() { Some(0.0) } else { Option::None } }), loc="apps/mbui/src/sfapp/settings/station_net_node.mbt:281:4")
-  .allow_ellipsis(.By(cut), loc="apps/mbui/src/sfapp/settings/station_net_node.mbt:282:4")
+  .cuts(.By(cut), loc="stillfail/src/sfapp/settings/station_net_node.mbt:280:4")
+  .min_width(.By(fn() { if cut() { Some(0.0) } else { Option::None } }), loc="stillfail/src/sfapp/settings/station_net_node.mbt:281:4")
+  .allow_ellipsis(.By(cut), loc="stillfail/src/sfapp/settings/station_net_node.mbt:282:4")
   |> ignore
 }
 
@@ -304,53 +304,53 @@ pub fn summary_mark_card_node(parent : view::View, mark : (view::View) -> Unit, 
 
   // (a page's card, laid out by the page's arrangement, pressed whole: what it holds in one column of its own)
   sf::page_card_node(loc=loc, parent, fn(card) {
-    sf::rippled_node(card, press, sf::card_corner, name, loc="apps/mbui/src/sfapp/settings/station_net_node.mbt:317:5")
+    sf::rippled_node(card, press, sf::card_corner, name, loc="stillfail/src/sfapp/settings/station_net_node.mbt:317:5")
     card.box(fn(col) {
       // (its head, then what is under it, 10 apart)
-      sf::style_node(col, fn() { summary_col }, loc="apps/mbui/src/sfapp/settings/station_net_node.mbt:320:7")
+      sf::style_node(col, fn() { summary_col }, loc="stillfail/src/sfapp/settings/station_net_node.mbt:320:7")
       // (its head: its mark, its name, what stands at its end and its chevron on its first line, each across that
       // line's middle, never across the lines under it; what is said of it under the name from where the name starts:
       // after a room as wide as the mark's square, whatever size that is drawn at)
       col.box(fn(top) {
         // (its lines 2 apart: a tag's ground after its name does not meet the line under it)
-        sf::style_node(top, fn() { summary_top }, loc="apps/mbui/src/sfapp/settings/station_net_node.mbt:326:9")
+        sf::style_node(top, fn() { summary_top }, loc="stillfail/src/sfapp/settings/station_net_node.mbt:326:9")
         top.box(fn(head) {
-          sf::style_node(head, fn() { summary_head }, loc="apps/mbui/src/sfapp/settings/station_net_node.mbt:328:11")
+          sf::style_node(head, fn() { summary_head }, loc="stillfail/src/sfapp/settings/station_net_node.mbt:328:11")
           head.box(fn(m) {
-            sf::style_node(m, fn() { summary_mark_box }, in_row=true, loc="apps/mbui/src/sfapp/settings/station_net_node.mbt:330:13")
+            sf::style_node(m, fn() { summary_mark_box }, in_row=true, loc="stillfail/src/sfapp/settings/station_net_node.mbt:330:13")
             mark(m)
-          }, loc="apps/mbui/src/sfapp/settings/station_net_node.mbt:329:16")
+          }, loc="stillfail/src/sfapp/settings/station_net_node.mbt:329:16")
           |> ignore
           head.box(fn(n) {
-            sf::style_node(n, fn() { summary_name_row }, loc="apps/mbui/src/sfapp/settings/station_net_node.mbt:335:13")
-            n.grow(.Is(1.0), loc="apps/mbui/src/sfapp/settings/station_net_node.mbt:336:15").shrink(.Is(1.0), loc="apps/mbui/src/sfapp/settings/station_net_node.mbt:336:29").min_width(.Is(Some(0.0)), loc="apps/mbui/src/sfapp/settings/station_net_node.mbt:336:45") |> ignore
+            sf::style_node(n, fn() { summary_name_row }, loc="stillfail/src/sfapp/settings/station_net_node.mbt:335:13")
+            n.grow(.Is(1.0), loc="stillfail/src/sfapp/settings/station_net_node.mbt:336:15").shrink(.Is(1.0), loc="stillfail/src/sfapp/settings/station_net_node.mbt:336:29").min_width(.Is(Some(0.0)), loc="stillfail/src/sfapp/settings/station_net_node.mbt:336:45") |> ignore
             n.box(fn(w) {
-              w.shrink(.Is(1.0), loc="apps/mbui/src/sfapp/settings/station_net_node.mbt:338:17").min_width(.Is(Some(0.0)), loc="apps/mbui/src/sfapp/settings/station_net_node.mbt:338:33") |> ignore
-              sf::words_node(w, name, fn() { summary_name }, loc="apps/mbui/src/sfapp/settings/station_net_node.mbt:339:15") |> ignore
-            }, loc="apps/mbui/src/sfapp/settings/station_net_node.mbt:337:15")
+              w.shrink(.Is(1.0), loc="stillfail/src/sfapp/settings/station_net_node.mbt:338:17").min_width(.Is(Some(0.0)), loc="stillfail/src/sfapp/settings/station_net_node.mbt:338:33") |> ignore
+              sf::words_node(w, name, fn() { summary_name }, loc="stillfail/src/sfapp/settings/station_net_node.mbt:339:15") |> ignore
+            }, loc="stillfail/src/sfapp/settings/station_net_node.mbt:337:15")
             |> ignore
-            n.show(fn() { tag() != "" }, fn(x) { sf::pill_node(x, tag, loc="apps/mbui/src/sfapp/settings/station_net_node.mbt:342:50") |> ignore }, loc="apps/mbui/src/sfapp/settings/station_net_node.mbt:342:15")
-          }, loc="apps/mbui/src/sfapp/settings/station_net_node.mbt:334:16")
+            n.show(fn() { tag() != "" }, fn(x) { sf::pill_node(x, tag, loc="stillfail/src/sfapp/settings/station_net_node.mbt:342:50") |> ignore }, loc="stillfail/src/sfapp/settings/station_net_node.mbt:342:15")
+          }, loc="stillfail/src/sfapp/settings/station_net_node.mbt:334:16")
           |> ignore
           match end {
             Some(e) => e(head)
             Option::None => ()
           }
-          sf::icon_node(head, "chevron-right", summary_chevron, .By(fn() { sf::theme().p.subtle }), loc="apps/mbui/src/sfapp/settings/station_net_node.mbt:349:11") |> ignore
-        }, loc="apps/mbui/src/sfapp/settings/station_net_node.mbt:327:13")
+          sf::icon_node(head, "chevron-right", summary_chevron, .By(fn() { sf::theme().p.subtle }), loc="stillfail/src/sfapp/settings/station_net_node.mbt:349:11") |> ignore
+        }, loc="stillfail/src/sfapp/settings/station_net_node.mbt:327:13")
         |> ignore
         top.show(fn() { said() != "" }, fn(s) {
-          sf::style_node(s, fn() { summary_said_line }, loc="apps/mbui/src/sfapp/settings/station_net_node.mbt:353:11")
-          s.box(fn(m) { sf::style_node(m, fn() { summary_mark_room }, in_row=true, loc="apps/mbui/src/sfapp/settings/station_net_node.mbt:354:25") }, loc="apps/mbui/src/sfapp/settings/station_net_node.mbt:354:13") |> ignore
-          sf::words_node(s, said, fn() { summary_said }, loc="apps/mbui/src/sfapp/settings/station_net_node.mbt:355:11").grow(.Is(1.0), loc="apps/mbui/src/sfapp/settings/station_net_node.mbt:355:58").shrink(.Is(1.0), loc="apps/mbui/src/sfapp/settings/station_net_node.mbt:355:72").min_width(.Is(Some(0.0)), loc="apps/mbui/src/sfapp/settings/station_net_node.mbt:355:88") |> ignore
-        }, loc="apps/mbui/src/sfapp/settings/station_net_node.mbt:352:13")
-      }, loc="apps/mbui/src/sfapp/settings/station_net_node.mbt:324:11")
+          sf::style_node(s, fn() { summary_said_line }, loc="stillfail/src/sfapp/settings/station_net_node.mbt:353:11")
+          s.box(fn(m) { sf::style_node(m, fn() { summary_mark_room }, in_row=true, loc="stillfail/src/sfapp/settings/station_net_node.mbt:354:25") }, loc="stillfail/src/sfapp/settings/station_net_node.mbt:354:13") |> ignore
+          sf::words_node(s, said, fn() { summary_said }, loc="stillfail/src/sfapp/settings/station_net_node.mbt:355:11").grow(.Is(1.0), loc="stillfail/src/sfapp/settings/station_net_node.mbt:355:58").shrink(.Is(1.0), loc="stillfail/src/sfapp/settings/station_net_node.mbt:355:72").min_width(.Is(Some(0.0)), loc="stillfail/src/sfapp/settings/station_net_node.mbt:355:88") |> ignore
+        }, loc="stillfail/src/sfapp/settings/station_net_node.mbt:352:13")
+      }, loc="stillfail/src/sfapp/settings/station_net_node.mbt:324:11")
       |> ignore
       match body {
         Some(f) => f(col)
         Option::None => ()
       }
-    }, loc="apps/mbui/src/sfapp/settings/station_net_node.mbt:318:10")
+    }, loc="stillfail/src/sfapp/settings/station_net_node.mbt:318:10")
     |> ignore
   })
 }

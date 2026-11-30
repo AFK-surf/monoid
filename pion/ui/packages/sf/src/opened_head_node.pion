@@ -5,8 +5,8 @@
 // toolchain_lock: db399b6d5cf7ba80aa72152a0a8203dac306fba9fbf259e8c86942ceb353bc26
 // source_commit: 6ef00a71b63a0221bab1d9b77220477597aca57e
 // api_map_sha256: none
-// recipes_sha256: 8b2f1dddf765244a1580de51236f5103213c13de9395b80839e1755c882f4295
-// abi-sha256: ffc0c2fb113a9c8d2419f5c98adf76aee31a49d037d24f931516fe8b39683012
+// recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
+// abi-sha256: 017c497e9cbb436c37052dc9691700691f1556d4a495ffdc51400e42a5fdf913
 
 import "mbt_compat"
 import "view"
@@ -33,7 +33,7 @@ pub fn opened_head_node(parent : view::View, back : () -> String, name : () -> S
     if wide {
       // (as tall as the bar, which lies over it: what comes after it starts under it)
       h.box(fn(p) {
-        p.height(.By(fn() { Some(top() + viewer_bar_h_now()) }), loc="libs/ui/src/controls/opened_head_node.mbt:38:11") |> ignore
+        p.height(.By(fn() { Some(top() + viewer_bar_h_now()) }), loc="ui/src/controls/opened_head_node.mbt:38:11") |> ignore
         let tips_at : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
         let tips = TipLayer::new(fn() { tips_at.v })
         let ink = fn() { page_viewer_ink() }
@@ -41,46 +41,46 @@ pub fn opened_head_node(parent : view::View, back : () -> String, name : () -> S
           match paste {
             Some(do_paste) =>
             row.show(keys_shown, fn(ps) {
-              tool_node(ps, fn() { ToolSaid::{ icon: "paste", label: t("web-pages.screen.paste"), on: false, disabled: false } }, ink, corner, do_paste, tip=tips, loc="libs/ui/src/controls/opened_head_node.mbt:57:19")
+              tool_node(ps, fn() { ToolSaid::{ icon: "paste", label: t("web-pages.screen.paste"), on: false, disabled: false } }, ink, corner, do_paste, tip=tips, loc="ui/src/controls/opened_head_node.mbt:57:19")
               |> ignore
-            }, loc="libs/ui/src/controls/opened_head_node.mbt:56:21")
+            }, loc="ui/src/controls/opened_head_node.mbt:56:21")
             Option::None => ()
           }
           match keys {
             Some(open_keys) =>
             row.show(keys_shown, fn(k) {
               let btn : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
-              btn.v = Some(tool_node(k, fn() { ToolSaid::{ icon: "keycap", label: t("web-pages.screen.keysPanel"), on: keys_on(), disabled: false } }, ink, corner, fn() { match btn.v { Some(m) => open_keys(m); Option::None => () } }, tip=tips, loc="libs/ui/src/controls/opened_head_node.mbt:74:21"),)
-            }, loc="libs/ui/src/controls/opened_head_node.mbt:71:21")
+              btn.v = Some(tool_node(k, fn() { ToolSaid::{ icon: "keycap", label: t("web-pages.screen.keysPanel"), on: keys_on(), disabled: false } }, ink, corner, fn() { match btn.v { Some(m) => open_keys(m); Option::None => () } }, tip=tips, loc="ui/src/controls/opened_head_node.mbt:74:21"),)
+            }, loc="ui/src/controls/opened_head_node.mbt:71:21")
             Option::None => ()
           }
           let dots : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
-          dots.v = Some(tool_node(row, fn() { ToolSaid::{ icon: "sliders", label: t("web-pages.screen.panel"), on: false, disabled: false } }, ink, corner, fn() { match dots.v { Some(m) => more(m); Option::None => () } }, tip=tips, loc="libs/ui/src/controls/opened_head_node.mbt:88:15"),)
-        }, went, tips, loc="libs/ui/src/controls/opened_head_node.mbt:42:9")
+          dots.v = Some(tool_node(row, fn() { ToolSaid::{ icon: "sliders", label: t("web-pages.screen.panel"), on: false, disabled: false } }, ink, corner, fn() { match dots.v { Some(m) => more(m); Option::None => () } }, tip=tips, loc="ui/src/controls/opened_head_node.mbt:88:15"),)
+        }, went, tips, loc="ui/src/controls/opened_head_node.mbt:42:9")
         |> ignore
-        tips_at.v = Some(p.box(fn(l) { l.over(.Is(true), loc="libs/ui/src/controls/opened_head_node.mbt:102:44") |> ignore }, loc="libs/ui/src/controls/opened_head_node.mbt:102:30"))
-      }, loc="libs/ui/src/controls/opened_head_node.mbt:37:9")
+        tips_at.v = Some(p.box(fn(l) { l.over(.Is(true), loc="ui/src/controls/opened_head_node.mbt:102:44") |> ignore }, loc="ui/src/controls/opened_head_node.mbt:102:30"))
+      }, loc="ui/src/controls/opened_head_node.mbt:37:9")
       |> ignore
     } else {
       nav_bar_node(h, back, name, went, sub=meta, top=top, trailing_pad=4.0, trailing=fn(e) {
-        icon_button_by(e, "sliders", fn() { t("web-pages.screen.panel") }, more, Option::None, icon_button_side, 16.0, Option::None, fn() { false }, loc="libs/ui/src/controls/opened_head_node.mbt:107:9") |> ignore
-      }, loc="libs/ui/src/controls/opened_head_node.mbt:106:7")
+        icon_button_by(e, "sliders", fn() { t("web-pages.screen.panel") }, more, Option::None, icon_button_side, 16.0, Option::None, fn() { false }, loc="ui/src/controls/opened_head_node.mbt:107:9") |> ignore
+      }, loc="ui/src/controls/opened_head_node.mbt:106:7")
     }
     // what is to be done, while there is: its words, the button at the line's end
     h.show(fn() { line() != "" }, fn(l) {
       l
-      .row(.Is(true), loc="libs/ui/src/controls/opened_head_node.mbt:113:8")
-      .lines_up(.Is(Some(.Middle)), loc="libs/ui/src/controls/opened_head_node.mbt:114:8")
-      .gap(.Is(12.0), loc="libs/ui/src/controls/opened_head_node.mbt:115:8")
-      .padding(.Is((pg_note_x, 8.0, pg_note_x, 8.0)), loc="libs/ui/src/controls/opened_head_node.mbt:116:8")
+      .row(.Is(true), loc="ui/src/controls/opened_head_node.mbt:113:8")
+      .lines_up(.Is(Some(.Middle)), loc="ui/src/controls/opened_head_node.mbt:114:8")
+      .gap(.Is(12.0), loc="ui/src/controls/opened_head_node.mbt:115:8")
+      .padding(.Is((pg_note_x, 8.0, pg_note_x, 8.0)), loc="ui/src/controls/opened_head_node.mbt:116:8")
       |> ignore
       l.box(fn(w) {
-        w.grow(.Is(1.0), loc="libs/ui/src/controls/opened_head_node.mbt:119:11").shrink(.Is(1.0), loc="libs/ui/src/controls/opened_head_node.mbt:119:25").min_width(.Is(Some(0.0)), loc="libs/ui/src/controls/opened_head_node.mbt:119:41") |> ignore
+        w.grow(.Is(1.0), loc="ui/src/controls/opened_head_node.mbt:119:11").shrink(.Is(1.0), loc="ui/src/controls/opened_head_node.mbt:119:25").min_width(.Is(Some(0.0)), loc="ui/src/controls/opened_head_node.mbt:119:41") |> ignore
         styled_words(w, line, fn() { pg_note }) |> ignore
-      }, loc="libs/ui/src/controls/opened_head_node.mbt:118:9")
+      }, loc="ui/src/controls/opened_head_node.mbt:118:9")
       |> ignore
-      button_node(l, act, acting, tone=Tone::Primary, loc="libs/ui/src/controls/opened_head_node.mbt:123:7") |> ignore
-    }, loc="libs/ui/src/controls/opened_head_node.mbt:111:7")
-  }, loc="libs/ui/src/controls/opened_head_node.mbt:34:10")
+      button_node(l, act, acting, tone=Tone::Primary, loc="ui/src/controls/opened_head_node.mbt:123:7") |> ignore
+    }, loc="ui/src/controls/opened_head_node.mbt:111:7")
+  }, loc="ui/src/controls/opened_head_node.mbt:34:10")
   |> ignore
 }

@@ -5,8 +5,8 @@
 // toolchain_lock: db399b6d5cf7ba80aa72152a0a8203dac306fba9fbf259e8c86942ceb353bc26
 // source_commit: 6ef00a71b63a0221bab1d9b77220477597aca57e
 // api_map_sha256: none
-// recipes_sha256: 8b2f1dddf765244a1580de51236f5103213c13de9395b80839e1755c882f4295
-// abi-sha256: ffc0c2fb113a9c8d2419f5c98adf76aee31a49d037d24f931516fe8b39683012
+// recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
+// abi-sha256: 017c497e9cbb436c37052dc9691700691f1556d4a495ffdc51400e42a5fdf913
 
 import "headless"
 import "paint"
@@ -41,9 +41,9 @@ pub fn page_bar_node(parent : view::View, body : (view::View) -> Unit, corners? 
         }
         Option::None => look.then(ui::style(min_h=.Fixed(ui::room_least())))
       }
-    }, loc="libs/ui/src/controls/page_bar_node.mbt:19:5")
+    }, loc="ui/src/controls/page_bar_node.mbt:19:5")
     body(row)
-  }, loc="libs/ui/src/controls/page_bar_node.mbt:18:10")
+  }, loc="ui/src/controls/page_bar_node.mbt:18:10")
 }
 
 ///|
@@ -61,40 +61,40 @@ pub fn bar_key_node(parent : view::View, icon : () -> String, label : () -> Stri
   headless::toggle(made_for=loc, parent, .Button, label, lit, fn(_) { press() }, disabled=fn() { !enabled() }, fn(v, b) {
     let side = fn() { theme().bars.key }
     v
-    .width(.By(fn() { Some(side()) }), loc="libs/ui/src/controls/page_bar_node.mbt:73:8")
-    .height(.By(fn() { Some(side()) }), loc="libs/ui/src/controls/page_bar_node.mbt:74:8")
-    .radius(.By(fn() { side() / 2.0 }), loc="libs/ui/src/controls/page_bar_node.mbt:75:8")
-    .lines_up(.Is(Some(.Middle)), loc="libs/ui/src/controls/page_bar_node.mbt:76:8")
-    .lies_along(.Is(.Middle), loc="libs/ui/src/controls/page_bar_node.mbt:77:8")
-    .alpha(.By(fn() { if enabled() { 1.0 } else { bar_key_faint } }), loc="libs/ui/src/controls/page_bar_node.mbt:78:8")
-    .ground(.By(fn() { if lit() { ui::tree_theme().color(mark_key_on) } else { no_ground } }), loc="libs/ui/src/controls/page_bar_node.mbt:79:8")
+    .width(.By(fn() { Some(side()) }), loc="ui/src/controls/page_bar_node.mbt:73:8")
+    .height(.By(fn() { Some(side()) }), loc="ui/src/controls/page_bar_node.mbt:74:8")
+    .radius(.By(fn() { side() / 2.0 }), loc="ui/src/controls/page_bar_node.mbt:75:8")
+    .lines_up(.Is(Some(.Middle)), loc="ui/src/controls/page_bar_node.mbt:76:8")
+    .lies_along(.Is(.Middle), loc="ui/src/controls/page_bar_node.mbt:77:8")
+    .alpha(.By(fn() { if enabled() { 1.0 } else { bar_key_faint } }), loc="ui/src/controls/page_bar_node.mbt:78:8")
+    .ground(.By(fn() { if lit() { ui::tree_theme().color(mark_key_on) } else { no_ground } }), loc="ui/src/controls/page_bar_node.mbt:79:8")
     |> ignore
     hover_ground_node(v, on=fn() { enabled() && !lit() && !ripples }, lit=Some(fn() {
       b.hovered() || b.pressed() || b.focus_shown()
     }))
     v.box(fn(i) {
       i
-      .width(.By(fn() { Some(theme().bars.icon) }), loc="libs/ui/src/controls/page_bar_node.mbt:86:10")
-      .height(.By(fn() { Some(theme().bars.icon) }), loc="libs/ui/src/controls/page_bar_node.mbt:87:10")
+      .width(.By(fn() { Some(theme().bars.icon) }), loc="ui/src/controls/page_bar_node.mbt:86:10")
+      .height(.By(fn() { Some(theme().bars.icon) }), loc="ui/src/controls/page_bar_node.mbt:87:10")
       .shapes(.By(fn() {
         match icon_numbers(icon()) {
           Some(d) => icon_shapes(d, theme().bars.icon / 24.0, 0x000000FFL)
           Option::None => []
         }
-      }), loc="libs/ui/src/controls/page_bar_node.mbt:88:10")
-      .drawn_as(.By(fn() { "/icon/" + icon() + "/" }), loc="libs/ui/src/controls/page_bar_node.mbt:94:10")
-      .tint(.By(fn() { if lit() { theme().p.accent_text } else { theme().p.text } }), loc="libs/ui/src/controls/page_bar_node.mbt:95:10")
+      }), loc="ui/src/controls/page_bar_node.mbt:88:10")
+      .drawn_as(.By(fn() { "/icon/" + icon() + "/" }), loc="ui/src/controls/page_bar_node.mbt:94:10")
+      .tint(.By(fn() { if lit() { theme().p.accent_text } else { theme().p.text } }), loc="ui/src/controls/page_bar_node.mbt:95:10")
       |> ignore
-    }, loc="libs/ui/src/controls/page_bar_node.mbt:84:9")
+    }, loc="ui/src/controls/page_bar_node.mbt:84:9")
     |> ignore
     if ripples {
-      press_look(v, .By(fn() { side() / 2.0 }), fn() { false }, loc="libs/ui/src/controls/page_bar_node.mbt:100:9") |> ignore
+      press_look(v, .By(fn() { side() / 2.0 }), fn() { false }, loc="ui/src/controls/page_bar_node.mbt:100:9") |> ignore
     }
     match tips {
       Some(tl) => tip_node(tl, v, label) |> ignore
       Option::None => ()
     }
-  }, loc="libs/ui/src/controls/page_bar_node.mbt:62:3")
+  }, loc="ui/src/controls/page_bar_node.mbt:62:3")
 }
 
 ///|
@@ -116,7 +116,7 @@ pub fn bar_field_node(parent : view::View, editing : () -> Bool, body : (view::V
   let framed = match framed { Some(__mbt_v) => __mbt_v, None => false }
 
   parent.box(made_for=loc, fn(room) {
-    style_node(room, fn() { if least == bar_field_least { bar_field_room } else { bar_field_room.then(ui::style(min_w=.Fixed(least))) } }, in_row=true, loc="libs/ui/src/controls/page_bar_node.mbt:133:5")
+    style_node(room, fn() { if least == bar_field_least { bar_field_room } else { bar_field_room.then(ui::style(min_w=.Fixed(least))) } }, in_row=true, loc="ui/src/controls/page_bar_node.mbt:133:5")
     room.box(fn(cap) {
       style_node(cap, fn() {
         let look = (
@@ -133,50 +133,50 @@ pub fn bar_field_node(parent : view::View, editing : () -> Bool, body : (view::V
         } else {
           look
         }
-      }, loc="libs/ui/src/controls/page_bar_node.mbt:135:7")
+      }, loc="ui/src/controls/page_bar_node.mbt:135:7")
       match end {
         Option::None => body(cap)
         Some(e) => {
           cap.box(fn(w) {
-            style_node(w, fn() { bar_field_words }, in_row=true, loc="libs/ui/src/controls/page_bar_node.mbt:155:13")
+            style_node(w, fn() { bar_field_words }, in_row=true, loc="ui/src/controls/page_bar_node.mbt:155:13")
             body(w)
-          }, loc="libs/ui/src/controls/page_bar_node.mbt:154:15")
+          }, loc="ui/src/controls/page_bar_node.mbt:154:15")
           |> ignore
           cap.box(fn(k) {
-            style_node(k, fn() { bar_field_end.then(ui::style(w=ui::Len::Fixed(ui::room_least()))) }, in_row=true, loc="libs/ui/src/controls/page_bar_node.mbt:160:13")
+            style_node(k, fn() { bar_field_end.then(ui::style(w=ui::Len::Fixed(ui::room_least()))) }, in_row=true, loc="ui/src/controls/page_bar_node.mbt:160:13")
             e(k)
-          }, loc="libs/ui/src/controls/page_bar_node.mbt:159:15")
+          }, loc="ui/src/controls/page_bar_node.mbt:159:15")
           |> ignore
         }
       }
       // how far it came, along its foot, cut to its round
       cap.show(at_once=true, fn() { part() is Some(_) }, fn(line) {
         line
-        .over(.Is(true), loc="libs/ui/src/controls/page_bar_node.mbt:169:10")
-        .lines_up(.Is(Option::None), loc="libs/ui/src/controls/page_bar_node.mbt:170:10")
+        .over(.Is(true), loc="ui/src/controls/page_bar_node.mbt:169:10")
+        .lines_up(.Is(Option::None), loc="ui/src/controls/page_bar_node.mbt:170:10")
         .presses(.Is(false))
         |> ignore
-        line.box(fn(g) { g.grow(.Is(1.0), loc="libs/ui/src/controls/page_bar_node.mbt:173:28") |> ignore }, loc="libs/ui/src/controls/page_bar_node.mbt:173:14") |> ignore
+        line.box(fn(g) { g.grow(.Is(1.0), loc="ui/src/controls/page_bar_node.mbt:173:28") |> ignore }, loc="ui/src/controls/page_bar_node.mbt:173:14") |> ignore
         line.box(fn(l) {
           l
-          .height(.Is(Some(ui::Space::S0_5.px())), loc="libs/ui/src/controls/page_bar_node.mbt:176:12")
+          .height(.Is(Some(ui::Space::S0_5.px())), loc="ui/src/controls/page_bar_node.mbt:176:12")
           .width_share(.By(fn() {
             match part() {
               Some((k, _)) => dmin(1.0, dmax(0.0, k))
               Option::None => 0.0
             }
-          }), loc="libs/ui/src/controls/page_bar_node.mbt:177:12")
+          }), loc="ui/src/controls/page_bar_node.mbt:177:12")
           .ground(.By(fn() {
             match part() {
               Some((_, color)) => ui::tree_theme().color(color)
               Option::None => no_ground
             }
-          }), loc="libs/ui/src/controls/page_bar_node.mbt:183:12")
+          }), loc="ui/src/controls/page_bar_node.mbt:183:12")
           |> ignore
-        }, loc="libs/ui/src/controls/page_bar_node.mbt:174:14")
+        }, loc="ui/src/controls/page_bar_node.mbt:174:14")
         |> ignore
-      }, loc="libs/ui/src/controls/page_bar_node.mbt:167:11")
-    }, loc="libs/ui/src/controls/page_bar_node.mbt:134:10")
+      }, loc="ui/src/controls/page_bar_node.mbt:167:11")
+    }, loc="ui/src/controls/page_bar_node.mbt:134:10")
     |> ignore
-  }, loc="libs/ui/src/controls/page_bar_node.mbt:132:10")
+  }, loc="ui/src/controls/page_bar_node.mbt:132:10")
 }

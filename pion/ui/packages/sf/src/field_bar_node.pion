@@ -5,8 +5,8 @@
 // toolchain_lock: db399b6d5cf7ba80aa72152a0a8203dac306fba9fbf259e8c86942ceb353bc26
 // source_commit: 6ef00a71b63a0221bab1d9b77220477597aca57e
 // api_map_sha256: none
-// recipes_sha256: 8b2f1dddf765244a1580de51236f5103213c13de9395b80839e1755c882f4295
-// abi-sha256: ffc0c2fb113a9c8d2419f5c98adf76aee31a49d037d24f931516fe8b39683012
+// recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
+// abi-sha256: 017c497e9cbb436c37052dc9691700691f1556d4a495ffdc51400e42a5fdf913
 
 import "hostapi"
 import "mbt_compat"
@@ -55,16 +55,16 @@ pub fn field_bar_node(root : view::View, on : () -> Bool, labels : () -> FieldBa
     guard !made.v else { return }
     made.v = true
     root.box(made_for=loc, fn(host) {
-      host.over(.Is(true), loc="libs/ui/src/controls/field_bar_node.mbt:45:12").over_all(.Is(true)) |> ignore
+      host.over(.Is(true), loc="ui/src/controls/field_bar_node.mbt:45:12").over_all(.Is(true)) |> ignore
       host.show(fn() { current() is Some(_) }, fn(layer) {
         let (enter, exit) = signals::untracked(fn() { (pop_in_for(layer), pop_out_for(layer)) })
         let (look, live) = motion::overlay_presence(layer, enter=enter, exit=exit)
-        layer.over(.Is(true), loc="libs/ui/src/controls/field_bar_node.mbt:51:17") |> ignore
+        layer.over(.Is(true), loc="ui/src/controls/field_bar_node.mbt:51:17") |> ignore
         layer.box(made_for=loc, fn(b) {
           ui::keeps_field_menu(b)
-          .over(.Is(true), loc="libs/ui/src/controls/field_bar_node.mbt:54:14")
-          .alpha(.By(fn() { look().alpha }), loc="libs/ui/src/controls/field_bar_node.mbt:55:14")
-          .scale(.By(fn() { look().sx }), about=.FromBeside, max_shift=pop_max_shift, loc="libs/ui/src/controls/field_bar_node.mbt:56:14")
+          .over(.Is(true), loc="ui/src/controls/field_bar_node.mbt:54:14")
+          .alpha(.By(fn() { look().alpha }), loc="ui/src/controls/field_bar_node.mbt:55:14")
+          .scale(.By(fn() { look().sx }), about=.FromBeside, max_shift=pop_max_shift, loc="ui/src/controls/field_bar_node.mbt:56:14")
           .in_use(.By(live))
           |> ignore
           b.reacts(fn() { (current(), root.clear().0) }, fn(state) {
@@ -133,11 +133,11 @@ pub fn field_bar_node(root : view::View, on : () -> Bool, labels : () -> FieldBa
             if !items.is_empty() {
               pick_bar_node(slot, items, compact=tight, loc=loc) |> ignore
             }
-          }, loc="libs/ui/src/controls/field_bar_node.mbt:78:15")
-        }, loc="libs/ui/src/controls/field_bar_node.mbt:52:17")
+          }, loc="ui/src/controls/field_bar_node.mbt:78:15")
+        }, loc="ui/src/controls/field_bar_node.mbt:52:17")
         |> ignore
-      }, leave=motion::pop_out_ms, loc="libs/ui/src/controls/field_bar_node.mbt:46:12")
-    }, loc="libs/ui/src/controls/field_bar_node.mbt:44:10")
+      }, leave=motion::pop_out_ms, loc="ui/src/controls/field_bar_node.mbt:46:12")
+    }, loc="ui/src/controls/field_bar_node.mbt:44:10")
     |> ignore
   }
   root.reacts(fn() { current() is Some(_) }, fn(shown) { if shown { make() } })

@@ -2,6 +2,7 @@
 // Keeps large font blobs (`inter_face.mbt`, `share_face.mbt`) out of the core
 // `wasm32` module and eliminates dead Hermes bytecode (`mermaid_hbc.mbt`).
 
+import "hostapi"
 import "signals"
 import "zip"
 
@@ -9,6 +10,7 @@ struct AppAssetState {
   mut inter_gz_provider : () -> Bytes
   mut inter_unzipped : Option[Bytes]
   mut share_files_provider : () -> Array[(Bytes, Int)]
+  mut share_files_cached : Option[Array[(Bytes, Int)]]
   mut mermaid_script_provider : () -> Option[Bytes]
 }
 
@@ -29,6 +31,7 @@ let app_asset_state : signals::Ref[AppAssetState] = signals::ref_new(
     inter_gz_provider: empty_app_bytes,
     inter_unzipped: None,
     share_files_provider: empty_share_files,
+    share_files_cached: None,
     mermaid_script_provider: no_mermaid_script,
   },
 )
@@ -42,6 +45,7 @@ pub fn register_inter_face(provider : () -> Bytes) -> Unit {
 /// Register the gzipped share card font files `[(bytes, weight), ...]`.
 pub fn register_share_files(provider : () -> Array[(Bytes, Int)]) -> Unit {
   app_asset_state.v.share_files_provider = provider
+  app_asset_state.v.share_files_cached = None
 }
 
 /// Register an optional Mermaid script provider (pure-Pion builds default to None / zero Hermes).
@@ -64,16 +68,26 @@ fn inter_face() -> Option[Bytes] {
           app_asset_state.v.inter_unzipped = Some(b)
           Some(b)
         }
-        None => None
+        None => {
+          hostapi::log("sfbase::assets: failed to gunzip Inter font payload")
+          None
+        }
       }
     }
   }
 }
 
-/// The share card's gzipped font files and weights.
+/// The share card's gzipped font files and weights (decoded once and cached until re-registered).
 fn share_files() -> Array[(Bytes, Int)] {
-  let provider = app_asset_state.v.share_files_provider
-  provider()
+  match app_asset_state.v.share_files_cached {
+    Some(files) => files
+    None => {
+      let provider = app_asset_state.v.share_files_provider
+      let files = provider()
+      app_asset_state.v.share_files_cached = Some(files)
+      files
+    }
+  }
 }
 
 /// Optional Mermaid script bytes (None on pure-Pion builds without Hermes).

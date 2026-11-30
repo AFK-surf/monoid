@@ -5,8 +5,8 @@
 // toolchain_lock: db399b6d5cf7ba80aa72152a0a8203dac306fba9fbf259e8c86942ceb353bc26
 // source_commit: 6ef00a71b63a0221bab1d9b77220477597aca57e
 // api_map_sha256: none
-// recipes_sha256: 8b2f1dddf765244a1580de51236f5103213c13de9395b80839e1755c882f4295
-// abi-sha256: ffc0c2fb113a9c8d2419f5c98adf76aee31a49d037d24f931516fe8b39683012
+// recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
+// abi-sha256: 017c497e9cbb436c37052dc9691700691f1556d4a495ffdc51400e42a5fdf913
 
 import "headless"
 import "mbt_compat"
@@ -124,12 +124,12 @@ pub fn tab_strip_node(parent : view::View, spec : TabStripSpec, loc~ : String = 
   let outer = parent.box(made_for=loc, fn(box) {
     let prev_panel_w = mbt_compat::ref_new(signals::untracked(fn() { (box.window_w(), (spec.panel_w)()) }))
     box
-    .grow(.Is(1.0), loc="libs/ui/src/controls/tab_strip_node.mbt:126:6")
-    .shrink(.Is(1.0), loc="libs/ui/src/controls/tab_strip_node.mbt:127:6")
-    .min_width(.Is(Some(0.0)), loc="libs/ui/src/controls/tab_strip_node.mbt:128:6")
-    .height(.Is(Some(spec.strip_h)), loc="libs/ui/src/controls/tab_strip_node.mbt:129:6")
-    .row(.Is(true), loc="libs/ui/src/controls/tab_strip_node.mbt:130:6")
-    .lines_up(.Is(Some(.Middle)), loc="libs/ui/src/controls/tab_strip_node.mbt:131:6")
+    .grow(.Is(1.0), loc="ui/src/controls/tab_strip_node.mbt:126:6")
+    .shrink(.Is(1.0), loc="ui/src/controls/tab_strip_node.mbt:127:6")
+    .min_width(.Is(Some(0.0)), loc="ui/src/controls/tab_strip_node.mbt:128:6")
+    .height(.Is(Some(spec.strip_h)), loc="ui/src/controls/tab_strip_node.mbt:129:6")
+    .row(.Is(true), loc="ui/src/controls/tab_strip_node.mbt:130:6")
+    .lines_up(.Is(Some(.Middle)), loc="ui/src/controls/tab_strip_node.mbt:131:6")
     |> ignore
     let front_now = fn() { front_key.get() }
 
@@ -181,7 +181,7 @@ pub fn tab_strip_node(parent : view::View, spec : TabStripSpec, loc~ : String = 
         let n = tabs_sig.untracked().length()
         if n <= 1 { tab_strip_max_w } else { tab_strip_natural_w(strip_w(), n) }
       })
-      width_way.put(nat, loc="libs/ui/src/controls/tab_strip_node.mbt:183:17")
+      width_way.put(nat, loc="ui/src/controls/tab_strip_node.mbt:183:17")
     }
     let close_tab = fn(key : String) {
       let cur = tabs_sig.untracked()
@@ -202,7 +202,7 @@ pub fn tab_strip_node(parent : view::View, spec : TabStripSpec, loc~ : String = 
       } else {
         (0.0, 0.0, 0.0, 0.0)
       }
-    }), loc="libs/ui/src/controls/tab_strip_node.mbt:198:9")
+    }), loc="ui/src/controls/tab_strip_node.mbt:198:9")
     |> ignore
 
     // Unlock immediately on actual window/panel resize (not `total_w`, which fluctuates when tab-specific toolbar
@@ -230,12 +230,12 @@ pub fn tab_strip_node(parent : view::View, spec : TabStripSpec, loc~ : String = 
 
     let sc = box.box(fn(sb) {
       sb
-      .grow(.Is(1.0), loc="libs/ui/src/controls/tab_strip_node.mbt:240:8")
-      .shrink(.Is(1.0), loc="libs/ui/src/controls/tab_strip_node.mbt:241:8")
-      .min_width(.Is(Some(0.0)), loc="libs/ui/src/controls/tab_strip_node.mbt:242:8")
-      .height(.Is(Some(spec.strip_h)), loc="libs/ui/src/controls/tab_strip_node.mbt:243:8")
+      .grow(.Is(1.0), loc="ui/src/controls/tab_strip_node.mbt:240:8")
+      .shrink(.Is(1.0), loc="ui/src/controls/tab_strip_node.mbt:241:8")
+      .min_width(.Is(Some(0.0)), loc="ui/src/controls/tab_strip_node.mbt:242:8")
+      .height(.Is(Some(spec.strip_h)), loc="ui/src/controls/tab_strip_node.mbt:243:8")
       .scrolls(scroll, slop=ui::touch_slop(), fn(inner) {
-        inner.row(.Is(true), loc="libs/ui/src/controls/tab_strip_node.mbt:245:15").lines_up(.Is(Some(.Middle)), loc="libs/ui/src/controls/tab_strip_node.mbt:245:29").shrink(.Is(0.0), loc="libs/ui/src/controls/tab_strip_node.mbt:245:56").height(.Is(Some(spec.strip_h)), loc="libs/ui/src/controls/tab_strip_node.mbt:245:72") |> ignore
+        inner.row(.Is(true), loc="ui/src/controls/tab_strip_node.mbt:245:15").lines_up(.Is(Some(.Middle)), loc="ui/src/controls/tab_strip_node.mbt:245:29").shrink(.Is(0.0), loc="ui/src/controls/tab_strip_node.mbt:245:56").height(.Is(Some(spec.strip_h)), loc="ui/src/controls/tab_strip_node.mbt:245:72") |> ignore
         // Vertical mouse wheel scrolls tab strip horizontally when overflowing
         inner.on_wheel_moves(fn(w) {
           if w.dx == 0.0 && w.dy != 0.0 && scroll.goes() {
@@ -254,7 +254,7 @@ pub fn tab_strip_node(parent : view::View, spec : TabStripSpec, loc~ : String = 
         headless::radio_group(inner, spec.group_label, front_now, spec.on_select, kind=headless::GroupKind::Tab, fn(g, rg) {
           // `g` wraps only the tab row and takes pointer hits so leaving slots / tab gaps keep `box.pointed_in()`
           // true during repeated × clicks without blocking `moves_window` on empty top-bar space.
-          g.row(.Is(true), loc="libs/ui/src/controls/tab_strip_node.mbt:270:15").lines_up(.Is(Some(.Middle)), loc="libs/ui/src/controls/tab_strip_node.mbt:270:29").gap(.Is(tab_strip_gap), loc="libs/ui/src/controls/tab_strip_node.mbt:270:56").shrink(.Is(0.0), loc="libs/ui/src/controls/tab_strip_node.mbt:270:79").presses(.Is(true)) |> ignore
+          g.row(.Is(true), loc="ui/src/controls/tab_strip_node.mbt:270:15").lines_up(.Is(Some(.Middle)), loc="ui/src/controls/tab_strip_node.mbt:270:29").gap(.Is(tab_strip_gap), loc="ui/src/controls/tab_strip_node.mbt:270:56").shrink(.Is(0.0), loc="ui/src/controls/tab_strip_node.mbt:270:79").presses(.Is(true)) |> ignore
           let front_of = g.selected(fn() { Some(front_now()) })
           let hands = motion::Handoff::new()
 
@@ -292,8 +292,8 @@ pub fn tab_strip_node(parent : view::View, spec : TabStripSpec, loc~ : String = 
             // Leaving slot releases hits on frame 1 so rapid × clicks never get swallowed
             slot
             .presses(.By(fn() { !slot.leaving() }))
-            .shrink(.Is(0.0), loc="libs/ui/src/controls/tab_strip_node.mbt:308:16")
-            .width(.By(fn() { Some(slot_w_at(slot)) }), loc="libs/ui/src/controls/tab_strip_node.mbt:309:16")
+            .shrink(.Is(0.0), loc="ui/src/controls/tab_strip_node.mbt:308:16")
+            .width(.By(fn() { Some(slot_w_at(slot)) }), loc="ui/src/controls/tab_strip_node.mbt:309:16")
             .offset(.By(fn() {
               match drag_tab.get() {
                 Some(dt) if dt == key => (drag_dx.get(), 0.0)
@@ -316,7 +316,7 @@ pub fn tab_strip_node(parent : view::View, spec : TabStripSpec, loc~ : String = 
                 }
                 Option::None => (0.0, 0.0)
               }
-            }), loc="libs/ui/src/controls/tab_strip_node.mbt:310:16")
+            }), loc="ui/src/controls/tab_strip_node.mbt:310:16")
             .on_menu(fn(m) { (spec.on_menu)(key, m.wx, m.wy) })
             .on_middle(fn(b) {
               if b.went is .ButtonUp && !slot.leaving() {
@@ -332,12 +332,12 @@ pub fn tab_strip_node(parent : view::View, spec : TabStripSpec, loc~ : String = 
             let part = hands.part(fn(_) { if signals::untracked(is_front) { 1.0 } else { 0.0 } })
             slot.box(fn(pill) {
               pill
-              .over(.Is(true), edges=(Some(0.0), Some(0.0), Some(0.0), Some(0.0)), loc="libs/ui/src/controls/tab_strip_node.mbt:348:18")
-              .radius(.Is(1.0e6), loc="libs/ui/src/controls/tab_strip_node.mbt:349:18")
-              .ground(.By(fn() { if is_front() { ui::tree_theme().color(.Selected) } else { 0L } }), loc="libs/ui/src/controls/tab_strip_node.mbt:350:18")
+              .over(.Is(true), edges=(Some(0.0), Some(0.0), Some(0.0), Some(0.0)), loc="ui/src/controls/tab_strip_node.mbt:348:18")
+              .radius(.Is(1.0e6), loc="ui/src/controls/tab_strip_node.mbt:349:18")
+              .ground(.By(fn() { if is_front() { ui::tree_theme().color(.Selected) } else { 0L } }), loc="ui/src/controls/tab_strip_node.mbt:350:18")
               |> ignore
               part.draws(pill)
-            }, loc="libs/ui/src/controls/tab_strip_node.mbt:346:20")
+            }, loc="ui/src/controls/tab_strip_node.mbt:346:20")
             |> ignore
             if signals::untracked(is_front) {
               part.came(0.0, motion::snappy_damped, takes=false) |> ignore
@@ -356,7 +356,7 @@ pub fn tab_strip_node(parent : view::View, spec : TabStripSpec, loc~ : String = 
             let item = rg.item(slot, fn() { key }, fn() { (spec.names)(key).0 }, on_close=fn() { close_tab(key) }, fn(v, s) {
               item_ref.v = Some(v)
               item_said.v = Some(s)
-              style_node(v, fn() { if show_x() { tab_strip_body_style } else { tab_strip_body_no_x } }, in_row=true, loc="libs/ui/src/controls/tab_strip_node.mbt:377:19")
+              style_node(v, fn() { if show_x() { tab_strip_body_style } else { tab_strip_body_no_x } }, in_row=true, loc="ui/src/controls/tab_strip_node.mbt:377:19")
               v.grow(view::Live::Is(1.0)).shrink(view::Live::Is(1.0)).min_width(view::Live::Is(Some(0.0))) |> ignore
               (spec.mark)(v, key, fn() { is_front() || lit() })
               words_node(v, fn() { (spec.names)(key).0 }, fn() {
@@ -367,9 +367,9 @@ pub fn tab_strip_node(parent : view::View, spec : TabStripSpec, loc~ : String = 
                 } else {
                   spec.words_rest
                 }
-              }, loc="libs/ui/src/controls/tab_strip_node.mbt:380:19")
-              .shrink(.Is(1.0), loc="libs/ui/src/controls/tab_strip_node.mbt:389:20")
-              .min_width(.Is(Some(0.0)), loc="libs/ui/src/controls/tab_strip_node.mbt:390:20")
+              }, loc="ui/src/controls/tab_strip_node.mbt:380:19")
+              .shrink(.Is(1.0), loc="ui/src/controls/tab_strip_node.mbt:389:20")
+              .min_width(.Is(Some(0.0)), loc="ui/src/controls/tab_strip_node.mbt:390:20")
               |> ignore
             })
 
@@ -451,29 +451,29 @@ pub fn tab_strip_node(parent : view::View, spec : TabStripSpec, loc~ : String = 
               } else {
                 tab_strip_capsule
               }
-            }, fn() { if item.focus_shown() { (-1.0, 0.0, 0L) } else { (0.0, 0.0, 0L) } }, in_row=true, loc="libs/ui/src/controls/tab_strip_node.mbt:471:15")
+            }, fn() { if item.focus_shown() { (-1.0, 0.0, 0L) } else { (0.0, 0.0, 0L) } }, in_row=true, loc="ui/src/controls/tab_strip_node.mbt:471:15")
 
             // Full tooltip on every tab
             tip_node(spec.tips, item, fn() { (spec.names)(key).0 }, repeats=true) |> ignore
 
             // × mounted only when show_x() is true (no alpha=0 click-through)
             slot.show(at_once=true, show_x, fn(c) {
-              c.shrink(.Is(0.0), loc="libs/ui/src/controls/tab_strip_node.mbt:489:19") |> ignore
+              c.shrink(.Is(0.0), loc="ui/src/controls/tab_strip_node.mbt:489:19") |> ignore
               let x = icon_button_node(c, "close", fn() { (spec.names)(key).1 }, fn() {
                 if item_said.v is Some(s) {
                   s.close()
                 }
-              }, size=tab_strip_close_side, icon_size=tab_strip_close_icon, loc="libs/ui/src/controls/tab_strip_node.mbt:490:25")
-              x.focusable(.Is(false)).shrink(.Is(0.0), loc="libs/ui/src/controls/tab_strip_node.mbt:502:40") |> ignore
+              }, size=tab_strip_close_side, icon_size=tab_strip_close_icon, loc="ui/src/controls/tab_strip_node.mbt:490:25")
+              x.focusable(.Is(false)).shrink(.Is(0.0), loc="ui/src/controls/tab_strip_node.mbt:502:40") |> ignore
               shut.v = Some(x)
               x.owns(fn() { shut.v = Option::None }) |> ignore
-            }, loc="libs/ui/src/controls/tab_strip_node.mbt:488:20")
-          }, loc="libs/ui/src/controls/tab_strip_node.mbt:274:15")
-        }, loc="libs/ui/src/controls/tab_strip_node.mbt:261:9")
+            }, loc="ui/src/controls/tab_strip_node.mbt:488:20")
+          }, loc="ui/src/controls/tab_strip_node.mbt:274:15")
+        }, loc="ui/src/controls/tab_strip_node.mbt:261:9")
         |> ignore
       })
       |> ignore
-    }, loc="libs/ui/src/controls/tab_strip_node.mbt:238:18")
+    }, loc="ui/src/controls/tab_strip_node.mbt:238:18")
 
     // Smoothly expand tabs to natural width when mouse pointer leaves the tab strip.
     box.reacts(fn() { (pointer_rests(), box.pointed() || box.pointed_in()) }, at_start=false, fn(st) {
@@ -486,10 +486,10 @@ pub fn tab_strip_node(parent : view::View, spec : TabStripSpec, loc~ : String = 
           })
           locked_w.set(Option::None)
           if (nat - was).abs() > 0.5 {
-            width_way.put(was, loc="libs/ui/src/controls/tab_strip_node.mbt:528:25")
-            width_way.go(box, nat, motion::moved(over=(nat - was).abs()), loc="libs/ui/src/controls/tab_strip_node.mbt:529:25")
+            width_way.put(was, loc="ui/src/controls/tab_strip_node.mbt:528:25")
+            width_way.go(box, nat, motion::moved(over=(nat - was).abs()), loc="ui/src/controls/tab_strip_node.mbt:529:25")
           } else {
-            width_way.put(nat, loc="libs/ui/src/controls/tab_strip_node.mbt:531:25")
+            width_way.put(nat, loc="ui/src/controls/tab_strip_node.mbt:531:25")
           }
         }
       }
@@ -528,16 +528,16 @@ pub fn tab_strip_node(parent : view::View, spec : TabStripSpec, loc~ : String = 
     // Width probe and overflow dropdown trigger: mounted only when 2+ tabs are open so single-tab cold open pays
     // zero extra probe/overflow nodes and zero secondary layout pass.
     box.show(at_once=true, fn() { tabs_sig.get().length() > 1 }, fn(multi) {
-      multi.over(.Is(true), edges=(Some(0.0), Some(0.0), Some(0.0), Some(0.0)), loc="libs/ui/src/controls/tab_strip_node.mbt:574:13") |> ignore
+      multi.over(.Is(true), edges=(Some(0.0), Some(0.0), Some(0.0), Some(0.0)), loc="ui/src/controls/tab_strip_node.mbt:574:13") |> ignore
       multi
       .by_room(fn(probe, room) {
-        probe.over(.Is(true), loc="libs/ui/src/controls/tab_strip_node.mbt:577:15") |> ignore
+        probe.over(.Is(true), loc="ui/src/controls/tab_strip_node.mbt:577:15") |> ignore
         probe.reacts(fn() { room.width() }, fn(w) { bar_w.set(w) })
-      }, loc="libs/ui/src/controls/tab_strip_node.mbt:576:8")
-      .over(.Is(true), edges=(Some(0.0), Some(0.0), Some(0.0), Some(0.0)), loc="libs/ui/src/controls/tab_strip_node.mbt:580:8")
+      }, loc="ui/src/controls/tab_strip_node.mbt:576:8")
+      .over(.Is(true), edges=(Some(0.0), Some(0.0), Some(0.0), Some(0.0)), loc="ui/src/controls/tab_strip_node.mbt:580:8")
       |> ignore
       multi.show(at_once=true, needs_overflow, fn(ob) {
-        ob.over(.Is(true), edges=(Option::None, Some(0.0), Some(0.0), Some(0.0)), loc="libs/ui/src/controls/tab_strip_node.mbt:583:12").row(.Is(true), loc="libs/ui/src/controls/tab_strip_node.mbt:583:74").lines_up(.Is(Some(.Middle)), loc="libs/ui/src/controls/tab_strip_node.mbt:583:88")
+        ob.over(.Is(true), edges=(Option::None, Some(0.0), Some(0.0), Some(0.0)), loc="ui/src/controls/tab_strip_node.mbt:583:12").row(.Is(true), loc="ui/src/controls/tab_strip_node.mbt:583:74").lines_up(.Is(Some(.Middle)), loc="ui/src/controls/tab_strip_node.mbt:583:88")
         |> ignore
         let btn_ref : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
         let btn = icon_button_node(ob, "chevron-down", spec.more_label, fn() {
@@ -546,10 +546,10 @@ pub fn tab_strip_node(parent : view::View, spec : TabStripSpec, loc~ : String = 
             Option::None => ob.placed_window_now()
           }
           (spec.on_overflow)(anchor)
-        }, size=tab_strip_overflow_w, icon_size=14.0, tips=spec.tips, loc="libs/ui/src/controls/tab_strip_node.mbt:586:19")
+        }, size=tab_strip_overflow_w, icon_size=14.0, tips=spec.tips, loc="ui/src/controls/tab_strip_node.mbt:586:19")
         btn_ref.v = Some(btn)
-      }, loc="libs/ui/src/controls/tab_strip_node.mbt:582:13")
-    }, loc="libs/ui/src/controls/tab_strip_node.mbt:573:9")
-  }, loc="libs/ui/src/controls/tab_strip_node.mbt:123:22")
+      }, loc="ui/src/controls/tab_strip_node.mbt:582:13")
+    }, loc="ui/src/controls/tab_strip_node.mbt:573:9")
+  }, loc="ui/src/controls/tab_strip_node.mbt:123:22")
   ignore(outer)
 }

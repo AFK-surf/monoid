@@ -8,6 +8,10 @@ codec = { workspace = true }
 hostapi = { workspace = true }
 signals = { workspace = true }
 
+[targets]
+"src/native.pion" = ["native"]
+"src/wasm.pion" = ["wasm32", "wasm"]
+
 [link.macos]
 c_sources = ["native/pion_core_bridge.c"]
 

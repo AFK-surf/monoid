@@ -5,8 +5,8 @@
 // toolchain_lock: db399b6d5cf7ba80aa72152a0a8203dac306fba9fbf259e8c86942ceb353bc26
 // source_commit: 6ef00a71b63a0221bab1d9b77220477597aca57e
 // api_map_sha256: none
-// recipes_sha256: 8b2f1dddf765244a1580de51236f5103213c13de9395b80839e1755c882f4295
-// abi-sha256: ffc0c2fb113a9c8d2419f5c98adf76aee31a49d037d24f931516fe8b39683012
+// recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
+// abi-sha256: 017c497e9cbb436c37052dc9691700691f1556d4a495ffdc51400e42a5fdf913
 
 import "ui"
 import "view"
@@ -46,10 +46,10 @@ pub fn list_row_node(row : view::View, at : ListAt, head : (view::View) -> Unit,
     } else {
       look
     }
-  }, loc="libs/ui/src/controls/list_row_node.mbt:36:3")
-  row.ground(.By(ground), loc="libs/ui/src/controls/list_row_node.mbt:45:7") |> ignore
+  }, loc="ui/src/controls/list_row_node.mbt:36:3")
+  row.ground(.By(ground), loc="ui/src/controls/list_row_node.mbt:45:7") |> ignore
   row.box(fn(text) {
-    style_node(text, fn() { theme().chat_list.text }, in_row=true, loc="libs/ui/src/controls/list_row_node.mbt:47:5")
+    style_node(text, fn() { theme().chat_list.text }, in_row=true, loc="ui/src/controls/list_row_node.mbt:47:5")
     // (its first line: in a side column, what stands at its end (`end_slot` wide: a chat's station) in one column with
     // what stands in its foot's end corner (a chat's people and agents, under the row's corner's centre: aside_end),
     // the line reaching into the row's room for it where it must, it and the corner sharing the corner's centre whatever
@@ -58,7 +58,7 @@ pub fn list_row_node(row : view::View, at : ListAt, head : (view::View) -> Unit,
     // the old view's list_row puts them: the user, 2026-11-10)
     let head_box = fn(line : view::View) {
       line.box(fn(h) {
-        style_node(h, fn() { list_looks(h).head }, loc="libs/ui/src/controls/list_row_node.mbt:56:9")
+        style_node(h, fn() { list_looks(h).head }, loc="ui/src/controls/list_row_node.mbt:56:9")
         let reach = fn() {
           if end_slot > 0.0 {
             let inset = if at == ListAt::Whole { phone_row_in.px() } else { band_pad_in(at) }
@@ -69,30 +69,30 @@ pub fn list_row_node(row : view::View, at : ListAt, head : (view::View) -> Unit,
         }
         // (reaching out past the row's padding where the corner's column is nearer its end, in from it where farther)
         h
-        .margin(.By(fn() { (0.0, 0.0, -dmax(0.0, reach()), 0.0) }), loc="libs/ui/src/controls/list_row_node.mbt:67:10")
-        .padding(.By(fn() { (0.0, 0.0, end_room() + dmax(0.0, -reach()), 0.0) }), loc="libs/ui/src/controls/list_row_node.mbt:68:10")
+        .margin(.By(fn() { (0.0, 0.0, -dmax(0.0, reach()), 0.0) }), loc="ui/src/controls/list_row_node.mbt:67:10")
+        .padding(.By(fn() { (0.0, 0.0, end_room() + dmax(0.0, -reach()), 0.0) }), loc="ui/src/controls/list_row_node.mbt:68:10")
         |> ignore
         head(h)
-      }, loc="libs/ui/src/controls/list_row_node.mbt:55:12")
+      }, loc="ui/src/controls/list_row_node.mbt:55:12")
       |> ignore
     }
     match mark {
       Some(m) =>
       text.box(made_for=loc, fn(marked) {
-        style_node(marked, fn() { list_row_marked }, loc="libs/ui/src/controls/list_row_node.mbt:77:11")
+        style_node(marked, fn() { list_row_marked }, loc="ui/src/controls/list_row_node.mbt:77:11")
         marked.box(fn(k) {
-          style_node(k, fn() { list_row_mark }, in_row=true, loc="libs/ui/src/controls/list_row_node.mbt:79:13")
+          style_node(k, fn() { list_row_mark }, in_row=true, loc="ui/src/controls/list_row_node.mbt:79:13")
           // (as high as its first line: list_looks)
-          k.height(view::Live::By(fn() { Some(list_looks(k).head_h) }), loc="libs/ui/src/controls/list_row_node.mbt:81:15") |> ignore
+          k.height(view::Live::By(fn() { Some(list_looks(k).head_h) }), loc="ui/src/controls/list_row_node.mbt:81:15") |> ignore
           m(k)
-        }, loc="libs/ui/src/controls/list_row_node.mbt:78:18")
+        }, loc="ui/src/controls/list_row_node.mbt:78:18")
         |> ignore
         marked.box(fn(u) {
-          style_node(u, fn() { list_row_under }, in_row=true, loc="libs/ui/src/controls/list_row_node.mbt:86:13")
+          style_node(u, fn() { list_row_under }, in_row=true, loc="ui/src/controls/list_row_node.mbt:86:13")
           head_box(u)
-        }, loc="libs/ui/src/controls/list_row_node.mbt:85:18")
+        }, loc="ui/src/controls/list_row_node.mbt:85:18")
         |> ignore
-      }, loc="libs/ui/src/controls/list_row_node.mbt:76:14")
+      }, loc="ui/src/controls/list_row_node.mbt:76:14")
       |> ignore
       Option::None => head_box(text)
     }
@@ -100,18 +100,18 @@ pub fn list_row_node(row : view::View, at : ListAt, head : (view::View) -> Unit,
       // (the room what stands in the corner keeps at the end of the lines under the first)
       (Some(_), Side) | (Some(_), ListAt::Tape) =>
       text.box(fn(line) {
-        line.row(.Is(true), loc="libs/ui/src/controls/list_row_node.mbt:98:16") |> ignore
+        line.row(.Is(true), loc="ui/src/controls/list_row_node.mbt:98:16") |> ignore
         line.box(fn(u) {
-          u.grow(.Is(1.0), loc="libs/ui/src/controls/list_row_node.mbt:100:15").basis(.Is(Some(0.0)), loc="libs/ui/src/controls/list_row_node.mbt:100:29").min_width(.Is(Some(0.0)), loc="libs/ui/src/controls/list_row_node.mbt:100:50") |> ignore
+          u.grow(.Is(1.0), loc="ui/src/controls/list_row_node.mbt:100:15").basis(.Is(Some(0.0)), loc="ui/src/controls/list_row_node.mbt:100:29").min_width(.Is(Some(0.0)), loc="ui/src/controls/list_row_node.mbt:100:50") |> ignore
           under(u)
-        }, loc="libs/ui/src/controls/list_row_node.mbt:99:16")
+        }, loc="ui/src/controls/list_row_node.mbt:99:16")
         |> ignore
-        line.box(fn(k) { k.width(.By(fn() { Some(if corner_shown() { corner_w() } else { 0.0 }) }), loc="libs/ui/src/controls/list_row_node.mbt:104:30") |> ignore }, loc="libs/ui/src/controls/list_row_node.mbt:104:16") |> ignore
-      }, loc="libs/ui/src/controls/list_row_node.mbt:97:14")
+        line.box(fn(k) { k.width(.By(fn() { Some(if corner_shown() { corner_w() } else { 0.0 }) }), loc="ui/src/controls/list_row_node.mbt:104:30") |> ignore }, loc="ui/src/controls/list_row_node.mbt:104:16") |> ignore
+      }, loc="ui/src/controls/list_row_node.mbt:97:14")
       |> ignore
       _ => under(text)
     }
-  }, loc="libs/ui/src/controls/list_row_node.mbt:46:7")
+  }, loc="ui/src/controls/list_row_node.mbt:46:7")
   |> ignore
   // (in its foot's end corner, aside_end in from its end; in a chat's row, its middle the second line's, as anything
   // else beside that line, whatever is in it and however high: the user, 2026-11-26, 图标和项目名没有居中)
@@ -119,9 +119,9 @@ pub fn list_row_node(row : view::View, at : ListAt, head : (view::View) -> Unit,
     (Some(k), Side) | (Some(k), ListAt::Tape) =>
     row.show(corner_shown, fn(o) {
       o
-      .over(view::Live::Is(true), loc="libs/ui/src/controls/list_row_node.mbt:117:10")
-      .lines_up(view::Live::Is(Some(view::Along::End)), loc="libs/ui/src/controls/list_row_node.mbt:118:10")
-      .lies_along(view::Live::Is(if high { view::Lies::Middle } else { view::Lies::End }), loc="libs/ui/src/controls/list_row_node.mbt:119:10")
+      .over(view::Live::Is(true), loc="ui/src/controls/list_row_node.mbt:117:10")
+      .lines_up(view::Live::Is(Some(view::Along::End)), loc="ui/src/controls/list_row_node.mbt:118:10")
+      .lies_along(view::Live::Is(if high { view::Lies::Middle } else { view::Lies::End }), loc="ui/src/controls/list_row_node.mbt:119:10")
       |> ignore
       // (in from its end and foot as an old view's is placed there, right= and bottom=: where it stands, no room of
       // the row's; held off the row's middle from over it or under it to be in its second line's)
@@ -139,12 +139,12 @@ pub fn list_row_node(row : view::View, at : ListAt, head : (view::View) -> Unit,
           } else {
             (0.0, 0.0, right, l.aside_end)
           }
-        }), loc="libs/ui/src/controls/list_row_node.mbt:125:12")
+        }), loc="ui/src/controls/list_row_node.mbt:125:12")
         |> ignore
         k(b)
-      }, loc="libs/ui/src/controls/list_row_node.mbt:123:11")
+      }, loc="ui/src/controls/list_row_node.mbt:123:11")
       |> ignore
-    }, loc="libs/ui/src/controls/list_row_node.mbt:115:11")
+    }, loc="ui/src/controls/list_row_node.mbt:115:11")
     _ => ()
   }
   match after {
@@ -219,9 +219,9 @@ fn list_looks_at(l : ChatList, scale : Double) -> ListLooks {
 
 pub fn list_row_line_node(parent : view::View, body : (view::View) -> Unit, loc~ : String = "") -> Unit {
   parent.box(made_for=loc, fn(l) {
-    style_node(l, fn() { list_looks(l).meta }, loc="libs/ui/src/controls/list_row_node.mbt:217:5")
+    style_node(l, fn() { list_looks(l).meta }, loc="ui/src/controls/list_row_node.mbt:217:5")
     body(l)
-  }, loc="libs/ui/src/controls/list_row_node.mbt:216:10")
+  }, loc="ui/src/controls/list_row_node.mbt:216:10")
   |> ignore
 }
 
@@ -231,9 +231,9 @@ pub fn list_row_line_node(parent : view::View, body : (view::View) -> Unit, loc~
 
 pub fn list_heading_node(parent : view::View, label : () -> String, at : ListAt, loc~ : String = "") -> Unit {
   parent.box(made_for=loc, fn(h) {
-    style_node(h, fn() { theme().chat_list.heading.then(list_heading_in(at)) }, loc="libs/ui/src/controls/list_row_node.mbt:229:5")
-    words_node(h, label, fn() { theme().chat_list.heading_words.then(in_lines) }, loc="libs/ui/src/controls/list_row_node.mbt:230:5") |> ignore
-  }, loc="libs/ui/src/controls/list_row_node.mbt:228:10")
+    style_node(h, fn() { theme().chat_list.heading.then(list_heading_in(at)) }, loc="ui/src/controls/list_row_node.mbt:229:5")
+    words_node(h, label, fn() { theme().chat_list.heading_words.then(in_lines) }, loc="ui/src/controls/list_row_node.mbt:230:5") |> ignore
+  }, loc="ui/src/controls/list_row_node.mbt:228:10")
   |> ignore
 }
 
@@ -242,18 +242,18 @@ pub fn list_heading_node(parent : view::View, label : () -> String, at : ListAt,
 
 pub fn list_heading_with_ends_node(parent : view::View, label : () -> String, at : ListAt, ends : (view::View) -> Unit, loc~ : String = "") -> Unit {
   parent.box(made_for=loc, fn(h) {
-    style_node(h, fn() { theme().chat_list.heading.then(list_heading_in(at)) }, loc="libs/ui/src/controls/list_row_node.mbt:246:5")
-    h.row(.Is(true), loc="libs/ui/src/controls/list_row_node.mbt:247:7").gap(.Is(8.0), loc="libs/ui/src/controls/list_row_node.mbt:247:21").lies_along(.Is(.Between), loc="libs/ui/src/controls/list_row_node.mbt:247:34").lines_up(.Is(Some(.Middle)), loc="libs/ui/src/controls/list_row_node.mbt:247:58") |> ignore
+    style_node(h, fn() { theme().chat_list.heading.then(list_heading_in(at)) }, loc="ui/src/controls/list_row_node.mbt:246:5")
+    h.row(.Is(true), loc="ui/src/controls/list_row_node.mbt:247:7").gap(.Is(8.0), loc="ui/src/controls/list_row_node.mbt:247:21").lies_along(.Is(.Between), loc="ui/src/controls/list_row_node.mbt:247:34").lines_up(.Is(Some(.Middle)), loc="ui/src/controls/list_row_node.mbt:247:58") |> ignore
     h.box(fn(w) {
-      w.shrink(.Is(1.0), loc="libs/ui/src/controls/list_row_node.mbt:249:9").min_width(.Is(Some(0.0)), loc="libs/ui/src/controls/list_row_node.mbt:249:25") |> ignore
-      words_node(w, label, fn() { theme().chat_list.heading_words.then(in_lines) }, loc="libs/ui/src/controls/list_row_node.mbt:250:7") |> ignore
-    }, loc="libs/ui/src/controls/list_row_node.mbt:248:7")
+      w.shrink(.Is(1.0), loc="ui/src/controls/list_row_node.mbt:249:9").min_width(.Is(Some(0.0)), loc="ui/src/controls/list_row_node.mbt:249:25") |> ignore
+      words_node(w, label, fn() { theme().chat_list.heading_words.then(in_lines) }, loc="ui/src/controls/list_row_node.mbt:250:7") |> ignore
+    }, loc="ui/src/controls/list_row_node.mbt:248:7")
     |> ignore
     h.box(fn(e) {
-      e.row(.Is(true), loc="libs/ui/src/controls/list_row_node.mbt:254:9").gap(.Is(6.0), loc="libs/ui/src/controls/list_row_node.mbt:254:23").lines_up(.Is(Some(.Middle)), loc="libs/ui/src/controls/list_row_node.mbt:254:36") |> ignore
+      e.row(.Is(true), loc="ui/src/controls/list_row_node.mbt:254:9").gap(.Is(6.0), loc="ui/src/controls/list_row_node.mbt:254:23").lines_up(.Is(Some(.Middle)), loc="ui/src/controls/list_row_node.mbt:254:36") |> ignore
       ends(e)
-    }, loc="libs/ui/src/controls/list_row_node.mbt:253:7")
+    }, loc="ui/src/controls/list_row_node.mbt:253:7")
     |> ignore
-  }, loc="libs/ui/src/controls/list_row_node.mbt:245:10")
+  }, loc="ui/src/controls/list_row_node.mbt:245:10")
   |> ignore
 }

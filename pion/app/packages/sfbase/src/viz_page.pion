@@ -4,9 +4,9 @@
 // mbt2pion_commit: 1267d0a8269413bef5ec5b205246d12476296c16
 // toolchain_lock: db399b6d5cf7ba80aa72152a0a8203dac306fba9fbf259e8c86942ceb353bc26
 // source_commit: 6ef00a71b63a0221bab1d9b77220477597aca57e
-// api_map_sha256: none
-// recipes_sha256: 8b2f1dddf765244a1580de51236f5103213c13de9395b80839e1755c882f4295
-// abi-sha256: 86d693974717c962deb07cb53686356ee667b961d6b14236e243951f950a02b7
+// api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
+// recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
+// abi-sha256: 956b4d7b8ef02cbb05a1ea070aae0c44c148bab7e972b29b4f7d3c2eb3082ac5
 
 import "mbt_compat"
 import "motion"
@@ -123,7 +123,7 @@ struct VizOsc {
 ///|
 /// What a page's view says, read (it says what it likes: a field that is not what it should be is let go).
 pub fn viz_said(f : VizFrame, hears : VizHears, words : String) -> Unit {
-  let m = match (match mbt_compat::mbt_json_parse(words) { Ok(__mbt_ok_21) => Some(__mbt_ok_21), Err(_) => None }) {
+  let m = match (match mbt_compat::mbt_json_parse(words) { Ok(__mbt_ok_23) => Some(__mbt_ok_23), Err(_) => None }) {
     Some(.Object(m)) => m
     _ => return
   }
@@ -337,11 +337,11 @@ pub fn viz_theme_tell(f : VizFrame, dark : Bool, ground : Int64) -> Unit {
 pub fn viz_reveal_node(parent : view::View, page : Bool, _from : Double) -> Unit {
   // (cut to the frame, its corners the placeholder's where it is a fragment's)
   parent
-  .over(.Is(true), loc="apps/mbui/src/sfbase/viz_page.mbt:336:4")
-  .fills_across(.Is(true), loc="apps/mbui/src/sfbase/viz_page.mbt:337:4")
-  .height_share(.Is(1.0), loc="apps/mbui/src/sfbase/viz_page.mbt:338:4")
-  .clips(.Is(true), loc="apps/mbui/src/sfbase/viz_page.mbt:339:4")
-  .radius(.By(fn() { if page { 0.0 } else { ui::tree_theme().corner(.Xl) } }), loc="apps/mbui/src/sfbase/viz_page.mbt:340:4")
+  .over(.Is(true), loc="stillfail/src/sfbase/viz_page.mbt:336:4")
+  .fills_across(.Is(true), loc="stillfail/src/sfbase/viz_page.mbt:337:4")
+  .height_share(.Is(1.0), loc="stillfail/src/sfbase/viz_page.mbt:338:4")
+  .clips(.Is(true), loc="stillfail/src/sfbase/viz_page.mbt:339:4")
+  .radius(.By(fn() { if page { 0.0 } else { ui::tree_theme().corner(.Xl) } }), loc="stillfail/src/sfbase/viz_page.mbt:340:4")
   |> ignore
   motion::curtain_reveal(parent, fn() { true }, fn() {
     ui::tree_theme().color(if !page { ui::Color::Line } else if sf::theme().dark { sf::viz_paper_dark } else { sf::viz_paper })
@@ -582,14 +582,14 @@ pub fn viz_close_full() -> Unit {
 /// it. One that cannot be read is said so and closes.
 pub fn viz_full_layer_node(v : view::View, src : Source) -> Unit {
   v.box(fn(layer) {
-    layer.over(.Is(true), loc="apps/mbui/src/sfbase/viz_page.mbt:601:11") |> ignore
+    layer.over(.Is(true), loc="stillfail/src/sfbase/viz_page.mbt:601:11") |> ignore
     layer.pick(at_once=true, fn() { viz_full.get() }, fn(n, open) {
       match open {
         Some(full) => viz_full_node(n, src, full)
         None => ()
       }
-    }, loc="apps/mbui/src/sfbase/viz_page.mbt:602:11")
-  }, loc="apps/mbui/src/sfbase/viz_page.mbt:600:5")
+    }, loc="stillfail/src/sfbase/viz_page.mbt:602:11")
+  }, loc="stillfail/src/sfbase/viz_page.mbt:600:5")
   |> ignore
 }
 
@@ -597,7 +597,7 @@ pub fn viz_full_layer_node(v : view::View, src : Source) -> Unit {
 /// Visualization `full` over the whole window in `n` (viz_full_layer_node's): what draws it once its file is read.
 fn viz_full_node(n : view::View, src : Source, full : VizFull) -> Unit {
   // (over the pages, the whole of the room it is given: not one more of what is laid out after them)
-  n.over(.Is(true), loc="apps/mbui/src/sfbase/viz_page.mbt:620:5") |> ignore
+  n.over(.Is(true), loc="stillfail/src/sfbase/viz_page.mbt:620:5") |> ignore
   let load = viz_load_node(n, src, full.station, full.key, full.path)
   // (its file not read: said so, and closed, at the moment that is known; a link's wait is said under its words)
   n.reacts(fn() { load() is Some(Err(_)) }, fn(failed) {
@@ -611,7 +611,7 @@ fn viz_full_node(n : view::View, src : Source, full : VizFull) -> Unit {
       Some(Ok((html, state))) => viz_full_shown(o, src, full, html, state)
       _ => ()
     }
-  }, loc="apps/mbui/src/sfbase/viz_page.mbt:629:5")
+  }, loc="stillfail/src/sfbase/viz_page.mbt:629:5")
 }
 
 ///|
@@ -624,7 +624,7 @@ fn viz_full_shown(n : view::View, src : Source, full : VizFull, html : String, s
     follow_up: Some(viz_follow_up(full.station, full.session)),
   }
   // (while it is the one open: the pages under it take no press, key or wheel; back and Escape close it)
-  sf::fullscreen_overlay_node(n, viz_close_full, loc="apps/mbui/src/sfbase/viz_page.mbt:647:3") |> ignore
+  sf::fullscreen_overlay_node(n, viz_close_full, loc="stillfail/src/sfbase/viz_page.mbt:647:3") |> ignore
   // beside the system's bars (an iPhone Duo's): its name and close and download there in place of a bar of its own, said
   // as that is so, kept as said while it is the one open (@sf.native_over_up)
   let alive = fn() {
@@ -650,7 +650,7 @@ fn viz_full_shown(n : view::View, src : Source, full : VizFull, html : String, s
   let width = fn() { n.window_w() }
   let room = fn() { (sf::viewer_host().room)() }
   n.box(fn(page) {
-    sf::style_node(page, fn() { viz_ground }, loc="apps/mbui/src/sfbase/viz_page.mbt:673:5")
+    sf::style_node(page, fn() { viz_ground }, loc="stillfail/src/sfbase/viz_page.mbt:673:5")
     // under the bar, as a file's page is (viewer_stage_node's): beside the system's bars, under their room alone
     page.box(fn(top) {
       top.height(.By(fn() {
@@ -662,25 +662,25 @@ fn viz_full_shown(n : view::View, src : Source, full : VizFull, html : String, s
           room().0 + desk_page_top
         }
         Some(under)
-      }), loc="apps/mbui/src/sfbase/viz_page.mbt:676:11")
+      }), loc="stillfail/src/sfbase/viz_page.mbt:676:11")
       |> ignore
-    }, loc="apps/mbui/src/sfbase/viz_page.mbt:675:10")
+    }, loc="stillfail/src/sfbase/viz_page.mbt:675:10")
     |> ignore
     page.box(fn(body) {
-      sf::style_node(body, fn() { viz_full_page.then(ui::style(pr=sf::room_of(ui::Space::px(.S3) + sf::native_clear()))) }, loc="apps/mbui/src/sfbase/viz_page.mbt:692:7")
+      sf::style_node(body, fn() { viz_full_page.then(ui::style(pr=sf::room_of(ui::Space::px(.S3) + sf::native_clear()))) }, loc="stillfail/src/sfbase/viz_page.mbt:692:7")
       match viz_mbui_parse(full.name, html) {
         Some(widget) =>
         body.box(fn(b) {
-          sf::style_node(b, fn() { viz_full_mbui_box }, loc="apps/mbui/src/sfbase/viz_page.mbt:696:13")
+          sf::style_node(b, fn() { viz_full_mbui_box }, loc="stillfail/src/sfbase/viz_page.mbt:696:13")
           viz_mbui_node(b, place, widget, fn() { viz_state_of(full.station, full.key, full.path).unwrap_or(state.unwrap_or(mbt_compat::MbtJson::null())) }, hears)
-        }, loc="apps/mbui/src/sfbase/viz_page.mbt:695:16")
+        }, loc="stillfail/src/sfbase/viz_page.mbt:695:16")
         |> ignore
         Option::None => viz_page_fill_node(body, place, html, state, hears)
       }
-    }, loc="apps/mbui/src/sfbase/viz_page.mbt:691:10")
+    }, loc="stillfail/src/sfbase/viz_page.mbt:691:10")
     |> ignore
-    page.box(fn(foot) { foot.height(.By(fn() { Some(room().1) }), loc="apps/mbui/src/sfbase/viz_page.mbt:704:30") |> ignore }, loc="apps/mbui/src/sfbase/viz_page.mbt:704:10") |> ignore
-  }, loc="apps/mbui/src/sfbase/viz_page.mbt:672:5")
+    page.box(fn(foot) { foot.height(.By(fn() { Some(room().1) }), loc="stillfail/src/sfbase/viz_page.mbt:704:30") |> ignore }, loc="stillfail/src/sfbase/viz_page.mbt:704:10") |> ignore
+  }, loc="stillfail/src/sfbase/viz_page.mbt:672:5")
   |> ignore
   // its bar of its own, but beside the system's bars: laid out Small floating at the top with its ×, else across the top
   // with its way back by name (as a file opened over the window has: viewer_bar_floats)
@@ -697,18 +697,18 @@ fn viz_full_shown(n : view::View, src : Source, full : VizFull, html : String, s
     }
   }, fn(b, kind) {
     // (over the page, all of the room: laid out over it, not after it)
-    b.over(.Is(true), loc="apps/mbui/src/sfbase/viz_page.mbt:724:9") |> ignore
+    b.over(.Is(true), loc="stillfail/src/sfbase/viz_page.mbt:724:9") |> ignore
     match kind {
       1 =>
-      sf::viewer_head_node(b, fn() { full.name }, fn() { "" }, fn() { true }, fn(_) { 1.0 }, fn() { room().0 }, width, ink, fn() { sf::viewer_page_glass() }, fn(_) { }, fn() { "" }, fn() { viz_close_full() }, tips=tips, loc="apps/mbui/src/sfbase/viz_page.mbt:727:11")
+      sf::viewer_head_node(b, fn() { full.name }, fn() { "" }, fn() { true }, fn(_) { 1.0 }, fn() { room().0 }, width, ink, fn() { sf::viewer_page_glass() }, fn(_) { }, fn() { "" }, fn() { viz_close_full() }, tips=tips, loc="stillfail/src/sfbase/viz_page.mbt:727:11")
       |> ignore
       2 =>
-      sf::viewer_bar_node(b, fn() { sf::t("common.back") }, fn() { full.name }, fn() { "" }, fn() { "" }, fn() { false }, fn(_) { 1.0 }, fn() { room().0 }, width, ink, fn(_, _) { }, fn() { viz_close_full() }, tips, loc="apps/mbui/src/sfbase/viz_page.mbt:744:11")
+      sf::viewer_bar_node(b, fn() { sf::t("common.back") }, fn() { full.name }, fn() { "" }, fn() { "" }, fn() { false }, fn(_) { 1.0 }, fn() { room().0 }, width, ink, fn(_, _) { }, fn() { viz_close_full() }, tips, loc="stillfail/src/sfbase/viz_page.mbt:744:11")
       |> ignore
       _ => ()
     }
-  }, loc="apps/mbui/src/sfbase/viz_page.mbt:712:5")
-  tips_at.v = Some(n.box(fn(l) { l.over(.Is(true), loc="apps/mbui/src/sfbase/viz_page.mbt:764:38") |> ignore }, loc="apps/mbui/src/sfbase/viz_page.mbt:764:24"))
+  }, loc="stillfail/src/sfbase/viz_page.mbt:712:5")
+  tips_at.v = Some(n.box(fn(l) { l.over(.Is(true), loc="stillfail/src/sfbase/viz_page.mbt:764:38") |> ignore }, loc="stillfail/src/sfbase/viz_page.mbt:764:24"))
 }
 
 ///|
@@ -717,7 +717,7 @@ fn viz_full_shown(n : view::View, src : Source, full : VizFull, html : String, s
 /// it has drawn itself and its host has drawn it (viz_frame's cover). The theme told to it as it changes.
 fn viz_page_fill_node(parent : view::View, place : String, html : String, state : Option[mbt_compat::MbtJson], hears : VizHears) -> Unit {
   parent.box(fn(b) {
-    sf::style_node(b, fn() { viz_fill }, loc="apps/mbui/src/sfbase/viz_page.mbt:773:5")
+    sf::style_node(b, fn() { viz_fill }, loc="stillfail/src/sfbase/viz_page.mbt:773:5")
     // (its node's own: a view to each node drawing it)
     let owner = -(b.id().at + 1)
     let f = viz_frame_of(place, html, state, hears, owner, fill=true, ground=sf::theme().p.bg)
@@ -735,13 +735,13 @@ fn viz_page_fill_node(parent : view::View, place : String, html : String, state 
       }
     })
     let drawn = fn() { f.drawn() }
-    let view = ui::native(b, f.view, kept=true, loc="apps/mbui/src/sfbase/viz_page.mbt:791:16")
-    sf::style_node(view, fn() { viz_fill }, loc="apps/mbui/src/sfbase/viz_page.mbt:792:5")
+    let view = ui::native(b, f.view, kept=true, loc="stillfail/src/sfbase/viz_page.mbt:791:16")
+    sf::style_node(view, fn() { viz_fill }, loc="stillfail/src/sfbase/viz_page.mbt:792:5")
     b.show(at_once=true, fn() { !drawn() }, fn(o) {
-      o.over(.Is(true), loc="apps/mbui/src/sfbase/viz_page.mbt:794:9") |> ignore
-      sf::style_node(o, fn() { viz_ground }, loc="apps/mbui/src/sfbase/viz_page.mbt:795:7")
-    }, loc="apps/mbui/src/sfbase/viz_page.mbt:793:7")
-  }, loc="apps/mbui/src/sfbase/viz_page.mbt:772:10")
+      o.over(.Is(true), loc="stillfail/src/sfbase/viz_page.mbt:794:9") |> ignore
+      sf::style_node(o, fn() { viz_ground }, loc="stillfail/src/sfbase/viz_page.mbt:795:7")
+    }, loc="stillfail/src/sfbase/viz_page.mbt:793:7")
+  }, loc="stillfail/src/sfbase/viz_page.mbt:772:10")
   |> ignore
 }
 

@@ -5,8 +5,8 @@
 // toolchain_lock: db399b6d5cf7ba80aa72152a0a8203dac306fba9fbf259e8c86942ceb353bc26
 // source_commit: 6ef00a71b63a0221bab1d9b77220477597aca57e
 // api_map_sha256: none
-// recipes_sha256: 8b2f1dddf765244a1580de51236f5103213c13de9395b80839e1755c882f4295
-// abi-sha256: ffc0c2fb113a9c8d2419f5c98adf76aee31a49d037d24f931516fe8b39683012
+// recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
+// abi-sha256: 017c497e9cbb436c37052dc9691700691f1556d4a495ffdc51400e42a5fdf913
 
 import "headless"
 import "mbt_compat"
@@ -117,11 +117,11 @@ pub fn key_cap_node(parent : view::View, cap : String, label : () -> String, pre
     Some(on) =>
     headless::toggle(made_for=loc, parent, .Button, label, on, fn(_) { press() }, hold?=hold, focusable=steals_focus, fn(v, t) {
       drawn(v, fn() { t.pressed() })
-    }, loc="libs/ui/src/controls/key_cap_node.mbt:127:7")
+    }, loc="ui/src/controls/key_cap_node.mbt:127:7")
     Option::None =>
     headless::button(made_for=loc, parent, label, fn(_) { press() }, hold?=hold, focusable=steals_focus, fn(v, b) {
       drawn(v, fn() { b.pressed() })
-    }, loc="libs/ui/src/controls/key_cap_node.mbt:134:7")
+    }, loc="ui/src/controls/key_cap_node.mbt:134:7")
   }
 }
 
@@ -132,16 +132,16 @@ fn key_cap_look(v : view::View, cap : String, icon : String, look : KeyLook, wid
   match look {
     .Tile => {
       match width {
-        Some(w) => v.width(.Is(Some(w)), loc="libs/ui/src/controls/key_cap_node.mbt:158:22") |> ignore
-        Option::None => v.grow(.Is(1.0), loc="libs/ui/src/controls/key_cap_node.mbt:159:19").shrink(.Is(1.0), loc="libs/ui/src/controls/key_cap_node.mbt:159:33").min_width(.Is(Some(0.0)), loc="libs/ui/src/controls/key_cap_node.mbt:159:49") |> ignore
+        Some(w) => v.width(.Is(Some(w)), loc="ui/src/controls/key_cap_node.mbt:158:22") |> ignore
+        Option::None => v.grow(.Is(1.0), loc="ui/src/controls/key_cap_node.mbt:159:19").shrink(.Is(1.0), loc="ui/src/controls/key_cap_node.mbt:159:33").min_width(.Is(Some(0.0)), loc="ui/src/controls/key_cap_node.mbt:159:49") |> ignore
       }
       if height is Some(h) {
-        v.height(.Is(Some(h)), loc="libs/ui/src/controls/key_cap_node.mbt:162:11") |> ignore
+        v.height(.Is(Some(h)), loc="ui/src/controls/key_cap_node.mbt:162:11") |> ignore
       }
       v
-      .radius(.Is(key_tile_r), loc="libs/ui/src/controls/key_cap_node.mbt:165:8")
-      .lines_up(.Is(Some(.Middle)), loc="libs/ui/src/controls/key_cap_node.mbt:166:8")
-      .lies_along(.Is(.Middle), loc="libs/ui/src/controls/key_cap_node.mbt:167:8")
+      .radius(.Is(key_tile_r), loc="ui/src/controls/key_cap_node.mbt:165:8")
+      .lines_up(.Is(Some(.Middle)), loc="ui/src/controls/key_cap_node.mbt:166:8")
+      .lies_along(.Is(.Middle), loc="ui/src/controls/key_cap_node.mbt:167:8")
       .ground(.By(fn() {
         let p = theme().p
         let base = if solid() { p.primary } else { p.raised }
@@ -150,7 +150,7 @@ fn key_cap_look(v : view::View, cap : String, icon : String, look : KeyLook, wid
         } else {
           base
         }
-      }), loc="libs/ui/src/controls/key_cap_node.mbt:168:8")
+      }), loc="ui/src/controls/key_cap_node.mbt:168:8")
       |> ignore
       let ink = fn() {
         let p = theme().p
@@ -161,27 +161,27 @@ fn key_cap_look(v : view::View, cap : String, icon : String, look : KeyLook, wid
         }
       }
       if icon != "" {
-        icon_node(v, icon, key_mark_size, .By(ink), loc="libs/ui/src/controls/key_cap_node.mbt:187:9") |> ignore
+        icon_node(v, icon, key_mark_size, .By(ink), loc="ui/src/controls/key_cap_node.mbt:187:9") |> ignore
       } else {
         v.box(made_for=loc, fn(w) {
           w
-          .words(.Is(cap), loc="libs/ui/src/controls/key_cap_node.mbt:191:12")
-          .words_look(.By(fn() { ui::style_words(key_tile_words) }), loc="libs/ui/src/controls/key_cap_node.mbt:192:12")
-          .ink(.By(ink), loc="libs/ui/src/controls/key_cap_node.mbt:193:12")
-          .allow_ellipsis(.Is(true), loc="libs/ui/src/controls/key_cap_node.mbt:194:12")
+          .words(.Is(cap), loc="ui/src/controls/key_cap_node.mbt:191:12")
+          .words_look(.By(fn() { ui::style_words(key_tile_words) }), loc="ui/src/controls/key_cap_node.mbt:192:12")
+          .ink(.By(ink), loc="ui/src/controls/key_cap_node.mbt:193:12")
+          .allow_ellipsis(.Is(true), loc="ui/src/controls/key_cap_node.mbt:194:12")
           |> ignore
-        }, loc="libs/ui/src/controls/key_cap_node.mbt:189:11")
+        }, loc="ui/src/controls/key_cap_node.mbt:189:11")
         |> ignore
       }
     }
     KeyLook::Pill => {
-      style_node(v, fn() { key_pill }, in_row=true, loc="libs/ui/src/controls/key_cap_node.mbt:201:7")
-      v.ground(.By(fn() { ui::tree_theme().color(if held() { .Fg } else { .Tint }) }), loc="libs/ui/src/controls/key_cap_node.mbt:202:9") |> ignore
+      style_node(v, fn() { key_pill }, in_row=true, loc="ui/src/controls/key_cap_node.mbt:201:7")
+      v.ground(.By(fn() { ui::tree_theme().color(if held() { .Fg } else { .Tint }) }), loc="ui/src/controls/key_cap_node.mbt:202:9") |> ignore
       hover_ground_node(v)
       if icon != "" {
-        icon_node(v, icon, key_mark_size, .By(fn() { ui::tree_theme().color(if held() { .Bg } else { .Fg }) }), loc="libs/ui/src/controls/key_cap_node.mbt:205:9") |> ignore
+        icon_node(v, icon, key_mark_size, .By(fn() { ui::tree_theme().color(if held() { .Bg } else { .Fg }) }), loc="ui/src/controls/key_cap_node.mbt:205:9") |> ignore
       } else {
-        words_node(v, fn() { cap }, fn() { if held() { key_pill_on_words } else { key_pill_words } }, loc="libs/ui/src/controls/key_cap_node.mbt:207:9") |> ignore
+        words_node(v, fn() { cap }, fn() { if held() { key_pill_on_words } else { key_pill_words } }, loc="ui/src/controls/key_cap_node.mbt:207:9") |> ignore
       }
     }
   }
@@ -216,17 +216,17 @@ pub fn tool_round_node(parent : view::View, icon : String, label : () -> String,
     focus_ring_node(v)
     match look {
       ToolLook::Plain => {
-        style_node(v, fn() { tool_round }, in_row=true, loc="libs/ui/src/controls/key_cap_node.mbt:242:9")
+        style_node(v, fn() { tool_round }, in_row=true, loc="ui/src/controls/key_cap_node.mbt:242:9")
         hover_ground_node(v, lit=Some(fn() { b.hovered() || b.pressed() || b.focus_shown() }))
       }
       ToolLook::Floating => {
-        style_node(v, fn() { tool_round_floating }, in_row=true, loc="libs/ui/src/controls/key_cap_node.mbt:246:9")
+        style_node(v, fn() { tool_round_floating }, in_row=true, loc="ui/src/controls/key_cap_node.mbt:246:9")
         glass_capsule_node(v, min_height=Some(44.0), radius=Some(22.0), sharing=true, interactive=true, panel=true)
         |> ignore
         hover_ground_node(v, lit=Some(fn() { b.pressed() }))
       }
     }
-    icon_node(v, icon, tool_round_mark, .By(fn() { ui::tree_theme().color(.Fg) }), loc="libs/ui/src/controls/key_cap_node.mbt:259:5") |> ignore
+    icon_node(v, icon, tool_round_mark, .By(fn() { ui::tree_theme().color(.Fg) }), loc="ui/src/controls/key_cap_node.mbt:259:5") |> ignore
     if felt is Some(h) {
       v.reacts(fn() { v.pressed() }, fn(down) {
         if down {
@@ -238,7 +238,7 @@ pub fn tool_round_node(parent : view::View, icon : String, label : () -> String,
       Some(t) => tip_node(t, v, label) |> ignore
       Option::None => ()
     }
-  }, loc="libs/ui/src/controls/key_cap_node.mbt:238:3")
+  }, loc="ui/src/controls/key_cap_node.mbt:238:3")
 }
 
 ///|
@@ -286,5 +286,5 @@ fn __mbt_local_key_cap_node_step_2(__mbt_cap_2_felt : Option[ui::Haptic], __mbt_
       __mbt_cap_2_press()
       __mbt_local_key_cap_node_step_2(__mbt_cap_2_felt, __mbt_cap_2_press, __mbt_cap_2_repeat_stop, __mbt_cap_2_v, at_t + key_repeat_every)
     }
-  }, later=true, loc="libs/ui/src/controls/key_cap_node.mbt:80:37")
+  }, later=true, loc="ui/src/controls/key_cap_node.mbt:80:37")
 }

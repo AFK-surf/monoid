@@ -4,9 +4,9 @@
 // mbt2pion_commit: 1267d0a8269413bef5ec5b205246d12476296c16
 // toolchain_lock: db399b6d5cf7ba80aa72152a0a8203dac306fba9fbf259e8c86942ceb353bc26
 // source_commit: 6ef00a71b63a0221bab1d9b77220477597aca57e
-// api_map_sha256: none
-// recipes_sha256: 8b2f1dddf765244a1580de51236f5103213c13de9395b80839e1755c882f4295
-// abi-sha256: 86d693974717c962deb07cb53686356ee667b961d6b14236e243951f950a02b7
+// api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
+// recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
+// abi-sha256: 956b4d7b8ef02cbb05a1ea070aae0c44c148bab7e972b29b4f7d3c2eb3082ac5
 
 import "codec"
 import "mbt_compat"
@@ -70,7 +70,7 @@ pub fn page_link_drop(src : Source, l : PageLink) -> Unit {
   { let __mbt_cit2_56 = (l.sockets).iter2(); while true { match (__mbt_cit2_56.next)() { Some((_, id)) => {
     (src.cancel)(id)
   }, None => break } } }
-  l.sockets.clear(loc="apps/mbui/src/sfbase/service_link.mbt:88:13")
+  l.sockets.clear(loc="stillfail/src/sfbase/service_link.mbt:88:13")
   l.bodies.clear()
   let stops = []
   { let __mbt_mit_62 = mbt_compat::ordered_map_iter_lazy(l.fetches); while true { match (__mbt_mit_62.next)() { Some((_, f)) => {
@@ -100,7 +100,7 @@ pub fn link_name(s : String) -> Bool {
 ///|
 /// What the page says to the app (its StillFailPreviewNative's calls, page_bridge_js), taken apart; anything else let go.
 pub fn link_said(src : Source, p : ServicePage, site : ui::NativeView, words : String) -> Unit {
-  let m = match (match mbt_compat::mbt_json_parse(words) { Ok(__mbt_ok_9) => Some(__mbt_ok_9), Err(_) => None }) {
+  let m = match (match mbt_compat::mbt_json_parse(words) { Ok(__mbt_ok_11) => Some(__mbt_ok_11), Err(_) => None }) {
     Some(.Object(m)) => Some(mbt_compat::MbtJson::object(m))
     _ => return
   }
@@ -153,7 +153,7 @@ pub fn link_said(src : Source, p : ServicePage, site : ui::NativeView, words : S
       }
     }
     "marked" =>
-    match (match mbt_compat::mbt_json_parse(settings::text(m, "json")) { Ok(__mbt_ok_10) => Some(__mbt_ok_10), Err(_) => None }) {
+    match (match mbt_compat::mbt_json_parse(settings::text(m, "json")) { Ok(__mbt_ok_12) => Some(__mbt_ok_12), Err(_) => None }) {
       Some(.Object(o)) => service_marked(p, mbt_compat::MbtJson::object(o))
       _ => ()
     }
@@ -230,7 +230,7 @@ pub fn link_open(src : Source, p : ServicePage, site : ui::NativeView, sid : Str
       if l.sockets.get(sid) != Some(id.v) {
         return
       }
-      l.sockets.remove(sid, loc="apps/mbui/src/sfbase/service_link.mbt:260:17")
+      l.sockets.remove(sid, loc="stillfail/src/sfbase/service_link.mbt:260:17")
       let (code, reason) = match r {
         Ok(closed) =>
         match settings::field(Some(closed), "code") {
@@ -256,7 +256,7 @@ pub fn link_send(src : Source, l : PageLink, sid : String, message : mbt_compat:
       match l.sockets.get(sid) {
         Option::Some(id) => {
           (src.cancel)(id)
-          l.sockets.remove(sid, loc="apps/mbui/src/sfbase/service_link.mbt:286:23")
+          l.sockets.remove(sid, loc="stillfail/src/sfbase/service_link.mbt:286:23")
         }
         Option::None => ()
       }
@@ -386,13 +386,13 @@ pub fn link_headers(v : Option[mbt_compat::MbtJson]) -> Option[Array[(String, St
       break
     }
     match h {
-      __mbt_mc_72 => match __mbt_mc_72 { mbt_compat::MbtJson::Array(__mbt_ap_71) => if __mbt_ap_71.length() == 2 { let __mbt_el_73 = __mbt_ap_71[0]; let __mbt_el_74 = __mbt_ap_71[1]; match (__mbt_el_73, __mbt_el_74) { (mbt_compat::MbtJson::String(__mbt_pb_k_69), mbt_compat::MbtJson::String(__mbt_pb_x_70)) => { let k = __mbt_pb_k_69; let x = __mbt_pb_x_70; if link_token(k) &&
+      __mbt_mc_855 => match __mbt_mc_855 { mbt_compat::MbtJson::Array(__mbt_ap_854) => if __mbt_ap_854.length() == 2 { let __mbt_el_856 = __mbt_ap_854[0]; let __mbt_el_857 = __mbt_ap_854[1]; match (__mbt_el_856, __mbt_el_857) { (mbt_compat::MbtJson::String(__mbt_pb_k_852), mbt_compat::MbtJson::String(__mbt_pb_x_853)) => { let k = __mbt_pb_k_852; let x = __mbt_pb_x_853; if link_token(k) &&
         !x.contains("\r") &&
         !x.contains("\n") &&
         mbt_compat::str_to_lower(k) != "host" &&
         mbt_compat::str_to_lower(k) != body_header {
           out.push((k, x))
-        } }, _ => match __mbt_mc_72 { _ => return Option::None } } } else { match __mbt_mc_72 { _ => return Option::None } }, _ => match __mbt_mc_72 { _ => return Option::None } }
+        } }, _ => match __mbt_mc_855 { _ => return Option::None } } } else { match __mbt_mc_855 { _ => return Option::None } }, _ => match __mbt_mc_855 { _ => return Option::None } }
     }
   }
   Some(out)
@@ -468,7 +468,7 @@ pub fn tagging_take(t : Tagging, b : Bytes, last : Bool) -> Bytes {
   let out = mbt_compat::bytes_buf_new_with_capacity(so_far.length() + 64)
   out.write_bytesview(mbt_compat::bytes_slice(so_far, 0, at))
   out.write_bytesview(mbt_compat::utf8_encode(page_js_tag))
-  out.write_bytesview(({ let __mbt_sl_75 = so_far; mbt_compat::bytes_slice(__mbt_sl_75, at, __mbt_sl_75.length()) }))
+  out.write_bytesview(({ let __mbt_sl_858 = so_far; mbt_compat::bytes_slice(__mbt_sl_858, at, __mbt_sl_858.length()) }))
   out.to_bytes()
 }
 

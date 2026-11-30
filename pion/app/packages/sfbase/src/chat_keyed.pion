@@ -4,9 +4,9 @@
 // mbt2pion_commit: 1267d0a8269413bef5ec5b205246d12476296c16
 // toolchain_lock: db399b6d5cf7ba80aa72152a0a8203dac306fba9fbf259e8c86942ceb353bc26
 // source_commit: 6ef00a71b63a0221bab1d9b77220477597aca57e
-// api_map_sha256: none
-// recipes_sha256: 8b2f1dddf765244a1580de51236f5103213c13de9395b80839e1755c882f4295
-// abi-sha256: 86d693974717c962deb07cb53686356ee667b961d6b14236e243951f950a02b7
+// api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
+// recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
+// abi-sha256: 956b4d7b8ef02cbb05a1ea070aae0c44c148bab7e972b29b4f7d3c2eb3082ac5
 
 import "mbt_compat"
 import "settings"
@@ -421,7 +421,7 @@ pub fn chat_sent_here(r : ChatRef, head : ChatView, ms : ChatMessages) -> (ChatV
   match chat_sent_card(r, ms) {
     Some((k, m)) => {
       let asks = mbt_compat::arr_filter(head.asks, fn(seq) { seq != m.seq })
-      ({ let __mbt_su_b_5 = head; let __mbt_su_f_6 : Array[Double] = asks; let __mbt_su_f_7 : Bool = head.ask_clear && !asks.is_empty(); let __mbt_su_f_8 : Option[(String, String, String)] = Option::None; let __mbt_su_f_9 : Option[Double] = Option::None; ChatView::{ ..__mbt_su_b_5, asks: __mbt_su_f_6, ask_clear: __mbt_su_f_7, state: __mbt_su_f_8, state_ask: __mbt_su_f_9 } }, Some((k, chat_card_answered(m))))
+      ({ let __mbt_su_b_170 = head; let __mbt_su_f_171 : Array[Double] = asks; let __mbt_su_f_172 : Bool = head.ask_clear && !asks.is_empty(); let __mbt_su_f_173 : Option[(String, String, String)] = Option::None; let __mbt_su_f_174 : Option[Double] = Option::None; ChatView::{ ..__mbt_su_b_170, asks: __mbt_su_f_171, ask_clear: __mbt_su_f_172, state: __mbt_su_f_173, state_ask: __mbt_su_f_174 } }, Some((k, chat_card_answered(m))))
     }
     Option::None =>
     // (new words sent from here end the turn before's line of where it stands (done, nothing asked of the viewer) at
@@ -467,5 +467,5 @@ pub fn chat_sent_card(r : ChatRef, ms : ChatMessages) -> Option[(String, Message
 /// Card `m` as answered by words sent from here (chat_sent_here's): no more asked, its decision theirs.
 pub fn chat_card_answered(m : Message) -> Message {
   let said = sf::t("core-logic.decisions.replied", args=[("name", sf::t("core-logic.decisions.you"))])
-  { let __mbt_su_b_10 = m; let __mbt_su_f_11 : Bool = false; let __mbt_su_f_12 : Option[Decision] = Some(Decision::{ resolved: true, dismissed: false, text: Some(said), chosen: Option::None }); Message::{ ..__mbt_su_b_10, asked: __mbt_su_f_11, decision: __mbt_su_f_12 } }
+  { let __mbt_su_b_175 = m; let __mbt_su_f_176 : Bool = false; let __mbt_su_f_177 : Option[Decision] = Some(Decision::{ resolved: true, dismissed: false, text: Some(said), chosen: Option::None }); Message::{ ..__mbt_su_b_175, asked: __mbt_su_f_176, decision: __mbt_su_f_177 } }
 }

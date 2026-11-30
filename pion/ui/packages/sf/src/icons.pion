@@ -5,8 +5,8 @@
 // toolchain_lock: db399b6d5cf7ba80aa72152a0a8203dac306fba9fbf259e8c86942ceb353bc26
 // source_commit: 6ef00a71b63a0221bab1d9b77220477597aca57e
 // api_map_sha256: none
-// recipes_sha256: 8b2f1dddf765244a1580de51236f5103213c13de9395b80839e1755c882f4295
-// abi-sha256: ffc0c2fb113a9c8d2419f5c98adf76aee31a49d037d24f931516fe8b39683012
+// recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
+// abi-sha256: 017c497e9cbb436c37052dc9691700691f1556d4a495ffdc51400e42a5fdf913
 
 import "dmath"
 import "mbt_compat"
@@ -107,15 +107,15 @@ fn icon_weighed(name : String, data : Array[Double]) -> Array[Double] {
 pub fn play_mark_node(parent : view::View, side : Double, shade : ui::Color, loc~ : String = "") -> view::View {
   parent.box(made_for=loc, fn(d) {
     d
-    .width(.Is(Some(side)), loc="libs/ui/src/controls/icons.mbt:95:6")
-    .height(.Is(Some(side)), loc="libs/ui/src/controls/icons.mbt:96:6")
-    .radius(.Is(side / 2.0), loc="libs/ui/src/controls/icons.mbt:97:6")
-    .ground(.By(fn() { ui::tree_theme().color(shade) }), loc="libs/ui/src/controls/icons.mbt:98:6")
-    .lines_up(.Is(Some(.Middle)), loc="libs/ui/src/controls/icons.mbt:99:6")
-    .lies_along(.Is(.Middle), loc="libs/ui/src/controls/icons.mbt:100:6")
+    .width(.Is(Some(side)), loc="ui/src/controls/icons.mbt:95:6")
+    .height(.Is(Some(side)), loc="ui/src/controls/icons.mbt:96:6")
+    .radius(.Is(side / 2.0), loc="ui/src/controls/icons.mbt:97:6")
+    .ground(.By(fn() { ui::tree_theme().color(shade) }), loc="ui/src/controls/icons.mbt:98:6")
+    .lines_up(.Is(Some(.Middle)), loc="ui/src/controls/icons.mbt:99:6")
+    .lies_along(.Is(.Middle), loc="ui/src/controls/icons.mbt:100:6")
     |> ignore
-    icon_node(d, "play-mark", side * play_mark_share, .Is(white), loc="libs/ui/src/controls/icons.mbt:102:5") |> ignore
-  }, loc="libs/ui/src/controls/icons.mbt:93:10")
+    icon_node(d, "play-mark", side * play_mark_share, .Is(white), loc="ui/src/controls/icons.mbt:102:5") |> ignore
+  }, loc="ui/src/controls/icons.mbt:93:10")
 }
 
 ///|
@@ -146,14 +146,14 @@ pub fn video_capsule_node(parent : view::View, duration : Double, corner? : Doub
     }
   }
   parent.box(made_for=loc, fn(foot) {
-    foot.over(.Is(true), loc="libs/ui/src/controls/icons.mbt:138:10") |> ignore
+    foot.over(.Is(true), loc="ui/src/controls/icons.mbt:138:10") |> ignore
     // (concentric with its corner as high as it is drawn: fixed 24pt when icon-only, higher than said where words grow)
-    style_node(foot, fn() { video_capsule_foot_at(corner, capsule_h_at(foot.words_scale())) }, loc="libs/ui/src/controls/icons.mbt:140:5")
+    style_node(foot, fn() { video_capsule_foot_at(corner, capsule_h_at(foot.words_scale())) }, loc="ui/src/controls/icons.mbt:140:5")
     foot.box(fn(b) {
       // (a mark over the picture, the capsule itself (its foot is all of the picture, to lay it in its corner): where the
       // picture flies (View::shared), carried at its own size by its corner, gone halfway, as the old page's thumbnail
       // drew it over its flight: View::flight_mark)
-      b.flight_mark(loc="libs/ui/src/controls/icons.mbt:145:9") |> ignore
+      b.flight_mark(loc="ui/src/controls/icons.mbt:145:9") |> ignore
       // (icon-only stays a 24x24 circle at any font scale; with words grows with line height while keeping the
       // leading mark concentric with the left semicircle; the words slot carries its own leading gap and +1pt
       // optical right margin so a duration-0 download finishing eases smoothly to 24x24 without a jump)
@@ -168,19 +168,19 @@ pub fn video_capsule_node(parent : view::View, duration : Double, corner? : Doub
           let (pl, _) = media_badge_pad_for(h)
           video_capsule_box.then(ui::style(h=.Fixed(h), px=pl))
         }
-      }, loc="libs/ui/src/controls/icons.mbt:149:7")
+      }, loc="ui/src/controls/icons.mbt:149:7")
       b.box(fn(row) {
-        style_node(row, fn() { video_capsule_row }, loc="libs/ui/src/controls/icons.mbt:162:9")
+        style_node(row, fn() { video_capsule_row }, loc="ui/src/controls/icons.mbt:162:9")
         match coming {
           // (told nothing of its coming, a tile's: its mark and its length, nothing made to choose)
           // (told nothing of its coming, a tile's: its mark and its length, nothing made to choose)
           Option::None => {
-            icon_node(row, "play-mark", video_capsule_mark, .Is(white), loc="libs/ui/src/controls/icons.mbt:166:13") |> ignore
+            icon_node(row, "play-mark", video_capsule_mark, .Is(white), loc="ui/src/controls/icons.mbt:166:13") |> ignore
             if length != "" {
               row.box(fn(w) {
-                style_node(w, fn() { video_capsule_words_slot }, loc="libs/ui/src/controls/icons.mbt:169:17")
-                words_node(w, fn() { length }, fn() { video_capsule_words }, loc="libs/ui/src/controls/icons.mbt:170:17") |> ignore
-              }, loc="libs/ui/src/controls/icons.mbt:168:19")
+                style_node(w, fn() { video_capsule_words_slot }, loc="ui/src/controls/icons.mbt:169:17")
+                words_node(w, fn() { length }, fn() { video_capsule_words }, loc="ui/src/controls/icons.mbt:170:17") |> ignore
+              }, loc="ui/src/controls/icons.mbt:168:19")
               |> ignore
             }
           }
@@ -200,34 +200,34 @@ pub fn video_capsule_node(parent : view::View, duration : Double, corner? : Doub
             // its mark and its words each a pick of its own, so each has the other beside it to make its way along
             row.pick(along_row=true, shown, fn(m, on) {
               if on {
-                media_ring_node(m, part, loc="libs/ui/src/controls/icons.mbt:191:17") |> ignore
+                media_ring_node(m, part, loc="ui/src/controls/icons.mbt:191:17") |> ignore
               } else {
-                icon_node(m, "play-mark", video_capsule_mark, .Is(white), loc="libs/ui/src/controls/icons.mbt:193:17") |> ignore
+                icon_node(m, "play-mark", video_capsule_mark, .Is(white), loc="ui/src/controls/icons.mbt:193:17") |> ignore
               }
-            }, loc="libs/ui/src/controls/icons.mbt:189:17")
+            }, loc="ui/src/controls/icons.mbt:189:17")
             row.pick(along_row=true, shown, fn(m, on) {
               if on {
                 m.box(fn(w) {
-                  style_node(w, fn() { video_capsule_words_slot }, loc="libs/ui/src/controls/icons.mbt:199:19")
-                  words_node(w, fn() { "\{(dmin(1.0, dmax(0.0, part())) * 100.0).floor().to_int()}%" }, fn() { video_capsule_words }, loc="libs/ui/src/controls/icons.mbt:200:19")
+                  style_node(w, fn() { video_capsule_words_slot }, loc="ui/src/controls/icons.mbt:199:19")
+                  words_node(w, fn() { "\{(dmin(1.0, dmax(0.0, part())) * 100.0).floor().to_int()}%" }, fn() { video_capsule_words }, loc="ui/src/controls/icons.mbt:200:19")
                   |> ignore
-                }, loc="libs/ui/src/controls/icons.mbt:198:19")
+                }, loc="ui/src/controls/icons.mbt:198:19")
                 |> ignore
               } else if length != "" {
                 m.box(fn(w) {
-                  style_node(w, fn() { video_capsule_words_slot }, loc="libs/ui/src/controls/icons.mbt:206:19")
-                  words_node(w, fn() { length }, fn() { video_capsule_words }, loc="libs/ui/src/controls/icons.mbt:207:19") |> ignore
-                }, loc="libs/ui/src/controls/icons.mbt:205:19")
+                  style_node(w, fn() { video_capsule_words_slot }, loc="ui/src/controls/icons.mbt:206:19")
+                  words_node(w, fn() { length }, fn() { video_capsule_words }, loc="ui/src/controls/icons.mbt:207:19") |> ignore
+                }, loc="ui/src/controls/icons.mbt:205:19")
                 |> ignore
               }
-            }, loc="libs/ui/src/controls/icons.mbt:196:17")
+            }, loc="ui/src/controls/icons.mbt:196:17")
           }
         }
-      }, loc="libs/ui/src/controls/icons.mbt:161:9")
+      }, loc="ui/src/controls/icons.mbt:161:9")
       |> ignore
-    }, loc="libs/ui/src/controls/icons.mbt:141:10")
+    }, loc="ui/src/controls/icons.mbt:141:10")
     |> ignore
-  }, loc="libs/ui/src/controls/icons.mbt:137:10")
+  }, loc="ui/src/controls/icons.mbt:137:10")
   |> ignore
 }
 

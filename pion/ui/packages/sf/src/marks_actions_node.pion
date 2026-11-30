@@ -5,8 +5,8 @@
 // toolchain_lock: db399b6d5cf7ba80aa72152a0a8203dac306fba9fbf259e8c86942ceb353bc26
 // source_commit: 6ef00a71b63a0221bab1d9b77220477597aca57e
 // api_map_sha256: none
-// recipes_sha256: 8b2f1dddf765244a1580de51236f5103213c13de9395b80839e1755c882f4295
-// abi-sha256: ffc0c2fb113a9c8d2419f5c98adf76aee31a49d037d24f931516fe8b39683012
+// recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
+// abi-sha256: 017c497e9cbb436c37052dc9691700691f1556d4a495ffdc51400e42a5fdf913
 
 import "headless"
 import "mbt_compat"
@@ -77,51 +77,51 @@ pub fn marks_actions_node(parent : view::View, said : () -> MarksActionsSaid, in
   let meta = fn(weight : Int) -> view::WordsLook {
     let th = ui::tree_theme()
     let (size, _) = th.text_size(.Meta)
-    view::WordsLook::{ size: size, weight: weight, line: th.text_line * size, wrap: false, tracking: view::letters_own, balance: false, max_lines: 0 , tabular: Option::None, diagonal_fractions: false }
+    view::WordsLook::{ size: size, weight: weight, line: th.text_line * size, wrap: false, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, tabular: Option::None }
   }
   parent.box(made_for=loc, fn(row) {
-    row.row(.Is(true), loc="libs/ui/src/controls/marks_actions_node.mbt:74:9").lines_up(.Is(Some(.Middle)), loc="libs/ui/src/controls/marks_actions_node.mbt:74:23").gap(.Is(marks_actions_apart), loc="libs/ui/src/controls/marks_actions_node.mbt:74:50") |> ignore
+    row.row(.Is(true), loc="ui/src/controls/marks_actions_node.mbt:74:9").lines_up(.Is(Some(.Middle)), loc="ui/src/controls/marks_actions_node.mbt:74:23").gap(.Is(marks_actions_apart), loc="ui/src/controls/marks_actions_node.mbt:74:50") |> ignore
     // why it failed, where it did
     row.show(fn() { said().error != "" }, fn(e) {
       e
-      .padding(.Is((ui::Space::px(.S1_5), 0.0, ui::Space::px(.S1_5), 0.0)), loc="libs/ui/src/controls/marks_actions_node.mbt:78:8")
-      .max_width(.Is(Some(marks_error_most)), loc="libs/ui/src/controls/marks_actions_node.mbt:79:8")
-      .clips(.Is(true), loc="libs/ui/src/controls/marks_actions_node.mbt:80:8")
+      .padding(.Is((ui::Space::px(.S1_5), 0.0, ui::Space::px(.S1_5), 0.0)), loc="ui/src/controls/marks_actions_node.mbt:78:8")
+      .max_width(.Is(Some(marks_error_most)), loc="ui/src/controls/marks_actions_node.mbt:79:8")
+      .clips(.Is(true), loc="ui/src/controls/marks_actions_node.mbt:80:8")
       |> ignore
       e.box(fn(w) {
         w
-        .words(.By(fn() { said().error }), loc="libs/ui/src/controls/marks_actions_node.mbt:84:10")
-        .words_look(.By(fn() { meta(400) }), loc="libs/ui/src/controls/marks_actions_node.mbt:85:10")
-        .ink(.Is(marks_error_ink), loc="libs/ui/src/controls/marks_actions_node.mbt:86:10")
-        .says(.By(fn() { Some(view::said(view::Role::Text, label=said().error)) }), loc="libs/ui/src/controls/marks_actions_node.mbt:87:10")
+        .words(.By(fn() { said().error }), loc="ui/src/controls/marks_actions_node.mbt:84:10")
+        .words_look(.By(fn() { meta(400) }), loc="ui/src/controls/marks_actions_node.mbt:85:10")
+        .ink(.Is(marks_error_ink), loc="ui/src/controls/marks_actions_node.mbt:86:10")
+        .says(.By(fn() { Some(view::said(view::Role::Text, label=said().error)) }), loc="ui/src/controls/marks_actions_node.mbt:87:10")
         |> ignore
-      }, loc="libs/ui/src/controls/marks_actions_node.mbt:82:9")
+      }, loc="ui/src/controls/marks_actions_node.mbt:82:9")
       |> ignore
-    }, loc="libs/ui/src/controls/marks_actions_node.mbt:76:9")
+    }, loc="ui/src/controls/marks_actions_node.mbt:76:9")
     // 取消
     headless::button(row, fn() { said().cancel }, fn(_) { cancel() }, fn(b, _) {
       b
-      .height(.Is(Some(tool_side)), loc="libs/ui/src/controls/marks_actions_node.mbt:95:8")
-      .padding(.Is((ui::Space::px(.S2_5), 0.0, ui::Space::px(.S2_5), 0.0)), loc="libs/ui/src/controls/marks_actions_node.mbt:96:8")
-      .radius(corner, loc="libs/ui/src/controls/marks_actions_node.mbt:97:8")
-      .row(.Is(true), loc="libs/ui/src/controls/marks_actions_node.mbt:98:8")
-      .lines_up(.Is(Some(.Middle)), loc="libs/ui/src/controls/marks_actions_node.mbt:99:8")
+      .height(.Is(Some(tool_side)), loc="ui/src/controls/marks_actions_node.mbt:95:8")
+      .padding(.Is((ui::Space::px(.S2_5), 0.0, ui::Space::px(.S2_5), 0.0)), loc="ui/src/controls/marks_actions_node.mbt:96:8")
+      .radius(corner, loc="ui/src/controls/marks_actions_node.mbt:97:8")
+      .row(.Is(true), loc="ui/src/controls/marks_actions_node.mbt:98:8")
+      .lines_up(.Is(Some(.Middle)), loc="ui/src/controls/marks_actions_node.mbt:99:8")
       |> ignore
       b.box(fn(w) {
-        w.words(.By(fn() { said().cancel }), loc="libs/ui/src/controls/marks_actions_node.mbt:102:11").words_look(.By(fn() { meta(400) }), loc="libs/ui/src/controls/marks_actions_node.mbt:102:45").ink(.By(fn() { ink().muted }), loc="libs/ui/src/controls/marks_actions_node.mbt:102:80") |> ignore
-      }, loc="libs/ui/src/controls/marks_actions_node.mbt:101:9")
+        w.words(.By(fn() { said().cancel }), loc="ui/src/controls/marks_actions_node.mbt:102:11").words_look(.By(fn() { meta(400) }), loc="ui/src/controls/marks_actions_node.mbt:102:45").ink(.By(fn() { ink().muted }), loc="ui/src/controls/marks_actions_node.mbt:102:80") |> ignore
+      }, loc="ui/src/controls/marks_actions_node.mbt:101:9")
       |> ignore
-    }, loc="libs/ui/src/controls/marks_actions_node.mbt:93:5")
+    }, loc="ui/src/controls/marks_actions_node.mbt:93:5")
     |> ignore
     // 下载标注后的图片
     tool_node(row, fn() {
       let s = said()
       ToolSaid::{ icon: "download", label: s.download, on: false, disabled: !s.ready }
-    }, ink, corner, download, tip?=tip, lights=false, ripples=true, loc="libs/ui/src/controls/marks_actions_node.mbt:108:5")
+    }, ink, corner, download, tip?=tip, lights=false, ripples=true, loc="ui/src/controls/marks_actions_node.mbt:108:5")
     |> ignore
     // 添加到对话, where there is a draft to put it in
     row.show(fn() { said().can_put }, fn(room) {
-      room.padding(.Is((ui::Space::px(.S1), 0.0, 0.0, 0.0)), loc="libs/ui/src/controls/marks_actions_node.mbt:124:12") |> ignore
+      room.padding(.Is((ui::Space::px(.S1), 0.0, 0.0, 0.0)), loc="ui/src/controls/marks_actions_node.mbt:124:12") |> ignore
       headless::button(room, fn() {
         let s = said()
         if s.busy {
@@ -131,27 +131,27 @@ pub fn marks_actions_node(parent : view::View, said : () -> MarksActionsSaid, in
         }
       }, fn(_) { put() }, disabled=fn() { !said().ready }, fn(b, _) {
         b
-        .row(.Is(true), loc="libs/ui/src/controls/marks_actions_node.mbt:139:12")
-        .lines_up(.Is(Some(.Middle)), loc="libs/ui/src/controls/marks_actions_node.mbt:140:12")
-        .height(.Is(Some(tool_side)), loc="libs/ui/src/controls/marks_actions_node.mbt:141:12")
-        .padding(.Is((ui::Space::px(.S3), 0.0, ui::Space::px(.S3), 0.0)), loc="libs/ui/src/controls/marks_actions_node.mbt:142:12")
-        .gap(.Is(ui::Space::px(.S1_25)), loc="libs/ui/src/controls/marks_actions_node.mbt:143:12")
-        .radius(corner, loc="libs/ui/src/controls/marks_actions_node.mbt:144:12")
-        .ground(.Is(marks_put_ground), loc="libs/ui/src/controls/marks_actions_node.mbt:145:12")
-        .alpha(.By(fn() { if said().ready { 1.0 } else { marks_put_faint } }), loc="libs/ui/src/controls/marks_actions_node.mbt:146:12")
+        .row(.Is(true), loc="ui/src/controls/marks_actions_node.mbt:139:12")
+        .lines_up(.Is(Some(.Middle)), loc="ui/src/controls/marks_actions_node.mbt:140:12")
+        .height(.Is(Some(tool_side)), loc="ui/src/controls/marks_actions_node.mbt:141:12")
+        .padding(.Is((ui::Space::px(.S3), 0.0, ui::Space::px(.S3), 0.0)), loc="ui/src/controls/marks_actions_node.mbt:142:12")
+        .gap(.Is(ui::Space::px(.S1_25)), loc="ui/src/controls/marks_actions_node.mbt:143:12")
+        .radius(corner, loc="ui/src/controls/marks_actions_node.mbt:144:12")
+        .ground(.Is(marks_put_ground), loc="ui/src/controls/marks_actions_node.mbt:145:12")
+        .alpha(.By(fn() { if said().ready { 1.0 } else { marks_put_faint } }), loc="ui/src/controls/marks_actions_node.mbt:146:12")
         |> ignore
         b.box(fn(i) {
           i
-          .width(.Is(Some(marks_put_icon)), loc="libs/ui/src/controls/marks_actions_node.mbt:150:14")
-          .height(.Is(Some(marks_put_icon)), loc="libs/ui/src/controls/marks_actions_node.mbt:151:14")
+          .width(.Is(Some(marks_put_icon)), loc="ui/src/controls/marks_actions_node.mbt:150:14")
+          .height(.Is(Some(marks_put_icon)), loc="ui/src/controls/marks_actions_node.mbt:151:14")
           .shapes(.Is(match icon_numbers("send") {
             Some(d) => icon_shapes(d, marks_put_icon / 24.0, 0x000000FFL)
             Option::None => []
-          }), loc="libs/ui/src/controls/marks_actions_node.mbt:152:14")
-          .drawn_as(.Is("/icon/send/"), loc="libs/ui/src/controls/marks_actions_node.mbt:158:14")
-          .tint(.Is(0xFFFFFFFFL), loc="libs/ui/src/controls/marks_actions_node.mbt:159:14")
+          }), loc="ui/src/controls/marks_actions_node.mbt:152:14")
+          .drawn_as(.Is("/icon/send/"), loc="ui/src/controls/marks_actions_node.mbt:158:14")
+          .tint(.Is(0xFFFFFFFFL), loc="ui/src/controls/marks_actions_node.mbt:159:14")
           |> ignore
-        }, loc="libs/ui/src/controls/marks_actions_node.mbt:148:13")
+        }, loc="ui/src/controls/marks_actions_node.mbt:148:13")
         |> ignore
         b.box(fn(w) {
           w
@@ -162,14 +162,14 @@ pub fn marks_actions_node(parent : view::View, said : () -> MarksActionsSaid, in
             } else {
               s.put
             }
-          }), loc="libs/ui/src/controls/marks_actions_node.mbt:165:14")
-          .words_look(.By(fn() { meta(600) }), loc="libs/ui/src/controls/marks_actions_node.mbt:173:14")
-          .ink(.Is(0xFFFFFFFFL), loc="libs/ui/src/controls/marks_actions_node.mbt:174:14")
+          }), loc="ui/src/controls/marks_actions_node.mbt:165:14")
+          .words_look(.By(fn() { meta(600) }), loc="ui/src/controls/marks_actions_node.mbt:173:14")
+          .ink(.Is(0xFFFFFFFFL), loc="ui/src/controls/marks_actions_node.mbt:174:14")
           |> ignore
-        }, loc="libs/ui/src/controls/marks_actions_node.mbt:163:13")
+        }, loc="ui/src/controls/marks_actions_node.mbt:163:13")
         |> ignore
-      }, loc="libs/ui/src/controls/marks_actions_node.mbt:125:7")
+      }, loc="ui/src/controls/marks_actions_node.mbt:125:7")
       |> ignore
-    }, loc="libs/ui/src/controls/marks_actions_node.mbt:123:9")
-  }, loc="libs/ui/src/controls/marks_actions_node.mbt:73:10")
+    }, loc="ui/src/controls/marks_actions_node.mbt:123:9")
+  }, loc="ui/src/controls/marks_actions_node.mbt:73:10")
 }
