@@ -2003,3 +2003,42 @@ test "driver_capabilities: opening_meta, set_model, outlived, sign_in_expired, a
     expect(!c.outlived && !c.sign_in_expired && !c.set_model && !c.opening_meta && !c.notice_failure, "minimal runtime has all capability bits false")
   }
 }
+
+test "quota_has_headroom, quota_can_return_to_paid, and spent_cleared_by_quota guard near-exhausted 96-99% windows" {
+  let w99 = QuotaWindow::{ label: "每周 · Gemini", used_percent: 99, resets_at: Some(900000L), minutes: Some(10080), model_scope: Some("gemini") }
+  let w96 = QuotaWindow::{ ..w99, used_percent: 96 }
+  let w95 = QuotaWindow::{ ..w99, used_percent: 95 }
+  let w100_past = QuotaWindow::{ ..w99, used_percent: 100, resets_at: Some(5000L) }
+  let q_of = fn(state : String, ws : Array[QuotaWindow], checked_at : Int64, credits : Option[QuotaCredits]) -> Option[ProfileQuota] {
+    Some(ProfileQuota::{
+      state: state,
+      windows: ws,
+      scoped: [],
+      resets: [],
+      credits: credits,
+      extra_usage: None,
+      detail: None,
+      checked_at: checked_at,
+    })
+  }
+  let overage = Some(QuotaCredits::{ has_credits: true, unlimited: false, balance: Some("25.00") })
+
+  expect(!quota_has_headroom(q_of("ok", [w99], 2000L, None), 3000L), "99% has no headroom")
+  expect(!quota_has_headroom(q_of("ok", [w96], 2000L, None), 3000L), "96% has no headroom")
+  expect(quota_has_headroom(q_of("ok", [w95], 2000L, None), 3000L), "95% has headroom")
+  expect(quota_has_headroom(None, 3000L), "unknown quota defaults to 50% with headroom")
+  expect(quota_has_headroom(q_of("ok", [w100_past], 2000L, None), 6000L), "past resets_at clears to 0% with headroom")
+
+  expect(!quota_can_return_to_paid(q_of("ok", [w99], 2000L, None), 3000L), "cannot return from billed-per-use to 99% subscription without overage")
+  expect(quota_can_return_to_paid(q_of("ok", [w99], 2000L, overage), 3000L), "can return to subscription with usable overage credits")
+  expect(quota_can_return_to_paid(q_of("ok", [w95], 2000L, None), 3000L), "can return to 95% subscription")
+  expect(quota_can_return_to_paid(None, 3000L), "can return to newly added subscription without quota reading")
+
+  let spent_at = 1000L
+  let cooldown = 3600000L
+  expect(!spent_cleared_by_quota(spent_at, q_of("ok", [w99], 2000L, None), 3000L, cooldown), "newer 99% poll does not clear spent")
+  expect(!spent_cleared_by_quota(spent_at, q_of("unavailable", [], 2000L, None), 3000L, cooldown), "newer unavailable poll does not clear spent")
+  expect(spent_cleared_by_quota(spent_at, q_of("ok", [w95], 2000L, None), 3000L, cooldown), "newer 95% poll clears spent")
+  expect(spent_cleared_by_quota(spent_at, q_of("ok", [w100_past], 2000L, None), 6000L, cooldown), "past resets_at with newer poll clears spent")
+  expect(spent_cleared_by_quota(spent_at, q_of("ok", [w99], 2000L, None), spent_at + cooldown + 1L, cooldown), "cooldown expiry clears spent")
+}
