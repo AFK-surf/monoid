@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [744a09261](https://github.com/AFK-surf/monoid/commit/744a09261d71615e3beab3461d3914c41c936a24) fix(station): pace auto-archive backlog passes and | 3.01 | 4.11 | 17.5 | 39.82 | 62.29 | 34.96 | 71.59 | 114.03 | 127.24 |
 | [a30a609da](https://github.com/AFK-surf/monoid/commit/a30a609daa1ada21b696991da6296d2004dc5aa1) feat(pion/app): land Wave 4A sfreplay/sfkept/sfapp | 3.01 | 4.11 | 17.5 | 39.82 | 62.29 | 34.96 | 71.59 | 114.03 | 127.24 |
 | [a589d1236](https://github.com/AFK-surf/monoid/commit/a589d12360d6c275ba5eee1982353e88159769bb) fix(mesh): skip no-op SQLite writes for cached mes | 3.01 | 4.11 | 17.5 | 39.82 | 62.29 | 34.96 | 71.59 | 114.03 | 127.24 |
 | [e73302dd5](https://github.com/AFK-surf/monoid/commit/e73302dd5daecb9e22a18ed10314e81f121a8917) fix(station): let unread stop holding idle chats a | 3.01 | 4.11 | 17.5 | 39.82 | 62.29 | 34.96 | 71.59 | 114.03 | 127.24 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [c44c16e58](https://github.com/AFK-surf/monoid/commit/c44c16e58f3cd96bd48fe6bf0e10f621198e76b5) feat(launcher): add G6 Pion crash-loop circuit bre | 2.99 | 4.1 | 17.42 | 39.71 | 62.07 | 34.89 | 71.44 | 114 | 139.15 |
 | [6c2767a1c](https://github.com/AFK-surf/monoid/commit/6c2767a1cfed1e8be0fe8cc0e60790a87d24f357) feat(station): sign in a Claude subscription with  | 2.99 | 4.1 | 17.42 | 39.71 | 62.07 | 34.89 | 71.44 | 113.66 | 141.84 |
 | [3d1cc854d](https://github.com/AFK-surf/monoid/commit/3d1cc854dfc701336ca72d98d3eee9b058ade1f2) feat(station): add station_sessions_host package f | 2.99 | 4.09 | 17.41 | 39.7 | 62.04 | 34.88 | 71.41 | 113.54 | 132.63 |
-| [5eb6694f8](https://github.com/AFK-surf/monoid/commit/5eb6694f802bbd116a10f02ffba3f5dd832083a3) test(station): update codex golden corpus expectat | 2.99 | 4.09 | 17.41 | 39.7 | 62.04 | 34.88 | 71.41 | 113.54 | 132.63 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [744a09261](https://github.com/AFK-surf/monoid/commit/744a09261d71615e3beab3461d3914c41c936a24) fix(station): pace auto-archive backlog passes and | 0.6 | 0.79 | 3.08 | 4.1 | 7.64 | 2.27 | 6.41 | 58.97 |
 | [a30a609da](https://github.com/AFK-surf/monoid/commit/a30a609daa1ada21b696991da6296d2004dc5aa1) feat(pion/app): land Wave 4A sfreplay/sfkept/sfapp | 0.6 | 0.79 | 3.08 | 4.1 | 7.64 | 2.27 | 6.41 | 58.85 |
 | [a589d1236](https://github.com/AFK-surf/monoid/commit/a589d12360d6c275ba5eee1982353e88159769bb) fix(mesh): skip no-op SQLite writes for cached mes | 0.6 | 0.79 | 3.08 | 4.1 | 7.64 | 2.27 | 6.41 | 58.75 |
 | [e73302dd5](https://github.com/AFK-surf/monoid/commit/e73302dd5daecb9e22a18ed10314e81f121a8917) fix(station): let unread stop holding idle chats a | 0.6 | 0.79 | 3.08 | 4.1 | 7.64 | 2.27 | 6.41 | 58.72 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [c44c16e58](https://github.com/AFK-surf/monoid/commit/c44c16e58f3cd96bd48fe6bf0e10f621198e76b5) feat(launcher): add G6 Pion crash-loop circuit bre | 0.6 | 0.79 | 3.06 | 4.09 | 7.62 | 2.26 | 6.39 | 59.08 |
 | [6c2767a1c](https://github.com/AFK-surf/monoid/commit/6c2767a1cfed1e8be0fe8cc0e60790a87d24f357) feat(station): sign in a Claude subscription with  | 0.6 | 0.79 | 3.06 | 4.09 | 7.62 | 2.26 | 6.39 | 58.93 |
 | [3d1cc854d](https://github.com/AFK-surf/monoid/commit/3d1cc854dfc701336ca72d98d3eee9b058ade1f2) feat(station): add station_sessions_host package f | 0.6 | 0.79 | 3.06 | 4.09 | 7.62 | 2.26 | 6.39 | 58.84 |
-| [5eb6694f8](https://github.com/AFK-surf/monoid/commit/5eb6694f802bbd116a10f02ffba3f5dd832083a3) test(station): update codex golden corpus expectat | 0.6 | 0.79 | 3.06 | 4.09 | 7.62 | 2.26 | 6.39 | 59.15 |
