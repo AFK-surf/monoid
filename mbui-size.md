@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [ee0437228](https://github.com/AFK-surf/monoid/commit/ee043722818f4459559e1117c5ca1073da524e1b) feat(station,pion,core,mbui): support local Antigr | 3.03 | 4.15 | 17.65 | 40.12 | 62.75 | 35.24 | 71.99 | 121.49 | 142.61 |
 | [af1e8190b](https://github.com/AFK-surf/monoid/commit/af1e8190b56b8626a5a01f4d0896ee47a0efcbe7) fix(move): show chat migration failures with toast | 3.03 | 4.15 | 17.65 | 40.11 | 62.75 | 35.23 | 71.96 | 121.65 | 139.34 |
 | [9fbf5248b](https://github.com/AFK-surf/monoid/commit/9fbf5248b6cccc02cf3fb099d65c036ecde8a728) fix(station,launcher,rescue,cloud): harden Windows | 3.03 | 4.14 | 17.64 | 40.1 | 62.71 | 35.23 | 71.96 | 121.65 | 142.95 |
 | [334d5cd75](https://github.com/AFK-surf/monoid/commit/334d5cd75b5107d2981f8e04f098cd5897436c27) fix(station): never let a person's lock kept go fo | 3.03 | 4.14 | 17.64 | 40.1 | 62.71 | 35.23 | 71.96 | 121.65 | 142.95 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [f4186c461](https://github.com/AFK-surf/monoid/commit/f4186c4612be4bce0fb266b7eeae3d58f86e5dd6) fix(station): ignore stale agy 1.5.14 redraws duri | 3.02 | 4.14 | 17.61 | 40.03 | 62.65 | 35.17 | 71.91 | 116 | 151.78 |
 | [e4d4b386c](https://github.com/AFK-surf/monoid/commit/e4d4b386cd6749402966a7077b3617bcd9817b88) feat(comma): distinguish Comma for Teams and Perso | 3.02 | 4.14 | 17.61 | 40.03 | 62.65 | 35.17 | 71.91 | 116 | 151.78 |
 | [c4706ef57](https://github.com/AFK-surf/monoid/commit/c4706ef5703a72e24a1ec55fbdde94e1e178003a) fix(core,station): honor moved lock off state in r | 3.02 | 4.14 | 17.61 | 40.03 | 62.65 | 35.17 | 71.91 | 116 | 151.78 |
-| [ad234f691](https://github.com/AFK-surf/monoid/commit/ad234f6915f733f888be5f9844d0386a35273568) fix(station-main): return profile on node.open and | 3.02 | 4.14 | 17.61 | 40.03 | 62.65 | 35.16 | 71.91 | 116 | 151.78 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [ee0437228](https://github.com/AFK-surf/monoid/commit/ee043722818f4459559e1117c5ca1073da524e1b) feat(station,pion,core,mbui): support local Antigr | 0.61 | 0.79 | 3.09 | 4.13 | 7.66 | 2.28 | 6.42 | 59.21 |
 | [af1e8190b](https://github.com/AFK-surf/monoid/commit/af1e8190b56b8626a5a01f4d0896ee47a0efcbe7) fix(move): show chat migration failures with toast | 0.61 | 0.79 | 3.09 | 4.13 | 7.66 | 2.28 | 6.42 | 58.89 |
 | [9fbf5248b](https://github.com/AFK-surf/monoid/commit/9fbf5248b6cccc02cf3fb099d65c036ecde8a728) fix(station,launcher,rescue,cloud): harden Windows | 0.61 | 0.79 | 3.09 | 4.13 | 7.66 | 2.28 | 6.42 | 59.36 |
 | [334d5cd75](https://github.com/AFK-surf/monoid/commit/334d5cd75b5107d2981f8e04f098cd5897436c27) fix(station): never let a person's lock kept go fo | 0.61 | 0.79 | 3.09 | 4.13 | 7.66 | 2.28 | 6.42 | 59.21 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [f4186c461](https://github.com/AFK-surf/monoid/commit/f4186c4612be4bce0fb266b7eeae3d58f86e5dd6) fix(station): ignore stale agy 1.5.14 redraws duri | 0.6 | 0.79 | 3.08 | 4.12 | 7.65 | 2.27 | 6.41 | 59.05 |
 | [e4d4b386c](https://github.com/AFK-surf/monoid/commit/e4d4b386cd6749402966a7077b3617bcd9817b88) feat(comma): distinguish Comma for Teams and Perso | 0.6 | 0.79 | 3.08 | 4.12 | 7.65 | 2.27 | 6.41 | 59.1 |
 | [c4706ef57](https://github.com/AFK-surf/monoid/commit/c4706ef5703a72e24a1ec55fbdde94e1e178003a) fix(core,station): honor moved lock off state in r | 0.6 | 0.79 | 3.08 | 4.12 | 7.65 | 2.27 | 6.41 | 59.1 |
-| [ad234f691](https://github.com/AFK-surf/monoid/commit/ad234f6915f733f888be5f9844d0386a35273568) fix(station-main): return profile on node.open and | 0.6 | 0.79 | 3.08 | 4.12 | 7.65 | 2.27 | 6.41 | 59.1 |
