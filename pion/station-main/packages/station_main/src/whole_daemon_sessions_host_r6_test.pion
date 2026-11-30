@@ -354,7 +354,9 @@ test "w3-a2-r6: turn state comes from the worker's thread events; a finished tur
   r6_assert(host.turn_from.get("thr-1") == Some(120L), "its start held")
   r6_assert(host.read_to == 180L && host.keep == 120L, "keep at the running turn's start, not at the batch end")
   r6_assert(r6_count(wire.lines, "{\"routed\":") == 1, "batch routed to its actor")
-  r6_assert(r6_count(wire.lines, "\"keep\":" + host.proc_n.to_string()) == 1, "keep told to the worker")
+  // 1 initial keep=0 immediately after attach + 1 keep=120 after turn/started.
+  r6_assert(r6_count(wire.lines, "\"keep\":" + host.proc_n.to_string()) == 2, "initial keep and updated keep told to the worker")
+  r6_assert(r6_count(wire.lines, "\"at\":120") == 1, "updated keep=120 told to the worker")
   // `turn/completed` ends it.
   let ended = r6_thread_events("turn/completed", "{\"threadId\":\"thr-1\",\"turn\":{\"id\":\"rt-7\",\"status\":\"completed\"}}", 300L, 360L)
   b.agents.on_frame(r6_lines_frame(host.proc_n, 360L, "thr-1", ended, 2))
