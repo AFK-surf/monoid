@@ -224,17 +224,33 @@ fn sync_rig_workspace_memberships(
   // Once past handover `held` barrier, also sweep any residual workspaces persisted on disk
   // that are no longer live rig memberships OR hold ANY record signed by a stale personal lock
   // (covering legacy Node snapshots with no `wsPersons` and no `settings`).
+  // When only a single device left the SAME personal lock, selectively purge only that device's
+  // stale records while preserving valid other devices' grants and settings seq floors.
   if !rig.grants.held() {
     let active = rig.grants.active_workspaces()
     for i in 0..<active.length() {
       let ws = active[i]
       let stale_person = cur.contains(ws) && rig.grants.has_stale_person_records(ws)
-      if (!cur.contains(ws) || stale_person || rig.grants.has_pending_clear(ws)) && !cleared_set.contains(ws) {
+      if (!cur.contains(ws) || rig.grants.has_pending_clear(ws)) && !cleared_set.contains(ws) {
         match rig.grants.clear_workspace(ws) {
           Ok(_) => {
             cleared.push(ws)
             cleared_set.set(ws, true)
           }
+          Err(_) => {
+            match prev_rig_owners.get(ws) {
+              Some(old_sig) => failed_prev.set(ws, old_sig)
+              None => ()
+            }
+          }
+        }
+      } else if stale_person && !cleared_set.contains(ws) {
+        match rig.grants.purge_stale_workspace_records(ws) {
+          Ok(true) => {
+            cleared.push(ws)
+            cleared_set.set(ws, true)
+          }
+          Ok(false) => ()
           Err(_) => {
             match prev_rig_owners.get(ws) {
               Some(old_sig) => failed_prev.set(ws, old_sig)

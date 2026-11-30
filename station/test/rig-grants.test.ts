@@ -467,3 +467,45 @@ test("a device on the rig: attached and taken off only by what its person signed
     await w.close();
   }
 });
+
+test("r8_p1_2_scoped_released_cross_engine_and_cross_workspace_isolation", async () => {
+  const w = await world([WS, WS2]);
+  try {
+    const exp = w.now() + 600;
+    // Simulate a Pion-written grants.json carrying `scopedReleased` for WS (and no entry in `revoked`)
+    const pionSnapshot = {
+      v: 2,
+      chains: { [w.owner.genesis()]: w.owner.chain },
+      settings: {},
+      adds: {},
+      grants: {},
+      revoked: {},
+      scopedReleased: { [WS]: { "req-shared": exp } },
+      devices: {},
+      deviceSettings: {},
+    };
+    writeFileSync(join(w.dir, "grants.json"), JSON.stringify(pionSnapshot));
+
+    const rig = w.make([WS, WS2]);
+    // 1) Replaying "req-shared" in WS MUST be refused by Node!
+    const gWs1 = w.grant("req-shared", "s1", { kind: "fixed", seconds: 600 }, { ws: WS });
+    assert.throws(() => rig.grant(WS, STATION, gWs1), /taken back/);
+
+    // 2) Same request ID in WS2 MUST still be allowed (strict workspace isolation)!
+    const gWs2 = w.grant("req-shared", "s2", { kind: "fixed", seconds: 600 }, { ws: WS2 });
+    assert.deepEqual(rig.grant(WS2, STATION, gWs2), { until: gWs2.body.exp });
+    await rig.written();
+
+    // 3) After Node saves grants.json, WS's `scopedReleased` MUST be preserved on disk (Node -> Pion handover)!
+    const afterNodeWrite = JSON.parse(await import("node:fs").then((fs) => fs.readFileSync(join(w.dir, "grants.json"), "utf8")));
+    assert.equal(afterNodeWrite.scopedReleased?.[WS]?.["req-shared"], exp, "Node save MUST preserve Pion scopedReleased");
+
+    // 4) Releasing in Node MUST also persist `scopedReleased[WS2]["req-shared"]` and block replay after restart!
+    assert.equal(rig.release(WS2, STATION, "req-shared"), true);
+    await rig.written();
+    const restarted = w.make([WS, WS2]);
+    assert.throws(() => restarted.grant(WS2, STATION, gWs2), /taken back/);
+  } finally {
+    await w.close();
+  }
+});

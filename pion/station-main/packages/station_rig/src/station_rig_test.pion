@@ -3156,3 +3156,266 @@ test "r7_p1_4_corrupt_nested_settings_fails_closed_and_blocks_replay_of_older_op
   }
   assert_true(writes[0] == 0, "corrupt nested settings MUST NOT overwrite disk")
 }
+
+test "r8_p1_1a_device_removal_preserves_settings_seq_floor_blocking_older_open_replay" {
+  let rc = default_rig_crypto()
+  let lin = make_person("lin", 111, rc.lock_crypto)
+  let dev_b = make_key(112)
+  let dev_b_base = make_key(212)
+  person_append(
+    lin,
+    "device",
+    form::Json::Obj([
+      ("key", form::Json::Str(dev_b.id)),
+      ("id", form::Json::Str(dev_b_base.pub_hex)),
+      ("label", form::Json::Str("second")),
+    ]),
+    lin.first,
+    rc.lock_crypto,
+  )
+  let ws = "ws-r8-p1-1a"
+  let rig_id = hex_repeat("2a", 32)
+  let now_s = 1796003000L
+  let now_ms = now_s * 1000L
+  let saved : Array[Option[String]] = [None]
+  let make_g = fn(init_text : Option[String]) -> RigGrants {
+    RigGrants::new(GrantsDeps::{
+      read_text: fn() -> Option[String] { init_text },
+      write_text: fn(s : String) -> Result[Unit, String] { saved[0] = Some(s); Ok(()) },
+      now_ms: fn() -> Int64 { now_ms },
+      self_for: fn(w : String) -> Option[RigWs] {
+        if w == ws { Some(RigWs::{ id: rig_id, workspace: w, owner: "lin", person: lin.genesis }) } else { None }
+      },
+      workspaces: fn() -> Array[RigWs] { [RigWs::{ id: rig_id, workspace: ws, owner: "lin", person: lin.genesis }] },
+      busy: fn(_w : String, _st : String, _s : String) -> Bool { false },
+      stop: fn(_w : String, _st : String, _s : String) -> Unit {},
+      running: fn() -> Array[RunningChat] { [] },
+      ended: fn(_e : Ended) -> Unit {},
+      cut: fn(_w : String, _d : String, _st : Option[String], _s : Option[String]) -> Unit {},
+      changed: fn(_w : String) -> Unit {},
+      held: false,
+      crypto: rc,
+    })
+  }
+  let g = make_g(None)
+  // Attach device cam for device-settings floor check too
+  let cam_body = form::Json::Obj([
+    ("v", form::Json::Num(1.0)), ("ws", form::Json::Str(ws)), ("rig", form::Json::Str(rig_id)),
+    ("sub", form::Json::Str("lin")), ("removed", form::Json::Bool(false)), ("at", form::Json::Num(now_s.to_double())),
+    ("device", form::Json::Obj([
+      ("id", form::Json::Str("0123456789abcdef")), ("name", form::Json::Str("cam")),
+      ("kind", form::Json::Str("tcp")), ("target", form::Json::Str("192.168.1.20:554")),
+    ])),
+  ])
+  assert_true(g.device(ws, sign_rig_stmt(Kind::Device, cam_body, lin.first), Some(lin.chain)) is Ok(_), "attach cam")
+
+  // Device A signs open=true (seq=5); Device B signs open=false (seq=10)
+  let open_a_5 = sign_rig_stmt(
+    Kind::Settings,
+    form::Json::Obj([
+      ("v", form::Json::Num(1.0)), ("ws", form::Json::Str(ws)), ("rig", form::Json::Str(rig_id)),
+      ("sub", form::Json::Str("lin")), ("open", form::Json::Bool(true)),
+      ("seq", form::Json::Num(5.0)), ("at", form::Json::Num(now_s.to_double())),
+    ]),
+    lin.first,
+  )
+  let close_b_10 = sign_rig_stmt(
+    Kind::Settings,
+    form::Json::Obj([
+      ("v", form::Json::Num(1.0)), ("ws", form::Json::Str(ws)), ("rig", form::Json::Str(rig_id)),
+      ("sub", form::Json::Str("lin")), ("open", form::Json::Bool(false)),
+      ("seq", form::Json::Num(10.0)), ("at", form::Json::Num((now_s + 1L).to_double())),
+    ]),
+    dev_b,
+  )
+  assert_true(g.settings(ws, open_a_5, None) is Ok(_), "A open seq=5")
+  assert_true(g.settings(ws, close_b_10, None) is Ok(_), "B close seq=10")
+
+  // Device-level: A opens cam (seq=5), B closes cam (seq=10)
+  let dopen_a_5 = sign_rig_stmt(
+    Kind::Settings,
+    form::Json::Obj([
+      ("v", form::Json::Num(1.0)), ("ws", form::Json::Str(ws)), ("rig", form::Json::Str(rig_id)),
+      ("sub", form::Json::Str("lin")), ("device", form::Json::Str("0123456789abcdef")),
+      ("open", form::Json::Bool(true)), ("seq", form::Json::Num(5.0)), ("at", form::Json::Num(now_s.to_double())),
+    ]),
+    lin.first,
+  )
+  let dclose_b_10 = sign_rig_stmt(
+    Kind::Settings,
+    form::Json::Obj([
+      ("v", form::Json::Num(1.0)), ("ws", form::Json::Str(ws)), ("rig", form::Json::Str(rig_id)),
+      ("sub", form::Json::Str("lin")), ("device", form::Json::Str("0123456789abcdef")),
+      ("open", form::Json::Bool(false)), ("seq", form::Json::Num(10.0)), ("at", form::Json::Num((now_s + 1L).to_double())),
+    ]),
+    dev_b,
+  )
+  assert_true(g.settings(ws, dopen_a_5, None) is Ok(_), "A cam open seq=5")
+  assert_true(g.settings(ws, dclose_b_10, None) is Ok(_), "B cam close seq=10")
+
+  // Remove device B from the personal lock
+  person_append(lin, "device.remove", form::Json::Obj([("key", form::Json::Str(dev_b.id))]), lin.first, rc.lock_crypto)
+  assert_true(g.take_chain(ws, Some(lin.chain)) is Ok(_), "take_chain after B removed")
+
+  // Replay A's older open=true (seq=5) for rig AND for device: BOTH MUST fail with StaleSettings!
+  match g.settings(ws, open_a_5, None) {
+    Err(r) => assert_true(refusal_code_eq(r.code, RefusalCode::StaleSettings), "replay A open=true seq=5 after B removal MUST return StaleSettings")
+    Ok(_) => panic("replay A open=true seq=5 after B removal MUST NOT succeed")
+  }
+  assert_true(!g.open(ws), "rig MUST remain closed after replay attempt")
+  match g.settings(ws, dopen_a_5, None) {
+    Err(r) => assert_true(refusal_code_eq(r.code, RefusalCode::StaleSettings), "replay A device open=true seq=5 after B removal MUST return StaleSettings")
+    Ok(_) => panic("replay A device open=true seq=5 after B removal MUST NOT succeed")
+  }
+
+  // Reload from disk -> floor MUST persist across restart!
+  let reloaded = make_g(saved[0])
+  match reloaded.settings(ws, open_a_5, None) {
+    Err(r) => assert_true(refusal_code_eq(r.code, RefusalCode::StaleSettings), "reloaded rig MUST still reject A open=true seq=5")
+    Ok(_) => panic("reloaded rig MUST NOT accept replayed A open=true seq=5")
+  }
+}
+
+test "r8_p1_1b_dual_file_cross_lock_merge_preserves_settings_seq_floor" {
+  let rc = default_rig_crypto()
+  let lin1 = make_person("lin", 113, rc.lock_crypto)
+  let lin2 = make_person("lin", 114, rc.lock_crypto)
+  let ws = "ws-r8-p1-1b"
+  let rig_id = hex_repeat("2b", 32)
+  let now_s = 1796003100L
+  let now_ms = now_s * 1000L
+  let leg_open_20 = sign_rig_stmt(
+    Kind::Settings,
+    form::Json::Obj([
+      ("v", form::Json::Num(1.0)), ("ws", form::Json::Str(ws)), ("rig", form::Json::Str(rig_id)),
+      ("sub", form::Json::Str("lin")), ("open", form::Json::Bool(true)),
+      ("seq", form::Json::Num(20.0)), ("at", form::Json::Num(now_s.to_double())),
+    ]),
+    lin1.first,
+  )
+  let can_close_10 = sign_rig_stmt(
+    Kind::Settings,
+    form::Json::Obj([
+      ("v", form::Json::Num(1.0)), ("ws", form::Json::Str(ws)), ("rig", form::Json::Str(rig_id)),
+      ("sub", form::Json::Str("lin")), ("open", form::Json::Bool(false)),
+      ("seq", form::Json::Num(10.0)), ("at", form::Json::Num((now_s + 1L).to_double())),
+    ]),
+    lin2.first,
+  )
+  let leg_json = form::json_stringify(form::Json::Obj([
+    ("v", form::Json::Num(2.0)),
+    ("chains", form::Json::Obj([(lin1.genesis, form::Json::Arr(lin1.chain))])),
+    ("settings", form::Json::Obj([(ws, leg_open_20)])),
+    ("wsPersons", form::Json::Obj([(ws, form::Json::Str(lin1.genesis))])),
+  ]))
+  let can_json = form::json_stringify(form::Json::Obj([
+    ("v", form::Json::Num(2.0)),
+    ("chains", form::Json::Obj([(lin2.genesis, form::Json::Arr(lin2.chain))])),
+    ("settings", form::Json::Obj([(ws, can_close_10)])),
+    ("wsPersons", form::Json::Obj([(ws, form::Json::Str(lin2.genesis))])),
+  ]))
+  let files : Map[String, Bytes] = Map::new()
+  files.set("/data/rig/grants.json", can_json.to_bytes())
+  files.set("/data/rig-grants.json", leg_json.to_bytes())
+  let store = RigGrantsStore::{
+    canonical_path: "/data/rig/grants.json",
+    legacy_path: "/data/rig-grants.json",
+    read_fn: fn(p : String) -> RigGrantsReadOutcome {
+      match files.get(p) {
+        Some(b) => RigGrantsReadOutcome::Loaded(b)
+        None => RigGrantsReadOutcome::Missing
+      }
+    },
+    write_fn: fn(p : String, b : Bytes) -> Result[Unit, String] { files.set(p, b); Ok(()) },
+    remove_fn: fn(p : String) -> Result[Unit, String] { files.remove(p); Ok(()) },
+    mtime_fn: fn(_p : String) -> Option[Int64] { Some(1000L) },
+  }
+  let merged = match store.load_and_migrate(true, rc.lock_crypto) {
+    Ok(Some(s)) => s
+    _ => panic("merge failed")
+  }
+  let g = RigGrants::new(GrantsDeps::{
+    read_text: fn() -> Option[String] { Some(merged) },
+    write_text: fn(_s : String) -> Result[Unit, String] { Ok(()) },
+    now_ms: fn() -> Int64 { now_ms },
+    self_for: fn(w : String) -> Option[RigWs] {
+      if w == ws { Some(RigWs::{ id: rig_id, workspace: w, owner: "lin", person: lin2.genesis }) } else { None }
+    },
+    workspaces: fn() -> Array[RigWs] { [RigWs::{ id: rig_id, workspace: ws, owner: "lin", person: lin2.genesis }] },
+    busy: fn(_w : String, _st : String, _s : String) -> Bool { false },
+    stop: fn(_w : String, _st : String, _s : String) -> Unit {},
+    running: fn() -> Array[RunningChat] { [] },
+    ended: fn(_e : Ended) -> Unit {},
+    cut: fn(_w : String, _d : String, _st : Option[String], _s : Option[String]) -> Unit {},
+    changed: fn(_w : String) -> Unit {},
+    held: false,
+    crypto: rc,
+  })
+  assert_true(!g.open(ws), "cross-lock merge MUST stay closed")
+  let replay_lin2_open_5 = sign_rig_stmt(
+    Kind::Settings,
+    form::Json::Obj([
+      ("v", form::Json::Num(1.0)), ("ws", form::Json::Str(ws)), ("rig", form::Json::Str(rig_id)),
+      ("sub", form::Json::Str("lin")), ("open", form::Json::Bool(true)),
+      ("seq", form::Json::Num(5.0)), ("at", form::Json::Num(now_s.to_double())),
+    ]),
+    lin2.first,
+  )
+  match g.settings(ws, replay_lin2_open_5, None) {
+    Err(r) => assert_true(refusal_code_eq(r.code, RefusalCode::StaleSettings), "cross-lock merge MUST preserve lin2 seq=10 floor and reject seq=5")
+    Ok(_) => panic("cross-lock merge MUST NOT allow replaying lin2 older seq=5 open=true")
+  }
+}
+
+test "r8_p1_3_top_level_settings_with_device_fails_closed" {
+  let rc = default_rig_crypto()
+  let lin = make_person("lin", 115, rc.lock_crypto)
+  let ws = "ws-r8-p1-3"
+  let rig_id = hex_repeat("2c", 32)
+  let now_s = 1796003200L
+  let now_ms = now_s * 1000L
+  let dev_open = sign_rig_stmt(
+    Kind::Settings,
+    form::Json::Obj([
+      ("v", form::Json::Num(1.0)), ("ws", form::Json::Str(ws)), ("rig", form::Json::Str(rig_id)),
+      ("sub", form::Json::Str("lin")), ("device", form::Json::Str("0123456789abcdef")),
+      ("open", form::Json::Bool(true)), ("seq", form::Json::Num(1.0)), ("at", form::Json::Num(now_s.to_double())),
+    ]),
+    lin.first,
+  )
+  let bad_per_ws = form::json_stringify(form::Json::Obj([
+    ("v", form::Json::Num(2.0)),
+    ("chains", form::Json::Obj([(lin.genesis, form::Json::Arr(lin.chain))])),
+    ("settings", form::Json::Obj([(ws, dev_open)])),
+  ]))
+  let bad_legacy_single = form::json_stringify(form::Json::Obj([
+    ("v", form::Json::Num(1.0)),
+    ("chains", form::Json::Obj([(lin.genesis, form::Json::Arr(lin.chain))])),
+    ("settings", dev_open),
+  ]))
+  let check_bad = fn(txt : String, label : String) -> Unit {
+    let writes : Array[Int] = [0]
+    let g = RigGrants::new(GrantsDeps::{
+      read_text: fn() -> Option[String] { Some(txt) },
+      write_text: fn(_s : String) -> Result[Unit, String] { writes[0] = writes[0] + 1; Ok(()) },
+      now_ms: fn() -> Int64 { now_ms },
+      self_for: fn(w : String) -> Option[RigWs] {
+        if w == ws { Some(RigWs::{ id: rig_id, workspace: w, owner: "lin", person: lin.genesis }) } else { None }
+      },
+      workspaces: fn() -> Array[RigWs] { [RigWs::{ id: rig_id, workspace: ws, owner: "lin", person: lin.genesis }] },
+      busy: fn(_w : String, _st : String, _s : String) -> Bool { false },
+      stop: fn(_w : String, _st : String, _s : String) -> Unit {},
+      running: fn() -> Array[RunningChat] { [] },
+      ended: fn(_e : Ended) -> Unit {},
+      cut: fn(_w : String, _d : String, _st : Option[String], _s : Option[String]) -> Unit {},
+      changed: fn(_w : String) -> Unit {},
+      held: false,
+      crypto: rc,
+    })
+    assert_true(g.load_failed, label + ": device-scoped setting in top-level settings MUST set load_failed=true")
+    assert_true(!g.open(ws), label + ": device-scoped setting in top-level settings MUST NOT open whole rig")
+    assert_true(writes[0] == 0, label + ": MUST NOT overwrite corrupt file")
+  }
+  check_bad(bad_per_ws, "per-ws")
+  check_bad(bad_legacy_single, "legacy-single")
+}

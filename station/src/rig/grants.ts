@@ -49,6 +49,9 @@ type Kept = {
   grants: Record<string, Live>;
   /// Grants taken back (their request -> when they would have ended, unix seconds).
   revoked: Record<string, number>;
+  /// Workspace-scoped voluntary release / device-removal tombstones (`ws -> request -> exp`, unix seconds),
+  /// shared 1:1 with Pion `grants.pion` so cross-engine handovers never resurrect released grants.
+  scopedReleased: Record<string, Record<string, number>>;
   /// Devices attached per workspace, keyed by `ws -> deviceId`.
   devices: Record<string, Record<string, Signed<DeviceBody>>>;
   /// Device settings per workspace, keyed by `ws -> deviceId`.
@@ -85,7 +88,7 @@ export class Refusal extends Error {}
 export class RigGrants {
   readonly #d: GrantsDeps;
   readonly #fibers: Fibers;
-  #kept: Kept = { chains: {}, settings: {}, adds: {}, grants: {}, revoked: {}, devices: {}, deviceSettings: {} };
+  #kept: Kept = { chains: {}, settings: {}, adds: {}, grants: {}, revoked: {}, scopedReleased: {}, devices: {}, deviceSettings: {} };
   #armed: (() => void) | null = null;
   readonly #file: PrivateFile;
   /// Read while the process before this one may still change the record (`GrantsDeps.held`), until `reload`.
@@ -111,7 +114,7 @@ export class RigGrants {
 
   /// The record as `text` says (none: nothing kept).
   #take(text: string | null): void {
-    this.#kept = { chains: {}, settings: {}, adds: {}, grants: {}, revoked: {}, devices: {}, deviceSettings: {} };
+    this.#kept = { chains: {}, settings: {}, adds: {}, grants: {}, revoked: {}, scopedReleased: {}, devices: {}, deviceSettings: {} };
     if (text === null) return;
     try {
       this.#kept = parseKept(JSON.parse(text));
@@ -226,6 +229,7 @@ export class RigGrants {
     const now = this.#secs();
     if (b.exp <= now) throw new Refusal("the grant has expired");
     if (b.request in this.#kept.revoked) throw new Refusal("the grant was taken back");
+    if (b.request in (this.#kept.scopedReleased[workspace] ?? {})) throw new Refusal("the grant was taken back");
     const wsDevices = this.#kept.devices[workspace] ?? {};
     if (b.device !== undefined && !(b.device in wsDevices)) throw new Refusal("no such device on this rig");
     const was = this.#kept.grants[b.request];
@@ -509,6 +513,11 @@ export class RigGrants {
     const b = live.signed.body;
     const ws = b.ws;
     delete this.#kept.grants[b.request];
+    if (why === "released" || why === "removed") {
+      const bucket = (this.#kept.scopedReleased[ws] ??= {});
+      const prev = bucket[b.request] ?? 0;
+      if (b.exp > prev) bucket[b.request] = b.exp;
+    }
     this.#save();
     if (b.device !== undefined) {
       if (this.#grantOf(ws, b.station, b.session) === null && !this.open(ws) && !this.#deviceOpen(ws, b.device)) this.#d.cut?.(ws, b.device, b.station, b.session);
@@ -546,6 +555,10 @@ export class RigGrants {
       next = Math.min(next, this.#until(live));
     }
     for (const [request, exp] of Object.entries(this.#kept.revoked)) if (exp <= now) delete this.#kept.revoked[request];
+    for (const [ws, bucket] of Object.entries(this.#kept.scopedReleased)) {
+      for (const [request, exp] of Object.entries(bucket)) if (exp <= now) delete bucket[request];
+      if (Object.keys(bucket).length === 0) delete this.#kept.scopedReleased[ws];
+    }
     if (next !== Infinity) this.#armed = this.#fibers.after(Math.max(1, next - now) * 1000, () => this.#look());
   }
 
@@ -634,7 +647,20 @@ function parseKept(raw: any): Kept {
     }
   }
 
-  return { chains, settings, adds, grants, revoked, devices, deviceSettings };
+  const scopedReleased: Record<string, Record<string, number>> = {};
+  if (raw?.scopedReleased !== null && typeof raw?.scopedReleased === "object" && !Array.isArray(raw?.scopedReleased)) {
+    for (const [ws, bucket] of Object.entries(raw.scopedReleased)) {
+      if (bucket !== null && typeof bucket === "object" && !Array.isArray(bucket)) {
+        const clean: Record<string, number> = {};
+        for (const [req, exp] of Object.entries(bucket as Record<string, unknown>)) {
+          if (typeof exp === "number" && Number.isSafeInteger(exp)) clean[req] = exp;
+        }
+        if (Object.keys(clean).length > 0) scopedReleased[ws] = clean;
+      }
+    }
+  }
+
+  return { chains, settings, adds, grants, revoked, scopedReleased, devices, deviceSettings };
 }
 
 const same = (a: unknown, b: unknown) => {

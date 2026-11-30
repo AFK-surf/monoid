@@ -2603,3 +2603,223 @@ test "r7_p2_remove_legacy_helper_only_treats_enoent_as_ok" {
   test_wd_assert(station_whole::classify_legacy_remove_result(false, Err(-1), p) is Err(_), "EIO (-1) MUST be Err")
   test_wd_assert(station_whole::classify_legacy_remove_result(false, Ok("file|1|0|1000"), p) is Err(_), "still exists MUST be Err")
 }
+
+test "r8_p2_flush_pending_clears_returns_flushed_workspaces" {
+  let now_ms = 1796003300000L
+  let now_s = 1796003300L
+  let (lin_seed, lin_pub, _) = test_wd_seed(171)
+  let (_, st_pub, _) = test_wd_seed(172)
+  let (lin_gen, lin_lock) = wa1_make_person_gen(lin_seed, lin_pub, "sub-lin", "lin@example.com", "Lin Mac")
+  let mfs = station_cloud::MemCloudFs::new()
+  let fs = mfs.as_fs()
+  let make_joined = fn(ws : String, rig_opt : Option[station_cloud::RigSelf]) -> station_cloud::Joined {
+    station_cloud::Joined::{
+      workspace: ws, workspace_name: ws, workspace_emoji: None, workspace_icon: None,
+      name: "MixedR8P2", locked: false, peers: [], revocations: [], rigs: None, ways: None, rig: rig_opt,
+    }
+  }
+  let rig_lin = station_cloud::RigSelf::{ owner: "sub-lin", owner_email: "lin@example.com", owner_name: "Lin", person: lin_lock }
+  let cs = station_cloud::CloudState::{
+    provider: None, origin: "https://app.still.fail", station: st_pub, workspace: "ws-home",
+    workspace_name: "Home", workspace_emoji: None, workspace_icon: None, name: "MixedR8P2",
+    relay_url: "https://r.example", relay_urls: ["https://r.example"], stillfail_relays: None,
+    relay_entries: [], relay_entry_targets: Map::new(), mesh_relays: None,
+    grant_keys: base_codec::json_obj([]), peers: [], revocations: [], gateway_keys: None,
+    removed_at: None, removed_code: None,
+    joined: [make_joined("ws-r8p2", Some(rig_lin))],
+    rigs: [], ways: None, rig: None, rig_pending: Map::new(), full_pending: Map::new(), rig_due: [],
+  }
+  test_wd_assert(station_cloud::write_state("/r8p2", cs, fs) is Ok(_), "write_state")
+  let cloud = station_cloud::CloudStore::open("/r8p2", fs)
+  let fail_write : Array[Bool] = [false]
+  let g = station_rig::RigGrants::new(station_rig::GrantsDeps::{
+    read_text: fn() -> Option[String] { None },
+    write_text: fn(_s : String) -> Result[Unit, String] { if fail_write[0] { Err("ENOSPC") } else { Ok(()) } },
+    now_ms: fn() -> Int64 { now_ms },
+    self_for: fn(ws : String) -> Option[station_rig::RigWs] {
+      match (cloud.state, cloud.rig_in(ws)) {
+        (Some(st), Some(r)) => Some(station_rig::RigWs::{ id: st.station, workspace: ws, owner: r.owner, person: r.person })
+        _ => None
+      }
+    },
+    workspaces: fn() -> Array[station_rig::RigWs] { [] },
+    busy: fn(_w : String, _s : String, _se : String) -> Bool { false },
+    stop: fn(_w : String, _s : String, _se : String) -> Unit {},
+    running: fn() -> Array[station_rig::RunningChat] { [] },
+    ended: fn(_e : station_rig::Ended) -> Unit {},
+    cut: fn(_w : String, _d : String, _s : Option[String], _se : Option[String]) -> Unit {},
+    changed: fn(_w : String) -> Unit {},
+    held: false,
+    crypto: station_rig::default_rig_crypto(),
+  })
+  let rig = station_rig::Rig::new(
+    g,
+    station_rig::CommandLog::new("/tmp/r8p2.log", station_rig::MemLogFs::new().backend()),
+    station_rig::RigModuleDeps::{
+      boot: st_pub, now_ms: fn() -> Int64 { now_ms },
+      is_rig_workspace: fn(ws : String) -> Bool { cloud.rig_in(ws) is Some(_) },
+      owner_meta: fn(_w : String) -> Option[station_rig::RigOwnerMeta] { None },
+      on_pending_lock: fn(_w : String, _h : String) -> Result[Unit, String] { Ok(()) },
+      on_full_pending: fn(_w : String, _a : Int64) -> Result[Unit, String] { Ok(()) },
+      on_join: fn(_t : String, _p : String, _l : Option[String], _w : String) -> Result[station_rig::JoinResult, String] { Err("disabled") },
+      reach_device: fn(_d : station_rig::Device) -> Result[() -> Unit, String] { Err("disabled") },
+      stop_session: fn(_w : String, _s : String, _se : String) -> Unit {},
+      running: fn() -> Array[station_rig::RunningChat] { [] },
+    },
+  )
+  let open_r8 = wa1_make_rig_stmt(
+    lin_seed, lin_pub, station_rig::Kind::Settings,
+    form::Json::Obj([
+      ("v", form::Json::Num(1.0)), ("ws", form::Json::Str("ws-r8p2")), ("rig", form::Json::Str(st_pub)),
+      ("sub", form::Json::Str("sub-lin")), ("open", form::Json::Bool(true)),
+      ("seq", form::Json::Num(1.0)), ("at", form::Json::Num(now_s.to_double())),
+    ]),
+  )
+  test_wd_assert(rig.grants.settings("ws-r8p2", open_r8, Some([lin_gen])) is Ok(_), "seed open")
+  match cloud.state {
+    Some(st) => st.joined[0] = make_joined("ws-r8p2", None)
+    None => ()
+  }
+  let prev_owners = snapshot_rig_owners(cloud, now_s.to_double())
+  fail_write[0] = true
+  let _ = sync_rig_workspace_memberships(cloud, rig, prev_owners, now_s.to_double())
+  fail_write[0] = false
+  let flushed = sync_rig_workspace_memberships(cloud, rig, prev_owners, now_s.to_double())
+  test_wd_assert(flushed.length() == 1 && flushed[0] == "ws-r8p2", "sync_rig_workspace_memberships MUST return flushed workspace ws-r8p2")
+}
+
+test "r8_opus_p2_single_device_removal_preserves_valid_other_device_grants_and_settings_floor" {
+  let now_ms = 1796003400000L
+  let now_s = 1796003400L
+  let (lin_a_seed, lin_a_pub, _) = test_wd_seed(173)
+  let (lin_b_seed, lin_b_pub, _) = test_wd_seed(174)
+  let (_, lin_b_base, _) = test_wd_seed(175)
+  let (_, st_pub, _) = test_wd_seed(176)
+  let (_, peer_pub, _) = test_wd_seed(177)
+  let lc = station_rig::default_rig_crypto().lock_crypto
+  let (lin_gen, lin_lock) = wa1_make_person_gen(lin_a_seed, lin_a_pub, "sub-lin", "lin@example.com", "Lin A")
+  let sign_person_entry = fn(prev : String, seq : Int, kind : String, body : form::Json) -> form::Json {
+    let no_sig = form::Json::Obj([
+      ("v", form::Json::Num(1.0)), ("ws", form::Json::Str("person:sub-lin")),
+      ("seq", form::Json::Num(seq.to_double())), ("prev", form::Json::Str(prev)),
+      ("at", form::Json::Num(now_s.to_double())), ("kind", form::Json::Str(kind)), ("body", body),
+    ])
+    let h = match lock::entry_hash(no_sig, lc) { Ok(x) => x, Err(_) => panic("entry_hash") }
+    let hbytes = match crypto::hex_to_bytes(h) { Some(b) => b, None => panic("hex") }
+    let prefix = "stillfail-lock/1 sig\u{0000}".to_bytes()
+    let msg = Bytes::new(prefix.length() + hbytes.length())
+    for i in 0..<prefix.length() { msg[i] = prefix[i] }
+    for j in 0..<hbytes.length() { msg[prefix.length() + j] = hbytes[j] }
+    let sig_hex = match crypto::ed25519_sign(lin_a_seed, msg) { Ok(b) => crypto::bytes_to_hex(b), Err(_) => panic("sign") }
+    form::Json::Obj([
+      ("v", form::Json::Num(1.0)), ("ws", form::Json::Str("person:sub-lin")),
+      ("seq", form::Json::Num(seq.to_double())), ("prev", form::Json::Str(prev)),
+      ("at", form::Json::Num(now_s.to_double())), ("kind", form::Json::Str(kind)), ("body", body),
+      ("sig", form::Json::Obj([
+        ("key", form::Json::Str("ed25519:" + lin_a_pub)), ("alg", form::Json::Str("Ed25519")), ("sig", form::Json::Str(sig_hex)),
+      ])),
+    ])
+  }
+  let e1 = sign_person_entry(lin_lock, 1, "device", form::Json::Obj([
+    ("key", form::Json::Str("ed25519:" + lin_b_pub)), ("id", form::Json::Str(lin_b_base)), ("label", form::Json::Str("Lin B")),
+  ]))
+  let h1 = match lock::entry_hash(e1, lc) { Ok(x) => x, Err(_) => panic("h1") }
+  let e2 = sign_person_entry(h1, 2, "device.remove", form::Json::Obj([
+    ("key", form::Json::Str("ed25519:" + lin_b_pub)),
+  ]))
+  let mfs = station_cloud::MemCloudFs::new()
+  let fs = mfs.as_fs()
+  let rig_lin = station_cloud::RigSelf::{ owner: "sub-lin", owner_email: "lin@example.com", owner_name: "Lin", person: lin_lock }
+  let cs = station_cloud::CloudState::{
+    provider: None, origin: "https://app.still.fail", station: st_pub, workspace: "ws-home",
+    workspace_name: "Home", workspace_emoji: None, workspace_icon: None, name: "MixedR8Opus",
+    relay_url: "https://r.example", relay_urls: ["https://r.example"], stillfail_relays: None,
+    relay_entries: [], relay_entry_targets: Map::new(), mesh_relays: None,
+    grant_keys: base_codec::json_obj([]), peers: [], revocations: [], gateway_keys: None,
+    removed_at: None, removed_code: None,
+    joined: [station_cloud::Joined::{
+      workspace: "ws-r8op", workspace_name: "ws-r8op", workspace_emoji: None, workspace_icon: None,
+      name: "MixedR8Opus", locked: false, peers: [], revocations: [], rigs: None, ways: None, rig: Some(rig_lin),
+    }],
+    rigs: [], ways: None, rig: None, rig_pending: Map::new(), full_pending: Map::new(), rig_due: [],
+  }
+  test_wd_assert(station_cloud::write_state("/r8op", cs, fs) is Ok(_), "write_state")
+  let cloud = station_cloud::CloudStore::open("/r8op", fs)
+  let g = station_rig::RigGrants::new(station_rig::GrantsDeps::{
+    read_text: fn() -> Option[String] { None },
+    write_text: fn(_s : String) -> Result[Unit, String] { Ok(()) },
+    now_ms: fn() -> Int64 { now_ms },
+    self_for: fn(ws : String) -> Option[station_rig::RigWs] {
+      match (cloud.state, cloud.rig_in(ws)) {
+        (Some(st), Some(r)) => Some(station_rig::RigWs::{ id: st.station, workspace: ws, owner: r.owner, person: r.person })
+        _ => None
+      }
+    },
+    workspaces: fn() -> Array[station_rig::RigWs] { [] },
+    busy: fn(_w : String, _s : String, _se : String) -> Bool { false },
+    stop: fn(_w : String, _s : String, _se : String) -> Unit {},
+    running: fn() -> Array[station_rig::RunningChat] { [] },
+    ended: fn(_e : station_rig::Ended) -> Unit {},
+    cut: fn(_w : String, _d : String, _s : Option[String], _se : Option[String]) -> Unit {},
+    changed: fn(_w : String) -> Unit {},
+    held: false,
+    crypto: station_rig::default_rig_crypto(),
+  })
+  let rig = station_rig::Rig::new(
+    g,
+    station_rig::CommandLog::new("/tmp/r8op.log", station_rig::MemLogFs::new().backend()),
+    station_rig::RigModuleDeps::{
+      boot: st_pub, now_ms: fn() -> Int64 { now_ms },
+      is_rig_workspace: fn(ws : String) -> Bool { cloud.rig_in(ws) is Some(_) },
+      owner_meta: fn(_w : String) -> Option[station_rig::RigOwnerMeta] { None },
+      on_pending_lock: fn(_w : String, _h : String) -> Result[Unit, String] { Ok(()) },
+      on_full_pending: fn(_w : String, _a : Int64) -> Result[Unit, String] { Ok(()) },
+      on_join: fn(_t : String, _p : String, _l : Option[String], _w : String) -> Result[station_rig::JoinResult, String] { Err("disabled") },
+      reach_device: fn(_d : station_rig::Device) -> Result[() -> Unit, String] { Err("disabled") },
+      stop_session: fn(_w : String, _s : String, _se : String) -> Unit {},
+      running: fn() -> Array[station_rig::RunningChat] { [] },
+    },
+  )
+  let mk_grant = fn(seed : Bytes, pub_hex : String, req : String, sess : String) -> form::Json {
+    wa1_make_rig_stmt(
+      seed, pub_hex, station_rig::Kind::Grant,
+      form::Json::Obj([
+        ("v", form::Json::Num(1.0)), ("ws", form::Json::Str("ws-r8op")), ("rig", form::Json::Str(st_pub)),
+        ("sub", form::Json::Str("sub-lin")), ("request", form::Json::Str(req)), ("station", form::Json::Str(peer_pub)),
+        ("session", form::Json::Str(sess)), ("chat", form::Json::Str("CHAT/" + sess)), ("title", form::Json::Str(sess)),
+        ("by", form::Json::Str("lin@example.com")),
+        ("timeout", form::Json::Obj([("kind", form::Json::Str("fixed")), ("seconds", form::Json::Num(600.0))])),
+        ("at", form::Json::Num(now_s.to_double())), ("exp", form::Json::Num((now_s + 600L).to_double())),
+      ]),
+    )
+  }
+  test_wd_assert(rig.grants.grant("ws-r8op", peer_pub, mk_grant(lin_a_seed, lin_a_pub, "req-a", "sess-a"), Some([lin_gen, e1])) is Ok(_), "grant A")
+  test_wd_assert(rig.grants.grant("ws-r8op", peer_pub, mk_grant(lin_b_seed, lin_b_pub, "req-b", "sess-b"), None) is Ok(_), "grant B")
+  let close_b_10 = wa1_make_rig_stmt(
+    lin_b_seed, lin_b_pub, station_rig::Kind::Settings,
+    form::Json::Obj([
+      ("v", form::Json::Num(1.0)), ("ws", form::Json::Str("ws-r8op")), ("rig", form::Json::Str(st_pub)),
+      ("sub", form::Json::Str("sub-lin")), ("open", form::Json::Bool(false)),
+      ("seq", form::Json::Num(10.0)), ("at", form::Json::Num(now_s.to_double())),
+    ]),
+  )
+  test_wd_assert(rig.grants.settings("ws-r8op", close_b_10, None) is Ok(_), "B close seq=10")
+
+  // Remove ONLY device B from same personal lock
+  test_wd_assert(rig.grants.take_chain("ws-r8op", Some([lin_gen, e1, e2])) is Ok(_), "remove B")
+  let prev_owners = snapshot_rig_owners(cloud, now_s.to_double())
+  let _ = sync_rig_workspace_memberships(cloud, rig, prev_owners, now_s.to_double())
+
+  // Valid device A's grant MUST survive; removed device B's grant MUST be refused; A's older open=true seq=5 MUST be rejected!
+  test_wd_assert(rig.grants.refusal("ws-r8op", peer_pub, "sess-a") is None, "valid device A grant MUST NOT be wiped when only device B leaves same personal lock")
+  test_wd_assert(rig.grants.refusal("ws-r8op", peer_pub, "sess-b") is Some(_), "removed device B grant MUST be purged")
+  let replay_a_5 = wa1_make_rig_stmt(
+    lin_a_seed, lin_a_pub, station_rig::Kind::Settings,
+    form::Json::Obj([
+      ("v", form::Json::Num(1.0)), ("ws", form::Json::Str("ws-r8op")), ("rig", form::Json::Str(st_pub)),
+      ("sub", form::Json::Str("sub-lin")), ("open", form::Json::Bool(true)),
+      ("seq", form::Json::Num(5.0)), ("at", form::Json::Num(now_s.to_double())),
+    ]),
+  )
+  test_wd_assert(rig.grants.settings("ws-r8op", replay_a_5, None) is Err(_), "settings floor 10 MUST still block A open=true seq=5")
+}
