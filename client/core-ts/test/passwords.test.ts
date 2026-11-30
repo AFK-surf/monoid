@@ -884,6 +884,7 @@ test("Bitwarden folder filter, core-API 404 endpoint diagnostics, and concurrent
     },
   );
   const delayed = { resolve: null as (() => void) | null };
+  let fail503OnRefresh = false;
   stationLater(host, (req) => {
     if (!req.url.startsWith("https://selfhosted.test/")) return undefined;
     const u = new URL(req.url);
@@ -897,6 +898,7 @@ test("Bitwarden folder filter, core-API 404 endpoint diagnostics, and concurrent
       const isRefresh = bodyStr.includes("grant_type=refresh_token");
       if (fail404On === "token" && !isRefresh) return Promise.resolve(jsonResponse(404, {}));
       if (fail404On === "refresh" && isRefresh) return Promise.resolve(jsonResponse(404, {}));
+      if (fail503OnRefresh && isRefresh) return Promise.resolve(jsonResponse(503, {}));
       return Promise.resolve(jsonResponse(200, {
         access_token: isRefresh ? "tok-refreshed" : "tok-1",
         refresh_token: "ref-1",
@@ -1015,14 +1017,50 @@ test("Bitwarden folder filter, core-API 404 endpoint diagnostics, and concurrent
     request: reqId,
     itemId: "c-out",
   });
-  assert.equal(approveOutOfFolder.error?.code, "password_no_match");
+  assert.equal(approveOutOfFolder.error?.code, "password_outside_folder");
+  const stateOutside = await askCall(host, core, ui, 70, "password.state", { workspace: "ws" });
+  const reqOutside = (stateOutside.ok?.requests as Array<{ id: string; answer: string }>).find((r) => r.id === reqId);
+  assert.equal(reqOutside?.answer, "outsideFolder");
 
-  // 404 on refresh_token reports endpointNotFound instead of generic session expired
+  // Configured folder missing -> explicit folderMissing answer & password_folder_missing error
+  await askCall(host, core, ui, 71, "password.setSettings", { workspace: "ws", folderName: "RenamedFolder" });
+  const stateMissing = await askCall(host, core, ui, 72, "password.state", { workspace: "ws" });
+  const reqMissing = (stateMissing.ok?.requests as Array<{ id: string; answer: string }>).find((r) => r.id === reqId);
+  assert.equal(reqMissing?.answer, "folderMissing");
+  const approveMissingFolder = await askCall(host, core, ui, 73, "password.approve", {
+    workspace: "ws",
+    request: reqId,
+  });
+  assert.equal(approveMissingFolder.error?.code, "password_folder_missing");
+  await askCall(host, core, ui, 74, "password.setSettings", { workspace: "ws", folderName: "still.fail" });
+
+  // 404 on refresh_token reports endpointNotFound instead of generic session expired;
+  // 503 on refresh_token reports transient password_network instead of session expired
   await host.advance(70_000);
   fail404On = "refresh";
   const r404Ref = await askCall(host, core, ui, 8, "password.sync", { workspace: "ws" });
   assert.equal(r404Ref.error?.code, "password_endpoint");
   assert.match(r404Ref.error?.message ?? "", /POST https:\/\/selfhosted\.test\/identity\/connect\/token \(HTTP 404\)/);
+
+  fail404On = "none";
+  fail503OnRefresh = true;
+  const r503Ref = await askCall(host, core, ui, 80, "password.sync", { workspace: "ws" });
+  assert.equal(r503Ref.error?.code, "password_network");
+  fail503OnRefresh = false;
+
+  // Concurrent setSettings (re-arming lock timer) while password.sync is in-flight must NOT fail sync with password_locked
+  delaySync = true;
+  call(core, ui, 81, "password.sync", { workspace: "ws" });
+  await host.settle();
+  await askCall(host, core, ui, 82, "password.setSettings", { workspace: "ws", timeoutMinutes: 10 });
+  delayed.resolve?.();
+  await host.settle();
+  const syncIdx = host.emitted.findIndex(([, m]) => (m as { id?: number }).id === 81 && ("ok" in (m as object) || "error" in (m as object)));
+  assert.ok(syncIdx >= 0, "in-flight password.sync should have replied");
+  const syncReply = host.emitted.splice(syncIdx, 1)[0]![1] as { ok?: { itemCount?: number }; error?: unknown };
+  assert.equal(syncReply.error, undefined);
+  assert.equal(syncReply.ok?.itemCount, 1);
+  delaySync = false;
 
   // Concurrent lock while unlock sync is in-flight must discard stale unlock result (Opus P2)
   fail404On = "none";

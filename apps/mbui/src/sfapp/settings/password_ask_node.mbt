@@ -140,6 +140,22 @@ pub fn password_card_node(
         s.margin(Is((0.0, 6.0, 0.0, 0.0))) |> ignore
         @sf.words_node(s, command, fn() { ask_command }) |> ignore
       })
+      // 5. Actionable hint when configured folder is missing or excludes the requested item
+      w.show(fn() { ended() is None && (answer() == "folderMissing" || answer() == "outsideFolder") }, fn(s) {
+        s.margin(Is((0.0, 6.0, 0.0, 0.0))) |> ignore
+        @sf.words_node(
+          s,
+          fn() {
+            if answer() == "folderMissing" {
+              tr("web-pages.plugins.bitwarden.ask.folderMissingHint")
+            } else {
+              tr("web-pages.plugins.bitwarden.ask.outsideFolderHint")
+            }
+          },
+          fn() { @sf.ask_note },
+        )
+        |> ignore
+      })
     })
     |> ignore
     answered_in_place_node(
@@ -185,6 +201,15 @@ pub fn password_card_node(
                     fn() { tr("web-pages.plugins.bitwarden.ask.unlock") },
                     fn() { (core.push)(Plugin("bitwarden")) },
                     tone=Primary,
+                    card_words=true,
+                  )
+                  |> ignore
+                "folderMissing" | "outsideFolder" =>
+                  @sf.button_node(
+                    p,
+                    fn() { tr("web-pages.plugins.bitwarden.ask.openSettings") },
+                    fn() { (core.push)(Plugin("bitwarden")) },
+                    tone=Ghost,
                     card_words=true,
                   )
                   |> ignore

@@ -348,6 +348,9 @@ export function refreshAccessToken<M>(
     if (res.status === 404) {
       return yield* Effect.fail(endpointNotFound("POST", endpoint));
     }
+    if (res.status >= 500) {
+      return yield* Effect.fail(new CoreError("password_network", `Bitwarden server error while refreshing session (POST ${endpoint}, HTTP ${res.status}).`));
+    }
     const body = parseJson(res.body);
     if (res.status < 200 || res.status >= 300 || !isObject(body) || typeof body.access_token !== "string") {
       return yield* Effect.fail(new CoreError("password_auth_expired", `Bitwarden session expired (POST ${endpoint}, HTTP ${res.status}). Sign in again in Settings > Plugins > Bitwarden.`));
