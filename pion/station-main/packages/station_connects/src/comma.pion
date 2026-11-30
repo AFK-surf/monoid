@@ -241,6 +241,17 @@ pub fn comma_login_of(card : base_codec::Json) -> Option[base_codec::Json] {
     fields.push(("code", base_codec::json_str(code)))
   }
   fields.push(("paste", base_codec::json_bool(json_bool_field(page, "paste"))))
+  let raw_exp = match base_codec::json_get(page, "expires_at") {
+    Some(v) => Some(v)
+    None => base_codec::json_get(page, "expiresAt")
+  }
+  match raw_exp {
+    Some(v) => match json_safe_count(v) {
+      Some(ms) if ms > 0.to_int64() => fields.push(("expires_at", base_codec::json_int64(ms)))
+      _ => ()
+    }
+    None => ()
+  }
   Some(base_codec::json_obj(fields))
 }
 
@@ -973,6 +984,8 @@ pub struct CommaLoginCodeReq {
   pub seq : Int64
   pub ts : String
   pub user : String
+  pub user_name : Option[String]
+  pub user_email : Option[String]
   pub code : String
 }
 
@@ -1759,12 +1772,25 @@ pub fn CommaConnector::handle_frame(
           )
           return CommaStep::NoOp
         }
-        let user = match base_codec::json_get(params, "user") {
+        let mut user = "comma"
+        let mut user_name : Option[String] = None
+        let mut user_email : Option[String] = None
+        match base_codec::json_get(params, "user") {
           Some(u) => {
             let uid = str_trim(json_str_field(u, "id"))
-            if uid != "" { uid } else { "comma" }
+            if uid != "" {
+              user = uid
+            }
+            let uname = str_trim(json_str_field(u, "name"))
+            if uname != "" {
+              user_name = Some(uname)
+            }
+            let uemail = str_trim(json_str_field(u, "email"))
+            if uemail != "" {
+              user_email = Some(uemail)
+            }
           }
-          None => "comma"
+          None => ()
         }
         return CommaStep::TaskLoginCode(
           CommaLoginCodeReq::{
@@ -1776,6 +1802,8 @@ pub fn CommaConnector::handle_frame(
             seq: seq,
             ts: comma_seq_ts(seq),
             user: user,
+            user_name: user_name,
+            user_email: user_email,
             code: code,
           },
         )

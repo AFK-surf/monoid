@@ -1618,6 +1618,13 @@ pub fn ConnectsOsRuntime::has_connect(self : ConnectsOsRuntime, connect_id : Str
   self.connectors.contains(connect_id)
 }
 
+pub fn ConnectsOsRuntime::is_comma(self : ConnectsOsRuntime, connect_id : String) -> Bool {
+  match self.connectors.get(connect_id) {
+    Some(ConnectorEntry::Comma(_)) => true
+    _ => false
+  }
+}
+
 pub fn ConnectsOsRuntime::feishu_should_open_status_card(
   self : ConnectsOsRuntime,
   connect_id : String,

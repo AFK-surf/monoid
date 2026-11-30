@@ -2054,13 +2054,15 @@ test "comma: session_url on invite/hello, native login card in send_post, and ta
   let post_frame = last_text()
   debug_assert(str_contains(post_frame, "\"login\":{\"type\":\"login\""), "task.post includes login block")
 
-  match c.handle_frame(tr, WsFrame::Text("{\"id\":\"lc-1\",\"type\":\"request\",\"method\":\"task.login_code\",\"params\":{\"task\":\"cnv_1\",\"seq\":12,\"code\":\"4/0A_code\",\"user\":{\"id\":\"usr_a\"}}}")) {
+  match c.handle_frame(tr, WsFrame::Text("{\"id\":\"lc-1\",\"type\":\"request\",\"method\":\"task.login_code\",\"params\":{\"task\":\"cnv_1\",\"seq\":12,\"code\":\"4/0A_code\",\"user\":{\"id\":\"usr_a\",\"name\":\"Alice\",\"email\":\"alice@example.com\"}}}")) {
     CommaStep::TaskLoginCode(req) => {
       debug_assert(req.req_id == "lc-1", "req_id")
       debug_assert(req.task == "cnv_1", "task")
       debug_assert(req.seq == i64(12), "seq")
       debug_assert(req.ts == "12.000000", "ts")
       debug_assert(req.user == "usr_a", "user")
+      debug_assert(req.user_name == Some("Alice"), "user_name")
+      debug_assert(req.user_email == Some("alice@example.com"), "user_email")
       debug_assert(req.code == "4/0A_code", "code")
     }
     _ => panic("expected TaskLoginCode")

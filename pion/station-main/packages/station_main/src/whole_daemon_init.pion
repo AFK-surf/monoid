@@ -326,40 +326,7 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
       }
       let tref = station_connects::ThreadRef::new(req.channel, req.thread_ts, reply_to=req.reply_to)
       let card_for_send = match req.card {
-        Some(c) => {
-          if wdc_str(c, "type") == "login" && wdc_opt_str(c, "station").is_none() {
-            let lid = wdc_str(c, "login")
-            match logins.manager.get(lid) {
-              Some(lv) if lv.ended_at.is_none() => match (lv.url, lv.domain) {
-                (Some(u), Some(d)) if u.length() > 0 && d.length() > 0 => {
-                  let pfields : Array[(String, base_codec::Json)] = [
-                    ("url", base_codec::json_str(u)),
-                    ("domain", base_codec::json_str(d)),
-                    ("paste", base_codec::json_bool(lv.paste)),
-                  ]
-                  match lv.code {
-                    Some(code) if code.length() > 0 => pfields.push(("code", base_codec::json_str(code)))
-                    _ => ()
-                  }
-                  let cfields : Array[(String, base_codec::Json)] = [
-                    ("type", base_codec::json_str("login")),
-                    ("login", base_codec::json_str(lid)),
-                    ("page", base_codec::json_obj(pfields)),
-                  ]
-                  match wdc_opt_str(c, "assignee") {
-                    Some(a) => cfields.push(("assignee", base_codec::json_str(a)))
-                    None => ()
-                  }
-                  Some(base_codec::json_obj(cfields))
-                }
-                _ => Some(c)
-              }
-              _ => Some(c)
-            }
-          } else {
-            Some(c)
-          }
-        }
+        Some(c) => Some(project_login_card_for_connect(c, logins.manager, connects.is_comma(cid)))
         None => None
       }
       match connects.send_message(
@@ -1117,7 +1084,15 @@ fn WholeDaemonRuntime::on_predecessor_gone(self : WholeDaemonRuntime, ctx : Daem
             }
             Err(_) => ()
           }
-          load_connects_from_config(ctx.cfg_raw, st.connects, st.connect_meta, home_ws)
+          load_connects_from_config(
+            ctx.cfg_raw,
+            st.connects,
+            st.connect_meta,
+            home_ws,
+            session_url_for=Some(fn(ws : String) -> (String) -> Option[String] {
+              comma_session_url_fn(ctx, ws)
+            }),
+          )
           st.managed_mcp.start(live_config_raw(st.core, ctx.cfg_raw), host_shim::now_ms())
           let enabled_in_cfg = enabled_external_connects_in_config(ctx.cfg_raw).length()
           // Refresh edge status closure flag after `ReplicaOsRuntime::before_store` succeeds.

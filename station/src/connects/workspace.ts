@@ -645,6 +645,10 @@ export class WorkspaceConnects {
     const connect = hub.config().connects.find((c) => c.id === id);
     const entry = this.entryOf(id);
     const ws = entry === undefined ? null : this.workspaceOf(entry);
+    // Verification codes are never queued to disk during handover or connect adoption.
+    if (event.type === "loginCode" && (this.awaiting.has(id) || (ws !== null && hub.quietIn(ws)))) {
+      throw new Error("handover_in_progress: this station is handing over; retry submitting the login code");
+    }
     // (a connect that is not routed whose chats are still on their way here: kept for them, in order)
     if (this.awaiting.has(id)) return this.keepFor(id, event);
     if (connect === undefined || ws === null || !ROUTED.includes(connect.kind)) return hub.receive(id, event);

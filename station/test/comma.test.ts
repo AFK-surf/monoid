@@ -14,6 +14,7 @@ import { commaDisplayName, commaProductFromFrame, commaTeamLabel } from "../src/
 import { commaConnects, commaLine, makeComma } from "../src/comma/index.ts";
 import { type CommaWorkspaceMeta, CommaSurface, OwnerActivity, connectUrl, loginOf, questionOf, workspaceMetaOf } from "../src/comma/surface.ts";
 import { CommaTasks, threadTsOf } from "../src/comma/tasks.ts";
+import { slackPage } from "../src/logins/index.ts";
 import { Rig, settle } from "./hub-fakes.ts";
 
 type Json = any;
@@ -724,7 +725,7 @@ test("CommaSurface returns session url on invite/hello, sends native login cards
     loginOf({
       type: "login",
       login: "lg1",
-      page: { url: "https://accounts.example.com/oauth", domain: "accounts.example.com", code: "ABCD-1234", paste: true },
+      page: { url: "https://accounts.example.com/oauth", domain: "accounts.example.com", code: "ABCD-1234", paste: true, expiresAt: 1_900_000_000_000 },
     }),
     {
       type: "login",
@@ -733,7 +734,42 @@ test("CommaSurface returns session url on invite/hello, sends native login cards
       domain: "accounts.example.com",
       code: "ABCD-1234",
       paste: true,
+      expires_at: 1_900_000_000_000,
     },
+  );
+  assert.deepEqual(
+    slackPage({
+      id: "lg1",
+      name: "gcloud",
+      command: ["gcloud", "auth", "login"],
+      state: "browser",
+      step: "open",
+      url: "https://accounts.example.com/oauth",
+      domain: "accounts.example.com",
+      waiting: true,
+      paste: true,
+      by: { name: "Lin", email: "lin@example.com" },
+      startedAt: 1000,
+      expiresAt: 901000,
+    }),
+    { url: "https://accounts.example.com/oauth", domain: "accounts.example.com", paste: true, expiresAt: 901000 },
+  );
+  assert.equal(
+    slackPage({
+      id: "lg1",
+      name: "gcloud",
+      command: ["gcloud", "auth", "login"],
+      state: "verifying",
+      step: "open",
+      url: "https://accounts.example.com/oauth",
+      domain: "accounts.example.com",
+      waiting: false,
+      paste: true,
+      by: { name: "Lin", email: "lin@example.com" },
+      startedAt: 1000,
+      expiresAt: 901000,
+    }),
+    null,
   );
 
   const dir = mkdtempSync(join(tmpdir(), "comma-login-card-"));

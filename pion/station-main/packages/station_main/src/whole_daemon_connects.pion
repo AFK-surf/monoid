@@ -1520,6 +1520,7 @@ fn load_connects_from_config(
   connects : station_whole::ConnectsOsRuntime,
   connect_meta : Map[String, ConnectMeta],
   home_ws : String,
+  session_url_for : Option[(String) -> (String) -> Option[String]] = None,
 ) -> Unit {
   let items = match base_codec::json_get(cfg_raw, "connects") {
     Some(base_codec::Json::Arr(arr)) => arr
@@ -1730,6 +1731,12 @@ fn load_connects_from_config(
           if inst_id.length() > 0 { inst_id } else { cid },
           workspace=if ws.length() > 0 { Some(ws) } else { None },
         )
+        match session_url_for {
+          Some(make_fn) => {
+            let _ = connects.comma_set_session_url(cid, make_fn(ws))
+          }
+          None => ()
+        }
         let _ = connects.start_connect(cid)
       }
     } else if kind == "group" {

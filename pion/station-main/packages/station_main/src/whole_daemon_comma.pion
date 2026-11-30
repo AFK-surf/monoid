@@ -365,6 +365,126 @@ pub fn comma_on_index_reply(
 
 /// Updates Comma capabilities/metadata on connect and pushes initial `stats.index` / `task.index` pages.
 /// Strictly gated by `read_only_handover` (previous process must have exited before publishing).
+pub fn comma_session_url_fn(ctx : DaemonCtx, ws : String) -> (String) -> Option[String] {
+  fn(session_key : String) -> Option[String] {
+    let cs = match ctx.cloud.state {
+      Some(s) => s
+      None => return None
+    }
+    if cs.origin.length() == 0 || cs.station.length() == 0 {
+      return None
+    }
+    let target_ws = if ws.length() > 0 { ws } else { cs.workspace }
+    if target_ws.length() == 0 {
+      return None
+    }
+    let lock_ws : Option[String] = if target_ws == cs.workspace { None } else { Some(target_ws) }
+    let now_secs = host_shim::wall_ms().to_double() / 1000.0
+    let lock_origins : Array[String] = match ctx.cloud.locked(now_secs, ws=lock_ws) {
+      Some(lk) => match lk.state {
+        Some(ls) => ls.origins
+        None => []
+      }
+      None => []
+    }
+    let base = station_sessions::PageBase::{
+      origin: station_sessions::page_origin(cs.origin, lock_origins),
+      workspace: cs.workspace,
+      station: cs.station,
+    }
+    Some(station_sessions::session_page(base, target_ws, session_key))
+  }
+}
+
+/// Projects a login card for an outbound platform post using 1:1 `slack_page` semantics,
+/// gated strictly to connects that accept native login cards (Comma).
+pub fn project_login_card_for_connect(
+  card : base_codec::Json,
+  logins : station_devices::LoginsManager,
+  accepts_login_card : Bool,
+) -> base_codec::Json {
+  if !accepts_login_card || wdc_str(card, "type") != "login" || wdc_opt_str(card, "station").is_some() {
+    return card
+  }
+  let lid = wdc_str(card, "login")
+  if lid.length() == 0 {
+    return card
+  }
+  match logins.page(lid) {
+    Some(pg) => {
+      let pfields : Array[(String, base_codec::Json)] = [
+        ("url", base_codec::json_str(pg.url)),
+        ("domain", base_codec::json_str(pg.domain)),
+        ("paste", base_codec::json_bool(pg.paste)),
+      ]
+      match pg.code {
+        Some(code) if code.length() > 0 => pfields.push(("code", base_codec::json_str(code)))
+        _ => ()
+      }
+      if pg.expires_at > 0.to_int64() {
+        pfields.push(("expires_at", base_codec::json_int64(pg.expires_at)))
+      }
+      let cfields : Array[(String, base_codec::Json)] = [
+        ("type", base_codec::json_str("login")),
+        ("login", base_codec::json_str(lid)),
+        ("page", base_codec::json_obj(pfields)),
+      ]
+      match wdc_opt_str(card, "assignee") {
+        Some(a) => cfields.push(("assignee", base_codec::json_str(a)))
+        None => ()
+      }
+      base_codec::json_obj(cfields)
+    }
+    None => card
+  }
+}
+
+pub fn format_login_answer_refusal(refused : station_devices::LoginRefused) -> String {
+  if refused.status == 404 {
+    return "login_not_found: " + refused.message
+  }
+  if refused.status == 400 {
+    return "invalid_code: " + refused.message
+  }
+  if refused.status == 409 {
+    if refused.message == "this login does not wait for a code from its page" {
+      return "login_not_waiting: " + refused.message
+    }
+    if refused.message == "its code was entered: it is being checked" {
+      return "login_verifying: " + refused.message
+    }
+    return "login_ended: this login has ended"
+  }
+  refused.message
+}
+
+pub fn answer_comma_login_code_on_manager(
+  manager : station_devices::LoginsManager,
+  login_id : String,
+  code : String,
+  who : Option[station_devices::LoginPerson],
+) -> Result[base_codec::Json, String] {
+  match manager.answer(login_id, code, who) {
+    Ok(_) => Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
+    Err(refused) => Err(format_login_answer_refusal(refused))
+  }
+}
+
+pub fn answer_comma_login_code(
+  logins : station_whole::LoginsOsRuntime,
+  login_id : String,
+  code : String,
+  who : Option[station_devices::LoginPerson],
+) -> Result[base_codec::Json, String] {
+  match answer_comma_login_code_on_manager(logins.manager, login_id, code, who) {
+    Ok(ok_json) => {
+      let _ = logins.flush_writes(login_id)
+      Ok(ok_json)
+    }
+    Err(msg) => Err(msg)
+  }
+}
+
 pub fn comma_on_connected_sync(
   ctx : DaemonCtx,
   st : WholeRuntimeState,
@@ -402,34 +522,7 @@ pub fn comma_on_connected_sync(
     arch=station_sys::arch_name(),
   )
   let _ = st.connects.comma_set_capabilities(connect_id, caps, push_if_connected=true)
-  let _ = st.connects.comma_set_session_url(connect_id, fn(session_key : String) -> Option[String] {
-    let cs = match ctx.cloud.state {
-      Some(s) => s
-      None => return None
-    }
-    if cs.origin.length() == 0 || cs.station.length() == 0 {
-      return None
-    }
-    let target_ws = if ws.length() > 0 { ws } else { cs.workspace }
-    if target_ws.length() == 0 {
-      return None
-    }
-    let lock_ws : Option[String] = if target_ws == cs.workspace { None } else { Some(target_ws) }
-    let now_secs = host_shim::wall_ms().to_double() / 1000.0
-    let lock_origins : Array[String] = match ctx.cloud.locked(now_secs, ws=lock_ws) {
-      Some(lk) => match lk.state {
-        Some(ls) => ls.origins
-        None => []
-      }
-      None => []
-    }
-    let base = station_sessions::PageBase::{
-      origin: station_sessions::page_origin(cs.origin, lock_origins),
-      workspace: cs.workspace,
-      station: cs.station,
-    }
-    Some(station_sessions::session_page(base, target_ws, session_key))
-  })
+  let _ = st.connects.comma_set_session_url(connect_id, comma_session_url_fn(ctx, ws))
   st.connects.comma_on_fresh_event(connect_id)
   if in_scope {
     let t_st = comma_get_or_init_index_state(st, connect_id, "task", ctx.station_key.id)
@@ -580,12 +673,12 @@ pub fn dispatch_comma_task_login_code(
     Ok(Some(r)) => match r.get("id") {
       Some(base_codec::Json::Num(n, _)) => n.to_int64()
       _ => {
-        on_done(Err("this message is no login card"))
+        on_done(Err("not_login_card: this message is no login card"))
         return
       }
     }
     Ok(None) => {
-      on_done(Err("this message is no login card"))
+      on_done(Err("not_login_card: this message is no login card"))
       return
     }
     Err(e) => {
@@ -596,7 +689,7 @@ pub fn dispatch_comma_task_login_code(
   let raw_card = match store.card_at(thread_id, req.ts) {
     Ok(Some(c)) => c
     Ok(None) => {
-      on_done(Err("this message is no login card"))
+      on_done(Err("not_login_card: this message is no login card"))
       return
     }
     Err(e) => {
@@ -607,23 +700,32 @@ pub fn dispatch_comma_task_login_code(
   let parsed = match base_codec::json_parse(raw_card) {
     base_codec::JsonParseResult::Ok(j) => j
     base_codec::JsonParseResult::Err(_) => {
-      on_done(Err("this message is no login card"))
+      on_done(Err("not_login_card: this message is no login card"))
       return
     }
   }
   if wdc_str(parsed, "type") != "login" || wdc_opt_str(parsed, "station").is_some() {
-    on_done(Err("this message is no login card"))
+    on_done(Err("not_login_card: this message is no login card"))
     return
   }
   let login_id = wdc_str(parsed, "login")
   if login_id.length() == 0 {
-    on_done(Err("this message is no login card"))
+    on_done(Err("not_login_card: this message is no login card"))
     return
   }
-  match st.logins.send_input(login_id, Some(req.code), None) {
-    Ok(_) => on_done(Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))])))
-    Err(e) => on_done(Err(e))
+  let who : Option[station_devices::LoginPerson] = match req.user_email {
+    Some(email) if email.length() > 0 => Some(
+      station_devices::LoginPerson::{
+        email: email,
+        name: match req.user_name {
+          Some(n) if n.length() > 0 => n
+          _ => email
+        },
+      },
+    )
+    _ => None
   }
+  on_done(answer_comma_login_code(st.logins, login_id, req.code, who))
 }
 
 pub fn dispatch_comma_task_say(

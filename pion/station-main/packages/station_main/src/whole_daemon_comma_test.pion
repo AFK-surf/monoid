@@ -4,6 +4,7 @@
 import "base_codec"
 import "station_cloud"
 import "station_connects"
+import "station_devices"
 import "station_mesh"
 import "station_tools"
 import "station_whole"
@@ -452,5 +453,91 @@ test "connect.call metadata lookup treats missing/stopped/unsupported connects a
   }
   if wdc_lookup_is_fatal("feishu contact v3 HTTP 502") {
     panic("transient upstream API error must degrade to null")
+  }
+}
+
+test "Comma login card projection and answer_comma_login_code_on_manager validation" {
+  let mgr = station_devices::LoginsManager::new(None)
+  let who = station_devices::LoginPerson::{ email: "lin@example.com", name: "Lin" }
+  let starter = station_devices::LoginStarter::{
+    by: who,
+    workspace: Some("ws-1"),
+    chat: Some("chat:c-1"),
+    chat_title: None,
+  }
+
+  // 1. paste_on_open=false: Open step has no slack_page and rejects code with login_not_waiting
+  let v1 = match mgr.start("gcloud auth login", starter, None, false, 1_700_000_000_000L) {
+    Ok(v) => v
+    Err(e) => panic("start v1 failed: " + e.message)
+  }
+  match mgr.get_run(v1.id) {
+    Some(r) => r.output("Go to the following link in your browser:\r\nhttps://accounts.google.com/o/oauth2/auth\r\n")
+    None => panic("missing login run v1")
+  }
+  let raw1 = base_codec::json_obj([
+    ("type", base_codec::json_str("login")),
+    ("login", base_codec::json_str(v1.id)),
+    ("assignee", base_codec::json_str("lin@example.com")),
+  ])
+  if base_codec::json_get(project_login_card_for_connect(raw1, mgr, true), "page").is_some() {
+    panic("open step without paste must not attach page")
+  }
+  match answer_comma_login_code_on_manager(mgr, v1.id, "4/0A_code", None) {
+    Err(msg) => if !msg.starts_with("login_not_waiting:") { panic("expected login_not_waiting, got: " + msg) }
+    Ok(_) => panic("must reject code when paste=false")
+  }
+
+  // 2. paste_on_open=true: Comma gets projected page with expires_at; non-Comma stays untouched
+  let v2 = match mgr.start("gcloud auth login --no-browser", starter, None, true, 1_700_000_000_000L) {
+    Ok(v) => v
+    Err(e) => panic("start v2 failed: " + e.message)
+  }
+  match mgr.get_run(v2.id) {
+    Some(r) => r.output("Go to the following link in your browser:\r\nhttps://accounts.google.com/o/oauth2/auth\r\n")
+    None => panic("missing login run v2")
+  }
+  match mgr.paste(v2.id, true) {
+    Ok(_) => ()
+    Err(e) => panic("paste enable failed: " + e.message)
+  }
+  let raw2 = base_codec::json_obj([
+    ("type", base_codec::json_str("login")),
+    ("login", base_codec::json_str(v2.id)),
+    ("assignee", base_codec::json_str("lin@example.com")),
+  ])
+  if base_codec::json_get(project_login_card_for_connect(raw2, mgr, false), "page").is_some() {
+    panic("non-Comma connect must not attach login page")
+  }
+  let for_comma = project_login_card_for_connect(raw2, mgr, true)
+  let comma_s = base_codec::json_stringify(for_comma)
+  if !comma_s.contains("\"accounts.google.com\"") || !comma_s.contains("\"paste\":true") || !comma_s.contains("\"expires_at\":") {
+    panic("expected Comma projected login page with expires_at: " + comma_s)
+  }
+
+  // 3. Newline injection rejected with invalid_code
+  match answer_comma_login_code_on_manager(mgr, v2.id, "good\nrm -rf /", None) {
+    Err(msg) => if !msg.starts_with("invalid_code:") { panic("expected invalid_code on newline, got: " + msg) }
+    Ok(_) => panic("must reject newline in verification code")
+  }
+
+  // 4. Unknown login rejected with login_not_found
+  match answer_comma_login_code_on_manager(mgr, "lg-missing", "4/0A_code", None) {
+    Err(msg) => if !msg.starts_with("login_not_found:") { panic("expected login_not_found, got: " + msg) }
+    Ok(_) => panic("must reject unknown login")
+  }
+
+  // 5. Valid single-line code succeeds, moves to Verifying, blocks duplicate with login_verifying,
+  //    and stops projecting page once Verifying.
+  match answer_comma_login_code_on_manager(mgr, v2.id, "4/0A_valid_code", Some(who)) {
+    Ok(j) => if !base_codec::json_stringify(j).contains("\"ok\":true") { panic("expected ok:true") }
+    Err(e) => panic("valid code answer failed: " + e)
+  }
+  match answer_comma_login_code_on_manager(mgr, v2.id, "4/0A_dup", Some(who)) {
+    Err(msg) => if !msg.starts_with("login_verifying:") { panic("expected login_verifying on duplicate, got: " + msg) }
+    Ok(_) => panic("must reject duplicate code while Verifying")
+  }
+  if base_codec::json_get(project_login_card_for_connect(raw2, mgr, true), "page").is_some() {
+    panic("Verifying login must not project page")
   }
 }

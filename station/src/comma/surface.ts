@@ -305,6 +305,8 @@ export function loginOf(card: Json | null | undefined): Json | null {
   const domain = typeof page.domain === "string" && page.domain.trim() !== "" ? page.domain.trim() : null;
   if (url === null || domain === null) return null;
   const code = typeof page.code === "string" && page.code.trim() !== "" ? page.code.trim() : null;
+  const rawExpires = typeof page.expiresAt === "number" ? page.expiresAt : typeof page.expires_at === "number" ? page.expires_at : null;
+  const expiresAt = rawExpires !== null && Number.isSafeInteger(rawExpires) && rawExpires > 0 ? rawExpires : null;
   return {
     type: "login",
     id: card.login.trim(),
@@ -312,6 +314,7 @@ export function loginOf(card: Json | null | undefined): Json | null {
     domain,
     ...(code !== null ? { code } : {}),
     paste: page.paste === true,
+    ...(expiresAt !== null ? { expires_at: expiresAt } : {}),
   };
 }
 

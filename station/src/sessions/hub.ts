@@ -1328,12 +1328,27 @@ export class Hub {
   private async enterCode(connectId: string, event: Extract<ChatEvent, { type: "loginCode" }>) {
     const thread = this.store.threadAt(this.surface(connectId), event.channel, event.threadTs);
     const card = thread ? this.store.cardAt(thread.id, event.ts) : null;
-    if (card?.type !== "login" || typeof card.login !== "string" || card.station !== undefined) throw new Error("this message is no login card");
-    if (!this.logins) throw new Error("this station has no logins");
+    if (card?.type !== "login" || typeof card.login !== "string" || card.station !== undefined) {
+      throw new Error("not_login_card: this message is no login card");
+    }
+    if (!this.logins) throw new Error("logins_unavailable: this station has no logins");
     const chat = this.chatOf(connectId);
     const email = (await chat?.userEmail?.(event.user).catch(() => null)) ?? null;
     const name = (await chat?.userName?.(event.user).catch(() => null)) ?? null;
-    this.logins.answer(card.login, event.code, email ? { name: name ?? email, email } : undefined);
+    try {
+      this.logins.answer(card.login, event.code, email ? { name: name ?? email, email } : undefined);
+    } catch (err) {
+      const status = typeof (err as { status?: unknown })?.status === "number" ? (err as { status: number }).status : null;
+      const msg = err instanceof Error ? err.message : String(err);
+      if (status === 404) throw new Error(`login_not_found: ${msg}`);
+      if (status === 400) throw new Error(`invalid_code: ${msg}`);
+      if (status === 409) {
+        if (msg.includes("does not wait for a code")) throw new Error(`login_not_waiting: ${msg}`);
+        if (msg.includes("being checked")) throw new Error(`login_verifying: ${msg}`);
+        throw new Error("login_ended: this login has ended");
+      }
+      throw err;
+    }
   }
 
   /// Accepts one message seen by a connect, one at a time per thread. Resolves once it is durably recorded (or
