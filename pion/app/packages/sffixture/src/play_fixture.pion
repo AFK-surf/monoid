@@ -127,5 +127,5 @@ pub fn play_fixture(mode : String) -> Option[(sfbase::DriveAt, Option[player::Me
   }
   fix_folders.set(fix_docs + "\n" + fix_films, fix_film_entries())
   let docs : sfbase::DriveAt = sfbase::DriveAt::{ station: "ws1/st1", root: Some(fix_docs), path: "" }
-  Some(({ let __mbt_su_b_35 : sfbase::DriveAt = docs; sfbase::DriveAt::{ station: __mbt_su_b_35.station, root: __mbt_su_b_35.root, path: fix_films + "/" + file } }, pin))
+  Some(({ let __mbt_su_b_36 : sfbase::DriveAt = docs; sfbase::DriveAt::{ station: __mbt_su_b_36.station, root: __mbt_su_b_36.root, path: fix_films + "/" + file } }, pin))
 }

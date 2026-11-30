@@ -9,6 +9,7 @@ import "zip"
 struct AppAssetState {
   mut inter_gz_provider : () -> Bytes
   mut inter_unzipped : Option[Bytes]
+  mut inter_failed : Bool
   mut share_files_provider : () -> Array[(Bytes, Int)]
   mut share_files_cached : Option[Array[(Bytes, Int)]]
   mut mermaid_script_provider : () -> Option[Bytes]
@@ -30,6 +31,7 @@ let app_asset_state : signals::Ref[AppAssetState] = signals::ref_new(
   AppAssetState::{
     inter_gz_provider: empty_app_bytes,
     inter_unzipped: None,
+    inter_failed: false,
     share_files_provider: empty_share_files,
     share_files_cached: None,
     mermaid_script_provider: no_mermaid_script,
@@ -40,6 +42,7 @@ let app_asset_state : signals::Ref[AppAssetState] = signals::ref_new(
 pub fn register_inter_face(provider : () -> Bytes) -> Unit {
   app_asset_state.v.inter_gz_provider = provider
   app_asset_state.v.inter_unzipped = None
+  app_asset_state.v.inter_failed = false
 }
 
 /// Register the gzipped share card font files `[(bytes, weight), ...]`.
@@ -58,6 +61,9 @@ fn inter_face() -> Option[Bytes] {
   match app_asset_state.v.inter_unzipped {
     Some(b) => Some(b)
     None => {
+      if app_asset_state.v.inter_failed {
+        return None
+      }
       let provider = app_asset_state.v.inter_gz_provider
       let gz = provider()
       if gz.length() == 0 {
@@ -69,6 +75,7 @@ fn inter_face() -> Option[Bytes] {
           Some(b)
         }
         None => {
+          app_asset_state.v.inter_failed = true
           hostapi::log("sfbase::assets: failed to gunzip Inter font payload")
           None
         }
@@ -77,14 +84,25 @@ fn inter_face() -> Option[Bytes] {
   }
 }
 
-/// The share card's gzipped font files and weights (decoded once and cached until re-registered).
+/// The share card's gzipped font files and weights (decoded once and cached when non-empty
+/// and all payloads are non-zero, invalidated on `register_share_files`).
 fn share_files() -> Array[(Bytes, Int)] {
   match app_asset_state.v.share_files_cached {
     Some(files) => files
     None => {
       let provider = app_asset_state.v.share_files_provider
       let files = provider()
-      app_asset_state.v.share_files_cached = Some(files)
+      let mut cacheable = files.length() > 0
+      let mut i = 0
+      while cacheable && i < files.length() {
+        if files[i].0.length() == 0 {
+          cacheable = false
+        }
+        i += 1
+      }
+      if cacheable {
+        app_asset_state.v.share_files_cached = Some(files)
+      }
       files
     }
   }

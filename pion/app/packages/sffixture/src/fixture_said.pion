@@ -54,7 +54,7 @@ fn said_stretch_from(value : mbt_compat::MbtJson, path : Array[String], at : Int
   if step.contains("=") {
     // (a union's variant: on where its tag says that word)
     return match (mbt_compat::arr_to_array(step.split("=")), value) {
-      (__mbt_ap_29, .Object(m)) if __mbt_ap_29.length() == 2 && (match (__mbt_ap_29[0], __mbt_ap_29[1]) { (tag, word) => (mbt_compat::ordered_map_get_mapkey(m, mbt_compat::str_to_owned(tag)) == Some(mbt_compat::MbtJson::string(mbt_compat::str_to_owned(word)))), _ => false }) => match (__mbt_ap_29[0], __mbt_ap_29[1]) { (tag, word) => said_stretch_from(value, path, at + 1, leaf), _ => panic("unreachable") }
+      (__mbt_ap_30, .Object(m)) if __mbt_ap_30.length() == 2 && (match (__mbt_ap_30[0], __mbt_ap_30[1]) { (tag, word) => (mbt_compat::ordered_map_get_mapkey(m, mbt_compat::str_to_owned(tag)) == Some(mbt_compat::MbtJson::string(mbt_compat::str_to_owned(word)))), _ => false }) => match (__mbt_ap_30[0], __mbt_ap_30[1]) { (tag, word) => said_stretch_from(value, path, at + 1, leaf), _ => panic("unreachable") }
       _ => value
     }
   }
@@ -132,7 +132,7 @@ fn widest_steps_of(topic : String) -> Array[(Array[String], String)] {
 /// core writes at its widest (widest_paths: none stays none): the squeeze sweep's stretched pass
 /// (squeeze_said_wbtest.mbt), sffix's and sffilm's MBUI_SAID=1 (scripts/squeeze.sh SAID=1).
 pub fn said_longest_source(src : sfbase::Source) -> sfbase::Source {
-  { let __mbt_su_b_30 : sfbase::Source = src; sfbase::Source::{ topic_read: fn(name, params) {
+  { let __mbt_su_b_31 : sfbase::Source = src; sfbase::Source::{ topic_read: fn(name, params) {
     let t : sfbase::Topic = src.topic(name, params).get().snapshot()
     let steps = said_steps_of(name)
     let widest = widest_steps_of(name)
@@ -149,5 +149,5 @@ pub fn said_longest_source(src : sfbase::Source) -> sfbase::Source {
       }
       _ => t
     }
-  }, topic_key: __mbt_su_b_30.topic_key, topic_keyed: __mbt_su_b_30.topic_keyed, topic_scope: __mbt_su_b_30.topic_scope, topic_alive: __mbt_su_b_30.topic_alive, topic_lease_own: __mbt_su_b_30.topic_lease_own, waits: __mbt_su_b_30.waits, generation: __mbt_su_b_30.generation, call: __mbt_su_b_30.call, call_bytes: __mbt_su_b_30.call_bytes, read_bytes: __mbt_su_b_30.read_bytes, read_going: __mbt_su_b_30.read_going, stream: __mbt_su_b_30.stream, cancel: __mbt_su_b_30.cancel, sign_in: __mbt_su_b_30.sign_in, signing_in: __mbt_su_b_30.signing_in, sign_in_step: __mbt_su_b_30.sign_in_step, picture: __mbt_su_b_30.picture, picture_waits: __mbt_su_b_30.picture_waits, fatal: __mbt_su_b_30.fatal, file: __mbt_su_b_30.file, poster: __mbt_su_b_30.poster, draft_picture: __mbt_su_b_30.draft_picture, images: __mbt_su_b_30.images, now: __mbt_su_b_30.now, leave: __mbt_su_b_30.leave, release: __mbt_su_b_30.release, refresh: __mbt_su_b_30.refresh, read_only: __mbt_su_b_30.read_only, reads_ahead: __mbt_su_b_30.reads_ahead, asks_devices: __mbt_su_b_30.asks_devices, asks_outline: __mbt_su_b_30.asks_outline, switches_ahead: __mbt_su_b_30.switches_ahead, asks_station_updates: __mbt_su_b_30.asks_station_updates, asks_station_move: __mbt_su_b_30.asks_station_move, asks_station_workspaces: __mbt_su_b_30.asks_station_workspaces, asks_terminals: __mbt_su_b_30.asks_terminals, asks_agent_rates: __mbt_su_b_30.asks_agent_rates, swr_views: __mbt_su_b_30.swr_views, gates_opens: __mbt_su_b_30.gates_opens } }
+  }, topic_key: __mbt_su_b_31.topic_key, topic_keyed: __mbt_su_b_31.topic_keyed, topic_scope: __mbt_su_b_31.topic_scope, topic_alive: __mbt_su_b_31.topic_alive, topic_lease_own: __mbt_su_b_31.topic_lease_own, waits: __mbt_su_b_31.waits, generation: __mbt_su_b_31.generation, call: __mbt_su_b_31.call, call_bytes: __mbt_su_b_31.call_bytes, read_bytes: __mbt_su_b_31.read_bytes, read_going: __mbt_su_b_31.read_going, stream: __mbt_su_b_31.stream, cancel: __mbt_su_b_31.cancel, sign_in: __mbt_su_b_31.sign_in, signing_in: __mbt_su_b_31.signing_in, sign_in_step: __mbt_su_b_31.sign_in_step, picture: __mbt_su_b_31.picture, picture_waits: __mbt_su_b_31.picture_waits, fatal: __mbt_su_b_31.fatal, file: __mbt_su_b_31.file, poster: __mbt_su_b_31.poster, draft_picture: __mbt_su_b_31.draft_picture, images: __mbt_su_b_31.images, now: __mbt_su_b_31.now, leave: __mbt_su_b_31.leave, release: __mbt_su_b_31.release, refresh: __mbt_su_b_31.refresh, read_only: __mbt_su_b_31.read_only, reads_ahead: __mbt_su_b_31.reads_ahead, asks_devices: __mbt_su_b_31.asks_devices, asks_outline: __mbt_su_b_31.asks_outline, switches_ahead: __mbt_su_b_31.switches_ahead, asks_station_updates: __mbt_su_b_31.asks_station_updates, asks_station_move: __mbt_su_b_31.asks_station_move, asks_station_workspaces: __mbt_su_b_31.asks_station_workspaces, asks_terminals: __mbt_su_b_31.asks_terminals, asks_agent_rates: __mbt_su_b_31.asks_agent_rates, swr_views: __mbt_su_b_31.swr_views, gates_opens: __mbt_su_b_31.gates_opens } }
 }

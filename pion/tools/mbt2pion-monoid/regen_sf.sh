@@ -28,7 +28,9 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-sh "$SCRIPT_DIR/check_single_invar_pin.sh"
+if [ "${SKIP_PIN_CHECK:-0}" != "1" ]; then
+  sh "$SCRIPT_DIR/check_single_invar_pin.sh"
+fi
 INVAR_REV="$(grep 'AFK-surf/invar\.git' "$REPO_ROOT/pion/ui/pion.toml" | head -n 1 | sed -n 's/.*rev *= *"\([0-9a-f]\{40\}\)".*/\1/p')"
 
 if [ "$MODE" = "check-inputs" ]; then
@@ -334,41 +336,55 @@ def prepare_ui_src(k):
         dst_staged = os.path.join(work, "staged", "text")
         shutil.copytree(ui_pkgs[k]["dir"], dst_staged)
         run_p = os.path.join(dst_staged, "run.mbt")
-        if os.path.isfile(run_p):
-            t = open(run_p).read()
-            t = re.sub(
-                r'(pub\(all\)\s+struct\s+Run\s*\{[\s\S]*?drawing\s*:\s*InlineDrawing\?\s*\n)(\})',
-                r'\1  tabular : Bool?\n  diagonal_fractions : Bool\n\2',
-                t,
-                count=1,
-            )
-            open(run_p, "w").write(t)
+        assert os.path.isfile(run_p), f"missing expected {run_p}"
+        t = open(run_p).read()
+        t, n = re.subn(
+            r'(pub\(all\)\s+struct\s+Run\s*\{[\s\S]*?drawing\s*:\s*InlineDrawing\?\s*\n)(\})',
+            r'\1  tabular : Bool?\n  diagonal_fractions : Bool\n\2',
+            t,
+            count=1,
+        )
+        assert n == 1, f"prepare_ui_src(ui/text): expected 1 match for struct Run in {run_p}, got {n}"
+        open(run_p, "w").write(t)
         return dst_staged
     if k == "ui/view":
         dst_staged = os.path.join(work, "staged", "view")
         shutil.copytree(ui_pkgs[k]["dir"], dst_staged)
         words_p = os.path.join(dst_staged, "words.mbt")
-        if os.path.isfile(words_p):
-            t = open(words_p).read()
-            t = re.sub(
-                r'(pub\(all\)\s+struct\s+WordsLook\s*\{[\s\S]*?max_lines\s*:\s*Int\s*\n)(\})',
-                r'\1  tabular : Bool?\n  diagonal_fractions : Bool\n\2',
-                t,
-                count=1,
-            )
-            open(words_p, "w").write(t)
+        assert os.path.isfile(words_p), f"missing expected {words_p}"
+        t = open(words_p).read()
+        t, n = re.subn(
+            r'(pub\(all\)\s+struct\s+WordsLook\s*\{[\s\S]*?max_lines\s*:\s*Int\s*\n)(\})',
+            r'\1  tabular : Bool?\n  diagonal_fractions : Bool\n\2',
+            t,
+            count=1,
+        )
+        assert n == 1, f"prepare_ui_src(ui/view): expected 1 match for struct WordsLook in {words_p}, got {n}"
+        open(words_p, "w").write(t)
         return dst_staged
     if k != "ui/ui":
         return ui_pkgs[k]["dir"]
     dst_staged = os.path.join(work, "staged", "ui")
     shutil.copytree(ui_pkgs[k]["dir"], dst_staged)
     fx_p = os.path.join(dst_staged, "fx.mbt")
-    if os.path.isfile(fx_p):
-        t = open(fx_p).read()
-        t = re.sub(r'pub fn\[X\] Ctx::fork\([\s\S]*?\n\}', 'pub fn[X] Ctx::fork(_self : Ctx, _f : () -> X, name? : String = "") -> @effect.Fiber[X] { let _ = name; abort("stub") }', t)
-        t = re.sub(r'pub fn Ctx::effect\([\s\S]*?\n\}', 'pub fn Ctx::effect(_self : Ctx, _key : String, _f : (@effect.EffectScope) -> Unit) -> Unit { () }', t)
-        t = t.replace("@effect.Scope", "@effect.EffectScope")
-        open(fx_p, "w").write(t)
+    assert os.path.isfile(fx_p), f"missing expected {fx_p}"
+    t = open(fx_p).read()
+    t, n_fork = re.subn(
+        r'pub fn\[X\] Ctx::fork\([\s\S]*?\n\}',
+        'pub fn[X] Ctx::fork(_self : Ctx, _f : () -> X, name? : String = "") -> @effect.Fiber[X] { let _ = name; abort("stub") }',
+        t,
+        count=1,
+    )
+    assert n_fork == 1, f"prepare_ui_src(ui/ui): expected 1 match for Ctx::fork in {fx_p}, got {n_fork}"
+    t, n_eff = re.subn(
+        r'pub fn Ctx::effect\([\s\S]*?\n\}',
+        'pub fn Ctx::effect(_self : Ctx, _key : String, _f : (@effect.EffectScope) -> Unit) -> Unit { () }',
+        t,
+        count=1,
+    )
+    assert n_eff == 1, f"prepare_ui_src(ui/ui): expected 1 match for Ctx::effect in {fx_p}, got {n_eff}"
+    t = t.replace("@effect.Scope", "@effect.EffectScope")
+    open(fx_p, "w").write(t)
     return dst_staged
 
 for k in topo:
