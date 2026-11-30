@@ -1008,6 +1008,7 @@ fn WholeDaemonRuntime::on_predecessor_gone(self : WholeDaemonRuntime, ctx : Daem
         runners=live_runners,
         wait_ms=5000,
         now_ms=w_now,
+        adopt_jobs=false,
       ) {
         Ok(_) => {
           let _ = read_opened.fetch_add(1)

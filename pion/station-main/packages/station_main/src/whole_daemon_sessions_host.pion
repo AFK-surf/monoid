@@ -3537,6 +3537,13 @@ fn followed_job_end(read_exit : () -> Option[Int], leader_alive : () -> Bool) ->
   Some(read_exit())
 }
 
+struct PendingJobExit {
+  job_id : String
+  pgid : Int
+  code : Option[Int]
+  ran_ms : Int64
+}
+
 /// Encapsulates the mounted `station_sessions_host::SessionsHostBundle`, `ProcessWorkerTransport`,
 /// `LiveFsWatchHub`, async startup/handover state machine, bulk-pool hooks, and active tables.
 pub struct WholeSessionsHostBridge {
@@ -3602,6 +3609,8 @@ pub struct WholeSessionsHostBridge {
   job_procs_by_id : Map[String, HostedJobProc]
   /// Jobs an earlier station started, followed to their end (`node.follow`).
   followed_jobs : Map[String, FollowedJob]
+  /// Hosted job exits that occurred while `bundle` was detached (`None`); flushed once `bundle` attaches.
+  pending_job_exits : Array[PendingJobExit]
   mut followed_looked_ms : Int64
   mut next_job_ev_local : Int64
   pending_runner_spawns : Map[Int64, PendingHostedRunnerSpawn]
@@ -3720,6 +3729,7 @@ pub fn WholeSessionsHostBridge::new(
     job_procs_by_ev: Map::new(),
     job_procs_by_id: Map::new(),
     followed_jobs: Map::new(),
+    pending_job_exits: [],
     followed_looked_ms: 0L,
     next_job_ev_local: 1L,
     pending_runner_spawns: Map::new(),
@@ -7488,7 +7498,11 @@ fn WholeSessionsHostBridge::launch_sessions_worker(
     }
   }
 
-  let io = station_sessions_host::ProcIoPort::live(self.worker_ev_id, self.data_dir)
+  let io = station_sessions_host::ProcIoPort::live(
+    self.worker_ev_id,
+    self.data_dir,
+    wait_step=Some(fn(ms : Int64) -> Unit { let _ = ctx.edge_hub.pump_one(ms) }),
+  )
   let transport = station_sessions_host::ProcessWorkerTransport::new(self.binary_path, self.data_dir, self.os, io)
   let live_hub = station_sessions_host::LiveFsWatchHub::new_with(
     SESSIONS_LIVE_WATCH_EV_BASE,
@@ -10811,7 +10825,8 @@ pub fn WholeSessionsHostBridge::handle_sys_event(
   false
 }
 
-/// Ends a hosted job: drops its handle and tells `#jobs` (`exited`).
+/// Ends a hosted job: drops its handle and tells `#jobs` (`exited`), or queues the exit for retry
+/// if `self.bundle` is currently detached (`None`).
 fn WholeSessionsHostBridge::end_hosted_job(
   self : WholeSessionsHostBridge,
   jp : HostedJobProc,
@@ -10821,7 +10836,14 @@ fn WholeSessionsHostBridge::end_hosted_job(
   let _ = self.job_procs_by_ev.remove(jp.ev_id)
   let _ = self.job_procs_by_id.remove(jp.job_id)
   let _ = jp.child.close()
-  self.tell_job_exited(jp.job_id, jp.pgid, code, ran_ms)
+  if !self.tell_job_exited(jp.job_id, jp.pgid, code, ran_ms) {
+    self.pending_job_exits.push(PendingJobExit::{
+      job_id: jp.job_id,
+      pgid: jp.pgid,
+      code: code,
+      ran_ms: ran_ms,
+    })
+  }
 }
 
 fn WholeSessionsHostBridge::tell_job_exited(
@@ -10830,15 +10852,75 @@ fn WholeSessionsHostBridge::tell_job_exited(
   pgid : Int,
   code : Option[Int],
   ran_ms : Int64,
-) -> Unit {
+) -> Bool {
   match self.bundle {
     Some(b) => {
-      let _ = b.jobs.exited(job_id, Some(pgid), code, ran_ms, fn(_r : Result[base_codec::Json, String]) -> Unit {
+      b.jobs.exited(job_id, Some(pgid), code, ran_ms, fn(_r : Result[base_codec::Json, String]) -> Unit {
         ()
-      })
+      }) > 0
     }
-    None => ()
+    None => false
   }
+}
+
+/// Flushes queued hosted-job exits and polls `followed_jobs` ONLY when `has_bundle` is `true`.
+/// Entries are never dropped when `bundle == None` (or when `tell_exited` returns `false`), and
+/// `followed_looked_ms` is only advanced when a poll actually runs.
+pub fn WholeSessionsHostBridge::tick_followed_jobs_with(
+  self : WholeSessionsHostBridge,
+  has_bundle : Bool,
+  now_ms : Int64,
+  wall_ms : Int64,
+  read_exit : (String) -> Option[Int],
+  leader_alive : (FollowedJob) -> Bool,
+  tell_exited : (String, Int, Option[Int], Int64) -> Bool,
+) -> Int {
+  if !has_bundle {
+    return 0
+  }
+  let mut reported = 0
+  if self.pending_job_exits.length() > 0 {
+    let keep : Array[PendingJobExit] = []
+    for i in 0..<self.pending_job_exits.length() {
+      let pe = self.pending_job_exits[i]
+      if tell_exited(pe.job_id, pe.pgid, pe.code, pe.ran_ms) {
+        reported = reported + 1
+      } else {
+        keep.push(pe)
+      }
+    }
+    self.pending_job_exits.clear()
+    for i in 0..<keep.length() {
+      self.pending_job_exits.push(keep[i])
+    }
+  }
+  // timer: a followed leader is not this station's child, so its end has no event (`jobs.ts` `FOLLOW_LOOK_MS`).
+  if self.followed_jobs.length() == 0 || now_ms - self.followed_looked_ms < FOLLOWED_JOB_LOOK_MS {
+    return reported
+  }
+  self.followed_looked_ms = now_ms
+  let ids = self.followed_jobs.keys()
+  for i in 0..<ids.length() {
+    let id = ids[i]
+    let fj = match self.followed_jobs.get(id) {
+      Some(f) => f
+      None => continue
+    }
+    let end = followed_job_end(fn() -> Option[Int] { read_exit(id) }, fn() -> Bool {
+      leader_alive(fj)
+    })
+    match end {
+      Some(code) => {
+        let ran = wall_ms - fj.started_at_ms
+        if tell_exited(id, fj.pgid, code, if ran < 0L { 0L } else { ran }) {
+          let _ = self.followed_jobs.remove(id)
+          reported = reported + 1
+        }
+      }
+      None => ()
+    }
+  }
+  reported
 }
 
 /// Ends piped jobs whose pipes stayed open past `HOSTED_JOB_DRAIN_MS` after their leader exited, and
@@ -10861,32 +10943,22 @@ fn WholeSessionsHostBridge::tick_jobs(
       None => ()
     }
   }
-  // timer: a followed leader is not this station's child, so its end has no event (`jobs.ts` `FOLLOW_LOOK_MS`).
-  if self.followed_jobs.length() == 0 || now_ms - self.followed_looked_ms < FOLLOWED_JOB_LOOK_MS {
-    return
-  }
-  self.followed_looked_ms = now_ms
-  let ids = self.followed_jobs.keys()
-  for i in 0..<ids.length() {
-    let id = ids[i]
-    let fj = match self.followed_jobs.get(id) {
-      Some(f) => f
-      None => continue
-    }
-    let end = followed_job_end(fn() -> Option[Int] { st.core.agents.jobs.read_exit_file(id) }, fn() -> Bool {
-      followed_leader_alive(fj, station_sys::proc_kill_is_esrch(station_sys::proc_kill(fj.pgid, 0, false)), station_sys::proc_start_time_ms(
-        fj.pgid,
-      ))
-    })
-    match end {
-      Some(code) => {
-        let _ = self.followed_jobs.remove(id)
-        let ran = wall_ms - fj.started_at_ms
-        self.tell_job_exited(id, fj.pgid, code, if ran < 0L { 0L } else { ran })
-      }
-      None => ()
-    }
-  }
+  let _ = self.tick_followed_jobs_with(
+    self.bundle is Some(_),
+    now_ms,
+    wall_ms,
+    fn(id : String) -> Option[Int] { st.core.agents.jobs.read_exit_file(id) },
+    fn(fj : FollowedJob) -> Bool {
+      followed_leader_alive(
+        fj,
+        station_sys::proc_kill_is_esrch(station_sys::proc_kill(fj.pgid, 0, false)),
+        station_sys::proc_start_time_ms(fj.pgid),
+      )
+    },
+    fn(id : String, pgid : Int, code : Option[Int], ran_ms : Int64) -> Bool {
+      self.tell_job_exited(id, pgid, code, ran_ms)
+    },
+  )
 }
 
 /// Drive async state machine deadlines, outbox pumping, worker timers, `/mcp` deadlines, and `RemoteBulkQueue`.
@@ -13849,6 +13921,16 @@ pub fn WholeSessionsHostBridge::shutdown(
     }
     None => ()
   }
+  // Always ensure the underlying worker transport is closed & reaped even if shutdown occurred
+  // before `bundle` was attached (`ProcessWorkerTransport::close` is idempotent).
+  match self.transport {
+    Some(t) => {
+      if !t.is_closed() {
+        t.close()
+      }
+    }
+    None => ()
+  }
   self.mcp_state_writes_by_conn.clear()
   // Always detach `#jobs` handles without killing process groups!
   let evs = self.job_procs_by_ev.keys()
@@ -13863,6 +13945,7 @@ pub fn WholeSessionsHostBridge::shutdown(
   self.job_procs_by_ev.clear()
   self.job_procs_by_id.clear()
   self.followed_jobs.clear()
+  self.pending_job_exits.clear()
   self.actors_by_key.clear()
 }
 

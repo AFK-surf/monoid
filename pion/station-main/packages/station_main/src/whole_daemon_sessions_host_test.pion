@@ -1693,3 +1693,119 @@ test "sessions_host G5: a followed leader reads alive only while its pid answers
   let unknown = FollowedJob::{ pgid: 4201, started_at_ms: 1000L, leader_start_ms: None }
   sh_t_assert(followed_leader_alive(unknown, false, Some(999999L)), "no recorded start time: the pid answer decides")
 }
+
+test "Wave 4: followed_jobs and pending_job_exits survive bundle == None and report once when bundle attaches" {
+  let bridge = WholeSessionsHostBridge::new("/tmp/w4-sh", "/", "linux", 100)
+  bridge.followed_jobs.set(
+    "job_w4_f1",
+    FollowedJob::{ pgid: 5100, started_at_ms: 1000L, leader_start_ms: Some(1000L) },
+  )
+  bridge.pending_job_exits.push(PendingJobExit::{
+    job_id: "job_w4_h1",
+    pgid: 5101,
+    code: Some(0),
+    ran_ms: 250L,
+  })
+  let told : Array[String] = []
+  let read_exit = fn(id : String) -> Option[Int] {
+    if id == "job_w4_f1" { Some(1) } else { None }
+  }
+  let leader_alive = fn(_fj : FollowedJob) -> Bool { false }
+  let tell_ok = fn(id : String, pgid : Int, code : Option[Int], ran_ms : Int64) -> Bool {
+    let cs = match code {
+      Some(c) => c.to_string()
+      None => "null"
+    }
+    told.push(id + ":" + pgid.to_string() + ":" + cs + ":" + ran_ms.to_string())
+    true
+  }
+
+  // 1. While bundle == None: nothing is dropped, nothing is reported, and `followed_looked_ms` is NOT advanced.
+  let n0 = bridge.tick_followed_jobs_with(false, 5000L, 5000L, read_exit, leader_alive, tell_ok)
+  sh_t_assert(n0 == 0, "no exits reported while bundle == None")
+  sh_t_assert(told.length() == 0, "tell_exited not called while bundle == None")
+  sh_t_assert(bridge.followed_jobs.contains("job_w4_f1"), "followed_jobs entry preserved when bundle == None")
+  sh_t_assert(bridge.pending_job_exits.length() == 1, "pending_job_exits preserved when bundle == None")
+  sh_t_assert(bridge.followed_looked_ms == 0L, "followed_looked_ms not advanced while bundle == None")
+
+  // 2. Bundle present but tell_exited returns false (e.g. closed transport): still retained for retry.
+  let n_fail = bridge.tick_followed_jobs_with(
+    true,
+    5010L,
+    5010L,
+    read_exit,
+    leader_alive,
+    fn(_id : String, _pg : Int, _c : Option[Int], _r : Int64) -> Bool { false },
+  )
+  sh_t_assert(n_fail == 0, "failed tell_exited counts 0")
+  sh_t_assert(bridge.followed_jobs.contains("job_w4_f1"), "followed_jobs retained when tell_exited fails")
+  sh_t_assert(bridge.pending_job_exits.length() == 1, "pending_job_exits retained when tell_exited fails")
+
+  // 3. Once bundle is attached and tell_exited succeeds: both exits are reported accurately ONCE and cleared.
+  let n1 = bridge.tick_followed_jobs_with(true, 6010L, 6500L, read_exit, leader_alive, tell_ok)
+  sh_t_assert(n1 == 2, "both pending hosted exit and followed exit reported")
+  sh_t_assert(told.length() == 2, "two exits emitted")
+  sh_t_assert(told[0] == "job_w4_h1:5101:0:250", "hosted exit flushed first with exact args")
+  sh_t_assert(told[1] == "job_w4_f1:5100:1:5500", "followed exit reported with exact exit code and ran_ms")
+  sh_t_assert(!bridge.followed_jobs.contains("job_w4_f1"), "followed_jobs entry removed after report")
+  sh_t_assert(bridge.pending_job_exits.length() == 0, "pending_job_exits drained")
+
+  // 4. Subsequent tick does not double-report.
+  let n2 = bridge.tick_followed_jobs_with(true, 8000L, 8000L, read_exit, leader_alive, tell_ok)
+  sh_t_assert(n2 == 0 && told.length() == 2, "never double-reported")
+}
+
+test "Wave 4: reap_child_proc_with waits boundedly for graceful exit and escalates to SIGKILL on timeout" {
+  // Case A: Child exits gracefully within grace window -> NO kill_hard, handle closed after exit.
+  let mut now_a = 1000L
+  let mut alive_a = true
+  let mut kills_a = 0
+  let mut closed_a = false
+  let mut steps_a = 0
+  let escalated_a = reap_child_proc_with(
+    fn() -> Bool { alive_a },
+    fn() -> Unit {
+      kills_a = kills_a + 1
+      alive_a = false
+    },
+    fn() -> Unit { closed_a = true },
+    fn() -> Int64 { now_a },
+    fn(ms : Int64) -> Unit {
+      steps_a = steps_a + 1
+      now_a = now_a + ms
+      if steps_a >= 3 {
+        alive_a = false
+      }
+    },
+    800L,
+  )
+  sh_t_assert(!escalated_a && kills_a == 0, "graceful exit must not escalate to SIGKILL")
+  sh_t_assert(steps_a == 3 && closed_a, "waited 3 steps until dead then closed handle")
+
+  // Case B: Child ignores SIGTERM past grace window -> escalates to SIGKILL, confirms exit, closes handle.
+  let mut now_b = 2000L
+  let mut alive_b = true
+  let mut kills_b = 0
+  let mut post_kill_steps = 0
+  let mut closed_b = false
+  let escalated_b = reap_child_proc_with(
+    fn() -> Bool { alive_b },
+    fn() -> Unit { kills_b = kills_b + 1 },
+    fn() -> Unit { closed_b = true },
+    fn() -> Int64 { now_b },
+    fn(ms : Int64) -> Unit {
+      now_b = now_b + ms
+      if kills_b > 0 {
+        post_kill_steps = post_kill_steps + 1
+        if post_kill_steps >= 2 {
+          alive_b = false
+        }
+      }
+    },
+    100L,
+    kill_wait_ms=200L,
+    poll_step_ms=25L,
+  )
+  sh_t_assert(escalated_b && kills_b == 1, "hung child escalated to SIGKILL once")
+  sh_t_assert(!alive_b && post_kill_steps == 2 && closed_b, "confirmed exit after SIGKILL then closed handle")
+}

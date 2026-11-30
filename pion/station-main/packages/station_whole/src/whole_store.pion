@@ -1086,6 +1086,31 @@ pub fn WholeStore::flush_host_workload(self : WholeStore, up_to_ms : Int64) -> B
   false
 }
 
+/// Hydrate persisted active jobs from SQLite `jobs` into `JobManager` as passive catalog records
+/// without adopting/following/reconciling their process lifecycles. Used in whole mode where
+/// `station_sessions_host` (`#jobs`) is the sole job lifecycle owner.
+pub fn WholeStore::load_active_jobs(
+  self : WholeStore,
+  jobs : station_jobs::JobManager,
+) -> Result[Int, String] {
+  let st = match self.require_open() {
+    Ok(s) => s
+    Err(e) => return Err(e)
+  }
+  let running = match station_store::list_adoptable_jobs(st.db) {
+    Ok(rows) => rows
+    Err(e) => return Err("list_adoptable_jobs failed: " + e.message)
+  }
+  let mut count = 0
+  for i in 0..<running.length() {
+    let jrec = job_record_from_store(running[i])
+    if jobs.load_from_store(jrec) {
+      count = count + 1
+    }
+  }
+  Ok(count)
+}
+
 /// Adopt all running jobs persisted in SQLite `jobs` into `JobManager` on startup/restart.
 pub fn WholeStore::adopt_active_jobs(
   self : WholeStore,
