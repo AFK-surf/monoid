@@ -143,8 +143,10 @@ jobs:
       # the checkout's new mtimes: the replay's 170 tasks over main's last build, 0b0e29e8, 41381222307, 2026-11-02)
       - run: bash apps/mbui/scripts/moon-mtimes.sh
       # The build jobs reach the store only after moonc, so restore it while moonc runs.
-      # (ended 35 s before the job, main's 25 except replay's 35: a branch's queues its units after it, 25-30 s; main's
-      # only saves its caches and its test program, 135321359511, 2026-11-19)
+      # (ended 35 s before the job, main's 25 except replay's 35, release/*'s 25: a branch's queues its units after it,
+      # 25-30 s; main's saves its caches and its test program, 135321359511, 2026-11-19; release/* skips both
+      # queue-units and moon _build save, needing ~9 s for artifact upload + mbc-store save and leaving 5 s before the
+      # wait loop's JOB_END - 20 check.)
       - name: Start the build
         id: app-start
         if: env.GROUP == 'build' || env.GROUP == 'pkgs'
@@ -165,7 +167,7 @@ jobs:
           export PKGS_BUILD_ONLY=${{ env.GROUP == 'pkgs' && '1' || '' }}
           export REPLAY_BUILD_OUT=${{ env.PART == 'replay' && format('{0}/replay-test', runner.temp) || '' }}
           export SFAPP_SHARDS=${{ github.event_name == 'schedule' && 1 || 4 }} LINES_OUT=40
-          nohup bash -c 'set +e; bash scripts/with-timeout.sh @$((JOB_END - ${{ env.OWN == 'm-' && env.PART != 'replay' && 25 || 35 }})) bash apps/mbui/scripts/test.sh > "$RUNNER_TEMP/mbui-test.log" 2>&1; code=$?; printf "%s\n" "$code" > "$RUNNER_TEMP/app-status.tmp"; mv "$RUNNER_TEMP/app-status.tmp" "$RUNNER_TEMP/app-status"; exit "$code"' > "$RUNNER_TEMP/app-worker.log" 2>&1 < /dev/null &
+          nohup bash -c 'set +e; bash scripts/with-timeout.sh @$((JOB_END - ${{ ((env.OWN == 'm-' && env.PART != 'replay') || startsWith(github.ref, 'refs/heads/release/')) && 25 || 35 }})) bash apps/mbui/scripts/test.sh > "$RUNNER_TEMP/mbui-test.log" 2>&1; code=$?; printf "%s\n" "$code" > "$RUNNER_TEMP/app-status.tmp"; mv "$RUNNER_TEMP/app-status.tmp" "$RUNNER_TEMP/app-status"; exit "$code"' > "$RUNNER_TEMP/app-worker.log" 2>&1 < /dev/null &
           echo "$!" > "$RUNNER_TEMP/app-pid"
       # The units main's newest run kept, and on a branch its own last run's beside them (a store by content: the two
       # together, nothing of one replaces the other's). A branch's own alone, after it took main's newer commits in
@@ -285,7 +287,7 @@ jobs:
       # moon, mbc and clang went on writing the store as the cache's tar read it, and the save failed, `tar` exit 1, none
       # of the hundreds of units compiled kept, the next push as far behind: 43839505847, 2026-11-16. Cut before the job
       # is (JOB_END, scripts/with-timeout.sh, its 5 s for setting up the job taken off): 25 s on main's app build and
-      # 35 s on branches and main's replay build (the app's check runs in its own parallel `app-check` job); a run cut
+      # release/* builds, and 35 s on branches and main's replay build (the app's check runs in its own parallel `app-check` job); a run cut
       # so goes no further, the rates after it not begun. On a branch a run cut before its programs were all built keeps
       # none of its units (MBUI_BUILT_MARK, below): a build that needs more than one push's five minutes is made faster,
       # never finished by pushing or running it again (the owner: no CI needs a rerun to pass))
@@ -333,7 +335,7 @@ jobs:
           code=0
           for r in ${FPS:-default}; do
             if [ $r = default ]; then unset MBUI_TEST_FPS; else export MBUI_TEST_FPS=$r; echo "=== at $r frames a second"; fi
-            TIMES=1 MBC_REAL_CC=clang TARGETS=native PARTS=${{ env.PART }} APP_GROUP=${{ env.GROUP == 'build' && '1/4' || env.GROUP }} APP_BUILD_OUT=${{ env.GROUP == 'build' && env.PART == 'app' && format('{0}/app-test', runner.temp) || '' }} REALSIZE_BUILD_OUT=${{ env.GROUP == 'build' && env.PART == 'realsize' && format('{0}/realsize-test', runner.temp) || '' }} PAGES_TEST_BUILD_OUT=${{ env.GROUP == 'build' && env.PART == 'pages_test' && format('{0}/pages-test', runner.temp) || '' }} PKGS_BUILD_OUT=${{ env.GROUP == 'pkgs' && format('{0}/pkgs-test', runner.temp) || '' }} PKGS_BUILD_ONLY=${{ env.GROUP == 'pkgs' && '1' || '' }} REPLAY_BUILD_OUT=${{ env.GROUP == 'build' && env.PART == 'replay' && format('{0}/replay-test', runner.temp) || '' }} SFAPP_SHARDS=${{ github.event_name == 'schedule' && 1 || 4 }} LINES_OUT=40 bash scripts/with-timeout.sh @$((JOB_END - ${{ (env.GROUP == 'build' || env.GROUP == 'pkgs') && env.OWN != 'm-' && 35 || 25 }})) bash apps/mbui/scripts/test.sh 2>&1 | tee -a "$RUNNER_TEMP/mbui-test.log" || { s=$?; [ $s != 124 ] || exit 124; code=1; }
+            TIMES=1 MBC_REAL_CC=clang TARGETS=native PARTS=${{ env.PART }} APP_GROUP=${{ env.GROUP == 'build' && '1/4' || env.GROUP }} APP_BUILD_OUT=${{ env.GROUP == 'build' && env.PART == 'app' && format('{0}/app-test', runner.temp) || '' }} REALSIZE_BUILD_OUT=${{ env.GROUP == 'build' && env.PART == 'realsize' && format('{0}/realsize-test', runner.temp) || '' }} PAGES_TEST_BUILD_OUT=${{ env.GROUP == 'build' && env.PART == 'pages_test' && format('{0}/pages-test', runner.temp) || '' }} PKGS_BUILD_OUT=${{ env.GROUP == 'pkgs' && format('{0}/pkgs-test', runner.temp) || '' }} PKGS_BUILD_ONLY=${{ env.GROUP == 'pkgs' && '1' || '' }} REPLAY_BUILD_OUT=${{ env.GROUP == 'build' && env.PART == 'replay' && format('{0}/replay-test', runner.temp) || '' }} SFAPP_SHARDS=${{ github.event_name == 'schedule' && 1 || 4 }} LINES_OUT=40 bash scripts/with-timeout.sh @$((JOB_END - ${{ (env.GROUP == 'build' || env.GROUP == 'pkgs') && env.OWN != 'm-' && !startsWith(github.ref, 'refs/heads/release/') && 35 || 25 }})) bash apps/mbui/scripts/test.sh 2>&1 | tee -a "$RUNNER_TEMP/mbui-test.log" || { s=$?; [ $s != 124 ] || exit 124; code=1; }
           done
           exit $code
       - if: env.GROUP == 'build' && env.PART == 'app'
