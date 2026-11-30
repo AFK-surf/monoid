@@ -19,9 +19,15 @@ fn register_sfbase_test_icons() -> Int {
 
 let _sfbase_test_icons_registered : Int = register_sfbase_test_icons()
 
+fn check_sfbase_assets(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic(msg)
+  }
+}
+
 test "sfbase test icon registration provides sync and refill vector strokes" {
-  debug_assert(_sfbase_test_icons_registered == 3, "registered 3 test icons")
-  debug_assert(sf::icon_count() >= 3, "sf reports test icons registered")
+  check_sfbase_assets(_sfbase_test_icons_registered == 3, "registered 3 test icons")
+  check_sfbase_assets(sf::icon_count() >= 3, "sf reports test icons registered")
 }
 
 test "sfbase share_files caches non-empty payloads, invalidates on register, and skips negative cache" {
@@ -31,9 +37,9 @@ test "sfbase share_files caches non-empty payloads, invalidates on register, and
     calls.v = calls.v + 1
     []
   })
-  debug_assert(share_file_count() == 0, "empty share_files count is 0")
-  debug_assert(share_file_count() == 0, "empty share_files still 0")
-  debug_assert(calls.v == 2, "empty result is not cached")
+  check_sfbase_assets(share_file_count() == 0, "empty share_files count is 0")
+  check_sfbase_assets(share_file_count() == 0, "empty share_files still 0")
+  check_sfbase_assets(calls.v == 2, "empty result is not cached")
 
   // 2. Zero-byte payload entry must NOT be negative-cached
   calls.v = 0
@@ -41,9 +47,9 @@ test "sfbase share_files caches non-empty payloads, invalidates on register, and
     calls.v = calls.v + 1
     [("ok".to_bytes(), 400), ("".to_bytes(), 700)]
   })
-  debug_assert(share_file_count() == 2, "partial empty entry still returned")
-  debug_assert(share_file_count() == 2, "partial empty entry queried again")
-  debug_assert(calls.v == 2, "entry with 0-byte payload is not cached")
+  check_sfbase_assets(share_file_count() == 2, "partial empty entry still returned")
+  check_sfbase_assets(share_file_count() == 2, "partial empty entry queried again")
+  check_sfbase_assets(calls.v == 2, "entry with 0-byte payload is not cached")
 
   // 3. Valid non-empty payloads are cached after first call and invalidated on re-register
   calls.v = 0
@@ -51,17 +57,17 @@ test "sfbase share_files caches non-empty payloads, invalidates on register, and
     calls.v = calls.v + 1
     [("font-regular".to_bytes(), 400), ("font-bold".to_bytes(), 700)]
   })
-  debug_assert(share_file_count() == 2, "first read populates cache")
-  debug_assert(share_file_count() == 2, "second read hits cache")
-  debug_assert(calls.v == 1, "provider invoked exactly once when cached")
+  check_sfbase_assets(share_file_count() == 2, "first read populates cache")
+  check_sfbase_assets(share_file_count() == 2, "second read hits cache")
+  check_sfbase_assets(calls.v == 1, "provider invoked exactly once when cached")
 
   register_share_files(fn() {
     calls.v = calls.v + 1
     [("font-v2".to_bytes(), 500)]
   })
-  debug_assert(share_file_count() == 1, "re-registration invalidates cache")
-  debug_assert(share_file_count() == 1, "new payload is cached")
-  debug_assert(calls.v == 2, "provider invoked once after invalidation")
+  check_sfbase_assets(share_file_count() == 1, "re-registration invalidates cache")
+  check_sfbase_assets(share_file_count() == 1, "new payload is cached")
+  check_sfbase_assets(calls.v == 2, "provider invoked once after invalidation")
 
   // 4. Corrupt Inter gzip payload fails once and caches failure until re-registered
   let inter_calls = signals::ref_new(0)
@@ -69,13 +75,13 @@ test "sfbase share_files caches non-empty payloads, invalidates on register, and
     inter_calls.v = inter_calls.v + 1
     "not-valid-gzip".to_bytes()
   })
-  debug_assert(!has_inter_face(), "corrupt gzip returns false")
-  debug_assert(!has_inter_face(), "second check returns false without re-running provider")
-  debug_assert(inter_calls.v == 1, "corrupt Inter provider invoked once")
+  check_sfbase_assets(!has_inter_face(), "corrupt gzip returns false")
+  check_sfbase_assets(!has_inter_face(), "second check returns false without re-running provider")
+  check_sfbase_assets(inter_calls.v == 1, "corrupt Inter provider invoked once")
   register_inter_face(fn() {
     inter_calls.v = inter_calls.v + 1
     "".to_bytes()
   })
-  debug_assert(!has_inter_face(), "re-register clears failed flag")
-  debug_assert(inter_calls.v == 2, "re-register runs new provider")
+  check_sfbase_assets(!has_inter_face(), "re-register clears failed flag")
+  check_sfbase_assets(inter_calls.v == 2, "re-register runs new provider")
 }

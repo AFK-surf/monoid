@@ -166,6 +166,11 @@ REPORT_ARG=""
 if [ -n "${PILOT_REPORT_OUT:-}" ]; then
   REPORT_ARG="--report $PILOT_REPORT_OUT"
 fi
+MOON_BUILT_ARG=""
+if [ -n "${MOON_BUILT_DIR:-}" ] && [ -d "$MOON_BUILT_DIR" ]; then
+  MOON_BUILT_ARG="--moon-built-dir $MOON_BUILT_DIR"
+fi
+# shellcheck disable=SC2086
 python3 "$SCRIPT_DIR/oracle.py" \
   --moon-dir "$SCRIPT_DIR/moon_pilot" \
   --moon-extra-src "$CONTROLS_DIR/numbers.mbt" \
@@ -175,6 +180,7 @@ python3 "$SCRIPT_DIR/oracle.py" \
   --pion-dir "$PILOT_PKG" \
   --moon-bin "$MOON" \
   --pionc-bin "$PIONC" \
+  $MOON_BUILT_ARG \
   $REPORT_ARG
 
 echo "=== [3/4] Dual-Target Assets (sf_assets_native + sf_assets_web + wasm32 build) ==="

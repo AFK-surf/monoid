@@ -66,15 +66,24 @@ fi
 export MBT_COMPAT_DIR
 CONTROLS_DIR="$REPO_ROOT/libs/ui/src/controls"
 
-# Valid Pion sentinel file (must compile cleanly so failures are never caused by invalid sentinel syntax)
+# Enforce single invar pin ONCE up front so internal regen.sh calls skip redundant tree scans
+sh "$SCRIPT_DIR/check_single_invar_pin.sh"
+export SKIP_PIN_CHECK=1
+
+# Helper: create a valid Pion sentinel directory and verify it stays untouched after a failed publish
+make_sentinel_dir() {
+  mkdir -p "$1"
+  printf 'pub fn sentinel_keep() -> Int {\n  1\n}\n' > "$1/sentinel.pion"
+}
+
 SENTINEL_DIR="$WORK/publish_sentinel"
-mkdir -p "$SENTINEL_DIR"
-printf 'pub fn sentinel_keep() -> Int {\n  1\n}\n' > "$SENTINEL_DIR/sentinel.pion"
+make_sentinel_dir "$SENTINEL_DIR"
 SENTINEL_SHA="$(shasum -a 256 "$SENTINEL_DIR/sentinel.pion" | awk '{print $1}')"
 
 verify_sentinel_untouched() {
-  NOW_COUNT="$(ls -1 "$SENTINEL_DIR" | wc -l | tr -d ' ')"
-  NOW_SHA="$(shasum -a 256 "$SENTINEL_DIR/sentinel.pion" | awk '{print $1}')"
+  DIR_TO_CHK="$2"
+  NOW_COUNT="$(ls -1 "$DIR_TO_CHK" | wc -l | tr -d ' ')"
+  NOW_SHA="$(shasum -a 256 "$DIR_TO_CHK/sentinel.pion" | awk '{print $1}')"
   if [ "$NOW_COUNT" -ne 1 ] || [ "$NOW_SHA" != "$SENTINEL_SHA" ]; then
     echo "FAIL: --mode publish polluted --out ($1): count=$NOW_COUNT sha=$NOW_SHA" >&2
     exit 1
@@ -121,6 +130,9 @@ echo "[neg-gate] positive control 1 OK (sentinel publish + baseline --check rc=0
 #     (a1) drop unit tag on offset param -> exact MBT2PION_UNTAGGED_UNIT & sentinel untouched
 #     (a2) tamper target_name of an ACTUALLY CALLED symbol -> --check fails on code diff
 # =============================================================================
+run_gate_a() {
+SENTINEL_A="$WORK/publish_sentinel_a"
+make_sentinel_dir "$SENTINEL_A"
 BAD_UNIT_MAP="$WORK/bad_unit_api_map.json"
 TAMPER_SIG_MAP="$WORK/tamper_sig_api_map.json"
 A2_SRC="$WORK/a2_src"
@@ -183,7 +195,7 @@ PY
 
 if sh "$SCRIPT_DIR/regen.sh" \
   --src "$BASE_SRC" \
-  --out "$SENTINEL_DIR" \
+  --out "$SENTINEL_A" \
   --target native \
   --mode publish \
   --api-map "$BAD_UNIT_MAP" \
@@ -198,7 +210,7 @@ grep -Eq '"code"[[:space:]]*:[[:space:]]*"MBT2PION_UNTAGGED_UNIT"' "$WORK/neg_a1
   cat "$WORK/neg_a1_report.json" >&2
   exit 1
 }
-verify_sentinel_untouched "gate (a1)"
+verify_sentinel_untouched "gate (a1)" "$SENTINEL_A"
 
 if sh "$SCRIPT_DIR/regen.sh" \
   --src "$A2_SRC" \
@@ -218,10 +230,14 @@ grep -q "mismatch in call_mapped.pion" "$WORK/neg_a2.log" || {
   exit 1
 }
 echo "[neg-gate] PASS (a): MBT2PION_UNTAGGED_UNIT + tampered called symbol both rejected (--out untouched)"
+}
 
 # =============================================================================
 # (b) Mutate upstream function body anchored by declaration-granularity overlay
 # =============================================================================
+run_gate_b() {
+SENTINEL_B="$WORK/publish_sentinel_b"
+make_sentinel_dir "$SENTINEL_B"
 OV_SRC="$WORK/ov_src"
 OV_DIR="$WORK/ov_dir"
 OV_OUT_OK="$WORK/ov_out_ok"
@@ -302,7 +318,7 @@ PY
 
 if sh "$SCRIPT_DIR/regen.sh" \
   --src "$OV_SRC" \
-  --out "$SENTINEL_DIR" \
+  --out "$SENTINEL_B" \
   --target native \
   --mode publish \
   --overlay-dir "$OV_DIR" \
@@ -317,12 +333,14 @@ grep -q "MBT2PION_OVERLAY_STALE_SOURCE" "$WORK/ov_mut_report.json" || {
   cat "$WORK/ov_mut_report.json" >&2
   exit 1
 }
-verify_sentinel_untouched "gate (b)"
+verify_sentinel_untouched "gate (b)" "$SENTINEL_B"
 echo "[neg-gate] PASS (b): overlay valid hit rc=0 + mutated body rejected (MBT2PION_OVERLAY_STALE_SOURCE, --out untouched)"
+}
 
 # =============================================================================
 # (c) Toggle platform branch (`native` vs `wasm32`) with REAL code-body diff
 # =============================================================================
+run_gate_c() {
 PLAT_SRC="$WORK/plat_src"
 PLAT_NAT="$WORK/plat_nat"
 PLAT_WASM="$WORK/plat_wasm"
@@ -368,6 +386,14 @@ if sh "$SCRIPT_DIR/regen.sh" \
   exit 1
 fi
 echo "[neg-gate] PASS (c): platform branch toggle (native vs wasm32) verified real code diff & rejected by --check"
+}
+
+run_gate_a >"$WORK/gate_a.out" 2>&1 &
+PID_A=$!
+run_gate_b >"$WORK/gate_b.out" 2>&1 &
+PID_B=$!
+run_gate_c >"$WORK/gate_c.out" 2>&1 &
+PID_C=$!
 
 # =============================================================================
 # (d) Differential Oracle: Positive baseline MUST exit 0, then (d1)/(d2)/(d3) MUST exit 1!
@@ -418,11 +444,14 @@ ui = { workspace = true }
 EOF
 }
 
-# Pre-build moon_pilot ONCE for the 4 differential oracle invocations (pos + d1/d2/d3)
-MOON_BUILT="$WORK/moon_built"
-python3 - "$SCRIPT_DIR/pilot/moon_pilot" "$REPO_ROOT/libs/ui/src" "$MOON_BUILT" \
-  "$CONTROLS_DIR/numbers.mbt" "$CONTROLS_DIR/marked.mbt" "$CONTROLS_DIR/tokens_data.mbt" \
-  "$SCRIPT_DIR/pilot/mbt_transpile_src/pilot_core.mbt" << 'PY'
+# Pre-build moon_pilot ONCE for the 4 differential oracle invocations (or reuse MOON_BUILT_DIR)
+if [ -n "${MOON_BUILT_DIR:-}" ] && [ -d "$MOON_BUILT_DIR" ]; then
+  MOON_BUILT="$MOON_BUILT_DIR"
+else
+  MOON_BUILT="$WORK/moon_built"
+  python3 - "$SCRIPT_DIR/pilot/moon_pilot" "$REPO_ROOT/libs/ui/src" "$MOON_BUILT" \
+    "$CONTROLS_DIR/numbers.mbt" "$CONTROLS_DIR/marked.mbt" "$CONTROLS_DIR/tokens_data.mbt" \
+    "$SCRIPT_DIR/pilot/mbt_transpile_src/pilot_core.mbt" << 'PY'
 import os, shutil, sys
 moon_dir, libs_ui_src, out_dir = sys.argv[1], sys.argv[2], sys.argv[3]
 extras = sys.argv[4:]
@@ -432,7 +461,8 @@ for dep in ("halt","dmath","zip","codec","signals","pixels","paint","text","flex
 for extra in extras:
     shutil.copy2(extra, os.path.join(out_dir, "src", "controls", os.path.basename(extra)))
 PY
-(cd "$MOON_BUILT" && "$MOON" build --target wasm-gc >/dev/null)
+  (cd "$MOON_BUILT" && "$MOON" build --target wasm-gc >/dev/null)
+fi
 
 run_oracle_cmd() {
   PION_DIR="$1"
@@ -557,5 +587,15 @@ EOF
   fi
 done
 echo "[neg-gate] PASS (e): check_single_invar_pin.sh rejected all 4 invar URL variants (no .git, lowercase, ssh://, git@)"
+
+RC_A=0; RC_B=0; RC_C=0
+wait "$PID_A" || RC_A=$?
+wait "$PID_B" || RC_B=$?
+wait "$PID_C" || RC_C=$?
+cat "$WORK/gate_a.out" "$WORK/gate_b.out" "$WORK/gate_c.out"
+if [ "$RC_A" -ne 0 ] || [ "$RC_B" -ne 0 ] || [ "$RC_C" -ne 0 ]; then
+  echo "FAIL: parallel negative gate failed (a=$RC_A b=$RC_B c=$RC_C)" >&2
+  exit 1
+fi
 
 echo "=== ALL 5 NEGATIVE MUTATION CI GATES + 2 POSITIVE CONTROLS PASSED ==="

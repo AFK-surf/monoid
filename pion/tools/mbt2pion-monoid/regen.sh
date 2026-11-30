@@ -96,8 +96,10 @@ $2"
   esac
 done
 
-# 1. Always enforce single repo-wide invar pin
-sh "$SCRIPT_DIR/check_single_invar_pin.sh"
+# 1. Always enforce single repo-wide invar pin (unless already checked by caller)
+if [ "${SKIP_PIN_CHECK:-0}" != "1" ]; then
+  sh "$SCRIPT_DIR/check_single_invar_pin.sh"
+fi
 
 # 2. Optional asset regeneration (or pure read-only verification when --check is set)
 if [ "$RUN_ASSETS" -eq 1 ]; then
@@ -143,7 +145,7 @@ MANIFEST="$SCRIPT_DIR/manifest.toml"
 M2P_COMMIT="$(sed -n 's/^mbt2pion_commit *= *"\([^"]*\)".*/\1/p' "$MANIFEST" | head -n 1)"
 TC_LOCK="$(sed -n 's/^toolchain_lock *= *"\([^"]*\)".*/\1/p' "$MANIFEST" | head -n 1)"
 SRC_COMMIT="$(sed -n 's/^monoid_source_commit *= *"\([^"]*\)".*/\1/p' "$MANIFEST" | head -n 1)"
-M2P_COMMIT="${M2P_COMMIT:-1267d0a8269413bef5ec5b205246d12476296c16}"
+M2P_COMMIT="${M2P_COMMIT:-5804ee67bfbb76b0d4530c2c387bb4cf7f504fce}"
 TC_LOCK="${TC_LOCK:-unpinned}"
 SRC_COMMIT="${SRC_COMMIT:-working-tree}"
 

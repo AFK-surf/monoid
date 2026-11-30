@@ -78,6 +78,7 @@ jobs:
           SKIP_PIN_CHECK=1 sh pion/tools/mbt2pion-monoid/regen_app.sh --check-inputs --warn-upstream-drift
           ! grep -rn "Glass::liquid" pion/app/packages/
           ! grep -rn "pion_mbc_test_" pion/app/packages/core/
+          ! grep -rn "debug_assert(" pion/app/ pion/ui/
           grep -q '"src/platform_native.pion" = \["native"\]' pion/app/packages/sfreplay/pion.toml
           ! grep -rn 'extern "C"' pion/app/packages/sfreplay/src/platform_wasm.pion
           printf '#include "pion_core_engine.h"\n' | cc -std=c11 -Wall -Wextra -Werror -fsyntax-only -Iapps/mbui/src/host -Ipion/app/packages/core/native -x c -
@@ -127,9 +128,7 @@ jobs:
             git -C "$PION_SRC" remote add origin https://github.com/AFK-surf/pion.git
             git -C "$PION_SRC" fetch --depth 1 origin "${{ steps.pin.outputs.pion_sha }}"
             git -C "$PION_SRC" checkout -q FETCH_HEAD
-            (cd "$PION_SRC" && sh scripts/build-release.sh)
-            cp "$PION_SRC/out/pionc_release" "$PION_SRC/out/pionc2"
-            (cd "$PION_SRC" && sh scripts/install.sh --prefix "$PREFIX" --no-bootstrap)
+            sh pion/tools/mbt2pion-monoid/ci_build_pion_toolchain.sh "$PION_SRC" "$PREFIX"
             rm -rf "$PION_SRC"
           fi
 
@@ -181,8 +180,8 @@ jobs:
           cat "$RUNNER_TEMP/check_ui.json"
           cat "$RUNNER_TEMP/check_app.json"
           test "$RC_FMT" -eq 0 && test "$RC_CHK_UI" -eq 0 && test "$RC_CHK_APP" -eq 0
-          "$PIONC" test --json pion/app
-          "$PIONC" test --json pion/ui > "$RUNNER_TEMP/test_ui.json" &
+          "$PIONC" test --release --json pion/app
+          "$PIONC" test --release --json pion/ui > "$RUNNER_TEMP/test_ui.json" &
           PID_TEST_UI=$!
           "$PIONC" build --target wasm32 pion/ui -o "$RUNNER_TEMP/pion_ui.wasm" &
           PID_WASM_UI=$!
@@ -264,14 +263,7 @@ jobs:
             git -C "$PION_SRC" remote add origin https://github.com/AFK-surf/pion.git
             git -C "$PION_SRC" fetch --depth 1 origin "${{ steps.pin.outputs.pion_sha }}"
             git -C "$PION_SRC" checkout -q FETCH_HEAD
-            if [ ! -x "$PREFIX/bin/pionc" ]; then
-              (cd "$PION_SRC" && sh scripts/build-release.sh)
-              cp "$PION_SRC/out/pionc_release" "$PION_SRC/out/pionc2"
-              (cd "$PION_SRC" && sh scripts/install.sh --prefix "$PREFIX" --no-bootstrap)
-            fi
-            if [ ! -x "$PREFIX/bin/mbt2pion" ]; then
-              "$PREFIX/bin/pionc" build --release "$PION_SRC/tools/mbt2pion_cli" -o "$PREFIX/bin/mbt2pion"
-            fi
+            sh pion/tools/mbt2pion-monoid/ci_build_pion_toolchain.sh "$PION_SRC" "$PREFIX" --with-mbt2pion
             rm -rf "$PION_SRC"
           fi
 
@@ -315,6 +307,21 @@ jobs:
 
       - name: Run 5 negative mutation CI gates & 19-case 3-engine vertical pilot
         run: |
+          MOON_BUILT_DIR="$RUNNER_TEMP/moon_pilot_built"
+          python3 - pion/tools/mbt2pion-monoid/pilot/moon_pilot libs/ui/src "$MOON_BUILT_DIR" \
+            libs/ui/src/controls/numbers.mbt libs/ui/src/controls/marked.mbt libs/ui/src/controls/tokens_data.mbt \
+            pion/tools/mbt2pion-monoid/pilot/mbt_transpile_src/pilot_core.mbt << 'PY'
+          import os, shutil, sys
+          moon_dir, libs_ui_src, out_dir = sys.argv[1], sys.argv[2], sys.argv[3]
+          extras = sys.argv[4:]
+          shutil.copytree(moon_dir, out_dir)
+          for dep in ("halt","dmath","zip","codec","signals","pixels","paint","text","flex","effect","damage","hostapi","view","ui"):
+              shutil.copytree(os.path.join(libs_ui_src, dep), os.path.join(out_dir, "src", dep), ignore=shutil.ignore_patterns("*_test.mbt","*_wbtest.mbt"))
+          for extra in extras:
+              shutil.copy2(extra, os.path.join(out_dir, "src", "controls", os.path.basename(extra)))
+          PY
+          (cd "$MOON_BUILT_DIR" && moon build --target wasm-gc >/dev/null)
+          export MOON_BUILT_DIR
           sh pion/tools/mbt2pion-monoid/test_negative_gates.sh > "$RUNNER_TEMP/neg_gates.log" 2>&1 &
           PID_NEG=$!
           sh pion/tools/mbt2pion-monoid/pilot/run_pilot.sh > "$RUNNER_TEMP/pilot.log" 2>&1 &
