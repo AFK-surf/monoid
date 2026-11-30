@@ -1050,7 +1050,16 @@ pub fn wire_whole_core_runtime_hooks(
           _ => ()
         }
       }
-      let job = accounts_logins.start(id, rt, home_dir, email_opt, ctx.sep, host_shim::now_ms(), host_shim::wall_ms(), ops_lang)
+      // A Kiro account signs in again the way it is signed in, as noted in its home (another way is another account).
+      let kiro : Option[String] = if rt == "kiro" {
+        match station_sys::read_file_strict_capped(nodepath::join(ctx.sep, [home_dir, "kiro", "account.json"]), 65536L) {
+          Ok(b) => Some(station_whole::kiro_noted_method(b.to_string()))
+          Err(_) => Some("builder-id")
+        }
+      } else {
+        None
+      }
+      let job = accounts_logins.start(id, rt, home_dir, email_opt, ctx.sep, host_shim::now_ms(), host_shim::wall_ms(), ops_lang, kiro=kiro)
       core.api.events.overview_changed("profiles")
       return Ok(base_codec::json_obj([("job", job.to_json(viewer.manages_station()))]))
     }

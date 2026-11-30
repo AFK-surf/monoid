@@ -2,13 +2,17 @@
 // temp homes.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { chmodSync, mkdirSync, readlinkSync, lstatSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, lstatSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { claudeCodeOf, deviceCode, LoginManager, type LoginState, stripAnsi, VERIFY_WAIT_MS } from "../src/accounts/login.ts";
+import { claudeCodeOf, deviceCode, kiroChose, kiroLinked, type LoginJob, LoginManager, type LoginState, parse, stripAnsi, VERIFY_WAIT_MS } from "../src/accounts/login.ts";
+import { Accounts } from "../src/accounts/index.ts";
+import { kiroAccountFile, kiroData, kiroMethodNoted, kiroMethodOf, kiroNotedIn, kiroWhoami, noteKiroAccount } from "../src/agents/kiro.ts";
+import { ConfigFile } from "../src/ops/config.ts";
+import { Store } from "../src/store/store.ts";
 import { MachineLogins } from "../src/accounts/machine.ts";
 import { linkCodexAuthSoon } from "../src/agents/machine-logins.ts";
-import { approval, exe, fakeBrowser, fakeLogin, idToken, machine, sameAs, script, temp, upon } from "./accounts-fakes.ts";
-import { WINDOWS } from "../src/platform/index.ts";
+import { approval, exe, fakeBrowser, fakeKiro, fakeLogin, idToken, machine, sameAs, script, temp, upon } from "./accounts-fakes.ts";
+import { platform, WINDOWS } from "../src/platform/index.ts";
 import { tr } from "../src/ops/i18n.ts";
 import { testClock } from "./hub-fakes.ts";
 
@@ -315,5 +319,216 @@ test("an unexecutable claude stub does not crash MachineLogins or LoginManager",
     }
   } finally {
     process.off("unhandledRejection", onUnhandled);
+  }
+});
+
+const KIRO_GOOGLE = "https://app.kiro.dev/account/device?user_code=ABCD-EFGH&login_provider=Google";
+const KIRO_GITHUB = "https://app.kiro.dev/account/device?user_code=ABCD-EFGH&login_provider=GitHub";
+const KIRO_BUILDER = "https://view.awsapps.com/start/#/device?user_code=ABCD-EFGH";
+const NO_TERMINAL = WINDOWS && "no terminal to sign in in";
+
+/// A Kiro sign-in's files in a profile's home: its data directory's listing, and what its database says.
+const kiroFiles = (home: string) => {
+  const dir = join(kiroData(home), "kiro-cli");
+  return { dir, names: () => readdirSync(dir).sort(), db: () => readFileSync(join(dir, "data.sqlite3"), "utf8") };
+};
+
+test("a Kiro sign-in answers the command's menu with the way asked for (Builder ID with none), and relays that way's link and code", { skip: NO_TERMINAL }, async () => {
+  const dir = temp("kiro");
+  const approved = approval(dir);
+  script(join(dir, "kiro-cli"), fakeKiro(approved.path));
+  const logins = new LoginManager(dir, { claude: "claude", codex: "codex", kiro: exe(join(dir, "kiro-cli")) });
+  const wait = (profile: string, state: LoginState) =>
+    upon((wake) => logins.changes(wake), () => (logins.get(profile)?.state === state ? logins.get(profile) : undefined), `${profile} ${state}`);
+  try {
+    for (const [kiro, url, took] of [[undefined, KIRO_BUILDER, "Builder ID"], ["builder-id", KIRO_BUILDER, "Builder ID"], ["google", KIRO_GOOGLE, "Google"], ["github", KIRO_GITHUB, "GitHub"]] as const) {
+      const id = `k-${kiro}`;
+      const home = join(dir, "homes", id);
+      await logins.start({ id, runtime: "kiro", home, ...(kiro !== undefined ? { kiro } : {}) }, "en");
+      const job = await wait(id, "needs_approval");
+      assert.deepEqual([job.url, job.userCode], [url, "ABCD-EFGH"]);
+      await approved.approve();
+      await wait(id, "done");
+      assert.equal(kiroFiles(home).db(), `signed in with ${took}`);
+    }
+  } finally {
+    await logins.close();
+  }
+});
+
+test("a Kiro profile signed in already signs in again: its sign-in is set aside for the command, removed once the new one is done, and put back when the sign-in is given up", { skip: NO_TERMINAL }, async () => {
+  const dir = temp("kiro-again");
+  const approved = approval(dir);
+  script(join(dir, "kiro-cli"), fakeKiro(approved.path));
+  const home = join(dir, "homes", "k");
+  const files = kiroFiles(home);
+  mkdirSync(files.dir, { recursive: true });
+  const before = () => {
+    writeFileSync(join(files.dir, "data.sqlite3"), "signed in before");
+    writeFileSync(join(files.dir, "data.sqlite3-wal"), "its log");
+  };
+  const manager = () => {
+    const logins = new LoginManager(dir, { claude: "claude", codex: "codex", kiro: exe(join(dir, "kiro-cli")) });
+    const wait = (state: LoginState) => upon((wake) => logins.changes(wake), () => (logins.get("k")?.state === state ? logins.get("k") : undefined), `k ${state}`);
+    return { logins, wait };
+  };
+  // Given up: what was there is back, whole, and nothing of the sign-in given up is left. (The stand-in, as the real
+  // command, only says it is signed in where its database is in place: getting to its link shows it was set aside.)
+  before();
+  let m = manager();
+  try {
+    await m.logins.start({ id: "k", runtime: "kiro", home, kiro: "google" }, "en");
+    await m.wait("needs_approval");
+    assert.deepEqual(files.names(), ["data.sqlite3-wal.before-sign-in", "data.sqlite3.before-sign-in"]);
+    m.logins.cancel("k");
+  } finally {
+    await m.logins.close();
+  }
+  assert.deepEqual([files.names(), files.db()], [["data.sqlite3", "data.sqlite3-wal"], "signed in before"]);
+  // Done: the new sign-in in its place, the one set aside gone.
+  m = manager();
+  try {
+    await m.logins.start({ id: "k", runtime: "kiro", home, kiro: "google" }, "en");
+    await m.wait("needs_approval");
+    await approved.approve();
+    await m.wait("done");
+  } finally {
+    await m.logins.close();
+  }
+  assert.deepEqual([files.names(), files.db()], [["data.sqlite3"], "signed in with Google"]);
+  // One the station ended under (still set aside, a half-made database in its place) is put back before the next.
+  writeFileSync(join(files.dir, "data.sqlite3.before-sign-in"), "signed in before");
+  writeFileSync(join(files.dir, "data.sqlite3"), "");
+  m = manager();
+  try {
+    await m.logins.start({ id: "k", runtime: "kiro", home, kiro: "google" }, "en");
+    await m.wait("needs_approval");
+    m.logins.cancel("k");
+  } finally {
+    await m.logins.close();
+  }
+  assert.deepEqual([files.names(), files.db()], [["data.sqlite3"], "signed in before"]);
+});
+
+test("a Kiro sign-in that would sign in another way than asked for fails saying so, its link never shown; so does one the command says is signed in already, and one with no terminal", { skip: NO_TERMINAL }, async () => {
+  const dir = temp("kiro-wrong");
+  const approved = approval(dir);
+  const home = join(dir, "homes", "k");
+  const files = kiroFiles(home);
+  const failed = async (stand: string, kiro: "google" | "github" | "builder-id") => {
+    script(join(dir, "kiro-cli"), stand);
+    const logins = new LoginManager(dir, { claude: "claude", codex: "codex", kiro: exe(join(dir, "kiro-cli")) });
+    const seen: (string | null)[] = [];
+    logins.changes(() => seen.push(logins.get("k")?.url ?? null));
+    try {
+      await logins.start({ id: "k", runtime: "kiro", home, kiro }, "en");
+      const job = await upon((wake) => logins.changes(wake), () => (logins.get("k")?.state === "failed" ? logins.get("k") : undefined), "k failed");
+      assert.deepEqual(seen.filter((u) => u !== null), [], "no link shown");
+      return job.error;
+    } finally {
+      await logins.close();
+    }
+  };
+  // It says it took another way than the keys asked for.
+  assert.equal(await failed(fakeKiro(approved.path, { takes: "Builder ID" }), "google"), tr("en", "station.login.kiroWrongMethod", { asked: "Google", took: "AWS Builder ID" }));
+  assert.equal(await failed(fakeKiro(approved.path, { takes: "Your Organization" }), "github"), tr("en", "station.login.kiroWrongMethod", { asked: "GitHub", took: "?" }));
+  // It asks nothing and goes to AWS Builder ID (as with no terminal): right for Builder ID alone.
+  assert.equal(await failed(fakeKiro(approved.path, { menu: false }), "google"), tr("en", "station.login.kiroWrongMethod", { asked: "Google", took: "AWS Builder ID" }));
+  // A sign-in that could not be set aside (a directory in its place here): the command says it is signed in.
+  mkdirSync(join(files.dir, "data.sqlite3", "x"), { recursive: true });
+  mkdirSync(join(files.dir, "data.sqlite3.before-sign-in", "x"), { recursive: true });
+  assert.equal(await failed(fakeKiro(approved.path), "google"), tr("en", "station.login.kiroAlreadySignedIn"));
+  // No terminal: it would ask nothing, so it is not started.
+  const terminal = platform.terminalSoon;
+  platform.terminalSoon = async () => null;
+  const logins = new LoginManager(dir, { claude: "claude", codex: "codex", kiro: exe(join(dir, "kiro-cli")) });
+  try {
+    const job = await logins.start({ id: "nt", runtime: "kiro", home: join(dir, "homes", "nt"), kiro: "google" }, "en");
+    assert.deepEqual([job.state, job.error], ["failed", tr("en", "station.login.kiroNoTerminal")]);
+  } finally {
+    platform.terminalSoon = terminal;
+    await logins.close();
+  }
+});
+
+test("Kiro's words are read: the way it took, its link by the way asked for, the way an account is signed in", async () => {
+  const job = (): LoginJob => ({ profile: "k", runtime: "kiro", state: "starting", url: null, userCode: null, error: null, startedAt: 0, expiresAt: 0 });
+  const google = `✔ Select login method · Use with Google\n\nTo sign in with Google, visit:\n  ${KIRO_GOOGLE}\n\nAnd confirm the code: ABCD-EFGH\n\nWaiting for authorization...\n`;
+  const builder = `Confirm the following code in the browser\nCode: ABCD-EFGH\n\nOpen this URL: ${KIRO_BUILDER}\n`;
+  const read = (output: string, kiro?: "google" | "github" | "builder-id") => {
+    const j = job();
+    return parse(j, output, kiro) ? [j.state, j.url, j.userCode] : null;
+  };
+  assert.deepEqual(read(google, "google"), ["needs_approval", KIRO_GOOGLE, "ABCD-EFGH"]);
+  assert.equal(read(google, "github"), null);
+  assert.equal(read(google, "builder-id"), null);
+  assert.equal(read(google), null, "with no way given, Builder ID's alone");
+  assert.deepEqual(read(builder), ["needs_approval", KIRO_BUILDER, "ABCD-EFGH"]);
+  assert.deepEqual(read(builder, "builder-id"), ["needs_approval", KIRO_BUILDER, "ABCD-EFGH"]);
+  assert.equal(read(builder, "google"), null);
+  assert.deepEqual(read(google.replaceAll("Google", "GitHub"), "github"), ["needs_approval", KIRO_GITHUB, "ABCD-EFGH"]);
+  // The way it took: its confirmation line, whole; the menu itself says nothing of it.
+  const menu = "? Select login method ›\n❯ Use with Builder ID\n  Use with Google\n  Use with GitHub\n  Use with Your Organization\n";
+  assert.equal(kiroChose(menu), null);
+  assert.equal(kiroChose(`${menu}✔ Select login method · Use with G`), null, "a line still coming");
+  assert.deepEqual([google, google.replaceAll("Google", "GitHub"), "✔ Select login method · Use with Builder ID\n", "✔ Select login method · Use with Your Organization\n"].map(kiroChose), ["google", "github", "builder-id", "other"]);
+  // The way its link is for: read once whole.
+  assert.deepEqual([kiroLinked(google), kiroLinked(builder), kiroLinked("visit:\n  https://app.kiro.dev/account/device?user_code=ABCD-EFGH&login_provider=Goo"), kiroLinked("nothing")], ["google", "builder-id", null, null]);
+  assert.equal(kiroLinked("https://app.kiro.dev/account/device?user_code=ABCD-EFGH&login_provider=Okta\n"), "other");
+  // `kiro-cli whoami --format json`: the account's type says the way.
+  assert.deepEqual(kiroWhoami('{"accountType":"SocialGoogle","email":"a@b.co"}'), { loggedIn: true, email: "a@b.co", method: "google" });
+  assert.deepEqual(kiroWhoami('{"accountType":"BuilderId","email":"a@b.co"}'), { loggedIn: true, email: "a@b.co", method: "builder-id" });
+  assert.deepEqual(kiroWhoami('{"account":null}'), { loggedIn: false, email: null, method: null });
+  assert.deepEqual(["SocialGithub", "SocialGitHub", "IamIdentityCenter", undefined].map(kiroMethodOf), ["github", "github", null, null]);
+  // Noted in the profile's home beside whose account it is; signing in again reads it (Builder ID where none is).
+  const home = temp("kiro-noted");
+  assert.equal(await kiroMethodNoted(home), "builder-id");
+  await noteKiroAccount(home, { email: "a@b.co" });
+  assert.equal(await kiroMethodNoted(home), "builder-id", "one noted before the way was");
+  await noteKiroAccount(home, { method: "google" });
+  assert.deepEqual(kiroNotedIn(readFileSync(kiroAccountFile(home), "utf8")), { email: "a@b.co", method: "google" });
+  assert.equal(await kiroMethodNoted(home), "google");
+});
+
+test("a Kiro account through the accounts: `login.new`'s access says the way, the profile made notes it, and it signs in again the same way", { skip: NO_TERMINAL }, async () => {
+  const dir = temp("kiro-accounts");
+  const approved = approval(dir);
+  script(join(dir, "kiro-cli"), fakeKiro(approved.path));
+  const store = Store.open(":memory:", null);
+  const config = new ConfigFile(dir);
+  const accounts = new Accounts({
+    data: dir,
+    store,
+    config,
+    machine: null,
+    checkOnStart: false,
+    loginCommands: { claude: "claude", codex: "codex", kiro: exe(join(dir, "kiro-cli")) },
+    check: async () => ({ state: "ok", detail: "ok", models: null, checkedAt: 0 }),
+    quota: async () => ({ state: "ok", windows: [], detail: null, checkedAt: 0 }),
+  });
+  const viewer = { email: "owner@example.com" } as never;
+  const wait = <T>(f: () => T | undefined | false, what: string) => upon((wake) => accounts.logins.changes(wake), f, what);
+  accounts.start();
+  try {
+    const { id } = await accounts.newLogin({ runtime: "kiro", access: "kiro-google" }, viewer, "en");
+    assert.equal((await wait(() => (accounts.logins.get(id)?.state === "needs_approval" ? accounts.logins.get(id)! : undefined), "its link")).url, KIRO_GOOGLE);
+    const made = upon((wake) => config.listen(wake), () => (config.raw().profiles ?? [])[0], "the profile made");
+    await approved.approve();
+    const profile = await made;
+    assert.deepEqual([profile.runtime, profile.access], ["kiro", { kind: "subscription" }]);
+    const home = join(dir, profile.home);
+    assert.equal(await kiroMethodNoted(home), "google");
+    // Signed in again: Google's way without being told, over the sign-in there.
+    await accounts.startLogin(profile.id, viewer, "en");
+    assert.equal((await wait(() => (accounts.logins.get(profile.id)?.state === "needs_approval" ? accounts.logins.get(profile.id)! : undefined), "its link again")).url, KIRO_GOOGLE);
+    assert.equal(existsSync(join(kiroFiles(home).dir, "data.sqlite3.before-sign-in")), true);
+    accounts.logins.cancel(profile.id);
+    // A core from before the choice names the runtime alone: AWS Builder ID, as then.
+    const old = await accounts.newLogin({ runtime: "kiro" }, viewer, "en");
+    assert.equal((await wait(() => (accounts.logins.get(old.id)?.state === "needs_approval" ? accounts.logins.get(old.id)! : undefined), "Builder ID's link")).url, KIRO_BUILDER);
+    await accounts.dropLogin(old.id);
+  } finally {
+    await accounts.close();
+    store.close();
   }
 });

@@ -111,7 +111,7 @@ fn new_profile_flow_node(
   }
   let sign = fn() { field(d(), "signIn") }
   let install = fn() { field(d(), "install") }
-  let plan = fn() { step() == "connect" && (text(d(), "method") == "plan" || text(d(), "method") == "enterprise" || text(d(), "method") == "colab") }
+  let plan = fn() { step() == "connect" && signs_in(text(d(), "method")) }
   let planning = fn() { plan() && !(install() is Some(Object(_))) && sign() is Some(Object(_)) }
   // a plan's sign-in starts as its step comes; left unfinished, let go as it goes
   v.reacts(planning, fn(on) {
@@ -378,6 +378,13 @@ fn providers_sample_node(b : @view.View) -> Unit {
 }
 
 ///|
+/// Whether a way to connect (the core's method id) is a sign-in, as against a key: a plan, Google's company plan and
+/// Colab, and each way a Kiro account is signed in to (`kiro-google`, `kiro-github`, `kiro-builder-id`).
+fn signs_in(way : String) -> Bool {
+  way == "plan" || way == "enterprise" || way == "colab" || way.has_prefix("kiro-")
+}
+
+///|
 /// The ways to connect a vendor that has more than one (methods: a plan, Google's company plan too, a key) in node `b`,
 /// as the core says them (`d`'s choices): each its title and what it is (ways_node), a plan's by the subscription's
 /// mark, a key's by the provider's.
@@ -393,7 +400,7 @@ fn new_profile_methods_node(b : @view.View, d : () -> Json?, choose : (String) -
           return ("", "service", "colab")
         }
         let t = tile()
-        let kind = if (id == "plan" || id == "enterprise") && text(t, "kind") != "opencode-go" && text(t, "id") != "moonshotai" {
+        let kind = if id != "colab" && signs_in(id) && text(t, "kind") != "opencode-go" && text(t, "id") != "moonshotai" {
           "subscription"
         } else {
           match text(t, "kind") {

@@ -350,7 +350,7 @@ fn WholeDaemonRuntime::on_sys_event(self : WholeDaemonRuntime, ctx : DaemonCtx, 
         return
       }
       if station_whole::is_accounts_live_event_id(ev_id) {
-        let (handled, changed) = st.accounts_logins.handle_sys_event(ev_id, sev)
+        let (handled, changed) = st.accounts_logins.handle_sys_event(ev_id, sev, now_mono_ms=host_shim::now_ms())
         let done_pids = st.accounts_logins.take_completed_profiles()
         for dpi in 0..<done_pids.length() {
           let pid = done_pids[dpi]
