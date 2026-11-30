@@ -894,3 +894,100 @@ test("seedForWith batches personal-signer and extraKeys into a single prompt whe
     runner.shutdown();
   }
 });
+
+// 2026-11-30: a person's desktop had begun their lock (A); their new phone, never let in, read `{chains: []}` of their
+// station, took it for no lock at all, showed the vault as off, and turning it on began a second lock (B). The stations
+// go by A for the vault, so the phone was refused there for good, and never told its lock was replaced.
+test("a station keeping none of the lock the cloud has is no lock: the new device is outside it, and turning it on begins none", async () => {
+  const c = cloud();
+  const a = device(c, "a");
+  const st = stations();
+  const p = device(c, "p", st);
+  try {
+    await a.runner.run(a.lock.signGrant(SUB, body(), "why"));
+    const lockA = [...c.kept.entries];
+    assert.equal(lockA.length, 1);
+    // The phone's station answers, keeping none of it.
+    assert.equal(await p.runner.run(p.lock.open(SUB, "why")), null);
+    assert.equal(p.lock.standing(SUB), "outside", "outside the lock the cloud has, not none");
+    assert.deepEqual(p.lock.approvers(SUB).map((d) => d.label), ["a"]);
+    assert.deepEqual(c.kept.entries, lockA, "no genesis signed");
+    assert.equal(st.kept.size, 0, "none brought to the station");
+    assert.equal(p.asks.n, 0, "nobody asked");
+  } finally {
+    a.runner.shutdown();
+    p.runner.shutdown();
+  }
+});
+
+test("a station keeping only a chain that does not hold is not no lock: turning it on begins none, and says what to do", async () => {
+  const c = cloud();
+  const st = stations();
+  const other = device(cloud(), "o");
+  const p = device(c, "p", st);
+  try {
+    // (a lock of another person's: it does not hold as this person's)
+    await other.runner.run(other.lock.signGrant("s2", body(), "why"));
+    const theirs = other.lock.entries("s2");
+    st.kept.set(JSON.stringify(theirs[0]), theirs);
+    const r = await p.runner.run(Effect.result(p.lock.open(SUB, "why")));
+    assert.equal(r._tag, "Failure");
+    assert.deepEqual(r._tag === "Failure" ? { code: r.failure.code, message: r.failure.message } : null, { code: "personal_unknown", message: t("core-misc.personal.unknown") });
+    assert.equal(p.lock.standing(SUB), "none");
+    assert.deepEqual(c.kept.entries, [], "no genesis signed");
+    assert.equal(p.asks.n, 0, "nobody asked");
+    // Where the stations and the cloud both keep none, it begins.
+    st.kept.clear();
+    await p.runner.run(p.lock.open(SUB, "why"));
+    assert.equal(p.lock.standing(SUB), "member");
+  } finally {
+    other.runner.shutdown();
+    p.runner.shutdown();
+  }
+});
+
+/// Two devices of the person's each begun a lock, as the phone did: a's (A, the first) and b's (B), each at its own
+/// station; then b's station keeps both, A first.
+async function twoLocks() {
+  const stA = stations();
+  const stB = stations();
+  const a = device(cloud(), "a", stA);
+  const b = device(cloud(), "b", stB);
+  await a.runner.run(a.lock.signGrant(SUB, body(), "why"));
+  await b.runner.run(b.lock.signGrant(SUB, body(), "why"));
+  assert.equal(b.lock.standing(SUB), "member");
+  const lockA = a.lock.entries(SUB);
+  const lockB = b.lock.entries(SUB);
+  assert.notEqual(entryHash(lockA[0]!), entryHash(lockB[0]!));
+  stB.kept.clear();
+  stB.kept.set(JSON.stringify(lockA[0]), lockA);
+  stB.kept.set(JSON.stringify(lockB[0]), lockB);
+  return { a, b, lockA, lockB };
+}
+
+test("a device on a lock begun second hears it was replaced where the stations keep the first beside it", async () => {
+  const { a, b, lockB } = await twoLocks();
+  try {
+    await b.runner.run(b.lock.refresh(SUB));
+    assert.equal(b.lock.standing(SUB), "replaced");
+    assert.deepEqual(b.lock.entries(SUB), lockB, "still pinned until the person says it was them");
+  } finally {
+    a.runner.shutdown();
+    b.runner.shutdown();
+  }
+});
+
+test("a lock forgotten is never taken again: a read that still finds it gives the one to join", async () => {
+  const { a, b } = await twoLocks();
+  try {
+    // The person says it was them: b's device lets go of B, and is outside A, which a's device approves it on.
+    await b.runner.run(b.lock.forget(SUB, "why"));
+    await b.runner.run(b.lock.refresh(SUB));
+    assert.equal(b.lock.standing(SUB), "outside");
+    assert.deepEqual(b.lock.entries(SUB), [], "the lock forgotten is not pinned again");
+    assert.deepEqual(b.lock.approvers(SUB).map((d) => d.label), ["a"], "the one to join is A, not the one forgotten");
+  } finally {
+    a.runner.shutdown();
+    b.runner.shutdown();
+  }
+});

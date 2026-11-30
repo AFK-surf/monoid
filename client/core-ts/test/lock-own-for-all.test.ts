@@ -407,11 +407,13 @@ test("one taken off the lock is not put back by what a workspace's lock says; on
     const b = device("b", pc, st, fromA);
     const n = device("n", pc, st, fromA);
     try {
-      // B began a lock of its own (P1), nobody asked; the stations lost it.
+      // B began a lock of its own (P1), nobody asked; the stations and the cloud lost it (one only the stations lost,
+      // the cloud still has it, is no lock begun nowhere: A would be outside it, personal-lock.ts `heardNone`).
       await b.runner.run(b.lock.refresh(SUB));
       assert.equal(await b.runner.run(b.lock.beginQuietly(SUB)), true);
       const p1 = b.lock.entries(SUB);
       st.kept.delete(st.root(p1));
+      pc.kept.entries = [];
       // A begins another (P2, the person asked there) and puts B and N on it.
       const bKey = await b.runner.run(b.lock.makeKey());
       const nKey = await n.runner.run(n.lock.makeKey());

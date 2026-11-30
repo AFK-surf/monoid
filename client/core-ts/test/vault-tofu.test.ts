@@ -1124,7 +1124,9 @@ test("R2 adversarial: after acceptTofu + forget(), neither Mallory's root nor th
   const cloud = makeCloud();
   const a = makeDevice("MacBook A", 161, cluster, cloud);
   const b = makeDevice("iPad B", 162, cluster, cloud);
-  const mallory = makeDevice("Mallory", 163, cluster, cloud);
+  // (Mallory posts at the stations alone: with the cloud of the others, it would read A's lock there and begin none,
+  // personal-lock.ts `heardNone`)
+  const mallory = makeDevice("Mallory", 163, cluster, makeCloud());
   try {
     await a.runner.run(a.lock.refresh(ALICE));
     await b.runner.run(b.lock.refresh(ALICE));

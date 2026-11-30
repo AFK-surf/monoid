@@ -917,6 +917,8 @@ export function ownLogFor(inner: Inner, workspaces: readonly string[]): Effect.E
     const read = yield* Effect.result(personal.refresh(sub, undefined, personal.asked()));
     if (personal.standing(sub) === "none") {
       if (read._tag === "Failure") return yield* Effect.fail(read.failure);
+      // (none heard of where none was read: a station keeping none, or one that does not hold, is not no lock)
+      if (!personal.heardNone(sub)) return yield* Effect.fail(new CoreError("personal_unknown", t("core-misc.personal.unknown")));
       // (none begun for one the chain as it moved names with an app of their own and binds to no log: their own device
       // puts this one on the log it begins as it approves it, `carriedUnbound`, never an owner or admin)
       if (moved.every((ws) => carriedUnbound(inner, ws, sub))) return null;
