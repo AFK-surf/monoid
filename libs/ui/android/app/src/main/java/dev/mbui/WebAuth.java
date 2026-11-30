@@ -17,6 +17,8 @@ import android.net.Uri;
 final class WebAuth {
     /** A session's page is out, its end not told yet. */
     private static boolean waiting;
+    /** Monotonic generation of {@link #open(String)} to ignore stale async launch failures. */
+    private static int gen;
     /** The app has left the front since (the tab came over it): its coming back without the way back is giving up. */
     private static boolean left;
 
@@ -32,11 +34,17 @@ final class WebAuth {
     static boolean open(String url) {
         Host.main.post(() -> {
             // (one under way was given up for this one by the host: android_host.c mb_host_web_auth)
+            int myGen = ++gen;
             waiting = true;
             left = false;
-            if (!BrowserLogin.openTab(url)) {
+            Runnable failed = () -> {
+                if (!waiting || gen != myGen) return;
                 waiting = false;
                 Native.webAuthBack(null, "no browser here to open the page");
+                Host.requestFrame();
+            };
+            if (!BrowserLogin.openTab(url, failed)) {
+                failed.run();
             }
         });
         return true;
@@ -58,6 +66,7 @@ final class WebAuth {
             return true;
         }
         waiting = false;
+        gen++;
         Host.log("web auth: back from the browser");
         Native.webAuthBack(data.toString(), null);
         Host.requestFrame();
@@ -68,6 +77,7 @@ final class WebAuth {
     static void resumed() {
         if (!waiting || !left) return;
         waiting = false;
+        gen++;
         Host.log("web auth: back in the app without signing in");
         Native.webAuthBack(null, "cancelled");
         Host.requestFrame();
