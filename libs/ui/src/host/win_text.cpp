@@ -1082,8 +1082,9 @@ struct WinShapeFont {
   bool cjk_punct_ok;
   float space_adv;
   float ascii_adv[95];
-  // Isolated reference widths recorded once during piece probe and reused by the lazy Han/CJK-punct probes.
-  float iso_w[24];
+  // Isolated reference widths recorded once during piece probe (25 pure Latin/UI chars, no CJK fallback)
+  // and reused by the lazy Han probe.
+  float iso_w[25];
   int *bmp_pages[256];
   float *han_adv_pages[WIN_HAN_PAGES];
   // Worst-case piece cache footprint: WIN_PIECE_SETS(256) * 2 ways * ~360B * WIN_SHAPE_FONTS_MOST(32) ≈ 5.9 MiB
@@ -1159,13 +1160,21 @@ static inline bool is_han_bmp(WCHAR c) {
   return c >= WIN_HAN_FIRST && c <= WIN_HAN_LAST;
 }
 
-static inline bool is_safe_cjk_punct(WCHAR c) {
-  if (punct_kind(c) != 0) return true;
+static inline bool is_safe_ui_punct(WCHAR c) {
   switch (c) {
     case 0x00B7:
     case 0x2013: case 0x2014:
     case 0x2018: case 0x2019: case 0x201C: case 0x201D:
     case 0x2026:
+      return true;
+    default:
+      return false;
+  }
+}
+
+static inline bool is_safe_cjk_punct(WCHAR c) {
+  if (punct_kind(c) != 0) return true;
+  switch (c) {
     case 0x3000:
     case 0xFF01: case 0xFF1F: case 0xFF5E:
       return true;
@@ -1289,11 +1298,11 @@ static bool dw_single_width(WCHAR ch, double size, int weight, int style,
   return true;
 }
 
-// Isolated characters measured in one newline-separated DirectWrite layout during piece probe (indices 0..20 = ASCII
-// letters/digits/punctuation for space + Han adjacency probes; indices 21..23 = 中, 国, 一).
-static const WCHAR kIsoChars[24] = {
+// Isolated pure Latin/UI reference characters measured in one newline-separated DirectWrite layout during piece probe
+// (no Han chars, so Latin-only fonts never trigger CJK fallback).
+static const WCHAR kIsoChars[25] = {
     L'A', L'T', L'V', L'W', L'Y', L'L', L'f', L'r', L'y', L',', L'.', L'-',
-    L'\'', L'"', L'0', L':', L';', L'!', L'?', L'(', L')', 0x4E2D, 0x56FD, 0x4E00,
+    L'\'', L'"', L'0', L':', L';', L'!', L'?', L'(', L')', 0x00B7, 0x2014, 0x2026, 0x201C,
 };
 
 static void win_shape_probe_mono(WinShapeFont *sf, DWRITE_CLUSTER_METRICS **cm_buf, UINT32 *cm_cap) {
@@ -1342,17 +1351,17 @@ static void win_shape_probe_piece(WinShapeFont *sf, DWRITE_CLUSTER_METRICS **cm_
   if (!dw_single_width(L' ', sf->size, sf->weight, sf->style, cm_buf, cm_cap, &sf->space_adv)) return;
   if (!dw_single_width(L'A', sf->size, sf->weight, sf->style, cm_buf, cm_cap, &w_a_solo)) return;
 
-  // Measure all 24 isolated reference characters in a single newline-separated DirectWrite layout (each char sits on
-  // its own line, verified against solo 'A' at index 0).
-  WCHAR iso_buf[48];
+  // Measure all 25 isolated Latin/UI reference characters in a single newline-separated DirectWrite layout (each char
+  // sits on its own line, verified against solo 'A' at index 0; no CJK fallback triggered).
+  WCHAR iso_buf[56];
   int ipos = 0;
-  for (int i = 0; i < 24; i++) {
+  for (int i = 0; i < 25; i++) {
     if (i > 0) iso_buf[ipos++] = L'\n';
     iso_buf[ipos++] = kIsoChars[i];
   }
   UINT32 n = 0;
   if (!dw_cluster_metrics(iso_buf, ipos, sf->size, sf->weight, sf->style, cm_buf, cm_cap, &n) || (int)n != ipos) return;
-  for (int i = 0; i < 24; i++) {
+  for (int i = 0; i < 25; i++) {
     int ci = i * 2;
     if ((*cm_buf)[ci].length != 1 || (*cm_buf)[ci].isNewline || (*cm_buf)[ci].width < 0.0f) return;
     if (i > 0 && ((*cm_buf)[ci - 1].length != 1 || !(*cm_buf)[ci - 1].isNewline)) return;
@@ -1360,16 +1369,16 @@ static void win_shape_probe_piece(WinShapeFont *sf, DWRITE_CLUSTER_METRICS **cm_
   }
   if (sf->iso_w[0] != w_a_solo) return;
 
-  // Verify ' ' does not kern on either side with all 21 ASCII letters, digits, and punctuation marks.
-  WCHAR sp_buf[64];
+  // Verify ' ' does not kern on either side with all 25 ASCII letters, digits, punctuation, and UI marks (· — … “).
+  WCHAR sp_buf[80];
   int spos = 0;
-  for (int i = 0; i < 21; i++) {
+  for (int i = 0; i < 25; i++) {
     sp_buf[spos++] = L' ';
     sp_buf[spos++] = kIsoChars[i];
     sp_buf[spos++] = L' ';
   }
   if (!dw_cluster_metrics(sp_buf, spos, sf->size, sf->weight, sf->style, cm_buf, cm_cap, &n) || (int)n != spos) return;
-  for (int i = 0; i < 21; i++) {
+  for (int i = 0; i < 25; i++) {
     int b = i * 3;
     if ((*cm_buf)[b].length != 1 || (*cm_buf)[b].width != sf->space_adv ||
         (*cm_buf)[b + 1].length != 1 || (*cm_buf)[b + 1].width != sf->iso_w[i] ||
@@ -1383,14 +1392,15 @@ static void win_shape_probe_piece(WinShapeFont *sf, DWRITE_CLUSTER_METRICS **cm_
 static void win_shape_probe_han(WinShapeFont *sf, DWRITE_CLUSTER_METRICS **cm_buf, UINT32 *cm_cap) {
   sf->probed_mask |= WIN_PROBE_HAN;
   if (!sf->piece_ok) return;
-  float w_zh = sf->iso_w[21], w_gu = sf->iso_w[22], w_yi = sf->iso_w[23];
-  // Cross-check solo single-char DirectWrite layout against newline-separated iso_w so fallback font mismatch is caught.
-  float w_zh_solo = 0.0f;
-  if (!dw_single_width(0x4E2D, sf->size, sf->weight, sf->style, cm_buf, cm_cap, &w_zh_solo) || w_zh_solo != w_zh) {
+  // Measure solo Han widths directly (no newline layout fallback assumption).
+  float w_zh = 0.0f, w_gu = 0.0f, w_yi = 0.0f;
+  if (!dw_single_width(0x4E2D, sf->size, sf->weight, sf->style, cm_buf, cm_cap, &w_zh) ||
+      !dw_single_width(0x56FD, sf->size, sf->weight, sf->style, cm_buf, cm_cap, &w_gu) ||
+      !dw_single_width(0x4E00, sf->size, sf->weight, sf->style, cm_buf, cm_cap, &w_yi)) {
     return;
   }
-  // Verify Han additivity against Han, space, letters, digits, and ASCII punctuation (: ; ! ? ( ) " ' , . -) on both sides.
-  static const int kAdjIdx[] = {0, 1, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20};
+  // Verify Han additivity against Han, space, letters, digits, ASCII punct (: ; ! ? ( ) " ' , . -), and UI marks (· — … “).
+  static const int kAdjIdx[] = {0, 1, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24};
   const int nadj = (int)(sizeof kAdjIdx / sizeof kAdjIdx[0]);
   WCHAR hbuf[128];
   float hexp[128];
@@ -1428,10 +1438,9 @@ static void win_shape_probe_cjk_punct(WinShapeFont *sf, DWRITE_CLUSTER_METRICS *
   if (!sf->piece_ok || !sf->han_ok) return;
   static const WCHAR kPunctProbe[] = {
       0xFF0C, 0x3002, 0xFF08, 0xFF09, 0xFF1A, 0xFF01, 0xFF1F, 0x3001,
-      0x00B7, 0x2014, 0x2026, 0x201C, 0x201D,
   };
   const int npp = (int)(sizeof kPunctProbe / sizeof kPunctProbe[0]);
-  WCHAR iso_p[32];
+  WCHAR iso_p[24];
   int ipos = 0;
   for (int i = 0; i < npp; i++) {
     if (i > 0) iso_p[ipos++] = L'\n';
@@ -1451,9 +1460,10 @@ static void win_shape_probe_cjk_punct(WinShapeFont *sf, DWRITE_CLUSTER_METRICS *
       w_p0_solo != pw[0]) {
     return;
   }
-  float w_zh = sf->iso_w[21];
-  WCHAR pbuf[128];
-  float pexp[128];
+  float w_zh = han_adv_get(sf, 0x4E2D);
+  if (w_zh < 0.0f) return;
+  WCHAR pbuf[64];
+  float pexp[64];
   int pos = 0;
   for (int i = 0; i < npp; i++) {
     pbuf[pos] = 0x4E2D;         pexp[pos++] = w_zh;
@@ -1581,13 +1591,15 @@ extern "C" int32_t mb_host_shape(moonbit_string_t text, double size, int32_t wei
   static DWRITE_CLUSTER_METRICS *cm;
   static UINT32 cm_cap;
 
-  // Classify string BEFORE running any probes so complex/RTL/emoji strings and 1-shot cold font sizes pay 0 probe cost.
-  bool has_han = false, has_cjk_punct = false, has_other = false;
+  // Classify string BEFORE running any probes so complex/RTL/emoji strings and cold/rare font sizes pay 0 probe cost.
+  bool has_ui_punct = false, has_han = false, has_cjk_punct = false, has_other = false;
   int punct_solid_n = 0;
   for (int32_t i = 0; i < len; i++) {
     WCHAR c = s[i];
     if ((c >= 0x20 && c <= 0x7E) || c == '\n') continue;
-    if (is_han_bmp(c)) {
+    if (is_safe_ui_punct(c)) {
+      has_ui_punct = true;
+    } else if (is_han_bmp(c)) {
       has_han = true;
     } else if (is_safe_cjk_punct(c)) {
       has_cjk_punct = true;
@@ -1597,14 +1609,16 @@ extern "C" int32_t mb_host_shape(moonbit_string_t text, double size, int32_t wei
       if (punct_kind(c) != 0) punct_solid_n++;
     }
   }
-  bool all_ascii_nl = !has_han && !has_cjk_punct && !has_other;
+  bool all_ascii_nl = !has_ui_punct && !has_han && !has_cjk_punct && !has_other;
 
+  // Delay probing until a font is genuinely warm (6 calls for mono ASCII, 16 calls for proportional) so cold startup
+  // across dozens of short-lived headings/labels pays zero probe overhead.
   if (sf) {
     sf->shape_calls++;
-    if (all_ascii_nl && !(sf->probed_mask & WIN_PROBE_MONO) && (len >= 4 || sf->shape_calls >= 2)) {
+    if (all_ascii_nl && !(sf->probed_mask & WIN_PROBE_MONO) && sf->shape_calls >= 6) {
       win_shape_probe_mono(sf, &cm, &cm_cap);
     }
-    if (!has_other && !sf->mono_ascii_ok && sf->shape_calls >= 2) {
+    if (!has_other && !sf->mono_ascii_ok && sf->shape_calls >= 16) {
       if (!(sf->probed_mask & WIN_PROBE_PIECE)) win_shape_probe_piece(sf, &cm, &cm_cap);
       if (has_han && sf->piece_ok && !(sf->probed_mask & WIN_PROBE_HAN)) win_shape_probe_han(sf, &cm, &cm_cap);
       if (has_cjk_punct && sf->piece_ok && !(sf->probed_mask & WIN_PROBE_CJK_PUNCT)) {

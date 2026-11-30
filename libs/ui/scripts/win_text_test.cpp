@@ -1694,8 +1694,8 @@ static void test_perf79_shape_parity(void) {
   for (int si = 0; si < 4; si++) {
     for (int wi = 0; wi < 3; wi++) {
       for (int sti = 0; sti < 8; sti++) {
-        // Pass 1 (cold + 1-miss populate) and Pass 2 (warm cache hit).
-        for (int pass = 0; pass < 2; pass++) {
+        // Pass 1 (cold unprobed), Pass 2 (triggers probe at >= 16 calls + populate), Pass 3 (100% warm cached fast path).
+        for (int pass = 0; pass < 3; pass++) {
           for (int ci = 0; ci < nc; ci++) {
             check_shape_pair(corpus[ci], sizes[si], weights[wi], styles[sti], 0);
           }
@@ -1763,10 +1763,13 @@ static void test_perf79_shape_parity(void) {
     }
     run_shape_fuzz(300);
   }
+  CHECK(n_shape_fonts > 0);
   mb_host_face_clear(1);
+  CHECK(n_shape_fonts == 0);
   CHECK(tested_extra >= 2);
 
   // Cache invalidation checks: keys_sweep and face_changed.
+  check_shape_pair(corpus[2], 15.0, 400, 0, 0);
   CHECK(n_shape_fonts > 0);
   keys_stale = 1;
   keys_sweep();
@@ -1919,9 +1922,8 @@ static void test_perf79_ab_bench(void) {
     WCHAR buf[256];
     size_t n = wcslen(c.text);
     memcpy(buf, c.text, (n + 1) * sizeof(WCHAR));
-    // Warm up lazy probe (triggers on call #2) outside timed loop for steady-state cases.
-    (void)mb_host_shape(buf, c.size, c.weight, c.style, s_out);
-    (void)mb_host_shape(buf, c.size, c.weight, c.style, s_out);
+    // Warm up lazy probe (triggers at shape_calls >= 6 mono / >= 16 proportional) outside timed loop for steady-state cases.
+    for (int w = 0; w < 16; w++) (void)mb_host_shape(buf, c.size, c.weight, c.style, s_out);
     double sb[PAIRS], so[PAIRS];
     static WCHAR dyn_bufs[256][192];
     for (int p = 0; p < PAIRS; p++) {
@@ -1971,13 +1973,15 @@ static void test_perf79_ab_bench(void) {
   }
 
   // Honest cold multi-font startup A/B (probe cost INCLUDED inside timed loop!): 20 distinct (size, weight, style)
-  // combinations shaped cold 1x each (single-use headings -> 0 probe overhead) and 5x each (startup UI).
+  // combinations shaped cold 1x, 5x, and 30x each.
   const double cold_sizes[5] = {11.0, 13.0, 15.0, 17.0, 22.0};
   const int cold_weights[2] = {400, 600};
   const int cold_styles[2] = {0, 2};
   WCHAR cold_line[] = L"2m ago \x00B7 Office-Host-2 \x2014 Startup cold heading";
   WCHAR cold_code[] = L"const status = check_window_ready(cfg, 42);";
-  for (int reps = 1; reps <= 5; reps += 4) {
+  const int cold_reps_list[3] = {1, 5, 30};
+  for (int ri = 0; ri < 3; ri++) {
+    int reps = cold_reps_list[ri];
     double cb[PAIRS], co[PAIRS];
     for (int p = 0; p < PAIRS; p++) {
       for (int mode = 0; mode < 2; mode++) {
