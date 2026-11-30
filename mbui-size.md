@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [f69d49667](https://github.com/AFK-surf/monoid/commit/f69d49667e585455640acfaf09ac71515a7ad149) perf(ui,mbui): break stream decoder error retry lo | 3 | 4.11 | 17.49 | 39.79 | 62.25 | 34.94 | 71.56 | 113.9 | 137.82 |
 | [a38c82774](https://github.com/AFK-surf/monoid/commit/a38c82774d31101a39dc07a14ef70d13c2e13ca1) feat(station): add external password-provider requ | 3 | 4.11 | 17.49 | 39.79 | 62.25 | 34.94 | 71.56 | 113.89 | 135.54 |
 | [d3d45f045](https://github.com/AFK-surf/monoid/commit/d3d45f045ca790c0a16e23b987324e4efcb6e995) feat(station): mount station_sessions_host behind  | 3 | 4.11 | 17.49 | 39.79 | 62.25 | 34.94 | 71.56 | 113.89 | 135.54 |
 | [41c4f77d7](https://github.com/AFK-surf/monoid/commit/41c4f77d78b703c3e92e7a54af36cd58159a7bed) feat(pion-ui,mbui): upgrade invar@c0a819c7 + pion@ | 3 | 4.11 | 17.49 | 39.79 | 62.25 | 34.94 | 71.56 | 113.89 | 135.54 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [db06dfcb7](https://github.com/AFK-surf/monoid/commit/db06dfcb7aeb3e5fb98194211f88175a5491831b) fix(accounts): run only the models a subscription' | 2.99 | 4.09 | 17.41 | 39.7 | 62.04 | 34.88 | 71.41 | 113.64 | 128.43 |
 | [21297dc52](https://github.com/AFK-surf/monoid/commit/21297dc524f324e89026b636dbe3fe732e1654e7) fix(rescue): add BBRv3 QUIC transport config and s | 2.99 | 4.09 | 17.41 | 39.7 | 62.04 | 34.88 | 71.41 | 113.64 | 128.43 |
 | [2f51c3015](https://github.com/AFK-surf/monoid/commit/2f51c30153e61ab7ba0afd91f860e3396fb08acb) fix(ui/web): route rc only to main window 0 in H.g | 2.99 | 4.09 | 17.41 | 39.7 | 62.04 | 34.88 | 71.41 | 113.64 | 128.43 |
-| [247b86aab](https://github.com/AFK-surf/monoid/commit/247b86aabc3be15015a73da9030f223ef1a021ec) feat(website): render still.fail's phone from Appl | 2.99 | 4.09 | 17.41 | 39.7 | 62.04 | 34.88 | 71.41 | 113.64 | 128.43 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [f69d49667](https://github.com/AFK-surf/monoid/commit/f69d49667e585455640acfaf09ac71515a7ad149) perf(ui,mbui): break stream decoder error retry lo | 0.6 | 0.79 | 3.07 | 4.1 | 7.64 | 2.27 | 6.41 | 59.26 |
 | [a38c82774](https://github.com/AFK-surf/monoid/commit/a38c82774d31101a39dc07a14ef70d13c2e13ca1) feat(station): add external password-provider requ | 0.6 | 0.79 | 3.07 | 4.1 | 7.64 | 2.27 | 6.41 | 59.48 |
 | [d3d45f045](https://github.com/AFK-surf/monoid/commit/d3d45f045ca790c0a16e23b987324e4efcb6e995) feat(station): mount station_sessions_host behind  | 0.6 | 0.79 | 3.07 | 4.1 | 7.64 | 2.27 | 6.41 | 58.87 |
 | [41c4f77d7](https://github.com/AFK-surf/monoid/commit/41c4f77d78b703c3e92e7a54af36cd58159a7bed) feat(pion-ui,mbui): upgrade invar@c0a819c7 + pion@ | 0.6 | 0.79 | 3.07 | 4.1 | 7.64 | 2.27 | 6.41 | 58.97 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [db06dfcb7](https://github.com/AFK-surf/monoid/commit/db06dfcb7aeb3e5fb98194211f88175a5491831b) fix(accounts): run only the models a subscription' | 0.6 | 0.79 | 3.06 | 4.09 | 7.62 | 2.26 | 6.39 | 58.97 |
 | [21297dc52](https://github.com/AFK-surf/monoid/commit/21297dc524f324e89026b636dbe3fe732e1654e7) fix(rescue): add BBRv3 QUIC transport config and s | 0.6 | 0.79 | 3.06 | 4.09 | 7.62 | 2.26 | 6.39 | 58.89 |
 | [2f51c3015](https://github.com/AFK-surf/monoid/commit/2f51c30153e61ab7ba0afd91f860e3396fb08acb) fix(ui/web): route rc only to main window 0 in H.g | 0.6 | 0.79 | 3.06 | 4.09 | 7.62 | 2.26 | 6.39 | 59.02 |
-| [247b86aab](https://github.com/AFK-surf/monoid/commit/247b86aabc3be15015a73da9030f223ef1a021ec) feat(website): render still.fail's phone from Appl | 0.6 | 0.79 | 3.06 | 4.09 | 7.62 | 2.26 | 6.39 | 59.07 |
