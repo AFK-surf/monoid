@@ -367,6 +367,11 @@ export type PersonalEnv = {
     answered?: (sub: string) => boolean;
     /// Whether every recent station answered during the most recent fresh read of `sub`'s personal lock.
     freshAnswered?: (sub: string) => boolean;
+    /// The workspaces of `sub`'s with a station that may keep the lock that this device does not ask now (it reaches
+    /// only the workspaces in view, `otherWorkspaces` off), by name: what no read of it heard.
+    unasked?: (sub: string) => string[];
+    /// Whether every station that may keep the lock of the workspaces this device asks answered the latest read of all.
+    reachedAnswered?: (sub: string) => boolean;
     carry?: (sub: string, chain: Entry[]) => void;
     /// The names of the person's stations, as their workspaces' views name them: what a pending entry waits for.
     names?: (sub: string) => string[];
@@ -402,7 +407,9 @@ const LATE = Symbol("late");
 /// and whether every station that may keep it answered keeping none of it (`heardNone`), or those that answered did
 /// (`keptNone`); whether every one that may keep it answered (`fresh`), and the roots of the chains they kept, holding
 /// or not, but those this device left (`roots`).
-export type LockRead = { readonly no: number; readonly heardNone: boolean; readonly keptNone: boolean; readonly fresh: boolean; readonly roots: readonly string[] };
+/// `unreached`: where it did not hear none only as stations of workspaces this device does not reach now were not asked
+/// (`otherWorkspaces` off, views/lock.ts `personStations`), every other station keeping none: those workspaces' names.
+export type LockRead = { readonly no: number; readonly heardNone: boolean; readonly keptNone: boolean; readonly fresh: boolean; readonly roots: readonly string[]; readonly unreached: readonly string[] };
 
 /// The root of a chain a station or the cloud keeps: the hash of its first entry, or of none that is one ("": a chain
 /// that is no lock of anyone's, still kept).
@@ -722,7 +729,7 @@ export class PersonalLock {
           const { chain, more } = this.#best(sub, chains);
           yield* this.#heard(sub, chain, more, { chains, n, no });
           stations.carry?.(sub, this.#pinned.get(sub) ?? []);
-          if (no !== null) made = this.#heardOf(sub, no, chains, this.#freshAnswered.get(sub) === true);
+          if (no !== null) made = this.#heardOf(sub, no, chains, this.#freshAnswered.get(sub) === true, stations.reachedAnswered?.(sub) ?? false);
         }
         return chains !== null;
       }));
@@ -732,8 +739,9 @@ export class PersonalLock {
         const entries = Array.isArray(said?.entries) ? said.entries : [];
         if (entries.length > 0) this.#recordCandidates(sub, [entries], false);
         yield* this.#heard(sub, entries, [], { chains: null, n, no });
-        // (none of them answered, or there are none: older stations only, the cloud's word as before)
-        if (no !== null) made = this.#heardOf(sub, no, [entries], true);
+        // (none of them answered, or there are none: older stations only, the cloud's word as before; never where a
+        // station that may keep it was not asked, a workspace this device does not reach now: not asked is not none)
+        if (no !== null) made = this.#heardOf(sub, no, [entries], (stations?.unasked?.(sub) ?? []).length === 0, true);
       }));
       return made;
     });
@@ -744,10 +752,12 @@ export class PersonalLock {
   /// A chain kept, holding or not, is not none (2026-11-30: a new phone read `{chains: []}` of a station while the one
   /// keeping the lock its person's desktop had begun was offline, took it for none, and began a second one as its vault
   /// was turned on, which the stations then never went by).
-  #heardOf(sub: string, no: number, chains: readonly Entry[][], fresh: boolean): LockRead {
+  /// `reached`: every station asked that may keep it answered (those of workspaces not reached now aside).
+  #heardOf(sub: string, no: number, chains: readonly Entry[][], fresh: boolean, reached: boolean): LockRead {
     const roots = [...new Set(chains.flatMap((c) => (c.length === 0 || this.#isLeft(sub, c) ? [] : [rootOf(c)])))];
     const none = (this.#pinned.get(sub)?.length ?? 0) === 0 && roots.length === 0;
-    const read: LockRead = { no, heardNone: none && fresh, keptNone: none, fresh, roots };
+    const unreached = none && !fresh && reached ? (this.#env.stations?.unasked?.(sub) ?? []) : [];
+    const read: LockRead = { no, heardNone: none && fresh, keptNone: none, fresh, roots, unreached };
     if (this.#readNo.get(sub) === no) this.#lastRead.set(sub, read);
     return read;
   }
@@ -764,9 +774,14 @@ export class PersonalLock {
     return r !== undefined && r !== null && (read !== undefined || r.no === this.#readNo.get(sub)) && (acted ? r.keptNone : r.heardNone) && this.standing(sub) === "none";
   }
 
-  /// The refusal of a lock begun on a read that did not hear there is none (`heardNone`).
-  #notKnownNone(): CoreError {
-    return new CoreError("personal_unknown", t("core-misc.personal.unknown"));
+  /// The refusal of a lock begun on a read that did not hear there is none (`heardNone`): where only the stations of
+  /// workspaces this device does not reach now were not heard (`LockRead.unreached`), it says which, and how to reach
+  /// them.
+  notKnownNone(read?: LockRead | null): CoreError {
+    const unreached = read?.unreached ?? [];
+    return unreached.length > 0
+      ? new CoreError("personal_unknown", t("core-misc.personal.unreached", { workspaces: unreached.join(", ") }))
+      : new CoreError("personal_unknown", t("core-misc.personal.unknown"));
   }
 
   /// A wait for a call a person waits on, one for each of its phases (what is done between two asks of the person):
@@ -1994,7 +2009,7 @@ export class PersonalLock {
       // `restart` goes on whatever is seen, as `#seen` of a device outside is only the chain a station told last)
       if (this.#beginning.has(sub) || this.root(sub) !== over || (decidedOn !== null && this.#seen.has(sub))) return yield* Effect.fail(this.#begunMeanwhile());
       const doubt = this.#doubted.get(sub);
-      if (decidedOn !== null && doubt !== undefined && decidedOn <= doubt) return yield* Effect.fail(this.#notKnownNone());
+      if (decidedOn !== null && doubt !== undefined && decidedOn <= doubt) return yield* Effect.fail(this.notKnownNone());
       this.#beginning.set(sub, over);
       const signing = Effect.flatten(Effect.ensuring(this.#signHere(sub, seed, "genesis", body, false, within, 0, null), Effect.sync(() => void this.#beginning.delete(sub))));
       // (not pinned, it may land yet, refused as it was by one station while another still had it on its way)
@@ -2130,7 +2145,7 @@ export class PersonalLock {
     return Effect.gen({ self: this }, function* () {
       const read = yield* this.refresh(sub, undefined, this.asked());
       if (this.standing(sub) !== "none") return null;
-      if (!this.heardNone(sub, false, read)) return yield* Effect.fail(this.#notKnownNone());
+      if (!this.heardNone(sub, false, read)) return yield* Effect.fail(this.notKnownNone(read));
       yield* this.begin(sub, reason, read);
       return null;
     });
@@ -2150,7 +2165,7 @@ export class PersonalLock {
       const standing = this.standing(sub);
       // Not heard from the cloud, no lock known here is not no lock: one begun now would take its place.
       if (read._tag === "Failure" && standing === "none") return yield* Effect.fail(read.failure);
-      if (standing === "none" && !this.heardNone(sub, false, read._tag === "Success" ? read.success : null)) return yield* Effect.fail(this.#notKnownNone());
+      if (standing === "none" && !this.heardNone(sub, false, read._tag === "Success" ? read.success : null)) return yield* Effect.fail(this.notKnownNone(read._tag === "Success" ? read.success : null));
       if (standing === "outside") return yield* Effect.fail(new CoreError("personal_outside", t("core-misc.personal.outside")));
       if (standing === "replaced") return yield* Effect.fail(new CoreError("personal_replaced", t("core-misc.personal.replaced")));
       const seed = standing === "none" ? yield* this.begin(sub, reason, read._tag === "Success" ? read.success : null) : yield* this.#unseal(sub, reason);
@@ -2256,7 +2271,7 @@ export class PersonalLock {
         const read = yield* Effect.result(this.refresh(sub, undefined, this.asked()));
         if (this.standing(sub) === "none") {
           if (read._tag === "Failure") return yield* Effect.fail(read.failure);
-          if (!this.heardNone(sub, true, read.success)) return yield* Effect.fail(this.#notKnownNone());
+          if (!this.heardNone(sub, true, read.success)) return yield* Effect.fail(this.notKnownNone(read.success));
           if (!(this.mayBeginQuietly(sub) && (yield* this.beginQuietly(sub, true, read.success)))) {
             return yield* this.#beginWith(sub, reason, extraKeys, null, this.#decidedOn(sub, read.success));
           }
@@ -3480,7 +3495,7 @@ export class PersonalLock {
           // (a lock pinned already: nothing more to publish, gone by below as before)
           if ((this.#pinned.get(sub)?.length ?? 0) === 0) {
             if (read._tag === "Failure") return yield* Effect.fail(read.failure);
-            if (read.success === null || !read.success.fresh || read.success.roots.some((r) => r !== wal!.root)) return yield* Effect.fail(this.#notKnownNone());
+            if (read.success === null || !read.success.fresh || read.success.roots.some((r) => r !== wal!.root)) return yield* Effect.fail(this.notKnownNone(read.success));
           }
           // Then: refuse cross-workspace broadcast, enforce capability, require live-verification targets for all added
           // devices, and re-verify live selected-device records & tombstones before any POST /lock/person.
@@ -3553,7 +3568,7 @@ export class PersonalLock {
           return yield* Effect.fail(new CoreError("tofu_already_pinned", t("core-misc.personal.outside"), 409));
         }
         if (read._tag === "Failure") return yield* Effect.fail(read.failure);
-        if (!this.heardNone(sub, false, read.success)) return yield* Effect.fail(this.#notKnownNone());
+        if (!this.heardNone(sub, false, read.success)) return yield* Effect.fail(this.notKnownNone(read.success));
         const { id: key, seed: made } = yield* this.#madeKey(opts.reason);
         const seed = made ?? (yield* this.#unsealKey(KEY, opts.reason));
         try {

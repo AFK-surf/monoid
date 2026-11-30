@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Effect } from "effect";
 import { personStations, personalStations, read as readLock } from "../src/views/lock.ts";
+import { t } from "../src/i18n.ts";
 import { call } from "./helpers.ts";
 import { base, started, stationReplies } from "./station-fixture.ts";
 
@@ -123,6 +124,39 @@ test("with otherWorkspaces off, lock and personal-lock reads do not dial station
       [S],
       "linked workspace stations included once in view again",
     );
+  } finally {
+    s.core.close();
+  }
+});
+
+// A station of the person's that may keep their lock, in a workspace this device does not ask now, is never taken to
+// keep none: no lock is begun on the cloud's word in its place, and the refusal names the workspace and the step.
+test("with otherWorkspaces off, a station of a workspace not in view is never taken for none: no lock begun, told which workspace and how to reach it", async () => {
+  // (the cloud keeps none of it either: its word alone would have begun one)
+  const s = await started({ ...base(), "GET /lock/person": { chains: [] }, "GET /v1/me/personal-lock": { entries: [] } }, 0, undefined, (x) => {
+    x.cloud.also = { name: "Acme", stations: [{ id: "st", name: "studio", online: true, last_seen: Math.floor(x.host.nowMs() / 1000) }] };
+  });
+  const ui = s.core.connect();
+  try {
+    call(s.core, ui, 1, "prefs.set", { otherWorkspaces: "off" });
+    call(s.core, ui, 2, "client.focus", { visible: true, focused: true, workspace: "other-ws" });
+    await s.host.time.pass(500, 10);
+    assert.equal(s.core.inner.stations.link(S), undefined);
+    const sub = s.core.inner.workspaces.owner("ws")!;
+    const personal = s.core.inner.adb.personal();
+    const dialed: string[] = [];
+    stationReplies(s.host, (req) => {
+      if (req.url.includes("/admin/api/lock")) dialed.push(`${req.method} ${req.url}`);
+      return undefined;
+    });
+    let out: { error?: { code: string; message: string } } | null = null;
+    s.core.inner.runner.fork(Effect.match(personal.open(sub, "why"), { onSuccess: () => void (out = {}), onFailure: (e) => void (out = { error: { code: e.code, message: e.message } }) }));
+    await s.host.time.passUntil(20_000, () => out !== null);
+    const o = out as { error?: { code: string; message: string } } | null;
+    assert.equal(o?.error?.code, "personal_unknown", "not asked is not none: no lock begun on the cloud's word");
+    assert.equal(o?.error?.message, t("core-misc.personal.unreached", { workspaces: "Acme" }));
+    assert.equal(personal.standing(sub), "none", "no lock begun");
+    assert.deepEqual(dialed, [], "the workspace not in view is not dialed for it");
   } finally {
     s.core.close();
   }

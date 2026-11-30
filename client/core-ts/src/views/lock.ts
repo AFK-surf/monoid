@@ -2506,6 +2506,8 @@ function bringStated(inner: Inner, sub: string, chain: Entry[], within: Asked | 
 const answeredOf = new WeakMap<Inner, Map<string, Set<string>>>();
 /// Whether every recent station answered during the most recent fresh read of `sub`'s own lock.
 const freshAnsweredOf = new WeakMap<Inner, Map<string, boolean>>();
+/// Whether every recent station of the workspaces asked (linked now) answered it.
+const reachedAnsweredOf = new WeakMap<Inner, Map<string, boolean>>();
 /// Of each person's own lock, per core (`personalStations` `carry`): what each station showed at its last read (by its
 /// address, the hashes of the chains it keeps), the entries a station showed or took this run, what was carried where.
 const personShown = new WeakMap<Inner, { last: Map<string, Map<string, Set<string>>>; shown: Map<string, Set<string>>; carried: Set<string> }>();
@@ -2593,16 +2595,22 @@ export function personalStations(inner: Inner): NonNullable<PersonalEnv["station
           let fm = freshAnsweredOf.get(inner);
           if (fm === undefined) freshAnsweredOf.set(inner, (fm = new Map()));
           let allRecent = answeredNow.size > 0;
+          let reached = answeredNow.size > 0;
           const atSec = now(inner);
           for (const [ws, owner] of inner.workspaces.owned()) {
             if (owner !== sub) continue;
+            const linked = workspaceLinked(inner, ws);
             for (const s of arr(get(view(inner, ws), "stations"))) {
               if (typeof s?.id === "string" && typeof s.last_seen === "number" && atSec - s.last_seen <= SEEN_SECS && !answeredNow.has(s.id)) {
                 allRecent = false;
+                if (linked) reached = false;
               }
             }
           }
           fm.set(sub, allRecent);
+          let rm = reachedAnsweredOf.get(inner);
+          if (rm === undefined) reachedAnsweredOf.set(inner, (rm = new Map()));
+          rm.set(sub, reached);
         }
         const ok = answers.filter((r) => r._tag === "Success");
         const refused = answers.some((r) => r._tag === "Failure" && r.failure.code === "lock_unconfirmed");
@@ -2619,6 +2627,17 @@ export function personalStations(inner: Inner): NonNullable<PersonalEnv["station
     },
     answered,
     freshAnswered: (sub) => freshAnsweredOf.get(inner)?.get(sub) === true,
+    reachedAnswered: (sub) => reachedAnsweredOf.get(inner)?.get(sub) === true,
+    unasked: (sub) => {
+      const at = now(inner);
+      const out: string[] = [];
+      for (const [ws, owner] of inner.workspaces.owned()) {
+        if (owner !== sub || workspaceLinked(inner, ws)) continue;
+        const recent = arr(get(view(inner, ws), "stations")).some((s) => typeof s?.id === "string" && typeof s.last_seen === "number" && at - s.last_seen <= SEEN_SECS);
+        if (recent) out.push(str(get(view(inner, ws), "name")) || ws);
+      }
+      return out;
+    },
     words: (sub) => {
       const at = now(inner);
       const required = new Set<string>();
