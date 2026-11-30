@@ -1948,3 +1948,42 @@ test "Wave B3b R3: CommaIndexSyncState monotonic rev on same-count content edit,
     _ => panic("expected cached feishu person")
   }
 }
+
+
+test "comma_peer_from_frame distinguishes CFT vs personal Comma and updates CommaConnector peer_info" {
+  let cft_j = match base_codec::json_parse("{\"type\":\"connected\",\"device_id\":\"d1\",\"owner_user_id\":null,\"product\":\"cft\",\"tenant_name\":\"Acme Org\",\"group_name\":\"Core Swarm\"}") {
+    base_codec::JsonParseResult::Ok(v) => v
+    base_codec::JsonParseResult::Err(_) => panic("parse cft_j")
+  }
+  let cft_peer = comma_peer_from_frame(cft_j)
+  debug_assert(opt_str_eq(cft_peer.product, Some("cft")), "explicit cft product")
+  debug_assert(comma_display_name(cft_peer.product) == "Comma for Teams", "cft display name")
+  debug_assert(opt_str_eq(comma_team_label(cft_peer.product, cft_peer.tenant_name, cft_peer.group_name), Some("Acme Org / Core Swarm")), "cft team label")
+
+  let legacy_cft_j = match base_codec::json_parse("{\"type\":\"connected\",\"device_id\":\"d2\",\"owner_user_id\":null}") {
+    base_codec::JsonParseResult::Ok(v) => v
+    base_codec::JsonParseResult::Err(_) => panic("parse legacy_cft_j")
+  }
+  debug_assert(opt_str_eq(comma_product_from_frame(legacy_cft_j), Some("cft")), "legacy null owner_user_id => cft")
+
+  let legacy_personal_j = match base_codec::json_parse("{\"type\":\"connected\",\"device_id\":\"d3\",\"owner_user_id\":\"usr_lin\",\"tenant_name\":\"Lin's Workspace\",\"group_name\":\"Default\"}") {
+    base_codec::JsonParseResult::Ok(v) => v
+    base_codec::JsonParseResult::Err(_) => panic("parse legacy_personal_j")
+  }
+  let personal_peer = comma_peer_from_frame(legacy_personal_j)
+  debug_assert(opt_str_eq(personal_peer.product, Some("personal")), "non-empty owner_user_id => personal")
+  debug_assert(comma_display_name(personal_peer.product) == "Personal Comma", "personal display name")
+  debug_assert(opt_str_eq(comma_team_label(personal_peer.product, personal_peer.tenant_name, personal_peer.group_name), Some("Lin's Workspace")), "personal skips Default group")
+
+  let mock = MockNet::new(i64(1000))
+  let tr = mock.transport()
+  let c = CommaConnector::new("comma", "https://salix.example", "tok_12345678", "host", "inst-1")
+  let _ = c.connect(tr)
+  match c.handle_frame(tr, WsFrame::Text("{\"type\":\"connected\",\"device_id\":\"dev-cft\",\"owner_user_id\":null,\"product\":\"cft\",\"tenant_name\":\"Acme Org\",\"group_name\":\"Core Swarm\"}")) {
+    CommaStep::Connected(did) => debug_assert(did == "dev-cft", "connected device_id")
+    _ => panic("expected Connected")
+  }
+  debug_assert(opt_str_eq(c.peer_info.product, Some("cft")), "connector stored cft product")
+  debug_assert(opt_str_eq(c.peer_info.tenant_name, Some("Acme Org")), "connector stored tenant_name")
+  debug_assert(opt_str_eq(c.peer_info.group_name, Some("Core Swarm")), "connector stored group_name")
+}

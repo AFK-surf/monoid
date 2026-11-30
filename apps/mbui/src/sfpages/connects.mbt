@@ -624,12 +624,13 @@ fn cn_row_node(
         .min_width(Is(Some(0.0)))
         |> ignore
         n.show(at_once=true, fn() { teamed.get() }, fn(a) {
-          a.drops(Is(cn_drop_team)) |> ignore
+          // (team takes leftover space after name and truncates first, so a long org/swarm never squeezes the primary title)
+          a.drops(Is(cn_drop_team)).basis(Is(Some(0.0))).grow(Is(1.0)).shrink(Is(1.0)).min_width(Is(Some(0.0))) |> ignore
           @sf.style_node(a, fn() { cn_team })
           a.show(at_once=true, fn() { image.get() is Some(_) }, fn(ik) {
             cn_kind_node(ik, kind, cn_team_icon)
           })
-          @sf.words_node(a, team, fn() { cn_meta }) |> ignore
+          @sf.words_node(a, team, fn() { cn_meta_cut }).shrink(Is(1.0)).min_width(Is(Some(0.0))) |> ignore
         })
       })
       |> ignore

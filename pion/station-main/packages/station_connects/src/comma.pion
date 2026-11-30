@@ -516,6 +516,118 @@ pub fn comma_build_metadata_frame(name : String, cfg : CommaCapabilitiesConfig) 
   ])
 }
 
+pub struct CommaPeerInfo {
+  pub product : Option[String]
+  pub tenant_name : Option[String]
+  pub group_name : Option[String]
+}
+
+pub fn CommaPeerInfo::empty() -> CommaPeerInfo {
+  CommaPeerInfo::{ product: None, tenant_name: None, group_name: None }
+}
+
+fn comma_opt_nonempty(s : String) -> Option[String] {
+  let t = str_trim(s)
+  if t.length() > 0 { Some(t) } else { None }
+}
+
+pub fn comma_product_of(raw : String) -> Option[String] {
+  if raw == "cft" {
+    Some("cft")
+  } else if raw == "personal" || raw == "comma" {
+    Some("personal")
+  } else {
+    None
+  }
+}
+
+/// Infers `cft` vs `personal` from Salix's `connected` frame: prefers explicit `product`,
+/// falling back to `owner_user_id` for older Salix servers (non-empty string => personal, null => cft).
+pub fn comma_product_from_frame(j : base_codec::Json) -> Option[String] {
+  match base_codec::json_get(j, "product") {
+    Some(base_codec::Json::Str(s)) => {
+      match comma_product_of(s) {
+        Some(p) => return Some(p)
+        None => ()
+      }
+    }
+    _ => ()
+  }
+  match base_codec::json_get(j, "owner_user_id") {
+    Some(base_codec::Json::Str(s)) => {
+      if str_trim(s).length() > 0 { Some("personal") } else { None }
+    }
+    Some(base_codec::Json::Null) => Some("cft")
+    _ => None
+  }
+}
+
+pub fn comma_peer_from_frame(j : base_codec::Json) -> CommaPeerInfo {
+  CommaPeerInfo::{
+    product: comma_product_from_frame(j),
+    tenant_name: comma_opt_nonempty(json_str_field(j, "tenant_name")),
+    group_name: comma_opt_nonempty(json_str_field(j, "group_name")),
+  }
+}
+
+pub fn comma_display_name(product : Option[String]) -> String {
+  match product {
+    Some("cft") => "Comma for Teams"
+    Some("personal") => "Personal Comma"
+    _ => "Comma"
+  }
+}
+
+fn comma_join_pair(t : Option[String], g : Option[String], prefer_group_on_eq : Bool) -> Option[String] {
+  match t {
+    Some(tv) => {
+      match g {
+        Some(gv) => {
+          if str_to_lower_ascii(tv) != str_to_lower_ascii(gv) {
+            Some(tv + " / " + gv)
+          } else if prefer_group_on_eq {
+            Some(gv)
+          } else {
+            Some(tv)
+          }
+        }
+        None => Some(tv)
+      }
+    }
+    None => g
+  }
+}
+
+pub fn comma_team_label(
+  product : Option[String],
+  tenant_name : Option[String],
+  group_name : Option[String],
+) -> Option[String] {
+  let t = match tenant_name {
+    Some(s) => comma_opt_nonempty(s)
+    None => None
+  }
+  let g = match group_name {
+    Some(s) => comma_opt_nonempty(s)
+    None => None
+  }
+  match product {
+    Some("cft") => comma_join_pair(t, g, true)
+    Some("personal") => {
+      let ct = match t {
+        Some(tv) if str_to_lower_ascii(tv) != "comma" => Some(tv)
+        _ => None
+      }
+      let cg = match g {
+        Some(gv) if str_to_lower_ascii(gv) != "default" && str_to_lower_ascii(gv) != "comma" => Some(gv)
+        _ => None
+      }
+      comma_join_pair(ct, cg, false)
+    }
+    _ => comma_join_pair(t, g, false)
+  }
+}
+
 pub struct CommaConnector {
   pub connect_id : String
   pub server : String
@@ -532,6 +644,7 @@ pub struct CommaConnector {
   pub mut supports_task_read : Bool
   pub mut supports_task_say : Bool
   pub mut caps_config : CommaCapabilitiesConfig
+  pub mut peer_info : CommaPeerInfo
   mut last_metadata_json : Option[String]
   mut tasks : Map[String, CommaTaskState]
   mut task_order : Array[String]
@@ -569,6 +682,7 @@ pub fn CommaConnector::new(
     supports_task_read: true,
     supports_task_say: true,
     caps_config: CommaCapabilitiesConfig::default(),
+    peer_info: CommaPeerInfo::empty(),
     last_metadata_json: None,
     tasks: Map::new(),
     task_order: [],
@@ -850,6 +964,28 @@ pub fn CommaConnector::handle_frame(
       let ftype = json_str_field(j, "type")
       if ftype == "connected" {
         let device_id = json_str_field(j, "device_id")
+        let learned = comma_peer_from_frame(j)
+        let switched = match (learned.product, self.peer_info.product) {
+          (Some(a), Some(b)) => a != b
+          _ => false
+        }
+        let next_product = match learned.product {
+          Some(p) => Some(p)
+          None => self.peer_info.product
+        }
+        let next_tenant = match learned.tenant_name {
+          Some(t) => Some(t)
+          None => if switched { None } else { self.peer_info.tenant_name }
+        }
+        let next_group = match learned.group_name {
+          Some(g) => Some(g)
+          None => if switched { None } else { self.peer_info.group_name }
+        }
+        self.peer_info = CommaPeerInfo::{
+          product: next_product,
+          tenant_name: next_tenant,
+          group_name: next_group,
+        }
         let _ = self.send_metadata(transport, force=true)
         comma_send_json(self, transport, comma_build_hello(self))
         return CommaStep::Connected(device_id)
