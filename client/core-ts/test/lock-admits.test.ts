@@ -1195,3 +1195,61 @@ test("ownLogsFor across two accounts on a fresh device creates both personal loc
   const k2 = (res.logs!.s2![0]?.body as { device?: { key?: string } } | undefined)?.device?.key;
   assert.ok(typeof k1 === "string" && k1 === k2 && k1 === personal.keyId(), "both accounts share the single created device key without racing #madeKey");
 });
+
+test("lock.pair delivers the last account's log to its approver when total multi-account logs exceed MAX_HELLO_BYTES", async () => {
+  const w = await asking("on");
+  const inner = w.inner;
+  const wsHeld = held(inner, "ws");
+  const wsView = inner.data.shared({ topic: "workspace", workspace: "ws" });
+  const accounts = ["s1", "s2", "s3", "s4", "s5", "s6"] as const;
+  const wsList = ["ws", "w2", "w3", "w4", "w5", "w6"] as const;
+  const approvers = accounts.map((_, i) => key(6401 + i).hex);
+  const logsBySub = new Map<string, Entry[]>();
+  for (let i = 0; i < accounts.length; i++) {
+    const sub = accounts[i]!;
+    // ~10.5 KiB per account (< CARRY_BYTES 12 KiB), 6 accounts total ~63 KiB (> 56 KiB MAX_HELLO_BYTES and > 36 KiB).
+    logsBySub.set(sub, [{ v: 1, ws: `person:${sub}`, seq: 0, prev: null, at: T, kind: "genesis", body: { sub, pad: String(i).repeat(10_200) }, sig: { key: key(6501 + i).id, alg: "Ed25519", sig: "00".repeat(64) } }] as unknown as Entry[]);
+    hooks.lockRefused?.(inner, wsList[i]!, A, null, { left: { approvers: [approvers[i]!] } });
+  }
+  const origRecord = inner.data.record.bind(inner.data);
+  inner.data.record = ((table: string, keyName: string) => (table === "lock" && (wsList as readonly string[]).includes(keyName) ? wsHeld : origRecord(table, keyName))) as typeof inner.data.record;
+  const origShared = inner.data.shared.bind(inner.data);
+  inner.data.shared = ((topic: { topic?: string; workspace?: string }) => (topic.topic === "workspace" && typeof topic.workspace === "string" && (wsList as readonly string[]).includes(topic.workspace) ? wsView : origShared(topic as never))) as typeof inner.data.shared;
+  const ownerMap = new Map<string, string>(wsList.map((ws, i) => [ws, accounts[i]!]));
+  inner.workspaces.owner = (ws: string) => ownerMap.get(ws) ?? null;
+  inner.workspaces.owned = () => wsList.map((ws, i) => [ws, accounts[i]!] as [string, string]);
+  const realPersonal = inner.adb.personal();
+  const overPersonal: Record<string, unknown> = {
+    standing: () => "member",
+    refresh: () => Effect.succeed({ no: 1, heardNone: false, keptNone: false }),
+    entries: (sub: string) => logsBySub.get(sub) ?? [],
+    root: () => null,
+    approvers: () => [],
+  };
+  const proxyPersonal = new Proxy(realPersonal, { get: (t, p) => (p in overPersonal ? overPersonal[p as string] : typeof (t as any)[p] === "function" ? (t as any)[p].bind(t) : (t as any)[p]) });
+  inner.adb.personal = () => proxyPersonal as never;
+  inner.cloudSync.credential = (ws: string) => Effect.succeed({ credential: `cred-${ws}`, issued_at: 1000, expires_at: 4102444800, relay_url: "https://relay.example" });
+  const received = new Map<string, any>();
+  const prevOpen = dialer.open;
+  dialer.open = (_inner, id) => Effect.flatMap(Effect.promise(() => pipe()), ([here, there]) => Effect.sync(() => {
+    inner.runner.fork(Effect.gen(function* () {
+      received.set(id, yield* there.next());
+      yield* there.send({ t: "no", error: "not_here" });
+    }));
+    return here;
+  }));
+  try {
+    const out = await w.run(Effect.tryPromise({ try: () => w.r.ask("lock.pair", { workspace: "ws" }), catch: (e) => e as CoreError }));
+    assert.equal(out.error, undefined, out.error?.message);
+    await w.r.host.time.passUntil(20_000, () => received.size === accounts.length);
+    assert.equal(received.size, accounts.length, `dialled all ${accounts.length} approvers (got ${received.size})`);
+    const lastApprover = approvers[accounts.length - 1]!;
+    const lastHello = received.get(lastApprover);
+    assert.ok(lastHello !== undefined, "6th account's approver received a hello");
+    assert.ok(Buffer.byteLength(JSON.stringify(lastHello), "utf8") <= 56 * 1024, "wire hello fits within MAX_HELLO_BYTES");
+    assert.deepEqual(lastHello.workspaces?.map((x: { ws: string }) => x.ws), ["w6"], "6th approver scoped to w6");
+    assert.deepEqual(lastHello.log, logsBySub.get("s6"), "6th approver received s6's own log without premature dropping");
+  } finally {
+    dialer.open = prevOpen;
+  }
+});

@@ -77,8 +77,6 @@ export const PAIR_DIAL_TRIES = 6;
 /// How long the trusted device waits for a bounded refresh of stale moved-workspace logs, workspace members, or its own
 /// personal lock before answering `retry` so the asking device can dial again.
 const PAIR_REFRESH_MS = 5_000;
-/// Total serialized UTF-8 byte cap for multi-account `logs` carried in `hello` (fits well inside mesh `MAX_HEAD`).
-const CARRY_LOGS_BYTES = CARRY_BYTES * 3;
 /// Total UTF-8 byte budget for the serialized `hello` line (safely below mesh `MAX_HEAD` = 64 KiB).
 const MAX_HELLO_BYTES = 56 * 1024;
 /// How long the new device waits for a trusted device it reached to say whether it shows a code.
@@ -1125,16 +1123,11 @@ export function ownLogsFor(inner: Inner, workspaces: readonly string[]): Effect.
     );
     let first: Entry[] | null = null;
     const logs: Record<string, Entry[]> = Object.create(null);
-    let totalBytes = 2;
     for (const { sub, moved, read } of reads) {
       const entry = yield* ownLogAfterRead(inner, sub, moved, read);
       if (entry === null) continue;
-      const size = utf8(JSON.stringify(entry)).length + utf8(JSON.stringify(sub)).length + 2;
-      if (totalBytes + size <= CARRY_LOGS_BYTES) {
-        logs[sub] = entry;
-        first ??= entry;
-        totalBytes += size;
-      }
+      logs[sub] = entry;
+      first ??= entry;
     }
     return { log: first, logs: Object.keys(logs).length > 0 ? logs : null };
   });
