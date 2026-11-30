@@ -144,6 +144,10 @@ export function memoryFollowed(rel: string): boolean {
   return parts.slice(i + 1).every((n) => portableName(n) && !SKIPPED.has(n));
 }
 
+/// Same ordering as `station/mb/src/memory/decide.mbt` `newer` (and `pion/station/packages/memory/src/decide.pion` `rec_newer`).
+const newer = (a: Rec, b: Rec): boolean =>
+  a.at !== b.at ? a.at > b.at : a.by !== b.by ? a.by > b.by : a.hash > b.hash;
+
 /// A station from before the memory was shared: nothing to bring level with it.
 /// (Before 0.1.9133 a station answers a method it does not know as a task's request it lacks the keys of.)
 const before = (e: unknown) => /unsupported peer method|unknown memory method|session and task key are required/i.test((e as Error)?.message ?? "");
@@ -156,6 +160,13 @@ export class MemorySync {
   readonly #files = new Map<string, PrivateFile>();
   /// One look, merge or write at a time a workspace: what the station does to its files there goes in this order.
   readonly #lanes = new Map<string, Promise<unknown>>();
+  /// Monotonic look ticket & highest completed ticket per workspace so concurrent `#lane` callers share one fresh scan.
+  #lookTicket = 0;
+  readonly #lookCompleted = new Map<string, number>();
+  /// Clean `#mend` signature per workspace when `asides` returned empty, avoiding repeated full-skill blob reads.
+  readonly #mendedClean = new Map<string, string>();
+  /// Workspaces with a queued `#again` scan waiting to enter `#lane`, avoiding duplicate back-to-back rescans.
+  readonly #pendingAgain = new Set<string>();
   readonly #levelAt = new Map<string, string>();
   readonly #going = new Set<string>();
   readonly #retries = new Map<string, { wait: number; due: boolean; cancel: () => void }>();
@@ -326,6 +337,15 @@ export class MemorySync {
     return changed;
   }
 
+  /// Runs `#look(ws)` unless a look started strictly after `needAfter` already completed cleanly for `ws`.
+  async #lookFresh(ws: string, needAfter: number): Promise<boolean> {
+    if (this.#kept.has(ws) && (this.#lookCompleted.get(ws) ?? 0) > needAfter) return false;
+    const ticket = ++this.#lookTicket;
+    const changed = await this.#look(ws);
+    if (this.#me !== "") this.#lookCompleted.set(ws, ticket);
+    return changed;
+  }
+
   /// What stations of 0.1.9133 to 0.1.9168 left of skills kept apart, mended as each looks, each station alike: two or
   /// more kept apart from one skill with one body (a station had taken another's copy first and named it for itself,
   /// `stillfail-MBA` beside `stillfail-Mini1`) come to one, the one named for the station whose record it is (else the
@@ -341,7 +361,18 @@ export class MemorySync {
       if (m === null || rec.hash === "") continue;
       skills.push({ skill: m[1]!, hash: rec.hash, author: this.#nameOf(ws, rec.by) });
     }
-    const aside = skills.length === 0 ? [] : (await this.#program.ask<{ asides: { skill: string; base: string; tag: string; author: string; body: string }[] }>("asides", { blobs: join(this.#root(), "blobs"), skills })).asides;
+    if (skills.length === 0) {
+      this.#mendedClean.set(ws, "");
+      return false;
+    }
+    const sig = skills.map((s) => `${s.skill}\0${s.hash}\0${s.author}`).sort().join("\n");
+    if (this.#mendedClean.get(ws) === sig) return false;
+    const aside = (await this.#program.ask<{ asides: { skill: string; base: string; tag: string; author: string; body: string }[] }>("asides", { blobs: join(this.#root(), "blobs"), skills })).asides;
+    if (aside.length === 0) {
+      this.#mendedClean.set(ws, sig);
+      return false;
+    }
+    this.#mendedClean.delete(ws);
     let changed = false;
     const gone = new Set<string>();
     const groups = new Map<string, typeof aside>();
@@ -438,6 +469,7 @@ export class MemorySync {
         }
         await this.#keepBlob(rec.hash, content);
       }
+      if (/^skills\/[^/]+\/SKILL\.md$/.test(path)) this.#mendedClean.delete(ws);
       kept.files[path] = rec;
       return true;
     };
@@ -452,6 +484,19 @@ export class MemorySync {
     let projectsUpdated = false;
     for (const [path, rec] of Object.entries(theirs)) {
       const mine = kept.files[path];
+      // Short-circuit guaranteed Keep decisions locally (matching decide.mbt:409-417) so syncing workspaces with
+      // hundreds of unchanged skills does not issue a serial stdio IPC round-trip per file.
+      if (mine !== undefined) {
+        if (mine.hash === rec.hash) {
+          if (!newer(rec, mine)) continue;
+        } else if (
+          rec.hash !== "" &&
+          mine.prev.includes(rec.hash) &&
+          !(mine.hash !== "" && rec.prev.includes(mine.hash))
+        ) {
+          continue;
+        }
+      }
       // What it brought of the versions this decision may read (the rest are blobs/'s), and the stations' names.
       const brought: Record<string, string> = {};
       for (const h of new Set([rec.hash, ...rec.prev, ...history(mine ?? rec)])) {
@@ -592,11 +637,13 @@ export class MemorySync {
   async handle(_peer: string, request: Json, ws: string | undefined): Promise<Json> {
     if (!ws || this.#deps.cloud.membership(ws) === null) throw new Error("not a workspace of this station's");
     switch (request?.method) {
-      case "memory.get":
+      case "memory.get": {
+        const needAfter = this.#lookTicket;
         return this.#lane(ws, async () => {
-          await this.#look(ws);
-          return { files: this.#kept.get(ws)!.files, supports: [PROJECTS_INFO_PATH] };
+          await this.#lookFresh(ws, needAfter);
+          return { files: { ...this.#kept.get(ws)!.files }, supports: [PROJECTS_INFO_PATH] };
         });
+      }
       case "memory.blobs": {
         const out: Record<string, string> = {};
         let bytes = 0;
@@ -609,9 +656,10 @@ export class MemorySync {
         }
         return { blobs: out };
       }
-      case "memory.put":
+      case "memory.put": {
+        const needAfter = this.#lookTicket;
         return this.#lane(ws, async () => {
-          await this.#look(ws);
+          await this.#lookFresh(ws, needAfter);
           const theirs: Record<string, Rec> = {};
           for (const [path, raw] of Object.entries(isObject(request.files) ? request.files : {})) {
             const rec = recOf(raw);
@@ -625,11 +673,29 @@ export class MemorySync {
             const bytes = Buffer.from(String(b64), "base64");
             if (sha(bytes) === h) given.set(h, bytes);
           }
-          if (await this.#take(ws, theirs, given)) this.#again(ws);
+          if (await this.#take(ws, theirs, given)) {
+            if (await this.#mend(ws)) this.#save(ws);
+            // Propagate newly taken records to other peers without queuing a redundant full-disk rescan
+            // (any concurrent local edit noticed during `#write` already queued `#again(ws)`).
+            queueMicrotask(() => this.#lookAll());
+          }
           return { taken: true };
         });
+      }
     }
     throw new Error("unknown memory method");
+  }
+
+  /// Snapshot what `peer` lacks of this station's records in `ws` and the synced word (called inside `#lane`).
+  #snapshotToGive(ws: string, theirs: Record<string, Rec>, peerSupportsProjects: boolean): { give: [string, Rec][]; synced: string } {
+    // Only send PROJECTS.jsonl to peers that advertise support (or already carry it) so older stations keep syncing MEMORY.md & skills.
+    const files = this.#kept.get(ws)!.files;
+    const give: [string, Rec][] = Object.entries(files).filter(([path, r]) => {
+      if (r.size > FILE_MOST) return false;
+      if (path === PROJECTS_INFO_PATH && !peerSupportsProjects) return false;
+      return theirs[path]?.hash !== r.hash && !theirs[path]?.prev.includes(r.hash);
+    });
+    return { give, synced: this.#word(ws) };
   }
 
   /// Brings `peer` and this station level in `ws`: what it has that comes after or beside this station's taken here,
@@ -644,26 +710,49 @@ export class MemorySync {
       const rec = recOf(raw);
       if (rec !== null && memoryPath(path)) theirs[path] = rec;
     }
-    const { give, synced } = await this.#lane(ws, async () => {
-      await this.#look(ws);
+    const peerSupportsProjects = (Array.isArray(got?.supports) && got.supports.includes(PROJECTS_INFO_PATH)) || Object.prototype.hasOwnProperty.call(theirs, PROJECTS_INFO_PATH);
+    const needAfter1 = this.#lookTicket;
+    const phase1 = await this.#lane(ws, async () => {
+      await this.#lookFresh(ws, needAfter1);
       const kept = this.#kept.get(ws)!;
-      // Their versions this station has not: fetched, a batch at a time.
+      // Their versions this station has not: checked locally before fetching over the mesh outside `#lane`.
       const maybe: Rec[] = [];
+      const seenHashes = new Set<string>();
       for (const [path, rec] of Object.entries(theirs)) {
         const mine = kept.files[path];
         if (rec.hash === "" || mine?.hash === rec.hash || mine?.prev.includes(rec.hash)) continue;
-        maybe.push(rec);
+        if (!seenHashes.has(rec.hash)) {
+          seenHashes.add(rec.hash);
+          maybe.push(rec);
+        }
         // Made beside this station's: the version both came from too, where this station keeps it not (what a merge
         // reads to take only what each changed).
         if (mine !== undefined && mine.hash !== "" && !rec.prev.includes(mine.hash)) {
           const common = history(mine).find((h) => history(rec).includes(h));
-          if (common !== undefined) maybe.push({ ...rec, hash: common });
+          if (common !== undefined && !seenHashes.has(common)) {
+            seenHashes.add(common);
+            maybe.push({ ...rec, hash: common });
+          }
         }
       }
       // (which of them blobs/ keeps, the program says: none of their bytes read here)
       const have = maybe.length === 0 ? [] : (await this.#program.ask<{ have: boolean[] }>("have", { blobs: join(this.#root(), "blobs"), hashes: maybe.map((r) => r.hash) })).have;
       const wanted = maybe.filter((_, i) => have[i] !== true);
+      if (wanted.length === 0) {
+        await this.#take(ws, theirs, new Map());
+        return { wanted: [] as Rec[], ...this.#snapshotToGive(ws, theirs, peerSupportsProjects) };
+      }
+      return { wanted, give: null as [string, Rec][] | null, synced: "" };
+    });
+    let give: [string, Rec][];
+    let synced: string;
+    if (phase1.give !== null) {
+      give = phase1.give;
+      synced = phase1.synced;
+    } else {
+      // Fetch missing blobs over the mesh outside `#lane` so one slow/unreachable peer never blocks other peers.
       const given = new Map<string, Buffer>();
+      const wanted = phase1.wanted;
       for (let i = 0; i < wanted.length;) {
         const batch: string[] = [];
         let bytes = 0;
@@ -674,18 +763,15 @@ export class MemorySync {
           if (sha(b) === h) given.set(h, b);
         }
       }
-      await this.#take(ws, theirs, given);
-      // What it lacks of this station's, to give it, and their word: read in the lane, before another look changes them.
-      // Only send PROJECTS.jsonl to peers that advertise support (or already carry it) so older stations keep syncing MEMORY.md & skills.
-      const peerSupportsProjects = (Array.isArray(got?.supports) && got.supports.includes(PROJECTS_INFO_PATH)) || Object.prototype.hasOwnProperty.call(theirs, PROJECTS_INFO_PATH);
-      const files = this.#kept.get(ws)!.files;
-      const give: [string, Rec][] = Object.entries(files).filter(([path, r]) => {
-        if (r.size > FILE_MOST) return false;
-        if (path === PROJECTS_INFO_PATH && !peerSupportsProjects) return false;
-        return theirs[path]?.hash !== r.hash && !theirs[path]?.prev.includes(r.hash);
+      const needAfter2 = this.#lookTicket;
+      const phase3 = await this.#lane(ws, async () => {
+        await this.#lookFresh(ws, needAfter2);
+        await this.#take(ws, theirs, given);
+        return this.#snapshotToGive(ws, theirs, peerSupportsProjects);
       });
-      return { give, synced: this.#word(ws) };
-    });
+      give = phase3.give;
+      synced = phase3.synced;
+    }
     for (let i = 0; i < give.length;) {
       const files: Record<string, Rec> = {};
       const blobs: Record<string, string> = {};
@@ -753,7 +839,7 @@ export class MemorySync {
       const peers = m.peers.filter((p: Json) => typeof p?.id === "string" && HEX64.test(p.id) && p.id !== st.station);
       if (peers.length === 0) continue;
       if (!this.#kept.has(m.workspace)) {
-        void this.#lane(m.workspace, () => this.#look(m.workspace)).then(() => this.#lookAll(), (e) => log.warn("memory", "the memory's files not read", { workspace: m.workspace, error: (e as Error).message }));
+        this.#again(m.workspace);
         continue;
       }
       for (const p of peers) this.#bring(p.id, m.workspace);
@@ -762,7 +848,13 @@ export class MemorySync {
 
   /// `ws`'s files looked at again, then its stations brought level.
   #again(ws: string): void {
-    void this.#lane(ws, () => this.#look(ws)).then(() => this.#lookAll(), (e) => log.warn("memory", "the memory's files not read", { workspace: ws, error: (e as Error).message }));
+    if (this.#pendingAgain.has(ws)) return;
+    this.#pendingAgain.add(ws);
+    const needAfter = this.#lookTicket;
+    void this.#lane(ws, () => {
+      this.#pendingAgain.delete(ws);
+      return this.#lookFresh(ws, needAfter);
+    }).then(() => this.#lookAll(), (e) => log.warn("memory", "the memory's files not read", { workspace: ws, error: (e as Error).message }));
   }
 
   /// The agents' home watched: an edit in a workspace's memory, settled, is looked at. Made once for a home (not again
@@ -862,7 +954,8 @@ export class MemorySync {
   async levelNow(): Promise<void> {
     const cloud = this.#deps.cloud;
     for (const m of cloud.fullMemberships()) {
-      await this.#lane(m.workspace, () => this.#look(m.workspace));
+      const needAfter = this.#lookTicket;
+      await this.#lane(m.workspace, () => this.#lookFresh(m.workspace, needAfter));
       for (const p of m.peers) {
         if (typeof p?.id !== "string" || p.id === this.#me) continue;
         await this.#level(p.id, m.workspace).catch((e) => {

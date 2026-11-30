@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { Cloud } from "../src/cloud/state.ts";
+import { readerTelemetry } from "../src/read/reader-telemetry.ts";
 import { MemorySync, type Rec } from "../src/share/memory.ts";
 import { decideMb, fresh, mb } from "./memory-program.ts";
 
@@ -397,4 +398,146 @@ test("decide: two versions of one history whose common version is not kept here 
   assert.equal(out.kind, "merge");
   const text = readFileSync(join(blobs, out.rec.hash), "utf8");
   for (const line of ["- a", "- mine", "- theirs"]) assert.ok(text.split("\n").includes(line), `${line} in ${text}`);
+});
+
+function memoryOpsCount(): number {
+  return readerTelemetry.flushWindow().filter((s) => s.mode === "memory").reduce((sum, s) => sum + s.ops, 0);
+}
+
+test("a slow memory.blobs fetch does not hold the workspace lane or stall another peer's memory.get", async () => {
+  let blobsArrived: () => void = () => {};
+  const blobsStarted = new Promise<void>((r) => (blobsArrived = r));
+  let releaseBlobs: () => void = () => {};
+  const blobsGate = new Promise<void>((r) => (releaseBlobs = r));
+  const w = world([A, B, C], {
+    asked: async (from, request) => {
+      if (from === A && request?.method === "memory.blobs") {
+        blobsArrived();
+        await blobsGate;
+      }
+    },
+  });
+  try {
+    write(w.at(A), "MEMORY.md", "- from A\n");
+    write(w.at(B), "skills/alpha/SKILL.md", "---\nname: alpha\n---\n- from B\n");
+    const leveling = w.level(A);
+    await blobsStarted;
+    // While A is blocked waiting for B's memory.blobs over the mesh, C's memory.get must not deadlock behind it.
+    const got = await w.at(A).sync.handle(C, { method: "memory.get" }, "w");
+    assert.ok(got.files["MEMORY.md"], "C's memory.get completed while B's memory.blobs was still in flight");
+    releaseBlobs();
+    await leveling;
+    assert.equal(read(w.at(A), "skills/alpha/SKILL.md"), "---\nname: alpha\n---\n- from B\n");
+  } finally {
+    releaseBlobs();
+    await w.done();
+  }
+});
+
+test("unchanged and superseded files skip decide IPC and clean skills skip repeat asides IPC", async () => {
+  const w = world([A, B]);
+  try {
+    write(w.at(A), "MEMORY.md", "- shared\n");
+    for (let i = 0; i < 30; i++) {
+      write(w.at(A), `skills/s${String(i).padStart(2, "0")}/SKILL.md`, `---\nname: s${i}\n---\n- body ${i}\n`);
+    }
+    await w.level(A, B);
+    // Steady-state re-level with 31 unchanged files: zero decide and zero asides IPC calls.
+    readerTelemetry.resetForTest();
+    await w.level(A);
+    const steadyOps = memoryOpsCount();
+    assert.ok(steadyOps <= 4, `expected <= 4 memory IPC ops on steady-state 31-file sync (scans only), got ${steadyOps}`);
+
+    // Edit 1 file on A so B holds its older ancestor (superseded by A's prev): A skips decide for all 31 files.
+    write(w.at(A), "skills/s00/SKILL.md", "---\nname: s0\n---\n- body 0 updated\n");
+    readerTelemetry.resetForTest();
+    await w.level(A);
+    const deltaOps = memoryOpsCount();
+    assert.ok(deltaOps <= 12, `expected <= 12 memory IPC ops when syncing 1 changed file out of 31, got ${deltaOps}`);
+    assert.equal(read(w.at(B), "skills/s00/SKILL.md"), "---\nname: s0\n---\n- body 0 updated\n");
+  } finally {
+    await w.done();
+  }
+});
+
+test("concurrent memory.get burst coalesces disk scans while sequential edits stay linearizable", async () => {
+  const w = world([A, B]);
+  try {
+    write(w.at(A), "MEMORY.md", "- v1\n");
+    for (let i = 0; i < 10; i++) {
+      write(w.at(A), `skills/k${i}/SKILL.md`, `---\nname: k${i}\n---\n- k${i}\n`);
+    }
+    await w.at(A).sync.handle(B, { method: "memory.get" }, "w");
+
+    readerTelemetry.resetForTest();
+    const burst = await Promise.all(
+      Array.from({ length: 12 }, () => w.at(A).sync.handle(B, { method: "memory.get" }, "w")),
+    );
+    const burstOps = memoryOpsCount();
+    assert.ok(burstOps <= 2, `expected <= 2 memory IPC ops for 12 concurrent memory.get calls, got ${burstOps}`);
+    const expectedHash = createHash("sha256").update("- v1\n").digest("hex");
+    for (const ans of burst) assert.equal(ans.files["MEMORY.md"]?.hash, expectedHash);
+
+    // Sequential write followed by memory.get must still observe the new edit immediately.
+    write(w.at(A), "MEMORY.md", "- v2\n");
+    const afterEdit = await w.at(A).sync.handle(B, { method: "memory.get" }, "w");
+    assert.equal(afterEdit.files["MEMORY.md"]?.hash, createHash("sha256").update("- v2\n").digest("hex"));
+  } finally {
+    await w.done();
+  }
+});
+
+test("inbound memory.put propagates to a third live peer and still delegates revert-cycle records to decide", async () => {
+  let propagated: (() => void) | null = null;
+  const doneProp = new Promise<void>((r) => (propagated = r));
+  const w = world([A, B, C], {
+    live: [B],
+    answered: (request) => {
+      if (request?.method === "memory.put" && request.files?.["MEMORY.md"]) propagated?.();
+    },
+  });
+  try {
+    w.at(B).sync.start();
+    await w.at(B).sync.written();
+    const v1 = "- v1\n";
+    const h1 = createHash("sha256").update(v1).digest("hex");
+    await w.at(B).sync.handle(
+      A,
+      {
+        method: "memory.put",
+        files: { "MEMORY.md": { hash: h1, at: 10, by: A, prev: [], size: v1.length, mode: 0o644 } },
+        blobs: { [h1]: Buffer.from(v1).toString("base64") },
+      },
+      "w",
+    );
+    await doneProp;
+    assert.equal(read(w.at(C), "MEMORY.md"), v1);
+
+    // Revert-cycle check: both mine.prev contains rec.hash AND rec.prev contains mine.hash -> decide returns Take.
+    const v2 = "- v2\n";
+    const h2 = createHash("sha256").update(v2).digest("hex");
+    await w.at(A).sync.handle(
+      B,
+      {
+        method: "memory.put",
+        files: { "MEMORY.md": { hash: h2, at: 20, by: B, prev: [h1], size: v2.length, mode: 0o644 } },
+        blobs: { [h2]: Buffer.from(v2).toString("base64") },
+      },
+      "w",
+    );
+    assert.equal(read(w.at(A), "MEMORY.md"), v2);
+    // Now B reverts back to h1 with prev: [h2] (so A's prev=[h1] contains rec.hash AND rec.prev=[h2] contains mine.hash).
+    await w.at(A).sync.handle(
+      B,
+      {
+        method: "memory.put",
+        files: { "MEMORY.md": { hash: h1, at: 30, by: B, prev: [h2], size: v1.length, mode: 0o644 } },
+        blobs: { [h1]: Buffer.from(v1).toString("base64") },
+      },
+      "w",
+    );
+    assert.equal(read(w.at(A), "MEMORY.md"), v1, "revert cycle must not be skipped as Keep");
+  } finally {
+    await w.done();
+  }
 });
