@@ -181,6 +181,20 @@ test("off, then open again: the lock off, then on", async () => {
   await w.told();
   assert.equal(inForceOf(w.inner, "ws").said, "off");
   assert.equal((await w.who()).v.locked, false, "off");
+  // FB-93: once a moved workspace is turned off, roster mutations (such as workspace.setRole, even for a carried
+  // member with no bound personal lock) go straight to the cloud without signing or throwing lock_moved.
+  const cloudHits: string[] = [];
+  stationLater(w.r.host, (req) => {
+    const path = new URL(req.url).pathname;
+    if ((req.method === "PATCH" || req.method === "DELETE") && path === "/v1/workspaces/ws/members/s2") {
+      cloudHits.push(`${req.method} ${path}`);
+      return Promise.resolve(jsonResponse(200, { ok: true }));
+    }
+    return undefined;
+  });
+  await w.r.ask("workspace.setRole", { account: "s1", workspace: "ws", member: "s2", role: "admin" });
+  await w.r.ask("workspace.removeMember", { account: "s1", workspace: "ws", member: "s2" });
+  assert.deepEqual(cloudHits, ["PATCH /v1/workspaces/ws/members/s2", "DELETE /v1/workspaces/ws/members/s2"]);
   const open = say(w.alice, "open", { ...SETTINGS, email: "alice@x" });
   w.st.bodies = [...w.st.bodies, open];
   await w.told();
