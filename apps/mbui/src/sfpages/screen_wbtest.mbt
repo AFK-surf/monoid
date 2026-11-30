@@ -5104,4 +5104,9 @@ test "paused ScreenSess suppresses screen.keyframe when decoder reports broken" 
   r.t.stream_broken(pst.id())
   r.t.draw()
   assert_eq(keyframe_calls(), 2)
+  // Reopening flushes both streams so any host decoder failure breaker resets cleanly.
+  sess.open(sess.src)
+  assert_true(sess.call != 0)
+  assert_eq(r.t.stream_fed(st.id()).last(), Some("flush drain=false"))
+  assert_eq(r.t.stream_fed(pst.id()).last(), Some("flush drain=false"))
 }

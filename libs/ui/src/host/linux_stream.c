@@ -762,7 +762,16 @@ int32_t mb_host_stream_frame_shown(int32_t id, moonbit_bytes_t data, int32_t key
   mb_host_stream_frame(id, data, key, ts);
   return 1;
 }
-void mb_host_stream_flush(int32_t id, int32_t drain) { (void)id; (void)drain; }
+void mb_host_stream_flush(int32_t id, int32_t drain) {
+  Stream *s = stream_of(id);
+  if (!s || s->closed || !s->dec) return;
+  if (!drain) decoder_stop(s);
+  g_mutex_lock(&lock);
+  if (!drain) s->dec->decoded_since_start = 0;
+  s->dec->fail_streak = 0;
+  s->dec->config_bad = 0;
+  g_mutex_unlock(&lock);
+}
 double mb_host_stream_audio_played(int32_t id) { (void)id; return 0; }
 double mb_host_stream_audio_queued(int32_t id) { (void)id; return 0; }
 double mb_host_stream_audio_wanted(int32_t id) { (void)id; return 0; }

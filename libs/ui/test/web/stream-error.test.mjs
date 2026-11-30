@@ -308,3 +308,69 @@ test('synchronous configure() throw closes the constructed VideoDecoder before r
   assert.equal(b.decoders[0].closed, 1, 'decoder must be closed when configure() throws synchronously');
   b.host.streamClose(id);
 });
+
+test('streamFlush(id, 0) resets the 3-strike breaker so reopen with the same config or keyframe recovers', async () => {
+  let failConfigure = true;
+  const b = errorBrowser({
+    onConfigure(dec) {
+      if (failConfigure) {
+        setImmediate(() => {
+          if (dec.state !== 'closed') {
+            dec.state = 'closed';
+            dec.error(new Error('EncodingError: transient GPU loss'));
+          }
+        });
+      }
+    },
+    onDecode(dec, chunk) {
+      if (failConfigure) return;
+      const f = mkFrame();
+      f.timestamp = chunk.timestamp;
+      dec.output(f);
+    },
+  });
+  await tick();
+  const id = b.host.streamOpen();
+  // Trip the 3-strike breaker on AVCC 1920x1080.
+  b.host.streamH264(id, AVCC, 1920, 1080);
+  await tick();
+  b.host.streamFrame(id, [1], true, 100);
+  await tick();
+  b.host.streamFrame(id, [1], true, 200);
+  await tick();
+  assert.equal(b.decoders.length, 3);
+  b.drainEvents(id);
+
+  // Confirm tripped: identical config resend does not start a decoder.
+  b.host.streamH264(id, AVCC, 1920, 1080);
+  b.host.streamFrame(id, [1], true, 300);
+  await tick();
+  assert.equal(b.decoders.length, 3);
+  assert.deepEqual(b.drainEvents(id), ['d 300']);
+
+  // Explicit reopen flush resets the breaker; resending the EXACT SAME config now succeeds.
+  failConfigure = false;
+  b.host.streamFlush(id, 0);
+  b.host.streamH264(id, AVCC, 1920, 1080);
+  assert.equal(b.decoders.length, 4);
+  b.host.streamFrame(id, [1], true, 400);
+  assert.deepEqual(b.drainEvents(id), ['f 400 16 16']);
+
+  // Also verify recovery via keyframe alone (without resending streamH264) after tripping + flush.
+  failConfigure = true;
+  b.host.streamH264(id, AVCC, 1280, 720);
+  await tick();
+  b.host.streamFrame(id, [1], true, 500);
+  await tick();
+  b.host.streamFrame(id, [1], true, 600);
+  await tick();
+  assert.equal(b.decoders.length, 7);
+  b.drainEvents(id);
+
+  failConfigure = false;
+  b.host.streamFlush(id, 0);
+  b.host.streamFrame(id, [1], true, 700);
+  assert.equal(b.decoders.length, 8);
+  assert.deepEqual(b.drainEvents(id), ['f 700 16 16']);
+  b.host.streamClose(id);
+});

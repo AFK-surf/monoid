@@ -1035,6 +1035,10 @@ fn ScreenSess::open(self : ScreenSess, src : Source) -> Unit {
   self.looked = ""
   // (input waits for the view opened again to say it is live: the state before is the last one's)
   self.heard = false
+  // Flush any prior H.264 decoder state on reopen so a transient failure breaker resets cleanly
+  // while preserving the last displayed picture.
+  match self.stream { Some(st) => st.flush(drain=false); None => () }
+  match self.part { Some(st) => st.flush(drain=false); None => () }
   let quality = screen_quality(src)
   let fps = screen_fps(src)
   let bitrate = screen_bitrate(src)

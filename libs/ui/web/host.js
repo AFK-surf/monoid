@@ -6360,6 +6360,15 @@
     // a decoder that holds frames back would wait for more while the sender waits: with two inside, the older taken
     if (s.inside.length >= 2) say(s, 'd ' + num(s.inside.shift()));
   };
+  H.streamFlush = (id, drain) => {
+    const s = streams.get(id);
+    if (!s || s.closed) return;
+    // Reset the consecutive-failure breaker so an explicit reopen/flush can retry the same config
+    // after transient GPU/decoder unavailability while preserving the last shown picture (`s.shown`).
+    s.failStreak = 0;
+    s.configBad = false;
+    if (!drain) stopDecoder(s);
+  };
   H.streamJpeg = (id, data, ts) => {
     const s = streams.get(id);
     if (!s) return;
