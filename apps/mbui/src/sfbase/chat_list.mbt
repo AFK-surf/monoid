@@ -22,6 +22,8 @@ pub(all) enum Entry {
   Working(Agent)
   /// its agent's prompt cache over (ChatView's `cache_cold`): session, status, detail, afresh
   CacheCold(String, String, String, Bool)
+  /// its latest move to another station failed or was refused (ChatView's `move_failed`): to_id, to_name, error, at
+  MoveFailed(String, String, String, Double)
   /// the chat is archived (ChatView's `archived`): sending restores it, or restore now
   Archived
   /// the still.fail team replied on a bug report sent from this chat (`chatFeedback`)
@@ -43,6 +45,7 @@ pub fn Entry::id(self : Entry) -> String {
     State(_, _, _) => state_key
     Working(a) => "act:" + a.key
     CacheCold(_, _, _, _) => "cache_cold"
+    MoveFailed(_, _, _, _) => "move_failed"
     Archived => "archived"
     Feedback => "feedback"
     Foot => "foot"
@@ -590,6 +593,12 @@ fn chat_entry_tail(out : Array[Entry], v : ChatView) -> Unit {
       None => ()
     }
   }
+  if !v.newer && v.moving is None {
+    match v.move_failed {
+      Some((to_id, to_name, err, at)) => out.push(MoveFailed(to_id, to_name, err, at))
+      None => ()
+    }
+  }
   if !v.newer && v.archived {
     out.push(Archived)
   }
@@ -804,6 +813,8 @@ fn chat_entries_same(a : ChatView, b : ChatView) -> Bool {
   a.unread_line == b.unread_line &&
   a.state == b.state &&
   a.cache_cold == b.cache_cold &&
+  a.moving == b.moving &&
+  a.move_failed == b.move_failed &&
   a.archived == b.archived &&
   a.elsewhere.is_empty() && b.elsewhere.is_empty() &&
   a.outbox.is_empty() && b.outbox.is_empty() &&

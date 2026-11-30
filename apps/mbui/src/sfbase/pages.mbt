@@ -1666,6 +1666,7 @@ pub fn reset() -> Unit {
   app.nav.clear_side_tables()
   app.nav = new_nav()
   chat_remote_caps_reset()
+  chat_move_watch_reset()
   // (the core given no mermaid: a run's core is a new one)
   mermaid_begin()
   // (no page on its way: a frame with no wide page in it says none, the last run's left as it was)
