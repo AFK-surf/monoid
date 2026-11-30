@@ -154,7 +154,7 @@ test("personal Comma task notices fall back to the connect owner when created_by
     const pDoneMb = strip(await read(program, "turnNotices", { key: "p-done", since: 0, ended: null, lang: "en" })) as any;
     const pDoneTs = strip(await read(worker, "turnNotices", { key: "p-done", since: 0, ended: null, lang: "en" })) as any;
     assert.deepEqual(pDoneMb, pDoneTs);
-    assert.deepEqual(pDoneMb.notices.map((n: any) => [n.kind, n.to]), [["done", ["alice@example.com"]]]);
+    assert.deepEqual(pDoneMb.notices, [], "done is not duplicated onto Monoid push for personal Comma connects");
 
     const cftMb = strip(await read(program, "turnNotices", { key: "cft-card", since: 0, ended: null, lang: "en" })) as any;
     const cftTs = strip(await read(worker, "turnNotices", { key: "cft-card", since: 0, ended: null, lang: "en" })) as any;

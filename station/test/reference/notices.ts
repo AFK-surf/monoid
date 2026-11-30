@@ -86,20 +86,14 @@ function personalCommaConnectsOfThread(s: Store, surface: string, creator: strin
 }
 
 /// The emails of a chat's people: who made it, who said something in it, who started its agents; but `except`.
-function emailsOf(s: Store, surface: string, creator: string | null, said: string[], sessions: string[], except: string | null): string[] {
+function emailsOf(s: Store, creator: string | null, said: string[], sessions: string[], except: string | null): string[] {
   const starters = sessions.flatMap((k) => store.getSession(s, k)?.createdBy ?? []);
   const refs = [...(creator === null ? [] : [creator]), ...said, ...starters];
   const not = except?.toLowerCase() ?? null;
   const seen = new Set<string>();
-  const out = people(refs)
+  return people(refs)
     .flatMap((p) => (typeof p.email === "string" ? [p.email.toLowerCase()] : []))
     .filter((e) => e !== not && !seen.has(e) && (seen.add(e), true));
-  for (const e of personalCommaOwnersOf(s, personalCommaConnectsOfThread(s, surface, creator, sessions))) {
-    if (e === not || seen.has(e)) continue;
-    seen.add(e);
-    out.push(e);
-  }
-  return out;
 }
 
 /// A notice of a chat: its name and whom to tell, each looked up alone. As lists have the chat, its every message was
@@ -110,7 +104,7 @@ function notice(s: Store, thread: number, seq: number | null, session: string, k
   if (t === null) return null;
   const sessions = store.threadSessions(s, thread).map((m) => m.session);
   // (what a card asks of one person, its assignee, is told to them alone)
-  const recipients = only !== null ? [only.toLowerCase()] : emailsOf(s, t.surface, t.createdBy, store.threadPeople(s, thread, t.surface), sessions, except);
+  const recipients = only !== null ? [only.toLowerCase()] : emailsOf(s, t.createdBy, store.threadPeople(s, thread, t.surface), sessions, except);
   const muted = store.mutedViewers(s, thread, recipients);
   const to = recipients.filter((email) => !muted.has(email));
   if (to.length === 0) return null;
@@ -124,6 +118,12 @@ function starterOf(s: Store, thread: number, createdBy: string | null, surface: 
   if (createdBy !== null) {
     const email = people([createdBy]).find((p) => typeof p.email === "string")?.email;
     if (typeof email === "string") return email;
+    const creatorConn = slackRefConnect(createdBy);
+    if (creatorConn !== "") {
+      const owner = teamOf(s, creatorConn)?.owner;
+      if (typeof owner === "string" && owner !== "") return owner.toLowerCase();
+    }
+    return null;
   }
   const sessions = store.threadSessions(s, thread).map((m) => m.session);
   const owners = personalCommaOwnersOf(s, personalCommaConnectsOfThread(s, surface, createdBy, sessions));

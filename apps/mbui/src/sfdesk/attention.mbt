@@ -298,7 +298,8 @@ fn attention_dismiss(src : Source, i : Json) -> (() -> Unit)? {
   let v = Some(i)
   let key = attention_key(i)
   let thread = number(v, "thread")
-  let dismiss_thread = if thread > 0.0 { thread } else { number(v, "cardThread") }
+  let card_thread = number(v, "cardThread")
+  let dismiss_thread = if card_thread > 0.0 { card_thread } else { thread }
   let seq = field(v, "seq")
   let failure = text(v, "failure")
   if text(v, "kind") == "alert" && failure != "" {

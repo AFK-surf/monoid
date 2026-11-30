@@ -173,39 +173,16 @@ fn notice(
   let sessions = db.all("SELECT * FROM thread_sessions WHERE thread = ? ORDER BY joined_at, rowid", [thread]).map(m => field(m, "session"))
   // notices.ts `emailsOf`
   let refs : Array[Json] = []
-  let comma_connects : Array[String] = []
-  let push_connect = fn(cid : String) {
-    if cid != "" {
-      comma_connects.push(cid)
-    }
-  }
-  match field(t, "surface") {
-    String(s) if s.has_prefix("comma:") => push_connect(s.view(start_offset=6).to_owned())
-    _ => ()
-  }
   if !(field(t, "created_by") is Null) {
-    let cb = field(t, "created_by")
-    refs.push(cb)
-    if cb is String(s) {
-      push_connect(slack_ref_connect(s))
-    }
+    refs.push(field(t, "created_by"))
   }
   match thread_people(db, thread, field(t, "surface")) {
     Array(said) => refs.append(said)
     _ => ()
   }
   for s in sessions {
-    if one(db, "SELECT * FROM sessions WHERE key = ?", [s]) is Some(r) {
-      if field(r, "connect") is String(c) {
-        push_connect(c)
-      }
-      if !(field(r, "created_by") is Null) {
-        let cb = field(r, "created_by")
-        refs.push(cb)
-        if cb is String(s) {
-          push_connect(slack_ref_connect(s))
-        }
-      }
+    if one(db, "SELECT created_by FROM sessions WHERE key = ?", [s]) is Some(r) && !(field(r, "created_by") is Null) {
+      refs.push(field(r, "created_by"))
     }
   }
   let not_ = except.map(@jscase.lower)
@@ -218,13 +195,6 @@ fn notice(
       for p in known.people(Json::array(refs)) {
         guard p.value("email") is Some(String(e)) else { continue }
         let e = @jscase.lower(e)
-        if Some(e) == not_ || seen.contains(e) {
-          continue
-        }
-        seen.add(e)
-        recipients.push(e)
-      }
-      for e in personal_comma_owners_of(known, comma_connects) {
         if Some(e) == not_ || seen.contains(e) {
           continue
         }
@@ -299,12 +269,23 @@ fn personal_comma_owners_of(known : Known, connects : Array[String]) -> Array[St
 ///|
 /// Whoever started thread `t`, by their address (none: it says no one the workspace knows).
 fn starter_of(db : @sql.Db, known : Known, t : Map[String, Json]) -> String? raise {
-  if !(field(t, "created_by") is Null) {
-    for p in known.people(Json::array([field(t, "created_by")])) {
+  let cb = field(t, "created_by")
+  if !(cb is Null) {
+    for p in known.people(Json::array([cb])) {
       if p.value("email") is Some(String(e)) {
         return Some(e)
       }
     }
+    if cb is String(s) {
+      let cid = slack_ref_connect(s)
+      if cid != "" {
+        let owner = known.personal_comma_owner(cid)
+        if owner != "" {
+          return Some(@jscase.lower(owner))
+        }
+      }
+    }
+    return None
   }
   let connects : Array[String] = []
   match field(t, "surface") {
@@ -315,12 +296,6 @@ fn starter_of(db : @sql.Db, known : Known, t : Map[String, Json]) -> String? rai
       }
     }
     _ => ()
-  }
-  if field(t, "created_by") is String(s) {
-    let cid = slack_ref_connect(s)
-    if cid != "" {
-      connects.push(cid)
-    }
   }
   for m in db.all("SELECT session FROM thread_sessions WHERE thread = ? ORDER BY joined_at, rowid", [field(t, "id")]) {
     if one(db, "SELECT connect, created_by FROM sessions WHERE key = ?", [field(m, "session")]) is Some(r) {

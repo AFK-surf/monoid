@@ -384,6 +384,43 @@ test("shared_rows surfaces pending cards on external-only origin threads (thread
       return Number(store.db.prepare("SELECT MAX(n) AS n FROM entries WHERE thread = ?").get(ext3.id)!.n);
     })();
 
+    // Chatted session created by an emailless Feishu user while also holding a personal Comma connect:
+    // row.creator must NOT be hijacked by the personal Comma owner.
+    const sessFeishu = `${connect}:TASK:400.000000`;
+    store.insertSession({
+      key: sessFeishu,
+      connect,
+      runtime: "claude",
+      profile: "cc",
+      workspace: "/w",
+      token: sessFeishu,
+      ws: "w",
+      createdBy: "slack:fs:F1",
+      createdAt: 1,
+      lastActiveAt: 3500,
+    } as Parameters<Store["insertSession"]>[0]);
+    const chatFs = store.openThread("chat", "CHAT", "c-fs-4", "Feishu chat", "slack:fs:F1");
+    store.joinThread(chatFs.id, sessFeishu, "chat");
+    store.insertMessage({ ...newMessage(chatFs.id, "6.000000", "agent", sessFeishu, "hello"), at: now - 4_000 });
+
+    // Local-created chat holding a personal Comma connect must also NOT be hijacked.
+    const sessLocal = `${connect}:TASK:401.000000`;
+    store.insertSession({
+      key: sessLocal,
+      connect,
+      runtime: "claude",
+      profile: "cc",
+      workspace: "/w",
+      token: sessLocal,
+      ws: "w",
+      createdBy: "local",
+      createdAt: 1,
+      lastActiveAt: 3400,
+    } as Parameters<Store["insertSession"]>[0]);
+    const chatLocal = store.openThread("chat", "CHAT", "c-loc-5", "Local chat", "local");
+    store.joinThread(chatLocal.id, sessLocal, "chat");
+    store.insertMessage({ ...newMessage(chatLocal.id, "7.000000", "agent", sessLocal, "hello"), at: now - 3_500 });
+
     const prog2 = JSON.parse(await program.read("sharedOf", { sessions: null, threads: null }, "en"));
     const work2 = JSON.parse(await worker.read("sharedOf", { sessions: null, threads: null }, "en"));
     assert.deepEqual(prog2, work2);
@@ -398,6 +435,13 @@ test("shared_rows surfaces pending cards on external-only origin threads (thread
     assert.equal(rowDual.card?.card?.login, "login-ext-3", "card(from) beats need(chat)");
     assert.equal(rowDual.card?.message?.thread, ext3.id);
     assert.equal(rowDual.need, undefined);
+    const rowFs = prog2.rows.find((r: any) => r.thread === chatFs.id);
+    assert.ok(rowFs, "Feishu-created row exists");
+    assert.notEqual(rowFs.creator?.email, "alice@example.com", "emailless Feishu creator must not be hijacked by personal Comma owner");
+    const rowLocal = prog2.rows.find((r: any) => r.thread === chatLocal.id);
+    assert.ok(rowLocal, "local-created row exists");
+    assert.equal(rowLocal.creator?.via, "local");
+    assert.notEqual(rowLocal.creator?.email, "alice@example.com", "local creator must not be hijacked by personal Comma owner");
 
     // Close external cards and verify incremental scope read by external thread updates both rows.
     store.db.prepare("INSERT INTO closed_cards (thread, n, viewer, at) VALUES (?, ?, 'alice@example.com', ?)").run(ext2.id, nUnassigned, now - 1_000);

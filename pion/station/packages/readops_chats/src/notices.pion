@@ -355,26 +355,9 @@ pub fn notice(
     Err(e) => return Err(readops_core::map_sql_err(e))
   }
   let refs : Array[base_codec::Json] = []
-  let comma_connects : Array[String] = []
-  match readops_core::field(t, "surface") {
-    base_codec::Json::Str(s) if s.starts_with("comma:") => {
-      let cid = s.slice(6, s.length())
-      if cid.length() > 0 {
-        comma_connects.push(cid)
-      }
-    }
-    _ => ()
-  }
   let t_cb = readops_core::field(t, "created_by")
   match t_cb {
     base_codec::Json::Null => ()
-    base_codec::Json::Str(s) => {
-      refs.push(t_cb)
-      let cid = slack_ref_connect(s)
-      if cid.length() > 0 {
-        comma_connects.push(cid)
-      }
-    }
     _ => refs.push(t_cb)
   }
   let tp = match thread_people(db, thread, readops_core::field(t, "surface")) {
@@ -391,22 +374,11 @@ pub fn notice(
   }
   for i in 0..<ts_rows.length() {
     let s = readops_core::field(ts_rows[i], "session")
-    match readops_core::one(db, "SELECT * FROM sessions WHERE key = ?", [s]) {
+    match readops_core::one(db, "SELECT created_by FROM sessions WHERE key = ?", [s]) {
       Ok(Some(r)) => {
-        match readops_core::field(r, "connect") {
-          base_codec::Json::Str(c) if c.length() > 0 => comma_connects.push(c)
-          _ => ()
-        }
         let r_cb = readops_core::field(r, "created_by")
         match r_cb {
           base_codec::Json::Null => ()
-          base_codec::Json::Str(cs) => {
-            refs.push(r_cb)
-            let cid = slack_ref_connect(cs)
-            if cid.length() > 0 {
-              comma_connects.push(cid)
-            }
-          }
           _ => refs.push(r_cb)
         }
       }
@@ -432,22 +404,6 @@ pub fn notice(
           Some(base_codec::Json::Str(s)) => jscase::lower(s)
           _ => continue
         }
-        let is_excluded = match not_lower {
-          Some(ne) => ne == e
-          None => false
-        }
-        if is_excluded || seen.contains(e) {
-          continue
-        }
-        seen.set(e, true)
-        recipients.push(e)
-      }
-      let comma_owners = match personal_comma_owners_of(known, comma_connects) {
-        Ok(os) => os
-        Err(e) => return Err(e)
-      }
-      for i in 0..<comma_owners.length() {
-        let e = comma_owners[i]
         let is_excluded = match not_lower {
           Some(ne) => ne == e
           None => false
@@ -583,21 +539,28 @@ fn starter_of(
           _ => ()
         }
       }
+      match cb {
+        base_codec::Json::Str(s) => {
+          let cid = slack_ref_connect(s)
+          if cid.length() > 0 {
+            let owner = match known.personal_comma_owner(cid) {
+              Ok(o) => o
+              Err(e) => return Err(e)
+            }
+            if owner.length() > 0 {
+              return Ok(Some(jscase::lower(owner)))
+            }
+          }
+        }
+        _ => ()
+      }
+      return Ok(None)
     }
   }
   let connects : Array[String] = []
   match readops_core::field(t, "surface") {
     base_codec::Json::Str(s) if s.starts_with("comma:") => {
       let cid = s.slice(6, s.length())
-      if cid.length() > 0 {
-        connects.push(cid)
-      }
-    }
-    _ => ()
-  }
-  match cb {
-    base_codec::Json::Str(s) => {
-      let cid = slack_ref_connect(s)
       if cid.length() > 0 {
         connects.push(cid)
       }

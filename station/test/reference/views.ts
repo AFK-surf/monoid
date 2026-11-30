@@ -801,18 +801,30 @@ export function sharedChats(station: Store, archived: boolean, scope: Scope | nu
       }
       return out;
     };
-    const personalCommaCreatorFallback = (current: Json, commaOwners: readonly Json[]): Json => {
+    const personalCommaCreatorFallback = (raw: string | null, current: Json, commaOwners: readonly Json[]): Json => {
       if (current !== null && typeof current === "object" && !Array.isArray(current)) {
         const email = (current as Record<string, unknown>).email;
         if (typeof email === "string" && email !== "") return current;
       }
-      return commaOwners.length === 1 ? commaOwners[0]! : current;
+      if (raw === null) return commaOwners.length === 1 ? commaOwners[0]! : current;
+      if (typeof raw === "string" && raw.startsWith("slack:")) {
+        const rest = raw.slice("slack:".length);
+        const colon = rest.indexOf(":");
+        if (colon > 0 && colon < rest.length - 1) {
+          const owner = teamOf(s, rest.slice(0, colon))?.owner;
+          if (typeof owner === "string" && owner !== "") {
+            const p = creator(owner);
+            if (p !== null) return p;
+          }
+        }
+      }
+      return current;
     };
     const commaConnects: string[] = [];
     collectThreadConnects(t, commaConnects);
     if (from !== null) collectThreadConnects(from, commaConnects);
     const commaOwners = personalCommaOwners(commaConnects);
-    row.creator = personalCommaCreatorFallback(creator_, commaOwners);
+    row.creator = personalCommaCreatorFallback(t.thread.createdBy, creator_, commaOwners);
     row.mineOf = [creator_, ...people_, ...starters, ...agents.flatMap((a) => spoke.get(a.key) ?? []), ...commaOwners].filter((p) => p !== null);
     row.said = said;
     row.archiveReminderDismissed = false;
@@ -928,7 +940,19 @@ export function sharedChats(station: Store, archived: boolean, scope: Scope | nu
         const email = (starter as Record<string, unknown>).email;
         if (typeof email === "string" && email !== "") return starter;
       }
-      return commaOwners.length === 1 ? commaOwners[0]! : starter;
+      if (x.createdBy === null) return commaOwners.length === 1 ? commaOwners[0]! : starter;
+      if (typeof x.createdBy === "string" && x.createdBy.startsWith("slack:")) {
+        const rest = x.createdBy.slice("slack:".length);
+        const colon = rest.indexOf(":");
+        if (colon > 0 && colon < rest.length - 1) {
+          const owner = teamOf(s, rest.slice(0, colon))?.owner;
+          if (typeof owner === "string" && owner !== "") {
+            const p = creator(owner);
+            if (p !== null) return p;
+          }
+        }
+      }
+      return starter;
     })();
     const peopleArr = ms.length === 1 ? (starter === null ? [] : [starter]) : from !== null && from.summary !== null && from.summary.people.length > 0 ? people(from.summary.people) : starter === null ? [] : [starter];
     const agentsArr = ms.map(agent);

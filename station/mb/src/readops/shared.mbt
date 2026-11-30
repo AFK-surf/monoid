@@ -452,18 +452,37 @@ fn append_personal_comma_owners(
 /// When a personal Comma Task's creator has no workspace member email (e.g. a Router agent id) and the row belongs to
 /// a single personal Comma connect owner, fall back to that owner so `decisions.ts` routes unassigned cards & `need`
 /// to the owner instead of the agent.
-fn personal_comma_creator_fallback(creator : Json, comma_owners : Array[Json]) -> Json {
+fn personal_comma_creator_fallback(
+  known : Known,
+  raw_created_by : Json,
+  creator : Json,
+  comma_owners : Array[Json],
+) -> Json raise {
   if creator is Object(_) {
     match creator.value("email") {
       Some(String(e)) if e != "" => return creator
       _ => ()
     }
   }
-  if comma_owners.length() == 1 {
-    comma_owners[0]
-  } else {
-    creator
+  if raw_created_by is Null {
+    return if comma_owners.length() == 1 { comma_owners[0] } else { creator }
   }
+  if raw_created_by is String(s) && s.has_prefix("slack:") {
+    let rest = s.view(start_offset=6).to_owned()
+    match rest.find(":") {
+      Some(i) if i > 0 && i < rest.length() - 1 => {
+        let owner = known.personal_comma_owner(rest.view(start_offset=0, end_offset=i).to_owned())
+        if owner != "" {
+          let p = known.creator(Json::string(owner))
+          if !(p is Null) {
+            return p
+          }
+        }
+      }
+      _ => ()
+    }
+  }
+  creator
 }
 
 ///|
@@ -900,7 +919,7 @@ fn shared_rows(db : @sql.Db, known : Known, scope : Scope?, archived? : Bool = f
       None => ()
     }
     let comma_owners = append_personal_comma_owners(known, comma_connects, mine_of)
-    row["creator"] = personal_comma_creator_fallback(creator, comma_owners)
+    row["creator"] = personal_comma_creator_fallback(known, field(t.thread, "created_by"), creator, comma_owners)
     row["mineOf"] = Json::array(mine_of.filter(p => !(p is Null)))
     row["said"] = said_by.get(id.stringify()).unwrap_or(Json::null())
     row["archiveReminderDismissed"] = false
@@ -1070,7 +1089,7 @@ fn shared_rows(db : @sql.Db, known : Known, scope : Scope?, archived? : Bool = f
       None => ()
     }
     let comma_owners = append_personal_comma_owners(known, comma_connects, mine_of)
-    let row_creator = personal_comma_creator_fallback(starter, comma_owners)
+    let row_creator = personal_comma_creator_fallback(known, field(ax, "created_by"), starter, comma_owners)
     let people_arr : Array[Json] = if ms.length() == 1 {
       if starter is Null { [] } else { [starter] }
     } else {

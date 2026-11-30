@@ -916,21 +916,47 @@ fn append_personal_comma_owners(
 }
 
 fn personal_comma_creator_fallback(
+  known : readops_core::Known,
+  raw_created_by : base_codec::Json,
   creator : base_codec::Json,
   comma_owners : Array[base_codec::Json],
-) -> base_codec::Json {
+) -> Result[base_codec::Json, readops_core::ReadError] {
   match creator {
     base_codec::Json::Obj(_) => match readops_core::json_val(creator, "email") {
-      Some(base_codec::Json::Str(e)) if e.length() > 0 => return creator
+      Some(base_codec::Json::Str(e)) if e.length() > 0 => return Ok(creator)
       _ => ()
     }
     _ => ()
   }
-  if comma_owners.length() == 1 {
-    comma_owners[0]
-  } else {
-    creator
+  match raw_created_by {
+    base_codec::Json::Null => {
+      if comma_owners.length() == 1 {
+        return Ok(comma_owners[0])
+      }
+      return Ok(creator)
+    }
+    base_codec::Json::Str(s) => {
+      let cid = slack_ref_connect(s)
+      if cid.length() > 0 {
+        let owner = match known.personal_comma_owner(cid) {
+          Ok(v) => v
+          Err(e) => return Err(e)
+        }
+        if owner.length() > 0 {
+          let p = match known.creator(base_codec::json_str(owner)) {
+            Ok(v) => v
+            Err(e) => return Err(e)
+          }
+          match p {
+            base_codec::Json::Null => ()
+            _ => return Ok(p)
+          }
+        }
+      }
+    }
+    _ => ()
   }
+  Ok(creator)
 }
 
 fn collect_thread_connects(
@@ -1708,7 +1734,10 @@ pub fn shared_rows(
       Ok(v) => v
       Err(e) => return Err(e)
     }
-    let row_creator = personal_comma_creator_fallback(creator, comma_owners)
+    let row_creator = match personal_comma_creator_fallback(known, readops_core::field(t.thread, "created_by"), creator, comma_owners) {
+      Ok(v) => v
+      Err(e) => return Err(e)
+    }
     let said_val = match said_by.get(id_str) {
       Some(s) => s
       None => base_codec::json_null()
@@ -2128,7 +2157,10 @@ pub fn shared_rows(
       Ok(v) => v
       Err(e) => return Err(e)
     }
-    let row_creator = personal_comma_creator_fallback(starter, comma_owners)
+    let row_creator = match personal_comma_creator_fallback(known, readops_core::field(ax, "created_by"), starter, comma_owners) {
+      Ok(v) => v
+      Err(e) => return Err(e)
+    }
     let starter_arr : Array[base_codec::Json] = match starter {
       base_codec::Json::Null => []
       _ => [starter]

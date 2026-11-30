@@ -295,7 +295,7 @@ export function workspaceMark(views: Views, local: Local, id: string, prefs: J):
         at: typeof get(row, "lastActiveAt") === "number" ? row.lastActiveAt : 0,
       };
       if (waits && typeof made.seq === "number") item.seq = made.seq;
-      if (waits && typeof thread !== "number" && askThread !== null) item.cardThread = askThread;
+      if (waits && askThread !== null && askThread !== thread) item.cardThread = askThread;
       if (waits && made.login !== null) item.login = made.login;
       // (when it runs out of time: the app says how long is left as it goes, 剩 12 分钟)
       if (waits && typeof login?.ends === "number") item.loginEnds = login.ends;

@@ -187,3 +187,33 @@ test("a_mark_made_again_reads_of_the_database_only_the_row_that_changed", async 
   assert.ok(spent.rowJson <= 1, `rows whose JSON was read: ${spent.rowJson}`);
   assert.ok(list.value.days.flatMap((d: J) => d.items).some((i: J) => i.title === "看过了"));
 });
+
+test("mixed_thread_external_card_sets_cardThread", async () => {
+  const { t, a } = await twoWorkspaces();
+  const row = {
+    id: "comma-ext:TASK:1",
+    session: "comma-ext:TASK:1",
+    thread: 7,
+    title: "Dual",
+    agents: [{ key: "comma-ext:TASK:1", name: "Claude", runtime: "claude", status: "idle" }],
+    last: null,
+    unread: false,
+    mine: true,
+    lastActiveAt: 1000,
+    creator: { name: "Me", email: "me@x.com" },
+    people: [],
+    card: {
+      seq: 19,
+      card: { type: "login", login: "lg-1" },
+      message: { seq: 19, thread: 42, ts: "1.0", authorKind: "agent", author: "comma-ext:TASK:1", authorName: "Claude", text: "Sign in", attachments: [], quotes: [], declared: null, createdAt: 1000, editedAt: null },
+      before: [],
+    },
+  };
+  t.set(rows("ws/st"), [row]);
+  await t.readAll([[a, 1]]);
+  const item = a.value.workspaces.ws.items.find((i: J) => i.session === "comma-ext:TASK:1");
+  assert.ok(item, "attention item exists");
+  assert.equal(item.thread, 7);
+  assert.equal(item.cardThread, 42);
+  assert.equal(item.seq, 19);
+});
