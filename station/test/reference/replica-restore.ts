@@ -199,6 +199,7 @@ export function build(db: string, dir: string, files: string, dataDir: string, n
         // (where the files go stays beside the rows until they are placed)
         d.exec("CREATE TABLE IF NOT EXISTS replica_restore_files (path TEXT PRIMARY KEY, hash TEXT NOT NULL) WITHOUT ROWID; INSERT OR REPLACE INTO replica_restore_files SELECT path, hash FROM temp.restore_files;");
         d.exec("CREATE TABLE IF NOT EXISTS replica_restore_transcripts (path TEXT PRIMARY KEY, room TEXT, mode INTEGER NOT NULL, chunks_json TEXT NOT NULL) WITHOUT ROWID; INSERT OR REPLACE INTO replica_restore_transcripts SELECT path, room, mode, chunks_json FROM temp.restore_transcripts;");
+        d.exec("CREATE TABLE IF NOT EXISTS replica_restore_meta (k TEXT PRIMARY KEY, v TEXT NOT NULL) WITHOUT ROWID; INSERT OR REPLACE INTO replica_restore_meta (k, v) VALUES ('auth_v', '2');");
         d.exec("COMMIT");
       } catch (e) {
         d.exec("ROLLBACK");
@@ -294,6 +295,7 @@ export function build(db: string, dir: string, files: string, dataDir: string, n
     }
     d.exec("DELETE FROM replica_restore_files");
     d.exec("DELETE FROM replica_restore_transcripts");
+    d.exec("DROP TABLE IF EXISTS replica_restore_meta");
     return { rows, files: placed, missing };
   } finally {
     d.close();

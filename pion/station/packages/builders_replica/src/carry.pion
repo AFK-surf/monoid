@@ -1656,12 +1656,19 @@ fn carry_place_body(
       if !is_link && !hash_ok(hash) {
         return Err("invalid carry blob hash: " + hash)
       }
-      // Local trust boundary fast path: already placed by this handover (`placed.txt`) with matching `same`.
-      if !is_link && opt_str_is(p.known.get(safe_path), same) {
-        kept = kept + 1
-        return Ok(())
-      }
       let there = files.lstat(safe_path)
+      // Local trust boundary fast path: already placed by this handover (`placed.txt`) with matching regular file + size + mtime on disk.
+      if !is_link && opt_str_is(p.known.get(safe_path), same) {
+        match there {
+          Some(("file", tsize, _, tmtime)) => {
+            if tsize == size && js_json::js_trunc(tmtime) == js_json::js_trunc(mtime) {
+              kept = kept + 1
+              return Ok(())
+            }
+          }
+          _ => ()
+        }
+      }
       if is_link {
         let given_link = text_or(jval_get(f, "link"), "")
         let target = if files.absolute(given_link) { moved(files, given_link, was, data) } else { given_link }

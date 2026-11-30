@@ -49,7 +49,8 @@ import { clonesAt } from "../ops/clone.ts";
 import { log } from "../ops/log.ts";
 import { platform } from "../platform/index.ts";
 import { knownOf, localOf } from "../connects/remote.ts";
-import { type CarriedJob, type CarriedSession, type CarryIndex, type Gathered, gatherSoon, placeSoon, previewSoon, safePlaceUnder, safeSingleFileIn, sessionRoomOfPath } from "./carry.ts";
+import { type CarriedJob, type CarriedSession, type CarryIndex, type Gathered, gatherSoon, placeSoon, previewSoon, safePlaceUnder, safeSingleFileIn, sessionRoomOfPath, validSingleFilename } from "./carry.ts";
+import { sessionRoomDirOf } from "../sessions/internal.ts";
 import type { ReaderSelectConfig } from "../read/reader-select.ts";
 import { GEN, HASH, STATION, WORKSPACE } from "./format.ts";
 import { FolderPlace } from "./places.ts";
@@ -403,8 +404,8 @@ export class Retire {
     this.#work = d.work ?? {
       gather: (dataDir, db, ws, home, scratch, signal, agent = null, keys = null) =>
         gatherSoon(dataDir, db, ws, home, scratch, signal, agent, keys, d.readers),
-      place: (dataDir, index, from, made = null, aside = null, placed = null, projects = false) =>
-        placeSoon(dataDir, index, from, made, aside, placed, projects, d.readers),
+      place: (dataDir, index, from, made = null, aside = null, placed = null, projects = false, _readers = undefined, auth = undefined) =>
+        placeSoon(dataDir, index, from, made, aside, placed, projects, d.readers, auth),
       preview: (dataDir, db, ws, home) => previewSoon(dataDir, db, ws, home, d.readers),
     };
     this.#room = d.room ?? roomHere(d.data);
@@ -1445,7 +1446,12 @@ export class Retire {
     this.#takeAgain.delete(origin);
     this.#taking.delete(origin);
     await rm(this.#carried.dir(t.workspace, origin), { recursive: true, force: true });
-    for (const room of t.rooms ?? []) await rm(room, { recursive: true, force: true });
+    for (const room of t.rooms ?? []) {
+      const checked = sessionRoomOfPath(this.#d.data, room);
+      if (checked !== null && resolve(checked) === resolve(room)) {
+        await rm(checked, { recursive: true, force: true });
+      }
+    }
     await rm(join(takingDir(this.#d.data), `${origin}.json`), { force: true });
     log.info("retire", "a station's retirement called off: what it sent here is gone", { origin, workspace: ws });
     this.#changed(true);
@@ -1499,21 +1505,51 @@ export class Retire {
     t.error = null;
     const dir = this.#carried.dir(t.workspace, t.origin);
     const files = join(dir, "files");
-    const indexPath = join(files, t.carry);
+    const indexPath = await safeSingleFileIn(files, t.carry, true);
+    if (indexPath === null) throw new Error(`missing or unsafe retire carry index: ${t.carry}`);
     const index = JSON.parse(await readFile(indexPath, "utf8")) as CarryIndex;
+    // Derive receiver-authoritative session rooms from each session's key (never blindly trusting `s.room`).
+    const allowedRoomsMap: Record<string, string> = {};
+    const allowedWorkspacesMap: Record<string, string> = {};
+    for (const s of index.sessions) {
+      if (typeof s.key !== "string" || s.key === "" || typeof s.list !== "string" || !validSingleFilename(s.list)) {
+        throw new Error(`unsafe retire session entry: ${String(s.key ?? "")}`);
+      }
+      const derived = sessionRoomDirOf(this.#d.data, s.key);
+      let authRoom: string | null = derived;
+      if (s.room !== null) {
+        const movedRoom = resolve(moved(s.room, index.dataDir, this.#d.data));
+        const wsRoom = sessionRoomOfPath(this.#d.data, movedRoom);
+        if (wsRoom === null || resolve(wsRoom) !== movedRoom) {
+          throw new Error(`unsafe retire session room outside sessions/: ${s.room}`);
+        }
+        // Allow derived key room OR legacy fixture room `<data>/sessions/<connect>/<key>` where dir == key.
+        if ((derived !== null && resolve(derived) === movedRoom) || basename(movedRoom) === s.key) {
+          authRoom = movedRoom;
+        } else {
+          throw new Error(`unsafe retire session room outside authorized key room: ${s.key}`);
+        }
+      }
+      if (authRoom === null) {
+        throw new Error(`cannot derive authorized room for retire session key: ${s.key}`);
+      }
+      allowedRoomsMap[s.key] = authRoom;
+      allowedWorkspacesMap[s.key] = join(authRoom, "workspace");
+    }
     if (t.step === "placing") {
-      // (the rooms put here that were not: what a cancel takes away again)
+      // (the rooms put here that were not: what a cancel takes away again — derived strictly from allowedRoomsMap)
       if (t.rooms === null) {
         const fresh: string[] = [];
-        for (const s of index.sessions) {
-          if (s.room === null) continue;
-          const room = resolve(moved(s.room, index.dataDir, this.#d.data));
+        for (const room of Object.values(allowedRoomsMap)) {
           if (room.startsWith(resolve(this.#d.data, "sessions") + sep) && !(await there(room))) fresh.push(room);
         }
         t.rooms = fresh;
         await this.#saveTaking(t);
       }
-      const placed = await this.#work.place(this.#d.data, indexPath, files);
+      const placed = await this.#work.place(this.#d.data, indexPath, files, null, null, null, false, undefined, {
+        allowedRooms: allowedRoomsMap,
+        allowedWorkspaces: allowedWorkspacesMap,
+      });
       t.placed = placed.placed + placed.kept;
       t.missing = placed.missing;
       // (every file the lists name is sent before the chats are asked to be taken, `#send`: one not here is lost)
@@ -1525,7 +1561,9 @@ export class Retire {
       await this.#saveTaking(t);
     }
     if (t.step === "gits") {
-      const made = await rebuildGits(this.#d.data, this.#d.reposDir, index, files, this.#git);
+      const made = await rebuildGits(this.#d.data, this.#d.reposDir, index, files, this.#git, {
+        allowedRooms: Object.values(allowedRoomsMap),
+      });
       t.gits = made.made;
       t.gitsFailed = made.failed;
       t.step = "copy";

@@ -2194,12 +2194,20 @@ export class Store {
     }));
   }
 
-  /// Whether `id` is already owned by any session outside `allowedKeys` (case-insensitive to protect Win/macOS volumes).
+  /// Whether `id` is already owned by any session outside `allowedKeys` (indexed SEARCH, never COLLATE NOCASE table SCAN).
   runtimeIdOwnedByOther(id: string, allowedKeys: ReadonlySet<string>): boolean {
-    for (const r of this.#all("SELECT key FROM sessions WHERE runtime_session_id = ? COLLATE NOCASE", id)) {
+    const lower = id.toLowerCase();
+    const ids = lower === id ? [id] : [id, lower];
+    const sql1 = ids.length === 1
+      ? "SELECT key FROM sessions WHERE runtime_session_id IS NOT NULL AND runtime_session_id = ?"
+      : "SELECT key FROM sessions WHERE runtime_session_id IS NOT NULL AND runtime_session_id IN (?, ?)";
+    for (const r of this.#all(sql1, ...ids)) {
       if (!allowedKeys.has(String(r.key ?? ""))) return true;
     }
-    for (const r of this.#all("SELECT session_key FROM runtime_sessions WHERE id = ? COLLATE NOCASE", id)) {
+    const sql2 = ids.length === 1
+      ? "SELECT session_key FROM runtime_sessions WHERE id = ?"
+      : "SELECT session_key FROM runtime_sessions WHERE id IN (?, ?)";
+    for (const r of this.#all(sql2, ...ids)) {
       if (!allowedKeys.has(String(r.session_key ?? ""))) return true;
     }
     return false;

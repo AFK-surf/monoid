@@ -357,6 +357,34 @@ fn restore_build_in_db(
           Ok(()) => ()
           Err(e) => return Err(RestoreError::Other(e.message))
         }
+        match tx_db.exec("CREATE TEMP TABLE existing_sessions (key TEXT PRIMARY KEY) WITHOUT ROWID") {
+          Ok(()) => ()
+          Err(e) => return Err(RestoreError::Other(e.message))
+        }
+        match tx_db.exec("CREATE TEMP TABLE existing_runtime_ids (rt TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY (rt, id)) WITHOUT ROWID") {
+          Ok(()) => ()
+          Err(e) => return Err(RestoreError::Other(e.message))
+        }
+        if merging {
+          match tx_db.exec("INSERT OR IGNORE INTO temp.existing_sessions SELECT key FROM sessions") {
+            Ok(()) => ()
+            Err(e) => return Err(RestoreError::Other(e.message))
+          }
+          match tx_db.exec("INSERT OR IGNORE INTO temp.existing_runtime_ids SELECT lower(COALESCE(runtime, '')), lower(runtime_session_id) FROM sessions WHERE runtime_session_id IS NOT NULL AND runtime_session_id <> ''") {
+            Ok(()) => ()
+            Err(e) => return Err(RestoreError::Other(e.message))
+          }
+          let has_rs = match has("runtime_sessions") {
+            Ok(b) => b
+            Err(e) => return Err(e)
+          }
+          if has_rs {
+            match tx_db.exec("INSERT OR IGNORE INTO temp.existing_runtime_ids SELECT lower(COALESCE(rs.runtime, s.runtime, '')), lower(rs.id) FROM runtime_sessions rs LEFT JOIN sessions s ON s.key = rs.session_key WHERE rs.id IS NOT NULL AND rs.id <> ''") {
+              Ok(()) => ()
+              Err(e) => return Err(RestoreError::Other(e.message))
+            }
+          }
+        }
         match tx_db.exec("CREATE TEMP TABLE restore_transcripts (path TEXT PRIMARY KEY, room TEXT, mode INTEGER NOT NULL, chunks_json TEXT NOT NULL) WITHOUT ROWID") {
           Ok(()) => ()
           Err(e) => return Err(RestoreError::Other(e.message))
@@ -721,8 +749,13 @@ fn restore_build_in_db(
               }
               let row_r = num_of(jval_get(crow_j, "r"))
               let tid = num_of(jval_get(crow_j, "thread"))
+              let s_sql = if merging {
+                "SELECT s.key, s.workspace FROM thread_sessions ts JOIN sessions s ON s.key = ts.session WHERE ts.thread = ? AND s.key NOT IN (SELECT key FROM temp.existing_sessions)"
+              } else {
+                "SELECT s.key, s.workspace FROM thread_sessions ts JOIN sessions s ON s.key = ts.session WHERE ts.thread = ?"
+              }
               let s_rows = match tx_db.all(
-                "SELECT s.key, s.workspace FROM thread_sessions ts JOIN sessions s ON s.key = ts.session WHERE ts.thread = ?",
+                s_sql,
                 [sql_db::double_to_json(tid)],
               ) {
                 Ok(rs) => rs
@@ -787,19 +820,25 @@ fn restore_build_in_db(
                         None => ()
                       }
                       if !matched_room {
-                        return Err(RestoreError::Other("unsafe restored attachment outside thread session room: " + shaped_path))
-                      }
-                      match f_hash {
-                        Some(h) => {
-                          match tx_db.run(
-                            "INSERT OR REPLACE INTO replica_restore_files (path, hash) VALUES (?, ?)",
-                            [base_codec::json_str(cpath), base_codec::json_str(h)],
-                          ) {
-                            Ok(_) => ()
-                            Err(ie) => return Err(RestoreError::Other(ie.message))
-                          }
+                        // Consistent with all other unauthorized-attachment branches: strip local path & count missing without bricking restore.
+                        strip_set.set(cpath, true)
+                        need_strip = true
+                        if f_hit {
+                          stripped_missing = stripped_missing + 1
                         }
-                        None => ()
+                      } else {
+                        match f_hash {
+                          Some(h) => {
+                            match tx_db.run(
+                              "INSERT OR REPLACE INTO replica_restore_files (path, hash) VALUES (?, ?)",
+                              [base_codec::json_str(cpath), base_codec::json_str(h)],
+                            ) {
+                              Ok(_) => ()
+                              Err(ie) => return Err(RestoreError::Other(ie.message))
+                            }
+                          }
+                          None => ()
+                        }
                       }
                     }
                   }
@@ -841,77 +880,36 @@ fn restore_build_in_db(
             cafter = num_of(jval_get(row_of_ordered(crows[crows.length() - 1]), "r"))
           }
         }
-        // Build session-bound transcript allowlist from `temp.imported_sessions` + `temp.imported_runtime_sessions`.
+        // Build session-bound transcript allowlist from `temp.imported_sessions` + `temp.imported_runtime_sessions`,
+        // excluding any `(runtime, id)` already owned by an existing local session during `merge` restore.
+        let existing_rids : Map[String, Bool] = Map::new()
+        if merging {
+          let ex_rows = match tx_db.all("SELECT rt, id FROM temp.existing_runtime_ids", []) {
+            Ok(rs) => rs
+            Err(e) => return Err(RestoreError::Other(e.message))
+          }
+          for ei in 0..<ex_rows.length() {
+            let ert = field_text(ex_rows[ei], "rt")
+            let eid = field_text(ex_rows[ei], "id")
+            if eid != "" {
+              existing_rids.set(ert + "\0" + eid, true)
+              existing_rids.set("\0" + eid, true)
+            }
+          }
+        }
         let allowed_tr : Array[String] = []
         let add_tr_entry = fn(skey : String, sws : String, rt : String, rid : String, prof : String) -> Unit {
           if rt == "" || rid == "" || !valid_single_filename(rt) || !valid_single_filename(rid) {
             return
           }
-          if rt == "claude" {
-            let ws_candidates : Array[String] = []
-            match files.session_room_dir_of(data_dir, skey) {
-              Some(r) => ws_candidates.push(files.join([r, "workspace"]))
-              None => ()
+          if merging {
+            let lrt = str_to_ascii_lower(rt)
+            let lrid = str_to_ascii_lower(rid)
+            if map_has(existing_rids, lrt + "\0" + lrid) || map_has(existing_rids, "\0" + lrid) {
+              return
             }
-            if sws != "" {
-              match files.session_room_of_path(data_dir, sws) {
-                Some(ws_room) => {
-                  if files.base_of(ws_room) == skey {
-                    ws_candidates.push(sws)
-                  }
-                }
-                None => ws_candidates.push(sws)
-              }
-            }
-            for wi in 0..<ws_candidates.length() {
-              let w = ws_candidates[wi]
-              let rw = files.real_of(w)
-              let proj_srcs = [w, rw]
-              for pi in 0..<proj_srcs.length() {
-                match locate::claude_project(proj_srcs[pi]) {
-                  Some(proj) => {
-                    let bases = ["transcripts", "transcripts-old"]
-                    for bi in 0..<bases.length() {
-                      let dir_p = files.join([data_dir, bases[bi], "claude", proj])
-                      allowed_tr.push(files.join([dir_p, rid + ".jsonl"]))
-                      allowed_tr.push(files.join([dir_p, rid + ".jsonl.zst"]))
-                      allowed_tr.push(files.join([dir_p, rid]))
-                    }
-                  }
-                  None => ()
-                }
-              }
-            }
-          } else if rt == "agy" {
-            allowed_tr.push(files.join([data_dir, "transcripts", "agy", rid + ".jsonl"]))
-            allowed_tr.push(files.join([data_dir, "transcripts", "agy", rid + ".jsonl.zst"]))
-            if prof != "" && valid_single_filename(prof) {
-              let cli = files.join([data_dir, "homes", prof, "agy", ".gemini", "antigravity-cli"])
-              allowed_tr.push(files.join([cli, "conversations", rid + ".db"]))
-              allowed_tr.push(files.join([cli, "conversations", rid + ".db-wal"]))
-              allowed_tr.push(files.join([cli, "conversations", rid + ".db-shm"]))
-              allowed_tr.push(files.join([cli, "conversations", rid]))
-              allowed_tr.push(files.join([cli, "brain", rid]))
-            }
-          } else if rt == "codex" {
-            allowed_tr.push(files.join([data_dir, "transcripts", "codex", rid + ".jsonl"]))
-            allowed_tr.push(files.join([data_dir, "transcripts", "codex", rid + ".jsonl.zst"]))
-            allowed_tr.push(files.join([data_dir, "transcripts", "codex", rid]))
-            allowed_tr.push("codex-id:" + rid)
-          } else if rt == "grok" {
-            allowed_tr.push(files.join([data_dir, "transcripts", "grok", rid + ".jsonl"]))
-            allowed_tr.push(files.join([data_dir, "transcripts", "grok", rid + ".jsonl.zst"]))
-            allowed_tr.push("grok-id:" + rid)
-          } else if rt == "dsh" {
-            allowed_tr.push(files.join([data_dir, "transcripts", "dsh", rid + ".jsonl"]))
-            allowed_tr.push(files.join([data_dir, "transcripts", "dsh", rid + ".jsonl.zst"]))
-            allowed_tr.push("dsh-id:" + rid)
-          } else {
-            allowed_tr.push(files.join([data_dir, "transcripts", rt, rid + ".jsonl"]))
-            allowed_tr.push(files.join([data_dir, "transcripts", rt, rid + ".jsonl.zst"]))
-            allowed_tr.push(files.join([data_dir, "transcripts", rt, rid + ".json"]))
-            allowed_tr.push(files.join([data_dir, "transcripts", rt, rid]))
           }
+          add_restore_tr_entry(files, data_dir, allowed_tr, skey, sws, rt, rid, prof)
         }
         let imp_sess = match tx_db.all(
           "SELECT s.key, s.runtime, s.runtime_session_id, s.profile, s.workspace FROM sessions s JOIN temp.imported_sessions ises ON ises.key = s.key",
@@ -930,10 +928,12 @@ fn restore_build_in_db(
             field_text(sr, "profile"),
           )
         }
-        let imp_rs = match tx_db.all(
-          "SELECT irs.session_key, irs.id, irs.runtime, irs.profile, s.runtime AS s_runtime, s.profile AS s_profile, s.workspace FROM temp.imported_runtime_sessions irs JOIN sessions s ON s.key = irs.session_key",
-          [],
-        ) {
+        let imp_rs_sql = if merging {
+          "SELECT irs.session_key, irs.id, irs.runtime, irs.profile, s.runtime AS s_runtime, s.profile AS s_profile, s.workspace FROM temp.imported_runtime_sessions irs JOIN sessions s ON s.key = irs.session_key WHERE irs.session_key NOT IN (SELECT key FROM temp.existing_sessions)"
+        } else {
+          "SELECT irs.session_key, irs.id, irs.runtime, irs.profile, s.runtime AS s_runtime, s.profile AS s_profile, s.workspace FROM temp.imported_runtime_sessions irs JOIN sessions s ON s.key = irs.session_key"
+        }
+        let imp_rs = match tx_db.all(imp_rs_sql, []) {
           Ok(rs) => rs
           Err(e) => return Err(RestoreError::Other(e.message))
         }
@@ -993,6 +993,10 @@ fn restore_build_in_db(
             break
           }
         }
+        match tx_db.exec("CREATE TABLE IF NOT EXISTS replica_restore_meta (k TEXT PRIMARY KEY, v TEXT NOT NULL) WITHOUT ROWID; INSERT OR REPLACE INTO replica_restore_meta (k, v) VALUES ('auth_v', '2');") {
+          Ok(()) => ()
+          Err(e) => return Err(RestoreError::Other(e.message))
+        }
         Ok(rows_val)
       },
       fn(e : sql_db::SqlError) -> RestoreError { RestoreError::Other(e.message) },
@@ -1003,9 +1007,33 @@ fn restore_build_in_db(
   }
 
   // Place files AFTER the DB transaction has committed.
+  match d.exec("CREATE TABLE IF NOT EXISTS replica_restore_files (path TEXT PRIMARY KEY, hash TEXT NOT NULL) WITHOUT ROWID") {
+    Ok(()) => ()
+    Err(e) => return Err(RestoreError::Other(e.message))
+  }
   match d.exec("CREATE TABLE IF NOT EXISTS replica_restore_transcripts (path TEXT PRIMARY KEY, room TEXT, mode INTEGER NOT NULL, chunks_json TEXT NOT NULL) WITHOUT ROWID") {
     Ok(()) => ()
     Err(e) => return Err(RestoreError::Other(e.message))
+  }
+  match d.exec("CREATE TABLE IF NOT EXISTS replica_restore_meta (k TEXT PRIMARY KEY, v TEXT NOT NULL) WITHOUT ROWID") {
+    Ok(()) => ()
+    Err(e) => return Err(RestoreError::Other(e.message))
+  }
+  // Upgrade replay guard: if pending restore tables were written by an older version (missing `auth_v = '2'`),
+  // re-filter both `replica_restore_files` and `replica_restore_transcripts` against authorized rooms/sessions first.
+  let auth_v_ok = match d.all("SELECT v FROM replica_restore_meta WHERE k = 'auth_v'", []) {
+    Ok(rs) => rs.length() > 0 && field_text(rs[0], "v") == "2"
+    Err(e) => return Err(RestoreError::Other(e.message))
+  }
+  if !auth_v_ok {
+    match refilter_legacy_pending_restore(files, d, head_dir, data_dir) {
+      Ok(dropped) => stripped_missing = stripped_missing + dropped
+      Err(e) => return Err(RestoreError::Other(e))
+    }
+    match d.exec("INSERT OR REPLACE INTO replica_restore_meta (k, v) VALUES ('auth_v', '2')") {
+      Ok(()) => ()
+      Err(e) => return Err(RestoreError::Other(e.message))
+    }
   }
   let mut placed = 0
   let mut missing = stripped_missing
@@ -1041,7 +1069,179 @@ fn restore_build_in_db(
     Ok(()) => ()
     Err(e) => return Err(RestoreError::Other(e.message))
   }
+  match d.exec("DROP TABLE IF EXISTS replica_restore_meta") {
+    Ok(()) => ()
+    Err(e) => return Err(RestoreError::Other(e.message))
+  }
   Ok((rows, placed, missing))
+}
+
+fn add_restore_tr_entry(
+  files : Files,
+  data_dir : String,
+  allowed_tr : Array[String],
+  skey : String,
+  sws : String,
+  rt : String,
+  rid : String,
+  prof : String,
+) -> Unit {
+  if rt == "" || rid == "" || !valid_single_filename(rt) || !valid_single_filename(rid) {
+    return
+  }
+  if rt == "claude" {
+    let ws_candidates : Array[String] = []
+    match files.session_room_dir_of(data_dir, skey) {
+      Some(r) => ws_candidates.push(files.join([r, "workspace"]))
+      None => ()
+    }
+    if sws != "" {
+      match files.session_room_of_path(data_dir, sws) {
+        Some(ws_room) => {
+          if files.base_of(ws_room) == skey {
+            ws_candidates.push(sws)
+          }
+        }
+        None => ws_candidates.push(sws)
+      }
+    }
+    for wi in 0..<ws_candidates.length() {
+      let w = ws_candidates[wi]
+      let rw = files.real_of(w)
+      let proj_srcs = [w, rw]
+      for pi in 0..<proj_srcs.length() {
+        match locate::claude_project(proj_srcs[pi]) {
+          Some(proj) => {
+            let bases = ["transcripts", "transcripts-old"]
+            for bi in 0..<bases.length() {
+              let dir_p = files.join([data_dir, bases[bi], "claude", proj])
+              allowed_tr.push(files.join([dir_p, rid + ".jsonl"]))
+              allowed_tr.push(files.join([dir_p, rid + ".jsonl.zst"]))
+              allowed_tr.push(files.join([dir_p, rid]))
+            }
+          }
+          None => ()
+        }
+      }
+    }
+  } else if rt == "agy" {
+    allowed_tr.push(files.join([data_dir, "transcripts", "agy", rid + ".jsonl"]))
+    allowed_tr.push(files.join([data_dir, "transcripts", "agy", rid + ".jsonl.zst"]))
+    let kept = files.agy_cli_kept_paths(data_dir, prof, rid)
+    for ki in 0..<kept.length() {
+      allowed_tr.push(kept[ki])
+    }
+  } else if rt == "codex" {
+    allowed_tr.push(files.join([data_dir, "transcripts", "codex", rid + ".jsonl"]))
+    allowed_tr.push(files.join([data_dir, "transcripts", "codex", rid + ".jsonl.zst"]))
+    allowed_tr.push(files.join([data_dir, "transcripts", "codex", rid]))
+    allowed_tr.push("codex-id:" + rid)
+  } else if rt == "grok" {
+    allowed_tr.push(files.join([data_dir, "transcripts", "grok", rid + ".jsonl"]))
+    allowed_tr.push(files.join([data_dir, "transcripts", "grok", rid + ".jsonl.zst"]))
+    allowed_tr.push("grok-id:" + rid)
+  } else if rt == "dsh" {
+    allowed_tr.push(files.join([data_dir, "transcripts", "dsh", rid + ".jsonl"]))
+    allowed_tr.push(files.join([data_dir, "transcripts", "dsh", rid + ".jsonl.zst"]))
+    allowed_tr.push("dsh-id:" + rid)
+  } else {
+    allowed_tr.push(files.join([data_dir, "transcripts", rt, rid + ".jsonl"]))
+    allowed_tr.push(files.join([data_dir, "transcripts", rt, rid + ".jsonl.zst"]))
+    allowed_tr.push(files.join([data_dir, "transcripts", rt, rid + ".json"]))
+    allowed_tr.push(files.join([data_dir, "transcripts", rt, rid]))
+  }
+}
+
+fn refilter_legacy_pending_restore(
+  files : Files,
+  d : sql_db::Db,
+  head_dir : String,
+  data_dir : String,
+) -> Result[Int, String] {
+  let mut dropped = 0
+  // Build authorized rooms from all sessions in DB (by `sessions.key` + legacy `base == key`).
+  let auth_rooms : Map[String, Bool] = Map::new()
+  let allowed_tr : Array[String] = []
+  let sess_rows = match d.all("SELECT key, runtime, runtime_session_id, profile, workspace FROM sessions", []) {
+    Ok(rs) => rs
+    Err(e) => return Err(e.message)
+  }
+  for si in 0..<sess_rows.length() {
+    let sr = sess_rows[si]
+    let skey = field_text(sr, "key")
+    let sws = field_text(sr, "workspace")
+    match files.session_room_dir_of(data_dir, skey) {
+      Some(r) => auth_rooms.set(files.key(r), true)
+      None => ()
+    }
+    if sws != "" {
+      match files.session_room_of_path(data_dir, sws) {
+        Some(ws_room) => if files.base_of(ws_room) == skey { auth_rooms.set(files.key(ws_room), true) }
+        None => ()
+      }
+    }
+    add_restore_tr_entry(files, data_dir, allowed_tr, skey, sws, field_text(sr, "runtime"), field_text(sr, "runtime_session_id"), field_text(sr, "profile"))
+  }
+  let has_rs = match d.all("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'runtime_sessions'", []) {
+    Ok(rs) => rs.length() > 0
+    Err(e) => return Err(e.message)
+  }
+  if has_rs {
+    let rs_rows = match d.all(
+      "SELECT rs.session_key, rs.id, rs.runtime, rs.profile, s.runtime AS s_runtime, s.profile AS s_profile, s.workspace FROM runtime_sessions rs JOIN sessions s ON s.key = rs.session_key",
+      [],
+    ) {
+      Ok(rs) => rs
+      Err(e) => return Err(e.message)
+    }
+    for ri in 0..<rs_rows.length() {
+      let rr = rs_rows[ri]
+      let rt0 = field_text(rr, "runtime")
+      let rt = if rt0 != "" { rt0 } else { field_text(rr, "s_runtime") }
+      let prof0 = field_text(rr, "profile")
+      let prof = if prof0 != "" { prof0 } else { field_text(rr, "s_profile") }
+      add_restore_tr_entry(files, data_dir, allowed_tr, field_text(rr, "session_key"), field_text(rr, "workspace"), rt, field_text(rr, "id"), prof)
+    }
+  }
+  let f_rows = match d.all("SELECT path FROM replica_restore_files", []) {
+    Ok(rs) => rs
+    Err(e) => return Err(e.message)
+  }
+  for fi in 0..<f_rows.length() {
+    let p = field_text(f_rows[fi], "path")
+    let ok = match files.valid_restore_attachment_shape(data_dir, p) {
+      Ok(shaped) => match files.session_room_of_path(data_dir, shaped) {
+        Some(ar) => map_has(auth_rooms, files.key(ar))
+        None => false
+      }
+      Err(_) => false
+    }
+    if !ok {
+      match d.run("DELETE FROM replica_restore_files WHERE path = ?", [base_codec::json_str(p)]) {
+        Ok(_) => dropped = dropped + 1
+        Err(e) => return Err(e.message)
+      }
+    }
+  }
+  let t_rows = match d.all("SELECT path, room FROM replica_restore_transcripts", []) {
+    Ok(rs) => rs
+    Err(e) => return Err(e.message)
+  }
+  for ti in 0..<t_rows.length() {
+    let orig_p = field_text(t_rows[ti], "path")
+    let room_opt : Option[String] = match field_str(t_rows[ti], "room") {
+      Some(r) => if r != "" { Some(moved(files, r, head_dir, data_dir)) } else { None }
+      None => None
+    }
+    let dest = carried_to(files, orig_p, head_dir, data_dir, room_opt)
+    if !(files.is_transcript_path(data_dir, dest) && files.transcript_path_allowed(data_dir, dest, allowed_tr)) {
+      match d.run("DELETE FROM replica_restore_transcripts WHERE path = ?", [base_codec::json_str(orig_p)]) {
+        Ok(_) => dropped = dropped + 1
+        Err(e) => return Err(e.message)
+      }
+    }
+  }
+  Ok(dropped)
 }
 
 fn strip_untrusted_attachment_paths(raw_json : String, strip_set : Map[String, Bool]) -> Option[String] {

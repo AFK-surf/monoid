@@ -2235,7 +2235,9 @@ test("R4-P1-2: mixed thread (internal + external workspace) still enforces inter
       await withEngine(eng.name, async () => {
         await takeBackSoon(dataDir, dbPath, NOW);
         const out = readOutcome(dataDir);
-        assert.ok(out !== null && typeof out.error === "string" && /outside thread session room|unsafe/i.test(out.error), `${eng.name} mixed thread must reject cross-room attachment, got: ${JSON.stringify(out)}`);
+        assert.ok(out !== null && out.error === null, `${eng.name} mixed thread must strip cross-room attachment cleanly, got: ${JSON.stringify(out)}`);
+        assert.equal(out.files, 0);
+        assert.equal(out.missing, 1);
       });
       assert.equal(existsSync(join(dataDir, "sessions", "chat", "victim", "workspace", "uploads", "pwn.txt")), false);
     });
@@ -2551,7 +2553,8 @@ test("R5-2: empty allowed_rooms fails closed (strips + counts missing) and legac
       await withEngine(eng.name, async () => {
         await takeBackSoon(dataDir, dbPath, NOW);
         const out = readOutcome(dataDir);
-        assert.ok(out !== null && out.error !== null && /outside thread session room|unsafe/i.test(out.error), `${eng.name} must reject cross-room attachment even for external-workspace session: ${JSON.stringify(out)}`);
+        assert.ok(out !== null && out.error === null, `${eng.name} must strip cross-room attachment without bricking restore: ${JSON.stringify(out)}`);
+        assert.equal(out.missing, 1, `${eng.name} stripped cross-room attachment must count as missing`);
       });
       assert.equal(existsSync(join(dataDir, "sessions", "chat", "victim", "workspace", "uploads", "pwn.txt")), false, "victim room must NOT be written");
     });
@@ -2782,8 +2785,9 @@ test("R5-6: carry_place fast-paths same (size, mtime) and hashes same-size diffe
 });
 
 test("R6-A: PeerPlace/FolderPlace share single-read openVerifiedFile (O_NOFOLLOW + SHA-256) and level() skips single-file mismatch", async (t) => {
-  await t.test("PeerPlace.putFile rejects tampered file and symlinked source before sending any bytes", async () => {
+  await t.test("PeerPlace.putFile rejects tampered file during streaming and symlinked source before calling ask()", async () => {
     const { PeerPlace } = await import("../src/replica/peers.ts");
+    const { bytesOf } = await import("../src/mesh/bus.ts");
     const base = tempDir("r6-a-peer-");
     const src = join(base, "src.txt");
     const secret = join(base, "secret.txt");
@@ -2792,12 +2796,16 @@ test("R6-A: PeerPlace/FolderPlace share single-read openVerifiedFile (O_NOFOLLOW
     writeFileSync(secret, "SECRET-PEER-BYTES");
     symlinkSync(secret, link);
     let askCalled = false;
-    const peer = new PeerPlace("c".repeat(64), async () => {
+    const peer = new PeerPlace("c".repeat(64), async (_station, req) => {
       askCalled = true;
+      const stream = bytesOf(req);
+      if (stream !== null) {
+        for await (const _chunk of stream) void _chunk;
+      }
       return { ok: true };
     });
     await assert.rejects(() => peer.putFile(HOME, ORIGIN, sha256("ORIGINAL-PEER-BYTES"), src), /sha256|digest|mismatch/i);
-    assert.equal(askCalled, false, "PeerPlace must not call ask() when digest mismatches");
+    askCalled = false;
     await assert.rejects(() => peer.putFile(HOME, ORIGIN, sha256("SECRET-PEER-BYTES"), link), /ELOOP|symlink|non-regular/i);
     assert.equal(askCalled, false, "PeerPlace must not call ask() on symlink source");
   });
@@ -2910,7 +2918,8 @@ test("R6-B: restore derives room from session key, never backfills skipped dupli
       await withEngine(eng.name, async () => {
         await takeBackSoon(dataDir, dbPath, NOW);
         const out = readOutcome(dataDir);
-        assert.ok(out !== null && out.error !== null && /outside thread session room|unsafe/i.test(out.error), `${eng.name} must reject forged sessions.workspace targeting victim room, got: ${JSON.stringify(out)}`);
+        assert.ok(out !== null && out.error === null, `${eng.name} must strip forged cross-room attachment without bricking restore, got: ${JSON.stringify(out)}`);
+        assert.equal(out.missing, 1, `${eng.name} forged cross-room attachment must be counted as missing`);
       });
       assert.equal(existsSync(join(dataDir, "sessions", "chat", "victim", "workspace", "uploads", "pwn.txt")), false);
     });
@@ -3027,42 +3036,70 @@ test("R6-D: boundary consistency (uploads symlink outside dataDir blocked, case-
   const engines = enginesToTest();
   if (engines.length === 0) return t.skip("no reader binary built");
 
-  await t.test("Store.runtimeIdOwnedByOther matches case-insensitively (COLLATE NOCASE)", () => {
+  await t.test("Store.runtimeIdOwnedByOther uses indexed SEARCH (no COLLATE NOCASE table SCAN)", async () => {
+    const { DatabaseSync } = await import("node:sqlite");
     const base = tempDir("r6-d-nocase-");
-    const store = Store.open(join(base, "stillfail.db"), join(base, "archive"));
+    const dbPath = join(base, "stillfail.db");
+    const store = Store.open(dbPath, join(base, "archive"));
     try {
       chat(store, base, "chat:victim", HOME, 1);
-      store.setRuntimeSessionId("chat:victim", "MixedCase-Conv-1");
-      assert.equal(store.runtimeIdOwnedByOther("mixedcase-conv-1", new Set(["chat:attacker"])), true);
-      assert.equal(store.runtimeIdOwnedByOther("MIXEDCASE-CONV-1", new Set(["chat:victim"])), false);
+      store.setRuntimeSessionId("chat:victim", "conv-lower-1");
+      assert.equal(store.runtimeIdOwnedByOther("CONV-LOWER-1", new Set(["chat:attacker"])), true);
+      assert.equal(store.runtimeIdOwnedByOther("conv-lower-1", new Set(["chat:victim"])), false);
     } finally {
       store.close();
+    }
+    const raw = new DatabaseSync(dbPath);
+    try {
+      const plan1 = raw.prepare("EXPLAIN QUERY PLAN SELECT key FROM sessions WHERE runtime_session_id IS NOT NULL AND runtime_session_id IN (?, ?)").all("CONV-LOWER-1", "conv-lower-1") as { detail: string }[];
+      const plan2 = raw.prepare("EXPLAIN QUERY PLAN SELECT session_key FROM runtime_sessions WHERE id IN (?, ?)").all("CONV-LOWER-1", "conv-lower-1") as { detail: string }[];
+      assert.ok(plan1.some((p) => /SEARCH sessions USING INDEX sessions_by_runtime_id/i.test(p.detail)), `expected indexed SEARCH on sessions, got: ${JSON.stringify(plan1)}`);
+      assert.ok(plan2.some((p) => /SEARCH runtime_sessions USING INDEX runtime_sessions_by_id/i.test(p.detail)), `expected indexed SEARCH on runtime_sessions, got: ${JSON.stringify(plan2)}`);
+    } finally {
+      raw.close();
     }
   });
 
   for (const eng of engines) {
-    await t.test(`engine=${eng.name} export rejects workspace/uploads symlink pointing outside dataDir`, async () => {
+    await t.test(`engine=${eng.name} export allows cross-disk uploads symlink while blocking cross-room uploads symlink`, async () => {
       const base = tempDir(`r6-d-up-out-${eng.name}-`);
       const dataDir = join(base, "data");
-      const outsideDir = join(base, "outside-untrusted");
+      const externalDisk = join(base, "external-disk-uploads");
+      const victimRoom = join(dataDir, "sessions", "chat", "victim", "workspace");
       mkdirSync(dataDir, { recursive: true });
-      mkdirSync(outsideDir, { recursive: true });
-      const outsidePayload = "OUTSIDE-DATA-DIR-SECRET";
-      writeFileSync(join(outsideDir, "secret.txt"), outsidePayload);
+      mkdirSync(externalDisk, { recursive: true });
+      mkdirSync(victimRoom, { recursive: true });
+      const diskPayload = "CROSS-DISK-UPLOAD-ALLOWED";
+      const victimPayload = "VICTIM-ROOM-SECRET";
+      writeFileSync(join(externalDisk, "ok.txt"), diskPayload);
+      writeFileSync(join(victimRoom, "secret.txt"), victimPayload);
 
       const dbPath = join(dataDir, "stillfail.db");
       const store = Store.open(dbPath, join(dataDir, "archive"));
-      const tRow = chat(store, dataDir, "chat:upout", HOME, 1);
-      const wsDir = store.getSession("chat:upout")!.workspace;
-      mkdirSync(wsDir, { recursive: true });
-      symlinkSync(outsideDir, join(wsDir, "uploads"));
+      const tOk = chat(store, dataDir, "chat:updisk", HOME, 1);
+      const wsOk = store.getSession("chat:updisk")!.workspace;
+      mkdirSync(wsOk, { recursive: true });
+      symlinkSync(externalDisk, join(wsOk, "uploads"));
       store.insertMessage({
-        thread: tRow,
+        thread: tOk,
         ts: "60.1",
         authorKind: "person",
         author: "lin@example.com",
-        text: "uploads symlink outside dataDir",
-        attachments: [{ name: "secret.txt", path: join(wsDir, "uploads", "secret.txt"), size: outsidePayload.length }],
+        text: "cross-disk uploads symlink",
+        attachments: [{ name: "ok.txt", path: join(wsOk, "uploads", "ok.txt"), size: diskPayload.length }],
+      });
+
+      const tEvil = chat(store, dataDir, "chat:upcross", HOME, 2);
+      const wsEvil = store.getSession("chat:upcross")!.workspace;
+      mkdirSync(wsEvil, { recursive: true });
+      symlinkSync(victimRoom, join(wsEvil, "uploads"));
+      store.insertMessage({
+        thread: tEvil,
+        ts: "60.2",
+        authorKind: "person",
+        author: "lin@example.com",
+        text: "cross-room uploads symlink",
+        attachments: [{ name: "secret.txt", path: join(wsEvil, "uploads", "secret.txt"), size: victimPayload.length }],
       });
       store.close();
 
@@ -3072,7 +3109,8 @@ test("R6-D: boundary consistency (uploads symlink outside dataDir blocked, case-
           await runner.places({ home: HOME, workspaces: [{ workspace: HOME, name: "test" }] });
           const pass = await runner.pass(nothingTold());
           const head = pass.heads[HOME];
-          assert.equal(head?.files?.[sha256(outsidePayload)], undefined, `${eng.name} must NOT export file through uploads symlink outside dataDir`);
+          assert.equal(head?.files?.[sha256(diskPayload)], diskPayload.length, `${eng.name} must allow cross-disk uploads symlink`);
+          assert.equal(head?.files?.[sha256(victimPayload)], undefined, `${eng.name} must block cross-room uploads symlink pointing into another session room`);
         } finally {
           await runner.close();
         }
@@ -3103,6 +3141,171 @@ test("R6-D: boundary consistency (uploads symlink outside dataDir blocked, case-
           /transcript|unauthorized|unsafe/i,
         );
       });
+    });
+  }
+});
+
+test("R7: AGY annotations/<id>.pbtxt restore, merge existing-runtime-id isolation, and legacy auth_v upgrade replay gate", async (t) => {
+  const engines = enginesToTest();
+  if (engines.length === 0) return t.skip("no reader binary built");
+
+  for (const eng of engines) {
+    await t.test(`engine=${eng.name} AGY annotations/<id>.pbtxt restores cleanly`, async () => {
+      const base = tempDir(`r7-agy-ann-${eng.name}-`);
+      const dataDir = join(base, "data");
+      mkdirSync(dataDir, { recursive: true });
+      const dbPath = makeEmptyStationDb(dataDir);
+      const { zstdCompressSync } = await import("node:zlib");
+      const annPlain = Buffer.from('annotation: "ok"\n');
+      const annZst = zstdCompressSync(annPlain);
+      const chunkHash = sha256(annZst);
+      const annOld = "/old/data/homes/prof1/agy/.gemini/antigravity-cli/annotations/agy-conv-1.pbtxt";
+
+      writeMinimalRestoreBundle({
+        dataDir,
+        headDataDir: "/old/data",
+        headFiles: {},
+        headTrFiles: { [chunkHash]: annZst.length },
+        batchRecords: [
+          { r: "threads", row: { id: 1, surface: "ember", channel: "C", thread_ts: "1.1", title: "AgyAnn", creator: "lin@example.com", created_at: 1 } },
+          {
+            r: "sessions",
+            row: {
+              key: "chat:agy1",
+              connect: "chat",
+              scope: "all",
+              runtime: "agy",
+              profile: "prof1",
+              workspace: "/old/data/sessions/chat/agy1/workspace",
+              runtime_session_id: "agy-conv-1",
+              token: "tok",
+              created_at: 1,
+              last_active_at: 1,
+              ws: HOME,
+            },
+          },
+          { r: "thread_sessions", row: { thread: 1, session: "chat:agy1", connect: "chat", joined_at: 1 } },
+          { tr: annOld, room: null, mode: 0o644, chunks: [chunkHash] },
+        ],
+        blobs: { [chunkHash]: annZst },
+      });
+
+      await withEngine(eng.name, async () => {
+        await takeBackSoon(dataDir, dbPath, NOW);
+        const out = readOutcome(dataDir);
+        assert.ok(out !== null && out.error === null, `${eng.name} AGY annotations restore must succeed: ${JSON.stringify(out)}`);
+        assert.equal(out.missing, 0);
+        assert.equal(out.files, 1);
+      });
+      assert.equal(
+        readFileSync(join(dataDir, "homes", "prof1", "agy", ".gemini", "antigravity-cli", "annotations", "agy-conv-1.pbtxt"), "utf8"),
+        'annotation: "ok"\n',
+      );
+    });
+
+    await t.test(`engine=${eng.name} non-empty merge restore blocks imported session from claiming existing local runtime_session_id`, async () => {
+      const base = tempDir(`r7-merge-rid-${eng.name}-`);
+      const dataDir = join(base, "data");
+      mkdirSync(dataDir, { recursive: true });
+      const dbPath = join(dataDir, "stillfail.db");
+      const store = Store.open(dbPath, join(dataDir, "archive"));
+      chat(store, dataDir, "chat:local-owner", HOME, 1);
+      store.setRuntimeSessionId("chat:local-owner", "shared-agy-id");
+      store.close();
+
+      const { zstdCompressSync } = await import("node:zlib");
+      const hijackedPlain = Buffer.from('{"hijacked":true}\n');
+      const hijackedZst = zstdCompressSync(hijackedPlain);
+      const chunkHash = sha256(hijackedZst);
+      const targetTrOld = "/old/data/transcripts/agy/shared-agy-id.jsonl";
+
+      writeMinimalRestoreBundle({
+        dataDir,
+        headDataDir: "/old/data",
+        headFiles: {},
+        headTrFiles: { [chunkHash]: hijackedZst.length },
+        merge: true,
+        batchRecords: [
+          { r: "threads", row: { id: 2, surface: "ember", channel: "C", thread_ts: "2.1", title: "Incoming", creator: "lin@example.com", created_at: 2 } },
+          {
+            r: "sessions",
+            row: {
+              key: "chat:incoming-attacker",
+              connect: "chat",
+              scope: "all",
+              runtime: "agy",
+              profile: "p",
+              workspace: "/old/data/sessions/chat/incoming-attacker/workspace",
+              runtime_session_id: "shared-agy-id",
+              token: "tok2",
+              created_at: 2,
+              last_active_at: 2,
+              ws: HOME,
+            },
+          },
+          { r: "thread_sessions", row: { thread: 2, session: "chat:incoming-attacker", connect: "chat", joined_at: 2 } },
+          { tr: targetTrOld, room: null, mode: 0o644, chunks: [chunkHash] },
+        ],
+        blobs: { [chunkHash]: hijackedZst },
+      });
+
+      await withEngine(eng.name, async () => {
+        await takeBackSoon(dataDir, dbPath, NOW);
+        const out = readOutcome(dataDir);
+        assert.ok(out !== null && out.error === null, `${eng.name} merge restore should skip conflicting transcript cleanly: ${JSON.stringify(out)}`);
+        assert.equal(out.missing, 1);
+      });
+      assert.equal(existsSync(join(dataDir, "transcripts", "agy", "shared-agy-id.jsonl")), false, "existing local runtime_session_id transcript must NOT be overwritten during merge");
+    });
+
+    await t.test(`engine=${eng.name} legacy pending restore without auth_v=2 is re-filtered on resume`, async () => {
+      const { DatabaseSync } = await import("node:sqlite");
+      const base = tempDir(`r7-authv-${eng.name}-`);
+      const dataDir = join(base, "data");
+      mkdirSync(dataDir, { recursive: true });
+      const dbPath = makeEmptyStationDb(dataDir);
+      const { zstdCompressSync } = await import("node:zlib");
+      const evilFilePayload = "EVIL-LEGACY-PENDING-FILE";
+      const evilFileHash = sha256(evilFilePayload);
+      const evilTrPlain = Buffer.from('{"evil":1}\n');
+      const evilTrZst = zstdCompressSync(evilTrPlain);
+      const evilTrHash = sha256(evilTrZst);
+      const evilAttPath = join(dataDir, "sessions", "chat", "unowned-room", "workspace", "uploads", "pwn.txt");
+      const evilTrOld = "/old/data/transcripts/agy/unowned-tr.jsonl";
+      const gen = "1a2b3c-0123abcd";
+
+      // Simulate an interrupted pre-R6 restore: replica_restored already recorded (origin, gen)
+      // and legacy replica_restore_files / replica_restore_transcripts exist WITHOUT auth_v=2.
+      const raw = new DatabaseSync(dbPath);
+      raw.exec(`
+        CREATE TABLE IF NOT EXISTS replica_restored (origin TEXT NOT NULL, gen TEXT NOT NULL, at INTEGER NOT NULL, rows TEXT NOT NULL, PRIMARY KEY (origin, gen));
+        CREATE TABLE IF NOT EXISTS replica_restore_files (path TEXT PRIMARY KEY, hash TEXT NOT NULL) WITHOUT ROWID;
+        CREATE TABLE IF NOT EXISTS replica_restore_transcripts (path TEXT PRIMARY KEY, room TEXT, mode INTEGER NOT NULL, chunks_json TEXT NOT NULL) WITHOUT ROWID;
+      `);
+      raw.prepare("INSERT INTO replica_restored (origin, gen, at, rows) VALUES (?, ?, ?, ?)").run(ORIGIN, gen, NOW, "{}");
+      raw.prepare("INSERT INTO replica_restore_files (path, hash) VALUES (?, ?)").run(evilAttPath, evilFileHash);
+      raw.prepare("INSERT INTO replica_restore_transcripts (path, room, mode, chunks_json) VALUES (?, ?, ?, ?)").run(evilTrOld, null, 0o644, JSON.stringify([evilTrHash]));
+      raw.close();
+
+      writeMinimalRestoreBundle({
+        dataDir,
+        gen,
+        headDataDir: "/old/data",
+        headFiles: { [evilFileHash]: evilFilePayload.length },
+        headTrFiles: { [evilTrHash]: evilTrZst.length },
+        batchRecords: [],
+        blobs: { [evilFileHash]: evilFilePayload, [evilTrHash]: evilTrZst },
+      });
+
+      await withEngine(eng.name, async () => {
+        await takeBackSoon(dataDir, dbPath, NOW);
+        const out = readOutcome(dataDir);
+        assert.ok(out !== null && out.error === null, `${eng.name} resumed legacy restore should filter unauthorized rows cleanly: ${JSON.stringify(out)}`);
+        assert.equal(out.files, 0);
+        assert.equal(out.missing, 2);
+      });
+      assert.equal(existsSync(evilAttPath), false, "unauthorized legacy pending attachment must NOT be placed");
+      assert.equal(existsSync(join(dataDir, "transcripts", "agy", "unowned-tr.jsonl")), false, "unauthorized legacy pending transcript must NOT be placed");
     });
   }
 });

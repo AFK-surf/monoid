@@ -2664,10 +2664,19 @@ export class Handover {
       await persistRemainingLog(asideListPath, remainingAside.map((e) => `${JSON.stringify(e)}\n`));
     }
     if (firstError !== null) throw firstError;
+    const preserveGits = gits.size > 0 && this.#d.git === undefined;
     i.step = "dropped";
     this.#letIn(i.id);
     await this.#saveIn(i);
-    await rm(join(dir(this.#d.data), "in", i.id), { recursive: true, force: true });
+    if (preserveGits) {
+      // Preserve `gits.txt` when git is unavailable so a later run with git can still clean worktrees.
+      await rm(inFiles(this.#d.data, i.id), { recursive: true, force: true });
+      await rm(aside, { recursive: true, force: true });
+      await rm(madePath, { force: true });
+      await rm(join(dir(this.#d.data), "in", i.id, "placed.txt"), { force: true });
+    } else {
+      await rm(join(dir(this.#d.data), "in", i.id), { recursive: true, force: true });
+    }
     return { ok: true };
   }
 }

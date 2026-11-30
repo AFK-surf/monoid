@@ -1753,6 +1753,9 @@ export class Copies {
     if (head === undefined) throw new Error("no copy of this workspace's chats");
     const done = await level(new PeerPlace(peer, this.#ask), ws, this.#own(head));
     if (done.behind) throw new Error("that station keeps more of this station's chats than it has");
+    if (done.missing > 0) {
+      throw new Error(`retired copy incomplete: ${done.missing} file${done.missing === 1 ? "" : "s"} missing or changed while sending`);
+    }
     return head.gen;
   }
 

@@ -1695,11 +1695,28 @@ pub fn Files::transcript_path_allowed(
   false
 }
 
+/// Single source of truth for Antigravity CLI per-conversation files/dirs kept in a profile home.
+pub fn Files::agy_cli_kept_paths(self : Files, data_dir : String, profile : String, id : String) -> Array[String] {
+  if profile == "" || id == "" || !valid_single_filename(profile) || !valid_single_filename(id) {
+    return []
+  }
+  let cli = self.join([data_dir, "homes", profile, "agy", ".gemini", "antigravity-cli"])
+  [
+    self.join([cli, "conversations", id + ".db"]),
+    self.join([cli, "conversations", id + ".db-wal"]),
+    self.join([cli, "conversations", id + ".db-shm"]),
+    self.join([cli, "conversations", id + ".pb"]),
+    self.join([cli, "conversations", id]),
+    self.join([cli, "annotations", id + ".pbtxt"]),
+    self.join([cli, "brain", id]),
+  ]
+}
+
 /// Unified export authorization boundary: verify `path` is a regular file strictly inside one of `allowed_roots`
 /// (each root is a thread's authorized session room or external session workspace). Allows the `uploads` directory
-/// itself to be a symlink ONLY when its resolved real directory stays inside `real_of(data_dir)` (blocks arbitrary
-/// workspace symlinks to outside host directories), while rejecting any other intermediate symlink, any final
-/// file symlink, and requiring `real_of(file)` to stay within `real_of(root)` (or `real_of(uploads)`).
+/// itself to be a cross-disk symlink (`ops/files.ts`) pointing outside `<real_data>/sessions/` or inside the same
+/// session room, while blocking any `uploads` symlink pointing into another session's room under `<real_data>/sessions/`,
+/// rejecting any other intermediate symlink, any final file symlink, and requiring `real_of(file)` to stay within `real_anchor`.
 pub fn Files::export_attachment_allowed(
   self : Files,
   data_dir : String,
@@ -1710,7 +1727,7 @@ pub fn Files::export_attachment_allowed(
     return false
   }
   let resolved_path = self.resolve(path)
-  let real_data = self.real_of(self.resolve(data_dir))
+  let real_sessions = self.real_of(self.join([self.resolve(data_dir), "sessions"]))
   match self.lstat(resolved_path) {
     Some(("file", _, _, _)) => ()
     _ => return false
@@ -1729,6 +1746,10 @@ pub fn Files::export_attachment_allowed(
     if parts.length() == 0 {
       continue
     }
+    let cur_room_real : Option[String] = match self.session_room_of_path(data_dir, resolved_root) {
+      Some(r) => Some(self.real_of(r))
+      None => None
+    }
     let mut bad = false
     let mut cur = resolved_root
     let mut real_anchor = self.real_of(resolved_root)
@@ -1744,18 +1765,30 @@ pub fn Files::export_attachment_allowed(
         match self.lstat(cur) {
           Some(("dir", _, _, _)) => ()
           Some(("link", _, _, _)) if is_uploads_mount => {
-            // Only allow uploads symlink when its resolved real directory stays inside real_of(data_dir).
+            // Allow cross-disk `uploads` symlink (`ops/files.ts`), but NEVER allow pointing into
+            // `<real_data>/sessions/` outside the current session's own room.
             match self.real(cur) {
-              Some(real_up) if self.within(real_up, real_data) => {
-                match self.lstat(real_up) {
-                  Some(("dir", _, _, _)) => real_anchor = real_up
-                  _ => {
-                    bad = true
-                    break
+              Some(real_up) => {
+                let is_dir = match self.lstat(real_up) {
+                  Some(("dir", _, _, _)) => true
+                  _ => false
+                }
+                let cross_room = if self.within(real_up, real_sessions) {
+                  match cur_room_real {
+                    Some(cr) => !self.within(real_up, cr)
+                    None => true
                   }
+                } else {
+                  false
+                }
+                if is_dir && !cross_room {
+                  real_anchor = real_up
+                } else {
+                  bad = true
+                  break
                 }
               }
-              _ => {
+              None => {
                 bad = true
                 break
               }

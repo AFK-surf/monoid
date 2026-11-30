@@ -533,13 +533,17 @@ export class FolderPlace implements Place {
   }
 
   async putFile(ws: string, origin: string, hash: string, source: string | Buffer): Promise<void> {
+    check(ws, origin);
+    if (!HASH.test(hash)) throw new Error("not a file's hash");
+    const destPath = join(this.dir(ws, origin), "files", hash);
+    if (await this.#exists(destPath)) return;
     if (Buffer.isBuffer(source)) {
-      await this.putFileFrom(ws, origin, hash, oneOf(source));
+      await this.#whole(destPath, oneOf(source));
       return;
     }
-    const vf = await openVerifiedFile(source, hash, this.root);
+    const vf = await openVerifiedFile(source, hash);
     try {
-      await this.putFileFrom(ws, origin, hash, vf.stream());
+      await this.#whole(destPath, vf.stream());
     } finally {
       await vf.close();
     }

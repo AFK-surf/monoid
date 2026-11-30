@@ -763,17 +763,36 @@ fn Files::transcript_path_allowed(self : Files, data_dir : String, path : String
 }
 
 ///|
+/// Single source of truth for Antigravity CLI per-conversation files/dirs kept in a profile home.
+fn Files::agy_cli_kept_paths(self : Files, data_dir : String, profile : String, id : String) -> Array[String] {
+  if profile == "" || id == "" || !valid_single_filename(profile) || !valid_single_filename(id) {
+    return []
+  }
+  let cli = self.join([data_dir, "homes", profile, "agy", ".gemini", "antigravity-cli"])
+  [
+    self.join([cli, "conversations", id + ".db"]),
+    self.join([cli, "conversations", id + ".db-wal"]),
+    self.join([cli, "conversations", id + ".db-shm"]),
+    self.join([cli, "conversations", id + ".pb"]),
+    self.join([cli, "conversations", id]),
+    self.join([cli, "annotations", id + ".pbtxt"]),
+    self.join([cli, "brain", id]),
+  ]
+}
+
+///|
 /// Unified export authorization boundary: verify `path` is a regular file strictly inside one of `allowed_roots`
 /// (each root is a thread's authorized session room or external session workspace). Allows the `uploads` directory
-/// itself to be a symlink ONLY when its resolved target stays within `real_of(data_dir)`, while rejecting any
-/// other intermediate symlink, any final file symlink, and requiring `real_of(file)` to stay within `real_anchor`.
+/// itself to be a cross-disk symlink (`ops/files.ts`) pointing outside `<real_data>/sessions/` or inside the same
+/// session room, while blocking any `uploads` symlink pointing into another session's room under `<real_data>/sessions/`,
+/// rejecting any other intermediate symlink, any final file symlink, and requiring `real_of(file)` to stay within `real_anchor`.
 fn Files::export_attachment_allowed(self : Files, data_dir : String, path : String, allowed_roots : Array[String]) -> Bool {
   if path == "" || has_nul(path) || !self.absolute(path) || allowed_roots.length() == 0 {
     return false
   }
   let resolved_path = self.resolve(path)
   guard self.lstat(resolved_path) is Some(("file", _, _, _)) else { return false }
-  let real_data = self.real_of(self.resolve(data_dir))
+  let real_sessions = self.real_of(self.join([self.resolve(data_dir), "sessions"]))
   for raw_root in allowed_roots {
     if raw_root == "" || has_nul(raw_root) || !self.absolute(raw_root) {
       continue
@@ -783,6 +802,10 @@ fn Files::export_attachment_allowed(self : Files, data_dir : String, path : Stri
     let parts = self.segments(rel)
     if parts.length() == 0 {
       continue
+    }
+    let cur_room_real : String? = match self.session_room_of_path(data_dir, resolved_root) {
+      Some(r) => Some(self.real_of(r))
+      None => None
     }
     let mut bad = false
     let mut cur = resolved_root
@@ -800,8 +823,24 @@ fn Files::export_attachment_allowed(self : Files, data_dir : String, path : Stri
           Some(("dir", _, _, _)) => ()
           Some(("link", _, _, _)) if is_uploads_mount =>
             match self.real(cur) {
-              Some(real_up) if self.lstat(real_up) is Some(("dir", _, _, _)) && self.within(real_up, real_data) => real_anchor = real_up
-              _ => {
+              Some(real_up) => {
+                let is_dir = self.lstat(real_up) is Some(("dir", _, _, _))
+                let cross_room = if self.within(real_up, real_sessions) {
+                  match cur_room_real {
+                    Some(cr) => !self.within(real_up, cr)
+                    None => true
+                  }
+                } else {
+                  false
+                }
+                if is_dir && !cross_room {
+                  real_anchor = real_up
+                } else {
+                  bad = true
+                  break
+                }
+              }
+              None => {
                 bad = true
                 break
               }
