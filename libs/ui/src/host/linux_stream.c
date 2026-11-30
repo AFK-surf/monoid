@@ -29,13 +29,19 @@ typedef struct {
   mb_yuv yuv;   // an H.264 frame's: its planes as decoded
 } Frame;
 
-// A stream's H.264 decoder (its config's: started anew with each, and as it fails): its pipeline, its source, its bus;
-// the config's caps (avcC as codec_data, an access unit a buffer); whether it waits for a key frame; each frame's time
-// in it a count (`next`, ms), and those fed it not out of it yet, oldest first, by it (under lock)
+#define MAX_DECODER_FAIL_STREAK 3
+
+// A stream's H.264 decoder (its config's: started anew with each, and lazily on the next key frame after failure):
+// its pipeline, its source, its bus; the config's caps (avcC as codec_data, an access unit a buffer); whether it
+// waits for a key frame; each frame's time in it a count (`next`, ms), and those fed it not out of it yet, oldest
+// first, by it (under lock)
 typedef struct {
   void *pipe, *src, *bus;
   char *caps;
   int need_key;
+  int decoded_since_start;
+  int fail_streak;
+  int config_bad;
   guint64 next;
   GQueue fed;
 } Decoder;
@@ -54,7 +60,7 @@ typedef struct {
 } PacedFrame;
 
 typedef struct {
-  int id, closed, busy;
+  int id, closed, busy, broken_pending;
   Decoder *dec;
   // (under lock) what it says, oldest first; frames decoded, not shown yet; JPEGs waiting, their stamps
   GQueue events, decoded, jobs;
@@ -101,8 +107,18 @@ static double linux_now_ms(void) {
 
 // (under lock) an event for the app: its frame asked for
 static void say_locked(Stream *s, char *e) {
-  if (s->closed) g_free(e);
-  else g_queue_push_tail(&s->events, e);
+  if (s->closed) {
+    g_free(e);
+    return;
+  }
+  if (e && e[0] == 'b' && e[1] == '\0') {
+    if (s->broken_pending) {
+      g_free(e);
+      return;
+    }
+    s->broken_pending = 1;
+  }
+  g_queue_push_tail(&s->events, e);
 }
 
 static char *stamp(double ts) {
@@ -341,6 +357,11 @@ static int on_decoded(void *sink, gpointer data) {
     else f = NULL;
   }
   if (f && got) {
+    if (s->dec) {
+      s->dec->decoded_since_start = 1;
+      s->dec->fail_streak = 0;
+      s->dec->config_bad = 0;
+    }
     double now = linux_now_ms();
     double arrived = f->arrived_ms > 0.0 ? f->arrived_ms : now;
     s->pace_idle_ticks = 0;
@@ -391,6 +412,7 @@ static void decoder_start(Stream *s);
 // the decoder let go of (its streams stopped: none of its callbacks after), the frames in it said let go
 static void decoder_stop(Stream *s) {
   Decoder *d = s->dec;
+  d->need_key = 1;
   if (!d->pipe) return;
   g_signal_handlers_disconnect_matched(d->bus, G_SIGNAL_MATCH_DATA, 0, 0, NULL, NULL, GINT_TO_POINTER(s->id));
   gs.gst_bus_remove_signal_watch(d->bus);
@@ -406,11 +428,13 @@ static void decoder_stop(Stream *s) {
   mb_app_wake();
 }
 
-// it failed (its bus's word, on the main thread): said, and anew from the next key frame
+// it failed (its bus's word, on the main thread): stop the broken pipeline and ask for a key frame
+// (up to MAX_DECODER_FAIL_STREAK consecutive failures without a decoded frame). Recreated lazily on
+// the next key frame or fresh config rather than eagerly here, preventing an unbounded error loop.
 static void on_decoder_error(void *bus, void *msg, gpointer data) {
   (void)bus;
   Stream *s = stream_of(GPOINTER_TO_INT(data));
-  if (!s || !s->dec || s->closed) return;
+  if (!s || !s->dec || !s->dec->pipe || s->closed) return;
   GError *e = NULL;
   char *dbg = NULL;
   gs.gst_message_parse_error(msg, &e, &dbg);
@@ -418,15 +442,24 @@ static void on_decoder_error(void *bus, void *msg, gpointer data) {
   g_clear_error(&e);
   g_free(dbg);
   decoder_stop(s);
+  int emit_broken = 0;
   g_mutex_lock(&lock);
-  say_locked(s, g_strdup("b"));
+  s->dec->fail_streak = s->dec->decoded_since_start ? 0 : s->dec->fail_streak + 1;
+  s->dec->decoded_since_start = 0;
+  if (s->dec->fail_streak >= MAX_DECODER_FAIL_STREAK) {
+    s->dec->config_bad = 1;
+  } else {
+    say_locked(s, g_strdup("b"));
+    emit_broken = 1;
+  }
   g_mutex_unlock(&lock);
-  decoder_start(s);
+  if (emit_broken) mb_app_wake();
 }
 
 static void decoder_start(Stream *s) {
   Decoder *d = s->dec;
   d->need_key = 1;
+  if (!d->caps || d->config_bad) return;
   GError *e = NULL;
   void *pipe = gs.gst_parse_launch(
       "appsrc name=in is-live=true format=time ! decodebin ! videoconvert ! " GS_YUV_CAPS " ! "
@@ -441,6 +474,10 @@ static void decoder_start(Stream *s) {
     if (sink) gs.gst_object_unref(sink);
     if (pipe) gs.gst_object_unref(pipe);
     if (caps) gs.gst_mini_object_unref(caps);
+    g_mutex_lock(&lock);
+    d->fail_streak++;
+    if (d->fail_streak >= MAX_DECODER_FAIL_STREAK) d->config_bad = 1;
+    g_mutex_unlock(&lock);
     return;
   }
   g_clear_error(&e);
@@ -448,6 +485,9 @@ static void decoder_start(Stream *s) {
   gs.gst_mini_object_unref(caps);
   g_signal_connect(sink, "new-sample", G_CALLBACK(on_decoded), s);
   gs.gst_object_unref(sink);
+  g_mutex_lock(&lock);
+  d->decoded_since_start = 0;
+  g_mutex_unlock(&lock);
   d->pipe = pipe, d->src = src;
   d->bus = gs.gst_element_get_bus(pipe);
   gs.gst_bus_add_signal_watch(d->bus);
@@ -470,6 +510,11 @@ void mb_host_stream_h264(int32_t id, moonbit_bytes_t avcc, int32_t w, int32_t h)
   g_string_append_printf(c, ",width=%d,height=%d", w, h);
   g_free(s->dec->caps);
   s->dec->caps = g_string_free(c, FALSE);
+  g_mutex_lock(&lock);
+  s->dec->decoded_since_start = 0;
+  s->dec->fail_streak = 0;
+  s->dec->config_bad = 0;
+  g_mutex_unlock(&lock);
   decoder_start(s);
 }
 
@@ -477,9 +522,20 @@ void mb_host_stream_frame(int32_t id, moonbit_bytes_t data, int32_t key, double 
   Stream *s = stream_of(id);
   if (!s || s->closed) return;
   Decoder *d = s->dec;
-  if (!d || !d->pipe || (d->need_key && !key)) {
+  if (!d || (d->need_key && !key)) {
     say_dropped(s, ts);
     return;
+  }
+  if (!d->pipe) {
+    if (!key || !d->caps || d->config_bad) {
+      say_dropped(s, ts);
+      return;
+    }
+    decoder_start(s);
+    if (!d->pipe) {
+      say_dropped(s, ts);
+      return;
+    }
   }
   d->need_key = 0;
   GstBufferHead *b = gs.gst_buffer_new_memdup(data, (gsize)Moonbit_array_length(data));
@@ -521,6 +577,7 @@ moonbit_string_t mb_host_stream_next(int32_t id) {
   if (s) {
     g_mutex_lock(&lock);
     e = g_queue_pop_head(&s->events);
+    if (e && e[0] == 'b' && e[1] == '\0') s->broken_pending = 0;
     g_mutex_unlock(&lock);
   }
   int n = e ? (int)strlen(e) : 0;
@@ -561,6 +618,7 @@ void mb_host_stream_close(int32_t id) {
   if (!s) return;
   g_mutex_lock(&lock);
   s->closed = 1;
+  s->broken_pending = 0;
   pace_clear_locked(s);
   g_queue_clear_full(&s->events, g_free);
   g_queue_clear_full(&s->decoded, (GDestroyNotify)frame_free);

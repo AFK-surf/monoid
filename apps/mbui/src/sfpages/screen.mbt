@@ -408,7 +408,7 @@ fn ScreenSess::part_stream(self : ScreenSess) -> @ui.Stream {
           self.shown_told()
         },
         broken=fn() {
-          if self.is_active_principal() {
+          if self.is_active_principal() && self.call != 0 {
             screen_tell(self.src, "screen.keyframe", { "view": Json::string(self.view) })
           }
         },
@@ -530,7 +530,7 @@ fn ScreenSess::own_stream(self : ScreenSess) -> Unit {
         self.shown_told()
       },
       broken=fn() {
-        if self.is_active_principal() {
+        if self.is_active_principal() && self.call != 0 {
           screen_tell(self.src, "screen.keyframe", { "view": Json::string(self.view) })
         }
       },

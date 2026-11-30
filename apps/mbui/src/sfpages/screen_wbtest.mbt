@@ -5077,3 +5077,31 @@ test "r15 sign-out order independence (both accounts-first and workspaces-first 
   assert_eq(opens.val, 2, msg="offline B must immediately open 2nd screen.view without waiting for /v1/me")
   @ui.run_let_go()
 }
+
+///|
+test "paused ScreenSess suppresses screen.keyframe when decoder reports broken" {
+  let r = screen_rig(h264=true)
+  let sess = r.sess()
+  sess.own_stream()
+  let st = sess.stream.unwrap()
+  let pst = sess.part_stream()
+  let avcc = b"\x01\x42\xc0\x1f\xff\xe1\x00\x06\x67\x42\xc0\x1f\xda\x01\x01\x00\x04\x68\xce\x3c\x80"
+  st.h264(avcc, 640, 360)
+  pst.h264(avcc, 320, 180)
+  let keyframe_calls = fn() {
+    r.calls.iter().filter(fn(c) { c.0 == "screen.keyframe" }).count()
+  }
+  // While active (call != 0), broken decoder notifies core once per stream.
+  assert_true(sess.call != 0)
+  r.t.stream_broken(st.id())
+  r.t.stream_broken(pst.id())
+  r.t.draw()
+  assert_eq(keyframe_calls(), 2)
+  // Once paused (call == 0), neither main nor part stream sends screen.keyframe.
+  sess.pause(sess.src)
+  assert_eq(sess.call, 0)
+  r.t.stream_broken(st.id())
+  r.t.stream_broken(pst.id())
+  r.t.draw()
+  assert_eq(keyframe_calls(), 2)
+}
