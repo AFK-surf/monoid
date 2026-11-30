@@ -1949,7 +1949,6 @@ test "Wave B3b R3: CommaIndexSyncState monotonic rev on same-count content edit,
   }
 }
 
-
 test "comma_peer_from_frame distinguishes CFT vs personal Comma and updates CommaConnector peer_info" {
   let cft_j = match base_codec::json_parse("{\"type\":\"connected\",\"device_id\":\"d1\",\"owner_user_id\":null,\"product\":\"cft\",\"tenant_name\":\"Acme Org\",\"group_name\":\"Core Swarm\"}") {
     base_codec::JsonParseResult::Ok(v) => v
