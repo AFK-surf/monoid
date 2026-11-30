@@ -422,7 +422,7 @@ pub fn decide_fixture_call(name : String) -> Option[Result[mbt_compat::MbtJson, 
 pub fn fix_letters_many() -> mbt_compat::MbtJson {
   let base = fix_letters()
   let first = match settings::items(Some(base), "chats") {
-    __mbt_ap_6 if __mbt_ap_6.length() >= 1 && (match __mbt_ap_6[0] { c => true, _ => false }) => match __mbt_ap_6[0] { c => c, _ => panic("unreachable") }
+    __mbt_ap_7 if __mbt_ap_7.length() >= 1 && (match __mbt_ap_7[0] { c => true, _ => false }) => match __mbt_ap_7[0] { c => c, _ => panic("unreachable") }
     _ => return base
   }
   let chats : Array[mbt_compat::MbtJson] = []

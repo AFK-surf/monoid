@@ -128,7 +128,7 @@ pub fn outline_chat(mode : String, around? : Bool) -> mbt_compat::MbtJson {
 
   let all = mbt_compat::arr_map(outline_all(mode), fn(dm) { dm.1 })
   let long = outline_long_mode(mode) && !around
-  let messages = if long { ({ let __mbt_sl_31 = all; mbt_compat::array_slice_clamp(__mbt_sl_31, all.length() - outline_long_held, __mbt_sl_31.length()) }) } else { all }
+  let messages = if long { ({ let __mbt_sl_32 = all; mbt_compat::array_slice_clamp(__mbt_sl_32, all.length() - outline_long_held, __mbt_sl_32.length()) }) } else { all }
   match rich_chat(0) {
     mbt_compat::MbtJson::Object(m) => {
       let o = m.copy()
@@ -212,7 +212,7 @@ fn outline_people(f : Fixture) -> Array[(Int, mbt_compat::MbtJson)] {
 /// The fixture's `chatOutline` {station, thread}: the index of what people said, by the day (each its key, its
 /// heading, its messages' seqs, oldest first), how many, whether someone other than the viewer said one.
 pub fn fixture_outline(f : Fixture, params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Option[mbt_compat::MbtJson] {
-  match (match outline_asked(mbt_compat::MbtJson::object(params)) { Some((_, __mbt_fpat_32)) if __mbt_fpat_32 == 7.0 => Option::Some(()), _ => Option::None }) { Option::Some(_) => (), Option::None => { return Option::None } }
+  match (match outline_asked(mbt_compat::MbtJson::object(params)) { Some((_, __mbt_fpat_33)) if __mbt_fpat_33 == 7.0 => Option::Some(()), _ => Option::None }) { Option::Some(_) => (), Option::None => { return Option::None } }
   let said = outline_people(f)
   let names = outline_days_of_mode(f)
   let days : Array[mbt_compat::MbtJson] = []
@@ -351,7 +351,7 @@ pub fn fixture_outline_call(f : Fixture, name : String, params : mbt_compat::Mbt
   })
   // (the newest found listed, fifty at most, oldest first; how many older are not)
   let listed = if found.length() > outline_found_most {
-    ({ let __mbt_sl_34 = found; mbt_compat::array_slice_clamp(__mbt_sl_34, found.length() - outline_found_most, __mbt_sl_34.length()) })
+    ({ let __mbt_sl_35 = found; mbt_compat::array_slice_clamp(__mbt_sl_35, found.length() - outline_found_most, __mbt_sl_35.length()) })
   } else {
     found
   }

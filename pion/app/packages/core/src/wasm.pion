@@ -1,7 +1,7 @@
 // Pure-Pion Wasm32 core bridge (`apps/mbui/src/core/wasm.mbt` parity).
 // Zero native `pion_mbc_*` extern imports so `pion_core.wasm` instantiates cleanly
 // on Web/Node; tests and headless runs use `core::use_fake` / recorded cores, and
-// a Web host plugs in via `register_web_bridge` once wired.
+// Web host transport plugs in here during Wave 4B host wiring.
 
 import "hostapi"
 

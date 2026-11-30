@@ -1,0 +1,23 @@
+// End-to-end native C bridge tests for `pion/app/packages/sfreplay`
+// (`native/pion_sfreplay_trace.c` + `src/platform_native.pion`, excluded on wasm32).
+
+test "sfreplay native read_trace loads real e2e trace and returns None for missing trace" {
+  match read_trace("agent-reply") {
+    Some(text) => {
+      debug_assert(text.length() > 100, "agent-reply trace is non-empty")
+      debug_assert(text.contains("MBUI_CORE_ACCOUNT"), "trace contains env header")
+      debug_assert(text.contains("localStation"), "trace contains host frame")
+    }
+    None => panic("expected apps/mbui/e2e/traces/agent-reply.trace to be found")
+  }
+  debug_assert(
+    read_trace("__nonexistent_sfreplay_trace_9440__") is None,
+    "missing trace returns None",
+  )
+}
+
+test "sfreplay native emit_path and write_file handle empty path safely" {
+  let _ = emit_path()
+  // Empty path must safely fail without crashing or creating a file.
+  write_file("", "ignored")
+}
