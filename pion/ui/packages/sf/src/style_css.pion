@@ -1,75 +1,15 @@
-// Style CSS wrapper over `invar`'s `ui::css` / `ui::css_read`.
-// Matches `libs/ui/src/ui/style_css.mbt` (including `Align::AFirstLine` and strict
-// rejection of `JAround`/`JEvenly` without silent downgrade to `JBetween`; `invar`
-// additionally enforces a depth-64 recursion guard on nested expressions).
+// Style CSS re-exports over `invar`'s `ui::css` / `ui::css_read` (1:1 parity with
+// `libs/ui/src/ui/style_css.mbt`, including `Align::AFirstLine` and strict rejection
+// of `JAround`/`JEvenly` landed in `AFK-surf/invar#224`).
 
 import "ui"
 
-fn css_is_ident_char(b : Int) -> Bool {
-  (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 95
-}
-
-fn css_is_ws(b : Int) -> Bool {
-  b == 32 || b == 9 || b == 10 || b == 13
-}
-
-/// Reject `justify=JAround` and `justify=JEvenly` with the exact error text and
-/// byte cursor offset produced by `libs/ui/src/ui/style_css.mbt:429`.
-fn css_check_unsupported_justify(text : String) -> Option[String] {
-  let bs = text.to_bytes()
-  let n = bs.length()
-  let mut i = 0
-  while i < n {
-    let b = bs[i].to_int()
-    if css_is_ident_char(b) {
-      let start = i
-      while i < n && css_is_ident_char(bs[i].to_int()) {
-        i = i + 1
-      }
-      if text.slice(start, i) == "justify" {
-        let mut j = i
-        while j < n && css_is_ws(bs[j].to_int()) {
-          j = j + 1
-        }
-        if j < n && bs[j].to_int() == 61 {
-          j = j + 1
-          while j < n && css_is_ws(bs[j].to_int()) {
-            j = j + 1
-          }
-          let vstart = j
-          while j < n && css_is_ident_char(bs[j].to_int()) {
-            j = j + 1
-          }
-          let jname = text.slice(vstart, j)
-          if jname == "JAround" || jname == "JEvenly" {
-            return Some("css: no Justify \{jname} at \{j} in \"\{text}\"")
-          }
-          i = j
-        }
-      }
-    } else {
-      i = i + 1
-    }
-  }
-  None
-}
-
 /// Parse a compact style text (`row h=S7 px=S2 radius=Lg hovered{bg=Hover}`), panicking on syntax errors.
 pub fn css(text : String) -> ui::Style {
-  match css_read(text) {
-    Ok(st) => st
-    Err(e) => panic(e)
-  }
+  ui::css(text)
 }
 
 /// Parse a compact style text, returning `Ok(ui::Style)` or `Err(message)` with exact byte cursor offsets.
 pub fn css_read(text : String) -> Result[ui::Style, String] {
-  match ui::css_read(text) {
-    Err(e) => Err(e)
-    Ok(st) =>
-    match css_check_unsupported_justify(text) {
-      Some(err) => Err(err)
-      None => Ok(st)
-    }
-  }
+  ui::css_read(text)
 }

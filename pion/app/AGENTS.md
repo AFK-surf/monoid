@@ -13,7 +13,7 @@ Pure-Pion headless application state workspace connecting `pion/client-core` (`s
 
 ## Pinned Baselines
 
-- `AFK-surf/invar`: `main` rev `c0a819c7ca8009a7e0dcf836a0aea3032c9573ef` (`signals`, `view`, `ui` — single repo-wide pin shared with `pion/ui/pion.toml`, zero package conflict with `effect-v0.1.0`).
+- `AFK-surf/invar`: `main` rev `ecbbc33722ea8707ec4b9db0b662a4d166b339aa` (`signals`, `view`, `ui` — single repo-wide pin shared with `pion/ui/pion.toml`, zero package conflict with `effect-v0.1.0`).
 - `AFK-surf/pion-packages`: official release tags (`crypto-v0.4.1`, `markdown-v0.3.0`, `regex-v0.1.0`, and `v0.1.0` for `base64`, `effect`, `flate`, `url`, `time`, `http1`, `json5`).
 - `packages/app_state` stays aligned with `pion/client-core` (`sync::ClientCore` / `store::MdStore`) compile and test contracts across `60 / 120 / 24 / 7` FPS (`Tester::set_frame_period`).
 

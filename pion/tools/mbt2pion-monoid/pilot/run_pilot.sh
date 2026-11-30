@@ -30,11 +30,6 @@ fi
 PIONC="${PIONC:-$(command -v pionc)}"
 MOON="${MOON:-$(command -v moon)}"
 
-if [ -z "${MBT_COMPAT_DIR:-}" ] || [ ! -d "$MBT_COMPAT_DIR" ]; then
-  echo "ERROR: set MBT_COMPAT_DIR to the mbt_compat package directory" >&2
-  exit 2
-fi
-
 CONTROLS_DIR="$REPO_ROOT/libs/ui/src/controls"
 REAL_CONTROLS_FILES="numbers.mbt marked.mbt tokens_data.mbt clock_read_known.mbt table_copy.mbt reader_marks.mbt"
 if [ ! -d "$CONTROLS_DIR" ]; then
@@ -70,6 +65,11 @@ if [ -z "${INVAR_DIR:-}" ]; then
 fi
 if [ ! -d "$INVAR_DIR/packages/ui" ]; then
   echo "ERROR: pinned invar checkout not found at $INVAR_DIR" >&2
+  exit 2
+fi
+MBT_COMPAT_DIR="${MBT_COMPAT_DIR:-$INVAR_DIR/packages/mbt_compat}"
+if [ ! -d "$MBT_COMPAT_DIR" ]; then
+  echo "ERROR: mbt_compat package directory not found at $MBT_COMPAT_DIR" >&2
   exit 2
 fi
 
@@ -126,14 +126,26 @@ members = ["pilot"]
 
 [workspace.dependencies]
 base64 = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "base64-v0.1.0", subdir = "packages/base64" }
-mbt_compat = { path = "$MBT_COMPAT_DIR" }
+mbt_compat = { git = "https://github.com/AFK-surf/invar.git", rev = "$INVAR_REV", subdir = "packages/mbt_compat" }
 sf = { path = "$REPO_ROOT/pion/ui/packages/sf" }
-signals = { git = "https://github.com/AFK-surf/invar.git", rev = "$INVAR_REV", subdir = "packages/signals" }
-view = { git = "https://github.com/AFK-surf/invar.git", rev = "$INVAR_REV", subdir = "packages/view" }
-ui = { git = "https://github.com/AFK-surf/invar.git", rev = "$INVAR_REV", subdir = "packages/ui" }
+halt = { git = "https://github.com/AFK-surf/invar.git", rev = "$INVAR_REV", subdir = "packages/halt" }
+dmath = { git = "https://github.com/AFK-surf/invar.git", rev = "$INVAR_REV", subdir = "packages/dmath" }
 zip = { git = "https://github.com/AFK-surf/invar.git", rev = "$INVAR_REV", subdir = "packages/zip" }
+codec = { git = "https://github.com/AFK-surf/invar.git", rev = "$INVAR_REV", subdir = "packages/codec" }
+signals = { git = "https://github.com/AFK-surf/invar.git", rev = "$INVAR_REV", subdir = "packages/signals" }
 pixels = { git = "https://github.com/AFK-surf/invar.git", rev = "$INVAR_REV", subdir = "packages/pixels" }
 paint = { git = "https://github.com/AFK-surf/invar.git", rev = "$INVAR_REV", subdir = "packages/paint" }
+text = { git = "https://github.com/AFK-surf/invar.git", rev = "$INVAR_REV", subdir = "packages/text" }
+flex = { git = "https://github.com/AFK-surf/invar.git", rev = "$INVAR_REV", subdir = "packages/flex" }
+ui_effect = { git = "https://github.com/AFK-surf/invar.git", rev = "$INVAR_REV", subdir = "packages/ui_effect" }
+damage = { git = "https://github.com/AFK-surf/invar.git", rev = "$INVAR_REV", subdir = "packages/damage" }
+hostapi = { git = "https://github.com/AFK-surf/invar.git", rev = "$INVAR_REV", subdir = "packages/hostapi" }
+view = { git = "https://github.com/AFK-surf/invar.git", rev = "$INVAR_REV", subdir = "packages/view" }
+ui = { git = "https://github.com/AFK-surf/invar.git", rev = "$INVAR_REV", subdir = "packages/ui" }
+motion = { git = "https://github.com/AFK-surf/invar.git", rev = "$INVAR_REV", subdir = "packages/motion" }
+headless = { git = "https://github.com/AFK-surf/invar.git", rev = "$INVAR_REV", subdir = "packages/headless" }
+glass = { git = "https://github.com/AFK-surf/invar.git", rev = "$INVAR_REV", subdir = "packages/glass" }
+player = { git = "https://github.com/AFK-surf/invar.git", rev = "$INVAR_REV", subdir = "packages/player" }
 EOF
 
 cat > "$PILOT_PKG/pion.toml" << EOF
