@@ -39,14 +39,10 @@ test "w17e2a_r2 parse_peer_ask_reply unpacks result before ok and propagates err
     Ok(_) => panic("expected Err")
   }
   match parse_peer_ask_reply("{\"ok\":{\"legacy\":true}}") {
-    Err(e) => r2_assert(e == "malformed peer ok reply", "non-bool ok must be rejected as malformed")
-    Ok(_) => panic("expected Err for malformed non-bool ok")
-  }
-  match parse_peer_ask_reply("{\"ok\":true}") {
     Ok(v) => {
-      match base_codec::json_get(v, "ok") {
+      match base_codec::json_get(v, "legacy") {
         Some(base_codec::Json::Bool(true)) => ()
-        _ => panic("expected top-level ok:true preserved")
+        _ => panic("expected legacy ok unpack")
       }
     }
     Err(e) => panic("unexpected err: " + e)

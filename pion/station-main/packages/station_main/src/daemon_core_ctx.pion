@@ -446,9 +446,7 @@ pub enum PeerAskOutcome {
   Transport(String)
 }
 
-/// Structured parser for a peer RPC wire reply line (1:1 with `parse_peer_ask_reply`
-/// while preserving the `Refused` vs `Transport` distinction).
-pub fn parse_peer_ask_outcome(reply_str : String) -> PeerAskOutcome {
+fn parse_peer_ask_outcome_inner(reply_str : String, allow_legacy_ok_unwrap : Bool) -> PeerAskOutcome {
   let trimmed_all = reply_str.trim()
   if trimmed_all.length() == 0 {
     return PeerAskOutcome::Transport("empty peer RPC reply")
@@ -500,8 +498,20 @@ pub fn parse_peer_ask_outcome(reply_str : String) -> PeerAskOutcome {
         Some(v) => PeerAskOutcome::Ok(v)
         None => match base_codec::json_get(j, "ok") {
           Some(base_codec::Json::Bool(true)) => PeerAskOutcome::Ok(j)
-          Some(base_codec::Json::Bool(false)) => PeerAskOutcome::Ok(j)
-          Some(_) => PeerAskOutcome::Transport("malformed peer ok reply")
+          Some(base_codec::Json::Bool(false)) => {
+            if allow_legacy_ok_unwrap {
+              PeerAskOutcome::Ok(base_codec::Json::Bool(false))
+            } else {
+              PeerAskOutcome::Ok(j)
+            }
+          }
+          Some(v) => {
+            if allow_legacy_ok_unwrap {
+              PeerAskOutcome::Ok(v)
+            } else {
+              PeerAskOutcome::Transport("malformed peer ok reply")
+            }
+          }
           None => PeerAskOutcome::Ok(j)
         }
       }
@@ -510,12 +520,20 @@ pub fn parse_peer_ask_outcome(reply_str : String) -> PeerAskOutcome {
   }
 }
 
+/// Structured parser for a peer RPC wire reply line (strict path for `rig_outbox` / outbound outcome
+/// classification): rejects non-boolean top-level `"ok"` (e.g. `{"ok": {"ok": true}}`) as
+/// `PeerAskOutcome::Transport("malformed peer ok reply")` rather than unwrapping the inner value.
+pub fn parse_peer_ask_outcome(reply_str : String) -> PeerAskOutcome {
+  parse_peer_ask_outcome_inner(reply_str, false)
+}
+
 /// Parse a peer RPC reply line per Node `station/src/mesh/peer.ts:499-509` and Pion
-/// `station_mesh/src/peer.pion:231-244`: unpack `"result"` first (falling back to `"ok"` if present),
-/// return `Err(msg)` whenever `"error"` is a non-empty string, and when `"bytes": true` is present
-/// on the header line (v2 bytes reply such as `outflow.read`), parse the trailing JSON payload after `\n`.
+/// `station_mesh/src/peer.pion:231-244`: unpack `"result"` first (falling back to legacy `"ok"`
+/// unwrap if present), return `Err(msg)` whenever `"error"` is a non-empty string, and when
+/// `"bytes": true` is present on the header line (v2 bytes reply such as `outflow.read`), parse
+/// the trailing JSON payload after `\n`.
 pub fn parse_peer_ask_reply(reply_str : String) -> Result[base_codec::Json, String] {
-  match parse_peer_ask_outcome(reply_str) {
+  match parse_peer_ask_outcome_inner(reply_str, true) {
     PeerAskOutcome::Ok(v) => Ok(v)
     PeerAskOutcome::Refused(e) => Err(e)
     PeerAskOutcome::Transport(e) => Err(e)

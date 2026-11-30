@@ -2309,8 +2309,8 @@ test "R8 RED: legacy release->added outbox drains on {released:true} and malform
     _ => rsec_assert(false, "R8-1: added + {released:true} must NOT Ack")
   }
   match peer_outcome_to_rig_outbox_result("unknown", parse_peer_ask_outcome("{\"ok\":true}")) {
-    RigOutboxSendResult::TransientError(_) => ()
-    _ => rsec_assert(false, "R8-1: unknown kind must NOT Ack")
+    RigOutboxSendResult::PermanentReject(_) => ()
+    _ => rsec_assert(false, "R9-1: unknown kind receiving Ok must PermanentReject to avoid wedging FIFO")
   }
 
   // Test 2b: legacy `release -> added` queue receiving real `{"released": true}` dequeues release and delivers added
@@ -2367,4 +2367,234 @@ test "R8 RED: legacy release->added outbox drains on {released:true} and malform
     fn(_m) { () },
   )
   rsec_assert(saw_release && delivered_after_release && rows_rel.length() == 0, "R8-1: release dequeued on {released:true} and subsequent added delivered")
+}
+
+test "R9 RED: all 5 Node rig_outbox kinds + unknown kind + malformed/timeout/refusal table and FIFO drain" {
+  let timeout_wire = station_mesh::encode_peer_answer_timeout("peer request timed out", false).to_string()
+
+  // 1. Table-driven checks for the 4 `{ok: true}` kinds: added, revoke, settings, device
+  let ok_kinds : Array[String] = ["added", "revoke", "settings", "device"]
+  let ok_acks : Array[String] = [
+    "{\"ok\":true}",
+    "{\"result\":{\"ok\":true}}",
+    "{\"ok\":true,\"result\":{\"ok\":true}}",
+  ]
+  let ok_transients : Array[String] = [
+    "{}",
+    "{\"result\":{}}",
+    "{\"ok\":false}",
+    "{\"ok\":{\"ok\":true}}",
+    "{\"error\":123}",
+    "{\"released\":true}",
+    "{\"released\":false}",
+    "null",
+    "true",
+    timeout_wire,
+  ]
+  for ki in 0..<ok_kinds.length() {
+    let k = ok_kinds[ki]
+    for ai in 0..<ok_acks.length() {
+      match peer_outcome_to_rig_outbox_result(k, parse_peer_ask_outcome(ok_acks[ai])) {
+        RigOutboxSendResult::Ack => ()
+        _ => rsec_assert(false, "R9-table: kind=" + k + " wire=" + ok_acks[ai] + " must Ack")
+      }
+    }
+    for ti in 0..<ok_transients.length() {
+      match peer_outcome_to_rig_outbox_result(k, parse_peer_ask_outcome(ok_transients[ti])) {
+        RigOutboxSendResult::TransientError(_) => ()
+        _ => rsec_assert(false, "R9-table: kind=" + k + " wire=" + ok_transients[ti] + " must TransientError")
+      }
+    }
+    match peer_outcome_to_rig_outbox_result(k, parse_peer_ask_outcome("{\"error\":\"business refusal\"}")) {
+      RigOutboxSendResult::PermanentReject(_) => ()
+      _ => rsec_assert(false, "R9-table: kind=" + k + " business refusal must PermanentReject")
+    }
+  }
+
+  // 2. Table-driven checks for `release` (`{released: Bool}`)
+  let rel_acks : Array[String] = [
+    "{\"released\":true}",
+    "{\"released\":false}",
+    "{\"result\":{\"released\":true}}",
+    "{\"result\":{\"released\":false}}",
+  ]
+  let rel_transients : Array[String] = [
+    "{}",
+    "{\"result\":{}}",
+    "{\"ok\":true}",
+    "{\"ok\":{\"ok\":true}}",
+    "{\"error\":123}",
+    "{\"released\":\"yes\"}",
+    "null",
+    "true",
+    timeout_wire,
+  ]
+  for ai in 0..<rel_acks.length() {
+    match peer_outcome_to_rig_outbox_result("release", parse_peer_ask_outcome(rel_acks[ai])) {
+      RigOutboxSendResult::Ack => ()
+      _ => rsec_assert(false, "R9-table: release wire=" + rel_acks[ai] + " must Ack")
+    }
+  }
+  for ti in 0..<rel_transients.length() {
+    match peer_outcome_to_rig_outbox_result("release", parse_peer_ask_outcome(rel_transients[ti])) {
+      RigOutboxSendResult::TransientError(_) => ()
+      _ => rsec_assert(false, "R9-table: release wire=" + rel_transients[ti] + " must TransientError")
+    }
+  }
+  match peer_outcome_to_rig_outbox_result("release", parse_peer_ask_outcome("{\"error\":\"grant gone\"}")) {
+    RigOutboxSendResult::PermanentReject(_) => ()
+    _ => rsec_assert(false, "R9-table: release business refusal must PermanentReject")
+  }
+
+  // 3. Unknown kind: Ok(_) and Refused(_) -> PermanentReject (never wedges FIFO); Transport -> TransientError
+  let unk_drops : Array[String] = [
+    "{\"ok\":true}",
+    "{}",
+    "null",
+    "{\"error\":\"unknown method\"}",
+  ]
+  for ui in 0..<unk_drops.length() {
+    match peer_outcome_to_rig_outbox_result("unknown_legacy", parse_peer_ask_outcome(unk_drops[ui])) {
+      RigOutboxSendResult::PermanentReject(_) => ()
+      _ => rsec_assert(false, "R9-table: unknown kind wire=" + unk_drops[ui] + " must PermanentReject")
+    }
+  }
+  let unk_transients : Array[String] = [
+    "{\"ok\":{\"ok\":true}}",
+    "{\"error\":123}",
+    timeout_wire,
+  ]
+  for ti in 0..<unk_transients.length() {
+    match peer_outcome_to_rig_outbox_result("unknown_legacy", parse_peer_ask_outcome(unk_transients[ti])) {
+      RigOutboxSendResult::TransientError(_) => ()
+      _ => rsec_assert(false, "R9-table: unknown kind transport wire=" + unk_transients[ti] + " must TransientError")
+    }
+  }
+
+  // 4. Generic RPC isolation: parse_peer_ask_reply keeps legacy `{"ok":{...}}` unpack, while parse_peer_ask_outcome rejects it
+  match parse_peer_ask_reply("{\"ok\":{\"legacy\":true}}") {
+    Ok(v) => match base_codec::json_get(v, "legacy") {
+      Some(base_codec::Json::Bool(true)) => ()
+      _ => rsec_assert(false, "R9-2: parse_peer_ask_reply must keep legacy ok object unpack")
+    }
+    Err(e) => rsec_assert(false, "R9-2: parse_peer_ask_reply must not break legacy ok object: " + e)
+  }
+  match parse_peer_ask_outcome("{\"ok\":{\"ok\":true}}") {
+    PeerAskOutcome::Transport(e) => rsec_assert(e == "malformed peer ok reply", "R9-2: parse_peer_ask_outcome must reject non-bool ok")
+    _ => rsec_assert(false, "R9-2: parse_peer_ask_outcome must return Transport for non-bool ok")
+  }
+
+  // 5. End-to-end FIFO drain across all 5 kinds + unknown kind before `added`
+  let rc = station_rig::default_rig_crypto()
+  let lc = rc.lock_crypto
+  let ws = "ws-r9"
+  let self_id = rsec_hex_repeat("11", 32)
+  let rig_id = rsec_hex_repeat("ee", 32)
+  let lin_key = rsec_make_key(280)
+  let lin_base = rsec_make_key(281)
+  let alex_key = rsec_make_key(282)
+  let alex_base = rsec_make_key(283)
+  let mem_fs = station_cloud::MemCloudFs::new()
+  let fs = mem_fs.as_fs()
+  let data = "/data/r9-test"
+  let cs = rsec_make_cloud_state(
+    self_id,
+    ws,
+    [rsec_peer_json(self_id, "self-box")],
+    [
+      station_cloud::Rig::{
+        id: rig_id,
+        name: "rig-r9",
+        owner: "u-alex",
+        owner_email: "alex@example.com",
+        owner_name: "Alex",
+        version: None,
+      },
+    ],
+  )
+  let _ = station_cloud::write_state(data, cs, fs)
+  let cloud = station_cloud::CloudStore::open(data, fs)
+  let now_i : Int64 = 9600L
+  let now_s : Double = 9600.0
+  let gen = rsec_make_genesis_entry(
+    ws,
+    "u-lin",
+    "lin@example.com",
+    lin_key,
+    lin_base,
+    "u-alex",
+    "alex@example.com",
+    alex_key,
+    alex_base,
+    [(self_id, "self-box")],
+    lc,
+  )
+  rsec_assert(cloud.take_lock([gen], Some(now_s)) is Ok(_), "take_lock genesis")
+  let adds = make_cloud_rig_adds(cloud, fn() -> Int64 { now_i }, rc)
+  let valid_add = rsec_sign_add(ws, rig_id, "u-alex", now_i, alex_key)
+  rsec_assert(adds.take(ws, rig_id, "u-alex", valid_add) is None, "vouch rig")
+
+  let rows : Array[station_store::RigOutboxRow] = [
+    station_store::RigOutboxRow::{ n: 1L, ws: ws, rig: rig_id, kind: "settings", body: "{}" },
+    station_store::RigOutboxRow::{ n: 2L, ws: ws, rig: rig_id, kind: "revoke", body: "{}" },
+    station_store::RigOutboxRow::{ n: 3L, ws: ws, rig: rig_id, kind: "device", body: "{}" },
+    station_store::RigOutboxRow::{ n: 4L, ws: ws, rig: rig_id, kind: "release", body: "{}" },
+    station_store::RigOutboxRow::{ n: 5L, ws: ws, rig: rig_id, kind: "unknown_legacy", body: "{}" },
+    station_store::RigOutboxRow::{ n: 6L, ws: ws, rig: rig_id, kind: "added", body: "{\"pin\":\"final-added\"}" },
+  ]
+  let ob = RigOutboxPort::{
+    put_add_and_enqueue: fn(_w, _r, _ab, _k, _ob) { Ok(()) },
+    enqueue: fn(_w, _r, _k, _b) { Ok(()) },
+    peek: fn(w : String, r : String) -> Result[Option[station_store::RigOutboxRow], String] {
+      for i in 0..<rows.length() {
+        if rows[i].ws == w && rows[i].rig == r { return Ok(Some(rows[i])) }
+      }
+      Ok(None)
+    },
+    remove: fn(n : Int64) -> Result[Unit, String] {
+      let kept : Array[station_store::RigOutboxRow] = []
+      for i in 0..<rows.length() {
+        if rows[i].n != n { kept.push(rows[i]) }
+      }
+      rows.clear()
+      for i in 0..<kept.length() { rows.push(kept[i]) }
+      Ok(())
+    },
+    list_targets: fn(_aw, _ar, _l) { Ok([]) },
+  }
+  let seen_methods : Array[String] = []
+  let warn_logs : Array[String] = []
+  let tracker = RigMeetTracker::new()
+  rig_outbox_flush_one_with(
+    tracker,
+    cloud,
+    adds,
+    ob,
+    ws,
+    rig_id,
+    fn() -> Double { now_s },
+    fn(_p, _w, req, cb) {
+      let m = sh_json_str(req, "method")
+      seen_methods.push(m)
+      let wire = if m == "rig.release" {
+        "{\"result\":{\"released\":false}}"
+      } else {
+        "{\"result\":{\"ok\":true}}"
+      }
+      let (retry, _, o_opt) = settle_outbound_reply(m, true, false, wire)
+      rsec_assert(!retry, "R9-fifo: reply must not retry for " + m)
+      match o_opt {
+        Some(o) => cb(peer_outcome_to_rig_outbox_result(rig_outbox_kind_from_req(req), o))
+        None => rsec_assert(false, "R9-fifo: expected settled outcome for " + m)
+      }
+    },
+    fn(msg) { warn_logs.push(msg) },
+  )
+  rsec_assert(rows.length() == 0, "R9-fifo: all 5 known kinds + unknown kind must drain so added is never wedged")
+  rsec_assert(seen_methods.length() == 6 && seen_methods[0] == "rig.settings" && seen_methods[1] == "rig.revoke" && seen_methods[2] == "rig.device" && seen_methods[3] == "rig.release" && seen_methods[4] == "rig.unknown_legacy" && seen_methods[5] == "rig.added", "R9-fifo: exact FIFO order across all 5 kinds + unknown")
+  let mut saw_unknown_warn = false
+  for i in 0..<warn_logs.length() {
+    if warn_logs[i].contains("unknown_legacy") { saw_unknown_warn = true }
+  }
+  rsec_assert(saw_unknown_warn, "R9-fifo: unknown kind drop must emit warn log")
 }

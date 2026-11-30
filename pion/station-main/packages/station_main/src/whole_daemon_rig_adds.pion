@@ -42,29 +42,33 @@ pub fn rig_outbox_kind_from_req(req : base_codec::Json) -> String {
 }
 
 /// Map structured transport `PeerAskOutcome` into `RigOutboxSendResult` without string guessing,
-/// keyed by `row.kind`:
-/// - `"added"`: ONLY an explicit JSON object with `"ok": true` counts as `Ack`;
+/// keyed by `row.kind` (all 5 Node `station/src/rigs/module.ts` `rig_outbox` kinds):
+/// - `"added"`, `"revoke"`, `"settings"`, `"device"`: ONLY an explicit JSON object with `"ok": true` counts as `Ack`;
 /// - `"release"`: ONLY an explicit JSON object with boolean `"released"` (`true` or `false`) counts as `Ack`;
-/// - any other kind or unconfirmed shape stays `TransientError`.
+/// - unknown `kind`: `Refused` or `Ok(_)` maps to `PermanentReject` (logged as warn and dropped so bad rows never wedge FIFO);
+/// - any other unconfirmed/malformed shape or `Transport` stays `TransientError`.
 pub fn peer_outcome_to_rig_outbox_result(kind : String, outcome : PeerAskOutcome) -> RigOutboxSendResult {
   match outcome {
-    PeerAskOutcome::Ok(j) => match j {
-      base_codec::Json::Obj(_) => {
-        if kind == "added" {
-          match base_codec::json_get(j, "ok") {
+    PeerAskOutcome::Ok(j) => {
+      if kind == "added" || kind == "revoke" || kind == "settings" || kind == "device" {
+        match j {
+          base_codec::Json::Obj(_) => match base_codec::json_get(j, "ok") {
             Some(base_codec::Json::Bool(true)) => RigOutboxSendResult::Ack
             _ => RigOutboxSendResult::TransientError("unconfirmed rig outbox reply")
           }
-        } else if kind == "release" {
-          match base_codec::json_get(j, "released") {
+          _ => RigOutboxSendResult::TransientError("unconfirmed rig outbox reply")
+        }
+      } else if kind == "release" {
+        match j {
+          base_codec::Json::Obj(_) => match base_codec::json_get(j, "released") {
             Some(base_codec::Json::Bool(_)) => RigOutboxSendResult::Ack
             _ => RigOutboxSendResult::TransientError("unconfirmed rig outbox reply")
           }
-        } else {
-          RigOutboxSendResult::TransientError("unconfirmed rig outbox reply")
+          _ => RigOutboxSendResult::TransientError("unconfirmed rig outbox reply")
         }
+      } else {
+        RigOutboxSendResult::PermanentReject("unknown rig_outbox kind: " + kind)
       }
-      _ => RigOutboxSendResult::TransientError("unconfirmed rig outbox reply")
     }
     PeerAskOutcome::Refused(e) => RigOutboxSendResult::PermanentReject(e)
     PeerAskOutcome::Transport(e) => RigOutboxSendResult::TransientError(e)
@@ -466,7 +470,7 @@ pub fn rig_outbox_flush_one_with(
       let should_delete = match outcome {
         RigOutboxSendResult::Ack => true
         RigOutboxSendResult::PermanentReject(why) => {
-          log_fn("[rigs] rig " + rig_id + " refused rig." + row.kind + ": " + why)
+          log_fn("[rigs] warn: dropping rig_outbox rig." + row.kind + " for " + rig_id + ": " + why)
           true
         }
         RigOutboxSendResult::TransientError(_) => false
