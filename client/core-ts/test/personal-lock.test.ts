@@ -1589,6 +1589,26 @@ test("each station by its own latest word: one that said the pinned lock keeps t
   }
 });
 
+test("the cloud's view listing no station of the person's: one station telling only another genesis leaves a pinned device `member`", async () => {
+  const st = stations();
+  // (the cloud withholding the station list, or a device that has not had it yet)
+  st.env.words = (_sub: string) => ({ required: [] as string[], said: new Map(st.say.said === null ? [] : [["st", st.say.said]]) });
+  const a = device(cloud(), "a", st);
+  try {
+    await a.runner.run(a.lock.signGrant(SUB, body(), "why"));
+    assert.equal(a.lock.standing(SUB), "member");
+    const g = await beganBy("g");
+    st.kept.clear();
+    st.kept.set(JSON.stringify(g[0]), g);
+    await a.runner.run(a.lock.refresh(SUB));
+    assert.equal(a.lock.standing(SUB), "member", "a read of it");
+    await a.runner.run(a.lock.heardFrom(SUB, [g]));
+    assert.equal(a.lock.standing(SUB), "member", "its refusal");
+  } finally {
+    a.runner.shutdown();
+  }
+});
+
 test("one station that answers keeping nothing and another serving a foreign lock do not make a pinned device `replaced`", async () => {
   const stX = stations();
   const stY = stations();

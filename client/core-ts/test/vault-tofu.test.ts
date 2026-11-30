@@ -3052,6 +3052,8 @@ test("R8 unified state-machine invariants: cloud-cached chain cannot supply stat
   const makeDev = async (label: string, meshDev: ReturnType<typeof makeMesh>) => {
     const s = await started(base(), 0, undefined, (x) => {
       x.cloud.role = "owner";
+      // (its station seen lately in the cloud's view: only such a station's word can make a pinned device `replaced`)
+      x.cloud.also = { stations: [{ id: "st", name: "studio", online: true, last_seen: Math.floor(x.host.nowMs() / 1000) }] };
       x.host.appKeys = true;
       stationReplies(x.host, handler(() => Math.floor(x.host.nowMs() / 1000)));
     });

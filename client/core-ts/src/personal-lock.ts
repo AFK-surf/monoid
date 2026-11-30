@@ -1057,7 +1057,9 @@ export class PersonalLock {
     const words = this.#env.stations?.words?.(sub);
     if (from.chains === null || pinned.length === 0 || words === undefined) return;
     const root = entryHash(pinned[0]!);
-    const ids = words.required.length > 0 ? words.required : [...words.said.keys()];
+    // (the stations that may keep it are the cloud's view's: none listed, as where it withholds them, none decides it
+    // was replaced, those that happened to speak this run never in their place)
+    const ids = words.required;
     const rejected = this.#rejectedTofu.get(sub);
     // (kept by any station that said it, listed lately or not)
     const keeps = [...words.said.values()].some((said) => said.some((c) => c.length > 0 && !this.#isLeft(sub, c) && rootOf(c) === root));
