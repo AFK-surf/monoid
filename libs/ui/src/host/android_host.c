@@ -593,7 +593,7 @@ void mb_host_present(double *buf, int32_t count, double r, double g, double b) {
     return;
   }
   float *f = fm_present(gl_frame_floats(count), count, r, g, b, app_w, app_h, app_scale);
-  mb_groups_floats(f, buf, count);
+  fm_made.count = mb_groups_floats(f, buf, count);
 }
 
 // (the app's thread, under MBView's lock, as a frame ends) the frame made handed over: whether there was one

@@ -771,6 +771,9 @@ static void shape_parity(void) {
     @"真机 PostHog ui_hang 显示 tree words measured 是当前双端最大的 CPU 卡顿源。",
     @"perf(mbui): reduce Apple & Android text shaping hotpath overhead (500 rounds).",
     @"# Heading\n## 二级标题\n- 列表项 1: `code_span` 与 **粗体**",
+    @"static int f(int x) {\n  return x + 1;\n}\nfn g() -> Int {\n  42\n}\n",
+    @"\nAVToWe\n  leading newline code\n\nend\n",
+    @"第一行中文测试，标点。\n第二行English混排AVTo。\n\n第三行！",
     @"   leading and trailing spaces   ",
     @"\t\t\n\n  "
   ];
@@ -827,7 +830,9 @@ static void shape_parity_fonts(void) {
     @"abc   ",
     @"abc\t",
     @"abc\n",
+    @"\nAVTo\nfoo();\n",
     @"国\nTe",
+    @"国\n\nTe\nAV",
     @"   ",
     @"\n",
   ];

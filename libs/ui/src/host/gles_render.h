@@ -5590,8 +5590,8 @@ static void gl_present(const double *buf, int32_t count, double r, double g, dou
     fcap = n * 2;
     fbuf = (float *)realloc(fbuf, fcap * sizeof(float));
   }
-  mb_groups_floats(fbuf, buf, count);
-  gl_present_kept(count, r, g, b);
+  int32_t out_count = mb_groups_floats(fbuf, buf, count);
+  gl_present_kept(out_count, r, g, b);
 }
 
 // The frame in fbuf (`count` instances as floats, its groups drawn out: gl_present's, or Android's made on the app's

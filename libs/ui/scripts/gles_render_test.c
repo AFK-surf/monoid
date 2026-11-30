@@ -246,7 +246,7 @@ static void hand(const double *inst, int32_t count, double x, double y, double w
   // (said as it is painted, before it is presented: mb_host_render_dirty)
   fm_said(x, y, w, h);
   float *f = fm_present(gl_frame_floats(count), count, 0.1, 0.2, 0.3, W, H, S);
-  mb_groups_floats(f, inst, count);
+  fm_made.count = mb_groups_floats(f, inst, count);
   CHECK(fm_publish());
 }
 
@@ -7685,6 +7685,99 @@ int main(void) {
     CHECK(feedback_loops == 0);
     CHECK(glGetError() == GL_NO_ERROR);
     printf("gles_render: android_sleep_trim_and_teardown_blit_guard ok\n");
+  }
+
+  // Off-clip culling in mb_groups_floats (groups.h): ListRiding scene with off-clip rows above/below viewport,
+  // partially visible rows, shadows, rounded clips, lens (kind 8) + children, glass (kind 5), and trailing kind 12
+  // shape segments must compact out off-clip instances while producing byte-identical rendered pixels to unculled draw.
+  {
+    glass_free();
+    const double bg[3] = {0.95, 0.94, 0.92};
+    // Build 12 rows (each 12 instances: background rect + shadow + 10 glyph/rect items) spanning y = -400..+400
+    // inside a clip [0, 10, W, H - 10]. Only rows intersecting [10, H - 10] are visible!
+    const int NROWS = 12;
+    const int PER = 12;
+    double moves[PER];
+    for (int i = 0; i < PER; i++) moves[i] = 0.0;
+    double row_buf[PER * MB_INST];
+    double heads[NROWS * MB_INST];
+    double head_moves[NROWS];
+    for (int r = 0; r < NROWS; r++) {
+      double ry = -320.0 + r * 60.0;
+      rect_at(row_buf + 0 * MB_INST, 6, ry, W - 12, 48, 0, 0.85 - r * 0.03, 0.88, 0.92, 0);
+      row_buf[0 * MB_INST + 36] = row_buf[0 * MB_INST + 37] = row_buf[0 * MB_INST + 38] = row_buf[0 * MB_INST + 39] = 6.0;
+      rect_at(row_buf + 1 * MB_INST, 8, ry + 2, W - 16, 44, 2, 0.1, 0.1, 0.12, 0);
+      row_buf[1 * MB_INST + 7] = 4.0;
+      row_buf[1 * MB_INST + 11] = 0.2;
+      for (int c = 2; c < PER; c++) {
+        rect_at(row_buf + c * MB_INST, 12 + (c - 2) * 7.5, ry + 14, 6, 12, 0, 0.2, 0.25 + (c % 3) * 0.15, 0.4, 0);
+      }
+      mb_host_group_set(800 + r, row_buf, moves, PER);
+      memset(heads + r * MB_INST, 0, sizeof(double) * MB_INST);
+      heads[r * MB_INST + 5] = MB_GROUP_HEAD;
+      heads[r * MB_INST + 12] = (double)(800 + r);
+      heads[r * MB_INST + 13] = 0.0;
+      heads[r * MB_INST + 14] = (double)PER;
+      head_moves[r] = 0.0;
+    }
+    mb_host_group_set(899, heads, head_moves, NROWS);
+
+    const int TOTAL = NROWS * PER + 3; // ListRiding group + lens (2 slots) + top bar
+    double frame[TOTAL * MB_INST];
+    memset(frame, 0, sizeof frame);
+    frame[0 * MB_INST + 5] = MB_GROUP_HEAD;
+    frame[0 * MB_INST + 12] = 899.0;
+    frame[0 * MB_INST + 13] = 0.0;
+    frame[0 * MB_INST + 14] = (double)(NROWS * PER);
+    frame[0 * MB_INST + 16] = 0.0;
+    frame[0 * MB_INST + 17] = 10.0;
+    frame[0 * MB_INST + 18] = (double)W;
+    frame[0 * MB_INST + 19] = (double)(H - 10);
+    // Foreground lens + 1 child on top
+    lens_at(frame + (NROWS * PER) * MB_INST, 24, 24, 0.8, 0.2, 0.2);
+    // Top bar rect
+    rect_at(frame + (NROWS * PER + 2) * MB_INST, 0, 0, W, 10, 0, 0.18, 0.20, 0.24, 0);
+
+    // Reference: manually expand all instances WITHOUT culling and render to surface
+    double unculled[TOTAL * MB_INST];
+    int ui = 0;
+    for (int r = 0; r < NROWS; r++) {
+      mb_group *g = mb_group_find(800 + r);
+      for (int i = 0; i < PER; i++) {
+        memcpy(unculled + ui * MB_INST, g->inst + i * MB_INST, sizeof(double) * MB_INST);
+        mb_group_inst_moved(unculled + ui * MB_INST, g->moves[i], 0.0, 0.0, 0.0, 1, 0.0, 10.0, (double)W, (double)(H - 10));
+        ui++;
+      }
+    }
+    memcpy(unculled + ui * MB_INST, frame + (NROWS * PER) * MB_INST, sizeof(double) * MB_INST * 3);
+    ui += 3;
+    size_t nf = gl_frame_floats(ui);
+    if (fcap < nf) { fcap = nf * 2; fbuf = (float *)realloc(fbuf, fcap * sizeof(float)); }
+    for (int i = 0; i < ui * MB_INST; i++) fbuf[i] = (float)unculled[i];
+    dirty_told = dirty_whole = dirty_n = 0;
+    gl_present_kept(ui, bg[0], bg[1], bg[2]);
+    unsigned char *ref_px = pixels_of_fb(surface);
+
+    // Compacted path via gl_present (calls mb_groups_floats with off-clip culling)
+    glass_forget();
+    dirty_told = dirty_whole = dirty_n = 0;
+    gl_present(frame, TOTAL, bg[0], bg[1], bg[2]);
+    CHECK(kept_count < TOTAL / 2);
+    unsigned char *got_px = pixels_of_fb(surface);
+    CHECK(memcmp(ref_px, got_px, (size_t)fb_w * fb_h * 4) == 0);
+    free(ref_px);
+    free(got_px);
+
+    // Also test two-thread Android mail path (hand + take) with compacted fm_made.count
+    glass_forget();
+    hand(frame, TOTAL, 0, 0, -1, -1);
+    take(1);
+    CHECK(kept_count < TOTAL / 2);
+    CHECK(surface_as_fresh(surface));
+
+    mb_host_group_drop(899);
+    for (int r = 0; r < NROWS; r++) mb_host_group_drop(800 + r);
+    printf("gles_render: groups_offclip_cull_parity ok (raw=%d -> compacted=%d)\n", TOTAL, kept_count);
   }
 
   if (!failed) printf("gles_render: ok\n");
