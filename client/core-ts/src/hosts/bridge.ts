@@ -843,11 +843,12 @@ export function startBridged(native: Native, cloudOrigin: string, beta: boolean,
   const ready = Core.create(host, { iroh: bridgeIroh(bridge), ...(boot !== undefined ? { boot } : {}) }).then((core) => {
     // A database found damaged on the way is marked first: the core that follows makes it again (data.ts).
     core.inner.runner.onDefect = (error) => void core.inner.data.damageKept().then(() => fatal(error));
-    core.keepTime();
+    if (!dead) core.keepTime();
     return core;
   });
   ready.catch(fatal);
   let next = 1;
+  let closing: Promise<void> | null = null;
   let chain: Promise<unknown> = ready;
   const later = (job: (core: Core) => void) => {
     chain = chain.then(() => ready.then((core) => !dead && job(core))).catch(fatal);
@@ -901,6 +902,10 @@ export function startBridged(native: Native, cloudOrigin: string, beta: boolean,
     },
     disconnect(client: number): void {
       later((core) => core.disconnect(client));
+    },
+    close(): Promise<void> {
+      dead = true;
+      return (closing ??= ready.then((core) => core.close(), () => {}));
     },
   };
 }

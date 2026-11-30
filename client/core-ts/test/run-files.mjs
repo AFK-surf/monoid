@@ -19,7 +19,8 @@ const concurrency = process.env.STILLFAIL_NODE_TEST_JOBS
 const stream = run({
   files: process.argv.slice(2),
   concurrency,
-  forceExit: true,
+  // No forceExit: in Node 24 (< fix in nodejs/node#66171 / #67596), process.exit() joins V8 platform workers without
+  // disposing the isolate and can deadlock against a concurrent Sparkplug/Maglev GC barrier after allocation-heavy tests.
   timeout: 600000,
   execArgv: ["--import", "./test/setup-env.mjs"],
 });

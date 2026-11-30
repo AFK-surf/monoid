@@ -341,25 +341,29 @@ test("a_core_on_the_bridge_signs_in_and_hears_the_cloud", async () => {
   const until = async (done: () => boolean) => {
     for (read(); !done(); read()) await native.heard();
   };
-  core.receive(client, JSON.stringify({ id: 1, subscribe: { topic: "accounts" } }));
-  core.receive(client, JSON.stringify({ id: 50, call: "auth.begin", params: { redirect_uri: "stillfail://auth/callback", return_to: "/" } }));
-  await until(() => answers.has(50));
-  const state = new URL(String(answers.get(50).url)).searchParams.get("state");
-  core.receive(client, JSON.stringify({ id: 51, call: "auth.complete", params: { query: `?code=code-alice&state=${state}` } }));
-  core.receive(client, JSON.stringify({ id: 2, subscribe: { topic: "workspace", workspace: "ws1" } }));
-  await until(() => (states.get(2) as J)?.name === "研发");
-  assert.deepEqual((states.get(1) as J[]).map((a) => a.email), ["alice@x.test"]);
-  // The events socket is open through the bridge: a rename the cloud tells of comes in.
-  await cloud.socketOpen();
-  cloud.workspaces.get("ws1")!.name = "研发部";
-  cloud.push({ type: "workspace", id: "ws1" });
-  await until(() => (states.get(2) as J)?.name === "研发部");
-  assert.equal((states.get(2) as J).name, "研发部");
-  assert.deepEqual(fatal, []);
-  for (const op of ["storage.get", "db.read", "fetch", "ws.open", "ws.next"]) assert.ok(native.calls.includes(op), op);
-  await cloud.close();
-  native.host.close();
-  rmSync(dir, { recursive: true, force: true });
+  try {
+    core.receive(client, JSON.stringify({ id: 1, subscribe: { topic: "accounts" } }));
+    core.receive(client, JSON.stringify({ id: 50, call: "auth.begin", params: { redirect_uri: "stillfail://auth/callback", return_to: "/" } }));
+    await until(() => answers.has(50));
+    const state = new URL(String(answers.get(50).url)).searchParams.get("state");
+    core.receive(client, JSON.stringify({ id: 51, call: "auth.complete", params: { query: `?code=code-alice&state=${state}` } }));
+    core.receive(client, JSON.stringify({ id: 2, subscribe: { topic: "workspace", workspace: "ws1" } }));
+    await until(() => (states.get(2) as J)?.name === "研发");
+    assert.deepEqual((states.get(1) as J[]).map((a) => a.email), ["alice@x.test"]);
+    // The events socket is open through the bridge: a rename the cloud tells of comes in.
+    await cloud.socketOpen();
+    cloud.workspaces.get("ws1")!.name = "研发部";
+    cloud.push({ type: "workspace", id: "ws1" });
+    await until(() => (states.get(2) as J)?.name === "研发部");
+    assert.equal((states.get(2) as J).name, "研发部");
+    assert.deepEqual(fatal, []);
+    for (const op of ["storage.get", "db.read", "fetch", "ws.open", "ws.next"]) assert.ok(native.calls.includes(op), op);
+  } finally {
+    await core.close();
+    await cloud.close();
+    native.host.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("a_file_picked_in_the_app_is_read_from_there_as_it_goes_up", async (t) => {
@@ -391,21 +395,25 @@ test("a_file_picked_in_the_app_is_read_from_there_as_it_goes_up", async (t) => {
   const until = async (done: () => boolean) => {
     for (read(); !done(); read()) await native.heard();
   };
-  await until(() => authConn > 0);
-  const auth = { conn: authConn, authGen };
-  core.receive(client, JSON.stringify({ id: 1, subscribe: { topic: "composer", key: "phone-1" } }));
-  // A picture: its size is read from its head too.
-  core.receive(client, JSON.stringify({ id: 2, call: "composer.add", params: { key: "phone-1", station: "ws/st", files: [{ id: "f1", name: "a.png", size: 3, blob: { hostFile: 7, size: 3, type: "image/png" } }] }, auth }));
-  // No such station here: it fails once its first part is read from the app.
-  await until(() => errors.has(2) || states.get(1)?.files?.[0]?.error != null);
-  assert.equal(errors.get(2), undefined);
-  // Named first (the station may have it already), read from the app as it goes (a picture's head before, for its size).
-  assert.ok(native.calls.indexOf("picked.hash") >= 0 && native.calls.indexOf("picked.hash") < native.calls.lastIndexOf("picked.read"));
-  assert.ok(native.picked.has(7), "a failed upload keeps its file, to go again");
-  core.receive(client, JSON.stringify({ id: 3, call: "composer.remove", params: { key: "phone-1", id: "f1" }, auth }));
-  await until(() => !native.picked.has(7));
-  native.host.close();
-  rmSync(dir, { recursive: true, force: true });
+  try {
+    await until(() => authConn > 0);
+    const auth = { conn: authConn, authGen };
+    core.receive(client, JSON.stringify({ id: 1, subscribe: { topic: "composer", key: "phone-1" } }));
+    // A picture: its size is read from its head too.
+    core.receive(client, JSON.stringify({ id: 2, call: "composer.add", params: { key: "phone-1", station: "ws/st", files: [{ id: "f1", name: "a.png", size: 3, blob: { hostFile: 7, size: 3, type: "image/png" } }] }, auth }));
+    // No such station here: it fails once its first part is read from the app.
+    await until(() => errors.has(2) || states.get(1)?.files?.[0]?.error != null);
+    assert.equal(errors.get(2), undefined);
+    // Named first (the station may have it already), read from the app as it goes (a picture's head before, for its size).
+    assert.ok(native.calls.indexOf("picked.hash") >= 0 && native.calls.indexOf("picked.hash") < native.calls.lastIndexOf("picked.read"));
+    assert.ok(native.picked.has(7), "a failed upload keeps its file, to go again");
+    core.receive(client, JSON.stringify({ id: 3, call: "composer.remove", params: { key: "phone-1", id: "f1" }, auth }));
+    await until(() => !native.picked.has(7));
+  } finally {
+    await core.close();
+    native.host.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("a_file_held_whole_by_the_app_goes_up_from_the_bytes_beside_its_call", async (t) => {
@@ -435,22 +443,26 @@ test("a_file_held_whole_by_the_app_goes_up_from_the_bytes_beside_its_call", asyn
   const until = async (done: () => boolean) => {
     for (read(); !done(); read()) await native.heard();
   };
-  await until(() => authConn > 0);
-  const auth = { conn: authConn, authGen };
-  core.receive(client, JSON.stringify({ id: 1, subscribe: { topic: "composer", key: "mbui-1" } }));
-  // two files in one call, each its own run of the bytes
-  const sha = "a".repeat(64);
-  core.receive(client, JSON.stringify({ id: 2, call: "composer.add", params: { key: "mbui-1", station: "ws/st", files: [
-    { id: "f1", name: "a.txt", size: 3, blob: { hostBytes: [0, 3], type: "text/plain", sha256: sha } },
-    { id: "f2", name: "b.txt", size: 2, blob: { hostBytes: [3, 2], type: "text/plain" } },
-  ] }, auth }), bytes("abcde"));
-  // taken (no such station here: each fails as it goes up), never asked of the app
-  await until(() => errors.has(2) || (states.get(1)?.files?.length === 2 && states.get(1).files.every((f: J) => f.error != null)));
-  assert.equal(errors.get(2), undefined);
-  assert.deepEqual(states.get(1).files.map((f: J) => [f.id, f.size]), [["f1", 3], ["f2", 2]]);
-  assert.ok(!native.calls.some((c) => c.startsWith("picked.")));
-  native.host.close();
-  rmSync(dir, { recursive: true, force: true });
+  try {
+    await until(() => authConn > 0);
+    const auth = { conn: authConn, authGen };
+    core.receive(client, JSON.stringify({ id: 1, subscribe: { topic: "composer", key: "mbui-1" } }));
+    // two files in one call, each its own run of the bytes
+    const sha = "a".repeat(64);
+    core.receive(client, JSON.stringify({ id: 2, call: "composer.add", params: { key: "mbui-1", station: "ws/st", files: [
+      { id: "f1", name: "a.txt", size: 3, blob: { hostBytes: [0, 3], type: "text/plain", sha256: sha } },
+      { id: "f2", name: "b.txt", size: 2, blob: { hostBytes: [3, 2], type: "text/plain" } },
+    ] }, auth }), bytes("abcde"));
+    // taken (no such station here: each fails as it goes up), never asked of the app
+    await until(() => errors.has(2) || (states.get(1)?.files?.length === 2 && states.get(1).files.every((f: J) => f.error != null)));
+    assert.equal(errors.get(2), undefined);
+    assert.deepEqual(states.get(1).files.map((f: J) => [f.id, f.size]), [["f1", 3], ["f2", 2]]);
+    assert.ok(!native.calls.some((c) => c.startsWith("picked.")));
+  } finally {
+    await core.close();
+    native.host.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 const skip = loadAddon() === null ? "the mesh addon is not built here" : false;
