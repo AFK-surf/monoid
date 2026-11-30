@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [66f2d623c](https://github.com/AFK-surf/monoid/commit/66f2d623c304abfba7b4917a25475e2248097d21) fix(station,core): include card type on password_u | 3.02 | 4.13 | 17.57 | 39.98 | 62.51 | 35.11 | 71.81 | 115.98 | 137.35 |
 | [c6ff7a10b](https://github.com/AFK-surf/monoid/commit/c6ff7a10b199128d1a9034290753eff7f0cc5f8f) fix(mbui): prevent ghost web views when closing fu | 3.02 | 4.13 | 17.57 | 39.98 | 62.51 | 35.11 | 71.81 | 115.84 | 141.78 |
 | [d9cf76a8e](https://github.com/AFK-surf/monoid/commit/d9cf76a8ede71fb1b99af30e650c71a5626e7407) fix(cloud,station,pion): harden safe-mode multi-wo | 3.02 | 4.13 | 17.57 | 39.98 | 62.51 | 35.11 | 71.81 | 115.84 | 134.52 |
 | [9a5186c35](https://github.com/AFK-surf/monoid/commit/9a5186c3582f8b9baeb44a602fda257b1d5212fb) fix(ui,mbui): fix Windows WebView2 leaks and backg | 3.02 | 4.13 | 17.57 | 39.98 | 62.51 | 35.11 | 71.81 | 115.84 | 134.52 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [a38c82774](https://github.com/AFK-surf/monoid/commit/a38c82774d31101a39dc07a14ef70d13c2e13ca1) feat(station): add external password-provider requ | 3 | 4.11 | 17.49 | 39.79 | 62.25 | 34.94 | 71.56 | 113.89 | 135.54 |
 | [d3d45f045](https://github.com/AFK-surf/monoid/commit/d3d45f045ca790c0a16e23b987324e4efcb6e995) feat(station): mount station_sessions_host behind  | 3 | 4.11 | 17.49 | 39.79 | 62.25 | 34.94 | 71.56 | 113.89 | 135.54 |
 | [41c4f77d7](https://github.com/AFK-surf/monoid/commit/41c4f77d78b703c3e92e7a54af36cd58159a7bed) feat(pion-ui,mbui): upgrade invar@c0a819c7 + pion@ | 3 | 4.11 | 17.49 | 39.79 | 62.25 | 34.94 | 71.56 | 113.89 | 135.54 |
-| [33f5d3923](https://github.com/AFK-surf/monoid/commit/33f5d392358ff7e0c351b2cfa45ea63c762d3b03) fix(core,station): eliminate openJobs thundering h | 3 | 4.11 | 17.49 | 39.79 | 62.25 | 34.94 | 71.56 | 113.72 | 137.48 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [66f2d623c](https://github.com/AFK-surf/monoid/commit/66f2d623c304abfba7b4917a25475e2248097d21) fix(station,core): include card type on password_u | 0.6 | 0.79 | 3.08 | 4.12 | 7.65 | 2.27 | 6.41 | 59.21 |
 | [c6ff7a10b](https://github.com/AFK-surf/monoid/commit/c6ff7a10b199128d1a9034290753eff7f0cc5f8f) fix(mbui): prevent ghost web views when closing fu | 0.6 | 0.79 | 3.08 | 4.12 | 7.65 | 2.27 | 6.41 | 58.92 |
 | [d9cf76a8e](https://github.com/AFK-surf/monoid/commit/d9cf76a8ede71fb1b99af30e650c71a5626e7407) fix(cloud,station,pion): harden safe-mode multi-wo | 0.6 | 0.79 | 3.08 | 4.12 | 7.65 | 2.27 | 6.41 | 58.92 |
 | [9a5186c35](https://github.com/AFK-surf/monoid/commit/9a5186c3582f8b9baeb44a602fda257b1d5212fb) fix(ui,mbui): fix Windows WebView2 leaks and backg | 0.6 | 0.79 | 3.08 | 4.12 | 7.65 | 2.27 | 6.41 | 59.46 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [a38c82774](https://github.com/AFK-surf/monoid/commit/a38c82774d31101a39dc07a14ef70d13c2e13ca1) feat(station): add external password-provider requ | 0.6 | 0.79 | 3.07 | 4.1 | 7.64 | 2.27 | 6.41 | 59.48 |
 | [d3d45f045](https://github.com/AFK-surf/monoid/commit/d3d45f045ca790c0a16e23b987324e4efcb6e995) feat(station): mount station_sessions_host behind  | 0.6 | 0.79 | 3.07 | 4.1 | 7.64 | 2.27 | 6.41 | 58.87 |
 | [41c4f77d7](https://github.com/AFK-surf/monoid/commit/41c4f77d78b703c3e92e7a54af36cd58159a7bed) feat(pion-ui,mbui): upgrade invar@c0a819c7 + pion@ | 0.6 | 0.79 | 3.07 | 4.1 | 7.64 | 2.27 | 6.41 | 58.97 |
-| [33f5d3923](https://github.com/AFK-surf/monoid/commit/33f5d392358ff7e0c351b2cfa45ea63c762d3b03) fix(core,station): eliminate openJobs thundering h | 0.6 | 0.79 | 3.07 | 4.1 | 7.64 | 2.27 | 6.41 | 58.95 |
