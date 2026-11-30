@@ -497,6 +497,9 @@ export class PersonalLock {
   /// The people whose stations are being read for a refusal that told another lock in place of the one pinned
   /// (`heardFrom`): one such read at a time.
   readonly #rereading = new Set<string>();
+  /// Of each person, the number of the read of them all made for such a refusal (`heardFrom`): none more for one heard
+  /// after it, till another read of them all.
+  readonly #rereadAt = new Map<string, number>();
   /// This device's key made and handed out one at a time (`#madeKey`): the key is one for all accounts here.
   readonly #keying = Semaphore.makeUnsafe(1);
   /// The key `beginQuietly` made, while nothing else took it up (`#madeKey` gave it out again): only such a key is
@@ -799,14 +802,18 @@ export class PersonalLock {
     };
     return Effect.andThen(this.#heard(sub, chain, more, { chains, n: this.#nextHeard(sub), no: null, fresh: false }), Effect.suspend(() => {
       if (!other() || whole() || this.#rereading.has(sub)) return Effect.void;
-      // (read again only to know: the only station's word once a read of them all is done, else for a lock that read did
-      // not hear; a refusal of that read is heard in it, and the read it would ask is that one)
+      // (read again to know, once after each read of them all: not where the latest read is the one read for a refusal,
+      // whose own refusals it heard; nor, of a station that is not the only one, for a lock that read heard already)
       const k = kept();
-      if (only ? k !== null : told.every((c) => (k ?? []).includes(rootOf(c)))) return Effect.void;
+      if (k !== null && this.#rereadAt.get(sub) === this.#readNo.get(sub)) return Effect.void;
+      if (!only && k !== null && told.every((c) => k.includes(rootOf(c)))) return Effect.void;
       this.#rereading.add(sub);
       return Effect.ensuring(
         Effect.andThen(Effect.ignore(this.refresh(sub)), Effect.sync(() => void whole())),
-        Effect.sync(() => void this.#rereading.delete(sub)),
+        Effect.sync(() => {
+          this.#rereading.delete(sub);
+          this.#rereadAt.set(sub, this.#readNo.get(sub) ?? 0);
+        }),
       );
     }));
   }
@@ -1413,7 +1420,8 @@ export class PersonalLock {
     const { host } = this.#env;
     return this.#keying.withPermits(1)(Effect.gen({ self: this }, function* () {
       if (this.#myKey !== null) {
-        this.#keyFresh = null;
+        // (given out to one that goes by it; a quiet begin finding one made returns without it)
+        if (!quietly) this.#keyFresh = null;
         return { id: this.#myKey, seed: null };
       }
       if (!host.appKeys || !host.secureSet) return yield* Effect.fail(new CoreError("personal_no_key", t("core-misc.personal.noKey")));

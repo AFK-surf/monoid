@@ -1511,9 +1511,11 @@ test("a refusal of the person's only station decides by itself only where the la
     await a.runner.run(a.lock.refresh(SUB));
     await a.runner.run(a.lock.heardFrom(SUB, [g], true));
     assert.equal(a.lock.standing(SUB), "member", "the latest read heard the pinned lock kept");
-    // It keeps G alone now: its refusal says the lock was begun anew.
-    st.kept.delete(JSON.stringify(lockA[0]));
+    // (another read of them all since, as the lock is read: the station kept both still)
     await a.runner.run(a.lock.refresh(SUB));
+    // Reset, it keeps G alone now; the latest read heard the pinned one: its refusal has it read again, and says so.
+    st.kept.delete(JSON.stringify(lockA[0]));
+    await a.runner.run(a.lock.heardFrom(SUB, [g], true));
     assert.equal(a.lock.standing(SUB), "replaced");
   } finally {
     a.runner.shutdown();
