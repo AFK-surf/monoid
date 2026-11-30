@@ -150,9 +150,11 @@ priv struct ScreenSess {
   pad_set : @signals.Signal[Bool?]
   /// gamepad mouse/keyboard emulation mode as toggled here before the station echoes its updated gamepad state
   gamepad_mouse_set : @signals.Signal[Bool?]
-  /// the stage it is laid out for (its width and height, and this device's pixels to a point), on a phone or a tablet:
-  /// a page of the station's browser is laid out as this device's own browser would; None: as it is
-  mut fit : (Double, Double, Double)?
+  /// the stage it is laid out for (its width, height, device pixel scale, and whether mobile emulation applies):
+  /// a page of the station's browser reflows to match this stage; None: as it is
+  mut fit : (Double, Double, Double, Bool)?
+  /// the last `(width, height, scale, mobile)` sent on open or live `{t: "fit"}` resize
+  mut fit_sent : (Int, Int, Double, Bool)?
   /// the open call (the core's id of it); 0 while it is not open
   mut call : Int
   /// the last frame acknowledged
@@ -346,6 +348,7 @@ fn screen_sess(src : Source, station : String, screen : String) -> ScreenSess {
         pad_set: @signals.signal(None),
         gamepad_mouse_set: @signals.signal(None),
         fit: None,
+        fit_sent: None,
         call: 0,
         acked: -1.0,
         stream: None,
@@ -886,7 +889,7 @@ fn ScreenSess::pad(self : ScreenSess, src : Source) -> Bool {
   match self.pad_set.get() {
     Some(on) => on
     None if self.simulator() => false
-    None if self.fit is Some(_) && text(self.state, "kind") == "browser" => false
+    None if self.fit is Some((_, _, _, true)) && text(self.state, "kind") == "browser" => false
     None => text(src.topic("prefs", {}).get().value, "screenTouch") != "direct"
   }
 }
@@ -1081,12 +1084,15 @@ fn ScreenSess::open(self : ScreenSess, src : Source) -> Unit {
   // Mac's desktop sent in Display P3; the app's canvas (a faded or ended view's picture) has it converted to sRGB.
   if @ui.stream_layers_here() { params["gamut"] = Json::string("p3") }
   match self.fit {
-    Some((w, h, scale)) =>
+    Some((w, h, scale, mobile)) => {
+      self.fit_sent = Some((w.round().to_int(), h.round().to_int(), scale, mobile))
       params["fit"] = Json::object({
         "width": Json::number(w.round()),
         "height": Json::number(h.round()),
         "scale": Json::number(scale),
+        "mobile": Json::boolean(mobile),
       })
+    }
     None => ()
   }
   // not said until the person chooses: the core decides (only looking while another drives)

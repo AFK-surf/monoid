@@ -10,7 +10,7 @@
 // Pull-driven: Chrome casts a frame only once those before it are acknowledged (it keeps at most two out), and a frame
 // is acknowledged only when the one after it is asked for (`next`), so a slow viewer slows the casting rather than
 // having frames pile up. Of two waiting, the newer is given and the older let go.
-import { type Clip, type Frame, type FrameConfig, type LoginField, type LoginFill, type PasskeyAnswer, type PasskeyAsk, type ScreenInput, type ScreenMic, type ScreenVideo, type ScreenView, type ViewOptions, CLIP_TEXT_MAX, gamepadReleased } from "../screens/source.ts";
+import { type Clip, type Frame, type FrameConfig, type LoginField, type LoginFill, type PasskeyAnswer, type PasskeyAsk, type ScreenInput, type ScreenMic, type ScreenVideo, type ScreenView, type ViewFit, type ViewOptions, CLIP_TEXT_MAX, gamepadReleased } from "../screens/source.ts";
 import type { HelperApp } from "../helper/app.ts";
 import { wall } from "../ops/fibers.ts";
 import type { Cdp, CdpEvent } from "./cdp.ts";
@@ -50,8 +50,8 @@ export const JPEG_CONGESTION_BPS = 600_000;
 export const JPEG_RECOVER_BPS = 1_100_000;
 export const JPEG_SUSTAINED_CONGESTION_MS = 5_000;
 export const JPEG_RECAST_COOLDOWN_MS = 8_000;
-/// The most pixels a CSS pixel is drawn with for a phone it is laid out for (`fit`): sharp on any phone, and frames a
-/// third the size of a 3× phone's own.
+/// The most pixels a CSS pixel is drawn with for a fitted viewport (`fit`): sharp on Retina / phones without
+/// oversizing H.264 streams.
 const FIT_SCALE_MOST = 2;
 
 /// Initial screencast bounds and JPEG quality for a browser view.
@@ -609,12 +609,14 @@ export class TabView implements ScreenView {
   #unlisten: () => void;
   /// A preview's (ViewOptions.peek): the tab is not brought forward for it, so what is behind another casts nothing.
   #peek = false;
-  /// Laid out for the viewer's phone (ViewOptions.fit) until it ends.
+  /// Laid out for the viewer's stage (`ViewOptions.fit` / dynamic `fit()`) until it ends.
   #fitted = false;
+  #fitKey = "";
   /// Whether the driving viewer's host signs arbitrary-site passkeys (`ViewOptions.passkeys !== false`).
   #devicePasskeys = true;
   /// Active H.264 encoder when `!peek && codecs.includes("h264")` and an encoder backend is available; null -> JPEG.
   #encoder: BrowserVideoEncoder | null = null;
+  #lastOptions: ViewOptions | null = null;
   /// Whether the client accepts JPEG fallback if the H.264 encoder closes unexpectedly mid-stream.
   #allowJpeg = true;
   /// Gentle JPEG fallback rate adaptation state (only used when `#encoder === null`).
@@ -646,11 +648,27 @@ export class TabView implements ScreenView {
     void p.cdp.closed.then(() => this.#end());
   }
 
-  /// Starts casting; `viewport`: the page's size before the first frame says it. Laid out for the viewer's phone
-  /// (`fit`): its size and scale, and a phone's ways (Chrome's device emulation on the view's own session, which goes
-  /// with it), and cast as large as that.
+  /// Applies responsive viewport layout via `Emulation.setDeviceMetricsOverride` (keeps exact CSS viewport and DPR
+  /// without clipping against headless window chrome).
+  async #applyFit(fit: ViewFit): Promise<void> {
+    const { cdp, session } = this.#p;
+    const width = Math.max(200, Math.round(fit.width));
+    const height = Math.max(200, Math.round(fit.height));
+    const scale = Math.min(Math.max(1, fit.scale), FIT_SCALE_MOST);
+    const mobile = fit.mobile !== false;
+    await cdp.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: scale, mobile }, session);
+    this.#viewport = { width, height };
+    this.#fitted = true;
+    this.#fitKey = `${width}x${height}@${scale}:${mobile ? 1 : 0}`;
+    this.#p.sized?.(this.#viewport);
+  }
+
+  /// Starts casting; `viewport`: the page's size before the first frame says it. Laid out for the viewer's stage
+  /// (`fit`): its size, scale, and mobile flag (Chrome's device emulation on the view's own session, which goes with
+  /// it), and cast as large as that.
   async start(options: ViewOptions, viewport?: { width: number; height: number }) {
     if (viewport) this.#viewport = viewport;
+    this.#lastOptions = options;
     this.#peek = options.peek === true;
     this.#quality = options.quality;
     this.#devicePasskeys = options.passkeys !== false;
@@ -658,10 +676,7 @@ export class TabView implements ScreenView {
     await cdp.send("Page.enable", {}, session);
     const fit = options.fit && !this.#peek ? options.fit : undefined;
     if (fit) {
-      const scale = Math.min(fit.scale, FIT_SCALE_MOST);
-      await cdp.send("Emulation.setDeviceMetricsOverride", { width: fit.width, height: fit.height, deviceScaleFactor: scale, mobile: true }, session);
-      this.#viewport = { width: fit.width, height: fit.height };
-      this.#fitted = true;
+      await this.#applyFit(fit);
     } else if (!viewport) {
       const v = viewportOf(await cdp.send("Page.getLayoutMetrics", {}, session).catch(() => null));
       // The tab's size is its viewport's: told now, not only when a frame says another.
@@ -672,10 +687,12 @@ export class TabView implements ScreenView {
     }
     if (!this.#peek && options.codecs.includes("h264")) {
       const h264Bounds = screencastBase(options, true).bounds;
+      const initW = fit ? h264Bounds.maxWidth : this.#viewport.width > 0 ? Math.min(this.#viewport.width * 2, h264Bounds.maxWidth) : h264Bounds.maxWidth;
+      const initH = fit ? h264Bounds.maxHeight : this.#viewport.height > 0 ? Math.min(this.#viewport.height * 2, h264Bounds.maxHeight) : h264Bounds.maxHeight;
       this.#encoder = await createBrowserVideoEncoder({
         helper: this.#p.helper,
-        width: this.#viewport.width > 0 ? Math.min(this.#viewport.width, h264Bounds.maxWidth) : h264Bounds.maxWidth,
-        height: this.#viewport.height > 0 ? Math.min(this.#viewport.height, h264Bounds.maxHeight) : h264Bounds.maxHeight,
+        width: initW,
+        height: initH,
         bitrate: options.bitrate,
         fps: options.fps,
         now: this.#p.now,
@@ -700,6 +717,30 @@ export class TabView implements ScreenView {
     );
     this.#started = true;
     this.#lastRecast = -Infinity;
+  }
+
+  /// Live responsive viewport resize while the view stays open (no stream teardown or reconnect).
+  async fit(next: ViewFit): Promise<void> {
+    if (this.#ended || this.#peek || !this.#started) return;
+    const width = Math.max(200, Math.round(next.width));
+    const height = Math.max(200, Math.round(next.height));
+    const scale = Math.min(Math.max(1, next.scale), FIT_SCALE_MOST);
+    const mobile = next.mobile !== false;
+    const key = `${width}x${height}@${scale}:${mobile ? 1 : 0}`;
+    if (key === this.#fitKey) return;
+    await this.#applyFit(next);
+    if (this.#ended || this.#lastOptions === null) return;
+    this.#lastOptions = { ...this.#lastOptions, fit: next };
+    const base = screencastBase(this.#lastOptions, this.#encoder !== null);
+    this.#baseBounds = base.bounds;
+    const quality = this.#tier === 1 && this.#encoder === null ? Math.max(JPEG_MIN_QUALITY, Math.min(this.#baseQuality, JPEG_MIN_QUALITY)) : this.#baseQuality;
+    await this.#p.cdp
+      .send(
+        "Page.startScreencast",
+        { format: "jpeg", quality, maxWidth: Math.max(1, Math.round(base.bounds.maxWidth)), maxHeight: Math.max(1, Math.round(base.bounds.maxHeight)), everyNthFrame: 1 },
+        this.#p.session,
+      )
+      .catch(() => {});
   }
 
   rate(bps: number) {

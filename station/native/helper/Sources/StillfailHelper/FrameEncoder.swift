@@ -1,6 +1,8 @@
-// Hardware H.264 encoder for arbitrary JPEG frames (`frames.encode`): decodes each JPEG with ImageIO into a pooled
-// BGRA CVPixelBuffer and encodes it with VideoToolbox into length-prefixed AVCC H.264. Requires no Screen Recording
-// permission — pure image-to-video transcoding for remote browser tabs.
+// Hardware H.264 encoder for arbitrary JPEG frames (`frames.encode`): decodes baseline even-sized JPEGs on Apple
+// hardware via VTDecompressionSession directly into NV12 IOSurfaces (falling back to ImageIO -> pooled BGRA
+// CVPixelBuffer for odd/progressive JPEGs) and encodes them with a pipelined VideoToolbox H.264 session into
+// length-prefixed AVCC frames. Requires no Screen Recording permission — pure image-to-video transcoding for remote
+// browser tabs.
 //
 // After the JSON request line (`{ token, op: "frames.encode", codec: "h264", width?, height?, bitrate?, fps? }`),
 // the connection carries Channel frames both ways:
@@ -22,7 +24,8 @@ final class FrameEncoder {
   static let defaultBitrate = 4_000_000
   static let minBitrate = 200_000
   static let maxBitrate = 25_000_000
-  static let defaultFps = 30
+  static let defaultFps = 60
+  static let maxInFlight = 2
   static let ratePeak = 1.15
   static let vbvWindowSec = 0.25
 
@@ -31,6 +34,10 @@ final class FrameEncoder {
 
   private var session: VTCompressionSession?
   private var sessionSize = (0, 0)
+  private var sessionGen = 0
+  private var decSession: VTDecompressionSession?
+  private var decFormat: CMVideoFormatDescription?
+  private var decSize = (0, 0)
   private var pool: CVPixelBufferPool?
   private var poolSize = (0, 0)
   private var bitrate: Int
@@ -43,7 +50,7 @@ final class FrameEncoder {
   private var pendingJpeg: (Data, Int64)?
   private var lastTs: Int64 = 0
   private var ended = false
-  private var encoding = false
+  private var inFlight = 0
 
   private let srgbSpace = CGColorSpace(name: CGColorSpace.sRGB)!
 
@@ -64,7 +71,7 @@ final class FrameEncoder {
     let rawBitrate = (options["bitrate"] as? NSNumber)?.intValue ?? FrameEncoder.defaultBitrate
     self.bitrate = min(FrameEncoder.maxBitrate, max(FrameEncoder.minBitrate, rawBitrate))
     let rawFps = (options["fps"] as? NSNumber)?.intValue ?? FrameEncoder.defaultFps
-    self.fps = min(60, max(1, rawFps))
+    self.fps = min(120, max(1, rawFps))
     let initW = Self.even((options["width"] as? NSNumber)?.intValue ?? 0)
     let initH = Self.even((options["height"] as? NSNumber)?.intValue ?? 0)
     if initW >= 16 && initH >= 16 {
@@ -99,8 +106,8 @@ final class FrameEncoder {
         let jpeg = payload.subarray(in: 8..<payload.count)
         queue.async { [self] in
           if ended { return }
-          if encoding {
-            // Single-slot latest-frame overwrite: drop stale intermediate JPEGs instead of queueing latency.
+          if inFlight >= Self.maxInFlight {
+            // Single-slot latest-frame overwrite: keep VideoToolbox pipelined without queueing latency.
             pendingJpeg = (jpeg, ts)
             return
           }
@@ -135,6 +142,7 @@ final class FrameEncoder {
       if ended { return }
       ended = true
       invalidateSession()
+      invalidateDecoder()
       pool = nil
       poolSize = (0, 0)
       lastBuffer = nil
@@ -143,12 +151,23 @@ final class FrameEncoder {
   }
 
   private func invalidateSession() {
+    sessionGen &+= 1
+    inFlight = 0
     if let s = session {
       VTCompressionSessionInvalidate(s)
     }
     session = nil
     sessionSize = (0, 0)
     lastAvcc = Data()
+  }
+
+  private func invalidateDecoder() {
+    if let d = decSession {
+      VTDecompressionSessionInvalidate(d)
+    }
+    decSession = nil
+    decFormat = nil
+    decSize = (0, 0)
   }
 
   private func updateBitrate(_ bits: Int) {
@@ -161,14 +180,14 @@ final class FrameEncoder {
 
   private func requestKeyframe() {
     forceKey = true
-    if encoding { return }
+    if inFlight >= Self.maxInFlight { return }
     if let pending = pendingJpeg {
       pendingJpeg = nil
       handleJpeg(pending.0, ts: pending.1)
       return
     }
     // If idle with a cached pixel buffer (static browser page), immediately re-encode an IDR frame.
-    if let buffer = lastBuffer {
+    if inFlight == 0, let buffer = lastBuffer {
       let ts = lastTs + 1
       lastTs = ts
       encode(buffer, ts: ts)
@@ -176,15 +195,124 @@ final class FrameEncoder {
   }
 
   private func handleJpeg(_ jpeg: Data, ts: Int64) {
-    guard let buffer = decodeJpeg(jpeg) else { return }
+    guard let buffer = decodeJpegHardware(jpeg) ?? decodeJpegImageIO(jpeg) else { return }
     lastBuffer = buffer
     let clampedTs = max(lastTs + 1, ts)
     lastTs = clampedTs
     encode(buffer, ts: clampedTs)
   }
 
-  /// Decode JPEG bytes via Apple ImageIO into a reused BGRA CVPixelBuffer from `pool`.
-  private func decodeJpeg(_ jpeg: Data) -> CVPixelBuffer? {
+  /// Parse baseline SOF0 JPEG dimensions directly from header bytes; returns nil for progressive/exotic JPEGs.
+  private static func baselineJpegSize(_ jpeg: Data) -> (Int, Int)? {
+    let n = jpeg.count
+    guard n >= 11 else { return nil }
+    return jpeg.withUnsafeBytes { raw -> (Int, Int)? in
+      guard let p = raw.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return nil }
+      guard p[0] == 0xFF, p[1] == 0xD8 else { return nil }
+      var i = 2
+      while i + 3 < n {
+        if p[i] != 0xFF { return nil }
+        while i < n && p[i] == 0xFF { i += 1 }
+        if i >= n { return nil }
+        let marker = p[i]
+        i += 1
+        if marker == 0xD9 || marker == 0xDA { return nil }
+        if marker == 0x01 || (marker >= 0xD0 && marker <= 0xD7) { continue }
+        guard i + 1 < n else { return nil }
+        let segLen = (Int(p[i]) << 8) | Int(p[i + 1])
+        guard segLen >= 2, i + segLen <= n else { return nil }
+        if marker == 0xC0 {
+          guard segLen >= 7 else { return nil }
+          let h = (Int(p[i + 3]) << 8) | Int(p[i + 4])
+          let w = (Int(p[i + 5]) << 8) | Int(p[i + 6])
+          return (w >= 2 && h >= 2) ? (w, h) : nil
+        }
+        if marker == 0xC2 { return nil }
+        i += segLen
+      }
+      return nil
+    }
+  }
+
+  private func ensureDecoder(_ width: Int, _ height: Int) -> Bool {
+    if decSession != nil && decFormat != nil && decSize == (width, height) { return true }
+    invalidateDecoder()
+    var fmt: CMVideoFormatDescription?
+    guard CMVideoFormatDescriptionCreate(
+      allocator: nil,
+      codecType: kCMVideoCodecType_JPEG,
+      width: Int32(width),
+      height: Int32(height),
+      extensions: nil,
+      formatDescriptionOut: &fmt
+    ) == noErr, let format = fmt else { return false }
+    let decSpec: [CFString: Any] = [
+      kVTVideoDecoderSpecification_EnableHardwareAcceleratedVideoDecoder: true,
+    ]
+    let decAttrs: [CFString: Any] = [
+      kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
+      kCVPixelBufferIOSurfacePropertiesKey: [:] as [CFString: Any],
+    ]
+    var made: VTDecompressionSession?
+    guard VTDecompressionSessionCreate(
+      allocator: nil,
+      formatDescription: format,
+      decoderSpecification: decSpec as CFDictionary,
+      imageBufferAttributes: decAttrs as CFDictionary,
+      outputCallback: nil,
+      decompressionSessionOut: &made
+    ) == noErr, let made else { return false }
+    decSession = made
+    decFormat = format
+    decSize = (width, height)
+    return true
+  }
+
+  /// Decode baseline even-sized JPEGs on hardware media engine straight to an NV12 IOSurface (~1.8 ms at 1600x1200).
+  private func decodeJpegHardware(_ jpeg: Data) -> CVPixelBuffer? {
+    guard let (w, h) = Self.baselineJpegSize(jpeg), (w & 1) == 0, (h & 1) == 0 else { return nil }
+    guard ensureDecoder(w, h), let dec = decSession, let fmt = decFormat else { return nil }
+    var block: CMBlockBuffer?
+    let count = jpeg.count
+    guard CMBlockBufferCreateWithMemoryBlock(
+      allocator: nil,
+      memoryBlock: nil,
+      blockLength: count,
+      blockAllocator: kCFAllocatorDefault,
+      customBlockSource: nil,
+      offsetToData: 0,
+      dataLength: count,
+      flags: 0,
+      blockBufferOut: &block
+    ) == kCMBlockBufferNoErr, let blk = block else { return nil }
+    let copied = jpeg.withUnsafeBytes { raw -> OSStatus in
+      guard let base = raw.baseAddress else { return kCMBlockBufferBadPointerParameterErr }
+      return CMBlockBufferReplaceDataBytes(with: base, blockBuffer: blk, offsetIntoDestination: 0, dataLength: count)
+    }
+    guard copied == kCMBlockBufferNoErr else { return nil }
+    var sample: CMSampleBuffer?
+    var sampleSize = count
+    guard CMSampleBufferCreateReady(
+      allocator: nil,
+      dataBuffer: blk,
+      formatDescription: fmt,
+      sampleCount: 1,
+      sampleTimingEntryCount: 0,
+      sampleTimingArray: nil,
+      sampleSizeEntryCount: 1,
+      sampleSizeArray: &sampleSize,
+      sampleBufferOut: &sample
+    ) == noErr, let sb = sample else { return nil }
+    var outBuffer: CVPixelBuffer?
+    var infoFlags = VTDecodeInfoFlags()
+    let status = VTDecompressionSessionDecodeFrame(dec, sampleBuffer: sb, flags: [], infoFlagsOut: &infoFlags) { st, _, imageBuffer, _, _ in
+      if st == noErr { outBuffer = imageBuffer }
+    }
+    return status == noErr ? outBuffer : nil
+  }
+
+  /// Fallback CPU decode via Apple ImageIO into a reused BGRA CVPixelBuffer from `pool` (odd/progressive JPEGs).
+  private func decodeJpegImageIO(_ jpeg: Data) -> CVPixelBuffer? {
     guard let source = CGImageSourceCreateWithData(jpeg as CFData, nil),
       let image = CGImageSourceCreateImageAtIndex(source, 0, nil)
     else { return nil }
@@ -322,7 +450,8 @@ final class FrameEncoder {
     guard let current = session else { return }
     let key = forceKey
     forceKey = false
-    encoding = true
+    let gen = sessionGen
+    inFlight += 1
     let props: CFDictionary? = key ? ([kVTEncodeFrameOptionKey_ForceKeyFrame: kCFBooleanTrue!] as CFDictionary) : nil
     // Fixed clamped frame duration avoids VFR first-frame bitrate explosion.
     let duration = CMTime(value: 1, timescale: Int32(fps))
@@ -335,19 +464,22 @@ final class FrameEncoder {
       infoFlagsOut: nil
     ) { [weak self] status, _, sample in
       guard let self else { return }
-      self.queue.async { self.encoded(status, sample, ts, askedKey: key) }
+      self.queue.async {
+        guard !self.ended, gen == self.sessionGen else { return }
+        self.encoded(status, sample, ts, askedKey: key)
+      }
     }
     if status != noErr {
-      encoding = false
+      inFlight = max(0, inFlight - 1)
       forceKey = forceKey || key
     }
   }
 
   private func encoded(_ status: OSStatus, _ sample: CMSampleBuffer?, _ ts: Int64, askedKey: Bool) {
-    encoding = false
+    inFlight = max(0, inFlight - 1)
     if ended { return }
     defer {
-      if !ended, !encoding, let next = pendingJpeg {
+      if !ended, inFlight < Self.maxInFlight, let next = pendingJpeg {
         pendingJpeg = nil
         handleJpeg(next.0, ts: next.1)
       }

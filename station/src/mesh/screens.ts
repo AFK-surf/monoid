@@ -306,6 +306,19 @@ export function parseWindowPick(v: any): number | null | undefined {
   return Number.isInteger(v.id) && v.id > 0 && v.id < 2 ** 32 ? v.id : undefined;
 }
 
+/// A live viewport resize (`{t: "fit", width, height, scale, mobile?}`) from a driving viewer: null when it is not one.
+export function parseFit(v: any): ViewFit | null {
+  if (v === null || typeof v !== "object" || v.t !== "fit") return null;
+  const side = (n: unknown) => num(n) && n >= 200 && n <= 4096;
+  if (!side(v.width) || !side(v.height) || !num(v.scale) || v.scale < 1 || v.scale > 4) return null;
+  return {
+    width: Math.round(v.width),
+    height: Math.round(v.height),
+    scale: v.scale,
+    ...(typeof v.mobile === "boolean" ? { mobile: v.mobile } : {}),
+  };
+}
+
 /// A client's input event, checked: null when it is not one.
 export function parseInput(v: any): ScreenInput | null {
   if (v === null || typeof v !== "object") return null;
@@ -379,8 +392,11 @@ export function asked(screen: any): { maxWidth: number; maxHeight: number; codec
   const peek = screen.peek === true;
   const control = screen.control === true && !peek;
   const f = screen.fit;
-  const side = (v: unknown) => num(v) && v >= 200 && v <= 2000;
-  const fit = control && f && side(f.width) && side(f.height) && num(f.scale) && f.scale >= 1 && f.scale <= 4 ? { width: Math.round(f.width), height: Math.round(f.height), scale: f.scale } : undefined;
+  const side = (v: unknown) => num(v) && v >= 200 && v <= 4096;
+  const fit: ViewFit | undefined =
+    control && f && side(f.width) && side(f.height) && num(f.scale) && f.scale >= 1 && f.scale <= 4
+      ? { width: Math.round(f.width), height: Math.round(f.height), scale: f.scale, ...(typeof f.mobile === "boolean" ? { mobile: f.mobile } : {}) }
+      : undefined;
   const quality: Quality | undefined = (QUALITIES as readonly unknown[]).includes(screen.quality) && !peek ? screen.quality : undefined;
   const bitrate = !peek && num(screen.bitrate) && screen.bitrate >= MIN_USER_BITRATE && screen.bitrate <= MAX_USER_BITRATE ? Math.round(screen.bitrate) : undefined;
   const fps: Fps | undefined = isFps(screen.fps) && !peek ? screen.fps : undefined;
@@ -488,9 +504,12 @@ class ViewSession {
   readonly #over = new Promise<void>((resolve) => (this.#done = resolve));
   /// Writes, in order; one that fails breaks the view.
   #writes: Promise<void> = Promise.resolve();
-  /// Inputs, in order, each once the one before was posted; unsent pointer moves of the same buttons coalesce to the latest.
+  /// Inputs, in order, each once the one before was posted; unsent pointer moves of the same buttons, consecutive
+  /// wheel events, and consecutive viewport fits coalesce so a slow dispatch never builds an input backlog.
   #inputs: Promise<void> = Promise.resolve();
   #pendingMove: { buttons: number; run: () => Promise<void> } | null = null;
+  #pendingWheel: { x: number; y: number; dx: number; dy: number } | null = null;
+  #pendingFit: { next: ViewFit } | null = null;
   #wake: () => void = () => {};
   /// The source's next frame, asked while the last one was being written (`#pump`): at most one.
   #ahead: Promise<Frame | null> | null = null;
@@ -1026,6 +1045,8 @@ class ViewSession {
   /// What the client asks of the source, after what it asked before (a paste comes after the keys before it); unsent
   /// pointer moves of the same buttons coalesce to the latest so a slow dispatch never builds a move backlog ahead of a click.
   #then(f: () => Promise<void>, move: number | null = null) {
+    this.#pendingWheel = null;
+    this.#pendingFit = null;
     if (move !== null) {
       if (this.#pendingMove !== null && this.#pendingMove.buttons === move) {
         this.#pendingMove.run = f;
@@ -1043,6 +1064,46 @@ class ViewSession {
     }
     this.#pendingMove = null;
     this.#inputs = this.#inputs.then(f).catch((error) => log.info("screens", "input not posted", { screen: this.id, error: (error as Error).message }));
+  }
+
+  /// Consecutive unsent wheel events coalesce by summing their deltas (clamped to ±10,000) while preserving strict
+  /// ordering against clicks, moves, keys, and resizes.
+  #thenWheel(e: Extract<ScreenInput, { t: "wheel" }>) {
+    this.#pendingMove = null;
+    this.#pendingFit = null;
+    if (this.#pendingWheel !== null) {
+      this.#pendingWheel.x = e.x;
+      this.#pendingWheel.y = e.y;
+      this.#pendingWheel.dx = Math.max(-10_000, Math.min(10_000, this.#pendingWheel.dx + e.dx));
+      this.#pendingWheel.dy = Math.max(-10_000, Math.min(10_000, this.#pendingWheel.dy + e.dy));
+      return;
+    }
+    const slot = { x: e.x, y: e.y, dx: e.dx, dy: e.dy };
+    this.#pendingWheel = slot;
+    this.#inputs = this.#inputs
+      .then(() => {
+        if (this.#pendingWheel === slot) this.#pendingWheel = null;
+        return this.view.input({ t: "wheel", x: slot.x, y: slot.y, dx: slot.dx, dy: slot.dy });
+      })
+      .catch((error) => log.info("screens", "input not posted", { screen: this.id, error: (error as Error).message }));
+  }
+
+  /// Consecutive unsent viewport resizes coalesce to the latest requested size.
+  #thenFit(next: ViewFit) {
+    this.#pendingMove = null;
+    this.#pendingWheel = null;
+    if (this.#pendingFit !== null) {
+      this.#pendingFit.next = next;
+      return;
+    }
+    const slot = { next };
+    this.#pendingFit = slot;
+    this.#inputs = this.#inputs
+      .then(async () => {
+        if (this.#pendingFit === slot) this.#pendingFit = null;
+        await this.view.fit?.(slot.next);
+      })
+      .catch((error) => log.info("screens", "viewport fit not applied", { screen: this.id, error: (error as Error).message }));
   }
 
   /// Dedup/echo key for a clipboard item: includes the privacy mark so same text switching between public and private is never swallowed.
@@ -1171,6 +1232,11 @@ class ViewSession {
               if (this.control && this.view.passkey) this.#then(() => this.view.passkey!(passkey));
               break;
             }
+            const fit = parseFit(raw);
+            if (fit !== null) {
+              if (this.control && this.view.fit) this.#thenFit(fit);
+              break;
+            }
             const e = parseInput(raw);
             if (e !== null) {
               if (e.t === "pointer") this.#pointer = e;
@@ -1179,8 +1245,12 @@ class ViewSession {
                 else this.#pads.delete(e.index);
               } else if (e.t === "key" && e.kind === "down") this.#keys.set(e.code || e.key, e);
               else if (e.t === "key") this.#keys.delete(e.code || e.key);
-              // (relative moves add up, none coalesced away)
-              this.#then(() => this.view.input(e), e.t === "pointer" && e.kind === "move" && e.relative !== true ? e.buttons : null);
+              if (e.t === "wheel") {
+                this.#thenWheel(e);
+              } else {
+                // (relative moves add up, none coalesced away)
+                this.#then(() => this.view.input(e), e.t === "pointer" && e.kind === "move" && e.relative !== true ? e.buttons : null);
+              }
             }
             break;
           }

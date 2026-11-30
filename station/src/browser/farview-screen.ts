@@ -20,7 +20,7 @@ import { connect, type Socket } from "node:net";
 import type { HelperApp } from "../helper/app.ts";
 import { wall } from "../ops/fibers.ts";
 import { log } from "../ops/log.ts";
-import { type Clip, type ClipType, type Frame, type FrameConfig, type ScreenInput, type ScreenSource, type ScreenVideo, type ScreenView, type ViewOptions, CLIP_TEXT_MAX } from "../screens/source.ts";
+import { type Clip, type ClipType, type Frame, type FrameConfig, type ScreenInput, type ScreenSource, type ScreenVideo, type ScreenView, type ViewFit, type ViewOptions, CLIP_TEXT_MAX } from "../screens/source.ts";
 import { chatDir } from "./farview.ts";
 import { type BrowserVideoEncoder, type BrowserVideoEncoderFactory, createBrowserVideoEncoder } from "./video-encode.ts";
 
@@ -478,6 +478,16 @@ class FarviewView implements ScreenView {
     if (size.width === this.#size.width && size.height === this.#size.height && size.scale === this.#size.scale) return;
     this.#size = size;
     this.#link.send({ size });
+  }
+
+  fit(next: ViewFit) {
+    if (this.#closed || this.peek) return;
+    const width = Math.max(200, Math.round(next.width));
+    const height = Math.max(200, Math.round(next.height));
+    const scale = next.scale > 0 ? Math.min(2, next.scale) : 1;
+    if (width === this.#size.width && height === this.#size.height && scale === this.#size.scale) return;
+    this.#size = { width, height, scale };
+    this.#link.send({ size: this.#size });
   }
 
   video(): ScreenVideo {
