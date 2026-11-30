@@ -188,7 +188,7 @@ export class Admin {
     };
     this.tools = tools;
     this.routes = [...chats(tools), ...projectRoutes(tools, cloud), ...usage(tools), ...sessions(tools), ...events(tools), ...marks(tools), ...hub(tools),
-      ...(config ? networkSettings({ config, changed: () => deps.events?.overviewChanged(), ...(data !== undefined ? { restart: pageRestart(data, deps.restartFront) } : {}) }) : []),
+      ...(config ? networkSettings({ config, ...(cloud ? { cloud } : {}), changed: () => deps.events?.overviewChanged(), ...(data !== undefined ? { restart: pageRestart(data, deps.restartFront) } : {}) }) : []),
       ...(config ? deviceTools({ config, changed: () => deps.events?.overviewChanged() }) : []),
       ...(cloud && data !== undefined ? workspaces({ cloud, data, changed: () => deps.events?.overviewChanged() }) : []),
       ...(config && data !== undefined

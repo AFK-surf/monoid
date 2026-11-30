@@ -41,11 +41,11 @@ pub fn branded_products() -> Array[ProductZones] {
   ]
 }
 
-pub let CATALOG_ZH_COUNT : Int = 940
-pub let CATALOG_ZH_TW_COUNT : Int = 940
-pub let CATALOG_EN_COUNT : Int = 940
-pub let CATALOG_JA_COUNT : Int = 940
-pub let CATALOG_KO_COUNT : Int = 940
+pub let CATALOG_ZH_COUNT : Int = 942
+pub let CATALOG_ZH_TW_COUNT : Int = 942
+pub let CATALOG_EN_COUNT : Int = 942
+pub let CATALOG_JA_COUNT : Int = 942
+pub let CATALOG_KO_COUNT : Int = 942
 
 pub fn catalog_zh(key : String) -> Option[CatalogEntry] {
   match key {
@@ -190,6 +190,8 @@ pub fn catalog_zh(key : String) -> Option[CatalogEntry] {
     "station.cli.status.working" => Some(CatalogEntry::Plain("工作：正常（已连接 Slack，运行 agent 和任务）"))
     "station.cli.status.workspace" => Some(CatalogEntry::Plain("workspace：{name}（{id}）"))
     "station.cli.unknownChannel" => Some(CatalogEntry::Plain("无法识别的渠道 {channel}"))
+    "station.cloudOrigin.cannot" => Some(CatalogEntry::Plain("这台 station 当前无法切换为 monoid；请确认它已加入 still.fail 云端且未被移除，或用 monoid 重新注册"))
+    "station.cloudOrigin.managersOnly" => Some(CatalogEntry::Plain("只有主工作区的管理员可以切换 station 所属云端；请切换到该 station 的主工作区后再试"))
     "station.colab.activeVms" => Some(CatalogEntry::Plain("{n} 台运行中 · {rate} CU/h"))
     "station.colab.invalidCode" => Some(CatalogEntry::Plain("请输入有效的授权码或回调链接"))
     "station.colab.missingScope" => Some(CatalogEntry::Plain("未勾选 Google Colab 权限，请重新登录并勾选全部权限"))
@@ -1136,6 +1138,8 @@ pub fn catalog_zh_tw(key : String) -> Option[CatalogEntry] {
     "station.cli.status.working" => Some(CatalogEntry::Plain("工作：正常（已連接 Slack，執行 agent 和任務）"))
     "station.cli.status.workspace" => Some(CatalogEntry::Plain("workspace：{name}（{id}）"))
     "station.cli.unknownChannel" => Some(CatalogEntry::Plain("無法識別的通道 {channel}"))
+    "station.cloudOrigin.cannot" => Some(CatalogEntry::Plain("這台 station 目前無法切換為 monoid；請確認它已加入 still.fail 雲端且未被移除，或用 monoid 重新註冊"))
+    "station.cloudOrigin.managersOnly" => Some(CatalogEntry::Plain("只有主工作區的管理員可以切換 station 所屬雲端；請切換到該 station 的主工作區後再試"))
     "station.colab.activeVms" => Some(CatalogEntry::Plain("{n} 台執行中 · {rate} CU/h"))
     "station.colab.invalidCode" => Some(CatalogEntry::Plain("請輸入有效的授權碼或回呼連結"))
     "station.colab.missingScope" => Some(CatalogEntry::Plain("未勾選 Google Colab 權限，請重新登入並勾選全部權限"))
@@ -2082,6 +2086,8 @@ pub fn catalog_en(key : String) -> Option[CatalogEntry] {
     "station.cli.status.working" => Some(CatalogEntry::Plain("Work: normal (connected to Slack, running agents and jobs)"))
     "station.cli.status.workspace" => Some(CatalogEntry::Plain("Workspace: {name} ({id})"))
     "station.cli.unknownChannel" => Some(CatalogEntry::Plain("Unknown channel {channel}"))
+    "station.cloudOrigin.cannot" => Some(CatalogEntry::Plain("This station cannot switch to monoid right now; check that it is enrolled in still.fail cloud and not removed, or re-enroll it with monoid"))
+    "station.cloudOrigin.managersOnly" => Some(CatalogEntry::Plain("Only owners and admins of the station's home workspace can switch its cloud; switch to its home workspace and try again"))
     "station.colab.activeVms" => Some(CatalogEntry::Plural(Some("1 active VM · {rate} CU/h"), "{n} active VMs · {rate} CU/h"))
     "station.colab.invalidCode" => Some(CatalogEntry::Plain("Enter a valid authorization code or callback URL"))
     "station.colab.missingScope" => Some(CatalogEntry::Plain("Google Colab permission was not granted. Sign in again and check all permissions."))
@@ -3028,6 +3034,8 @@ pub fn catalog_ja(key : String) -> Option[CatalogEntry] {
     "station.cli.status.working" => Some(CatalogEntry::Plain("稼働状態：正常（Slack 接続済み、agent とジョブを実行中）"))
     "station.cli.status.workspace" => Some(CatalogEntry::Plain("ワークスペース：{name}（{id}）"))
     "station.cli.unknownChannel" => Some(CatalogEntry::Plain("不明なチャンネル {channel}"))
+    "station.cloudOrigin.cannot" => Some(CatalogEntry::Plain("このステーションは現在 monoid に切り替えられません。still.fail クラウドに登録済みで削除されていないことを確認するか、monoid で再登録してください"))
+    "station.cloudOrigin.managersOnly" => Some(CatalogEntry::Plain("ステーションのクラウドを切り替えられるのはホームワークスペースの管理者のみです。ホームワークスペースに切り替えて再試行してください"))
     "station.colab.activeVms" => Some(CatalogEntry::Plain("{n} 台稼働中・{rate} CU/h"))
     "station.colab.invalidCode" => Some(CatalogEntry::Plain("有効な認証コードまたはコールバック URL を入力してください"))
     "station.colab.missingScope" => Some(CatalogEntry::Plain("Google Colab の権限が付与されていません。再度サインインし、すべての権限にチェックを入れてください。"))
@@ -3974,6 +3982,8 @@ pub fn catalog_ko(key : String) -> Option[CatalogEntry] {
     "station.cli.status.working" => Some(CatalogEntry::Plain("작업: 정상 (Slack 연결됨, agent 및 작업 실행 중)"))
     "station.cli.status.workspace" => Some(CatalogEntry::Plain("워크스페이스: {name} ({id})"))
     "station.cli.unknownChannel" => Some(CatalogEntry::Plain("알 수 없는 채널 {channel}"))
+    "station.cloudOrigin.cannot" => Some(CatalogEntry::Plain("이 스테이션은 지금 monoid로 전환할 수 없습니다. still.fail 클라우드에 등록되어 있고 제거되지 않았는지 확인하거나 monoid로 다시 등록하세요"))
+    "station.cloudOrigin.managersOnly" => Some(CatalogEntry::Plain("홈 워크스페이스의 관리자만 스테이션의 클라우드를 전환할 수 있습니다. 홈 워크스페이스로 전환한 뒤 다시 시도하세요"))
     "station.colab.activeVms" => Some(CatalogEntry::Plain("{n}대 실행 중 · {rate} CU/h"))
     "station.colab.invalidCode" => Some(CatalogEntry::Plain("유효한 인증 코드 또는 콜백 URL을 입력하세요"))
     "station.colab.missingScope" => Some(CatalogEntry::Plain("Google Colab 권한이 허용되지 않았습니다. 다시 로그인하여 모든 권한을 선택하세요."))

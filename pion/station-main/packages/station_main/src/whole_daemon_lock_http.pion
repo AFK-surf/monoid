@@ -1408,28 +1408,22 @@ fn propagate_ways_to_peers(
     ("record", station_mesh::ways_record_to_json(rec)),
   ])
   let sent : Map[String, Bool] = Map::new()
-  match ctx.cloud.membership(ws, now_secs) {
+  let roster = build_cloud_roster(ctx.cloud, now_secs, ctx.cloud.peers_current, rig_adds=Some(ctx.rig_adds))
+  match roster.membership(ws) {
     Some(m) => {
       for i in 0..<m.peers.length() {
-        match base_codec::json_get(m.peers[i], "id") {
-          Some(base_codec::Json::Str(pid)) if pid.length() > 0 && pid != ctx.station_key.id && !sent.contains(pid) => {
-            sent.set(pid, true)
-            ctx.ask_peer_rpc(pid, ws, req, fn(_res : Result[base_codec::Json, String]) -> Unit { () })
-          }
-          _ => ()
+        let pid = m.peers[i].id
+        if pid.length() > 0 && pid != ctx.station_key.id && !sent.contains(pid) {
+          sent.set(pid, true)
+          ctx.ask_peer_rpc(pid, ws, req, fn(_res : Result[base_codec::Json, String]) -> Unit { () })
         }
       }
-      match m.rigs {
-        Some(rigs) => {
-          for i in 0..<rigs.length() {
-            let rid = rigs[i].id
-            if rid.length() > 0 && rid != ctx.station_key.id && !sent.contains(rid) {
-              sent.set(rid, true)
-              ctx.ask_peer_rpc(rid, ws, req, fn(_res : Result[base_codec::Json, String]) -> Unit { () })
-            }
-          }
+      for i in 0..<m.rigs.length() {
+        let rid = m.rigs[i].id
+        if rid.length() > 0 && rid != ctx.station_key.id && !sent.contains(rid) {
+          sent.set(rid, true)
+          ctx.ask_peer_rpc(rid, ws, req, fn(_res : Result[base_codec::Json, String]) -> Unit { () })
         }
-        None => ()
       }
     }
     None => ()

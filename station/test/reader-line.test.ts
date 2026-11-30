@@ -1,7 +1,8 @@
 // The readers' two lines (read/pool.ts): what the station tells is read by its own reader, whatever devices ask; among
 // what devices ask, bulk reads leave room for a chat's.
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -466,4 +467,189 @@ test("background slow-read warnings ignore intentional rest waits, tag slow back
     await bg.open([]);
     await fg.open([]);
   }
+});
+
+test("tailRead runs on its own tail line while both pages slots are held (mbReader and reference), and trimIdle/close clean it up", { timeout: 5_000 }, async () => {
+  // 1. Production routing path (`mbReader !== null`): gated stub binary over local TCP gate.
+  const dir = mkdtempSync(join(tmpdir(), "reader-line-tail-"));
+  const stub = join(dir, "stub-reader.cjs");
+  writeFileSync(
+    stub,
+    `#!/usr/bin/env node
+const net = require("node:net");
+const readline = require("node:readline");
+process.stdout.write(JSON.stringify({ ready: { loadedMs: 1, openedMs: 1 } }) + "\\n");
+const rl = readline.createInterface({ input: process.stdin });
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const ask = JSON.parse(line);
+  const reply = () => process.stdout.write(JSON.stringify({ id: ask.id, text: JSON.stringify({ op: ask.op, pid: process.pid }) }) + "\\n");
+  if (ask.args && ask.args.gatePort) {
+    const sock = net.connect(ask.args.gatePort, "127.0.0.1", () => {
+      sock.write(JSON.stringify({ op: ask.op, pid: process.pid }) + "\\n");
+    });
+    sock.once("data", () => { sock.destroy(); reply(); });
+    sock.once("error", () => reply());
+    return;
+  }
+  reply();
+});
+`,
+    "utf8",
+  );
+  chmodSync(stub, 0o755);
+
+  const sockets: Socket[] = [];
+  let heldCount = 0;
+  let onHeld: (() => void) | null = null;
+  const waitHeld = (wanted: number) =>
+    heldCount >= wanted
+      ? Promise.resolve()
+      : new Promise<void>((resolve) => {
+          onHeld = () => { if (heldCount >= wanted) { onHeld = null; resolve(); } };
+        });
+  const server = createServer((sock) => {
+    sockets.push(sock);
+    let buf = "";
+    sock.on("data", (chunk) => {
+      buf += chunk.toString("utf8");
+      if (buf.includes("\n")) {
+        heldCount++;
+        onHeld?.();
+      }
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const gatePort = (server.address() as { port: number }).port;
+
+  const readers = Object.assign(new Readers(dir, 2), { mbReader: stub });
+  const asked: Promise<string>[] = [];
+  try {
+    // Occupy both `this.pages` slots with slow `timeline` and `transcriptState` reads.
+    asked.push(
+      readers.read("timeline", { key: "sess-a", gatePort }, "en"),
+      readers.read("transcriptState", { key: "sess-b", gatePort }, "en"),
+    );
+    await waitHeld(2);
+    // `tailRead` must run immediately on `this.tail` without waiting for `this.pages`.
+    const tailText = await readers.read("tailRead", { runtime: "claude", state: {} }, "zh", { told: true });
+    const tailRes = JSON.parse(tailText) as { op: string; pid: number };
+    assert.equal(tailRes.op, "tailRead");
+    const lines = readers as any;
+    assert.equal(lines.tail.slots.length, 1, "tailRead spawned a dedicated tail slot");
+    assert.equal(lines.pages.slots.length, 2, "both pages slots remain held");
+    // `trimIdle()` must reclaim the idle `this.tail` slot immediately without touching held `this.pages` slots.
+    const trimmed = readers.trimIdle();
+    assert.ok(trimmed >= 1, "trimIdle reclaimed idle tail slot");
+    assert.equal(lines.tail.slots.length, 0, "tail slot removed by trimIdle");
+    assert.equal(lines.pages.slots.length, 2, "held pages slots untouched by trimIdle");
+  } finally {
+    for (const s of sockets) s.write("go\n");
+    await Promise.allSettled(asked);
+    readers.close();
+    server.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+
+  // 2. Reference routing path (`mbReader === null`): `tailRead` also uses `this.tail` and is reclaimed by `trimIdle()`.
+  const ref = gated(2);
+  const refAsked = [
+    ref.readers.read("timeline", ref.args(true), "en"),
+    ref.readers.read("timeline", ref.args(true), "en"),
+  ];
+  try {
+    await ref.started(2);
+    assert.equal(await ref.readers.read("tailRead", ref.args(false), "zh", { told: true }), "{}");
+    const refLines = ref.readers as any;
+    assert.equal(refLines.tail.slots.length, 1, "reference tailRead uses dedicated tail line");
+    assert.ok(ref.readers.trimIdle() >= 1, "reference trimIdle reclaims idle tail slot");
+    assert.equal(refLines.tail.slots.length, 0, "reference tail slot removed by trimIdle");
+  } finally {
+    const settled = await ref.open(refAsked);
+    assert.ok(settled.every((s) => s.status === "fulfilled"));
+  }
+});
+
+test("concurrent identical timeline reads coalesce into one reader call, isolate aborts, separate foreground/background, and do not cache across completions", { timeout: 30_000 }, async () => {
+  const { readers, state, args, started, open } = gated(2);
+  const abortOne = new AbortController();
+  const baseArgs = (hold: boolean, extra: Record<string, unknown> = {}) => ({
+    ...args(hold),
+    key: "sess-1",
+    before: "100",
+    limit: "50",
+    ...extra,
+  });
+  const asked: Promise<string>[] = [
+    readers.read("timeline", baseArgs(true), "en", { signal: abortOne.signal }),
+    readers.read("timeline", baseArgs(true), "en"),
+    readers.read("timeline", baseArgs(true), "en"),
+  ];
+  let settled: PromiseSettledResult<string>[];
+  try {
+    await started(1);
+    // Aborting one waiter rejects only that caller and keeps the shared timeline read running.
+    abortOne.abort();
+    await assert.rejects(asked[0]!, /read cancelled/);
+    // A store write (`checkpointSoon`) must NOT clear `inFlightTimeline` (transcript lives on disk).
+    readers.checkpointSoon();
+    asked.push(readers.read("timeline", baseArgs(true), "en"));
+    // A different foreground key/param runs independently rather than coalescing with `sess-1`.
+    asked.push(readers.read("timeline", baseArgs(false, { before: "200" }), "en"));
+    await started(2);
+    assert.equal(await asked[4], "{}");
+    // A background read with identical args must NOT coalesce with the in-flight foreground read.
+    asked.push(readers.read("timeline", baseArgs(false), "en", { background: true }));
+    // A `filling` background read (`from`+`to`+`brief=1`) must NOT coalesce with a foreground read for the same key.
+    asked.push(readers.read("timeline", { ...args(false), key: "sess-1", from: "0", to: "100", brief: "1" }, "en"));
+    asked.push(readers.read("timeline", { ...args(false), key: "sess-1", from: "0", to: "100" }, "en"));
+    // Wait for the foreground `from`+`to` read (takes the free pages slot immediately).
+    await started(3);
+    assert.equal(await asked[7], "{}");
+    assert.equal(Atomics.load(state, 0), 3, "4 identical sess-1 callers shared 1 call, plus before=200 and foreground from+to");
+  } finally {
+    settled = await open(asked);
+  }
+  assert.deepEqual(settled.map((s) => s.status), ["rejected", "fulfilled", "fulfilled", "fulfilled", "fulfilled", "fulfilled", "fulfilled", "fulfilled"]);
+  assert.equal(Atomics.load(state, 0), 5, "both background reads (same-args background and filling) ran separately once pages slot freed");
+
+  // After completion, a new identical timeline request must start a fresh read (no cross-request cache).
+  const fresh = gated(2);
+  try {
+    assert.equal(await fresh.readers.read("timeline", { ...fresh.args(false), key: "sess-1", before: "100", limit: "50" }, "en"), "{}");
+    assert.equal(await fresh.readers.read("timeline", { ...fresh.args(false), key: "sess-1", before: "100", limit: "50" }, "en"), "{}");
+    assert.equal(Atomics.load(fresh.state, 0), 2, "sequential identical timeline reads are not cached");
+  } finally {
+    await fresh.open([]);
+  }
+});
+
+test("aborting every waiter of a coalesced timeline read cancels the underlying read", { timeout: 30_000 }, async () => {
+  const { readers, state, args, started, open } = gated(2);
+  const c1 = new AbortController();
+  const c2 = new AbortController();
+  const asked = [
+    readers.read("timeline", { ...args(true), key: "sess-cancel", before: "10" }, "en", { signal: c1.signal }),
+    readers.read("timeline", { ...args(true), key: "sess-cancel", before: "10" }, "en", { signal: c2.signal }),
+  ];
+  let settled: PromiseSettledResult<string>[];
+  try {
+    await started(1);
+    // Because the two identical callers share 1 pages slot, another session's timeline runs immediately on the 2nd slot.
+    asked.push(readers.read("timeline", { ...args(false), key: "sess-other" }, "en"));
+    await started(2);
+    assert.equal(await asked[2], "{}");
+    c1.abort();
+    c2.abort();
+    await assert.rejects(asked[0]!, /read cancelled/);
+    await assert.rejects(asked[1]!, /read cancelled/);
+    // A subsequent read for the same key must start a fresh underlying call.
+    asked.push(readers.read("timeline", { ...args(false), key: "sess-cancel", before: "10" }, "en"));
+    await started(3);
+    assert.equal(await asked[3], "{}");
+  } finally {
+    settled = await open(asked);
+  }
+  assert.deepEqual(settled.map((s) => s.status), ["rejected", "rejected", "fulfilled", "fulfilled"]);
+  assert.equal(Atomics.load(state, 0), 3, "both waiters shared 1 call which cancelled when all aborted, plus sess-other and fresh call");
 });

@@ -238,7 +238,7 @@ fn DaemonLoop::open_peer_http_stream(self : DaemonLoop, sid : Int64, conn_id : I
     }
   } else {
     let now_s = (host_shim::wall_ms() / 1000L).to_double()
-    let roster = build_cloud_roster(cloud, now_s, cloud.peers_current)
+    let roster = build_cloud_roster(cloud, now_s, cloud.peers_current, rig_adds=Some(self.rig_adds))
     match authorize_peer_http_conn(roster, remote_id, hooks.accept_peer_http, role_name=hooks.role_name) {
       Err(_) => {
         if is_front {
@@ -436,7 +436,7 @@ fn DaemonLoop::authenticate_and_dispatch_peer_rpc(self : DaemonLoop, sid : Int64
   let hooks = self.hooks
   let ctx = self.ctx()
   let now_s = (host_shim::wall_ms() / 1000L).to_double()
-  let roster = build_cloud_roster(cloud, now_s, cloud.peers_current)
+  let roster = build_cloud_roster(cloud, now_s, cloud.peers_current, rig_adds=Some(self.rig_adds))
   match parse_and_authenticate_peer_line(
     line,
     remote_id,
@@ -465,7 +465,7 @@ fn DaemonLoop::authenticate_and_start_stream(self : DaemonLoop, sid : Int64, lin
   let hooks = self.hooks
   let ctx = self.ctx()
   let now_s = (host_shim::wall_ms() / 1000L).to_double()
-  let roster = build_cloud_roster(cloud, now_s, cloud.peers_current)
+  let roster = build_cloud_roster(cloud, now_s, cloud.peers_current, rig_adds=Some(self.rig_adds))
   match parse_and_authenticate_peer_line(
     line,
     remote_id,

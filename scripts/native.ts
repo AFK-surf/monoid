@@ -686,7 +686,9 @@ const PARTS: Record<string, Part> = {
     recipe: (t) => ({ cargo: shellApple(t), min: APPLE_MIN[t], c: appleCOldest(t) }),
     build(t, out) {
       const triple = APPLE_TRIPLES[t]!;
-      const target = targetDir(join(ROOT, "client/target"), "shell-apple");
+      // Separate Cargo target dir per Apple target so concurrent ios-arm64 / ios-sim-arm64 / darwin-arm64 builds
+      // never block on Cargo's artifact directory lock.
+      const target = targetDir(join(ROOT, "client/target"), `shell-apple-${t}`);
       rustTarget(triple);
       // (macOS's oldest is rustc's own, no MACOSX_DEPLOYMENT_TARGET: that is the host's too, and Xcode 27's ld links
       // the build's proc-macros for 12.0 so that dyld refuses them, "mis-aligned LINKEDIT string pool": E0463 on the CI Mac.
@@ -1245,10 +1247,10 @@ const asset = (part: string, target: Target, k: string) => `${part}-${target}-${
 
 // ── the cache ──
 
-const CACHE = process.env.STILLFAIL_NATIVE_CACHE ??
+const CACHE = process.env.STILLFAIL_NATIVE_CACHE ||
   (osPlatform() === "darwin" ? join(homedir(), "Library/Caches/stillfail-native")
-    : osPlatform() === "win32" ? join(process.env.LOCALAPPDATA ?? join(homedir(), "AppData/Local"), "stillfail-native")
-    : join(process.env.XDG_CACHE_HOME ?? join(homedir(), ".cache"), "stillfail-native"));
+    : osPlatform() === "win32" ? join(process.env.LOCALAPPDATA || join(homedir(), "AppData/Local"), "stillfail-native")
+    : join(process.env.XDG_CACHE_HOME || join(homedir(), ".cache"), "stillfail-native"));
 const cached = (part: string, target: Target, k: string) => join(CACHE, part, `${target}-${k}`);
 const log = (msg: string) => process.stderr.write(`native: ${msg}\n`);
 
