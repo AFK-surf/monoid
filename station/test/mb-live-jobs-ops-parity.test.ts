@@ -831,26 +831,37 @@ test(
   "archive_policy (Admin API + MCP), autoarchive (skips watch & running, archives overdue idle), and awake (holds machine awake for running job)",
   { skip },
   async () => {
-    // autoArchiveDays = 0.00002 (~1.73 s) and pre-seed a fresh active chat so P52::lifecycle
-    // computes a ~1.7 s next-due wakeup instead of sleeping for 1 hour on an empty database.
+    // autoArchiveDays = 0.00002 (~1.73 s). Pre-seed:
+    // - c-policy & c-wskip far in the future (+60 s) so slow station startup can never auto-archive
+    //   them before their protecting jobs start (both are backdated to `old` once jobs are up).
+    // - a staggered ladder of c-ticker-* chats (+2 s .. +24 s every 2 s) so regardless of how long
+    //   launchStation takes on a busy CI runner, P52::lifecycle always finds a soon-due active chat
+    //   instead of archiving a lone pre-seeded chat and sleeping 60 s (archive_upkeep_startup_grace_ms).
     const st = await launchStation({
       tag: "policy-awake",
       config: { autoArchiveDays: 0.00002, slackArchiveDays: 0, autoArchiveReviewed: false, autoArchiveKeep: 0 },
       withAwakeStub: true,
       preSeed: (s, data) => {
-        seedSession(s, data, { key: "chat:c-policy", token: "tok-pol", ts: "1700000030.000001", title: "Policy Chat" });
+        const t0 = Date.now();
+        seedSession(s, data, { key: "chat:c-policy", token: "tok-pol", ts: "1700000030.000001", title: "Policy Chat", lastActiveAt: t0 + 60_000 });
+        seedSession(s, data, { key: "chat:c-wskip", token: "tok-wskip", ts: "1700000031.000001", title: "Watch Skip", lastActiveAt: t0 + 60_000 });
+        for (let i = 1; i <= 12; i++) {
+          seedSession(s, data, {
+            key: `chat:c-ticker-${i}`,
+            token: `tok-tick-${i}`,
+            ts: `1700000033.${String(i).padStart(6, "0")}`,
+            title: `Lifecycle Ticker ${i}`,
+            lastActiveAt: t0 + i * 2_000,
+          });
+        }
       },
     });
     const store = Store.open(join(st.data, "stillfail.db"), join(st.data, "archive"), { currentTimeMillisUnsafe: () => Date.now() } as never);
     try {
       const old = Date.now() - 2 * 86_400_000;
-      // Seed sessions:
-      // - s_watch: starts fresh until watch job is up, then backdated to overdue (must be skipped until watch stops)
-      // - s_idle: overdue idle chat with a completed all_done turn and no jobs (must be auto-archived)
-      // - s_ticker: future-dated active chat so P52::lifecycle always schedules another ~2 s pass
-      seedSession(store, st.data, { key: "chat:c-wskip", token: "tok-wskip", ts: "1700000031.000001", title: "Watch Skip" });
+      // Seed overdue idle chat with a completed all_done turn and no jobs (must be auto-archived).
+      // c-wskip & c-policy were pre-seeded future-dated and will be backdated after their jobs start.
       seedSession(store, st.data, { key: "chat:c-idle", token: "tok-idle", ts: "1700000032.000001", title: "Overdue Idle", createdAt: old, lastActiveAt: old });
-      seedSession(store, st.data, { key: "chat:c-ticker", token: "tok-tick", ts: "1700000033.000001", title: "Lifecycle Ticker", lastActiveAt: Date.now() + 5_000 });
       store.startTurn("turn-idle-1", "chat:c-idle", "done");
       store.endTurn("turn-idle-1", "completed", null, "all_done", null);
       store.startTurn("turn-wskip-1", "chat:c-wskip", "watching");
@@ -907,10 +918,15 @@ test(
       assert.equal(ov.body.automaticDecisions?.policy?.text, "Archive finished chats after review.", JSON.stringify(ov.body.automaticDecisions));
 
       // ── Autoarchive: overdue idle chat is archived, while watch-job and running-job chats are skipped ──
-      await within("overdue idle session auto-archived", 15_000, () => {
-        const row = store.getSession("chat:c-idle");
-        return row?.archivedAt != null ? row : null;
-      });
+      await within(
+        "overdue idle session auto-archived",
+        15_000,
+        () => {
+          const row = store.getSession("chat:c-idle");
+          return row?.archivedAt != null ? row : null;
+        },
+        () => `c-idle=${JSON.stringify(store.getSession("chat:c-idle"))}, c-policy=${JSON.stringify(store.getSession("chat:c-policy"))}`,
+      );
       assert.equal(store.getSession("chat:c-idle")!.archivedBy, "auto");
       assert.equal(store.getSession("chat:c-wskip")!.archivedAt, null, "watch job must protect session from autoarchive");
       assert.equal(store.getSession("chat:c-policy")!.archivedAt, null, "running job must protect session from autoarchive");
@@ -918,10 +934,15 @@ test(
       // Stop the watch job on s_watch -> next autoarchive sweep archives s_watch!
       assert.equal((await tool(st.door, "tok-wskip", "job_stop", { id: wJob.id })).error, false);
       store.db.prepare("UPDATE sessions SET last_active_at = ? WHERE key = 'chat:c-wskip'").run(old);
-      await within("former watch session auto-archived after watch stopped", 15_000, () => {
-        const row = store.getSession("chat:c-wskip");
-        return row?.archivedAt != null ? row : null;
-      });
+      await within(
+        "former watch session auto-archived after watch stopped",
+        15_000,
+        () => {
+          const row = store.getSession("chat:c-wskip");
+          return row?.archivedAt != null ? row : null;
+        },
+        () => `c-wskip=${JSON.stringify(store.getSession("chat:c-wskip"))}`,
+      );
       assert.equal(store.getSession("chat:c-wskip")!.archivedBy, "auto");
 
       // ── Awake: awake timer (20 s) holds the machine awake while rJob is running ──
