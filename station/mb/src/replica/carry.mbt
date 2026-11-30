@@ -273,6 +273,165 @@ fn Files::carried_place(self : Files, data : String, path : String) -> Bool {
 }
 
 ///|
+fn has_nul(s : String) -> Bool {
+  for i in 0..<s.length() {
+    if s.unsafe_charcode_at(i) == 0 {
+      return true
+    }
+  }
+  false
+}
+
+///|
+fn valid_single_filename(name : String) -> Bool {
+  if name == "" || name == "." || name == ".." {
+    return false
+  }
+  for i in 0..<name.length() {
+    let c = name.unsafe_charcode_at(i)
+    if c == 0 || c == '/' || c == '\\' {
+      return false
+    }
+  }
+  true
+}
+
+///|
+fn Files::safe_place(self : Files, root : String, path : String) -> String raise {
+  if has_nul(root) || has_nul(path) {
+    fail("unsafe path containing NUL byte")
+  }
+  let resolved_root = self.resolve(root)
+  let resolved_path = self.resolve(path)
+  guard self.under_of(resolved_root, resolved_path) is Some(rel) && rel != "" else {
+    fail("unsafe path outside root: \{resolved_path}")
+  }
+  let parts = self.segments(rel)
+  if parts.length() == 0 {
+    fail("unsafe empty relative path")
+  }
+  for seg in parts {
+    if seg == "" || seg == "." || seg == ".." {
+      fail("unsafe path segment in: \{resolved_path}")
+    }
+  }
+  let mut cur = resolved_root
+  let parent_count = parts.length() - 1
+  for i in 0..<parent_count {
+    cur = self.join([cur, parts[i]])
+    match self.lstat(cur) {
+      Some((kind, _, _, _)) => {
+        if kind == "link" {
+          fail("unsafe path: intermediate directory is a symlink: \{cur}")
+        }
+        if kind != "dir" {
+          fail("unsafe path: intermediate component is not a directory: \{cur}")
+        }
+      }
+      None => break
+    }
+  }
+  let real_root = self.real_of(resolved_root)
+  let real_parent = self.real_of(self.dir_of(resolved_path))
+  if !self.within(real_parent, real_root) {
+    fail("unsafe path: resolved parent escapes root: \{resolved_path}")
+  }
+  resolved_path
+}
+
+///|
+fn Files::safe_restore_attachment(self : Files, data_dir : String, path : String) -> String raise {
+  let resolved = self.safe_place(data_dir, path)
+  let resolved_root = self.resolve(data_dir)
+  guard self.under_of(resolved_root, resolved) is Some(rel) else {
+    fail("unsafe restored attachment path outside data dir: \{resolved}")
+  }
+  let parts = self.segments(rel)
+  if parts.length() < 3 || parts[0] != "sessions" {
+    fail("unsafe restored attachment path outside sessions/: \{resolved}")
+  }
+  match self.lstat(resolved) {
+    Some((kind, _, _, _)) => {
+      if kind == "link" {
+        fail("unsafe restored attachment destination is a symlink: \{resolved}")
+      }
+      if kind != "file" {
+        fail("unsafe restored attachment destination is not a regular file: \{resolved}")
+      }
+    }
+    None => ()
+  }
+  resolved
+}
+
+///|
+fn Files::safe_blob(self : Files, from_dir : String, hash : String) -> String? raise {
+  if !hash_ok(hash) {
+    fail("invalid blob hash: \{hash}")
+  }
+  let resolved_from = self.resolve(from_dir)
+  let blob = self.join([resolved_from, hash])
+  match self.lstat(blob) {
+    None => None
+    Some((kind, _, _, _)) => {
+      if kind != "file" {
+        fail("unsafe blob is not a regular file: \{hash}")
+      }
+      let real_from = self.real_of(resolved_from)
+      let real_blob = self.real_of(blob)
+      if !self.within(real_blob, real_from) {
+        fail("unsafe blob escapes source dir: \{hash}")
+      }
+      Some(blob)
+    }
+  }
+}
+
+///|
+fn Files::safe_symlink_target(self : Files, target : String, link_path : String, boundary : String) -> Unit raise {
+  if target == "" || has_nul(target) {
+    fail("unsafe empty or NUL symlink target")
+  }
+  let resolved_boundary = self.resolve(boundary)
+  let resolved_target = if self.absolute(target) {
+    self.resolve(target)
+  } else {
+    self.resolve(self.join([self.dir_of(link_path), target]))
+  }
+  if !self.within(resolved_target, resolved_boundary) {
+    fail("unsafe symlink target escapes room boundary: \{target}")
+  }
+  let real_boundary = self.real_of(resolved_boundary)
+  let real_target = self.real_of(resolved_target)
+  if !self.within(real_target, real_boundary) {
+    fail("unsafe symlink target resolves outside room boundary: \{target}")
+  }
+}
+
+///|
+fn Files::session_room_from_meta(self : Files, root : String, was : String, data : String, raw_room : String, raw_workspace : String) -> String? {
+  let sessions_root = self.join([root, "sessions"])
+  if raw_room != "" {
+    let r = self.resolve(moved(self, raw_room, was, data))
+    if self.under_of(sessions_root, r) is Some(rel) && rel != "" {
+      return Some(r)
+    }
+  }
+  if raw_workspace != "" {
+    let w = self.resolve(moved(self, raw_workspace, was, data))
+    if self.under_of(sessions_root, w) is Some(rel) {
+      let parts = self.segments(rel)
+      if parts.length() >= 2 && parts[0] != "" && parts[1] != "" {
+        return Some(self.join([sessions_root, parts[0], parts[1]]))
+      } else if parts.length() == 1 && parts[0] != "" {
+        return Some(self.join([sessions_root, parts[0]]))
+      }
+    }
+  }
+  None
+}
+
+///|
 /// carry.ts `cliKept`: the parts of a path under the data directory in a profile's home where an Antigravity CLI keeps
 /// a conversation (`homes/<profile>/agy/.gemini/antigravity-cli/` `conversations`, `brain` or `annotations`).
 fn cli_kept(parts : Array[String]) -> Bool {
@@ -1490,6 +1649,10 @@ fn carried_to(files : Files, path : String, from : String, to : String, room : S
 /// carry-reference.ts `putFile`: a file sent put at `tmp` linked to it where nothing else is linked to it yet, else
 /// copied (two paths never share a file).
 fn put_file(files : Files, blob : String, tmp : String) -> Unit raise {
+  match files.lstat(blob) {
+    Some((kind, _, _, _)) => if kind != "file" { fail("unsafe carry blob is not a regular file: '\{blob}'") }
+    None => fail("ENOENT: no such file or directory, lstat '\{blob}'")
+  }
   let links = nlink_ffi(c_path(blob))
   if links < 0 {
     fail("ENOENT: no such file or directory, lstat '\{blob}'")
@@ -1606,18 +1769,41 @@ pub fn carry_place(
   let mut missing = 0
   let mut kept = 0
   let root = files.resolve(data)
+  let resolved_from = files.resolve(from)
+  let real_from = files.real_of(resolved_from)
   let was = text_of(get(index, "dataDir")).unwrap_or("")
   let sessions = match get(index, "sessions") {
     Some(Arr(items)) => items
     _ => []
   }
   for s in sessions {
-    let list = files.join([from, text_of(get(s, "list")).unwrap_or("")])
+    let list_name = text_of(get(s, "list")).unwrap_or("")
+    if !valid_single_filename(list_name) {
+      fail("unsafe carry list filename: \{list_name}")
+    }
+    let list = files.join([resolved_from, list_name])
     // (a chat handed over: its Claude transcripts under the project of its room here as the runtime sees it)
     let room = if projects { Some(files.real_of(moved(files, text_of(get(s, "workspace")).unwrap_or(""), was, data))) } else { None }
-    if !files.exists(list) {
-      missing += num(get(s, "files")).to_int()
-      continue
+    let session_room = files.session_room_from_meta(
+      root,
+      was,
+      data,
+      text_of(get(s, "room")).unwrap_or(""),
+      text_of(get(s, "workspace")).unwrap_or(""),
+    )
+    match files.lstat(list) {
+      None => {
+        missing += num(get(s, "files")).to_int()
+        continue
+      }
+      Some((kind, _, _, _)) => {
+        if kind != "file" {
+          fail("unsafe carry list is not a regular file: \{list_name}")
+        }
+        if !files.within(files.real_of(list), real_from) {
+          fail("unsafe carry list escapes source dir: \{list_name}")
+        }
+      }
     }
     files.each_line(list, line => {
       guard (try Some(@jsjson.parse(line)) catch { _ => None }) is Some(f) else { return }
@@ -1627,6 +1813,18 @@ pub fn carry_place(
       if !files.carried_place(root, path) {
         return
       }
+      let safe_path = files.safe_place(root, path)
+      guard files.under_of(root, safe_path) is Some(rel) else {
+        fail("unsafe carry path outside root: \{safe_path}")
+      }
+      let rel_parts = files.segments(rel)
+      let in_sessions = rel_parts.length() > 0 && rel_parts[0] == "sessions"
+      if in_sessions {
+        match session_room {
+          Some(sr) => if !files.within(safe_path, sr) { fail("unsafe carry path outside session room: \{safe_path}") }
+          None => fail("unsafe carry path without session room: \{safe_path}")
+        }
+      }
       let link = match f {
         Obj(entries) => entries.iter().any(e => e.0 == "link")
         _ => false
@@ -1635,26 +1833,38 @@ pub fn carry_place(
       let size = num(get(f, "size"))
       let mtime = num(get(f, "mtimeMs"))
       let same = same_of(hash, size, mtime)
+      if !link && !hash_ok(hash) {
+        fail("invalid carry blob hash: \{hash}")
+      }
       // (placed by this placing before as the index says it now: not looked at again)
-      if !link && p.known.get(path) == Some(same) {
+      if !link && p.known.get(safe_path) == Some(same) {
         kept += 1
         return
       }
-      let there = files.lstat(path)
+      let there = files.lstat(safe_path)
       if link {
         let given_link = text_of(get(f, "link")).unwrap_or("")
         let target = if files.absolute(given_link) { moved(files, given_link, was, data) } else { given_link }
+        let boundary = if in_sessions {
+          match session_room {
+            Some(sr) => sr
+            None => root
+          }
+        } else {
+          root
+        }
+        files.safe_symlink_target(target, safe_path, boundary)
         if there is Some((kind, _, _, _)) {
-          if kind == "link" && files.read_link(path) == target {
+          if kind == "link" && files.read_link(safe_path) == target {
             kept += 1
             return
           }
-          p.away(path)
+          p.away(safe_path)
         }
-        files.mkdir(files.dir_of(path))
-        ignore(files.call("fs.symlink", { "target": Json::string(target), "path": Json::string(path) }))
+        files.mkdir(files.dir_of(safe_path))
+        ignore(files.call("fs.symlink", { "target": Json::string(target), "path": Json::string(safe_path) }))
         if there is None {
-          p.fresh(path)
+          p.fresh(safe_path)
         }
         n_placed += 1
         return
@@ -1662,31 +1872,33 @@ pub fn carry_place(
       if there is Some((kind, tsize, _, tmtime)) &&
         kind == "file" &&
         tsize == size &&
-        (@math.trunc(tmtime) == @math.trunc(mtime) || files.hash(path) == Some(hash)) {
-        p.now(path, same)
+        (@math.trunc(tmtime) == @math.trunc(mtime) || files.hash(safe_path) == Some(hash)) {
+        p.now(safe_path, same)
         kept += 1
         return
       }
-      let blob = files.join([from, hash])
-      if !files.exists(blob) {
-        missing += 1
-        return
+      let blob = match files.safe_blob(resolved_from, hash) {
+        Some(b) => b
+        None => {
+          missing += 1
+          return
+        }
       }
-      files.mkdir(files.dir_of(path))
-      let tmp = "\{path}.\{files.random(4)}.carrying"
+      files.mkdir(files.dir_of(safe_path))
+      let tmp = "\{safe_path}.\{files.random(4)}.carrying"
       put_file(files, blob, tmp)
       ignore(files.call("fs.chmod", { "path": Json::string(tmp), "mode": Json::number(num(get(f, "mode"))) }))
       if utimes_ffi(c_path(tmp), mtime / 1000.0) != 0 {
         fail("cannot set the times of '\{tmp}'")
       }
       if there is Some(_) {
-        p.away(path)
+        p.away(safe_path)
       }
-      files.rename(tmp, path)
+      files.rename(tmp, safe_path)
       if there is None {
-        p.fresh(path)
+        p.fresh(safe_path)
       }
-      p.now(path, same)
+      p.now(safe_path, same)
       n_placed += 1
     })
   }

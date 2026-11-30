@@ -51,7 +51,7 @@ int sfc_open(moonbit_bytes_t path, int append) {
   free(w);
   return fd;
 #else
-  return open((const char *)path, O_WRONLY | O_CREAT | O_CLOEXEC | (append ? O_APPEND : O_TRUNC), 0666);
+  return open((const char *)path, O_WRONLY | O_CREAT | O_CLOEXEC | O_NOFOLLOW | (append ? O_APPEND : O_TRUNC), 0666);
 #endif
 }
 
@@ -118,7 +118,7 @@ int sfc_nlink(moonbit_bytes_t path) {
   return ok ? (int)info.nNumberOfLinks : -1;
 #else
   struct stat st;
-  if (lstat((const char *)path, &st) != 0) return -1;
+  if (lstat((const char *)path, &st) != 0 || !S_ISREG(st.st_mode)) return -1;
   return (int)st.st_nlink;
 #endif
 }
@@ -169,8 +169,10 @@ int sfc_denied(moonbit_bytes_t path, int dir) {
       return 0;
     }
   } else {
-    int fd = open((const char *)path, O_RDONLY | O_CLOEXEC);
+    int fd = open((const char *)path, O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOFOLLOW);
     if (fd >= 0) {
+      struct stat st;
+      (void)fstat(fd, &st);
       close(fd);
       return 0;
     }
@@ -421,8 +423,13 @@ moonbit_bytes_t sfc_file_fnv64(moonbit_bytes_t path) {
   }
   CloseHandle(fh);
 #else
-  int fd = open((const char *)path, O_RDONLY | O_CLOEXEC);
+  int fd = open((const char *)path, O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOFOLLOW);
   if (fd < 0) return moonbit_make_bytes(0, 0);
+  struct stat st;
+  if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+    close(fd);
+    return moonbit_make_bytes(0, 0);
+  }
   for (;;) {
     ssize_t n = read(fd, buf, sizeof(buf));
     if (n < 0) {

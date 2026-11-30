@@ -1329,6 +1329,14 @@ pub fn carry_preview(
 }
 
 fn put_file(files : Files, blob : String, tmp : String) -> Result[Unit, String] {
+  match files.lstat(blob) {
+    Some((kind, _, _, _)) => {
+      if kind != "file" {
+        return Err("unsafe carry blob is not a regular file: '" + blob + "'")
+      }
+    }
+    None => return Err("ENOENT: no such file or directory, lstat '" + blob + "'")
+  }
   let links = c_nlink(blob)
   if links < 0 {
     return Err("ENOENT: no such file or directory, lstat '" + blob + "'")
@@ -1533,19 +1541,42 @@ fn carry_place_body(
   let mut missing = 0
   let mut kept = 0
   let root = files.resolve(data)
+  let resolved_from = files.resolve(from)
+  let real_from = files.real_of(resolved_from)
   let was = text_or(jval_get(index, "dataDir"), "")
   let sessions = list_of(jval_get(index, "sessions"))
   for si in 0..<sessions.length() {
     let s = sessions[si]
-    let list = files.join([from, text_or(jval_get(s, "list"), "")])
+    let list_name = text_or(jval_get(s, "list"), "")
+    if !valid_single_filename(list_name) {
+      return Err("unsafe carry list filename: " + list_name)
+    }
+    let list = files.join([resolved_from, list_name])
     let room : Option[String] = if projects {
       Some(files.real_of(moved(files, text_or(jval_get(s, "workspace"), ""), was, data)))
     } else {
       None
     }
-    if !files.exists(list) {
-      missing = missing + num_of(jval_get(s, "files")).to_int()
-      continue
+    let session_room = files.session_room_from_meta(
+      root,
+      was,
+      data,
+      text_or(jval_get(s, "room"), ""),
+      text_or(jval_get(s, "workspace"), ""),
+    )
+    match files.lstat(list) {
+      None => {
+        missing = missing + num_of(jval_get(s, "files")).to_int()
+        continue
+      }
+      Some((kind, _, _, _)) => {
+        if kind != "file" {
+          return Err("unsafe carry list is not a regular file: " + list_name)
+        }
+        if !files.within(files.real_of(list), real_from) {
+          return Err("unsafe carry list escapes source dir: " + list_name)
+        }
+      }
     }
     match files.each_line(list, fn(line : String) -> Result[Unit, String] {
       let f = match js_json::parse(line) {
@@ -1558,23 +1589,58 @@ fn carry_place_body(
       if !files.carried_place(root, path) {
         return Ok(())
       }
+      let safe_path = match files.safe_place(root, path) {
+        Ok(p) => p
+        Err(e) => return Err(e)
+      }
+      let rel = match files.under_of(root, safe_path) {
+        Some(r) => r
+        None => return Err("unsafe carry path outside root: " + safe_path)
+      }
+      let rel_parts = files.segments(rel)
+      let in_sessions = rel_parts.length() > 0 && rel_parts[0] == "sessions"
+      if in_sessions {
+        match session_room {
+          Some(sr) => {
+            if !files.within(safe_path, sr) {
+              return Err("unsafe carry path outside session room: " + safe_path)
+            }
+          }
+          None => return Err("unsafe carry path without session room: " + safe_path)
+        }
+      }
       let is_link = jval_has_key(f, "link")
       let hash = text_or(jval_get(f, "hash"), "")
       let size = num_of(jval_get(f, "size"))
       let mtime = num_of(jval_get(f, "mtimeMs"))
       let same = same_of(hash, size, mtime)
-      if !is_link && opt_str_is(p.known.get(path), same) {
+      if !is_link && !hash_ok(hash) {
+        return Err("invalid carry blob hash: " + hash)
+      }
+      if !is_link && opt_str_is(p.known.get(safe_path), same) {
         kept = kept + 1
         return Ok(())
       }
-      let there = files.lstat(path)
+      let there = files.lstat(safe_path)
       if is_link {
         let given_link = text_or(jval_get(f, "link"), "")
         let target = if files.absolute(given_link) { moved(files, given_link, was, data) } else { given_link }
+        let boundary = if in_sessions {
+          match session_room {
+            Some(sr) => sr
+            None => root
+          }
+        } else {
+          root
+        }
+        match files.safe_symlink_target(target, safe_path, boundary) {
+          Ok(()) => ()
+          Err(e) => return Err(e)
+        }
         match there {
           Some((kind, _, _, _)) => {
             if kind == "link" {
-              match files.read_link(path) {
+              match files.read_link(safe_path) {
                 Ok(cur) => {
                   if cur == target {
                     kept = kept + 1
@@ -1584,24 +1650,24 @@ fn carry_place_body(
                 Err(e) => return Err(e)
               }
             }
-            match p.away(path) {
+            match p.away(safe_path) {
               Ok(()) => ()
               Err(e) => return Err(e)
             }
           }
           None => ()
         }
-        match files.mkdir(files.dir_of(path)) {
+        match files.mkdir(files.dir_of(safe_path)) {
           Ok(()) => ()
           Err(e) => return Err(e)
         }
-        match files.call("fs.symlink", base_codec::json_obj([("target", base_codec::json_str(target)), ("path", base_codec::json_str(path))])) {
+        match files.call("fs.symlink", base_codec::json_obj([("target", base_codec::json_str(target)), ("path", base_codec::json_str(safe_path))])) {
           Ok(_) => ()
           Err(e) => return Err(e)
         }
         match there {
           None => {
-            match p.fresh(path) {
+            match p.fresh(safe_path) {
               Ok(()) => ()
               Err(e) => return Err(e)
             }
@@ -1618,13 +1684,13 @@ fn carry_place_body(
             let same_hash = if same_mtime {
               true
             } else {
-              match files.hash(path) {
+              match files.hash(safe_path) {
                 Ok(Some(h)) => h == hash
                 _ => false
               }
             }
             if same_hash {
-              match p.now(path, same) {
+              match p.now(safe_path, same) {
                 Ok(()) => ()
                 Err(e) => return Err(e)
               }
@@ -1635,12 +1701,15 @@ fn carry_place_body(
         }
         None => ()
       }
-      let blob = files.join([from, hash])
-      if !files.exists(blob) {
-        missing = missing + 1
-        return Ok(())
+      let blob = match files.safe_blob(resolved_from, hash) {
+        Ok(Some(b)) => b
+        Ok(None) => {
+          missing = missing + 1
+          return Ok(())
+        }
+        Err(e) => return Err(e)
       }
-      match files.mkdir(files.dir_of(path)) {
+      match files.mkdir(files.dir_of(safe_path)) {
         Ok(()) => ()
         Err(e) => return Err(e)
       }
@@ -1648,7 +1717,7 @@ fn carry_place_body(
         Ok(r) => r
         Err(e) => return Err(e)
       }
-      let tmp = path + "." + rand + ".carrying"
+      let tmp = safe_path + "." + rand + ".carrying"
       match put_file(files, blob, tmp) {
         Ok(()) => ()
         Err(e) => return Err(e)
@@ -1662,27 +1731,27 @@ fn carry_place_body(
       }
       match there {
         Some(_) => {
-          match p.away(path) {
+          match p.away(safe_path) {
             Ok(()) => ()
             Err(e) => return Err(e)
           }
         }
         None => ()
       }
-      match files.rename(tmp, path) {
+      match files.rename(tmp, safe_path) {
         Ok(()) => ()
         Err(e) => return Err(e)
       }
       match there {
         None => {
-          match p.fresh(path) {
+          match p.fresh(safe_path) {
             Ok(()) => ()
             Err(e) => return Err(e)
           }
         }
         Some(_) => ()
       }
-      match p.now(path, same) {
+      match p.now(safe_path, same) {
         Ok(()) => ()
         Err(e) => return Err(e)
       }

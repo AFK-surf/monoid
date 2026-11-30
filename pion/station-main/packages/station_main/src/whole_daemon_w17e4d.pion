@@ -2124,6 +2124,10 @@ fn w17e4d_handle_restore_item_bytes(
         Ok(p) => p
         Err(e) => { fail_copies_restore_job(ctx, st, e, "error"); return }
       }
+      if crypto::sha256_hex(plain) != h {
+        fail_copies_restore_job(ctx, st, "restored transcript file sha256 mismatch for " + h, "error")
+        return
+      }
       let dst = nodepath::join(ctx.sep, [job.stage_dir, "files", h])
       match station_whole::rep_write_binary_atomic(dst, plain) {
         Err(e) => { fail_copies_restore_job(ctx, st, e, "error"); return }

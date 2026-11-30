@@ -3,7 +3,7 @@
 // that keep this one's copies, the copies this station keeps of others handed over where they are not its to keep any
 // more, and a lost station's copy brought back into a new one (restore.ts). Nothing here reads stillfail.db; what it does
 // on this thread is a few messages per change and the files' bytes passed to the mesh as they are read.
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { mkdir, open, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -1816,12 +1816,26 @@ export class Copies {
       stream = (g, name) => place.read(ws, origin, g, name);
     }
     const save = async (path: string, g: string | null, name: string) => {
+      const hash = g === null ? createHash("sha256") : null;
       const f = await open(`${path}.part`, "w");
       try {
-        for await (const piece of await stream(g, name)) await f.write(piece);
+        for await (const piece of await stream(g, name)) {
+          if (hash !== null) hash.update(piece);
+          await f.write(piece);
+        }
         await f.sync();
-      } finally {
-        await f.close();
+      } catch (e) {
+        await f.close().catch(() => {});
+        await rm(`${path}.part`, { force: true }).catch(() => {});
+        throw e;
+      }
+      await f.close();
+      if (hash !== null) {
+        const actual = hash.digest("hex");
+        if (actual !== name) {
+          await rm(`${path}.part`, { force: true }).catch(() => {});
+          throw new Error(`restored file sha256 mismatch for ${name}: got ${actual}`);
+        }
       }
       await rename(`${path}.part`, path);
     };

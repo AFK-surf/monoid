@@ -90,7 +90,7 @@ int32_t sfc_open(const char *path, int32_t append) {
 #else
     return (int32_t)open(
         path,
-        O_WRONLY | O_CREAT | O_CLOEXEC | (append ? O_APPEND : O_TRUNC),
+        O_WRONLY | O_CREAT | O_CLOEXEC | O_NOFOLLOW | (append ? O_APPEND : O_TRUNC),
         0666);
 #endif
 }
@@ -178,7 +178,7 @@ int32_t sfc_nlink(const char *path) {
     return ok ? (int32_t)info.nNumberOfLinks : -1;
 #else
     struct stat st;
-    if (lstat(path, &st) != 0) {
+    if (lstat(path, &st) != 0 || !S_ISREG(st.st_mode)) {
         return -1;
     }
     return (int32_t)st.st_nlink;
@@ -238,8 +238,10 @@ int32_t sfc_denied(const char *path, int32_t dir) {
             return 0;
         }
     } else {
-        int fd = open(path, O_RDONLY | O_CLOEXEC);
+        int fd = open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOFOLLOW);
         if (fd >= 0) {
+            struct stat st;
+            (void)fstat(fd, &st);
             close(fd);
             return 0;
         }
@@ -559,8 +561,13 @@ int32_t sfc_file_fnv64(const char *path, uint64_t *out_hash) {
     }
     CloseHandle(fh);
 #else
-    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    int fd = open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOFOLLOW);
     if (fd < 0) {
+        return -1;
+    }
+    struct stat st;
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+        close(fd);
         return -1;
     }
     for (;;) {

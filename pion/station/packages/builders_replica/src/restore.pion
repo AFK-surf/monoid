@@ -249,6 +249,15 @@ fn restore_build_in_db(
   gen : String,
   head_dir : String,
 ) -> Result[(js_json::JValue, Int, Int), RestoreError] {
+  let head_files : Map[String, Bool] = Map::new()
+  match jval_get(head, "files") {
+    Some(js_json::JValue::Obj(fs)) => {
+      for i in 0..<fs.length() {
+        head_files.set(js_json::sanitize_str(fs[i].0), true)
+      }
+    }
+    _ => ()
+  }
   match d.exec("CREATE TABLE IF NOT EXISTS replica_restored (origin TEXT NOT NULL, gen TEXT NOT NULL, at INTEGER NOT NULL, rows TEXT NOT NULL, PRIMARY KEY (origin, gen))") {
     Ok(()) => ()
     Err(e) => return Err(RestoreError::Other(e.message))
@@ -534,10 +543,17 @@ fn restore_build_in_db(
             }
             match jval_get(rec, "file") {
               Some(f) => {
+                let h = text_or(Some(f), "")
+                if !hash_ok(h) {
+                  return Err("invalid file hash in restore batch: " + h)
+                }
+                if !map_has(head_files, h) {
+                  return Err("restore batch file hash not listed in head.files: " + h)
+                }
                 let path = text_or(jval_get(rec, "path"), "")
                 match tx_db.run(
                   "INSERT OR REPLACE INTO restore_files (path, hash) VALUES (?, ?)",
-                  [base_codec::json_str(moved(files, path, head_dir, data_dir)), jval_param(Some(f))],
+                  [base_codec::json_str(moved(files, path, head_dir, data_dir)), base_codec::json_str(h)],
                 ) {
                   Ok(_) => return Ok(())
                   Err(e) => return Err(e.message)
@@ -650,7 +666,7 @@ fn restore_build_in_db(
   }
   let named = named_files + named_tr
 
-  let place_res = place_restored_files(files, d, from_files, head_dir, data_dir, fn() -> Unit { placed = placed + 1 }, fn() -> Unit { missing = missing + 1 })
+  let place_res = place_restored_files(files, d, from_files, head_dir, data_dir, head_files, fn() -> Unit { placed = placed + 1 }, fn() -> Unit { missing = missing + 1 })
   match place_res {
     Ok(()) => ()
     Err(msg) => {
@@ -681,6 +697,7 @@ fn place_restored_files(
   from_files : String,
   head_dir : String,
   data_dir : String,
+  head_files : Map[String, Bool],
   inc_placed : () -> Unit,
   inc_missing : () -> Unit,
 ) -> Result[Unit, String] {
@@ -708,25 +725,52 @@ fn place_restored_files(
           if f_rows.length() == 0 {
             continue
           }
-          if files.exists(path) {
-            inc_placed()
-            continue
+          let safe_path = match files.safe_restore_attachment(data_dir, path) {
+            Ok(p) => p
+            Err(e) => return Err(e)
           }
-          let from = files.join([from_files, field_text(f_rows[0], "hash")])
-          if !files.exists(from) {
-            inc_missing()
-            continue
+          let hash = field_text(f_rows[0], "hash")
+          if !hash_ok(hash) || !map_has(head_files, hash) {
+            return Err("unsafe restored file hash: " + hash)
           }
-          match files.mkdir(files.dirname(path)) {
+          match files.lstat(safe_path) {
+            Some(("file", _, _, _)) => {
+              inc_placed()
+              continue
+            }
+            Some(_) => return Err("unsafe restored attachment destination is not a regular file: " + safe_path)
+            None => ()
+          }
+          let from = match files.safe_blob(from_files, hash) {
+            Ok(Some(b)) => b
+            Ok(None) => {
+              inc_missing()
+              continue
+            }
+            Err(e) => return Err(e)
+          }
+          match files.hash(from) {
+            Ok(Some(actual)) => {
+              if actual != hash {
+                return Err("restored file sha256 mismatch for " + hash)
+              }
+            }
+            Ok(None) => {
+              inc_missing()
+              continue
+            }
+            Err(e) => return Err(e)
+          }
+          match files.mkdir(files.dirname(safe_path)) {
             Ok(()) => ()
             Err(e) => return Err(e)
           }
-          let tmp = path + ".restoring"
+          let tmp = safe_path + ".restoring"
           match files.copy(from, tmp) {
             Ok(()) => ()
             Err(e) => return Err(e)
           }
-          match files.rename(tmp, path) {
+          match files.rename(tmp, safe_path) {
             Ok(()) => ()
             Err(e) => return Err(e)
           }
@@ -740,7 +784,7 @@ fn place_restored_files(
     }
   }
 
-  // Transcript files: remap path via carried_to, enforce whitelist, stream-decompress chunks into place.
+  // Transcript files: remap path via carried_to, enforce whitelist + symlink-free boundary, verify chunk hashes.
   let mut after_path = ""
   while true {
     let tr_rows = match d.all(
@@ -762,9 +806,17 @@ fn place_restored_files(
       if !files.is_transcript_path(data_dir, dest) {
         continue
       }
-      if files.exists(dest) {
-        inc_placed()
-        continue
+      let safe_dest = match files.safe_place(data_dir, dest) {
+        Ok(p) => p
+        Err(e) => return Err(e)
+      }
+      match files.lstat(safe_dest) {
+        Some(("file", _, _, _)) => {
+          inc_placed()
+          continue
+        }
+        Some(_) => return Err("unsafe restored transcript destination is not a regular file: " + safe_dest)
+        None => ()
       }
       let chunks_parsed = match js_json::parse(field_text(row, "chunks_json")) {
         Ok(v) => v
@@ -774,21 +826,37 @@ fn place_restored_files(
       let mut all_present = true
       for ci in 0..<chunks.length() {
         let ch = chunks[ci]
-        if !hash_ok(ch) || !files.exists(files.join([from_files, ch])) {
-          all_present = false
-          break
+        let ch_path = match files.safe_blob(from_files, ch) {
+          Ok(Some(b)) => b
+          Ok(None) => {
+            all_present = false
+            break
+          }
+          Err(e) => return Err(e)
+        }
+        match files.hash(ch_path) {
+          Ok(Some(actual)) => {
+            if actual != ch {
+              return Err("restored transcript chunk sha256 mismatch for " + ch)
+            }
+          }
+          Ok(None) => {
+            all_present = false
+            break
+          }
+          Err(e) => return Err(e)
         }
       }
       if !all_present {
         inc_missing()
         continue
       }
-      match files.mkdir(files.dirname(dest)) {
+      match files.mkdir(files.dirname(safe_dest)) {
         Ok(()) => ()
         Err(e) => return Err(e)
       }
-      let tmp = dest + ".restoring"
-      match place_one_transcript(files, from_files, chunks, tmp, dest, field_num(row, "mode").to_int()) {
+      let tmp = safe_dest + ".restoring"
+      match place_one_transcript(files, from_files, chunks, tmp, safe_dest, field_num(row, "mode").to_int()) {
         Ok(()) => inc_placed()
         Err(e) => {
           let _ = files.remove(tmp)

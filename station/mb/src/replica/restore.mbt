@@ -152,6 +152,12 @@ async fn build(host : @host.Host, files : Files, db_path : String, dir : String,
   let origin = text_of(get(head, "origin")).unwrap_or("")
   let gen = text_of(get(head, "gen")).unwrap_or("")
   let head_dir = text_of(get(head, "dataDir")).unwrap_or("")
+  let head_files : Set[String] = Set([])
+  if get(head, "files") is Some(Obj(fs)) {
+    for e in fs {
+      head_files.add(@jsjson.sanitize_str(e.0))
+    }
+  }
   let d = @sql.Db::attach(host, db_path, wait=30000)
   let mut rows : JValue = Obj([])
   let body = async fn() {
@@ -273,8 +279,15 @@ async fn build(host : @host.Host, files : Files, db_path : String, dir : String,
                   }
                 }
               } else if get(rec, "file") is Some(f) {
+                let h = text_of(Some(f)).unwrap_or("")
+                if !hash_ok(h) {
+                  fail("invalid file hash in restore batch: \{h}")
+                }
+                if !head_files.contains(h) {
+                  fail("restore batch file hash not listed in head.files: \{h}")
+                }
                 let path = text_of(get(rec, "path")).unwrap_or("")
-                ignore(d.run("INSERT OR REPLACE INTO restore_files (path, hash) VALUES (?, ?)", [s(moved(files, path, head_dir, data_dir)), param(Some(f))]))
+                ignore(d.run("INSERT OR REPLACE INTO restore_files (path, hash) VALUES (?, ?)", [s(moved(files, path, head_dir, data_dir)), s(h)]))
               } else if get(rec, "tr") is Some(tr_path) {
                 let path = text_of(Some(tr_path)).unwrap_or("")
                 let room = param(get(rec, "room"))
@@ -362,18 +375,36 @@ async fn build(host : @host.Host, files : Files, db_path : String, dir : String,
           for p in page_rows {
             for path in attached_paths(row_of(p)) {
               guard d.all("SELECT hash FROM replica_restore_files WHERE path = ?", [s(path)]) is [f, ..] else { continue }
-              if files.exists(path) {
-                placed += 1
-                continue
+              let safe_path = files.safe_restore_attachment(data_dir, path)
+              let hash = field_text(f, "hash")
+              if !hash_ok(hash) || !head_files.contains(hash) {
+                fail("unsafe restored file hash: \{hash}")
               }
-              let from = files.join([from_files, field_text(f, "hash")])
-              if !files.exists(from) {
-                missing += 1
-                continue
+              match files.lstat(safe_path) {
+                Some(("file", _, _, _)) => {
+                  placed += 1
+                  continue
+                }
+                Some(_) => fail("unsafe restored attachment destination is not a regular file: \{safe_path}")
+                None => ()
               }
-              files.mkdir(files.dirname(path))
-              files.copy(from, "\{path}.restoring")
-              files.rename("\{path}.restoring", path)
+              let from = match files.safe_blob(from_files, hash) {
+                Some(b) => b
+                None => {
+                  missing += 1
+                  continue
+                }
+              }
+              match files.hash(from) {
+                Some(actual) => if actual != hash { fail("restored file sha256 mismatch for \{hash}") }
+                None => {
+                  missing += 1
+                  continue
+                }
+              }
+              files.mkdir(files.dirname(safe_path))
+              files.copy(from, "\{safe_path}.restoring")
+              files.rename("\{safe_path}.restoring", safe_path)
               placed += 1
             }
           }
@@ -398,24 +429,39 @@ async fn build(host : @host.Host, files : Files, db_path : String, dir : String,
           if !files.is_transcript_path(data_dir, dest) {
             continue
           }
-          if files.exists(dest) {
-            placed += 1
-            continue
+          let safe_dest = files.safe_place(data_dir, dest)
+          match files.lstat(safe_dest) {
+            Some(("file", _, _, _)) => {
+              placed += 1
+              continue
+            }
+            Some(_) => fail("unsafe restored transcript destination is not a regular file: \{safe_dest}")
+            None => ()
           }
           let chunks = strings_of(Some(@jsjson.parse(field_text(row, "chunks_json")) catch { _ => Arr([]) }))
           let mut all_present = true
           for ch in chunks {
-            if !hash_ok(ch) || !files.exists(files.join([from_files, ch])) {
-              all_present = false
-              break
+            let ch_path = match files.safe_blob(from_files, ch) {
+              Some(b) => b
+              None => {
+                all_present = false
+                break
+              }
+            }
+            match files.hash(ch_path) {
+              Some(actual) => if actual != ch { fail("restored transcript chunk sha256 mismatch for \{ch}") }
+              None => {
+                all_present = false
+                break
+              }
             }
           }
           if !all_present {
             missing += 1
             continue
           }
-          files.mkdir(files.dirname(dest))
-          let tmp = "\{dest}.restoring"
+          files.mkdir(files.dirname(safe_dest))
+          let tmp = "\{safe_dest}.restoring"
           let mut offset = 0.0
           try {
             if chunks.length() == 0 {
@@ -433,7 +479,7 @@ async fn build(host : @host.Host, files : Files, db_path : String, dir : String,
             let raw_mode = field_num(row, "mode").to_int()
             let safe_mode = if raw_mode > 0 { (raw_mode & 0o644) | 0o600 } else { 0o644 }
             ignore(files.call("fs.chmod", { "path": Json::string(tmp), "mode": Json::number(safe_mode.to_double()) }))
-            files.rename(tmp, dest)
+            files.rename(tmp, safe_dest)
             placed += 1
           } catch {
             e => {

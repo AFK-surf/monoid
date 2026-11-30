@@ -2263,8 +2263,9 @@ fn Exporter::session_ws(
 }
 
 fn Exporter::hashed(self : Exporter, path : String) -> Result[Option[(String, Double)], String] {
-  if !opt_str_is(self.files.kind(path), "file") {
-    return Ok(None)
+  match self.files.lstat(path) {
+    Some(("file", _, _, _)) => ()
+    _ => return Ok(None)
   }
   let (size, mtime) = match self.files.meta(path) {
     Some(pair) => pair

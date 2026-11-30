@@ -1134,6 +1134,193 @@ pub fn Files::carried_place(self : Files, data : String, path : String) -> Bool 
   parts.length() > 1 && (parts[0] == "sessions" || str_has_prefix(parts[0], "transcripts") || cli_kept(parts))
 }
 
+pub fn has_nul(s : String) -> Bool {
+  let b = s.to_bytes()
+  for i in 0..<b.length() {
+    if (b[i].to_int() & 0xFF) == 0 {
+      return true
+    }
+  }
+  false
+}
+
+pub fn valid_single_filename(name : String) -> Bool {
+  if name == "" || name == "." || name == ".." {
+    return false
+  }
+  let b = name.to_bytes()
+  for i in 0..<b.length() {
+    let c = b[i].to_int() & 0xFF
+    if c == 0 || c == 47 || c == 92 {
+      return false
+    }
+  }
+  true
+}
+
+/// Shared security primitive: verify `path` is strictly under `root`, has no empty/`.`/`..`/NUL
+/// segments, has no symlink among any existing intermediate directory under `root`, and its
+/// canonical parent directory (`realpath`) remains within `realpath(root)`.
+pub fn Files::safe_place(self : Files, root : String, path : String) -> Result[String, String] {
+  if has_nul(root) || has_nul(path) {
+    return Err("unsafe path containing NUL byte")
+  }
+  let resolved_root = self.resolve(root)
+  let resolved_path = self.resolve(path)
+  let rel = match self.under_of(resolved_root, resolved_path) {
+    Some(r) => if r != "" { r } else { return Err("unsafe path outside root: " + resolved_path) }
+    None => return Err("unsafe path outside root: " + resolved_path)
+  }
+  let parts = self.segments(rel)
+  if parts.length() == 0 {
+    return Err("unsafe empty relative path")
+  }
+  for i in 0..<parts.length() {
+    let seg = parts[i]
+    if seg == "" || seg == "." || seg == ".." {
+      return Err("unsafe path segment in: " + resolved_path)
+    }
+  }
+  let mut cur = resolved_root
+  let parent_count = parts.length() - 1
+  for i in 0..<parent_count {
+    cur = self.join([cur, parts[i]])
+    match self.lstat(cur) {
+      Some((kind, _, _, _)) => {
+        if kind == "link" {
+          return Err("unsafe path: intermediate directory is a symlink: " + cur)
+        }
+        if kind != "dir" {
+          return Err("unsafe path: intermediate component is not a directory: " + cur)
+        }
+      }
+      None => break
+    }
+  }
+  let real_root = self.real_of(resolved_root)
+  let real_parent = self.real_of(self.dir_of(resolved_path))
+  if !self.within(real_parent, real_root) {
+    return Err("unsafe path: resolved parent escapes root: " + resolved_path)
+  }
+  Ok(resolved_path)
+}
+
+/// Verify a restored attachment destination is strictly under `<data_dir>/sessions/...`,
+/// symlink-free in every parent component, and not a symlink itself.
+pub fn Files::safe_restore_attachment(self : Files, data_dir : String, path : String) -> Result[String, String] {
+  let resolved = match self.safe_place(data_dir, path) {
+    Ok(p) => p
+    Err(e) => return Err(e)
+  }
+  let resolved_root = self.resolve(data_dir)
+  let rel = match self.under_of(resolved_root, resolved) {
+    Some(r) => r
+    None => return Err("unsafe restored attachment path outside data dir: " + resolved)
+  }
+  let parts = self.segments(rel)
+  if parts.length() < 3 || parts[0] != "sessions" {
+    return Err("unsafe restored attachment path outside sessions/: " + resolved)
+  }
+  match self.lstat(resolved) {
+    Some((kind, _, _, _)) => {
+      if kind == "link" {
+        return Err("unsafe restored attachment destination is a symlink: " + resolved)
+      }
+      if kind != "file" {
+        return Err("unsafe restored attachment destination is not a regular file: " + resolved)
+      }
+    }
+    None => ()
+  }
+  Ok(resolved)
+}
+
+/// Validate content-addressed blob `<from_dir>/<hash>`: `hash_ok(hash)`, regular file (no symlink),
+/// and canonical path locked inside `from_dir`. Returns `Ok(None)` if missing.
+pub fn Files::safe_blob(self : Files, from_dir : String, hash : String) -> Result[Option[String], String] {
+  if !hash_ok(hash) {
+    return Err("invalid blob hash: " + hash)
+  }
+  let resolved_from = self.resolve(from_dir)
+  let blob = self.join([resolved_from, hash])
+  match self.lstat(blob) {
+    None => Ok(None)
+    Some((kind, _, _, _)) => {
+      if kind != "file" {
+        return Err("unsafe blob is not a regular file: " + hash)
+      }
+      let real_from = self.real_of(resolved_from)
+      let real_blob = self.real_of(blob)
+      if !self.within(real_blob, real_from) {
+        return Err("unsafe blob escapes source dir: " + hash)
+      }
+      Ok(Some(blob))
+    }
+  }
+}
+
+/// Validate a symlink target placed at `link_path`: must be non-empty, NUL-free, and resolve
+/// within `boundary` both lexically and via `real_of`.
+pub fn Files::safe_symlink_target(
+  self : Files,
+  target : String,
+  link_path : String,
+  boundary : String,
+) -> Result[Unit, String] {
+  if target == "" || has_nul(target) {
+    return Err("unsafe empty or NUL symlink target")
+  }
+  let resolved_boundary = self.resolve(boundary)
+  let resolved_target = if self.absolute(target) {
+    self.resolve(target)
+  } else {
+    self.resolve(self.join([self.dir_of(link_path), target]))
+  }
+  if !self.within(resolved_target, resolved_boundary) {
+    return Err("unsafe symlink target escapes room boundary: " + target)
+  }
+  let real_boundary = self.real_of(resolved_boundary)
+  let real_target = self.real_of(resolved_target)
+  if !self.within(real_target, real_boundary) {
+    return Err("unsafe symlink target resolves outside room boundary: " + target)
+  }
+  Ok(())
+}
+
+/// Derive a carry session's allowed room directory under `<root>/sessions/...` from `s.room` / `s.workspace`.
+pub fn Files::session_room_from_meta(
+  self : Files,
+  root : String,
+  was : String,
+  data : String,
+  raw_room : String,
+  raw_workspace : String,
+) -> Option[String] {
+  let sessions_root = self.join([root, "sessions"])
+  if raw_room != "" {
+    let r = self.resolve(moved(self, raw_room, was, data))
+    match self.under_of(sessions_root, r) {
+      Some(rel) => if rel != "" { return Some(r) }
+      None => ()
+    }
+  }
+  if raw_workspace != "" {
+    let w = self.resolve(moved(self, raw_workspace, was, data))
+    match self.under_of(sessions_root, w) {
+      Some(rel) => {
+        let parts = self.segments(rel)
+        if parts.length() >= 2 && parts[0] != "" && parts[1] != "" {
+          return Some(self.join([sessions_root, parts[0], parts[1]]))
+        } else if parts.length() == 1 && parts[0] != "" {
+          return Some(self.join([sessions_root, parts[0]]))
+        }
+      }
+      None => ()
+    }
+  }
+  None
+}
+
 pub fn Files::is_transcript_path(self : Files, data : String, path : String) -> Bool {
   let rel = match self.under_of(data, path) {
     Some(r) => if r != "" { r } else { return false }
