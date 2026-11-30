@@ -1019,24 +1019,21 @@ fn vault_pass_card_node(parent : @view.View, body : (@view.View) -> Unit) -> Uni
 /// Liquid Glass slab (no second background tint), keeping concentric bottom-corner padding
 /// (`card_foot_in(button_height())`) and exact 24.0pt left-rail text alignment.
 fn vault_pass_tray_node(parent : @view.View, body : (@view.View) -> Unit) -> Unit {
-  parent.box(fn(dock) {
-    dock.width_share(Is(1.0)).gap(Is(0.0)) |> ignore
-    dock.box(fn(sep) {
-      sep.width_share(Is(1.0)).height(Is(Some(0.5))).ground(By(fn() { @sf.alpha(@sf.theme().p.text, 0.10) })) |> ignore
-    })
+  parent.width_share(Is(1.0)).gap(Is(0.0)) |> ignore
+  parent.box(fn(sep) {
+    sep.width_share(Is(1.0)).height(Is(Some(0.5))).ground(By(fn() { @sf.alpha(@sf.theme().p.text, 0.10) })) |> ignore
+  })
+  |> ignore
+  parent.box(fn(tray) {
+    tray
+    .width_share(Is(1.0))
+    .padding(By(fn() {
+      let p = @sf.card_foot_in(@sf.button_height())
+      (p, 10.0, p, p)
+    }))
+    .gap(Is(10.0))
     |> ignore
-    dock.box(fn(tray) {
-      tray
-      .width_share(Is(1.0))
-      .padding(By(fn() {
-        let p = @sf.card_foot_in(@sf.button_height())
-        (p, 10.0, p, p)
-      }))
-      .gap(Is(10.0))
-      |> ignore
-      body(tray)
-    })
-    |> ignore
+    body(tray)
   })
   |> ignore
 }

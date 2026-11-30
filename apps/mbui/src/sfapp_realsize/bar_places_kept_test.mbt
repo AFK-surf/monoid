@@ -323,6 +323,9 @@ test "bar places kept: on 大屏 rail switch parks Place(profiles) with zero reb
   let (chat_a11y, chat_tabs, _) = kept_reachable(t, 8)
   assert_false(chat_a11y.is_empty(), msg="chat a11y populated")
   assert_false(chat_tabs.iter().any(fn(l) { l.contains("添加账号") }), msg="no shelved profiles focus on chat")
+  // Dismiss any focus-triggered tooltip opened by kept_reachable before measuring the parked switch.
+  t.key(@ui.key_escape)
+  t.run_for(@sfapptest.kept_switch_over_ms)
   // 3. Second switch back to Place("profiles") (kept=true): reuses exact entry serial with zero rebuilds/drops
   t.tree_frames_from_now()
   @ui.view_tree().unwrap().event(t.time(), fn() { @sfbase.go_place("profiles", kept=true) |> ignore })
