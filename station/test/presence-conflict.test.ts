@@ -158,3 +158,40 @@ test("a station's own sockets replaced, or ones that held, are no conflict", () 
   assert.equal(r.conflict, false);
   assert.deepEqual(told, [true, false]);
 });
+
+test("changing cloud.state.origin disconnects the old presence socket and reconnects immediately to the new origin", async (t) => {
+  const fakeA = new FakeControlPlane({ provider: "stillfail" });
+  const fakeB = new FakeControlPlane({ provider: "stillfail" });
+  const originA = await fakeA.start();
+  const originB = await fakeB.start();
+  const data = mkdtempSync(join(tmpdir(), "presence-origin-switch-"));
+  const quiet = console.log;
+  console.log = () => {};
+  try {
+    await enroll(data, originA, "tok", "stillfail");
+  } finally {
+    console.log = quiet;
+  }
+  const state = new Cloud(data);
+  const key = loadKey(data);
+  const up = Effect.runSync(SubscriptionRef.make(true));
+  const { spec } = makeControlPlane({ state, changes: Stream.never, key, up });
+  const every = (_ms: number, _f: () => void) => () => {};
+  const time = testClock();
+  const fiber = Effect.runFork(presenceTs.presence({ cloud: { state, changes: Stream.never }, key, up, spec, every }).pipe(Effect.provideService(Clock.Clock, time.clock)));
+  t.after(async () => {
+    await Effect.runPromise(Fiber.interrupt(fiber));
+    await time.close();
+    state.close();
+    await fakeA.close();
+    await fakeB.close();
+    rmSync(data, { recursive: true, force: true });
+  });
+
+  await until(() => fakeA.sockets.length === 1);
+  assert.equal(fakeB.sockets.length, 0);
+  // Switching origin must reconnect to fakeB immediately (no TestClock adjust needed).
+  state.update((s) => { s.origin = originB; });
+  await until(() => fakeB.sockets.length === 1);
+  assert.equal(fakeA.sockets.length, 1);
+});

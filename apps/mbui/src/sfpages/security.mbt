@@ -48,6 +48,9 @@ pub fn security_node(
         Some(_) if flag(l, "locked") => {
           let me = field(l, "me")
           out.push("on")
+          if text(l, "legacyOrigin") != "" {
+            out.push("switch-monoid")
+          }
           // not confirmed yet, or in the lock without signing (let in before it kept a key): asked for here too; let in
           // by its person's own lock that does not say its signer, verified once in its place (`confirmText`); a web
           // page nobody can approve here says so in its place (`needsAppText`); made its person's only trusted device
@@ -111,6 +114,7 @@ pub fn security_node(
         "off" => lock_off_node(b, core, ws, lock)
         "signing" => signing_node(b)
         "on" => lock_on_node(b, lock)
+        "switch-monoid" => switch_monoid_node(b, core, ws, here, lock)
         "pair" => pair_node(b, core, ws, lock)
         "confirm-signer" => confirm_signer_node(b, core, ws, lock)
         "needs-app" => needs_app_node(b, lock)
@@ -1035,6 +1039,72 @@ fn sec_station_lead(guarded : () -> Bool, emoji : () -> String, icon : () -> Str
     })
     |> ignore
   })
+}
+
+///|
+/// Strip scheme and trailing slash from an origin URL for concise display (`https://app.still.fail` -> `app.still.fail`).
+fn host_of_origin(origin : String) -> String {
+  let no_scheme = if origin.has_prefix("https://") {
+    origin.unsafe_substring(start=8, end=origin.length())
+  } else if origin.has_prefix("http://") {
+    origin.unsafe_substring(start=7, end=origin.length())
+  } else {
+    origin
+  }
+  no_scheme.trim_end(chars="/").to_owned()
+}
+
+///|
+/// Switch a workspace's active safe mode from a legacy still.fail origin to monoid (`lock.switchToMonoid`),
+/// shown only to the root owner when `legacyOrigin` is set.
+fn switch_monoid_node(parent : @view.View, core : Core, ws : () -> String, here : () -> Here, lock : () -> Json?) -> Unit {
+  let busy = fn() { is_doing(core, ["lock.switchToMonoid"], [("workspace", ws())]) }
+  let label = fn() { @sf.t("web-pages.security.switchMonoidAction") }
+  @sf.page_card_node(parent, fn(k) {
+    @sf.words_node(k, fn() { @sf.t("web-pages.security.switchMonoidTitle") }, fn() { sec_state_lines }) |> ignore
+    @sf.words_node(
+      k,
+      fn() { @sf.t("web-pages.security.switchMonoidLead", args=[("origin", host_of_origin(text(lock(), "legacyOrigin")))]) },
+      fn() { sec_said },
+    )
+    |> ignore
+    k.box(fn(a) {
+      @sf.style_node(a, fn() { sec_actions.then(@sf.foot_reach(@sf.button_height())) })
+      @sf.button_node(
+        a,
+        label,
+        fn() {
+          let origin = @signals.untracked(fn() { host_of_origin(text(lock(), "legacyOrigin")) })
+          let ws_id = @signals.untracked(ws)
+          let ws_name = @signals.untracked(here).name
+          switch_monoid_dialog(core, ws_id, ws_name, origin)
+        },
+        tone=Primary,
+        busy~,
+        card_words=true,
+      )
+      |> ignore
+    })
+    |> ignore
+  })
+}
+
+///|
+/// Confirmation dialog for switching a workspace's safe mode to monoid (iOS 27 fixed short title + body facts card).
+pub fn switch_monoid_dialog(core : Core, ws : String, ws_name : String, from_origin : String) -> Unit {
+  @sf.confirm(
+    @sf.t("web-pages.security.switchMonoidTitle"),
+    @sf.t("web-pages.security.switchMonoidConfirmBody"),
+    @sf.t("web-pages.security.switchMonoidAction"),
+    facts=[
+      (@sf.t("common.confirmFact.workspace"), ws_name),
+      (@sf.t("common.confirmFact.fromOrigin"), from_origin),
+      (@sf.t("common.confirmFact.toOrigin"), "app.monoid.build"),
+    ],
+    fn() {
+      lock_call(core, ws, "switchToMonoid", @sf.t("web-pages.security.switchMonoidAction"), [], done=@sf.t("web-pages.security.switchMonoidDone"))
+    },
+  )
 }
 
 ///|

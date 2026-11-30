@@ -1829,6 +1829,7 @@ fn dispatch_connects_and_workspaces_op(
 fn dispatch_restart_op(
   op : String,
   req : station_api::ApiRequest,
+  body : base_codec::Json,
   hooks : WholeApiRuntimeHooks,
 ) -> Option[Result[base_codec::Json, station_api::ApiError]] {
   let ops_lang = api_lang_to_ops(req.lang)
@@ -1839,6 +1840,28 @@ fn dispatch_restart_op(
     match hooks.on_restart {
       Some(f) => match f() {
         Ok(_) => return Some(Ok(base_codec::json_obj([("restarting", base_codec::json_bool(true))])))
+        Err(e) => return Some(Err(e))
+      }
+      None => return Some(Err(err_not_implemented(op)))
+    }
+  }
+  if op == "network.station.cloud_origin" {
+    if !req.viewer.manages_station() {
+      return Some(Err(station_api::ApiError::new(403, station_ops::tr(ops_lang, "station.cloudOrigin.managersOnly"))))
+    }
+    let target = match json_field_str(body, "origin") {
+      Some(v) => v
+      None => return Some(Err(station_api::ApiError::new(400, "origin: expected https://app.monoid.build")))
+    }
+    if target != "https://app.monoid.build" {
+      return Some(Err(station_api::ApiError::new(400, "origin: expected https://app.monoid.build")))
+    }
+    match hooks.on_cloud_origin {
+      Some(f) => match f(target, ops_lang) {
+        Ok(v) => {
+          hooks_notify_overview(hooks, "station.cloud_origin")
+          return Some(Ok(v))
+        }
         Err(e) => return Some(Err(e))
       }
       None => return Some(Err(err_not_implemented(op)))
@@ -3213,7 +3236,7 @@ pub fn dispatch_admin_ops(
     Some(r) => return Some(r)
     None => ()
   }
-  match dispatch_restart_op(op, req, hooks) {
+  match dispatch_restart_op(op, req, body, hooks) {
     Some(r) => return Some(r)
     None => ()
   }

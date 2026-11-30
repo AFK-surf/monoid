@@ -4474,6 +4474,11 @@ export class Views implements Owner {
       if (row) return item;
       const serving = overview !== undefined ? servingIn(overview, scope, s.joined === true) : overview;
       item.link = this.link(s.address);
+      // Legacy still.fail control plane origin eligible to switch to monoid (`station.switchToMonoid`), detail view only.
+      const meshOrigin = str(get(get(overview, "mesh"), "origin"))?.replace(/\/+$/, "") ?? null;
+      if (meshOrigin === "https://app.still.fail" || meshOrigin === "https://app.youdid.wtf" || meshOrigin === "https://ember.3720.org") {
+        item.legacyOrigin = meshOrigin;
+      }
       // What this workspace's chats run on: the profiles open to it.
       item.runtimes = runtimes(serving);
       Object.assign(item, stationProfileSummary(shown, s, byId));

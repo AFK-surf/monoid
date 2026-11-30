@@ -129,7 +129,7 @@ export const presence = ({ cloud, key, up, spec, said, every = wall.every }: Pre
     const started = yield* Clock.currentTimeMillis;
     const plane = spec();
     // The socket, until it ends or the station stops answering (then it is closed: offline at the cloud).
-    const notAnswering = { why: `station not answering; went offline at ${plane.name}`, code: null, held: false };
+    const notAnswering = { why: `station not answering; went offline at ${plane.name}`, code: null, held: false, reconnectNow: false };
     const ended = yield* Effect.result(Effect.raceFirst(connect(s, key, plane, said, every, replaced, writePresence), Effect.as(until(false), notAnswering)));
     lapse(s);
     if (ended._tag === "Success") replaced.ended(ended.success.code, ended.success.held);
@@ -138,6 +138,10 @@ export const presence = ({ cloud, key, up, spec, said, every = wall.every }: Pre
     if (ended._tag === "Success") {
       // (each replaced socket said once a conflict is known: replaced.ended said it)
       if (!replaced.conflict) log.info("presence", why);
+      if (ended.success.reconnectNow) {
+        backoff = 1000;
+        continue;
+      }
     } else log.warn("presence", `no presence socket to ${plane.name}`, { error: why });
     // A socket that held a while starts over quickly; failing again and again backs off to a minute; another station
     // on this key waits the minute at once.
@@ -183,13 +187,15 @@ function cloudSaid(event: unknown, said?: (event: CloudSaid) => void): boolean {
 /// One socket, signed at connect like enrollment: succeeds with why it ended when the cloud closes it (its code, and
 /// whether it held a heartbeat first), fails when it can't be had or breaks; closed when interrupted.
 const connect = (s: CloudState, key: StationKey, plane: ProviderSpec, said: ((event: CloudSaid) => void) | undefined, every: (ms: number, f: () => void) => () => void, replaced: Replaced, writePresence: ReturnType<typeof presenceWriter>) =>
-  Effect.callback<{ why: string; code: number | null; held: boolean }, Error>((resume) => {
+  Effect.callback<{ why: string; code: number | null; held: boolean; reconnectNow?: boolean }, Error>((resume) => {
     let created: WebSocket | undefined;
     let ping: (() => void) | undefined;
     let unlisten = () => {};
     let unlistenWays = () => {};
     try {
       const state = s.state!;
+      const connectedOrigin = state.origin;
+      let originChanged = false;
       const ts = nowSecs();
       // New clouds read the canonical proof; old clouds their original one.
       const headers = signedHeaders(plane.connectPrefixes, state.station, ts, (prefix) => key.sign(`${prefix}-station-connect-v1:${state.origin}:${state.station}:${ts}`), { version: version() });
@@ -205,6 +211,12 @@ const connect = (s: CloudState, key: StationKey, plane: ProviderSpec, said: ((ev
       const tellWays = plane.provider === "stillfail" ? waysTeller(s, waysOf(s), send, open) : () => {};
       tell();
       unlisten = s.listen(() => {
+        if (s.state?.origin !== connectedOrigin) {
+          originChanged = true;
+          if (regional || socket.readyState !== WebSocket.OPEN) socket.terminate();
+          else socket.close();
+          return;
+        }
         replaySkippedRigFrame(s, (frame) => open() && send(frame));
         tell();
         tellWays();
@@ -267,6 +279,10 @@ const connect = (s: CloudState, key: StationKey, plane: ProviderSpec, said: ((ev
         ping?.();
         unlisten();
         unlistenWays();
+        if (originChanged) {
+          resume(Effect.succeed({ why: "cloud origin changed", code: null, held: true, reconnectNow: true }));
+          return;
+        }
         if (code === CLOSE_REMOVED) removed(s, CLOSE_REMOVED);
         // With its code and reason: replaced by another socket of this station's (4000), silent (4008), the cloud restarting (1001, 1012)…
         const why = reason.length > 0 ? `${code} ${reason.toString("utf8")}` : String(code);

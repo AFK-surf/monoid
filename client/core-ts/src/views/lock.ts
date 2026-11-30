@@ -3042,10 +3042,17 @@ export function lockView(inner: Inner, ws: string): J {
         const d = f.devices.get(a.id) ?? (on === undefined ? undefined : { id: a.id, sub, kind: "app", label: on.label });
         const v = d === undefined ? null : device(d);
         const { group } = prefs.deviceParts(v?.label ?? "");
+        const ownerPerson = d !== undefined && d.sub !== sub ? people.get(d.sub) : undefined;
+        const ownerLock = d !== undefined && d.sub !== sub ? f.members.get(d.sub) : undefined;
+        const ownerText = d !== undefined && d.sub !== sub
+          ? (str(get(ownerPerson, "name")) || ownerLock?.email || str(get(ownerPerson, "email")) || null)
+          : null;
         return {
           id: a.id, showing: a.showing === true,
           kind: group !== null && /^(android|ios) /.test(group) ? "phone" : "computer",
           nameText: v?.nameText ?? t("web-pages.security.appDevice"),
+          ...(v?.appText ? { appText: v.appText } : {}),
+          ...(ownerText ? { ownerText } : {}),
           lastSeen: v?.lastSeen ?? null,
         };
       })
@@ -3066,6 +3073,9 @@ export function lockView(inner: Inner, ws: string): J {
   const root = movedHere(inner, ws) && role === "owner" && force.said !== "waiting" ? rootOf(inner, ws) : null;
   const rootText = root !== null && root.sub !== sub ? t("core-misc.lock.rootOnlyPage", { name: root.name }) : null;
   const onAgain = root !== null && root.sub === sub && force.said === "off" && !reopened;
+  const legacyOrigin = locked && root !== null && root.sub === sub && signs && force.said === "on"
+    ? legacyLockOrigin(force.settings?.origins)
+    : null;
   return {
     available: true,
     locked,
@@ -3116,6 +3126,7 @@ export function lockView(inner: Inner, ws: string): J {
     // it is off, the button that turns it on again (`lock.open`).
     ...(rootText !== null ? { rootText } : {}),
     ...(onAgain ? { onAgainText: t("core-misc.lock.reason.enable") } : {}),
+    ...(legacyOrigin !== null ? { legacyOrigin } : {}),
   };
 }
 
@@ -3437,6 +3448,10 @@ function run(inner: Inner, c: Of, ctx: SpanContext | null): Effect.Effect<unknow
         result = yield* lock.append("disable", {});
         break;
       }
+      case "switchToMonoid":
+        if (!movedHere(inner, c.workspace)) return yield* Effect.fail(new CoreError("forbidden", t("core-misc.lock.notAllowed")));
+        result = yield* switchToMonoidMoved(inner, sub, c.workspace);
+        break;
       // The chain handed over to its people's own logs: where chains are handed over by themselves (`handsOver`; it moves
       // by itself, `movedBySelf`, asking nobody, so the page offers no button for it), or the host is one made for tests;
       // else as no such call is answered.
@@ -4291,6 +4306,28 @@ function webMoved(inner: Inner, sub: string, ws: string, id: string, kind: "web"
   });
 }
 
+const MONOID_ORIGIN = "https://app.monoid.build";
+const MONOID_RP_ID = "app.monoid.build";
+const PUBLIC_ORIGINS: Record<string, string> = {
+  "https://app.still.fail": "https://app.still.fail",
+  "https://app.youdid.wtf": "https://app.still.fail",
+  "https://ember.3720.org": "https://app.still.fail",
+  "https://app.monoid.build": MONOID_ORIGIN,
+  "https://app.monoid.zone": MONOID_ORIGIN,
+};
+
+/// Returns the first public origin pinned by a workspace's safe mode if it is still a legacy still.fail origin
+/// (matching `station/src/sessions/page.ts` `pageOrigin`), or null once monoid / another cloud is first.
+function legacyLockOrigin(origins: readonly string[] | undefined): string | null {
+  if (!origins) return null;
+  for (const raw of origins) {
+    const norm = raw.replace(/\/+$/, "");
+    const mapped = PUBLIC_ORIGINS[norm];
+    if (mapped !== undefined) return mapped === "https://app.still.fail" ? norm : null;
+  }
+  return null;
+}
+
 /// A moved workspace turned off (`off`) or on again (`open`, with the settings in force and the root's person's email),
 /// by the root's person alone (`offAllowed`, either way: another owner's `open` on their own log would count for
 /// nothing, and was signed there all the same).
@@ -4303,6 +4340,28 @@ function onOffMoved(inner: Inner, sub: string, ws: string, on: boolean): Effect.
     const email = force.f.members.get(sub)?.email;
     if (st === undefined || email === undefined) return Effect.fail(new CoreError("forbidden", t("core-misc.lock.notAllowed")));
     return sayMoved(inner, sub, ws, [{ kind: "open", origins: st.origins, rp_id: st.rp_id, cloud_keys: st.cloud_keys, email }], { act: "enable", name }, t("core-misc.lock.reason.enable"));
+  });
+}
+
+/// Update an upgraded workspace's active safe-mode origin/rp_id from a legacy still.fail origin to monoid
+/// (`https://app.monoid.build` / `app.monoid.build`). Refuses if safe mode is off so it never re-enables safe mode.
+function switchToMonoidMoved(inner: Inner, sub: string, ws: string): Effect.Effect<unknown, CoreError> {
+  return Effect.andThen(offAllowed(inner, sub, ws), () => {
+    const force = inForceOf(inner, ws);
+    if (force.said !== "on") return Effect.fail(new CoreError("forbidden", t("core-misc.lock.notAllowed")));
+    const st = force.settings;
+    const email = force.f.members.get(sub)?.email;
+    if (st === undefined || email === undefined) return Effect.fail(new CoreError("forbidden", t("core-misc.lock.notAllowed")));
+    if (legacyLockOrigin(st.origins) === null) return Effect.succeed(null);
+    const name = nameOf(inner, ws);
+    return sayMoved(
+      inner,
+      sub,
+      ws,
+      [{ kind: "open", origins: [MONOID_ORIGIN], rp_id: MONOID_RP_ID, cloud_keys: st.cloud_keys, email }],
+      { act: "switchToMonoid", name },
+      t("core-misc.lock.reason.switchToMonoid"),
+    );
   });
 }
 

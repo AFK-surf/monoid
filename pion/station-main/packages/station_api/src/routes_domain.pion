@@ -266,6 +266,13 @@ pub fn dispatch_domain_route(
     }
     return Some(call_with_json(host, "network.station.restart", r, []))
   }
+  if head == "station" && m == "POST" && n == 2 && segs[1] == "cloud-origin" {
+    match require_manager(r, "only workspace owners and admins can change station cloud origin") {
+      Some(e) => return Some(RouteResult::err(e))
+      None => ()
+    }
+    return Some(call_with_json(host, "network.station.cloud_origin", r, []))
+  }
 
   // Permissions
   if head == "permissions" && m == "POST" && n == 2 && segs[1] == "request" {

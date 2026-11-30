@@ -524,3 +524,44 @@ test "wave17c2 redaction (agentEnv, copies.settings), workspace drive.roots.put,
     _ => panic("GET /status expected Respond")
   }
 }
+
+test "network.station.cloud_origin enforces manager and target, returns 501 unhooked, and invokes hook when wired" {
+  let (_, _, api, _, _, hooks) = make_mem_whole_api_fixture()
+  let home_owner = make_test_viewer("owner@example.com", "u-owner", "ws-main", true, "owner")
+  let member = make_test_viewer("member@example.com", "u-member", "ws-main", true, "member")
+  let valid_body = base_codec::json_obj([("origin", base_codec::json_str("https://app.monoid.build"))])
+  let bad_body = base_codec::json_obj([("origin", base_codec::json_str("https://evil.example"))])
+
+  // Non-manager -> 403
+  match (api.admin.host.call)("network.station.cloud_origin", make_test_api_req_as("POST", "/station/cloud-origin", member), [], valid_body) {
+    Err(e) => if e.status != 403 { panic("expected 403, got " + e.status.to_string()) }
+    Ok(_) => panic("expected 403 for member")
+  }
+  // Invalid origin -> 400
+  match (api.admin.host.call)("network.station.cloud_origin", make_test_api_req_as("POST", "/station/cloud-origin", home_owner), [], bad_body) {
+    Err(e) => if e.status != 400 { panic("expected 400, got " + e.status.to_string()) }
+    Ok(_) => panic("expected 400 for invalid target origin")
+  }
+  // Unhooked -> 501
+  match (api.admin.host.call)("network.station.cloud_origin", make_test_api_req_as("POST", "/station/cloud-origin", home_owner), [], valid_body) {
+    Err(e) => if e.status != 501 { panic("expected 501 when unhooked, got " + e.status.to_string()) }
+    Ok(_) => panic("expected 501 when unhooked")
+  }
+  // Hooked -> 200 and notifies overview
+  let seen : Array[String] = []
+  hooks.on_cloud_origin = Some(fn(origin : String, _lang : station_ops::Lang) -> Result[base_codec::Json, station_api::ApiError] {
+    seen.push(origin)
+    Ok(base_codec::json_obj([("origin", base_codec::json_str(origin))]))
+  })
+  match (api.admin.host.call)("network.station.cloud_origin", make_test_api_req_as("POST", "/station/cloud-origin", home_owner), [], valid_body) {
+    Ok(res) => {
+      if json_field_str(res, "origin") != Some("https://app.monoid.build") {
+        panic("unexpected cloud_origin result")
+      }
+      if seen.length() != 1 || seen[0] != "https://app.monoid.build" {
+        panic("hook not invoked with target origin")
+      }
+    }
+    Err(e) => panic("expected 200 when hooked, got " + e.status.to_string() + ": " + e.message)
+  }
+}

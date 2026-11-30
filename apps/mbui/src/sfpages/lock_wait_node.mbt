@@ -364,8 +364,16 @@ fn lock_devices_node(parent : @view.View, list : () -> Array[Json], in_card : Bo
       card.each(fn() { indexed(list()) }, fn(e) { e.0 }, fn(row, e) {
         let d = fn() { Some(e.get().1) }
         let kind = fn() { lock_device_icon(d()) }
-        // (its mark on its name's first line: a long name goes on in another line under it)
-        @sf.icon_point_row_node(row, @signals.untracked(kind), fn() { text(d(), "nameText") }, icon_now=kind, look=@sf.PointLook::Listed)
+        let hint = fn() { lock_device_hint(d()) }
+        // (its mark on its name's first line: a long name goes on in another line under it;
+        // app brand / approver owner shown quietly under the name so the user opens the right app)
+        row.pick(fn() { hint() != "" }, fn(k, has_hint) {
+          if has_hint {
+            @sf.icon_point_row_node(k, @signals.untracked(kind), fn() { text(d(), "nameText") }, rest=hint, icon_now=kind, look=@sf.PointLook::Listed)
+          } else {
+            @sf.icon_point_row_node(k, @signals.untracked(kind), fn() { text(d(), "nameText") }, icon_now=kind, look=@sf.PointLook::Listed)
+          }
+        })
       })
     })
     |> ignore
@@ -429,6 +437,20 @@ let lock_devices : @ui.Style = @ui.css("w=Full align=ACenter")
 let lock_devices_card : @ui.Style = @ui.css("px=S4 py=S3 gap=S3 radius=Xl bg=Tint").then(@ui.style(max_w=Fixed(lock_devices_most)))
 ///|
 let lock_devices_most : Double = 412.0
+///|
+/// Quiet subtitle for an approver device row: its owner (when another member) and app brand (still.fail / monoid).
+fn lock_device_hint(d : Json?) -> String {
+  let owner = text(d, "ownerText")
+  let app = text(d, "appText")
+  if owner != "" && app != "" {
+    owner + " · " + app
+  } else if owner != "" {
+    owner
+  } else {
+    app
+  }
+}
+
 ///|
 /// A device's mark by what the core says it is (LockApprover `kind`): a phone, else a computer.
 fn lock_device_icon(d : Json?) -> String {

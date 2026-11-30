@@ -1088,3 +1088,141 @@ test "安全 trusted here, its own lock not naming it, at 1.3x words on a narrow
   let faults = t.audit()
   assert_true(faults.is_empty(), msg=faults.join(" | "))
 }
+
+///|
+test "安全: legacyOrigin shows 切换为 monoid card and confirm dialog with facts, calls lock.switchToMonoid, and hides when cleared" {
+  for (w, platform) in page_cases {
+    let legacy = Ref(true)
+    let asked : Array[(String, Json)] = []
+    let t = setting_tester(Security, w, platform~, over=fn(base) {
+      {
+        ..base,
+        call: fn(name, params, done) {
+          if name == "lock.switchToMonoid" {
+            asked.push((name, params))
+            legacy.val = false
+            @settings.fixture_changed()
+            done(Ok(Json::null()))
+          } else {
+            (base.call)(name, params, done)
+          }
+        },
+        topic_read: fn(name, params) {
+          @settings.fixture_followed()
+          let r = (base.topic_read)(name, params)
+          if name == "lock" && legacy.val {
+            match r.value {
+              Some(Object(m)) => {
+                let copy = m.copy()
+                copy["legacyOrigin"] = Json::string("https://app.still.fail")
+                { ..r, value: Some(Json::object(copy)), version: r.version + 1 }
+              }
+              _ => r
+            }
+          } else {
+            r
+          }
+        },
+      }
+    })
+    t.run_for(@ui.move_most_ms)
+    let at = "\{w} platform \{platform}"
+    assert_true(drawn_whole(t, "切换为 monoid"), msg=at)
+    assert_true(t.words().map(fn(x) { x.0 }).join("").contains("app.still.fail"), msg=at)
+    let faults = t.audit()
+    assert_true(faults.is_empty(), msg=at + ": " + faults.join(" | "))
+    // Tap the card's primary button to open the iOS 27 confirmation dialog.
+    t.click(Button, label="切换为 monoid")
+    t.run_for(@ui.move_most_ms)
+    assert_true(@sf.presenting(), msg=at)
+    assert_true(drawn_whole(t, "当前域名"), msg=at)
+    assert_true(drawn_whole(t, "切换后域名"), msg=at)
+    assert_true(drawn_whole(t, "app.still.fail"), msg=at)
+    assert_true(drawn_whole(t, "app.monoid.build"), msg=at)
+    let dlg_faults = t.audit()
+    assert_true(dlg_faults.is_empty(), msg=at + " dialog: " + dlg_faults.join(" | "))
+    // Confirm inside the dialog (top-most matching button).
+    let (bx, by, bw, bh) = t.get(Button, label="切换为 monoid").rect
+    t.tap(bx + bw / 2.0, by + bh / 2.0)
+    t.run_for(@ui.move_most_ms)
+    assert_eq(asked.length(), 1, msg=at)
+    assert_eq(asked[0].0, "lock.switchToMonoid", msg=at)
+    assert_eq(asked[0].1, { "workspace": "ws1" }, msg=at)
+    assert_false(@sf.presenting(), msg=at)
+    assert_false(drawn_whole(t, "切换为 monoid"), msg=at)
+  }
+  // 1.3x font scale on narrow phone passes audit cleanly.
+  let narrow = setting_tester(Security, 390.0, platform=2, over=fn(base) {
+    {
+      ..base,
+      topic_read: fn(name, params) {
+        let r = (base.topic_read)(name, params)
+        if name == "lock" {
+          match r.value {
+            Some(Object(m)) => {
+              let copy = m.copy()
+              copy["legacyOrigin"] = Json::string("https://app.still.fail")
+              { ..r, value: Some(Json::object(copy)) }
+            }
+            _ => r
+          }
+        } else {
+          r
+        }
+      },
+    }
+  })
+  narrow.set_font_scale(1.3)
+  narrow.run_for(@ui.move_most_ms)
+  assert_true(drawn_whole(narrow, "切换为 monoid"))
+  let faults = narrow.audit()
+  assert_true(faults.is_empty(), msg=faults.join(" | "))
+}
+
+///|
+test "等待批准页: approver rows show ownerText and appText subtitle cleanly" {
+  for (w, platform) in page_cases {
+    let t = setting_tester(Security, w, platform~, mode="lock-upgrade", over=fn(base) {
+      {
+        ..base,
+        topic_read: fn(name, params) {
+          let r = (base.topic_read)(name, params)
+          if name == "lock" {
+            let pair : Json = {
+              "state": Json::string("code"),
+              "approvers": Json::array([
+                {
+                  "id": Json::string("dev1"),
+                  "kind": Json::string("computer"),
+                  "nameText": Json::string("Lin 的 MacBook"),
+                  "appText": Json::string("still.fail 桌面版"),
+                  "showing": Json::boolean(true),
+                },
+                {
+                  "id": Json::string("dev2"),
+                  "kind": Json::string("phone"),
+                  "nameText": Json::string("Pixel 9"),
+                  "ownerText": Json::string("Ana"),
+                  "appText": Json::string("monoid Android"),
+                  "showing": Json::boolean(true),
+                },
+              ]),
+            }
+            let me : Json = { "waiting": Json::boolean(true), "unsigned": Json::boolean(false), "pair": pair }
+            { ..r, value: Some({ "available": Json::boolean(true), "locked": Json::boolean(true), "me": me }) }
+          } else {
+            r
+          }
+        },
+      }
+    })
+    t.run_for(@ui.move_most_ms)
+    let at = "\{w} platform \{platform}"
+    assert_true(drawn_whole(t, "Lin 的 MacBook"), msg=at)
+    assert_true(drawn_whole(t, "still.fail 桌面版"), msg=at)
+    assert_true(drawn_whole(t, "Pixel 9"), msg=at)
+    assert_true(drawn_whole(t, "Ana · monoid Android"), msg=at)
+    let faults = t.audit()
+    assert_true(faults.is_empty(), msg=at + ": " + faults.join(" | "))
+  }
+}
