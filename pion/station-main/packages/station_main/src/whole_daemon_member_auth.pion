@@ -142,9 +142,8 @@ fn save_device_keys_file(
   }
 }
 
-/// Bounds matching Node `station/src/mesh/person-chains.ts` (`CHAIN_MOST = 1024`, `CHAINS_A_PERSON = 4`).
+/// Bound matching Node `station/src/mesh/person-chains.ts` (`CHAIN_MOST = 1024`; `CHAINS_A_PERSON`: peer_sync's).
 let PERSON_CHAIN_MAX_LEN : Int = 1024
-let PERSON_CHAINS_MAX_PER_SUB : Int = 4
 
 fn whole_person_chain_sub(entries : Array[form::Json]) -> Option[String] {
   if entries.length() == 0 {
@@ -154,56 +153,6 @@ fn whole_person_chain_sub(entries : Array[form::Json]) -> Option[String] {
     Some(form::Json::Str(s)) if s.length() > 0 => Some(s)
     _ => None
   }
-}
-
-fn is_workspace_needed_person_chain(
-  cloud : station_cloud::CloudStore,
-  pin : String,
-  sub : String,
-  now_secs : Int64,
-) -> Bool {
-  let check_ws = fn(ws_opt : Option[String]) -> Bool {
-    match cloud.chain(ws=ws_opt) {
-      Some(kl) => match kl.state {
-        Some(st) => {
-          match st.moved {
-            Some(root) if root == pin => return true
-            _ => ()
-          }
-          match st.persons.get(sub) {
-            Some(bound) if bound == pin => return true
-            _ => ()
-          }
-        }
-        None => ()
-      }
-      None => ()
-    }
-    match cloud.locked(now_secs.to_double(), ws=ws_opt) {
-      Some(eff) => match eff.state {
-        Some(st) => match st.persons.get(sub) {
-          Some(bound) if bound == pin => true
-          _ => false
-        }
-        None => false
-      }
-      None => false
-    }
-  }
-  if check_ws(None) {
-    return true
-  }
-  match cloud.state {
-    Some(st) => {
-      for i in 0..<st.joined.length() {
-        if check_ws(Some(st.joined[i].workspace)) {
-          return true
-        }
-      }
-    }
-    None => ()
-  }
-  false
 }
 
 /// Whether `cloud` currently holds any personal lock chain whose genesis names `sub`.
@@ -401,39 +350,9 @@ fn upsert_and_save_person_chain(
   }
   updated.push((pin, entries))
   let _ = found
-  // Bound non-needed roots per `sub` to `PERSON_CHAINS_MAX_PER_SUB` (evict oldest first, never workspace-bound roots).
-  match whole_person_chain_sub(entries) {
-    Some(sub) => {
-      let evictable : Array[String] = []
-      for i in 0..<updated.length() {
-        let (g, es) = updated[i]
-        if g != pin {
-          match whole_person_chain_sub(es) {
-            Some(s) if s == sub && !is_workspace_needed_person_chain(cloud, g, sub, now_secs) => evictable.push(g)
-            _ => ()
-          }
-        }
-      }
-      let total_evictable_plus_new = evictable.length() + 1
-      if total_evictable_plus_new > PERSON_CHAINS_MAX_PER_SUB {
-        let drop_n = total_evictable_plus_new - PERSON_CHAINS_MAX_PER_SUB
-        let drop_set : Map[String, Bool] = Map::new()
-        for i in 0..<drop_n {
-          drop_set.set(evictable[i], true)
-        }
-        let bounded : Array[(String, Array[form::Json])] = []
-        for i in 0..<updated.length() {
-          if !drop_set.contains(updated[i].0) {
-            bounded.push(updated[i])
-          }
-        }
-        cloud.set_person_chains(bounded)
-      } else {
-        cloud.set_person_chains(updated)
-      }
-    }
-    None => cloud.set_person_chains(updated)
-  }
+  // (none let go for it: a chain past `PERSON_CHAINS_A_PERSON` is refused as it is brought, `store_person_chain_and_save`;
+  // this one is the log a workspace binds its person by, or its root's, which never count against it)
+  cloud.set_person_chains(updated)
   match cloud.save_person_chains() {
     Ok(_) => {
       match device_keys {

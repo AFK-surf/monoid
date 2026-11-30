@@ -18,7 +18,7 @@ import { nowSecs } from "../ops/files.ts";
 import type { Accepted } from "../cloud/provider.ts";
 import { type Admitted, managesStation, readOnly, revoked, verifyMemberOf } from "./credential.ts";
 import { foldChain, takeChain } from "./person-sync.ts";
-import { AT_ODDS } from "./person-chains.ts";
+import { AT_ODDS, PersonFull } from "./person-chains.ts";
 import { MarkRefusal, stationMarksOf } from "./station-marks.ts";
 import { WaysRefusal, setRelays, setWay, waysOf as workspaceWaysOf } from "./ways.ts";
 import { join } from "node:path";
@@ -567,7 +567,7 @@ export function lockPartRoute(cloud: Cloud, part: string, method: string, body: 
       if (!t.on) return [409, { error: AT_ODDS, head: personHead(t.chain), ...off, ...bodies }];
       return [200, { genesis: t.genesis, length: t.chain.length, ...off, ...bodies }];
     } catch (e) {
-      return [409, { error: (e as Error).message }];
+      return [409, { error: (e as Error).message, ...(e instanceof PersonFull ? { code: "person_full" } : {}) }];
     }
   }
   const ws = (part === "bodies" || part === "logs" || part === "heads" || part === "given") && viewer.workspace && viewer.workspace !== cloud.home() ? viewer.workspace : null;

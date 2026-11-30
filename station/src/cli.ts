@@ -7,7 +7,7 @@ import { dirname, join } from "node:path";
 import { loadKey } from "./cloud/key.ts";
 import { Cloud, bodiesPath, joinedLockPath, joinedPendingPath, lockPath, meshDir, pendingLockPath, readLock, readState, writeState, type CloudState, type RigSelf } from "./cloud/state.ts";
 import { LockBodies } from "./cloud/lock-bodies.ts";
-import { PersonChains } from "./mesh/person-chains.ts";
+import { PersonChains, subOf } from "./mesh/person-chains.ts";
 import { nowSecs, writePrivate } from "./ops/files.ts";
 import { entryHash, shortCode, state4Moved } from "../../shared/lock.ts";
 import { rmSync } from "node:fs";
@@ -258,8 +258,12 @@ async function redeem(data: string, origin: string, token: string, provider: Pro
 /// it), the control plane trusted again — for when every device that could sign is lost. The running station follows.
 /// `workspace`: of a workspace it joined, its lock (and the one joining named to pin) taken away alike: the lock the
 /// control plane's word alone never lets go (Cloud.leftJoined), reset by the person at the machine.
-export function lockCommand(data: string, what: "status" | "reset", workspace?: string): string {
+export function lockCommand(data: string, what: "status" | "reset", workspace?: string, person?: string): string {
   const say = (key: string, args?: Record<string, unknown>) => tr(stationLang(), key, args);
+  if (what === "reset" && person !== undefined) {
+    const n = resetPersonChains(data, person);
+    return say(n > 0 ? "station.cli.lock.resetPerson" : "station.cli.lock.nonePerson", { person, n });
+  }
   if (what === "reset" && workspace !== undefined && workspace !== readState(data)?.workspace) {
     return say(resetJoinedLock(data, workspace) ? "station.cli.lock.resetWorkspace" : "station.cli.lock.noneWorkspace", { workspace });
   }
@@ -293,6 +297,23 @@ function unpinned(data: string, say: (key: string, args?: Record<string, unknown
   if (pendingLock(data) !== null) return say(state.rig !== undefined ? "station.cli.rig.pending" : "station.cli.lock.pending", { code });
   if (!state.workspace || state.removed_at !== undefined) return say("station.cli.lock.none");
   return `${say("station.cli.lock.none")}\n${say("station.cli.lock.code", { code })}`;
+}
+
+/// Every chain of person `sub`'s own lock this station keeps set aside (mesh/person-chains.ts `CHAINS_A_PERSON`: it
+/// refuses theirs past it, never letting one it keeps go for another), the file as it was kept beside as
+/// <file>.reset-<time>; the running station reads it again (PersonChains.reload). How many.
+export function resetPersonChains(data: string, sub: string): number {
+  const path = join(meshDir(data), "person-chains.json");
+  if (!existsSync(path)) return 0;
+  const read = JSON.parse(readFileSync(path, "utf8"));
+  const chains: Record<string, unknown> = read?.chains !== undefined && typeof read.chains === "object" ? read.chains : (read ?? {});
+  const theirs = Object.entries(chains).filter(([, c]) => Array.isArray(c) && subOf(c) === sub).map(([g]) => g);
+  if (theirs.length === 0) return 0;
+  const drop = (o: unknown) => Object.fromEntries(Object.entries((o ?? {}) as Record<string, unknown>).filter(([g]) => !theirs.includes(g)));
+  const next = { chains: drop(chains), heard: drop(read?.heard), ...(read?.aside !== undefined ? { aside: drop(read.aside) } : {}) };
+  writePrivate(`${path}.reset-${nowSecs()}`, readFileSync(path, "utf8"));
+  writePrivate(path, JSON.stringify(next));
+  return theirs.length;
 }
 
 /// A joined workspace's lock taken away on this machine, kept beside as <file>.reset-<time>, and the lock joining named

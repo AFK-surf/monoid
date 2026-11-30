@@ -1371,7 +1371,13 @@ fn DaemonLoop::dispatch_sys_event(self : DaemonLoop, ev_id : Int64, payload : By
             self.answer_daemon_heap()
           } else if local_id == CORE_EV_MESH_WATCH_LOCAL {
             let reload_kind = match sev {
-              station_sys::SysEvent::FsChange(kind, name) => classify_mesh_watch_file(kind, name)
+              station_sys::SysEvent::FsChange(kind, name) => {
+                // `lock reset --person` at the machine: a person's chains set aside, read anew (its own writes: no change)
+                if name == "person-chains.json" {
+                  let _ = cloud.reload_person_chains_if_changed()
+                }
+                classify_mesh_watch_file(kind, name)
+              }
               _ => MeshWatchReload::Ignore
             }
             match reload_kind {

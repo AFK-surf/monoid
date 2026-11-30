@@ -69,6 +69,56 @@ pub fn reset_joined_lock(
   had_lock || had_pending
 }
 
+/// Every chain of person `sub`'s own lock this station keeps set aside (1:1 with `station/src/cli.ts`
+/// `resetPersonChains`): `person-chains.json` as it was kept beside as `<file>.reset-<now_secs>`, the rest written back.
+/// The running station reads it again (`CloudStore::reload_person_chains_if_changed`). How many.
+pub fn reset_person_chains(data : String, sub : String, now_secs : Int64, ports : CliPorts) -> Int {
+  let path = station_cloud::person_chains_path(data, sep=ports.sep)
+  let raw = match (ports.cloud_fs.read_text)(path) {
+    Ok(Some(t)) => t
+    _ => return 0
+  }
+  let doc = station_cloud::read_person_chains_doc(data, ports.cloud_fs, sep=ports.sep)
+  let theirs : Map[String, Bool] = Map::new()
+  let mut n = 0
+  let rest : Array[(String, Array[form::Json])] = []
+  for i in 0..<doc.chains.length() {
+    let (g, es) = doc.chains[i]
+    if es.length() > 0 && station_cloud::entry_ws(es[0]) == "person:" + sub {
+      theirs.set(g, true)
+      n = n + 1
+    } else {
+      rest.push((g, es))
+    }
+  }
+  if n == 0 {
+    return 0
+  }
+  let keep_others = fn(o : Option[form::Json]) -> Option[form::Json] {
+    match o {
+      Some(form::Json::Obj(fields)) => {
+        let out : Array[(String, form::Json)] = []
+        for i in 0..<fields.length() {
+          if !theirs.contains(fields[i].0) {
+            out.push(fields[i])
+          }
+        }
+        if out.length() == 0 { None } else { Some(form::Json::Obj(out)) }
+      }
+      other => other
+    }
+  }
+  match (ports.cloud_fs.write_private_text)(path + ".reset-" + now_secs.to_string(), raw) {
+    Ok(_) => ()
+    Err(_) => return 0
+  }
+  let next = station_cloud::PersonChainsDoc::{ chains: rest, heard: keep_others(doc.heard), aside: keep_others(doc.aside) }
+  match station_cloud::write_person_chains_doc(data, next, ports.cloud_fs, sep=ports.sep) {
+    Ok(_) => n
+    Err(_) => 0
+  }
+}
+
 fn unpinned_text(data : String, i18n : station_ops::I18nState, ports : CliPorts) -> String {
   let state = match station_cloud::read_state(data, ports.cloud_fs, sep=ports.sep) {
     Ok(Some(s)) => s
@@ -105,9 +155,18 @@ pub fn lock_command_text(
   workspace : Option[String],
   i18n : station_ops::I18nState,
   ports : CliPorts,
+  person : Option[String] = None,
 ) -> String {
   let now_secs = (ports.now_ms)() / 1000L
   if what == "reset" {
+    match person {
+      Some(sub) => {
+        let n = reset_person_chains(data, sub, now_secs, ports)
+        let key = if n > 0 { "station.cli.lock.resetPerson" } else { "station.cli.lock.nonePerson" }
+        return i18n.tr(i18n.lang, key, [("person", sub), ("n", n.to_string())])
+      }
+      None => ()
+    }
     match workspace {
       Some(ws) => {
         let home_ws = match station_cloud::read_state(data, ports.cloud_fs, sep=ports.sep) {
@@ -202,7 +261,7 @@ fn lock_status_json(data : String, ports : CliPorts) -> base_codec::Json {
   }
 }
 
-/// `stillfail-station lock status | lock reset [--workspace ID] [--data DIR] [--json]`
+/// `stillfail-station lock status | lock reset [--workspace ID | --person ACCOUNT] [--data DIR] [--json]`
 pub fn run_lock_command(
   args : Array[String],
   data : String,
@@ -213,13 +272,12 @@ pub fn run_lock_command(
   let pos = station_ops::positionals(args, CLI_VALUED_FLAGS)
   let what = if pos.length() >= 2 { pos[1] } else { "" }
   let workspace = station_ops::flag(args, "--workspace")
-  if (what != "status" && what != "reset") || (match workspace {
-    Some(_) => what != "reset"
-    None => false
-  }) {
+  let person = station_ops::flag(args, "--person")
+  let flagged = workspace is Some(_) || person is Some(_)
+  if (what != "status" && what != "reset") || (flagged && what != "reset") || (workspace is Some(_) && person is Some(_)) {
     return CliResult::err(2, cli_usage() + "\n")
   }
-  let text = lock_command_text(data, what, workspace, i18n, ports)
+  let text = lock_command_text(data, what, workspace, i18n, ports, person=person)
   if as_json {
     if what == "status" {
       CliResult::ok(base_codec::json_stringify(lock_status_json(data, ports)) + "\n")

@@ -1651,6 +1651,28 @@ pub fn CloudStore::set_person_chains(self : CloudStore, chains : Array[(String, 
   self.person_chains = chains
 }
 
+/// The person chains read anew from `person-chains.json` where another process changed it (`stillfail lock reset
+/// --person` at the machine, 1:1 with `person-chains.ts` `reload`). Whether anything kept changed.
+pub fn CloudStore::reload_person_chains_if_changed(self : CloudStore) -> Bool {
+  let doc = read_person_chains_doc(self.data, self.fs, sep=self.sep)
+  let same = doc.chains.length() == self.person_chains.length() && {
+    let mut all = true
+    for i in 0..<doc.chains.length() {
+      if doc.chains[i].0 != self.person_chains[i].0 || doc.chains[i].1.length() != self.person_chains[i].1.length() {
+        all = false
+      }
+    }
+    all
+  }
+  if same {
+    return false
+  }
+  self.person_chains = doc.chains
+  self.person_chains_heard = doc.heard
+  self.person_chains_aside = doc.aside
+  true
+}
+
 pub fn CloudStore::save_person_chains(self : CloudStore) -> Result[Unit, String] {
   write_person_chains_doc(
     self.data,

@@ -355,6 +355,16 @@ fn lock_http_person_on_head(
 /// - Validates the full brought chain via `person_fold` first.
 /// - Supports `keep: false` (`#onHead` valid prefix + single breakpoint in `off`) and `keep: true` (fork choice + aside).
 /// - Uses copy-on-write `device_keys.clone()` -> persist -> `replace_from` so disk failure leaves `device_keys` untouched.
+/// A refusal of a person's chain: one past `PERSON_CHAINS_A_PERSON` told with `code` `person_full` (1:1 with `serve.ts`
+/// `lockPartRoute`), so their core says the step in their words.
+fn lock_http_person_refused(status : Int, msg : String) -> station_http::HttpResponse {
+  if msg == PERSON_FULL {
+    station_api::json_status(status, base_codec::json_obj([("error", base_codec::json_str(msg)), ("code", base_codec::json_str("person_full"))]))
+  } else {
+    station_api::json_error(status, msg)
+  }
+}
+
 fn lock_http_take_person_chain(
   cloud : station_cloud::CloudStore,
   device_keys : station_vault::PreRegDeviceKeys,
@@ -448,7 +458,8 @@ fn lock_http_take_person_chain(
         }
       }
     }
-    Err(e) => return Err((500, e))
+    // (a chain past `PERSON_CHAINS_A_PERSON`: refused, as `person_full`, the device told the step)
+    Err(e) => return Err((if e == PERSON_FULL { 409 } else { 500 }, e))
   }
   Ok((genesis, chosen, on_chosen, off_all, cleared_dk))
 }
@@ -622,7 +633,7 @@ pub fn handle_whole_lock_root(
           }
           return (station_http::HttpResponse::json(200, form::json_stringify(form::Json::Obj(fields))), true)
         }
-        Err((status, msg)) => return (station_api::json_error(status, msg), false)
+        Err((status, msg)) => return (lock_http_person_refused(status, msg), false)
       }
     }
     _ => ()
@@ -846,7 +857,7 @@ pub fn handle_whole_lock_person_with_meta(
     on_device_keys_cleared,
   ) {
     Ok(res) => res
-    Err((status, msg)) => return (station_api::json_error(status, msg), false, None)
+    Err((status, msg)) => return (lock_http_person_refused(status, msg), false, None)
   }
   let ws_opt = lock_http_joined_ws(cloud, v.workspace)
   let mut bodies_taken_opt : Option[(Int, Array[station_cloud::BodyRefused])] = None

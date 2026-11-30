@@ -1014,11 +1014,15 @@ test "peer_sync_r2: personal lock heard isolation, as_entry check, and CHAINS_A_
     Err(e) => panic("ws-b kept failed: " + e)
   }
 
-  // Test `CHAINS_A_PERSON = 4` eviction: 5 independent chains for `u-evict` keeps newest 4.
-  for ci in 0..<5 {
+  // `CHAINS_A_PERSON = 8`: a 9th chain of `u-evict` is refused (`PERSON_FULL`), none of the 8 kept let go for it.
+  let mut first_evict = ""
+  for ci in 0..<9 {
     let dk = ps_make_key(100 + ci)
     let ge = ps_sign_person_genesis(dk, "u-evict")
-    match handle_whole_peer_lock_sync(
+    if ci == 0 {
+      first_evict = station_cloud::hash_of_entry(ge)
+    }
+    let put = handle_whole_peer_lock_sync(
       cloud,
       None,
       "ws-a",
@@ -1028,9 +1032,10 @@ test "peer_sync_r2: personal lock heard isolation, as_entry check, and CHAINS_A_
         ("chain", base_codec::json_arr([station_rules_bridge::form_to_base(ge)])),
       ]),
       1700000000.0,
-    ) {
-      Ok(_) => ()
-      Err(e) => panic("evict put failed: " + e)
+    )
+    match put {
+      Ok(_) => ps_assert(ci < PERSON_CHAINS_A_PERSON, "a chain past CHAINS_A_PERSON must be refused")
+      Err(e) => ps_assert(ci >= PERSON_CHAINS_A_PERSON && e.contains(PERSON_FULL), "a chain within CHAINS_A_PERSON must be taken: " + e)
     }
   }
   let mut evict_count = 0
@@ -1040,7 +1045,8 @@ test "peer_sync_r2: personal lock heard isolation, as_entry check, and CHAINS_A_
       _ => ()
     }
   }
-  ps_assert(evict_count == 4, "CHAINS_A_PERSON must evict down to 4 chains")
+  ps_assert(evict_count == PERSON_CHAINS_A_PERSON, "CHAINS_A_PERSON chains kept, no more")
+  ps_assert(find_kept_person_chain(cloud, first_evict) is Some(_), "the first chain kept must never be let go for a newer one")
 }
 
 test "peer_sync_r2: ways/marks rollback on persist error, safe-int at, partial-batch marks, and hex64 reload" {
@@ -1433,7 +1439,7 @@ test "peer_sync_r2: moved workspace protects wsTag log from eviction and lock_bo
   }
   ps_assert(cloud.needs(1700000070.0).contains(old_g), "moved workspace needs must include wsTag log")
 
-  // Push 5 MORE chains for `u-member`: `old_g` MUST NOT be evicted despite CHAINS_A_PERSON=4!
+  // Push 5 MORE chains for `u-member`: `old_g` (a log the workspace needs) is kept, and counts against no cap.
   for ci in 0..<5 {
     let dk = ps_make_key(120 + ci)
     let ge = ps_sign_person_genesis(dk, "u-member")
@@ -1452,7 +1458,7 @@ test "peer_sync_r2: moved workspace protects wsTag log from eviction and lock_bo
       Err(e) => panic("extra u-member chain put failed: " + e)
     }
   }
-  ps_assert(find_kept_person_chain(cloud, old_g) is Some(_), "wsTag-needed log must survive CHAINS_A_PERSON eviction")
+  ps_assert(find_kept_person_chain(cloud, old_g) is Some(_), "wsTag-needed log must stay kept")
 }
 
 test "peer_sync_r3: same-hash forged-sig person entry never expands heard, home switch clears plane_peers, and bodies.get enforces byte cap" {

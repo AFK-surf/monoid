@@ -610,6 +610,8 @@ export class Cloud {
       this.watcher = watch(meshDir(data), { persistent: false }, (_, name) => {
         if (name === "cloud.json" && !this.writing) this.reload();
         if (name === "lock.json" && !this.writing) this.reloadLock();
+        // `lock reset --person`: a person's chains set aside at the machine (its own writes are no change, `reload`)
+        if (name === "person-chains.json") void personChains.get(this)?.reload();
       });
       // The watch failing later (macOS turning it down: EMFILE) ends it, not the station.
       this.watcher.on("error", (error) => {

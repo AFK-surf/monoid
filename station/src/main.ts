@@ -114,7 +114,7 @@ const command =
     ? "worktree"
     : args.find((a, i) => !a.startsWith("--") && !(i > 0 && args[i - 1].startsWith("--") && args[i - 1] !== "--with-parent"));
 /// Flags that take a value: what follows them is no command's argument.
-const VALUED = ["--data", "--provider", "--lock", "--rig", "--workspace"];
+const VALUED = ["--data", "--provider", "--lock", "--rig", "--workspace", "--person"];
 /// How often the main thread's longest hold is looked at, and from how long a hold is said.
 const HELD_EVERY_MS = 10_000;
 const HELD_MS = 1_000;
@@ -126,7 +126,7 @@ try {
 } catch {}
 
 function usage(): never {
-  console.error("usage: stillfail-station run --app DIR [--port N] [--data DIR] | enroll <cloud> <token> [--provider stillfail|comma] [--lock HASH] [--rig HASH] [--join | --stay] | status | id | channel [stable|beta] | update [--beta|--stable] --app DIR | lock status | lock reset [--workspace ID] | heap");
+  console.error("usage: stillfail-station run --app DIR [--port N] [--data DIR] | enroll <cloud> <token> [--provider stillfail|comma] [--lock HASH] [--rig HASH] [--join | --stay] | status | id | channel [stable|beta] | update [--beta|--stable] --app DIR | lock status | lock reset [--workspace ID | --person ACCOUNT] | heap");
   process.exit(2);
 }
 
@@ -652,8 +652,9 @@ switch (command) {
   case "lock": {
     const [, what] = positionals(args, VALUED);
     const workspace = flag(args, "--workspace");
-    if ((what !== "status" && what !== "reset") || (workspace !== undefined && what !== "reset")) usage();
-    console.log(lockCommand(data, what, workspace));
+    const person = flag(args, "--person");
+    if ((what !== "status" && what !== "reset") || ((workspace !== undefined || person !== undefined) && what !== "reset") || (workspace !== undefined && person !== undefined)) usage();
+    console.log(lockCommand(data, what, workspace, person));
     break;
   }
   case "status":
