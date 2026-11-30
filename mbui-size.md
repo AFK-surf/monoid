@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [a2befaeea](https://github.com/AFK-surf/monoid/commit/a2befaeeab71466aebfe8cf68e453db1e62c4de3) fix(core): scope non-safe-mode workspace vault mem | 3.02 | 4.14 | 17.61 | 40.03 | 62.65 | 35.16 | 71.91 | 116 | 151.78 |
 | [05e6d05d7](https://github.com/AFK-surf/monoid/commit/05e6d05d7e23b034f51389d8ff0b39af91218adf) perf(station): decouple memory.blobs from workspac | 3.02 | 4.14 | 17.61 | 40.03 | 62.65 | 35.16 | 71.91 | 116 | 151.78 |
 | [7be201047](https://github.com/AFK-surf/monoid/commit/7be20104752e233efc791ca1f37a6bba88053d3c) feat(ui): replace Windows WebView2 media player wi | 3.02 | 4.14 | 17.61 | 40.03 | 62.65 | 35.16 | 71.91 | 116 | 151.78 |
 | [4b3ff0d41](https://github.com/AFK-surf/monoid/commit/4b3ff0d41ad23c354f64cc574fdc167988175042) feat(ui,mbui): draw the viewer's chat bubble as an | 3.02 | 4.14 | 17.61 | 40.03 | 62.65 | 35.16 | 71.91 | 116 | 151.78 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [027182012](https://github.com/AFK-surf/monoid/commit/0271820122a76766af1745d9ae09151f76aa5189) fix(station): ignore rest waits on background slow | 3.01 | 4.11 | 17.5 | 39.81 | 62.29 | 34.95 | 71.59 | 113.61 | 134.72 |
 | [975b6faba](https://github.com/AFK-surf/monoid/commit/975b6fabad6cc5777cabd709fba1c75f7c9cd196) fix(station): read jobs' ends for collect and remo | 3.01 | 4.11 | 17.5 | 39.81 | 62.29 | 34.95 | 71.59 | 113.61 | 134.72 |
 | [4bec4333a](https://github.com/AFK-surf/monoid/commit/4bec4333aa6e51e9d7ed4f8331bc5b5164f5232a) test(station): eliminate autoarchive startup race  | 3.01 | 4.11 | 17.5 | 39.81 | 62.29 | 34.95 | 71.59 | 113.61 | 134.72 |
-| [8d63e9cd8](https://github.com/AFK-surf/monoid/commit/8d63e9cd84b30f6e67544ca0f97996b6ef4588cc) feat(pion/app): land Wave 3A pure-Pion app foundat | 3.01 | 4.11 | 17.5 | 39.81 | 62.29 | 34.95 | 71.59 | 113.61 | 134.72 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [a2befaeea](https://github.com/AFK-surf/monoid/commit/a2befaeeab71466aebfe8cf68e453db1e62c4de3) fix(core): scope non-safe-mode workspace vault mem | 0.6 | 0.79 | 3.08 | 4.12 | 7.65 | 2.27 | 6.41 | 59.1 |
 | [05e6d05d7](https://github.com/AFK-surf/monoid/commit/05e6d05d7e23b034f51389d8ff0b39af91218adf) perf(station): decouple memory.blobs from workspac | 0.6 | 0.79 | 3.08 | 4.12 | 7.65 | 2.27 | 6.41 | 59.62 |
 | [7be201047](https://github.com/AFK-surf/monoid/commit/7be20104752e233efc791ca1f37a6bba88053d3c) feat(ui): replace Windows WebView2 media player wi | 0.6 | 0.79 | 3.08 | 4.12 | 7.65 | 2.27 | 6.41 | 58.8 |
 | [4b3ff0d41](https://github.com/AFK-surf/monoid/commit/4b3ff0d41ad23c354f64cc574fdc167988175042) feat(ui,mbui): draw the viewer's chat bubble as an | 0.6 | 0.79 | 3.08 | 4.12 | 7.65 | 2.27 | 6.41 | 58.8 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [027182012](https://github.com/AFK-surf/monoid/commit/0271820122a76766af1745d9ae09151f76aa5189) fix(station): ignore rest waits on background slow | 0.6 | 0.79 | 3.07 | 4.1 | 7.64 | 2.27 | 6.41 | 58.89 |
 | [975b6faba](https://github.com/AFK-surf/monoid/commit/975b6fabad6cc5777cabd709fba1c75f7c9cd196) fix(station): read jobs' ends for collect and remo | 0.6 | 0.79 | 3.07 | 4.1 | 7.64 | 2.27 | 6.41 | 58.77 |
 | [4bec4333a](https://github.com/AFK-surf/monoid/commit/4bec4333aa6e51e9d7ed4f8331bc5b5164f5232a) test(station): eliminate autoarchive startup race  | 0.6 | 0.79 | 3.07 | 4.1 | 7.64 | 2.27 | 6.41 | 59.02 |
-| [8d63e9cd8](https://github.com/AFK-surf/monoid/commit/8d63e9cd84b30f6e67544ca0f97996b6ef4588cc) feat(pion/app): land Wave 3A pure-Pion app foundat | 0.6 | 0.79 | 3.07 | 4.1 | 7.64 | 2.27 | 6.41 | 59.02 |
