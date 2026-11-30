@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [c5ab1755b](https://github.com/AFK-surf/monoid/commit/c5ab1755bb48894d7f004532fe4b56eb24b2b9bc) fix(station): retry rig reads with short backoff a | 3.01 | 4.11 | 17.49 | 39.8 | 62.26 | 34.95 | 71.57 | 113.77 | 135.63 |
 | [5363a1447](https://github.com/AFK-surf/monoid/commit/5363a1447f7c8632bfe2a8f36746213a9f948519) feat(pion/ui): land full 254-file pure-Pion sf con | 3.01 | 4.11 | 17.49 | 39.8 | 62.26 | 34.95 | 71.57 | 113.77 | 135.63 |
 | [605754947](https://github.com/AFK-surf/monoid/commit/605754947e1909bf6becbc1b01eee538b84aa3e1) fix(core,i18n): replace hardcoded Chinese core UI  | 3.01 | 4.11 | 17.49 | 39.8 | 62.26 | 34.95 | 71.57 | 113.58 | 142.24 |
 | [9cbc0e867](https://github.com/AFK-surf/monoid/commit/9cbc0e86710212d6a3145678709db98b4de48d78) perf(mbui): fix Android cold-start animation stutt | 3.01 | 4.11 | 17.49 | 39.8 | 62.26 | 34.94 | 71.57 | 113.59 | 168.2 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [fd294b209](https://github.com/AFK-surf/monoid/commit/fd294b2096e1b10e4b92f402329c93add3457ebf) feat(station,pion-station): explicit CredentialLea | 2.99 | 4.09 | 17.41 | 39.7 | 62.04 | 34.88 | 71.41 | 113.72 | 142.03 |
 | [ca3de80a7](https://github.com/AFK-surf/monoid/commit/ca3de80a7bffaa409507be952459132fc01575f8) fix(station): bump IDLE_MEASURED_VERSION to 3 to r | 2.99 | 4.09 | 17.41 | 39.7 | 62.04 | 34.88 | 71.41 | 113.72 | 142.03 |
 | [df3537028](https://github.com/AFK-surf/monoid/commit/df35370286c58699c96771b43e0fa7a795a0f1b4) feat(station): add typed front_wire protocol packa | 2.99 | 4.09 | 17.41 | 39.7 | 62.04 | 34.88 | 71.41 | 113.72 | 142.03 |
-| [a9f7c7665](https://github.com/AFK-surf/monoid/commit/a9f7c766592cae15db60a2d8bda57227527b09a5) feat(station): add dual-engine loop-lag histograms | 2.99 | 4.09 | 17.41 | 39.7 | 62.04 | 34.88 | 71.41 | 113.64 | 128.43 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [c5ab1755b](https://github.com/AFK-surf/monoid/commit/c5ab1755bb48894d7f004532fe4b56eb24b2b9bc) fix(station): retry rig reads with short backoff a | 0.6 | 0.79 | 3.07 | 4.1 | 7.64 | 2.27 | 6.41 | 58.85 |
 | [5363a1447](https://github.com/AFK-surf/monoid/commit/5363a1447f7c8632bfe2a8f36746213a9f948519) feat(pion/ui): land full 254-file pure-Pion sf con | 0.6 | 0.79 | 3.07 | 4.1 | 7.64 | 2.27 | 6.41 | 59.15 |
 | [605754947](https://github.com/AFK-surf/monoid/commit/605754947e1909bf6becbc1b01eee538b84aa3e1) fix(core,i18n): replace hardcoded Chinese core UI  | 0.6 | 0.79 | 3.07 | 4.1 | 7.64 | 2.27 | 6.41 | 58.92 |
 | [9cbc0e867](https://github.com/AFK-surf/monoid/commit/9cbc0e86710212d6a3145678709db98b4de48d78) perf(mbui): fix Android cold-start animation stutt | 0.6 | 0.79 | 3.07 | 4.1 | 7.64 | 2.27 | 6.41 | 58.87 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [fd294b209](https://github.com/AFK-surf/monoid/commit/fd294b2096e1b10e4b92f402329c93add3457ebf) feat(station,pion-station): explicit CredentialLea | 0.6 | 0.79 | 3.06 | 4.09 | 7.62 | 2.26 | 6.39 | 59.07 |
 | [ca3de80a7](https://github.com/AFK-surf/monoid/commit/ca3de80a7bffaa409507be952459132fc01575f8) fix(station): bump IDLE_MEASURED_VERSION to 3 to r | 0.6 | 0.79 | 3.06 | 4.09 | 7.62 | 2.26 | 6.39 | 58.97 |
 | [df3537028](https://github.com/AFK-surf/monoid/commit/df35370286c58699c96771b43e0fa7a795a0f1b4) feat(station): add typed front_wire protocol packa | 0.6 | 0.79 | 3.06 | 4.09 | 7.62 | 2.26 | 6.39 | 58.79 |
-| [a9f7c7665](https://github.com/AFK-surf/monoid/commit/a9f7c766592cae15db60a2d8bda57227527b09a5) feat(station): add dual-engine loop-lag histograms | 0.6 | 0.79 | 3.06 | 4.09 | 7.62 | 2.26 | 6.39 | 58.97 |
