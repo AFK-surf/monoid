@@ -520,7 +520,7 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
     ["account", opt("PickAccount"), { doc: "The account the control names; none: it names none (a new chat's, while the station's pick is fine)." }],
     ["draft", "Picked"],
     ["option", opt("String"), { doc: "The option picked in the panel, by its `model`." }],
-    ["runtimes", vec("RuntimeKind"), { doc: "The runtimes offered for it (none: not asked), how hard it can think there, who can run it." }],
+    ["runtimes", vec("RuntimeKind"), { doc: "The runtimes it can be set to run on, every one a model of the station runs on (none: one alone, or it cannot\nchange); then how hard it can think on the one picked, who can run it." }],
     ["efforts", vec("String")],
     ["contexts", vec("ContextLevel"), { default: true, doc: "How much context it can be kept to (a new chat's or a chat's), its whole window first; none: not\noffered (a runtime that cannot, a model whose window is not known, a station from before)." }],
     ["contextNow", "String", { default: true, doc: "The one of `contexts` picked, by its `id`." }],
