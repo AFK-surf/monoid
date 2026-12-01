@@ -162,8 +162,10 @@ async function allocateFreePort() {
 }
 
 async function allocateConsecutivePorts(count) {
+  // Keep allocated blocks strictly below Linux's default ephemeral range (32768..60999) so workerd/miniflare
+  // outbound sockets spawned by cloud/test/dev.ts do not grab PORT+2..PORT+4 before dev.ts binds them.
   for (let attempt = 0; attempt < 40; attempt++) {
-    const base = 22000 + Math.floor(Math.random() * 15000);
+    const base = 20000 + Math.floor(Math.random() * 12000);
     const servers = [];
     let ok = true;
     for (let offset = 0; offset < count; offset++) {
