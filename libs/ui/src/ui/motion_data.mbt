@@ -584,6 +584,7 @@ fn spring_at(x0 : Double, v0 : Double, k : Double, c : Double, t : Double) -> (D
 
 ///|
 /// Position-only counterpart of `spring_at` (same closed-form displacement, no velocity or tuple allocation).
+/// Keep formulas and branch conditions in sync with `spring_at` above.
 fn spring_pos_at(x0 : Double, v0 : Double, k : Double, c : Double, t : Double) -> Double {
   let w0 = k.sqrt()
   let z = c / (2.0 * w0)

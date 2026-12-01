@@ -66,11 +66,21 @@ test "Lent flat index handles >4 lenders, updates, multi-tree at collisions, and
   // Update an existing lender in place.
   nodes1[4].lends(key, 444) |> ignore
   assert_eq(nodes1[4].lent(key), Some(444))
-  // Add a non-lending leaf under nodes1[9] and verify nearest ancestor resolution.
-  let mut leaf = nodes1[9]
-  nodes1[9].box(fn(v) { leaf = v }) |> ignore
-  assert_eq(leaf.lent(key), Some(90))
-  // Dispose middle subtree (nodes1[5]..nodes1[9] + leaf) and verify remaining lenders + fallback.
+  // Verify incremental insert reuses the existing flat index array when capacity suffices.
+  let keys_before = key.index.idx_keys
+  let mut extra = nodes1[9]
+  nodes1[9].box(fn(v) {
+    v.lends(key, 999) |> ignore
+    extra = v
+  })
+  |> ignore
+  assert_eq(extra.lent(key), Some(999))
+  assert_true(physical_equal(key.index.idx_keys, keys_before))
+  // Add a non-lending leaf under extra and verify nearest ancestor resolution.
+  let mut leaf = extra
+  extra.box(fn(v) { leaf = v }) |> ignore
+  assert_eq(leaf.lent(key), Some(999))
+  // Dispose middle subtree (nodes1[5]..nodes1[9] + extra + leaf) and verify remaining lenders + fallback.
   nodes1[5].let_go()
   assert_eq(leaf.lent(key), None)
   assert_eq(nodes1[4].lent(key), Some(444))
@@ -78,8 +88,9 @@ test "Lent flat index handles >4 lenders, updates, multi-tree at collisions, and
   // Dispose both trees completely so lenders drops to 0 and clears its index, then re-lend on a fresh tree.
   t1.dispose()
   t2.dispose()
-  assert_eq(key.lenders.length(), 0)
-  assert_eq(key.idx_keys.length(), 0)
+  assert_eq(key.index.views.length(), 0)
+  assert_eq(key.values.length(), 0)
+  assert_eq(key.index.idx_keys.length(), 0)
   let t3 = Tree::new(fn(_) { () })
   let mut fresh = t3.root()
   t3.root().box(fn(v) {

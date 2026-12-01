@@ -241,6 +241,7 @@ pub fn spring_at(
 
 ///|
 /// Position-only counterpart of `spring_at` (same closed-form displacement, no velocity or tuple allocation).
+/// Keep formulas and branch conditions in sync with `spring_at` above.
 fn spring_pos_at(
   ratio : Double,
   stiffness : Double,
@@ -418,6 +419,7 @@ pub fn Spec::value_at(
 
 ///|
 /// Position-only counterpart of `Spec::value_at` (returns `.0` without tuple allocation or velocity evaluation).
+/// Keep all branches and arithmetic in sync with `Spec::value_at` above.
 fn Spec::pos_at(
   self : Spec,
   ms : Double,

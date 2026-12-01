@@ -107,3 +107,41 @@ test "ride_put interior clip fast-path matches unconditional inst_cut_to_uncheck
     }
   }
 }
+
+///|
+test "view_made emits zero in clip slots 24..31 and 40..51 (clip_is_plain invariant)" {
+  let t = Tester::tree(
+    fn(root) {
+      root.box(fn(b) {
+        b
+        .width(Is(Some(120.0)))
+        .height(Is(Some(48.0)))
+        .ground(Is(0x336699FFL))
+        .radius(Is(12.0))
+        .words(Is("Perf-84 invariant"))
+        |> ignore
+      })
+      |> ignore
+    },
+    w=200.0,
+    h=100.0,
+  )
+  t.draw()
+  let mut checked = 0
+  for id in view_blocks.keys() {
+    match view_blocks.get(id) {
+      Some(block) => {
+        let n = block.inst.length() / inst_size
+        for i in 0..<n {
+          let b = i * inst_size
+          for off in [24, 25, 26, 27, 28, 29, 30, 31, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51] {
+            assert_eq(block.inst[b + off], 0.0)
+          }
+          checked = checked + 1
+        }
+      }
+      None => ()
+    }
+  }
+  assert_true(checked > 0)
+}

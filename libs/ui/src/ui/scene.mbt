@@ -366,9 +366,10 @@ fn push_clip_r_flat(
 /// No clip pushed, nor any outer: what is painted till it is popped is cut by nothing (an editor's handles, which are
 /// also put after everything else painted: Ctx::paint_top).
 fn push_unclipped() -> Unit {
-  for v in [-1.0e9, -1.0e9, 1.0e9, 1.0e9] {
-    clip_stack.push(v)
-  }
+  clip_stack.push(-1.0e9)
+  clip_stack.push(-1.0e9)
+  clip_stack.push(1.0e9)
+  clip_stack.push(1.0e9)
   for _ in 0..<20 {
     clip_stack.push(0.0)
   }
@@ -616,6 +617,8 @@ fn clip_cut_depth_of_flat(
   let ohx = dmax((ox1 - ox0) / 2.0, 0.0)
   let ohy = dmax((oy1 - oy0) / 2.0, 0.0)
   let mut most = -1.0e9
+  let mut r_tup : (Double, Double, Double, Double)? = None
+  let mut sm_tup : (Double, Double, Double, Double)? = None
   for j in 0..<4 {
     let rr = match j {
       0 => or0
@@ -649,8 +652,22 @@ fn clip_cut_depth_of_flat(
     }
     let vx = dmax(ohx, reach)
     let vy = dmax(ohy, reach)
-    let r = (r0, r1, r2, r3)
-    let sm = (s0, s1, s2, s3)
+    let r = match r_tup {
+      Some(t) => t
+      None => {
+        let t = (r0, r1, r2, r3)
+        r_tup = Some(t)
+        t
+      }
+    }
+    let sm = match sm_tup {
+      Some(t) => t
+      None => {
+        let t = (s0, s1, s2, s3)
+        sm_tup = Some(t)
+        t
+      }
+    }
     // the shape's corners within that square
     for i in 0..<4 {
       let sl = i == 0 || i == 3

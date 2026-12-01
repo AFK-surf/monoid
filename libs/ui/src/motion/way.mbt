@@ -178,15 +178,25 @@ pub fn Way::get(self : Way, c : @ui.Ctx) -> Double {
 }
 
 ///|
+/// Shared moment subscription for `Way::shown_on` and `Way::motion_on`.
+fn Way::drawn_moment_on(self : Way, n : @view.View) -> Double {
+  self.said()
+  let t = n.drawn_while(fn(at) { self.goes_at(at) })
+  if t != @double.infinity {
+    // (what it moves, if under a still pointer, worked out again as it ends, not as it goes)
+    n.hand_at_end(self.end())
+  }
+  t
+}
+
+///|
 /// Where it is as node `n` draws it: at the moment `n` is drawn at while it goes (that clock followed), where it went
 /// once it is there (View::drawn_while: the clock followed no more). What a binding reads a way by.
 pub fn Way::shown_on(self : Way, n : @view.View) -> Double {
-  self.said()
-  let t = n.drawn_while(fn(at) { self.goes_at(at) })
+  let t = self.drawn_moment_on(n)
   if t == @double.infinity {
     self.target()
   } else {
-    n.hand_at_end(self.end())
     self.value_at(t)
   }
 }
@@ -198,13 +208,10 @@ pub fn Way::shown_on(self : Way, n : @view.View) -> Double {
 /// went and still (0), the clock followed no more. What a look that bends with a way's speed reads it by (a knob
 /// stretched as it flies: velocity_capsule), never by two frames' places compared.
 pub fn Way::motion_on(self : Way, n : @view.View) -> (Double, Double) {
-  self.said()
-  let t = n.drawn_while(fn(at) { self.goes_at(at) })
+  let t = self.drawn_moment_on(n)
   if t == @double.infinity {
     (self.target(), 0.0)
   } else {
-    // (what it moves, if under a still pointer, worked out again as it ends, not as it goes)
-    n.hand_at_end(self.end())
     self.at(t)
   }
 }

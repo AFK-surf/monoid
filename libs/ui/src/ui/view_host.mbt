@@ -3160,7 +3160,9 @@ fn Ctx::view_drawn(
       b.edge_after == edge_after => b
     _ => {
       // (made where it is its own, cut by nothing it is drawn in: what cuts it is the clip it is composed in, as each
-      // frame composes it, view_blit; its words never left out for where a clip once was)
+      // frame composes it, view_blit; its words never left out for where a clip once was. Invariant relied on by
+      // `view_blit`'s `clip_is_plain` fast path: `view_made` never pushes a rounded or outer clip, so every emitted
+      // instance in `ViewBlock.inst` has 0.0 in slots 24..31 and 40..51.)
       push_unclipped()
       let prev_origin_x = glyph_origin_x.val
       glyph_origin_x.val = ux
