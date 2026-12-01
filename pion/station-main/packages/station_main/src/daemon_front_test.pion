@@ -89,14 +89,14 @@ fn df_json_field(obj : base_codec::Json, key : String) -> base_codec::Json {
 
 // ── EventDomain static interval & round-trip tests ──
 
-test "event_domain: all 28 domains are pairwise strictly disjoint and match live subsystem constants" {
+test "event_domain: all 29 domains are pairwise strictly disjoint and match live subsystem constants" {
   match verify_event_domains_disjoint() {
     Ok(_) => ()
     Err(e) => panic("verify_event_domains_disjoint failed: " + e)
   }
 
   let domains = all_event_domains()
-  df_assert(domains.length() == 28, "expected 28 registered EventDomain variants")
+  df_assert(domains.length() == 29, "expected 29 registered EventDomain variants")
 
   // Verify strict ascending contiguous slots 0..22 with exact width 1<<32 and pairwise non-overlap.
   for i in 0..<domains.length() {
@@ -204,6 +204,11 @@ test "event_domain: all 28 domains are pairwise strictly disjoint and match live
     event_domain_end(EventDomain::SessionsJobs) == SESSIONS_JOBS_EV_END,
     "SessionsJobs matches SESSIONS_JOBS_EV_BASE..END",
   )
+  df_assert(
+    event_domain_base(EventDomain::KiroRefresh) == station_whole::KIRO_REFRESH_EVENT_BASE &&
+    event_domain_end(EventDomain::KiroRefresh) == station_whole::KIRO_REFRESH_EVENT_END,
+    "KiroRefresh matches KIRO_REFRESH_EVENT_BASE..END",
+  )
 }
 
 test "event_domain: full-range round-trip encode/decode and strict overflow/underflow rejection" {
@@ -269,9 +274,9 @@ test "event_domain: full-range round-trip encode/decode and strict overflow/unde
     Err(_) => ()
     Ok(_) => panic("negative event_id must fail decode_event_id")
   }
-  match decode_event_id(28L << 32) {
+  match decode_event_id(29L << 32) {
     Err(_) => ()
-    Ok(_) => panic("unregistered slot 28 must fail decode_event_id")
+    Ok(_) => panic("unregistered slot 29 must fail decode_event_id")
   }
   match decode_event_id(99L << 32) {
     Err(_) => ()
@@ -753,6 +758,7 @@ fn all_event_domains() -> Array[EventDomain] {
     EventDomain::SessionsLiveWatch,
     EventDomain::SessionsJobs,
     EventDomain::DeviceTools,
+    EventDomain::KiroRefresh,
   ]
 }
 

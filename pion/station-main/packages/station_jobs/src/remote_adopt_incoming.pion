@@ -53,37 +53,19 @@ pub fn RemoteManager::adopt_incoming_tasks(
       Some(base_codec::Json::Str(s)) => s
       _ => continue
     }
-    let ws = match base_codec::json_get(parsed, "workspace") {
-      Some(base_codec::Json::Str(s)) => s
-      _ => ""
-    }
+    let ws = station_common::json_str_field(parsed, "workspace").unwrap_or("")
     let src_st = match base_codec::json_get(parsed, "station") {
       Some(base_codec::Json::Str(s)) => s
-      _ => match base_codec::json_get(parsed, "source_station") {
-        Some(base_codec::Json::Str(s)) => s
-        _ => ""
-      }
+      _ => station_common::json_str_field(parsed, "source_station").unwrap_or("")
     }
     let src_sess = match base_codec::json_get(parsed, "session") {
       Some(base_codec::Json::Str(s)) => s
-      _ => match base_codec::json_get(parsed, "source_session") {
-        Some(base_codec::Json::Str(s)) => s
-        _ => ""
-      }
+      _ => station_common::json_str_field(parsed, "source_session").unwrap_or("")
     }
-    let spec_v = match base_codec::json_get(parsed, "spec") {
-      Some(s) => s
-      None => parsed
-    }
+    let spec_v = base_codec::json_get(parsed, "spec").unwrap_or(parsed)
     let spec_json = base_codec::json_stringify(spec_v)
-    let name = match base_codec::json_get(spec_v, "name") {
-      Some(base_codec::Json::Str(s)) => s
-      _ => key
-    }
-    let command = match base_codec::json_get(spec_v, "command") {
-      Some(base_codec::Json::Str(s)) => s
-      _ => ""
-    }
+    let name = station_common::json_str_field(spec_v, "name").unwrap_or(key)
+    let command = station_common::json_str_field(spec_v, "command").unwrap_or("")
     let dir_source : Option[String] = match base_codec::json_get(spec_v, "dir") {
       Some(base_codec::Json::Str(s)) => if s.length() > 0 { Some(s) } else { None }
       _ => None
@@ -111,22 +93,10 @@ pub fn RemoteManager::adopt_incoming_tasks(
       }
       _ => ()
     }
-    let screen = match base_codec::json_get(spec_v, "screen") {
-      Some(base_codec::Json::Bool(b)) => b
-      _ => false
-    }
-    let small = match base_codec::json_get(spec_v, "small") {
-      Some(base_codec::Json::Bool(b)) => b
-      _ => false
-    }
-    let synced = match base_codec::json_get(parsed, "synced") {
-      Some(base_codec::Json::Bool(b)) => b
-      _ => false
-    }
-    let collected = match base_codec::json_get(parsed, "collected") {
-      Some(base_codec::Json::Bool(b)) => b
-      _ => false
-    }
+    let screen = station_common::json_bool_field(spec_v, "screen").unwrap_or(false)
+    let small = station_common::json_bool_field(spec_v, "small").unwrap_or(false)
+    let synced = station_common::json_bool_field(parsed, "synced").unwrap_or(false)
+    let collected = station_common::json_bool_field(parsed, "collected").unwrap_or(false)
     let job_obj_opt : Option[base_codec::Json] = match base_codec::json_get(parsed, "job") {
       Some(jv) => match jv {
         base_codec::Json::Obj(_) => Some(jv)
@@ -215,18 +185,9 @@ pub fn RemoteManager::adopt_incoming_tasks(
       Some(base_codec::Json::Num(d, _)) => Some(d.to_int64())
       _ => None
     }
-    let mut pending_results = match base_codec::json_get(parsed, "pending_results") {
-      Some(base_codec::Json::Bool(b)) => b
-      _ => false
-    }
-    let has_safe = match base_codec::json_get(parsed, "safe") {
-      Some(base_codec::Json::Bool(b)) => b
-      _ => false
-    }
-    let orig_was_prepared = match state {
-      RemoteTaskState::Prepared => true
-      _ => false
-    }
+    let mut pending_results = station_common::json_bool_field(parsed, "pending_results").unwrap_or(false)
+    let has_safe = station_common::json_bool_field(parsed, "safe").unwrap_or(false)
+    let orig_was_prepared = state is RemoteTaskState::Prepared
     let room = self.ensure_room_v2(ws, src_st, src_sess, now_ms)
     let (r_state, r_job_id, r_exit_code, r_ended_at, should_persist, became_terminal, db_err) = self.reconcile_adopted_task_state(
       task_id,
@@ -243,10 +204,7 @@ pub fn RemoteManager::adopt_incoming_tasks(
     exit_code = r_exit_code
     ended_at = r_ended_at
     if started_at is None {
-      let lookup_jid = match job_id {
-        Some(j) => j
-        None => default_jid
-      }
+      let lookup_jid = job_id.unwrap_or(default_jid)
       started_at = match self.jobs.get(lookup_jid) {
         Some(j) => Some(j.started_at)
         None => match lookup_job_started_at {
@@ -305,6 +263,31 @@ pub fn RemoteManager::adopt_incoming_tasks(
       }
       _ => ()
     }
+    let uploads_invalidated = station_common::json_bool_field(parsed, "uploadsInvalidated").unwrap_or(false)
+    let pool : Option[String] = match base_codec::json_get(parsed, "pool") {
+      Some(base_codec::Json::Str(s)) => if s.length() > 0 { Some(s) } else { None }
+      _ => None
+    }
+    let slot_gen = match base_codec::json_get(parsed, "slotGen") {
+      Some(base_codec::Json::Num(d, _)) => d.to_int()
+      _ => 0
+    }
+    let sync_id : Option[String] = match base_codec::json_get(parsed, "syncId") {
+      Some(base_codec::Json::Str(s)) => if s.length() > 0 { Some(s) } else { None }
+      _ => None
+    }
+    let sync_version : Option[Int] = match base_codec::json_get(parsed, "syncVersion") {
+      Some(base_codec::Json::Num(d, _)) => Some(d.to_int())
+      _ => None
+    }
+    let synced_at : Option[Int64] = match base_codec::json_get(parsed, "syncedAt") {
+      Some(base_codec::Json::Num(d, _)) => Some(d.to_int64())
+      _ => None
+    }
+    let upload_at : Option[Int64] = match base_codec::json_get(parsed, "uploadAt") {
+      Some(base_codec::Json::Num(d, _)) => Some(d.to_int64())
+      _ => None
+    }
     let rec = RemoteTaskRecord::{
       task_id: task_id,
       key: key,
@@ -322,6 +305,13 @@ pub fn RemoteManager::adopt_incoming_tasks(
       small: small,
       push_ref: push_ref,
       uploads: uploads_map,
+      uploads_invalidated: uploads_invalidated,
+      pool: pool,
+      slot_gen: slot_gen,
+      sync_id: sync_id,
+      sync_version: sync_version,
+      synced_at: synced_at,
+      upload_at: upload_at,
       synced: synced,
       collected: collected,
       state: state,
@@ -444,19 +434,10 @@ pub fn RemoteManager::adopt_incoming_tasks(
       if self.tasks.contains(task_id) {
         continue
       }
-      let spec_v = match base_codec::json_get(mparsed, "spec") {
-        Some(s) => s
-        None => mparsed
-      }
+      let spec_v = base_codec::json_get(mparsed, "spec").unwrap_or(mparsed)
       let spec_json = base_codec::json_stringify(spec_v)
-      let name = match base_codec::json_get(spec_v, "name") {
-        Some(base_codec::Json::Str(s)) => s
-        _ => key
-      }
-      let command = match base_codec::json_get(spec_v, "command") {
-        Some(base_codec::Json::Str(s)) => s
-        _ => ""
-      }
+      let name = station_common::json_str_field(spec_v, "name").unwrap_or(key)
+      let command = station_common::json_str_field(spec_v, "command").unwrap_or("")
       let job_obj_opt : Option[base_codec::Json] = match base_codec::json_get(mparsed, "job") {
         Some(jv) => match jv {
           base_codec::Json::Obj(_) => Some(jv)
@@ -547,30 +528,12 @@ pub fn RemoteManager::adopt_incoming_tasks(
         }
         _ => ()
       }
-      let screen = match base_codec::json_get(spec_v, "screen") {
-        Some(base_codec::Json::Bool(b)) => b
-        _ => false
-      }
-      let small = match base_codec::json_get(spec_v, "small") {
-        Some(base_codec::Json::Bool(b)) => b
-        _ => false
-      }
-      let synced = match base_codec::json_get(mparsed, "synced") {
-        Some(base_codec::Json::Bool(b)) => b
-        _ => false
-      }
-      let collected = match base_codec::json_get(mparsed, "collected") {
-        Some(base_codec::Json::Bool(b)) => b
-        _ => false
-      }
-      let mut pending_results = match base_codec::json_get(mparsed, "pending_results") {
-        Some(base_codec::Json::Bool(b)) => b
-        _ => false
-      }
-      let has_safe = match base_codec::json_get(mparsed, "safe") {
-        Some(base_codec::Json::Bool(b)) => b
-        _ => false
-      }
+      let screen = station_common::json_bool_field(spec_v, "screen").unwrap_or(false)
+      let small = station_common::json_bool_field(spec_v, "small").unwrap_or(false)
+      let synced = station_common::json_bool_field(mparsed, "synced").unwrap_or(false)
+      let collected = station_common::json_bool_field(mparsed, "collected").unwrap_or(false)
+      let mut pending_results = station_common::json_bool_field(mparsed, "pending_results").unwrap_or(false)
+      let has_safe = station_common::json_bool_field(mparsed, "safe").unwrap_or(false)
       let mut created_at = match base_codec::json_get(mparsed, "created_at") {
         Some(base_codec::Json::Num(d, _)) => d.to_int64()
         _ => now_ms
@@ -587,10 +550,7 @@ pub fn RemoteManager::adopt_incoming_tasks(
         Some(base_codec::Json::Num(d, _)) => Some(d.to_int64())
         _ => None
       }
-      let orig_was_prepared = match state {
-        RemoteTaskState::Prepared => true
-        _ => false
-      }
+      let orig_was_prepared = state is RemoteTaskState::Prepared
       let default_jid = "remote_" + task_id
       let room = self.ensure_room_v2(ws, src_st, src_sess, now_ms)
       let (r_state, r_job_id, r_exit_code, r_ended_at, _should_persist, became_terminal, db_err) = self.reconcile_adopted_task_state(
@@ -608,10 +568,7 @@ pub fn RemoteManager::adopt_incoming_tasks(
       exit_code = r_exit_code
       ended_at = r_ended_at
       if started_at is None {
-        let lookup_jid = match job_id {
-          Some(j) => j
-          None => default_jid
-        }
+        let lookup_jid = job_id.unwrap_or(default_jid)
         started_at = match self.jobs.get(lookup_jid) {
           Some(j) => Some(j.started_at)
           None => match lookup_job_started_at {
@@ -674,6 +631,13 @@ pub fn RemoteManager::adopt_incoming_tasks(
         small: small,
         push_ref: push_ref,
         uploads: Map::new(),
+        uploads_invalidated: false,
+        pool: None,
+        slot_gen: 0,
+        sync_id: None,
+        sync_version: None,
+        synced_at: None,
+        upload_at: None,
         synced: synced,
         collected: collected,
         state: state,

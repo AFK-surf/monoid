@@ -224,10 +224,6 @@ pub fn new_ctx(c : Json) -> Json {
 }
 
 ///|
-/// node:path `sep`.
-let sep : String = "/"
-
-///|
 /// node:path `join(to, rest)` (POSIX).
 fn path_join(a : String, b : String) -> String {
   @nodepath.join("/", [a, b])
@@ -240,7 +236,7 @@ fn moved_path(path : Json, from : String, to : String) -> Json {
   if from == "" || from == to {
     return path
   }
-  let f = if from.has_suffix(sep) {
+  let f = if from.has_suffix("/") || from.has_suffix("\\") {
     from.substring(end=from.length() - 1)
   } else {
     from
@@ -248,11 +244,14 @@ fn moved_path(path : Json, from : String, to : String) -> Json {
   if p == f {
     return jstr(to)
   }
-  if p.has_prefix(f + sep) || p.has_prefix("\{f}/") {
-    jstr(path_join(to, p.substring(start=f.length() + 1)))
-  } else {
-    path
+  let back = p.has_prefix(f + "\\")
+  if !back && !p.has_prefix("\{f}/") {
+    return path
   }
+  let raw = p.substring(start=f.length() + 1)
+  let rest = if back || from.contains("\\") { raw.replace_all(old="\\", new="/") } else { raw }
+  let to_sep = if to.contains("\\") { "\\" } else { "/" }
+  jstr(@nodepath.join(to_sep, [to, rest]))
 }
 
 ///|

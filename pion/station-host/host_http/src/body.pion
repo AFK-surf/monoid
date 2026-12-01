@@ -1,0 +1,101 @@
+import "http1"
+import "json"
+
+pub struct Reply { pub status : Int; pub body : String }
+
+// Stream callbacks run on the HTTP actor. Keep each callback nonblocking.
+// The actor sends the response head before reading the body. A callback can
+// produce output for this read. A slow reader stops further request reads.
+pub struct BodyStream {
+  pub status : Int
+  pub chunk : (Bytes) -> String
+  pub finish : () -> String
+  pub close : () -> Unit
+}
+
+pub enum Handler {
+  Respond(Reply)
+  Text((String) -> Reply)
+  Json((json::JsonValue) -> Reply)
+  Stream(BodyStream)
+}
+
+struct Body {
+  handler : Handler
+  buf : StringBuilder
+  mut remaining : Int64
+  decoder : Option[http1::ChunkedDecoder]
+  mut size : Int
+}
+
+let json_limit : Int = 1048576
+
+fn begin_body(c : Client, head : http1::Request, handler : Handler) -> Unit {
+  let remaining = head.content_length().unwrap_or(0L)
+  match handler {
+    Respond(r) => { reply(c,r.status.to_string(),r.body); return }
+    Text(_) | Json(_) => if remaining > json_limit.to_int64() { reply(c,"413 Payload Too Large",""); return }
+    Stream(s) => {
+      c.response = "HTTP/1.1 " + s.status.to_string() + " \r\nConnection: close\r\n\r\n"
+      c.stream_close = Some(s.close)
+    }
+  }
+  let decoder = if head.is_chunked() { Some(http1::ChunkedDecoder::new()) } else { None }
+  c.body = Some(Body::{ handler: handler, remaining: remaining, decoder: decoder, buf: StringBuilder(), size: 0 })
+}
+
+fn body_chunk(c : Client, b : Body, data : Bytes) -> Bool {
+  match b.handler {
+    Stream(s) => { c.response = c.response + (s.chunk)(data); true }
+    Text(_) | Json(_) => {
+      if data.length() > json_limit - b.size { reply(c,"413 Payload Too Large",""); return false }
+      b.buf.write_string(data.to_string())
+      b.size = b.size + data.length()
+      true
+    }
+    Respond(_) => false
+  }
+}
+
+fn body_done(c : Client, b : Body) -> Unit {
+  c.body = None
+  match b.handler {
+    Text(f) => { let r = f(b.buf.to_string()); reply(c,r.status.to_string(),r.body) }
+    Json(f) => match json::parse(b.buf.to_string()) {
+      Ok(j) => { let r = f(j); reply(c,r.status.to_string(),r.body) }
+      Err(_) => reply(c,"400 Bad Request","invalid JSON\n")
+    }
+    Stream(s) => { c.response = c.response + (s.finish)(); c.answered = true }
+    Respond(_) => ()
+  }
+}
+
+// False closes a stream whose response headers have already been sent.
+fn consume(c : Client, data : Bytes) -> Bool {
+  let b = match c.body { Some(b) => b; None => return true }
+  match b.decoder {
+    None => {
+      let n = if b.remaining < data.length().to_int64() { b.remaining.to_int() } else { data.length() }
+      if n > 0 && !body_chunk(c,b,data.slice(0,n)) { c.body = None; return true }
+      b.remaining = b.remaining - n.to_int64()
+      if b.remaining == 0L { body_done(c,b) }
+    }
+    Some(d) => {
+      d.feed(data)
+      while true {
+        match d.next() {
+          Ok(Data(bytes)) => if !body_chunk(c,b,bytes) { c.body = None; return true }
+          Ok(NeedMore) => break
+          Ok(Done(_)) => { body_done(c,b); break }
+          Err(_) => {
+            if c.stream_close.is_some() { return false }
+            c.body = None
+            reply(c,"400 Bad Request","invalid request body\n")
+            break
+          }
+        }
+      }
+    }
+  }
+  true
+}

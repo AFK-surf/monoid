@@ -860,12 +860,12 @@ fn append_remaining_tools(out : Array[ToolDecl]) -> Unit {
   out.push(
     make_tool_decl(
       "git_identity",
-      "Manage per-member Git commit user.name/user.email on this station (status/set/clear). For GitHub pushes, sign in one dedicated bot/machine GitHub account on the station instead of personal tokens.",
+      "Manage per-workspace, per-member Git commit user.name/user.email on this station (status/set/clear for the current chat's workspace). For GitHub pushes, sign in one dedicated bot/machine GitHub account on the station instead of personal tokens.",
       s_obj(
         [
           ("action", s_str_enum(["status", "set", "clear"], "Default: status.")),
           ("email", s_str("Member email (default: chat starter).")),
-          ("all", s_bool("status: list all.")),
+          ("all", s_bool("status: list all members in this workspace.")),
           ("gitName", s_str("set: user.name.")),
           ("gitEmail", s_str("set: user.email.")),
         ],

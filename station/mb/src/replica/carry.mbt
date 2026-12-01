@@ -1963,7 +1963,11 @@ fn carried_to(files : Files, path : String, from : String, to : String, room : S
     None => None
   }
   guard project is Some(p) && from != "" && at != path else { return at }
-  let t = if to.has_suffix(files.sep) { to.view(end_offset=to.length() - files.sep.length()).to_string() } else { to }
+  let t = if to.has_suffix("/") || to.has_suffix("\\") {
+    to.view(end_offset=to.length() - 1).to_string()
+  } else {
+    to
+  }
   let parts = []
   let rest = at.view(start_offset=t.length() + 1).to_string()
   let mut start = 0
@@ -2278,7 +2282,12 @@ pub fn carry_place(
       }
       if link {
         let given_link = text_of(get(f, "link")).unwrap_or("")
-        let target = if files.absolute(given_link) { moved(files, given_link, was, data) } else { given_link }
+        let is_win_abs = given_link.length() >= 3 &&
+          ((given_link.unsafe_charcode_at(0) >= 'a' && given_link.unsafe_charcode_at(0) <= 'z') ||
+            (given_link.unsafe_charcode_at(0) >= 'A' && given_link.unsafe_charcode_at(0) <= 'Z')) &&
+          given_link.unsafe_charcode_at(1) == ':' &&
+          (given_link.unsafe_charcode_at(2) == '/' || given_link.unsafe_charcode_at(2) == '\\')
+        let target = if files.absolute(given_link) || is_win_abs { moved(files, given_link, was, data) } else { given_link }
         if target == "" || has_nul(target) {
           fail("unsafe empty or NUL symlink target")
         }

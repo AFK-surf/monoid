@@ -584,7 +584,7 @@ export class Scheduler {
           // (a need on a round of items needing each other is refused as that round, before this rule speaks)
           const others = sel.all === true || p.cannot !== undefined || x.cannot !== undefined ? [] : wouldStopOthers(x);
           if (others.length > 0) {
-            const some = others.slice(0, 3).map(called).join("、");
+            const some = others.slice(0, 3).map(called).join(tr(stationLang(), "station.list.separator"));
             const more = others.length > 3 ? say("more", { n: others.length - 3 }) : "";
             refusedWhy.set(k, say("wouldStop", { need: called(x), some: `${some}${more}` }));
             refusedWhy.set(named(x), say("wouldStopIt", { some: `${some}${more}` }));
@@ -741,7 +741,7 @@ export class Scheduler {
         try {
           await this.#modules.get(p.module)!.back(p, to);
         } catch (e) {
-          fail(p, say("notBroughtBack", { for: forWhom.map(called).join("、"), what: called(p), why: sayOf(e, named(p)) }));
+          fail(p, say("notBroughtBack", { for: forWhom.map(called).join(tr(stationLang(), "station.list.separator")), what: called(p), why: sayOf(e, named(p)) }));
           continue;
         }
         out.done = out.done.filter((d) => !sameItem(d, x));

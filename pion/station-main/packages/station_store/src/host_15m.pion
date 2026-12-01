@@ -176,13 +176,10 @@ pub fn flush_host_15m(
         None => continue
       }
       let q_start = q * HOST_QUARTER_MS
-      let existing = match t.first(
+      let existing = t.first(
         "SELECT cpu_last_at, cpu_up_ms, cpu_core_ms, cpu_peak_milli, mem_last_at, mem_up_ms, mem_kib_ms, mem_peak_kib, cpus, mem_total_kib FROM host_15m WHERE quarter = ?1",
         [sql_db::int64_to_json(q)],
-      ) {
-        Ok(r) => r
-        Err(e) => return Err(e)
-      }
+      )?
 
       let mut cpu_last_at = q_start
       let mut cpu_up_ms = 0L

@@ -475,6 +475,10 @@ fn WholeDaemonRuntime::on_sys_event(self : WholeDaemonRuntime, ctx : DaemonCtx, 
         live_claude_probes_ended(ctx, st, fn(a0 : DaemonCtx, a1 : Int64, a2 : station_http::HttpResponse) -> Unit { self.send_admin_resp_and_finish(a0, a1, a2) })
         return
       }
+      if st.kiro_refreshes.handle_sys_event(ev_id, sev) {
+        live_kiro_refreshes_ended(ctx, st, fn(a0 : DaemonCtx, a1 : Int64, a2 : station_http::HttpResponse) -> Unit { self.send_admin_resp_and_finish(a0, a1, a2) })
+        return
+      }
       if station_whole::is_accounts_live_event_id(ev_id) {
         let (handled, changed) = st.accounts_logins.handle_sys_event(ev_id, sev, now_mono_ms=host_shim::now_ms())
         let done_pids = st.accounts_logins.take_completed_profiles()
@@ -709,7 +713,7 @@ fn WholeDaemonRuntime::on_tick(self : WholeDaemonRuntime, ctx : DaemonCtx, now :
         }),
         fn(w_ms : Int64, low_disk : Bool, disk_total : Int64) -> Unit {
           let _ = st.core.agents.jobs.upkeep(w_ms)
-          let _ = st.core.remote.sweep(w_ms, low_disk=low_disk, disk_total=Some(disk_total))
+          let _ = st.core.remote.sweep(w_ms, low_disk=low_disk, disk_total=Some(disk_total), disk_still_low=if low_disk { Some(fn() -> Bool { station_ops::is_disk_low(ctx.data) }) } else { None })
         },
         on_runners=Some(fn(w_ms : Int64) -> Unit {
           sweep_whole_runners_os(ctx, st, w_ms)
@@ -727,7 +731,7 @@ fn WholeDaemonRuntime::on_tick(self : WholeDaemonRuntime, ctx : DaemonCtx, now :
                 cancel_async_admin_op(ctx, st, async_st)
                 astream.mode = AdminStreamMode::Done
                 if asid < 0L {
-                  st.admin_streams.remove(asid)
+                  finish_detached_admin(st, asid, station_api::json_error(504, "admin request timed out"))
                 } else {
                   self.send_admin_resp_and_finish(ctx, asid, station_api::json_error(504, "request timed out"))
                 }
@@ -775,6 +779,9 @@ fn WholeDaemonRuntime::on_tick(self : WholeDaemonRuntime, ctx : DaemonCtx, now :
       }
       if st.claude_probes.tick(now) {
         live_claude_probes_ended(ctx, st, fn(a0 : DaemonCtx, a1 : Int64, a2 : station_http::HttpResponse) -> Unit { self.send_admin_resp_and_finish(a0, a1, a2) })
+      }
+      if st.kiro_refreshes.tick(now) {
+        live_kiro_refreshes_ended(ctx, st, fn(a0 : DaemonCtx, a1 : Int64, a2 : station_http::HttpResponse) -> Unit { self.send_admin_resp_and_finish(a0, a1, a2) })
       }
       tick_peer_inbound(ctx, st, wall)
       st.memory_sync.tick(st.core, ctx.cloud, MemoryRpcTransport::from_daemon(ctx), now, wall)
@@ -875,6 +882,7 @@ fn WholeDaemonRuntime::on_tick(self : WholeDaemonRuntime, ctx : DaemonCtx, now :
         }
       }
 
+      flush_local_events(st, now)
       // Push live `EventsHub` broadcasts and periodic SSE keepalives to open `stillfail/admin/1` SSE streams.
       let as_keys = st.admin_streams.keys()
       for asi in 0..<as_keys.length() {
@@ -987,6 +995,7 @@ fn WholeDaemonRuntime::on_cloud_changed(self : WholeDaemonRuntime, ctx : DaemonC
   match self.state_opt {
     Some(st) => {
       copilot_recheck_recipients(ctx, st)
+      profile_share_reconcile_on_cloud_changed(ctx, st)
       replica_daemon_on_cloud_changed(st, host_shim::now_ms())
       // Immediately re-check every live `stillfail/admin/1` connection on cloud state/revocation/lock update!
       let now_s = w_s.to_double()
@@ -1044,6 +1053,7 @@ fn WholeDaemonRuntime::on_cloud_changed(self : WholeDaemonRuntime, ctx : DaemonC
       }
       st.memory_sync.on_cloud_changed(st.core, ctx.cloud, MemoryRpcTransport::from_daemon(ctx), host_shim::now_ms(), w_ms, true)
       run_pending_project_rename_continuations(ctx, st)
+      commit_rig_due(ctx, st)
       if ctx.cloud.is_rig_only(now_s) && !st.becoming_rig {
         st.becoming_rig = true
         ctx.log("station became rig-only: triggering handover to rig process")
@@ -1100,6 +1110,7 @@ fn WholeDaemonRuntime::on_handover_start(self : WholeDaemonRuntime, ctx : Daemon
 fn WholeDaemonRuntime::on_shutdown(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Unit {
   match self.state_opt {
     Some(st) => {
+      if st.core.ready && !st.handover_exported { events_handover_export(ctx, st.core) }
       st.secret_runs.shutdown(ctx.mux_role)
       st.memory_sync.shutdown(MemoryRpcTransport::from_daemon(ctx))
       st.peer_inbound.shutdown()
@@ -1137,6 +1148,7 @@ fn WholeDaemonRuntime::on_shutdown(self : WholeDaemonRuntime, ctx : DaemonCtx) -
       }
       st.accounts_logins.stop_all()
       st.claude_probes.stop_all()
+      st.kiro_refreshes.stop_all()
       st.admin_conns.clear()
       st.drive_rpc_puts.clear()
       st.status_srv.close_with_callbacks(st.status_cb)
@@ -1170,10 +1182,9 @@ fn WholeDaemonRuntime::on_shutdown(self : WholeDaemonRuntime, ctx : DaemonCtx) -
       upd_restore_shutdown(ctx, st)
       replica_daemon_shutdown(ctx, st)
       st.core.agents.jobs.detach_all_for_handover()
-      match st.core.config_file {
-        Some(cfg_file) => cfg_file.unwatch()
-        None => ()
-      }
+      st.core.api.events.shared_read = None
+      st.core.api.hooks.machine_logins = None
+      st.core.api.hooks.rigs_for = None
       st.core.shutdown()
     }
     None => ()

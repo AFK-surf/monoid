@@ -1414,6 +1414,7 @@ fn run_v13_migrations(db : sql_db::Db, now_ms : Int64) -> Result[Unit, sql_db::S
   match install_remote_queue_index(db) { Ok(_) => (), Err(e) => return Err(e) }
   match install_remote_runs(db) { Ok(_) => (), Err(e) => return Err(e) }
   match install_job_ended_time(db) { Ok(_) => (), Err(e) => return Err(e) }
+  install_usage_files_session(db)?
   match rename_own_chats(db) { Ok(_) => (), Err(e) => return Err(e) }
   match repair_conversations(db) { Ok(_) => (), Err(e) => return Err(e) }
   Ok(())
@@ -1449,10 +1450,7 @@ pub fn init_schema(
     Ok(None) => false
     Err(e) => return Err(e)
   }
-  let cur_ver = match user_version(db) {
-    Ok(v) => v
-    Err(e) => return Err(e)
-  }
+  let cur_ver = user_version(db)?
   // Forward-tolerance: a newer schema version (> 13) opens cleanly without downgrading
   // `user_version`, dropping views (`merged`), or running destructive data rewrites.
   if cur_ver > SCHEMA_VERSION {

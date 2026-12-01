@@ -9,6 +9,7 @@ import "station_screens"
 import "station_sys"
 import "station_vault"
 import "station_whole"
+import "nodepath"
 
 fn test_noop_fs() -> station_jobs::FsPort {
   station_jobs::FsPort::{
@@ -942,9 +943,9 @@ test "whole_daemon EV_CONFIG_WATCH routes FsChange to ConfigFile::on_fs_event an
   let data_dir = "/tmp/stillfail-w17b3-daemon-watch"
   let drive_dir = "/tmp/stillfail-w17b3-daemon-drive"
   let cfg_path = data_dir + "/config.json"
-  let mem_cfg = station_ops::MemFs::new()
+  let mem_cfg = MemFs::new()
   let _ = mem_cfg.put_text(cfg_path, "{\n  \"disabledRuntimes\": [\n    \"agy\"\n  ]\n}\n", 384)
-  let mem_drive = station_screens::MemDriveFs::new()
+  let mem_drive = MemDriveFs::new()
   mem_drive.put_dir(data_dir)
   mem_drive.put_dir(drive_dir)
   let cfg = station_whole::WholeCoreConfig::{
@@ -1672,7 +1673,7 @@ test "W17C-1 R8 P0 modern root symlink anchor, legacy Node Connects cwd=NULL, en
 }
 
 test "W17C-1 R8 canonical legacy cross-ws symlink & parent/child collision checks" {
-  let base_ops = station_ops::MemFs::new().ops()
+  let base_ops = MemFs::new().ops()
   let custom_ops = station_ops::OpsFs::{
     ..base_ops,
     lstat: fn(p : String) -> Result[station_ops::FileMeta, station_ops::FsErr] {
@@ -1882,7 +1883,7 @@ fn test_init_pre_handover_with_deps(
   let agents = station_whole::WholeAgents::new_with_deps(agents_cfg, job_fs, job_backend, rng)
   let eff_cfg_fs = match config_fs {
     Some(f) => f
-    None => station_ops::MemFs::new().ops()
+    None => MemFs::new().ops()
   }
   let (cfg_opt, cfg_err) = match station_ops::ConfigFile::open(eff_cfg_fs, config.data_dir, sep="/") {
     Ok(c) => {
@@ -2182,4 +2183,550 @@ fn test_seen_store_empty() -> station_api::SeenStore {
     job_session: fn(_id : String) -> Option[String] { None },
     handed_to: fn(_k : String) -> Option[station_api::HandedRecord] { None },
   }
+}
+
+/// Resolves and validates a session CWD against path traversal and workspace root containment.
+pub fn resolve_safe_session_cwd(
+  row_cwd : Option[String],
+  row_workspace : String,
+  data_dir : String,
+  sep : String,
+) -> Result[String, String] {
+  match row_cwd {
+    Some(c) => {
+      let trimmed = c.trim()
+      if trimmed.length() > 0 {
+        if path_has_parent_traversal(trimmed) {
+          return Err("session cwd contains path traversal")
+        }
+        if !nodepath::is_absolute(sep, trimmed) {
+          return Err("session cwd must be an absolute path")
+        }
+        return Ok(trimmed)
+      }
+    }
+    None => ()
+  }
+  let ws_dir = row_workspace.trim()
+  if ws_dir.length() > 0 {
+    if !is_path_within_root(ws_dir, data_dir, sep) {
+      return Err("session workspace escapes station data_dir")
+    }
+    return Ok(ws_dir)
+  }
+  Ok(data_dir)
+}
+
+/// Pure newline-boundary ACK calculation (Abstraction 2):
+/// Returns `Some(nl_end_pos)` ONLY when `payload` contains at least one `\n` byte beyond `prev_acked`,
+/// ensuring neither fresh nor adopted runners ever ACK a partial JSON line across `SIGUSR2` handovers.
+pub fn compute_newline_acked_end(at : Int64, payload : Bytes, prev_acked : Int64) -> Option[Int64] {
+  let mut last_nl = -1
+  for i in 0..<payload.length() {
+    if (payload[i].to_int() & 0xFF) == 10 {
+      last_nl = i
+    }
+  }
+  if last_nl < 0 {
+    return None
+  }
+  let nl_end = at + (last_nl + 1).to_int64()
+  if nl_end > prev_acked {
+    Some(nl_end)
+  } else {
+    None
+  }
+}
+
+/// Formats a prompt with an optional `<skill-invocation>` wrapper (1:1 with TS skill delivery).
+pub fn format_prompt_with_skill(
+  text : String,
+  skill_name : Option[String],
+  skill_body : Option[String],
+) -> String {
+  match (skill_name, skill_body) {
+    (Some(name), Some(body)) => {
+      if name.length() > 0 && body.length() > 0 {
+        "<skill-invocation name=\"" + name + "\">\n" + body + "\n</skill-invocation>\n\n" + text
+      } else {
+        text
+      }
+    }
+    _ => text
+  }
+}
+
+/// Builds ACP `session/set_model` request frame.
+pub fn build_acp_set_model_frame(session_id : String, model : String) -> String {
+  build_acp_set_model_frame_with_id("set_model", session_id, model)
+}
+
+/// Builds Kiro CLI's `_kiro.dev/commands/options` request frame for its `effort` command (kiro.ts `kiroEffortAsked`):
+/// its answer lists the current model's effort levels, the one in use marked `[active]`.
+pub fn build_kiro_effort_options_frame(session_id : String) -> String {
+  station_drivers::acp_rpc_frame(
+    "effort_options",
+    "_kiro.dev/commands/options",
+    base_codec::json_obj([
+      ("sessionId", base_codec::json_str(session_id)),
+      ("command", base_codec::json_str("effort")),
+    ]),
+  ) + "\n"
+}
+
+/// Builds Kiro CLI's `_kiro.dev/commands/execute` request frame that sets the effort of a running session (kiro.ts
+/// `kiroEffortSet`): `command` is an object naming the command and its `args.value`, the one shape Kiro CLI parses.
+/// Sent only for a level the options frame's answer lists.
+pub fn build_kiro_effort_frame(session_id : String, effort : String) -> String {
+  station_drivers::acp_rpc_frame(
+    "effort",
+    "_kiro.dev/commands/execute",
+    base_codec::json_obj([
+      ("sessionId", base_codec::json_str(session_id)),
+      (
+        "command",
+        base_codec::json_obj([
+          ("command", base_codec::json_str("effort")),
+          ("args", base_codec::json_obj([("value", base_codec::json_str(effort))])),
+        ]),
+      ),
+    ]),
+  ) + "\n"
+}
+
+/// Maps `DbDepCheck` into a fallback/refusal reason (`None` only for `NoneFound`).
+pub fn classify_db_dep_check(res : DbDepCheck) -> Option[String] {
+  match res {
+    DbDepCheck::NoneFound => None
+    DbDepCheck::Found => Some("db:remote-connect-sessions")
+    DbDepCheck::Unknown(reason) => Some(reason)
+  }
+}
+
+/// Returns `"restore:pending-ready-json"` when `<data>/restore/ready.json` exists.
+pub fn pending_restore_reason(ready_exists : Bool) -> Option[String] {
+  if ready_exists {
+    Some("restore:pending-ready-json")
+  } else {
+    None
+  }
+}
+
+/// ASCII case-insensitive strict-engine parser aligned 1:1 with Rust launcher `main.rs:339`
+/// (`STILLFAIL_STATION_ENGINE_STRICT`): returns `true` for trimmed `"1"` or `"true"` (any case).
+pub fn is_engine_strict_value(raw : String) -> Bool {
+  let t = raw.trim()
+  let b = t.to_bytes()
+  if b.length() == 1 && b[0] == (49).to_byte() {
+    return true
+  }
+  if b.length() != 4 {
+    return false
+  }
+  let lc = fn(ch : Byte) -> Int {
+    let c = ch.to_int() & 0xFF
+    if c >= 65 && c <= 90 { c + 32 } else { c }
+  }
+  lc(b[0]) == 116 && lc(b[1]) == 114 && lc(b[2]) == 117 && lc(b[3]) == 101
+}
+
+/// Aligned with `station/native/launcher/src/main.rs:339` (`STILLFAIL_STATION_ENGINE_STRICT`):
+/// returns `true` for `"1"` or `"true"` (ASCII case-insensitive).
+pub fn is_engine_strict_env(raw_val : Option[String]) -> Bool {
+  match raw_val {
+    Some(s) => is_engine_strict_value(s)
+    None => false
+  }
+}
+
+/// Extract `--app <dir>` or `--app=<dir>` from daemon `argv[1..]`.
+pub fn extract_app_dir_from_argv(argv : Array[String]) -> Option[String] {
+  let mut i = 1
+  while i < argv.length() {
+    let a = argv[i]
+    if a == "--app" && i + 1 < argv.length() {
+      let v = argv[i + 1].trim()
+      if v.length() > 0 {
+        return Some(v)
+      }
+      i = i + 2
+    } else if a.starts_with("--app=") {
+      let v = a.slice(6, a.length()).trim()
+      if v.length() > 0 {
+        return Some(v)
+      }
+      i = i + 1
+    } else {
+      i = i + 1
+    }
+  }
+  None
+}
+
+test "wave1_rig_sync_commit_persists_submodules_and_rejects_stale_commit" {
+  let ws = "ws-rig-pool"
+  let peer = "peer-st-1"
+  let self_id = "rig-st-1"
+  let hex32 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+  let mut now_ms = 1700000000000L
+  let mut sync_state_mtime_override : Option[Int64] = None
+  let mut fail_next_state_renew = false
+  let base_fs = mem_job_fs_port(fn() -> Int64 { now_ms })
+  let mem_dirs : Map[String, Bool] = Map::new()
+  let add_mem_dir = fn(d : String) -> Unit {
+    let mut cur = d
+    while cur.length() > 1 {
+      mem_dirs.set(cur, true)
+      let p = nodepath::dirname("/", cur)
+      if p == cur { break }
+      cur = p
+    }
+    mem_dirs.set("/", true)
+  }
+  let fs = station_jobs::FsPort::{
+    ..base_fs,
+    mkdir_p: fn(p : String) -> Bool {
+      add_mem_dir(p)
+      (base_fs.mkdir_p)(p)
+    },
+    write_file_mode: fn(p : String, data : Bytes, mode : Int, append : Bool) -> Bool {
+      if fail_next_state_renew && p.contains("/state.json.tmp.") {
+        fail_next_state_renew = false
+        return false
+      }
+      add_mem_dir(nodepath::dirname("/", p))
+      (base_fs.write_file_mode)(p, data, mode, append)
+    },
+    lstat: fn(p : String) -> Option[station_jobs::FsStat] {
+      match (base_fs.lstat)(p) {
+        Some(st) => {
+          if p.ends_with("/state.json") {
+            match sync_state_mtime_override {
+              Some(mt) => Some(station_jobs::FsStat::{ ..st, mtime_ms: mt })
+              None => Some(st)
+            }
+          } else {
+            Some(st)
+          }
+        }
+        None => if mem_dirs.contains(p) {
+          Some(station_jobs::FsStat::{
+            kind: "dir",
+            size: 0L,
+            mtime_ms: now_ms,
+            mode: 493,
+            executable: false,
+            dev: 0L,
+            ino: 0L,
+          })
+        } else {
+          None
+        }
+      }
+    },
+  }
+  let roster = station_mesh::CloudRoster::{
+    origin: "https://app.still.fail",
+    station_id: self_id,
+    peers_current: true,
+    stillfail_relays: [],
+    memberships: [
+      station_mesh::WorkspaceMembership::{
+        workspace: ws,
+        name: "WS",
+        home: true,
+        is_rig_here: false,
+        waiting: false,
+        peers: [station_mesh::PeerInfo::{ id: peer, name: "Peer 1" }],
+        unprotected: [],
+        rigs: [],
+        rigs_named: [],
+      },
+    ],
+    moved_offered: Map::new(),
+  }
+  let jm = station_jobs::JobManager::new(
+    "/rig-pool-data",
+    fs,
+    test_noop_proc_backend(),
+    "http://127.0.0.1:4750/jobs/notify",
+    fn(_s : String, _t : String) -> Unit {},
+    fn(_j : station_jobs::JobRecord) -> Unit {},
+  )
+  let rm = station_jobs::RemoteManager::new("/rig-pool-data", fs, jm, station_jobs::noop_remote_callbacks())
+  let incoming = station_vault::IncomingRegistry::new()
+  let vgrants = station_vault::GrantStore::new()
+  let grants = station_rig::RigGrants::new(station_rig::GrantsDeps::{
+    read_text: fn() -> Option[String] { None },
+    write_text: fn(_t : String) -> Result[Unit, String] { Ok(()) },
+    now_ms: fn() -> Int64 { now_ms },
+    self_for: fn(_w : String) -> Option[station_rig::RigWs] { None },
+    workspaces: fn() -> Array[station_rig::RigWs] { [] },
+    busy: fn(_w : String, _s : String, _c : String) -> Bool { false },
+    stop: fn(_w : String, _s : String, _c : String) -> Unit {},
+    running: fn() -> Array[station_rig::RunningChat] { [] },
+    ended: fn(_e : station_rig::Ended) -> Unit {},
+    cut: fn(_w : String, _d : String, _s : Option[String], _c : Option[String]) -> Unit {},
+    changed: fn(_w : String) -> Unit {},
+    held: false,
+    crypto: station_rig::default_rig_crypto(),
+  })
+  let mem_log = station_rig::MemLogFs::new()
+  let cmd_log = station_rig::CommandLog::new("/rig-pool-data/rig/commands.log", mem_log.backend())
+  let rig = station_rig::Rig::new(
+    grants,
+    cmd_log,
+    station_rig::RigModuleDeps::{
+      boot: "0123456789abcdef",
+      now_ms: fn() -> Int64 { now_ms },
+      is_rig_workspace: fn(_w : String) -> Bool { false },
+      owner_meta: fn(_w : String) -> Option[station_rig::RigOwnerMeta] { None },
+      on_pending_lock: fn(_w : String, _h : String) -> Result[Unit, String] { Ok(()) },
+      on_full_pending: fn(_w : String, _a : Int64) -> Result[Unit, String] { Ok(()) },
+      on_join: fn(_t : String, _p : String, _l : Option[String], _w : String) -> Result[station_rig::JoinResult, String] { Err("disabled") },
+      reach_device: fn(_d : station_rig::Device) -> Result[() -> Unit, String] { Err("none") },
+      stop_session: fn(_w : String, _s : String, _c : String) -> Unit {},
+      running: fn() -> Array[station_rig::RunningChat] { [] },
+    },
+  )
+  let load_fn = fn() -> base_codec::Json { base_codec::json_obj([]) }
+  let call_rpc = fn(req : base_codec::Json) -> Result[base_codec::Json, String] {
+    let env = station_mesh::PeerRequestEnvelope::{ workspace: ws, request: req, has_bytes: false }
+    dispatch_rig_peer_rpc(roster, peer, env, rig, rm, incoming, vgrants, load_fn, now_ms)
+  }
+  let pool = "aaaaaaaaaaaaaaaa"
+  let sess = "s-rig-1"
+
+  // 1. Prepare k1 on wt1, sync.begin, sync.commit with submodule under `target/vendor` (inside allowed cache root `target/`)
+  let p1 = match call_rpc(base_codec::json_obj([
+    ("method", base_codec::json_str("task.prepare")),
+    ("session", base_codec::json_str(sess)),
+    ("key", base_codec::json_str("k1")),
+    ("pool", base_codec::json_str(pool)),
+    ("poolSlug", base_codec::json_str("monoid")),
+    ("spec", base_codec::json_obj([("command", base_codec::json_str("true")), ("dir", base_codec::json_str("/src/wt1"))])),
+  ])) {
+    Ok(v) => v
+    Err(e) => panic("k1 prepare failed: " + e)
+  }
+  assert_str_eq(json_str_field(p1, "dir"), "monoid")
+  let b1 = match call_rpc(base_codec::json_obj([
+    ("method", base_codec::json_str("sync.begin")),
+    ("session", base_codec::json_str(sess)),
+    ("key", base_codec::json_str("k1")),
+    ("safe", base_codec::json_int(1)),
+  ])) {
+    Ok(v) => v
+    Err(e) => panic("k1 sync.begin failed: " + e)
+  }
+  let sid1 = json_str_field(b1, "id")
+  let _ = match call_rpc(base_codec::json_obj([
+    ("method", base_codec::json_str("sync.commit")),
+    ("session", base_codec::json_str(sess)),
+    ("key", base_codec::json_str("k1")),
+    ("id", base_codec::json_str(sid1)),
+    ("set", base_codec::json_arr([])),
+    ("remove", base_codec::json_arr([])),
+    ("submodules", base_codec::json_arr([
+      base_codec::json_arr([
+        base_codec::json_str("target/vendor"),
+        base_codec::json_str("https://example.com/vendor.git"),
+        base_codec::json_str("1234567890123456789012345678901234567890"),
+      ]),
+    ])),
+    ("final", base_codec::json_bool(true)),
+  ])) {
+    Ok(v) => v
+    Err(e) => panic("k1 sync.commit failed: " + e)
+  }
+  let rid = station_jobs::remote_room_id_v2(ws, peer, sess)
+  let mpath = "/rig-pool-data/remote/sessions/" + rid + "/mirrors/monoid.json"
+  let mraw = (fs.read_file)(mpath).unwrap_or("")
+  assert_true(mraw.contains("target/vendor"), "rig manifest persisted submodules: " + mraw)
+
+  // Materialize old submodule checkout inside `target/vendor` and finish k1
+  let sub_dir = "/rig-pool-data/remote/sessions/" + rid + "/work/monoid/target/vendor"
+  assert_true((fs.mkdir_p)(sub_dir), "mkdir target/vendor")
+  assert_true((fs.write_file_mode)(sub_dir + "/dep.txt", "old-sub".to_bytes(), 420, false), "write submodule file")
+  match rm.tasks.get(station_jobs::remote_task_id(ws, peer, sess, "k1")) {
+    Some(t) => t.state = station_jobs::RemoteTaskState::Exited
+    None => panic("missing k1")
+  }
+  now_ms = now_ms + 700000L
+
+  // 2. Next cross-dir prepare (wt2) MUST detect old submodule `target/vendor` via manifest and allocate clean `monoid-s2`
+  let p2 = match call_rpc(base_codec::json_obj([
+    ("method", base_codec::json_str("task.prepare")),
+    ("session", base_codec::json_str(sess)),
+    ("key", base_codec::json_str("k2")),
+    ("pool", base_codec::json_str(pool)),
+    ("poolSlug", base_codec::json_str("monoid")),
+    ("spec", base_codec::json_obj([("command", base_codec::json_str("true")), ("dir", base_codec::json_str("/src/wt2"))])),
+  ])) {
+    Ok(v) => v
+    Err(e) => panic("k2 prepare failed: " + e)
+  }
+  assert_str_eq(json_str_field(p2, "dir"), "monoid-s2")
+
+  // 3. Stale sync.commit on rig: k2 starts sync, leases expire, k3 prepares `monoid-s2` (gen=2), k2's late commit is refused
+  let b2 = match call_rpc(base_codec::json_obj([
+    ("method", base_codec::json_str("sync.begin")),
+    ("session", base_codec::json_str(sess)),
+    ("key", base_codec::json_str("k2")),
+    ("safe", base_codec::json_int(1)),
+  ])) {
+    Ok(v) => v
+    Err(e) => panic("k2 sync.begin failed: " + e)
+  }
+  let sid2 = json_str_field(b2, "id")
+  // Backdate sync state.json mtime and advance past sync & prepare leases (> 1h)
+  sync_state_mtime_override = Some(now_ms)
+  now_ms = now_ms + 4000000L
+  let p3 = match call_rpc(base_codec::json_obj([
+    ("method", base_codec::json_str("task.prepare")),
+    ("session", base_codec::json_str(sess)),
+    ("key", base_codec::json_str("k3")),
+    ("pool", base_codec::json_str(pool)),
+    ("poolSlug", base_codec::json_str("monoid")),
+    ("spec", base_codec::json_obj([("command", base_codec::json_str("true")), ("dir", base_codec::json_str("/src/wt3"))])),
+  ])) {
+    Ok(v) => v
+    Err(e) => panic("k3 prepare failed: " + e)
+  }
+  assert_str_eq(json_str_field(p3, "dir"), "monoid-s2")
+  match call_rpc(base_codec::json_obj([
+    ("method", base_codec::json_str("sync.commit")),
+    ("session", base_codec::json_str(sess)),
+    ("key", base_codec::json_str("k2")),
+    ("id", base_codec::json_str(sid2)),
+    ("set", base_codec::json_arr([])),
+    ("remove", base_codec::json_arr([])),
+    ("final", base_codec::json_bool(true)),
+  ])) {
+    Err(msg) => assert_true(msg.contains("reassigned"), "rig late sync.commit refused: " + msg)
+    Ok(_) => panic("rig late sync.commit must be refused after k3 took slot")
+  }
+  match rm.read_slot(rid, "monoid-s2") {
+    Some(s) => {
+      assert_str_eq(s.owner_key, "k3")
+      assert_true(s.gen == 2 && s.runnable_sync_id is None, "k3 slot gen=2 and runnableSyncId untouched")
+    }
+    None => panic("missing monoid-s2 slot")
+  }
+
+  // 4. Active >1h transfer on rig renews sync lease on valid sync.put and partial sync.commit:
+  // k3 begins sync, sends valid sync.put at +59m, then at +61m k4 prepares another dir in same pool ->
+  // k4 MUST get a different slot (monoid-s3) and k3 MUST keep monoid-s2 and finish commit.
+  sync_state_mtime_override = None
+  let b3 = match call_rpc(base_codec::json_obj([
+    ("method", base_codec::json_str("sync.begin")),
+    ("session", base_codec::json_str(sess)),
+    ("key", base_codec::json_str("k3")),
+    ("safe", base_codec::json_int(1)),
+  ])) {
+    Ok(v) => v
+    Err(e) => panic("k3 sync.begin failed: " + e)
+  }
+  let sid3 = json_str_field(b3, "id")
+  // +59 min: first inject write failure on state.json renewal -> sync.put MUST return Err and preserve readable old state.json
+  now_ms = now_ms + 3540000L
+  let hello_hash = "ce013625030ba8dba906f756967f9e9ca394464a"
+  let put_req = base_codec::json_obj([
+    ("method", base_codec::json_str("sync.put")),
+    ("session", base_codec::json_str(sess)),
+    ("key", base_codec::json_str("k3")),
+    ("id", base_codec::json_str(sid3)),
+    ("pieces", base_codec::json_arr([
+      base_codec::json_arr([
+        base_codec::json_str(hello_hash),
+        base_codec::json_int(6),
+        base_codec::json_int(0),
+        base_codec::json_int(6),
+      ]),
+    ])),
+    ("data", base_codec::json_str("aGVsbG8K")),
+  ])
+  let s3_state_path = "/rig-pool-data/remote/sessions/" + rid + "/sync/monoid-s2/state.json"
+  let state_before_fail = (fs.read_file)(s3_state_path).unwrap_or("")
+  fail_next_state_renew = true
+  match call_rpc(put_req) {
+    Err(msg) => assert_true(msg.contains("renew"), "sync.put must surface renewal failure: " + msg)
+    Ok(_) => panic("sync.put must NOT succeed when state.json renewal fails")
+  }
+  assert_str_eq((fs.read_file)(s3_state_path).unwrap_or(""), state_before_fail)
+  // Retrying the identical chunk after transient write error MUST succeed and renew lease
+  let _ = match call_rpc(put_req) {
+    Ok(v) => v
+    Err(e) => panic("k3 sync.put retry at +59m failed: " + e)
+  }
+  // +61 min total (2m after put): k4 prepares wt4 -> must NOT steal k3's monoid-s2
+  now_ms = now_ms + 120000L
+  let p4 = match call_rpc(base_codec::json_obj([
+    ("method", base_codec::json_str("task.prepare")),
+    ("session", base_codec::json_str(sess)),
+    ("key", base_codec::json_str("k4")),
+    ("pool", base_codec::json_str(pool)),
+    ("poolSlug", base_codec::json_str("monoid")),
+    ("spec", base_codec::json_obj([("command", base_codec::json_str("true")), ("dir", base_codec::json_str("/src/wt4"))])),
+  ])) {
+    Ok(v) => v
+    Err(e) => panic("k4 prepare failed: " + e)
+  }
+  assert_str_eq(json_str_field(p4, "dir"), "monoid-s3")
+  // +58 min after k4 prepare (60m after put, 119m after begin): partial sync.commit renews lease again
+  now_ms = now_ms + 3420000L
+  let _ = match call_rpc(base_codec::json_obj([
+    ("method", base_codec::json_str("sync.commit")),
+    ("session", base_codec::json_str(sess)),
+    ("key", base_codec::json_str("k3")),
+    ("id", base_codec::json_str(sid3)),
+    ("set", base_codec::json_arr([
+      base_codec::json_arr([
+        base_codec::json_str("a.txt"),
+        base_codec::json_str(hello_hash),
+        base_codec::json_str("100644"),
+      ]),
+    ])),
+    ("remove", base_codec::json_arr([])),
+    ("final", base_codec::json_bool(false)),
+  ])) {
+    Ok(v) => v
+    Err(e) => panic("k3 partial sync.commit failed: " + e)
+  }
+  // +5 min (65m after put, 5m after partial commit): k5 still cannot steal monoid-s2
+  now_ms = now_ms + 300000L
+  let p5 = match call_rpc(base_codec::json_obj([
+    ("method", base_codec::json_str("task.prepare")),
+    ("session", base_codec::json_str(sess)),
+    ("key", base_codec::json_str("k5")),
+    ("pool", base_codec::json_str(pool)),
+    ("poolSlug", base_codec::json_str("monoid")),
+    ("spec", base_codec::json_obj([("command", base_codec::json_str("true")), ("dir", base_codec::json_str("/src/wt5"))])),
+  ])) {
+    Ok(v) => v
+    Err(e) => panic("k5 prepare failed: " + e)
+  }
+  assert_true(json_str_field(p5, "dir") != "monoid-s2", "k5 must not steal active monoid-s2, got: " + json_str_field(p5, "dir"))
+  // k3 completes final sync.commit on monoid-s2 cleanly
+  let _ = match call_rpc(base_codec::json_obj([
+    ("method", base_codec::json_str("sync.commit")),
+    ("session", base_codec::json_str(sess)),
+    ("key", base_codec::json_str("k3")),
+    ("id", base_codec::json_str(sid3)),
+    ("set", base_codec::json_arr([])),
+    ("remove", base_codec::json_arr([])),
+    ("final", base_codec::json_bool(true)),
+  ])) {
+    Ok(v) => v
+    Err(e) => panic("k3 final sync.commit failed: " + e)
+  }
+  assert_str_eq((fs.read_file)("/rig-pool-data/remote/sessions/" + rid + "/work/monoid-s2/a.txt").unwrap_or(""), "hello\n")
+  match rm.read_slot(rid, "monoid-s2") {
+    Some(s) => {
+      assert_str_eq(s.owner_key, "k3")
+      assert_true(s.gen == 2 && s.runnable_sync_id == Some(sid3), "k3 finalized monoid-s2 with gen=2")
+    }
+    None => panic("missing finalized monoid-s2 slot")
+  }
+  let _ = hex32
 }

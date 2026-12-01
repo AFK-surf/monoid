@@ -1,0 +1,20 @@
+import "sql_db"
+
+test "installed vault indexes need no write permission" {
+  let db = match sql_db::Db::create("") {
+    Ok(db) => db
+    Err(e) => panic(e.message)
+  }
+  match ensure_vault_use_index_schema(db) {
+    Ok(_) => ()
+    Err(e) => panic(e.message)
+  }
+  debug_assert(db.exec("PRAGMA query_only = ON").is_ok(), "query-only connection")
+  debug_assert(ensure_vault_use_index_schema(db).is_ok(), "schema already installed")
+  db.close()
+}
+
+test "workspace components exclude paths" {
+  debug_assert(valid_workspace("ws_4-A"), "workspace")
+  for ws in ["", "../outside", "x/y", "x\\y", "%2f"] { debug_assert(!valid_workspace(ws), "component") }
+}

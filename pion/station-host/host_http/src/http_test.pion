@@ -1,0 +1,37 @@
+import "http1"
+
+fn accepted(host : String, extra : String) -> Bool {
+  let raw = "GET /health HTTP/1.1\r\nHost: " + host + "\r\n" + extra + "\r\n"
+  match http1::parse_request(raw.to_bytes()) {
+    Ok(Complete(req, _)) => allowed(req, 1234)
+    _ => false
+  }
+}
+
+test "loopback authority must name this listener and have no Origin" {
+  for h in ["LOCALHOST:01234","127.0.0.1:1234","[::1]:1234"] { debug_assert(accepted(h,""),h) }
+  for h in ["localhost","example.test:1234","localhost:1235","localhost:1234.example","localhost:+1234"] { debug_assert(!accepted(h,""),h) }
+  for extra in ["Origin: null\r\n","Origin:\r\n","Host: localhost:1234\r\n"] { debug_assert(!accepted("localhost:1234",extra),"deny") }
+}
+
+test "replay retains contiguous IDs across rollover and handover" {
+  let h = History::new()
+  for i in 0..<66 { let _ = h.publish("health",i.to_string()).unwrap_or("") }
+  let copy = from_snapshot(h.snapshot()).unwrap_or(History::new())
+  debug_assert(copy.replay(Some("65")) == "event: health\nid: 66\ndata: 65\n\n","resume")
+  debug_assert(copy.replay(Some("66")) == "" && copy.replay(None) == "", "caught up")
+  debug_assert(copy.replay(Some("1")).starts_with("event: missed\n"),"outside window")
+  debug_assert(copy.publish("ok\nbad","x").is_err(),"invalid name")
+  debug_assert(copy.publish("health","ok").unwrap_or("").contains("id: 67\n"),"continues")
+  debug_assert(from_snapshot("null").is_err(), "invalid snapshot")
+}
+
+fn History::replay(self : History, id : Option[String]) -> String {
+  let out = StringBuilder()
+  let mut cursor = self.cursor(id)
+  while true { match self.next(cursor) {
+    None => break
+    Some(e) => { out.write_string(frame(e).unwrap_or("")); cursor = e.seq }
+  } }
+  out.to_string()
+}

@@ -48,14 +48,28 @@ pub fn full_asked() -> Bool {
 
 ///|
 /// Tab `tab` of chat `r`'s side panel over the whole window; `lone`: put in the panel only to go there (full_lone).
-pub fn tab_full_open(r : ChatRef, tab : String, lone? : Bool = false) -> Unit {
+/// `drop_prev`: drop an active `lone` tab being replaced by a different tab (false when the caller already replaced it).
+pub fn tab_full_open(r : ChatRef, tab : String, lone? : Bool = false, drop_prev? : Bool = true) -> Unit {
   // (in a window of its own: that window to the front instead, window.mbt's tab_window_front)
   if tab_window_front(r, tab) is Some(_) {
     return
   }
+  let next : TabFull = { chat: r, tab }
+  let drop = match tab_full.untracked() {
+    Some(prev) if drop_prev &&
+      full_lone.val &&
+      (prev.tab != tab || prev.chat.station != r.station || prev.chat.session != r.session) => Some(prev)
+    _ => None
+  }
   tab_viewer_moves(r.station + ":" + r.session, tab)
+  @signals.start_batch()
   full_lone.val = lone
-  tab_full.set(Some({ chat: r, tab }))
+  tab_full.set(Some(next))
+  match drop {
+    Some(prev) => (tab_full_drop.val)(prev)
+    None => ()
+  }
+  @signals.end_batch()
 }
 
 ///|

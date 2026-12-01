@@ -511,10 +511,7 @@ fn cli_copy_dir_verbatim(
       let name = names[i]
       let child_src = nodepath::join(sep, [src, name])
       let child_dst = nodepath::join(sep, [dst, name])
-      match cli_copy_dir_verbatim(ops_fs, child_src, child_dst, sep, depth + 1) {
-        Ok(_) => ()
-        Err(e) => return Err(e)
-      }
+      let _ = cli_copy_dir_verbatim(ops_fs, child_src, child_dst, sep, depth + 1)?
       i = i + 1
     }
     return Ok(())
@@ -556,10 +553,7 @@ fn build_production_cli_ports(
   process_start_ms : Int64,
 ) -> station_cli::CliPorts {
   let os = station_ops::detect_os()
-  let is_win = match os {
-    station_ops::PlatformOs::Windows => true
-    _ => false
-  }
+  let is_win = os is station_ops::PlatformOs::Windows
   let sep = if is_win { "\\" } else { "/" }
   let ops_fs = build_cli_ops_fs(os, sep)
   let cloud_fs = station_cli::cloud_fs_from_ops(ops_fs, sep=sep)
@@ -900,10 +894,7 @@ fn build_production_cli_ports(
       Err(rc) => Err("clone_tree failed: rc=" + rc.to_string())
     }
   })
-  let caller_cwd = match station_sys::getcwd() {
-    Some(p) => p
-    None => "."
-  }
+  let caller_cwd = station_sys::getcwd().unwrap_or(".")
 
   station_cli::CliPorts::{
     fs: ops_fs,

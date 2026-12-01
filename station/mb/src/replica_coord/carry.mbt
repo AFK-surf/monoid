@@ -8,15 +8,21 @@ pub fn moved(fs : Fs, path : String, from : String, to : String) -> String {
   if from == "" || from == to {
     return path
   }
-  let f = if from.has_suffix(fs.sep) { from.unsafe_substring(start=0, end=from.length() - 1) } else { from }
+  let f = if from.has_suffix("/") || from.has_suffix("\\") {
+    from.unsafe_substring(start=0, end=from.length() - 1)
+  } else {
+    from
+  }
   if path == f {
     return to
   }
-  if path.has_prefix(f + fs.sep) || path.has_prefix(f + "/") {
-    fs.join([to, path.unsafe_substring(start=f.length() + 1, end=path.length())])
-  } else {
-    path
+  let back = path.has_prefix(f + "\\")
+  if !back && !path.has_prefix(f + "/") {
+    return path
   }
+  let raw = path.unsafe_substring(start=f.length() + 1, end=path.length())
+  let rest = if back || from.contains("\\") { raw.replace_all(old="\\", new="/") } else { raw }
+  fs.join([to, rest])
 }
 
 ///|
@@ -51,7 +57,11 @@ pub fn carried_to(fs : Fs, path : String, from : String, to : String, room : Str
   if from == "" || at == path {
     return at
   }
-  let t = if to.has_suffix(fs.sep) { to.unsafe_substring(start=0, end=to.length() - 1) } else { to }
+  let t = if to.has_suffix("/") || to.has_suffix("\\") {
+    to.unsafe_substring(start=0, end=to.length() - 1)
+  } else {
+    to
+  }
   let rest = at.unsafe_substring(start=t.length() + 1, end=at.length())
   let parts = []
   let mut start = 0

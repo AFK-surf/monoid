@@ -1,0 +1,611 @@
+// Kiro subscription credit allowance parser and auth-store extractor (`station/src/accounts/kiro-quota.ts`).
+// Pure Pion (no C FFI): reads `auth_kv` / `state` rows extracted from `data.sqlite3`, builds the CodeWhisperer
+// `GET /getUsageLimits` URL, and parses the credit breakdown into the canonical `ProfileQuota` JSON shape.
+
+import "base_codec"
+import "nodepath"
+import "station_common"
+import "station_drivers"
+import "station_ops"
+import "station_sys"
+
+let KIRO_MONTH_MINUTES : Int = 30 * 24 * 60
+let KIRO_DEFAULT_REGION : String = "us-east-1"
+let KIRO_DEFAULT_SOCIAL_ARN : String = "arn:aws:codewhisperer:us-east-1:699475941385:profile/EHGA3GRVQMUK"
+pub let KIRO_REFRESH_EVENT_BASE : Int64 = 28L << 32
+pub let KIRO_REFRESH_EVENT_END : Int64 = 29L << 32
+pub let KIRO_REFRESH_LEAD_MS : Int64 = 60000L
+pub let KIRO_REFRESH_TIMEOUT_MS : Int64 = 20000L
+
+pub fn is_kiro_refresh_event_id(ev_id : Int64) -> Bool {
+  ev_id >= KIRO_REFRESH_EVENT_BASE && ev_id < KIRO_REFRESH_EVENT_END
+}
+
+/// Whether an HTTP refusal from Kiro's `GetUsageLimits` rejected the bearer token (401 or non-blocked token-error 403),
+/// so it must trigger refresh or report signed out — never `blocked`.
+pub fn kiro_is_token_rejected(status : Int, text : String) -> Bool {
+  if accounts_is_blocked_text(text) { return false }
+  if status == 401 { return true }
+  if status == 403 {
+    let low = station_common::ascii_lower(text)
+    return low.contains("expired") || low.contains("unauthorized") || low.contains("unauthenticated") || low.contains("bearer") || (low.contains("invalid") && low.contains("token"))
+  }
+  false
+}
+
+fn kiro_valid_region(s : String) -> Bool {
+  if s.length() == 0 { return false }
+  let raw = s.to_bytes()
+  for i in 0..<raw.length() {
+    let b = raw[i].to_int() & 0xFF
+    if !((b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 45) { return false }
+  }
+  true
+}
+
+/// Extracts AWS region from an ARN (`arn:aws:codewhisperer:<region>:...`), or `None`.
+pub fn kiro_region_from_arn(arn : String) -> Option[String] {
+  let parts = station_common::split_by_byte(arn, 58)
+  if parts.length() < 4 { return None }
+  let r = station_common::trim_ascii(parts[3])
+  if kiro_valid_region(r) { Some(r) } else { None }
+}
+
+fn kiro_nonempty_str(obj : base_codec::Json, key : String) -> Option[String] {
+  match station_common::json_str_field(obj, key) {
+    Some(s) if s.trim().length() > 0 => Some(s.trim())
+    _ => None
+  }
+}
+
+fn kiro_parse_json_opt(raw : Option[String]) -> Option[base_codec::Json] {
+  match raw {
+    Some(s) if s.trim().length() > 0 => match base_codec::json_parse(s) {
+      base_codec::JsonParseResult::Ok(j) => Some(j)
+      base_codec::JsonParseResult::Err(_) => None
+    }
+    _ => None
+  }
+}
+
+/// Extracts `(access_token, region, profile_arn, expires_at_ms)` from Kiro SQLite `auth_kv` rows
+/// and optional `state['api.codewhisperer.profile']` JSON.
+pub fn kiro_auth_from_kv(
+  rows : Array[(String, String)],
+  state_profile_json : Option[String] = None,
+) -> Option[(String, String, Option[String], Option[Int64])] {
+  let kv : Map[String, String] = Map::new()
+  for i in 0..<rows.length() { kv.set(rows[i].0, rows[i].1) }
+  let keys = ["kirocli:social:token", "kirocli:odic:token", "codewhisperer:social:token", "codewhisperer:odic:token"]
+  let mut chosen : Option[(String, base_codec::Json, String)] = None
+  for i in 0..<keys.length() {
+    match kiro_parse_json_opt(kv.get(keys[i])) {
+      Some(j) => match kiro_nonempty_str(j, "access_token") {
+        Some(tok) => { chosen = Some((keys[i], j, tok)); break }
+        None => ()
+      }
+      None => ()
+    }
+  }
+  let (key_used, tok_obj, access_token) = match chosen { Some(x) => x, None => return None }
+  let state_arn = match kiro_parse_json_opt(state_profile_json) { Some(sp) => kiro_nonempty_str(sp, "arn"), None => None }
+  let reg_raw = match kv.get("kirocli:odic:device-registration") { Some(v) => Some(v), None => kv.get("codewhisperer:odic:device-registration") }
+  let reg_region = match kiro_parse_json_opt(reg_raw) {
+    Some(reg) => match kiro_nonempty_str(reg, "region") { Some(r) if kiro_valid_region(r) => Some(r), _ => None }
+    None => None
+  }
+  let profile_arn : Option[String] = match kiro_nonempty_str(tok_obj, "profile_arn") {
+    Some(a) => Some(a)
+    None => match state_arn {
+      Some(a) => Some(a)
+      None => if key_used.contains(":social:") { Some(KIRO_DEFAULT_SOCIAL_ARN) } else { None }
+    }
+  }
+  let arn_region = match profile_arn { Some(a) => kiro_region_from_arn(a), None => None }
+  let tok_region = match kiro_nonempty_str(tok_obj, "region") { Some(r) if kiro_valid_region(r) => Some(r), _ => None }
+  let region = arn_region.unwrap_or(tok_region.unwrap_or(reg_region.unwrap_or(KIRO_DEFAULT_REGION)))
+  let expires_at = match base_codec::json_get(tok_obj, "expires_at") { Some(v) => accounts_parse_time_at(v), None => None }
+  Some((access_token, region, profile_arn, expires_at))
+}
+
+/// Builds the `GET /getUsageLimits` URL for Kiro's CodeWhisperer quota endpoint.
+pub fn kiro_quota_url(region : String, profile_arn : Option[String], base_override : Option[String] = None) -> String {
+  let safe_region = if kiro_valid_region(region) { region } else { KIRO_DEFAULT_REGION }
+  let raw_base = match base_override { Some(b) if b.trim().length() > 0 => b.trim(), _ => "https://q." + safe_region + ".amazonaws.com" }
+  let url = station_common::trim_trailing_slashes(raw_base) + "/getUsageLimits?origin=AI_EDITOR&resourceType=CREDIT&isEmailRequired=true"
+  match profile_arn {
+    Some(arn) if arn.trim().length() > 0 => url + "&profileArn=" + station_common::encode_uri_component(arn.trim())
+    _ => url
+  }
+}
+
+/// Formats a credit quantity with up to 2 decimals, trimming trailing zeros (`1000.0 -> "1000"`, `966.46 -> "966.46"`).
+pub fn format_kiro_credit(value : Double) -> String {
+  if !value.is_finite() || value <= 0.0 { return "0" }
+  let cents = (value * 100.0 + 0.5).to_int64()
+  let whole = cents / 100L
+  let frac = (cents % 100L).to_int()
+  if frac == 0 { whole.to_string() }
+  else if frac % 10 == 0 { whole.to_string() + "." + (frac / 10).to_string() }
+  else if frac < 10 { whole.to_string() + ".0" + frac.to_string() }
+  else { whole.to_string() + "." + frac.to_string() }
+}
+
+/// Normalizes an all-caps Kiro subscription title (`"KIRO STUDENT"` -> `"Kiro Student"`).
+pub fn kiro_plan_title(raw : String) -> Option[String] {
+  let trimmed = station_common::trim_ascii(raw)
+  if trimmed.length() == 0 { return None }
+  let bytes = trimmed.to_bytes()
+  let mut has_upper = false
+  let mut has_lower = false
+  for i in 0..<bytes.length() {
+    let b = bytes[i].to_int() & 0xFF
+    if b >= 65 && b <= 90 { has_upper = true }
+    if b >= 97 && b <= 122 { has_lower = true }
+  }
+  if !has_upper || has_lower { return Some(trimmed) }
+  let sb = StringBuilder::with_capacity(bytes.length())
+  let mut at_word = true
+  for i in 0..<bytes.length() {
+    let b = bytes[i].to_int() & 0xFF
+    if b >= 65 && b <= 90 {
+      sb.write_byte(if at_word { b.to_byte() } else { (b + 32).to_byte() })
+      at_word = false
+    } else {
+      sb.write_byte(bytes[i])
+      at_word = b == 32 || b == 9 || b == 45 || b == 95 || b == 47
+    }
+  }
+  Some(sb.to_string())
+}
+
+fn kiro_json_num(obj : base_codec::Json, primary : String, fallback : String) -> Option[Double] {
+  match base_codec::json_get(obj, primary) {
+    Some(v) => match acc_json_num(v) { Some(d) => Some(d), None => match base_codec::json_get(obj, fallback) { Some(v2) => acc_json_num(v2), None => None } }
+    None => match base_codec::json_get(obj, fallback) { Some(v2) => acc_json_num(v2), None => None }
+  }
+}
+
+/// Parses a Kiro `GetUsageLimits` JSON response into a canonical `ProfileQuota` (never relies on `daysUntilReset`,
+/// which Kiro may report as `0` even with weeks remaining; reset timestamps come from `nextDateReset` epoch seconds).
+pub fn parse_kiro_quota(body : base_codec::Json, now_ms : Int64, lang : station_ops::Lang) -> base_codec::Json {
+  let unavailable = fn() -> base_codec::Json { make_quota_json("unavailable", [], Some(station_ops::tr(lang, "station.quota.planUnavailable")), now_ms) }
+  let list = jarr_field(body, "usageBreakdownList")
+  let mut item_opt : Option[base_codec::Json] = None
+  for i in 0..<list.length() {
+    match list[i] {
+      base_codec::Json::Obj(_) => {
+        if item_opt.is_none() { item_opt = Some(list[i]) }
+        match station_common::json_str_field(list[i], "resourceType") {
+          Some(rt) if station_common::ascii_lower(rt) == "credit" => { item_opt = Some(list[i]); break }
+          _ => ()
+        }
+      }
+      _ => ()
+    }
+  }
+  if item_opt.is_none() {
+    match base_codec::json_get(body, "usageBreakdown") {
+      Some(ub) => match ub { base_codec::Json::Obj(_) => item_opt = Some(ub), _ => () }
+      None => ()
+    }
+  }
+  let item = match item_opt { Some(it) => it, None => return unavailable() }
+  let base_limit_opt = kiro_json_num(item, "usageLimitWithPrecision", "usageLimit")
+  let base_used = kiro_json_num(item, "currentUsageWithPrecision", "currentUsage").unwrap_or(0.0)
+  let resets_at = match base_codec::json_get(item, "nextDateReset") {
+    Some(v) => match accounts_parse_time_at(v) { Some(t) => Some(t), None => match base_codec::json_get(body, "nextDateReset") { Some(v2) => accounts_parse_time_at(v2), None => None } }
+    None => match base_codec::json_get(body, "nextDateReset") { Some(v2) => accounts_parse_time_at(v2), None => None }
+  }
+  let mut trial_limit = 0.0
+  let mut trial_used = 0.0
+  let mut trial_resets : Option[Int64] = None
+  match base_codec::json_get(item, "freeTrialInfo") {
+    Some(ft) => match station_common::json_str_field(ft, "freeTrialStatus") {
+      Some(st) if station_common::ascii_lower(st) == "active" => {
+        trial_limit = kiro_json_num(ft, "usageLimitWithPrecision", "usageLimit").unwrap_or(0.0)
+        trial_used = kiro_json_num(ft, "currentUsageWithPrecision", "currentUsage").unwrap_or(0.0)
+        trial_resets = match base_codec::json_get(ft, "freeTrialExpiry") { Some(v) => accounts_parse_time_at(v), None => None }
+      }
+      _ => ()
+    }
+    None => ()
+  }
+  let mut bonus_limit = 0.0
+  let mut bonus_used = 0.0
+  let mut bonus_resets : Option[Int64] = None
+  let bonuses = jarr_field(item, "bonuses")
+  for i in 0..<bonuses.length() {
+    match station_common::json_str_field(bonuses[i], "status") {
+      Some(st) if station_common::ascii_lower(st) == "active" => {
+        let bl = match base_codec::json_get(bonuses[i], "usageLimit") { Some(v) => acc_json_num(v).unwrap_or(0.0), None => 0.0 }
+        let bu = match base_codec::json_get(bonuses[i], "currentUsage") { Some(v) => acc_json_num(v).unwrap_or(0.0), None => 0.0 }
+        if bl > 0.0 {
+          bonus_limit = bonus_limit + bl
+          bonus_used = bonus_used + (if bu > 0.0 { bu } else { 0.0 })
+          match base_codec::json_get(bonuses[i], "expiresAt") {
+            Some(v) => match accounts_parse_time_at(v) {
+              Some(exp) => match bonus_resets {
+                Some(prev) => if exp < prev { bonus_resets = Some(exp) }
+                None => bonus_resets = Some(exp)
+              }
+              None => ()
+            }
+            None => ()
+          }
+        }
+      }
+      _ => ()
+    }
+  }
+  let windows : Array[base_codec::Json] = []
+  let base_limit = match base_limit_opt { Some(l) if l > 0.0 => l, _ => 0.0 }
+  if base_limit > 0.0 {
+    windows.push(make_quota_window_json("每月", accounts_clamp_percent(base_codec::json_num((base_used / base_limit) * 100.0)), resets_at, Some(KIRO_MONTH_MINUTES), None))
+  }
+  if trial_limit > 0.0 {
+    windows.push(make_quota_window_json("试用", accounts_clamp_percent(base_codec::json_num((trial_used / trial_limit) * 100.0)), trial_resets, None, None))
+  }
+  if windows.length() == 0 && bonus_limit > 0.0 {
+    let b_resets = match bonus_resets { Some(t) => Some(t), None => resets_at }
+    windows.push(make_quota_window_json("赠送", accounts_clamp_percent(base_codec::json_num((bonus_used / bonus_limit) * 100.0)), b_resets, None, None))
+  }
+  if windows.length() == 0 { return unavailable() }
+  let total_limit = base_limit + trial_limit + bonus_limit
+  let total_used = (if base_limit > 0.0 { base_used } else { 0.0 }) + trial_used + bonus_used
+  let remaining = if total_limit > total_used { total_limit - total_used } else { 0.0 }
+  let overage_enabled = match base_codec::json_get(body, "overageConfiguration") {
+    Some(oc) => match station_common::json_str_field(oc, "overageStatus") { Some(st) => station_common::ascii_lower(st) == "enabled", None => false }
+    None => false
+  }
+  let fs : Array[(String, base_codec::Json)] = [
+    ("state", base_codec::json_str("ok")),
+    ("windows", base_codec::json_arr(windows)),
+    ("detail", base_codec::json_null()),
+    ("checkedAt", base_codec::json_int64(now_ms)),
+    ("credits", base_codec::json_obj([
+      ("hasCredits", base_codec::json_bool(remaining > 0.0 || overage_enabled)),
+      ("unlimited", base_codec::json_bool(false)),
+      ("balance", base_codec::json_str(format_kiro_credit(remaining) + " / " + format_kiro_credit(total_limit))),
+    ])),
+  ]
+  match base_codec::json_get(body, "subscriptionInfo") {
+    Some(si) => match station_common::json_str_field(si, "subscriptionTitle") {
+      Some(title) => match kiro_plan_title(title) { Some(p) => fs.push(("plan", base_codec::json_str(p))), None => () }
+      None => ()
+    }
+    None => ()
+  }
+  base_codec::json_obj(fs)
+}
+
+/// Outcome of a non-blocking `kiro-cli whoami --format json` token refresh child process.
+pub enum KiroRefreshOutcome {
+  Ok
+  SignedOut
+  Failed
+}
+
+/// Next step after a Kiro CLI token refresh and SQLite re-read complete.
+pub enum KiroRefreshNext {
+  Fetch(String, String, Option[String])
+  SignedOut
+  Unanswered
+}
+
+/// Decides how a Kiro quota request proceeds after `kiro-cli whoami --format json` finishes and SQLite is re-read.
+/// A rotated token always proceeds to HTTP fetch; transient SQLite or CLI failures yield `Unanswered` (preserving
+/// cached quota) instead of `SignedOut`.
+pub fn kiro_decide_after_refresh(
+  outcome : KiroRefreshOutcome,
+  is_pre_refresh : Bool,
+  prev_tok : String,
+  reread_ok : Option[(String, String, Option[String])],
+  reread_err : Bool,
+) -> KiroRefreshNext {
+  if reread_err { return KiroRefreshNext::Unanswered }
+  let (tok, region, arn) = match reread_ok {
+    Some(x) => x
+    None => return KiroRefreshNext::SignedOut
+  }
+  if tok != prev_tok { return KiroRefreshNext::Fetch(tok, region, arn) }
+  match outcome {
+    KiroRefreshOutcome::Failed => KiroRefreshNext::Unanswered
+    KiroRefreshOutcome::SignedOut => KiroRefreshNext::SignedOut
+    KiroRefreshOutcome::Ok => if is_pre_refresh { KiroRefreshNext::Fetch(tok, region, arn) } else { KiroRefreshNext::SignedOut }
+  }
+}
+
+/// Resolves a Kiro profile's SQLite credential DB path and whether it uses per-profile isolation,
+/// matching Node `resolveKiroDb` (including explicit `profile.env.HOME` and legacy macOS fallback).
+pub fn kiro_resolve_db_path(
+  home : String,
+  real_home : Option[String],
+  explicit_home : Option[String],
+  os : String,
+  sep : String,
+  exists : (String) -> Bool,
+) -> Option[(String, Bool)] {
+  let is_mac = os == "darwin" || os == "macos"
+  if is_mac {
+    match explicit_home {
+      Some(eh) => {
+        let trimmed = eh.trim()
+        if trimmed.length() > 0 && trimmed.starts_with("/") {
+          let explicit_db = nodepath::join(sep, [trimmed, "Library", "Application Support", "kiro-cli", "data.sqlite3"])
+          return if exists(explicit_db) { Some((explicit_db, false)) } else { None }
+        }
+      }
+      None => ()
+    }
+  }
+  let isolated = nodepath::join(sep, [home, "kiro", "data", "kiro-cli", "data.sqlite3"])
+  if exists(isolated) { return Some((isolated, true)) }
+  if is_mac {
+    match real_home {
+      Some(rh) if station_drivers::is_legacy_mac_kiro(home, rh, sep, exists) =>
+      Some((nodepath::join(sep, [rh, "Library", "Application Support", "kiro-cli", "data.sqlite3"]), false))
+      _ => None
+    }
+  } else {
+    None
+  }
+}
+
+/// Whether `kiro-cli whoami --format json` output explicitly states the account is not logged in.
+/// Parses JSON from `stdout` alone so trailing `stderr` warnings cannot break `{"account":null}` detection.
+pub fn kiro_whoami_says_signed_out(stdout : String, stderr : String = "") -> Bool {
+  let combined_low = station_common::ascii_lower(stdout + stderr)
+  if combined_low.contains("not logged in") || combined_low.contains("not authenticated") || combined_low.contains("sign in") {
+    return true
+  }
+  let brace = stdout.index_of("{")
+  if brace < 0 { return false }
+  match base_codec::json_parse(stdout.slice(brace, stdout.length())) {
+    base_codec::JsonParseResult::Ok(j) => {
+      let has_email = kiro_nonempty_str(j, "email").is_some()
+      let has_type = kiro_nonempty_str(j, "accountType").is_some()
+      match base_codec::json_get(j, "account") {
+        Some(base_codec::Json::Null) => !has_email && !has_type
+        _ => false
+      }
+    }
+    base_codec::JsonParseResult::Err(_) => false
+  }
+}
+
+fn kiro_refresh_dropped_env(k : String, override_home : Bool) -> Bool {
+  k == "KIRO_HOME" || k == "KIRO_DATA_DIR" || k == "KIRO_API_KEY" || k == "KIRO_MODEL" ||
+  k == "KIRO_NO_AUTO_UPDATE" || k == "KIRO_DISABLE_TELEMETRY" || k == "XDG_DATA_HOME" ||
+  (override_home && k == "HOME")
+}
+
+/// Builds the scrubbed environment for `kiro-cli whoami --format json`, matching Node `refreshViaKiroCli`.
+pub fn kiro_refresh_env(
+  env_all : Array[String],
+  home : String,
+  isolated : Bool,
+  os_name : String,
+  sep : String,
+  mac_home_exists : Bool,
+  explicit_home : Option[String] = None,
+) -> Array[String] {
+  let khome = nodepath::join(sep, [home, "kiro"])
+  let kdata = nodepath::join(sep, [khome, "data"])
+  let mac_home = kiro_mac_auth_home(home, sep)
+  let is_mac = os_name == "darwin" || os_name == "macos"
+  let home_override : Option[String] = match explicit_home {
+    Some(eh) if eh.trim().length() > 0 => Some(eh.trim())
+    _ => if is_mac && isolated && mac_home_exists { Some(mac_home) } else { None }
+  }
+  let out : Array[String] = []
+  for i in 0..<env_all.length() {
+    let entry = env_all[i]
+    let eq = entry.index_of("=")
+    if eq <= 0 { continue }
+    let k = entry.slice(0, eq)
+    if kiro_refresh_dropped_env(k, home_override.is_some()) { continue }
+    out.push(entry)
+  }
+  match home_override { Some(h) => out.push("HOME=" + h), None => () }
+  out.push("KIRO_HOME=" + khome)
+  out.push("XDG_DATA_HOME=" + kdata)
+  out.push("KIRO_DATA_DIR=" + nodepath::join(sep, [kdata, "kiro-cli"]))
+  out.push("KIRO_NO_AUTO_UPDATE=1")
+  out.push("KIRO_DISABLE_TELEMETRY=1")
+  out
+}
+
+pub struct KiroRefreshBackend {
+  pub spawn_proc : (Int64, station_sys::SpawnOptions) -> Result[station_sys::ChildProcess, String]
+  pub close_stdin : (station_sys::ChildProcess) -> Bool
+  pub kill : (station_sys::ChildProcess, Int, Bool) -> Int
+  pub close : (station_sys::ChildProcess) -> Bool
+  pub env_all : () -> Array[String]
+  pub os_name : () -> String
+  pub stat_exists : (String) -> Bool
+}
+
+pub fn KiroRefreshBackend::production() -> KiroRefreshBackend {
+  KiroRefreshBackend::{
+    spawn_proc: fn(ev_id : Int64, opts : station_sys::SpawnOptions) -> Result[station_sys::ChildProcess, String] { station_sys::proc_spawn(ev_id, opts) },
+    close_stdin: fn(ch : station_sys::ChildProcess) -> Bool { ch.close_stdin() },
+    kill: fn(ch : station_sys::ChildProcess, sig : Int, group : Bool) -> Int { ch.kill(sig, group) },
+    close: fn(ch : station_sys::ChildProcess) -> Bool { ch.close() },
+    env_all: fn() -> Array[String] { station_sys::env_all() },
+    os_name: fn() -> String { station_sys::os_name() },
+    stat_exists: fn(p : String) -> Bool { station_sys::stat_raw(p).is_some() },
+  }
+}
+
+struct RunningKiroRefresh {
+  profile : String
+  event_id : Int64
+  child : station_sys::ChildProcess
+  deadline_ms : Int64
+  stdout : Array[Byte]
+  stderr : Array[Byte]
+  mut exit : Option[station_sys::ExitStatus]
+  mut stdout_eof : Bool
+  mut stderr_eof : Bool
+}
+
+/// Non-blocking runner for `kiro-cli whoami --format json` token refreshes (`[28<<32, 29<<32)`), deduplicated per profile.
+pub struct KiroRefreshRunner {
+  pub backend : KiroRefreshBackend
+  pub timeout_ms : Int64
+  mut next_event_id : Int64
+  running : Map[Int64, RunningKiroRefresh]
+  active_profiles : Map[String, Int64]
+  completed : Array[(String, KiroRefreshOutcome)]
+}
+
+pub fn KiroRefreshRunner::new(backend : KiroRefreshBackend, timeout_ms : Int64 = KIRO_REFRESH_TIMEOUT_MS) -> KiroRefreshRunner {
+  KiroRefreshRunner::{
+    backend: backend,
+    timeout_ms: timeout_ms,
+    next_event_id: KIRO_REFRESH_EVENT_BASE,
+    running: Map::new(),
+    active_profiles: Map::new(),
+    completed: [],
+  }
+}
+
+pub fn KiroRefreshRunner::production() -> KiroRefreshRunner {
+  KiroRefreshRunner::new(KiroRefreshBackend::production())
+}
+
+pub fn KiroRefreshRunner::start(
+  self : KiroRefreshRunner,
+  profile : String,
+  home : String,
+  isolated : Bool,
+  sep : String,
+  now_mono_ms : Int64,
+  explicit_home : Option[String] = None,
+  program : String = "kiro-cli",
+) -> Bool {
+  if self.active_profiles.contains(profile) { return true }
+  let ev_id = self.next_event_id
+  let next = ev_id + 1L
+  self.next_event_id = if next >= KIRO_REFRESH_EVENT_END { KIRO_REFRESH_EVENT_BASE } else { next }
+  let mac_home = kiro_mac_auth_home(home, sep)
+  let env = kiro_refresh_env((self.backend.env_all)(), home, isolated, (self.backend.os_name)(), sep, (self.backend.stat_exists)(mac_home), explicit_home=explicit_home)
+  let cwd = if (self.backend.stat_exists)(home) { home } else { "." }
+  let opts = station_sys::SpawnOptions::{
+    program: program,
+    args: ["whoami", "--format", "json"],
+    env: Some(env),
+    cwd: cwd,
+    new_pgid: true,
+    strip_malloc_space_efficient: false,
+    pipe_stdin: true,
+    pipe_stdout: true,
+    pipe_stderr: true,
+  }
+  match (self.backend.spawn_proc)(ev_id, opts) {
+    Err(_) => false
+    Ok(child) => {
+      let _ = (self.backend.close_stdin)(child)
+      self.active_profiles.set(profile, ev_id)
+      self.running.set(ev_id, RunningKiroRefresh::{
+        profile: profile,
+        event_id: ev_id,
+        child: child,
+        deadline_ms: now_mono_ms + self.timeout_ms,
+        stdout: [],
+        stderr: [],
+        exit: None,
+        stdout_eof: false,
+        stderr_eof: false,
+      })
+      true
+    }
+  }
+}
+
+fn kiro_append_capped(dst : Array[Byte], data : Bytes) -> Unit {
+  for i in 0..<data.length() {
+    if dst.length() >= 4096 { break }
+    dst.push(data[i])
+  }
+}
+
+fn kiro_bytes_arr_string(src : Array[Byte]) -> String {
+  let b = Bytes::new(src.length())
+  for i in 0..<src.length() { b[i] = src[i] }
+  b.to_string()
+}
+
+fn KiroRefreshRunner::finish(self : KiroRefreshRunner, run : RunningKiroRefresh, outcome : KiroRefreshOutcome) -> Unit {
+  self.running.remove(run.event_id)
+  self.active_profiles.remove(run.profile)
+  let _ = (self.backend.kill)(run.child, station_sys::SIG_KILL, true)
+  let _ = (self.backend.close)(run.child)
+  self.completed.push((run.profile, outcome))
+}
+
+pub fn KiroRefreshRunner::handle_sys_event(self : KiroRefreshRunner, ev_id : Int64, sev : station_sys::SysEvent) -> Bool {
+  if !is_kiro_refresh_event_id(ev_id) { return false }
+  let run = match self.running.get(ev_id) { Some(r) => r, None => return true }
+  match sev {
+    station_sys::SysEvent::ProcStdout(data) => kiro_append_capped(run.stdout, data)
+    station_sys::SysEvent::ProcStderr(data) => kiro_append_capped(run.stderr, data)
+    station_sys::SysEvent::ProcStdoutEof => run.stdout_eof = true
+    station_sys::SysEvent::ProcStderrEof => run.stderr_eof = true
+    station_sys::SysEvent::ProcExit(st) => run.exit = Some(st)
+    _ => ()
+  }
+  match run.exit {
+    Some(st) if run.stdout_eof && run.stderr_eof => {
+      let says_out = kiro_whoami_says_signed_out(kiro_bytes_arr_string(run.stdout), stderr=kiro_bytes_arr_string(run.stderr))
+      let outcome = if st.code == 0 && st.signal == 0 {
+        if says_out { KiroRefreshOutcome::SignedOut } else { KiroRefreshOutcome::Ok }
+      } else if st.signal == 0 && says_out {
+        KiroRefreshOutcome::SignedOut
+      } else {
+        KiroRefreshOutcome::Failed
+      }
+      self.finish(run, outcome)
+    }
+    _ => ()
+  }
+  true
+}
+
+pub fn KiroRefreshRunner::tick(self : KiroRefreshRunner, now_mono_ms : Int64) -> Bool {
+  let ks = self.running.keys()
+  let mut ended = false
+  for i in 0..<ks.length() {
+    match self.running.get(ks[i]) {
+      Some(run) if now_mono_ms >= run.deadline_ms => {
+        self.finish(run, KiroRefreshOutcome::Failed)
+        ended = true
+      }
+      _ => ()
+    }
+  }
+  ended
+}
+
+pub fn KiroRefreshRunner::take_completed(self : KiroRefreshRunner) -> Array[(String, KiroRefreshOutcome)] {
+  let out : Array[(String, KiroRefreshOutcome)] = []
+  for i in 0..<self.completed.length() { out.push(self.completed[i]) }
+  self.completed.clear()
+  out
+}
+
+pub fn KiroRefreshRunner::stop_all(self : KiroRefreshRunner) -> Unit {
+  let ks = self.running.keys()
+  for i in 0..<ks.length() {
+    match self.running.get(ks[i]) {
+      Some(run) => {
+        self.running.remove(run.event_id)
+        self.active_profiles.remove(run.profile)
+        let _ = (self.backend.kill)(run.child, station_sys::SIG_KILL, true)
+        let _ = (self.backend.close)(run.child)
+      }
+      None => ()
+    }
+  }
+}

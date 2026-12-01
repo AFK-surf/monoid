@@ -119,10 +119,7 @@ pub fn vault_seal_with(
     Ok(b) => b
     Err(_) => return Err("x25519 exchange failed")
   }
-  let key = match vault_seal_derive_key(shared, eph_pub, to_pub) {
-    Ok(k) => k
-    Err(e) => return Err(e)
-  }
+  let key = vault_seal_derive_key(shared, eph_pub, to_pub)?
   let nonce = Bytes::new(12)
   let ct_tag = match crypto::chacha20_poly1305_seal(key, nonce, context.to_bytes(), plain) {
     Ok(b) => b
@@ -396,15 +393,12 @@ pub fn VaultDecisionsPort::production(whole_store : WholeStore) -> VaultDecision
         match effect {
           VaultSettleEffect::NoEffect => ()
           VaultSettleEffect::CheckVaultAndItem(cv_id, ci_id, exp_v_body, exp_i_body) => {
-            let v_ok = match vd_tx_exists(
+            let v_ok = vd_tx_exists(
               txdb,
               "SELECT 1 AS ok FROM vaults WHERE ws = ?1 AND id = ?2 AND body = ?3",
               [base_codec::json_str(ws), base_codec::json_str(cv_id), base_codec::json_str(exp_v_body)],
-            ) {
-              Ok(b) => b
-              Err(e) => return Err(e)
-            }
-            let i_ok = match vd_tx_exists(
+            )?
+            let i_ok = vd_tx_exists(
               txdb,
               "SELECT 1 AS ok FROM vault_items WHERE ws = ?1 AND vault = ?2 AND id = ?3 AND body = ?4",
               [
@@ -413,25 +407,19 @@ pub fn VaultDecisionsPort::production(whole_store : WholeStore) -> VaultDecision
                 base_codec::json_str(ci_id),
                 base_codec::json_str(exp_i_body),
               ],
-            ) {
-              Ok(b) => b
-              Err(e) => return Err(e)
-            }
+            )?
             if !v_ok || !i_ok {
               return refuse("the request's vault or item changed; try again")
             }
           }
           VaultSettleEffect::CheckVaultAndRemovedItem(cv_id, ci_id, exp_v_body, exp_i_body_opt) => {
-            let v_ok = match vd_tx_exists(
+            let v_ok = vd_tx_exists(
               txdb,
               "SELECT 1 AS ok FROM vaults WHERE ws = ?1 AND id = ?2 AND body = ?3",
               [base_codec::json_str(ws), base_codec::json_str(cv_id), base_codec::json_str(exp_v_body)],
-            ) {
-              Ok(b) => b
-              Err(e) => return Err(e)
-            }
+            )?
             let i_ok = match exp_i_body_opt {
-              Some(exp_i_body) => match vd_tx_exists(
+              Some(exp_i_body) => vd_tx_exists(
                 txdb,
                 "SELECT 1 AS ok FROM vault_items WHERE ws = ?1 AND vault = ?2 AND id = ?3 AND body = ?4",
                 [
@@ -440,10 +428,7 @@ pub fn VaultDecisionsPort::production(whole_store : WholeStore) -> VaultDecision
                   base_codec::json_str(ci_id),
                   base_codec::json_str(exp_i_body),
                 ],
-              ) {
-                Ok(b) => b
-                Err(e) => return Err(e)
-              }
+              )?
               None => match vd_tx_exists(
                 txdb,
                 "SELECT 1 AS ok FROM vault_items WHERE ws = ?1 AND vault = ?2 AND id = ?3",
@@ -458,7 +443,7 @@ pub fn VaultDecisionsPort::production(whole_store : WholeStore) -> VaultDecision
             }
           }
           VaultSettleEffect::CheckCrossListing(csess, citem, exp_raw) => {
-            let ok = match vd_tx_exists(
+            let ok = vd_tx_exists(
               txdb,
               "SELECT 1 AS ok FROM vault_cross_listings WHERE ws = ?1 AND session = ?2 AND item = ?3 AND body = ?4",
               [
@@ -467,10 +452,7 @@ pub fn VaultDecisionsPort::production(whole_store : WholeStore) -> VaultDecision
                 base_codec::json_str(citem),
                 base_codec::json_str(exp_raw),
               ],
-            ) {
-              Ok(b) => b
-              Err(e) => return Err(e)
-            }
+            )?
             if !ok {
               return refuse("the cross-workspace secret is no longer listed for this chat")
             }
@@ -478,7 +460,7 @@ pub fn VaultDecisionsPort::production(whole_store : WholeStore) -> VaultDecision
           VaultSettleEffect::PutCrossListings(csess, entries, at_sec) => {
             for i in 0..<entries.length() {
               let (citem, entry_j) = entries[i]
-              match txdb.run(
+              let _ = txdb.run(
                 "INSERT OR REPLACE INTO vault_cross_listings (ws, session, item, body, at) VALUES (?1, ?2, ?3, ?4, ?5)",
                 [
                   base_codec::json_str(ws),
@@ -487,14 +469,11 @@ pub fn VaultDecisionsPort::production(whole_store : WholeStore) -> VaultDecision
                   base_codec::json_str(base_codec::json_stringify(entry_j)),
                   sql_db::int64_to_json(at_sec),
                 ],
-              ) {
-                Ok(_) => ()
-                Err(e) => return Err(e)
-              }
+              )?
             }
           }
           VaultSettleEffect::PutPlainGrant(item_id, exp_body, owner, item_lasts_opt, g_scope, gsess, grant_body) => {
-            let still = match vd_tx_exists(
+            let still = vd_tx_exists(
               txdb,
               "SELECT 1 AS ok FROM vault_plain WHERE ws = ?1 AND id = ?2 AND body = ?3",
               [
@@ -502,17 +481,11 @@ pub fn VaultDecisionsPort::production(whole_store : WholeStore) -> VaultDecision
                 base_codec::json_str(item_id),
                 base_codec::json_str(exp_body),
               ],
-            ) {
-              Ok(b) => b
-              Err(e) => return Err(e)
-            }
+            )?
             if !still {
               return refuse("the item changed; try again")
             }
-            let owner_lasts = match vd_tx_owner_lasts(txdb, ws, owner) {
-              Ok(l) => l
-              Err(e) => return Err(e)
-            }
+            let owner_lasts = vd_tx_owner_lasts(txdb, ws, owner)?
             let eff_lasts = match item_lasts_opt {
               Some(l) => Some(l)
               None => owner_lasts
@@ -520,29 +493,20 @@ pub fn VaultDecisionsPort::production(whole_store : WholeStore) -> VaultDecision
             if !vd_allows_scope(eff_lasts, g_scope) {
               return refuse("the item is granted for " + eff_lasts.unwrap_or("chat") + " at most")
             }
-            match vd_tx_upsert_grant(txdb, ws, id, gsess, grant_body) {
-              Ok(_) => ()
-              Err(e) => return Err(e)
-            }
+            let _ = vd_tx_upsert_grant(txdb, ws, id, gsess, grant_body)?
           }
           VaultSettleEffect::PutPlainItemAndGrant(item_id, owner, ver, next_item, gsess, grant_body_opt, auto_scope_opt) => {
-            let exists = match vd_tx_exists(
+            let exists = vd_tx_exists(
               txdb,
               "SELECT 1 AS ok FROM vault_plain WHERE ws = ?1 AND id = ?2",
               [base_codec::json_str(ws), base_codec::json_str(item_id)],
-            ) {
-              Ok(b) => b
-              Err(e) => return Err(e)
-            }
+            )?
             if exists {
               return refuse("the item is there already")
             }
             match auto_scope_opt {
               Some(ascope) => {
-                let owner_lasts = match vd_tx_owner_lasts(txdb, ws, owner) {
-                  Ok(l) => l
-                  Err(e) => return Err(e)
-                }
+                let owner_lasts = vd_tx_owner_lasts(txdb, ws, owner)?
                 if !vd_allows_scope(owner_lasts, ascope) {
                   return refuse("plain lasts policy changed; try again")
                 }
@@ -550,7 +514,7 @@ pub fn VaultDecisionsPort::production(whole_store : WholeStore) -> VaultDecision
               None => ()
             }
             let kept = vp_normalize_kept(ws, item_id, owner, ver, next_item)
-            match txdb.run(
+            let _ = txdb.run(
               "INSERT INTO vault_plain (ws, id, owner, version, body) VALUES (?1, ?2, ?3, ?4, ?5)",
               [
                 base_codec::json_str(ws),
@@ -559,10 +523,7 @@ pub fn VaultDecisionsPort::production(whole_store : WholeStore) -> VaultDecision
                 base_codec::json_int(ver),
                 base_codec::json_str(base_codec::json_stringify(kept)),
               ],
-            ) {
-              Ok(_) => ()
-              Err(e) => return Err(e)
-            }
+            )?
             match grant_body_opt {
               Some(gb) => match vd_tx_upsert_grant(txdb, ws, id, gsess, gb) {
                 Ok(_) => ()
@@ -573,7 +534,7 @@ pub fn VaultDecisionsPort::production(whole_store : WholeStore) -> VaultDecision
           }
           VaultSettleEffect::UpdatePlainItemCas(item_id, exp_body, owner, ver, next_item) => {
             let kept = vp_normalize_kept(ws, item_id, owner, ver, next_item)
-            let changed = match txdb.run(
+            let changed = txdb.run(
               "UPDATE vault_plain SET version = ?1, body = ?2 WHERE ws = ?3 AND id = ?4 AND body = ?5",
               [
                 base_codec::json_int(ver),
@@ -582,17 +543,14 @@ pub fn VaultDecisionsPort::production(whole_store : WholeStore) -> VaultDecision
                 base_codec::json_str(item_id),
                 base_codec::json_str(exp_body),
               ],
-            ) {
-              Ok(r) => r
-              Err(e) => return Err(e)
-            }
+            )?
             if changed == 0 {
               return refuse("the item changed; try again")
             }
           }
         }
         // 3. Conditional UPDATE on `vault_requests`
-        let updated = match txdb.run(
+        let updated = txdb.run(
           "UPDATE vault_requests SET status = ?1, body = ?2 WHERE ws = ?3 AND id = ?4 AND status = 'pending' AND body = ?5",
           [
             base_codec::json_str(next_status),
@@ -601,15 +559,12 @@ pub fn VaultDecisionsPort::production(whole_store : WholeStore) -> VaultDecision
             base_codec::json_str(id),
             base_codec::json_str(expected_raw),
           ],
-        ) {
-          Ok(r) => r
-          Err(e) => return Err(e)
-        }
+        )?
         if updated == 0 {
           return Ok(false)
         }
         // 4. Audit trail
-        match txdb.run(
+        let _ = txdb.run(
           "INSERT INTO vault_audit (ws, at, request, vault, item, session, kind, detail) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
           [
             base_codec::json_str(ws),
@@ -621,18 +576,12 @@ pub fn VaultDecisionsPort::production(whole_store : WholeStore) -> VaultDecision
             base_codec::json_str(audit_kind),
             base_codec::json_str(audit_detail),
           ],
-        ) {
-          Ok(_) => ()
-          Err(e) => return Err(e)
-        }
+        )?
         // 5. Enqueue `card_outbox` outcome atomically inside same tx using FRESH `(fresh_thread, fresh_card_ts)`
         match (fresh_thread, fresh_card_ts) {
           (Some(tid), Some(cts)) => {
-            match station_store::install_card_outbox(txdb) {
-              Ok(_) => ()
-              Err(e) => return Err(e)
-            }
-            match station_store::enqueue_card_outcome(
+            let _ = station_store::install_card_outbox(txdb)?
+            let _ = station_store::enqueue_card_outcome(
               txdb,
               tid,
               cts,
@@ -641,10 +590,7 @@ pub fn VaultDecisionsPort::production(whole_store : WholeStore) -> VaultDecision
               true,
               base_codec::json_stringify(outcome_json),
               dedup=true,
-            ) {
-              Ok(_) => ()
-              Err(e) => return Err(e)
-            }
+            )?
           }
           _ => ()
         }
@@ -659,10 +605,7 @@ pub fn VaultDecisionsPort::production(whole_store : WholeStore) -> VaultDecision
       }
     },
     seed_request: fn(row : VaultRequestRow) -> Result[Unit, station_api::ApiError] {
-      let db = match vd_open_db(whole_store) {
-        Ok(d) => d
-        Err(e) => return Err(e)
-      }
+      let db = vd_open_db(whole_store)?
       match db.run(
         "INSERT INTO vault_requests (ws, id, session, status, body, thread, card_ts) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) ON CONFLICT (ws, id) DO UPDATE SET status = excluded.status, body = excluded.body, thread = excluded.thread, card_ts = excluded.card_ts",
         [
@@ -993,10 +936,7 @@ fn vd_fields_map_to_json(m : Map[String, String]) -> base_codec::Json {
 
 fn vd_parse_vault_secret(j : base_codec::Json) -> Option[station_vault::VaultSecret] {
   match j { base_codec::Json::Obj(_) => (), _ => return None }
-  let kind = match station_common::json_str_field(j, "kind") {
-    Some(v) => v
-    None => return None
-  }
+  let kind = station_common::json_str_field(j, "kind")?
   let name = station_common::json_str_field(j, "name").unwrap_or("")
   let fields : Map[String, String] = Map::new()
   match base_codec::json_get(j, "fields") {

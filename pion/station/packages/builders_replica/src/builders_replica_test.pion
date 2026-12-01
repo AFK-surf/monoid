@@ -107,6 +107,42 @@ test "moved and carried_to path remapping" {
     carried_to(files, "/old/data/transcripts/claude/-old-ws/id.jsonl", "/old/data", "/new/data", Some("/new/ws")),
     "/new/data/transcripts/claude/-new-ws/id.jsonl",
   )
+  // Windows -> POSIX cross-OS migration
+  expect_str(
+    moved(files, "C:\\Users\\alice\\.stillfail\\sessions\\chat\\c1\\workspace", "C:\\Users\\alice\\.stillfail", "/Users/alice/.stillfail"),
+    "/Users/alice/.stillfail/sessions/chat/c1/workspace",
+  )
+  expect_str(
+    moved(files, "C:\\Users\\alice\\.stillfail\\sessions\\chat\\c1\\workspace", "C:\\Users\\alice\\.stillfail\\", "/Users/alice/.stillfail"),
+    "/Users/alice/.stillfail/sessions/chat/c1/workspace",
+  )
+  expect_str(
+    moved(files, "C:\\Users\\alice\\.stillfail2\\sessions\\a", "C:\\Users\\alice\\.stillfail", "/Users/alice/.stillfail"),
+    "C:\\Users\\alice\\.stillfail2\\sessions\\a",
+  )
+  expect_str(
+    carried_to(
+      files,
+      "C:\\Users\\alice\\.stillfail\\transcripts\\claude\\C--old-ws\\id.jsonl",
+      "C:\\Users\\alice\\.stillfail",
+      "/Users/alice/.stillfail",
+      Some("/Users/alice/.stillfail/sessions/chat/c1/workspace"),
+    ),
+    "/Users/alice/.stillfail/transcripts/claude/-Users-alice--stillfail-sessions-chat-c1-workspace/id.jsonl",
+  )
+  // POSIX -> Windows cross-OS migration
+  let win_files = Files::new(client, "\\")
+  expect_str(
+    moved(win_files, "/Users/alice/.stillfail/sessions/chat/c1/workspace", "/Users/alice/.stillfail", "C:\\Users\\alice\\.stillfail"),
+    "C:\\Users\\alice\\.stillfail\\sessions\\chat\\c1\\workspace",
+  )
+  expect_str(
+    moved(win_files, "/Users/alice/.stillfail/sessions/a", "/Users/alice/.stillfail/", "C:\\Users\\alice\\.stillfail"),
+    "C:\\Users\\alice\\.stillfail\\sessions\\a",
+  )
+  expect_true(is_win_abs_path("C:\\Users\\alice"), "win abs backslash")
+  expect_true(is_win_abs_path("c:/Users/alice"), "win abs slash")
+  expect_true(!is_win_abs_path("../relative"), "relative is not win abs")
 }
 
 test "utf16 sorting puts non-BMP emoji before BMP U+E000" {

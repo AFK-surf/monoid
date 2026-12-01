@@ -289,10 +289,6 @@ pub fn make_tagged_mux_on(
   builders_core::ShellMux::new(transport, start_stdin=false)
 }
 
-pub fn make_tagged_mux(tag : Int64, slot : MuxSlot) -> builders_core::ShellMux {
-  make_tagged_mux_on(builders_core::MuxTransport::host(), tag, slot)
-}
-
 pub struct DaemonRunArgs {
   pub app : Option[String]
   pub data : String

@@ -22,7 +22,28 @@ import {
 } from "../src/jobs/memory.ts";
 import { type Line, hearLines } from "../src/ops/log.ts";
 import type { ProcessInfo } from "../src/platform/index.ts";
-import { fieldOrNull, parsePs, parseTopMem, pressureOfAvailable, pressureOfLevel, pressureOfMemoryPsi, pressureOfSwap, psiAvg10, swapUsedOf, swapoutsOf, worsePressure } from "../src/platform/text.ts";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { resumePausedBefore } from "../src/jobs/memory.ts";
+import { platform } from "../src/platform/index.ts";
+import { type Bound, pageSizeReader, procScanner, sharedBounded } from "../src/platform/unix.ts";
+import {
+  fieldOrNull,
+  parseAuxvPageSize,
+  parseProcStat,
+  parsePs,
+  parseTopMem,
+  pressureOfAvailable,
+  pressureOfLevel,
+  pressureOfMemoryPsi,
+  pressureOfSwap,
+  pressureOfSwaplessAnon,
+  psiAvg10,
+  swapUsedOf,
+  swapoutsOf,
+  worsePressure,
+} from "../src/platform/text.ts";
 
 const GiB = 1024 ** 3;
 const p = (pid: number, ppid: number, pgid: number, gib: number, command = "node"): ProcessInfo => ({ pid, ppid, pgid, bytes: gib * GiB, command });
@@ -94,6 +115,221 @@ test("Linux /proc/pressure/memory (PSI) catches reclaim thrashing that MemAvaila
   // Unknown available/total still honors PSI thresholds; missing PSI falls back cleanly to MemAvailable.
   assert.equal(pressureOfMemoryPsi(psi(20), null, null), "critical");
   assert.equal(worsePressure(pressureOfAvailable(2 * GiB, 24 * GiB), pressureOfMemoryPsi(null, 2 * GiB, 24 * GiB)), "high");
+});
+
+test("PSI `some` catches the station's own thread stuck in reclaim while `full` stays low (many cores)", () => {
+  const psi = (full: number, some: number) =>
+    `some avg10=${some.toFixed(2)} avg60=5.00 avg300=2.00 total=1000\nfull avg10=${full.toFixed(2)} avg60=4.00 avg300=1.00 total=500\n`;
+  // Tight (8% available): some alone decides once full is low.
+  assert.equal(pressureOfMemoryPsi(psi(1, 29), 2 * GiB, 24 * GiB), "normal");
+  assert.equal(pressureOfMemoryPsi(psi(1, 30), 2 * GiB, 24 * GiB), "high");
+  assert.equal(pressureOfMemoryPsi(psi(1, 60), 2 * GiB, 24 * GiB), "critical");
+  // The worse of full and some.
+  assert.equal(pressureOfMemoryPsi(psi(22, 31), 2 * GiB, 24 * GiB), "critical");
+  assert.equal(pressureOfMemoryPsi(psi(12, 61), 2 * GiB, 24 * GiB), "critical");
+  assert.equal(pressureOfMemoryPsi(psi(12, 10), 2 * GiB, 24 * GiB), "high");
+  // Plenty available: some says nothing; only severe full does.
+  assert.equal(pressureOfMemoryPsi(psi(1, 60), 8 * GiB, 24 * GiB), "normal");
+  assert.equal(pressureOfMemoryPsi(psi(50, 1), 8 * GiB, 24 * GiB), "critical");
+  // Only one line there: that line decides; neither: unknown.
+  assert.equal(pressureOfMemoryPsi("some avg10=65.00 avg60=1.00 avg300=1.00 total=1\n", null, null), "critical");
+  assert.equal(pressureOfMemoryPsi("full avg10=12.00 avg60=1.00 avg300=1.00 total=1\n", null, null), "high");
+  assert.equal(pressureOfMemoryPsi("", null, null), null);
+});
+
+test("a swapless Linux machine is pressed by memory nothing can page out (AnonPages + Shmem), whatever MemAvailable says", () => {
+  // In /proc/meminfo's kB, as memoryPressure passes them.
+  const kB = (gib: number) => Math.round((gib * GiB) / 1024);
+  const total = 100;
+  assert.equal(pressureOfSwaplessAnon(79, 0, 0, total), "normal");
+  assert.equal(pressureOfSwaplessAnon(80, 0, 0, total), "high");
+  assert.equal(pressureOfSwaplessAnon(87, 0, 0, total), "high");
+  assert.equal(pressureOfSwaplessAnon(88, 0, 0, total), "critical");
+  // Shmem is not in AnonPages: the two add up.
+  assert.equal(pressureOfSwaplessAnon(70, 10, 0, total), "high");
+  assert.equal(pressureOfSwaplessAnon(78, 10, 0, total), "critical");
+  assert.equal(pressureOfSwaplessAnon(79, null, 0, total), "normal");
+  // The machine that froze: 21.01 GiB, no swap, 2.00 GiB Shmem.
+  assert.equal(pressureOfSwaplessAnon(kB(16.06), kB(2.0), 0, kB(21.01)), "high");
+  assert.equal(pressureOfSwaplessAnon(kB(16.57), kB(2.0), 0, kB(21.01)), "critical");
+  // With swap, or a field missing or malformed: nothing to say.
+  assert.equal(pressureOfSwaplessAnon(95, 0, 1, total), null);
+  assert.equal(pressureOfSwaplessAnon(95, 0, null, total), null);
+  assert.equal(pressureOfSwaplessAnon(null, 0, 0, total), null);
+  assert.equal(pressureOfSwaplessAnon(-1, 0, 0, total), null);
+  assert.equal(pressureOfSwaplessAnon(95, 0, 0, null), null);
+  assert.equal(pressureOfSwaplessAnon(95, 0, 0, 0), null);
+  // Read off /proc/meminfo the way memoryPressure reads it.
+  const info = `MemTotal:       ${kB(21.01)} kB\nMemAvailable:   ${kB(2.5)} kB\nAnonPages:      ${kB(16.57)} kB\nShmem:          ${kB(2.0)} kB\nSwapTotal:             0 kB\n`;
+  assert.equal(pressureOfSwaplessAnon(fieldOrNull(info, "AnonPages"), fieldOrNull(info, "Shmem"), fieldOrNull(info, "SwapTotal"), fieldOrNull(info, "MemTotal")), "critical");
+  assert.equal(pressureOfAvailable(fieldOrNull(info, "MemAvailable"), fieldOrNull(info, "MemTotal")), "normal");
+});
+
+test("a /proc/<pid>/stat line reads as ps would say its process", () => {
+  const rest = (ppid: number, pgid: number, rss: string) =>
+    `S ${ppid} ${pgid} ${pgid} 0 -1 4194560 1000 0 0 0 10 5 0 0 20 0 12 0 123456 987654321 ${rss} 18446744073709551615 1 1 0 0 0 0 0 0 0 0 0 0 17 3 0 0 0 0 0`;
+  assert.deepEqual(parseProcStat(`4242 (node) ${rest(4200, 4242, "2560")}\n`, 4096), { pid: 4242, ppid: 4200, pgid: 4242, bytes: 2560 * 4096, command: "node" });
+  // A name with spaces and parentheses of its own: the last ")" ends it.
+  assert.deepEqual(parseProcStat(`77 (Web Content (2)) ${rest(1, 70, "10")}`, 16384), { pid: 77, ppid: 1, pgid: 70, bytes: 10 * 16384, command: "Web Content (2)" });
+  assert.deepEqual(parseProcStat(`78 (a) b\nc) ${rest(1, 78, "1")}`, 4096)?.command, "a) b\nc");
+  // Cut short, malformed, or a negative rss: none.
+  assert.equal(parseProcStat("4242 (node) S 4200 4242", 4096), null);
+  assert.equal(parseProcStat(`4242 node ${rest(4200, 4242, "1")}`, 4096), null);
+  assert.equal(parseProcStat(`x (node) ${rest(4200, 4242, "1")}`, 4096), null);
+  assert.equal(parseProcStat(`4242 (node) ${rest(4200, 4242, "-1")}`, 4096), null);
+  assert.equal(parseProcStat(`4242 (node) ${rest(4200, 4242, "1")}`, 0), null);
+  assert.equal(parseProcStat("", 4096), null);
+});
+
+test("the process table holds this process with its memory", { skip: process.platform === "win32" ? "no process table on Windows" : false }, async () => {
+  const table = await platform.processTable(false);
+  assert.ok(table !== null && table.length > 1);
+  const self = table.find((p) => p.pid === process.pid);
+  assert.ok(self !== undefined, "this process is in it");
+  assert.equal(self.ppid, process.ppid);
+  assert.ok(self.bytes > 0);
+});
+
+/// A bound the test ends: each wait given up when `expire()` is called.
+function bounds() {
+  const waiting: (() => void)[] = [];
+  const bound: Bound = (what) => Promise.race([what, new Promise<never>((_, reject) => void waiting.push(() => reject(new Error("late"))))]);
+  return { bound, expire: () => waiting.splice(0).forEach((f) => f()) };
+}
+const flush = async () => {
+  for (let i = 0; i < 20; i++) await new Promise((resolve) => setImmediate(resolve));
+};
+
+test("a /proc scan given up on starts no further batch, and the next caller waits on it rather than reading /proc again", async () => {
+  const pids = Array.from({ length: 130 }, (_, i) => String(1000 + i));
+  const held: (() => void)[] = [];
+  let hold = true;
+  let reads = 0;
+  const stat = (pid: string) => `${pid} (sh) S 1 ${pid} ${pid} 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 1 1 3 0 0 0 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0`;
+  const io = {
+    list: async () => [...pids, "self", "meminfo"],
+    stat: (pid: string) => {
+      reads++;
+      return hold ? new Promise<string>((resolve) => void held.push(() => resolve(stat(pid)))) : Promise.resolve(stat(pid));
+    },
+    pageSize: async () => 4096,
+  };
+  const { bound, expire } = bounds();
+  const table = sharedBounded(procScanner(io), bound);
+  const first = table();
+  await flush();
+  assert.equal(reads, 64, "one batch at a time");
+  expire();
+  assert.equal(await first, null);
+  const second = table();
+  await flush();
+  expire();
+  assert.equal(await second, null);
+  assert.equal(reads, 64, "the second caller started no read of its own");
+  // The stuck batch comes back: the scan was given up on, so no next batch starts.
+  hold = false;
+  held.splice(0).forEach((f) => f());
+  await flush();
+  assert.equal(reads, 64);
+  // Once it is over, a caller starts a scan of its own.
+  const third = await table();
+  assert.equal(third?.value?.length, 130);
+  assert.equal(reads, 64 + 130);
+});
+
+test("a /proc scan given up on answers null to whoever waited on it too, stuck in its last batch or not", async () => {
+  const stat = (pid: string) => `${pid} (sh) S 1 ${pid} ${pid} 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 1 1 3 0 0 0 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0`;
+  for (const count of [2, 130]) {
+    let pids = Array.from({ length: count }, (_, i) => String(123 + i));
+    const held: (() => void)[] = [];
+    let hold = true;
+    let reads = 0;
+    const io = {
+      list: async () => pids,
+      stat: (pid: string) => {
+        reads++;
+        return hold ? new Promise<string>((resolve) => void held.push(() => resolve(stat(pid)))) : Promise.resolve(stat(pid));
+      },
+      pageSize: async () => 4096,
+    };
+    const { bound, expire } = bounds();
+    const table = sharedBounded(procScanner(io), bound);
+    const first = table();
+    await flush();
+    expire();
+    assert.equal(await first, null);
+    // A second caller joins, not timed out; the stuck read then comes back.
+    const second = table();
+    await flush();
+    hold = false;
+    held.splice(0).forEach((f) => f());
+    assert.equal(await second, null, `${count} processes: no stale table, and no { value: null } that would start ps`);
+    assert.equal(reads, Math.min(count, 64), "no next batch");
+    // A fresh scan reads the table as it is now.
+    pids = ["999"];
+    const third = await table();
+    assert.deepEqual(third?.value?.map((p) => p.pid), [999]);
+  }
+});
+
+test("a command for the process table stuck past its signal answers null in time, and none is started beside it", async () => {
+  let started = 0;
+  const { bound, expire } = bounds();
+  const ps = sharedBounded(() => {
+    started++;
+    return new Promise<string>(() => {});
+  }, bound);
+  const first = ps();
+  expire();
+  assert.equal(await first, null);
+  const second = ps();
+  await flush();
+  expire();
+  assert.equal(await second, null);
+  assert.equal(started, 1);
+});
+
+test("the page size is read off /proc/self/auxv, and only a size read is kept", async () => {
+  const auxv = (pairs: [number, number][], word: 4 | 8, le: boolean) => {
+    const view = new DataView(new ArrayBuffer(pairs.length * 2 * word));
+    pairs.forEach(([type, value], i) => {
+      for (const [at, v] of [[i * 2 * word, type], [(i * 2 + 1) * word, value]] as const) {
+        if (word === 8) view.setBigUint64(at, BigInt(v), le);
+        else view.setUint32(at, v, le);
+      }
+    });
+    return new Uint8Array(view.buffer);
+  };
+  const real: [number, number][] = [[33, 0x7ffd0000], [16, 0xbfebfbff], [6, 4096], [17, 100], [0, 0]];
+  assert.equal(parseAuxvPageSize(auxv(real, 8, true), 8, true), 4096);
+  assert.equal(parseAuxvPageSize(auxv([[16, 1], [6, 16384], [0, 0]], 8, false), 8, false), 16384);
+  assert.equal(parseAuxvPageSize(auxv([[16, 1], [6, 65536], [0, 0]], 4, true), 4, true), 65536);
+  // Absent, after AT_NULL, cut short, or no page size: none.
+  assert.equal(parseAuxvPageSize(auxv([[16, 1], [0, 0]], 8, true), 8, true), null);
+  assert.equal(parseAuxvPageSize(auxv([[16, 1], [0, 0], [6, 4096]], 8, true), 8, true), null);
+  assert.equal(parseAuxvPageSize(auxv([[16, 1], [6, 4096]], 8, true).slice(0, 28), 8, true), null);
+  assert.equal(parseAuxvPageSize(auxv([[6, 3000], [0, 0]], 8, true), 8, true), null);
+  assert.equal(parseAuxvPageSize(auxv([[6, 2 ** 32], [0, 0]], 8, true), 8, true), null);
+  assert.equal(parseAuxvPageSize(new Uint8Array(0), 8, true), null);
+  // Nothing read: 4096 for now, asked again next time; once read, kept.
+  let auxvOk = false;
+  let asked = 0;
+  const size = pageSizeReader({
+    auxv: async () => {
+      asked++;
+      if (!auxvOk) throw new Error("EACCES");
+      return auxv([[6, 65536], [0, 0]], 8, true);
+    },
+    getconf: async () => "not a number\n",
+  }, 8, true);
+  assert.equal(await size(), 4096);
+  auxvOk = true;
+  assert.equal(await size(), 65536);
+  assert.equal(await size(), 65536);
+  assert.equal(asked, 2);
+  // getconf when auxv says nothing.
+  const viaGetconf = pageSizeReader({ auxv: async () => new Uint8Array(0), getconf: async () => "16384\n" }, 8, true);
+  assert.equal(await viaGetconf(), 16384);
 });
 
 test("what the machines say reads", () => {
@@ -371,6 +607,98 @@ test("about to run out, the largest is stopped and its agent told why; the next 
   await r.watch.look();
   assert.deepEqual(r.stoppedJobs, ["job_1"]);
   assert.ok(r.told.some(([who, text]) => who === "job_1" && /stopped your Job "build"/.test(text)));
+});
+
+test("a watch started looks at once, not a round later: a station started again after a freeze stops what still eats the memory", async () => {
+  const r = rig();
+  r.state.table = tables.some(9);
+  r.state.pressure = "critical";
+  r.watch.start();
+  try {
+    await Effect.runPromise(r.clock.adjust("0 millis"));
+    // In-process promises only (the rig's table, pressure, signals): let them run, never waiting on time.
+    for (let i = 0; i < 100 && r.signals.length === 0; i++) await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(r.state.exact, [true], "one look, the memory read exactly");
+    assert.deepEqual(r.signals.slice(0, 2), [[22, "SIGTERM"], [23, "SIGTERM"]]);
+  } finally {
+    await r.watch.close();
+  }
+});
+
+test("a look asked for while one runs is that one: nothing is told or stopped twice", async () => {
+  const r = rig();
+  r.state.table = tables.some(9);
+  r.state.pressure = "high";
+  const first = r.watch.look();
+  const second = r.watch.look();
+  assert.equal(first, second);
+  assert.equal(await first, "high");
+  assert.equal(await second, "high");
+  assert.deepEqual(r.state.exact, [true]);
+  const told = r.told.length;
+  assert.ok(told > 0);
+  // Once it is done, the next look is a look of its own.
+  await r.watch.look();
+  assert.deepEqual(r.state.exact, [true, true]);
+  assert.equal(r.told.length, told, "told once while the pressure lasts");
+});
+
+test("what a station before this one paused goes on before the first look pauses anything, and this one's record stays", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "paused-"));
+  try {
+    const file = join(dir, "paused-commands.json");
+    await writeFile(file, JSON.stringify([777, 1, "x"]));
+    const events: string[] = [];
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const shell = (pid: number, gib: number) => [p(pid, 21, pid, 0.1, "zsh"), p(pid + 1, pid, pid, gib, "lean")];
+    const watch: MemoryWatch = new MemoryWatch({
+      pressure: async () => "high", table: async () => [p(21, 20, 20, 0.5, "claude"), ...shell(30, 6), ...shell(40, 5)], totalBytes: () => 64 * GiB,
+      cwds: async () => new Map(), jobs: () => [], agents: async () => [{ pid: 21, session: "s2" }],
+      sessionAt: () => null, tell: () => {}, stopJob: async () => {}, self: 10,
+      signal: (pid, signal) => void events.push(`${signal} ${pid}`),
+      savePaused: async (pids) => {
+        events.push(`save ${pids.join(",")}`);
+        await writeFile(file, JSON.stringify(pids));
+      },
+      beforeFirstLook: async () => {
+        await gate;
+        await resumePausedBefore(file, (pids) => watch.resumeSaved(pids));
+        events.push("resumed");
+      },
+    });
+    const look = watch.look();
+    await flush();
+    assert.equal(events.length, 0, "the first look waits for what was paused before");
+    release();
+    await look;
+    assert.equal(events[0], "SIGCONT 777");
+    assert.equal(events[1], "resumed");
+    assert.ok(events.slice(2).some((e) => e.startsWith("SIGSTOP")), "then this station pauses its own");
+    assert.ok(!events.slice(2).includes("SIGCONT 777"));
+    const kept = JSON.parse(await readFile(file, "utf8")) as number[];
+    assert.ok(kept.length > 0, "this station's record of what it paused is kept");
+    // Only before the first look.
+    await watch.look();
+    assert.equal(events.filter((e) => e === "resumed").length, 1);
+    await watch.close();
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("a failure before the first look is only logged: the look goes on", async () => {
+  const r = rig();
+  const watch = new MemoryWatch({
+    pressure: async () => "normal", table: async (exact) => (r.state.exact.push(exact), []), totalBytes: () => 64 * GiB,
+    cwds: async () => new Map(), jobs: () => [], agents: async () => [], sessionAt: () => null, tell: () => {},
+    stopJob: async () => {}, signal: () => {}, self: 10,
+    beforeFirstLook: async () => {
+      throw new Error("unreadable");
+    },
+  });
+  assert.equal(await watch.look(), "normal");
+  assert.deepEqual(r.state.exact, [false]);
 });
 
 test("the kernel's log says whom its OOM killer killed, and when", () => {

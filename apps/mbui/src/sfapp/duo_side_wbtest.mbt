@@ -58,8 +58,14 @@ fn duo_side_column_up(said : String) -> Bool {
   guard j is Object(o) else { return true }
   guard o.get("bare") is Some(True) else { return true }
   match o.get("groups") {
-    Some(Array(gs)) =>
-      gs.iter().any(fn(g) { g is Object(go) && go.get("items") is Some(Array(items)) && items.length() > 0 })
+    Some(Array(gs)) => {
+      for g in gs {
+        if g is Object(go) && go.get("items") is Some(Array(items)) && items.length() > 0 {
+          return true
+        }
+      }
+      false
+    }
     _ => false
   }
 }

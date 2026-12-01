@@ -603,8 +603,8 @@ pub fn model_triple_node(
           // (set off by a dot as the other parts are, the icon as the speed's words were)
           dot(x)
           x.pick(fn() { text(v(), "fastText") }, fn(mark, speed) {
-            if speed == "Fast" || speed == "Ultrafast" {
-              let icon = if speed == "Ultrafast" { "zap-ultrafast" } else { "zap-fast" }
+            let icon = model_speed_icon(speed)
+            if icon != "" {
               @sf.icon_node(mark, icon, 14.0, By(fn() { @sf.theme().p.text })) |> ignore
             } else {
               @sf.words_node(mark, fn() { speed }, fn() { words_look }) |> ignore
@@ -985,7 +985,7 @@ fn triple_body_node(
     } else {
       triple.open = ""
       close()
-      if text(vv, "option") != id || text(field(vv, "value"), "model") != text(field(vv, "draft"), "model") {
+      if text(vv, "option") != id || text(field(vv, "value"), "model") != text(field(vv, "draft"), "model") || text(field(vv, "value"), "runtime") != text(field(vv, "draft"), "runtime") {
         let p : Map[String, Json] = { "model": Json::string(id) }
         match field(oo, "usual") {
           Some(Object(u)) =>
@@ -2672,7 +2672,7 @@ fn triple_model_row_node(
       // made what it runs on at once, as it last ran here, and the panel closed: nothing of it left to confirm
       triple.open = ""
       close()
-      if text(vv, "option") != id || text(field(vv, "value"), "model") != text(field(vv, "draft"), "model") {
+      if text(vv, "option") != id || text(field(vv, "value"), "model") != text(field(vv, "draft"), "model") || text(field(vv, "value"), "runtime") != text(field(vv, "draft"), "runtime") {
         let p : Map[String, Json] = { "model": Json::string(id) }
         match field(oo, "usual") {
           Some(Object(u)) =>

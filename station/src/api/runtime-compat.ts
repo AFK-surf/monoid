@@ -59,15 +59,25 @@ function shapeFor(path: string): Ty | undefined {
 }
 
 const EVENTS: Record<string, Ty> = { overview: "Overview", session: "Session" };
+function overviewPatchView(value: unknown, supported: Set<string>, supportsServices: boolean): unknown {
+  if (!object(value) || !object(value.set)) return value;
+  const set = runtimeView("Overview", value.set, supported, supportsServices);
+  return { ...value, set: set === OMIT ? {} : set };
+}
 function frame(text: string, supported: Set<string>, supportsServices: boolean): string {
   const lines = text.split("\n");
   const event = lines.find(l => l.startsWith("event: "))?.slice(7);
   const i = lines.findIndex(l => l.startsWith("data: "));
   const type = event && EVENTS[event];
+  const isOverviewPatch = event === "overview-patch";
   const named = text.includes(IDENTITY);
-  if (i < 0 || (!type && event !== "thread" && !named)) return text;
+  if (i < 0 || (!type && event !== "thread" && !isOverviewPatch && !named)) return text;
   const value = JSON.parse(lines[i]!.slice(6));
-  let view = event === "thread" ? entriesView(value, supported) : type ? runtimeView(type, value, supported, supportsServices) : value;
+  let view =
+    event === "thread" ? entriesView(value, supported)
+    : isOverviewPatch ? overviewPatchView(value, supported, supportsServices)
+    : type ? runtimeView(type, value, supported, supportsServices)
+    : value;
   if (named && view !== OMIT) view = identitiesView(view, supported);
   if (view === OMIT && event === "session") {
     // Keep the event's id for resumable streams and remove an obsolete cached session.
@@ -91,7 +101,7 @@ function eventOf(text: string): string | undefined {
 /// Whether `frame` changes a frame at all: the rest (live rates, shared chats, jobs, pings) goes out as it came.
 const projected = (text: string) => {
   const event = eventOf(text);
-  return event === "thread" || (event !== undefined && Object.hasOwn(EVENTS, event)) || text.includes(IDENTITY);
+  return event === "thread" || event === "overview-patch" || (event !== undefined && Object.hasOwn(EVENTS, event)) || text.includes(IDENTITY);
 };
 
 /// What older clients of the same vocabulary are told of one event is the same text: made once for all their streams,

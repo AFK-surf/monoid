@@ -1,0 +1,294 @@
+// Drive HTTP API ops (`drive.view`, `drive.grant.post`, `drive.list.get`, `drive.stat.get`,
+// `drive.mkdir.post`, `drive.rename.post`, `drive.remove.post`, `drive.transfers.get`).
+// 1:1 aligned with `station/src/api/routes/drive.ts` and `station/src/api/routes/transfers.ts`.
+
+import "base_codec"
+import "crypto"
+import "nodepath"
+import "station_api"
+import "station_common"
+import "station_ops"
+import "station_screens"
+
+pub let DRIVE_GRANT_MS : Int64 = 604800000L
+
+fn drive_err_to_api(e : station_screens::DriveError) -> station_api::ApiError {
+  station_api::ApiError::new(station_screens::drive_code_status(e.code), e.message)
+}
+
+fn drive_root_overview_to_json(r : station_api::DriveRootOverviewInput) -> base_codec::Json {
+  base_codec::json_obj([
+    ("path", base_codec::json_str(r.path)),
+    ("name", base_codec::json_str(r.name)),
+    ("state", base_codec::json_str(r.state)),
+  ])
+}
+
+pub fn load_or_create_drive_grant_key_with(
+  read_fn : (String) -> Result[Bytes, String],
+  write_fn : (String, Bytes, Int) -> Result[Unit, String],
+  rng_fn : (Int) -> Result[Bytes, String],
+  path : String,
+) -> Result[Bytes, String] {
+  match read_fn(path) {
+    Ok(b) if b.length() >= 32 => return Ok(b)
+    _ => ()
+  }
+  let k = match rng_fn(32) {
+    Ok(b) if b.length() >= 32 => b
+    Ok(_) => return Err("CSPRNG returned short drive grant key")
+    Err(e) => return Err("CSPRNG failure: " + e)
+  }
+  match write_fn(path, k, 384) {
+    Ok(_) => Ok(k)
+    Err(e) => Err("failed to persist drive grant key: " + e)
+  }
+}
+
+fn load_or_create_drive_grant_key(
+  fs : station_screens::DriveFs,
+  rng_fn : (Int) -> Result[Bytes, String],
+  data_dir : String,
+  sep : String,
+) -> Result[Bytes, String] {
+  let path = nodepath::join(sep, [data_dir, "drive-grant.key"])
+  load_or_create_drive_grant_key_with(
+    fn(p : String) -> Result[Bytes, String] {
+      match (fs.read_bytes)(p) {
+        Ok(b) => Ok(b)
+        Err(e) => Err(station_ops::fs_err_msg(e))
+      }
+    },
+    fn(p : String, b : Bytes, mode : Int) -> Result[Unit, String] {
+      let tmp = p + ".tmp"
+      match (fs.write_bytes)(tmp, b, mode) {
+        Err(e) => Err(station_ops::fs_err_msg(e))
+        Ok(_) => match (fs.rename)(tmp, p) {
+          Ok(_) => Ok(())
+          Err(e) => {
+            let _ = (fs.remove)(tmp)
+            Err(station_ops::fs_err_msg(e))
+          }
+        }
+      }
+    },
+    rng_fn,
+    path,
+  )
+}
+
+fn probe_drive_root_with_fs(fs : station_screens::DriveFs, path : String) -> station_api::DriveRootOverviewInput {
+  let name = station_api::drive_root_name(path)
+  let state = match (fs.stat)(path) {
+    Ok(m) => if m.is_dir { "ok" } else { "not_a_directory" }
+    Err(station_ops::FsErr::PermissionDenied(_)) => "unreadable"
+    Err(_) => "missing"
+  }
+  station_api::DriveRootOverviewInput::{ path: path, name: name, state: state }
+}
+
+/// Sign a cross-station Drive grant (`station/src/drive/grants.ts` `sign`).
+pub fn sign_drive_grant(key : Bytes, granted : base_codec::Json) -> String {
+  let payload = base_codec::base64url_encode(base_codec::json_stringify(granted).to_bytes())
+  let mac = crypto::hmac_sha256(key, payload.to_bytes())
+  payload + "." + base_codec::base64url_encode(mac)
+}
+
+fn parse_grant_names(v : Option[base_codec::Json]) -> Result[Array[String], station_api::ApiError] {
+  let arr = match v {
+    Some(base_codec::Json::Arr(xs)) if xs.length() > 0 && xs.length() <= 1000 => xs
+    _ => return Err(api_bad("names: 1 to 1000 names of the folder"))
+  }
+  let out : Array[String] = []
+  let seen : Map[String, Bool] = Map::new()
+  for i in 0..<arr.length() {
+    match arr[i] {
+      base_codec::Json::Str(n) if n.length() > 0 && n != "." && n != ".." && !n.contains("/") && !n.contains("\x00") => {
+        if !seen.contains(n) {
+          seen.set(n, true)
+          out.push(n)
+        }
+      }
+      _ => return Err(api_bad("names: 1 to 1000 names of the folder"))
+    }
+  }
+  Ok(out)
+}
+
+pub fn dispatch_drive_op(
+  op : String,
+  req : station_api::ApiRequest,
+  body : base_codec::Json,
+  agents : WholeAgents,
+  ro : ReadOpsPort,
+  hooks : WholeApiRuntimeHooks,
+  now_ms : Int64,
+) -> Option[Result[base_codec::Json, station_api::ApiError]] {
+  if !op.starts_with("drive.") || op == "drive.roots.put" {
+    return None
+  }
+  let ws_drive = match hooks.drive_for_ws {
+    Some(f) => f(req.viewer.workspace)
+    None => return Some(Err(api_internal("workspace drive resolver not configured")))
+  }
+  let anywhere = req.viewer.home && !req.viewer.is_read_only()
+
+  if op == "drive.view" {
+    let root_views : Array[base_codec::Json] = []
+    for i in 0..<ws_drive.roots.length() {
+      root_views.push(drive_root_overview_to_json(probe_drive_root_with_fs(ws_drive.fs, ws_drive.roots[i])))
+    }
+    let fs : Array[(String, base_codec::Json)] = [
+      ("roots", base_codec::json_arr(root_views)),
+      ("manage", base_codec::json_bool(req.viewer.manages_station())),
+      ("write", base_codec::json_bool(!req.viewer.is_read_only())),
+      ("watch", base_codec::json_bool(true)),
+      ("transfers", base_codec::json_bool(true)),
+    ]
+    if anywhere {
+      fs.push(("anywhere", base_codec::json_bool(true)))
+      fs.push(("home", base_codec::json_str(ws_drive.home)))
+      fs.push(("zip", base_codec::json_bool(true)))
+    }
+    if !ws_drive.is_win {
+      fs.push(("trash", base_codec::json_bool(true)))
+    }
+    return Some(Ok(base_codec::json_obj(fs)))
+  }
+
+  if op == "drive.grant.post" {
+    let root = match station_common::json_str_field(body, "root") {
+      Some(r) if r.length() > 0 => r
+      _ => return Some(Err(api_bad("root is required")))
+    }
+    let path = station_common::json_str_field(body, "path").unwrap_or("")
+    let names = match parse_grant_names(base_codec::json_get(body, "names")) {
+      Ok(ns) => ns
+      Err(e) => return Some(Err(e))
+    }
+    let move_flag = station_common::json_bool_field(body, "move").unwrap_or(false)
+    if move_flag && !anywhere {
+      return Some(Err(api_forbid("a read-only member copies, and does not move")))
+    }
+    for i in 0..<names.length() {
+      let rel = if path.length() == 0 { names[i] } else { path + "/" + names[i] }
+      match ws_drive.stat(root, rel, anywhere) {
+        Ok(_) => ()
+        Err(e) => return Some(Err(drive_err_to_api(e)))
+      }
+    }
+    let key = match load_or_create_drive_grant_key(ws_drive.fs, agents.random_bytes_fn, agents.config.data_dir, agents.jobs.fs.sep) {
+      Ok(k) => k
+      Err(e) => return Some(Err(api_internal(e)))
+    }
+    let expires = now_ms + DRIVE_GRANT_MS
+    let granted = base_codec::json_obj([
+      ("v", base_codec::json_int(1)),
+      ("workspace", base_codec::json_str(req.viewer.workspace)),
+      ("home", base_codec::json_bool(req.viewer.home)),
+      ("by", base_codec::json_str(req.viewer.email)),
+      ("anywhere", base_codec::json_bool(anywhere)),
+      ("root", base_codec::json_str(root)),
+      ("path", base_codec::json_str(path)),
+      ("names", jstr_arr(names)),
+      ("move", base_codec::json_bool(move_flag)),
+      ("expires", base_codec::json_int64(expires)),
+    ])
+    return Some(Ok(base_codec::json_obj([
+      ("grant", base_codec::json_str(sign_drive_grant(key, granted))),
+      ("expires", base_codec::json_int64(expires)),
+    ])))
+  }
+
+  if op == "drive.list.get" {
+    let root = req.http.query_get("root").unwrap_or("")
+    let path = req.http.query_get("path").unwrap_or("")
+    match ws_drive.list(root, path, anywhere) {
+      Ok(res) => {
+        let entries : Array[base_codec::Json] = []
+        for i in 0..<res.entries.length() {
+          entries.push(drive_entry_to_json(res.entries[i]))
+        }
+        return Some(Ok(base_codec::json_obj([
+          ("root", base_codec::json_str(root)),
+          ("path", base_codec::json_str(res.path)),
+          ("entries", base_codec::json_arr(entries)),
+          ("truncated", base_codec::json_bool(res.truncated)),
+        ])))
+      }
+      Err(e) => return Some(Err(drive_err_to_api(e)))
+    }
+  }
+
+  if op == "drive.stat.get" {
+    let root = req.http.query_get("root").unwrap_or("")
+    let path = req.http.query_get("path").unwrap_or("")
+    match ws_drive.stat(root, path, anywhere) {
+      Ok(entry) => return Some(Ok(drive_entry_to_json(entry)))
+      Err(e) => return Some(Err(drive_err_to_api(e)))
+    }
+  }
+
+  if op == "drive.mkdir.post" {
+    let root = match station_common::json_str_field(body, "root") {
+      Some(r) if r.length() > 0 => r
+      _ => return Some(Err(api_bad("root is required")))
+    }
+    let rel = match station_common::json_str_field(body, "path") {
+      Some(p) if p.length() > 0 => p
+      _ => return Some(Err(api_bad("path is required")))
+    }
+    match ws_drive.mkdir(root, rel, anywhere) {
+      Ok(entry) => return Some(Ok(drive_entry_to_json(entry)))
+      Err(e) => return Some(Err(drive_err_to_api(e)))
+    }
+  }
+
+  if op == "drive.rename.post" {
+    let root = match station_common::json_str_field(body, "root") {
+      Some(r) if r.length() > 0 => r
+      _ => return Some(Err(api_bad("root is required")))
+    }
+    let from = match station_common::json_str_field(body, "from") {
+      Some(p) if p.length() > 0 => p
+      _ => return Some(Err(api_bad("from is required")))
+    }
+    let to_name = match station_common::json_str_field(body, "to") {
+      Some(p) if p.length() > 0 => p
+      _ => return Some(Err(api_bad("to is required")))
+    }
+    match ws_drive.rename(root, from, to_name, anywhere) {
+      Ok(entry) => return Some(Ok(drive_entry_to_json(entry)))
+      Err(e) => return Some(Err(drive_err_to_api(e)))
+    }
+  }
+
+  if op == "drive.remove.post" {
+    let root = match station_common::json_str_field(body, "root") {
+      Some(r) if r.length() > 0 => r
+      _ => return Some(Err(api_bad("root is required")))
+    }
+    let path = match station_common::json_str_field(body, "path") {
+      Some(p) if p.length() > 0 => p
+      _ => return Some(Err(api_bad("path is required")))
+    }
+    let permanent = station_common::json_bool_field(body, "permanent").unwrap_or(false)
+    match ws_drive.remove(root, path, anywhere, permanent, now_ms) {
+      Ok(_) => return Some(Ok(jok_json()))
+      Err(e) => return Some(Err(drive_err_to_api(e)))
+    }
+  }
+
+  if op == "drive.transfers.get" {
+    let list = ro.transfers.list(req.viewer.email)
+    let out : Array[base_codec::Json] = []
+    for i in 0..<list.length() {
+      if list[i].workspace == req.viewer.workspace {
+        out.push(station_screens::transfer_shown_json(list[i]))
+      }
+    }
+    return Some(Ok(base_codec::json_obj([("transfers", base_codec::json_arr(out))])))
+  }
+
+  None
+}

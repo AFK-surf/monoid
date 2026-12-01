@@ -186,6 +186,7 @@ fn RemoteManager::remove_mirror_metadata(
 ) -> Unit {
   let manifest_path = nodepath::join(self.fs.sep, [self.root, "sessions", room_id, "mirrors", mirror_name + ".json"])
   let _ = (self.fs.remove_file)(manifest_path)
+  self.remove_slot(room_id, mirror_name)
   let sdir = self.mirror_sync_dir(room_id, mirror_name)
   self.evict_sync_entries_cache(sdir)
   let _ = (self.fs.remove_dir_all)(sdir)
@@ -199,21 +200,33 @@ fn RemoteManager::reset_mirror_tasks_synced(
   for i in 0..<self.task_keys.length() {
     match self.tasks.get(self.task_keys[i]) {
       Some(t) => {
-        if t.room_id == room_id && t.synced {
-          match t.mirror_name {
-            Some(tm) if tm == mirror_name => {
-              let is_running = match t.state {
-                RemoteTaskState::Running | RemoteTaskState::Stopping => true
-                _ => false
-              }
-              if !is_running {
-                t.synced = false
-                let _ = self.persist_incoming_task(t)
-              }
-            }
-            _ => ()
+        if t.room_id != room_id { continue }
+        let is_running = match t.state {
+          RemoteTaskState::Running | RemoteTaskState::Stopping => true
+          _ => false
+        }
+        if is_running { continue }
+        let mut changed = false
+        match t.mirror_name {
+          Some(tm) if tm == mirror_name => {
+            if t.synced { t.synced = false; changed = true }
+            if t.slot_gen > 0 { t.slot_gen = 0; changed = true }
+          }
+          _ => ()
+        }
+        let ukeys = t.uploads.keys()
+        let mut dropped_u = false
+        for ui in 0..<ukeys.length() {
+          if rel_subpath_in_mirror(ukeys[ui], mirror_name) is Some(_) {
+            t.uploads.remove(ukeys[ui])
+            dropped_u = true
           }
         }
+        if dropped_u {
+          t.uploads_invalidated = true
+          changed = true
+        }
+        if changed { let _ = self.persist_incoming_task(t) }
       }
       None => ()
     }
@@ -364,6 +377,9 @@ pub struct RemoteSweepCursor {
   now_ms : Int64
   low_disk : Bool
   disk_total : Option[Int64]
+  disk_still_low : Option[() -> Bool]
+  mirror_order : Array[String]
+  pool_excess : Map[String, Bool]
   mut phase : Int // 0=mirrors, 1=idle_rooms, 2=measure_rooms, 3=budget_evict, 4=expire_tasks, 5=stray_tombstones, 6=done
   mut idx : Int
   mut rm_cursor : Option[RemoveTreeCursor]
@@ -387,12 +403,43 @@ pub fn RemoteManager::begin_sweep(
   now_ms : Int64,
   low_disk : Bool = false,
   disk_total : Option[Int64] = None,
+  disk_still_low : Option[() -> Bool] = None,
 ) -> RemoteSweepCursor {
   let _ = self.root.length()
+  let mirror_order : Array[String] = []
+  for i in 0..<self.mirror_keys.length() {
+    mirror_order.push(self.mirror_keys[i])
+  }
+  // Sort mirrors oldest-last_used_at-first so low-disk reclamation drops the stalest idle mirrors first.
+  for i in 1..<mirror_order.length() {
+    let cur_k = mirror_order[i]
+    let cur_u = match self.mirrors_map.get(cur_k) {
+      Some(m) => m.last_used_at
+      None => 0.to_int64()
+    }
+    let mut j = i - 1
+    while j >= 0 {
+      let prev_u = match self.mirrors_map.get(mirror_order[j]) {
+        Some(m) => m.last_used_at
+        None => 0.to_int64()
+      }
+      if cur_u < prev_u {
+        mirror_order[j + 1] = mirror_order[j]
+        j = j - 1
+      } else {
+        break
+      }
+    }
+    mirror_order[j + 1] = cur_k
+  }
+  let pool_excess = self.pool_idle_excess_keys(now_ms)
   RemoteSweepCursor::{
     now_ms: now_ms,
     low_disk: low_disk,
     disk_total: disk_total,
+    disk_still_low: disk_still_low,
+    mirror_order: mirror_order,
+    pool_excess: pool_excess,
     phase: 0,
     idx: 0,
     rm_cursor: None,
@@ -430,46 +477,63 @@ pub fn RemoteManager::step_sweep(
     if used >= limit {
       return SweepStep::Yielded(cur.processed)
     }
-    if cur.phase == 0 {
-      // Phase 0: atomically tombstone idle mirrors past mirror_age, mark Cleaned immediately,
-      // then cooperatively delete the tombstone via RemoveTreeCursor.
-      match cur.rm_cursor {
-        Some(rmc) => {
-          let before = rmc.visited
-          let rem = limit - used
-          match rmc.step(rem) {
-            RemoveTreeStep::Yielded(_) => {
-              let delta = rmc.visited - before
-              let inc = if delta > 0 { delta } else { 1 }
-              used = used + inc
-              cur.processed = cur.processed + inc
-              return SweepStep::Yielded(cur.processed)
-            }
-            RemoveTreeStep::Done(_) => {
-              let delta = rmc.visited - before
-              let inc = if delta > 0 { delta } else { 1 }
-              used = used + inc
-              cur.processed = cur.processed + inc
-              cur.rm_cursor = None
+    // Finish the active tombstone before advancing the phase that queued it.
+    match cur.rm_cursor {
+      Some(rmc) => {
+        let before = rmc.visited
+        let step = rmc.step(limit - used)
+        let delta = rmc.visited - before
+        let inc = if delta > 0 { delta } else { 1 }
+        used = used + inc
+        cur.processed = cur.processed + inc
+        match step {
+          RemoveTreeStep::Yielded(_) => return SweepStep::Yielded(cur.processed)
+          RemoveTreeStep::Done(ok) => {
+            cur.rm_cursor = None
+            if cur.phase == 3 {
+              if ok {
+                cur.total_bytes = cur.total_bytes - cur.pending_evict_bytes
+              }
+              cur.pending_evict_bytes = 0.to_int64()
             }
           }
-          continue
         }
-        None => ()
+        continue
       }
-      if cur.idx >= self.mirror_keys.length() {
+      None => ()
+    }
+    if cur.phase == 0 {
+      // Phase 0: atomically tombstone idle mirrors past mirror_age (oldest-used first), mark Cleaned immediately,
+      // then cooperatively delete the tombstone via RemoveTreeCursor.
+      if cur.idx >= cur.mirror_order.length() {
         cur.phase = 1
         cur.idx = 0
         continue
       }
-      let mirror_age = if cur.low_disk { MIRROR_RECENT_MS } else { MIRROR_IDLE_MS }
-      let mk = self.mirror_keys[cur.idx]
+      let still_low = if cur.low_disk {
+        match cur.disk_still_low {
+          Some(f) => f()
+          None => true
+        }
+      } else {
+        false
+      }
+      let mirror_age = if still_low {
+        MIRROR_LOW_RECENT_MS
+      } else if cur.low_disk {
+        MIRROR_RECENT_MS
+      } else {
+        MIRROR_IDLE_MS
+      }
+      let mk = cur.mirror_order[cur.idx]
       cur.idx = cur.idx + 1
       match self.mirrors_map.get(mk) {
         Some(m) => {
           let can_clean = match m.state {
             MirrorState::Idle => {
-              cur.now_ms - m.last_used_at >= mirror_age && !self.path_has_live_remote_job(m.path)
+              (cur.now_ms - m.last_used_at >= mirror_age || cur.pool_excess.contains(mk))
+              && !self.path_has_live_remote_job(m.path)
+              && self.slot_busy_reason(m.room_id, m.name, "", "", cur.now_ms, for_prepare=false) is None
             }
             _ => false
           }
@@ -504,30 +568,6 @@ pub fn RemoteManager::step_sweep(
     } else if cur.phase == 1 {
       // Phase 1: atomically tombstone expired idle rooms past REMOTE_IDLE_MS, mark closed immediately,
       // then cooperatively delete the tombstone via RemoveTreeCursor.
-      match cur.rm_cursor {
-        Some(rmc) => {
-          let before = rmc.visited
-          let rem = limit - used
-          match rmc.step(rem) {
-            RemoveTreeStep::Yielded(_) => {
-              let delta = rmc.visited - before
-              let inc = if delta > 0 { delta } else { 1 }
-              used = used + inc
-              cur.processed = cur.processed + inc
-              return SweepStep::Yielded(cur.processed)
-            }
-            RemoveTreeStep::Done(_) => {
-              let delta = rmc.visited - before
-              let inc = if delta > 0 { delta } else { 1 }
-              used = used + inc
-              cur.processed = cur.processed + inc
-              cur.rm_cursor = None
-            }
-          }
-          continue
-        }
-        None => ()
-      }
       if cur.idx >= self.room_ids.length() {
         cur.phase = 2
         cur.idx = 0
@@ -537,7 +577,7 @@ pub fn RemoteManager::step_sweep(
       cur.idx = cur.idx + 1
       match self.rooms.get(rid) {
         Some(r) => {
-          if !r.closed && cur.now_ms - r.last_used_at >= REMOTE_IDLE_MS && !self.room_has_active_tasks(rid) {
+          if !r.closed && cur.now_ms - r.last_used_at >= REMOTE_IDLE_MS && !self.room_has_exclusive_lease(rid, cur.now_ms) {
             let room_dir = nodepath::join(self.fs.sep, [self.root, "sessions", rid])
             match self.tombstone_dir(room_dir, cur.now_ms) {
               TombstoneOutcome::Renamed(tomb) => {
@@ -657,44 +697,25 @@ pub fn RemoteManager::step_sweep(
         }
       }
     } else if cur.phase == 3 {
-      // Phase 3: atomically tombstone oldest idle rooms exceeding remote_budget(disk_total),
-      // mark closed immediately, then cooperatively delete the tombstone via RemoveTreeCursor.
-      match cur.rm_cursor {
-        Some(rmc) => {
-          let before = rmc.visited
-          let rem = limit - used
-          match rmc.step(rem) {
-            RemoveTreeStep::Yielded(_) => {
-              let delta = rmc.visited - before
-              let inc = if delta > 0 { delta } else { 1 }
-              used = used + inc
-              cur.processed = cur.processed + inc
-              return SweepStep::Yielded(cur.processed)
-            }
-            RemoveTreeStep::Done(ok) => {
-              let delta = rmc.visited - before
-              let inc = if delta > 0 { delta } else { 1 }
-              used = used + inc
-              cur.processed = cur.processed + inc
-              cur.rm_cursor = None
-              if ok {
-                cur.total_bytes = cur.total_bytes - cur.pending_evict_bytes
-              }
-              cur.pending_evict_bytes = 0.to_int64()
-            }
-          }
-          continue
+      // Phase 3: atomically tombstone oldest idle rooms exceeding remote_budget(disk_total) or while disk is still
+      // critically low, mark closed immediately, then cooperatively delete the tombstone via RemoveTreeCursor.
+      let still_low = if cur.low_disk {
+        match cur.disk_still_low {
+          Some(f) => f()
+          None => false
         }
-        None => ()
+      } else {
+        false
       }
-      if cur.total_bytes <= cur.budget || cur.idx >= cur.usages.length() {
+      if (cur.total_bytes <= cur.budget && !still_low) || cur.idx >= cur.usages.length() {
         cur.phase = 4
         cur.idx = 0
         continue
       }
       let u = cur.usages[cur.idx]
       cur.idx = cur.idx + 1
-      if cur.now_ms - u.last_used_at >= ROOM_RECENT_MS && !self.room_has_active_tasks(u.room_id) {
+      let room_age = if still_low { MIRROR_LOW_RECENT_MS } else { ROOM_RECENT_MS }
+      if cur.now_ms - u.last_used_at >= room_age && !self.room_has_exclusive_lease(u.room_id, cur.now_ms) {
         match self.rooms.get(u.room_id) {
           Some(r) => {
             if !r.closed {
@@ -785,30 +806,6 @@ pub fn RemoteManager::step_sweep(
       continue
     } else {
       // Phase 5: cooperatively remove stray `.gone-*` / `<64hex>.gone-<8hex>` tombstones left across restarts.
-      match cur.rm_cursor {
-        Some(rmc) => {
-          let before = rmc.visited
-          let rem = limit - used
-          match rmc.step(rem) {
-            RemoveTreeStep::Yielded(_) => {
-              let delta = rmc.visited - before
-              let inc = if delta > 0 { delta } else { 1 }
-              used = used + inc
-              cur.processed = cur.processed + inc
-              return SweepStep::Yielded(cur.processed)
-            }
-            RemoveTreeStep::Done(_) => {
-              let delta = rmc.visited - before
-              let inc = if delta > 0 { delta } else { 1 }
-              used = used + inc
-              cur.processed = cur.processed + inc
-              cur.rm_cursor = None
-            }
-          }
-          continue
-        }
-        None => ()
-      }
       if cur.idx < cur.stray_tombstones.length() {
         let tomb = cur.stray_tombstones[cur.idx]
         cur.idx = cur.idx + 1
@@ -838,8 +835,9 @@ pub fn RemoteManager::sweep(
   now_ms : Int64,
   low_disk : Bool = false,
   disk_total : Option[Int64] = None,
+  disk_still_low : Option[() -> Bool] = None,
 ) -> RemoteSweepReport {
-  let cur = self.begin_sweep(now_ms, low_disk, disk_total)
+  let cur = self.begin_sweep(now_ms, low_disk, disk_total, disk_still_low=disk_still_low)
   while true {
     match self.step_sweep(cur, WALK_YIELD_EVERY) {
       SweepStep::Yielded(_) => ()

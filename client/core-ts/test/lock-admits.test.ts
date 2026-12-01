@@ -17,11 +17,11 @@ import { key, signed } from "../../../station/test/lock-world-sim.ts";
 import { CoreError } from "../src/error.ts";
 import { type Entry, type Head, type Signer, WEB_DEVICE_SECS, entryHash, next, shortCode } from "../src/lock.ts";
 import { bodyHash, inForce, wsTag } from "../src/lock-moved.ts";
-import { added, enrolled, held, inForceOf, lockView, offOwnLock, outOf, read, roster } from "../src/views/lock.ts";
+import { added, enrolled, held, inForceOf, lockView, offOwnLock, outOf, pairs, read, roster } from "../src/views/lock.ts";
 import * as format from "../src/format.ts";
 import { hooks } from "../src/core/execute.ts";
 import { t } from "../src/i18n.ts";
-import { buildPairHello, buildPairHelloForPeer, dialer, ownLogFor, ownLogsFor, serveTrusted, tryOne } from "../src/views/pair.ts";
+import { buildPairHello, buildPairHelloForPeer, dialer, ownLogFor, ownLogsFor, serveTrusted, tryOne, waitingIn } from "../src/views/pair.ts";
 import { ME, committed, genesis, grant, pipe, rig } from "./lock-rig.ts";
 
 const A = "aa".repeat(32);
@@ -650,7 +650,7 @@ async function asking(own: "on" | "none" | "other") {
     await w.r.host.time.passUntil(20_000, () => hellos.length > was);
     return { error: out.error, hello: hellos.length > was ? hellos.at(-1)! : null };
   };
-  return { ...w, pair, dialled, ALICE_APP };
+  return { ...w, pair, dialled, hellos, ALICE_APP };
 }
 
 // (asked once for the log before the lead's decision of 2026-11-14: after a move a device asks exactly where it would
@@ -708,6 +708,54 @@ test("the new device whose person has a log it is not on: nothing asked in the m
   assert.deepEqual(again.hello.workspaces?.map((x) => x.ws), ["ws"], "asking in ws now");
   assert.equal(entryHash((again.hello.log ?? [])[0]!), stationHash(w.elsewhere.chain[0]!), "with the log it is on, as it is");
   assert.equal(w.asked(), asked, "nobody asked");
+});
+
+// The same, nothing pinned here and the stations keeping several geneses of theirs (personal-lock.ts
+// `approversUnverified`): whom it dials for them is the stations' word alone, so the hello to each says nothing of this
+// device but whom it asks for, neither a workspace's credential nor its keys, name or box certificates, which go with the
+// confirmation to the one whose code the person typed (views/pair.ts `laterHello`; issue #9639).
+test("the new device asking into its person's log where several geneses are kept and none pinned: those devices told only whom it asks for", async () => {
+  const w = await asking("other");
+  const personal = w.inner.adb.personal();
+  (personal as { approversUnverified: (sub: string) => boolean }).approversUnverified = () => true;
+  const { error } = await w.pair();
+  assert.equal(error, undefined, error?.message);
+  await w.r.host.time.pass(1_000);
+  const asked = w.hellos.filter((h) => h.personal !== undefined) as Record<string, unknown>[];
+  assert.ok(asked.length > 0, `a device on their log dialled (${w.dialled.join(", ")})`);
+  for (const h of asked) {
+    assert.deepEqual([h.workspaces, h.label, h.sign_key, h.log, h.logs, h.box, h.boxCerts], [[], "", null, undefined, undefined, undefined, undefined], JSON.stringify(h));
+    assert.equal((h.personal as { later?: boolean; key?: string }).later, true);
+    assert.equal((h.personal as { key?: string }).key, undefined, "no key before the code");
+  }
+  // (the page that waits says those names are the stations' word alone, as the code step does; and goes on saying it as
+  // the try began, whatever a later read says: `Trying`'s `unverified`)
+  const lock = await w.r.watch({ topic: "lock", workspace: "ws" });
+  assert.equal((await lock()).me?.pair?.approversUnverifiedText, t("core-misc.personal.elsewhereUnverified"), JSON.stringify((await lock()).me?.pair));
+  (personal as { approversUnverified: (sub: string) => boolean }).approversUnverified = () => false;
+  assert.equal(pairs.unverified(w.inner, "s1"), true);
+  // (and so do 共享调试's and 密钥's lists of whom it asks, `adbShare`'s `personal`)
+  const row = ((w.inner.adb as unknown as { value(): { personal: Record<string, unknown>[] } }).value().personal).find((r) => r.sub === "s1")!;
+  assert.equal(row.standing, "outside");
+  assert.ok((row.approvers as unknown[]).length > 0);
+  assert.equal(row.approversUnverifiedText, t("core-misc.personal.elsewhereUnverified"));
+});
+
+// A web page where the chain moved dials its own person's devices too, those of their own lock as it heard it
+// (views/pair.ts `waitingIn`), the workspace's credential in its hello: never where those are several geneses'
+// devices with none pinned, the stations' word alone (`approversUnverified`), as it has no key to ask them with the
+// confirmation alone.
+test("a web page where the chain moved: its person's devices named by the stations alone are not dialled with the workspace's credential", async () => {
+  const w = await setUp({ root: "alice", mine: "none", own: "on" });
+  (w.inner.host as { appKeys?: boolean }).appKeys = false;
+  const personal = w.inner.adb.personal() as unknown as { approvers: (sub: string) => { id: string; key: string; label: string }[]; approversUnverified: (sub: string) => boolean };
+  const told = "77".repeat(32);
+  personal.approvers = () => [{ id: told, key: "ed25519:" + "77".repeat(32), label: "phone" }];
+  for (const unverified of [false, true]) {
+    personal.approversUnverified = () => unverified;
+    const ids = waitingIn(w.inner, ME).approvers.get("ws") ?? [];
+    assert.equal(ids.includes(told), !unverified, `${unverified ? "unverified" : "verified"}: ${ids.join(", ")}`);
+  }
 });
 
 test("the new device already on its person's log: no log begun, nobody asked, its hello carries that log", async () => {
@@ -1200,6 +1248,8 @@ test("ownLogsFor across two accounts on a fresh device creates both personal loc
     const all = origList();
     return [...all, { ...all.find((a) => a.sub === "s1")!, sub: "s2", email: "s2@x.com" }];
   };
+  const origToken = inner.accounts.accessToken.bind(inner.accounts);
+  inner.accounts.accessToken = (sub: string) => origToken(sub === "s2" ? "s1" : sub);
   const personal = inner.adb.personal();
   assert.equal(personal.keyId(), null, "fresh device starts with no personal signing key");
   const out = await run(ownLogsFor(inner, ["ws", "w2"]));

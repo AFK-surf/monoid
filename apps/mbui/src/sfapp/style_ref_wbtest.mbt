@@ -183,18 +183,19 @@ test "styles: screens with kit's components (switches, a sheet), drawn as before
   // The settings' list has one more row, 插件.
   inspect(out.to_string(), content=(
     #|settings narrow 134505:1ba4883f
-    #|station narrow 97537:f5db366e
+    #|station narrow 97535:3e5f85b2
     #|me-reading narrow 31241:283e468f
     #|settings wide 230666:3b9597cd
-    #|station wide 303174:121b12a3
+    #|station wide 303173:a1a417b
     #|me-reading wide 225385:b894fe90
     #|settings-dark narrow 134736:c8aefe28
-    #|station-dark narrow 97348:b7570077
+    #|station-dark narrow 97346:3d9a8e07
     #|me-reading-dark narrow 31378:c97f29cc
     #|settings-dark wide 230574:61baafc2
-    #|station-dark wide 302820:a5d1273f
+    #|station-dark wide 302819:6fb7f069
     #|me-reading-dark wide 225359:cc9c88a
     #|
+
 
 
   ))

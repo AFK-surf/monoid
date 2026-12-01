@@ -1392,6 +1392,7 @@ pub fn WholeAgents::build_driver_launch_spec(
   model : Option[String] = None,
   effort : Option[String] = None,
   external_token : Option[String] = None,
+  git_identity : Option[station_drivers::SessionGitIdentity] = None,
 ) -> Result[station_drivers::DriverLaunchSpec, String] {
   let sep = if station_sys::os_name() == "win32" { "\\" } else { "/" }
   let mut sdk : Option[String] = None
@@ -1476,6 +1477,7 @@ pub fn WholeAgents::build_driver_launch_spec(
     resume=resume,
     model=model,
     effort=effort,
+    git_identity=git_identity,
   )
   build_os_driver_launch(runtime, opts)
 }
@@ -4404,7 +4406,7 @@ pub fn WholeAgents::build_domain_handlers(
       for i in 0..<list.length() {
         out.push(list[i].to_json())
       }
-      return mcp_json_reply(base_codec::json_obj([("jobs", base_codec::json_arr(out))]))
+      return if out.length() == 0 { station_tools::text_reply("No jobs.") } else { mcp_json_reply(base_codec::json_arr(out)) }
     }
     if tool == "job_stop" || tool == "job_log" {
       let id = match station_common::json_str_field(args, "id") {

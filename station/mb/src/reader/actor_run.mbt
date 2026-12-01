@@ -2076,7 +2076,7 @@ async fn Actors::start_turn(
   }
   // (a turn begun anew: the profiles a chain of `auth_retry` turns was refused on are those of turns before)
   if kind != "auth_retry" {
-    a.auth_tried = []
+    clear_auth_retry(a)
   }
   if kind != "model_retry" {
     a.model_unsupported_tried = []
@@ -2538,6 +2538,13 @@ fn auth_tried_json(a : Actor) -> Json {
 }
 
 ///|
+fn clear_auth_retry(a : Actor) -> Unit {
+  a.auth_tried = []
+  a.auth_forced = []
+  a.auth_retries = 0
+}
+
+///|
 /// `ensure_agent`, going on on another profile where its process could not open as the login of the one it was to
 /// open on is over (Node's `auth`: a borrowed profile whose host said so, share/index.ts LOGIN_OVER, FB-44): that one
 /// rechecked (passed over from then on) and the next the pool gives opened, each once, till none is left. Any other
@@ -2557,7 +2564,10 @@ async fn Actors::open_over(self : Actors, a : Actor, passive : Bool) -> Agent ra
               _ => raise e
             }
         }
-        if a.auth_tried.length() >= AUTH_TRIED_MOST {
+        if a.auth_tried.length() >= AUTH_TRIED_MOST ||
+          a.auth_retries >= AUTH_TRIED_MOST * 2 ||
+          a.auth_forced.contains(id) {
+          clear_auth_retry(a)
           raise e
         }
         let already = a.auth_tried.contains(id)
@@ -2565,11 +2575,14 @@ async fn Actors::open_over(self : Actors, a : Actor, passive : Bool) -> Agent ra
         let retry = !(self.deps(a, "canAuthRetry", [jstr(a.key), jstr(id), auth_tried_json(a)]) is False)
         if !already {
           a.auth_tried.push(id)
+        } else if !a.auth_forced.contains(id) {
+          a.auth_forced.push(id)
         }
         if !retry {
-          a.auth_tried = []
+          clear_auth_retry(a)
           raise e
         }
+        a.auth_retries = a.auth_retries + 1
         self.log(a, "info", "its login is over where it was to open; going on on another profile", fields={ "profile": jstr(id), "error": j.value("message").unwrap_or(jstr("")) })
         None
       }
@@ -3080,7 +3093,7 @@ async fn Actors::on_turn_ended(self : Actors, a : Actor, generation : Int, outco
   // (a chain of `auth_retry` turns goes on only while each is refused so)
   let refused = kind == "failed" && reason == "auth" && !stop_requested && turn is Some({ declared: None, .. })
   if !refused {
-    a.auth_tried = []
+    clear_auth_retry(a)
   }
   let model_unsupported = kind == "failed" && reason == "model_unsupported" && !stop_requested && turn is Some({ declared: None, .. })
   if !model_unsupported {
@@ -3295,8 +3308,16 @@ async fn Actors::on_turn_ended(self : Actors, a : Actor, generation : Int, outco
     _ => None
   }
   let tried_before = auth_tried_json(a)
-  if refused_on is Some(p) {
-    ignore(self.deps(a, "recheck", [jstr(p), jbool(a.auth_tried.contains(p)), jstr(message)]))
+  let already_tried = match refused_on {
+    Some(p) => a.auth_tried.contains(p)
+    None => false
+  }
+  let already_forced = match refused_on {
+    Some(p) => a.auth_forced.contains(p)
+    None => false
+  }
+  if refused_on is Some(p) && !already_forced {
+    ignore(self.deps(a, "recheck", [jstr(p), jbool(already_tried), jstr(message)]))
   }
   // (agy: session/load answers without checking the CLI's conversation database, and a prompt on a conversation whose
   // database is absent or corrupt fails with "trajectory not found"; end the broken process so no retry hits it again,
@@ -3330,27 +3351,35 @@ async fn Actors::on_turn_ended(self : Actors, a : Actor, generation : Int, outco
   // (each profile it is refused on rechecked and left for the next the pool gives, till none is left: never round and
   // round, `AUTH_TRIED_MOST`)
   if refused && !self.held(a) && turn is Some(t) && (!t.passive || lent_expired) &&
-    (lent_expired || ran_out || !t.auth_retried || refused_on is Some(_)) && a.auth_tried.length() < AUTH_TRIED_MOST {
+    (lent_expired || ran_out || !t.auth_retried || refused_on is Some(_)) &&
+    a.auth_tried.length() < AUTH_TRIED_MOST &&
+    a.auth_retries < AUTH_TRIED_MOST * 2 {
     let agent = a.agent
     self.set_agent(a, None)
     self.end_process(a, agent)
     let allow_retry = match refused_on {
-      Some(p) => {
-        let can = !(self.deps(a, "canAuthRetry", [jstr(a.key), jstr(p), tried_before]) is False)
-        if !a.auth_tried.contains(p) {
-          a.auth_tried.push(p)
+      Some(p) =>
+        if already_forced {
+          false
+        } else {
+          let can = !(self.deps(a, "canAuthRetry", [jstr(a.key), jstr(p), tried_before]) is False)
+          if !already_tried {
+            a.auth_tried.push(p)
+          } else if !a.auth_forced.contains(p) {
+            a.auth_forced.push(p)
+          }
+          can
         }
-        can
-      }
       None => lent_expired || ran_out || !t.auth_retried
     }
     if !allow_retry {
-      a.auth_tried = []
+      clear_auth_retry(a)
       self.notify_store(a)
       self.log(a, "info", "authentication failed; profile unusable and no healthy fallback, waiting for user", fields={ "runtime": jstr(a.runtime) })
     } else {
       ignore(self.requeue_unread_steered(a))
       a.nudges = 0
+      a.auth_retries = a.auth_retries + 1
       self.log(a, "info", "authentication failed; reopening and continuing", fields={ "runtime": jstr(a.runtime), "tried": auth_tried_json(a) })
       let text = self.words(a, "GO_ON_AFTER_AUTH")
       if self.max_concurrent_turns > 0 && self.active_turn_slots() > self.max_concurrent_turns {

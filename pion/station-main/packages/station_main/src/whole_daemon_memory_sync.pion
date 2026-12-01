@@ -1033,10 +1033,7 @@ fn WholeMemorySyncManager::bring_peer_with(
   if self.going.contains(pair_key) {
     return
   }
-  let cur_word = match self.ws_word.get(ws) {
-    Some(w) => w
-    None => ""
-  }
+  let cur_word = self.ws_word.get(ws).unwrap_or("")
   if self.level_at.get(pair_key) == Some(cur_word) && cur_word.length() > 0 {
     // Already level: clear any stale retry entry so `tick` never spins (fixes P1-4).
     self.retries.remove(pair_key)

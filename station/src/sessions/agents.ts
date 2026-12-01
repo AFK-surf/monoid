@@ -30,7 +30,7 @@ import { KiroDriver } from "../agents/kiro.ts";
 import { Jobs, notifyEndpoint, screenEndpoint } from "../jobs/jobs.ts";
 import { liveMemory } from "../jobs/memory.ts";
 import { WorkspaceWatch, workspaceWorking, type WorkspaceReading } from "../jobs/workspace-size.ts";
-import { Remote, followRoster } from "../jobs/remote.ts";
+import { MIRROR_LOW_RECENT_MS, Remote, followRoster } from "../jobs/remote.ts";
 import { ConfigFile } from "../ops/config.ts";
 import { DISK_EVERY_MS, DISK_LOW_BYTES, diskEvery, diskFree, diskLow, diskSoft, diskTier } from "../ops/disk.ts";
 import { Upkeep, diskOf } from "../ops/storage.ts";
@@ -410,6 +410,7 @@ export const AgentsLive = (control: Control) =>
         store,
         data,
         program: hub.program(),
+        homeWorkspace: () => hub.wsOf(null),
         jobsEnds: (ids) => readers.jobsEnds(ids),
         notify: (session, text) => {
           try {
@@ -1247,11 +1248,14 @@ export const AgentsLive = (control: Control) =>
           const now = hub.now();
           const disk = await diskOf(data).catch(() => null);
           tier = disk === null ? "ok" : diskTier(disk.free, disk.total);
+          const low = disk === null ? DISK_LOW_BYTES : diskLow(disk.total);
           if (tier !== "ok") {
             await upkeep.renewables(now, tier);
+            if (tier === "low") {
+              await remote.relieve(now, low, { recentMs: MIRROR_LOW_RECENT_MS, evictRooms: true });
+            }
             await remote.relieve(now, disk === null ? DISK_LOW_BYTES : diskSoft(disk.total));
           }
-          const low = disk === null ? DISK_LOW_BYTES : diskLow(disk.total);
           await relieveLowDiskFull(hub, free, low);
         } catch (error) {
           log.warn("hub", "making room on the disk failed", { error: (error as Error).message });
