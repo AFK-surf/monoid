@@ -282,7 +282,6 @@ fn bar_chat(
   more : () -> Unit,
   jobs : (() -> Unit, Bool)?,
   screen : (() -> Unit, Bool)?,
-  subchats : (() -> Unit, Bool)?,
   archive : (() -> Unit)?,
 ) -> Bool {
   if !@sf.native_on() {
@@ -295,7 +294,7 @@ fn bar_chat(
     bar_chat_carried.clear()
   }
   // (the short column: its services and screens rows of the "…" (chat_page.mbt), their dot on it)
-  let dot = column_short.get() && (jobs is Some((_, true)) || screen is Some((_, true)) || subchats is Some((_, true)))
+  let dot = column_short.get() && (jobs is Some((_, true)) || screen is Some((_, true)))
   let mut any_row = false
   for i in 0..<rows.length() {
     if rows[i] is Some(_) {
@@ -320,10 +319,6 @@ fn bar_chat(
         side_change(src, r, "open", Some(key))
       }
     }) |> ignore
-  }
-  match subchats {
-    Some((act, has_tone)) => bar_action("chat/subchats", @sf.t("web-pages.chat.subchats"), "spawned", act, dot=has_tone) |> ignore
-    None => ()
   }
   match jobs {
     Some((act, alarm)) => bar_action("chat/jobs", @sf.t("web-main.jobs.services"), "web", act, dot=alarm) |> ignore
@@ -437,17 +432,17 @@ fn histories_ticked() -> Unit {
 }
 
 ///|
-/// bar_anchor's for a popover of nodes (chat_pops_node's): the mark where it was chosen; where the
-/// page has its own, beside its own button (`own`, a node: as it is drawn) on `side`, lined up `along` it; none where
-/// that is not made.
+/// bar_anchor's for a popover of nodes (chat_pops_node's): beside its own button (`own`, a node: as it is drawn) on
+/// `side`, lined up `along` it; where the page has none of its own, the mark of the system's bars where it was chosen;
+/// none where neither is made.
 fn bar_anchor_node(own : @view.View?, side : @ui.Side, along : @ui.Along) -> (@sf.Anchor, @ui.Side, @ui.Along)? {
-  match native_mark_now() {
-    Some(m) => return Some(if @sf.native_side() { (Node(m), Left, Start) } else { (Node(m), Bottom, End) })
-    None => ()
-  }
   match own {
-    Some(v) if v.alive() => Some((Node(v), side, along))
-    _ => None
+    Some(v) if v.alive() => return Some((Node(v), side, along))
+    _ => ()
+  }
+  match native_mark_now() {
+    Some(m) => Some(if @sf.native_side() { (Node(m), Left, Start) } else { (Node(m), Bottom, End) })
+    None => None
   }
 }
 

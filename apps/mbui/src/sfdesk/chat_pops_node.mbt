@@ -29,7 +29,6 @@ fn chat_pops_node(b : @view.View, src : Source, r : ChatRef, view : () -> ChatVi
   b.show(fn() { view() is Some(_) && @sf.native_on() }, fn(n) {
     chat_info_pop_node(n, src, r, view, stint, None)
     chat_jobs_pop_node(n, src, r, None)
-    chat_subchats_pop_node(n, src, r, view, None)
   })
   b.reacts(
     fn() { b.window_w() },
