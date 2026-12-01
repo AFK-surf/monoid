@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [e2c52ef51](https://github.com/AFK-surf/monoid/commit/e2c52ef5169d9c619eed0640e61edff035bea21a) fix(core): hold `replaced` back while a station th | 3.03 | 4.15 | 17.66 | 40.13 | 62.78 | 35.25 | 72.01 | 121.67 | 137.08 |
 | [ec6e59b5c](https://github.com/AFK-surf/monoid/commit/ec6e59b5ce5439f1a455514e6a1f788e471b5477) fix(mbui,station): separate All stations from sele | 3.03 | 4.15 | 17.66 | 40.13 | 62.78 | 35.25 | 72.01 | 121.67 | 137.08 |
 | [cfda81427](https://github.com/AFK-surf/monoid/commit/cfda8142753072ca8ab59b76d1f78e8468c26866) refactor(pion/station): migrate --smoke-sql-db sel | 3.03 | 4.15 | 17.66 | 40.13 | 62.78 | 35.25 | 72.01 | 121.67 | 137.08 |
 | [7c09bcf7d](https://github.com/AFK-surf/monoid/commit/7c09bcf7dc73298aa1a14f1fc14f3bfa3cdd1421) fix(core): keep a station's newer word of a person | 3.03 | 4.15 | 17.66 | 40.12 | 62.76 | 35.24 | 71.99 | 122.01 | 133.06 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [ac9c27073](https://github.com/AFK-surf/monoid/commit/ac9c27073e8795cb4425565514f9cdbb2df9a5cd) feat(station,core,mbui,cloud): add switch-to-monoi | 3.03 | 4.14 | 17.64 | 40.09 | 62.7 | 35.21 | 71.96 | 121.54 | 126.47 |
 | [3da180dca](https://github.com/AFK-surf/monoid/commit/3da180dca733155b7e11c5a57a60bc830cce58ac) fix(client): derive Bitwarden PBKDF2 keys natively | 3.02 | 4.14 | 17.62 | 40.07 | 62.67 | 35.2 | 71.92 | 121.69 | 133.42 |
 | [384fbed2d](https://github.com/AFK-surf/monoid/commit/384fbed2dca3cbdea4ee3f6eb91198b20940ff32) docs(releases): renumber tonight's stable notes to | 3.02 | 4.14 | 17.62 | 40.07 | 62.67 | 35.2 | 71.92 | 121.31 | 138.7 |
-| [6c6672cfa](https://github.com/AFK-surf/monoid/commit/6c6672cfa23c5a592d2433ada5c972768dfba9c6) ci(mbui): keep ui_view/ui_motion/ui_headless at -O | 3.02 | 4.14 | 17.62 | 40.07 | 62.67 | 35.2 | 71.92 | 121.31 | 138.7 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [e2c52ef51](https://github.com/AFK-surf/monoid/commit/e2c52ef5169d9c619eed0640e61edff035bea21a) fix(core): hold `replaced` back while a station th | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.29 | 6.44 | 59.13 |
 | [ec6e59b5c](https://github.com/AFK-surf/monoid/commit/ec6e59b5ce5439f1a455514e6a1f788e471b5477) fix(mbui,station): separate All stations from sele | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.29 | 6.44 | 59.26 |
 | [cfda81427](https://github.com/AFK-surf/monoid/commit/cfda8142753072ca8ab59b76d1f78e8468c26866) refactor(pion/station): migrate --smoke-sql-db sel | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.29 | 6.44 | 59.05 |
 | [7c09bcf7d](https://github.com/AFK-surf/monoid/commit/7c09bcf7dc73298aa1a14f1fc14f3bfa3cdd1421) fix(core): keep a station's newer word of a person | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.29 | 6.44 | 59.11 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [ac9c27073](https://github.com/AFK-surf/monoid/commit/ac9c27073e8795cb4425565514f9cdbb2df9a5cd) feat(station,core,mbui,cloud): add switch-to-monoi | 0.61 | 0.79 | 3.09 | 4.13 | 7.66 | 2.28 | 6.42 | 58.97 |
 | [3da180dca](https://github.com/AFK-surf/monoid/commit/3da180dca733155b7e11c5a57a60bc830cce58ac) fix(client): derive Bitwarden PBKDF2 keys natively | 0.61 | 0.79 | 3.09 | 4.13 | 7.66 | 2.28 | 6.42 | 59.1 |
 | [384fbed2d](https://github.com/AFK-surf/monoid/commit/384fbed2dca3cbdea4ee3f6eb91198b20940ff32) docs(releases): renumber tonight's stable notes to | 0.61 | 0.79 | 3.09 | 4.13 | 7.66 | 2.28 | 6.42 | 58.95 |
-| [6c6672cfa](https://github.com/AFK-surf/monoid/commit/6c6672cfa23c5a592d2433ada5c972768dfba9c6) ci(mbui): keep ui_view/ui_motion/ui_headless at -O | 0.61 | 0.79 | 3.09 | 4.13 | 7.66 | 2.28 | 6.42 | 58.87 |
