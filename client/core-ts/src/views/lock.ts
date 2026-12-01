@@ -259,6 +259,9 @@ type Part = {
   again: Map<string, string>;
   /// Whether what is pending is being brought to the stations now (`deliver`), and asked again meanwhile.
   delivering: { running: boolean; again: boolean };
+  /// Monotonic counter bumped whenever station confirmation (`pinnedHeld`) or `opening` changes, so a stale
+  /// `readLockOnce` that started before confirmation can never treat its pre-confirmation empty reads as a reset.
+  confirmGen: number;
 };
 
 /// What this device signed in a workspace's lock that no station took yet (src/lock-pending.ts), kept on the device
@@ -380,7 +383,7 @@ export function live<D extends { exp?: unknown }>(d: D | undefined, at: number):
 }
 
 const part = (inner: Inner, ws: string): Part =>
-  inner.workspaces.of(ws).part<Part>("lock", () => ({ force: null, plan: null, shownUntil: -Infinity, refused: new Map(), left: new Map(), leftApps: new Map(), approved: false, behind: new Map(), excluded: new Set(), devices: null, probes: new Map(), heads: new Map(), serving: new Set(), base: bases.get(inner) ?? null, reading: null, turn: Semaphore.makeUnsafe(1), forks: new Set(), deviceKeys: new Set(), shown: new Set(), carried: new Set(), handled: new Set(), tries: new Map(), again: new Map(), delivering: { running: false, again: false } }));
+  inner.workspaces.of(ws).part<Part>("lock", () => ({ force: null, plan: null, shownUntil: -Infinity, refused: new Map(), left: new Map(), leftApps: new Map(), approved: false, behind: new Map(), excluded: new Set(), devices: null, probes: new Map(), heads: new Map(), serving: new Set(), base: bases.get(inner) ?? null, reading: null, turn: Semaphore.makeUnsafe(1), forks: new Set(), deviceKeys: new Set(), shown: new Set(), carried: new Set(), handled: new Set(), tries: new Map(), again: new Map(), delivering: { running: false, again: false }, confirmGen: 0 }));
 
 /// Whether `station` in `ws` advertised `"device-keys"` in `GET /lock` `serves`.
 export const servesDeviceKeys = (inner: Inner, ws: string, station: string): boolean => part(inner, ws).deviceKeys.has(station);
@@ -1033,6 +1036,8 @@ function readLockOnce(inner: Inner, ws: string, stations: string[], said?: { ref
     if (sub === null || stations.length === 0) return false;
     const p = part(inner, ws);
     const was = held(inner, ws);
+    const pinnedAtStart = was?.head ? pinnedHeld(inner, ws, was.head.genesis) : null;
+    const confirmGenAtStart = p.confirmGen;
     const off = was?.head ? fold(was.entries).disabled : true;
     const ask = (id: string, path: string) => Effect.result(inner.stations.requests.call(new StationAddr(ws, id), "GET", path, null, { quiet: true }));
     // (whether a station said another head than it did before: what its lock shows, `keeps`, told as the lock is held)
@@ -1180,22 +1185,29 @@ function readLockOnce(inner: Inner, ws: string, stations: string[], said?: { ref
     // chain's where the state is not said here)
     const wasForce = was?.head && movedRoot(was.entries) !== null ? inForceOf(inner, ws, was.entries) : null;
     const named = !was?.head ? [] : wasForce !== null && wasForce.said !== "waiting" ? [...wasForce.f.stations.keys()] : [...fold(was.entries).stations.keys()];
+    const latestHeld = held(inner, ws);
+    // Reset/DELETE is valid ONLY if every empty response was collected strictly AFTER station confirmation:
+    // `was` existed and already had `pinnedHeld.size > 0` before this read started, did not change genesis,
+    // and no station confirmation occurred concurrently (`confirmGenAtStart === p.confirmGen`).
+    const canReset =
+      was?.head != null
+      && pinnedAtStart !== null
+      && pinnedAtStart.size > 0
+      && latestHeld?.head?.genesis === was.head.genesis
+      && confirmGenAtStart === p.confirmGen;
     if (served.every((a) => a.head === null) && (was?.head == null || (named.length > 0 && named.every((id) => none.has(id))))) {
-      // Only treat `head === null` across all named stations as a verified reset when at least one station previously
-      // confirmed holding this genesis (`pinnedHeld.size > 0`). An unconfirmed newly opened genesis is retained so
-      // `carry()` can resume delivery to its stations (even across long pauses) without ever deleting Cloud's root.
-      const wasConfirmed = was?.head != null && pinnedHeld(inner, ws, was.head.genesis).size > 0;
-      if (was?.head && !wasConfirmed) {
-        head = was.head;
-        entries = was.entries;
+      if (latestHeld?.head != null && !canReset) {
+        head = latestHeld.head;
+        entries = latestHeld.entries;
       } else {
         head = null;
         entries = [];
         // (every station of it reset on its machine: what was seen of them keeping it let go of, and, an owner's device,
         // the cloud's copy dropped conditionally by genesis so a concurrent owner's new genesis is never clobbered; not
         // when `was` is already disabled, where the disable entry itself is being mirrored and must not race DELETE)
-        if (was?.head) {
+        if (was?.head && canReset) {
           letPinnedGo(inner, ws);
+          clearOpening(inner, ws);
           keepResetGenesis(inner, ws, was.head.genesis);
           if (!off && get(view(inner, ws), "role") === "owner") {
             inner.runner.fork(Effect.ignore(inner.provider.request(sub, "DELETE", `/v1/workspaces/${encodeURIComponent(ws)}/lock?genesis=${encodeURIComponent(was.head.genesis)}`, null, null)));
@@ -1235,9 +1247,10 @@ function readLockOnce(inner: Inner, ws: string, stations: string[], said?: { ref
         if (hadLeft || hadApps) leftCleared = true;
       }
     }
-    // Record stations observed holding the active genesis (distinguishes a verified station reset from an in-flight
-    // `open()`, and prevents moved locks from re-bringing a reset station).
-    if (head !== null) keepPinned(inner, ws, head.genesis, served.flatMap((a) => (a.head !== null && a.head.genesis === head!.genesis ? [a.id] : [])));
+    // Record stations observed holding the active genesis (clears per-station `opening` pending state, bumps
+    // `confirmGen`, distinguishes verified resets from initial delivery, and prevents moved locks from re-bringing reset stations).
+    const confirmedIds = head === null ? [] : served.flatMap((a) => (a.head !== null && a.head.genesis === head!.genesis ? [a.id] : []));
+    if (head !== null && confirmedIds.length > 0) markOpeningConfirmed(inner, ws, head.genesis, confirmedIds);
     yield* hold(inner, ws, sub, head, entries, mergeSeen([...(whole ? [] : [(was?.seen ?? []) as J[]]), ...served.map((a) => a.seen)]), head === null ? [] : parted, logsKept || bodiesKept || leftCleared, headsMoved);
     if (leftCleared) {
       touch(inner, ws);
@@ -1385,14 +1398,14 @@ function carry(inner: Inner, ws: string, served: readonly { id: string; head: He
   const h = held(inner, ws);
   if (!h?.head || fold(h.entries).disabled) return;
   const p = part(inner, ws);
-  // Resume initial station delivery for an unconfirmed Cloud-committed genesis (`pinnedHeld.size === 0`) whose named
-  // stations still report `head === null`: once any station accepts it, record `keepPinned` so future resets are
-  // distinguishable from initial delivery.
-  if (pinnedHeld(inner, ws, h.head.genesis).size === 0) {
-    const namedStations = fold(h.entries).stations;
-    const genesis = h.head.genesis;
+  // Resume initial station delivery ONLY for stations explicitly pending from this device's `open()` (`openingHeld`),
+  // so upgraded devices never re-upload a reset lock and multi-station opens keep delivering to remaining stations
+  // after the first station confirms. Station POST /lock returns `{ taken, head }`: verify `res.head.genesis`.
+  const opening = openingHeld(inner, ws);
+  if (opening !== null && opening.genesis === h.head.genesis && opening.pending.size > 0) {
+    const genesis = opening.genesis;
     for (const a of served) {
-      if (a.head !== null || !namedStations.has(a.id)) continue;
+      if (a.head !== null || !opening.pending.has(a.id)) continue;
       const at = `${a.id}/init/${h.head.hash}`;
       if (p.carried.has(at)) continue;
       p.carried.add(at);
@@ -1402,7 +1415,8 @@ function carry(inner: Inner, ws: string, served: readonly { id: string; head: He
           Effect.tap(
             Effect.tapError(bring, () => Effect.sync(() => p.carried.delete(at))),
             (res) => Effect.sync(() => {
-              if (readHead(res) !== null) keepPinned(inner, ws, genesis, [a.id]);
+              const resHead = readHead(get(res, "head")) ?? readHead(res);
+              if (resHead !== null && resHead.genesis === genesis) markOpeningConfirmed(inner, ws, genesis, [a.id]);
               else p.carried.delete(at);
             }),
           ),
@@ -3780,17 +3794,7 @@ function run(inner: Inner, c: Of, ctx: SpanContext | null): Effect.Effect<unknow
           break;
         }
         // (on the chain, the vaults read first while the device is still in: views/vault.ts `levelVaults`)
-        if (movedHere(inner, c.workspace)) {
-          result = yield* webMoved(inner, sub, c.workspace, param("device"), "web.remove");
-        } else {
-          const existing = held(inner, c.workspace)?.entries ?? [];
-          const devId = param("device");
-          if (!fold(existing).devices.has(devId) && existing.some((e) => e.kind === "device.remove" && get(e.body, "id") === devId)) {
-            result = null;
-          } else {
-            result = yield* Effect.andThen(levelVaults(inner, c.workspace), lock.append("device.remove", { id: devId }));
-          }
-        }
+        result = movedHere(inner, c.workspace) ? yield* webMoved(inner, sub, c.workspace, param("device"), "web.remove") : yield* Effect.andThen(levelVaults(inner, c.workspace), lock.append("device.remove", { id: param("device") }));
         break;
       }
       case "disable": {
@@ -4226,12 +4230,53 @@ function keepPinned(inner: Inner, ws: string, genesis: string, ids: readonly str
   if (ids.every((id) => was.has(id))) return;
   const r = inner.data.record(SERVES, ws);
   inner.data.put(SERVES, ws, { ...(isObject(r) ? r : {}), pinned: { genesis, ids: [...new Set([...was, ...ids])] } });
+  part(inner, ws).confirmGen++;
 }
 function letPinnedGo(inner: Inner, ws: string): void {
   const r = inner.data.record(SERVES, ws);
   if (!isObject(r) || r.pinned === undefined) return;
   const { pinned: _, ...rest } = r;
   inner.data.put(SERVES, ws, rest);
+}
+/// Per-station initial delivery tracking for a workspace lock newly committed by `open()` on this device (`opening`:
+/// `{ genesis, pending }`). Each station is removed from `pending` (and added to `pinnedHeld`) as soon as it confirms
+/// `genesis`; upgraded pre-Wave-2 devices have `opening === null` so `carry()` never re-uploads a reset lock.
+function openingHeld(inner: Inner, ws: string): { genesis: string; pending: Set<string> } | null {
+  const o = get(inner.data.record(SERVES, ws), "opening");
+  if (!isObject(o) || typeof o.genesis !== "string" || o.genesis.length === 0 || !Array.isArray(o.pending)) return null;
+  const pending = new Set((o.pending as unknown[]).filter((x): x is string => typeof x === "string" && x.length > 0));
+  return pending.size > 0 ? { genesis: o.genesis, pending } : null;
+}
+function keepOpening(inner: Inner, ws: string, genesis: string, pending: readonly string[]): void {
+  const uniq = [...new Set(pending.filter((x) => x.length > 0))];
+  const r = inner.data.record(SERVES, ws);
+  if (uniq.length === 0) {
+    if (isObject(r) && r.opening !== undefined) {
+      const { opening: _, ...rest } = r;
+      inner.data.put(SERVES, ws, rest);
+      part(inner, ws).confirmGen++;
+    }
+    return;
+  }
+  inner.data.put(SERVES, ws, { ...(isObject(r) ? r : {}), opening: { genesis, pending: uniq } });
+  part(inner, ws).confirmGen++;
+}
+function clearOpening(inner: Inner, ws: string): void {
+  const r = inner.data.record(SERVES, ws);
+  if (!isObject(r) || r.opening === undefined) return;
+  const { opening: _, ...rest } = r;
+  inner.data.put(SERVES, ws, rest);
+  part(inner, ws).confirmGen++;
+}
+function markOpeningConfirmed(inner: Inner, ws: string, genesis: string, ids: readonly string[]): void {
+  if (ids.length === 0) return;
+  keepPinned(inner, ws, genesis, ids);
+  const o = openingHeld(inner, ws);
+  if (o === null || o.genesis !== genesis) return;
+  let removed = false;
+  for (const id of ids) if (o.pending.delete(id)) removed = true;
+  if (!removed) return;
+  keepOpening(inner, ws, genesis, [...o.pending]);
 }
 /// Genesis hash of a workspace lock that THIS device positively confirmed on at least one station (`pinnedHeld.size > 0`)
 /// and subsequently observed reset across all named stations (`readLockOnce`), kept beside `lockServes` so `open()` can
@@ -5231,6 +5276,7 @@ export class Lock {
             return yield* Effect.fail(rErr);
           }
         }
+        if (err.data === undefined) err.data = { head: cloudHead, entries: cloudEntries };
         return yield* Effect.fail(err);
       }
       if (was?.head != null && cloudHead.genesis !== was.head.genesis) return yield* Effect.fail(err);
@@ -5308,13 +5354,54 @@ export class Lock {
         }));
         const head: Head = { seq: 0, hash: entryHash(genesis), genesis: entryHash(genesis) };
         // Workspace lock genesis MUST pass Cloud linear CAS BEFORE any station sees it so concurrent owners/devices
-        // cannot fork two competing roots across stations. Deliver to probed stations BEFORE calling `#taken` (`hold`),
-        // and record `keepPinned` only for stations that confirm holding this genesis.
-        yield* self.#commitToCloud([genesis], [genesis]);
-        const pinned = yield* self.#bring([genesis], stations.map((s) => s.key));
-        const pinnedIds = Object.entries(pinned).filter(([, v]) => readHead(v) !== null).map(([id]) => id);
-        if (pinnedIds.length > 0) keepPinned(inner, self.ws, head.genesis, pinnedIds);
-        yield* self.#taken(head, [genesis]);
+        // cannot fork two competing roots across stations.
+        const commitRes = yield* Effect.result(self.#commitToCloud([genesis], [genesis]));
+        if (commitRes._tag === "Failure") {
+          // Paxos-style orphan recovery: if another owner already committed a single valid genesis to Cloud CAS and
+          // crashed before delivering it to stations (and this device is an admitted owner in that winning genesis),
+          // help complete delivery of that exact winning genesis instead of deleting it or leaving a permanent dead end.
+          const err = commitRes.failure;
+          const existing = err.code === "lock_exists" && isObject(err.data) && Array.isArray((err.data as J).entries)
+            ? ((err.data as J).entries as Entry[])
+            : null;
+          if (existing !== null && existing.length === 1 && verifiedWorkspaceChain(self.ws, existing, now(inner))) {
+            const cf = fold(existing);
+            const targetStations = [...cf.stations.keys()];
+            if (!cf.disabled && cf.members.get(self.sub)?.role === "owner" && cf.devices.has(base) && targetStations.length > 0) {
+              const cloudHead: Head = { seq: 0, hash: entryHash(existing[0]!), genesis: entryHash(existing[0]!) };
+              const recovered = yield* self.#bring(existing, targetStations);
+              const recoveredIds = Object.entries(recovered)
+                .filter(([, v]) => {
+                  const h = readHead(get(v, "head")) ?? readHead(v);
+                  return h !== null && h.genesis === cloudHead.genesis;
+                })
+                .map(([id]) => id);
+              if (recoveredIds.length > 0) {
+                markOpeningConfirmed(inner, self.ws, cloudHead.genesis, recoveredIds);
+                const remainingIds = targetStations.filter((id) => !recoveredIds.includes(id));
+                if (remainingIds.length > 0) keepOpening(inner, self.ws, cloudHead.genesis, remainingIds);
+                yield* self.#taken(cloudHead, existing);
+                p.excluded.clear();
+                return { head: cloudHead, stations: [...cf.stations.entries()].map(([id, name]) => ({ id, name, pinned: recovered[id] ?? null })), devices: cf.devices.size, members: cf.members.size };
+              }
+            }
+          }
+          return yield* Effect.fail(err);
+        }
+        const targetIds = stations.map((s) => s.key);
+        const validLocal = verifiedWorkspaceChain(self.ws, [genesis], now(inner));
+        if (validLocal) {
+          keepOpening(inner, self.ws, head.genesis, targetIds);
+          yield* self.#taken(head, [genesis]);
+        }
+        const pinned = yield* self.#bring([genesis], targetIds);
+        const pinnedIds = Object.entries(pinned)
+          .filter(([, v]) => {
+            const h = readHead(get(v, "head")) ?? readHead(v);
+            return h !== null && h.genesis === head.genesis;
+          })
+          .map(([id]) => id);
+        if (pinnedIds.length > 0) markOpeningConfirmed(inner, self.ws, head.genesis, pinnedIds);
         p.excluded.clear();
         return { head, stations: stations.map((s) => ({ id: s.key, name: s.name, pinned: pinned[s.key] ?? null })), devices: devices.length, members: members.length };
       }));

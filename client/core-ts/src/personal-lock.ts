@@ -2207,6 +2207,38 @@ export class PersonalLock {
     );
   }
 
+  /// Single monotonic-pin application gate for all Cloud readbacks (`verifyCommitted`, `#commitAppendToCloud`,
+  /// `#syncFromCloud`): synchronously re-reads the live local pin AFTER any async awaits and advances it ONLY when
+  /// `entries` shares the exact same root and strictly extends it (or wins fork choice when branching). Never rolls
+  /// back a newer local pin (e.g. a delayed N+1 response arriving after N+2 was already pinned).
+  #advanceSameRoot(sub: string, entries: Entry[]): Effect.Effect<"advanced" | "same_or_behind" | "foreign_or_unpinned", CoreError> {
+    return Effect.gen({ self: this }, function* () {
+      const latest = this.#pinned.get(sub) ?? [];
+      if (latest.length === 0 || entries.length === 0 || rootOf(entries) !== rootOf(latest)) {
+        return "foreign_or_unpinned" as const;
+      }
+      const grows = entries.length > latest.length && latest.every((e, i) => entryHash(e) === entryHash(entries[i]!));
+      if (grows) {
+        yield* this.#pin(sub, entries);
+        this.#cloudSeen.delete(sub);
+        this.#putSeen(sub, null);
+        this.#env.changed();
+        return "advanced" as const;
+      }
+      const behindOrEqual = entries.length <= latest.length && entries.every((e, i) => entryHash(e) === entryHash(latest[i]!));
+      if (!behindOrEqual) {
+        const t = this.#chosen(sub, entries);
+        if (t !== null && t.changed) {
+          yield* this.#pin(sub, t.kept.entries, t.kept.aside);
+          this.#cloudSeen.delete(sub);
+          this.#env.changed();
+          return "advanced" as const;
+        }
+      }
+      return "same_or_behind" as const;
+    });
+  }
+
   /// Commits `adding` (`seq > 0`, linear tail of verified `chain`) to Cloud CAS FIRST (`cas: true`).
   /// - Zero trust in Cloud: any conflict chain returned by Cloud is cryptographically verified with `checkChain`
   ///   and pinned monotonically without ever rolling back or switching roots.
@@ -2264,11 +2296,11 @@ export class PersonalLock {
           if (rem <= 0) return false;
           const got = yield* this.#cloudConflictEntries(sub, new CoreError("check", ""), Math.min(3_000, rem), targetRoot);
           if (got === null || got.length === 0 || checkChain(got, sub) === null || !allPresent(got, wanted)) return false;
-          const pinned = this.#pinned.get(sub) ?? [];
-          if (pinned.length > 0 && rootOf(got) !== rootOf(pinned)) return false;
-          if (got.length > chain.length && chain.every((e, i) => entryHash(e) === entryHash(got[i]!))) {
-            yield* this.#pin(sub, got);
-          }
+          const latest = this.#pinned.get(sub) ?? [];
+          if (latest.length > 0 && rootOf(got) !== rootOf(latest)) return false;
+          // Separate "our posted entries committed on Cloud" (true) from "advance local pin" (only if `got` strictly
+          // extends the LIVE local pin — never rolling back N+2 to a delayed N+1 readback!).
+          yield* this.#advanceSameRoot(sub, got);
           return true;
         });
 
@@ -2319,29 +2351,11 @@ export class PersonalLock {
             return { foreignRoot: new CoreError("personal_replaced", t("core-misc.personal.replaced"), 409) };
           }
           if (allPresent(cloudEntries)) {
-            if (cloudEntries.length > latestPinned.length && latestPinned.every((e, i) => entryHash(e) === entryHash(cloudEntries[i]!))) {
-              yield* this.#pin(sub, cloudEntries);
-            }
+            yield* this.#advanceSameRoot(sub, cloudEntries);
             return "ok" as const;
           }
-          if (latestPinned.length > 0) {
-            const grows = cloudEntries.length > latestPinned.length && latestPinned.every((e, i) => entryHash(e) === entryHash(cloudEntries[i]!));
-            if (grows) {
-              yield* this.#pin(sub, cloudEntries);
-              this.#cloudSeen.delete(sub);
-              this.#env.changed();
-              return { conflict: true as const, error: err };
-            }
-            const behindOrEqual = cloudEntries.length <= latestPinned.length && cloudEntries.every((e, i) => entryHash(e) === entryHash(latestPinned[i]!));
-            if (!behindOrEqual) {
-              const t = this.#chosen(sub, cloudEntries);
-              if (t !== null && t.changed) {
-                yield* this.#pin(sub, t.kept.entries, t.kept.aside);
-                this.#cloudSeen.delete(sub);
-                this.#env.changed();
-                return { conflict: true as const, error: err };
-              }
-            }
+          if ((yield* this.#advanceSameRoot(sub, cloudEntries)) === "advanced") {
+            return { conflict: true as const, error: err };
           }
           return yield* Effect.fail(err);
         });
@@ -2464,23 +2478,8 @@ export class PersonalLock {
       if (verified === null || this.#isLeft(sub, entries)) return;
       if (latest.length > 0) {
         // Zero trust in Cloud: never overwrite a pinned root or flip `standing` to `replaced` on Cloud's word alone.
-        if (rootOf(entries) !== rootOf(latest)) return;
-        const grows = entries.length > latest.length && latest.every((e, i) => entryHash(e) === entryHash(entries[i]!));
-        const behindOrEqual = entries.length <= latest.length && entries.every((e, i) => entryHash(e) === entryHash(latest[i]!));
-        if (grows) {
-          yield* this.#pin(sub, entries);
-          this.#cloudSeen.delete(sub);
-          this.#putSeen(sub, null);
+        if ((yield* this.#advanceSameRoot(sub, entries)) === "advanced") {
           this.#env.stations?.carry?.(sub, this.#pinned.get(sub) ?? []);
-          this.#env.changed();
-        } else if (!behindOrEqual) {
-          const t = this.#chosen(sub, entries);
-          if (t !== null && t.changed) {
-            yield* this.#pin(sub, t.kept.entries, t.kept.aside);
-            this.#cloudSeen.delete(sub);
-            this.#env.stations?.carry?.(sub, this.#pinned.get(sub) ?? []);
-            this.#env.changed();
-          }
         }
         return;
       }
