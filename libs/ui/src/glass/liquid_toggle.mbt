@@ -80,7 +80,7 @@ pub fn liquid_toggle_node(
         dd.slide_to(target)
       }
     })
-    // (the hand on it: mouse tap keeps 0 lens; mouse drag past slop or finger press lifts lens when !no_lens())
+    // (the hand on it: a press, a finger's or a mouse's, lifts the lens when !no_lens(), as the slider's does)
     let pressing_here = Ref(false)
     let cancel_to_authority = fn() {
       pressing_here.val = false
@@ -129,7 +129,7 @@ pub fn liquid_toggle_node(
         from_x.val = d.wx
         from_fraction.val = fraction.val
         did_drag.val = false
-        if @ui.pointing() is Finger && !no_lens() {
+        if !no_lens() {
           dd.press()
         }
       },
