@@ -751,3 +751,98 @@ test "w17e2a_r4 remote task push ref, task.changed notice, session.close on arch
     None => panic("expected active request for FsyncDone")
   }
 }
+
+/// Strictly parse a non-negative integer JSON number (rejects floats, scientific notation, negatives, and > 2^53-1).
+pub fn dm_json_nonneg_i64(j : base_codec::Json, key : String) -> Option[Int64] {
+  match base_codec::json_get(j, key) {
+    Some(base_codec::Json::Num(d, raw)) => {
+      if raw.contains(".") || raw.contains("e") || raw.contains("E") || raw.starts_with("-") {
+        return None
+      }
+      if d < 0.0 || d > 9007199254740991.0 {
+        return None
+      }
+      let n = d.to_int64()
+      if n < 0L || n.to_double() != d {
+        return None
+      }
+      Some(n)
+    }
+    _ => None
+  }
+}
+
+/// Build the wire peer RPC payload for a cross-station `station_task` action (1:1 with
+/// `remote_source.pion:1446-1560`, `remote_target.mbt:141-153`, `rig_module.pion:504-526`):
+/// - `start`: `method: "task.start"` with `spec: { name, command, requestedBy, screen, small }`
+/// - `release`: `method: "task.collected"` (NEVER `"task.release"`)
+/// - `get`/`log`/`stop`/`list`/`mirrors`/`clean`: `method: "task." + action`
+pub fn build_remote_task_rpc_payload(
+  intent : station_whole::DeferredMcpIntent,
+  push_ref : String = "",
+) -> base_codec::Json {
+  if intent.action == "release" {
+    return base_codec::json_obj([
+      ("method", base_codec::json_str("task.collected")),
+      ("workspace", base_codec::json_str(intent.caller_ws)),
+      ("session", base_codec::json_str(intent.session)),
+      ("key", base_codec::json_str(intent.task_key)),
+    ])
+  }
+  if intent.action == "prepare" || intent.action == "start" {
+    let spec_obj = match intent.prepared_spec {
+      Some(sp) => {
+        let sfields : Array[(String, base_codec::Json)] = [
+          ("name", base_codec::json_str(sp.name)),
+          ("command", base_codec::json_str(sp.command)),
+          ("screen", base_codec::json_bool(sp.screen)),
+          ("small", base_codec::json_bool(sp.small)),
+        ]
+        if intent.starter_email.length() > 0 {
+          sfields.push(("requestedBy", base_codec::json_str(intent.starter_email)))
+        }
+        match sp.dir {
+          Some(d) if d.length() > 0 => sfields.push(("dir", base_codec::json_str(d)))
+          _ => ()
+        }
+        if sp.back.length() > 0 {
+          let barr : Array[base_codec::Json] = []
+          for bi in 0..<sp.back.length() {
+            barr.push(base_codec::json_str(sp.back[bi]))
+          }
+          sfields.push(("back", base_codec::json_arr(barr)))
+        }
+        base_codec::json_obj(sfields)
+      }
+      None => base_codec::json_obj([])
+    }
+    let fields : Array[(String, base_codec::Json)] = [
+      ("method", base_codec::json_str("task." + intent.action)),
+      ("workspace", base_codec::json_str(intent.caller_ws)),
+      ("session", base_codec::json_str(intent.session)),
+      ("key", base_codec::json_str(intent.task_key)),
+      ("spec", spec_obj),
+    ]
+    if intent.action == "start" && push_ref.length() > 0 {
+      fields.push(("push", base_codec::json_str(push_ref)))
+    }
+    return base_codec::json_obj(fields)
+  }
+  let rpc_fields : Array[(String, base_codec::Json)] = [
+    ("method", base_codec::json_str("task." + intent.action)),
+    ("workspace", base_codec::json_str(intent.caller_ws)),
+    ("session", base_codec::json_str(intent.session)),
+  ]
+  match intent.args {
+    base_codec::Json::Obj(kvs) => {
+      for i in 0..<kvs.length() {
+        let (k, v) = kvs[i]
+        if k != "station" && k != "action" && k != "method" && k != "workspace" && k != "session" {
+          rpc_fields.push((k, v))
+        }
+      }
+    }
+    _ => ()
+  }
+  base_codec::json_obj(rpc_fields)
+}
