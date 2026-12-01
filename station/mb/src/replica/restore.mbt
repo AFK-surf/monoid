@@ -752,7 +752,13 @@ async fn build(host : @host.Host, files : Files, db_path : String, dir : String,
                 missing += 1
                 continue
               }
-              let tmp_chk = "\{safe_dest}.\{files.random(6)}.verify"
+              let stage = files.join([files.dirname(safe_dest), ".sf-tr-\{files.random(6)}"])
+              if mkdir_excl_ffi(c_path(stage)) != 0 {
+                // Do NOT remove `stage` on EEXIST/failure: we do not own any pre-existing entry there.
+                missing += 1
+                continue
+              }
+              let tmp_chk = files.join([stage, "tr"])
               let matched = try {
                 let ok_mat = materialize_tr(chunks, tmp_chk, 0o600)
                 let eq = if ok_mat {
@@ -763,11 +769,11 @@ async fn build(host : @host.Host, files : Files, db_path : String, dir : String,
                 } else {
                   false
                 }
-                files.remove(tmp_chk) catch { _ => () }
+                files.remove(stage, recursive=true) catch { _ => () }
                 eq
               } catch {
                 _ => {
-                  files.remove(tmp_chk) catch { _ => () }
+                  files.remove(stage, recursive=true) catch { _ => () }
                   false
                 }
               }
@@ -786,34 +792,37 @@ async fn build(host : @host.Host, files : Files, db_path : String, dir : String,
             continue
           }
           files.mkdir(files.dirname(safe_dest))
-          let tmp = "\{safe_dest}.\{files.random(6)}.restoring"
-          if files.lstat(tmp) is Some(_) {
-            fail("refusing to overwrite existing temp file: \{tmp}")
+          let stage = files.join([files.dirname(safe_dest), ".sf-tr-\{files.random(6)}"])
+          if mkdir_excl_ffi(c_path(stage)) != 0 {
+            // Do NOT remove `stage` on failure: never delete a pre-existing entry we did not create.
+            fail("cannot exclusively create transcript stage dir: \{stage}")
           }
+          let tmp = files.join([stage, "tr"])
           try {
             let raw_mode = field_num(row, "mode").to_int()
             let safe_mode = if raw_mode > 0 { (raw_mode & 0o644) | 0o600 } else { 0o644 }
             if !materialize_tr(chunks, tmp, safe_mode) {
-              files.remove(tmp) catch { _ => () }
+              files.remove(stage, recursive=true) catch { _ => () }
               missing += 1
               continue
             }
             let pub_rc = publish_excl_ffi(c_path(tmp), c_path(safe_dest))
             if pub_rc == 0 {
+              files.remove(stage, recursive=true) catch { _ => () }
               placed += 1
             } else if pub_rc == 1 {
               let eq = match (files.hash(tmp), files.hash(safe_dest)) {
                 (Some(h1), Some(h2)) => h1 == h2
                 _ => false
               }
-              files.remove(tmp) catch { _ => () }
+              files.remove(stage, recursive=true) catch { _ => () }
               if eq { placed += 1 } else { missing += 1 }
             } else {
               fail("cannot publish restored transcript without overwrite: \{safe_dest}")
             }
           } catch {
             e => {
-              files.remove(tmp) catch { _ => () }
+              files.remove(stage, recursive=true) catch { _ => () }
               raise e
             }
           }

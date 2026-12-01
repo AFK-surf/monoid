@@ -919,22 +919,7 @@ fn place_restored_files(
             Ok(r) => r
             Err(e) => return Err(e)
           }
-          let tmp_chk = safe_dest + "." + rand_chk + ".verify"
-          let matched = match materialize_transcript_to_tmp(files, from_files, chunks, tmp_chk, 384) {
-            Ok(true) => {
-              let eq = match (files.hash(tmp_chk), files.hash(safe_dest)) {
-                (Ok(Some(h1)), Ok(Some(h2))) => h1 == h2
-                _ => false
-              }
-              let _ = files.remove(tmp_chk)
-              eq
-            }
-            _ => {
-              let _ = files.remove(tmp_chk)
-              false
-            }
-          }
-          if matched {
+          if verify_existing_transcript(files, from_files, chunks, safe_dest, rand_chk) {
             inc_placed()
           } else {
             inc_missing()
@@ -956,18 +941,10 @@ fn place_restored_files(
         Ok(r) => r
         Err(e) => return Err(e)
       }
-      let tmp = safe_dest + "." + rand + ".restoring"
-      match files.lstat(tmp) {
-        Some(_) => return Err("refusing to overwrite existing temp file: " + tmp)
-        None => ()
-      }
-      match place_one_transcript(files, from_files, chunks, tmp, safe_dest, field_num(row, "mode").to_int()) {
+      match place_one_transcript(files, from_files, chunks, safe_dest, rand, field_num(row, "mode").to_int()) {
         Ok(true) => inc_placed()
         Ok(false) => inc_missing()
-        Err(e) => {
-          let _ = files.remove(tmp)
-          return Err(e)
-        }
+        Err(e) => return Err(e)
       }
     }
     if tr_rows.length() < 500 {

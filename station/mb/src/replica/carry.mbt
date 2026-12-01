@@ -2020,6 +2020,10 @@ fn Placing::fresh(self : Placing, path : String) -> Unit raise {
 
 ///|
 #borrow(path)
+extern "c" fn mkdir_excl_ffi(path : Bytes) -> Int = "sfc_mkdir_excl"
+
+///|
+#borrow(path)
 extern "c" fn open_excl_ffi(path : Bytes, mode : Int) -> Int = "sfc_open_excl"
 
 ///|

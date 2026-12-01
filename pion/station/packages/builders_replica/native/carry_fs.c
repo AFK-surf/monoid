@@ -146,6 +146,23 @@ int32_t sfc_open(const char *path, int32_t append) {
 #endif
 }
 
+int32_t sfc_mkdir_excl(const char *path) {
+    if (path == NULL) {
+        return -1;
+    }
+#ifdef _WIN32
+    wchar_t *w = sfc_wide(path);
+    if (w == NULL) {
+        return -1;
+    }
+    BOOL ok = CreateDirectoryW(w, NULL);
+    free(w);
+    return ok ? 0 : -1;
+#else
+    return mkdir(path, 0700) == 0 ? 0 : -1;
+#endif
+}
+
 int32_t sfc_open_excl(const char *path, int32_t mode) {
     if (path == NULL) {
         return -1;

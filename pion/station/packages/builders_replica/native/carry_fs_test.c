@@ -297,6 +297,19 @@ int main(void) {
     REQUIRE(sfc_close(efd) == 0);
     REQUIRE(sfc_open_excl(p_excl, 0600) == -1);
     unlink(p_excl);
+
+    // 10. sfc_mkdir_excl: creates 0700 dir, fails on existing file/dir without destroying existing entry.
+    REQUIRE(sfc_mkdir_excl(NULL) == -1);
+    REQUIRE(sfc_mkdir_excl(p_file) == -1);
+    REQUIRE(lstat(p_file, &st) == 0 && S_ISREG(st.st_mode));
+    char p_stage[512];
+    snprintf(p_stage, sizeof(p_stage), "%s/stage-0700", root);
+    REQUIRE(sfc_mkdir_excl(p_stage) == 0);
+    REQUIRE(lstat(p_stage, &st) == 0 && S_ISDIR(st.st_mode));
+    REQUIRE((st.st_mode & 0777) == 0700);
+    REQUIRE(sfc_mkdir_excl(p_stage) == -1);
+    REQUIRE(lstat(p_stage, &st) == 0 && S_ISDIR(st.st_mode));
+    rmdir(p_stage);
     REQUIRE(sfc_utimes(NULL, 0.0) == -1);
     REQUIRE(sfc_nlink(NULL) == -1);
     REQUIRE(sfc_link(NULL, p_link) == 2);

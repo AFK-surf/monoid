@@ -104,6 +104,19 @@ int sfc_open(moonbit_bytes_t path, int append) {
 }
 
 /// All of `data` written to `fd`: 0, or -1 where it could not be.
+/// Exclusively create a private 0700 directory. Returns 0 on success, -1 if it already exists or fails.
+int sfc_mkdir_excl(moonbit_bytes_t path) {
+#ifdef _WIN32
+  wchar_t *w = wide((const char *)path);
+  if (w == NULL) return -1;
+  BOOL ok = CreateDirectoryW(w, NULL);
+  free(w);
+  return ok ? 0 : -1;
+#else
+  return mkdir((const char *)path, 0700) == 0 ? 0 : -1;
+#endif
+}
+
 /// Create a brand-new regular file exclusively (O_CREAT | O_EXCL | O_NOFOLLOW) with `mode`.
 int sfc_open_excl(moonbit_bytes_t path, int mode) {
 #ifdef _WIN32

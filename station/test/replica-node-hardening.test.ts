@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { zstdCompressSync } from "node:zlib";
+import { zstdCompressSync, zstdDecompressSync } from "node:zlib";
 import { withBytes } from "../src/mesh/bus.ts";
 import { openVerifiedFile } from "../src/replica/verified-file.ts";
 import { FolderPlace } from "../src/replica/places.ts";
@@ -355,44 +355,74 @@ describe("Node replica hardening (Opus + Astra R1/R2)", () => {
     const srcWs = join(srcData, "sessions", "chat", "live", "workspace");
     mkdirSync(srcWs, { recursive: true });
     srcStore.insertSession({ key: "chat:live", connect: "chat", runtime: "agy", profile: "p1", workspace: srcWs, token: "t1", createdAt: NOW, lastActiveAt: NOW, ws: HOME });
-    srcStore.setRuntimeSessionId("chat:live", "rt-keep");
-    srcStore.setRuntimeSessionId("chat:live", "rt-drop");
-    srcStore.setRuntimeSessionId("chat:live", "rt-keep");
+    srcStore.ranIn("chat:live", "rt-keep", "p1");
+    srcStore.ranIn("chat:live", "rt-drop", "p1");
     const tId = srcStore.openThread("ember", "C", "1.1", "t", "p@x").id;
     srcStore.joinThread(tId, "chat:live", "chat");
     srcStore.close();
 
     const replicaRoot = join(srcData, "replica");
-    const runner = new ProgramRunner({ db: srcDb, replica: replicaRoot, dataDir: srcData, origin: ORIGIN });
+    const dstStore = Store.open(join(dstData, "stillfail.db"), join(dstData, "archive"));
+    const idx = {
+      v: 2, dataDir: srcData,
+      sessions: [{ key: "chat:live", workspace: srcWs, room: join(srcData, "sessions", "chat", "live"), list: "a".repeat(64), files: 0, bytes: 0, at: "" }],
+      gits: [], skipped: [], jobs: [], bundles: {}, files: 0, bytes: 0,
+    };
     try {
-      await runner.places({ home: HOME, workspaces: [{ workspace: HOME, name: "src" }] });
-      const r1 = await runner.pass(nothingTold());
-      const gen = r1.heads[HOME]!.gen;
-      // Delete only `rt-drop` while keeping `chat:live` and `rt-keep`, then run a second real export pass.
+      // 1. First real export pass: both rt-keep and rt-drop must be authorized.
+      const runner1 = new ProgramRunner({ db: srcDb, replica: replicaRoot, dataDir: srcData, origin: ORIGIN });
+      let gen: string;
+      try {
+        await runner1.places({ home: HOME, workspaces: [{ workspace: HOME, name: "src" }] });
+        const r1 = await runner1.pass(nothingTold());
+        gen = r1.heads[HOME]!.gen;
+      } finally {
+        runner1.close();
+      }
+      const copyGenDir = join(replicaRoot, "own", HOME, gen);
+      const plan1 = await planRetireCarry(dstData, idx as any, { store: dstStore, copyGenDir });
+      assert.equal(plan1.skipUnallowedTranscripts, false);
+      assert.ok(plan1.allowedTranscripts.includes(join(dstData, "transcripts", "agy", "rt-keep.jsonl")), "before delete: rt-keep must be allowed");
+      assert.ok(plan1.allowedTranscripts.includes(join(dstData, "transcripts", "agy", "rt-drop.jsonl")), "before delete: rt-drop must be allowed");
+
+      // 2. Delete ONLY rt-drop from runtime_sessions and assert changes === 1.
       const db = new DatabaseSync(srcDb, { timeout: 30_000 });
       try {
-        db.prepare("DELETE FROM runtime_sessions WHERE session_key = ? AND id = ?").run("chat:live", "rt-drop");
+        const delInfo = db.prepare("DELETE FROM runtime_sessions WHERE session_key = ? AND id = ?").run("chat:live", "rt-drop");
+        assert.equal(Number(delInfo.changes), 1, "DELETE FROM runtime_sessions must delete exactly 1 row");
       } finally {
         db.close();
       }
-      await runner.pass(nothingTold());
-      const copyGenDir = join(replicaRoot, "own", HOME, gen);
-      const dstStore = Store.open(join(dstData, "stillfail.db"), join(dstData, "archive"));
+
+      // 3. Second real export pass via fresh ProgramRunner (triggers full small-table diff scan -> emits real `del` record).
+      const runner2 = new ProgramRunner({ db: srcDb, replica: replicaRoot, dataDir: srcData, origin: ORIGIN });
       try {
-        const idx = {
-          v: 2, dataDir: srcData,
-          sessions: [{ key: "chat:live", workspace: srcWs, room: join(srcData, "sessions", "chat", "live"), list: "a".repeat(64), files: 0, bytes: 0, at: "" }],
-          gits: [], skipped: [], jobs: [], bundles: {}, files: 0, bytes: 0,
-        };
-        const plan = await planRetireCarry(dstData, idx as any, { store: dstStore, copyGenDir });
-        assert.equal(plan.skipUnallowedTranscripts, false);
-        assert.ok(plan.allowedTranscripts.includes(join(dstData, "transcripts", "agy", "rt-keep.jsonl")), "surviving runtime_session must be allowed");
-        assert.equal(plan.allowedTranscripts.some((p) => p.includes("rt-drop")), false, "deleted runtime_session must NOT be allowed");
+        await runner2.places({ home: HOME, workspaces: [{ workspace: HOME, name: "src" }] });
+        await runner2.pass(nothingTold());
       } finally {
-        dstStore.close();
+        runner2.close();
       }
+
+      // 4. Verify latest exported batch literally contains named composite-key `del` for `runtime_sessions`.
+      const head = JSON.parse(readFileSync(join(copyGenDir, "head.json"), "utf8")) as { batches: string[] };
+      const lastBatch = head.batches[head.batches.length - 1]!;
+      const records = zstdDecompressSync(readFileSync(join(copyGenDir, "log", lastBatch)))
+        .toString("utf8")
+        .trim()
+        .split("\n")
+        .map((l) => JSON.parse(l) as { del?: string; key?: { session_key?: string; id?: string } });
+      assert.ok(
+        records.some((r) => r.del === "runtime_sessions" && r.key?.session_key === "chat:live" && r.key?.id === "rt-drop"),
+        "exported batch must contain named composite-key del record for runtime_sessions",
+      );
+
+      // 5. After batch 2, planRetireCarry must keep rt-keep and revoke rt-drop.
+      const plan2 = await planRetireCarry(dstData, idx as any, { store: dstStore, copyGenDir });
+      assert.equal(plan2.skipUnallowedTranscripts, false);
+      assert.ok(plan2.allowedTranscripts.includes(join(dstData, "transcripts", "agy", "rt-keep.jsonl")), "after delete: rt-keep must remain allowed");
+      assert.equal(plan2.allowedTranscripts.some((p) => p.includes("rt-drop")), false, "after delete: rt-drop must NOT be allowed");
     } finally {
-      runner.close();
+      dstStore.close();
     }
   });
 });

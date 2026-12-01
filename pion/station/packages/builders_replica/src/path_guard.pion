@@ -6,9 +6,16 @@ import "js_json"
 import "locate"
 import "sql_db"
 
+extern "C" fn sfc_mkdir_excl(path : Ptr) -> Int
 extern "C" fn sfc_open_excl(path : Ptr, mode : Int) -> Int
 extern "C" fn sfc_fsync(fd : Int) -> Int
 extern "C" fn sfc_publish_excl(from : Ptr, to : Ptr) -> Int
+
+pub fn c_mkdir_excl(path : String) -> Int {
+  let rc = sfc_mkdir_excl(path.as_cstr())
+  let _ = path.length()
+  rc
+}
 
 pub fn c_open_excl(path : String, mode : Int) -> Int {
   let rc = sfc_open_excl(path.as_cstr(), mode)

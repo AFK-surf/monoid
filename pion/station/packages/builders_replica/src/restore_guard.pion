@@ -611,25 +611,61 @@ fn place_one_attachment_excl(
   }
 }
 
+fn verify_existing_transcript(
+  files : Files,
+  from_files : String,
+  chunks : Array[String],
+  safe_dest : String,
+  rand : String,
+) -> Bool {
+  let stage = files.join([files.dirname(safe_dest), ".sf-tr-" + rand])
+  if c_mkdir_excl(stage) != 0 {
+    // Do NOT remove `stage` on failure: never delete a pre-existing entry we did not create.
+    return false
+  }
+  let tmp_chk = files.join([stage, "tr"])
+  let matched = match materialize_transcript_to_tmp(files, from_files, chunks, tmp_chk, 384) {
+    Ok(true) => {
+      match (files.hash(tmp_chk), files.hash(safe_dest)) {
+        (Ok(Some(h1)), Ok(Some(h2))) => h1 == h2
+        _ => false
+      }
+    }
+    _ => false
+  }
+  let _ = files.remove(stage, recursive=true)
+  matched
+}
+
 fn place_one_transcript(
   files : Files,
   from_files : String,
   chunks : Array[String],
-  tmp : String,
   dest : String,
+  rand : String,
   raw_mode : Int,
 ) -> Result[Bool, String] {
+  let stage = files.join([files.dirname(dest), ".sf-tr-" + rand])
+  if c_mkdir_excl(stage) != 0 {
+    // Do NOT remove `stage` on failure: never delete a pre-existing entry we did not create.
+    return Err("cannot exclusively create transcript stage dir: " + stage)
+  }
+  let tmp = files.join([stage, "tr"])
   let safe_mode = if raw_mode > 0 { (raw_mode & 420) | 384 } else { 420 } // (raw & 0o644) | 0o600 else 0o644
   match materialize_transcript_to_tmp(files, from_files, chunks, tmp, safe_mode) {
     Ok(true) => ()
     Ok(false) => {
-      let _ = files.remove(tmp)
+      let _ = files.remove(stage, recursive=true)
       return Ok(false)
     }
-    Err(e) => return Err(e)
+    Err(e) => {
+      let _ = files.remove(stage, recursive=true)
+      return Err(e)
+    }
   }
   let rc = c_publish_excl(tmp, dest)
   if rc == 0 {
+    let _ = files.remove(stage, recursive=true)
     Ok(true)
   } else if rc == 1 {
     let matched = match files.lstat(dest) {
@@ -641,10 +677,10 @@ fn place_one_transcript(
       }
       _ => false
     }
-    let _ = files.remove(tmp)
+    let _ = files.remove(stage, recursive=true)
     Ok(matched)
   } else {
-    let _ = files.remove(tmp)
+    let _ = files.remove(stage, recursive=true)
     Err("failed to publish restored transcript: " + dest)
   }
 }
