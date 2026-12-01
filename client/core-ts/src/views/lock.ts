@@ -1185,18 +1185,17 @@ function readLockOnce(inner: Inner, ws: string, stations: string[], said?: { ref
     const wasForce = was?.head && movedRoot(was.entries) !== null ? inForceOf(inner, ws, was.entries) : null;
     const named = !was?.head ? [] : wasForce !== null && wasForce.said !== "waiting" ? [...wasForce.f.stations.keys()] : [...fold(was.entries).stations.keys()];
     const latestHeld = held(inner, ws);
-    // If a station confirmed a lock concurrently while this read started before confirmation (or before a root change),
-    // never clobber that confirmed lock or issue DELETE from stale pre-confirmation empty reads.
-    const confirmedWhileReading =
-      latestHeld?.head != null
-      && latestHeld.cloudOnly !== true
-      && (was?.head == null || was.cloudOnly === true || latestHeld.head.genesis !== was.head.genesis);
+    // If local lock state changed while station reads were in flight (cleared, advanced, or newly confirmed), never
+    // apply stale all-empty station answers on top of it (neither resurrecting an ended root nor clobbering a new one).
+    const changedWhileReading =
+      (latestHeld?.head?.genesis ?? null) !== (was?.head?.genesis ?? null)
+      || (latestHeld?.head?.hash ?? null) !== (was?.head?.hash ?? null)
+      || (latestHeld?.head != null && latestHeld.cloudOnly !== true && was?.cloudOnly === true);
     const isMovedWas = was?.head != null && movedRoot(was.entries) !== null;
     let preserveReset = false;
     if (served.every((a) => a.head === null) && (was?.head == null || (!isMovedWas && named.length > 0 && named.every((id) => none.has(id))))) {
-      if (confirmedWhileReading) {
-        head = latestHeld!.head;
-        entries = latestHeld!.entries;
+      if (changedWhileReading) {
+        return true;
       } else if (was?.head == null || was.cloudOnly === true) {
         // Release an unconfirmed Cloud-only fallback view when all named stations answer empty, without deleting Cloud.
         head = null;
@@ -1210,31 +1209,26 @@ function readLockOnce(inner: Inner, ws: string, stations: string[], said?: { ref
         const allNamedConfirmed = named.length > 0 && named.every((id) => seenPinned.has(id));
         if (allNamedConfirmed && !isUncertainOpen(inner, ws, was.head.genesis)) {
           if (off) {
+            if (!endConfirmedLock(inner, ws, was.head.genesis, was.head.hash)) return true;
             head = null;
             entries = [];
-            letPinnedGo(inner, ws);
           } else if (get(view(inner, ws), "role") === "owner") {
             const delPath = `/v1/workspaces/${encodeURIComponent(ws)}/lock?genesis=${encodeURIComponent(was.head.genesis)}&head=${encodeURIComponent(was.head.hash)}`;
             const del = yield* Effect.timeoutOption(
               Effect.result(inner.provider.request(sub, "DELETE", delPath, null, null)),
               ASKED_MS,
             );
-            const afterDel = held(inner, ws);
-            const unchanged = afterDel?.head?.genesis === was.head.genesis && afterDel.head.hash === was.head.hash;
             if (del._tag === "Some" && del.value._tag === "Success") {
-              if (unchanged) {
-                head = null;
-                entries = [];
-                letPinnedGo(inner, ws);
-                keepResetGenesis(inner, ws, was.head.genesis, was.head.hash, false);
-              } else if (afterDel?.head != null) {
-                head = afterDel.head;
-                entries = afterDel.entries;
-              }
-            } else if (del._tag === "None" || (del.value._tag === "Failure" && isUncertainCloudTransport(del.value.failure))) {
-              // Cloud transiently unreachable (503 / timeout / network): preserve local confirmed lock & pinnedHeld,
-              // recording exact (genesis, head) resetGenesis so open() or next read() can complete cleanup later.
-              if (unchanged) {
+              if (!endConfirmedLock(inner, ws, was.head.genesis, was.head.hash)) return true;
+              head = null;
+              entries = [];
+              keepResetGenesis(inner, ws, was.head.genesis, was.head.hash, false);
+            } else {
+              const afterDel = held(inner, ws);
+              if (afterDel?.head?.genesis !== was.head.genesis || afterDel.head.hash !== was.head.hash) return true;
+              if (del._tag === "None" || (del.value._tag === "Failure" && isUncertainCloudTransport(del.value.failure))) {
+                // Cloud transiently unreachable (503 / timeout / network): preserve local confirmed lock & pinnedHeld,
+                // recording exact (genesis, head) resetGenesis so open() or next read() can complete cleanup later.
                 keepResetGenesis(inner, ws, was.head.genesis, was.head.hash, false);
                 preserveReset = true;
               }
@@ -1245,12 +1239,13 @@ function readLockOnce(inner: Inner, ws: string, stations: string[], said?: { ref
               Effect.result(inner.provider.request(sub, "GET", `/v1/workspaces/${encodeURIComponent(ws)}/lock`, null, null)),
               ASKED_MS,
             );
-            const afterGet = held(inner, ws);
-            const unchanged = afterGet?.head?.genesis === was.head.genesis && afterGet.head.hash === was.head.hash;
-            if (got._tag === "Some" && got.value._tag === "Success" && classifyLockHead(got.value.success).kind === "empty" && unchanged) {
+            if (got._tag === "Some" && got.value._tag === "Success" && classifyLockHead(got.value.success).kind === "empty") {
+              if (!endConfirmedLock(inner, ws, was.head.genesis, was.head.hash)) return true;
               head = null;
               entries = [];
-              letPinnedGo(inner, ws);
+            } else {
+              const afterGet = held(inner, ws);
+              if (afterGet?.head?.genesis !== was.head.genesis || afterGet.head.hash !== was.head.hash) return true;
             }
           }
         }
@@ -4268,6 +4263,19 @@ function letPinnedGo(inner: Inner, ws: string): void {
   const { pinned: _, ...rest } = r;
   inner.data.put(SERVES, ws, rest);
 }
+/// Atomically ends a locally held confirmed lock ONLY when Cloud confirmed ending that exact `(genesis, head)` and
+/// `held(ws)` still matches it (preserving the general cross-root guard in `chosen()`). Returns `true` when this call
+/// performed the transition, or `false` when local state already changed (cleared or moved to a newer head/root).
+function endConfirmedLock(inner: Inner, ws: string, genesis: string, headHash: string): boolean {
+  const cur = held(inner, ws);
+  if (cur?.head?.genesis !== genesis || cur.head.hash !== headHash) return false;
+  letPinnedGo(inner, ws);
+  inner.data.put("lock", ws, { head: null, entries: [] });
+  moved(inner, ws);
+  lockSeen(inner).touch(`lock ${ws}`, `draft ${ws}`, "prompts");
+  inner.views?.vaultChanged(ws);
+  return true;
+}
 const HEX64 = /^[0-9a-f]{64}$/;
 /// Strict head classifier shared across `readLockOnce`, `open()` probes, and `#allCloudNamedReset`:
 /// explicit `head: null` is `"empty"`, a complete valid `Head` (`seq >= 0` with 64-hex `hash` and `genesis`) is
@@ -5323,6 +5331,7 @@ export class Lock {
           );
           if (del._tag === "Success" && del.success._tag === "Some") {
             clearResetGenesis(inner, self.ws);
+            endConfirmedLock(inner, self.ws, cloudHead.genesis, resetRec.head);
             const retry = yield* Effect.result(post(adding, ASKED_MS));
             if (retry._tag === "Success") return "ok" as const;
             const rErr = retry.failure;
