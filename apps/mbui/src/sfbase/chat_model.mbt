@@ -889,6 +889,7 @@ pub(all) struct Agent {
   model_name : String
   model_short : String
   effort : String
+  fast_text : String
   /// block | run | failed, or "" (done)
   badge : String
   /// running while its turn runs
@@ -916,6 +917,7 @@ pub fn agent_of(a : Json) -> Agent {
     model_name: text(session, "modelName"),
     model_short: text(session, "modelShort"),
     effort: text(session, "effort"),
+    fast_text: text(s, "fastText"),
     badge: text(s, "badge"),
     status: text(s, "status"),
     since: opt_number(s, "since"),

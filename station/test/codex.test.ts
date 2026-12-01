@@ -216,6 +216,22 @@ describe("the Codex driver", { concurrency: true }, () => {
     await session.dispose();
   });
 
+  for (const apps of ["synthetic", "configured"]) {
+    test(`a text-only request disables tools with a ${apps} codex_apps server`, async () => {
+      const d = driver();
+      const p = profile();
+      p.env = { ...(p.env as Record<string, string>), FAKE_CODEX_APPS: apps, FAKE_MCP_CONFIGURED: "1" };
+      const session = await d.open(options(p, { textOnly: true }), listen().push);
+      const start = stdin(p.dump).find((m) => m.method === "thread/start");
+      assert.equal(start.params.config["features.apps"], false);
+      const disabled = { enabled: false };
+      assert.deepEqual(start.params.config.mcp_servers, apps === "synthetic"
+        ? { configured: disabled }
+        : { configured: disabled, codex_apps: disabled });
+      await session.dispose();
+    });
+  }
+
   test("a text-only request disables servers added by the working directory before sending any text", async () => {
     const d = driver();
     const p = profile();

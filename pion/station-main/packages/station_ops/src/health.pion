@@ -1,6 +1,7 @@
 // 1:1 port of `station/src/ops/health.ts`:
 // `<data>/run/health.json` serialization, parsing, atomic write, and `working_of` status derivation.
 
+import "station_common"
 import "base_codec"
 import "nodepath"
 
@@ -376,10 +377,7 @@ fn loop_lag_of(v : base_codec::Json) -> Option[LoopLag] {
 }
 
 fn peer_probe_of(v : base_codec::Json) -> Option[PeerProbe] {
-  let ok = match base_codec::json_get(v, "ok") {
-    Some(base_codec::Json::Bool(b)) => b
-    _ => return None
-  }
+  let ok = station_common::json_bool_field(v, "ok")?
   let checked_at = match base_codec::json_get(v, "checkedAt") {
     Some(base_codec::Json::Num(d, _)) => if d == d { d.to_int64() } else { return None }
     _ => return None
@@ -412,28 +410,16 @@ pub fn health_of(v : base_codec::Json) -> Option[Health] {
     _ => return None
   }
   let front = match base_codec::json_get(v, "front") {
-    Some(base_codec::Json::Str(s)) => match front_link_from_str(s) {
-      Some(fl) => fl
-      None => return None
-    }
+    Some(base_codec::Json::Str(s)) => front_link_from_str(s)?
     _ => return None
   }
   let held_max_ms = match base_codec::json_get(v, "heldMaxMs") {
     Some(base_codec::Json::Num(d, _)) => d.to_int64()
     _ => 0.to_int64()
   }
-  let presence_online = match base_codec::json_get(v, "presenceOnline") {
-    Some(base_codec::Json::Bool(b)) => b
-    _ => false
-  }
-  let front_attached = match base_codec::json_get(v, "frontAttached") {
-    Some(base_codec::Json::Bool(b)) => Some(b)
-    _ => None
-  }
-  let mesh_reachable = match base_codec::json_get(v, "meshReachable") {
-    Some(base_codec::Json::Bool(b)) => Some(b)
-    _ => None
-  }
+  let presence_online = station_common::json_bool_field(v, "presenceOnline").unwrap_or(false)
+  let front_attached = station_common::json_bool_field(v, "frontAttached")
+  let mesh_reachable = station_common::json_bool_field(v, "meshReachable")
   let loop_lag = match base_codec::json_get(v, "loopLag") {
     Some(j) => loop_lag_of(j)
     None => None
@@ -442,10 +428,7 @@ pub fn health_of(v : base_codec::Json) -> Option[Health] {
     Some(j) => peer_probe_of(j)
     None => None
   }
-  let relay_conflict = match base_codec::json_get(v, "relayConflict") {
-    Some(base_codec::Json::Bool(b)) => b
-    _ => false
-  }
+  let relay_conflict = station_common::json_bool_field(v, "relayConflict").unwrap_or(false)
   let open_fds = match base_codec::json_get(v, "openFds") {
     Some(base_codec::Json::Num(d, _)) => {
       let n = d.to_int()

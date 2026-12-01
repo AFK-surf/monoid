@@ -80,6 +80,7 @@ pub fn View::shown_by(self : View, of : View, f : (Double) -> GroundShape) -> Vi
   let me = self.at
   let them = of.at
   tree.shown_bys[me] = (of.id(), f)
+  tree.paint_map_set(me, PAINT_MAP_SHOWN_BY)
   let fs = match tree.shown_followers.get(them) {
     Some(fs) => fs
     None => {
@@ -91,6 +92,7 @@ pub fn View::shown_by(self : View, of : View, f : (Double) -> GroundShape) -> Vi
   fs.push(me)
   self.owns(fn() {
     tree.shown_bys.remove(me)
+    tree.paint_map_clear(me, PAINT_MAP_SHOWN_BY)
     match tree.shown_followers.get(them) {
       Some(fs) => {
         let left = fs.filter(fn(f) { f != me })

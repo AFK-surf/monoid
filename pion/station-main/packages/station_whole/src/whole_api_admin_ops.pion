@@ -523,9 +523,7 @@ fn dispatch_accounts_op(
           Err(err) => return Err(err)
         }
       }
-      let mfields = ["models", "disabledModels"]
-      for mfi in 0..<mfields.length() {
-        let mf = mfields[mfi]
+      for mf in ["models", "disabledModels"] {
         match base_codec::json_get(body, mf) {
           None => ()
           Some(base_codec::Json::Null) => entry = json_obj_set(entry, mf, None)
@@ -2673,10 +2671,7 @@ fn dispatch_vault_requests_and_plain_op(
         None => now_sec
       }
       let r_vault = station_common::json_str_field(r_json, "vault").unwrap_or("")
-      let sess_ended = match (vd.is_session_ended)(r_sess) {
-        Ok(b) => b
-        Err(e) => return Err(e)
-      }
+      let sess_ended = (vd.is_session_ended)(r_sess)?
       let needs_held = match base_codec::json_get(r_json, "save") {
         Some(base_codec::Json::Obj(fs)) => {
           let s_obj = base_codec::json_obj(fs)

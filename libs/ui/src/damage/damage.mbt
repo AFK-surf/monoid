@@ -1138,21 +1138,22 @@ fn reach(a : FixedArray[Double], k : Int, into : Rect, cut? : Bool = true) -> Un
   }
   // a shadow's blur (the renderers' vertex grows it 3 sigma and 2 more), content_lens (kind 8) blur + refraction,
   // or a solid bubble tail (kind 0, slots 21..22 == 0, slot 23 in (-2.5, -0.5): +8pt protrusion), else its antialiased edge
-  let solid_tail = kind == 0 &&
-    a.unsafe_get(o + 21) == 0.0 &&
-    a.unsafe_get(o + 22) == 0.0 &&
-    a.unsafe_get(o + 23) < -0.5 &&
-    a.unsafe_get(o + 23) > -2.5
-  let grow = reach_pad +
-    (if kind == 2 {
-      3.0 * a.unsafe_get(o + 7) + 2.0
-    } else if kind == 8 {
-      3.0 * dmax(a.unsafe_get(o + 7), 0.0) + dmax(a.unsafe_get(o + 14), 0.0) + 4.0
-    } else if solid_tail {
-      8.0
+  let grow = if kind == 0 {
+    let s23 = a.unsafe_get(o + 23)
+    if s23 < -0.5 && s23 > -2.5 && a.unsafe_get(o + 21) == 0.0 && a.unsafe_get(o + 22) == 0.0 {
+      reach_pad + 8.0
     } else {
-      0.0
-    })
+      reach_pad
+    }
+  } else if kind == 2 {
+    reach_pad + 3.0 * a.unsafe_get(o + 7) + 2.0
+  } else if kind == 8 {
+    let b7 = a.unsafe_get(o + 7)
+    let r14 = a.unsafe_get(o + 14)
+    reach_pad + 3.0 * (if b7 > 0.0 { b7 } else { 0.0 }) + (if r14 > 0.0 { r14 } else { 0.0 }) + 4.0
+  } else {
+    reach_pad
+  }
   let ax = a.unsafe_get(o)
   let ay = a.unsafe_get(o + 1)
   let mut x0 = ax - grow
@@ -1174,12 +1175,30 @@ fn reach(a : FixedArray[Double], k : Int, into : Rect, cut? : Bool = true) -> Un
   }
   // in its clip, where the clip is where it is drawn (not turned with it)
   if cut && (!turned || a.unsafe_get(o + 35) > 0.5) {
-    x0 = dmax(x0, a.unsafe_get(o + 16) - reach_pad)
-    y0 = dmax(y0, a.unsafe_get(o + 17) - reach_pad)
-    x1 = dmin(x1, a.unsafe_get(o + 18) + reach_pad)
-    y1 = dmin(y1, a.unsafe_get(o + 19) + reach_pad)
+    let c0 = a.unsafe_get(o + 16) - reach_pad
+    let c1 = a.unsafe_get(o + 17) - reach_pad
+    let c2 = a.unsafe_get(o + 18) + reach_pad
+    let c3 = a.unsafe_get(o + 19) + reach_pad
+    x0 = if x0 > c0 { x0 } else { c0 }
+    y0 = if y0 > c1 { y0 } else { c1 }
+    x1 = if x1 < c2 { x1 } else { c2 }
+    y1 = if y1 < c3 { y1 } else { c3 }
   }
-  into.add(x0, y0, x1, y1)
+  if x1 <= x0 || y1 <= y0 {
+    return
+  }
+  if x0 < into.x0 {
+    into.x0 = x0
+  }
+  if y0 < into.y0 {
+    into.y0 = y0
+  }
+  if x1 > into.x1 {
+    into.x1 = x1
+  }
+  if y1 > into.y1 {
+    into.y1 = y1
+  }
 }
 
 ///|

@@ -47,18 +47,41 @@ const until = async <T>(what: () => Promise<T | null | undefined | false>, label
 // ── the cloud ──
 
 let cloud: ChildProcess | null = null;
+let cloudStderr = "";
+const appendCloudStderr = (chunk: unknown) => {
+  cloudStderr += String(chunk);
+  if (cloudStderr.length > 8192) cloudStderr = cloudStderr.slice(-8192);
+};
 async function startCloud() {
   for (let attempt = 0; attempt < 20; attempt++) {
+    cloudStderr = "";
     const p = spawn("pnpm", ["exec", "tsx", "test/dev.ts"], { cwd: join(ROOT, "cloud"), env: { ...process.env, PORT: String(PORT), RELAY, PERSIST: join(WORK, "cloud"), AUTH_KEY }, stdio: ["ignore", "pipe", "pipe"] });
+    p.stderr!.on("data", appendCloudStderr);
     const up = await new Promise<boolean>((resolve) => {
       let out = "";
-      p.stdout!.on("data", (d) => ((out += d), out.includes("READY still.fail cloud") && resolve(true)));
-      p.on("exit", () => resolve(false));
+      let done = false;
+      const onOut = (d: unknown) => {
+        if (done) return;
+        out += String(d);
+        if (out.includes("READY still.fail cloud")) {
+          done = true;
+          p.stdout!.off("data", onOut);
+          p.stdout!.resume();
+          resolve(true);
+        }
+      };
+      p.stdout!.on("data", onOut);
+      p.once("exit", () => {
+        if (!done) {
+          done = true;
+          resolve(false);
+        }
+      });
     });
     if (up) return (cloud = p);
     await new Promise((r) => setTimeout(r, 1000));
   }
-  throw new Error("the dev cloud did not start");
+  throw new Error(`the dev cloud did not start${cloudStderr ? `:\n${cloudStderr.trim()}` : ""}`);
 }
 async function stopCloud() {
   if (!cloud) return;
@@ -215,6 +238,7 @@ try {
   ok = await main();
 } catch (e) {
   console.error("e2e stopped:", e);
+  if (cloudStderr.trim()) console.error("dev cloud stderr:\n" + cloudStderr.trim());
 } finally {
   await stopCloud();
   stopStations();

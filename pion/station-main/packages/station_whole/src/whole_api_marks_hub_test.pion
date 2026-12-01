@@ -151,7 +151,11 @@ test "p0-g2: hub.session.* and hub.thread.* ops dispatch, hooks, validation, and
   let mut reassigned = ""
   let mut canceled = ""
   let mut cleared_rb = false
+  let git_refreshed : Array[String] = []
   hooks.on_session_evict = Some(fn(k : String) -> Result[Unit, station_api::ApiError] { evicted_key = k; Ok(()) })
+  hooks.on_git_identity_changed = Some(fn(email : String, ws : String) -> Unit {
+    git_refreshed.push(ws + ":" + email)
+  })
   hooks.on_session_warm = Some(fn(k : String) -> Result[Unit, station_api::ApiError] { warmed_key = k; Ok(()) })
   hooks.on_session_reassign = Some(fn(k : String, tid : Int64, seq : Int64) -> Result[Unit, station_api::ApiError] {
     reassigned = k + ":" + tid.to_string() + ":" + seq.to_string()
@@ -240,6 +244,25 @@ test "p0-g2: hub.session.* and hub.thread.* ops dispatch, hooks, validation, and
   match (api.admin.host.call)("hub.session.reassign", make_test_api_req_as("POST", "/sessions/s-main/reassign", owner), ["s-main"], base_codec::json_obj([("thread", base_codec::json_int(0)), ("seq", base_codec::json_int(1))])) {
     Err(e) => marks_test_assert(e.status == 400, "invalid thread=0 on reassign must be 400")
     Ok(_) => panic("invalid reassign must fail")
+  }
+
+  // Per-workspace git_identities.put / delete trigger on_git_identity_changed hook (and read-only viewer gets 403)
+  match (api.admin.host.call)("git_identities.put", make_test_api_req_as("PUT", "/git-identities", ro_viewer), [], base_codec::json_obj([("gitName", base_codec::json_str("RO"))])) {
+    Err(e) => marks_test_assert(e.status == 403, "read-only git_identities.put must be 403")
+    Ok(_) => panic("read-only git_identities.put must fail")
+  }
+  marks_test_assert(git_refreshed.length() == 0, "403 must not trigger git refresh")
+  match (api.admin.host.call)("git_identities.put", make_test_api_req_as("PUT", "/git-identities", owner), [], base_codec::json_obj([("gitName", base_codec::json_str("Owner")), ("gitEmail", base_codec::json_str("owner@example.com"))])) {
+    Ok(_) => marks_test_assert(git_refreshed.length() == 1 && git_refreshed[0] == "ws-main:owner@example.com", "put triggers git refresh for (ws, email)")
+    Err(e) => panic("git_identities.put failed: " + e.message)
+  }
+  match (api.admin.host.call)("git_identities.delete", make_test_api_req_as("DELETE", "/git-identities", owner), [], base_codec::json_obj([])) {
+    Ok(_) => marks_test_assert(git_refreshed.length() == 2 && git_refreshed[1] == "ws-main:owner@example.com", "delete triggers git refresh when removed")
+    Err(e) => panic("git_identities.delete failed: " + e.message)
+  }
+  match (api.admin.host.call)("git_identities.delete", make_test_api_req_as("DELETE", "/git-identities", owner), [], base_codec::json_obj([])) {
+    Ok(_) => marks_test_assert(git_refreshed.length() == 2, "delete of absent entry must not re-trigger refresh")
+    Err(e) => panic("second git_identities.delete failed: " + e.message)
   }
 }
 

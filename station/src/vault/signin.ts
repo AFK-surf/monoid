@@ -11,6 +11,7 @@
 // never logged; the asks are kept in the station's database (`signin_asks`), never a password.
 import type { DatabaseSync } from "node:sqlite";
 import { UNDECIDED, threadAddress } from "../agents/instructions.ts";
+import { stationLang, tr } from "../ops/i18n.ts";
 import { log } from "../ops/log.ts";
 import { CARD_OCCUPIED, cardPlace, postCard } from "../sessions/card-place.ts";
 import type { CardOutcomeSaver } from "../store/card-outbox.ts";
@@ -317,11 +318,12 @@ export class SignIns {
   async #post(session: string, thread: SessionThread, x: SignInAsk, requireEmpty = false, signal?: AbortSignal): Promise<string | null> {
     const stillfail = thread.thread.surface === STILLFAIL_SURFACE;
     const link = this.#d.screenLink(x.tab);
-    const text = [`要登录 ${x.site}：${x.reason}`, ...(stillfail ? [] : [link !== null ? `请在 still.fail 中打开此画面登录，登录后在此回复：\n${link}` : "请在 still.fail 客户端里登录。"])].join("\n\n");
+    const lang = stationLang();
+    const text = [tr(lang, "station.signin.card.title", { site: x.site, reason: x.reason }), ...(stillfail ? [] : [link !== null ? tr(lang, "station.signin.card.hintLink", { link }) : tr(lang, "station.signin.card.hintApp")])].join("\n\n");
     const card = stillfail
       ? {
           type: "options",
-          options: [{ label: "在画面中登录", detail: "打开此网页，自行输入" }, { label: "用密码管理器登录", detail: "由 station 填入并提交", recommended: true }],
+          options: [{ label: tr(lang, "station.signin.card.onScreen"), detail: tr(lang, "station.signin.card.onScreenDetail") }, { label: tr(lang, "station.signin.card.autofill"), detail: tr(lang, "station.signin.card.autofillDetail"), recommended: true }],
           assignee: x.owner,
           // The ask as the app draws it (its screen: the tab's), its state added as it goes (#restate).
           signin: { id: x.id, site: x.site, reason: x.reason, screen: `browser:${x.tab}` },
@@ -477,7 +479,7 @@ export class SignIns {
     let made: string | null = null;
     let said: string;
     try {
-      said = await this.#d.vault.keep(x.session, x.site, `登录 ${x.site} 后保存，下次 agent 申请使用就不用再登录`, (r) => (made = r), named);
+      said = await this.#d.vault.keep(x.session, x.site, tr(stationLang(), "station.signin.keepReason", { site: x.site }), (r) => (made = r), named);
     } catch (e) {
       this.#end(x, "done");
       return `Signed in to ${x.site}, but it could not be kept in the vault: ${(e as Error).message}`;

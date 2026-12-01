@@ -87,7 +87,7 @@ fn center_open(pg : ScreenPage, from : @sf.Anchor, asked : String) -> Unit {
   }
   let open = fn() {
     screen_panel_toggle(u, "center", fn() {
-      @sf.panel_nodes(@sf.t("web-pages.screen.panel"), fn(v, done) { center_node(v, s, u, from, pg.close, done) }, from~, side=screen_panel_side(), focus=false)
+      @sf.panel_nodes(@sf.t("web-pages.screen.panel"), fn(v, done) { center_node(v, s, u, from, pg.close, done, on_window=pg.on_window) }, from~, side=screen_panel_side(), focus=false)
     })
   }
   // (pressed again while it waits: given up, nothing opened; up already: closed at once)

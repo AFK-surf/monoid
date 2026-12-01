@@ -1,0 +1,218 @@
+import "host_http"
+import "host_runtime"
+import "sqlite_ffi"
+import "json"
+
+extern "C" fn host_signal_fd() -> Int
+extern "C" fn host_run_lock(path : Ptr) -> Int
+extern "C" fn host_status_listener(path : Ptr) -> Int
+extern "C" fn host_is_loop_listener(fd : Int) -> Int
+extern "C" fn kill(pid : Int, sig : Int) -> Int
+extern "C" fn getpid() -> Int
+
+fn opt(args : Array[String], key : String) -> Option[String] {
+  for i in 2..<args.length() {
+    if args[i] == key && i + 1 < args.length() { return Some(args[i+1]) }
+  }
+  None
+}
+
+fn error(w : World, msg : String) -> Int { io_eprintln(w, msg); 1 }
+
+pub fn main(w : World) -> Int {
+  let args = world_args(w)
+  if args.length() >= 2 && args[1] == "admin" { return admin(w, args) }
+  if args.length() < 2 || args[1] != "run" { return error(w, "Usage: stillfail-station-host run --data-dir DIR | admin COMMAND") }
+  let data = opt(args, "--data-dir").unwrap_or(opt(args, "--data").unwrap_or(""))
+  if data == "" { return error(w, "run requires --data-dir DIR") }
+  let dir = data + "/run"
+  let _ = fs_mkdir_p(w, dir)
+  let lock = host_run_lock(dir.as_cstr())
+  if lock < 0 { io_eprintln(w, "cannot exclusively open " + dir); return 3 }
+  let external = opt(args, "--launcher-fds") == None
+  for name in ["hub.json", "station.json"] {
+    if external || name == "hub.json" {
+      let record = fs_read(w, dir + "/" + name).unwrap_or("")
+      match json::parse(record) {
+        Ok(j) => {
+          let pid = json::as_int(field_value(j, "pid")).unwrap_or(0L)
+          if pid > 0L && pid <= 2147483647L && kill(pid.to_int(), 0) == 0 {
+            tcp_close(w, lock)
+            io_eprintln(w, "station data directory is in use")
+            return 3
+          }
+        }
+        Err(_) => ()
+      }
+    }
+  }
+  let res = run(w, args, data, dir)
+  tcp_close(w, lock)
+  match res { Err(e) => error(w, e); Ok(_) => 0 }
+}
+
+fn version(w : World, args : Array[String]) -> String {
+  let build = fs_read(w, opt(args, "--app").unwrap_or(".") + "/BUILD").unwrap_or("0").trim()
+  for i in 0..<build.length() {
+    let c = build.code_unit_at(i)
+    if c < 48 || c > 57 { return "0.1.0" }
+  }
+  "0.1." + build
+}
+
+fn run(w : World, args : Array[String], data : String, dir : String) -> Result[Unit, String] {
+  let launch = opt(args, "--launcher-fds")
+  let fds = match launch { Some(v) => v.split(","); None => [] }
+  if launch != None && fds.length() != 3 { return Err("expected three launcher descriptors") }
+  let inherited = fds.length() == 3
+  let mut mcp = -1
+  let mut api = -1
+  let mut control = -1
+  if inherited {
+    mcp = decimal_fd(fds[0])
+    api = decimal_fd(fds[1])
+    control = decimal_fd(fds[2])
+    if mcp == api || mcp == control || api == control || control < 3 || host_is_loop_listener(mcp) == 0 || host_is_loop_listener(api) == 0 { return Err("invalid launcher descriptors") }
+  } else {
+    mcp = tcp_listen(w, "127.0.0.1", 0)
+    api = tcp_listen(w, "127.0.0.1", 0)
+  }
+  let path = dir + "/status.sock"
+  let status = host_status_listener(path.as_cstr())
+  let signals = host_signal_fd()
+  let result = if mcp < 0 || api < 0 || status < 0 || signals < 0 { Err("cannot open station listeners") } else {
+    serve_station(w, data, dir, version(w, args), mcp, api, status, control, signals)
+  }
+  for fd in [status, mcp, api, signals] { if fd >= 0 { tcp_close(w, fd) } }
+  if status >= 0 { let _ = fs_remove(w, path) }
+  for p in ["ports.json","mcp.json","hub.json","health.json"] { let _ = fs_remove(w, dir + "/" + p) }
+  result
+}
+
+fn decimal_fd(s : String) -> Int {
+  if s.length() == 0 || s.length() > 7 { return -1 }
+  let mut n = 0
+  for i in 0..<s.length() {
+    let d = s.code_unit_at(i) - 48
+    if d < 0 || d > 9 { return -1 }
+    n = n * 10 + d
+  }
+  if n < 3 { -1 } else { n }
+}
+
+fn serve_station(w : World, data : String, dir : String, ver : String, mcp : Int, api : Int, status : Int, control : Int, signals : Int) -> Result[Unit, String] {
+  let db = match sqlite_ffi::Db::open(data + "/stillfail.db", sqlite_ffi::default_rw_flags()) {
+    Ok(db) => db
+    Err(err) => return Err(err.message)
+  }
+  let boxes : Array[host_runtime::Mailbox[host_http::Publication]] = []
+  for i in 0..<3 {
+    let opened : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(32)
+    match opened { Ok(b) => boxes.push(b); Err(e) => { for b in boxes { b.release(w) }; let _ = db.close(); return Err(e) } }
+  }
+  let token = host_runtime::CancelToken::new()
+  let failed = AtomicInt::new(0)
+  let ready : Channel[Bool] = Channel::new(3)
+  scope(w, fn(s : Scope) -> Unit {
+    for i in 0..<3 {
+      let (fd, door) = if i == 0 { (mcp, host_http::Door::Agents) } else if i == 1 { (api, host_http::Door::Admin) } else { (status, host_http::Door::LocalStatus) }
+      let box = boxes[i]
+      let carry = if i == 1 { Some(dir + "/events.json") } else { None }
+      spawn(s, fn() -> Unit {
+        let report = fn() -> String {
+          match db.prepare("PRAGMA user_version") {
+            Err(_) => "{\"error\":\"database unavailable\"}"
+            Ok(stmt) => {
+              let rc = stmt.step()
+              let schema = stmt.column_int64(0)
+              let _ = stmt.finalize()
+              if rc == sqlite_ffi::SQLITE_ROW { "{\"version\":\"" + ver + "\",\"schemaVersion\":" + schema.to_string() + "}" } else { "{\"error\":\"status read failed\"}" }
+            }
+          }
+        }
+        let result = host_http::serve(w, carry, token, fd, door, box, report, ready)
+        match result { Err(e) => { io_eprintln(w,e); failed.store(1); host_runtime::cancel(token) }; Ok(_) => () }
+        box.stop()
+
+      })
+    }
+    let mut ok = true
+    for i in 0..<3 { if ready.recv() != Some(true) { ok = false } }
+    if ok {
+      match supervise(w, dir, ver, mcp, api, control, signals, token, boxes[1]) {
+        Err(e) => { io_eprintln(w, e); failed.store(1) }
+        Ok(_) => ()
+      }
+    } else { failed.store(1) }
+    host_runtime::cancel(token)
+  })
+  for b in boxes { b.release(w) }
+  let _ = db.close()
+  if failed.load() != 0 { Err("station actor failed") } else { Ok(()) }
+}
+
+enum Control { Signal; Launcher }
+
+fn supervise(w : World, dir : String, ver : String, mcp : Int, api : Int, control : Int, signals : Int, token : host_runtime::CancelToken, events : host_runtime::Mailbox[host_http::Publication]) -> Result[Unit, String] {
+  let r : host_runtime::Reactor[Control] = host_runtime::Reactor::open(w, token)?
+  let res = supervise_with(w, dir, ver, mcp, api, control, signals, r, events)
+  r.close(w)
+  res
+}
+
+fn supervise_with(w : World, dir : String, ver : String, mcp : Int, api : Int, control : Int, signals : Int, r : host_runtime::Reactor[Control], events : host_runtime::Mailbox[host_http::Publication]) -> Result[Unit, String] {
+  if !r.add(w, signals, Signal, 1) || (control >= 0 && !r.add(w, control, Launcher, 1)) { return Err("cannot watch launcher") }
+  let pid = getpid().to_string()
+  let a = tcp_local_port(w, api).to_string()
+  let m = tcp_local_port(w, mcp).to_string()
+  fs_write_atomic_bytes(dir + "/ports.json", ("{\"admin\":" + a + "}").to_bytes())?
+  fs_write_atomic_bytes(dir + "/hub.json", ("{\"pid\":" + pid + "}").to_bytes())?
+  fs_write_atomic_bytes(dir + "/health.json", health(w,pid).to_bytes())?
+  fs_write_atomic_bytes(dir + "/mcp.json", ("{\"port\":" + m + "}").to_bytes())?
+  if control >= 0 {
+    let lines = "{\"ready\":true,\"version\":\"" + ver + "\"}\n{\"serving\":\"admin\",\"port\":" + a + "}\n{\"serving\":\"mcp\",\"port\":" + m + "}\n"
+    if tcp_write(w, control, lines) != lines.length() { return Err("launcher disconnected") }
+  }
+  if !events.send(host_http::Publication::{name: "ready", data: "{\"pid\":" + pid + "}"}) { return Err("events actor exited") }
+  let mut pending = ""
+  let mut next_heartbeat = clock_monotonic_us() + 1000000L
+  while true {
+    let left = next_heartbeat - clock_monotonic_us()
+    if left <= 0L {
+      let update = health(w, pid)
+      fs_write_atomic_bytes(dir + "/health.json", update.to_bytes())?
+      if !events.send(host_http::Publication::{name: "health", data: update}) { return Err("events actor exited") }
+      if control >= 0 { let ping = "{\"heartbeat\":true}\n"; if tcp_write(w,control,ping) != ping.length() { return Ok(()) } }
+      next_heartbeat = clock_monotonic_us() + 1000000L
+      continue
+    }
+    for event in r.wait(w, ((left + 999L) / 1000L).to_int())? {
+      match event {
+        Cancelled => return Ok(())
+        Source(Signal, _) => return Ok(())
+        Source(Launcher, _) => {
+          let data = tcp_read(w, control, 4096)
+          if data.length() == 0 { return Ok(()) }
+          pending = pending + data
+          if pending.length() > 65536 { return Err("oversized launcher message") }
+          let lines = pending.split("\n")
+          for i in 0..<lines.length() - 1 {
+            let msg = json::parse(lines[i])?
+            match json::obj_get(msg,"op") { Some(json::JsonValue::JStr("stop")) => return Ok(());
+              Some(json::JsonValue::JStr("handover")) => { return Ok(()) }; _ => () }
+          }
+          pending = lines[lines.length()-1]
+        }
+        Timeout => ()
+      }
+    }
+  }
+  Ok(())
+}
+
+extern "C" fn host_open_fds() -> Int
+extern "C" fn host_rss_bytes() -> Int64
+
+fn health(w : World, pid : String) -> String {
+  "{\"pid\":" + pid + ",\"updatedAt\":" + clock_now_ms(w).to_string() + ",\"openFds\":" + host_open_fds().to_string() + ",\"rssBytes\":" + host_rss_bytes().to_string() + "}"
+}

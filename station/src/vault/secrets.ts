@@ -17,6 +17,7 @@ import { devicesFor, memberWithEmail, membersWithEmail, type LockState } from ".
 import type { To } from "../api/events.ts";
 import { UNDECIDED, threadAddress } from "../agents/instructions.ts";
 import { Fibers, wall } from "../ops/fibers.ts";
+import { stationLang, tr } from "../ops/i18n.ts";
 import { log } from "../ops/log.ts";
 import { foreground } from "../store/backfill.ts";
 import type { CardOutcomeSaver } from "../store/card-outbox.ts";
@@ -94,43 +95,23 @@ CREATE TABLE IF NOT EXISTS vault_cross_listings (
 CREATE INDEX IF NOT EXISTS vault_cross_listings_session ON vault_cross_listings (session, ws, item);
 `;
 
+/// A card option's label and detail (`station.vault.card.*`), said in the station's language as the card is posted. A
+/// decision goes by the request and its scope, never by these words.
+const word = (label: string, detail: string): { label: string; detail: string } => ({ label: tr(stationLang(), `station.vault.card.${label}`), detail: tr(stationLang(), `station.vault.card.${detail}`) });
 /// The words of a grant's scope on its card, and what each means.
-const SCOPE_WORDS: Record<Scope, { label: string; detail: string }> = {
-  once: { label: "仅本次", detail: "只给这一条命令用，下次还要再批准" },
-  hour: { label: "本对话 1 小时内", detail: "1 小时内这个对话可以反复使用，不用再批准" },
-  chat: { label: "本对话直到归档", detail: "这个对话归档或删除前都能用，最长 30 天" },
-};
+const scopeWords = (s: Scope) => word(`scope${SCOPE_KEY[s]}`, `scope${SCOPE_KEY[s]}Detail`);
+const SCOPE_KEY: Record<Scope, string> = { once: "Once", hour: "Hour", chat: "Chat" };
 
 /// A request no one decided is let go after a day.
 const PENDING_SECS = 86400;
 
-/// The words on the card of a request to delete an item.
-const REMOVE_WORDS = {
-  yes: { label: "删除", detail: "从密钥库删除这条密钥" },
-  no: { label: "保留", detail: "不删除，通知 agent" },
-};
-/// The words on the card of a request to keep a secret.
-const SAVE_WORDS = {
-  save: { label: "存入密钥库", detail: "agent 之后每次使用仍需你批准" },
-  deny: { label: "拒绝", detail: "不保存，通知 agent" },
-};
-/// The words on the card of a request to rename an item or say what it is.
-const DESCRIBE_WORDS = {
-  yes: { label: "确认修改", detail: "按以上内容修改名称与说明" },
-  no: { label: "保持不变", detail: "不作修改，通知 agent" },
-};
-/// The words on the card of a request to browse personal secrets from other workspaces.
-const BROWSE_WORDS = {
-  yes: { label: "允许查看", detail: "仅向本对话提供名称与说明，不含密钥明文" },
-  no: { label: "拒绝", detail: "不提供，通知 agent" },
-};
 /// The services a person signs in to on a card for a token of their own (secret_save `oauth`), and the hosts it goes
 /// to: the core's providers (client/core-ts/src/vault/oauth.ts `PROVIDERS`), which do the signing in.
 const OAUTH: Record<string, { name: string; hosts: string[] }> = { slack: { name: "Slack", hosts: ["slack.com"] } };
-const KIND_WORDS: Record<Kind, string> = { token: "Token", login: "登录", ssh_key: "SSH 密钥", file: "文件", browser: "登录态" };
+const KIND_KEY: Record<Kind, string> = { token: "token", login: "login", ssh_key: "sshKey", file: "file", browser: "browser" };
+const kindWords = (k: Kind): string => tr(stationLang(), `station.vault.kind.${KIND_KEY[k]}`);
 const howWords = (mode: Mode | "browse", hosts: string[]): string =>
-  mode === "proxy" ? `代理（限 ${hosts.join(", ")}）` : mode === "ssh" ? "ssh-agent（私钥不出 station）" : mode === "file" ? "文件（命令运行时临时写出，可读取内容）"
-  : mode === "browser" ? `放进这个对话的浏览器（限 ${hosts.join(", ")}，到期取出）` : "环境变量（命令可读取明文）";
+  tr(stationLang(), `station.vault.how.${mode === "proxy" ? "proxy" : mode === "ssh" ? "ssh" : mode === "file" ? "file" : mode === "browser" ? "browser" : "env"}`, { hosts: hosts.join(", ") });
 /// Whether a request in `mode` names the hosts it goes to (on its card, in its grant).
 const hosted = (mode: Mode | "browse"): boolean => mode === "proxy" || mode === "browser";
 
@@ -1344,9 +1325,12 @@ export class Secrets {
   /// The card for request `r` in the session's chat: the vault's owner decides it in the app.
   async #post(session: string, thread: SessionThread, r: Request, l: Listing, owner: string | undefined, requireEmpty = false, signal?: AbortSignal): Promise<PostedCard> {
     const how = howWords(r.mode, r.hosts ?? l.hosts);
+    const lang = stationLang();
     const text = [
-      `申请使用「${l.name}」${r.cross ? `（来自「${r.cross.workspaceName}」）` : ""}：${r.reason}`, ...(r.command ? [`命令：\`${r.command.replace(/`/g, "'")}\``] : []), `方式：${how}`,
-      ...(r.runOn ? [`运行在：${r.runOn.name}`] : []), ...(r.timeout ? [`申请时限：${r.timeout.kind === "idle" ? "闲置" : "固定"} ${r.timeout.seconds / 60} 分钟`] : []),
+      tr(lang, r.cross ? "station.vault.card.requestTitleCross" : "station.vault.card.requestTitle", { name: l.name, workspace: r.cross?.workspaceName ?? "", reason: r.reason }),
+      ...(r.command ? [tr(lang, "station.vault.card.command", { command: r.command.replace(/`/g, "'") })] : []), tr(lang, "station.vault.card.how", { how }),
+      ...(r.runOn ? [tr(lang, "station.vault.card.runOn", { station: r.runOn.name })] : []),
+      ...(r.timeout ? [tr(lang, "station.vault.card.timeout", { kind: tr(lang, r.timeout.kind === "idle" ? "station.vault.card.timeoutIdle" : "station.vault.card.timeoutFixed"), minutes: r.timeout.seconds / 60 })] : []),
     ].join("\n\n");
     // The scopes the item allows, the longest recommended.
     const lasts = this.#lastsOf(r, l);
@@ -1354,14 +1338,14 @@ export class Secrets {
     const card = {
       type: "options",
       options: [
-        ...scopes.map((s, i) => ({ ...SCOPE_WORDS[s], ...(i === scopes.length - 1 ? { recommended: true } : {}) })),
-        { label: "拒绝", detail: "通知 agent 已拒绝" },
+        ...scopes.map((s, i) => ({ ...scopeWords(s), ...(i === scopes.length - 1 ? { recommended: true } : {}) })),
+        word("deny", "denyDetail"),
       ],
       ...(owner ? { assignee: owner.toLowerCase() } : {}),
       // The request as the app draws it; its outcome added once decided (#settle).
       vault: { request: r.id, name: l.name, reason: r.reason, ...(r.command ? { command: r.command } : {}), mode: r.mode, hosts: hosted(r.mode) ? (r.hosts ?? l.hosts) : [], ...(r.runOn ? { station: r.runOn.name } : {}), ...(r.timeout ? { timeout: r.timeout } : {}), ...(r.cross ? { cross: r.cross } : {}) },
     };
-    return this.#postCard(session, thread, text, "请在 still.fail 客户端的此对话或「密钥」中批准。", card, owner, requireEmpty, r, signal);
+    return this.#postCard(session, thread, text, tr(stationLang(), "station.vault.card.hintApprove"), card, owner, requireEmpty, r, signal);
   }
 
   /// The session's still.fail home chat, created on demand when a vault request starts from an external surface
@@ -1547,19 +1531,21 @@ export class Secrets {
   /// The card of a request to rename an item or say what it is: its name and about as they were and are to be.
   async #postDescribe(session: string, thread: SessionThread, r: Request, decider: string | undefined, requireEmpty = false, signal?: AbortSignal): Promise<PostedCard> {
     const d = r.describe!;
+    const lang = stationLang();
+    const what = tr(lang, d.name !== d.was.name && d.about !== d.was.about ? "station.vault.card.describeBoth" : d.name !== d.was.name ? "station.vault.card.describeName" : "station.vault.card.describeAbout");
     const text = [
-      `申请修改密钥「${d.was.name}」的${d.name !== d.was.name && d.about !== d.was.about ? "名称与说明" : d.name !== d.was.name ? "名称" : "说明"}：${r.reason}`,
-      ...(d.name !== d.was.name ? [`名称改为：${d.name}`] : []),
-      ...(d.about !== d.was.about ? [d.about === "" ? "清除说明" : `说明改为：${d.about}`] : []),
+      tr(lang, "station.vault.card.describeTitle", { name: d.was.name, what, reason: r.reason }),
+      ...(d.name !== d.was.name ? [tr(lang, "station.vault.card.nameTo", { name: d.name })] : []),
+      ...(d.about !== d.was.about ? [d.about === "" ? tr(lang, "station.vault.card.aboutCleared") : tr(lang, "station.vault.card.aboutTo", { about: d.about })] : []),
     ].join("\n\n");
     const card = {
       type: "options",
-      options: [{ ...DESCRIBE_WORDS.yes, recommended: true }, DESCRIBE_WORDS.no],
+      options: [{ ...word("describeYes", "describeYesDetail"), recommended: true }, word("describeNo", "describeNoDetail")],
       ...(decider ? { assignee: decider.toLowerCase() } : {}),
       // The request as the app draws it: `describe` says it is one to rename; its outcome added once decided.
       vault: { request: r.id, name: d.was.name, reason: r.reason, mode: r.mode, hosts: [], describe: { name: d.name, about: d.about, wasAbout: d.was.about } },
     };
-    return this.#postCard(session, thread, text, "请在 still.fail 客户端的此对话或「密钥」中批准。", card, decider, requireEmpty, r, signal);
+    return this.#postCard(session, thread, text, tr(stationLang(), "station.vault.card.hintApprove"), card, decider, requireEmpty, r, signal);
   }
 
   /// What an agent is told of a request to rename an item, waiting (secret_describe's answer) or decided (a notice).
@@ -1659,15 +1645,15 @@ export class Secrets {
   /// The card of a request to delete an item: its name and why.
   async #postRemove(session: string, thread: SessionThread, r: Request, decider: string | undefined, requireEmpty = false, signal?: AbortSignal): Promise<PostedCard> {
     const name = r.remove!.name;
-    const text = `申请删除密钥「${name}」：${r.reason}`;
+    const text = tr(stationLang(), "station.vault.card.removeTitle", { name, reason: r.reason });
     const card = {
       type: "options",
-      options: [{ ...REMOVE_WORDS.yes, recommended: true }, REMOVE_WORDS.no],
+      options: [{ ...word("removeYes", "removeYesDetail"), recommended: true }, word("removeNo", "removeNoDetail")],
       ...(decider ? { assignee: decider.toLowerCase() } : {}),
       // The request as the app draws it: `remove` says it is one to delete; its outcome added once decided.
       vault: { request: r.id, name, reason: r.reason, mode: r.mode, hosts: [], remove: { name } },
     };
-    return this.#postCard(session, thread, text, "请在 still.fail 客户端的此对话或「密钥」中批准。", card, decider, requireEmpty, r, signal);
+    return this.#postCard(session, thread, text, tr(stationLang(), "station.vault.card.hintApprove"), card, decider, requireEmpty, r, signal);
   }
 
   /// What an agent is told of a request to delete an item, waiting (secret_delete's answer) or decided (a notice).
@@ -1760,17 +1746,18 @@ export class Secrets {
 
   async #postBrowse(session: string, thread: SessionThread, r: Request, requireEmpty = false, signal?: AbortSignal): Promise<PostedCard> {
     const hint = r.browse?.workspace;
+    const lang = stationLang();
     const text = [
-      `申请查看你在其它工作区的个人密钥列表：${r.reason}`,
-      ...(hint ? [`目标工作区：${hint}`] : []),
+      tr(lang, "station.vault.card.browseTitle", { reason: r.reason }),
+      ...(hint ? [tr(lang, "station.vault.card.browseWorkspace", { workspace: hint })] : []),
     ].join("\n\n");
     const card = {
       type: "options",
-      options: [{ ...BROWSE_WORDS.yes, recommended: true }, BROWSE_WORDS.no],
+      options: [{ ...word("browseYes", "browseYesDetail"), recommended: true }, word("deny", "browseNoDetail")],
       assignee: r.owner,
-      vault: { request: r.id, name: "其它工作区的个人密钥", reason: r.reason, mode: "browse", hosts: [], browse: r.browse ?? {} },
+      vault: { request: r.id, name: tr(stationLang(), "station.vault.card.browseName"), reason: r.reason, mode: "browse", hosts: [], browse: r.browse ?? {} },
     };
-    return this.#postCard(session, thread, text, "请在 still.fail 客户端的此对话或「密钥」中批准。", card, r.owner, requireEmpty, r, signal);
+    return this.#postCard(session, thread, text, tr(stationLang(), "station.vault.card.hintApprove"), card, r.owner, requireEmpty, r, signal);
   }
 
   #saidBrowse(r: Request, items?: CrossListing[]): string {
@@ -2095,20 +2082,21 @@ export class Secrets {
   /// turn the vault on first where it is not).
   async #postSave(session: string, thread: SessionThread, r: Request, requireEmpty = false, signal?: AbortSignal): Promise<PostedCard> {
     const s = r.save!;
-    const kind = `（${KIND_WORDS[s.kind]}${s.username ? ` · ${s.username}` : s.filename ? ` · ${s.filename}` : ""}）`;
+    const lang = stationLang();
+    const kind = tr(lang, "station.vault.card.saveKind", { kind: kindWords(s.kind), extra: s.username ? ` · ${s.username}` : s.filename ? ` · ${s.filename}` : "" });
     const text = [
-      s.oauth ? `请用 ${OAUTH[s.oauth]?.name ?? s.oauth} 授权，把「${s.name}」存入密钥库：${r.reason}`
-      : s.typed ? `请填入「${s.name}」${kind}并存入密钥库：${r.reason}` : `申请将「${s.name}」存入密钥库${kind}：${r.reason}`,
-      ...(s.about ? [`说明：${s.about}`] : []),
+      s.oauth ? tr(lang, "station.vault.card.saveOauth", { service: OAUTH[s.oauth]?.name ?? s.oauth, name: s.name, reason: r.reason })
+      : tr(lang, s.typed ? "station.vault.card.saveTyped" : "station.vault.card.saveAsk", { name: s.name, kind, reason: r.reason }),
+      ...(s.about ? [tr(lang, "station.vault.card.about", { about: s.about })] : []),
     ].join("\n\n");
     const externalHint = s.oauth
-      ? "请在 still.fail 客户端的此对话或「密钥」中授权并存入。"
+      ? tr(lang, "station.vault.card.hintAuthorize")
       : s.typed
-        ? "请在 still.fail 客户端的此对话或「密钥」中填写并存入。"
-        : "请在 still.fail 客户端的此对话或「密钥」中批准。";
+        ? tr(lang, "station.vault.card.hintFill")
+        : tr(stationLang(), "station.vault.card.hintApprove");
     const card = {
       type: "options",
-      options: [{ ...SAVE_WORDS.save, recommended: true }, SAVE_WORDS.deny],
+      options: [{ ...word("saveYes", "saveYesDetail"), recommended: true }, word("deny", "saveNoDetail")],
       assignee: r.owner,
       // The request as the app draws it: `save` says it is one to keep; its outcome added once decided.
       vault: {

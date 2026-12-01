@@ -130,6 +130,7 @@ pub fn selection_intent_retry(src : Source) -> Unit {
 /// A pinned selection-intent reply kept floating in its chat until unpinned.
 #derive(Eq)
 pub(all) struct PinnedIntent {
+  origin : Message
   id : Int
   draft : String
   selection : String
@@ -154,7 +155,7 @@ pub fn selection_intent_pins_reset() -> Unit {
 
 ///|
 /// Pins the current inferred reply into its chat (deduplicating identical selection+reply in the same chat).
-pub fn selection_intent_pin() -> Bool {
+pub fn selection_intent_pin(origin : Message) -> Bool {
   let draft = @signals.untracked(fn() { selection_intent.draft.get() })
   let selection = @signals.untracked(fn() { selection_intent.selection.get() })
   let intent = @signals.untracked(fn() { selection_intent.intent.get() })
@@ -167,7 +168,7 @@ pub fn selection_intent_pin() -> Bool {
   }
   pinned_intent_serial.val = pinned_intent_serial.val + 1
   let next = cur.copy()
-  next.push({ id: pinned_intent_serial.val, draft, selection, intent, reply, model, collapsed: false })
+  next.push({ origin, id: pinned_intent_serial.val, draft, selection, intent, reply, model, collapsed: false })
   pinned_intents.set(next)
   true
 }

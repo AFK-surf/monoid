@@ -149,10 +149,7 @@ pub fn rig_json_set_field(j : base_codec::Json, k : String, v : base_codec::Json
 }
 
 pub fn parse_peer_load_summary(desc : base_codec::Json) -> Option[String] {
-  let lj = match base_codec::json_get(desc, "load") {
-    Some(v) => v
-    None => return None
-  }
+  let lj = base_codec::json_get(desc, "load")?
   let os_s = station_common::json_str_field(desc, "os").unwrap_or(station_common::json_str_field(lj, "os").unwrap_or(""))
   let arch_s = station_common::json_str_field(desc, "arch").unwrap_or(station_common::json_str_field(lj, "arch").unwrap_or(""))
   let cpus = match base_codec::json_get(lj, "cpus") { Some(base_codec::Json::Num(n, _)) => Some(n.to_int()); _ => None }

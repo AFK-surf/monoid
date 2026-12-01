@@ -2708,3 +2708,73 @@ test "sessions_remote: remote_changed stripped id and relieve_k over-budget vs d
   assert(saw_over_budget)
   assert(saw_disk_low)
 }
+
+test "sessions_remote: critical low-disk relieve_with_k evicts <1h idle mirrors and idle rooms" {
+  let m = sessions_core::MemHostTransport::new()
+  let h = sessions_core::SessionHost::for_test(m)
+  let g = sessions_core::HubGen::new(h, 1)
+  let s = RemoteState::new_with_fmt(test_fmt_num)
+  s.root = "/data/remote"
+  g.resources.add_retire_hook(fn() -> Unit { s.retire() })
+  let c = RemoteCtx::new(h, g, "/", s, sessions_core::SessionDispatch::stub(), DirsyncPort::stub())
+  let fs = MemFs::new("/")
+  let cur = PumpCursor::new()
+  let room_dir = c.room("ws1", "peer1", "sess1")
+  let now = 100000000.0
+  fs.add_file(
+    c.rjoin([room_dir, "session.json"]),
+    "{\"workspace\":\"ws1\",\"station\":\"peer1\",\"session\":\"sess1\",\"seen\":" + (now - 180000.0).to_string() + "}",
+  )
+  fs.add_file(c.rjoin([room_dir, "mirrors", "m_idle.json"]), "{\"files\":{}}")
+  fs.add_file(c.rjoin([room_dir, "mirrors", "m_fresh.json"]), "{\"files\":{}}")
+  fs.add_file(
+    c.rjoin([room_dir, "mirrors-used.json"]),
+    "{\"m_idle\":" + (now - 180000.0).to_string() + ",\"m_fresh\":" + (now - 10000.0).to_string() + "}",
+  )
+  let dropped_mirrors : Array[String] = []
+  let closed_rooms : Array[String] = []
+  let rpc = fn(f : String, args : Array[base_codec::Json]) -> base_codec::Json {
+    if f == "node.diskLow" {
+      return sessions_core::jbool(closed_rooms.length() == 0)
+    }
+    if f == "node.roomInfo" {
+      return base_codec::json_obj([("bytes", sessions_core::jnum(4096.0)), ("seenAt", sessions_core::jnum(now - 180000.0))])
+    }
+    if f == "store.jobsUp" {
+      return base_codec::json_arr([])
+    }
+    if f == "node.removeMirror" {
+      if args.length() > 0 {
+        dropped_mirrors.push(sessions_core::str_of(Some(args[0])).unwrap_or(""))
+      }
+      return base_codec::json_null()
+    }
+    if f == "node.closeRoom" {
+      if args.length() > 0 {
+        let rd = sessions_core::str_of(Some(args[0])).unwrap_or("")
+        closed_rooms.push(rd)
+        return base_codec::json_obj([("room", sessions_core::jstr(rd + ".gone"))])
+      }
+      return base_codec::json_null()
+    }
+    if f == "node.removeTask" {
+      return base_codec::json_null()
+    }
+    base_codec::json_null()
+  }
+  let mut done = false
+  fork_test(h, fn(tk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    c.relieve_with_k(now, 120000.0, true, fn(ex : effect::Exit[Unit]) -> Unit {
+      match ex {
+        effect::Exit::Succeeded(_) => done = true
+        _ => ()
+      }
+      tk(effect::Exit::Succeeded(()))
+    })
+  })
+  pump_all(h, g, m, fs, cur, rpc)
+  assert(done)
+  assert_holding_zero(h)
+  assert(dropped_mirrors.length() == 1 && dropped_mirrors[0].ends_with("m_idle"))
+  assert(closed_rooms.length() == 1 && closed_rooms[0] == room_dir)
+}

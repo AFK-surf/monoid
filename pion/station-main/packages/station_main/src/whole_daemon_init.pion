@@ -532,7 +532,11 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
       on_mcp_conn_closed(ctx, core.agents.jobs.fs, mcp_pending, cid)
       local_preview_on_conn_closed(ctx, local_previews, cid)
       match self.state_opt {
-        Some(st) => st.sessions_host.on_mcp_conn_closed(cid)
+        Some(st) => {
+          disconnect_local_profile_checks(ctx, st, cid)
+          disconnect_local_events(st, cid)
+          st.sessions_host.on_mcp_conn_closed(cid)
+        }
         None => ()
       }
     }),
@@ -659,6 +663,8 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
     status_watch: StatusWatchState::new(),
     device_builds: DeviceBuildsCache::new(),
     local_previews: local_previews,
+    local_profile_checks: Map::new(),
+    local_events: Map::new(),
     mcp_pending: mcp_pending,
     remote_outbox: remote_outbox,
     serve: station_mesh::ServeEndpoint::new(),
@@ -733,6 +739,9 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
   st_made.core.api.hooks.on_sessions_dismiss_interrupted = Some(fn(_viewer : station_api::Viewer, keys : Option[Array[String]]) -> Result[Int, station_api::ApiError] {
     st_made.sessions_host.dismiss_interrupted_sessions(ctx, st_made, keys)
   })
+  st_made.core.api.hooks.on_git_identity_changed = Some(fn(email : String, workspace : String) -> Unit {
+    let _ = st_made.sessions_host.refresh_member_git_identity(ctx, st_made, email, workspace)
+  })
   // P0-B: True async deferred cross-station `chat_post` (with or without attachments) over
   // `PEER_BYTES_ALPN` (`connect.call upload` -> `connect.call post`), preserving exact file
   // order, cancelling remaining uploads on failure, and returning immediate JSON on sync errors.
@@ -793,6 +802,9 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
     from_id : String,
   ) -> Result[base_codec::Json, station_api::ApiError] {
     start_copies_restore_job(ctx, st_made, ws, origin, gen, from_kind, from_id)
+  })
+  core.api.hooks.rigs_for = Some(fn(ws : String) -> base_codec::Json {
+    overview_rigs(ctx, ws, (host_shim::wall_ms() / 1000L).to_double())
   })
   core.api.hooks.copies_restoring_json = Some(fn(ws : String) -> Option[base_codec::Json] {
     upd_restore_copies_overview_json(ctx, st_made, ws)

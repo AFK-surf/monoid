@@ -845,10 +845,13 @@ test "review P2: Codex textOnly/turn/start, Vertex api_env, key_part UTF-16, Her
   // Codex textOnly + ultrafast non-subscription rejection + profile.fast fallback
   let p_api = make_profile("p-cx-api", Some(RuntimeKind::Codex), "/h/cx", true, true, None, AccessKind::OpencodeGo, "k", None, None, [], None)
   let o_text = OpenOptions::{ ..test_opts("chat:t1", p_api, "/ws/1", "", ""), text_only: true }
-  let text_cfg = codex_thread_start_params_json(o_text, [], ["github", "linear"])
+  let text_cfg = codex_thread_start_params_json(o_text, [], [("github", None), ("linear", Some("connected")), ("codex_apps", None)])
   expect(station_common::str_contains(text_cfg, "\"sandbox\":\"read-only\""), "codex textOnly read-only")
   expect(station_common::str_contains(text_cfg, "\"ephemeral\":true"), "codex textOnly ephemeral")
   expect(station_common::str_contains(text_cfg, "\"github\":{\"enabled\":false}"), "codex textOnly disables existing MCPs")
+  expect(!station_common::str_contains(text_cfg, "codex_apps"), "codex textOnly uses the apps flag for the synthetic server")
+  let configured_apps = codex_thread_start_params_json(o_text, [], [("codex_apps", Some("connected"))])
+  expect(station_common::str_contains(configured_apps, "\"codex_apps\":{\"enabled\":false}"), "codex textOnly disables a configured server with the apps name")
   match codex_turn_start_params_json("t1", "hi", p_api, Some("ultrafast"), None) {
     Ok(_) => panic("ultrafast must be rejected on non-subscription codex profile")
     Err(_) => ()
@@ -2546,38 +2549,6 @@ pub fn driver_capabilities(runtime : RuntimeKind) -> DriverCapabilities {
       notice_failure: false,
     }
   }
-}
-
-fn str_has_whitespace_or_ctrl(s : String) -> Bool {
-  let b = s.to_bytes()
-  for i in 0..<b.length() {
-    let c = b[i].to_int() & 0xFF
-    if c <= 32 || c == 127 {
-      return true
-    }
-  }
-  false
-}
-
-fn git_slice_bytes(s : String, start : Int, end : Int) -> String {
-  station_common::slice_bytes_str(s.to_bytes(), start, end)
-}
-
-/// Normalize a workspace member email (`trim` + `lower`); `None` for invalid or non-email identifiers.
-pub fn normalize_member_email(raw : String) -> Option[String] {
-  let cleaned = jscase::lower(jscase::trim(raw))
-  if cleaned.length() == 0 || str_has_whitespace_or_ctrl(cleaned) {
-    return None
-  }
-  let at = str_index_of_byte(cleaned, 64)
-  if at <= 0 || at >= cleaned.length() - 1 {
-    return None
-  }
-  let rest = git_slice_bytes(cleaned, at + 1, cleaned.length())
-  if str_index_of_byte(rest, 64) >= 0 || str_index_of_byte(rest, 46) <= 0 {
-    return None
-  }
-  Some(cleaned)
 }
 
 fn acp_remove_call(calls : Array[String], id : String) -> Unit {

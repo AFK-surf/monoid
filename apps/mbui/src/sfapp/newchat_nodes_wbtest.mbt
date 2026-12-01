@@ -198,3 +198,143 @@ test "a new chat made as nodes on an Android phone edge to edge, the keyboard up
     None => ()
   }
 }
+
+///|
+test "wide new-chat composer keeps choosers, attach and send on one footer row when model label is long" {
+  // Test wide (roomy) new-chat composer across full 720pt width (1280x800) and narrower wide panes (1060x800, 960x800),
+  // at both 1.0x and 1.3x text scale.
+  for scale in [1.0, 1.3] {
+    for win_w in [1280.0, 1060.0, 960.0] {
+      new_run()
+      let src = fixture("newchat")
+      let n = @sffixture.new_fix
+      n.crowded = true
+      n.preset = "p-tc"
+      n.d_profile = "alex.lin@example.com · Ultra 20x · team"
+      n.effort = "high"
+      let t = @ui.Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=win_w, h=800.0, platform=3)
+      t.set_font_scale(scale)
+      open_mode("newchat")
+      t.draw()
+      t.run_for(@ui.move_most_ms)
+      let tag = "w=\{win_w} scale=\{scale}"
+      let send = match t.query(Button, label=@sf.t("web-main.composer.send")) {
+        Some(b) => b.rect
+        None => fail("\{tag}: no send button: \{t.semantics_dump()}")
+      }
+      let attach = match t.query(Button, label="发送文件") {
+        Some(b) => b.rect
+        None => fail("\{tag}: no attach button: \{t.semantics_dump()}")
+      }
+      let preset = match t.query(Button, label="web-app + backend") {
+        Some(b) => b.rect
+        None => fail("\{tag}: no preset button: \{t.semantics_dump()}")
+      }
+      let model = match t.all(Button).iter().find_first(fn(b) { b.label.contains("Opus 5.5") }) {
+        Some(b) => b.rect
+        None => fail("\{tag}: no model button: \{t.semantics_dump()}")
+      }
+      let send_mid = send.1 + send.3 / 2.0
+      let attach_mid = attach.1 + attach.3 / 2.0
+      let preset_mid = preset.1 + preset.3 / 2.0
+      let model_mid = model.1 + model.3 / 2.0
+      assert_true(
+        (preset_mid - send_mid).abs() < 4.0 &&
+        (model_mid - send_mid).abs() < 4.0 &&
+        (attach_mid - send_mid).abs() < 4.0,
+        msg="\{tag}: footer wrapped onto a third line: preset=\{@ui.rect_text(preset)} model=\{@ui.rect_text(model)} attach=\{@ui.rect_text(attach)} send=\{@ui.rect_text(send)}",
+      )
+      assert_true(
+        preset.0 >= attach.0 + attach.2 + 3.5 && model.0 + model.2 <= send.0 - 3.5,
+        msg="\{tag}: choosers crowd or overlap attach or send: preset=\{@ui.rect_text(preset)} model=\{@ui.rect_text(model)} attach=\{@ui.rect_text(attach)} send=\{@ui.rect_text(send)}",
+      )
+      let faults = t.audit().filter(fn(f) { !f.contains("edge_node.mbt") })
+      assert_eq(faults, [], msg="\{tag}: audit faults: \{Repr(faults)}")
+    }
+  }
+  // When nothing more can be dropped (narrowest wide pane + 1.3x text + long model name without a short name),
+  // the choosers row `r` must shrink so `model_triple_node` receives the constrained width and truncates
+  // instead of running into the send button.
+  new_run()
+  let base = fixture("newchat")
+  let n = @sffixture.new_fix
+  n.crowded = true
+  n.preset = ""
+  n.d_profile = "alex.lin@example.com · Ultra 20x · team"
+  n.effort = "high"
+  let long_name = "Anthropic Claude Opus 5.5 Extended Thinking Preview Very Long Model Name"
+  let src : Source = {
+    ..base,
+    topic_read: fn(name, params) {
+      let tv = (base.topic_read)(name, params)
+      if name != "newChat" {
+        return tv
+      }
+      match tv.value {
+        Some(Object(root)) => {
+          let next_root : Map[String, Json] = Map([])
+          root.each(fn(k, v) { next_root[k] = v })
+          match next_root.get("pick") {
+            Some(Object(pick)) => {
+              let next_pick : Map[String, Json] = Map([])
+              pick.each(fn(k, v) { next_pick[k] = v })
+              next_pick["modelText"] = Json::string(long_name)
+              next_pick["modelShort"] = Json::string("")
+              match next_pick.get("valueOption") {
+                Some(Object(vo)) => {
+                  let next_vo : Map[String, Json] = Map([])
+                  vo.each(fn(k, v) { next_vo[k] = v })
+                  next_vo["name"] = Json::string(long_name)
+                  next_vo["shortName"] = Json::string("")
+                  next_pick["valueOption"] = Json::object(next_vo)
+                }
+                _ => ()
+              }
+              next_root["pick"] = Json::object(next_pick)
+            }
+            _ => ()
+          }
+          { ..tv, value: Some(Json::object(next_root)) }
+        }
+        _ => tv
+      }
+    },
+  }
+  let t = @ui.Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=960.0, h=800.0, platform=3)
+  t.set_font_scale(1.3)
+  open_mode("newchat")
+  t.draw()
+  t.run_for(@ui.move_most_ms)
+  let send = match t.query(Button, label=@sf.t("web-main.composer.send")) {
+    Some(b) => b.rect
+    None => fail("1.3x long model: no send button: \{t.semantics_dump()}")
+  }
+  let attach = match t.query(Button, label="发送文件") {
+    Some(b) => b.rect
+    None => fail("1.3x long model: no attach button: \{t.semantics_dump()}")
+  }
+  let preset = match t.query(Button, label="预设") {
+    Some(b) => b.rect
+    None => fail("1.3x long model: no preset button: \{t.semantics_dump()}")
+  }
+  let model = match t.all(Button).iter().find_first(fn(b) { b.label.contains(long_name) }) {
+    Some(b) => b.rect
+    None => fail("1.3x long model: no model button: \{t.semantics_dump()}")
+  }
+  let send_mid = send.1 + send.3 / 2.0
+  let attach_mid = attach.1 + attach.3 / 2.0
+  let preset_mid = preset.1 + preset.3 / 2.0
+  let model_mid = model.1 + model.3 / 2.0
+  assert_true(
+    (preset_mid - send_mid).abs() < 4.0 &&
+    (model_mid - send_mid).abs() < 4.0 &&
+    (attach_mid - send_mid).abs() < 4.0,
+    msg="1.3x long model: footer wrapped: preset=\{@ui.rect_text(preset)} model=\{@ui.rect_text(model)} attach=\{@ui.rect_text(attach)} send=\{@ui.rect_text(send)}",
+  )
+  assert_true(
+    preset.0 >= attach.0 + attach.2 + 3.5 && model.0 + model.2 <= send.0 - 3.5,
+    msg="1.3x long model: model ran into send button: preset=\{@ui.rect_text(preset)} model=\{@ui.rect_text(model)} attach=\{@ui.rect_text(attach)} send=\{@ui.rect_text(send)}",
+  )
+  let faults = t.audit().filter(fn(f) { !f.contains("edge_node.mbt") })
+  assert_eq(faults, [], msg="1.3x long model: audit faults: \{Repr(faults)}")
+}

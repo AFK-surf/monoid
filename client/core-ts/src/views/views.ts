@@ -72,6 +72,7 @@ import { waysView, type WaysView } from "./ways.ts";
 import { keptWays } from "./ways-stations.ts";
 import { admin, sources as adminSources } from "./admin.ts";
 import { attention, choices, find, models, quotaFor, runnableOn, runtimes, servingIn } from "./models.ts";
+import { sessionSpeedMarkText } from "../choose.ts";
 import * as brief from "./brief.ts";
 import * as xshare from "./xshare.ts";
 import * as memberships from "./memberships.ts";
@@ -1131,6 +1132,8 @@ export type ViewsEnv = {
   /// How a workspace's members' devices reach its stations (views/ways.ts), from `/v1/me`; undefined while no account's
   /// is held.
   ways?: (workspace: string) => WaysView | undefined;
+  /// The signed-in person's own Git commit identity for `workspace` (views/git-identity.ts).
+  gitIdentityOf?: (workspace: string) => { gitName: string; gitEmail: string; outdated: string[]; error: string; seq: number };
   /// Whether a station's topic with no value yet waits on the station for what it shows (station/topics.ts `waits`);
   /// none does where not given.
   waits?: (topic: Topic) => boolean;
@@ -1169,6 +1172,7 @@ export function envOf(core: Inner): ViewsEnv {
     store: core.store,
     data: core.data,
     progressOf: (workspace) => core.progress.shown(workspace),
+    gitIdentityOf: (workspace) => core.gitIdentity.shown(workspace),
     waits: (topic) => core.stationTopics.waits(topic),
     linkDiag: (station) => core.stations.link(station)?.diag ?? null,
     peerDiag: (station) => {
@@ -2512,8 +2516,11 @@ export class Views implements Owner {
         return { ok: near(whole === null ? chat.ok : { messages, outbox: get(chat.ok, "outbox") }, view.path as string, view.at as string | undefined) };
       }
       case "workspaceWays": {
-        const ways = this.#core.ways?.(view.workspace as string);
-        return ways === undefined ? undefined : { ok: ways };
+        const ws = view.workspace as string;
+        const ways = this.#core.ways?.(ws);
+        if (ways === undefined) return undefined;
+        const gitIdentity = this.#core.gitIdentityOf?.(ws);
+        return { ok: gitIdentity ? { ...ways, gitIdentity } : ways };
       }
       case "adminList":
       case "adminItem":
@@ -5714,10 +5721,14 @@ export class Views implements Owner {
     const turns = arr(get(detail, "turns"));
     const lastTurn = get(get(detail, "session"), "lastTurn") ?? turns[turns.length - 1];
     const since = isObject(lastTurn) && (lastTurn.endedAt === undefined || lastTurn.endedAt === null) ? (lastTurn.startedAt ?? null) : null;
+    const fastText = forChat && isObject(session)
+      ? sessionSpeedMarkText(session, account, (id) => this.#core.data.overviewProfile(station, id))
+      : null;
     return {
       status: present.shownStatus(session),
       badge: present.markOf(session),
       session,
+      ...(fastText !== null ? { fastText } : {}),
       connect,
       profile,
       ...(forChat ? {} : { profiles: runnableOn(overview, session, now), choices: choices(overview, session, now) }),

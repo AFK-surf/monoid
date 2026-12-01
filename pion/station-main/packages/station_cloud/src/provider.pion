@@ -133,10 +133,7 @@ pub fn signed_headers(
   let mut i = 0
   while i < prefixes.length() {
     let prefix = prefixes[i]
-    let sig = match sign(prefix) {
-      Ok(s) => s
-      Err(e) => return Err(e)
-    }
+    let sig = sign(prefix)?
     let h = if prefix == "comma" { "stillfail" } else { prefix }
     out.push(("x-" + h + "-station", station))
     out.push(("x-" + h + "-ts", ts_str))

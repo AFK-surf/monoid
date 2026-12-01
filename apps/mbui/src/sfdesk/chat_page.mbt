@@ -342,19 +342,10 @@ fn chat_bar_hand(
       } else {
         None
       }
-      let subchats = if @sfpages.led_subchats(view.opened).length() > 0 {
-        Some((toggle_subchats_pop, @sfpages.opened_summary_tone(view.opened) != ""))
-      } else {
-        None
-      }
       // (the short column, no room in it for their own buttons: the first rows of its "…", a line under them; the
       // user, 2026-11-07: 右上角那两个按钮应该收到右侧边栏)
       let rows = if @sf.native_on() && column_short.get() {
         let firsts : Array[@sf.MenuItem?] = []
-        match subchats {
-          Some((act, _)) => firsts.push(Some(@sf.menu_item_of(@sf.t("web-pages.chat.subchats"), icon="spawned", act)))
-          None => ()
-        }
         match screen {
           Some((act, _)) => firsts.push(Some(@sf.menu_item_of(@sf.t("web-pages.chat.screen"), icon="monitor", act)))
           None => ()
@@ -370,7 +361,7 @@ fn chat_bar_hand(
       } else {
         rows
       }
-      bar_chat(src, r, view.agents, info, rows, more, jobs, screen, subchats, if archivable { Some(archive) } else { None })
+      bar_chat(src, r, view.agents, info, rows, more, jobs, screen, if archivable { Some(archive) } else { None })
       |> ignore
     }
     // (not read yet: the actions of the chat before it kept in the system's bars till its own come)

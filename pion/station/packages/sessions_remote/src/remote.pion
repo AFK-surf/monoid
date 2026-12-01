@@ -1419,14 +1419,7 @@ pub fn RemoteCtx::remote_called_k(
     return
   }
   if method == "relieve" {
-    let now = match sessions_core::num_of(Some(arg_at(args, 0))) { Some(n) => n; None => 0.0 }
-    self.relieve_k(now, fn(ex : effect::Exit[Unit]) -> Unit {
-      match ex {
-        effect::Exit::Succeeded(_) => k(effect::Exit::Succeeded(base_codec::json_null()))
-        effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
-        effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-      }
-    })
+    self.relieve_call_k(args, k)
     return
   }
   if method == "revoke" {

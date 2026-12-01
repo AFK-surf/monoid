@@ -386,10 +386,7 @@ pub fn Drive::place(self : Drive, root : String, path : String, anywhere : Bool)
 }
 
 pub fn Drive::stat(self : Drive, root : String, path : String, anywhere : Bool) -> Result[DriveEntry, DriveError] {
-  let at = match self.place(root, path, anywhere) {
-    Ok(p) => p
-    Err(e) => return Err(e)
-  }
+  let at = self.place(root, path, anywhere)?
   let st = match (self.fs.stat)(at.found) {
     Ok(s) => s
     Err(e) => return Err(map_fs_err(e))
@@ -405,10 +402,7 @@ pub fn Drive::stat(self : Drive, root : String, path : String, anywhere : Bool) 
 }
 
 pub fn Drive::list(self : Drive, root : String, path : String, anywhere : Bool) -> Result[DriveListResult, DriveError] {
-  let at = match self.place(root, path, anywhere) {
-    Ok(p) => p
-    Err(e) => return Err(e)
-  }
+  let at = self.place(root, path, anywhere)?
   let names = match (self.fs.readdir)(at.found) {
     Ok(ns) => ns
     Err(e) => return Err(map_fs_err(e))
@@ -462,10 +456,7 @@ pub fn Drive::read(
   if offset < 0.to_int64() || length < 0 || length > MAX_READ {
     return Err(DriveError::new(DriveCode::InvalidRequest, "invalid offset or length"))
   }
-  let at = match self.place(root, path, anywhere) {
-    Ok(p) => p
-    Err(e) => return Err(e)
-  }
+  let at = self.place(root, path, anywhere)?
   let (slice, total_size, mtime_ms) = match (self.fs.read_range)(at.found, offset, length) {
     Ok(r) => r
     Err(e) => return Err(map_fs_err(e))
@@ -475,10 +466,7 @@ pub fn Drive::read(
 }
 
 pub fn Drive::mkdir(self : Drive, root : String, path : String, anywhere : Bool) -> Result[DriveEntry, DriveError] {
-  let at = match self.place(root, path, anywhere) {
-    Ok(p) => p
-    Err(e) => return Err(e)
-  }
+  let at = self.place(root, path, anywhere)?
   if at.parts.length() == 0 {
     return Err(DriveError::new(DriveCode::Exists, "the root is there"))
   }
@@ -498,14 +486,8 @@ pub fn Drive::rename(
   to_path : String,
   anywhere : Bool,
 ) -> Result[DriveEntry, DriveError] {
-  let a = match self.place(root, from_path, anywhere) {
-    Ok(p) => p
-    Err(e) => return Err(e)
-  }
-  let b = match self.place(root, to_path, anywhere) {
-    Ok(p) => p
-    Err(e) => return Err(e)
-  }
+  let a = self.place(root, from_path, anywhere)?
+  let b = self.place(root, to_path, anywhere)?
   if a.parts.length() == 0 || b.parts.length() == 0 {
     return Err(DriveError::new(DriveCode::InvalidRequest, "the root itself is not renamed"))
   }
@@ -552,10 +534,7 @@ pub fn Drive::upload(
   if offset < 0.to_int64() || total < 0.to_int64() || (offset + body.length().to_int64()) > total {
     return Err(DriveError::new(DriveCode::InvalidRequest, "invalid offset or total"))
   }
-  let at = match self.place(root, path, anywhere) {
-    Ok(p) => p
-    Err(e) => return Err(e)
-  }
+  let at = self.place(root, path, anywhere)?
   if at.parts.length() == 0 {
     return Err(DriveError::new(DriveCode::InvalidRequest, "a file needs a name"))
   }
@@ -575,10 +554,7 @@ pub fn Drive::upload(
   let is_first = offset == 0.to_int64()
   let final_chunk = (offset + body.length().to_int64()) == total
   if is_first {
-    match check_taken() {
-      Ok(_) => ()
-      Err(e) => return Err(e)
-    }
+    let _ = check_taken()?
     match (self.fs.readdir)(folder) {
       Ok(names) => {
         for i in 0..<names.length() {
@@ -641,10 +617,7 @@ pub fn Drive::remove(
   permanent : Bool,
   now : Int64,
 ) -> Result[Unit, DriveError] {
-  let at = match self.place(root, path, anywhere) {
-    Ok(p) => p
-    Err(e) => return Err(e)
-  }
+  let at = self.place(root, path, anywhere)?
   if at.parts.length() == 0 {
     return Err(DriveError::new(DriveCode::InvalidRequest, "the root itself is not removed"))
   }
@@ -744,10 +717,7 @@ pub fn move_to_trash(
     TrashKind::None => Ok(None)
     TrashKind::Finder => {
       let trash = home + "/.Trash"
-      match (fs.mkdir_p)(trash) {
-        Ok(_) => ()
-        Err(e) => return Err(e)
-      }
+      let _ = (fs.mkdir_p)(trash)?
       let name = nodepath::basename("/", entry)
       let mut n = 1
       while n < 10000 {
@@ -771,14 +741,8 @@ pub fn move_to_trash(
       let trash = home + "/.local/share/Trash"
       let files_dir = trash + "/files"
       let info_dir = trash + "/info"
-      match (fs.mkdir_p)(files_dir) {
-        Ok(_) => ()
-        Err(e) => return Err(e)
-      }
-      match (fs.mkdir_p)(info_dir) {
-        Ok(_) => ()
-        Err(e) => return Err(e)
-      }
+      let _ = (fs.mkdir_p)(files_dir)?
+      let _ = (fs.mkdir_p)(info_dir)?
       let name = nodepath::basename("/", entry)
       let mut n = 1
       while n < 10000 {
@@ -795,10 +759,7 @@ pub fn move_to_trash(
           Err(_) => true
         }
         if !occupied {
-          match fs.write_text(info_path, format_trashinfo(entry, now_ms), 384) {
-            Ok(_) => ()
-            Err(e) => return Err(e)
-          }
+          let _ = fs.write_text(info_path, format_trashinfo(entry, now_ms), 384)?
           match (fs.rename)(entry, dest) {
             Ok(_) => return Ok(Some(dest))
             Err(e) => return Err(e)

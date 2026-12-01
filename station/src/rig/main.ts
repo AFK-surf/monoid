@@ -13,7 +13,7 @@ import { Clock, Effect, Layer, Option, Stream, SubscriptionRef } from "effect";
 import { Jobs, notifyEndpoint, screenEndpoint } from "../jobs/jobs.ts";
 import { measure } from "../jobs/load.ts";
 import { liveMemory } from "../jobs/memory.ts";
-import { Remote, followRoster } from "../jobs/remote.ts";
+import { MIRROR_LOW_RECENT_MS, Remote, followRoster } from "../jobs/remote.ts";
 import { accept } from "../mesh/accept.ts";
 import { lanAddrs } from "../mesh/lan.ts";
 import { applyNetwork, keptRunning } from "../mesh/mesh.ts";
@@ -23,7 +23,7 @@ import { DeviceRefused, PEER_HTTP_ALPN, rigAllowed, serveHttp } from "../mesh/pe
 import { fileRecoverStore, keepRelays, wantedRelays } from "../mesh/relays.ts";
 import { congestionOf } from "../mesh/settings.ts";
 import { Fibers } from "../ops/fibers.ts";
-import { DISK_EVERY_MS, diskEvery, diskSoft, diskTier } from "../ops/disk.ts";
+import { DISK_EVERY_MS, diskEvery, diskLow, diskSoft, diskTier } from "../ops/disk.ts";
 import { Upkeep, diskOf } from "../ops/storage.ts";
 import { sweepRunners } from "../agents/runner.ts";
 import { mcpPortFile, ownData, portsToTry, rememberedMcpPort } from "../ops/files.ts";
@@ -162,6 +162,9 @@ export const RigLive = (control: Control) =>
           tier = diskTier(disk.free, disk.total);
           if (tier !== "ok") {
             await upkeep.renewables(time.now(), tier);
+            if (tier === "low") {
+              await remote.relieve(time.now(), diskLow(disk.total), { recentMs: MIRROR_LOW_RECENT_MS, evictRooms: true });
+            }
             await remote.relieve(time.now(), diskSoft(disk.total));
           }
         } catch (error) {

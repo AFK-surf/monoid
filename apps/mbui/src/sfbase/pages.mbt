@@ -1822,6 +1822,7 @@ pub fn reset() -> Unit {
   windows_open.clear()
   windows_here_show.clear()
   windows_here_owner.clear()
+  windows_here_version.set(0)
   startup_window_owner.val = None
   windows_here_opening_owner.val = None
   tab_windows.clear()

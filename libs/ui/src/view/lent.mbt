@@ -136,14 +136,21 @@ fn lent_remove_view(idx : LentIndex, target : View) -> (Int, Int) {
   if i != last {
     idx.views[i] = idx.views.unsafe_get(last)
   }
-  idx.views.unsafe_pop() |> ignore
   if last == 0 {
+    idx.views.unsafe_pop() |> ignore
     idx.views.shrink_to_fit()
     idx.idx_keys = []
     idx.idx_vals = []
     idx.idx_dirty = false
   } else {
-    idx.views.release_unused(placeholder=target.tree.none())
+    // O(1) slot release: overwrite the popped slot with live element 0; only sweep the unused tail when index 0 itself
+    // was replaced so no removed View or Tree reference is ever retained while avoiding O(N^2) bulk teardowns.
+    let live0 = idx.views.unsafe_get(0)
+    idx.views[last] = live0
+    idx.views.unsafe_pop() |> ignore
+    if i == 0 {
+      idx.views.release_unused(placeholder=live0)
+    }
     idx.idx_dirty = true
   }
   (i, last)
@@ -271,12 +278,18 @@ pub fn[T] View::lends(self : View, key : Lent[T], value : T) -> View {
       if i != last {
         key.values[i] = key.values.unsafe_get(last)
       }
-      key.values.unsafe_pop() |> ignore
       if last == 0 {
+        key.values.unsafe_pop() |> ignore
         key.values.shrink_to_fit()
       } else {
-        // Release the disposed slot immediately without retaining any dead reference (element 0 is live).
-        key.values.release_unused(placeholder=key.values.unsafe_get(0))
+        // O(1) slot release matching `lent_remove_view`: overwrite popped slot with live element 0; only sweep the
+        // unused tail when index 0 itself was replaced.
+        let live0 = key.values.unsafe_get(0)
+        key.values[last] = live0
+        key.values.unsafe_pop() |> ignore
+        if i == 0 {
+          key.values.release_unused(placeholder=live0)
+        }
       }
     }
   })

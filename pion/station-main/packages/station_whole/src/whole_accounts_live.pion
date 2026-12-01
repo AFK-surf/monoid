@@ -1258,10 +1258,7 @@ pub fn save_profile_quota_sql(
   quota : base_codec::Json,
   now_ms : Int64,
 ) -> Result[Unit, String] {
-  let st = match store.require_open() {
-    Ok(s) => s
-    Err(e) => return Err(e)
-  }
+  let st = store.require_open()?
   match ensure_profile_quota_hours_table(store) {
     Ok(_) => ()
     Err(e) => return Err("profile_quota_hours table init failed: " + e)
@@ -1271,17 +1268,14 @@ pub fn save_profile_quota_sql(
   let hour = now_ms / ACCOUNTS_HOUR_MS
   let cutoff = hour - ACCOUNTS_PACE_HOURS.to_int64()
   match st.db.tx(fn(tx : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-    match tx.run(
+    let _ = tx.run(
       "INSERT INTO profile_status (profile, quota_json, quota_at) VALUES (?1, ?2, ?3) " +
       "ON CONFLICT(profile) DO UPDATE SET quota_json = excluded.quota_json, quota_at = excluded.quota_at",
       [base_codec::json_str(profile_id), base_codec::json_str(q_str), base_codec::json_int64(now_ms)],
-    ) {
-      Ok(_) => ()
-      Err(e) => return Err(e)
-    }
+    )?
     if hour_wins.length() > 0 {
       let wins_str = base_codec::json_stringify(base_codec::json_arr(hour_wins))
-      match tx.run(
+      let _ = tx.run(
         "INSERT INTO profile_quota_hours (profile, hour, windows_json, at) VALUES (?1, ?2, ?3, ?4) " +
         "ON CONFLICT(profile, hour) DO UPDATE SET windows_json = excluded.windows_json, at = excluded.at",
         [
@@ -1290,17 +1284,11 @@ pub fn save_profile_quota_sql(
           base_codec::json_str(wins_str),
           base_codec::json_int64(now_ms),
         ],
-      ) {
-        Ok(_) => ()
-        Err(e) => return Err(e)
-      }
-      match tx.run(
+      )?
+      let _ = tx.run(
         "DELETE FROM profile_quota_hours WHERE profile = ?1 AND hour < ?2",
         [base_codec::json_str(profile_id), base_codec::json_int64(cutoff)],
-      ) {
-        Ok(_) => ()
-        Err(e) => return Err(e)
-      }
+      )?
     }
     Ok(())
   }) {
@@ -1827,10 +1815,7 @@ fn read_pace_rows_sql(
     Err(_) => (qout, sout, qspeed)
     Ok(st) => {
       let _ = ensure_profile_quota_hours_table(store)
-      let qres = match readops_core::read_quota_hour_tuples(st.db, from_hour) {
-        Ok(rows) => rows
-        Err(_) => qout
-      }
+      let qres = readops_core::read_quota_hour_tuples(st.db, from_hour).unwrap_or(qout)
       // Read spend & speed strictly from indexed `usage_scope_totals × usage_15m` (never full-scan raw `usage`!).
       let has_15m = match st.db.first(
         "SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = 'usage_15m' LIMIT 1",
