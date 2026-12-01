@@ -1558,6 +1558,10 @@ fn ScreenSess::take(self : ScreenSess, value : Json, bytes : Bytes?) -> Unit {
     Some(Object(_) as c) => {
       let kind = text(Some(c), "codec")
       if kind != "" {
+        // (a config begins a stream's frames, whose timestamps may start over: a stream opened again for another 画质
+        // is a Windows desktop's process anew, timed from its own start; none of them is to go unacknowledged for being
+        // older than the last of the stream before, screen_ack)
+        self.acked = -1.0
         let w = number(Some(c), "width").to_int()
         let h = number(Some(c), "height").to_int()
         // a part's frames to the part's decoder, the whole's to the whole's (whose size the stage is laid out by)

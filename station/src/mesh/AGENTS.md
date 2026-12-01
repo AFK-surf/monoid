@@ -28,6 +28,7 @@
 ## Screen frames as datagrams
 
 - A view's video and audio frames go as QUIC datagrams with Reed-Solomon parity where the client offers a token (`datagrams`) and the stream can send them (`Stream.mediaDatagrams`, asked before the reply's head; the reply says `x-screen-dgram`). The sending and receiving engine is `client/shell/src/screen_dgram.rs`, shared by the shell and `station/native/mesh`. A wrapper of a member's stream (`serve.ts` `counted`) must pass `mediaDatagrams` on, or every view silently stays on the stream.
+- Acknowledgements may never come (a `KIND_ACK` datagram lost, a client dropping one), and a view's frame timestamps start over with each stillfail-screen process (a stream opened again). Never let a view's pace wait on acknowledgements without a deadline (`screens.ts` `#pump`, `ackLostMs`), and never drop a client's acknowledgement for being older than one of an earlier stream (`apps/mbui/src/sfpages/screen.mbt` `screen_ack`).
 
 ## Pre-registered device keys (first-time personal vault TOFU)
 
