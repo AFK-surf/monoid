@@ -83,15 +83,19 @@ test("a workspace not in security mode: its vault's lock is its members' own, of
   assert.equal(after.devices.get(bob.base.hex)?.sub, "bob");
 });
 
-test("of a person's two logs, the one their vault is signed by is theirs, then the one their box certificate checks against; nothing telling them apart, both: a log brought later takes neither by itself", () => {
+test("of a person's two logs, the one their vault is signed by is theirs, then the one their box certificate checks against; nothing telling them apart, only devices on both: a log brought later takes neither by itself", () => {
   const first = person("alice", 1000);
   const later = { ...person("alice", 2000) };
   const s = sources([first, later], { alice: "alice@x.com" });
   const devicesOf = (l: ReturnType<typeof personalVaultLock>) => [...l.devices.keys()];
-  // Neither said by anything of the vault's: both theirs until a signed word says which, never the newer by a time
-  // its signer wrote; GET /vault/boxes gives the smallest genesis.
-  assert.deepEqual(new Set(devicesOf(personalVaultLock({}, WS, s))), new Set([first.base.hex, later.base.hex]));
+  // Neither said by anything of the vault's: neither theirs until a signed word says which, never the newer by a time
+  // its signer wrote, so only a device on both is let in (none here); GET /vault/boxes gives both, smallest genesis
+  // first, for the core to let in the same.
+  assert.deepEqual(devicesOf(personalVaultLock({}, WS, s)), []);
   assert.equal(personalVaultLock({}, WS, s).persons.get("alice"), [first.genesis, later.genesis].sort()[0]);
+  assert.deepEqual(personalVaultChains(WS, s).alice, [first, later].sort((a, b) => (a.genesis < b.genesis ? -1 : 1)).map((p) => p.chain));
+  // Certificates of each log's device: neither narrows by the time its signer wrote, both stay.
+  assert.deepEqual(devicesOf(personalVaultLock({}, WS, s, held([], [first.cert(5000), later.cert(1000)]))), []);
   // Their box certificate, signed by the first log's device.
   assert.deepEqual(devicesOf(personalVaultLock({}, WS, s, held([], [first.cert()]))), [first.base.hex]);
   // Their vault, signed by the first log's device's signer, over a certificate of the later one's.
@@ -809,9 +813,10 @@ test("non-security mode allows an owner/member's untrusted app device to deny pe
 
 // Issue #9639: the device whose signer signed the vault is on two logs of its person's (it joined the second, its entry
 // there signed by the phone that began it). Which log is theirs does not follow the order the station keeps them in:
-// of the logs the vault's signer is on, their newest box certificate that checks against only one of them decides,
-// and nothing telling them apart, both logs' devices (never the newer by a time its signer wrote).
-test("a vault's signer on two of its person's logs: the log chosen by box certificates, or both, whichever order they are kept in", () => {
+// of the logs the vault's signer is on, certificates checking against different ones tell them apart by nothing
+// (never by a time their signer wrote): until a signed word says which the desktop moved to, only it, on both, is let
+// in, the phone on its log alone refused.
+test("a vault's signer on two of its person's logs: only the device on both let in, whatever the certificates and whichever order they are kept in", () => {
   const desk = person("alice", 1000);
   const phone = person("alice", 1500);
   // (the desktop put on the phone's log by the phone)
@@ -824,11 +829,11 @@ test("a vault's signer on two of its person's logs: the log chosen by box certif
   const genesisOf = (l: ReturnType<typeof personalVaultLock>) => l.persons.get("alice");
   for (const order of [[desk, both], [both, desk]]) {
     const s = sources(order, { alice: "alice@x.com" });
-    // (the desktop's newest certificate checks against both; the phone's, against its own log alone)
-    assert.equal(genesisOf(personalVaultLock({}, WS, s, held([vault], [desk.cert(3000), phone.cert(2500)]))), phone.genesis);
-    // (only the desktop's, which checks against both: both logs' devices let in, the smallest genesis said)
-    const both2 = personalVaultLock({}, WS, s, held([vault], [desk.cert(3000)]));
-    assert.equal(genesisOf(both2), [desk.genesis, phone.genesis].sort()[0]);
-    assert.ok(both2.devices.has(desk.base.hex) && both2.devices.has(phone.base.hex));
+    for (const certs of [[desk.cert(3000), phone.cert(2500)], [desk.cert(1000), phone.cert(2500)], [desk.cert(3000)]]) {
+      const l = personalVaultLock({}, WS, s, held([vault], certs));
+      assert.equal(genesisOf(l), [desk.genesis, phone.genesis].sort()[0]);
+      assert.deepEqual([...l.devices.keys()], [desk.base.hex]);
+      assert.deepEqual(l.signKeys.get(desk.base.hex), [desk.signer.id]);
+    }
   }
 });

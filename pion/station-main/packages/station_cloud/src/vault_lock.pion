@@ -104,10 +104,8 @@ fn bare_lock_state(
 ) -> lock::LockState {
   let signed : form::OrderedMap[Bool] = form::OrderedMap::new()
   let ds = devices.values()
-  let mut i = 0
-  while i < ds.length() {
+  for i in 0..<ds.length() {
     signed.set(ds[i].sub, true)
-    i = i + 1
   }
   lock::LockState::{
     ws: ws,
@@ -135,72 +133,60 @@ fn lock_of_one(ws : String, sub : String, f : FoldedPerson) -> lock::LockState {
   members.set(sub, lock::Member::{ sub: sub, email: "", role: "member" })
   let devices : form::OrderedMap[lock::Device] = form::OrderedMap::new()
   let sign_keys : form::OrderedMap[Array[String]] = form::OrderedMap::new()
-  let mut i = 0
-  while i < f.devices.length() {
-    let d = f.devices[i]
-    let sign_key = match d.sign_key {
-      Some(k) => Some(k)
-      None => match devices.get(d.id) {
-        Some(existing) => existing.sign_key
-        None => None
-      }
-    }
-    devices.set(d.id, lock::Device::{
-      id: d.id,
-      sub: sub,
-      kind: "app",
-      label: d.label,
-      sign_key: sign_key,
-      endpoints: None,
-      exp: None,
-      by: None,
-      own: true,
-    })
-    let merged = match sign_keys.get(d.id) {
-      Some(prev) => merge_unique_strings(prev, d.sign_keys)
-      None => d.sign_keys
-    }
-    sign_keys.set(d.id, merged)
-    i = i + 1
-  }
+  put_person_devices(devices, sign_keys, sub, f.devices)
   let persons : form::OrderedMap[String] = form::OrderedMap::new()
   persons.set(sub, f.genesis)
   bare_lock_state(ws, members, devices, sign_keys, persons)
 }
 
-fn device_has_key(d : lock::PersonDevice, key : String) -> Bool {
-  match d.sign_key {
-    Some(sk) => if sk == key { return true }
-    None => ()
-  }
-  let mut i = 0
-  while i < d.sign_keys.length() {
-    if d.sign_keys[i] == key {
-      return true
+/// A person's devices put in a lock's: one already there of theirs keeps the keys it had too.
+fn put_person_devices(
+  devices : form::OrderedMap[lock::Device],
+  sign_keys : form::OrderedMap[Array[String]],
+  sub : String,
+  ds : Array[lock::PersonDevice],
+) -> Unit {
+  for di in 0..<ds.length() {
+    let d = ds[di]
+    let had = match devices.get(d.id) {
+      Some(existing) => if existing.sub == sub { Some(existing) } else { None }
+      None => None
     }
-    i = i + 1
+    let sign_key = match (d.sign_key, had) {
+      (Some(k), _) => Some(k)
+      (None, Some(existing)) => existing.sign_key
+      (None, None) => None
+    }
+    devices.set(d.id, lock::Device::{ id: d.id, sub, kind: "app", label: d.label, sign_key, endpoints: None, exp: None, by: None, own: true })
+    sign_keys.set(d.id, match (had, sign_keys.get(d.id)) {
+      (Some(_), Some(prev)) => merge_unique_strings(prev, d.sign_keys)
+      _ => d.sign_keys
+    })
   }
-  false
+}
+
+/// Every signing key a device of a person's log says.
+fn device_keys(d : lock::PersonDevice) -> Array[String] {
+  match d.sign_key {
+    Some(k) => merge_unique_strings(d.sign_keys, [k])
+    None => d.sign_keys
+  }
 }
 
 fn log_has_key(f : FoldedPerson, key : String) -> Bool {
-  let mut i = 0
-  while i < f.devices.length() {
-    if device_has_key(f.devices[i], key) {
+  for i in 0..<f.devices.length() {
+    if common_strings(device_keys(f.devices[i]), [key]).length() > 0 {
       return true
     }
-    i = i + 1
   }
   false
 }
 
 fn log_has_device(f : FoldedPerson, dev_id : String) -> Bool {
-  let mut i = 0
-  while i < f.devices.length() {
+  for i in 0..<f.devices.length() {
     if f.devices[i].id == dev_id {
       return true
     }
-    i = i + 1
   }
   false
 }
@@ -213,9 +199,9 @@ fn choose_person_log(
   boxes : Array[BoxCertSummary],
   cert_ok : (lock::LockState, BoxCertSummary) -> Bool,
 ) -> Array[FoldedPerson] {
-  // Never by the order the logs or vaults are kept in, nor by a time a signer wrote (issue #9639): those an own vault's
-  // signer is on (one device may be on several), the ones their box certificates check against, newest first, each
-  // narrowing while it leaves one or more; several left are all theirs, the smallest genesis hash first
+  // Never by the order the logs or vaults are kept in, nor by a time a signer wrote (issue #9639): those any own
+  // vault's signer is on (one device may be on several), of them those any box certificate checks against (where some
+  // do); several left, only the devices on all are let in (`shared_devices`), the smallest genesis hash first
   // (station/src/cloud/vault-lock.ts `chosen`).
   let signed : Array[FoldedPerson] = []
   for li in 0..<logs.length() {
@@ -228,33 +214,18 @@ fn choose_person_log(
       signed.push(logs[li])
     }
   }
-  let mut pool = if signed.length() > 0 { signed } else { logs }
-  // (newest first: insertion sort by `at` descending)
-  let certs : Array[BoxCertSummary] = []
-  for bi in 0..<boxes.length() {
-    certs.push(boxes[bi])
-    let mut j = certs.length() - 1
-    while j > 0 && certs[j - 1].at < certs[j].at {
-      let t = certs[j - 1]
-      certs[j - 1] = certs[j]
-      certs[j] = t
-      j = j - 1
+  let pool = if signed.length() > 0 { signed } else { logs }
+  let certed : Array[FoldedPerson] = []
+  for li in 0..<pool.length() {
+    let mut hit = false
+    for ci in 0..<boxes.length() {
+      hit = hit || (log_has_device(pool[li], boxes[ci].device) && cert_ok(lock_of_one(ws, sub, pool[li]), boxes[ci]))
+    }
+    if hit {
+      certed.push(pool[li])
     }
   }
-  for ci in 0..<certs.length() {
-    if pool.length() == 1 {
-      break
-    }
-    let by : Array[FoldedPerson] = []
-    for li in 0..<pool.length() {
-      if log_has_device(pool[li], certs[ci].device) && cert_ok(lock_of_one(ws, sub, pool[li]), certs[ci]) {
-        by.push(pool[li])
-      }
-    }
-    if by.length() > 0 {
-      pool = by
-    }
-  }
+  let pool = if certed.length() > 0 { certed } else { pool }
   // (smallest genesis first: insertion sort)
   let out : Array[FoldedPerson] = []
   for k in 0..<pool.length() {
@@ -319,21 +290,57 @@ fn normalize_role(r : Option[String]) -> String {
 fn merge_unique_strings(prev : Array[String], next : Array[String]) -> Array[String] {
   let out : Array[String] = []
   let seen : Map[String, Bool] = Map::new()
-  let mut i = 0
-  while i < prev.length() {
-    if !seen.contains(prev[i]) {
-      seen.set(prev[i], true)
-      out.push(prev[i])
+  for i in 0..<(prev.length() + next.length()) {
+    let x = if i < prev.length() { prev[i] } else { next[i - prev.length()] }
+    if !seen.contains(x) {
+      seen.set(x, true)
+      out.push(x)
     }
-    i = i + 1
   }
-  let mut j = 0
-  while j < next.length() {
-    if !seen.contains(next[j]) {
-      seen.set(next[j], true)
-      out.push(next[j])
+  out
+}
+
+/// The devices let in of a person's logs left (`choose_person_log`): one log's all; of several, those on every one with
+/// the signing keys every one says for them (`vault-lock.ts` `shared`).
+fn shared_devices(fs : Array[FoldedPerson]) -> Array[lock::PersonDevice] {
+  if fs.length() == 1 {
+    return fs[0].devices
+  }
+  let out : Array[lock::PersonDevice] = []
+  for di in 0..<fs[0].devices.length() {
+    let d = fs[0].devices[di]
+    let mut keys = device_keys(d)
+    for fi in 1..<fs.length() {
+      let mut theirs : Array[String] = []
+      for oi in 0..<fs[fi].devices.length() {
+        if fs[fi].devices[oi].id == d.id {
+          theirs = device_keys(fs[fi].devices[oi])
+        }
+      }
+      keys = common_strings(keys, theirs)
     }
-    j = j + 1
+    if keys.length() > 0 {
+      let sign_key = match d.sign_key {
+        Some(k) => if common_strings([k], keys).length() > 0 { Some(k) } else { None }
+        None => None
+      }
+      out.push(lock::PersonDevice::{ key: d.key, id: d.id, label: d.label, sign_key, sign_keys: common_strings(d.sign_keys, keys) })
+    }
+  }
+  out
+}
+
+/// Those of `xs` that `ys` holds too, in `xs`'s order.
+fn common_strings(xs : Array[String], ys : Array[String]) -> Array[String] {
+  let out : Array[String] = []
+  for i in 0..<xs.length() {
+    let mut hit = false
+    for j in 0..<ys.length() {
+      hit = hit || xs[i] == ys[j]
+    }
+    if hit {
+      out.push(xs[i])
+    }
   }
   out
 }
@@ -364,10 +371,8 @@ pub fn personal_vault_lock(
     let v = sources.vaults[vi]
     if !v.deleted {
       ensure_member(v.owner)
-      let mut mi = 0
-      while mi < v.members.length() {
+      for mi in 0..<v.members.length() {
         ensure_member(v.members[mi])
-        mi = mi + 1
       }
     }
   }
@@ -379,53 +384,7 @@ pub fn personal_vault_lock(
     let (sub, fs) = p_entries[pi]
     ensure_member(sub)
     persons.set(sub, fs[0].genesis)
-    // (every log left of theirs: `choose_person_log`)
-    let all : Array[lock::PersonDevice] = []
-    for fi in 0..<fs.length() {
-      for k in 0..<fs[fi].devices.length() {
-        all.push(fs[fi].devices[k])
-      }
-    }
-    let mut di = 0
-    while di < all.length() {
-      let d = all[di]
-      let same_sub = match devices.get(d.id) {
-        Some(existing) => existing.sub == sub
-        None => false
-      }
-      let sign_key = match d.sign_key {
-        Some(k) => Some(k)
-        None => if same_sub {
-          match devices.get(d.id) {
-            Some(existing) => existing.sign_key
-            None => None
-          }
-        } else {
-          None
-        }
-      }
-      devices.set(d.id, lock::Device::{
-        id: d.id,
-        sub: sub,
-        kind: "app",
-        label: d.label,
-        sign_key: sign_key,
-        endpoints: None,
-        exp: None,
-        by: None,
-        own: true,
-      })
-      let merged = if same_sub {
-        match sign_keys.get(d.id) {
-          Some(prev) => merge_unique_strings(prev, d.sign_keys)
-          None => d.sign_keys
-        }
-      } else {
-        d.sign_keys
-      }
-      sign_keys.set(d.id, merged)
-      di = di + 1
-    }
+    put_person_devices(devices, sign_keys, sub, shared_devices(fs))
   }
   bare_lock_state(ws, members, devices, sign_keys, persons)
 }
@@ -440,8 +399,13 @@ pub fn personal_vault_chains(
   let out : Map[String, Array[form::Json]] = Map::new()
   let entries = picked.entries()
   for i in 0..<entries.length() {
+    // (several left: all of them, as a list of chains, `vault-lock.ts` `personalVaultChains`)
     let (sub, fs) = entries[i]
-    out.set(sub, fs[0].chain)
+    let all : Array[form::Json] = []
+    for fi in 0..<fs.length() {
+      all.push(form::Json::Arr(fs[fi].chain))
+    }
+    out.set(sub, if fs.length() == 1 { fs[0].chain } else { all })
   }
   out
 }

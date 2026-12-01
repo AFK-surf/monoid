@@ -1,15 +1,15 @@
-// Of a teammate's two personal chains of other geneses (outside security mode, GET /vault/boxes of several stations),
-// which the core goes by (src/views/vault.ts `mergeMemberChain`): the same rule as the station's (station/src/cloud/
-// vault-lock.ts `chosen`): the one an own vault's signer is on, any vault and never the first by order; then a box
-// certificate; else the smaller genesis hash, never a time its signer wrote, and the same whichever came first.
+// Of a teammate's personal chains of other geneses (outside security mode, GET /vault/boxes of several stations),
+// which the core goes by (src/views/vault.ts `mergeMemberChains`): the same rule as the station's (station/src/cloud/
+// vault-lock.ts `chosen`): those any own vault's signer is on, then those a box certificate checks against, never a
+// time a signer wrote nor the order they came in; several left, all kept and only the devices on every one let in.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Effect } from "effect";
 import { type Entry, entryHash } from "../src/lock.ts";
-import { PersonalLock } from "../src/personal-lock.ts";
+import { PersonalLock, checkChain } from "../src/personal-lock.ts";
 import { Runner } from "../src/runtime.ts";
 import { FakeHost } from "../src/testing.ts";
-import { mergeMemberChain } from "../src/views/vault.ts";
+import { chainsOf, mergeMemberChains, sharedDevices } from "../src/views/vault.ts";
 
 const SUB = "s1";
 
@@ -33,7 +33,7 @@ function device(fill: number) {
   return { lock, runner, id, sign };
 }
 
-test("a teammate's two geneses: by an own vault's signer when it is on one alone; on both, the smaller genesis, whichever came first", async () => {
+test("a teammate's two geneses: by an own vault's signer on one alone; else both kept, whichever came first, and only the device on both let in", async () => {
   const desk = device(0x31), phone = device(0x41);
   await desk.runner.run(desk.lock.refresh(SUB));
   await desk.runner.run(desk.lock.begin(SUB, "why"));
@@ -43,15 +43,23 @@ test("a teammate's two geneses: by an own vault's signer when it is on one alone
   const a = desk.lock.pinnedOf(SUB) as Entry[];
   const b = await phone.runner.run(phone.lock.addDevice(SUB, { key: deskKey, id: desk.id, label: "desk", sign_key: desk.sign }, "why"));
   const vault = (key: string) => ({ v1: { owner: SUB, deleted: false, sig: { key } } }) as never;
-  const root = (c: Entry[] | null) => (c === null ? null : entryHash(c[0]!));
-  const smaller = [entryHash(a[0]!), entryHash(b[0]!)].sort()[0];
+  const roots = (cs: Entry[][] | null) => (cs ?? []).map((c) => entryHash(c[0]!));
+  const both = [entryHash(a[0]!), entryHash(b[0]!)].sort();
+  const let_in = (cs: Entry[][] | null) => sharedDevices((cs ?? []).map((c) => [...checkChain(c, SUB)!.devices.values()])).map((d) => d.id);
   for (const [x, y] of [[a, b], [b, a]] as const) {
-    // (signed by the phone's signer, on B alone)
-    assert.equal(root(mergeMemberChain(x, y, SUB, "ws", vault(phone.sign), [])), entryHash(b[0]!));
-    // (signed by the desktop's, on both: nothing tells them apart but the genesis)
-    assert.equal(root(mergeMemberChain(x, y, SUB, "ws", vault(desk.sign), [])), smaller);
-    // (no vault at all: the same)
-    assert.equal(root(mergeMemberChain(x, y, SUB, "ws", {}, [])), smaller);
+    // (signed by the phone's signer, on B alone: B, its devices)
+    const signedB = mergeMemberChains([x], [y], SUB, "ws", vault(phone.sign), []);
+    assert.deepEqual(roots(signedB), [entryHash(b[0]!)]);
+    assert.deepEqual(new Set(let_in(signedB)), new Set([desk.id, phone.id]));
+    // (signed by the desktop's, on both, or no vault at all: nothing signed tells them apart, both kept, the smaller
+    // genesis first, and only the desktop, on both, let in; the phone, on B alone, not)
+    for (const vaults of [vault(desk.sign), {}]) {
+      const kept = mergeMemberChains([x], [y], SUB, "ws", vaults, []);
+      assert.deepEqual(roots(kept), both);
+      assert.deepEqual(let_in(kept), [desk.id]);
+      // (as GET /vault/boxes says several: a list of chains)
+      assert.deepEqual(roots(mergeMemberChains([], chainsOf([x, y]), SUB, "ws", vaults, [])), both);
+    }
   }
   desk.runner.shutdown();
   phone.runner.shutdown();

@@ -1013,7 +1013,7 @@ function drop(y: Trying): void {
 /// the devices that may approve it in them: its person's own that sign, and the owners' and admins' while the person
 /// has none that signs (their first; as the checked lock says, where it checks out: views/pair.ts `placesFor`).
 /// `approvers`: those of each workspace.
-function waitingIn(inner: Inner, base: string): { workspaces: string[]; approvers: Map<string, string[]>; needsApp: string[] } {
+export function waitingIn(inner: Inner, base: string): { workspaces: string[]; approvers: Map<string, string[]>; needsApp: string[] } {
   const workspaces: string[] = [];
   const needsApp: string[] = [];
   const approvers = new Map<string, string[]>();
@@ -1062,7 +1062,11 @@ function waitingIn(inner: Inner, base: string): { workspaces: string[]; approver
       // own devices approve it, `carriedUnbound`)
       const first = inner.host.appKeys === true && (!known.members.has(sub) || (force.said === "on" && known.persons.get(sub) !== personal.root(sub))) && !carriedUnbound(inner, ws, sub);
       const here = [...known.devices.values()].filter((d) => d.id !== base && d.kind === "app" && typeof d.sign_key === "string" && (d.sub === sub || (first && ["owner", "admin"].includes(known.members.get(d.sub)?.role ?? ""))));
-      const ids = new Set([...here.map((d) => d.id as string), ...(inner.host.appKeys === true ? [] : personal.approvers(sub).map((d) => d.id))]);
+      // (a web page's own person's devices too, those of the lock it heard; never where they are several geneses' with
+      // none pinned, the stations' word alone, `approversUnverified`: a web page has no key to ask them with the
+      // confirmation, and the workspace's credential would go to them before any code)
+      const theirs = inner.host.appKeys === true || personal.approversUnverified?.(sub) === true ? [] : personal.approvers(sub).map((d) => d.id);
+      const ids = new Set([...here.map((d) => d.id as string), ...theirs]);
       ids.delete(base);
       approvers.set(ws, [...ids]);
       continue;

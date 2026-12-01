@@ -1294,10 +1294,10 @@ test "安全: tooOld unprotected station shows tooOld warning without offering �
 /// 等待批准页 dialling devices of several geneses its person's stations keep, none pinned (the core's
 /// `pair.approversUnverifiedText`): their names said to be the stations' word alone while it looks and while a code
 /// shows, as the personal code step says it; nothing said where the core says nothing.
-test "等待批准页: devices named by the stations alone are said unverified while finding and on the code step" {
+test "等待批准页: devices named by the stations alone are said unverified while finding, on the code step and once none answered" {
   let words = "这些设备名称来自 station，尚未核实：只输入你面前那台设备上显示的安全码"
   for (w, platform) in page_cases {
-    for state in ["finding", "code", "plain"] {
+    for state in ["finding", "code", "none", "plain"] {
       let t = setting_tester(Security, w, platform~, mode="lock-upgrade", over=fn(base) {
         {
           ..base,

@@ -21,7 +21,7 @@ import { added, enrolled, held, inForceOf, lockView, offOwnLock, outOf, pairs, r
 import * as format from "../src/format.ts";
 import { hooks } from "../src/core/execute.ts";
 import { t } from "../src/i18n.ts";
-import { buildPairHello, buildPairHelloForPeer, dialer, ownLogFor, ownLogsFor, serveTrusted, tryOne } from "../src/views/pair.ts";
+import { buildPairHello, buildPairHelloForPeer, dialer, ownLogFor, ownLogsFor, serveTrusted, tryOne, waitingIn } from "../src/views/pair.ts";
 import { ME, committed, genesis, grant, pipe, rig } from "./lock-rig.ts";
 
 const A = "aa".repeat(32);
@@ -739,6 +739,23 @@ test("the new device asking into its person's log where several geneses are kept
   assert.equal(row.standing, "outside");
   assert.ok((row.approvers as unknown[]).length > 0);
   assert.equal(row.approversUnverifiedText, t("core-misc.personal.elsewhereUnverified"));
+});
+
+// A web page where the chain moved dials its own person's devices too, those of their own lock as it heard it
+// (views/pair.ts `waitingIn`), the workspace's credential in its hello: never where those are several geneses'
+// devices with none pinned, the stations' word alone (`approversUnverified`), as it has no key to ask them with the
+// confirmation alone.
+test("a web page where the chain moved: its person's devices named by the stations alone are not dialled with the workspace's credential", async () => {
+  const w = await setUp({ root: "alice", mine: "none", own: "on" });
+  (w.inner.host as { appKeys?: boolean }).appKeys = false;
+  const personal = w.inner.adb.personal() as unknown as { approvers: (sub: string) => { id: string; key: string; label: string }[]; approversUnverified: (sub: string) => boolean };
+  const told = "77".repeat(32);
+  personal.approvers = () => [{ id: told, key: "ed25519:" + "77".repeat(32), label: "phone" }];
+  for (const unverified of [false, true]) {
+    personal.approversUnverified = () => unverified;
+    const ids = waitingIn(w.inner, ME).approvers.get("ws") ?? [];
+    assert.equal(ids.includes(told), !unverified, `${unverified ? "unverified" : "verified"}: ${ids.join(", ")}`);
+  }
 });
 
 test("the new device already on its person's log: no log begun, nobody asked, its hello carries that log", async () => {

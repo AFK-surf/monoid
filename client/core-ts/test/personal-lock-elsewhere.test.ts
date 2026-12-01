@@ -832,6 +832,54 @@ for (const said of ["broken", "one"] as const) {
   });
 }
 
+// The same refusal with nothing anywhere that holds (a station's and the cloud's chain both broken), or the cloud then
+// saying none: the refusal says so with the step, and this device stands `outside` with nobody to ask, so the page
+// offers to ask, then 我的其它设备都不在了 (`restart`), which replaces the cloud's genesis: never 开启 into the same
+// refusal again.
+for (const cloudSays of ["broken", "none"] as const) {
+  test(`a genesis refused with nothing that holds (the cloud saying ${cloudSays === "broken" ? "a broken chain" : "none"}): outside with nobody to ask, and 我的其它设备都不在了 begins theirs anew`, async () => {
+    const st = stations();
+    const y = device("y");
+    await y.runner.run(y.lock.signGrant(SUB, body(), "why"));
+    const b = y.lock.pinnedOf(SUB) as Entry[];
+    const broken = [{ ...b[0]!, sig: { ...b[0]!.sig!, sig: "00".repeat(64) } }] as Entry[];
+    const host = new FakeHost();
+    host.appKeys = true;
+    host.randomBytes = (u: Uint8Array) => void u.fill(0x6e);
+    const sealed = new Map<string, Uint8Array>();
+    host.secureSet = (key: string, value: Uint8Array) => Effect.sync(() => void sealed.set(key, value));
+    host.secureGet = (key: string) => Effect.succeed(sealed.get(key) ?? null);
+    host.secureAsk = () => Effect.void;
+    const runner = new Runner(host.time.clock);
+    let gets = 0;
+    const cloudCall = (_s: string, method: string, _p: string, sent: unknown) =>
+      Effect.suspend(() => {
+        if (method === "GET") return Effect.succeed({ entries: cloudSays === "none" && gets++ === 0 ? [] : broken });
+        const said = sent as { cas?: boolean; replace?: string; entries: Entry[] };
+        if (said.cas === true && said.replace !== entryHash(broken[0]!)) {
+          st.kept.set("st1", [broken]);
+          return Effect.andThen(st.env.read(SUB), Effect.fail(new CoreError("lock_exists", "a lock exists", 409)));
+        }
+        return Effect.succeed({ entries: said.entries });
+      }) as import("effect").Effect.Effect<unknown, CoreErrorT>;
+    const n = new PersonalLock({ host, runner, cloud: cloudCall, device: () => Effect.succeed("6e".repeat(32)), label: () => "n", changed: () => {}, stations: st.env });
+    try {
+      await runner.run(n.refresh(SUB));
+      assert.equal(n.standing(SUB), "none");
+      const r = await runner.run(Effect.result(n.open(SUB, "why")));
+      assert.equal(r._tag === "Failure" ? r.failure.code : "opened", "personal_unheld");
+      assert.equal(n.standing(SUB), "outside", "outside: the page offers to ask, then to begin anew");
+      assert.deepEqual(n.approvers(SUB), []);
+      await runner.run(n.restart(SUB, "why"));
+      assert.equal(n.standing(SUB), "member");
+      assert.notEqual(n.root(SUB), null);
+    } finally {
+      runner.shutdown();
+      y.runner.shutdown();
+    }
+  });
+}
+
 test("a genesis refused by the cloud's copy while the stations keep chains: the cloud's chain is not what this device goes by", async () => {
   const st = stations();
   const x = device("x");

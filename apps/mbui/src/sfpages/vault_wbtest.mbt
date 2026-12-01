@@ -2873,3 +2873,38 @@ test "personal lock approval screen says the approvers are the stations' word al
     assert_true(faults.is_empty(), msg="\{label} 320x640 @1.3: " + faults.join(" | "))
   }
 }
+
+///|
+/// Off its person's own lock with nobody to ask (nothing the stations or the cloud keep of theirs holding by its
+/// signatures, the core's `personal_unheld`): 我的其它设备都不在了 offered at once beside 发送批准请求, never only 开启
+/// into the same refusal; with devices to ask, only once none answered.
+test "personal lock approval screen with nobody to ask offers to begin anew at once" {
+  for with_approvers in [false, true] {
+    let approvers : Json = if with_approvers {
+      Json::array([obj([("id", str("d-phone")), ("showing", Json::boolean(false)), ("kind", str("phone")), ("nameText", str("Pixel 9"))])])
+    } else {
+      Json::array([])
+    }
+    let personal = obj([("sub", str("s")), ("email", str("lin@example.com")), ("standing", str("outside")), ("devices", Json::array([])), ("approvers", approvers)])
+    let adb : Json = obj([("sharing", Json::boolean(false)), ("phase", str("off")), ("tunnels", Json::number(0.0)), ("personal", Json::array([personal]))])
+    let t = setting_tester(Vault, 320.0, platform=2, mode="settings-vault-own-outside", h=640.0, over=fn(base) {
+      {
+        ..base,
+        topic_read: fn(name, params) {
+          if name == "adbShare" {
+            { value: Some(adb), error: None, version: 1 }
+          } else {
+            (base.topic_read)(name, params)
+          }
+        },
+      }
+    })
+    t.set_font_scale(1.3)
+    t.frame()
+    t.run_for(@ui.move_most_ms)
+    assert_true(t.find("发送批准请求") is Some(_), msg="\{with_approvers}: ask offered")
+    assert_eq(t.find("我的其它设备都不在了") is Some(_), !with_approvers, msg="\{with_approvers}: begin anew")
+    let faults = t.audit()
+    assert_true(faults.is_empty(), msg="\{with_approvers} 320x640 @1.3: " + faults.join(" | "))
+  }
+}

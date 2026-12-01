@@ -2248,9 +2248,9 @@ test "CloudStore::switch_to_monoid_origin validates target, provider, removed, l
 
 // Issue #9639 (station/src/cloud/vault-lock.ts `chosen`): the device whose signer signed the vault is on two logs of its
 // person's, the second begun by another device that put it on. Which log is theirs never follows the order the logs
-// are kept in nor a time a signer wrote: a box certificate that checks against one of them alone decides; nothing
-// telling them apart, both logs' devices are let in, the smallest genesis said.
-test "personal_vault_lock: a vault signer on two logs, chosen by box certificates or both, whichever order kept" {
+// are kept in nor a time a signer wrote: certificates checking against different ones tell them apart by nothing, so
+// only the device on both is let in, the phone on its log alone not, the smallest genesis said, both chains given.
+test "personal_vault_lock: a vault signer on two logs, only the device on both let in, whichever order kept" {
   let desk_id = "ed25519:" + test_owner_pub
   let phone_id = "ed25519:" + test_station_pub
   let device = fn(key : String, id : String) -> form::Json {
@@ -2290,11 +2290,11 @@ test "personal_vault_lock: a vault signer on two logs, chosen by box certificate
         cert_ok: fn(l : lock::LockState, c : BoxCertSummary) -> Bool { l.devices.contains(c.device) },
       }
       let vlock = personal_vault_lock("ws_home", sources, verify_fn=Some(vf))
-      if bi == 0 {
-        assert_true(vlock.persons.get("u1") == Some(gb))
-      } else {
-        assert_true(vlock.persons.get("u1") == Some(if ga < gb { ga } else { gb }))
-        assert_true(vlock.devices.contains(test_owner_pub) && vlock.devices.contains(test_station_pub))
+      assert_true(vlock.persons.get("u1") == Some(if ga < gb { ga } else { gb }))
+      assert_true(vlock.devices.contains(test_owner_pub) && !vlock.devices.contains(test_station_pub))
+      match personal_vault_chains("ws_home", sources, verify_fn=Some(vf)).get("u1") {
+        Some(c) => assert_true(c.length() == 2)
+        None => panic("both chains given")
       }
     }
   }

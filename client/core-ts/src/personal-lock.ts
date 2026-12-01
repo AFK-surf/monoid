@@ -484,6 +484,11 @@ export class PersonalLock {
   /// choice among them and it.
   readonly #aside = new Map<string, Entry[]>();
   readonly #seen = new Map<string, Entry[]>();
+  /// The people whose genesis here the cloud refused while nothing the stations or the cloud keep of theirs holds, or
+  /// the cloud then said none or did not answer (`#surfaceCloudLock`): `outside` with nobody to ask, so the page offers
+  /// to ask, then 我的其它设备都不在了 (`restart`), never 开启 again into the same refusal. Gone once a chain of theirs is
+  /// seen or pinned.
+  readonly #unheldOf = new Set<string>();
   readonly #loaded = new Set<string>();
   readonly #loads = new Map<string, Deferred.Deferred<void>>();
   /// The roots of the chains this device left behind as it began anew, each person's: the stations may keep one still
@@ -1133,6 +1138,7 @@ export class PersonalLock {
     this.#seenBy.set(sub, by);
     if (chain === null) this.#seen.delete(sub);
     else this.#seen.set(sub, chain);
+    if (chain !== null) this.#unheldOf.delete(sub);
   }
 
   /// Merge two valid chains sharing the same genesis `root` using the rules' fork-choice (`personRules`),
@@ -1614,6 +1620,7 @@ export class PersonalLock {
   /// them): what is aside written first, so that a chain written is never without what it moved off (what is aside is
   /// read less what is on the chain).
   #pin(sub: string, entries: Entry[], aside?: Entry[]): Effect.Effect<void, CoreError> {
+    this.#unheldOf.delete(sub);
     const was = this.#pinned.get(sub) ?? [];
     const same = was[0] !== undefined && entries[0] !== undefined && entryHash(was[0]) === entryHash(entries[0]);
     const on = new Set(entries.map(hashOf));
@@ -1852,7 +1859,7 @@ export class PersonalLock {
       const myKey = this.#keyOf(sub);
       return myKey !== null && pinned.devices.has(myKey) ? "member" : "outside";
     }
-    return this.#seen.has(sub) ? "outside" : "none";
+    return this.#seen.has(sub) || this.#unheldOf.has(sub) ? "outside" : "none";
   }
 
   /// This device's key's id, made the first time, no one asked: keeping it takes no check, using it does.
@@ -2255,7 +2262,12 @@ export class PersonalLock {
   /// shown with no read more); keeping none that holds, the cloud's copy, if it holds, as before. Neither holding, the
   /// refusal says so and what to do (`#unheld`). The refusal to give (`#refused`).
   #surfaceCloudLock(sub: string, restart = false): Effect.Effect<CoreError> {
-    return Effect.orElseSucceed(Effect.map(this.#surfaced(sub, restart), (held) => (held ? this.#begunMeanwhile() : this.#unheld())), () => this.#begunMeanwhile());
+    return Effect.map(Effect.orElseSucceed(this.#surfaced(sub, restart), () => false), (held) => {
+      if (held || restart) return this.#begunMeanwhile();
+      this.#unheldOf.add(sub);
+      this.#env.changed();
+      return this.#unheld();
+    });
   }
 
   /// `#surfaceCloudLock`'s work: false where neither the stations nor the cloud keep a chain of `sub`'s that holds.
@@ -2277,7 +2289,7 @@ export class PersonalLock {
       const entries = Array.isArray(got?.entries) ? got.entries : [];
       const verified = entries.length > 0 ? checkChain(entries, sub) : null;
       // (nothing that holds: none kept, or one forged or broken; a lock pinned here holds by itself)
-      if (verified === null) return (this.#pinned.get(sub)?.length ?? 0) > 0 || entries.length === 0;
+      if (verified === null) return (this.#pinned.get(sub)?.length ?? 0) > 0;
       const pinned = this.#pinned.get(sub) ?? [];
       if (pinned.length > 0 && rootOf(pinned) === rootOf(entries)) {
         this.#cloudSeen.delete(sub);
