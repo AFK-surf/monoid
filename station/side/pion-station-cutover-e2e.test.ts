@@ -1,5 +1,5 @@
 // Wave 17A-Whole-Cutover Release Gate Real-Machine E2E Suite (`stillfail-station-pion` `roles:rig,whole`):
-// Zero temporary wrappers — real Rust Launcher + real Pion Front (`stillfail-pion`, with explicit MB Front compat test) +
+// Zero temporary wrappers — real Rust Launcher + real Pion Front (`stillfail-pion`, which replaces a MoonBit front left running) +
 // real `stillfail-station-pion` + real Node Station + real `stillfail-runner`!
 //
 // 1. Zero-Wrapper Full Station Launch & `is_rig` Auto-Routing (`whole_daemon` vs `rig_daemon`).
@@ -358,16 +358,16 @@ function readFrontPid(data: string): number {
   }
 }
 
-async function assertFrontEngine(data: string, engine: "pion" | "mb"): Promise<number> {
-  const pid = await until(`${engine} front pid`, () => {
+/// The launcher's front (only ever `stillfail-pion --builder mesh` now), its pid.
+async function assertPionFront(data: string): Promise<number> {
+  const pid = await until("pion front pid", () => {
     const p = readFrontPid(data);
-    return p > 0 && isAlive(p) ? p : null;
+    return p > 0 && isAlive(p) && readProcCmdline(p).includes("stillfail-pion") ? p : null;
   });
   const cmd = readProcCmdline(pid);
-  const wantBin = engine === "pion" ? "stillfail-pion" : "stillfail-reader";
   assert.ok(
-    cmd.includes(wantBin) && cmd.includes("--builder") && cmd.includes("mesh"),
-    `expected ${engine} front (${wantBin} --builder mesh), got pid=${pid} cmdline=${cmd}`,
+    cmd.includes("stillfail-pion") && cmd.includes("--builder") && cmd.includes("mesh"),
+    `expected the Pion front (stillfail-pion --builder mesh), got pid=${pid} cmdline=${cmd}`,
   );
   return pid;
 }
@@ -392,10 +392,8 @@ function readMcpPort(data: string): number {
 function installReleaseDir(
   appDir: string,
   pionBin: string,
-  readerBin: string,
   runnerBin: string,
   withRealNodeMain: boolean,
-  frontMode: "pion" | "mb" = "pion",
 ): void {
   mkdirSync(join(appDir, "station"), { recursive: true });
   // ZERO WRAPPER: real `stillfail-station-pion` binary placed directly in `<app>/station/`!
@@ -403,18 +401,10 @@ function installReleaseDir(
   copyFileSync(pionBin, installedPion);
   chmodSync(installedPion, 0o755);
 
-  // `stillfail-pion` is always shipped beside `stillfail-station-pion` (required for `--sessions` worker even when mesh front is `mb`).
+  // `stillfail-pion` beside it: the launcher's mesh front, the `--sessions` worker, and Node's reader.
   const installedPionFront = join(appDir, "station", "stillfail-pion");
   copyFileSync(pionFrontBin, installedPionFront);
   chmodSync(installedPionFront, 0o755);
-  if (frontMode === "pion") {
-    // Production beta channel defaults the launcher's mesh front to real `stillfail-pion`.
-    writeFileSync(join(appDir, "CHANNEL"), "beta\n");
-  }
-
-  const installedReader = join(appDir, "station", "stillfail-reader");
-  copyFileSync(readerBin, installedReader);
-  chmodSync(installedReader, 0o755);
 
   const installedRunner = join(appDir, "station", "stillfail-runner");
   copyFileSync(runnerBin, installedRunner);
@@ -469,34 +459,16 @@ if (process.env.STILLFAIL_PION_READER && !existsSync(process.env.STILLFAIL_PION_
 const pionBin = resolvePionBinary();
 const pionFrontBin = resolveNativeTool("STILLFAIL_PION_READER", "pion-reader", "stillfail-pion");
 const launcherBin = resolveNativeTool("STILLFAIL_LAUNCHER", "launcher", "stillfail-station");
-const readerBin = resolveNativeTool("STILLFAIL_MB_READER", "reader", "stillfail-reader");
 const runnerBin = resolveNativeTool("STILLFAIL_RUNNER", "runner", "stillfail-runner");
 
-function lockedLauncherEnv(
-  appDir: string,
-  extra: NodeJS.ProcessEnv = {},
-  frontMode: "pion" | "mb" | "default" = "pion",
-): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = {
+function lockedLauncherEnv(appDir: string, extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
+  return {
     ...process.env,
     STILLFAIL_STATION_PION: join(appDir, "station", "stillfail-station-pion"),
-    STILLFAIL_MB_READER: join(appDir, "station", "stillfail-reader"),
+    STILLFAIL_PION_READER: join(appDir, "station", "stillfail-pion"),
     STILLFAIL_RUNNER: join(appDir, "station", "stillfail-runner"),
     ...extra,
   };
-  if (frontMode === "default") {
-    // Verify production `CHANNEL=beta` default selects real Pion Front without STILLFAIL_READER_MESH override.
-    delete env.STILLFAIL_READER_MESH;
-    delete env.STILLFAIL_READER_ENGINE;
-    env.STILLFAIL_PION_READER = join(appDir, "station", "stillfail-pion");
-  } else if (frontMode === "pion") {
-    env.STILLFAIL_READER_MESH = "pion";
-    env.STILLFAIL_PION_READER = join(appDir, "station", "stillfail-pion");
-  } else {
-    env.STILLFAIL_READER_MESH = "mb";
-    delete env.STILLFAIL_PION_READER;
-  }
-  return env;
 }
 
 test("W17A.1: Zero-wrapper real Launcher routes whole station -> whole_daemon and rig-only -> rig_daemon", async () => {
@@ -515,7 +487,7 @@ test("W17A.1: Zero-wrapper real Launcher routes whole station -> whole_daemon an
   const wholeDir = freshDir("whole-auto");
   const wholeApp = join(wholeDir, "app");
   const wholeData = join(wholeDir, "data");
-  installReleaseDir(wholeApp, pionBin, readerBin, runnerBin, false);
+  installReleaseDir(wholeApp, pionBin, runnerBin, false);
   mkdirSync(join(wholeData, "mesh"), { recursive: true });
   writeFileSync(join(wholeData, "config.json"), JSON.stringify({ engine: "pion" }));
 
@@ -538,15 +510,11 @@ test("W17A.1: Zero-wrapper real Launcher routes whole station -> whole_daemon an
   const wholeUdp = await pickFreeUdpPort();
   const wholeLogs: string[] = [];
   const wholeLauncher = spawn(launcherBin, ["run", "--app", wholeApp, "--data", wholeData, "--port", "0"], {
-    env: lockedLauncherEnv(
-      wholeApp,
-      {
-        STILLFAIL_NO_DISCOVERY: "1",
-        STILLFAIL_NO_DHT: "1",
-        STILLFAIL_MESH_BIND_ADDR: `127.0.0.1:${wholeUdp}`,
-      },
-      "default",
-    ),
+    env: lockedLauncherEnv(wholeApp, {
+      STILLFAIL_NO_DISCOVERY: "1",
+      STILLFAIL_NO_DHT: "1",
+      STILLFAIL_MESH_BIND_ADDR: `127.0.0.1:${wholeUdp}`,
+    }),
     stdio: ["ignore", "pipe", "pipe"],
   });
   children.push(wholeLauncher);
@@ -558,7 +526,7 @@ test("W17A.1: Zero-wrapper real Launcher routes whole station -> whole_daemon an
     return p > 0 && isAlive(p) ? p : null;
   });
   assert.match(readProcCmdline(wholePid), /stillfail-station-pion/, `expected real pion binary, got: ${readProcCmdline(wholePid)}`);
-  await assertFrontEngine(wholeData, "pion");
+  await assertPionFront(wholeData);
   const wholePort = await until("whole loopback port", () => readPorts(wholeData).admin || null);
   const hz = await httpCall(wholePort, "GET", "/healthz");
   assert.equal(hz.status, 200);
@@ -594,7 +562,7 @@ test("W17A.1: Zero-wrapper real Launcher routes whole station -> whole_daemon an
   const rigDir = freshDir("rig-auto");
   const rigApp = join(rigDir, "app");
   const rigData = join(rigDir, "data");
-  installReleaseDir(rigApp, pionBin, readerBin, runnerBin, false);
+  installReleaseDir(rigApp, pionBin, runnerBin, false);
   mkdirSync(join(rigData, "mesh"), { recursive: true });
   writeFileSync(join(rigData, "config.json"), JSON.stringify({ engine: "pion" }));
 
@@ -634,7 +602,7 @@ test("W17A.1: Zero-wrapper real Launcher routes whole station -> whole_daemon an
     return p > 0 && isAlive(p) ? p : null;
   });
   assert.match(readProcCmdline(rigPid), /stillfail-station-pion/);
-  await assertFrontEngine(rigData, "pion");
+  await assertPionFront(rigData);
   const rigPort = await until("rig loopback port", () => readPorts(rigData).admin || null);
   const rigHz = await httpCall(rigPort, "GET", "/healthz");
   assert.equal(rigHz.status, 200);
@@ -651,7 +619,7 @@ test("W17A.2: Real Node Station <-> Pion Whole Station bidirectional SIGUSR2 han
   const dir = freshDir("bidi-ho");
   const appDir = join(dir, "app");
   const dataDir = join(dir, "data");
-  installReleaseDir(appDir, pionBin, readerBin, runnerBin, true);
+  installReleaseDir(appDir, pionBin, runnerBin, true);
   mkdirSync(join(dataDir, "mesh"), { recursive: true });
   mkdirSync(join(dataDir, "run", "runners"), { recursive: true });
 
@@ -706,7 +674,7 @@ test("W17A.2: Real Node Station <-> Pion Whole Station bidirectional SIGUSR2 han
     readProcComm(nodePid1).includes("node") || readProcCmdline(nodePid1).includes("main.js"),
     `expected Node station first, got cmdline=${readProcCmdline(nodePid1)}`,
   );
-  const frontPid0 = await assertFrontEngine(dataDir, "pion");
+  const frontPid0 = await assertPionFront(dataDir);
 
   // Spawn a REAL `stillfail-runner` hosting a live process that emits pre-handover output,
   // waits on a gate file, then emits post-handover UTF-8 output and exits.
@@ -865,7 +833,7 @@ exit 0
   );
   assert.notEqual(pionPid, nodePid1);
   assert.match(readProcCmdline(pionPid), /stillfail-station-pion/);
-  const frontPid1 = await assertFrontEngine(dataDir, "pion");
+  const frontPid1 = await assertPionFront(dataDir);
   assert.equal(frontPid1, frontPid0, "Pion Front PID must be preserved across Node -> Pion SIGUSR2 handover");
 
   // Release the live runner so Pion receives & commits post-handover UTF-8 output seamlessly!
@@ -985,7 +953,7 @@ exit 0
     30_000,
   );
   assert.notEqual(nodePid2, pionPid);
-  const frontPid2 = await assertFrontEngine(dataDir, "pion");
+  const frontPid2 = await assertPionFront(dataDir);
   assert.equal(frontPid2, frontPid0, "Pion Front PID must be preserved across Pion -> Node SIGUSR2 handover");
 
   const portAfter = await until("loopback port after rollback", () => readPorts(dataDir).admin || null);
@@ -1056,7 +1024,7 @@ test("W17A.3: SQLite devices + unified 404 + serial 501 + own-port loopback guar
   const dir = freshDir("edge-dev");
   const appDir = join(dir, "app");
   const dataDir = join(dir, "data");
-  installReleaseDir(appDir, pionBin, readerBin, runnerBin, false);
+  installReleaseDir(appDir, pionBin, runnerBin, false);
   mkdirSync(join(dataDir, "mesh"), { recursive: true });
 
   const idRes = spawnSync(pionBin, ["id", "--data", dataDir], { encoding: "utf8" });
@@ -1389,7 +1357,7 @@ test("W17A.4: Offline / cloud-unreachable resilience (MCP + Drive + PEER_HTTP + 
   const appDir = join(dir, "app");
   const dataDir = join(dir, "data");
   const driveRoot = join(dir, "drive");
-  installReleaseDir(appDir, pionBin, readerBin, runnerBin, false);
+  installReleaseDir(appDir, pionBin, runnerBin, false);
   mkdirSync(join(dataDir, "mesh"), { recursive: true });
   mkdirSync(driveRoot, { recursive: true });
 
@@ -1585,7 +1553,7 @@ test("W17A.5: Legacy adopted-runners.db safe boot + --sessions worker split UTF-
   const dataDir = join(dir, "data");
   const mockBinDir = join(dir, "mock-bin");
   mkdirSync(mockBinDir, { recursive: true });
-  installReleaseDir(appDir, pionBin, readerBin, runnerBin, false);
+  installReleaseDir(appDir, pionBin, runnerBin, false);
   mkdirSync(join(dataDir, "mesh"), { recursive: true });
   mkdirSync(join(dataDir, "run", "runners"), { recursive: true });
 
@@ -1817,7 +1785,7 @@ test("W17A.6: Node takeBackSoon vs Pion differential parity (complete, notEmpty,
     const d = freshDir(tag);
     const appDir = join(d, "app");
     const dataDir = join(d, "data");
-    installReleaseDir(appDir, pionBin, readerBin, runnerBin, false);
+    installReleaseDir(appDir, pionBin, runnerBin, false);
     mkdirSync(join(dataDir, "mesh"), { recursive: true });
     writeFileSync(join(dataDir, "config.json"), JSON.stringify({ engine: "pion" }));
     const idRes = spawnSync(pionBin, ["id", "--data", dataDir], { encoding: "utf8" });
@@ -1868,7 +1836,7 @@ test("W17A.6: Node takeBackSoon vs Pion differential parity (complete, notEmpty,
     const nodeDb = join(nodeDir, "stillfail.db");
     Store.open(nodeDb, join(nodeDir, "archive")).close();
     stageRestore(nodeDir, false);
-    await takeBackSoon(nodeDir, nodeDb, nowMs, readerBin);
+    await takeBackSoon(nodeDir, nodeDb, nowMs, pionFrontBin);
     const nodeOut = JSON.parse(readFileSync(join(nodeDir, "replica", "restored.json"), "utf8"));
     assert.equal(nodeOut.error, null);
     assert.equal(existsSync(join(nodeDir, "restore")), false, "Node must clean <data>/restore/");
@@ -1910,7 +1878,7 @@ test("W17A.6: Node takeBackSoon vs Pion differential parity (complete, notEmpty,
     const nodeDb = join(nodeDir, "stillfail.db");
     seedExisting(nodeDb, join(nodeDir, "archive"));
     stageRestore(nodeDir, false);
-    await takeBackSoon(nodeDir, nodeDb, nowMs, readerBin);
+    await takeBackSoon(nodeDir, nodeDb, nowMs, pionFrontBin);
     const nodeOut = JSON.parse(readFileSync(join(nodeDir, "replica", "restored.json"), "utf8"));
     assert.equal(nodeOut.reason, "notEmpty");
     assert.equal(existsSync(join(nodeDir, "restore")), false);
@@ -1941,7 +1909,7 @@ test("W17A.6: Node takeBackSoon vs Pion differential parity (complete, notEmpty,
     const nodeDb = join(nodeDir, "stillfail.db");
     Store.open(nodeDb, join(nodeDir, "archive")).close();
     stageRestore(nodeDir, true);
-    await takeBackSoon(nodeDir, nodeDb, nowMs, readerBin);
+    await takeBackSoon(nodeDir, nodeDb, nowMs, pionFrontBin);
     const nodeOut = JSON.parse(readFileSync(join(nodeDir, "replica", "restored.json"), "utf8"));
     assert.ok(typeof nodeOut.error === "string" && nodeOut.error.length > 0, "Node must record non-empty error");
     assert.equal(existsSync(join(nodeDir, "restore")), false);
@@ -2094,7 +2062,7 @@ setInterval(() => {}, 60000);
     const dataDir = join(dir, "data");
     const mockBinDir = writePassiveMockClaude(join(dir, "mock-bin"));
     // withRealNodeMain = false: main.js exits 99 -> PROVES 100% pure Pion!
-    installReleaseDir(appDir, pionBin, readerBin, runnerBin, false);
+    installReleaseDir(appDir, pionBin, runnerBin, false);
     mkdirSync(join(dataDir, "mesh"), { recursive: true });
     const idRes = spawnSync(pionBin, ["id", "--data", dataDir], { encoding: "utf8" });
     assert.equal(idRes.status, 0, idRes.stderr);
@@ -2354,7 +2322,7 @@ setInterval(() => {}, 60000);
     const appDir = join(dir, "app");
     const dataDir = join(dir, "data");
     const mockBinDir = writePassiveMockClaude(join(dir, "mock-bin"));
-    installReleaseDir(appDir, pionBin, readerBin, runnerBin, false);
+    installReleaseDir(appDir, pionBin, runnerBin, false);
     mkdirSync(join(dataDir, "mesh"), { recursive: true });
     const idRes = spawnSync(pionBin, ["id", "--data", dataDir], { encoding: "utf8" });
     assert.equal(idRes.status, 0, idRes.stderr);
@@ -2507,7 +2475,7 @@ setInterval(() => {}, 60000);
     const dir = freshDir("w17b5-rest-dst");
     const appDir = join(dir, "app");
     const dataDir = join(dir, "data");
-    installReleaseDir(appDir, pionBin, readerBin, runnerBin, false);
+    installReleaseDir(appDir, pionBin, runnerBin, false);
     mkdirSync(join(dataDir, "mesh"), { recursive: true });
     const idRes = spawnSync(pionBin, ["id", "--data", dataDir], { encoding: "utf8" });
     assert.equal(idRes.status, 0, idRes.stderr);
@@ -2614,7 +2582,7 @@ setInterval(() => {}, 60000);
     const appDir = join(dir, "app");
     const dataDir = join(dir, "data");
     const mockBinDir = writePassiveMockClaude(join(dir, "mock-bin"));
-    installReleaseDir(appDir, pionBin, readerBin, runnerBin, false);
+    installReleaseDir(appDir, pionBin, runnerBin, false);
     mkdirSync(join(dataDir, "mesh"), { recursive: true });
     const idRes = spawnSync(pionBin, ["id", "--data", dataDir], { encoding: "utf8" });
     assert.equal(idRes.status, 0, idRes.stderr);
@@ -2688,7 +2656,6 @@ test("W17C-1: Live stillfail-runner spawning & full agent turn loop (Web/Hub MCP
   const mesh = resolveMeshAddon();
   const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
   const pionBin = resolvePionBinary();
-  const readerBin = resolveNativeTool("STILLFAIL_MB_READER", "reader", "stillfail-reader");
   const runnerBin = resolveNativeTool("STILLFAIL_RUNNER", "runner", "stillfail-runner");
 
   // Helper: create a real executable mock `claude` CLI on PATH that speaks Claude `stream-json`,
@@ -2843,7 +2810,7 @@ setInterval(() => {}, 60000);
     const dataDir = join(dir, "data");
     const mockBinDir = join(dir, "mock-bin");
     writeMockClaude(mockBinDir, "reply");
-    installReleaseDir(appDir, pionBin, readerBin, runnerBin, false);
+    installReleaseDir(appDir, pionBin, runnerBin, false);
     mkdirSync(join(dataDir, "mesh"), { recursive: true });
     const idRes = spawnSync(pionBin, ["id", "--data", dataDir], { encoding: "utf8" });
     assert.equal(idRes.status, 0, idRes.stderr);
@@ -2994,7 +2961,7 @@ setInterval(() => {}, 60000);
     const mockBinDir = join(dir, "mock-bin");
     writeMockClaude(mockBinDir, "reply");
     // withRealNodeMain = false: main.js exits 99 -> proves zero Node fallback without any env flag!
-    installReleaseDir(appDir, pionBin, readerBin, runnerBin, false);
+    installReleaseDir(appDir, pionBin, runnerBin, false);
     mkdirSync(join(dataDir, "mesh"), { recursive: true });
     const idRes = spawnSync(pionBin, ["id", "--data", dataDir], { encoding: "utf8" });
     assert.equal(idRes.status, 0, idRes.stderr);
@@ -3090,7 +3057,7 @@ setInterval(() => {}, 60000);
     const mockBinDir = join(dir, "mock-bin-ho");
     const releaseFlag = join(dir, "release-turn1.flag");
     writeMockClaude(mockBinDir, "hold", releaseFlag);
-    installReleaseDir(appDir, pionBin, readerBin, runnerBin, false);
+    installReleaseDir(appDir, pionBin, runnerBin, false);
     mkdirSync(join(dataDir, "mesh"), { recursive: true });
     const idRes = spawnSync(pionBin, ["id", "--data", dataDir], { encoding: "utf8" });
     assert.equal(idRes.status, 0, idRes.stderr);
@@ -3557,16 +3524,18 @@ test("W17C-1 R2 (P0-6): Native --internal-replica-restore safety matrix (6c-6j: 
   }
 });
 
-test("W2-E': Explicit MB Front compatibility (STILLFAIL_READER_MESH=mb) with real Rust Launcher + stillfail-station-pion", async () => {
+test("W2-E': a MoonBit front (`stillfail-reader --builder mesh`) left running is replaced by the real Pion front when the real Rust Launcher starts", async () => {
   const mesh = resolveMeshAddon();
   const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
 
-  const dir = freshDir("mb-front-compat");
+  const dir = freshDir("old-front-taken-over");
   const appDir = join(dir, "app");
   const dataDir = join(dir, "data");
-  installReleaseDir(appDir, pionBin, readerBin, runnerBin, false, "mb");
+  installReleaseDir(appDir, pionBin, runnerBin, false);
   mkdirSync(join(dataDir, "mesh"), { recursive: true });
-  writeFileSync(join(dataDir, "config.json"), JSON.stringify({ engine: "pion" }));
+  mkdirSync(join(dataDir, "run"), { recursive: true });
+  // As the rescue stations' config.json has it: no longer an engine choice for the front.
+  writeFileSync(join(dataDir, "config.json"), JSON.stringify({ engine: "pion", readers: { "*": "mb" } }));
 
   const idRes = spawnSync(pionBin, ["id", "--data", dataDir], { encoding: "utf8" });
   assert.equal(idRes.status, 0, idRes.stderr);
@@ -3574,56 +3543,75 @@ test("W2-E': Explicit MB Front compatibility (STILLFAIL_READER_MESH=mb) with rea
   writeFileSync(
     join(dataDir, "mesh", "cloud.json"),
     JSON.stringify({
-      workspace: "ws-mb-compat",
-      workspace_name: "MbCompat",
+      workspace: "ws-old-front",
+      workspace_name: "OldFront",
       station: stationId,
-      name: "pion-mb-compat",
+      name: "pion-old-front",
       peers: [],
       relay_urls: [],
       grant_keys: grantKeys,
     }),
   );
 
+  // The front a launcher before Pion-only fronts left: the MoonBit reader (a stand-in under its release name) as
+  // `--builder mesh` on this data directory's socket, named by run/front.pid, its launcher gone.
+  // (it keeps its arguments, as the reader did: the launcher knows a front by them, not by front.pid alone)
+  const oldProgram = join(appDir, "station", "stillfail-reader");
+  writeFileSync(oldProgram, "#!/bin/sh\n# --builder mesh --socket S --shell-dir D\nprintf '{\"listening\":\"%s\",\"streams\":8}\\n' \"$4\"\nwhile :; do sleep 1; done\n");
+  chmodSync(oldProgram, 0o755);
+  const old = spawn(oldProgram, ["--builder", "mesh", "--socket", join(dataDir, "run", "front.sock"), "--shell-dir", join(dataDir, "run", "front")], {
+    stdio: ["ignore", "ignore", "ignore"],
+  });
+  children.push(old);
+  const oldPid = old.pid!;
+  assert.ok(oldPid > 0 && isAlive(oldPid));
+  writeFileSync(join(dataDir, "run", "front.pid"), `${oldPid}\n`);
+
   const udpPort = await pickFreeUdpPort();
+  const logs: string[] = [];
   const launcher = spawn(launcherBin, ["run", "--app", appDir, "--data", dataDir, "--port", "0"], {
-    env: lockedLauncherEnv(
-      appDir,
-      {
-        STILLFAIL_NO_DISCOVERY: "1",
-        STILLFAIL_NO_DHT: "1",
-        STILLFAIL_MESH_BIND_ADDR: `127.0.0.1:${udpPort}`,
-      },
-      "mb",
-    ),
-    stdio: "ignore",
+    env: lockedLauncherEnv(appDir, {
+      STILLFAIL_NO_DISCOVERY: "1",
+      STILLFAIL_NO_DHT: "1",
+      STILLFAIL_MESH_BIND_ADDR: `127.0.0.1:${udpPort}`,
+    }),
+    stdio: ["ignore", "pipe", "pipe"],
   });
   children.push(launcher);
+  launcher.stdout.on("data", (d) => logs.push(String(d)));
+  launcher.stderr.on("data", (d) => logs.push(String(d)));
 
-  const hubPid = await until("MB compat hub.json", () => {
+  const hubPid = await until("hub.json", () => {
     const p = readHubPid(dataDir);
     return p > 0 && isAlive(p) ? p : null;
   });
   assert.match(readProcCmdline(hubPid), /stillfail-station-pion/);
-  await assertFrontEngine(dataDir, "mb");
+  const frontPid = await assertPionFront(dataDir);
+  assert.notEqual(frontPid, oldPid);
+  await until("the old front gone", () => (old.exitCode !== null || old.signalCode !== null ? true : null));
+  assert.equal(old.signalCode, "SIGKILL", "the launcher kills the old front");
+  assert.ok(logs.join("").includes(`left from before (pid ${oldPid})`), logs.join(""));
 
+  // The station answers over the Pion front that took the old one's place.
   const clientEp = await bindClientEp(mesh);
   const jwt = signMemberJwt({
-    ws: "ws-mb-compat",
+    ws: "ws-old-front",
     device: clientEp.id(),
-    sub: "u-mb",
-    email: "mb@example.com",
-    name: "MbCompat",
+    sub: "u-old-front",
+    email: "lin@example.com",
+    name: "OldFront",
     role: "owner",
   });
-  const { conn } = await until("MB compat admin connect", () =>
+  const { conn } = await until("admin connect through the Pion front", () =>
     openAdminConn(clientEp, stationId, `127.0.0.1:${udpPort}`, jwt),
   );
   const stResp = await adminRequest(conn, "GET", "/status");
   assert.equal(stResp.status, 200, stResp.body.toString("utf8"));
-  const stJson = JSON.parse(stResp.body.toString("utf8"));
-  assert.equal(stJson.station, stationId);
+  assert.equal(JSON.parse(stResp.body.toString("utf8")).station, stationId);
   conn.close(0, "done");
+  assert.equal(readFrontPid(dataDir), frontPid);
 
   launcher.kill("SIGTERM");
-  await until("MB compat launcher exit", () => launcher.exitCode !== null || launcher.signalCode !== null);
+  await until("launcher exit", () => launcher.exitCode !== null || launcher.signalCode !== null);
+  await until("the Pion front ends with the launcher", () => (!isAlive(frontPid) ? true : null));
 });
