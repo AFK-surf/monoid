@@ -88,25 +88,29 @@ fn job_tool(w : World, db : sql_db::Db, jobs : station_jobs::JobManager, session
     return text_result(base_codec::json_stringify(base_codec::json_arr(list)),false)
   }
   if tool == "job_start" {
-    let command = field(args,"command")
+    let start = match JobStart::from_json_value(args) { Ok(req) => req; Err(e) => return text_result(e,true) }
+    let command = start.command
     if command.trim() == "" { return text_result("job needs a command",true) }
     let row = match db.first("SELECT workspace FROM sessions WHERE key=? AND archived_at IS NULL",[base_codec::json_str(session)]) {
       Ok(Some(r)) => r
       _ => return text_result("unknown session",true)
     }
-    let port = match prop(args,"port") { Null => None; Num(n,_) if sql_db::double_is_i64_integer(n) && n >= 1.0 && n <= 65535.0 => Some(n.to_int()); _ => return text_result("invalid preview port",true) }
-    let watch = match prop(args,"watch") { Bool(v) => v; Null => false; _ => return text_result("watch must be boolean",true) }
-    let req = station_jobs::JobStartRequest::{session:session,name:field(args,"name"),command:command,cwd:text_column(row,"workspace"),port:port,watch:watch,id:None,queued:false,screen:false,small:false,pipe_stdio:false}
+    let port = start.port
+    match port { Some(n) if n<1 || n>65535 => return text_result("invalid preview port",true); _ => () }
+    let watch = start.watch.unwrap_or(false)
+    let req = station_jobs::JobStartRequest::{session:session,name:start.name.unwrap_or(""),command:command,cwd:text_column(row,"workspace"),port:port,watch:watch,id:None,queued:false,screen:false,small:false,pipe_stdio:false}
     let job = match jobs.start(req,now) { Ok(j) => j; Err(e) => return text_result(e,true) }
     match station_store::insert_job(db,saved_job(job)) {
       Err(e) => { let _ = jobs.stop(job.id,now,true); return text_result(e.message,true) }
       Ok(_) => return text_result(base_codec::json_stringify(job_view(w,db,jobs.data_dir,job)),false)
     }
   }
-  let id = field(args,"id")
+  let query = match JobLookup::from_json_value(args) { Ok(req) => req; Err(e) => return text_result(e,true) }
+  let id = query.id
   let job = match jobs.get(id) { Some(j) if j.session == session => j; _ => return text_result("unknown job",true) }
   if tool == "job_log" {
-    let lines = match prop(args,"lines") { Num(n,_) if n > 0.0 && n <= 1000.0 => n.to_int(); Null => 50; _ => return text_result("invalid log length",true) }
+    let lines = query.lines.unwrap_or(50)
+    if lines<1 || lines>1000 { return text_result("invalid log length",true) }
     match jobs.log(job.id,lines) { Ok(log) => text_result(log,false); Err(e) => text_result(e,true) }
   } else {
     match jobs.stop(job.id,now,true) { Ok(j) => text_result(base_codec::json_stringify(job_view(w,db,jobs.data_dir,j)),false); Err(e) => text_result(e,true) }

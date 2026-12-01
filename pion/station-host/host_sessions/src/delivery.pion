@@ -26,7 +26,7 @@ fn recipients(db : sql_db::Db, thread : base_codec::Json, workspace : Option[bas
 
 fn message(w : World, db : sql_db::Db, id : String, body : String) -> host_http::Reply {
   let thread = match sql_db::parse_int64_strict(id) { Some(i) if i > 0L => i; _ => return reply(400,"invalid thread") }
-  let text = match base_codec::json_parse(body) { Ok(v) => field(v,"text").trim(); _ => "" }
+  let text = match IncomingMessage::from_json(body) { Ok(v) => v.text.trim(); _ => "" }
   if text == "" { return reply(400,"a message needs text") }
   let result = db.tx(fn(t : sql_db::Db) -> Result[Int64,sql_db::SqlError] {
     let tid = sql_db::int64_to_json(thread)

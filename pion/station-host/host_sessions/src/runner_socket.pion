@@ -33,15 +33,16 @@ fn runner_attach(w : World, child : proc::Child, stop : host_runtime::CancelToke
       Eof => return Err("runner closed before ready")
       Data(bytes) => {
         for line in parts.lines(bytes) {
-          let ready = match base_codec::json_parse(line.to_string()) { Ok(f) => f; _ => continue }
-          if !(prop(ready,"ready") is Bool(true)) { continue }
-          let pid = match prop(ready,"runner") { Num(n,_) if n>1.0 => n.to_int(); _ => return Err("invalid ready frame") }
-          let fd = host_runner_connect(field(ready,"socket").as_cstr(),pid)
+          let ready = match RunnerReady::from_json(line.to_string()) { Ok(f) => f; _ => continue }
+          if !ready.ready { continue }
+          let pid = ready.runner
+          if pid<2 { return Err("invalid runner id") }
+          let fd = host_runner_connect(ready.socket.as_cstr(),pid)
           if fd < 0 { return Err("cannot connect to agent runner") }
           let opened : Result[host_runtime::Reactor[Int],String] = host_runtime::Reactor::open(w,stop)
           let reactor = match opened { Ok(r) => r; Err(e) => { tcp_close(w,fd); return Err(e) } }
           let link = RunnerSocket::{exit_handle:host_runner_exit_handle(fd),fd:fd,reactor:reactor,parts:pieces::Pieces::new(),queue:[],out:0L,err:0L}
-          if !reactor.add(w,fd,1,net::EV_READ) || link.send("{\"op\":\"attach\"}\n").is_err() { link.close(w); return Err("cannot attach to agent runner") }
+          if !reactor.add(w,fd,1,net::EV_READ) || link.send(RunnerCommand::{op:"attach",signal:None,group:None}.to_json()+"\n").is_err() { link.close(w); return Err("cannot attach to agent runner") }
           return Ok(link)
         }
         if parts.size > 1048576 { return Err("oversized runner ready frame") }
@@ -91,7 +92,9 @@ fn RunnerSocket::read(self : RunnerSocket, w : World) -> Result[AgentOutput,Stri
 }
 
 fn RunnerSocket::close(self : RunnerSocket, w : World) -> Unit {
-  let _ = self.send("{\"op\":\"signal\",\"signal\":\"KILL\",\"group\":true}\n{\"op\":\"done\"}\n")
+  let signal = RunnerCommand::{op:"signal",signal:Some("KILL"),group:Some(true)}
+  let done = RunnerCommand::{op:"done",signal:None,group:None}
+  let _ = self.send(signal.to_json()+"\n"+done.to_json()+"\n")
   self.reactor.close(w)
   host_runner_wait_exit(self.exit_handle)
   tcp_close(w,self.fd)

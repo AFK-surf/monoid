@@ -185,3 +185,48 @@ pub struct AgyStopReport {
   pub fully_idle : Bool
   pub at : Option[Int64]
 }
+
+// @json
+pub struct SessionOpen {
+  pub runtime : Option[String]
+  pub profile : Option[String]
+  pub profiles : Option[Array[String]]
+  pub title : Option[String]
+  pub model : Option[String]
+  pub effort : Option[String]
+}
+
+// @json
+pub struct ThreadId { pub id : Int64 }
+
+// @json
+pub struct OpenedSession { pub key : String; pub thread : ThreadId }
+
+// @json
+pub struct JobStart {
+  pub command : String
+  pub name : Option[String]
+  pub port : Option[Int]
+  pub watch : Option[Bool]
+}
+
+// @json
+pub struct JobLookup { pub id : String; pub lines : Option[Int] }
+
+// @json
+pub struct ChooseCard { pub n : Int64; pub option : String }
+
+// @json
+pub struct IncomingMessage { pub text : String }
+
+// @json
+pub struct RunnerReady { pub ready : Bool; pub runner : Int; pub socket : String }
+
+// @json
+pub struct RunnerCommand {
+  pub op : String
+  // @json(omit_none = true)
+  pub signal : Option[String]
+  // @json(omit_none = true)
+  pub group : Option[Bool]
+}
