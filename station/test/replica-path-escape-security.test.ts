@@ -1,5 +1,5 @@
 // Adversarial security tests for replica-carry, replica-restore, replica-export, peer restore,
-// verified send, rebuildGits, mergeAgentHome, and Handover rollback across Pion and MoonBit engines.
+// verified send, rebuildGits, mergeAgentHome, and Handover rollback in the station's reader.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
@@ -9,7 +9,7 @@ import { DatabaseSync } from "node:sqlite";
 import { after, test } from "node:test";
 import { zstdCompressSync } from "node:zlib";
 import { withBytes } from "../src/mesh/bus.ts";
-import { pionBinary, resetReaderSelectionStateForTest, setPionProbeRunnerForTest } from "../src/read/mb-reader.ts";
+import { pionBinary, resetReaderSelectionStateForTest } from "../src/read/mb-reader.ts";
 import { mergeAgentHome } from "../src/replica/agent-carry.ts";
 import { type PlaceAuth, placeSoon } from "../src/replica/carry.ts";
 import { Copies } from "../src/replica/copies.ts";
@@ -31,24 +31,11 @@ const tempDir = (p: string) => { const d = mkdtempSync(join(tmpdir(), p)); clean
 const sha256 = (b: Buffer | string) => createHash("sha256").update(b).digest("hex");
 async function* oneBytes(buf: Buffer): AsyncIterable<Buffer> { yield buf; }
 
-async function forEachEngine(t: test.TestContext, fn: (engine: "pion" | "mb") => Promise<void>) {
-  const mb = pionBinary(), pion = pionBinary();
-  if (process.env.STILLFAIL_REQUIRE_DUAL_READER === "1") {
-    assert.ok(pion !== null && mb !== null, "STILLFAIL_REQUIRE_DUAL_READER=1 requires both Pion and MoonBit reader binaries");
-  }
-  const engines: Array<"pion" | "mb"> = [...(pion ? ["pion" as const] : []), ...(mb ? ["mb" as const] : [])];
-  if (engines.length === 0) return t.skip("no reader binary built");
-  for (const engine of engines) {
-    const prev = process.env.STILLFAIL_READER_ENGINE;
-    process.env.STILLFAIL_READER_ENGINE = engine;
-    resetReaderSelectionStateForTest();
-    setPionProbeRunnerForTest(null);
-    try { await fn(engine); } finally {
-      if (prev === undefined) delete process.env.STILLFAIL_READER_ENGINE;
-      else process.env.STILLFAIL_READER_ENGINE = prev;
-      resetReaderSelectionStateForTest();
-    }
-  }
+/// Runs `fn` with the station's reader (`stillfail-pion`); skipped where it is not built.
+async function forEachEngine(t: test.TestContext, fn: (engine: "pion") => Promise<void>) {
+  if (pionBinary() === null) return t.skip("no reader binary built");
+  resetReaderSelectionStateForTest();
+  try { await fn("pion"); } finally { resetReaderSelectionStateForTest(); }
 }
 
 function makeCarryFx(prefix: string) {
@@ -103,7 +90,7 @@ const makeHandover = (dataDir: string, store: Store) => new Handover({
 } as any);
 
 // ===========================================================================
-// 1. replica-carry security (Pion + MoonBit)
+// 1. replica-carry security
 // ===========================================================================
 
 test("carry: rejects hash/list traversal, symlink & room escapes, widening, and empty allowedRooms", async (t) => {
@@ -184,7 +171,7 @@ test("carry: mode masking, no CAS hardlink, harmless external symlink, JSONL log
 });
 
 // ===========================================================================
-// 2. replica-restore security (Pion + MoonBit)
+// 2. replica-restore security
 // ===========================================================================
 
 test("restore: attachment confinement, hash/partialHead checks, stripping, merge isolation, AGY annotations, and auth_v=2", async (t) => {
@@ -313,7 +300,7 @@ test("restore: attachment confinement, hash/partialHead checks, stripping, merge
 });
 
 // ===========================================================================
-// 3. replica-export security (Pion + MoonBit)
+// 3. replica-export security
 // ===========================================================================
 
 test("export: blocks final/intermediate symlinks & cross-room uploads symlink, preserves external workspace & cross-disk uploads symlink", async (t) => {
@@ -554,7 +541,7 @@ test("Handover: Slack room key, allowedTranscripts + runtimeIdOwnedByOther, and 
   }
 });
 
-test("Dual-engine Opus P1-3 + Astra P1-5: carry rejects workspace/uploads symlink; restore publish_excl preserves local conflict", async (t) => {
+test("carry rejects workspace/uploads symlink; restore publish_excl preserves local conflict", async (t) => {
   await forEachEngine(t, async (engine) => {
     const fx = makeCarryFx(`s1-p1-${engine}-`);
     const hostSecretDir = join(fx.outsideDir, "host-ssh");

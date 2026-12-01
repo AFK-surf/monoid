@@ -695,7 +695,7 @@ test("there is no counter without the program: in memory, or where it was not bu
   dirs.push(data);
   const file = Store.open(join(data, "stillfail.db"), null);
   cleanup.push(() => { try { file.close(); } catch {} });
-  assert.throws(() => new UsageCounter({ store: file, config: () => ({ dataDir: data, profiles: [] }), mb: null }), /MoonBit reader/);
+  assert.throws(() => new UsageCounter({ store: file, config: () => ({ dataDir: data, profiles: [] }), mb: null }), /station.s reader/);
   // Made, it starts nothing before its first read.
   const counter = new UsageCounter({ store: file, config: () => ({ dataDir: data, profiles: [] }), mb: "/bin/true" });
   assert.equal(counter.trimIdle(), 0);
