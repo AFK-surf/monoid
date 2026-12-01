@@ -1264,6 +1264,10 @@ async fn Actors::run_idle_dedup(self : Actors, by_ws : Map[String, Array[String]
 /// The target's own cleanup: a source session's directory unused for IDLE_MS, with nothing running, goes; so do task
 /// directories from before shared session directories; mirrors unused for MIRROR_IDLE_MS.
 async fn Actors::sweep(self : Actors, now : Double) -> Unit raise {
+  // Capture preemption generation BEFORE snapshotting quiet candidate mirrors so any
+  // foreground sync/task/clean arriving during room scanning or tombstone cleanup
+  // invalidates the candidate snapshot before `run_idle_dedup` is spawned.
+  let sweep_dedup_gen = self.remote.dedup_preempt_gen
   let sessions = self.rjoin([self.remote.root, "sessions"])
   let dedup_by_ws : Map[String, Array[String]] = {}
   for name in self.readdir_names(sessions) {
@@ -1365,11 +1369,10 @@ async fn Actors::sweep(self : Actors, now : Double) -> Unit raise {
       break
     }
   }
-  if has_dedup && !self.remote.stopped && !self.remote.dedup_unsupported && !self.remote.dedup_running && self.remote.over <= 0.0 {
-    let start_gen = self.remote.dedup_preempt_gen
+  if has_dedup && !self.remote.stopped && !self.remote.dedup_unsupported && !self.remote.dedup_running && self.remote.over <= 0.0 && self.remote.dedup_preempt_gen == sweep_dedup_gen {
     self.remote.dedup_running = true
     self.remote.dedup_preempted = false
-    self.spawn(() => self.run_idle_dedup(dedup_by_ws, start_gen))
+    self.spawn(() => self.run_idle_dedup(dedup_by_ws, sweep_dedup_gen))
   }
 }
 

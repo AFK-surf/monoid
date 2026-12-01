@@ -556,7 +556,7 @@ const MB_READER_SHA256_MANIFEST: Record<string, string> = {
   "remote.mbt": "38d5d86d0b6cc251f33bb23e6c52bfc2898c9847dba30db596286d4d28ca00b5",
   "remote_files.mbt": "b09322f49e0f45576eade817b29cd4df2808580374582a463c7e84ba04228c53",
   "remote_source.mbt": "b77ce6540fc23a0c3731bb012334f652da85232db57a3070788186489d55fe4b",
-  "remote_target.mbt": "b1f775599b77eefe661d1fd2430c4bd1039beaded2d19c95d3e4f87a56954373",
+  "remote_target.mbt": "f10f4c695babedc60c895fe077218c529364c18e34919b0957cd83bcd2ddbb23",
   "dirsync.mbt": "89056f9dfa8423c966136076544d66b6760b7ec9b2be231acf928393c0577a4a",
   "dirsync_source.mbt": "4ffbc422e688e70d124ee45558f17914515706816050ae4e7386b73ab6e6e37d",
   "agents.mbt": "6955b2442708c79bd177502b81114c871c37b19ccca88935656676909d9c495c",
