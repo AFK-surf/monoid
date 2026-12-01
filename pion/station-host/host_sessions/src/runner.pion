@@ -198,6 +198,7 @@ fn stream_turn(w : World, prompt : String, input : RunnerInput, credential : Act
       }
       Idle => ()
       Closed => {
+        if refused { return Err("Failed to authenticate") }
         if limited { return Err("⚠️ agent 进程意外退出 (rate_limit_error)") }
         return Err("agent disconnected before the turn ended")
       }

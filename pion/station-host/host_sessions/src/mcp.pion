@@ -74,7 +74,7 @@ fn mcp(w : World, db : sql_db::Db, jobs : station_jobs::JobManager, owner : Turn
               }
             }
             "chat_post" => guarded_post(w,db,owner,session,c.arguments.unwrap_or(base_codec::json_null()))
-            "chat_state" => post_state(w,db,session,c.arguments.unwrap_or(base_codec::json_null()),false)
+            "chat_state" => post_state(w,db,owner,session,c.arguments.unwrap_or(base_codec::json_null()),false)
             "session_send" => match Letter::from_json_value(c.arguments.unwrap_or(base_codec::json_null())) {
               Err(e) => text_result(e,true)
               Ok(letter) => send_letter(w,db,session,letter)

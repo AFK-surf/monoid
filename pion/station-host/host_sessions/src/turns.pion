@@ -14,6 +14,7 @@ struct PendingInput {
 }
 
 struct Running {
+  mut progress_post : Bool
   mut pending : Option[PendingInput]
   tried : Array[String]
   profile : String
@@ -144,7 +145,7 @@ fn start_runner(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner 
   let steer : host_runtime::Mailbox[String] = host_runtime::Mailbox::new(4)?
   let profile_id = text_column(row,"profile")
   prior.push(profile_id)
-  let run = Running::{pending:None,tried:prior,profile:profile_id,prompt:prompt,steerable:!compact && spec.runtime is Claude,stop:stop,turn:turn,input:steer,unread:false,held:Map::new(),next_held:0}
+  let run = Running::{progress_post:false,pending:None,tried:prior,profile:profile_id,prompt:prompt,steerable:!compact && spec.runtime is Claude,stop:stop,turn:turn,input:steer,unread:false,held:Map::new(),next_held:0}
   let input = RunnerInput::{compact:compact,data:owner.data,profile_home:home,mcp_url:"http://127.0.0.1:"+owner.port.to_string()+"/mcp",credential:text_column(row,"token"),model:text_column(row,"model"),resume:text_column(row,"runtime_session_id"),sessions:owner.box,inbox:steer,events:owner.events,key:key,turn:turn}
   if spec.runtime is Claude {
     match runner_binary(w,owner.assets) {

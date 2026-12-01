@@ -51,6 +51,7 @@ fn codex_send(w : World, child : proc::Child, state : CodexState, method : Strin
 }
 
 fn codex_open(w : World, child : proc::Child, state : CodexState, turn : ThreadTurn) -> Result[Unit,String] {
+  if turn.fresh { turn.thread_id = "" }
   let params = match base_codec::json_parse(turn.request.options) { Ok(Obj(fields)) => fields; _ => return Err("invalid Codex thread settings") }
   let method = if turn.thread_id != "" { params.push(("threadId",base_codec::json_str(turn.thread_id))); "thread/resume" } else { "thread/start" }
   codex_send(w,child,state,method,base_codec::json_obj(params),Answer::Open(turn))
@@ -121,7 +122,6 @@ fn codex_frame(w : World, child : proc::Child, state : CodexState, frame : base_
     Release(turn) => {
       if host_runtime::cancelled(turn.request.stop) { codex_finish(state,turn,Some("agent stopped")); return Ok(()) }
       let _ = state.loaded.remove(turn.request.input.key)
-      if turn.fresh { turn.thread_id = "" }
       codex_open(w,child,state,turn)
     }
     Open(turn) => {

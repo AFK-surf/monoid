@@ -15,14 +15,24 @@ fn guarded_post(w : World, db : sql_db::Db, owner : TurnOwner, session : String,
       }
       if send != "" {
         let original = match run.held.get(send) { Some(a) => a; None => return text_result("unknown held post",true) }
-        let posted = post_state(w,db,session,original,true)
+        if field(args,"to") != field(original,"to") { return text_result("held post belongs to a different conversation",true) }
+        let fields = match original { Obj(items) => items.copy(); _ => return text_result("invalid held post",true) }
+        match args { Obj(pairs) => { for pair in pairs {
+          let (name,value) = pair
+          match name {
+            "send" | "to" => ()
+            "kind" | "done" | "need" | "for" | "seconds" | "watch" | "about" => base_codec::json_obj_set(fields,name,value)
+            _ => return text_result("send takes only the destination and state of the held post",true)
+          }
+        } }; _ => return text_result("invalid held post",true) }
+        let posted = post_state(w,db,owner,session,base_codec::json_obj(fields),true)
         if !(prop(posted,"isError") is Bool(true)) { let _ = run.held.remove(send) }
         return posted
       }
     }
     None => if send != "" { return text_result("unknown held post",true) }
   }
-  post_state(w,db,session,args,true)
+  post_state(w,db,owner,session,args,true)
 }
 
 fn close_card(w : World, db : sql_db::Db, thread : String, body : String) -> host_http::Reply {
@@ -40,7 +50,7 @@ fn close_card(w : World, db : sql_db::Db, thread : String, body : String) -> hos
     let author = sql_db::row_val(row,"author")
     let _ = t.run("INSERT INTO closed_cards(thread,n,viewer,at) VALUES(?1,?2,'local',?3)",[id,n,now])?
     let _ = t.run("INSERT INTO card_choices(thread,n,session,ts,viewer,option,at) VALUES(?1,?2,?3,?4,'local',?5,?6)",[id,n,author,sql_db::row_val(row,"ts"),chosen,now])?
-    let _ = t.run("UPDATE turns SET declared=CASE WHEN ended_at IS NULL THEN declared ELSE 'final' END,need=?1 WHERE session_key=?2 AND about_thread=?3 AND about_n=?4 AND declared IN ('need_human','block','need_help')",[chosen,author,id,n])?
+    let _ = t.run("UPDATE turns SET declared=CASE WHEN ended_at IS NULL THEN declared ELSE 'final' END,need=?1,wait_seconds=NULL WHERE id=(SELECT id FROM turns WHERE session_key=?2 ORDER BY started_at DESC LIMIT 1) AND about_thread=?3 AND about_n=?4 AND declared IN ('need_human','block','need_help','need_decision')",[chosen,author,id,n])?
     Ok(())
   })
   match r {

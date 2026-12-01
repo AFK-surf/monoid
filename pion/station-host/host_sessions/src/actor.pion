@@ -72,7 +72,10 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           Some(Read(key,turn)) => match owner.active.get(key) { Some(r) if r.turn == turn => { r.unread = false }; _ => () }
           Some(Declared(key,turn,ch)) => {
             let row = db.first("SELECT declared FROM turns WHERE id=? AND session_key=?",[base_codec::json_str(turn),base_codec::json_str(key)])
-            let ended = match row { Ok(Some(r)) => !matches_null(sql_db::row_val(r,"declared")); _ => true }
+            // After a progress post, the CLI must reaffirm completion or a request for help.
+            // Its last durable declaration remains available across a restart.
+            let progress = match owner.active.get(key) { Some(r) if r.turn==turn => r.progress_post; _ => false }
+            let ended = match row { Ok(Some(r)) => match text_column(r,"declared") { "" => false; "final" | "block" => !progress; _ => true }; _ => true }
             let _ = ch.send(ended)
           }
           Some(Ended(key,turn,error)) => {

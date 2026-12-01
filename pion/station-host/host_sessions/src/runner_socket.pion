@@ -48,6 +48,7 @@ fn runner_attach(w : World, child : proc::Child, stop : host_runtime::CancelToke
         if parts.size > 1048576 { return Err("oversized runner ready frame") }
       }
     }
+    if host_runtime::cancelled(stop) { return Err("agent stopped") }
   }
   Err("runner did not start")
 }

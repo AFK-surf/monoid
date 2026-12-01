@@ -126,11 +126,3 @@ runs:
         brew list zig >/dev/null 2>&1 || brew install zig
         rustup target add x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu
         command -v cargo-zigbuild >/dev/null || cargo install cargo-zigbuild --locked
-    # The host links the release's native station shell into SessionsApp.
-    - if: github.workflow == 'pion-station-main' && github.job == 'station-host'
-      shell: bash
-      env:
-        GH_TOKEN: ${{ github.token }}
-      run: |
-        node scripts/native.ts ensure shell-station:linux-x64
-        echo "LIBRARY_PATH=$(node scripts/native.ts path shell-station linux-x64)" >> "$GITHUB_ENV"
