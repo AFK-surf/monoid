@@ -1082,7 +1082,12 @@ jobs:
                 break
               fi
               tick=$((tick + 1))
-              sleep 15
+              rem=$(( deadline - $(date +%s) ))
+              if [ "$rem" -le 0 ]; then
+                echo "pipeline reader not ready after $((SECONDS - t0)) s (run=${run:-none}, reader=${reader_state:-none}, natives=${natives_state:-none}); falling back to local build"
+                break
+              fi
+              sleep $(( rem < 15 ? rem : 15 ))
             done
             if [ -n "$missing_reader" ]; then
               if m="$(node scripts/native.ts missing reader:linux-x64)"; then missing_reader="$m"; fi

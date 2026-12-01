@@ -41,9 +41,10 @@ file_dirs=$(printf '%s' "$file_dirs" | sort -u)
   else
   echo "What merged since its last run that went through (${last:0:9}):"
   echo
-  # Inspect commit history locally via a treeless shallow fetch (0 GitHub REST API calls instead of 1 /compare + up to
+  # Inspect commit history locally via a blobless shallow fetch (0 GitHub REST API calls instead of 1 /compare + up to
   # 250 /commits/<sha> calls per run, which exhausted the repo's 1,000 req/hr GITHUB_TOKEN installation REST quota when
-  # main stayed red across hundreds of commits).
+  # main stayed red across hundreds of commits). Pass --no-renames to git log so rename detection never triggers
+  # per-commit lazy blob fetches on the promisor remote and moved files match both old and new paths.
   if ! git merge-base --is-ancestor "$last" "$GITHUB_SHA" 2>/dev/null; then
     git fetch --no-tags --filter=blob:none --depth=251 origin "$GITHUB_SHA" >/dev/null 2>&1 || true
   fi
@@ -88,7 +89,7 @@ file_dirs=$(printf '%s' "$file_dirs" | sort -u)
       *)
         cur_changed+="$entry"$'\n' ;;
     esac
-  done < <(git log -n 250 --first-parent -m --name-only --format='__RATES_COMMIT__%x09%H%x09%s' "$log_range" 2>/dev/null)
+  done < <(git log -n 250 --first-parent -m --no-renames --name-only --format='__RATES_COMMIT__%x09%H%x09%s' "$log_range" 2>/dev/null)
   flush_commit
   printf '%s%s' "$likely" "$rest"
   fi

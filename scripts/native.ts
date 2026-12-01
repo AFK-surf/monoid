@@ -2102,15 +2102,17 @@ async function exists(name: string): Promise<boolean> {
 }
 /// Whether the store of prebuilt parts has it (asked twice when the first try threw: one break taken for its lack sent
 /// the part to be downloaded and put again).
-async function inStore(name: string): Promise<boolean> {
+async function inStore(name: string, opts?: { attempts?: number; timeoutMs?: number }): Promise<boolean> {
+  const attempts = opts?.attempts ?? 2;
+  const timeoutMs = opts?.timeoutMs ?? 30_000;
   for (let n = 1; ; n++) {
     try {
       // (its first byte: the store answers HEAD 404 for what it has)
-      const r = await fetchNative(`${STORE}/${name}`, { headers: { Range: "bytes=0-0" }, redirect: "follow", signal: AbortSignal.timeout(30_000) });
+      const r = await fetchNative(`${STORE}/${name}`, { headers: { Range: "bytes=0-0" }, redirect: "follow", signal: AbortSignal.timeout(timeoutMs) });
       await r.body?.cancel();
       return r.ok;
     } catch {
-      if (n >= 2) return false;
+      if (n >= attempts) return false;
     }
     await pause(RETRY_MS * n);
   }
@@ -2232,10 +2234,11 @@ async function main(argv: string[]) {
         return;
       }
       const wanted = missingWanted(args);
-      // Check the R2 store first (8 in flight, 0 GitHub API calls). Only parts absent from the store are looked up
-      // against the GitHub release (GraphQL first, 0 REST quota, then paginated REST fallback).
+      // Check the R2 store first (8 in flight, 5 s single-try probe, 0 GitHub API calls). Only parts absent from the
+      // store (or on transient R2 slowness) are looked up against the GitHub release via GraphQL (0 REST quota), then
+      // paginated REST fallback.
       const entries = wanted.map(([p, t]) => ({ p, t, name: asset(p, t, key(p, t)) }));
-      const stored = await inTurn(entries, 8, ({ name }) => inStore(name));
+      const stored = await inTurn(entries, 8, ({ name }) => inStore(name, { attempts: 1, timeoutMs: 5_000 }));
       const lackingStore = entries.filter((_, i) => !stored[i]);
       if (lackingStore.length === 0) return;
       const remote = (await publishedNames(lackingStore.map((e) => e.name))) ?? fail("the release's assets could not be listed");

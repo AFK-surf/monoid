@@ -1180,7 +1180,9 @@ jobs:
           main() { [ "$GITHUB_REF" = refs/heads/main ]; }
           tick=0
           while :; do
+            checked_missing=0
             if main && { [ $((tick % 3)) -eq 0 ] || [ "$natives_state" = "completed success" ] || [ "$win_reader_state" = "completed success" ]; }; then
+              checked_missing=1
               if m="$(node scripts/native.ts missing mesh:win32-x64 runner:win32-x64 reader:win32-x64)" && [ -z "$m" ]; then
                 echo "(in the release after $((SECONDS - t0)) s)"; break
               fi
@@ -1204,7 +1206,7 @@ jobs:
                     echo "::error::the pipeline's natives job ended $natives_state (run $run)"; exit 1
                   fi
                 fi
-                if [ "$natives_state" = "completed success" ] || [ "$win_reader_state" = "completed success" ]; then
+                if [ "$checked_missing" -eq 0 ] && { [ "$natives_state" = "completed success" ] || [ "$win_reader_state" = "completed success" ]; }; then
                   if m="$(node scripts/native.ts missing mesh:win32-x64 runner:win32-x64 reader:win32-x64)" && [ -z "$m" ]; then
                     echo "(in the release after $((SECONDS - t0)) s)"; break
                   fi
