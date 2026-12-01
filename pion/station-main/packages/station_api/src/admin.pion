@@ -137,22 +137,6 @@ pub fn AdminApi::new(
   }
 }
 
-pub fn AdminApi::with_oldest_core(
-  host : ApiHost,
-  seen_store : SeenStore,
-  station_build : String,
-  oldest_core : Int,
-) -> AdminApi {
-  AdminApi::{
-    host: host,
-    seen_store: seen_store,
-    station_build: station_build,
-    oldest_core: oldest_core,
-    slots: [],
-    in_flight_slots: Map::new(),
-  }
-}
-
 /// Claim an `Idempotency-Key` slot before starting an asynchronous write op.
 pub fn AdminApi::claim_async_idempotency(
   self : AdminApi,
@@ -252,19 +236,6 @@ pub fn AdminApi::complete_async_idempotency(
 /// Release an in-flight async idempotency claim on disconnect/timeout/cancellation.
 pub fn AdminApi::abort_async_idempotency(self : AdminApi, slot_key : String) -> Unit {
   self.in_flight_slots.remove(slot_key)
-}
-
-/// Build a `station_http::Router` binding this `AdminApi` with a viewer extractor and clock.
-pub fn AdminApi::as_router(
-  self : AdminApi,
-  extract_viewer : (station_http::HttpRequest) -> Viewer,
-  now_ms : () -> Int64,
-) -> station_http::Router {
-  let router = station_http::Router::new()
-  router.prefix("*", "/", fn(req : station_http::HttpRequest) -> station_http::HandlerAction {
-    self.handle_http(req, extract_viewer(req), now_ms())
-  })
-  router
 }
 
 fn AdminApi::evict_expired_slots(self : AdminApi, now_ms : Int64) -> Unit {
@@ -571,44 +542,6 @@ fn AdminApi::handle_batch(self : AdminApi, r : ApiRequest) -> station_http::Http
     pi = pi + 1
   }
   json_ok(base_codec::json_obj([("answers", base_codec::json_arr(answers))]))
-}
-
-/// Export successful `POST /threads/:id/messages` idempotency slots for chat handover (`keptSends`).
-pub fn AdminApi::kept_sends(self : AdminApi, thread_map : Array[(Int, Int)]) -> Array[KeptSend] {
-  let out : Array[KeptSend] = []
-  let mut i = 0
-  while i < self.slots.length() {
-    let s = self.slots[i]
-    if s.method == "POST" && s.status >= 200 && s.status < 300 {
-      let segs = split_segments(s.path)
-      if segs.length() >= 3 && segs[0] == "threads" && segs[2] == "messages" {
-        match parse_uint_str(segment_decode(segs[1])) {
-          Some(local_tid) => {
-            let mut mi = 0
-            while mi < thread_map.length() {
-              if thread_map[mi].0 == local_tid {
-                out.push(KeptSend::{
-                  viewer: s.viewer_email,
-                  workspace: s.workspace,
-                  thread: thread_map[mi].1,
-                  key: s.idem_key,
-                  at_ms: s.at_ms,
-                  status: s.status,
-                  headers: s.headers,
-                  body_b64: base_codec::base64_encode(s.body),
-                })
-                break
-              }
-              mi = mi + 1
-            }
-          }
-          None => ()
-        }
-      }
-    }
-    i = i + 1
-  }
-  out
 }
 
 /// Export all successful `POST /threads/:id/messages` idempotency slots with identity thread IDs
