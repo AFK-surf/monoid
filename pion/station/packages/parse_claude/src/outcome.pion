@@ -5,21 +5,6 @@ import "js_json"
 import "jscase"
 import "live_wire"
 
-fn ascii_lower(text : String) -> String {
-  let raw = text.to_bytes()
-  let n = raw.length()
-  let out = StringBuilder::new()
-  for i in 0..<n {
-    let b = raw[i].to_int() & 0xFF
-    if b >= 0x41 && b <= 0x5A {
-      out.write_byte((b + 32) as Byte)
-    } else {
-      out.write_byte(raw[i])
-    }
-  }
-  out.to_string()
-}
-
 /// `[A-Za-z0-9_]`, what `\w` and `\b` take.
 fn word_unit(c : Int) -> Bool {
   (c >= 0x30 && c <= 0x39) ||
@@ -165,7 +150,7 @@ fn failure_rest(text : String, lower : String) -> String {
   if any_contains(lower, context) {
     return "context"
   }
-  let folded = ascii_lower(text)
+  let folded = jscase::ascii_lower(text)
   let network : Array[String] = [
     "stream disconnected",
     "error sending request",
@@ -381,7 +366,7 @@ pub fn failure_of(
 
 /// runtime.ts `unreachable`: its words, ASCII letters in either case.
 pub fn unreachable(text : String) -> Bool {
-  let lower = ascii_lower(text)
+  let lower = jscase::ascii_lower(text)
   let words : Array[String] = [
     "econnrefused",
     "econnreset",

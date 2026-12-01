@@ -582,10 +582,32 @@ test("builders_recent: invalid scope (missing, non-string, malformed JSON, lone 
 });
 
 test("builders_recent: nested savepoint_err partial rollback preserves outer tx writes (via --smoke-sql-db)", (t) => {
-  const bins = resolveBinaries(t);
-  if (!bins) return;
+  const explicitHarness = process.env.STILLFAIL_PION_READOPS_HARNESS;
+  const repoRoot = resolve(fileURLToPath(import.meta.url), "../../..");
+  const target =
+    process.platform === "darwin"
+      ? "darwin-arm64"
+      : process.platform === "win32"
+        ? "win32-x64"
+        : process.arch === "arm64"
+          ? "linux-arm64"
+          : "linux-x64";
+  const ext = process.platform === "win32" ? ".exe" : "";
+  const defaultHarness = join(
+    repoRoot,
+    "pion/station-test-harness/_build",
+    `stillfail-station-readops-harness-${target}${ext}`,
+  );
+  const harnessBin = explicitHarness || (existsSync(defaultHarness) ? defaultHarness : null);
+  if (!harnessBin || !existsSync(harnessBin)) {
+    if (explicitHarness) {
+      assert.fail(`STILLFAIL_PION_READOPS_HARNESS is set (${explicitHarness}) but binary does not exist`);
+    }
+    t.skip("STILLFAIL_PION_READOPS_HARNESS / built station-readops-harness not present in this environment");
+    return;
+  }
   const dir = freshDir("builders-recent-sp-");
-  const out = execFileSync(bins.realPion, ["--smoke-sql-db", join(dir, "smoke.db")], { encoding: "utf8" }).trim();
+  const out = execFileSync(harnessBin, ["--smoke-sql-db", join(dir, "smoke.db")], { encoding: "utf8" }).trim();
   const parsed = JSON.parse(out) as { ok?: boolean; suite?: string };
   assert.equal(parsed.ok, true);
   assert.ok(parsed.suite?.includes("builders_recent"), `expected builders_recent in smoke-sql-db suite, got ${out}`);

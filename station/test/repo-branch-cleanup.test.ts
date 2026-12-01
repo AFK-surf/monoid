@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, describe, test } from "node:test";
 import { DISK_LOW_BYTES } from "../src/ops/disk.ts";
+import { hearLines, type Line } from "../src/ops/log.ts";
 import {
   BRANCH_MIN_AGE_MS,
   REPO_BRANCHES_EVERY_MS,
@@ -218,7 +219,7 @@ describe("shared clone packs", () => {
     assert.equal(git(repo, ["config", "--local", "--get-all", "gc.autodetach"]), "false");
     assert.equal(git(repo, ["config", "--local", "--get-all", "gc.auto"]), "0");
     assert.deepEqual(noAutoOf(repo), NO_AUTO);
-    assert.equal(first.length, 3, "maintenance.auto set, the two keys set twice made one");
+    assert.equal(first.length, 4, "maintenance.auto and repack.writeBitmaps set, the two keys set twice made one");
     const again: string[][] = [];
     await keepSharedClonePacks("r", repo, false, noGc(again));
     assert.deepEqual(again, [], "a clone already set takes no config lock");
@@ -290,9 +291,96 @@ describe("shared clone packs", () => {
     await keepAllSharedClonePacks(data, { daily: true, now });
     assert.ok(!existsSync(stale), "removed on the daily round");
   });
+
+  test("D120: partial clone with core.bare=true and linked worktree commits compacts packs cleanly without bitmap failure or leaked temp packs", async () => {
+    const data = makeTemp("sf-repo-packs-d120-");
+    const upstreamBare = join(data, "upstream.git");
+    const seed = join(data, "seed");
+    mkdirSync(upstreamBare, { recursive: true });
+    git(upstreamBare, ["init", "--bare", "-b", "main"]);
+    git(upstreamBare, ["config", "uploadpack.allowFilter", "true"]);
+    mkdirSync(seed, { recursive: true });
+    git(seed, ["init", "-b", "main"]);
+    writeFileSync(join(seed, "README.md"), "base\n");
+    git(seed, ["add", "README.md"]);
+    git(seed, ["commit", "-q", "-m", "init"]);
+    git(seed, ["remote", "add", "origin", upstreamBare]);
+    git(seed, ["push", "-q", "-u", "origin", "main"]);
+
+    // Shared clone as partial clone (--filter=blob:none --no-checkout) with core.bare=true.
+    const repo = join(data, "repos", "demo");
+    mkdirSync(join(data, "repos"), { recursive: true });
+    git(data, ["clone", "-q", "--filter=blob:none", "--no-checkout", `file://${upstreamBare}`, repo]);
+    git(repo, ["config", "core.bare", "true"]);
+
+    // Linked worktree with a local commit on top of the promisor commit.
+    const wt = join(data, "sessions", "chat", "c-d120", "workspace", "wt");
+    mkdirSync(dirname(wt), { recursive: true });
+    git(repo, ["worktree", "add", "-q", "-b", "local-work", wt]);
+    writeFileSync(join(wt, "local.txt"), "local worktree commit\n");
+    git(wt, ["add", "local.txt"]);
+    git(wt, ["commit", "-q", "-m", "local commit"]);
+
+    // Create >50 promisor packs in the partial clone via upstream commits + fetches (with un-fetched blobs).
+    for (let i = 0; i < 52; i++) {
+      writeFileSync(join(seed, `u${i}.txt`), `upstream-${i}\n`);
+      git(seed, ["add", `u${i}.txt`]);
+      git(seed, ["-c", "gc.auto=0", "-c", "maintenance.auto=false", "commit", "-q", "-m", `u${i}`]);
+      git(seed, ["push", "-q", "origin", "main"]);
+      git(repo, ["-c", "gc.auto=0", "-c", "maintenance.auto=false", "fetch", "-q", "origin", "main"]);
+    }
+
+    const packDir = join(repo, ".git", "objects", "pack");
+    const countPacks = () => readdirSync(packDir).filter((f) => f.startsWith("pack-") && f.endsWith(".pack")).length;
+    const tempPacks = () => readdirSync(packDir).filter((f) => /^(\.tmp-\d+-pack|tmp_)/.test(f));
+    assert.ok(countPacks() > 50, `expected >50 packs before gc, got ${countPacks()}`);
+
+    const ok = await keepSharedClonePacks("demo", repo, false);
+    assert.equal(ok, true, "keepSharedClonePacks must succeed on bare partial clone with linked worktree commits");
+    assert.equal(git(repo, ["config", "--local", "--get", "repack.writeBitmaps"]), "false");
+    assert.ok(countPacks() <= 3, `expected packs compacted, got ${countPacks()}`);
+    assert.deepEqual(tempPacks(), [], `expected zero leaked temp pack files, got ${tempPacks().join(", ")}`);
+  });
+
+  test("D120: gc failure warning includes sanitized error summary without leaking local paths", async () => {
+    const data = makeTemp("sf-repo-packs-log-");
+    const repo = initCloneWithRemote(join(data, "repos", "demo"), join(data, "remote.git"), Date.UTC(2026, 10, 26));
+    const lines: Line[] = [];
+    hearLines((l) => lines.push(l));
+    try {
+      const seenGcArgs: string[][] = [];
+      const fakeGit: typeof runRepoGit = async (dir, args, timeoutMs, background) => {
+        if (args.includes("gc") && args.includes("--auto")) {
+          seenGcArgs.push(args);
+          return {
+            ok: false,
+            stdout: "",
+            stderr:
+              "warning: Failed to write bitmap index. Packfile doesn't have full closure\n" +
+              "fatal: unable to create '/Users/secretuser/repos/demo/.git/gc.pid.lock': File exists\n" +
+              "fatal: failed to run repack at C:\\Users\\secretuser\\repos\\demo\\.git\\objects\\pack\\tmp_idx_abc\n",
+          };
+        }
+        return runRepoGit(dir, args, timeoutMs, background);
+      };
+      await keepAllSharedClonePacks(data, { daily: true, git: fakeGit });
+      assert.equal(seenGcArgs.length, 1);
+      assert.ok(seenGcArgs[0]!.includes("repack.writeBitmaps=false"), `expected -c repack.writeBitmaps=false in ${seenGcArgs[0]!.join(" ")}`);
+      const warn = lines.find((l) => l.level === "WARN" && l.message === "git gc --auto failed in shared clone");
+      assert.ok(warn, "expected WARN log on gc failure");
+      const errText = String(warn.fields.error ?? "");
+      assert.ok(errText.includes("fatal:"), `expected fatal summary in warn.fields.error, got: ${errText}`);
+      assert.ok(!errText.includes("secretuser"), `must not leak local user/path: ${errText}`);
+      assert.ok(!errText.includes("/Users/"), `must not leak unix path: ${errText}`);
+      assert.ok(!errText.includes("C:\\Users\\"), `must not leak windows path: ${errText}`);
+      assert.ok(errText.includes("<path>"), `expected redacted <path> placeholder: ${errText}`);
+    } finally {
+      hearLines(null);
+    }
+  });
 });
 
-/// The three settings that keep git from starting gc or maintenance by itself in a shared clone, as `git config` reads them.
+/// The four settings that keep git from starting gc/maintenance or writing bitmaps by itself in a shared clone, as `git config` reads them.
 function noAutoOf(repo: string): Record<string, string> {
   const of = (key: string) => {
     try {
@@ -301,9 +389,9 @@ function noAutoOf(repo: string): Record<string, string> {
       return "";
     }
   };
-  return { "gc.auto": of("gc.auto"), "gc.autodetach": of("gc.autodetach"), "maintenance.auto": of("maintenance.auto") };
+  return { "gc.auto": of("gc.auto"), "gc.autodetach": of("gc.autodetach"), "maintenance.auto": of("maintenance.auto"), "repack.writebitmaps": of("repack.writebitmaps") };
 }
-const NO_AUTO = { "gc.auto": "0", "gc.autodetach": "false", "maintenance.auto": "false" };
+const NO_AUTO = { "gc.auto": "0", "gc.autodetach": "false", "maintenance.auto": "false", "repack.writebitmaps": "false" };
 
 describe("PR B: shared clone local branch cleanup & repo-bundles", () => {
   test("STORAGE_MANIFEST registers repo-bundles (30d bounded-ephemeral) and isProcessFile matches expected paths", () => {

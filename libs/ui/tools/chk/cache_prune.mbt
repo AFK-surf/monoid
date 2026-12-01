@@ -694,12 +694,16 @@ fn cache_prune(args : Array[String]) -> Int {
       }
   }
   // A failed or incomplete branch listing must never make live branches look deleted.
-  let default_head = match gh_lines("api repos/\{repo} -q .default_branch") {
-    Some(l) if l.length() == 1 => "refs/heads/" + l[0]
-    _ => {
-      @sys.eprintln("chk cache-prune: the default branch (gh api) failed")
-      return 1
-    }
+  let default_head = match @sys.getenv("DEFAULT_BRANCH") {
+    Some(b) if trim(b).length() > 0 => "refs/heads/" + trim(b)
+    _ =>
+      match gh_lines("api repos/\{repo} -q .default_branch") {
+        Some(l) if l.length() == 1 => "refs/heads/" + l[0]
+        _ => {
+          @sys.eprintln("chk cache-prune: the default branch (gh api) failed")
+          return 1
+        }
+      }
   }
   let branch_names = match gh_lines("api --paginate 'repos/\{repo}/branches?per_page=100' -q '.[].name'") {
     Some(l) => l

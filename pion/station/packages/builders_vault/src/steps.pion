@@ -29,13 +29,6 @@ fn is_num_zero(v : base_codec::Json) -> Bool {
   }
 }
 
-fn is_json_null(v : base_codec::Json) -> Bool {
-  match v {
-    base_codec::Json::Null => true
-    _ => false
-  }
-}
-
 fn done_of(db : sql_db::Db, sql : String, params : Array[base_codec::Json]) -> Result[Bool, VaultError] {
   match db.first(sql, params) {
     Ok(Some(r)) => Ok(is_num_one(sql_db::row_val(r, "done")))
@@ -61,7 +54,7 @@ fn ids_after(
   limit : Int,
 ) -> Result[Array[Map[String, base_codec::Json]], VaultError] {
   let lim = base_codec::json_num(limit.to_double())
-  let res = if is_json_null(after) {
+  let res = if sql_db::is_json_null(after) {
     db.all("SELECT id FROM " + table + " WHERE ws = ? ORDER BY id LIMIT ?", [ws, lim])
   } else {
     db.all("SELECT id FROM " + table + " WHERE ws = ? AND id > ? ORDER BY id LIMIT ?", [ws, after, lim])
@@ -426,7 +419,7 @@ pub fn backfill_next_workspace(db : sql_db::Db) -> Result[Bool, VaultError] {
     return Ok(true)
   }
   let after = sql_db::row_val(state, "after_ws")
-  let next_res = if is_json_null(after) {
+  let next_res = if sql_db::is_json_null(after) {
     db.first("SELECT ws FROM vault_requests ORDER BY ws LIMIT 1", [])
   } else {
     db.first("SELECT ws FROM vault_requests WHERE ws > ? ORDER BY ws LIMIT 1", [after])

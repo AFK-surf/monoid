@@ -218,8 +218,8 @@ test "readops_core: background tally preserves distinct raw UTF-16 keys through 
       }
       let chats0 = js_json::jval_arr(js_json::jval_at(Some(v0), "chats"))
       assert(chats0.length() == 2)
-      assert(opt_str_eq(str_of(js_json::jval_at(Some(chats0[0]), "session")), Some("s1")))
-      assert(opt_str_eq(str_of(js_json::jval_at(Some(chats0[1]), "session")), Some("s3")))
+      assert(host_shim::opt_str_eq(str_of(js_json::jval_at(Some(chats0[0]), "session")), Some("s1")))
+      assert(host_shim::opt_str_eq(str_of(js_json::jval_at(Some(chats0[1]), "session")), Some("s3")))
       // Key 1 is literal U+FFFD (count=1, session s2)
       assert(k1.length() == 1 && k1[0] == 0xFFFD)
       match js_json::jval_num_of(js_json::jval_at(Some(v1), "count")) {
@@ -228,12 +228,11 @@ test "readops_core: background tally preserves distinct raw UTF-16 keys through 
       }
       let chats1 = js_json::jval_arr(js_json::jval_at(Some(v1), "chats"))
       assert(chats1.length() == 1)
-      assert(opt_str_eq(str_of(js_json::jval_at(Some(chats1[0]), "session")), Some("s2")))
+      assert(host_shim::opt_str_eq(str_of(js_json::jval_at(Some(chats1[0]), "session")), Some("s2")))
     }
     _ => panic("expected JValue::Obj")
   }
 }
-
 test "readops_core: places_from_jvals keeps remote lone-surrogate keys distinct from U+FFFD while preserving local config sanitization" {
   let remote_both = match js_json::parse(
     "{\"\\ufffd\":{\"described\":{\"kind\":\"feishu\"}},\"\\ud800\":{\"described\":{\"kind\":\"slack\",\"team\":\"T2\"}}}",

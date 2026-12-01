@@ -82,6 +82,10 @@ priv struct RideKept {
   /// (View::over_scrim) is moved after one as it is gone through (raising), never as it is drawn again, so it is drawn
   /// again only under as many (a scrim come or gone: gone through once, kept again after)
   scrims : Int
+  /// whether any kept instance is a shape band (kind 11) or negative-tagged glass (kind 5/6 with slot 20 < 0),
+  /// allowing `ride_put` to skip per-instance `kind` checks or the whole fixup loop when neither is present.
+  has_band : Bool
+  has_glass : Bool
 }
 
 ///|
@@ -349,10 +353,16 @@ fn ride_groups_told() -> Unit {
 /// frame ends (a look's tag, slot 20 below 0; a native view's hole; a stream's picture, changing under the same
 /// numbers).
 fn ride_groupable(inst : FixedArray[Double], n : Int) -> Bool {
+  if n <= 0 {
+    return true
+  }
+  guard n * inst_size <= inst.length() else {
+    @halt.saying("ride_groupable: out of bounds")
+  }
   for i in 0..<n {
     let b = i * inst_size
-    let t = inst[b + 20]
-    if t < 0.0 || inst[b + 5] == 9.0 || t >= @damage.stream_tex_base {
+    let t = inst.unsafe_get(b + 20)
+    if t < 0.0 || inst.unsafe_get(b + 5) == 9.0 || t >= @damage.stream_tex_base {
       return false
     }
   }
@@ -473,6 +483,9 @@ fn inst_cut_to_unchecked(
     let n1 = dmax(m1, h1)
     let n2 = dmin(m2, h2)
     let n3 = dmin(m3, h3)
+    if n0 == m0 && n1 == m1 && n2 == m2 && n3 == m3 {
+      return
+    }
     s.unsafe_set(b + 16, n0)
     s.unsafe_set(b + 17, n1)
     s.unsafe_set(b + 18, n2)
@@ -614,42 +627,64 @@ fn ride_clip_square(c : FixedArray[Double]) -> Bool {
 /// holds it inside the row or list said, none faded round them (a row or a list is kept only where nothing round it
 /// fades), so it moves with them (a field's words fading at its edges, in a list scrolled: drawn where the field was
 /// laid out, faded out wholly where it is drawn, till 2026-11-13).
-fn ride_moves(a : FixedArray[Double], b : Int, e : FixedArray[Double]) -> Int {
-  // (read unchecked, once known to lie in `a`: worked out for each instance of each row and list kept, each frame
-  // one is drawn anew)
-  guard b >= 0 && b + inst_size <= a.length() && e.length() >= 16 else {
-    @halt.saying("ride_moves: an instance past its frame")
-  }
+fn ride_moves_fast(
+  a : FixedArray[Double],
+  b : Int,
+  e0 : Double,
+  e1 : Double,
+  e2 : Double,
+  e3 : Double,
+  e_none : Bool,
+  eo0 : Double,
+  eo1 : Double,
+  eo2 : Double,
+  eo3 : Double,
+) -> Int {
   let mut m = 0
-  for j in 0..<4 {
-    if a.unsafe_get(b + 16 + j) != e.unsafe_get(j) {
-      m = m | (1 << j)
-    }
+  if a.unsafe_get(b + 16) != e0 {
+    m = m | 1
   }
-  let none = a.unsafe_get(b + 40) == 0.0 &&
-    a.unsafe_get(b + 41) == 0.0 &&
-    a.unsafe_get(b + 42) == 0.0 &&
-    a.unsafe_get(b + 43) == 0.0
-  // (`e`'s own outer, where it has one: none, every edge of the instance's its own)
-  let e_none = e.unsafe_get(12) == 0.0 &&
-    e.unsafe_get(13) == 0.0 &&
-    e.unsafe_get(14) == 0.0 &&
-    e.unsafe_get(15) == 0.0
-  if !none {
-    for j in 0..<4 {
-      let v = a.unsafe_get(b + 40 + j)
-      if v != e.unsafe_get(j) && (e_none || v != e.unsafe_get(12 + j)) {
-        m = m | (1 << (4 + j))
-      }
+  if a.unsafe_get(b + 17) != e1 {
+    m = m | 2
+  }
+  if a.unsafe_get(b + 18) != e2 {
+    m = m | 4
+  }
+  if a.unsafe_get(b + 19) != e3 {
+    m = m | 8
+  }
+  let a40 = a.unsafe_get(b + 40)
+  let a41 = a.unsafe_get(b + 41)
+  let a42 = a.unsafe_get(b + 42)
+  let a43 = a.unsafe_get(b + 43)
+  if !(a40 == 0.0 && a41 == 0.0 && a42 == 0.0 && a43 == 0.0) {
+    if a40 != e0 && (e_none || a40 != eo0) {
+      m = m | 16
+    }
+    if a41 != e1 && (e_none || a41 != eo1) {
+      m = m | 32
+    }
+    if a42 != e2 && (e_none || a42 != eo2) {
+      m = m | 64
+    }
+    if a43 != e3 && (e_none || a43 != eo3) {
+      m = m | 128
     }
   }
   if a.unsafe_get(b + 32) != 0.0 {
     m = m | 256
   }
-  for j in 0..<4 {
-    if a.unsafe_get(b + 53 + 2 * j) > 0.0 {
-      m = m | (512 << j)
-    }
+  if a.unsafe_get(b + 53) > 0.0 {
+    m = m | 512
+  }
+  if a.unsafe_get(b + 55) > 0.0 {
+    m = m | 1024
+  }
+  if a.unsafe_get(b + 57) > 0.0 {
+    m = m | 2048
+  }
+  if a.unsafe_get(b + 59) > 0.0 {
+    m = m | 4096
   }
   m
 }
@@ -756,8 +791,31 @@ fn Ctx::ride_end(self : Ctx) -> Unit {
   }
   let inst = inst_copy(self.inst, r.k0 * inst_size, n * inst_size)
   let moves = FixedArray::make(n, 0)
+  let e0 = e.unsafe_get(0)
+  let e1 = e.unsafe_get(1)
+  let e2 = e.unsafe_get(2)
+  let e3 = e.unsafe_get(3)
+  let eo0 = e.unsafe_get(12)
+  let eo1 = e.unsafe_get(13)
+  let eo2 = e.unsafe_get(14)
+  let eo3 = e.unsafe_get(15)
+  let e_none = eo0 == 0.0 && eo1 == 0.0 && eo2 == 0.0 && eo3 == 0.0
+  let mut groupable = true
+  let mut has_band = false
+  let mut has_glass = false
   for i in 0..<n {
-    moves[i] = ride_moves(inst, i * inst_size, e)
+    let b = i * inst_size
+    moves.unsafe_set(i, ride_moves_fast(inst, b, e0, e1, e2, e3, e_none, eo0, eo1, eo2, eo3))
+    let kind = inst.unsafe_get(b + 5)
+    let t = inst.unsafe_get(b + 20)
+    if t < 0.0 || kind == 9.0 || t >= @damage.stream_tex_base {
+      groupable = false
+    }
+    if kind == 11.0 {
+      has_band = true
+    } else if (kind == 5.0 || kind == 6.0) && t < 0.0 {
+      has_glass = true
+    }
   }
   let owned = inst_owners_kept()
   let owners : Array[(Int, (Double, Double), @view.NodeId?, Int)] = []
@@ -780,7 +838,7 @@ fn Ctx::ride_end(self : Ctx) -> Unit {
   let segs = self.segs_from(r.seg0)
   // (kept by the host where it keeps groups and nothing of them is worked on as the frame ends; in a list drawn whole
   // as one as well, its header in that list's group where it is drawn again: ListRiding)
-  let group = if ridings.is_empty() && groups_on() && ride_groupable(inst, n) {
+  let group = if ridings.is_empty() && groups_on() && groupable {
     ride_groups_made.val = ride_groups_made.val + 1
     ride_groups_made.val
   } else {
@@ -816,6 +874,8 @@ fn Ctx::ride_end(self : Ctx) -> Unit {
     anew: false,
     pictures: [],
     scrims: ride_scrims(),
+    has_band,
+    has_glass,
   }
   ride_keep(r.id, kept)
   if group >= 0 {
@@ -1147,55 +1207,61 @@ fn ride_put(
   k.inst.blit_to(s, len=n * inst_size, src_offset=i0 * inst_size, dst_offset=at * inst_size)
   let has_shift = dx != 0.0 || dy != 0.0
   let has_cut = h0 != 0.0 || h1 != 0.0 || h2 != 0.0 || h3 != 0.0
-  let has_seg = seg_by != 0.0
+  let has_seg = seg_by != 0.0 && k.has_band
+  let need_kind = has_seg || k.has_glass
+  if !has_shift && !has_cut && !need_kind {
+    return
+  }
   for i in 0..<n {
     let b = (at + i) * inst_size
     if has_shift {
       s.unsafe_set(b, s.unsafe_get(b) + dx)
       s.unsafe_set(b + 1, s.unsafe_get(b + 1) + dy)
     }
-    let kind = s.unsafe_get(b + 5)
-    if kind == 11.0 {
-      if has_seg {
-        s.unsafe_set(b + 12, s.unsafe_get(b + 12) + seg_by)
-      }
-    } else if (kind == 5.0 || kind == 6.0) && s.unsafe_get(b + 20) < 0.0 {
-      // (glass, an old view's: a capture of this frame's, as one kept and drawn again takes, Ctx::insts_replay)
-      let was = (-s.unsafe_get(b + 20)).to_int()
-      let now = match ride_caps.get(was) {
-        Some(c) => c
-        None => {
-          glass_paint.run = glass_paint.run + 1
-          ride_caps[was] = glass_paint.run
-          glass_paint.run
+    if need_kind {
+      let kind = s.unsafe_get(b + 5)
+      if kind == 11.0 {
+        if has_seg {
+          s.unsafe_set(b + 12, s.unsafe_get(b + 12) + seg_by)
         }
-      }
-      s.unsafe_set(b + 20, -now.to_double())
-      if kind == 5.0 {
-        glass_paint.frost_run = now
-        glass_paint.liquid_run = 0
-        glass_paint.liquid_first = -1
-      } else if kind == 6.0 && s.unsafe_get(b + 23) <= 0.0 {
-        let blur = s.unsafe_get(b + 7)
-        let eff_blur = if blur < 0.0 { 0.0 } else { blur }
-        let iy0 = s.unsafe_get(b + 1)
-        let iy1 = iy0 + s.unsafe_get(b + 3)
-        if glass_paint.liquid_run == now && glass_paint.liquid_first >= 0 {
-          glass_paint.liquid_y0 = dmin(glass_paint.liquid_y0, iy0)
-          glass_paint.liquid_y1 = dmax(glass_paint.liquid_y1, iy1)
-        } else {
-          glass_paint.liquid_run = now
-          glass_paint.liquid_blur = eff_blur
-          glass_paint.liquid_first = at + i
-          glass_paint.liquid_y0 = iy0
-          glass_paint.liquid_y1 = iy1
+      } else if (kind == 5.0 || kind == 6.0) && s.unsafe_get(b + 20) < 0.0 {
+        // (glass, an old view's: a capture of this frame's, as one kept and drawn again takes, Ctx::insts_replay)
+        let was = (-s.unsafe_get(b + 20)).to_int()
+        let now = match ride_caps.get(was) {
+          Some(c) => c
+          None => {
+            glass_paint.run = glass_paint.run + 1
+            ride_caps[was] = glass_paint.run
+            glass_paint.run
+          }
         }
-      } else if kind == 6.0 {
-        glass_paint.liquid_run = 0
-        glass_paint.liquid_first = -1
+        s.unsafe_set(b + 20, -now.to_double())
+        if kind == 5.0 {
+          glass_paint.frost_run = now
+          glass_paint.liquid_run = 0
+          glass_paint.liquid_first = -1
+        } else if kind == 6.0 && s.unsafe_get(b + 23) <= 0.0 {
+          let blur = s.unsafe_get(b + 7)
+          let eff_blur = if blur < 0.0 { 0.0 } else { blur }
+          let iy0 = s.unsafe_get(b + 1)
+          let iy1 = iy0 + s.unsafe_get(b + 3)
+          if glass_paint.liquid_run == now && glass_paint.liquid_first >= 0 {
+            glass_paint.liquid_y0 = dmin(glass_paint.liquid_y0, iy0)
+            glass_paint.liquid_y1 = dmax(glass_paint.liquid_y1, iy1)
+          } else {
+            glass_paint.liquid_run = now
+            glass_paint.liquid_blur = eff_blur
+            glass_paint.liquid_first = at + i
+            glass_paint.liquid_y0 = iy0
+            glass_paint.liquid_y1 = iy1
+          }
+        } else if kind == 6.0 {
+          glass_paint.liquid_run = 0
+          glass_paint.liquid_first = -1
+        }
+        glass_paint.run_start = -1
+        glass_paint.run_len = 0
       }
-      glass_paint.run_start = -1
-      glass_paint.run_len = 0
     }
     if has_shift {
       let m = k.moves.unsafe_get(i0 + i)
@@ -1595,9 +1661,21 @@ fn Ctx::list_ride_end(self : Ctx) -> Unit {
     ride_let_go(l.id)
     self.flat_from(l.k0)
     let s = self.inst
+    guard l.k0 >= 0 && (l.k0 + n) * inst_size <= s.length() && e.length() >= 16 else {
+      @halt.saying("list_ride_end flat: out of bounds")
+    }
+    let e0 = e.unsafe_get(0)
+    let e1 = e.unsafe_get(1)
+    let e2 = e.unsafe_get(2)
+    let e3 = e.unsafe_get(3)
+    let eo0 = e.unsafe_get(12)
+    let eo1 = e.unsafe_get(13)
+    let eo2 = e.unsafe_get(14)
+    let eo3 = e.unsafe_get(15)
+    let e_none = eo0 == 0.0 && eo1 == 0.0 && eo2 == 0.0 && eo3 == 0.0
     for i in 0..<n {
       let b = (l.k0 + i) * inst_size
-      list_put(s, b, ride_moves(s, b, e), l.dx, l.dy, h0, h1, h2, h3)
+      list_put(s, b, ride_moves_fast(s, b, e0, e1, e2, e3, e_none, eo0, eo1, eo2, eo3), l.dx, l.dy, h0, h1, h2, h3)
     }
     offsets_flat.push(l.by)
     // (its column going on by itself (a fling, a wheel's notches easing in, what shows past an end going back): painted
@@ -1645,11 +1723,22 @@ fn Ctx::list_ride_end(self : Ctx) -> Unit {
       list_ride_same(src, list_ride_at, k.inst, k.moves, e) => Some(k)
     _ => None
   }
-  let (inst, moves) = match was {
-    Some(k) => (k.inst, k.moves)
+  let (inst, moves, has_band, has_glass) = match was {
+    Some(k) => (k.inst, k.moves, k.has_band, k.has_glass)
     None => {
       let inst = FixedArray::make(m * inst_size, 0.0)
       let moves = FixedArray::make(m, 0)
+      let e0 = e.unsafe_get(0)
+      let e1 = e.unsafe_get(1)
+      let e2 = e.unsafe_get(2)
+      let e3 = e.unsafe_get(3)
+      let eo0 = e.unsafe_get(12)
+      let eo1 = e.unsafe_get(13)
+      let eo2 = e.unsafe_get(14)
+      let eo3 = e.unsafe_get(15)
+      let e_none = eo0 == 0.0 && eo1 == 0.0 && eo2 == 0.0 && eo3 == 0.0
+      let mut has_band = false
+      let mut has_glass = false
       let mut q = 0
       let mut i = 0
       while q < n {
@@ -1666,7 +1755,14 @@ fn Ctx::list_ride_end(self : Ctx) -> Unit {
           }
           src.blit_to(inst, len=(r - q) * inst_size, src_offset=b, dst_offset=i * inst_size)
           for j in i..<(i + r - q) {
-            moves[j] = ride_moves(inst, j * inst_size, e)
+            let jb = j * inst_size
+            moves.unsafe_set(j, ride_moves_fast(inst, jb, e0, e1, e2, e3, e_none, eo0, eo1, eo2, eo3))
+            let kind = inst.unsafe_get(jb + 5)
+            if kind == 11.0 {
+              has_band = true
+            } else if (kind == 5.0 || kind == 6.0) && inst.unsafe_get(jb + 20) < 0.0 {
+              has_glass = true
+            }
           }
           i = i + r - q
           q = r
@@ -1676,7 +1772,7 @@ fn Ctx::list_ride_end(self : Ctx) -> Unit {
         flat()
         return
       }
-      (inst, moves)
+      (inst, moves, has_band, has_glass)
     }
   }
   let owned = inst_owners_kept()
@@ -1740,6 +1836,8 @@ fn Ctx::list_ride_end(self : Ctx) -> Unit {
     anew: l.anew || pictures is None,
     pictures: pictures.unwrap_or([]),
     scrims: ride_scrims(),
+    has_band,
+    has_glass,
   }
   if was is Some(_) {
     ride_kept[l.id] = kept
@@ -1780,10 +1878,19 @@ fn list_ride_same(
   e : FixedArray[Double],
 ) -> Bool {
   let m = at.length()
-  guard m * inst_size == inst.length() && m == moves.length() else { return false }
+  guard m * inst_size == inst.length() && m == moves.length() && e.length() >= 16 else { return false }
+  let e0 = e.unsafe_get(0)
+  let e1 = e.unsafe_get(1)
+  let e2 = e.unsafe_get(2)
+  let e3 = e.unsafe_get(3)
+  let eo0 = e.unsafe_get(12)
+  let eo1 = e.unsafe_get(13)
+  let eo2 = e.unsafe_get(14)
+  let eo3 = e.unsafe_get(15)
+  let e_none = eo0 == 0.0 && eo1 == 0.0 && eo2 == 0.0 && eo3 == 0.0
   for t in 0..<m {
     let i = if t == 0 { 0 } else { m - t }
-    let b = at[i]
+    let b = at.unsafe_get(i)
     guard b >= 0 && b + inst_size <= src.length() else { return false }
     let o = i * inst_size
     for j in 0..<inst_size {
@@ -1792,8 +1899,12 @@ fn list_ride_same(
       }
     }
     // (a header: its moves none)
-    let mv = if src.unsafe_get(b + 5) == 13.0 { 0 } else { ride_moves(src, b, e) }
-    if moves[i] != mv {
+    let mv = if src.unsafe_get(b + 5) == 13.0 {
+      0
+    } else {
+      ride_moves_fast(src, b, e0, e1, e2, e3, e_none, eo0, eo1, eo2, eo3)
+    }
+    if moves.unsafe_get(i) != mv {
       return false
     }
   }
@@ -1997,9 +2108,25 @@ fn list_move(s : FixedArray[Double], b : Int, m : Int, dx : Double, dy : Double)
 /// the rows round it, once (Home's list on a phone drew what was left up long under it twice as fast as its rows).
 fn Ctx::island_in_list(self : Ctx, k0 : Int) -> Unit {
   guard list_riding.val is Some(l) && (l.dx != 0.0 || l.dy != 0.0) else { return }
+  if k0 >= self.ninst {
+    return
+  }
+  let e = l.clip
+  guard k0 >= 0 && self.ninst * inst_size <= self.inst.length() && e.length() >= 16 else {
+    @halt.saying("island_in_list: out of bounds")
+  }
+  let e0 = e.unsafe_get(0)
+  let e1 = e.unsafe_get(1)
+  let e2 = e.unsafe_get(2)
+  let e3 = e.unsafe_get(3)
+  let eo0 = e.unsafe_get(12)
+  let eo1 = e.unsafe_get(13)
+  let eo2 = e.unsafe_get(14)
+  let eo3 = e.unsafe_get(15)
+  let e_none = eo0 == 0.0 && eo1 == 0.0 && eo2 == 0.0 && eo3 == 0.0
   for k in k0..<self.ninst {
     let b = k * inst_size
-    list_move(self.inst, b, ride_moves(self.inst, b, l.clip), -l.dx, -l.dy)
+    list_move(self.inst, b, ride_moves_fast(self.inst, b, e0, e1, e2, e3, e_none, eo0, eo1, eo2, eo3), -l.dx, -l.dy)
   }
 }
 
