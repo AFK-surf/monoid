@@ -655,6 +655,23 @@ test "wave17c3b R3: accounts.profiles share.borrowed 409 & env merge/delete" {
     Ok(_) => ()
     Err(e) => panic("borrowed enabled toggle must succeed: " + e.message)
   }
+  // Host-disabled borrowed profile stays disabled when toggled on, and machine login rejects enabled toggle
+  let seed2 = "{\"profiles\":[{\"id\":\"p-hostoff\",\"name\":\"HostOff\",\"enabled\":false,\"share\":{\"borrowed\":true,\"host\":\"s2\",\"hostOff\":true}},{\"id\":\"p-mach\",\"name\":\"Local\",\"machine\":true}]}"
+  let _ = mem_fs.put_text("/tmp/w17c2-api-test/config.json", seed2, 384)
+  match (api.admin.host.call)("accounts.profiles.put", make_test_api_req_as("PUT", "/profiles/p-hostoff", owner), ["p-hostoff"], base_codec::json_obj([("enabled", base_codec::json_bool(true))])) {
+    Ok(v) => {
+      match base_codec::json_get(v, "profile") {
+        Some(p) => if station_common::json_bool_field(p, "enabled") != Some(false) { panic("hostOff borrowed profile must remain disabled") }
+        None => panic("missing profile in response")
+      }
+    }
+    Err(e) => panic("hostOff toggle failed: " + e.message)
+  }
+  match (api.admin.host.call)("accounts.profiles.put", make_test_api_req_as("PUT", "/profiles/p-mach", owner), ["p-mach"], base_codec::json_obj([("enabled", base_codec::json_bool(false))])) {
+    Err(e) => if e.status != 400 { panic("machine enabled toggle must return 400") }
+    Ok(_) => panic("machine enabled toggle must fail")
+  }
+  let _ = mem_fs.put_text("/tmp/w17c2-api-test/config.json", seed, 384)
   // Own profile env merges onto existing map: omitted KEEP & API_TOKEN preserved, DROP: null removed, ADD added
   let env_patch = base_codec::json_obj([
     ("env", base_codec::json_obj([
