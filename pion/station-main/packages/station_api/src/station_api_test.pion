@@ -419,6 +419,7 @@ test "all_key_routes_dispatch_and_status_codes" {
     ("GET", "/vault/requests", ""),
     ("GET", "/machine-logins", ""),
     ("POST", "/browser/sign-ins/si1/fill", "{}"),
+    ("POST", "/browser/sign-ins/si1/fill-for", "{}"),
     ("GET", "/mcp-servers", ""),
     ("PUT", "/mcp-servers", "{\"servers\":{}}"),
     ("GET", "/tools/access", ""),

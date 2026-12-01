@@ -1,0 +1,133 @@
+// High-level typed entrypoints for host_http / host_main 10-line integration.
+import "host_runtime"
+
+pub struct MeshRoutes {
+  pub mesh : MeshHandle
+}
+
+pub fn MeshRoutes::new(mesh : MeshHandle) -> MeshRoutes {
+  MeshRoutes::{ mesh: mesh }
+}
+
+// Bidirectional lock sync between two MeshHandles in the same workspace.
+pub fn sync_locks_between(
+  local_mesh : MeshHandle,
+  local_id : String,
+  remote_mesh : MeshHandle,
+  remote_id : String,
+  workspace : String,
+) -> Result[(Int, Int), (Int, String)] {
+  let remote_kept = remote_mesh.lock_kept(workspace)?
+  let (to_send, to_fetch) = local_mesh.lock_diff(workspace, remote_kept.hashes)?
+  let mut pushed = 0
+  if to_send.length() > 0 {
+    let ack = remote_mesh.lock_offer(local_id, workspace, to_send)?
+    pushed = ack.taken
+  }
+  let mut pulled = 0
+  if to_fetch.length() > 0 {
+    let got = remote_mesh.lock_get_hashes(workspace, to_fetch)?
+    if got.entries.length() > 0 {
+      let ack = local_mesh.lock_offer(remote_id, workspace, got.entries)?
+      pulled = ack.taken
+    }
+  }
+  Ok((pushed, pulled))
+}
+
+pub fn encode_lock_reply(reply : LockStateReply) -> String {
+  reply.to_json()
+}
+
+pub fn decode_lock_reply(raw : String) -> Result[LockStateReply, String] {
+  LockStateReply::from_json(raw)
+}
+
+pub fn encode_xshare_grant(grant : XShareGrant) -> String {
+  grant.to_json()
+}
+
+pub fn decode_xshare_grant(raw : String) -> Result[XShareGrant, String] {
+  XShareGrant::from_json(raw)
+}
+
+pub fn encode_file_chunk(msg : FileChunkMsg) -> String {
+  msg.to_json()
+}
+
+pub fn decode_file_chunk(raw : String) -> Result[FileChunkMsg, String] {
+  FileChunkMsg::from_json(raw)
+}
+
+// Typed wrapper so host_main can wire `enroll --join` in 5 lines.
+pub fn enroll_join_via_mesh(mesh : MeshHandle, req : EnrollJoinRequest) -> Result[EnrollJoinResult, (Int, String)] {
+  mesh.enroll_join(req)
+}
+
+// Serve a `/peer/<station>/<port>/<path>` HTTP proxy listener on 127.0.0.1:0.
+// Every accepted connection validates Host/Origin, reads head non-blockingly under CancelToken,
+// authorizes via MeshHandle, and dials the remote peer via `dialer`.
+pub fn serve_peer_proxy(
+  w : World,
+  mesh : MeshHandle,
+  dialer : PeerDialer,
+  token : host_runtime::CancelToken,
+  preferred_ws : Option[String],
+  head_timeout_ms : Int,
+  io_timeout_ms : Int,
+  ready_port : Channel[Int],
+) -> Result[Unit, String] {
+  let listen_fd = tcp_listen(w, "127.0.0.1", 0)
+  if listen_fd < 0 {
+    let _ = ready_port.send(-1)
+    return Err("cannot bind local /peer/ proxy listener")
+  }
+  let port = tcp_local_port(w, listen_fd)
+  let reactor : host_runtime::Reactor[Int] = match host_runtime::Reactor::open(w, token) {
+    Ok(r) => r
+    Err(e) => {
+      tcp_close(w, listen_fd)
+      let _ = ready_port.send(-1)
+      return Err(e)
+    }
+  }
+  if !tcp_set_nonblock(w, listen_fd, true) || !reactor.add(w, listen_fd, 1, 1) {
+    reactor.close(w)
+    tcp_close(w, listen_fd)
+    let _ = ready_port.send(-1)
+    return Err("cannot watch /peer/ proxy listener")
+  }
+  let _ = ready_port.send(port)
+  scope(w, fn(s : Scope) -> Unit {
+    let mut running = true
+    while running {
+      let batch = match reactor.wait(w, 2000) {
+        Ok(b) => b
+        Err(_) => break
+      }
+      for ev in batch {
+        match ev {
+          host_runtime::Ready::Cancelled => {
+            running = false
+            break
+          }
+          host_runtime::Ready::Timeout => ()
+          host_runtime::Ready::Source(_, _) => {
+            while true {
+              let client_fd = tcp_accept_nb(w, listen_fd)
+              if client_fd < 0 {
+                break
+              }
+              spawn(s, fn() -> Unit {
+                let _ = proxy_peer_http_conn(w, mesh, dialer, token, client_fd, port, preferred_ws, head_timeout_ms, io_timeout_ms)
+              })
+            }
+          }
+        }
+      }
+    }
+  })
+  reactor.close(w)
+  tcp_close(w, listen_fd)
+  Ok(())
+}
