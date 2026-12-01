@@ -534,67 +534,6 @@ pub fn app_link(url : String) -> String {
 pub let share_over : @signals.Signal[Bool] = @signals.signal(false, same=fn(a, b) { a == b })
 
 ///|
-// kept across runs: the inputs are immutable. Reuse their projection on hot frame reads.
-let workspace_order_cache : Ref[(Array[Workspace], Array[Json], Array[Workspace])?] = Ref(None)
-
-///|
-fn ordered_workspaces(all : Array[Workspace], prefs : Json?) -> Array[Workspace] {
-  guard field(prefs, "workspaceOrder") is Some(Array(order)) && !order.is_empty() else { return all }
-  if workspace_order_cache.val is Some((memberships, choice, sorted)) &&
-    physical_equal(all, memberships) && physical_equal(order, choice) { return sorted }
-  let remaining = Map::from_array(all.map(fn(w) { (w.id, w) }))
-  let sorted : Array[Workspace] = []
-  for entry in order {
-    if entry is String(id) && remaining.get(id) is Some(w) {
-      sorted.push(w)
-      remaining.remove(id)
-    }
-  }
-  let result = sorted + all.filter(fn(w) { remaining.contains(w.id) })
-  workspace_order_cache.val = Some((all, order, result))
-  result
-}
-
-///|
-pub fn move_workspace(src : Source, id : String, onto : String) -> Unit {
-  let all = workspaces_of(src.topic("workspaces", {}).get().value).0
-  guard all.iter().any(fn(w) { w.id == id }) && all.iter().any(fn(w) { w.id == onto }) else { return }
-  // Keep the slots of accounts that have not answered yet when another account is reordered.
-  let order : Array[String] = []
-  for entry in items(src.topic("prefs", {}).get().value, "workspaceOrder") {
-    if entry is String(key) && !order.contains(key) { order.push(key) }
-  }
-  for w in all {
-    if !order.contains(w.id) { order.push(w.id) }
-  }
-  guard order.search(id) is Some(from) && order.search(onto) is Some(to) && from != to else { return }
-  let next = order.filter(fn(key) { key != id })
-  next.insert(to, id)
-  (src.call)("prefs.set", { "workspaceOrder": Json::array(next.map(fn(w) { Json::string(w) })) }, fn(result) {
-    if result is Err(e) { toast_later(@sf.t("android-chat.save.failed", args=[("error", error_words(e))])) }
-  })
-}
-
-///|
-pub fn set_workspace_hidden(src : Source, id : String, hidden : Bool) -> Unit {
-  let (here, visible, _, _) = workspace_in_view(src)
-  let leaving = hidden && here is Some(w) && w.id == id
-  guard !leaving || visible.length() > 1 else { return }
-  let change = Map::from_array([(id, if hidden { Json::boolean(true) } else { Json::null() })])
-  (src.call)("prefs.set", { "hiddenWorkspaces": Json::object(change) }, fn(result) {
-    match result {
-      Err(e) => toast_later(@sf.t("android-chat.save.failed", args=[("error", error_words(e))]))
-      Ok(_) => if leaving {
-        let (current, choices, _, _) = workspace_in_view(src)
-        if current is Some(w) && w.id == id && choices.iter().find_first(fn(other) { other.id != id }) is Some(next) {
-          switch_workspace_to(src, next.id)
-        }
-      }
-    }
-  })
-}
-
-///|
 /// The workspace in view (the one switched to here, else the one last open, else the first once every account has
 /// answered; None while none is known yet: the prefs, which say the one last open, not read yet among them), every
 /// workspace visible in navigation, whether every account has answered, whether invitations wait.
@@ -619,7 +558,6 @@ pub fn workspace_in_view(src : Source) -> (Workspace?, Array[Workspace], Bool, B
     }
   }
   let hidden = field(prefs.value, "hiddenWorkspaces")
-  let all = ordered_workspaces(all, prefs.value)
   let visible = match hidden {
     Some(Object(m)) if !m.is_empty() => all.filter(fn(w) { w.id == kept || !flag(hidden, w.id) })
     _ => all

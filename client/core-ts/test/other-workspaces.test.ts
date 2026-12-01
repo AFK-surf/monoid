@@ -198,7 +198,7 @@ test("workspace visibility patches merge by ID and leave station links active", 
     const values = new Map();
     apply(s.host, values);
     assert.deepEqual(v(values, 1).hiddenWorkspaces, {});
-    call(s.core, ui, 2, "prefs.set", { workspaceOrder: ["other", "ws"], hiddenWorkspaces: { ws: true } });
+    call(s.core, ui, 2, "prefs.set", { hiddenWorkspaces: { ws: true } });
     call(s.core, ui, 3, "prefs.set", { hiddenWorkspaces: { other: true } });
     await s.host.settle();
     apply(s.host, values);
@@ -208,7 +208,6 @@ test("workspace visibility patches merge by ID and leave station links active", 
     await s.host.settle();
     apply(s.host, values);
     assert.deepEqual(v(values, 1).hiddenWorkspaces, { other: true });
-    assert.deepEqual(v(values, 1).workspaceOrder, ["other", "ws"]);
   } finally {
     s.core.close();
   }

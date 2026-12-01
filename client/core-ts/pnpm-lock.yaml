@@ -51,6 +51,9 @@ importers:
       mermaid:
         specifier: 11.17.2
         version: 11.17.2
+      tldts:
+        specifier: 7.5.4
+        version: 7.5.4
       ws:
         specifier: 8.22.0
         version: 8.22.0
@@ -1079,6 +1082,13 @@ packages:
   tinyexec@1.3.1:
     resolution: {integrity: sha512-GCvB3aoys96IuDFBMcTB46JOR6mdMtAToqwiW8JlWhsoh1mhHi/xn9ss/Dg7N555GiJyEt2qzoG/NHCwM6h1EA==}
     engines: {node: '>=18'}
+
+  tldts-core@7.6.0:
+    resolution: {integrity: sha512-0By9U6fw2hNzfJAbBMuo1bsX/OyVlsj0wjGyMPV50RZKoLCRwXBOX0FQqgZDaMo2WjjaEW/ZGyVXicLUFTmXqQ==}
+
+  tldts@7.5.4:
+    resolution: {integrity: sha512-Rn2ABgjHZrA+jzqom5zhxA0hLohzYrIgfCPyhpTUxqsUrcsBYuab49LseR9waB9Jr8/MxdodvMHA91oRiGLO3Q==}
+    hasBin: true
 
   ts-dedent@2.3.0:
     resolution: {integrity: sha512-JfJeIHke7y2egdGGgRAvpCwYFUsHlM2gPcrVOxFkznt/4uzQ7HFmvE63iFHVLBJNDuyDOQgijDK/tXH/f6Msjg==}
@@ -2138,6 +2148,12 @@ snapshots:
   tiny-inflate@1.0.3: {}
 
   tinyexec@1.3.1: {}
+
+  tldts-core@7.6.0: {}
+
+  tldts@7.5.4:
+    dependencies:
+      tldts-core: 7.6.0
 
   ts-dedent@2.3.0: {}
 

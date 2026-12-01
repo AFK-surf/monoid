@@ -474,7 +474,7 @@ pub fn password_card_node(
         })
       },
       fn(a) {
-        vault_pass_tray_node(a, fn(tray) {
+        ask_tray_node(a, fn(tray) {
           tray.box(fn(foot_row) {
             @sf.style_node(foot_row, fn() { @sf.ask_foot.then(@ui.css("w=Full justify=JBetween align=ACenter")) }, in_row=true)
             // (what the foot offers now: typed in here, 1Password's step, else as the core says)

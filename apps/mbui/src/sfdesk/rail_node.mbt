@@ -830,20 +830,13 @@ fn rail_workspaces_node(
       body.box(fn(col) {
         @sf.style_node(col, fn() { rail_ws_list })
         col.padding(Is((rail_ground_in + rail_ground_in, rail_ground_in, rail_ground_in, rail_ground_in))) |> ignore
-        let dragging = @signals.signal("", same=fn(a, b) { a == b })
-        let over_hide = @signals.signal(false, same=fn(a, b) { a == b })
-        let shows_hide = fn() { dragging.get() != "" && @sfbase.workspace_in_view(src).1.length() > 1 }
-        let drop_label = fn() {
-          if over_hide.get() { @sf.t("android-misc.workspace.releaseToHide") } else { @sf.t("android-misc.workspace.dragToHide") }
-        }
-        let rows : Map[String, @view.View] = Map([])
         // the ＋
         let add = rail_key_node(
           col,
           tips,
           at,
-          fn() { over_hide.get() || @sfpages.workspace_menu_open() },
-          fn() { if shows_hide() { drop_label() } else { @sf.t("web-main.rail.addWorkspace") } },
+          @sfpages.workspace_menu_open,
+          fn() { @sf.t("web-main.rail.addWorkspace") },
           fn() {
             match rail_add.val {
               Some(v) => @sfpages.workspace_add_pressed(src, from=Node(v))
@@ -852,29 +845,12 @@ fn rail_workspaces_node(
           },
           square=true,
           rest=@sfpages.workspace_menu_open,
+          lit=false,
           fn(k) {
-            k.sq.pick(shows_hide, fn(slot, hide) {
-              if hide {
-                slot.width(Is(Some(rail_sq_side))).height(Is(Some(rail_sq_side)))
-                .radius(By(fn() { @ui.tree_theme().corner(Sm) }))
-                .edge(By(fn() { (2.0, if over_hide.get() { @sf.theme().p.accent_text } else { @sf.theme().p.muted }) }))
-                .edge_dashed(Is(true)) |> ignore
-                if (tips.layer)() is Some(layer) {
-                  layer.box(fn(hint) {
-                    hint.over(Is(true)).beside(k.sq.id(), side=Right, along=Middle, offset=6.0)
-                    .padding(Is((8.0, 4.0, 8.0, 4.0))).radius(Is(1.0e6))
-                    .ground(By(@sf.tip_ground)).edge(By(@sf.tip_edge)) |> ignore
-                    hint.box(fn(words) {
-                      words.words(By(drop_label), one_line=true).ink(By(@sf.tip_words)) |> ignore
-                    }) |> ignore
-                  }).lives_with(slot) |> ignore
-                }
-              } else {
-                @sf.icon_node(slot, "plus", rail_plus_size, By(k.ink)) |> ignore
-              }
-            })
+            // (always seen: what stands over it, what comes to this device, would else stand alone over a gap)
+            @sf.icon_node(k.sq, "plus", rail_plus_size, By(k.ink)) |> ignore
             // an invitation waiting: the accent's dot
-            k.sq.show(fn() { !shows_hide() && @sfpages.invitations_waiting(src).length() > 0 }, fn(m) {
+            k.sq.show(fn() { @sfpages.invitations_waiting(src).length() > 0 }, fn(m) {
               m.over(Is(true)) |> ignore
               rail_hung_node(m, at, fn() { 1.0 }, rail_invite_node, under?, glass?)
             })
@@ -959,7 +935,6 @@ fn rail_workspaces_node(
                 })
               },
             )
-            workspace_drag(row, key, src, id, rows, add, cap, list, dragging, over_hide)
             // A workspace has no place to remove, but the rail's menu still opens beside the workspace asked on.
             key.on_menu(fn(_) { wide.rail_menu.set(Some(("", Some(key.placed_window_now())))) }) |> ignore
           },

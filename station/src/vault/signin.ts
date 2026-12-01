@@ -17,7 +17,8 @@ import { CARD_OCCUPIED, cardPlace, postCard } from "../sessions/card-place.ts";
 import type { CardOutcomeSaver } from "../store/card-outbox.ts";
 import { STILLFAIL_SURFACE, type SessionThread } from "../store/store.ts";
 import type { Driven, FormAsks, FormField, FormValues } from "../browser/signin-form.ts";
-import { isPublicSuffix, sameSiteHost } from "../browser/psl.ts";
+import type { LoginRule } from "../browser/login-match.ts";
+import { isPublicSuffix, isSecureAutofillUrl, sameSiteHost } from "../browser/psl.ts";
 import type { Request } from "./crypto.ts";
 import type { BackfillOptions } from "../read/mb-reader.ts";
 import { SigninSaveBuilder } from "./signin-save-builder.ts";
@@ -39,11 +40,17 @@ const OPEN: Status[] = ["pending", "filling", "code", "person", "left"];
 
 export type SignInAsk = {
   id: string; session: string; chat: string; owner: string; site: string; tab: string; reason: string; at: number; status: Status;
+  /// Exact tab origin (`scheme://host[:port]`) as Chrome reported it when asked; used verbatim as the single card target.
+  origin?: string;
+  /// Whether the chat's browser is Farview (Bitwarden autofill is hidden and refused there).
+  farview?: boolean;
   /// Given to the person: why (signin-form.ts Driven's, or `agent`: the agent said what is left, `said`).
   why?: string; said?: string;
   /// Whether the person chose to keep it in their vault; the request that keeps it, once asked.
   keep?: boolean; save?: string; kept?: Request["status"];
   thread?: number; cardTs?: string;
+  /// Filled from a password manager's login with its URI rules (`fill-for`): only another such login replaces it.
+  byLogin?: boolean;
 };
 
 /// What an undecided ask lasts, and what the app's login is held for after its last use.
@@ -77,7 +84,9 @@ export type SignInDeps = {
   browser: {
     tabs(session: string): { id: string; url: string }[];
     look(session: string, tab: string): Promise<FormAsks>;
-    drive(session: string, tab: string, site: string, values: FormValues, used: Set<FormField>): Promise<Driven>;
+    drive(session: string, tab: string, site: string, values: FormValues, used: Set<FormField>, rule?: LoginRule): Promise<Driven>;
+    /// Whether `session`'s chat uses Farview (Bitwarden `fill-for` is refused there).
+    isFarview?(session: string): boolean;
   };
   /// The vault (secrets.ts): a sign-in it keeps for a site this session may ask for, asked for; one held already; a
   /// sign-in kept from the chat's browser with no card of its own (its request told to `made`).
@@ -100,8 +109,13 @@ export type SignInDeps = {
 
 export class Refused extends Error {}
 
-/// What an ask's app gave and what of it was typed; let go HELD_MS after its last use (`drop`).
-type Held = { values: FormValues; used: Set<FormField>; drop: () => void };
+/// Refusal message returned when Bitwarden `fill-for` is requested on a Farview chat browser.
+export const FARVIEW_UNSUPPORTED =
+  "Bitwarden autofill is not available in Farview yet: switch this chat's browser to Chrome, or sign in on the screen.";
+
+/// What the app gave for an ask, held while it is filled: what was typed of it (`used`), and a password manager's
+/// matched URI rule (`fill-for`), the page decided on by it just before each typing step. One record, replaced whole.
+type Held = { values: FormValues; used: Set<FormField>; drop: () => void; rule?: LoginRule };
 
 /// A site as asked: its host, lower case, no scheme, path, port or `www.`.
 export function siteOf(given: string): string {
@@ -114,6 +128,14 @@ const onSite = (host: string, site: string): boolean => sameSiteHost(host, site)
 const hostOf = (url: string): string => {
   try {
     return new URL(url).hostname.toLowerCase();
+  } catch {
+    return "";
+  }
+};
+const tabOriginOf = (url: string): string => {
+  if (!isSecureAutofillUrl(url)) return "";
+  try {
+    return new URL(url).origin;
   } catch {
     return "";
   }
@@ -289,9 +311,13 @@ export class SignIns {
     if (this.#starter(session) !== owner || this.#bySession(session).some((x) => x.site === site && OPEN.includes(x.status)))
       return this.ask(session, a, signal);
     if (!form.username && !form.password && !form.code) throw new Refused(`Tab ${tab.id} (${tab.url}) shows no sign-in form: go to ${site}'s sign-in page there (its "Sign in" link), then call sign_in.`);
+    const origin = tabOriginOf(tab.url);
+    const farview = this.#d.browser.isFarview?.(session) === true;
     const x: SignInAsk = {
       id: this.#d.id?.() ?? `g_${this.#d.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`,
       session, chat: threadAddress(thread.thread.channel, thread.thread.threadTs), owner, site, tab: tab.id, reason, at: this.#secs(), status: "pending",
+      ...(origin !== "" ? { origin } : {}),
+      farview,
     };
     this.#save(x);
     const posted = await this.#post(session, thread, x);
@@ -326,7 +352,14 @@ export class SignIns {
           options: [{ label: tr(lang, "station.signin.card.onScreen"), detail: tr(lang, "station.signin.card.onScreenDetail") }, { label: tr(lang, "station.signin.card.autofill"), detail: tr(lang, "station.signin.card.autofillDetail"), recommended: true }],
           assignee: x.owner,
           // The ask as the app draws it (its screen: the tab's), its state added as it goes (#restate).
-          signin: { id: x.id, site: x.site, reason: x.reason, screen: `browser:${x.tab}` },
+          signin: {
+            id: x.id,
+            site: x.site,
+            ...(x.origin ? { origin: x.origin } : {}),
+            farview: x.farview === true,
+            reason: x.reason,
+            screen: `browser:${x.tab}`,
+          },
         }
       : null;
     return postCard(this.#d.hub, session, thread, text, card, requireEmpty ? (why) => new Refused(why) : null,
@@ -388,7 +421,12 @@ export class SignIns {
   /// From the person's app (`email`): the login their password manager gave (`values`), typed into the tab's form; or,
   /// with a code alone, the one the page asks. `keep`: kept in their vault once signed in. Why not, or null; how it goes
   /// is said on the card.
-  fill(email: string, ws: string, id: string, values: FormValues & { keep?: boolean }): string | null {
+  /// `login` (`fill-for`): a password manager's login, for the card's own site (`site`, its host exactly) with its single
+  /// matched URI rule: the whole record held replaced by it, and typed only into a page its rule lets it into. Refused on
+  /// Farview (where `act:type` cannot verify origin atomically with the write). A sign-in filled so takes no account or
+  /// password without it; a code alone (the one the page asks, typed on the card) goes on under the rule held, and none
+  /// is typed once it is let go.
+  fill(email: string, ws: string, id: string, values: FormValues & { keep?: boolean }, login?: { site: string; rule: LoginRule }): string | null {
     const x = this.#theirs(email, ws, id);
     if (typeof x === "string") return x;
     if (x.status === "filling") return "the sign-in is being filled";
@@ -398,7 +436,23 @@ export class SignIns {
       if (typeof v === "string" && v !== "" && v.length <= 4096) given[k] = v;
     }
     if (Object.keys(given).length === 0) return "nothing to fill: give username, password or code";
-    const held: Held = this.#held.get(id) ?? { values: {}, used: new Set<FormField>(), drop: () => {} };
+    const before = this.#held.get(id);
+    let held: Held;
+    if (login !== undefined) {
+      if (this.#d.browser.isFarview?.(x.session) === true) return FARVIEW_UNSUPPORTED;
+      if (!x.origin) return "the sign-in has no exact origin to fill";
+      if (login.site !== x.origin) return `the sign-in is for ${x.origin}, not ${login.site}`;
+      if (given.password === undefined) return "a password manager's login gives its password";
+      this.#forget(id);
+      held = { values: given, used: new Set<FormField>(), drop: () => {}, rule: login.rule };
+      x.byLogin = true;
+    } else if (x.byLogin === true) {
+      if (given.username !== undefined || given.password !== undefined) return "the sign-in was filled from a password manager's login: only another such login (fill-for) replaces it";
+      if (before?.rule === undefined) return "the password manager's login is no longer held: pick it again on the card";
+      held = before;
+    } else {
+      held = before ?? { values: {}, used: new Set<FormField>(), drop: () => {} };
+    }
     // (a code is typed once; a new one may be asked again)
     if (given.code !== undefined) held.used.delete("code");
     held.values = { ...held.values, ...given };
@@ -428,7 +482,8 @@ export class SignIns {
   }
 
   async #drive(x: SignInAsk, held: Held) {
-    const driven = await this.#d.browser.drive(x.session, x.tab, x.site, held.values, held.used);
+    const target = held.rule !== undefined ? (x.origin ?? "") : x.site;
+    const driven = await this.#d.browser.drive(x.session, x.tab, target, held.values, held.used, held.rule);
     const now = this.get(x.id);
     if (now === null || now.status !== "filling") return;
     this.#hold(x.id, held);

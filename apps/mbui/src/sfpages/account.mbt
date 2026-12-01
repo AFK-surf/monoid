@@ -115,7 +115,7 @@ pub fn me_node(
       },
     )
   }
-  @sf.page_node(v, fn() { @sf.t("android-settings.me.title") }, on_back~, frame~, said?, width?, fn() { ["accounts", "sessions", "delete"] }, fn(
+  @sf.page_node(v, fn() { @sf.t("android-settings.me.title") }, on_back~, frame~, said?, width?, fn() { ["accounts", "workspaces", "sessions", "delete"] }, fn(
     b,
     key,
   ) {
@@ -175,6 +175,30 @@ pub fn me_node(
             @sf.row_lead_mark_node(l, "plus")
           }))
         })
+      "workspaces" => {
+        let memberships = fn() { @sfbase.workspaces_of((core.topic)("workspaces", {}).get().value).0 }
+        b.show(at_once=true, fn() { !memberships().is_empty() }, fn(section) {
+          @sf.section_node(section, fn() { @sf.t("android-misc.workspace.show") },
+            note=fn() { @sf.t("android-misc.workspace.visibilityNote") }, fn(sec) {
+              @sf.group_node(sec, fn(g) {
+                let rows = g.keyed_by(memberships, fn(w) { w.id })
+                g.each(fn() { rows.keys() }, fn(id) { id }, fn(row, item) {
+                  let id = item.untracked()
+                  let current = fn() { here().workspace == id }
+                  @sf.switch_row_node(row, fn() { rows.get(id).map(fn(w) { w.name }).unwrap_or(id) },
+                    fn() { current() || !flag(field((core.topic)("prefs", {}).get().value, "hiddenWorkspaces"), id) },
+                    fn(show) {
+                      if !show && @signals.untracked(current) { return }
+                      let entries = Map::from_array([(id, if show { Json::null() } else { Json::boolean(true) })])
+                      @settings.act(core, @sf.t("android-misc.workspace.show"), "prefs.set", { "hiddenWorkspaces": Json::object(entries) })
+                    }, disabled=current,
+                  )
+                })
+              })
+            },
+          )
+        })
+      }
       "sessions" =>
         @sf.section_node(
           b,

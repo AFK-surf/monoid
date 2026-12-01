@@ -249,3 +249,20 @@ test "账号's 退出登录 in its first row's end keeps the corner rule at each
     assert_eq(t.lit_all_faults().filter(fn(f) { f.contains("退出登录") }), [], msg=at)
   }
 }
+
+///|
+test "the account page shows workspaces and can hide or restore another one" {
+  for (width, platform) in [(390.0, 2), (1200.0, 0)] {
+    let t = setting_tester(Me, width, platform~, h=1500.0)
+    assert_true(t.get(Switch, label="星火工作室").disabled)
+    assert_eq(t.get(Switch, label="星火工作室").check, Some(On))
+    assert_eq(t.get(Switch, label="个人").check, Some(On))
+    t.click(Switch, label="个人")
+    t.frame()
+    assert_eq(t.get(Switch, label="个人").check, Some(Off))
+    t.click(Switch, label="个人")
+    t.frame()
+    assert_eq(t.get(Switch, label="个人").check, Some(On))
+    assert_true(t.find("隐藏的 workspace 仍会发送通知") is Some(_))
+  }
+}

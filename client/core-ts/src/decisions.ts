@@ -205,6 +205,10 @@ function signinAsk(v: J): J | null {
   const screen = trimmed(get(v, "screen"));
   if (id === null || site === null || screen === null) return null;
   const out: J = { id, site, reason: str(get(v, "reason")) ?? "", screen };
+  const origin = trimmed(get(v, "origin"));
+  if (origin !== null) out.origin = origin;
+  const farview = get(v, "farview");
+  if (typeof farview === "boolean") out.farview = farview;
   const outcome = get(v, "outcome");
   for (const field of ["status", "why", "said", "save", "kept"]) {
     const said = trimmed(get(outcome, field));
