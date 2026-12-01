@@ -500,7 +500,7 @@ fn resolve_peer_named(
   }
 }
 
-fn session_home_or_latest_thread(st : station_store::Store, key : String) -> Result[(Int64, String, String, String, String), String] {
+pub fn session_home_or_latest_thread(st : station_store::Store, key : String) -> Result[(Int64, String, String, String, String), String] {
   match st.db.first(
     "SELECT t.id, t.surface, t.channel, t.thread_ts, COALESCE(m.connect, 'chat') AS connect" +
     " FROM threads t LEFT JOIN thread_sessions m ON m.thread = t.id AND m.session = ?1" +

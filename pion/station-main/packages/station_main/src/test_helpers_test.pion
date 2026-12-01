@@ -1,0 +1,236 @@
+// Test-only in-memory `station_jobs::FsPort` for `station_main` unit tests.
+
+import "base_codec"
+import "sql_db"
+import "station_jobs"
+import "station_vault"
+
+fn mem_job_fs_port(now_ms : () -> Int64) -> station_jobs::FsPort {
+  let files : Map[String, Bytes] = Map::new()
+  station_jobs::FsPort::{
+    sep: "/",
+    lstat: fn(p : String) -> Option[station_jobs::FsStat] {
+      match files.get(p) {
+        Some(b) => Some(station_jobs::FsStat::{
+          kind: "file",
+          size: b.length().to_int64(),
+          mtime_ms: now_ms(),
+          mode: 384,
+          executable: false,
+          dev: 0L,
+          ino: 0L,
+        })
+        None => None
+      }
+    },
+    lstat_err: None,
+    stat: fn(p : String) -> Option[station_jobs::FsStat] {
+      match files.get(p) {
+        Some(b) => Some(station_jobs::FsStat::{
+          kind: "file",
+          size: b.length().to_int64(),
+          mtime_ms: now_ms(),
+          mode: 384,
+          executable: false,
+          dev: 0L,
+          ino: 0L,
+        })
+        None => None
+      }
+    },
+    read_dir: fn(dir : String) -> Option[Array[String]] {
+      let prefix = if dir.ends_with("/") { dir } else { dir + "/" }
+      let plen = prefix.to_bytes().length()
+      let out : Array[String] = []
+      let seen : Map[String, Bool] = Map::new()
+      let ks = files.keys()
+      for i in 0..<ks.length() {
+        let k = ks[i]
+        if k.starts_with(prefix) {
+          let kb = k.to_bytes()
+          let mut end = kb.length()
+          for j in plen..<kb.length() {
+            if kb[j] == 47.to_byte() {
+              end = j
+              break
+            }
+          }
+          if end > plen {
+            let name_b = Bytes::new(end - plen)
+            for j in plen..<end {
+              name_b[j - plen] = kb[j]
+            }
+            let name = name_b.to_string()
+            if !seen.contains(name) {
+              seen.set(name, true)
+              out.push(name)
+            }
+          }
+        }
+      }
+      Some(out)
+    },
+    read_file: fn(p : String) -> Option[String] {
+      match files.get(p) {
+        Some(b) => Some(b.to_string())
+        None => None
+      }
+    },
+    read_bytes: fn(p : String) -> Option[Bytes] { files.get(p) },
+    read_range: fn(p : String, off : Int64, len : Int64) -> Option[Bytes] {
+      match files.get(p) {
+        Some(b) => {
+          let start = if off < 0L { 0 } else if off.to_int() > b.length() { b.length() } else { off.to_int() }
+          let avail = b.length() - start
+          let take = if len.to_int() < avail { len.to_int() } else { avail }
+          let out = Bytes::new(take)
+          for i in 0..<take {
+            out[i] = b[start + i]
+          }
+          Some(out)
+        }
+        None => None
+      }
+    },
+    write_file: fn(p : String, s : String) -> Bool {
+      files.set(p, s.to_bytes())
+      true
+    },
+    write_bytes: fn(p : String, b : Bytes) -> Bool {
+      files.set(p, b)
+      true
+    },
+    write_file_mode: fn(p : String, b : Bytes, _m : Int, append : Bool) -> Bool {
+      if append {
+        match files.get(p) {
+          Some(prev) => {
+            let merged = Bytes::new(prev.length() + b.length())
+            for i in 0..<prev.length() {
+              merged[i] = prev[i]
+            }
+            for i in 0..<b.length() {
+              merged[prev.length() + i] = b[i]
+            }
+            files.set(p, merged)
+          }
+          None => files.set(p, b)
+        }
+      } else {
+        files.set(p, b)
+      }
+      true
+    },
+    append_file: fn(p : String, s : String) -> Bool {
+      let prev = match files.get(p) {
+        Some(b) => b.to_string()
+        None => ""
+      }
+      files.set(p, (prev + s).to_bytes())
+      true
+    },
+    truncate_in_place: fn(p : String) -> Bool {
+      files.set(p, Bytes::new(0))
+      true
+    },
+    rename: fn(a : String, b : String) -> Bool {
+      match files.get(a) {
+        Some(v) => {
+          files.set(b, v)
+          let _ = files.remove(a)
+          true
+        }
+        None => false
+      }
+    },
+    remove_file: fn(p : String) -> Bool {
+      let _ = files.remove(p)
+      true
+    },
+    rmdir: fn(_p : String) -> Bool { true },
+    remove_dir_all: fn(_p : String) -> Bool { true },
+    mkdir_p: fn(_p : String) -> Bool { true },
+    readlink: fn(_p : String) -> Option[String] { None },
+    realpath: fn(p : String) -> Option[String] { Some(p) },
+    chmod: fn(_p : String, _m : Int) -> Bool { true },
+    clone_file: None,
+    exists: fn(p : String) -> Bool { files.get(p).is_some() },
+    now_ms: now_ms,
+  }
+}
+
+fn stub_vault_store() -> station_vault::VaultStore {
+  let vaults : Map[String, String] = Map::new()
+  let mut port_ref : Array[Option[station_vault::VaultDbPort]] = [None]
+  let port = station_vault::VaultDbPort::{
+    exec: fn(_sql : String) -> Result[Unit, sql_db::SqlError] { Ok(()) },
+    run: fn(sql : String, params : Array[base_codec::Json]) -> Result[Int, sql_db::SqlError] {
+      if sql.contains("INSERT INTO vaults") && params.length() >= 4 {
+        let ws = match params[0] { base_codec::Json::Str(s) => s; _ => "" }
+        let id = match params[1] { base_codec::Json::Str(s) => s; _ => "" }
+        let body = match params[3] { base_codec::Json::Str(s) => s; _ => "" }
+        vaults.set(ws + "\x00" + id, body)
+        return Ok(1)
+      }
+      Ok(0)
+    },
+    first: fn(sql : String, params : Array[base_codec::Json]) -> Result[Option[Map[String, base_codec::Json]], sql_db::SqlError] {
+      if sql.contains("FROM vaults WHERE ws = ? AND id = ?") && params.length() >= 2 {
+        let ws = match params[0] {
+          base_codec::Json::Str(s) => s
+          _ => ""
+        }
+        let id = match params[1] {
+          base_codec::Json::Str(s) => s
+          _ => ""
+        }
+        match vaults.get(ws + "\x00" + id) {
+          Some(body) => {
+            let m : Map[String, base_codec::Json] = Map::new()
+            m.set("body", base_codec::json_str(body))
+            return Ok(Some(m))
+          }
+          None => return Ok(None)
+        }
+      }
+      Ok(None)
+    },
+    all: fn(sql : String, params : Array[base_codec::Json]) -> Result[Array[Map[String, base_codec::Json]], sql_db::SqlError] {
+      if sql.contains("FROM vaults") && params.length() >= 1 {
+        let want_ws = match params[0] { base_codec::Json::Str(s) => s; _ => "" }
+        let rows : Array[Map[String, base_codec::Json]] = []
+        let ks = vaults.keys()
+        for i in 0..<ks.length() {
+          if ks[i].starts_with(want_ws + "\x00") {
+            match vaults.get(ks[i]) {
+              Some(body) => {
+                let m : Map[String, base_codec::Json] = Map::new()
+                m.set("body", base_codec::json_str(body))
+                rows.push(m)
+              }
+              None => ()
+            }
+          }
+        }
+        return Ok(rows)
+      }
+      Ok([])
+    },
+    tx: fn(f : (station_vault::VaultDbPort) -> Result[Unit, sql_db::SqlError]) -> Result[Unit, sql_db::SqlError] {
+      match port_ref[0] {
+        Some(p) => f(p)
+        None => Ok(())
+      }
+    },
+    read_tx: fn(f : (station_vault::VaultDbPort) -> Result[Unit, sql_db::SqlError]) -> Result[Unit, sql_db::SqlError] {
+      match port_ref[0] {
+        Some(p) => f(p)
+        None => Ok(())
+      }
+    },
+  }
+  port_ref[0] = Some(port)
+  match station_vault::VaultStore::new_with_port(port) {
+    Ok(s) => s
+    Err(e) => panic("stub_vault_store failed: " + e)
+  }
+}

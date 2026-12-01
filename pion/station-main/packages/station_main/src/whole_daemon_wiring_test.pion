@@ -412,7 +412,7 @@ test "wave17c2 R4: dual-workspace personal vault lock preserves owner/admin role
   cloud.set_person_chains([c_owner, c_admin, c_departed, c_other])
 
   // Real VaultStore containing a historical vault owned by departed member `u-departed`
-  let vs = station_vault::VaultStore::in_memory()
+  let vs = stub_vault_store()
   let departed_vault = form::Json::Obj([
     ("id", form::Json::Str("v-hist")),
     ("ws", form::Json::Str("ws-A")),

@@ -153,7 +153,7 @@ test "whole_daemon_replica: CloudStore full_memberships workspace and peer isola
 
 test "whole_daemon_replica: SFB1 seal -> open roundtrip and AAD tamper rejection" {
   let key_hex = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-  let enc_key = match w17e4d_hex_to_bytes32(key_hex) {
+  let enc_key = match upd_restore_hex_to_bytes32(key_hex) {
     Some(k) => k
     None => panic("invalid test key")
   }
@@ -220,7 +220,7 @@ test "whole_daemon_replica: P0-4 TS SFB1 head KAT (originTag AAD) cross-engine i
   // Exact ciphertext produced by Node `station/src/replica/crypto.ts` `seal` with
   // `origin = hmacHex(encKey, "origin:" + origin).slice(0, 32)` (s3.ts:780,602).
   let key_hex = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-  let enc_key = match w17e4d_hex_to_bytes32(key_hex) {
+  let enc_key = match upd_restore_hex_to_bytes32(key_hex) {
     Some(k) => k
     None => panic("invalid KAT key")
   }
@@ -546,7 +546,7 @@ test "whole_daemon_replica: R3 P0-1 sources_missing, P1-2 streaming S3 SFB1, P1-
 
   // P1-2: streaming SFB1 sealed_len matches Sfb1StreamSealer output byte-for-byte & roundtrips
   let key_hex = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-  let enc_key = match w17e4d_hex_to_bytes32(key_hex) {
+  let enc_key = match upd_restore_hex_to_bytes32(key_hex) {
     Some(k) => k
     None => panic("bad key")
   }
