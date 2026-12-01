@@ -2443,9 +2443,15 @@ export class Hub {
   /// Slack and group threads among them).
   /// A chat handed to another station as this one is retired is left as it is: it goes on there, and its account moving
   /// away from here (share/index.ts `moveProfile`) says nothing in it.
-  async profileGone(id: string) {
+  async profileGone(id: string, workspaces?: readonly string[]) {
+    const wsSet = workspaces ? new Set(workspaces) : null;
+    const home = this.workspaces()[0] ?? null;
     for (const row of this.store.listSessions()) {
       if (row.profile !== id || this.handedOver(row.key)) continue;
+      if (wsSet !== null) {
+        const ws = this.wsOf(row.key) ?? home;
+        if (ws === null || !wsSet.has(ws)) continue;
+      }
       const actor = this.actors.get(row.key);
       const state = actor?.processState() ?? "cold";
       if (!actor || state === "cold") continue;

@@ -897,7 +897,7 @@ test("a profile not shared moves to another station: its login there, gone here,
   await b.sharing.close();
 });
 
-test("a moved account serves there only the workspaces it served here; one whose new station's home workspace it did not serve is not moved", async () => {
+test("a moved account serves there only the workspaces it served here, including withholding the new station's home workspace", async () => {
   const cloud = new FakeCloud();
   // (both stations in w, A's home, and in w2, where A's accounts are withheld from)
   cloud.rosters.w2 = [{ id: A, name: "studio" }, { id: B, name: "mini" }];
@@ -916,13 +916,50 @@ test("a moved account serves there only the workspaces it served here; one whose
   const shared = b.config.raw().profiles.find((p: any) => p.share?.id === sid);
   assert.equal(shared.share.borrowed, undefined);
   assert.deepEqual(shared.withheld, ["w2"]);
-  // B's home is w2, which it never served: refused in words, kept here with its key.
+  // B's home is w2, which it never served: moved and withheld from B's home workspace w2 so it serves only w.
   cloud.homes[B] = "w2";
-  await assert.rejects(a.sharing.moveProfile("later", B, "en"), /home workspace is not one of them[^]*Move it to a station whose home workspace it serves/);
-  assert.ok(a.config.raw().profiles.some((p: any) => p.id === "later"), "it stays here");
-  assert.equal(b.config.raw().profiles.some((p: any) => p.id === "later"), false);
+  await a.sharing.moveProfile("later", B, "en");
+  assert.equal(a.config.raw().profiles.some((p: any) => p.id === "later"), false);
+  const later = b.config.raw().profiles.find((p: any) => p.id === "later");
+  assert.deepEqual(later.withheld, ["w2"]);
+  assert.equal(allowedIn(later, "w2", "w2"), false);
+  assert.equal(allowedIn(later, null, "w2"), false);
+  assert.equal(allowedIn(later, "w", "w2"), true);
   await a.sharing.close();
   await b.sharing.close();
+});
+
+test("a borrowed copy follows host workspace decisions across refreshes", async () => {
+  const { cloud, h, o, r1, r2, every } = joinedWorkspaces();
+  // Put O in W2 as well so O has a borrowed copy serving both W1 and W2.
+  cloud.rosters.W2 = [...cloud.rosters.W2, { id: O, name: "studio" }];
+  await h.sharing.shareProfile("deepseek", true, null);
+  await settle(...every);
+  const id = h.config.raw().profiles[0].share.id;
+  // Withhold W1 locally on borrower O.
+  o.config.update((raw) => {
+    const p = raw.profiles.find((x: any) => x.share?.id === id);
+    p.withheld = ["W1"];
+  });
+  // Host changes profile name to trigger a refresh on O.
+  h.config.update((raw) => {
+    raw.profiles[0].name = "DeepSeek Updated";
+  });
+  await settle(...every);
+  const copy = o.config.raw().profiles.find((p: any) => p.share?.id === id);
+  assert.equal(copy.name, "DeepSeek Updated");
+  assert.equal(copy.withheld, undefined);
+  assert.equal(allowedIn(copy, "W1", "W1"), true);
+  assert.equal(allowedIn(copy, "W2", "W1"), true);
+  // Host withholding its own home workspace W1 withdraws the share from W1-only borrowers while keeping W2.
+  h.config.update((raw) => {
+    raw.profiles[0].withheld = ["W1"];
+  });
+  await settle(...every);
+  const copyAfter = o.config.raw().profiles.find((p: any) => p.share?.id === id);
+  assert.deepEqual(copyAfter.share.workspaces, ["W2"]);
+  assert.equal(r1.config.raw().profiles.length, 1);
+  assert.equal(r2.config.raw().profiles.length, 1);
 });
 
 test("the machine's own login and a borrowed copy are not moved, in words that say what to do", async () => {

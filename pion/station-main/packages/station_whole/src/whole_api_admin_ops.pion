@@ -409,22 +409,8 @@ fn dispatch_accounts_op(
         return Err(api_not_found("unknown profile " + id))
       }
       let mut entry = cur[idx]
-      if station_common::json_bool_field(entry, "machine") == Some(true) && base_codec::json_get(body, "enabled").is_some() {
-        return Err(api_bad("a machine login cannot be paused here"))
-      }
       let borrowed = is_borrowed_profile(entry)
-      if borrowed {
-        match body {
-          base_codec::Json::Obj(bfs) => {
-            for bi in 0..<bfs.length() {
-              if bfs[bi].0 != "enabled" {
-                return Err(station_api::ApiError::new(409, "shared profile can only toggle enabled"))
-              }
-            }
-          }
-          _ => return Err(api_bad("body must be an object"))
-        }
-      }
+      if profile_put_refusal(entry, body, borrowed) is Some(err) { return Err(err) }
       match base_codec::json_get(body, "name") {
         None => ()
         Some(base_codec::Json::Str(n)) => {
@@ -464,9 +450,7 @@ fn dispatch_accounts_op(
         Some(base_codec::Json::Null) => entry = json_obj_set(entry, "maxConcurrentSessions", None)
         Some(base_codec::Json::Num(d, _)) => {
           let n = d.to_int()
-          if n.to_double() != d || n < 0 || n > 1000 {
-            return Err(api_bad("maxConcurrentSessions must be an integer between 0 and 1000"))
-          }
+          if n.to_double() != d || n < 0 || n > 1000 { return Err(api_bad("maxConcurrentSessions must be an integer between 0 and 1000")) }
           entry = json_obj_set(entry, "maxConcurrentSessions", Some(base_codec::json_int(n)))
         }
         Some(_) => return Err(api_bad("maxConcurrentSessions must be an integer or null"))
@@ -476,16 +460,18 @@ fn dispatch_accounts_op(
         Some(base_codec::Json::Null) => entry = json_obj_set(entry, "priority", None)
         Some(base_codec::Json::Num(d, _)) => {
           let n = d.to_int()
-          if n.to_double() != d || n < 0 {
-            return Err(api_bad("priority must be a non-negative integer or null"))
-          }
+          if n.to_double() != d || n < 0 { return Err(api_bad("priority must be a non-negative integer or null")) }
           entry = json_obj_set(entry, "priority", Some(base_codec::json_int(n)))
         }
         Some(_) => return Err(api_bad("priority must be a non-negative integer or null"))
       }
-      let mfields = ["models", "disabledModels"]
-      for mfi in 0..<mfields.length() {
-        let mf = mfields[mfi]
+      if base_codec::json_get(body, "withheld") is Some(value) {
+        match normalized_profile_withheld(value) {
+          Ok(withheld) => entry = json_obj_set(entry, "withheld", withheld)
+          Err(err) => return Err(err)
+        }
+      }
+      for mf in ["models", "disabledModels"] {
         match base_codec::json_get(body, mf) {
           None => ()
           Some(base_codec::Json::Null) => entry = json_obj_set(entry, mf, None)

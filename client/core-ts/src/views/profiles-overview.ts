@@ -460,7 +460,9 @@ const gatedTogether = (long: Win | null, gate: Win | null): boolean =>
 function poolSpecs(items: J[], now: number): PoolRows[] {
   const active = items.filter((i) => {
     const members = Array.isArray(i?.members) && i.members.length > 0 ? i.members : null;
-    const allDisabled = members !== null ? members.every((m: J) => m?.enabled === false) : i?.profile?.enabled === false;
+    const allDisabled = members !== null
+      ? members.every((m: J) => m?.enabled === false || m?.serves === false)
+      : i?.profile?.enabled === false || i?.profile?.serves === false;
     return !(allDisabled && i?.usable !== true);
   });
   const main = (i: J): [Win | null, Win | null] => {

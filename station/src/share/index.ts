@@ -3028,18 +3028,12 @@ export class Sharing {
     return id;
   }
 
-  /// The joined workspaces of this station's a profile handed over is withheld from: those of them it did not serve on
+  /// The workspaces of this station's a profile handed over is withheld from: those of them it did not serve on
   /// the station it came from (`served`, as `sharedIn` says them there), so that it serves here no workspace it did not
-  /// serve there. Refused, in words, where it did not serve this station's home workspace (which no profile is withheld
-  /// from). Null where the other station did not say (one from before): as before.
-  private withheldFor(served: unknown, lang: unknown): string[] | null {
+  /// serve there (including this station's home workspace). Null where the other station did not say (one from before): as before.
+  private withheldFor(served: unknown, _lang: unknown): string[] | null {
     if (!Array.isArray(served)) return null;
-    const home = this.deps.cloud.home();
-    if (home !== null && !served.includes(home)) {
-      const l: Lang = isLang(lang) ? lang : stationLang();
-      throw new Refused(tr(l, "station.share.moveHome", { workspaces: served.join(", ") }));
-    }
-    return this.deps.cloud.fullMemberships().map((m) => m.workspace).filter((w) => w !== home && !served.includes(w));
+    return this.deps.cloud.fullMemberships().map((m) => m.workspace).filter((w) => !served.includes(w));
   }
 
   /// The login files handed over with a profile, written in its home here (only those its runtime signs in with).
