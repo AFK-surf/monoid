@@ -136,9 +136,6 @@ const QUOTA_STANDS_MS = 30 * 60_000;
 const PROBE_EVERY_MS = 60 * 60_000;
 /// How soon a person asking the same allowance again by hand has it probed again.
 const PROBE_AGAIN_MS = 60_000;
-/// How long a borrowed subscription's previous `ok` check stands while its host does not answer (e.g. during a host
-/// handover or transient drop), before background checks mark it failed.
-const BORROWED_HOST_STANDS_MS = 10 * 60_000;
 /// A Claude token handed to a process (or lent to another station) that cannot renew it is renewed first when it would
 /// last less than this, so it is not swapped soon after.
 const HANDED_MARGIN_MS = 3600_000;
@@ -385,7 +382,7 @@ export class Accounts {
   /// thread: `codexAccountRead`), and the reads under way.
   private readonly codexAccounts = new Map<string, { home: string; account: string | null }>();
   private readonly codexAccountReads = new Map<string, { home: string; read: Promise<void> }>();
-  private borrowedUnreachableSince = new Map<string, number>();
+  private borrowedUnreachableLogged = new Set<string>();
   private borrowFailed = new Set<string>();
   /// What each profile's home said when last read (`HomeSays`), by profile, with what it was read for: the overview is
   /// made again at each change for each viewer, and read every profile's files on the thread each time (a few dozen
@@ -1786,7 +1783,7 @@ export class Accounts {
   }
 
   /// A borrowed profile's host could not lend a sign-in (share/index.ts `notLent`): mark it unavailable right away
-  /// (bypassing the background `BORROWED_HOST_STANDS_MS` grace window) so sessions fail over to another profile without
+  /// so sessions fail over to another profile without
   /// revoking the login or alerting managers. Cleared once the host answers again.
   markBorrowUnavailable(id: string) {
     const profile = this.profile(id);
@@ -1794,7 +1791,7 @@ export class Accounts {
     const order = this.checkOrder(id);
     this.checkKept(id, order);
     this.borrowFailed.add(id);
-    this.borrowedUnreachableSince.set(id, this.background.now() - BORROWED_HOST_STANDS_MS);
+    this.borrowedUnreachableLogged.add(id);
     const host = this.deps.shared?.hostName?.(profile) ?? "";
     const previous = this.checks.get(id);
     const check: ProfileCheck = {
@@ -2114,8 +2111,8 @@ export class Accounts {
     return check;
   }
 
-  /// A copy of another station's subscription: how it is doing is what its host says (unusable while it does not answer,
-  /// after a transient grace period for background checks).
+  /// A copy of another station's subscription: how it is doing is what its host says (background checks keep a prior
+  /// ok check when the host does not answer; real lend failures mark it unavailable via `markBorrowUnavailable`).
   private async checkBorrowed(profile: Profile, lang: Lang, stands = false): Promise<ProfileCheck> {
     let check: ProfileCheck;
     const order = this.checkOrder(profile.id);
@@ -2125,7 +2122,7 @@ export class Accounts {
       const got = await this.deps.shared!.status(profile);
       if (this.checkStale(profile.id, order)) return older();
       this.checkKept(profile.id, order);
-      this.borrowedUnreachableSince.delete(profile.id);
+      this.borrowedUnreachableLogged.delete(profile.id);
       this.borrowFailed.delete(profile.id);
       check = isObject(got.check) ? (got.check as ProfileCheck) : { state: "unknown", detail: "", models: null, checkedAt: 0 };
       // Unless what the borrowed login read here is newer.
@@ -2152,17 +2149,16 @@ export class Accounts {
       if (this.checkStale(profile.id, order)) return older();
       const host = this.deps.shared!.hostName?.(profile) ?? "";
       const previous = this.checks.get(profile.id);
-      const now = this.background.now();
+      // Background checks (5-minute UI quota polls, startup, reconnect) never flip a working borrowed profile to
+      // `failed`: unsharing is pushed via `share.changed`, new sessions already steer away via `hostUnreachable`,
+      // and existing sessions keep running on their valid lent token until an actual lend/runtime error (`notLent`
+      // -> `markBorrowUnavailable`, or `auth_retry`). Explicit manual checks (`stands = false`) still report offline.
       if (stands && previous?.state === "ok" && !previous.codexRevoked) {
-        let since = this.borrowedUnreachableSince.get(profile.id);
-        if (since === undefined) {
-          since = now;
-          this.borrowedUnreachableSince.set(profile.id, since);
-        }
-        if (now - since < BORROWED_HOST_STANDS_MS) {
+        if (!this.borrowedUnreachableLogged.has(profile.id)) {
+          this.borrowedUnreachableLogged.add(profile.id);
           log.warn("accounts", "borrowed profile host did not answer; keeping previous check", { profile: profile.id, host, error: e instanceof Error ? e.message : String(e) });
-          return previous;
         }
+        return previous;
       }
       this.checkKept(profile.id, order);
       check = { state: "failed", detail: tr(lang, "station.share.hostOffline", { host }), models: null, checkedAt: 0 };
@@ -2433,6 +2429,9 @@ export class Accounts {
     // stands keeps its `checkedAt`.
     const before = this.quotas.get(id);
     if (stands && unanswered === true && before?.state === "ok" && this.background.now() - before.checkedAt < QUOTA_STANDS_MS) {
+      if (!this.quotaUnanswered.has(id)) {
+        log.warn("accounts", "allowance read unanswered; keeping previous reading", { profile: id, runtime: profile.runtime, detail: asked.detail ?? "" });
+      }
       this.quotaUnanswered.set(id, { detail: asked.detail ?? "", at: this.background.now() });
       return before;
     }
@@ -2453,6 +2452,9 @@ export class Accounts {
     const read = { ...current, checkedAt: this.background.now() };
     this.quotas.set(id, read);
     this.#keepQuota(id, read);
+    if ((read.state === "unavailable" || read.state === "blocked") && (before?.state !== read.state || before?.detail !== read.detail)) {
+      log.warn("accounts", "allowance read failed", { profile: id, runtime: profile.runtime, state: read.state, detail: read.detail ?? "" });
+    }
     if (before?.state === "blocked" && read.state === "ok") this.deps.loginBack?.(id);
     this.changed();
     // A subscription's plan said otherwise (Pro to Free, say): its tier's models are checked again, so the hub stops

@@ -585,10 +585,13 @@ test "workspace page shows per-workspace Git commit identity: edit, validation, 
     assert_eq(calls[0].0, "gitIdentity.retry", msg=at)
     assert_eq(text(Some(calls[0].1), "workspace"), "ws1", msg=at)
 
-    // Opening the edit dialog on a configured workspace shows own name/email fields (no other-member selector),
-    // only 取消 and 保存 at its foot (no 清除: emptying both fields clears), and submits gitIdentity.setMine with
-    // workspace: "ws1".
+    // A set identity's row opens a menu of 编辑 and 清除; 编辑 opens the dialog with own name/email fields (no
+    // other-member selector), only 取消 and 保存 at its foot, and submits gitIdentity.setMine with workspace: "ws1".
     t.tap_text("我的 Git 提交署名")
+    t.run_for(@ui.move_most_ms)
+    assert_true(t.find("编辑") is Some(_), msg=at)
+    assert_true(t.find("清除") is Some(_), msg=at)
+    t.tap_text("编辑")
     t.run_for(@ui.move_most_ms)
     assert_true(@sf.presenting(), msg=at)
     assert_true(t.find("设置我的 Git 提交署名") is Some(_), msg=at)
@@ -604,7 +607,7 @@ test "workspace page shows per-workspace Git commit identity: edit, validation, 
     assert_eq(text(Some(calls[1].1), "gitEmail"), "lin@spark.example.com", msg=at)
     @sf.presenters_reset()
 
-    // Emptying both fields and saving clears the identity (gitIdentity.clearMine for "ws1").
+    // 清除 from the menu asks first, then clears (gitIdentity.clearMine for "ws1").
     let clear_calls : Array[(String, Json)] = []
     let tc = setting_tester(Workspace, w, platform~, h=2400.0, over=fn(s) {
       ws_changing(s, clear_calls, ways=fn(v) { ways_with_git(v, git_json) })
@@ -612,23 +615,44 @@ test "workspace page shows per-workspace Git commit identity: edit, validation, 
     assert_true(tc.find("我的 Git 提交署名") is Some(_), msg=at)
     tc.tap_text("我的 Git 提交署名")
     tc.run_for(@ui.move_most_ms)
+    tc.tap_text("清除")
+    tc.run_for(@ui.move_most_ms)
+    assert_true(tc.find("清除 Git 提交署名") is Some(_), msg=at)
+    assert_eq(clear_calls.length(), 0, msg=at)
+    ws_press(tc, Button, "清除")
+    tc.draw()
+    tc.run_for(@ui.move_most_ms)
+    assert_eq(clear_calls.map(fn(c) { c.0 }), ["gitIdentity.clearMine"], msg=at)
+    assert_eq(text(Some(clear_calls[0].1), "workspace"), "ws1", msg=at)
+    assert_false(@sf.presenting(), msg=at)
+    @sf.presenters_reset()
+
+    // Emptying both fields in the dialog and saving clears it as well.
+    let empty_calls : Array[(String, Json)] = []
+    let te = setting_tester(Workspace, w, platform~, h=2400.0, over=fn(s) {
+      ws_changing(s, empty_calls, ways=fn(v) { ways_with_git(v, git_json) })
+    })
+    assert_true(te.find("我的 Git 提交署名") is Some(_), msg=at)
+    te.tap_text("我的 Git 提交署名")
+    te.run_for(@ui.move_most_ms)
+    te.tap_text("编辑")
+    te.run_for(@ui.move_most_ms)
     // (pressed at its end, so each backspace takes a letter before the caret)
     let at_end = fn(label : String) {
-      let (x, y, w, h) = tc.get(TextField, label~).rect
-      tc.tap(x + w - 4.0, y + h / 2.0)
+      let (x, y, w, h) = te.get(TextField, label~).rect
+      te.tap(x + w - 4.0, y + h / 2.0)
     }
     at_end("Git 姓名 (user.name)")
     for _ in "Lin" {
-      tc.backspace()
+      te.backspace()
     }
     at_end("Git 邮箱 (user.email)")
     for _ in "lin@spark.example.com" {
-      tc.backspace()
+      te.backspace()
     }
-    ws_press(tc, Button, "保存")
-    tc.draw()
-    assert_eq(clear_calls.map(fn(c) { c.0 }), ["gitIdentity.clearMine"], msg=at)
-    assert_eq(text(Some(clear_calls[0].1), "workspace"), "ws1", msg=at)
+    ws_press(te, Button, "保存")
+    te.draw()
+    assert_eq(empty_calls.map(fn(c) { c.0 }), ["gitIdentity.clearMine"], msg=at)
     @sf.presenters_reset()
 
     // Unset workspace: typing an invalid email shows actionable hint and blocks save.

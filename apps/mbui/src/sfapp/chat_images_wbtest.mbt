@@ -41,6 +41,7 @@ fn image_tester_asking(
   picture? : Attachment = { ..strip("line.png"), width: 800.0, height: 600.0 },
 ) -> @ui.Tester {
   new_run()
+  @sf.set_words(fill)
   let src : Source = {
     ..fixture("chat"),
     file: fn(station, key, name) { images.get(station, @sfbase.file_image_id(station, key, name), "mem:test/" + name, ask) },
