@@ -247,7 +247,7 @@ test "a line through Chinese words is through their body's middle, a line under 
 }
 
 ///|
-test "a full stop before a Latin link has its in-line native advance, including across a companion font" {
+fn edges_core_text() -> (Tester, () -> Unit) {
   let t = edges_spaced()
   t.words_spaced_here(by_host=true)
   let host = @hostapi.host()
@@ -260,7 +260,13 @@ test "a full stop before a Latin link has its in-line native advance, including 
     }
     n
   }
-  defer { host.shape = shape_clusters }
+  (t, fn() { host.shape = shape_clusters })
+}
+
+///|
+test "a full stop before a Latin link has its in-line native advance, including across a companion font" {
+  let (t, restore) = edges_core_text()
+  defer { restore() }
   let link = @text.link("PR #9707", "pr")
   let r = edges_bare_rich([plain("通过。"), plain(""), link])
   fn check() -> Unit raise {
@@ -285,4 +291,92 @@ test "a full stop before a Latin link has its in-line native advance, including 
   t.words_spaced_here(none=true)
   assert_eq(rich_prep(r, one=false).adv[2], 5.0)
   assert_eq(shape("通过。PR", 10.0, 400).adv[2], 5.0)
+}
+
+///|
+test "a full stop keeps its inline width before CJK words and symbols in links" {
+  let (_, restore) = edges_core_text()
+  defer { restore() }
+  fn check(label : String) -> Unit raise {
+    let text = "通过。" + label
+    let r = edges_bare_rich([plain("通过。"), @text.link(label, "pr")])
+    let p = rich_prep(r)
+    assert_eq(p.adv[2], 10.0, msg=label)
+    assert_eq(p.text, text)
+    assert_eq(p.run_c0[1], 3)
+    assert_eq(p.starts[3], 3)
+    assert_eq(p.run_of[3], 1)
+    let joined = shape(text, 10.0, 400)
+    assert_eq(p.lens, joined.lens)
+    assert_eq(p.adv, joined.adv)
+    let line = rich_lines(r, p, 300.0)
+    let links = rich_link_pieces(r, line, 0.0, 0.0)
+    assert_eq(links.length(), 1)
+    let (owner, sx, _, ex, _) = links[0]
+    assert_eq(owner, 1)
+    assert_eq(sx, 30.0)
+    assert_eq(ex, line.line_w[0])
+    assert_eq(line.offset_at(sx, 0.0), 3)
+    assert_eq(line.run_at(3), 1)
+    let wrapped = rich_lines(r, p, 25.0)
+    assert_eq(wrapped.line_start[1], 3)
+    assert_eq(wrapped.line_w[0], 25.0)
+  }
+  for companion in [false, true] {
+    if companion {
+      assert_true(face_add(@hostapi.face_ui_cjk, "/fonts/cjk.ttf"))
+      face_set_cjk(@hostapi.face_ui, @hostapi.face_ui_cjk, scale=1.0, weight_off=0)
+    }
+    for label in ["查看详情", "#9707", "(PR)", "📝", "𠀀"] { check(label) }
+  }
+  let combining = edges_bare_rich([plain("通过。"), @text.link("\u{0301}a", "pr")])
+  let sep = rich_prep(combining)
+  assert_eq(sep.lens[2], 1)
+  assert_eq(sep.starts[sep.run_c0[1]], 3)
+  for newline in ["\n", "\r\n", "\u{2028}"] {
+    let r = edges_bare_rich([plain("通过。"), @text.link(newline + "PR", "pr")])
+    assert_eq(rich_prep(r).adv[2], 5.0)
+  }
+}
+
+///|
+test "reshaping wide ambiguous marks keeps the context after a full stop" {
+  let (t, restore) = edges_core_text()
+  defer { restore() }
+  t.cjk_face_marks()
+  let r = edges_bare_rich([plain("A…B通过。"), @text.link("PR", "pr")])
+  let p = rich_prep(r)
+  assert_eq(p.adv[5], 10.0)
+  assert_true(p.adv[1] < 9.5)
+  assert_eq(p.adv, shape("A…B通过。PR", 10.0, 400).adv)
+  assert_eq(p.run_c0[1], 6)
+  assert_eq(p.run_of[6], 1)
+  assert_eq(p.starts[6], 6)
+  assert_eq(shape("A…B通过。", 10.0, 400).adv[5], 5.0)
+  t.words_spaced_here(none=true)
+  assert_eq(rich_prep(r, one=false).adv[5], 5.0)
+}
+
+///|
+test "cached companion font spans keep stop widths for prose and code as spacing changes" {
+  let (t, restore) = edges_core_text()
+  defer { restore() }
+  t.cjk_face_marks()
+  assert_true(face_add(@hostapi.face_ui_cjk, "/fonts/cjk.ttf"))
+  let ov : @view.CjkOverride = { face: @hostapi.face_ui_cjk, scale: 1.0, weight_off: 0 }
+  let code = @hostapi.style_face(@hostapi.face_code)
+  fn stop(label : String, style : Int) -> Double {
+    shape("A…B通过。#" + label, 10.0, 400, style~, cjk_override=Some(ov)).adv[5]
+  }
+  // Change the suffix to miss the whole-string cache while reusing the same companion spans.
+  assert_eq(stop("one", 0), 10.0)
+  assert_eq(stop("two", code), 5.0)
+  assert_eq(stop("three", 0), 10.0)
+  set_cjk_autospace(false)
+  defer { set_cjk_autospace(true) }
+  assert_eq(stop("four", 0), 5.0)
+  assert_eq(stop("five", code), 5.0)
+  set_cjk_autospace(true)
+  assert_eq(stop("six", code), 5.0)
+  assert_eq(stop("seven", 0), 10.0)
 }
