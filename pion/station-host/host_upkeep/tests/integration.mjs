@@ -340,3 +340,30 @@ test("archiving a submodule under a data alias locks only its registered shared 
   assert.equal((await git(join(ws, "module"), "rev-parse", "HEAD")).stdout.trim(), tip);
   assert.equal(await readFile(join(ws, "module", "source"), "utf8"), "submodule content");
 });
+
+test("chat usage import rolls back every page and retry counts each call once", async (t) => {
+  const root = await sandbox(t);
+  const source = join(root, "a");
+  const target = join(root, "b");
+  const sql = (dir, text) => exec("sqlite3", [join(dir, "stillfail.db"), text]).then(r => r.stdout.trim());
+  for (const dir of [source, target]) {
+    await mkdir(dir);
+    await run(root, "init", dir);
+    await sql(dir, `INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws)
+      VALUES('s','ember','s','claude','p','/work','test',1,1,'${dir === target ? "coming:ws" : "ws"}')`);
+  }
+  await sql(source, `WITH RECURSIVE ids(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM ids WHERE n<501)
+    INSERT INTO usage(id,at,session,runtime,model,input,cache_read,cache_write,cache_write_long,output)
+    SELECT printf('call-%04d',n),100,'s','claude','model',n,0,0,0,1 FROM ids;
+    INSERT INTO usage_files(path,session,offset) VALUES('${source}/homes/p/file','s',97);
+    INSERT INTO session_usage(session,usage) VALUES('s','{"modelCalls":501}')`);
+  await sql(target, `INSERT INTO session_usage(session,usage) VALUES('s','{"modelCalls":0}');
+    CREATE TRIGGER refuse_summary BEFORE INSERT ON session_usage BEGIN SELECT RAISE(ABORT,'disk write refused'); END;`);
+  await assert.rejects(run(root, "move-usage", source, target), /disk write refused/);
+  assert.equal(await sql(target, "SELECT count(*) FROM usage;SELECT count(*) FROM usage_totals;SELECT count(*) FROM usage_files;SELECT usage FROM session_usage"), '0\n0\n0\n{"modelCalls":0}');
+  await sql(target, "DROP TRIGGER refuse_summary");
+  for (let i = 0; i < 2; ++i) {
+    await run(root, "move-usage", source, target);
+    assert.equal(await sql(target, "SELECT count(*) FROM usage;SELECT calls FROM usage_totals;SELECT path||':'||offset FROM usage_files;SELECT usage FROM session_usage"), `501\n501\n${target}/homes/p/file:97\n{"modelCalls":501}`);
+  }
+});

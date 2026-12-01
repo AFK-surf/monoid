@@ -23,7 +23,6 @@
 #include <string.h>
 
 #include "core_api.h"
-#include "pion_rt.h"
 
 // ── Internal driver slot API (for Pion core or C test harness) ──
 

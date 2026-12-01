@@ -1,10 +1,17 @@
-/* Minimal C11 stub for `pion/app/packages/stillfail` native unit tests.
- * Mirrors `apps/mbui/src/stillfail/link_native.mbt` before Wave 5 host wiring.
+/* Native link hooks for `pion/app/packages/stillfail`.
+ * Defaults `core_linked()` to 0 for headless tests; `stillfail_host` calls
+ * `pion_stillfail_set_core_linked(1)` once `pion/client-core` is attached.
  */
 #include <stdint.h>
 
+static int64_t g_core_linked = 0;
+
+void pion_stillfail_set_core_linked(int64_t linked) {
+    g_core_linked = linked != 0 ? 1 : 0;
+}
+
 int64_t pion_stillfail_core_linked(void) {
-    return 0;
+    return g_core_linked;
 }
 
 int64_t pion_stillfail_tell(

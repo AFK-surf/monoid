@@ -1200,98 +1200,6 @@ pub fn EventsHub::is_overview_dirty(self : EventsHub) -> Bool {
   self.dirty_overview || self.dirty_overview_of.length() > 0
 }
 
-fn EventsHub::emit_overview(
-  self : EventsHub,
-  value : base_codec::Json,
-  prev_memo : Option[OverviewKeyMemo],
-  next_memo : OverviewKeyMemo,
-  changed_keys : Option[Array[String]],
-  ok : String,
-  vk : String,
-  device : String,
-  round_now : Int64,
-  missed_ids : Array[Int],
-) -> (Int, Bool) {
-  if !self.in_use() || self.handed {
-    return (0, false)
-  }
-  let n = self.log.next_seq()
-  self.set_overview_told_seq(ok, n)
-  let to = EventTarget::{ ..EventTarget::everyone(), viewer: Some(vk), device: Some(device) }
-  let can_patch = !(prev_memo is None) && !(changed_keys is None)
-  let patch_clients : Array[SseClient] = []
-  let full_clients : Array[SseClient] = []
-  let mut i = 0
-  while i < self.clients.length() {
-    let c = self.clients[i]
-    if !c.closed && overview_key(c.viewer, c.lang) == ok && is_event_for(to, c.viewer, c.lang, self.seen_store, self.in_vault) {
-      let mut is_missed = false
-      let mut mi = 0
-      while mi < missed_ids.length() {
-        if missed_ids[mi] == c.id {
-          is_missed = true
-          break
-        }
-        mi = mi + 1
-      }
-      if can_patch && c.overview_patch && !is_missed {
-        patch_clients.push(c)
-      } else {
-        full_clients.push(c)
-      }
-    }
-    i = i + 1
-  }
-  let mut bytes = 0
-  let mut patched = false
-  if patch_clients.length() > 0 {
-    match (prev_memo, changed_keys) {
-      (Some(pm), Some(ck)) => {
-        match serialize_overview_patch(value, pm, next_memo, ck) {
-          Some(patch_json) => {
-            let patch_sse = "id: " + self.log.run + "." + n.to_string() + "\nevent: overview-patch\ndata: " + patch_json + "\n\n"
-            let mut pi = 0
-            while pi < patch_clients.length() {
-              patch_clients[pi].push_raw(patch_sse)
-              pi = pi + 1
-            }
-            bytes = bytes + patch_json.to_bytes().length()
-            patched = true
-            self.clear_overview_counts_later(Some(ok))
-          }
-          None => {
-            let mut pi = 0
-            while pi < patch_clients.length() {
-              full_clients.push(patch_clients[pi])
-              pi = pi + 1
-            }
-          }
-        }
-      }
-      _ => {
-        let mut pi = 0
-        while pi < patch_clients.length() {
-          full_clients.push(patch_clients[pi])
-          pi = pi + 1
-        }
-      }
-    }
-  }
-  if full_clients.length() > 0 {
-    let raw_json = serialize_raw_overview(value, Some(next_memo))
-    let full_sse = "id: " + self.log.run + "." + n.to_string() + "\nevent: overview\ndata: " + raw_json + "\n\n"
-    let mut fi = 0
-    while fi < full_clients.length() {
-      full_clients[fi].push_raw(full_sse)
-      fi = fi + 1
-    }
-    bytes = bytes + raw_json.to_bytes().length()
-    self.overview_full_sent_at.set(ok, round_now)
-    self.clear_overview_counts_later(Some(ok))
-  }
-  (bytes, patched)
-}
-
 /// Flush pending dirty overviews across connected devices (`#8864`, `#8966`, `#9013`, `#9020`, `#9059`).
 pub fn EventsHub::flush_overviews(
   self : EventsHub,
@@ -1364,11 +1272,9 @@ pub fn EventsHub::flush_overviews(
 
   let round = OverviewRound::new()
   let changed_keys : Array[String] = []
-  let mut pushed = 0
-  let mut patched = 0
+  let prepared : Array[PreparedOverview] = []
   let mut suppressed = 0
   let mut initial = 0
-  let mut total_bytes = 0
 
   let mut ti = 0
   while ti < targets.length() {
@@ -1510,28 +1416,24 @@ pub fn EventsHub::flush_overviews(
           }
           None => ()
         }
-        self.set_overview_memo(ok, next)
-        self.delete_overview_told(ok)
-        let (delivered_bytes, was_patched) = self.emit_overview(
-          value,
-          prev_memo,
-          next,
-          device_changed_keys,
-          ok,
-          vk,
-          dev,
-          now,
-          missed_ids,
+        prepared.push(
+          PreparedOverview::{
+            value: value,
+            prev_memo: prev_memo,
+            next_memo: next,
+            changed_keys: device_changed_keys,
+            ok: ok,
+            vk: vk,
+            device: dev,
+            missed_ids: missed_ids,
+          },
         )
-        pushed = pushed + 1
-        if was_patched {
-          patched = patched + 1
-        }
-        total_bytes = total_bytes + delivered_bytes
       }
     }
     ti = ti + 1
   }
+
+  let (pushed, patched, total_bytes) = self.emit_overview_batch(prepared, now)
 
   OverviewFlushStats::{
     mode: mode,

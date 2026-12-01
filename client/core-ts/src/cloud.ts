@@ -77,7 +77,9 @@ export class Cloud {
       const data = parsed === undefined ? {} : parsed;
       if (response.status < 200 || response.status >= 300) {
         const code = isObject(data) && typeof data.error === "string" ? data.error : `http_${response.status}`;
-        return yield* Effect.fail(cloudError(code, response.status));
+        const err = cloudError(code, response.status);
+        if (response.status === 409 && isObject(data) && ("entries" in data || "head" in data)) err.data = data;
+        return yield* Effect.fail(err);
       }
       return data as unknown;
     });
