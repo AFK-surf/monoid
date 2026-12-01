@@ -215,6 +215,8 @@ pub struct Profile {
   pub direct_quota : Bool
   /// Explicit user-configured priority for pay-as-you-go API key profiles (smaller integer = higher priority).
   pub priority : Option[Int]
+  /// Whether this profile is synchronized and managed by the control plane.
+  pub managed : Bool
 }
 
 pub fn Profile::default(id : String, runtime : Option[RuntimeKind], home : String) -> Profile {
@@ -244,6 +246,7 @@ pub fn Profile::default(id : String, runtime : Option[RuntimeKind], home : Strin
     max_concurrent_sessions: None,
     direct_quota: false,
     priority: None,
+    managed: false,
   }
 }
 

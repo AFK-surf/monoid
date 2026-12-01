@@ -1482,3 +1482,10 @@ fn DaemonLoop::dispatch_sys_event(self : DaemonLoop, ev_id : Int64, payload : By
     }
   }
 }
+
+fn DaemonLoop::send_presence_text_now(self : DaemonLoop, text : String) -> Bool {
+  match self.ws_guard.handle {
+    Some(wid) => self.ws_client.send_text_async(wid, text) > 0L
+    None => false
+  }
+}

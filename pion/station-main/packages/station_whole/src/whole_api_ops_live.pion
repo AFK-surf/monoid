@@ -952,7 +952,7 @@ pub fn dispatch_live_accounts_op(
 
   // 3. `accounts.profiles.pace` (`GET /profiles/pace`, v1 + v2 with `sinceRev` delta/unchanged)
   if op == "accounts.profiles.pace" {
-    let raw_profiles = jarr_field(read_config_raw(cfg_opt), "profiles")
+    let raw_profiles = jarr_field(agents.managed_profiles.merge_into_config(read_config_raw(cfg_opt)), "profiles")
     let visible : Array[String] = []
     let home_opt = live_viewer_home_ws(req.viewer)
     for i in 0..<raw_profiles.length() {

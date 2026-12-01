@@ -114,6 +114,7 @@ pub fn BgSidAllocator::next(self : BgSidAllocator) -> Int64 {
 
 struct WholeRuntimeState {
   copilot : CopilotDoorState
+  control_plane : ControlPlaneState
   core : station_whole::WholeCore
   replica : station_whole::ReplicaOsRuntime
   replica_rpc : station_whole::ReplicaRpcState

@@ -1,0 +1,605 @@
+// Control-plane-managed native Profiles: atomic persistence (`managed-profiles.json`),
+// one-shot 0600 credential materialization with persisted SHA-256 rotation detection,
+// removed-profile nofollow cleanup, native config merge (`managed: true`),
+// `managed_profiles_status` WS reporting, and granular 403 mutation guard.
+
+import "base_codec"
+import "crypto"
+import "nodepath"
+import "station_api"
+import "station_common"
+import "station_http"
+
+pub struct ManagedProfiles {
+  pub data_dir : String
+  pub sep : String
+  pub mut env_locked : Bool
+  pub mut config_managed_profiles : Bool
+  pub mut active : Bool
+  pub mut applied_revision : Int64
+  pub mut last_error : Option[String]
+  pub mut raw_profiles : Array[base_codec::Json]
+  pub cred_fingerprints : Map[String, String]
+  pub cred_files : Map[String, Array[String]]
+  pub errors : Map[String, String]
+  pub rate_limit_until : Map[String, Int64]
+  pub mut last_ws_status_json : String
+  pub mut write_file_fn : Option[(String, Bytes) -> Result[Unit, String]]
+  pub mut read_file_fn : Option[(String) -> Option[String]]
+  pub mut unlink_under_fn : Option[(String, String) -> Unit]
+  pub mut load_quota_fn : Option[(String) -> Option[base_codec::Json]]
+}
+
+pub fn ManagedProfiles::new(data_dir : String, sep~ : String = "/") -> ManagedProfiles {
+  ManagedProfiles::{
+    data_dir: data_dir,
+    sep: sep,
+    env_locked: false,
+    config_managed_profiles: false,
+    active: false,
+    applied_revision: 0L,
+    last_error: None,
+    raw_profiles: [],
+    cred_fingerprints: Map::new(),
+    cred_files: Map::new(),
+    errors: Map::new(),
+    rate_limit_until: Map::new(),
+    last_ws_status_json: "",
+    write_file_fn: None,
+    read_file_fn: None,
+    unlink_under_fn: None,
+    load_quota_fn: None,
+  }
+}
+
+pub fn ManagedProfiles::opt_in_enabled(self : ManagedProfiles) -> Bool {
+  self.env_locked || self.config_managed_profiles
+}
+
+pub fn ManagedProfiles::is_active(self : ManagedProfiles) -> Bool {
+  self.env_locked || self.config_managed_profiles || self.active
+}
+
+pub fn ManagedProfiles::state_file_path(self : ManagedProfiles) -> String {
+  nodepath::join(self.sep, [self.data_dir, "managed-profiles.json"])
+}
+
+fn mp_env_enabled(raw : Option[String]) -> Bool {
+  match raw {
+    Some(v) => {
+      let s = station_common::ascii_lower(v.trim())
+      s == "1" || s == "true" || s == "yes"
+    }
+    None => false
+  }
+}
+
+fn mp_safe_segment(raw : String) -> String {
+  let sb = StringBuilder::new()
+  for i in 0..<raw.length() {
+    let c = raw.code_unit_at(i)
+    sb.write_byte((if station_common::is_ascii_alnum(c) || c == 45 || c == 95 || c == 46 { c } else { 95 }) as Byte)
+  }
+  let s = sb.to_string()
+  if s.length() == 0 || s == "." || s == ".." { "managed" } else { s }
+}
+
+fn mp_profile_home(data_dir : String, sep : String, id : String, fp : String) -> String {
+  let seg = mp_safe_segment(id)
+  let dir_name = if fp.length() >= 8 { seg + "-" + fp.slice(0, 8) } else { seg }
+  nodepath::join(sep, [data_dir, "homes", dir_name])
+}
+
+fn mp_is_safe_rel_path(rel : String) -> Bool {
+  let t = rel.trim()
+  if t.length() == 0 || t.starts_with("/") || t.starts_with("\\") || t.contains("\u{0000}") { return false }
+  let parts = t.replace("\\", "/").split("/")
+  for i in 0..<parts.length() {
+    if parts[i] == ".." || parts[i] == "." || parts[i].length() == 0 { return false }
+  }
+  true
+}
+
+fn mp_write_0600(self : ManagedProfiles, path : String, data : Bytes) -> Result[Unit, String] {
+  match self.write_file_fn { Some(f) => f(path, data), None => Err("managed_profiles write_file_fn not configured") }
+}
+
+fn mp_read_text(self : ManagedProfiles, path : String) -> Option[String] {
+  match self.read_file_fn { Some(f) => f(path), None => None }
+}
+
+fn mp_norm_access_kind(rt : String, kind : String) -> String {
+  let k = station_common::ascii_lower(kind.trim())
+  if k == "oauth" { return "subscription" }
+  if k == "api_key" {
+    if rt == "claude" { return "anthropic-api" }
+    if rt == "codex" { return "openai-api" }
+    return "api-provider"
+  }
+  kind.trim()
+}
+
+fn mp_is_oauth_secret_field(k : String) -> Bool {
+  k == "files" || k == "claudeAiOauth" || k == "tokens" || k == "token" ||
+  k == "access_token" || k == "refresh_token" || k == "accessToken" ||
+  k == "refreshToken" || k == "expires_at" || k == "expiresAt" || k == "account_id"
+}
+
+fn mp_redact_access(rt : String, access : base_codec::Json) -> base_codec::Json {
+  match access {
+    base_codec::Json::Obj(fs) => {
+      let out : Array[(String, base_codec::Json)] = []
+      for i in 0..<fs.length() {
+        let (k, v) = fs[i]
+        if mp_is_oauth_secret_field(k) { continue }
+        if k == "kind" {
+          match v {
+            base_codec::Json::Str(ks) => out.push(("kind", base_codec::json_str(mp_norm_access_kind(rt, ks))))
+            _ => out.push((k, v))
+          }
+        } else {
+          out.push((k, v))
+        }
+      }
+      base_codec::json_obj(out)
+    }
+    other => other
+  }
+}
+
+/// Normalize a cloud profile entry, ALWAYS ignoring any cloud-supplied `home` path
+/// and pinning `home` to the fingerprint-isolated `<data_dir>/homes/<safe_id>-<fp8>`.
+fn mp_normalize_entry(
+  raw : base_codec::Json,
+  data_dir : String,
+  sep : String,
+  home_override~ : Option[String] = None,
+  redact~ : Bool = true,
+) -> Option[(String, base_codec::Json)] {
+  let id = station_common::json_str_field(raw, "id").unwrap_or("").trim()
+  if id.length() == 0 { return None }
+  let fields = match raw { base_codec::Json::Obj(fs) => fs, _ => return None }
+  let rt = station_common::ascii_lower(station_common::json_str_field(raw, "runtime").unwrap_or("").trim())
+  let mut norm_kind = ""
+  match base_codec::json_get(raw, "access") {
+    Some(acc) => norm_kind = mp_norm_access_kind(rt, station_common::json_str_field(acc, "kind").unwrap_or(""))
+    None => ()
+  }
+  let out : Array[(String, base_codec::Json)] = []
+  let mut has_direct_quota = false
+  for i in 0..<fields.length() {
+    let (k, v) = fields[i]
+    if k == "managed" || k == "home" { continue }
+    if k == "access" && redact {
+      out.push(("access", mp_redact_access(rt, v)))
+    } else {
+      if k == "directQuota" { has_direct_quota = true }
+      out.push((k, v))
+    }
+  }
+  let pinned_home = match home_override { Some(h) => h, None => mp_profile_home(data_dir, sep, id, "") }
+  out.push(("managed", base_codec::json_bool(true)))
+  out.push(("home", base_codec::json_str(pinned_home)))
+  if !has_direct_quota && rt == "agy" && norm_kind == "subscription" {
+    out.push(("directQuota", base_codec::json_bool(true)))
+  }
+  Some((id, base_codec::json_obj(out)))
+}
+
+fn mp_claude_oauth_obj(src : base_codec::Json) -> Option[base_codec::Json] {
+  let fs = match src { base_codec::Json::Obj(a) => a, _ => return None }
+  let out : Array[(String, base_codec::Json)] = []
+  let mut has_at = false
+  for i in 0..<fs.length() {
+    let (k, v) = fs[i]
+    if k == "kind" || k == "files" { continue }
+    let mapped = if k == "access_token" { "accessToken" }
+    else if k == "refresh_token" { "refreshToken" }
+    else if k == "expires_at" { "expiresAt" }
+    else { k }
+    if mapped == "accessToken" { has_at = true }
+    out.push((mapped, v))
+  }
+  if has_at { Some(base_codec::json_obj(out)) } else { None }
+}
+
+/// Plan credential files (relative to `<home>`) and compute SHA-256 fingerprint without touching disk.
+fn mp_plan_credentials(entry : base_codec::Json) -> Result[(Array[(String, String)], String), String] {
+  let rt = station_common::ascii_lower(station_common::json_str_field(entry, "runtime").unwrap_or("").trim())
+  let access = match base_codec::json_get(entry, "access") { Some(a) => a, None => return Ok(([], "")) }
+  let kind = station_common::ascii_lower(station_common::json_str_field(access, "kind").unwrap_or("").trim())
+  let rel_files : Array[(String, String)] = []
+  let fp_sb = StringBuilder::new()
+  fp_sb.write_string(rt + "|" + mp_norm_access_kind(rt, kind) + "|")
+  match station_common::json_str_field(access, "key") {
+    Some(k) if k.length() > 0 => fp_sb.write_string("key:" + k + "|")
+    _ => ()
+  }
+  match base_codec::json_get(access, "files") {
+    Some(base_codec::Json::Obj(fmap)) => {
+      for i in 0..<fmap.length() {
+        let (rel, v) = fmap[i]
+        if !mp_is_safe_rel_path(rel) { return Err("invalid managed credential path: " + rel) }
+        let content = match v { base_codec::Json::Str(s) => s, other => base_codec::json_stringify(other) }
+        rel_files.push((rel.trim().replace("\\", "/"), content))
+      }
+    }
+    _ => ()
+  }
+  if rel_files.length() == 0 && (kind == "oauth" || kind == "subscription") {
+    if rt == "claude" {
+      let src = match base_codec::json_get(access, "claudeAiOauth") { Some(o) => o, None => access }
+      match mp_claude_oauth_obj(src) {
+        Some(oa) => rel_files.push((".credentials.json", base_codec::json_stringify(base_codec::json_obj([("claudeAiOauth", oa)])) + "\n"))
+        None => ()
+      }
+    } else if rt == "codex" {
+      let body = match base_codec::json_get(access, "tokens") {
+        Some(t) => base_codec::json_stringify(base_codec::json_obj([("tokens", t)]))
+        None => match station_common::json_str_field(access, "access_token") {
+          Some(_) => base_codec::json_stringify(base_codec::json_obj([("tokens", access)]))
+          None => ""
+        }
+      }
+      if body.length() > 0 { rel_files.push(("auth.json", body + "\n")) }
+    } else if rt == "agy" {
+      let inner_opt = match base_codec::json_get(access, "token") {
+        Some(t) => Some(t)
+        None => if station_common::json_str_field(access, "access_token").is_some() ||
+        station_common::json_str_field(access, "refresh_token").is_some() { Some(access) } else { None }
+      }
+      match inner_opt {
+        Some(tok) => rel_files.push(("agy/.gemini/antigravity-cli/antigravity-oauth-token", base_codec::json_stringify(base_codec::json_obj([("token", tok)])) + "\n"))
+        None => ()
+      }
+    }
+  }
+  for i in 0..<rel_files.length() { fp_sb.write_string(rel_files[i].0 + "=" + rel_files[i].1 + "|") }
+  Ok((rel_files, crypto::sha256_hex(fp_sb.to_string().to_bytes())))
+}
+
+fn mp_cleanup_profile_dir(self : ManagedProfiles, id : String, home : String) -> Unit {
+  let unlink_fn = match self.unlink_under_fn { Some(f) => f, None => return }
+  let rels = [".credentials.json", "auth.json", "agy/.gemini/antigravity-cli/antigravity-oauth-token"]
+  for i in 0..<rels.length() { unlink_fn(home, rels[i]) }
+  match self.cred_files.get(id) {
+    Some(extra) => {
+      for i in 0..<extra.length() {
+        if mp_is_safe_rel_path(extra[i]) { unlink_fn(home, extra[i]) }
+      }
+    }
+    None => ()
+  }
+}
+
+fn mp_cleanup_staged_files(self : ManagedProfiles, staged : Array[(String, String)]) -> Unit {
+  let unlink_fn = match self.unlink_under_fn { Some(f) => f, None => return }
+  for i in 0..<staged.length() { unlink_fn(staged[i].0, staged[i].1) }
+}
+
+pub fn ManagedProfiles::init_flags(self : ManagedProfiles, cfg_raw : base_codec::Json, env_val : Option[String]) -> Unit {
+  if mp_env_enabled(env_val) { self.env_locked = true }
+  if station_common::json_bool_field(cfg_raw, "managedProfiles") == Some(true) {
+    self.config_managed_profiles = true
+    self.active = true
+  }
+}
+
+pub fn ManagedProfiles::init_from_config(self : ManagedProfiles, cfg_raw : base_codec::Json, env_val : Option[String]) -> Unit {
+  self.init_flags(cfg_raw, env_val)
+  if !self.opt_in_enabled() {
+    self.raw_profiles = []
+    self.active = false
+    return
+  }
+  match mp_read_text(self, self.state_file_path()) {
+    Some(txt) => match base_codec::json_parse(txt) {
+      Ok(saved) => {
+        self.applied_revision = station_common::json_int64_field(saved, "revision").unwrap_or(0L)
+        match base_codec::json_get(saved, "cred_fingerprints") {
+          Some(base_codec::Json::Obj(fs)) => {
+            for i in 0..<fs.length() {
+              match fs[i].1 { base_codec::Json::Str(s) if s.length() > 0 => self.cred_fingerprints.set(fs[i].0, s), _ => () }
+            }
+          }
+          _ => ()
+        }
+        match base_codec::json_get(saved, "cred_files") {
+          Some(base_codec::Json::Obj(fs)) => {
+            for i in 0..<fs.length() {
+              match fs[i].1 {
+                base_codec::Json::Arr(a) => {
+                  let list : Array[String] = []
+                  for j in 0..<a.length() { match a[j] { base_codec::Json::Str(s) if s.length() > 0 => list.push(s), _ => () } }
+                  self.cred_files.set(fs[i].0, list)
+                }
+                _ => ()
+              }
+            }
+          }
+          _ => ()
+        }
+        match base_codec::json_get(saved, "profiles") {
+          Some(base_codec::Json::Arr(arr)) => {
+            let next : Array[base_codec::Json] = []
+            for i in 0..<arr.length() {
+              let pid = station_common::json_str_field(arr[i], "id").unwrap_or("").trim()
+              let fp = self.cred_fingerprints.get(pid).unwrap_or("")
+              let h = mp_profile_home(self.data_dir, self.sep, pid, fp)
+              match mp_normalize_entry(arr[i], self.data_dir, self.sep, home_override=Some(h), redact=true) {
+                Some((_, n)) => next.push(n)
+                None => ()
+              }
+            }
+            self.raw_profiles = next
+            if next.length() > 0 { self.active = true }
+          }
+          _ => ()
+        }
+      }
+      Err(_) => ()
+    }
+    None => ()
+  }
+}
+
+/// Apply a `managed_profiles` WS frame with SIGKILL-safe single-point commit:
+/// - New/rotated credentials are written ONLY into a fresh fingerprint-isolated directory
+///   `<data_dir>/homes/<id>-<fp8>`; existing directories are never overwritten in place.
+/// - Atomic `rename` of `managed-profiles.json` is the sole commit point.
+/// - On commit success, replaced/removed old directories are cleaned up best-effort via `unlink_under_fn`.
+pub fn ManagedProfiles::apply_frame(self : ManagedProfiles, frame : base_codec::Json) -> Result[Array[String], String] {
+  let rev = match station_common::json_int64_field(frame, "revision") {
+    Some(r) if r >= 0L => r
+    _ => {
+      let e = "managed_profiles: missing non-negative revision"
+      self.last_error = Some(e)
+      return Err(e)
+    }
+  }
+  if rev < self.applied_revision {
+    let e = "managed_profiles: stale revision " + rev.to_string() + " < " + self.applied_revision.to_string()
+    self.last_error = Some(e)
+    return Err(e)
+  }
+  let arr = match base_codec::json_get(frame, "profiles") {
+    Some(base_codec::Json::Arr(a)) => a
+    _ => {
+      let e = "managed_profiles: missing profiles array"
+      self.last_error = Some(e)
+      return Err(e)
+    }
+  }
+  let next : Array[base_codec::Json] = []
+  let rotated : Array[String] = []
+  let next_fps : Map[String, String] = Map::new()
+  let next_cfiles : Map[String, Array[String]] = Map::new()
+  let seen : Map[String, Bool] = Map::new()
+  let staged_new_files : Array[(String, String)] = []
+  let old_dirs_to_clean : Array[(String, String)] = []
+  for i in 0..<arr.length() {
+    let (id, raw_norm) = match mp_normalize_entry(arr[i], self.data_dir, self.sep, redact=false) { Some(p) => p, None => continue }
+    seen.set(id, true)
+    let (rel_files, fp) = match mp_plan_credentials(raw_norm) {
+      Ok(plan) => plan
+      Err(e) => {
+        mp_cleanup_staged_files(self, staged_new_files)
+        self.errors.set(id, e)
+        self.last_error = Some(e)
+        return Err(e)
+      }
+    }
+    let prev_fp = self.cred_fingerprints.get(id).unwrap_or("")
+    let eff_fp = if fp.length() > 0 { fp } else { prev_fp }
+    if eff_fp.length() > 0 { next_fps.set(id, eff_fp) }
+    let target_home = mp_profile_home(self.data_dir, self.sep, id, eff_fp)
+    let (_, redacted) = match mp_normalize_entry(arr[i], self.data_dir, self.sep, home_override=Some(target_home), redact=true) { Some(p) => p, None => continue }
+    let rel_list : Array[String] = []
+    for fi in 0..<rel_files.length() { rel_list.push(rel_files[fi].0) }
+    if rel_list.length() > 0 {
+      next_cfiles.set(id, rel_list)
+    } else {
+      match self.cred_files.get(id) { Some(old) => next_cfiles.set(id, old), None => () }
+    }
+    // One-shot handover into fresh immutable dir `<id>-<fp8>`: never touches old `<id>-<old_fp8>`
+    if fp.length() > 0 && fp != prev_fp {
+      for fi in 0..<rel_files.length() {
+        let rel = rel_files[fi].0
+        let fpath = nodepath::join(self.sep, [target_home, rel])
+        match mp_write_0600(self, fpath, rel_files[fi].1.to_bytes()) {
+          Ok(_) => staged_new_files.push((target_home, rel))
+          Err(e) => {
+            mp_cleanup_staged_files(self, staged_new_files)
+            let msg = "failed to write managed credential " + fpath + ": " + e
+            self.errors.set(id, msg)
+            self.last_error = Some(msg)
+            return Err(msg)
+          }
+        }
+      }
+      if prev_fp.length() > 0 {
+        old_dirs_to_clean.push((id, mp_profile_home(self.data_dir, self.sep, id, prev_fp)))
+      }
+      rotated.push(id)
+    }
+    next.push(redacted)
+  }
+  let fp_entries : Array[(String, base_codec::Json)] = []
+  let fk = next_fps.keys()
+  for i in 0..<fk.length() { fp_entries.push((fk[i], base_codec::json_str(next_fps.get(fk[i]).unwrap_or("")))) }
+  let cf_entries : Array[(String, base_codec::Json)] = []
+  let ck = next_cfiles.keys()
+  for i in 0..<ck.length() {
+    let arr_j : Array[base_codec::Json] = []
+    let list = next_cfiles.get(ck[i]).unwrap_or([])
+    for j in 0..<list.length() { arr_j.push(base_codec::json_str(list[j])) }
+    cf_entries.push((ck[i], base_codec::json_arr(arr_j)))
+  }
+  let persist_doc = base_codec::json_obj([
+    ("revision", base_codec::json_int64(rev)),
+    ("profiles", base_codec::json_arr(next)),
+    ("cred_fingerprints", base_codec::json_obj(fp_entries)),
+    ("cred_files", base_codec::json_obj(cf_entries)),
+  ])
+  match mp_write_0600(self, self.state_file_path(), (base_codec::json_stringify(persist_doc) + "\n").to_bytes()) {
+    Ok(_) => ()
+    Err(e) => {
+      mp_cleanup_staged_files(self, staged_new_files)
+      self.last_error = Some(e)
+      return Err(e)
+    }
+  }
+  // Commit succeeded: best-effort clean up replaced & removed old credential dirs, then swap memory state
+  let old_ids = self.managed_ids()
+  for i in 0..<old_ids.length() {
+    if !seen.contains(old_ids[i]) {
+      let old_fp = self.cred_fingerprints.get(old_ids[i]).unwrap_or("")
+      mp_cleanup_profile_dir(self, old_ids[i], mp_profile_home(self.data_dir, self.sep, old_ids[i], old_fp))
+      self.errors.remove(old_ids[i])
+      self.rate_limit_until.remove(old_ids[i])
+    }
+  }
+  for i in 0..<old_dirs_to_clean.length() {
+    mp_cleanup_profile_dir(self, old_dirs_to_clean[i].0, old_dirs_to_clean[i].1)
+  }
+  self.cred_fingerprints.clear()
+  for i in 0..<fk.length() { self.cred_fingerprints.set(fk[i], next_fps.get(fk[i]).unwrap_or("")) }
+  self.cred_files.clear()
+  for i in 0..<ck.length() { self.cred_files.set(ck[i], next_cfiles.get(ck[i]).unwrap_or([])) }
+  let sk = seen.keys()
+  for i in 0..<sk.length() { self.errors.remove(sk[i]) }
+  self.active = true
+  self.applied_revision = rev
+  self.last_error = None
+  self.raw_profiles = next
+  self.last_ws_status_json = ""
+  Ok(rotated)
+}
+
+pub fn ManagedProfiles::merge_into_config(self : ManagedProfiles, cfg_raw : base_codec::Json) -> base_codec::Json {
+  if !self.opt_in_enabled() || self.raw_profiles.length() == 0 { return cfg_raw }
+  let managed_ids : Map[String, Bool] = Map::new()
+  for i in 0..<self.raw_profiles.length() {
+    let id = station_common::json_str_field(self.raw_profiles[i], "id").unwrap_or("").trim()
+    if id.length() > 0 { managed_ids.set(id, true) }
+  }
+  let merged : Array[base_codec::Json] = []
+  match base_codec::json_get(cfg_raw, "profiles") {
+    Some(base_codec::Json::Arr(existing)) => {
+      for i in 0..<existing.length() {
+        let id = station_common::json_str_field(existing[i], "id").unwrap_or("").trim()
+        if id.length() == 0 || !managed_ids.contains(id) { merged.push(existing[i]) }
+      }
+    }
+    _ => ()
+  }
+  for i in 0..<self.raw_profiles.length() { merged.push(self.raw_profiles[i]) }
+  json_obj_set(cfg_raw, "profiles", Some(base_codec::json_arr(merged)))
+}
+
+pub fn ManagedProfiles::managed_ids(self : ManagedProfiles) -> Array[String] {
+  let out : Array[String] = []
+  for i in 0..<self.raw_profiles.length() {
+    let id = station_common::json_str_field(self.raw_profiles[i], "id").unwrap_or("").trim()
+    if id.length() > 0 { out.push(id) }
+  }
+  out
+}
+
+pub fn ManagedProfiles::is_managed_id(self : ManagedProfiles, id : String) -> Bool {
+  for i in 0..<self.raw_profiles.length() {
+    if station_common::json_str_field(self.raw_profiles[i], "id").unwrap_or("").trim() == id { return true }
+  }
+  false
+}
+
+fn mp_derive_rate_limit_ms(quota_j : base_codec::Json, now_ms : Int64) -> Option[Int64] {
+  let wins = match base_codec::json_get(quota_j, "windows") { Some(base_codec::Json::Arr(a)) => a, _ => return None }
+  let mut best = 0L
+  for i in 0..<wins.length() {
+    let w = wins[i]
+    let pct = match base_codec::json_get(w, "usedPercent") {
+      Some(base_codec::Json::Num(d, _)) => d
+      _ => match base_codec::json_get(w, "used_percent") { Some(base_codec::Json::Num(d, _)) => d, _ => 0.0 }
+    }
+    let reset_ms = station_common::json_int64_field(w, "resetsAt").unwrap_or(
+      station_common::json_int64_field(w, "resets_at").unwrap_or(0L),
+    )
+    if pct >= 100.0 && reset_ms > now_ms && reset_ms > best { best = reset_ms }
+  }
+  if best > now_ms { Some(best) } else { None }
+}
+
+pub fn ManagedProfiles::status_frame_json(self : ManagedProfiles, now_ms : Int64) -> String {
+  let items : Array[base_codec::Json] = []
+  for i in 0..<self.raw_profiles.length() {
+    let id = station_common::json_str_field(self.raw_profiles[i], "id").unwrap_or("").trim()
+    if id.length() == 0 { continue }
+    let quota_j = match self.load_quota_fn { Some(f) => f(id).unwrap_or(base_codec::json_null()), None => base_codec::json_null() }
+    let err_j = match self.errors.get(id) {
+      Some(e) => base_codec::json_str(e)
+      None => match station_common::json_str_field(quota_j, "error") {
+        Some(qe) if qe.trim().length() > 0 => base_codec::json_str(qe.trim())
+        _ => base_codec::json_null()
+      }
+    }
+    let rl_j = match self.rate_limit_until.get(id) {
+      Some(ms) if ms > now_ms => base_codec::json_int64(ms)
+      Some(_) => {
+        self.rate_limit_until.remove(id)
+        match mp_derive_rate_limit_ms(quota_j, now_ms) { Some(ms) => base_codec::json_int64(ms), None => base_codec::json_null() }
+      }
+      None => match mp_derive_rate_limit_ms(quota_j, now_ms) { Some(ms) => base_codec::json_int64(ms), None => base_codec::json_null() }
+    }
+    items.push(base_codec::json_obj([
+      ("id", base_codec::json_str(id)), ("quota", quota_j), ("error", err_j), ("rate_limit_until_ms", rl_j),
+    ]))
+  }
+  base_codec::json_stringify(base_codec::json_obj([
+    ("type", base_codec::json_str("managed_profiles_status")),
+    ("applied_revision", base_codec::json_int64(self.applied_revision)),
+    ("error", match self.last_error { Some(e) => base_codec::json_str(e), None => base_codec::json_null() }),
+    ("profiles", base_codec::json_arr(items)),
+  ]))
+}
+
+pub fn ManagedProfiles::maybe_send_status(self : ManagedProfiles, send_ws : (String) -> Bool, now_ms : Int64, force~ : Bool = false) -> Bool {
+  if !self.opt_in_enabled() { return false }
+  let payload = self.status_frame_json(now_ms)
+  if !force && payload == self.last_ws_status_json { return false }
+  if send_ws(payload) { self.last_ws_status_json = payload; true } else { false }
+}
+
+pub fn managed_profiles_403_response() -> station_http::HttpResponse {
+  station_http::HttpResponse::json(
+    403,
+    base_codec::json_stringify(base_codec::json_obj([
+      ("error", base_codec::json_str("managed_by_platform")),
+      ("message", base_codec::json_str("Profiles on this station are managed by the platform control plane; manage subscriptions in the organization console.")),
+    ])),
+  )
+}
+
+/// Block local admin write mutations on `/profiles*`:
+/// - Global managed mode (`opt_in_enabled`): blocks all `/profiles*` writes (still allows `GET` and `POST /profiles/:id/quota`).
+/// - Partial managed mode: blocks writes targeting a managed `:id` without blocking user-owned profiles.
+pub fn managed_profiles_check_mutation(
+  global_locked : Bool,
+  is_managed_id : (String) -> Bool,
+  method : String,
+  norm_path : String,
+) -> Option[station_http::HandlerAction] {
+  if method != "POST" && method != "PUT" && method != "PATCH" && method != "DELETE" { return None }
+  if norm_path != "/profiles" && !norm_path.starts_with("/profiles/") { return None }
+  if method == "POST" && norm_path.ends_with("/quota") { return None }
+  if global_locked { return Some(station_http::HandlerAction::Respond(managed_profiles_403_response())) }
+  if norm_path.starts_with("/profiles/") {
+    let rest = norm_path.slice(10, norm_path.length())
+    let idx = rest.index_of("/")
+    let seg = if idx >= 0 { rest.slice(0, idx) } else { rest }
+    if seg.length() > 0 && is_managed_id(seg) {
+      return Some(station_http::HandlerAction::Respond(managed_profiles_403_response()))
+    }
+  }
+  None
+}
