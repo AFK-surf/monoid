@@ -20,23 +20,9 @@ fn fail(w : World, msg : String) -> Int {
   1
 }
 
-fn hex_chunk(s : String) -> String {
-  let n = s.length()
-  let hex = "0123456789abcdef"
-  if n == 0 { return "0\r\n\r\n" }
-  let mut v = n
-  let mut h = ""
-  while v > 0 {
-    let d = v % 16
-    h = hex.slice(d, d + 1) + h
-    v = v / 16
-  }
-  h + "\r\n" + s + "\r\n"
-}
+// ── 1. End-to-End Duplex Terminal Test: 403 Read-Only + 400ms Async PTY Push + Idle Cancel ──
 
-// ── 1. End-to-End HTTP Route Test: Async PTY Output 400ms AFTER Last Client Input ──
-
-fn test_http_async_pty_400ms(w : World, base : String) -> Result[Unit, String] {
+fn test_terminal_duplex_async_and_cancel(w : World, base : String) -> Result[Unit, String] {
   let mut err_msg : Option[String] = None
   let _ = host_connects::with_connects(w, base + "/actor", "", fn(h : host_connects::ConnectsHandle) -> Unit {
     h.register_channel("sl-actor", connects_proto::ConnectKind::Slack, true, "xoxb-actor", "")
@@ -46,51 +32,65 @@ fn test_http_async_pty_400ms(w : World, base : String) -> Result[Unit, String] {
     let listener = tcp_listen(w, "127.0.0.1", 0)
     if listener < 0 { err_msg = Some("tcp_listen failed"); return }
     let port = tcp_local_port(w, listener)
-    let http_stop = host_runtime::CancelToken::new()
-    let http_ready : Channel[Bool] = Channel::new(1)
+
+    // (A) Read-only trusted TerminalViewer MUST be rejected immediately with 403
     scope(w, fn(s : Scope) -> Unit {
+      let ro_tok = host_runtime::CancelToken::new()
+      let h_ro = h.clone()
       spawn(s, fn() -> Unit {
-        let _ = host_connects::serve_connects_http(w, move h, listener, http_stop, http_ready, "/bin/sh", "x-viewer-role")
+        let srv_fd = tcp_accept(w, listener)
+        if srv_fd >= 0 {
+          let ro_viewer = host_connects::TerminalViewer::{ name: "bob", email: "bob@example.com", workspace: "ws-1", read_only: true }
+          let _ = (move h_ro).serve_terminal_duplex(w, srv_fd, ro_viewer, "/bin/sh", ro_tok, 2000)
+          tcp_close(w, srv_fd)
+        }
       })
-      if http_ready.recv() != Some(true) {
-        err_msg = Some("http server failed to start")
-        host_runtime::cancel(http_stop)
-        return
-      }
-      // (A) Read-only viewer MUST be rejected with 403
       let fd_ro = tcp_connect(w, "127.0.0.1", port)
-      if fd_ro < 0 { err_msg = Some("connect ro failed"); host_runtime::cancel(http_stop); return }
-      let ro_req = "POST /admin/api/terminals/new/view HTTP/1.1\r\nHost: 127.0.0.1:" + port.to_string() + "\r\nX-Viewer-Role: readonly\r\nContent-Length: 0\r\n\r\n"
-      let _ = tcp_write(w, fd_ro, ro_req)
+      if fd_ro < 0 { err_msg = Some("connect ro failed"); return }
       let ro_resp = tcp_read(w, fd_ro, 4096)
       tcp_close(w, fd_ro)
       if !ro_resp.contains("403") {
         err_msg = Some("expected 403 for read-only viewer, got: " + ro_resp)
-        host_runtime::cancel(http_stop)
-        return
       }
+    })
+    if err_msg.is_some() { tcp_close(w, listener); return }
 
-      // (B) Writable viewer sends `sleep 0.4; echo ASYNC_MARK\n` and then sends ZERO further
-      // bytes while keeping the request open, reading purely for 2 seconds -> MUST receive ASYNC_MARK!
+    // (B) Writable viewer sends `sleep 0.4; printf '%s%s\n' ASYNC _MARK\n` (echo does NOT contain
+    // contiguous `ASYNC_MARK`) and sends ZERO further bytes while reading for 2s -> MUST receive ASYNC_MARK!
+    scope(w, fn(s : Scope) -> Unit {
+      let rw_tok = host_runtime::CancelToken::new()
+      let h_rw = h.clone()
+      spawn(s, fn() -> Unit {
+        let srv_fd = tcp_accept(w, listener)
+        if srv_fd >= 0 {
+          let rw_viewer = host_connects::TerminalViewer::{ name: "alice", email: "alice@example.com", workspace: "ws-1", read_only: false }
+          let _ = (move h_rw).serve_terminal_duplex(w, srv_fd, rw_viewer, "/bin/sh", rw_tok, 3000)
+          tcp_close(w, srv_fd)
+        }
+      })
       let fd_rw = tcp_connect(w, "127.0.0.1", port)
-      if fd_rw < 0 { err_msg = Some("connect rw failed"); host_runtime::cancel(http_stop); return }
+      if fd_rw < 0 { err_msg = Some("connect rw failed"); host_runtime::cancel(rw_tok); return }
       let head = terminals_proto::TerminalHead::{
         terminal: terminals_proto::TerminalHeadInner::{
           cols: 80, rows: 24, control: Some(true), taken: Some(true), cwd: Some("/tmp"), chat: None,
         },
       }
-      let req_hdr = "POST /admin/api/terminals/new/view HTTP/1.1\r\nHost: 127.0.0.1:" + port.to_string() + "\r\nTransfer-Encoding: chunked\r\n\r\n"
-      let _ = tcp_write(w, fd_rw, req_hdr + hex_chunk(head.to_json() + "\n"))
+      let _ = tcp_write(w, fd_rw, head.to_json() + "\n")
       let _ = tcp_set_nonblock(w, fd_rw, true)
 
       let cli_tok = host_runtime::CancelToken::new()
       let cli_opened : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, cli_tok)
       let cli_reactor = match cli_opened {
         Ok(r) => r
-        Err(_) => { tcp_close(w, fd_rw); host_runtime::cancel(http_stop); return }
+        Err(_) => { tcp_close(w, fd_rw); host_runtime::cancel(rw_tok); return }
       }
-      let added = cli_reactor.add(w, fd_rw, 1, net::EV_READ)
-      if !added { err_msg = Some("cli_reactor.add failed"); cli_reactor.close(w); tcp_close(w, fd_rw); host_runtime::cancel(http_stop); return }
+      if !cli_reactor.add(w, fd_rw, 1, net::EV_READ) {
+        err_msg = Some("cli_reactor.add failed")
+        cli_reactor.close(w)
+        tcp_close(w, fd_rw)
+        host_runtime::cancel(rw_tok)
+        return
+      }
       let mut rx = ""
       let mut saw_200 = false
       let mut saw_80 = false
@@ -115,11 +115,11 @@ fn test_http_async_pty_400ms(w : World, base : String) -> Result[Unit, String] {
           }
         }
         if !saw_200 {
-          let sep = rx.index_of("\r\n\r\n")
-          if sep >= 0 {
-            let hdrs = rx.slice(0, sep)
-            rx = rx.slice(sep + 4, rx.length())
-            saw_200 = hdrs.contains("200")
+          let nl = rx.index_of("\n")
+          if nl >= 0 {
+            let line = rx.slice(0, nl)
+            rx = rx.slice(nl + 1, rx.length())
+            saw_200 = line.contains("\"status\":200")
           }
         }
         if saw_200 {
@@ -142,17 +142,45 @@ fn test_http_async_pty_400ms(w : World, base : String) -> Result[Unit, String] {
           sent_cmd = true
           let rsz = terminals_proto::TerminalSize::{ cols: 120, rows: 40 }
           let payload = host_connects::encode_terminal_frame(host_connects::TERM_KIND_RESIZE, rsz.to_json()) +
-          host_connects::encode_terminal_frame(host_connects::TERM_KIND_INPUT, "sleep 0.4; echo ASYNC_MARK\n")
-          let _ = tcp_write(w, fd_rw, hex_chunk(payload))
+          host_connects::encode_terminal_frame(host_connects::TERM_KIND_INPUT, "sleep 0.4; printf '%s%s\\n' ASYNC _MARK\n")
+          let _ = tcp_write(w, fd_rw, payload)
         }
       }
       cli_reactor.close(w)
       tcp_close(w, fd_rw)
-      host_runtime::cancel(http_stop)
+      host_runtime::cancel(rw_tok)
       if !saw_200 || !saw_80 || !saw_120 || !saw_async {
-        err_msg = Some("async PTY HTTP failed: 200=" + saw_200.to_string() + " s80=" + saw_80.to_string() + " s120=" + saw_120.to_string() + " async=" + saw_async.to_string())
+        err_msg = Some("async PTY duplex failed: 200=" + saw_200.to_string() + " s80=" + saw_80.to_string() + " s120=" + saw_120.to_string() + " async=" + saw_async.to_string())
       }
     })
+    if err_msg.is_some() { tcp_close(w, listener); return }
+
+    // (C) Idle client connects and sends ZERO bytes -> cancel() MUST exit serve_terminal_duplex immediately!
+    let idle_exited_ok = AtomicInt::new(0)
+    scope(w, fn(s : Scope) -> Unit {
+      let idle_tok = host_runtime::CancelToken::new()
+      let accepted : Channel[Bool] = Channel::new(1)
+      let h_idle = h.clone()
+      spawn(s, fn() -> Unit {
+        let srv_fd = tcp_accept(w, listener)
+        let _ = accepted.send(srv_fd >= 0)
+        if srv_fd >= 0 {
+          let rw_viewer = host_connects::TerminalViewer::{ name: "alice", email: "alice@example.com", workspace: "ws-1", read_only: false }
+          let res = (move h_idle).serve_terminal_duplex(w, srv_fd, rw_viewer, "/bin/sh", idle_tok, 10000)
+          if res.is_ok() { idle_exited_ok.store(1) }
+          tcp_close(w, srv_fd)
+        }
+      })
+      let fd_idle = tcp_connect(w, "127.0.0.1", port)
+      if fd_idle < 0 { err_msg = Some("connect idle failed"); host_runtime::cancel(idle_tok); return }
+      let _ = accepted.recv()
+      host_runtime::cancel(idle_tok)
+      tcp_close(w, fd_idle)
+    })
+    if idle_exited_ok.load() != 1 {
+      err_msg = Some("idle client did not exit cleanly on cancel")
+    }
+
     tcp_close(w, listener)
   })
   match err_msg { Some(m) => Err(m); None => Ok(()) }
@@ -300,7 +328,7 @@ fn run_interop_emit(w : World) -> Int {
   let built = match g.build_signed_post_events(
     "s_0123456789abcdef01234567",
     "lobby",
-    "post",
+    "msg.post",
     base_codec::json_obj([("text", base_codec::json_str("hello from pion\nline2"))]),
     1796140000000L,
     1L,
@@ -316,7 +344,7 @@ fn run_interop_emit(w : World) -> Int {
   0
 }
 
-fn run_interop_verify(w : World, group_json : String, comma_req_json : String) -> Int {
+fn run_interop_verify(w : World, group_json : String, comma_reqs : Array[String]) -> Int {
   let seed = crypto::sha256("interop-group-seed-v2".to_bytes())
   let g = host_connects::GroupChannel::new("dev-1", seed)
   let ev = match g.ingest_event_line(group_json) {
@@ -324,20 +352,40 @@ fn run_interop_verify(w : World, group_json : String, comma_req_json : String) -
     Err(e) => return fail(w, "group ingest failed: " + e)
   }
   let ev_id = host_connects::group_event_id(ev)
-  let req = match comma_proto::CommaToolRequest::from_json(comma_req_json) {
-    Ok(r) => r
-    Err(e) => return fail(w, "comma req parse failed: " + e)
-  }
-  let cm = host_connects::CommaChannel::new("c-1", "ws-interop", comma_proto::CommaToolsAccess::Read)
+  let cm = host_connects::CommaChannel::new("c-1", "ws-interop", comma_proto::CommaToolsAccess::Full)
+  let store : Map[String, String] = Map::new()
   let exec = host_connects::CommaToolExecutor::{
-    fs_read: fn(p : String) -> Result[String, String] { Ok("pion-read:" + p) },
-    fs_write: fn(_p : String, _c : String) -> Result[Int64, String] { Ok(0L) },
-    fs_list: fn(_p : String) -> Result[Array[String], String] { Ok([]) },
+    fs_read: fn(p : String, off : Int64, max_len : Int) -> Result[(Bytes, Int64, Bool), String] {
+      match store.get(p) {
+        Some(v) => {
+          let total = v.length().to_int64()
+          let start = if off < 0L { 0 } else if off > total { v.length() } else { off.to_int() }
+          let end = if start + max_len > v.length() { v.length() } else { start + max_len }
+          Ok((v.slice(start, end).to_bytes(), total, end >= v.length()))
+        }
+        None => Err("not found")
+      }
+    },
+    fs_write: fn(p : String, data : Bytes, append : Bool) -> Result[Int64, String] {
+      let prev = if append { store.get(p).unwrap_or("") } else { "" }
+      let next = prev + data.to_string()
+      store.set(p, next)
+      Ok(next.length().to_int64())
+    },
+    fs_list: fn(_p : String) -> Result[Array[String], String] { Ok(store.keys()) },
     exec_cmd: fn(_c : String) -> Result[String, String] { Ok("") },
   }
-  let resp = cm.handle_tool_request(req, exec)
   io_println(w, "VERIFIED_GROUP_ID=" + ev_id)
-  io_println(w, "COMMA_RESP=" + resp.to_json())
+  let mut idx = 0
+  for raw in comma_reqs {
+    let req = match comma_proto::CommaToolRequest::from_json(raw) {
+      Ok(r) => r
+      Err(e) => return fail(w, "comma req parse failed: " + e)
+    }
+    let resp = cm.handle_tool_request(req, exec)
+    io_println(w, "COMMA_RESP_" + idx.to_string() + "=" + resp.to_json())
+    idx = idx + 1
+  }
   0
 }
 
@@ -346,13 +394,15 @@ pub fn main(w : World) -> Int {
   if args.length() >= 2 && args[1] == "--interop-emit" {
     return run_interop_emit(w)
   }
-  if args.length() >= 4 && args[1] == "--interop-verify" {
-    return run_interop_verify(w, args[2], args[3])
+  if args.length() >= 3 && args[1] == "--interop-verify" {
+    let reqs : Array[String] = []
+    for i in 3..<args.length() { reqs.push(args[i]) }
+    return run_interop_verify(w, args[2], reqs)
   }
   let base = "/tmp/host_connects_int_" + getpid().to_string() + "_" + clock_monotonic_us().to_string()
   if !fs_mkdir_p(w, base) { return fail(w, "mkdir base") }
-  match test_http_async_pty_400ms(w, base) {
-    Ok(_) => io_println(w, "PASS: http_async_pty_400ms")
+  match test_terminal_duplex_async_and_cancel(w, base) {
+    Ok(_) => io_println(w, "PASS: terminal_duplex_async_and_cancel")
     Err(e) => return fail(w, e)
   }
   match test_farview_env_fv_state_dir(w, base) {

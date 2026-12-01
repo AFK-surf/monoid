@@ -177,8 +177,8 @@ pub struct ChannelRecord {
   pub mut reconnect_attempts : Int
   pub mut next_backoff_ms : Option[Int64]
   pub mut stop_callback_fired : Bool
-  pub mut group_dseq : Int64
-  pub mut group_prev : String
+  pub group_space_dseq : Map[String, Int64]
+  pub group_space_prev : Map[String, String]
 }
 
 pub fn ChannelRecord::new(
@@ -211,8 +211,8 @@ pub fn ChannelRecord::new(
     reconnect_attempts: 0,
     next_backoff_ms: None,
     stop_callback_fired: false,
-    group_dseq: 0L,
-    group_prev: "",
+    group_space_dseq: Map::new(),
+    group_space_prev: Map::new(),
   }
 }
 
@@ -496,29 +496,30 @@ fn build_feishu_outbound(
   }
 }
 
-// Aligned with station/src/group/surface.ts:792 & event.ts: signed GroupEvent (v=2, enc=0,
-// monotonic dseq, hlc=[ms,n], device=64-hex Ed25519 pubkey) sent to POST /events.
+// Aligned with station/src/group/surface.ts:582,791,888 & event.ts: signed GroupEvent
+// (v=2, enc=0, kind="msg.post", per-space monotonic dseq/prev, hlc=[ms,n], device=64-hex Ed25519 pubkey).
 fn build_group_outbound(
   ch : ChannelRecord,
   req : connects_proto::ConnectOutboundReq,
 ) -> Result[connects_proto::ConnectOutboundBuilt, String] {
   let kind = match req.action {
-    Post => "post"
-    Edit => "edit"
+    Post => "msg.post"
+    Edit => "msg.edit"
     CardEnded => "card_ended"
     Download => "download"
   }
   let seed = crypto::sha256(ch.bot_token.to_bytes())
-  ch.group_dseq = ch.group_dseq + 1L
-  let dseq = ch.group_dseq
+  let space = req.channel
+  let dseq = ch.group_space_dseq.get(space).unwrap_or(0L) + 1L
+  let prev = ch.group_space_prev.get(space).unwrap_or("")
   let unsigned = group_proto::GroupEventFrame::{
     v: 2,
-    space: req.channel,
+    space: space,
     author: ch.bot_user_id,
     device: "",
     dseq: dseq,
     hlc: [dseq * 1000L, 0L],
-    prev: ch.group_prev,
+    prev: prev,
     topic: req.thread_ts,
     kind: kind,
     enc: 0,
@@ -526,7 +527,8 @@ fn build_group_outbound(
     sig: None,
   }
   let signed = sign_group_event(seed, unsigned)?
-  ch.group_prev = group_event_id(signed)
+  ch.group_space_dseq.set(space, dseq)
+  ch.group_space_prev.set(space, group_event_id(signed))
   let body = "{\"events\":[" + signed.to_json() + "]}"
   Ok(connects_proto::ConnectOutboundBuilt::{
     method: "POST",
@@ -706,4 +708,50 @@ pub fn sign_group_event(seed : Bytes, frame : group_proto::GroupEventFrame) -> R
     body: unsigned.body,
     sig: Some(crypto::bytes_to_hex(sig_bytes)),
   })
+}
+
+fn hex_nibble(c : Int) -> Int {
+  if c >= 48 && c <= 57 { c - 48 }
+  else if c >= 97 && c <= 102 { c - 87 }
+  else if c >= 65 && c <= 70 { c - 55 }
+  else { -1 }
+}
+
+fn decode_hex_bytes(hex : String) -> Result[Bytes, String] {
+  if (hex.length() % 2) != 0 { return Err("invalid hex length") }
+  let n = hex.length() / 2
+  let p = ptr_alloc(if n > 0 { n.to_int64() } else { 1L })
+  for i in 0..<n {
+    let hi = hex_nibble(hex.code_unit_at(i * 2))
+    let lo = hex_nibble(hex.code_unit_at(i * 2 + 1))
+    if hi < 0 || lo < 0 {
+      ptr_free(p)
+      return Err("invalid hex character")
+    }
+    ptr_write_u8(p, i.to_int64(), (hi * 16) + lo)
+  }
+  let out = bytes_from_ptr(p, n)
+  ptr_free(p)
+  Ok(out)
+}
+
+// Verifies envelope invariants, Ed25519 signature against `device`, and returns computed event ID
+// (matching station/src/group/event.ts:136 `verified(event)` + `eventId(event)`).
+pub fn verify_group_event(frame : group_proto::GroupEventFrame) -> Result[String, String] {
+  if frame.v != 2 || frame.enc != 0 || frame.hlc.length() != 2 || frame.dseq < 1L {
+    return Err("invalid group event envelope")
+  }
+  let pk = decode_hex_bytes(frame.device)?
+  if pk.length() != 32 { return Err("invalid group event device pubkey length") }
+  let sig_hex = match frame.sig {
+    Some(s) if s != "" => s
+    _ => return Err("missing group event signature")
+  }
+  let sig = decode_hex_bytes(sig_hex)?
+  if sig.length() != 64 { return Err("invalid group event signature length") }
+  let text = group_signed_text(frame)
+  if !crypto::ed25519_verify(pk, text.to_bytes(), sig) {
+    return Err("invalid group event ed25519 signature")
+  }
+  Ok(crypto::sha256_hex(text.to_bytes()))
 }

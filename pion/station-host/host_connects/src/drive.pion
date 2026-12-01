@@ -343,30 +343,49 @@ fn last_dot_index(s : String) -> Int {
   idx
 }
 
+fn pick_free_name_bounded(
+  to_root : TrustedRoot,
+  base : String,
+  name : String,
+  is_dir : Bool,
+  reserved : Map[String, Bool],
+  max_n : Int,
+) -> Result[String, String] {
+  let dot = if is_dir { -1 } else { last_dot_index(name) }
+  let (stem, ext) = if dot > 0 { (name.slice(0, dot), name.slice(dot, name.length())) } else { (name, "") }
+  let mut n = 2
+  while n < max_n {
+    let cand = stem + " " + n.to_string() + ext
+    let cand_rel = join_rel(base, cand)
+    let cand_canon = canonical_of(to_root, cand_rel)
+    if reserved.get(cand_canon) != Some(true) {
+      match stat_rel(to_root.dirfd, cand_rel) {
+        Err(_) => return Ok(cand)
+        Ok(_) => ()
+      }
+    }
+    n = n + 1
+  }
+  let fallback = stem + " copy" + ext
+  let fb_rel = join_rel(base, fallback)
+  let fb_canon = canonical_of(to_root, fb_rel)
+  if reserved.get(fb_canon) != Some(true) {
+    match stat_rel(to_root.dirfd, fb_rel) {
+      Err(_) => return Ok(fallback)
+      Ok(_) => ()
+    }
+  }
+  Err("conflict: no free destination name available for " + name)
+}
+
 fn pick_free_name(
   to_root : TrustedRoot,
   base : String,
   name : String,
   is_dir : Bool,
   reserved : Map[String, Bool],
-) -> String {
-  let dot = if is_dir { -1 } else { last_dot_index(name) }
-  let (stem, ext) = if dot > 0 { (name.slice(0, dot), name.slice(dot, name.length())) } else { (name, "") }
-  let mut n = 2
-  while n < 1000 {
-    let cand = stem + " " + n.to_string() + ext
-    let cand_rel = join_rel(base, cand)
-    let cand_canon = canonical_of(to_root, cand_rel)
-    let taken_in_batch = reserved.get(cand_canon) == Some(true)
-    if !taken_in_batch {
-      match stat_rel(to_root.dirfd, cand_rel) {
-        Err(_) => return cand
-        Ok(_) => ()
-      }
-    }
-    n = n + 1
-  }
-  stem + " copy" + ext
+) -> Result[String, String] {
+  pick_free_name_bounded(to_root, base, name, is_dir, reserved, 1000)
 }
 
 pub struct DriveManager {
@@ -463,7 +482,7 @@ pub fn DriveManager::transfers_post_with_reader(
       match req.conflicts.get(name) {
         Some(Skip) => { skipped.set(name, true) }
         Some(Keep) => {
-          let free = pick_free_name(to_root, to_base, name, existing_is_dir, reserved)
+          let free = pick_free_name(to_root, to_base, name, existing_is_dir, reserved)?
           let free_canon = canonical_of(to_root, join_rel(to_base, free))
           if reserved.get(free_canon) == Some(true) {
             return Err("conflict: batch target collision for " + name)

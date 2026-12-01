@@ -21,12 +21,13 @@ and directory watching, Screens enumeration, and member PTY Terminals.
   permissions, reserves unique canonical target paths across the whole batch
   before any mutation, refuses implicit `replace`, and never releases source on
   premature EOF.
-- Farview launches pass the requested URL and `FV_STATE_DIR` / `FV_PROFILE_DIR`
-  / `FV_TAB_ID` env vars, waiting for `host.json` before reporting ready;
-  `sign_in` requires an injected `SignInCardSink` (no silent noop).
-- `serve_connects_http` / `ConnectsRoutes` wire `POST /admin/api/terminals/new/view`
-  to a real PTY duplex reactor with trusted `TerminalViewer` read-only enforcement
-  and independent async PTY stdout push.
+- Farview launches use `proc::SpawnOptions.env_set` + `host_runtime::with_child`
+  with `FV_STATE_DIR` / `FV_PROFILE_DIR` / `FV_TAB_ID` env vars, waiting for
+  `host.json` before reporting ready; `sign_in` requires an injected
+  `SignInCardSink` (no silent noop).
+- Interactive member PTY sessions are served via `serve_terminal_duplex` (taking
+  an already-authenticated `TerminalViewer` and duplex fd, entering a cancellable
+  `Reactor` before the first byte for async PTY stdout push and idle cancel).
 
 ## Checks
 

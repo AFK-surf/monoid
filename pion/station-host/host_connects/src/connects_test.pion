@@ -152,19 +152,61 @@ test "group signs Node-compatible events with monotonic dseq and comma enforces 
     Ok(v) => v
     Err(e) => { debug_assert(false, e); return }
   }
-  debug_assert(b1.url == "/events" && b1.body.contains("\"v\":2") && b1.body.contains("\"enc\":0") && b1.body.contains("\"dseq\":1"), "group dseq 1")
-  debug_assert(b2.body.contains("\"dseq\":2"), "group monotonic dseq 2")
+  let b_other_space = match build_outbound_request(g_ch, connects_proto::ConnectOutboundReq::{
+    connect_id: "grp-out",
+    kind: connects_proto::ConnectKind::Group,
+    action: connects_proto::ConnectActionKind::Post,
+    channel: "s_fedcba9876543210fedcba98",
+    thread_ts: "lobby",
+    message_ts: None,
+    text: Some("other space"),
+    card_end_reason: None,
+    file_id: None,
+    file_url: None,
+  }) {
+    Ok(v) => v
+    Err(e) => { debug_assert(false, e); return }
+  }
+  debug_assert(b1.url == "/events" && b1.body.contains("\"v\":2") && b1.body.contains("\"enc\":0") && b1.body.contains("\"kind\":\"msg.post\"") && b1.body.contains("\"dseq\":1"), "group msg.post dseq 1")
+  debug_assert(b2.body.contains("\"dseq\":2"), "group monotonic dseq 2 in space A")
+  debug_assert(b_other_space.body.contains("\"dseq\":1") && b_other_space.body.contains("\"prev\":\"\""), "group independent per-space dseq/prev")
+
+  // Inbound Group Ed25519 signature verification (valid accepted, tampered rejected)
+  let seed = crypto::sha256("grp-verify-seed".to_bytes())
+  let g_rx = GroupChannel::new("grp-rx", seed)
+  g_rx.member = "m_rx"
+  let _ = g_rx.build_signed_post_events("s_0123456789abcdef01234567", "lobby", "msg.post", base_codec::json_obj([("text", base_codec::json_str("ok"))]), 1000L, 0L)
+  let good_ev = g_rx.outbox[0]
+  debug_assert(g_rx.ingest_event_line(good_ev.to_json()).is_ok(), "valid ed25519 group event accepted")
+  let bad_sig_ev = group_proto::GroupEventFrame::{
+    v: good_ev.v, space: good_ev.space, author: good_ev.author, device: good_ev.device,
+    dseq: good_ev.dseq, hlc: good_ev.hlc, prev: good_ev.prev, topic: good_ev.topic,
+    kind: good_ev.kind, enc: good_ev.enc, body: good_ev.body,
+    sig: Some("00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"),
+  }
+  debug_assert(g_rx.ingest_event_line(bad_sig_ev.to_json()).is_err(), "tampered ed25519 signature rejected")
 
   // Comma {op, id, context: {workspace}, args} -> {ok: true, result} | {ok: false, error}
+  // Aligned with station/src/device/tools.ts:286,298,303 (content_base64, size, eof, append).
   let cm = CommaChannel::new("comma-1", "ws-prod", comma_proto::CommaToolsAccess::Full)
   let store : Map[String, String] = Map::new()
   let exec = CommaToolExecutor::{
-    fs_read: fn(p : String) -> Result[String, String] {
-      match store.get(p) { Some(v) => Ok(v); None => Err("not found") }
+    fs_read: fn(p : String, off : Int64, max_len : Int) -> Result[(Bytes, Int64, Bool), String] {
+      match store.get(p) {
+        Some(v) => {
+          let total = v.length().to_int64()
+          let start = if off < 0L { 0 } else if off > total { v.length() } else { off.to_int() }
+          let end = if start + max_len > v.length() { v.length() } else { start + max_len }
+          Ok((v.slice(start, end).to_bytes(), total, end >= v.length()))
+        }
+        None => Err("not found")
+      }
     },
-    fs_write: fn(p : String, c : String) -> Result[Int64, String] {
-      store.set(p, c)
-      Ok(c.length().to_int64())
+    fs_write: fn(p : String, data : Bytes, append : Bool) -> Result[Int64, String] {
+      let prev = if append { store.get(p).unwrap_or("") } else { "" }
+      let next = prev + data.to_string()
+      store.set(p, next)
+      Ok(next.length().to_int64())
     },
     fs_list: fn(_p : String) -> Result[Array[String], String] { Ok(store.keys()) },
     exec_cmd: fn(c : String) -> Result[String, String] { Ok("ran:" + c) },
@@ -177,20 +219,42 @@ test "group signs Node-compatible events with monotonic dseq and comma enforces 
   }, exec)
   debug_assert(!bad_ws.ok && bad_ws.to_json().contains("\"code\":\"forbidden\""), "wrong workspace refused")
 
-  let wr = cm.handle_tool_request(comma_proto::CommaToolRequest::{
+  let missing_b64 = cm.handle_tool_request(comma_proto::CommaToolRequest::{
+    op: "fs.write",
+    id: Some("w-missing"),
+    context: comma_proto::CommaToolContext::{ workspace: Some("ws-prod"), user_id: None, user_email: None, agent: None, conversation: None },
+    args: base_codec::json_obj([("path", base_codec::json_str("notes.txt"))]),
+  }, exec)
+  debug_assert(!missing_b64.ok && missing_b64.to_json().contains("\"code\":\"invalid_request\""), "missing content_base64 refused")
+
+  let wr1 = cm.handle_tool_request(comma_proto::CommaToolRequest::{
     op: "fs.write",
     id: Some("w1"),
     context: comma_proto::CommaToolContext::{ workspace: Some("ws-prod"), user_id: None, user_email: None, agent: None, conversation: None },
-    args: base_codec::json_obj([("path", base_codec::json_str("notes.txt")), ("content", base_codec::json_str("real-data"))]),
+    args: base_codec::json_obj([
+      ("path", base_codec::json_str("notes.txt")),
+      ("content_base64", base_codec::json_str(base64::encode("real-".to_bytes()))),
+    ]),
   }, exec)
-  debug_assert(wr.ok && wr.result.is_some() && wr.error.is_none(), "comma fs.write result")
+  let wr2 = cm.handle_tool_request(comma_proto::CommaToolRequest::{
+    op: "fs.write",
+    id: Some("w2"),
+    context: comma_proto::CommaToolContext::{ workspace: Some("ws-prod"), user_id: None, user_email: None, agent: None, conversation: None },
+    args: base_codec::json_obj([
+      ("path", base_codec::json_str("notes.txt")),
+      ("content_base64", base_codec::json_str(base64::encode("data".to_bytes()))),
+      ("append", base_codec::json_bool(true)),
+    ]),
+  }, exec)
+  debug_assert(wr1.ok && wr2.ok && wr2.to_json().contains("\"size\":9"), "comma fs.write append size")
   let rd = cm.handle_tool_request(comma_proto::CommaToolRequest::{
     op: "fs.read",
     id: Some("r1"),
     context: comma_proto::CommaToolContext::{ workspace: Some("ws-prod"), user_id: None, user_email: None, agent: None, conversation: None },
     args: base_codec::json_obj([("path", base_codec::json_str("notes.txt"))]),
   }, exec)
-  debug_assert(rd.ok && rd.to_json().contains("real-data"), "comma fs.read real data")
+  let rd_json = rd.to_json()
+  debug_assert(rd.ok && rd_json.contains(base64::encode("real-data".to_bytes())) && rd_json.contains("\"size\":9") && rd_json.contains("\"eof\":true"), "comma fs.read content_base64/size/eof")
 }
 
 // ── 4. Browser / sign_in refuses unconfigured sink & invokes real callbacks when injected ──
@@ -301,6 +365,25 @@ test "drive reserves batch target names uniquely and prevents overwrite/double-r
     Err(_) => ""
   }
   debug_assert(p1 == "AAA" && p2 == "BBB", "both moved files preserved at distinct target names")
+
+  // (C) Keep candidate exhaustion must return conflict error and NEVER overwrite existing `a copy.txt`!
+  debug_assert(drive_part(roots, rw, drive_io_proto::DrivePartRequest::{
+    root: "dst", path: "a copy.txt", offset: 0L, length: None,
+    data_base64: Some(base64::encode("KEEP_EXISTING".to_bytes())), create: Some(true), truncate: Some(true),
+  }).is_ok(), "seed dst/a copy.txt")
+  let to_root = match roots.resolve("dst", "", rw, true, false) {
+    Ok(r) => r
+    Err(e) => { debug_assert(false, e); return }
+  }
+  let res_exhausted = pick_free_name_bounded(to_root, "", "a.txt", false, Map::new(), 3)
+  debug_assert(res_exhausted.is_err(), "exhausted keep candidates must fail with conflict")
+  let still_existing = match drive_part(roots, rw, drive_io_proto::DrivePartRequest::{
+    root: "dst", path: "a copy.txt", offset: 0L, length: Some(32), data_base64: None, create: None, truncate: None,
+  }) {
+    Ok(v) => match base64::decode(v.data_base64.unwrap_or("")) { Ok(b) => b.to_string(); Err(_) => "" }
+    Err(_) => ""
+  }
+  debug_assert(still_existing == "KEEP_EXISTING", "existing fallback file untouched")
   roots.close_all()
 }
 

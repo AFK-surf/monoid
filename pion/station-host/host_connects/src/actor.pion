@@ -33,33 +33,35 @@ pub struct ConnectsHandle {
   box : host_runtime::Mailbox[ConnectsCmd]
   pub stop : host_runtime::CancelToken
   pub data_dir : String
+  next_term_id : AtomicInt
+}
+
+pub fn ConnectsHandle::clone(self : ConnectsHandle) -> ConnectsHandle {
+  ConnectsHandle::{ box: self.box, stop: self.stop, data_dir: self.data_dir, next_term_id: self.next_term_id }
 }
 
 pub struct ConnectsRoutes {
   pub handle : ConnectsHandle
   pub viewer_of : (host_http::Request) -> TerminalViewer
-  pub pty_cmd : String
 }
 
 pub fn ConnectsRoutes::new(
   handle : ConnectsHandle,
   viewer_of : (host_http::Request) -> TerminalViewer,
 ) -> ConnectsRoutes {
-  ConnectsRoutes::{ handle: handle, viewer_of: viewer_of, pty_cmd: "/bin/sh" }
+  ConnectsRoutes::{ handle: handle, viewer_of: viewer_of }
 }
 
 fn caller_for_viewer(v : TerminalViewer) -> DriveCaller {
   if v.read_only { DriveCaller::read_only() } else { DriveCaller::member_rw() }
 }
 
-// Mounts all Connects / Screens / Terminals / Drive (trusted roots + full DriveCaller) /
-// sign_in routes onto `host_http::Routes`. For true async PTY stdout push without
-// inbound request traffic, also expose `ConnectsRoutes::serve_http` (`http_server.pion`).
+// Mounts Connects / Screens / Terminals list / Drive (trusted roots + full DriveCaller) /
+// sign_in routes onto `host_http::Routes`. Interactive PTY duplex streaming (`POST /admin/api/terminals/new/view`)
+// is served via `ConnectsHandle::serve_terminal_duplex` once `host_http` provides authenticated duplex handoff.
 pub fn ConnectsRoutes::register(self : ConnectsRoutes, routes : host_http::Routes) -> Unit {
   let h = self.handle
   let viewer_of = self.viewer_of
-  let pty_cmd = self.pty_cmd
-  let next_term_id = AtomicInt::new(1)
   routes.get("/admin/api/connects", host_http::Route::Handle(fn(_req : host_http::Request) -> host_http::Handler {
     host_http::Handler::Respond(host_http::Reply::{ status: 200, body: h.overviews_json() })
   }))
@@ -128,77 +130,33 @@ pub fn ConnectsRoutes::register(self : ConnectsRoutes, routes : host_http::Route
       }
     })
   }))
-  routes.add("POST", "/admin/api/terminals/new/view", host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
-    let viewer = viewer_of(req)
-    if viewer.read_only {
-      return host_http::Handler::Respond(host_http::Reply::{
-        status: 403,
-        body: "{\"error\":\"a read-only member does not open a terminal\"}",
-      })
-    }
-    let mut buf = ""
-    let mut live : Option[LivePtySession] = None
-    host_http::Handler::Stream(host_http::BodyStream::{
-      status: 200,
-      chunk: fn(data : Bytes) -> String {
-        buf = buf + data.to_string()
-        let out = StringBuilder()
-        if live.is_none() {
-          let nl = buf.index_of("\n")
-          if nl >= 0 {
-            let line = buf.slice(0, nl).trim()
-            buf = buf.slice(nl + 1, buf.length())
-            match terminals_proto::TerminalHead::from_json(line) {
-              Ok(head) => {
-                let seq = next_term_id.fetch_add(1)
-                let id = "term-" + seq.to_string()
-                match LivePtySession::open(id, viewer, head, pty_cmd) {
-                  Ok(sess) => {
-                    h.register_terminal_record(sess.id, viewer.name, sess.cwd, sess.cols, sess.rows)
-                    out.write_string(sess.state_frame(None))
-                    live = Some(sess)
-                  }
-                  Err(_) => return ""
-                }
-              }
-              Err(_) => return ""
-            }
-          }
-        }
-        match live {
-          Some(sess) => {
-            while true {
-              match decode_terminal_frame(buf) {
-                Ok(Some((kind, payload, rest))) => {
-                  buf = rest
-                  out.write_string(sess.feed_frame(kind, payload))
-                }
-                _ => break
-              }
-            }
-            out.write_string(sess.drain_out())
-          }
-          None => ()
-        }
-        out.to_string()
-      },
-      finish: fn() -> String {
-        match live {
-          Some(sess) => sess.drain_out()
-          None => ""
-        }
-      },
-      close: fn() -> Unit {
-        match live {
-          Some(sess) => {
-            h.close_terminal_record(sess.id)
-            sess.close()
-          }
-          None => ()
-        }
-      },
-    })
-  }))
+}
+
+pub fn ConnectsHandle::serve_terminal_duplex(
+  self : ConnectsHandle,
+  w : World,
+  client_fd : Int,
+  viewer : TerminalViewer,
+  pty_cmd : String,
+  token : host_runtime::CancelToken,
+  idle_timeout_ms : Int,
+) -> Result[Unit, String] {
+  let term_id = "term-" + self.next_term_id.fetch_add(1).to_string()
+  serve_terminal_duplex(
+    w,
+    client_fd,
+    viewer,
+    pty_cmd,
+    term_id,
+    token,
+    idle_timeout_ms,
+    fn(id : String, cwd : String, cols : Int, rows : Int) -> Unit {
+      self.register_terminal_record(id, viewer.name, cwd, cols, rows)
+    },
+    fn(id : String) -> Unit {
+      self.close_terminal_record(id)
+    },
+  )
 }
 
 pub fn ConnectsHandle::overviews_json(self : ConnectsHandle) -> String {
@@ -550,7 +508,7 @@ pub fn with_connects_with_sink(
     })
     if ready.recv() == Some(true) {
       started.store(1)
-      run(ConnectsHandle::{ box: box, stop: stop, data_dir: data_dir })
+      run(ConnectsHandle::{ box: box, stop: stop, data_dir: data_dir, next_term_id: AtomicInt::new(1) })
     }
     host_runtime::cancel(stop)
   })

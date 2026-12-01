@@ -1,3 +1,4 @@
+import "base64"
 import "base_codec"
 import "comma_proto"
 import "connects_proto"
@@ -11,8 +12,8 @@ pub struct GroupChannel {
   pub mut member : String
   pub mut owner : Bool
   pub mut joined : Bool
-  pub mut next_dseq : Int64
-  pub mut prev_id : String
+  pub space_dseq : Map[String, Int64]
+  pub space_prev : Map[String, String]
   pub inbox : Array[group_proto::GroupEventFrame]
   pub outbox : Array[group_proto::GroupEventFrame]
 }
@@ -24,8 +25,8 @@ pub fn GroupChannel::new(connect_id : String, device_seed : Bytes) -> GroupChann
     member: "",
     owner: false,
     joined: false,
-    next_dseq: 1L,
-    prev_id: "",
+    space_dseq: Map::new(),
+    space_prev: Map::new(),
     inbox: [],
     outbox: [],
   }
@@ -49,10 +50,41 @@ pub fn GroupChannel::apply_hello_response(self : GroupChannel, line : String) ->
   Ok(())
 }
 
+// Verifies both event ID (when stamped `{id, event}`) and Ed25519 signature against `device`
+// (matching station/src/group/event.ts:136 `stampedOf` / `verified`).
 pub fn GroupChannel::ingest_event_line(self : GroupChannel, line : String) -> Result[group_proto::GroupEventFrame, String] {
-  let ev = group_proto::GroupEventFrame::from_json(line.trim())?
-  if ev.v != 2 || ev.enc != 0 || ev.hlc.length() != 2 || ev.dseq < 1L {
-    return Err("invalid group event envelope")
+  let trimmed = line.trim()
+  let parsed = match base_codec::json_parse(trimmed) {
+    Ok(j) => j
+    Err(e) => return Err(e)
+  }
+  let (claimed_id, ev) : (Option[String], group_proto::GroupEventFrame) = match parsed {
+    Obj(fields) => {
+      let mut has_event = false
+      let mut cid : Option[String] = None
+      let mut ev_json : Option[base_codec::Json] = None
+      for kv in fields {
+        if kv.0 == "id" {
+          match kv.1 { Str(s) => { cid = Some(s) }; _ => () }
+        } else if kv.0 == "event" {
+          has_event = true
+          ev_json = Some(kv.1)
+        }
+      }
+      if has_event {
+        let ej = match ev_json { Some(j) => j; None => return Err("missing event") }
+        let frame = group_proto::GroupEventFrame::from_json(base_codec::json_stringify(ej))?
+        (cid, frame)
+      } else {
+        (None, group_proto::GroupEventFrame::from_json(trimmed)?)
+      }
+    }
+    _ => return Err("expected group event json object")
+  }
+  let computed_id = verify_group_event(ev)?
+  match claimed_id {
+    Some(id) if id != computed_id => return Err("group event id mismatch")
+    _ => ()
   }
   self.inbox.push(ev)
   Ok(ev)
@@ -67,8 +99,8 @@ pub fn GroupChannel::build_signed_post_events(
   hlc_ms : Int64,
   hlc_n : Int64,
 ) -> Result[connects_proto::ConnectOutboundBuilt, String] {
-  let dseq = self.next_dseq
-  self.next_dseq = dseq + 1L
+  let dseq = self.space_dseq.get(space).unwrap_or(0L) + 1L
+  let prev = self.space_prev.get(space).unwrap_or("")
   let ev = sign_group_event(self.device_seed, group_proto::GroupEventFrame::{
     v: 2,
     space: space,
@@ -76,14 +108,15 @@ pub fn GroupChannel::build_signed_post_events(
     device: "",
     dseq: dseq,
     hlc: [hlc_ms, hlc_n],
-    prev: self.prev_id,
+    prev: prev,
     topic: topic,
     kind: kind,
     enc: 0,
     body: body,
     sig: None,
   })?
-  self.prev_id = group_event_id(ev)
+  self.space_dseq.set(space, dseq)
+  self.space_prev.set(space, group_event_id(ev))
   self.outbox.push(ev)
   Ok(connects_proto::ConnectOutboundBuilt::{
     method: "POST",
@@ -94,11 +127,11 @@ pub fn GroupChannel::build_signed_post_events(
   })
 }
 
-// ── Comma WS Channel (station/src/comma/surface.ts + station/src/mesh/tools.ts:46-53) ──
+// ── Comma WS Channel (station/src/comma/surface.ts + station/src/device/tools.ts:286,298,303) ──
 
 pub struct CommaToolExecutor {
-  pub fs_read : (String) -> Result[String, String]
-  pub fs_write : (String, String) -> Result[Int64, String]
+  pub fs_read : (String, Int64, Int) -> Result[(Bytes, Int64, Bool), String]
+  pub fs_write : (String, Bytes, Bool) -> Result[Int64, String]
   pub fs_list : (String) -> Result[Array[String], String]
   pub exec_cmd : (String) -> Result[String, String]
 }
@@ -197,7 +230,41 @@ fn json_str_field(obj : base_codec::Json, key : String) -> Option[String] {
   }
 }
 
-// Matches station/src/mesh/tools.ts:46-53:
+fn json_bool_field(obj : base_codec::Json, key : String) -> Option[Bool] {
+  match obj {
+    Obj(fields) => {
+      for kv in fields {
+        if kv.0 == key {
+          return match kv.1 {
+            Bool(b) => Some(b)
+            _ => None
+          }
+        }
+      }
+      None
+    }
+    _ => None
+  }
+}
+
+fn json_int64_field(obj : base_codec::Json, key : String) -> Option[Int64] {
+  match obj {
+    Obj(fields) => {
+      for kv in fields {
+        if kv.0 == key {
+          return match kv.1 {
+            Num(v, _) => Some(v.to_int64())
+            _ => None
+          }
+        }
+      }
+      None
+    }
+    _ => None
+  }
+}
+
+// Matches station/src/mesh/tools.ts:46-53 & station/src/device/tools.ts:286,298,303:
 // Request: {op, id?, context: {workspace, ...}, args: {...}}
 // Response: {ok: true, result} | {ok: false, error: {code, message}}
 pub fn CommaChannel::handle_tool_request(
@@ -230,8 +297,15 @@ pub fn CommaChannel::handle_tool_request(
       Some(p) if p != "" => p
       _ => return comma_tool_err("invalid_request", "path is required")
     }
-    return match (exec.fs_read)(path) {
-      Ok(text) => comma_tool_ok(base_codec::json_obj([("content", base_codec::json_str(text))]))
+    let offset = json_int64_field(req.args, "offset").unwrap_or(0L)
+    let raw_len = json_int64_field(req.args, "length").unwrap_or(65536L).to_int()
+    let length = if raw_len <= 0 || raw_len > 65536 { 65536 } else { raw_len }
+    return match (exec.fs_read)(path, offset, length) {
+      Ok((chunk, size, eof)) => comma_tool_ok(base_codec::json_obj([
+        ("content_base64", base_codec::json_str(base64::encode(chunk))),
+        ("size", base_codec::json_int64(size)),
+        ("eof", base_codec::json_bool(eof)),
+      ]))
       Err(e) => comma_tool_err("failed", e)
     }
   }
@@ -240,9 +314,17 @@ pub fn CommaChannel::handle_tool_request(
       Some(p) if p != "" => p
       _ => return comma_tool_err("invalid_request", "path is required")
     }
-    let content = json_str_field(req.args, "content").unwrap_or("")
-    return match (exec.fs_write)(path, content) {
-      Ok(sz) => comma_tool_ok(base_codec::json_obj([("bytes", base_codec::json_int64(sz))]))
+    let b64 = match json_str_field(req.args, "content_base64") {
+      Some(s) => s
+      None => return comma_tool_err("invalid_request", "content_base64 is required")
+    }
+    let bytes = match base64::decode(b64) {
+      Ok(b) => b
+      Err(_) => return comma_tool_err("invalid_request", "content_base64 is not valid base64")
+    }
+    let append = json_bool_field(req.args, "append").unwrap_or(false)
+    return match (exec.fs_write)(path, bytes, append) {
+      Ok(sz) => comma_tool_ok(base_codec::json_obj([("size", base_codec::json_int64(sz))]))
       Err(e) => comma_tool_err("failed", e)
     }
   }

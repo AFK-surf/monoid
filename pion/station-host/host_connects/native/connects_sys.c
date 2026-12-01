@@ -462,32 +462,3 @@ void hc_sleep_ms(int ms) {
   ts.tv_nsec = (long)(ms % 1000) * 1000000L;
   nanosleep(&ts, NULL);
 }
-
-// Spawns Farview child in its own process group with real FV_STATE_DIR / FV_PROFILE_DIR / FV_TAB_ID env vars.
-int hc_spawn_farview(const char *bin, const char *url, const char *state_dir, const char *profile_dir, const char *tab_id) {
-  if (!bin || bin[0] == '\0' || !state_dir || state_dir[0] == '\0') return -EINVAL;
-  pid_t pid = fork();
-  if (pid < 0) return -errno;
-  if (pid == 0) {
-    setsid();
-    int devnull = open("/dev/null", O_RDWR);
-    if (devnull >= 0) {
-      dup2(devnull, 0);
-      dup2(devnull, 1);
-      dup2(devnull, 2);
-      if (devnull > 2) close(devnull);
-    }
-    if (chdir(state_dir) != 0) _exit(126);
-    setenv("FV_STATE_DIR", state_dir, 1);
-    if (profile_dir && profile_dir[0] != '\0') setenv("FV_PROFILE_DIR", profile_dir, 1);
-    if (tab_id && tab_id[0] != '\0') setenv("FV_TAB_ID", tab_id, 1);
-    setenv("FV_NEW_TABS", "1", 1);
-    setenv("FV_AGENT_PORT", "0", 1);
-    setenv("FV_FRAME_PORT", "0", 1);
-    setenv("FV_BIND", "127.0.0.1", 1);
-    const char *u = (url && url[0] != '\0') ? url : "about:blank";
-    execlp(bin, bin, "--tab", "0", u, (char *)NULL);
-    _exit(127);
-  }
-  return (int)pid;
-}

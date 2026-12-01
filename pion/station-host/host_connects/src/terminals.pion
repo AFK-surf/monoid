@@ -200,91 +200,35 @@ pub fn LivePtySession::state_frame(self : LivePtySession, ended : Option[Int]) -
   encode_terminal_frame(TERM_KIND_STATE, st.to_json())
 }
 
-pub fn LivePtySession::feed_frame(self : LivePtySession, kind : Int, payload : String) -> String {
-  if self.closed { return "" }
-  let out = StringBuilder()
-  if kind == TERM_KIND_INPUT && self.types && payload.length() > 0 {
-    let _ = hc_fd_write_nb(self.pty_fd, payload.as_cstr(), payload.length())
-    let mut tries = 0
-    let mut idle_after_data = 0
-    let mut got_any = false
-    while tries < 20 {
-      let chunk = self.drain_out()
-      if chunk != "" {
-        out.write_string(chunk)
-        got_any = true
-        idle_after_data = 0
-      } else if got_any {
-        idle_after_data = idle_after_data + 1
-        if idle_after_data >= 3 { break }
-      }
-      hc_sleep_ms(10)
-      tries = tries + 1
-    }
-  } else if kind == TERM_KIND_RESIZE && self.types {
-    match terminals_proto::TerminalSize::from_json(payload) {
-      Ok(sz) if valid_terminal_size(sz.cols, sz.rows) => {
-        self.cols = sz.cols
-        self.rows = sz.rows
-        let _ = hc_pty_resize(self.pty_fd, sz.cols, sz.rows)
-        out.write_string(self.state_frame(None))
-      }
-      _ => ()
-    }
-  }
-  out.write_string(self.drain_out())
-  out.to_string()
-}
-
-pub fn LivePtySession::drain_out(self : LivePtySession) -> String {
-  if self.closed { return "" }
-  let out = StringBuilder()
-  let rlen_p = ptr_alloc(4L)
-  let mut loops = 0
-  while loops < 8 {
-    loops = loops + 1
-    let p = hc_fd_read_nb(self.pty_fd, 16384, rlen_p)
-    let n = ptr_read_i32(rlen_p, 0L)
-    if !ptr_is_null(p) {
-      if n > 0 {
-        out.write_string(encode_terminal_frame(TERM_KIND_OUT, bytes_from_ptr(p, n).to_string()))
-      }
-      ptr_free(p)
-      if n <= 0 { break }
-    } else {
-      break
-    }
-  }
-  ptr_free(rlen_p)
-  out.to_string()
-}
-
-pub fn LivePtySession::close(self : LivePtySession) -> Unit {
-  if self.closed { return }
-  self.closed = true
-  let _ = hc_pty_kill_reap(self.pid)
-  let _ = hc_fs_close_root(self.pty_fd)
-}
-
 // ── Full Duplex Reactor Stream Handler (host_runtime::Stream + CancelToken) ──
+// Receives an already-authenticated `TerminalViewer` and accepted duplex `client_fd`
+// from the host authentication / HTTP handoff layer (never parses HTTP headers here).
+// Enters the cancellable `Reactor` before reading the first byte so an idle client
+// exits immediately on `cancel(token)` without hanging `scope`.
 
 enum TermSide {
   Client
   Pty
 }
 
-pub fn serve_terminal_view_stream(
+pub fn serve_terminal_duplex(
   w : World,
-  mgr : TerminalsManager,
   client_fd : Int,
-  token : host_runtime::CancelToken,
-  cmd : String,
   viewer : TerminalViewer,
+  pty_cmd : String,
+  term_id : String,
+  token : host_runtime::CancelToken,
   idle_timeout_ms : Int,
+  on_open : (String, String, Int, Int) -> Unit,
+  on_close : (String) -> Unit,
 ) -> Result[Unit, String] {
-  if viewer.read_only { return Err("a read-only member does not open a terminal") }
   if !tcp_set_nonblock(w, client_fd, true) { return Err("cannot set client stream nonblocking") }
   let client = host_runtime::Stream::new(client_fd)
+  if viewer.read_only {
+    let _ = client.enqueue("{\"status\":403,\"error\":\"a read-only member does not open a terminal\"}\n")
+    let _ = client.drain(w)
+    return Err("a read-only member does not open a terminal")
+  }
   let opened : Result[host_runtime::Reactor[TermSide], String] = host_runtime::Reactor::open(w, token)
   let reactor = opened?
   if !reactor.add(w, client.fd, TermSide::Client, net::EV_READ) {
@@ -300,9 +244,10 @@ pub fn serve_terminal_view_stream(
       Err(e) => { reactor.close(w); return Err(e) }
     }
     let mut abort_err : Option[String] = None
+    let mut cancelled_now = false
     for ev in batch {
       match ev {
-        Cancelled => { abort_err = Some("cancelled before head") }
+        Cancelled => { cancelled_now = true }
         Timeout => { abort_err = Some("timeout waiting for terminal head") }
         Source(Client, _) => {
           let sb = StringBuilder()
@@ -325,6 +270,10 @@ pub fn serve_terminal_view_stream(
         _ => ()
       }
     }
+    if cancelled_now {
+      reactor.close(w)
+      return Ok(())
+    }
     match abort_err {
       Some(msg) => {
         reactor.close(w)
@@ -335,45 +284,40 @@ pub fn serve_terminal_view_stream(
   }
   let head = match head_parsed {
     Some(h) => h
-    None => { reactor.close(w); return Err("cancelled before head") }
+    None => { reactor.close(w); return Ok(()) }
   }
-  let cols = head.terminal.cols
-  let rows = head.terminal.rows
+  let mut cols = head.terminal.cols
+  let mut rows = head.terminal.rows
   if !valid_terminal_size(cols, rows) {
     reactor.close(w)
     return Err("invalid terminal size")
   }
   let types = head.terminal.control.unwrap_or(true) && !viewer.read_only
   let cwd = head.terminal.cwd.unwrap_or("/tmp")
-  let id = match mgr.alloc_id() {
-    Ok(v) => v
-    Err(e) => { reactor.close(w); return Err(e) }
-  }
   let pid_p = ptr_alloc(4L)
-  let pty_fd = hc_pty_spawn(cmd.as_cstr(), cwd.as_cstr(), cols, rows, pid_p)
+  let pty_fd = hc_pty_spawn(pty_cmd.as_cstr(), cwd.as_cstr(), cols, rows, pid_p)
   let pid = ptr_read_i32(pid_p, 0L)
   ptr_free(pid_p)
   if pty_fd < 0 {
     reactor.close(w)
     return Err("cannot spawn PTY (errno=" + (-pty_fd).to_string() + ")")
   }
-  let rec = TerminalRecord::{ id: id, by: viewer.name, cwd: cwd, cols: cols, rows: rows, active: true }
-  mgr.records.set(id, rec)
+  on_open(term_id, cwd, cols, rows)
   let pty = host_runtime::Stream::new(pty_fd)
   if !reactor.add(w, pty.fd, TermSide::Pty, net::EV_READ) {
     let _ = hc_pty_kill_reap(pid)
-    tcp_close(w, pty_fd)
-    rec.active = false
+    let _ = hc_fs_close_root(pty_fd)
+    on_close(term_id)
     reactor.close(w)
     return Err("cannot watch PTY fd")
   }
   let resp_head = "{\"status\":200,\"headers\":{\"content-type\":\"" + TERMINAL_CONTENT_TYPE + "\"}}\n"
   let init_state = terminals_proto::TerminalStateMsg::{
-    id: id,
+    id: term_id,
     types: types,
-    cols: rec.cols,
-    rows: rec.rows,
-    cwd: rec.cwd,
+    cols: cols,
+    rows: rows,
+    cwd: cwd,
     inband: true,
     ended: None,
   }
@@ -384,6 +328,7 @@ pub fn serve_terminal_view_stream(
   let mut in_buf = carry
   let mut pty_tx = ""
   let mut running = true
+  let mut pty_reaped = false
   let code_p = ptr_alloc(4L)
   let rlen_p = ptr_alloc(4L)
   while running && !host_runtime::cancelled(token) {
@@ -396,15 +341,15 @@ pub fn serve_terminal_view_stream(
           } else if kind == TERM_KIND_RESIZE && types {
             match terminals_proto::TerminalSize::from_json(payload) {
               Ok(sz) if valid_terminal_size(sz.cols, sz.rows) => {
-                rec.cols = sz.cols
-                rec.rows = sz.rows
+                cols = sz.cols
+                rows = sz.rows
                 let _ = hc_pty_resize(pty.fd, sz.cols, sz.rows)
                 let st = terminals_proto::TerminalStateMsg::{
-                  id: id,
+                  id: term_id,
                   types: types,
-                  cols: rec.cols,
-                  rows: rec.rows,
-                  cwd: rec.cwd,
+                  cols: cols,
+                  rows: rows,
+                  cwd: cwd,
                   inband: true,
                   ended: None,
                 }
@@ -426,7 +371,7 @@ pub fn serve_terminal_view_stream(
     }
     let _ = reactor.interest(w, client.fd, true, client.pending() > 0)
     let _ = reactor.interest(w, pty.fd, true, pty_tx.length() > 0)
-    let batch = match reactor.wait(w, 250) {
+    let batch = match reactor.wait(w, 200) {
       Ok(xs) => xs
       Err(_) => break
     }
@@ -434,14 +379,15 @@ pub fn serve_terminal_view_stream(
       match ev {
         Cancelled => { running = false }
         Timeout => {
-          if hc_pty_poll_exit(pid, code_p) == 1 {
+          if !pty_reaped && hc_pty_poll_exit(pid, code_p) == 1 {
+            pty_reaped = true
             let exit_code = ptr_read_i32(code_p, 0L)
             let st = terminals_proto::TerminalStateMsg::{
-              id: id,
+              id: term_id,
               types: types,
-              cols: rec.cols,
-              rows: rec.rows,
-              cwd: rec.cwd,
+              cols: cols,
+              rows: rows,
+              cwd: cwd,
               inband: true,
               ended: Some(exit_code),
             }
@@ -489,9 +435,11 @@ pub fn serve_terminal_view_stream(
   }
   ptr_free(rlen_p)
   ptr_free(code_p)
-  let _ = hc_pty_kill_reap(pid)
-  tcp_close(w, pty_fd)
-  rec.active = false
+  if !pty_reaped {
+    let _ = hc_pty_kill_reap(pid)
+  }
+  let _ = hc_fs_close_root(pty_fd)
+  on_close(term_id)
   reactor.close(w)
   Ok(())
 }

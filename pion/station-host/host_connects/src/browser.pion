@@ -5,7 +5,6 @@ import "proc"
 import "signin_proto"
 
 extern "C" fn hc_sleep_ms(ms : Int) -> Unit
-extern "C" fn hc_spawn_farview(bin : Ptr, url : Ptr, state_dir : Ptr, profile_dir : Ptr, tab_id : Ptr) -> Int
 
 pub let BROWSER_TOOL_NAME : String = "browser"
 pub let SIGN_IN_TOOL_NAME : String = "sign_in"
@@ -113,35 +112,46 @@ fn spawn_farview_worker(
   }
   let host_json_path = tab_dir + "/host.json"
   let _ = fs_remove(w, host_json_path)
-  let pid = hc_spawn_farview(bin.as_cstr(), url.as_cstr(), tab_dir.as_cstr(), profile_dir.as_cstr(), tab_id.as_cstr())
-  if pid <= 0 { return Err("cannot spawn farview child") }
   spawn(s, fn() -> Unit {
-    let opened : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, tok)
-    let code_p = ptr_alloc(4L)
-    match opened {
-      Ok(reactor) => {
-        while !host_runtime::cancelled(tok) {
-          if hc_pty_poll_exit(pid, code_p) == 1 { break }
-          match reactor.wait(w, 100) {
-            Ok(events) => {
-              let mut stop_now = false
-              for ev in events {
-                match ev {
-                  Cancelled => { stop_now = true }
-                  _ => ()
-                }
-              }
-              if stop_now { break }
+    let env : Map[String, String] = Map::new()
+    env.set("FV_STATE_DIR", tab_dir)
+    env.set("FV_PROFILE_DIR", profile_dir)
+    env.set("FV_TAB_ID", tab_id)
+    env.set("FV_NEW_TABS", "1")
+    env.set("FV_AGENT_PORT", "0")
+    env.set("FV_FRAME_PORT", "0")
+    env.set("FV_BIND", "127.0.0.1")
+    let opts = proc::SpawnOptions::{ cwd: tab_dir, env_set: env, env_unset: [], clear_env: false }
+    let argv = [bin, "--tab", "0", url]
+    let _ = host_runtime::with_child(w, argv, opts, fn(child : proc::Child) -> Result[Unit, String] {
+      let opened : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, tok)
+      match opened {
+        Ok(reactor) => {
+          while !host_runtime::cancelled(tok) {
+            match proc::child_try_wait(w, child) {
+              Ok(Some(_)) => break
+              _ => ()
             }
-            Err(_) => break
+            match reactor.wait(w, 100) {
+              Ok(events) => {
+                let mut stop_now = false
+                for ev in events {
+                  match ev {
+                    Cancelled => { stop_now = true }
+                    _ => ()
+                  }
+                }
+                if stop_now { break }
+              }
+              Err(_) => break
+            }
           }
+          reactor.close(w)
         }
-        reactor.close(w)
+        Err(_) => ()
       }
-      Err(_) => ()
-    }
-    ptr_free(code_p)
-    let _ = hc_pty_kill_reap(pid)
+      Ok(())
+    })
     exited.store(1)
   })
   // Wait for child to publish host.json with its real listening agent port.
