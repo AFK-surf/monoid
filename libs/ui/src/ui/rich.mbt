@@ -685,6 +685,28 @@ fn rich_spaced_run(r : Rich, run : Run, style : Int) -> Bool {
 }
 
 ///|
+/// Core Text trims a full stop at the end of a shaped string. Give it the first
+/// letter of the next run as context when the paragraph continues in Latin.
+fn rich_stop_context(r : Rich, k : Int) -> String {
+  let text = r.runs[k].text
+  if text.has_suffix("。") {
+    for i in (k + 1)..<r.runs.length() {
+      let next = r.runs[i]
+      if next.drawing is Some(_) {
+        break
+      }
+      if !next.text.is_empty() {
+        if spaced_narrow(next.text.unsafe_get(0).to_int()) && rich_spaced_run(r, next, r.run_style(next)) {
+          return text + next.text.unsafe_substring(start=0, end=1)
+        }
+        break
+      }
+    }
+  }
+  text
+}
+
+///|
 /// Whether run `run` of paragraph `r` is code on no ground of its own (a table's): a grid that nothing parts within, but
 /// that an eighth of an em parts from the words of the run beside it (rich_spaced_run's) where a Han character or kana
 /// meets a Latin letter or a digit at its edge, as one word of them, the eighth of the words' size.
@@ -831,7 +853,9 @@ fn rich_prep(r : Rich, one? : Bool = true, batch? : Bool = true) -> RichPrep {
     let weight = r.run_weight(run)
     let style = r.run_style(run)
     let ov = r.run_cjk_override(run, style)
-    let s = shape(run.text, size, weight, style~, spacing=r.spacing, cjk_override=ov)
+    let spaced = rich_spaced_run(r, run, style)
+    let sample = if spaced { rich_stop_context(r, k) } else { run.text }
+    let s = shape(sample, size, weight, style~, spacing=r.spacing, cjk_override=ov)
     if !s.simple {
       all_simple_ltr = false
     }
@@ -864,9 +888,10 @@ fn rich_prep(r : Rich, one? : Bool = true, batch? : Bool = true) -> RichPrep {
     run_ldesc.push(ldesc)
     run_extra.push(rx_val)
     run_c0.push(starts.length())
-    let n = s.starts.length()
+    let count = s.starts.length()
+    // Leave the context letter to its own run (including its font, key and link).
+    let n = if count > 0 && s.starts[count - 1] == run.text.length() { count - 1 } else { count }
     let (room, after) = r.run_room(run, size)
-    let spaced = rich_spaced_run(r, run, style)
     let bare_code = !spaced && rich_bare_code(r, run)
     let d = starts.length()
     for i in 0..<n {
@@ -902,18 +927,15 @@ fn rich_prep(r : Rich, one? : Bool = true, batch? : Bool = true) -> RichPrep {
     }
     if n > 0 {
       match spaced_before {
-        Some((c, before, before_size, before_code)) if spaced || (bare_code && !before_code) => {
-          let starts_link_after_stop = before == 0x3002 && spaced && !before_code &&
-            spaced_narrow(s.cu[0]) && run.link != "" && r.runs[run_of[c]].link != run.link
-          if spaced_pair(before, s.cu[0]) || starts_link_after_stop {
+        Some((c, before, before_size, before_code)) if spaced || (bare_code && !before_code) =>
+          if spaced_pair(before, s.cu[0]) {
             // (code keeps its grid: the eighth after it, of the words' size)
             let gap = (if before_code { size } else { before_size }) * 0.125
             adv[c] = adv[c] + gap
-            sparse_put(trail, c, sparse_at(trail, c) + gap)
+            sparse_put(trail, c, gap)
           } else if spaced && !before_code {
             rich_marks_meet(adv, pre, trail, lead, c, before, d, s.cu[0])
           }
-        }
         _ => ()
       }
       spaced_before = if spaced || bare_code {
