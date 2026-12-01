@@ -1763,20 +1763,20 @@ fn test_ensure_conversation_chat_sqlite(db_path : String) -> Result[Unit, String
     _ => { s.close(); return Err("cross-workspace viewer must get 404") }
   }
   // Same-workspace viewer must NOT get Slack thread 10; must create a new CHAT thread with home = 's-slack'.
-  let tid1 = match station_whole::ensure_conversation_chat_thread(s, "s-slack", alice, None, 2000L) {
-    Ok(id) => id
+  let (tid1, created1) = match station_whole::ensure_conversation_chat_thread(s, "s-slack", alice, None, 2000L) {
+    Ok(pair) => pair
     Err(e) => { s.close(); return Err("ensure_conversation_chat_thread failed: " + e.message) }
   }
-  if tid1 == 10L {
+  if tid1 == 10L || !created1 {
     s.close()
-    return Err("must not return Slack thread 10 as conversation home chat")
+    return Err("must create a new CHAT home thread (not Slack thread 10)")
   }
-  // Second call must return the exact same home thread idempotently.
-  let tid2 = match station_whole::ensure_conversation_chat_thread(s, "s-slack", alice, None, 3000L) {
-    Ok(id) => id
+  // Second call must return the exact same home thread idempotently with created=false.
+  let (tid2, created2) = match station_whole::ensure_conversation_chat_thread(s, "s-slack", alice, None, 3000L) {
+    Ok(pair) => pair
     Err(e) => { s.close(); return Err("second ensure_conversation_chat_thread failed: " + e.message) }
   }
-  if tid2 != tid1 {
+  if tid2 != tid1 || created2 {
     s.close()
     return Err("expected idempotent thread id " + tid1.to_string() + ", got " + tid2.to_string())
   }

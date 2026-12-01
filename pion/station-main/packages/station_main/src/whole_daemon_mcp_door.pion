@@ -1,12 +1,13 @@
+import "station_common"
 // `WholeDaemonRuntime` loopback `/mcp` HTTP door (`whole_daemon_runtime.pion`): agent MCP, runner, Copilot and
 // managed MCP requests served on `mcp_srv`.
 
 import "base_codec"
-import "station_common"
 import "host_shim"
 import "http1"
 import "sql_db"
 import "station_api"
+import "station_common"
 import "station_connects"
 import "station_http"
 import "station_store"
@@ -212,7 +213,8 @@ fn WholeDaemonRuntime::handle_mcp_http(
               Some(ah) => {
                 let tr = ah.trim()
                 if tr.starts_with("Bearer ") || tr.starts_with("bearer ") {
-                  let tok = station_connects::str_slice(tr, 7, tr.to_bytes().length()).trim()
+                  let tb = tr.to_bytes()
+                  let tok = station_common::slice_bytes_str(tb, 7, tb.length()).trim()
                   core.agents.resolve_token_ct(tok)
                 } else {
                   None
@@ -230,8 +232,9 @@ fn WholeDaemonRuntime::handle_mcp_http(
                 let mut exists_msg = false
                 let slash = station_connects::str_index_of(post_to_raw, "/", 0)
                 if slash > 0 {
-                  let ch = station_connects::str_slice(post_to_raw, 0, slash)
-                  let tts = station_connects::str_slice(post_to_raw, slash + 1, post_to_raw.to_bytes().length())
+                  let pb = post_to_raw.to_bytes()
+                  let ch = station_common::slice_bytes_str(pb, 0, slash)
+                  let tts = station_common::slice_bytes_str(pb, slash + 1, pb.length())
                   // Align with TS `conversations.ts:105-110`: allow pointing to any existing Feishu
                   // thread visible in the authenticated session's workspace (not only threads already joined).
                   let caller_ws = match st_db.get_session(caller_sess) {
@@ -486,8 +489,9 @@ fn WholeDaemonRuntime::handle_mcp_http(
               match remote_connects.get(cid) {
                 Some(rec) => {
                   let at_idx = station_connects::str_index_of(cid, "@", 0)
-                  let raw_id = if at_idx > 0 { station_connects::str_slice(cid, 0, at_idx) } else { cid }
-                  let raw_origin = if at_idx > 0 { station_connects::str_slice(cid, at_idx + 1, cid.to_bytes().length()) } else { rec.station }
+                  let cb = cid.to_bytes()
+                  let raw_id = if at_idx > 0 { station_common::slice_bytes_str(cb, 0, at_idx) } else { cid }
+                  let raw_origin = if at_idx > 0 { station_common::slice_bytes_str(cb, at_idx + 1, cb.length()) } else { rec.station }
                   let ws_for = if vp.ws.length() > 0 { vp.ws } else { core.config.home_workspace }
                   let call_req = build_connect_call_post_request(
                     ws_for,
@@ -535,7 +539,10 @@ fn WholeDaemonRuntime::handle_mcp_http(
                       let ctxt = station_common::json_str_field(carr[0], "text").unwrap_or("")
                       match base_codec::json_parse(ctxt) {
                         base_codec::JsonParseResult::Ok(pj) => {
-                          let tid = station_common::json_int64_field(pj, "thread").unwrap_or(0L)
+                          let tid = match base_codec::json_get(pj, "thread") {
+                            Some(base_codec::Json::Num(n, _)) => n.to_int64()
+                            _ => 0L
+                          }
                           if tid > 0L {
                             st.sessions_host.notify_thread_delivered(ctx, st, tid)
                             st.replica_runner.record_thread(tid.to_int(), host_shim::now_ms())
@@ -581,7 +588,10 @@ fn WholeDaemonRuntime::handle_mcp_http(
                     let ctxt = station_common::json_str_field(carr[0], "text").unwrap_or("")
                     match base_codec::json_parse(ctxt) {
                       base_codec::JsonParseResult::Ok(pj) => {
-                        let tid = station_common::json_int64_field(pj, "thread").unwrap_or(0L)
+                        let tid = match base_codec::json_get(pj, "thread") {
+                          Some(base_codec::Json::Num(n, _)) => n.to_int64()
+                          _ => 0L
+                        }
                         if tid > 0L {
                           match core.store.require_open() {
                             Ok(st_db) => {

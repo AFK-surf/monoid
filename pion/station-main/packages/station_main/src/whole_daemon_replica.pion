@@ -2737,18 +2737,6 @@ pub fn resolve_local_replica_item_path_with(
   }
 }
 
-pub fn resolve_local_replica_item_path(
-  data_dir : String,
-  sep : String,
-  ws : String,
-  resolved_sources : Map[String, String],
-  item : ReplicaUploadItem,
-) -> Option[String] {
-  resolve_local_replica_item_path_with(data_dir, sep, ws, resolved_sources, item, fn(p : String) -> Bool {
-    station_sys::lstat_raw(p) is Some(_)
-  })
-}
-
 fn read_local_manifest_obj(data_dir : String, sep : String, hash : String, _max_bytes : Int) -> Result[Option[Bytes], String] {
   let p = nodepath::join(sep, [data_dir, "replica", "manifests", hash])
   match station_whole::rep_read_binary_file(p) {
@@ -4113,7 +4101,10 @@ pub fn replica_daemon_handle_role_done(
       return true
     }
     let sock_id = match base_codec::json_parse(d.json) {
-      base_codec::JsonParseResult::Ok(j) => station_common::json_int64_field(j, "id").unwrap_or(0L)
+      base_codec::JsonParseResult::Ok(j) => match base_codec::json_get(j, "id") {
+        Some(base_codec::Json::Num(n, _)) => n.to_int64()
+        _ => 0L
+      }
       _ => 0L
     }
     if sock_id <= 0L {
@@ -4171,7 +4162,10 @@ pub fn replica_daemon_handle_role_done(
       None => {
         let end_key = "en" + "d"
         let is_end = match base_codec::json_parse(d.json) {
-          base_codec::JsonParseResult::Ok(j) => station_common::json_bool_field(j, end_key).unwrap_or(false)
+          base_codec::JsonParseResult::Ok(j) => match base_codec::json_get(j, end_key) {
+            Some(base_codec::Json::Bool(true)) => true
+            _ => false
+          }
           _ => false
         }
         if is_end || chunk.length() == 0 || job.resp_buf.length() >= 8192 {
@@ -4247,7 +4241,10 @@ pub fn replica_daemon_record_sse_event(
   } else if ev == "thread" || ev == "message" || ev == "edit" {
     let tid_opt = match base_codec::json_get(data, "thread") {
       Some(base_codec::Json::Num(n, _)) => Some(n.to_int())
-      _ => station_common::json_int_field(data, "id")
+      _ => match base_codec::json_get(data, "id") {
+        Some(base_codec::Json::Num(n, _)) => Some(n.to_int())
+        _ => None
+      }
     }
     match tid_opt {
       Some(tid) if tid > 0 => runner.record_thread(tid, now_ms)
@@ -4256,7 +4253,10 @@ pub fn replica_daemon_record_sse_event(
   } else if ev == "threadRemoved" {
     let tid_opt = match base_codec::json_get(data, "thread") {
       Some(base_codec::Json::Num(n, _)) => Some(n.to_int())
-      _ => station_common::json_int_field(data, "id")
+      _ => match base_codec::json_get(data, "id") {
+        Some(base_codec::Json::Num(n, _)) => Some(n.to_int())
+        _ => None
+      }
     }
     match tid_opt {
       Some(tid) if tid > 0 => runner.record_thread_removed(tid, ws_opt, now_ms)
@@ -4267,7 +4267,10 @@ pub fn replica_daemon_record_sse_event(
       Some(base_codec::Json::Str(v)) if v.length() > 0 => Some(v)
       _ => None
     }
-    let tid_opt = station_common::json_int64_field(data, "thread")
+    let tid_opt = match base_codec::json_get(data, "thread") {
+      Some(base_codec::Json::Num(n, _)) => Some(n.to_int64())
+      _ => None
+    }
     let table = if ev == "read" {
       "reads"
     } else if ev == "hidden" {
@@ -4307,8 +4310,14 @@ pub fn replica_daemon_record_sse_event(
       Some(base_codec::Json::Str(v)) if v.length() > 0 => Some(v)
       _ => None
     }
-    let tid_opt = station_common::json_int64_field(data, "thread")
-    let n_opt = station_common::json_int64_field(data, "n")
+    let tid_opt = match base_codec::json_get(data, "thread") {
+      Some(base_codec::Json::Num(n, _)) => Some(n.to_int64())
+      _ => None
+    }
+    let n_opt = match base_codec::json_get(data, "n") {
+      Some(base_codec::Json::Num(n, _)) => Some(n.to_int64())
+      _ => None
+    }
     match (viewer_opt, tid_opt, n_opt) {
       (Some(v), Some(tid), Some(n)) if tid > 0L && n >= 1L => runner.record_mark(
         "dismissed",

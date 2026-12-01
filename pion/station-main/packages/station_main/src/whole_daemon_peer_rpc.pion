@@ -1,7 +1,7 @@
+import "station_common"
 // `WholeDaemonRuntime` station-to-station peer RPCs and peer RPC streams (`whole_daemon_runtime.pion`).
 
 import "base_codec"
-import "station_common"
 import "host_shim"
 import "nodepath"
 import "station_cloud"
@@ -159,14 +159,14 @@ fn WholeDaemonRuntime::on_peer_rpc(self : WholeDaemonRuntime, ctx : DaemonCtx, s
       if method == "share.changed" {
         // The share protocol retains responsibility for accepting moves and updating profiles.
         // Evict only entries issued by this authenticated peer. An old in-flight reply is discarded.
-        let changed_id = json_str_field(req, "id")
+        let changed_id = station_common::json_str_field(req, "id").unwrap_or("")
         st.copilot.forget(auth.remote_id, changed_id)
       }
       if method == "share.autoChats" || method == "share.copilotInvalidate" {
         if method == "share.autoChats" {
-          st.copilot.auto_peers.set(auth.remote_id, json_bool_field(req, "acceptAutoChats") && !json_bool_field(req, "tasksOnly"))
+          st.copilot.auto_peers.set(auth.remote_id, station_common::json_bool_field(req, "acceptAutoChats").unwrap_or(false) && !station_common::json_bool_field(req, "tasksOnly").unwrap_or(false))
           copilot_recheck_recipients(ctx, st)
-        } else { st.copilot.forget(auth.remote_id, json_str_field(req, "id")) }
+        } else { st.copilot.forget(auth.remote_id, station_common::json_str_field(req, "id").unwrap_or("")) }
         let answer = base_codec::json_obj([("heard", base_codec::json_bool(true))])
         ctx.reply_peer_rpc(sid, station_mesh::encode_peer_answer_ok(answer, false, v2_bytes), None, v2_bytes, is_front)
         return
@@ -281,7 +281,7 @@ fn WholeDaemonRuntime::on_peer_rpc(self : WholeDaemonRuntime, ctx : DaemonCtx, s
         let root = match resolve_drive_root_for_ws(
           st.core,
           ws,
-          match base_codec::json_get(req, "root") { Some(base_codec::Json::Str(s)) => Some(s), _ => None },
+          station_common::json_str_field(req, "root"),
         ) {
           Ok(r) => r
           Err(msg) => {
@@ -296,7 +296,10 @@ fn WholeDaemonRuntime::on_peer_rpc(self : WholeDaemonRuntime, ctx : DaemonCtx, s
             return
           }
         }
-        let offset = station_common::json_int64_field(req, "offset").unwrap_or(0L)
+        let offset = match base_codec::json_get(req, "offset") {
+          Some(base_codec::Json::Num(n, _)) => n.to_int64()
+          _ => 0L
+        }
         let length = match base_codec::json_get(req, "length") {
           Some(base_codec::Json::Num(n, _)) => n.to_int()
           _ => WHOLE_DRIVE_READ_CHUNK
@@ -514,10 +517,19 @@ fn WholeDaemonRuntime::on_peer_rpc(self : WholeDaemonRuntime, ctx : DaemonCtx, s
             return
           }
         }
-        let tid = station_common::json_int64_field(rf, "thread").unwrap_or(0L)
-        let seq = station_common::json_int64_field(rf, "seq").unwrap_or(0L)
+        let tid = match base_codec::json_get(rf, "thread") {
+          Some(base_codec::Json::Num(n, _)) => n.to_int64()
+          _ => 0L
+        }
+        let seq = match base_codec::json_get(rf, "seq") {
+          Some(base_codec::Json::Num(n, _)) => n.to_int64()
+          _ => 0L
+        }
         let fname = station_common::json_str_field(rf, "file").unwrap_or("")
-        let offset = station_common::json_int64_field(rf, "offset").unwrap_or(0L)
+        let offset = match base_codec::json_get(rf, "offset") {
+          Some(base_codec::Json::Num(n, _)) => n.to_int64()
+          _ => 0L
+        }
         match router_read_file_local(st.core, ws, tid, seq, fname, offset) {
           Ok(res_j) => ctx.reply_peer_rpc(sid, station_mesh::encode_peer_answer_ok(res_j, false, v2_bytes), None, v2_bytes, is_front)
           Err(msg) => ctx.reply_peer_rpc(sid, station_mesh::encode_peer_answer_err(msg, v2_bytes), None, v2_bytes, is_front)
@@ -627,7 +639,7 @@ fn WholeDaemonRuntime::on_stream_start(self : WholeDaemonRuntime, ctx : DaemonCt
         let root = match resolve_drive_root_for_ws(
           st.core,
           auth.env.workspace,
-          match base_codec::json_get(req, "root") { Some(base_codec::Json::Str(s)) => Some(s), _ => None },
+          station_common::json_str_field(req, "root"),
         ) {
           Ok(r) => r
           Err(msg) => return StreamStartAction::Reject(msg)
@@ -640,7 +652,10 @@ fn WholeDaemonRuntime::on_stream_start(self : WholeDaemonRuntime, ctx : DaemonCt
           Some(base_codec::Json::Str(u)) => if u.length() > 0 { u } else { return StreamStartAction::Reject("id is required") }
           _ => return StreamStartAction::Reject("id is required")
         }
-        let offset = station_common::json_int64_field(req, "offset").unwrap_or(0L)
+        let offset = match base_codec::json_get(req, "offset") {
+          Some(base_codec::Json::Num(n, _)) => n.to_int64()
+          _ => 0L
+        }
         let total = match base_codec::json_get(req, "total") {
           Some(base_codec::Json::Num(n, _)) => n.to_int64()
           _ => return StreamStartAction::Reject("total is required")
@@ -704,10 +719,7 @@ fn WholeDaemonRuntime::on_stream_chunk(self : WholeDaemonRuntime, _ctx : DaemonC
         }
         None => match replica_daemon_on_stream_chunk(st, sid, chunk) {
           Some(r) => r
-          None => match st.rig_put_streams.get(sid) {
-            Some((put_st, _)) => feed_whole_streaming_put(st.core.remote.fs, put_st, chunk, hooks=whole_peer_os_dispatch_hooks())
-            None => Err("streaming upload state missing")
-          }
+          None => Err("streaming upload state missing")
         }
       }
     }
@@ -734,16 +746,7 @@ fn WholeDaemonRuntime::on_stream_end(self : WholeDaemonRuntime, ctx : DaemonCtx,
         }
         None => ()
       }
-      if replica_daemon_on_stream_end(ctx, st, sid, v2_bytes, is_front) {
-        return
-      }
-      match st.rig_put_streams.get(sid) {
-        Some((put_st, target_rel)) => {
-          st.rig_put_streams.remove(sid)
-          finalize_whole_streaming_put(ctx, st.core, sid, put_st, target_rel, v2_bytes, is_front)
-        }
-        None => ()
-      }
+      let _ = replica_daemon_on_stream_end(ctx, st, sid, v2_bytes, is_front)
     }
     None => ()
   }
@@ -754,13 +757,6 @@ fn WholeDaemonRuntime::on_stream_abort(self : WholeDaemonRuntime, _ctx : DaemonC
     Some(st) => {
       st.drive_rpc_puts.remove(sid)
       replica_daemon_on_stream_abort(st, sid)
-      match st.rig_put_streams.get(sid) {
-        Some((put_st, _)) => {
-          cleanup_whole_streaming_put(st.core.remote.fs, put_st, hooks=whole_peer_os_dispatch_hooks())
-          st.rig_put_streams.remove(sid)
-        }
-        None => ()
-      }
     }
     None => ()
   }

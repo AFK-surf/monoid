@@ -60,39 +60,11 @@ pub fn trim_start_ascii(s : String) -> String {
 }
 
 pub fn split_lines(s : String) -> Array[String] {
-  let raw = s.to_bytes()
-  let out : Array[String] = []
-  let mut start = 0
-  let mut i = 0
-  while i < raw.length() {
-    if (raw[i].to_int() & 0xFF) == 0x0A {
-      out.push(station_common::slice_bytes_str(raw, start, i))
-      start = i + 1
-    }
-    i = i + 1
-  }
-  out.push(station_common::slice_bytes_str(raw, start, raw.length()))
-  out
+  station_common::split_by_byte(s, 0x0A)
 }
 
 fn str_starts_with_ci(s : String, prefix_lower : String) -> Bool {
-  let sb = s.to_bytes()
-  let pb = prefix_lower.to_bytes()
-  if sb.length() < pb.length() {
-    return false
-  }
-  let mut i = 0
-  while i < pb.length() {
-    let mut c = sb[i].to_int() & 0xFF
-    if c >= 0x41 && c <= 0x5A {
-      c = c + 32
-    }
-    if c != (pb[i].to_int() & 0xFF) {
-      return false
-    }
-    i = i + 1
-  }
-  true
+  station_common::ascii_lower(s).starts_with(prefix_lower)
 }
 
 fn find_substr(haystack : String, needle : String, from : Int) -> Int {
@@ -1351,14 +1323,7 @@ fn runner_valued_opts(key : String) -> Option[Array[String]] {
 }
 
 fn array_contains_str(arr : Array[String], needle : String) -> Bool {
-  let mut i = 0
-  while i < arr.length() {
-    if arr[i] == needle {
-      return true
-    }
-    i = i + 1
-  }
-  false
+  arr.contains(needle)
 }
 
 fn path_basename_any(word : String) -> String {

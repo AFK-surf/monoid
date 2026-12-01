@@ -550,33 +550,6 @@ pub fn server_session_workspace_dir(
   nodepath::join(sep, [data_dir, "sessions", sb.to_string(), "workspace"])
 }
 
-fn model_dedup_key(m : String) -> String {
-  let trimmed = m.trim()
-  let mut slash = -1
-  let bs = trimmed.to_bytes()
-  for i in 0..<bs.length() {
-    if (bs[i].to_int() & 0xFF) == 47 {
-      slash = i
-    }
-  }
-  let base = if slash >= 0 && slash + 1 < trimmed.length() {
-    trimmed.slice(slash + 1, trimmed.length())
-  } else {
-    trimmed
-  }
-  let out = StringBuilder::new()
-  let b2 = base.to_bytes()
-  for i in 0..<b2.length() {
-    let c = b2[i].to_int() & 0xFF
-    if c >= 65 && c <= 90 {
-      out.write_byte((c + 32).to_byte())
-    } else {
-      out.write_byte(b2[i])
-    }
-  }
-  out.to_string()
-}
-
 /// Read discovered model lists per profile from SQLite `profile_status.check_json.models`
 /// (1:1 with Node `station/src/sessions/config.ts:135-139`). Safely returns an empty map when
 /// `profile_status` does not exist or cannot be queried.
@@ -592,10 +565,7 @@ pub fn read_profile_status_models_from_db(db : sql_db::Db) -> Map[String, Array[
       Some(base_codec::Json::Str(s)) => s.trim()
       _ => ""
     }
-    let cj = match row.get("check_json") {
-      Some(base_codec::Json::Str(s)) => s
-      _ => ""
-    }
+    let cj = sql_row_str(row, "check_json")
     if pid.length() == 0 || cj.length() == 0 {
       continue
     }
@@ -640,10 +610,7 @@ pub fn read_profile_status_allowed_from_db(db : sql_db::Db) -> Map[String, Array
       Some(base_codec::Json::Str(s)) => s.trim()
       _ => ""
     }
-    let cj = match rows[i].get("check_json") {
-      Some(base_codec::Json::Str(s)) => s
-      _ => ""
-    }
+    let cj = sql_row_str(rows[i], "check_json")
     if pid.length() == 0 || cj.length() == 0 {
       continue
     }
@@ -702,6 +669,28 @@ pub fn profile_runs_model(p : station_drivers::Profile, runtime : String, model 
 /// merging discovered `profile_status.check_json.models` (deduplicated by model key). A subscription keeps of the
 /// models and default it names only those its tier's check lists (`station_sessions::tier_named_models`, with
 /// `allowed_models` from `read_profile_status_allowed_from_db`).
+fn apply_profile_access_json(prof : base_codec::Json, base : station_drivers::Profile) -> station_drivers::Profile {
+  match base_codec::json_get(prof, "access") {
+    Some(acc) => {
+      let ak = match station_common::json_str_field(acc, "kind") {
+        Some(ks) => station_drivers::access_kind_from_str(ks)
+        None => base.access_kind
+      }
+      station_drivers::Profile::{
+        ..base,
+        access_kind: ak,
+        access_key: station_common::json_str_field(acc, "key").unwrap_or(base.access_key),
+        access_provider: jstr_nonempty(acc, "provider"),
+        access_endpoint: jstr_nonempty(acc, "endpoint"),
+        access_protocol: jstr_nonempty(acc, "protocol"),
+        access_service: jstr_nonempty(acc, "service"),
+        access_login: station_common::json_bool_field(acc, "login").unwrap_or(base.access_login),
+      }
+    }
+    None => base
+  }
+}
+
 pub fn parse_profiles_from_config(
   cfg_raw : base_codec::Json,
   data_dir : String,
@@ -716,10 +705,7 @@ pub fn parse_profiles_from_config(
   }
   for i in 0..<arr.length() {
     let p = arr[i]
-    let pid = match base_codec::json_get(p, "id") {
-      Some(base_codec::Json::Str(s)) => s.trim()
-      _ => ""
-    }
+    let pid = station_common::json_str_field(p, "id").unwrap_or("").trim()
     if pid.length() == 0 {
       continue
     }
@@ -728,204 +714,72 @@ pub fn parse_profiles_from_config(
     let mut borrowed = false
     let mut share_id : Option[String] = None
     let mut share_host : Option[String] = None
-    let share_ws : Array[String] = []
+    let mut share_ws : Array[String] = []
     match base_codec::json_get(p, "share") {
       Some(sh) => {
-        match base_codec::json_get(sh, "borrowed") {
-          Some(base_codec::Json::Bool(b)) => borrowed = b
-          _ => ()
+        borrowed = station_common::json_bool_field(sh, "borrowed").unwrap_or(false)
+        share_id = match jstr_nonempty(sh, "id") {
+          Some(s) => if s.trim().length() > 0 { Some(s.trim()) } else { None }
+          None => None
         }
-        match base_codec::json_get(sh, "id") {
-          Some(base_codec::Json::Str(s)) => if s.trim().length() > 0 { share_id = Some(s.trim()) }
-          _ => ()
+        share_host = match jstr_nonempty(sh, "host") {
+          Some(s) => if s.trim().length() > 0 { Some(s.trim()) } else { None }
+          None => None
         }
-        match base_codec::json_get(sh, "host") {
-          Some(base_codec::Json::Str(s)) => if s.trim().length() > 0 { share_host = Some(s.trim()) }
-          _ => ()
+        if station_common::json_bool_field(sh, "paused").unwrap_or(false) || station_common::json_bool_field(sh, "hostOff").unwrap_or(false) {
+          enabled = false
         }
-        match base_codec::json_get(sh, "paused") {
-          Some(base_codec::Json::Bool(true)) => enabled = false
-          _ => ()
-        }
-        match base_codec::json_get(sh, "hostOff") {
-          Some(base_codec::Json::Bool(true)) => enabled = false
-          _ => ()
-        }
-        match base_codec::json_get(sh, "workspaces") {
-          Some(base_codec::Json::Arr(ws_arr)) => {
-            for wi in 0..<ws_arr.length() {
-              match ws_arr[wi] {
-                base_codec::Json::Str(w) => if w.length() > 0 { share_ws.push(w) }
-                _ => ()
-              }
-            }
-          }
-          _ => ()
-        }
+        share_ws = jstr_arr_field(sh, "workspaces")
       }
       None => ()
     }
-    let withheld : Array[String] = []
-    match base_codec::json_get(p, "withheld") {
-      Some(base_codec::Json::Arr(wh_arr)) => {
-        for wi in 0..<wh_arr.length() {
-          match wh_arr[wi] {
-            base_codec::Json::Str(w) => if w.length() > 0 { withheld.push(w) }
-            _ => ()
-          }
-        }
-      }
-      _ => ()
+    let withheld = jstr_arr_field(p, "withheld")
+    let prof_rt = match station_common::json_str_field(p, "runtime") {
+      Some(rs) => station_drivers::runtime_kind_from_str(rs)
+      None => None
     }
-    let prof_rt : Option[station_drivers::RuntimeKind] = match base_codec::json_get(p, "runtime") {
-      Some(base_codec::Json::Str(rs)) => station_drivers::runtime_kind_from_str(rs)
-      _ => None
-    }
-    let home_raw = match base_codec::json_get(p, "home") {
-      Some(base_codec::Json::Str(s)) => s.trim()
-      _ => ""
-    }
+    let home_raw = station_common::json_str_field(p, "home").unwrap_or("").trim()
     let home = if home_raw.length() > 0 {
-      if nodepath::is_absolute(sep, home_raw) {
-        home_raw
-      } else {
-        nodepath::join(sep, [data_dir, home_raw])
-      }
+      if nodepath::is_absolute(sep, home_raw) { home_raw } else { nodepath::join(sep, [data_dir, home_raw]) }
     } else if machine {
       ""
     } else {
       nodepath::join(sep, [data_dir, "homes", pid])
     }
-    let named_model = match base_codec::json_get(p, "model") {
-      Some(base_codec::Json::Str(s)) => if s.length() > 0 { Some(s) } else { None }
-      _ => None
-    }
-    let named : Array[String] = []
-    match base_codec::json_get(p, "models") {
-      Some(base_codec::Json::Arr(marr)) => {
-        for mi in 0..<marr.length() {
-          match marr[mi] {
-            base_codec::Json::Str(ms) => if ms.length() > 0 { named.push(ms) }
-            _ => ()
-          }
-        }
-      }
-      _ => ()
-    }
-    let subscription = match base_codec::json_get(p, "access") {
-      Some(acc) => match base_codec::json_get(acc, "kind") {
-        Some(base_codec::Json::Str(k)) => k == "subscription"
-        _ => false
-      }
-      None => false
-    }
+    let with_acc = apply_profile_access_json(p, station_drivers::Profile::default(pid, prof_rt, home))
+    let extra = match discovered_models.get(pid) { Some(xs) => xs, None => [] }
+    let allowed = match allowed_models.get(pid) { Some(xs) => xs, None => [] }
     let tier = station_sessions::tier_named_models(
-      subscription,
-      named,
-      named_model,
-      match discovered_models.get(pid) { Some(xs) => xs, None => [] },
-      match allowed_models.get(pid) { Some(xs) => xs, None => [] },
+      station_drivers::access_kind_to_str(with_acc.access_kind) == "subscription",
+      jstr_arr_field(p, "models"),
+      jstr_nonempty(p, "model"),
+      extra,
+      allowed,
     )
-    let model = tier.model
-    let models : Array[String] = []
-    let seen_models : Map[String, Bool] = Map::new()
-    for mi in 0..<tier.named.length() {
-      let ms = tier.named[mi]
-      let mk = model_dedup_key(ms)
-      if seen_models.get(mk) is None {
-        seen_models.set(mk, true)
-        models.push(ms)
-      }
-    }
-    match discovered_models.get(pid) {
-      Some(found) => {
-        for fi in 0..<found.length() {
-          let fm = found[fi]
-          if fm.length() > 0 {
-            let mk = model_dedup_key(fm)
-            if seen_models.get(mk) is None {
-              seen_models.set(mk, true)
-              models.push(fm)
-            }
-          }
-        }
-      }
-      None => ()
-    }
-    let fast = station_common::json_bool_field(p, "fast").unwrap_or(false)
+    let models = ps_merge_profile_models(tier.named, extra)
     let max_conc : Option[Int] = match base_codec::json_get(p, "maxConcurrentSessions") {
       Some(base_codec::Json::Num(n, _)) => if n.to_int() > 0 { Some(n.to_int()) } else { None }
       _ => None
-    }
-    let direct_quota = station_common::json_bool_field(p, "directQuota").unwrap_or(false)
-    let mut access_kind = station_drivers::AccessKind::Env
-    let mut access_key = ""
-    let mut access_provider : Option[String] = None
-    let mut access_endpoint : Option[String] = None
-    let mut access_protocol : Option[String] = None
-    let mut access_service : Option[String] = None
-    let mut access_login = false
-    match base_codec::json_get(p, "access") {
-      Some(acc) => {
-        match base_codec::json_get(acc, "kind") {
-          Some(base_codec::Json::Str(ks)) => access_kind = station_drivers::access_kind_from_str(ks)
-          _ => ()
-        }
-        match base_codec::json_get(acc, "key") {
-          Some(base_codec::Json::Str(s)) => access_key = s
-          _ => ()
-        }
-        match base_codec::json_get(acc, "provider") {
-          Some(base_codec::Json::Str(s)) => if s.length() > 0 { access_provider = Some(s) }
-          _ => ()
-        }
-        match base_codec::json_get(acc, "endpoint") {
-          Some(base_codec::Json::Str(s)) => if s.length() > 0 { access_endpoint = Some(s) }
-          _ => ()
-        }
-        match base_codec::json_get(acc, "protocol") {
-          Some(base_codec::Json::Str(s)) => if s.length() > 0 { access_protocol = Some(s) }
-          _ => ()
-        }
-        match base_codec::json_get(acc, "service") {
-          Some(base_codec::Json::Str(s)) => if s.length() > 0 { access_service = Some(s) }
-          _ => ()
-        }
-        match base_codec::json_get(acc, "login") {
-          Some(base_codec::Json::Bool(b)) => access_login = b
-          _ => ()
-        }
-      }
-      None => ()
     }
     let env_pairs : Array[(String, String)] = []
     match base_codec::json_get(p, "env") {
       Some(base_codec::Json::Obj(entries)) => {
         for ei in 0..<entries.length() {
-          let (ek, ev) = entries[ei]
-          match ev {
-            base_codec::Json::Str(vs) => env_pairs.push((ek, vs))
+          match entries[ei] {
+            (ek, base_codec::Json::Str(vs)) => env_pairs.push((ek, vs))
             _ => ()
           }
         }
       }
       _ => ()
     }
-    let base_p = station_drivers::Profile::default(pid, prof_rt, home)
     out.push(station_drivers::Profile::{
-      ..base_p,
+      ..with_acc,
       enabled: enabled,
       machine: machine,
-      fast: fast,
-      model: model,
+      fast: station_common::json_bool_field(p, "fast").unwrap_or(false),
+      model: tier.model,
       models: models,
-      access_kind: access_kind,
-      access_key: access_key,
-      access_provider: access_provider,
-      access_endpoint: access_endpoint,
-      access_protocol: access_protocol,
-      access_service: access_service,
-      access_login: access_login,
       env: env_pairs,
       borrowed: borrowed,
       share_id: share_id,
@@ -933,7 +787,7 @@ pub fn parse_profiles_from_config(
       share_workspaces: share_ws,
       withheld: withheld,
       max_concurrent_sessions: max_conc,
-      direct_quota: direct_quota,
+      direct_quota: station_common::json_bool_field(p, "directQuota").unwrap_or(false),
     })
   }
   out
@@ -1339,10 +1193,7 @@ pub fn WholeAgents::delete_session(
   ) {
     Ok(rows) => {
       for i in 0..<rows.length() {
-        let tid = match rows[i].get("thread") {
-          Some(base_codec::Json::Num(n, _)) => n.to_int64()
-          _ => 0L
-        }
+        let tid = sql_row_i64(rows[i], "thread")
         if tid > 0L {
           cand_threads.push(tid)
         }
@@ -1409,9 +1260,9 @@ pub fn WholeAgents::adopt_all_active_tokens_from_store(
         Some(base_codec::Json::Num(n, _)) => last_rowid = n.to_int64()
         _ => ()
       }
-      let k = match r.get("key") { Some(base_codec::Json::Str(s)) => s, _ => "" }
-      let rt = match r.get("runtime") { Some(base_codec::Json::Str(s)) => s, _ => "claude" }
-      let tok = match r.get("token") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+      let k = sql_row_str(r, "key")
+      let rt = sql_row_str(r, "runtime", "claude")
+      let tok = sql_row_str(r, "token")
       if k.length() > 0 && tok.length() > 0 && !tok.starts_with("revoked:") {
         self.session_runtimes.set(k, rt)
         let already_same = match self.token_for_session(k) {
@@ -2211,10 +2062,7 @@ fn validate_card_options(raw : base_codec::Json) -> Result[Option[Array[base_cod
       base_codec::Json::Obj(_) => item
       _ => return Err("options[" + i.to_string() + "] must be an object {label, detail?, recommended?}")
     }
-    let label = match station_common::json_str_field(obj, "label") {
-      Some(s) => s.trim()
-      None => ""
-    }
+    let label = jstr_trim(obj, "label")
     if label.length() == 0 {
       return Err("options[" + i.to_string() + "].label is empty: a short phrase that reads on its own")
     }
@@ -2294,10 +2142,7 @@ fn validate_chat_post_card(args : base_codec::Json) -> Result[Option[base_codec:
       }
     }
   }
-  let kind = match station_common::json_str_field(card_obj, "type") {
-    Some(k) => k.trim()
-    None => ""
-  }
+  let kind = jstr_trim(card_obj, "type")
   let kept : Array[(String, base_codec::Json)] = []
   if kind == "options" {
     let opts_raw = match base_codec::json_get(card_obj, "options") {
@@ -2326,10 +2171,7 @@ fn validate_chat_post_card(args : base_codec::Json) -> Result[Option[base_codec:
       None => ()
     }
   } else if kind == "login" {
-    let login = match station_common::json_str_field(card_obj, "login") {
-      Some(l) => l.trim()
-      None => ""
-    }
+    let login = jstr_trim(card_obj, "login")
     if !is_lower_alnum_login_id(login) {
       return Err("a login card names the login: {\"type\": \"login\", \"login\": \"<the id login start answered>\"}")
     }
@@ -2958,14 +2800,12 @@ pub fn WholeAgents::build_domain_handlers(
                 None => ()
               }
             }
-            return station_tools::text_reply(
-              base_codec::json_stringify(
-                base_codec::json_obj([
-                  ("thread", base_codec::json_int64(tid)),
-                  ("updated", base_codec::json_bool(changed)),
-                  ("session", base_codec::json_str(session)),
-                ]),
-              ),
+            return mcp_json_reply(
+              base_codec::json_obj([
+                ("thread", base_codec::json_int64(tid)),
+                ("updated", base_codec::json_bool(changed)),
+                ("session", base_codec::json_str(session)),
+              ]),
             )
           }
           Err(e) => return station_tools::error_reply("set_auto_title failed: " + e.message)
@@ -3135,9 +2975,9 @@ pub fn WholeAgents::build_domain_handlers(
         [sql_db::int64_to_json(tid)],
       ) {
         Ok(Some(tr)) => (
-          match tr.get("surface") { Some(base_codec::Json::Str(sf)) => sf, _ => "" },
-          match tr.get("channel") { Some(base_codec::Json::Str(ch)) => ch, _ => "" },
-          match tr.get("thread_ts") { Some(base_codec::Json::Str(ts)) => ts, _ => "" },
+          sql_row_str(tr, "surface"),
+          sql_row_str(tr, "channel"),
+          sql_row_str(tr, "thread_ts"),
         )
         _ => ("", "", "")
       }
@@ -3145,12 +2985,12 @@ pub fn WholeAgents::build_domain_handlers(
         "SELECT connect FROM thread_sessions WHERE thread = ?1 AND session = ?2 AND left_at IS NULL LIMIT 1",
         [sql_db::int64_to_json(tid), base_codec::json_str(session)],
       ) {
-        Ok(Some(r)) => match r.get("connect") { Some(base_codec::Json::Str(c)) => c, _ => "" }
+        Ok(Some(r)) => sql_row_str(r, "connect")
         _ => match st.db.first(
           "SELECT connect FROM thread_sessions WHERE thread = ?1 AND left_at IS NULL ORDER BY joined_at DESC LIMIT 1",
           [sql_db::int64_to_json(tid)],
         ) {
-          Ok(Some(r)) => match r.get("connect") { Some(base_codec::Json::Str(c)) => c, _ => "" }
+          Ok(Some(r)) => sql_row_str(r, "connect")
           _ => ""
         }
       }
@@ -3478,13 +3318,11 @@ pub fn WholeAgents::build_domain_handlers(
           for i in 0..<threads.length() {
             items.push(thread_row_to_json(threads[i]))
           }
-          return station_tools::text_reply(
-            base_codec::json_stringify(
-              base_codec::json_obj([
-                ("total", base_codec::json_int(total)),
-                ("chats", base_codec::json_arr(items)),
-              ]),
-            ),
+          return mcp_json_reply(
+            base_codec::json_obj([
+              ("total", base_codec::json_int(total)),
+              ("chats", base_codec::json_arr(items)),
+            ]),
           )
         }
         Err(e) => return station_tools::error_reply("chat_list failed: " + e.message)
@@ -3535,12 +3373,12 @@ pub fn WholeAgents::build_domain_handlers(
           "SELECT connect FROM thread_sessions WHERE thread = ?1 AND session = ?2 LIMIT 1",
           [sql_db::int64_to_json(tid), base_codec::json_str(session)],
         ) {
-          Ok(Some(r)) => match r.get("connect") { Some(base_codec::Json::Str(c)) => c, _ => "" }
+          Ok(Some(r)) => sql_row_str(r, "connect")
           _ => match st.db.first(
             "SELECT connect FROM thread_sessions WHERE thread = ?1 ORDER BY CASE WHEN left_at IS NULL THEN 0 ELSE 1 END, joined_at DESC LIMIT 1",
             [sql_db::int64_to_json(tid)],
           ) {
-            Ok(Some(r)) => match r.get("connect") { Some(base_codec::Json::Str(c)) => c, _ => "" }
+            Ok(Some(r)) => sql_row_str(r, "connect")
             _ => ""
           }
         }
@@ -3568,14 +3406,8 @@ pub fn WholeAgents::build_domain_handlers(
             )
             continue
           }
-          let fname = match matches[0].get("name") {
-            Some(base_codec::Json::Str(s)) => s
-            _ => "attachment"
-          }
-          let fsize = match matches[0].get("size") {
-            Some(base_codec::Json::Num(v, _)) => v.to_int64()
-            _ => 0L
-          }
+          let fname = sql_row_str(matches[0], "name", "attachment")
+          let fsize = sql_row_i64(matches[0], "size")
           let furl : Option[String] = match matches[0].get("url") {
             Some(base_codec::Json::Str(s)) => if s.length() > 0 { Some(s) } else { None }
             _ => None
@@ -3599,60 +3431,22 @@ pub fn WholeAgents::build_domain_handlers(
             let out = sb.to_string()
             if out.length() == 0 || out == "." || out == ".." { "file" } else { out }
           }
-          let stored_upload_nm = match matches[0].get("upload_name") {
-            Some(base_codec::Json::Str(s)) => if s.length() > 0 { s } else { "" }
-            _ => ""
-          }
+          let stored_upload_nm = sql_row_str(matches[0], "upload_name")
           let safe_fid = sanitize_seg(fid, 64)
           let safe_nm = sanitize_seg(fname, 120)
-          let dest_path = nodepath::join(sep, [uploads_dir, if stored_upload_nm.length() > 0 { stored_upload_nm } else { safe_fid + "-" + safe_nm }])
+          let dest_path = nodepath::join(
+            sep,
+            [uploads_dir, if stored_upload_nm.length() > 0 { stored_upload_nm } else { safe_fid + "-" + safe_nm }],
+          )
           let mut ready_path : Option[String] = None
           let mut ready_size = 0L
           let mut dl_error : Option[String] = None
-          match (self.jobs.fs.lstat)(dest_path) {
-            Some(ls) => if ls.is_file() {
+          match self.stage_deferred_from_cache(st, dl_scope, fid, uploads_dir, dest_path, now_ms) {
+            Some(sz) => {
               ready_path = Some(dest_path)
-              ready_size = ls.size
+              ready_size = sz
             }
             None => ()
-          }
-          if ready_path.is_none() {
-            match st.db.first(
-              "SELECT path, size FROM downloaded_files WHERE scope = ?1 AND file_id = ?2 LIMIT 1",
-              [base_codec::json_str(dl_scope), base_codec::json_str(fid)],
-            ) {
-              Ok(Some(cr)) => match cr.get("path") {
-                Some(base_codec::Json::Str(cpath)) => match (self.jobs.fs.lstat)(cpath) {
-                  Some(cs) => if cs.is_file() {
-                    if cpath == dest_path {
-                      ready_path = Some(dest_path)
-                      ready_size = cs.size
-                    } else {
-                      match (self.jobs.fs.read_bytes)(cpath) {
-                        Some(raw_bytes) => {
-                          let _ = (self.jobs.fs.mkdir_p)(uploads_dir)
-                          let cpart_sfx = match (self.random_bytes_fn)(4) {
-                            Ok(rb) => crypto::bytes_to_hex(rb)
-                            Err(_) => now_ms.to_string()
-                          }
-                          let part = dest_path + ".part-" + cpart_sfx
-                          if (self.jobs.fs.write_bytes)(part, raw_bytes) && (self.jobs.fs.rename)(part, dest_path) {
-                            ready_path = Some(dest_path)
-                            ready_size = raw_bytes.length().to_int64()
-                          } else {
-                            let _ = (self.jobs.fs.remove_file)(part)
-                          }
-                        }
-                        None => ()
-                      }
-                    }
-                  }
-                  None => ()
-                }
-                _ => ()
-              }
-              _ => ()
-            }
           }
           if ready_path.is_none() {
             match download_and_stage_deferred_attachment(
@@ -3676,22 +3470,7 @@ pub fn WholeAgents::build_domain_handlers(
               Ok((staged_path, rlen)) => {
                 ready_path = Some(staged_path)
                 ready_size = rlen
-                let cutoff_ms = now_ms - 30L * 86400L * 1000L
-                let _ = st.db.run(
-                  "INSERT OR REPLACE INTO downloaded_files (scope, file_id, name, size, path, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                  [
-                    base_codec::json_str(dl_scope),
-                    base_codec::json_str(fid),
-                    base_codec::json_str(fname),
-                    sql_db::int64_to_json(rlen),
-                    base_codec::json_str(staged_path),
-                    sql_db::int64_to_json(now_ms),
-                  ],
-                )
-                let _ = st.db.run(
-                  "DELETE FROM downloaded_files WHERE at < ?1",
-                  [sql_db::int64_to_json(cutoff_ms)],
-                )
+                record_downloaded_file_db(st, dl_scope, fid, fname, rlen, staged_path, now_ms)
               }
             }
           }
@@ -3711,140 +3490,24 @@ pub fn WholeAgents::build_domain_handlers(
               ]),
             )
             Some(local_path) => {
-              let att_fields : Array[(String, base_codec::Json)] = [
-                ("name", base_codec::json_str(fname)),
-                ("path", base_codec::json_str(local_path)),
-                ("size", base_codec::json_int64(ready_size)),
-              ]
-              match probe_file_dimensions(self.jobs.fs, local_path) {
-                Some((w, h)) => {
-                  att_fields.push(("width", base_codec::json_int(w)))
-                  att_fields.push(("height", base_codec::json_int(h)))
-                }
-                None => ()
-              }
-              let att_obj = base_codec::json_obj(att_fields)
-              let inserted_edits : Array[(Int64, Int64, String, String, String, base_codec::Json)] = []
-              match st.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-                let unresolved = match t.all(
-                  "SELECT DISTINCT n FROM deferred_files WHERE thread = ?1 AND file_id = ?2 AND resolved_at IS NULL ORDER BY n LIMIT 50",
-                  [sql_db::int64_to_json(tid), base_codec::json_str(fid)],
-                ) {
-                  Ok(ns) => ns
-                  Err(e) => return Err(e)
-                }
-                for ui in 0..<unresolved.length() {
-                  let target_n = match unresolved[ui].get("n") {
-                    Some(base_codec::Json::Num(v, _)) => v.to_int64()
-                    _ => continue
-                  }
-                  let msg_row = match t.first(
-                    "SELECT author_kind, author, text, attachments, quotes FROM entries WHERE thread = ?1 AND n = ?2 AND kind = 'message' LIMIT 1",
-                    [sql_db::int64_to_json(tid), sql_db::int64_to_json(target_n)],
-                  ) {
-                    Ok(Some(mr)) => mr
-                    _ => continue
-                  }
-                  let latest_edit = match t.first(
-                    "SELECT text, attachments FROM entries WHERE thread = ?1 AND target = ?2 AND n > ?2 AND kind = 'edit' ORDER BY n DESC LIMIT 1",
-                    [sql_db::int64_to_json(tid), sql_db::int64_to_json(target_n)],
-                  ) {
-                    Ok(le) => le
-                    Err(_) => None
-                  }
-                  let cur_text = match latest_edit {
-                    Some(le) => match le.get("text") { Some(base_codec::Json::Str(s)) => s, _ => "" }
-                    None => match msg_row.get("text") { Some(base_codec::Json::Str(s)) => s, _ => "" }
-                  }
-                  let cur_att_raw = match latest_edit {
-                    Some(le) => match le.get("attachments") { Some(base_codec::Json::Str(s)) => s, _ => "[]" }
-                    None => match msg_row.get("attachments") { Some(base_codec::Json::Str(s)) => s, _ => "[]" }
-                  }
-                  let att_list : Array[base_codec::Json] = match base_codec::json_parse(cur_att_raw) {
-                    base_codec::JsonParseResult::Ok(base_codec::Json::Arr(arr)) => arr
-                    _ => []
-                  }
-                  let mut has_path = false
-                  for ai in 0..<att_list.length() {
-                    match base_codec::json_get(att_list[ai], "path") {
-                      Some(base_codec::Json::Str(p)) => if p == local_path { has_path = true }
-                      _ => ()
-                    }
-                  }
-                  if !has_path {
-                    att_list.push(att_obj)
-                    let att_arr_j = base_codec::json_arr(att_list)
-                    let next_n = match t.first(
-                      "SELECT COALESCE(MAX(n), 0) + 1 AS next_n FROM entries WHERE thread = ?1",
-                      [sql_db::int64_to_json(tid)],
-                    ) {
-                      Ok(Some(nr)) => match nr.get("next_n") { Some(base_codec::Json::Num(v, _)) => v.to_int64(), _ => 1L }
-                      _ => 1L
-                    }
-                    let ak = match msg_row.get("author_kind") { Some(base_codec::Json::Str(s)) => s, _ => "person" }
-                    let au = match msg_row.get("author") { Some(base_codec::Json::Str(s)) => s, _ => "" }
-                    let qt = match msg_row.get("quotes") { Some(v) => v, None => base_codec::json_null() }
-                    match t.run(
-                      "INSERT INTO entries (thread, n, kind, ts, author_kind, author, text, attachments, quotes, target, at) VALUES (?1, ?2, 'edit', NULL, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-                      [
-                        sql_db::int64_to_json(tid),
-                        sql_db::int64_to_json(next_n),
-                        base_codec::json_str(ak),
-                        base_codec::json_str(au),
-                        base_codec::json_str(cur_text),
-                        base_codec::json_str(base_codec::json_stringify(att_arr_j)),
-                        qt,
-                        sql_db::int64_to_json(target_n),
-                        sql_db::int64_to_json(now_ms),
-                      ],
-                    ) {
-                      Ok(_) => inserted_edits.push((next_n, target_n, ak, au, cur_text, att_arr_j))
-                      Err(e) => return Err(e)
-                    }
-                  }
-                }
-                match t.run(
-                  "UPDATE deferred_files SET resolved_at = ?1 WHERE thread = ?2 AND file_id = ?3 AND resolved_at IS NULL",
-                  [sql_db::int64_to_json(now_ms), sql_db::int64_to_json(tid), base_codec::json_str(fid)],
-                ) {
-                  Ok(_) => ()
-                  Err(e) => return Err(e)
-                }
-                Ok(())
-              }) {
-                Ok(()) => {
-                  match self.on_thread_entry {
-                    Some(cb) => {
-                      for ei in 0..<inserted_edits.length() {
-                        let (en, tn, ak, au, tx, att_arr_j) = inserted_edits[ei]
-                        let fb = build_thread_entry_json(
-                          tid,
-                          en,
-                          "",
-                          ak,
-                          au,
-                          Some(tx),
-                          now_ms,
-                          kind="edit",
-                          target=Some(tn),
-                          allow_null_ts=true,
-                          attachments=att_arr_j,
-                        )
-                        let entry_j = load_thread_entry_view(st, self, self.config.data_dir, tid, en, None, fb)
-                        cb(caller_ws, tid, entry_j, now_ms)
-                      }
-                    }
-                    None => ()
-                  }
-                  fetched_json.push(
-                    base_codec::json_obj([
-                      ("id", base_codec::json_str(fid)),
-                      ("name", base_codec::json_str(fname)),
-                      ("size", base_codec::json_int64(ready_size)),
-                      ("path", base_codec::json_str(local_path)),
-                    ]),
-                  )
-                }
+              match self.resolve_deferred_edits_tx(
+                st,
+                tid,
+                fid,
+                fname,
+                local_path,
+                ready_size,
+                now_ms,
+                Some(caller_ws),
+              ) {
+                Ok(()) => fetched_json.push(
+                  base_codec::json_obj([
+                    ("id", base_codec::json_str(fid)),
+                    ("name", base_codec::json_str(fname)),
+                    ("size", base_codec::json_int64(ready_size)),
+                    ("path", base_codec::json_str(local_path)),
+                  ]),
+                )
                 Err(e) => fetched_json.push(
                   base_codec::json_obj([
                     ("id", base_codec::json_str(fid)),
@@ -3861,13 +3524,11 @@ pub fn WholeAgents::build_domain_handlers(
           _ => false
         }
         if !has_before && !has_limit {
-          return station_tools::text_reply(
-            base_codec::json_stringify(
-              base_codec::json_obj([
-                ("thread", base_codec::json_int64(tid)),
-                ("fetched", base_codec::json_arr(fetched_json)),
-              ]),
-            ),
+          return mcp_json_reply(
+            base_codec::json_obj([
+              ("thread", base_codec::json_int64(tid)),
+              ("fetched", base_codec::json_arr(fetched_json)),
+            ]),
           )
         }
       }
@@ -3878,7 +3539,7 @@ pub fn WholeAgents::build_domain_handlers(
             "SELECT n FROM entries WHERE thread = ?1 AND ts = ?2 AND kind = 'message' LIMIT 1",
             [sql_db::int64_to_json(tid), base_codec::json_str(bts)],
           ) {
-            Ok(Some(br)) => match br.get("n") { Some(base_codec::Json::Num(v, _)) => Some(v.to_int64()), _ => None }
+            Ok(Some(br)) => sql_row_opt_i64(br, "n")
             _ => None
           }
         } else { None }
@@ -3953,7 +3614,7 @@ pub fn WholeAgents::build_domain_handlers(
           if fetched_json.length() > 0 {
             out_fields.push(("fetched", base_codec::json_arr(fetched_json)))
           }
-          return station_tools::text_reply(base_codec::json_stringify(base_codec::json_obj(out_fields)))
+          return mcp_json_reply(base_codec::json_obj(out_fields))
         }
         Err(e) => return station_tools::error_reply("chat_history failed: " + e.message)
       }
@@ -4150,17 +3811,15 @@ pub fn WholeAgents::build_domain_handlers(
           // Open actor with target's REAL runtime from SQLite (never hardcoded "claude").
           let actor = self.hub.ensure_actor(target, target_row.runtime)
           let _ = actor.submit_input(body_text, handed=[(tid, n, false)])
-          return station_tools::text_reply(
-            base_codec::json_stringify(
-              base_codec::json_obj([
-                ("delivered", base_codec::json_bool(true)),
-                ("to", base_codec::json_str(target)),
-                ("runtime", base_codec::json_str(target_row.runtime)),
-                ("thread", base_codec::json_int64(tid)),
-                ("n", base_codec::json_int64(n)),
-                ("ts", base_codec::json_str(posted_ts)),
-              ]),
-            ),
+          return mcp_json_reply(
+            base_codec::json_obj([
+              ("delivered", base_codec::json_bool(true)),
+              ("to", base_codec::json_str(target)),
+              ("runtime", base_codec::json_str(target_row.runtime)),
+              ("thread", base_codec::json_int64(tid)),
+              ("n", base_codec::json_int64(n)),
+              ("ts", base_codec::json_str(posted_ts)),
+            ]),
           )
         }
         Err(e) => return station_tools::error_reply("session_send failed: " + e.message)
@@ -4201,10 +3860,7 @@ pub fn WholeAgents::build_domain_handlers(
       }
     }
     if tool == "slack_api" {
-      let method = match station_common::json_str_field(args, "method") {
-        Some(s) => s.trim()
-        None => ""
-      }
+      let method = jstr_trim(args, "method")
       if !is_valid_slack_method(method) {
         return station_tools::error_reply("not a Slack method: \"" + method + "\"")
       }
@@ -4237,7 +3893,7 @@ pub fn WholeAgents::build_domain_handlers(
               "SELECT connect FROM thread_sessions WHERE thread = ?1 AND session = ?2 LIMIT 1",
               [sql_db::int64_to_json(tid), base_codec::json_str(session)],
             ) {
-              Ok(Some(r)) => match r.get("connect") { Some(base_codec::Json::Str(c)) => Some(c), _ => None }
+              Ok(Some(r)) => sql_row_opt_str(r, "connect")
               _ => None
             }
           } else {
@@ -4406,7 +4062,7 @@ pub fn WholeAgents::build_domain_handlers(
               "SELECT connect FROM thread_sessions WHERE thread = ?1 AND session = ?2 LIMIT 1",
               [sql_db::int64_to_json(tid), base_codec::json_str(session)],
             ) {
-              Ok(Some(r)) => match r.get("connect") { Some(base_codec::Json::Str(c)) => Some(c), _ => None }
+              Ok(Some(r)) => sql_row_opt_str(r, "connect")
               _ => None
             }
           } else {
@@ -4425,7 +4081,7 @@ pub fn WholeAgents::build_domain_handlers(
               "SELECT ts.connect FROM thread_sessions ts JOIN threads t ON t.id = ts.thread WHERE ts.session = ?1 AND t.surface LIKE 'feishu:%' ORDER BY ts.joined_at DESC, ts.rowid DESC LIMIT 1",
               [base_codec::json_str(session)],
             ) {
-              Ok(Some(r)) => match r.get("connect") { Some(base_codec::Json::Str(c)) => Some(c), _ => None }
+              Ok(Some(r)) => sql_row_opt_str(r, "connect")
               _ => None
             }
           }
@@ -4444,10 +4100,7 @@ pub fn WholeAgents::build_domain_handlers(
         Some(r) => return r
         None => ()
       }
-      let raw_ref = match station_common::json_str_field(args, "chat") {
-        Some(c) => c.trim()
-        None => ""
-      }
+      let raw_ref = jstr_trim(args, "chat")
       let mut target = if raw_ref.length() > 0 { raw_ref } else { session }
       let mut entry_hint : Option[Int] = None
       match parse_linked_session(target) {
@@ -4607,10 +4260,7 @@ pub fn WholeAgents::build_domain_handlers(
         Some(r) => return r
         None => ()
       }
-      let name = match station_common::json_str_field(args, "name") {
-        Some(s) => s.trim()
-        None => ""
-      }
+      let name = jstr_trim(args, "name")
       if name.length() == 0 {
         return station_tools::error_reply("name is required: use a skill name returned by search")
       }
@@ -4690,369 +4340,34 @@ pub fn WholeAgents::build_domain_handlers(
       _ => ()
     }
     let words = station_api::search_terms(q)
-    let groups : Array[base_codec::Json] = []
-    let flat_hits : Array[base_codec::Json] = []
-    if words.length() == 0 {
-      return mcp_json_reply(base_codec::json_obj([("groups", base_codec::json_arr(groups)), ("hits", base_codec::json_arr(flat_hits))]))
-    }
-    let ws_scope_sql =
-    " CASE WHEN t.home IS NOT NULL THEN COALESCE(h.ws, ?1) = ?2" +
-    " WHEN NOT EXISTS (SELECT 1 FROM thread_sessions m WHERE m.thread = t.id) THEN ?1 = ?2" +
-    " ELSE EXISTS (SELECT 1 FROM thread_sessions m LEFT JOIN sessions a ON a.key = m.session WHERE m.thread = t.id AND COALESCE(a.ws, ?1) = ?2) END"
-
-    // 1) `chat`
-    if kind_requested(kinds, "chat") {
-      let (like_sql, like_params) = build_like_clauses("COALESCE(t.title, '') || ' ' || COALESCE(t.auto_title, '') || ' ' || COALESCE(t.home, '')", words, 3)
-      let params : Array[base_codec::Json] = [base_codec::json_str(home_ws), base_codec::json_str(caller_ws)]
-      for i in 0..<like_params.length() { params.push(like_params[i]) }
-      let lim_idx = 3 + like_params.length()
-      params.push(base_codec::json_int(limit + 1))
-      match st.db.all(
-        "SELECT t.id, t.title, t.auto_title, t.home, t.created_at, t.archived_at, t.hidden_at FROM threads t" +
-        " LEFT JOIN sessions h ON h.key = t.home WHERE" + ws_scope_sql + like_sql +
-        " ORDER BY t.created_at DESC LIMIT ?" + lim_idx.to_string(),
-        params,
-      ) {
-        Ok(rows) => {
-          let hits : Array[base_codec::Json] = []
-          let more = rows.length() > limit
-          let n = if more { limit } else { rows.length() }
-          for i in 0..<n {
-            let r = rows[i]
-            let title = match sql_row_nonempty_str(r, "title") {
-              Some(s) => s
-              None => match sql_row_nonempty_str(r, "auto_title") {
-                Some(a) => a
-                None => "(untitled)"
-              }
-            }
-            let chat_key = ps_row_str(r, "home")
-            let fields : Array[(String, base_codec::Json)] = [
-              ("kind", base_codec::json_str("chat")),
-              ("title", base_codec::json_str(title)),
-              ("text", base_codec::json_str(title)),
-              ("at", base_codec::json_int64(ps_row_i64(r, "created_at"))),
-            ]
-            if chat_key.length() > 0 {
-              fields.push(("chat", base_codec::json_str(chat_key)))
-              match self.chat_link_fn {
-                Some(lf) => {
-                  let lnk = lf(caller_ws, chat_key)
-                  if lnk.length() > 0 { fields.push(("link", base_codec::json_str(lnk))) }
-                }
-                None => ()
-              }
-            }
-            if ps_row_opt_i64(r, "archived_at").is_some() || ps_row_opt_i64(r, "hidden_at").is_some() {
-              fields.push(("archived", base_codec::json_bool(true)))
-            }
-            let hj = base_codec::json_obj(fields)
-            hits.push(hj)
-            flat_hits.push(hj)
-          }
-          if hits.length() > 0 {
-            groups.push(base_codec::json_obj([("kind", base_codec::json_str("chat")), ("hits", base_codec::json_arr(hits)), ("more", base_codec::json_bool(more))]))
-          }
-        }
-        Err(_) => ()
-      }
+    let sess_ws_opt : Option[String] = if kind_requested(kinds, "file") {
+      match st.get_session(session) { Ok(Some(sr)) => Some(sr.workspace), _ => None }
+    } else { None }
+    let (groups, flat_hits) = match whole_search_local(
+      st,
+      sep,
+      agent_home,
+      caller_ws,
+      home_ws,
+      words,
+      kinds,
+      limit,
+      fn(ck : String) -> String {
+        match self.chat_link_fn { Some(lf) => lf(caller_ws, ck), None => "" }
+      },
+      self.profiles_json_fn,
+      true,
+      sess_ws_opt,
+    ) {
+      Ok(pair) => pair
+      Err(e) => return station_tools::error_reply(e)
     }
 
-    // 2) `message`
-    if kind_requested(kinds, "message") {
-      let (like_sql, like_params) = build_like_clauses("COALESCE(t.title, '') || ' ' || COALESCE(e.text, '')", words, 3)
-      let params : Array[base_codec::Json] = [base_codec::json_str(home_ws), base_codec::json_str(caller_ws)]
-      for i in 0..<like_params.length() { params.push(like_params[i]) }
-      let lim_idx = 3 + like_params.length()
-      params.push(base_codec::json_int(limit + 1))
-      match st.db.all(
-        "SELECT e.thread, e.n, e.text, e.at, t.title, t.home FROM entries e" +
-        " JOIN threads t ON t.id = e.thread LEFT JOIN sessions h ON h.key = t.home" +
-        " WHERE e.kind = 'message' AND" + ws_scope_sql + like_sql +
-        " ORDER BY e.at DESC, e.rowid DESC LIMIT ?" + lim_idx.to_string(),
-        params,
-      ) {
-        Ok(rows) => {
-          let hits : Array[base_codec::Json] = []
-          let more = rows.length() > limit
-          let n = if more { limit } else { rows.length() }
-          for i in 0..<n {
-            let r = rows[i]
-            let txt = ps_row_str(r, "text")
-            let ttl = ps_row_str(r, "title")
-            let chat_key = ps_row_str(r, "home")
-            let excerpt = station_api::make_excerpt(txt, words)
-            let fields : Array[(String, base_codec::Json)] = [
-              ("kind", base_codec::json_str("message")),
-              ("thread", base_codec::json_int64(ps_row_i64(r, "thread"))),
-              ("n", base_codec::json_int64(ps_row_i64(r, "n"))),
-              ("title", base_codec::json_str(ttl)),
-              ("text", base_codec::json_str(excerpt)),
-              ("excerpt", base_codec::json_str(excerpt)),
-              ("seq", base_codec::json_int64(ps_row_i64(r, "n"))),
-              ("at", base_codec::json_int64(ps_row_i64(r, "at"))),
-            ]
-            if ttl.length() > 0 { fields.push(("chatTitle", base_codec::json_str(ttl))) }
-            if chat_key.length() > 0 {
-              fields.push(("chat", base_codec::json_str(chat_key)))
-              match self.chat_link_fn {
-                Some(lf) => {
-                  let lnk = lf(caller_ws, chat_key)
-                  if lnk.length() > 0 { fields.push(("link", base_codec::json_str(lnk))) }
-                }
-                None => ()
-              }
-            }
-            let hj = base_codec::json_obj(fields)
-            hits.push(hj)
-            flat_hits.push(hj)
-          }
-          if hits.length() > 0 {
-            groups.push(base_codec::json_obj([("kind", base_codec::json_str("message")), ("hits", base_codec::json_arr(hits)), ("more", base_codec::json_bool(more))]))
-          }
-        }
-        Err(_) => ()
-      }
-    }
-
-    // 3) `history`
-    if kind_requested(kinds, "history") {
-      let (like_sql, like_params) = build_like_clauses("COALESCE(tu.detail, '') || ' ' || COALESCE(tu.declared, '')", words, 3)
-      let params : Array[base_codec::Json] = [base_codec::json_str(home_ws), base_codec::json_str(caller_ws)]
-      for i in 0..<like_params.length() { params.push(like_params[i]) }
-      let lim_idx = 3 + like_params.length()
-      params.push(base_codec::json_int(limit + 1))
-      match st.db.all(
-        "SELECT tu.session_key, tu.started_at, tu.detail, tu.declared, s.title FROM turns tu" +
-        " JOIN sessions s ON s.key = tu.session_key WHERE COALESCE(s.ws, ?1) = ?2" + like_sql +
-        " ORDER BY tu.started_at DESC LIMIT ?" + lim_idx.to_string(),
-        params,
-      ) {
-        Ok(rows) => {
-          let hits : Array[base_codec::Json] = []
-          let more = rows.length() > limit
-          let n = if more { limit } else { rows.length() }
-          for i in 0..<n {
-            let r = rows[i]
-            let skey = ps_row_str(r, "session_key")
-            let det = ps_row_str(r, "detail")
-            let dec = ps_row_str(r, "declared")
-            let txt = if det.length() > 0 { det } else { dec }
-            let fields : Array[(String, base_codec::Json)] = [
-              ("kind", base_codec::json_str("history")),
-              ("title", base_codec::json_str(ps_row_str(r, "title"))),
-              ("text", base_codec::json_str(station_api::make_excerpt(txt, words))),
-              ("chat", base_codec::json_str(skey)),
-              ("at", base_codec::json_int64(ps_row_i64(r, "started_at"))),
-            ]
-            let hj = base_codec::json_obj(fields)
-            hits.push(hj)
-            flat_hits.push(hj)
-          }
-          if hits.length() > 0 {
-            groups.push(base_codec::json_obj([("kind", base_codec::json_str("history")), ("hits", base_codec::json_arr(hits)), ("more", base_codec::json_bool(more))]))
-          }
-        }
-        Err(_) => ()
-      }
-    }
-
-    // 4) `job`
-    if kind_requested(kinds, "job") {
-      let (like_sql, like_params) = build_like_clauses("COALESCE(j.name, '') || ' ' || COALESCE(j.command, '')", words, 3)
-      let params : Array[base_codec::Json] = [base_codec::json_str(home_ws), base_codec::json_str(caller_ws)]
-      for i in 0..<like_params.length() { params.push(like_params[i]) }
-      let lim_idx = 3 + like_params.length()
-      params.push(base_codec::json_int(limit + 1))
-      match st.db.all(
-        "SELECT j.id, j.session_key, j.name, j.command, j.port, j.started_at FROM jobs j" +
-        " JOIN sessions s ON s.key = j.session_key WHERE COALESCE(s.ws, ?1) = ?2" + like_sql +
-        " ORDER BY j.started_at DESC LIMIT ?" + lim_idx.to_string(),
-        params,
-      ) {
-        Ok(rows) => {
-          let hits : Array[base_codec::Json] = []
-          let more = rows.length() > limit
-          let n = if more { limit } else { rows.length() }
-          for i in 0..<n {
-            let r = rows[i]
-            let fields : Array[(String, base_codec::Json)] = [
-              ("kind", base_codec::json_str("job")),
-              ("title", base_codec::json_str(ps_row_str(r, "name"))),
-              ("text", base_codec::json_str(ps_row_str(r, "command"))),
-              ("job", base_codec::json_str(ps_row_str(r, "id"))),
-              ("chat", base_codec::json_str(ps_row_str(r, "session_key"))),
-              ("at", base_codec::json_int64(ps_row_i64(r, "started_at"))),
-            ]
-            match ps_row_opt_i64(r, "port") {
-              Some(p) => fields.push(("port", base_codec::json_int64(p)))
-              None => ()
-            }
-            let hj = base_codec::json_obj(fields)
-            hits.push(hj)
-            flat_hits.push(hj)
-          }
-          if hits.length() > 0 {
-            groups.push(base_codec::json_obj([("kind", base_codec::json_str("job")), ("hits", base_codec::json_arr(hits)), ("more", base_codec::json_bool(more))]))
-          }
-        }
-        Err(_) => ()
-      }
-    }
-
-    // 5) `memory` & `skill`
-    if kind_requested(kinds, "memory") || kind_requested(kinds, "skill") {
-      match station_sessions::workspace_agent_home_path(agent_home, Some(caller_ws), Some(home_ws)) {
-        Ok(ws_home) => {
-          match ps_ws_rel_prefix_checked(caller_ws, home_ws) {
-            Ok(ws_rel) => {
-              if kind_requested(kinds, "memory") {
-                match station_sys::read_under_nofollow(agent_home, ws_rel + "MEMORY.md", 0L, PEER_MEMORY_FILE_MOST.to_int64()) {
-                  Some((bytes, _)) => {
-                    let text = bytes.to_string()
-                    if station_api::has_all_terms(text, words) {
-                      let hj = base_codec::json_obj([
-                        ("kind", base_codec::json_str("memory")),
-                        ("title", base_codec::json_str("MEMORY.md")),
-                        ("text", base_codec::json_str(station_api::make_excerpt(text, words))),
-                        ("path", base_codec::json_str(nodepath::join(sep, [ws_home, "MEMORY.md"]))),
-                      ])
-                      flat_hits.push(hj)
-                      groups.push(base_codec::json_obj([("kind", base_codec::json_str("memory")), ("hits", base_codec::json_arr([hj])), ("more", base_codec::json_bool(false))]))
-                    }
-                  }
-                  None => ()
-                }
-              }
-              if kind_requested(kinds, "skill") {
-                let skills_dir = nodepath::join(sep, [ws_home, "skills"])
-                match station_sys::read_dir(skills_dir) {
-                  Some(names) => {
-                    let sub_tokens = station_api::skill_sub_tokens(words)
-                    let ex_words = station_api::skill_excerpt_words(words, sub_tokens)
-                    let scored : Array[(Int, String, String)] = []
-                    for i in 0..<names.length() {
-                      let sname = names[i]
-                      if !is_safe_skill_component(sname) { continue }
-                      match read_skill_from_root_nofollow(agent_home, ws_rel, sname, "SKILL.md", sep) {
-                        Some((text, _)) => {
-                          let desc = station_api::skill_front_description(text)
-                          let sc = station_api::skill_match_score(sname, desc, text, words, sub_tokens)
-                          if sc > 0 {
-                            scored.push((sc, sname, text))
-                          }
-                        }
-                        None => ()
-                      }
-                    }
-                    // Sort scored skills by score DESC, then skill name ASC.
-                    let mut si = 1
-                    while si < scored.length() {
-                      let cur = scored[si]
-                      let mut pos = si
-                      while pos > 0 {
-                        let prev = scored[pos - 1]
-                        if cur.0 > prev.0 || (cur.0 == prev.0 && cur.1 < prev.1) {
-                          scored[pos] = prev
-                          pos = pos - 1
-                        } else {
-                          break
-                        }
-                      }
-                      scored[pos] = cur
-                      si = si + 1
-                    }
-                    let hits : Array[base_codec::Json] = []
-                    let more = scored.length() > limit
-                    let take = if more { limit } else { scored.length() }
-                    for i in 0..<take {
-                      let (_, sname, text) = scored[i]
-                      let hj = base_codec::json_obj([
-                        ("kind", base_codec::json_str("skill")),
-                        ("title", base_codec::json_str(sname)),
-                        ("skill", base_codec::json_str(sname)),
-                        ("text", base_codec::json_str(station_api::make_excerpt(text, ex_words))),
-                      ])
-                      hits.push(hj)
-                      flat_hits.push(hj)
-                    }
-                    if hits.length() > 0 {
-                      groups.push(base_codec::json_obj([("kind", base_codec::json_str("skill")), ("hits", base_codec::json_arr(hits)), ("more", base_codec::json_bool(more))]))
-                    }
-                  }
-                  None => ()
-                }
-              }
-            }
-            Err(_) => ()
-          }
-        }
-        Err(_) => ()
-      }
-    }
-
-    // 6) `profile`
-    if kind_requested(kinds, "profile") {
-      match self.profiles_json_fn {
-        Some(get_profs) => {
-          let profs = get_profs()
-          let hits : Array[base_codec::Json] = []
-          let mut more = false
-          for i in 0..<profs.length() {
-            let p = profs[i]
-            if !profile_visible_in_ws(p, caller_ws, home_ws) { continue }
-            let pname = station_common::json_str_field(p, "name").unwrap_or("")
-            let prt = station_common::json_str_field(p, "runtime").unwrap_or("")
-            let pemail = station_common::json_str_field(p, "email").unwrap_or("")
-            let hay = pname + " " + prt + " " + pemail
-            if station_api::has_all_terms(hay, words) {
-              if hits.length() >= limit {
-                more = true
-                break
-              }
-              let hj = base_codec::json_obj([
-                ("kind", base_codec::json_str("profile")),
-                ("title", base_codec::json_str(pname)),
-                ("text", base_codec::json_str(prt + (if pemail.length() > 0 { " (" + pemail + ")" } else { "" }))),
-              ])
-              hits.push(hj)
-              flat_hits.push(hj)
-            }
-          }
-          if hits.length() > 0 {
-            groups.push(base_codec::json_obj([("kind", base_codec::json_str("profile")), ("hits", base_codec::json_arr(hits)), ("more", base_codec::json_bool(more))]))
-          }
-        }
-        None => ()
-      }
-    }
-
-    // 7) `file`
-    if kind_requested(kinds, "file") {
-      let sess_ws = match st.get_session(session) {
-        Ok(Some(sr)) => sr.workspace
-        _ => ""
-      }
-      if sess_ws.length() > 0 {
-        let (fhits, fmore) = search_workspace_files_bounded(sess_ws, sep, words, limit)
-        if fhits.length() > 0 {
-          for fi in 0..<fhits.length() {
-            flat_hits.push(fhits[fi])
-          }
-          groups.push(base_codec::json_obj([("kind", base_codec::json_str("file")), ("hits", base_codec::json_arr(fhits)), ("more", base_codec::json_bool(fmore))]))
-        }
-      }
-    }
-
-    // If `station` was omitted and remote workspace peers are wired, fan out asynchronously across all stations
-    // for non-synced kinds (skills and memory are workspace-synced across stations).
     if search_station_arg.is_none() {
       let remote_kinds : Array[String] = []
       for ki in 0..<kinds.length() {
         let k = kinds[ki]
-        if k != "skill" && k != "memory" {
-          remote_kinds.push(k)
-        }
+        if k != "skill" && k != "memory" { remote_kinds.push(k) }
       }
       if remote_kinds.length() > 0 {
         match mcp_handle_search_cross(self, session, caller_ws, q, remote_kinds, limit, None, fn() { groups }) {
@@ -5062,14 +4377,7 @@ pub fn WholeAgents::build_domain_handlers(
       }
     }
 
-    station_tools::text_reply(
-      base_codec::json_stringify(
-        base_codec::json_obj([
-          ("groups", base_codec::json_arr(groups)),
-          ("hits", base_codec::json_arr(flat_hits)),
-        ]),
-      ),
-    )
+    mcp_json_reply(base_codec::json_obj([("groups", base_codec::json_arr(groups)), ("hits", base_codec::json_arr(flat_hits))]))
   }
 
   let job_handler = fn(session : String, tool : String, args : base_codec::Json) -> station_tools::ToolReply {
@@ -5091,10 +4399,7 @@ pub fn WholeAgents::build_domain_handlers(
         Some(c) => if c.length() > 0 { c } else { self.config.data_dir }
         None => self.config.data_dir
       }
-      let port_opt : Option[Int] = match base_codec::json_get(args, "port") {
-        Some(base_codec::Json::Num(n, _)) => Some(n.to_int())
-        _ => None
-      }
+      let port_opt : Option[Int] = station_common::json_int_field(args, "port")
       let watch = station_common::json_bool_field(args, "watch").unwrap_or(false)
       let req = station_jobs::JobStartRequest::{
         session: session,
@@ -5121,7 +4426,7 @@ pub fn WholeAgents::build_domain_handlers(
               return station_tools::error_reply(e)
             }
           }
-          return station_tools::text_reply(base_codec::json_stringify(rec.to_json()))
+          return mcp_json_reply(rec.to_json())
         }
         Err(e) => return station_tools::error_reply(e)
       }
@@ -5159,7 +4464,7 @@ pub fn WholeAgents::build_domain_handlers(
               Ok(_) => ()
               Err(e) => return station_tools::error_reply(e)
             }
-            return station_tools::text_reply(base_codec::json_stringify(rec.to_json()))
+            return mcp_json_reply(rec.to_json())
           }
           Err(e) => return station_tools::error_reply(e)
         }
@@ -5220,7 +4525,7 @@ pub fn WholeAgents::build_domain_handlers(
           let projs : Array[base_codec::Json] = []
           for i in 0..<rows.length() {
             let r = rows[i]
-            let name = match r.get("project") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+            let name = sql_row_str(r, "project")
             let cnt = match r.get("cnt") { Some(v) => v, None => base_codec::json_int(0) }
             seen_names.set(name, true)
             let entry_key = caller_ws + ":" + name
@@ -5340,16 +4645,14 @@ pub fn WholeAgents::build_domain_handlers(
       if !station_sys::write_file_atomic(info_path, payload.to_bytes(), mode=384) {
         return station_tools::error_reply("project_manage set_info failed to atomically persist projects-info.json")
       }
-      return station_tools::text_reply(
-        base_codec::json_stringify(
-          base_codec::json_obj([
-            ("updated", base_codec::json_bool(true)),
-            ("workspace", base_codec::json_str(caller_ws)),
-            ("name", base_codec::json_str(clean)),
-            ("note", base_codec::json_str(note)),
-            ("refs", jstr_arr(refs_list)),
-          ]),
-        ),
+      return mcp_json_reply(
+        base_codec::json_obj([
+          ("updated", base_codec::json_bool(true)),
+          ("workspace", base_codec::json_str(caller_ws)),
+          ("name", base_codec::json_str(clean)),
+          ("note", base_codec::json_str(note)),
+          ("refs", jstr_arr(refs_list)),
+        ]),
       )
     }
     if action == "reclassify" {
@@ -5366,14 +4669,12 @@ pub fn WholeAgents::build_domain_handlers(
         Err(e) => return station_tools::error_reply(e)
       }
       match st.update_thread_metadata(tid, None, Some(clean), None, None) {
-        Ok(updated) => return station_tools::text_reply(
-          base_codec::json_stringify(
-            base_codec::json_obj([
-              ("updated", base_codec::json_bool(updated)),
-              ("thread", base_codec::json_int64(tid)),
-              ("project", base_codec::json_str(clean)),
-            ]),
-          ),
+        Ok(updated) => return mcp_json_reply(
+          base_codec::json_obj([
+            ("updated", base_codec::json_bool(updated)),
+            ("thread", base_codec::json_int64(tid)),
+            ("project", base_codec::json_str(clean)),
+          ]),
         )
         Err(e) => return station_tools::error_reply("project_manage reclassify failed: " + e.message)
       }
@@ -5406,15 +4707,13 @@ pub fn WholeAgents::build_domain_handlers(
           ],
         )
       }) {
-        Ok(n) => return station_tools::text_reply(
-          base_codec::json_stringify(
-            base_codec::json_obj([
-              ("action", base_codec::json_str(action)),
-              ("from", base_codec::json_str(from_name)),
-              ("to", base_codec::json_str(to_name)),
-              ("updated", base_codec::json_int(n)),
-            ]),
-          ),
+        Ok(n) => return mcp_json_reply(
+          base_codec::json_obj([
+            ("action", base_codec::json_str(action)),
+            ("from", base_codec::json_str(from_name)),
+            ("to", base_codec::json_str(to_name)),
+            ("updated", base_codec::json_int(n)),
+          ]),
         )
         Err(e) => return station_tools::error_reply("project_manage " + action + " failed: " + e.message)
       }
@@ -5471,7 +4770,7 @@ pub fn WholeAgents::build_domain_handlers(
         }
       }
       match self.mcp_asks.tool(session, ws_opt, args, current_cfg, views, post_card) {
-        Ok(res) => return station_tools::text_reply(base_codec::json_stringify(res))
+        Ok(res) => return mcp_json_reply(res)
         Err(e) => return station_tools::error_reply(e)
       }
     }
@@ -5706,30 +5005,12 @@ pub fn WholeAgents::deferred_file_for_session(
     None => return None
   }
   let parse_row = fn(r : Map[String, base_codec::Json]) -> DeferredSessionFile {
-    let tid = match r.get("thread") {
-      Some(base_codec::Json::Num(v, _)) => v.to_int64()
-      _ => 0L
-    }
-    let surf = match r.get("surface") {
-      Some(base_codec::Json::Str(s)) => s
-      _ => ""
-    }
-    let cid = match r.get("ts_connect") {
-      Some(base_codec::Json::Str(s)) => s
-      _ => ""
-    }
-    let fid = match r.get("df_file_id") {
-      Some(base_codec::Json::Str(s)) => s
-      _ => ""
-    }
-    let fname = match r.get("df_name") {
-      Some(base_codec::Json::Str(s)) => s
-      _ => "attachment"
-    }
-    let fsize = match r.get("df_size") {
-      Some(base_codec::Json::Num(v, _)) => v.to_int64()
-      _ => 0L
-    }
+    let tid = sql_row_i64(r, "thread")
+    let surf = sql_row_str(r, "surface")
+    let cid = sql_row_str(r, "ts_connect")
+    let fid = sql_row_str(r, "df_file_id")
+    let fname = sql_row_str(r, "df_name", "attachment")
+    let fsize = sql_row_i64(r, "df_size")
     let furl = match r.get("df_url") {
       Some(base_codec::Json::Str(s)) => if s.length() > 0 { Some(s) } else { None }
       _ => None
@@ -5869,6 +5150,52 @@ pub fn WholeAgents::commit_deferred_thumb_bytes(
   }
 }
 
+fn atomic_write_staged_bytes(
+  fs : station_jobs::FsPort,
+  random_bytes_fn : (Int) -> Result[Bytes, String],
+  dir : String,
+  dest_path : String,
+  raw_bytes : Bytes,
+  now_ms : Int64,
+) -> Bool {
+  let _ = (fs.mkdir_p)(dir)
+  let sfx = match random_bytes_fn(4) {
+    Ok(rb) => crypto::bytes_to_hex(rb)
+    Err(_) => now_ms.to_string()
+  }
+  let part = dest_path + ".part-" + sfx
+  if (fs.write_bytes)(part, raw_bytes) && (fs.rename)(part, dest_path) {
+    true
+  } else {
+    let _ = (fs.remove_file)(part)
+    false
+  }
+}
+
+fn record_downloaded_file_db(
+  st : station_store::Store,
+  dl_scope : String,
+  file_id : String,
+  name : String,
+  size : Int64,
+  path : String,
+  now_ms : Int64,
+) -> Unit {
+  let cutoff_ms = now_ms - 30L * 86400L * 1000L
+  let _ = st.db.run(
+    "INSERT OR REPLACE INTO downloaded_files (scope, file_id, name, size, path, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+    [
+      base_codec::json_str(dl_scope),
+      base_codec::json_str(file_id),
+      base_codec::json_str(name),
+      sql_db::int64_to_json(size),
+      base_codec::json_str(path),
+      sql_db::int64_to_json(now_ms),
+    ],
+  )
+  let _ = st.db.run("DELETE FROM downloaded_files WHERE at < ?1", [sql_db::int64_to_json(cutoff_ms)])
+}
+
 /// Downloads a deferred platform attachment via `on_platform_download`, enforces the 50 MiB cap,
 /// and atomically stages it into `dest_path` (shared by `chat_history(fetch=[...])` and unit tests).
 pub fn download_and_stage_deferred_attachment(
@@ -5895,16 +5222,9 @@ pub fn download_and_stage_deferred_attachment(
   if rlen > MAX_AGENT_FILE_BYTES {
     return Err("over 50 MB")
   }
-  let _ = (fs.mkdir_p)(uploads_dir)
-  let part_sfx = match random_bytes_fn(4) {
-    Ok(rb) => crypto::bytes_to_hex(rb)
-    Err(_) => now_ms.to_string()
-  }
-  let part = dest_path + ".part-" + part_sfx
-  if (fs.write_bytes)(part, raw_bytes) && (fs.rename)(part, dest_path) {
+  if atomic_write_staged_bytes(fs, random_bytes_fn, uploads_dir, dest_path, raw_bytes, now_ms) {
     Ok((dest_path, rlen))
   } else {
-    let _ = (fs.remove_file)(part)
     Err("failed to write downloaded file " + req.file_id)
   }
 }
@@ -5984,20 +5304,198 @@ pub fn WholeAgents::download_deferred_thumb(
 /// Checks local disk and station-level `downloaded_files` cache for `def` without hitting the network.
 /// When found, ensures the file is placed at `<workspace>/uploads/<upload_name>`, resolves `deferred_files`,
 /// and returns `Some(dest_path)`.
-pub fn WholeAgents::try_resolve_deferred_from_cache(
+fn WholeAgents::stage_deferred_from_cache(
+  self : WholeAgents,
+  st : station_store::Store,
+  dl_scope : String,
+  file_id : String,
+  uploads_dir : String,
+  dest_path : String,
+  now_ms : Int64,
+) -> Option[Int64] {
+  match (self.jobs.fs.lstat)(dest_path) {
+    Some(ls) => if ls.is_file() { return Some(ls.size) }
+    None => ()
+  }
+  match st.db.first(
+    "SELECT path, size FROM downloaded_files WHERE scope = ?1 AND file_id = ?2 LIMIT 1",
+    [base_codec::json_str(dl_scope), base_codec::json_str(file_id)],
+  ) {
+    Ok(Some(cr)) => match cr.get("path") {
+      Some(base_codec::Json::Str(cpath)) => match (self.jobs.fs.lstat)(cpath) {
+        Some(cs) => if cs.is_file() {
+          if cpath == dest_path {
+            return Some(cs.size)
+          }
+          match (self.jobs.fs.read_bytes)(cpath) {
+            Some(raw_bytes) => {
+              if atomic_write_staged_bytes(
+                self.jobs.fs,
+                self.random_bytes_fn,
+                uploads_dir,
+                dest_path,
+                raw_bytes,
+                now_ms,
+              ) {
+                return Some(raw_bytes.length().to_int64())
+              }
+            }
+            None => ()
+          }
+        }
+        None => ()
+      }
+      _ => ()
+    }
+    _ => ()
+  }
+  None
+}
+
+fn WholeAgents::resolve_deferred_edits_tx(
+  self : WholeAgents,
+  st : station_store::Store,
+  tid : Int64,
+  file_id : String,
+  fname : String,
+  local_path : String,
+  ready_size : Int64,
+  now_ms : Int64,
+  notify_ws : Option[String],
+) -> Result[Unit, sql_db::SqlError] {
+  let att_fields : Array[(String, base_codec::Json)] = [
+    ("name", base_codec::json_str(fname)),
+    ("path", base_codec::json_str(local_path)),
+    ("size", base_codec::json_int64(ready_size)),
+  ]
+  match probe_file_dimensions(self.jobs.fs, local_path) {
+    Some((w, h)) => {
+      att_fields.push(("width", base_codec::json_int(w)))
+      att_fields.push(("height", base_codec::json_int(h)))
+    }
+    None => ()
+  }
+  let att_obj = base_codec::json_obj(att_fields)
+  let inserted_edits : Array[(Int64, Int64, String, String, String, base_codec::Json)] = []
+  let tx_res = st.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let unresolved = match t.all(
+      "SELECT DISTINCT n FROM deferred_files WHERE thread = ?1 AND file_id = ?2 AND resolved_at IS NULL ORDER BY n LIMIT 50",
+      [sql_db::int64_to_json(tid), base_codec::json_str(file_id)],
+    ) {
+      Ok(ns) => ns
+      Err(e) => return Err(e)
+    }
+    for ui in 0..<unresolved.length() {
+      let target_n = match unresolved[ui].get("n") {
+        Some(base_codec::Json::Num(v, _)) => v.to_int64()
+        _ => continue
+      }
+      let msg_row = match t.first(
+        "SELECT author_kind, author, text, attachments, quotes FROM entries WHERE thread = ?1 AND n = ?2 AND kind = 'message' LIMIT 1",
+        [sql_db::int64_to_json(tid), sql_db::int64_to_json(target_n)],
+      ) {
+        Ok(Some(mr)) => mr
+        _ => continue
+      }
+      let latest_edit = match t.first(
+        "SELECT text, attachments FROM entries WHERE thread = ?1 AND target = ?2 AND n > ?2 AND kind = 'edit' ORDER BY n DESC LIMIT 1",
+        [sql_db::int64_to_json(tid), sql_db::int64_to_json(target_n)],
+      ) {
+        Ok(le) => le
+        Err(_) => None
+      }
+      let src_row = match latest_edit { Some(le) => le, None => msg_row }
+      let cur_text = sql_row_str(src_row, "text")
+      let cur_att_raw = match sql_row_opt_str(src_row, "attachments") { Some(s) => s, None => "[]" }
+      let att_list : Array[base_codec::Json] = match base_codec::json_parse(cur_att_raw) {
+        base_codec::JsonParseResult::Ok(base_codec::Json::Arr(arr)) => arr
+        _ => []
+      }
+      let mut has_path = false
+      for ai in 0..<att_list.length() {
+        if station_common::json_str_field(att_list[ai], "path").unwrap_or("") == local_path {
+          has_path = true
+        }
+      }
+      if !has_path {
+        att_list.push(att_obj)
+        let att_arr_j = base_codec::json_arr(att_list)
+        let next_n = match t.first(
+          "SELECT COALESCE(MAX(n), 0) + 1 AS next_n FROM entries WHERE thread = ?1",
+          [sql_db::int64_to_json(tid)],
+        ) {
+          Ok(Some(nr)) => sql_row_i64(nr, "next_n", 1L)
+          _ => 1L
+        }
+        let ak = match sql_row_opt_str(msg_row, "author_kind") { Some(s) => s, None => "person" }
+        let au = sql_row_str(msg_row, "author")
+        let qt = match msg_row.get("quotes") { Some(v) => v, None => base_codec::json_null() }
+        match t.run(
+          "INSERT INTO entries (thread, n, kind, ts, author_kind, author, text, attachments, quotes, target, at) VALUES (?1, ?2, 'edit', NULL, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+          [
+            sql_db::int64_to_json(tid),
+            sql_db::int64_to_json(next_n),
+            base_codec::json_str(ak),
+            base_codec::json_str(au),
+            base_codec::json_str(cur_text),
+            base_codec::json_str(base_codec::json_stringify(att_arr_j)),
+            qt,
+            sql_db::int64_to_json(target_n),
+            sql_db::int64_to_json(now_ms),
+          ],
+        ) {
+          Ok(_) => inserted_edits.push((next_n, target_n, ak, au, cur_text, att_arr_j))
+          Err(e) => return Err(e)
+        }
+      }
+    }
+    match t.run(
+      "UPDATE deferred_files SET resolved_at = ?1 WHERE thread = ?2 AND file_id = ?3 AND resolved_at IS NULL",
+      [sql_db::int64_to_json(now_ms), sql_db::int64_to_json(tid), base_codec::json_str(file_id)],
+    ) {
+      Ok(_) => Ok(())
+      Err(e) => Err(e)
+    }
+  })
+  match (tx_res, notify_ws, self.on_thread_entry) {
+    (Ok(()), Some(ws), Some(cb)) => {
+      for ei in 0..<inserted_edits.length() {
+        let (en, tn, ak, au, tx, att_arr_j) = inserted_edits[ei]
+        let fb = build_thread_entry_json(
+          tid,
+          en,
+          "",
+          ak,
+          au,
+          Some(tx),
+          now_ms,
+          kind="edit",
+          target=Some(tn),
+          allow_null_ts=true,
+          attachments=att_arr_j,
+        )
+        let entry_j = load_thread_entry_view(st, self, self.config.data_dir, tid, en, None, fb)
+        cb(ws, tid, entry_j, now_ms)
+      }
+    }
+    _ => ()
+  }
+  tx_res
+}
+
+fn WholeAgents::deferred_session_paths(
   self : WholeAgents,
   whole_store : WholeStore,
   session : String,
   def : DeferredSessionFile,
-  now_ms : Int64,
-) -> Option[String] {
+) -> Result[(station_store::Store, String, String, String, String), String] {
   let st = match whole_store.store {
     Some(s) => s
-    None => return None
+    None => return Err("store unavailable")
   }
   let sess_row = match st.get_session(session) {
     Ok(Some(sr)) => sr
-    _ => return None
+    _ => return Err("unknown session: " + session)
   }
   let caller_ws = match sess_row.ws {
     Some(w) => if w.length() > 0 { w } else { self.config.home_ws }
@@ -6006,49 +5504,23 @@ pub fn WholeAgents::try_resolve_deferred_from_cache(
   let dl_scope = caller_ws + "\u{0000}" + def.surface
   let uploads_dir = nodepath::join(self.jobs.fs.sep, [sess_row.workspace, "uploads"])
   let dest_path = nodepath::join(self.jobs.fs.sep, [uploads_dir, def.upload_name])
-  let mut ready_size = -1L
-  match (self.jobs.fs.lstat)(dest_path) {
-    Some(ls) => if ls.is_file() { ready_size = ls.size }
-    None => ()
+  Ok((st, caller_ws, dl_scope, uploads_dir, dest_path))
+}
+
+pub fn WholeAgents::try_resolve_deferred_from_cache(
+  self : WholeAgents,
+  whole_store : WholeStore,
+  session : String,
+  def : DeferredSessionFile,
+  now_ms : Int64,
+) -> Option[String] {
+  let (st, _, dl_scope, uploads_dir, dest_path) = match self.deferred_session_paths(whole_store, session, def) {
+    Ok(v) => v
+    Err(_) => return None
   }
-  if ready_size < 0L {
-    match st.db.first(
-      "SELECT path, size FROM downloaded_files WHERE scope = ?1 AND file_id = ?2 LIMIT 1",
-      [base_codec::json_str(dl_scope), base_codec::json_str(def.file_id)],
-    ) {
-      Ok(Some(cr)) => match cr.get("path") {
-        Some(base_codec::Json::Str(cpath)) => match (self.jobs.fs.lstat)(cpath) {
-          Some(cs) => if cs.is_file() {
-            if cpath == dest_path {
-              ready_size = cs.size
-            } else {
-              match (self.jobs.fs.read_bytes)(cpath) {
-                Some(raw_bytes) => {
-                  let _ = (self.jobs.fs.mkdir_p)(uploads_dir)
-                  let sfx = match (self.random_bytes_fn)(4) {
-                    Ok(rb) => crypto::bytes_to_hex(rb)
-                    Err(_) => now_ms.to_string()
-                  }
-                  let part = dest_path + ".part-" + sfx
-                  if (self.jobs.fs.write_bytes)(part, raw_bytes) && (self.jobs.fs.rename)(part, dest_path) {
-                    ready_size = raw_bytes.length().to_int64()
-                  } else {
-                    let _ = (self.jobs.fs.remove_file)(part)
-                  }
-                }
-                None => ()
-              }
-            }
-          }
-          None => ()
-        }
-        _ => ()
-      }
-      _ => ()
-    }
-  }
-  if ready_size < 0L {
-    return None
+  let ready_size = match self.stage_deferred_from_cache(st, dl_scope, def.file_id, uploads_dir, dest_path, now_ms) {
+    Some(sz) => sz
+    None => return None
   }
   match self.finalize_resolved_deferred_file(st, def, dest_path, ready_size, now_ms) {
     Ok(p) => Some(p)
@@ -6066,48 +5538,18 @@ pub fn WholeAgents::commit_deferred_file_bytes(
   raw_bytes : Bytes,
   now_ms : Int64,
 ) -> Result[String, String] {
-  let st = match whole_store.store {
-    Some(s) => s
-    None => return Err("store unavailable")
-  }
-  let sess_row = match st.get_session(session) {
-    Ok(Some(sr)) => sr
-    _ => return Err("unknown session: " + session)
+  let (st, _, dl_scope, uploads_dir, dest_path) = match self.deferred_session_paths(whole_store, session, def) {
+    Ok(v) => v
+    Err(e) => return Err(e)
   }
   let rlen = raw_bytes.length().to_int64()
   if rlen > MAX_AGENT_FILE_BYTES {
     return Err("over 50 MB")
   }
-  let caller_ws = match sess_row.ws {
-    Some(w) => if w.length() > 0 { w } else { self.config.home_ws }
-    None => self.config.home_ws
-  }
-  let dl_scope = caller_ws + "\u{0000}" + def.surface
-  let uploads_dir = nodepath::join(self.jobs.fs.sep, [sess_row.workspace, "uploads"])
-  let dest_path = nodepath::join(self.jobs.fs.sep, [uploads_dir, def.upload_name])
-  let _ = (self.jobs.fs.mkdir_p)(uploads_dir)
-  let sfx = match (self.random_bytes_fn)(4) {
-    Ok(rb) => crypto::bytes_to_hex(rb)
-    Err(_) => now_ms.to_string()
-  }
-  let part = dest_path + ".part-" + sfx
-  if (self.jobs.fs.write_bytes)(part, raw_bytes) && (self.jobs.fs.rename)(part, dest_path) {
-    let cutoff_ms = now_ms - 30L * 86400L * 1000L
-    let _ = st.db.run(
-      "INSERT OR REPLACE INTO downloaded_files (scope, file_id, name, size, path, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-      [
-        base_codec::json_str(dl_scope),
-        base_codec::json_str(def.file_id),
-        base_codec::json_str(def.name),
-        sql_db::int64_to_json(rlen),
-        base_codec::json_str(dest_path),
-        sql_db::int64_to_json(now_ms),
-      ],
-    )
-    let _ = st.db.run("DELETE FROM downloaded_files WHERE at < ?1", [sql_db::int64_to_json(cutoff_ms)])
+  if atomic_write_staged_bytes(self.jobs.fs, self.random_bytes_fn, uploads_dir, dest_path, raw_bytes, now_ms) {
+    record_downloaded_file_db(st, dl_scope, def.file_id, def.name, rlen, dest_path, now_ms)
     self.finalize_resolved_deferred_file(st, def, dest_path, rlen, now_ms)
   } else {
-    let _ = (self.jobs.fs.remove_file)(part)
     Err("failed to write downloaded file " + def.file_id)
   }
 }
@@ -6203,222 +5645,44 @@ pub fn WholeAgents::fetch_deferred_file_for_session(
   def : DeferredSessionFile,
   now_ms : Int64,
 ) -> Result[String, String] {
-  let st = match whole_store.store {
-    Some(s) => s
-    None => return Err("store unavailable")
+  let (st, caller_ws, dl_scope, uploads_dir, dest_path) = match self.deferred_session_paths(whole_store, session, def) {
+    Ok(v) => v
+    Err(e) => return Err(e)
   }
-  let sess_row = match st.get_session(session) {
-    Ok(Some(sr)) => sr
-    _ => return Err("unknown session: " + session)
-  }
-  let caller_ws = match sess_row.ws {
-    Some(w) => if w.length() > 0 { w } else { self.config.home_ws }
-    None => self.config.home_ws
-  }
-  let dl_scope = caller_ws + "\u{0000}" + def.surface
-  let uploads_dir = nodepath::join(self.jobs.fs.sep, [sess_row.workspace, "uploads"])
-  let dest_path = nodepath::join(self.jobs.fs.sep, [uploads_dir, def.upload_name])
-  let mut ready_path : Option[String] = None
-  let mut ready_size = 0L
-  match (self.jobs.fs.lstat)(dest_path) {
-    Some(ls) => if ls.is_file() {
-      ready_path = Some(dest_path)
-      ready_size = ls.size
-    }
-    None => ()
-  }
-  if ready_path.is_none() {
-    match st.db.first(
-      "SELECT path, size FROM downloaded_files WHERE scope = ?1 AND file_id = ?2 LIMIT 1",
-      [base_codec::json_str(dl_scope), base_codec::json_str(def.file_id)],
+  let (local_path, ready_size) = match self.stage_deferred_from_cache(
+    st,
+    dl_scope,
+    def.file_id,
+    uploads_dir,
+    dest_path,
+    now_ms,
+  ) {
+    Some(sz) => (dest_path, sz)
+    None => match download_and_stage_deferred_attachment(
+      self.jobs.fs,
+      self.random_bytes_fn,
+      self.on_platform_download,
+      PlatformDownloadRequest::{
+        workspace: caller_ws,
+        surface: def.surface,
+        connect_id: def.connect_id,
+        file_id: def.file_id,
+        name: def.name,
+        size: def.size,
+        url: def.url,
+      },
+      uploads_dir,
+      dest_path,
+      now_ms,
     ) {
-      Ok(Some(cr)) => match cr.get("path") {
-        Some(base_codec::Json::Str(cpath)) => match (self.jobs.fs.lstat)(cpath) {
-          Some(cs) => if cs.is_file() {
-            if cpath == dest_path {
-              ready_path = Some(dest_path)
-              ready_size = cs.size
-            } else {
-              match (self.jobs.fs.read_bytes)(cpath) {
-                Some(raw_bytes) => {
-                  let _ = (self.jobs.fs.mkdir_p)(uploads_dir)
-                  let sfx = match (self.random_bytes_fn)(4) {
-                    Ok(rb) => crypto::bytes_to_hex(rb)
-                    Err(_) => now_ms.to_string()
-                  }
-                  let part = dest_path + ".part-" + sfx
-                  if (self.jobs.fs.write_bytes)(part, raw_bytes) && (self.jobs.fs.rename)(part, dest_path) {
-                    ready_path = Some(dest_path)
-                    ready_size = raw_bytes.length().to_int64()
-                  } else {
-                    let _ = (self.jobs.fs.remove_file)(part)
-                  }
-                }
-                None => ()
-              }
-            }
-          }
-          None => ()
-        }
-        _ => ()
+      Ok((p, sz)) => {
+        record_downloaded_file_db(st, dl_scope, def.file_id, def.name, sz, p, now_ms)
+        (p, sz)
       }
-      _ => ()
-    }
-  }
-  if ready_path.is_none() {
-    if def.size > MAX_AGENT_FILE_BYTES {
-      return Err("over 50 MB")
-    }
-    let dl_cb = match self.on_platform_download {
-      Some(cb) => cb
-      None => return Err("platform download unavailable for " + def.file_id)
-    }
-    let raw_bytes = match dl_cb(PlatformDownloadRequest::{
-      workspace: caller_ws,
-      surface: def.surface,
-      connect_id: def.connect_id,
-      file_id: def.file_id,
-      name: def.name,
-      size: def.size,
-      url: def.url,
-    }) {
-      Ok(b) => b
       Err(e) => return Err(e)
     }
-    let rlen = raw_bytes.length().to_int64()
-    if rlen > MAX_AGENT_FILE_BYTES {
-      return Err("over 50 MB")
-    }
-    let _ = (self.jobs.fs.mkdir_p)(uploads_dir)
-    let sfx = match (self.random_bytes_fn)(4) {
-      Ok(rb) => crypto::bytes_to_hex(rb)
-      Err(_) => now_ms.to_string()
-    }
-    let part = dest_path + ".part-" + sfx
-    if (self.jobs.fs.write_bytes)(part, raw_bytes) && (self.jobs.fs.rename)(part, dest_path) {
-      ready_path = Some(dest_path)
-      ready_size = rlen
-      let cutoff_ms = now_ms - 30L * 86400L * 1000L
-      let _ = st.db.run(
-        "INSERT OR REPLACE INTO downloaded_files (scope, file_id, name, size, path, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-        [
-          base_codec::json_str(dl_scope),
-          base_codec::json_str(def.file_id),
-          base_codec::json_str(def.name),
-          sql_db::int64_to_json(rlen),
-          base_codec::json_str(dest_path),
-          sql_db::int64_to_json(now_ms),
-        ],
-      )
-      let _ = st.db.run("DELETE FROM downloaded_files WHERE at < ?1", [sql_db::int64_to_json(cutoff_ms)])
-    } else {
-      let _ = (self.jobs.fs.remove_file)(part)
-      return Err("failed to write downloaded file " + def.file_id)
-    }
   }
-  let local_path = match ready_path {
-    Some(p) => p
-    None => return Err("platform download unavailable for " + def.file_id)
-  }
-  let att_fields : Array[(String, base_codec::Json)] = [
-    ("name", base_codec::json_str(def.name)),
-    ("path", base_codec::json_str(local_path)),
-    ("size", base_codec::json_int64(ready_size)),
-  ]
-  match (self.jobs.fs.read_range)(local_path, 0L, 65536L) {
-    Some(hdr_bytes) => match station_sessions::parse_image_size(hdr_bytes) {
-      Some((w, h)) => {
-        att_fields.push(("width", base_codec::json_int(w)))
-        att_fields.push(("height", base_codec::json_int(h)))
-      }
-      None => ()
-    }
-    None => ()
-  }
-  let att_obj = base_codec::json_obj(att_fields)
-  let _ = st.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-    let unresolved = match t.all(
-      "SELECT DISTINCT n FROM deferred_files WHERE thread = ?1 AND file_id = ?2 AND resolved_at IS NULL ORDER BY n LIMIT 50",
-      [sql_db::int64_to_json(def.thread), base_codec::json_str(def.file_id)],
-    ) {
-      Ok(ns) => ns
-      Err(e) => return Err(e)
-    }
-    for ui in 0..<unresolved.length() {
-      let target_n = match unresolved[ui].get("n") {
-        Some(base_codec::Json::Num(v, _)) => v.to_int64()
-        _ => continue
-      }
-      let msg_row = match t.first(
-        "SELECT author_kind, author, text, attachments, quotes FROM entries WHERE thread = ?1 AND n = ?2 AND kind = 'message' LIMIT 1",
-        [sql_db::int64_to_json(def.thread), sql_db::int64_to_json(target_n)],
-      ) {
-        Ok(Some(mr)) => mr
-        _ => continue
-      }
-      let latest_edit = match t.first(
-        "SELECT text, attachments FROM entries WHERE thread = ?1 AND target = ?2 AND n > ?2 AND kind = 'edit' ORDER BY n DESC LIMIT 1",
-        [sql_db::int64_to_json(def.thread), sql_db::int64_to_json(target_n)],
-      ) {
-        Ok(le) => le
-        Err(_) => None
-      }
-      let cur_text = match latest_edit {
-        Some(le) => match le.get("text") { Some(base_codec::Json::Str(s)) => s, _ => "" }
-        None => match msg_row.get("text") { Some(base_codec::Json::Str(s)) => s, _ => "" }
-      }
-      let cur_att_raw = match latest_edit {
-        Some(le) => match le.get("attachments") { Some(base_codec::Json::Str(s)) => s, _ => "[]" }
-        None => match msg_row.get("attachments") { Some(base_codec::Json::Str(s)) => s, _ => "[]" }
-      }
-      let att_list : Array[base_codec::Json] = match base_codec::json_parse(cur_att_raw) {
-        base_codec::JsonParseResult::Ok(base_codec::Json::Arr(arr)) => arr
-        _ => []
-      }
-      let mut has_path = false
-      for ai in 0..<att_list.length() {
-        match base_codec::json_get(att_list[ai], "path") {
-          Some(base_codec::Json::Str(p)) => if p == local_path { has_path = true }
-          _ => ()
-        }
-      }
-      if !has_path {
-        att_list.push(att_obj)
-        let next_n = match t.first(
-          "SELECT COALESCE(MAX(n), 0) + 1 AS next_n FROM entries WHERE thread = ?1",
-          [sql_db::int64_to_json(def.thread)],
-        ) {
-          Ok(Some(nr)) => match nr.get("next_n") { Some(base_codec::Json::Num(v, _)) => v.to_int64(), _ => 1L }
-          _ => 1L
-        }
-        let ak = match msg_row.get("author_kind") { Some(base_codec::Json::Str(s)) => s, _ => "person" }
-        let au = match msg_row.get("author") { Some(base_codec::Json::Str(s)) => s, _ => "" }
-        let qt = match msg_row.get("quotes") { Some(v) => v, None => base_codec::json_null() }
-        match t.run(
-          "INSERT INTO entries (thread, n, kind, ts, author_kind, author, text, attachments, quotes, target, at) VALUES (?1, ?2, 'edit', NULL, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-          [
-            sql_db::int64_to_json(def.thread),
-            sql_db::int64_to_json(next_n),
-            base_codec::json_str(ak),
-            base_codec::json_str(au),
-            base_codec::json_str(cur_text),
-            base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(att_list))),
-            qt,
-            sql_db::int64_to_json(target_n),
-            sql_db::int64_to_json(now_ms),
-          ],
-        ) {
-          Ok(_) => ()
-          Err(e) => return Err(e)
-        }
-      }
-    }
-    let _ = t.run(
-      "UPDATE deferred_files SET resolved_at = ?1 WHERE thread = ?2 AND file_id = ?3 AND resolved_at IS NULL",
-      [sql_db::int64_to_json(now_ms), sql_db::int64_to_json(def.thread), base_codec::json_str(def.file_id)],
-    )
-    Ok(())
-  })
+  let _ = self.resolve_deferred_edits_tx(st, def.thread, def.file_id, def.name, local_path, ready_size, now_ms, None)
   Ok(local_path)
 }
 

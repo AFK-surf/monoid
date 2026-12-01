@@ -90,39 +90,33 @@ pub fn is_valid_device_id(id : String) -> Bool {
   if raw.length() != 16 {
     return false
   }
-  let mut i = 0
-  while i < 16 {
+  for i in 0..<16 {
     let b = raw[i].to_int() & 0xFF
     if !(station_common::is_ascii_digit(b) || (b >= 0x61 && b <= 0x66)) {
       return false
     }
-    i = i + 1
   }
   true
 }
 
 fn has_ascii_ctrl(s : String) -> Bool {
   let raw = s.to_bytes()
-  let mut i = 0
-  while i < raw.length() {
+  for i in 0..<raw.length() {
     let b = raw[i].to_int() & 0xFF
     if b < 0x20 || b == 0x7F {
       return true
     }
-    i = i + 1
   }
   false
 }
 
 fn has_space_or_nul(s : String) -> Bool {
   let raw = s.to_bytes()
-  let mut i = 0
-  while i < raw.length() {
+  for i in 0..<raw.length() {
     let b = raw[i].to_int() & 0xFF
     if is_ascii_space(b) || b == 0 {
       return true
     }
-    i = i + 1
   }
   false
 }
@@ -132,13 +126,11 @@ fn is_valid_host_target_chars(s : String) -> Bool {
   if raw.length() == 0 {
     return false
   }
-  let mut i = 0
-  while i < raw.length() {
+  for i in 0..<raw.length() {
     let b = raw[i].to_int() & 0xFF
     if !(station_common::is_ascii_alnum(b) || b == 0x2E || b == 0x5F || b == 0x3A || b == 0x2D || b == 0x5B || b == 0x5D) {
       return false
     }
-    i = i + 1
   }
   true
 }
@@ -171,13 +163,11 @@ fn is_valid_tcp_target(target : String) -> Option[String] {
       k = k + 1
     }
   } else {
-    let mut k = 0
-    while k < hb.length() {
+    for k in 0..<hb.length() {
       let b = hb[k].to_int() & 0xFF
       if !(station_common::is_ascii_alnum(b) || b == 0x2E || b == 0x2D) {
         return Some("a tcp device's target is host:port")
       }
-      k = k + 1
     }
   }
   if port_s.length() > 5 || (port_s.to_bytes()[0].to_int() & 0xFF) == 0x30 {
@@ -268,26 +258,22 @@ pub fn device_refusal(d : DeviceSpec) -> Option[String] {
           if protos.length() > 3 || has_duplicate_str(protos) {
             return Some("protocols: up to 3 distinct values from airplay, companion or raop")
           }
-          let mut i = 0
-          while i < protos.length() {
+          for i in 0..<protos.length() {
             let p = protos[i]
             if p != "airplay" && p != "companion" && p != "raop" {
               return Some("protocols: up to 3 distinct values from airplay, companion or raop")
             }
-            i = i + 1
           }
         }
         DeviceKind::AndroidTv => {
           if protos.length() > 2 || has_duplicate_str(protos) {
             return Some("protocols: up to 2 distinct values from atv_remote or adb")
           }
-          let mut i = 0
-          while i < protos.length() {
+          for i in 0..<protos.length() {
             let p = protos[i]
             if p != "atv_remote" && p != "adb" {
               return Some("protocols: up to 2 distinct values from atv_remote or adb")
             }
-            i = i + 1
           }
         }
         _ => {
@@ -303,8 +289,7 @@ pub fn device_refusal(d : DeviceSpec) -> Option[String] {
 }
 
 fn has_duplicate_str(arr : Array[String]) -> Bool {
-  let mut i = 0
-  while i < arr.length() {
+  for i in 0..<arr.length() {
     let mut j = i + 1
     while j < arr.length() {
       if arr[i] == arr[j] {
@@ -312,7 +297,6 @@ fn has_duplicate_str(arr : Array[String]) -> Bool {
       }
       j = j + 1
     }
-    i = i + 1
   }
   false
 }
@@ -340,12 +324,10 @@ pub fn DeviceRegistry::of(self : DeviceRegistry, ws : String) -> Array[KeptDevic
 }
 
 pub fn DeviceRegistry::get(self : DeviceRegistry, ws : String, id : String) -> Option[KeptDevice] {
-  let mut i = 0
-  while i < self.devices.length() {
+  for i in 0..<self.devices.length() {
     if self.devices[i].ws == ws && self.devices[i].device.id == id {
       return Some(self.devices[i])
     }
-    i = i + 1
   }
   None
 }
@@ -380,24 +362,20 @@ pub fn DeviceRegistry::add(
     None => ()
   }
   // Reject duplicate device IDs globally across all workspaces to prevent cross-workspace credential overwrite/deletion.
-  let mut g = 0
-  while g < self.devices.length() {
+  for g in 0..<self.devices.length() {
     if self.devices[g].device.id == normalized.id {
       return Err("a device with id " + normalized.id + " already exists")
     }
-    g = g + 1
   }
   let all = self.of(ws)
   if all.length() >= DEVICES_MAX {
     return Err("a station holds " + DEVICES_MAX.to_string() + " devices at most")
   }
   let name_lo = station_common::ascii_lower(normalized.name)
-  let mut i = 0
-  while i < all.length() {
+  for i in 0..<all.length() {
     if station_common::ascii_lower(all[i].device.name) == name_lo {
       return Err("a device named " + normalized.name + " is attached here already")
     }
-    i = i + 1
   }
   let kept = KeptDevice::{
     device: normalized,
@@ -413,8 +391,7 @@ pub fn DeviceRegistry::add(
 
 /// Generate a collision-free 16-hex device ID derived via SHA-256 from caller entropy + timestamp.
 pub fn DeviceRegistry::generate_id(self : DeviceRegistry, seed_text : String, at_secs : Int64) -> String {
-  let mut attempt = 0
-  while attempt < 64 {
+  for attempt in 0..<64 {
     let material = seed_text + ":" + at_secs.to_string() + ":" + self.devices.length().to_string() + ":" + attempt.to_string()
     let digest = crypto::sha256_hex(material.to_bytes())
     let id = station_common::slice_bytes_str(digest.to_bytes(), 0, 16)
@@ -430,73 +407,19 @@ pub fn DeviceRegistry::generate_id(self : DeviceRegistry, seed_text : String, at
     if !exists {
       return id
     }
-    attempt = attempt + 1
   }
   "0000000000000000"
-}
-
-pub fn DeviceRegistry::update_meta(
-  self : DeviceRegistry,
-  ws : String,
-  id : String,
-  model : Option[String],
-  protocols : Option[Array[String]],
-  paired : Option[Bool],
-) -> Result[Option[KeptDevice], String] {
-  let mut i = 0
-  while i < self.devices.length() {
-    if self.devices[i].ws == ws && self.devices[i].device.id == id {
-      let cur = self.devices[i]
-      let next_spec = DeviceSpec::{
-        id: cur.device.id,
-        name: cur.device.name,
-        kind: cur.device.kind,
-        target: cur.device.target,
-        baud: cur.device.baud,
-        model: match model {
-          Some(m) => Some(m)
-          None => cur.device.model
-        },
-        protocols: match protocols {
-          Some(p) => Some(p)
-          None => cur.device.protocols
-        },
-        paired: match paired {
-          Some(p) => Some(p)
-          None => cur.device.paired
-        },
-      }
-      match device_refusal(next_spec) {
-        Some(err) => return Err(err)
-        None => ()
-      }
-      let next = KeptDevice::{
-        device: next_spec,
-        ws: cur.ws,
-        owner_sub: cur.owner_sub,
-        owner_email: cur.owner_email,
-        owner_name: cur.owner_name,
-        at_secs: cur.at_secs,
-      }
-      self.devices[i] = next
-      return Ok(Some(next))
-    }
-    i = i + 1
-  }
-  Ok(None)
 }
 
 pub fn DeviceRegistry::remove(self : DeviceRegistry, ws : String, id : String) -> Bool {
   let kept : Array[KeptDevice] = []
   let mut removed = false
-  let mut i = 0
-  while i < self.devices.length() {
+  for i in 0..<self.devices.length() {
     if self.devices[i].ws == ws && self.devices[i].device.id == id {
       removed = true
     } else {
       kept.push(self.devices[i])
     }
-    i = i + 1
   }
   self.devices = kept
   removed
@@ -536,16 +459,12 @@ pub fn seal_device_credentials(
   }
   let ct_len = sealed.length() - 16
   let ct = Bytes::new(ct_len)
-  let mut i = 0
-  while i < ct_len {
+  for i in 0..<ct_len {
     ct[i] = sealed[i]
-    i = i + 1
   }
   let tag = Bytes::new(16)
-  let mut j = 0
-  while j < 16 {
+  for j in 0..<16 {
     tag[j] = sealed[ct_len + j]
-    j = j + 1
   }
   let env = base_codec::json_obj([
     ("v", base_codec::json_int(1)),
@@ -618,15 +537,11 @@ pub fn open_device_credentials(
     Err(_) => return Err("hkdf derivation failed")
   }
   let combined = Bytes::new(ct.length() + tag.length())
-  let mut i = 0
-  while i < ct.length() {
+  for i in 0..<ct.length() {
     combined[i] = ct[i]
-    i = i + 1
   }
-  let mut k = 0
-  while k < tag.length() {
+  for k in 0..<tag.length() {
     combined[ct.length() + k] = tag[k]
-    k = k + 1
   }
   let aad = (ws + "\u{00}" + device_id).to_bytes()
   let plain = match crypto::aes256_gcm_open(key, iv, aad, combined) {
@@ -677,13 +592,11 @@ pub fn is_adb_frame_head(bytes : Bytes) -> Bool {
   if bytes.length() < 4 {
     return false
   }
-  let mut i = 0
-  while i < 4 {
+  for i in 0..<4 {
     let b = bytes[i].to_int() & 0xFF
     if !(station_common::is_ascii_digit(b) || (b >= 0x61 && b <= 0x66)) {
       return false
     }
-    i = i + 1
   }
   true
 }
@@ -722,24 +635,20 @@ pub fn DeviceRegistry::find_by_name_or_id(
   let list = self.of(ws)
   let trimmed = station_common::trim_ascii(given)
   let by_id : Array[KeptDevice] = []
-  let mut i = 0
-  while i < list.length() {
+  for i in 0..<list.length() {
     if list[i].device.id == trimmed {
       by_id.push(list[i])
     }
-    i = i + 1
   }
   let found = if by_id.length() > 0 {
     by_id
   } else {
     let lower = station_common::ascii_lower(trimmed)
     let by_name : Array[KeptDevice] = []
-    let mut j = 0
-    while j < list.length() {
+    for j in 0..<list.length() {
       if station_common::ascii_lower(list[j].device.name) == lower {
         by_name.push(list[j])
       }
-      j = j + 1
     }
     by_name
   }
@@ -749,10 +658,8 @@ pub fn DeviceRegistry::find_by_name_or_id(
   if found.length() == 0 {
     if list.length() > 0 {
       let names : Array[String] = []
-      let mut k = 0
-      while k < list.length() {
+      for k in 0..<list.length() {
         names.push(list[k].device.name)
-        k = k + 1
       }
       return Err("no device " + trimmed + " in this workspace; those it has: " + station_common::join_strings(names, ", "))
     }
@@ -830,7 +737,7 @@ pub fn AndroidTvDemuxer::push(self : AndroidTvDemuxer, chunk : Bytes) -> Option[
       let combined = if self.head_buf.length() == 0 {
         chunk
       } else {
-        concat_bytes([self.head_buf, chunk])
+        station_common::bytes_concat_all([self.head_buf, chunk])
       }
       if combined.length() >= 4 {
         let r = classify_android_tv_stream(combined, self.has_adb)
@@ -950,13 +857,11 @@ pub fn parse_device_http_request(raw : Bytes) -> Result[ParsedDeviceHttpRequest,
 }
 
 pub fn device_http_header_get(headers : Array[(String, String)], name_lower : String) -> Option[String] {
-  let mut i = 0
-  while i < headers.length() {
+  for i in 0..<headers.length() {
     let (k, v) = headers[i]
     if station_common::ascii_lower(k) == name_lower {
       return Some(v)
     }
-    i = i + 1
   }
   None
 }
@@ -993,10 +898,6 @@ pub fn AndroidTvHttpBuffer::new(max_body_bytes : Int = ATV_MAX_JSON_BYTES) -> An
   }
 }
 
-pub fn AndroidTvHttpBuffer::is_responded(self : AndroidTvHttpBuffer) -> Bool {
-  self.responded
-}
-
 fn find_crlf_crlf(raw : Bytes) -> Int {
   let n = raw.length()
   let mut i = 0
@@ -1017,7 +918,7 @@ pub fn AndroidTvHttpBuffer::push(self : AndroidTvHttpBuffer, chunk : Bytes, is_e
     return HttpAccumStep::AlreadyResponded
   }
   if chunk.length() > 0 {
-    self.buf = if self.buf.length() == 0 { chunk } else { concat_bytes([self.buf, chunk]) }
+    self.buf = if self.buf.length() == 0 { chunk } else { station_common::bytes_concat_all([self.buf, chunk]) }
   }
   if self.header_end < 0 {
     let he = find_crlf_crlf(self.buf)
@@ -1101,239 +1002,4 @@ pub struct DeviceCredentialPort {
 pub enum DeviceCommitResult {
   Ok(KeptDevice)
   Err(Int, String)
-}
-
-pub fn normalize_host_target(t : String) -> String {
-  let lower = station_common::ascii_lower(station_common::trim_ascii(t))
-  let first = find_substr(lower, ":", 0)
-  if first > 0 {
-    let second = find_substr(lower, ":", first + 1)
-    if second < 0 {
-      return station_common::slice_bytes_str(lower.to_bytes(), 0, first)
-    }
-  }
-  lower
-}
-
-/// Unified commit helper for adding any device (AirPlay, Android TV, or tcp/adb/serial).
-/// Preserves `pair_id` on registry validation failure; rolls back registry entry on credential write error.
-pub fn commit_any_device_add(
-  registry : DeviceRegistry,
-  airplay : AirPlayPairingManager,
-  android_tv : AndroidTvPairingManager,
-  credentials : DeviceCredentialPort,
-  ws : String,
-  owner_sub : String,
-  owner_email : String,
-  owner_name : String,
-  spec : DeviceSpec,
-  pair_id : Option[String],
-  at_secs : Int64,
-) -> DeviceCommitResult {
-  let pid = match pair_id {
-    Some(s) => {
-      let t = station_common::trim_ascii(s)
-      if t == "" { None } else { Some(t) }
-    }
-    None => None
-  }
-  let mut peeked_model : Option[String] = None
-  let mut peeked_protocols : Option[Array[String]] = None
-  let mut peeked_creds_json : Option[String] = None
-  let mut peeked_kind = 0 // 1 = airplay, 2 = android_tv
-
-  match (spec.kind, pid) {
-    (DeviceKind::AirPlay, Some(id)) => {
-      match airplay.peek_credentials(ws, id) {
-        None => return DeviceCommitResult::Err(422, "invalid or incomplete pairing session (pairId)")
-        Some(p) => {
-          peeked_model = p.model
-          peeked_protocols = Some(p.protocols)
-          if p.credentials.length() > 0 {
-            peeked_creds_json = Some(airplay_credentials_to_json(p.credentials))
-          }
-          peeked_kind = 1
-        }
-      }
-    }
-    (DeviceKind::AndroidTv, Some(id)) => {
-      match android_tv.peek_credentials(ws, id) {
-        None => return DeviceCommitResult::Err(422, "invalid or incomplete pairing session (pairId)")
-        Some(p) => {
-          peeked_model = p.model
-          peeked_protocols = Some(p.protocols)
-          if p.has_credentials {
-            peeked_creds_json = Some(p.credentials_json)
-          }
-          peeked_kind = 2
-        }
-      }
-    }
-    _ => ()
-  }
-
-  let effective_spec = if peeked_kind == 0 {
-    spec
-  } else {
-    let eff_model = match spec.model {
-      Some(m) => if station_common::trim_ascii(m) != "" { Some(m) } else { peeked_model }
-      None => peeked_model
-    }
-    let eff_protocols = match peeked_protocols {
-      Some(ps) => if ps.length() > 0 { Some(ps) } else { spec.protocols }
-      None => spec.protocols
-    }
-    DeviceSpec::{
-      id: spec.id,
-      name: spec.name,
-      kind: spec.kind,
-      target: spec.target,
-      baud: spec.baud,
-      model: eff_model,
-      protocols: eff_protocols,
-      paired: Some(peeked_creds_json is Some(_)),
-    }
-  }
-
-  let made = match registry.add(ws, owner_sub, owner_email, owner_name, effective_spec, at_secs) {
-    Ok(k) => k
-    Err(msg) => return DeviceCommitResult::Err(422, msg)
-  }
-
-  match peeked_creds_json {
-    Some(cj) => {
-      match (credentials.set)(ws, made.device.id, cj) {
-        Ok(_) => ()
-        Err(err) => {
-          let _ = registry.remove(ws, made.device.id)
-          return DeviceCommitResult::Err(500, err)
-        }
-      }
-    }
-    None => ()
-  }
-
-  match pid {
-    Some(id) => {
-      if peeked_kind == 1 {
-        let _ = airplay.consume_credentials(ws, id)
-      } else if peeked_kind == 2 {
-        let _ = android_tv.consume_credentials(ws, id)
-      }
-    }
-    None => ()
-  }
-
-  DeviceCommitResult::Ok(made)
-}
-
-/// Unified re-pair / add-protocol commit helper for AirPlay and Android TV devices.
-/// Validates target match and non-empty credentials; merges existing credentials & protocols for Android TV.
-pub fn commit_device_rebind(
-  registry : DeviceRegistry,
-  airplay : AirPlayPairingManager,
-  android_tv : AndroidTvPairingManager,
-  credentials : DeviceCredentialPort,
-  ws : String,
-  device_id : String,
-  pair_id : String,
-) -> DeviceCommitResult {
-  let d = match registry.get(ws, device_id) {
-    Some(k) => k
-    None => return DeviceCommitResult::Err(404, "no such device on this station")
-  }
-  let is_airplay = match d.device.kind {
-    DeviceKind::AirPlay => true
-    DeviceKind::AndroidTv => false
-    _ => return DeviceCommitResult::Err(422, "only airplay and android_tv devices can be re-paired")
-  }
-  let target_low = station_common::ascii_lower(d.device.target)
-  let target_host = normalize_host_target(d.device.target)
-
-  if is_airplay {
-    let peeked = match airplay.peek_credentials(ws, pair_id) {
-      Some(p) => p
-      None => return DeviceCommitResult::Err(422, "invalid or incomplete pairing session (pairId)")
-    }
-    let id_match = station_common::ascii_lower(peeked.identifier) == target_low
-    let addr_match = match peeked.address {
-      Some(a) => a != "" && station_common::ascii_lower(a) == target_low
-      None => false
-    }
-    if !id_match && !addr_match {
-      return DeviceCommitResult::Err(
-        422,
-        "pairing session target (" + peeked.identifier + ") does not match device target (" + d.device.target + ")",
-      )
-    }
-    if peeked.credentials.length() == 0 {
-      return DeviceCommitResult::Err(422, "re-pairing produced no credentials; existing device credentials were kept")
-    }
-    let next_creds_json = airplay_credentials_to_json(peeked.credentials)
-    match (credentials.set)(ws, device_id, next_creds_json) {
-      Ok(_) => ()
-      Err(e) => return DeviceCommitResult::Err(500, e)
-    }
-    match registry.update_meta(ws, device_id, peeked.model, Some(peeked.protocols), Some(true)) {
-      Ok(Some(updated)) => {
-        let _ = airplay.consume_credentials(ws, pair_id)
-        DeviceCommitResult::Ok(updated)
-      }
-      Ok(None) => DeviceCommitResult::Err(404, "no such device on this station")
-      Err(e) => DeviceCommitResult::Err(422, e)
-    }
-  } else {
-    let peeked = match android_tv.peek_credentials(ws, pair_id) {
-      Some(p) => p
-      None => return DeviceCommitResult::Err(422, "invalid or incomplete pairing session (pairId)")
-    }
-    let id_match = station_common::ascii_lower(peeked.identifier) == target_low ||
-    normalize_host_target(peeked.identifier) == target_host
-    let addr_match = match peeked.address {
-      Some(a) => a != "" && (station_common::ascii_lower(a) == target_low || normalize_host_target(a) == target_host)
-      None => false
-    }
-    if !id_match && !addr_match {
-      return DeviceCommitResult::Err(
-        422,
-        "pairing session target (" + peeked.identifier + ") does not match device target (" + d.device.target + ")",
-      )
-    }
-    if !peeked.has_credentials {
-      return DeviceCommitResult::Err(422, "re-pairing produced no credentials; existing device credentials were kept")
-    }
-    let existing_json = match (credentials.get)(ws, device_id) {
-      Ok(opt) => opt
-      Err(_) => None
-    }
-    let merged_creds = merge_atv_credentials_json(existing_json, peeked.credentials_json)
-    let merged_protos : Array[String] = []
-    match d.device.protocols {
-      Some(ps) => {
-        let mut i = 0
-        while i < ps.length() {
-          push_unique_str(merged_protos, ps[i])
-          i = i + 1
-        }
-      }
-      None => ()
-    }
-    let mut j = 0
-    while j < peeked.protocols.length() {
-      push_unique_str(merged_protos, peeked.protocols[j])
-      j = j + 1
-    }
-    match (credentials.set)(ws, device_id, merged_creds) {
-      Ok(_) => ()
-      Err(e) => return DeviceCommitResult::Err(500, e)
-    }
-    match registry.update_meta(ws, device_id, peeked.model, Some(merged_protos), Some(true)) {
-      Ok(Some(updated)) => {
-        let _ = android_tv.consume_credentials(ws, pair_id)
-        DeviceCommitResult::Ok(updated)
-      }
-      Ok(None) => DeviceCommitResult::Err(404, "no such device on this station")
-      Err(e) => DeviceCommitResult::Err(422, e)
-    }
-  }
 }

@@ -77,24 +77,20 @@ pub fn screen_for_agent(screen : LoginScreen, code : Option[String]) -> String {
     i = i + 1
   }
   let lines : Array[String] = []
-  let mut j = 0
-  while j < logical.length() {
+  for j in 0..<logical.length() {
     let shown = trim_end_ascii(hide_login_secrets(logical[j].text, code))
     lines.push(if logical[j].cursor { shown + "▏" } else { shown })
-    j = j + 1
   }
   let mut end = lines.length()
   while end > 0 && station_common::trim_ascii(lines[end - 1]) == "" {
     end = end - 1
   }
   let collapsed : Array[String] = []
-  let mut k = 0
-  while k < end {
+  for k in 0..<end {
     let cur = lines[k]
     if station_common::trim_ascii(cur) != "" || (k > 0 && station_common::trim_ascii(lines[k - 1]) != "") {
       collapsed.push(cur)
     }
-    k = k + 1
   }
   let start = if collapsed.length() > 30 { collapsed.length() - 30 } else { 0 }
   let tail : Array[String] = []

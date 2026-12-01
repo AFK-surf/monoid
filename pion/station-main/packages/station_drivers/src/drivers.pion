@@ -118,9 +118,13 @@ pub fn build_claude_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, Strin
     None => ()
   }
   let ours = opts.instructions != ""
-  if ours {
-    args.push("--append-system-prompt")
-    args.push(opts.instructions)
+  let inst_file_opt : Option[String] = if ours {
+    let inst_file = claude_instructions_file_path(opts.profile.home, opts.key, opts.sep)
+    args.push("--append-system-prompt-file")
+    args.push(inst_file)
+    Some(inst_file)
+  } else {
+    None
   }
   args.push("--mcp-config")
   args.push(mcp_config_str)
@@ -286,7 +290,11 @@ pub fn build_claude_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, Strin
   env = env_set_default(env, "CLAUDE_CODE_CERT_STORE", "bundled")
   env = env_set_default(env, "CLAUDE_CODE_SILENT_TURN_REMINDER", "0")
 
-  if tui {
+  let opening_meta = match inst_file_opt {
+    Some(f) => Some(json_stringify(json_obj([("instructionsFile", json_str(f))])))
+    None => None
+  }
+  let (program, launch_args, bridge_script) = if tui {
     env = env_set(env, "IS_DEMO", "1")
     let tui_bridge = nodepath::join(opts.sep, [opts.assets_dir, "claude-tui.mjs"])
     let tui_node = hook_node(tui_bridge, opts.has_path, opts.node_exec, opts.sep)
@@ -294,38 +302,25 @@ pub fn build_claude_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, Strin
     for i in 0..<args.length() {
       tui_args.push(args[i])
     }
-    return Ok(DriverLaunchSpec::{
-      runtime: RuntimeKind::Claude,
-      program: opts.node_exec,
-      args: tui_args,
-      env: env,
-      cwd: opts.cwd,
-      bridge_script: Some(tui_bridge),
-      mcp_config_json: Some(mcp_config_str),
-      settings_json: settings_str,
-      setup_json: None,
-      patch_yaml: None,
-      opening_meta_json: None,
-      rules_dir: None,
-      silent_subagents_enabled: !opts.text_only,
-      pty_mode: true,
-    })
+    (opts.node_exec, tui_args, Some(tui_bridge))
+  } else {
+    ("claude", args, None)
   }
   Ok(DriverLaunchSpec::{
     runtime: RuntimeKind::Claude,
-    program: "claude",
-    args: args,
+    program: program,
+    args: launch_args,
     env: env,
     cwd: opts.cwd,
-    bridge_script: None,
+    bridge_script: bridge_script,
     mcp_config_json: Some(mcp_config_str),
     settings_json: settings_str,
     setup_json: None,
     patch_yaml: None,
-    opening_meta_json: None,
+    opening_meta_json: opening_meta,
     rules_dir: None,
     silent_subagents_enabled: !opts.text_only,
-    pty_mode: false,
+    pty_mode: tui,
   })
 }
 

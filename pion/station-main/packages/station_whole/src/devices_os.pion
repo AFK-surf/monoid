@@ -1,3 +1,4 @@
+import "station_common"
 // Production OS adapter for `station_devices`:
 // - `LoginsOsRuntime`: real CLI login execution via `station_sys::proc_spawn` with immediate
 //   `write_stdin`, `keychain_out_of_git`, URL extraction, callback validation, deadline timeout
@@ -19,23 +20,6 @@ pub let DEVICES_DEFAULT_ADB_MAX_BYTES : Int = 4194304
 pub let DEVICES_STOP_GRACE_MS : Int64 = 500L
 
 fn dev_bytes_to_str(b : Bytes) -> String { b.to_string() }
-
-fn dev_concat_bytes(parts : Array[Bytes]) -> Bytes {
-  let mut total = 0
-  for i in 0..<parts.length() {
-    total = total + parts[i].length()
-  }
-  let out = Bytes::new(total)
-  let mut pos = 0
-  for i in 0..<parts.length() {
-    let p = parts[i]
-    for j in 0..<p.length() {
-      out[pos] = p[j]
-      pos = pos + 1
-    }
-  }
-  out
-}
 
 fn dev_encode_env(pairs : Array[(String, String)]) -> Array[String] {
   let out : Array[String] = []
@@ -126,8 +110,8 @@ fn AdbOsRunner::finalize_proc(self : AdbOsRunner, p : LiveAdbProc, force_kill : 
     p.event_id,
     AdbExecResult::{
       exit_code: p.exit_code.unwrap_or(-1),
-      stdout: dev_concat_bytes(p.out_chunks),
-      stderr: dev_concat_bytes(p.err_chunks),
+      stdout: station_common::bytes_concat_all(p.out_chunks),
+      stderr: station_common::bytes_concat_all(p.err_chunks),
       timed_out: p.timed_out,
       truncated: p.truncated,
       error: p.error,
@@ -790,28 +774,29 @@ pub fn DevicesOsRuntime::tick_expiry(
   )
 }
 
-pub fn DevicesOsRuntime::drain_kills_with_hub(
-  self : DevicesOsRuntime,
+fn dev_drain_pending_kills(
+  pending : Map[Int64, PendingProcKill],
+  now_fn : () -> Int64,
   hub : EdgeMuxHub,
-  max_ms : Int64 = 1000L,
+  tick_fn : () -> Unit,
+  max_ms : Int64,
 ) -> Int {
   let mut finalized = 0
-  let start = (self.now_fn)()
-  let limit = start + (if max_ms > 0L { max_ms } else { 1L })
-  while self.pending_grant_kills.length() > 0 && (self.now_fn)() < limit {
+  let limit = now_fn() + (if max_ms > 0L { max_ms } else { 1L })
+  while pending.length() > 0 && now_fn() < limit {
     let _ = hub.pump_one(20L)
-    let before = self.pending_grant_kills.length()
-    let _ = self.tick_expiry((self.now_fn)(), host_shim::wall_ms())
-    let after = self.pending_grant_kills.length()
+    let before = pending.length()
+    tick_fn()
+    let after = pending.length()
     if before > after {
       finalized = finalized + (before - after)
     }
   }
-  let rem = self.pending_grant_kills.keys()
+  let rem = pending.keys()
   for i in 0..<rem.length() {
-    match self.pending_grant_kills.get(rem[i]) {
+    match pending.get(rem[i]) {
       Some(pk) => {
-        self.pending_grant_kills.remove(rem[i])
+        pending.remove(rem[i])
         pk.pgid_killed = dev_force_kill_proc_explicit_and_close(pk.child, pk.pgid_killed)
         finalized = finalized + 1
       }
@@ -819,4 +804,32 @@ pub fn DevicesOsRuntime::drain_kills_with_hub(
     }
   }
   finalized
+}
+
+fn dev_tick_pending_kills(pending : Map[Int64, PendingProcKill], now_ms : Int64) -> Unit {
+  let pk_ids = pending.keys()
+  for i in 0..<pk_ids.length() {
+    let ev_id = pk_ids[i]
+    match pending.get(ev_id) {
+      Some(pk) if now_ms >= pk.deadline_ms => {
+        pending.remove(ev_id)
+        pk.pgid_killed = dev_force_kill_proc_explicit_and_close(pk.child, pk.pgid_killed)
+      }
+      _ => ()
+    }
+  }
+}
+
+pub fn DevicesOsRuntime::drain_kills_with_hub(
+  self : DevicesOsRuntime,
+  hub : EdgeMuxHub,
+  max_ms : Int64 = 1000L,
+) -> Int {
+  dev_drain_pending_kills(
+    self.pending_grant_kills,
+    self.now_fn,
+    hub,
+    fn() -> Unit { let _ = self.tick_expiry((self.now_fn)(), host_shim::wall_ms()) },
+    max_ms,
+  )
 }

@@ -1,3 +1,4 @@
+import "station_common"
 // Shared `stillfail/http/1` rig authorization policy (`rigAllowed` parity with Node
 // `station/src/mesh/peer-http.ts:429-438`), live tunnel revocation re-check, and the
 // pure-rig `RigPeerHttpProxy` port-forward state machine (`station/src/rig/main.ts:336`).
@@ -310,10 +311,7 @@ struct RigPeerHttpProxy {
 }
 
 fn RigPeerHttpProxy::new() -> RigPeerHttpProxy {
-  RigPeerHttpProxy::{
-    proxy_streams: Map::new(),
-    proxy_by_sock: Map::new(),
-  }
+  RigPeerHttpProxy::{ proxy_streams: Map::new(), proxy_by_sock: Map::new() }
 }
 
 fn rig_proxy_send_refusal_io(io : ProxyIo, sid : Int64, status : Int, text : String) -> Unit {
@@ -649,10 +647,7 @@ fn RigPeerHttpProxy::on_data_with_io(
           return Ok(())
         }
       }
-      let req_ws = match base_codec::json_get(head_j, "workspace") {
-        Some(base_codec::Json::Str(w)) => w
-        _ => ""
-      }
+      let req_ws = station_common::json_str_field(head_j, "workspace").unwrap_or("")
       let roster = build_cloud_roster(cloud, now_s, cloud.peers_current)
       let policy = station_mesh::HttpLocalPolicy::new(
         own_ports,
@@ -1198,7 +1193,12 @@ fn RigPeerHttpProxy::on_role_done_with_io(self : RigPeerHttpProxy, io : ProxyIo,
                             buf = tail
                             continue
                           }
-                          (io.write_peer_http_chunk)(sid, encode_proxy_head_line(status, hdrs))
+                          let out_hdrs = if pstream.preview_port > 0 {
+                            filter_preview_http_resp_headers(hdrs, pstream.preview_port)
+                          } else {
+                            hdrs
+                          }
+                          (io.write_peer_http_chunk)(sid, encode_proxy_head_line(status, out_hdrs))
                           if is_head || status < 200 || status == 204 || status == 304 {
                             self.close_local_resources_io(io, pstream)
                             (io.finish_peer_http)(sid)

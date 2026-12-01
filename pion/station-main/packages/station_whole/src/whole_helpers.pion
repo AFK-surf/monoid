@@ -42,6 +42,17 @@ fn jarr_field(obj : base_codec::Json, key : String) -> Array[base_codec::Json] {
   match base_codec::json_get(obj, key) { Some(base_codec::Json::Arr(a)) => a, _ => [] }
 }
 
+fn jobj_field(obj : base_codec::Json, key : String) -> base_codec::Json {
+  match base_codec::json_get(obj, key) { Some(base_codec::Json::Obj(fs)) => base_codec::Json::Obj(fs), _ => base_codec::json_obj([]) }
+}
+
+fn jparse_or_obj(raw : String) -> base_codec::Json {
+  match base_codec::json_parse(raw) {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => base_codec::json_obj([])
+  }
+}
+
 fn jstr_arr_field(obj : base_codec::Json, key : String) -> Array[String] {
   let out : Array[String] = []
   let items = jarr_field(obj, key)
@@ -57,6 +68,22 @@ fn jopt_str(v : Option[String]) -> base_codec::Json {
 
 fn jopt_i64(v : Option[Int64]) -> base_codec::Json {
   match v { Some(n) => base_codec::json_int64(n), None => base_codec::json_null() }
+}
+
+fn jpush_opt_str(fs : Array[(String, base_codec::Json)], key : String, v : Option[String]) -> Unit {
+  match v { Some(s) => fs.push((key, base_codec::json_str(s))), None => () }
+}
+
+fn jpush_nonempty(fs : Array[(String, base_codec::Json)], key : String, v : Option[String]) -> Unit {
+  match v { Some(s) if s.length() > 0 => fs.push((key, base_codec::json_str(s))), _ => () }
+}
+
+fn jpush_opt_i64(fs : Array[(String, base_codec::Json)], key : String, v : Option[Int64]) -> Unit {
+  match v { Some(n) => fs.push((key, base_codec::json_int64(n))), None => () }
+}
+
+fn jpush_opt_json(fs : Array[(String, base_codec::Json)], key : String, v : Option[base_codec::Json]) -> Unit {
+  match v { Some(j) => fs.push((key, j)), None => () }
 }
 
 fn jstr_arr(xs : Array[String]) -> base_codec::Json {
@@ -75,13 +102,18 @@ fn mcp_json_reply(j : base_codec::Json) -> station_tools::ToolReply {
   station_tools::text_reply(base_codec::json_stringify(j))
 }
 
-fn str_arr_contains(xs : Array[String], target : String) -> Bool {
-  for i in 0..<xs.length() {
-    if xs[i] == target {
-      return true
-    }
+fn mcp_result_reply(r : Result[base_codec::Json, String]) -> station_tools::ToolReply {
+  match r {
+    Ok(res) => mcp_json_reply(res)
+    Err(e) => station_tools::error_reply(e)
   }
-  false
+}
+
+fn sql_row_str(row : Map[String, base_codec::Json], col : String, def : String = "") -> String {
+  match row.get(col) {
+    Some(base_codec::Json::Str(s)) => s
+    _ => def
+  }
 }
 
 fn sql_row_opt_str(row : Map[String, base_codec::Json], col : String) -> Option[String] {
@@ -95,6 +127,27 @@ fn sql_row_nonempty_str(row : Map[String, base_codec::Json], col : String) -> Op
   match row.get(col) {
     Some(base_codec::Json::Str(s)) => if s.length() > 0 { Some(s) } else { None }
     _ => None
+  }
+}
+
+fn sql_row_i64(row : Map[String, base_codec::Json], col : String, def : Int64 = 0L) -> Int64 {
+  match row.get(col) {
+    Some(base_codec::Json::Num(n, raw)) => base_codec::parse_int64_str(raw).unwrap_or(n.to_int64())
+    _ => def
+  }
+}
+
+fn sql_row_opt_i64(row : Map[String, base_codec::Json], col : String) -> Option[Int64] {
+  match row.get(col) {
+    Some(base_codec::Json::Num(n, _)) => Some(n.to_int64())
+    _ => None
+  }
+}
+
+fn sql_row_int(row : Map[String, base_codec::Json], col : String, def : Int = 0) -> Int {
+  match row.get(col) {
+    Some(base_codec::Json::Num(n, _)) => n.to_int()
+    _ => def
   }
 }
 
@@ -140,14 +193,16 @@ fn new_message(
 
 /// 1:1 with Node `ensureConversationChat` (`station/src/sessions/lifecycle.ts:119`):
 /// look up the session's own still.fail chat by `home = COALESCE(conv, key)` (never
-/// falling back to arbitrary Slack/Feishu threads in `thread_sessions`), creating it if absent.
+/// falling back to arbitrary Slack/Feishu threads in `thread_sessions`), creating it via
+/// `Store::ensure_thread` + `members_of` + `Store::join_thread` if absent.
+/// Returns `(thread_id, created)`.
 pub fn ensure_conversation_chat_thread(
   st : station_store::Store,
   skey : String,
   viewer : station_api::Viewer,
   title_opt : Option[String],
   now_ms : Int64,
-) -> Result[Int64, station_api::ApiError] {
+) -> Result[(Int64, Bool), station_api::ApiError] {
   let srow = match st.get_session(skey) {
     Ok(Some(r)) => r
     Ok(None) => return Err(api_not_found("unknown session " + skey))
@@ -156,23 +211,19 @@ pub fn ensure_conversation_chat_thread(
   if !station_api::sees_workspace(viewer, srow.ws) {
     return Err(api_not_found("unknown session " + skey))
   }
-  let anchor = match sql_db::conversation_of(st.db, skey) {
+  let anchor = match station_store::conversation_of(st.db, skey) {
     Ok(a) if a.length() > 0 => a
     _ => skey
   }
-  let existing = match st.db.first(
+  match st.db.first(
     "SELECT id FROM threads WHERE surface = 'chat' AND channel = 'CHAT' AND (home = ?1 OR home = ?2) ORDER BY id ASC LIMIT 1",
     [base_codec::json_str(anchor), base_codec::json_str(skey)],
   ) {
-    Ok(Some(r)) => match r.get("id") {
-      Some(base_codec::Json::Num(n, _)) => Some(n.to_int64())
-      _ => None
+    Ok(Some(r)) => match sql_row_opt_i64(r, "id") {
+      Some(id) => return Ok((id, false))
+      None => ()
     }
-    _ => None
-  }
-  match existing {
-    Some(id) => return Ok(id)
-    None => ()
+    _ => ()
   }
   let req_title = match title_opt {
     Some(t) if t.trim().length() > 0 => Some(station_common::truncate_utf16(t.trim(), 80))
@@ -181,50 +232,27 @@ pub fn ensure_conversation_chat_thread(
       _ => srow.title
     }
   }
-  let ts = station_store::format_message_ts(now_ms, 1L)
-  match st.tx(fn(t : sql_db::Db) -> Result[Int64, sql_db::SqlError] {
-    match t.run(
-      "INSERT INTO threads (surface, channel, thread_ts, title, created_by, created_at, home) VALUES ('chat', 'CHAT', ?1, ?2, ?3, ?4, ?5)",
-      [base_codec::json_str(ts), jopt_str(req_title), base_codec::json_str(viewer.email), sql_db::int64_to_json(now_ms), base_codec::json_str(anchor)],
-    ) {
-      Ok(_) => ()
-      Err(e) => return Err(e)
-    }
-    let new_tid = match t.first("SELECT id FROM threads WHERE surface = 'chat' AND channel = 'CHAT' AND thread_ts = ?1 ORDER BY id DESC LIMIT 1", [base_codec::json_str(ts)]) {
-      Ok(Some(r)) => match r.get("id") {
-        Some(base_codec::Json::Num(n, _)) => n.to_int64()
-        _ => return Err(sql_db::sql_error(1, "missing thread id after insert"))
-      }
-      Ok(None) => return Err(sql_db::sql_error(1, "thread not found after insert"))
-      Err(e) => return Err(e)
-    }
-    let members : Array[String] = []
-    match t.all("SELECT key FROM sessions WHERE (key = ?1 OR conv = ?1) AND archived_at IS NULL ORDER BY created_at ASC", [base_codec::json_str(anchor)]) {
-      Ok(mrows) => {
-        for mi in 0..<mrows.length() {
-          match mrows[mi].get("key") {
-            Some(base_codec::Json::Str(mk)) if mk.length() > 0 => members.push(mk)
-            _ => ()
-          }
-        }
-      }
-      Err(e) => return Err(e)
-    }
-    if members.length() == 0 {
-      members.push(skey)
-    }
-    for mi in 0..<members.length() {
-      match t.run(
-        "INSERT INTO thread_sessions (thread, session, connect, joined_at) VALUES (?1, ?2, 'chat', ?3) ON CONFLICT (thread, session) DO UPDATE SET left_at = NULL",
-        [sql_db::int64_to_json(new_tid), base_codec::json_str(members[mi]), sql_db::int64_to_json(now_ms)],
-      ) {
-        Ok(_) => ()
-        Err(e) => return Err(e)
-      }
-    }
-    Ok(new_tid)
-  }) {
-    Ok(new_tid) => Ok(new_tid)
-    Err(e) => Err(api_internal(e.message))
+  let tid = match st.ensure_thread("chat", "CHAT", anchor, req_title, Some(viewer.email), now_ms, home=Some(anchor)) {
+    Ok(id) => id
+    Err(e) => return Err(api_internal(e.message))
   }
+  let members = match station_store::members_of(st.db, anchor) {
+    Ok(ms) if ms.length() > 0 => ms
+    _ => [skey]
+  }
+  if members.contains(anchor) {
+    match st.join_thread(tid, anchor, "chat", now_ms) {
+      Ok(_) => ()
+      Err(e) => return Err(api_internal(e.message))
+    }
+  }
+  for mi in 0..<members.length() {
+    if members[mi] != anchor {
+      match st.join_thread(tid, members[mi], "chat", now_ms) {
+        Ok(_) => ()
+        Err(e) => return Err(api_internal(e.message))
+      }
+    }
+  }
+  Ok((tid, true))
 }

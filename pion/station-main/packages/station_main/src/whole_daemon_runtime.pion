@@ -1125,7 +1125,6 @@ fn WholeDaemonRuntime::on_shutdown(self : WholeDaemonRuntime, ctx : DaemonCtx) -
       st.claude_probes.stop_all()
       st.admin_conns.clear()
       st.drive_rpc_puts.clear()
-      st.rig_put_streams.clear()
       st.mcp_srv.close_with_callbacks(st.mcp_cb)
       st.sessions_host.shutdown(ctx.shutdown_reason(), log=fn(m : String) -> Unit { ctx.log(m) })
 

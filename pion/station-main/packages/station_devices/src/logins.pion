@@ -276,10 +276,8 @@ pub fn LoginRun::output(self : LoginRun, text : String) -> Unit {
 
   self.term.write(text)
   let replies = self.term.take_responses()
-  let mut i = 0
-  while i < replies.length() {
+  for i in 0..<replies.length() {
     self.pending_writes.push(replies[i])
-    i = i + 1
   }
 
   let next_said = self.said + plain
@@ -333,13 +331,11 @@ fn LoginRun::re_read(self : LoginRun) -> Unit {
   }
   let mut printed_back : Option[String] = None
   if page is None {
-    let mut i = 0
-    while i < printed.length() {
+    for i in 0..<printed.length() {
       if loopback_of(printed[i]) is Some(_) {
         printed_back = Some(printed[i])
         break
       }
-      i = i + 1
     }
   }
   let code = device_code_in(said, self.opened)
@@ -364,20 +360,13 @@ fn LoginRun::re_read(self : LoginRun) -> Unit {
     self.state = LoginState::Browser
     self.code = None
   } else if !self.paste && code is Some(_) {
-    let c = match code {
-      Some(v) => v
-      None => ""
-    }
+    let c = code.unwrap_or("")
     let combined : Array[String] = []
-    let mut i = 0
-    while i < self.opened.length() {
+    for i in 0..<self.opened.length() {
       combined.push(self.opened[i])
-      i = i + 1
     }
-    let mut j = 0
-    while j < printed.length() {
+    for j in 0..<printed.length() {
       combined.push(printed[j])
-      j = j + 1
     }
     let urls = device_urls(combined, c)
     self.code = Some(c)
@@ -387,12 +376,10 @@ fn LoginRun::re_read(self : LoginRun) -> Unit {
     self.state = LoginState::Code
   } else {
     let mut last_https : Option[String] = None
-    let mut i = 0
-    while i < printed.length() {
+    for i in 0..<printed.length() {
       if str_starts_with_ci(printed[i], "https://") {
         last_https = Some(printed[i])
       }
-      i = i + 1
     }
     match page {
       Some(p) => {
@@ -503,15 +490,6 @@ pub fn LoginRun::answered_now(self : LoginRun) -> Unit {
   self.waiting = false
 }
 
-pub fn LoginRun::relayed_now(self : LoginRun) -> Unit {
-  self.relayed = true
-  if self.active() && self.state != LoginState::Verifying {
-    self.state = LoginState::Verifying
-    self.waiting = false
-    self.paste = false
-  }
-}
-
 pub fn LoginRun::on_exit(self : LoginRun, code : Option[Int], signal : Option[String], now_ms : Int64) -> Unit {
   if !self.active() {
     return
@@ -525,10 +503,7 @@ pub fn LoginRun::on_exit(self : LoginRun, code : Option[Int], signal : Option[St
     }
     None => {
       let s = last_lines(self.said)
-      let sig = match signal {
-        Some(v) => v
-        None => "signal"
-      }
+      let sig = signal.unwrap_or("signal")
       let msg = if s != "" { s } else { "exited with " + sig }
       self.end_with(LoginState::Failed, Some(msg), now_ms)
     }
@@ -561,23 +536,19 @@ fn LoginRun::end_with(self : LoginRun, state : LoginState, err : Option[String],
 /// Add `GIT_CONFIG_KEY_n=credential.helper`, `GIT_CONFIG_VALUE_n=""`, `GIT_CONFIG_COUNT=n+1`.
 pub fn keychain_out_of_git(env : Array[(String, String)]) -> Array[(String, String)] {
   let mut existing_count = 0
-  let mut i = 0
-  while i < env.length() {
+  for i in 0..<env.length() {
     if env[i].0 == "GIT_CONFIG_COUNT" {
       match parse_uint_decimal(env[i].1) {
         Some(n) => existing_count = n
         None => ()
       }
     }
-    i = i + 1
   }
   let out : Array[(String, String)] = []
-  let mut j = 0
-  while j < env.length() {
+  for j in 0..<env.length() {
     if env[j].0 != "GIT_CONFIG_COUNT" {
       out.push(env[j])
     }
-    j = j + 1
   }
   out.push(("GIT_CONFIG_KEY_" + existing_count.to_string(), "credential.helper"))
   out.push(("GIT_CONFIG_VALUE_" + existing_count.to_string(), ""))
@@ -589,13 +560,11 @@ pub fn keychain_out_of_git(env : Array[(String, String)]) -> Array[(String, Stri
 pub fn last_lines(said : String) -> String {
   let lines = split_lines(station_common::trim_ascii(said))
   let non_empty : Array[String] = []
-  let mut i = 0
-  while i < lines.length() {
+  for i in 0..<lines.length() {
     let t = trim_end_ascii(lines[i])
     if station_common::trim_ascii(t) != "" {
       non_empty.push(t)
     }
-    i = i + 1
   }
   let start = if non_empty.length() > 6 { non_empty.length() - 6 } else { 0 }
   let tail : Array[String] = []
@@ -721,12 +690,10 @@ pub fn tab_screen(target_id : String) -> String {
 }
 
 pub fn LoginPages::screen_of(self : LoginPages, key : String) -> Option[String] {
-  let mut i = 0
-  while i < self.tabs.length() {
+  for i in 0..<self.tabs.length() {
     if self.tabs[i].key == key {
       return Some(tab_screen(self.tabs[i].target_id))
     }
-    i = i + 1
   }
   None
 }
@@ -741,15 +708,13 @@ pub fn LoginPages::open(
   if !self.available {
     return Err("station browser is not available")
   }
-  let mut i = 0
-  while i < self.tabs.length() {
+  for i in 0..<self.tabs.length() {
     if self.tabs[i].key == key {
       if !station_common::opt_str_eq(self.tabs[i].workspace, workspace) {
         return Err("this login page is already open in another workspace")
       }
       return Ok(tab_screen(self.tabs[i].target_id))
     }
-    i = i + 1
   }
   let tid = "tab-" + self.next_tab_id.to_string()
   self.next_tab_id = self.next_tab_id + 1
@@ -760,14 +725,12 @@ pub fn LoginPages::open(
 pub fn LoginPages::close(self : LoginPages, key : String) -> Bool {
   let next : Array[LoginPageTab] = []
   let mut removed = false
-  let mut i = 0
-  while i < self.tabs.length() {
+  for i in 0..<self.tabs.length() {
     if self.tabs[i].key == key {
       removed = true
     } else {
       next.push(self.tabs[i])
     }
-    i = i + 1
   }
   self.tabs = next
   removed
@@ -801,13 +764,11 @@ fn validate_command_words(words : Array[String]) -> Result[Array[String], LoginR
     return Err(LoginRefused::{ status: 400, message: "bad command" })
   }
   let mut total_len = 0
-  let mut i = 0
-  while i < words.length() {
+  for i in 0..<words.length() {
     if words[i] == "" {
       return Err(LoginRefused::{ status: 400, message: "bad command" })
     }
     total_len = total_len + words[i].length() + (if i > 0 { 1 } else { 0 })
-    i = i + 1
   }
   if total_len > 2000 {
     return Err(LoginRefused::{ status: 400, message: "bad command" })
@@ -845,14 +806,12 @@ pub fn LoginsManager::start_words(
     None => None
   }
   // Dedup active login for the same command strictly within the same `(workspace, chat)` scope.
-  let mut i = 0
-  while i < self.entries.length() {
+  for i in 0..<self.entries.length() {
     if self.entries[i].run.active()
     && starter_scope_matches(self.entries[i].starter, starter)
     && words_equal(self.entries[i].run.command, words) {
       return Ok(self.shown_entry(self.entries[i]))
     }
-    i = i + 1
   }
   let id = "lg" + now_ms.to_string() + "n" + self.next_id.to_string()
   self.next_id = self.next_id + 1
@@ -937,12 +896,10 @@ pub fn LoginsManager::start_isolated(
 }
 
 pub fn LoginsManager::get_run(self : LoginsManager, id : String) -> Option[LoginRun] {
-  let mut i = 0
-  while i < self.entries.length() {
+  for i in 0..<self.entries.length() {
     if self.entries[i].run.id == id {
       return Some(self.entries[i].run)
     }
-    i = i + 1
   }
   None
 }
@@ -989,18 +946,15 @@ pub fn LoginsManager::list(self : LoginsManager) -> Array[LoginView] {
 }
 
 pub fn LoginsManager::get_for(self : LoginsManager, id : String, viewer : Option[InWorkspace]) -> Option[LoginView] {
-  let mut i = 0
-  while i < self.entries.length() {
+  for i in 0..<self.entries.length() {
     if self.entries[i].run.id == id {
       if self.check_viewer(self.entries[i], viewer) is Some(_) {
         return None
       }
       return Some(self.shown_entry(self.entries[i]))
     }
-    i = i + 1
   }
-  let mut j = 0
-  while j < self.history.length() {
+  for j in 0..<self.history.length() {
     if self.history[j].id == id {
       match viewer {
         Some(v) => {
@@ -1012,7 +966,6 @@ pub fn LoginsManager::get_for(self : LoginsManager, id : String, viewer : Option
       }
       return Some(self.history[j])
     }
-    j = j + 1
   }
   None
 }
@@ -1026,15 +979,13 @@ pub fn LoginsManager::screen_for_viewer(
   id : String,
   viewer : Option[InWorkspace],
 ) -> Option[LoginScreen] {
-  let mut i = 0
-  while i < self.entries.length() {
+  for i in 0..<self.entries.length() {
     if self.entries[i].run.id == id {
       if self.check_viewer(self.entries[i], viewer) is Some(_) {
         return None
       }
       return Some(self.entries[i].run.screen())
     }
-    i = i + 1
   }
   None
 }
@@ -1056,13 +1007,11 @@ pub fn LoginsManager::input_for(
   viewer : Option[InWorkspace],
 ) -> Result[Unit, LoginRefused] {
   let mut idx = -1
-  let mut i = 0
-  while i < self.entries.length() {
+  for i in 0..<self.entries.length() {
     if self.entries[i].run.id == id {
       idx = i
       break
     }
-    i = i + 1
   }
   if idx < 0 {
     return Err(LoginRefused::{ status: 404, message: "no such login" })
@@ -1111,8 +1060,7 @@ pub fn LoginsManager::paste_for(
   on : Bool,
   viewer : Option[InWorkspace],
 ) -> Result[LoginView, LoginRefused] {
-  let mut i = 0
-  while i < self.entries.length() {
+  for i in 0..<self.entries.length() {
     if self.entries[i].run.id == id {
       let e = self.entries[i]
       match self.check_viewer(e, viewer) {
@@ -1132,7 +1080,6 @@ pub fn LoginsManager::paste_for(
       }
       return Ok(self.shown_entry(e))
     }
-    i = i + 1
   }
   Err(LoginRefused::{ status: 404, message: "no such login" })
 }
@@ -1153,8 +1100,7 @@ pub fn LoginsManager::answer_for(
   by : Option[LoginPerson],
   viewer : Option[InWorkspace],
 ) -> Result[LoginView, LoginRefused] {
-  let mut i = 0
-  while i < self.entries.length() {
+  for i in 0..<self.entries.length() {
     if self.entries[i].run.id == id {
       let e = self.entries[i]
       match self.check_viewer(e, viewer) {
@@ -1186,7 +1132,6 @@ pub fn LoginsManager::answer_for(
       }
       return Ok(self.shown_entry(e))
     }
-    i = i + 1
   }
   Err(LoginRefused::{ status: 404, message: "no such login" })
 }
@@ -1207,8 +1152,7 @@ pub fn LoginsManager::cancel_for(
   viewer : Option[InWorkspace],
   now_ms : Int64,
 ) -> Result[LoginView, LoginRefused] {
-  let mut i = 0
-  while i < self.entries.length() {
+  for i in 0..<self.entries.length() {
     if self.entries[i].run.id == id {
       let e = self.entries[i]
       match self.check_viewer(e, viewer) {
@@ -1225,7 +1169,6 @@ pub fn LoginsManager::cancel_for(
       }
       return Ok(self.shown_entry(e))
     }
-    i = i + 1
   }
   Err(LoginRefused::{ status: 404, message: "no such login" })
 }

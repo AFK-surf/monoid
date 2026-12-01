@@ -234,7 +234,6 @@ struct WholeRuntimeState {
   mut next_grants_retry_ms : Int64
   prev_rig_owners : Map[String, String]
   drive_rpc_puts : Map[Int64, WholeDriveRpcPutState]
-  rig_put_streams : Map[Int64, (WholeStreamPutState, String)]
   updates_restore : UpdatesRestoreRuntime
   secret_runs : SecretRunManager
   peer_inbound : PeerInboundState
@@ -268,12 +267,15 @@ fn WholeRuntimeState::next_bg_sid(self : WholeRuntimeState) -> Int64 {
 /// Returns `["local"]` when unenrolled, `[]` when removed (fail-closed), and otherwise all
 /// `full_memberships` plus `home_ws` when it is not a rig workspace.
 pub fn compute_allowed_workspaces(cloud : station_cloud::CloudStore, now_secs : Double) -> Array[String] {
-  match cloud.state {
+  let state = match cloud.state {
     None => return ["local"]
-    Some(_) => ()
+    Some(s) => s
   }
   if cloud.removed() {
     return []
+  }
+  if state.workspace.length() == 0 {
+    return ["local"]
   }
   let allowed : Array[String] = []
   let full_ms = cloud.full_memberships(now_secs)

@@ -286,12 +286,10 @@ pub fn LoginsOsRuntime::handle_sys_event(
   match ev {
     station_sys::SysEvent::ProcStdout(bytes) => {
       run.output(dev_bytes_to_str(bytes))
-      self.sync_opened(login_id)
       let _ = self.flush_writes(login_id)
     }
     station_sys::SysEvent::ProcStderr(bytes) => {
       run.output(dev_bytes_to_str(bytes))
-      self.sync_opened(login_id)
       let _ = self.flush_writes(login_id)
     }
     station_sys::SysEvent::ProcStdoutEof => {
@@ -357,42 +355,28 @@ pub fn LoginsOsRuntime::cancel_login(
 }
 
 pub fn LoginsOsRuntime::tick(self : LoginsOsRuntime, now_ms : Int64) -> Array[String] {
-  let pk_ids = self.pending_kills.keys()
-  for i in 0..<pk_ids.length() {
-    let ev_id = pk_ids[i]
-    match self.pending_kills.get(ev_id) {
-      Some(pk) => {
-        if now_ms >= pk.deadline_ms {
-          self.pending_kills.remove(ev_id)
-          pk.pgid_killed = dev_force_kill_proc_explicit_and_close(pk.child, pk.pgid_killed)
-        }
-      }
-      None => ()
-    }
-  }
+  dev_tick_pending_kills(self.pending_kills, now_ms)
   let expired : Array[String] = []
   let ids = self.by_id.keys()
   for i in 0..<ids.length() {
     let lid = ids[i]
     self.sync_opened(lid)
     match self.manager.get_run(lid) {
-      Some(run) => {
-        if run.active() && now_ms >= run.expires_at {
-          let _ = self.manager.finish_timeout(lid, now_ms)
-          self.recently_ended.push(lid)
-          match self.by_id.get(lid) {
-            Some(p) => {
-              self.by_id.remove(lid)
-              self.by_event.remove(p.event_id)
-              let _ = p.child.kill(station_sys::SIG_TERM, true)
-              let _ = dev_force_kill_proc_explicit_and_close(p.child, false)
-            }
-            None => ()
+      Some(run) if run.active() && now_ms >= run.expires_at => {
+        let _ = self.manager.finish_timeout(lid, now_ms)
+        self.recently_ended.push(lid)
+        match self.by_id.get(lid) {
+          Some(p) => {
+            self.by_id.remove(lid)
+            self.by_event.remove(p.event_id)
+            let _ = p.child.kill(station_sys::SIG_TERM, true)
+            let _ = dev_force_kill_proc_explicit_and_close(p.child, false)
           }
-          expired.push(lid)
+          None => ()
         }
+        expired.push(lid)
       }
-      None => ()
+      _ => ()
     }
   }
   expired
@@ -414,28 +398,11 @@ pub fn LoginsOsRuntime::drain_kills_with_hub(
   hub : EdgeMuxHub,
   max_ms : Int64 = 1000L,
 ) -> Int {
-  let mut finalized = 0
-  let start = (self.now_fn)()
-  let limit = start + (if max_ms > 0L { max_ms } else { 1L })
-  while self.pending_kills.length() > 0 && (self.now_fn)() < limit {
-    let _ = hub.pump_one(20L)
-    let before = self.pending_kills.length()
-    let _ = self.tick((self.now_fn)())
-    let after = self.pending_kills.length()
-    if before > after {
-      finalized = finalized + (before - after)
-    }
-  }
-  let rem = self.pending_kills.keys()
-  for i in 0..<rem.length() {
-    match self.pending_kills.get(rem[i]) {
-      Some(pk) => {
-        self.pending_kills.remove(rem[i])
-        pk.pgid_killed = dev_force_kill_proc_explicit_and_close(pk.child, pk.pgid_killed)
-        finalized = finalized + 1
-      }
-      None => ()
-    }
-  }
-  finalized
+  dev_drain_pending_kills(
+    self.pending_kills,
+    self.now_fn,
+    hub,
+    fn() -> Unit { let _ = self.tick((self.now_fn)()) },
+    max_ms,
+  )
 }

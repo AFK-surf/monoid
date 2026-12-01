@@ -704,20 +704,6 @@ pub fn S3Client::get_object(self : S3Client, key : String, max_bytes : Option[In
   Ok(res.body)
 }
 
-pub fn S3Client::put_object(self : S3Client, key : String, data : Bytes) -> Result[Unit, S3ErrorKind] {
-  let extra : Map[String, String] = Map::new()
-  extra.set("content-type", "application/octet-stream")
-  let res = match self.request("PUT", key, Map::new(), data, extra) {
-    Ok(r) => r
-    Err(e) => return Err(e)
-  }
-  if res.status >= 200 && res.status < 300 {
-    Ok(())
-  } else {
-    Err(classify_s3_status(res.status, (res.body).to_string()))
-  }
-}
-
 /// Paginated `POST /?delete` (`DeleteObjects`, 1000 keys/request with `Content-MD5`).
 pub fn S3Client::delete_objects(self : S3Client, keys : Array[String]) -> Result[S3DeleteResult, S3ErrorKind] {
   let deleted : Array[String] = []
