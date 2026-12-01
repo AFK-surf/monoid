@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { execFile } from "node:child_process";
 import { watch } from "node:fs";
-import { access, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { createServer as tcpServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -48,7 +48,11 @@ test("verified stale bundle and station-owned worktree cleanup", async (t) => {
   await git("worktree", "add", "-q", "--detach", foreign);
   await git("worktree", "lock", "--reason", "still.fail archived workspace: " + foreign, foreign);
   await rename(foreign, foreign + "-kept");
-  assert.equal((await run(data, "repos", data)).stdout.trim(), "3");
+  // Discovery visits this malformed clone before org/project.
+  await mkdir(join(data, "repos", "broken", ".git"), { recursive: true });
+  const cleaned = await run(data, "repos", data);
+  assert.match(cleaned.stderr, /broken/);
+  assert.equal(cleaned.stdout.trim(), "3");
   assert.deepEqual((await git("for-each-ref", "--format=%(refname:short)", "refs/heads")).stdout.trim().split("\n"), ["checked-out", "main"]);
   assert.ok(!(await git("worktree", "list", "--porcelain")).stdout.includes("worktree " + foreign));
   const [folder] = await readdir(join(data, "repo-bundles"));
@@ -257,7 +261,7 @@ test("archive cadence survives restart and orphan reclaim honors incoming transf
   await run(data,"init",data);
   const sql=stmt=>exec("sqlite3",[join(data,"stillfail.db"),stmt]);
   const work=key=>join(data,"sessions","chat",key,"workspace");
-  for(const key of ["archived","running","idle","orphan","active-job"]) {
+  for(const key of ["archived","running","idle","leased-orphan","orphan","active-job"]) {
     await mkdir(join(work(key),"node_modules","pkg"),{recursive:true});
     await writeFile(join(work(key),"package.json"),"{}");
     await writeFile(join(work(key),"node_modules","pkg","cache"),"build output");
@@ -267,15 +271,23 @@ test("archive cadence survives restart and orphan reclaim honors incoming transf
     await sql(`INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,archived_at,running) VALUES('${key}','chat','chat','codex','p','${work(key)}','${key}',1,1,${at},${running})`);
   }
   await sql(`INSERT INTO jobs(id,session_key,name,command,cwd,token,state,port,started_at,log) VALUES('svc','running','service','true','${work("active-job")}','token','exited',1234,1,'')`);
+  // A station-owned room with a missing workspace fails its idle measurement first.
+  const missing = work("broken-idle");
+  await mkdir(join(missing,".."), { recursive:true });
+  await sql(`INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at) VALUES('broken-idle','chat','chat','codex','p','${missing}','broken-idle',0,0)`);
   await writeFile(join(data,"upkeep-state.json"),'{"other":"kept"}');
   assert.equal((await run(data,"round",data,"5000")).stdout.trim(),"0");
   const now=Date.now()+2*86400000;
-  assert.equal((await run(data,"round",data,String(now))).stdout.trim(),"2");
+  const round = await run(data,"round",data,String(now));
+  assert.equal(round.stdout.trim(),"2");
+  assert.match(round.stderr,/broken-idle/);
   assert.equal(await exists(join(work("archived"),"..","cold")),true);
   assert.equal(await exists(join(work("running"),"..","cold")),false);
   assert.equal(await exists(join(work("idle"),"node_modules")),false);
   const before=await readFile(join(data,"upkeep-state.json"),"utf8");
   assert.equal(JSON.parse(before).other,"kept");
+  assert.deepEqual(JSON.parse(before).idleMeasured,{idle:1});
+  assert.equal(JSON.parse(before).lastArchiveUpkeepAt,now);
   assert.equal((await run(data,"round",data,String(now+1))).stdout.trim(),"0");
   assert.equal(await readFile(join(data,"upkeep-state.json"),"utf8"),before);
   const incoming=join(data,"replica","handover","in");
@@ -283,8 +295,50 @@ test("archive cadence survives restart and orphan reclaim honors incoming transf
   await writeFile(join(incoming,"arrival.json"),'{"step":"coming"}');
   assert.equal((await run(data,"orphans",data,String(now))).stdout.trim(),"0");
   await rm(join(incoming,"arrival.json"));
-  assert.equal((await run(data,"orphans",data,String(now))).stdout.trim(),"1");
+  await sql(`CREATE TABLE contract_orphan_leases(room TEXT PRIMARY KEY); INSERT INTO contract_orphan_leases VALUES('${join(work("leased-orphan"),"..")}');`);
+  const reclaimed = await run(data,"orphans",data,String(now));
+  assert.equal(reclaimed.stdout.trim(),"1");
+  assert.match(reclaimed.stderr,/leased-orphan.*UNIQUE constraint/i);
+  assert.equal(await exists(join(work("leased-orphan"),"node_modules")),true);
   assert.equal(await exists(join(work("orphan"),"node_modules")),false);
   assert.equal(await readFile(join(work("orphan"),"source"),"utf8"),"orphan");
   assert.equal(await exists(join(work("active-job"),"node_modules")),true);
+});
+
+test("archiving a submodule under a data alias locks only its registered shared worktree", async (t) => {
+  const root = await sandbox(t);
+  const data = join(root, "data"), alias = join(root, "alias");
+  const room = join(data, "sessions", "chat", "room");
+  const ws = join(room, "workspace"), repo = join(data, "repos", "shared");
+  const git = (dir, ...args) => exec("git", ["-C", dir, "-c", "user.name=Test",
+    "-c", "user.email=test@example.com", "-c", "protocol.file.allow=always", ...args]);
+  await mkdir(ws, { recursive: true });
+  await mkdir(repo, { recursive: true });
+  await symlink(data, alias);
+  await git(repo, "init", "-q");
+  await writeFile(join(repo, "source"), "submodule content");
+  await git(repo, "add", "source");
+  await git(repo, "commit", "-qm", "source");
+  const tip = (await git(repo, "rev-parse", "HEAD")).stdout.trim();
+  await git(ws, "init", "-q");
+  await git(ws, "submodule", "add", "-q", repo, "module");
+  await git(repo, "worktree", "add", "-q", "--detach", join(ws, "checkout"));
+  const admin = (await git(join(ws, "checkout"), "rev-parse", "--absolute-git-dir")).stdout.trim();
+  const external = join(root, "external");
+  await git(root, "clone", "-q", repo, external);
+  await git(external, "worktree", "add", "-q", "--detach", join(ws, "foreign"));
+  const foreignAdmin = (await git(join(ws, "foreign"), "rev-parse", "--absolute-git-dir")).stdout.trim();
+  const reverse = join(admin, "gitdir"), backlink = await readFile(reverse, "utf8");
+  await writeFile(reverse, join(ws, "module", ".git") + "\n");
+  const aliasedWs = join(alias, "sessions", "chat", "room", "workspace");
+  await assert.rejects(run(root, "pack", alias, aliasedWs), /does not belong to this checkout/);
+  assert.equal(await exists(join(admin, "locked")), false);
+  await writeFile(reverse, backlink);
+  await run(root, "pack", alias, aliasedWs);
+  assert.deepEqual(JSON.parse(await readFile(join(room, "workspace-locks.json"))), [join(admin, "locked")]);
+  assert.equal(await readFile(join(admin, "locked"), "utf8"), "still.fail archived workspace: " + room + "\n");
+  assert.equal(await exists(join(foreignAdmin, "locked")), false);
+  await exec("tar", ["--zstd", "-xf", join(room, "workspace.tar.zst"), "-C", ws]);
+  assert.equal((await git(join(ws, "module"), "rev-parse", "HEAD")).stdout.trim(), tip);
+  assert.equal(await readFile(join(ws, "module", "source"), "utf8"), "submodule content");
 });

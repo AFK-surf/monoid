@@ -65,11 +65,17 @@ pub fn reclaim_orphans(w : World,t : host_runtime::CancelToken,db : sql_db::Db,d
       let dir = stat(room)
       if name.starts_with(".") || dir.kind != 1 || now-dir.mtime < 86400000L || used.contains(room) || real(room) != Some(room) || stat(room + "/workspace").kind != 1 { continue }
       checked += 1
-      let _ = lease(room,fn() -> Result[Unit,String] {
+      match lease(room,fn() -> Result[Unit,String] {
         if handover_in(w,data) || referenced_rooms(t,db,data)?.contains(room) { return Ok(()) }
         count += reclaim_rebuildable(w,t,data,room + "/workspace")?
         Ok(())
-      })?
+      }) {
+        Ok(_) => ()
+        Err(e) => {
+          if host_runtime::cancelled(t) { return Err("orphan upkeep cancelled") }
+          io_eprintln(w,"orphan upkeep for " + room + ": " + e)
+        }
+      }
     }
   }
   Ok(count)

@@ -18,8 +18,13 @@ fn maintenance(w : World,data : String,now : Int64,orphan : Bool) -> Result[Int,
   let db = match sql_db::Db::attach(data + "/stillfail.db") { Ok(d) => d; Err(e) => return Err(e.message) }
   let token = host_runtime::CancelToken::new()
   let result = if orphan {
-    host_upkeep::reclaim_orphans(w,token,db,data,now,fn(_room : String,run : () -> Result[Unit,String]) -> Result[Bool,String] {
-      db.tx_err(fn(_tx : sql_db::Db) -> Result[Bool,String] { run()?; Ok(true) },fn(e : sql_db::SqlError) -> String { e.message })
+    host_upkeep::reclaim_orphans(w,token,db,data,now,fn(room : String,run : () -> Result[Unit,String]) -> Result[Bool,String] {
+      db.tx_err(fn(tx : sql_db::Db) -> Result[Bool,String] {
+        let key = [base_codec::json_str(room)]
+        match tx.run("INSERT INTO contract_orphan_leases(room) VALUES(?)",key) { Err(e) => return Err(e.message); Ok(_) => () }
+        run()?
+        match tx.run("DELETE FROM contract_orphan_leases WHERE room=?",key) { Err(e) => Err(e.message); Ok(_) => Ok(true) }
+      },fn(e : sql_db::SqlError) -> String { e.message })
     })
   } else {
     let owner = host_upkeep::SessionMaintenance::{

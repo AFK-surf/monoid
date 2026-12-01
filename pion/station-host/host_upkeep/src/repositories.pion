@@ -151,8 +151,22 @@ pub fn prune_repositories(w : World,t : host_runtime::CancelToken,data : String,
   let root = match real(data) { Some(p) => p; None => return Err("missing station data directory") }
   let mut count = 0
   for clone in discover(w,root) {
-    count += prune_clone(w,t,root,clone,now)?
-    count += prune_worktrees(w,t,root,clone.path)?
+    if host_runtime::cancelled(t) { return Err("repo upkeep cancelled") }
+    match prune_clone(w,t,root,clone,now) {
+      Ok(n) => count += n
+      Err(e) => {
+        if host_runtime::cancelled(t) { return Err("repo upkeep cancelled") }
+        io_eprintln(w,"branch upkeep for " + clone.name + ": " + e)
+        continue
+      }
+    }
+    match prune_worktrees(w,t,root,clone.path) {
+      Ok(n) => count += n
+      Err(e) => {
+        if host_runtime::cancelled(t) { return Err("repo upkeep cancelled") }
+        io_eprintln(w,"worktree upkeep for " + clone.name + ": " + e)
+      }
+    }
   }
   if host_runtime::cancelled(t) { return Err("repo upkeep cancelled") }
   Ok(count)

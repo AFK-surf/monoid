@@ -8,22 +8,32 @@ extern "C" fn upkeep_lock_marker(path : Ptr, marker : Ptr) -> Int
 extern "C" fn link(old : Ptr,new : Ptr) -> Int
 extern "C" fn rename(old : Ptr,new : Ptr) -> Int
 
+// Resolve the configured data prefix only. Links below sessions still have
+// to pass the workspace's exact canonical path check.
+fn archive_path(data : String,path : String) -> String {
+  if path.starts_with(data + "/sessions/") {
+    match real(data) { Some(root) => return root + path.slice(data.length(),path.length()); None => () }
+  }
+  path
+}
+
 // The session owner holds its archive lease for the entire call. Recheck the
 // lease after slow disk operations. Only canonical station rooms qualify.
 pub fn pack_workspace(w : World,t : host_runtime::CancelToken,data : String,workspace : String,ready : () -> Bool) -> Result[Unit,String] {
-  let room = match room_for(data,workspace) { Some(r) => r; None => return Err("workspace has no station room") }
-  if workspace != room + "/workspace" || real(workspace) != Some(workspace) { return Err("workspace path changed") }
+  let ws = archive_path(data,workspace)
+  let room = match room_for(data,ws) { Some(r) => r; None => return Err("workspace has no station room") }
+  if ws != room + "/workspace" || real(ws) != Some(ws) { return Err("workspace path changed") }
   if !ready() || host_runtime::cancelled(t) { return Err("archive cancelled") }
   let archive = room + "/workspace.tar.zst"
   let retiring = room + "/workspace.retiring"
   if stat(archive).kind != 0 || stat(retiring).kind != 0 { return Err("inspect the existing workspace archive before packing") }
-  let ask = FootprintAsk::{path:workspace,stop_after:2147483648L,max_entries:1000000,max_duration_ms:60000}
+  let ask = FootprintAsk::{path:ws,stop_after:2147483648L,max_entries:1000000,max_duration_ms:60000}
   let measure = footprint::answer(ask.to_json(),"/")
   if !station_common::json_bool_field(measure,"complete").unwrap_or(false) || station_common::json_int64_field(measure,"size").unwrap_or(2147483649L) > 2147483648L { return Err("workspace exceeds the archive budget") }
   let locks : Array[String] = []
   let temp = room + "/workspace.tar.zst.writing"
   if stat(temp).kind != 0 { return Err("unfinished archive staging file exists") }
-  let result = write_archive(w,t,data,workspace,room,temp,archive,retiring,ready,locks)
+  let result = write_archive(w,t,data,ws,room,temp,archive,retiring,ready,locks)
   let _ = fs_remove(w,temp)
   if result.is_err() && stat(archive).kind == 0 {
     for path in locks {
@@ -47,6 +57,7 @@ fn write_archive(w : World,t : host_runtime::CancelToken,data : String,ws : Stri
   }
   let dots = command(w,t,["find",ws,"-xdev","-type","f","-name",".git","-print0"],60000)?
   let marker = "still.fail archived workspace: " + room + "\n"
+  let repos = real(data + "/repos")
   for path in dots.split("\x00") {
     if path == "" { continue }
     let text = fs_read(w,path)?.trim()
@@ -54,7 +65,14 @@ fn write_archive(w : World,t : host_runtime::CancelToken,data : String,ws : Stri
     let given = text.slice(8,text.length())
     let base = path.slice(0,path.length()-4)
     let admin = match real(if given.starts_with("/") { given } else { base + given }) { Some(a) => a; None => continue }
-    if !within(admin,data + "/repos") || !admin.contains("/.git/worktrees/") || fs_read(w,admin + "/gitdir")?.trim() != path { return Err("worktree registration does not belong to this checkout") }
+    if within(admin,ws) { continue }
+    let root = match repos { Some(r) => r; None => continue }
+    if !admin.starts_with(root + "/") { continue }
+    let parts = admin.slice(root.length()+1,admin.length()).split("/")
+    let n = parts.length()
+    if n < 4 || parts[n-3] != ".git" || parts[n-2] != "worktrees" { continue }
+    let backlink = fs_read(w,admin + "/gitdir")?.trim()
+    if archive_path(data,backlink) != path { return Err("worktree registration does not belong to this checkout") }
     let locked = admin + "/locked"
     let code = upkeep_lock_marker(locked.as_cstr(),marker.as_cstr())
     if code < 0 { return Err("cannot protect archived worktree") }

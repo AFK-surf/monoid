@@ -46,7 +46,7 @@ pub fn ArchiveCadence::pack_unfinished_archived(self : ArchiveCadence,w : World,
     let at = match row.get("archived_at") { Some(Num(n,_)) => n.to_int64(); _ => return Err("invalid archive time") }
     self.after_at = at
     self.after_key = key
-    let ws = match row.get("workspace") { Some(Str(s)) => s; _ => continue }
+    let ws = match row.get("workspace") { Some(Str(s)) => archive_path(data,s); _ => continue }
     let room = match room_for(data,ws) { Some(r) => r; None => continue }
     if ws != room + "/workspace" || stat(room + "/cold").kind != 0 { continue }
     attempted += 1
@@ -127,9 +127,13 @@ fn clean_idle(w : World,t : host_runtime::CancelToken,db : sql_db::Db,data : Str
       if station_common::json_int64_field(base_codec::json_obj(memo),key) == Some(at) { continue }
       let ws = match row.get("workspace") { Some(Str(s)) => s; _ => continue }
       if room_for(data,ws).is_none() { continue }
-      if (owner.with_idle)(key,at,fn() -> Result[Unit,String] { let _ = reclaim_rebuildable(w,t,data,ws)?; Ok(()) })? {
-        base_codec::json_obj_set(memo,key,base_codec::json_int64(at))
-        count += 1
+      match (owner.with_idle)(key,at,fn() -> Result[Unit,String] { let _ = reclaim_rebuildable(w,t,data,ws)?; Ok(()) }) {
+        Ok(true) => { base_codec::json_obj_set(memo,key,base_codec::json_int64(at)); count += 1 }
+        Ok(false) => ()
+        Err(e) => {
+          if host_runtime::cancelled(t) { return Err("idle upkeep cancelled") }
+          io_eprintln(w,"idle upkeep for " + key + ": " + e)
+        }
       }
       if count == 16 { break }
     }
