@@ -53,12 +53,21 @@ jobs:
           restore-keys: |
             native-cargo-reg-v2-${{ matrix.family }}-
             check-rust-ubuntu-24.04-${{ matrix.family }}-
-      - uses: actions/cache@v4
+      - if: matrix.slot == 'shell'
+        uses: actions/cache@v4
         with:
           path: ~/.cache/zig
-          key: native-zig-cache-v1-${{ matrix.target }}-${{ matrix.slot }}-${{ hashFiles('.github/actions/setup-native-linux/action.yml') }}
+          key: native-zig-cache-v1-${{ matrix.target }}-shell-${{ hashFiles('.github/actions/setup-native-linux/action.yml') }}
           restore-keys: |
-            native-zig-cache-v1-${{ matrix.target }}-${{ matrix.slot }}-
+            native-zig-cache-v1-${{ matrix.target }}-shell-
+            native-zig-cache-v1-${{ matrix.target }}-
+      - if: matrix.slot != 'shell'
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/zig
+          key: native-zig-cache-v1-${{ matrix.target }}-shell-${{ hashFiles('.github/actions/setup-native-linux/action.yml') }}
+          restore-keys: |
+            native-zig-cache-v1-${{ matrix.target }}-shell-
             native-zig-cache-v1-${{ matrix.target }}-
       - id: native-shell-cargo
         if: matrix.slot == 'shell'
