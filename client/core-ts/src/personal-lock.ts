@@ -63,8 +63,7 @@ const KEEPER_SECS = 31 * 86400;
 /// How old the time a keeper was last heard may grow before it is written again (it is written as it changes, not at
 /// each read).
 const KEEPER_WRITE_SECS = 86400;
-/// How many such stations are kept, the ones heard last: many times a person's stations, so that stations serving the
-/// pinned root to be noted never push out one that keeps it.
+/// How many such stations are kept: many times a person's stations. Past them none is let go for another (`#keepersNoted`).
 const KEEPERS_MOST = 64;
 /// Per-account pre-registration Ed25519 seed (sealed with `{ user: true }`) and its public metadata for first-time
 /// personal vault TOFU. Kept strictly separate from global `KEY`/`KEY_ID` so pre-registration never touches `#myKey`
@@ -1100,8 +1099,10 @@ export class PersonalLock {
     // (the stations that may keep it: the cloud's view's seen lately, and each heard keeping it within KEEPER_SECS,
     // listed or not, so a cloud withholding one that keeps it holds `replaced` back; none of them, nothing decides it,
     // those that happened to speak this run never in their place)
-    const ids = [...new Set([...words.required, ...this.#keepersNoted(sub, root, keepers.map((id) => [id, words.at?.get(id) ?? null]))])];
-    let every = ids.length > 0;
+    const noted = this.#keepersNoted(sub, root, keepers.map((id) => [id, words.at?.get(id) ?? null]));
+    const ids = [...new Set([...words.required, ...noted.ids])];
+    // (more of them than are kept: one not noted may keep it, so nothing decides it)
+    let every = ids.length > 0 && !noted.full;
     let other: Entry[] | null = null;
     for (const id of ids) {
       let theirs = false;
@@ -1122,33 +1123,35 @@ export class PersonalLock {
 
   /// The stations heard keeping the lock of `root` within KEEPER_SECS, `now` (those whose latest word keeps it, each with
   /// when it said so; none known, now) noted among them, and written where that changed what is kept (a new one, a new
-  /// root, or one heard again KEEPER_WRITE_SECS later), those past KEEPER_SECS let go and at most KEEPERS_MOST kept.
-  #keepersNoted(sub: string, root: string, now: readonly (readonly [string, number | null])[]): string[] {
+  /// root, or one heard again KEEPER_WRITE_SECS later), those past KEEPER_SECS let go. At most KEEPERS_MOST are kept, and
+  /// one is never let go for another before its time: past them, a new one is not noted and `full` holds `replaced`
+  /// back (stations listed by the cloud, serving the pinned root to be noted, never push out one that keeps it).
+  #keepersNoted(sub: string, root: string, now: readonly (readonly [string, number | null])[]): { ids: string[]; full: boolean } {
     const at = Math.floor(this.#env.host.nowMs() / 1000);
     const had = this.#keepers.get(sub);
     const was = had?.root === root ? had.at : {};
     let changed = had?.root !== root && now.length > 0;
     const kept: Record<string, number> = {};
     for (const id of Object.keys(was)) if (at - was[id]! <= KEEPER_SECS) kept[id] = was[id]!;
+    let full = false;
     for (const [id, said] of now) {
       const when = Math.min(said ?? at, at);
       const last = kept[id];
-      if (last !== undefined && last >= when) continue;
+      if (at - when > KEEPER_SECS || (last !== undefined && last >= when)) continue;
+      if (last === undefined && Object.keys(kept).length >= KEEPERS_MOST) {
+        full = true;
+        continue;
+      }
       if (last === undefined || when - last >= KEEPER_WRITE_SECS) changed = true;
       kept[id] = when;
     }
-    const ids = Object.keys(kept);
-    if (ids.length > KEEPERS_MOST) {
-      ids.sort((a, b) => kept[b]! - kept[a]!);
-      for (const id of ids.slice(KEEPERS_MOST)) delete kept[id];
-      changed = true;
-    }
+    if (Object.keys(kept).length < Object.keys(was).length) changed = true;
     if (changed) {
       this.#keepers.set(sub, { root, at: kept });
       // (what is written is what is noted as it is written, a newer note's write never undone by this one's)
       this.#env.runner.fork(Effect.ignore(Effect.suspend(() => this.#write(keepersAs(sub), utf8(JSON.stringify(this.#keepers.get(sub)))))));
     }
-    return Object.keys(kept);
+    return { ids: Object.keys(kept), full };
   }
 
   /// The stations heard keeping `sub`'s lock pinned, as kept (`keepersAs`), read once a run.
