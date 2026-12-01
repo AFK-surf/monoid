@@ -207,8 +207,13 @@ test "sse_event_name and enqueue_relay_coalesce keep only the latest full overvi
   // Payload body containing `event: overview\n` after `data: ` must never be misclassified.
   eq_str(sse_event_name("id: ab.3\nevent: thread\ndata: {\"text\":\"\\nevent: overview\\n\"}\n\n"), "thread")
   eq_str(sse_event_name("id: ab.4\ndata: event: overview\n\n"), "")
-  // Multi-frame chunks return empty so coalescing never drops an adjacent non-overview event.
-  eq_str(sse_event_name("event: overview\ndata: {}\n\nevent: thread\ndata: {}\n\n"), "")
+  // Large payloads containing `event: overview\n` after `data:` must be classified in O(1) from header lines only.
+  let big_pad = StringBuilder::new()
+  for _ in 0..<2048 { big_pad.write_string("0123456789abcdef") }
+  let pad = big_pad.to_string()
+  eq_str(sse_event_name("id: ab.5\nevent: thread\ndata: {\"body\":\"" + pad + "event: overview\"}\n\n"), "thread")
+  eq_str(sse_event_name("id: ab.6\nevent: overview\ndata: {\"big\":\"" + pad + "\"}\n\n"), "overview")
+  eq_str(sse_event_name("id: ab.7\ndata: \"" + pad + "event: overview\"\n\n"), "")
 
   let q : Array[Option[String]] = []
   let mut head = 0

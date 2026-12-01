@@ -841,104 +841,22 @@ pub struct SseClient {
   pub held_waits_keys : Array[String]
   pub held_waits_msgs : Array[Array[base_codec::Json]]
   pub outbox : Array[String]
-  outbox_is_overview : Array[Bool]
-  mut pending_overviews : Int
+  mut outbox_head : Int
+  outbox_kind : Array[Int] // 0 = other, 1 = patch, 2 = full
+  mut pending_patch_json : Option[String]
+  mut pending_full : Int
   pub mut closed : Bool
 }
 
 pub fn SseClient::push_raw(self : SseClient, frame : String) -> Unit {
   if !self.closed {
     self.outbox.push(project_sse_frame_opt(frame, self.compat))
-    self.outbox_is_overview.push(false)
+    self.outbox_kind.push(0)
   }
-}
-
-pub fn SseClient::has_pending_overview(self : SseClient) -> Bool {
-  self.pending_overviews > 0
-}
-
-pub fn SseClient::has_outbox(self : SseClient) -> Bool {
-  self.outbox.length() > 0
-}
-
-pub fn SseClient::push_overview(self : SseClient, frame : String, full : Bool) -> Unit {
-  if self.closed {
-    return
-  }
-  let out = project_sse_frame_opt(frame, self.compat)
-  if full && self.pending_overviews > 0 {
-    let kept_frames : Array[String] = []
-    let kept_flags : Array[Bool] = []
-    let mut i = 0
-    while i < self.outbox.length() {
-      if !self.outbox_is_overview[i] {
-        kept_frames.push(self.outbox[i])
-        kept_flags.push(false)
-      }
-      i = i + 1
-    }
-    self.outbox.clear()
-    self.outbox_is_overview.clear()
-    let mut k = 0
-    while k < kept_frames.length() {
-      self.outbox.push(kept_frames[k])
-      self.outbox_is_overview.push(kept_flags[k])
-      k = k + 1
-    }
-    self.pending_overviews = 0
-  }
-  self.outbox.push(out)
-  self.outbox_is_overview.push(true)
-  self.pending_overviews = self.pending_overviews + 1
 }
 
 pub fn SseClient::push_event(self : SseClient, event : String, data : base_codec::Json) -> Unit {
   self.push_raw("event: " + event + "\ndata: " + base_codec::json_stringify(data) + "\n\n")
-}
-
-pub fn SseClient::clear_outbox(self : SseClient) -> Unit {
-  self.outbox.clear()
-  self.outbox_is_overview.clear()
-  self.pending_overviews = 0
-}
-
-pub fn SseClient::pop_outbox_head(self : SseClient) -> Option[String] {
-  if self.outbox.length() == 0 {
-    return None
-  }
-  let head = self.outbox[0]
-  let was_ov = self.outbox_is_overview[0]
-  if was_ov && self.pending_overviews > 0 {
-    self.pending_overviews = self.pending_overviews - 1
-  }
-  let rem_f : Array[String] = []
-  let rem_o : Array[Bool] = []
-  let mut i = 1
-  while i < self.outbox.length() {
-    rem_f.push(self.outbox[i])
-    rem_o.push(self.outbox_is_overview[i])
-    i = i + 1
-  }
-  self.outbox.clear()
-  self.outbox_is_overview.clear()
-  let mut k = 0
-  while k < rem_f.length() {
-    self.outbox.push(rem_f[k])
-    self.outbox_is_overview.push(rem_o[k])
-    k = k + 1
-  }
-  Some(head)
-}
-
-pub fn SseClient::drain_outbox(self : SseClient) -> Array[String] {
-  let out : Array[String] = []
-  let mut i = 0
-  while i < self.outbox.length() {
-    out.push(self.outbox[i])
-    i = i + 1
-  }
-  self.clear_outbox()
-  out
 }
 
 /// Options parsed from `GET /events?...` query parameters.
@@ -1637,8 +1555,10 @@ pub fn EventsHub::open_stream(
     held_waits_keys: waits_keys,
     held_waits_msgs: waits_msgs,
     outbox: [],
-    outbox_is_overview: [],
-    pending_overviews: 0,
+    outbox_head: 0,
+    outbox_kind: [],
+    pending_patch_json: None,
+    pending_full: 0,
     closed: false,
   }
   client.push_raw("retry: 3000\n\n")

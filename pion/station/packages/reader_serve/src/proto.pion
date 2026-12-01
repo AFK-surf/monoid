@@ -913,14 +913,15 @@ pub fn error_json(m : String) -> String {
   sql_db::stringify_json(base_codec::json_obj([("error", base_codec::json_str(m))]))
 }
 
-/// Extract SSE `event:` from header lines before `data:` when `frame` is one SSE block ending in `\n\n`.
+/// Extract SSE `event:` from the opening header lines before `data:` (O(1), never scans the payload body).
 pub fn sse_event_name(frame : String) -> String {
-  let end = frame.index_of("\n\n")
-  if end < 0 || end + 2 != frame.length() { return "" }
-  let lines = frame.slice(0, end).split("\n")
+  let n = frame.length()
+  if n < 10 || frame.slice(n - 2, n) != "\n\n" { return "" }
+  let head = if n > 256 { frame.slice(0, 256) } else { frame }
+  let lines = head.split("\n")
   for i in 0..<lines.length() {
     let line = lines[i]
-    if line.starts_with("data: ") { return "" }
+    if line == "" || line.starts_with("data:") { return "" }
     if line.starts_with("event: ") { return line.slice(7, line.length()) }
   }
   ""
