@@ -287,16 +287,16 @@ fn rs_lay_memo(
   columns : () -> Array[(String, String)],
   by : () -> String,
   flat : () -> Bool,
-) -> (Double, Double, Double) -> RsLayout {
-  let kept : Ref[(Double, Double, Double, Array[Json], Array[(String, String)], String, Bool, RsLayout)?] = Ref(None)
-  fn(w, head, figure) {
+) -> (Double, Double, Double, Int) -> RsLayout {
+  let kept : Ref[(Double, Double, Double, Int, Array[Json], Array[(String, String)], String, Bool, RsLayout)?] = Ref(None)
+  fn(w, head, figure, redone) {
     let gs = groups()
     let cols = columns()
     let b = by()
     let f = flat()
     match kept.val {
-      Some(k) if k.0 == w && k.1 == head && k.2 == figure && physical_equal(k.3, gs) && physical_equal(k.4, cols) && k.5 == b && k.6 == f =>
-        k.7
+      Some(k) if k.0 == w && k.1 == head && k.2 == figure && k.3 == redone && physical_equal(k.4, gs) && physical_equal(k.5, cols) && k.6 == b && k.7 == f =>
+        k.8
       _ => {
         // (every figure it says, a group's processes' too, open or not: none moves as a group opens)
         let figures : Array[(Json?, Bool)] = []
@@ -309,7 +309,7 @@ fn rs_lay_memo(
           }
         }
         let lay = rs_layout_of(w, head, figure, figures, cols, b, if f { 2 } else { 1 })
-        kept.val = Some((w, head, figure, gs, cols, b, f, lay))
+        kept.val = Some((w, head, figure, redone, gs, cols, b, f, lay))
         lay
       }
     }
@@ -318,10 +318,12 @@ fn rs_lay_memo(
 
 ///|
 /// The layout a table's part laid out in node `t` by `room` reads (rs_lay_memo's `lay_at`), its words as `t` draws them.
-fn rs_lay_in(t : @view.View, room : @view.Room, lay_at : (Double, Double, Double) -> RsLayout) -> () -> RsLayout {
+fn rs_lay_in(t : @view.View, room : @view.Room, lay_at : (Double, Double, Double, Int) -> RsLayout) -> () -> RsLayout {
   let lay = @signals.computed(fn(_) {
+    let redone = t.words_redone()
     let th = @ui.tree_theme()
-    lay_at(room.width(), @sf.node_sp(t, th.text_size(Xs).0), @sf.node_sp(t, th.text_size(Sm).0))
+    let meta = @sf.node_sp(t, th.text_size(Meta).0)
+    lay_at(room.width(), meta, meta, redone)
   }, same=fn(a, b) { a == b })
   fn() { lay.get() }
 }
@@ -478,7 +480,7 @@ priv struct RsTable {
   groups : () -> Array[Json]
   columns : () -> Array[(String, String)]
   read : RsRead
-  lay_at : (Double, Double, Double) -> RsLayout
+  lay_at : (Double, Double, Double, Int) -> RsLayout
 }
 
 ///|
@@ -856,40 +858,97 @@ fn rs_foot_node(r : @view.View, v : () -> Json?, basis : Bool) -> Unit {
 }
 
 ///|
+/// Reserved widths for each active metric (`<label> <value>`) in `station_uses_node` given the available `room` width.
+/// Reserves each column's worst-case figure width from `rs_col_floors` when all metrics plus their gaps fit `room`;
+/// otherwise scales floor slack above the row-independent zero baseline (`rs_col_min`) down to fit `room` (matching
+/// `rs_layout_of`) so narrow phones keep idle values on one figure line instead of wrapping onto a third line.
+fn rs_uses_floors(room : Double, size : Double, metrics : Array[(String, String)]) -> Array[Double] {
+  let min_ws : Array[Double] = []
+  let floor_ws : Array[Double] = []
+  for m in metrics {
+    let label_w = @ui.text_advance(m.0 + " ", size~, weight=400)
+    let min_w = (label_w + @ui.text_advance(rs_col_min(m.1), size~, weight=500, style=@hostapi.style_tabular)).ceil()
+    let mut most = 0.0
+    for sample in rs_col_floors(m.1) {
+      most = dmax(most, @ui.text_advance(sample, size~, weight=500, style=@hostapi.style_tabular))
+    }
+    let floor_w = dmax(min_w, (label_w + most).ceil())
+    min_ws.push(min_w)
+    floor_ws.push(floor_w)
+  }
+  let gaps = rs_uses_gap * dmax(0.0, (metrics.length() - 1).to_double())
+  let min_sum = min_ws.fold(init=0.0, fn(s, w) { s + w })
+  let floor_sum = floor_ws.fold(init=0.0, fn(s, w) { s + w })
+  let want = floor_sum - min_sum
+  let budget = dmax(0.0, room - gaps - min_sum)
+  let ratio = if room > 0.0 && want > 0.0 && floor_sum + gaps > room { dmin(1.0, budget / want) } else { 1.0 }
+  Array::makei(metrics.length(), fn(k) { min_ws[k] + ((floor_ws[k] - min_ws[k]) * ratio).floor() })
+}
+
+///|
 /// What still.fail uses of the machine (station_uses'): a quiet line, the whole of it opening its 进程; its name beside
 /// its figures where the line has the room for all of them, else over them; the network's figure where the station
 /// reads it. Pressed, `processes` (its page's choice's press of 进程).
 fn station_uses_node(p : @view.View, uv : () -> Json?, processes : () -> Unit) -> Unit {
   let name = fn() { @sf.t("web-pages.stations.uses", args=[("name", @sf.product())]) }
-  p.box(fn(b) {
+  // Measure card inner width in column `p` (never inside a flex row) so live resource ticks never probe `room.width()`
+  // twice or re-evaluate `floors` / `min_width` bindings.
+  p.by_room(fn(b, room) {
     @sf.style_node(b, fn() { rs_uses })
     @sf.presses_node(b, processes)
     b.says(By(fn() { Some(@view.said(Link, label=name())) })) |> ignore
     let lit = fn() { @sf.lit_node(b) }
     // (its figures worked out once a sample, both ways of the line reading them: as they were where the sample
-    // changed none of them)
+    // changed none of them; `has_net` separated so figure-only ticks never invalidate `floors` or `min_width`)
     let shown = @signals.computed(fn(_) {
       let u = field(uv(), "use")
-      (text(u, "cpuText"), text(u, "memoryText"), text(u, "netText"), flag(uv(), "net"))
+      (text(u, "cpuText"), text(u, "memoryText"), text(u, "netText"))
     }, same=fn(a, b) { a == b })
+    let has_net = @signals.computed(fn(_) { flag(uv(), "net") }, same=fn(a, b) { a == b })
+    let floors = @signals.computed(fn(_) {
+      b.words_redone() |> ignore
+      let size = @sf.node_sp(b, @ui.tree_theme().text_size(Meta).0)
+      let metrics = if has_net.get() {
+        [
+          ("CPU", "cpu"),
+          (@sf.t("web-main.resources.column.memory"), "memory"),
+          (@sf.t("web-main.resources.column.net"), "net"),
+        ]
+      } else {
+        [("CPU", "cpu"), (@sf.t("web-main.resources.column.memory"), "memory")]
+      }
+      let avail = if room.width() > 0.0 { dmax(0.0, room.width() - rs_uses_gap - rs_uses_chevron) } else { 0.0 }
+      rs_uses_floors(avail, size, metrics)
+    }, same=fn(a, b) { a == b })
+    let look = @signals.untracked(fn() { @ui.style_words(rs_uses_words) })
+    let tab = @ui.style_tabular(rs_uses_words)
     let figures = fn(f : @view.View) {
-      let figure = fn(label : () -> String, value : () -> String) {
+      let figure = fn(idx : Int, label : () -> String, value : () -> String) {
         f.box(fn(w) {
           w
-          .words_runs(By(fn() { [@ui.span(label() + " "), @ui.span(value(), weight=500, color=@sf.theme().p.text)] }))
-          .words_look(Is(@ui.style_words(rs_uses_words)))
-          .ink(By(fn() { @ui.style_ink(rs_uses_words) }))
+          .min_width(By(fn() { floors.get().get(idx) }))
+          .words_runs(By(fn() {
+            let p = @sf.theme().p
+            [@ui.span(label() + " ", color=p.muted), @ui.span(value(), weight=500, color=p.text)]
+          }))
+          .words_look(Is(look))
+          .words_tabular(Is(tab))
           |> ignore
         })
         |> ignore
       }
-      figure(fn() { "CPU" }, fn() { shown.get().0 })
-      figure(fn() { @sf.t("web-main.resources.column.memory") }, fn() { shown.get().1 })
-      f.show(fn() { shown.get().3 }, fn(w) {
+      figure(0, fn() { "CPU" }, fn() { shown.get().0 })
+      figure(1, fn() { @sf.t("web-main.resources.column.memory") }, fn() { shown.get().1 })
+      let net_label = fn() { @sf.t("web-main.resources.column.net") }
+      f.show(fn() { has_net.get() }, fn(w) {
         w
-        .words_runs(By(fn() { [@ui.span(@sf.t("web-main.resources.column.net") + " "), @ui.span(shown.get().2, weight=500, color=@sf.theme().p.text)] }))
-        .words_look(Is(@ui.style_words(rs_uses_words)))
-        .ink(By(fn() { @ui.style_ink(rs_uses_words) }))
+        .min_width(By(fn() { floors.get().get(2) }))
+        .words_runs(By(fn() {
+          let p = @sf.theme().p
+          [@ui.span(net_label() + " ", color=p.muted), @ui.span(shown.get().2, weight=500, color=p.text)]
+        }))
+        .words_look(Is(look))
+        .words_tabular(Is(tab))
         |> ignore
       })
     }

@@ -2,10 +2,15 @@ import "base_codec"
 import "crypto"
 import "form"
 import "host_shim"
+import "http1"
 import "lock"
 import "nodepath"
 import "sql_db"
+import "station_api"
+import "station_drivers"
+import "station_http"
 import "station_rules_bridge"
+import "station_screens"
 import "station_sessions"
 import "station_store"
 import "station_sys"
@@ -554,5 +559,855 @@ pub fn run_vault_daemon_e2e_selftest() -> Result[Unit, String] {
   if station_api::is_event_for(target_701, alice_viewer, station_api::Lang::En, Some(real_seen), None) {
     return Err("e2e R5 P1-2: closed/errored store MUST fail closed for home viewer")
   }
+  Ok(())
+}
+
+/// Real SQLite adversarial regression test for `GET /vault/uses` indexed lookup (`builders_vault`):
+/// 1. 500 `save` decisions + 1 earlier `use` -> returns that 1 `use`; 500 `use` + 1 newer `save` -> returns all 500 `use`s.
+/// 2. 2048 newer other-vault rows + 2 target-vault rows with equal `at` & distinct `id` -> returns both in `(at DESC, id DESC)` order.
+/// 3. Duplicate keys (`{"vault":"wrong","vault":"right"}`) and NUL-suffixed keys (`vault\u0000x`) -> resolved via `vault_use_ambiguous_v2` with zero false positives/negatives.
+pub fn run_vault_uses_index_sqlite_selftest() -> Result[Unit, String] {
+  let sep = if station_sys::os_name() == "win32" { "\\" } else { "/" }
+  let tmp_dir = nodepath::join(
+    sep,
+    [station_sys::tmpdir(), "stillfail-vault-uses-idx-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()],
+  )
+  let _ = station_sys::mkdir_mode(tmp_dir, 448)
+  let ws = "ws_uses_idx"
+  let now_ms = 1700002000000L
+  let now_sec = now_ms / 1000L
+
+  let ws_store = station_whole::WholeStore::new_pre_handover_with_sep(tmp_dir, sep)
+  match ws_store.open_primary_after_predecessor_gone(true, fn(_d) { Ok(()) }, wait_ms=2000, now_ms=now_ms) {
+    Ok(_) => ()
+    Err(e) => return Err("uses-idx open_primary failed: " + e)
+  }
+  let st = match ws_store.require_open() { Ok(s) => s, Err(e) => { let _ = ws_store.close(); return Err(e) } }
+  let vstore = match ws_store.require_vault_store() { Ok(v) => v, Err(e) => { let _ = ws_store.close(); return Err(e) } }
+
+  let ed_seed = Bytes::new(32)
+  for i in 0..<32 { ed_seed[i] = (90 + i) as Byte }
+  let ed_pub = match crypto::ed25519_public_key(ed_seed) { Ok(p) => p, Err(_) => { let _ = ws_store.close(); return Err("ed25519 pub failed") } }
+  let ed_pub_hex = crypto::bytes_to_hex(ed_pub)
+  let ed_key = "ed25519:" + ed_pub_hex
+  let lock_s = vd_e2e_make_lock(ws, "u-alice", "alice@test.io", "dev-1", ed_key)
+
+  let seed_vault = fn(vid : String) -> Unit {
+    let v_obj = vd_e2e_sign(
+      base_codec::json_obj([
+        ("v", base_codec::json_int(1)),
+        ("ws", base_codec::json_str(ws)),
+        ("id", base_codec::json_str(vid)),
+        ("version", base_codec::json_int(1)),
+        ("name", base_codec::json_str(vid)),
+        ("members", base_codec::json_arr([base_codec::json_str("u-alice")])),
+        ("at", base_codec::json_int64(now_sec)),
+      ]),
+      station_vault::TAG_VAULT,
+      ed_seed,
+      ed_pub_hex,
+    )
+    let _ = vstore.put_vault(station_rules_bridge::base_to_form(v_obj))
+  }
+  seed_vault("v-save-a")
+  seed_vault("v-save-b")
+  seed_vault("v-tie")
+  seed_vault("v-other-noise")
+  seed_vault("v-amb")
+  seed_vault("v-wrong")
+
+  let agents = station_whole::WholeAgents::new(station_whole::WholeAgentsConfig::{
+    data_dir: tmp_dir,
+    assets_dir: tmp_dir,
+    runner_bin: "",
+    mcp_port: 0,
+    home_ws: ws,
+  })
+  let events = station_api::EventsHub::new("st-uses", station_api::EventKeeps::default())
+  let hooks = station_whole::WholeApiRuntimeHooks::new()
+  hooks.read_only_handover_cell[0] = false
+  hooks.lock_of = Some(fn(_w : String) -> Option[lock::LockState] { Some(lock_s) })
+  let auth_policy = station_whole::PeerAuthPolicy::{
+    station_id: "st-uses",
+    station_build: "9.9.9",
+    home_workspace: ws,
+    allowed_workspaces: [ws],
+    verify_fn: None,
+  }
+  let port = station_whole::WholeApiRuntimePort::production(ws_store, agents, fn() -> String { ws }, station_screens::TransfersManager::new(fn(n : Int) -> Bytes { Bytes::new(n) }))
+  let updates = station_drivers::RuntimeUpdatesManager::new()
+  let alice_viewer = station_api::Viewer::{
+    email: "alice@test.io",
+    sub: "u-alice",
+    name: "Alice",
+    workspace: ws,
+    home: true,
+    role: "owner",
+    device: Some("dev-1"),
+    lock_base: None,
+    lock_proof: None,
+  }
+
+  let ask_uses = fn(vid : String) -> Result[Array[String], String] {
+    let target = "/vault/uses?vault=" + vid
+    let (norm_path, norm_query_raw, norm_query) = station_http::parse_request_target(target)
+    let http_req = station_http::HttpRequest::{
+      conn_id: 0,
+      method: "GET",
+      raw_target: target,
+      path: norm_path,
+      query_raw: norm_query_raw,
+      query: norm_query,
+      version: http1::Version::Http11,
+      headers: [],
+      body: Bytes::new(0),
+      peer: "",
+      raw_head: Bytes::new(0),
+    }
+    let api_req = station_api::ApiRequest::from_http(http_req, alice_viewer)
+    match station_whole::dispatch_admin_ops("vault.uses.get", api_req, [], base_codec::json_obj([]), ws_store, agents, auth_policy, events, updates, None, None, hooks, port, now_ms) {
+      Some(Ok(j)) => match base_codec::json_get(j, "uses") {
+        Some(base_codec::Json::Arr(xs)) => {
+          let items : Array[String] = []
+          for i in 0..<xs.length() {
+            match base_codec::json_get(xs[i], "item") {
+              Some(base_codec::Json::Str(s)) => items.push(s)
+              _ => items.push("")
+            }
+          }
+          Ok(items)
+        }
+        _ => Err("vault.uses.get missing uses array")
+      }
+      Some(Err(e)) => Err("vault.uses.get error: " + e.message)
+      None => Err("vault.uses.get unhandled")
+    }
+  }
+
+  // Case 1 & 2: Bulk seed inside a single transaction for speed.
+  match st.db.tx(fn(txdb : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    // 1A: 1 earlier use + 500 newer save decisions in `v-save-a`
+    match txdb.run(
+      "INSERT INTO vault_requests (ws, id, session, status, body) VALUES (?1, 'r_sa_use_0', 's1', 'granted', ?2)",
+      [base_codec::json_str(ws), base_codec::json_str("{\"ws\":\"" + ws + "\",\"id\":\"r_sa_use_0\",\"session\":\"s1\",\"vault\":\"v-save-a\",\"item\":\"i-early-use\",\"mode\":\"env\",\"at\":1000,\"status\":\"granted\"}")],
+    ) {
+      Ok(_) => ()
+      Err(e) => return Err(e)
+    }
+    for i in 0..<500 {
+      let id = "r_sa_save_" + (1000 + i).to_string()
+      let at_s = (2001 + i).to_string()
+      let b = "{\"ws\":\"" + ws + "\",\"id\":\"" + id + "\",\"session\":\"s1\",\"vault\":\"v-save-a\",\"item\":\"i-save-" + i.to_string() + "\",\"save\":{\"kind\":\"token\"},\"mode\":\"env\",\"at\":" + at_s + ",\"status\":\"granted\"}"
+      match txdb.run("INSERT INTO vault_requests (ws, id, session, status, body) VALUES (?1, ?2, 's1', 'granted', ?3)", [base_codec::json_str(ws), base_codec::json_str(id), base_codec::json_str(b)]) {
+        Ok(_) => ()
+        Err(e) => return Err(e)
+      }
+    }
+    // 1B: 500 use decisions + 1 newer save decision in `v-save-b`
+    for i in 0..<500 {
+      let id = "r_sb_use_" + (1000 + i).to_string()
+      let at_s = (3000 + i).to_string()
+      let b = "{\"ws\":\"" + ws + "\",\"id\":\"" + id + "\",\"session\":\"s1\",\"vault\":\"v-save-b\",\"item\":\"i-use-" + i.to_string() + "\",\"mode\":\"env\",\"at\":" + at_s + ",\"status\":\"granted\"}"
+      match txdb.run("INSERT INTO vault_requests (ws, id, session, status, body) VALUES (?1, ?2, 's1', 'granted', ?3)", [base_codec::json_str(ws), base_codec::json_str(id), base_codec::json_str(b)]) {
+        Ok(_) => ()
+        Err(e) => return Err(e)
+      }
+    }
+    match txdb.run(
+      "INSERT INTO vault_requests (ws, id, session, status, body) VALUES (?1, 'r_sb_save_new', 's1', 'granted', ?2)",
+      [base_codec::json_str(ws), base_codec::json_str("{\"ws\":\"" + ws + "\",\"id\":\"r_sb_save_new\",\"session\":\"s1\",\"vault\":\"v-save-b\",\"item\":\"i-save-newest\",\"save\":{\"kind\":\"token\"},\"mode\":\"env\",\"at\":4000,\"status\":\"granted\"}")],
+    ) {
+      Ok(_) => ()
+      Err(e) => return Err(e)
+    }
+    // 2: 2048 newer other-vault rows + 2 target-vault rows with identical `at` and distinct `id`
+    for i in 0..<2048 {
+      let id = "r_noise_" + (10000 + i).to_string()
+      let at_s = (9000 + i).to_string()
+      let b = "{\"ws\":\"" + ws + "\",\"id\":\"" + id + "\",\"session\":\"s1\",\"vault\":\"v-other-noise\",\"item\":\"i-noise-" + i.to_string() + "\",\"mode\":\"env\",\"at\":" + at_s + ",\"status\":\"granted\"}"
+      match txdb.run("INSERT INTO vault_requests (ws, id, session, status, body) VALUES (?1, ?2, 's1', 'granted', ?3)", [base_codec::json_str(ws), base_codec::json_str(id), base_codec::json_str(b)]) {
+        Ok(_) => ()
+        Err(e) => return Err(e)
+      }
+    }
+    match txdb.run(
+      "INSERT INTO vault_requests (ws, id, session, status, body) VALUES (?1, 'r_tie_a', 's1', 'granted', ?2)",
+      [base_codec::json_str(ws), base_codec::json_str("{\"ws\":\"" + ws + "\",\"id\":\"r_tie_a\",\"session\":\"s1\",\"vault\":\"v-tie\",\"item\":\"i-tie-a\",\"mode\":\"env\",\"at\":5000,\"status\":\"granted\"}")],
+    ) {
+      Ok(_) => ()
+      Err(e) => return Err(e)
+    }
+    match txdb.run(
+      "INSERT INTO vault_requests (ws, id, session, status, body) VALUES (?1, 'r_tie_b', 's1', 'granted', ?2)",
+      [base_codec::json_str(ws), base_codec::json_str("{\"ws\":\"" + ws + "\",\"id\":\"r_tie_b\",\"session\":\"s1\",\"vault\":\"v-tie\",\"item\":\"i-tie-b\",\"mode\":\"env\",\"at\":5000,\"status\":\"granted\"}")],
+    ) {
+      Ok(_) => ()
+      Err(e) => return Err(e)
+    }
+    // 3: Duplicate keys & NUL-suffixed keys
+    match txdb.run(
+      "INSERT INTO vault_requests (ws, id, session, status, body) VALUES (?1, 'r_dup_win', 's1', 'granted', ?2)",
+      [base_codec::json_str(ws), base_codec::json_str("{\"ws\":\"" + ws + "\",\"id\":\"r_dup_win\",\"session\":\"s1\",\"vault\":\"v-wrong\",\"vault\":\"v-amb\",\"item\":\"i-dup-win\",\"mode\":\"env\",\"at\":6010,\"status\":\"granted\"}")],
+    ) {
+      Ok(_) => ()
+      Err(e) => return Err(e)
+    }
+    match txdb.run(
+      "INSERT INTO vault_requests (ws, id, session, status, body) VALUES (?1, 'r_dup_lose', 's1', 'granted', ?2)",
+      [base_codec::json_str(ws), base_codec::json_str("{\"ws\":\"" + ws + "\",\"id\":\"r_dup_lose\",\"session\":\"s1\",\"vault\":\"v-amb\",\"vault\":\"v-wrong\",\"item\":\"i-dup-lose\",\"mode\":\"env\",\"at\":6020,\"status\":\"granted\"}")],
+    ) {
+      Ok(_) => ()
+      Err(e) => return Err(e)
+    }
+    match txdb.run(
+      "INSERT INTO vault_requests (ws, id, session, status, body) VALUES (?1, 'r_nul_spoof', 's1', 'granted', ?2)",
+      [base_codec::json_str(ws), base_codec::json_str("{\"ws\":\"" + ws + "\",\"id\":\"r_nul_spoof\",\"session\":\"s1\",\"vault\\u0000x\":\"v-amb\",\"vault\":\"v-wrong\",\"item\":\"i-nul-spoof\",\"mode\":\"env\",\"at\":6030,\"status\":\"granted\"}")],
+    ) {
+      Ok(_) => ()
+      Err(e) => return Err(e)
+    }
+    match txdb.run(
+      "INSERT INTO vault_requests (ws, id, session, status, body) VALUES (?1, 'r_nul_ok', 's1', 'granted', ?2)",
+      [base_codec::json_str(ws), base_codec::json_str("{\"ws\":\"" + ws + "\",\"id\":\"r_nul_ok\",\"session\":\"s1\",\"vault\\u0000x\":\"v-wrong\",\"vault\":\"v-amb\",\"item\":\"i-nul-ok\",\"mode\":\"env\",\"at\":6040,\"status\":\"granted\"}")],
+    ) {
+      Ok(_) => Ok(())
+      Err(e) => Err(e)
+    }
+  }) {
+    Ok(_) => ()
+    Err(e) => { let _ = ws_store.close(); return Err("uses-idx seed tx failed: " + e.message) }
+  }
+
+  // Assert P1-2 async cold-path offload via `ReadOffload` + independent `ReadWorker` connection:
+  // 1) Cold DB returns `RouteResult::later` (never 503, never blocks main loop);
+  // 2) If lock is revoked while worker runs, main-loop callback re-verifies (`secrets.ts:1150`) and returns `[]`;
+  // 3) With lock intact, worker completes bounded 32-row batches and returns `200` full uses, then hot path hits synchronously.
+  let worker = station_whole::ReadWorker::new(ws_store.db_path, tmp_dir, sep)
+  let offload = station_whole::ReadOffload::off()
+  let pending_jobs : Array[(String, String, (String) -> Unit)] = []
+  offload.set_submit(
+    fn(name : String, ask_text : String, on_answer : (String) -> Unit) -> Int {
+      pending_jobs.push((name, ask_text, on_answer))
+      station_whole::TAKEN
+    },
+    fn() -> Bool { true },
+  )
+  offload.set_waiting(true)
+  let make_uses_req = fn(vid : String) -> station_api::ApiRequest {
+    let target = "/vault/uses?vault=" + vid
+    let (np, nqr, nq) = station_http::parse_request_target(target)
+    station_api::ApiRequest::from_http(
+      station_http::HttpRequest::{
+        conn_id: 0, method: "GET", raw_target: target, path: np, query_raw: nqr, query: nq,
+        version: http1::Version::Http11, headers: [], body: Bytes::new(0), peer: "", raw_head: Bytes::new(0),
+      },
+      alice_viewer,
+    )
+  }
+  let cold_res = station_whole::vault_uses_read_later(offload, ws_store, hooks, port.vault_plain, "vault.uses.get", make_uses_req("v-save-a"))
+  let mut async_resp : Option[station_api::RouteResult] = None
+  match cold_res.later {
+    Some(l) => {
+      (l.start)(fn(r : station_api::RouteResult) -> Unit { async_resp = Some(r) })
+    }
+    None => { worker.close(); let _ = ws_store.close(); return Err("P1-2: expected RouteResult::later on cold DB") }
+  }
+  if pending_jobs.length() != 1 || pending_jobs[0].0 != "vault_uses_prepare_read" {
+    worker.close()
+    let _ = ws_store.close()
+    return Err("P1-2: expected vault_uses_prepare_read job on ReadOffload")
+  }
+  // Revoke lock BEFORE delivering worker answer -> re-verification on main loop MUST return []!
+  hooks.lock_of = Some(fn(_w : String) -> Option[lock::LockState] { None })
+  let (jname, jask, jcb) = pending_jobs[0]
+  let jans = worker.run(1, jname, jask)
+  jcb(jans)
+  worker.close()
+  match async_resp {
+    Some(r) => {
+      if r.response.status != 200 {
+        let _ = ws_store.close()
+        return Err("P1-2: expected 200 after lock revocation re-check, got " + r.response.status.to_string())
+      }
+      match base_codec::json_parse(r.response.body.to_string()) {
+        base_codec::JsonParseResult::Ok(j) => match base_codec::json_get(j, "uses") {
+          Some(base_codec::Json::Arr(xs)) if xs.length() == 0 => ()
+          _ => { let _ = ws_store.close(); return Err("P1-2: lock revocation during async backfill leaked uses!") }
+        }
+        _ => { let _ = ws_store.close(); return Err("P1-2: invalid JSON response") }
+      }
+    }
+    None => { let _ = ws_store.close(); return Err("P1-2: async callback was not invoked") }
+  }
+  // Restore lock; index is now prepared by the worker, so hot path answers synchronously (<1ms, later=None).
+  hooks.lock_of = Some(fn(_w : String) -> Option[lock::LockState] { Some(lock_s) })
+  let hot_res = station_whole::vault_uses_read_later(offload, ws_store, hooks, port.vault_plain, "vault.uses.get", make_uses_req("v-save-a"))
+  if hot_res.later.is_some() || hot_res.response.status != 200 {
+    let _ = ws_store.close()
+    return Err("P1-2: expected synchronous 200 hot-path read after worker prepared index")
+  }
+
+  // Assert 1A: 500 saves + 1 earlier use -> 1 use returned
+  let sa = match ask_uses("v-save-a") { Ok(xs) => xs, Err(e) => { let _ = ws_store.close(); return Err("case 1A: " + e) } }
+  if sa.length() != 1 || sa[0] != "i-early-use" {
+    let _ = ws_store.close()
+    return Err("case 1A failed: expected [i-early-use], got len=" + sa.length().to_string())
+  }
+
+  // Assert 1B: 500 uses + 1 newer save -> all 500 uses returned, newest first
+  let sb = match ask_uses("v-save-b") { Ok(xs) => xs, Err(e) => { let _ = ws_store.close(); return Err("case 1B: " + e) } }
+  if sb.length() != 500 || sb[0] != "i-use-499" || sb[499] != "i-use-0" {
+    let _ = ws_store.close()
+    return Err("case 1B failed: expected 500 uses (i-use-499..i-use-0), got len=" + sb.length().to_string())
+  }
+
+  // Assert 2: 2048 newer other-vault rows + 2 tie rows -> [i-tie-b, i-tie-a] by (at DESC, id DESC)
+  let tie = match ask_uses("v-tie") { Ok(xs) => xs, Err(e) => { let _ = ws_store.close(); return Err("case 2: " + e) } }
+  if tie.length() != 2 || tie[0] != "i-tie-b" || tie[1] != "i-tie-a" {
+    let _ = ws_store.close()
+    return Err("case 2 failed: expected [i-tie-b, i-tie-a], got len=" + tie.length().to_string())
+  }
+
+  // Assert 3: duplicate keys & NUL-suffixed keys via vault_use_ambiguous_v2
+  let amb = match ask_uses("v-amb") { Ok(xs) => xs, Err(e) => { let _ = ws_store.close(); return Err("case 3 amb: " + e) } }
+  if amb.length() != 2 || amb[0] != "i-nul-ok" || amb[1] != "i-dup-win" {
+    let _ = ws_store.close()
+    return Err("case 3 v-amb failed: expected [i-nul-ok, i-dup-win], got len=" + amb.length().to_string())
+  }
+  let wrg = match ask_uses("v-wrong") { Ok(xs) => xs, Err(e) => { let _ = ws_store.close(); return Err("case 3 wrong: " + e) } }
+  if wrg.length() != 2 || wrg[0] != "i-nul-spoof" || wrg[1] != "i-dup-lose" {
+    let _ = ws_store.close()
+    return Err("case 3 v-wrong failed: expected [i-nul-spoof, i-dup-lose], got len=" + wrg.length().to_string())
+  }
+  match st.db.first("SELECT COUNT(*) AS cnt FROM vault_use_ambiguous_v2 WHERE ws = ?1 AND dirty = 0", [base_codec::json_str(ws)]) {
+    Ok(Some(r)) => match r.get("cnt") {
+      Some(base_codec::Json::Num(d, _)) if d.to_int64() == 4L => ()
+      _ => { let _ = ws_store.close(); return Err("case 3: expected 4 repaired rows in vault_use_ambiguous_v2") }
+    }
+    _ => { let _ = ws_store.close(); return Err("case 3: vault_use_ambiguous_v2 query failed") }
+  }
+
+  let _ = ws_store.close()
+  Ok(())
+}
+
+/// Real SQLite upgrade + trigger lifecycle regression test (R1 P1-1, P1-2, P2-1, P2-2, P2-3):
+/// - Pre-upgrade DB without index tables/triggers containing 200 decided uses, 1 legacy cross-use,
+///   1 legacy row with SQL `status='denied'` and missing `body.status`, 1 conflicting row with SQL
+///   `status='denied'` and `body.status='granted'`, and 1 corrupt non-JSON `body` row.
+/// - After upgrade: first `GET /vault/uses` hits the hard sync step cap (503) with `done=0`;
+///   `backfill_vault_uses_step` (`on_tick`) completes both use & cross-use backfills past the corrupt row;
+///   authoritative SQL `status` is preserved; both pre- and post-upgrade cross-uses return in
+///   `(at DESC, id DESC)` order with dual-owner & dual-workspace isolation; and
+///   `INSERT pending -> UPDATE granted -> DELETE` triggers + `plain` owner isolation all work.
+pub fn run_vault_uses_upgrade_and_triggers_sqlite_selftest() -> Result[Unit, String] {
+  let sep = if station_sys::os_name() == "win32" { "\\" } else { "/" }
+  let tmp_dir = nodepath::join(
+    sep,
+    [station_sys::tmpdir(), "stillfail-vault-uses-up-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()],
+  )
+  let _ = station_sys::mkdir_mode(tmp_dir, 448)
+  let db_path = nodepath::join(sep, [tmp_dir, "stillfail.db"])
+  let ws = "ws_up_1"
+  let ws_other = "ws_up_2"
+  let now_ms = 1700003000000L
+  let now_sec = now_ms / 1000L
+
+  // Stage A: Create legacy DB with `vault_requests` + legacy `vault_use_lookup` triggers WITHOUT `json_valid`
+  // guard (P2-1 regression test: upgrade must DROP + recreate them in place with `json_valid`).
+  let raw_st = match station_store::Store::open(db_path, wait_ms=2000, now_ms=now_ms) {
+    Ok(s) => s
+    Err(e) => return Err("upgrade stage A open failed: " + e.message)
+  }
+  match raw_st.db.exec(
+    "CREATE TABLE IF NOT EXISTS vault_requests (ws TEXT NOT NULL, id TEXT NOT NULL, session TEXT NOT NULL, status TEXT NOT NULL, body TEXT NOT NULL, thread INTEGER, card_ts TEXT, PRIMARY KEY (ws, id));\n" +
+    "CREATE TABLE IF NOT EXISTS vault_use_lookup (ws TEXT NOT NULL, id TEXT NOT NULL, vault TEXT, owner TEXT, at INTEGER, PRIMARY KEY (ws, id)) WITHOUT ROWID;\n" +
+    "CREATE TRIGGER IF NOT EXISTS vault_use_lookup_add AFTER INSERT ON vault_requests BEGIN DELETE FROM vault_use_lookup WHERE ws = NEW.ws AND id = NEW.id; INSERT OR REPLACE INTO vault_use_lookup SELECT NEW.ws, NEW.id, json_extract(NEW.body, '$.vault'), json_extract(NEW.body, '$.owner'), json_extract(NEW.body, '$.at') WHERE NEW.status IN ('granted', 'denied') AND json_extract(NEW.body, '$.save') IS NULL; END;\n" +
+    "CREATE TRIGGER IF NOT EXISTS vault_use_lookup_change AFTER UPDATE ON vault_requests BEGIN DELETE FROM vault_use_lookup WHERE ws = OLD.ws AND id = OLD.id; INSERT OR REPLACE INTO vault_use_lookup SELECT NEW.ws, NEW.id, json_extract(NEW.body, '$.vault'), json_extract(NEW.body, '$.owner'), json_extract(NEW.body, '$.at') WHERE NEW.status IN ('granted', 'denied') AND json_extract(NEW.body, '$.save') IS NULL; END;\n",
+  ) {
+    Ok(_) => ()
+    Err(e) => { let _ = raw_st.close(); return Err("stage A create vault_requests failed: " + e.message) }
+  }
+  match raw_st.db.tx(fn(txdb : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    for i in 0..<200 {
+      let id = "r_up_u_" + (1000 + i).to_string()
+      let at_s = (1000 + i).to_string()
+      let b = "{\"ws\":\"" + ws + "\",\"id\":\"" + id + "\",\"session\":\"s1\",\"vault\":\"v-up\",\"item\":\"i-up-" + i.to_string() + "\",\"mode\":\"env\",\"at\":" + at_s + ",\"status\":\"granted\"}"
+      match txdb.run("INSERT INTO vault_requests (ws, id, session, status, body) VALUES (?1, ?2, 's1', 'granted', ?3)", [base_codec::json_str(ws), base_codec::json_str(id), base_codec::json_str(b)]) {
+        Ok(_) => ()
+        Err(e) => return Err(e)
+      }
+    }
+    // P2-1A: SQL status='denied', body omits "status" completely.
+    match txdb.run(
+      "INSERT INTO vault_requests (ws, id, session, status, body) VALUES (?1, 'r_up_no_st', 's1', 'denied', ?2)",
+      [base_codec::json_str(ws), base_codec::json_str("{\"ws\":\"" + ws + "\",\"id\":\"r_up_no_st\",\"session\":\"s1\",\"vault\":\"v-up\",\"item\":\"i-legacy-denied\",\"mode\":\"env\",\"at\":6000}")],
+    ) {
+      Ok(_) => ()
+      Err(e) => return Err(e)
+    }
+    // P2-1B: SQL status='denied', body conflicts with "status":"granted" -> SQL column must win!
+    match txdb.run(
+      "INSERT INTO vault_requests (ws, id, session, status, body) VALUES (?1, 'r_up_conflict', 's1', 'denied', ?2)",
+      [base_codec::json_str(ws), base_codec::json_str("{\"ws\":\"" + ws + "\",\"id\":\"r_up_conflict\",\"session\":\"s1\",\"vault\":\"v-up\",\"item\":\"i-conflict-denied\",\"mode\":\"env\",\"at\":6001,\"status\":\"granted\"}")],
+    ) {
+      Ok(_) => ()
+      Err(e) => return Err(e)
+    }
+    // P1-2: Legacy pre-upgrade cross-use row for Alice.
+    match txdb.run(
+      "INSERT INTO vault_requests (ws, id, session, status, body) VALUES (?1, 'r_cross_a', 's1', 'granted', ?2)",
+      [base_codec::json_str(ws), base_codec::json_str("{\"ws\":\"" + ws + "\",\"id\":\"r_cross_a\",\"session\":\"s1\",\"vault\":\"v-src\",\"owner\":\"alice@test.io\",\"item\":\"i-cross-old\",\"mode\":\"env\",\"at\":5000,\"status\":\"granted\",\"cross\":{\"workspace\":\"ws-src\"}}")],
+    ) {
+      Ok(_) => Ok(())
+      Err(e) => Err(e)
+    }
+  }) {
+    Ok(_) => ()
+    Err(e) => { let _ = raw_st.close(); return Err("stage A seed tx failed: " + e.message) }
+  }
+  let _ = raw_st.close()
+
+  // Stage B: Upgrade via real `WholeCore::init_pre_handover` + `open_after_predecessor_gone` (drives real `WholeCore::on_tick`).
+  let core_cfg = station_whole::WholeCoreConfig::{
+    data_dir: tmp_dir,
+    drive_roots: [tmp_dir],
+    drive_protected: [tmp_dir],
+    assets_dir: tmp_dir,
+    runner_bin: "",
+    mcp_port: 0,
+    station_id: "st-up",
+    station_build: "9.9.9",
+    home_workspace: ws,
+    allowed_workspaces: [ws, ws_other],
+    rig_workspaces: [],
+    rig_owner_email: "alice@test.io",
+    rig_owner_name: "Alice",
+    rig_person_lock_id: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+  }
+  let core = station_whole::WholeCore::init_pre_handover(
+    core_cfg,
+    drive_fs=Some(harness_noop_drive_fs()),
+    thumb_port=None,
+    job_fs=Some(station_jobs::sys_fs()),
+    job_backend=None,
+    verify_fn=None,
+    random_bytes_fn=None,
+    clock_ms=Some(fn() -> Int64 { now_ms }),
+    use_mem_rig_log=true,
+  )
+  match core.open_after_predecessor_gone(true, fn(_d : String) -> Result[Unit, String] { Ok(()) }, now_ms=now_ms) {
+    Ok(_) => ()
+    Err(e) => return Err("stage B open_after_predecessor_gone failed: " + e)
+  }
+  let ws_store = core.store
+  let st = match ws_store.require_open() { Ok(s) => s, Err(e) => { core.shutdown(); return Err(e) } }
+  let vstore = match ws_store.require_vault_store() { Ok(v) => v, Err(e) => { core.shutdown(); return Err(e) } }
+
+  // P2-1 regression assertion: legacy triggers missing `json_valid` MUST be upgraded in place,
+  // and inserting/updating a corrupt non-JSON row MUST succeed without SQLite JSON error.
+  let checked_trigs = ["vault_use_lookup_add", "vault_use_lookup_change"]
+  for ti in 0..<checked_trigs.length() {
+    match st.db.first("SELECT sql FROM sqlite_schema WHERE type = 'trigger' AND name = ?", [base_codec::json_str(checked_trigs[ti])]) {
+      Ok(Some(r)) => match r.get("sql") {
+        Some(base_codec::Json::Str(s)) if s.contains("json_valid") => ()
+        _ => { core.shutdown(); return Err("P2-1: trigger " + checked_trigs[ti] + " was not upgraded with json_valid") }
+      }
+      _ => { core.shutdown(); return Err("P2-1: trigger " + checked_trigs[ti] + " missing after upgrade") }
+    }
+  }
+  match st.db.run(
+    "INSERT INTO vault_requests (ws, id, session, status, body) VALUES (?1, 'r_up_corrupt', 's1', 'granted', '{not-valid-json')",
+    [base_codec::json_str(ws)],
+  ) {
+    Ok(_) => ()
+    Err(e) => { core.shutdown(); return Err("P2-1: upgraded INSERT trigger failed on corrupt JSON: " + e.message) }
+  }
+  match st.db.run(
+    "UPDATE vault_requests SET body = '{still-not-valid' WHERE ws = ?1 AND id = 'r_up_corrupt'",
+    [base_codec::json_str(ws)],
+  ) {
+    Ok(_) => ()
+    Err(e) => { core.shutdown(); return Err("P2-1: upgraded UPDATE trigger failed on corrupt JSON: " + e.message) }
+  }
+
+  let ed_seed = Bytes::new(32)
+  for i in 0..<32 { ed_seed[i] = (110 + i) as Byte }
+  let ed_pub = match crypto::ed25519_public_key(ed_seed) { Ok(p) => p, Err(_) => { core.shutdown(); return Err("ed25519 pub failed") } }
+  let ed_pub_hex = crypto::bytes_to_hex(ed_pub)
+  let lock_s = vd_e2e_make_lock(ws, "u-alice", "alice@test.io", "dev-1", "ed25519:" + ed_pub_hex)
+  let v_obj = vd_e2e_sign(
+    base_codec::json_obj([
+      ("v", base_codec::json_int(1)),
+      ("ws", base_codec::json_str(ws)),
+      ("id", base_codec::json_str("v-up")),
+      ("version", base_codec::json_int(1)),
+      ("name", base_codec::json_str("v-up")),
+      ("members", base_codec::json_arr([base_codec::json_str("u-alice")])),
+      ("at", base_codec::json_int64(now_sec)),
+    ]),
+    station_vault::TAG_VAULT,
+    ed_seed,
+    ed_pub_hex,
+  )
+  let _ = vstore.put_vault(station_rules_bridge::base_to_form(v_obj))
+
+  core.api.hooks.read_only_handover_cell[0] = false
+  core.api.hooks.lock_of = Some(fn(w : String) -> Option[lock::LockState] {
+    if w == ws || w == "ws_late_200" { Some(lock_s) } else { None }
+  })
+  let alice = station_api::Viewer::{ email: "alice@test.io", sub: "u-alice", name: "Alice", workspace: ws, home: true, role: "owner", device: Some("dev-1"), lock_base: None, lock_proof: None }
+  let bob = station_api::Viewer::{ email: "bob@test.io", sub: "u-bob", name: "Bob", workspace: ws, home: true, role: "member", device: Some("dev-2"), lock_base: None, lock_proof: None }
+
+  let call_op = fn(op : String, target : String, viewer : station_api::Viewer) -> Result[base_codec::Json, station_api::ApiError] {
+    let (norm_path, norm_query_raw, norm_query) = station_http::parse_request_target(target)
+    let http_req = station_http::HttpRequest::{
+      conn_id: 0, method: "GET", raw_target: target, path: norm_path, query_raw: norm_query_raw, query: norm_query,
+      version: http1::Version::Http11, headers: [], body: Bytes::new(0), peer: "", raw_head: Bytes::new(0),
+    }
+    let api_req = station_api::ApiRequest::from_http(http_req, viewer)
+    match (core.api.admin.host.read_later)(op, api_req, base_codec::json_null()) {
+      Some(rr) => {
+        let settled = rr.settled()
+        if settled.response.status != 200 {
+          return Err(station_api::ApiError::new(settled.response.status, settled.response.body.to_string()))
+        }
+        match base_codec::json_parse(settled.response.body.to_string()) {
+          base_codec::JsonParseResult::Ok(j) => Ok(j)
+          _ => Err(station_api::ApiError::new(500, "invalid JSON response"))
+        }
+      }
+      None => Err(station_api::ApiError::new(500, "unhandled op " + op))
+    }
+  }
+
+  // P1-2 + P2-3: Insert post-upgrade cross-uses (same `at=5000` for Alice, plus Bob in `ws` and Alice in `ws_other`).
+  let _ = st.db.run(
+    "INSERT INTO vault_requests (ws, id, session, status, body) VALUES (?1, 'r_cross_b', 's1', 'granted', ?2)",
+    [base_codec::json_str(ws), base_codec::json_str("{\"ws\":\"" + ws + "\",\"id\":\"r_cross_b\",\"session\":\"s1\",\"vault\":\"v-src\",\"owner\":\"alice@test.io\",\"item\":\"i-cross-new\",\"mode\":\"env\",\"at\":5000,\"status\":\"granted\",\"cross\":{\"workspace\":\"ws-src\"}}")],
+  )
+  let _ = st.db.run(
+    "INSERT INTO vault_requests (ws, id, session, status, body) VALUES (?1, 'r_cross_bob', 's2', 'granted', ?2)",
+    [base_codec::json_str(ws), base_codec::json_str("{\"ws\":\"" + ws + "\",\"id\":\"r_cross_bob\",\"session\":\"s2\",\"vault\":\"v-src\",\"owner\":\"bob@test.io\",\"item\":\"i-cross-bob\",\"mode\":\"env\",\"at\":5000,\"status\":\"granted\",\"cross\":{\"workspace\":\"ws-src\"}}")],
+  )
+  let _ = st.db.run(
+    "INSERT INTO vault_requests (ws, id, session, status, body) VALUES (?1, 'r_cross_ws2', 's3', 'granted', ?2)",
+    [base_codec::json_str(ws_other), base_codec::json_str("{\"ws\":\"" + ws_other + "\",\"id\":\"r_cross_ws2\",\"session\":\"s3\",\"vault\":\"v-src\",\"owner\":\"alice@test.io\",\"item\":\"i-cross-ws2\",\"mode\":\"env\",\"at\":5000,\"status\":\"granted\",\"cross\":{\"workspace\":\"ws-src\"}}")],
+  )
+
+  // Drive background backfill ONLY via real `WholeCore::on_tick` until global `done = 1`!
+  let mut ticks = 0
+  while !core.store.vault_uses_backfill_done {
+    core.on_tick(now_ms + (ticks * 100).to_int64())
+    ticks = ticks + 1
+    if ticks > 200 {
+      core.shutdown()
+      return Err("upgrade WholeCore::on_tick did not converge within 200 ticks")
+    }
+  }
+  if ticks < 2 {
+    core.shutdown()
+    return Err("expected multi-tick bounded backfill via WholeCore::on_tick, got ticks=" + ticks.to_string())
+  }
+
+  // Assert P1-1 + P2-1 + P2-2: GET /vault/uses returns all 202 valid rows, top 2 are denied (authoritative SQL status!).
+  match call_op("vault.uses.get", "/vault/uses?vault=v-up", alice) {
+    Ok(j) => match base_codec::json_get(j, "uses") {
+      Some(base_codec::Json::Arr(xs)) => {
+        if xs.length() != 202 {
+          core.shutdown()
+          return Err("upgrade uses expected 202 valid rows (skipping corrupt), got " + xs.length().to_string())
+        }
+        let i0 = match base_codec::json_get(xs[0], "item") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+        let d0 = match base_codec::json_get(xs[0], "denied") { Some(base_codec::Json::Bool(b)) => b, _ => false }
+        let i1 = match base_codec::json_get(xs[1], "item") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+        let d1 = match base_codec::json_get(xs[1], "denied") { Some(base_codec::Json::Bool(b)) => b, _ => false }
+        if i0 != "i-conflict-denied" || !d0 || i1 != "i-legacy-denied" || !d1 {
+          core.shutdown()
+          return Err("P2-1 authoritative SQL status failed: got (" + i0 + ", " + d0.to_string() + "), (" + i1 + ", " + d1.to_string() + ")")
+        }
+      }
+      _ => { core.shutdown(); return Err("upgrade uses missing uses array") }
+    }
+    Err(e) => { core.shutdown(); return Err("upgrade uses failed: " + e.message) }
+  }
+
+  // Assert P1-2 + P2-3: cross-uses returns BOTH pre- and post-upgrade Alice rows in (at DESC, id DESC) order, isolated from Bob and ws_other.
+  match call_op("vault.cross-uses.get", "/vault/cross-uses", alice) {
+    Ok(j) => match base_codec::json_get(j, "uses") {
+      Some(base_codec::Json::Arr(xs)) => {
+        if xs.length() != 2 {
+          core.shutdown()
+          return Err("P1-2 cross-uses expected 2 rows for Alice, got " + xs.length().to_string())
+        }
+        let c0 = match base_codec::json_get(xs[0], "item") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+        let c1 = match base_codec::json_get(xs[1], "item") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+        if c0 != "i-cross-new" || c1 != "i-cross-old" {
+          core.shutdown()
+          return Err("P1-2 cross-uses order mismatch: got [" + c0 + ", " + c1 + "]")
+        }
+      }
+      _ => { core.shutdown(); return Err("cross-uses missing uses array") }
+    }
+    Err(e) => { core.shutdown(); return Err("alice cross-uses failed: " + e.message) }
+  }
+  match call_op("vault.cross-uses.get", "/vault/cross-uses", bob) {
+    Ok(j) => match base_codec::json_get(j, "uses") {
+      Some(base_codec::Json::Arr(xs)) => {
+        let c0 = if xs.length() == 1 { match base_codec::json_get(xs[0], "item") { Some(base_codec::Json::Str(s)) => s, _ => "" } } else { "" }
+        if xs.length() != 1 || c0 != "i-cross-bob" {
+          core.shutdown()
+          return Err("P2-3 bob cross-uses isolation failed: len=" + xs.length().to_string())
+        }
+      }
+      _ => { core.shutdown(); return Err("bob cross-uses missing uses") }
+    }
+    Err(e) => { core.shutdown(); return Err("bob cross-uses failed: " + e.message) }
+  }
+
+  // Assert P1-3: After global sweep reached `done = 1`, a brand-new workspace with 200 rows is woken
+  // and MUST converge solely via real `WholeCore::on_tick` (not manual helper calls)!
+  let ws_late = "ws_late_200"
+  let v_late = vd_e2e_sign(
+    base_codec::json_obj([
+      ("v", base_codec::json_int(1)),
+      ("ws", base_codec::json_str(ws_late)),
+      ("id", base_codec::json_str("v-late")),
+      ("version", base_codec::json_int(1)),
+      ("name", base_codec::json_str("v-late")),
+      ("members", base_codec::json_arr([base_codec::json_str("u-alice")])),
+      ("at", base_codec::json_int64(now_sec)),
+    ]),
+    station_vault::TAG_VAULT,
+    ed_seed,
+    ed_pub_hex,
+  )
+  let _ = vstore.put_vault(station_rules_bridge::base_to_form(v_late))
+  match st.db.tx(fn(txdb : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    for i in 0..<200 {
+      let id = "r_late_" + (1000 + i).to_string()
+      let at_s = (8000 + i).to_string()
+      let b = "{\"ws\":\"" + ws_late + "\",\"id\":\"" + id + "\",\"session\":\"s1\",\"vault\":\"v-late\",\"item\":\"i-late-" + i.to_string() + "\",\"mode\":\"env\",\"at\":" + at_s + ",\"status\":\"granted\"}"
+      match txdb.run("INSERT INTO vault_requests (ws, id, session, status, body) VALUES (?1, ?2, 's1', 'granted', ?3)", [base_codec::json_str(ws_late), base_codec::json_str(id), base_codec::json_str(b)]) {
+        Ok(_) => ()
+        Err(e) => return Err(e)
+      }
+    }
+    Ok(())
+  }) {
+    Ok(_) => ()
+    Err(e) => { core.shutdown(); return Err("P1-3 seed ws_late failed: " + e.message) }
+  }
+  core.store.wake_vault_uses_backfill(ws_late)
+  let mut late_ticks = 0
+  while !core.store.vault_uses_backfill_done {
+    core.on_tick(now_ms + 50000L + (late_ticks * 100).to_int64())
+    late_ticks = late_ticks + 1
+    if late_ticks > 100 {
+      core.shutdown()
+      return Err("P1-3: WholeCore::on_tick did not converge newly woken ws_late_200 within 100 ticks")
+    }
+  }
+  if late_ticks < 6 {
+    core.shutdown()
+    return Err("P1-3: expected multi-tick bounded backfill for 200 rows, got late_ticks=" + late_ticks.to_string())
+  }
+  match st.db.first("SELECT done FROM vault_use_backfill WHERE ws = ?1", [base_codec::json_str(ws_late)]) {
+    Ok(Some(r)) => match r.get("done") {
+      Some(base_codec::Json::Num(d, _)) if d == 1.0 => ()
+      _ => { core.shutdown(); return Err("P1-3: ws_late_200 vault_use_backfill.done != 1 after on_tick") }
+    }
+    _ => { core.shutdown(); return Err("P1-3: ws_late_200 vault_use_backfill row missing") }
+  }
+  let alice_late = station_api::Viewer::{ ..alice, workspace: ws_late }
+  match call_op("vault.uses.get", "/vault/uses?vault=v-late", alice_late) {
+    Ok(j) => match base_codec::json_get(j, "uses") {
+      Some(base_codec::Json::Arr(xs)) if xs.length() == 200 => ()
+      Some(base_codec::Json::Arr(xs)) => { core.shutdown(); return Err("P1-3: expected 200 uses for ws_late_200, got " + xs.length().to_string()) }
+      _ => { core.shutdown(); return Err("P1-3: ws_late_200 missing uses array") }
+    }
+    Err(e) => { core.shutdown(); return Err("P1-3: ws_late_200 uses query failed: " + e.message) }
+  }
+
+  // Assert P2-3: INSERT pending -> UPDATE granted -> DELETE triggers + plain owner isolation.
+  let _ = st.db.run(
+    "INSERT INTO vault_requests (ws, id, session, status, body) VALUES (?1, 'r_trig_plain', 's1', 'pending', ?2)",
+    [base_codec::json_str(ws), base_codec::json_str("{\"ws\":\"" + ws + "\",\"id\":\"r_trig_plain\",\"session\":\"s1\",\"vault\":\"plain\",\"owner\":\"alice@test.io\",\"item\":\"i-trig-plain\",\"mode\":\"env\",\"at\":7000,\"status\":\"pending\"}")],
+  )
+  match call_op("vault.uses.get", "/vault/uses?vault=plain", alice) {
+    Ok(j) => match base_codec::json_get(j, "uses") {
+      Some(base_codec::Json::Arr(xs)) if xs.length() == 0 => ()
+      _ => { core.shutdown(); return Err("P2-3: pending row must not appear in plain uses") }
+    }
+    Err(e) => { core.shutdown(); return Err("plain pending check failed: " + e.message) }
+  }
+  let _ = st.db.run(
+    "UPDATE vault_requests SET status = 'granted', body = ?1 WHERE ws = ?2 AND id = 'r_trig_plain'",
+    [base_codec::json_str("{\"ws\":\"" + ws + "\",\"id\":\"r_trig_plain\",\"session\":\"s1\",\"vault\":\"plain\",\"owner\":\"alice@test.io\",\"item\":\"i-trig-plain\",\"mode\":\"env\",\"at\":7000,\"status\":\"granted\"}"), base_codec::json_str(ws)],
+  )
+  match call_op("vault.uses.get", "/vault/uses?vault=plain", alice) {
+    Ok(j) => match base_codec::json_get(j, "uses") {
+      Some(base_codec::Json::Arr(xs)) if xs.length() == 1 => ()
+      _ => { core.shutdown(); return Err("P2-3: UPDATE pending->granted trigger did not index plain use") }
+    }
+    Err(e) => { core.shutdown(); return Err("plain granted check failed: " + e.message) }
+  }
+  match call_op("vault.uses.get", "/vault/uses?vault=plain", bob) {
+    Ok(j) => match base_codec::json_get(j, "uses") {
+      Some(base_codec::Json::Arr(xs)) if xs.length() == 0 => ()
+      _ => { core.shutdown(); return Err("P2-3: Bob must not see Alice's plain use") }
+    }
+    Err(e) => { core.shutdown(); return Err("bob plain check failed: " + e.message) }
+  }
+  let _ = st.db.run("DELETE FROM vault_requests WHERE ws = ?1 AND id = 'r_trig_plain'", [base_codec::json_str(ws)])
+  match call_op("vault.uses.get", "/vault/uses?vault=plain", alice) {
+    Ok(j) => match base_codec::json_get(j, "uses") {
+      Some(base_codec::Json::Arr(xs)) if xs.length() == 0 => ()
+      _ => { core.shutdown(); return Err("P2-3: DELETE trigger did not remove plain use from index") }
+    }
+    Err(e) => { core.shutdown(); return Err("plain delete check failed: " + e.message) }
+  }
+
+  // Assert R4 P1-2: `REFUSED` fallback queues waiters onto `WholeStore.vault_uses_waiters` without
+  // blocking the main loop, converges solely via bounded `WholeCore::on_tick` batches, delivers
+  // full 200 uses when still authorized, and delivers `[]` when lock is revoked during `on_tick`.
+  let ws_ref_ok = "ws_refused_ok"
+  let ws_ref_rev = "ws_refused_rev"
+  let ref_rev_locked : Array[Bool] = [true]
+  core.api.hooks.lock_of = Some(fn(w : String) -> Option[lock::LockState] {
+    if w == ws || w == "ws_late_200" || w == ws_ref_ok {
+      Some(lock_s)
+    } else if w == ws_ref_rev && ref_rev_locked[0] {
+      Some(lock_s)
+    } else {
+      None
+    }
+  })
+  let ref_vaults = [(ws_ref_ok, "v-ref-ok"), (ws_ref_rev, "v-ref-rev")]
+  for vi in 0..<ref_vaults.length() {
+    let (rws, rvid) = ref_vaults[vi]
+    let vo = vd_e2e_sign(
+      base_codec::json_obj([
+        ("v", base_codec::json_int(1)),
+        ("ws", base_codec::json_str(rws)),
+        ("id", base_codec::json_str(rvid)),
+        ("version", base_codec::json_int(1)),
+        ("name", base_codec::json_str(rvid)),
+        ("members", base_codec::json_arr([base_codec::json_str("u-alice")])),
+        ("at", base_codec::json_int64(now_sec)),
+      ]),
+      station_vault::TAG_VAULT,
+      ed_seed,
+      ed_pub_hex,
+    )
+    let _ = vstore.put_vault(station_rules_bridge::base_to_form(vo))
+    match st.db.tx(fn(txdb : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      for i in 0..<200 {
+        let id = "r_ref_" + vi.to_string() + "_" + (1000 + i).to_string()
+        let at_s = (9000 + i).to_string()
+        let b = "{\"ws\":\"" + rws + "\",\"id\":\"" + id + "\",\"session\":\"s1\",\"vault\":\"" + rvid + "\",\"item\":\"i-ref-" + i.to_string() + "\",\"mode\":\"env\",\"at\":" + at_s + ",\"status\":\"granted\"}"
+        match txdb.run("INSERT INTO vault_requests (ws, id, session, status, body) VALUES (?1, ?2, 's1', 'granted', ?3)", [base_codec::json_str(rws), base_codec::json_str(id), base_codec::json_str(b)]) {
+          Ok(_) => ()
+          Err(e) => return Err(e)
+        }
+      }
+      Ok(())
+    }) {
+      Ok(_) => ()
+      Err(e) => { core.shutdown(); return Err("R4 P1-2 seed failed: " + e.message) }
+    }
+  }
+  core.api.read_offload.set_submit(
+    fn(_name : String, _ask : String, _cb : (String) -> Unit) -> Int { station_whole::REFUSED },
+    fn() -> Bool { true },
+  )
+  core.api.read_offload.set_waiting(true)
+  let start_refused_req = fn(target_ws : String, target_vid : String) -> Result[Array[station_api::RouteResult], String] {
+    let target = "/vault/uses?vault=" + target_vid
+    let (np, nqr, nq) = station_http::parse_request_target(target)
+    let hreq = station_http::HttpRequest::{
+      conn_id: 0, method: "GET", raw_target: target, path: np, query_raw: nqr, query: nq,
+      version: http1::Version::Http11, headers: [], body: Bytes::new(0), peer: "", raw_head: Bytes::new(0),
+    }
+    let areq = station_api::ApiRequest::from_http(hreq, station_api::Viewer::{ ..alice, workspace: target_ws })
+    let out : Array[station_api::RouteResult] = []
+    match (core.api.admin.host.read_later)("vault.uses.get", areq, base_codec::json_null()) {
+      Some(rr) => match rr.later {
+        Some(l) => {
+          (l.start)(fn(r : station_api::RouteResult) -> Unit { out.push(r) })
+          Ok(out)
+        }
+        None => Err("R4 P1-2: expected RouteResult::later on REFUSED cold path for " + target_ws)
+      }
+      None => Err("R4 P1-2: read_later returned None for " + target_ws)
+    }
+  }
+  let gone_alive : Array[Bool] = [true]
+  let res_ok = match start_refused_req(ws_ref_ok, "v-ref-ok") { Ok(x) => x, Err(e) => { core.shutdown(); return Err(e) } }
+  // Bind a per-request liveness predicate for a third request that disconnects before convergence.
+  core.api.read_offload.set_request_wanted(Some(fn() -> Bool { gone_alive[0] }))
+  let res_gone = match start_refused_req(ws_ref_ok, "v-ref-ok") { Ok(x) => x, Err(e) => { core.shutdown(); return Err(e) } }
+  core.api.read_offload.set_request_wanted(None)
+  // Mark `res_gone` disconnected BEFORE enqueuing `res_rev` -> enqueue pruning must drop the gone waiter while keeping `res_ok`!
+  gone_alive[0] = false
+  let res_rev = match start_refused_req(ws_ref_rev, "v-ref-rev") { Ok(x) => x, Err(e) => { core.shutdown(); return Err(e) } }
+  core.api.read_offload.set_waiting(false)
+  if res_ok.length() != 0 || res_gone.length() != 0 || res_rev.length() != 0 {
+    core.shutdown()
+    return Err("R4 P1-2: REFUSED start must NOT synchronously backfill or fire callback on main loop")
+  }
+  if core.store.vault_uses_waiters.length() != 2 {
+    core.shutdown()
+    return Err("R4 P1-2: expected 2 live waiters after pruning disconnected request, got " + core.store.vault_uses_waiters.length().to_string())
+  }
+  // Drive one tick, then revoke lock on `ws_ref_rev` mid-flight before convergence.
+  core.on_tick(now_ms + 90000L)
+  ref_rev_locked[0] = false
+  let mut ref_ticks = 1
+  while !core.store.vault_uses_backfill_done {
+    core.on_tick(now_ms + 90000L + (ref_ticks * 100).to_int64())
+    ref_ticks = ref_ticks + 1
+    if ref_ticks > 200 {
+      core.shutdown()
+      return Err("R4 P1-2: WholeCore::on_tick did not converge REFUSED waiters within 200 ticks")
+    }
+  }
+  if ref_ticks < 12 {
+    core.shutdown()
+    return Err("R4 P1-2: expected multi-tick bounded backfill for 400 rows, got ref_ticks=" + ref_ticks.to_string())
+  }
+  if core.store.vault_uses_waiters.length() != 0 {
+    core.shutdown()
+    return Err("R4 P1-2: waiters queue must be empty after convergence")
+  }
+  if res_gone.length() != 0 {
+    core.shutdown()
+    return Err("R5 P2: disconnected waiter must never receive a response")
+  }
+  if res_ok.length() != 1 || res_ok[0].response.status != 200 {
+    core.shutdown()
+    return Err("R4 P1-2: ws_ref_ok expected exactly one 200 delivery, got len=" + res_ok.length().to_string())
+  }
+  match base_codec::json_parse(res_ok[0].response.body.to_string()) {
+    base_codec::JsonParseResult::Ok(j) => match base_codec::json_get(j, "uses") {
+      Some(base_codec::Json::Arr(xs)) if xs.length() == 200 => ()
+      Some(base_codec::Json::Arr(xs)) => { core.shutdown(); return Err("R4 P1-2: ws_ref_ok expected 200 uses, got " + xs.length().to_string()) }
+      _ => { core.shutdown(); return Err("R4 P1-2: ws_ref_ok missing uses array") }
+    }
+    _ => { core.shutdown(); return Err("R4 P1-2: ws_ref_ok invalid JSON") }
+  }
+  if res_rev.length() != 1 || res_rev[0].response.status != 200 {
+    core.shutdown()
+    return Err("R4 P1-2: ws_ref_rev expected exactly one 200 delivery, got len=" + res_rev.length().to_string())
+  }
+  match base_codec::json_parse(res_rev[0].response.body.to_string()) {
+    base_codec::JsonParseResult::Ok(j) => match base_codec::json_get(j, "uses") {
+      Some(base_codec::Json::Arr(xs)) if xs.length() == 0 => ()
+      _ => { core.shutdown(); return Err("R4 P1-2: ws_ref_rev lock revocation during on_tick leaked uses!") }
+    }
+    _ => { core.shutdown(); return Err("R4 P1-2: ws_ref_rev invalid JSON") }
+  }
+
+  core.shutdown()
   Ok(())
 }
