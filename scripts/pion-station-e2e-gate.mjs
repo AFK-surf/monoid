@@ -41,24 +41,28 @@ export const SUITES = [
     kind: "node-test",
     file: "station/test/mb-admin-cli.test.ts",
     timeoutSec: 30,
+    minTests: 2,
   },
   {
     id: "mb-fault-lock-and-mesh",
     kind: "node-test",
     file: "station/test/mb-fault-lock-and-mesh.test.ts",
     timeoutSec: 45,
+    minTests: 3,
   },
   {
     id: "mb-fault-net-and-backpressure",
     kind: "node-test",
     file: "station/test/mb-fault-net-and-backpressure.test.ts",
     timeoutSec: 45,
+    minTests: 3,
   },
   {
     id: "login-peer-e2e",
     kind: "side-script",
     file: "station/side/login-peer-e2e.ts",
     timeoutSec: 60,
+    minTests: 6,
     stationLogs: ["login-a/station.log", "login-b/station.log"],
   },
 ];
@@ -75,6 +79,7 @@ export const QUARANTINED_SUITES = [
     kind: "side-script",
     file: "station/side/multi-workspace-lock-e2e.ts",
     timeoutSec: 60,
+    minTests: 3,
     stationLogs: ["station/station.log"],
   },
 ];
@@ -192,8 +197,9 @@ function killProcessGroup(pid, signal = "SIGKILL") {
   }
 }
 
-async function startIrohRelay(relayBin) {
+async function startIrohRelay(relayBin, activePids, cleanupDirs) {
   const dir = mkdtempSync(join(tmpdir(), "pion-e2e-relay-"));
+  cleanupDirs.add(dir);
   const port = await allocateFreePort();
   const configPath = join(dir, "relay.toml");
   writeFileSync(
@@ -210,6 +216,10 @@ async function startIrohRelay(relayBin) {
     env: { ...process.env, RUST_LOG: "info" },
     stdio: ["ignore", "pipe", "pipe"],
     detached: true,
+  });
+  if (child.pid) activePids.add(child.pid);
+  child.once("exit", () => {
+    if (child.pid) activePids.delete(child.pid);
   });
 
   let logBuf = "";
@@ -228,6 +238,10 @@ async function startIrohRelay(relayBin) {
       };
       child.stdout.on("data", onData);
       child.stderr.on("data", onData);
+      child.once("error", (err) => {
+        clearTimeout(timer);
+        rejectReady(new Error(`iroh-relay failed to spawn: ${err.message}`));
+      });
       child.once("exit", (code, sig) => {
         clearTimeout(timer);
         rejectReady(new Error(`iroh-relay exited early (code=${code}, sig=${sig})\n${logBuf}`));
@@ -235,18 +249,32 @@ async function startIrohRelay(relayBin) {
     });
   } catch (err) {
     killProcessGroup(child.pid, "SIGKILL");
+    if (child.pid) activePids.delete(child.pid);
     rmSync(dir, { recursive: true, force: true });
+    cleanupDirs.delete(dir);
     throw err;
   }
 
   return {
     url: `http://127.0.0.1:${port}`,
     pid: child.pid,
-    stop() {
-      killProcessGroup(child.pid, "SIGTERM");
-      setTimeout(() => killProcessGroup(child.pid, "SIGKILL"), 1000).unref();
+    async stop() {
+      if (child.pid && activePids.has(child.pid)) {
+        killProcessGroup(child.pid, "SIGTERM");
+        await new Promise((res) => {
+          const t = setTimeout(res, 500);
+          t.unref();
+          child.once("exit", () => {
+            clearTimeout(t);
+            res();
+          });
+        });
+        killProcessGroup(child.pid, "SIGKILL");
+        activePids.delete(child.pid);
+      }
       try {
         rmSync(dir, { recursive: true, force: true });
+        cleanupDirs.delete(dir);
       } catch {
         // Best-effort cleanup.
       }
@@ -303,20 +331,50 @@ function runSubprocess({ cmd, args, cwd, env, timeoutSec, activePids }) {
   });
 }
 
-function verifyNodeTestOutput(output) {
-  const passMatch = /# pass (\d+)/.exec(output) || /ℹ pass (\d+)/.exec(output);
-  const failMatch = /# fail (\d+)/.exec(output) || /ℹ fail (\d+)/.exec(output);
-  const skipMatch = /# skipped (\d+)/.exec(output) || /ℹ skipped (\d+)/.exec(output);
-  const passed = passMatch ? Number(passMatch[1]) : 0;
-  const failed = failMatch ? Number(failMatch[1]) : 0;
-  const skipped = skipMatch ? Number(skipMatch[1]) : 0;
-  if (passed <= 0) return { ok: false, detail: `no passing tests detected (pass=${passed})` };
+function verifyNodeTestOutput(output, minTests) {
+  if (!Number.isInteger(minTests) || minTests <= 0) {
+    return { ok: false, detail: `invalid minTests=${minTests}` };
+  }
+  const testsMatch = /(?:^|\n)(?:#|ℹ) tests (\d+)/.exec(output);
+  const passMatch = /(?:^|\n)(?:#|ℹ) pass (\d+)/.exec(output);
+  const failMatch = /(?:^|\n)(?:#|ℹ) fail (\d+)/.exec(output);
+  const skipMatch = /(?:^|\n)(?:#|ℹ) skipped (\d+)/.exec(output);
+  const cancelMatch = /(?:^|\n)(?:#|ℹ) cancelled (\d+)/.exec(output);
+  if (!testsMatch || !passMatch || !failMatch || !skipMatch || !cancelMatch) {
+    return { ok: false, detail: "missing node:test summary counters (tests/pass/fail/skipped/cancelled)" };
+  }
+  const total = Number(testsMatch[1]);
+  const passed = Number(passMatch[1]);
+  const failed = Number(failMatch[1]);
+  const skipped = Number(skipMatch[1]);
+  const cancelled = Number(cancelMatch[1]);
+  if (total < minTests || passed < minTests) {
+    return { ok: false, detail: `expected at least ${minTests} passing tests, got tests=${total} pass=${passed}` };
+  }
   if (failed > 0) return { ok: false, detail: `${failed} failing tests` };
   if (skipped > 0) return { ok: false, detail: `${skipped} skipped tests (silent skip is forbidden)` };
-  return { ok: true, detail: `${passed}/${passed} pass, 0 skipped` };
+  if (cancelled > 0) return { ok: false, detail: `${cancelled} cancelled tests` };
+  if (passed !== total) return { ok: false, detail: `pass (${passed}) !== tests (${total})` };
+  return { ok: true, detail: `${passed}/${total} pass (min ${minTests}), 0 skipped` };
+}
+
+function verifySideOutput(output, minTests) {
+  if (!Number.isInteger(minTests) || minTests <= 0) {
+    return { ok: false, detail: `invalid minTests=${minTests}` };
+  }
+  const passCount = (output.match(/^PASS /gm) ?? []).length;
+  const failCount = (output.match(/^FAIL /gm) ?? []).length;
+  if (failCount > 0) return { ok: false, detail: `${failCount} failing checks` };
+  if (passCount < minTests) {
+    return { ok: false, detail: `expected at least ${minTests} PASS checks, got ${passCount}` };
+  }
+  return { ok: true, detail: `${passCount}/${passCount} checks pass (min ${minTests})` };
 }
 
 function verifySideStationLogs(suiteWork, stationLogs) {
+  if (!Array.isArray(stationLogs) || stationLogs.length === 0) {
+    return { ok: false, detail: "suite missing required stationLogs declaration" };
+  }
   for (const relLog of stationLogs) {
     const full = join(suiteWork, relLog);
     if (!existsSync(full)) {
@@ -362,26 +420,51 @@ async function main() {
   const needsSide = selected.some((s) => s.kind === "side-script");
   const natives = {
     mesh: resolveNative("mesh", "STILLFAIL_MESH_NATIVE"),
-    reader: resolveNative("reader", "STILLFAIL_MB_READER"),
     runner: needsSide ? resolveNative("runner", "STILLFAIL_RUNNER") : "",
     launcher: needsSide ? resolveNative("launcher", "STILLFAIL_LAUNCHER") : "",
     irohRelay: needsSide ? resolveNative("iroh-relay", "") : "",
   };
 
   const activePids = new Set();
+  const cleanupDirs = new Set();
   let relay = null;
-  const cleanupAll = () => {
+  let signalExiting = false;
+
+  const cleanupAllSync = () => {
     for (const pid of activePids) killProcessGroup(pid, "SIGKILL");
     activePids.clear();
-    if (relay) {
-      relay.stop();
-      relay = null;
+    for (const dir of cleanupDirs) {
+      try {
+        rmSync(dir, { recursive: true, force: true });
+      } catch {
+        // Best-effort cleanup.
+      }
     }
+    cleanupDirs.clear();
   };
+
+  const cleanupAllAsync = async () => {
+    if (relay) {
+      const r = relay;
+      relay = null;
+      await r.stop();
+    }
+    for (const pid of activePids) killProcessGroup(pid, "SIGTERM");
+    if (activePids.size > 0) {
+      await new Promise((res) => setTimeout(res, 300));
+    }
+    cleanupAllSync();
+  };
+
   const onSignal = (sig) => {
+    if (signalExiting) return;
+    signalExiting = true;
     console.error(`\n[gate] received ${sig}, cleaning up...`);
-    cleanupAll();
-    process.exit(130);
+    for (const pid of activePids) killProcessGroup(pid, "SIGTERM");
+    setTimeout(() => {
+      cleanupAllSync();
+      process.exit(130);
+    }, 300).unref();
   };
   process.on("SIGINT", onSignal);
   process.on("SIGTERM", onSignal);
@@ -391,7 +474,7 @@ async function main() {
 
   try {
     if (needsSide) {
-      relay = await startIrohRelay(natives.irohRelay);
+      relay = await startIrohRelay(natives.irohRelay, activePids, cleanupDirs);
       console.log(`[gate] iroh-relay listening at ${relay.url}`);
     }
 
@@ -399,19 +482,21 @@ async function main() {
       console.log(`\n=== [${suite.id}] ${suite.file} (timeout ${suite.timeoutSec}s) ===`);
       if (suite.kind === "node-test") {
         const relFile = relative(STATION_DIR, join(ROOT, suite.file));
+        const childEnv = {
+          ...process.env,
+          STILLFAIL_MB_STATION_BIN: pion.path,
+          STILLFAIL_STATION_PION: pion.path,
+          STILLFAIL_STATION_ENGINE: "pion",
+          STILLFAIL_STATION_ENGINE_STRICT: "1",
+          STILLFAIL_MESH_NATIVE: natives.mesh,
+        };
+        // Ensure mb-harness.ts executes stillfail-station-pion directly without MoonBit reader shimming.
+        delete childEnv.STILLFAIL_MB_READER;
         const res = await runSubprocess({
           cmd: process.execPath,
           args: ["--import", "./test/setup-env.mjs", "--test", relFile],
           cwd: STATION_DIR,
-          env: {
-            ...process.env,
-            STILLFAIL_MB_STATION_BIN: pion.path,
-            STILLFAIL_STATION_PION: pion.path,
-            STILLFAIL_STATION_ENGINE: "pion",
-            STILLFAIL_STATION_ENGINE_STRICT: "1",
-            STILLFAIL_MESH_NATIVE: natives.mesh,
-            STILLFAIL_MB_READER: natives.reader,
-          },
+          env: childEnv,
           timeoutSec: suite.timeoutSec,
           activePids,
         });
@@ -419,15 +504,16 @@ async function main() {
           ? { ok: false, detail: `timed out after ${suite.timeoutSec}s` }
           : res.code !== 0
             ? { ok: false, detail: `exited with code=${res.code} signal=${res.signal}` }
-            : verifyNodeTestOutput(res.output);
+            : verifyNodeTestOutput(res.output, suite.minTests);
         summary.push({
           id: suite.id,
           status: res.timedOut ? "TIMEOUT" : check.ok ? "PASS" : "FAIL",
           elapsedSec: (res.elapsedMs / 1000).toFixed(1),
-          detail: `${check.detail}; pion bin via STILLFAIL_MB_STATION_BIN`,
+          detail: `${check.detail}; direct pion bin via STILLFAIL_MB_STATION_BIN`,
         });
       } else if (suite.kind === "side-script") {
         const suiteWork = mkdtempSync(join(tmpdir(), `pion-e2e-${suite.id}-`));
+        cleanupDirs.add(suiteWork);
         const basePort = await allocateConsecutivePorts(5);
         try {
           const res = await runSubprocess({
@@ -455,10 +541,11 @@ async function main() {
             : res.code !== 0
               ? `exited with code=${res.code} signal=${res.signal}`
               : "passed";
-          if (ok && suite.stationLogs?.length) {
+          if (ok) {
+            const outCheck = verifySideOutput(res.output, suite.minTests);
             const logCheck = verifySideStationLogs(suiteWork, suite.stationLogs);
-            ok = logCheck.ok;
-            detail = logCheck.detail;
+            ok = outCheck.ok && logCheck.ok;
+            detail = `${outCheck.detail}; ${logCheck.detail}`;
           }
           summary.push({
             id: suite.id,
@@ -468,13 +555,14 @@ async function main() {
           });
         } finally {
           rmSync(suiteWork, { recursive: true, force: true });
+          cleanupDirs.delete(suiteWork);
         }
       } else {
         throw new Error(`Unsupported suite kind: ${suite.kind}`);
       }
     }
   } finally {
-    cleanupAll();
+    await cleanupAllAsync();
   }
 
   const totalSec = ((Date.now() - totalStartMs) / 1000).toFixed(1);

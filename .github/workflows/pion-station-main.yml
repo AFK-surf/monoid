@@ -409,6 +409,8 @@ jobs:
     if: ${{ !cancelled() && needs.pion-main-unit.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.wait-shell.result) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 3
+    outputs:
+      pion_bin_artifact: ${{ steps.pion-bin-meta.outputs.name }}
     steps:
       - name: Record job start time
         run: |
@@ -579,10 +581,14 @@ jobs:
           echo "$harness_out"
           printf '%s\n' "$harness_out" | grep -q '"ok":true'
 
+      - id: pion-bin-meta
+        name: Record stillfail-station-pion artifact name
+        run: echo "name=stillfail-station-pion-linux-x64-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" >> "$GITHUB_OUTPUT"
+
       - name: Upload stillfail-station-pion binary for real-binary E2E gate
         uses: actions/upload-artifact@v4
         with:
-          name: stillfail-station-pion-linux-x64-${{ github.run_id }}-${{ github.run_attempt }}
+          name: ${{ steps.pion-bin-meta.outputs.name }}
           path: ${{ runner.temp }}/stillfail-station-pion-linux-x64
           retention-days: 1
           if-no-files-found: error
@@ -645,7 +651,7 @@ jobs:
       - name: Download compiled stillfail-station-pion (linux-x64)
         uses: actions/download-artifact@v4
         with:
-          name: stillfail-station-pion-linux-x64-${{ github.run_id }}-${{ github.run_attempt }}
+          name: ${{ needs.build-linux-x64.outputs.pion_bin_artifact }}
           path: ${{ runner.temp }}/pion-bin
 
       - name: Install station, cloud, and core-ts dependencies
