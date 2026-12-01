@@ -351,6 +351,14 @@ fn WholeDaemonRuntime::dispatch_admin_request(self : WholeDaemonRuntime, ctx : D
           }
         }
       }
+      match check_moved_floor_and_record_build(ctx, st, v, head.headers, req_lang, now_w) {
+        Some(old_resp) => {
+          astream.mode = AdminStreamMode::Done
+          self.send_admin_resp_and_finish(ctx, astream.sid, old_resp)
+          return
+        }
+        None => ()
+      }
       if head.method == "GET" && norm_path == "/workspaces" {
         match self.check_oldest_core_fast(st, head.method, head.path, head.headers) {
           Some(old_resp) => {
@@ -385,7 +393,12 @@ fn WholeDaemonRuntime::dispatch_admin_request(self : WholeDaemonRuntime, ctx : D
           None => ()
         }
         let (_, raw_q, _) = station_http::parse_request_target(station_whole::normalize_api_path(head.path))
-        match try_dispatch_whole_lock_ways_marks(ctx, st, head.method, norm_path, raw_q, body, v, now_w) {
+        let lock_changed_cb = fn() -> Unit {
+          push_lock_to_peers(ctx, v.workspace, (now_w / 1000L).to_double())
+          let (_, online) = ctx.current_front_and_online()
+          self.on_cloud_changed(ctx, now_w / 1000L, now_w, online)
+        }
+        match try_dispatch_whole_lock_ways_marks(ctx, st, head.method, norm_path, raw_q, body, v, now_w, on_lock_changed=Some(lock_changed_cb)) {
           Some(resp) => {
             astream.mode = AdminStreamMode::Done
             self.send_admin_resp_and_finish(ctx, astream.sid, resp)

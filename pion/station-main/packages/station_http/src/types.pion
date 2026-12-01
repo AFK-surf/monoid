@@ -344,10 +344,6 @@ pub fn infer_content_type(path : String, data : Bytes) -> String {
   "application/octet-stream"
 }
 
-pub fn HttpResponse::static_file(path : String, data : Bytes) -> HttpResponse {
-  HttpResponse::bytes(200, infer_content_type(path, data), data)
-}
-
 pub fn HttpResponse::with_header(self : HttpResponse, name : String, value : String) -> HttpResponse {
   let next : Array[http1::Header] = []
   let mut i = 0

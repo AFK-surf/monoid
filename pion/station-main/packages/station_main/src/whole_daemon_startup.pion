@@ -221,6 +221,10 @@ struct WholeRuntimeState {
   mut replica_before_store_ok : Bool
   mcp_srv : station_http::HttpServer
   mcp_cb : station_http::ServerCallbacks
+  status_srv : station_http::HttpServer
+  status_cb : station_http::ServerCallbacks
+  status_watch : StatusWatchState
+  device_builds : DeviceBuildsCache
   local_previews : LocalPreviewState
   mcp_pending : station_whole::McpPendingTable
   remote_outbox : station_whole::RemoteTaskOutbox
@@ -474,4 +478,34 @@ pub fn ensure_darwin_no_keychain_stub(
       let _ = station_sys::unlink(p)
     },
   )
+}
+
+pub fn validate_cloud_entry_config(
+  raw : base_codec::Json,
+) -> Result[Option[(String, String, Int)], String] {
+  let e = match base_codec::json_get(raw, "cloudEntry") {
+    Some(v) => v
+    None => return Ok(None)
+  }
+  let err_msg = "cloudEntry needs origin https://app.still.fail or https://app.monoid.build, a host and a TCP port (1\u{2013}65535); correct config.json"
+  let origin = match station_common::json_str_field(e, "origin") {
+    Some(s) if s == "https://app.still.fail" || s == "https://app.monoid.build" => s
+    _ => return Err(err_msg)
+  }
+  let host = match station_common::json_str_field(e, "host") {
+    Some(s) if s.length() > 0 => s
+    _ => return Err(err_msg)
+  }
+  let port = match base_codec::json_get(e, "port") {
+    Some(base_codec::Json::Num(n, _)) => {
+      let p = n.to_int()
+      if p.to_double() == n && p >= 1 && p <= 65535 {
+        p
+      } else {
+        return Err(err_msg)
+      }
+    }
+    _ => return Err(err_msg)
+  }
+  Ok(Some((origin, host, port)))
 }

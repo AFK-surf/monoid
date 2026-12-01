@@ -128,10 +128,21 @@ pub fn GrantScope::parse(s : String) -> Option[GrantScope] {
   }
 }
 
-pub fn ascii_lower(s : String) -> String { station_common::ascii_lower(s) }
-fn is_ascii_digit(b : Int) -> Bool { station_common::is_ascii_digit(b) }
-fn is_ascii_lower(b : Int) -> Bool { b >= 97 && b <= 122 }
-fn is_ascii_hex_lower(b : Int) -> Bool { station_common::is_lower_hex_byte(b) }
+pub fn ascii_lower(s : String) -> String {
+  station_common::ascii_lower(s)
+}
+
+fn is_ascii_digit(b : Int) -> Bool {
+  b >= 48 && b <= 57
+}
+
+fn is_ascii_lower(b : Int) -> Bool {
+  b >= 97 && b <= 122
+}
+
+fn is_ascii_hex_lower(b : Int) -> Bool {
+  is_ascii_digit(b) || (b >= 97 && b <= 102)
+}
 
 fn is_valid_header_token(s : String) -> Bool {
   let raw = s.to_bytes()

@@ -479,7 +479,8 @@ pub fn decode_alpn_hex(alpn_hex : String, default_alpn : String) -> String {
 /// Format an outbound JSON peer RPC payload for the negotiated ALPN (1:1 `station/src/mesh/peer.ts:496-515`):
 /// - `PEER_BYTES_ALPN`: `JSON + "\n"`
 /// - `PEER_ALPN`: `JSON` (no trailing newline)
-pub fn format_outbound_payload_for_alpn(payload : Bytes, alpn : String) -> Bytes {
+pub fn format_outbound_payload_for_alpn(payload : Bytes, alpn : String, has_bytes~ : Bool = false) -> Bytes {
+  if has_bytes && alpn == station_mesh::PEER_BYTES_ALPN { return payload }
   let mut end = payload.length()
   while end > 0 && (payload[end - 1].to_int() & 0xFF) == 10 {
     end = end - 1

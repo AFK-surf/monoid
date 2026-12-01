@@ -162,7 +162,9 @@ fn live_json_bool_f(obj : base_codec::Json, key : String) -> Option[Bool] {
   station_common::json_bool_field(obj, key)
 }
 
-fn live_concat_chunks(chunks : Array[Bytes], _total : Int) -> Bytes { station_common::bytes_concat_all(chunks) }
+fn live_concat_chunks(chunks : Array[Bytes], _total : Int) -> Bytes {
+  station_common::bytes_concat_all(chunks)
+}
 
 fn live_build_stream_open_args(method_name : String, url : String, headers : Array[(String, String)], timeout_ms : Int64) -> String {
   let hdr_arr : Array[base_codec::Json] = []

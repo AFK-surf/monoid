@@ -758,7 +758,7 @@ fn DaemonLoop::on_mesh_out_open_bi_done(self : DaemonLoop, owner_id : Int, kind 
                 Ok(_) => {
                   ob.stream_id = Some(sid)
                   ob.sent = true
-                  let wire_payload = format_outbound_payload_for_alpn(ob.payload, ob.alpn)
+                  let wire_payload = format_outbound_payload_for_alpn(ob.payload, ob.alpn, has_bytes=ob.has_bytes)
                   call_envelope(mux_mesh, 0, MESH_TOK_OUT_WRITE, oid, mesh_door::direct_istream_write(sid, wire_payload))
                 }
               }

@@ -452,6 +452,7 @@ struct AdminConnState {
   mut effective_role : String
   mut lock_base : Option[String]
   mut lock_proof : Option[String]
+  mut member_name : String
 }
 
 struct AdminStreamState {
