@@ -1,0 +1,411 @@
+// Moved-workspace build floor (`shared/moved-from.ts`), in-memory + SQLite `DeviceBuildsCache`
+// (`station/src/mesh/device-builds.ts`), and lock peer push (`lock.put`).
+
+import "base_codec"
+import "form"
+import "http1"
+import "station_api"
+import "station_cloud"
+import "station_common"
+import "station_http"
+import "station_ops"
+import "station_rules_bridge"
+import "station_store"
+
+pub let MOVED_FROM_BUILD : Int = 9144
+pub let ROOT_OUT_FROM_BUILD : Int = 9244
+pub let LOGS_ANY_FROM_BUILD : Int = 9275
+pub let LOGS_BEFORE : Int = 256
+let DEVICE_BUILDS_DAY_SECS : Int64 = 86400L
+
+/// In-memory cache backed by `device_builds` / `device_builds_since` (1:1 with
+/// `station/src/mesh/device-builds.ts`): writes to SQLite only when a device's build rises
+/// or the UTC day of its last sighting changes.
+pub struct DeviceBuildsCache {
+  mut loaded : Bool
+  mut since : Int64
+  rows : Map[String, (Int, Int64)]
+  floor_cache : Map[String, (String, Int)]
+}
+
+pub fn DeviceBuildsCache::new() -> DeviceBuildsCache {
+  DeviceBuildsCache::{ loaded: false, since: 0L, rows: Map::new(), floor_cache: Map::new() }
+}
+
+pub fn DeviceBuildsCache::ensure_loaded(
+  self : DeviceBuildsCache,
+  sdb_opt : Option[station_store::Store],
+  now_s : Int64,
+) -> Unit {
+  if self.loaded {
+    return ()
+  }
+  self.loaded = true
+  self.since = now_s
+  let sdb = match sdb_opt {
+    Some(s) => s
+    None => return ()
+  }
+  match sdb.db.all("SELECT at FROM device_builds_since WHERE one = 1", []) {
+    Ok(rows) if rows.length() > 0 => match rows[0].get("at") {
+      Some(base_codec::Json::Num(n, _)) => self.since = n.to_int64()
+      _ => ()
+    }
+    _ => {
+      let _ = sdb.db.tx(fn(tx) {
+        tx.run(
+          "INSERT OR IGNORE INTO device_builds_since (one, at) VALUES (1, ?1)",
+          [base_codec::json_int64(now_s)],
+        )
+      })
+    }
+  }
+  match sdb.db.all("SELECT id, build, at FROM device_builds", []) {
+    Ok(rows) => {
+      for i in 0..<rows.length() {
+        let r = rows[i]
+        let id = match r.get("id") {
+          Some(base_codec::Json::Str(s)) => s
+          _ => ""
+        }
+        if id.length() > 0 {
+          let b = match r.get("build") {
+            Some(base_codec::Json::Num(n, _)) => n.to_int()
+            _ => -1
+          }
+          let at = match r.get("at") {
+            Some(base_codec::Json::Num(n, _)) => n.to_int64()
+            _ => 0L
+          }
+          self.rows.set(id, (b, at))
+        }
+      }
+    }
+    Err(_) => ()
+  }
+}
+
+/// Record a sighting of device `dev_id` with `build_opt` (`None` -> `-1`) at `now_s`.
+/// Returns `true` when the row changed and was persisted.
+pub fn DeviceBuildsCache::saw(
+  self : DeviceBuildsCache,
+  dev_id : String,
+  build_opt : Option[Int],
+  now_s : Int64,
+  persist : Option[(String, Int, Int64) -> Unit] = None,
+) -> Bool {
+  let b = build_opt.unwrap_or(-1)
+  let (next_b, next_at) = match self.rows.get(dev_id) {
+    Some((wb, wat)) => {
+      if b <= wb && (now_s / DEVICE_BUILDS_DAY_SECS) == (wat / DEVICE_BUILDS_DAY_SECS) {
+        return false
+      }
+      let nb = if b > wb { b } else { wb }
+      let na = if now_s > wat { now_s } else { wat }
+      (nb, na)
+    }
+    None => (b, now_s)
+  }
+  self.rows.set(dev_id, (next_b, next_at))
+  match persist {
+    Some(f) => f(dev_id, next_b, next_at)
+    None => ()
+  }
+  true
+}
+
+/// Build `{since, devices}` for `GET /lock` filtered to devices named by `ws`'s chain or effective lock.
+pub fn DeviceBuildsCache::of_lock_devices(
+  self : DeviceBuildsCache,
+  cloud : station_cloud::CloudStore,
+  sdb_opt : Option[station_store::Store],
+  ws : String,
+  now_d : Double,
+) -> Option[form::Json] {
+  let ws_opt = lock_http_joined_ws(cloud, ws)
+  let chain_state = match cloud.chain(ws=ws_opt) {
+    Some(ch) => ch.state
+    None => None
+  }
+  let eff_state = match cloud.locked(now_d, ws=ws_opt) {
+    Some(eff) => eff.state
+    None => None
+  }
+  if chain_state is None && eff_state is None {
+    return None
+  }
+  self.ensure_loaded(sdb_opt, now_d.to_int64())
+  let devs : Array[(String, form::Json)] = []
+  let keys = self.rows.keys()
+  for i in 0..<keys.length() {
+    let id = keys[i]
+    let in_chain = match chain_state {
+      Some(s) => s.devices.contains(id)
+      None => false
+    }
+    let in_eff = match eff_state {
+      Some(s) => s.devices.contains(id)
+      None => false
+    }
+    if in_chain || in_eff {
+      match self.rows.get(id) {
+        Some((b, at)) => {
+          devs.push((
+            id,
+            form::Json::Obj([
+              ("build", form::Json::Num(b.to_double())),
+              ("at", form::Json::Num(at.to_double())),
+            ]),
+          ))
+        }
+        None => ()
+      }
+    }
+  }
+  Some(form::Json::Obj([
+    ("since", form::Json::Num(self.since.to_double())),
+    ("devices", form::Json::Obj(devs)),
+  ]))
+}
+
+/// Append `serves` (and optional `builds`) to `GET /lock` response fields.
+fn append_lock_root_serves_and_builds(
+  fields : Array[(String, form::Json)],
+  builds_json : Option[form::Json],
+) -> Unit {
+  let serves : Array[form::Json] = [
+    form::Json::Str("person"),
+    form::Json::Str("device-keys"),
+    form::Json::Str("devices"),
+    form::Json::Str("forks"),
+    form::Json::Str("bodies"),
+    form::Json::Str("heads"),
+  ]
+  if builds_json is Some(bj) {
+    serves.push(form::Json::Str("builds"))
+    fields.push(("builds", bj))
+  }
+  fields.push(("serves", form::Json::Arr(serves)))
+}
+
+/// Peer `lock.*` RPC methods that can mutate local lock state (`station_mesh/src/sync.pion`).
+pub fn is_mutating_lock_peer_rpc(method : String) -> Bool {
+  method == "lock.put"
+  || method == "lock.offer"
+  || method == "lock.person.put"
+  || method == "lock.person.offer"
+  || method == "lock.bodies.offer"
+}
+
+/// Whether a mutating `lock.*` peer RPC actually changed local state (`accepted`, `changed`,
+/// `taken > 0`, or head hash changed).
+pub fn lock_peer_rpc_changed(
+  res_j : base_codec::Json,
+  before_head : String,
+  after_head : String,
+) -> Bool {
+  let accepted = station_common::json_bool_field(res_j, "accepted").unwrap_or(false)
+  let changed = station_common::json_bool_field(res_j, "changed").unwrap_or(false)
+  let taken = station_common::json_int_field(res_j, "taken").unwrap_or(0) > 0
+  accepted || changed || taken || before_head != after_head
+}
+
+fn moved_floor_cache_key(
+  cloud : station_cloud::CloudStore,
+  ws_opt : Option[String],
+  chain_head : String,
+) -> String {
+  let sb = StringBuilder::new()
+  sb.write_string(chain_head)
+  sb.write_string("|")
+  sb.write_string(cloud.bodies(ws=ws_opt).values().length().to_string())
+  for i in 0..<cloud.person_chains.length() {
+    let (g, es) = cloud.person_chains[i]
+    sb.write_string("|")
+    sb.write_string(g)
+    sb.write_string(":")
+    sb.write_string(es.length().to_string())
+  }
+  sb.to_string()
+}
+
+/// Minimum release build required for a moved workspace (`station/src/mesh/serve.ts` `movedFloor`):
+/// `0` when unmoved, else max of `MOVED_FROM_BUILD` (9144), `ROOT_OUT_FROM_BUILD` (9244) when
+/// root is out of `~root`, and `LOGS_ANY_FROM_BUILD` (9275) when `cloud.needs` exceeds `LOGS_BEFORE` (256).
+/// When `cache` is provided, caches the result by `(lock_head, bodies_count, person_chain_lengths)`
+/// so hot admin requests do not re-verify the chain's Ed25519 signatures.
+pub fn moved_workspace_floor(
+  cloud : station_cloud::CloudStore,
+  ws : String,
+  now_d : Double,
+  cache : Option[DeviceBuildsCache] = None,
+) -> Int {
+  let ws_opt = lock_http_joined_ws(cloud, ws)
+  let ch = match cloud.chain(ws=ws_opt) {
+    Some(c) => c
+    None => return 0
+  }
+  let st = match ch.state {
+    Some(s) => s
+    None => return 0
+  }
+  if st.disabled || st.moved is None {
+    return 0
+  }
+  let ck = moved_floor_cache_key(cloud, ws_opt, st.head)
+  match cache {
+    Some(c) => match c.floor_cache.get(ws) {
+      Some((prev_ck, cached_floor)) if prev_ck == ck => return cached_floor
+      _ => ()
+    }
+    None => ()
+  }
+  let id = cloud.id_of(ws_opt)
+  let chains : Array[Array[form::Json]] = []
+  for i in 0..<cloud.person_chains.length() {
+    chains.push(cloud.person_chains[i].1)
+  }
+  let kept_bodies = cloud.bodies(ws=ws_opt).values()
+  let s4 = station_rules_bridge::state4_moved(
+    id,
+    ch.entries,
+    chains,
+    kept_bodies,
+    now_d,
+    verify_fn=cloud.verify_fn,
+  )
+  let root_out = (s4.on == "on" || s4.on == "off") && !s4.root_in
+  let mut floor = if root_out { ROOT_OUT_FROM_BUILD } else { MOVED_FROM_BUILD }
+  if cloud.needs(now_d, ws=ws_opt).length() > LOGS_BEFORE && LOGS_ANY_FROM_BUILD > floor {
+    floor = LOGS_ANY_FROM_BUILD
+  }
+  match cache {
+    Some(c) => c.floor_cache.set(ws, (ck, floor))
+    None => ()
+  }
+  floor
+}
+
+fn check_moved_floor_and_record_build(
+  ctx : DaemonCtx,
+  st : WholeRuntimeState,
+  v : station_api::Viewer,
+  headers : Array[http1::Header],
+  lang : station_api::Lang,
+  now_w : Int64,
+) -> Option[station_http::HttpResponse] {
+  let mut build_hdr : Option[String] = None
+  for i in 0..<headers.length() {
+    if station_http::ascii_eq_ci(headers[i].name, station_api::BUILD_HEADER) {
+      build_hdr = Some(headers[i].value)
+      break
+    }
+  }
+  let build_opt = station_api::build_of(build_hdr)
+  let sdb_opt = match st.core.store.require_open() {
+    Ok(s) => Some(s)
+    Err(_) => None
+  }
+  match v.lock_base {
+    Some(dev_id) if dev_id.length() > 0 => {
+      let now_s = now_w / 1000L
+      st.device_builds.ensure_loaded(sdb_opt, now_s)
+      let persist_cb : Option[(String, Int, Int64) -> Unit] = match sdb_opt {
+        Some(sdb) => Some(fn(id : String, nb : Int, na : Int64) -> Unit {
+          let _ = sdb.db.tx(fn(tx) {
+            tx.run(
+              "INSERT INTO device_builds (id, build, at) VALUES (?1, ?2, ?3) ON CONFLICT(id) DO UPDATE SET build = excluded.build, at = excluded.at",
+              [base_codec::json_str(id), base_codec::json_int(nb), base_codec::json_int64(na)],
+            )
+          })
+        })
+        None => None
+      }
+      let _ = st.device_builds.saw(dev_id, build_opt, now_s, persist=persist_cb)
+    }
+    _ => ()
+  }
+  match build_opt {
+    Some(build_num) if build_num >= station_api::COUNTED_FROM => {
+      let floor = moved_workspace_floor(
+        ctx.cloud,
+        v.workspace,
+        (now_w / 1000L).to_double(),
+        cache=Some(st.device_builds),
+      )
+      if floor > 0 && build_num < floor {
+        let ops_lang = station_ops::lang_of(Some(lang.code()))
+        let msg = station_ops::tr(ops_lang, "station.admin.updateApp")
+        let payload = base_codec::json_obj([
+          ("error", base_codec::json_str(msg)),
+          ("update", base_codec::json_bool(true)),
+        ])
+        let resp = station_http::HttpResponse::json(426, base_codec::json_stringify(payload))
+        resp.headers.push(http1::Header::new(station_api::BUILD_HEADER, ctx.station_version))
+        return Some(resp)
+      }
+    }
+    _ => ()
+  }
+  None
+}
+
+fn build_lock_builds_json(
+  ctx : DaemonCtx,
+  st : WholeRuntimeState,
+  ws : String,
+  now_d : Double,
+) -> Option[form::Json] {
+  let sdb_opt = match st.core.store.require_open() {
+    Ok(s) => Some(s)
+    Err(_) => None
+  }
+  st.device_builds.of_lock_devices(ctx.cloud, sdb_opt, ws, now_d)
+}
+
+/// Push current workspace lock entries to peer stations named by the lock (or workspace membership
+/// when not yet pinned) so cross-station lock state converges immediately.
+fn push_lock_to_peers(ctx : DaemonCtx, ws : String, now_d : Double) -> Unit {
+  let ws_opt = lock_http_joined_ws(ctx.cloud, ws)
+  let entries = ctx.cloud.lock_after(-1L, ws=ws_opt)
+  if entries.length() == 0 {
+    return ()
+  }
+  let j_entries : Array[base_codec::Json] = []
+  for i in 0..<entries.length() {
+    j_entries.push(station_rules_bridge::form_to_base(entries[i]))
+  }
+  let req = base_codec::json_obj([
+    ("method", base_codec::json_str("lock.put")),
+    ("entries", base_codec::json_arr(j_entries)),
+  ])
+  let allowed_peers : Option[Map[String, Bool]] = match ctx.cloud.locked(now_d, ws=ws_opt) {
+    Some(eff) => match eff.state {
+      Some(ls) if !ls.disabled => {
+        let m : Map[String, Bool] = Map::new()
+        let skeys = ls.stations.keys()
+        for i in 0..<skeys.length() {
+          m.set(skeys[i], true)
+        }
+        Some(m)
+      }
+      _ => None
+    }
+    None => None
+  }
+  match ctx.cloud.membership(ws, now_d) {
+    Some(m) => {
+      for pi in 0..<m.peers.length() {
+        let pid = station_common::json_str_field(m.peers[pi], "id").unwrap_or("")
+        let in_lock = match allowed_peers {
+          Some(ap) => ap.contains(pid)
+          None => true
+        }
+        if pid.length() > 0 && pid != ctx.station_key.id && in_lock {
+          let _ = ctx.ask_peer_rpc(pid, ws, req, fn(_r) -> Unit { () })
+        }
+      }
+    }
+    None => ()
+  }
+}

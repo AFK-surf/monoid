@@ -8,6 +8,7 @@ import "base_codec"
 import "host_shim"
 import "jscase"
 import "sql_db"
+import "station_common"
 import "station_conv"
 
 pub struct Store {
@@ -1249,7 +1250,7 @@ pub fn matches_chat_filter(
         let mut matched = false
         for i in 0..<member_models.length() {
           match member_models[i] {
-            Some(mm) => if str_contains(jscase::lower(mm), want) { matched = true; break }
+            Some(mm) => if station_common::str_contains(jscase::lower(mm), want) { matched = true; break }
             None => ()
           }
         }
@@ -1266,13 +1267,13 @@ pub fn matches_chat_filter(
         let want = jscase::lower(cb)
         let mut matched = false
         match thread_created_by {
-          Some(tc) => if tc.length() > 0 && str_contains(jscase::lower(tc), want) { matched = true }
+          Some(tc) => if tc.length() > 0 && station_common::str_contains(jscase::lower(tc), want) { matched = true }
           None => ()
         }
         if !matched {
           for i in 0..<member_creators.length() {
             match member_creators[i] {
-              Some(mc) => if mc.length() > 0 && str_contains(jscase::lower(mc), want) { matched = true; break }
+              Some(mc) => if mc.length() > 0 && station_common::str_contains(jscase::lower(mc), want) { matched = true; break }
               None => ()
             }
           }
@@ -1389,7 +1390,7 @@ pub fn Store::search_chat_threads(
     if !matches_chat_filter(thread.hidden_at, thread.home, thread.created_by, thread.project, m_sessions, m_archived, m_models, m_creators, filter) {
       continue
     }
-    if q_lower.length() > 0 && !str_contains(jscase::lower(hay_sb.to_string()), q_lower) {
+    if q_lower.length() > 0 && !station_common::str_contains(jscase::lower(hay_sb.to_string()), q_lower) {
       continue
     }
     total = total + 1
@@ -1513,7 +1514,56 @@ pub fn Store::live_profile_of(
   }
 }
 
+/// O(1) borrowed-profile witness tracker (`station/src/move/station.ts` `#usesMayEnd`, `#9025`):
+/// maintains one known live witness session key per borrowed profile, skipping `pending`-only updates
+/// and self-healing witnesses via O(1) `live_profile_of` PK seeks.
+pub struct BorrowedProfileTracker {
+  witness : Map[String, Option[String]]
+  witness_pids : Array[String]
+  dirty_keys : Array[String]
+}
+
+pub fn BorrowedProfileTracker::new() -> BorrowedProfileTracker {
+  BorrowedProfileTracker::{ witness: Map::new(), witness_pids: [], dirty_keys: [] }
+}
+
+pub fn BorrowedProfileTracker::note_change(
+  self : BorrowedProfileTracker,
+  change_type : String,
+  session_key : String,
+  is_pending_only : Bool,
+) -> Unit {
+  if change_type == "session" && is_pending_only {
+    return ()
+  }
+  if change_type == "session" || change_type == "sessionRemoved" || change_type == "moved" {
+    let mut exists = false
+    for i in 0..<self.dirty_keys.length() {
+      if self.dirty_keys[i] == session_key {
+        exists = true
+        break
+      }
+    }
+    if !exists {
+      self.dirty_keys.push(session_key)
+    }
+  }
+}
+
+pub fn BorrowedProfileTracker::witness_of(self : BorrowedProfileTracker, pid : String) -> Option[String] {
+  match self.witness.get(pid) {
+    Some(w) => w
+    None => None
+  }
+}
+
 // ── Pending Handed tokens for stop-before-turn-start (`#8915`) ──
+
+pub struct HandedToken {
+  pub thread : Int64
+  pub n : Int64
+  pub apart : Bool
+}
 
 pub let HAS_PENDING_MESSAGE_SQL : String =
 "SELECT 1 FROM deliveries d INDEXED BY deliveries_pending " +
@@ -1557,10 +1607,6 @@ pub fn Store::has_pending(self : Store, session : String) -> Result[Bool, sql_db
 }
 
 // ── Viewer Marks (`reads`, `hidden_chats`, `muted_chats`, `kept_chats`, `dismissed`, `pins`) ──
-
-fn store_ascii_lower(s : String) -> String {
-  ascii_lower(s)
-}
 
 /// Moves a viewer's read position forward (never back) and returns the current value (1:1 with `store.ts` `setRead`).
 pub fn Store::set_read(
@@ -1621,7 +1667,7 @@ pub fn Store::set_chat_muted(
   thread : Int64,
   muted : Bool,
 ) -> Result[Unit, sql_db::SqlError] {
-  let email = store_ascii_lower(viewer)
+  let email = station_common::ascii_lower(viewer)
   with_write_tx(self.db, "st_set_chat_muted", fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
     let sql = if muted {
       "INSERT OR IGNORE INTO muted_chats (viewer, thread) VALUES (?1, ?2)"

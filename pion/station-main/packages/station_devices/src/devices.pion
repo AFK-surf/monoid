@@ -620,12 +620,6 @@ pub fn classify_android_tv_stream(first_bytes : Bytes, has_adb_protocol : Bool) 
 
 // ── Capabilities, Admin Error Mapping & Lookup (`station/src/devices/module.ts`) ──
 
-fn push_unique_str(arr : Array[String], v : String) -> Unit {
-  if !array_contains_str(arr, v) {
-    arr.push(v)
-  }
-}
-
 /// Resolve a device by exact ID or case-insensitive name within a workspace (`module.ts` `named`).
 pub fn DeviceRegistry::find_by_name_or_id(
   self : DeviceRegistry,

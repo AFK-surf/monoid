@@ -206,24 +206,11 @@ pub fn AcpTurnGuard::on_prompt(self : AcpTurnGuard, now_ms : Int64) -> Option[In
   self.arm_stall(now_ms)
 }
 
-pub fn AcpTurnGuard::on_turn_started(self : AcpTurnGuard) -> Unit {
-  self.stop.busy = true
-  self.stalled = false
-  acp_clear_calls(self.open_calls)
-  self.background_count = 0
-}
-
 pub fn AcpTurnGuard::on_turn_ended(self : AcpTurnGuard) -> Unit {
   acp_clear_calls(self.open_calls)
   self.background_count = 0
   self.stop_stall()
   self.stop.on_turn_ended()
-}
-
-pub fn AcpTurnGuard::on_live_tool_start(self : AcpTurnGuard, id : String) -> Unit {
-  if id != "" && !arr_contains_str(self.open_calls, id) {
-    self.open_calls.push(id)
-  }
 }
 
 pub fn AcpTurnGuard::on_live_tool_end(self : AcpTurnGuard, id : String) -> Unit {

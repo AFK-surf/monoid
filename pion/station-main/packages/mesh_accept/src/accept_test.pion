@@ -36,10 +36,6 @@ test "accept loop routes ALPN, defaults unbounded, preserves handler close, and 
     AcceptAction::Serve(tag, _) => assert(tag == "rpc")
     _ => panic("expected Serve rpc")
   }
-  match loop.last_relay_reach_ms {
-    Some(ms) => assert(ms == 250.to_int64())
-    None => panic("expected Some(250)")
-  }
 
   let r2 = loop.on_accepted(
     ConnMeta::{

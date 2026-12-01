@@ -59,11 +59,6 @@ pub enum DoorAction {
   DispatchRequest(Int64, mesh_wire::Asked)
 }
 
-struct PendingReqStream {
-  reader : mesh_wire::LineStreamReader
-  mut head_dispatched : Bool
-}
-
 /// Pure state machine for one mesh door connection (control stream + N request streams).
 /// Aligns with `station/src/mesh/door.ts`:
 /// - Holds refused/ending connections open for `REFUSED_CLOSE_MS` so the refusal line flushes.
@@ -82,7 +77,7 @@ pub struct DoorConn {
   mut ended_emitted : Bool
   mut next_expiry_ms : Option[Int64]
   control : mesh_wire::LineStreamReader
-  mut streams : Map[Int64, PendingReqStream]
+  mut streams : Map[Int64, Bool]
 }
 
 pub fn DoorConn::new(
@@ -288,13 +283,7 @@ pub fn DoorConn::accept_request_stream(
         }
         None => ()
       }
-      self.streams.set(
-        stream_id,
-        PendingReqStream::{
-          reader: mesh_wire::LineStreamReader::new(max_line=self.max_head),
-          head_dispatched: false,
-        },
-      )
+      self.streams.set(stream_id, true)
     }
     _ => {
       actions.push(DoorAction::ResetStream(stream_id, 0))

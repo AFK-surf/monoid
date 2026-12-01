@@ -162,16 +162,8 @@ fn live_json_bool_f(obj : base_codec::Json, key : String) -> Option[Bool] {
   station_common::json_bool_field(obj, key)
 }
 
-fn live_concat_chunks(chunks : Array[Bytes], total : Int) -> Bytes {
-  if total == 0 || chunks.length() == 0 { return Bytes::new(0) }
-  if chunks.length() == 1 { return chunks[0] }
-  let out = Bytes::new(total)
-  let mut off = 0
-  for i in 0..<chunks.length() {
-    let c = chunks[i]
-    for j in 0..<c.length() { out[off] = c[j]; off = off + 1 }
-  }
-  out
+fn live_concat_chunks(chunks : Array[Bytes], _total : Int) -> Bytes {
+  station_common::bytes_concat_all(chunks)
 }
 
 fn live_build_stream_open_args(method_name : String, url : String, headers : Array[(String, String)], timeout_ms : Int64) -> String {

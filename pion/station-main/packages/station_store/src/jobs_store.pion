@@ -768,3 +768,13 @@ pub fn recover_orphaned_jobs(
     Ok(recovered)
   })
 }
+
+/// Remove a recorded process group from the `processes` table (`station/src/store/store.ts` `forgetProcess`).
+pub fn forget_process(db : sql_db::Db, pgid : Int) -> Result[Bool, sql_db::SqlError] {
+  with_write_tx(db, "st_forget_process", fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
+    match t.run("DELETE FROM processes WHERE pgid = ?1", [base_codec::json_int(pgid)]) {
+      Ok(n) => Ok(n > 0)
+      Err(e) => Err(e)
+    }
+  })
+}

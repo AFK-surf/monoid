@@ -17,10 +17,6 @@ fn ServerCallbacks::from_router(router : Router) -> ServerCallbacks {
   ServerCallbacks::new(fn(req : HttpRequest) -> HandlerAction { router.handle(req) })
 }
 
-fn HttpServer::is_listen_pending(self : HttpServer) -> Bool {
-  self.listen_pending
-}
-
 fn HttpServer::listen_unix(self : HttpServer, path : String) -> Unit {
   self.listen(ListenSource::UnixPath(path))
 }
