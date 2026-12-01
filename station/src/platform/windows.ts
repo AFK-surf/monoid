@@ -83,15 +83,25 @@ async function wingetCommandSoon(env: Env): Promise<string> {
   return key && env[key] ? join(env[key], "Microsoft", "WindowsApps", "winget.exe") : "winget.exe";
 }
 
+/// Suffixes to try when looking up `name` on PATH: none if `name` already ends in a PATHEXT extension
+/// (`powershell.exe`, `npm.cmd`), else each PATHEXT extension (`codex` -> `codex.cmd`, `python3.12` -> `python3.12.exe`).
+function commandSuffixes(name: string, env: Env): string[] {
+  const key = Object.keys(env).find((k) => k.toUpperCase() === "PATHEXT");
+  const pathext = (key === undefined ? undefined : env[key]) ?? ".COM;.EXE;.BAT;.CMD";
+  const exts = pathext.split(";").filter((e) => e !== "").map((e) => e.toLowerCase());
+  const lower = name.toLowerCase();
+  return exts.some((ext) => lower.endsWith(ext)) ? [""] : exts;
+}
+
 /// A command is a file with one of PATHEXT's extensions (no mode bit says it runs): `codex` is found as `codex.cmd`,
-/// `claude` as `claude.exe`.
+/// `claude` as `claude.exe`, and `powershell.exe` as itself.
 function findCommand(name: string, env: Env): Found | null {
   const key = Object.keys(env).find((k) => k.toUpperCase() === "PATH");
   const path = key === undefined ? undefined : env[key];
   if (path === undefined) return null;
-  const exts = (env.PATHEXT ?? ".COM;.EXE;.BAT;.CMD").split(";").filter((e) => e !== "").map((e) => e.toLowerCase());
+  const suffixes = commandSuffixes(name, env);
   for (const dir of path.split(delimiter)) {
-    for (const ext of exts) {
+    for (const ext of suffixes) {
       const onPath = join(dir === "" ? "." : dir, name + ext);
       if (isFile(onPath)) return { onPath, real: real(onPath) ?? onPath };
     }
@@ -104,9 +114,9 @@ async function findCommandSoon(name: string, env: Env): Promise<Found | null> {
   const key = Object.keys(env).find((k) => k.toUpperCase() === "PATH");
   const path = key === undefined ? undefined : env[key];
   if (path === undefined) return null;
-  const exts = (env.PATHEXT ?? ".COM;.EXE;.BAT;.CMD").split(";").filter((e) => e !== "").map((e) => e.toLowerCase());
+  const suffixes = commandSuffixes(name, env);
   for (const dir of path.split(delimiter)) {
-    for (const ext of exts) {
+    for (const ext of suffixes) {
       const onPath = join(dir === "" ? "." : dir, name + ext);
       if ((await stat(onPath).catch(() => null))?.isFile()) return { onPath, real: (await realpath(onPath).catch(() => null)) ?? onPath };
     }
