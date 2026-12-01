@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [cfbe5f476](https://github.com/AFK-surf/monoid/commit/cfbe5f4768be2e49ef649e8ec602b8ed599a7e4f) fix(mbui): offer Edit and Clear for a set Git comm | 3.04 | 4.17 | 17.74 | 40.27 | 62.94 | 35.36 | 72.16 | 122.01 | 123.19 |
 | [a9300af9e](https://github.com/AFK-surf/monoid/commit/a9300af9e169e6dd324b0fa27b0531e054653c43) fix(station): keep sessions on account when quota  | 3.04 | 4.16 | 17.72 | 40.23 | 62.88 | 35.36 | 72.16 | 122.01 | 137.84 |
 | [ea74391a3](https://github.com/AFK-surf/monoid/commit/ea74391a30ff0c24b03a021b5f029f6ed8e8100a) feat(station): add a standalone Pion vault actor ( | 3.04 | 4.16 | 17.72 | 40.23 | 62.88 | 35.36 | 72.16 | 122.01 | 137.84 |
 | [7ed594703](https://github.com/AFK-surf/monoid/commit/7ed594703c2de7ce8f82d847489e281b26459840) fix(core): show a leader's moved sub-chats on the  | 3.04 | 4.16 | 17.72 | 40.23 | 62.88 | 35.36 | 72.16 | 122.01 | 137.84 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [b2ed5c9e0](https://github.com/AFK-surf/monoid/commit/b2ed5c9e0ce07523e03fe97901ce91bc35db82bb) perf(ui,mbui): eliminate hot-path allocations in N | 3.04 | 4.16 | 17.7 | 40.18 | 62.88 | 35.31 | 72.09 | 121.95 | 140.78 |
 | [32eb58611](https://github.com/AFK-surf/monoid/commit/32eb586110b3846c993a7b4303f5b4b55c57c790) refactor(pion-station): move test-only helpers to  | 3.04 | 4.16 | 17.7 | 40.18 | 62.88 | 35.31 | 72.09 | 121.95 | 140.78 |
 | [f1b1b58e8](https://github.com/AFK-surf/monoid/commit/f1b1b58e8a1d8c03a2844519844c9c64fcaca16f) refactor(pion-station): remove confirmed dead code | 3.04 | 4.16 | 17.7 | 40.18 | 62.88 | 35.31 | 72.09 | 121.95 | 140.78 |
-| [f805e6ede](https://github.com/AFK-surf/monoid/commit/f805e6eded5e2ccdda98f11e20513dc743409539) feat(core,mbui): surface safe-mode unprotected sta | 3.04 | 4.16 | 17.7 | 40.18 | 62.88 | 35.31 | 72.09 | 121.95 | 140.78 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [cfbe5f476](https://github.com/AFK-surf/monoid/commit/cfbe5f4768be2e49ef649e8ec602b8ed599a7e4f) fix(mbui): offer Edit and Clear for a set Git comm | 0.61 | 0.8 | 3.11 | 4.13 | 7.69 | 2.3 | 6.46 | 59.51 |
 | [a9300af9e](https://github.com/AFK-surf/monoid/commit/a9300af9e169e6dd324b0fa27b0531e054653c43) fix(station): keep sessions on account when quota  | 0.61 | 0.8 | 3.11 | 4.13 | 7.69 | 2.3 | 6.46 | 58.84 |
 | [ea74391a3](https://github.com/AFK-surf/monoid/commit/ea74391a30ff0c24b03a021b5f029f6ed8e8100a) feat(station): add a standalone Pion vault actor ( | 0.61 | 0.8 | 3.11 | 4.13 | 7.69 | 2.3 | 6.46 | 58.89 |
 | [7ed594703](https://github.com/AFK-surf/monoid/commit/7ed594703c2de7ce8f82d847489e281b26459840) fix(core): show a leader's moved sub-chats on the  | 0.61 | 0.8 | 3.11 | 4.13 | 7.69 | 2.3 | 6.46 | 58.97 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [b2ed5c9e0](https://github.com/AFK-surf/monoid/commit/b2ed5c9e0ce07523e03fe97901ce91bc35db82bb) perf(ui,mbui): eliminate hot-path allocations in N | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.29 | 6.44 | 59.03 |
 | [32eb58611](https://github.com/AFK-surf/monoid/commit/32eb586110b3846c993a7b4303f5b4b55c57c790) refactor(pion-station): move test-only helpers to  | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.29 | 6.44 | 59.16 |
 | [f1b1b58e8](https://github.com/AFK-surf/monoid/commit/f1b1b58e8a1d8c03a2844519844c9c64fcaca16f) refactor(pion-station): remove confirmed dead code | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.29 | 6.44 | 58.92 |
-| [f805e6ede](https://github.com/AFK-surf/monoid/commit/f805e6eded5e2ccdda98f11e20513dc743409539) feat(core,mbui): surface safe-mode unprotected sta | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.29 | 6.44 | 59.31 |
