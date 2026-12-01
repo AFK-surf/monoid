@@ -13,6 +13,7 @@ import { catalog } from "../accounts/catalog.ts";
 import { installerLang, langOf, tr } from "../ops/i18n.ts";
 import { log } from "../ops/log.ts";
 import type { JobEnd } from "../store/job-ends.ts";
+import type { ProfileHoursReadRequest, ProfileHoursReadResult } from "../store/profile-hours.ts";
 import type { InWorkspace } from "../store/rows.ts";
 import { MinuteReader } from "../usage/minute-reader.ts";
 import { OutflowChatIndex } from "./chat-index-builder.ts";
@@ -214,7 +215,7 @@ const PAGES = new Set(["timeline", "machineSessions"]);
 const HISTORY = new Set(["timeline", "transcriptState"]);
 /// The reads the MoonBit reader answers itself (station/mb src/readops), on readers of their own (`moved`): with HISTORY
 /// and the checkpoint, every read there is.
-const MOVED = new Set(["job", "jobLog", "historyPendingCard", "statePendingCard", "deliveryCardState", "reviewPendingCard", "stateQuestion", "pendingDeliveries", "latestMessages", "chatHistoryMessages", "openedChatSaid", "widgetState", "transcriptFile", "memory", "machineSessions", "machineSession", "sessionsAtWork", "policyChecks", "recentConnectPeople", "usageTurns", "usageCalls", "outflowMessages", "archiveLook", "recentChatList", "searchChatList", "threadList", "sharedOf", "sharedChats", "chatMarks", "entries", "letters", "summary", "sessions", "session", "threads", "thread", "turnNotices", "saidNotices", "chats", "chatRows", "outflowChats", "openJobs", "resourceChats", "usage", "usageWorkload", "outflowUsage", "sessionPlace", "changed", "internalCardEditPage", "internalCardMessagePage", "internalMeshControl", "internalJobsEnds"]);
+const MOVED = new Set(["job", "jobLog", "historyPendingCard", "statePendingCard", "deliveryCardState", "reviewPendingCard", "stateQuestion", "pendingDeliveries", "latestMessages", "chatHistoryMessages", "openedChatSaid", "widgetState", "transcriptFile", "memory", "machineSessions", "machineSession", "sessionsAtWork", "policyChecks", "recentConnectPeople", "usageTurns", "usageCalls", "outflowMessages", "archiveLook", "recentChatList", "searchChatList", "threadList", "sharedOf", "sharedChats", "chatMarks", "entries", "letters", "summary", "sessions", "session", "threads", "thread", "turnNotices", "saidNotices", "chats", "chatRows", "outflowChats", "openJobs", "resourceChats", "usage", "usageWorkload", "outflowUsage", "sessionPlace", "changed", "internalCardEditPage", "internalCardMessagePage", "internalMeshControl", "internalJobsEnds", "internalProfileHours"]);
 /// The reads of this machine's own Claude Code and Codex sessions: the MoonBit reader is told where they are kept, from
 /// this process's environment (read/machine.ts `roots`).
 const MACHINE = new Set(["machineSessions", "machineSession"]);
@@ -775,6 +776,14 @@ export class Readers {
   async jobsEnds(ids: readonly string[], signal?: AbortSignal): Promise<Record<string, JobEnd>> {
     if (ids.length === 0) return {};
     return JSON.parse(await this.read("internalJobsEnds", { ids }, "zh", { background: true, signal })) as Record<string, JobEnd>;
+  }
+
+  /// Profile quota hours, 15m spend rollups, and generation speed quarters for `GET /profiles/pace`
+  /// (`store/profile-hours.ts` `readProfileHours`), read off the station's main thread so fragmented cold pages
+  /// never stall interactive traffic after a restart or periodic refresh.
+  async profileHours(req: ProfileHoursReadRequest, signal?: AbortSignal): Promise<ProfileHoursReadResult> {
+    if (req.quotaFromHour === undefined && req.spendFromHour === undefined && req.speedFromQuarter === undefined) return {};
+    return JSON.parse(await this.read("internalProfileHours", req, "zh", { signal })) as ProfileHoursReadResult;
   }
 
   /// Share the initial old-message scan between pages waiting for it.

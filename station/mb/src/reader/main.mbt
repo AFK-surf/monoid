@@ -118,7 +118,7 @@ fn say_answer(host : @host.Host, answer : Json) -> Unit {
 ///|
 /// The reads moved here from the TypeScript reader of before (read/pool.ts `MOVED`, test/reference-worker.ts).
 fn moved(op : String) -> Bool {
-  ["job", "jobLog", "historyPendingCard", "statePendingCard", "deliveryCardState", "reviewPendingCard", "stateQuestion", "pendingDeliveries", "latestMessages", "chatHistoryMessages", "openedChatSaid", "widgetState", "transcriptFile", "memory", "machineSessions", "machineSession", "sessionsAtWork", "policyChecks", "recentConnectPeople", "usageTurns", "usageCalls", "outflowMessages", "archiveLook", "recentChatList", "searchChatList", "threadList", "sharedOf", "sharedChats", "chatMarks", "entries", "letters", "summary", "sessions", "session", "threads", "thread", "turnNotices", "saidNotices", "chats", "chatRows", "outflowChats", "openJobs", "resourceChats", "usage", "usageWorkload", "outflowUsage", "timeline", "transcriptState", "sessionPlace", "changed", "tailRead", "internalCardEditPage", "internalCardMessagePage", "internalMeshControl", "internalJobsEnds"].contains(
+  ["job", "jobLog", "historyPendingCard", "statePendingCard", "deliveryCardState", "reviewPendingCard", "stateQuestion", "pendingDeliveries", "latestMessages", "chatHistoryMessages", "openedChatSaid", "widgetState", "transcriptFile", "memory", "machineSessions", "machineSession", "sessionsAtWork", "policyChecks", "recentConnectPeople", "usageTurns", "usageCalls", "outflowMessages", "archiveLook", "recentChatList", "searchChatList", "threadList", "sharedOf", "sharedChats", "chatMarks", "entries", "letters", "summary", "sessions", "session", "threads", "thread", "turnNotices", "saidNotices", "chats", "chatRows", "outflowChats", "openJobs", "resourceChats", "usage", "usageWorkload", "outflowUsage", "timeline", "transcriptState", "sessionPlace", "changed", "tailRead", "internalCardEditPage", "internalCardMessagePage", "internalMeshControl", "internalJobsEnds", "internalProfileHours"].contains(
     op,
   )
 }
@@ -207,6 +207,8 @@ fn Reader::answer_in(self : Reader, db : @sql.Db, op : String, ask : Json) -> Js
     "internalMeshControl" => @readops.mesh_control_read(db, args)
     // (the jobs' ends Jobs.collect and the remote tasks' expiry look up: read/pool.ts `jobsEnds`)
     "internalJobsEnds" => @readops.jobs_ends(db, args)
+    // (the profiles' pace hours GET /profiles/pace reads off the main thread: read/pool.ts `profileHours`)
+    "internalProfileHours" => @readops.profile_hours(db, args)
     // (what of a list a client does not hold as it is: the list read as its own op reads it, its args those given)
     "changed" =>
       match args.value("op") {
