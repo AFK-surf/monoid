@@ -380,11 +380,7 @@ pub fn chat_page(
     )
   }
   if table == "usage_files" {
-    let after_path = cursor_str(after_cursor)
-    return db.all(
-      "SELECT * FROM usage_files WHERE session = ?1 AND path > ?2 ORDER BY path LIMIT ?3",
-      [target_id, base_codec::json_str(after_path), base_codec::json_int(limit)],
-    )
+    return chat_page_usage_files(db, target_id, cursor_str(after_cursor), limit)
   }
   if table == "session_usage" {
     return db.all("SELECT * FROM session_usage WHERE session = ?1", [target_id])
