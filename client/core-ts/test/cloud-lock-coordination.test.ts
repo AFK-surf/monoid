@@ -1955,6 +1955,100 @@ test("Astra R8 P1 #1/#2 + P2 #3/#4 + Opus R8 #1/#2: Cloud CAS/409 keep cloudOnly
     reopened3h.inner.runner.shutdown();
   }
 
+  // --- 3i. Astra R21 P1: persisted `cloudOnly: true` H0 (reset elsewhere while offline) -> direct `lock.open()`
+  // MUST NOT promote stale H0 to confirmed; Cloud, station ACK, return value, `held`, `pinnedHeld`, and offline SQLite
+  // restart ALL converge to station-confirmed G1 ---
+  const r3i = await rig(() => ({}), undefined, [S1], [], undefined, [], ownerView);
+  const inner3i = r3i.core.inner;
+  const s3iSigner = await inner3i.runner.run(Signer.make(r3i.host));
+  const h0CloudOnly = wsGenesis("ws", s3iSigner, true, [{ key: S1, name: "studio" }], g.keys, ME, []);
+  const h0CloudOnlyHash = entryHash(h0CloudOnly);
+  // Persist a `cloudOnly: true` H0 (as if read only via Cloud fallback while stations were offline).
+  inner3i.data.put("lock", "ws", { head: { seq: 0, hash: h0CloudOnlyHash, genesis: h0CloudOnlyHash }, entries: [h0CloudOnly], cloudOnly: true });
+  await inner3i.runner.run(inner3i.data.writtenDurableForWorkspace("ws"));
+  inner3i.runner.shutdown();
+  // Meanwhile another owner reset Cloud and station S1 (both empty!).
+  r3i.cloud.chains.delete("ws");
+  let s1Chain3i: Entry[] = [];
+  let s1Acked3i: string | null = null;
+  let cloudOffline3i = false;
+  stationReplies(r3i.host, (req) => {
+    if (cloudOffline3i) return new Status(503, { error: "offline" });
+    if (req.url.endsWith("/.well-known/stillfail-grant-keys")) return g.keys;
+    return r3i.cloud.reply(req);
+  });
+  const reopened3i = await Core.create(r3i.host, { clock: r3i.host.time.clock, sample: 0, wire: () => new HostWire(r3i.host) });
+  reopened3i.inner.mesh = () => withoutMesh(ME);
+  const ui3i = reopened3i.connect();
+  let id3i = 800;
+  const ask3i = async (name: string, params: Record<string, unknown>) => {
+    const n = ++id3i;
+    const done = new Map<number, Record<string, unknown>>();
+    const take = () => {
+      for (const [, m] of r3i.host.takeEmitted()) {
+        const msg = m as Record<string, unknown>;
+        if ("ok" in msg || "error" in msg) done.set(msg.id as number, msg);
+      }
+    };
+    call(reopened3i, ui3i, n, name, params);
+    await r3i.host.time.passUntil(40_000, () => (take(), done.has(n)));
+    const a = done.get(n);
+    if (!a) throw new Error(`${name}: no answer`);
+    if ("error" in a) throw Object.assign(new Error((a.error as { message: string }).message), { code: (a.error as { code: string }).code });
+    return a.ok;
+  };
+  let newGen3i = "";
+  try {
+    reopened3i.inner.stations.requests.call = (addr, method, path, body) => {
+      if (addr.station === S1 && path.startsWith("/lock")) {
+        if (method === "GET") {
+          const h = s1Chain3i.length === 0 ? null : { seq: s1Chain3i.length - 1, hash: entryHash(s1Chain3i.at(-1)!), genesis: entryHash(s1Chain3i[0]!) };
+          return Effect.succeed({ head: h, entries: [...s1Chain3i], serves: ["told", "forks"] });
+        }
+        if (method === "POST" && body && typeof body === "object" && Array.isArray((body as { entries?: Entry[] }).entries)) {
+          s1Chain3i = [...(body as { entries: Entry[] }).entries];
+          s1Acked3i = entryHash(s1Chain3i[0]!);
+          return Effect.succeed({ taken: s1Chain3i.length, head: { seq: 0, hash: s1Acked3i, genesis: s1Acked3i } });
+        }
+      }
+      return Effect.fail(new CoreError("offline", "offline"));
+    };
+    assert.equal(held(reopened3i.inner, "ws")?.head?.genesis, h0CloudOnlyHash);
+    assert.equal(held(reopened3i.inner, "ws")?.cloudOnly, true, "reloaded H0 starts strictly cloudOnly");
+    await r3i.host.time.pass(2_000);
+    const opened3i = (await ask3i("lock.open", { workspace: "ws" })) as { head: Head; stations: { id: string; pinned: Head | null }[] };
+    newGen3i = opened3i.head.genesis;
+    assert.notEqual(newGen3i, h0CloudOnlyHash);
+    assert.equal(entryHash(r3i.cloud.chains.get("ws")![0]!), newGen3i, "Cloud points to G1");
+    assert.equal(s1Acked3i, newGen3i, "station S1 ACKed G1");
+    assert.equal(opened3i.stations.find((s) => s.id === S1)?.pinned?.genesis, newGen3i, "return stations[].pinned points to G1");
+    assert.equal(held(reopened3i.inner, "ws")?.head?.genesis, newGen3i, "Astra R21 P1: held supersedes cloudOnly H0 with confirmed G1");
+    assert.equal(held(reopened3i.inner, "ws")?.cloudOnly ?? false, false, "held G1 is station-confirmed");
+    assert.deepEqual(
+      (reopened3i.inner.data.record("lockServes", "ws") as { pinned?: unknown } | undefined)?.pinned,
+      { genesis: newGen3i, ids: [S1] },
+      "pinnedHeld points to G1",
+    );
+    await reopened3i.inner.runner.run(reopened3i.inner.data.writtenDurableForWorkspace("ws"));
+  } finally {
+    reopened3i.inner.runner.shutdown();
+  }
+  cloudOffline3i = true;
+  const reopened3iAfter = await Core.create(r3i.host, { clock: r3i.host.time.clock, sample: 0, wire: () => new HostWire(r3i.host) });
+  reopened3iAfter.inner.mesh = () => withoutMesh(ME);
+  try {
+    await r3i.host.time.pass(200);
+    assert.equal(held(reopened3iAfter.inner, "ws")?.head?.genesis, newGen3i, "confirmed G1 persists across offline SQLite restart");
+    assert.equal(held(reopened3iAfter.inner, "ws")?.cloudOnly ?? false, false);
+    assert.deepEqual(
+      (reopened3iAfter.inner.data.record("lockServes", "ws") as { pinned?: unknown } | undefined)?.pinned,
+      { genesis: newGen3i, ids: [S1] },
+      "G1 pinnedHeld persists across offline SQLite restart",
+    );
+  } finally {
+    reopened3iAfter.inner.runner.shutdown();
+  }
+
   // --- 3g. Astra R17 P1 #1 & #2: moved workspace stays fail-closed across missing body, 66+ admin roots, first-time `bringMoved` overlap, and SQLite offline restart (preserving BOTH Cloud and local confirmed root/permissions) ---
   const r3g = await rig(() => ({}), undefined, [S1], [], undefined, [], ownerView);
   const inner3g = r3g.core.inner;

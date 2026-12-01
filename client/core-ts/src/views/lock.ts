@@ -1541,9 +1541,12 @@ function hold(inner: Inner, ws: string, sub: string, said: Head | null, entries:
     if (cloudOnly && was?.head != null && was.cloudOnly !== true && !fold(was.entries).disabled) {
       if (said === null || said.genesis !== was.head.genesis) return;
     }
-    const now = chosen(was, said, entries, parted);
+    const now = chosen(was, said, entries, parted, cloudOnly);
     const head = now.head;
-    const nextCloudOnly = head !== null && cloudOnly && (was?.head == null || was.head.genesis !== head.genesis || was.cloudOnly === true);
+    // Only the exact genesis positively confirmed by a station (`!cloudOnly && said.genesis === head.genesis`) may
+    // clear `cloudOnly`; if `chosen()` retained a prior `was` root, its existing `cloudOnly` state is preserved verbatim.
+    const confirmedHere = head !== null && !cloudOnly && said !== null && said.genesis === head.genesis;
+    const nextCloudOnly = head !== null && (confirmedHere ? false : was?.head?.genesis === head.genesis ? was.cloudOnly === true : cloudOnly);
     const same =
       was !== null
       && (was.head?.hash ?? null) === (head?.hash ?? null)
@@ -1603,12 +1606,14 @@ function hold(inner: Inner, ws: string, sub: string, said: Head | null, entries:
 /// is off or none is, as read. Of the lock held and on: a chain that goes on from its head, taken as it is; else all of
 /// it kept with what is held (and kept aside), the chain gone by the rules' choice among them (src/lock-keep.ts), what
 /// is held staying where the rules find none (what was read does not hold by them).
-function chosen(was: Held | null, said: Head | null, entries: Entry[], parted: Entry[]): { head: Head | null; entries: Entry[]; aside: Entry[] } {
+function chosen(was: Held | null, said: Head | null, entries: Entry[], parted: Entry[], cloudOnly = false): { head: Head | null; entries: Entry[]; aside: Entry[] } {
   const aside = was?.aside ?? [];
   if (said !== null && was?.head != null && parted.length === 0 && said.seq < was.head.seq && onChain(was, said)) return { head: was.head, entries: was.entries, aside };
   if (said === null) return { head: null, entries: [], aside: [] };
-  if (was?.head != null && !fold(was.entries).disabled && said.genesis !== was.head.genesis) {
-    // Defense-in-depth: never replace an active non-disabled pinned workspace lock with a foreign genesis.
+  if (was?.head != null && (was.cloudOnly !== true || cloudOnly) && !fold(was.entries).disabled && said.genesis !== was.head.genesis) {
+    // Defense-in-depth: never replace an active non-disabled station-confirmed workspace lock (or replace any active
+    // lock with a Cloud-only read) using a foreign genesis. A station-confirmed new genesis (`!cloudOnly`) may
+    // supersede an unconfirmed `cloudOnly` fallback view.
     return { head: was.head, entries: was.entries, aside };
   }
   if (was?.head == null || said.genesis !== was.head.genesis || fold(was.entries).disabled) return { head: said, entries, aside: [] };
@@ -5464,8 +5469,13 @@ export class Lock {
         const targetIds = stations.map((s) => s.key);
         const pinned: Record<string, unknown> = {};
         if (targetIds.length === 0) {
-          // Zero-station lock: Cloud CAS succeeded, so store locally as Cloud-only so subsequent signed writes work
-          // immediately even when an excluded online station answers `head: null`.
+          // Zero-station lock: Cloud CAS succeeded, so clear any stale unconfirmed `cloudOnly` view of a prior root
+          // and store locally as Cloud-only so subsequent signed writes work immediately even when an excluded online
+          // station answers `head: null`.
+          const prior = held(inner, self.ws);
+          if (prior?.head != null && prior.cloudOnly === true && prior.head.genesis !== head.genesis) {
+            inner.data.put("lock", self.ws, { head: null, entries: [] });
+          }
           yield* self.#taken(head, [genesis], true);
         } else {
           const wasUncertainBefore = isUncertainOpen(inner, self.ws, head.genesis);
