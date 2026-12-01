@@ -159,8 +159,7 @@ pub fn TerminalSession::new(
 pub fn TerminalSession::shown(self : TerminalSession) -> TerminalShown {
   let mut typing_name : Option[String] = None
   let looking : Array[String] = []
-  let mut i = 0
-  while i < self.views.length() {
+  for i in 0..<self.views.length() {
     let v = self.views[i]
     match self.typing {
       Some(tid) => {
@@ -172,7 +171,6 @@ pub fn TerminalSession::shown(self : TerminalSession) -> TerminalShown {
       }
       None => looking.push(v.name)
     }
-    i = i + 1
   }
   TerminalShown::{
     id: self.id,
@@ -220,19 +218,16 @@ pub fn TerminalsRegistry::new_with_seed(
 }
 
 fn TerminalsRegistry::has_any_id(self : TerminalsRegistry, id : String) -> Bool {
-  let mut i = 0
-  while i < self.sessions.length() {
+  for i in 0..<self.sessions.length() {
     if self.sessions[i].id == id {
       return true
     }
-    i = i + 1
   }
   false
 }
 
 fn TerminalsRegistry::generate_id(self : TerminalsRegistry, now_ms : Int64, workspace : String, by : String) -> String {
-  let mut attempt = 0
-  while attempt < 64 {
+  for attempt in 0..<64 {
     let seq = self.id_seq
     self.id_seq = self.id_seq + 1.to_int64()
     let material = self.id_seed + ":" + now_ms.to_string() + ":" + seq.to_string() + ":" + workspace + ":" + by + ":" + attempt.to_string()
@@ -241,7 +236,6 @@ fn TerminalsRegistry::generate_id(self : TerminalsRegistry, now_ms : Int64, work
     if !self.has_any_id(id) {
       return id
     }
-    attempt = attempt + 1
   }
   "term-0000000000000000"
 }
@@ -259,12 +253,10 @@ pub fn TerminalsRegistry::list(self : TerminalsRegistry, workspace : String) -> 
 }
 
 pub fn TerminalsRegistry::get(self : TerminalsRegistry, id : String, workspace : String) -> Option[TerminalSession] {
-  let mut i = 0
-  while i < self.sessions.length() {
+  for i in 0..<self.sessions.length() {
     if self.sessions[i].id == id && self.sessions[i].workspace == workspace {
       return Some(self.sessions[i])
     }
-    i = i + 1
   }
   None
 }
@@ -289,12 +281,10 @@ pub fn TerminalsRegistry::open(
     return Err(TerminalRefused::{ status: 403, message: "a read-only member does not open a terminal" })
   }
   let mut active_count = 0
-  let mut i = 0
-  while i < self.sessions.length() {
+  for i in 0..<self.sessions.length() {
     if !self.sessions[i].over {
       active_count = active_count + 1
     }
-    i = i + 1
   }
   if active_count >= TERM_MOST {
     return Err(TerminalRefused::{

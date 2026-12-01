@@ -229,10 +229,7 @@ pub fn end_signin_asks_for_archived_session_tx(
     }
     if updated > 0 {
       ended_ids.push(id)
-      let tid_opt : Option[Int64] = match base_codec::json_get(next_body, "thread") {
-        Some(base_codec::Json::Num(d, _)) => Some(d.to_int64())
-        _ => None
-      }
+      let tid_opt : Option[Int64] = station_common::json_int64_field(next_body, "thread")
       let cts_opt = station_common::json_str_field(next_body, "cardTs")
       match (tid_opt, cts_opt) {
         (Some(tid), Some(cts)) if tid > 0L && cts.length() > 0 => {
@@ -820,10 +817,7 @@ fn settle_signin_ask_tx(
   let session = station_common::json_str_field(next_body, "session").unwrap_or("")
   let body_str = base_codec::json_stringify(next_body)
   let outcome_str = base_codec::json_stringify(signin_outcome_json(next_body))
-  let tid_opt : Option[Int64] = match base_codec::json_get(next_body, "thread") {
-    Some(base_codec::Json::Num(d, _)) => Some(d.to_int64())
-    _ => None
-  }
+  let tid_opt : Option[Int64] = station_common::json_int64_field(next_body, "thread")
   let cts_opt = station_common::json_str_field(next_body, "cardTs")
   let tx_res = st.db.tx(fn(txdb : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
     let _ = match txdb.run(
