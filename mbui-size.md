@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [531aa7199](https://github.com/AFK-surf/monoid/commit/531aa71996ec7a5bebf25bc58a4dc4d0f7d276d0) fix(station): stream local admin events and restor | 3.04 | 4.16 | 17.71 | 40.21 | 62.86 | 35.33 | 72.14 | 122.24 | 129.18 |
 | [02f7b9c25](https://github.com/AFK-surf/monoid/commit/02f7b9c25c5aa255dead5057cc28b83edb401dff) ci: replace actions/download-artifact in natives a | 3.04 | 4.16 | 17.71 | 40.21 | 62.86 | 35.33 | 72.14 | 122.24 | 129.18 |
 | [1855a4a3b](https://github.com/AFK-surf/monoid/commit/1855a4a3b1e507cd9a0910e3424413a83a49cf3b) perf(station): back off idle page-letter-gc period | 3.04 | 4.16 | 17.71 | 40.21 | 62.86 | 35.33 | 72.14 | 122.24 | 129.18 |
 | [40c737adc](https://github.com/AFK-surf/monoid/commit/40c737adce993f27e45bf216af22c8f7779ab01d) fix(ui,mbui): stop hidden or covered web views fro | 3.04 | 4.16 | 17.71 | 40.21 | 62.86 | 35.33 | 72.14 | 122.24 | 129.18 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [ec6e59b5c](https://github.com/AFK-surf/monoid/commit/ec6e59b5ce5439f1a455514e6a1f788e471b5477) fix(mbui,station): separate All stations from sele | 3.03 | 4.15 | 17.66 | 40.13 | 62.78 | 35.25 | 72.01 | 121.67 | 137.08 |
 | [cfda81427](https://github.com/AFK-surf/monoid/commit/cfda8142753072ca8ab59b76d1f78e8468c26866) refactor(pion/station): migrate --smoke-sql-db sel | 3.03 | 4.15 | 17.66 | 40.13 | 62.78 | 35.25 | 72.01 | 121.67 | 137.08 |
 | [7c09bcf7d](https://github.com/AFK-surf/monoid/commit/7c09bcf7dc73298aa1a14f1fc14f3bfa3cdd1421) fix(core): keep a station's newer word of a person | 3.03 | 4.15 | 17.66 | 40.12 | 62.76 | 35.24 | 71.99 | 122.01 | 133.06 |
-| [ad2d0833b](https://github.com/AFK-surf/monoid/commit/ad2d0833ba17df4486868bf7f60f0c8a2cfa1d02) fix(station): disable repack reachability bitmaps  | 3.03 | 4.15 | 17.66 | 40.12 | 62.76 | 35.24 | 71.99 | 122.01 | 133.06 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [531aa7199](https://github.com/AFK-surf/monoid/commit/531aa71996ec7a5bebf25bc58a4dc4d0f7d276d0) fix(station): stream local admin events and restor | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.3 | 6.46 | 59.11 |
 | [02f7b9c25](https://github.com/AFK-surf/monoid/commit/02f7b9c25c5aa255dead5057cc28b83edb401dff) ci: replace actions/download-artifact in natives a | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.3 | 6.46 | 59.31 |
 | [1855a4a3b](https://github.com/AFK-surf/monoid/commit/1855a4a3b1e507cd9a0910e3424413a83a49cf3b) perf(station): back off idle page-letter-gc period | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.3 | 6.46 | 59.05 |
 | [40c737adc](https://github.com/AFK-surf/monoid/commit/40c737adce993f27e45bf216af22c8f7779ab01d) fix(ui,mbui): stop hidden or covered web views fro | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.3 | 6.46 | 58.93 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [ec6e59b5c](https://github.com/AFK-surf/monoid/commit/ec6e59b5ce5439f1a455514e6a1f788e471b5477) fix(mbui,station): separate All stations from sele | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.29 | 6.44 | 59.26 |
 | [cfda81427](https://github.com/AFK-surf/monoid/commit/cfda8142753072ca8ab59b76d1f78e8468c26866) refactor(pion/station): migrate --smoke-sql-db sel | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.29 | 6.44 | 59.05 |
 | [7c09bcf7d](https://github.com/AFK-surf/monoid/commit/7c09bcf7dc73298aa1a14f1fc14f3bfa3cdd1421) fix(core): keep a station's newer word of a person | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.29 | 6.44 | 59.11 |
-| [ad2d0833b](https://github.com/AFK-surf/monoid/commit/ad2d0833ba17df4486868bf7f60f0c8a2cfa1d02) fix(station): disable repack reachability bitmaps  | 0.61 | 0.8 | 3.1 | 4.13 | 7.68 | 2.28 | 6.44 | 59.03 |
