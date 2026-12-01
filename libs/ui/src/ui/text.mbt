@@ -1872,6 +1872,9 @@ fn shape(
       let has_ambig = (flags & shape_flag_ambig) != 0
       let has_bidi = (flags & shape_flag_bidi) != 0
       let has_joining = (flags & shape_flag_joining) != 0
+      let space_prose = (style & @hostapi.style_mono) == 0 &&
+        @hostapi.face_of_style(style) != @hostapi.face_code &&
+        spaced_now() != @hostapi.words_spaced_none
       let out_cjk : Array[Bool] = []
       let mut all_cjk = false
       let mut seg_count = 1
@@ -1970,7 +1973,7 @@ fn shape(
             // Keep a following Latin letter as context for a full stop at a font
             // boundary. The cache key includes that context, but the segment ends at sb.
             let continues = is_c && sb < text.length() && text.unsafe_get(sb - 1).to_int() == 0x3002 &&
-              spaced_narrow(text.unsafe_get(sb).to_int()) && cjk_autospace_on.val
+              spaced_narrow(text.unsafe_get(sb).to_int()) && space_prose && cjk_autospace_on.val
             let sub = text.unsafe_substring(start=sa, end=if continues { sb + 1 } else { sb })
             let seg_size = if is_c { cjk_size } else { size }
             let seg_weight = if is_c { cjk_weight } else { weight }
@@ -2070,10 +2073,7 @@ fn shape(
       let shift = []
       let trail = []
       let lead = []
-      if m > 0 &&
-        (style & @hostapi.style_mono) == 0 &&
-        @hostapi.face_of_style(style) != @hostapi.face_code &&
-        spaced_now() != @hostapi.words_spaced_none {
+      if m > 0 && space_prose {
         let mode = spaced_now()
         let use_cjk_metrics = all_cjk || out_cjk.length() > 0
         words_spaced_in(

@@ -280,4 +280,9 @@ test "a full stop before a Latin link has its in-line native advance, including 
   assert_true(face_add(@hostapi.face_ui_cjk, "/fonts/cjk.ttf"))
   face_set_cjk(@hostapi.face_ui, @hostapi.face_ui_cjk, scale=1.0, weight_off=0)
   check()
+  let ov : @view.CjkOverride = { face: @hostapi.face_ui_cjk, scale: 1.0, weight_off: 0 }
+  assert_eq(shape("通过。PR", 10.0, 400, style=@hostapi.style_mono, cjk_override=Some(ov)).adv[2], 5.0)
+  t.words_spaced_here(none=true)
+  assert_eq(rich_prep(r, one=false).adv[2], 5.0)
+  assert_eq(shape("通过。PR", 10.0, 400).adv[2], 5.0)
 }
