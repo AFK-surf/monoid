@@ -5,12 +5,36 @@ pub enum Route {
   Health
   Events
   Status
+  Handle((Request) -> Handler)
 }
 
-pub struct Routes { paths : Map[String, Route] }
+pub struct Request {
+  pub raw_path : String
+  pub path : String
+  pub query : String
+  pub params : Map[String, String]
+  pub head : http1::Request
+}
+
+fn request(head : http1::Request) -> Request {
+  let raw = head.path
+  let q = raw.index_of("?")
+  let path = if q < 0 { raw } else { raw.slice(0,q) }
+  let query = if q < 0 { "" } else { raw.slice(q+1,raw.length()) }
+  Request::{ raw_path: raw, path: path, query: query, params: http::query_params(query), head: head }
+}
+
+pub struct Routes { paths : Map[String, Map[String,Route]] }
 
 pub fn Routes::new() -> Routes { Routes::{ paths: Map::new() } }
-pub fn Routes::get(self : Routes, path : String, route : Route) -> Unit { self.paths.set(path, route) }
+
+pub fn Routes::add(self : Routes, method : String, path : String, route : Route) -> Unit {
+  let methods = self.paths.get(path).unwrap_or(Map::new())
+  methods.set(method, route)
+  self.paths.set(path, methods)
+}
+
+pub fn Routes::get(self : Routes, path : String, route : Route) -> Unit { self.add("GET",path,route) }
 
 fn local_authority(host : String, port : Int) -> Bool {
   let mut split_at = host.length() - 1

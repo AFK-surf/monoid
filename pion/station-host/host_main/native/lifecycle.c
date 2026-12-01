@@ -1,6 +1,7 @@
 // Linux descriptors handed to the same readiness poller as TCP streams.
 #define _GNU_SOURCE
 #include <fcntl.h>
+#include <errno.h>
 #include <signal.h>
 #include <stddef.h>
 #include <string.h>
@@ -24,7 +25,7 @@ int host_signal_fd(void) {
 
 int host_run_lock(const char *path) {
   int fd = open(path, O_DIRECTORY | O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
-  if (fd >= 0 && flock(fd, LOCK_EX | LOCK_NB) < 0) { close(fd); return -1; }
+  if (fd >= 0 && flock(fd, LOCK_EX | LOCK_NB) < 0) { int busy = errno == EWOULDBLOCK; close(fd); return busy ? -2 : -1; }
   return fd;
 }
 
@@ -71,4 +72,38 @@ int64_t host_rss_bytes(void) {
   int ok = fscanf(f, "%*d %ld", &pages);
   fclose(f);
   return ok == 1 ? (int64_t)pages * sysconf(_SC_PAGESIZE) : -1;
+}
+
+#include <sys/inotify.h>
+#include <sys/syscall.h>
+
+// Register before inspecting hub.json or heap.answer so a rename cannot be lost.
+int host_watch_dir(const char *path) {
+  int fd = inotify_init1(IN_CLOEXEC | IN_NONBLOCK);
+  if (fd < 0) return -1;
+  if (inotify_add_watch(fd, path, IN_MOVED_TO | IN_CLOSE_WRITE | IN_DELETE) < 0) {
+    close(fd);
+    return -1;
+  }
+  return fd;
+}
+void host_clear_watch(int fd) {
+  char events[4096];
+  while (read(fd, events, sizeof events) > 0) {}
+}
+int host_owner_fd(int pid) { return syscall(SYS_pidfd_open, pid, 0); }
+
+int host_local_mode(void) { return (int)umask(0077); }
+
+// N1 used this path for an array of local admin events. Node writes a JSON
+// object containing viewer-scoped mesh history there. Keep it for Node.
+int host_move_admin_history(const char *old, const char *dest) {
+  if (access(dest, F_OK) == 0) return 0;
+  int fd = open(old, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
+  if (fd < 0) return errno == ENOENT ? 0 : -1;
+  char first;
+  ssize_t n = read(fd, &first, 1);
+  close(fd);
+  if (n < 0) return -1;
+  return n == 1 && first == '[' ? rename(old, dest) : 0;
 }

@@ -1,0 +1,117 @@
+import "json"
+import "net"
+import "host_runtime"
+
+fn cli(w : World, args : Array[String], data : String) -> Int {
+  let names : Array[String] = []
+  let mut i = 2
+  while i < args.length() {
+    let a = args[i]
+    if a == "--app" || a == "--data" || a == "--data-dir" { i = i + 2; continue }
+    if a != "--json" { names.push(a) }
+    i = i + 1
+  }
+  if args[1] == "update" && opt(args,"--app").is_none() { return 2 }
+  if args[1] == "channel" && names.length() > 1 { return 2 }
+  let dir = data + "/run"
+  let result = match args[1] {
+    "id" => match seed(w,data + "/mesh") {
+      Ok(k) => match public_id(k) {
+        Ok(id) => Ok(if args.contains("--json") { json::stringify(obj([json::field("id",json::JsonValue::JStr(id))])) } else { id })
+        Err(e) => Err(e)
+      }
+      Err(e) => Err(e)
+    }
+    "channel" => channel(w,args,names,data)
+    "heap" => file_request(w,dir,"heap.request","heap.answer",getpid().to_string(),120000)
+    "status" => local_status(w,dir)
+    "update" => Err(if fs_exists(w,data + "/mesh/cloud.json") { "updates require the release launcher" } else { "this station is in no workspace" })
+    _ => Err("unknown station command: " + args[1])
+  }
+  match result { Ok(s) => { io_println(w,s); 0 }; Err(e) => error(w,"Error: " + e) }
+}
+
+fn channel_name(s : String) -> Bool { s == "beta" || s == "stable" }
+
+fn config_path(w : World,data : String) -> String { env_get(w,"STILLFAIL_CONFIG").unwrap_or(data + "/config.json") }
+
+fn set_channel(w : World, data : String, value : String) -> Result[String,String] {
+  if !channel_name(value) { return Err("unknown update channel " + value) }
+  let path = config_path(w,data)
+  let cfg = state_file(w,path)?
+  fs_write_atomic_bytes(path,json::stringify(replace_field(cfg,"updateChannel",json::JsonValue::JStr(value))).to_bytes())?
+  Ok(value)
+}
+
+fn channel(w : World,args : Array[String],names : Array[String],data : String) -> Result[String,String] {
+  if names.length() > 0 {
+    let value = names[0]
+    if !channel_name(value) { return Err("unknown update channel " + value) }
+    let dir = data + "/run"
+    if !fs_mkdir_p(w,dir) { return Err("cannot create run directory") }
+    let lock = try_acquire(w,dir,true)
+    if lock == -2 { return file_request(w,dir,"channel-ask","channel-answer",value,10000) }
+    if lock < 0 { return Err("cannot lock station configuration") }
+    let result = set_channel(w,data,value)
+    tcp_close(w,lock)
+    return result
+  }
+  let cfg = state_file(w,config_path(w,data))?
+  let value = string_field(cfg,"updateChannel")
+  if channel_name(value) { return Ok(value) }
+  let release = fs_read(w,opt(args,"--app").unwrap_or(".") + "/CHANNEL").unwrap_or("").trim()
+  Ok(if channel_name(release) { release } else { "stable" })
+}
+
+fn file_request(w : World,dir : String,req : String,answer : String,value : String,timeout : Int) -> Result[String,String] {
+  if owner(w,dir + "/hub.json") == 0 { return Err("station is not running") }
+  let watch = host_watch_dir(dir.as_cstr())
+  if watch < 0 { return Err("cannot watch station run directory") }
+  let r : Result[host_runtime::Reactor[Int],String] = host_runtime::Reactor::open(w,host_runtime::CancelToken::new())
+  let result = match r {
+    Err(e) => Err(e)
+    Ok(poll) => {
+      let result = if poll.add(w,watch,0,net::EV_READ) { ask_file(w,poll,watch,dir,req,answer,value,timeout) } else { Err("cannot watch reply") }
+      poll.close(w)
+      result
+    }
+  }
+  tcp_close(w,watch)
+  result
+}
+
+fn ask_file(w : World,poll : host_runtime::Reactor[Int],watch : Int,dir : String,req : String,answer : String,value : String,timeout : Int) -> Result[String,String] {
+  let path = dir + "/" + answer
+  let _ = fs_remove(w,path)
+  fs_write_atomic_bytes(dir + "/" + req,value.to_bytes())?
+  let end = clock_monotonic_us() + timeout.to_int64()*1000L
+  while true {
+    match fs_read(w,path) {
+      Ok(text) => {
+        if req == "channel-ask" { return if text.starts_with("ok") { Ok(value) } else { Err(text) } }
+        let record = json::parse(text)?
+        let p = string_field(record,"path")
+        if p == "" { return Err(string_field(record,"error")) }
+        return Ok(p)
+      }
+      Err(_) => ()
+    }
+    let left = end - clock_monotonic_us()
+    if left <= 0L { return Err("station did not answer " + req) }
+    let _ = poll.wait(w,((left + 999L)/1000L).to_int())?
+    host_clear_watch(watch)
+  }
+  Err("station request ended")
+}
+
+fn answer_requests(w : World,data : String,dir : String) -> Unit {
+  heap_request(w,dir)
+  let path = dir + "/channel-ask"
+  let claim = path + "." + getpid().to_string()
+  if fs_rename(w,path,claim) {
+    let result = match fs_read(w,claim) { Ok(v) => set_channel(w,data,v.trim()); Err(e) => Err(e) }
+    let _ = fs_remove(w,claim)
+    let msg = match result { Ok(v) => "ok " + v; Err(e) => "error " + e }
+    let _ = fs_write_atomic_bytes(dir + "/channel-answer",msg.to_bytes())
+  }
+}

@@ -45,6 +45,24 @@ fn duplex(w : World) -> Unit {
   })
 }
 
+fn queued_writes(w : World) -> Unit {
+  let (a,left) = pair()
+  let (right,b) = pair()
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let l = host_runtime::Stream::new(left)
+      let r = host_runtime::Stream::new(right)
+      debug_assert(l.enqueue("L") && r.enqueue("R"),"initial queues")
+      debug_assert(host_runtime::io_copy_duplex(w,host_runtime::CancelToken::new(),l,r,0).is_ok(),"unlimited copy")
+      tcp_close(w,left)
+      tcp_close(w,right)
+    })
+    debug_assert(tcp_read(w,a,1) == "L" && tcp_read(w,b,1) == "R","writable before first read")
+    tcp_close(w,a)
+    tcp_close(w,b)
+  })
+}
+
 fn cancel_actor(w : World) -> Unit {
   let token = host_runtime::CancelToken::new()
   let ready : Channel[Bool] = Channel::new(1)
@@ -87,4 +105,4 @@ fn children(w : World) -> Unit {
   tcp_close(w,reader)
 }
 
-pub fn main(w : World) -> Int { duplex(w); cancel_actor(w); children(w); http_contract(w,false); http_contract(w,true); no_authority(w); 0 }
+pub fn main(w : World) -> Int { duplex(w); queued_writes(w); cancel_actor(w); children(w); http_contract(w,false); http_contract(w,true); no_authority(w); body_contract(w); 0 }

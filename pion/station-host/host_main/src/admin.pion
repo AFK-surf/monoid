@@ -28,7 +28,7 @@ fn Admin::call(self : Admin, path : String, body : Option[json::JsonValue]) -> R
   if ptr_is_null(p) { return Err("admin request failed") }
   let raw = bytes_from_ptr(p,n).to_string()
   ptr_free(p)
-  json::parse(raw)
+  if n == 0 { Ok(json::JsonValue::JNull) } else { json::parse(raw) }
 }
 
 fn segment(value : String) -> Result[String, String] {
@@ -151,7 +151,8 @@ fn admin(w : World, argv : Array[String]) -> Int {
   let key = flags.get("--key").unwrap_or(env_get(w,"STILLFAIL_ADMIN_KEY").unwrap_or(env_get(w,"STILLFAIL_SECRET").unwrap_or("")))
   if key == "" { return error(w,"missing Admin API key") }
   if key.contains("\r") || key.contains("\n") { return error(w,"invalid Admin API key") }
-  let origin = flags.get("--origin").unwrap_or(env_get(w,"STILLFAIL_ADMIN_ORIGIN").unwrap_or(env_get(w,"STILLFAIL_ORIGIN").unwrap_or("https://app.still.fail")))
+  let mut origin = flags.get("--origin").unwrap_or(env_get(w,"STILLFAIL_ADMIN_ORIGIN").unwrap_or(env_get(w,"STILLFAIL_ORIGIN").unwrap_or("https://app.still.fail")))
+  while origin.ends_with("/") { origin = origin.slice(0, origin.length()-1) }
   let cli = Admin::{ origin: origin, bearer: "Authorization: Bearer " + key, flags: flags, args: args, now: clock_now_ms(w) / 1000L }
   match cli.commands() {
     Ok(out) => { io_println(w,out.replace(key,"[redacted]")); 0 }

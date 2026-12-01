@@ -4,6 +4,7 @@ on:
   push:
     paths:
       - "pion/station-main/**"
+      - "pion/station-host/**"
       - "pion/station-test-harness/**"
       - "pion/tools/codecgen/**"
       - "pion/station/TOOLCHAIN"
@@ -44,6 +45,7 @@ on:
       - "station/test/w10-0-station-pion-guards.test.ts"
       - "station/test/mb-harness.ts"
       - "station/test/mb-admin-cli.test.ts"
+      - "station/test/mb-station-e2e.test.ts"
       - "station/test/mb-fault-lock-and-mesh.test.ts"
       - "station/test/mb-fault-net-and-backpressure.test.ts"
       - "station/side/login-peer-e2e.ts"
@@ -68,6 +70,62 @@ permissions:
   actions: read
 
 jobs:
+  station-host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Record job start time
+        run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/setup
+      - name: Install host development headers
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libcurl4-openssl-dev libsqlite3-dev libssl-dev
+      - name: Restore pinned host compiler
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pion-station-toolchain
+          key: pion-station-host-toolchain-${{ runner.os }}-${{ hashFiles('pion/station-host/pion.lock') }}
+      - name: Check, test and build the Linux host
+        env:
+          PION_TOKEN: ${{ secrets.PION_TOKEN }}
+        run: |
+          export PION_TOOLCHAIN_FILE="$RUNNER_TEMP/host-toolchain"
+          python3 -c 'import tomllib; print(next(p["rev"] for p in tomllib.load(open("pion/station-host/pion.lock","rb"))["package"] if p["name"] == "net"))' > "$PION_TOOLCHAIN_FILE"
+          compiler=$(sh pion/station/scripts/ensure-pionc.sh --print-path)
+          if [ -n "$PION_TOKEN" ]; then
+            export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
+            GIT_CONFIG_VALUE_0="Authorization: Basic $(printf 'x-access-token:%s' "$PION_TOKEN" | base64 -w0)"
+            export GIT_CONFIG_VALUE_0
+          fi
+          export PATH="$(dirname "$compiler"):$PATH"
+          pionc fmt --check pion/station-host
+          pionc check --json pion/station-host
+          pionc test --json pion/station-host
+          pionc run pion/station-host/tests/streams
+          binary="$RUNNER_TEMP/stillfail-station-host-linux-x64"
+          pionc build pion/station-host/host_main -o "$binary"
+          node pion/station-host/tests/events.mjs "$binary"
+          timeout 20 node pion/station-host/tests/lifecycle.mjs "$binary"
+          echo "STILLFAIL_MB_STATION_BIN=$binary" >> "$GITHUB_ENV"
+      - name: Test the host CLI and lifecycle on the compiled ELF
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          pnpm --dir station install --frozen-lockfile --prefer-offline
+          set -o pipefail
+          # Enroll needs mesh. The combined lifecycle case also calls session MCP tools.
+          node scripts/native.ts run reader reader-harness -- node --test --test-reporter=tap \
+            --test-skip-pattern='^(enroll and --join|run: ready, serving)' \
+            station/test/mb-admin-cli.test.ts station/test/mb-station-e2e.test.ts | tee "$RUNNER_TEMP/host.tap"
+          grep -Fx '# pass 13' "$RUNNER_TEMP/host.tap"
+      - name: Warn if job exceeded 60s budget
+        if: always()
+        run: |
+          elapsed=$(( $(date +%s) - JOB_START_EPOCH ))
+          if [ "$elapsed" -gt 60 ]; then echo "::warning title=CI duration > 60s::station-host took ${elapsed}s"; fi
+
   pion-main-unit:
     runs-on: ubuntu-24.04
     timeout-minutes: 3

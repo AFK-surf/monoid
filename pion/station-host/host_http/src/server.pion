@@ -7,7 +7,9 @@ pub enum Door { Admin; Agents; LocalStatus }
 enum Source { Listen; Client(Int); Inbox }
 
 struct Client {
-  buf : StringBuilder
+  mut buf : StringBuilder
+  mut body : Option[Body]
+  mut stream_close : Option[() -> Unit]
   out : host_runtime::Stream
   mut cursor : Int64
   deadline : Int64
@@ -20,14 +22,19 @@ struct Client {
 
 fn reply(c : Client, status : String, body : String) -> Unit {
   c.answered = true
-  c.response = "HTTP/1.1 " + status + "\r\nConnection: close\r\nContent-Length: " + body.length().to_string() + "\r\n\r\n" + body
+  c.response = "HTTP/1.1 " + status + (if status.length() == 3 { " " } else { "" }) + "\r\nConnection: close\r\nContent-Length: " + body.length().to_string() + "\r\n\r\n" + body
 }
 
 fn answer(c : Client, req : http1::Request, port : Int, routes : Routes, h : History, status : () -> String) -> Unit {
   if port > 0 && !allowed(req, port) { reply(c, "403 Forbidden", "local requests only\n"); return }
-  if req.method != "GET" { reply(c, "405 Method Not Allowed", "GET required\n"); return }
-  match routes.paths.get(req.path) {
-    None => reply(c, "404 Not Found", "unknown path\n")
+  let target = request(req)
+  let methods = match routes.paths.get(target.path) {
+    Some(m) => m
+    None => { reply(c,"404 Not Found","unknown path\n"); return }
+  }
+  match methods.get(req.method) {
+    None => reply(c,"405 Method Not Allowed","")
+    Some(Handle(f)) => begin_body(c,req,f(target))
     Some(Health) => reply(c, "200 OK", "ok\n")
     Some(Status) => reply(c, "200 OK", status())
     Some(Events) => {
@@ -49,7 +56,8 @@ struct Server {
 
 fn Server::drop_client(self : Server, w : World, fd : Int) -> Unit {
   self.reactor.remove(w, fd)
-  let _ = self.clients.remove(fd)
+  match self.clients.get(fd) { Some(c) => match c.stream_close { Some(f) => f(); None => () }; None => () }
+  self.clients.remove(fd)
   tcp_close(w, fd)
 }
 
@@ -72,23 +80,33 @@ fn Server::update(self : Server, w : World, fd : Int, c : Client) -> Unit {
     }
   }
   if !c.out.drain(w) || (c.answered && !c.streaming && !has_suffix && c.out.pending() == 0) ||
-  !self.reactor.interest(w, fd, !c.answered || (c.streaming && !c.read_eof), has_suffix || c.out.pending() > 0 || (c.streaming && c.cursor != self.history.last)) { self.drop_client(w, fd) }
+  !self.reactor.interest(w, fd, (!c.answered && !has_suffix && c.out.pending() == 0) || (c.streaming && !c.read_eof), has_suffix || c.out.pending() > 0 || (c.streaming && c.cursor != self.history.last)) { self.drop_client(w, fd) }
 }
 
 fn Server::client_ready(self : Server, w : World, fd : Int, mask : Int, status : () -> String) -> Unit {
   let c = match self.clients.get(fd) { Some(c) => c; None => return }
   if (mask & net::EV_ERR) != 0 { self.drop_client(w, fd); return }
   if (mask & net::EV_READ) != 0 && !c.read_eof {
-    let n = tcp_read_nb(w, fd, c.buf, 4096)
+    let buf = StringBuilder()
+    let n = tcp_read_nb(w, fd, buf, 4096)
     if n == 0 { c.read_eof = true }
     if (n == 0 && !c.answered) || (n < 0 && n != net::IO_AGAIN) || (c.answered && n > 0) { self.drop_client(w, fd); return }
     if n > 0 {
-      let raw = c.buf.to_string()
-      if raw.length() > 16384 { reply(c, "431 Request Header Fields Too Large", "") } else {
+      if c.body.is_some() {
+        if !consume(c,buf.to_string().to_bytes()) { self.drop_client(w,fd); return }
+      } else {
+        c.buf.write_string(buf.to_string())
+        let raw = c.buf.to_string()
         match http1::parse_request(raw.to_bytes()) {
-          Ok(Complete(req, _)) => answer(c, req, self.port, self.routes, self.history, status)
-          Ok(Partial) => ()
-          Err(_) => reply(c, "400 Bad Request", "")
+          Ok(Complete(req, used)) => {
+            if used > 16384 { reply(c,"431 Request Header Fields Too Large","") } else {
+              c.buf = StringBuilder()
+              answer(c,req,self.port,self.routes,self.history,status)
+              if !consume(c,raw.slice(used,raw.length()).to_bytes()) { self.drop_client(w,fd); return }
+            }
+          }
+          Ok(Partial) => if raw.length() >= 16384 { reply(c,"431 Request Header Fields Too Large","") }
+          Err(_) => reply(c,"400 Bad Request","")
         }
       }
     }
@@ -103,7 +121,7 @@ fn Server::accept(self : Server, w : World, listener : Int) -> Unit {
     tcp_close(w, fd)
     return
   }
-  self.clients.set(fd, Client::{buf: StringBuilder(), out: host_runtime::Stream::new(fd), cursor: 0L, deadline: clock_monotonic_us() + 15000000L, answered: false, streaming: false, response: "", offset: 0, read_eof: false})
+  self.clients.set(fd, Client::{body: None, stream_close: None, buf: StringBuilder(), out: host_runtime::Stream::new(fd), cursor: 0L, deadline: clock_monotonic_us() + 15000000L, answered: false, streaming: false, response: "", offset: 0, read_eof: false})
 }
 
 fn Server::run(self : Server, w : World, listener : Int, inbox : host_runtime::Mailbox[Publication], status : () -> String, ready : Channel[Bool]) -> Result[Unit, String] {
@@ -113,7 +131,7 @@ fn Server::run(self : Server, w : World, listener : Int, inbox : host_runtime::M
     let mut timeout = -1
     for fd in self.clients.keys() {
       let c = self.clients[fd]
-      if !c.streaming {
+      if !c.streaming && c.stream_close.is_none() {
         let left = ((c.deadline - clock_monotonic_us()) / 1000L).to_int()
         if left <= 0 { self.drop_client(w, fd) } else if timeout < 0 || left < timeout { timeout = left }
       }
@@ -146,6 +164,10 @@ fn Server::run(self : Server, w : World, listener : Int, inbox : host_runtime::M
 }
 
 pub fn serve(w : World, carry : Option[String], token : host_runtime::CancelToken, listener : Int, door : Door, inbox : host_runtime::Mailbox[Publication], status : () -> String, ready : Channel[Bool]) -> Result[Unit, String] {
+  serve_routes(w,carry,token,listener,door,inbox,status,ready,Routes::new())
+}
+
+pub fn serve_routes(w : World, carry : Option[String], token : host_runtime::CancelToken, listener : Int, door : Door, inbox : host_runtime::Mailbox[Publication], status : () -> String, ready : Channel[Bool], routes : Routes) -> Result[Unit, String] {
   let history = match carry {
     Some(path) => if fs_exists(w,path) {
       let loaded = match fs_read(w,path) { Ok(text) => from_snapshot(text); Err(_) => Err("cannot read event snapshot") }
@@ -153,7 +175,6 @@ pub fn serve(w : World, carry : Option[String], token : host_runtime::CancelToke
     } else { History::new() }
     None => History::new()
   }
-  let routes = Routes::new()
   routes.get("/health", Health)
   routes.get("/healthz", Health)
   match door {
