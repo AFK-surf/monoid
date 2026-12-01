@@ -120,7 +120,10 @@ async function setUp(o: { root?: "me" | "alice" | "lost"; mine?: "owner" | "memb
     // (`reset`: every station of ws reset on its machine, `stillfail lock reset`: none kept, a genesis brought pinned, as
     // station/src/mesh/serve.ts `lockRoute` pins one its owner's device brings where none is)
     if (x === st && st.reset && path.startsWith("/lock") && !path.startsWith("/lock/person")) {
-      if (method === "GET" && (path === "/lock" || path.startsWith("/lock?"))) return Effect.succeed({ head: null, entries: [], ...serves });
+      if (method === "GET" && (path === "/lock" || path.startsWith("/lock?"))) {
+        const cur = st.opened.at(-1);
+        return Effect.succeed(cur ? { head: headOf(cur), entries: cur, ...serves } : { head: null, entries: [], ...serves });
+      }
       if (method === "GET" && path === "/lock/logs") return Effect.succeed({ chains: [] });
       if (method === "GET" && path === "/lock/bodies") return Effect.succeed({ bodies: [], lacking: [] });
       if (method === "GET" && path === "/lock/devices") return Effect.succeed({ devices: [] });

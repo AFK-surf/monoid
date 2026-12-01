@@ -2313,24 +2313,26 @@ export class PersonalLock {
           }
           if (cloudEntries === null || cloudEntries.length === 0) return yield* Effect.fail(err);
           if (checkChain(cloudEntries, sub) === null) return yield* Effect.fail(err);
-          if (pinned.length > 0 && rootOf(cloudEntries) !== rootOf(pinned)) {
+          // Re-read the live local pin AFTER all async Cloud awaits so a delayed response can never roll back a newer pin.
+          const latestPinned = this.#pinned.get(sub) ?? [];
+          if (latestPinned.length > 0 && rootOf(cloudEntries) !== rootOf(latestPinned)) {
             return { foreignRoot: new CoreError("personal_replaced", t("core-misc.personal.replaced"), 409) };
           }
           if (allPresent(cloudEntries)) {
-            if (cloudEntries.length > pinned.length && pinned.every((e, i) => entryHash(e) === entryHash(cloudEntries[i]!))) {
+            if (cloudEntries.length > latestPinned.length && latestPinned.every((e, i) => entryHash(e) === entryHash(cloudEntries[i]!))) {
               yield* this.#pin(sub, cloudEntries);
             }
             return "ok" as const;
           }
-          if (pinned.length > 0) {
-            const grows = cloudEntries.length > pinned.length && pinned.every((e, i) => entryHash(e) === entryHash(cloudEntries[i]!));
+          if (latestPinned.length > 0) {
+            const grows = cloudEntries.length > latestPinned.length && latestPinned.every((e, i) => entryHash(e) === entryHash(cloudEntries[i]!));
             if (grows) {
               yield* this.#pin(sub, cloudEntries);
               this.#cloudSeen.delete(sub);
               this.#env.changed();
               return { conflict: true as const, error: err };
             }
-            const behindOrEqual = cloudEntries.length <= pinned.length && cloudEntries.every((e, i) => entryHash(e) === entryHash(pinned[i]!));
+            const behindOrEqual = cloudEntries.length <= latestPinned.length && cloudEntries.every((e, i) => entryHash(e) === entryHash(latestPinned[i]!));
             if (!behindOrEqual) {
               const t = this.#chosen(sub, cloudEntries);
               if (t !== null && t.changed) {
@@ -2447,8 +2449,12 @@ export class PersonalLock {
         )) as { entries?: Entry[] } | null | undefined;
         entries = Array.isArray(oldGot?.entries) ? oldGot.entries : [];
       }
+      if (this.#beginning.has(sub)) return;
+      // Re-read the live local pin AFTER all async Cloud GET awaits so a delayed response (e.g. N+1 arriving after
+      // another path already pinned N+2) can NEVER roll back a newer local pin or overwrite a confirmed revocation.
+      const latest = this.#pinned.get(sub) ?? [];
       if (entries.length === 0) {
-        if (pinned.length === 0 && this.#cloudSeen.delete(sub)) {
+        if (latest.length === 0 && this.#cloudSeen.delete(sub)) {
           this.#putSeen(sub, null);
           this.#env.changed();
         }
@@ -2456,11 +2462,11 @@ export class PersonalLock {
       }
       const verified = checkChain(entries, sub);
       if (verified === null || this.#isLeft(sub, entries)) return;
-      if (pinned.length > 0) {
+      if (latest.length > 0) {
         // Zero trust in Cloud: never overwrite a pinned root or flip `standing` to `replaced` on Cloud's word alone.
-        if (rootOf(entries) !== rootOf(pinned)) return;
-        const grows = entries.length > pinned.length && pinned.every((e, i) => entryHash(e) === entryHash(entries[i]!));
-        const behindOrEqual = entries.length <= pinned.length && entries.every((e, i) => entryHash(e) === entryHash(pinned[i]!));
+        if (rootOf(entries) !== rootOf(latest)) return;
+        const grows = entries.length > latest.length && latest.every((e, i) => entryHash(e) === entryHash(entries[i]!));
+        const behindOrEqual = entries.length <= latest.length && entries.every((e, i) => entryHash(e) === entryHash(latest[i]!));
         if (grows) {
           yield* this.#pin(sub, entries);
           this.#cloudSeen.delete(sub);

@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { ed25519 } from "@noble/curves/ed25519.js";
-import { Effect } from "effect";
+import { Deferred, Effect } from "effect";
 import { CoreError, HostError } from "../src/error.ts";
 import { SqlError } from "../src/host.ts";
 import { type Entry, type Head, Signer, entryHash, next, signedBytes } from "../src/lock.ts";
@@ -670,103 +670,93 @@ test("personal lock cloudNotified and #syncFromCloud handle shorter same-root wi
   }
 });
 
-test("concurrent workspace lock open(): pausing first device's station delivery never lets second device DELETE the winning genesis, even across refreshes, while stale orphan geneses clean up after 5m (Opus P1 / Astra P1 #1)", async () => {
-  const g = grant();
+test("concurrent workspace lock open(): pausing first device's station delivery across >5m never lets either device DELETE the winning genesis, and carry() resumes delivery so both devices, station, and Cloud converge on A's root (Astra P1 #1)", async () => {
   const ST = "aa".repeat(32);
-  const deviceA = elsewhere();
-  const signWs = (e: ReturnType<typeof next>): Entry => ({ ...e, sig: { key: deviceA.id, alg: "Ed25519", sig: deviceA.signBytes(signedBytes(entryHash(e))) } });
+  let stationDeliveryPaused = true;
+  let stationChain: Entry[] = [];
+  let deletes = 0;
+  // Shared workspace Cloud between Device A and Device B.
+  const rA = await rig(() => ({}), undefined, ST);
+  const innerA = rA.core.inner;
   const rB = await rig(() => ({}), undefined, ST);
   const innerB = rB.core.inner;
-  // Device A committed a fresh genesis_A (naming station ST) to Cloud CAS at current time, while delivery to ST is
-  // still paused so ST honestly returns head: null.
-  const genesisA = signWs(next("ws", null, rB.host.nowMs() / 1000, "genesis", {
-    owner: "s1", origins: ["https://stillfail.test"], rp_id: "stillfail.test", cloud_keys: g.keys,
-    members: [{ sub: "s1", email: "a@x.com", role: "owner" }, { sub: "s2", email: "b@x.com", role: "member" }],
-    devices: [{ id: "ef".repeat(32), sub: "s1", kind: "app", label: "Mac A", sign_key: deviceA.id }],
-    passkeys: [], stations: [{ key: ST, name: "studio" }], gateways: [],
-  }));
-  const genesisAHash = entryHash(genesisA);
-  let deliveredToStation = false;
-  innerB.stations.requests.call = (addr, method, path) => {
-    if (addr.station === ST && method === "GET" && path.startsWith("/lock")) {
-      if (!deliveredToStation) return Effect.succeed({ head: null, entries: [], serves: ["told", "forks"] });
-      return Effect.succeed({
-        head: { seq: 0, hash: genesisAHash, genesis: genesisAHash },
-        entries: [genesisA],
-        serves: ["told", "forks"],
-      });
-    }
-    return Effect.fail(new CoreError("offline", "offline"));
+  rA.cloud.devices.set("ws", [{ id: ME, sub: "s1", kind: "app", label: "Mac A", seen_at: 1000 }]);
+  // Share one Cloud lock store (`rA.cloud`) across both Device A and Device B.
+  const wireStation = (inner: typeof innerA) => {
+    inner.stations.requests.call = (addr, method, path, body) => {
+      if (addr.station === ST && path.startsWith("/lock")) {
+        if (method === "GET") {
+          const h = stationChain.length === 0 ? null : { seq: stationChain.length - 1, hash: entryHash(stationChain.at(-1)!), genesis: entryHash(stationChain[0]!) };
+          return Effect.succeed({ head: h, entries: [...stationChain], serves: ["told", "forks"] });
+        }
+        if (method === "POST" && body && typeof body === "object" && Array.isArray((body as { entries?: Entry[] }).entries)) {
+          if (stationDeliveryPaused) return Effect.fail(new CoreError("offline", "station delivery paused"));
+          const es = (body as { entries: Entry[] }).entries;
+          if (stationChain.length === 0) stationChain = [...es];
+          const h = { seq: stationChain.length - 1, hash: entryHash(stationChain.at(-1)!), genesis: entryHash(stationChain[0]!) };
+          return Effect.succeed({ head: h });
+        }
+      }
+      return Effect.fail(new CoreError("offline", "offline"));
+    };
   };
-  let deletes = 0;
-  rB.cloud.chains.set("ws", [genesisA]);
-  stationReplies(rB.host, (req) => {
-    if (/\/v1\/workspaces\/ws\/lock(\?.*)?$/.test(req.url) && req.method === "DELETE") {
-      deletes++;
-      rB.cloud.chains.delete("ws");
-      return { ok: true };
-    }
-    return rB.cloud.reply(req);
-  });
-  // 1. Device B races open() while Device A's delivery is paused -> 409 lock_exists, 0 DELETEs, does NOT hold unconfirmed Cloud chain.
+  wireStation(innerA);
+  wireStation(innerB);
+  const g = grant();
+  const wireCloud = (r: typeof rA) => {
+    stationReplies(r.host, (req) => {
+      if (req.url.endsWith("/.well-known/stillfail-grant-keys")) return g.keys;
+      if (/\/v1\/workspaces\/ws\/lock(\?.*)?$/.test(req.url) && req.method === "DELETE") {
+        deletes++;
+        rA.cloud.chains.delete("ws");
+        return { ok: true };
+      }
+      return rA.cloud.reply(req);
+    });
+  };
+  wireCloud(rA);
+  wireCloud(rB);
+
+  // 1. Device A wins Cloud CAS with genesisA, while station delivery to ST is paused (ST still returns head: null).
+  const openedA = (await rA.ask("lock.open", { workspace: "ws" })) as { head: Head };
+  const genesisAHash = openedA.head.genesis;
+  assert.equal(stationChain.length, 0, "station ST has not yet received genesisA");
+  assert.equal(held(innerA, "ws")?.head?.genesis, genesisAHash, "Device A holds its Cloud-committed genesisA");
+
+  // 2. Advance clock PAST 5 minutes (360s) while station delivery is STILL paused!
+  await rA.host.time.pass(360_000);
+  await rB.host.time.pass(360_000);
+
+  // 3. Device A refreshes across >5m pause -> MUST retain genesisA and send 0 DELETEs!
+  await innerA.runner.run(read(innerA, "ws"));
+  await rA.host.time.pass(200);
+  assert.equal(deletes, 0, "Device A refresh >5m into paused delivery sends 0 DELETEs");
+  assert.equal(held(innerA, "ws")?.head?.genesis, genesisAHash, "Device A keeps unconfirmed genesisA");
+
+  // 4. Device B races open() and refreshes >5m into paused delivery -> 409 lock_exists, 0 DELETEs, Cloud keeps genesisA!
   await assert.rejects(
     rB.ask("lock.open", { workspace: "ws" }),
     (e: unknown) => (e as { code?: string })?.code === "lock_exists",
   );
-  assert.equal(deletes, 0, "Device B MUST send 0 DELETEs against Device A's in-flight genesis");
+  assert.equal(deletes, 0, "Device B open() >5m into paused delivery sends 0 DELETEs");
   assert.equal(held(innerB, "ws")?.head ?? null, null, "Device B must not hold Cloud's unconfirmed chain on lock_exists");
-  assert.equal(entryHash(rB.cloud.chains.get("ws")![0]!), genesisAHash, "Cloud retains single winning root");
-  // 2. While delivery is STILL paused, Device B runs a normal refresh (readLockOnce) -> STILL 0 DELETEs!
   await innerB.runner.run(read(innerB, "ws"));
   await rB.host.time.pass(200);
-  assert.equal(deletes, 0, "Device B refresh while delivery is still paused MUST send 0 DELETEs");
-  assert.equal(entryHash(rB.cloud.chains.get("ws")![0]!), genesisAHash, "Cloud STILL retains winning root");
-  // 3. Device A's delivery to ST completes -> Device B refreshes -> Device B, ST, and Cloud all converge on genesisA!
-  deliveredToStation = true;
-  await innerB.runner.run(read(innerB, "ws"));
-  await rB.host.time.pass(200);
-  assert.equal(deletes, 0, "convergence sends 0 DELETEs");
-  assert.equal(held(innerB, "ws")?.head?.genesis, genesisAHash, "Device B converges to Device A's winning root");
-  assert.equal(entryHash(rB.cloud.chains.get("ws")![0]!), genesisAHash, "Cloud holds the exact same winning root");
+  assert.equal(deletes, 0, "Device B refresh >5m into paused delivery sends 0 DELETEs");
+  assert.equal(entryHash(rA.cloud.chains.get("ws")![0]!), genesisAHash, "Cloud STILL retains A's winning root");
 
-  // 4. Stale orphan cleanup: a genesis older than STALE_GENESIS_SECS (5 min) with all named stations reporting head: null
-  // IS conditionally deleted so any owner device can recover without being permanently wedged.
-  const rC = await rig(() => ({}), undefined, ST);
-  const innerC = rC.core.inner;
-  const staleGenesis = signWs(next("ws", null, rC.host.nowMs() / 1000 - 301, "genesis", {
-    owner: "s1", origins: ["https://stillfail.test"], rp_id: "stillfail.test", cloud_keys: g.keys,
-    members: [{ sub: "s1", email: "a@x.com", role: "owner" }, { sub: "s2", email: "b@x.com", role: "member" }],
-    devices: [{ id: "ef".repeat(32), sub: "s1", kind: "app", label: "Mac A", sign_key: deviceA.id }],
-    passkeys: [], stations: [{ key: ST, name: "studio" }], gateways: [],
-  }));
-  let staleDeletes = 0;
-  let stationChain: Entry[] = [];
-  innerC.stations.requests.call = (addr, method, path, body) => {
-    if (addr.station === ST && path.startsWith("/lock")) {
-      if (method === "GET") {
-        const h = stationChain.length === 0 ? null : { seq: stationChain.length - 1, hash: entryHash(stationChain.at(-1)!), genesis: entryHash(stationChain[0]!) };
-        return Effect.succeed({ head: h, entries: stationChain, serves: ["told", "forks"] });
-      }
-      if (method === "POST" && body && typeof body === "object" && Array.isArray((body as { entries?: Entry[] }).entries)) {
-        stationChain = [...(body as { entries: Entry[] }).entries];
-        return Effect.succeed({ head: { seq: stationChain.length - 1, hash: entryHash(stationChain.at(-1)!), genesis: entryHash(stationChain[0]!) } });
-      }
-    }
-    return Effect.fail(new CoreError("offline", "offline"));
-  };
-  rC.cloud.chains.set("ws", [staleGenesis]);
-  stationReplies(rC.host, (req) => {
-    if (/\/v1\/workspaces\/ws\/lock(\?.*)?$/.test(req.url) && req.method === "DELETE") {
-      staleDeletes++;
-      rC.cloud.chains.delete("ws");
-      return { ok: true };
-    }
-    return rC.cloud.reply(req);
-  });
-  const opened = (await rC.ask("lock.open", { workspace: "ws" })) as { head: Head };
-  assert.equal(staleDeletes, 1, "stale (>5m) unconfirmed genesis with all stations reporting null is cleaned up on first open()");
-  assert.notEqual(opened.head.genesis, entryHash(staleGenesis));
-  assert.equal(entryHash(rC.cloud.chains.get("ws")![0]!), opened.head.genesis);
+  // 5. Pause lifts: Device A's refresh triggers carry() to deliver genesisA to ST, then Device B refreshes -> ALL converge on genesisA!
+  stationDeliveryPaused = false;
+  await innerA.runner.run(read(innerA, "ws"));
+  await rA.host.time.pass(200);
+  assert.equal(stationChain.length, 1, "carry() resumed and delivered genesisA to station ST");
+  assert.equal(entryHash(stationChain[0]!), genesisAHash, "station ST pins A's exact winning root");
+  await innerB.runner.run(read(innerB, "ws"));
+  await rB.host.time.pass(200);
+  assert.equal(deletes, 0, "entire recovery sends 0 DELETEs");
+  assert.equal(held(innerA, "ws")?.head?.genesis, genesisAHash, "Device A holds A's root");
+  assert.equal(held(innerB, "ws")?.head?.genesis, genesisAHash, "Device B converges to A's root");
+  assert.equal(entryHash(rA.cloud.chains.get("ws")![0]!), genesisAHash, "Cloud holds A's root");
 });
 
 test("moved-workspace statement body persistence fails closed on SQLite disk-full rollback with 0 Cloud POSTs (Astra P1 #2)", async () => {
@@ -921,6 +911,111 @@ test("two old-root devices concurrently revoking after malicious Cloud replace s
 });
 
 // Keep references clean.
+test("delayed N+1 old-root sync response arriving after local pin advanced to N+2 revocation never rolls back memory or disk (Astra P1 #2)", async () => {
+  const c = strictPersonalCloud();
+  const st = makeStation();
+  const a = makeDevice(c, st, "Mac A", 0xc1);
+  const evil = makeDevice(strictPersonalCloud(), makeStation(), "Attacker", 0xc9);
+  const holdNPlus1 = Deferred.makeUnsafe<void>();
+  const startedNPlus1 = Deferred.makeUnsafe<void>();
+  let delayedSnapshot: Entry[] = [];
+  const baseHost = new FakeHost();
+  baseHost.appKeys = true;
+  baseHost.randomBytes = (b: Uint8Array) => void b.fill(0xc2);
+  const sealed = new Map<string, Uint8Array>();
+  baseHost.secureSet = (k: string, v: Uint8Array) => Effect.sync(() => void sealed.set(k, v.slice()));
+  baseHost.secureGet = (k: string) => Effect.succeed(sealed.get(k)?.slice() ?? null);
+  baseHost.secureAsk = () => Effect.void;
+  const bRunner = new Runner(baseHost.time.clock);
+  const bId = "c2".repeat(32);
+  let interceptNextOldRootGet = false;
+  const bCloud = (sub: string, method: string, path: string, body: unknown): Effect.Effect<unknown, CoreError> => {
+    if (method === "GET" && path.includes("?root=") && interceptNextOldRootGet) {
+      interceptNextOldRootGet = false;
+      return Effect.gen(function* () {
+        yield* Deferred.succeed(startedNPlus1, undefined);
+        yield* Deferred.await(holdNPlus1);
+        const es = [...delayedSnapshot];
+        return { head: { seq: es.length - 1, hash: entryHash(es.at(-1)!), genesis: entryHash(es[0]!) }, entries: es };
+      });
+    }
+    return c.call(sub, method, path, body);
+  };
+  const bLock = new PersonalLock({
+    host: baseHost,
+    runner: bRunner,
+    cloud: bCloud,
+    device: () => Effect.succeed(bId),
+    label: () => "Phone B",
+    changed: () => {},
+    stations: makeStation().env,
+  });
+  let bRestartRunner: Runner | null = null;
+  try {
+    await a.runner.run(a.lock.refresh(SUB));
+    await a.runner.run(a.lock.begin(SUB, "init"));
+    const bKey = await bRunner.run(bLock.makeKey());
+    const stolen1 = otherDev(0xc3);
+    const stolen2 = otherDev(0xc4);
+    await a.runner.run(a.lock.addDevice(SUB, { key: bKey, id: bId, label: "Phone B" }, "pair B"));
+    await a.runner.run(a.lock.addDevice(SUB, stolen1, "add stolen1"));
+    const chainN = await a.runner.run(a.lock.addDevice(SUB, stolen2, "add stolen2")); // length 4 (N)
+    const oldRoot = entryHash(chainN[0]!);
+    await bRunner.run(bLock.joined(SUB, chainN));
+    assert.equal(bLock.entries(SUB).length, 4);
+
+    // Malicious Cloud replace archives oldRoot.
+    await evil.runner.run(evil.lock.begin(SUB, "evil"));
+    c.entries = [...evil.lock.entries(SUB)];
+
+    // Device A commits N+1 (revoke stolen1 -> length 5) and N+2 (revoke stolen2 -> length 6).
+    await a.runner.run(a.lock.removeDevice(SUB, stolen1.key, "revoke stolen1"));
+    delayedSnapshot = [...c.replaced.get(oldRoot)!]; // length 5 (N+1)
+    assert.equal(delayedSnapshot.length, 5);
+    await a.runner.run(a.lock.removeDevice(SUB, stolen2.key, "revoke stolen2"));
+    const chainNPlus2 = [...c.replaced.get(oldRoot)!]; // length 6 (N+2)
+    assert.equal(chainNPlus2.length, 6);
+
+    // Start B's `#syncFromCloud` which pauses on `?root=oldRoot` (holding the stale N+1 response).
+    interceptNextOldRootGet = true;
+    bLock.cloudNotified(SUB, { seq: 4, hash: entryHash(delayedSnapshot[4]!), genesis: oldRoot });
+    await bRunner.run(Deferred.await(startedNPlus1));
+
+    // Meanwhile, another path advances B's pin to N+2 (revoking stolen2) in memory AND on disk!
+    await bRunner.run(bLock.joined(SUB, chainNPlus2));
+    assert.equal(bLock.entries(SUB).length, 6);
+    assert.equal(bLock.chain(SUB)?.devices.has(stolen2.key), false);
+
+    // Now release the delayed N+1 response -> MUST NOT roll back B from N+2 (6) to N+1 (5)!
+    await bRunner.run(Deferred.succeed(holdNPlus1, undefined));
+    await baseHost.time.pass(200);
+    assert.equal(bLock.entries(SUB).length, 6, "in-memory chain stays at N+2 after delayed N+1 response");
+    assert.equal(bLock.chain(SUB)?.devices.has(stolen2.key), false, "in-memory revocation of stolen2 preserved");
+
+    // Simulate app restart over the exact same storage (stations & Cloud down so it loads strictly from disk):
+    bRestartRunner = new Runner(baseHost.time.clock);
+    const offlineSt = makeStation();
+    offlineSt.say.up = false;
+    const bAfterRestart = new PersonalLock({
+      host: baseHost,
+      runner: bRestartRunner,
+      cloud: () => Effect.fail(new CoreError("network", "offline", 503)),
+      device: () => Effect.succeed(bId),
+      label: () => "Phone B",
+      changed: () => {},
+      stations: offlineSt.env,
+    });
+    await bRestartRunner.run(Effect.result(bAfterRestart.refresh(SUB)));
+    assert.equal(bAfterRestart.entries(SUB).length, 6, "persisted chain on disk stays at N+2 after restart");
+    assert.equal(bAfterRestart.chain(SUB)?.devices.has(stolen2.key), false, "revocation of stolen2 preserved across restart");
+  } finally {
+    a.runner.shutdown();
+    bRunner.shutdown();
+    bRestartRunner?.shutdown();
+    evil.runner.shutdown();
+  }
+});
+
 void HostError;
 void ed25519;
 void signedBytes;
