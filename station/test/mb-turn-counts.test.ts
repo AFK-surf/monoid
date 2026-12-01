@@ -1,4 +1,4 @@
-// The MoonBit builder of the sessions' turn counts (station/mb, src/turns) counts as `turnCountStep` does, asking for
+// The reader's builder of the sessions' turn counts (stillfail-pion) counts as `turnCountStep` does, asking for
 // the backfill permit only when it writes: the same turns, slice by slice, give the same answers and counts, also when
 // the session's turns change in the middle of a count, and when the pool refuses it the permit.
 import assert from "node:assert/strict";
@@ -41,7 +41,7 @@ function old() {
 
 const counts = (store: Store) => JSON.stringify(store.db.prepare("SELECT session, n FROM session_turns ORDER BY session").all());
 
-/// The MoonBit builder asked as the pool asks it, the permit given or refused as `permit` says.
+/// The reader's builder asked as the pool asks it, the permit given or refused as `permit` says.
 function asker(builder: MbProcess, permit: () => boolean) {
   return (message: Record<string, unknown>) => new Promise<{ done: boolean; error?: string }>((resolve) => {
     const on = (line: { done?: boolean; error?: string; take?: boolean; give?: boolean }) => {
@@ -55,7 +55,7 @@ function asker(builder: MbProcess, permit: () => boolean) {
   });
 }
 
-test("the MoonBit builder counts a session's turns slice by slice as turnCountStep does", async () => {
+test("the reader's builder counts a session's turns slice by slice as turnCountStep does", async () => {
   assert.notEqual(binary, null, "the reader is built (pion/station/scripts/build.sh, or STILLFAIL_PION_READER)");
   const ts = old(), mb = old();
   const builder = new MbProcess(binary!, ["--builder", "turn-counts", "--db", mb.path]);

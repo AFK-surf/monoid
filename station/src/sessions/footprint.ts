@@ -44,7 +44,7 @@ export function roomIn(sessions: string, path: string | null): string | null {
 export type Probe = { there: string } | { dir: string } | { head: string };
 export type Answer = boolean | string | null;
 /// How a directory is known to be made again: by its name (and a file beside it), as since the start, or by what is in
-/// it or near it (`found`), which inside a checkout counts only where git ignores it (`safeToRemove`; the gathering, carry.mbt, as git lists a checkout).
+/// it or near it (`found`), which inside a checkout counts only where git ignores it (`safeToRemove`; the gathering, as git lists a checkout).
 export type Rebuilt = "named" | "found";
 /// How far up a MoonBit manifest is looked for above a `_build` (to the checkout's top, never past it).
 const MANIFEST_UP = 8;

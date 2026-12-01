@@ -1,4 +1,4 @@
-// The MoonBit builder of the posts that carry a card or options (station/mb, src/cards) prepares an old thread as
+// The reader's builder of the posts that carry a card or options (stillfail-pion) prepares an old thread as
 // `cardPostsStep` does: the same entries, batch by batch and phase by phase, give the same answers and the same tables.
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -47,7 +47,7 @@ function tables(store: Store): string {
 }
 
 for (const lose of [false, true]) {
-  test(`the MoonBit builder prepares an old thread's card posts as cardPostsStep does${lose ? ", by the primary key without the options' index" : ""}`, async () => {
+  test(`the reader's builder prepares an old thread's card posts as cardPostsStep does${lose ? ", by the primary key without the options' index" : ""}`, async () => {
     assert.notEqual(binary, null, "the reader is built (pion/station/scripts/build.sh, or STILLFAIL_PION_READER)");
     const ts = old(lose), mb = old(lose);
     const builder = new MbProcess(binary!, ["--builder", "card-posts", "--db", mb.path]);

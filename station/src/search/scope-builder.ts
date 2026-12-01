@@ -1,7 +1,7 @@
 import type { BackfillOptions } from "../read/mb-reader.ts";
 import { RequestedBuilder } from "../read/requested-builder.ts";
 
-/// The search's candidate scopes prepared by the MoonBit builder (station/mb, src/searchscope; `binary`: the program, a
+/// The search's candidate scopes prepared by the reader's builder (stillfail-pion; `binary`: the program, a
 /// test's own where it gives one).
 export class SearchScopeBuilder extends RequestedBuilder<string> {
   constructor(path: string, options: BackfillOptions = {}, binary?: string) {

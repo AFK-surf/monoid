@@ -1,4 +1,4 @@
-// The MoonBit builder of the sidebar's said state (station/mb, src/said) finds the latest message not by the latest
+// The reader's builder of the sidebar's said state (stillfail-pion) finds the latest message not by the latest
 // person as `saidScanStep` does, asking for the backfill permit only when it writes: the same chats, slice by slice,
 // give the same answers and states, also when the chat changes in the middle of a search, and on a store read through
 // the legacy lookup (store/legacy-said-build.ts), its scan under way or done with more changed keys than a slice.
@@ -54,7 +54,7 @@ function asker(builder: MbProcess, permit: () => boolean) {
   });
 }
 
-test("the MoonBit builder finds the said state slice by slice as saidScanStep does", async () => {
+test("the reader's builder finds the said state slice by slice as saidScanStep does", async () => {
   assert.notEqual(binary, null, "the reader is built (pion/station/scripts/build.sh, or STILLFAIL_PION_READER)");
   const lengths = [300, 3, 1, 70];
   const ts = old(lengths), mb = old(lengths);
@@ -87,7 +87,7 @@ test("the MoonBit builder finds the said state slice by slice as saidScanStep do
 });
 
 for (const scanned of [false, true]) {
-  test(`on a store read through the legacy lookup (its scan ${scanned ? "done, then changed keys" : "under way"}) the MoonBit builder finds the said state as saidScanStep does`, async () => {
+  test(`on a store read through the legacy lookup (its scan ${scanned ? "done, then changed keys" : "under way"}) the reader's builder finds the said state as saidScanStep does`, async () => {
     assert.notEqual(binary, null);
     const lengths = [200, 3, 90];
     const ts = old(lengths), mb = old(lengths);

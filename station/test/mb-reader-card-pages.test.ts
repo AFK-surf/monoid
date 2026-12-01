@@ -1,4 +1,4 @@
-// A queued card outcome's pages read by the MoonBit reader (station/mb src/readops/cardpages.mbt; read/pool.ts MOVED)
+// A queued card outcome's pages read by the reader (stillfail-pion; read/pool.ts MOVED)
 // as the reader thread read them (store/card-outbox.ts `cardEditPage`, `cardMessagePage`): byte for byte, page after
 // page, on a chat with none, one with a card edited among many entries (pages of 64 and 512), one whose target is
 // never edited (paged to its end), with `entries_cards` and without it.
@@ -14,7 +14,7 @@ import { REFERENCE, readersOf } from "./reference.ts";
 
 const binary = pionBinary();
 
-test("the MoonBit reader pages a queued card's edits and messages as the reader thread does", { skip: binary === null ? "the MoonBit program is not built here" : false }, async () => {
+test("the reader pages a queued card's edits and messages as the reader thread does", { skip: binary === null ? "the reader is not built here" : false }, async () => {
   const data = mkdtempSync(join(tmpdir(), "mb-reader-card-pages-"));
   const store = Store.open(join(data, "stillfail.db"), join(data, "archive"));
   const db = store.db;

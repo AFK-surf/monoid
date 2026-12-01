@@ -7,7 +7,7 @@ import { sessionCountsReady } from "../store/session-counts.ts";
 import type { Store } from "../store/store.ts";
 
 /// Wait for the previous station before reading old rows; a stopped builder resumes at its committed cursor. By the
-/// MoonBit builder (station/mb, src/counts; `binary`: the program, a test's own where it gives one).
+/// builder (stillfail-pion; `binary`: the program, a test's own where it gives one).
 export function buildSessionCounts(
   store: Store,
   previous: Promise<void>,

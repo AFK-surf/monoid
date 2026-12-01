@@ -1,5 +1,5 @@
-// A copy taken back as the station did it in TypeScript before it was the MoonBit program's (station/mb src/replica
-// restore.mbt, src/replica/restore.ts `takeBackSoon`): the tests' only, what mb-replica.test.ts holds the program to,
+// A copy taken back as the station did it in TypeScript before it was the reader's (stillfail-pion
+// stillfail-pion, src/replica/restore.ts `takeBackSoon`): the tests' only, what mb-replica.test.ts holds the program to,
 // and how the tests' own stations take a copy back.
 import { createHash } from "node:crypto";
 import { chmodSync, closeSync, copyFileSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync, writeSync } from "node:fs";

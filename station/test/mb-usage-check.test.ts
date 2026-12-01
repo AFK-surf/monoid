@@ -1,4 +1,4 @@
-// The MoonBit checker of the kept statistics' coverage (station/mb, src/usage) answers as the minute worker did (its
+// The reader's checker of the kept statistics' coverage (stillfail-pion) answers as the minute worker did (its
 // checks, `reference`): in the same states of the remote tasks and chat statistics, for the same viewers, the same
 // answers. (What was spent is counted as it is written, store/usage-15m.ts: nothing of it to check.)
 import assert from "node:assert/strict";
@@ -55,7 +55,7 @@ const states: [string, string][] = [
 ];
 
 for (const [name, sql] of states) {
-  test(`the MoonBit checker answers as the minute worker: ${name}`, async () => {
+  test(`the reader's checker answers as the minute worker: ${name}`, async () => {
     assert.notEqual(binary, null, "the reader is built (pion/station/scripts/build.sh, or STILLFAIL_PION_READER)");
     const dir = mkdtempSync(join(tmpdir(), "mb-usage-check-"));
     const path = join(dir, "stillfail.db");

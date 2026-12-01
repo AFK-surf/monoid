@@ -9,11 +9,11 @@ inputs:
     required: false
     default: host
   harness:
-    description: Include the tests' harness archives, reader-harness and pion-harness ('true' for check-station, check-core, and side workflows; 'false' skips them)
+    description: Include the tests' harness archive, pion-harness ('true' for check-station, check-core, and side workflows; 'false' skips it)
     required: false
     default: 'false'
   exclude-parts:
-    description: Comma-separated native part names to skip restoring from R2 manifests (in addition to the harnesses when harness != 'true')
+    description: Comma-separated native part names to skip restoring from R2 manifests (in addition to the harness when harness != 'true')
     required: false
     default: ''
   pattern:
@@ -41,7 +41,7 @@ runs:
       run: |
         excluded="${EXCLUDE_PARTS:-}"
         if [ "$HARNESS" != true ]; then
-          excluded="${excluded:+${excluded},}reader-harness,pion-harness"
+          excluded="${excluded:+${excluded},}pion-harness"
         fi
         extra=()
         if [ -n "$excluded" ]; then extra=(--exclude-parts "$excluded"); fi

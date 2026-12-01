@@ -413,7 +413,7 @@ export class Rig {
     // The auto-archive leaves no conversation alone for being among the latest (a test of that sets it).
     this.raw.autoArchiveKeep = 0;
     this.config = hubConfig(this.raw, this.dir);
-    // In a file, as a station's: the sessions' actors read and write it themselves where they run in the MoonBit program
+    // In a file, as a station's: the sessions' actors read and write it themselves where they run in the reader
     // (sessions/mb-actor.ts), which one in memory would keep from them (`fileStore: false`: in memory all the same).
     this.store = Store.open(o.fileStore !== false ? join(this.dir, "stillfail.db") : ":memory:", null, o.clock);
     const chats = new Map<string, ChatSurface>([

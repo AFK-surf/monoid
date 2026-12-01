@@ -146,7 +146,7 @@ export interface ReaderLike {
 }
 
 /// What a program says on its stdout: a line of JSON at a time, each told whole as it ends; a line that says `bytes` has
-/// that many bytes after it, its body, told with it as `body` as they are (the reader's answer: main.mbt `say_answer`),
+/// that many bytes after it, its body, told with it as `body` as they are (the reader's answer: stillfail-pion `say_answer`),
 /// never decoded or unescaped here. A line is ended by its `\n` alone (readline also took U+2028 and U+2029 for ends).
 export class Said {
   #carry: Buffer[] = [];
@@ -232,7 +232,7 @@ export function mbSpawned(binary: string, args: string[], options: { background?
 /// The most of what is written to a program's stdin that it has not read yet, which Node keeps: a program that stopped
 /// reading (stuck in a query, hung) past it is ended, its users told by its exit (a reader started again, a read
 /// failed), not let grow the station's memory with every ask given it meanwhile. The program's own queue of stdin is
-/// bounded too (mb/src/host/host.c STDIN_MOST): past it the rest waits in the pipe, then here.
+/// bounded too (stillfail-pion STDIN_MOST): past it the rest waits in the pipe, then here.
 export const STDIN_MOST = 64 * 1024 * 1024;
 /// Unread past this, it is said once (and not ended): from then to STDIN_MOST, what it read of what it was given tells
 /// whether it stopped reading (next to nothing) or is given more than it reads.

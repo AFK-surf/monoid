@@ -206,7 +206,7 @@ test("the station's readers and opt-in Pion station in the prebuilt store: older
   const others = [
     `natives/shell-win32-x64-${"1".repeat(24)}.tar.gz`, `natives/shell-apple-station-darwin-arm64-${"d".repeat(24)}.tar.gz`,
     `natives/engine-win32-x64-${"2".repeat(24)}.tar.gz`,
-    `natives/ghostty-vt-linux-x64-${"3".repeat(24)}.tar.gz`, `natives/reader-harness-linux-x64-${"4".repeat(24)}.tar.gz`,
+    `natives/ghostty-vt-linux-x64-${"3".repeat(24)}.tar.gz`, `natives/pion-harness-linux-x64-${"4".repeat(24)}.tar.gz`,
     `natives/reader-android-arm64-${"5".repeat(24)}.tar.gz`, `natives/reader-linux-x64-${"6".repeat(12)}.tar.gz`,
     `natives/pion-reader-android-arm64-${"a".repeat(24)}.tar.gz`, `natives/pion-reader-linux-x64-${"b".repeat(12)}.tar.gz`,
     `natives/station-pion-android-arm64-${"e".repeat(24)}.tar.gz`, `natives/station-pion-linux-x64-${"f".repeat(12)}.tar.gz`,

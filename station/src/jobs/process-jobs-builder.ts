@@ -5,8 +5,8 @@ import { releaseStoppedBackfill } from "../store/backfill.ts";
 import { hasProcessJobs, processJobs, processJobsReady, refreshProcessJobs, type ProcessJob } from "../store/process-jobs.ts";
 import type { Store } from "../store/store.ts";
 
-/// Memory protection answers immediately while one builder prepares an older station's running groups: the MoonBit
-/// one (station/mb, src/jobs; `MbBackfill`; `binary`: the program, a test's own where it gives one).
+/// Memory protection answers immediately while one builder prepares an older station's running groups: the reader's
+/// one (stillfail-pion; `MbBackfill`; `binary`: the program, a test's own where it gives one).
 export class ProcessJobsBuilder {
   private pending: Promise<boolean> | null = null;
   private worker: MbBackfill | null = null;

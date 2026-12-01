@@ -149,7 +149,7 @@ async function* events(body: AsyncIterable<Buffer>, vocabulary: string, supporte
 type Relayed = AsyncIterableIterator<Buffer> & { relay?: (send: (text: string) => void, ended: () => void) => void };
 
 /// The event stream as an older client is told it. Where the stream is carried piece by piece (`relay`: events.ts, the
-/// MoonBit program writing it), each piece goes as it is told, so the program is given one text for every stream told
+/// reader program writing it), each piece goes as it is told, so the program is given one text for every stream told
 /// it alike; ending the stream ends the one it reads.
 function compatStream(inner: Relayed, supported: Set<string>, supportsServices: boolean): Relayed {
   const vocabulary = `${[...supported].sort().join(",")}|${supportsServices ? 1 : 0}`;

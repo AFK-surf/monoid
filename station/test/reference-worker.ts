@@ -1,4 +1,4 @@
-// The reads as a reader thread answered them before the MoonBit program took them (read/pool.ts MOVED, HISTORY), the
+// The reads as a reader thread answered them before the reader took them (read/pool.ts MOVED, HISTORY), the
 // checkpoint, a card's queued pages, the jobs' ends, and the profiles' pace hours (`internalCardEditPage`,
 // `internalCardMessagePage`, `internalJobsEnds`, `internalProfileHours`, outside `ops` as a device may not ask them):
 // what the program's answers are compared with

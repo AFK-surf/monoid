@@ -11,7 +11,7 @@ import { test } from "node:test";
 import { MbProcess, pionBinary } from "../src/read/mb-reader.ts";
 import { LiveHub } from "../src/sessions/live.ts";
 
-const skip = pionBinary() === null ? "the MoonBit program is not built here" : false;
+const skip = pionBinary() === null ? "the reader is not built here" : false;
 const said = (text: string, id: string) =>
   `${JSON.stringify({ type: "assistant", timestamp: "2026-11-16T00:00:00Z", message: { id, content: [{ type: "text", text }] } })}\n`;
 

@@ -514,7 +514,7 @@ export class Hub {
   /// Stops following the store's sessions starting and stopping (live.ts `running`).
   private unlistenRunning: () => void = () => {};
   readonly actors = new Map<string, Actor>();
-  /// The MoonBit program its actors run in (mb-actor.ts), where it is built: opened with the first.
+  /// The reader its actors run in (mb-actor.ts), where it is built: opened with the first.
   private actorsProgram: ActorsProgram | null | undefined;
   /// Latest concurrency limit set on this hub (null: read from config() when actorsProgram opens).
   private maxConcurrentTurnsOverride: number | null = null;
@@ -1135,7 +1135,7 @@ export class Hub {
       this.release("drain");
       throw error;
     }
-    // What the MoonBit program reads of the processes (agents/mb-agents.ts) held from here: what it said before is
+    // What the reader reads of the processes (agents/mb-agents.ts) held from here: what it said before is
     // taken in too, and the snapshots say where each stands then.
     const frozen = [...this.drivers.values()].filter((d) => d.freeze !== undefined);
     if (frozen.length > 0) {
@@ -2020,7 +2020,7 @@ export class Hub {
   }
 
   /// The station's tools are open at `url`: a process taken up that was told another address (the station before had
-  /// them elsewhere) starts again, as it can (actor_run.mbt `tools_at`).
+  /// them elsewhere) starts again, as it can (stillfail-pion `tools_at`).
   toolsAt(url: string) {
     for (const actor of this.actors.values()) void actor.toolsAt(url);
   }
@@ -3151,7 +3151,7 @@ export class Hub {
     if (!runtime) throw new Error(`session ${row.key} runs an unknown runtime ${row.runtime}`);
     const program = this.program();
     // (the program is built for every system the station runs on: a checkout that did not build it cannot run a session)
-    if (program === null) throw new Error("the station's MoonBit program is not built here (station/mb: build.sh): no session can run");
+    if (program === null) throw new Error("the station's reader is not built here (pion/station/scripts/build.sh): no session can run");
     const actor = program.actor(row.key, runtime, this.deps, () => this.syncActiveSlots(row.key));
     this.actors.set(row.key, actor);
     return actor;

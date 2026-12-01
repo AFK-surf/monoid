@@ -1,4 +1,4 @@
-// The MoonBit builder of a program's chat order (station/mb, src/outflow) makes the index as
+// The reader's builder of a program's chat order (stillfail-pion) makes the index as
 // `installOutflowChatIndex` does and settles it as `outflowChatIndexStep` does: the same schema, and the same chats,
 // batch by batch, give the same answers and the same order, before and after the station writes.
 import assert from "node:assert/strict";
@@ -47,7 +47,7 @@ function order(store: Store): string {
   ]);
 }
 
-test("the MoonBit builder makes and settles the chat order as the TypeScript does", async () => {
+test("the reader's builder makes and settles the chat order as the TypeScript does", async () => {
   assert.notEqual(binary, null, "the reader is built (pion/station/scripts/build.sh, or STILLFAIL_PION_READER)");
   const ts = old(), mb = old();
   const builder = new MbProcess(binary!, ["--builder", "outflow-chats", "--db", mb.path]);
@@ -83,7 +83,7 @@ test("the MoonBit builder makes and settles the chat order as the TypeScript doe
   }
 });
 
-test("the station's chat order index is made and settled by the MoonBit builder", async () => {
+test("the station's chat order index is made and settled by the reader's builder", async () => {
   assert.notEqual(binary, null);
   const f = old();
   const index = new OutflowChatIndex(f.path, {}, binary!);

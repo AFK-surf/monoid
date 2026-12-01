@@ -1,4 +1,4 @@
-// The MoonBit builder of the sessions' copy destinations, chat names and latest conversations (station/mb, src/cc)
+// The reader's builder of the sessions' copy destinations, chat names and latest conversations (stillfail-pion)
 // prepares them as `CcIndexPreparation`, `SessionChatPreparation` and `prepareLatestThreadStep` do: the same old
 // memberships, slice by slice, give the same answers and the same tables, also when a shared chat changes and its
 // change is distributed to every session in it.
@@ -58,7 +58,7 @@ function tables(store: Store): string {
   ].join("\n");
 }
 
-test("the MoonBit builder prepares destinations, names and latest conversations as the TypeScript does", async () => {
+test("the reader's builder prepares destinations, names and latest conversations as the TypeScript does", async () => {
   assert.notEqual(binary, null, "the reader is built (pion/station/scripts/build.sh, or STILLFAIL_PION_READER)");
   const ts = old(), mb = old();
   const builder = new MbProcess(binary!, ["--builder", "cc-index", "--db", mb.path]);
@@ -103,7 +103,7 @@ test("the MoonBit builder prepares destinations, names and latest conversations 
   }
 });
 
-test("the station's copy destination builder prepares what it is asked through the MoonBit builder", async () => {
+test("the station's copy destination builder prepares what it is asked through the reader's builder", async () => {
   assert.notEqual(binary, null);
   const f = old();
   const builder = new CcIndexBuilder(f.path, {});

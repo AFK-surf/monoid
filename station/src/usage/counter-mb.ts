@@ -1,4 +1,4 @@
-// The usage counter's reads in the MoonBit program (station/mb src/usagecount, reader `--builder usage-counter`), in
+// The usage counter's reads in the reader (stillfail-pion, reader `--builder usage-counter`), in
 // place of counter.ts's own where the program is there and the store is a file: the transcripts read, their lines
 // parsed and their calls written to the database there, none of it on the station's thread. Started at its first read,
 // it goes after IDLE_MS with nothing asked of it (or at once: `trimIdle`) and is started again by the next: what it keeps
@@ -14,7 +14,7 @@ import type { TranscriptLocationHints } from "../read/transcript.ts";
 /// How long a program with nothing asked of it is kept.
 export const IDLE_MS = 60_000;
 
-/// A read asked of the program (mb/src/usagecount `Counter::read`): of `only`'s sessions, or (null) of those that ran
+/// A read asked of the program (stillfail-pion `Counter::read`): of `only`'s sessions, or (null) of those that ran
 /// since the last sweep (`last`, 0 before the first), begun at `started`.
 export type MbRead = {
   only: string[] | null; started: number; last: number; dataDir: string; homes: string[]; hints: TranscriptLocationHints;

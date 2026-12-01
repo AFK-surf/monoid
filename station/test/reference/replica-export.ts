@@ -1,5 +1,5 @@
-// The export as the station did it in TypeScript before it was the MoonBit program's (station/mb src/replica
-// export.mbt, started by src/replica/runner.ts `exportThread`): the tests' only, their own stations' export
+// The export as the station did it in TypeScript before it was the reader's (stillfail-pion
+// stillfail-pion, started by src/replica/runner.ts `exportThread`): the tests' only, their own stations' export
 // (replica-work.ts `InlineRunner`) and what mb-replica.test.ts holds the program to, line for line.
 //
 // The export (replica/AGENTS.md): what must survive of this station's conversations, read from stillfail.db over a

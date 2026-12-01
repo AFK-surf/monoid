@@ -1,4 +1,4 @@
-// A directory's size on disk by the MoonBit program (`--builder footprint`, station/mb src/footprint; the station's
+// A directory's size on disk by the reader (`--builder footprint`, stillfail-pion; the station's
 // sessions/footprint.ts) held to the main thread's walk it replaced (test/footprint-reference.ts) on the same trees:
 // the same bytes, the same rebuildable directories and sizes in the same order, cut short at the same place and for
 // the same reason, stopped past a limit at the same count, failing on the same errors.
@@ -16,7 +16,7 @@ import { measureRoomReference, measuredReference, measuredUpToReference } from "
 import { measuredMounted, noMounts } from "./footprint-mounts.ts";
 
 const binary = pionBinary();
-const skip = binary === null ? "the MoonBit program (stillfail-reader) is not built here" : false;
+const skip = binary === null ? "stillfail-pion is not built here (pion/station/scripts/build.sh)" : false;
 
 const dirs: string[] = [];
 after(() => {

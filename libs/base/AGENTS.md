@@ -20,7 +20,6 @@ Narrower rules: `src/shell/AGENTS.md` (the shell's binding), `src/mesh/AGENTS.md
 
 - Not still.fail's app, station or cloud, nor any application. Everything program-specific comes in through `Options` (`Binding`: lookup, protocols taken, relay entries), `Mesh::link` (`scope`), `Mesh::drop_link` (`reason`) and `Shell::start`.
 - `scripts/mb-base.ts` (`scripts/check.sh`) allows imports only of its own packages, `mbui/effect` and MoonBit's core, and no line under `src/` naming `still.fail` or application words (`member`, `conversation`, `im`). Legacy exceptions in `NAMED` (`sf_shell_start`, …) only shrink: never add a name chosen here; ask the owner before adding an external symbol. The script counts what is there, so that the table only falls is this file's rule: a count is raised or entry added only by the change that needs it, saying what removes it.
-- The station's MoonBit programs keep their own host binding (`station/mb/src/host`) until moved whole: they take the shell-free packages (`src/hash`, `src/net`), never `src/shell`, whose `shell.c` binds C symbols that `station/mb/src/host/host.c` binds too.
 - Every suberror here shows as words for people (`impl Show`, own or derived), never package path and constructor: `scripts/mb-base.ts` refuses one that does not.
 
 ## What is checked here, and what is not

@@ -1,5 +1,5 @@
 // What the station's main thread waits on as a message said is told on the event streams (services.ts `Events`: its
-// entries named as the pages show them, read/views.ts `entryViews`), as it starts the MoonBit program again
+// entries named as the pages show them, read/views.ts `entryViews`), as it starts the reader again
 // (read/mb-reader.ts `pionBinary`), removes the copies a post's files were staged in (sessions/conversations.ts
 // `staged`), runs a command another station sent (vault/incoming.ts) and lets go of the search index of before
 // (search/search.ts `start`): none of node:fs's synchronous calls (station/AGENTS.md, the main thread waits on nothing).

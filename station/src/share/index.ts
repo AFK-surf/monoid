@@ -183,7 +183,7 @@ export type SharingDeps = {
   /// Tests: Codex's token endpoint.
   codexTokenUrl?: string;
   copilotExchange?: typeof profileFetch;
-  /// Tests: the MoonBit program that reads and writes the skills' files (readerBinary's where none is given).
+  /// Tests: the reader that reads and writes the skills' files (readerBinary's where none is given).
   binary?: string;
   /// Live `config.json` `readers` snapshot getter for `--builder memory`.
   readers?: () => ReaderSelectConfig;
@@ -346,7 +346,7 @@ async function dirKey(dir: string): Promise<string | null> {
   }
 }
 
-/// What the memory's program says of a skill's files (mb/src/memory skills.mbt `skill_read`; what it replaced is
+/// What the memory's program says of a skill's files (stillfail-pion `skill_read`; what it replaced is
 /// test/reference/share-skills.ts `readSkill`, `skillHash`): its hash and whether it has its SKILL.md, with `bytes` its
 /// files too (path → base64), as another station is sent them.
 type SkillRead = { hash: string; hasSkillMd: boolean; files?: Record<string, string> };
@@ -433,7 +433,7 @@ export class Sharing {
   private autoUntold = new Set<string>();
   /// What this station told of itself last (null: nothing yet this run).
   private autoSaid: string | null = null;
-  /// The skills' files read, hashed and written off the station's thread (mb/src/memory skills.mbt), let go idle.
+  /// The skills' files read, hashed and written off the station's thread (stillfail-pion), let go idle.
   private program: MemoryProgram;
   /// What reads the skills shared from here and changes `state.hosted` by it (`syncHosted`, `takeEdit`, a skill
   /// sent): one at a time, so that what one read is not written over by another that read before it.

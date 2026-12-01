@@ -13,8 +13,8 @@
 // - a call to the station's tools failing as unreachable says the tools are lost;
 // - a turn that hears nothing for `ACP_STALL_MS` with no call open and nothing in the background has its process ended
 //   and fails (a request upstream that never answers: agy's sat 46 minutes at 0% CPU, FB-80).
-// The updates and a prompt's answer are read by the station's MoonBit program (mb/src/acp, mb/src/reader
-// agents_own.mbt), off the station's thread: what the model says is put together there, its steps given the session's
+// The updates and a prompt's answer are read by the station's reader (stillfail-pion
+// stillfail-pion), off the station's thread: what the model says is put together there, its steps given the session's
 // actor there, and this is told what it keeps of them (the transcript's lines, a prompt's answer, the usage) and given
 // the lines it answers (its requests' answers, the runtime's requests). What each runtime does its own way (how it is
 // started and signed in, how it is given the station's instructions, a message for the running turn, what it says of
@@ -61,7 +61,7 @@ export function errorText(error: Json): string {
 }
 
 /// How a prompt's answer ends the turn, told apart by `classify` when it failed. What the program reads a process by
-/// does this (mb/src/acp `acp_outcome`); this is what it is held to.
+/// does this (stillfail-pion `acp_outcome`); this is what it is held to.
 export function acpOutcome(answer: Json, classify: (text: string) => FailureReason): TurnOutcome {
   if (answer?.error !== undefined) {
     const said = errorText(answer.error);
@@ -73,14 +73,14 @@ export function acpOutcome(answer: Json, classify: (text: string) => FailureReas
   return { kind: "completed" };
 }
 
-/// A call under way, as it started: its name (as the station names it: mb/src/acp `acp_named`), its input and when it
+/// A call under way, as it started: its name (as the station names it: stillfail-pion `acp_named`), its input and when it
 /// began.
 export type Call = { name: string; input: Json; startedAt?: number };
 
 /// What is being said, as a transcript keeps it: the step's kind and its text so far.
 export type Said = { type: "assistant" | "thinking"; text: string };
 
-/// Its live steps as the program keeps them (mb/src/acp `Live::state`).
+/// Its live steps as the program keeps them (stillfail-pion `Live::state`).
 export type AcpLiveState = { open: string[]; said: string | null; n: number; phase: string | null; background?: string[] };
 
 /// A session as a next station takes it up. What a station before this one's handed over may lack.
@@ -93,7 +93,7 @@ export type AcpSnapshot = ProcessSnapshot & {
   steering?: string[];
   said?: Said | null;
   calls?: [string, Call][];
-  /// What the model said last in the running turn, and Grok Build's subagents' steps (mb/src/acp `Session::state`).
+  /// What the model said last in the running turn, and Grok Build's subagents' steps (stillfail-pion `Session::state`).
   saidLast?: string;
   children?: [string, Json][];
 };
@@ -102,7 +102,7 @@ export type AcpSnapshot = ProcessSnapshot & {
 /// database of its own; Hermes'; Antigravity CLI's): <dir>/<session id>.jsonl, a line for each thing said and done, as
 /// Cursor's bridge keeps its own (read/transcript.ts reads them alike): the person's messages, what was said once whole
 /// (something else came), a call once done with what it said, the turn's usage, its end. The program says each line
-/// (mb/src/acp `kept`) but the session's opening, a turn's usage and an end by its process exiting; each is written in
+/// (stillfail-pion `kept`) but the session's opening, a turn's usage and an end by its process exiting; each is written in
 /// turn off the station's thread, a turn's end said once what came before it is (`settled`).
 /// How much of a kept transcript's end is read for its running turn (lastOfTurn).
 const TAIL = 1 << 20;

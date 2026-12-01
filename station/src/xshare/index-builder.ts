@@ -55,7 +55,7 @@ export class ChatShareIndexBuilder {
       return Promise.resolve(false);
     }
     return new Promise<boolean>((resolve) => {
-      // (by the MoonBit builder, station/mb's src/activity, share.mbt: `MbBackfill`)
+      // (by the reader's builder, stillfail-pion: `MbBackfill`)
       let worker: MbBackfill;
       try {
         worker = new MbBackfill({ mode: "session-backfill", options: { binary: this.binary, config: this.readers, logAt: "readers" } }, ["--builder", "session-backfill", "--db", path], this.store.backfillPriority, 20);

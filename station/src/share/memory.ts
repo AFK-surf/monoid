@@ -11,7 +11,7 @@
 //   is in blobs/ by hash, a file's recent ones too (what a merge reads as the version both were made from).
 // - An edit here is found by the station looking at the files (a watch, settled a moment) and made a record of its own.
 //   A version from another station that comes after this one's is written over it; one made beside it is merged
-//   (station/mb src/memory, the MoonBit program's: memory-mb.ts), each station computing the same from the same two, so
+//   (stillfail-pion, the reader's: memory-mb.ts), each station computing the same from the same two, so
 //   they come to one with no station to decide. The files are read, hashed and kept in blobs/ there too, none of their
 //   bytes on the station's thread but those it writes or sends.
 // - No station is the one to follow: a station off keeps its copy, and is brought level when it is back. What a station
@@ -96,12 +96,12 @@ export function recOf(raw: unknown): Rec | null {
 const history = (r: Rec) => [r.hash, ...r.prev].filter((h) => h !== "");
 const after = (r: Rec, prev: string[]) => [...new Set([r.hash, ...prev, ...r.prev].filter((h) => h !== ""))].slice(0, PREV_MOST);
 
-/// What one station's record of a file and another's make, as the program decides it (mb/src/memory decide.mbt): the
+/// What one station's record of a file and another's make, as the program decides it (stillfail-pion): the
 /// one that comes after the other, or, made beside each other, a merge both stations compute alike (its content kept in
 /// blobs/ by then; `beside`: the other's version kept beside it, where it could not be merged).
 type Outcome = { kind: "keep" } | { kind: "take"; content: boolean } | { kind: "merge"; rec: Rec; beside: { path: string; rec: Rec } | null };
 
-/// What the program found of a file of the memory (mb/src/memory files.mbt `scan`): its content's hash (kept in
+/// What the program found of a file of the memory (stillfail-pion `scan`): its content's hash (kept in
 /// blobs/ where it changed), size, shared mode and mtime; `empty`: a MEMORY.md of nothing yet, not kept.
 type Found = { path: string; hash: string; size: number; mode: number; mtime: number; empty?: true };
 
@@ -118,7 +118,7 @@ export type MemoryDeps = {
   still?: boolean;
   /// Tests: a directory's watch (ops/follow.ts).
   watch?: Watch;
-  /// Tests: the MoonBit program (readerBinary's where none is given).
+  /// Tests: the reader (readerBinary's where none is given).
   binary?: string;
   /// Live `config.json` `readers` snapshot getter for `--builder memory`.
   readers?: () => ReaderSelectConfig;
@@ -144,7 +144,7 @@ export function memoryFollowed(rel: string): boolean {
   return parts.slice(i + 1).every((n) => portableName(n) && !SKIPPED.has(n));
 }
 
-/// Same ordering as `station/mb/src/memory/decide.mbt` `newer` (and `pion/station/packages/memory/src/decide.pion` `rec_newer`).
+/// Same ordering as `stillfail-pion` `newer` (and `pion/station/packages/memory/src/decide.pion` `rec_newer`).
 const newer = (a: Rec, b: Rec): boolean =>
   a.at !== b.at ? a.at > b.at : a.by !== b.by ? a.by > b.by : a.hash > b.hash;
 
@@ -295,7 +295,7 @@ export class MemorySync {
 
   /// The memory's files in `dir` as they are now, in the order they were read, those changed since the station kept
   /// them kept in blobs/, and the skills that are not shared as they are (too large, a link): their records stay as they
-  /// were. Read by the program (mb/src/memory files.mbt `scan`, as test/reference/memory-merge.ts `readMemory`).
+  /// were. Read by the program (stillfail-pion `scan`, as test/reference/memory-merge.ts `readMemory`).
   async #read(dir: string, kept: Record<string, Rec>): Promise<{ files: Map<string, Found>; held: Set<string> }> {
     const answer = await this.#program.ask<{ files: Found[]; held: string[] }>("scan", {
       dir, blobs: join(this.#root(), "blobs"), kept: Object.fromEntries(Object.entries(kept).map(([p, r]) => [p, r.hash])),
@@ -355,7 +355,7 @@ export class MemorySync {
   async #mend(ws: string): Promise<boolean> {
     const kept = this.#kept.get(ws)!;
     // Skills kept apart: `<base>-<tag>` whose front matter names it so and says `[<station>]` of that tag (each
-    // SKILL.md read by the program: mb/src/memory answer.mbt `asides`).
+    // SKILL.md read by the program: stillfail-pion `asides`).
     const skills: { skill: string; hash: string; author: string }[] = [];
     for (const [path, rec] of Object.entries(kept.files)) {
       const m = /^skills\/([^/]+)\/SKILL\.md$/.exec(path);
@@ -485,7 +485,7 @@ export class MemorySync {
     let projectsUpdated = false;
     for (const [path, rec] of Object.entries(theirs)) {
       const mine = kept.files[path];
-      // Short-circuit guaranteed Keep decisions locally (matching decide.mbt:409-417) so syncing workspaces with
+      // Short-circuit guaranteed Keep decisions locally (matching stillfail-pion) so syncing workspaces with
       // hundreds of unchanged skills does not issue a serial stdio IPC round-trip per file.
       if (mine !== undefined) {
         if (mine.hash === rec.hash) {

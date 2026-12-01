@@ -1,5 +1,5 @@
 // A chat's entries and its own log of letters (`entries`, `letters`: GET /threads/:id/entries, /letters) by the
-// MoonBit reader (station/mb src/readops/entries.mbt; read/pool.ts MOVED) as the worker reads them, on the same
+// reader (stillfail-pion; read/pool.ts MOVED) as the worker reads them, on the same
 // database: messages of people, agents (with and without what they ran said, of a session that went on in another
 // runtime, of one gone), the station and the local page, edits, cards and options from before cards, attachments and
 // quotes (one list not as it should be), a letter in and out, a notice's change; every way of paging (since, back,
@@ -17,7 +17,7 @@ import { REFERENCE, readersOf } from "./reference.ts";
 
 const binary = pionBinary();
 
-test("the MoonBit reader reads a chat's entries and letters as the worker does", { skip: binary === null ? "the MoonBit program is not built here" : false }, async () => {
+test("the reader reads a chat's entries and letters as the worker does", { skip: binary === null ? "the reader is not built here" : false }, async () => {
   const data = mkdtempSync(join(tmpdir(), "mb-reader-entries-"));
   writeFileSync(join(data, "config.json"), JSON.stringify({ connects: [{ id: "team", slack: { botName: "Helper", team: { id: "T1", name: "Team" } } }] }));
   writeFileSync(join(data, "slack-names.json"), JSON.stringify({ "u:T1:U1": { person: { name: "Una", picture: "https://p/u.png" } } }));

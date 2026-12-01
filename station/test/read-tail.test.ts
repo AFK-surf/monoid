@@ -1,5 +1,5 @@
-// A watched transcript followed by the live view (mb/src/reader/live.mbt `read_soon`), each read of what it gained done
-// by the readers (read/pool.ts `tailRead`: the MoonBit program's, and the reference's) or by the live view's reader of
+// A watched transcript followed by the live view (stillfail-pion `read_soon`), each read of what it gained done
+// by the readers (read/pool.ts `tailRead`: the reader's, and the reference's) or by the live view's reader of
 // its own (none given): the same entries at the same places as a whole read of it (test/reference/tail.ts
 // `ChainTail`), read after read, as a Claude Code transcript is written a piece at a time (a line cut in two), a chain
 // goes on into a Codex transcript, one is written anew shorter, one is put away compressed, and one taken up from where

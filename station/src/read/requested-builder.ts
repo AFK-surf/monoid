@@ -13,7 +13,7 @@ import {
 import type { ReaderMode } from "./reader-select.ts";
 import { classifyProgram, readerTelemetry } from "./reader-telemetry.ts";
 
-/// A builder in MoonBit or Pion (read/mb-reader.ts): its program (resolved on each spawn when given as a getter
+/// A builder of the reader (read/mb-reader.ts): its program (resolved on each spawn when given as a getter
 /// or async-probe-capable `select` descriptor) and arguments. It knows nothing of the backfill permit, which
 /// the builder here takes for it around each batch it asks, and gives back when the batch is answered; or (`lazy`) it
 /// asks for the permit itself when it is about to write: a line `{"take": true}` answered `{"permit": …}`,
@@ -28,7 +28,7 @@ export type MbBuilder = {
   lazy?: boolean;
   repair?: () => void;
 };
-/// What stands for a MoonBit builder in the permit: never a thread's.
+/// What stands for a builder in the permit: never a thread's.
 let nextOwner = 0x40000000;
 
 type Waiter = { resolve: () => void; reject: (error: Error) => void; done: () => void };
@@ -43,7 +43,7 @@ export class RequestedBuilder<K extends number | string> {
   readonly #waiting = new Map<K, Set<Waiter>>();
   #worker: MbProcess | null = null;
   readonly #mb: MbBuilder;
-  /// The MoonBit builder's own in the permit, and whether it holds it for the batch it was asked.
+  /// The reader's builder's own in the permit, and whether it holds it for the batch it was asked.
   #owner = 0;
   #holding = false;
   #current: K | null = null;
@@ -65,7 +65,7 @@ export class RequestedBuilder<K extends number | string> {
     return this.#options.priority instanceof SharedArrayBuffer ? new Int32Array(this.#options.priority) : null;
   }
 
-  /// A batch asked of the MoonBit builder, once it holds the permit (store/backfill.ts); without it, the batch is not
+  /// A batch asked of the reader's builder, once it holds the permit (store/backfill.ts); without it, the batch is not
   /// done, after a pause.
   #askMb(process: MbProcess, message: Record<string, unknown>): void {
     if (this.#mb.lazy) {
@@ -81,7 +81,7 @@ export class RequestedBuilder<K extends number | string> {
     process.postMessage(message);
   }
 
-  /// The MoonBit builder's answer: the permit given back, and a batch that did not finish everything followed by a
+  /// The reader's builder's answer: the permit given back, and a batch that did not finish everything followed by a
   /// pause before it is answered.
   #answeredMb(process: MbProcess, result: { done: boolean; error?: string; take?: boolean; give?: boolean; fallback?: boolean }): void {
     if (result.fallback === true) {

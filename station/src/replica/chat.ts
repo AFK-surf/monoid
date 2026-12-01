@@ -1,6 +1,6 @@
 // One chat read from a station's copy that this station keeps (replica/AGENTS.md "One chat from a copy"), for a
-// handoff prompt on another station while that station is away (handoff.ts). The MoonBit program reads it off the main
-// thread (`--builder replica-chat`, station/mb/src/replica/chat.mbt): it folds the newest generation's batches in a
+// handoff prompt on another station while that station is away (handoff.ts). The reader reads it off the main
+// thread (`--builder replica-chat`, stillfail-pion): it folds the newest generation's batches in a
 // scratch database and takes out only the chat's thread row, its last entries of people and agents, and its sessions,
 // each part bounded. No TypeScript fallback.
 import { sep } from "node:path";

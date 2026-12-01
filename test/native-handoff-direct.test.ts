@@ -304,7 +304,7 @@ test("restore filters by --targets, downloads chunks concurrently in order, and 
   const { createHash } = await import("node:crypto");
   const { archiveTarget, resolveTargets, restore } = await import(pathToFileURL(script).href);
 
-  assert.equal(archiveTarget(`reader-harness-linux-x64-${"0".repeat(24)}.tar.gz`), "linux-x64");
+  assert.equal(archiveTarget(`pion-harness-linux-x64-${"0".repeat(24)}.tar.gz`), "linux-x64");
   assert.equal(archiveTarget(`reader-darwin-arm64-${"1".repeat(24)}.tar.gz`), "darwin-arm64");
   assert.equal(archiveTarget(`shell-ios-sim-arm64-${"2".repeat(24)}.tar.gz`), "ios-sim-arm64");
   assert.equal(archiveTarget(`iroh-wasm-wasm32-${"3".repeat(24)}.tar.gz`), "wasm32");
@@ -317,7 +317,7 @@ test("restore filters by --targets, downloads chunks concurrently in order, and 
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const sha = "c".repeat(40);
   const mkReceipt = (n: number) => `1700000000-${sha}/00000000-0000-4000-8000-00000000000${n}`;
-  const linuxName = `reader-harness-linux-x64-${"a".repeat(24)}.tar.gz`;
+  const linuxName = `pion-harness-linux-x64-${"a".repeat(24)}.tar.gz`;
   const macName = `reader-darwin-arm64-${"b".repeat(24)}.tar.gz`;
   const wasmName = `iroh-wasm-wasm32-${"c".repeat(24)}.tar.gz`;
   const unknownName = `mystery-tool-${"d".repeat(24)}.tar.gz`;
@@ -523,8 +523,8 @@ test("restore skips archives already in STILLFAIL_NATIVE_CACHE, excludes parts, 
   const { existsSync } = await import("node:fs");
   const { archiveMeta, restore } = await import(pathToFileURL(script).href);
 
-  assert.deepEqual(archiveMeta(`reader-harness-linux-x64-${"a".repeat(24)}.tar.gz`), {
-    part: "reader-harness",
+  assert.deepEqual(archiveMeta(`pion-harness-linux-x64-${"a".repeat(24)}.tar.gz`), {
+    part: "pion-harness",
     target: "linux-x64",
     key: "a".repeat(24),
   });
@@ -549,7 +549,7 @@ test("restore skips archives already in STILLFAIL_NATIVE_CACHE, excludes parts, 
   const harnessKey = "3".repeat(24);
   const cachedName = `reader-linux-x64-${cachedKey}.tar.gz`;
   const partialName = `pion-reader-linux-x64-${partialKey}.tar.gz`;
-  const harnessName = `reader-harness-linux-x64-${harnessKey}.tar.gz`;
+  const harnessName = `pion-harness-linux-x64-${harnessKey}.tar.gz`;
 
   // Populate a complete cache entry (with manifest.json) and an incomplete directory (without manifest.json).
   mkdirSync(join(cacheDir, "reader", `linux-x64-${cachedKey}`), { recursive: true });
@@ -582,14 +582,14 @@ test("restore skips archives already in STILLFAIL_NATIVE_CACHE, excludes parts, 
   await restore(inbox, sha, {
     targets: "host",
     host: "linux-x64",
-    excludeParts: "reader-harness",
+    excludeParts: "pion-harness",
     cacheDir,
     backoffMs: () => 1,
     fetcher: async (at: string | URL, _init?: RequestInit, opts?: { routeMs?: number }) => {
       const path = new URL(String(at)).pathname;
       fetched.push({ path, routeMs: opts?.routeMs });
       if (path.endsWith("000000000010")) throw new Error("cached archive should not be fetched");
-      if (path.endsWith("000000000012")) throw new Error("excluded reader-harness should not be fetched");
+      if (path.endsWith("000000000012")) throw new Error("excluded pion-harness should not be fetched");
       if (fetched.length <= 2) {
         throw new DOMException("The operation was aborted due to timeout", "TimeoutError");
       }
@@ -652,7 +652,7 @@ test("restore skips archives already in STILLFAIL_NATIVE_CACHE, excludes parts, 
   const cliMock = `globalThis.fetch = async (at) => { throw new Error("unexpected fetch " + at); };`;
   const cliRes = spawnSync(
     process.execPath,
-    ["--import", "data:text/javascript," + encodeURIComponent(cliMock), script, "get", cliInbox, sha, "--targets", "all", "--exclude-parts", "reader-harness, mesh"],
+    ["--import", "data:text/javascript," + encodeURIComponent(cliMock), script, "get", cliInbox, sha, "--targets", "all", "--exclude-parts", "pion-harness, mesh"],
     { encoding: "utf8", env: { ...process.env, STILLFAIL_DIRECT_DNS: "", STILLFAIL_NATIVE_CACHE: "" }, timeout: 10_000 },
   );
   assert.equal(cliRes.status, 0, cliRes.stderr);

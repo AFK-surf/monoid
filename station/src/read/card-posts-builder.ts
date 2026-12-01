@@ -1,7 +1,7 @@
 import type { BackfillOptions } from "./mb-reader.ts";
 import { RequestedBuilder } from "./requested-builder.ts";
 
-/// Prepare the old threads' posts that carry a card or options, by the MoonBit builder (station/mb, src/cards;
+/// Prepare the old threads' posts that carry a card or options, by the reader's builder (stillfail-pion;
 /// `binary`: the program, a test's own where it gives one).
 export class CardPostsBuilder extends RequestedBuilder<number> {
   constructor(path: string, options: BackfillOptions = {}, binary?: string) {
@@ -14,7 +14,7 @@ export class CardPostsBuilder extends RequestedBuilder<number> {
   }
 }
 
-/// The old closed-card lookup, on its own queue, by the MoonBit builder (station/mb, src/lookups).
+/// The old closed-card lookup, on its own queue, by the reader's builder (stillfail-pion).
 export class ClosedCardsBuilder extends RequestedBuilder<number> {
   constructor(path: string, options: BackfillOptions = {}, binary?: string) {
     super(
@@ -27,7 +27,7 @@ export class ClosedCardsBuilder extends RequestedBuilder<number> {
   }
 }
 
-/// Prepare the people-time lookup for only the old chats a read needs, by the MoonBit builder (station/mb,
+/// Prepare the people-time lookup for only the old chats a read needs, by the reader's builder (stillfail-pion,
 /// src/lookups).
 export class PeopleSinceBuilder extends RequestedBuilder<number> {
   constructor(path: string, options: BackfillOptions = {}, binary?: string) {

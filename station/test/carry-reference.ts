@@ -1,5 +1,5 @@
-// The gathering and placing of a retired station's files as a worker thread did them before they were the MoonBit
-// program's (station/src/replica/carry.ts, station/mb src/replica/carry.mbt): the tests' only, what the program is
+// The gathering and placing of a retired station's files as a worker thread did them before they were the reader's
+// program's (station/src/replica/carry.ts, stillfail-pion): the tests' only, what the program is
 // compared with on the same data (mb-replica-carry.test.ts), and the files the tests make to give it. What it does is
 // carry.ts's to say.
 import { execFileSync } from "node:child_process";

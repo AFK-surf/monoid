@@ -31,7 +31,7 @@ function served() {
   const due: { at: number; f: () => void }[] = [];
   const routes: string[][] = [];
   const settled: { by: string; answer: unknown }[] = [];
-  const s = new Served("stillfail-reader", mkdtempSync(join(tmpdir(), "served-")), async () => ({ status: 200, headers: {}, body: Buffer.alloc(0) }), () => {}, undefined, {
+  const s = new Served("stillfail-pion", mkdtempSync(join(tmpdir(), "served-")), async () => ({ status: 200, headers: {}, body: Buffer.alloc(0) }), () => {}, undefined, {
     spawn: (_binary, args) => {
       const p = new Program(args);
       programs.push(p);

@@ -16,11 +16,11 @@ type Waiter = { resolve: () => void; reject: (error: Error) => void; done: () =>
 const IDLE_MS = 5_000;
 /// The pause after a batch that did not finish, for the station's other work.
 const PAUSE_MS = 20;
-/// What stands for the MoonBit builder in the backfill permit: never a thread's.
+/// What stands for the reader's builder in the backfill permit: never a thread's.
 let nextOwner = 0x50000000;
 
-/// Work only while a program is waiting. Concurrent requests share each scope's bounded work. By the MoonBit builder
-/// (station/mb, src/outflow; `binary`: the program, a test's own where it gives one), the pool taking the backfill
+/// Work only while a program is waiting. Concurrent requests share each scope's bounded work. By the reader's builder
+/// (stillfail-pion; `binary`: the program, a test's own where it gives one), the pool taking the backfill
 /// permit for it around each batch (read/requested-builder.ts does the same).
 export class OutflowChatIndex {
   #worker: MbProcess | null = null;
@@ -163,7 +163,7 @@ export class OutflowChatIndex {
     if (scope === undefined) return;
     this.#current = scope;
     const worker = this.#worker;
-    // (the MoonBit builder asked once it holds the permit; without it, not done)
+    // (the reader's builder asked once it holds the permit; without it, not done)
     if (!takeBackfill(this.#priority(), this.#owner)) {
       this.#timers.after(PAUSE_MS, () => { if (this.#worker === worker && !this.#closed) this.#answer({ done: false }); });
       return;

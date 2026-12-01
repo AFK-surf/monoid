@@ -990,7 +990,7 @@ export class Accounts {
   }
 
   /// Session `key`'s processes of `runtime` on `ranOn` (null: the session's own profile) kept missing the station's tools:
-  /// three in a row, the last after a backoff longer than a station handover (actor_run.mbt `continue_undeclared_end`,
+  /// three in a row, the last after a backoff longer than a station handover (stillfail-pion `continue_undeclared_end`,
   /// FB-66). That profile is passed over for that runtime (`toolsOutOf`) until a turn on it reaches them (`toolsReached`)
   /// or for TOOLS_OUT_FOR_MS, and a session left to the station goes on on another profile of its runtime that can run
   /// its model, else on another runtime's (`takeAcross`), never from one paid for already to one billed per use. The

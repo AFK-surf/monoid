@@ -309,13 +309,13 @@ export function backfillNextWorkspace(db: DatabaseSync): boolean {
   return false;
 }
 
-/// How long the MoonBit reader is kept with nothing asked of it and its background done.
+/// How long the reader is kept with nothing asked of it and its background done.
 const IDLE_MS = 60_000;
 
 /// A separate connection and worker keep both the backfill and reads away from the station's request thread. In-memory
 /// stores (tests) use the same bounded algorithm on their own connection; they cannot be opened by another worker.
 export class UseIndex {
-  /// What of the MoonBit reader's background was found done, for the one started after it (MbUseReader `known`).
+  /// What of the reader's background was found done, for the one started after it (MbUseReader `known`).
   #known = { uses: false, rebox: false };
   /// The idle reader's going armed (IDLE_MS), called off by an ask.
   #idle: (() => void) | null = null;
@@ -354,7 +354,7 @@ export class UseIndex {
 
   #start(): MbUseReader {
     if (this.#worker !== null) return this.#worker;
-    // (by the MoonBit program, station/mb's src/vaultuses)
+    // (by the reader, stillfail-pion)
     const sel = resolveReaderSelection("vault-uses", { binary: this.#binary, config: this.#readers, logAt: "readers" });
     const worker = new MbUseReader(sel, this.#path!, this.#priority, this.#known);
     const owner = worker.threadId;
@@ -391,7 +391,7 @@ export class UseIndex {
   /// Whether a reader runs now.
   get running(): boolean { return this.#worker !== null; }
 
-  /// The MoonBit reader let go at once if nothing is asked of it and its background is done: 1, else 0 (the station
+  /// The reader let go at once if nothing is asked of it and its background is done: 1, else 0 (the station
   /// short of memory: read/pool.ts `trimIdle`). The next ask starts it again.
   trimIdle(): number {
     if (this.#closed || !this.#letGoable()) return 0;
@@ -414,7 +414,7 @@ export class UseIndex {
     void worker.terminate();
   }
 
-  /// Nothing asked of the MoonBit reader and its background done: it goes after IDLE_MS unless asked again. Kept from
+  /// Nothing asked of the reader and its background done: it goes after IDLE_MS unless asked again. Kept from
   /// the station's start, it held 15 MB for the hours nobody used the vault (2026-11-15).
   #idleLater(): void {
     if (this.#closed || this.#idle !== null || !this.#letGoable()) return;

@@ -1,4 +1,4 @@
-// Where the export's work runs: a process of its own as the station runs (the MoonBit program, station/mb's
+// Where the export's work runs: a process of its own as the station runs (the reader, stillfail-pion's
 // src/replica), so none of its reads, hashing, compressing or writing is on the main thread; the TypeScript it is held
 // to line by line in the test's thread in tests (test/reference/replica-work.ts `InlineRunner`).
 import { sep } from "node:path";
@@ -39,7 +39,7 @@ export type RunnerOptions = {
   readers?: ReaderSelectConfig | (() => ReaderSelectConfig);
 };
 
-/// What the work runs in: the MoonBit program's process, or a test's own, asked and answering a message each,
+/// What the work runs in: the reader's process, or a test's own, asked and answering a message each,
 /// `{id, answer}` or `{id, error}`.
 type Thread = {
   on(event: "message", f: (m: { id: number; answer?: unknown; error?: string }) => void): unknown;
@@ -50,7 +50,7 @@ type Thread = {
   terminate?(): Promise<number>;
 };
 
-/// The work in the MoonBit/Pion program (`--builder replica-export`).
+/// The work in the program (`--builder replica-export`).
 export function exportThread(o: RunnerOptions, binary?: string | ResolvedReaderSelection): Thread {
   const args = ["--builder", "replica-export", "--db", o.db, "--replica", o.replica, "--data-dir", o.dataDir, "--origin", o.origin, "--sep", sep, "--compact-heads"];
   if (o.chunkBytes !== undefined) args.push("--chunk-bytes", String(o.chunkBytes));

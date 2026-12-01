@@ -17,7 +17,7 @@ export type MinuteResponse = { id?: number; error?: string; complete?: boolean; 
 const IDLE_MS = 60_000;
 
 /// Check whether the statistics kept apart from the usage itself (the remote tasks' index, the chats' and cards' counts)
-/// are complete for a reader, without writing or filling old history, by the MoonBit checker (station/mb, src/usage:
+/// are complete for a reader, without writing or filling old history, by the reader's checker (stillfail-pion, src/usage:
 /// `--builder usage-check`; what was spent is counted as it is written, store/usage-15m.ts, and needs none; `binary`: the program, a test's own where it gives one). One with
 /// nothing asked of it goes after IDLE_MS (or at once: `trimIdle`) and is started again by the next ask: it keeps
 /// nothing between asks (each is answered from the database as it is then), and what this keeps (`complete`) stays.

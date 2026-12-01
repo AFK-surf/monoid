@@ -207,7 +207,7 @@ export type RetireDeps = {
   git?: (dir: string, args: string[]) => Promise<string>;
   /// The most hashes one `retire.lacking` asks of and takes (LACK_MOST unless a test says).
   lackMost?: number;
-  /// carry.ts's gathering, placing and preview (the MoonBit program's, a gathering stopped by `signal`, unless a test
+  /// carry.ts's gathering, placing and preview (the reader's, a gathering stopped by `signal`, unless a test
   /// says otherwise).
   work?: { gather: typeof gatherSoon; place: typeof placeSoon; preview?: typeof previewSoon };
   /// Live `config.json` `readers` snapshot or getter for `replica-carry` engine selection.
@@ -289,7 +289,7 @@ const roomHere = (data: string) => async () => {
   return { free: s === null ? null : Number(s.bavail) * Number(s.bsize), clones: s === null ? false : await clonesAt(data) };
 };
 
-// (the gathering, placing and preview: carry.ts, the MoonBit program's)
+// (the gathering, placing and preview: carry.ts, the reader's)
 export { gatherSoon, placeSoon, previewSoon };
 
 /// What a retirement of a workspace would move, as the app shows it before a person retires the station (GET

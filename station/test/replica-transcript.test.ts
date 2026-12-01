@@ -1,5 +1,5 @@
 // Tests for Phase 2 session transcript 4 MiB chunked CAS incremental backup, GC, `carriedTo` path remapping on
-// restore, `includeTranscripts: false` S3 policy, and workspace exclusion (both TS reference and MoonBit reader).
+// restore, `includeTranscripts: false` S3 policy, and workspace exclusion (both TS reference and reader).
 import assert from "node:assert/strict";
 import { createHash, createHmac } from "node:crypto";
 import { EventEmitter } from "node:events";
@@ -33,7 +33,7 @@ import { takeBack } from "./reference/replica-restore.ts";
 import { InlineRunner } from "./reference/replica-work.ts";
 
 const binary = pionBinary();
-const skipMb = binary === null ? "the MoonBit program is not built here (station/mb/build.sh)" : false;
+const skipMb = binary === null ? "stillfail-pion is not built here (pion/station/scripts/build.sh)" : false;
 
 const scopes: Scope.Closeable[] = [];
 const closing: (() => Promise<void>)[] = [];
@@ -797,7 +797,7 @@ test("incremental transcript pass budget (files & bytes) and safe tr_del / GC (T
   assert.equal(bigPass.more, false, "single file exceeding transcriptPassBytes completes in 1 pass");
   assert.equal(Object.keys(await loadLocalTranscriptFiles(join(bigData, "replica"), bigPass.heads[HOME]!)).length, 3, "2500B file split into 3 chunks of 1024B");
 
-  // 3. MoonBit reader parity for transcriptPassFiles=2 (when binary is built)
+  // 3. reader parity for transcriptPassFiles=2 (when binary is built)
   if (binary !== null) {
     const mbSrc = makeFiveFileStation("tr-budget-mb");
     const mbReplica = join(mbSrc.data, "replica");
@@ -1642,7 +1642,7 @@ test("D71: AGY brain exact pruning (no-descend) + restore parity + legacy backup
   takeBack(legacyDir, join(legacyDir, "stillfail.db"), now + 2000);
   assert.equal(existsSync(legacyPath.replace(s.data, legacyDir)), true, "legacy backup scratch file still restores cleanly");
 
-  // 4. MoonBit reader parity: forbid_readdir proves MoonBit never calls readdir on pruned dirs
+  // 4. reader parity: forbid_readdir proves the reader never calls readdir on pruned dirs
   if (binary !== null) {
     const replicaMb = join(s.data, "replica-mb");
     const mb = await makeMbExportHelper(s.db, replicaMb, s.data, originId, 4096, [
@@ -2369,7 +2369,7 @@ test("D71: tr_del batch throttling drains 7 stale records in 3 passes (3 + 3 + 1
   }
 });
 
-/// Exports `s` to `replica` until it is caught up, in the TS reference (`mode: "ts"`) or the MoonBit reader, a new
+/// Exports `s` to `replica` until it is caught up, in the TS reference (`mode: "ts"`) or the reader, a new
 /// exporter each call (as a station's start): the rounds it took, none past `most`.
 async function exportCaughtUp(mode: "ts" | "mb", s: { db: string; data: string }, replica: string, now: number, most: number) {
   const originId = sid("a");
@@ -2540,7 +2540,7 @@ test("D75: MoonBit exporter validates head.json by content hash, never serves st
 type D76Opts = { files?: number; bytes?: number; deletes?: number; grace?: number };
 type D76Pass = { tr: string[]; trDel: string[]; more: boolean };
 
-/// The TS reference's or the MoonBit reader's exporter of `s`, with the given transcript budgets.
+/// The TS reference's or the reader's exporter of `s`, with the given transcript budgets.
 async function d76Exporter(mode: "ts" | "mb", s: { db: string; data: string }, replica: string, clock: { now: number }, workspaces: { workspace: string; name: string }[], opts: D76Opts = {}) {
   if (mode === "ts") {
     const e = new Exporter({

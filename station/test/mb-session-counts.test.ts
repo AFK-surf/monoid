@@ -1,4 +1,4 @@
-// The MoonBit builder of the overview's session counts (station/mb, src/counts) brings old sessions across as
+// The reader's builder of the overview's session counts (stillfail-pion) brings old sessions across as
 // `sessionCountsStep` does: the same answers and tables, batch by batch, with sessions written meanwhile and rowids
 // beyond 2^53; the station's backfill permit taken for each batch (read/mb-reader.ts `MbBackfill`).
 import assert from "node:assert/strict";
@@ -49,7 +49,7 @@ function tables(store: Store): string {
   ].join("\n");
 }
 
-test("the MoonBit builder counts old sessions batch by batch as sessionCountsStep does", async () => {
+test("the reader's builder counts old sessions batch by batch as sessionCountsStep does", async () => {
   assert.notEqual(binary, null, "the reader is built (pion/station/scripts/build.sh, or STILLFAIL_PION_READER)");
   const ts = old(), mb = old();
   const builder = new MbProcess(binary!, ["--builder", "session-counts", "--db", mb.path]);
@@ -73,7 +73,7 @@ test("the MoonBit builder counts old sessions batch by batch as sessionCountsSte
   }
 });
 
-test("a MoonBit backfill batch waits for the permit, and gives it back", async () => {
+test("a reader backfill batch waits for the permit, and gives it back", async () => {
   assert.notEqual(binary, null);
   const f = old();
   const priority = new SharedArrayBuffer(8), flags = new Int32Array(priority);

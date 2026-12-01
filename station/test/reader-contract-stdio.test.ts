@@ -1,6 +1,6 @@
 // Black-box stdio framing and lifecycle contract tests for any `stillfail-reader` binary.
 //
-// Targets `STILLFAIL_READER_CANDIDATE` when set, otherwise the shipped MoonBit `stillfail-reader`
+// Targets `STILLFAIL_READER_CANDIDATE` when set, otherwise the station's reader `stillfail-pion`
 // (`pionBinary()`). Never silently skips when the binary is missing.
 import assert from "node:assert/strict";
 import { type ChildProcess, spawn } from "node:child_process";
@@ -22,7 +22,7 @@ function resolveCandidateBinary(): string {
   const binary = pionBinary();
   assert.ok(
     binary !== null,
-    "stillfail-reader binary not found; set STILLFAIL_READER_CANDIDATE or run via `node ../scripts/native.ts run reader -- ...`",
+    "stillfail-pion binary not found; set STILLFAIL_READER_CANDIDATE or run via `node ../scripts/native.ts run pion-reader -- ...`",
   );
   return binary;
 }

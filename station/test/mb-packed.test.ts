@@ -1,4 +1,4 @@
-// Transcripts put away by the MoonBit program (`--builder packed`, station/mb src/packed and the shell's `zstd.segments`,
+// Transcripts put away by the reader (`--builder packed`, stillfail-pion and the shell's `zstd.segments`,
 // `zstd.check`; the station's sessions/packed-mb.ts for sessions/archive.ts) held to the TypeScript it replaced
 // (test/reference/packed.ts, and its `segmentedBytes` for what archive.ts made before): the same table byte for byte,
 // the same frames read of a file, the same answer to whether one is in segments, the same cuts between segments, and
@@ -51,7 +51,7 @@ import { checksum, fileOf, gnuHeader, numberInto, packTree, padding, tarOfHeader
 import { SEGMENT, framesOf, readSegments, seekTable, segmented, segmentedBytes, segmentedSoon, segmentsFrom, unpackedWhole } from "./reference/packed.ts";
 
 const binary = pionBinary();
-const skip = binary === null ? "the MoonBit program (stillfail-reader) is not built here" : false;
+const skip = binary === null ? "stillfail-pion is not built here (pion/station/scripts/build.sh)" : false;
 
 const dirs: string[] = [];
 let program: PackedProgram | null = null;

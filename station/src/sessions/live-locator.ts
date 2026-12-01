@@ -1,4 +1,4 @@
-// The live view's source and path lookup, off the main thread: by the MoonBit program (station/mb, src/locate;
+// The live view's source and path lookup, off the main thread: by the reader (stillfail-pion;
 // `--builder live-locator`), or what a test gives in its place (`reference`: the locator as a thread looked before,
 // test/workers/live-locator-worker.ts). Only a bounded batch of source ids and path hints crosses back at a time; the
 // source snapshot is taken before the filesystem is touched.

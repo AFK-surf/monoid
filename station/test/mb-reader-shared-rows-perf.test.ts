@@ -1,6 +1,6 @@
 // D68 bulk readops parity, query-plan and scale regression tests for `shared_rows` / `listed_threads` / `said_of_batch` /
-// `author_names_preloaded` / `original_runtime` prefetch (station/mb/src/readops/shared.mbt, shared_sql.mbt,
-// chatparts.mbt, people.mbt).
+// `author_names_preloaded` / `original_runtime` prefetch (stillfail-pion,
+// pion/station readops_core and readops_chats).
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -19,25 +19,19 @@ import { installLegacyEdits, legacyEditStep } from "./reference/backfill/legacy-
 
 const binary = pionBinary();
 const here = dirname(fileURLToPath(import.meta.url));
-const sharedSqlPath = join(here, "..", "mb", "src", "readops", "shared_sql.mbt");
+const sharedSqlPath = join(here, "..", "..", "pion", "station", "packages", "readops_core", "src", "shared_sql.pion");
 
 function parseSharedSqlConst(name: string): string {
   const src = readFileSync(sharedSqlPath, "utf8");
-  const lines = src.split(/\r?\n/);
-  const header = `let ${name} : String =`;
-  const idx = lines.findIndex((l) => l.trim() === header || l.trim() === `pub ${header}`);
-  assert.ok(idx >= 0, `could not find ${name} in shared_sql.mbt`);
-  const parts: string[] = [];
-  for (let i = idx + 1; i < lines.length; i++) {
-    const m = lines[i].match(/^\s*#\|(.*)$/);
-    if (!m) break;
-    parts.push(m[1]);
-  }
-  assert.ok(parts.length > 0, `empty SQL body for ${name}`);
-  return parts.join("\n");
+  const header = `pub let ${name.toUpperCase()} : String = `;
+  const line = src.split(/\r?\n/).find((l) => l.startsWith(header));
+  assert.ok(line !== undefined, `could not find ${name.toUpperCase()} in shared_sql.pion`);
+  const sql = JSON.parse(line.slice(header.length)) as string;
+  assert.ok(sql.length > 0, `empty SQL body for ${name}`);
+  return sql;
 }
 
-test("D68 bulk readops matches TS reference 0-diff across all edge cases", { skip: binary === null ? "the MoonBit program is not built here" : false }, async () => {
+test("D68 bulk readops matches TS reference 0-diff across all edge cases", { skip: binary === null ? "the reader is not built here" : false }, async () => {
   const data = mkdtempSync(join(tmpdir(), "mb-reader-d68-parity-"));
   writeFileSync(join(data, "config.json"), JSON.stringify({
     connects: [
@@ -303,7 +297,7 @@ test("D68 bulk readops matches TS reference 0-diff across all edge cases", { ski
   }
 });
 
-test("D68 bulk SQL constants from shared_sql.mbt avoid full entries scans on standard and legacy-edits stores", () => {
+test("D68 bulk SQL constants from shared_sql.pion avoid full entries scans on standard and legacy-edits stores", () => {
   const data = mkdtempSync(join(tmpdir(), "mb-reader-d68-plan-"));
   const store = Store.open(join(data, "stillfail.db"), join(data, "archive"));
   const db = store.db;
@@ -352,7 +346,7 @@ test("D68 bulk SQL constants from shared_sql.mbt avoid full entries scans on sta
   }
 });
 
-test("D68 medium-scale (500 archived + 100 live) parity and millisecond diagnostics", { skip: binary === null ? "the MoonBit program is not built here" : false }, async (t) => {
+test("D68 medium-scale (500 archived + 100 live) parity and millisecond diagnostics", { skip: binary === null ? "the reader is not built here" : false }, async (t) => {
   const data = mkdtempSync(join(tmpdir(), "mb-reader-d68-scale-"));
   const store = Store.open(join(data, "stillfail.db"), join(data, "archive"));
   const db = store.db;

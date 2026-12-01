@@ -146,7 +146,7 @@ export class PostBlockBuilder {
     const path = this.#store.db.location();
     if (path === null) { this.#answer({ done: false, error: "post block backfill requires a file-backed store" }); return; }
     if (this.#worker === null) {
-      // (by the MoonBit builder, station/mb's src/posts: `MbBackfill`)
+      // (by the reader's builder, stillfail-pion: `MbBackfill`)
       let worker: MbBackfill;
       try {
         worker = new MbBackfill({ mode: "post-blocks", options: { binary: this.#binary, config: this.#readers, logAt: "readers" } }, ["--builder", "post-blocks", "--db", path], this.#store.backfillPriority, REQUEST_BACKFILL_PAUSE_MS);

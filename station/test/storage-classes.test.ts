@@ -130,7 +130,7 @@ describe("the upkeep", () => {
     assert.equal(asked, 1);
   });
 
-  for (const mb of [true, false]) test(`the database's log past its bound is cut to nothing by the readers' checkpoint (${mb ? "the MoonBit program's" : "the reader thread's"})`, { skip: mb && pionBinary() === null && "the MoonBit reader is not built here" }, async () => {
+  for (const mb of [true, false]) test(`the database's log past its bound is cut to nothing by the readers' checkpoint (${mb ? "the reader's" : "the reader thread's"})`, { skip: mb && pionBinary() === null && "the reader is not built here" }, async () => {
     const data = tempDir(join(tmpdir(), "wal-"));
     const store = Store.open(join(data, "stillfail.db"), join(data, "archive"));
     const readers = readersOf(data, mb ? pionBinary() : null);

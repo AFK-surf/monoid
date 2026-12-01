@@ -1,7 +1,7 @@
 // Live view of sessions: what a running turn is doing, told at its turning points (the phase, each step starting and
 // ending), how fast the model writes, what a session has going in the background and its checklist, and the
-// transcript's entries as each is written whole. It runs in the sessions' MoonBit program (station/mb, reader
-// `--sessions`, mb/src/reader/live.mbt), as the pseudo-actor `#live` of the hub's program, where a Claude session's
+// transcript's entries as each is written whole. It runs in the sessions' program (stillfail-pion, reader
+// `--sessions`, stillfail-pion), as the pseudo-actor `#live` of the hub's program, where a Claude session's
 // events are read; this is Node's shell of it (`LiveHub`): it says the program what the station tells it (another
 // runtime's events, a session at work, a listener, a deleted session) and answers what the program asks of it: where a
 // session's transcripts are, a read of what one gained, a page of its past and where the readers' reading of it stands
@@ -43,11 +43,11 @@ export type LiveMessage =
 
 export type Listener = (message: LiveMessage) => void;
 
-/// How long a session is still followed once its turn is over (`running`; live.mbt `held_after_ms`).
+/// How long a session is still followed once its turn is over (`running`; stillfail-pion `held_after_ms`).
 export const HELD_AFTER_MS = 2 * 60_000;
 
 /// Where a session's history is read off the main thread (the readers: sessions/agents.ts): where the reading of its
-/// transcripts stands there (mb/src/history `Tail` `snapshot`; null: none found), to go on from; and up to `limit`
+/// transcripts stands there (stillfail-pion `Tail` `snapshot`; null: none found), to go on from; and up to `limit`
 /// entries just before `before`, in brief or whole, with the index of the first and how many there are (`end`).
 export type History = {
   state(key: string): Promise<TailState[] | null>;
@@ -62,11 +62,11 @@ export type Locate = (key: string) => Promise<Located> | Located;
 export type AsyncLocate = (key: string, signal: AbortSignal) => Promise<Located>;
 
 /// A read of one transcript on from where its reading stood (none: from its start), with where it stands after (the
-/// readers' `tailRead`, mb/src/history `tail_read`): each entry told otherwise in brief carries that beside it
+/// readers' `tailRead`, stillfail-pion `tail_read`): each entry told otherwise in brief carries that beside it
 /// (`~brief`); a state that says `entries: false` is only counted.
 export type TailRead = (runtime: RuntimeKind, state: TailState | { path: string; runtime: RuntimeKind; entries?: false }) => Promise<{ start: number; entries: TimelineEntry[]; state: TailState }>;
 
-/// A session's checklist as carried over to the next station process (live.mbt `carried_plans`).
+/// A session's checklist as carried over to the next station process (stillfail-pion `carried_plans`).
 export type CarriedPlan = { key: string; at: number; items: (PlanItem & { id?: string })[]; creating: [string, number][] };
 
 /// What the program knows the live view's shell by.
@@ -471,7 +471,7 @@ export class LiveHub {
   }
 }
 
-/// Where an entry read for the live view carries how it is told in brief (mb/src/history `brief`, which says it best of
+/// Where an entry read for the live view carries how it is told in brief (stillfail-pion `brief`, which says it best of
 /// the entry it read itself), where that is not the entry itself.
 const BRIEF = "~brief";
 /// An entry as read, whole.
@@ -479,7 +479,7 @@ const wholeOf = ({ [BRIEF]: _, ...e }: Json): TimelineEntry => e;
 /// An entry as read, in brief.
 const briefOfRead = (e: Json): TimelineEntry => e[BRIEF] ?? wholeOf(e);
 
-/// The MoonBit program's reader of the live view's own, where no readers are given (a test's): what a transcript
+/// The reader program's reader of the live view's own, where no readers are given (a test's): what a transcript
 /// gained read there as the readers read it (`tailRead`), off the main thread. Started as it is asked, on a directory of
 /// its own with an empty database (it reads transcripts, nothing of the station's store), and ended as soon as nothing
 /// is asked of it: one left running would outlive what started it (a test that never closes its hub).

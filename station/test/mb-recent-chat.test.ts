@@ -1,4 +1,4 @@
-// The MoonBit builder of the recent chats (station/mb, src/recent) makes the index's four parts as the TypeScript
+// The reader's builder of the recent chats (stillfail-pion) makes the index's four parts as the TypeScript
 // does and prepares the requested scopes as `RecentChatPreparation` does: the same schema, and for the same chats,
 // scope by scope and batch by batch, the same answers and the same tables, before and after the station writes.
 import assert from "node:assert/strict";
@@ -100,7 +100,7 @@ function same(ours: string[], theirs: string[], what: string) {
 const page = (db: Store["db"], { ws, home }: RecentChatScope) => ws === null ? readGlobalRecentChatIndex(db, 400)
   : ws === home ? readPreparedRecentHome(db, ws, 400) : readPreparedRecentWorkspace(db, ws, 400);
 
-/// Both databases, the TypeScript preparing one and the MoonBit builder the other; `settle` asks both for the scopes
+/// Both databases, the TypeScript preparing one and the reader's builder the other; `settle` asks both for the scopes
 /// until each is ready, `change(round)` written to both before each round, and compares them after every round.
 function both(shared?: number) {
   assert.notEqual(binary, null, "the reader is built (pion/station/scripts/build.sh, or STILLFAIL_PION_READER)");
@@ -139,7 +139,7 @@ function both(shared?: number) {
   return { ts, mb, settle, close: async () => { await builder.terminate(); ts.close(); mb.close(); } };
 }
 
-test("the MoonBit builder prepares the station's, a workspace's and home's recent chats as the TypeScript does", async () => {
+test("the reader's builder prepares the station's, a workspace's and home's recent chats as the TypeScript does", async () => {
   const f = both();
   try {
     const scopes = [{ ws: null, home: "A" }, { ws: "B", home: "A" }, { ws: "A", home: "A" }];

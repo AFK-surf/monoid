@@ -1,4 +1,4 @@
-// The MoonBit program serving a listening socket by carrying each connection to a port of this machine (station/mb's
+// The reader serving a listening socket by carrying each connection to a port of this machine (stillfail-pion's
 // src/front `forward`, through the shell's `tcp.listen`, `tcp.accept`, `tcp.open` asked as it waits for none of them):
 // many connections at once, a megabyte each way on each, each side's end carried as it comes, and one whose other end
 // is not there closed. Real sockets and a real process: the side run's.
@@ -12,7 +12,7 @@ import { test } from "node:test";
 import { MbProcess, pionBinary } from "../src/read/mb-reader.ts";
 
 const binary = pionBinary();
-const skip = binary === null ? "the MoonBit program is not built here (station/mb/build.sh)" : false;
+const skip = binary === null ? "stillfail-pion is not built here (pion/station/scripts/build.sh)" : false;
 
 /// What a socket sends until it ends.
 function all(s: Socket): Promise<Buffer> {

@@ -318,7 +318,7 @@ export class ColdRooms implements ColdStorage {
   /// The files of an archived session's transcripts that cold storage puts away, nothing of it on the station's thread.
   /// Runtime-owned files outside station storage are never removed. A shared runtime session is left hot while another
   /// chat can still use it. The main transcript and Claude's subagent files are compressed together. The transcripts are
-  /// found where the live view finds them (live.ts `locateAsync`, the MoonBit program's), their directories followed and
+  /// found where the live view finds them (live.ts `locateAsync`, the reader's), their directories followed and
   /// Claude's subagent files listed off it; where there is no locator (a test's hub), as its history finds them
   /// (`historyFound`).
   async historyFilesSoon(key: string, packing: boolean): Promise<string[]> {

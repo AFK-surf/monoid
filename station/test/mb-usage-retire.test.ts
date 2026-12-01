@@ -1,4 +1,4 @@
-// The MoonBit builder of the usage retirement (station/mb, src/usagefill) frees the statistics of before the quarters
+// The reader's builder of the usage retirement (stillfail-pion) frees the statistics of before the quarters
 // as `dropUsageIndexStep` does and takes the calls from before the quarters in as `fillUsage15mStep` does: the same
 // answers and tables, step by step, with calls recorded meanwhile.
 import assert from "node:assert/strict";
@@ -59,7 +59,7 @@ function same(ours: string[], theirs: string[], what: string) {
   assert.deepEqual({ ours: ours.filter((r) => !b.has(r)).slice(0, 5), theirs: theirs.filter((r) => !a.has(r)).slice(0, 5) }, { ours: [], theirs: [] }, what);
 }
 
-test("the MoonBit builder frees the old usage statistics and takes in the old calls as the TypeScript does", async () => {
+test("the reader's builder frees the old usage statistics and takes in the old calls as the TypeScript does", async () => {
   assert.notEqual(binary, null, "the reader is built (pion/station/scripts/build.sh, or STILLFAIL_PION_READER)");
   const ts = old(), mb = old();
   const builder = new MbProcess(binary!, ["--builder", "usage-retire", "--db", mb.path]);

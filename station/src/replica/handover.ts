@@ -862,7 +862,7 @@ export class Handover {
 
   /// Of sessions `keys`, those whose workspace is not named under this station's sessions directory but is a room of it
   /// all the same by its real path (its data directory reached through a link, or once named through one: /home/yf →
-  /// /home/YF), as the gathering finds a room (carry.mbt `room_for`, footprint.ts `roomOfSoon`): by workspace, the
+  /// /home/YF), as the gathering finds a room (stillfail-pion `room_for`, footprint.ts `roomOfSoon`): by workspace, the
   /// other name of the data directory it goes by. Its files go with it; its paths go said under the data directory as
   /// this station names it (`aliases`), which the other station knows (store/handover.ts `moved`). Only a workspace
   /// not named under it is looked at, its links followed without waiting on the disk (fs/promises `realpath`).
@@ -2690,7 +2690,7 @@ export class Handover {
   }
 }
 
-/// `path`'s real path, the part of it not there yet as it is (station/mb carry.mbt `real_of`, off the main thread's way).
+/// `path`'s real path, the part of it not there yet as it is (stillfail-pion `real_of`, off the main thread's way).
 async function realOfSoon(path: string): Promise<string> {
   const rest: string[] = [];
   for (let at = path; ; at = dirname(at)) {
