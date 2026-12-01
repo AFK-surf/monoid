@@ -136,7 +136,7 @@ test "P1-A & P2-A: non-head ws commit recovery rejects rotated key and renewal p
   ])
   let old_jwks_base = station_rules_bridge::form_to_base(old_jwks_form)
 
-  let mfs = station_cloud::MemCloudFs::new()
+  let mfs = MemCloudFs::new()
   let fs = mfs.as_fs()
   let cs = station_cloud::CloudState::{
     provider: None,
@@ -408,7 +408,7 @@ test "R5: commits_to_body enforces CHAIN_MOST = 1024 boundary (1025-entry chain 
 test "TOFU /lock/device-keys production wiring: PUT/GET/DELETE, safe-mode/handover refusal, and auto-prune on upsert_and_save_person_chain" {
   let ws = "01HZZZZZZZZZZZZZZZZZZZZZZZ"
   let now = 1795890000L
-  let mfs = station_cloud::MemCloudFs::new()
+  let mfs = MemCloudFs::new()
   let fs = mfs.as_fs()
   let cloud = station_cloud::CloudStore::open("/d", fs)
   let dk = station_vault::PreRegDeviceKeys::new()

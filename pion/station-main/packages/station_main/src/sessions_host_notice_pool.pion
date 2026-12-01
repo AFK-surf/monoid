@@ -1,0 +1,810 @@
+// Notice delivery planning, handover claims, job signaling, and bulk pool jobs.
+
+import "base64"
+import "base_codec"
+import "nodepath"
+import "station_common"
+import "station_pool"
+import "station_sessions_host"
+import "station_store"
+import "station_sys"
+import "station_whole"
+
+/// Query the active thread target for `node.notice`, 1:1 aligned with `station/src/store/store.ts:3324`
+/// (`latestThread`), restricted to active memberships (`ts.left_at IS NULL`).
+/// Returns `Result[Option[NoticeTarget], String]` so SQLite errors are NEVER conflated with "no target"!
+pub fn query_active_notice_target(
+  sdb : station_store::Store,
+  session_key : String,
+) -> Result[Option[NoticeTarget], String] {
+  match sdb.db.first(
+    "SELECT t.id AS id, t.surface AS surface, t.channel AS channel, t.thread_ts AS thread_ts, ts.connect AS connect FROM thread_sessions ts JOIN threads t ON t.id = ts.thread WHERE ts.session = ?1 AND ts.left_at IS NULL ORDER BY (SELECT d.rowid FROM deliveries d WHERE d.session = ts.session AND d.thread = ts.thread ORDER BY d.rowid DESC LIMIT 1) DESC, ts.joined_at DESC, ts.rowid DESC LIMIT 1",
+    [base_codec::json_str(session_key)],
+  ) {
+    Ok(Some(r)) => {
+      let tid = match r.get("id") {
+        Some(base_codec::Json::Num(v, _)) => v.to_int64()
+        _ => 0L
+      }
+      if tid > 0L {
+        Ok(
+          Some(
+            NoticeTarget::{
+              tid: tid,
+              surface: match r.get("surface") {
+                Some(base_codec::Json::Str(s)) => s
+                _ => "stillfail"
+              },
+              channel: match r.get("channel") {
+                Some(base_codec::Json::Str(s)) => s
+                _ => ""
+              },
+              thread_ts: match r.get("thread_ts") {
+                Some(base_codec::Json::Str(s)) => s
+                _ => ""
+              },
+              connect_id: match r.get("connect") {
+                Some(base_codec::Json::Str(s)) => s
+                _ => ""
+              },
+            },
+          ),
+        )
+      } else {
+        Ok(None)
+      }
+    }
+    Ok(None) => Ok(None)
+    Err(e) => Err(e.message)
+  }
+}
+
+/// Fail-closed `node.notice` planner:
+/// - Rejects workspace lookup failure / `None` / empty workspace (never falls back to `home_ws`!).
+/// - Selects only the active thread target (`left_at IS NULL`).
+/// - Builds `ExternalPostRequest` ONLY when `surface` is external AND `connect_id` is non-empty!
+pub fn plan_actor_notice_delivery(
+  ws_res : Result[Option[String], String],
+  target_opt : Option[NoticeTarget],
+  text : String,
+  posted_ts : String,
+) -> Result[(String, Option[(NoticeTarget, Option[station_whole::ExternalPostRequest])]), String] {
+  let ws = match ws_res {
+    Ok(Some(w)) if w.length() > 0 => w
+    Ok(_) => return Err("node.notice refused: unknown session workspace")
+    Err(e) => return Err("node.notice refused: workspace lookup failed: " + e)
+  }
+  match target_opt {
+    None => Ok((ws, None))
+    Some(target) => {
+      let is_ext = target.surface != "stillfail" && target.surface != "ember" && target.surface != "chat"
+      let ext_req = if is_ext && target.connect_id.length() > 0 {
+        Some(
+          station_whole::ExternalPostRequest::{
+            thread_id: target.tid,
+            surface: target.surface,
+            channel: target.channel,
+            thread_ts: target.thread_ts,
+            connect_id: target.connect_id,
+            reply_to: None,
+            text: text,
+            files: [],
+            card: None,
+            kind: None,
+            post_key: posted_ts,
+          },
+        )
+      } else {
+        None
+      }
+      Ok((ws, Some((target, ext_req))))
+    }
+  }
+}
+
+/// Parse `(pid, start_time_ms?)` from `"handover.claimed-<pid>-<start_ms>.json"` (or legacy
+/// `"handover.claimed-<pid>.json"`), returning `None` if not a valid claim name.
+pub fn parse_claimed_handover_meta(name : String) -> Option[(Int, Option[Int64])] {
+  let prefix = "handover.claimed-"
+  let suffix = ".json"
+  if !name.starts_with(prefix) || !name.ends_with(suffix) {
+    return None
+  }
+  let mid_end = name.length() - suffix.length()
+  if mid_end <= prefix.length() {
+    return None
+  }
+  let mid = station_common::slice_bytes_str((name).to_bytes(), prefix.length(), mid_end)
+  let dash = mid.index_of("-")
+  if dash >= 0 {
+    let pid_str = station_common::slice_bytes_str((mid).to_bytes(), 0, dash)
+    let start_str = station_common::slice_bytes_str((mid).to_bytes(), dash + 1, mid.length())
+    match (sh_parse_positive_i64(pid_str), sh_parse_positive_i64(start_str)) {
+      (Some(p), Some(st_ms)) => Some((p.to_int(), Some(st_ms)))
+      _ => None
+    }
+  } else {
+    match sh_parse_positive_i64(mid) {
+      Some(p) => Some((p.to_int(), None))
+      None => None
+    }
+  }
+}
+
+/// Signals a background job process group (`pgid > 0`) and propagates non-ESRCH kill failures.
+pub fn signal_job_pgid_with(
+  pgid : Int,
+  sig_name : String,
+  kill_fn : (Int, Int, Bool) -> Int,
+) -> Result[Unit, String] {
+  if pgid <= 0 {
+    return Ok(())
+  }
+  let rc = kill_fn(pgid, map_signal_name_to_int(sig_name), true)
+  if rc == 0 || station_sys::proc_kill_is_esrch(rc) {
+    Ok(())
+  } else {
+    Err("failed to signal job process group " + pgid.to_string() + " with " + sig_name + " (rc=" + rc.to_string() + ")")
+  }
+}
+
+pub struct HandoverDiscovery {
+  pub winner : String
+  pub superseded_dead_claims : Array[String]
+}
+
+fn handover_candidate_ranks_newer(
+  a_name : String,
+  a_is_canonical : Bool,
+  a_mtime : Int64,
+  a_pid : Int,
+  a_start_ms : Int64,
+  b_name : String,
+  b_is_canonical : Bool,
+  b_mtime : Int64,
+  b_pid : Int,
+  b_start_ms : Int64,
+) -> Bool {
+  if a_mtime != b_mtime {
+    return a_mtime > b_mtime
+  }
+  if a_is_canonical != b_is_canonical {
+    return a_is_canonical
+  }
+  if a_start_ms != b_start_ms {
+    return a_start_ms > b_start_ms
+  }
+  if a_pid != b_pid {
+    return a_pid > b_pid
+  }
+  a_name > b_name
+}
+
+/// Reconcile `"handover.json"` and crash-abandoned `"handover.claimed-<deadpid>[-<start_ms>].json"`
+/// deterministically by `(mtime_ms, is_canonical, start_ms, pid, name)` instead of refusing startup
+/// when a new canonical snapshot and an old dead-PID claim coexist.
+pub fn reconcile_unclaimed_or_dead_claimed_handover(
+  run_entries : Array[String],
+  is_claim_alive : (Int, Option[Int64]) -> Bool,
+  mtime_ms : (String) -> Option[Int64],
+) -> Option[HandoverDiscovery] {
+  let mut best_name = ""
+  let mut best_canonical = false
+  let mut best_mtime = -1L
+  let mut best_pid = -1
+  let mut best_start_ms = -1L
+  let mut had_canonical = false
+  let dead_claims : Array[String] = []
+  for i in 0..<run_entries.length() {
+    let name = run_entries[i]
+    if name == "handover.json" {
+      had_canonical = true
+      let mt = match mtime_ms(name) {
+        Some(v) => v
+        None => -1L
+      }
+      if best_name.length() == 0 || handover_candidate_ranks_newer(
+        name,
+        true,
+        mt,
+        0,
+        -1L,
+        best_name,
+        best_canonical,
+        best_mtime,
+        best_pid,
+        best_start_ms,
+      ) {
+        best_name = name
+        best_canonical = true
+        best_mtime = mt
+        best_pid = 0
+        best_start_ms = -1L
+      }
+    } else {
+      match parse_claimed_handover_meta(name) {
+        Some((pid, start_ms_opt)) => {
+          if !is_claim_alive(pid, start_ms_opt) {
+            dead_claims.push(name)
+            let mt = match mtime_ms(name) {
+              Some(v) => v
+              None => -1L
+            }
+            let st_ms = match start_ms_opt {
+              Some(v) => v
+              None => -1L
+            }
+            if best_name.length() == 0 || handover_candidate_ranks_newer(
+              name,
+              false,
+              mt,
+              pid,
+              st_ms,
+              best_name,
+              best_canonical,
+              best_mtime,
+              best_pid,
+              best_start_ms,
+            ) {
+              best_name = name
+              best_canonical = false
+              best_mtime = mt
+              best_pid = pid
+              best_start_ms = st_ms
+            }
+          }
+        }
+        None => ()
+      }
+    }
+  }
+  if best_name.length() == 0 {
+    return None
+  }
+  let superseded : Array[String] = []
+  if had_canonical && best_name != "handover.json" {
+    superseded.push("handover.json")
+  }
+  for i in 0..<dead_claims.length() {
+    if dead_claims[i] != best_name {
+      superseded.push(dead_claims[i])
+    }
+  }
+  Some(HandoverDiscovery::{ winner: best_name, superseded_dead_claims: superseded })
+}
+
+/// Build the `{ "<id>": { endedAt, ... } | null }` map required by `#remote` `store.jobsEnds`
+/// (`remote_target.pion:3580-3617`).
+pub fn build_jobs_ends_map(
+  ids : Array[String],
+  lookup : (String) -> Option[base_codec::Json],
+) -> base_codec::Json {
+  let entries : Array[(String, base_codec::Json)] = []
+  for i in 0..<ids.length() {
+    let jid = ids[i]
+    if jid.length() == 0 {
+      continue
+    }
+    match lookup(jid) {
+      Some(j) => entries.push((jid, j))
+      None => entries.push((jid, base_codec::json_null()))
+    }
+  }
+  base_codec::json_obj(entries)
+}
+
+/// Production `station_pool` bulk worker entrypoint for off-main-loop `sessions.*` ops.
+pub fn run_sessions_host_pool_bulk_job(job : station_pool::Job) -> Option[station_pool::Done] {
+  if job.op == SESSIONS_POOL_OP_LAND_SYNC_PUT {
+    return Some(
+      run_land_sync_put_pool_job_with(job, fn(sep : String) -> station_sessions_host::SyncLandingFs {
+        station_sessions_host::SyncLandingFs::live(sep)
+      }),
+    )
+  }
+  if job.op == SESSIONS_POOL_OP_UNLINK_LANDED {
+    if job.cancel.load() != 0 {
+      return Some(station_pool::Done::failed(job.id, "cancelled"))
+    }
+    let raw_arg = station_common::trim_ascii(job.args)
+    if raw_arg.starts_with("{") {
+      match base_codec::json_parse(raw_arg) {
+        base_codec::JsonParseResult::Ok(j) => {
+          let root = (match station_common::json_str_field(j, "root") { Some(v) => v, None => "" })
+          let rel = (match station_common::json_str_field(j, "rel") { Some(v) => v, None => "" })
+          if root.length() > 0 && rel.length() > 0 {
+            match station_sys::unlink_under_nofollow(root, rel) {
+              Ok(_) | Err(-2) => return Some(station_pool::Done::{ id: job.id, ok: true, body: "ok" })
+              Err(rc) => return Some(station_pool::Done::failed(job.id, "unlink_under_nofollow failed: " + rc.to_string()))
+            }
+          }
+        }
+        _ => ()
+      }
+    }
+    if raw_arg.length() > 0 {
+      let dir = nodepath::dirname("/", raw_arg)
+      let base = nodepath::basename("/", raw_arg)
+      if dir.length() > 0 && base.length() > 0 && base != "." && base != ".." {
+        match station_sys::unlink_under_nofollow(dir, base) {
+          Ok(_) | Err(-2) => return Some(station_pool::Done::{ id: job.id, ok: true, body: "ok" })
+          Err(rc) => return Some(station_pool::Done::failed(job.id, "unlink_under_nofollow failed: " + rc.to_string()))
+        }
+      }
+    }
+    return Some(station_pool::Done::{ id: job.id, ok: true, body: "ok" })
+  }
+  if job.op == SESSIONS_POOL_OP_FILE_GET_LOCAL {
+    if job.cancel.load() != 0 {
+      return Some(station_pool::Done::failed(job.id, "cancelled"))
+    }
+    let parsed = match base_codec::json_parse(job.args) {
+      base_codec::JsonParseResult::Ok(j) => j
+      base_codec::JsonParseResult::Err(e) => return Some(station_pool::Done::failed(job.id, e))
+    }
+    let root = (match station_common::json_str_field(parsed, "root") { Some(v) => v, None => "" })
+    let rel = (match station_common::json_str_field(parsed, "rel") { Some(v) => v, None => "" })
+    let offset = (match station_common::json_int64_field(parsed, "offset") { Some(v) => v, None => 0L })
+    let whole = (match station_common::json_bool_field(parsed, "whole") { Some(v) => v, None => false })
+    match read_local_file_get_chunk_under(root, rel, offset, whole=whole) {
+      Ok(j) => return Some(station_pool::Done::{ id: job.id, ok: true, body: base_codec::json_stringify(j) })
+      Err(e) => return Some(station_pool::Done::failed(job.id, e))
+    }
+  }
+  if job.op == SESSIONS_POOL_OP_READ_FILE_B64 {
+    if job.cancel.load() != 0 {
+      return Some(station_pool::Done::failed(job.id, "cancelled"))
+    }
+    let raw_arg = station_common::trim_ascii(job.args)
+    let parsed = match base_codec::json_parse(raw_arg) {
+      base_codec::JsonParseResult::Ok(j) => j
+      base_codec::JsonParseResult::Err(e) => return Some(station_pool::Done::failed(job.id, "invalid read args: " + e))
+    }
+    let root = (match station_common::json_str_field(parsed, "root") { Some(v) => v, None => "" })
+    let rel = (match station_common::json_str_field(parsed, "rel") { Some(v) => v, None => "" })
+    if root.length() == 0 || rel.length() == 0 {
+      return Some(station_pool::Done::failed(job.id, "missing root/rel for packed file read"))
+    }
+    let cap = station_sessions_host::DIRSYNC_PACKED_MAX.to_int64()
+    match station_sys::read_under_nofollow(root, rel, 0L, cap) {
+      Some((b, total_sz)) => {
+        if total_sz < 0L || total_sz > cap || b.length().to_int64() != total_sz {
+          return Some(station_pool::Done::failed(job.id, "packed file exceeds cap or truncated"))
+        }
+        return Some(station_pool::Done::{ id: job.id, ok: true, body: base64::encode(b) })
+      }
+      None => return Some(station_pool::Done::failed(job.id, "failed to read packed file under nofollow"))
+    }
+  }
+  if job.op == SESSIONS_POOL_OP_TREE_BYTES {
+    if job.cancel.load() != 0 {
+      return Some(station_pool::Done::failed(job.id, "cancelled"))
+    }
+    let parsed = match base_codec::json_parse(job.args) {
+      base_codec::JsonParseResult::Ok(j) => j
+      base_codec::JsonParseResult::Err(e) => return Some(station_pool::Done::failed(job.id, e))
+    }
+    let path = (match station_common::json_str_field(parsed, "path") { Some(v) => v, None => "" })
+    let sep = (match station_common::json_str_field(parsed, "sep") { Some(v) => v, None => "/" })
+    let limit = (match station_common::json_int64_field(parsed, "limit") { Some(v) => v, None => 0L })
+    let (bytes, present, complete) = measure_tree_bytes_bounded(path, sep, limit)
+    let body = base_codec::json_stringify(
+      base_codec::json_obj([
+        ("present", base_codec::json_bool(present)),
+        ("pending", base_codec::json_bool(false)),
+        ("bytes", base_codec::json_int64(bytes)),
+        ("complete", base_codec::json_bool(complete)),
+      ]),
+    )
+    return Some(station_pool::Done::{ id: job.id, ok: true, body: body })
+  }
+  if job.op == SESSIONS_POOL_OP_WRITE_FILE_B64 {
+    if job.cancel.load() != 0 {
+      return Some(station_pool::Done::failed(job.id, "cancelled"))
+    }
+    let parsed = match base_codec::json_parse(job.args) {
+      base_codec::JsonParseResult::Ok(j) => j
+      base_codec::JsonParseResult::Err(e) => return Some(station_pool::Done::failed(job.id, e))
+    }
+    // `root` MUST be the trusted session workspace root; `rel` carries the full relative path
+    // (`station-back/<portable_key>/<rel>`) so `write_atomic_under_nofollow` walks EVERY mutable
+    // component via dirfd `mkdirat` + `openat(O_DIRECTORY | O_NOFOLLOW)` with zero TOCTOU!
+    let root = (match station_common::json_str_field(parsed, "root") { Some(v) => v, None => "" })
+    let rel = (match station_common::json_str_field(parsed, "rel") { Some(v) => v, None => "" })
+    let b64 = (match station_common::json_str_field(parsed, "b64") { Some(v) => v, None => "" })
+    if root.length() == 0 || rel.length() == 0 {
+      return Some(station_pool::Done::failed(job.id, "empty root or rel"))
+    }
+    let raw = if b64.length() == 0 {
+      Bytes::new()
+    } else {
+      match base64::decode(b64) {
+        Ok(b) => b
+        Err(_) => return Some(station_pool::Done::failed(job.id, "invalid base64"))
+      }
+    }
+    if raw.length() > SESSIONS_BRING_BACK_FILE_MAX {
+      return Some(station_pool::Done::failed(job.id, "bringBack file exceeds 64 MiB limit"))
+    }
+    if station_sys::readlink(root) is Some(_) {
+      return Some(station_pool::Done::failed(job.id, "refused symlink root"))
+    }
+    match station_sys::write_atomic_under_nofollow(root, rel, raw, 384) {
+      Ok(_) => return Some(station_pool::Done::{ id: job.id, ok: true, body: "ok" })
+      Err(rc) => return Some(station_pool::Done::failed(job.id, "write_atomic_under_nofollow failed: " + rc.to_string()))
+    }
+  }
+  None
+}
+
+// ---------------------------------------------------------------------------
+// 3. Per-File `bringBack` Path Validation Helper & Safe Landing Directory Hygiene
+// ---------------------------------------------------------------------------
+
+/// Result of validating all peer-returned `bringBack` paths against `validate_bring_back_path_with`.
+pub struct ValidatedBringBackPlan {
+  pub valid_pairs : Array[(String, String)]
+  pub missing : Array[String]
+}
+
+/// Validate every relative path `p` returned by a peer for `bringBack`:
+/// - Invalid paths (traversal, absolute, control chars, symlink escape, Windows reserved names) go to `missing`.
+/// - All remaining valid `(rel_path, resolved_dest)` pairs proceed normally.
+pub fn validate_bring_back_paths_plan(
+  is_symlink : (String) -> Bool,
+  workspace_root : String,
+  key : String,
+  paths : Array[String],
+  sep : String = "/",
+  is_windows : Bool = false,
+) -> ValidatedBringBackPlan {
+  let valid_pairs : Array[(String, String)] = []
+  let missing : Array[String] = []
+  for i in 0..<paths.length() {
+    let p = paths[i]
+    match station_sessions_host::validate_bring_back_path_with(is_symlink, workspace_root, key, p, sep, is_windows) {
+      Ok(dest) => valid_pairs.push((p, dest))
+      Err(_) => missing.push(p)
+    }
+  }
+  ValidatedBringBackPlan::{ valid_pairs: valid_pairs, missing: missing }
+}
+
+/// True iff `pgid` is still referenced by another live tracked job (`id != exclude_job_id`).
+pub fn pgid_protected_by_running_snapshot(
+  pgid : Int,
+  exclude_job_id : String,
+  running_snapshot : Array[station_sessions_host::RunningJob],
+) -> Bool {
+  if pgid <= 0 {
+    return true
+  }
+  for i in 0..<running_snapshot.length() {
+    let rj = running_snapshot[i]
+    if rj.pgid == pgid && rj.id != exclude_job_id {
+      return true
+    }
+  }
+  false
+}
+
+/// Fail-closed creation & `fchmod(0700)` of `<landing_root>` anchored at its trusted parent `<data>/run`
+/// via `station_sys::ensure_dir_mode_under_nofollow` (`mkdirat` + `openat(O_DIRECTORY|O_NOFOLLOW)` + `fchmod(0700)`).
+/// Zero path-based `readlink`/`chmod` TOCTOU window!
+pub fn ensure_landing_root_secure(landing_root : String, sep : String) -> Result[Unit, String] {
+  if landing_root.length() == 0 {
+    return Err("landing_root is empty")
+  }
+  let run_dir = nodepath::dirname(sep, landing_root)
+  let base = nodepath::basename(sep, landing_root)
+  if run_dir.length() == 0 || base.length() == 0 || base == "." || base == ".." {
+    return Err("invalid landing_root path")
+  }
+  match station_sys::ensure_dir_mode_under_nofollow(run_dir, base, 448) {
+    Ok(_) => Ok(())
+    Err(-5) => Err("landing_root is a symlink or not a directory")
+    Err(rc) => Err("failed to ensure landing_root 0700 (" + rc.to_string() + ")")
+  }
+}
+
+/// Ensure `<landing_root>` exists as a non-symlink `0700` directory and remove dead-PID entries
+/// without ever following symlinks (symlink entries are unlinked directly, never recursed into).
+pub fn tidy_landing_dir_os(landing_root : String, own_pid : Int, sep : String) -> Int {
+  match ensure_landing_root_secure(landing_root, sep) {
+    Err(_) => return 0
+    Ok(_) => ()
+  }
+  let entries = match station_sys::read_dir(landing_root) {
+    Some(list) => list
+    None => return 0
+  }
+  let run_dir = nodepath::dirname(sep, landing_root)
+  let landing_base = nodepath::basename(sep, landing_root)
+  station_sessions_host::tidy_landing_entries(
+    entries,
+    own_pid,
+    fn(pid : Int) -> Bool {
+      if pid <= 0 {
+        return false
+      }
+      let rc = station_sys::proc_kill(pid, 0, false)
+      !station_sys::proc_kill_is_esrch(rc)
+    },
+    fn(name : String) -> Unit {
+      if name == "." || name == ".." || name.contains("/") || name.contains("\\") {
+        return
+      }
+      let full = nodepath::join(sep, [landing_root, name])
+      let rel_entry = nodepath::join(sep, [landing_base, name])
+      // Dirfd-anchored `O_NOFOLLOW` unlink relative to trusted `<data>/run` — never follows symlinks!
+      if station_sys::readlink(full) is Some(_) {
+        let _ = station_sys::unlink_under_nofollow(run_dir, rel_entry)
+        return
+      }
+      match station_sys::lstat_raw(full) {
+        Some(raw) if raw.starts_with("dir|") => {
+          match station_sys::read_dir(full) {
+            Some(children) => {
+              for i in 0..<children.length() {
+                let cn = children[i]
+                if cn == "." || cn == ".." || cn.contains("/") || cn.contains("\\") {
+                  continue
+                }
+                let _ = station_sys::unlink_under_nofollow(run_dir, nodepath::join(sep, [landing_base, name, cn]))
+              }
+              let _ = station_sys::rmdir_under_nofollow(run_dir, rel_entry)
+            }
+            None => ()
+          }
+        }
+        Some(_) => {
+          let _ = station_sys::unlink_under_nofollow(run_dir, rel_entry)
+        }
+        None => ()
+      }
+    },
+  )
+}
+
+fn parse_configured_sandboxes_from_config(cfg_raw : base_codec::Json) -> Array[station_drivers::Sandbox] {
+  let out : Array[station_drivers::Sandbox] = []
+  match base_codec::json_get(cfg_raw, "sandboxes") {
+    Some(base_codec::Json::Arr(items)) => {
+      for i in 0..<items.length() {
+        let item = items[i]
+        let name = (match station_common::json_str_field(item, "name") { Some(v) => v, None => "" })
+        if name.length() == 0 {
+          continue
+        }
+        let kind_s = (match station_common::json_str_field(item, "kind") { Some(v) => v, None => "" })
+        if kind_s == "colab" || (match station_common::json_bool_field(item, "isColab") { Some(v) => v, None => false }) {
+          let gpu = (match station_common::json_str_field(item, "gpu") { Some(v) => v, None => "G4" })
+          out.push(station_drivers::Sandbox::{ name: name, kind: station_drivers::SandboxKind::Colab(gpu) })
+        } else {
+          let target = (match station_common::json_str_field(item, "target") { Some(v) => v, None => "" })
+          let size_opt = match base_codec::json_get(item, "size") {
+            Some(base_codec::Json::Str(s)) if s.length() > 0 => Some(s)
+            _ => None
+          }
+          let id_opt = match base_codec::json_get(item, "identity") {
+            Some(base_codec::Json::Str(s)) if s.length() > 0 => Some(s)
+            _ => None
+          }
+          out.push(station_drivers::Sandbox::{ name: name, kind: station_drivers::SandboxKind::L4es(target, size_opt, id_opt) })
+        }
+      }
+    }
+    _ => ()
+  }
+  out
+}
+
+/// Resolve workspace-authorized sandboxes & real credentialed Colab accounts by reusing
+/// `station_whole::parse_profiles_from_config` + `station_drivers::colab_accounts_for` + `station_drivers::effective_sandboxes`.
+pub fn resolve_ws_sandboxes_from_config(
+  cfg_raw : base_codec::Json,
+  ws : String,
+  home_ws : String,
+  data_dir : String,
+  sep : String,
+  has_file : (String) -> Bool,
+) -> Array[station_sessions_host::SandboxInfo] {
+  let out : Array[station_sessions_host::SandboxInfo] = []
+  if ws.length() == 0 {
+    return out
+  }
+  let profiles = station_whole::parse_profiles_from_config(cfg_raw, data_dir, sep)
+  let home_opt = if home_ws.length() > 0 { Some(home_ws) } else { None }
+  let accounts = station_drivers::colab_accounts_for(profiles, Some(ws), home_opt, has_file, sep)
+  let configured = parse_configured_sandboxes_from_config(cfg_raw)
+  let eff = station_drivers::effective_sandboxes(configured, accounts.length())
+  for i in 0..<eff.length() {
+    let s = eff[i]
+    let is_c = station_drivers::is_colab_sandbox(s)
+    out.push(
+      station_sessions_host::SandboxInfo::{
+        name: s.name,
+        is_colab: is_c,
+        accounts: if is_c { accounts.length() } else { 0 },
+      },
+    )
+  }
+  out
+}
+
+/// Look up the latest recorded runtime session ID for `session_key` from `runtime_sessions.id`
+/// (with fallback to `sessions.runtime_session_id`). Never falls back to `session_key` itself!
+pub fn lookup_latest_runtime_session_id(sdb : station_store::Store, session_key : String) -> Option[String] {
+  // Authoritative current value is `sessions.runtime_session_id` (updated transactionally by worker
+  // `store.setRuntimeSessionId` with compaction reset semantics); fall back to `runtime_sessions`
+  // history ONLY when `sessions.runtime_session_id` is NULL or empty!
+  match sdb.db.first(
+    "SELECT runtime_session_id FROM sessions WHERE key = ?1 AND runtime_session_id IS NOT NULL AND runtime_session_id != '' LIMIT 1",
+    [base_codec::json_str(session_key)],
+  ) {
+    Ok(Some(r)) => match r.get("runtime_session_id") {
+      Some(base_codec::Json::Str(s)) if s.length() > 0 => return Some(s)
+      _ => ()
+    }
+    _ => ()
+  }
+  match sdb.db.first(
+    "SELECT id FROM runtime_sessions WHERE session_key = ?1 ORDER BY at DESC, rowid DESC LIMIT 1",
+    [base_codec::json_str(session_key)],
+  ) {
+    Ok(Some(r)) => match r.get("id") {
+      Some(base_codec::Json::Str(s)) if s.length() > 0 => Some(s)
+      _ => None
+    }
+    _ => None
+  }
+}
+
+/// Fail-closed workspace authorization for `/mcp` `job_log` & `job_stop`:
+/// BOTH caller and target job workspace lookups must succeed with `Ok(Some(ws))` and match!
+/// Never silently falls back to `home_workspace` when caller lookup returns `Ok(None)` or `Err`.
+pub fn authorize_mcp_job_workspace(
+  caller_res : Result[Option[String], String],
+  job_res : Result[Option[String], String],
+  jid : String,
+) -> Result[Unit, String] {
+  let caller_ws = match caller_res {
+    Ok(Some(w)) if w.length() > 0 => w
+    Ok(_) => return Err("access denied: unknown caller workspace")
+    Err(e) => return Err("access denied: caller workspace lookup failed: " + e)
+  }
+  match job_res {
+    Ok(Some(jws)) => {
+      if jws != caller_ws {
+        Err("access denied: job belongs to another workspace")
+      } else {
+        Ok(())
+      }
+    }
+    Ok(None) => Err("no job " + jid)
+    Err(e) => Err(e)
+  }
+}
+
+/// Slice a raw byte chunk up to and including the last complete `\n` (0x0A), returning
+/// `(complete_utf8_text, bytes_consumed)`. Never splits a partial line or UTF-8 multi-byte character!
+pub fn slice_complete_lines_utf8(chunk : Bytes) -> (String, Int) {
+  let mut last_nl = -1
+  let mut i = chunk.length() - 1
+  while i >= 0 {
+    if (chunk[i].to_int() & 0xFF) == 10 {
+      last_nl = i
+      break
+    }
+    i = i - 1
+  }
+  if last_nl < 0 {
+    return ("", 0)
+  }
+  let consumed = last_nl + 1
+  (bytes_to_str_local(chunk, consumed), consumed)
+}
+
+/// Read complete `\n`-terminated lines from `prev_off` without stalling on records > 64 KiB:
+/// starts at `init_chunk` (64 KiB) and doubles up to `max_line_bytes` (4 MiB) when no `\n` is
+/// found before EOF. If a single line exceeds `max_line_bytes`, skips past `max_line_bytes` so
+/// subsequent transcript records are never permanently blocked!
+pub fn read_complete_lines_from_offset(
+  read_range_fn : (Int64, Int64) -> Option[Bytes],
+  file_size : Int64,
+  prev_off : Int64,
+  init_chunk : Int64 = 65536L,
+  max_line_bytes : Int64 = 4194304L,
+) -> Result[(String, Int), String] {
+  if file_size <= prev_off {
+    return Ok(("", 0))
+  }
+  let mut window = init_chunk
+  while true {
+    let rem = file_size - prev_off
+    let to_read = if rem > window { window } else { rem }
+    let raw = match read_range_fn(prev_off, to_read) {
+      Some(b) => b
+      None => return Err("tail_read failed to read transcript")
+    }
+    let (chunk, consumed) = slice_complete_lines_utf8(raw)
+    if consumed > 0 {
+      return Ok((chunk, consumed))
+    }
+    // No `\n` in this window: if more bytes exist on disk and we haven't hit `max_line_bytes`, grow window!
+    if prev_off + to_read < file_size && window < max_line_bytes {
+      let next_w = window * 2L
+      window = if next_w > max_line_bytes { max_line_bytes } else { next_w }
+      continue
+    }
+    // At `max_line_bytes` with still no `\n`, advance past the oversized line so tailing never stalls.
+    if to_read >= max_line_bytes {
+      return Ok(("", raw.length()))
+    }
+    // Otherwise genuinely waiting for the writer to finish the trailing partial line at EOF.
+    return Ok(("", 0))
+  }
+  Ok(("", 0))
+}
+
+/// Read bounded last `lines` lines from `path` (capped at last 64 KiB, never full-file read).
+fn read_bounded_log_tail(path : String, lines : Int) -> String {
+  let max_lines = if lines > 0 { lines } else { 50 }
+  let meta_sz = match station_sys::lstat_raw(path) {
+    Some(raw) => parse_stat_size(raw)
+    None => return ""
+  }
+  if meta_sz <= 0L {
+    return ""
+  }
+  let window : Int64 = 65536L
+  let off = if meta_sz > window { meta_sz - window } else { 0L }
+  let len = meta_sz - off
+  let raw_str = match station_sys::read_range(path, off, len) {
+    Some(b) => b.to_string()
+    None => return ""
+  }
+  let b = raw_str.to_bytes()
+  let mut nl_count = 0
+  let mut cut = 0
+  let mut i = b.length() - 1
+  while i >= 0 {
+    if (b[i].to_int() & 0xFF) == 10 {
+      nl_count = nl_count + 1
+      if nl_count > max_lines {
+        cut = i + 1
+        break
+      }
+    }
+    i = i - 1
+  }
+  if cut <= 0 {
+    raw_str
+  } else {
+    station_common::slice_bytes_str((raw_str).to_bytes(), cut, b.length())
+  }
+}
+
+/// True append using `station_sys::write_at` at current file size (O(chunk), never read-all-rewrite).
+fn append_file_bytes_os(path : String, data : Bytes) -> Bool {
+  if data.length() == 0 {
+    return true
+  }
+  let (exists, off) = match station_sys::lstat_raw(path) {
+    Some(raw) => (true, parse_stat_size(raw))
+    None => (false, 0L)
+  }
+  match station_sys::write_at(path, off, data, !exists, None, None, false) {
+    Ok(_) => true
+    Err(_) => false
+  }
+}
+
+/// Active thread metadata for `node.notice` (strictly `left_at IS NULL`, with real `connect_id`).
+pub struct NoticeTarget {
+  pub tid : Int64
+  pub surface : String
+  pub channel : String
+  pub thread_ts : String
+  pub connect_id : String
+}

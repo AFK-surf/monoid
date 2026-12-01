@@ -68,6 +68,24 @@ fn is_gradle_part(key : String) -> Bool {
 }
 
 ///|
+/// A per-run rolling cache keyed by `<kind>-<run_id>-<attempt>` (such as `check-Linux-46556401322-1` and
+/// `check-sc-Linux-46556401322-1`), excluding `mbui-tool-*` `<cksum>-<bytes>` content keys. Unlike content-hash
+/// markers (`mbui-android-refs-same-<inputs>`) or `mbui-tool-*`, an older run-attempt key is never looked up by
+/// exact key and can be pruned even when under 1 MB.
+fn is_run_attempt_key(key : String) -> Bool {
+  if key.has_prefix("mbui-tool-") {
+    return false
+  }
+  let parts = key.split("-").map(fn(p) { p.to_owned() }).to_array()
+  let n = parts.length()
+  n >= 3 &&
+  is_digits(parts[n - 1]) &&
+  parts[n - 1].length() <= 2 &&
+  is_digits(parts[n - 2]) &&
+  parts[n - 2].length() >= 9
+}
+
+///|
 /// A rolling cache's kind (its key without the id), or None for one kept by its own name
 fn kind_of(key : String) -> String? {
   let parts = key.split("-").map(fn(p) { p.to_owned() }).to_array()
@@ -301,13 +319,35 @@ fn is_apt_spec(s : String) -> Bool {
 }
 
 ///|
+/// A cache key schema version tag: `v` followed by one or more ASCII digits (`v1`, `v10`).
+fn is_version_tag(s : String) -> Bool {
+  if s.length() < 2 || !s.has_prefix("v") {
+    return false
+  }
+  for i in 1..<s.length() {
+    let c = s.code_unit_at(i).to_int()
+    if c < 48 || c > 57 {
+      return false
+    }
+  }
+  true
+}
+
+///|
+/// A full Git commit SHA (40 hex) or SHA-256 hash (64 hex), such as a pinned Pion toolchain hash embedded before
+/// the rolling content hash in `pion-cas-*` and `pion-ui-cas-*`.
+fn is_long_hex(s : String) -> Bool {
+  (s.length() == 40 || s.length() == 64) && is_hex(s)
+}
+
+///|
 /// A rolling cache's family and whether it is a variant of it: an apt cache's kind less its spec (v1's
 /// apt-<name>-<inputs> and v2's apt-<name>-<spec>-<inputs> both apt-<name>), a kind naming an image's version or a
 /// compiler's tag less it (mbui-linux-moon-x64-20261111.127.1: mbui-linux-moon-x64; mbui-linux-store-app-pkgs-m-
 /// cc0123456789ab and the -m-20261116.133.1 it replaced: mbui-linux-store-app-pkgs-m, so the images' stores go 12 hours
-/// after the compiler's was first read, and a clang's once another's took its place); any other kind is its own
-/// family, not a variant. None
-/// for a cache kept by its own name.
+/// after the compiler's was first read, and a clang's once another's took its place), or versioned/toolchain-keyed
+/// Pion caches (`pion-cas-v<N>-<slot>-<toolchain>`, `pion-ui-cas-<rest>-v<N>-<sha>`, `pion-*-toolchain-<rest>-v<N>`,
+/// `pion-*-git-v<N>`); any other kind is its own family, not a variant. None for a cache kept by its own name.
 fn family_of(key : String) -> (String, Bool)? {
   if key.has_prefix("moonbit-") || key.has_prefix("pnpm-") {
     return None
@@ -317,8 +357,34 @@ fn family_of(key : String) -> (String, Bool)? {
     return Some(("mbui-win-build-mono", true))
   }
   let parts = k.split("-").map(fn(p) { p.to_owned() }).to_array()
+  let n = parts.length()
+  if k.has_prefix("pion-cas-") &&
+    n >= 5 &&
+    is_version_tag(parts[2]) &&
+    is_long_hex(parts[n - 1]) {
+    let slot = parts[3:n - 1].join("-")
+    return Some(("pion-cas-" + slot, true))
+  }
+  if k.has_prefix("pion-ui-cas-") &&
+    n >= 6 &&
+    is_long_hex(parts[n - 1]) &&
+    is_version_tag(parts[n - 2]) {
+    return Some((parts[0:n - 2].join("-"), true))
+  }
+  if (
+      k.has_prefix("pion-ui-toolchain-") ||
+      k.has_prefix("pion-station-toolchain-")
+    ) &&
+    n >= 5 &&
+    is_version_tag(parts[n - 1]) {
+    return Some((parts[0:n - 1].join("-"), true))
+  }
+  if (k.has_prefix("pion-station-git-") || k.has_prefix("pion-ui-git-")) &&
+    n >= 4 &&
+    is_version_tag(parts[n - 1]) {
+    return Some((parts[0:n - 1].join("-"), true))
+  }
   if k.has_prefix("apt-") {
-    let n = parts.length()
     let fam = if n >= 2 && is_apt_spec(parts[n - 1]) {
       parts[0:n - 1].join("-")
     } else {
@@ -581,10 +647,11 @@ fn select_prune_targets(
       Some(k) => {
         let slot = k + "\n" + c.ref_
         // (one under a megabyte left: it frees nothing, and some small ones are markers looked up by their exact
-        // key, mbui-android-refs-same-<inputs>)
+        // key, mbui-android-refs-same-<inputs>, or mbui-tool-* binaries; superseded per-run `<run_id>-<attempt>`
+        // caches like `check-Linux-*` are never looked up by exact key and prune even under 1 MB)
         match newest.get(slot) {
           Some(kept_id) =>
-            if kept_id != c.id && c.size >= 1000000L {
+            if kept_id != c.id && (c.size >= 1000000L || is_run_attempt_key(c.key)) {
               gone.push(c)
             }
           None => newest[slot] = c.id

@@ -2,12 +2,12 @@
 // 1:1 aligned with `station/src/replica/manifest.ts`.
 
 import "crypto"
+import "station_common"
 
 pub let manifest_version : Int = 1
 pub let manifest_max_bytes : Int = 64 * 1024 * 1024
 pub let manifest_max_entries : Int = 500000
 pub let manifest_max_buckets : Int = 256
-pub let manifest_gc_grace_ms : Int64 = 600000.to_int64()
 
 let max_safe_int64 : Int64 = 9007199254740991L
 
@@ -106,14 +106,6 @@ fn validate_utf8(b : Bytes) -> Bool {
     }
   }
   true
-}
-
-fn bytes_to_str(b : Bytes) -> String {
-  let sb = StringBuilder::new()
-  for i in 0..<b.length() {
-    sb.write_byte(b[i])
-  }
-  sb.to_string()
 }
 
 enum StrictVal {
@@ -378,7 +370,7 @@ fn parse_strict_manifest_obj(
     return Err("invalid UTF-8 in manifest JSON")
   }
   let p = StrictParser::{
-    s: bytes_to_str(bytes),
+    s: (bytes).to_string(),
     max_depth1: max_depth1,
     depth1_err: depth1_err,
     at: 0,
@@ -548,7 +540,7 @@ pub fn parse_root_manifest(
   }
   for i in 0..<bkeys.length() {
     let b = bkeys[i]
-    if !is_hex2(b) {
+    if !station_common::is_lower_hex_len(b, 2) {
       return Err("invalid manifest bucket key: " + b)
     }
     match raw_buckets.get(b) {
@@ -573,7 +565,7 @@ pub fn parse_leaf_manifest(
   if !is_hex64(expected_hash) {
     return Err("invalid manifest leaf hash: " + expected_hash)
   }
-  if !is_hex2(expected_bucket) {
+  if !station_common::is_lower_hex_len(expected_bucket, 2) {
     return Err("invalid manifest bucket: " + expected_bucket)
   }
   let next_bytes = budget.bytes + bytes.length()
@@ -703,18 +695,4 @@ pub fn load_transcript_manifest(
       total_entries: budget.entries,
     },
   )
-}
-
-/// Collects every object hash referenced by `resolved` (root + leaves + chunks).
-pub fn manifest_all_refs(resolved : ResolvedManifest) -> Map[String, Bool] {
-  let refs : Map[String, Bool] = Map::new()
-  refs.set(resolved.root_hash, true)
-  for i in 0..<resolved.leaf_hashes.length() {
-    refs.set(resolved.leaf_hashes[i], true)
-  }
-  let fkeys = resolved.files.keys()
-  for i in 0..<fkeys.length() {
-    refs.set(fkeys[i], true)
-  }
-  refs
 }

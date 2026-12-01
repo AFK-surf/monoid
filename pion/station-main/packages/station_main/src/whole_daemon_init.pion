@@ -481,9 +481,6 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
       Err(e) => Err(e)
     }
   })
-  core.agents.comma_memory_managed_fn = Some(fn(skey : String) -> Bool {
-    connects.comma_task_memory(skey).is_some()
-  })
   if core.config.assets_dir.length() > 0 {
     core.agents.assets_dir_override = Some(core.config.assets_dir)
   }
@@ -509,6 +506,7 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
         "devices",
         base_codec::json_obj([
           ("registered", base_codec::json_int(count_registered_devices_sql(core.store))),
+          // Kept at 0 for `/status` JSON schema compatibility after removing `TerminalsOsRuntime`.
           ("terminals", base_codec::json_int(0)),
           ("logins", base_codec::json_int(logins.live_count())),
           ("pendingKills", base_codec::json_int(devices.pending_kill_count() + logins.pending_kill_count())),
@@ -1102,6 +1100,7 @@ fn WholeDaemonRuntime::on_predecessor_gone(self : WholeDaemonRuntime, ctx : Daem
                 "devices",
                 base_codec::json_obj([
                   ("registered", base_codec::json_int(count_registered_devices_sql(st.core.store))),
+                  // Kept at 0 for `/status` JSON schema compatibility after removing `TerminalsOsRuntime`.
                   ("terminals", base_codec::json_int(0)),
                   ("logins", base_codec::json_int(st.logins.live_count())),
                   ("pendingKills", base_codec::json_int(st.devices.pending_kill_count() + st.logins.pending_kill_count())),

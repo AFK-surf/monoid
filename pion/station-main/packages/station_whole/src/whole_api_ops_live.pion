@@ -24,10 +24,6 @@ import "station_common"
 // Shared validation & scrubbing helpers
 // ---------------------------------------------------------------------------
 
-fn live_is_hex_char(c : Int) -> Bool {
-  (c >= 48 && c <= 57) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102)
-}
-
 fn live_is_all_digits(s : String) -> Bool {
   if s.length() == 0 {
     return false
@@ -339,7 +335,7 @@ pub fn live_parse_wait_spec(spec : String) -> Result[base_codec::Json, String] {
     if sha.length() >= 7 && sha.length() <= 40 {
       let mut all_hex = true
       for i in 0..<sha.length() {
-        if !live_is_hex_char(sha.code_unit_at(i)) {
+        if station_common::hex_val(sha.code_unit_at(i)) < 0 {
           all_hex = false
           break
         }

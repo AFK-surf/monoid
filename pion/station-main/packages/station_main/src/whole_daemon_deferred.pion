@@ -2,6 +2,7 @@
 // with `(session, file)` single-flight deduplication, >8 MiB direct daemon streaming (zero `501`),
 // and archived-workspace `workspace.tar.zst` fallback.
 
+import "station_common"
 import "base_codec"
 import "builders_core"
 import "host_shim"
@@ -397,10 +398,10 @@ pub fn handle_deferred_dl_open_done(
   let mut ct = ""
   let mut loc : Option[String] = None
   for hi in 0..<head_info.headers.length() {
-    let hk = wd_ascii_lower(head_info.headers[hi].0)
+    let hk = station_common::ascii_lower(head_info.headers[hi].0)
     let hv = head_info.headers[hi].1
     if hk == "content-type" {
-      ct = wd_ascii_lower(hv.trim())
+      ct = station_common::ascii_lower(hv.trim())
     } else if hk == "location" {
       loc = Some(hv.trim())
     }

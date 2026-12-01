@@ -12,9 +12,9 @@ import "sql_db"
 import "station_api"
 import "station_drivers"
 import "station_jobs"
-import "station_jobs"
 import "station_ops"
 import "station_replica"
+import "station_rules_bridge"
 import "station_screens"
 import "station_tools"
 import "station_vault"
@@ -96,16 +96,7 @@ fn admin_is_read_only(v : station_api::Viewer) -> Bool {
 }
 
 fn admin_is_user_tab_id(s : String) -> Bool {
-  if s.length() != 14 || !s.starts_with("u_") {
-    return false
-  }
-  for i in 2..<14 {
-    let c = s.code_unit_at(i)
-    if !((c >= 48 && c <= 57) || (c >= 97 && c <= 102)) {
-      return false
-    }
-  }
-  true
+  s.length() == 14 && s.starts_with("u_") && station_rules_bridge::is_lower_hex_of(s.slice(2, 14), 12)
 }
 
 fn admin_is_ulid_item_id(s : String) -> Bool {
@@ -2083,22 +2074,7 @@ fn dispatch_settings_and_copies_op(
       let gen_hex = fn(n_bytes : Int) -> String {
         let target_len = n_bytes * 2
         match (port.random_hex_checked)(n_bytes) {
-          Ok(h) if h.length() == target_len => {
-            let mut valid = true
-            for hi in 0..<target_len {
-              let c = h.code_unit_at(hi)
-              if !((c >= 48 && c <= 57) || (c >= 97 && c <= 102)) {
-                valid = false
-                break
-              }
-            }
-            if valid {
-              h
-            } else {
-              csprng_err = Some("CSPRNG returned invalid length")
-              ""
-            }
-          }
+          Ok(h) if station_rules_bridge::is_lower_hex_of(h, target_len) => h
           Ok(_) => {
             csprng_err = Some("CSPRNG returned invalid length")
             ""

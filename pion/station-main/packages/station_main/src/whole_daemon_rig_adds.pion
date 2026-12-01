@@ -127,31 +127,6 @@ pub fn RigMeetTracker::forget(self : RigMeetTracker, ws : String, rig_id : Strin
   self.asked.remove(rig_meet_key(ws, rig_id))
 }
 
-/// Wire a real `station_store::Store`'s `rig_adds` table into `rig_adds` (1:1 with Node `adds.ts`).
-pub fn wire_rig_adds_sqlite_store(
-  rig_adds : station_rig::RigAdds,
-  store : station_store::Store,
-) -> Array[String] {
-  rig_adds.set_persistence(
-    fn(ws : String, rig_id : String) -> Result[Option[form::Json], String] {
-      match store.get_rig_add(ws, rig_id) {
-        Ok(Some(body)) => match form::parse_json(body) {
-          Ok(j) => Ok(Some(j))
-          Err(e) => Err("corrupt rig_adds JSON: " + e)
-        }
-        Ok(None) => Ok(None)
-        Err(e) => Err(e.message)
-      }
-    },
-    fn(ws : String, rig_id : String, signed : form::Json) -> Result[Unit, String] {
-      match store.put_rig_add(ws, rig_id, form::json_stringify(signed)) {
-        Ok(_) => Ok(())
-        Err(e) => Err(e.message)
-      }
-    },
-  )
-}
-
 /// Attach `WholeCore`'s primary SQLite `stillfail.db` to `ctx.rig_adds` once `on_predecessor_gone` opens it.
 /// Returns any pre-existing RAM flush error messages so callers can log them instead of silently dropping.
 pub fn attach_rig_adds_sqlite_persistence(

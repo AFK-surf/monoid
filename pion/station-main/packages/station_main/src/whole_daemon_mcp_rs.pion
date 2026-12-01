@@ -438,24 +438,6 @@ pub fn build_daemon_station_peers(
   out
 }
 
-/// Build a production `station_mesh::WaysStore` seeded from `CloudStore` + real workspace `ways`.
-pub fn build_daemon_ways_store(ctx : DaemonCtx) -> station_mesh::WaysStore {
-  let still_fail : Array[String] = []
-  let mut insecure = false
-  match ctx.cloud.state {
-    Some(cs) => {
-      if cs.relay_url.length() > 0 {
-        still_fail.push(cs.relay_url)
-      }
-      if cs.origin.starts_with("http://") {
-        insecure = true
-      }
-    }
-    None => ()
-  }
-  station_mesh::WaysStore::new(ctx.station_key.id, still_fail, insecure=insecure)
-}
-
 /// Build a read-only `MoveScheduler` populated from SQLite chats in `ws` (`plan`/`status` work;
 /// `move`/`back` honestly report unavailable until remote move executor is wired).
 pub fn build_daemon_move_scheduler(core : station_whole::WholeCore) -> Option[station_replica::MoveScheduler] {

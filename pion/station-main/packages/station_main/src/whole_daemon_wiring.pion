@@ -7,6 +7,7 @@
 // 5. `AsyncUpkeepRunner` (non-blocking `station_sys::proc_spawn` `git gc --auto` pack upkeep
 //    with disjoint `9 << 32` `event_id` base and 30-minute per-repo deadline — NEVER blocks loop!)
 
+import "station_common"
 import "base64"
 import "base_codec"
 import "form"
@@ -640,19 +641,6 @@ pub fn trigger_hot_handover_restart(
   }
 }
 
-fn ascii_lower_str(s : String) -> String {
-  let sb = StringBuilder::new()
-  for i in 0..<s.length() {
-    let c = s.code_unit_at(i)
-    if c >= 65 && c <= 90 {
-      sb.write_byte((c + 32) as Byte)
-    } else if c < 128 {
-      sb.write_byte(c as Byte)
-    }
-  }
-  sb.to_string()
-}
-
 pub fn is_windows_launcher_image_path(path : String) -> Bool {
   if path.length() == 0 {
     return false
@@ -664,32 +652,8 @@ pub fn is_windows_launcher_image_path(path : String) -> Bool {
       start = i + 1
     }
   }
-  let base = ascii_lower_str(path.slice(start, path.length()))
+  let base = station_common::ascii_lower(path.slice(start, path.length()))
   base == "stillfail-station.exe" || base == "stillfail-station-w.exe"
-}
-
-fn is_windows_launcher_pid(pid : Int) -> Bool {
-  if pid <= 0 {
-    return false
-  }
-  match station_sys::proc_cmdline(pid) {
-    Some(image_path) => is_windows_launcher_image_path(image_path)
-    None => false
-  }
-}
-
-fn is_unix_launcher_pid(pid : Int) -> Bool {
-  // Kernel-backed proof that `pid` is this daemon's live direct parent launcher (rules out stale
-  // `station.json` PIDs and PID reuse) AND its cmdline/executable contains `stillfail-station`.
-  if pid <= 1 || pid != station_sys::proc_ppid() {
-    return false
-  }
-  // Zero-wait synchronous check via `station_sys::proc_cmdline` (Linux `/proc/<pid>/cmdline`,
-  // macOS `proc_pidpath`): never spawns a child or calls `host_shim::wait`.
-  match station_sys::proc_cmdline(pid) {
-    Some(cmd) => cmd.contains("stillfail-station")
-    None => false
-  }
 }
 
 fn login_view_to_json(raw_item : station_devices::LoginView, read_only : Bool) -> base_codec::Json {
@@ -1309,42 +1273,6 @@ pub fn wire_whole_core_runtime_hooks(
 // 3. Admin SSE Outbox Flush (`flush_overviews` + `vault` / `vault-box` / `thread`)
 // ---------------------------------------------------------------------------
 
-/// Drain any queued SSE frames (including incremental `overview` patches produced by
-/// `WholeCore::on_tick`'s `flush_overviews` and live `vault` / `vault-box` / `thread` events)
-/// to every active `AdminStreamMode::SseStreaming(cid)` stream.
-pub fn flush_admin_sse_clients(
-  ctx : DaemonCtx,
-  core : station_whole::WholeCore,
-  admin_streams : Map[Int64, AdminStreamState],
-) -> Int {
-  let mut flushed = 0
-  let sids = admin_streams.keys()
-  for i in 0..<sids.length() {
-    let sid = sids[i]
-    match admin_streams.get(sid) {
-      Some(astream) => match astream.mode {
-        AdminStreamMode::SseStreaming(cid) => {
-          match core.api.events.get_client(cid) {
-            Some(client) => {
-              let frames = client.drain_outbox()
-              for fi in 0..<frames.length() {
-                if frames[fi].length() > 0 {
-                  ctx.write_peer_http_chunk(sid, frames[fi].to_bytes())
-                  flushed = flushed + 1
-                }
-              }
-            }
-            None => ()
-          }
-        }
-        _ => ()
-      }
-      None => ()
-    }
-  }
-  flushed
-}
-
 // ---------------------------------------------------------------------------
 // 4. `DaemonRelayRanker` (`station_mesh::RelayRanker` periodic RTT ranking)
 // ---------------------------------------------------------------------------
@@ -1481,20 +1409,6 @@ pub fn has_active_cloning_dir(fs : station_jobs::FsPort, data_dir : String, wall
   }
 }
 
-fn wiring_ascii_lower(s : String) -> String {
-  let raw = s.to_bytes()
-  let sb = StringBuilder::new()
-  for i in 0..<raw.length() {
-    let c = raw[i].to_int() & 0xFF
-    if c >= 65 && c <= 90 {
-      sb.write_byte((c + 32) as Byte)
-    } else {
-      sb.write_byte(c as Byte)
-    }
-  }
-  sb.to_string()
-}
-
 fn repo_config_has_shared_maintenance_off(fs : station_jobs::FsPort, repo_path : String) -> Bool {
   let cfg_path = nodepath::join(fs.sep, [repo_path, ".git", "config"])
   let text = match (fs.read_file)(cfg_path) {
@@ -1515,13 +1429,13 @@ fn repo_config_has_shared_maintenance_off(fs : station_jobs::FsPort, repo_path :
       continue
     }
     if raw.starts_with("[") && raw.ends_with("]") {
-      section = wiring_ascii_lower(raw.slice(1, raw.length() - 1).trim())
+      section = station_common::ascii_lower(raw.slice(1, raw.length() - 1).trim())
       continue
     }
     let eq = raw.index_of("=")
     if eq > 0 {
-      let key = wiring_ascii_lower(raw.slice(0, eq).trim())
-      let v = wiring_ascii_lower(raw.slice(eq + 1, raw.length()).trim())
+      let key = station_common::ascii_lower(raw.slice(0, eq).trim())
+      let v = station_common::ascii_lower(raw.slice(eq + 1, raw.length()).trim())
       if section == "maintenance" && key == "auto" {
         maint_auto = Some(v)
         maint_count = maint_count + 1
@@ -1919,5 +1833,29 @@ pub fn DaemonStorageUpkeep::tick(
     }
     // timer: local machine disk pressure sampling
     self.next_disk_ms = now_ms + station_ops::disk_every(tier)
+  }
+}
+
+fn is_windows_launcher_pid(pid : Int) -> Bool {
+  if pid <= 0 {
+    return false
+  }
+  match station_sys::proc_cmdline(pid) {
+    Some(image_path) => is_windows_launcher_image_path(image_path)
+    None => false
+  }
+}
+
+fn is_unix_launcher_pid(pid : Int) -> Bool {
+  // Kernel-backed proof that `pid` is this daemon's live direct parent launcher (rules out stale
+  // `station.json` PIDs and PID reuse) AND its cmdline/executable contains `stillfail-station`.
+  if pid <= 1 || pid != station_sys::proc_ppid() {
+    return false
+  }
+  // Zero-wait synchronous check via `station_sys::proc_cmdline` (Linux `/proc/<pid>/cmdline`,
+  // macOS `proc_pidpath`): never spawns a child or calls `host_shim::wait`.
+  match station_sys::proc_cmdline(pid) {
+    Some(cmd) => cmd.contains("stillfail-station")
+    None => false
   }
 }

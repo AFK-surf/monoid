@@ -53,7 +53,7 @@ test "Wave B3b: build_comma_capabilities_for_core constructs metadata fields fro
   )
   let frame = station_connects::comma_build_metadata_frame("box-1", caps)
   let s = base_codec::json_stringify(frame)
-  if !s.contains("\"comma_memory\":1") || !s.contains("\"stats_index\":1") || !s.contains("\"task_index\":1") || !s.contains("\"task_say_cas\":1") || !s.contains("\"task_read_file\":1") {
+  if !s.contains("\"comma_memory\":2") || !s.contains("\"stats_index\":1") || !s.contains("\"task_index\":1") || !s.contains("\"task_say_cas\":1") || !s.contains("\"task_read_file\":1") {
     panic("missing expected capability fields: " + s)
   }
   if !s.contains("\"claude-opus-4\"") || !s.contains("\"gpt-5\"") {
@@ -214,5 +214,26 @@ pub fn ConnectsCallbacks::noop() -> ConnectsCallbacks {
       on_done(false)
     },
     on_disconnect: fn(_cid : String, _reason : String) -> Unit {},
+  }
+}
+
+test "ConnectsOsRuntime::comma_task_memory defaults omitted/offline Comma Tasks to Some(\"\") and returns None for non-Comma sessions" {
+  let mem = station_ops::MemFs::new()
+  let h = MockMuxHarness::new(1000L, fn(_id, _op, _json, _payload, _q) {})
+  let bridge = ConnectMuxBridge::with_hub(h.hub, mem.ops())
+  let rt = ConnectsOsRuntime::new(bridge, "st-self", ConnectsCallbacks::noop())
+  match rt.comma_task_memory("cm-personal:TASK:1700000000.000001") {
+    Some(m) => if m != "" { panic("expected empty string for offline/omitted Comma Task, got: " + m) }
+    None => panic("expected Some(\"\") for Comma Task session")
+  }
+  match rt.comma_task_memory("cm-personal:TASK/1700000000.000002") {
+    Some(m) => if m != "" { panic("expected empty string for slash Comma Task, got: " + m) }
+    None => panic("expected Some(\"\") for slash Comma Task session")
+  }
+  for non_comma in ["ember:CHAT:1.0", "slack:C1:1.0", "feishu:oc_1:1.0", "group:g1:1.0", ":TASK:1.0", "cm:TASK:"] {
+    match rt.comma_task_memory(non_comma) {
+      None => ()
+      Some(m) => panic("expected None for non-Comma session " + non_comma + ", got Some(" + m + ")")
+    }
   }
 }

@@ -1,6 +1,7 @@
 // `WholeDaemonRuntime` `mux_role` completions (`whole_daemon_runtime.pion`): async admin ops, link previews,
 // feedback reports, archived session files and the port-forward TCP socket tokens.
 
+import "station_common"
 import "base_codec"
 import "builders_core"
 import "host_shim"
@@ -21,6 +22,10 @@ fn WholeDaemonRuntime::handle_proxy_role_done(self : WholeDaemonRuntime, ctx : D
   }
   match tok {
     builders_core::MuxToken::Tagged(owner_id, kind, sid) => {
+      if kind == SESSIONS_APP_TOK_SHELL {
+        st.sessions_host.on_sessions_app_shell_done(sid, d)
+        return
+      }
       // Wave 17E-4B: durable async `workspaces.join` HTTP completion (`5310..5311`).
       if kind == JOIN_TOK_HTTP_OPEN || kind == JOIN_TOK_HTTP_READ {
         step_durable_join_http_done(ctx, st, kind, sid, d, fn(a0 : DaemonCtx, a1 : Int64, a2 : station_http::HttpResponse) -> Unit { self.send_admin_resp_and_finish(a0, a1, a2) })
@@ -162,10 +167,10 @@ fn WholeDaemonRuntime::on_role_link_preview_open_done(self : WholeDaemonRuntime,
             let mut enc = ""
             let mut loc : Option[String] = None
             for hi in 0..<head_info.headers.length() {
-              let hk = wd_ascii_lower(head_info.headers[hi].0)
+              let hk = station_common::ascii_lower(head_info.headers[hi].0)
               let hv = head_info.headers[hi].1
               if hk == "content-type" { ct = hv }
-              else if hk == "content-encoding" { enc = wd_ascii_lower(hv.trim()) }
+              else if hk == "content-encoding" { enc = station_common::ascii_lower(hv.trim()) }
               else if hk == "location" { loc = Some(hv) }
             }
             if enc.length() > 0 && enc != "identity" {
@@ -220,7 +225,7 @@ fn WholeDaemonRuntime::on_role_link_preview_open_done(self : WholeDaemonRuntime,
               }
               return
             }
-            let ct_low = wd_ascii_lower(ct)
+            let ct_low = station_common::ascii_lower(ct)
             // Require explicit HTML Content-Type (never accept empty Content-Type).
             if head_info.status < 200 || head_info.status >= 300 || (!ct_low.contains("text/html") && !ct_low.contains("application/xhtml")) {
               close_lp()
@@ -291,7 +296,7 @@ fn WholeDaemonRuntime::on_role_link_preview_read_done(self : WholeDaemonRuntime,
             }
             lp.body_buf = concat_bytes_local(lp.body_buf, piece)
             // O(chunk) `</head>` detection using 16-byte sliding tail (zero O(n^2) re-scan).
-            let probe = lp.head_tail + wd_ascii_lower(piece.to_string())
+            let probe = lp.head_tail + station_common::ascii_lower(piece.to_string())
             let saw_head_end = probe.contains("</head>")
             lp.head_tail = if probe.length() > 16 { probe.slice(probe.length() - 16, probe.length()) } else { probe }
             let rem_read = lp.deadline_ms - host_shim::now_ms()

@@ -36,7 +36,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::Value;
 use windows_sys::Win32::Foundation::{
@@ -56,7 +56,7 @@ use windows_sys::Win32::System::Threading::{
 };
 
 use crate::data::{self, Config};
-use crate::lifecycle::{Lifecycle, Os, Process, Times};
+use crate::lifecycle::{Lifecycle, Os, Process, Times, UnbiasedClock, detect_system_wake};
 use crate::proxy::Entrance;
 pub use crate::lifecycle::Options;
 use crate::log;
@@ -163,8 +163,23 @@ impl Node {
     }
 }
 
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn QueryUnbiasedInterruptTime(unbiased_time: *mut u64) -> i32;
+}
+
+/// Current Windows unbiased interrupt time in 100 ns ticks (pauses during S3/S4/Modern Standby),
+/// or `None` if the OS call fails.
+fn query_unbiased_ticks() -> Option<u64> {
+    let mut ticks: u64 = 0;
+    // SAFETY: `ticks` is a valid aligned out-pointer for `QueryUnbiasedInterruptTime` (kernel32, Windows 7+).
+    let ok = unsafe { QueryUnbiasedInterruptTime(&mut ticks) };
+    (ok != 0).then_some(ticks)
+}
+
 /// Windows' processes: each Node with a pipe of its own, its lines and its exit told on the channel by threads.
 struct System {
+    clock: UnbiasedClock,
     options: Options,
     security: Arc<Security>,
     tx: Sender<Event>,
@@ -193,7 +208,7 @@ impl Os for System {
     type Node = Node;
 
     fn now(&self) -> Instant {
-        Instant::now()
+        self.clock.now_or_fallback(query_unbiased_ticks(), Instant::now())
     }
 
     fn spawn(&mut self) -> io::Result<Node> {
@@ -582,7 +597,8 @@ pub fn run(mut options: Options) -> i32 {
     // (a renewed-to left by a launcher before this start names none of this one's)
     let _ = std::fs::remove_file(run.join(RENEWED_TO));
     let own = hash_of(&options.app.join(LAUNCHER_IN_APP));
-    let system = System { options, security, tx, rx, deferred: VecDeque::new(), lock: Some(lock), own, next: 0, parent, ports, mcp, admin, last_engine: Cell::new("Node"), breaker_tripped: Cell::new(false) };
+    let clock = UnbiasedClock::new(Instant::now(), query_unbiased_ticks().unwrap_or(0));
+    let system = System { clock, options, security, tx, rx, deferred: VecDeque::new(), lock: Some(lock), own, next: 0, parent, ports, mcp, admin, last_engine: Cell::new("Node"), breaker_tripped: Cell::new(false) };
     let mut station = Lifecycle::new(system, Times::of_env(), run, with_parent);
     station.start();
     serve(&mut station)
@@ -657,7 +673,8 @@ fn resume(options: Options, run: PathBuf, name: &str) -> i32 {
     let (from, ports, mcp, admin, node, said, version, served, heartbeats, engine) = taken.into_watched(&tx);
     log::info(&format!("this launcher takes the place of launcher {from}"));
     let pid = node.pid;
-    let system = System { options, security, tx, rx, deferred: VecDeque::new(), lock: Some(lock), own, next: 0, parent, ports, mcp, admin, last_engine: Cell::new(engine), breaker_tripped: Cell::new(false) };
+    let clock = UnbiasedClock::new(Instant::now(), query_unbiased_ticks().unwrap_or(0));
+    let system = System { clock, options, security, tx, rx, deferred: VecDeque::new(), lock: Some(lock), own, next: 0, parent, ports, mcp, admin, last_engine: Cell::new(engine), breaker_tripped: Cell::new(false) };
     let mut station = Lifecycle::new(system, Times::of_env(), run, with_parent);
     station.renewed_from(from);
     station.adopt(node, version, served, heartbeats);
@@ -771,17 +788,30 @@ fn serve(station: &mut Lifecycle<System>) -> i32 {
         }
         let event = match station.os.deferred.pop_front() {
             Some(event) => Some(event),
-            None => match station.next_due() {
-                Some(at) => match station.os.rx.recv_timeout(at.saturating_duration_since(Instant::now())) {
-                    Ok(event) => Some(event),
-                    Err(RecvTimeoutError::Timeout) => None,
-                    Err(RecvTimeoutError::Disconnected) => return 1,
-                },
-                None => match station.os.rx.recv() {
-                    Ok(event) => Some(event),
-                    Err(_) => return 1,
-                },
-            },
+            None => {
+                let before_wall = SystemTime::now();
+                let before_mono = station.os.now();
+                let requested_wait = station.next_due().map(|at| at.saturating_duration_since(before_mono));
+                let event = match requested_wait {
+                    Some(wait) => match station.os.rx.recv_timeout(wait) {
+                        Ok(event) => Some(event),
+                        Err(RecvTimeoutError::Timeout) => None,
+                        Err(RecvTimeoutError::Disconnected) => return 1,
+                    },
+                    None => match station.os.rx.recv() {
+                        Ok(event) => Some(event),
+                        Err(_) => return 1,
+                    },
+                };
+                let after_wall = SystemTime::now();
+                let after_mono = station.os.now();
+                if detect_system_wake(before_wall, before_mono, requested_wait, after_wall, after_mono)
+                    && station.note_wake()
+                {
+                    log::info("system wake detected; resetting Node heartbeat window");
+                }
+                event
+            }
         };
         match event {
             Some(Event::Said(pid, message)) => station.heard(pid, vec![message]),

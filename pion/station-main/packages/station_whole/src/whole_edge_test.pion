@@ -1149,7 +1149,7 @@ test "W17C-1 R11 Feishu catch_up_async clears reading lock on failure, stops wat
     panic("finished1=" + finished1.length().to_string())
   }
   // Reading lock MUST be cleared (not stuck) and watermark MUST hold before msg2 (1999L = msg1_ts - 1)!
-  if f.threads.is_reading("feishu-r11", "oc_r11") {
+  if test_feishu_is_reading(f.threads, "feishu-r11", "oc_r11") {
     panic("still reading after attempt 1")
   }
   let seen1 = f.threads.seen_of("feishu-r11", "oc_r11")
@@ -1181,7 +1181,7 @@ test "W17C-1 R11 Feishu catch_up_async clears reading lock on failure, stops wat
   if !(finished2.length() == 1 && finished2[0]) {
     panic("finished2=" + finished2.length().to_string())
   }
-  if f.threads.is_reading("feishu-r11", "oc_r11") {
+  if test_feishu_is_reading(f.threads, "feishu-r11", "oc_r11") {
     panic("still reading after attempt 2")
   }
   let seen2 = f.threads.seen_of("feishu-r11", "oc_r11")
@@ -1357,7 +1357,7 @@ test "W17C-1 R12 Feishu multi-page (>10 pages) deferred read.token, on-demand ta
   edge_assert(saw_om11)
   match rt.connectors.get("feishu-mp") {
     Some(ConnectorEntry::Feishu(f)) => {
-      edge_assert(!f.threads.is_reading("feishu-mp", "oc_mp"))
+      edge_assert(!test_feishu_is_reading(f.threads, "feishu-mp", "oc_mp"))
       edge_assert(f.threads.seen_of("feishu-mp", "oc_mp") == 13000L)
     }
     _ => panic("missing feishu-mp")
@@ -1528,7 +1528,7 @@ test "ConnectsOsRuntime Comma outbound task.post + task.posted_file & inbound mu
   edge_assert(received_chunks[0] == "FIRST-FILE-BYTES")
   edge_assert(received_chunks[1] == "SECOND-FILE-PAYLOAD")
   match rt.connectors.get("cm-live") {
-    Some(ConnectorEntry::Comma(c)) => edge_assert(c.posted_file_count() == 0)
+    Some(ConnectorEntry::Comma(c)) => edge_assert(c.posted_files.length() == 0)
     _ => panic("missing cm-live")
   }
 

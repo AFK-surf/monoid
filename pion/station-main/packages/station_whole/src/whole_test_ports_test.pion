@@ -3,6 +3,8 @@ import "station_rig"
 // Test-only in-memory port implementations moved out of production `station_whole` files.
 
 import "base_codec"
+import "station_tools"
+import "station_connects"
 import "form"
 import "js_json"
 import "lock"
@@ -1587,7 +1589,6 @@ pub fn WholeCore::shutdown_pre_handover(self : WholeCore) -> Unit {
   self.agents.on_resolve_slack_connect = None
   self.agents.on_slack_api = None
   self.agents.on_feishu_api = None
-  self.agents.comma_memory_managed_fn = None
   self.agents.profiles_json_fn = None
   self.agents.chat_link_fn = None
   self.agents.session_history_fn = None
@@ -1695,6 +1696,46 @@ pub fn WholeAgents::handle_mcp_http(
       status: 500,
       content_type: "application/json",
       body: "{\"error\":\"unexpected deferred call\"}",
+    }
+  }
+}
+
+fn test_viewer_owner(email : String, workspace : String) -> station_api::Viewer {
+  station_api::Viewer::{ email: email, sub: email, name: email, workspace: workspace, home: true, role: "owner", device: None, lock_base: None, lock_proof: None }
+}
+
+fn test_viewer_ro(email : String, workspace : String) -> station_api::Viewer {
+  station_api::Viewer::{ email: email, sub: email, name: email, workspace: workspace, home: true, role: "viewer", device: None, lock_base: None, lock_proof: None }
+}
+
+fn test_profile_minimal(id : String, runtime : String, label : String, status : String, models : Array[String]) -> station_api::ProfileOverviewInput {
+  station_api::ProfileOverviewInput::{
+    id: id, runtime: runtime, label: label, status: status, models: models,
+    api_key: None, refresh_token: None, quota: None, login: None,
+    runtimes: if runtime.length() > 0 { [runtime] } else { [] },
+    access_kind: "subscription", access_provider: None, access_endpoint: None, access_protocol: None,
+    access_login: false, enabled: true, machine: false, model: None, home: "homes/" + id, serves: true, login_command: "",
+  }
+}
+
+fn test_new_mcp_asks() -> station_tools::ManagedMcpAsks {
+  let mut seq = 0
+  station_tools::ManagedMcpAsks::new_with_rng(fn(_n : Int) -> String {
+    seq = seq + 1
+    "ask" + seq.to_string()
+  })
+}
+
+fn test_feishu_is_reading(st : station_connects::FeishuThreadsState, connect : String, chat : String) -> Bool {
+  match st.receiving.get(connect + "\u{0000}" + chat) {
+    None => false
+    Some(at) => {
+      for i in 0..<at.pending.length() {
+        if at.pending[i].is_catchup && at.pending[i].reading {
+          return true
+        }
+      }
+      false
     }
   }
 }

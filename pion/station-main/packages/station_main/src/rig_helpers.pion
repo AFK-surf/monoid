@@ -640,41 +640,6 @@ fn task_notices_json(
   base_codec::json_arr(out)
 }
 
-/// Convert a `station_jobs::RemoteTaskRecord` into its wire JSON representation.
-pub fn remote_task_to_json(t : station_jobs::RemoteTaskRecord) -> base_codec::Json {
-  let fields : Array[(String, base_codec::Json)] = [
-    ("key", base_codec::json_str(t.key)),
-    ("name", base_codec::json_str(t.name)),
-    ("command", base_codec::json_str(t.command)),
-    ("state", base_codec::json_str(station_jobs::remote_task_state_str(t.state))),
-    ("createdAt", base_codec::json_int64(t.created_at)),
-    ("screen", base_codec::json_bool(t.screen)),
-    ("small", base_codec::json_bool(t.small)),
-    ("pendingResults", base_codec::json_bool(t.pending_results)),
-  ]
-  match t.job_id {
-    Some(jid) => fields.push(("job", base_codec::json_str(jid)))
-    None => ()
-  }
-  match t.exit_code {
-    Some(c) => fields.push(("exitCode", base_codec::json_int(c)))
-    None => ()
-  }
-  match t.started_at {
-    Some(s) => fields.push(("startedAt", base_codec::json_int64(s)))
-    None => ()
-  }
-  match t.ended_at {
-    Some(e) => fields.push(("endedAt", base_codec::json_int64(e)))
-    None => ()
-  }
-  match t.mirror_name {
-    Some(m) => fields.push(("mirror", base_codec::json_str(m)))
-    None => ()
-  }
-  base_codec::json_obj(fields)
-}
-
 /// Mirror a `station_jobs::JobRecord` into `station_store::Store` (`stillfail.db`).
 pub fn sync_job_to_store(store : station_store::Store, job : station_jobs::JobRecord) -> Unit {
   let port_opt : Option[Int64] = match job.port {

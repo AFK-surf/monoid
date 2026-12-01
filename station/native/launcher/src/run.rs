@@ -31,12 +31,12 @@ use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::{Value, json};
 
 use crate::data::{self, Config};
-use crate::lifecycle::{Lifecycle, Os, Process, Times};
+use crate::lifecycle::{Lifecycle, Os, Process, Times, detect_system_wake};
 pub use crate::lifecycle::Options;
 use crate::log;
 
@@ -825,12 +825,22 @@ fn serve(station: &mut Lifecycle<System>, signals: OwnedFd) -> i32 {
                 pids.push(node.pid);
             }
         }
-        let timeout = station.next_due().map_or(-1, |at| at.saturating_duration_since(Instant::now()).as_millis().min(i32::MAX as u128) as c_int + 1);
+        let before_wall = SystemTime::now();
+        let before_mono = station.os.now();
+        let requested_wait = station.next_due().map(|at| at.saturating_duration_since(before_mono));
+        let timeout = requested_wait.map_or(-1, |wait| wait.as_millis().min((i32::MAX - 1) as u128) as c_int + 1);
         // SAFETY: poll over a live array of pollfds.
         let n = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, timeout) };
         if n < 0 && Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
             log::error(&format!("poll: {}", Error::last_os_error()));
             return 1;
+        }
+        let after_wall = SystemTime::now();
+        let after_mono = station.os.now();
+        if detect_system_wake(before_wall, before_mono, requested_wait, after_wall, after_mono)
+            && station.note_wake()
+        {
+            log::info("system wake detected; resetting Node heartbeat window");
         }
         if n > 0 {
             for (pid, fd) in pids.iter().zip(&fds[1..]) {
