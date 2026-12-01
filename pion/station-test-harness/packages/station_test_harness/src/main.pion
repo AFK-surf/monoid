@@ -7,6 +7,7 @@ import "nodepath"
 import "sql_db"
 import "station_jobs"
 import "station_screens"
+import "station_store"
 import "station_sys"
 import "station_whole"
 
@@ -165,6 +166,98 @@ fn smoke_token_fallback_sqlite() -> Result[Unit, String] {
   res
 }
 
+fn smoke_adb_jobs_and_closed_cards_sqlite() -> Result[Unit, String] {
+  let dir = nodepath::join("/", [tmp_root(), "sf-harness-adb-jobs-" + host_shim::now_ms().to_string()])
+  let _ = station_sys::mkdir_p(dir)
+  let st_db = match station_store::Store::open(dir + "/station.db", wait_ms=2000, now_ms=1000L) {
+    Ok(s) => s
+    Err(e) => {
+      remove_tree(dir, 0)
+      return Err("open store: " + e.message)
+    }
+  }
+  let ins1 = st_db.db.run(
+    "INSERT INTO jobs (id, session_key, name, command, cwd, token, state, pgid, started_at, log) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+    [
+      base_codec::json_str("j1"),
+      base_codec::json_str("s1"),
+      base_codec::json_str("build"),
+      base_codec::json_str("echo 1"),
+      base_codec::json_str("/tmp"),
+      base_codec::json_str("tok-j1"),
+      base_codec::json_str("running"),
+      base_codec::json_int(2001),
+      base_codec::json_int64(1000L),
+      base_codec::json_str("/tmp/j1.log"),
+    ],
+  )
+  let ins2 = st_db.db.run(
+    "INSERT INTO jobs (id, session_key, name, command, cwd, token, state, pgid, started_at, log) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+    [
+      base_codec::json_str("j2"),
+      base_codec::json_str("s2"),
+      base_codec::json_str("other"),
+      base_codec::json_str("echo 2"),
+      base_codec::json_str("/tmp"),
+      base_codec::json_str("tok-j2"),
+      base_codec::json_str("running"),
+      base_codec::json_int(2002),
+      base_codec::json_int64(1000L),
+      base_codec::json_str("/tmp/j2.log"),
+    ],
+  )
+  let ins3 = st_db.db.run(
+    "INSERT INTO jobs (id, session_key, name, command, cwd, token, state, pgid, started_at, log) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+    [
+      base_codec::json_str("j3"),
+      base_codec::json_str("s1"),
+      base_codec::json_str("done"),
+      base_codec::json_str("echo 3"),
+      base_codec::json_str("/tmp"),
+      base_codec::json_str("tok-j3"),
+      base_codec::json_str("exited"),
+      base_codec::json_int(2003),
+      base_codec::json_int64(1000L),
+      base_codec::json_str("/tmp/j3.log"),
+    ],
+  )
+  if ins1 is Err(e) || ins2 is Err(e) || ins3 is Err(e) {
+    remove_tree(dir, 0)
+    return Err("insert jobs failed")
+  }
+  let rows = match st_db.db.all("SELECT session_key, pgid FROM jobs WHERE state = 'running' AND pgid IS NOT NULL", []) {
+    Ok(rs) => rs
+    Err(e) => {
+      remove_tree(dir, 0)
+      return Err("query jobs failed: " + e.message)
+    }
+  }
+  let mut mine_count = 0
+  let mut all_count = 0
+  for i in 0..<rows.length() {
+    let pgid = match rows[i].get("pgid") {
+      Some(base_codec::Json::Num(n, _)) => n.to_int()
+      _ => 0
+    }
+    let sk = match rows[i].get("session_key") {
+      Some(base_codec::Json::Str(s)) => s
+      _ => ""
+    }
+    if pgid > 0 {
+      all_count = all_count + 1
+      if sk == "s1" && pgid == 2001 {
+        mine_count = mine_count + 1
+      }
+    }
+  }
+  st_db.close()
+  remove_tree(dir, 0)
+  if mine_count != 1 || all_count != 2 {
+    return Err("unexpected jobs ownership counts: mine=" + mine_count.to_string() + " all=" + all_count.to_string())
+  }
+  Ok(())
+}
+
 fn run_daemon_sqlite_suite() -> Result[Unit, String] {
   match smoke_envelope_deferred_files_sqlite() {
     Err(e) => return Err("envelope: " + e)
@@ -172,6 +265,10 @@ fn run_daemon_sqlite_suite() -> Result[Unit, String] {
   }
   match smoke_token_fallback_sqlite() {
     Err(e) => return Err("token_fallback: " + e)
+    Ok(_) => ()
+  }
+  match smoke_adb_jobs_and_closed_cards_sqlite() {
+    Err(e) => return Err("adb_jobs_sqlite: " + e)
     Ok(_) => ()
   }
   match smoke_mesh_directory_sqlite() {

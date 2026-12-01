@@ -194,7 +194,10 @@ fn WholeDaemonRuntime::start_threads(self : WholeDaemonRuntime, s : Scope) -> Un
         read_pool.serve(true, station_pool::HostBell::new(), fn(job : station_pool::Job) -> station_pool::Done {
           match run_sessions_host_pool_bulk_job(job) {
             Some(d) => d
-            None => worker.run(job)
+            None => match run_adb_pool_bulk_job(job) {
+              Some(d) => d
+              None => worker.run(job)
+            }
           }
         })
       })
@@ -209,6 +212,7 @@ fn WholeDaemonRuntime::start_threads(self : WholeDaemonRuntime, s : Scope) -> Un
       let bulk_forget = fn(id : Int64) -> Unit { read_client.forget(id) }
       st.replica_runner.set_bulk_submit(bulk_submit, bulk_forget)
       st.sessions_host.set_bulk_submit(bulk_submit, bulk_forget)
+      st.adb.set_bulk_submit(bulk_submit, bulk_forget)
       if interactive <= 0 {
         return
       }

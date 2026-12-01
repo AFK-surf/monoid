@@ -506,7 +506,7 @@ fn WholeDaemonRuntime::on_peer_http_data(self : WholeDaemonRuntime, ctx : Daemon
 fn WholeDaemonRuntime::on_peer_http_end(self : WholeDaemonRuntime, ctx : DaemonCtx, sid : Int64) -> Unit {
   match self.state_opt {
     Some(st) => {
-      if adb_on_peer_http_end_or_close(ctx, st, sid) {
+      if adb_on_peer_http_end(ctx, st, sid) {
         return
       }
       match st.admin_streams.get(sid) {
@@ -542,6 +542,7 @@ fn WholeDaemonRuntime::on_peer_http_end(self : WholeDaemonRuntime, ctx : DaemonC
                 None => ()
               }
             }
+            AdminStreamMode::AdbShareStreaming(_) => ()
             _ => self.handle_admin_request_stream_eof(ctx, st, astream)
           }
           return
@@ -601,7 +602,7 @@ fn WholeDaemonRuntime::on_peer_http_end(self : WholeDaemonRuntime, ctx : DaemonC
 fn WholeDaemonRuntime::on_peer_http_close(self : WholeDaemonRuntime, ctx : DaemonCtx, sid : Int64) -> Unit {
   match self.state_opt {
     Some(st) => {
-      let _ = adb_on_peer_http_end_or_close(ctx, st, sid)
+      let _ = adb_on_peer_http_close(ctx, st, sid)
       match st.admin_streams.get(sid) {
         Some(astream) => {
           let is_ctrl = match astream.mode {

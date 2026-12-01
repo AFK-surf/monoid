@@ -531,16 +531,23 @@ fn DaemonLoop::persist_ways_impl(self : DaemonLoop) -> Result[Unit, String] {
   }
 }
 
-fn DaemonLoop::open_mesh_bi_impl(self : DaemonLoop, conn_id : Int64, is_front : Bool, on_open : (Result[Int64, String]) -> Unit) -> Unit {
-  if self.stopping {
-    on_open(Err("station stopping"))
-    return
+fn extract_bi_stream_id(v : base_codec::Json) -> Int64 {
+  match v {
+    base_codec::Json::Num(n, _) => n.to_int64()
+    _ => station_common::json_int64_field(v, "stream").unwrap_or(station_common::json_int64_field(v, "id").unwrap_or(-1L))
   }
+}
+
+fn DaemonLoop::open_mesh_bi_impl(self : DaemonLoop, conn_id : Int64, is_front : Bool, on_open : (Result[Int64, String]) -> Unit) -> Unit {
+  if self.stopping { on_open(Err("station stopping")); return }
   let oid = self.next_outbound_id
   self.next_outbound_id = oid + 1L
   self.pending_admin_open_bi.set(oid, (conn_id, is_front, on_open))
   if is_front {
-    let _ = self.front_send_ask(front_wire::open_bi_ask(base_codec::json_int64(conn_id)), "admin_open", oid)
+    if self.front_send_ask(front_wire::open_bi_ask(base_codec::json_int64(conn_id)), "admin_open", oid) == 0L {
+      self.pending_admin_open_bi.remove(oid)
+      on_open(Err("front control socket not connected"))
+    }
   } else {
     call_envelope(self.mux_mesh, 0, MESH_TOK_ADMIN_OPEN_BI, oid, mesh_door::direct_conn_open_bi(conn_id))
   }
@@ -548,114 +555,50 @@ fn DaemonLoop::open_mesh_bi_impl(self : DaemonLoop, conn_id : Int64, is_front : 
 
 fn DaemonLoop::activate_admin_out_stream(self : DaemonLoop, sid : Int64, conn_id : Int64, is_front : Bool, on_open : (Result[Int64, String]) -> Unit) -> Unit {
   let now_m = host_shim::now_ms()
-  let st = ActivePeerHttpStream::{
-    stream_id: sid,
-    conn_id: conn_id,
-    stream_index: None,
-    remote_id: "",
-    alpn: "stillfail/admin-out/1",
-    is_front: is_front,
-    opened_at: now_m,
-    last_activity_ms: now_m,
-    opened_delivered: true,
-    early_chunks: [],
-    early_bytes: 0,
-    early_ended: false,
-    peer_ended: false,
-    local_finished: false,
-    local_finish_sent: false,
-    closed: false,
-    write_queue: [],
-    write_queue_bytes: 0,
-    write_in_flight: false,
-    finish_pending: false,
-    idle_exempt: true,
-    read_paused: false,
-    read_in_flight: true,
-  }
-  self.active_peer_http_streams.set(sid, st)
-  if !is_front {
-    call_envelope(self.mux_mesh, 0, MESH_TOK_READ, sid, mesh_door::direct_istream_read(sid))
-  }
+  self.active_peer_http_streams.set(sid, ActivePeerHttpStream::{
+    stream_id: sid, conn_id, stream_index: None, remote_id: "", alpn: "stillfail/admin-out/1", is_front,
+    opened_at: now_m, last_activity_ms: now_m, opened_delivered: true, early_chunks: [], early_bytes: 0,
+    early_ended: false, peer_ended: false, local_finished: false, local_finish_sent: false, closed: false,
+    write_queue: [], write_queue_bytes: 0, write_in_flight: false, finish_pending: false, idle_exempt: true,
+    read_paused: false, read_in_flight: true,
+  })
+  if !is_front { call_envelope(self.mux_mesh, 0, MESH_TOK_READ, sid, mesh_door::direct_istream_read(sid)) }
   on_open(Ok(sid))
 }
 
 fn DaemonLoop::on_mesh_admin_open_bi_done(self : DaemonLoop, oid : Int64, d : host_shim::ShellDone) -> Unit {
-  match self.pending_admin_open_bi.get(oid) {
-    Some((conn_id, is_front, on_open)) => {
-      self.pending_admin_open_bi.remove(oid)
-      match builders_core::decode_shell_done(d) {
-        Ok((Some(v), _)) => {
-          let sid = match v {
-            base_codec::Json::Num(n, _) => n.to_int64()
-            _ => match base_codec::json_get(v, "id") {
-              Some(base_codec::Json::Num(n, _)) => n.to_int64()
-              _ => -1L
-            }
-          }
-          if sid >= 0L {
-            self.activate_admin_out_stream(sid, conn_id, is_front, on_open)
-          } else {
-            on_open(Err("openBi returned invalid stream id"))
-          }
-        }
-        Ok((None, _)) => on_open(Err("openBi returned empty reply"))
-        Err(e) => on_open(Err(e.message))
-      }
-    }
-    None => match builders_core::decode_shell_done(d) {
+  let pending = self.pending_admin_open_bi.get(oid)
+  self.pending_admin_open_bi.remove(oid)
+  match pending {
+    Some((conn_id, is_front, on_open)) => match builders_core::decode_shell_done(d) {
       Ok((Some(v), _)) => {
-        let sid = match v {
-          base_codec::Json::Num(n, _) => n.to_int64()
-          _ => match base_codec::json_get(v, "id") {
-            Some(base_codec::Json::Num(n, _)) => n.to_int64()
-            _ => -1L
-          }
-        }
-        if sid >= 0L {
-          call_envelope(self.mux_mesh, 0, MESH_TOK_OUT_CLOSE, sid, mesh_door::direct_istream_reset(sid, 0))
-        }
+        let sid = extract_bi_stream_id(v)
+        if sid >= 0L { self.activate_admin_out_stream(sid, conn_id, is_front, on_open) } else { on_open(Err("openBi returned invalid stream id")) }
       }
-      _ => ()
+      Ok((None, _)) => on_open(Err("openBi returned empty reply"))
+      Err(e) => on_open(Err(e.message))
+    }
+    None => if builders_core::decode_shell_done(d) is Ok((Some(v), _)) {
+      let sid = extract_bi_stream_id(v)
+      if sid >= 0L { call_envelope(self.mux_mesh, 0, MESH_TOK_OUT_CLOSE, sid, mesh_door::direct_istream_reset(sid, 0)) }
     }
   }
 }
 
 fn DaemonLoop::on_front_admin_open_reply(self : DaemonLoop, oid : Int64, ok_val : Option[base_codec::Json], err_msg : Option[String]) -> Unit {
-  match self.pending_admin_open_bi.get(oid) {
-    Some((conn_id, _, on_open)) => {
-      self.pending_admin_open_bi.remove(oid)
-      match err_msg {
-        Some(m) => {
-          on_open(Err(m))
-          return
-        }
-        None => ()
+  let pending = self.pending_admin_open_bi.get(oid)
+  self.pending_admin_open_bi.remove(oid)
+  if pending is Some((conn_id, _, on_open)) {
+    if err_msg is Some(m) { on_open(Err(m)); return }
+    let fsid = match ok_val { Some(v) => extract_bi_stream_id(v); None => -1L }
+    if fsid < 0L { on_open(Err("front openBi failed")); return }
+    match self.front_early_out_socks.get(fsid) {
+      Some((early_sock, _)) => {
+        self.front_early_out_socks.remove(fsid)
+        self.activate_admin_out_stream(early_sock, conn_id, true, on_open)
       }
-      let fsid = match ok_val {
-        Some(base_codec::Json::Num(n, _)) => n.to_int64()
-        Some(v) => match base_codec::json_get(v, "stream") {
-          Some(base_codec::Json::Num(n, _)) => n.to_int64()
-          _ => match base_codec::json_get(v, "id") {
-            Some(base_codec::Json::Num(n, _)) => n.to_int64()
-            _ => -1L
-          }
-        }
-        None => -1L
-      }
-      if fsid < 0L {
-        on_open(Err("front openBi failed"))
-        return
-      }
-      match self.front_early_out_socks.get(fsid) {
-        Some((early_sock, _)) => {
-          self.front_early_out_socks.remove(fsid)
-          self.activate_admin_out_stream(early_sock, conn_id, true, on_open)
-        }
-        None => self.front_admin_open_by_stream.set(fsid, (conn_id, on_open))
-      }
+      None => self.front_admin_open_by_stream.set(fsid, (conn_id, on_open))
     }
-    None => ()
   }
 }
 

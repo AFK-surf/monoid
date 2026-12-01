@@ -15,98 +15,28 @@ import "station_common"
 
 // ── Displays (`station/src/adb/displays.ts`) ──
 
-pub let DISPLAY_IDLE_MS : Int64 = 600000.to_int64() // 10 * 60_000
-
-pub struct PhoneDisplay {
-  pub id : Int
-  pub surface : String
-  pub width : Int
-  pub height : Int
-  pub density : Int
-}
-
-pub struct HeldDisplay {
-  pub grant : String
-  pub owner : String
-  pub mut title : String
-  pub display : PhoneDisplay
-  pub opened_ms : Int64
-}
+pub let DISPLAY_IDLE_MS : Int64 = 600000L
 
 pub struct PhoneDisplays {
-  mut held : Array[HeldDisplay]
   idle_ms : Int64
 }
 
 pub fn PhoneDisplays::new(idle_ms : Int64) -> PhoneDisplays {
-  PhoneDisplays::{ held: [], idle_ms: if idle_ms > 0.to_int64() { idle_ms } else { DISPLAY_IDLE_MS } }
+  PhoneDisplays::{ idle_ms: if idle_ms > 0L { idle_ms } else { DISPLAY_IDLE_MS } }
 }
 
-pub fn PhoneDisplays::register(self : PhoneDisplays, h : HeldDisplay) -> Unit {
-  self.close(h.grant)
-  self.held.push(h)
-}
-
-pub fn PhoneDisplays::has(self : PhoneDisplays, grant : String) -> Bool {
-  for i in 0..<self.held.length() {
-    if self.held[i].grant == grant {
-      return true
-    }
-  }
-  false
-}
-
-pub fn PhoneDisplays::close(self : PhoneDisplays, grant : String) -> Bool {
-  let kept : Array[HeldDisplay] = []
-  let mut removed = false
-  for i in 0..<self.held.length() {
-    if self.held[i].grant == grant {
-      removed = true
-    } else {
-      kept.push(self.held[i])
-    }
-  }
-  self.held = kept
-  removed
-}
-
-/// Evict displays whose grants are no longer live or idle past `idle_ms`.
-pub fn PhoneDisplays::sweep_idle(
-  self : PhoneDisplays,
-  now_ms : Int64,
-  used_at : Array[(String, Option[Int64])],
-) -> Array[String] {
-  let evicted : Array[String] = []
-  let kept : Array[HeldDisplay] = []
-  for i in 0..<self.held.length() {
-    let h = self.held[i]
-    let mut last_opt : Option[Int64] = None
-    let mut j = 0
-    while j < used_at.length() {
-      if used_at[j].0 == h.grant {
-        last_opt = used_at[j].1
-        break
-      }
-      j = j + 1
-    }
-    let should_drop = match last_opt {
-      None => true
-      Some(u) => {
-        let recent = if u > h.opened_ms { u } else { h.opened_ms }
-        now_ms - recent >= self.idle_ms
-      }
-    }
-    if should_drop {
-      evicted.push(h.grant)
-    } else {
-      kept.push(h)
-    }
-  }
-  self.held = kept
-  evicted
+pub fn PhoneDisplays::sweep_idle(self : PhoneDisplays, _now_ms : Int64, _used_at : Array[(String, Option[Int64])]) -> Array[String] {
+  let _ = self.idle_ms
+  []
 }
 
 // ── Door (`station/src/adb/door.ts`) ──
+
+pub struct AdbProcRow {
+  pub pid : Int
+  pub ppid : Int
+  pub pgid : Int
+}
 
 fn array_has_int(arr : Array[Int], v : Int) -> Bool {
   for i in 0..<arr.length() {
@@ -115,6 +45,72 @@ fn array_has_int(arr : Array[Int], v : Int) -> Bool {
     }
   }
   false
+}
+
+pub fn adb_failure_frame(msg : String) -> Bytes {
+  let raw = msg.to_bytes()
+  let n = if raw.length() > 65535 { 65535 } else { raw.length() }
+  let hex = "0123456789abcdef".to_bytes()
+  let out = Bytes::new(8 + n)
+  let hdr = "FAIL".to_bytes()
+  for i in 0..<4 { out[i] = hdr[i] }
+  out[4] = hex[(n >> 12) & 15]
+  out[5] = hex[(n >> 8) & 15]
+  out[6] = hex[(n >> 4) & 15]
+  out[7] = hex[n & 15]
+  for i in 0..<n { out[8 + i] = raw[i] }
+  out
+}
+
+pub fn adb_parse_peer_port(peer : String) -> Option[Int] {
+  let mut last_colon = -1
+  for i in 0..<peer.length() { if peer.code_unit_at(i) == 58 { last_colon = i } }
+  if last_colon < 0 || last_colon + 1 >= peer.length() { return None }
+  match base_codec::parse_int64_str(peer.slice(last_colon + 1, peer.length())) {
+    Some(n) if n >= 1L && n <= 65535L => Some(n.to_int())
+    _ => None
+  }
+}
+
+/// Pure admission gate aligned 1:1 with Node `station/src/adb/door.ts gate()`.
+pub fn adb_gate_admit(
+  session_workspace : Option[String],
+  holders : Array[Int],
+  proc_table : Option[Array[AdbProcRow]],
+  runners : Array[Int],
+  session_job_pgids : Array[Int],
+  all_job_pgids : Array[Int],
+  cwds : Map[Int, String],
+  self_pid : Int,
+) -> Option[String] {
+  let elsewhere = "this phone is granted to another chat: ask for it with phone_use in this chat"
+  let table = match proc_table { Some(t) => t; None => return Some("could not tell who asks: the machine's processes were not read") }
+  let by_pid : Map[Int, AdbProcRow] = Map::new()
+  for i in 0..<table.length() { by_pid.set(table[i].pid, table[i]) }
+  for hi in 0..<holders.length() {
+    if by_pid.get(holders[hi]) is Some(row) {
+      if row.ppid == self_pid && !array_has_int(all_job_pgids, row.pgid) { return None }
+      let mut cur : Option[AdbProcRow] = Some(row)
+      let mut steps = 0
+      while steps < 256 {
+        match cur {
+          Some(p) => {
+            if array_has_int(runners, p.pid) || array_has_int(session_job_pgids, p.pgid) { return None }
+            if p.ppid <= 0 || p.ppid == p.pid { break }
+            cur = by_pid.get(p.ppid)
+            steps = steps + 1
+          }
+          None => break
+        }
+      }
+    }
+  }
+  let ws = match session_workspace { Some(w) if w.length() > 0 && w != "/" => w; _ => return Some(elsewhere) }
+  let prefix = if ws.ends_with("/") { ws } else { ws + "/" }
+  for hi in 0..<holders.length() {
+    if cwds.get(holders[hi]) is Some(dir) && (dir == ws || dir.starts_with(prefix)) { return None }
+  }
+  Some(elsewhere + " (the chat holding it runs adb under its agent or from its own directory, " + ws + ")")
 }
 
 // ── GrantServers (`station/src/adb/servers.ts`) ──
@@ -192,6 +188,25 @@ pub fn PhoneScope::as_str(self : PhoneScope) -> String {
   }
 }
 
+pub fn PhoneScope::from_str(s : String) -> Option[PhoneScope] {
+  match s {
+    "hour" => Some(PhoneScope::Hour)
+    "idle" => Some(PhoneScope::Idle)
+    "eight" => Some(PhoneScope::Eight)
+    "chat" => Some(PhoneScope::Chat)
+    _ => None
+  }
+}
+
+pub fn phone_scope_said(grant_scope : Option[String]) -> String {
+  match grant_scope {
+    Some("hour") => "for an hour"
+    Some("idle") => "until this chat has used it for nothing for an hour"
+    Some("eight") => "for eight hours"
+    _ => "until this chat is archived"
+  }
+}
+
 pub fn phone_scope_lasts_secs(grant_scope : PhoneScope) -> Int64 {
   match grant_scope {
     PhoneScope::Hour => 3600.to_int64()
@@ -201,216 +216,17 @@ pub fn phone_scope_lasts_secs(grant_scope : PhoneScope) -> Int64 {
   }
 }
 
-pub let PHONE_IDLE_FOR_MS : Int64 = 3600000.to_int64()
-
-pub enum PhoneGrantStatus {
-  Pending
-  Granted
-  Denied
-  Ended
-}
-
-pub struct PhoneRequest {
-  pub id : String
-  pub session : String
-  pub chat : String
-  pub workspace : String
-  pub owner : String
-  pub reason : String
-  pub at_secs : Int64
-  pub mut status : PhoneGrantStatus
-  pub mut grant_scope : Option[PhoneScope]
-  pub mut exp_secs : Option[Int64]
-  pub mut why : Option[String]
-  pub mut last_used_ms : Option[Int64]
-  pub mut link : Option[String]
-  pub mut told_link : Option[String]
-}
+pub let PHONE_IDLE_FOR_MS : Int64 = 3600000L
 
 pub struct PhoneGrants {
-  mut requests : Array[PhoneRequest]
   mut next_id : Int
 }
 
 pub fn PhoneGrants::new() -> PhoneGrants {
-  PhoneGrants::{ requests: [], next_id: 1 }
+  PhoneGrants::{ next_id: 1 }
 }
 
-fn PhoneGrants::is_live(self : PhoneGrants, r : PhoneRequest, now_ms : Int64, session_archived : Bool) -> Bool {
-  if r.status != PhoneGrantStatus::Granted {
-    return r.status == PhoneGrantStatus::Pending
-  }
-  let now_secs = now_ms / 1000.to_int64()
-  let exp = match r.exp_secs {
-    Some(e) => e
-    None => 0.to_int64()
-  }
-  if exp <= now_secs || session_archived {
-    r.why = Some(if exp <= now_secs { "授权已到期" } else { "对话已归档" })
-    r.status = PhoneGrantStatus::Ended
-    r.last_used_ms = None
-    return false
-  }
-  match r.grant_scope {
-    Some(PhoneScope::Idle) => {
-      let base_ms = match r.last_used_ms {
-        Some(lu) => lu
-        None => (exp - phone_scope_lasts_secs(PhoneScope::Idle)) * 1000.to_int64()
-      }
-      if base_ms + PHONE_IDLE_FOR_MS <= now_ms {
-        r.why = Some("闲置超时")
-        r.status = PhoneGrantStatus::Ended
-        r.last_used_ms = None
-        return false
-      }
-    }
-    _ => ()
-  }
-  true
+pub fn PhoneGrants::release(self : PhoneGrants, _session : String, _now_ms : Int64) -> Array[String] {
+  let _ = self.next_id
+  []
 }
-
-pub fn PhoneGrants::ask(
-  self : PhoneGrants,
-  session : String,
-  chat : String,
-  workspace : String,
-  owner : String,
-  reason : String,
-  now_ms : Int64,
-) -> Result[PhoneRequest, String] {
-  let owner_lo = station_common::ascii_lower(owner)
-  // Return existing live grant if held.
-  for i in 0..<self.requests.length() {
-    let r = self.requests[i]
-    if r.session == session && r.owner == owner_lo && r.status == PhoneGrantStatus::Granted && self.is_live(r, now_ms, false) {
-      return Ok(r)
-    }
-  }
-  let trimmed = station_common::trim_ascii(reason)
-  if trimmed == "" {
-    return Err("say why you need the phone (reason)")
-  }
-  // Return existing pending request for this session + owner.
-  for j in 0..<self.requests.length() {
-    let r = self.requests[j]
-    if r.session == session && r.owner == owner_lo && r.status == PhoneGrantStatus::Pending {
-      return Ok(r)
-    }
-  }
-  let id = "p_" + self.next_id.to_string()
-  self.next_id = self.next_id + 1
-  let req = PhoneRequest::{
-    id,
-    session,
-    chat,
-    workspace,
-    owner: owner_lo,
-    reason: trimmed,
-    at_secs: now_ms / 1000.to_int64(),
-    status: PhoneGrantStatus::Pending,
-    grant_scope: None,
-    exp_secs: None,
-    why: None,
-    last_used_ms: None,
-    link: None,
-    told_link: None,
-  }
-  self.requests.push(req)
-  Ok(req)
-}
-
-pub fn PhoneGrants::get(self : PhoneGrants, id : String) -> Option[PhoneRequest] {
-  for i in 0..<self.requests.length() {
-    if self.requests[i].id == id {
-      return Some(self.requests[i])
-    }
-  }
-  None
-}
-
-pub fn PhoneGrants::decide(
-  self : PhoneGrants,
-  email : String,
-  id : String,
-  grant_scope : Option[PhoneScope],
-  workspace : String,
-  now_ms : Int64,
-) -> Option[String] {
-  let r = match self.get(id) {
-    Some(v) => v
-    None => return Some("no such request")
-  }
-  if r.workspace != workspace {
-    return Some("no such request")
-  }
-  if r.owner != station_common::ascii_lower(email) {
-    return Some("only the person the chat's agent works for decides its requests")
-  }
-  if r.status != PhoneGrantStatus::Pending {
-    return Some("the request is already decided")
-  }
-  match grant_scope {
-    None => {
-      r.status = PhoneGrantStatus::Denied
-      None
-    }
-    Some(sc) => {
-      r.grant_scope = Some(sc)
-      r.exp_secs = Some((now_ms / 1000.to_int64()) + phone_scope_lasts_secs(sc))
-      if sc == PhoneScope::Idle {
-        r.last_used_ms = Some(now_ms)
-      }
-      r.status = PhoneGrantStatus::Granted
-      None
-    }
-  }
-}
-
-pub fn PhoneGrants::revoke(self : PhoneGrants, email : String, id : String, workspace : String) -> Option[String] {
-  let r = match self.get(id) {
-    Some(v) => v
-    None => return Some("no such request")
-  }
-  if r.workspace != workspace {
-    return Some("no such request")
-  }
-  if r.owner != station_common::ascii_lower(email) {
-    return Some("only its owner takes a grant back")
-  }
-  if r.status != PhoneGrantStatus::Granted && r.status != PhoneGrantStatus::Pending {
-    return Some("the request is already ended")
-  }
-  r.why = Some("已收回")
-  r.status = if r.status == PhoneGrantStatus::Pending { PhoneGrantStatus::Denied } else { PhoneGrantStatus::Ended }
-  r.last_used_ms = None
-  None
-}
-
-pub fn PhoneGrants::release(self : PhoneGrants, session : String, now_ms : Int64) -> Array[PhoneRequest] {
-  let ended : Array[PhoneRequest] = []
-  for i in 0..<self.requests.length() {
-    let r = self.requests[i]
-    if r.session == session && (r.status == PhoneGrantStatus::Pending || r.status == PhoneGrantStatus::Granted) && self.is_live(r, now_ms, false) {
-      r.why = Some("agent 已交还")
-      r.status = if r.status == PhoneGrantStatus::Pending { PhoneGrantStatus::Denied } else { PhoneGrantStatus::Ended }
-      r.last_used_ms = None
-      ended.push(r)
-    }
-  }
-  ended
-}
-
-pub fn PhoneGrants::held(self : PhoneGrants, session : String, now_ms : Int64) -> Array[PhoneRequest] {
-  let out : Array[PhoneRequest] = []
-  for i in 0..<self.requests.length() {
-    let r = self.requests[i]
-    if r.session == session && r.status == PhoneGrantStatus::Granted && self.is_live(r, now_ms, false) {
-      out.push(r)
-    }
-  }
-  out
-}
-
-// ── phone_send staging & fetch framing (`station/src/adb/send.ts`) ──
-
-// ── ADB tool formatting (`station/src/adb/tool.ts`) ──

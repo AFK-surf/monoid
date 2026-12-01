@@ -5,7 +5,9 @@ import "base_codec"
 import "builders_core"
 import "host_shim"
 import "station_common"
+import "station_devices"
 import "station_http"
+import "station_pool"
 import "station_sys"
 import "station_tools"
 import "station_whole"
@@ -13,21 +15,22 @@ import "station_whole"
 fn adb_phone_entries_for_ws(st : WholeRuntimeState, ws : String, session : String, now_w : Int64) -> Array[(AdbPhoneShare, String, String, base_codec::Json)] {
   let out : Array[(AdbPhoneShare, String, String, base_codec::Json)] = []
   let keys = st.adb.shares.keys()
+  let held = adb_grants_held(st.core, session, now_w).unwrap_or([])
   for i in 0..<keys.length() {
     if st.adb.shares.get(keys[i]) is Some(sh) && sh.workspace == ws && !sh.closing && sh.serial.length() > 0 {
       let pid = adb_phone_id(sh.owner_email, sh.serial)
       let owner_label = if sh.owner_name.length() > 0 { sh.owner_name } else { sh.owner_email }
       let name = owner_label + " 的 " + (if sh.device.length() > 0 { sh.device } else { "手机" })
-      let held = adb_grants_held(st.core, session, now_w)
       let mut mine_opt : Option[AdbPhoneReq] = None
       for hi in 0..<held.length() { if held[hi].owner == sh.owner_email { mine_opt = Some(held[hi]); break } }
-      let owner_live = adb_grants_by_owner(st.core, sh.owner_email, Some(ws), true, now_w)
-      let shared = owner_live.length() == 0
-      let owner_all = adb_grants_by_owner(st.core, sh.owner_email, Some(ws), false, now_w)
+      let owner_live_res = adb_grants_by_owner(st.core, sh.owner_email, Some(ws), true, now_w)
+      let owner_live = owner_live_res.unwrap_or([])
+      let shared = match owner_live_res { Ok(xs) => xs.length() == 0; Err(_) => false }
+      let owner_all = adb_grants_by_owner(st.core, sh.owner_email, Some(ws), false, now_w).unwrap_or([])
       let mut pend_opt : Option[AdbPhoneReq] = None
       for oi in 0..<owner_all.length() { if owner_all[oi].session == session && owner_all[oi].status == "pending" { pend_opt = Some(owner_all[oi]); break } }
       let this_chat = match mine_opt {
-        Some(m) => "granted to this chat (" + adb_scope_said(m.grant_scope) + "): device_use gives it"
+        Some(m) => "granted to this chat (" + station_devices::phone_scope_said(m.grant_scope) + "): device_use gives it"
         None => match pend_opt {
           Some(p) => "asked: waits for " + sh.owner_email + " to approve request " + p.id + " on the card in your chat"
           None => if shared { "shared with every agent of this station by its app: adb -s <target> on this machine's own adb" }
@@ -59,11 +62,39 @@ fn adb_find_phone_in_ws(st : WholeRuntimeState, ws : String, session : String, q
   let entries = adb_phone_entries_for_ws(st, ws, session, now_w)
   for i in 0..<entries.length() {
     let (sh, pid, name, _) = entries[i]
-    if pid == q || name == q || station_common::ascii_lower(name) == q_lo || sh.serial == q || station_common::ascii_lower(sh.device) == q_lo {
-      return Some(sh)
-    }
+    if pid == q || name == q || station_common::ascii_lower(name) == q_lo || sh.serial == q || station_common::ascii_lower(sh.device) == q_lo { return Some(sh) }
   }
   None
+}
+
+fn adb_begin_phone_fetch(ctx : DaemonCtx, st : WholeRuntimeState, core : station_whole::WholeCore, mcp_conn_id : Int, rpc_id : base_codec::Json, session : String, grant_id : String, share_key : String, staged_name : String, file_size : Int64) -> Unit {
+  let live_ok = match adb_grants_get(core, grant_id) { Ok(Some(r)) => r.status == "granted" && adb_grants_live_check(core, r, host_shim::wall_ms()); _ => false }
+  if !live_ok { adb_send_mcp(st, mcp_conn_id, rpc_id, "This chat's phone grant ended before transfer started.", true); return }
+  let share = match st.adb.shares.get(share_key) {
+    Some(sh) if !sh.closing => sh
+    _ => { adb_send_mcp(st, mcp_conn_id, rpc_id, "Granted, but the phone is not lent to this station right now: call phone_use to see why.", false); return }
+  }
+  adb_grants_used(core, grant_id, true, host_shim::wall_ms())
+  let fid = st.adb.next_fetch_id
+  st.adb.next_fetch_id = fid + 1L
+  st.adb.phone_fetches.set(fid, AdbPhoneFetch::{
+    id: fid, mcp_conn_id, rpc_id, session, grant_id, staged_name, size: file_size, mesh_sid: 0L,
+    rx_buf: Bytes::new(0), at: 0L, deadline_ms: host_shim::now_ms() + ADB_FETCH_TIMEOUT_MS, done: false,
+  })
+  ctx.open_mesh_bi(share.conn_id, share.is_front, fn(res : Result[Int64, String]) -> Unit {
+    match (st.adb.phone_fetches.get(fid), res) {
+      (Some(f), Ok(msid)) if !f.done => {
+        f.mesh_sid = msid
+        st.adb.fetch_by_mesh_sid.set(msid, fid)
+        let req_line = base_codec::json_stringify(base_codec::json_obj([("fetch", base_codec::json_obj([("key", base_codec::json_str(f.session)), ("name", base_codec::json_str(f.staged_name)), ("size", base_codec::json_int64(f.size))]))])) + "\n"
+        ctx.write_peer_http_chunk(msid, req_line.to_bytes())
+        ctx.finish_peer_http(msid)
+      }
+      (Some(f), Err(e)) if !f.done => adb_finish_fetch(ctx, st, fid, "Not all there: the phone has 0 of " + f.size.to_string() + " bytes (" + e + "). Call phone_send again to go on from there.", false)
+      (_, Ok(msid)) => ctx.close_peer_http(msid)
+      _ => ()
+    }
+  })
 }
 
 fn wire_daemon_adb_tools(rt : WholeDaemonRuntime, ctx : DaemonCtx, core : station_whole::WholeCore, mcp_defer_capture : station_whole::DeferredMcpCapture) -> Unit {
@@ -84,11 +115,9 @@ fn wire_daemon_adb_tools(rt : WholeDaemonRuntime, ctx : DaemonCtx, core : statio
       let base_reply = match prev_handler { Some(f) => f(session, tool, args); None => station_tools::text_reply("[]") }
       if phones.length() == 0 { return base_reply }
       let items : Array[base_codec::Json] = []
-      if !base_reply.is_error && base_reply.content.length() > 0 {
-        if base_reply.content[0] is station_tools::ContentItem::Text(raw_txt) {
-          if base_codec::json_parse(raw_txt) is base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) {
-            for xi in 0..<xs.length() { items.push(xs[xi]) }
-          }
+      if !base_reply.is_error && base_reply.content.length() > 0 && base_reply.content[0] is station_tools::ContentItem::Text(raw_txt) {
+        if base_codec::json_parse(raw_txt) is base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) {
+          for xi in 0..<xs.length() { items.push(xs[xi]) }
         }
       }
       for pi in 0..<phones.length() { items.push(phones[pi].3) }
@@ -100,7 +129,7 @@ fn wire_daemon_adb_tools(rt : WholeDaemonRuntime, ctx : DaemonCtx, core : statio
       let keys = st.adb.shares.keys()
       for i in 0..<keys.length() {
         if st.adb.shares.get(keys[i]) is Some(sh) && sh.workspace == caller_ws && !sh.closing && sh.serial.length() > 0 {
-          if adb_grants_by_owner(core, sh.owner_email, Some(caller_ws), true, now_w).length() == 0 {
+          if adb_grants_by_owner(core, sh.owner_email, Some(caller_ws), true, now_w) is Ok(xs) && xs.length() == 0 {
             arr.push(base_codec::json_obj([
               ("serial", base_codec::json_str(sh.serial)), ("device", base_codec::json_str(sh.device)),
               ("android", base_codec::json_str(sh.android)),
@@ -128,7 +157,10 @@ fn wire_daemon_adb_tools(rt : WholeDaemonRuntime, ctx : DaemonCtx, core : statio
       } else { None }
       if is_done {
         let ended = adb_grants_release(core, session, owner_opt, now_w)
-        for ei in 0..<ended.length() { adb_stop_grant_server(ctx, st, ended[ei].id); adb_regrant_owner(ctx, st, ended[ei].owner, caller_ws) }
+        for ei in 0..<ended.length() {
+          adb_stop_grant_server(ctx, st, ended[ei].id)
+          adb_regrant_owner(ctx, st, ended[ei].owner, caller_ws)
+        }
         return station_tools::text_reply(if ended.length() == 0 { "This chat holds no phone grant or request: nothing to hand back." } else { "Handed back: " + ended[0].id + " (" + ended[0].owner + "'s phone). adb no longer reaches it; ask with phone_use again if you need it later." })
       }
       let req = match adb_grants_ask(core, session, reason, owner_opt, now_w) { Ok(r) => r; Err(why) => return station_tools::error_reply(why) }
@@ -150,49 +182,49 @@ fn wire_daemon_adb_tools(rt : WholeDaemonRuntime, ctx : DaemonCtx, core : statio
     }
 
     if tool == "phone_send" {
-      let held = adb_grants_held(core, session, now_w)
+      let held = match adb_grants_held(core, session, now_w) { Ok(h) => h; Err(e) => return station_tools::error_reply(e) }
       if held.length() == 0 { return station_tools::text_reply("This chat holds no phone grant: ask for the phone with phone_use first.") }
       let grant = held[0]
-      let mut share_opt : Option[AdbPhoneShare] = None
+      let mut share_key_opt : Option[String] = None
       let sks = st.adb.shares.keys()
-      for i in 0..<sks.length() {
-        if st.adb.shares.get(sks[i]) is Some(sh) && sh.workspace == caller_ws && sh.owner_email == grant.owner && !sh.closing { share_opt = Some(sh); break }
-      }
-      let share = match share_opt { Some(sh) => sh; None => return station_tools::text_reply("Granted, but the phone is not lent to this station right now: call phone_use to see why.") }
+      for i in 0..<sks.length() { if st.adb.shares.get(sks[i]) is Some(sh) && sh.workspace == caller_ws && sh.owner_email == grant.owner && !sh.closing { share_key_opt = Some(sh.key); break } }
+      let share_key = match share_key_opt { Some(k) => k; None => return station_tools::text_reply("Granted, but the phone is not lent to this station right now: call phone_use to see why.") }
       let ws_dir = match core.store.require_open() {
         Ok(s) => match s.get_session(session) { Ok(Some(row)) => row.workspace; _ => return station_tools::error_reply("unknown session " + session) }
         Err(e) => return station_tools::error_reply(e)
       }
-      let (staged_name, file_size) = match adb_stage_phone_send_file(ws_dir, station_common::json_str_field(args, "path").unwrap_or(""), ctx.sep) {
-        Ok(p) => p; Err(e) => return station_tools::error_reply(e)
-      }
-      adb_grants_used(core, grant.id, true, now_w)
-      let fid = st.adb.next_fetch_id
-      st.adb.next_fetch_id = fid + 1L
-      st.adb.phone_fetches.set(fid, AdbPhoneFetch::{
-        id: fid, mcp_conn_id: mcp_defer_capture.cur_conn_id, rpc_id: mcp_defer_capture.cur_rpc_id.unwrap_or(base_codec::json_null()),
-        session, grant_id: grant.id, staged_name, size: file_size, mesh_sid: 0L, rx_buf: Bytes::new(0), at: 0L,
-        deadline_ms: host_shim::now_ms() + ADB_FETCH_TIMEOUT_MS, done: false,
-      })
+      let given_path = station_common::json_str_field(args, "path").unwrap_or("")
+      let mcp_conn_id = mcp_defer_capture.cur_conn_id
+      let rpc_id = mcp_defer_capture.cur_rpc_id.unwrap_or(base_codec::json_null())
       mcp_defer_capture.mark_custom_deferred()
-      ctx.open_mesh_bi(share.conn_id, share.is_front, fn(res : Result[Int64, String]) -> Unit {
-        match (st.adb.phone_fetches.get(fid), res) {
-          (Some(f), Ok(msid)) if !f.done => {
-            f.mesh_sid = msid; st.adb.fetch_by_mesh_sid.set(msid, fid)
-            let req_line = base_codec::json_stringify(base_codec::json_obj([("fetch", base_codec::json_obj([("key", base_codec::json_str(f.session)), ("name", base_codec::json_str(f.staged_name)), ("size", base_codec::json_int64(f.size))]))])) + "\n"
-            ctx.write_peer_http_chunk(msid, req_line.to_bytes())
-            ctx.finish_peer_http(msid)
-          }
-          (Some(f), Err(e)) if !f.done => adb_finish_fetch(ctx, st, fid, "Not all there: the phone has 0 of " + f.size.to_string() + " bytes (" + e + "). Call phone_send again to go on from there.", false)
-          (_, Ok(msid)) => ctx.close_peer_http(msid)
-          _ => ()
+      match st.adb.bulk_submit {
+        Some(submit) => {
+          let job_args = base_codec::json_stringify(base_codec::json_obj([("workspace", base_codec::json_str(ws_dir)), ("path", base_codec::json_str(given_path)), ("sep", base_codec::json_str(ctx.sep))]))
+          if submit("adb_stage_send", job_args, host_shim::now_ms() + 30000L, fn(done : station_pool::Done) -> Unit {
+            if done.ok && base_codec::json_parse(done.body) is base_codec::JsonParseResult::Ok(j) {
+              adb_begin_phone_fetch(ctx, st, core, mcp_conn_id, rpc_id, session, grant.id, share_key, station_common::json_str_field(j, "name").unwrap_or(""), station_common::json_int64_field(j, "size").unwrap_or(0L))
+            } else {
+              adb_send_mcp(st, mcp_conn_id, rpc_id, if done.ok { "failed to decode staged file result" } else { done.body }, true)
+            }
+          }) is None { adb_send_mcp(st, mcp_conn_id, rpc_id, "staging worker pool is busy", true) }
         }
-      })
+        None => match adb_stage_phone_send_file(ws_dir, given_path, ctx.sep) {
+          Ok((n, sz)) => adb_begin_phone_fetch(ctx, st, core, mcp_conn_id, rpc_id, session, grant.id, share_key, n, sz)
+          Err(e) => adb_send_mcp(st, mcp_conn_id, rpc_id, e, true)
+        }
+      }
       return station_tools::text_reply("")
     }
 
     match prev_handler { Some(f) => f(session, tool, args); None => station_tools::error_reply("unsupported device tool: " + tool) }
   })
+}
+
+fn ui_ask_defer(ctx : DaemonCtx, st : WholeRuntimeState, conn_id : Int, tok : Int, mux_op : String, mux_args : String) -> station_http::HandlerAction {
+  let tag = st.adb.alloc_tag()
+  st.adb.ui_net_waiters.set(tag, conn_id)
+  adb_mux(ctx, tok, tag, mux_op, mux_args)
+  station_http::HandlerAction::Defer
 }
 
 fn handle_ui_ask_http(ctx : DaemonCtx, st : WholeRuntimeState, req : station_http::HttpRequest) -> station_http::HandlerAction {
@@ -203,58 +235,41 @@ fn handle_ui_ask_http(ctx : DaemonCtx, st : WholeRuntimeState, req : station_htt
   let args = match base_codec::json_get(body, "args") { Some(base_codec::Json::Arr(a)) => a; _ => [] }
   if op == "devices.net.listen" {
     let port = if args.length() > 0 { station_common::json_int64_field(args[0], "port").unwrap_or(0L).to_int() } else { 0 }
-    let tag = st.adb.alloc_tag()
-    st.adb.ui_net_waiters.set(tag, UiNetAskWaiter::{ mcp_conn_id: req.conn_id, op })
-    adb_mux(ctx, ADB_TOK_UI_NET_LISTEN, tag, "tcp.listen", "{\"port\":" + port.to_string() + "}")
-    return station_http::HandlerAction::Defer
+    return ui_ask_defer(ctx, st, req.conn_id, ADB_TOK_UI_NET_LISTEN, "tcp.listen", "{\"port\":" + port.to_string() + "}")
   }
   if op == "devices.net.accept" && args.length() > 0 {
     let lid = match args[0] { base_codec::Json::Num(n, _) => n.to_int64(); _ => 0L }
-    let tag = st.adb.alloc_tag()
-    st.adb.ui_net_waiters.set(tag, UiNetAskWaiter::{ mcp_conn_id: req.conn_id, op })
-    adb_mux(ctx, ADB_TOK_UI_NET_ACCEPT, tag, "tcp.accept", adb_id_arg(lid))
-    return station_http::HandlerAction::Defer
+    return ui_ask_defer(ctx, st, req.conn_id, ADB_TOK_UI_NET_ACCEPT, "tcp.accept", adb_id_arg(lid))
   }
   if op == "devices.net.connect" && args.length() > 0 {
     let port = station_common::json_int64_field(args[0], "port").unwrap_or(0L).to_int()
-    let tag = st.adb.alloc_tag()
-    st.adb.ui_net_waiters.set(tag, UiNetAskWaiter::{ mcp_conn_id: req.conn_id, op })
-    adb_mux(ctx, ADB_TOK_UI_NET_CONNECT, tag, "tcp.open", "{\"port\":" + port.to_string() + "}")
-    return station_http::HandlerAction::Defer
+    return ui_ask_defer(ctx, st, req.conn_id, ADB_TOK_UI_NET_CONNECT, "tcp.open", "{\"port\":" + port.to_string() + "}")
   }
   if op == "devices.net.remotePort" && args.length() > 0 {
     let sid = match args[0] { base_codec::Json::Num(n, _) => n.to_int64(); _ => 0L }
     let ans = match st.adb.ui_net_remote_ports.get(sid) { Some(Some(p)) => base_codec::json_int(p); _ => base_codec::json_null() }
     return station_http::HandlerAction::Respond(station_http::HttpResponse::json(200, base_codec::json_stringify(base_codec::json_obj([("answer", ans)]))))
   }
-  if op == "devices.net.destroy" && args.length() > 0 {
-    let sid = match args[0] { base_codec::Json::Num(n, _) => n.to_int64(); _ => 0L }
-    st.adb.ui_net_remote_ports.remove(sid); adb_close_sock(ctx, sid)
-    return station_http::HandlerAction::Respond(station_http::HttpResponse::json(200, "{\"answer\":null}"))
-  }
-  if op == "devices.net.close" && args.length() > 0 {
-    let lid = match args[0] { base_codec::Json::Num(n, _) => n.to_int64(); _ => 0L }
-    adb_close_listen(ctx, lid)
+  if (op == "devices.net.destroy" || op == "devices.net.close") && args.length() > 0 {
+    let id = match args[0] { base_codec::Json::Num(n, _) => n.to_int64(); _ => 0L }
+    if op == "devices.net.destroy" { st.adb.ui_net_remote_ports.remove(id); adb_close_sock(ctx, id) } else { adb_close_listen(ctx, id) }
     return station_http::HandlerAction::Respond(station_http::HttpResponse::json(200, "{\"answer\":null}"))
   }
   station_http::HandlerAction::Respond(station_http::HttpResponse::json(400, "{\"error\":\"unsupported ui-ask op\"}"))
 }
 
 fn adb_handle_ui_net_done(st : WholeRuntimeState, kind : Int, tag : Int64, d : host_shim::ShellDone) -> Unit {
-  let w = match st.adb.ui_net_waiters.get(tag) { Some(x) => { st.adb.ui_net_waiters.remove(tag); x }; None => return }
+  let conn_id = match st.adb.ui_net_waiters.get(tag) { Some(x) => { st.adb.ui_net_waiters.remove(tag); x }; None => return }
   let body = match builders_core::decode_shell_done(d) {
     Ok((Some(v), _)) => if kind == ADB_TOK_UI_NET_LISTEN { base_codec::json_stringify(base_codec::json_obj([("answer", v)])) }
-    else if kind == ADB_TOK_UI_NET_ACCEPT {
+    else {
       let sid = station_common::json_int64_field(v, "id").unwrap_or(0L)
-      st.adb.ui_net_remote_ports.set(sid, adb_parse_peer_port(station_common::json_str_field(v, "peer").unwrap_or("")))
-      base_codec::json_stringify(base_codec::json_obj([("answer", base_codec::json_int64(sid))]))
-    } else {
-      let sid = station_common::json_int64_field(v, "id").unwrap_or(0L)
-      st.adb.ui_net_remote_ports.set(sid, None)
+      let rp = if kind == ADB_TOK_UI_NET_ACCEPT { station_devices::adb_parse_peer_port(station_common::json_str_field(v, "peer").unwrap_or("")) } else { None }
+      st.adb.ui_net_remote_ports.set(sid, rp)
       base_codec::json_stringify(base_codec::json_obj([("answer", base_codec::json_int64(sid))]))
     }
     Ok((None, _)) => "{\"error\":\"empty reply\"}"
     Err(e) => base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e.message))]))
   }
-  let _ = st.mcp_srv.respond_with_callbacks(w.mcp_conn_id, station_http::HandlerAction::Respond(station_http::HttpResponse::json(200, body)), st.mcp_cb)
+  let _ = st.mcp_srv.respond_with_callbacks(conn_id, station_http::HandlerAction::Respond(station_http::HttpResponse::json(200, body)), st.mcp_cb)
 }
