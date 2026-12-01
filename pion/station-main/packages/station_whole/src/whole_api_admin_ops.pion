@@ -522,19 +522,18 @@ fn dispatch_accounts_op(
         }
         Some(_) => return Err(api_bad("priority must be a non-negative integer or null"))
       }
-      match base_codec::json_get(body, "models") {
-        None => ()
-        Some(base_codec::Json::Null) => entry = json_obj_set(entry, "models", None)
-        Some(base_codec::Json::Arr(ms)) => {
-          for mi in 0..<ms.length() {
-            match ms[mi] {
-              base_codec::Json::Str(_) => ()
-              _ => return Err(api_bad("models must be an array of strings"))
-            }
+      let mfields = ["models", "disabledModels"]
+      for mfi in 0..<mfields.length() {
+        let mf = mfields[mfi]
+        match base_codec::json_get(body, mf) {
+          None => ()
+          Some(base_codec::Json::Null) => entry = json_obj_set(entry, mf, None)
+          Some(base_codec::Json::Arr(ms)) => match station_sessions::clean_model_json_list(ms) {
+            Some(c) => entry = json_obj_set(entry, mf, if c.length() > 0 { Some(base_codec::json_arr(c)) } else { None })
+            None => return Err(api_bad(mf + " must be an array of strings"))
           }
-          entry = json_obj_set(entry, "models", Some(base_codec::json_arr(ms)))
+          Some(_) => return Err(api_bad(mf + " must be an array or null"))
         }
-        Some(_) => return Err(api_bad("models must be an array or null"))
       }
       match base_codec::json_get(body, "env") {
         None => ()

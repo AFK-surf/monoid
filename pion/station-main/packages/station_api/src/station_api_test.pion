@@ -14,7 +14,7 @@ fn test_viewer_ro(email : String, workspace : String) -> Viewer {
 }
 fn ProfileOverviewInput::minimal(id : String, runtime : String, label : String, status : String, models : Array[String]) -> ProfileOverviewInput {
   ProfileOverviewInput::{
-    id: id, runtime: runtime, label: label, status: status, models: models,
+    id: id, runtime: runtime, label: label, status: status, models: models, named: [], disabled_models: [],
     api_key: None, refresh_token: None, quota: None, check: None, login: None,
     runtimes: if runtime.length() > 0 { [runtime] } else { [] },
     access_kind: "subscription", access_provider: None, access_endpoint: None, access_protocol: None,
