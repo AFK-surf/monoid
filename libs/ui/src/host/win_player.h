@@ -398,8 +398,8 @@ struct WinMediaCache {
   }
 
   // Synchronous read for worker threads (IMFSourceReader, MP4 parser, or MF worker Read()).
-  // Never blocks if called on the UI thread.
-  HRESULT read_sync(uint64_t off, uint8_t *dst, ULONG want, ULONG *out_got, bool fill_all) {
+  // Never blocks if called on the UI thread. `stop` (read under mu) ends a wait when its stream closes alone.
+  HRESULT read_sync(uint64_t off, uint8_t *dst, ULONG want, ULONG *out_got, bool fill_all, const bool *stop = NULL) {
     *out_got = 0;
     if (want == 0) return S_OK;
     bool on_ui = (win_player_ui_tid != 0 && GetCurrentThreadId() == win_player_ui_tid);
@@ -408,7 +408,7 @@ struct WinMediaCache {
       uint64_t cur = off + total_got;
       bool notify = false;
       EnterCriticalSection(&mu);
-      if (closed) {
+      if (closed || (stop && *stop)) {
         LeaveCriticalSection(&mu);
         return MF_E_OPERATION_CANCELLED;
       }
@@ -547,7 +547,7 @@ class WinByteStream : public IMFByteStream, public IMFAttributes {
     uint64_t cur = pos;
     LeaveCriticalSection(&cache->mu);
     ULONG got = 0;
-    HRESULT hr = cache->read_sync(cur, pb, cb, &got, true);
+    HRESULT hr = cache->read_sync(cur, pb, cb, &got, true, &stream_closed);
     if (SUCCEEDED(hr)) {
       EnterCriticalSection(&cache->mu);
       if (pos == cur) pos = cur + got;
@@ -621,8 +621,9 @@ class WinByteStream : public IMFByteStream, public IMFAttributes {
   HRESULT STDMETHODCALLTYPE Write(const BYTE *, ULONG, ULONG *) override { return E_NOTIMPL; }
   HRESULT STDMETHODCALLTYPE BeginWrite(const BYTE *, ULONG, IMFAsyncCallback *, IUnknown *) override { return E_NOTIMPL; }
   HRESULT STDMETHODCALLTYPE EndWrite(IMFAsyncResult *, ULONG *) override { return E_NOTIMPL; }
-  HRESULT STDMETHODCALLTYPE Seek(MFBYTESTREAM_SEEK_ORIGIN SeekOrigin, LONGLONG llSeekOffset, DWORD,
+  HRESULT STDMETHODCALLTYPE Seek(MFBYTESTREAM_SEEK_ORIGIN SeekOrigin, LONGLONG llSeekOffset, DWORD dwSeekFlags,
                                  QWORD *pqwCurrentPosition) override {
+    if (dwSeekFlags & MFBYTESTREAM_SEEK_FLAG_CANCEL_PENDING_IO) cache->cancel_owner(this);
     EnterCriticalSection(&cache->mu);
     int64_t base = SeekOrigin == msoCurrent ? (int64_t)pos : 0;
     int64_t target = base + llSeekOffset;
@@ -640,6 +641,7 @@ class WinByteStream : public IMFByteStream, public IMFAttributes {
   HRESULT STDMETHODCALLTYPE Close() override {
     EnterCriticalSection(&cache->mu);
     stream_closed = true;
+    WakeAllConditionVariable(&cache->cv);
     LeaveCriticalSection(&cache->mu);
     cache->cancel_owner(this);
     return S_OK;
