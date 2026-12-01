@@ -156,14 +156,8 @@ fn parse_managed_mcp_entries(raw_cfg : base_codec::Json) -> Array[(String, stati
     let (name, entry) = servers_obj[i]
     match station_tools::check_server_entry(name, entry) {
       Ok(_) => {
-        let enabled = match base_codec::json_get(entry, "enabled") {
-          Some(base_codec::Json::Bool(false)) => false
-          _ => true
-        }
-        let shared = match base_codec::json_get(entry, "shared") {
-          Some(base_codec::Json::Bool(true)) => true
-          _ => false
-        }
+        let enabled = json_field_bool(entry, "enabled") != Some(false)
+        let shared = json_field_bool(entry, "shared") == Some(true)
         let extract_pairs = fn(k : String) -> Array[(String, String)] {
           let ps : Array[(String, String)] = []
           match base_codec::json_get(entry, k) {
@@ -435,26 +429,19 @@ fn is_valid_access_kind(kind : String) -> Bool {
 }
 
 fn is_borrowed_profile(entry : base_codec::Json) -> Bool {
-  match json_field_str(entry, "sharedFrom") {
-    Some(s) if s.length() > 0 => return true
-    _ => ()
-  }
-  match json_field_str(entry, "host") {
-    Some(s) if s.length() > 0 => return true
-    _ => ()
-  }
-  match json_field_bool(entry, "borrowed") {
-    Some(true) => return true
-    _ => ()
-  }
-  match base_codec::json_get(entry, "share") {
-    Some(sh) => match json_field_bool(sh, "borrowed") {
-      Some(true) => return true
-      _ => ()
+  let has_str = fn(k : String) -> Bool {
+    match json_field_str(entry, k) {
+      Some(s) => s.length() > 0
+      None => false
     }
-    None => ()
   }
-  false
+  has_str("sharedFrom") ||
+  has_str("host") ||
+  json_field_bool(entry, "borrowed") == Some(true) ||
+  match base_codec::json_get(entry, "share") {
+    Some(sh) => json_field_bool(sh, "borrowed") == Some(true)
+    None => false
+  }
 }
 
 fn parse_station_allow_list(v_opt : Option[base_codec::Json]) -> Result[Option[Array[String]], String] {
@@ -522,32 +509,6 @@ fn dispatch_accounts_op(
           }
           _ => return Err(station_api::ApiError::new(400, "body must be an object"))
         }
-        match base_codec::json_get(body, "enabled") {
-          None => ()
-          Some(base_codec::Json::Bool(en)) => {
-            let mut sh = match base_codec::json_get(entry, "share") {
-              Some(base_codec::Json::Obj(sfs)) => base_codec::json_obj(sfs)
-              _ => base_codec::json_obj([])
-            }
-            let host_off = json_field_bool(sh, "hostOff") == Some(true) ||
-            (json_field_bool(entry, "enabled") == Some(false) && json_field_bool(sh, "paused") != Some(true))
-            if host_off {
-              sh = json_obj_set(sh, "hostOff", Some(base_codec::json_bool(true)))
-            }
-            if !en {
-              sh = json_obj_set(sh, "paused", Some(base_codec::json_bool(true)))
-            } else {
-              sh = json_obj_set(sh, "paused", None)
-            }
-            entry = json_obj_set(entry, "share", Some(sh))
-            if !en || host_off {
-              entry = json_obj_set(entry, "enabled", Some(base_codec::json_bool(false)))
-            } else {
-              entry = json_obj_set(entry, "enabled", None)
-            }
-          }
-          Some(_) => return Err(station_api::ApiError::new(400, "enabled must be a boolean"))
-        }
       }
       match base_codec::json_get(body, "name") {
         None => ()
@@ -560,18 +521,26 @@ fn dispatch_accounts_op(
         }
         Some(_) => return Err(station_api::ApiError::new(400, "name must be a string"))
       }
-      if !borrowed {
-        match base_codec::json_get(body, "enabled") {
-          None => ()
-          Some(base_codec::Json::Bool(en)) => {
-            if en {
-              entry = json_obj_set(entry, "enabled", None)
-            } else {
-              entry = json_obj_set(entry, "enabled", Some(base_codec::json_bool(false)))
-            }
+      match base_codec::json_get(body, "enabled") {
+        None => ()
+        Some(base_codec::Json::Bool(en)) if borrowed => {
+          let mut sh = match base_codec::json_get(entry, "share") {
+            Some(base_codec::Json::Obj(sfs)) => base_codec::json_obj(sfs)
+            _ => base_codec::json_obj([])
           }
-          Some(_) => return Err(station_api::ApiError::new(400, "enabled must be a boolean"))
+          let host_off = json_field_bool(sh, "hostOff") == Some(true) ||
+          (json_field_bool(entry, "enabled") == Some(false) && json_field_bool(sh, "paused") != Some(true))
+          if host_off {
+            sh = json_obj_set(sh, "hostOff", Some(base_codec::json_bool(true)))
+          }
+          sh = json_obj_set(sh, "paused", if !en { Some(base_codec::json_bool(true)) } else { None })
+          entry = json_obj_set(entry, "share", Some(sh))
+          entry = json_obj_set(entry, "enabled", if !en || host_off { Some(base_codec::json_bool(false)) } else { None })
         }
+        Some(base_codec::Json::Bool(en)) => {
+          entry = json_obj_set(entry, "enabled", if en { None } else { Some(base_codec::json_bool(false)) })
+        }
+        Some(_) => return Err(station_api::ApiError::new(400, "enabled must be a boolean"))
       }
       match base_codec::json_get(body, "runtime") {
         None => ()
@@ -704,11 +673,7 @@ fn dispatch_accounts_op(
       }
       let next : Array[base_codec::Json] = []
       for i in 0..<cur.length() {
-        if i == idx {
-          next.push(entry)
-        } else {
-          next.push(cur[i])
-        }
+        next.push(if i == idx { entry } else { cur[i] })
       }
       updated_view = redact_profile_json(entry)
       Ok(json_obj_set(raw, "profiles", Some(base_codec::json_arr(next))))
@@ -765,17 +730,11 @@ fn dispatch_accounts_op(
       let next : Array[base_codec::Json] = []
       for i in 0..<cur.length() {
         let mut entry = cur[i]
-        let eid = match json_field_str(entry, "id") {
-          Some(s) => s
-          None => ""
-        }
+        let eid = match json_field_str(entry, "id") { Some(s) => s, None => "" }
         for pi in 0..<parsed.length() {
           let (pid, pval) = parsed[pi]
           if pid == eid {
-            entry = match pval {
-              Some(n) => json_obj_set(entry, "priority", Some(base_codec::json_int(n)))
-              None => json_obj_set(entry, "priority", None)
-            }
+            entry = json_obj_set(entry, "priority", match pval { Some(n) => Some(base_codec::json_int(n)), None => None })
           }
         }
         next.push(entry)
@@ -910,11 +869,7 @@ fn dispatch_accounts_op(
         Err(key) => return Err(station_api::ApiError::new(400, station_ops::tr(ops_lang, key)))
       }
       final_disabled = next_dis
-      if next_dis.length() == 0 {
-        Ok(json_obj_set(raw, "disabledRuntimes", None))
-      } else {
-        Ok(json_obj_set(raw, "disabledRuntimes", Some(json_str_array(next_dis))))
-      }
+      Ok(json_obj_set(raw, "disabledRuntimes", if next_dis.length() == 0 { None } else { Some(json_str_array(next_dis)) }))
     }) {
       Ok(_) => {
         hooks_notify_overview(hooks, "runtimes")
@@ -947,12 +902,7 @@ fn dispatch_accounts_op(
         _ => return Some(Err(station_api::ApiError::new(400, station_ops::tr(ops_lang, "station.decisions.pickVerified"))))
       }
     }
-    let next_val = base_codec::json_obj([
-      ("completion", base_codec::json_obj([
-        ("enabled", base_codec::json_bool(enabled)),
-        ("model", model_j),
-      ])),
-    ])
+    let next_val = base_codec::json_obj([("completion", base_codec::json_obj([("enabled", base_codec::json_bool(enabled)), ("model", model_j)]))])
     match update_config_key(cfg_opt, cfg_open_err, "automaticDecisions", Some(next_val)) {
       Ok(_) => {
         hooks_notify_overview(hooks, "automaticDecisions")
@@ -1047,14 +997,8 @@ fn dispatch_accounts_op(
             Err(e) => return Err(station_api::ApiError::new(500, "CSPRNG failure: " + e))
           }
         }
-        let allow_j = match allow_list {
-          None => base_codec::json_null()
-          Some(ids) => json_str_array(ids)
-        }
-        let entry = base_codec::json_obj([
-          ("id", base_codec::json_str(share_id)),
-          ("allow", allow_j),
-        ])
+        let allow_j = match allow_list { None => base_codec::json_null(), Some(ids) => json_str_array(ids) }
+        let entry = base_codec::json_obj([("id", base_codec::json_str(share_id)), ("allow", allow_j)])
         json_obj_set(cur_map, skill, Some(entry))
       }
       Ok(json_obj_set(raw, "sharedSkills", Some(next_map)))
