@@ -2216,6 +2216,10 @@ pub fn rig_post(mine : Bool, device? : Bool = false) -> Json {
 /// person's; -done: signed in, its keeping waiting for this device; -kept: kept).
 pub fn signin_post(mode : String) -> Json {
   let ask : Map[String, Json] = { "id": "g-1", "site": "github.com", "reason": "查看 PR #512 的 Actions 日志", "screen": "browser:T1" }
+  if mode.has_prefix("chat-signin-bitwarden") {
+    ask["origin"] = Json::string("https://github.com")
+    ask["farview"] = Json::boolean(false)
+  }
   match mode {
     "chat-signin-code" => ask["status"] = Json::string("code")
     "chat-signin-person" => {
@@ -4376,4 +4380,22 @@ fn fix_chat_skills(p : Json?) -> Json {
   list.push({ "name": "monoid", "description": "项目记忆：monoid 仓库构建与测试约定", "source": "project" })
   list.push({ "name": "stillfail-show", "description": "生成并展示界面改动截图或视频证据", "source": "builtin" })
   Json::object({ "runtime": Json::string(runtime), "skills": Json::array(list) })
+}
+
+///|
+/// What the core answers a sign-in's card asking Bitwarden (`password.signinFill`) in the chat-signin-bitwarden modes,
+/// all made up (lin@example.com): its logins of github.com to pick, going to Willow (chat-signin-bitwarden, -pick: two;
+/// one picked and confirmed, filled); -refused: the plugin locked with a PIN, as the core says it.
+pub fn fixture_signin_bitwarden(mode : String, params : Json) -> Result[Json, Json] {
+  if mode == "chat-signin-bitwarden-refused" {
+    return Err({ "code": "password_locked", "message": "请先在「设置 › 插件 › Bitwarden」解锁，再用它登录。" })
+  }
+  if text(Some(params), "itemId") != "" && field(Some(params), "confirmed") is Some(True) {
+    return Ok({ "filled": true, "name": "GitHub" })
+  }
+  let choices : Array[Json] = [{ "id": "bw-gh-1", "name": "GitHub", "username": "lin@example.com" }]
+  if mode == "chat-signin-bitwarden-pick" {
+    choices.push({ "id": "bw-gh-2", "name": "GitHub 工作", "username": "lin.work@example.com" })
+  }
+  Ok({ "station": "Willow", "stationAddress": "ws1/st1", "choices": Json::array(choices) })
 }

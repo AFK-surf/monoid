@@ -67,7 +67,7 @@ async function syncedAlike(p: Pair, q: Pair, key: string, dir: string): Promise<
   p.state.sent = [];
   q.state.sent = [];
   const ran = await p.run(key, dir, "true");
-  await q.use("station_task", { key, action: "prepare", command: "true", dir });
+  await q.a.remote.ask(q.B, { workspace: "ws", session: "s1", key, method: "task.prepare", spec: { command: "true", dir } });
   q.state.sent = [];
   const ts = await syncDir((method, more) => q.a.remote.ask(q.B, { workspace: "ws", session: "s1", key, method, ...more }), dir, () => 0, new Bulk());
   assert.deepEqual(requests(p), requests(q));

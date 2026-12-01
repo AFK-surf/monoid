@@ -1,0 +1,67 @@
+import "base_codec"
+import "host_http"
+import "sql_db"
+
+fn guarded_post(w : World, db : sql_db::Db, owner : TurnOwner, session : String, args : base_codec::Json) -> base_codec::Json {
+  let send = field(args,"send")
+  match owner.active.get(session) {
+    Some(run) => {
+      if run.unread {
+        if send != "" || run.held.length() >= 8 { return text_result("Not posted: read the new message before posting.",false) }
+        run.next_held = run.next_held+1
+        let id = "held-"+run.next_held.to_string()
+        run.held.set(id,args)
+        return text_result("Not posted: a new message arrived. Held as "+id+".",false)
+      }
+      if send != "" {
+        let original = match run.held.get(send) { Some(a) => a; None => return text_result("unknown held post",true) }
+        if field(args,"to") != field(original,"to") { return text_result("held post belongs to a different conversation",true) }
+        let fields = match original { Obj(items) => items.copy(); _ => return text_result("invalid held post",true) }
+        match args { Obj(pairs) => { for pair in pairs {
+          let (name,value) = pair
+          match name {
+            "send" | "to" => ()
+            "kind" | "done" | "need" | "for" | "seconds" | "watch" | "about" => base_codec::json_obj_set(fields,name,value)
+            _ => return text_result("send takes only the destination and state of the held post",true)
+          }
+        } }; _ => return text_result("invalid held post",true) }
+        let posted = post_state(w,db,owner,session,base_codec::json_obj(fields),true)
+        if !(prop(posted,"isError") is Bool(true)) { let _ = run.held.remove(send) }
+        return posted
+      }
+    }
+    None => if send != "" { return text_result("unknown held post",true) }
+  }
+  post_state(w,db,owner,session,args,true)
+}
+
+fn close_card(w : World, db : sql_db::Db, thread : String, body : String) -> host_http::Reply {
+  let id = match sql_db::parse_int64_strict(thread) { Some(n) if n>0L => sql_db::int64_to_json(n); _ => return reply(400,"invalid thread") }
+  let args = match ChooseCard::from_json(body) { Ok(j) => j; Err(e) => return reply(400,e) }
+  let n = sql_db::int64_to_json(args.n)
+  let label = args.option.trim()
+  if label == "" { return reply(400,"missing option") }
+  let chosen = base_codec::json_str(label)
+  let r = db.tx(fn(t : sql_db::Db) -> Result[Unit,sql_db::SqlError] {
+    let row = match t.first("SELECT e.author,e.ts FROM entries e WHERE e.thread=?1 AND e.n=?2 AND e.kind='message' AND e.author_kind='agent' AND json_extract(e.card,'$.type')='options' AND EXISTS (SELECT 1 FROM json_each(e.card,'$.options') WHERE json_extract(value,'$.action')='close' AND json_extract(value,'$.label')=?3)",[id,n,chosen])? { Some(row) => row; None => return Err(reject("card does not offer that choice")) }
+    if t.first("SELECT 1 FROM closed_cards WHERE thread=?1 AND n=?2",[id,n])?.is_some() { return Ok(()) }
+    if t.first("SELECT 1 FROM pending_cards WHERE thread=?1 AND n=?2",[id,n])?.is_none() { return Err(reject("the card has changed")) }
+    let now = sql_db::int64_to_json(clock_now_ms(w))
+    let author = sql_db::row_val(row,"author")
+    let _ = t.run("INSERT INTO closed_cards(thread,n,viewer,at) VALUES(?1,?2,'local',?3)",[id,n,now])?
+    let _ = t.run("INSERT INTO card_choices(thread,n,session,ts,viewer,option,at) VALUES(?1,?2,?3,?4,'local',?5,?6)",[id,n,author,sql_db::row_val(row,"ts"),chosen,now])?
+    let _ = t.run("UPDATE turns SET declared=CASE WHEN ended_at IS NULL THEN declared ELSE 'final' END,need=?1,wait_seconds=NULL WHERE id=(SELECT id FROM turns WHERE session_key=?2 ORDER BY started_at DESC LIMIT 1) AND about_thread=?3 AND about_n=?4 AND declared IN ('need_human','block','need_help','need_decision')",[chosen,author,id,n])?
+    Ok(())
+  })
+  match r {
+    Ok(_) => reply(200,base_codec::json_stringify(base_codec::json_obj([("closedCard",base_codec::json_obj([("thread",id),("n",n)]))])))
+    Err(err) => reply(409,err.message)
+  }
+}
+
+fn choices(db : sql_db::Db, key : base_codec::Json) -> Result[(String,Array[Map[String,base_codec::Json]]),String] {
+  let rows = match db.all("SELECT thread,n,viewer,option FROM card_choices WHERE session=? AND told_at IS NULL ORDER BY at LIMIT 20",[key]) { Ok(xs) => xs; Err(e) => return Err(e.message) }
+  let text = StringBuilder()
+  for row in rows { text.write_string("<card-choice>"+text_column(row,"viewer")+" chose "+text_column(row,"option")+"</card-choice>\n") }
+  Ok((text.to_string(),rows))
+}

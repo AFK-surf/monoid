@@ -56,7 +56,7 @@ import { relayHost, type PeerDiag } from "../mesh.ts";
 import { type StationSafeGuard, safeModeBlockFor, stationsGuard } from "./lock.ts";
 import * as marks from "./marks.ts";
 import { lineForViewer, noTurnBegun, stageFields } from "../chat-stage.ts";
-import { usageView } from "./usage.ts";
+import { usageView, type Source } from "./usage.ts";
 import { usageSummary } from "./usage-summary.ts";
 import { usageWorkloadView, workloadWindow } from "./usage-workload.ts";
 import { agentRates } from "./agent-rates.ts";
@@ -2003,6 +2003,13 @@ export class Views implements Owner {
     return address;
   }
 
+  /// Each station's usage as last read, offline or not: a link that drops for a moment never takes a station's spending
+  /// out of the totals (2026-12-01: a phone on a cellular network saw a 38-station workspace's week jump between $50k
+  /// and $80k as its links came and went). The view says which are offline (views/usage.ts).
+  #usageSources(stations: StationInfo[]): Source[] {
+    return stations.map((s) => ({ address: s.address, name: s.name, online: s.online, value: this.value({ topic: "stationUsage", station: s.address }) }));
+  }
+
   #stationsOr(scope: string): StationInfo[] | Value | undefined {
     const v = this.value({ topic: "workspace", workspace: scope });
     if (v === undefined) return undefined;
@@ -2526,7 +2533,7 @@ export class Views implements Owner {
         const scope = view.scope as string;
         const stations = this.#stationsOr(scope);
         if (stations === undefined || !Array.isArray(stations)) return stations as Value | undefined;
-        const sources = stations.map((s) => ({ address: s.address, name: s.name, online: s.online, value: s.online ? this.value({ topic: "stationUsage", station: s.address }) : undefined }));
+        const sources = this.#usageSources(stations);
         const members_ = arr(get(this.ok({ topic: "workspace", workspace: scope }), "members"));
         const now = this.#core.host.nowMs();
         const listed = this.#profilesView(scope);
@@ -2562,7 +2569,7 @@ export class Views implements Owner {
         const scope = view.scope as string;
         const stations = this.#stationsOr(scope);
         if (stations === undefined || !Array.isArray(stations)) return stations as Value | undefined;
-        // what they did over the last 7 days, as the usage page has it
+        // what they did over the last 7 days, of the stations online: the rest of the card (fleet.ts) counts those alone
         const sources = stations.map((s) => ({ address: s.address, name: s.name, online: s.online, value: s.online ? this.value({ topic: "stationUsage", station: s.address }) : undefined }));
         const now = this.#core.host.nowMs();
         const usage = usageView(sources, 7, now, this.#core.host.utcOffsetMin(now), this.me(scope), arr(get(this.ok({ topic: "workspace", workspace: scope }), "members")));

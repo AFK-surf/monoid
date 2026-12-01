@@ -1568,6 +1568,8 @@ pub fn menu_held_node() -> Unit
 
 pub fn menu_item_of(String, () -> Unit, icon? : String, danger? : Bool, disabled? : Bool, chosen? : Bool, checked? : Bool, heading? : Bool, further? : Bool) -> MenuItem
 
+pub fn menu_pull_down(Double, Double) -> Bool
+
 pub fn menu_node(@view.View, () -> Bool, (@view.View) -> @view.View, () -> Array[MenuItem?], String, @view.Along, Double, Bool, Bool, (MenuItem) -> Unit, () -> Unit, shown? : () -> Unit, gone? : () -> Unit, extras? : (Int32) -> MenuExtra, min_w? : Double, max_w? : Double, side? : @view.Side, modal? : Bool) -> Unit
 
 pub fn menu_open_key() -> String

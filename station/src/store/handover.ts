@@ -9,6 +9,7 @@
 import type { DatabaseSync, SQLInputValue } from "node:sqlite";
 import { join } from "node:path";
 import { FORMER_OWN_NAMES, STILLFAIL_CONNECT, STILLFAIL_SURFACE } from "./rows.ts";
+import { USAGE_FILES_PAGE_FALLBACK, USAGE_FILES_PAGE_INDEXED, usageFilesSessionReady } from "./usage-files-session.ts";
 
 type Json = any;
 type Row = Record<string, unknown>;
@@ -94,10 +95,15 @@ export function chatPage(db: DatabaseSync, table: ChatTable, of: number | string
       const cols = USAGE_COLUMNS.filter((c) => have.has(c)).join(", ");
       return all(`SELECT ${cols} FROM usage INDEXED BY usage_session WHERE session = ? AND (at > ? OR (at = ? AND id > ?)) ORDER BY at, id LIMIT ?`, of as string, at, at, id, limit);
     }
-    case "usage_files":
-      // (a session's transcripts, by their paths: no index of a session's, the table walked in its paths' order once
-      // over a chat's pages)
-      return all("SELECT * FROM usage_files WHERE session = ? AND path > ? ORDER BY path LIMIT ?", of as string, (after as string | null) ?? "", limit);
+    case "usage_files": {
+      const afterPath = (after as string | null) ?? "";
+      return all(
+        usageFilesSessionReady(db) ? USAGE_FILES_PAGE_INDEXED : USAGE_FILES_PAGE_FALLBACK,
+        of as string,
+        afterPath,
+        limit,
+      );
+    }
     case "session_usage":
       return all("SELECT * FROM session_usage WHERE session = ?", of as string);
   }
