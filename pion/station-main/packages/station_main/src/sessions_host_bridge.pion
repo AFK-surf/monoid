@@ -496,8 +496,9 @@ pub struct WholeSessionsHostBridge {
   /// Bounded `TERM` -> `KILL` -> `done` -> `ended` deadlines for `active_disposes`, keyed by `HostedProcess.n`.
   pending_dispose_timers : Map[Int, DisposeTimer]
   registered_runners : Map[String, RegisteredRunnerMeta]
-  /// Idle session-owned runners preserved at cold startup so upkeep sweeps do not kill them before `node.open`.
-  preserved_idle_runner_ids : Map[String, Bool]
+  /// Idle session-owned runners preserved at cold startup (`runner_id -> preserved_at_mono_ms`),
+  /// expired after `warmMs` so unaddressed idle runners are reclaimed by upkeep.
+  preserved_idle_runner_ids : Map[String, Int64]
   /// Profile-scoped shared Codex hosts (`host_key = profile_id`), 1:1 with Node `codex.ts`.
   codex_hosts : Map[String, CodexSharedHost]
   /// Draining shared Codex hosts (keyed by `runner_id`).

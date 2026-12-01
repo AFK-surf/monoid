@@ -25,10 +25,11 @@ pub struct DeviceBuildsCache {
   mut loaded : Bool
   mut since : Int64
   rows : Map[String, (Int, Int64)]
+  floor_cache : Map[String, (String, Int)]
 }
 
 pub fn DeviceBuildsCache::new() -> DeviceBuildsCache {
-  DeviceBuildsCache::{ loaded: false, since: 0L, rows: Map::new() }
+  DeviceBuildsCache::{ loaded: false, since: 0L, rows: Map::new(), floor_cache: Map::new() }
 }
 
 pub fn DeviceBuildsCache::ensure_loaded(
@@ -167,13 +168,77 @@ pub fn DeviceBuildsCache::of_lock_devices(
   ]))
 }
 
+/// Append `serves` (and optional `builds`) to `GET /lock` response fields.
+fn append_lock_root_serves_and_builds(
+  fields : Array[(String, form::Json)],
+  builds_json : Option[form::Json],
+) -> Unit {
+  let serves : Array[form::Json] = [
+    form::Json::Str("person"),
+    form::Json::Str("device-keys"),
+    form::Json::Str("devices"),
+    form::Json::Str("forks"),
+    form::Json::Str("bodies"),
+    form::Json::Str("heads"),
+  ]
+  if builds_json is Some(bj) {
+    serves.push(form::Json::Str("builds"))
+    fields.push(("builds", bj))
+  }
+  fields.push(("serves", form::Json::Arr(serves)))
+}
+
+/// Peer `lock.*` RPC methods that can mutate local lock state (`station_mesh/src/sync.pion`).
+pub fn is_mutating_lock_peer_rpc(method : String) -> Bool {
+  method == "lock.put"
+  || method == "lock.offer"
+  || method == "lock.person.put"
+  || method == "lock.person.offer"
+  || method == "lock.bodies.offer"
+}
+
+/// Whether a mutating `lock.*` peer RPC actually changed local state (`accepted`, `changed`,
+/// `taken > 0`, or head hash changed).
+pub fn lock_peer_rpc_changed(
+  res_j : base_codec::Json,
+  before_head : String,
+  after_head : String,
+) -> Bool {
+  let accepted = station_common::json_bool_field(res_j, "accepted").unwrap_or(false)
+  let changed = station_common::json_bool_field(res_j, "changed").unwrap_or(false)
+  let taken = station_common::json_int_field(res_j, "taken").unwrap_or(0) > 0
+  accepted || changed || taken || before_head != after_head
+}
+
+fn moved_floor_cache_key(
+  cloud : station_cloud::CloudStore,
+  ws_opt : Option[String],
+  chain_head : String,
+) -> String {
+  let sb = StringBuilder::new()
+  sb.write_string(chain_head)
+  sb.write_string("|")
+  sb.write_string(cloud.bodies(ws=ws_opt).values().length().to_string())
+  for i in 0..<cloud.person_chains.length() {
+    let (g, es) = cloud.person_chains[i]
+    sb.write_string("|")
+    sb.write_string(g)
+    sb.write_string(":")
+    sb.write_string(es.length().to_string())
+  }
+  sb.to_string()
+}
+
 /// Minimum release build required for a moved workspace (`station/src/mesh/serve.ts` `movedFloor`):
 /// `0` when unmoved, else max of `MOVED_FROM_BUILD` (9144), `ROOT_OUT_FROM_BUILD` (9244) when
 /// root is out of `~root`, and `LOGS_ANY_FROM_BUILD` (9275) when `cloud.needs` exceeds `LOGS_BEFORE` (256).
+/// When `cache` is provided, caches the result by `(lock_head, bodies_count, person_chain_lengths)`
+/// so hot admin requests do not re-verify the chain's Ed25519 signatures.
 pub fn moved_workspace_floor(
   cloud : station_cloud::CloudStore,
   ws : String,
   now_d : Double,
+  cache : Option[DeviceBuildsCache] = None,
 ) -> Int {
   let ws_opt = lock_http_joined_ws(cloud, ws)
   let ch = match cloud.chain(ws=ws_opt) {
@@ -186,6 +251,14 @@ pub fn moved_workspace_floor(
   }
   if st.disabled || st.moved is None {
     return 0
+  }
+  let ck = moved_floor_cache_key(cloud, ws_opt, st.head)
+  match cache {
+    Some(c) => match c.floor_cache.get(ws) {
+      Some((prev_ck, cached_floor)) if prev_ck == ck => return cached_floor
+      _ => ()
+    }
+    None => ()
   }
   let id = cloud.id_of(ws_opt)
   let chains : Array[Array[form::Json]] = []
@@ -205,6 +278,10 @@ pub fn moved_workspace_floor(
   let mut floor = if root_out { ROOT_OUT_FROM_BUILD } else { MOVED_FROM_BUILD }
   if cloud.needs(now_d, ws=ws_opt).length() > LOGS_BEFORE && LOGS_ANY_FROM_BUILD > floor {
     floor = LOGS_ANY_FROM_BUILD
+  }
+  match cache {
+    Some(c) => c.floor_cache.set(ws, (ck, floor))
+    None => ()
   }
   floor
 }
@@ -250,7 +327,12 @@ fn check_moved_floor_and_record_build(
   }
   match build_opt {
     Some(build_num) if build_num >= station_api::COUNTED_FROM => {
-      let floor = moved_workspace_floor(ctx.cloud, v.workspace, (now_w / 1000L).to_double())
+      let floor = moved_workspace_floor(
+        ctx.cloud,
+        v.workspace,
+        (now_w / 1000L).to_double(),
+        cache=Some(st.device_builds),
+      )
       if floor > 0 && build_num < floor {
         let ops_lang = station_ops::lang_of(Some(lang.code()))
         let msg = station_ops::tr(ops_lang, "station.admin.updateApp")

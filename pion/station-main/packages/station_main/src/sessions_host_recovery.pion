@@ -239,7 +239,7 @@ fn WholeSessionsHostBridge::enter_ready_and_sweep(
             }
             match station_drivers::runtime_kind_from_str(rt) {
               Some(rk) if rk != station_drivers::RuntimeKind::Codex && sk.length() > 0 => {
-                self.preserved_idle_runner_ids.set(station_drivers::runner_id(rk, sk), true)
+                self.preserved_idle_runner_ids.set(station_drivers::runner_id(rk, sk), host_shim::now_ms())
               }
               _ => ()
             }
@@ -1033,12 +1033,51 @@ fn end_orphan_runner_os(
   }
 }
 
+/// Default warm idle TTL (30 minutes, matching `station/src/sessions/config.ts` `warmMinutes`).
+pub let PRESERVED_IDLE_WARM_DEFAULT_MS : Int64 = 1800000L
+
+fn warm_ttl_ms_of_cfg(cfg_raw : base_codec::Json) -> Int64 {
+  match base_codec::json_get(cfg_raw, "warmMinutes") {
+    Some(base_codec::Json::Num(n, _)) => {
+      let ms = (n * 60000.0).to_int64()
+      if ms > 0L { ms } else { 0L }
+    }
+    _ => PRESERVED_IDLE_WARM_DEFAULT_MS
+  }
+}
+
+/// Remove startup-preserved idle runner entries older than `warm_ms` so upkeep reclaims them.
+pub fn expire_preserved_idle_runners(
+  preserved : Map[String, Int64],
+  now_mono_ms : Int64,
+  warm_ms : Int64,
+) -> Int {
+  let mut expired = 0
+  let keys = preserved.keys()
+  for i in 0..<keys.length() {
+    let k = keys[i]
+    match preserved.get(k) {
+      Some(kept_at) if warm_ms <= 0L || now_mono_ms - kept_at >= warm_ms => {
+        let _ = preserved.remove(k)
+        expired = expired + 1
+      }
+      _ => ()
+    }
+  }
+  expired
+}
+
 /// Periodic upkeep runner sweep: gated on `sessions_host.is_active()` (never before Ready
-/// or during handover freeze) and preserving both actively claimed and startup-preserved idle runners.
+/// or during handover freeze) and preserving both actively claimed and non-expired startup idle runners.
 fn sweep_whole_runners_os(ctx : DaemonCtx, st : WholeRuntimeState, wall_ms : Int64) -> Unit {
   if !st.sessions_host.is_active() {
     return ()
   }
+  let _ = expire_preserved_idle_runners(
+    st.sessions_host.preserved_idle_runner_ids,
+    host_shim::now_ms(),
+    warm_ttl_ms_of_cfg(ctx.cfg_raw),
+  )
   let _ = sweep_runners_dir_with(
     ctx.ops_fs,
     ctx.data,

@@ -416,25 +416,56 @@ pub fn EventsHub::export_handover_json(
   Some(base_codec::json_stringify(base_codec::json_obj(fs)))
 }
 
-pub fn EventsHub::take_up_handover_json(self : EventsHub, raw : String, from_pid : Option[Int], now : Int64) -> Bool {
-  let j = match base_codec::json_parse(raw) { base_codec::JsonParseResult::Ok(v) => v; base_codec::JsonParseResult::Err(_) => return false }
-  let pid = match station_common::json_int_field(j, "pid") { Some(n) => n; None => return false }
-  let at = match station_common::json_int64_field(j, "at") { Some(n) if now - n <= KEPT_MS => n; _ => return false }
-  if from_pid is Some(fp) && pid != fp { return false }
-  let log_j = match base_codec::json_get(j, "log") { Some(v) => v; None => return false }
-  let taken = match EventLog::from_kept_json(log_j, now, self.log.keeps) { Some(l) => l; None => return false }
-  self.log = taken; self.shared_initialized = true; self.overview_keys = []; self.overview_vals = []; self.overview_told_taken_at = at
+pub fn EventsHub::take_up_handover_json(
+  self : EventsHub,
+  raw : String,
+  from_pid : Option[Int],
+  now : Int64,
+) -> Bool {
+  let j = match base_codec::json_parse(raw) {
+    base_codec::JsonParseResult::Ok(v) => v
+    base_codec::JsonParseResult::Err(_) => return false
+  }
+  let pid = match station_common::json_int_field(j, "pid") {
+    Some(n) => n
+    None => return false
+  }
+  let at = match station_common::json_int64_field(j, "at") {
+    Some(n) if now - n <= KEPT_MS => n
+    _ => return false
+  }
+  if from_pid is Some(fp) && pid != fp {
+    return false
+  }
+  let log_j = match base_codec::json_get(j, "log") {
+    Some(v) => v
+    None => return false
+  }
+  let taken = match EventLog::from_kept_json(log_j, now, self.log.keeps) {
+    Some(l) => l
+    None => return false
+  }
+  self.log = taken
+  self.shared_initialized = true
+  self.overview_keys = []
+  self.overview_vals = []
+  self.overview_told_taken_at = at
   if base_codec::json_get(j, "overviews") is Some(base_codec::Json::Arr(arr)) {
     for i in 0..<arr.length() {
       if arr[i] is base_codec::Json::Arr(pair) && pair.length() >= 2 {
-        if (pair[0], pair[1]) is (base_codec::Json::Str(k), base_codec::Json::Str(v)) { self.overview_keys.push(k); self.overview_vals.push(v) }
+        if (pair[0], pair[1]) is (base_codec::Json::Str(k), base_codec::Json::Str(v)) {
+          self.overview_keys.push(k)
+          self.overview_vals.push(v)
+        }
       }
     }
   }
   if base_codec::json_get(j, "overviewSeqs") is Some(base_codec::Json::Arr(arr)) {
     for i in 0..<arr.length() {
       if arr[i] is base_codec::Json::Arr(pair) && pair.length() >= 2 {
-        if (pair[0], pair[1]) is (base_codec::Json::Str(k), base_codec::Json::Num(n, _)) { self.overview_told_seq.set(k, n.to_int64()) }
+        if (pair[0], pair[1]) is (base_codec::Json::Str(k), base_codec::Json::Num(n, _)) {
+          self.overview_told_seq.set(k, n.to_int64())
+        }
       }
     }
   }

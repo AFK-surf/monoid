@@ -573,9 +573,7 @@ pub fn handle_whole_lock_root(
     }
     // Advertise ONLY genuinely implemented & tested capabilities.
     fields.push(("takes", form::Json::Arr([form::Json::Str("person")])))
-    let serves : Array[form::Json] = [form::Json::Str("person"), form::Json::Str("device-keys"), form::Json::Str("devices"), form::Json::Str("forks"), form::Json::Str("bodies"), form::Json::Str("heads")]
-    match builds_json { Some(bj) => { serves.push(form::Json::Str("builds")); fields.push(("builds", bj)) }; None => () }
-    fields.push(("serves", form::Json::Arr(serves)))
+    append_lock_root_serves_and_builds(fields, builds_json)
     return (station_http::HttpResponse::json(200, form::json_stringify(form::Json::Obj(fields))), false)
   }
   if method != "POST" {

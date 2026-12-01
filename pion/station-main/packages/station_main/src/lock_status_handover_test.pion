@@ -149,3 +149,56 @@ test "C5: validate_cloud_entry_config validates origin, host, and port range" {
   ])
   f4_assert(validate_cloud_entry_config(bad_port) is Err(_), "out-of-range port rejected")
 }
+
+test "C5: lock.offer and mutating lock peer RPCs trigger on_cloud_changed while read-only RPCs do not" {
+  // All 5 mutating methods from station_mesh/src/sync.pion
+  f4_assert(is_mutating_lock_peer_rpc("lock.put"), "lock.put is mutating")
+  f4_assert(is_mutating_lock_peer_rpc("lock.offer"), "lock.offer is mutating")
+  f4_assert(is_mutating_lock_peer_rpc("lock.person.put"), "lock.person.put is mutating")
+  f4_assert(is_mutating_lock_peer_rpc("lock.person.offer"), "lock.person.offer is mutating")
+  f4_assert(is_mutating_lock_peer_rpc("lock.bodies.offer"), "lock.bodies.offer is mutating")
+  // Read-only methods must NEVER trigger on_cloud_changed
+  f4_assert(!is_mutating_lock_peer_rpc("lock.head"), "lock.head is read-only")
+  f4_assert(!is_mutating_lock_peer_rpc("lock.kept"), "lock.kept is read-only")
+  f4_assert(!is_mutating_lock_peer_rpc("lock.get"), "lock.get is read-only")
+  f4_assert(!is_mutating_lock_peer_rpc("lock.person.heads"), "lock.person.heads is read-only")
+  f4_assert(!is_mutating_lock_peer_rpc("lock.bodies.get"), "lock.bodies.get is read-only")
+  // lock.offer reply with taken > 0 (e.g. peer pushed removal entry) triggers kick check
+  let offer_took = base_codec::json_obj([
+    ("taken", base_codec::json_int(1)),
+    ("seq", base_codec::json_int(2)),
+    ("hash", base_codec::json_str("h2")),
+  ])
+  f4_assert(lock_peer_rpc_changed(offer_took, "h1", "h2"), "lock.offer taking removal entry reports changed")
+  let offer_noop = base_codec::json_obj([
+    ("taken", base_codec::json_int(0)),
+    ("seq", base_codec::json_int(2)),
+    ("hash", base_codec::json_str("h2")),
+  ])
+  f4_assert(!lock_peer_rpc_changed(offer_noop, "h2", "h2"), "lock.offer with taken=0 and same head is no-op")
+}
+
+test "C7: expire_preserved_idle_runners expires startup-preserved runners past warmMs TTL" {
+  let preserved : Map[String, Int64] = Map::new()
+  let t0 : Int64 = 100000L
+  preserved.set("claude-chat_c-idle-1", t0)
+  preserved.set("claude-chat_c-idle-2", t0 + 10000L)
+  // Before warmMs: both preserved
+  f4_assert(
+    expire_preserved_idle_runners(preserved, t0 + PRESERVED_IDLE_WARM_DEFAULT_MS - 1L, PRESERVED_IDLE_WARM_DEFAULT_MS) == 0,
+    "nothing expires before warmMs",
+  )
+  f4_assert(preserved.contains("claude-chat_c-idle-1") && preserved.contains("claude-chat_c-idle-2"), "both still preserved")
+  // At t0 + warmMs: first runner expires, second stays
+  f4_assert(
+    expire_preserved_idle_runners(preserved, t0 + PRESERVED_IDLE_WARM_DEFAULT_MS, PRESERVED_IDLE_WARM_DEFAULT_MS) == 1,
+    "first runner expires at warmMs",
+  )
+  f4_assert(!preserved.contains("claude-chat_c-idle-1") && preserved.contains("claude-chat_c-idle-2"), "only expired runner removed")
+  // Past t0 + 10s + warmMs: second runner expires too
+  f4_assert(
+    expire_preserved_idle_runners(preserved, t0 + 10000L + PRESERVED_IDLE_WARM_DEFAULT_MS, PRESERVED_IDLE_WARM_DEFAULT_MS) == 1,
+    "second runner expires past its warmMs",
+  )
+  f4_assert(preserved.length() == 0, "all expired idle runners cleared for upkeep")
+}

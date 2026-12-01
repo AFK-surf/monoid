@@ -73,10 +73,7 @@ fn WholeDaemonRuntime::on_peer_rpc(self : WholeDaemonRuntime, ctx : DaemonCtx, s
       match auth.route {
         station_mesh::PeerRouteTarget::LockSync(sync_ws) => {
           let verify_cb = Some(station_cloud::shell_verifier_of_client(ctx.shell_client))
-          let is_mut = method == "lock.put"
-          || method == "lock.person.put"
-          || method == "lock.body.put"
-          || method == "lock.bodies.put"
+          let is_mut = is_mutating_lock_peer_rpc(method)
           let before_head = if is_mut {
             form::json_stringify(lock_http_head_json(ctx.cloud, lock_http_joined_ws(ctx.cloud, sync_ws)))
           } else {
@@ -86,9 +83,7 @@ fn WholeDaemonRuntime::on_peer_rpc(self : WholeDaemonRuntime, ctx : DaemonCtx, s
             Ok(res_j) => {
               if is_mut {
                 let after_head = form::json_stringify(lock_http_head_json(ctx.cloud, lock_http_joined_ws(ctx.cloud, sync_ws)))
-                let accepted = station_common::json_bool_field(res_j, "accepted").unwrap_or(false)
-                let changed = station_common::json_bool_field(res_j, "changed").unwrap_or(false)
-                if accepted || changed || before_head != after_head {
+                if lock_peer_rpc_changed(res_j, before_head, after_head) {
                   let (_, online) = ctx.current_front_and_online()
                   self.on_cloud_changed(ctx, now_w / 1000L, now_w, online)
                 }
