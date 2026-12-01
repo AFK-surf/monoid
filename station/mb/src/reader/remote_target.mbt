@@ -424,7 +424,13 @@ async fn Actors::task(
       if field_of(request, "safe") == jnum(1.0) {
         self.write_json(record, with_field(cur_meta, "safe", jbool(true)))
       }
-      { "key": jstr(key), "id": jstr(sid), "dir": jstr(m), "version": jnum(version), "safe": jnum(1.0), "handoff": jbool(handoff) }
+      let self_mf = "\{m}.json"
+      let has_donors = self.readdir_names(self.rjoin([room, "mirrors"])).iter().any(f => f.has_suffix(".json") && f != self_mf)
+      let out : Map[String, Json] = { "key": jstr(key), "id": jstr(sid), "dir": jstr(m), "version": jnum(version), "safe": jnum(1.0), "handoff": jbool(handoff), "blobReuse": jnum(1.0) }
+      if has_donors {
+        out["blobReuseDonors"] = jbool(true)
+      }
+      Json::object(out)
     }
     "sync.manifest" | "sync.base" => {
       ignore(ongoing())
@@ -436,6 +442,12 @@ async fn Actors::task(
         _ => {}
       }
       page_of(listed_entries(files), after.to_int())
+    }
+    "sync.have" => {
+      let st = ongoing()
+      let sid = text_of(st, "id")
+      let check_active = async fn() raise { ignore(ongoing()) }
+      self.sync_have(room, work, m, syncing, sid, field_of(request, "blobs"), check_active)
     }
     "sync.put" => {
       ignore(ongoing())

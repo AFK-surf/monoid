@@ -861,7 +861,7 @@ fn dirsync_apply_plan_k(
                                 } else {
                                   dirsync_fs_k(
                                     host,
-                                    "fs.copy",
+                                    "fs.clone",
                                     [("from", sessions_core::jstr(blob)), ("to", sessions_core::jstr(temp))],
                                     None,
                                     fn(cpex : effect::Exit[base_codec::Json]) -> Unit {
@@ -877,7 +877,7 @@ fn dirsync_apply_plan_k(
                               Some(f) => {
                                 dirsync_fs_k(
                                   host,
-                                  "fs.copy",
+                                  "fs.clone",
                                   [
                                     ("from", sessions_core::jstr(dirsync_rjoin(host, [mirror, f]))),
                                     ("to", sessions_core::jstr(temp)),
