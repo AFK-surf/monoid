@@ -2699,15 +2699,11 @@ export function personalStations(inner: Inner): NonNullable<PersonalEnv["station
         }
       }
       const said = new Map<string, Entry[][]>();
-      // (a station of several workspaces says it at each address: its word is the latest of them, `said`'s numbers)
-      const nos = wordNos.get(inner)?.by.get(sub);
-      const latest = new Map<string, number>();
+      // (a station of several workspaces may tell each its own: what it keeps is all of what each said last, so one
+      // address's word never takes another's out)
       for (const [address, chains] of wordsOf.get(inner)?.get(sub) ?? []) {
         const id = address.slice(address.lastIndexOf("/") + 1);
-        const n = nos?.get(address) ?? 0;
-        if (n < (latest.get(id) ?? -1)) continue;
-        latest.set(id, n);
-        said.set(id, chains);
+        said.set(id, [...(said.get(id) ?? []), ...chains]);
       }
       return { required: [...required], said };
     },

@@ -1,7 +1,7 @@
 // What each station last said of a person's own lock (views/lock.ts `personalStations` `words`, which decides
 // `replaced` in personal-lock.ts `#seenBeside`) is its latest word by when it was asked: an answer to a read begun
 // before another of the same station's, landing after it, never overwrites the newer one. A refusal is its word as it
-// lands, and a station of two workspaces says one word, its latest at either address.
+// lands, and a station of two workspaces says what each of its addresses said last.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Deferred, Effect } from "effect";
@@ -94,14 +94,13 @@ test("a station's older answer landing after its newer one leaves the newer its 
     inner.runner.fork(Effect.ensuring(Effect.ignore(personal.refresh(SUB, "ws/st")), Effect.sync(() => void (done = true))));
     await s.host.time.passUntil(5_000, () => done);
     assert.equal(personal.standing(SUB), "member", "st2's latest word keeps the pinned lock");
-    // A refusal landing now, telling C: st2's word as of now (it refuses as its link opens), newer than every read.
+    // A refusal at ws landing now, telling C: st2's word there as of now (it refuses as its link opens), newer than
+    // every read. st2 is of w2 too, and may tell each workspace its own (a moved workspace leaves out a log it does not
+    // bind): its word is what each address said last, together, so ws's C never takes out the B it said at w2.
     hooks.lockRefused!(inner, "ws", "st2", null, { person: [{ genesis: null, entries: C }] });
-    assert.deepEqual(roots(stations.words!(SUB).said.get("st2")), [entryHash(C[0]!)], "a refusal landing now is st2's word");
-    // st2 is of two workspaces: its word is the latest at either address, not both together.
-    hooks.lockRefused!(inner, "w2", "st2", null, { person: [{ genesis: null, entries: B }] });
-    assert.deepEqual(roots(stations.words!(SUB).said.get("st2")), [entryHash(B[0]!)], "the latest, at w2: B alone");
-    hooks.lockRefused!(inner, "ws", "st2", null, { person: [{ genesis: null, entries: C }] });
-    assert.deepEqual(roots(stations.words!(SUB).said.get("st2")), [entryHash(C[0]!)], "the latest, at ws: C alone");
+    assert.deepEqual(roots(stations.words!(SUB).said.get("st2")).sort(), [entryHash(B[0]!), entryHash(C[0]!)].sort(), "ws: C as refused now; w2: B as read");
+    hooks.lockRefused!(inner, "w2", "st2", null, { person: [{ genesis: null, entries: C }] });
+    assert.deepEqual(roots(stations.words!(SUB).said.get("st2")), [entryHash(C[0]!), entryHash(C[0]!)], "both addresses now say C");
   } finally {
     s.core.close();
   }
