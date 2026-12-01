@@ -30,6 +30,12 @@ pub struct TerminalControl {
 }
 
 // @json(rename_all = "camelCase")
+pub struct TerminalEnded {
+  pub code : Option[Int]
+  pub signal : Option[String]
+}
+
+// @json(rename_all = "camelCase")
 pub struct TerminalStateMsg {
   pub id : String
   pub types : Bool
@@ -37,7 +43,7 @@ pub struct TerminalStateMsg {
   pub rows : Int
   pub cwd : String
   pub inband : Bool
-  pub ended : Option[Int]
+  pub ended : Option[TerminalEnded]
 }
 
 // @json(rename_all = "camelCase")

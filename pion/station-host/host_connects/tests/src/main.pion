@@ -420,6 +420,7 @@ fn test_terminal_workspace_isolation_and_backpressure_512k(w : World, base : Str
       }
 
       // (B) 512 KiB slow-reader backpressure: send command, pause reading 350ms, then verify 524,288 'X' bytes (100%)!
+      cli_reactor.remove(w, cli_b)
       if err_msg.is_none() {
         let nl = rx_a.index_of("\n")
         if nl >= 0 { rx_a = rx_a.slice(nl + 1, rx_a.length()) }
@@ -474,6 +475,58 @@ fn test_terminal_workspace_isolation_and_backpressure_512k(w : World, base : Str
         // Subtract the single 'X' echoed in the command line `tr '\0' 'X'` if shell echoed it (524288 or 524289)
         if !saw_done || x_count < 524288 {
           err_msg = Some("512KiB backpressure dropped bytes: x_count=" + x_count.to_string() + " saw_done=" + saw_done.to_string())
+        } else {
+          // (C) Normal PTY exit (`exit 7`): must drain final output AND emit `ended: {code: 7}` state frame before closing!
+          let exit_cmd = "printf '%s%s\\n' EXIT_ BODY; exit 7\n"
+          let _ = tcp_write(w, cli_a, host_connects::encode_terminal_frame(host_connects::TERM_KIND_INPUT, exit_cmd))
+          let mut saw_exit_body = false
+          let mut ended_code : Option[Int] = None
+          let mut cli_eof = false
+          let mut exit_rounds = 0
+          while exit_rounds < 50 && !cli_eof {
+            exit_rounds = exit_rounds + 1
+            match cli_reactor.wait(w, 100) {
+              Ok(xs) => {
+                for ev in xs {
+                  match ev {
+                    host_runtime::Ready::Source(1, _) => {
+                      let sb = StringBuilder()
+                      let n = tcp_read_nb(w, cli_a, sb, 8192)
+                      if n == 0 {
+                        cli_eof = true
+                      } else if n > 0 {
+                        rx_a = rx_a + sb.to_string()
+                      }
+                    }
+                    _ => ()
+                  }
+                }
+              }
+              Err(_) => break
+            }
+            while true {
+              match host_connects::decode_terminal_frame(rx_a) {
+                Ok(Some((kind, payload, rest))) => {
+                  rx_a = rest
+                  if kind == host_connects::TERM_KIND_OUT && payload.contains("EXIT_BODY") {
+                    saw_exit_body = true
+                  } else if kind == host_connects::TERM_KIND_STATE {
+                    match terminals_proto::TerminalStateMsg::from_json(payload) {
+                      Ok(st) => match st.ended {
+                        Some(ed) => { ended_code = ed.code }
+                        None => ()
+                      }
+                      Err(_) => ()
+                    }
+                  }
+                }
+                _ => break
+              }
+            }
+          }
+          if !saw_exit_body || ended_code != Some(7) {
+            err_msg = Some("normal exit ended frame failed: body=" + saw_exit_body.to_string() + " code=" + ended_code.unwrap_or(-1).to_string())
+          }
         }
       }
 

@@ -201,8 +201,15 @@ test "group signs Node-compatible events with monotonic dseq and comma enforces 
   let seed = crypto::sha256("grp-verify-seed".to_bytes())
   let g_rx = GroupChannel::new("grp-rx", seed)
   g_rx.member = "m_rx"
-  let _ = g_rx.build_signed_post_events("s_0123456789abcdef01234567", "lobby", "msg.post", base_codec::json_obj([("text", base_codec::json_str("ok"))]), 1000L, 0L)
-  let good_ev = g_rx.outbox[0]
+  let built_rx = match g_rx.build_signed_post_events("s_0123456789abcdef01234567", "lobby", "msg.post", base_codec::json_obj([("text", base_codec::json_str("ok"))]), 1000L, 0L) {
+    Ok(b) => b
+    Err(e) => { debug_assert(false, e); return }
+  }
+  let good_raw = built_rx.body.slice(11, built_rx.body.length() - 2)
+  let good_ev = match group_proto::GroupEventFrame::from_json(good_raw) {
+    Ok(ev) => ev
+    Err(e) => { debug_assert(false, e); return }
+  }
   debug_assert(g_rx.ingest_event_line(good_ev.to_json()).is_ok(), "valid ed25519 group event accepted")
   let bad_sig_ev = group_proto::GroupEventFrame::{
     v: good_ev.v, space: good_ev.space, author: good_ev.author, device: good_ev.device,

@@ -193,7 +193,7 @@ pub fn LivePtySession::open(
   })
 }
 
-pub fn LivePtySession::state_frame(self : LivePtySession, ended : Option[Int]) -> String {
+pub fn LivePtySession::state_frame(self : LivePtySession, ended : Option[terminals_proto::TerminalEnded]) -> String {
   let st = terminals_proto::TerminalStateMsg::{
     id: self.id,
     types: self.types,
@@ -335,6 +335,8 @@ pub fn serve_terminal_duplex(
   let mut pty_tx = ""
   let mut client_overflow = ""
   let mut pty_eof = false
+  let mut ended_sent = false
+  let mut exit_code_val = 0
   let mut running = true
   let mut pty_reaped = false
   let code_p = ptr_alloc(4L)
@@ -377,6 +379,38 @@ pub fn serve_terminal_duplex(
       }
     }
     if !running { break }
+    // When PTY reaches EOF, reap real exit code and enqueue one `ended` state frame
+    // matching `client/core-ts/src/terminals.ts:466,508` through the same backpressure queue.
+    if pty_eof && !ended_sent {
+      if !pty_reaped {
+        let mut wait_tries = 0
+        while wait_tries < 40 {
+          if hc_pty_poll_exit(pid, code_p) == 1 {
+            pty_reaped = true
+            exit_code_val = ptr_read_i32(code_p, 0L)
+            break
+          }
+          hc_sleep_ms(5)
+          wait_tries = wait_tries + 1
+        }
+      }
+      let end_st = terminals_proto::TerminalStateMsg::{
+        id: term_id,
+        types: types,
+        cols: cols,
+        rows: rows,
+        cwd: cwd,
+        inband: true,
+        ended: Some(terminals_proto::TerminalEnded::{ code: Some(exit_code_val), signal: None }),
+      }
+      let end_frame = encode_terminal_frame(TERM_KIND_STATE, end_st.to_json())
+      if client_overflow.length() == 0 && client.enqueue(end_frame) {
+        ()
+      } else {
+        client_overflow = client_overflow + end_frame
+      }
+      ended_sent = true
+    }
     // Flush queued client output and advance overflow without ever dropping bytes.
     if !client.drain(w) { break }
     if client_overflow.length() > 0 {
@@ -386,7 +420,7 @@ pub fn serve_terminal_duplex(
         if !client.drain(w) { break }
       }
     }
-    if pty_eof && client.pending() == 0 && client_overflow.length() == 0 {
+    if pty_eof && ended_sent && client.pending() == 0 && client_overflow.length() == 0 {
       break
     }
     if pty_tx.length() > 0 && !pty_eof {
@@ -408,23 +442,26 @@ pub fn serve_terminal_duplex(
         Timeout => {
           if !pty_reaped && hc_pty_poll_exit(pid, code_p) == 1 {
             pty_reaped = true
-            let exit_code = ptr_read_i32(code_p, 0L)
-            let st = terminals_proto::TerminalStateMsg::{
-              id: term_id,
-              types: types,
-              cols: cols,
-              rows: rows,
-              cwd: cwd,
-              inband: true,
-              ended: Some(exit_code),
-            }
-            let frame = encode_terminal_frame(TERM_KIND_STATE, st.to_json())
-            if client_overflow.length() == 0 && client.enqueue(frame) {
-              ()
+            exit_code_val = ptr_read_i32(code_p, 0L)
+            // Keep draining any buffered PTY bytes until EOF; if PTY is already idle, mark EOF now.
+            let p = hc_fd_read_nb(pty.fd, 16384, rlen_p)
+            let n = ptr_read_i32(rlen_p, 0L)
+            if !ptr_is_null(p) {
+              if n > 0 {
+                let chunk = bytes_from_ptr(p, n).to_string()
+                let frame = encode_terminal_frame(TERM_KIND_OUT, chunk)
+                if client_overflow.length() == 0 && client.enqueue(frame) {
+                  ()
+                } else {
+                  client_overflow = client_overflow + frame
+                }
+              } else {
+                pty_eof = true
+              }
+              ptr_free(p)
             } else {
-              client_overflow = client_overflow + frame
+              pty_eof = true
             }
-            pty_eof = true
           }
         }
         Source(Client, mask) => {

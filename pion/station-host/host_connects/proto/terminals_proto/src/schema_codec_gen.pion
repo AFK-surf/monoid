@@ -266,6 +266,63 @@ pub fn TerminalControl::from_json(raw : String) -> Result[TerminalControl, Strin
   }
 }
 
+pub fn TerminalEnded::to_json_value(self : TerminalEnded) -> base_codec::Json {
+  let _fields : Array[(String, base_codec::Json)] = []
+  match self.code {
+    Some(_v) => _fields.push(("code", base_codec::json_int(_v)))
+    None => ()
+  }
+  match self.signal {
+    Some(_v) => _fields.push(("signal", base_codec::json_str(_v)))
+    None => ()
+  }
+  base_codec::json_obj(_fields)
+}
+
+pub fn TerminalEnded::to_json(self : TerminalEnded) -> String {
+  base_codec::json_stringify(self.to_json_value())
+}
+
+fn TerminalEnded::_from_json_at(v : base_codec::Json, path : String) -> Result[TerminalEnded, String] {
+  let _fs = match _cg_obj(v, path) {
+    Ok(x) => x
+    Err(e) => return Err(e)
+  }
+  let f_code = match base_codec::json_obj_get(_fs, "code") {
+    None => None
+    Some(base_codec::Json::Null) => None
+    Some(_raw) =>
+    match _cg_int(_raw, path + "." + "code") {
+      Ok(_x) => Some(_x)
+      Err(e) => return Err(e)
+    }
+  }
+  let f_signal = match base_codec::json_obj_get(_fs, "signal") {
+    None => None
+    Some(base_codec::Json::Null) => None
+    Some(_raw) =>
+    match _cg_str(_raw, path + "." + "signal") {
+      Ok(_x) => Some(_x)
+      Err(e) => return Err(e)
+    }
+  }
+  Ok(TerminalEnded::{
+    code: f_code,
+    signal: f_signal,
+  })
+}
+
+pub fn TerminalEnded::from_json_value(v : base_codec::Json) -> Result[TerminalEnded, String] {
+  TerminalEnded::_from_json_at(v, "$")
+}
+
+pub fn TerminalEnded::from_json(raw : String) -> Result[TerminalEnded, String] {
+  match base_codec::json_parse(raw) {
+    base_codec::JsonParseResult::Ok(j) => TerminalEnded::from_json_value(j)
+    base_codec::JsonParseResult::Err(e) => Err("invalid JSON: " + e)
+  }
+}
+
 pub fn TerminalHead::to_json_value(self : TerminalHead) -> base_codec::Json {
   let _fields : Array[(String, base_codec::Json)] = []
   _fields.push(("terminal", self.terminal.to_json_value()))
@@ -557,7 +614,7 @@ pub fn TerminalStateMsg::to_json_value(self : TerminalStateMsg) -> base_codec::J
   _fields.push(("cwd", base_codec::json_str(self.cwd)))
   _fields.push(("inband", base_codec::json_bool(self.inband)))
   match self.ended {
-    Some(_v) => _fields.push(("ended", base_codec::json_int(_v)))
+    Some(_v) => _fields.push(("ended", _v.to_json_value()))
     None => ()
   }
   base_codec::json_obj(_fields)
@@ -624,7 +681,7 @@ fn TerminalStateMsg::_from_json_at(v : base_codec::Json, path : String) -> Resul
     None => None
     Some(base_codec::Json::Null) => None
     Some(_raw) =>
-    match _cg_int(_raw, path + "." + "ended") {
+    match TerminalEnded::_from_json_at(_raw, path + "." + "ended") {
       Ok(_x) => Some(_x)
       Err(e) => return Err(e)
     }

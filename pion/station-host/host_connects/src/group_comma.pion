@@ -15,7 +15,6 @@ pub struct GroupChannel {
   pub space_dseq : Map[String, Int64]
   pub space_prev : Map[String, String]
   pub inbox : Array[group_proto::GroupEventFrame]
-  pub outbox : Array[group_proto::GroupEventFrame]
 }
 
 pub fn GroupChannel::new(connect_id : String, device_seed : Bytes) -> GroupChannel {
@@ -28,7 +27,6 @@ pub fn GroupChannel::new(connect_id : String, device_seed : Bytes) -> GroupChann
     space_dseq: Map::new(),
     space_prev: Map::new(),
     inbox: [],
-    outbox: [],
   }
 }
 
@@ -117,7 +115,6 @@ pub fn GroupChannel::build_signed_post_events(
   })?
   self.space_dseq.set(space, dseq)
   self.space_prev.set(space, group_event_id(ev))
-  self.outbox.push(ev)
   Ok(connects_proto::ConnectOutboundBuilt::{
     method: "POST",
     url: "/events",
