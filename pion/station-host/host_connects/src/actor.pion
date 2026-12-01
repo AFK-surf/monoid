@@ -1,3 +1,4 @@
+import "browser_proto"
 import "connects_proto"
 import "crypto"
 import "drive_io_proto"
@@ -24,6 +25,7 @@ enum ConnectsCmd {
   ListTerminals(String, Channel[String])
   RegisterTerminalRecord(String, String, String, String, Int, Int, Channel[Unit])
   CloseTerminalRecord(String, Channel[Unit])
+  HandleBrowser(String, Channel[Result[String, String]])
   HandleSignIn(String, Channel[Result[String, String]])
   DriveWalk(String, DriveCaller, Channel[Result[String, String]])
   DrivePart(String, DriveCaller, Channel[Result[String, String]])
@@ -45,32 +47,71 @@ pub fn ConnectsHandle::clone(self : ConnectsHandle) -> ConnectsHandle {
 pub struct ConnectsRoutes {
   pub handle : ConnectsHandle
   pub viewer_of : (host_http::Request) -> TerminalViewer
+  pub pty_cmd : String
 }
 
 pub fn ConnectsRoutes::new(
   handle : ConnectsHandle,
   viewer_of : (host_http::Request) -> TerminalViewer,
 ) -> ConnectsRoutes {
-  ConnectsRoutes::{ handle: handle, viewer_of: viewer_of }
+  ConnectsRoutes::{ handle: handle, viewer_of: viewer_of, pty_cmd: "/bin/sh" }
+}
+
+pub fn ConnectsRoutes::with_pty_cmd(self : ConnectsRoutes, cmd : String) -> ConnectsRoutes {
+  ConnectsRoutes::{ handle: self.handle, viewer_of: self.viewer_of, pty_cmd: cmd }
 }
 
 fn caller_for_viewer(v : TerminalViewer) -> DriveCaller {
   if v.read_only { DriveCaller::read_only() } else { DriveCaller::member_rw() }
 }
 
-// Mounts Connects / Screens / Terminals list / Drive (trusted roots + full DriveCaller) /
-// sign_in routes onto `host_http::Routes`. Interactive PTY duplex streaming (`POST /admin/api/terminals/new/view`)
-// is served via `ConnectsHandle::serve_terminal_duplex` once `host_http` provides authenticated duplex handoff.
+fn is_valid_user_screen_id(id : String) -> Bool {
+  if id.length() != 14 || !id.starts_with("u_") { return false }
+  for i in 2..<14 {
+    let c = id.code_unit_at(i)
+    let hex = (c >= 48 && c <= 57) || (c >= 97 && c <= 102) || (c >= 65 && c <= 70)
+    if !hex { return false }
+  }
+  true
+}
+
+// Mounts Connects / Screens / Terminals / Drive / sign_in / browser WS boundary routes onto `host_http::Routes`.
+// REST admin endpoints use `/admin-api/*`; interactive PTY duplex view uses `POST /admin/api/terminals/new/view`
+// (matching `station/src/terminals/terminals.ts`) via `host_http::Route::Hijack`.
 pub fn ConnectsRoutes::register(self : ConnectsRoutes, routes : host_http::Routes) -> Unit {
   let h = self.handle
   let viewer_of = self.viewer_of
-  routes.get("/admin/api/connects", host_http::Route::Handle(fn(_req : host_http::Request) -> host_http::Handler {
+  routes.get("/admin-api/connects", host_http::Route::Handle(fn(_req : host_http::Request) -> host_http::Handler {
     host_http::Handler::Respond(host_http::Reply::{ status: 200, body: h.overviews_json() })
   }))
-  routes.get("/admin/api/screens", host_http::Route::Handle(fn(_req : host_http::Request) -> host_http::Handler {
+  routes.get("/admin-api/screens", host_http::Route::Handle(fn(_req : host_http::Request) -> host_http::Handler {
     host_http::Handler::Respond(host_http::Reply::{ status: 200, body: h.list_screens_json() })
   }))
-  routes.get("/admin/api/terminals", host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
+  routes.add("POST", "/admin-api/screens/browser", host_http::Route::Handle(fn(_req : host_http::Request) -> host_http::Handler {
+    host_http::Handler::Json(fn(v : json::JsonValue) -> host_http::Reply {
+      let url = match json::obj_get(v, "url") { Some(JStr(s)) => s.trim(); _ => "" }
+      if url == "" {
+        return host_http::Reply::{ status: 400, body: "{\"error\":\"url is required\"}" }
+      }
+      match json::obj_get(v, "id") {
+        Some(JStr(id)) if id != "" && !is_valid_user_screen_id(id) =>
+        return host_http::Reply::{ status: 400, body: "{\"error\":\"id must be u_ and 12 hex digits\"}" }
+        _ => ()
+      }
+      host_http::Reply::{ status: 501, body: "{\"error\":\"browser screen launch requires local browser host\"}" }
+    })
+  }))
+  routes.pattern("GET", "/browser/:session", host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
+    let upgrade = req.head.header("upgrade").unwrap_or("")
+    if upgrade != "websocket" && upgrade != "WebSocket" {
+      return host_http::Handler::Respond(host_http::Reply::{ status: 400, body: "WebSocket upgrade required\n" })
+    }
+    if req.head.header("sec-websocket-key").unwrap_or("") == "" {
+      return host_http::Handler::Respond(host_http::Reply::{ status: 400, body: "missing Sec-WebSocket-Key\n" })
+    }
+    host_http::Handler::Respond(host_http::Reply::{ status: 503, body: "browser proxy unavailable\n" })
+  }))
+  routes.get("/admin-api/terminals", host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
     let viewer = viewer_of(req)
     if viewer.workspace == "" {
       return host_http::Handler::Respond(host_http::Reply::{
@@ -80,7 +121,7 @@ pub fn ConnectsRoutes::register(self : ConnectsRoutes, routes : host_http::Route
     }
     host_http::Handler::Respond(host_http::Reply::{ status: 200, body: h.list_terminals_json(viewer.workspace) })
   }))
-  routes.add("POST", "/admin/api/drive/walk", host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
+  routes.add("POST", "/admin-api/drive/walk", host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
     let caller = caller_for_viewer(viewer_of(req))
     host_http::Handler::Json(fn(v : json::JsonValue) -> host_http::Reply {
       match drive_io_proto::DriveWalkRequest::from_json(json::stringify(v)) {
@@ -92,7 +133,7 @@ pub fn ConnectsRoutes::register(self : ConnectsRoutes, routes : host_http::Route
       }
     })
   }))
-  routes.add("POST", "/admin/api/drive/part", host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
+  routes.add("POST", "/admin-api/drive/part", host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
     let caller = caller_for_viewer(viewer_of(req))
     host_http::Handler::Json(fn(v : json::JsonValue) -> host_http::Reply {
       match drive_io_proto::DrivePartRequest::from_json(json::stringify(v)) {
@@ -104,7 +145,7 @@ pub fn ConnectsRoutes::register(self : ConnectsRoutes, routes : host_http::Route
       }
     })
   }))
-  routes.add("POST", "/admin/api/drive/transfers", host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
+  routes.add("POST", "/admin-api/drive/transfers", host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
     let caller = caller_for_viewer(viewer_of(req))
     host_http::Handler::Json(fn(v : json::JsonValue) -> host_http::Reply {
       match drive_transfer_proto::DriveTransferPostRequest::from_json(json::stringify(v)) {
@@ -116,7 +157,7 @@ pub fn ConnectsRoutes::register(self : ConnectsRoutes, routes : host_http::Route
       }
     })
   }))
-  routes.add("POST", "/admin/api/drive/release", host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
+  routes.add("POST", "/admin-api/drive/release", host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
     let caller = caller_for_viewer(viewer_of(req))
     host_http::Handler::Json(fn(v : json::JsonValue) -> host_http::Reply {
       match drive_io_proto::DriveReleaseRequest::from_json(json::stringify(v)) {
@@ -128,7 +169,7 @@ pub fn ConnectsRoutes::register(self : ConnectsRoutes, routes : host_http::Route
       }
     })
   }))
-  routes.add("POST", "/admin/api/sign_in", host_http::Route::Handle(fn(_req : host_http::Request) -> host_http::Handler {
+  routes.add("POST", "/admin-api/browser/sign-ins", host_http::Route::Handle(fn(_req : host_http::Request) -> host_http::Handler {
     host_http::Handler::Json(fn(v : json::JsonValue) -> host_http::Reply {
       match signin_proto::SignInRequest::from_json(json::stringify(v)) {
         Ok(sreq) => match h.handle_sign_in(sreq) {
@@ -137,6 +178,27 @@ pub fn ConnectsRoutes::register(self : ConnectsRoutes, routes : host_http::Route
         }
         Err(e) => host_http::Reply::{ status: 400, body: "{\"error\":\"" + e + "\"}" }
       }
+    })
+  }))
+  let pty_cmd = self.pty_cmd
+  routes.add("POST", "/admin/api/terminals/new/view", host_http::Route::Hijack(fn(req : host_http::Request) -> host_http::HijackDecision {
+    let viewer = viewer_of(req)
+    if viewer.workspace == "" {
+      return host_http::HijackDecision::Reject(host_http::Reply::{
+        status: 403,
+        body: "{\"error\":\"authenticated workspace is required\"}",
+      })
+    }
+    if viewer.read_only {
+      return host_http::HijackDecision::Reject(host_http::Reply::{
+        status: 403,
+        body: "{\"status\":403,\"error\":\"a read-only member does not open a terminal\"}\n",
+      })
+    }
+    let h_conn = h.clone()
+    let cmd = pty_cmd
+    host_http::HijackDecision::Accept(fn(w : World, fd : Int, initial : Bytes, token : host_runtime::CancelToken) -> Unit {
+      let _ = (move h_conn).serve_terminal_duplex(w, fd, viewer, cmd, token, 15000, initial_bytes=move initial)
     })
   }))
 }
@@ -149,6 +211,7 @@ pub fn ConnectsHandle::serve_terminal_duplex(
   pty_cmd : String,
   token : host_runtime::CancelToken,
   idle_timeout_ms : Int,
+  initial_bytes : Bytes = Bytes::new(0),
 ) -> Result[Unit, String] {
   let term_id = "term-" + self.next_term_id.fetch_add(1).to_string()
   serve_terminal_duplex(
@@ -165,6 +228,7 @@ pub fn ConnectsHandle::serve_terminal_duplex(
     fn(id : String) -> Unit {
       self.close_terminal_record(id)
     },
+    initial_bytes=initial_bytes,
   )
 }
 
@@ -279,6 +343,28 @@ pub fn ConnectsHandle::close_terminal_record(self : ConnectsHandle, id : String)
   if self.box.send(ConnectsCmd::CloseTerminalRecord(id, ch)) { let _ = ch.recv() }
 }
 
+pub fn ConnectsHandle::handle_browser(
+  self : ConnectsHandle,
+  req : browser_proto::BrowserToolRequest,
+) -> Result[browser_proto::BrowserToolResponse, String] {
+  let ch : Channel[Result[String, String]] = Channel::new(1)
+  if !self.box.send(ConnectsCmd::HandleBrowser(req.to_json(), ch)) { return Err("connects actor stopped") }
+  let raw = ch.recv().unwrap_or(Err("connects actor stopped"))?
+  browser_proto::BrowserToolResponse::from_json(raw)
+}
+
+pub fn ConnectsHandle::handle_browser_json(self : ConnectsHandle, raw : String) -> Result[String, String] {
+  let ch : Channel[Result[String, String]] = Channel::new(1)
+  if !self.box.send(ConnectsCmd::HandleBrowser(raw, ch)) { return Err("connects actor stopped") }
+  ch.recv().unwrap_or(Err("connects actor stopped"))
+}
+
+pub fn ConnectsHandle::handle_sign_in_json(self : ConnectsHandle, raw : String) -> Result[String, String] {
+  let ch : Channel[Result[String, String]] = Channel::new(1)
+  if !self.box.send(ConnectsCmd::HandleSignIn(raw, ch)) { return Err("connects actor stopped") }
+  ch.recv().unwrap_or(Err("connects actor stopped"))
+}
+
 pub fn ConnectsHandle::handle_sign_in(
   self : ConnectsHandle,
   req : signin_proto::SignInRequest,
@@ -361,34 +447,38 @@ fn connects_actor_loop(
   let screens = ScreensRegistry::new()
   let terminals = TerminalsManager::new()
   let _ = ready.send(true)
-  while !host_runtime::cancelled(stop) {
-    let batch = match reactor.wait(w, -1) {
-      Ok(xs) => xs
-      Err(_) => break
-    }
-    for ev in batch {
-      match ev {
-        Source(_, _) => match box.receive() {
-          Some(cmd) => dispatch_cmd(cmd, channels, browser, drive, drive_roots, screens, terminals)
-          None => ()
+  scope(w, fn(browser_scope : Scope) -> Unit {
+    while !host_runtime::cancelled(stop) {
+      let batch = match reactor.wait(w, -1) {
+        Ok(xs) => xs
+        Err(_) => break
+      }
+      for ev in batch {
+        match ev {
+          Source(_, _) => match box.receive() {
+            Some(cmd) => dispatch_cmd(w, browser_scope, cmd, channels, browser, drive, drive_roots, screens, terminals)
+            None => ()
+          }
+          _ => ()
         }
-        _ => ()
       }
     }
-  }
-  browser.stop_all()
-  drive_roots.close_all()
-  box.stop()
-  while true {
-    match box.receive() {
-      Some(cmd) => dispatch_cmd(cmd, channels, browser, drive, drive_roots, screens, terminals)
-      None => break
+    browser.stop_all()
+    drive_roots.close_all()
+    box.stop()
+    while true {
+      match box.receive() {
+        Some(cmd) => dispatch_cmd(w, browser_scope, cmd, channels, browser, drive, drive_roots, screens, terminals)
+        None => break
+      }
     }
-  }
+  })
   reactor.close(w)
 }
 
 fn dispatch_cmd(
+  w : World,
+  browser_scope : Scope,
   cmd : ConnectsCmd,
   channels : Map[String, ChannelRecord],
   browser : BrowserManager,
@@ -473,6 +563,16 @@ fn dispatch_cmd(
         None => ()
       }
       let _ = reply.send(())
+    }
+    HandleBrowser(raw, reply) => {
+      let res = match browser_proto::BrowserToolRequest::from_json(raw) {
+        Ok(req) => match browser.handle_browser_tool(w, browser_scope, req) {
+          Ok(st) => Ok(st.to_json())
+          Err(e) => Err(e)
+        }
+        Err(e) => Err(e)
+      }
+      let _ = reply.send(res)
     }
     HandleSignIn(raw, reply) => {
       let res = match signin_proto::SignInRequest::from_json(raw) {

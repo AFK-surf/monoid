@@ -185,8 +185,10 @@ fn handle_ask_station_use(
   now_secs : Int64,
   req : rig_use_proto::StationUseRequest,
   owner : String,
+  timeout_kind : String,
   reply : Channel[Result[String, String]],
 ) -> Unit {
+  let kind = if timeout_kind == "idle" { "idle" } else { "fixed" }
   let rec = rig_use_proto::StationUseRecord::{
     id: random_id("rigreq_", seq),
     ws: req.workspace,
@@ -198,7 +200,7 @@ fn handle_ask_station_use(
     owner: owner,
     owner_email: None,
     reason: req.reason,
-    timeout: Some(rig_use_proto::UseTimeout::{ kind: "fixed", seconds: req.timeout_secs }),
+    timeout: Some(rig_use_proto::UseTimeout::{ kind: kind, seconds: req.timeout_secs }),
     status: rig_use_proto::UseStatus::Pending,
     at: now_secs,
     exp: Some(now_secs + req.timeout_secs),
