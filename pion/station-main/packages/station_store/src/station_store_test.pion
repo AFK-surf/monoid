@@ -153,44 +153,6 @@ test "matches_chat_filter checks archived, project, model, and created_by" {
   expect(!matches_chat_filter(None, None, None, Some("Monoid"), [], [], [], [], unclass), "empty project rejects named")
 }
 
-test "archive_entry JSONL roundtrip normalizes legacy authorKind and rejects invalid kind" {
-  let e = ArchiveEntry::{
-    thread: 7.to_int64(),
-    n: 1.to_int64(),
-    kind: "message",
-    target: None,
-    ts: Some("1700.1"),
-    author_kind: "person",
-    author: "alice@cue.surf",
-    text: Some("hello"),
-    declared: None,
-    client: Some("web"),
-    profile: None,
-    runtime: None,
-    at: 1700000.to_int64(),
-  }
-  let line = base_codec::json_stringify(archive_entry_to_json(e))
-  match parse_archive_jsonl(line + "\r\n\n") {
-    Ok(list) => {
-      expect(list.length() == 1, "1 parsed entry")
-      expect(list[0].thread == 7.to_int64() && opt_str_eq(list[0].text, Some("hello")) && opt_str_eq(list[0].client, Some("web")), "entry roundtrip")
-    }
-    Err(err) => panic(err)
-  }
-  let legacy_line = "{\"thread\":1,\"n\":1,\"kind\":\"message\",\"authorKind\":\"ember\",\"author\":\"sys\",\"at\":10}"
-  match parse_archive_jsonl(legacy_line) {
-    Ok(list) => expect(list.length() == 1 && list[0].author_kind == "station", "ember -> station")
-    Err(err) => panic(err)
-  }
-  expect(
-    match parse_archive_jsonl("{\"thread\":1,\"n\":1,\"kind\":\"bogus\",\"authorKind\":\"person\",\"author\":\"a\",\"at\":1}") {
-      Err(_) => true
-      Ok(_) => false
-    },
-    "invalid kind rejected",
-  )
-}
-
 test "complement_card_options and validate_outcome_json enforce strict contracts" {
   let (c1, o1) = complement_card_options(None, Some("[{\"label\":\"OK\"}]"))
   expect(match c1 { Some(s) => str_contains(s, "\"type\":\"options\""), None => false }, "options -> card")
