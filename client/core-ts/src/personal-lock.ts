@@ -16,7 +16,7 @@ import { type Entry, WEB_DEVICE_SECS, canonical, entryHash, signedBytes } from "
 import { AGAIN_MOST, type LogRules, againOf, hashOf, keep } from "./lock-keep.ts";
 import { type Kind as RigKind, type Signed as RigSigned, signedBytes as rigBytes } from "./rig-form.ts";
 import type { Runner } from "./runtime.ts";
-import { fromUtf8, hex, parseJson, sha256, utf8 } from "./util.ts";
+import { fromUtf8, hex, isObject, parseJson, sha256, utf8 } from "./util.ts";
 import { signTofuKeyPop, tofuGenesisBaseBytes, tofuLockCode, tofuLockCodeDigest, verifyTofuGenesisBaseSig } from "./tofu.ts";
 import { ed25519Ok } from "./vault/verified.ts";
 import type { Asked } from "./views/lock.ts";
@@ -77,12 +77,12 @@ const tofuRecoverySlotAs = (sub: string, pub: string) => `personal-tofu-rec-${he
 const REJECTED_TOFU_MAX = 32;
 /// The geneses told of beside the one pinned (`elsewhere`) the person said are not theirs (这不是我的), kept apart from
 /// those turned down at a first vault's setup (`rejectTofu`), so one never pushes out the other.
+/// Kept as one record, written whole (`#putNotMine`): the list, and the last press's batch (`NotMineBatch`), so neither
+/// is ever written without the other.
 const notMineAs = (sub: string) => `personal-elsewhere-not-mine-${hex(utf8(sub))}`;
 /// How many of those are kept, the oldest let go past it: many times what one read tells (CANDIDATE_ROOTS_MAX), so
 /// that a station saying ever new geneses of its own wears out none dismissed within a thousand.
 const NOT_MINE_MAX = 1024;
-/// The roots the last press of 这不是我的 added (`rejectElsewhere`), what its undo takes out again (`undoElsewhere`).
-const notMineLastAs = (sub: string) => `personal-elsewhere-not-mine-last-${hex(utf8(sub))}`;
 const CANDIDATE_ROOTS_MAX = 32;
 const CANDIDATE_CACHE_MAX = 64;
 
@@ -292,7 +292,7 @@ export class EarlyReads {
   readonly #reads = new Map<string, Effect.Effect<Uint8Array | null>>();
 
   constructor(host: Host, runner: Runner, subs: readonly string[]) {
-    const keys = subs.length === 0 ? [] : [KEY_ID, ...subs.flatMap((sub) => [keptAs(sub), asideAs(sub), leftAs(sub), pendingAs(sub), statedAs(sub), preregMetaAs(sub), rejectedTofuAs(sub), notMineAs(sub), notMineLastAs(sub), tofuWalAs(sub), tofuRecoveryKeepAs(sub)])];
+    const keys = subs.length === 0 ? [] : [KEY_ID, ...subs.flatMap((sub) => [keptAs(sub), asideAs(sub), leftAs(sub), pendingAs(sub), statedAs(sub), preregMetaAs(sub), rejectedTofuAs(sub), notMineAs(sub), tofuWalAs(sub), tofuRecoveryKeepAs(sub)])];
     for (const key of keys) this.#reads.set(key, Fiber.join(runner.fork(Effect.orElseSucceed(host.storageGet(key), () => null))));
   }
 
@@ -434,6 +434,10 @@ function rootOf(c: readonly Entry[]): string {
   }
 }
 
+/// A press of 这不是我的 (`rejectElsewhere`): its number (`n`, the card's 撤销 says which it undoes), the roots it
+/// added, and those it let go past NOT_MINE_MAX.
+type NotMineBatch = { readonly n: number; readonly added: readonly string[]; readonly evicted: readonly string[] };
+
 /// The head of a chain (its length and last entry's hash): one chain to its end, as each entry commits to those before.
 const headOf = (c: readonly Entry[]) => `${c.length}:${entryHash(c[c.length - 1]!)}`;
 
@@ -498,8 +502,10 @@ export class PersonalLock {
   readonly #rejectedTofu = new Map<string, Set<string>>();
   /// Of each person, the geneses told of the person said are not theirs (`rejectElsewhere`, `notMineAs`).
   readonly #notMine = new Map<string, Set<string>>();
-  /// Of each person, the roots the last press of 这不是我的 added (`notMineLastAs`): what its undo takes out again.
-  readonly #notMineLast = new Map<string, string[]>();
+  /// Of each person, the last press of 这不是我的 (`NotMineBatch`): what its undo takes back. Kept with the list (`notMineAs`).
+  readonly #notMineLast = new Map<string, NotMineBatch>();
+  /// Of each person, one change of the list at a time (a press, an undo), each written whole before the next.
+  readonly #notMineTurns = new Map<string, ReturnType<typeof Semaphore.makeUnsafe>>();
   /// Active in-flight TOFU batch-setup WAL per account (never holds committed or retired roots).
   readonly #tofuWal = new Map<string, TofuWal>();
   /// Unconfirmed local recovery-word keep records per account, decoupled from lock roots & WALs.
@@ -589,8 +595,8 @@ export class PersonalLock {
         // (read together, not one after another: at a start each waits its turn on the host's disk behind whatever else is
         // read or written then, and the vaults' pages and cards wait on all of them; core.start `own_lock_ms`)
         const read = (key: string) => this.#read(key);
-        const [kept, asideKept, left, pendingKept, statedKept, id, preregKept, rejectedKept, walKept, recKeepKept, notMineKept, notMineLastKept] = yield* Effect.all(
-          [read(keptAs(sub)), read(asideAs(sub)), this.#leftKept(sub), read(pendingAs(sub)), read(statedAs(sub)), read(KEY_ID), read(preregMetaAs(sub)), read(rejectedTofuAs(sub)), read(tofuWalAs(sub)), read(tofuRecoveryKeepAs(sub)), read(notMineAs(sub)), read(notMineLastAs(sub))],
+        const [kept, asideKept, left, pendingKept, statedKept, id, preregKept, rejectedKept, walKept, recKeepKept, notMineKept] = yield* Effect.all(
+          [read(keptAs(sub)), read(asideAs(sub)), this.#leftKept(sub), read(pendingAs(sub)), read(statedAs(sub)), read(KEY_ID), read(preregMetaAs(sub)), read(rejectedTofuAs(sub)), read(tofuWalAs(sub)), read(tofuRecoveryKeepAs(sub)), read(notMineAs(sub))],
           { concurrency: "unbounded" },
         );
         // (another refresh of this person read and took them meanwhile, and may have taken newer since: what was read here
@@ -658,9 +664,12 @@ export class PersonalLock {
             this.#rejectedTofu.set(sub, new Set(keptRej));
           }
           const notMine = parseJson(notMineKept) as unknown;
-          if (Array.isArray(notMine)) this.#notMine.set(sub, new Set(notMine.filter((r): r is string => typeof r === "string").slice(-NOT_MINE_MAX)));
-          const notMineLast = parseJson(notMineLastKept) as unknown;
-          if (Array.isArray(notMineLast)) this.#notMineLast.set(sub, notMineLast.filter((r): r is string => typeof r === "string").slice(0, CANDIDATE_ROOTS_MAX));
+          const strings = (x: unknown): string[] => (Array.isArray(x) ? x.filter((r): r is string => typeof r === "string") : []);
+          if (isObject(notMine)) {
+            this.#notMine.set(sub, new Set(strings(notMine.roots).slice(-NOT_MINE_MAX)));
+            const last = notMine.last as J;
+            if (isObject(last) && typeof last.n === "number") this.#notMineLast.set(sub, { n: last.n, added: strings(last.added).slice(0, CANDIDATE_ROOTS_MAX), evicted: strings(last.evicted).slice(0, CANDIDATE_ROOTS_MAX) });
+          }
           const recKeepRaw = parseJson(recKeepKept) as unknown;
           const loadedKeeps: TofuRecoveryKeep[] = (Array.isArray(recKeepRaw) ? recKeepRaw : recKeepRaw ? [recKeepRaw] : [])
             .filter(
@@ -888,7 +897,7 @@ export class PersonalLock {
   /// device (`notMineAs`) and never told again; one told since, not on that card, is not. Only a device on its person's
   /// own lock says so. Nothing else changes, and nobody is asked: it only stops a notice.
   rejectElsewhere(sub: string, roots: readonly string[]): Effect.Effect<void, CoreError> {
-    return Effect.gen({ self: this }, function* () {
+    return this.#notMineTurn(sub).withPermits(1)(Effect.gen({ self: this }, function* () {
       if (this.standing(sub) !== "member") return yield* Effect.fail(CoreError.invalid("this device is not on its person's own lock"));
       const told = new Set((this.elsewhere(sub) ?? []).map((c) => entryHash(c[0]!)));
       const take = roots.filter((r) => told.has(r));
@@ -898,38 +907,59 @@ export class PersonalLock {
         kept.delete(r);
         kept.add(r);
       }
-      while (kept.size > NOT_MINE_MAX) kept.delete(kept.values().next().value!);
+      // (past the cap the oldest go: noted with the press, so its undo puts them back)
+      const evicted: string[] = [];
+      while (kept.size > NOT_MINE_MAX) {
+        const oldest = kept.values().next().value!;
+        kept.delete(oldest);
+        evicted.push(oldest);
+      }
       // (what this press added, its undo's: each told now, so none was on the list before)
-      yield* Effect.mapError(this.#write(notMineLastAs(sub), utf8(JSON.stringify(take))), asCoreError);
-      this.#notMineLast.set(sub, take);
-      this.#notMine.set(sub, kept);
-      yield* Effect.mapError(this.#write(notMineAs(sub), utf8(JSON.stringify([...kept]))), asCoreError);
+      const batch: NotMineBatch = { n: (this.#notMineLast.get(sub)?.n ?? 0) + 1, added: take, evicted };
+      yield* this.#putNotMine(sub, kept, batch);
       this.#env.changed();
+    }));
+  }
+
+  /// The list of geneses not the person's and the last press's batch, kept as one record written whole, then taken here.
+  #putNotMine(sub: string, kept: Set<string>, batch: NotMineBatch | null): Effect.Effect<void, CoreError> {
+    return Effect.gen({ self: this }, function* () {
+      yield* Effect.mapError(this.#write(notMineAs(sub), utf8(JSON.stringify({ roots: [...kept], last: batch }))), asCoreError);
+      this.#notMine.set(sub, kept);
+      if (batch === null) this.#notMineLast.delete(sub);
+      else this.#notMineLast.set(sub, batch);
     });
   }
 
-  /// Whether the last press of 这不是我的 can be undone (`undoElsewhere`): the way back on this device where it was a
-  /// mistake (the vaults' `elsewhereUndoText`).
-  elsewhereUndoable(sub: string): boolean {
-    return (this.#notMineLast.get(sub)?.length ?? 0) > 0;
+  #notMineTurn(sub: string): ReturnType<typeof Semaphore.makeUnsafe> {
+    let turn = this.#notMineTurns.get(sub);
+    if (turn === undefined) this.#notMineTurns.set(sub, (turn = Semaphore.makeUnsafe(1)));
+    return turn;
   }
 
-  /// 撤销 of the last 这不是我的: exactly the roots that press added are taken off the list (`#notMine`), so the notice
-  /// and its 发送批准请求 work again for them; any dismissed before it stay so. Their stations are read again at once,
-  /// as the last read left those roots out (`#othersIn`). Nothing else changes, and nobody is asked.
-  undoElsewhere(sub: string): Effect.Effect<void, CoreError> {
-    return Effect.gen({ self: this }, function* () {
-      const last = this.#notMineLast.get(sub) ?? [];
-      if (last.length === 0) return;
-      const kept = new Set(this.#notMine.get(sub) ?? []);
-      for (const r of last) kept.delete(r);
-      this.#notMine.set(sub, kept);
-      yield* Effect.mapError(this.#write(notMineAs(sub), utf8(JSON.stringify([...kept]))), asCoreError);
-      this.#notMineLast.delete(sub);
-      yield* Effect.mapError(this.#write(notMineLastAs(sub), null), asCoreError);
+  /// The number of the last press of 这不是我的 that can be undone (`undoElsewhere`), null where none can: the way back
+  /// on this device where it was a mistake (the vaults' `elsewhereUndoText`, `elsewhereUndoBatch`), on whatever page
+  /// the vault shows, `replaced` too.
+  elsewhereUndoable(sub: string): number | null {
+    const last = this.#notMineLast.get(sub);
+    return last === undefined || last.added.length === 0 ? null : last.n;
+  }
+
+  /// 撤销 of the press numbered `n` of 这不是我的, the one the card pressed showed: exactly the roots that press added are
+  /// taken off the list (`#notMine`) and any it let go past the cap put back, so the notice and its 发送批准请求 work
+  /// again for them; any dismissed before it stay so. A press made since (another batch) is not undone by an old card:
+  /// refused, to look again. Their stations are read again at once, as the last read left those roots out (`#othersIn`).
+  /// Nothing else changes, and nobody is asked.
+  undoElsewhere(sub: string, n: number): Effect.Effect<void, CoreError> {
+    return this.#notMineTurn(sub).withPermits(1)(Effect.gen({ self: this }, function* () {
+      const last = this.#notMineLast.get(sub);
+      if (last === undefined || last.n !== n) return yield* Effect.fail(new CoreError("personal_elsewhere_changed", t("core-misc.personal.elsewhereChanged")));
+      const kept = new Set([...last.evicted, ...(this.#notMine.get(sub) ?? [])]);
+      for (const r of last.added) kept.delete(r);
+      yield* this.#putNotMine(sub, kept, null);
       this.#env.changed();
       this.#env.runner.fork(Effect.ignore(this.refresh(sub), { log: "Unhandled", message: "personal lock read after an undo" }));
-    });
+    }));
   }
 
   /// Whether this device turned down any genesis told of as not its person's (这不是我的, `rejectElsewhere`): then one told

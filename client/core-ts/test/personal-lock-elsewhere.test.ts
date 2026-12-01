@@ -494,11 +494,12 @@ test("撤销 of 这不是我的: exactly the roots that press added are told aga
     assert.deepEqual(d.lock.elsewhereRoots(SUB), [entryHash(a[0]!)]);
     await d.runner.run(d.lock.rejectElsewhere(SUB, d.lock.elsewhereRoots(SUB)));
     assert.equal(d.lock.elsewhere(SUB), null);
-    assert.equal(d.lock.elsewhereUndoable(SUB), true);
-    await d.runner.run(d.lock.undoElsewhere(SUB));
+    const batch = d.lock.elsewhereUndoable(SUB);
+    assert.notEqual(batch, null);
+    await d.runner.run(d.lock.undoElsewhere(SUB, batch!));
     await d.runner.run(d.lock.refresh(SUB));
     assert.deepEqual(d.lock.elsewhereRoots(SUB), [entryHash(a[0]!)], "A told again; the one dismissed before not");
-    assert.equal(d.lock.elsewhereUndoable(SUB), false, "nothing more to undo");
+    assert.equal(d.lock.elsewhereUndoable(SUB), null, "nothing more to undo");
     const j = adbOn(d);
     await j.runner.run(j.adb.run({ kind: "personalJoin", sub: SUB, elsewhere: true }));
     assert.deepEqual(j.begun, [[[SUB], [x.id]]], "its request dials A's devices again");
@@ -527,6 +528,83 @@ test("the card's request with this device no longer on its own lock as the press
     assert.equal(r._tag === "Failure" ? r.failure.code : "begun", "personal_elsewhere_changed");
     assert.deepEqual(j.begun, [], "no hello at all, ordinary or not");
     j.runner.shutdown();
+  } finally {
+    d.runner.shutdown();
+  }
+});
+
+const notMineOf = async (d: ReturnType<typeof device>) => {
+  const kept = await d.runner.run(Effect.orElseSucceed(d.host.storageGet(`personal-elsewhere-not-mine-${hex(utf8(SUB))}`), () => null));
+  return kept === null ? null : (JSON.parse(new TextDecoder().decode(kept)) as { roots: string[]; last: { n: number; added: string[]; evicted: string[] } | null });
+};
+
+test("dismissed by mistake, then every station keeping that lock alone (`replaced`): 撤销 still offered and works", async () => {
+  const w = await twoLocks();
+  const { d } = w;
+  try {
+    await d.runner.run(d.lock.refresh(SUB));
+    await d.runner.run(d.lock.rejectElsewhere(SUB, d.lock.elsewhereRoots(SUB)));
+    w.st.kept.set("st2", [w.a]);
+    await d.runner.run(d.lock.refresh(SUB));
+    assert.equal(d.lock.standing(SUB), "replaced");
+    const batch = d.lock.elsewhereUndoable(SUB);
+    assert.notEqual(batch, null, "the way back offered on that page too");
+    await d.runner.run(d.lock.undoElsewhere(SUB, batch!));
+    assert.equal(d.lock.dismissedElsewhere(SUB), false);
+    // (A no longer dismissed: the devices that may let this one in are A's again)
+    assert.deepEqual(d.lock.approvers(SUB).map((x) => x.id), [w.x.id]);
+  } finally {
+    d.runner.shutdown();
+  }
+});
+
+test("an old 撤销 card after a newer press undoes nothing: refused, both presses stay; each press is kept with the list in one record, across a restart", async () => {
+  const { st, d } = await onB();
+  try {
+    const f1 = await forged(1), f2 = await forged(2);
+    st.kept.set("st9", [f1]);
+    await d.runner.run(d.lock.refresh(SUB));
+    await d.runner.run(d.lock.rejectElsewhere(SUB, d.lock.elsewhereRoots(SUB)));
+    const first = d.lock.elsewhereUndoable(SUB)!;
+    st.kept.set("st9", [f1, f2]);
+    await d.runner.run(d.lock.refresh(SUB));
+    await d.runner.run(d.lock.rejectElsewhere(SUB, d.lock.elsewhereRoots(SUB)));
+    const second = d.lock.elsewhereUndoable(SUB)!;
+    assert.notEqual(first, second);
+    const kept = await notMineOf(d);
+    assert.deepEqual([kept?.roots, kept?.last?.n, kept?.last?.added], [[entryHash(f1[0]!), entryHash(f2[0]!)], second, [entryHash(f2[0]!)]], "the list and the press, one record");
+    // (the first press's card, still shown somewhere: refused)
+    const r = await d.runner.run(Effect.result(d.lock.undoElsewhere(SUB, first)));
+    assert.equal(r._tag === "Failure" ? r.failure.code : "undone", "personal_elsewhere_changed");
+    assert.equal(d.lock.elsewhere(SUB), null, "neither told again");
+    // (after a restart the newer press is what 撤销 undoes)
+    const again = new PersonalLock({ host: d.host, runner: d.runner, cloud: d.cloud.call, device: () => Effect.succeed(d.id), label: () => "d", changed: () => {}, stations: st.env });
+    await d.runner.run(again.refresh(SUB));
+    assert.equal(again.elsewhereUndoable(SUB), second);
+    await d.runner.run(again.undoElsewhere(SUB, second));
+    await d.runner.run(again.refresh(SUB));
+    assert.deepEqual(again.elsewhereRoots(SUB), [entryHash(f2[0]!)], "the second press's root told again, the first's not");
+  } finally {
+    d.runner.shutdown();
+  }
+});
+
+test("a press at the list's cap, undone at once: what it let go is put back, the list as it was", async () => {
+  const st = stations();
+  const d = device("d", st);
+  try {
+    // (1024 dismissed before, kept on the device)
+    const full = Array.from({ length: 1024 }, (_, i) => i.toString(16).padStart(64, "0"));
+    await d.runner.run(d.host.storageSet(`personal-elsewhere-not-mine-${hex(utf8(SUB))}`, utf8(JSON.stringify({ roots: full, last: null }))));
+    await d.runner.run(d.lock.refresh(SUB));
+    await d.runner.run(d.lock.signGrant(SUB, body(), "why"));
+    st.kept.set("st0", [d.lock.pinnedOf(SUB) as Entry[]]);
+    st.kept.set("st9", [await forged(1)]);
+    await d.runner.run(d.lock.refresh(SUB));
+    await d.runner.run(d.lock.rejectElsewhere(SUB, d.lock.elsewhereRoots(SUB)));
+    assert.deepEqual((await notMineOf(d))?.last?.evicted, [full[0]]);
+    await d.runner.run(d.lock.undoElsewhere(SUB, d.lock.elsewhereUndoable(SUB)!));
+    assert.deepEqual(new Set((await notMineOf(d))?.roots), new Set(full), "as before the press");
   } finally {
     d.runner.shutdown();
   }

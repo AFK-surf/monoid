@@ -3480,6 +3480,8 @@ export function vaultsView(inner: Inner, ws: string): J {
   // `elsewhere`; joined by `adb.personalJoin` and the code a device on it shows)
   // (the geneses it tells of, by hash, at most CANDIDATE_ROOTS_MAX: what 这不是我的 on the card turns down, `adb.personalNotMine`)
   const elsewhereRoots = !safe && sub !== null && typeof personalLock.elsewhereRoots === "function" && personalLock.standing(sub) === "member" ? personalLock.elsewhereRoots(sub) : [];
+  // (the last 这不是我的 to be undone here, by the press its card shows)
+  const undoBatch = !safe && sub !== null && typeof personalLock.elsewhereUndoable === "function" ? personalLock.elsewhereUndoable(sub) : null;
   const elsewhereText = elsewhereRoots.length > 0 ? t("core-misc.personal.elsewhere") : null;
   const preMeta = !safe && sub !== null && typeof personalLock.preRegMeta === "function" && personalLock.standing(sub) === "none"
     ? personalLock.preRegMeta(sub)
@@ -3524,7 +3526,8 @@ export function vaultsView(inner: Inner, ws: string): J {
     // (told of more after some were said not to be theirs: 开启 offered beside the notice, never held back by a station
     // saying ever new geneses of its own)
     // (the last 这不是我的 to be undone here, where it was a mistake)
-    ...(!safe && sub !== null && typeof personalLock.elsewhereUndoable === "function" && personalLock.elsewhereUndoable(sub) ? { elsewhereUndoText: t("core-misc.personal.elsewhereUndoText") } : {}),
+    // (on whatever page the vault shows, `replaced` too: the way back is never hidden where it may be needed most)
+    ...(undoBatch !== null ? { elsewhereUndoText: t("core-misc.personal.elsewhereUndoText"), elsewhereUndoBatch: undoBatch } : {}),
     ...(elsewhereText !== null && typeof personalLock.dismissedElsewhere === "function" && personalLock.dismissedElsewhere(sub!) ? { elsewhereSetup: true } : {}),
     ...(setupPending !== undefined ? { setupPending } : {}),
     ...(tofuCand !== null ? {

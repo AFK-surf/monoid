@@ -966,7 +966,7 @@ export class Adb {
         return this.#of(call.sub, (sub) => Effect.as(this.#env.personal.rejectElsewhere(sub, call.roots), null));
       // 撤销 of the last 这不是我的: those devices told of again.
       case "personalNotMineUndo":
-        return this.#of(call.sub, (sub) => Effect.as(this.#env.personal.undoElsewhere(sub), null));
+        return this.#of(call.sub, (sub) => Effect.as(this.#env.personal.undoElsewhere(sub, call.batch), null));
       case "personalForget":
         return this.#of(call.sub, (sub) => this.#env.personal.forget(sub, t("core-misc.personal.reason.forget")));
       case "personalRestart":

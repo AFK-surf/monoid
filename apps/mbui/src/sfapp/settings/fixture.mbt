@@ -1472,6 +1472,13 @@ pub fn fixture_page(mode : String) -> String {
       fx.vault_told = true
       fx_adb.val = "lock-member-code"
     }
+    // (this device dismissed the devices its stations keep by mistake, and the stations went by those: `replaced`, 撤销
+    // offered there too)
+    "settings-vault-own-replaced-undo" => {
+      fx.vault_own = "outside"
+      fx.vault_undo = true
+      fx_adb.val = "lock-replaced"
+    }
     "settings-vault-own-told-again" => {
       fx.vault_own = "off"
       fx.vault_off = true
@@ -1630,7 +1637,7 @@ pub fn fixture_page(mode : String) -> String {
     | "settings-new-connect-platform-group" | "settings-new-connect-group" => "connects"
     "settings-vault-off" | "settings-vault-elsewhere" | "settings-vault-no-key-code" | "settings-vault-words" | "settings-vault-recover" | "settings-vault-plain" | "settings-vault-waits"
     | "settings-vault-workspace-create" | "settings-vault-workspace" | "settings-vault-workspace-save-picked" | "settings-vault-workspace-members" | "settings-vault-workspace-requests" | "settings-vault-discover" | "settings-vault-discover-pending" | "settings-vault-devices-dialog"
-    | "settings-vault-own-off" | "settings-vault-own-off-dialog" | "settings-vault-own-tofu-setup" | "settings-vault-own-tofu-setup-dialog" | "settings-vault-own-tofu-confirm" | "settings-vault-own-tofu-confirm-multi" | "settings-vault-own-on" | "settings-vault-own-outside" | "settings-vault-own-finding" | "settings-vault-own-code" | "settings-vault-own-replaced" | "settings-vault-own-told" | "settings-vault-own-told-code" | "settings-vault-own-told-again"
+    | "settings-vault-own-off" | "settings-vault-own-off-dialog" | "settings-vault-own-tofu-setup" | "settings-vault-own-tofu-setup-dialog" | "settings-vault-own-tofu-confirm" | "settings-vault-own-tofu-confirm-multi" | "settings-vault-own-on" | "settings-vault-own-outside" | "settings-vault-own-finding" | "settings-vault-own-code" | "settings-vault-own-replaced" | "settings-vault-own-told" | "settings-vault-own-told-code" | "settings-vault-own-told-again" | "settings-vault-own-replaced-undo"
     | "settings-vault-confirm" | "settings-vault-syncing" | "settings-vault-waiting" | "settings-vault-waiting-was" | "settings-vault-replaced"
     | "settings-vault-replaced-was" => "vault"
     "settings-vault-items" | "settings-vault-add" | "settings-vault-editor" | "settings-vault-workspace-editor" => "vault-items"
@@ -5042,7 +5049,11 @@ pub fn fixture_topic(mode : String, name : String, params : Map[String, Json]) -
           } else {
             []
           }),
-          ..(if fx.vault_undo { [("elsewhereUndoText", str("你已将另一组设备标为不是你的。如果选错了，选「撤销」，它们会重新出现在这里"))] } else { [] }),
+          ..(if fx.vault_undo {
+            [("elsewhereUndoText", str("你已将另一组设备标为不是你的。如果选错了，选「撤销」，它们会重新出现在这里")), ("elsewhereUndoBatch", Json::number(1.0))]
+          } else {
+            []
+          }),
           ("canCreateWorkspace", Json::boolean(fx.vault_workspace == "create")),
           ("plainLeft", Json::number(fx.plain_left.to_double())),
           (
@@ -5596,9 +5607,11 @@ pub fn fixture_call(name : String, params : Json) -> Result[Json, Json]? {
       Some(Ok(Json::null()))
     }
     // (撤销: those devices told of again)
-    "adb.personalNotMineUndo" if fx.vault_undo => {
-      fx.vault_told = true
+    "adb.personalNotMineUndo" if fx.vault_undo && field(Some(params), "batch") == Some(Json::number(1.0)) => {
+      fx.vault_told = fx.vault_own != "outside"
       fx.vault_undo = false
+      // (the only press undone: none dismissed any more, 开启 not offered beside the notice)
+      fx.vault_told_setup = false
       fx_changed()
       Some(Ok(Json::null()))
     }

@@ -1429,7 +1429,9 @@ fn vault_first_keys(ws : String, v : Json?, include_discover? : Bool = false) ->
     // (no safe mode: first check whether another device pre-authorized this one via first-time TOFU, otherwise
     // show face-to-face personal-lock approval; in safe mode, 安全 is where a device is approved)
     Some(_) if !flag(v, "canSign") && !flag(v, "locked") && field(v, "tofuCandidate") is Some(_) => Some(with_pending(["tofu-confirm"]))
-    Some(_) if !flag(v, "canSign") && !flag(v, "locked") => Some(with_pending(["personal-lock"]))
+    // (the last 这不是我的 to be undone first: on this page too, where the stations went by what was dismissed)
+    Some(_) if !flag(v, "canSign") && !flag(v, "locked") =>
+      Some(with_pending(if text(v, "elsewhereUndoText") != "" { ["elsewhere-undo", "personal-lock"] } else { ["personal-lock"] }))
     Some(_) if !flag(v, "canSign") => Some(with_pending(["not-signer"]))
     // (not set up here — or only silently prepared a recovery-less BoxCert for a pending workspace join — while the
     // person has no vaults yet: keep showing 开启 so applying to join never flips the personal section into 暂无密钥 /
@@ -1544,7 +1546,11 @@ fn vault_elsewhere_undo_node(b : @view.View, core : Core, here : () -> Here, vie
       @sf.button_node(
         f,
         undo,
-        fn() { @settings.act(core, @signals.untracked(undo), "adb.personalNotMineUndo", obj([("sub", str(@signals.untracked(here).sub))])) },
+        fn() {
+          // (the press its card shows, never a later one)
+          let batch = field(@signals.untracked(view).value, "elsewhereUndoBatch").unwrap_or(Json::number(-1.0))
+          @settings.act(core, @signals.untracked(undo), "adb.personalNotMineUndo", obj([("sub", str(@signals.untracked(here).sub)), ("batch", batch)]))
+        },
         tone=Plain,
         busy=fn() { is_doing(core, ["adb.personalNotMineUndo"], []) },
         card_words=true,

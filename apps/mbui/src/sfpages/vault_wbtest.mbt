@@ -839,6 +839,34 @@ test "这不是我的 by mistake: 撤销 on its card brings the notice and its r
 }
 
 ///|
+/// Dismissed by mistake and the stations went by those devices (`replaced`): the page that says 是我做的，继续 offers
+/// 撤销 too, at Small and Large, and 撤销 there takes its card away; nothing the audit finds but the `apart` faults
+/// main has of edge_node.mbt:37. After 这不是我的 and 撤销 in settings-vault-own-told, none dismissed: no 开启 beside.
+test "撤销 on the page of trusted devices set up again, and none dismissed after undoing the only press" {
+  for size in [(1280.0, 800.0, 0), (390.0, 844.0, 2)] {
+    let (w, h, platform) = size
+    let t = setting_tester(Vault, w, platform~, mode="settings-vault-own-replaced-undo", h~)
+    t.run_for(@ui.move_most_ms)
+    let at = "{w}x{h}"
+    assert_true(t.find("是我做的，继续") is Some(_), msg=at)
+    assert_true(t.find("你已将另一组设备标为不是你的") is Some(_), msg=at)
+    let faults = t.audit().filter(fn(f) { !f.contains("edge_node.mbt:37") })
+    assert_true(faults.is_empty(), msg=at + ": " + faults.join(" | "))
+    t.click(Button, label="撤销")
+    t.run_for(@ui.move_most_ms)
+    assert_true(t.find("你已将另一组设备标为不是你的") is None, msg=at)
+  }
+  let t = setting_tester(Vault, 390.0, platform=2, mode="settings-vault-own-told")
+  t.run_for(@ui.move_most_ms)
+  t.click(Button, label="这不是我的")
+  t.run_for(@ui.move_most_ms)
+  t.click(Button, label="撤销")
+  t.run_for(@ui.move_most_ms)
+  assert_true(t.find(vault_told_words) is Some(_))
+  assert_true(t.find("开启密钥库") is None, msg="none dismissed: 开启 not beside the notice")
+}
+
+///|
 fn vault_open_ok(value : String) -> Result[Json, Json] {
   Ok(
     obj([
