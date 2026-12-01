@@ -19,7 +19,9 @@ pub let DEVICES_DEFAULT_ADB_TIMEOUT_MS : Int64 = 15000L
 pub let DEVICES_DEFAULT_ADB_MAX_BYTES : Int = 4194304
 pub let DEVICES_STOP_GRACE_MS : Int64 = 500L
 
-fn dev_bytes_to_str(b : Bytes) -> String { b.to_string() }
+fn dev_bytes_to_str(b : Bytes) -> String {
+  b.to_string()
+}
 
 fn dev_encode_env(pairs : Array[(String, String)]) -> Array[String] {
   let out : Array[String] = []

@@ -24,19 +24,20 @@ import "station_tools"
 import "station_whole"
 
 fn dm_bytes_to_hex(b : Bytes) -> String {
-  let hex = "0123456789abcdef".to_bytes()
-  let out = Bytes::new(b.length() * 2)
-  for i in 0..<b.length() {
-    let v = b[i].to_int() & 0xFF
-    out[i * 2] = hex[(v >> 4) & 0xF]
-    out[i * 2 + 1] = hex[v & 0xF]
-  }
-  out.to_string()
+  crypto::bytes_to_hex(b)
 }
 
-fn dm_json_str(j : base_codec::Json, key : String) -> String { station_common::json_str_field(j, key).unwrap_or("").trim() }
-fn dm_json_int(j : base_codec::Json, key : String) -> Option[Int] { station_common::json_int_field(j, key) }
-fn dm_json_i64(j : base_codec::Json, key : String) -> Option[Int64] { station_common::json_int64_field(j, key) }
+fn dm_json_str(j : base_codec::Json, key : String) -> String {
+  station_common::json_str_field(j, key).unwrap_or("").trim()
+}
+
+fn dm_json_int(j : base_codec::Json, key : String) -> Option[Int] {
+  station_common::json_int_field(j, key)
+}
+
+fn dm_json_i64(j : base_codec::Json, key : String) -> Option[Int64] {
+  station_common::json_int64_field(j, key)
+}
 /// Strictly parse a non-negative integer JSON number (rejects floats, scientific notation, negatives, and > 2^53-1).
 pub fn dm_json_nonneg_i64(j : base_codec::Json, key : String) -> Option[Int64] {
   match base_codec::json_get(j, key) {

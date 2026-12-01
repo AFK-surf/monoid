@@ -570,10 +570,12 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
   let mcp_pending = station_whole::McpPendingTable::new()
   let remote_outbox = station_whole::RemoteTaskOutbox::new(ctx.data, core.agents.jobs.fs)
   let mcp_defer_capture = station_whole::DeferredMcpCapture::new()
+  let local_previews = LocalPreviewState::new()
   let mcp_srv = station_http::HttpServer::with_defaults(ctx.mux_door)
   mcp_srv.set_conn_closed_hook(
     Some(fn(cid : Int) -> Unit {
       on_mcp_conn_closed(ctx, core.agents.jobs.fs, mcp_pending, cid)
+      local_preview_on_conn_closed(ctx, local_previews, cid)
       match self.state_opt {
         Some(st) => st.sessions_host.on_mcp_conn_closed(cid)
         None => ()
@@ -686,6 +688,7 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
     replica_before_store_ok: false,
     mcp_srv: mcp_srv,
     mcp_cb: mcp_cb,
+    local_previews: local_previews,
     mcp_pending: mcp_pending,
     remote_outbox: remote_outbox,
     serve: station_mesh::ServeEndpoint::new(),
