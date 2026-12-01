@@ -10,7 +10,6 @@
 //   protocol selection router, and HTTP control route validation.
 
 import "base_codec"
-import "station_ops"
 import "station_common"
 import "crypto"
 
@@ -168,7 +167,7 @@ pub let MDNS_SVC_ADB_CONNECT : String = "_adb-tls-connect._tcp.local"
 pub let MDNS_SVC_ADB_PAIR : String = "_adb-tls-pairing._tcp.local"
 
 fn encode_dns_name(name : String) -> Bytes {
-  let parts = station_ops::split_by_byte(name, 0x2E)
+  let parts = station_common::split_by_byte(name, 0x2E)
   let chunks : Array[Bytes] = []
   let mut i = 0
   while i < parts.length() {

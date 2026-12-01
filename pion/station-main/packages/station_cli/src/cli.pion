@@ -193,10 +193,6 @@ pub fn cli_ascii_lower(s : String) -> String {
   jscase::lower(s)
 }
 
-pub fn cli_trim(s : String) -> String {
-  station_common::trim_ascii(s)
-}
-
 pub fn cli_strip_trailing_slashes(s : String) -> String {
   let mut end = s.length()
   while end > 0 && (s.code_unit_at(end - 1) & 0xFF) == 47 {

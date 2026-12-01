@@ -89,7 +89,7 @@ pub fn loopback_moved(
 ) -> String {
   let w = strip_trailing_slashes(place.origin) + "/w/" + place.workspace
   let s = place.station
-  let raw_parts = split_by_byte(path, 47)
+  let raw_parts = station_common::split_by_byte(path, 47)
   let parts : Array[String] = []
   for i in 0..<raw_parts.length() {
     if raw_parts[i] != "" {

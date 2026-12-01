@@ -58,7 +58,7 @@ fn parse_int_strict(s : String) -> Option[Int] {
 pub fn parse_launcher_args(args : Array[String]) -> LauncherArgs {
   let fds = match flag(args, "--launcher-fds") {
     Some(raw) => {
-      let parts = split_by_byte(raw, 44) // ','
+      let parts = station_common::split_by_byte(raw, 44) // ','
       if parts.length() >= 3 {
         match (parse_int_strict(parts[0]), parse_int_strict(parts[1]), parse_int_strict(parts[2])) {
           (Some(a), Some(b), Some(c)) => Some(LauncherFds::{ mcp: a, loopback: b, control: c })
@@ -73,7 +73,7 @@ pub fn parse_launcher_args(args : Array[String]) -> LauncherArgs {
   let pipe = flag(args, "--launcher-pipe")
   let ports = match flag(args, "--launcher-ports") {
     Some(raw) => {
-      let parts = split_by_byte(raw, 44)
+      let parts = station_common::split_by_byte(raw, 44)
       if parts.length() == 2 {
         match (parse_int_strict(parts[0]), parse_int_strict(parts[1])) {
           (Some(m), Some(a)) => if m > 0 && a > 0 { Some(LauncherPorts::{ mcp: m, admin: a }) } else { None }

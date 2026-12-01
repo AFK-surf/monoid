@@ -3,23 +3,6 @@
 import "base_codec"
 import "station_common"
 
-fn strict_json_int64_field(obj : base_codec::Json, key : String) -> Option[Int64] {
-  match base_codec::json_get(obj, key) {
-    Some(base_codec::Json::Num(d, _)) => {
-      if !d.is_finite() {
-        return None
-      }
-      let n = d.to_int64()
-      if n.to_double() == d {
-        Some(n)
-      } else {
-        None
-      }
-    }
-    _ => None
-  }
-}
-
 // ============================================================================
 // Per-chat CDP Gate (`station/src/browser/gate.ts`)
 // ============================================================================
@@ -422,7 +405,7 @@ fn Gate::handle_browser_method(
       GatePassed::{ up: [], down: [base_codec::json_stringify(base_codec::json_obj(fields))] }
     }
     BrowserMethodPolicy::Window => {
-      match strict_json_int64_field(params, "windowId") {
+      match station_common::json_strict_int64_field(params, "windowId") {
         Some(wid) => {
           if !self.windows.contains(wid) {
             return GatePassed::{
@@ -930,7 +913,7 @@ fn Gate::handle_asked_answer(self : Gate, kind : AskedKind, m : base_codec::Json
     AskedKind::WindowForTarget => {
       match result {
         Some(res) => {
-          match strict_json_int64_field(res, "windowId") {
+          match station_common::json_strict_int64_field(res, "windowId") {
             Some(wid) => self.windows.set(wid, true)
             None => ()
           }

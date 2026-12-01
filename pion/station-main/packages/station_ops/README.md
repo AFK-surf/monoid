@@ -13,5 +13,3 @@ This package is designed to have zero `station_http` / Effect-runtime dependenci
 - **`ConfigFile` (`config.pion`)**:
   - Implements synchronous `update()` + non-recursive `station_sys::fs_watch_open` hot reload (`watch`, `unwatch`, `on_fs_event`) with self-write tracking (`last_written_text`) and post-write stamp invalidation (preventing concurrent external edits from being skipped).
   - Async serialized off-thread `updateSoon` / `written` queuing is left to the station's async Effect/event-loop composition layer.
-- **`restart` (`restart.pion`)**:
-  - Implements handover/restart decision logic (`RestartMode`, `pick_restart_mode`) without invoking `station_http` or process exit directly; the main station composition root dispatches the chosen action (`LauncherChannel`, `station_sys::proc_kill`, or platform restarter).

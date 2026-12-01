@@ -512,3 +512,69 @@ test "psl: R2 WHATWG ends-in-a-number invalid IPv4 hosts fail-closed and xn--zz.
   assert_eq_str(normalize_host("xn--zz.com"), "xn--zz.com")
   assert_eq_opt_str(registrable_domain("xn--zz.com"), Some("xn--zz.com"))
 }
+
+test "proxy: session_path roundtrip, HTTP validation, and pending upgrade lifecycle" {
+  let p = session_path("chat:c-1234")
+  assert_eq_opt_str(session_of_path(p), Some("chat:c-1234"))
+  assert_eq_opt_str(session_of_path(p + "/?foo=1"), Some("chat:c-1234"))
+  assert_eq_opt_str(session_of_path("/browser/"), None)
+  assert_eq_opt_str(session_of_path("/other/abc"), None)
+  assert_eq_opt_str(session_of_path("/browser/bad!token"), None)
+
+  let proxy = BrowserProxy::new(
+    fn(s : String) -> Bool { s == "chat:c-1234" },
+    fn(s : String) -> Result[OpenedBrowser, String] {
+      if s == "chat:c-1234" {
+        Ok(
+          OpenedBrowser::{
+            ws_url: "ws://127.0.0.1:9222/devtools/browser/abc",
+            gate: Gate::new("ctx-chat", test_gate_hooks()),
+          },
+        )
+      } else {
+        Err("boom")
+      }
+    },
+  )
+
+  // Non-WS HTTP request -> 400
+  let non_ws = make_http_req(1, "GET", p, [])
+  match proxy.route_request(non_ws) {
+    ProxyRouteDecision::Reject(resp) => assert_eq_int(resp.status, 400)
+    ProxyRouteDecision::Upgrade(_, _) => panic("expected 400")
+  }
+
+  let ws_headers : Array[http1::Header] = [
+    http1::Header::new("Upgrade", "websocket"),
+    http1::Header::new("Connection", "Upgrade"),
+    http1::Header::new("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ=="),
+    http1::Header::new("Sec-WebSocket-Version", "13"),
+  ]
+
+  // Bad path -> 404
+  match proxy.route_request(make_http_req(2, "GET", "/browser/!!!", ws_headers)) {
+    ProxyRouteDecision::Reject(resp) => assert_eq_int(resp.status, 404)
+    ProxyRouteDecision::Upgrade(_, _) => panic("expected 404")
+  }
+
+  // Unknown session -> 404
+  match proxy.route_request(make_http_req(3, "GET", session_path("chat:gone"), ws_headers)) {
+    ProxyRouteDecision::Reject(resp) => assert_eq_int(resp.status, 404)
+    ProxyRouteDecision::Upgrade(_, _) => panic("expected 404")
+  }
+
+  // Valid WS upgrade -> HandlerAction::UpgradeWs + pending_count + cancel_pending
+  match proxy.handle_http(make_http_req(10, "GET", p, ws_headers)) {
+    station_http::HandlerAction::UpgradeWs(_) => ()
+    _ => panic("expected UpgradeWs")
+  }
+  assert_eq_int(proxy.pending_count(), 1)
+  proxy.cancel_pending(10)
+  assert_eq_int(proxy.pending_count(), 0)
+
+  // Gate forwarding check on opened gate
+  let gate = Gate::new("ctx-chat", test_gate_hooks())
+  let passed = gate.from_client("{\"id\":1,\"method\":\"Target.getBrowserContexts\",\"params\":{}}")
+  assert_eq_int(passed.down.length(), 1)
+  assert_true(str_contains(passed.down[0], "\"defaultBrowserContextId\":\"ctx-chat\""))
+}

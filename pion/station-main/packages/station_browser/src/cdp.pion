@@ -70,7 +70,7 @@ pub fn decode_cdp_message(raw : String) -> CdpMessage {
     base_codec::JsonParseResult::Ok(j) => j
     base_codec::JsonParseResult::Err(_) => return CdpMessage::Invalid
   }
-  match strict_json_int64_field(m, "id") {
+  match station_common::json_strict_int64_field(m, "id") {
     Some(id) => {
       match base_codec::json_get(m, "error") {
         Some(err_obj) => {

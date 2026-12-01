@@ -4,7 +4,6 @@
 // Enter-to-open lines, completion phrases, and splits POSIX shell command words.
 
 import "url"
-import "station_ops"
 import "station_common"
 
 pub struct Loopback {
@@ -996,7 +995,7 @@ pub fn device_code_in(said : String, opened : Array[String]) -> Option[String] {
     }
     if w_end > w_start {
       let word = station_common::slice_bytes_str(tb, w_start, w_end)
-      let parts = station_ops::split_by_byte(word, 0x2D)
+      let parts = station_common::split_by_byte(word, 0x2D)
       let mut p = 0
       while p + 1 < parts.length() {
         if is_upper_digits(parts[p], 4, 4) && is_upper_digits(parts[p + 1], 4, 6) {
