@@ -20,7 +20,7 @@ import { type ProviderSpec, signedHeaders } from "./provider.ts";
 import { wall } from "../ops/fibers.ts";
 import { type Ways, waysOf } from "../mesh/ways.ts";
 import { globalRelaysOf } from "../mesh/global-relays.ts";
-import { type PersonSyncOptions, applyPersonLockFrame, personLockAsksAll, personLockAsksMissingBound, sendPersonLockAsks } from "./person-sync.ts";
+import { type PersonSyncOptions, applyPersonLockFrame, personLockAsksAll, sendPersonLockAsks } from "./person-sync.ts";
 
 /// The cloud expects a "ping" this often and drops a station silent for three of them.
 const PING_MS = 30_000;
@@ -231,17 +231,11 @@ const connect = (s: CloudState, key: StationKey, plane: ProviderSpec, said: ((ev
       const { tell, askPending } = planeTeller(s, send, open);
       // The workspaces' ways, to still.fail's cloud alone (Comma's plane keeps none: provider.ts).
       const tellWays = plane.provider === "stillfail" ? waysTeller(s, waysOf(s), send, open) : () => {};
-      const askedBound = new Set<string>();
       const personOpts: PersonSyncOptions = {
-        askedBound,
         onPersistError: () => {
           // Close the presence socket so the outer exponential-backoff loop reconnects and re-fetches from the durable cursor.
           if (socket.readyState === WebSocket.OPEN) socket.close(1011, "person-chains-persist-failed");
         },
-      };
-      const askMissingBound = () => {
-        if (plane.provider !== "stillfail" || !open()) return;
-        sendPersonLockAsks(personLockAsksMissingBound(s, askedBound), send);
       };
       tell();
       unlisten = s.listen(() => {
@@ -254,7 +248,6 @@ const connect = (s: CloudState, key: StationKey, plane: ProviderSpec, said: ((ev
         replaySkippedRigFrame(s, (frame) => open() && send(frame));
         tell();
         tellWays();
-        askMissingBound();
       });
       if (plane.provider === "stillfail") unlistenWays = waysOf(s).listen(tellWays);
       let failed: Error | null = null;
@@ -275,8 +268,7 @@ const connect = (s: CloudState, key: StationKey, plane: ProviderSpec, said: ((ev
         log.info("presence", `online at ${plane.name}`);
         tellWays();
         if (plane.provider === "stillfail") {
-          askedBound.clear();
-          sendPersonLockAsks(personLockAsksAll(s, askedBound), (frame) => open() && send(frame));
+          sendPersonLockAsks(personLockAsksAll(s), (frame) => open() && send(frame));
         }
         // The cloud's answering is in the machine's time.
         ping = every(PING_MS, () => { // timer: a heartbeat that keeps the connection
@@ -670,7 +662,7 @@ function applyFrame(s: CloudState, body: any, send: (frame: unknown) => unknown,
       of.revocations.push({ kind: body.kind, id: body.id, at: body.at });
     });
   } else if (body?.type === "lock" && Array.isArray(body.entries)) {
-    takeFromPlane(s, body.entries, typeof body.workspace === "string" && body.workspace !== s.state?.workspace ? body.workspace : null, send, personOpts?.askedBound);
+    takeFromPlane(s, body.entries, typeof body.workspace === "string" && body.workspace !== s.state?.workspace ? body.workspace : null, send);
   } else if (body?.type === "person_lock" && s.provider() === "stillfail") {
     void applyPersonLockFrame(s, body, send, personOpts);
   }
@@ -777,7 +769,7 @@ function planeParted(s: CloudState, ws: string | null, send: (frame: unknown) =>
 
 /// Entries the control plane brought, of `ws`'s lock (the home workspace's when null): more of the pinned lock, or the
 /// lock `enroll --lock` (or joining) named (pinned only when its chain holds that entry).
-function takeFromPlane(s: CloudState, raw: unknown[], ws: string | null = null, send: (frame: unknown) => unknown = () => {}, askedBound?: Set<string>) {
+function takeFromPlane(s: CloudState, raw: unknown[], ws: string | null = null, send: (frame: unknown) => unknown = () => {}) {
   const entries = raw.map(asEntry);
   if (entries.some((e) => e === null)) return log.warn("lock", "the control plane sent a malformed lock entry");
   try {
@@ -795,10 +787,7 @@ function takeFromPlane(s: CloudState, raw: unknown[], ws: string | null = null, 
         } catch {
           named = false;
         }
-        if (named) {
-          s.takeLock(entries as Entry[], ws);
-          if (s.provider() === "stillfail") sendPersonLockAsks(personLockAsksMissingBound(s, askedBound), send);
-        }
+        if (named) s.takeLock(entries as Entry[], ws);
         // (moved, its stations a statement adds are said in its people's logs, which the chain never names: offered,
         // pinned once the state its logs and bodies make names this station, fetched of a station of it, mesh/moved-pin.ts;
         // 2026-11-14, the locks' end to end, round 17: 「保护」 after a move left the station unprotected for good)
@@ -808,7 +797,6 @@ function takeFromPlane(s: CloudState, raw: unknown[], ws: string | null = null, 
       if (pending === null) return;
       if (!entries.some((e) => entryHash(e!) === pending)) return log.warn("lock", "the control plane's lock is not the one this station was enrolled with", ws === null ? {} : { workspace: ws });
       s.takeLock(entries as Entry[], ws);
-      if (s.provider() === "stillfail") sendPersonLockAsks(personLockAsksMissingBound(s, askedBound), send);
       // Off the thread: pinned now, what joining named to pin is read no more (only while nothing is pinned: syncLock,
       // takeFromPlane, Cloud.leftOut), so its going a moment later changes nothing.
       if (ws !== null) s.pendingTaken(ws);
@@ -816,7 +804,6 @@ function takeFromPlane(s: CloudState, raw: unknown[], ws: string | null = null, 
     } else {
       try {
         s.takeLock(entries as Entry[], ws);
-        if (s.provider() === "stillfail") sendPersonLockAsks(personLockAsksMissingBound(s, askedBound), send);
       } finally {
         // What it brought did not bring its head here: its chain parted below the one gone by here.
         const hash = s.planeLockHashes?.get(ws ?? "");

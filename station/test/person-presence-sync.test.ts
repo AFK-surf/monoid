@@ -17,9 +17,10 @@ import { type Entry, bodyHash, entryHash, personFold, signedBytes, wsTag } from 
 import { enroll } from "../src/cli.ts";
 import { loadKey } from "../src/cloud/key.ts";
 import { makeControlPlane } from "../src/cloud/plane.ts";
-import { applyPersonLockFrame, personLockAsksAll, personLockAsksMissingBound } from "../src/cloud/person-sync.ts";
+import { applyPersonLockFrame, personLockAsksAll } from "../src/cloud/person-sync.ts";
 import { applyState, presence } from "../src/cloud/presence.ts";
 import { Cloud, deviceKeysOf, personChainsOf, seenDevicesOf } from "../src/cloud/state.ts";
+import { personalVaultLock } from "../src/cloud/vault-lock.ts";
 import { tellLocks } from "../src/mesh/lock-events.ts";
 import { writePrivateSoon } from "../src/ops/files.ts";
 import { FakeControlPlane } from "./fake-control-plane.ts";
@@ -298,16 +299,24 @@ test("leaving workspace A while staying in unlocked workspace B still refreshes 
   assert.deepEqual(personFold(chains.kept(g0.genesis)!, "alice").devices.map((d) => d.label), ["first"], "missed revocation applied in wsB");
 });
 
-test("single reconnect on moved workspace reconciles transitive missing bound member log and deduplicates repeated lock frames", async (t) => {
+test("moved workspace roster naming another member's unseen root NEVER imports it via cloud presence (workspace B TOFU & vault stay intact across restart)", async (t) => {
   const s = await makeStation(t, "stillfail");
-  const ws = s.state.home()!;
+  const wsB = s.state.home()!; // Unlocked workspace B where bob holds TOFU preregistrations
+  const wsA = "ws-moved-a";    // Joined moved workspace A where alice signs a member statement naming bob's root
+  s.state.update((st) => {
+    st.joined = [...(st.joined ?? []), {
+      workspace: wsA, workspace_name: "WS-A", name: "st",
+      peers: [], revocations: [], locked: true,
+    }];
+  });
   const alice = personal("alice", 1700000000);
   const bob = personal("bob", 1700000010);
   const owner = { key: ed(), base: ed() };
+  const chains = personChainsOf(s.state);
 
-  // Build moved workspace chain rooted at alice's log, PLUS a statement body binding bob -> bob.genesis.
+  // Alice's moved workspace A names bob -> bob.genesis in a statement signed solely by alice.
   const ws0 = signed({
-    v: 1, ws, seq: 0, prev: null, at: 1700000000, kind: "genesis",
+    v: 1, ws: wsA, seq: 0, prev: null, at: 1700000000, kind: "genesis",
     body: {
       owner: "alice", origins: ["https://app.still.fail"], rp_id: "app.still.fail", cloud_keys: { keys: [] },
       members: [{ sub: "alice", email: "alice@example.test", role: "owner" }],
@@ -318,80 +327,106 @@ test("single reconnect on moved workspace reconciles transitive missing bound me
     },
   }, owner.key);
   const ws1 = signed({
-    v: 1, ws, seq: 1, prev: entryHash(ws0), at: 1700000005, kind: "moved",
+    v: 1, ws: wsA, seq: 1, prev: entryHash(ws0), at: 1700000005, kind: "moved",
     body: { root: alice.genesis },
   }, owner.key);
-  const tag = wsTag(ws, alice.genesis);
-  const bindBody = { ws, kind: "member", sub: "bob", email: "bob@example.test", role: "member", lock: bob.genesis, prev: null, salt: "11".repeat(16) };
-  const bindCommit = alice.add("ws", { t: tag, h: bodyHash(bindBody) }, alice.first.key, 1700000020);
+  const tag = wsTag(wsA, alice.genesis);
+  const bindBody = { ws: wsA, kind: "member", sub: "bob", email: "bob@example.test", role: "member", lock: bob.genesis, prev: null, salt: "11".repeat(16) };
+  alice.add("ws", { t: tag, h: bodyHash(bindBody) }, alice.first.key, 1700000020);
+  chains.take(alice.genesis, "alice", alice.chain, wsA);
+  await chains.written();
+  s.state.takeLock([ws0, ws1], wsA);
+  s.state.takeBodies(wsA, [bindBody]);
+  assert.equal(s.state.locked(wsA)?.state?.persons.get("bob"), bob.genesis, "wsA effective roster names bob's root");
 
-  s.state.takeLock([ws0, ws1], null);
-  // Pre-seed the statement body once alice's log arrives, or supply alice's log first -> body -> transitive ask!
-  const askedBound = new Set<string>();
-  // 1. Initial reconnect scan sees ONLY alice's missing root (state4Moved has empty roster without root log!).
-  const openAsks = personLockAsksAll(s.state, askedBound);
-  assert.deepEqual(openAsks, [{ sub: "alice", root: alice.genesis, after: -1 }]);
+  // Workspace B is unlocked, knows bob, and holds bob's TOFU pre-registered device key.
+  seenDevicesOf(s.state).remember(wsB, "bob", "bob@example.test", "member");
+  const dk = deviceKeysOf(s.state);
+  const tofuBase = ed();
+  const tofuWork = ed();
+  await dk.put({
+    v: 1, ws: wsB, sub: "bob", base: tofuBase.hex, key: ed().id, sign_key: tofuWork.id, box: `x25519:${"22".repeat(32)}`, label: "Bob-B",
+    at: 1700000050, key_sig: "00".repeat(64), sign_sig: "00".repeat(64), base_sig: "00".repeat(64),
+    box_cert: { v: 1, ws: wsB, device: tofuBase.hex, box: `x25519:${"22".repeat(32)}`, at: 1700000050, sig: { key: tofuWork.id, alg: "Ed25519", sig: "00".repeat(64) } },
+  }, 1700000050);
+  await dk.written();
 
-  // Repeated missing-bound scan does NOT duplicate alice's ask.
-  assert.deepEqual(personLockAsksMissingBound(s.state, askedBound), [], "deduplicated per connection");
+  // Reconnect asks ONLY for already-kept alice (never unseen bob), and an unsolicited presence reply for bob is REFUSED.
+  assert.deepEqual(personLockAsksAll(s.state), [{ sub: "alice", root: alice.genesis, genesis: alice.genesis, after: 1 }]);
+  const okBob = await applyPersonLockFrame(s.state, {
+    type: "person_lock", sub: "bob", head: { seq: 0, hash: bob.genesis, genesis: bob.genesis }, entries: bob.chain,
+  }, () => {});
+  assert.equal(okBob, false, "unseen bob root from wsA roster MUST NOT be imported over presence");
+  assert.equal(chains.kept(bob.genesis), null);
+  assert.equal(s.state.vaultLock(wsB)?.persons.has("bob"), false, "wsB vaultLock untouched");
+  assert.equal(dk.of(wsB, "bob", 1700000060).length, 1, "wsB TOFU preregistration intact");
 
-  // 2. Cloud replies with alice's root log; station stores it. Now alice's ws commit lets station accept bindBody!
-  const outAfterAlice: unknown[] = [];
-  const okAlice = await applyPersonLockFrame(s.state, {
-    type: "person_lock", sub: "alice", head: { seq: 1, hash: entryHash(bindCommit), genesis: alice.genesis }, entries: alice.chain,
-  }, (f) => outAfterAlice.push(f), { askedBound });
-  assert.equal(okAlice, true);
-  // Delivering bindBody reveals bob -> bob.genesis in effective state!
-  const bRes = s.state.takeBodies(null, [bindBody]);
-  assert.equal(bRes.taken, 1);
-  // Missing-bound reconciliation now discovers bob.genesis immediately with no second wakeup!
-  const afterBodyAsks = personLockAsksMissingBound(s.state, askedBound);
-  assert.deepEqual(afterBodyAsks, [{ sub: "bob", root: bob.genesis, after: -1 }], "transitive bound member discovered on same reconnect");
-  assert.deepEqual(personLockAsksMissingBound(s.state, askedBound), [], "bob ask deduplicated on repeated scan");
+  const reloaded = new Cloud(s.data);
+  try {
+    seenDevicesOf(reloaded).remember(wsB, "bob", "bob@example.test", "member");
+    assert.equal(personChainsOf(reloaded).kept(bob.genesis), null);
+    assert.equal(reloaded.vaultLock(wsB)?.persons.has("bob"), false);
+    assert.equal(deviceKeysOf(reloaded).of(wsB, "bob", 1700000060).length, 1, "wsB TOFU preregistration survives restart");
+  } finally {
+    reloaded.close();
+  }
+});
 
-  // 3. Also test the direct case where bob was already carried in the moved chain before alice's root arrived (pure 1-reconnect flow!).
-  const s2 = await makeStation(t, "stillfail");
-  const ws2 = s2.state.home()!;
-  const bobDev2 = { key: ed(), base: ed() };
-  const ws2_0 = signed({
-    v: 1, ws: ws2, seq: 0, prev: null, at: 1700000000, kind: "genesis",
-    body: {
-      owner: "alice", origins: ["https://app.still.fail"], rp_id: "app.still.fail", cloud_keys: { keys: [] },
-      members: [
-        { sub: "alice", email: "alice@example.test", role: "owner" },
-        { sub: "bob", email: "bob@example.test", role: "member" },
-      ],
-      devices: [
-        { id: owner.base.hex, sub: "alice", kind: "app", label: "owner", sign_key: owner.key.id },
-        { id: bobDev2.base.hex, sub: "bob", kind: "app", label: "bob-dev", sign_key: bobDev2.key.id },
-      ],
-      passkeys: [],
-      stations: [{ key: s2.state.state!.station, name: "st" }],
-      gateways: [],
-    },
-  }, owner.key);
-  const ws2_bindBob = signed({
-    v: 1, ws: ws2, seq: 1, prev: entryHash(ws2_0), at: 1700000003, kind: "person",
-    body: { sub: "bob", person: bob.genesis },
-  }, bobDev2.key);
-  const alice2 = personal("alice", 1700000000);
-  const ws2_1_real = signed({
-    v: 1, ws: ws2, seq: 2, prev: entryHash(ws2_bindBob), at: 1700000005, kind: "moved",
-    body: { root: alice2.genesis },
-  }, owner.key);
-  s2.state.takeLock([ws2_0, ws2_bindBob, ws2_1_real], null);
-  const ab2 = new Set<string>();
-  const open2 = personLockAsksAll(s2.state, ab2);
-  assert.deepEqual(open2, [{ sub: "alice", root: alice2.genesis, after: -1 }], "before root arrives, only root is visible");
-  const out2: unknown[] = [];
-  await applyPersonLockFrame(s2.state, {
-    type: "person_lock", sub: "alice", head: { seq: 0, hash: alice2.genesis, genesis: alice2.genesis }, entries: alice2.chain,
-  }, (f) => out2.push(f), { askedBound: ab2 });
-  assert.deepEqual(
-    flattenPersonGets(out2),
-    [{ sub: "bob", root: bob.genesis, after: -1 }],
-    "root reply immediately emits ask for transitive carried member bob with zero extra wakeup",
-  );
+test("two roots sharing a vault signing key keep highest-ranked root selected across revocation reinsertion and reopen", async (t) => {
+  const s = await makeStation(t, "stillfail");
+  const ws = s.state.home()!;
+  const chains = personChainsOf(s.state);
+  seenDevicesOf(s.state).remember(ws, "alice", "alice@example.test", "owner");
+
+  // Shared device key signs alice's vault; G0 (older) and G1 (newer) BOTH contain sharedDev and revDev.
+  const sharedDev = { key: ed(), base: ed() };
+  const revDev = { key: ed(), base: ed() };
+  const mkSharedRoot = (at: number) => {
+    const chain: Entry[] = [];
+    const add = (kind: string, body: unknown, ts: number) => {
+      const last = chain.at(-1);
+      const e = signed({ v: 1, ws: "person:alice", seq: chain.length, prev: last ? entryHash(last) : null, at: ts, kind, body }, sharedDev.key);
+      chain.push(e);
+      return e;
+    };
+    const e0 = add("genesis", { sub: "alice", device: { key: sharedDev.key.id, id: sharedDev.base.hex, label: "shared", sign_key: sharedDev.key.id } }, at);
+    add("device", { key: revDev.key.id, id: revDev.base.hex, label: "to-revoke", sign_key: revDev.key.id }, at + 10);
+    return { genesis: entryHash(e0), chain, add };
+  };
+  const g0 = mkSharedRoot(1700000100);
+  const g1 = mkSharedRoot(1700000500);
+  // Store G1 first, G0 second.
+  chains.take(g1.genesis, "alice", g1.chain, ws);
+  chains.take(g0.genesis, "alice", g0.chain, ws);
+  await chains.written();
+
+  const held = {
+    version: () => 1,
+    vaults: () => [{ id: "v1", name: "Personal", owner: "alice", members: [], deleted: false, sig: { key: sharedDev.key.id, alg: "Ed25519", sig: "00".repeat(64) } } as any],
+    boxes: () => [],
+    certOk: () => false,
+  };
+  const sources = { chains, members: seenDevicesOf(s.state) };
+  assert.equal(personalVaultLock({}, ws, sources, held).persons.get("alice"), g1.genesis, "G1 initially selected among shared-signer roots");
+
+  // Revoke revDev on G1 via presence: this deletes and reinserts G1 AFTER G0 in the Map!
+  const rev = g1.add("device.remove", { key: revDev.key.id }, 1700000900);
+  assert.equal(await applyPersonLockFrame(s.state, {
+    type: "person_lock", sub: "alice", head: { seq: 2, hash: entryHash(rev), genesis: g1.genesis }, entries: [rev],
+  }, () => {}), true);
+  const after = personalVaultLock({}, ws, sources, held);
+  assert.equal(after.persons.get("alice"), g1.genesis, "G1 MUST stay selected (never flip back to G0 which still authorizes revDev)");
+  assert.equal(after.devices.has(revDev.base.hex), false, "revoked device stays absent from vault lock");
+
+  const reloaded = new Cloud(s.data);
+  try {
+    seenDevicesOf(reloaded).remember(ws, "alice", "alice@example.test", "owner");
+    const relLock = personalVaultLock({}, ws, { chains: personChainsOf(reloaded), members: seenDevicesOf(reloaded) }, held);
+    assert.equal(relLock.persons.get("alice"), g1.genesis, "G1 stays selected after reopen");
+    assert.equal(relLock.devices.has(revDev.base.hex), false, "revoked device stays absent after reopen");
+  } finally {
+    reloaded.close();
+  }
 });
 
 test("Node presence sync shares single commit queue (N+1 never overwrites newer acknowledged take N+2) and triggers reconnect recovery on disk failure", async (t) => {

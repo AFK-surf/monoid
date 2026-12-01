@@ -225,6 +225,14 @@ fn log_has_device(f : FoldedPerson, dev_id : String) -> Bool {
   false
 }
 
+fn folded_person_better(a : FoldedPerson, b : FoldedPerson) -> Bool {
+  a.non_removal_at > b.non_removal_at ||
+  (
+    a.non_removal_at == b.non_removal_at &&
+    (a.genesis_at > b.genesis_at || (a.genesis_at == b.genesis_at && a.genesis > b.genesis))
+  )
+}
+
 fn choose_person_log(
   ws : String,
   sub : String,
@@ -236,22 +244,39 @@ fn choose_person_log(
   if logs.length() == 1 {
     return logs[0]
   }
-  // 1. Prefer a log that signed an active own vault of `sub`.
+  // Order candidate logs deterministically by `(non_removal_at, genesis_at, genesis)` descending BEFORE matching
+  // vault signatures, box certificates, or fallback so archived revocations and chain reinsertion never flip choice.
+  let ordered : Array[FoldedPerson] = []
+  for i in 0..<logs.length() {
+    ordered.push(logs[i])
+  }
+  let mut oi = 1
+  while oi < ordered.length() {
+    let cur = ordered[oi]
+    let mut oj = oi - 1
+    while oj >= 0 && folded_person_better(cur, ordered[oj]) {
+      ordered[oj + 1] = ordered[oj]
+      oj = oj - 1
+    }
+    ordered[oj + 1] = cur
+    oi = oi + 1
+  }
+  // 1. Prefer the highest-ranked log that signed an active own vault of `sub`.
   let mut vi = 0
   while vi < vaults.length() {
     let v = vaults[vi]
     if v.owner == sub && !v.deleted && v.sig_key != "" {
       let mut li = 0
-      while li < logs.length() {
-        if log_has_key(logs[li], v.sig_key) {
-          return logs[li]
+      while li < ordered.length() {
+        if log_has_key(ordered[li], v.sig_key) {
+          return ordered[li]
         }
         li = li + 1
       }
     }
     vi = vi + 1
   }
-  // 2. Else prefer the log verified by the newest box certificate (`at` descending).
+  // 2. Else prefer the highest-ranked log verified by the newest box certificate (`at` descending).
   let sorted_boxes : Array[BoxCertSummary] = []
   let mut bi = 0
   while bi < boxes.length() {
@@ -274,29 +299,16 @@ fn choose_person_log(
   while ci < sorted_boxes.length() {
     let cert = sorted_boxes[ci]
     let mut li = 0
-    while li < logs.length() {
-      if log_has_device(logs[li], cert.device) && cert_ok(lock_of_one(ws, sub, logs[li]), cert) {
-        return logs[li]
+    while li < ordered.length() {
+      if log_has_device(ordered[li], cert.device) && cert_ok(lock_of_one(ws, sub, ordered[li]), cert) {
+        return ordered[li]
       }
       li = li + 1
     }
     ci = ci + 1
   }
-  // 3. Else pick the most recently actively updated root (`non_removal_at`, then `genesis_at`, then `genesis` hash
-  // ascending, take last) so later archived `device.remove` revocations never reselect a retired root and ties stay
-  // deterministic regardless of chain reinsertion/update order.
-  let mut best = logs[0]
-  let mut k = 1
-  while k < logs.length() {
-    let cur = logs[k]
-    let better = cur.non_removal_at > best.non_removal_at ||
-    (cur.non_removal_at == best.non_removal_at && (cur.genesis_at > best.genesis_at || (cur.genesis_at == best.genesis_at && cur.genesis > best.genesis)))
-    if better {
-      best = cur
-    }
-    k = k + 1
-  }
-  best
+  // 3. Else pick the highest-ranked log overall.
+  ordered[0]
 }
 
 fn select_person_logs(

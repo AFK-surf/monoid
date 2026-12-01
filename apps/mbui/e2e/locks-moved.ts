@@ -494,9 +494,30 @@ try {
     if (r instanceof Error) throw r;
     await atBoth("Y renewed", (s) => Number(s.match(new RegExp(`^DEVICE ${yId.slice(0, 12)} \\S+ web own=\\S+ exp=(\\S+)`, "m"))?.[1] ?? NaN) > was);
   });
-  await check("Y taken off by Q on 设置 › 安全: listed by neither station, refused by both", async () => {
+  await check("Y taken off by Q on 设置 › 安全 while the second station is down: second catches up on reconnect (persisted head) and both refuse Y", async () => {
+    const sixthChainsPath = join(sixthData, "mesh", "person-chains.json");
+    const headLenOf = (sub: string) => {
+      try {
+        const doc = JSON.parse(readFileSync(sixthChainsPath, "utf8"));
+        const chains = doc?.chains ?? doc ?? {};
+        for (const ch of Object.values(chains) as any[]) {
+          if (Array.isArray(ch) && ch[0]?.ws === `person:${sub}`) return ch.length;
+        }
+      } catch {}
+      return 0;
+    };
+    const beforeLen = headLenOf(qDev.sub);
+    stationDo("second-stop");
     await qDev.call("lock.removeDevice", { workspace: three, device: yId });
-    await atBoth("Y off", (s) => !s.includes(`DEVICE ${yId.slice(0, 12)} `));
+    await whenChanged([fifthData], () => !threeSays("fifth").includes(`DEVICE ${yId.slice(0, 12)} `), 60_000, () => threeSays("fifth"));
+    stationDo("second-again");
+    // Assert the restarted station's persisted person-chains.json advances with the removal before checking client state.
+    await whenChanged(
+      [sixthData],
+      () => headLenOf(qDev.sub) > beforeLen && !threeSays("sixth").includes(`DEVICE ${yId.slice(0, 12)} `),
+      60_000,
+      () => `sixth person-chains len=${headLenOf(qDev.sub)} (was ${beforeLen}); ${threeSays("sixth")}`,
+    );
     for (const id of both()) log(`  Y sees ${id === fifthId ? "the first" : "the second"}: ${short(await inThree(yDev, id, (s) => s.state !== "online" && s.state !== "connecting"))}`);
   });
   // (the vault keyed anew without P as part of its removal, the box key read then if it must be, as before a move:

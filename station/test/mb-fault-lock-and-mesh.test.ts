@@ -672,7 +672,9 @@ test("two stations of one lock: an entry one takes reaches the other over the re
   for (const s of [a!, b!]) assert.doesNotMatch(s.run.err(), /panic|SQLITE_BUSY|database is locked/i);
 });
 
-test("presence person_lock sync on real Pion binary: wakeup evicts removed device live and reconnect catches up after offline removal", { skip, timeout: 120_000 }, async () => {
+const pionOnlySkip = skip || (!process.env.STILLFAIL_MB_STATION_BIN ? "presence person_lock sync runs on Pion station binary only (STILLFAIL_MB_STATION_BIN)" : false);
+
+test("presence person_lock sync on real Pion binary: wakeup evicts removed device live and reconnect catches up after offline removal", { skip: pionOnlySkip, timeout: 120_000 }, async () => {
   const WS = "01HPERSONPRESENCESYNC00004";
   const { plane, grant, stations: [a], restart } = await stations(WS, ["alpha"]);
   const alice = new Log("alice");
@@ -703,8 +705,9 @@ test("presence person_lock sync on real Pion binary: wakeup evicts removed devic
   const [d1, d2, d3] = [await device(alice.app), await device(dev2), await device(dev3)];
   const enter = (d: Device, person?: Entry[]) => hello(a!, d, memberCred(grant, WS, "alice", "owner", d.endpoint.id()), WS, person ? { person } : {});
 
-  const c1 = await enter(d1, alice.entries);
+  const c1 = await enter(d1);
   assert.equal(c1.line.ok, true, JSON.stringify(c1.line));
+  assert.equal((await ask(c1.conn, "POST", "/admin/api/lock/person", { chain: alice.entries }))[0], 200);
   assert.equal((await ask(c1.conn, "POST", "/admin/api/lock", { entries: [genesis, bindAlice] }))[0], 200);
   const c2 = await enter(d2);
   assert.equal(c2.line.ok, true, JSON.stringify(c2.line));

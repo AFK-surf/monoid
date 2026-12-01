@@ -410,12 +410,6 @@ fn push_lock_to_peers(ctx : DaemonCtx, ws : String, now_d : Double) -> Unit {
   }
 }
 
-/// Ask Cloud for any newly visible missing workspace-bound personal logs over the active `stillfail` presence socket
-/// (deduplicated per connection via `PresenceClient.asked_bound`).
-fn ask_missing_bound_person_locks(ctx : DaemonCtx, now_secs : Double) -> Unit {
-  ctx.ask_missing_bound_person_locks(now_secs)
-}
-
 /// Broadcast `person` (and only changed moved-workspace `lock`) SSE events and reconcile TOFU `device_keys`
 /// when presence `person_lock` sync advances a kept personal chain.
 fn emit_presence_person_lock_changes(

@@ -1,7 +1,8 @@
 // Personal-lock sync over the control-plane presence socket (1:1 with `station/src/cloud/person-sync.ts`).
 // Untrusted cloud coordination only: verifies every entry locally via `station_rules_bridge::person_chain`, extends
-// only from the active head (`fork = false`), persists atomically with rollback on write failure, and reconciles
-// transitive moved bindings (a binding import is neither more nor less trusted than a direct `POST /lock/person`).
+// only from the active head (`fork = false`), persists atomically with rollback on write failure, and updates ONLY
+// personal chains whose genesis is already kept on this station (never importing unseen geneses from cloud presence
+// or from another workspace's roster).
 
 import "base_codec"
 import "form"
@@ -14,11 +15,17 @@ let PERSON_SYNC_CHAIN_MOST : Int = 1024
 let PERSON_SYNC_BATCH_MAX : Int = 64
 
 fn person_sync_sub_of(entries : Array[form::Json]) -> Option[String] {
-  if entries.length() == 0 { return None }
+  if entries.length() == 0 {
+    return None
+  }
   match form::json_field(Some(entries[0]), "ws") {
     Some(form::Json::Str(ws)) if ws.starts_with("person:") => {
       let sub = ws.slice(7, ws.length())
-      if sub.length() > 0 && sub.length() <= PERSON_SYNC_SUB_MAX { Some(sub) } else { None }
+      if sub.length() > 0 && sub.length() <= PERSON_SYNC_SUB_MAX {
+        Some(sub)
+      } else {
+        None
+      }
     }
     _ => None
   }
@@ -41,13 +48,28 @@ fn person_sync_ws_list_for(map_opt : Option[form::Json], genesis : String) -> Ar
 }
 
 fn person_sync_rebuild_map(entries : Array[(String, form::Json)]) -> Option[form::Json] {
-  if entries.length() == 0 { None } else { Some(form::Json::Obj(entries)) }
+  if entries.length() == 0 {
+    None
+  } else {
+    Some(form::Json::Obj(entries))
+  }
 }
 
 fn person_sync_str_arr_json(xs : Array[String]) -> form::Json {
   let arr : Array[form::Json] = []
-  for i in 0..<xs.length() { arr.push(form::Json::Str(xs[i])) }
+  for i in 0..<xs.length() {
+    arr.push(form::Json::Str(xs[i]))
+  }
   form::Json::Arr(arr)
+}
+
+fn person_sync_find_kept(chains : Array[(String, Array[form::Json])], genesis : String) -> Option[Array[form::Json]] {
+  for i in 0..<chains.length() {
+    if chains[i].0 == genesis {
+      return Some(chains[i].1)
+    }
+  }
+  None
 }
 
 /// Shared durable persistence helper for personal lock chains (used by both presence sync and peer/HTTP sync):
@@ -68,7 +90,6 @@ pub fn persist_person_chain_update(
 
   let heard_ws = person_sync_ws_list_for(prev_heard, genesis)
   let newly_heard = ws.length() > 0 && !station_common::str_array_contains(heard_ws, ws)
-
   if !changed && !newly_heard {
     return Ok(false)
   }
@@ -98,12 +119,16 @@ pub fn persist_person_chain_update(
     Some(form::Json::Obj(fields)) => {
       for i in 0..<fields.length() {
         let (g, v) = fields[i]
-        if g != genesis && kept_geneses.contains(g) { next_heard_entries.push((g, v)) }
+        if g != genesis && kept_geneses.contains(g) {
+          next_heard_entries.push((g, v))
+        }
       }
     }
     _ => ()
   }
-  if newly_heard { heard_ws.push(ws) }
+  if newly_heard {
+    heard_ws.push(ws)
+  }
   if heard_ws.length() > 0 && kept_geneses.contains(genesis) {
     next_heard_entries.push((genesis, person_sync_str_arr_json(heard_ws)))
   }
@@ -113,13 +138,17 @@ pub fn persist_person_chain_update(
     Some(form::Json::Obj(fields)) => {
       for i in 0..<fields.length() {
         let (g, v) = fields[i]
-        if g != genesis && kept_geneses.contains(g) { next_aside_entries.push((g, v)) }
+        if g != genesis && kept_geneses.contains(g) {
+          next_aside_entries.push((g, v))
+        }
       }
     }
     _ => ()
   }
   if changed {
-    if kept_aside.length() > 0 { next_aside_entries.push((genesis, form::Json::Arr(kept_aside))) }
+    if kept_aside.length() > 0 {
+      next_aside_entries.push((genesis, form::Json::Arr(kept_aside)))
+    }
   } else {
     match form::json_field(prev_aside, genesis) {
       Some(v) if kept_geneses.contains(genesis) => next_aside_entries.push((genesis, v))
@@ -132,7 +161,9 @@ pub fn persist_person_chain_update(
   store.person_chains_aside = person_sync_rebuild_map(next_aside_entries)
   match store.save_person_chains() {
     Ok(_) => {
-      if changed { store.refilter(now_secs) }
+      if changed {
+        store.refilter(now_secs)
+      }
       Ok(true)
     }
     Err(e) => {
@@ -142,138 +173,6 @@ pub fn persist_person_chain_update(
       Err("failed to persist personal lock chains: " + e)
     }
   }
-}
-
-fn moved_root_sub(st : lock::LockState, entries : Array[form::Json]) -> Option[String] {
-  let root = match st.moved {
-    Some(r) => r
-    None => return None
-  }
-  let p_entries = st.persons.entries()
-  for i in 0..<p_entries.length() {
-    let (sub, gen) = p_entries[i]
-    if gen == root { return Some(sub) }
-  }
-  let mut sig_key = ""
-  let mut ei = entries.length() - 1
-  while ei >= 0 {
-    match form::json_field(Some(entries[ei]), "kind") {
-      Some(form::Json::Str(k)) if k == "moved" => {
-        match form::json_field(form::json_field(Some(entries[ei]), "sig"), "key") {
-          Some(form::Json::Str(sk)) if sk.length() > 0 => { sig_key = sk; break }
-          _ => ()
-        }
-      }
-      _ => ()
-    }
-    ei = ei - 1
-  }
-  if sig_key.length() == 0 { return None }
-  let devs = st.devices.values()
-  for di in 0..<devs.length() {
-    let d = devs[di]
-    match d.sign_key {
-      Some(sk) if sk == sig_key => return Some(d.sub)
-      _ => ()
-    }
-    match st.sign_keys.get(d.id) {
-      Some(keys) if station_common::str_array_contains(keys, sig_key) => return Some(d.sub)
-      _ => ()
-    }
-  }
-  None
-}
-
-fn bound_workspaces_for_genesis(store : CloudStore, genesis : String, sub : String, now_secs : Double) -> Array[String] {
-  let out : Array[String] = []
-  let mems = store.memberships(now_secs)
-  for i in 0..<mems.length() {
-    let m = mems[i]
-    let w : Option[String] = if m.home { None } else { Some(m.workspace) }
-    let mut matched = false
-    match store.locked(now_secs, ws=w) {
-      Some(eff) => match eff.state {
-        Some(ls) => match ls.persons.get(sub) {
-          Some(g) if g == genesis => matched = true
-          _ => ()
-        }
-        None => ()
-      }
-      None => ()
-    }
-    if !matched {
-      match store.chain(ws=w) {
-        Some(kl) => match kl.state {
-          Some(cs) if !cs.disabled => match cs.moved {
-            Some(root) if root == genesis => match moved_root_sub(cs, kl.entries) {
-              Some(rs) if rs == sub => matched = true
-              _ => ()
-            }
-            _ => ()
-          }
-          _ => ()
-        }
-        None => ()
-      }
-    }
-    if matched && !station_common::str_array_contains(out, m.workspace) {
-      out.push(m.workspace)
-    }
-  }
-  out
-}
-
-fn person_sync_find_kept(chains : Array[(String, Array[form::Json])], genesis : String) -> Option[Array[form::Json]] {
-  for i in 0..<chains.length() {
-    if chains[i].0 == genesis { return Some(chains[i].1) }
-  }
-  None
-}
-
-fn missing_bound_targets(store : CloudStore, only_sub : Option[String], now_secs : Double) -> Array[(String, String)] {
-  let out : Array[(String, String)] = []
-  let seen : Map[String, Bool] = Map::new()
-  let add = fn(sub : String, genesis : String) -> Unit {
-    if sub.length() == 0 || sub.length() > PERSON_SYNC_SUB_MAX || !station_common::is_lower_hex_len(genesis, 64) { return }
-    match only_sub {
-      Some(os) if os != sub => return
-      _ => ()
-    }
-    if person_sync_find_kept(store.person_chains, genesis) is Some(_) { return }
-    let k = sub + "\u{0}" + genesis
-    if seen.contains(k) { return }
-    seen.set(k, true)
-    out.push((sub, genesis))
-  }
-  let mems = store.memberships(now_secs)
-  for i in 0..<mems.length() {
-    let m = mems[i]
-    let w : Option[String] = if m.home { None } else { Some(m.workspace) }
-    match store.locked(now_secs, ws=w) {
-      Some(eff) => match eff.state {
-        Some(ls) => {
-          let ps = ls.persons.entries()
-          for pi in 0..<ps.length() { add(ps[pi].0, ps[pi].1) }
-        }
-        None => ()
-      }
-      None => ()
-    }
-    match store.chain(ws=w) {
-      Some(kl) => match kl.state {
-        Some(cs) if !cs.disabled => match cs.moved {
-          Some(root) => match moved_root_sub(cs, kl.entries) {
-            Some(rs) => add(rs, root)
-            None => ()
-          }
-          None => ()
-        }
-        _ => ()
-      }
-      None => ()
-    }
-  }
-  out
 }
 
 fn make_person_lock_ask_item(sub : String, root : String, genesis : Option[String], after : Int) -> base_codec::Json {
@@ -307,7 +206,9 @@ fn make_person_lock_get_frame(sub : String, root : String, genesis : Option[Stri
 /// chunks of up to 64 asks to avoid reconnect storms on Directory("primary").
 pub fn pack_person_lock_asks(items : Array[(String, String, Option[String], Int)]) -> Array[base_codec::Json] {
   let frames : Array[base_codec::Json] = []
-  if items.length() == 0 { return frames }
+  if items.length() == 0 {
+    return frames
+  }
   if items.length() == 1 {
     let (sub, root, gen, after) = items[0]
     frames.push(make_person_lock_get_frame(sub, root, gen, after))
@@ -315,7 +216,11 @@ pub fn pack_person_lock_asks(items : Array[(String, String, Option[String], Int)
   }
   let mut i = 0
   while i < items.length() {
-    let end = if i + PERSON_SYNC_BATCH_MAX < items.length() { i + PERSON_SYNC_BATCH_MAX } else { items.length() }
+    let end = if i + PERSON_SYNC_BATCH_MAX < items.length() {
+      i + PERSON_SYNC_BATCH_MAX
+    } else {
+      items.length()
+    }
     if end - i == 1 {
       let (sub, root, gen, after) = items[i]
       frames.push(make_person_lock_get_frame(sub, root, gen, after))
@@ -327,29 +232,31 @@ pub fn pack_person_lock_asks(items : Array[(String, String, Option[String], Int)
         chunk.push(make_person_lock_ask_item(sub, root, gen, after))
         j = j + 1
       }
-      frames.push(base_codec::json_obj([
-        ("type", base_codec::json_str("person_lock.get")),
-        ("asks", base_codec::json_arr(chunk)),
-      ]))
+      frames.push(
+        base_codec::json_obj([
+          ("type", base_codec::json_str("person_lock.get")),
+          ("asks", base_codec::json_arr(chunk)),
+        ]),
+      )
     }
     i = end
   }
   frames
 }
 
-/// `person_lock.get` frames to send on `stillfail` presence open (catch-up of kept personal chains +
-/// missing workspace-bound logs; Cloud's `stationSeesSub` filters subs sharing no active workspace).
-pub fn person_lock_asks_all(
-  store : CloudStore,
-  now_secs : Double,
-  asked_bound : Option[Map[String, Bool]] = None,
-) -> Array[base_codec::Json] {
-  if store.memberships(now_secs).length() == 0 { return [] }
+/// `person_lock.get` frames to send on `stillfail` presence open (catch-up of all already-kept personal chains;
+/// Cloud's `stationSeesSub` filters subs sharing no active workspace with zero Account DO RPC).
+pub fn person_lock_asks_all(store : CloudStore, now_secs : Double) -> Array[base_codec::Json] {
+  if store.memberships(now_secs).length() == 0 {
+    return []
+  }
   let items : Array[(String, String, Option[String], Int)] = []
   let seen : Map[String, Bool] = Map::new()
   for i in 0..<store.person_chains.length() {
     let (genesis, chain) = store.person_chains[i]
-    if !station_common::is_lower_hex_len(genesis, 64) || chain.length() == 0 { continue }
+    if !station_common::is_lower_hex_len(genesis, 64) || chain.length() == 0 {
+      continue
+    }
     match person_sync_sub_of(chain) {
       Some(sub) => {
         let k = sub + "\u{0}" + genesis
@@ -361,32 +268,21 @@ pub fn person_lock_asks_all(
       None => ()
     }
   }
-  let missing = missing_bound_targets(store, None, now_secs)
-  for mi in 0..<missing.length() {
-    let (sub, genesis) = missing[mi]
-    let k = sub + "\u{0}" + genesis
-    if !seen.contains(k) {
-      seen.set(k, true)
-      match asked_bound { Some(ab) => ab.set(k, true); None => () }
-      items.push((sub, genesis, None, -1))
-    }
-  }
   pack_person_lock_asks(items)
 }
 
 /// `person_lock.get` frames to send for one `sub` on a stateless `{ type: "person_lock", sub }` wakeup hint.
-pub fn person_lock_asks_for_sub(
-  store : CloudStore,
-  sub : String,
-  now_secs : Double,
-  asked_bound : Option[Map[String, Bool]] = None,
-) -> Array[base_codec::Json] {
-  if sub.length() == 0 || sub.length() > PERSON_SYNC_SUB_MAX || store.memberships(now_secs).length() == 0 { return [] }
+pub fn person_lock_asks_for_sub(store : CloudStore, sub : String, now_secs : Double) -> Array[base_codec::Json] {
+  if sub.length() == 0 || sub.length() > PERSON_SYNC_SUB_MAX || store.memberships(now_secs).length() == 0 {
+    return []
+  }
   let items : Array[(String, String, Option[String], Int)] = []
   let seen : Map[String, Bool] = Map::new()
   for i in 0..<store.person_chains.length() {
     let (genesis, chain) = store.person_chains[i]
-    if !station_common::is_lower_hex_len(genesis, 64) || chain.length() == 0 || seen.contains(genesis) { continue }
+    if !station_common::is_lower_hex_len(genesis, 64) || chain.length() == 0 || seen.contains(genesis) {
+      continue
+    }
     match person_sync_sub_of(chain) {
       Some(s) if s == sub => {
         seen.set(genesis, true)
@@ -395,58 +291,22 @@ pub fn person_lock_asks_for_sub(
       _ => ()
     }
   }
-  let missing = missing_bound_targets(store, Some(sub), now_secs)
-  for mi in 0..<missing.length() {
-    let (_, genesis) = missing[mi]
-    if !seen.contains(genesis) {
-      seen.set(genesis, true)
-      match asked_bound { Some(ab) => ab.set(sub + "\u{0}" + genesis, true); None => () }
-      items.push((sub, genesis, None, -1))
-    }
-  }
   pack_person_lock_asks(items)
-}
-
-/// Missing workspace-bound personal logs to ask for after a workspace lock, personal log, or statement body arrives.
-pub fn person_lock_asks_missing_bound(
-  store : CloudStore,
-  now_secs : Double,
-  asked_bound : Option[Map[String, Bool]] = None,
-) -> Array[base_codec::Json] {
-  if store.memberships(now_secs).length() == 0 { return [] }
-  let missing = missing_bound_targets(store, None, now_secs)
-  let items : Array[(String, String, Option[String], Int)] = []
-  for i in 0..<missing.length() {
-    let (sub, genesis) = missing[i]
-    let k = sub + "\u{0}" + genesis
-    match asked_bound {
-      Some(ab) => {
-        if ab.contains(k) { continue }
-        ab.set(k, true)
-      }
-      None => ()
-    }
-    items.push((sub, genesis, None, -1))
-  }
-  pack_person_lock_asks(items)
-}
-
-fn push_missing_bound_asks(
-  store : CloudStore,
-  now_secs : Double,
-  out : Array[base_codec::Json],
-  asked_bound : Option[Map[String, Bool]] = None,
-) -> Unit {
-  if !provider_eq(store.provider(), Provider::Stillfail) { return }
-  let asks = person_lock_asks_missing_bound(store, now_secs, asked_bound=asked_bound)
-  for i in 0..<asks.length() { out.push(asks[i]) }
 }
 
 fn person_on_head(kept : Array[form::Json], aside : Array[form::Json], entries : Array[form::Json]) -> Array[form::Json] {
   let known : Map[String, Bool] = Map::new()
-  for i in 0..<kept.length() { known.set(hash_of_entry(kept[i]), true) }
-  for i in 0..<aside.length() { known.set(hash_of_entry(aside[i]), true) }
-  let mut head : Option[String] = if kept.length() == 0 { None } else { Some(hash_of_entry(kept[kept.length() - 1])) }
+  for i in 0..<kept.length() {
+    known.set(hash_of_entry(kept[i]), true)
+  }
+  for i in 0..<aside.length() {
+    known.set(hash_of_entry(aside[i]), true)
+  }
+  let mut head : Option[String] = if kept.length() == 0 {
+    None
+  } else {
+    Some(hash_of_entry(kept[kept.length() - 1]))
+  }
   let line : Array[form::Json] = []
   for i in 0..<entries.length() {
     let e = entries[i]
@@ -459,7 +319,9 @@ fn person_on_head(kept : Array[form::Json], aside : Array[form::Json], entries :
       Some(form::Json::Str(p)) => Some(p)
       _ => None
     }
-    if prev != head { break }
+    if prev != head {
+      break
+    }
     known.set(h, true)
     line.push(e)
     head = Some(h)
@@ -492,23 +354,25 @@ fn moved_workspace_snapshot(store : CloudStore, now_secs : Double) -> Array[(Str
 
 fn find_ws_fp(snap : Array[(String, String)], ws : String) -> Option[String] {
   for i in 0..<snap.length() {
-    if snap[i].0 == ws { return Some(snap[i].1) }
+    if snap[i].0 == ws {
+      return Some(snap[i].1)
+    }
   }
   None
 }
 
 /// Handle a presence `person_lock` frame (lossless WTF-8 `form::Json`): stateless wakeup hint or `person_lock.get` reply.
-/// Returns `(person_changed, moved_ws_changed, persist_failed)` where `person_changed` is `[(sub, genesis, len)]`,
-/// `moved_ws_changed` lists only moved workspaces whose effective state actually changed, and `persist_failed` signals
-/// a disk write error (after rolling back memory) so the presence socket can reconnect with backoff and retry.
+/// Updates ONLY already-kept personal chains (never imports unseen geneses from untrusted cloud presence).
+/// Returns `(person_changed, moved_ws_changed, persist_failed)`.
 pub fn handle_person_lock_frame(
   store : CloudStore,
   body : form::Json,
   now_secs : Double,
   out : Array[base_codec::Json],
-  asked_bound : Option[Map[String, Bool]] = None,
 ) -> (Array[(String, String, Int)], Array[String], Bool) {
-  if !provider_eq(store.provider(), Provider::Stillfail) { return ([], [], false) }
+  if !provider_eq(store.provider(), Provider::Stillfail) {
+    return ([], [], false)
+  }
   let sub = match form::json_field(Some(body), "sub") {
     Some(form::Json::Str(s)) if s.length() > 0 && s.length() <= PERSON_SYNC_SUB_MAX => s
     _ => return ([], [], false)
@@ -516,23 +380,16 @@ pub fn handle_person_lock_frame(
   let raw_entries = match form::json_field(Some(body), "entries") {
     Some(form::Json::Arr(xs)) => xs
     _ => {
-      // Clear per-connection missing-bound dedup entries for `sub` on a fresh wakeup.
-      match asked_bound {
-        Some(ab) => {
-          let prefix = sub + "\u{0}"
-          let ks = ab.keys()
-          for ki in 0..<ks.length() {
-            if ks[ki].starts_with(prefix) { let _ = ab.remove(ks[ki]) }
-          }
-        }
-        None => ()
+      let asks = person_lock_asks_for_sub(store, sub, now_secs)
+      for i in 0..<asks.length() {
+        out.push(asks[i])
       }
-      let asks = person_lock_asks_for_sub(store, sub, now_secs, asked_bound=asked_bound)
-      for i in 0..<asks.length() { out.push(asks[i]) }
       return ([], [], false)
     }
   }
-  if raw_entries.length() == 0 || raw_entries.length() > PERSON_SYNC_CHAIN_MOST { return ([], [], false) }
+  if raw_entries.length() == 0 || raw_entries.length() > PERSON_SYNC_CHAIN_MOST {
+    return ([], [], false)
+  }
   let expected_ws = "person:" + sub
   for i in 0..<raw_entries.length() {
     match form::json_field(Some(raw_entries[i]), "ws") {
@@ -554,7 +411,9 @@ pub fn handle_person_lock_frame(
   }
   let genesis = if first_seq == 0 {
     let fh = hash_of_entry(raw_entries[0])
-    if !station_common::is_lower_hex_len(fh, 64) { return ([], [], false) }
+    if !station_common::is_lower_hex_len(fh, 64) {
+      return ([], [], false)
+    }
     match head_genesis {
       Some(hg) if hg != fh => return ([], [], false)
       _ => fh
@@ -567,19 +426,17 @@ pub fn handle_person_lock_frame(
   }
 
   let had_entries = match person_sync_find_kept(store.person_chains, genesis) {
-    Some(es) => es
-    None => []
+    Some(es) if es.length() > 0 && person_sync_sub_of(es) == Some(sub) => es
+    _ => return ([], [], false)
   }
-  let already_kept = had_entries.length() > 0 && person_sync_sub_of(had_entries) == Some(sub)
-  let bound_ws_list = bound_workspaces_for_genesis(store, genesis, sub, now_secs)
-  if !already_kept && bound_ws_list.length() == 0 { return ([], [], false) }
-
   let had_aside : Array[form::Json] = match form::json_field(store.person_chains_aside, genesis) {
     Some(form::Json::Arr(xs)) => xs
     _ => []
   }
   let line = person_on_head(had_entries, had_aside, raw_entries)
-  if line.length() == 0 { return ([], [], false) }
+  if line.length() == 0 {
+    return ([], [], false)
+  }
   let kept_before = Kept::{ entries: had_entries, aside: had_aside }
   let took = match keep_entries(
     kept_before,
@@ -597,16 +454,13 @@ pub fn handle_person_lock_frame(
     Ok(t) => t
     Err(_) => return ([], [], false)
   }
-  if took.kept.entries.length() == 0 || took.taken == 0 { return ([], [], false) }
+  if took.kept.entries.length() == 0 || took.taken == 0 {
+    return ([], [], false)
+  }
 
   let before_moved = moved_workspace_snapshot(store, now_secs)
-  let heard_ws = if !already_kept && bound_ws_list.length() > 0 { bound_ws_list[0] } else { "" }
-  match persist_person_chain_update(store, genesis, took.kept.entries, took.kept.aside, heard_ws, took.changed, now_secs) {
-    Ok(updated) => {
-      if updated {
-        // Reconcile transitive moved-workspace bindings revealed once this log is persisted.
-        push_missing_bound_asks(store, now_secs, out, asked_bound=asked_bound)
-      }
+  match persist_person_chain_update(store, genesis, took.kept.entries, took.kept.aside, "", took.changed, now_secs) {
+    Ok(_) => {
       if took.moved {
         let after_moved = moved_workspace_snapshot(store, now_secs)
         let moved_changed : Array[String] = []
@@ -627,12 +481,7 @@ pub fn handle_person_lock_frame(
 
 /// Apply a raw text frame, parsing `lock` and `person_lock` directly via lossless WTF-8 `form::parse_json`
 /// so lone surrogates (e.g. `\ud800`) inside lock entries never collapse to U+FFFD and corrupt hashes.
-pub fn apply_text_frame(
-  store : CloudStore,
-  text : String,
-  now_secs : Int64,
-  asked_bound : Option[Map[String, Bool]] = None,
-) -> ApplyFrameResult {
+pub fn apply_text_frame(store : CloudStore, text : String, now_secs : Int64) -> ApplyFrameResult {
   match form::parse_json(text) {
     Ok(f_body) => match form::json_field(Some(f_body), "type") {
       Some(form::Json::Str(t)) if t == "lock" => {
@@ -646,7 +495,7 @@ pub fn apply_text_frame(
               }
               _ => None
             }
-            take_from_plane_form(store, entries, ws, now_secs.to_double(), out, asked_bound=asked_bound)
+            take_from_plane_form(store, entries, ws, now_secs.to_double(), out)
           }
           _ => ()
         }
@@ -655,7 +504,7 @@ pub fn apply_text_frame(
       Some(form::Json::Str(t)) if t == "person_lock" => {
         let out : Array[base_codec::Json] = []
         if provider_eq(store.provider(), Provider::Stillfail) {
-          let (changed, moved_ws, persist_failed) = handle_person_lock_frame(store, f_body, now_secs.to_double(), out, asked_bound=asked_bound)
+          let (changed, moved_ws, persist_failed) = handle_person_lock_frame(store, f_body, now_secs.to_double(), out)
           return ApplyFrameResult::{
             ..plain_frame_res(out),
             person_changed: changed,
@@ -670,7 +519,7 @@ pub fn apply_text_frame(
     Err(_) => ()
   }
   match base_codec::json_parse(text) {
-    base_codec::JsonParseResult::Ok(body) => apply_frame(store, body, now_secs, asked_bound=asked_bound)
+    base_codec::JsonParseResult::Ok(body) => apply_frame(store, body, now_secs)
     base_codec::JsonParseResult::Err(_) => plain_frame_res([])
   }
 }

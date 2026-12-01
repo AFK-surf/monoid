@@ -40,6 +40,9 @@ export class PersonFull extends LockRefusal {
   }
 }
 
+/// Raised when `takeDurable` exhausts its retry budget due to concurrent synchronous mutations (not a disk failure).
+export class PersonDurableContention extends Error {}
+
 /// Where `stillfail lock reset --person` asks the station for room for one more chain of each person it names, once a
 /// name (`{subs: [...]}`), beside the chains' file: the station's own process takes it (`applyResets`), never the command
 /// writing the chains.
@@ -359,7 +362,7 @@ export class PersonChains {
         for (const f of [...this.#changed]) f(genesis);
         return { took, changed: true };
       }
-      throw new Error("concurrent person-chains updates exceeded durable retry limit");
+      throw new PersonDurableContention("concurrent person-chains updates exceeded durable retry limit");
     };
     const next = this.#durable.then(run, run);
     this.#durable = next.then(() => undefined, () => undefined);
