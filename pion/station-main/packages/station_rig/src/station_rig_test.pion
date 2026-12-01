@@ -3502,6 +3502,7 @@ test "RigRequests: ask -> decide -> deliver (away then online) -> revoke -> arch
   let released : Array[(String, Bool)] = []
   let id_seq : Array[Int] = [0]
   let rig_mode : Array[Int] = [0] // 0 = away, 1 = online, 2 = refuses
+  let unreached : Array[String] = []
 
   let reqs = RigRequests::new(RequestsDeps::{
     self_station: fn() -> String { self_st },
@@ -3523,6 +3524,7 @@ test "RigRequests: ask -> decide -> deliver (away then online) -> revoke -> arch
         Ok(now_box[0] / 1000.to_int64() + 3600.to_int64())
       }
     },
+    unreached: fn(r : RigRequest) -> Unit { unreached.push(r.id) },
     release_remote: fn(r : RigRequest, rev : Option[(Signed[RevokeBody], form::Json, Option[Array[form::Json]])]) -> Unit {
       let is_rev = match rev { Some(_) => true; None => false }
       released.push((r.id, is_rev))
@@ -3559,11 +3561,21 @@ test "RigRequests: ask -> decide -> deliver (away then online) -> revoke -> arch
   let notified_before = notified.length()
   reqs.deliver("r1")
   assert_int_eq(notified.length(), notified_before, "away not notified twice")
+  // Each try that did not reach the rig is told, to be brought again later (FB-100).
+  assert_int_eq(unreached.length(), 2, "unreached told on each failed try")
+  assert_int_eq(reqs.undelivered(ws, rig_target.id).length(), 1, "r1 waits for the rig")
 
-  // Rig comes online -> deliver succeeds
+  // The chat asks again while the rig still does not answer: tried again at once, said as approved.
+  let r1_again = match reqs.ask("s1", rig_target, ws, "again", None, None) { Ok(r) => r; Err(e) => panic(e) }
+  assert_true(!r1_again.delivered, "still not delivered")
+  assert_int_eq(unreached.length(), 3, "asking again tried it again")
+
+  // Rig comes online -> the chat asking again brings it, and is told it is granted
   rig_mode[0] = 1
-  reqs.deliver("r1")
-  assert_true(got1.delivered, "now delivered")
+  let r1_got = match reqs.ask("s1", rig_target, ws, "again", None, None) { Ok(r) => r; Err(e) => panic(e) }
+  assert_true(r1_got.delivered && got1.delivered, "now delivered")
+  assert_true(said(r1_got).contains("was granted by"), "said granted")
+  assert_int_eq(reqs.undelivered(ws, rig_target.id).length(), 0, "nothing waits")
 
   // Owner revokes r1
   let rev1 = sign_rig_stmt(Kind::Revoke, make_revoke_body("pat", ws, rig_target.id, "r1", now_s), owner_key)
@@ -3609,4 +3621,48 @@ test "p0_6_device_refusal_detail_refuses_held_even_when_open_or_granted" {
     }
     None => panic("expected held refusal on device_refusal_detail")
   }
+}
+
+test "RigRetries: backoff 5s->60s while it fails, due at once when wanted, given up after an hour, nothing armed once clear" {
+  let rr = RigRetries::new()
+  let t0 = 1000000L
+  rr.later("ws", "rig-1", t0)
+  assert_int_eq(rr.armed(), 1, "armed after a failure")
+  // Armed already: a second failure does not move it.
+  rr.later("ws", "rig-1", t0 + 1L)
+  assert_int_eq(rr.due(t0 + 4999L).length(), 0, "not due before 5 s")
+  let d1 = rr.due(t0 + 5000L)
+  assert_int_eq(d1.length(), 1, "due at 5 s")
+  assert_str_eq(d1[0].1, "rig-1", "the rig due")
+  assert_int_eq(rr.armed(), 0, "disarmed once due")
+  // Failing again: 10 s, 20 s, 40 s, then a minute apart.
+  let mut now = t0 + 5000L
+  let waits : Array[Int64] = [10000L, 20000L, 40000L, 60000L, 60000L]
+  for i in 0..<waits.length() {
+    rr.later("ws", "rig-1", now)
+    assert_int_eq(rr.due(now + waits[i] - 1L).length(), 0, "not due early")
+    now = now + waits[i]
+    assert_int_eq(rr.due(now).length(), 1, "due after its wait")
+  }
+  // Tried for an hour: left to the rig's next word.
+  while now - t0 < carry_for_ms {
+    rr.later("ws", "rig-1", now)
+    now = now + 60000L
+    let _ = rr.due(now)
+  }
+  rr.later("ws", "rig-1", now)
+  assert_int_eq(rr.armed(), 0, "given up after an hour")
+  // Wanted again (a chat asked): due at once, and tried again from the start.
+  rr.soon("ws", "rig-1", now)
+  assert_int_eq(rr.due(now).length(), 1, "due at once")
+  rr.later("ws", "rig-1", now)
+  assert_int_eq(rr.due(now + 5000L).length(), 1, "backoff from the start")
+  rr.later("ws", "rig-1", now)
+  rr.clear("ws", "rig-1")
+  assert_int_eq(rr.armed(), 0, "nothing armed once clear")
+  // One grant brought at a time.
+  assert_true(rr.begin("r1"), "first begins")
+  assert_true(!rr.begin("r1"), "second waits for it")
+  rr.done("r1")
+  assert_true(rr.begin("r1"), "begins again once done")
 }

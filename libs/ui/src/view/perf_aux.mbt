@@ -31,6 +31,8 @@ priv struct PerfAux {
   room_mark_seen : Array[Int]
   room_mark_path : Array[Int]
   paint_map_bits : Array[Int]
+  hand_ends_arr : Array[Double]
+  mut hand_ends_max : Double
 }
 
 ///|
@@ -97,6 +99,8 @@ fn Tree::perf_aux(self : Tree) -> PerfAux {
         room_mark_seen: [],
         room_mark_path: [],
         paint_map_bits: [],
+        hand_ends_arr: [],
+        hand_ends_max: -1.0,
       }
       let pair = (self, aux)
       tree_perf_auxs.val.push(pair)
@@ -134,6 +138,8 @@ fn Tree::perf_aux_clear(self : Tree) -> Unit {
     aux.room_mark_seen.clear()
     aux.room_mark_path.clear()
     aux.paint_map_bits.clear()
+    aux.hand_ends_arr.clear()
+    aux.hand_ends_max = -1.0
     tree_perf_auxs.val = if arr.is_empty() { [] } else { arr.copy() }
   }
 }
@@ -645,6 +651,80 @@ fn Tree::paint_map_has(self : Tree, at : Int, bit : Int) -> Bool {
 }
 
 ///|
+fn Tree::hand_ends_add(self : Tree, at : Double) -> Unit {
+  let aux = self.perf_aux()
+  aux.hand_ends_arr.push(at)
+  if at > aux.hand_ends_max {
+    aux.hand_ends_max = at
+  }
+}
+
+///|
+fn Tree::hand_ends_remove(self : Tree, at : Double) -> Double {
+  match self.perf_aux_opt() {
+    Some(aux) => {
+      let arr = aux.hand_ends_arr
+      let n = arr.length()
+      for i = 0; i < n; i = i + 1 {
+        if arr.unsafe_get(i) == at {
+          let last = n - 1
+          if i != last {
+            arr.unsafe_set(i, arr.unsafe_get(last))
+          }
+          arr.unsafe_pop() |> ignore
+          break
+        }
+      }
+      if arr.is_empty() {
+        aux.hand_ends_max = -1.0
+      } else if at >= aux.hand_ends_max {
+        let mut m = -1.0
+        for i = 0; i < arr.length(); i = i + 1 {
+          let v = arr.unsafe_get(i)
+          if v > m {
+            m = v
+          }
+        }
+        aux.hand_ends_max = m
+      }
+      aux.hand_ends_max
+    }
+    None => {
+      let mut end = -1.0
+      for e in self.hand_ends {
+        if e > end {
+          end = e
+        }
+      }
+      end
+    }
+  }
+}
+
+///|
+fn Tree::hand_ends_max(self : Tree) -> Double {
+  if self.hand_ends.is_empty() {
+    return -1.0
+  }
+  match last_perf_aux.val {
+    Some((t, aux)) if physical_equal(t, self) => aux.hand_ends_max
+    _ =>
+      match self.perf_aux_opt() {
+        Some(aux) => aux.hand_ends_max
+        None => {
+          let mut end = -1.0
+          for e in self.hand_ends {
+            if e > end {
+              end = e
+            }
+          }
+          end
+        }
+      }
+  }
+}
+
+///|
 /// Snapshot bitmask of optional paint features active on live node `id`, checked with a single liveness lookup.
 pub fn Tree::paint_flags_of(self : Tree, id : NodeId) -> Int {
   let at = id.at
@@ -656,9 +736,22 @@ pub fn Tree::paint_flags_of(self : Tree, id : NodeId) -> Int {
   if !n.live || n.gen != id.gen {
     return 0
   }
-  let map_bits = match self.perf_aux_opt() {
-    Some(aux) if at < aux.paint_map_bits.length() => aux.paint_map_bits.unsafe_get(at)
-    _ => 0
+  let map_bits = match last_perf_aux.val {
+    Some((t, aux)) if physical_equal(t, self) =>
+      if at < aux.paint_map_bits.length() {
+        aux.paint_map_bits.unsafe_get(at)
+      } else {
+        0
+      }
+    _ =>
+      if self.shown_bys.is_empty() && self.section_slots.is_empty() && self.words_edges.is_empty() {
+        0
+      } else {
+        match self.perf_aux_opt() {
+          Some(aux) if at < aux.paint_map_bits.length() => aux.paint_map_bits.unsafe_get(at)
+          _ => 0
+        }
+      }
   }
   let look = n.look
   let mut flags = 0
@@ -707,17 +800,24 @@ pub fn Tree::paint_flags_of(self : Tree, id : NodeId) -> Int {
     }
   }
   let mut p = n.parent
-  while p >= 0 && nodes.unsafe_get(p).slot {
-    p = nodes.unsafe_get(p).parent
-  }
-  if p == 0 {
-    if at > 0 && !n.slot && (n.over_all || n.stack >= 0) {
-      flags = flags | PAINT_ROOT_STACK
+  if p >= 0 {
+    let mut pn = nodes.unsafe_get(p)
+    while pn.slot {
+      p = pn.parent
+      if p < 0 {
+        break
+      }
+      pn = nodes.unsafe_get(p)
     }
-  } else if p > 0 {
-    let s = nodes.unsafe_get(p).parent
-    if s >= 0 && nodes.unsafe_get(s).scroll_held == p {
-      flags = flags | PAINT_RIDES_SCROLL
+    if p == 0 {
+      if at > 0 && !n.slot && (n.over_all || n.stack >= 0) {
+        flags = flags | PAINT_ROOT_STACK
+      }
+    } else if p > 0 {
+      let s = pn.parent
+      if s >= 0 && nodes.unsafe_get(s).scroll_held == p {
+        flags = flags | PAINT_RIDES_SCROLL
+      }
     }
   }
   flags

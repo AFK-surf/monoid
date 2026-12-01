@@ -144,46 +144,7 @@ fn parse_managed_mcp_entries(raw_cfg : base_codec::Json) -> Array[(String, stati
           }
           ps
         }
-        match base_codec::json_get(entry, "type") {
-          Some(base_codec::Json::Str(t)) if t == "http" || t == "sse" => {
-            let url = station_common::json_str_field(entry, "url").unwrap_or("")
-            out.push((name, station_tools::ManagedServerConfig::{
-              transport: if t == "http" { station_tools::ManagedTransport::Http } else { station_tools::ManagedTransport::Sse },
-              command: "",
-              args: [],
-              env: [],
-              url: url,
-              headers: extract_pairs("headers"),
-              enabled: enabled,
-              shared: shared,
-            }))
-          }
-          _ => {
-            let cmd = station_common::json_str_field(entry, "command").unwrap_or("")
-            let args : Array[String] = []
-            match base_codec::json_get(entry, "args") {
-              Some(base_codec::Json::Arr(xs)) => {
-                for ai in 0..<xs.length() {
-                  match xs[ai] {
-                    base_codec::Json::Str(a) => args.push(a)
-                    _ => ()
-                  }
-                }
-              }
-              _ => ()
-            }
-            out.push((name, station_tools::ManagedServerConfig::{
-              transport: station_tools::ManagedTransport::Stdio,
-              command: cmd,
-              args: args,
-              env: extract_pairs("env"),
-              url: "",
-              headers: [],
-              enabled: enabled,
-              shared: shared,
-            }))
-          }
-        }
+        out.push((name, station_tools::normalize_server_entry(entry)))
       }
       Err(_) => ()
     }
@@ -236,9 +197,9 @@ fn dispatch_mcp_servers_op(
     let mut final_entries : Array[(String, station_tools::ManagedServerConfig)] = []
     match update_config_with(cfg_opt, cfg_open_err, fn(raw : base_codec::Json) -> Result[base_codec::Json, station_api::ApiError] {
       let before = parse_managed_mcp_entries(raw)
-      let next = match station_tools::merge_managed_mcp_patch(before, patch) {
+      let next = match station_tools::merge_managed_mcp_patch(before, patch, protected_names=match hooks.managed_mcp_names { Some(f) => f(), None => [] }) {
         Ok(n) => n
-        Err(msg) => return Err(api_bad(msg))
+        Err(msg) => return Err(if msg.starts_with("managed_by_platform") { api_forbid(msg) } else { api_bad(msg) })
       }
       final_entries = next
       if next.length() == 0 {

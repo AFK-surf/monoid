@@ -23,6 +23,6 @@
 
 ## Minimal rig surface and attached devices
 
-- A rig never sends requests to stations. It only pushes notifications (`RIG_TELLS` and `task.changed` in `station/src/mesh/peer.ts`).
+- A rig never sends requests to stations. It only pushes notifications (`RIG_TELLS` and `task.changed` in `station/src/mesh/peer.ts`). It says `rig.hello` only as it attaches or its workspaces change, not after a network blip, so a station brings what waits for a rig (an approved grant, `rig_outbox`) again itself: with a backoff after a failure while something waits, and at once as the rig answers station_list or a chat asks again (`station/src/rigs/carry.ts`). Nothing waiting, no timer runs.
 - Every rig method requires a grant unless listed in `UNGATED` (`station/src/rig/module.ts`), which is restricted to reading back and stopping work a chat already started there. Never add new methods to `UNGATED` for convenience.
 - Devices requiring owner approval attach to a rig and are signed by its owner (`client/core-ts/src/rig-form.ts` `DeviceBody`). `station/src/rig/grants.ts` stores and checks device grants (granted alone, with the rig, or 免批准).

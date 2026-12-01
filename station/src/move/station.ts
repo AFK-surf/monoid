@@ -149,6 +149,8 @@ export class Moves {
   readonly #known: Map<string, AccountOf>;
   /// The last write of `#known`, each after the one before; `close` waits for it.
   #knownWrite: Promise<void> = Promise.resolve();
+  readonly #unsub: (() => void) | null;
+  #closed = false;
 
   /// In a turn, the stations it found gone (by id: what each later ask of one fails with at once) and those whose
   /// connection was found gone once (`PeerGone`: the next ask dials anew). Out of a turn, asks go as they are.
@@ -219,7 +221,7 @@ export class Moves {
     this.#unusedOwed = new KeptSet(join(d.data, "move", "unused-owed.json"));
     // (a borrowed login's last use here may end with any change of a session: tracked per changed session key via PK
     // seek + witness key so routine message/turn/job updates never scan `sessions_live`)
-    d.store.subscribe?.((c) => {
+    this.#unsub = d.store.subscribe?.((c) => {
       if (c.type === "session") {
         // Only Store.markDelivered emits `pending` (updates deliveries/letter_deliveries only, never archived_at/profile/handed_over).
         if (c.pending !== undefined) return;
@@ -227,7 +229,7 @@ export class Moves {
       } else if (c.type === "sessionRemoved" || c.type === "moved") {
         this.#usesMayEnd(c.key);
       }
-    });
+    }) ?? null;
     this.sizes = new Sizes({ data: d.data, measure: (keys) => this.#sized(keys, { most: SIZE_MOST }), gone: (key) => d.store.handedTo(key) !== null });
     let known: Record<string, AccountOf> = {};
     try {
@@ -397,6 +399,8 @@ export class Moves {
   /// down: told as it is heard from), and those told since their last use ended (told once).
   readonly #unusedOwed: KeptSet;
   readonly #unusedTold = new Set<string>();
+  /// Owed `share\nhost` notifications currently in flight so repeated `bus.heard` callbacks never stack or recurse.
+  readonly #unusedTelling = new Set<string>();
   /// Per borrowed profile id, one known live (unarchived, non-handed-over) witness session key, or null when none.
   /// Seeded once per borrowed profile via a single batched scan, then maintained in O(1) via `liveProfileOf(key)`;
   /// only a profile whose witness session actually leaves triggers a re-query.
@@ -416,6 +420,7 @@ export class Moves {
 
   /// A session changed here: the borrowed logins looked at, once a turn of the loop, where there are any.
   #usesMayEnd(sessionKey: string): void {
+    if (this.#closed) return;
     const borrowedNow = this.#borrowedProfiles();
     if (borrowedNow.size === 0) {
       this.#borrowedWitness.clear();
@@ -426,6 +431,7 @@ export class Moves {
     this.#lookingUses = true;
     setImmediate(() => {
       this.#lookingUses = false;
+      if (this.#closed) return;
       const dirty = [...this.#dirtyUseKeys];
       this.#dirtyUseKeys.clear();
       const borrowed = this.#borrowedProfiles();
@@ -489,15 +495,19 @@ export class Moves {
 
   /// What is owed to `host` of the borrowed logins' last uses told.
   #tellUnused(host: string): void {
+    if (this.#closed) return;
     for (const key of this.#unusedOwed.values()) {
       const [share, to] = key.split("\n");
-      if (to !== host) continue;
+      if (to !== host || this.#unusedTelling.has(key)) continue;
+      this.#unusedTelling.add(key);
       void this.#ask(host, { method: "move.unused", share })
         .then(async () => {
+          if (!this.#unusedOwed.has(key)) return;
           this.#unusedTold.add(key);
           await this.#unusedOwed.delete(key);
         })
-        .catch(() => {});
+        .catch(() => {})
+        .finally(() => void this.#unusedTelling.delete(key));
     }
   }
 
@@ -595,6 +605,8 @@ export class Moves {
   }
 
   async close(): Promise<void> {
+    this.#closed = true;
+    this.#unsub?.();
     this.told.close();
     await this.handover.close();
     await this.#knownWrite;

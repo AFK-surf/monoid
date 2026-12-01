@@ -160,6 +160,13 @@ pub struct RemoteTaskRecord {
   pub small : Bool
   pub mut push_ref : Option[String]
   pub uploads : Map[String, Bool]
+  pub mut uploads_invalidated : Bool
+  pub mut pool : Option[String]
+  pub mut slot_gen : Int
+  pub mut sync_id : Option[String]
+  pub mut sync_version : Option[Int]
+  pub mut synced_at : Option[Int64]
+  pub mut upload_at : Option[Int64]
   pub mut synced : Bool
   pub mut collected : Bool
   pub mut state : RemoteTaskState
@@ -613,6 +620,8 @@ pub fn RemoteManager::prepare_scoped(
   req : RemotePrepareRequest,
   now_ms : Int64,
   spec_json : String = "",
+  pool : Option[String] = None,
+  pool_slug : Option[String] = None,
 ) -> Result[RemoteTaskRecord, String] {
   if req.workspace.length() == 0 || req.source_station.length() == 0 || req.source_session.length() == 0 {
     return Err("workspace, peer, and session are required")
@@ -651,23 +660,40 @@ pub fn RemoteManager::prepare_scoped(
   }
   let room = self.ensure_room_v2(req.workspace, req.source_station, req.source_session, now_ms)
   let mut derived_mirror : Option[String] = None
+  let mut task_pool : Option[String] = None
+  let mut task_slot_gen = 0
   match req.mirror_name {
     Some(raw_dir) => {
-      let claimed : Map[String, String] = Map::new()
-      for ti in 0..<self.task_keys.length() {
-        match self.tasks.get(self.task_keys[ti]) {
-          Some(other) => {
-            if other.room_id == room.room_id {
-              match (other.mirror_name, other.dir_source) {
-                (Some(om), Some(od)) => claimed.set(om, od)
-                _ => ()
+      let valid_pool : Option[String] = match pool {
+        Some(pid) => if is_valid_pool_id(pid) { Some(pid) } else { None }
+        None => None
+      }
+      let mname = match valid_pool {
+        Some(pid) => {
+          let slug_in = match pool_slug { Some(s) => s; None => "" }
+          let (chosen, sgen) = self.select_pool_mirror(room, raw_dir, pid, slug_in, req.key, now_ms)
+          task_pool = Some(pid)
+          task_slot_gen = sgen
+          chosen
+        }
+        None => {
+          let claimed : Map[String, String] = Map::new()
+          for ti in 0..<self.task_keys.length() {
+            match self.tasks.get(self.task_keys[ti]) {
+              Some(other) => {
+                if other.room_id == room.room_id {
+                  match (other.mirror_name, other.dir_source) {
+                    (Some(om), Some(od)) => claimed.set(om, od)
+                    _ => ()
+                  }
+                }
               }
+              None => ()
             }
           }
-          None => ()
+          derive_mirror_name(raw_dir, claimed)
         }
       }
-      let mname = derive_mirror_name(raw_dir, claimed)
       let mk = mirror_compound_key(room.room_id, mname)
       if !self.mirrors_map.contains(mk) {
         let mpath = nodepath::join(self.fs.sep, [room.work_dir, mname])
@@ -708,6 +734,13 @@ pub fn RemoteManager::prepare_scoped(
     small: req.small,
     push_ref: None,
     uploads: Map::new(),
+    uploads_invalidated: false,
+    pool: task_pool,
+    slot_gen: task_slot_gen,
+    sync_id: None,
+    sync_version: None,
+    synced_at: None,
+    upload_at: None,
     synced: false,
     collected: false,
     state: RemoteTaskState::Prepared,
@@ -759,7 +792,11 @@ pub fn RemoteManager::record_task_upload(
   complete : Bool,
 ) -> Result[Unit, String] {
   let prev = task.uploads.get(rel_path)
+  let prev_inv = task.uploads_invalidated
   task.uploads.set(rel_path, complete)
+  if complete && !self.has_incomplete_uploads(task) {
+    task.uploads_invalidated = false
+  }
   match self.persist_incoming_task(task) {
     Ok(_) => Ok(())
     Err(e) => {
@@ -767,6 +804,7 @@ pub fn RemoteManager::record_task_upload(
         Some(v) => task.uploads.set(rel_path, v)
         None => task.uploads.remove(rel_path)
       }
+      task.uploads_invalidated = prev_inv
       Err(e)
     }
   }
@@ -775,13 +813,25 @@ pub fn RemoteManager::record_task_upload(
 pub fn RemoteManager::mark_task_synced(
   self : RemoteManager,
   task : RemoteTaskRecord,
+  sync_id : Option[String] = None,
+  sync_version : Option[Int] = None,
+  synced_at : Option[Int64] = None,
 ) -> Result[Unit, String] {
   let prev = task.synced
+  let prev_sid = task.sync_id
+  let prev_ver = task.sync_version
+  let prev_at = task.synced_at
   task.synced = true
+  if sync_id is Some(_) { task.sync_id = sync_id }
+  if sync_version is Some(_) { task.sync_version = sync_version }
+  if synced_at is Some(_) { task.synced_at = synced_at }
   match self.persist_incoming_task(task) {
     Ok(_) => Ok(())
     Err(e) => {
       task.synced = prev
+      task.sync_id = prev_sid
+      task.sync_version = prev_ver
+      task.synced_at = prev_at
       Err(e)
     }
   }

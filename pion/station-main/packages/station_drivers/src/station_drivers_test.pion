@@ -73,6 +73,7 @@ fn make_profile(
     max_concurrent_sessions: max_sessions,
     direct_quota: false,
     priority: None,
+    managed: false,
   }
 }
 
@@ -1478,12 +1479,14 @@ test "wave17b3: Agy Stop hook, background eviction guard, and stateDir removal r
     Err(e) => panic(e)
   }
   expect(env_get(spec_text.env, "STILLFAIL_AGY_STATE_DIR").is_none(), "text_only agy omits STILLFAIL_AGY_STATE_DIR")
+  expect(spec_text.mcp_config_json == Some("[]"), "text_only agy sends empty mcpServers")
   let opts_probe = OpenOptions::{ ..opts_norm, probe: true }
   let spec_probe = match build_agy_launch(opts_probe) {
     Ok(s) => s
     Err(e) => panic(e)
   }
   expect(env_get(spec_probe.env, "STILLFAIL_AGY_STATE_DIR").is_none(), "probe agy omits STILLFAIL_AGY_STATE_DIR")
+  expect(spec_probe.mcp_config_json == Some("[]"), "probe agy sends empty mcpServers")
 
   // 2. agy_stillfail_hooks_json matches Node JSON.stringify(next.stillfail) byte-for-byte (flat PostInvocation & Stop),
   //    and merge_agy_hooks_json preserves unrelated top-level keys in hooks.json.

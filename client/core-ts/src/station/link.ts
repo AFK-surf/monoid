@@ -42,6 +42,8 @@ export const MISSES = 3;
 /// dialled by every client about once a minute, some 1,600 dials a day for one such station.
 export const LONG_MISSES = 12;
 export const LINK_KEY = "link";
+/// Local epoch seconds of the last successful contact, kept beside the other observations of this station.
+export const LAST_SEEN = "lastSeen";
 /// Where cores before kept a station's last host sample (`host/<address>`): its memory keeps it now (memory.ts).
 export const HOST_KEY = "host";
 /// A job's log as its station said it, its last `lines` lines (the `jobLog` topic), in the link's memory, with the
@@ -293,8 +295,8 @@ export type Told = {
   event(address: string, name: string, raw: string, again: boolean, streamReadGen?: number): void;
   /// What a stream that went on was told first is in (the station tells what was missed as it joins, in the same turn).
   toldMissed(address: string): void;
-  /// How a station's link is, or its host figures as last kept, changed.
-  changed(address: string, what: "link" | "host"): void;
+  /// Its link, its last contact while the stream is down, or its last host figures changed.
+  changed(address: string, what: "link" | "host" | "lastSeen"): void;
   ratesOpened(address: string, supported: boolean): void;
   /// A station is no longer linked.
   gone(address: string): void;
@@ -356,6 +358,14 @@ export class Links {
     for (const link of this.#links.values()) if (link.heard === null) this.cameOnline(link.address);
   }
 
+  #noteContact(link: Link, atMs: number): void {
+    const at = Math.floor(atMs / 1000);
+    const last = link.memory.get(LAST_SEEN);
+    if (typeof last === "number" && last >= at) return;
+    link.memory.set(LAST_SEEN, at);
+    if (link.state.state !== "online") this.#told.changed(link.address, "lastSeen");
+  }
+
   /// The station answered a request: it is reached, and its stream waiting to be tried again (for as long as
   /// OFFLINE_RETRY_MS) is tried now. A person's message went through and what it brought was read, while what the
   /// agent said after it stayed unsaid until the wait was over.
@@ -363,6 +373,7 @@ export class Links {
     const link = this.#links.get(address);
     if (!link) return;
     link.answered = this.#core.host.nowMs();
+    this.#noteContact(link, link.answered);
     if (link.heard === null) this.cameOnline(address);
   }
 
@@ -440,6 +451,7 @@ export class Links {
     }
     for (const [address, link] of [...this.#links]) {
       if (wanted.has(address)) continue;
+      link.memory.flush(LAST_SEEN);
       this.#links.delete(address);
       core.meshNow()?.dropLink(address);
       core.runner.close(link.scoped);
@@ -578,7 +590,10 @@ export class Links {
     if ((state === "online" || state === "offline") && this.#core.data.record("link", address) !== state) this.#core.data.put("link", address, state);
     const was = link.state.state;
     if (state === "online") link.down = null;
-    else if (was === "online") link.down = this.#core.host.nowMs();
+    else if (was === "online") {
+      link.down = this.#core.host.nowMs();
+      link.memory.flush(LAST_SEEN);
+    }
     // Gone as its update takes it down: said so from the moment it goes, not only once it is taken for offline.
     if (state !== "online" && value.cause !== "lock" && value.cause !== "network" && this.#updating(address)) value = { ...value, cause: "updating" };
     link.state = value;
@@ -776,6 +791,7 @@ export class Links {
             misses = 0;
             reached = true;
             link.heard = core.host.nowMs();
+            self.#noteContact(link, link.heard);
             const streamBuild = replyHeader(opened.success, BUILD_HEADER);
             if (typeof streamBuild === "string" && streamBuild !== "") link.build = streamBuild;
             // Live events are not in the event log. Even a resumed stream gives a new snapshot of running sessions.
@@ -812,8 +828,10 @@ export class Links {
                   for (;;) {
                     up = yield* health(link.addr, up);
                     if (link.generation !== generation) return;
-                    if (up && link.state.state === "reconnecting") self.setLink(address, { state: "online" });
-                    else if (!up && link.state.state === "online") self.setLink(address, { state: "reconnecting", message: t("station.core.streamIdle") });
+                    if (up && link.state.state === "reconnecting") {
+                      self.#noteContact(link, core.host.nowMs());
+                      self.setLink(address, { state: "online" });
+                    } else if (!up && link.state.state === "online") self.setLink(address, { state: "reconnecting", message: t("station.core.streamIdle") });
                   }
                 }),
               );
@@ -855,6 +873,7 @@ export class Links {
               if (chunk === null) break;
               heard = core.host.nowMs();
               link.heard = heard;
+              self.#noteContact(link, heard);
               link.back?.heard();
               read += chunk.length;
               if (link.state.state === "reconnecting") self.setLink(address, { state: "online" });

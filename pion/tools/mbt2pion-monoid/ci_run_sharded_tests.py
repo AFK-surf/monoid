@@ -307,6 +307,20 @@ def run_chunk(testbin: str, chunk: list[tuple[int, str]]) -> list[tuple[str, boo
     return out
 
 
+def build_chunks(
+    shard_tests: list[tuple[int, str]],
+    chunk_size: int,
+    known_fails: dict[str, dict],
+) -> list[list[tuple[int, str]]]:
+    """Batch normal tests by `chunk_size`, and isolate allowlisted `known_fails` into
+    1-test chunks so an expected failure never forces re-execution of passing neighbors."""
+    normal = [pair for pair in shard_tests if pair[1] not in known_fails]
+    expected_red = [pair for pair in shard_tests if pair[1] in known_fails]
+    chunks = [normal[i : i + chunk_size] for i in range(0, len(normal), chunk_size)]
+    chunks.extend([[pair] for pair in expected_red])
+    return chunks
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("pkg_dir")
@@ -371,7 +385,7 @@ def main() -> int:
     t0 = time.monotonic()
     with tempfile.TemporaryDirectory(prefix="pion-shard-") as tmp_dir:
         testbin = build_and_find_testbin(pionc, args.pkg_dir, tmp_dir, all_tests)
-        chunks = [shard_tests[i : i + args.chunk_size] for i in range(0, len(shard_tests), args.chunk_size)]
+        chunks = build_chunks(shard_tests, args.chunk_size, known_fails)
         results: list[tuple[str, bool, int, str]] = []
         with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as ex:
             for batch in ex.map(lambda c: run_chunk(testbin, c), chunks):

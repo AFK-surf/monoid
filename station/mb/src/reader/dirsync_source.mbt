@@ -580,14 +580,17 @@ async fn Actors::sync_dir(self : Actors, station : String, workspace : String, s
     Null => ""
     v => js_text(v)
   }
+  let handoff = field_of(begun, "handoff") is True
   let listing = self.list_local(dir)
   let there = sync_pages(ask, "sync.manifest", id)
   let base = sync_pages(ask, "sync.base", id)
   // Compared with the last source version, not the mirror's possibly newer task output.
   let same = (f : Local) => base.get(f.path) is Some((h, m)) && h == f.hash && m == f.mode
   // What would go with the index's id is hashed first: with a Git filter or eol conversion (a .bat checked out with
-  // CRLF, LFS) the bytes on disk are not what the index names, and what the mirror has may be them already.
-  let again = listing.files.filter(f => f.indexed && !same(f))
+  // CRLF, LFS) the bytes on disk are not what the index names, and what the mirror has may be them already. On a
+  // cross-worktree handoff, hash all indexed files by actual working-tree bytes so identical index IDs with differing
+  // checkout bytes (e.g. LF vs CRLF) are never skipped.
+  let again = listing.files.filter(f => f.indexed && (handoff || !same(f)))
   let gone : Map[String, Bool] = {}
   let got = self.scan(dir, again.map(f => f.path), true)
   for i, f in again {

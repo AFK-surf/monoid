@@ -1,0 +1,90 @@
+import "station_jobs"
+import "base_codec"
+import "host_http"
+import "sql_db"
+import "station_tools"
+
+fn field(j : base_codec::Json, name : String) -> String {
+  match base_codec::json_get(j,name) { Some(Str(s)) => s; _ => "" }
+}
+
+fn failure(id : base_codec::Json, code : Int, message : String) -> host_http::Reply {
+  reply(200,RpcFailure::{jsonrpc:"2.0",id:id,error:RpcError::{code:code,message:message}}.to_json())
+}
+
+fn text_result(text : String, error : Bool) -> base_codec::Json {
+  ToolResult::{content:[TextContent::{kind:"text",text:text}],is_error:if error { Some(true) } else { None }}.to_json_value()
+}
+
+fn mcp(w : World, db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, auth : String, raw : String) -> host_http::Reply {
+  let token = station_tools::extract_bearer_token(Some(auth))
+  let unauthorized = reply(401,"{\"error\":\"unknown session token\"}")
+  if token == "" || token.starts_with("revoked:") { return unauthorized }
+  let (session,workspace) = match db.first("SELECT key,ws FROM sessions WHERE token=?1 AND archived_at IS NULL LIMIT 1",[base_codec::json_str(token)]) {
+    Ok(Some(row)) => match sql_db::row_val(row,"key") { Str(s) => (s,optional(text_column(row,"ws"))); _ => return unauthorized }
+    Ok(None) => return unauthorized
+    Err(e) => return reply(500,e.message)
+  }
+  let req = match RpcRequest::from_json(raw) {
+    Ok(req) if req.jsonrpc == "2.0" => req
+    _ => return failure(base_codec::json_null(),-32600,"invalid request")
+  }
+  let id = match req.id { Some(v) => v; None => return reply(202,"") }
+  let params = req.params.unwrap_or(base_codec::json_obj([]))
+  let result = match req.method {
+    "ping" => base_codec::json_obj([])
+    "initialize" => {
+      let version = match base_codec::json_get(params,"protocolVersion") { Some(Str(v)) => v; _ => "2025-06-18" }
+      base_codec::json_obj([
+        ("protocolVersion",base_codec::json_str(version)),
+        ("capabilities",base_codec::json_obj([("tools",base_codec::json_obj([]))])),
+        ("serverInfo",base_codec::json_obj([("name",base_codec::json_str("still.fail")),("version",base_codec::json_str("0.0.0"))]))
+      ])
+    }
+    "tools/list" => {
+      let tools : Array[base_codec::Json] = []
+      for decl in station_tools::station_tools() {
+        if decl.name == "chat_read" || decl.name == "chat_history" || decl.name == "chat_list" || decl.name == "chat_archive" || decl.name == "chat_create" || decl.name == "job_start" || decl.name == "job_log" || decl.name == "job_list" || decl.name == "job_stop" || decl.name == "session_send" || decl.name == "chat_post" || decl.name == "chat_state" || decl.name == "chat_configure" { tools.push(station_tools::declared_json(decl,None)) }
+      }
+      base_codec::json_obj([("tools",base_codec::json_arr(tools))])
+    }
+    "tools/call" => match ToolCall::from_json_value(params) {
+      Err(e) => return failure(id,-32602,e)
+      Ok(c) => {
+        if c.name=="session_send" || c.name=="chat_create" { owner.inbox_changed=true }
+        let ctx = station_tools::CallContext::{session:session,unbound_reason:if !session_member(w,owner.data,workspace) { Some(station_tools::UNBOUND_REFUSAL) } else { None }}
+        match station_tools::check_call_guard(ctx,c.name,false,c.arguments.unwrap_or(base_codec::json_null())) {
+          Some(why) => text_result(why,true)
+          None => match c.name {
+            "chat_create" | "chat_read" | "chat_history" | "chat_list" | "chat_archive" => {
+              let args = c.arguments.unwrap_or(base_codec::json_null())
+              let result = match c.name {
+                "chat_create" => create_chat(w,db,owner.data,session,args)
+                "chat_archive" => archive_chat(w,db,jobs,owner,Some(session),field(args,"chat"))
+                _ => chat_query(db,session,c.name,args)
+              }
+              match result { Ok(s) => text_result(s,false); Err(e) => text_result(e.message,true) }
+            }
+            "job_start" | "job_list" | "job_log" | "job_stop" => job_tool(w,db,jobs,session,c.name,c.arguments.unwrap_or(base_codec::json_null()))
+            "chat_configure" => {
+              let args = c.arguments.unwrap_or(base_codec::json_null())
+              match configure(w,db,optional(field(args,"chat")).unwrap_or(session),Some(session),args) {
+                Ok(j) => text_result(base_codec::json_stringify(j),false)
+                Err(e) => text_result(e.message,true)
+              }
+            }
+            "chat_post" => guarded_post(w,db,owner,session,c.arguments.unwrap_or(base_codec::json_null()))
+            "chat_state" => post_state(w,db,owner,session,c.arguments.unwrap_or(base_codec::json_null()),false)
+            "session_send" => match Letter::from_json_value(c.arguments.unwrap_or(base_codec::json_null())) {
+              Err(e) => text_result(e,true)
+              Ok(letter) => send_letter(w,db,session,letter)
+            }
+            _ => text_result("unknown tool: " + c.name,true)
+          }
+        }
+      }
+    }
+    _ => return failure(id,-32601,"method not found")
+  }
+  reply(200,RpcResult::{jsonrpc:"2.0",id:id,result:result}.to_json())
+}

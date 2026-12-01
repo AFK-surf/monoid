@@ -15,6 +15,7 @@ pub struct BodyStream {
 
 pub enum Handler {
   Respond(Reply)
+  Text((String) -> Reply)
   Json((json::JsonValue) -> Reply)
   Stream(BodyStream)
 }
@@ -33,7 +34,7 @@ fn begin_body(c : Client, head : http1::Request, handler : Handler) -> Unit {
   let remaining = head.content_length().unwrap_or(0L)
   match handler {
     Respond(r) => { reply(c,r.status.to_string(),r.body); return }
-    Json(_) => if remaining > json_limit.to_int64() { reply(c,"413 Payload Too Large",""); return }
+    Text(_) | Json(_) => if remaining > json_limit.to_int64() { reply(c,"413 Payload Too Large",""); return }
     Stream(s) => {
       c.response = "HTTP/1.1 " + s.status.to_string() + " \r\nConnection: close\r\n\r\n"
       c.stream_close = Some(s.close)
@@ -46,7 +47,7 @@ fn begin_body(c : Client, head : http1::Request, handler : Handler) -> Unit {
 fn body_chunk(c : Client, b : Body, data : Bytes) -> Bool {
   match b.handler {
     Stream(s) => { c.response = c.response + (s.chunk)(data); true }
-    Json(_) => {
+    Text(_) | Json(_) => {
       if data.length() > json_limit - b.size { reply(c,"413 Payload Too Large",""); return false }
       b.buf.write_string(data.to_string())
       b.size = b.size + data.length()
@@ -59,6 +60,7 @@ fn body_chunk(c : Client, b : Body, data : Bytes) -> Bool {
 fn body_done(c : Client, b : Body) -> Unit {
   c.body = None
   match b.handler {
+    Text(f) => { let r = f(b.buf.to_string()); reply(c,r.status.to_string(),r.body) }
     Json(f) => match json::parse(b.buf.to_string()) {
       Ok(j) => { let r = f(j); reply(c,r.status.to_string(),r.body) }
       Err(_) => reply(c,"400 Bad Request","invalid JSON\n")

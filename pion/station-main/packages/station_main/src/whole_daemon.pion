@@ -137,6 +137,14 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
     on_loop_step: fn(ctx : DaemonCtx, _now : Int64, _wall : Int64) -> Unit { rt.on_loop_step(ctx, _now, _wall) },
     on_tick: fn(ctx : DaemonCtx, now : Int64, wall : Int64) -> Unit { rt.on_tick(ctx, now, wall) },
     on_cloud_changed: fn(ctx : DaemonCtx, w_s : Int64, w_ms : Int64, connected : Bool) -> Unit { rt.on_cloud_changed(ctx, w_s, w_ms, connected) },
+    on_control_frame: Some(fn(ctx : DaemonCtx, typ : String, frame : base_codec::Json, w_ms : Int64) -> Unit {
+      match rt.state_opt {
+        Some(st) => control_plane_on_ws_frame(ctx, st, typ, frame, w_ms)
+        None => if typ == "channel_inbound" {
+          cp_ack(ctx, station_common::json_str_field(frame, "id").unwrap_or(""), false, "", Some("station_not_ready"))
+        }
+      }
+    }),
     on_carried: fn(ctx : DaemonCtx, carried : base_codec::Json) -> Unit { rt.on_carried(ctx, carried) },
     on_handover_start: fn(ctx : DaemonCtx) -> Result[Unit, String] { rt.on_handover_start(ctx) },
     on_shutdown: fn(ctx : DaemonCtx) -> Unit { rt.on_shutdown(ctx) },

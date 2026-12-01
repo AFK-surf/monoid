@@ -11,7 +11,6 @@
 //      succeeds releases `read_only_handover` and Rig `held`.
 //   3. Steady state: `handle_peer_rpc`, `handle_peer_http`, `handle_mcp_http`, `on_tick`.
 //   4. Handover & exit: `export_handover`, `shutdown` (`active_object_count() == 0`).
-
 import "base_codec"
 import "form"
 import "host_shim"
@@ -735,6 +734,7 @@ pub fn WholeCore::init_pre_handover(
       Err(e) => (None, Some(e))
     }
   }
+  agents.managed_profiles.init_flags(match cfg_opt { Some(c) => c.raw(), None => base_codec::json_obj([]) }, station_sys::env_get("STILLFAIL_MANAGED_PROFILES"))
   let updates = station_drivers::RuntimeUpdatesManager::new()
   let get_live_home_ws = fn() -> String { auth_policy.home_workspace }
   let waiting_tracker = station_api::WaitingTracker::new(build_waiting_store_port_live(store, get_live_home_ws, get_live_home_ws))

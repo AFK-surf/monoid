@@ -4,6 +4,7 @@ import "http"
 pub enum Route {
   Health
   Events
+  SessionEvents
   Status
   Handle((Request) -> Handler)
 }
@@ -24,9 +25,14 @@ fn request(head : http1::Request) -> Request {
   Request::{ raw_path: raw, path: path, query: query, params: http::query_params(query), head: head }
 }
 
-pub struct Routes { paths : Map[String, Map[String,Route]] }
+struct PathRoute { parts : Array[String]; methods : Map[String, Route] }
 
-pub fn Routes::new() -> Routes { Routes::{ paths: Map::new() } }
+pub struct Routes {
+  paths : Map[String, Map[String,Route]]
+  patterns : Array[PathRoute]
+}
+
+pub fn Routes::new() -> Routes { Routes::{ paths: Map::new(), patterns: [] } }
 
 pub fn Routes::add(self : Routes, method : String, path : String, route : Route) -> Unit {
   let methods = self.paths.get(path).unwrap_or(Map::new())
@@ -35,6 +41,34 @@ pub fn Routes::add(self : Routes, method : String, path : String, route : Route)
 }
 
 pub fn Routes::get(self : Routes, path : String, route : Route) -> Unit { self.add("GET",path,route) }
+
+// A colon segment matches one nonempty encoded path component. Handlers decode
+// identifiers after matching so an encoded slash never changes the route.
+pub fn Routes::pattern(self : Routes, method : String, path : String, route : Route) -> Unit {
+  let parts = path.split("/")
+  for p in self.patterns {
+    if p.parts.join("/") == path { p.methods.set(method, route); return }
+  }
+  let methods : Map[String, Route] = Map::new()
+  methods.set(method, route)
+  self.patterns.push(PathRoute::{parts:parts, methods:methods})
+}
+
+fn Routes::lookup(self : Routes, path : String) -> Option[Map[String, Route]] {
+  match self.paths.get(path) { Some(m) => return Some(m); None => () }
+  let parts = path.split("/")
+  for p in self.patterns {
+    if parts.length() != p.parts.length() { continue }
+    let mut matches = true
+    for i in 0..<parts.length() {
+      if p.parts[i].starts_with(":") {
+        if parts[i] == "" { matches = false; break }
+      } else if p.parts[i] != parts[i] { matches = false; break }
+    }
+    if matches { return Some(p.methods) }
+  }
+  None
+}
 
 fn local_authority(host : String, port : Int) -> Bool {
   let mut split_at = host.length() - 1

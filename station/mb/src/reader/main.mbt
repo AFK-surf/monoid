@@ -1061,6 +1061,7 @@ fn main {
         { "kind": "legacy-policy", .. } => Some(@legacy.policy_step(db))
         { "kind": "job-ends", .. } => Some(@legacy.job_ends_step(db))
         { "kind": "job-ended-time", .. } => Some(@legacy.job_ended_time_step(db))
+        { "kind": "usage-files-session", .. } => Some(@legacy.usage_files_session_step(db))
         { "kind": "directory", .. } => {
           @activity.directory_install(db)
           Some(@activity.directory_step(db))

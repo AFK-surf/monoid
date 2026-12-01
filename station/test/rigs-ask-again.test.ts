@@ -1,7 +1,8 @@
-// A rig's reads retried with short bounded backoff where its process stopped or handed over as they were asked
-// (rigs/module.ts `askRig`): a whole station made one that only runs tasks hands over to its rig process just after it
-// is listed so, leaving a brief gap before the new rig binds the front where a zero-delay retry still failed as "no
-// station reached". Only reads are retried, and only on `PeerStopped`.
+// What a rig takes a repeat of as the same (its reads, and the statements its person signed: rig/grants.ts) retried
+// with short bounded backoff where its process stopped or handed over as they were asked (rigs/module.ts `askRig`): a
+// whole station made one that only runs tasks hands over to its rig process just after it is listed so, leaving a
+// brief gap before the new rig binds the front where a zero-delay retry still failed as "no station reached". Only on
+// `PeerStopped`; `rig.full` and `rig.join` never.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { PeerGone, PeerStopped } from "../src/mesh/peer.ts";
@@ -58,8 +59,18 @@ test("a retry that fails with a non-PeerStopped error stops immediately without 
   assert.deepEqual(waits, [50]);
 });
 
-test("what changes the rig is never asked again: the process that stopped may have taken it", async () => {
-  for (const method of ["rig.grant", "rig.revoke", "rig.settings", "rig.full", "rig.join", "rig.added", "remote.start"]) {
+test("a statement its person signed rides out the handover too: the rig takes it again as the same (FB-100)", async () => {
+  for (const method of ["rig.grant", "rig.revoke", "rig.release", "rig.settings", "rig.device", "rig.added"]) {
+    const waits: number[] = [];
+    const { ask, asked } = asking(new PeerStopped());
+    assert.deepEqual(await askRig(ask, RIG, { method, workspace: "ws" }, async (ms) => { waits.push(ms); }), { answered: method });
+    assert.deepEqual(asked, [`aaaa ${method}`, `aaaa ${method}`]);
+    assert.deepEqual(waits, [50]);
+  }
+});
+
+test("what changes the machine itself is never asked again: the process that stopped may have taken it", async () => {
+  for (const method of ["rig.full", "rig.join", "remote.start"]) {
     const waits: number[] = [];
     const stopped = new PeerStopped();
     const { ask, asked } = asking(stopped);

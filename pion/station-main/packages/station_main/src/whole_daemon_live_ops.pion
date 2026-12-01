@@ -1198,6 +1198,7 @@ fn live_save_quota_or_err(
       live_mark_quota_seq_applied(st, profile_id, req_seq)
       st.core.api.hooks.pace_cache.apply_quota(profile_id, q, now_w)
       st.core.api.events.overview_changed("profiles")
+      control_plane_on_profile_quota_saved(st, profile_id, now_w)
       Ok(())
     }
     Err(e) => Err(station_api::json_error(500, e))
@@ -1616,7 +1617,7 @@ pub fn try_intercept_async_accounts_op(
     None => return None
   }
   let ops_lang = station_whole::api_lang_to_ops(lang)
-  let raw_cfg = ctx.config_file.raw()
+  let raw_cfg = live_config_raw(st.core, ctx.cfg_raw)
   let entry = match live_find_profile_by_id(raw_cfg, id) {
     Some(e) if live_profile_visible_ws(e, viewer) => e
     _ => return Some(Err(station_api::json_error(404, "unknown profile " + id)))

@@ -491,6 +491,7 @@ fn make_fake_dirsync(
       }
     },
     is_stub: false,
+    real_sync_pool: false,
   }
 }
 
@@ -1574,6 +1575,7 @@ test "sessions_remote: remote_files in_turn_k finalizer and HubGen rotation isol
     read_manifest_k: ds_barrier.read_manifest_k,
     with_submodules_k: ds_barrier.with_submodules_k,
     is_stub: false,
+    real_sync_pool: false,
   }
   state2.root = "/data/remote"
   let ctx2_ds = RemoteCtx::new(host, gen2, "/", state2, sessions_core::SessionDispatch::stub(), ds_barrier)
@@ -1923,6 +1925,7 @@ test "sessions_remote: clean_request_k pending/expiry and sync_of_k coalescing +
     read_manifest_k: dirsync.read_manifest_k,
     with_submodules_k: dirsync.with_submodules_k,
     is_stub: false,
+    real_sync_pool: false,
   }
   let ctx = RemoteCtx::new(host, gen, "/", state, sessions_core::SessionDispatch::stub(), dirsync)
 
@@ -2215,6 +2218,7 @@ test "sessions_remote: clean_request_k pending/expiry and sync_of_k coalescing +
     read_manifest_k: ds_src.read_manifest_k,
     with_submodules_k: ds_src.with_submodules_k,
     is_stub: false,
+    real_sync_pool: false,
   }
   let ctx_src = RemoteCtx::new(host, gen, "/", state, sessions_core::SessionDispatch::stub(), ds_src)
   let rpc_sync_put = fn(f : String, args : Array[base_codec::Json]) -> (Bool, base_codec::Json) {
