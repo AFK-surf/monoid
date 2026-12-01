@@ -513,11 +513,14 @@ try {
     const expectedLen = expectedChain.length;
     if (expectedLen <= beforeLen) throw new Error(`expected fifth person-chains to advance (${expectedLen} <= ${beforeLen})`);
     const expectedTailSig = expectedChain.at(-1)?.sig?.sig;
-    // Freeze the first station and close frank's devices so neither peer mesh sync nor device push can reach sixth:
-    // ONLY Cloud presence (`person_lock.get`) can deliver the removal entry to sixth on reconnect.
-    stationDo("freeze");
+    // Close frank's devices before freezing the first station so the freeze window stays short, and neither
+    // peer mesh sync nor device push can reach sixth: ONLY Cloud presence (`person_lock.get`) can deliver
+    // the removal entry to sixth on reconnect.
     await qDev.close();
     await yDev.close();
+    const frozenAt = Date.now();
+    stationDo("freeze");
+    const secondRestartedAt = Date.now();
     try {
       stationDo("second-again");
       await whenChanged(
@@ -535,6 +538,14 @@ try {
       await yDev.restart();
     }
     for (const id of both()) await inThree(qDev, id, (s) => s.state === "online");
+    // Both stations were SIGKILL'd & restarted above (`second-stop` + `freeze`/`thaw`); wait until A's core
+    // drops its pre-restart QUIC sockets and completes its reconnect refresh on both new station processes
+    // before the next round writes vault rekeys to them.
+    await vDev.answered(fifthId, "/chats", frozenAt, 60_000, true);
+    await vDev.answered(sixthId, "/chats", secondRestartedAt, 60_000, true);
+    await vDev.answered(fifthId, "/vault/vaults", frozenAt, 60_000, true);
+    await vDev.answered(sixthId, "/vault/vaults", secondRestartedAt, 60_000, true);
+    for (const id of both()) await inThree(vDev, id, (s) => s.state === "online");
     for (const id of both()) log(`  Y sees ${id === fifthId ? "the first" : "the second"}: ${short(await inThree(yDev, id, (s) => s.state !== "online" && s.state !== "connecting"))}`);
   });
   // (the vault keyed anew without P as part of its removal, the box key read then if it must be, as before a move:
