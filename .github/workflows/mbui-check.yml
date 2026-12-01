@@ -340,47 +340,6 @@ jobs:
             TIMES=1 MBC_REAL_CC=clang TARGETS=native PARTS=${{ env.PART }} APP_GROUP=${{ env.GROUP == 'build' && '1/4' || env.GROUP }} APP_BUILD_OUT=${{ env.GROUP == 'build' && env.PART == 'app' && format('{0}/app-test', runner.temp) || '' }} REALSIZE_BUILD_OUT=${{ env.GROUP == 'build' && env.PART == 'realsize' && format('{0}/realsize-test', runner.temp) || '' }} PAGES_TEST_BUILD_OUT=${{ env.GROUP == 'build' && env.PART == 'pages_test' && format('{0}/pages-test', runner.temp) || '' }} PKGS_BUILD_OUT=${{ env.GROUP == 'pkgs' && format('{0}/pkgs-test', runner.temp) || '' }} PKGS_BUILD_ONLY=${{ env.GROUP == 'pkgs' && '1' || '' }} REPLAY_BUILD_OUT=${{ env.GROUP == 'build' && env.PART == 'replay' && format('{0}/replay-test', runner.temp) || '' }} SFAPP_SHARDS=${{ github.event_name == 'schedule' && 1 || 4 }} LINES_OUT=40 bash scripts/with-timeout.sh @$((JOB_END - ${{ (env.GROUP == 'build' || env.GROUP == 'pkgs') && env.OWN != 'm-' && !startsWith(github.ref, 'refs/heads/release/') && 35 || 25 }})) bash apps/mbui/scripts/test.sh 2>&1 | tee -a "$RUNNER_TEMP/mbui-test.log" || { s=$?; [ $s != 124 ] || exit 124; code=1; }
           done
           exit $code
-      # Stage test binaries through Cloudflare R2 and hand the ~400 B receipt manifest to downstream jobs via outputs,
-      # eliminating 44 actions/download-artifact@v4 calls (whose Node 24 @actions/http-client socket timer hangs 180 s
-      # on Azure Blob retries: #46591076588, #46692389463, #46726962650). Falls back cleanly to direct upload/download
-      # if OIDC staging is unavailable (fork PRs, workflow_run, or transient cloud errors).
-      - name: Stage test binaries via R2
-        id: handoff
-        if: ${{ always() && !cancelled() && github.event_name != 'workflow_run' && ((env.GROUP == 'build' && steps.tests.outcome == 'success') || env.GROUP == 'pkgs') }}
-        run: |
-          case "$GROUP:$PART" in
-            build:app)        part=app;        dir="$RUNNER_TEMP/app-test" ;;
-            build:realsize)   part=realsize;   dir="$RUNNER_TEMP/realsize-test" ;;
-            build:pages_test) part=pages_test; dir="$RUNNER_TEMP/pages-test" ;;
-            build:replay)     part=replay;     dir="$RUNNER_TEMP/replay-test" ;;
-            pkgs:*)           part=pkgs;       dir="$RUNNER_TEMP/pkgs-test" ;;
-            *) exit 0 ;;
-          esac
-          [ -d "$dir" ] && [ -n "$(ls -A "$dir")" ] || exit 0
-          if bash scripts/mbui-artifact-handoff.sh put "$part" "$dir" "$GITHUB_SHA"; then
-            echo "manifest=$(tr -d '\n' < "$dir/natives.r2.json")" >> "$GITHUB_OUTPUT"
-          else
-            echo "::warning::mbui-artifact-handoff put failed for $part; falling back to Actions artifact upload"
-          fi
-      - if: env.GROUP == 'build' && env.PART == 'app' && steps.handoff.outputs.manifest == ''
-        uses: actions/upload-artifact@v4
-        with: { name: "mbui-app-test-${{ github.run_id }}", path: "${{ runner.temp }}/app-test", retention-days: 1, compression-level: 6, overwrite: true }
-      - if: env.GROUP == 'build' && env.PART == 'realsize' && steps.handoff.outputs.manifest == ''
-        uses: actions/upload-artifact@v4
-        with: { name: "mbui-realsize-test-${{ github.run_id }}", path: "${{ runner.temp }}/realsize-test", retention-days: 1, compression-level: 6, overwrite: true }
-      - if: env.GROUP == 'build' && env.PART == 'pages_test' && steps.handoff.outputs.manifest == ''
-        uses: actions/upload-artifact@v4
-        with: { name: "mbui-pages-test-${{ github.run_id }}", path: "${{ runner.temp }}/pages-test", retention-days: 1, compression-level: 6, overwrite: true }
-      # (the small packages' test programs and their tests' lists, for app-rates' 1/4's runs: after red tests too, the
-      # programs put there before they ran, so the rates' runs still say what they find; none put, the build failed.
-      # A branch's too, for rates-changed's runs of the packages' test files it changed: some 2 s of upload)
-      - if: always() && !cancelled() && env.GROUP == 'pkgs' && github.event_name != 'workflow_run' && steps.handoff.outputs.manifest == ''
-        uses: actions/upload-artifact@v4
-        with: { name: "mbui-pkgs-test-${{ github.run_id }}", path: "${{ runner.temp }}/pkgs-test", retention-days: 1, compression-level: 6, if-no-files-found: ignore, overwrite: true }
-      # (the flows' test program and its tests' list, for the replay-fps job's runs)
-      - if: env.GROUP == 'build' && env.PART == 'replay' && steps.handoff.outputs.manifest == ''
-        uses: actions/upload-artifact@v4
-        with: { name: "mbui-replay-test-${{ github.run_id }}", path: "${{ runner.temp }}/replay-test", retention-days: 1, compression-level: 6, overwrite: true }
       # (the tests stopped or failed: what they left running (moon, mbc, clang) stopped before the units are tarred and
       # saved, the store still as they are read; found by the tests step's mark, so on ci-1 another runner's are left
       # alone. On GitHub's runner, the job's alone, by name too, and the locks a stopped compile left taken out)
@@ -538,6 +497,55 @@ jobs:
             !apps/mbui/_build/**/*.mbc
             !apps/mbui/_build/**/*.mbc/**
           key: ${{ env.MOON_KEY }}
+      # Stage test binaries through Cloudflare R2 after cache saves (so a slow or stalled upload can never cost the
+      # MBC store or moon _build cache) and hand the JSON receipt manifest to downstream jobs via outputs, eliminating
+      # 44 actions/download-artifact calls (whose Node 24 @actions/http-client socket timer hangs 180 s on Azure Blob
+      # retries: #46591076588, #46692389463, #46726962650, #46728037790). Bounded against JOB_END (leaving >= 12 s for
+      # fallback Actions artifact upload) and capped at 60 s so transient R2 stalls fall back cleanly.
+      - name: Stage test binaries via R2
+        id: handoff
+        if: ${{ always() && !cancelled() && github.event_name != 'workflow_run' && ((env.GROUP == 'build' && steps.tests.outcome == 'success') || env.GROUP == 'pkgs') }}
+        run: |
+          case "$GROUP:$PART" in
+            build:app)        part=app;        dir="$RUNNER_TEMP/app-test" ;;
+            build:realsize)   part=realsize;   dir="$RUNNER_TEMP/realsize-test" ;;
+            build:pages_test) part=pages_test; dir="$RUNNER_TEMP/pages-test" ;;
+            build:replay)     part=replay;     dir="$RUNNER_TEMP/replay-test" ;;
+            pkgs:*)           part=pkgs;       dir="$RUNNER_TEMP/pkgs-test" ;;
+            *) exit 0 ;;
+          esac
+          [ -d "$dir" ] && [ -n "$(ls -A "$dir")" ] || exit 0
+          reserve=12
+          left=$(( JOB_END - $(date +%s) - reserve ))
+          if [ "$left" -lt 8 ]; then
+            echo "::warning::only $((left + reserve)) s left before JOB_END; skipping R2 staging for $part and falling back to Actions artifact upload"
+            exit 0
+          fi
+          budget=$(( left < 60 ? left : 60 ))
+          if bash scripts/with-timeout.sh "$budget" bash scripts/mbui-artifact-handoff.sh put "$part" "$dir" "$GITHUB_SHA"; then
+            echo "manifest=$(tr -d '\n' < "$dir/natives.r2.json")" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::mbui-artifact-handoff put failed or timed out for $part; falling back to Actions artifact upload"
+          fi
+      - if: steps.tests.outcome == 'success' && env.GROUP == 'build' && env.PART == 'app' && steps.handoff.outputs.manifest == ''
+        uses: actions/upload-artifact@v4
+        with: { name: "mbui-app-test-${{ github.run_id }}", path: "${{ runner.temp }}/app-test", retention-days: 1, compression-level: 6, overwrite: true }
+      - if: steps.tests.outcome == 'success' && env.GROUP == 'build' && env.PART == 'realsize' && steps.handoff.outputs.manifest == ''
+        uses: actions/upload-artifact@v4
+        with: { name: "mbui-realsize-test-${{ github.run_id }}", path: "${{ runner.temp }}/realsize-test", retention-days: 1, compression-level: 6, overwrite: true }
+      - if: steps.tests.outcome == 'success' && env.GROUP == 'build' && env.PART == 'pages_test' && steps.handoff.outputs.manifest == ''
+        uses: actions/upload-artifact@v4
+        with: { name: "mbui-pages-test-${{ github.run_id }}", path: "${{ runner.temp }}/pages-test", retention-days: 1, compression-level: 6, overwrite: true }
+      # (the small packages' test programs and their tests' lists, for app-rates' 1/4's runs: after red tests too, the
+      # programs put there before they ran, so the rates' runs still say what they find; none put, the build failed.
+      # A branch's too, for rates-changed's runs of the packages' test files it changed: some 2 s of upload)
+      - if: always() && !cancelled() && env.GROUP == 'pkgs' && github.event_name != 'workflow_run' && steps.handoff.outputs.manifest == ''
+        uses: actions/upload-artifact@v4
+        with: { name: "mbui-pkgs-test-${{ github.run_id }}", path: "${{ runner.temp }}/pkgs-test", retention-days: 1, compression-level: 6, if-no-files-found: ignore, overwrite: true }
+      # (the flows' test program and its tests' list, for the replay-fps job's runs)
+      - if: steps.tests.outcome == 'success' && env.GROUP == 'build' && env.PART == 'replay' && steps.handoff.outputs.manifest == ''
+        uses: actions/upload-artifact@v4
+        with: { name: "mbui-replay-test-${{ github.run_id }}", path: "${{ runner.temp }}/replay-test", retention-days: 1, compression-level: 6, overwrite: true }
       # (what the run counted of how what moves goes, MBUI_TEST_MOTION=count: in the summary; and that and what it said of
       # the bars, MBUI_TEST_BARS too, whole as an artifact, for motion-bars)
       - name: How what moves goes

@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # Stage or restore an mbui-check test-binary directory through Cloudflare R2 (scripts/native-handoff.mjs).
 #
-# Producer (self-hosted non-main pipeline runs only):
+# Producer:
 #   bash scripts/mbui-artifact-handoff.sh put <part> <dir> <commit>
-#   Packs <dir> (when non-empty) into mbui-<slug>-<24hex>.tar.gz, uploads it via native-handoff.mjs put,
-#   and replaces <dir> with only natives.r2.json (~1 KB) so actions/upload-artifact@v4 does not push
-#   68+ MB to Azure Blob Storage over congested self-hosted egress.
+#   Packs <dir> (when non-empty) into mbui-<slug>-<24hex>.tar.gz in a temporary staging directory, uploads it via
+#   native-handoff.mjs put, and replaces <dir> with natives.r2.json (JSON receipt manifest) only after staging succeeds
+#   (so a failure or timeout leaves <dir> untouched for fallback artifact upload).
 #
 # Consumer (every runner):
 #   [MBUI_HANDOFF_MANIFEST='[...]'] bash scripts/mbui-artifact-handoff.sh get <dir> <commit>
@@ -36,7 +36,7 @@ case "$op" in
     fi
     archive="mbui-${slug}-${commit:0:24}.tar.gz"
     stage="$(mktemp -d "${RUNNER_TEMP:-/tmp}/mbui-handoff-stage.XXXXXX")"
-    trap 'rm -rf "$stage"' EXIT
+    trap 'rm -rf "$stage"' EXIT INT TERM
     if command -v pigz >/dev/null 2>&1; then
       tar -cf - -C "$dir" . | pigz -1 > "$stage/$archive"
     else

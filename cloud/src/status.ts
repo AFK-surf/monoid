@@ -511,7 +511,7 @@ async function repositoryClaims(request: Request, env: Env): Promise<({ reposito
 
 const NATIVE_CHUNK_MAX = 32 * 1024 * 1024;
 const NATIVE_UPLOAD_TTL_SECONDS = 120;
-const MBUI_CHECK_CALLERS = ["mbui-check.yml", "pipeline.yml", "mbui-testflight.yml"];
+const MBUI_CHECK_REUSABLE_CALLERS = ["pipeline.yml", "mbui-testflight.yml"];
 const MBUI_CHECK_EVENTS = new Set(["push", "workflow_dispatch", "schedule"]);
 
 /** A trusted CI workflow can stage a chunk for its other runners. The read receipt names only that chunk. */
@@ -531,13 +531,22 @@ export async function stageNative(request: Request, env: Env): Promise<Response>
     claims.ref !== "refs/heads/main" &&
     (claims.event_name === "push" || claims.event_name === "workflow_dispatch") &&
     claims.workflow_ref === `${claims.repository}/.github/workflows/pipeline.yml@${claims.ref}`;
-  const mbuiCheckOk =
+  const mbuiWorkflowRef = claims ? `${claims.repository}/.github/workflows/mbui-check.yml@${claims.ref}` : "";
+  const mbuiEventOk =
     isBranchRef &&
-    typeof claims.event_name === "string" &&
-    MBUI_CHECK_EVENTS.has(claims.event_name) &&
-    claims.job_workflow_ref === `${claims.repository}/.github/workflows/mbui-check.yml@${claims.ref}` &&
-    MBUI_CHECK_CALLERS.some((file) => claims.workflow_ref === `${claims.repository}/.github/workflows/${file}@${claims.ref}`);
-  if (!claims || !isValidSha || (!pipelineBranchOk && !mbuiCheckOk)) return denied();
+    typeof claims?.event_name === "string" &&
+    MBUI_CHECK_EVENTS.has(claims.event_name);
+  // Direct mbui-check.yml runs (push/schedule/workflow_dispatch) may omit job_workflow_ref; when present it must match.
+  const mbuiCheckDirectOk =
+    mbuiEventOk &&
+    claims.workflow_ref === mbuiWorkflowRef &&
+    (claims.job_workflow_ref === undefined || claims.job_workflow_ref === "" || claims.job_workflow_ref === mbuiWorkflowRef);
+  // Reusable calls from pipeline.yml or mbui-testflight.yml must present matching job_workflow_ref at the same ref.
+  const mbuiCheckCallerOk =
+    mbuiEventOk &&
+    claims.job_workflow_ref === mbuiWorkflowRef &&
+    MBUI_CHECK_REUSABLE_CALLERS.some((file) => claims.workflow_ref === `${claims.repository}/.github/workflows/${file}@${claims.ref}`);
+  if (!claims || !isValidSha || (!pipelineBranchOk && !mbuiCheckDirectOk && !mbuiCheckCallerOk)) return denied();
   const length = direct
     ? (await readJson(request, 256).catch(() => null))?.length
     : Number(request.headers.get("content-length"));

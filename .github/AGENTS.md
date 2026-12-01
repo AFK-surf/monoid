@@ -71,7 +71,7 @@
   missing). mbui-size downloads what it measures by `scripts/download-artifact.sh --optional`, `.github/actions/natives`
   downloads branch native receipts by `scripts/download-artifact.sh --merge --allow-empty`, and `workflows/mbui-check.yml`
   stages its 5 test-binary directories via R2 (`scripts/mbui-artifact-handoff.sh`, passing `natives.r2.json` in job
-  `outputs.manifest` with `actions/download-artifact@v4` kept only as an empty-manifest fallback), avoiding
+  `outputs.manifest` with actions/download-artifact kept only as an empty-manifest fallback), avoiding
   actions/download-artifact, which once ended 0 with half a zip on the disk (43955196994, 2026-11-16) and can hang
   180 s after completing on Node 24's retried `@actions/http-client` socket (46631707989, 46726962650, 2026-12-01): each zip is
   checked by its size and digest, a cut one taken on by Range, and the directory is there only when all matched zips came whole.

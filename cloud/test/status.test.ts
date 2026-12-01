@@ -136,10 +136,13 @@ test("a branch pipeline hands an R2 chunk to its readers by a receipt", async ()
     for (const wrong of [{ repository_id: "41" }, { event_name: "pull_request" }, { workflow_ref: "o/r/.github/workflows/other.yml@" + ref }]) {
       assert.equal((await put(wrong)).status, 401);
     }
-    // mbui-check.yml may stage on main (push, schedule, workflow_dispatch) and when called from mbui-testflight.yml or pipeline.yml,
-    // while direct pipeline.yml@refs/heads/main or mismatched callers stay refused.
+    // mbui-check.yml may stage on main (push, schedule, workflow_dispatch, with or without job_workflow_ref)
+    // and when called from mbui-testflight.yml or pipeline.yml at the same ref, while direct
+    // pipeline.yml@refs/heads/main, cross-ref callers, mismatched job_workflow_ref, or workflow_run stay refused.
     const mainRef = "refs/heads/main";
     for (const allowed of [
+      { ref: mainRef, event_name: "push", workflow_ref: `o/r/.github/workflows/mbui-check.yml@${mainRef}` },
+      { ref: mainRef, event_name: "schedule", workflow_ref: `o/r/.github/workflows/mbui-check.yml@${mainRef}` },
       { ref: mainRef, event_name: "push", workflow_ref: `o/r/.github/workflows/mbui-check.yml@${mainRef}`, job_workflow_ref: `o/r/.github/workflows/mbui-check.yml@${mainRef}` },
       { ref: mainRef, event_name: "schedule", workflow_ref: `o/r/.github/workflows/mbui-check.yml@${mainRef}`, job_workflow_ref: `o/r/.github/workflows/mbui-check.yml@${mainRef}` },
       { ref: mainRef, event_name: "workflow_dispatch", workflow_ref: `o/r/.github/workflows/mbui-testflight.yml@${mainRef}`, job_workflow_ref: `o/r/.github/workflows/mbui-check.yml@${mainRef}` },
@@ -149,8 +152,12 @@ test("a branch pipeline hands an R2 chunk to its readers by a receipt", async ()
     }
     for (const wrongMain of [
       { ref: mainRef, event_name: "push", workflow_ref: `o/r/.github/workflows/pipeline.yml@${mainRef}` },
+      { ref: mainRef, event_name: "push", workflow_ref: `o/r/.github/workflows/mbui-check.yml@${mainRef}`, job_workflow_ref: `o/r/.github/workflows/other.yml@${mainRef}` },
+      { ref: mainRef, event_name: "push", workflow_ref: `o/r/.github/workflows/mbui-check.yml@${mainRef}`, job_workflow_ref: `o/r/.github/workflows/mbui-check.yml@${ref}` },
+      { ref: mainRef, event_name: "push", workflow_ref: `o/r/.github/workflows/pipeline.yml@${mainRef}`, job_workflow_ref: `o/r/.github/workflows/mbui-check.yml@${ref}` },
       { ref: mainRef, event_name: "push", workflow_ref: `o/r/.github/workflows/other.yml@${mainRef}`, job_workflow_ref: `o/r/.github/workflows/mbui-check.yml@${mainRef}` },
       { ref: mainRef, event_name: "pull_request", workflow_ref: `o/r/.github/workflows/mbui-check.yml@${mainRef}`, job_workflow_ref: `o/r/.github/workflows/mbui-check.yml@${mainRef}` },
+      { ref: mainRef, event_name: "workflow_run", workflow_ref: `o/r/.github/workflows/mbui-check.yml@${mainRef}`, job_workflow_ref: `o/r/.github/workflows/mbui-check.yml@${mainRef}` },
       { ref: mainRef, event_name: "workflow_dispatch", workflow_ref: `o/r/.github/workflows/mbui-testflight.yml@${mainRef}`, job_workflow_ref: `o/r/.github/workflows/mbui-testflight.yml@${mainRef}` },
     ]) {
       assert.equal((await put(wrongMain)).status, 401);
