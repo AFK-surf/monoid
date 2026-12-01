@@ -686,23 +686,6 @@ pub fn pshare_is_borrowed_revoked(
   }
 }
 
-pub fn pshare_is_share_id_revoked(req_id : String, revoked : Option[Map[String, Bool]]) -> Bool {
-  if req_id.length() == 0 { return false }
-  match revoked {
-    Some(m) => {
-      let suffix = "\n" + req_id
-      let ks = m.keys()
-      for i in 0..<ks.length() {
-        if ks[i].ends_with(suffix) && m.get(ks[i]).unwrap_or(false) {
-          return true
-        }
-      }
-      false
-    }
-    None => false
-  }
-}
-
 fn profile_share_place_borrowed(
   ctx : DaemonCtx,
   st : WholeRuntimeState,
