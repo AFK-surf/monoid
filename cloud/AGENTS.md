@@ -42,7 +42,8 @@
   conflicting writes return 409 with `{ head, entries }`, and replacing an existing genesis requires explicit
   `replace: <currentGenesis>`. `Account` DO pushes `personal_lock` on `/v1/events` and sends a stateless
   `person_lock` wakeup hint to member workspaces' stations (which read authoritative chains from `Account` DO via
-  `person_lock.get`). Workspace lock 409 conflicts return `{ head, entries }`, and a new root only restarts an
+  `person_lock.get`). Workspace locks latch into strict linear CAS (`workspaces.lock_strict = 1`) on their first
+  `cas: true` write (rejecting `keep: true` forks with 409 `{ head, entries }`), and a new root only restarts an
   already-persisted `disable` chain (never in the same unverified batch). Plaintext moved-workspace statement bodies
   never enter `cloud/` (they stay workspace-only per `rules/AGENTS.md`). Once a chain moved (`moved` its last entry)
   whether it is on is said in its root's log, never here: its `locked` stays true for those from before, and nothing

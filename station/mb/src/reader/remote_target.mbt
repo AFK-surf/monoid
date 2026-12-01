@@ -1172,10 +1172,104 @@ async fn Actors::close_here(self : Actors, workspace : String, peer : String, se
 }
 
 ///|
+fn is_platform_dedup_unsupported(reason : String) -> Bool {
+  reason == "apfs-inplace-unsupported" || reason == "unsupported-platform"
+}
+
+///|
+/// Best-effort immediate cancellation of off-lane background mirror extent dedup.
+async fn Actors::cancel_dedup(self : Actors, workspace? : String = "", all? : Bool = false) -> Unit {
+  self.remote.dedup_preempted = true
+  self.remote.dedup_preempt_gen += 1
+  if self.remote.dedup_unsupported {
+    return
+  }
+  let args : Map[String, Json] = if all { { "all": jbool(true) } } else { { "sessionKey": jstr("ws:" + workspace) } }
+  ignore(self.fs("fs.dedup_cancel", args)) catch { _ => () }
+}
+
+///|
+/// Off-lane bounded CoW extent dedup over quiet idle mirrors grouped by workspace (never holds any room lane,
+/// immediately yields on hard low disk / budget pressure / foreground remote tasks / shutdown).
+async fn Actors::run_idle_dedup(self : Actors, by_ws : Map[String, Array[String]], start_gen : Int) -> Unit {
+  self.remote.dedup_running = true
+  defer {
+    self.remote.dedup_running = false
+    self.remote.dedup_preempted = false
+  }
+  if self.remote.stopped || self.remote.dedup_unsupported || self.remote.dedup_preempted || self.remote.dedup_preempt_gen != start_gen || self.remote.over > 0.0 {
+    return
+  }
+  for ws, roots in by_ws {
+    if roots.length() < 2 || self.remote.stopped || self.remote.dedup_unsupported || self.remote.dedup_preempted || self.remote.dedup_preempt_gen != start_gen || self.remote.over > 0.0 {
+      continue
+    }
+    let mut round = 0
+    while round < 8 && !self.remote.stopped && !self.remote.dedup_unsupported && !self.remote.dedup_preempted && self.remote.dedup_preempt_gen == start_gen && self.remote.over <= 0.0 {
+      let disk_low = truthy(self.rnode("diskLow", [jstr(self.remote.root)])) catch { _ => true }
+      if disk_low || self.remote.dedup_preempted || self.remote.dedup_preempt_gen != start_gen {
+        break
+      }
+      let running = self.running_owners() catch { _ => break }
+      if running.length() > 0 || self.remote.stopped || self.remote.dedup_unsupported || self.remote.dedup_preempted || self.remote.dedup_preempt_gen != start_gen || self.remote.over > 0.0 {
+        break
+      }
+      let rep = self.fs("fs.dedup", { "sessionKey": jstr("ws:" + ws), "roots": Json::array(roots.map(jstr)) }) catch { _ => break }
+      if field_of(rep, "supported") is False {
+        let reason = text_of(rep, "reason")
+        if is_platform_dedup_unsupported(reason) {
+          self.remote.dedup_unsupported = true
+          self.rlog("info", "remote mirror dedup unsupported", fields={ "reason": jstr(reason) })
+        } else {
+          self.rlog("info", "remote mirror dedup volume unsupported", fields={ "workspace": jstr(ws), "reason": jstr(reason) })
+        }
+        break
+      }
+      if text_of(rep, "phase") == "error" {
+        self.rlog("info", "remote mirror dedup transient error", fields={ "workspace": jstr(ws), "reason": field_of(rep, "reason") })
+        break
+      }
+      let deduped_files = num_of(Some(field_of(rep, "extentsDedupedFiles"))).unwrap_or(0.0)
+      let matched = num_of(Some(field_of(rep, "matchedBytes"))).unwrap_or(0.0)
+      let differs = num_of(Some(field_of(rep, "skippedDiffers"))).unwrap_or(0.0)
+      let cancelled = field_of(rep, "cancelled") is True || self.remote.dedup_preempted || self.remote.dedup_preempt_gen != start_gen
+      if deduped_files > 0.0 || matched > 0.0 || differs > 0.0 || cancelled {
+        self.rlog("info", "remote mirror dedup round", fields={
+          "workspace": jstr(ws),
+          "phase": field_of(rep, "phase"),
+          "done": field_of(rep, "done"),
+          "scanned": field_of(rep, "scanned"),
+          "candidateBuckets": field_of(rep, "candidateBuckets"),
+          "matchedBytes": field_of(rep, "matchedBytes"),
+          "extentsDedupedFiles": field_of(rep, "extentsDedupedFiles"),
+          "extentsDedupedBytes": field_of(rep, "extentsDedupedBytes"),
+          "skippedDiffers": field_of(rep, "skippedDiffers"),
+          "skippedUnsupported": field_of(rep, "skippedUnsupported"),
+          "freeBeforeBytes": field_of(rep, "freeBeforeBytes"),
+          "freeAfterBytes": field_of(rep, "freeAfterBytes"),
+          "cancelled": jbool(cancelled),
+          "truncated": field_of(rep, "truncated"),
+          "ms": field_of(rep, "ms"),
+        })
+      }
+      if cancelled || field_of(rep, "done") is True {
+        break
+      }
+      round += 1
+    }
+  }
+}
+
+///|
 /// The target's own cleanup: a source session's directory unused for IDLE_MS, with nothing running, goes; so do task
 /// directories from before shared session directories; mirrors unused for MIRROR_IDLE_MS.
 async fn Actors::sweep(self : Actors, now : Double) -> Unit raise {
+  // Capture preemption generation BEFORE snapshotting quiet candidate mirrors so any
+  // foreground sync/task/clean arriving during room scanning or tombstone cleanup
+  // invalidates the candidate snapshot before `run_idle_dedup` is spawned.
+  let sweep_dedup_gen = self.remote.dedup_preempt_gen
   let sessions = self.rjoin([self.remote.root, "sessions"])
+  let dedup_by_ws : Map[String, Array[String]] = {}
   for name in self.readdir_names(sessions) {
     if self.remote.stopped {
       return
@@ -1219,6 +1313,16 @@ async fn Actors::sweep(self : Actors, now : Double) -> Unit raise {
         }
       }
       self.sweep_pool_idle_cap(workspace, peer, session, remaining, now)
+      if workspace != "" && !self.remote.dedup_unsupported {
+        let room_dir = self.room(workspace, peer, session)
+        for m in remaining {
+          if !m.busy && now - m.used >= dedup_quiet_ms && self.there(self.rjoin([room_dir, "mirrors", "\{m.name}.json"])) {
+            let list = dedup_by_ws.get(workspace).unwrap_or([])
+            list.push(self.rjoin([room_dir, "work", m.name]))
+            dedup_by_ws[workspace] = list
+          }
+        }
+      }
     })
   }
   let incoming = self.rjoin([self.remote.root, "incoming"])
@@ -1258,6 +1362,18 @@ async fn Actors::sweep(self : Actors, now : Double) -> Unit raise {
       e => self.rlog("warn", "gone remote directory not removed", fields={ "name": jstr(name), "error": jstr(FsError::of(e)) })
     }
   }
+  let mut has_dedup = false
+  for _, roots in dedup_by_ws {
+    if roots.length() >= 2 {
+      has_dedup = true
+      break
+    }
+  }
+  if has_dedup && !self.remote.stopped && !self.remote.dedup_unsupported && !self.remote.dedup_running && self.remote.over <= 0.0 && self.remote.dedup_preempt_gen == sweep_dedup_gen {
+    self.remote.dedup_running = true
+    self.remote.dedup_preempted = false
+    self.spawn(() => self.run_idle_dedup(dedup_by_ws, sweep_dedup_gen))
+  }
 }
 
 ///|
@@ -1274,6 +1390,11 @@ async fn Actors::relieve(
   let low = async fn() -> Bool raise { self.remote.over > 0.0 || truthy(self.rnode("diskLow", [jstr(self.remote.root)])) }
   if !low() {
     return
+  }
+  self.remote.dedup_preempted = true
+  self.remote.dedup_preempt_gen += 1
+  if self.remote.dedup_running {
+    self.cancel_dedup(all=true)
   }
   let sessions = self.rjoin([self.remote.root, "sessions"])
   let candidates : Array[(String, String, String, String, Double)] = []
