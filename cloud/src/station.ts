@@ -213,7 +213,7 @@ export class Station extends DurableObject<Env> {
     if (isPersonLockGet) {
       const asks = await this.#directory().stationPersonLockAsks(station, message);
       if (asks.length === 0) return;
-      await Promise.allSettled(
+      const results = await Promise.allSettled(
         asks.map(async (q) => {
           const state = (await this.env.ACCOUNTS.getByName(q.sub).personalLockState(q.root, q.genesis, q.after)) as unknown as {
             head: unknown;
@@ -227,6 +227,15 @@ export class Station extends DurableObject<Env> {
           }
         }),
       );
+      if (results.some((r) => r.status === "rejected") && ws.readyState === WebSocket.OPEN && !(ws.deserializeAttachment() as Attachment).dropped) {
+        // After delivering every successful reply, close with 1011 so the station's existing exponential-backoff
+        // reconnect automatically re-asks any root whose Account DO transiently failed.
+        try {
+          ws.close(1011, "person_lock_unavailable");
+        } catch {
+          // Already closing.
+        }
+      }
       return;
     }
     for (const frame of await this.#directory().stationSaid(station, message)) ws.send(framed(frame, origin));

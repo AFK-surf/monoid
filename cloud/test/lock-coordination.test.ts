@@ -601,7 +601,10 @@ test("real Cloud DOs: regaining shared workspace wakes open station socket for p
       "station joining ws2 sends stateless person_lock wakeup for ws2's existing member carol on same open socket",
     );
 
-    // 3. Batched person_lock.get through Station DO when bob's Account DO fails once -> alice and carol STILL arrive independently!
+    // 3. Batched person_lock.get through Station DO when bob's Account DO fails once:
+    //    alice and carol STILL arrive independently, then Station DO closes with 1011 so the station's backoff
+    //    reconnect automatically catches up bob (no manual retry on the old socket).
+    const closed = new Promise<number>((resolve) => socket.addEventListener("close", (ev) => resolve(ev.code), { once: true }));
     await (await h.object("ACCOUNTS", bobTok.subject)).losePersonLock(1);
     socket.send(JSON.stringify({
       type: "person_lock.get",
@@ -611,21 +614,55 @@ test("real Cloud DOs: regaining shared workspace wakes open station socket for p
         { sub: carolTok.subject, root: cLock.gh, genesis: cLock.gh, after: 1 },
       ],
     }));
-    const batchReplies = (await drain()).filter((f) => f.type === "person_lock" && Array.isArray(f.entries));
+    const closeCode = await closed;
+    assert.equal(closeCode, 1011, "Station DO closes with 1011 after flushing successful replies so backoff reconnect heals failed root");
+    const batchReplies = frames.splice(0).filter((f) => f.type === "person_lock" && Array.isArray(f.entries));
     const replySubs = new Set(batchReplies.map((f) => f.sub));
     assert.equal(replySubs.has(aliceTok.subject), true, "alice succeeds despite bob Account DO failure");
     assert.equal(replySubs.has(carolTok.subject), true, "carol succeeds despite bob Account DO failure");
-    assert.equal(replySubs.has(bobTok.subject), false, "failed bob Account DO omitted rather than aborting batch");
+    assert.equal(replySubs.has(bobTok.subject), false, "failed bob Account DO omitted on first socket");
     assert.equal(batchReplies.find((f) => f.sub === aliceTok.subject)?.entries[0]?.kind, "device.remove");
     assert.equal(batchReplies.find((f) => f.sub === carolTok.subject)?.entries[0]?.kind, "device.remove");
 
-    // Retrying bob succeeds immediately on the same open socket.
-    socket.send(JSON.stringify({ type: "person_lock.get", sub: bobTok.subject, root: bLock.gh, genesis: bLock.gh, after: 1 }));
-    const bobRetry = (await drain()).filter((f) => f.type === "person_lock" && Array.isArray(f.entries));
-    assert.equal(bobRetry.length, 1);
-    assert.equal(bobRetry[0].sub, bobTok.subject);
-    assert.equal(bobRetry[0].entries[0]?.kind, "device.remove");
-    socket.close();
+    // Reconnecting (as the station's backoff loop does) sends standard reconnect catch-up and retrieves bob's revocation!
+    const ts2 = h.now();
+    const reconnRes = await h.fetch("/v1/stations/connect", {
+      headers: {
+        upgrade: "websocket",
+        "x-stillfail-station": stKey.id,
+        "x-stillfail-ts": String(ts2),
+        "x-stillfail-signature": await stKey.sign(`stillfail-station-connect-v1:${h.origin}:${stKey.id}:${ts2}`),
+      },
+    });
+    assert.equal(reconnRes.status, 101);
+    const socket2 = reconnRes.webSocket!;
+    const frames2: any[] = [];
+    socket2.addEventListener("message", (event) => {
+      if (event.data !== "pong") frames2.push(JSON.parse(event.data as string));
+    });
+    socket2.accept();
+    await h.heard(socket2);
+    await h.settled();
+    await h.heard(socket2);
+    frames2.splice(0);
+    socket2.send(JSON.stringify({
+      type: "person_lock.get",
+      asks: [
+        { sub: aliceTok.subject, root: aLock.gh, genesis: aLock.gh, after: 2 },
+        { sub: bobTok.subject, root: bLock.gh, genesis: bLock.gh, after: 1 },
+        { sub: carolTok.subject, root: cLock.gh, genesis: cLock.gh, after: 2 },
+      ],
+    }));
+    await h.heard(socket2);
+    await h.settled();
+    await h.heard(socket2);
+    const reconnReplies = frames2.splice(0).filter((f) => f.type === "person_lock" && Array.isArray(f.entries));
+    const bobReconn = reconnReplies.find((f) => f.sub === bobTok.subject);
+    assert.equal(bobReconn?.entries.length, 1, "bob revocation arrives automatically on reconnect catch-up");
+    assert.equal(bobReconn?.entries[0]?.kind, "device.remove");
+    assert.equal(reconnReplies.find((f) => f.sub === aliceTok.subject)?.entries.length, 0);
+    assert.equal(reconnReplies.find((f) => f.sub === carolTok.subject)?.entries.length, 0);
+    socket2.close();
   } finally {
     await h.close();
   }

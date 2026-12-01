@@ -11,7 +11,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { Clock, Effect, Exit, Fiber, Scope, Stream, SubscriptionRef } from "effect";
+import { Clock, Duration, Effect, Exit, Fiber, Scope, Stream, SubscriptionRef } from "effect";
 import { TestClock } from "effect/testing";
 import { type Entry, bodyHash, entryHash, personFold, signedBytes, wsTag } from "../../shared/lock.ts";
 import { enroll } from "../src/cli.ts";
@@ -64,7 +64,25 @@ function flattenPersonGets(heard: any[]): { sub: string; root: string; genesis?:
 function testClock() {
   const scope = Effect.runSync(Scope.make());
   const clock = Effect.runSync(Scope.provide(TestClock.make(), scope));
-  return { clock, close: () => Effect.runPromise(Scope.close(scope, Exit.void)) };
+  const begun: number[] = [];
+  let heard: (() => void) | null = null;
+  const wrapped: Clock.Clock = {
+    ...clock,
+    sleep: (d) =>
+      Effect.suspend(() => {
+        begun.push(Duration.toMillis(d));
+        heard?.();
+        return clock.sleep(d);
+      }),
+  };
+  let seen = 0;
+  const asleep = async () => {
+    while (seen === begun.length) await new Promise<void>((r) => (heard = r));
+    heard = null;
+    return begun[seen++]!;
+  };
+  const adjust = (ms: number) => Effect.runPromise(clock.adjust(`${ms} millis`));
+  return { clock: wrapped, asleep, adjust, close: () => Effect.runPromise(Scope.close(scope, Exit.void)) };
 }
 
 async function makeStation(t: { after: (f: () => Promise<void>) => void }, provider: "stillfail" | "comma" = "stillfail") {
@@ -106,7 +124,7 @@ async function makeStation(t: { after: (f: () => Promise<void>) => void }, provi
   });
   const personGetFrames = () => fake.heard.filter((f) => f?.type === "person_lock.get");
   const personGets = () => flattenPersonGets(fake.heard);
-  return { fake, state, data, start, barrier, personGets, personGetFrames };
+  return { fake, state, data, start, barrier, personGets, personGetFrames, time };
 }
 
 test("presence open batches kept personal locks on stillfail; later-dated archived revocation removes old device without reselecting retired root", async (t) => {
@@ -709,4 +727,47 @@ test("regaining shared workspace on the same open presence socket catches up a p
   assert.equal(chains.kept(alice.genesis)?.length, 3, "revocation persisted durably on same open socket");
   assert.equal(s.state.vaultLock(ws)?.devices.has(oldDev.base.hex), false, "revoked device immediately refused");
   assert.equal(s.fake.sockets.length, 1, "completed without reconnecting");
+});
+
+test("partial batch reply followed by cloud 1011 close preserves succeeded roots and automatically catches up failed root on backoff reconnect", async (t) => {
+  const s = await makeStation(t, "stillfail");
+  const ws = s.state.home()!;
+  const chains = personChainsOf(s.state);
+  const mk = (sub: string) => {
+    const p = personal(sub, 1700000000);
+    const oldDev = { key: ed(), base: ed() };
+    p.add("device", { key: oldDev.key.id, id: oldDev.base.hex, label: `${sub}-old` }, p.first.key, 1700000010);
+    chains.take(p.genesis, sub, p.chain, ws);
+    seenDevicesOf(s.state).remember(ws, sub, `${sub}@example.test`, "member");
+    const rev = p.add("device.remove", { key: oldDev.key.id }, p.first.key, 1700000020);
+    return { p, oldDev, rev };
+  };
+  const a = mk("alice");
+  const b = mk("bob");
+  const c = mk("carol");
+  await chains.written();
+
+  s.start();
+  await s.barrier(1);
+  // Socket #1: Cloud delivers alice + carol, bob's Account DO transiently fails -> Cloud closes socket with 1011.
+  s.fake.sockets[0]!.send(JSON.stringify({ type: "person_lock", sub: "alice", head: { seq: 2, hash: entryHash(a.rev), genesis: a.p.genesis }, entries: [a.rev] }));
+  s.fake.sockets[0]!.send(JSON.stringify({ type: "person_lock", sub: "carol", head: { seq: 2, hash: entryHash(c.rev), genesis: c.p.genesis }, entries: [c.rev] }));
+  s.fake.sockets[0]!.close(1011, "person_lock_unavailable");
+
+  // Wait until presence enters its backoff sleep on TestClock, then advance TestClock so socket #2 opens deterministically.
+  const backoffMs = await s.time.asleep();
+  await s.time.adjust(backoffMs);
+  await s.barrier(2);
+  await chains.durableWritten();
+  assert.equal(chains.kept(a.p.genesis)?.length, 3, "alice revocation persisted from socket #1");
+  assert.equal(chains.kept(c.p.genesis)?.length, 3, "carol revocation persisted from socket #1");
+  assert.equal(s.personGets().some((q) => q.sub === "bob" && q.root === b.p.genesis && q.after === 1), true, "socket #2 automatically re-asks bob at after=1");
+
+  s.fake.sockets[1]!.send(JSON.stringify({ type: "person_lock", sub: "bob", head: { seq: 2, hash: entryHash(b.rev), genesis: b.p.genesis }, entries: [b.rev] }));
+  await s.barrier(2);
+  await chains.durableWritten();
+  assert.equal(chains.kept(b.p.genesis)?.length, 3, "bob revocation persisted automatically after backoff reconnect");
+  assert.equal(s.state.vaultLock(ws)?.devices.has(a.oldDev.base.hex), false);
+  assert.equal(s.state.vaultLock(ws)?.devices.has(b.oldDev.base.hex), false, "bob old device refused");
+  assert.equal(s.state.vaultLock(ws)?.devices.has(c.oldDev.base.hex), false);
 });

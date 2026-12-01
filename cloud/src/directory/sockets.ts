@@ -504,11 +504,22 @@ export class DirectorySockets {
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
     const attachment = ws.deserializeAttachment() as Attachment;
     if (typeof message !== "string" || !("station" in attachment)) return;
-    await this.said(attachment.station, message, (frame) => ws.send(frame));
+    await this.said(
+      attachment.station,
+      message,
+      (frame) => ws.send(frame),
+      () => {
+        if (ws.readyState === WebSocket.OPEN && !attachment.dropped) {
+          try {
+            ws.close(1011, "person_lock_unavailable");
+          } catch {}
+        }
+      },
+    );
   }
 
   /** What a station said (here or on its object), answered with `send`. */
-  async said(station: string, message: string, send: (frame: string) => void): Promise<void> {
+  async said(station: string, message: string, send: (frame: string) => void, onFailure?: () => void): Promise<void> {
     let body: {
       type?: unknown;
       after?: unknown;
@@ -544,7 +555,7 @@ export class DirectorySockets {
     } else if (body.type === "person_lock.get") {
       const valid = this.authorizePersonLockAsks(station, message);
       if (valid.length === 0) return;
-      await Promise.allSettled(
+      const results = await Promise.allSettled(
         valid.map(async (q) => {
           const state = (await this.#db.env.ACCOUNTS.getByName(q.sub).personalLockState(q.root, q.genesis, q.after)) as unknown as {
             head: ReturnType<typeof personalHead>;
@@ -553,6 +564,7 @@ export class DirectorySockets {
           send(JSON.stringify({ type: "person_lock", sub: q.sub, head: state.head, entries: state.entries, ...(q.named === null ? {} : { workspace: q.named }) }));
         }),
       );
+      if (results.some((r) => r.status === "rejected")) onFailure?.();
     } else if (body.type === "ways.put" && named !== null) {
       this.#waysPut(station, workspace, body as Record<string, unknown>);
     }
