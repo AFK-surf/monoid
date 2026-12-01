@@ -8,7 +8,7 @@ export const VERSION = 1;
 export const BATCH = 64;
 
 export const USAGE_FILES_PAGE_INDEXED =
-  "SELECT u.* FROM usage_files_by_session k CROSS JOIN usage_files u ON u.path = k.path WHERE k.session = ? AND k.path > ? ORDER BY k.path LIMIT ?";
+  "SELECT u.* FROM usage_files_by_session k CROSS JOIN usage_files u ON u.path = k.path AND u.session = k.session WHERE k.session = ? AND k.path > ? ORDER BY k.path LIMIT ?";
 export const USAGE_FILES_PAGE_FALLBACK =
   "SELECT * FROM usage_files WHERE session = ? AND path > ? ORDER BY path LIMIT ?";
 
@@ -19,6 +19,9 @@ const reconcile = (paths: string) => `DELETE FROM usage_files_session_by_path WH
   INSERT OR REPLACE INTO usage_files_session_by_path(path, session)
     SELECT path, session FROM usage_files WHERE path IN (${paths}) AND path IS NOT NULL AND session IS NOT NULL;`;
 
+// `usage_files_session_by_path` (path -> session) is needed because `INSERT OR REPLACE INTO usage_files` with default
+// `recursive_triggers = OFF` skips `AFTER DELETE` and does not expose `OLD.session` to `AFTER INSERT`; this reverse
+// lookup lets the trigger evict any superseded `(old_session, path)` row from `usage_files_by_session` in O(log N).
 const SCHEMA = `
   CREATE TABLE usage_files_session_meta(id INTEGER PRIMARY KEY CHECK(id=1), version INTEGER NOT NULL, complete INTEGER NOT NULL,
     cursor INTEGER, end_id INTEGER) WITHOUT ROWID;

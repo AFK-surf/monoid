@@ -21,6 +21,8 @@ fn usage_files_session_installed(db : sql_db::Db) -> Result[Bool, sql_db::SqlErr
 }
 
 /// Install `usage_files_by_session` / `usage_files_session_by_path` WITHOUT ROWID lookup tables and O(log N) triggers.
+/// `usage_files_session_by_path` (path -> session) lets `AFTER INSERT` evict a superseded `(old_session, path)` row
+/// in O(log N) when `INSERT OR REPLACE` runs under default `recursive_triggers = OFF` (no `AFTER DELETE`, no `OLD.session`).
 pub fn install_usage_files_session(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
   if usage_files_session_installed(db)? {
     return Ok(())
@@ -76,7 +78,7 @@ pub fn chat_page_usage_files(
   limit : Int,
 ) -> Result[Array[Map[String, base_codec::Json]], sql_db::SqlError] {
   let sql = if usage_files_session_ready(db)? {
-    "SELECT u.* FROM usage_files_by_session k CROSS JOIN usage_files u ON u.path = k.path WHERE k.session = ?1 AND k.path > ?2 ORDER BY k.path LIMIT ?3"
+    "SELECT u.* FROM usage_files_by_session k CROSS JOIN usage_files u ON u.path = k.path AND u.session = k.session WHERE k.session = ?1 AND k.path > ?2 ORDER BY k.path LIMIT ?3"
   } else {
     "SELECT * FROM usage_files WHERE session = ?1 AND path > ?2 ORDER BY path LIMIT ?3"
   }
