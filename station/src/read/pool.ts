@@ -183,14 +183,15 @@ const cancelled = () => new HttpError(503, "read cancelled");
 /// their chats, and a session's messages waiting for it (`pendingDeliveries`, on the way of a message to its agent) are
 /// interactive too; jobs with their chats (an older device's, the sidebar made for it) are a bulk read. So is the mesh's
 /// scope directory (`internalMeshControl`, small and on the way of every other station's exchange): behind a 24 s
-/// statistics read it held ten stations' `meshScopes.exchange` 22–24 s (2026-11-28).
-const INTERACTIVE = new Set(["thread", "chats", "sharedChats", "chatMarks", "session", "summary", "latestMessages", "openedChatSaid", "chatHistoryMessages", "historyPendingCard", "stateQuestion", "statePendingCard", "deliveryCardState", "pendingDeliveries", "job", "internalMeshControl"]);
+/// statistics read it held ten stations' `meshScopes.exchange` 22–24 s (2026-11-28). On the `places` line
+/// (`room: true`), `sessionPlace` (file preview) and `machineSession` (single-session preview/resume) are interactive
+/// so full-disk `machineSessions` walks always leave one slot for them.
+const INTERACTIVE = new Set(["thread", "chats", "sharedChats", "chatMarks", "session", "summary", "latestMessages", "openedChatSaid", "chatHistoryMessages", "historyPendingCard", "stateQuestion", "statePendingCard", "deliveryCardState", "pendingDeliveries", "job", "internalMeshControl", "sessionPlace", "machineSession"]);
 
 /// One thread's current or older page is interactive. An `after` or explicit range can ask for an unbounded amount on
 /// older clients, so it remains in the background until that request is paged end to end.
 function interactive(a: Asked): boolean {
   if (INTERACTIVE.has(a.ask.op)) return true;
-  if (a.ask.op === "sessionPlace") return true;
   if (a.ask.op === "changed") return (a.ask.args as { op?: unknown } | undefined)?.op === "sharedChats";
   if (a.ask.op === "openJobs") return a.ask.args?.chats === false;
   if (a.ask.op !== "entries" && a.ask.op !== "letters") return false;
@@ -208,18 +209,17 @@ function filling(op: string, args: unknown): boolean {
   return op === "timeline" && a !== null && typeof a.from === "string" && typeof a.to === "string" && a.brief === "1";
 }
 
-/// Reads by the pages' readers (`pages`): a history's pages, and the machine's own sessions (GET /machine-sessions, a walk
-/// of every Claude and Codex project there, 14 s on a station, 2026-11-03), each of the files on the disk rather than the
-/// database.
-const PAGES = new Set(["timeline", "machineSessions"]);
+/// Reads by the pages' readers (`pages`) in reference mode: a history's pages, read from files on disk rather than
+/// the database (`machineSessions` now runs on `places`).
+const PAGES = new Set(["timeline"]);
 /// A session's history, read by the MoonBit reader (station/mb src/history's transcripts.mbt) where its program is
 /// there, on the pages' readers still: both its pages and where its reading stands (`transcriptState`, its live view's
 /// start), so that each reads on from what the reader it was read in last keeps (`homes`). Live tail reads (`tailRead`)
 /// run on their own `tail` line so they are never queued behind slow history scans.
 const HISTORY = new Set(["timeline", "transcriptState"]);
-/// The reads the MoonBit reader answers itself (station/mb src/readops), on readers of their own (`moved`): with HISTORY
-/// and the checkpoint, every read there is.
-const MOVED = new Set(["job", "jobLog", "historyPendingCard", "statePendingCard", "deliveryCardState", "reviewPendingCard", "stateQuestion", "pendingDeliveries", "latestMessages", "chatHistoryMessages", "openedChatSaid", "widgetState", "transcriptFile", "memory", "machineSessions", "machineSession", "sessionsAtWork", "policyChecks", "recentConnectPeople", "usageTurns", "usageCalls", "outflowMessages", "archiveLook", "recentChatList", "searchChatList", "threadList", "sharedOf", "sharedChats", "chatMarks", "entries", "letters", "summary", "sessions", "session", "threads", "thread", "turnNotices", "saidNotices", "chats", "chatRows", "outflowChats", "openJobs", "resourceChats", "usage", "usageWorkload", "outflowUsage", "sessionPlace", "changed", "internalCardEditPage", "internalCardMessagePage", "internalMeshControl", "internalJobsEnds", "internalProfileHours"]);
+/// The reads the MoonBit reader answers itself (station/mb src/readops) on the shared DB line (`moved`): with
+/// `HISTORY`, `PLACE_OPS`, `TAIL_READ`, and the checkpoint, every read there is.
+const MOVED = new Set(["job", "jobLog", "historyPendingCard", "statePendingCard", "deliveryCardState", "reviewPendingCard", "stateQuestion", "pendingDeliveries", "latestMessages", "chatHistoryMessages", "openedChatSaid", "widgetState", "transcriptFile", "memory", "sessionsAtWork", "policyChecks", "recentConnectPeople", "usageTurns", "usageCalls", "outflowMessages", "archiveLook", "recentChatList", "searchChatList", "threadList", "sharedOf", "sharedChats", "chatMarks", "entries", "letters", "summary", "sessions", "session", "threads", "thread", "turnNotices", "saidNotices", "chats", "chatRows", "outflowChats", "openJobs", "resourceChats", "usage", "usageWorkload", "outflowUsage", "changed", "internalCardEditPage", "internalCardMessagePage", "internalMeshControl", "internalJobsEnds", "internalProfileHours"]);
 /// The reads of this machine's own Claude Code and Codex sessions: the MoonBit reader is told where they are kept, from
 /// this process's environment (read/machine.ts `roots`).
 const MACHINE = new Set(["machineSessions", "machineSession"]);
@@ -358,8 +358,8 @@ export class Readers {
     this.pages = { told: false, size: 2, room: false, slots: [], waiting: [] };
     // Two lazy, idle-reclaimed slots: an occasional slow tailRead must not stall other active live streams.
     this.tail = { told: true, size: 2, room: false, slots: [], waiting: [] };
-    // Two lazy, idle-reclaimed slots with room reserved so slow `machineSessions`/`machineSession` walks leave 1 slot
-    // for interactive `sessionPlace` reads.
+    // Two lazy, idle-reclaimed slots with room reserved so slow `machineSessions` walks leave 1 slot
+    // for interactive `sessionPlace` and `machineSession` reads.
     this.places = { told: false, size: 2, room: true, slots: [], waiting: [] };
     this.told = { told: true, size: tellers, room: false, slots: [], waiting: [] };
     this.log = { told: true, size: 1, room: false, slots: [], waiting: [] };

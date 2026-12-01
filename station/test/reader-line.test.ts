@@ -731,8 +731,19 @@ rl.on("line", (line) => {
     assert.equal(typeof placeRes.args.now, "number", "sessionPlace still receives placeOf now");
     assert.equal(heldCount, 1, "second machineSessions stayed queued while interactive sessionPlace used the reserved slot");
 
+    // Interactive `machineSession` also uses the reserved 2nd slot immediately and receives `roots` + normalized `lang`.
+    const singleRes = JSON.parse(await readers.read("machineSession", { id: "m-1", lang: "zh" }, "en")) as {
+      op: string;
+      args: { roots?: unknown; lang?: unknown };
+    };
+    assert.equal(singleRes.op, "machineSession");
+    assert.ok(singleRes.args.roots !== undefined && typeof singleRes.args.roots === "object", "machineSession still receives machineRoots()");
+    assert.equal(singleRes.args.lang, "zh");
+    assert.equal(heldCount, 1, "second machineSessions stayed queued while interactive machineSession used the reserved slot");
+
     // Now occupy BOTH `this.places` slots (1st with held `machineSessions`, 2nd with a held `sessionPlace`).
-    asked.push(readers.read("sessionPlace", { key: "sess-p2", path: "big.txt", lang: "en", gatePort }, "en"));
+    const placeHeld = readers.read("sessionPlace", { key: "sess-p2", path: "big.txt", lang: "en", gatePort }, "en");
+    asked.push(placeHeld);
     await waitHeld(2);
 
     // Bulk DB reads on `this.moved`, `this.pages`, and `this.tail` must all complete without waiting on `this.places`.
@@ -758,18 +769,10 @@ rl.on("line", (line) => {
     sockets[3]!.write("go\n");
     const ms1Res = JSON.parse(await ms1) as { op: string; args: { roots?: unknown } };
     const ms2Res = JSON.parse(await ms2) as { op: string; args: { roots?: unknown } };
+    await placeHeld;
     assert.equal(ms1Res.op, "machineSessions");
     assert.ok(ms1Res.args.roots !== undefined && typeof ms1Res.args.roots === "object", "machineSessions still receives machineRoots()");
     assert.ok(ms2Res.args.roots !== undefined && typeof ms2Res.args.roots === "object");
-
-    // Also verify `machineSession` routes to `this.places` and receives `roots`.
-    const singleRes = JSON.parse(await readers.read("machineSession", { id: "m-1", lang: "zh" }, "en")) as {
-      op: string;
-      args: { roots?: unknown; lang?: unknown };
-    };
-    assert.equal(singleRes.op, "machineSession");
-    assert.ok(singleRes.args.roots !== undefined && typeof singleRes.args.roots === "object", "machineSession still receives machineRoots()");
-    assert.equal(singleRes.args.lang, "zh");
 
     // `trimIdle()` must reclaim idle `this.places` slots without touching the held `this.moved` slot.
     const lines = readers as any;
