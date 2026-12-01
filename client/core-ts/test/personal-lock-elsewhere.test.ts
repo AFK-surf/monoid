@@ -49,7 +49,7 @@ function cloud() {
 function stations() {
   const kept = new Map<string, Entry[][]>();
   let said = new Map<string, Entry[][]>();
-  const say = { read: 0, late: null as Entry[][] | null };
+  const say = { read: 0, late: null as Entry[][] | null, off: new Set<string>() };
   return {
     kept,
     say,
@@ -62,11 +62,13 @@ function stations() {
             say.late = null;
             return late;
           }
-          said = new Map([...kept].map(([name, cs]) => [name, cs.map((c) => JSON.parse(JSON.stringify(c)) as Entry[])] as const));
-          return [...said.values()].flat();
+          // (one taken off the lists, `off`, is asked no more: its last word stays, as views/lock.ts keeps every address heard)
+          const now = new Map([...kept].filter(([name]) => !say.off.has(name)).map(([name, cs]) => [name, cs.map((c) => JSON.parse(JSON.stringify(c)) as Entry[])] as const));
+          said = new Map([...said].filter(([name]) => say.off.has(name)).concat([...now]));
+          return [...now.values()].flat();
         }),
       answered: () => true,
-      words: () => ({ required: [...kept.keys()], said: said as ReadonlyMap<string, readonly Entry[][]> }),
+      words: () => ({ required: [...kept.keys()].filter((n) => !say.off.has(n)), said: said as ReadonlyMap<string, readonly Entry[][]>, listed: [...kept.keys()].filter((n) => !say.off.has(n)) }),
       bring: (_sub: string, _chain: Entry[]) => Effect.succeed(1),
     },
   };
@@ -681,6 +683,21 @@ test("a station telling A in one workspace and C in another: both told, that sta
     assert.deepEqual(new Set(d.lock.elsewhereRoots(SUB)), new Set([entryHash(a[0]!), entryHash(c[0]!)]));
     assert.ok(d.lock.elsewhereDevices(SUB).some((dev) => dev.id === x.id), "A's devices among whom it dials");
     x.runner.shutdown();
+  } finally {
+    d.runner.shutdown();
+  }
+});
+
+test("a station taken off the lists: its last word kept, but the lock only it told of is no longer on the card", async () => {
+  const { st, d } = await onB();
+  try {
+    st.kept.set("st9", [await forged(1)]);
+    await d.runner.run(d.lock.refresh(SUB));
+    assert.equal(d.lock.elsewhereRoots(SUB).length, 1);
+    st.say.off.add("st9");
+    await d.runner.run(d.lock.refresh(SUB));
+    assert.ok(st.env.words().said.has("st9"), "its word still kept");
+    assert.deepEqual(d.lock.elsewhereRoots(SUB), [], "nothing told of it");
   } finally {
     d.runner.shutdown();
   }

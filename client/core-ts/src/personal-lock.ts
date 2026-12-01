@@ -399,7 +399,9 @@ export type PersonalEnv = {
     /// that may keep it (`required`: those of every workspace of theirs seen lately, asked now or not), beside which
     /// `#seenBeside` asks those heard keeping the lock pinned (`keepersAs`).
     /// `at`: when each station said it (seconds), what a station heard keeping the lock pinned is noted with.
-    words?: (sub: string) => { required: readonly string[]; said: ReadonlyMap<string, readonly Entry[][]>; at?: ReadonlyMap<string, number> };
+    /// `listed`: the stations on the person's workspaces' lists now (what a read asks): a word of one taken off them, or
+    /// of a workspace left, tells of no lock elsewhere (`#othersIn`).
+    words?: (sub: string) => { required: readonly string[]; said: ReadonlyMap<string, readonly Entry[][]>; at?: ReadonlyMap<string, number>; listed?: readonly string[] };
   };
   /// A wait of ASKED_MS for a call a person waits on (views/lock.ts `asked`); none, the calls wait as long as the
   /// stations and the cloud take.
@@ -847,7 +849,9 @@ export class PersonalLock {
     const rejected = this.#rejectedTofu.get(sub);
     // (by station: an answer landing after a newer word of the same address says nothing, views/lock.ts `said`)
     const words = this.#env.stations?.words?.(sub);
-    const told: (readonly [string, readonly Entry[][]])[] = words !== undefined ? [...words.said] : [["", chains]];
+    // (only of stations on the lists now: one taken off, or of a workspace left, says nothing here any more)
+    const listed = words?.listed === undefined ? null : new Set(words.listed);
+    const told: (readonly [string, readonly Entry[][]])[] = words !== undefined ? [...words.said].filter(([id]) => listed === null || listed.has(id)) : [["", chains]];
     const byRoot = new Map<string, Entry[][]>();
     const kept = new Map<string, { roots: string[]; has: Set<string> }>();
     for (const [k, cs] of told) for (const c of cs) {

@@ -529,3 +529,13 @@ test("two stations refusing this device: each one's word says the chains it told
   const said = own.words?.("s1").said;
   assert.deepEqual([said?.get(A), said?.get(S)], [[ofA], [ofS]]);
 });
+
+// What each station said is told beside the stations on the lists now (`listed`): a word of one taken off since says
+// nothing of a lock elsewhere (personal-lock.ts `#othersIn`).
+test("each station's word comes with the stations on the lists now", async () => {
+  const { inner, run, asleep } = await setUp(true);
+  const own = personalStations(inner);
+  asleep.now = false;
+  await run(own.read("s1"));
+  assert.deepEqual([...(own.words?.("s1").listed ?? [])].sort(), [A, S].sort());
+});
