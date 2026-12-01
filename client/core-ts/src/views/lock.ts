@@ -1204,10 +1204,11 @@ function readLockOnce(inner: Inner, ws: string, stations: string[], said?: { ref
         // the disable entry itself is being mirrored and must not race DELETE)
         if (was?.head && was.cloudOnly !== true && HEX64.test(was.head.genesis)) {
           letPinnedGo(inner, ws);
-          clearUncertainOpen(inner, ws, was.head.genesis);
-          keepResetGenesis(inner, ws, was.head.genesis);
-          if (!off && get(view(inner, ws), "role") === "owner") {
-            inner.runner.fork(Effect.ignore(inner.provider.request(sub, "DELETE", `/v1/workspaces/${encodeURIComponent(ws)}/lock?genesis=${encodeURIComponent(was.head.genesis)}`, null, null)));
+          if (!isUncertainOpen(inner, ws, was.head.genesis)) {
+            keepResetGenesis(inner, ws, was.head.genesis);
+            if (!off && get(view(inner, ws), "role") === "owner") {
+              inner.runner.fork(Effect.ignore(inner.provider.request(sub, "DELETE", `/v1/workspaces/${encodeURIComponent(ws)}/lock?genesis=${encodeURIComponent(was.head.genesis)}`, null, null)));
+            }
           }
         }
       }
