@@ -329,7 +329,7 @@ export const admitted = (sub: string, d: { base: Key }, role: string) => ({ view
 /// (station/src/mesh/serve.ts `refusalOf`: left out, whom to ask, whether the list names an app of `sub`'s).
 export const hello = async (c: MbLockStation, sub: string, k: Key, role: string): Promise<{ in: boolean; left?: { approvers: string[]; apps?: boolean } }> => {
   const v = viewerOf(sub, { base: k }, role, "ws");
-  const said = { lock: { device: k.hex, proof: v.lockDevice.proof } };
+  const said = { admitCheck: true, lock: { device: k.hex, proof: v.lockDevice.proof } };
   const res = await c.inLockBringing({ viewer: v, exp: 4102444800, iat: 0, sid: "" }, role, v.device, said, sub);
   if (res.ok) return { in: true };
   return { in: false, left: (res.body as { left?: { approvers: string[]; apps?: boolean } }).left };

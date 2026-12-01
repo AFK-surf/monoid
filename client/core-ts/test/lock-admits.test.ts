@@ -1566,3 +1566,82 @@ test("carried unbound member first-device admission: enforces roster email match
   // Already-bound r3 via minimal fallback hello is refused with admitCheck: true.
   assert.deepEqual((await fb.helloFallbackApp("r3", key(6221).hex)).answer, { t: "no", error: "not_here", admitCheck: true });
 });
+
+test("lock.pair on a moved first-admission workspace asks only that member's own trusted app when standing is outside", async () => {
+  const w = await asking("on");
+  const inner = w.inner;
+  const wsHeld = held(inner, "ws");
+  const wsView = inner.data.shared({ topic: "workspace", workspace: "ws" });
+  const ownerApp = key(6601).hex;
+  const ownApp = key(6602).hex;
+  const s2OwnApp = key(6603).hex;
+  const bApprover = key(6604).hex;
+  const accounts = ["s1", "s2"] as const;
+  const wsList = ["ws", "w2", "w3"] as const;
+  const ownerMap = new Map<string, string>([["ws", "s1"], ["w2", "s2"], ["w3", "s1"]]);
+
+  const origRecord = inner.data.record.bind(inner.data);
+  inner.data.record = ((table: string, keyName: string) => (table === "lock" && (wsList as readonly string[]).includes(keyName) ? wsHeld : origRecord(table, keyName))) as typeof inner.data.record;
+  const origShared = inner.data.shared.bind(inner.data);
+  inner.data.shared = ((topic: { topic?: string; workspace?: string }) => (topic.topic === "workspace" && typeof topic.workspace === "string" && (wsList as readonly string[]).includes(topic.workspace) ? wsView : origShared(topic as never))) as typeof inner.data.shared;
+  inner.workspaces.owner = (ws: string) => ownerMap.get(ws) ?? null;
+  inner.workspaces.owned = () => wsList.map((ws) => [ws, ownerMap.get(ws)!] as [string, string]);
+  inner.accounts.list = () => accounts.map((sub) => ({ sub, email: `${sub}@x.com` })) as never;
+
+  hooks.lockRefused?.(inner, "ws", A, null, { left: { first: true, apps: false, v: 2, approvers: [ownerApp] } });
+  hooks.lockRefused?.(inner, "w2", B, null, { left: { approvers: [s2OwnApp] } });
+  hooks.lockRefused?.(inner, "w3", B, null, { left: { approvers: [bApprover] } });
+
+  const realPersonal = inner.adb.personal();
+  const overPersonal: Record<string, unknown> = {
+    standing: (sub: string) => (sub === "s1" || sub === "s2" ? "outside" : "none"),
+    outside: (subs: string[]) => subs.filter((s) => s === "s1" || s === "s2"),
+    refresh: () => Effect.succeed({ no: 1, heardNone: false, keptNone: false }),
+    entries: () => [],
+    root: () => null,
+    approvers: (sub: string) => (sub === "s1"
+      ? [{ id: ownApp, key: key(6612).id, label: "s1's trusted phone" }]
+      : sub === "s2"
+        ? [{ id: s2OwnApp, key: key(6613).id, label: "s2's trusted phone" }]
+        : []),
+    approversUnverified: () => false,
+    elsewhereDevices: () => [],
+  };
+  const proxyPersonal = new Proxy(realPersonal, { get: (t, p) => (p in overPersonal ? overPersonal[p as string] : typeof (t as any)[p] === "function" ? (t as any)[p].bind(t) : (t as any)[p]) });
+  inner.adb.personal = () => proxyPersonal as never;
+
+  const fetched: string[] = [];
+  inner.cloudSync.credential = (ws: string) => Effect.sync(() => {
+    fetched.push(ws);
+    return { credential: `cred-${ws}`, issued_at: 1000, expires_at: 4102444800, relay_url: "https://relay.example" };
+  });
+
+  const received = new Map<string, any>();
+  const dialStates: string[] = [];
+  const prevOpen = dialer.open;
+  dialer.open = (_inner, id) => Effect.flatMap(Effect.promise(() => pipe()), ([here, there]) => Effect.sync(() => {
+    inner.runner.fork(Effect.gen(function* () {
+      received.set(id, yield* there.next());
+      dialStates.push(String((lockView(inner, "ws") as { me?: { pair?: { state?: string } } }).me?.pair?.state ?? ""));
+      yield* there.send({ t: "no", error: "not_here" });
+    }));
+    return here;
+  }));
+  try {
+    const out = await w.run(Effect.tryPromise({ try: () => w.r.ask("lock.pair", { workspace: "ws" }), catch: (e) => e as CoreError }));
+    assert.equal(out.error, undefined, out.error?.message);
+    assert.deepEqual(dialStates.length > 0 ? dialStates : [String((lockView(inner, "ws") as { me?: { pair?: { state?: string } } }).me?.pair?.state ?? "")], ["finding"]);
+    await w.r.host.time.passUntil(20_000, () => received.size > 0);
+    assert.deepEqual([...received.keys()], [ownApp], "dials only s1's own trusted app");
+    assert.deepEqual(fetched, [], "does not fetch workspace credentials before joining own lock");
+    const sentHello = received.get(ownApp) as { workspaces?: unknown[]; personal?: { subs?: string[] } };
+    assert.deepEqual(sentHello.workspaces, [], "own-lock hello targets no workspace chain");
+    assert.deepEqual(sentHello.personal?.subs, ["s1"], "asks only for s1 (not s2)");
+    const pairView = (lockView(inner, "ws") as { me?: { pair?: { state?: string; approvers?: { id: string }[] } } }).me?.pair;
+    assert.ok(pairView !== null && pairView !== undefined, "ws lockView reflects active own-lock pairing try");
+    assert.ok(pairView.state === "finding" || pairView.state === "code" || pairView.state === "none");
+    assert.deepEqual(pairView.approvers?.map((a) => a.id), [ownApp]);
+  } finally {
+    dialer.open = prevOpen;
+  }
+});

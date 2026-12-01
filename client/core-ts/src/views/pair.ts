@@ -2254,4 +2254,5 @@ export function install(_inner: Inner): void {
     cancel(inner);
     return Effect.succeed(null);
   };
+  pairs.personalBegin = (inner, subs) => personalBegin(inner, subs);
 }
