@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [3ca6a9640](https://github.com/AFK-surf/monoid/commit/3ca6a96404ae51e5798369ce46cb4af8912f5b5c) feat(pion/app): Wave 5C-1 native host parity (loca | 3.06 | 4.19 | 17.81 | 40.46 | 63.12 | 35.57 | 72.37 | 123.59 | 139.07 |
 | [7e7cce2f0](https://github.com/AFK-surf/monoid/commit/7e7cce2f00703dcac425d5f08bdb724c461e8174) test(core): align carried-member concurrent admiss | 3.06 | 4.19 | 17.81 | 40.46 | 63.12 | 35.57 | 72.37 | 123.59 | 139.07 |
 | [aa87d999f](https://github.com/AFK-surf/monoid/commit/aa87d999fad0ba589b8db126ff1738cb2490f1be) feat(station): add same-room CoW blob reuse (3A) a | 3.06 | 4.19 | 17.81 | 40.46 | 63.12 | 35.57 | 72.37 | 123.65 | 131.22 |
 | [bd026700c](https://github.com/AFK-surf/monoid/commit/bd026700c42507c53d3e89e3bb3aab7a519150d7) feat(pion): wire stillfail_web to Invar's browser  | 3.06 | 4.19 | 17.81 | 40.46 | 63.12 | 35.57 | 72.35 | 123.55 | 143.82 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [5c0727cd9](https://github.com/AFK-surf/monoid/commit/5c0727cd97cd6f076bdfe7547a0346f841bb758c) refactor(station-host): use native Pion wakeups an | 3.05 | 4.18 | 17.75 | 40.36 | 62.97 | 35.48 | 72.22 | 123.21 | 129.99 |
 | [e8a420819](https://github.com/AFK-surf/monoid/commit/e8a420819ac363648f945ba6dd0b58d591ad44c5) test(station): eliminate background use-reader SQL | 3.05 | 4.18 | 17.75 | 40.36 | 62.97 | 35.48 | 72.22 | 123.21 | 129.99 |
 | [41c0b23ae](https://github.com/AFK-surf/monoid/commit/41c0b23aecf7deed4a0954f2d44ad923d2f4dc15) fix(station): project overview-patch in runtime-co | 3.05 | 4.18 | 17.75 | 40.36 | 62.97 | 35.48 | 72.22 | 123.21 | 133.64 |
-| [beb724be4](https://github.com/AFK-surf/monoid/commit/beb724be48cf26e7188edf9aadce006a264c3e22) fix(station): resolve Windows commands that alread | 3.05 | 4.18 | 17.75 | 40.36 | 62.97 | 35.48 | 72.22 | 123.21 | 133.64 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [3ca6a9640](https://github.com/AFK-surf/monoid/commit/3ca6a96404ae51e5798369ce46cb4af8912f5b5c) feat(pion/app): Wave 5C-1 native host parity (loca | 0.62 | 0.81 | 3.12 | 4.15 | 7.72 | 2.31 | 6.49 | 59 |
 | [7e7cce2f0](https://github.com/AFK-surf/monoid/commit/7e7cce2f00703dcac425d5f08bdb724c461e8174) test(core): align carried-member concurrent admiss | 0.62 | 0.81 | 3.12 | 4.15 | 7.72 | 2.31 | 6.49 | 59 |
 | [aa87d999f](https://github.com/AFK-surf/monoid/commit/aa87d999fad0ba589b8db126ff1738cb2490f1be) feat(station): add same-room CoW blob reuse (3A) a | 0.62 | 0.81 | 3.12 | 4.15 | 7.72 | 2.31 | 6.49 | 58.95 |
 | [bd026700c](https://github.com/AFK-surf/monoid/commit/bd026700c42507c53d3e89e3bb3aab7a519150d7) feat(pion): wire stillfail_web to Invar's browser  | 0.62 | 0.81 | 3.12 | 4.15 | 7.72 | 2.31 | 6.49 | 58.87 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [5c0727cd9](https://github.com/AFK-surf/monoid/commit/5c0727cd97cd6f076bdfe7547a0346f841bb758c) refactor(station-host): use native Pion wakeups an | 0.61 | 0.8 | 3.11 | 4.13 | 7.69 | 2.3 | 6.46 | 59.05 |
 | [e8a420819](https://github.com/AFK-surf/monoid/commit/e8a420819ac363648f945ba6dd0b58d591ad44c5) test(station): eliminate background use-reader SQL | 0.61 | 0.8 | 3.11 | 4.13 | 7.69 | 2.3 | 6.46 | 59.07 |
 | [41c0b23ae](https://github.com/AFK-surf/monoid/commit/41c0b23aecf7deed4a0954f2d44ad923d2f4dc15) fix(station): project overview-patch in runtime-co | 0.61 | 0.8 | 3.11 | 4.13 | 7.69 | 2.3 | 6.46 | 59.07 |
-| [beb724be4](https://github.com/AFK-surf/monoid/commit/beb724be48cf26e7188edf9aadce006a264c3e22) fix(station): resolve Windows commands that alread | 0.61 | 0.8 | 3.11 | 4.13 | 7.69 | 2.3 | 6.46 | 59.38 |
