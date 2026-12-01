@@ -147,14 +147,6 @@ pub fn ActorsHost::now(self : ActorsHost) -> Int64 {
   (self.now_fn)()
 }
 
-pub fn ActorsHost::is_busy(self : ActorsHost) -> Bool {
-  self.sent > self.seen || self.active > 0 || self.answering > 0
-}
-
-pub fn ActorsHost::is_quiet(self : ActorsHost) -> Bool {
-  !self.is_busy()
-}
-
 fn ActorsHost::record_error(self : ActorsHost, err : RpcError) -> Int {
   self.next_error_id = self.next_error_id + 1
   let id = self.next_error_id
@@ -783,41 +775,6 @@ pub fn ActorsHost::on_mcp_disconnect(self : ActorsHost, token : Int) -> Int {
     }
     None => 503
   }
-}
-
-/// Return the earliest deadline (ms) across all pending `after` timers, `StateWriteBusy` retries,
-/// and `/mcp` 30s stateWrite deadlines so the host event loop can sleep without polling.
-pub fn ActorsHost::next_timer_deadline_ms(self : ActorsHost) -> Option[Int64] {
-  let mut best : Option[Int64] = None
-  let tids = self.timers.keys()
-  for i in 0..<tids.length() {
-    match self.timers.get(tids[i]) {
-      Some(t) => {
-        best = match best {
-          None => Some(t.fire_at_ms)
-          Some(b) => Some(if t.fire_at_ms < b { t.fire_at_ms } else { b })
-        }
-      }
-      None => ()
-    }
-  }
-  let sw_toks = self.state_write_records.keys()
-  for i in 0..<sw_toks.length() {
-    match self.state_write_records.get(sw_toks[i]) {
-      Some(rec) => {
-        let dl = match rec.retry_at_ms {
-          Some(rt) => if rt < rec.deadline_ms { rt } else { rec.deadline_ms }
-          None => rec.deadline_ms
-        }
-        best = match best {
-          None => Some(dl)
-          Some(b) => Some(if dl < b { dl } else { b })
-        }
-      }
-      None => ()
-    }
-  }
-  best
 }
 
 /// Fire all pending `after` timers whose `fire_at_ms <= now_ms`, posting `{"due": id}` for each.

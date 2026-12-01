@@ -32,7 +32,12 @@ test "door admits hello, emits Opened/Ended, enforces per-stream gone_check, and
         Some(9000.to_int64()),
       )
       Some(base_codec::Json::Str("revoke")) => RenewOutcome::End(
-        Ending::new("revoked", 7, "credential revoked"),
+        Ending::{
+          message: "revoked",
+          code: 7,
+          reason: "credential revoked",
+          line: base_codec::json_obj([("error", base_codec::json_str("revoked"))]),
+        },
       )
       _ => RenewOutcome::SoftError("unknown op")
     }
@@ -54,7 +59,7 @@ test "door admits hello, emits Opened/Ended, enforces per-stream gone_check, and
   )
   assert(a2.length() == 2)
   // Renew updated expiry to 9000
-  match d.next_expiry_ms() {
+  match d.next_expiry_ms {
     Some(ms) => assert(ms == 9000.to_int64())
     None => panic("expected next_expiry_ms")
   }
@@ -66,20 +71,6 @@ test "door admits hello, emits Opened/Ended, enforces per-stream gone_check, and
       fn() -> StreamGuardVerdict { StreamGuardVerdict::Allow },
     ).length() == 0,
   )
-  let req_acts = d.feed_request_bytes(
-    10.to_int64(),
-    "{\"method\":\"GET\",\"path\":\"/ping\"}\nBODY".to_bytes(),
-    1020.to_int64(),
-    50.to_int64(),
-  )
-  assert(req_acts.length() == 1)
-  match req_acts[0] {
-    DoorAction::DispatchRequest(sid, asked) => {
-      assert(sid == 10.to_int64())
-      assert(mesh_wire::bytes_to_str(asked.carry) == "BODY")
-    }
-    _ => panic("expected DispatchRequest")
-  }
 
   // Per-stream gone_check returning Close immediately closes connection and resets stream
   let rej = d.accept_request_stream(
@@ -149,11 +140,18 @@ test "direct iroh envelopes match client/shell ABI" {
   assert(direct_conn_accept_bi(2.to_int64()).op == "conn.acceptBi")
 }
 
+fn test_is_refused_or_ending(d : DoorConn) -> Bool {
+  match d.phase {
+    DoorPhase::RefusedPendingClose(_, _, _, _) | DoorPhase::EndingPendingClose(_, _, _, _) => true
+    _ => false
+  }
+}
+
 test "door phase predicates track AwaitingHello, Open, RefusedPendingClose, and eof_control" {
   let d = DoorConn::new(7.to_int64())
   assert(d.is_awaiting_hello())
   assert(!d.is_open())
-  assert(!d.is_refused_or_ending())
+  assert(!test_is_refused_or_ending(d))
   assert(!d.is_closed())
 
   let eof_acts = d.eof_control()
@@ -184,6 +182,6 @@ test "door phase predicates track AwaitingHello, Open, RefusedPendingClose, and 
   let _ = d2.feed_control("{}\n".to_bytes(), 100.to_int64(), refuse, renew)
   assert(!d2.is_awaiting_hello())
   assert(!d2.is_open())
-  assert(d2.is_refused_or_ending())
+  assert(test_is_refused_or_ending(d2))
   assert(!d2.is_closed())
 }

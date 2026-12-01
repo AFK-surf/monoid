@@ -255,13 +255,6 @@ fn EventLog::parse_since(self : EventLog, since : String) -> Option[Int64] {
   }
 }
 
-pub fn EventLog::has(self : EventLog, since : String) -> Bool {
-  match self.parse_since(since) {
-    Some(_) => true
-    None => false
-  }
-}
-
 pub fn EventLog::after(self : EventLog, since : String) -> Array[LoggedEvent] {
   match self.parse_since(since) {
     None => []

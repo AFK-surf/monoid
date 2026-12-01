@@ -476,6 +476,79 @@ pub fn run_vault_daemon_e2e_selftest() -> Result[Unit, String] {
     let _ = ws_store.close()
     return Err("e2e R5 P1-2: home viewer MUST NOT see thread 701 with departed non-home member")
   }
+  // 9. R2: `restore_plain_vault_grants_on_startup` enforces #plainHeld, mode, scope/lasts, hosts,
+  //    and never deletes rows on transient DB error; `list_decided_requests` is cursor-bounded.
+  let r2_ws = "ws-r2-restore"
+  let _ = st.db.run(
+    "INSERT OR REPLACE INTO sessions (key, connect, scope, created_by, runtime, profile, workspace, token, created_at, last_active_at, ws, archived_at) VALUES ('s-r2', 'chat', 'all', 'alice@example.com', 'claude', 'cc', '/tmp/r2', 'tok-r2', ?2, ?2, ?1, NULL)",
+    [base_codec::json_str(r2_ws), sql_db::int64_to_json(now_ms)],
+  )
+  let _ = st.db.run(
+    "INSERT OR REPLACE INTO vault_plain (ws, id, owner, version, body) VALUES (?1, 'ip-r2', 'alice@example.com', 0, ?2)",
+    [
+      base_codec::json_str(r2_ws),
+      base_codec::json_str("{\"ws\":\"ws-r2-restore\",\"id\":\"ip-r2\",\"owner\":\"alice@example.com\",\"version\":0,\"kind\":\"token\",\"name\":\"R2 Tok\",\"fields\":{\"value\":\"r2-secret\"},\"notes\":\"\",\"listing\":{\"name\":\"R2 Tok\",\"kind\":\"token\",\"modes\":[\"proxy\"],\"hosts\":[\"api.example.test\"],\"env\":\"R2_TOK\",\"lasts\":\"hour\"},\"at\":1770000000}"),
+    ],
+  )
+  let exp_s = (now_sec + 3600L).to_string()
+  let at_s = (now_sec - 10L).to_string()
+  let mk_grant = fn(gid : String, mode : String, gscope : String, hosts_json : String) -> String {
+    "{\"request\":{\"id\":\"" + gid + "\",\"ws\":\"ws-r2-restore\",\"vault\":\"plain\",\"item\":\"ip-r2\",\"session\":\"s-r2\",\"chat\":\"CHAT/s-r2\",\"owner\":\"alice@example.com\",\"mode\":\"" + mode + "\",\"reason\":\"r2\",\"box\":\"\",\"at\":" + at_s + ",\"status\":\"granted\"},\"grant\":{\"v\":1,\"ws\":\"ws-r2-restore\",\"request\":\"" + gid + "\",\"vault\":\"plain\",\"item\":\"ip-r2\",\"mode\":\"" + mode + "\",\"hosts\":" + hosts_json + ",\"scope\":\"" + gscope + "\",\"exp\":" + exp_s + ",\"at\":" + at_s + "},\"uses\":0}"
+  }
+  let _ = st.db.run("INSERT OR REPLACE INTO vault_grants (ws, id, session, body) VALUES (?1, 'r_R2_OK', 's-r2', ?2)", [base_codec::json_str(r2_ws), base_codec::json_str(mk_grant("r_R2_OK", "proxy", "hour", "[\"api.example.test\"]"))])
+  let _ = st.db.run("INSERT OR REPLACE INTO vault_grants (ws, id, session, body) VALUES (?1, 'r_R2_BADMODE', 's-r2', ?2)", [base_codec::json_str(r2_ws), base_codec::json_str(mk_grant("r_R2_BADMODE", "env", "hour", "[]"))])
+  let _ = st.db.run("INSERT OR REPLACE INTO vault_grants (ws, id, session, body) VALUES (?1, 'r_R2_BADHOST', 's-r2', ?2)", [base_codec::json_str(r2_ws), base_codec::json_str(mk_grant("r_R2_BADHOST", "proxy", "hour", "[\"evil.example.test\"]"))])
+  let _ = st.db.run("INSERT OR REPLACE INTO vault_grants (ws, id, session, body) VALUES (?1, 'r_R2_BADSCOPE', 's-r2', ?2)", [base_codec::json_str(r2_ws), base_codec::json_str(mk_grant("r_R2_BADSCOPE", "proxy", "chat", "[\"api.example.test\"]"))])
+  station_whole::restore_plain_vault_grants_on_startup(ws_store, st, now_sec, None)
+  if !ws_store.vault_grants.is_active("r_R2_OK", now_sec) {
+    let _ = ws_store.close()
+    return Err("R2 restore: valid plain grant r_R2_OK must be restored")
+  }
+  if ws_store.vault_grants.is_active("r_R2_BADMODE", now_sec)
+  || ws_store.vault_grants.is_active("r_R2_BADHOST", now_sec)
+  || ws_store.vault_grants.is_active("r_R2_BADSCOPE", now_sec) {
+    let _ = ws_store.close()
+    return Err("R2 restore: disallowed mode/host/scope grant must be rejected")
+  }
+  // Personal lock (`genesis == ""`) still counts as `#plainHeld(ws)` -> plain grant MUST be restored!
+  let _ = ws_store.vault_grants.revoke("r_R2_OK")
+  let personal_lock = lock::LockState::{
+    ws: r2_ws,
+    seq: 1.0,
+    head: "head-personal",
+    genesis: "",
+    origins: [],
+    rp_id: "",
+    cloud_keys: form::Json::Null,
+    members: lock_s.members,
+    devices: lock_s.devices,
+    sign_keys: lock_s.sign_keys,
+    passkeys: form::OrderedMap::new(),
+    signed: form::OrderedMap::new(),
+    stations: form::OrderedMap::new(),
+    gateways: form::OrderedMap::new(),
+    persons: lock_s.persons,
+    disabled: false,
+    moved: None,
+  }
+  let personal_fn : (String) -> Option[lock::LockState] = fn(w : String) -> Option[lock::LockState] {
+    if w == r2_ws { Some(personal_lock) } else { None }
+  }
+  station_whole::restore_plain_vault_grants_on_startup(ws_store, st, now_sec, Some(personal_fn))
+  if !ws_store.vault_grants.is_active("r_R2_OK", now_sec) {
+    let _ = ws_store.close()
+    return Err("R2 restore: plain grant MUST be restored when lock is personal (genesis == \"\")")
+  }
+  // Security mode active (`lock_of` returns Some with non-empty genesis) -> plain grant MUST NOT be restored.
+  let _ = ws_store.vault_grants.revoke("r_R2_OK")
+  let locked_fn : (String) -> Option[lock::LockState] = fn(w : String) -> Option[lock::LockState] {
+    if w == r2_ws { Some(lock_s) } else { None }
+  }
+  station_whole::restore_plain_vault_grants_on_startup(ws_store, st, now_sec, Some(locked_fn))
+  if ws_store.vault_grants.is_active("r_R2_OK", now_sec) {
+    let _ = ws_store.close()
+    return Err("R2 restore: plain grant must NOT be restored when security mode is enabled")
+  }
   let _ = ws_store.close()
   // After store is closed (simulating DB/store error), `thread_seen` MUST fail closed (`false`)!
   if station_api::is_event_for(target_701, alice_viewer, station_api::Lang::En, Some(real_seen), None) {

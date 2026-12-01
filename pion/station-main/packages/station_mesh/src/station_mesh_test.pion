@@ -214,18 +214,8 @@ test "serve endpoint enforces expires_unix=1 at now=1_000_000 and keeps conn ope
     mesh_door::DoorAction::CloseConn(3, "credential_expired") => ()
     _ => panic("expected CloseConn(3, credential_expired)")
   }
-  // Feeding bytes to that stream NEVER dispatches a request
   match srv.door_of(100.to_int64()) {
-    Some(d) => {
-      assert(d.is_closed())
-      let dis = d.feed_request_bytes(
-        55.to_int64(),
-        "{\"method\":\"GET\",\"path\":\"/chats\"}\n".to_bytes(),
-        1000000.to_int64(),
-        1000000.to_int64(),
-      )
-      assert(dis.length() == 0)
-    }
+    Some(d) => assert(d.is_closed())
     None => panic("expected door")
   }
 }

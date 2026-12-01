@@ -1089,7 +1089,7 @@ pub fn WholeCore::open_after_predecessor_gone(
     wait_ms=wait_ms,
     now_ms=eff_now,
   ) {
-    Ok(_) => self.store.seed_host_workload(eff_now)
+    Ok(_) => on_primary_opened_restore_vault(self.store, eff_now, self.api.hooks.lock_of)
     Err(e) => return Err(e)
   }
   match handover {
