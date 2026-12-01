@@ -488,6 +488,29 @@ fn WholeDaemonRuntime::on_sys_event(self : WholeDaemonRuntime, ctx : DaemonCtx, 
         }
       }
       if st.logins.handle_sys_event(ev_id, sev, now_sys) {
+        let ended_ids = st.logins.take_ended()
+        if ended_ids.length() > 0 {
+          let hist_views = st.logins.manager.history_views()
+          let hist_arr : Array[base_codec::Json] = []
+          for hi in 0..<hist_views.length() { hist_arr.push(login_view_to_json(hist_views[hi], false)) }
+          let hist_dir = nodepath::join(ctx.sep, [ctx.data, "logins"])
+          let _ = station_sys::mkdir_mode(hist_dir, mode=448)
+          let _ = station_sys::write_file_atomic(nodepath::join(ctx.sep, [hist_dir, "history.json"]), base_codec::json_stringify(base_codec::json_arr(hist_arr)).to_bytes(), mode=384)
+          let st_name = match ctx.cloud.state { Some(cs) if cs.name.length() > 0 => cs.name, _ => ctx.station_key.id }
+          for ei in 0..<ended_ids.length() {
+            let lid = ended_ids[ei]
+            match (st.peer_inbound.login_starters.get(lid), st.logins.manager.get(lid)) {
+              (Some(ps), Some(view)) => {
+                st.peer_inbound.login_starters.remove(lid)
+                let link = match ctx.cloud.state { Some(cs) if cs.origin.length() > 0 => Some(cs.origin + "/w/" + ps.ws + "/s/" + ctx.station_key.id + "/login/" + lid), _ => None }
+                let notice = station_devices::login_ended_notice(view, link, where_station=Some((ctx.station_key.id, st_name)))
+                let req_j = base_codec::json_obj([("method", base_codec::json_str("login.told")), ("workspace", base_codec::json_str(ps.ws)), ("session", base_codec::json_str(ps.session)), ("login", base_codec::json_str(lid)), ("ended", base_codec::json_bool(true)), ("text", base_codec::json_str(notice))])
+                let _ = ctx.ask_peer_rpc(ps.peer, ps.ws, req_j, fn(_r : Result[base_codec::Json, String]) -> Unit { () })
+              }
+              _ => ()
+            }
+          }
+        }
         return
       }
       if st.browser.handle_sys_event(ev_id, sev) {
@@ -887,6 +910,36 @@ fn WholeDaemonRuntime::on_cloud_changed(self : WholeDaemonRuntime, ctx : DaemonC
       replica_daemon_on_cloud_changed(st, host_shim::now_ms())
       // Immediately re-check every live `stillfail/admin/1` connection on cloud state/revocation/lock update!
       let now_s = w_s.to_double()
+      // Sync live full-workspace allowlist & home workspace whenever cloud state changes
+      // (e.g. CLI `enroll --join`, workspace removal, or home promotion) so `WholeApi::authenticate_peer`
+      // admits newly joined workspaces and revokes removed ones without restarting.
+      let next_allowed : Array[String] = []
+      if ctx.cloud.state is None {
+        next_allowed.push("local")
+      } else {
+        let full_ms = ctx.cloud.full_memberships(now_s)
+        for fi in 0..<full_ms.length() {
+          let fw = full_ms[fi].workspace
+          if fw.length() > 0 {
+            next_allowed.push(fw)
+          }
+        }
+        match ctx.cloud.home() {
+          Some(h) if h.length() > 0 && !ctx.cloud.removed() => {
+            if h != st.core.api.auth_policy.home_workspace {
+              st.core.set_home_workspace(h)
+            }
+            if ctx.cloud.rig_in(h) is None && !next_allowed.contains(h) {
+              next_allowed.push(h)
+            }
+          }
+          _ => ()
+        }
+      }
+      st.core.api.auth_policy.allowed_workspaces.clear()
+      for ai in 0..<next_allowed.length() {
+        st.core.api.auth_policy.allowed_workspaces.push(next_allowed[ai])
+      }
       if st.core.store.require_open() is Ok(_) {
         rig_meet_look(st.rig_meet_tracker, ctx, now_s)
         rig_outbox_flush_all(st.rig_meet_tracker, st.core, ctx)

@@ -18,37 +18,23 @@ pub let DEVICES_DEFAULT_ADB_TIMEOUT_MS : Int64 = 15000L
 pub let DEVICES_DEFAULT_ADB_MAX_BYTES : Int = 4194304
 pub let DEVICES_STOP_GRACE_MS : Int64 = 500L
 
-fn dev_bytes_to_str(b : Bytes) -> String {
-  let sb = StringBuilder::new()
-  for i in 0..<b.length() {
-    sb.write_byte(b[i])
-  }
-  sb.to_string()
-}
+fn dev_bytes_to_str(b : Bytes) -> String { b.to_string() }
 
 fn dev_concat_bytes(parts : Array[Bytes]) -> Bytes {
   let mut total = 0
-  for i in 0..<parts.length() {
-    total = total + parts[i].length()
-  }
+  for i in 0..<parts.length() { total = total + parts[i].length() }
   let out = Bytes::new(total)
   let mut pos = 0
   for i in 0..<parts.length() {
     let p = parts[i]
-    for j in 0..<p.length() {
-      out[pos] = p[j]
-      pos = pos + 1
-    }
+    for j in 0..<p.length() { out[pos] = p[j]; pos = pos + 1 }
   }
   out
 }
 
 fn dev_encode_env(pairs : Array[(String, String)]) -> Array[String] {
   let out : Array[String] = []
-  for i in 0..<pairs.length() {
-    let (k, v) = pairs[i]
-    out.push(k + "=" + v)
-  }
+  for i in 0..<pairs.length() { let (k, v) = pairs[i]; out.push(k + "=" + v) }
   out
 }
 
@@ -94,6 +80,7 @@ pub struct LoginsOsRuntime {
   by_id : Map[String, LiveLoginProc]
   by_event : Map[Int64, String]
   pending_kills : Map[Int64, PendingProcKill]
+  recently_ended : Array[String]
   mut next_event_id : Int64
 }
 
@@ -108,8 +95,16 @@ pub fn LoginsOsRuntime::new(
     by_id: Map::new(),
     by_event: Map::new(),
     pending_kills: Map::new(),
+    recently_ended: [],
     next_event_id: start_event_id,
   }
+}
+
+pub fn LoginsOsRuntime::take_ended(self : LoginsOsRuntime) -> Array[String] {
+  let out : Array[String] = []
+  for i in 0..<self.recently_ended.length() { out.push(self.recently_ended[i]) }
+  self.recently_ended.clear()
+  out
 }
 
 pub fn LoginsOsRuntime::live_count(self : LoginsOsRuntime) -> Int {
@@ -156,7 +151,44 @@ fn LoginsOsRuntime::spawn_for_login_view(
   for i in 1..<view.command.length() {
     args.push(view.command[i])
   }
-  let clean_env = dev_encode_env(station_devices::keychain_out_of_git(env_pairs))
+  let sep = if cwd.contains("\\") { "\\" } else { "/" }
+  let run_dir = cwd + sep + "run"
+  let shims_dir = run_dir + sep + "login-shims"
+  let logins_dir = run_dir + sep + "logins"
+  let _ = station_sys::mkdir_mode(run_dir, mode=448)
+  let _ = station_sys::mkdir_mode(shims_dir, mode=448)
+  let _ = station_sys::mkdir_mode(logins_dir, mode=448)
+  let shim_sh = "#!/bin/sh\n[ -n \"$STILLFAIL_LOGIN_OPENED\" ] || exit 0\nfor a in \"$@\"; do printf '%s\\n' \"$a\" >> \"$STILLFAIL_LOGIN_OPENED\"; done\nexit 0\n".to_bytes()
+  let browser_shim = shims_dir + sep + "browser"
+  let _ = station_sys::write_file_atomic(browser_shim, shim_sh, mode=493)
+  let _ = station_sys::write_file_atomic(shims_dir + sep + "open", shim_sh, mode=493)
+  let _ = station_sys::write_file_atomic(shims_dir + sep + "xdg-open", shim_sh, mode=493)
+  let opened_path = logins_dir + sep + view.id + ".opened"
+  let merged : Array[(String, String)] = []
+  let raw_all = station_sys::env_all()
+  let path_sep = if sep == "\\" { ";" } else { ":" }
+  let mut has_path = false
+  for i in 0..<raw_all.length() {
+    let eq = raw_all[i].index_of("=")
+    if eq <= 0 { continue }
+    let k = station_common::slice_bytes_str(raw_all[i].to_bytes(), 0, eq)
+    let v = station_common::slice_bytes_str(raw_all[i].to_bytes(), eq + 1, raw_all[i].to_bytes().length())
+    if k == "CLAUDECODE" || k == "CLAUDE_CODE_ENTRYPOINT" || k == "CLAUDE_CONFIG_DIR" || k == "CODEX_HOME"
+    || k == "STILLFAIL_MESH_NATIVE" || k == "STILLFAIL_RUNNER" || k == "SSH_CONNECTION" || k == "SSH_CLIENT" || k == "SSH_TTY" {
+      continue
+    }
+    if k == "PATH" {
+      has_path = true
+      merged.push(("PATH", shims_dir + path_sep + v))
+    } else if k != "BROWSER" && k != "STILLFAIL_LOGIN_OPENED" {
+      merged.push((k, v))
+    }
+  }
+  if !has_path { merged.push(("PATH", shims_dir)) }
+  merged.push(("BROWSER", browser_shim))
+  merged.push(("STILLFAIL_LOGIN_OPENED", opened_path))
+  for i in 0..<env_pairs.length() { merged.push(env_pairs[i]) }
+  let clean_env = dev_encode_env(station_devices::keychain_out_of_git(merged))
   let ev_id = self.next_event_id
   self.next_event_id = self.next_event_id + 1L
   let opts = station_sys::SpawnOptions::{
@@ -287,7 +319,8 @@ pub fn LoginsOsRuntime::handle_sys_event(
   }
   if proc.exited && proc.stdout_eof && proc.stderr_eof {
     let _ = run.on_settled(None)
-    run.on_exit(proc.exit_code, proc.exit_sig, now_ms)
+    let _ = self.manager.finish_exit(login_id, proc.exit_code, proc.exit_sig, now_ms)
+    self.recently_ended.push(login_id)
     // Natural exit: close handle only, never call raw `proc_kill(pid)`!
     let _ = proc.child.close()
     self.by_event.remove(event_id)

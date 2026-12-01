@@ -33,52 +33,20 @@ fn dm_bytes_to_hex(b : Bytes) -> String {
   out.to_string()
 }
 
-fn dm_json_str(j : base_codec::Json, key : String) -> String {
-  match base_codec::json_get(j, key) {
-    Some(base_codec::Json::Str(s)) => s.trim()
-    _ => ""
-  }
-}
-
-fn dm_json_int(j : base_codec::Json, key : String) -> Option[Int] {
-  match base_codec::json_get(j, key) {
-    Some(base_codec::Json::Num(d, _)) => Some(d.to_int())
-    _ => None
-  }
-}
-
-fn dm_json_i64(j : base_codec::Json, key : String) -> Option[Int64] {
-  match base_codec::json_get(j, key) {
-    Some(base_codec::Json::Num(d, _)) => Some(d.to_int64())
-    _ => None
-  }
-}
-
-/// Strictly parse a non-negative integer JSON number (rejects floats, scientific notation, negatives, and > 2^53-1).
+fn dm_json_str(j : base_codec::Json, key : String) -> String { station_common::json_str_field(j, key).unwrap_or("").trim() }
+fn dm_json_int(j : base_codec::Json, key : String) -> Option[Int] { station_common::json_int_field(j, key) }
+fn dm_json_i64(j : base_codec::Json, key : String) -> Option[Int64] { station_common::json_int64_field(j, key) }
 pub fn dm_json_nonneg_i64(j : base_codec::Json, key : String) -> Option[Int64] {
   match base_codec::json_get(j, key) {
-    Some(base_codec::Json::Num(d, raw)) => {
-      if raw.contains(".") || raw.contains("e") || raw.contains("E") || raw.starts_with("-") {
-        return None
-      }
-      if d < 0.0 || d > 9007199254740991.0 {
-        return None
-      }
+    Some(base_codec::Json::Num(d, raw)) if !raw.contains(".") && !raw.contains("e") && !raw.contains("E") && !raw.starts_with("-") && d >= 0.0 && d <= 9007199254740991.0 => {
       let n = d.to_int64()
-      if n < 0L || n.to_double() != d {
-        return None
-      }
-      Some(n)
+      if n >= 0L && n.to_double() == d { Some(n) } else { None }
     }
     _ => None
   }
 }
-
 fn dm_json_num(j : base_codec::Json, key : String) -> Option[Double] {
-  match base_codec::json_get(j, key) {
-    Some(base_codec::Json::Num(d, _)) => Some(d)
-    _ => None
-  }
+  match base_codec::json_get(j, key) { Some(base_codec::Json::Num(d, _)) => Some(d), _ => None }
 }
 
 /// Extract JSON-RPC `"id"` from a raw HTTP `/mcp` body; returns `None` for notifications (no `"id"`).
@@ -1581,7 +1549,10 @@ pub fn flush_deferred_mcp_starts(
               }
               match v {
                 base_codec::Json::Str(s) => station_tools::text_reply(s)
-                _ => station_tools::text_reply(base_codec::json_stringify(v))
+                _ => match base_codec::json_get(v, "text") {
+                  Some(base_codec::Json::Str(s)) => station_tools::text_reply(s)
+                  _ => station_tools::text_reply(base_codec::json_stringify(v))
+                }
               }
             }
             Err(e) => station_tools::error_reply(e)

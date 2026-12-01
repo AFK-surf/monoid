@@ -805,16 +805,8 @@ fn validate_command_words(words : Array[String]) -> Result[Array[String], LoginR
 }
 
 fn words_equal(a : Array[String], b : Array[String]) -> Bool {
-  if a.length() != b.length() {
-    return false
-  }
-  let mut i = 0
-  while i < a.length() {
-    if a[i] != b[i] {
-      return false
-    }
-    i = i + 1
-  }
+  if a.length() != b.length() { return false }
+  for i in 0..<a.length() { if a[i] != b[i] { return false } }
   true
 }
 
@@ -822,8 +814,6 @@ fn starter_scope_matches(a : LoginStarter, b : LoginStarter) -> Bool {
   station_common::opt_str_eq(a.workspace, b.workspace) && station_common::opt_str_eq(a.chat, b.chat)
 }
 
-/// Start a login using pre-tokenized argv words (preserving exact argument boundaries),
-/// deduplicating strictly within the same `(workspace, chat)` scope.
 pub fn LoginsManager::start_words(
   self : LoginsManager,
   raw_words : Array[String],
@@ -832,15 +822,9 @@ pub fn LoginsManager::start_words(
   paste_on_open : Bool,
   now_ms : Int64,
 ) -> Result[LoginView, LoginRefused] {
-  let words = match validate_command_words(raw_words) {
-    Ok(v) => v
-    Err(e) => return Err(e)
-  }
+  let words = match validate_command_words(raw_words) { Ok(v) => v, Err(e) => return Err(e) }
   let by_code : Option[Array[String]] = match by_code_words {
-    Some(w) => match validate_command_words(w) {
-      Ok(v) => Some(v)
-      Err(e) => return Err(e)
-    }
+    Some(w) => match validate_command_words(w) { Ok(v) => Some(v), Err(e) => return Err(e) }
     None => None
   }
   // Dedup active login for the same command strictly within the same `(workspace, chat)` scope.
@@ -853,7 +837,7 @@ pub fn LoginsManager::start_words(
     }
     i = i + 1
   }
-  let id = "login-" + now_ms.to_string() + "-" + self.next_id.to_string()
+  let id = "lg" + now_ms.to_string() + "n" + self.next_id.to_string()
   self.next_id = self.next_id + 1
   let run = LoginRun::new(id, words, now_ms)
   let entry = LoginEntry::{
@@ -1229,6 +1213,19 @@ pub fn LoginsManager::cancel_for(
   Err(LoginRefused::{ status: 404, message: "no such login" })
 }
 
+pub fn LoginsManager::finish_exit(self : LoginsManager, id : String, code : Option[Int], signal : Option[String], now_ms : Int64) -> Option[LoginView] {
+  for i in 0..<self.entries.length() {
+    if self.entries[i].run.id == id {
+      self.entries[i].run.on_exit(code, signal, now_ms)
+      self.record_ended(self.entries[i])
+      return Some(self.shown_entry(self.entries[i]))
+    }
+  }
+  None
+}
+
+pub fn LoginsManager::history_views(self : LoginsManager) -> Array[LoginView] { self.history }
+
 fn LoginsManager::record_ended(self : LoginsManager, e : LoginEntry) -> Unit {
   match self.pages {
     Some(p) => {
@@ -1507,66 +1504,69 @@ pub fn login_told(
   login : LoginView,
   screen : Option[LoginScreen],
   link : Option[String],
+  where_station~ : Option[(String, String)] = None,
 ) -> String {
   let fields : Array[(String, base_codec::Json)] = [
     ("id", base_codec::json_str(login.id)),
     ("command", base_codec::json_str(station_common::join_strings(login.command, " "))),
     ("state", base_codec::json_str(login.state.as_str())),
   ]
-  match login.step {
-    Some(s) => fields.push(("step", base_codec::json_str(s.as_str())))
-    None => ()
-  }
-  if login.waiting {
-    fields.push(("waiting", base_codec::json_bool(true)))
-  }
-  if login.paste {
-    fields.push(("paste", base_codec::json_bool(true)))
-  }
-  match link {
-    Some(l) => fields.push(("link", base_codec::json_str(l)))
-    None => ()
-  }
-  let header = base_codec::json_stringify(base_codec::json_obj(fields))
-  let screen_text = match screen {
-    Some(s) => {
-      let rendered = screen_for_agent(s, login.code)
-      if rendered == "" { "(nothing yet)" } else { rendered }
+  match login.step { Some(s) => fields.push(("step", base_codec::json_str(s.as_str()))), None => () }
+  if login.waiting { fields.push(("waiting", base_codec::json_bool(true))) }
+  if login.paste { fields.push(("paste", base_codec::json_bool(true))) }
+  match link { Some(l) => fields.push(("link", base_codec::json_str(l))), None => () }
+  match where_station {
+    Some((sid, sname)) => {
+      fields.push(("station", base_codec::json_str(sid)))
+      fields.push(("stationName", base_codec::json_str(sname)))
     }
+    None => ()
+  }
+  let kv : Array[String] = []
+  for i in 0..<fields.length() {
+    let (k, v) = fields[i]
+    kv.push(base_codec::json_stringify(base_codec::json_str(k)) + ": " + base_codec::json_stringify(v))
+  }
+  let header = "{ " + station_common::join_strings(kv, ", ") + " }"
+  let screen_text = match screen {
+    Some(s) => { let r = screen_for_agent(s, login.code); if r == "" { "(nothing yet)" } else { r } }
     None => "(nothing yet)"
   }
+  let place = match where_station { Some((_, n)) => "on " + n, None => "on this station" }
   let active = login.ended_at is None
-  let echo_off = match screen {
-    Some(s) => !s.echo
-    None => false
-  }
+  let echo_off = match screen { Some(s) => !s.echo, None => false }
   let next = if !active {
     match login.state {
       LoginState::Done => "It finished (its command exited 0)."
       LoginState::Cancelled => "It was cancelled."
-      _ => {
-        let to = if login.timed_out { " (out of time)" } else { "" }
-        let err = match login.error {
-          Some(e) => ": " + hide_login_secrets(e, login.code)
-          None => "."
-        }
-        "It failed" + to + err
-      }
+      _ => "It failed" + (if login.timed_out { " (out of time)" } else { "" }) + match login.error { Some(e) => ": " + hide_login_secrets(e, login.code), None => "." }
     }
   } else if echo_off && login.waiting {
     "It asks for a secret (read without echo): do not type it, nothing is sent to such a prompt."
   } else if login.state == LoginState::Verifying {
     "What came back is being checked: you get a station notice when it ends."
   } else if login.paste {
-    "The person's browser step is ready: they open the page and enter what it gives in the login card's field."
+    "The person's browser step is ready " + place + ": they open the page and enter what it gives in the login card's field."
   } else if login.waiting {
-    "It waits on the prompt above: answer it with login {id, input and/or key}."
+    "It waits on the prompt above (" + place + "): answer it with login {id, input and/or key}."
   } else {
     match login.step {
       Some(LoginStep::Device) | Some(LoginStep::Loopback) | Some(LoginStep::Open) =>
-      "The person's browser step is ready: post the login card and end need_human."
-      _ => "It is still working: look again with login {id}."
+      "The person's browser step is ready " + place + ": post the login card and end need_human."
+      _ => "It is still working (" + place + "): look again with login {id}."
     }
   }
   header + "\n\nScreen:\n" + screen_text + "\n\n" + next
+}
+
+pub fn login_ended_notice(login : LoginView, link : Option[String], where_station~ : Option[(String, String)] = None) -> String {
+  let place = match where_station { Some((_, n)) => "on " + n, None => "on this station" }
+  let which = station_common::join_strings(login.command, " ") + " (login " + login.id + ")"
+  let how = match login.state {
+    LoginState::Done => "finished (its command exited 0). Carry on with what needed it, and check it works"
+    LoginState::Cancelled => "was cancelled. Ask whether it is still wanted before starting another"
+    _ => "failed" + match login.error { Some(e) => ": " + hide_login_secrets(e, login.code), None => "" } + ". Start it again if it is still needed"
+  }
+  let lpart = if login.state == LoginState::Done { "" } else { match link { Some(l) => " (Its link was " + l + ".)", None => "" } }
+  "The login " + place + " you started or posted a card for, " + which + ", " + how + "." + lpart + " Its card was closed."
 }
