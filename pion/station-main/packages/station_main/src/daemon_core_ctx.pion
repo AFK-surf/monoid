@@ -97,6 +97,10 @@ pub struct DaemonCtx {
   current_front_and_online_fn : () -> (station_ops::FrontLink, Bool)
   relay_load_fn : () -> Option[station_jobs::RelayLoad]
   reconnect_presence_fn : (String) -> Unit
+  pub device_tools : DeviceTools
+  pub bg_sync : BgSyncState
+  pub mut on_bg_release_feed : Option[(String, Result[(Int, Bytes), String]) -> Unit]
+  pub mut on_bg_model_catalog : Option[(base_codec::Json, Option[String]) -> Unit]
 }
 
 pub fn DaemonCtx::log(self : DaemonCtx, msg : String) -> Unit {

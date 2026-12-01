@@ -121,6 +121,9 @@ pub fn tab_go(at : DriveAt) -> Unit {
 ///|
 /// The way to `abs`: from the home (主目录) when it is under it, else from the top of the disk.
 fn ftab_trail(abs : String, home : String) -> Array[(String, String)] {
+  if ftab_drive_path(abs) {
+    return ftab_drive_trail(abs, home)
+  }
   let trim = fn(p : String) { if p.length() > 1 && p.has_suffix("/") { p.exact_view(end=p.length() - 1).to_owned() } else { p } }
   let at = trim(abs)
   let h = trim(home)
@@ -139,6 +142,69 @@ fn ftab_trail(abs : String, home : String) -> Array[(String, String)] {
     }
   }
   out
+}
+
+///|
+/// Whether `abs` is on a Windows drive (`F:\`, `F:/x`, as dv_absolute writes one under a drive's root): its top is the
+/// drive, not `/`, and either separator parts it.
+fn ftab_drive_path(abs : String) -> Bool {
+  abs.find(":") is Some(1) && @sfbase.dv_windows_path(if abs.length() == 2 { abs + "\\" } else { abs })
+}
+
+///|
+/// A Windows path as compared: `/` between its parts, none at its end, its case aside.
+fn ftab_drive_key(p : String) -> String {
+  p.replace_all(old="\\", new="/").trim_end(chars="/").to_owned().to_lower()
+}
+
+///|
+/// The way to `abs` on a Windows drive: from the home when it is under it, else from the drive (`F:`, at `F:\`), each
+/// step's path in the drive's own separator (never from `/`: the station reads a path from `/` on its current drive).
+fn ftab_drive_trail(abs : String, home : String) -> Array[(String, String)] {
+  let at = abs.replace_all(old="\\", new="/").trim_end(chars="/").to_owned()
+  let h = home.replace_all(old="\\", new="/").trim_end(chars="/").to_owned()
+  let under = h != "" &&
+    ftab_drive_path(home) &&
+    (ftab_drive_key(at) == ftab_drive_key(h) || ftab_drive_key(at).has_prefix(ftab_drive_key(h) + "/"))
+  let out : Array[(String, String)] = if under {
+    [(@sf.t("web-pages.drive.home"), home.trim_end(chars="/\\").to_owned())]
+  } else {
+    [(at.exact_view(end=2).to_owned(), at.exact_view(end=2).to_owned() + "\\")]
+  }
+  let rest = at.exact_view(start=if under { h.length() } else { 2 }).to_owned()
+  for part in rest.split("/") {
+    if part != "" {
+      let (_, last) = out[out.length() - 1]
+      out.push((part.to_owned(), if last.has_suffix("\\") { last + part.to_owned() } else { last + "\\" + part.to_owned() }))
+    }
+  }
+  out
+}
+
+///|
+/// Where `abs`, a step of the way, is gone to from the folder pinned (or reached) as `root`: under it, as its path
+/// there (`/` between its parts); else as a root of its own. A Windows root and a step are compared by ftab_drive_key.
+fn ftab_place_in(root : String, abs : String) -> (String, String) {
+  if ftab_drive_path(root) && ftab_drive_path(abs) {
+    let (r, a) = (ftab_drive_key(root), ftab_drive_key(abs))
+    if a == r {
+      return (root, "")
+    }
+    if a.has_prefix(r + "/") {
+      let rest = abs.replace_all(old="\\", new="/").trim_end(chars="/").to_owned()
+      let top = root.replace_all(old="\\", new="/").trim_end(chars="/").to_owned()
+      return (root, rest.exact_view(start=top.length() + 1).to_owned())
+    }
+    return (abs, "")
+  }
+  let prefix = if root.has_suffix("/") { root } else { root + "/" }
+  if abs == root {
+    (root, "")
+  } else if abs.has_prefix(prefix) {
+    (root, abs.exact_view(start=prefix.length()).to_owned())
+  } else {
+    (abs, "")
+  }
 }
 
 ///|

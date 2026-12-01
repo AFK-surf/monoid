@@ -72,6 +72,7 @@ pub enum EventDomain {
   SessionsWorker
   SessionsLiveWatch
   SessionsJobs
+  DeviceTools
 }
 
 /// Complete ordered list of every `EventDomain` variant (in ascending slot order).
@@ -104,6 +105,7 @@ pub fn all_event_domains() -> Array[EventDomain] {
     EventDomain::SessionsWorker,
     EventDomain::SessionsLiveWatch,
     EventDomain::SessionsJobs,
+    EventDomain::DeviceTools,
   ]
 }
 
@@ -137,6 +139,7 @@ pub fn event_domain_slot(domain : EventDomain) -> Int64 {
     EventDomain::SessionsWorker => 24L
     EventDomain::SessionsLiveWatch => 25L
     EventDomain::SessionsJobs => 26L
+    EventDomain::DeviceTools => 27L
   }
 }
 
@@ -170,6 +173,7 @@ pub fn event_domain_name(domain : EventDomain) -> String {
     EventDomain::SessionsWorker => "sessions_worker"
     EventDomain::SessionsLiveWatch => "sessions_live_watch"
     EventDomain::SessionsJobs => "sessions_jobs"
+    EventDomain::DeviceTools => "device_tools"
   }
 }
 
@@ -268,6 +272,8 @@ fn event_domain_from_slot(slot : Int64) -> Option[EventDomain] {
     Some(EventDomain::SessionsLiveWatch)
   } else if slot == 26L {
     Some(EventDomain::SessionsJobs)
+  } else if slot == 27L {
+    Some(EventDomain::DeviceTools)
   } else {
     None
   }
