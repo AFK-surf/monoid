@@ -17,7 +17,7 @@ import { claudeOAuthToken, claudeToken as tokenOf } from "./oauth.ts";
 import { CONSOLE, RenewRefused } from "./console.ts";
 import { CURSOR, type CursorUrls, cursorMe, cursorModels, readCursor } from "./cursor.ts";
 import { type DevinFusion, devinCatalog, devinData } from "../agents/devin.ts";
-import { kiroData, kiroHome, kiroListedModels, kiroWhoami, noteKiroAccount } from "../agents/kiro.ts";
+import { isLegacyMacKiro, kiroData, kiroHome, kiroListedModels, kiroMacAuthHome, kiroWhoami, noteKiroAccount, prepareKiroMacAuthHome } from "../agents/kiro.ts";
 import { AGY_FILE_TOKENS, agyHome, agyPlanIn, agyTakeBack, agyToken, agyTokenReady, noteAgyEmail } from "../agents/agy.ts";
 import { platform } from "../platform/index.ts";
 import { profileFetch } from "../ops/agent-env.ts";
@@ -179,7 +179,7 @@ export const runtimesFor = (access: Json, runtime: unknown): Runtime[] => profil
 /// None for DeepSeek Harness, which has no subscription here. One on the machine's own login (`machine`) is signed in
 /// where the machine's is, its usual home (machine-logins.ts): its own home holds no login, so signing that in changes
 /// nothing it uses.
-export const loginCommand = (runtime: Runtime | undefined, home: string, machine = false) =>
+export const loginCommand = (runtime: Runtime | undefined, home: string, machine = false, os: string = platform.os) =>
   runtime === undefined ? ""
   : machine ? (runtime === "claude" ? "claude auth login" : runtime === "codex" ? "codex login" : "")
   : runtime === "claude" ? `CLAUDE_CONFIG_DIR=${home} claude auth login`
@@ -187,7 +187,7 @@ export const loginCommand = (runtime: Runtime | undefined, home: string, machine
   : runtime === "grok" ? `GROK_HOME=${join(home, "grok")} grok login --device-auth`
   : runtime === "devin" ? `XDG_DATA_HOME=${devinData(home)} devin auth login --force-manual-token-flow`
   : runtime === "agy" ? `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=${AGY_FILE_TOKENS.AGY_CLI_FORCE_FILE_TOKEN_STORAGE} SSH_CLIENT='${AGY_FILE_TOKENS.SSH_CLIENT}' HOME=${agyHome(home)} agy`
-  : runtime === "kiro" ? `XDG_DATA_HOME=${kiroData(home)} KIRO_HOME=${kiroHome(home)} kiro-cli login --use-device-flow`
+  : runtime === "kiro" ? (os === "macos" ? `HOME=${kiroMacAuthHome(home)} KIRO_HOME=${kiroHome(home)} kiro-cli login --use-device-flow` : `XDG_DATA_HOME=${kiroData(home)} KIRO_HOME=${kiroHome(home)} kiro-cli login --use-device-flow`)
   : runtime === "copilot" ? ""
   : "";
 
@@ -219,6 +219,8 @@ export type CheckOptions = {
   recheck?: boolean;
   /// The installed Claude Code version, sent as the User-Agent on direct Anthropic OAuth calls when known.
   claudeVersion?: string | null;
+  /// Host OS (`platform.os` by default; overridden in tests).
+  os?: string;
 };
 
 /// Whether Anthropic's answer refuses a Claude subscription's OAuth token: a revoked one is answered 401 or 403.
@@ -241,8 +243,9 @@ async function modelIds(response: Response): Promise<string[]> {
 const sorted = (list: string[]) => list.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 
 /// Runs a runtime's own status command, in `env` only; what it said and how it ended.
-async function statusOf(command: string, args: string[], env: Env): Promise<{ code: number | null; stdout: string; stderr: string }> {
-  env = await withShellCommand(command, env);
+/// `lookup`: environment used for shell PATH discovery when `env` overrides `HOME` (default `env`).
+async function statusOf(command: string, args: string[], env: Env, lookup: Env = env): Promise<{ code: number | null; stdout: string; stderr: string }> {
+  env = await withShellCommand(command, env, lookup);
   const r = await platform.runnableSoon(command, args, env as NodeJS.ProcessEnv);
   return new Promise((resolve, reject) => {
     execFile(r.file, r.args, { env: env as NodeJS.ProcessEnv, timeout: 20_000, killSignal: "SIGKILL", windowsVerbatimArguments: r.windowsVerbatimArguments }, (error, stdout, stderr) => {
@@ -465,17 +468,21 @@ async function checkInner(o: CheckOptions, lang: Lang): Promise<ProfileCheck> {
     return result;
   }
   if (o.kind === "subscription" && o.runtime === "kiro") {
-    // (macOS: kiro-cli 3.7.1 reads `$HOME/Library/Application Support/kiro-cli/` whatever XDG_DATA_HOME and
-    // KIRO_DATA_DIR say, so profiles there are not yet kept apart)
+    // On macOS, `kiro-cli` ignores XDG_DATA_HOME / KIRO_DATA_DIR and reads `$HOME/Library/Application Support/kiro-cli/`,
+    // so `HOME` is pointed to `<profile.home>/kiro/mac-home` (`prepareKiroMacAuthHome`) while `o.env` is kept as the
+    // shell PATH lookup environment so user-installed `kiro-cli` remains discoverable. Pre-isolation macOS profiles
+    // whose login lives in the shared `$HOME` stay on `o.env.HOME` until re-signed in.
+    const macHome = (o.os ?? platform.os) === "macos" && !(await isLegacyMacKiro(o.home, o.env.HOME)) ? await prepareKiroMacAuthHome(o.home) : null;
     const env: Env = {
       ...o.env,
+      ...(macHome !== null ? { HOME: macHome } : {}),
       KIRO_HOME: kiroHome(o.home),
       XDG_DATA_HOME: kiroData(o.home),
       KIRO_DATA_DIR: join(kiroData(o.home), "kiro-cli"),
       KIRO_NO_AUTO_UPDATE: "1",
       KIRO_DISABLE_TELEMETRY: "1",
     };
-    const who = await statusOf("kiro-cli", ["whoami", "--format", "json"], env);
+    const who = await statusOf("kiro-cli", ["whoami", "--format", "json"], env, o.env);
     const text = `${who.stdout}${who.stderr}`;
     const parsed = kiroWhoami(who.stdout);
     if (!parsed.loggedIn) {
@@ -488,7 +495,7 @@ async function checkInner(o: CheckOptions, lang: Lang): Promise<ProfileCheck> {
     }
     let models: string[] = [];
     try {
-      const listed = await statusOf("kiro-cli", ["chat", "--list-models", "--format", "json"], env);
+      const listed = await statusOf("kiro-cli", ["chat", "--list-models", "--format", "json"], env, o.env);
       if (listed.code === 0) models = kiroListedModels(JSON.parse(listed.stdout));
     } catch {}
     return check("ok", [t("station.profile.signedIn"), parsed.email ?? ""].filter((s) => s !== "").join(t("station.list.comma")), models.length > 0 ? models : null);

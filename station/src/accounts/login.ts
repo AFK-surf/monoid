@@ -55,7 +55,7 @@ import { CURSOR, type CursorUrls, cursorHandshake, mintCursorKey, pollCursor, wr
 import { copilotDeviceToken, startCopilotDevice, writeCopilotToken } from "./copilot.ts";
 import { cleanEnv } from "../agents/runtime.ts";
 import { devinData } from "../agents/devin.ts";
-import { type KiroMethod, kiroData, kiroHome } from "../agents/kiro.ts";
+import { type KiroMethod, kiroData, kiroHome, prepareKiroMacAuthHome } from "../agents/kiro.ts";
 import { AGY_FILE_TOKENS, agyToken, agyTokenIn, agyTokenReady, noteAgyEmail } from "../agents/agy.ts";
 import { writePrivateSoon } from "../ops/files.ts";
 import type { Runtime } from "../agents/profiles.ts";
@@ -153,7 +153,7 @@ export const LOGIN_BROWSER_FILE = ".stillfail-login-state.json";
 /// `enterprise`: an Antigravity CLI sign-in to a company's Google account (Google Workspace, Gemini Enterprise, Google
 /// Cloud) rather than a person's. `kiro`: how a Kiro sign-in signs in (absent: AWS Builder ID, what its command
 /// chose by itself before the way could be chosen).
-export type LoginProfile = { id: string; runtime: Runtime; home: string; email?: string | null; enterprise?: boolean; kiro?: KiroMethod };
+export type LoginProfile = { id: string; runtime: Runtime; home: string; email?: string | null; enterprise?: boolean; kiro?: KiroMethod; os?: string };
 
 /// A sign-in under way: its command (none for OpenCode's, which `stop` ends), and the file its stand-in browser writes
 /// the pages it opens to.
@@ -394,8 +394,9 @@ export class LoginManager {
       dirs.push(env.GROK_HOME);
       [command, args] = [this.commands.grok ?? "grok", ["login", "--device-auth"]];
     } else if (profile.runtime === "kiro") {
-      // (macOS: kiro-cli 3.7.1 reads `$HOME/Library/Application Support/kiro-cli/` whatever these two say, so a
-      // profile's sign-in is not yet kept apart there)
+      // On macOS, `kiro-cli` ignores XDG_DATA_HOME / KIRO_DATA_DIR and reads `$HOME/Library/Application Support/kiro-cli/`,
+      // so `HOME` is pointed to `<profile.home>/kiro/mac-home` whose `Library/Application Support/kiro-cli` symlinks back
+      // to `<profile.home>/kiro/data/kiro-cli` (`prepareKiroMacAuthHome`).
       env.KIRO_HOME = kiroHome(profile.home);
       env.XDG_DATA_HOME = kiroData(profile.home);
       env.KIRO_DATA_DIR = join(env.XDG_DATA_HOME, "kiro-cli");
@@ -442,7 +443,9 @@ export class LoginManager {
     try {
       // (Claude Code kept off the keychain: its sign-in in the profile's home)
       const keychain = profile.runtime === "claude" ? fileCredentialsSoon(env) : null;
-      const [open] = await Promise.all([this.noBrowser(), rm(opened, { force: true }), keychain, ...dirs.map((d) => mkdir(d, { recursive: true }))]);
+      const kiroMac = profile.runtime === "kiro" && (profile.os ?? platform.os) === "macos" ? prepareKiroMacAuthHome(profile.home) : null;
+      const [open, , , macHome] = await Promise.all([this.noBrowser(), rm(opened, { force: true }), keychain, kiroMac, ...dirs.map((d) => mkdir(d, { recursive: true }))]);
+      if (macHome !== null) env.HOME = macHome;
       env.BROWSER = open;
     } catch (e) {
       if (this.jobs.get(id) !== running) return { ...job, state: "cancelled" };

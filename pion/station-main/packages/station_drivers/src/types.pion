@@ -3,6 +3,7 @@
 
 import "base_codec"
 import "crypto"
+import "station_common"
 
 /// The runtimes a station runs, in the order they are offered.
 pub enum RuntimeKind {
@@ -949,13 +950,7 @@ pub fn opt_str_is_some(o : Option[String]) -> Bool {
   }
 }
 
-pub fn opt_str_eq(a : Option[String], b : Option[String]) -> Bool {
-  match (a, b) {
-    (Some(x), Some(y)) => x == y
-    (None, None) => true
-    _ => false
-  }
-}
+pub fn opt_str_eq(a : Option[String], b : Option[String]) -> Bool { station_common::opt_str_eq(a, b) }
 
 pub fn opt_bool_eq(a : Option[Bool], b : Option[Bool]) -> Bool {
   match (a, b) {
@@ -1088,158 +1083,46 @@ pub fn env_merge(base : Array[(String, String)], overlay : Array[(String, String
   out
 }
 
-pub fn ascii_lower(s : String) -> String {
-  let raw = s.to_bytes()
-  let sb = StringBuilder::new()
-  for i in 0..<raw.length() {
-    let b = raw[i].to_int() & 0xFF
-    if b >= 65 && b <= 90 {
-      sb.write_byte((b + 32) as Byte)
-    } else {
-      sb.write_byte(raw[i])
-    }
-  }
-  sb.to_string()
-}
+pub fn ascii_lower(s : String) -> String { station_common::ascii_lower(s) }
 
 pub fn ascii_upper(s : String) -> String {
   let raw = s.to_bytes()
   let sb = StringBuilder::new()
   for i in 0..<raw.length() {
     let b = raw[i].to_int() & 0xFF
-    if b >= 97 && b <= 122 {
-      sb.write_byte((b - 32) as Byte)
-    } else {
-      sb.write_byte(raw[i])
-    }
+    sb.write_byte(if b >= 97 && b <= 122 { (b - 32) as Byte } else { raw[i] })
   }
   sb.to_string()
 }
 
-pub fn str_slice_bytes(s : String, start : Int, end : Int) -> String {
-  let raw = s.to_bytes()
-  let n = raw.length()
-  let a = if start < 0 { 0 } else if start > n { n } else { start }
-  let b = if end < a { a } else if end > n { n } else { end }
-  let sb = StringBuilder::new()
-  for i in a..<b {
-    sb.write_byte(raw[i])
-  }
-  sb.to_string()
-}
-
-pub fn str_trim(s : String) -> String {
-  let raw = s.to_bytes()
-  let n = raw.length()
-  let mut a = 0
-  while a < n && is_ascii_ws(raw[a].to_int() & 0xFF) {
-    a = a + 1
-  }
-  let mut b = n
-  while b > a && is_ascii_ws(raw[b - 1].to_int() & 0xFF) {
-    b = b - 1
-  }
-  str_slice_bytes(s, a, b)
-}
-
-pub fn is_ascii_ws(b : Int) -> Bool {
-  b == 32 || b == 9 || b == 10 || b == 13 || b == 11 || b == 12
-}
-
-pub fn str_starts_with(s : String, prefix : String) -> Bool {
-  let sb = s.to_bytes()
-  let pb = prefix.to_bytes()
-  if sb.length() < pb.length() {
-    return false
-  }
-  for i in 0..<pb.length() {
-    if sb[i] != pb[i] {
-      return false
-    }
-  }
-  true
-}
-
-pub fn str_ends_with(s : String, suffix : String) -> Bool {
-  let sb = s.to_bytes()
-  let eb = suffix.to_bytes()
-  if sb.length() < eb.length() {
-    return false
-  }
-  let off = sb.length() - eb.length()
-  for i in 0..<eb.length() {
-    if sb[off + i] != eb[i] {
-      return false
-    }
-  }
-  true
-}
+pub fn str_slice_bytes(s : String, start : Int, end : Int) -> String { station_common::slice_bytes_str(s.to_bytes(), start, end) }
+pub fn str_trim(s : String) -> String { station_common::trim_ascii(s) }
+pub fn is_ascii_ws(b : Int) -> Bool { b == 32 || b == 9 || b == 10 || b == 13 || b == 11 || b == 12 }
+pub fn str_starts_with(s : String, prefix : String) -> Bool { station_common::str_has_prefix(s, prefix) }
+pub fn str_ends_with(s : String, suffix : String) -> Bool { station_common::str_has_suffix(s, suffix) }
 
 pub fn str_index_of(s : String, needle : String, from : Int) -> Int {
   let sb = s.to_bytes()
   let nb = needle.to_bytes()
   let sn = sb.length()
   let nn = nb.length()
-  if nn == 0 {
-    return if from < 0 { 0 } else if from > sn { sn } else { from }
-  }
-  if nn > sn {
-    return -1
-  }
-  let start = if from < 0 { 0 } else { from }
-  let limit = sn - nn
-  let mut i = start
-  while i <= limit {
+  if nn == 0 { return if from < 0 { 0 } else if from > sn { sn } else { from } }
+  if nn > sn { return -1 }
+  let mut i = if from < 0 { 0 } else { from }
+  while i <= sn - nn {
     let mut matched = true
     for j in 0..<nn {
-      if sb[i + j] != nb[j] {
-        matched = false
-        break
-      }
+      if sb[i + j] != nb[j] { matched = false; break }
     }
-    if matched {
-      return i
-    }
+    if matched { return i }
     i = i + 1
   }
   -1
 }
 
-pub fn str_contains(s : String, needle : String) -> Bool {
-  str_index_of(s, needle, 0) >= 0
-}
-
-pub fn str_replace_all(s : String, from : String, to : String) -> String {
-  if from == "" {
-    return s
-  }
-  let sb = StringBuilder::new()
-  let fn_len = from.to_bytes().length()
-  let total = s.to_bytes().length()
-  let mut pos = 0
-  while pos < total {
-    let at = str_index_of(s, from, pos)
-    if at < 0 {
-      sb.write_string(str_slice_bytes(s, pos, total))
-      break
-    }
-    sb.write_string(str_slice_bytes(s, pos, at))
-    sb.write_string(to)
-    pos = at + fn_len
-  }
-  sb.to_string()
-}
-
-pub fn join_strings(items : Array[String], sep : String) -> String {
-  let sb = StringBuilder::new()
-  for i in 0..<items.length() {
-    if i > 0 {
-      sb.write_string(sep)
-    }
-    sb.write_string(items[i])
-  }
-  sb.to_string()
-}
+pub fn str_contains(s : String, needle : String) -> Bool { station_common::str_contains(s, needle) }
+pub fn str_replace_all(s : String, from : String, to : String) -> String { if from == "" { s } else { s.replace(from, to) } }
+pub fn join_strings(items : Array[String], sep : String) -> String { station_common::join_strings(items, sep) }
 
 pub fn split_lines(s : String) -> Array[String] {
   let raw = s.to_bytes()

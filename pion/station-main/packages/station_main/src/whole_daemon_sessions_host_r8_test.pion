@@ -2084,3 +2084,76 @@ test "Wave 4 R5 P1: handover_freezing rejects late ready spawns only for ACP and
   r8_assert(!should_reject_ready_spawn_on_handover_freeze(false, station_drivers::RuntimeKind::Agy), "Agy allowed when not freezing")
   r8_assert(!should_reject_ready_spawn_on_handover_freeze(false, station_drivers::RuntimeKind::Pi), "Pi allowed when not freezing")
 }
+
+test "kiro macos prespawn: prepares relative auth symlink, mirrors real home into session shim without .kiro/kiro-cli, prunes stale links and keeps real files" {
+  let links : Map[String, String] = Map::new()
+  let real_entries : Map[String, Bool] = Map::new()
+  let dirs : Map[String, Array[String]] = Map::new()
+  dirs.set("/Users/alice", [".gitconfig", ".ssh", ".kiro", "Library"])
+  dirs.set("/Users/alice/Library", ["Keychains", "Application Support"])
+  dirs.set("/Users/alice/Library/Application Support", ["OtherApp", "kiro-cli"])
+  let shim = station_drivers::kiro_mac_session_home("/data/station", "/data/homes/k1", "/")
+  // Seed a stale symlink and a real shim-owned file inside shim.
+  links.set(shim + "/.stale", "/Users/alice/.stale")
+  real_entries.set(shim + "/.shim-owned", true)
+  dirs.set(shim, [".stale", ".shim-owned"])
+
+  let fs = KiroMacFs::{
+    mkdir_p: fn(_p : String) -> Bool { true },
+    read_dir: fn(p : String) -> Option[Array[String]] { dirs.get(p) },
+    readlink: fn(p : String) -> Option[String] { links.get(p) },
+    is_symlink: fn(p : String) -> Bool { links.get(p).is_some() },
+    lstat_exists: fn(p : String) -> Bool { links.get(p).is_some() || real_entries.get(p).is_some() },
+    unlink: fn(p : String) -> Bool { links.remove(p); true },
+    rmdir: fn(_p : String) -> Bool { false },
+    symlink: fn(src : String, dst : String) -> Bool { links.set(dst, src); true },
+  }
+  let prof = station_drivers::Profile::{
+    ..station_drivers::Profile::default("k1", Some(station_drivers::RuntimeKind::Kiro), "/data/homes/k1"),
+    access_kind: station_drivers::AccessKind::Subscription,
+  }
+  let dummy_spec = fn(home_val : String) -> station_drivers::DriverLaunchSpec {
+    station_drivers::DriverLaunchSpec::{
+      runtime: station_drivers::RuntimeKind::Kiro,
+      program: "kiro-cli",
+      args: ["acp", "--trust-all-tools"],
+      env: [("HOME", home_val)],
+      cwd: "/ws",
+      bridge_script: None,
+      mcp_config_json: None,
+      settings_json: None,
+      setup_json: None,
+      patch_yaml: None,
+      opening_meta_json: None,
+      rules_dir: None,
+      silent_subagents_enabled: false,
+      pty_mode: false,
+    }
+  }
+  // 1. Live session shim links Library/Application Support/kiro-cli to profile data, mirrors real home, skips .kiro and real kiro-cli, prunes stale symlink, preserves real files.
+  match prepare_kiro_mac_home_for_spec(fs, prof, dummy_spec(shim), "/", "darwin", "/Users/alice") {
+    Ok(_) => ()
+    Err(e) => panic("session home prep failed: " + e)
+  }
+  r8_assert(links.get(shim + "/Library/Application Support/kiro-cli") == Some("/data/homes/k1/kiro/data/kiro-cli"), "session shim links profile kiro-cli dir")
+  r8_assert(links.get(shim + "/.gitconfig") == Some("/Users/alice/.gitconfig"), "mirrors .gitconfig")
+  r8_assert(links.get(shim + "/.ssh") == Some("/Users/alice/.ssh"), "mirrors .ssh")
+  r8_assert(links.get(shim + "/Library/Keychains") == Some("/Users/alice/Library/Keychains"), "mirrors Library/Keychains")
+  r8_assert(links.get(shim + "/Library/Application Support/OtherApp") == Some("/Users/alice/Library/Application Support/OtherApp"), "mirrors OtherApp")
+  r8_assert(links.get(shim + "/.kiro") is None, "never mirrors .kiro")
+  r8_assert(links.get(shim + "/.stale") is None, "prunes stale symlink")
+  r8_assert(real_entries.get(shim + "/.shim-owned") == Some(true), "preserves real shim-owned file")
+
+  // 2. Probe auth home uses relative symlink ../../../data/kiro-cli.
+  let auth_home = station_drivers::kiro_mac_auth_home("/data/homes/k1", "/")
+  match prepare_kiro_mac_home_for_spec(fs, prof, dummy_spec(auth_home), "/", "darwin", "/Users/alice") {
+    Ok(_) => ()
+    Err(e) => panic("auth home prep failed: " + e)
+  }
+  r8_assert(links.get(auth_home + "/Library/Application Support/kiro-cli") == Some("../../../data/kiro-cli"), "auth home uses relative symlink")
+
+  // 3. Legacy profile whose spec keeps real_home must NEVER touch /Users/alice.
+  let legacy_res = prepare_kiro_mac_home_for_spec(fs, prof, dummy_spec("/Users/alice"), "/", "darwin", "/Users/alice")
+  r8_assert(legacy_res is Ok(_), "legacy profile prespawn is a no-op")
+  r8_assert(links.get("/Users/alice/Library/Application Support/kiro-cli") is None, "never overwrites real home's kiro-cli")
+}

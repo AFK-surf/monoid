@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { delimiter, join } from "node:path";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { delimiter, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
 import { after, test } from "node:test";
 import { Accounts } from "../src/accounts/index.ts";
-import { KiroDriver, kiroArgs, kiroCatalog, kiroEffortAsked, kiroEffortOptions, kiroEffortSet, kiroLevels, kiroOption, kiroOptionCatalog } from "../src/agents/kiro.ts";
+import { isLegacyMacKiro, KiroDriver, kiroArgs, kiroCatalog, kiroData, kiroEffortAsked, kiroEffortOptions, kiroEffortSet, kiroLevels, kiroMacAuthHome, kiroMacSessionHome, kiroOption, kiroOptionCatalog, noteKiroAccount, prepareKiroMacAuthHome, prepareKiroMacSessionHome } from "../src/agents/kiro.ts";
 import type { OpenOptions, RuntimeEvent } from "../src/agents/runtime.ts";
 import { ConfigFile } from "../src/ops/config.ts";
 import { availableEfforts } from "../src/sessions/pool.ts";
@@ -261,4 +261,111 @@ test("an account's check keeps its models' effort levels in both shapes, a subsc
   } finally {
     await accounts.close();
   }
+});
+
+test("macOS Kiro auth home and session home isolate kiro-cli data per profile, survive rename, and mirror real home safely", { skip: process.platform === "win32" }, async () => {
+  const root = join(data, "mac-iso");
+  const pendingHome = join(root, "pending-1");
+  const movedHome = join(root, "homes", "p1");
+  const p2Home = join(root, "homes", "p2");
+  const realHome = join(root, "real-home");
+  mkdirSync(join(realHome, ".ssh"), { recursive: true });
+  writeFileSync(join(realHome, ".gitconfig"), "[user]\nname = Test\n");
+  mkdirSync(join(realHome, ".kiro"), { recursive: true });
+  writeFileSync(join(realHome, ".kiro", "global.txt"), "do not leak");
+  mkdirSync(join(realHome, "Library", "Keychains"), { recursive: true });
+  mkdirSync(join(realHome, "Library", "Application Support", "OtherApp"), { recursive: true });
+  mkdirSync(join(realHome, "Library", "Application Support", "kiro-cli"), { recursive: true });
+  writeFileSync(join(realHome, "Library", "Application Support", "kiro-cli", "data.sqlite3"), "global-account");
+
+  // 1. Auth home uses a relative symlink strictly inside profile.home, so it survives madeOfLogin's rename.
+  const authHome = await prepareKiroMacAuthHome(pendingHome);
+  assert.equal(authHome, kiroMacAuthHome(pendingHome));
+  const authLink = join(authHome, "Library", "Application Support", "kiro-cli");
+  assert.equal(readlinkSync(authLink), "../../../data/kiro-cli");
+  writeFileSync(join(authLink, "data.sqlite3"), "profile-1-db");
+  assert.equal(readFileSync(join(kiroData(pendingHome), "kiro-cli", "data.sqlite3"), "utf8"), "profile-1-db");
+
+  mkdirSync(join(root, "homes"), { recursive: true });
+  renameSync(pendingHome, movedHome);
+  const movedAuthLink = join(kiroMacAuthHome(movedHome), "Library", "Application Support", "kiro-cli");
+  assert.equal(readlinkSync(movedAuthLink), "../../../data/kiro-cli");
+  assert.equal(readFileSync(join(movedAuthLink, "data.sqlite3"), "utf8"), "profile-1-db");
+
+  // 2. Session home mirrors realHome entries except Library/.kiro/kiro-cli, isolates two profiles, keeps real files, and prunes stale symlinks.
+  const shim1 = await prepareKiroMacSessionHome(root, movedHome, realHome);
+  const shim2 = await prepareKiroMacSessionHome(root, p2Home, realHome);
+  assert.equal(shim1, kiroMacSessionHome(root, movedHome));
+  assert.notEqual(shim1, shim2);
+  assert.equal(readlinkSync(join(shim1, "Library", "Application Support", "kiro-cli")), resolve(kiroData(movedHome), "kiro-cli"));
+  assert.equal(readlinkSync(join(shim2, "Library", "Application Support", "kiro-cli")), resolve(kiroData(p2Home), "kiro-cli"));
+  assert.equal(readFileSync(join(shim1, "Library", "Application Support", "kiro-cli", "data.sqlite3"), "utf8"), "profile-1-db");
+  assert.equal(existsSync(join(shim2, "Library", "Application Support", "kiro-cli", "data.sqlite3")), false);
+  assert.equal(readlinkSync(join(shim1, ".gitconfig")), join(realHome, ".gitconfig"));
+  assert.equal(readlinkSync(join(shim1, ".ssh")), join(realHome, ".ssh"));
+  assert.equal(readlinkSync(join(shim1, "Library", "Keychains")), join(realHome, "Library", "Keychains"));
+  assert.equal(readlinkSync(join(shim1, "Library", "Application Support", "OtherApp")), join(realHome, "Library", "Application Support", "OtherApp"));
+  assert.equal(existsSync(join(shim1, ".kiro")), false);
+
+  // Real file inside shim survives re-preparation; stale symlink whose source vanished is pruned.
+  writeFileSync(join(shim1, ".shim-owned"), "keep me");
+  unlinkSync(join(realHome, ".gitconfig"));
+  await prepareKiroMacSessionHome(root, movedHome, realHome);
+  assert.equal(readFileSync(join(shim1, ".shim-owned"), "utf8"), "keep me");
+  assert.equal(lstatSync(join(shim1, ".shim-owned")).isSymbolicLink(), false);
+  assert.equal(existsSync(join(shim1, ".gitconfig")), false);
+});
+
+test("KiroDriver on macOS sets isolated HOME for probe and live sessions, and honors explicit profile HOME", { skip: process.platform === "win32" }, async () => {
+  const id = ++n;
+  const dump = join(data, `dump-mac-${id}`);
+  const home = join(data, `home-mac-${id}`);
+  const customHome = join(data, `custom-home-${id}`);
+  mkdirSync(customHome, { recursive: true });
+  const driver = new KiroDriver({ data, os: "macos" });
+  drivers.push(driver);
+
+  const profile = { id: "kiro-mac", runtime: "kiro" as const, home, access: { kind: "subscription" as const }, env: { PATH: fake, FAKE_DUMP: dump } };
+  await driver.models(profile);
+  const probeLine = lines(dump).at(-1);
+  assert.equal(probeLine.home, kiroMacAuthHome(home));
+
+  const session = await driver.open({ key: `kiro-mac-live-${id}`, profile, cwd: data, instructions: "hi", mcpToken: "tok", mcpUrl: "http://127.0.0.1:12345/mcp", route: "test" }, () => {});
+  await session.dispose();
+  const liveLine = lines(dump).at(-1);
+  assert.equal(liveLine.home, kiroMacSessionHome(data, home));
+
+  const overrideSession = await driver.open(
+    { key: `kiro-mac-override-${id}`, profile: { ...profile, env: { ...profile.env, HOME: customHome } }, cwd: data, instructions: "hi", mcpToken: "tok", mcpUrl: "http://127.0.0.1:12345/mcp", route: "test" },
+    () => {},
+  );
+  await overrideSession.dispose();
+  assert.equal(lines(dump).at(-1).home, customHome);
+
+  // Legacy pre-isolation macOS profile (has account.json, empty data/kiro-cli, no mac-home, shared realHome DB exists)
+  // keeps real HOME on upgrade without dropping its session or duplicating Kiro's rotating refresh token.
+  const legacyHome = join(data, `home-mac-legacy-${id}`);
+  const fakeRealHome = join(data, `real-mac-home-${id}`);
+  mkdirSync(join(fakeRealHome, "Library", "Application Support", "kiro-cli"), { recursive: true });
+  writeFileSync(join(fakeRealHome, "Library", "Application Support", "kiro-cli", "data.sqlite3"), "shared-db");
+  await noteKiroAccount(legacyHome, { email: "legacy@gmail.com", method: "google" });
+  assert.equal(await isLegacyMacKiro(legacyHome, fakeRealHome), true);
+  assert.equal(await isLegacyMacKiro(join(data, `never-used-${id}`), fakeRealHome), false);
+
+  const savedHome = process.env.HOME;
+  process.env.HOME = fakeRealHome;
+  try {
+    const legacyProfile = { ...profile, id: "kiro-legacy", home: legacyHome };
+    await driver.models(legacyProfile);
+    assert.equal(lines(dump).at(-1).home, fakeRealHome);
+    const legacySession = await driver.open({ key: `kiro-mac-legacy-${id}`, profile: legacyProfile, cwd: data, instructions: "hi", mcpToken: "tok", mcpUrl: "http://127.0.0.1:12345/mcp", route: "test" }, () => {});
+    await legacySession.dispose();
+    assert.equal(lines(dump).at(-1).home, fakeRealHome);
+  } finally {
+    if (savedHome === undefined) delete process.env.HOME; else process.env.HOME = savedHome;
+  }
+
+  // Once re-signed in (mac-home created), it permanently switches to isolated mode.
+  await prepareKiroMacAuthHome(legacyHome);
+  assert.equal(await isLegacyMacKiro(legacyHome, fakeRealHome), false);
 });

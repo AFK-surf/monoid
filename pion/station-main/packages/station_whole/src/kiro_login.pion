@@ -1,0 +1,131 @@
+// Kiro CLI sign-in helpers: method parsing, set-aside/restore, and macOS per-profile `HOME` isolation.
+
+import "base_codec"
+import "nodepath"
+import "station_common"
+import "station_drivers"
+
+/// How a Kiro sign-in noted in `<home>/kiro/account.json` signs in again (`agents/kiro.ts` `kiroMethodNoted`).
+pub fn kiro_noted_method(text : String) -> String {
+  match base_codec::json_parse(text) {
+    base_codec::JsonParseResult::Ok(j) => match station_common::json_str_field(j, "method") {
+      Some(m) if m == "google" || m == "github" || m == "builder-id" => m
+      _ => "builder-id"
+    }
+    base_codec::JsonParseResult::Err(_) => "builder-id"
+  }
+}
+
+/// How `kiro-cli login` and its link name each way a Kiro account is signed in to (`login.ts` `KIRO_NAMES`).
+pub fn kiro_method_name(method : String) -> String {
+  if method == "google" { "Google" }
+  else if method == "github" { "GitHub" }
+  else if method == "builder-id" { "AWS Builder ID" }
+  else { "?" }
+}
+
+/// How far down `kiro-cli login`'s menu each way is: Builder ID, Google, GitHub (`login.ts` `KIRO_DOWN`).
+fn kiro_menu_down(method : String) -> Int {
+  if method == "google" { 1 } else if method == "github" { 2 } else { 0 }
+}
+
+fn kiro_link(method : String, url : String) -> Bool {
+  if !url.contains("device") { return false }
+  if method == "builder-id" { return url.contains("awsapps.com/") }
+  if !url.contains("kiro.dev/") { return false }
+  match login_url_query_param(url, "login_provider") {
+    Some(p) => station_common::ascii_lower(p) == method
+    None => false
+  }
+}
+
+fn login_is_space(c : Int) -> Bool { c == 32 || c == 9 || c == 10 || c == 13 }
+
+/// Which way `kiro-cli login` says it took (`Select login method · Use with Google`, the line whole).
+pub fn kiro_chose(output : String) -> Option[String] {
+  let parts = output.split("Select login method")
+  let mut took : Option[String] = None
+  for i in 1..<parts.length() {
+    let part = parts[i]
+    let at = part.index_of("Use with ")
+    if at < 0 || part.slice(0, at).trim() != "\u{b7}" { continue }
+    let rest = part.slice(at + 9, part.length())
+    let mut end = -1
+    for j in 0..<rest.length() {
+      let c = rest.code_unit_at(j)
+      if c == 10 || c == 13 { end = j; break }
+    }
+    if end < 0 { continue }
+    let said = station_common::ascii_lower(rest.slice(0, end))
+    took = Some(
+      if said.contains("google") { "google" }
+      else if said.contains("github") { "github" }
+      else if said.contains("builder id") { "builder-id" }
+      else { "other" },
+    )
+  }
+  took
+}
+
+/// Which way the sign-in link `kiro-cli login` gave is for (a link read whole: something follows it).
+pub fn kiro_linked(output : String) -> Option[String] {
+  let mut whole = output.length()
+  while whole > 0 && !login_is_space(output.code_unit_at(whole - 1)) { whole = whole - 1 }
+  let urls = login_extract_urls(output.slice(0, whole))
+  for i in 0..<urls.length() {
+    let u = urls[i]
+    if (u.contains("awsapps.com/") || u.contains("kiro.dev/")) && u.contains("device") {
+      for m in ["builder-id", "google", "github"] {
+        if kiro_link(m, u) { return Some(m) }
+      }
+      return Some("other")
+    }
+  }
+  None
+}
+
+fn kiro_sign_in_files() -> Array[String] { ["data.sqlite3", "data.sqlite3-wal", "data.sqlite3-shm"] }
+fn kiro_aside_name(name : String) -> String { name + ".before-sign-in" }
+fn kiro_data_dir(home_dir : String, sep : String) -> String { nodepath::join(sep, [home_dir, "kiro", "data", "kiro-cli"]) }
+
+/// Per-profile minimal macOS `HOME` for Kiro sign-ins (`<home>/kiro/mac-home`), linking
+/// `Library/Application Support/kiro-cli -> ../../../data/kiro-cli`.
+pub fn kiro_mac_auth_home(home_dir : String, sep : String) -> String {
+  station_drivers::kiro_mac_auth_home(home_dir, sep)
+}
+
+fn prepare_kiro_mac_auth_home(backend : LoginProcBackend, home_dir : String, sep : String) -> String {
+  let mac_home = kiro_mac_auth_home(home_dir, sep)
+  let app_support = nodepath::join(sep, [mac_home, "Library", "Application Support"])
+  let link_path = nodepath::join(sep, [app_support, "kiro-cli"])
+  let target = "../../../data/kiro-cli"
+  let _ = (backend.mkdir_p)(kiro_data_dir(home_dir, sep))
+  let _ = (backend.mkdir_p)(app_support)
+  if (backend.readlink)(link_path) != Some(target) {
+    let _ = (backend.unlink)(link_path)
+    let _ = (backend.symlink)(target, link_path, true)
+  }
+  mac_home
+}
+
+pub fn kiro_put_back(backend : LoginProcBackend, data : String, sep : String) -> Unit {
+  let names = kiro_sign_in_files()
+  if !(backend.exists)(nodepath::join(sep, [data, kiro_aside_name(names[0])])) { return }
+  for i in 0..<names.length() { let _ = (backend.unlink)(nodepath::join(sep, [data, names[i]])) }
+  for i in 0..<names.length() {
+    let _ = (backend.rename)(nodepath::join(sep, [data, kiro_aside_name(names[i])]), nodepath::join(sep, [data, names[i]]))
+  }
+}
+
+pub fn kiro_set_aside(backend : LoginProcBackend, data : String, sep : String) -> Unit {
+  kiro_put_back(backend, data, sep)
+  let names = kiro_sign_in_files()
+  for i in 0..<names.length() {
+    let _ = (backend.rename)(nodepath::join(sep, [data, names[i]]), nodepath::join(sep, [data, kiro_aside_name(names[i])]))
+  }
+}
+
+pub fn kiro_drop_aside(backend : LoginProcBackend, data : String, sep : String) -> Unit {
+  let names = kiro_sign_in_files()
+  for i in 0..<names.length() { let _ = (backend.unlink)(nodepath::join(sep, [data, kiro_aside_name(names[i])])) }
+}

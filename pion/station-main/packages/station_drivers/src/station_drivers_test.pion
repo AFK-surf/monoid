@@ -2184,3 +2184,50 @@ test "claude passes multiline instructions via --append-system-prompt-file and r
   expect(!arr_contains_str(s_empty.args, "--append-system-prompt-file") && !arr_contains_str(s_empty.args, "--append-system-prompt"), "empty instructions omit flag")
   expect(opt_str_eq(s_empty.opening_meta_json, None), "empty instructions omit opening_meta_json")
 }
+
+test "kiro macos: build_kiro_launch isolates HOME for live sessions and probes, honors profile HOME override, leaves linux unchanged" {
+  let prof1 = Profile::{ ..Profile::default("k1", Some(RuntimeKind::Kiro), "/data/homes/k1"), access_kind: AccessKind::Subscription }
+  let prof2 = Profile::{ ..Profile::default("k2", Some(RuntimeKind::Kiro), "/data/homes/k2"), access_kind: AccessKind::Subscription }
+  let make_opts = fn(p : Profile, os : String, probe : Bool) -> OpenOptions {
+    let base = OpenOptions::new("chat:k", p, "/ws", "http://127.0.0.1:9999/mcp", "tok", "/Users/alice", fn(_p) { false }, fn() { "u" })
+    OpenOptions::{ ..base, os_name: os, probe: probe, data_dir: "/data/station", station_env: [("HOME", "/Users/alice")] }
+  }
+  let home_of = fn(res : Result[DriverLaunchSpec, String]) -> Option[String] {
+    match res {
+      Ok(spec) => env_get(spec.env, "HOME")
+      Err(e) => {
+        expect(false, "unexpected launch error: " + e)
+        None
+      }
+    }
+  }
+  let h1 = home_of(build_kiro_launch(make_opts(prof1, "darwin", false)))
+  let h2 = home_of(build_kiro_launch(make_opts(prof2, "darwin", false)))
+  expect(h1 == Some(kiro_mac_session_home("/data/station", "/data/homes/k1", "/")), "macOS live session uses per-profile session HOME shim")
+  expect(h1 != h2 && h1 != Some("/Users/alice"), "two macOS Kiro profiles get distinct session HOMEs")
+
+  let p1_home = home_of(build_kiro_launch(make_opts(prof1, "darwin", true)))
+  expect(p1_home == Some(kiro_mac_auth_home("/data/homes/k1", "/")), "macOS probe uses per-profile mac-home")
+
+  let custom = Profile::{ ..prof1, env: [("HOME", "/custom/home")] }
+  expect(home_of(build_kiro_launch(make_opts(custom, "darwin", false))) == Some("/custom/home"), "explicit profile HOME override is preserved")
+
+  expect(home_of(build_kiro_launch(make_opts(prof1, "linux", false))) == Some("/Users/alice"), "Linux keeps inherited HOME")
+
+  // Legacy pre-isolation macOS profile (has account.json + shared DB, no mac-home or isolated DB) stays on real HOME.
+  let legacy_paths : Map[String, Bool] = Map::new()
+  legacy_paths.set("/data/homes/legacy/kiro/account.json", true)
+  legacy_paths.set("/Users/alice/Library/Application Support/kiro-cli/data.sqlite3", true)
+  let legacy_prof = Profile::{ ..Profile::default("legacy", Some(RuntimeKind::Kiro), "/data/homes/legacy"), access_kind: AccessKind::Subscription }
+  let legacy_opts = OpenOptions::{
+    ..make_opts(legacy_prof, "darwin", false),
+    has_path: fn(p : String) -> Bool { legacy_paths.get(p) == Some(true) },
+  }
+  expect(home_of(build_kiro_launch(legacy_opts)) == Some("/Users/alice"), "legacy pre-isolation macOS profile keeps real HOME")
+  // Once migrated (mac-home exists), it switches to the isolated session shim.
+  legacy_paths.set("/data/homes/legacy/kiro/mac-home", true)
+  expect(
+    home_of(build_kiro_launch(legacy_opts)) == Some(kiro_mac_session_home("/data/station", "/data/homes/legacy", "/")),
+    "migrated macOS profile uses isolated session HOME",
+  )
+}
