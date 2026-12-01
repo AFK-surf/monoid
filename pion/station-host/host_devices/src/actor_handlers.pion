@@ -208,7 +208,7 @@ fn handle_command(
       }
     }
     DeviceCommand::ReloadRigGrants(rig_id, reply) => {
-      handle_reload_rig_grants(store, rigs, now_secs, rig_id, reply)
+      handle_reload_rig_grants(w, cfg, store, rigs, now_secs, rig_id, reply)
     }
     DeviceCommand::GetRigs(workspace, reply) => {
       handle_get_rigs(rigs, now_secs, workspace, reply)

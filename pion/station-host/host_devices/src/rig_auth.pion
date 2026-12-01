@@ -238,6 +238,29 @@ pub fn merge_person_lock_chain(
   })
 }
 
+pub fn chain_matches_genesis(chain_json : String, expected_genesis : String) -> Result[Bool, String] {
+  if !is_hex_lower(expected_genesis, 64) {
+    return Err("expected person genesis hash must be 64 lowercase hex chars")
+  }
+  let parsed = match form::parse_json(chain_json) {
+    Ok(j) => j
+    Err(e) => return Err("the lock brought is malformed: " + e)
+  }
+  let entries = match parsed {
+    form::Json::Arr(arr) => arr
+    _ => return Err("the lock brought must be a JSON array")
+  }
+  if entries.length() == 0 {
+    return Ok(false)
+  }
+  let c = make_lock_crypto()
+  let genesis = match lock::entry_hash(entries[0], c) {
+    Ok(h) => h
+    Err(e) => return Err("the lock brought is malformed: " + lock::error_msg(e))
+  }
+  Ok(genesis == expected_genesis)
+}
+
 pub fn verify_person_lock_chain(
   chain_json : String,
   owner_sub : String,

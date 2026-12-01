@@ -322,5 +322,116 @@ fn main(w : World) -> Unit {
     svc4.stop()
   })
 
+  // 9. P0 Expired-row chain scan regression: latest `chain3` (removing B) is stored ONLY on an EXPIRED row
+  //    (exp = now - 100), while `grant_b` (`chain2`) is unexpired -> reload MUST still scan expired row & reject B!
+  let db_exp = dir + "/exp_chain.db"
+  let st_exp = match host_devices::DevicesStore::open(db_exp, ws) {
+    Ok(s) => s
+    Err(e) => { debug_assert(false, e); return }
+  }
+  st_exp.close()
+  let raw_exp = match sqlite_ffi::Db::open(db_exp, sqlite_ffi::default_rw_flags(), 5000) {
+    Ok(d) => d
+    Err(_) => { debug_assert(false, "open raw_exp"); return }
+  }
+  let expired_chain3_row = "{\"id\":\"req-exp-chain3\",\"ws\":\"ws-other\",\"session\":\"sess-old\",\"chat\":\"CHAT/0\",\"station\":\"" + station_id + "\",\"rig\":\"" + rig2_id + "\",\"owner\":\"" + owner_sub + "\",\"reason\":\"old\",\"status\":\"ended\",\"at\":" + (now_secs - 7200L).to_string() + ",\"exp\":" + (now_secs - 100L).to_string() + ",\"chain\":" + chain3 + "}"
+  debug_assert(raw_exp.exec("INSERT INTO rig_requests (id, ws, session, rig, owner, status, body) VALUES ('" + grant_b.body.request + "','" + ws + "','sess-b','" + rig_id + "','" + owner_sub + "','granted','" + row1_b + "');").is_ok(), "ins live b")
+  debug_assert(raw_exp.exec("INSERT INTO rig_requests (id, ws, session, rig, owner, status, body) VALUES ('req-exp-chain3','ws-other','sess-old','" + rig2_id + "','" + owner_sub + "','ended','" + expired_chain3_row + "');").is_ok(), "ins expired chain3")
+  let _ = raw_exp.close()
+  let tok5 = host_runtime::CancelToken::new()
+  scope(w, fn(s : Scope) -> Unit {
+    let svc5 = match host_devices::DevicesService::start(
+      w,
+      s,
+      host_devices::DevicesConfig::{ db_path: db_exp, home_workspace: ws, self_pid: host_devices::os_self_pid() },
+      tok5,
+    ) {
+      Ok(sv) => sv
+      Err(e) => { debug_assert(false, "start svc5: " + e); return }
+    }
+    debug_assert(svc5.register_rig(rig_id, ws, owner_sub, genesis, rig_proto::StationMode::Tasks, true).is_ok(), "reg svc5")
+    debug_assert(svc5.attach_rig_device(rig_id, rig_proto::RigDeviceSpec::{ id: dev_id, name: "dev", kind: "tcp", target: "127.0.0.1:9999", open: false, settings: 0L }).is_ok(), "attach svc5")
+    debug_assert(svc5.reload_rig_grants(rig_id).is_ok(), "reload scans expired row")
+    match svc5.prepare_rig_tunnel(ws, rig_id, station_id, "sess-b", dev_id) {
+      Err(e) => debug_assert(e.status == 403, "B denied via expired row chain3")
+      Ok(_) => debug_assert(false, "B MUST be denied via expired row chain3")
+    }
+    svc5.stop()
+  })
+
+  // 10. P0 Cross-rig reversed reload order + legacy `rig/grants.json` import:
+  //     Rig-1 row has `chain3`, Rig-2 row has stale `chain2` + `grant_b_rig2`; load Rig-2 FIRST -> Rig-2 rejects B!
+  let db_cross = dir + "/cross_rev.db"
+  let st_cross = match host_devices::DevicesStore::open(db_cross, ws) {
+    Ok(s) => s
+    Err(e) => { debug_assert(false, e); return }
+  }
+  st_cross.close()
+  let raw_cross = match sqlite_ffi::Db::open(db_cross, sqlite_ffi::default_rw_flags(), 5000) {
+    Ok(d) => d
+    Err(_) => { debug_assert(false, "open raw_cross"); return }
+  }
+  let row_rig2_b = "{\"id\":\"" + grant_b_rig2.body.request + "\",\"ws\":\"" + ws + "\",\"session\":\"sess-b2\",\"chat\":\"CHAT/3\",\"station\":\"" + station_id + "\",\"rig\":\"" + rig2_id + "\",\"owner\":\"" + owner_sub + "\",\"reason\":\"b2\",\"timeout\":{\"kind\":\"fixed\",\"seconds\":3600},\"status\":\"granted\",\"at\":" + (now_secs - 10L).to_string() + ",\"exp\":" + (now_secs + 3600L).to_string() + ",\"device\":\"" + dev_id + "\",\"signed\":" + grant_b_rig2_str + ",\"chain\":" + chain2 + "}"
+  debug_assert(raw_cross.exec("INSERT INTO rig_requests (id, ws, session, rig, owner, status, body) VALUES ('" + grant_b_rig2.body.request + "','" + ws + "','sess-b2','" + rig2_id + "','" + owner_sub + "','granted','" + row_rig2_b + "');").is_ok(), "ins rig2 b")
+  debug_assert(raw_cross.exec(ins).is_ok(), "ins rig1 chain3")
+  let _ = raw_cross.close()
+  let tok6 = host_runtime::CancelToken::new()
+  scope(w, fn(s : Scope) -> Unit {
+    let svc6 = match host_devices::DevicesService::start(
+      w,
+      s,
+      host_devices::DevicesConfig::{ db_path: db_cross, home_workspace: ws, self_pid: host_devices::os_self_pid() },
+      tok6,
+    ) {
+      Ok(sv) => sv
+      Err(e) => { debug_assert(false, "start svc6: " + e); return }
+    }
+    debug_assert(svc6.register_rig(rig2_id, ws, owner_sub, genesis, rig_proto::StationMode::Tasks, true).is_ok(), "reg rig2 first")
+    debug_assert(svc6.attach_rig_device(rig2_id, rig_proto::RigDeviceSpec::{ id: dev_id, name: "dev", kind: "tcp", target: "127.0.0.1:9999", open: false, settings: 0L }).is_ok(), "attach rig2")
+    // Reload Rig-2 BEFORE Rig-1 is ever registered or reloaded!
+    debug_assert(svc6.reload_rig_grants(rig2_id).is_ok(), "reload rig2 first")
+    match svc6.prepare_rig_tunnel(ws, rig2_id, station_id, "sess-b2", dev_id) {
+      Err(e) => debug_assert(e.status == 403, "rig2 loaded first still rejects B via rig1 chain3")
+      Ok(_) => debug_assert(false, "rig2 loaded first MUST reject B")
+    }
+    svc6.stop()
+  })
+
+  // 11. P0 Legacy `<db_dir>/rig/grants.json` auto-import regression:
+  //     DB has ONLY `grant_b` (`chain2`), while `<legacy_dir>/rig/grants.json` has `chain3` -> reload rejects B!
+  let legacy_dir = dir + "/legacy_node"
+  let db_leg = legacy_dir + "/station.db"
+  let st_leg = match host_devices::DevicesStore::open(db_leg, ws) {
+    Ok(s) => s
+    Err(e) => { debug_assert(false, e); return }
+  }
+  st_leg.close()
+  let raw_leg = match sqlite_ffi::Db::open(db_leg, sqlite_ffi::default_rw_flags(), 5000) {
+    Ok(d) => d
+    Err(_) => { debug_assert(false, "open raw_leg"); return }
+  }
+  debug_assert(raw_leg.exec("INSERT INTO rig_requests (id, ws, session, rig, owner, status, body) VALUES ('" + grant_b.body.request + "','" + ws + "','sess-b','" + rig_id + "','" + owner_sub + "','granted','" + row1_b + "');").is_ok(), "ins leg b")
+  let _ = raw_leg.close()
+  let tok7 = host_runtime::CancelToken::new()
+  scope(w, fn(s : Scope) -> Unit {
+    let svc7 = match host_devices::DevicesService::start(
+      w,
+      s,
+      host_devices::DevicesConfig::{ db_path: db_leg, home_workspace: ws, self_pid: host_devices::os_self_pid() },
+      tok7,
+    ) {
+      Ok(sv) => sv
+      Err(e) => { debug_assert(false, "start svc7: " + e); return }
+    }
+    debug_assert(svc7.register_rig(rig_id, ws, owner_sub, genesis, rig_proto::StationMode::Tasks, true).is_ok(), "reg svc7")
+    debug_assert(svc7.attach_rig_device(rig_id, rig_proto::RigDeviceSpec::{ id: dev_id, name: "dev", kind: "tcp", target: "127.0.0.1:9999", open: false, settings: 0L }).is_ok(), "attach svc7")
+    debug_assert(svc7.reload_rig_grants(rig_id).is_ok(), "reload imports legacy rig/grants.json")
+    match svc7.prepare_rig_tunnel(ws, rig_id, station_id, "sess-b", dev_id) {
+      Err(e) => debug_assert(e.status == 403, "B denied via legacy rig/grants.json chain3")
+      Ok(_) => debug_assert(false, "B MUST be denied via legacy rig/grants.json chain3")
+    }
+    svc7.stop()
+  })
+
   io_println(w, "PASS: Node<->Pion real lock chain & SignedRigGrant interop")
 }

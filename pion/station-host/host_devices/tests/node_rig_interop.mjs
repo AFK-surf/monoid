@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { createHash, generateKeyPairSync, sign as nodeSign } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -210,6 +210,8 @@ try {
   writeFileSync(join(dir, "grant_b.json"), JSON.stringify(grantB));
   writeFileSync(join(dir, "grant_b_retry.json"), JSON.stringify(grantBRetry));
   writeFileSync(join(dir, "grant_b_rig2.json"), JSON.stringify(grantBRig2));
+  mkdirSync(join(dir, "legacy_node", "rig"), { recursive: true });
+  writeFileSync(join(dir, "legacy_node", "rig", "grants.json"), JSON.stringify({ chains: { [h0]: chain3 } }));
 
   const binPath = join(dir, "rig_interop_check");
   execFileSync(pionc, ["build", join(repoRoot, "pion/station-host/host_devices/tests/rig_interop_check"), "-o", binPath], {

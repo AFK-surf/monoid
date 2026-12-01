@@ -2,6 +2,7 @@
 // (`rig_person_chains`) and Rig grant idle-usage timestamps (`rig_grant_usage`).
 // No per-Rig in-memory chain copy exists: every chain update, grant approval, and cold-start
 // reload goes through `advance_person_chain` / `load_verified_person_chain` (`station/src/rig/grants.ts:243-267`).
+import "base_codec"
 import "sqlite_ffi"
 
 fn query_person_chain_raw(db : sqlite_ffi::Db, genesis : String) -> Result[Option[String], String] {
@@ -82,6 +83,73 @@ pub fn DevicesStore::advance_person_chain(
     Ok(())
   })?
   Ok(out[0])
+}
+
+// Unfiltered full-table scan of ALL `rig_requests` rows (ignoring workspace, rig_id, status, and exp)
+// so a newer personal lock chain stored on an expired or cross-rig row is NEVER missed during reload.
+pub fn DevicesStore::load_all_rig_request_chains(self : DevicesStore) -> Result[Array[(String, String)], String] {
+  let stmt = match self.db.prepare("SELECT id, body FROM rig_requests") {
+    Ok(s) => s
+    Err(e) => return Err(sql_err(e))
+  }
+  let out : Array[(String, String)] = []
+  while true {
+    let rc = stmt.step()
+    if rc == sqlite_ffi::SQLITE_DONE { break }
+    if rc != sqlite_ffi::SQLITE_ROW {
+      let _ = stmt.finalize()
+      return Err("load_all_rig_request_chains failed: " + self.db.errmsg())
+    }
+    let row_id = stmt.column_text(0)
+    let body = stmt.column_text(1)
+    let parsed = match base_codec::json_parse(body) {
+      base_codec::JsonParseResult::Ok(j) => j
+      base_codec::JsonParseResult::Err(e) => {
+        let _ = stmt.finalize()
+        return Err("corrupt rig_requests body for " + row_id + ": " + e)
+      }
+    }
+    match base_codec::json_get(parsed, "chain") {
+      Some(base_codec::Json::Null) => ()
+      Some(c_val) => out.push((row_id, base_codec::json_stringify(c_val)))
+      None => ()
+    }
+  }
+  let _ = stmt.finalize()
+  Ok(out)
+}
+
+// Optionally imports a legacy Node `rig/grants.json` (`{ "chains": { "<genesis>": [...] } }`)
+// into the authoritative genesis-keyed `rig_person_chains` store (`station/src/rig/grants.ts:265`).
+pub fn DevicesStore::import_legacy_rig_grants_json(
+  self : DevicesStore,
+  w : World,
+  path : String,
+  target_genesis : String,
+  owner_sub : String,
+  now_secs : Int64,
+) -> Result[Option[VerifiedPersonChain], String] {
+  if path.length() == 0 { return Ok(None) }
+  let raw = match fs_read(w, path) {
+    Ok(s) => s
+    Err(_) => return Ok(None)
+  }
+  let parsed = match base_codec::json_parse(raw) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => return Err("legacy rig/grants.json parse failed: " + e)
+  }
+  let chains_obj = match base_codec::json_get(parsed, "chains") {
+    Some(c) => c
+    None => return Ok(None)
+  }
+  match base_codec::json_get(chains_obj, target_genesis) {
+    Some(base_codec::Json::Null) => Ok(None)
+    Some(chain_val) => {
+      let vc = self.advance_person_chain(target_genesis, owner_sub, base_codec::json_stringify(chain_val), now_secs)?
+      Ok(Some(vc))
+    }
+    None => Ok(None)
+  }
 }
 
 pub fn DevicesStore::save_rig_grant_last_used(

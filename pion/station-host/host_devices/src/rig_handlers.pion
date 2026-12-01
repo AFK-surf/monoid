@@ -12,7 +12,17 @@ fn is_skippable_reload_grant_err(e : String) -> Bool {
   e.contains("taken back")
 }
 
+fn parent_dir_of(path : String) -> String {
+  let mut slash = -1
+  for i in 0..<path.length() {
+    if path.code_unit_at(i) == 47 { slash = i }
+  }
+  if slash <= 0 { "." } else { path.slice(0, slash) }
+}
+
 fn handle_reload_rig_grants(
+  w : World,
+  cfg : DevicesConfig,
   store : DevicesStore,
   rigs : Map[String, RigState],
   now_secs : Int64,
@@ -23,8 +33,18 @@ fn handle_reload_rig_grants(
     None => { let _ = reply.send(Err("unknown rig: " + rig_id)); return }
     Some(r) => r
   }
-  // Pass 1: Load authoritative genesis-keyed chain AND advance ALL chains carried by granted rows FIRST,
-  // eliminating any SQLite row-order dependency (e.g. legacy Node DB where row 1 has chain2 and row 2 has chain3).
+  // Pass 1 (UNFILTERED): Import legacy `<db_dir>/rig/grants.json` (if present), load `rig_person_chains`,
+  // and scan ALL `rig_requests` rows regardless of workspace, rig_id, status, or exp to determine the
+  // final authoritative chain for `rig.person` BEFORE verifying a single grant.
+  let legacy_path = parent_dir_of(cfg.db_path) + "/rig/grants.json"
+  match store.import_legacy_rig_grants_json(w, legacy_path, rig.person, rig.owner, now_secs) {
+    Err(e) => {
+      rig.held = true
+      let _ = reply.send(Err(e))
+      return
+    }
+    Ok(_) => ()
+  }
   let mut auth_keys : Array[String] = match store.load_verified_person_chain(rig.person, rig.owner) {
     Err(e) => {
       rig.held = true
@@ -34,28 +54,30 @@ fn handle_reload_rig_grants(
     Ok(Some(vc)) => vc.keys
     Ok(None) => []
   }
-  let rows = match store.load_live_rig_grants(rig.workspace, now_secs) {
+  let all_chains = match store.load_all_rig_request_chains() {
     Err(e) => {
       rig.held = true
       let _ = reply.send(Err(e))
       return
     }
-    Ok(rs) => rs
+    Ok(cs) => cs
   }
   let mut verify_err = ""
-  for r in rows {
-    if r.rig != rig.rig_id { continue }
-    match r.chain {
-      Some(c_json) => {
-        let cj = base_codec::json_stringify(c_json)
+  for pair in all_chains {
+    let (row_id, cj) = pair
+    match chain_matches_genesis(cj, rig.person) {
+      Ok(true) => {
         match store.advance_person_chain(rig.person, rig.owner, cj, now_secs) {
           Ok(vc) => auth_keys = vc.keys
           Err(e) => {
-            if verify_err.length() == 0 { verify_err = "stored chain verify failed for " + r.id + ": " + e }
+            if verify_err.length() == 0 { verify_err = "stored chain verify failed for " + row_id + ": " + e }
           }
         }
       }
-      None => ()
+      Ok(false) => ()
+      Err(e) => {
+        if verify_err.length() == 0 { verify_err = "stored chain malformed for " + row_id + ": " + e }
+      }
     }
   }
   if verify_err.length() > 0 {
@@ -63,6 +85,14 @@ fn handle_reload_rig_grants(
     rig.rev = rig.rev + 1L
     let _ = reply.send(Err(verify_err))
     return
+  }
+  let rows = match store.load_live_rig_grants(rig.workspace, now_secs) {
+    Err(e) => {
+      rig.held = true
+      let _ = reply.send(Err(e))
+      return
+    }
+    Ok(rs) => rs
   }
   // Pass 2: Verify every granted row against the FINAL authoritative `auth_keys` + persisted `last_used_at_secs`,
   // building a fresh grant map and replacing `rig.verified_grants` atomically on success.
