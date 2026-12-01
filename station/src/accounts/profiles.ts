@@ -54,9 +54,24 @@ export type ProfileCheck = {
   checkedAt: number;
 };
 
+/// What a window is, for a core to name in its viewer's language (client/core-ts/src/format.ts `windowNameFor`):
+/// a few hours' or days' (`rolling`, its length in `minutes`), a week's, a month's, a trial's, a bonus's, a plain limit,
+/// or premium requests.
+export type QuotaWindowKind = "rolling" | "weekly" | "monthly" | "trial" | "bonus" | "limit" | "premium";
+
+/// `label`: its name in Chinese, as cores from before `kind` read it (format.ts `windowName`).
+/// `kind`, `group`: what it is and whose (a model's or a pool's: Opus, Gemini), where the station knows.
 /// `minutes`: how long the window is, where known (the pool weighs what is left by how soon it is lost).
 /// `scope`: the one model it is the allowance of (its series as the provider names it: Fable).
-export type QuotaWindow = { label: string; usedPercent: number; resetsAt: number | null; minutes?: number | null; scope?: string };
+export type QuotaWindow = {
+  label: string;
+  kind?: QuotaWindowKind;
+  group?: string;
+  usedPercent: number;
+  resetsAt: number | null;
+  minutes?: number | null;
+  scope?: string;
+};
 export type QuotaCredits = { hasCredits: boolean; unlimited: boolean; balance: string | null };
 
 /// How much of a profile's allowance is used, where the provider says.

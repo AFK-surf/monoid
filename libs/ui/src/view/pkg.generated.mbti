@@ -1482,6 +1482,7 @@ pub fn Tree::each_drawn(Self, (Content, Double, Double, Double) -> Unit) -> Unit
 pub fn Tree::each_drawn_laid(Self, (Content, Double, Double, Double, Double, Double, Double) -> Unit) -> Unit
 pub fn Tree::each_drawn_laid_or_past(Self, (Content, Double, Double, Double, Double, Double, Double) -> Bool, draws? : (Content) -> Bool, offsets? : (Content) -> Bool, draws_rev? : Int32) -> Unit
 pub fn Tree::each_drawn_laid_or_past_ord(Self, (Int32, Content, Double, Double, Double, Double, Double, Double) -> Bool, draws? : (Content) -> Bool, offsets? : (Content) -> Bool, draws_rev? : Int32) -> Unit
+pub fn Tree::each_drawn_paint_ord(Self, (Int32, Int32, Content, Double, Double, Double, Double, Double, Double) -> Bool, draws? : (Content) -> Bool, offsets? : (Content) -> Bool, draws_rev? : Int32) -> Unit
 pub fn Tree::each_drawn_scaled(Self, (Content, Double, Double, Double, Double) -> Unit, inputs_only? : Bool) -> Unit
 pub fn Tree::edge_dashed_of(Self, NodeId) -> Bool
 pub fn Tree::effect_in_view_faults(Self) -> Array[String]

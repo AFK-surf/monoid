@@ -118,7 +118,7 @@ function WorkspaceShown({ account, id, close, w, bones = false }: { account: Acc
 }
 
 /** Emails as typed: split at commas, semicolons and spaces. */
-const emailsIn = (text: string) => text.split(/[\s,，;；]+/).filter(Boolean);
+const emailsIn = (text: string) => text.split(/[\s,，;；]+/).filter(Boolean); // non-ui: split input emails on ASCII and fullwidth commas/semicolons
 
 /** Whole numbers from 1 to the most the cloud takes (directory.ts LIMITS_MAX), or null. */
 const limit = (text: string, max: number): number | null => (/^[0-9]{1,4}$/.test(text.trim()) && Number(text) >= 1 && Number(text) <= max ? Number(text) : null);

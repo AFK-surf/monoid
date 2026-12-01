@@ -737,6 +737,41 @@ test("only spent quota chips count down, in short units", () => {
   }
 });
 
+test("windows_are_named_and_marked_by_what_their_station_says_each_is_in_the_viewers_language", () => {
+  const c = { now: 1_790_467_200_000, offsetMin: 480 };
+  const w = (label: string, kind: string, minutes: number, group: string, scope: string, used: number) => ({ label, kind, group, minutes, usedPercent: used, resetsAt: null, scope });
+  const quota = {
+    state: "ok",
+    windows: [
+      w("每周 · Gemini", "weekly", 10_080, "Gemini", "gemini", 25), w("5 小时 · Gemini", "rolling", 300, "Gemini", "gemini", 10),
+      w("每周 · Claude / GPT", "weekly", 10_080, "Claude / GPT", "3p", 60), w("5 小时 · Claude / GPT", "rolling", 300, "Claude / GPT", "3p", 100),
+    ],
+    scoped: [w("每周 · Argon", "weekly", 10_080, "Argon", "Argon", 5)],
+  };
+  for (const [lang, hours, weekly] of [["ja", "5 時間", "毎週"], ["ko", "5시간", "매주"], ["zh-TW", "5 小時", "每週"], ["en", "5 hours", "Weekly"]] as const) {
+    setCurrent(lang);
+    try {
+      const want = [
+        [`${hours} · Gemini`, "Gemini 5H", 90], [`${weekly} · Gemini`, "Gemini W", 75], [`${hours} · Claude / GPT`, "Claude / GPT 5H", 0],
+        [`${weekly} · Claude / GPT`, "Claude / GPT W", 40], [`${weekly} · Argon`, "Argon W", 95],
+      ];
+      const shown = p.times({ quota }, c) as J;
+      assert.deepEqual(shown.quota.windows.map((x: J) => [x.label, x.mark, x.left]), want, lang);
+      assert.deepEqual((p.times(shown, c) as J).quota.windows.map((x: J) => [x.label, x.mark, x.left]), want, `${lang}: put again, the same`);
+    } finally {
+      setCurrent("zh");
+    }
+  }
+  // Copilot's premium requests, named in the viewer's language whatever language its station said them in.
+  setCurrent("ja");
+  try {
+    const copilot = p.times({ quota: { state: "ok", windows: [{ label: "Premium requests", kind: "premium", usedPercent: 40, resetsAt: null }] } }, c) as J;
+    assert.deepEqual(copilot.quota.windows.map((x: J) => [x.label, x.mark]), [["プレミアムリクエスト", "プレミアムリクエスト"]]);
+  } finally {
+    setCurrent("zh");
+  }
+});
+
 test("what_the_clients_show_is_put_in_here", () => {
   const c = { now: 1_790_467_200_000, offsetMin: 480 };
   let s: J = { runtime: "codex", model: "gpt-6-astra", effort: "medium", process: "warm", lastTurn: { declared: "block" }, firstText: "<@U1> 看看 CI" };

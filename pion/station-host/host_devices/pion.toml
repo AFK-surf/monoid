@@ -3,6 +3,7 @@ name = "host_devices"
 version = "0.1.0"
 
 [dependencies]
+host_native = { path = "../host_native" }
 host_runtime = { path = "../host_runtime" }
 sqlite_ffi = { path = "../../station/packages/sqlite_ffi" }
 base_codec = { path = "../../base/packages/base_codec" }
@@ -21,5 +22,5 @@ base64 = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "base64-
 flate = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "flate-v0.1.0", subdir = "packages/flate" }
 
 [link.linux]
-c_sources = ["native/devices_os.c", "../../station/packages/sqlite_ffi/native/station_sqlite.c"]
+c_sources = ["native/devices_os.c"]
 libs = ["sqlite3", "pthread"]

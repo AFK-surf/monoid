@@ -1,0 +1,59 @@
+import "host_connects"
+import "host_devices"
+import "host_http"
+import "json"
+
+fn home_workspace_id(w : World, data : String) -> String {
+  match state_file(w, data + "/mesh/cloud.json") {
+    Ok(doc) => string_field(doc, "workspace")
+    Err(_) => ""
+  }
+}
+
+fn json_err(status : Int, msg : String) -> host_http::Reply {
+  host_http::Reply::{
+    status: status,
+    body: json::stringify(obj([json::field("error", json::JsonValue::JStr(msg))])),
+  }
+}
+
+// Mounts read-only local inventory routes on the loopback admin door.
+// Member-authenticated write, approval, Drive, and terminal Hijack routes
+// (`host_connects::ConnectsRoutes::register`) require verified member identity
+// from `stillfail/admin/1` and are intentionally not mounted on the
+// unauthenticated loopback door.
+fn register_devices_connects(
+  w : World,
+  routes : host_http::Routes,
+  data : String,
+  devices : host_devices::DevicesService,
+  connects : host_connects::ConnectsHandle,
+  _local_admin : Bool,
+) -> Unit {
+  routes.get("/rigs", host_http::Route::Handle(fn(_req : host_http::Request) -> host_http::Handler {
+    let ws = home_workspace_id(w, data)
+    if ws == "" {
+      return host_http::Handler::Respond(json_err(403, "workspace not enrolled"))
+    }
+    match devices.get_rigs(ws) {
+      Ok(body) => host_http::Handler::Respond(host_http::Reply::{ status: 200, body: body })
+      Err(e) => host_http::Handler::Respond(json_err(500, e))
+    }
+  }))
+
+  routes.get("/admin-api/devices/phones", host_http::Route::Handle(fn(_req : host_http::Request) -> host_http::Handler {
+    let ws = home_workspace_id(w, data)
+    if ws == "" {
+      return host_http::Handler::Respond(json_err(403, "workspace not enrolled"))
+    }
+    host_http::Handler::Respond(host_http::Reply::{ status: 200, body: devices.list_phones_for_workspace_json(ws) })
+  }))
+
+  routes.get("/admin-api/connects", host_http::Route::Handle(fn(_req : host_http::Request) -> host_http::Handler {
+    host_http::Handler::Respond(host_http::Reply::{ status: 200, body: connects.overviews_json() })
+  }))
+
+  routes.get("/admin-api/screens", host_http::Route::Handle(fn(_req : host_http::Request) -> host_http::Handler {
+    host_http::Handler::Respond(host_http::Reply::{ status: 200, body: connects.list_screens_json() })
+  }))
+}
