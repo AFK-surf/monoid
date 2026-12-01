@@ -61,20 +61,22 @@ test "C5: DeviceBuildsCache records -1, enforces monotonic max, skips same-day n
   f4_assert(LOGS_BEFORE == 256, "LOGS_BEFORE == 256")
   let cache = DeviceBuildsCache::new()
   let day1 : Int64 = 1796000000L
+  let mut writes = 0
+  let count_write = Some(fn(_id : String, _b : Int, _at : Int64) -> Unit { writes = writes + 1 })
   // First sighting with no build header records -1
-  f4_assert(cache.saw(None, "dev-1", None, day1), "first sighting persists")
-  f4_assert(cache.rows.get("dev-1") == Some((-1, day1)), "missing build recorded as -1")
-  // Same day, same or lower build -> no-op (returns false)
-  f4_assert(!cache.saw(None, "dev-1", None, day1 + 60L), "same-day repeat is no-op")
+  f4_assert(cache.saw("dev-1", None, day1, persist=count_write), "first sighting persists")
+  f4_assert(cache.rows.get("dev-1") == Some((-1, day1)) && writes == 1, "missing build recorded as -1")
+  // Same day, same or lower build -> no-op (returns false, zero DB writes)
+  f4_assert(!cache.saw("dev-1", None, day1 + 60L, persist=count_write) && writes == 1, "same-day repeat is no-op")
   // Higher build on same day -> updates build
-  f4_assert(cache.saw(None, "dev-1", Some(9200), day1 + 120L), "higher build persists")
+  f4_assert(cache.saw("dev-1", Some(9200), day1 + 120L, persist=count_write) && writes == 2, "higher build persists")
   f4_assert(cache.rows.get("dev-1") == Some((9200, day1 + 120L)), "build raised to 9200")
   // Lower build on same day -> no-op, never downgrades
-  f4_assert(!cache.saw(None, "dev-1", Some(9100), day1 + 180L), "lower build on same day is no-op")
+  f4_assert(!cache.saw("dev-1", Some(9100), day1 + 180L, persist=count_write) && writes == 2, "lower build on same day is no-op")
   f4_assert(cache.rows.get("dev-1") == Some((9200, day1 + 120L)), "build stays 9200")
   // Next UTC day with lower build -> updates `at` while keeping max build 9200
   let day2 = day1 + 86400L
-  f4_assert(cache.saw(None, "dev-1", Some(9100), day2), "next day persists updated at")
+  f4_assert(cache.saw("dev-1", Some(9100), day2, persist=count_write) && writes == 3, "next day persists updated at")
   f4_assert(cache.rows.get("dev-1") == Some((9200, day2)), "build remains monotonic max 9200 on next day")
   // Unmoved CloudStore returns floor 0
   let cloud = station_cloud::CloudStore::open("/data", MemCloudFs::new().as_fs())

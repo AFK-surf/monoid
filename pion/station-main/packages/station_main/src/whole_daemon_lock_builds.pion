@@ -88,12 +88,11 @@ pub fn DeviceBuildsCache::ensure_loaded(
 /// Returns `true` when the row changed and was persisted.
 pub fn DeviceBuildsCache::saw(
   self : DeviceBuildsCache,
-  sdb_opt : Option[station_store::Store],
   dev_id : String,
   build_opt : Option[Int],
   now_s : Int64,
+  persist : Option[(String, Int, Int64) -> Unit] = None,
 ) -> Bool {
-  self.ensure_loaded(sdb_opt, now_s)
   let b = build_opt.unwrap_or(-1)
   let (next_b, next_at) = match self.rows.get(dev_id) {
     Some((wb, wat)) => {
@@ -107,15 +106,8 @@ pub fn DeviceBuildsCache::saw(
     None => (b, now_s)
   }
   self.rows.set(dev_id, (next_b, next_at))
-  match sdb_opt {
-    Some(sdb) => {
-      let _ = sdb.db.tx(fn(tx) {
-        tx.run(
-          "INSERT INTO device_builds (id, build, at) VALUES (?1, ?2, ?3) ON CONFLICT(id) DO UPDATE SET build = excluded.build, at = excluded.at",
-          [base_codec::json_str(dev_id), base_codec::json_int(next_b), base_codec::json_int64(next_at)],
-        )
-      })
-    }
+  match persist {
+    Some(f) => f(dev_id, next_b, next_at)
     None => ()
   }
   true
@@ -239,7 +231,20 @@ fn check_moved_floor_and_record_build(
   }
   match v.lock_base {
     Some(dev_id) if dev_id.length() > 0 => {
-      let _ = st.device_builds.saw(sdb_opt, dev_id, build_opt, now_w / 1000L)
+      let now_s = now_w / 1000L
+      st.device_builds.ensure_loaded(sdb_opt, now_s)
+      let persist_cb : Option[(String, Int, Int64) -> Unit] = match sdb_opt {
+        Some(sdb) => Some(fn(id : String, nb : Int, na : Int64) -> Unit {
+          let _ = sdb.db.tx(fn(tx) {
+            tx.run(
+              "INSERT INTO device_builds (id, build, at) VALUES (?1, ?2, ?3) ON CONFLICT(id) DO UPDATE SET build = excluded.build, at = excluded.at",
+              [base_codec::json_str(id), base_codec::json_int(nb), base_codec::json_int64(na)],
+            )
+          })
+        })
+        None => None
+      }
+      let _ = st.device_builds.saw(dev_id, build_opt, now_s, persist=persist_cb)
     }
     _ => ()
   }
