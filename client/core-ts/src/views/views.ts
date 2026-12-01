@@ -72,6 +72,7 @@ import { waysView, type WaysView } from "./ways.ts";
 import { keptWays } from "./ways-stations.ts";
 import { admin, sources as adminSources } from "./admin.ts";
 import { attention, choices, find, models, quotaFor, runnableOn, runtimes, servingIn } from "./models.ts";
+import { sessionSpeedMarkText } from "../choose.ts";
 import * as brief from "./brief.ts";
 import * as xshare from "./xshare.ts";
 import * as memberships from "./memberships.ts";
@@ -5708,10 +5709,14 @@ export class Views implements Owner {
     const turns = arr(get(detail, "turns"));
     const lastTurn = get(get(detail, "session"), "lastTurn") ?? turns[turns.length - 1];
     const since = isObject(lastTurn) && (lastTurn.endedAt === undefined || lastTurn.endedAt === null) ? (lastTurn.startedAt ?? null) : null;
+    const fastText = forChat && isObject(session)
+      ? sessionSpeedMarkText(session, account, (id) => this.#core.data.overviewProfile(station, id))
+      : null;
     return {
       status: present.shownStatus(session),
       badge: present.markOf(session),
       session,
+      ...(fastText !== null ? { fastText } : {}),
       connect,
       profile,
       ...(forChat ? {} : { profiles: runnableOn(overview, session, now), choices: choices(overview, session, now) }),
