@@ -12,12 +12,13 @@ import { pageLetterGcNeedsWork } from "./page-letter-index.ts";
 import { archivePolicyIndexNeedsWork, hasLegacyArchivePolicy } from "./archive-policy-index.ts";
 import { hasJobEnds, jobEndsNeedsWork } from "./job-ends.ts";
 import { hasJobEndedTime, jobEndedTimeNeedsWork } from "./job-ended-time.ts";
+import { hasUsageFilesSession, usageFilesSessionNeedsWork } from "./usage-files-session.ts";
 import { decisionTimeIndexNeedsWork, hasLegacyDecisionTime } from "./legacy-decision-time.ts";
 import { decisionSessionIndexNeedsWork, decisionSessionRepairNeedsWork,
   hasLegacyDecisionSession, hasSharedDecisionSession, installDecisionSessionIndex } from "./legacy-decision-session.ts";
 import type { Store } from "./store.ts";
 
-type Kind = "legacy-said" | "legacy-agent" | "legacy-login" | "legacy-edits" | "legacy-policy" | "legacy-decision-time" | "legacy-decision-session" | "legacy-decision-session-repair" | "page-letter-gc" | "job-ends" | "job-ended-time";
+type Kind = "legacy-said" | "legacy-agent" | "legacy-login" | "legacy-edits" | "legacy-policy" | "legacy-decision-time" | "legacy-decision-session" | "legacy-decision-session-repair" | "page-letter-gc" | "job-ends" | "job-ended-time" | "usage-files-session";
 type Lookup = { kind: Kind; needsWork: () => boolean };
 interface LookupWorker extends EventEmitter {
   readonly threadId: number;
@@ -79,6 +80,8 @@ function buildLookups(store: Store, previous: Promise<void>, kinds: readonly Kin
     needsWork: () => jobEndsNeedsWork(store.db) });
   if (kinds.includes("job-ended-time") && hasJobEndedTime(store.db) && jobEndedTimeNeedsWork(store.db)) lookups.push({ kind: "job-ended-time",
     needsWork: () => jobEndedTimeNeedsWork(store.db) });
+  if (kinds.includes("usage-files-session") && hasUsageFilesSession(store.db) && usageFilesSessionNeedsWork(store.db)) lookups.push({ kind: "usage-files-session",
+    needsWork: () => usageFilesSessionNeedsWork(store.db) });
   if (kinds.includes("legacy-decision-time") && hasLegacyDecisionTime(store.db) && decisionTimeIndexNeedsWork(store.db)) lookups.push({ kind: "legacy-decision-time",
     needsWork: () => decisionTimeIndexNeedsWork(store.db) });
   // An older opener may already have installed the native index. Keep the old table for live connections, but do not
@@ -108,7 +111,7 @@ function buildLookups(store: Store, previous: Promise<void>, kinds: readonly Kin
     checkDecisionSessions();
     for (let index = lookups.length - 1; index >= 0; index--) {
       const lookup = lookups[index]!;
-      if ((lookup.kind !== "legacy-login" && lookup.kind !== "legacy-policy" && lookup.kind !== "job-ends" && lookup.kind !== "job-ended-time" && lookup.kind !== "legacy-decision-time"
+      if ((lookup.kind !== "legacy-login" && lookup.kind !== "legacy-policy" && lookup.kind !== "job-ends" && lookup.kind !== "job-ended-time" && lookup.kind !== "usage-files-session" && lookup.kind !== "legacy-decision-time"
         && lookup.kind !== "legacy-decision-session" && lookup.kind !== "legacy-decision-session-repair") || lookup.needsWork()) continue;
       lookups.splice(index,1);
       if (index < next) next--;
@@ -308,7 +311,7 @@ export function buildLegacySaid(store: Store, previous: Promise<void>, binary?: 
 /// Prepare the old lookups a store needs after the old station has handed over.
 export function buildLegacyEntryLookups(store: Store, previous: Promise<void>, binary?: string,
   startWorker?: StartLookupWorker, readers?: () => ReaderSelectConfig): ReturnType<typeof buildLookups> {
-  return buildLookups(store,previous,["legacy-said","legacy-agent","legacy-login","legacy-edits","legacy-policy","job-ends","job-ended-time","legacy-decision-time","legacy-decision-session","page-letter-gc"],binary,startWorker,readers);
+  return buildLookups(store,previous,["legacy-said","legacy-agent","legacy-login","legacy-edits","legacy-policy","job-ends","job-ended-time","usage-files-session","legacy-decision-time","legacy-decision-session","page-letter-gc"],binary,startWorker,readers);
 }
 
 /// Copy only the jobs' ends (job-ends.ts) of an old store (its own tests).
@@ -321,4 +324,10 @@ export function buildJobEnds(store: Store, previous: Promise<void>, binary?: str
 export function buildJobEndedTime(store: Store, previous: Promise<void>, binary?: string,
   startWorker?: StartLookupWorker, readers?: () => ReaderSelectConfig): ReturnType<typeof buildLookups> {
   return buildLookups(store,previous,["job-ended-time"],binary,startWorker,readers);
+}
+
+/// Copy only the usage files' by-session lookup (`usage-files-session.ts`) of an old store.
+export function buildUsageFilesSession(store: Store, previous: Promise<void>, binary?: string,
+  startWorker?: StartLookupWorker, readers?: () => ReaderSelectConfig): ReturnType<typeof buildLookups> {
+  return buildLookups(store,previous,["usage-files-session"],binary,startWorker,readers);
 }
