@@ -1933,11 +1933,13 @@ test "sessions_host: node.ask 2-arg unpacking (with & without request.workspace)
 
 test "sessions_host: node.notify delivers actor_notify to target session instead of dropping" {
   let sent_lines : Array[String] = []
+  let post_fn = fn(msg : base_codec::Json) -> Bool {
+    sent_lines.push(base_codec::json_stringify(msg))
+    true
+  }
   let tr = station_sessions_host::WorkerTransport::{
-    post_line: fn(line : String) -> Bool {
-      sent_lines.push(line)
-      true
-    },
+    post_actor: post_fn,
+    post_agent: post_fn,
     set_on_frame: fn(_cb : (station_sessions_host::SaidFrame) -> Unit) -> Unit { () },
     set_on_exit: fn(_cb : (Int) -> Unit) -> Unit { () },
     is_closed: fn() -> Bool { false },
@@ -2269,11 +2271,13 @@ test "sessions_host: remote_local_peers_json_for_roster and resolve_remote_ask_w
 
 test "sessions_host: RemoteHost::tool sends (tool_name, session, args) in exact wire order" {
   let sent_lines : Array[String] = []
+  let post_fn = fn(msg : base_codec::Json) -> Bool {
+    sent_lines.push(base_codec::json_stringify(msg))
+    true
+  }
   let tr = station_sessions_host::WorkerTransport::{
-    post_line: fn(line : String) -> Bool {
-      sent_lines.push(line)
-      true
-    },
+    post_actor: post_fn,
+    post_agent: post_fn,
     set_on_frame: fn(_cb : (station_sessions_host::SaidFrame) -> Unit) -> Unit { () },
     set_on_exit: fn(_cb : (Int) -> Unit) -> Unit { () },
     is_closed: fn() -> Bool { false },

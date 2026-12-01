@@ -59,10 +59,7 @@ pub fn WholeSessionsHostBridge::handle_sys_event(
             if defer_reply {
               match hs_res {
                 Ok(_) => {
-                  let base_val = match deferred_open_val[0] {
-                    Some(v) => v
-                    None => base_codec::json_null()
-                  }
+                  let base_val = deferred_open_val[0].unwrap_or(base_codec::json_null())
                   let final_val = if sp.resume_lost {
                     match base_val {
                       base_codec::Json::Obj(fields) => {
@@ -691,7 +688,7 @@ pub fn WholeSessionsHostBridge::handle_deferred_mcp_tool(
     let turn_id = match actor.current_turn_id() {
       Some(tid) if tid.length() > 0 => tid
       _ => {
-        let explicit_tid = (match station_common::json_str_field(args, "turn") { Some(v) => v, None => "" })
+        let explicit_tid = station_common::json_str_field(args, "turn").unwrap_or("")
         if explicit_tid.length() > 0 {
           explicit_tid
         } else {
@@ -815,15 +812,15 @@ pub fn WholeSessionsHostBridge::handle_deferred_mcp_tool(
     return finish_defer()
   }
   if tool == "job_start" {
-    let name = (match station_common::json_str_field(args, "name") { Some(v) => v, None => "job" })
-    let command = (match station_common::json_str_field(args, "command") { Some(v) => v, None => "" })
-    let cwd = (match station_common::json_str_field(args, "cwd") { Some(v) => v, None => self.data_dir })
+    let name = station_common::json_str_field(args, "name").unwrap_or("job")
+    let command = station_common::json_str_field(args, "command").unwrap_or("")
+    let cwd = station_common::json_str_field(args, "cwd").unwrap_or(self.data_dir)
     if command.length() == 0 {
       return station_http::HandlerAction::Respond(
         station_http::HttpResponse::json(200, encode_mcp_tool_rpc_result(rpc_id, "command is required", true, ended_meta=ended_meta)),
       )
     }
-    let watch = (match station_common::json_bool_field(args, "watch") { Some(v) => v, None => false })
+    let watch = station_common::json_bool_field(args, "watch").unwrap_or(false)
     let port_opt = match base_codec::json_get(args, "port") {
       Some(base_codec::Json::Num(n, _)) => Some(n.to_int())
       _ => None
@@ -854,10 +851,7 @@ pub fn WholeSessionsHostBridge::handle_deferred_mcp_tool(
     let items : Array[base_codec::Json] = []
     for i in 0..<all.length() {
       let j = all[i]
-      let pgid_val = match j.pgid {
-        Some(p) => p
-        None => 0
-      }
+      let pgid_val = j.pgid.unwrap_or(0)
       let alive = pgid_val > 0 && !station_sys::proc_kill_is_esrch(station_sys::proc_kill(pgid_val, 0, false))
       let state_str = if job_state_to_str(j.state) == "running" && alive { "running" } else { job_state_to_str(j.state) }
       items.push(
@@ -874,7 +868,7 @@ pub fn WholeSessionsHostBridge::handle_deferred_mcp_tool(
     return station_http::HandlerAction::Respond(station_http::HttpResponse::json(200, body))
   }
   if tool == "job_log" || tool == "job_stop" {
-    let jid = (match station_common::json_str_field(args, "id") { Some(v) => v, None => "" })
+    let jid = station_common::json_str_field(args, "id").unwrap_or("")
     if jid.length() == 0 {
       let body = encode_mcp_tool_rpc_result(rpc_id, "id is required", true, ended_meta=ended_meta)
       return station_http::HandlerAction::Respond(station_http::HttpResponse::json(200, body))
@@ -905,7 +899,7 @@ pub fn WholeSessionsHostBridge::handle_deferred_mcp_tool(
       Ok(_) => ()
     }
     if tool == "job_log" {
-      let lines = (match station_common::json_int_field(args, "lines") { Some(v) => v, None => 50 })
+      let lines = station_common::json_int_field(args, "lines").unwrap_or(50)
       let text = read_bounded_log_tail(job_rec.log_path, lines)
       let body = encode_mcp_tool_rpc_result(rpc_id, text, false, ended_meta=ended_meta)
       return station_http::HandlerAction::Respond(station_http::HttpResponse::json(200, body))

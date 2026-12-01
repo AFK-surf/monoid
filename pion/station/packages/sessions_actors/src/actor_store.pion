@@ -81,10 +81,7 @@ pub fn ending_of(declared : String) -> String {
 }
 
 fn col(r : Map[String, base_codec::Json], name : String) -> base_codec::Json {
-  match r.get(name) {
-    Some(v) => v
-    None => base_codec::json_null()
-  }
+  (r.get(name)).unwrap_or(base_codec::json_null())
 }
 
 fn is_json_one(v : base_codec::Json) -> Bool {

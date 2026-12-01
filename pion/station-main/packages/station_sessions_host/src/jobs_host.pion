@@ -395,14 +395,8 @@ pub fn JobsHost::start_id(
     Some(s) => base_codec::json_str(s)
     None => base_codec::json_null()
   }
-  let queue_j = match queue {
-    Some(q) => q
-    None => base_codec::json_null()
-  }
-  let sandbox_j = match sandbox {
-    Some(sb) => sb
-    None => base_codec::json_null()
-  }
+  let queue_j = queue.unwrap_or(base_codec::json_null())
+  let sandbox_j = sandbox.unwrap_or(base_codec::json_null())
   self.call_jobs(
     "startId",
     [
@@ -504,8 +498,9 @@ pub fn JobsHost::handle_rpc(
     reply(Err(RpcError::simple("no jobs' ask " + f)))
     return
   }
-  let prefix = slice_str_bytes(f, 0, dot)
-  let name = slice_str_bytes(f, dot + 1, f.length() - dot - 1)
+  let fb = f.to_bytes()
+  let prefix = station_common::slice_bytes_str(fb, 0, dot)
+  let name = station_common::slice_bytes_str(fb, dot + 1, fb.length())
   let req_gen = self.generation
 
   if prefix == "store" {

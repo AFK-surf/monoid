@@ -19,26 +19,14 @@ fn build_cold_recovery_snapshot(
   rsid : String,
 ) -> base_codec::Json {
   let _ = sdb
-  let turn_id = match turn_row.get("id") {
-    Some(v) => v
-    None => base_codec::json_null()
-  }
-  let started_at = match turn_row.get("started_at") {
-    Some(v) => v
-    None => base_codec::json_int64(host_shim::wall_ms())
-  }
+  let turn_id = turn_row.get("id").unwrap_or(base_codec::json_null())
+  let started_at = turn_row.get("started_at").unwrap_or(base_codec::json_int64(host_shim::wall_ms()))
   let kind = match turn_row.get("kind") {
     Some(base_codec::Json::Str(s)) => s
     _ => "turn"
   }
-  let detail = match turn_row.get("detail") {
-    Some(v) => v
-    None => base_codec::json_null()
-  }
-  let thread_j = match turn_row.get("thread") {
-    Some(v) => v
-    None => base_codec::json_null()
-  }
+  let detail = turn_row.get("detail").unwrap_or(base_codec::json_null())
+  let thread_j = turn_row.get("thread").unwrap_or(base_codec::json_null())
   let turn_obj = base_codec::json_obj([
     ("id", turn_id),
     ("startedAt", started_at),
@@ -591,10 +579,7 @@ fn WholeSessionsHostBridge::check_adopt_complete(
       let _ = station_sessions_host::cleanup_adopted_runners_db_if_drained(hfs, self.data_dir, 0)
     }
   } else {
-    let target_rel = match self.adopt_claimed_rel {
-      Some(rel) => rel
-      None => "handover.json"
-    }
+    let target_rel = self.adopt_claimed_rel.unwrap_or("handover.json")
     match station_sys::unlink_under_nofollow(run_dir, target_rel) {
       Ok(_) | Err(-2) => self.adopt_claimed_rel = None
       Err(rc) => {
@@ -813,7 +798,7 @@ fn WholeSessionsHostBridge::start_handover_snapshot_collection(
                 // Strictly require a real JSON object snapshot with non-empty `key` — NEVER fabricate!
                 match snap_j {
                   base_codec::Json::Obj(_) => {
-                    if (match station_common::json_str_field(snap_j, "key") { Some(v) => v, None => "" }).length() > 0 {
+                    if station_common::json_str_field(snap_j, "key").unwrap_or("").length() > 0 {
                       match self.lookup_codex_host_and_thread(expected_key) {
                         Some((cx_host, cx_entry)) => {
                           let frozen_opt = self.ho_frozen_agents.get(cx_host.proc_n)

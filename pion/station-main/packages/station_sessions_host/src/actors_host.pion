@@ -309,18 +309,14 @@ fn ActorsHost::post_actors(
     }
   }
   self.sent = self.sent + 1
-  let prev = match self.posted_counts.get(first_key) {
-    Some(n) => n
-    None => 0
-  }
+  let prev = self.posted_counts.get(first_key).unwrap_or(0)
   self.posted_counts.set(first_key, prev + 1)
   let fields : Array[(String, base_codec::Json)] = [(first_key, first_val)]
   for i in 0..<rest.length() {
     fields.push(rest[i])
   }
   fields.push(("now", base_codec::json_int64(self.now())))
-  let line = base_codec::json_stringify(base_codec::json_obj(fields))
-  (self.transport.post_line)(line)
+  (self.transport.post_actor)(base_codec::json_obj(fields))
 }
 
 /// 1. `{"db": path|null, "now": ms}` — epoch rotation / SQLite attachment (Invariant 5).
@@ -418,10 +414,7 @@ pub fn ActorsHost::call_raw(
   )
   match resolved_owner {
     Some(oid) => {
-      let n = match self.pending_calls_by_actor.get(oid) {
-        Some(c) => c
-        None => 0
-      }
+      let n = self.pending_calls_by_actor.get(oid).unwrap_or(0)
       self.pending_calls_by_actor.set(oid, n + 1)
       remove_int_first(self.retired_idle_order, oid)
     }
