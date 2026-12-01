@@ -1236,10 +1236,6 @@ pub fn read_devin_api_key(profile_home : String, sep : String) -> Option[String]
 
 /// Pure dependency-injected pre-spawn filesystem preparation for all 11 runtimes (1:1 with Node
 /// `dsh.ts`, `cursor.ts`, `copilot.ts`, `pi.ts`, `devin.ts`, `hermes.ts`, `kiro.ts`, `agy.ts`).
-/// Delegates `cursor`/`copilot`/`dsh`/`pi` directly to `prepare_bridge_runtime_files_with`,
-/// uses `station_drivers::plan_devin_rules_folder` + `plan_kiro_steering_folder` for Devin/Kiro
-/// (deleting stale `AGENTS.md` and linking `skills`), and verifies kept-transcript existence on
-/// `resume` for `agy`/`devin`/`kiro`/`hermes`.
 pub fn prepare_runtime_prespawn_files_with(
   kind : station_drivers::RuntimeKind,
   profile : station_drivers::Profile,
@@ -1257,6 +1253,9 @@ pub fn prepare_runtime_prespawn_files_with(
   unlink_fn : (String) -> Bool,
   link_dir_fn : (String, String) -> Bool,
   warn_fn : (String) -> Unit,
+  os_name~ : String = "",
+  real_home~ : String = "",
+  kiro_mac_fs~ : Option[KiroMacFs] = None,
 ) -> Result[Unit, String] {
   let ph = profile.home.trim()
   if ph.length() > 0 {
@@ -1379,6 +1378,13 @@ pub fn prepare_runtime_prespawn_files_with(
           Err(e) => return Err(e)
           Ok(_) => ()
         }
+        match kiro_mac_fs {
+          Some(kmfs) => match prepare_kiro_mac_home_for_spec(kmfs, profile, spec, sep, os_name, real_home) {
+            Err(e) => return Err(e)
+            Ok(_) => ()
+          }
+          None => ()
+        }
         return apply_rules_plan(station_drivers::plan_kiro_steering_folder(ph, session_key, instructions, skills, sep))
       }
     }
@@ -1400,27 +1406,10 @@ pub fn prepare_runtime_prespawn_files(
   warn_fn : (String) -> Unit,
 ) -> Result[Unit, String] {
   if is_bridge_runtime(kind) {
-    return prepare_bridge_runtime_files(
-      kind,
-      profile,
-      session_key,
-      resume,
-      instructions,
-      skills,
-      spec,
-      sep,
-      warn_fn,
-    )
+    return prepare_bridge_runtime_files(kind, profile, session_key, resume, instructions, skills, spec, sep, warn_fn)
   }
   prepare_runtime_prespawn_files_with(
-    kind,
-    profile,
-    session_key,
-    resume,
-    instructions,
-    skills,
-    spec,
-    sep,
+    kind, profile, session_key, resume, instructions, skills, spec, sep,
     fn(p : String) -> Bool { station_sys::mkdir_p(p) },
     fn(p : String) -> Bool { stat_raw_has_type(station_sys::lstat_raw(p), "file") },
     fn(_home : String, _r : String) -> Bool { false },
@@ -1429,6 +1418,9 @@ pub fn prepare_runtime_prespawn_files(
     fn(p : String) -> Bool { station_sys::unlink(p) },
     fn(src : String, dst : String) -> Bool { station_sys::symlink(src, dst, is_dir=true) },
     warn_fn,
+    os_name=station_sys::os_name(),
+    real_home=station_sys::homedir(),
+    kiro_mac_fs=Some(KiroMacFs::production()),
   )
 }
 

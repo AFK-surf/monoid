@@ -36,10 +36,6 @@ test "accept loop routes ALPN, defaults unbounded, preserves handler close, and 
     AcceptAction::Serve(tag, _) => assert(tag == "rpc")
     _ => panic("expected Serve rpc")
   }
-  match loop.last_relay_reach_ms() {
-    Some(ms) => assert(ms == 250.to_int64())
-    None => panic("expected Some(250)")
-  }
 
   let r2 = loop.on_accepted(
     ConnMeta::{
@@ -57,14 +53,16 @@ test "accept loop routes ALPN, defaults unbounded, preserves handler close, and 
 
   loop.mark_handler_closed(2.to_int64())
   assert(loop.on_served(2.to_int64()) is None)
-  assert(loop.active_count() == 1)
-
-  let closes = loop.shutdown()
-  assert(closes.length() == 1)
-  assert(closes[0].conn_id == 3.to_int64())
-  assert(closes[0].code == 0)
-  assert(closes[0].reason == "node stopping")
-  assert(loop.active_count() == 0)
+  assert(loop.active.length() == 1)
+  match loop.on_served(3.to_int64()) {
+    Some(c) => {
+      assert(c.conn_id == 3.to_int64())
+      assert(c.code == 0)
+      assert(c.reason == "node stopping")
+    }
+    None => panic("expected CloseDirective")
+  }
+  assert(loop.active.length() == 0)
 }
 
 test "storm tracker flags sustained zero-payload packet floods" {

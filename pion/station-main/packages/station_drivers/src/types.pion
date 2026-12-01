@@ -4,6 +4,7 @@
 import "base_codec"
 import "station_common"
 import "crypto"
+import "station_common"
 
 /// The runtimes a station runs, in the order they are offered.
 pub enum RuntimeKind {
@@ -922,13 +923,7 @@ pub fn opt_str_is_some(o : Option[String]) -> Bool {
   }
 }
 
-pub fn opt_str_eq(a : Option[String], b : Option[String]) -> Bool {
-  match (a, b) {
-    (Some(x), Some(y)) => x == y
-    (None, None) => true
-    _ => false
-  }
-}
+pub fn opt_str_eq(a : Option[String], b : Option[String]) -> Bool { station_common::opt_str_eq(a, b) }
 
 pub fn opt_bool_eq(a : Option[Bool], b : Option[Bool]) -> Bool {
   match (a, b) {
@@ -1066,11 +1061,7 @@ pub fn ascii_upper(s : String) -> String {
   let sb = StringBuilder::new()
   for i in 0..<raw.length() {
     let b = raw[i].to_int() & 0xFF
-    if b >= 97 && b <= 122 {
-      sb.write_byte((b - 32) as Byte)
-    } else {
-      sb.write_byte(raw[i])
-    }
+    sb.write_byte(if b >= 97 && b <= 122 { (b - 32) as Byte } else { raw[i] })
   }
   sb.to_string()
 }
@@ -1088,65 +1079,24 @@ pub fn str_index_of(s : String, needle : String, from : Int) -> Int {
   let nb = needle.to_bytes()
   let sn = sb.length()
   let nn = nb.length()
-  if nn == 0 {
-    return if from < 0 { 0 } else if from > sn { sn } else { from }
-  }
-  if nn > sn {
-    return -1
-  }
-  let start = if from < 0 { 0 } else { from }
-  let limit = sn - nn
-  let mut i = start
-  while i <= limit {
+  if nn == 0 { return if from < 0 { 0 } else if from > sn { sn } else { from } }
+  if nn > sn { return -1 }
+  let mut i = if from < 0 { 0 } else { from }
+  while i <= sn - nn {
     let mut matched = true
     for j in 0..<nn {
-      if sb[i + j] != nb[j] {
-        matched = false
-        break
-      }
+      if sb[i + j] != nb[j] { matched = false; break }
     }
-    if matched {
-      return i
-    }
+    if matched { return i }
     i = i + 1
   }
   -1
 }
 
-pub fn str_replace_all(s : String, from : String, to : String) -> String {
-  if from == "" {
-    return s
-  }
-  let sb = StringBuilder::new()
-  let fn_len = from.to_bytes().length()
-  let total = s.to_bytes().length()
-  let mut pos = 0
-  while pos < total {
-    let at = str_index_of(s, from, pos)
-    if at < 0 {
-      sb.write_string(str_slice_bytes(s, pos, total))
-      break
-    }
-    sb.write_string(str_slice_bytes(s, pos, at))
-    sb.write_string(to)
-    pos = at + fn_len
-  }
-  sb.to_string()
-}
+pub fn str_replace_all(s : String, from : String, to : String) -> String { if from == "" { s } else { s.replace(from, to) } }
 
 pub fn split_lines(s : String) -> Array[String] {
-  let raw = s.to_bytes()
-  let n = raw.length()
-  let out : Array[String] = []
-  let mut start = 0
-  for i in 0..<n {
-    if (raw[i].to_int() & 0xFF) == 10 {
-      out.push(str_slice_bytes(s, start, i))
-      start = i + 1
-    }
-  }
-  out.push(str_slice_bytes(s, start, n))
-  out
+  station_common::split_by_byte(s, 10)
 }
 
 pub fn split_comma_trimmed(s : String) -> Array[String] {

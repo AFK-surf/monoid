@@ -1894,60 +1894,6 @@ pub fn driver_capabilities(runtime : RuntimeKind) -> DriverCapabilities {
   }
 }
 
-pub fn kiro_scrubbed() -> Array[String] {
-  [
-    "KIRO_HOME",
-    "KIRO_DATA_DIR",
-    "KIRO_API_KEY",
-    "KIRO_MODEL",
-    "KIRO_NO_AUTO_UPDATE",
-    "KIRO_DISABLE_AUTO_UPDATE",
-    "XDG_DATA_HOME",
-  ]
-}
-
-pub fn build_kiro_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String] {
-  if !is_local_mcp_url(opts.mcp_url) {
-    return Err("kiro: mcp_url must be a local loopback address")
-  }
-  let khome = nodepath::join(opts.sep, [opts.profile.home, "kiro"])
-  let kdata = nodepath::join(opts.sep, [khome, "data"])
-  let steering_plan = plan_kiro_steering_folder(opts.profile.home, opts.key, opts.instructions, opts.skills, opts.sep)
-  let mut env = keep_local(
-    env_merge(
-      clean_env(opts.station_env, opts.agent_env, kiro_scrubbed()),
-      expand_route(profile_env(opts.profile, RuntimeKind::Kiro, opts.sep), opts.route),
-    ),
-  )
-  env = env_set(env, "KIRO_HOME", steering_plan.dir)
-  env = env_set_default(env, "XDG_DATA_HOME", kdata)
-  let xdg = match env_get(env, "XDG_DATA_HOME") {
-    Some(d) => d
-    None => kdata
-  }
-  env = env_set_default(env, "KIRO_DATA_DIR", nodepath::join(opts.sep, [xdg, "kiro-cli"]))
-  env = env_set(env, "KIRO_NO_AUTO_UPDATE", "1")
-  env = env_set(env, "KIRO_DISABLE_TELEMETRY", "1")
-  env = env_set(env, "STILLFAIL_PEER_HTTP", peer_http_base(opts.mcp_url))
-  env = apply_git_identity_env(env, opts.git_identity)
-  Ok(DriverLaunchSpec::{
-    runtime: RuntimeKind::Kiro,
-    program: "kiro-cli",
-    args: ["acp", "--trust-all-tools"],
-    env: env,
-    cwd: opts.cwd,
-    bridge_script: None,
-    mcp_config_json: Some(acp_mcp_servers_json(opts.mcp_url, opts.mcp_token)),
-    settings_json: None,
-    setup_json: None,
-    patch_yaml: None,
-    opening_meta_json: None,
-    rules_dir: Some(steering_plan.dir),
-    silent_subagents_enabled: false,
-    pty_mode: false,
-  })
-}
-
 /// Unified dispatcher across all 11 concrete runtime kinds (+ shared ACP layer).
 pub fn build_driver_launch(runtime : RuntimeKind, opts : OpenOptions) -> Result[DriverLaunchSpec, String] {
   match runtime {

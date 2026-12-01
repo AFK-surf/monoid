@@ -247,19 +247,7 @@ fn att_clean_path(raw : String, sep : String) -> String {
 }
 
 fn att_truncate_utf8_bytes(s : String, max_bytes : Int) -> String {
-  if max_bytes <= 0 {
-    return ""
-  }
-  let b = s.to_bytes()
-  if b.length() <= max_bytes {
-    return s
-  }
-  let mut cut = max_bytes
-  // Walk back to a UTF-8 character boundary so multi-byte sequences are never split.
-  while cut > 0 && ((b[cut].to_int() & 0xC0) == 0x80) {
-    cut = cut - 1
-  }
-  station_common::slice_bytes_str(b, 0, cut)
+  station_common::truncate_utf8(s, max_bytes)
 }
 
 fn att_safe_upload_basename(raw_name : String) -> String {
