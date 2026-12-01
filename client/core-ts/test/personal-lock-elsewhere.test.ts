@@ -609,3 +609,34 @@ test("a press at the list's cap, undone at once: what it let go is put back, the
     d.runner.shutdown();
   }
 });
+
+test("press, undo, press again: the old card's 撤销 never matches the new press (numbers are never given twice), and B stays dismissed", async () => {
+  const { st, d } = await onB();
+  try {
+    const fa = await forged(1), fb = await forged(2);
+    st.kept.set("st9", [fa]);
+    await d.runner.run(d.lock.refresh(SUB));
+    await d.runner.run(d.lock.rejectElsewhere(SUB, d.lock.elsewhereRoots(SUB)));
+    const first = d.lock.elsewhereUndoable(SUB)!;
+    await d.runner.run(d.lock.undoElsewhere(SUB, first));
+    st.kept.set("st9", [fb]);
+    await d.runner.run(d.lock.refresh(SUB));
+    await d.runner.run(d.lock.rejectElsewhere(SUB, d.lock.elsewhereRoots(SUB)));
+    const second = d.lock.elsewhereUndoable(SUB)!;
+    assert.notEqual(second, first);
+    // (the first card's undo, late or stale)
+    const r = await d.runner.run(Effect.result(d.lock.undoElsewhere(SUB, first)));
+    assert.equal(r._tag === "Failure" ? r.failure.code : "undone", "personal_elsewhere_changed");
+    assert.equal(d.lock.elsewhere(SUB), null, "B stays dismissed");
+    // (nor across a restart: the number kept with the list)
+    const again = new PersonalLock({ host: d.host, runner: d.runner, cloud: d.cloud.call, device: () => Effect.succeed(d.id), label: () => "d", changed: () => {}, stations: st.env });
+    await d.runner.run(again.refresh(SUB));
+    await d.runner.run(again.undoElsewhere(SUB, second));
+    st.kept.set("st9", [fa]);
+    await d.runner.run(again.refresh(SUB));
+    await d.runner.run(again.rejectElsewhere(SUB, again.elsewhereRoots(SUB)));
+    assert.ok(again.elsewhereUndoable(SUB)! > second, "a third press numbered past both");
+  } finally {
+    d.runner.shutdown();
+  }
+});

@@ -77,8 +77,8 @@ const tofuRecoverySlotAs = (sub: string, pub: string) => `personal-tofu-rec-${he
 const REJECTED_TOFU_MAX = 32;
 /// The geneses told of beside the one pinned (`elsewhere`) the person said are not theirs (这不是我的), kept apart from
 /// those turned down at a first vault's setup (`rejectTofu`), so one never pushes out the other.
-/// Kept as one record, written whole (`#putNotMine`): the list, and the last press's batch (`NotMineBatch`), so neither
-/// is ever written without the other.
+/// Kept as one record, written whole (`#putNotMine`): the list, the last press's batch (`NotMineBatch`) and the number of
+/// the last press ever made (`seq`), so none is ever written without the others.
 const notMineAs = (sub: string) => `personal-elsewhere-not-mine-${hex(utf8(sub))}`;
 /// How many of those are kept, the oldest let go past it: many times what one read tells (CANDIDATE_ROOTS_MAX), so
 /// that a station saying ever new geneses of its own wears out none dismissed within a thousand.
@@ -506,6 +506,9 @@ export class PersonalLock {
   readonly #notMineLast = new Map<string, NotMineBatch>();
   /// Of each person, one change of the list at a time (a press, an undo), each written whole before the next.
   readonly #notMineTurns = new Map<string, ReturnType<typeof Semaphore.makeUnsafe>>();
+  /// Of each person, the number of the last press of 这不是我的 ever made here, undone or not: one never given twice,
+  /// so an old card's 撤销 never matches a later press (`undoElsewhere`). Kept in the same record.
+  readonly #notMineSeq = new Map<string, number>();
   /// Active in-flight TOFU batch-setup WAL per account (never holds committed or retired roots).
   readonly #tofuWal = new Map<string, TofuWal>();
   /// Unconfirmed local recovery-word keep records per account, decoupled from lock roots & WALs.
@@ -669,6 +672,7 @@ export class PersonalLock {
             this.#notMine.set(sub, new Set(strings(notMine.roots).slice(-NOT_MINE_MAX)));
             const last = notMine.last as J;
             if (isObject(last) && typeof last.n === "number") this.#notMineLast.set(sub, { n: last.n, added: strings(last.added).slice(0, CANDIDATE_ROOTS_MAX), evicted: strings(last.evicted).slice(0, CANDIDATE_ROOTS_MAX) });
+            if (typeof notMine.seq === "number") this.#notMineSeq.set(sub, notMine.seq);
           }
           const recKeepRaw = parseJson(recKeepKept) as unknown;
           const loadedKeeps: TofuRecoveryKeep[] = (Array.isArray(recKeepRaw) ? recKeepRaw : recKeepRaw ? [recKeepRaw] : [])
@@ -915,7 +919,7 @@ export class PersonalLock {
         evicted.push(oldest);
       }
       // (what this press added, its undo's: each told now, so none was on the list before)
-      const batch: NotMineBatch = { n: (this.#notMineLast.get(sub)?.n ?? 0) + 1, added: take, evicted };
+      const batch: NotMineBatch = { n: Math.max(this.#notMineSeq.get(sub) ?? 0, this.#notMineLast.get(sub)?.n ?? 0) + 1, added: take, evicted };
       yield* this.#putNotMine(sub, kept, batch);
       this.#env.changed();
     }));
@@ -924,7 +928,9 @@ export class PersonalLock {
   /// The list of geneses not the person's and the last press's batch, kept as one record written whole, then taken here.
   #putNotMine(sub: string, kept: Set<string>, batch: NotMineBatch | null): Effect.Effect<void, CoreError> {
     return Effect.gen({ self: this }, function* () {
-      yield* Effect.mapError(this.#write(notMineAs(sub), utf8(JSON.stringify({ roots: [...kept], last: batch }))), asCoreError);
+      const seq = Math.max(this.#notMineSeq.get(sub) ?? 0, batch?.n ?? 0);
+      yield* Effect.mapError(this.#write(notMineAs(sub), utf8(JSON.stringify({ roots: [...kept], last: batch, seq }))), asCoreError);
+      this.#notMineSeq.set(sub, seq);
       this.#notMine.set(sub, kept);
       if (batch === null) this.#notMineLast.delete(sub);
       else this.#notMineLast.set(sub, batch);
