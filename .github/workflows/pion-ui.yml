@@ -61,7 +61,9 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     env:
-      PION_CACHE_MAX_MB: "256"
+      # Workspace cold build peaks at ~530 MB (obj + sig + testbin); keep headroom during run
+      # to prevent mid-run CAS thrashing, then prune testbin/bin + LRU before saving on main.
+      PION_CACHE_MAX_MB: "1024"
     steps:
       - name: Record job start time
         run: |
@@ -272,8 +274,9 @@ jobs:
         run: |
           left=$(( JOB_END - $(date +%s) ))
           if [ "$left" -ge 12 ]; then
-            # Prune ephemeral/test-binary entries (testbin is ~50% of CAS) so obj/sig/ssa upload completes in ~4s
-            rm -rf ~/.cache/pion/cas/testbin ~/.cache/pion/cas/pins ~/.cache/pion/cas/ssa_tmp ~/.cache/pion/cas/ws_stage 2>/dev/null || true
+            # Prune ephemeral/test-binary entries (testbin/bin is ~50% of CAS) and cap saved obj+sig+ssa
+            rm -rf ~/.cache/pion/cas/testbin ~/.cache/pion/cas/bin ~/.cache/pion/cas/pins ~/.cache/pion/cas/ssa_tmp ~/.cache/pion/cas/ws_stage 2>/dev/null || true
+            PION_CACHE_MAX_MB=384 "$PIONC" cache prune >/dev/null 2>&1 || true
             echo "ok=true" >> "$GITHUB_OUTPUT"
           else
             echo "Skipping CAS/git cache save (${left}s before JOB_END, 12s reserve required)"
@@ -311,7 +314,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     env:
-      PION_CACHE_MAX_MB: "256"
+      PION_CACHE_MAX_MB: "1024"
     steps:
       - name: Record job start time
         run: |
@@ -476,7 +479,8 @@ jobs:
         run: |
           left=$(( JOB_END - $(date +%s) ))
           if [ "$left" -ge 12 ]; then
-            rm -rf ~/.cache/pion/cas/testbin ~/.cache/pion/cas/pins ~/.cache/pion/cas/ssa_tmp ~/.cache/pion/cas/ws_stage 2>/dev/null || true
+            rm -rf ~/.cache/pion/cas/testbin ~/.cache/pion/cas/bin ~/.cache/pion/cas/pins ~/.cache/pion/cas/ssa_tmp ~/.cache/pion/cas/ws_stage 2>/dev/null || true
+            PION_CACHE_MAX_MB=384 "$PIONC" cache prune >/dev/null 2>&1 || true
             echo "ok=true" >> "$GITHUB_OUTPUT"
           else
             echo "Skipping pilot CAS/git cache save (${left}s before JOB_END, 12s reserve required)"
