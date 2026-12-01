@@ -80,12 +80,15 @@ fn signin_card_node(
   ask : () -> SignInAsk,
   card : () -> Card?,
 ) -> Unit {
-  @sf.ask_card_node(v, fn(k) {
+  // (the two-zone liquid glass card every ask has, a vault's: what is asked over a hairline, its answer under it,
+  // vault_card_node)
+  @sf.ask_glass_card_node(v, fn(k) {
     let answers = fn() { core is Some(_) && mine_to_node(here, card().map(fn(c) { c.assignee }).unwrap_or("")) }
     let who = fn() { card().bind(fn(c) { c.assignee_text }).unwrap_or("") }
     let can_cancel = fn() { answers() && ask().status != "done" }
     k.box(fn(what) {
       @sf.style_node(what, fn() { @sf.ask_what })
+      what.padding(Is((@sf.card_pad, signin_head_top, @sf.card_pad, signin_head_bottom))) |> ignore
       what.box(fn(head) {
         @sf.style_node(head, fn() { signin_head })
         head.box(fn(t) {
@@ -123,11 +126,25 @@ fn signin_card_node(
     })
     |> ignore
     k.show(fn() { answers() || who() != "" }, fn(s) {
-      s.pick(answers, fn(p, yes) {
-        match (yes, core) {
-          (true, Some(core)) => signin_foot_node(p, core, here.station, here.session, ask)
-          _ => @sf.words_node(p, who, fn() { @sf.ask_note }) |> ignore
-        }
+      @settings.ask_tray_node(s, fn(tray) {
+        // (the foot's buttons reach out to the card's corners from card_pad in, as on the card of words they were
+        // made for: the tray's room made up to that)
+        tray.box(fn(foot) {
+          foot
+          .width_share(Is(1.0))
+          .padding(By(fn() {
+            let more = @sf.card_pad - @sf.card_foot_in(@sf.button_height())
+            (more, 0.0, more, more)
+          }))
+          |> ignore
+          foot.pick(answers, fn(p, yes) {
+            match (yes, core) {
+              (true, Some(core)) => signin_foot_node(p, core, here.station, here.session, ask)
+              _ => @sf.words_node(p, who, fn() { @sf.ask_note }) |> ignore
+            }
+          })
+        })
+        |> ignore
       })
     })
   })
@@ -510,9 +527,19 @@ let signin_cancel_side : Double = 28.0
 let signin_cancel_off : Double = @ui.capsule_in(@sf.card_corner, signin_cancel_side) - @sf.card_pad
 
 ///|
+/// The asked zone's room over and under it (a vault card's: vault_asked_node), its sides card_pad.
+let signin_head_top : Double = 18.0
+
+///|
+let signin_head_bottom : Double = 12.0
+
+///|
+let signin_cancel_top : Double = @ui.capsule_in(@sf.card_corner, signin_cancel_side) - signin_head_top
+
+///|
 // kept across runs: a value (no field of it changes)
 let signin_cancel_style : @ui.Style = @ui.css("w=S7 h=S7 radius=Full align=ACenter justify=JCenter hovered{bg=Hover}").then(
-  @ui.style(mt=@sf.room_of(signin_cancel_off), mr=@sf.room_of(signin_cancel_off)),
+  @ui.style(mt=@sf.room_of(signin_cancel_top), mr=@sf.room_of(signin_cancel_off)),
 )
 
 ///|
