@@ -1229,13 +1229,8 @@ def process_one_app(spec):
             if pkg_name == "sfdesk" and fn == "panel.mbt":
                 txt = open(dst_p).read()
                 old_iter = "if side_now(src, r).0.iter().all(fn(t) { !tab_is_live(r, t) }) {"
-                new_iter = (
-                    "let mut __all_closing = true\n"
-                    "      for __t in side_now(src, r).0 {\n"
-                    "        if tab_is_live(r, __t) { __all_closing = false; break }\n"
-                    "      }\n"
-                    "      if __all_closing {"
-                )
+                # Keep exact 1-to-1 line count so all downstream SourceLoc line numbers stay identical to upstream.
+                new_iter = "if { let mut __all_closing = true; for __t in side_now(src, r).0 { if tab_is_live(r, __t) { __all_closing = false; break } }; __all_closing } {"
                 if old_iter in txt:
                     open(dst_p, "w").write(txt.replace(old_iter, new_iter, 1))
             h.update(f"src:{fn}:{sha256_file(dst_p)}\n".encode())

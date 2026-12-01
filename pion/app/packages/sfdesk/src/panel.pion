@@ -342,11 +342,7 @@ pub fn side_under(src : sfbase::Source, r : sfbase::ChatRef, action : String, ta
       side_under_chat.v = ck
       // (nothing live in the panel before: it stays closed under the whole window, the chat's column as wide as it was,
       // till the tab is put beside to stay or closed with the layer: side_unseen)
-      let mut __all_closing = true
-      for __t in side_now(src, r).0 {
-        if tab_is_live(r, __t) { __all_closing = false; break }
-      }
-      if __all_closing {
+      if { let mut __all_closing = true; for __t in side_now(src, r).0 { if tab_is_live(r, __t) { __all_closing = false; break } }; __all_closing } {
         side_unseen.set(ck)
       }
       tab_kept(r, tab)
@@ -453,12 +449,12 @@ fn side_tab_asks(src : sfbase::Source, r : sfbase::ChatRef, tab : String) -> Arr
     "jobs" => [("chatJobs", sfbase::chat_params(r))]
     "letters" =>
     match signals::untracked(fn() { mbt_compat::opt_bind(sfbase::view_of_chat(src, r).0, fn(v) { v.thread }) }) {
-      Some(thread) => [("chatLetters", ({ let __mbt_pairs_441_42 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::string(r.station)), ("thread", mbt_compat::MbtJson::number(thread))]; mbt_compat::ordered_map_from_array(__mbt_pairs_441_42) }))]
+      Some(thread) => [("chatLetters", ({ let __mbt_pairs_437_42 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::string(r.station)), ("thread", mbt_compat::MbtJson::number(thread))]; mbt_compat::ordered_map_from_array(__mbt_pairs_437_42) }))]
       None => []
     }
     _ =>
     match tab_service(tab) {
-      Some(job) => [("job", ({ let __mbt_pairs_446_31 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::string(r.station)), ("id", mbt_compat::MbtJson::string(job))]; mbt_compat::ordered_map_from_array(__mbt_pairs_446_31) }))]
+      Some(job) => [("job", ({ let __mbt_pairs_442_31 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::string(r.station)), ("id", mbt_compat::MbtJson::string(job))]; mbt_compat::ordered_map_from_array(__mbt_pairs_442_31) }))]
       Option::None => []
     }
   }
@@ -612,7 +608,7 @@ struct PanelOwn {
 ///|
 pub fn side_slide_reset() -> Unit {
   panel_own.width.set(Option::None)
-  panel_own.was.clear(loc="src/sfdesk/panel.mbt:626:3-626:24@stillfail")
+  panel_own.was.clear(loc="src/sfdesk/panel.mbt:622:3-622:24@stillfail")
   panel_own.asked.set("")
   panel_own.leaving.set(Option::None)
   panel_own.goes.clear()

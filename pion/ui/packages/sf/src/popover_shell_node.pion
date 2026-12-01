@@ -300,7 +300,7 @@ pub fn anchored_popover_bridge(layer : view::View, anchor : view::View, look : (
       }), loc="src/controls/popover_shell_node.mbt:315:7-324:8@ui")
       let (sp0, _) = trig.fx.get()
       trig.fx.set((sp0, pill_layer), loc="src/controls/popover_shell_node.mbt:326:7-326:37@ui")
-      let saved_owner = signals::set_owner(Option::None)
+      let saved_owner = signals::push_owner(Option::None)
       trig.pill.drawn_off(view::Live::By(fn() {
         let (_, closing, f) = eval_trig()
         if closing {
@@ -437,7 +437,7 @@ pub fn anchored_popover_bridge(layer : view::View, anchor : view::View, look : (
         }), exact=true, loc="src/controls/popover_shell_node.mbt:456:9-481:10@ui")
         |> ignore
       }
-      signals::set_owner(saved_owner) |> ignore
+      signals::pop_owner(saved_owner)
       let restored = mbt_compat::ref_new(false)
       let restore_trig = fn() {
         if restored.v || trig.morph_owner != my_owner {
@@ -467,10 +467,10 @@ pub fn anchored_popover_bridge(layer : view::View, anchor : view::View, look : (
         }
         if trig.pill.alive() {
           if pm.has_press_scale {
-            let saved = signals::set_owner(Option::None)
+            let saved = signals::push_owner(Option::None)
             trig.pill.scale(view::Live::By(fn() { 1.0 + 0.05 * trig.press_way.shown(trig.pill) }), about=view::Pivot::At(0.5, 0.5), moves_besides=false, loc="src/controls/popover_shell_node.mbt:515:13-519:14@ui")
             |> ignore
-            signals::set_owner(saved) |> ignore
+            signals::pop_owner(saved)
           } else {
             trig.pill.scale(view::Live::Is(1.0), about=view::Pivot::At(0.5, 0.5), loc="src/controls/popover_shell_node.mbt:523:13-523:70@ui") |> ignore
           }

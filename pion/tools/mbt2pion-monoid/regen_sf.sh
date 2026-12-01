@@ -568,13 +568,6 @@ for fn in sorted(os.listdir(controls_dir)):
             assert prefix_newlines >= 1, "unexpected prefix line count in math.mbt"
             pad = "// Delegated to `assets.pion`: `math_glyph_table` (with binary layout validation) and `math_outline`." + ("\n" * prefix_newlines)
             open(dst_p, "w").write(pad + txt[cut_idx:])
-        elif fn == "popover_shell_node.mbt":
-            # Temporary bridge until AFK-surf/invar adds `signals::push_owner` / `signals::pop_owner`
-            # (invar@e265810a has no lazy owner stack, so `set_owner` save/restore is 1:1 equivalent).
-            txt = open(src_p).read()
-            txt = txt.replace("@signals.push_owner(None)", "@signals.set_owner(None)")
-            txt = re.sub(r"@signals\.pop_owner\(([A-Za-z0-9_]+)\)", r"@signals.set_owner(\1) |> ignore", txt)
-            open(dst_p, "w").write(txt)
         else:
             shutil.copy2(src_p, dst_p)
 
