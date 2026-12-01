@@ -291,7 +291,11 @@ async fn Actors::remote_called(self : Actors, method : String, args : Array[Json
       Json::null()
     }
     "relieve" => {
-      self.relieve(num_of(Some(arg(0))).unwrap_or(0.0))
+      let recent_ms = match arg(1) {
+        Number(n, ..) if n >= 0.0 => n
+        _ => mirror_recent_ms
+      }
+      self.relieve(num_of(Some(arg(0))).unwrap_or(0.0), recent_ms~, evict_rooms=truthy(arg(2)))
       Json::null()
     }
     "revoke" => {
