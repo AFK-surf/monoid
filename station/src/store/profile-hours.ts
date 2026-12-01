@@ -3,6 +3,7 @@
 // and cuts them where it writes: no sweep) and what its calls spent in each, by model (usage_15m's quarters added up by
 // hour, store/usage-15m.ts: the one statistic of `usage`). A read takes the PACE_HOURS asked alone.
 import type { DatabaseSync } from "node:sqlite";
+import type { QuotaWindowKind } from "../accounts/profiles.ts";
 
 /// How many hours back an account's are kept and read (8 days: a week's window and the day before it).
 export const PACE_HOURS = 192;
@@ -77,8 +78,10 @@ export const SPEED_QUARTERS_READ = `SELECT u.quarter, u.profile, u.model, SUM(u.
   GROUP BY 1, 2, 3
   ORDER BY u.quarter, u.profile, u.model`;
 
-/// One window of an allowance as an hour keeps it.
-export type HourWindow = { label: string; scope: string | null; usedPercent: number; resetsAt: number | null; minutes: number | null };
+/// One window of an allowance as an hour keeps it (`kind` and `group` only where the allowance said them).
+export type HourWindow = {
+  label: string; kind?: QuotaWindowKind; group?: string; scope: string | null; usedPercent: number; resetsAt: number | null; minutes: number | null;
+};
 
 /// What a profile's allowance said in one hour: its windows, read at `at`.
 export type QuotaHour = { profile: string; hour: number; at: number; windows: HourWindow[] };
@@ -170,6 +173,8 @@ export function readProfileHours(db: DatabaseSync, req: ProfileHoursReadRequest)
   return out;
 }
 
+const WINDOW_KINDS: ReadonlySet<string> = new Set<QuotaWindowKind>(["rolling", "weekly", "monthly", "trial", "bonus", "limit", "premium"]);
+
 /// What an allowance's windows (its own and its models', `scoped`) an hour keeps of them.
 export function hourWindows(quota: unknown): HourWindow[] {
   if (typeof quota !== "object" || quota === null) return [];
@@ -181,8 +186,12 @@ export function hourWindows(quota: unknown): HourWindow[] {
     const r = w as Record<string, unknown>;
     const used = num(r.usedPercent);
     if (used === null) return [];
+    const group = typeof r.group === "string" ? r.group.trim() : "";
     return [{
       label: typeof r.label === "string" ? r.label : "",
+      // (said only where the allowance said them: an hour kept of one that did not stays as it was)
+      ...(typeof r.kind === "string" && WINDOW_KINDS.has(r.kind) ? { kind: r.kind as QuotaWindowKind } : {}),
+      ...(group !== "" ? { group } : {}),
       scope: typeof r.scope === "string" && r.scope !== "" ? r.scope : null,
       usedPercent: used,
       resetsAt: num(r.resetsAt),

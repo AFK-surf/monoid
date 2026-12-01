@@ -241,14 +241,14 @@ pub fn parse_kiro_quota(body : base_codec::Json, now_ms : Int64, lang : station_
   let windows : Array[base_codec::Json] = []
   let base_limit = match base_limit_opt { Some(l) if l > 0.0 => l, _ => 0.0 }
   if base_limit > 0.0 {
-    windows.push(make_quota_window_json("每月", accounts_clamp_percent(base_codec::json_num((base_used / base_limit) * 100.0)), resets_at, Some(KIRO_MONTH_MINUTES), None))
+    windows.push(make_quota_window_json_structured("每月", Some("monthly"), None, accounts_clamp_percent(base_codec::json_num((base_used / base_limit) * 100.0)), resets_at, Some(KIRO_MONTH_MINUTES), None))
   }
   if trial_limit > 0.0 {
-    windows.push(make_quota_window_json("试用", accounts_clamp_percent(base_codec::json_num((trial_used / trial_limit) * 100.0)), trial_resets, None, None))
+    windows.push(make_quota_window_json_structured("试用", Some("trial"), None, accounts_clamp_percent(base_codec::json_num((trial_used / trial_limit) * 100.0)), trial_resets, None, None))
   }
   if windows.length() == 0 && bonus_limit > 0.0 {
     let b_resets = match bonus_resets { Some(t) => Some(t), None => resets_at }
-    windows.push(make_quota_window_json("赠送", accounts_clamp_percent(base_codec::json_num((bonus_used / bonus_limit) * 100.0)), b_resets, None, None))
+    windows.push(make_quota_window_json_structured("赠送", Some("bonus"), None, accounts_clamp_percent(base_codec::json_num((bonus_used / bonus_limit) * 100.0)), b_resets, None, None))
   }
   if windows.length() == 0 { return unavailable() }
   let total_limit = base_limit + trial_limit + bonus_limit

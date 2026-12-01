@@ -71,13 +71,13 @@ export function attention(overview: J, session: J, now: number): J[] {
     const quota = quotaFor(get(p, "quota"), str(get(session, "model")) ?? str(get(p, "model")));
     if (get(quota, "state") === "ok") {
       const wins = arr(get(quota, "windows"));
-      const marks = format.windowMarks(wins.map((w) => format.windowName(str(get(w, "label")) ?? "")));
+      const marks = format.windowMarksFor(wins);
       for (let i = 0; i < wins.length; i++) {
         const w = wins[i]!;
         const used = typeof get(w, "usedPercent") === "number" ? w.usedPercent : 0;
         const left0 = 100 - used;
         if (left0 > LOW_LEFT) continue;
-        const label = format.windowName(str(get(w, "label")) ?? "");
+        const label = format.windowNameFor(w);
         const left = format.round(Math.max(left0, 0));
         const resets = get(w, "resetsAt");
         const until = typeof resets === "number" && Number.isInteger(resets) ? resets : null;
@@ -442,9 +442,9 @@ export function quotaLine(quota: J): J {
   }
   const shown = windows
     .map((w) => {
-      const label = format.windowName(str(get(w, "label")) ?? "");
+      const label = format.windowNameFor(w);
       const [left, level] = present.leftLevel(typeof get(w, "usedPercent") === "number" ? w.usedPercent : 0);
-      return { label, left, level, order: format.windowMark(label)[1] };
+      return { label, left, level, order: format.windowMarkFor(w)[1] };
     })
     .sort((a, b) => a.order - b.order);
   let low: (typeof shown)[number] | null = null;
