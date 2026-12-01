@@ -31,10 +31,10 @@ const char *stillfail_host_apple_data_dir(void) {
           URLsForDirectory:NSApplicationSupportDirectory
                  inDomains:NSUserDomainMask]
                            .firstObject;
+      // Keep pure-Pion data directory separate from Electron's `still.fail`/`youdid.wtf`
+      // until `pion/client-core` implements `electron_sealed` key migration.
       NSString *app = NSBundle.mainBundle.bundleIdentifier ?: @"stillfail-pion";
-      NSString *electron =
-          @{@"fail.still.desktop" : @"still.fail", @"fail.still.desktop.beta" : @"youdid.wtf"}[app];
-      path = [[support.path stringByAppendingPathComponent:electron ?: app]
+      path = [[support.path stringByAppendingPathComponent:app]
           stringByAppendingPathComponent:@"core"];
     }
     [NSFileManager.defaultManager createDirectoryAtPath:path

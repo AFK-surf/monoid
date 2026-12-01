@@ -2,6 +2,12 @@
 // GUI executable can install `invar/packages/host`, native assets, and the
 // zero-Hermes `pion/client-core` runtime before entering `stillfail`'s `main()`.
 
+import "sfbase"
+
 pub fn run_app() -> Unit {
   main()
+}
+
+pub fn host_core_source() -> sfbase::Source {
+  core_source
 }

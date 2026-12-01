@@ -141,7 +141,7 @@ case "$PLATFORM" in
       --target wasm32 \
       "$APP_DIR/packages/stillfail" \
       -o "$OUT"
-    echo "Built pure-Pion WebAssembly client: $OUT"
+    echo "Built pure-Pion WebAssembly module: $OUT (headless packages/stillfail wasm32 build; browser host & web core shell not yet wired)"
     ;;
 
   *)

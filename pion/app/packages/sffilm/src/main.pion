@@ -3,6 +3,7 @@
 
 import "film"
 import "host"
+import "hostapi"
 import "mbt_compat"
 import "sf_assets_native"
 import "sfapp"
@@ -80,31 +81,67 @@ fn parse_win(s : String) -> (Double, Double) {
   }
 }
 
+fn parse_pos_int_strict(s : String) -> Option[Int] {
+  let n = s.length()
+  if n == 0 {
+    return None
+  }
+  let mut v = 0
+  let mut i = 0
+  while i < n {
+    let b = s[i]
+    if b < 48 || b > 57 {
+      return None
+    }
+    v = v * 10 + (b - 48)
+    i += 1
+  }
+  if v >= 1 { Some(v) } else { None }
+}
+
 fn main() -> Unit {
   host::install()
   sf_assets_native::install_native_assets()
   sfapp_assets_native::register_all()
+  view::faults_stop.v = false
+  view::fault_told.v = Some(fn(msg : String) -> Unit { film::say("fault: " + msg) })
 
-  let arg = fn(name : String) -> String { ui::env(name) }
+  // Capture the real OS env reader directly so `source(arg)` can evaluate lazily inside
+  // `Tester::tree` (after `reset_globals()`), keeping `MBUI_DARK=1` working without wiping
+  // `ui::fake_op` / `fake_autofill` / `fake_decode_bytes_after`.
+  let native_env = host::native_host().env
+  let arg = fn(name : String) -> String { native_env(name) }
   match arg("MBUI_POINTING") {
     "finger" => ui::set_pointing(Some(ui::Pointing::Finger))
     "mouse" => ui::set_pointing(Some(ui::Pointing::Mouse))
     _ => ()
   }
   let src_fn = source(arg)
-  // Resolve fixture source eagerly while the real native host is installed so
-  // `sffixture` reads process env vars (e.g. `MBUI_DARK=1`) before `Tester` installs `FakeHost`.
-  let src_ready = src_fn()
-  let tree = fn(root : view::View) -> Unit { (sfapp::app_tree(src_ready))(root) }
+  let tree = fn(root : view::View) -> Unit {
+    // Wire the real OS env reader into Tester's FakeHost so `sffixture` (`ui::env("MBUI_DARK")`, etc.)
+    // sees process env vars while `src_fn()` still evaluates lazily after `Tester::tree`'s `reset_globals()`.
+    let h = hostapi::host()
+    h.env = native_env
+    (sfapp::app_tree(src_fn()))(root)
+  }
 
   let (w, h) = parse_win(arg("MBUI_WIN"))
   let scale = match parse_double_opt(arg("MBUI_FILM_SCALE")) {
     Some(v) => if v > 0.0 { v } else { 2.0 }
     None => 2.0
   }
-  let fps = match parse_double_opt(arg("MBUI_FILM_FPS")) {
-    Some(v) => if v >= 1.0 { v.to_int() } else { film::film_fps }
-    None => film::film_fps
+  let fps_raw = arg("MBUI_FILM_FPS")
+  let fps = if fps_raw == "" {
+    film::film_fps
+  } else {
+    match parse_pos_int_strict(fps_raw) {
+      Some(v) => v
+      None => {
+        film::say("sffilm: invalid MBUI_FILM_FPS=\{fps_raw} (expected positive integer)")
+        c_exit(2)
+        film::film_fps
+      }
+    }
   }
   let platform = match parse_double_opt(arg("MBUI_FILM_PLATFORM")) {
     Some(v) => v.to_int()

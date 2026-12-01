@@ -1,0 +1,31 @@
+// Counterexample regression test verifying P1-1:
+// `stillfail_host`'s C pre-init constructor enables process-env lookup BEFORE
+// `stillfail/src/00_init_order.pion` initializes `read_only`, `call_log`, and `dump`,
+// so `MBUI_READONLY=1` actually refuses write calls instead of silently evaluating `false`.
+
+import "mbt_compat"
+import "stillfail"
+import "ui"
+
+test "MBUI_READONLY=1 initializes stillfail core_source.read_only and refuses write calls" {
+  let env_ro = ui::env("MBUI_READONLY") == "1"
+  let src = stillfail::host_core_source()
+  if src.read_only != env_ro {
+    panic("expected src.read_only == env_ro")
+  }
+  if env_ro {
+    let mut got_code = ""
+    (src.call)("chat.send", mbt_compat::MbtJson::object(mbt_compat::ordered_map_new()), fn(r) {
+      match r {
+        Err(mbt_compat::MbtJson::Object(m)) => match mbt_compat::ordered_map_get_mapkey(m, "code") {
+          Some(mbt_compat::MbtJson::String(s)) => got_code = s
+          _ => ()
+        }
+        _ => ()
+      }
+    })
+    if got_code != "read_only" {
+      panic("expected read_only error code, got: " + got_code)
+    }
+  }
+}

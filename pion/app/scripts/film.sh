@@ -3,12 +3,14 @@
 # renderer (`pion/app/packages/sffilm`, zero MoonBit, zero Hermes).
 #
 # Usage:
-#   sh pion/app/scripts/film.sh [--build-only] [sffilm args...]
+#   sh pion/app/scripts/film.sh --build-only
+#   MBUI_PICTURE=<out.png> [MBUI_FIXTURE=...] [MBUI_WIN=390x844] [MBUI_DARK=1] sh pion/app/scripts/film.sh
+#   MBUI_FILM=<out.mp4> MBUI_FILM_DRIVE=<script.drive> [MBUI_WIN=390x844] sh pion/app/scripts/film.sh
 #
 # Examples:
-#   MBUI_WIN=390x844 sh pion/app/scripts/film.sh home out.png
-#   MBUI_WIN=390x844 MBUI_DARK=1 sh pion/app/scripts/film.sh home out-dark.png
-#   MBUI_WIN=390x844 sh pion/app/scripts/film.sh home out.mp4 apps/mbui/e2e/bar.drive
+#   MBUI_PICTURE=out.png MBUI_WIN=390x844 sh pion/app/scripts/film.sh
+#   MBUI_PICTURE=out-dark.png MBUI_WIN=390x844 MBUI_DARK=1 sh pion/app/scripts/film.sh
+#   MBUI_FILM=out.mp4 MBUI_FILM_DRIVE=apps/mbui/e2e/bar.drive MBUI_WIN=390x844 sh pion/app/scripts/film.sh
 set -eu
 
 SCRIPT_DIR="$(CDPATH= cd -- "$(dirname "$0")" && pwd)"

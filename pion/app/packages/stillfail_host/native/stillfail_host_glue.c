@@ -204,16 +204,29 @@ static const char *stillfail_host_data_dir(void) {
 #endif
 }
 
+#ifndef _WIN32
+/* Run before `main()` (single-threaded, before any `pion_pkg_*_init_consts()` or `host::install()`):
+ * 1. Populate default `MBUI_LOCALE` / `MBUI_DEVICE_NAME` / `MBUI_DEVICE_MODEL` with zero `setenv` race.
+ * 2. Enable process-env lookup in `core` package init so `stillfail`'s top-level `MBUI_READONLY`,
+ *    `MBUI_CALL_LOG`, and `MBUI_CORE_DUMP` flags reflect the real process environment. */
+__attribute__((constructor)) static void stillfail_host_pre_init(void) {
+#if defined(__APPLE__)
+    stillfail_host_apple_init_env();
+#elif !defined(__ANDROID__)
+    host_posix_init_env();
+#endif
+    pion_mbc_enable_process_env();
+}
+#endif
+
 void pion_stillfail_host_attach(void) {
     /* Must run on main thread before `mb_core_start()` spawns `g_worker`. */
     pion_enter_mt();
 
-#if defined(__APPLE__)
-    stillfail_host_apple_init_env();
-#elif defined(_WIN32)
+#if defined(_WIN32)
+    /* MSVC lacks `__attribute__((constructor))`: populate device name before starting the core thread. */
     host_win_init_env();
-#elif !defined(__ANDROID__)
-    host_posix_init_env();
+    pion_mbc_enable_process_env();
 #endif
 
 #if defined(__APPLE__) && TARGET_OS_IPHONE
