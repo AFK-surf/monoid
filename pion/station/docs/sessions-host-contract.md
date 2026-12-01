@@ -158,21 +158,13 @@ All `agent.*` RPCs pass `[handle, ...rest]`. Host resolves `handle` in the actor
     2. **`adopted-runners.db` retirement (W3-A2 final contract)**: In `W3-A2`, host-side `adopted-runners.db` creation and reads (`adoptedOutput`) are **retired**. During one-time upgrade from legacy `whole-handover.json`, active turns are cut off via `cutOffByRestart` and once all legacy runners have exited (`alive_legacy_runners == 0`), `<data>/run/adopted-runners.db`, `-wal`, and `-shm` are best-effort unlinked (and `whole-handover.json` is unlinked once `takeUp` commits). Steady-state Pion stations never create or read `adopted-runners.db`.
     3. **Steady-state `Node ↔ Pion` handover**: Once on `<data>/run/handover.json`, both Node and Pion hosts execute the same `freeze → snapshot → detach → adopt` lifecycle through `stillfail-pion --sessions` and exchange a unified `handover.json` schema (including per-runtime driver snapshots such as Codex's shared-host `CodexSnapshot` `{ runtime: "codex", threadId, profile, busy, turnId, live, host: { runner, signature, nextId, ready, key } }` and single-process `{ runtime, id, runner, turn, live }` snapshots).
 
-### Invariant 3 — Binary Resolution & Handshake (`stillfail-pion` Sibling vs `--internal-sessions` Self-Exec)
-- **Comparison**:
-  | Criterion | Sibling `stillfail-pion` | Self-exec `stillfail-station-pion --internal-sessions` |
-  |---|---|---|
-  | Version skew risk | Mitigated by atomic release bundle (`scripts/station-bundle.sh` ships both in `<app>/station/`) + `--version` `modes:` probe | Zero skew by construction |
-  | CI & native cache isolation | `pion/station/` cache stays 100% isolated from `pion/station-main/` edits (respects `pion/station-main/AGENTS.md`); zero binary bloat or extra compile time in `pion-station-main.yml` | Pulls `reader_sessions` + 6 parsers + `sessions_*` into `station-main` build graph on every edit |
-  | Dual-host parity (Node vs Pion) | **Both** Node and Pion spawn the exact same `stillfail-pion --sessions 1` binary; G2/G3 test host parity against an identical worker | Divergent binary paths between Node and Pion hosts |
-- **Decision**: Resolve `stillfail-pion` using the **exact 3-step precedence of `station/src/read/mb-reader.ts:132-158`**:
-  1. Explicit `STILLFAIL_PION_READER` environment variable override (if set and non-empty, only that resolved path is accepted);
-  2. Sibling binary beside the running station executable (`<dir(self)>/stillfail-pion` on POSIX, `stillfail-pion.exe` on Windows);
-  3. Dev checkout fallback: `pion/station/_build/stillfail-pion-<os>-<arch>[.exe]`.
-  - Do **not** add `--internal-sessions` to `stillfail-station-pion`.
-- **Handshake**:
-  1. Before spawning, probe `stillfail-pion --version` (cached per `(path, mtime, size, ino)`) and require `sessions` in `modes:`.
-  2. Worker emits `{"ready":true}` as its first stdout line (preserving 100% compatibility with Node `SessionsProgram`). Additive protocol versioning (`"proto": 1` optional field on `ready`, or `{"hello":{"proto":1}}` negotiated only when bumped to `proto >= 2`) stays backward-compatible so Node and Pion hosts never break each other during cutover.
+### Invariant 3 — In-Process Hosting in `stillfail-station-pion` & CLI Mode for Node
+- **Pion station (`stillfail-station-pion`)**: embeds `reader_sessions::SessionsApp` directly in-process via `InProcessSessionsTransport` (`HostTransport.on_direct_frame` + `SessionsApp::heard_json` / `told_agent_json`), removing the child process, OS pipes, `WireSink`, and `SaidParser` line framing while retaining the JSON-RPC message envelopes for compatibility with the live Node `--sessions` CLI.
+- **Node station (`station/src/`)**: continues to spawn the sibling `stillfail-pion --sessions 1 --data <dir> --sep <sep>` CLI entrypoint over stdio (`HostTransport::live()` with `on_direct_frame: None`) during cutover, resolved via `STILLFAIL_PION_READER` > sibling > `_build` with `--version` `modes:sessions` probe.
+- **Handshake**: both modes emit `{"ready":true}` as the initial frame (without `active`/`seen`).
+- **Direct in-process contract differences**:
+  1. Agents `lines` frames emitted via `say_agent_frame` keep `"bytes"` on `head` alongside the separate `body: Option[Bytes]` (unlike `SaidParser`, which stripped `"bytes"` on the stdio path); `AgentsHost::on_frame` reads `at` and `body` directly and ignores `"bytes"`.
+  2. `SessionsApp::heard_json` receives pre-constructed `base_codec::Json` directly in-process without passing through the CLI stdin `parse_json_strict` / lone-surrogate rejection step.
 
 ### Invariant 4 — Worker Crash Recovery Semantics
 - **Decision**: **Fail-stop with exit code `70` (`EX_SOFTWARE`)** on unexpected `--sessions` exit (whenever `!host.closing`), matching Node `ActorsProgram.#lost` (`station/src/sessions/mb-actor.ts:133-141`).
@@ -192,7 +184,8 @@ All `agent.*` RPCs pass `[handle, ...rest]`. Host resolves `handle` in the actor
   - Both Host (`station_store`) and `--sessions` (`actor_store.pion`) open `<data>/stillfail.db` in WAL mode and execute every write transaction via `BEGIN IMMEDIATE` (`sql_db::Db::tx_err`).
   - Actual `PRAGMA busy_timeout` values:
     - **Host**: **`5000` ms** (`station/src/store/store.ts:866`, `pion/station-main/packages/station_store/src/schema.pion:1438`).
-    - **Worker (`--sessions`)**: **`30000` ms** (`pion/station/packages/sessions_core/src/hub_gen.pion:405`).
+    - **Node `--sessions` subprocess (`hub_gen.pion`)**: **`30000` ms** (`pion/station/packages/sessions_core/src/hub_gen.pion:414`), preserving full 30 s write-lock tolerance for production Node hosts.
+    - **Pion in-process (`InProcessSessionsTransport::new_live`)**: clamped to **`200` ms** inside `HostTransport.attach_db` (`pion/station-main/packages/station_sessions_host/src/transport.pion`), paired with bounded exponential-backoff retry on `SQLITE_BUSY`/`SQLITE_LOCKED` in `sessions_actors` (`actor_base.pion`) so an in-process SQLite contention event never stalls the single-threaded daemon loop for 30 s.
   - Local writes in `actor_store.pion` emit `{"changes":[...]}` so the host pushes `/events` SSE updates without polling.
 - **Write-barrier alignment**:
   - Host MUST complete `open_primary_after_predecessor_gone` (and any `before_store` replica restore) **before** sending `{"db": "<data>/stillfail.db"}` to `--sessions`.
@@ -216,38 +209,34 @@ All `agent.*` RPCs pass `[handle, ...rest]`. Host resolves `handle` in the actor
   3. Host responds to `/mcp` with HTTP `503 Service Unavailable` (retryable MCP error), never a silent `200 OK`.
   4. In-flight `node.stateWrite` for a concurrently closed actor still routes strictly by `token` (`CLEANUP_AFTER_FORGET_RPCS`) so committed DB state and actor state remain atomic.
 
-### Invariant 7 — `STDIN_MOST` Backpressure & Windows / macOS Platform Checklist
-- **Backpressure (`STDIN_MOST` / `STDIN_BEHIND`)**:
-  - Worker internal stdin queue cap (`pion/station/packages/host_shim/native/station_host.h:19`): `STH_STDIN_MOST = 16 MiB`. Beyond 16 MiB, the worker's stdin reader thread pauses reading from the pipe.
-  - Host outbound stdin buffer (`station_sessions_host`, matching `station/src/read/mb-reader.ts:985-988`):
-    - **Soft watermark `STDIN_BEHIND = 8 MiB`**: log warning once with `unreadBytes`; reset when unread drops `<= 4 MiB` or on full drain.
-    - **Hard ceiling `STDIN_MOST = 64 MiB`**: mark worker stalled, drop subsequent writes, log `{ unreadBytes, behindMs, readBytes }`, terminate worker (`SIGKILL` / `TerminateJobObject`), and trigger Invariant 4 fail-stop (`exit(70)`).
-    - Host writes MUST be asynchronous (`station_sys` non-blocking pipe outbox), never blocking the main event loop.
+### Invariant 7 — In-Process Transport & Windows / macOS Platform Checklist
+- **In-process transport (`pion/station-main`)**:
+  - `InProcessSessionsTransport` drives `reader_sessions::SessionsApp` directly in-process via `HostTransport.on_direct_frame` and `SessionsApp::heard_json` / `told_agent_json`, bypassing OS pipes, `WireSink`, `SaidParser`, and `STDIN_BEHIND`/`STDIN_MOST` pipe backpressure while keeping JSON-RPC envelopes intact for Node `--sessions` compatibility.
+  - Any unhandled effect runtime defect sets `host.flags.failed`; `InProcessSessionsTransport::drain` closes the app and fires `on_exit(70)` (Invariant 4 fail-stop).
+  - The Node host (`station/src/read/mb-reader.ts`) retains `STDIN_BEHIND = 8 MiB` / `STDIN_MOST = 64 MiB` backpressure and `STH_STDIN_MOST = 16 MiB` (`station_host.h`) for its stdio `--sessions` child process.
 - **Windows checklist**:
   - Runner IPC uses named pipes (`\\.\pipe\...`), opened by `sessions_agents` through `libstillfail_shell.a`.
   - Set `leave: true` on `{"detach": n, "leave": true}` (`runnerSaysLeave = true` on Windows because named pipes lack half-close EOF).
-  - Pass `--sep "\\"` to `--sessions`.
-  - Spawn `--sessions` with `CREATE_SUSPENDED` + Job Object so `TerminateJobObject` kills the tree cleanly on `STDIN_MOST` stall or shutdown; no `taskpolicy`/`ionice` wrapper.
+  - Pass `sep = "\\"` to `InProcessSessionsTransport` (and `--sep "\\"` to `--sessions` on Node).
 - **macOS checklist**:
-  - `--sessions` is a foreground interactive worker and **MUST NEVER** be wrapped in `/usr/sbin/taskpolicy -b` (`PRIO_DARWIN_BG` throttles disk I/O and stalls interactive turns and SQLite commits).
   - Route `#remote` `node.directory` and protected-folder checks (`~/Desktop`, `~/Documents`, `~/Downloads`) through `station_ops` Places / still.fail Helper (never raw blocking `stat` on TCC-protected directories).
   - `#live` `arm`/`disarm` uses `station_sys` `fs.watch` (CoreServices `FSEvents` on macOS), re-arming on `rename` and falling back to `<path>.zst` when packed.
 
 ---
 
-## 6. `W2-B1` & `W2-B2` Split Interfaces (Reusing `run_sessions_with_host` & `MemHostTransport`)
+## 6. Transport Architecture (`InProcessSessionsTransport` & `MemHostTransport`)
 
-`pion/station/packages/reader_sessions/src/reader_sessions.pion:385-406` already exposes:
-- `run_sessions_with_host(host : sessions_core::SessionHost, sep : String) -> Int`
-- `run_sessions_with_host_and(host, sep, store_db_provider, fmt_num) -> Int`
-- `sessions_core::MemHostTransport` (`sessions_core/src/host.pion:161-315`)
+`pion/station/packages/reader_sessions/src/reader_sessions.pion` exposes:
+- `SessionsApp::new_with(host, sep, store_db_provider, fmt_num)` + `heard_json(said)` / `told_agent_json(said)` (direct in-process entrypoints)
+- `run_sessions_with_host(host : sessions_core::SessionHost, sep : String) -> Int` (CLI stdio wrapper for Node)
+- `sessions_core::MemHostTransport` (`sessions_core/src/host.pion`)
 
-`station_sessions_host` in `pion/station-main` MUST define a transport-agnostic `SessionsWorkerTransport` trait with two implementations:
-1. **`ProcessWorkerTransport`** (production & G3): spawns `stillfail-pion --sessions 1 --data <dir> --sep <sep>` via `station_sys`, parses stdout with `Said` mixed binary framing, writes stdin asynchronously with 8 MiB / 64 MiB backpressure, and triggers `exit(70)` on unexpected exit.
-2. **`InProcessMemTransport`** (unit tests & G2 golden corpus, `<5s` in `pion-main-unit`): drives `reader_sessions::SessionsApp` directly over `MemHostTransport` with virtual clock (`now`/`wall`) and zero OS pipes.
+`station_sessions_host` in `pion/station-main` defines `WorkerTransport` (`post_actor`, `post_agent`, `set_on_frame`, `set_on_exit`, `is_closed`, `close`, `kill`) driven by `InProcessSessionsTransport`:
+1. **`InProcessSessionsTransport::new_live`** (production): drives `reader_sessions::SessionsApp` directly in-process over `EdgeMuxHub` `shell_call`, `host_shim` clocks/sync, and `sql_db::Db::attach` (clamped `<= 200 ms`), triggering `on_exit(70)` on `host.flags.failed`.
+2. **`InProcessSessionsTransport::new_with` + `MemHostTransport`** (unit tests): drives `reader_sessions::SessionsApp` directly in-process with virtual clock (`now`/`wall`) and zero OS pipes.
 
-### Track `W2-B1` Scope (Core Transport + Actors + Agents + `#live` + Handover)
-1. `SessionsWorkerTransport` (`ProcessWorkerTransport` + `InProcessMemTransport`), `Said` binary frame parser, `STDIN_BEHIND`/`STDIN_MOST` backpressure, `STILLFAIL_PION_READER` + sibling + `_build` resolver + `--version` probe.
+### Host Subsystems Scope
+1. `WorkerTransport` + `InProcessSessionsTransport` (direct `SaidFrame` delivery via `on_direct_frame`, typed `InMsg::Actor` / `InMsg::Agent` ingress, re-entrancy-safe `drain` with 512-round cap and `host.flags.failed` -> `exit(70)` fail-stop).
 2. `ActorsHost` (`ActorsProgram` + `ActorShell` equivalent):
    - 10 Actors-routed `post`s, 38 Actor `call`s, `Mirror` sync, `handleOwners`, `stateWriteOwners`, `provisionalDeliveries`, `CLEANUP_AFTER_FORGET_RPCS`, 30 s `/mcp` pre-commit deadline & `StateWriteBusy` retry.
    - Dispatch tables for all 27 `store.*`, 20 `deps.*`, 13 `agent.*`, 24 `node.*`+`"t"`, 27 `node.words`, and 7 Actor `tell`s.

@@ -90,10 +90,7 @@ pub fn RemoteCtx::resume_k(self : RemoteCtx, k : (effect::Exit[Unit]) -> Unit) -
                       effect::Exit::Succeeded(_) => {
                         for i in 0..<group_order.length() {
                           let group = group_order[i]
-                          let paths = match groups.get(group) {
-                            Some(p) => p
-                            None => []
-                          }
+                          let paths = (groups.get(group)).unwrap_or([])
                           match sessions_core::parse_json_strict(group) {
                             Ok(base_codec::Json::Arr(parts)) => {
                               if parts.length() == 2 {
@@ -405,10 +402,7 @@ fn RemoteCtx::check_ended(self : RemoteCtx, path : String) -> Unit {
     _ => false
   }
   let _ = self.state.checking.remove(path)
-  let (last_outcome, last_got) = match self.state.check_last.get(path) {
-    Some(pair) => pair
-    None => (sessions_core::jstr("over"), base_codec::json_null())
-  }
+  let (last_outcome, last_got) = (self.state.check_last.get(path)).unwrap_or((sessions_core::jstr("over"), base_codec::json_null()))
   let _ = self.state.check_last.remove(path)
   if more {
     self.check(path)
@@ -734,10 +728,7 @@ pub fn RemoteCtx::settle_k(
           }
         }
         ensure_since(fn(entry_s : base_codec::Json) -> Unit {
-          let since = match sessions_core::num_of(Some(sessions_core::field_of(entry_s, "since"))) {
-            Some(s) => s
-            None => now
-          }
+          let since = (sessions_core::num_of(Some(sessions_core::field_of(entry_s, "since")))).unwrap_or(now)
           let result0 = sessions_core::field_of(got, "result")
           let unknown = match sessions_core::field_of(got, "refused") {
             base_codec::Json::Str(r) => r.contains("unknown task")
@@ -1860,10 +1851,7 @@ fn RemoteCtx::tool_start_k(
                                 effect::Exit::Succeeded(t) => t
                                 _ => self.gen.counters.now
                               }
-                              let since = match as_i64(sessions_core::field_of(entry, "since")) {
-                                Some(s) => s
-                                None => now
-                              }
+                              let since = (as_i64(sessions_core::field_of(entry, "since"))).unwrap_or(now)
                               self.later(path, since + GIVE_UP_MS)
                               k(effect::Exit::Failed(e))
                             })
@@ -2448,10 +2436,7 @@ pub fn RemoteCtx::close_round_k(self : RemoteCtx, path : String, k : (effect::Ex
             effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
             effect::Exit::Interrupted => k(effect::Exit::Interrupted)
             effect::Exit::Succeeded(now) => {
-              let since = match as_i64(sessions_core::field_of(v, "since")) {
-                Some(s) => s
-                None => 0.0
-              }
+              let since = (as_i64(sessions_core::field_of(v, "since"))).unwrap_or(0.0)
               if pending.length() == 0 || now - since > CLOSE_FOR_MS {
                 self.used_update_k(
                   path,

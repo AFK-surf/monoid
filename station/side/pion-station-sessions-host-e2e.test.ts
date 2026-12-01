@@ -1,7 +1,7 @@
 // Wave 3 · Track W3-A2 (G3 gate, target <= 15s):
 // Real-process closed-loop E2E for `stillfail-station-pion` with DEFAULT startup (no STILLFAIL_PION_SESSIONS_HOST env):
 // 1. Spawns real `stillfail-station-pion` with default env and verifies
-//    a real `stillfail-pion --sessions` child process is spawned automatically and reaches `workerReady=true`.
+//    the in-process `reader_sessions::SessionsApp` host starts automatically and reaches `workerReady=true`.
 // 2. Targeted single-owner routing: creates 2 sessions on separate threads, posts to thread 1,
 //    verifies session 1 is kicked and unrelated session 2 is NOT woken.
 // 3. `/mcp` real wiring: `chat_list`, `chat_state` (ActorsHost Invariant 6), `#jobs` `job_start`
@@ -11,11 +11,10 @@
 //    - Unauthorized peer rejected BEFORE landing/RemoteHost;
 //    - Authorized peer `sync.put` with malicious `landed: "/etc/passwd"` + non-Colab sandbox rejected;
 //    - Authorized peer `sync.put` landing dir remains clean (`0` leftover `.zst` files).
-// 5. Real async hot handover (`handover` control op -> real worker snapshot in `<data>/run/handover.json`
-//    -> old `--sessions` worker exits BEFORE S1 exits -> S2 takes over, unlinks `handover.json`,
+// 5. Real async hot handover (`handover` control op -> real sessions snapshot in `<data>/run/handover.json`
+//    -> S1 closes its in-process sessions host before exiting -> S2 takes over, unlinks `handover.json`,
 //    keeps live job PID alive and visible in S2's `job_list`).
-// 6. Invariant 4 fail-stop: `SIGKILL` to `workerPid2` causes S2 to exit cleanly with code `70`.
-// 7. Fail-fast opt-out: `STILLFAIL_PION_SESSIONS_HOST=0` exits non-zero immediately with zero `--sessions` worker.
+// 6. Fail-fast opt-out: `STILLFAIL_PION_SESSIONS_HOST=0` exits non-zero immediately.
 //
 // Zero PII: uses strictly fictional identities (`lin@example.com`, `ws-sessions-e2e`).
 // Safe PID hygiene: confirmed-exited PIDs are removed from cleanup sets before `after()`.
@@ -527,7 +526,7 @@ function resolveRunnerBinary(): string | null {
   return null;
 }
 
-test("W3-A2 G3: default stillfail-station-pion (no env flag) auto-spawns stillfail-pion --sessions closed loop, handover, and fail-stop exit 70", { skip: process.platform === "win32" }, async () => {
+test("W3-A2 G3: default stillfail-station-pion (no env flag) in-process sessions host closed loop and hot handover", { skip: process.platform === "win32" }, async () => {
   const t0 = Date.now();
   const stationBin = resolveStationPionBinary();
   const pionReaderBin = resolvePionReaderBinary();
@@ -924,7 +923,7 @@ rl.on("line", async (line) => {
 
     await adminConn1.close(0, "handover");
 
-    // 5. Real async hot handover: S1 writes real worker snapshot -> stops old worker -> exits 0 -> S2 takes over.
+    // 5. Real async hot handover: S1 writes sessions snapshot -> closes in-process sessions host -> exits 0 -> S2 takes over.
     step = "asyncHandover";
     const handoverPath = join(data, "run", "handover.json");
     s1.sendCtrl({ op: "handover" });

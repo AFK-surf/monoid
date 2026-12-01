@@ -105,7 +105,7 @@ fn bring_back_download_step(
         }
         parts.push(chunk)
         let next_total = total_len + chunk.length()
-        let eof = (match station_common::json_bool_field(resp_j, "eof") { Some(v) => v, None => false })
+        let eof = station_common::json_bool_field(resp_j, "eof").unwrap_or(false)
         if eof {
           let out = Bytes::new(next_total)
           let mut pos = 0
@@ -158,7 +158,7 @@ pub fn unpack_remote_node_ask_args(
     }
   }
   let req = if args.length() > 1 { args[1] } else { base_codec::json_obj([]) }
-  let req_ws = (match station_common::json_str_field(req, "workspace") { Some(v) => v, None => "" })
+  let req_ws = station_common::json_str_field(req, "workspace").unwrap_or("")
   let ws = if req_ws.length() > 0 { req_ws } else { default_ws }
   (peer_id, ws, req)
 }
@@ -246,7 +246,7 @@ pub fn remote_local_peers_json_for_roster(
 ) -> base_codec::Json {
   let ws_opt : Option[String] = if req_ws.length() > 0 { Some(req_ws) } else { None }
   let base = station_mesh::roster_json(roster, ws_opt)
-  let listed_ws = (match station_common::json_str_field(base, "workspace") { Some(v) => v, None => "" })
+  let listed_ws = station_common::json_str_field(base, "workspace").unwrap_or("")
   if listed_ws.length() == 0 {
     return base
   }
@@ -434,18 +434,9 @@ fn handle_remote_store_call(
             let out : Array[base_codec::Json] = []
             for i in 0..<rows.length() {
               let r = rows[i]
-              let jid_j = match r.get("job_id") {
-                Some(v) => v
-                None => base_codec::json_str(jid)
-              }
-              let at_j = match r.get("at") {
-                Some(v) => v
-                None => base_codec::json_int(0)
-              }
-              let txt_j = match r.get("text") {
-                Some(v) => v
-                None => base_codec::json_str("")
-              }
+              let jid_j = r.get("job_id").unwrap_or(base_codec::json_str(jid))
+              let at_j = r.get("at").unwrap_or(base_codec::json_int(0))
+              let txt_j = r.get("text").unwrap_or(base_codec::json_str(""))
               out.push(base_codec::json_obj([("jobId", jid_j), ("at", at_j), ("text", txt_j)]))
             }
             reply(Ok(base_codec::json_arr(out)))
@@ -502,14 +493,8 @@ fn handle_remote_store_call(
               if rid.length() == 0 {
                 continue
               }
-              let st_j = match r.get("state") {
-                Some(v) => v
-                None => base_codec::json_str("")
-              }
-              let end_j = match r.get("ended_at") {
-                Some(v) => v
-                None => base_codec::json_null()
-              }
+              let st_j = r.get("state").unwrap_or(base_codec::json_str(""))
+              let end_j = r.get("ended_at").unwrap_or(base_codec::json_null())
               found.set(
                 rid,
                 base_codec::json_obj([

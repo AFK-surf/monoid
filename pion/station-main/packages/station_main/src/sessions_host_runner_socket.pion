@@ -61,14 +61,8 @@ fn WholeSessionsHostBridge::attach_hosted_runner_socket(
   } else {
     None
   }
-  let mcp_url_str = match mcp_url_opt {
-    Some(u) => u
-    None => ""
-  }
-  let mcp_token_str = match st.core.agents.token_for_session(actor_key) {
-    Some(t) => t
-    None => ""
-  }
+  let mcp_url_str = mcp_url_opt.unwrap_or("")
+  let mcp_token_str = st.core.agents.token_for_session(actor_key).unwrap_or("")
   let is_codex = is_codex_runtime(runtime_kind)
   let is_acp = is_acp_runtime(runtime_kind)
   let is_direct_open = is_open_handshake_runtime(runtime_kind)
@@ -620,7 +614,7 @@ fn WholeSessionsHostBridge::attach_hosted_runner_socket(
         }
         for ei in 0..<batch.events.length() {
           let ev = batch.events[ei]
-          let ev_type = (match station_common::json_str_field(ev, "type") { Some(v) => v, None => "" })
+          let ev_type = station_common::json_str_field(ev, "type").unwrap_or("")
           if ev_type == "kept" {
             match base_codec::json_get(ev, "line") {
               Some(line_j) => append_acp_kept(line_j)
@@ -628,7 +622,7 @@ fn WholeSessionsHostBridge::attach_hosted_runner_socket(
             }
           } else if ev_type == "usage" {
             match base_codec::json_get(ev, "update") {
-              Some(upd) if (match station_common::json_str_field(upd, "sessionUpdate") { Some(v) => v, None => "" }) == "usage_update" => {
+              Some(upd) if station_common::json_str_field(upd, "sessionUpdate").unwrap_or("") == "usage_update" => {
                 let u_used = match base_codec::json_get(upd, "used") {
                   Some(base_codec::Json::Num(n, _)) if n > 0.0 => n.to_int()
                   _ => 0
@@ -648,7 +642,7 @@ fn WholeSessionsHostBridge::attach_hosted_runner_socket(
                   let said = base_codec::json_stringify(counts)
                   if said != devin_usage_last {
                     if devin_usage_run.length() == 0 {
-                      devin_usage_run = extract_run((match station_common::json_str_field(ev, "owner") { Some(v) => v, None => "" }))
+                      devin_usage_run = extract_run(station_common::json_str_field(ev, "owner").unwrap_or(""))
                     }
                     devin_usage_last = said
                     devin_usage_calls = devin_usage_calls + 1
@@ -679,7 +673,7 @@ fn WholeSessionsHostBridge::attach_hosted_runner_socket(
                 station_drivers::RuntimeKind::Agy | station_drivers::RuntimeKind::Kiro => {
                   match extract_acp_turn_usage(ans) {
                     Some(usage_j) => {
-                      let run_id = extract_run((match station_common::json_str_field(ev, "id") { Some(v) => v, None => "" }))
+                      let run_id = extract_run(station_common::json_str_field(ev, "id").unwrap_or(""))
                       append_acp_kept(
                         base_codec::json_obj([
                           ("type", base_codec::json_str("usage")),
@@ -1069,8 +1063,8 @@ fn WholeSessionsHostBridge::attach_hosted_runner_socket(
               Some(pfn) => {
                 let ps = pfn()
                 for pi in 0..<ps.length() {
-                  if (match station_common::json_str_field(ps[pi], "id") { Some(v) => v, None => "" }) == pid_str {
-                    is_borrowed = (match station_common::json_bool_field(ps[pi], "borrowed") { Some(v) => v, None => false })
+                  if station_common::json_str_field(ps[pi], "id").unwrap_or("") == pid_str {
+                    is_borrowed = station_common::json_bool_field(ps[pi], "borrowed").unwrap_or(false)
                     break
                   }
                 }

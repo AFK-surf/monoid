@@ -433,10 +433,7 @@ pub fn RemoteHost::begin_used_change(self : RemoteHost, path : String) -> Unit {
   if path.length() == 0 {
     return
   }
-  let prev = match self.used_asked.get(path) {
-    Some(n) => n
-    None => 0
-  }
+  let prev = self.used_asked.get(path).unwrap_or(0)
   self.used_asked.set(path, prev + 1)
 }
 
@@ -867,17 +864,6 @@ pub fn RemoteHost::tool(
 // All 28 `node.*` + 6 `store.*` `#remote` RPCs
 // ---------------------------------------------------------------------------
 
-fn rarg_str(args : Array[base_codec::Json], idx : Int) -> String {
-  if idx < args.length() {
-    match args[idx] {
-      base_codec::Json::Str(s) => s
-      _ => ""
-    }
-  } else {
-    ""
-  }
-}
-
 fn rarg_i64(args : Array[base_codec::Json], idx : Int, def : Int64 = 0L) -> Int64 {
   if idx < args.length() {
     match args[idx] {
@@ -886,17 +872,6 @@ fn rarg_i64(args : Array[base_codec::Json], idx : Int, def : Int64 = 0L) -> Int6
     }
   } else {
     def
-  }
-}
-
-fn rarg_bool(args : Array[base_codec::Json], idx : Int) -> Bool {
-  if idx < args.length() {
-    match args[idx] {
-      base_codec::Json::Bool(b) => b
-      _ => false
-    }
-  } else {
-    false
   }
 }
 
@@ -915,8 +890,9 @@ pub fn RemoteHost::handle_rpc(
     reply(Err(RpcError::simple("no remote ask " + f)))
     return
   }
-  let prefix = slice_str_bytes(f, 0, dot)
-  let name = slice_str_bytes(f, dot + 1, f.length() - dot - 1)
+  let fb = f.to_bytes()
+  let prefix = station_common::slice_bytes_str(fb, 0, dot)
+  let name = station_common::slice_bytes_str(fb, dot + 1, fb.length())
   let req_gen = self.generation
 
   if prefix == "store" {
@@ -931,7 +907,7 @@ pub fn RemoteHost::handle_rpc(
 
   // `node.directory` routes through `PlacesPort` and maps `Gone`/`NotADirectory` -> `"<dir> is not a directory"`.
   if name == "directory" {
-    let dir = rarg_str(args, 0)
+    let dir = jarg_str(args, 0)
     (self.places.check_directory)(dir, fn(res : Result[Unit, PlaceError]) -> Unit {
       match res {
         Ok(_) => reply(Ok(base_codec::json_null()))
@@ -945,7 +921,7 @@ pub fn RemoteHost::handle_rpc(
 
   // `node.written(path)` waits for host `asking` first, then `programWriting`, then delegates to host port.
   if name == "written" {
-    let path = rarg_str(args, 0)
+    let path = jarg_str(args, 0)
     self.when_written(path, fn(wres : Result[Unit, RpcError]) -> Unit {
       match wres {
         Err(e) => reply(Err(e))
@@ -957,10 +933,10 @@ pub fn RemoteHost::handle_rpc(
 
   // ONLY `node.syncPut` enters the serialized `RemoteBulkQueue` (matching Node `remote.ts:632,635`).
   if name == "syncPut" {
-    let station = rarg_str(args, 0)
+    let station = jarg_str(args, 0)
     let req = if args.length() >= 2 { args[1] } else { base_codec::json_obj([]) }
-    let file_path = rarg_str(args, 2)
-    let send_bytes = rarg_bool(args, 3)
+    let file_path = jarg_str(args, 2)
+    let send_bytes = jarg_bool(args, 3)
     let _ = self.bulk_queue.enqueue(
       fn(_tid : Int, is_cancelled : () -> Bool, done : (Result[base_codec::Json, RpcError]) -> Unit) -> Unit {
         if is_cancelled() {
@@ -977,7 +953,7 @@ pub fn RemoteHost::handle_rpc(
   // `node.workspaceSize`: non-blocking coalescing returning `{ present: true, pending: true, path }`
   // when a measurement for `path` is already in flight (NEVER fails with bulk backpressure!).
   if name == "workspaceSize" {
-    let path = rarg_str(args, 0)
+    let path = jarg_str(args, 0)
     let limit = rarg_i64(args, 1, 0L)
     match self.workspace_size_inflight.get(path) {
       Some(true) => {
@@ -1010,7 +986,7 @@ pub fn RemoteHost::handle_rpc(
     return
   }
   if name == "treeBytes" {
-    (self.ports.tree_bytes)(rarg_str(args, 0), reply)
+    (self.ports.tree_bytes)(jarg_str(args, 0), reply)
     return
   }
   if name == "bringBack" {
@@ -1033,7 +1009,7 @@ pub fn RemoteHost::handle_rpc(
 
 pub fn RemoteHost::handle_tell(self : RemoteHost, f : String, args : Array[base_codec::Json]) -> Unit {
   if f == "writing" {
-    let path = rarg_str(args, 0)
+    let path = jarg_str(args, 0)
     let write_id = rarg_i64(args, 1, 0L).to_int()
     if path.length() > 0 {
       let ids = match self.writing_barriers.get(path) {
@@ -1051,7 +1027,7 @@ pub fn RemoteHost::handle_tell(self : RemoteHost, f : String, args : Array[base_
     return
   }
   if f == "wrote" {
-    let path = rarg_str(args, 0)
+    let path = jarg_str(args, 0)
     let write_id = rarg_i64(args, 1, 0L).to_int()
     if path.length() > 0 {
       let drained = match self.writing_barriers.get(path) {
@@ -1081,7 +1057,7 @@ pub fn RemoteHost::handle_tell(self : RemoteHost, f : String, args : Array[base_
     return
   }
   if f == "used" {
-    let path = rarg_str(args, 0)
+    let path = jarg_str(args, 0)
     let rec = if args.length() >= 2 { args[1] } else { base_codec::json_null() }
     if path.length() > 0 {
       let has_asked = match self.used_asked.get(path) {
@@ -1103,8 +1079,8 @@ pub fn RemoteHost::handle_tell(self : RemoteHost, f : String, args : Array[base_
     return
   }
   if f == "log" {
-    let level = rarg_str(args, 0)
-    let msg = rarg_str(args, 1)
+    let level = jarg_str(args, 0)
+    let msg = jarg_str(args, 1)
     let fields = if args.length() >= 3 { args[2] } else { base_codec::json_obj([]) }
     (self.ports.on_log)(level, msg, fields)
     return

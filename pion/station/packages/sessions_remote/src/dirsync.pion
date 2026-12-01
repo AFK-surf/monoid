@@ -439,19 +439,13 @@ fn dirsync_actual_k(
                 })
               }
             } else if kind == "file" {
-              let mode_bits = match sessions_core::num_of(sessions_core::jget(st, "mode")) {
-                Some(n) => n
-                None => 0.0
-              }
+              let mode_bits = (sessions_core::num_of(sessions_core::jget(st, "mode"))).unwrap_or(0.0)
               let mode = mode_of_bits(mode_bits)
               if json_equal(entry_at(e, 1), sessions_core::jstr(mode)) && same {
                 out.set(path, e)
                 pk(effect::Exit::Succeeded(()))
               } else {
-                let sz = match sessions_core::num_of(sessions_core::jget(st, "size")) {
-                  Some(n) => n
-                  None => 0.0
-                }
+                let sz = (sessions_core::num_of(sessions_core::jget(st, "size"))).unwrap_or(0.0)
                 dirsync_file_id_k(host, abs, sz, fn(fex : effect::Exit[String]) -> Unit {
                   match fex {
                     effect::Exit::Failed(err) => pk(effect::Exit::Failed(err))
@@ -527,10 +521,7 @@ pub fn dirsync_sync_begin_k(
                         effect::Exit::Succeeded(_) => {
                           let ver = match manifest {
                             Some(m) => {
-                              match sessions_core::num_of(sessions_core::jget(m, "version")) {
-                                Some(n) => n
-                                None => 0.0
-                              }
+                              (sessions_core::num_of(sessions_core::jget(m, "version"))).unwrap_or(0.0)
                             }
                             None => 0.0
                           }
@@ -1323,10 +1314,7 @@ pub fn dirsync_sync_commit_k(
       effect::Exit::Succeeded(manifest) => {
         let version = match manifest {
           Some(m) => {
-            match sessions_core::num_of(sessions_core::jget(m, "version")) {
-              Some(n) => n
-              None => 0.0
-            }
+            (sessions_core::num_of(sessions_core::jget(m, "version"))).unwrap_or(0.0)
           }
           None => 0.0
         }
@@ -1964,10 +1952,7 @@ pub fn dirsync_put_blobs_k(
                               effect::Exit::Failed(e) => vk(effect::Exit::Failed(e))
                               effect::Exit::Interrupted => vk(effect::Exit::Interrupted)
                               effect::Exit::Succeeded(Some(vst)) => {
-                                let vsize = match sessions_core::num_of(sessions_core::jget(vst, "size")) {
-                                  Some(n) => n
-                                  None => -1.0
-                                }
+                                let vsize = (sessions_core::num_of(sessions_core::jget(vst, "size"))).unwrap_or(-1.0)
                                 if kind_of_stat(vst) != "file" || vsize != size {
                                   drop_bad_part_k(vk)
                                   return
@@ -2003,10 +1988,7 @@ pub fn dirsync_put_blobs_k(
                                     drop_bad_part_k(pk)
                                     return
                                   }
-                                  let sz = match sessions_core::num_of(sessions_core::jget(st, "size")) {
-                                    Some(n) => n
-                                    None => 0.0
-                                  }
+                                  let sz = (sessions_core::num_of(sessions_core::jget(st, "size"))).unwrap_or(0.0)
                                   if sz > size {
                                     drop_bad_part_k(pk)
                                     return

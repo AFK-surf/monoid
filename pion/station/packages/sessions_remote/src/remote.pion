@@ -515,10 +515,7 @@ pub fn RemoteCtx::remote_now_k(
   self.rstore_k("now", [], fn(ex : effect::Exit[base_codec::Json]) -> Unit {
     match ex {
       effect::Exit::Succeeded(v) => {
-        let now = match sessions_core::num_of(Some(v)) {
-          Some(n) => n
-          None => fallback
-        }
+        let now = (sessions_core::num_of(Some(v))).unwrap_or(fallback)
         k(effect::Exit::Succeeded(now))
       }
       effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
@@ -1274,10 +1271,7 @@ pub fn RemoteCtx::remote_called_k(
   k : (effect::Exit[base_codec::Json]) -> Unit,
 ) -> Unit {
   if method == "start" {
-    self.state.root = match sessions_core::str_of(Some(arg_at(args, 0))) {
-      Some(s) => s
-      None => ""
-    }
+    self.state.root = (sessions_core::str_of(Some(arg_at(args, 0)))).unwrap_or("")
     self.spawn_work(fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
       self.load_used_k(fk)
     })

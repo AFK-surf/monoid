@@ -210,10 +210,7 @@ pub fn mirror_from_json(j : base_codec::Json, fallback_runtime : String, now_ms 
     }
     _ => ()
   }
-  let rt = match station_common::json_str_field(j, "runtime") {
-    Some(s) => s
-    None => fallback_runtime
-  }
+  let rt = (station_common::json_str_field(j, "runtime")).unwrap_or(fallback_runtime)
   let identity = match base_codec::json_get(j, "identity") {
     Some(id_obj) => {
       match id_obj {
@@ -221,10 +218,7 @@ pub fn mirror_from_json(j : base_codec::Json, fallback_runtime : String, now_ms 
           Some(MirrorIdentity::{
             model: station_common::json_str_field(id_obj, "model"),
             effort: station_common::json_str_field(id_obj, "effort"),
-            runtime: match station_common::json_str_field(id_obj, "runtime") {
-              Some(s) => s
-              None => rt
-            },
+            runtime: (station_common::json_str_field(id_obj, "runtime")).unwrap_or(rt),
           })
         }
         _ => None
@@ -233,23 +227,23 @@ pub fn mirror_from_json(j : base_codec::Json, fallback_runtime : String, now_ms 
     None => None
   }
   Mirror::{
-    queued: (match station_common::json_int_field(j, "queued") { Some(v) => v, None => 0 }),
-    seen: (match station_common::json_int_field(j, "seen") { Some(v) => v, None => 0 }),
+    queued: station_common::json_int_field(j, "queued").unwrap_or(0),
+    seen: station_common::json_int_field(j, "seen").unwrap_or(0),
     turn: station_common::json_str_field(j, "turn"),
-    warm: (match station_common::json_bool_field(j, "warm") { Some(v) => v, None => false }),
-    deferred_end: (match station_common::json_bool_field(j, "deferredEnd") { Some(v) => v, None => false }),
-    codex_update: (match station_common::json_bool_field(j, "codexUpdate") { Some(v) => v, None => false }),
+    warm: station_common::json_bool_field(j, "warm").unwrap_or(false),
+    deferred_end: station_common::json_bool_field(j, "deferredEnd").unwrap_or(false),
+    codex_update: station_common::json_bool_field(j, "codexUpdate").unwrap_or(false),
     agent: station_common::json_int_field(j, "agent"),
-    idle_since: (match station_common::json_int64_field(j, "idleSince") { Some(v) => v, None => now_ms }),
-    notices: (match station_common::json_int_field(j, "notices") { Some(v) => v, None => 0 }),
-    waiting: (match station_common::json_bool_field(j, "waiting") { Some(v) => v, None => false }),
-    refill: (match station_common::json_bool_field(j, "refill") { Some(v) => v, None => false }),
-    tools_retry: (match station_common::json_bool_field(j, "toolsRetry") { Some(v) => v, None => false }),
-    start_failed: (match station_common::json_bool_field(j, "startFailed") { Some(v) => v, None => false }),
+    idle_since: station_common::json_int64_field(j, "idleSince").unwrap_or(now_ms),
+    notices: station_common::json_int_field(j, "notices").unwrap_or(0),
+    waiting: station_common::json_bool_field(j, "waiting").unwrap_or(false),
+    refill: station_common::json_bool_field(j, "refill").unwrap_or(false),
+    tools_retry: station_common::json_bool_field(j, "toolsRetry").unwrap_or(false),
+    start_failed: station_common::json_bool_field(j, "startFailed").unwrap_or(false),
     unread: unread,
     identity: identity,
     runtime: rt,
-    closed: (match station_common::json_bool_field(j, "closed") { Some(v) => v, None => false }),
+    closed: station_common::json_bool_field(j, "closed").unwrap_or(false),
   }
 }
 

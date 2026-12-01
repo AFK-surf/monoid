@@ -75,7 +75,7 @@ fn ActorsHost::handle_actors_frame(self : ActorsHost, said : base_codec::Json) -
   }
   match station_common::json_int_field(said, "after") {
     Some(tid) => {
-      let ms = (match station_common::json_int64_field(said, "ms") { Some(v) => v, None => 0.to_int64() })
+      let ms = station_common::json_int64_field(said, "ms").unwrap_or(0.to_int64())
       let on_key = station_common::json_str_field(said, "on")
       let base_now = self.clock_for_timer_target(on_key)
       self.timers.set(tid, PendingTimer::{
@@ -156,10 +156,7 @@ fn ActorsHost::handle_actors_frame(self : ActorsHost, said : base_codec::Json) -
               (call.on_done)(Err(err_msg))
             }
             None => {
-              let result_v = match base_codec::json_get(said, "value") {
-                Some(v) => v
-                None => base_codec::json_null()
-              }
+              let result_v = (base_codec::json_get(said, "value")).unwrap_or(base_codec::json_null())
               (call.on_done)(Ok(result_v))
             }
           }
@@ -238,10 +235,7 @@ fn ActorsHost::handle_actors_frame(self : ActorsHost, said : base_codec::Json) -
 }
 
 fn ActorsHost::handle_rpc(self : ActorsHost, rpc_id : Int, said : base_codec::Json) -> Unit {
-  let actor_key = match station_common::json_str_field(said, "actor") {
-    Some(k) => k
-    None => ""
-  }
+  let actor_key = (station_common::json_str_field(said, "actor")).unwrap_or("")
   let fallback_rt = self.runtime_of_key(actor_key)
   let fn_name = match station_common::json_str_field(said, "fn") {
     Some(f) => f
@@ -351,10 +345,7 @@ fn ActorsHost::handle_rpc(self : ActorsHost, rpc_id : Int, said : base_codec::Js
     TargetKind::SessionActor(_) => 1
   }
   self.answering = self.answering + counted
-  let cur_ans = match self.answering_by_actor.get(oid) {
-    Some(c) => c
-    None => 0
-  }
+  let cur_ans = self.answering_by_actor.get(oid).unwrap_or(0)
   self.answering_by_actor.set(oid, cur_ans + 1)
   remove_int_first(self.retired_idle_order, oid)
 
@@ -450,8 +441,9 @@ fn ActorsHost::dispatch_actor_rpc(
     reply(Err(RpcError::simple("unknown actor rpc: " + fn_name)))
     return
   }
-  let part = slice_str_bytes(fn_name, 0, dot)
-  let name = slice_str_bytes(fn_name, dot + 1, fn_name.length() - dot - 1)
+  let fb = fn_name.to_bytes()
+  let part = station_common::slice_bytes_str(fb, 0, dot)
+  let name = station_common::slice_bytes_str(fb, dot + 1, fb.length())
 
   // Channel 1: `store.*`
   if part == "store" {
@@ -888,10 +880,7 @@ fn ActorsHost::maybe_prune_retired(self : ActorsHost, oid : Int) -> Unit {
   if self.has_obligation(oid) {
     return
   }
-  let retain = match self.retired_retain_if_idle.get(oid) {
-    Some(b) => b
-    None => false
-  }
+  let retain = self.retired_retain_if_idle.get(oid).unwrap_or(false)
   if !retain {
     self.remove_retired(oid)
     return
@@ -928,20 +917,4 @@ fn int_list_contains(arr : Array[Int], target : Int) -> Bool {
     }
   }
   false
-}
-
-fn slice_str_bytes(s : String, start : Int, len : Int) -> String {
-  if len <= 0 {
-    return ""
-  }
-  let b = s.to_bytes()
-  if start < 0 || start + len > b.length() {
-    return ""
-  }
-  let out = Bytes::new(len)
-  for i in 0..<len {
-    out[i] = b[start + i]
-  }
-  out.to_string()
-
 }
