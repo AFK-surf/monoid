@@ -1199,6 +1199,16 @@ pub fn ConnectsOsRuntime::new(
   rt
 }
 
+fn ConnectsOsRuntime::check_writable(self : ConnectsOsRuntime) -> Result[Unit, String] {
+  if self.stopped {
+    return Err("connects runtime is stopped")
+  }
+  if self.read_only_handover {
+    return Err("read-only handover active: external platform writes forbidden")
+  }
+  Ok(())
+}
+
 pub fn ConnectsOsRuntime::set_read_only_handover(
   self : ConnectsOsRuntime,
   enabled : Bool,
@@ -1266,11 +1276,9 @@ pub fn ConnectsOsRuntime::comma_send_index_page(
   method : String,
   page : station_connects::CommaIndexPage,
 ) -> Result[String, String] {
-  if self.stopped {
-    return Err("connects runtime is stopped")
-  }
-  if self.read_only_handover {
-    return Err("read-only handover active: external platform writes forbidden")
+  match self.check_writable() {
+    Ok(_) => ()
+    Err(e) => return Err(e)
   }
   match self.connectors.get(connect_id) {
     Some(ConnectorEntry::Comma(c)) => match c.send_index_page(self.bridge.transport(async_ws_writes=true), method, page) {
@@ -1622,6 +1630,28 @@ fn ConnectsOsRuntime::close_group_stream_handle(self : ConnectsOsRuntime, stream
   )
 }
 
+fn ConnectsOsRuntime::finish_ws_connect(
+  self : ConnectsOsRuntime,
+  connect_id : String,
+  res : Result[Int64, String],
+  on_connected : () -> Unit = fn() -> Unit { () },
+) -> Result[Unit, String] {
+  match res {
+    Ok(h) => {
+      self.running_connects.set(connect_id, true)
+      self.ws_to_connect.set(h, connect_id)
+      self.statuses.set(connect_id, station_connects::ConnectStatus::Connected)
+      on_connected()
+      let _ = self.arm_ws_next(h)
+      Ok(())
+    }
+    Err(e) => {
+      self.statuses.set(connect_id, station_connects::ConnectStatus::Reconnecting(e))
+      Err(e)
+    }
+  }
+}
+
 pub fn ConnectsOsRuntime::start_connect(
   self : ConnectsOsRuntime,
   connect_id : String,
@@ -1639,53 +1669,22 @@ pub fn ConnectsOsRuntime::start_connect(
     ConnectorEntry::Slack(s) => {
       // Populate runtime `team_id` / `bot_user_id` / `bot_id` via `auth.test` (best-effort).
       let _ = s.identify(tr)
-      match s.connect(tr) {
-        Ok(h) => {
-          self.running_connects.set(connect_id, true)
-          self.ws_to_connect.set(h, connect_id)
-          self.statuses.set(connect_id, station_connects::ConnectStatus::Connected)
-          let _ = self.arm_ws_next(h)
-          Ok(())
-        }
-        Err(e) => {
-          self.statuses.set(connect_id, station_connects::ConnectStatus::Reconnecting(e))
-          Err(e)
-        }
-      }
+      self.finish_ws_connect(connect_id, s.connect(tr))
     }
     ConnectorEntry::Feishu(f) => {
       self.load_feishu_threads_state(connect_id, f)
-      match f.connect(tr) {
-        Ok(h) => {
-          self.running_connects.set(connect_id, true)
-          self.ws_to_connect.set(h, connect_id)
-          self.statuses.set(connect_id, station_connects::ConnectStatus::Connected)
+      self.finish_ws_connect(
+        connect_id,
+        f.connect(tr),
+        on_connected=fn() -> Unit {
           // Schedule non-blocking bounded reconnect catch-up (#6911) on next `tick`.
           if f.threads.conversations(connect_id).length() > 0 {
             self.pending_feishu_catchup.set(connect_id, true)
           }
-          let _ = self.arm_ws_next(h)
-          Ok(())
-        }
-        Err(e) => {
-          self.statuses.set(connect_id, station_connects::ConnectStatus::Reconnecting(e))
-          Err(e)
-        }
-      }
+        },
+      )
     }
-    ConnectorEntry::Comma(c) => match c.connect(tr) {
-      Ok(h) => {
-        self.running_connects.set(connect_id, true)
-        self.ws_to_connect.set(h, connect_id)
-        self.statuses.set(connect_id, station_connects::ConnectStatus::Connected)
-        let _ = self.arm_ws_next(h)
-        Ok(())
-      }
-      Err(e) => {
-        self.statuses.set(connect_id, station_connects::ConnectStatus::Reconnecting(e))
-        Err(e)
-      }
-    }
+    ConnectorEntry::Comma(c) => self.finish_ws_connect(connect_id, c.connect(tr))
     ConnectorEntry::Group(g) => {
       if station_jobs::is_hex64(g.anchor_url) {
         // Canonical Node `config.json` 64-hex iroh endpoint ID (`im/2` mesh transport):
@@ -2696,11 +2695,9 @@ pub fn ConnectsOsRuntime::send_message(
   card : Option[base_codec::Json] = None,
   await_comma_post : Bool = false,
 ) -> Result[String, String] {
-  if self.stopped {
-    return Err("connects runtime is stopped")
-  }
-  if self.read_only_handover {
-    return Err("read-only handover active: external platform writes forbidden")
+  match self.check_writable() {
+    Ok(_) => ()
+    Err(e) => return Err(e)
   }
   let entry = match self.connectors.get(connect_id) {
     Some(e) => e
@@ -2847,11 +2844,9 @@ pub fn ConnectsOsRuntime::edit_message(
   ts : String,
   markdown : String,
 ) -> Result[Bool, String] {
-  if self.stopped {
-    return Err("connects runtime is stopped")
-  }
-  if self.read_only_handover {
-    return Err("read-only handover active: external platform writes forbidden")
+  match self.check_writable() {
+    Ok(_) => ()
+    Err(e) => return Err(e)
   }
   let entry = match self.connectors.get(connect_id) {
     Some(e) => e
@@ -2873,11 +2868,9 @@ pub fn ConnectsOsRuntime::close_card(
   text : String,
   end_words : String,
 ) -> Result[Unit, String] {
-  if self.stopped {
-    return Err("connects runtime is stopped")
-  }
-  if self.read_only_handover {
-    return Err("read-only handover active: external platform writes forbidden")
+  match self.check_writable() {
+    Ok(_) => ()
+    Err(e) => return Err(e)
   }
   let entry = match self.connectors.get(connect_id) {
     Some(e) => e
@@ -2900,11 +2893,9 @@ pub fn ConnectsOsRuntime::update_working(
   page_url : Option[String],
   now_ms : Int64,
 ) -> Result[Unit, String] {
-  if self.stopped {
-    return Err("connects runtime is stopped")
-  }
-  if self.read_only_handover {
-    return Err("read-only handover active: external platform writes forbidden")
+  match self.check_writable() {
+    Ok(_) => ()
+    Err(e) => return Err(e)
   }
   let entry = match self.connectors.get(connect_id) {
     Some(e) => e
@@ -2934,11 +2925,9 @@ pub fn ConnectsOsRuntime::update_stands_at(
   words : Option[String],
   lang : String = "en",
 ) -> Result[Unit, String] {
-  if self.stopped {
-    return Err("connects runtime is stopped")
-  }
-  if self.read_only_handover {
-    return Err("read-only handover active: external platform writes forbidden")
+  match self.check_writable() {
+    Ok(_) => ()
+    Err(e) => return Err(e)
   }
   let entry = match self.connectors.get(connect_id) {
     Some(e) => e

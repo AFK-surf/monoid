@@ -135,3 +135,13 @@ fn hooks_notify_overview(hooks : WholeApiRuntimeHooks, reason : String) -> Unit 
     None => ()
   }
 }
+
+pub fn api_lang_to_ops(lang : station_api::Lang) -> station_ops::Lang {
+  match lang {
+    station_api::Lang::Zh => station_ops::Lang::Zh
+    station_api::Lang::ZhTw => station_ops::Lang::ZhTw
+    station_api::Lang::En => station_ops::Lang::En
+    station_api::Lang::Ja => station_ops::Lang::Ja
+    station_api::Lang::Ko => station_ops::Lang::Ko
+  }
+}
