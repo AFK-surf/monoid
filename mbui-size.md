@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [cfda81427](https://github.com/AFK-surf/monoid/commit/cfda8142753072ca8ab59b76d1f78e8468c26866) refactor(pion/station): migrate --smoke-sql-db sel | 3.03 | 4.15 | 17.66 | 40.13 | 62.78 | 35.25 | 72.01 | 121.67 | 137.08 |
 | [7c09bcf7d](https://github.com/AFK-surf/monoid/commit/7c09bcf7dc73298aa1a14f1fc14f3bfa3cdd1421) fix(core): keep a station's newer word of a person | 3.03 | 4.15 | 17.66 | 40.12 | 62.76 | 35.24 | 71.99 | 122.01 | 133.06 |
 | [ad2d0833b](https://github.com/AFK-surf/monoid/commit/ad2d0833ba17df4486868bf7f60f0c8a2cfa1d02) fix(station): disable repack reachability bitmaps  | 3.03 | 4.15 | 17.66 | 40.12 | 62.76 | 35.24 | 71.99 | 122.01 | 133.06 |
 | [e17233247](https://github.com/AFK-surf/monoid/commit/e172332473da10a5f609627b8ce7cdebd5b479bf) fix(core): stop calling an up host offline for bor | 3.03 | 4.15 | 17.66 | 40.12 | 62.76 | 35.24 | 71.99 | 121.9 | 113.52 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [384fbed2d](https://github.com/AFK-surf/monoid/commit/384fbed2dca3cbdea4ee3f6eb91198b20940ff32) docs(releases): renumber tonight's stable notes to | 3.02 | 4.14 | 17.62 | 40.07 | 62.67 | 35.2 | 71.92 | 121.31 | 138.7 |
 | [6c6672cfa](https://github.com/AFK-surf/monoid/commit/6c6672cfa23c5a592d2433ada5c972768dfba9c6) ci(mbui): keep ui_view/ui_motion/ui_headless at -O | 3.02 | 4.14 | 17.62 | 40.07 | 62.67 | 35.2 | 71.92 | 121.31 | 138.7 |
 | [83703252f](https://github.com/AFK-surf/monoid/commit/83703252ff109e6f7f3470359333d6551e8d197c) feat(station,pion,core): add per-member Git commit | 3.02 | 4.14 | 17.62 | 40.06 | 62.67 | 35.19 | 71.92 | 121.49 | 141.21 |
-| [daaeef5e8](https://github.com/AFK-surf/monoid/commit/daaeef5e8952d6f9d3df6050d83ba5deb600b261) ci: eliminate 5m timeouts in branch natives-mac-st | 3.02 | 4.14 | 17.62 | 40.06 | 62.67 | 35.19 | 71.92 | 121.23 | 136.34 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [cfda81427](https://github.com/AFK-surf/monoid/commit/cfda8142753072ca8ab59b76d1f78e8468c26866) refactor(pion/station): migrate --smoke-sql-db sel | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.29 | 6.44 | 59.05 |
 | [7c09bcf7d](https://github.com/AFK-surf/monoid/commit/7c09bcf7dc73298aa1a14f1fc14f3bfa3cdd1421) fix(core): keep a station's newer word of a person | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.29 | 6.44 | 59.11 |
 | [ad2d0833b](https://github.com/AFK-surf/monoid/commit/ad2d0833ba17df4486868bf7f60f0c8a2cfa1d02) fix(station): disable repack reachability bitmaps  | 0.61 | 0.8 | 3.1 | 4.13 | 7.68 | 2.28 | 6.44 | 59.03 |
 | [e17233247](https://github.com/AFK-surf/monoid/commit/e172332473da10a5f609627b8ce7cdebd5b479bf) fix(core): stop calling an up host offline for bor | 0.61 | 0.8 | 3.1 | 4.13 | 7.68 | 2.28 | 6.44 | 59.21 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [384fbed2d](https://github.com/AFK-surf/monoid/commit/384fbed2dca3cbdea4ee3f6eb91198b20940ff32) docs(releases): renumber tonight's stable notes to | 0.61 | 0.79 | 3.09 | 4.13 | 7.66 | 2.28 | 6.42 | 58.95 |
 | [6c6672cfa](https://github.com/AFK-surf/monoid/commit/6c6672cfa23c5a592d2433ada5c972768dfba9c6) ci(mbui): keep ui_view/ui_motion/ui_headless at -O | 0.61 | 0.79 | 3.09 | 4.13 | 7.66 | 2.28 | 6.42 | 58.87 |
 | [83703252f](https://github.com/AFK-surf/monoid/commit/83703252ff109e6f7f3470359333d6551e8d197c) feat(station,pion,core): add per-member Git commit | 0.61 | 0.79 | 3.09 | 4.13 | 7.66 | 2.28 | 6.42 | 58.97 |
-| [daaeef5e8](https://github.com/AFK-surf/monoid/commit/daaeef5e8952d6f9d3df6050d83ba5deb600b261) ci: eliminate 5m timeouts in branch natives-mac-st | 0.61 | 0.79 | 3.09 | 4.13 | 7.66 | 2.28 | 6.42 | 59.21 |
