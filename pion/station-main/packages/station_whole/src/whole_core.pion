@@ -924,7 +924,6 @@ pub fn WholeCore::shutdown_pre_handover(self : WholeCore) -> Unit {
   self.agents.on_resolve_slack_connect = None
   self.agents.on_slack_api = None
   self.agents.on_feishu_api = None
-  self.agents.comma_memory_managed_fn = None
   self.agents.profiles_json_fn = None
   self.agents.chat_link_fn = None
   self.agents.session_history_fn = None
@@ -1896,7 +1895,6 @@ pub fn WholeCore::shutdown(self : WholeCore) -> Unit {
   self.agents.on_resolve_slack_connect = None
   self.agents.on_slack_api = None
   self.agents.on_feishu_api = None
-  self.agents.comma_memory_managed_fn = None
   self.agents.profiles_json_fn = None
   self.agents.chat_link_fn = None
   self.agents.session_history_fn = None

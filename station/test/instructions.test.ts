@@ -490,3 +490,19 @@ test("linkSkills and openOptions give the session its person's memory and its ex
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("sessionInstructions Comma memory overlay matches Pion station_drivers byte-for-byte", async () => {
+  const { createHash } = await import("node:crypto");
+  const hostMem = "HOST_RULE\n\n<station-memory station=\"gt1\" path=\"/mem/skills/machines/gt1.md\">\nSTATION_FACT\n</station-memory>";
+  const cases: readonly [string, ts.CommaMemory | null, number, string][] = [
+    ["comma-nonempty", { mode: "comma", content: "Comma Router fact" }, 7882, "194c4d310a12a566adc379291e632b5332bf8413620773ba3a88bb44f61cd1b4"],
+    ["comma-empty", { mode: "comma", content: "" }, 7832, "5c28bada47cddfc95fee34da3573e5633108919084077c3339a303042b9331eb"],
+    ["normal", null, 9837, "00e08f5199428d598aefd900618b410266aa949e3da2edbabdb17c58746120cf"],
+  ];
+  for (const [label, cm, expectedBytes, expectedSha] of cases) {
+    const out = ts.sessionInstructions("/ws/3", null, "/repos", "/mem/MEMORY.md", hostMem, "Site note.", "gt1", true, true, "alice@example.com", cm);
+    const buf = Buffer.from(out, "utf8");
+    assert.equal(buf.length, expectedBytes, `${label}: byte length`);
+    assert.equal(createHash("sha256").update(buf).digest("hex"), expectedSha, `${label}: sha256`);
+  }
+});
