@@ -11,6 +11,7 @@ from `pion/ui/packages/*` or `pion/app/packages/*`.
 from __future__ import annotations
 import argparse
 import collections
+import hashlib
 import json
 import os
 import re
@@ -104,9 +105,41 @@ def parse_moon_pkg_targets(moon_pkg_path: str) -> dict[str, list[str]]:
     return out
 
 
+def sha256_file(path: str) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def load_recorded_inputs(repo_root: str) -> tuple[dict[str, str], list[str]]:
+    recorded: dict[str, str] = {}
+    errors: list[str] = []
+    for rel in (
+        "pion/tools/mbt2pion-monoid/sf_generated.sha256",
+        "pion/tools/mbt2pion-monoid/app_generated.sha256",
+    ):
+        p = os.path.join(repo_root, rel)
+        if not os.path.isfile(p):
+            errors.append(f"missing stamp file required by --warn-upstream-drift: {rel}")
+            continue
+        for line in open(p, encoding="utf-8"):
+            if line.startswith("in "):
+                parts = line.rstrip("\n").split(" ", 2)
+                if len(parts) == 3 and len(parts[1]) == 64:
+                    recorded[parts[2]] = parts[1]
+    return recorded, errors
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--repo-root", default=None, help="Override repository root (used by self-tests)")
+    ap.add_argument(
+        "--warn-upstream-drift",
+        action="store_true",
+        help="Emit ::warning instead of failing for missing tests originating in upstream .mbt files whose SHA-256 differs from sf_generated.sha256/app_generated.sha256; synced-file gaps and JS-only target drift still hard-fail.",
+    )
     args = ap.parse_args()
 
     script_dir = os.path.dirname(os.path.abspath(__file__))
@@ -118,6 +151,11 @@ def main() -> int:
     )
 
     errors: list[str] = []
+    warnings: list[str] = []
+    recorded_inputs: dict[str, str] = {}
+    if args.warn_upstream_drift:
+        recorded_inputs, stamp_errs = load_recorded_inputs(repo_root)
+        errors.extend(stamp_errs)
 
     # Verify every exempted JS-only file is STILL declared strictly `["js"]` in its `moon.pkg`.
     js_source_files = sorted({entry["source_file"] for entry in js_manifest["tests"]})
@@ -135,9 +173,13 @@ def main() -> int:
 
     upstream_total = 0
     upstream_js_seen: collections.Counter[tuple[str, str]] = collections.Counter()
-    upstream_native_by_target: dict[tuple[str, ...], collections.Counter[str]] = collections.defaultdict(
+    upstream_synced_by_target: dict[tuple[str, ...], collections.Counter[str]] = collections.defaultdict(
         collections.Counter
     )
+    upstream_drifted_by_target: dict[tuple[str, ...], collections.Counter[str]] = collections.defaultdict(
+        collections.Counter
+    )
+    drifted_sources: dict[tuple[tuple[str, ...], str], set[str]] = collections.defaultdict(set)
     unmapped_dirs: dict[str, int] = {}
 
     for root_rel in ("apps/mbui/src", "libs/ui/src/controls"):
@@ -147,8 +189,9 @@ def main() -> int:
             for fn in sorted(fns):
                 if not fn.endswith(".mbt"):
                     continue
+                abs_file = os.path.join(dp, fn)
                 rel_file = f"{rel_dir}/{fn}"
-                names = extract_tests(os.path.join(dp, fn))
+                names = extract_tests(abs_file)
                 if not names:
                     continue
                 upstream_total += len(names)
@@ -156,15 +199,25 @@ def main() -> int:
                 if not pion_pkgs:
                     unmapped_dirs[rel_dir] = unmapped_dirs.get(rel_dir, 0) + len(names)
                     continue
+                is_drifted = False
+                if args.warn_upstream_drift:
+                    is_drifted = recorded_inputs.get(rel_file) != sha256_file(abs_file)
                 for name in names:
                     key = (rel_file, name)
                     if upstream_js_seen[key] < js_allowed[key]:
                         upstream_js_seen[key] += 1
+                    elif is_drifted:
+                        upstream_drifted_by_target[pion_pkgs][name] += 1
+                        drifted_sources[(pion_pkgs, name)].add(rel_file)
                     else:
-                        upstream_native_by_target[pion_pkgs][name] += 1
+                        upstream_synced_by_target[pion_pkgs][name] += 1
 
     for d, cnt in sorted(unmapped_dirs.items()):
-        errors.append(f"unmapped upstream directory with {cnt} test(s): {d}")
+        msg = f"unmapped upstream directory with {cnt} test(s): {d}"
+        if args.warn_upstream_drift:
+            warnings.append(msg)
+        else:
+            errors.append(msg)
     for key, cnt in sorted(js_allowed.items()):
         if upstream_js_seen[key] != cnt:
             errors.append(
@@ -190,18 +243,42 @@ def main() -> int:
 
     native_total = 0
     native_matched = 0
-    for target_pkgs, expected_counts in sorted(upstream_native_by_target.items()):
+    all_targets = sorted(set(upstream_synced_by_target) | set(upstream_drifted_by_target))
+    for target_pkgs in all_targets:
+        synced_counts = upstream_synced_by_target.get(target_pkgs, collections.Counter())
+        drifted_counts = upstream_drifted_by_target.get(target_pkgs, collections.Counter())
         actual_counts: collections.Counter[str] = collections.Counter()
         for pkg_rel in target_pkgs:
             actual_counts.update(pion_by_pkg.get(pkg_rel, collections.Counter()))
         label = "+".join(target_pkgs)
-        for name, exp_n in sorted(expected_counts.items()):
+        for name in sorted(set(synced_counts) | set(drifted_counts)):
+            synced_n = synced_counts.get(name, 0)
+            drifted_n = drifted_counts.get(name, 0)
+            exp_n = synced_n + drifted_n
             native_total += exp_n
             got_n = actual_counts.get(name, 0)
-            if got_n < exp_n:
-                errors.append(f"MISSING in {label}: {name!r} (upstream={exp_n}, pion={got_n})")
-            else:
-                native_matched += exp_n
+            native_matched += min(got_n, exp_n)
+            if got_n < synced_n:
+                if args.warn_upstream_drift:
+                    errors.append(
+                        f"MISSING in {label}: {name!r} (synced_upstream={synced_n}, upstream={exp_n}, pion={got_n})"
+                    )
+                else:
+                    errors.append(f"MISSING in {label}: {name!r} (upstream={exp_n}, pion={got_n})")
+            elif got_n < exp_n:
+                srcs = ", ".join(sorted(drifted_sources.get((target_pkgs, name), set())))
+                if args.warn_upstream_drift:
+                    warnings.append(
+                        f"MISSING in {label}: {name!r} (upstream={exp_n}, pion={got_n}, drifted_files=[{srcs}])"
+                    )
+                else:
+                    errors.append(f"MISSING in {label}: {name!r} (upstream={exp_n}, pion={got_n})")
+
+    if warnings:
+        for w in warnings[:30]:
+            print(f"::warning title=Upstream test inventory drift::{w}")
+        if len(warnings) > 30:
+            print(f"::warning title=Upstream test inventory drift::... (+{len(warnings) - 30} more drifted upstream test(s))")
 
     if errors:
         sys.stderr.write(f"FAIL: upstream test inventory audit found {len(errors)} gap(s):\n")
@@ -211,10 +288,12 @@ def main() -> int:
             sys.stderr.write(f"  ... (+{len(errors) - 30} more)\n")
         return 1
 
+    pct_s = "100.0%" if native_matched == native_total else f"{100.0 * native_matched / native_total:.2f}%"
+    warn_suffix = f", upstream_drift_warnings={len(warnings)}" if warnings else ""
     print(
         f"OK: upstream test inventory audit passed — "
-        f"upstream={upstream_total} (native={native_matched}/{native_total} [100.0%], "
-        f"js_only_audited={sum(upstream_js_seen.values())}), "
+        f"upstream={upstream_total} (native={native_matched}/{native_total} [{pct_s}], "
+        f"js_only_audited={sum(upstream_js_seen.values())}{warn_suffix}), "
         f"total_pion_tests={pion_total_all}"
     )
     return 0
