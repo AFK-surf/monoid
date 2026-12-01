@@ -154,6 +154,7 @@ jobs:
             cc -std=c11 -Wall -Wextra -Werror -fsyntax-only pion/app/packages/sfreplay/native/pion_sfreplay_trace.c
             cc -std=c11 -Wall -Wextra -Werror -fsyntax-only pion/app/packages/sfscreens/native/pion_sfscreens_text.c
             cc -std=c11 -Wall -Wextra -Werror -fsyntax-only pion/app/packages/stillfail/native/pion_stillfail_stub.c
+            cc -std=c11 -Wall -Wextra -Werror -fsyntax-only -Iapps/mbui/src/host -Ipion/app/packages/core/native pion/app/packages/stillfail_host/native/stillfail_host_glue.c
             cc -std=c11 -Wall -Wextra -Werror -fsyntax-only pion/app/packages/sf_smoke/native/pion_core_bridge_loopback.c
             python3 pion/tools/mbt2pion-monoid/check_upstream_test_inventory.py --warn-upstream-drift
           ) &
@@ -268,7 +269,7 @@ jobs:
           restore-keys: |
             pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-
 
-      - name: Pion workspace check (all 28 pkgs), pion/ui + core app tests & wasm32 builds
+      - name: Pion workspace check (all 30 pkgs), pion/ui + core app tests & wasm32 builds
         run: |
           set -euo pipefail
           export MBUI_APP_MOD="$PWD/apps/mbui"
@@ -278,7 +279,7 @@ jobs:
           cat "$RUNNER_TEMP/check_ui.json"
           cat "$RUNNER_TEMP/check_app.json"
           T1="$(date +%s)"
-          echo "Phase pionc check (28 pkgs): $((T1 - T0))s"
+          echo "Phase pionc check (30 pkgs): $((T1 - T0))s"
           python3 pion/tools/mbt2pion-monoid/test_ci_run_sharded_tests.py
           "$PIONC" build --target wasm32 pion/ui -o "$RUNNER_TEMP/pion_ui.wasm" &
           PID_WASM_UI=$!
@@ -1117,4 +1118,183 @@ jobs:
           echo "Job elapsed: ${ELAPSED}s"
           if [ "$ELAPSED" -gt 60 ]; then
             echo "::warning title=CI duration > 60s::mbt2pion-pilot-gates took ${ELAPSED}s (> 60s budget)"
+          fi
+
+  pion-app-host-build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    env:
+      PION_CACHE_MAX_MB: "1024"
+    steps:
+      - name: Record job start time
+        run: |
+          now="$(date +%s)"
+          echo "JOB_START_EPOCH=$now" >> "$GITHUB_ENV"
+          echo "JOB_END=$((now + 175))" >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@v5
+        with:
+          sparse-checkout: |
+            .github
+            apps/mbui/src/host/core_api.h
+            pion/ui
+            pion/app
+            pion/client-core
+            pion/base
+            pion/rules
+            pion/tools/mbt2pion-monoid
+
+      - name: Read pinned mbt2pion commit from manifest.toml
+        id: pin
+        run: |
+          sha="$(sed -n 's/^mbt2pion_commit *= *"\([0-9a-f]\{40\}\)".*/\1/p' pion/tools/mbt2pion-monoid/manifest.toml | head -n 1)"
+          seed_sha="$(sed -n 's/^mbt2pion_seed_commit *= *"\([0-9a-f]\{40\}\)".*/\1/p' pion/tools/mbt2pion-monoid/manifest.toml | head -n 1)"
+          test "${#sha}" -eq 40
+          echo "pion_sha=$sha" >> "$GITHUB_OUTPUT"
+          if [ "$sha" = "$seed_sha" ]; then
+            echo "use_seed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "use_seed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Restore pinned Pion toolchain
+        id: toolchain-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}
+          key: pion-ui-toolchain-linux-x64-v8-${{ steps.pin.outputs.pion_sha }}
+
+      - name: Install Linux host headers (GTK4/libsoup/epoxy) & configure toolchain
+        env:
+          PION_TOKEN: ${{ secrets.PION_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -n "${PION_TOKEN:-}" ]; then
+            auth_b64="$(printf 'x-access-token:%s' "$PION_TOKEN" | base64 | tr -d '\n\r')"
+            git config --global http.https://github.com/.extraheader "AUTHORIZATION: basic $auth_b64"
+          fi
+          (
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq --no-install-recommends libgtk-4-dev libsoup-3.0-dev libepoxy-dev
+          ) &
+          PID_APT=$!
+          PID_BUILD=""
+          PREFIX="$HOME/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}"
+          if [ "${{ steps.toolchain-cache.outputs.cache-hit }}" != "true" ] && [ ! -x "$PREFIX/bin/pionc" ]; then
+            (
+              set -eu
+              PION_SRC="$RUNNER_TEMP/pion-src"
+              mkdir -p "$PION_SRC"
+              git -C "$PION_SRC" init -q
+              git -C "$PION_SRC" remote add origin https://github.com/AFK-surf/pion.git
+              git -C "$PION_SRC" fetch --depth 1 origin "${{ steps.pin.outputs.pion_sha }}"
+              git -C "$PION_SRC" checkout -q FETCH_HEAD
+              SEED_FLAG=""
+              if [ "${{ steps.pin.outputs.use_seed }}" = "true" ]; then
+                SEED_FLAG="--use-seed"
+              fi
+              sh pion/tools/mbt2pion-monoid/ci_build_pion_toolchain.sh "$PION_SRC" "$PREFIX" $SEED_FLAG
+              rm -rf "$PION_SRC"
+            ) &
+            PID_BUILD=$!
+          fi
+          RC_APT=0; RC_BUILD=0
+          wait "$PID_APT" || RC_APT=$?
+          if [ -n "$PID_BUILD" ]; then
+            wait "$PID_BUILD" || RC_BUILD=$?
+          fi
+          test "$RC_APT" -eq 0
+          test "$RC_BUILD" -eq 0
+          echo "$PREFIX/bin" >> "$GITHUB_PATH"
+          echo "PIONC=$PREFIX/bin/pionc" >> "$GITHUB_ENV"
+          "$PREFIX/bin/pionc" --version
+
+      - name: Restore Pion git checkouts
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/pion/git
+          key: pion-ui-git-v6-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+          restore-keys: |
+            pion-ui-git-v6-
+
+      - name: Restore Pion CAS
+        id: cas-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/pion/cas
+          key: pion-ui-cas-host-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+          restore-keys: |
+            pion-ui-cas-host-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
+            pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+            pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-
+
+      - name: Build Linux sffilm executable & stillfail_host staticlib (Pion + C host codegen gate)
+        run: |
+          set -euo pipefail
+          "$PIONC" fetch pion/app >/dev/null
+          T0="$(date +%s)"
+          "$PIONC" build --release pion/app/packages/sffilm -o "$RUNNER_TEMP/sffilm_linux"
+          "$PIONC" build --release --emit-staticlib "$RUNNER_TEMP/libstillfail_host_linux.a" pion/app/packages/stillfail_host
+          T1="$(date +%s)"
+          echo "Phase sffilm + stillfail_host Linux build: $((T1 - T0))s"
+          ls -lh "$RUNNER_TEMP/sffilm_linux" "$RUNNER_TEMP/libstillfail_host_linux.a"
+          # Verify key zero-Hermes host + core_runtime symbols are compiled into libstillfail_host_linux.a
+          nm -g --defined-only "$RUNNER_TEMP/libstillfail_host_linux.a" > "$RUNNER_TEMP/host_syms.txt"
+          for sym in pion_stillfail_host_attach pion_core_runtime_start mb_core_start mb_post; do
+            if ! grep -q " $sym\$" "$RUNNER_TEMP/host_syms.txt"; then
+              echo "::error::Missing expected symbol $sym in libstillfail_host_linux.a" >&2
+              exit 1
+            fi
+          done
+          # Link and execute `stillfail_host` `readonly_test` on Linux against a minimal CI-only
+          # `sf_shell_*` link stub so BOTH full Linux link integrity AND `MBUI_READONLY=1` early-env
+          # initialization are guarded on every push.
+          cat > "$RUNNER_TEMP/sf_shell_ci_stub.c" << 'STUB'
+          #include <stddef.h>
+          #include <stdint.h>
+          void *sf_shell_start(const char *d, void (*c)(void *, uint64_t, const uint8_t *, size_t, const uint8_t *, size_t), void *x) { (void)d;(void)c;(void)x; return NULL; }
+          void sf_shell_stop(void *s) { (void)s; }
+          void sf_shell_set_say(const void *s, void (*f)(void *, const uint8_t *, size_t, const uint8_t *, size_t), void *x) { (void)s;(void)f;(void)x; }
+          void sf_shell_set_media(const void *s, uint8_t (*f)(void *, uint64_t, uint8_t, uint8_t, uint64_t, uint64_t, const uint8_t *, size_t), void *x) { (void)s;(void)f;(void)x; }
+          void sf_shell_call(const void *s, uint64_t i, const uint8_t *o, size_t ol, const uint8_t *j, size_t jl, const uint8_t *b, size_t bl) { (void)s;(void)i;(void)o;(void)ol;(void)j;(void)jl;(void)b;(void)bl; }
+          uint8_t *sf_shell_call_sync(const void *s, const uint8_t *o, size_t ol, const uint8_t *j, size_t jl, size_t *out) { (void)s;(void)o;(void)ol;(void)j;(void)jl; if (out) *out = 0; return NULL; }
+          uint8_t sf_shell_screen_ack(const void *s, uint64_t c, double t) { (void)s;(void)c;(void)t; return 0; }
+          uint8_t sf_shell_screen_input(const void *s, uint64_t c, const uint8_t *j, size_t l) { (void)s;(void)c;(void)j;(void)l; return 0; }
+          void sf_free(uint8_t *p, size_t l) { (void)p;(void)l; }
+          STUB
+          cc -O2 -c "$RUNNER_TEMP/sf_shell_ci_stub.c" -o "$RUNNER_TEMP/sf_shell_ci_stub.o"
+          ar rcs "$RUNNER_TEMP/libstillfail_shell.a" "$RUNNER_TEMP/sf_shell_ci_stub.o"
+          LIBRARY_PATH="$RUNNER_TEMP" MBUI_READONLY=1 "$PIONC" test --release --json -l stillfail_shell pion/app/packages/stillfail_host
+          LIBRARY_PATH="$RUNNER_TEMP" MBUI_READONLY=0 "$PIONC" test --release --json -l stillfail_shell pion/app/packages/stillfail_host
+          echo "OK: verified sffilm_linux link, libstillfail_host_linux.a symbols, and Linux stillfail_host MBUI_READONLY=1/0 tests"
+
+      - name: Check host-build cache save budget (main / workflow_dispatch)
+        id: save-budget
+        if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
+        run: |
+          left=$(( JOB_END - $(date +%s) ))
+          if [ "$left" -ge 25 ]; then
+            rm -rf ~/.cache/pion/cas/testbin ~/.cache/pion/cas/bin ~/.cache/pion/cas/ssa \
+              ~/.cache/pion/cas/pins ~/.cache/pion/cas/ssa_tmp ~/.cache/pion/cas/ws_stage 2>/dev/null || true
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Save host-build CAS (main / workflow_dispatch)
+        if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.cas-cache.outputs.cache-hit != 'true' && steps.save-budget.outputs.ok == 'true'
+        uses: actions/cache/save@v4
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          path: ~/.cache/pion/cas
+          key: pion-ui-cas-host-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+
+      - name: Warn if job exceeded 60s budget
+        if: always()
+        run: |
+          ELAPSED=$(( $(date +%s) - ${JOB_START_EPOCH:-$(date +%s)} ))
+          echo "Job elapsed: ${ELAPSED}s"
+          if [ "$ELAPSED" -gt 60 ]; then
+            echo "::warning title=CI duration > 60s::pion-app-host-build took ${ELAPSED}s (> 60s budget)"
           fi
