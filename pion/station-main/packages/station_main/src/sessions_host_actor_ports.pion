@@ -89,20 +89,8 @@ fn build_actor_dispatch_ports(
       }
       if op == "hasPending" {
         let key = sh_arg_str(args, 0, actor_key)
-        match sdb.session_thread_ids(key) {
-          Ok(tids) => {
-            let mut has_p = false
-            for i in 0..<tids.length() {
-              match sdb.has_pending_card(tids[i]) {
-                Ok(true) => {
-                  has_p = true
-                  break
-                }
-                _ => ()
-              }
-            }
-            reply(Ok(base_codec::json_bool(has_p)))
-          }
+        match sdb.has_pending(key) {
+          Ok(pending) => reply(Ok(base_codec::json_bool(pending)))
           Err(e) => reply(Err(station_sessions_host::RpcError::simple(e.message)))
         }
         return
@@ -126,15 +114,28 @@ fn build_actor_dispatch_ports(
     },
     deps_call: fn(
       op : String,
-      _args : Array[base_codec::Json],
+      args : Array[base_codec::Json],
       reply : (Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit,
     ) -> Bool {
+      if op == "settled" {
+        let words = if args.length() > 2 { match args[2] { base_codec::Json::Str(w) => Some(w), _ => None } } else { None }
+        let res = station_whole::tell_opening_chat(st.core, actor_key, sh_arg_str(args, 1), words, fn(peer, ws, req) {
+          ctx.ask_peer_rpc(peer, ws, req, fn(result) {
+            match result { Err(e) => ctx.log("[sessions-host] could not tell opener: " + e), Ok(_) => () }
+          })
+        })
+        match res {
+          Ok(_) => reply(Ok(base_codec::json_null()))
+          Err(e) => reply(Err(station_sessions_host::RpcError::simple(e)))
+        }
+        return true
+      }
       if op == "nextTs" {
         reply(Ok(base_codec::json_str(host_shim::wall_ms().to_string())))
         return true
       }
       if op == "maxNudges" {
-        reply(Ok(base_codec::json_int(2)))
+        reply(Ok(base_codec::json_int(station_common::json_int_field(ctx.config_file.raw(), "maxNudges").unwrap_or(2))))
         return true
       }
       if op == "canAuthRetry" {
@@ -164,11 +165,15 @@ fn build_actor_dispatch_ports(
         return
       }
       if op == "node.toolsHeard" {
-        reply(Ok(base_codec::json_bool(st.mcp_srv.port() > 0)))
+        reply(Ok(base_codec::json_int(st.core.agents.mcp.heard(actor_key))))
         return
       }
       if op == "node.toolsUnheard" {
-        reply(Ok(base_codec::json_bool(st.mcp_srv.port() <= 0)))
+        let reason = match bridge.actors_by_key.get(actor_key) {
+          Some(actor) => actor.tools_unheard(sh_arg_int(args, 0), st.core.agents.mcp.heard(actor_key), sh_arg_bool(args, 1, false))
+          None => base_codec::json_null()
+        }
+        reply(Ok(reason))
         return
       }
       if op == "node.canUpdateCodex" {
@@ -176,7 +181,18 @@ fn build_actor_dispatch_ports(
         return
       }
       if op == "node.open" {
-        handle_actor_node_open(ctx, st, bridge, actor_key, args, reply)
+        let actor = bridge.actors_by_key.get(actor_key)
+        let heard = st.core.agents.mcp.heard(actor_key)
+        handle_actor_node_open(ctx, st, bridge, actor_key, args, fn(result : Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit {
+          match (actor, result) {
+            (Some(a), Ok(opened)) => match station_common::json_int_field(opened, "handle") {
+              Some(h) if a.agents.contains(h) => a.tools_heard.set(h, (if a.runtime == "codex" { None } else { Some(heard) }, None))
+              _ => ()
+            }
+            _ => ()
+          }
+          reply(result)
+        })
         return
       }
       if op == "node.pendingAndFormat" {
@@ -196,7 +212,16 @@ fn build_actor_dispatch_ports(
           }
         }
         let rows = match sdb.db.all(
-          "SELECT d.thread AS thread, d.n AS n, t.surface AS surface, t.channel AS channel, t.thread_ts AS thread_ts, ts.connect AS connect, e.ts AS ts, e.author_kind AS author_kind, e.author AS author, e.text AS text FROM deliveries d JOIN entries e ON e.thread = d.thread AND e.n = d.n JOIN threads t ON t.id = d.thread LEFT JOIN thread_sessions ts ON ts.thread = d.thread AND ts.session = d.session WHERE d.session = ?1 AND d.delivered_at IS NULL ORDER BY d.thread, d.n LIMIT 128",
+          "WITH pending AS (" +
+          " SELECT d.thread, d.n, e.ts, e.at, e.author_kind, e.author, e.text, 0 AS apart" +
+          " FROM deliveries d JOIN entries e ON e.thread=d.thread AND e.n=d.n AND e.kind='message'" +
+          " WHERE d.session=?1 AND d.delivered_at IS NULL UNION ALL" +
+          " SELECT d.thread, d.n, l.ts, l.at, l.author_kind, l.author, l.text, 1 AS apart" +
+          " FROM letter_deliveries d JOIN letters l ON l.thread=d.thread AND l.n=d.n" +
+          " WHERE d.session=?1 AND d.delivered_at IS NULL)" +
+          " SELECT p.*, t.surface, t.channel, t.thread_ts, ts.connect FROM pending p" +
+          " JOIN threads t ON t.id=p.thread JOIN thread_sessions ts ON ts.thread=t.id AND ts.session=?1" +
+          " ORDER BY p.at, p.thread, p.apart, p.n LIMIT 128",
           [base_codec::json_str(actor_key)],
         ) {
           Ok(r) => r
@@ -264,10 +289,11 @@ fn build_actor_dispatch_ports(
           } else {
             base_codec::json_null()
           }
+          let apart = match r.get("apart") { Some(base_codec::Json::Num(v, _)) => v != 0.0, _ => false }
           let handed_obj = base_codec::json_obj([
             ("thread", base_codec::json_int64(tid)),
             ("n", base_codec::json_int64(n)),
-            ("apart", base_codec::json_bool(false)),
+            ("apart", base_codec::json_bool(apart)),
           ])
           pending.push(
             base_codec::json_obj([
@@ -278,7 +304,7 @@ fn build_actor_dispatch_ports(
               ("ts", base_codec::json_str(mts)),
               ("thread", base_codec::json_int64(tid)),
               ("n", base_codec::json_int64(n)),
-              ("apart", base_codec::json_bool(false)),
+              ("apart", base_codec::json_bool(apart)),
               ("authorKind", base_codec::json_str(ak)),
               ("person", person_j),
               ("handed", handed_obj),

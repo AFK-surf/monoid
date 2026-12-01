@@ -226,6 +226,7 @@ pub fn ActorsHost::create_actor(
     last_call_id: 0,
     closed: false,
     agents: Map::new(),
+    tools_heard: Map::new(),
     on_state_change: None,
   }
   self.targets.set(id, TargetKind::SessionActor(actor))

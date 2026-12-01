@@ -1156,8 +1156,7 @@ fn handle_session_message(
         for i in 0..<deliver_targets.length() {
           let tk = deliver_targets[i]
           let rt = match st.get_session(tk) { Ok(Some(sr)) => sr.runtime, _ => target_row.runtime }
-          let actor = core.agents.hub.ensure_actor(tk, rt)
-          let _ = actor.submit_input(full_text, handed=[(tid, n, false)])
+          core.agents.wake_delivery(tk, rt, full_text, tid, n, false)
         }
       }
       Err(e) => return PeerSessionRpcOutcome::Err("session.message failed: " + e.message)
@@ -1165,61 +1164,7 @@ fn handle_session_message(
   } else {
     // P0-4: Non-opened cross-station `session_send` writes atomically to `letters` + `letter_deliveries`
     // (1:1 with Node `store.insertLetter` — never pollutes `entries`!).
-    let letter_meta = base_codec::json_stringify(
-      base_codec::json_obj([
-        ("way", base_codec::json_str("in")),
-        ("title", base_codec::json_str(from_title)),
-        ("link", match from_link { Some(l) => base_codec::json_str(l), None => base_codec::json_null() }),
-      ]),
-    )
-    let base_sec = now_ms / 1000L
-    let base_usec = (now_ms % 1000L) * 1000L
-    let (letter_n, letter_ts) = match st.tx(fn(t : sql_db::Db) -> Result[(Int64, String), sql_db::SqlError] {
-      let next_n = match t.first(
-        "SELECT COALESCE(MAX(n), 0) + 1 AS next_n FROM letters WHERE thread = ?1",
-        [sql_db::int64_to_json(tid)],
-      ) {
-        Ok(Some(nr)) => sql_row_i64(nr, "next_n")
-        Ok(None) => 1L
-        Err(e) => return Err(e)
-      }
-      // Monotonic 6-digit-padded `<sec>.<usec>` matching Node `store.nextTsAt`
-      let max_ts = match t.first(
-        "SELECT MAX(ts) AS max_ts FROM (SELECT ts FROM letters WHERE thread = ?1 UNION ALL SELECT ts FROM entries WHERE thread = ?1)",
-        [sql_db::int64_to_json(tid)],
-      ) {
-        Ok(Some(r)) => sql_row_str(r, "max_ts")
-        _ => ""
-      }
-      let ts_str = ps_next_monotonic_ts(base_sec, base_usec, max_ts)
-      match t.run(
-        "INSERT INTO letters (thread, n, ts, author_kind, author, text, attachments, at, letter)" +
-        " VALUES (?1, ?2, ?3, 'agent', ?4, ?5, ?6, ?7, ?8)",
-        [
-          sql_db::int64_to_json(tid),
-          sql_db::int64_to_json(next_n),
-          base_codec::json_str(ts_str),
-          base_codec::json_str(author),
-          base_codec::json_str(full_text),
-          match atts_str { Some(a) => base_codec::json_str(a), None => base_codec::json_null() },
-          sql_db::int64_to_json(now_ms),
-          base_codec::json_str(letter_meta),
-        ],
-      ) {
-        Ok(_) => ()
-        Err(e) => return Err(e)
-      }
-      for i in 0..<deliver_targets.length() {
-        match t.run(
-          "INSERT OR IGNORE INTO letter_deliveries (thread, n, session, delivered_at) VALUES (?1, ?2, ?3, NULL)",
-          [sql_db::int64_to_json(tid), sql_db::int64_to_json(next_n), base_codec::json_str(deliver_targets[i])],
-        ) {
-          Ok(_) => ()
-          Err(e) => return Err(e)
-        }
-      }
-      Ok((next_n, ts_str))
-    }) {
+    let (letter_n, letter_ts) = match insert_session_letter(st, tid, author, full_text, atts_str, now_ms, from_title, from_link, deliver_targets) {
       Ok(pair) => pair
       Err(e) => return PeerSessionRpcOutcome::Err("session.message insertLetter failed: " + e.message)
     }
@@ -1241,8 +1186,7 @@ fn handle_session_message(
     for i in 0..<deliver_targets.length() {
       let tk = deliver_targets[i]
       let rt = match st.get_session(tk) { Ok(Some(sr)) => sr.runtime, _ => target_row.runtime }
-      let actor = core.agents.hub.ensure_actor(tk, rt)
-      let _ = actor.submit_input(full_text, handed=[(tid, letter_n, true)])
+      core.agents.wake_delivery(tk, rt, full_text, tid, letter_n, true)
     }
   }
   let title_out = match target_row.title { Some(t) => if t.length() > 0 { t } else { target }, None => target }
@@ -1308,13 +1252,7 @@ fn handle_session_notice(
   let words = jstr_nonempty(req, "words")
   let led = sql_row_opt_i64(rec, "led") == Some(1L)
   let notice_text = cs_format_leader_notice(title, link, state, words, led)
-  match st.get_session(parent) {
-    Ok(Some(prow)) => {
-      let actor = core.agents.hub.ensure_actor(parent, prow.runtime)
-      actor.enqueue_internal_notice(notice_text)
-    }
-    _ => ()
-  }
+  let _ = deliver_job_notice_to_session(core.store, core.agents, parent, notice_text)
   let _ = now_ms
   PeerSessionRpcOutcome::Ok(base_codec::json_obj([("told", base_codec::json_bool(true))]), None)
 }
@@ -1933,7 +1871,10 @@ fn describe_session_row_json(st : station_store::Store, row : station_store::Ses
     )
     _ => (base_codec::json_null(), base_codec::json_null(), base_codec::json_null())
   }
+  let parents = cs_local_ancestors(st, row.key)
   base_codec::json_obj([
+    ("led", base_codec::json_bool(parents.length() > 0)),
+    ("leader", if parents.length() > 0 { base_codec::json_str(parents[0].1) } else { base_codec::json_null() }),
     ("session", base_codec::json_str(row.key)),
     ("runtime", base_codec::json_str(row.runtime)),
     ("model", match row.model { Some(m) => base_codec::json_str(m), None => base_codec::json_null() }),

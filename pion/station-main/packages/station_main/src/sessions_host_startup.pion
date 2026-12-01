@@ -738,6 +738,15 @@ fn WholeSessionsHostBridge::begin_takeover_after_remote_start(
               ("effort", match row.effort { Some(e) => base_codec::json_str(e); None => base_codec::json_null() }),
             ]
             let row_j = base_codec::json_obj(row_fields)
+            match station_common::json_int_field(agent_arg, "handle") {
+              Some(h) => {
+                let heard = st.core.agents.mcp.heard(skey)
+                let at_open = srt != "codex" && station_common::json_bool_field(snap, "toolsUnheard").unwrap_or(false)
+                let at_nudge = station_common::json_bool_field(snap, "nudgeUnheard").unwrap_or(false)
+                actor.tools_heard.set(h, (if at_open { Some(heard) } else { None }, if at_nudge { Some(heard) } else { None }))
+              }
+              None => ()
+            }
             // The shared two-phase barrier (same as cold recovery): the worker's `attached` for the runner taken up
             // (a shared Codex host's one connection for all its threads) AND the actor's adopt, before this session
             // counts toward `Ready`; a failed socket or adopt degrades it alone first.

@@ -792,6 +792,10 @@ pub fn WholeCore::init_pre_handover(
   api.hooks.on_overview_dirty = Some(fn(reason : String) -> Unit {
     api.events.overview_changed(reason)
   })
+  agents.on_letter = Some(fn(ws, key, tid, view, at) {
+    let target = station_api::EventTarget::with(workspace=Some(ws), sees_ws=Some(Some(ws)), sees_session=Some(key), sees_thread=Some(tid.to_int()))
+    let _ = api.events.emit("letters", view, target, at, None)
+  })
   agents.on_thread_entry = Some(fn(ws : String, tid : Int64, entry_j : base_codec::Json, ts_ms : Int64) -> Unit {
     emit_thread_message_sse(api.events, ws, tid, entry_j, ts_ms)
   })

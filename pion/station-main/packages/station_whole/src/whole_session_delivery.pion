@@ -1,0 +1,125 @@
+fn insert_session_letter(
+  st : station_store::Store, tid : Int64, author : String, full_text : String,
+  atts_str : Option[String], now_ms : Int64, from_title : String, from_link : Option[String], deliver_targets : Array[String],
+) -> Result[(Int64, String), sql_db::SqlError] {
+  let letter_meta = base_codec::json_stringify(
+    base_codec::json_obj([
+      ("way", base_codec::json_str("in")),
+      ("title", base_codec::json_str(from_title)),
+      ("link", match from_link { Some(l) => base_codec::json_str(l), None => base_codec::json_null() }),
+    ]),
+  )
+  let base_sec = now_ms / 1000L
+  let base_usec = (now_ms % 1000L) * 1000L
+  st.tx(fn(t : sql_db::Db) -> Result[(Int64, String), sql_db::SqlError] {
+    let next_n = match t.first(
+      "SELECT COALESCE(MAX(n), 0) + 1 AS next_n FROM letters WHERE thread = ?1",
+      [sql_db::int64_to_json(tid)],
+    ) {
+      Ok(Some(nr)) => sql_row_i64(nr, "next_n")
+      Ok(None) => 1L
+      Err(e) => return Err(e)
+    }
+    // Monotonic 6-digit-padded `<sec>.<usec>` matching Node `store.nextTsAt`
+    let max_ts = match t.first(
+      "SELECT MAX(ts) AS max_ts FROM (SELECT ts FROM letters WHERE thread = ?1 UNION ALL SELECT ts FROM entries WHERE thread = ?1)",
+      [sql_db::int64_to_json(tid)],
+    ) {
+      Ok(Some(r)) => sql_row_str(r, "max_ts")
+      Ok(None) => ""
+      Err(e) => return Err(e)
+    }
+    let ts_str = ps_next_monotonic_ts(base_sec, base_usec, max_ts)
+    match t.run(
+      "INSERT INTO letters (thread, n, ts, author_kind, author, text, attachments, at, letter)" +
+      " VALUES (?1, ?2, ?3, 'agent', ?4, ?5, ?6, ?7, ?8)",
+      [
+        sql_db::int64_to_json(tid),
+        sql_db::int64_to_json(next_n),
+        base_codec::json_str(ts_str),
+        base_codec::json_str(author),
+        base_codec::json_str(full_text),
+        match atts_str { Some(a) => base_codec::json_str(a), None => base_codec::json_null() },
+        sql_db::int64_to_json(now_ms),
+        base_codec::json_str(letter_meta),
+      ],
+    ) {
+      Ok(_) => ()
+      Err(e) => return Err(e)
+    }
+    for i in 0..<deliver_targets.length() {
+      match t.run(
+        "INSERT OR IGNORE INTO letter_deliveries (thread, n, session, delivered_at) VALUES (?1, ?2, ?3, NULL)",
+        [sql_db::int64_to_json(tid), sql_db::int64_to_json(next_n), base_codec::json_str(deliver_targets[i])],
+      ) {
+        Ok(_) => ()
+        Err(e) => return Err(e)
+      }
+    }
+    Ok((next_n, ts_str))
+  })
+}
+
+fn WholeAgents::wake_delivery(self : WholeAgents, key : String, runtime : String, text : String, thread : Int64, n : Int64, letter : Bool) -> Unit {
+  match self.on_session_message {
+    Some(notify) => notify(key, runtime)
+    None => {
+      let actor = self.hub.ensure_actor(key, runtime)
+      let _ = actor.submit_input(text, handed=[(thread, n, letter)])
+    }
+  }
+}
+
+pub fn session_job_directory(store : WholeStore, key : String, args : base_codec::Json) -> Result[String, String] {
+  let st = match store.require_open() { Ok(s) => s, Err(e) => return Err(e) }
+  let workspace = match st.get_session(key) {
+    Ok(Some(row)) if row.workspace.length() > 0 => row.workspace
+    Err(e) => return Err(e.message)
+    _ => return Err("unknown session")
+  }
+  let given = jstr_trim(args, "cwd")
+  let sep = if station_sys::os_name() == "win32" { "\\" } else { "/" }
+  if given.length() == 0 { Ok(workspace) } else if nodepath::is_absolute(sep, given) { Ok(given) } else { Ok(nodepath::join(sep, [workspace, given])) }
+}
+
+pub fn tell_opening_chat(
+  core : WholeCore, key : String, state : String, words : Option[String],
+  remote : (String, String, base_codec::Json) -> Unit,
+) -> Result[Unit, String] {
+  let st = match core.store.require_open() { Ok(st) => st, Err(e) => return Err(e) }
+  let row = match st.db.first(
+    "SELECT parent, parent_station, led FROM opened_chats WHERE child_station='' AND child=?1 AND led IS NOT 0",
+    [base_codec::json_str(key)],
+  ) {
+    Ok(Some(row)) => row
+    Ok(None) => return Ok(())
+    Err(e) => return Err(e.message)
+  }
+  let ws = match session_effective_ws(st, key, core.config.home_workspace) {
+    Ok(Some(ws)) => ws
+    Ok(None) => return Err("unknown session")
+    Err(e) => return Err(e)
+  }
+  let parent = sql_row_str(row, "parent")
+  let peer = sql_row_str(row, "parent_station")
+  let (title, link) = cs_sender_info(core.agents, st, ws, key)
+  if peer.length() > 0 {
+    remote(peer, ws, base_codec::json_obj([
+      ("method", base_codec::json_str("session.notice")), ("session", base_codec::json_str(key)),
+      ("to", base_codec::json_str(parent)), ("state", base_codec::json_str(state)),
+      ("title", base_codec::json_str(title)), ("words", jopt_str(words)),
+    ]))
+    return Ok(())
+  }
+  match session_effective_ws(st, parent, core.config.home_workspace) {
+    Ok(Some(parent_ws)) if parent_ws == ws => ()
+    _ => return Err("opener unavailable in the session's workspace")
+  }
+  match st.db.run("UPDATE opened_chats SET state=?1 WHERE child_station='' AND child=?2", [base_codec::json_str(state), base_codec::json_str(key)]) {
+    Err(e) => return Err(e.message)
+    Ok(_) => ()
+  }
+  let notice = cs_format_leader_notice(title, link, state, words, sql_row_opt_i64(row, "led") == Some(1L))
+  if !deliver_job_notice_to_session(core.store, core.agents, parent, notice) { return Err("opener unavailable") }
+  Ok(())
+}

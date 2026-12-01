@@ -823,13 +823,24 @@ fn WholeSessionsHostBridge::start_handover_snapshot_collection(
         Some(actor) => {
           self.ho_pending = self.ho_pending + 1
           let expected_key = actor.key
+          let (at_open, at_nudge) = match actor.mirror.agent {
+            Some(h) => actor.tools_heard.get(h).unwrap_or((None, None))
+            None => (None, None)
+          }
+          let heard = st.core.agents.mcp.heard(expected_key)
           let _ = b.actors.actor_snapshot(actor, fn(res : Result[base_codec::Json, String]) -> Unit {
             self.ho_pending = self.ho_pending - 1
             match res {
               Ok(snap_j) => {
                 // Strictly require a real JSON object snapshot with non-empty `key` — NEVER fabricate!
                 match snap_j {
-                  base_codec::Json::Obj(_) => {
+                  base_codec::Json::Obj(fields) => {
+                    if at_open is Some(n) && n == heard {
+                      base_codec::json_obj_set(fields, "toolsUnheard", base_codec::json_bool(true))
+                    }
+                    if at_nudge is Some(n) && n == heard {
+                      base_codec::json_obj_set(fields, "nudgeUnheard", base_codec::json_bool(true))
+                    }
                     if station_common::json_str_field(snap_j, "key").unwrap_or("").length() > 0 {
                       match self.lookup_codex_host_and_thread(expected_key) {
                         Some((cx_host, cx_entry)) => {

@@ -362,7 +362,28 @@ pub struct ActorShell {
   pub mut last_call_id : Int
   pub mut closed : Bool
   pub agents : Map[Int, AgentSessionHandle]
+  pub tools_heard : Map[Int, (Option[Int], Option[Int])]
   pub mut on_state_change : Option[() -> Unit]
+}
+
+pub fn ActorShell::tools_unheard(self : ActorShell, handle : Int, heard : Int, nudged : Bool) -> base_codec::Json {
+  if !self.agents.contains(handle) {
+    return base_codec::json_null()
+  }
+  let (at_open, at_nudge) = self.tools_heard.get(handle).unwrap_or((None, None))
+  match at_open {
+    Some(n) if n == heard => return base_codec::json_str("its process never reached the station's tools")
+    _ => ()
+  }
+  match at_nudge {
+    Some(n) if nudged && n == heard => {
+      self.tools_heard.set(handle, (at_open, None))
+      return base_codec::json_str("its process made no tool requests even after being nudged")
+    }
+    _ => ()
+  }
+  self.tools_heard.set(handle, (at_open, Some(heard)))
+  base_codec::json_null()
 }
 
 pub fn ActorShell::process_state(self : ActorShell) -> String {

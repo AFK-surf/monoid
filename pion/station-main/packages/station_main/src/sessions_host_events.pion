@@ -862,7 +862,13 @@ pub fn WholeSessionsHostBridge::handle_deferred_mcp_tool(
   if tool == "job_start" {
     let name = station_common::json_str_field(args, "name").unwrap_or("job")
     let command = station_common::json_str_field(args, "command").unwrap_or("")
-    let cwd = station_common::json_str_field(args, "cwd").unwrap_or(self.data_dir)
+    let cwd = match station_whole::session_job_directory(st.core.store, sess_key, args) {
+      Ok(path) => path
+      Err(e) => {
+        reply_tool(e, true, 200)
+        return finish_defer()
+      }
+    }
     if command.length() == 0 {
       return station_http::HandlerAction::Respond(
         station_http::HttpResponse::json(200, encode_mcp_tool_rpc_result(rpc_id, "command is required", true, ended_meta=ended_meta)),

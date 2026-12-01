@@ -211,6 +211,7 @@ pub struct WholeAgents {
   pub mut signin_tool_override : Option[(String, String, base_codec::Json) -> station_tools::ToolReply]
   pub mut wired_extra_tool_names : Array[String]
   pub mut on_session_archived_dsb : Option[(String, Array[String], Int64) -> Unit]
+  pub mut on_letter : Option[(String, String, Int64, base_codec::Json, Int64) -> Unit]
   pub mut on_session_message : Option[(String, String) -> Unit]
   pub mut on_job_notice : Option[(String, String) -> Unit]
   pub mut capture_post_turn : Option[(String) -> CapturedPostTurn]
@@ -309,6 +310,7 @@ pub fn WholeAgents::new_with_deps(
     capture_post_turn: None,
     on_job_notice: None,
     on_session_message: None,
+    on_letter: None,
     on_thread_entry: None,
     on_thread_change: None,
     on_session_deleted: None,
@@ -485,6 +487,7 @@ pub fn WholeAgents::revoke_all_tokens(self : WholeAgents) -> Unit {
 pub fn WholeAgents::clear_runtime_state_on_shutdown(self : WholeAgents) -> Unit {
   self.capture_post_turn = None
   self.on_session_message = None
+  self.on_letter = None
   self.on_job_notice = None
   self.revoke_all_tokens()
   let actor_keys : Array[String] = []
@@ -3647,45 +3650,15 @@ pub fn WholeAgents::build_domain_handlers(
       } else {
         []
       }
-      let send_att_json_arr = attachments_to_json(send_attached)
+      let send_att_json_arr = match attachments_to_json(send_attached) { base_codec::Json::Arr(items) => items, _ => [] }
       let send_att_opt = attachments_to_opt_json_str(send_attached)
-      let msg = new_message(tid, "agent", session, now_ms, text=Some(body_text), attachments=send_att_opt)
-      match st.insert_message(msg, deliver_to=[target]) {
-        Ok((n, _)) => {
-          let posted_ts = station_store::format_message_ts(now_ms, n)
-          match self.on_thread_entry {
-            Some(cb) => {
-              let fallback_entry = build_thread_entry_json(
-                tid,
-                n,
-                posted_ts,
-                "agent",
-                session,
-                Some(body_text),
-                now_ms,
-                attachments=send_att_json_arr,
-              )
-              let entry_j = load_thread_entry_view(
-                st,
-                self,
-                self.config.data_dir,
-                tid,
-                n,
-                None,
-                fallback_entry,
-              )
-              cb(target_ws, tid, entry_j, now_ms)
-            }
+      match insert_session_letter(st, tid, session, body_text, send_att_opt, now_ms, from_title, from_link, [target]) {
+        Ok((n, posted_ts)) => {
+          match self.on_letter {
+            Some(notify) => notify(target_ws, target, tid, ps_build_letter_sse_payload(tid, n, posted_ts, session, body_text, send_att_json_arr, now_ms, from_title, from_link), now_ms)
             None => ()
           }
-          // Open actor with target's REAL runtime from SQLite (never hardcoded "claude").
-          match self.on_session_message {
-            Some(notify) => notify(target, target_row.runtime)
-            None => {
-              let actor = self.hub.ensure_actor(target, target_row.runtime)
-              let _ = actor.submit_input(body_text, handed=[(tid, n, false)])
-            }
-          }
+          self.wake_delivery(target, target_row.runtime, body_text, tid, n, true)
           return mcp_json_reply(
             base_codec::json_obj([
               ("delivered", base_codec::json_bool(true)),
@@ -4270,9 +4243,9 @@ pub fn WholeAgents::build_domain_handlers(
         None => return station_tools::error_reply("command is required")
       }
       let name = station_common::json_str_field(args, "name").unwrap_or("")
-      let cwd = match station_common::json_str_field(args, "cwd") {
-        Some(c) => if c.length() > 0 { c } else { self.config.data_dir }
-        None => self.config.data_dir
+      let cwd = match session_job_directory(whole_store, session, args) {
+        Ok(path) => path
+        Err(e) => return station_tools::error_reply(e)
       }
       let port_opt : Option[Int] = station_common::json_int_field(args, "port")
       let watch = station_common::json_bool_field(args, "watch").unwrap_or(false)

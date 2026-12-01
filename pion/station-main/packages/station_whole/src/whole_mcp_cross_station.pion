@@ -1292,8 +1292,7 @@ pub fn mcp_handle_chat_create(
                 }
                 None => ()
               }
-              let actor = agents.hub.ensure_actor(child_key, ex_row.runtime)
-              let _ = actor.submit_input(retry_full_text, handed=[(ex_tid, n, false)])
+              agents.wake_delivery(child_key, ex_row.runtime, retry_full_text, ex_tid, n, false)
             }
             Err(e) => return station_tools::error_reply("chat_create first message failed: " + e.message)
           }
@@ -1434,8 +1433,7 @@ pub fn mcp_handle_chat_create(
         }
         None => ()
       }
-      let actor = agents.hub.ensure_actor(child_key, eff_runtime)
-      let _ = actor.submit_input(full_text, handed=[(tid, n, false)])
+      agents.wake_delivery(child_key, eff_runtime, full_text, tid, n, false)
     }
     Err(e) => return station_tools::error_reply("chat_create first message failed: " + e.message)
   }
@@ -2106,7 +2104,7 @@ pub fn mcp_handle_chat_configure(
           Some(lf) => { let l = lf(caller_ws, target_sess); if l.length() > 0 { Some(l) } else { None } }
           None => None
         }
-        match cs_adopt_opened_chat(st, "", target_sess, "", session, None, tlink, Some(from_title), now_ms) {
+        match cs_adopt_opened_chat(st, "", target_sess, "", session, None, tlink, None, now_ms) {
           Ok((chg, prev)) => if chg {
             updated = true
             cs_insert_lead_notice(agents, st, caller_ws, tid, "Now led by " + from_title + ".", now_ms)

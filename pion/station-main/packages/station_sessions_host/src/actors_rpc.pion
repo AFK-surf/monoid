@@ -512,6 +512,7 @@ fn ActorsHost::dispatch_actor_rpc(
     }
     if name == "dispose" {
       let _ = actor.agents.remove(handle)
+      let _ = actor.tools_heard.remove(handle)
       self.unregister_handle(handle, actor.instance_id)
       (sess.dispose)(fn(r : Result[Unit, RpcError]) -> Unit {
         match r {
