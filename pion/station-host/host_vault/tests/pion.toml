@@ -1,0 +1,13 @@
+[package]
+name = "vault_contract"
+version = "0.1.0"
+
+[dependencies]
+host_vault = { path = ".." }
+host_runtime = { path = "../../host_runtime" }
+sql_db = { path = "../../../station/packages/sql_db" }
+base_codec = { path = "../../../base/packages/base_codec" }
+form = { path = "../../../rules/packages/form" }
+vault = { path = "../../../rules/packages/vault" }
+http1 = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "http1-v0.1.0", subdir = "packages/http1" }
+net = { git = "https://github.com/AFK-surf/pion.git", rev = "eb21eeb966c894a3ee89db022247bab3566dd626", subdir = "std/net" }

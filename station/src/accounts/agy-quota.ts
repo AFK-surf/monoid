@@ -138,6 +138,14 @@ function networkFailure(text: string): boolean {
     "network is unreachable",
     "no route to host",
     "temporary failure in name resolution",
+    "fetch failed",
+    "econnrefused",
+    "econnreset",
+    "etimedout",
+    "enotfound",
+    "eai_again",
+    "socket hang up",
+    "timed out",
   ].some((w) => lower.includes(w));
 }
 

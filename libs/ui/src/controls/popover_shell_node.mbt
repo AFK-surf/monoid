@@ -681,6 +681,7 @@ fn anchored_popover_shell_by(
   lock_side? : () -> Bool,
   concentric_inset? : Double = -1.0,
   host? : @view.NodeId,
+  solid_panel? : Bool = false,
 ) -> @view.View {
   floating_host_lend(p)
   let (eff_offset, eff_along_offset) = match p.lent(pill_morph_lent) {
@@ -717,6 +718,13 @@ fn anchored_popover_shell_by(
     None => ()
   }
   match p.lent(pill_morph_lent) {
+    _ if solid_panel =>
+      solid_panel_surface(p)
+      .radius(Is(r_menu))
+      // Text fades in separately. Keep the background solid as it grows over the chat.
+      .alpha(By(fn() { if look().alpha > 0.0 { 1.0 } else { 0.0 } }))
+      .scale(By(fn() { look().sx }), about=FromBeside, max_shift=pop_max_shift)
+      |> ignore
     Some(pm) =>
       @glass.liquid_popover_surface_decorate(
         p,

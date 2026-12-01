@@ -3884,3 +3884,26 @@ test "profile detail header shows attached station tag and keeps 所在 station 
   assert_true(t_copy.find("Maple") is Some(_), msg="copy header notes host station")
   assert_eq(t_copy.audit(), [])
 }
+
+///|
+test "profile station header fits a long station name at 320pt and large text" {
+  let station_name = "Willow Research Group Long Station Name"
+  let host_name = "Maple Research Group Long Station Name"
+  let s : Json = { "station": "st1", "name": Json::string(station_name), "online": true }
+  let p : Json = { "share": { "role": "user", "host": "st2" }, "access": { "kind": "key" } }
+  let entry : Json = { "stations": [{ "id": "st2", "name": Json::string(host_name) }] }
+  @sf.set_words(@sfbase.fill)
+  let t = @ui.Tester::new(fn(_) {  }, w=320.0, h=480.0, platform=2)
+  @ui.set_view_app(fn(root) {
+    profile_station_tag_node(root, fn() { Some(s) }, fn() { Some(p) }, fn() { Some(entry) }, fn() { 0 })
+  }, theme=@sf.ui_theme_now)
+  t.set_font_scale(1.3)
+  t.draw()
+  let source = @sf.t("core-views.profiles.copyOf", args=[("station", host_name)])
+  for label in [station_name, source] {
+    let boxes = t.words().filter(fn(x) { x.0 == label })
+    assert_eq(boxes.length(), 1, msg=label)
+    let box = boxes[0]
+    assert_true(box.1 >= 0.0 && box.1 + box.3 <= 320.0, msg=label)
+  }
+}

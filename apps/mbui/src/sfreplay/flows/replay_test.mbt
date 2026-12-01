@@ -41,6 +41,7 @@ test "a signed-out replay after a signed-in run starts with its own accounts" {
 ///|
 test "a legacy jobs recording is shared by the bar and the opened sheet" {
   @ui.run_let_go()
+  @sfbase.reset()
   let r = @core.Replay::parse((
     #|{"out":{"id":7,"subscribe":{"topic":"chatJobs","station":"w/s","session":"k"},"keyed":true}}
     #|{"in":{"id":7,"value":{"jobs":[{"id":"j1"}]}},"w":1}
@@ -69,6 +70,7 @@ test "a legacy jobs recording is shared by the bar and the opened sheet" {
 ///|
 test "a newer jobs recording keeps the summary and sheet separate" {
   @ui.run_let_go()
+  @sfbase.reset()
   let r = @core.Replay::parse((
     #|{"out":{"id":7,"subscribe":{"topic":"chatJobs","station":"w/s","session":"k","summary":true,"compact":true},"keyed":true}}
     #|{"in":{"id":7,"value":{"jobs":[],"hasJobs":true}},"w":1}

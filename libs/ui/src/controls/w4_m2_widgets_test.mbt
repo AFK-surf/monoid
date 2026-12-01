@@ -55,7 +55,8 @@ test "w4-m2: hover_card_node delay, bridge, held, and outside-press dismiss via 
   t.run_for(w4_m2_short_ms + w4_m2_settled_ms)
   assert_true(is_open(), msg="open after open delay")
   // Bridge onto card keeps open
-  let card_rect = t.semantics().iter().find_first(fn(s) { s.role == Group && !s.hidden }).unwrap().rect
+  let sems = t.semantics()
+  let card_rect = sems[sems.search_by(fn(s) { s.role == Group && !s.hidden }).unwrap()].rect
   t.move_to(card_rect.0 + 20.0, card_rect.1 + 12.0)
   t.run_for(@controls.hover_card_close_ms + w4_m2_settled_ms)
   assert_true(is_open(), msg="bridging to card keeps open")

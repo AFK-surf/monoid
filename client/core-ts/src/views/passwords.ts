@@ -14,6 +14,11 @@
 // - Station keeps no listing and no copy; the approving device matches the item in Bitwarden, seals `PasswordSecret`
 //   to `request.box` with `PASSWORD_SEAL_INFO`, signs `PasswordGrant` under `stillfail-password-grant/1` with the
 //   device's lock `Signer`, and posts to `POST /passwords/grants`.
+// - A site's sign-in card (station/src/vault/signin.ts 登录态) may be answered from Bitwarden too
+//   (`password.signinFill`): the logins whose URIs may fill its site, picked on the card, their account, password,
+//   one-time code (passwords/totp.ts) and URI rules sent to the station's `/browser/sign-ins/<id>/fill-for` from here,
+//   after the person's presence, so none of it passes through the app's UI; the station decides by the rules which page
+//   takes it.
 import { Effect } from "effect";
 import type { Inner } from "../core.ts";
 import { handlers } from "../core/execute.ts";
@@ -22,7 +27,7 @@ import type { Owner } from "../core/routing.ts";
 import { CoreError, asCoreError } from "../error.ts";
 import { t } from "../i18n.ts";
 import { Signer } from "../lock.ts";
-import { askPerson, safeMode } from "./lock.ts";
+import { askPerson, safeMode, view as workspaceView } from "./lock.ts";
 import type { Topic } from "../protocol.ts";
 import { Marks } from "../reactive.ts";
 import { StationAddr } from "../station/addr.ts";
@@ -66,6 +71,8 @@ import {
   sealPasswordSecret,
   signPasswordObject,
 } from "../passwords/crypto.ts";
+import { totpCode } from "../passwords/totp.ts";
+import { DEFAULT_MATCH, type Match, type SentRule, matchSiteUri, parseCanonicalOrigin, uriMatchOf } from "../passwords/site-match.ts";
 import { type CorePasswordProvider, type PasswordProviderId, type ProviderMatchQuery } from "../passwords/provider.ts";
 
 // deno-lint-ignore no-explicit-any
@@ -86,6 +93,8 @@ export type BitwardenConfig = {
   unlockMethod: UnlockMethod;
   timeoutMinutes: number;
   folderName?: string;
+  /// What a login's URI kept without its own match detection follows on a sign-in card (passwords/site-match.ts).
+  defaultMatch?: Match;
 };
 
 type StoredPinBlob = {
@@ -121,6 +130,7 @@ type MemState = {
   tokenExpiresAt: number;
   items: BitwardenItem[];
   folders: BitwardenFolder[];
+  policyDefaultMatch: Match | null;
   lastSyncAt: number;
   unlockUntil: number;
   lockGen: number;
@@ -151,6 +161,7 @@ function mem(inner: Inner): MemState {
       tokenExpiresAt: 0,
       items: [],
       folders: [],
+      policyDefaultMatch: null,
       lastSyncAt: 0,
       unlockUntil: 0,
       lockGen: 0,
@@ -310,6 +321,7 @@ function clearUnlockedMemory(inner: Inner): void {
   m.tokenExpiresAt = 0;
   m.items = [];
   m.folders = [];
+  m.policyDefaultMatch = null;
   m.lastSyncAt = 0;
 }
 
@@ -460,6 +472,7 @@ function syncUnlockedItems(
     }
     m.items = synced.items;
     m.folders = synced.folders;
+    m.policyDefaultMatch = synced.policyDefaultMatch;
     m.lastSyncAt = inner.host.nowMs();
     if (synced.protectedKey && synced.protectedKey !== config.protectedKey) {
       yield* saveConfig(inner, { ...m.config, protectedKey: synced.protectedKey });
@@ -742,11 +755,37 @@ export function passwordsView(inner: Inner, ws: string): Record<string, unknown>
     unlockMethod: m.config?.unlockMethod ?? "biometric",
     timeoutMinutes: m.config?.timeoutMinutes ?? DEFAULT_TIMEOUT_MINUTES,
     folderName: m.config?.folderName ?? "",
+    defaultMatch: m.config?.defaultMatch ?? DEFAULT_MATCH,
     folders: m.unlocked ? folderNames(m) : [],
     itemCount: m.unlocked ? visibleItems(m).length : 0,
     requests,
     history,
   };
+}
+
+/// The personal logins of `items` (with a password) a sign-in card for `site` lists: those whose URI rules may fill a
+/// page of it (passwords/site-match.ts, a URI without its own match detection by `fallback`); the station decides on
+/// the page itself.
+function effectiveDefaultMatch(m: MemState): Match {
+  return m.policyDefaultMatch ?? m.config?.defaultMatch ?? DEFAULT_MATCH;
+}
+
+const matchRuleOf = (item: BitwardenItem, site: string, fallback: Match): SentRule | null =>
+  matchSiteUri(site, item.uriRules ?? item.uris.map((uri) => ({ uri, match: null })), fallback);
+
+function siteLogins(items: readonly BitwardenItem[], site: string, fallback: Match): BitwardenItem[] {
+  return items.filter((item) => item.cipherType === 1 && !!item.password && matchRuleOf(item, site, fallback) !== null);
+}
+
+/// The name of the station at `address` as its workspace names it (else its id's start): who a sign-in's login goes to.
+function stationNameOf(inner: Inner, address: string): string {
+  const ws = ofAddress(address);
+  const id = address.slice(ws.length + 1);
+  const listed = (get(workspaceView(inner, ws), "stations") as unknown[] | undefined) ?? [];
+  const nameOf = (s: unknown) => (isObject(s) && typeof s.name === "string" ? s.name : "");
+  const name = nameOf(listed.find((s) => isObject(s) && s.id === id));
+  // (always with its id's start: two of one name told apart whatever the list this device holds)
+  return name === "" ? id.slice(0, 8) : `${name} (${id.slice(0, 6)})`;
 }
 
 function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknown, CoreError> {
@@ -1074,11 +1113,14 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknow
           yield* storeUserKeyForMethod(inner, userKey, nextMethod, typeof p.pin === "string" ? p.pin : undefined);
           mem(inner).pinLockedOut = false;
         }
+        const nextMatch = p.defaultMatch === undefined ? config.defaultMatch : uriMatchOf(p.defaultMatch);
         const nextConfig: BitwardenConfig = {
           ...config,
           timeoutMinutes: nextTimeout,
           unlockMethod: nextMethod,
         };
+        if (nextMatch !== null && nextMatch !== undefined && nextMatch !== DEFAULT_MATCH) nextConfig.defaultMatch = nextMatch;
+        else delete nextConfig.defaultMatch;
         if (nextFolderName !== "") nextConfig.folderName = nextFolderName;
         else delete nextConfig.folderName;
         yield* saveConfig(inner, nextConfig);
@@ -1203,6 +1245,98 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknow
         if (m.unlocked) armLockTimer(inner);
         notifyChanged(inner, ws);
         return { request: r.id, provider: providerId, matchedName, exp: grant.exp };
+      }
+
+      // A site's sign-in card answered from Bitwarden (`{station, session?, id, site, itemId?, account?, expect?,
+      // confirmed?, keep?}`). Asked first (nothing picked and confirmed), it answers the site's logins to pick from and the
+      // station they would go to (`{station, stationAddress, choices}`: names and accounts, nothing secret). Picked on the
+      // card, which names the station and account, the pick is held to both (`expect`, the station's address the list
+      // gave; `account`, the account it showed): the chat moved since, or the login's account changed, the list again.
+      // Then the person's presence is asked, the plugin read again (held to both again), and the login's account,
+      // password, one-time code and URI rules sent to that station's `fill-for` with the card's site: the station decides
+      // by the rules, on the tab's own address just before typing, which page takes it. The chat's station is the one it
+      // is on now (a chat moved: its card's, never the page's it was opened from).
+      case "signinFill": {
+        const given = typeof p.station === "string" ? p.station : "";
+        const session = typeof p.session === "string" ? p.session : "";
+        const id = typeof p.id === "string" ? p.id.trim() : "";
+        const site = typeof p.site === "string" ? p.site : "";
+        if (given === "" || id === "" || parseCanonicalOrigin(site) === null) return yield* fail("password_invalid", t("core-views.passwords.missingRequest"));
+        const station = (session !== "" ? inner.data.chatNow(given, { session })?.station : undefined) ?? given;
+        const stationName = stationNameOf(inner, station);
+        const m0 = mem(inner);
+        if (!m0.enabled) return yield* fail("password_disabled", t("core-views.passwords.disabled"));
+        if (!m0.config) return yield* fail("password_disconnected", t("core-views.passwords.signinConnect"));
+        // (locked: a biometric unlock is asked now, the person having pressed for it; a PIN or the master password is
+        // typed where the plugin is)
+        if (!bitwardenProvider(m0).isUnlocked()) {
+          if (m0.config.unlockMethod !== "biometric") return yield* fail("password_locked", t("core-views.passwords.signinUnlock"));
+          yield* runCall(inner, { ...call, name: "unlock", params: {} }, ctx);
+        }
+        const m = mem(inner);
+        if (!m.config || !bitwardenProvider(m).isUnlocked()) return yield* fail("password_locked", t("core-views.passwords.signinUnlock"));
+        const fallback = effectiveDefaultMatch(m);
+        const logins = siteLogins(visibleItems(m), site, fallback);
+        // (what the card lists: the station each pick goes to, by its address, and each login's account, a pick held to both)
+        const listed = (of: readonly BitwardenItem[]) => ({
+          station: stationName,
+          stationAddress: station,
+          choices: of.slice(0, 10).map((it) => ({ id: it.id, name: it.name, username: it.username ?? "" })),
+        });
+        if (logins.length === 0) {
+          if (isConfiguredFolderMissing(m)) {
+            return yield* fail("password_folder_missing", t("core-views.passwords.folderMissing", { folder: m.config.folderName!.trim() }));
+          }
+          if (m.config.folderName?.trim() && siteLogins(m.items, site, fallback).length > 0) {
+            return yield* fail("password_outside_folder", t("core-views.passwords.outsideFolder", { folder: m.config.folderName!.trim() }));
+          }
+          return yield* fail("password_no_match", t("core-views.passwords.signinNone", { host: site }));
+        }
+        const itemId = typeof p.itemId === "string" ? p.itemId : "";
+        const account = typeof p.account === "string" ? p.account : "";
+        const expect = typeof p.expect === "string" ? p.expect : "";
+        if (itemId === "" || p.confirmed !== true || expect !== station) return listed(logins);
+        const picked = logins.find((it) => it.id === itemId);
+        if (!picked) return yield* fail("password_no_match", t("core-views.passwords.signinNone", { host: site }));
+        if ((picked.username ?? "") !== account) return listed(logins);
+        yield* askPerson(
+          inner,
+          t("core-views.passwords.signinReason", { name: picked.name, account: picked.username || "—", host: site, station: stationName }),
+          "password_refused",
+        );
+        // (read again as the person answered: the plugin locked, turned off or its folder changed meanwhile, nothing goes;
+        // its account changed by a sync meanwhile, not the one the person was shown: the list again)
+        const m1 = mem(inner);
+        if (!m1.enabled || !m1.config || !bitwardenProvider(m1).isUnlocked()) return yield* fail("password_locked", t("core-views.passwords.signinUnlock"));
+        const fallback1 = effectiveDefaultMatch(m1);
+        const now = siteLogins(visibleItems(m1), site, fallback1);
+        const item = now.find((it) => it.id === itemId);
+        if (!item) return yield* fail("password_no_match", t("core-views.passwords.signinNone", { host: site }));
+        if ((item.username ?? "") !== account) return listed(now);
+        const matchedRule = matchRuleOf(item, site, fallback1);
+        if (matchedRule === null) return yield* fail("password_no_match", t("core-views.passwords.signinNone", { host: site }));
+        const code = item.totp ? totpCode(item.totp, nowS(inner)) : null;
+        const body: Record<string, unknown> = {
+          ...(item.username ? { username: item.username } : {}),
+          password: item.password!,
+          ...(code ? { code } : {}),
+          ...(typeof p.keep === "boolean" ? { keep: p.keep } : {}),
+          site,
+          rule: matchedRule,
+        };
+        // (to the route that decides by the matched rule: a station from before it has none and types nothing, said so;
+        // Farview refuses Bitwarden fill and points to Chrome or signing in on screen; other refusals are told in fixed
+        // words, nothing of what was sent echoed)
+        yield* Effect.mapError(
+          askStation(inner, station, "POST", `/browser/sign-ins/${encodeURIComponent(id)}/fill-for`, body, ctx),
+          (e) => e.status === 404
+            ? new CoreError("password_station_old", t("core-views.passwords.signinStationOld"))
+            : e.code === "signin_farview_unsupported"
+              ? new CoreError("password_farview_unsupported", t("core-views.passwords.signinFarviewUnsupported"))
+              : new CoreError("password_fill_failed", t("core-views.passwords.signinFillFailed")),
+        );
+        if (m1.unlocked) armLockTimer(inner);
+        return { filled: true, name: item.name };
       }
 
       case "deny": {

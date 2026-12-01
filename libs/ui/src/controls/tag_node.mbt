@@ -68,6 +68,7 @@ pub fn tag_node(
   tag : @view.View,
   words : () -> String,
   lead? : (@view.View) -> Unit,
+  cuts? : Bool = false,
   loc~ : SourceLoc,
 ) -> Unit {
   style_node(tag, fn() { box_at(tag_kept, tag_box, tag_h, tag_words, tag.words_scale()) }, loc~)
@@ -75,7 +76,10 @@ pub fn tag_node(
     Some(f) => f(tag)
     None => ()
   }
-  words_node(tag, words, fn() { tag_words }, loc~) |> ignore
+  let label = words_node(tag, words, fn() { tag_words }, loc~)
+  if cuts {
+    label.shrink(Is(1.0)).min_width(Is(Some(0.0))).cuts(Is(true)).allow_ellipsis(Is(true)) |> ignore
+  }
 }
 
 ///|

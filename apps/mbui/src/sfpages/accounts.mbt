@@ -477,6 +477,7 @@ fn profile_station_tag_node(
       @sf.tag_node(
         item,
         fn() { st_id_c.get().name },
+        cuts=true,
         lead=fn(m) {
           @sfbase.station_mark_at_node(
             m,
@@ -489,15 +490,21 @@ fn profile_station_tag_node(
           )
         },
       )
+      item.max_width(Is(Some(120.0))).min_width(Is(Some(0.0))) |> ignore
     })
     |> ignore
     row.show(at_once=true, fn() { host_name_c.get() != "" }, fn(from) {
       @sf.words_node(
         from,
-        fn() { @sf.t("core-views.profiles.borrows", args=[("station", host_name_c.get())]) },
+        fn() {
+          if text(field(p(), "access"), "kind") == "subscription" {
+            @sf.t("core-views.profiles.borrows", args=[("station", host_name_c.get())])
+          } else {
+            @sf.t("core-views.profiles.copyOf", args=[("station", host_name_c.get())])
+          }
+        },
         fn() { pf_tags_lead },
-      )
-      |> ignore
+      ).max_width(Is(Some(120.0))).min_width(Is(Some(0.0))).cuts(Is(true)).allow_ellipsis(Is(true)) |> ignore
     })
   })
 }
@@ -1824,14 +1831,15 @@ fn profile_station_rows_node(
   }
   let station_name_c = @signals.computed(fn(_) { text(s(), "name") })
   let has_station_row_c = @signals.computed(fn(_) { !user() && !flag(p(), "machine") && station_name_c.get() != "" })
-  let can_move_c = @signals.computed(fn(_) { movable() && !moving() && targets().length() > 0 })
+  let movable_c = @signals.computed(fn(_) { movable() })
+  let can_move_c = @signals.computed(fn(_) { movable_c.get() && !moving() && targets().length() > 0 })
   g.show(at_once=true, fn() { has_station_row_c.get() }, fn(x) {
     x.pick(at_once=true, fn() { can_move_c.get() }, fn(r, goes) {
       @sf.link_row_node(
         r,
         fn() { @sf.t("web-pages.profiles.share.where") },
         fn() { move_dialog(core, @signals.untracked(s), @signals.untracked(p), @signals.untracked(targets)) },
-        note=fn() { if goes { @sf.t("web-pages.profiles.share.whereNote") } else { "" } },
+        note=fn() { if movable_c.get() { @sf.t("web-pages.profiles.share.whereNote") } else { "" } },
         value=fn() { station_name_c.get() },
         value_cut=true,
         goes~,

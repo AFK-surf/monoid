@@ -46,16 +46,18 @@ fn long_words(n : Int) -> String {
 /// The long chat as the core gives it, its window now, made of the fixture's chat `base` (its head, its agent).
 fn long_value(base : Json, l : LongChat) -> Json {
   guard base is Object(chat) else { return base }
-  let template = items(Some(base), "messages")
-    .iter()
-    .find_first(fn(m) {
-      if l.notices {
-        m is Object(o) && o.contains("notice")
-      } else {
-        !flag(Some(m), "system") && !flag(Some(m), "mine")
-      }
-    })
-    .unwrap_or(Json::object({}))
+  let mut template = Json::object({})
+  for m in items(Some(base), "messages") {
+    let matched = if l.notices {
+      m is Object(o) && o.contains("notice")
+    } else {
+      !flag(Some(m), "system") && !flag(Some(m), "mine")
+    }
+    if matched {
+      template = m
+      break
+    }
+  }
   guard template is Object(t) else { return base }
   let first = l.first.get()
   let last = l.last.get()

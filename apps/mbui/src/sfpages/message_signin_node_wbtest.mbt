@@ -530,3 +530,191 @@ test "cancelling a sign-in card stops 1Password, disables buttons while in fligh
   assert_true(card_has(t2, "agent 已撤回登录 github.com"))
   card_audit(t2, "withdrawn outcome", 0)
 }
+
+///|
+/// chat-signin's source with the Bitwarden plugin on and connected on this device (its `passwords` view), each
+/// `password.signinFill` answered by `answer` (every call kept in `calls`, none other answered).
+fn signin_bitwarden_src(calls : Array[(String, Json)], answer : (Json) -> Result[Json, Json]) -> Source {
+  let base = @sffixture.fixture("chat-signin")
+  {
+    ..base,
+    topic_read: fn(name, params) {
+      if name == "passwords" {
+        { value: Some({ "available": true, "enabled": true, "connected": true }), error: None, version: 1 }
+      } else {
+        (base.topic_read)(name, params)
+      }
+    },
+    call: fn(name, params, done) {
+      calls.push((name, params))
+      if name == "password.signinFill" {
+        done(answer(params))
+      }
+    },
+  }
+}
+
+///|
+test "a sign-in from Bitwarden, made once as nodes: offered only where the plugin is on; its logins of the site to pick, the one picked filled by the core (nothing secret through the app); a refusal said on the card" {
+  // (the plugin off or not set up here: no Bitwarden button, card title stays bare site)
+  let bw_post = fn() { signin_post_with(more={ "origin": Json::string("https://github.com"), "farview": Json::boolean(false) }) }
+  let off = card_new(760.0, card_src("chat-signin"), bw_post, begun=signin_host(NoManager))
+  off.run_for(@ui.move_most_ms)
+  assert_true(off.find("用 Bitwarden 登录") is None)
+  assert_true(card_has(off, "登录 github.com"))
+  for w in [760.0, 390.0] {
+    let calls : Array[(String, Json)] = []
+    let t = card_new(
+      w,
+      signin_bitwarden_src(calls, fn(p) {
+        if @settings.text(Some(p), "itemId") == "" || !@settings.flag(Some(p), "confirmed") {
+          Ok({
+            "station": "Willow",
+            "stationAddress": "ws1/st1",
+            "choices": [
+              { "id": "b1", "name": "GitHub", "username": "lin" },
+              { "id": "b2", "name": "GitHub 工作", "username": "lin-work" },
+            ],
+          })
+        } else {
+          Ok({ "filled": true, "name": "GitHub 工作" })
+        }
+      }),
+      bw_post,
+      begun=signin_host(NoManager),
+    )
+    t.run_for(@ui.move_most_ms)
+    assert_true(t.find("用 Bitwarden 登录") is Some(_), msg="at \{w}")
+    // Card title stays bare site (as on main) so 1Password / system autofill and Bitwarden never clash
+    assert_true(card_has(t, "登录 github.com"), msg="title stays bare site at \{w}")
+    card_audit(t, "Bitwarden at \{w}", 0)
+    signin_press(t, "用 Bitwarden 登录")
+    // (the logins to pick, saying where the one picked goes: picking one is the person's deliberate step)
+    assert_true(card_has(t, "选择用哪个 Bitwarden 账号登录 https://github.com，选定后会填入 Willow 上的浏览器"), msg="at \{w}")
+    card_audit(t, "Bitwarden's logins at \{w}", 0)
+    signin_press(t, "GitHub 工作 · lin-work")
+    let asked = calls.filter(fn(c) { c.0 == "password.signinFill" })
+    assert_eq(asked.length(), 2, msg="at \{w}")
+    assert_eq(@settings.text(Some(asked[0].1), "site"), "https://github.com")
+    assert_eq(@settings.text(Some(asked[0].1), "station"), @settings.text(Some(asked[1].1), "station"))
+    assert_eq(@settings.text(Some(asked[1].1), "itemId"), "b2")
+    assert_true(@settings.flag(Some(asked[1].1), "confirmed"))
+    // (the pick held to the station the list named and the account it showed)
+    assert_eq(@settings.text(Some(asked[1].1), "expect"), "ws1/st1")
+    assert_eq(@settings.text(Some(asked[1].1), "account"), "lin-work")
+    assert_true(!@settings.flag(Some(asked[0].1), "confirmed"))
+    // (the chat's session goes with each ask: the core finds the station the chat is on now by it)
+    assert_true(@settings.text(Some(asked[0].1), "session") != "")
+    assert_eq(@settings.text(Some(asked[1].1), "session"), @settings.text(Some(asked[0].1), "session"))
+    // (the core sends the login to the station itself: the app never calls signin.fill with it)
+    assert_true(calls.iter().all(fn(c) { c.0 != "signin.fill" }), msg=signin_asked(calls).join(" | "))
+  }
+  // A refusal (locked with a PIN, no login for the site…): what the core says, on the card
+  let calls : Array[(String, Json)] = []
+  let t = card_new(
+    760.0,
+    signin_bitwarden_src(calls, fn(_) { Err({ "code": "password_locked", "message": "请先在「设置 › 插件 › Bitwarden」解锁，再用它登录。" }) }),
+    bw_post,
+    begun=signin_host(NoManager),
+  )
+  t.run_for(@ui.move_most_ms)
+  signin_press(t, "用 Bitwarden 登录")
+  assert_true(card_has(t, "请先在「设置 › 插件 › Bitwarden」解锁，再用它登录。"))
+  card_audit(t, "Bitwarden refused", 0)
+  // Farview, missing `farview`, or missing `origin` (plain HTTP / older card): hide Bitwarden and keep bare site title
+  for card_more in [
+    { "origin": Json::string("https://github.com"), "farview": Json::boolean(true) },
+    { "origin": Json::string("https://github.com") },
+    { "farview": Json::boolean(false) },
+  ] {
+    let fv_calls : Array[(String, Json)] = []
+    let fv = card_new(
+      760.0,
+      signin_bitwarden_src(fv_calls, fn(_) { Ok({ "filled": true }) }),
+      fn() { signin_post_with(more=card_more) },
+      begun=signin_host(NoManager),
+    )
+    fv.run_for(@ui.move_most_ms)
+    assert_true(fv.find("用 Bitwarden 登录") is None)
+    assert_true(card_has(fv, "登录 github.com"))
+  }
+  // Non-canonical or non-loopback http: origins: hide Bitwarden button
+  for bad_origin in ["github.com", "http://github.com", "http://example.com:8080", "https://münchen.de", "https://ex%61mple.com", "http://[::1]:8080", "https://github.com:443"] {
+    let bad_calls : Array[(String, Json)] = []
+    let bc = card_new(
+      760.0,
+      signin_bitwarden_src(bad_calls, fn(_) { Ok({ "filled": true }) }),
+      fn() { signin_post_with(more={ "origin": Json::string(bad_origin), "farview": Json::boolean(false) }) },
+      begun=signin_host(NoManager),
+    )
+    bc.run_for(@ui.move_most_ms)
+    assert_true(bc.find("用 Bitwarden 登录") is None, msg="hide for \{bad_origin}")
+    assert_true(card_has(bc, "登录 github.com"), msg="bare site title for \{bad_origin}")
+  }
+  // Loopback http: origins still offer Bitwarden
+  for loopback in ["http://localhost:8080", "http://127.0.0.1:8080"] {
+    let lb_calls : Array[(String, Json)] = []
+    let lb = card_new(
+      760.0,
+      signin_bitwarden_src(lb_calls, fn(_) { Ok({ "filled": true }) }),
+      fn() { signin_post_with(more={ "origin": Json::string(loopback), "farview": Json::boolean(false) }) },
+      begun=signin_host(NoManager),
+    )
+    lb.run_for(@ui.move_most_ms)
+    assert_true(lb.find("用 Bitwarden 登录") is Some(_), msg="offer for \{loopback}")
+  }
+  // Exact origin with www. and custom port is forwarded verbatim to password.signinFill and shown in Bitwarden's
+  // picker and follow-up verification code prompt, while the card title stays bare site
+  let host_calls : Array[(String, Json)] = []
+  let host_msg = @signals.signal(signin_post_with(more={ "origin": Json::string("https://www.github.com:8443"), "farview": Json::boolean(false) }))
+  let hc = card_new(
+    760.0,
+    signin_bitwarden_src(host_calls, fn(p) {
+      if @settings.text(Some(p), "itemId") == "" {
+        Ok({
+          "station": "Willow",
+          "stationAddress": "ws1/st1",
+          "choices": [{ "id": "b1", "name": "GitHub", "username": "lin" }],
+        })
+      } else {
+        Ok({ "filled": true, "name": "GitHub" })
+      }
+    }),
+    fn() { host_msg.get() },
+    begun=signin_host(NoManager),
+  )
+  hc.run_for(@ui.move_most_ms)
+  assert_true(card_has(hc, "登录 github.com"))
+  signin_press(hc, "用 Bitwarden 登录")
+  assert_true(card_has(hc, "选择用哪个 Bitwarden 账号登录 https://www.github.com:8443，选定后会填入 Willow 上的浏览器"))
+  let asked_host = host_calls.filter(fn(c) { c.0 == "password.signinFill" })
+  assert_eq(asked_host.length(), 1)
+  assert_eq(@settings.text(Some(asked_host[0].1), "site"), "https://www.github.com:8443")
+  signin_press(hc, "GitHub · lin")
+  host_msg.set(signin_post_with(more={ "origin": Json::string("https://www.github.com:8443"), "farview": Json::boolean(false), "status": Json::string("code") }))
+  hc.run_for(@ui.move_most_ms)
+  assert_true(card_has(hc, "https://www.github.com:8443 要求输入验证码"))
+}
+
+///|
+test "the chat-signin-bitwarden fixtures: the plugin on and connected; one login, two to pick, a locked refusal, made up" {
+  for mode in ["chat-signin-bitwarden", "chat-signin-bitwarden-pick", "chat-signin-bitwarden-refused"] {
+    let view = (@sffixture.fixture(mode).topic_read)("passwords", { "workspace": "ws1" }).value
+    assert_true(@settings.flag(view, "enabled") && @settings.flag(view, "connected"), msg=mode)
+  }
+  let ask : Json = { "station": "ws1/st1", "id": "si-1", "site": "github.com" }
+  assert_eq(@settings.items(signin_answer_of(@sffixture.fixture_signin_bitwarden("chat-signin-bitwarden", ask)), "choices").length(), 1)
+  assert_eq(@settings.items(signin_answer_of(@sffixture.fixture_signin_bitwarden("chat-signin-bitwarden-pick", ask)), "choices").length(), 2)
+  assert_true(@sffixture.fixture_signin_bitwarden("chat-signin-bitwarden-refused", ask) is Err(_))
+  let picked : Json = { "station": "ws1/st1", "id": "si-1", "site": "github.com", "itemId": "bw-gh-1", "confirmed": true }
+  assert_true(@settings.flag(signin_answer_of(@sffixture.fixture_signin_bitwarden("chat-signin-bitwarden", picked)), "filled"))
+}
+
+///|
+/// What a core's answer gave, none where it refused.
+fn signin_answer_of(r : Result[Json, Json]) -> Json? {
+  match r {
+    Ok(v) => Some(v)
+    Err(_) => None
+  }
+}

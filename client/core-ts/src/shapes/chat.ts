@@ -611,7 +611,9 @@ export const CHAT_SHAPES: Record<string, Shape> = {
   ], { doc: "A matched personal item in the connected password manager." }),
   SignInAsk: struct([
     ["id", "String", { doc: "Its id (`signin.fill`, `signin.self`, `signin.deny`)." }],
-    ["site", "String", { doc: "The site, its host (github.com): the logins of the password manager asked for are this site's." }],
+    ["site", "String", { doc: "The site's host (github.com), as on `main`, used by 1Password and system autofill." }],
+    ["origin", opt("String"), { doc: "The tab's exact secure origin (`https://github.com`, `https://www.example.com:8443`) for Bitwarden sign-in, absent on non-loopback HTTP or older cards." }],
+    ["farview", opt("bool"), { doc: "Whether the chat's browser is Farview (absent on older cards is also treated as not offering Bitwarden)." }],
     ["reason", "String", { said: true }],
     ["screen", "String", { doc: "The chat's tab it is signed in on, as a screen of the chat's station (browser:<id>), for the person to open." }],
     ["status", opt("String"), { doc: "How it goes: filling | code (the page asks a one-time code) | person (only the person can go on, on the\nscreen) | left (the page left its sign-in; the agent looks) | done | denied | expired | ended. Absent while it waits." }],

@@ -1,0 +1,132 @@
+import "host_runtime"
+
+extern "C" fn upkeep_stat(path : Ptr, dev : Ptr, mtime : Ptr) -> Int
+extern "C" fn upkeep_real(path : Ptr, length : Ptr) -> Ptr
+
+struct Stat { kind : Int; dev : Int64; mtime : Int64 }
+
+fn stat(path : String) -> Stat {
+  let dev = ptr_alloc(8L)
+  let ms = ptr_alloc(8L)
+  let k = upkeep_stat(path.as_cstr(),dev,ms)
+  let s = Stat::{ kind:k, dev:if k > 0 { ptr_read_i64(dev,0L) } else { -1L }, mtime:if k > 0 { ptr_read_i64(ms,0L) } else { 0L } }
+  ptr_free(dev)
+  ptr_free(ms)
+  s
+}
+
+fn real(path : String) -> Option[String] {
+  let n = ptr_alloc(4L)
+  let p = upkeep_real(path.as_cstr(),n)
+  if ptr_is_null(p) { ptr_free(n); return None }
+  let text = bytes_from_ptr(p,ptr_read_i32(n,0L)).to_string()
+  ptr_free(n)
+  ptr_free(p)
+  Some(text)
+}
+
+struct Clone { name : String; path : String }
+
+fn discover(w : World, data : String) -> Array[Clone] {
+  let repos = data + "/repos"
+  let root = stat(repos)
+  let out : Array[Clone] = []
+  if root.kind != 1 { return out }
+  let queue = [("",0)]
+  let mut index = 0
+  let mut visited = 0
+  while index < queue.length() && visited < 4096 {
+    let (prefix,depth) = queue[index]
+    index += 1
+    let dir = if prefix == "" { repos } else { repos + "/" + prefix }
+    let names = fs_list_dir(w,dir)
+    names.sort()
+    for entry in names {
+      if visited >= 4096 { break }
+      visited += 1
+      if entry.starts_with(".") { continue }
+      let name = if prefix == "" { entry } else { prefix + "/" + entry }
+      let path = repos + "/" + name
+      let s = stat(path)
+      if s.kind != 1 || s.dev != root.dev || real(path) != Some(path) { continue }
+      let gitdir = stat(path + "/.git").kind
+      if gitdir == 1 { out.push(Clone::{name:name,path:path}); continue }
+      if gitdir != 0 || (stat(path + "/HEAD").kind == 2 && stat(path + "/objects").kind == 1) { continue }
+      if depth < 3 { queue.push((name,depth+1)) }
+    }
+  }
+  out
+}
+
+fn safe_absolute(path : String) -> Bool {
+  path.starts_with("/") && !path.contains("\x00") && !path.split("/").contains("..") && !path.split("/").contains(".") && !path.contains("//")
+}
+
+fn within(path : String, root : String) -> Bool { path == root || path.starts_with(root + "/") }
+
+// Resolve the deepest existing ancestor too: a missing .git can still sit
+// below a symlink into a local room. Unreadable ancestors retain the record.
+fn resolved_parent(path : String) -> Option[String] {
+  if !safe_absolute(path) { return None }
+  let parts = path.split("/")
+  let mut current = ""
+  let mut missing = false
+  for part in parts {
+    if part == "" { continue }
+    current = current + "/" + part
+    if !missing {
+      match stat(current).kind {
+        0 => missing = true
+        -1 => return None
+        _ => current = real(current)?
+      }
+    }
+  }
+  Some(current)
+}
+
+fn prune_worktrees(w : World,t : host_runtime::CancelToken,root : String,repo : String) -> Result[Int,String] {
+  let dirs = repo + "/.git/worktrees"
+  if stat(dirs).kind != 1 || real(dirs) != Some(dirs) { return Ok(0) }
+  let sessions = root + "/sessions"
+  let real_sessions = resolved_parent(sessions).unwrap_or(sessions)
+  let mut removed = 0
+  for name in fs_list_dir(w,dirs) {
+    if host_runtime::cancelled(t) { return Err("upkeep cancelled") }
+    let admin = dirs + "/" + name
+    if stat(admin).kind != 1 || stat(admin + "/gitdir").kind != 2 { continue }
+    let target = fs_read(w,admin + "/gitdir").unwrap_or("").trim()
+    if !safe_absolute(target) || stat(target).kind != 0 { continue }
+    let resolved = match resolved_parent(target) { Some(s) => s; None => continue }
+    let local = within(target,sessions) || within(resolved,real_sessions)
+    match stat(admin + "/locked").kind {
+      0 => if !local || !within(resolved,real_sessions) { continue }
+      2 => {
+        let prefix = "still.fail archived workspace: "
+        let lock = fs_read(w,admin + "/locked").unwrap_or("").trim()
+        if !lock.starts_with(prefix) || local { continue }
+        let room = lock.slice(prefix.length(),lock.length()).trim()
+        let rr = match resolved_parent(room) { Some(r) => r; None => continue }
+        if within(room,sessions) || within(rr,real_sessions) { continue }
+      }
+      _ => continue
+    }
+    let _ = command(w,t,["rm","-rf","--one-file-system","--",admin],15000)?
+    removed += 1
+  }
+  Ok(removed)
+}
+
+// Device IDs alone do not distinguish a bind mount on the same filesystem.
+// Linux escapes whitespace and backslashes in /proc/self/mountinfo.
+fn check_mounts(w : World,t : host_runtime::CancelToken,path : String) -> Result[Unit,String] {
+  let mountinfo = fs_read(w,"/proc/self/mountinfo")?
+  for line in mountinfo.split("\n") {
+    if line == "" { continue }
+    let f = line.split(" ")
+    if f.length() < 6 { return Err("invalid mount table") }
+    let mount = f[4].replace("\\040"," ").replace("\\011","\t").replace("\\012","\n").replace("\\134","\\")
+    if within(mount,path) { return Err("workspace contains a mount point") }
+  }
+  if host_runtime::cancelled(t) { Err("upkeep cancelled") } else { Ok(()) }
+}

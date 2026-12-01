@@ -597,6 +597,60 @@ fn bw_settings_group_node(b : @view.View, core : Core, ws : () -> String, view :
       )
     })
     folder_row_ref.val = Some(fr)
+    // What a login's URI kept without its own match detection follows on a site's sign-in card (Bitwarden keeps the
+    // account's default in each of its clients, not in a sync): the base domain unless set otherwise, as Bitwarden's.
+    let match_row_ref : Ref[@view.View?] = Ref(None)
+    let match_label = fn(m : String) {
+      match m {
+        "1" => @sf.t("web-pages.plugins.bitwarden.matchHost")
+        "2" => @sf.t("web-pages.plugins.bitwarden.matchStartsWith")
+        "3" => @sf.t("web-pages.plugins.bitwarden.matchExact")
+        "4" => @sf.t("web-pages.plugins.bitwarden.matchRegex")
+        "5" => @sf.t("web-pages.plugins.bitwarden.matchNever")
+        _ => @sf.t("web-pages.plugins.bitwarden.matchDomain")
+      }
+    }
+    let match_val = fn() { count(view(), "defaultMatch").to_string() }
+    let mr = g.box(fn(box) {
+      @sf.link_row_node(
+        box,
+        fn() { @sf.t("web-pages.plugins.bitwarden.defaultMatch") },
+        fn() {
+          let cur = @signals.untracked(match_val)
+          let opts : Array[@sf.Choice] = ["0", "1", "2", "3", "4", "5"].map(fn(m) { @sf.choice(m, match_label(m)) })
+          let from : @sf.Beside = match match_row_ref.val {
+            Some(v) => @sf.Beside::Node(v)
+            None => @sf.Beside::At(0.0, 0.0, 0.0, 0.0)
+          }
+          @sf.pick(
+            @sf.t("web-pages.plugins.bitwarden.defaultMatch"),
+            opts,
+            cur,
+            fn(picked) {
+              let n = match picked {
+                "1" => 1.0
+                "2" => 2.0
+                "3" => 3.0
+                "4" => 4.0
+                "5" => 5.0
+                _ => 0.0
+              }
+              bw_act(
+                core,
+                @signals.untracked(ws),
+                "setSettings",
+                [("defaultMatch", Json::number(n))],
+                @sf.t("web-pages.plugins.bitwarden.defaultMatch"),
+              )
+            },
+            from~,
+            search=false,
+          )
+        },
+        value=fn() { match_label(match_val()) },
+      )
+    })
+    match_row_ref.val = Some(mr)
     @sf.link_row_node(
       g,
       fn() { @sf.t("web-pages.plugins.bitwarden.disconnect") },

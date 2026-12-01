@@ -1,0 +1,35 @@
+import "base_codec"
+import "upkeep_routes_wire"
+
+test "memory pressure respects available memory and PSI boundaries" {
+  match memory_pressure(100L,1000L,0.0) { Normal => (); _ => panic("10 percent is normal") }
+  match memory_pressure(99L,1000L,0.0) { High => (); _ => panic("below 10 percent is high") }
+  match memory_pressure(39L,1000L,0.0) { Critical => (); _ => panic("below 4 percent is critical") }
+  match memory_pressure(250L,1000L,20.0) { Normal => (); _ => panic("PSI below 50 with enough available memory") }
+  match memory_pressure(249L,1000L,20.0) { Critical => (); _ => panic("stalls under tight memory") }
+  match memory_pressure(150L,1000L,0.0,swapless_anon=0.86) { High => (); _ => panic("swapless unreclaimable memory") }
+  match memory_pressure(200L,1000L,0.0,some=60.0) { Critical => (); _ => panic("partial system stalls") }
+  match memory_pressure(-1L,-1L,-1.0) { Unknown => (); _ => panic("missing probes") }
+}
+
+test "move page counts all items when the page starts at a cursor" {
+  let items : Array[base_codec::Json] = []
+  for text in ["{\"id\":\"a\",\"state\":\"there\"}","{\"id\":\"b\",\"state\":\"here\",\"cannot\":\"busy\"}","{\"id\":\"c\",\"state\":\"here\"}"] {
+    match base_codec::json_parse(text) { Ok(j) => items.push(j); Err(_) => panic("move item") }
+  }
+  let m = MoveModule::{id:"chats",needs:["accounts"],items:items}
+  let snapshot = MoveSnapshot::{to:"next",modules:[m],moving:base_codec::json_null(),stopped:[],last:base_codec::json_null()}
+  let page = move_view("workspace",MoveRead::{to:"next",module:Some("chats"),after:Some("a"),limit:1},snapshot)
+  let row = page.modules[0]
+  debug_assert(row.total == 3 && row.done == 1 && row.cannot == 1,"whole module counts")
+  debug_assert(row.items.length() == 1 && base_codec::json_stringify(row.more) == "\"b\"","page cursor")
+}
+
+test "protocol keeps delivery sequence precision and rejects a wrong query type" {
+  let token = HandedToken::{thread:9007199254740993L,n:9007199254740995L,apart:true}
+  match HandedToken::from_json(token.to_json()) {
+    Ok(recovered) => debug_assert(recovered.thread == token.thread && recovered.n == token.n && recovered.apart,"lossless delivery token")
+    Err(e) => panic(e)
+  }
+  debug_assert(upkeep_routes_wire::SearchQuery::from_json("{\"query\":3}").is_err(),"query type")
+}

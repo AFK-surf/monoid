@@ -1529,7 +1529,7 @@ fn carry_place_body(
       }
       if is_link {
         let given_link = text_or(jval_get(f, "link"), "")
-        let target = if files.absolute(given_link) { moved(files, given_link, was, data) } else { given_link }
+        let target = if files.absolute(given_link) || is_win_abs_path(given_link) { moved(files, given_link, was, data) } else { given_link }
         if target == "" || has_nul(target) {
           return Err("unsafe empty or NUL symlink target")
         }
