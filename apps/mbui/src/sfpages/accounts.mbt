@@ -375,9 +375,8 @@ fn profile_head_node(
   tips : @sf.TipLayer?,
 ) -> Unit {
   let on = [("station", address), ("id", id)]
-  let narrow = @sf.look_node(h) is Narrow
   // what it is, in a line: its kind, its plan, the address signed in (when not its name)
-  let facts = fn() {
+  let facts = fn(with_runtimes : Bool) {
     let pv = p()
     let ak = text(field(pv, "access"), "kind")
     let kind_word = if ak == "api-provider" && text(pv, "providerName") != "" {
@@ -389,7 +388,7 @@ fn profile_head_node(
     }
     let email = text(pv, "email")
     let info = [kind_word, text(pv, "planText"), if email != text(pv, "name") { email } else { "" }]
-    if narrow {
+    if with_runtimes {
       for rt in strings(pv, "runtimes") { info.push(@settings.runtime_label(rt)) }
       if strings(pv, "uses").contains("decision") { info.push(@sf.t("common.decision")) }
     }
@@ -411,10 +410,14 @@ fn profile_head_node(
     // its new name shows while it is saved
     busy=fn() { is_doing(core, ["profile.put"], on) },
     tags=fn(t) {
-      profile_station_tag_node(t, s, p, entry, stint, narrow~, open_station=fn(addr) { (core.push)(Station(addr)) })
-      if !narrow { runtime_tags_node(t, p) }
+      profile_station_tag_node(t, s, p, entry, stint, narrow=false, open_station=fn(addr) { (core.push)(Station(addr)) })
+      runtime_tags_node(t, p)
     },
-    lines=fn() { [facts()] },
+    narrow_tags=fn(t) {
+      profile_station_tag_node(t, s, p, entry, stint, narrow=true, open_station=fn(addr) { (core.push)(Station(addr)) })
+    },
+    lines=fn() { [facts(false)] },
+    narrow_lines=fn() { [facts(true)] },
     state=fn(st) { profile_state_node(st, core, address, id, p, tips) },
     actions=fn(a) { profile_more_node(a, core, here, address, s, p) },
   )

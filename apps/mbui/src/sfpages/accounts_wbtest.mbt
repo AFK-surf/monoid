@@ -3898,7 +3898,7 @@ test "profile station header fits a long station name at 320pt and large text" {
   @sf.set_words(@sfbase.fill)
   let t = @ui.Tester::new(fn(_) {  }, w=320.0, h=480.0, platform=2)
   @ui.set_view_app(fn(root) {
-    profile_station_tag_node(root, fn() { Some(s) }, fn() { Some(p) }, fn() { Some(entry) }, fn() { 0 }, narrow=true, open_station=fn(_) { abort("unavailable station opened") })
+    profile_station_tag_node(root, fn() { Some(s) }, fn() { Some(p) }, fn() { Some(entry) }, fn() { 0 }, narrow=true, open_station=fn(_) { @halt.saying("unavailable station opened") })
   }, theme=@sf.ui_theme_now)
   t.set_font_scale(1.3)
   t.draw()

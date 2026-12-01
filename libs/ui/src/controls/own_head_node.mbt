@@ -6,11 +6,12 @@
 ///|
 /// A page's own head (own_head's) in `parent`, in place of its title (page_node's `head`): its `mark` in its box (given
 /// the box's side), its `name`, renamed by `rename` (said `rename_label`) while `renames` says it may be, `busy` while
-/// it is saved; `tags` (its runtimes: what it is); `lines` of what it is and where; how it stands under them (`state`),
-/// what it does at the end of its name's line (`actions`); `dot` (a state's: online, offline …; "" none) before its
-/// first line, `state` only while `state_shown` says, what is wrong with it under all of them (`warnings`: its words,
-/// red or else amber). Wide: its mark 32 on its name's line with a pencil and what it does after it, the lines under
-/// them from the mark's start. Narrow: its mark, its name and what it does
+/// it is saved; `tags` (its runtimes: what it is; `narrow_tags` overrides `tags` on narrow layouts when supplied);
+/// `lines` of what it is and where (`narrow_lines` overrides `lines` on narrow layouts when supplied); how it stands
+/// under them (`state`), what it does at the end of its name's line (`actions`); `dot` (a state's: online, offline …;
+/// "" none) before its first line, `state` only while `state_shown` says, what is wrong with it under all of them
+/// (`warnings`: its words, red or else amber). Wide: its mark 32 on its name's line with a pencil and what it does
+/// after it, the lines under them from the mark's start. Narrow: its mark, its name and what it does
 /// in one line (what it does on back's line over it where the page puts back there: head_back_holds), the name a size
 /// under the page's large title on as many lines as it takes, pressed to rename it; its tags and lines under them.
 /// `mark_press`: its mark pressed to do something (what it is called, what is done: a station's managers pick its
@@ -26,7 +27,9 @@ pub fn own_head_node(
   rename_label? : () -> String = fn() { "" },
   busy? : () -> Bool = fn() { false },
   tags? : (@view.View) -> Unit,
+  narrow_tags? : (@view.View) -> Unit,
   lines? : () -> Array[String] = fn() { [] },
+  narrow_lines? : () -> Array[String],
   state? : (@view.View) -> Unit,
   actions? : (@view.View) -> Unit,
   dot? : () -> String = fn() { "" },
@@ -47,7 +50,13 @@ pub fn own_head_node(
       None => holder.box(drawn) |> ignore
     }
   }
-  let shown = fn() { lines().filter(fn(l) { l != "" }) }
+  let shown = fn() {
+    let raw = match narrow_lines {
+      Some(f) if narrow => f()
+      _ => lines()
+    }
+    raw.filter(fn(l) { l != "" })
+  }
   let line_look = fn() { if narrow { head_line_narrow } else { head_line } }
   // what is under its name: the first line (what it is), the others, its tags, how it stands
   let below = fn(b : @view.View) {
@@ -62,9 +71,13 @@ pub fn own_head_node(
     b.each(fn() { shown().mapi(fn(i, l) { (i, l) }).filter(fn(x) { x.0 > 0 }) }, fn(x) { x.0 }, fn(w, x) {
       words_node(w, fn() { x.get().1 }, line_look) |> ignore
     })
-    match tags {
+    match (if narrow { narrow_tags } else { None }) {
       Some(f) => f(b)
-      None => ()
+      None =>
+        match tags {
+          Some(f) => f(b)
+          None => ()
+        }
     }
     match state {
       Some(f) =>
