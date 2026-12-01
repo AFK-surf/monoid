@@ -183,6 +183,25 @@ test "Home workspace button selects the row under the same finger on release" {
 }
 
 ///|
+test "Home workspace pull: the list closed under the finger, its release switches nothing" {
+  new_run()
+  let src = fixture("home")
+  let t = @ui.Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), platform=1)
+  let (x, y) = t.find("星火工作室").unwrap()
+  t.touch(0, x, y)
+  t.touch(1, x, y + 24.0)
+  t.draw()
+  assert_true(@sf.presenting(), msg="downward motion opens the menu")
+  let (px, py) = t.find("个人").unwrap()
+  t.touch(1, px, py)
+  @ui.view_tree().unwrap().event(t.time(), fn() { @sf.close_presented() })
+  t.touch(2, px, py)
+  t.draw()
+  assert_false(@sf.presenting())
+  assert_true(t.find("添加第一台 station") is None, msg="the workspace in view stays")
+}
+
+///|
 /// Tap the filter by its accessible name, wherever the bar puts it.
 fn tap_home_filter(t : @ui.Tester) -> Unit {
   let (x, y, w, h) = t.query(Button, label="筛选会话：全部").unwrap().rect
