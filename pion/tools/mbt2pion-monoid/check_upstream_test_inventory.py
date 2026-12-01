@@ -52,10 +52,47 @@ def extract_tests(path: str) -> list[str]:
     return out
 
 
+def strip_moon_comments(text: str) -> str:
+    """Strip `//` line comments and `/* ... */` block comments outside string literals."""
+    out: list[str] = []
+    i = 0
+    n = len(text)
+    in_str = False
+    while i < n:
+        ch = text[i]
+        if in_str:
+            out.append(ch)
+            if ch == "\\" and i + 1 < n:
+                out.append(text[i + 1])
+                i += 2
+                continue
+            if ch == '"':
+                in_str = False
+            i += 1
+        else:
+            if ch == '"':
+                in_str = True
+                out.append(ch)
+                i += 1
+            elif ch == "/" and i + 1 < n and text[i + 1] == "/":
+                i += 2
+                while i < n and text[i] != "\n":
+                    i += 1
+            elif ch == "/" and i + 1 < n and text[i + 1] == "*":
+                i += 2
+                while i + 1 < n and not (text[i] == "*" and text[i + 1] == "/"):
+                    i += 1
+                i = i + 2 if i + 1 < n else n
+            else:
+                out.append(ch)
+                i += 1
+    return "".join(out)
+
+
 def parse_moon_pkg_targets(moon_pkg_path: str) -> dict[str, list[str]]:
     if not os.path.isfile(moon_pkg_path):
         return {}
-    text = open(moon_pkg_path, encoding="utf-8").read()
+    text = strip_moon_comments(open(moon_pkg_path, encoding="utf-8").read())
     m = TARGETS_BLOCK_RE.search(text)
     if not m:
         return {}

@@ -18,6 +18,9 @@ Verifies:
 9. `check_upstream_test_inventory.py` JS-only target drift counterexample (Round-3
    repro): expanding `reports_js_wbtest.mbt` in `stillfail/moon.pkg` from `["js"]`
    to `["js", "native"]` MUST exit 1.
+10. `check_upstream_test_inventory.py` commented-out JS target counterexample (Round-4
+   repro): commenting out `"reports_js_wbtest.mbt": [ "js" ]` with `//` in
+   `stillfail/moon.pkg` MUST exit 1 (never read commented-out target rules).
 """
 from __future__ import annotations
 import json
@@ -87,21 +90,21 @@ def main() -> int:
         if "premature exit(0)" not in r1.stdout:
             sys.stderr.write(f"CASE 1 MISSING premature exit(0) diagnostic:\n{r1.stdout}\n")
             return 1
-        print("PASS 1/9: premature _exit(0) + panic batch rejected (passed=1, unexpected_failed=2)")
+        print("PASS 1/10: premature _exit(0) + panic batch rejected (passed=1, unexpected_failed=2)")
 
         # 2) Zero-match filter -> exit 2
         r2 = run_runner([pkg, "--shard", "1/1", "--include-file-substr", "does_not_exist"], env)
         if r2.returncode != 2:
             sys.stderr.write(f"CASE 2 FAILED (expected rc=2, got {r2.returncode}):\n{r2.stdout}\n{r2.stderr}\n")
             return 1
-        print("PASS 2/9: zero-match filter rejected (exit 2)")
+        print("PASS 2/10: zero-match filter rejected (exit 2)")
 
         # 3) Missing package -> exit 2
         r3 = run_runner([os.path.join(tmp, "missing_pkg"), "--shard", "1/1"], env)
         if r3.returncode != 2:
             sys.stderr.write(f"CASE 3 FAILED (expected rc=2, got {r3.returncode}):\n{r3.stdout}\n{r3.stderr}\n")
             return 1
-        print("PASS 3/9: missing package dir rejected (exit 2)")
+        print("PASS 3/10: missing package dir rejected (exit 2)")
 
         # 4) Allowlist with WRONG signature -> exit 1
         wrong_allow = os.path.join(tmp, "wrong_allow.json")
@@ -116,7 +119,7 @@ def main() -> int:
         if r4.returncode != 1 or "KNOWN-FAIL SIGNATURE MISMATCH" not in r4.stdout:
             sys.stderr.write(f"CASE 4 FAILED (rc={r4.returncode}):\n{r4.stdout}\n{r4.stderr}\n")
             return 1
-        print("PASS 4/9: allowlist failure-signature mismatch rejected (exit 1)")
+        print("PASS 4/10: allowlist failure-signature mismatch rejected (exit 1)")
 
         # 5) Allowlist with EXACT ordered lines -> exit 0, expected_upstream_red=1
         exact_allow = os.path.join(tmp, "exact_allow.json")
@@ -140,7 +143,7 @@ def main() -> int:
         if r5.returncode != 0 or "passed=1, expected_upstream_red=1, unexpected_failed=0" not in r5.stdout:
             sys.stderr.write(f"CASE 5 FAILED (rc={r5.returncode}):\n{r5.stdout}\n{r5.stderr}\n")
             return 1
-        print("PASS 5/9: exact ordered-line allowlist signature accepted (passed=1, expected_upstream_red=1)")
+        print("PASS 5/10: exact ordered-line allowlist signature accepted (passed=1, expected_upstream_red=1)")
 
         # 6) Allowlisted test that now passes -> emits ::notice::
         pass_allow = os.path.join(tmp, "pass_allow.json")
@@ -165,7 +168,7 @@ def main() -> int:
         if r6.returncode != 0 or "::notice::Known upstream-red test now PASSES" not in r6.stdout:
             sys.stderr.write(f"CASE 6 FAILED (rc={r6.returncode}):\n{r6.stdout}\n{r6.stderr}\n")
             return 1
-        print("PASS 6/9: newly passing allowlisted test emits ::notice::")
+        print("PASS 6/10: newly passing allowlisted test emits ::notice::")
 
         # 7) Geometric regression counterexample: `346×8` allowlisted vs `346×80` actual -> MUST exit 1
         prefix_allow = os.path.join(tmp, "prefix_allow.json")
@@ -189,7 +192,7 @@ def main() -> int:
         if r7.returncode != 1 or "KNOWN-FAIL SIGNATURE MISMATCH" not in r7.stdout:
             sys.stderr.write(f"CASE 7 FAILED (rc={r7.returncode}):\n{r7.stdout}\n{r7.stderr}\n")
             return 1
-        print("PASS 7/9: geometric regression (346×8 allowlisted vs 346×80 actual) rejected (exit 1)")
+        print("PASS 7/10: geometric regression (346×8 allowlisted vs 346×80 actual) rejected (exit 1)")
 
         # 8) Target-gated non-native test file alphabetically BEFORE a failing native test file -> MUST exit 1
         tpkg = os.path.join(tmp, "target_pkg")
@@ -214,7 +217,7 @@ def main() -> int:
         if r8.returncode != 1 or "passed=0, expected_upstream_red=0, unexpected_failed=1" not in r8.stdout:
             sys.stderr.write(f"CASE 8 FAILED (rc={r8.returncode}):\n{r8.stdout}\n{r8.stderr}\n")
             return 1
-        print("PASS 8/9: wasm32-only file before native test preserves exact index via [targets]+testmeta (exit 1)")
+        print("PASS 8/10: wasm32-only file before native test preserves exact index via [targets]+testmeta (exit 1)")
 
         # 9) JS-only target drift counterexample: expanding reports_js_wbtest.mbt to ["js", "native"] -> MUST exit 1
         fake_repo = os.path.join(tmp, "fake_repo")
@@ -245,9 +248,24 @@ def main() -> int:
         if r9.returncode != 1 or "JS-only exemption invalid for apps/mbui/src/stillfail/reports_js_wbtest.mbt" not in r9.stderr:
             sys.stderr.write(f"CASE 9 FAILED (rc={r9.returncode}):\n{r9.stdout}\n{r9.stderr}\n")
             return 1
-        print("PASS 9/9: expanding JS-only moon.pkg target to ['js', 'native'] rejected (exit 1)")
+        print("PASS 9/10: expanding JS-only moon.pkg target to ['js', 'native'] rejected (exit 1)")
 
-    print("OK: all 9 ci_run_sharded_tests.py + inventory self-tests passed")
+        # 10) Commented-out JS target counterexample: `// "reports_js_wbtest.mbt": [ "js" ],` -> MUST exit 1
+        open(mp_path, "w", encoding="utf-8").write(
+            mp_txt.replace('"reports_js_wbtest.mbt": [ "js" ]', '// "reports_js_wbtest.mbt": [ "js" ]')
+        )
+        r10 = subprocess.run(
+            [sys.executable, INVENTORY, "--repo-root", fake_repo],
+            capture_output=True,
+            text=True,
+            env=env,
+        )
+        if r10.returncode != 1 or "JS-only exemption invalid for apps/mbui/src/stillfail/reports_js_wbtest.mbt" not in r10.stderr:
+            sys.stderr.write(f"CASE 10 FAILED (rc={r10.returncode}):\n{r10.stdout}\n{r10.stderr}\n")
+            return 1
+        print("PASS 10/10: commenting out JS-only moon.pkg target with // rejected (exit 1)")
+
+    print("OK: all 10 ci_run_sharded_tests.py + inventory self-tests passed")
     return 0
 
 
