@@ -22,7 +22,7 @@ import { OTHERS_WAIT_MS, PresetViews, carryAll, install, likedKey, presetProject
 import { overview } from "./station-fixture.ts";
 import { Runner } from "../src/runtime.ts";
 import { FakeHost } from "../src/testing.ts";
-import { startHarness } from "./mb-harness.ts";
+import { startHarness } from "./harness.ts";
 
 const WS = "ws";
 const ME = { sub: "s1", email: "a@x.com", name: "阿一" };

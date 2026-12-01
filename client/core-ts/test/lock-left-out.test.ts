@@ -24,7 +24,7 @@ import { httpError } from "../src/station/requests.ts";
 import { hex } from "../src/util.ts";
 import { held, inForceOf, leftIn, needsAppIn, read, refusedAgain, reopenedIn, safeMode, signerKnown } from "../src/views/lock.ts";
 import { dialer } from "../src/views/pair.ts";
-import { MbLockStation } from "./mb-lock-station.ts";
+import { LockStation } from "./lock-station.ts";
 import { grant, pipe, rig } from "./lock-rig.ts";
 import { stationReplies } from "./station-fixture.ts";
 
@@ -88,7 +88,7 @@ async function setUp(o: { named?: boolean; noApp?: boolean; web?: boolean; waiti
   inner.cloudSync.credential = () => Effect.succeed({ credential: "signed-member", issued_at: 1000, expires_at: 4102444800, relay_url: "https://relay.example" });
   // Station A: the station's own code, the chain pinned and moved, the logs and bodies its members' devices gave it.
   const data = mkdtempSync(join(tmpdir(), "lock-left-out-"));
-  const c = await MbLockStation.create(data, { origin: "https://stillfail.test", station: A, workspace: "ws", workspace_name: "W", name: "a", relay_url: "", relay_urls: [], grant_keys: g.keys, peers: [{ id: A, name: "a" }], revocations: [] }, clock);
+  const c = await LockStation.create(data, { origin: "https://stillfail.test", station: A, workspace: "ws", workspace_name: "W", name: "a", relay_url: "", relay_urls: [], grant_keys: g.keys, peers: [{ id: A, name: "a" }], revocations: [] }, clock);
   await c.takeLock(before);
   await c.takeLock([...before, moved], null, true);
   // (as each member's app device brings them, POST /lock/person)

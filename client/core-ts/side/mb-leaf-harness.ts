@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
-import { harnessBinary } from "../test/mb-harness.ts";
+import { harnessBinary } from "../test/harness.ts";
 
 export interface SignedRecordInput {
   descriptor: unknown;
@@ -61,7 +61,7 @@ function encodeRecords(records: SignedRecordInput[]): { descriptor: unknown; sec
 }
 
 export function startLeafHarness(): LeafHarness {
-  const binary = harnessBinary();
+  const binary = harnessBinary("harness-leaf");
   const shellDir = mkdtempSync(join(tmpdir(), "core-mb-leaf-harness-"));
   const child = spawn(binary, ["--builder", "harness-leaf", "--shell-dir", shellDir], {
     stdio: ["pipe", "pipe", "pipe"],
