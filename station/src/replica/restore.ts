@@ -34,7 +34,7 @@ export function carriedTo(path: string, from: string, to: string, room: string |
   const at = moved(path, from, to);
   const project = room === null ? null : claudeProject(room);
   if (project === null || from === "" || at === path) return at;
-  const t = to.endsWith(sep) ? to.slice(0, -1) : to;
+  const t = to.endsWith("/") || to.endsWith("\\") ? to.slice(0, -1) : to;
   const parts = at.slice(t.length + 1).split(/[\\/]/);
   if (parts.length < 4 || !parts[0]!.startsWith("transcripts") || parts[1] !== "claude") return at;
   parts[2] = project;
@@ -44,9 +44,13 @@ export function carriedTo(path: string, from: string, to: string, room: string |
 /// `path` as it is on this station: under `to` where it was under `from`.
 export function moved(path: string, from: string, to: string): string {
   if (from === "" || from === to) return path;
-  const f = from.endsWith(sep) ? from.slice(0, -1) : from;
+  const f = from.endsWith("/") || from.endsWith("\\") ? from.slice(0, -1) : from;
   if (path === f) return to;
-  return path.startsWith(f + sep) || path.startsWith(`${f}/`) ? join(to, path.slice(f.length + 1)) : path;
+  const back = path.startsWith(`${f}\\`);
+  if (!back && !path.startsWith(`${f}/`)) return path;
+  const raw = path.slice(f.length + 1);
+  const rest = back || from.includes("\\") ? raw.replaceAll("\\", "/") : raw;
+  return join(to, rest);
 }
 
 /// What came of a restore, as the settings say it after the restart (copies.ts `overview`): `error` its words for the
