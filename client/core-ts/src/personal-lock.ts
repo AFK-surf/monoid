@@ -1339,15 +1339,18 @@ export class PersonalLock {
       } else if (
         holds
         && entries.length > 0
-        && stations
         && this.#cloudGenesis.get(sub) !== undefined
+        && this.#myKey !== null
+        && this.#cloudGenesis.get(sub)!.entry.sig?.key === this.#myKey
         && entryHash(this.#cloudGenesis.get(sub)!.entry) === entryHash(entries[0]!)
         && !this.#hasCompetingCandidate(sub, entryHash(entries[0]!))
       ) {
-        // Station-confirmed recovery for an in-flight persisted genesis (`genesisAs`): the station already holds the
-        // exact signed root we persisted before publish (e.g. crash or disk write failure between station accept and
-        // `keptAs` write). Pin it durably (clearing `genesisAs` once `keptAs` writes) instead of marking `outside`.
-        if ((this.#pinned.get(sub)?.length ?? 0) === 0 && !this.#beginning.has(sub)) {
+        // Confirmed recovery for an in-flight persisted genesis (`genesisAs`):
+        // - When stations confirmed it (`stations === true`), or on a cloud-only client with no stations configured
+        //   (`this.#env.stations === undefined`), pin durably (clearing `genesisAs` once `keptAs` writes).
+        // - When stations exist but are offline (`!stations && this.#env.stations !== undefined`), never auto-pin from
+        //   Cloud alone and never mark our own pending root `outside`.
+        if ((stations || this.#env.stations === undefined) && (this.#pinned.get(sub)?.length ?? 0) === 0 && !this.#beginning.has(sub)) {
           yield* this.#pin(sub, entries);
           this.#putSeen(sub, null);
           this.#candidates.delete(sub);
@@ -1609,19 +1612,23 @@ export class PersonalLock {
       return this.#write(key, now.length === 0 ? null : utf8(JSON.stringify(now)));
     }), asCoreError);
     const keptAside = off.length === had.length && off.every((e, i) => e === had[i]) ? Effect.void : kept(asideAs(sub), this.#aside);
-    // Roll back in-memory pin if writing `keptAs`/`asideAs` fails so the same process does not report `member` while
-    // disk has no pinned chain; only clear persisted pending genesis AFTER `keptAs` is durably written, and never while
-    // still pinned on the old root that a pending `restart` is replacing.
-    const rollback = () => {
-      if (this.#pinned.get(sub) === entries) {
-        if (was.length === 0) this.#pinned.delete(sub);
-        else this.#pinned.set(sub, was);
-        if (had.length === 0) this.#aside.delete(sub);
-        else this.#aside.set(sub, had);
-      }
-    };
+    // Roll back in-memory pin on disk write failure ONLY for initial pin of our own pending genesis (`was.length === 0
+    // && #cloudGenesis.has(sub)`), NEVER for extensions or revocations on an already-pinned chain (so a disk error can
+    // never restore revoked local membership). Only clear persisted pending genesis AFTER `keptAs` is durably written,
+    // and never while still pinned on the old root that a pending `restart` is replacing.
+    const rollbackPendingGenesis = was.length === 0 && this.#cloudGenesis.has(sub);
+    const writePin = Effect.andThen(keptAside, kept(keptAs(sub), this.#pinned));
+    const pinnedWrite = rollbackPendingGenesis
+      ? Effect.tapError(writePin, () => Effect.sync(() => {
+        if (this.#pinned.get(sub) === entries) {
+          this.#pinned.delete(sub);
+          if (had.length === 0) this.#aside.delete(sub);
+          else this.#aside.set(sub, had);
+        }
+      }))
+      : writePin;
     return Effect.andThen(
-      Effect.tapError(Effect.andThen(keptAside, kept(keptAs(sub), this.#pinned)), () => Effect.sync(rollback)),
+      pinnedWrite,
       Effect.suspend(() => {
         const pendingGen = this.#cloudGenesis.get(sub);
         if (pendingGen === undefined) return Effect.void;

@@ -2507,4 +2507,71 @@ test("persist-before-publish durability: genesis write failure blocks Cloud POST
       runner2.shutdown();
     }
   }
+
+  // 4. Disk write failure on an already-pinned chain extension (e.g. device removal) MUST NEVER roll back `#pinned`
+  //    to an older member list (revoked device stays `outside` and cannot sign grants).
+  {
+    const c = cloud();
+    const st = stations();
+    const a = device(c, "a", st);
+    const b = device(c, "b", st);
+    try {
+      await a.runner.run(a.lock.open(SUB, "why"));
+      const bKey = await b.runner.run(b.lock.makeKey());
+      const whole = await a.runner.run(a.lock.addDevice(SUB, { key: bKey, id: b.id, label: "b" }, "why"));
+      await b.runner.run(b.lock.joined(SUB, whole));
+      assert.equal(b.lock.standing(SUB), "member");
+      // A removes B:
+      await a.runner.run(a.lock.removeDevice(SUB, bKey, "why"));
+      // B's disk fails when persisting the removal chain:
+      const origSet = b.host.storageSet.bind(b.host);
+      b.host.storageSet = (k: string, v: Uint8Array) =>
+        /^personal-lock-[0-9a-f]+$/.test(k) ? Effect.fail(new HostError("EIO: pin")) : origSet(k, v);
+      assert.ok((await failed(b, b.lock.refresh(SUB))) !== null);
+      assert.equal(b.lock.standing(SUB), "outside", "disk write failure MUST NOT roll back observed revocation");
+      assert.equal((await failed(b, b.lock.signGrant(SUB, body(), "why")))?.code, "personal_outside");
+    } finally {
+      a.runner.shutdown();
+      b.runner.shutdown();
+    }
+  }
+
+  // 5. Cloud-only (no stations configured) compat client: Cloud commits genesis, HTTP response drops -> next open()
+  //    recovers our own persisted genesis as `member` (NOT `outside`), clears `genesisAs`, and signs grants!
+  {
+    let stored: Entry[] = [];
+    let dropResponse = true;
+    const c = {
+      ...cloud(),
+      call: (_sub: string, method: string, _path: string, b: unknown) => {
+        if (method === "GET") return Effect.succeed({ entries: stored });
+        const req = b as { entries: Entry[] };
+        if (stored.length > 0 && req.entries[0]!.seq === 0 && entryHash(stored[0]!) !== entryHash(req.entries[0]!)) {
+          return Effect.fail(new CoreError("lock_exists", "personal lock already exists", 409));
+        }
+        if (stored.length === 0) stored = [...req.entries];
+        if (dropResponse) {
+          dropResponse = false;
+          return Effect.fail(new CoreError("network", "response lost after Cloud commit"));
+        }
+        return Effect.succeed({ entries: stored });
+      },
+    };
+    const p = device(c, "w"); // no stations!
+    try {
+      assert.equal((await failed(p, p.lock.open(SUB, "why")))?.code, "network");
+      assert.equal(stored.length, 1);
+      const cloudRoot = entryHash(stored[0]!);
+      const committedKey = p.lock.keyId()!;
+      await p.host.time.pass(2_000);
+      await p.runner.run(p.lock.open(SUB, "why"));
+      assert.equal(p.lock.standing(SUB), "member", "cloud-only client recovers own persisted genesis as member");
+      assert.equal(p.lock.root(SUB), cloudRoot);
+      assert.equal([...p.host.storage.keys()].some((k) => k.startsWith("personal-lock-genesis-")), false);
+      const grant = await p.runner.run(p.lock.signGrant(SUB, body(), "why"));
+      assert.equal(grant.sig.key, committedKey);
+    } finally {
+      p.runner.shutdown();
+    }
+  }
 });
