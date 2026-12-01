@@ -33,10 +33,6 @@ pub enum MeshCmd {
   XShareAuthorize(String, String, String, String, Bool, Int64, Channel[Result[String, (Int, String)]])
   XShareRecordReply(String, String, Int64, Channel[Unit])
   XShareCanReply(String, String, Int64, Channel[Bool])
-  RegisterForward(PeerForwardSpec, Channel[Result[PeerForwardSpec, (Int, String)]])
-  UnregisterForward(String, Channel[Bool])
-  GetForward(String, Channel[Option[PeerForwardSpec]])
-  ForwardCount(Channel[Int])
 }
 
 pub struct MeshHandle {
@@ -291,31 +287,6 @@ pub fn MeshHandle::xshare_can_reply(self : MeshHandle, session_key : String, pee
   self.ask(MeshCmd::XShareCanReply(session_key, peer_station, now_ms, reply), reply)
 }
 
-pub fn MeshHandle::register_forward(self : MeshHandle, spec : PeerForwardSpec) -> Result[PeerForwardSpec, (Int, String)] {
-  let reply : Channel[Result[PeerForwardSpec, (Int, String)]] = Channel::new(1)
-  match self.ask(MeshCmd::RegisterForward(spec, reply), reply) {
-    Ok(r) => r
-    Err(e) => Err((503, e))
-  }
-}
-
-pub fn MeshHandle::unregister_forward(self : MeshHandle, id : String) -> Result[Bool, String] {
-  let reply : Channel[Bool] = Channel::new(1)
-  self.ask(MeshCmd::UnregisterForward(id, reply), reply)
-}
-
-pub fn MeshHandle::get_forward(self : MeshHandle, id : String) -> Result[Option[PeerForwardSpec], String] {
-  let reply : Channel[Option[PeerForwardSpec]] = Channel::new(1)
-  self.ask(MeshCmd::GetForward(id, reply), reply)
-}
-
-pub fn MeshHandle::forward_count(self : MeshHandle) -> Result[Int, String] {
-  let reply : Channel[Int] = Channel::new(1)
-  self.ask(MeshCmd::ForwardCount(reply), reply)
-}
-
-// Closes the mailbox and wakes the actor so it drains accepted messages and exits
-// cleanly even without cancelling the shared CancelToken.
 pub fn MeshHandle::stop(self : MeshHandle) -> Unit {
   self.stopped.store(1)
   self.box.stop()
@@ -337,7 +308,6 @@ enum ActorSource {
 struct ActorState {
   auth : PeerAuthState
   xshare : XShareState
-  forwards : Map[String, PeerForwardSpec]
 }
 
 fn handle_cmd(st : ActorState, cmd : MeshCmd) -> Unit {
@@ -488,28 +458,7 @@ fn handle_cmd(st : ActorState, cmd : MeshCmd) -> Unit {
     MeshCmd::XShareCanReply(skey, peer, now_ms, reply) => {
       let _ = reply.send(st.xshare.can_reply(skey, peer, now_ms))
     }
-    MeshCmd::RegisterForward(spec, reply) => {
-      match st.auth.authorize_peer(spec.peer_id, spec.workspace, false) {
-        Err(e) => {
-          let _ = reply.send(Err(e))
-        }
-        Ok(_) => {
-          st.forwards.set(spec.id, spec)
-          let _ = reply.send(Ok(spec))
-        }
-      }
-    }
-    MeshCmd::UnregisterForward(id, reply) => {
-      let existed = st.forwards.contains(id)
-      let _ = st.forwards.remove(id)
-      let _ = reply.send(existed)
-    }
-    MeshCmd::GetForward(id, reply) => {
-      let _ = reply.send(st.forwards.get(id))
-    }
-    MeshCmd::ForwardCount(reply) => {
-      let _ = reply.send(st.forwards.length())
-    }
+
   }
 }
 
@@ -536,7 +485,6 @@ pub fn run_mesh_actor(
   let state = ActorState::{
     auth: PeerAuthState::new(config.self_id),
     xshare: XShareState::new(),
-    forwards: Map::new(),
   }
   let _ = ready.send(true)
   let mut running = true

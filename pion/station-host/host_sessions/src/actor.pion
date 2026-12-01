@@ -21,30 +21,45 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
   let db = match engine.app.gen().resources.db { Some(db) => db; None => { engine.close(); let _ = ready.send(false); return Err("sessions database closed") } }
   let schedule = JobSchedule::{adopted:Map::new(),next_check:0L,through:-1L}
   let jobs = open_jobs(w,data,port,db,schedule)
+  let remoting = open_remoting(engine,data,db,jobs,plane,box,admin)
   let _ = ready.send(true)
   let (count,grace) = warm_policy(w,data)
   let rooms = RoomUses::{counts:Mutex::new(Map::new())}
-  let owner = TurnOwner::{rooms:rooms,inbox_changed:false,assets:assets,failed_input:Map::new(),quota_generation:Map::new(),warm:Map::new(),warm_count:count,warm_grace:grace,accounts:Map::new(),events:events,active:Map::new(),box:box,data:data,port:port}
+  let owner = TurnOwner::{rooms:rooms,inbox_changed:false,assets:assets,failed_input:Map::new(),quota_generation:Map::new(),warm:Map::new(),warm_count:count,warm_grace:grace,accounts:Map::new(),events:events,active:Map::new(),box:box,data:data,port:port,archived:[]}
   let counter = UsageCounter::new()
   let started = clock_now_ms(w)
+  let waits = WaitPool::new()
   scope(w,fn(s : Scope) -> Unit {
+    waits.start(s)
     spawn(s,fn() -> Unit { counter.serve(w,data,started,stop) })
     counter.changed("")
     match upkeep { Some(h) => spawn(s,fn() -> Unit { patrol_rooms(w,data,box,rooms,h.limits,stop) }); None => () }
     while !host_runtime::cancelled(stop) && !engine.app.host.exited && !engine.app.host.flags.failed {
-      engine.app.host.tick()
-      match engine.wait(schedule.delay(jobs,clock_now_ms(w),trim_warm(w,owner))) {
+      engine.tr.drain()
+      remoting.fire(remote_now())
+      if remoting.notified {
+        remoting.notified = false
+        match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
+      }
+      let warm = trim_warm(w,owner)
+      let due = remoting.delay(remote_now())
+      match engine.wait(schedule.delay(jobs,clock_now_ms(w),if due>=0L && (warm<0L || due<warm) { due } else { warm })) {
         None => ()
+        Some(Sys(id, _)) if id == MESH_WAKE => remoting.drain()
+        Some(Sys(id, bytes)) if id != 1L && remoting.on_sys(id,bytes) => ()
         Some(Sys(id, bytes)) if id != 1L => {
           match station_sys::decode_sys_event(bytes) { Some(ev) => { let _ = jobs.handle_sys_event(id,ev,clock_now_ms(w)) }; _ => () }
         }
         Some(Sys(_, _)) => match box.receive() {
           Some(Lease(key,at,archived,ch)) => { let _ = ch.send(lease_room(db,jobs,owner,key,at,archived)) }
-          Some(Serving) => match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
+          Some(Serving) => {
+            remoting.start()
+            match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
+          }
           Some(Http(command,done)) => {
             owner.inbox_changed = match command { Message(_,_) | JobNotify(_,_) => true; _ => false }
             let r = match command {
-              Mcp(auth,body) => match mcp(w,s,db,jobs,owner,auth,body,plane,upkeep,vault,done) { Some(r) => r; None => continue }
+              Mcp(auth,body) => match mcp(w,s,db,jobs,owner,auth,body,plane,upkeep,vault,remoting,waits,done) { Some(r) => r; None => continue }
               JobUpkeep => {
                 let result = jobs.upkeep(clock_now_ms(w))
                 reply(200,base_codec::json_stringify(base_codec::json_obj([("capped",base_codec::json_int(result.capped))])))
@@ -67,6 +82,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               Message(id,body) => message(w,db,id,body)
             }
             let _ = done.send(r)
+            for key in owner.archived { remoting.archived(key) }
+            owner.archived.clear()
             if r.status == 200 && owner.inbox_changed { match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () } }
           }
           Some(WarmClosed(key,stamp)) => match owner.warm.get(key) { Some(r) if r.stamp==stamp => { let _ = owner.warm.remove(key) }; _ => () }
@@ -110,10 +127,13 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           None => ()
         }
         Some(ShellDone(d)) if d.id==usage_shell_id => { let _ = counter.done.send(UsageCompletion::{error:d.error,json:d.json,bytes:match d.bytes { Some(b) => Some(base_codec::base64_encode(b)); None => None }}) }
-        Some(ShellDone(d)) if d.id<0L => match plane { Some(p) => { let blob=match d.bytes { Some(b) => Some(b.to_string()); None => None }; let msg=host_mesh::PlaneMessage::Completion(d.id,d.error,d.json,blob); let _=p.input.send(move msg) }; None => () }
+        Some(ShellDone(d)) if d.id<0L => match plane { Some(p) => { let msg=host_mesh::PlaneMessage::Completion(d.id,d.error,d.json,match d.bytes { Some(b) => Some(b.to_string()); None => None }); let _=p.input.send(move msg) }; None => () }
+        Some(ShellDone(d)) => engine.tr.on_shell_done(d)
         Some(ev) => engine.app.host.dispatch_event(ev)
       }
     }
+    remoting.close()
+    waits.stop()
     for key in owner.warm.keys() { host_runtime::cancel(owner.warm[key].stop) }
     host_runtime::cancel(stop)
     counter.wake.close()
