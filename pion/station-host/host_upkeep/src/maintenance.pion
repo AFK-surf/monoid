@@ -147,3 +147,25 @@ fn clean_idle(w : World,t : host_runtime::CancelToken,db : sql_db::Db,data : Str
   fs_write_atomic_bytes(data + "/upkeep-state.json",base_codec::json_stringify(base_codec::json_obj(fields)).to_bytes())?
   Ok(count)
 }
+
+// The session owner starts this worker once it can grant leases. Its stop
+// token also interrupts pack and reclaim operations during handover.
+pub fn patrol_sessions(w : World,t : host_runtime::CancelToken,data : String,owner : SessionMaintenance,ttl : Int64,measure : (sql_db::Db,Int64) -> Result[Unit,String]) -> Result[Unit,String] {
+  let opened : Result[host_runtime::Reactor[Int],String] = host_runtime::Reactor::open(w,t)
+  let poll = opened?
+  let db = match sql_db::Db::attach(data + "/stillfail.db") { Ok(d) => d; Err(e) => { poll.close(w); return Err(e.message) } }
+  let cadence = ArchiveCadence::new(clock_now_ms(w))
+  let result = fn() -> Result[Unit,String] {
+    while !host_runtime::cancelled(t) {
+      let _ = poll.wait(w,60000)?
+      if host_runtime::cancelled(t) { break }
+      let now = clock_now_ms(w)
+      match measure(db,now) { Err(e) => io_eprintln(w,e); Ok(_) => () }
+      match cadence.run_archive_upkeep_if_due(w,t,db,data,now,ttl,owner) { Err(e) => io_eprintln(w,e); Ok(_) => () }
+    }
+    Ok(())
+  }()
+  db.close()
+  poll.close(w)
+  result
+}

@@ -77,7 +77,12 @@ fn profile_config(w : World, data : String, id : String, runtime : String) -> Re
 
 fn claude_token(w : World, profile : station_drivers::Profile) -> Result[Option[String],String] {
   if !station_drivers::access_kind_eq(profile.access_kind,station_drivers::AccessKind::Subscription) { return Ok(None) }
-  setup_token(w,profile.home)
+  let path = profile.home + "/.credentials.json"
+  if !fs_exists(w,path) { return Ok(None) }
+  let login = prop(disk_json(w,path)?,"claudeAiOauth")
+  if field(login,"refreshToken") == "" { return setup_access(w,login) }
+  if !(prop(login,"expiresAt") is Num(n,_) && n > clock_now_ms(w).to_double()) { return Err("session credential expired") }
+  match optional(field(login,"accessToken")) { Some(token) => Ok(Some(token)); None => Err("missing session credential") }
 }
 
 fn setup_token(w : World, home : String) -> Result[Option[String],String] {
@@ -85,6 +90,10 @@ fn setup_token(w : World, home : String) -> Result[Option[String],String] {
   if !fs_exists(w,path) { return Ok(None) }
   let login = prop(disk_json(w,path)?,"claudeAiOauth")
   if field(login,"refreshToken") != "" { return Ok(None) }
+  setup_access(w,login)
+}
+
+fn setup_access(w : World,login : base_codec::Json) -> Result[Option[String],String] {
   match prop(login,"scopes") {
     Arr(scopes) => {
       let mut inference = false

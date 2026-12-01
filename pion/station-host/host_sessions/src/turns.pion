@@ -29,6 +29,7 @@ struct Running {
 }
 
 struct TurnOwner {
+  rooms : RoomUses
   mut inbox_changed : Bool
   assets : String
   failed_input : Map[String,String]
@@ -103,6 +104,7 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
   }
   for row in rows {
     let key = text_column(row,"key")
+    if owner.rooms.held(key) { continue }
     let newest = latest[key]
     if owner.failed_input.get(key) == Some(newest) { continue }
     let running = owner.active.get(key)
@@ -174,7 +176,7 @@ fn start_runner(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner 
 }
 
 fn compact_chat(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String) -> Result[Unit,String] {
-  if owner.active.get(key).is_some() { return Err("session is busy") }
+  if owner.rooms.held(key) || owner.active.get(key).is_some() { return Err("session is busy") }
   let target = base_codec::json_str(key)
   let row = match db.first("SELECT s.*,t.id AS thread FROM sessions s JOIN thread_sessions ts ON ts.session=s.key AND ts.left_at IS NULL JOIN threads t ON t.id=ts.thread WHERE s.key=? AND s.runtime='claude' AND s.archived_at IS NULL AND s.runtime_session_id IS NOT NULL ORDER BY (t.home=s.key) DESC,t.id LIMIT 1",[target]) {
     Ok(Some(r)) => r

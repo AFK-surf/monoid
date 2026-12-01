@@ -3,6 +3,10 @@ name = "host_sessions"
 version = "0.1.0"
 
 [dependencies]
+builders_usage = { path = "../../station/packages/builders_usage" }
+builders_core = { path = "../../station/packages/builders_core" }
+readops_local = { path = "../../station/packages/readops_local" }
+host_vault = { path = "../host_vault" }
 host_upkeep = { path = "../host_upkeep" }
 host_mesh = { path = "../host_mesh" }
 host_native = { path = "../host_native" }
@@ -33,5 +37,5 @@ station_jobs = { path = "../../station-main/packages/station_jobs" }
 station_sys = { path = "../../station-main/packages/station_sys" }
 
 [link.linux]
-c_sources = ["native/runner_socket.c", "../../station-main/packages/station_sys/native/station_sys.c"]
+c_sources = ["native/runner_socket.c", "native/skill_file.c", "../../station-main/packages/station_sys/native/station_sys.c"]
 libs = ["pthread"]
