@@ -270,22 +270,38 @@ pub async fn left_of(k : Keeper, ws : String?, device : String, hello : Json, su
   }
   let apps = s.devices.values().any(d => d.kind == "app" && d.sub == sub)
   let own_only = s.members.contains(sub) && (s.persons.contains(sub) || apps)
-  let approvers = []
-  for _, d in s.devices {
-    if approvers.length() >= approvers_most {
-      break
+  let approvers : Array[Json] = []
+  if own_only {
+    for _, d in s.devices {
+      if approvers.length() >= approvers_most {
+        break
+      }
+      if d.kind == "app" && d.sub == sub {
+        approvers.push(Json::string(d.id))
+      }
     }
-    if d.kind == "app" &&
-      (if own_only {
-        d.sub == sub
-      } else {
-        let r = s.members.get(d.sub).unwrap_or("")
-        r == "owner" || r == "admin"
-      }) {
-      approvers.push(Json::string(d.id))
+  } else {
+    let need_owner = s.members.get(sub).unwrap_or("") == "owner"
+    let admins : Array[Json] = []
+    for _, d in s.devices {
+      if d.kind != "app" {
+        continue
+      }
+      let r = s.members.get(d.sub).unwrap_or("")
+      if r == "owner" && approvers.length() < approvers_most {
+        approvers.push(Json::string(d.id))
+      } else if !need_owner && r == "admin" && admins.length() < approvers_most {
+        admins.push(Json::string(d.id))
+      }
+    }
+    for id in admins {
+      if approvers.length() >= approvers_most {
+        break
+      }
+      approvers.push(id)
     }
   }
-  Some({ "approvers": Json::array(approvers), "apps": Json::boolean(apps) })
+  Some({ "approvers": Json::array(approvers), "apps": Json::boolean(apps), "v": Json::number(2.0) })
 }
 
 ///|

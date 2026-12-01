@@ -1135,29 +1135,35 @@ fn build_lock_refusal_extras(
           }
           if !in_devs {
             let bound = s.members.contains(sub) && s.persons.contains(sub)
+            let need_owner = s.members.get(sub) is Some(m) && m.role == "owner"
             let own : Array[base_codec::Json] = []
-            let mgr : Array[base_codec::Json] = []
+            let owners : Array[base_codec::Json] = []
+            let admins : Array[base_codec::Json] = []
             let dkeys = s.devices.keys()
             for di in 0..<dkeys.length() {
               if s.devices.get(dkeys[di]) is Some(d) && d.kind == "app" {
                 if d.sub == sub {
-                  if own.length() < REFUSAL_APPROVERS_MOST {
-                    own.push(base_codec::json_str(d.id))
-                  }
-                } else if !bound && mgr.length() < REFUSAL_APPROVERS_MOST {
-                  if s.members.get(d.sub) is Some(m) && (m.role == "owner" || m.role == "admin") {
-                    mgr.push(base_codec::json_str(d.id))
-                  }
+                  if own.length() < REFUSAL_APPROVERS_MOST { own.push(base_codec::json_str(d.id)) }
+                } else if !bound && s.members.get(d.sub) is Some(m) {
+                  if m.role == "owner" && owners.length() < REFUSAL_APPROVERS_MOST { owners.push(base_codec::json_str(d.id)) }
+                  else if !need_owner && m.role == "admin" && admins.length() < REFUSAL_APPROVERS_MOST { admins.push(base_codec::json_str(d.id)) }
                 }
               }
             }
             let apps = own.length() > 0
-            let approvers = if bound || apps { own } else { mgr }
+            if !bound && !apps && !need_owner {
+              for ai in 0..<admins.length() {
+                if owners.length() >= REFUSAL_APPROVERS_MOST { break }
+                owners.push(admins[ai])
+              }
+            }
+            let approvers = if bound || apps { own } else { owners }
             extras.push((
               "left",
               base_codec::json_obj([
                 ("approvers", base_codec::json_arr(approvers)),
                 ("apps", base_codec::json_bool(apps)),
+                ("v", base_codec::json_num(2.0)),
               ]),
             ))
           }

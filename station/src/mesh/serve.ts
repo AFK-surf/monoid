@@ -184,7 +184,7 @@ const APPROVERS_MOST = 16;
 /// none is told to install one rather than ask owners who cannot approve it (client/core-ts/src/views/lock.ts
 /// `needsAppIn`; the owner, 2026-11-13: 「开了安全模式那就需要 app」). It says nothing of the list beyond the asking
 /// device's own person (whom `approvers` names already where they have one); a core from before reads `approvers` alone.
-function leftOf(cloud: Cloud, ws: string | null, device: string, hello: any, sub: string): { approvers: string[]; apps: boolean } | null {
+function leftOf(cloud: Cloud, ws: string | null, device: string, hello: any, sub: string): { approvers: string[]; apps: boolean; v: number } | null {
   if (cloud.chain(ws)?.state?.moved === undefined) return null;
   const locked = cloud.locked(ws);
   if (locked === null || locked.waiting === true || locked.state === null) return null;
@@ -194,11 +194,22 @@ function leftOf(cloud: Cloud, ws: string | null, device: string, hello: any, sub
   if (ids.some((id) => s.devices.has(id))) return null;
   const apps = [...s.devices.values()].some((d) => d.kind === "app" && d.sub === sub);
   const ownOnly = s.members.has(sub) && (s.persons.has(sub) || apps);
-  const approvers = [...s.devices.values()]
-    .filter((d) => d.kind === "app" && (ownOnly ? d.sub === sub : ["owner", "admin"].includes(s.members.get(d.sub)?.role ?? "")))
-    .map((d) => d.id)
-    .slice(0, APPROVERS_MOST);
-  return { approvers, apps };
+  let approvers: string[];
+  if (ownOnly) {
+    approvers = [...s.devices.values()].filter((d) => d.kind === "app" && d.sub === sub).map((d) => d.id).slice(0, APPROVERS_MOST);
+  } else {
+    const needOwner = s.members.get(sub)?.role === "owner";
+    const owners: string[] = [];
+    const admins: string[] = [];
+    for (const d of s.devices.values()) {
+      if (d.kind !== "app") continue;
+      const role = s.members.get(d.sub)?.role;
+      if (role === "owner") owners.push(d.id);
+      else if (!needOwner && role === "admin") admins.push(d.id);
+    }
+    approvers = [...owners, ...admins].slice(0, APPROVERS_MOST);
+  }
+  return { approvers, apps, v: 2 };
 }
 
 /// How much of what took a device out a refusal tells at most.

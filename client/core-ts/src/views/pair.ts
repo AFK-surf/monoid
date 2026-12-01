@@ -52,7 +52,7 @@ import { type BoxCert, fromB64url } from "../vault/crypto.ts";
 import { type Checked, checkLock } from "../vault/lock-check.ts";
 import { Priority } from "../sync/scheduler.ts";
 import { ownBuild } from "../station/oldest.ts";
-import { Lock, approvedHere, asked, baseOf, beginsFor, beginsHere, bindsHere, leftAppsIn, leftIn, needsAppIn, deviceText, deviceVerifyCode, fold, held, inForceOf, live, lockSeen, movedHere, movedWorks, nameOf, offOwnLock, onBoundPerson, reboundIn, pairs, putOnBound, read, refusedAgain, safeMode, sayAdmit, signerKnown, signerLoading, signerOf, stateOf, unnote, view, withBound, notedRole, roleText } from "./lock.ts";
+import { Lock, approvedHere, asked, baseOf, beginsFor, beginsHere, bindsHere, leftAppsIn, leftIn, leftLegacyIn, needsAppIn, deviceText, deviceVerifyCode, fold, held, inForceOf, live, lockSeen, movedHere, movedWorks, nameOf, offOwnLock, onBoundPerson, reboundIn, pairs, putOnBound, read, refusedAgain, safeMode, sayAdmit, signerKnown, signerLoading, signerOf, stateOf, unnote, view, withBound, notedRole, roleText } from "./lock.ts";
 import { BOX_KEY, type HandedVault, handoverForApproved, needsBoxForHandover, pairBoxCerts, previewHandoverVaults, takeHanded } from "./vault.ts";
 import type { Said } from "../lock-statements.ts";
 
@@ -232,7 +232,12 @@ function placesFor(inner: Inner, hello: J, peer: string, me: string): { places: 
       }
       const m = movedPlace(inner, w, ws, account, hello, peer, me, now);
       if (m === null || (who !== null && m.c.sub !== who.sub)) continue;
-      who ??= m.c;
+      if (who !== null && m.admit?.again === true) {
+        if (who.email.trim().toLowerCase() !== m.admit.email.trim().toLowerCase()) continue;
+        who = { sub: who.sub, email: m.admit.email, name: "" };
+      } else {
+        who ??= m.c;
+      }
       places.push({ ws, sub: m.c.sub, account, moved: true, ...(m.admit !== undefined ? { admit: m.admit, joins: true } : {}) });
       continue;
     }
@@ -298,45 +303,75 @@ function movedPlace(inner: Inner, w: J, ws: string, account: string, hello: J, p
   if (c === null || c.sub === "") return null;
   if (get(hello, "kind") === "web") return c.sub === account ? { c } : null;
   const admit = admitOf(inner, ws, account, c, hello, peer);
-  return admit === null ? null : { c, admit };
+  if (admit === null) return null;
+  // For an existing roster entry (carried unbound with no app), display the roster's own email alone so an untrusted
+  // cloud name cannot misidentify who in the roster is being bound.
+  const shown = admit.again ? { sub: c.sub, email: admit.email, name: "" } : c;
+  return { c: shown, admit };
+}
+
+/// Re-checks against this approver's own signed roster that `sub` is still eligible for a first-device admission:
+/// unbound to any personal lock, zero app devices on the roster, membership presence matching `expectedAgain`, and
+/// matching the roster's own email when `sub` is already in `members`.
+function firstAdmitRefusal(inner: Inner, ws: string, sub: string, expectedEmail: string, expectedAgain: boolean): CoreError | null {
+  const f = stateOf(inner, ws);
+  const existing = f.members.get(sub);
+  const what = expectedEmail || nameOf(inner, ws);
+  if (f.persons.has(sub) || [...f.devices.values()].some((d) => d.sub === sub && d.kind === "app")) {
+    return new CoreError("lock_changed", t("core-misc.lock.changedMeanwhile", { what }));
+  }
+  if ((existing !== undefined) !== expectedAgain) {
+    return new CoreError("lock_changed", t("core-misc.lock.changedMeanwhile", { what }));
+  }
+  if (existing !== undefined) {
+    const rosterEmail = existing.email?.trim() ?? "";
+    if (rosterEmail === "" || rosterEmail.toLowerCase() !== expectedEmail.trim().toLowerCase()) {
+      return new CoreError("lock_changed", t("core-misc.lock.changedMeanwhile", { what }));
+    }
+  }
+  return null;
 }
 
 /// Someone's first device where the chain moved (an app): who an owner's or admin's device here says a member, `member
 /// {sub, email, lock, role}`, `lock` the log of their own the hello brought (`log`), checked by the person logs' rules
-/// as the credential's person's (`sub`) with the asking device on it (its base key, the connection's peer). One the list
-/// names already under that log is not asked for here (their own devices put it on their log: the personal exchange);
-/// one it names under another (their lock begun anew) is taken out of what bound them before as it is said again with
-/// this one (`again`). The role is what the person on this device chose as they added them here (views/lock.ts
-/// `notedRole`, else a member), lowered to the view's where that is lower (a viewer, or one lowered elsewhere since):
-/// never an admin or an owner on the view's word, which is the control plane's (one added as an admin on another
-/// device comes in a member here, made an admin by an owner's change of their role). The rules decide whether this device may give it (`plan`, before the person is asked):
-/// one it may not, its note's or the view's (an admin's device and an owner), shows no code. The credential is the
-/// cloud's word that they are a member: it lets nobody in by itself; the code typed face to face here and this device's
-/// signature do. Null: no code shown for it.
+/// as the credential's person's (`sub`) with the asking device on it (its base key, the connection's peer). A member
+/// already bound to a personal lock or already listed with an app device on this approver's roster is refused here
+/// (never replaced under a first-device admission prompt); only newcomers and carried unbound members with zero app
+/// devices are admitted. For a carried member, the credential's email must match the signed roster's email for `sub`,
+/// and the roster's own email is written and shown. The role is what the person on this device chose as they added
+/// them here (views/lock.ts `notedRole`, else their carried roster role or a member), lowered to the view's where that
+/// is lower (a viewer, or one lowered elsewhere since): never an admin or an owner on the view's word alone. The rules
+/// decide whether this device may give it (`plan`, before the person is asked): one it may not, its note's or the
+/// view's (an admin's device and an owner), shows no code. Null: no code shown for it.
 export type Admit = { lock: string; role: string; email: string; again: boolean };
 function admitOf(inner: Inner, ws: string, account: string, c: { sub: string; email: string }, hello: J, peer: string): Admit | null {
   if (c.sub === account || c.email === "") return null;
   const f = stateOf(inner, ws);
   const role = f.members.get(account)?.role;
   if (role !== "owner" && role !== "admin") return null;
+  // Never silently replace a member already bound to a personal lock or already holding an app device on the roster.
+  if (f.persons.has(c.sub) || [...f.devices.values()].some((d) => d.sub === c.sub && d.kind === "app")) return null;
+  const existing = f.members.get(c.sub);
+  const rosterEmail = existing?.email?.trim() ?? "";
+  if (existing !== undefined && (rosterEmail === "" || rosterEmail.toLowerCase() !== c.email.trim().toLowerCase())) return null;
+  const email = existing !== undefined ? rosterEmail : c.email;
   const rawLogs = get(hello, "logs");
   const log = (isObject(rawLogs) && Object.hasOwn(rawLogs, c.sub) && Array.isArray(rawLogs[c.sub]) ? rawLogs[c.sub] : arr(get(hello, "log"))) as Entry[];
   if (log.length === 0 || utf8(JSON.stringify(log)).length > CARRY_BYTES) return null;
   const chain = checkChain(log, c.sub);
   if (chain === null || ![...chain.devices.values()].some((d) => d.id === peer)) return null;
   const lock = entryHash(log[0]!);
-  const bound = f.persons.get(c.sub);
-  if (bound === lock) return null;
   const viewed = str(arr(get(view(inner, ws), "members")).find((m) => m?.sub === c.sub)?.role);
   if (viewed !== "owner" && viewed !== "admin" && viewed !== "member" && viewed !== "viewer") return null;
+  const again = existing !== undefined;
   // (the view's role only lowers or refuses: one this device may not give, as an admin's an owner, shows no code)
-  if (movedPlan(inner, ws, account, c.sub, { lock, role: viewed, email: c.email, again: f.members.has(c.sub) }) === null) return null;
+  if (movedPlan(inner, ws, account, c.sub, { lock, role: viewed, email, again }) === null) return null;
   // (a note this device may not give refuses as well, whatever the view lowers it to)
-  const noted = notedRole(inner, ws, account, c.sub, c.email);
-  if (noted !== null && movedPlan(inner, ws, account, c.sub, { lock, role: noted, email: c.email, again: f.members.has(c.sub) }) === null) return null;
-  // (one the state names already, as a member the chain as it moved still names unbound: their role there, which their
-  // devices signed for, the note's where this device noted one; else a member; each lowered to the view's)
-  const a: Admit = { lock, role: lower(noted ?? f.members.get(c.sub)?.role ?? "member", viewed), email: c.email, again: f.members.has(c.sub) };
+  const noted = notedRole(inner, ws, account, c.sub, email);
+  if (noted !== null && movedPlan(inner, ws, account, c.sub, { lock, role: noted, email, again }) === null) return null;
+  // (one the state names already, as a member the chain as it moved still names unbound with no app: their role there,
+  // which their devices signed for, the note's where this device noted one; else a member; each lowered to the view's)
+  const a: Admit = { lock, role: lower(noted ?? existing?.role ?? "member", viewed), email, again };
   return movedPlan(inner, ws, account, c.sub, a) === null ? null : a;
 }
 /// The lower of two roles (viewer, member, admin, owner): the view's word only lowers what this device noted.
@@ -775,11 +810,13 @@ function approve(inner: Inner, a: Asking): Effect.Effect<J> {
     // did) said in this person's own log, the person asked once a workspace; let in by the stations as their state
     // names it, its hello bringing its log.
     for (const p of a.places.filter((x) => x.admit !== undefined)) {
-      const said = yield* Effect.result(sayAdmit(inner, p.account, p.ws, admitSaid(p.sub, p.admit!), a.email || a.name));
+      const admit = p.admit!;
+      const guard = () => firstAdmitRefusal(inner, p.ws, p.sub, admit.email, admit.again);
+      const said = yield* Effect.result(sayAdmit(inner, p.account, p.ws, admitSaid(p.sub, admit), admit.again ? admit.email : (a.email || a.name), guard));
       // (what this person noted as they added them here is used: it goes, `unnote`)
       if (said._tag === "Success") {
         done.push(p.ws);
-        unnote(inner, p.ws, p.sub, p.admit!.email);
+        unnote(inner, p.ws, p.sub, admit.email);
       } else failed.push({ ws: p.ws, error: said.failure.message, code: said.failure.code });
       if (pending === null && said._tag === "Success" && isObject(said.success) && isObject(said.success.pending)) pending = said.success.pending;
     }
@@ -1052,18 +1089,31 @@ function waitingIn(inner: Inner, base: string): { workspaces: string[]; approver
       }
       const known = force.said === "on" ? f : fold(h.entries);
       const hasApp = [...known.devices.values()].some((d) => d.id !== base && d.sub === sub && d.kind === "app" && typeof d.sign_key === "string");
-      // Older stations return empty `left.approvers` for a carried unbound member who has no app device yet; fall back
-      // to the moved chain's owners and admins when an app device is asking.
+      // Stations before left v2 return empty `left.approvers` for a carried unbound member who has no app device yet;
+      // fall back to the moved chain's owners and admins only for those older stations, never overriding an explicit
+      // empty list from a v2+ station.
       const carriedWithoutApp = force.said !== "on" && known.members.has(sub) && !known.persons.has(sub) && !hasApp;
-      if (left !== null && (left.length > 0 || !inner.host.appKeys || !carriedWithoutApp)) {
+      if (left !== null && (left.length > 0 || !inner.host.appKeys || !carriedWithoutApp || !leftLegacyIn(inner, ws))) {
         approvers.set(ws, left.filter((id) => id !== base));
         continue;
       }
       // (not someone's first device where the chain names them with an app of their own and binds them to no log: their
       // own devices approve it, `carriedUnbound`)
       const first = inner.host.appKeys === true && (!known.members.has(sub) || (!known.persons.has(sub) && !hasApp) || (force.said === "on" && known.persons.get(sub) !== personal.root(sub))) && !carriedUnbound(inner, ws, sub);
-      const here = [...known.devices.values()].filter((d) => d.id !== base && d.kind === "app" && typeof d.sign_key === "string" && (d.sub === sub || (first && ["owner", "admin"].includes(known.members.get(d.sub)?.role ?? ""))));
-      const ids = new Set([...here.map((d) => d.id as string), ...(inner.host.appKeys === true ? [] : personal.approvers(sub).map((d) => d.id))]);
+      const needOwner = known.members.get(sub)?.role === "owner";
+      const own: string[] = [];
+      const owners: string[] = [];
+      const admins: string[] = [];
+      for (const d of known.devices.values()) {
+        if (d.id === base || d.kind !== "app" || typeof d.sign_key !== "string") continue;
+        if (d.sub === sub) own.push(d.id as string);
+        else if (first) {
+          const role = known.members.get(d.sub)?.role;
+          if (role === "owner") owners.push(d.id as string);
+          else if (!needOwner && role === "admin") admins.push(d.id as string);
+        }
+      }
+      const ids = new Set([...own, ...owners, ...admins, ...(inner.host.appKeys === true ? [] : personal.approvers(sub).map((d) => d.id))]);
       ids.delete(base);
       approvers.set(ws, [...ids]);
       continue;

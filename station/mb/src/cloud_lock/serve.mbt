@@ -80,23 +80,39 @@ pub fn left_of(cloud : Cloud, ws : String?, device : String, hello : Json?, sub 
   }
   let apps = s.devices.values().any(d => d.kind == "app" && d.sub == sub)
   let own_only = s.members.contains(sub) && (s.persons.contains(sub) || apps)
-  let approvers = s.devices
-    .values()
-    .filter(d => {
-      d.kind == "app" &&
-      (if own_only {
-        d.sub == sub
-      } else {
-        match s.members.get(d.sub) {
-          Some(m) => m.role == "owner" || m.role == "admin"
-          None => false
-        }
-      })
-    })
-    .map(d => d.id)
-    .take(approvers_most)
-    .collect()
-  Some(jobj([("approvers", jstrs(approvers)), ("apps", Json::boolean(apps))]))
+  let approvers = if own_only {
+    s.devices
+      .values()
+      .filter(d => d.kind == "app" && d.sub == sub)
+      .map(d => d.id)
+      .take(approvers_most)
+      .collect()
+  } else {
+    let need_owner = match s.members.get(sub) {
+      Some(m) => m.role == "owner"
+      None => false
+    }
+    let owners : Array[String] = []
+    let admins : Array[String] = []
+    for d in s.devices.values() {
+      if d.kind != "app" {
+        continue
+      }
+      match s.members.get(d.sub) {
+        Some(m) if m.role == "owner" => if owners.length() < approvers_most { owners.push(d.id) }
+        Some(m) if !need_owner && m.role == "admin" => if admins.length() < approvers_most { admins.push(d.id) }
+        _ => ()
+      }
+    }
+    for id in admins {
+      if owners.length() >= approvers_most {
+        break
+      }
+      owners.push(id)
+    }
+    owners
+  }
+  Some(jobj([("approvers", jstrs(approvers)), ("apps", Json::boolean(apps)), ("v", Json::number(2.0))]))
 }
 
 ///|
