@@ -2,6 +2,9 @@
 
 import "base_codec"
 import "station_jobs"
+import "station_screens"
+import "station_sys"
+import "station_whole"
 
 test "w17l: sort_strings_asc heapsort + 12000-entry json_to_sorted_entries fast-path and fallback" {
   let empty : Array[String] = []
@@ -74,5 +77,169 @@ test "w17l: sort_strings_asc heapsort + 12000-entry json_to_sorted_entries fast-
   let sorted_leg = json_to_sorted_entries(legacy_arr)
   if base_codec::json_stringify(base_codec::json_arr(sorted_fb)) != base_codec::json_stringify(base_codec::json_arr(sorted_leg)) {
     panic("unsorted obj vs legacy arr fallback mismatch")
+  }
+}
+
+fn peer_tasks_test_proc_backend() -> station_jobs::ProcBackend {
+  let next_pid = [5000]
+  station_jobs::ProcBackend::{
+    spawn_proc: fn(_id : Int64, _opts : station_sys::SpawnOptions) -> Result[station_sys::ChildProcess, String] {
+      next_pid[0] = next_pid[0] + 1
+      let p = next_pid[0]
+      Ok(station_sys::ChildProcess::{ handle: p.to_int64(), pid: p })
+    },
+    kill_handle: fn(_cp : station_sys::ChildProcess, _sig : Int, _g : Bool) -> Int { 0 },
+    close_handle: fn(_cp : station_sys::ChildProcess) -> Bool { true },
+    kill_pid: fn(_pid : Int, _sig : Int, _g : Bool) -> Int { 0 },
+    proc_start_time_ms: fn(_pid : Int) -> Option[Int64] { Some(1000L) },
+    base_env: fn() -> Array[String] { [] },
+    random_token: fn() -> Result[String, String] { Ok("peer-tasks-test-token-0123456789abcdef0123") },
+  }
+}
+
+fn peer_tasks_test_core(now_ref : Array[Int64]) -> station_whole::WholeCore {
+  let cfg = station_whole::WholeCoreConfig::{
+    station_id: "st-peer-tasks-test",
+    station_build: "0.1.12040",
+    data_dir: "/data-peer-tasks-test",
+    drive_roots: ["/data-peer-tasks-test/drive"],
+    drive_protected: ["/data-peer-tasks-test"],
+    assets_dir: "/data-peer-tasks-test/assets",
+    runner_bin: "/bin/true",
+    mcp_port: 0,
+    home_workspace: "ws-main",
+    allowed_workspaces: ["ws-main"],
+    rig_workspaces: ["ws-rig"],
+    rig_owner_email: "owner@example.com",
+    rig_owner_name: "Owner",
+    rig_person_lock_id: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+  }
+  let drive_fs = station_screens::MemDriveFs::new().fs()
+  let job_fs = mem_job_fs_port(fn() -> Int64 { now_ref[0] })
+  test_init_pre_handover_with_deps(
+    cfg,
+    drive_fs,
+    None,
+    job_fs,
+    peer_tasks_test_proc_backend(),
+    fn(n : Int) -> Result[Bytes, String] {
+      let b = Bytes::new(n)
+      for i in 0..<n {
+        b[i] = ((i + 11) & 0xFF) as Byte
+      }
+      Ok(b)
+    },
+    None,
+    fn() -> Int64 { now_ref[0] },
+    held_rig=false,
+  )
+}
+
+test "whole_daemon_peer_tasks: live role fail-closed guards for readonly RPC, authorize, can_start, and non-terminal on_job_event" {
+  let now_ref = [700000L]
+  let core = peer_tasks_test_core(now_ref)
+  let live_full = Some(fn(_w : String) -> Int { 1 })
+  let live_rig = Some(fn(_w : String) -> Int { 2 })
+  let live_none = Some(fn(_w : String) -> Int { 0 })
+
+  // 1) `dispatch_whole_peer_readonly_rpc`:
+  // - config=rig + live=full must reject `devices.list`
+  match dispatch_whole_peer_readonly_rpc(core, "ws-rig", "peer-1", "devices.list", 700001L, live_role_fn=live_full) {
+    Ok(_) => panic("devices.list on config=rig + live=full must be rejected")
+    Err(_) => ()
+  }
+  // - config=full + live=rig must fail-closed for both `describe` and `devices.list`
+  match dispatch_whole_peer_readonly_rpc(core, "ws-main", "peer-1", "describe", 700002L, live_role_fn=live_rig) {
+    Ok(_) => panic("describe on config=full + live=rig must fail-closed")
+    Err(_) => ()
+  }
+  match dispatch_whole_peer_readonly_rpc(core, "ws-main", "peer-1", "devices.list", 700003L, live_role_fn=live_rig) {
+    Ok(_) => panic("devices.list on config=full + live=rig must fail-closed")
+    Err(_) => ()
+  }
+  // - config=full + live=0 must fail-closed for both `describe` and `devices.list`
+  match dispatch_whole_peer_readonly_rpc(core, "ws-main", "peer-1", "describe", 700004L, live_role_fn=live_none) {
+    Ok(_) => panic("describe on config=full + live=0 must fail-closed")
+    Err(_) => ()
+  }
+  match dispatch_whole_peer_readonly_rpc(core, "ws-main", "peer-1", "devices.list", 700005L, live_role_fn=live_none) {
+    Ok(_) => panic("devices.list on config=full + live=0 must fail-closed")
+    Err(_) => ()
+  }
+
+  // 2) `can_start_whole_remote_task`: full+full allows; full+rig, rig+full (no grant), and unadmitted peer refuse
+  if !can_start_whole_remote_task(core, "ws-main", "peer-1", "s-live", live_role_fn=live_full) {
+    panic("can_start must allow config=full + live=full")
+  }
+  if can_start_whole_remote_task(core, "ws-main", "peer-1", "s-live", live_role_fn=live_rig) {
+    panic("can_start must refuse config=full + live=rig")
+  }
+  if can_start_whole_remote_task(core, "ws-rig", "peer-1", "s-live", live_role_fn=live_full) {
+    panic("can_start must refuse config=rig + live=full without grant")
+  }
+  if can_start_whole_remote_task(
+    core,
+    "ws-main",
+    "peer-1",
+    "s-live",
+    live_role_fn=live_full,
+    peer_admitted_fn=Some(fn(_w : String, _p : String) -> Bool { false }),
+  ) {
+    panic("can_start must refuse unadmitted peer")
+  }
+
+  // 3) `authorize_whole_peer_task`: config=rig must NEVER be promoted by live=full
+  let start_req = base_codec::json_obj([
+    ("method", base_codec::json_str("task.start")),
+    ("session", base_codec::json_str("s-live")),
+  ])
+  match authorize_whole_peer_task(core, "ws-rig", "peer-1", "task.start", start_req, live_role_fn=live_full) {
+    Ok(_) => panic("authorize_whole_peer_task must NEVER promote config=rig to full")
+    Err(_) => ()
+  }
+  match authorize_whole_peer_task(core, "ws-main", "peer-1", "task.start", start_req, live_role_fn=live_rig) {
+    Ok(_) => panic("authorize_whole_peer_task must fail-closed when config=full downgraded to live=rig")
+    Err(_) => ()
+  }
+  match authorize_whole_peer_task(core, "ws-main", "peer-1", "task.start", start_req, live_role_fn=live_full) {
+    Ok(false) => ()
+    _ => panic("authorize_whole_peer_task must return Ok(false) for full+full")
+  }
+
+  // 4) Non-terminal `on_job_event(Running)` triggers `on_task_changed`
+  let changed_count = [0]
+  core.remote.callbacks = station_jobs::RemoteCallbacks::{
+    on_task_changed: fn(_t : station_jobs::RemoteTaskRecord) -> Unit { changed_count[0] = changed_count[0] + 1 },
+  }
+  let prep = station_jobs::RemotePrepareRequest::{
+    key: "k-run",
+    workspace: "ws-main",
+    source_station: "peer-1",
+    source_session: "s-live",
+    name: "running-cb",
+    command: "echo hi",
+    mirror_name: None,
+    back_paths: [],
+    screen: false,
+    small: false,
+  }
+  let _ = match core.remote.prepare_scoped(prep, 700010L) {
+    Ok(r) => r
+    Err(e) => panic("prepare_scoped failed: " + e)
+  }
+  let started = match core.remote.start_scoped("ws-main", "peer-1", "s-live", "k-run", 700011L) {
+    Ok(r) => r
+    Err(e) => panic("start_scoped failed: " + e)
+  }
+  changed_count[0] = 0
+  match started.job_id {
+    Some(jid) => match core.agents.jobs.get(jid) {
+      Some(j) => { let _ = core.remote.on_job_event(j, 700015L, results_saved=false) }
+      None => panic("started job not found")
+    }
+    None => panic("started task missing job_id")
+  }
+  if changed_count[0] == 0 {
+    panic("expected non-terminal on_job_event(Running) to trigger on_task_changed")
   }
 }
