@@ -30,7 +30,6 @@ const LEFT_OUT_KB = 16;
 /// topic-bytes.test.ts's tables, where each is in `OVER_DELTA`). It only falls.
 const LEFT_OUT: Record<string, number> = {
   "vaultUses/used": 128,
-  "usage/down": 88,
   "drive/file": 72,
   "chatLetters/letter": 40,
   "devices/device": 24,

@@ -1,0 +1,25 @@
+[package]
+name = "host_upkeep"
+version = "0.1.0"
+
+[dependencies]
+host_runtime = { path = "../host_runtime" }
+upkeep_move_wire = { path = "move_wire" }
+upkeep_routes_wire = { path = "routes_wire" }
+upkeep_move_page = { path = "move_page" }
+upkeep_release_wire = { path = "release_wire" }
+builders_search = { path = "../../station/packages/builders_search" }
+builders_core = { path = "../../station/packages/builders_core" }
+locate = { path = "../../station/packages/locate" }
+base_codec = { path = "../../base/packages/base_codec" }
+sql_db = { path = "../../station/packages/sql_db" }
+proc = { git = "https://github.com/AFK-surf/pion.git", rev = "d87ca24b1450ec37ea4d5a38d963897627cfba57", subdir = "std/proc" }
+station_cli = { path = "../../station-main/packages/station_cli" }
+station_common = { path = "../../station-main/packages/station_common" }
+footprint = { path = "../../station/packages/footprint" }
+station_store = { path = "../../station-main/packages/station_store" }
+crypto = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "crypto-v0.4.1", subdir = "packages/crypto" }
+
+[link.linux]
+c_sources = ["native/download.c", "native/memory.c", "native/command.c", "native/files.c", "native/search.c", "../../station/packages/footprint/native/footprint_fs.c", "../../station/packages/sqlite_ffi/native/station_sqlite.c"]
+libs = ["sqlite3", "pthread", "dl", "curl", "crypto"]

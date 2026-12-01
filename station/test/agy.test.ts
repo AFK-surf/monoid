@@ -2830,3 +2830,11 @@ test("Antigravity dispose waits for in-flight stateDir removal triggered by exit
   await s.dispose();
   assert.equal(existsSync(stateDir), false, "dispose must await stateDir removal started by exited()");
 });
+
+test("Antigravity textOnly session omits mcpServers when mcpUrl is empty", async () => {
+  const { options, events, driver, dump } = setup();
+  const s = await driver.open({ ...options, mcpUrl: "", mcpToken: "", textOnly: true }, (e) => events.push(e));
+  const opened = rpc(dump).find((m) => m.method === "session/new").params;
+  assert.deepEqual(opened.mcpServers, []);
+  await s.dispose();
+});
