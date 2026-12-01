@@ -568,6 +568,11 @@ export class PersonalLock {
   /// refused): reused verbatim on retry so the exact same Cloud-committed root completes delivery without creating an
   /// orphan root. Cleared on `#landed` or `forget()`.
   readonly #cloudGenesis = new Map<string, { replace: string | null; entry: Entry }>();
+  /// Of each person, a verified chain surfaced from Cloud on `409 lock_exists` (`#surfaceCloudLock`): preserved across
+  /// empty station `refresh()` calls (e.g. `adb.personalJoin` before pairing dials the approver) so an out-of-date
+  /// station returning `[]` cannot wipe the approver list back to `none / []`. Cleared on `#pin`, `forget`, or non-empty
+  /// station read.
+  readonly #cloudSeen = new Map<string, Entry[]>();
   /// This device's key made and handed out one at a time (`#madeKey`): the key is one for all accounts here.
   readonly #keying = Semaphore.makeUnsafe(1);
   /// The key `beginQuietly` made, while nothing else took it up (`#madeKey` gave it out again): only such a key is
@@ -1309,9 +1314,16 @@ export class PersonalLock {
           this.#putSeen(sub, null);
           this.#candidates.delete(sub);
         }
-      } else if (holds && entries.length > 0) this.#putSeen(sub, entries, from.n);
-      // (none kept by them all: a read of one station, or a refusal, says only that one keeps none of it)
-      else if (stations && from.no !== null) this.#putSeen(sub, null, from.n);
+      } else if (holds && entries.length > 0) {
+        this.#cloudSeen.delete(sub);
+        this.#putSeen(sub, entries, from.n);
+      // (none kept by them all: a read of one station, or a refusal, says only that one keeps none of it;
+      // preserve a verified Cloud chain surfaced from `409 lock_exists` so `adb.personalJoin` refresh does not wipe it)
+      } else if (stations && from.no !== null) {
+        const cloudSeen = this.#cloudSeen.get(sub);
+        if (cloudSeen !== undefined) this.#putSeen(sub, cloudSeen, from.n);
+        else this.#putSeen(sub, null, from.n);
+      }
       // Told only when it changed: what is told retries the stations that refused this device, and each refusal brings
       // this same chain again (views/lock.ts heardRefused), so telling it unchanged would ask them again at once, endlessly.
       if (this.#stands(sub) !== was) this.#env.changed();
@@ -1526,6 +1538,7 @@ export class PersonalLock {
     const off = aside ?? (same ? had.filter((e) => !on.has(hashOf(e))) : []);
     this.#pinned.set(sub, entries);
     this.#aside.set(sub, off);
+    this.#cloudSeen.delete(sub);
     const pinnedRoot = entries[0] === undefined ? null : entryHash(entries[0]);
     const activeWal = this.#tofuWal.get(sub);
     if (activeWal !== undefined && pinnedRoot !== null && activeWal.root !== pinnedRoot) {
@@ -2103,6 +2116,7 @@ export class PersonalLock {
       if (entries.length === 0 || checkChain(entries, sub) === null) return;
       const pinned = this.#pinned.get(sub) ?? [];
       if (pinned.length > 0 && rootOf(pinned) === rootOf(entries)) {
+        this.#cloudSeen.delete(sub);
         this.#putSeen(sub, null);
         this.#env.changed();
         return;
@@ -2115,6 +2129,7 @@ export class PersonalLock {
           this.#cloudGenesis.set(sub, { replace: null, entry: entries[0]! });
         }
       }
+      this.#cloudSeen.set(sub, entries);
       this.#putSeen(sub, entries);
       this.#env.changed();
     }));
@@ -2137,6 +2152,7 @@ export class PersonalLock {
     of: string | null,
     from: string | null = null,
     explicitRestart = false,
+    confirmedReplace: string | null = null,
   ): Effect.Effect<Effect.Effect<Pending | null, CoreError>, CoreError> {
     return Effect.gen({ self: this }, function* () {
       // (after what is pending here that goes on from the chain pinned, one after another: what this device does is
@@ -2148,9 +2164,9 @@ export class PersonalLock {
       if (typeof said === "function" && stated === null) return yield* Effect.fail(new CoreError("lock_unkept", "the body of a statement signed again is not kept here"));
       const body = stated === null ? said : { t: rules.ws_tag_js(stated.ws, entryHash(after[0]!), crypto) as string, h: rules.body_hash_js(stated.body, crypto) as string };
       const signingKey = kind === "genesis" ? this.#myKey! : (this.#keyOf(sub) ?? this.#myKey!);
-      const replaceTarget = explicitRestart
-        ? (this.#seen.get(sub)?.length ? rootOf(this.#seen.get(sub)!) : this.root(sub))
-        : null;
+      // Use the exact target snapshotted BEFORE the biometric prompt (`confirmedReplace`), never re-reading mutable
+      // `#seen` after the prompt so a concurrent root arriving during confirmation cannot be silently overwritten.
+      const replaceTarget = explicitRestart ? confirmedReplace : null;
       const savedGenesis = kind === "genesis" ? this.#cloudGenesis.get(sub) : undefined;
       const reuseGenesis = savedGenesis !== undefined && savedGenesis.replace === replaceTarget && savedGenesis.entry.sig?.key === signingKey;
       const e = reuseGenesis ? savedGenesis.entry : this.#entry(sub, seed, signingKey, kind, body, after);
@@ -2207,6 +2223,7 @@ export class PersonalLock {
         const taken = brought === null ? null : brought.success;
         if (typeof taken === "object" && taken !== null) this.#env.runner.fork(Effect.ignore(taken.later));
         this.#cloudGenesis.delete(sub);
+        this.#cloudSeen.delete(sub);
         return yield* landed;
       }
       // (a statement with its body, to its workspace's stations alone)
@@ -2420,7 +2437,7 @@ export class PersonalLock {
   /// device's whose fate is not known (not taken nor refused in time, or its ask given up, maybe on its way still)
   /// refuses a begin decided on a read begun before it gave up (`#doubted`): a read begun after hears it where it
   /// landed.
-  #beginHere(sub: string, seed: Uint8Array, body: unknown, over: string | null, decidedOn: number | null, within?: Asked): Effect.Effect<void, CoreError> {
+  #beginHere(sub: string, seed: Uint8Array, body: unknown, over: string | null, decidedOn: number | null, within?: Asked, confirmedReplace: string | null = null): Effect.Effect<void, CoreError> {
     return this.#turn(sub).withPermits(1)(Effect.gen({ self: this }, function* () {
       // (a begin on a read, none seen as it was decided (`#beginWith`): one seen now was heard meanwhile; the person's
       // `restart` goes on whatever is seen, as `#seen` of a device outside is only the chain a station told last)
@@ -2428,7 +2445,7 @@ export class PersonalLock {
       const doubt = this.#doubted.get(sub);
       if (decidedOn !== null && doubt !== undefined && decidedOn <= doubt) return yield* Effect.fail(this.notKnownNone());
       this.#beginning.set(sub, over);
-      const signing = Effect.flatten(Effect.ensuring(this.#signHere(sub, seed, "genesis", body, false, within, 0, null, null, decidedOn === null), Effect.sync(() => void this.#beginning.delete(sub))));
+      const signing = Effect.flatten(Effect.ensuring(this.#signHere(sub, seed, "genesis", body, false, within, 0, null, null, decidedOn === null, confirmedReplace), Effect.sync(() => void this.#beginning.delete(sub))));
       // (not pinned, it may land yet, refused as it was by one station while another still had it on its way)
       yield* Effect.onExit(signing, (exit) => Effect.sync(() => {
         if (exit._tag === "Success") this.#doubted.delete(sub);
@@ -2453,6 +2470,9 @@ export class PersonalLock {
       const seenAt = this.#seen.get(sub);
       if (decidedOn !== null && seenAt !== undefined && this.root(sub) === null) return yield* Effect.fail(new CoreError("personal_outside", t("core-misc.personal.outside")));
       const seen = seenAt === undefined ? null : rootOf(seenAt);
+      // Snapshot the exact root the person sees BEFORE the biometric prompt so a concurrent root arriving while the
+      // prompt is open can never be silently overwritten by `replace`.
+      const confirmedReplace = decidedOn === null ? (seen ?? over) : null;
       const hasExtraRead = extraKeys.length > 0 && (host.secureGetMany !== undefined || host.secureGet !== undefined);
       const { id: key, seed: made } = yield* this.#madeKey(hasExtraRead ? null : reason);
       const id = yield* this.#env.device();
@@ -2484,7 +2504,7 @@ export class PersonalLock {
         : null;
       // (its wait made after the key's prompt: its time begins at the stations)
       this.#seenAsLanded.delete(sub);
-      const begun = yield* Effect.result(this.#beginHere(sub, seed, { sub, device: { key, id, label: this.#env.label(), ...(signKey !== null ? { sign_key: signKey } : {}), ...(baseSig !== null ? { base_sig: baseSig } : {}) } }, over, decidedOn, this.asked()));
+      const begun = yield* Effect.result(this.#beginHere(sub, seed, { sub, device: { key, id, label: this.#env.label(), ...(signKey !== null ? { sign_key: signKey } : {}), ...(baseSig !== null ? { base_sig: baseSig } : {}) } }, over, decidedOn, this.asked(), confirmedReplace));
       if (begun._tag === "Failure") {
         // (begun meanwhile by another ask of this device's, by the same key: that lock is the one asked for, its seed in
         // hand; another pinned meanwhile is told as the refusal says)
@@ -2515,7 +2535,8 @@ export class PersonalLock {
   /// theirs. What it read of the stations is `beginQuietly`'s to say.
   mayBeginQuietly(sub: string): boolean {
     const { host } = this.#env;
-    return host.appKeys === true && host.secureSet !== undefined && this.#loaded.has(sub) && this.#myKey === null && this.#prereg.get(sub)?.claimed !== true && !this.#tofuWal.has(sub) && this.standing(sub) === "none";
+    const retrying = this.#cloudGenesis.get(sub)?.replace === null && this.#myKey !== null && this.#cloudGenesis.get(sub)?.entry.sig?.key === this.#myKey;
+    return host.appKeys === true && host.secureSet !== undefined && this.#loaded.has(sub) && (this.#myKey === null || retrying) && this.#prereg.get(sub)?.claimed !== true && !this.#tofuWal.has(sub) && this.standing(sub) === "none";
   }
 
   /// The person's lock begun here with no one asked, where the caller found this device the one to (views/lock.ts
@@ -2533,21 +2554,35 @@ export class PersonalLock {
   beginQuietly(sub: string, acted = false, read?: LockRead | null): Effect.Effect<boolean, CoreError> {
     return Effect.gen({ self: this }, function* () {
       if (!this.mayBeginQuietly(sub) || !this.heardNone(sub, acted, read) || (!acted && this.#env.stations?.answered?.(sub) !== true)) return false;
+      const saved = this.#cloudGenesis.get(sub);
+      if (saved !== undefined && saved.replace === null && this.#myKey !== null && saved.entry.sig?.key === this.#myKey) {
+        // Cloud already committed this device's signed genesis on an earlier attempt whose station delivery failed;
+        // replay the exact committed entry without regenerating or overwriting the signing key.
+        const begun = yield* Effect.result(this.#beginHere(sub, new Uint8Array(0), saved.entry.body, null, this.#decidedOn(sub, read)));
+        if (begun._tag === "Failure") {
+          if (begun.failure.code === "personal_begun") return false;
+          return yield* Effect.fail(begun.failure);
+        }
+        this.#keyFresh = null;
+        return true;
+      }
       const { id: key, seed } = yield* this.#madeKey(null, true);
       if (seed === null) return false;
       const id = yield* this.#env.device();
       const signKey = this.#mySignKey();
       const begun = yield* Effect.result(this.#beginHere(sub, seed, { sub, device: { key, id, label: this.#env.label(), ...(signKey !== null ? { sign_key: signKey } : {}) } }, null, this.#decidedOn(sub, read)));
       if (begun._tag === "Failure") {
-        // Not begun (no station nor the cloud took it, or begun meanwhile by another ask): the key just made is forgotten
-        // where nothing else took it up meanwhile (`#keyFresh`), being on no chain and said nowhere, so the next try makes
-        // one and has its seed in hand; kept, this device could begin only by asking. One another ask took up is its.
-        yield* this.#keying.withPermits(1)(Effect.suspend(() => {
-          if (this.#keyFresh !== key || this.#myKey !== key) return Effect.void;
-          this.#keyFresh = null;
-          this.#myKey = null;
-          return Effect.ignore(this.#write(KEY_ID, null));
-        }));
+        // Only forget the freshly generated key if Cloud did NOT already commit a genesis signed by it (`#cloudGenesis`).
+        // Keeping the key when Cloud committed prevents the next retry from overwriting the sole signing key of a live root.
+        const committed = this.#cloudGenesis.get(sub);
+        if (committed === undefined || committed.entry.sig?.key !== key) {
+          yield* this.#keying.withPermits(1)(Effect.suspend(() => {
+            if (this.#keyFresh !== key || this.#myKey !== key) return Effect.void;
+            this.#keyFresh = null;
+            this.#myKey = null;
+            return Effect.ignore(this.#write(KEY_ID, null));
+          }));
+        }
         if (begun.failure.code === "personal_begun") return false;
         return yield* Effect.fail(begun.failure);
       }
@@ -3163,6 +3198,7 @@ export class PersonalLock {
         this.#pinned.delete(sub);
         this.#aside.delete(sub);
         this.#cloudGenesis.delete(sub);
+        this.#cloudSeen.delete(sub);
         // Clear any claimed TOFU pre-registration binding so `#heard` can never silently re-pin the forgotten lock
         // or an adversary root carrying this device's old pre-registration public key.
         this.#prereg.delete(sub);

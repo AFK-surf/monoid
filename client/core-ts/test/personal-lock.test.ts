@@ -1981,4 +1981,132 @@ test("after Cloud CAS commits genesis, station refusal (lock_refused / person_fu
       p.runner.shutdown();
     }
   }
+
+  // 3. beginQuietly(): Cloud commits genesis, station returns person_full -> key MUST NOT be wiped or overwritten
+  //    (verified with fresh random bytes per call); after station recovers, retry completes the EXACT same root!
+  {
+    let stored: Entry[] = [];
+    const c = {
+      ...cloud(),
+      call: (_sub: string, method: string, _path: string, b: unknown) => {
+        if (method === "GET") return Effect.succeed({ entries: stored });
+        const req = b as { entries: Entry[] };
+        if (stored.length > 0 && entryHash(stored[0]!) !== entryHash(req.entries[0]!)) {
+          return Effect.fail(new CoreError("lock_exists", "personal lock already exists", 409));
+        }
+        stored = [...req.entries];
+        return Effect.succeed({ head: { seq: 0, hash: entryHash(stored[0]!), genesis: entryHash(stored[0]!) }, entries: stored });
+      },
+    };
+    const st = stations();
+    let full = true;
+    const at = {
+      env: {
+        ...st.env,
+        bring: (sub: string, chain: Entry[]) => (full ? Effect.fail(new CoreError("person_full", "too many logs", 409)) : st.env.bring(sub, chain)),
+      },
+    } as unknown as ReturnType<typeof stations>;
+    const p = device(c, "q", at);
+    let keyGen = 10;
+    p.host.randomBytes = (b: Uint8Array) => void b.fill(++keyGen);
+    try {
+      const read1 = await p.runner.run(p.lock.refresh(SUB));
+      assert.equal((await failed(p, p.lock.beginQuietly(SUB, false, read1)))?.code, "person_full");
+      assert.equal(stored.length, 1, "Cloud committed beginQuietly genesis");
+      const cloudRoot = entryHash(stored[0]!);
+      const committedKey = p.lock.keyId();
+      assert.ok(committedKey !== null, "signing key MUST NOT be wiped after Cloud committed genesis");
+      assert.equal(st.kept.size, 0);
+
+      // Station recovers: full refresh & retry beginQuietly delivers the EXACT same root without generating a new key.
+      full = false;
+      const read2 = await p.runner.run(p.lock.refresh(SUB));
+      assert.equal(p.lock.mayBeginQuietly(SUB), true, "mayBeginQuietly stays true for Cloud-committed retry");
+      assert.equal(await p.runner.run(p.lock.beginQuietly(SUB, false, read2)), true);
+      assert.equal(p.lock.standing(SUB), "member");
+      assert.equal(p.lock.root(SUB), cloudRoot, "beginQuietly retry completes exact same Cloud-committed root");
+      assert.equal(p.lock.keyId(), committedKey, "signing key stayed intact and was never overwritten");
+      assert.equal(st.kept.size, 1);
+    } finally {
+      p.runner.shutdown();
+    }
+  }
+});
+
+test("competing device B keeps Cloud-surfaced approver A across full refresh() (adb.personalJoin) and snapshot target prevents silent overwrite during biometric prompt", async () => {
+  // 1. Device A creates lock A on Cloud; Device B's station is empty. B hits 409 -> outside / [A] -> full refresh()
+  //    (as adb.personalJoin runs before dialing) MUST keep outside / [A] so pairing dials A!
+  const existingA = await beganBy("a");
+  const hashA = entryHash(existingA[0]!);
+  const existingC = await beganBy("c");
+  const hashC = entryHash(existingC[0]!);
+  let stored: Entry[] = [...existingA];
+  const posts: { replace?: string }[] = [];
+  const c = {
+    ...cloud(),
+    call: (_sub: string, method: string, _path: string, b: unknown) => {
+      if (method === "GET") {
+        return Effect.succeed({ head: { seq: 0, hash: entryHash(stored[0]!), genesis: entryHash(stored[0]!) }, entries: stored });
+      }
+      const req = b as { entries: Entry[]; replace?: string };
+      posts.push({ replace: req.replace });
+      if (req.entries[0]!.seq === 0 && entryHash(stored[0]!) !== entryHash(req.entries[0]!)) {
+        if (req.replace === entryHash(stored[0]!)) {
+          stored = [...req.entries];
+          return Effect.succeed({ head: { seq: 0, hash: entryHash(stored[0]!), genesis: entryHash(stored[0]!) }, entries: stored });
+        }
+        return Effect.fail(new CoreError("lock_exists", "personal lock already exists", 409));
+      }
+      stored = [...req.entries];
+      return Effect.succeed({ head: { seq: 0, hash: entryHash(stored[0]!), genesis: entryHash(stored[0]!) }, entries: stored });
+    },
+  };
+  const stB = stations();
+  const b = device(c, "b", stB);
+  try {
+    assert.equal((await failed(b, b.lock.begin(SUB, "why")))?.code, "personal_begun");
+    assert.equal(b.lock.standing(SUB), "outside");
+    assert.deepEqual(b.lock.approvers(SUB).map((d) => d.label), ["a"]);
+    // Exercise the actual `adb.personalJoin` entrypoint (which runs full `refresh()` on all accounts before calling
+    // `pair.begin`), and verify that `pair.begin` receives `[SUB]` and `b.lock.approvers(SUB)` STILL lists A to dial!
+    const dialled: { subs: string[]; approvers: string[] }[] = [];
+    const pB = phone({
+      personal: b.lock,
+      subOf: () => SUB,
+      subs: () => [{ sub: SUB, email: "alice@example.com" }],
+      pair: {
+        begin: (subs) => Effect.sync(() => {
+          dialled.push({ subs: [...subs], approvers: b.lock.approvers(SUB).map((d) => d.id) });
+          return null;
+        }),
+        code: () => Effect.succeed(null),
+        cancel: () => {},
+        state: () => null,
+      },
+    });
+    try {
+      await pB.runner.run(pB.adb.run({ kind: "personalJoin", sub: SUB }));
+    } finally {
+      pB.runner.shutdown();
+    }
+    assert.equal(b.lock.standing(SUB), "outside", "adb.personalJoin refresh() with empty station preserves Cloud lock");
+    assert.deepEqual(b.lock.approvers(SUB).map((d) => d.label), ["a"], "approvers list keeps A for pairing dial");
+    assert.equal(dialled.length, 1);
+    assert.deepEqual(dialled[0]!.subs, [SUB]);
+    assert.deepEqual(dialled[0]!.approvers, ["a".charCodeAt(0).toString(16).repeat(32)], "pair.begin dials A's device ID");
+
+    // 2. User sees A and starts restart(); during biometric prompt, another device C moves Cloud to C AND C arrives in
+    //    `#seen`. First POST MUST carry the snapshotted replace=hashA (NOT hashC), trigger 409, and leave Cloud on C!
+    posts.length = 0;
+    stored = [...existingC];
+    const origGet = b.host.secureGet!;
+    b.host.secureGet = (k: string, opts?: unknown) =>
+      Effect.andThen(Effect.ignore(b.lock.heardFrom(SUB, [existingC])), origGet(k, opts as never));
+    assert.equal((await failed(b, b.lock.restart(SUB, "why")))?.code, "personal_begun");
+    assert.deepEqual(posts, [{ replace: hashA }], "must send snapshotted replace=hashA, NOT mutable hashC");
+    assert.equal(entryHash(stored[0]!), hashC, "Cloud stays on C without silent overwrite");
+    assert.deepEqual(b.lock.approvers(SUB).map((d) => d.label), ["c"], "C is now surfaced for explicit confirmation");
+  } finally {
+    b.runner.shutdown();
+  }
 });
