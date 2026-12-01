@@ -31,7 +31,7 @@ const member = viewer("dev@example.com", "member");
 
 type Rig = Awaited<ReturnType<typeof rig>>;
 
-async function rig(o: { approval?: string; data?: string; store?: Store; quota?: { n: number }; readQuota?: AccountsDeps["quota"]; resetQuota?: AccountsDeps["resetQuota"]; codex?: AccountsDeps["codex"]; hub?: AccountsDeps["hub"]; hermes?: AccountsDeps["hermes"]; machine?: MachineLogins; check?: AccountsDeps["check"]; checkOnStart?: boolean; discover?: AccountsDeps["discover"]; review?: AccountsDeps["reviewUndecided"]; clock?: Clock.Clock; workspaces?: string[]; shared?: AccountsDeps["shared"]; urls?: AccountsDeps["urls"]; claudeVersion?: string; ownReset?: boolean } = {}) {
+async function rig(o: { approval?: string; data?: string; store?: Store; quota?: { n: number }; readQuota?: AccountsDeps["quota"]; resetQuota?: AccountsDeps["resetQuota"]; codex?: AccountsDeps["codex"]; hub?: AccountsDeps["hub"]; hermes?: AccountsDeps["hermes"]; machine?: MachineLogins; check?: AccountsDeps["check"]; checkOnStart?: boolean; discover?: AccountsDeps["discover"]; review?: AccountsDeps["reviewUndecided"]; clock?: Clock.Clock; workspaces?: string[]; shared?: AccountsDeps["shared"]; urls?: AccountsDeps["urls"]; claudeVersion?: string; ownReset?: boolean; loginBack?: AccountsDeps["loginBack"] } = {}) {
   const data = o.data ?? temp("routes");
   const path = join(data, "config.json");
   if (!existsSync(path)) {
@@ -79,6 +79,7 @@ async function rig(o: { approval?: string; data?: string; store?: Store; quota?:
     workspaces: () => o.workspaces ?? [],
     shared: o.shared,
     urls: o.urls,
+    loginBack: o.loginBack,
     ...(o.claudeVersion !== undefined ? { claudeVersion: () => o.claudeVersion! } : {}),
   });
   accounts.start();
@@ -2606,6 +2607,84 @@ test("what a profile can decide with is probed once for its key, not on every ch
     assert.equal(probes, 10);
   } finally {
     await again?.close();
+    await t.close();
+  }
+});
+
+test("re-enabling a disabled subscription profile clears cooldown and triggers quota refresh", async () => {
+  const data = temp("sub-reenable");
+  writeFileSync(join(data, "config.json"), JSON.stringify({
+    profiles: [{
+      id: "cc",
+      name: "Claude Sub",
+      runtime: "claude",
+      home: "homes/cc",
+      access: { kind: "subscription" },
+      enabled: true,
+    }],
+    connects: [],
+  }));
+  const gone: string[] = [];
+  const back: string[] = [];
+  let quotaReads = 0;
+  const t = await rig({
+    data,
+    hub: {
+      accounts: { setHealth: () => {}, healthOf: () => ({}) },
+      profileGone: async (id) => { gone.push(id); },
+    },
+    loginBack: (id) => { back.push(id); },
+    readQuota: async () => {
+      quotaReads++;
+      return { state: "ok", windows: [], detail: "ok", checkedAt: Date.now() };
+    },
+  });
+  try {
+    assert.equal((await t.call("PUT", "/profiles/cc", { enabled: false }))[0], 200);
+    assert.equal(t.view("cc")!.enabled, false);
+    assert.deepEqual(gone, ["cc"]);
+    assert.equal(back.length, 0);
+
+    assert.equal((await t.call("PUT", "/profiles/cc", { enabled: true }))[0], 200);
+    assert.equal(t.view("cc")!.enabled, true);
+    assert.ok(back.includes("cc"), "re-enabling clears login cooldown immediately");
+    await until(() => quotaReads > 0, "quota refreshed after re-enabling subscription");
+  } finally {
+    await t.close();
+  }
+});
+
+test("sharedChanged on a host-disabled borrowed subscription moves sessions off without lending credentials", async () => {
+  const data = temp("borrowed-disabled-changed");
+  writeFileSync(join(data, "config.json"), JSON.stringify({
+    profiles: [{
+      id: "bx",
+      runtime: "codex",
+      home: "homes/bx",
+      access: { kind: "subscription" },
+      enabled: false,
+      share: { id: "s1", borrowed: true, host: "H", hostOff: true },
+    }],
+    connects: [],
+  }));
+  const gone: string[] = [];
+  let statusCalls = 0;
+  let lendCalls = 0;
+  const t = await rig({
+    data,
+    hub: { accounts: { setHealth: () => {}, healthOf: () => ({}) }, profileGone: async (id) => { gone.push(id); } },
+    shared: {
+      status: async () => { statusCalls++; return { check: { state: "ok", detail: "host", models: null, checkedAt: 1 }, quota: null }; },
+      lendCodex: async () => { lendCalls++; return Date.now() + 86_400_000; },
+      view: () => null,
+    },
+  });
+  try {
+    await t.accounts.sharedChanged("bx", false);
+    assert.deepEqual(gone, ["bx"]);
+    assert.equal(statusCalls, 0);
+    assert.equal(lendCalls, 0);
+  } finally {
     await t.close();
   }
 });
