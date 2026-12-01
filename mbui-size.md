@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [78d9de28c](https://github.com/AFK-surf/monoid/commit/78d9de28c1ac944059fc3e50993a2118e8ba0be6) feat(station-host): admit members over stillfail/a | 3.06 | 4.19 | 17.81 | 40.46 | 63.12 | 35.57 | 72.35 | 123.55 | 143.82 |
 | [fe71ad527](https://github.com/AFK-surf/monoid/commit/fe71ad52711f246af0576fa5267f446b87fade38) fix(lock): route a carried member’s first app to a | 3.06 | 4.19 | 17.81 | 40.46 | 63.12 | 35.57 | 72.35 | 123.47 | 141.85 |
 | [bb309aedc](https://github.com/AFK-surf/monoid/commit/bb309aedc0e017a7ff92faa227e7f813f6f07417) fix(mbui): name the requester in device pairing gr | 3.05 | 4.19 | 17.81 | 40.45 | 63.12 | 35.56 | 72.35 | 123.44 | 140.08 |
 | [d6c145c13](https://github.com/AFK-surf/monoid/commit/d6c145c133acf3d76ac109ad9d72189b0881d96e) fix(ui): keep the full stop width before CJK and s | 3.05 | 4.19 | 17.81 | 40.45 | 63.12 | 35.55 | 72.32 | 123.23 | 140.43 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [a46cf7ee3](https://github.com/AFK-surf/monoid/commit/a46cf7ee308c8a81824836296a17500b85f9f6b0) feat(station): add the Pion host upkeep actor (#96 | 3.04 | 4.17 | 17.74 | 40.27 | 62.94 | 35.39 | 72.21 | 122.24 | 172.46 |
 | [f32816222](https://github.com/AFK-surf/monoid/commit/f328162221ece27789a77e2514756eadd6f56479) fix(pion,ci): add fail-closed --warn-upstream-drif | 3.04 | 4.17 | 17.74 | 40.27 | 62.94 | 35.39 | 72.21 | 122.24 | 172.46 |
 | [253298f0c](https://github.com/AFK-surf/monoid/commit/253298f0c68906e39309eaf5723e2d2090a118c1) fix(screens): use canonical viewer lockId when mat | 3.04 | 4.17 | 17.74 | 40.27 | 62.94 | 35.39 | 72.21 | 122.24 | 172.46 |
-| [e78a2a367](https://github.com/AFK-surf/monoid/commit/e78a2a367905a10c6694aea722351983082be79a) feat(client,mbui): sign in to a site from Bitwarde | 3.04 | 4.17 | 17.74 | 40.27 | 62.94 | 35.39 | 72.21 | 122.24 | 172.46 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [78d9de28c](https://github.com/AFK-surf/monoid/commit/78d9de28c1ac944059fc3e50993a2118e8ba0be6) feat(station-host): admit members over stillfail/a | 0.62 | 0.81 | 3.12 | 4.15 | 7.72 | 2.31 | 6.49 | 58.8 |
 | [fe71ad527](https://github.com/AFK-surf/monoid/commit/fe71ad52711f246af0576fa5267f446b87fade38) fix(lock): route a carried member’s first app to a | 0.62 | 0.81 | 3.12 | 4.15 | 7.72 | 2.31 | 6.49 | 58.93 |
 | [bb309aedc](https://github.com/AFK-surf/monoid/commit/bb309aedc0e017a7ff92faa227e7f813f6f07417) fix(mbui): name the requester in device pairing gr | 0.62 | 0.81 | 3.12 | 4.15 | 7.72 | 2.31 | 6.49 | 59.21 |
 | [d6c145c13](https://github.com/AFK-surf/monoid/commit/d6c145c133acf3d76ac109ad9d72189b0881d96e) fix(ui): keep the full stop width before CJK and s | 0.62 | 0.81 | 3.12 | 4.15 | 7.72 | 2.31 | 6.49 | 59.08 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [a46cf7ee3](https://github.com/AFK-surf/monoid/commit/a46cf7ee308c8a81824836296a17500b85f9f6b0) feat(station): add the Pion host upkeep actor (#96 | 0.61 | 0.8 | 3.11 | 4.13 | 7.69 | 2.3 | 6.46 | 59.02 |
 | [f32816222](https://github.com/AFK-surf/monoid/commit/f328162221ece27789a77e2514756eadd6f56479) fix(pion,ci): add fail-closed --warn-upstream-drif | 0.61 | 0.8 | 3.11 | 4.13 | 7.69 | 2.3 | 6.46 | 58.49 |
 | [253298f0c](https://github.com/AFK-surf/monoid/commit/253298f0c68906e39309eaf5723e2d2090a118c1) fix(screens): use canonical viewer lockId when mat | 0.61 | 0.8 | 3.11 | 4.13 | 7.69 | 2.3 | 6.46 | 59.21 |
-| [e78a2a367](https://github.com/AFK-surf/monoid/commit/e78a2a367905a10c6694aea722351983082be79a) feat(client,mbui): sign in to a site from Bitwarde | 0.61 | 0.8 | 3.11 | 4.13 | 7.69 | 2.3 | 6.46 | 59.29 |
