@@ -51,6 +51,7 @@ on:
       - "station/side/login-peer-e2e.ts"
       - "station/side/multi-workspace-lock-e2e.ts"
       - "scripts/native.ts"
+      - "scripts/acquire-shell-station.sh"
       - "scripts/check.sh"
       - "scripts/mesh-base.ts"
       - "scripts/ci-timeouts.py"
@@ -71,11 +72,16 @@ permissions:
 
 jobs:
   station-host:
+    needs: [wait-shell]
+    if: ${{ !cancelled() && contains(fromJSON('["success","skipped"]'), needs.wait-shell.result) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     steps:
       - name: Record job start time
-        run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
+        run: |
+          now=$(date +%s)
+          echo "JOB_START_EPOCH=$now" >> "$GITHUB_ENV"
+          echo "JOB_END=$(( now + 3 * 60 - 5 ))" >> "$GITHUB_ENV"
       - uses: actions/checkout@v5
       - uses: ./.github/actions/setup
       - name: Install host development headers
@@ -90,6 +96,10 @@ jobs:
           path: ~/.cache/pion-station-toolchain
           key: pion-station-host-toolchain-${{ runner.os }}-${{ hashFiles('pion/station-host/pion.lock') }}
           restore-keys: pion-station-host-toolchain-${{ runner.os }}-
+      - name: Acquire shell-station:linux-x64 (wait for same-SHA pipeline natives when missing)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/acquire-shell-station.sh linux-x64 45
       - name: Install the native station shell for SessionsApp
         env:
           GH_TOKEN: ${{ github.token }}
@@ -573,76 +583,7 @@ jobs:
       - name: Acquire shell-station:linux-x64 (wait for same-SHA pipeline natives when missing)
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          target="linux-x64"
-          inbox="$RUNNER_TEMP/natives"
-          mkdir -p "$inbox"
-          echo "STILLFAIL_NATIVE_INBOX=$inbox" >> "$GITHUB_ENV"
-
-          shell_key="$(node scripts/native.ts key shell-station "$target")"
-          shell_asset="shell-station-$target-$shell_key.tar.gz"
-          missing_shell="$(node scripts/native.ts missing "shell-station:$target")"
-          run="" natives_state=""
-          if [ -n "$missing_shell" ]; then
-            echo "shell-station:$target not published yet; waiting for same-SHA pipeline natives"
-            api() { gh api "repos/$GITHUB_REPOSITORY/$1" --jq "$2"; }
-            t0=$SECONDS
-            # Leave >= 55 s for R2 restore (~6 s), build.sh + smoke (~26 s, capped at JOB_END-15), and cache save (~2 s).
-            deadline=$(( JOB_END - 55 ))
-            while :; do
-              if [ "$GITHUB_REF" = refs/heads/main ]; then
-                missing_shell="$(node scripts/native.ts missing "shell-station:$target")"
-                [ -z "$missing_shell" ] && break
-              fi
-              [ "$(date +%s)" -ge "$deadline" ] && break
-              [ -n "$run" ] || run="$(api "actions/workflows/pipeline.yml/runs?head_sha=$GITHUB_SHA&per_page=1" '.workflow_runs[0].id // empty' || true)"
-              if [ -n "$run" ]; then
-                natives_state="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs?per_page=100" --jq '[.jobs[] | select(.name == "natives-build ('"$target"' · shell)" or .name == "natives-build ('"$target"')" or .name == "natives") | "\(.status) \(.conclusion // "")"] | (map(select(. == "completed success"))[0] // map(select(startswith("completed ") and . != "completed skipped"))[0] // .[0] // empty)' || true)"
-                if [ "$GITHUB_REF" != refs/heads/main ]; then
-                  shell_art="$(api "actions/runs/$run/artifacts?per_page=100" '[.artifacts[] | select((.expired | not) and .name == "natives-'"$target"'-shell-'"$GITHUB_SHA"'") | .name][0] // empty' || true)"
-                  if [ -n "$shell_art" ]; then
-                    [ "$(date +%s)" -ge "$deadline" ] && break
-                    if gh run download "$run" -R "$GITHUB_REPOSITORY" -n "$shell_art" -D "$inbox" && \
-                       node scripts/native-handoff.mjs get "$inbox" "$GITHUB_SHA" --targets "$target" && \
-                       [ -f "$inbox/$shell_asset" ]; then
-                      echo "(restored $shell_asset from $shell_art after $((SECONDS - t0)) s: run $run)"
-                      break
-                    fi
-                    rm -rf "$inbox" && mkdir -p "$inbox"
-                  fi
-                  case "$natives_state" in
-                    "completed success")
-                      [ "$(date +%s)" -ge "$deadline" ] && break
-                      if ! ( (gh run download "$run" -R "$GITHUB_REPOSITORY" -n "natives-$target-shell-$GITHUB_SHA" -D "$inbox" ||
-                             gh run download "$run" -R "$GITHUB_REPOSITORY" -n "natives-$target-$GITHUB_SHA" -D "$inbox" ||
-                             gh run download "$run" -R "$GITHUB_REPOSITORY" -n "natives-$GITHUB_SHA" -D "$inbox") && \
-                            node scripts/native-handoff.mjs get "$inbox" "$GITHUB_SHA" --targets "$target"); then
-                        rm -rf "$inbox" && mkdir -p "$inbox"
-                      fi
-                      break ;;
-                    completed*) break ;;
-                  esac
-                else
-                  case "$natives_state" in
-                    completed*)
-                      missing_shell="$(node scripts/native.ts missing "shell-station:$target")"
-                      break ;;
-                  esac
-                fi
-              elif [ $((SECONDS - t0)) -ge 25 ]; then
-                break
-              fi
-              [ "$(date +%s)" -ge "$deadline" ] && break
-              sleep 5
-            done
-            missing_shell="$(node scripts/native.ts missing "shell-station:$target")"
-          fi
-          [ -f "$inbox/$shell_asset" ] && missing_shell=""
-          if [ -n "$missing_shell" ]; then
-            echo "::error::shell-station:$target ($shell_key) is not prebuilt and same-SHA pipeline natives did not provide it (run=${run:-none}, state=${natives_state:-none})."
-            exit 1
-          fi
+        run: bash scripts/acquire-shell-station.sh linux-x64 55
 
       - id: build
         name: Build and verify stillfail-station-pion (linux-x64)
@@ -843,76 +784,7 @@ jobs:
       - name: Acquire shell-station:linux-arm64 (wait for same-SHA pipeline natives when missing)
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          target="linux-arm64"
-          inbox="$RUNNER_TEMP/natives"
-          mkdir -p "$inbox"
-          echo "STILLFAIL_NATIVE_INBOX=$inbox" >> "$GITHUB_ENV"
-
-          shell_key="$(node scripts/native.ts key shell-station "$target")"
-          shell_asset="shell-station-$target-$shell_key.tar.gz"
-          missing_shell="$(node scripts/native.ts missing "shell-station:$target")"
-          run="" natives_state=""
-          if [ -n "$missing_shell" ]; then
-            echo "shell-station:$target not published yet; waiting for same-SHA pipeline natives"
-            api() { gh api "repos/$GITHUB_REPOSITORY/$1" --jq "$2"; }
-            t0=$SECONDS
-            # Leave >= 75 s for R2 restore (~6 s), build.sh cross-build (~45 s, capped at JOB_END-15), and cache save (~7 s).
-            deadline=$(( JOB_END - 75 ))
-            while :; do
-              if [ "$GITHUB_REF" = refs/heads/main ]; then
-                missing_shell="$(node scripts/native.ts missing "shell-station:$target")"
-                [ -z "$missing_shell" ] && break
-              fi
-              [ "$(date +%s)" -ge "$deadline" ] && break
-              [ -n "$run" ] || run="$(api "actions/workflows/pipeline.yml/runs?head_sha=$GITHUB_SHA&per_page=1" '.workflow_runs[0].id // empty' || true)"
-              if [ -n "$run" ]; then
-                natives_state="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs?per_page=100" --jq '[.jobs[] | select(.name == "natives-build ('"$target"' · shell)" or .name == "natives-build ('"$target"')" or .name == "natives") | "\(.status) \(.conclusion // "")"] | (map(select(. == "completed success"))[0] // map(select(startswith("completed ") and . != "completed skipped"))[0] // .[0] // empty)' || true)"
-                if [ "$GITHUB_REF" != refs/heads/main ]; then
-                  shell_art="$(api "actions/runs/$run/artifacts?per_page=100" '[.artifacts[] | select((.expired | not) and .name == "natives-'"$target"'-shell-'"$GITHUB_SHA"'") | .name][0] // empty' || true)"
-                  if [ -n "$shell_art" ]; then
-                    [ "$(date +%s)" -ge "$deadline" ] && break
-                    if gh run download "$run" -R "$GITHUB_REPOSITORY" -n "$shell_art" -D "$inbox" && \
-                       node scripts/native-handoff.mjs get "$inbox" "$GITHUB_SHA" --targets "$target" && \
-                       [ -f "$inbox/$shell_asset" ]; then
-                      echo "(restored $shell_asset from $shell_art after $((SECONDS - t0)) s: run $run)"
-                      break
-                    fi
-                    rm -rf "$inbox" && mkdir -p "$inbox"
-                  fi
-                  case "$natives_state" in
-                    "completed success")
-                      [ "$(date +%s)" -ge "$deadline" ] && break
-                      if ! ( (gh run download "$run" -R "$GITHUB_REPOSITORY" -n "natives-$target-shell-$GITHUB_SHA" -D "$inbox" ||
-                             gh run download "$run" -R "$GITHUB_REPOSITORY" -n "natives-$target-$GITHUB_SHA" -D "$inbox" ||
-                             gh run download "$run" -R "$GITHUB_REPOSITORY" -n "natives-$GITHUB_SHA" -D "$inbox") && \
-                            node scripts/native-handoff.mjs get "$inbox" "$GITHUB_SHA" --targets "$target"); then
-                        rm -rf "$inbox" && mkdir -p "$inbox"
-                      fi
-                      break ;;
-                    completed*) break ;;
-                  esac
-                else
-                  case "$natives_state" in
-                    completed*)
-                      missing_shell="$(node scripts/native.ts missing "shell-station:$target")"
-                      break ;;
-                  esac
-                fi
-              elif [ $((SECONDS - t0)) -ge 25 ]; then
-                break
-              fi
-              [ "$(date +%s)" -ge "$deadline" ] && break
-              sleep 5
-            done
-            missing_shell="$(node scripts/native.ts missing "shell-station:$target")"
-          fi
-          [ -f "$inbox/$shell_asset" ] && missing_shell=""
-          if [ -n "$missing_shell" ]; then
-            echo "::error::shell-station:$target ($shell_key) is not prebuilt and same-SHA pipeline natives did not provide it (run=${run:-none}, state=${natives_state:-none})."
-            exit 1
-          fi
+        run: bash scripts/acquire-shell-station.sh linux-arm64 75
 
       - id: build
         name: Cross-build and verify ELF header (linux-arm64)
@@ -1021,76 +893,7 @@ jobs:
       - name: Acquire shell-station:win32-x64 (wait for same-SHA pipeline natives when missing)
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          target="win32-x64"
-          inbox="$RUNNER_TEMP/natives"
-          mkdir -p "$inbox"
-          echo "STILLFAIL_NATIVE_INBOX=$inbox" >> "$GITHUB_ENV"
-
-          shell_key="$(node scripts/native.ts key shell-station "$target")"
-          shell_asset="shell-station-$target-$shell_key.tar.gz"
-          missing_shell="$(node scripts/native.ts missing "shell-station:$target")"
-          run="" natives_state=""
-          if [ -n "$missing_shell" ]; then
-            echo "shell-station:$target not published yet; waiting for same-SHA pipeline natives"
-            api() { gh api "repos/$GITHUB_REPOSITORY/$1" --jq "$2"; }
-            t0=$SECONDS
-            # Leave >= 55 s for R2 restore (~6 s), build.sh cross-build (~26 s, capped at JOB_END-15), and cache save (~7 s).
-            deadline=$(( JOB_END - 55 ))
-            while :; do
-              if [ "$GITHUB_REF" = refs/heads/main ]; then
-                missing_shell="$(node scripts/native.ts missing "shell-station:$target")"
-                [ -z "$missing_shell" ] && break
-              fi
-              [ "$(date +%s)" -ge "$deadline" ] && break
-              [ -n "$run" ] || run="$(api "actions/workflows/pipeline.yml/runs?head_sha=$GITHUB_SHA&per_page=1" '.workflow_runs[0].id // empty' || true)"
-              if [ -n "$run" ]; then
-                natives_state="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs?per_page=100" --jq '[.jobs[] | select(.name == "natives-build ('"$target"' · shell)" or .name == "natives-build ('"$target"')" or .name == "natives") | "\(.status) \(.conclusion // "")"] | (map(select(. == "completed success"))[0] // map(select(startswith("completed ") and . != "completed skipped"))[0] // .[0] // empty)' || true)"
-                if [ "$GITHUB_REF" != refs/heads/main ]; then
-                  shell_art="$(api "actions/runs/$run/artifacts?per_page=100" '[.artifacts[] | select((.expired | not) and .name == "natives-'"$target"'-shell-'"$GITHUB_SHA"'") | .name][0] // empty' || true)"
-                  if [ -n "$shell_art" ]; then
-                    [ "$(date +%s)" -ge "$deadline" ] && break
-                    if gh run download "$run" -R "$GITHUB_REPOSITORY" -n "$shell_art" -D "$inbox" && \
-                       node scripts/native-handoff.mjs get "$inbox" "$GITHUB_SHA" --targets "$target" && \
-                       [ -f "$inbox/$shell_asset" ]; then
-                      echo "(restored $shell_asset from $shell_art after $((SECONDS - t0)) s: run $run)"
-                      break
-                    fi
-                    rm -rf "$inbox" && mkdir -p "$inbox"
-                  fi
-                  case "$natives_state" in
-                    "completed success")
-                      [ "$(date +%s)" -ge "$deadline" ] && break
-                      if ! ( (gh run download "$run" -R "$GITHUB_REPOSITORY" -n "natives-$target-shell-$GITHUB_SHA" -D "$inbox" ||
-                             gh run download "$run" -R "$GITHUB_REPOSITORY" -n "natives-$target-$GITHUB_SHA" -D "$inbox" ||
-                             gh run download "$run" -R "$GITHUB_REPOSITORY" -n "natives-$GITHUB_SHA" -D "$inbox") && \
-                            node scripts/native-handoff.mjs get "$inbox" "$GITHUB_SHA" --targets "$target"); then
-                        rm -rf "$inbox" && mkdir -p "$inbox"
-                      fi
-                      break ;;
-                    completed*) break ;;
-                  esac
-                else
-                  case "$natives_state" in
-                    completed*)
-                      missing_shell="$(node scripts/native.ts missing "shell-station:$target")"
-                      break ;;
-                  esac
-                fi
-              elif [ $((SECONDS - t0)) -ge 25 ]; then
-                break
-              fi
-              [ "$(date +%s)" -ge "$deadline" ] && break
-              sleep 5
-            done
-            missing_shell="$(node scripts/native.ts missing "shell-station:$target")"
-          fi
-          [ -f "$inbox/$shell_asset" ] && missing_shell=""
-          if [ -n "$missing_shell" ]; then
-            echo "::error::shell-station:$target ($shell_key) is not prebuilt and same-SHA pipeline natives did not provide it (run=${run:-none}, state=${natives_state:-none})."
-            exit 1
-          fi
+        run: bash scripts/acquire-shell-station.sh win32-x64 55
 
       - id: build
         name: Cross-build and verify PE header (win32-x64)
