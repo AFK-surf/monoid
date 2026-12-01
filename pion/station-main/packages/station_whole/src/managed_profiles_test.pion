@@ -140,7 +140,8 @@ test "managed_profiles: apply, 0600 credential materialization, rotation detecti
   let session_state_path = claude_home1 + "/projects/session-1.jsonl"
   files.set(session_state_path, "{\"sessionId\":\"sid-1\"}\n")
 
-  // Commit failure does not advance revision; next sync retries idempotently because fingerprint didn't commit
+  // P1-1a: Phase 1 disk-full failure returns Err BEFORE touching active `.credentials.json` (OLD_P1 untouched!)
+  let old_p1_disk = files.get(claude_home1 + "/.credentials.json").unwrap_or("")
   mp.write_file_fn = Some(fn(path : String, data : Bytes) -> Result[Unit, String] {
     if path.ends_with("managed-profiles.json") { return Err("disk full") }
     files.set(path, data.to_string())
@@ -150,13 +151,37 @@ test "managed_profiles: apply, 0600 credential materialization, rotation detecti
     "{\"type\":\"managed_profiles\",\"revision\":5,\"profiles\":[" +
     "{\"id\":\"p-claude\",\"runtime\":\"claude\",\"access\":{\"kind\":\"oauth\",\"access_token\":\"NEW_P1_UNCOMMITTED\"}}]}",
   )
-  mp_t_assert(mp.apply_frame(frame_fail).is_err(), "state persist failure returns Err")
+  mp_t_assert(mp.apply_frame(frame_fail).is_err(), "Phase 1 state persist failure returns Err")
+  mp_t_assert(files.get(claude_home1 + "/.credentials.json") == Some(old_p1_disk), "Phase 1 failure leaves active OLD_P1 credential untouched on disk")
   let mp_after_crash = ManagedProfiles::new("/tmp/st")
   mp_after_crash.read_file_fn = Some(fn(path : String) -> Option[String] { files.get(path) })
   mp_after_crash.init_from_config(base_codec::json_obj([]), Some("1"))
-  mp_t_assert(mp_after_crash.applied_revision == 2L, "after crash restart, revision is still 2")
+  mp_t_assert(mp_after_crash.applied_revision == 2L, "after Phase 1 crash restart, revision is still 2")
   let crashed_parsed = parse_profiles_from_config(mp_after_crash.merge_into_config(base_codec::json_obj([])), "/tmp/st", "/")
-  mp_t_assert(crashed_parsed.length() == 1 && crashed_parsed[0].home == claude_home1, "after crash restart, fixed home is preserved")
+  mp_t_assert(crashed_parsed.length() == 1 && crashed_parsed[0].home == claude_home1, "after Phase 1 crash restart, fixed home is preserved")
+
+  // P1-1b: Phase 1 succeeds (clearing fingerprint), Phase 2 writes NEW_P1, Phase 3 commit fails ->
+  // on restart, control plane reverts rotation by re-sending OLD_P1 (frame2), and station rewrites OLD_P1!
+  let mut manifest_writes = 0
+  mp.write_file_fn = Some(fn(path : String, data : Bytes) -> Result[Unit, String] {
+    if path.ends_with("managed-profiles.json") {
+      manifest_writes = manifest_writes + 1
+      if manifest_writes == 2 { return Err("phase 3 disk full") }
+    }
+    files.set(path, data.to_string())
+    Ok(())
+  })
+  mp_t_assert(mp.apply_frame(frame_fail).is_err(), "Phase 3 commit failure returns Err")
+  mp_t_assert(files.get(claude_home1 + "/.credentials.json").unwrap_or("").contains("NEW_P1_UNCOMMITTED"), "Phase 2 wrote new cred before Phase 3 failed")
+  let mp_after_p3 = ManagedProfiles::new("/tmp/st")
+  mp_after_p3.read_file_fn = Some(fn(path : String) -> Option[String] { files.get(path) })
+  mp_after_p3.write_file_fn = Some(fn(path : String, data : Bytes) -> Result[Unit, String] { files.set(path, data.to_string()); Ok(()) })
+  mp_after_p3.init_from_config(base_codec::json_obj([]), Some("1"))
+  mp_t_assert(mp_after_p3.applied_revision == 2L, "after Phase 3 crash restart, revision is still 2")
+  mp_t_assert(!mp_after_p3.cred_fingerprints.contains("p-claude"), "Phase 1 cleared rotating fingerprint on disk")
+  let rot_revert = match mp_after_p3.apply_frame(frame2) { Ok(r) => r, Err(e) => panic(e) }
+  mp_t_assert(rot_revert.length() == 1 && rot_revert[0] == "p-claude", "reverting to OLD_P1 after Phase 3 crash rewrites authoritative cred")
+  mp_t_assert(files.get(claude_home1 + "/.credentials.json").unwrap_or("").contains("tok-1"), "OLD_P1 tok-1 restored after revert")
 
   // P1-6: Disabling local opt-in on restart ignores persisted managed-profiles.json and suppresses merge/status
   let mp_opt_off = ManagedProfiles::new("/tmp/st")
@@ -186,6 +211,22 @@ test "managed_profiles: apply, 0600 credential materialization, rotation detecti
   let rot_oa = match base_codec::json_get(rot_cred_j, "claudeAiOauth") { Some(o) => o, None => panic("missing rotated claudeAiOauth") }
   mp_t_assert(station_common::json_str_field(rot_oa, "accessToken") == Some("tok-2"), "rotated credential updated to tok-2")
 
+  // P1-2: Custom `access.files` rename (custom/a.json -> custom/b.json) cleans up retired file while keeping projects/session-1.jsonl
+  let frame4a = mp_t_json(
+    "{\"type\":\"managed_profiles\",\"revision\":4,\"profiles\":[" +
+    "{\"id\":\"p-claude\",\"runtime\":\"claude\",\"access\":{\"kind\":\"oauth\",\"files\":{\"custom/a.json\":\"{\\\"k\\\":\\\"a\\\"}\"}}}]}",
+  )
+  let _ = match mp.apply_frame(frame4a) { Ok(r) => r, Err(e) => panic(e) }
+  mp_t_assert(files.contains(claude_home1 + "/custom/a.json"), "custom/a.json materialized")
+  let frame4b = mp_t_json(
+    "{\"type\":\"managed_profiles\",\"revision\":5,\"profiles\":[" +
+    "{\"id\":\"p-claude\",\"runtime\":\"claude\",\"access\":{\"kind\":\"oauth\",\"files\":{\"custom/b.json\":\"{\\\"k\\\":\\\"b\\\"}\"}}}]}",
+  )
+  let _ = match mp.apply_frame(frame4b) { Ok(r) => r, Err(e) => panic(e) }
+  mp_t_assert(files.contains(claude_home1 + "/custom/b.json"), "custom/b.json materialized")
+  mp_t_assert(!files.contains(claude_home1 + "/custom/a.json"), "retired custom/a.json unlinked after filename switch")
+  mp_t_assert(files.get(session_state_path) == Some("{\"sessionId\":\"sid-1\"}\n"), "CLI session state preserved across access.files rename")
+
   // Stale revision rejected
   match mp.apply_frame(frame1) {
     Err(_) => ()
@@ -210,7 +251,7 @@ test "managed_profiles: apply, 0600 credential materialization, rotation detecti
   mp_t_assert(ok1 && !ok2 && ok3 && sent.length() == 2, "status dedupe + force")
   let sj = mp_t_json(sent[0])
   mp_t_assert(station_common::json_str_field(sj, "type") == Some("managed_profiles_status"), "status type")
-  mp_t_assert(station_common::json_int64_field(sj, "applied_revision") == Some(3L), "status rev 3")
+  mp_t_assert(station_common::json_int64_field(sj, "applied_revision") == Some(5L), "status rev 5")
 }
 
 test "managed_profiles: path traversal rejected and 403 mutation guard" {

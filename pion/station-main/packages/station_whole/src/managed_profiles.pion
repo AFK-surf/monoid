@@ -333,11 +333,44 @@ pub fn ManagedProfiles::init_from_config(self : ManagedProfiles, cfg_raw : base_
   }
 }
 
+fn mp_encode_state_bytes(
+  rev : Int64,
+  profiles : Array[base_codec::Json],
+  fps : Map[String, String],
+  cfiles : Map[String, Array[String]],
+) -> Bytes {
+  let fp_entries : Array[(String, base_codec::Json)] = []
+  let fk = fps.keys()
+  for i in 0..<fk.length() { fp_entries.push((fk[i], base_codec::json_str(fps.get(fk[i]).unwrap_or("")))) }
+  let cf_entries : Array[(String, base_codec::Json)] = []
+  let ck = cfiles.keys()
+  for i in 0..<ck.length() {
+    let arr_j : Array[base_codec::Json] = []
+    let list = cfiles.get(ck[i]).unwrap_or([])
+    for j in 0..<list.length() { arr_j.push(base_codec::json_str(list[j])) }
+    cf_entries.push((ck[i], base_codec::json_arr(arr_j)))
+  }
+  let doc = base_codec::json_obj([
+    ("revision", base_codec::json_int64(rev)),
+    ("profiles", base_codec::json_arr(profiles)),
+    ("cred_fingerprints", base_codec::json_obj(fp_entries)),
+    ("cred_files", base_codec::json_obj(cf_entries)),
+  ])
+  (base_codec::json_stringify(doc) + "\n").to_bytes()
+}
+
+fn mp_str_array_contains(arr : Array[String], target : String) -> Bool {
+  for i in 0..<arr.length() { if arr[i] == target { return true } }
+  false
+}
+
 /// Apply a `managed_profiles` WS frame into each profile's fixed `<data_dir>/homes/<safe_id>`:
-/// - Writes 0600 credential files via atomic rename ONLY when `fp != prev_fp`, preserving
+/// - Phase 1 (when any profile rotates): atomically pre-writes `managed-profiles.json` keeping old
+///   revision/profiles while clearing rotating fingerprints and recording `union(prev_files, next_files)`.
+/// - Phase 2: writes 0600 credential files via atomic rename ONLY when `fp != prev_fp`, preserving
 ///   CLI-refreshed tokens and all non-credential session files (`projects/`, `sessions/`).
-/// - Persists `managed-profiles.json` atomically as the commit point (idempotent retry on failure).
-/// - Cleans up credential files for removed profiles via `unlink_under_fn`.
+/// - Phase 3: atomically commits `managed-profiles.json`, then unlinks removed profiles' credentials
+///   and any retired custom `access.files` entries (`prev_files \ next_files`).
 pub fn ManagedProfiles::apply_frame(self : ManagedProfiles, frame : base_codec::Json) -> Result[Array[String], String] {
   let rev = match station_common::json_int64_field(frame, "revision") {
     Some(r) if r >= 0L => r
@@ -362,6 +395,7 @@ pub fn ManagedProfiles::apply_frame(self : ManagedProfiles, frame : base_codec::
   }
   let next : Array[base_codec::Json] = []
   let rotated : Array[String] = []
+  let pending_writes : Array[(String, Array[(String, String)])] = []
   let next_fps : Map[String, String] = Map::new()
   let next_cfiles : Map[String, Array[String]] = Map::new()
   let seen : Map[String, Bool] = Map::new()
@@ -388,48 +422,73 @@ pub fn ManagedProfiles::apply_frame(self : ManagedProfiles, frame : base_codec::
       match self.cred_files.get(id) { Some(old) => next_cfiles.set(id, old), None => () }
     }
     if fp.length() > 0 && fp != prev_fp {
-      let home = mp_profile_home(self.data_dir, self.sep, id)
-      for fi in 0..<rel_files.length() {
-        let fpath = nodepath::join(self.sep, [home, rel_files[fi].0])
-        match mp_write_0600(self, fpath, rel_files[fi].1.to_bytes()) {
-          Ok(_) => ()
-          Err(e) => {
-            let msg = "failed to write managed credential " + fpath + ": " + e
-            self.errors.set(id, msg)
-            self.last_error = Some(msg)
-            return Err(msg)
-          }
-        }
-      }
+      pending_writes.push((id, rel_files))
       rotated.push(id)
     }
     next.push(redacted)
   }
-  let fp_entries : Array[(String, base_codec::Json)] = []
-  let fk = next_fps.keys()
-  for i in 0..<fk.length() { fp_entries.push((fk[i], base_codec::json_str(next_fps.get(fk[i]).unwrap_or("")))) }
-  let cf_entries : Array[(String, base_codec::Json)] = []
-  let ck = next_cfiles.keys()
-  for i in 0..<ck.length() {
-    let arr_j : Array[base_codec::Json] = []
-    let list = next_cfiles.get(ck[i]).unwrap_or([])
-    for j in 0..<list.length() { arr_j.push(base_codec::json_str(list[j])) }
-    cf_entries.push((ck[i], base_codec::json_arr(arr_j)))
+  // Phase 1: pre-write manifest before mutating any credential file on disk
+  if pending_writes.length() > 0 {
+    let pre_fps : Map[String, String] = Map::new()
+    let pfk = self.cred_fingerprints.keys()
+    for i in 0..<pfk.length() { pre_fps.set(pfk[i], self.cred_fingerprints.get(pfk[i]).unwrap_or("")) }
+    let pre_cfiles : Map[String, Array[String]] = Map::new()
+    let pck = self.cred_files.keys()
+    for i in 0..<pck.length() { pre_cfiles.set(pck[i], self.cred_files.get(pck[i]).unwrap_or([])) }
+    for i in 0..<pending_writes.length() {
+      let id = pending_writes[i].0
+      pre_fps.set(id, "")
+      let merged_files : Array[String] = []
+      let prev_list = self.cred_files.get(id).unwrap_or([])
+      for j in 0..<prev_list.length() { merged_files.push(prev_list[j]) }
+      let new_list = next_cfiles.get(id).unwrap_or([])
+      for j in 0..<new_list.length() {
+        if !mp_str_array_contains(merged_files, new_list[j]) { merged_files.push(new_list[j]) }
+      }
+      if merged_files.length() > 0 { pre_cfiles.set(id, merged_files) }
+    }
+    let pre_bytes = mp_encode_state_bytes(self.applied_revision, self.raw_profiles, pre_fps, pre_cfiles)
+    match mp_write_0600(self, self.state_file_path(), pre_bytes) {
+      Ok(_) => {
+        for i in 0..<pending_writes.length() {
+          let id = pending_writes[i].0
+          self.cred_fingerprints.remove(id)
+          match pre_cfiles.get(id) { Some(u) => self.cred_files.set(id, u), None => () }
+        }
+      }
+      Err(e) => {
+        self.last_error = Some(e)
+        return Err(e)
+      }
+    }
   }
-  let persist_doc = base_codec::json_obj([
-    ("revision", base_codec::json_int64(rev)),
-    ("profiles", base_codec::json_arr(next)),
-    ("cred_fingerprints", base_codec::json_obj(fp_entries)),
-    ("cred_files", base_codec::json_obj(cf_entries)),
-  ])
-  match mp_write_0600(self, self.state_file_path(), (base_codec::json_stringify(persist_doc) + "\n").to_bytes()) {
+  // Phase 2: atomically write 0600 credential files for rotating profiles
+  for pi in 0..<pending_writes.length() {
+    let (id, rel_files) = pending_writes[pi]
+    let home = mp_profile_home(self.data_dir, self.sep, id)
+    for fi in 0..<rel_files.length() {
+      let fpath = nodepath::join(self.sep, [home, rel_files[fi].0])
+      match mp_write_0600(self, fpath, rel_files[fi].1.to_bytes()) {
+        Ok(_) => ()
+        Err(e) => {
+          let msg = "failed to write managed credential " + fpath + ": " + e
+          self.errors.set(id, msg)
+          self.last_error = Some(msg)
+          return Err(msg)
+        }
+      }
+    }
+  }
+  // Phase 3: atomically commit final managed-profiles.json
+  let persist_bytes = mp_encode_state_bytes(rev, next, next_fps, next_cfiles)
+  match mp_write_0600(self, self.state_file_path(), persist_bytes) {
     Ok(_) => ()
     Err(e) => {
       self.last_error = Some(e)
       return Err(e)
     }
   }
-  // Commit succeeded: clean up credentials of removed profiles only, then swap memory state
+  // Commit succeeded: clean up removed profiles & retired custom credential files, then swap memory state
   let old_ids = self.managed_ids()
   for i in 0..<old_ids.length() {
     if !seen.contains(old_ids[i]) {
@@ -438,8 +497,27 @@ pub fn ManagedProfiles::apply_frame(self : ManagedProfiles, frame : base_codec::
       self.rate_limit_until.remove(old_ids[i])
     }
   }
+  match self.unlink_under_fn {
+    Some(unlink_fn) => {
+      let sk_clean = seen.keys()
+      for i in 0..<sk_clean.length() {
+        let id = sk_clean[i]
+        let old_files = self.cred_files.get(id).unwrap_or([])
+        let cur_files = next_cfiles.get(id).unwrap_or([])
+        let home = mp_profile_home(self.data_dir, self.sep, id)
+        for j in 0..<old_files.length() {
+          if mp_is_safe_rel_path(old_files[j]) && !mp_str_array_contains(cur_files, old_files[j]) {
+            unlink_fn(home, old_files[j])
+          }
+        }
+      }
+    }
+    None => ()
+  }
+  let fk = next_fps.keys()
   self.cred_fingerprints.clear()
   for i in 0..<fk.length() { self.cred_fingerprints.set(fk[i], next_fps.get(fk[i]).unwrap_or("")) }
+  let ck = next_cfiles.keys()
   self.cred_files.clear()
   for i in 0..<ck.length() { self.cred_files.set(ck[i], next_cfiles.get(ck[i]).unwrap_or([])) }
   let sk = seen.keys()
