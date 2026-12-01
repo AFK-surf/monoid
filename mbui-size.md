@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [8c3463d4f](https://github.com/AFK-surf/monoid/commit/8c3463d4f61efaafac8107593591bf207a32786c) fix(pion-station): deduplicate edge_status_fn into | 3.04 | 4.16 | 17.7 | 40.18 | 62.85 | 35.31 | 72.09 | 122.01 | 131.55 |
 | [bae16295d](https://github.com/AFK-surf/monoid/commit/bae16295dea164c2ab922d18aed201e4bd38b902) fix(pion-station): verify Copies restore SHA-256 a | 3.04 | 4.16 | 17.7 | 40.18 | 62.85 | 35.31 | 72.09 | 121.64 | 124.48 |
 | [0a51fe6bb](https://github.com/AFK-surf/monoid/commit/0a51fe6bb0a5e9edd7c11e7c5721dfd453c96843) feat(client): keep the runtime choice in the model | 3.04 | 4.16 | 17.7 | 40.18 | 62.85 | 35.31 | 72.09 | 121.95 | 141.61 |
 | [609749c8a](https://github.com/AFK-surf/monoid/commit/609749c8a7b0508ca79a2e78caab208773565b16) refactor(pion-station): move test-only stubs out o | 3.04 | 4.16 | 17.7 | 40.18 | 62.88 | 35.31 | 72.09 | 121.95 | 140.78 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [320a225e0](https://github.com/AFK-surf/monoid/commit/320a225e09a6f7aa4573dcd2f2fdc9b80dddd8ef) feat(accounts): allow disabling owned non-machine  | 3.03 | 4.15 | 17.66 | 40.12 | 62.76 | 35.24 | 71.99 | 121.54 | 138.93 |
 | [654018979](https://github.com/AFK-surf/monoid/commit/6540189796e4d08ea2a476a6be1d4ec4af7863df) refactor(station-pion): slim station_whole (-12.4k | 3.03 | 4.15 | 17.66 | 40.12 | 62.76 | 35.24 | 71.99 | 121.54 | 138.93 |
 | [2de48934a](https://github.com/AFK-surf/monoid/commit/2de48934a05369b46e81b0ec9296b2159c9b1070) refactor(pion/station): slim core packages (-8.5k  | 3.03 | 4.15 | 17.66 | 40.12 | 62.76 | 35.24 | 71.99 | 121.54 | 138.93 |
-| [cebda566b](https://github.com/AFK-surf/monoid/commit/cebda566b8cd15cc4786352c03f325fa41f65476) fix(launcher): use unbiased uptime clock on Window | 3.03 | 4.15 | 17.66 | 40.12 | 62.76 | 35.24 | 71.99 | 121.54 | 138.93 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [8c3463d4f](https://github.com/AFK-surf/monoid/commit/8c3463d4f61efaafac8107593591bf207a32786c) fix(pion-station): deduplicate edge_status_fn into | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.29 | 6.44 | 59 |
 | [bae16295d](https://github.com/AFK-surf/monoid/commit/bae16295dea164c2ab922d18aed201e4bd38b902) fix(pion-station): verify Copies restore SHA-256 a | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.29 | 6.44 | 59.02 |
 | [0a51fe6bb](https://github.com/AFK-surf/monoid/commit/0a51fe6bb0a5e9edd7c11e7c5721dfd453c96843) feat(client): keep the runtime choice in the model | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.29 | 6.44 | 58.9 |
 | [609749c8a](https://github.com/AFK-surf/monoid/commit/609749c8a7b0508ca79a2e78caab208773565b16) refactor(pion-station): move test-only stubs out o | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.29 | 6.44 | 58.95 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [320a225e0](https://github.com/AFK-surf/monoid/commit/320a225e09a6f7aa4573dcd2f2fdc9b80dddd8ef) feat(accounts): allow disabling owned non-machine  | 0.61 | 0.8 | 3.1 | 4.13 | 7.68 | 2.28 | 6.44 | 59.21 |
 | [654018979](https://github.com/AFK-surf/monoid/commit/6540189796e4d08ea2a476a6be1d4ec4af7863df) refactor(station-pion): slim station_whole (-12.4k | 0.61 | 0.8 | 3.1 | 4.13 | 7.68 | 2.28 | 6.44 | 59.21 |
 | [2de48934a](https://github.com/AFK-surf/monoid/commit/2de48934a05369b46e81b0ec9296b2159c9b1070) refactor(pion/station): slim core packages (-8.5k  | 0.61 | 0.8 | 3.1 | 4.13 | 7.68 | 2.28 | 6.44 | 59.21 |
-| [cebda566b](https://github.com/AFK-surf/monoid/commit/cebda566b8cd15cc4786352c03f325fa41f65476) fix(launcher): use unbiased uptime clock on Window | 0.61 | 0.8 | 3.1 | 4.13 | 7.68 | 2.28 | 6.44 | 59.13 |
