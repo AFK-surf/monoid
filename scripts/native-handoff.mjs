@@ -360,8 +360,8 @@ async function put(dir, manifest) {
   };
   const refreshes = { direct: null, origin: null };
   let fallbackInit = null;
-  const rawConcurrency = Number(process.env.STILLFAIL_NATIVE_PUT_CONCURRENCY ?? 4);
-  const concurrency = Number.isFinite(rawConcurrency) ? Math.max(1, Math.min(8, Math.floor(rawConcurrency))) : 4;
+  const rawConcurrency = Number(process.env.STILLFAIL_NATIVE_PUT_CONCURRENCY ?? 1);
+  const concurrency = Number.isFinite(rawConcurrency) ? Math.max(1, Math.min(8, Math.floor(rawConcurrency))) : 1;
 
   const refreshToken = async (route, failedToken, retry) => {
     if (tokens[route] !== failedToken) return tokens[route];

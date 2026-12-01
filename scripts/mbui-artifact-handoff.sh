@@ -52,7 +52,8 @@ case "$op" in
     else
       GZIP=-1 tar -czf "$stage/$archive" -C "$dir" .
     fi
-    GITHUB_SHA="$commit" node "$repo_root/scripts/native-handoff.mjs" put "$stage" "$stage/natives.r2.json"
+    GITHUB_SHA="$commit" STILLFAIL_NATIVE_PUT_CONCURRENCY="${STILLFAIL_NATIVE_PUT_CONCURRENCY:-4}" \
+      node "$repo_root/scripts/native-handoff.mjs" put "$stage" "$stage/natives.r2.json"
     if [ ! -s "$stage/natives.r2.json" ]; then
       echo "mbui-artifact-handoff: native-handoff.mjs did not write natives.r2.json" >&2
       exit 1
