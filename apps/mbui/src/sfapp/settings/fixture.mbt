@@ -1628,6 +1628,21 @@ pub fn fixture_page(mode : String) -> String {
     // trusted here by the workspace's lock, its person's own lock begun on another device not naming it: 完成此设备的批准
     // offered on its security page, nothing waiting in front of the app (views/lock.ts `confirmedOffOwn`, FB-45)
     "settings-security-own-outside" => fx.lock_case = "own-outside"
+    // safe mode off, its person's own lock begun on another device not naming this one: 安全 offers what joins it
+    // (views/lock.ts `ownStep`, FB-99), none of their devices known to ask (发送批准请求 and 我的其它设备都不在了 at once),
+    // or their devices set up again elsewhere; adding a station that only runs tasks there sends them to it
+    "settings-security-own-off" | "settings-stations-tasks-outside" => {
+      fx.vault_own = "outside"
+      fx.lock_case = "own-off"
+      fx_adb.val = "lock-outside-none"
+    }
+    // (safe mode off, to an owner whose device is on their own lock: 开启安全模式 at the card's foot)
+    "settings-security-off-owner" => fx.vault_own = "off"
+    "settings-security-own-off-replaced" => {
+      fx.vault_own = "outside"
+      fx.lock_case = "own-off"
+      fx_adb.val = "lock-replaced"
+    }
     "settings-workspace-legacy" => fx.lock_case = "legacy"
     // what the upgrade of safe mode waits for (security.mbt upgrade_keys): a station this person may update, one they
     // may not, a member, a device, more than six, a station of another workspace, a station updating
@@ -1705,7 +1720,7 @@ pub fn fixture_page(mode : String) -> String {
     "settings-local-fonts" | "settings-fonts-advanced" => "fonts"
     "settings-security-join" | "settings-security-off" | "settings-security-protecting" | "settings-security-pending"
     | "settings-security-confirm" | "settings-security-root" | "settings-security-root-off" | "settings-security-again"
-    | "settings-security-own-outside" => "security"
+    | "settings-security-own-outside" | "settings-security-own-off" | "settings-security-own-off-replaced" | "settings-security-off-owner" => "security"
     m if m.has_prefix("settings-security-upgrade-") => "security"
     "settings-stations-tasks" | "settings-stations-tasks-outside" | "settings-stations-tasks-theirs" | "settings-stations-tasks-doing" | "settings-stations-devices" => "stations"
     "settings-station-devices" => "station:ws1/st1"
@@ -5507,7 +5522,7 @@ pub fn fixture_call(name : String, params : Json) -> Result[Json, Json]? {
   }
   // (验证 on a device whose person's lock was begun anew elsewhere: refused, as the core did before it offered none)
   if name == "lock.confirmSigner" && fx.lock_case == "replaced-was" {
-    return Some(Err(obj([("code", str("personal_outside")), ("message", str("此设备尚未获批：先在这台设备上发送批准请求，输入你的受信任设备上显示的安全码"))])))
+    return Some(Err(obj([("code", str("personal_outside")), ("message", str("此设备尚未获批：先在这台设备的「设置 › 安全」发送批准请求，输入你的受信任设备上显示的安全码"))])))
   }
   if name == "progress.set" {
     let (minutes, strength) = fx_progress.val
@@ -7311,6 +7326,11 @@ fn fx_adb_share() -> Json {
       lent("connected", [
         ("personal", Json::array([obj([("sub", str("s")), ("email", str("lin@example.com")), ("standing", str("outside")), ("devices", Json::array([])), ("approvers", personal_lock_approvers(true)), ("pair", obj([("state", str("checking")), ("devices", Json::number(1.0)), ("untilText", str("14:05 前有效")), ("checkingText", str("请在显示安全码的设备上完成身份验证")), ("showing", Json::array([str("MacBook Pro")]))]))])])),
       ])
+    // (none of their devices known to ask: 发送批准请求 and 我的其它设备都不在了 at once, the core's `personal_unheld`)
+    "lock-outside-none" =>
+      lent("connected", [
+        ("personal", Json::array([obj([("sub", str("s")), ("email", str("lin@example.com")), ("standing", str("outside")), ("devices", Json::array([])), ("approvers", Json::array([]))])])),
+      ])
     "lock-outside" =>
       lent("connected", [
         ("personal", Json::array([obj([("sub", str("s")), ("email", str("lin@example.com")), ("standing", str("outside")), ("devices", Json::array([])), ("approvers", personal_lock_approvers(false))])])),
@@ -8075,6 +8095,25 @@ fn fx_lock_case_fields() -> Array[(String, Json)] {
     "root" | "root-off" => [("rootText", str(root))]
     "again" => [("onAgainText", str("重新开启安全模式"))]
     "legacy" => [("legacyOrigin", str("https://app.still.fail"))]
+    // (safe mode off, this app off its person's own lock: the step that joins it offered, `adbShare` saying it)
+    // (a member, as whoever met it adding a station that only runs tasks: no 开启安全模式 of theirs)
+    "own-off" =>
+      [
+        ("role", str("member")),
+        ("manages", Json::boolean(false)),
+        ("owner", Json::boolean(false)),
+        (
+          "me",
+          obj([
+            ("device", str("d1")),
+            ("code", str("Q4K-7PM")),
+            ("kind", str("app")),
+            ("confirmed", Json::boolean(false)),
+            ("waiting", Json::boolean(false)),
+            ("ownStep", Json::boolean(true)),
+          ]),
+        ),
+      ]
     // (confirmed and signing here; its own lock to join, the ask as the page that waits has it, a code typed as the
     // made-up core takes it: fixture_pair_typed)
     "own-outside" => {
