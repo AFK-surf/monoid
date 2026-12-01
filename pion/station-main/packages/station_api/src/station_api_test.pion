@@ -1255,6 +1255,167 @@ test "overview_patch_runtime_compat_parity" {
   assert(cache.size() <= 64)
 }
 
+fn frame_id(frame : String) -> String {
+  let nl = frame.index_of("\n")
+  if nl > 4 && frame.starts_with("id: ") {
+    frame.slice(4, nl)
+  } else {
+    ""
+  }
+}
+
+test "overview_broadcast_coalescing_and_resume" {
+  let hub = EventsHub::new("cafe0001", EventKeeps::default())
+  let va = Viewer::{ ..Viewer::member("a@x", "ws-1"), device: Some("dev-a") }
+  let vb = Viewer::{ ..Viewer::member("a@x", "ws-1"), device: Some("dev-b") }
+  let vc = Viewer::{ ..Viewer::member("a@x", "ws-1"), device: Some("dev-c") }
+  let opts = EventsOpenOptions::{
+    host: false,
+    since: None,
+    brief: false,
+    running: false,
+    spare: None,
+    held_keys: [],
+    supports_live_rates: true,
+    overview_patch: true,
+  }
+  let ca = hub.open_stream(va, Lang::En, opts)
+  let cb = hub.open_stream(vb, Lang::En, opts)
+  let cc = hub.open_stream(vc, Lang::En, opts)
+  match hub.get_client(ca.client_id) { Some(c) => { let _ = c.drain_outbox() }, None => () }
+  match hub.get_client(cb.client_id) { Some(c) => { let _ = c.drain_outbox() }, None => () }
+  match hub.get_client(cc.client_id) { Some(c) => { let _ = c.drain_outbox() }, None => () }
+
+  let mk_ov = fn(dev : String, profiles_len : Int, c_running : Int) -> base_codec::Json {
+    let running = if dev == "dev-c" { c_running } else { 1 }
+    let profs : Array[base_codec::Json] = []
+    for i in 0..<profiles_len {
+      profs.push(base_codec::json_obj([("id", base_codec::json_str("p" + i.to_string()))]))
+    }
+    base_codec::json_obj([
+      ("device", base_codec::json_str(dev)),
+      ("counts", base_codec::json_obj([("running", base_codec::json_int(running))])),
+      ("profiles", base_codec::json_arr(profs)),
+    ])
+  }
+
+  // Round 1: initial full overviews differ by `device` -> 3 distinct seq ids.
+  hub.overview_changed("direct")
+  let _ = hub.flush_overviews(1000L, fn(v : Viewer, _l : Lang, _r : OverviewRound) -> Option[base_codec::Json] {
+    Some(mk_ov(viewer_device_str(v), 1, 1))
+  })
+  let fa1 = match hub.get_client(ca.client_id) { Some(c) => c.drain_outbox(), None => [] }
+  let fb1 = match hub.get_client(cb.client_id) { Some(c) => c.drain_outbox(), None => [] }
+  let fc1 = match hub.get_client(cc.client_id) { Some(c) => c.drain_outbox(), None => [] }
+  assert(fa1.length() == 1 && fb1.length() == 1 && fc1.length() == 1)
+  let id_a1 = frame_id(fa1[0])
+  let id_b1 = frame_id(fb1[0])
+  let id_c1 = frame_id(fc1[0])
+  assert(id_a1 != "" && id_a1 != id_b1 && id_a1 != id_c1 && id_b1 != id_c1)
+
+  // Round 2: profiles changes identically for dev-a and dev-b; dev-c also changes counts ->
+  // dev-a and dev-b share ONE seq id; dev-c allocates a distinct seq id.
+  hub.overview_changed("direct")
+  let _ = hub.flush_overviews(12000L, fn(v : Viewer, _l : Lang, _r : OverviewRound) -> Option[base_codec::Json] {
+    Some(mk_ov(viewer_device_str(v), 2, 7))
+  })
+  let fa2 = match hub.get_client(ca.client_id) { Some(c) => c.drain_outbox(), None => [] }
+  let fb2 = match hub.get_client(cb.client_id) { Some(c) => c.drain_outbox(), None => [] }
+  let fc2 = match hub.get_client(cc.client_id) { Some(c) => c.drain_outbox(), None => [] }
+  assert(fa2.length() == 1 && fb2.length() == 1 && fc2.length() == 1)
+  assert(fa2[0].index_of("event: overview-patch\n") >= 0)
+  assert(fa2[0] == fb2[0])
+  let shared_id = frame_id(fa2[0])
+  let id_c2 = frame_id(fc2[0])
+  assert(shared_id != "" && shared_id != id_c2)
+
+  // Keep a sibling stream on dev-a so dev-a's overview_told_seq advances while ca is disconnected.
+  let ca_sib = hub.open_stream(va, Lang::En, EventsOpenOptions::{ ..opts, since: Some(shared_id) })
+  match hub.get_client(ca_sib.client_id) { Some(c) => { let _ = c.drain_outbox() }, None => () }
+  let _ = hub.disconnect(ca.client_id)
+  let _ = hub.emit("thread", base_codec::json_obj([("id", base_codec::json_int(42))]), EventTarget::everyone(), 13000L, None)
+  hub.overview_changed("direct")
+  let _ = hub.flush_overviews(24000L, fn(v : Viewer, _l : Lang, _r : OverviewRound) -> Option[base_codec::Json] {
+    Some(mk_ov(viewer_device_str(v), 3, 7))
+  })
+  let ca2 = hub.open_stream(
+    va,
+    Lang::En,
+    EventsOpenOptions::{ ..opts, since: Some(shared_id) },
+  )
+  assert(ca2.resumed)
+  let mut saw_thread = false
+  let mut thread_id = ""
+  for i in 0..<ca2.initial_frames.length() {
+    if ca2.initial_frames[i].index_of("event: thread\n") >= 0 {
+      saw_thread = true
+      thread_id = frame_id(ca2.initial_frames[i])
+    }
+    assert(ca2.initial_frames[i].index_of("event: overview-patch\n") < 0)
+  }
+  assert(saw_thread && thread_id != "")
+  let _ = hub.flush_overviews(25000L, fn(v : Viewer, _l : Lang, _r : OverviewRound) -> Option[base_codec::Json] {
+    Some(mk_ov(viewer_device_str(v), 3, 7))
+  })
+  let fa3 = match hub.get_client(ca2.client_id) { Some(c) => c.drain_outbox(), None => [] }
+  assert(fa3.length() == 1 && fa3[0].index_of("event: overview\n") >= 0)
+  let catchup_id = frame_id(fa3[0])
+  let t_seq = match hub.log.seq_of(thread_id) { Some(s) => s, None => -1L }
+  let c_seq = match hub.log.seq_of(catchup_id) { Some(s) => s, None => -1L }
+  assert(t_seq > 0L && c_seq > t_seq)
+}
+
+test "invariant_older_client_runtimes_on_get_events_keeps_overview_patch" {
+  // End-to-end route invariant: an older client advertising a strict subset of current runtimes
+  // (and without profile-services) on GET /events?overviewPatch=1 must still receive overview-patch,
+  // never silently degrading back to full overview pushes.
+  let hub = EventsHub::new("beef0002", EventKeeps::default())
+  let stub = ApiHost::stub()
+  let host = ApiHost::{ ..stub, events: Some(hub) }
+  let api = AdminApi::new(host, SeenStore::empty(), "0.1.9000")
+  let viewer = Viewer::{ ..test_viewer_owner("a@example.com", "ws-1"), device: Some("dev-old") }
+  let req = make_req(
+    "GET",
+    "/events?overviewPatch=1",
+    [http1::Header::new("stillfail-runtimes", "claude,codex")],
+    "",
+  )
+  match api.handle_http(req, viewer, 1000L) {
+    station_http::HandlerAction::UpgradeSse(_) => ()
+    _ => panic("expected HandlerAction::UpgradeSse")
+  }
+  let cid = match hub.last_opened {
+    Some(o) => o.client_id
+    None => panic("expected opened stream")
+  }
+  match hub.get_client(cid) {
+    Some(c) => {
+      assert(c.overview_patch)
+      let _ = c.drain_outbox()
+    }
+    None => panic("missing opened client")
+  }
+
+  let mk = fn(n : Int) -> base_codec::Json {
+    base_codec::json_obj([
+      ("counts", base_codec::json_obj([("running", base_codec::json_int(n))])),
+      ("profiles", base_codec::json_arr([
+        base_codec::json_obj([("id", base_codec::json_str("p-c")), ("runtime", base_codec::json_str("claude"))]),
+        base_codec::json_obj([("id", base_codec::json_str("p-k")), ("runtime", base_codec::json_str("kiro"))]),
+      ])),
+    ])
+  }
+  hub.overview_changed("direct")
+  let _ = hub.flush_overviews(1000L, fn(_v : Viewer, _l : Lang, _r : OverviewRound) -> Option[base_codec::Json] { Some(mk(1)) })
+  let f1 = match hub.get_client(cid) { Some(c) => c.drain_outbox(), None => [] }
+  assert(f1.length() == 1 && f1[0].index_of("event: overview\n") >= 0 && f1[0].index_of("kiro") < 0)
+
+  hub.overview_changed("direct")
+  let _ = hub.flush_overviews(12000L, fn(_v : Viewer, _l : Lang, _r : OverviewRound) -> Option[base_codec::Json] { Some(mk(2)) })
+  let f2 = match hub.get_client(cid) { Some(c) => c.drain_outbox(), None => [] }
+  assert(f2.length() == 1 && f2[0].index_of("event: overview-patch\n") >= 0 && f2[0].index_of("kiro") < 0)
+}
+
 // Test-only constructors moved out of `routes.pion`, `request.pion`, and `seen.pion`.
 
 fn ApiHost::stub() -> ApiHost {
