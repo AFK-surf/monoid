@@ -133,7 +133,13 @@ fn share_pick_of(stations : Array[Json], own : String, allowed : Array[String]?,
 /// The dialog's choice in node `v`: three explicit policies (全部 station, 跟随工作区白名单, 指定 station), then each
 /// station (`own` ticked, not to be unticked, 此 station). Toggling any station switches to 指定 station and never
 /// auto-upgrades to 全部 station, even when every current station is on.
-fn share_pick_node(v : @view.View, pick : SharePick) -> Unit {
+fn share_pick_node(
+  v : @view.View,
+  pick : SharePick,
+  core? : Core? = None,
+  ws? : String = "",
+  protected_ids? : @signals.Signal[Array[String]]? = None,
+) -> Unit {
   @sf.group_node(v, fn(g) {
     @sf.choice_row_node(
       g,
@@ -174,34 +180,117 @@ fn share_pick_node(v : @view.View, pick : SharePick) -> Unit {
       note=fn() { @sf.t("web-pages.profiles.share.futureOut") },
     )
   })
+  let host_initially_unprotected = pick.own != "" &&
+    pick.stations.iter().any(fn(s) {
+      let sv = Some(s)
+      text(sv, "id") == pick.own && (flag(sv, "unprotected") || field(sv, "safeModeBlock") is Some(Object(_)))
+    })
+  let host_unprotected = fn() {
+    if !host_initially_unprotected {
+      false
+    } else {
+      match protected_ids {
+        Some(sig) => !sig.get().contains(pick.own)
+        None => true
+      }
+    }
+  }
   @sf.group_node(v, fn(g) {
     g.each(fn() { pick.stations.mapi(fn(i, x) { (i, x) }) }, fn(x) { x.0 }, fn(row, x) {
       let xv = Some(x.untracked().1)
       let xid = text(xv, "id")
+      let xname = text(xv, "name")
       let self = xid == pick.own
-      @sf.switch_row_node(
-        row,
-        fn() { text(xv, "name") },
-        fn() { self || pick.ticked.get(xid).unwrap_or(false) },
-        fn(now) {
-          if !self {
-            // Chosen by hand: switch to explicit Picked mode (never auto-upgrading to All),
-            // keeping the remaining stations as shown.
-            pick.mode.set(Picked)
-            pick.ticked.set(xid, now)
-          }
-        },
-        note=fn() {
-          if self {
-            @sf.t("web-pages.profiles.share.here")
-          } else if flag(xv, "online") {
-            ""
+      let protected_now = fn() {
+        match protected_ids {
+          Some(sig) => sig.get().contains(xid)
+          None => false
+        }
+      }
+      let is_unprotected = fn() {
+        !protected_now() && (flag(xv, "unprotected") || field(xv, "safeModeBlock") is Some(Object(_)))
+      }
+      let is_too_old = flag(xv, "tooOld") || text(field(xv, "safeModeBlock"), "reason") == "tooOld"
+      let mismatch = fn() {
+        if pick.own != "" {
+          is_unprotected() != host_unprotected()
+        } else {
+          is_unprotected()
+        }
+      }
+      let can_protect = fn() {
+        is_unprotected() &&
+        (self || mismatch()) &&
+        !is_too_old &&
+        ws != "" &&
+        core is Some(_) &&
+        (flag(xv, "canProtect") || flag(field(xv, "safeModeBlock"), "canProtect"))
+      }
+      let note = fn() {
+        if self {
+          @sf.t("web-pages.profiles.share.here")
+        } else if mismatch() {
+          if is_unprotected() {
+            if is_too_old {
+              @sf.t("web-pages.profiles.share.stationUnprotectedTooOld")
+            } else {
+              @sf.t("web-pages.profiles.share.stationUnprotected")
+            }
           } else {
-            @sf.t("web-pages.stations.offline")
+            @sf.t("web-pages.profiles.share.stationHostUnprotected")
           }
-        },
-        disabled=fn() { self },
-      )
+        } else if flag(xv, "online") {
+          ""
+        } else {
+          @sf.t("web-pages.stations.offline")
+        }
+      }
+      let on = fn() { self || pick.ticked.get(xid).unwrap_or(false) }
+      let turn = fn(now : Bool) {
+        if !self {
+          // Chosen by hand: switch to explicit Picked mode (never auto-upgrading to All),
+          // keeping the remaining stations as shown.
+          pick.mode.set(Picked)
+          pick.ticked.set(xid, now)
+        }
+      }
+      row.pick(can_protect, at_once=true, fn(r, offer_protect) {
+        if offer_protect {
+          match core {
+            Some(c) => {
+              let joining = fn() { is_doing(c, ["lock.joinStation"], [("workspace", ws), ("station", xid)]) }
+              let do_protect = fn() {
+                @settings.act(
+                  c,
+                  @sf.t("web-pages.security.join"),
+                  "lock.joinStation",
+                  obj([("workspace", str(ws)), ("station", str(xid))]),
+                  done=@sf.t("web-pages.security.joined", args=[("name", xname)]),
+                  then=fn(_) {
+                    match protected_ids {
+                      Some(sig) => {
+                        let cur = @signals.untracked(fn() { sig.get() }).copy()
+                        if !cur.contains(xid) {
+                          cur.push(xid)
+                          sig.set(cur)
+                        }
+                      }
+                      None => ()
+                    }
+                  },
+                )
+              }
+              @sf.link_row_node(r, fn() { xname }, fn() {  }, note~, goes=false, chevron=false, control=fn(ctrl) {
+                @sf.row_end_button_node(ctrl, fn() { @sf.t("web-pages.security.join") }, do_protect, busy=joining)
+                |> ignore
+              })
+            }
+            None => ()
+          }
+        } else {
+          @sf.switch_row_node(r, fn() { xname }, on, turn, note~, disabled=fn() { self })
+        }
+      })
     })
   })
 }
@@ -275,14 +364,24 @@ fn pick_stations(
   } else {
     ""
   }
+  let (ws, _) = safe_mode_addr_parts(address)
+  let protected_ids : @signals.Signal[Array[String]] = @signals.signal([])
+  let host_initially_unprotected = stations.iter().any(fn(x) {
+    let xv = Some(x)
+    text(xv, "id") == own && (flag(xv, "unprotected") || field(xv, "safeModeBlock") is Some(Object(_)))
+  })
+  let host_unprotected = fn() { host_initially_unprotected && !protected_ids.get().contains(own) }
   open_dialog_nodes(
     title,
     description~,
     fn(v, _) {
+      v.show(host_unprotected, at_once=true, fn(n) {
+        @sf.page_note_node(n, fn() { @sf.t("web-pages.profiles.share.hostUnprotectedNote") }, bad=fn() { true })
+      })
       if initial && claude {
         @sf.page_note_node(v, fn() { @sf.t("web-pages.profiles.share.confirmClaudeWarning") }, bad=fn() { true })
       }
-      share_pick_node(v, pick)
+      share_pick_node(v, pick, core=Some(core), ws~, protected_ids=Some(protected_ids))
     },
     fn(v, shut) {
       @sf.button_node(v, fn() { @sf.t("common.cancel") }, shut, tone=Ghost) |> ignore

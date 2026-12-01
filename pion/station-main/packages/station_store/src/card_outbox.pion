@@ -5,6 +5,7 @@
 
 import "base_codec"
 import "sql_db"
+import "station_common"
 
 pub struct CardOutcome {
   pub id : String
@@ -107,7 +108,7 @@ fn take_rig_outcomes_in_tx(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
     Ok(None) => return Ok(())
     Err(e) => return Err(e)
   }
-  if str_contains(sql, "'rig'") && str_contains(sql, "'password'") {
+  if station_common::str_contains(sql, "'rig'") && station_common::str_contains(sql, "'password'") {
     return Ok(())
   }
   db.exec(

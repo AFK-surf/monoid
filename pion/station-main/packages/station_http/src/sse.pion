@@ -8,10 +8,6 @@ pub val struct SseStream {
   pub conn_id : Int
 }
 
-pub fn SseStream::new(conn_id : Int) -> SseStream {
-  SseStream::{ conn_id: conn_id }
-}
-
 /// Build HTTP headers for an SSE `text/event-stream` response.
 /// - `use_chunked`: true for HTTP/1.1 streaming (`Transfer-Encoding: chunked`), false for HTTP/1.0 or `HEAD`.
 /// - `is_head`: true for `HEAD` requests (no `Transfer-Encoding: chunked`, no synthetic `Content-Length: 0`, `Connection: close`).

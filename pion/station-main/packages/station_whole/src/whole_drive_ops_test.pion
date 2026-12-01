@@ -101,7 +101,7 @@ fn drive_grant_covers(granted : base_codec::Json, rel_path : String) -> Bool {
 
 test "F8: drive.view, HMAC-SHA256 sign/verify/covers, and fail-closed key persistence" {
   let (_, agents, _, _, _, hooks, _) = make_mem_whole_api_fixture_full()
-  let mem_drv = station_screens::MemDriveFs::new()
+  let mem_drv = MemDriveFs::new()
   mem_drv.put_dir("/drive-root")
   mem_drv.put_text("/drive-root/hello.txt", "world")
   let ws_drive = station_screens::Drive::new(mem_drv.fs(), ["/drive-root"], [], false, "/home/u", station_screens::TrashKind::None)

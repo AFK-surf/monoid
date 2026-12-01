@@ -30,16 +30,6 @@ import "station_store"
 import "station_sys"
 import "station_common"
 
-pub fn api_lang_to_ops(lang : station_api::Lang) -> station_ops::Lang {
-  match lang {
-    station_api::Lang::Zh => station_ops::Lang::Zh
-    station_api::Lang::ZhTw => station_ops::Lang::ZhTw
-    station_api::Lang::En => station_ops::Lang::En
-    station_api::Lang::Ja => station_ops::Lang::Ja
-    station_api::Lang::Ko => station_ops::Lang::Ko
-  }
-}
-
 fn config_error_to_api_error(e : station_ops::ConfigError) -> station_api::ApiError {
   match e {
     station_ops::ConfigError::InvalidJson(inv) => api_bad(inv.message)
@@ -206,35 +196,24 @@ pub fn handle_hub_session_create_with(
 }
 
 /// Pure-Pion overview builder (zero SQLite FFI; populates real `profiles` from `config.json` with
-/// Compute the CLI sign-in command for a subscription profile (1:1 with Node `station/src/accounts/profiles.ts:173`).
-pub fn profile_login_command(runtime : String, home : String, machine : Bool, sep : String = "/") -> String {
-  if runtime.length() == 0 {
-    return ""
-  }
+/// Compute the CLI sign-in command for a subscription profile (1:1 with Node `station/src/accounts/profiles.ts:182`).
+pub fn profile_login_command(runtime : String, home : String, machine : Bool, sep : String = "/", os_name : String = "") -> String {
+  if runtime.length() == 0 { return "" }
   if machine {
-    return if runtime == "claude" {
-      "claude auth login"
-    } else if runtime == "codex" {
-      "codex login"
+    return if runtime == "claude" { "claude auth login" } else if runtime == "codex" { "codex login" } else { "" }
+  }
+  if runtime == "claude" { "CLAUDE_CONFIG_DIR=" + home + " claude auth login" }
+  else if runtime == "codex" { "CODEX_HOME=" + home + " codex login" }
+  else if runtime == "grok" { "GROK_HOME=" + home + sep + "grok grok login --device-auth" }
+  else if runtime == "devin" { "XDG_DATA_HOME=" + home + sep + "devin" + sep + "data devin auth login --force-manual-token-flow" }
+  else if runtime == "agy" { "AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true SSH_CLIENT='1' HOME=" + home + sep + "agy agy" }
+  else if runtime == "kiro" {
+    if station_drivers::is_macos_os(os_name) {
+      "HOME=" + station_drivers::kiro_mac_auth_home(home, sep) + " KIRO_HOME=" + home + sep + "kiro kiro-cli login --use-device-flow"
     } else {
-      ""
+      "XDG_DATA_HOME=" + home + sep + "kiro" + sep + "data KIRO_HOME=" + home + sep + "kiro kiro-cli login --use-device-flow"
     }
-  }
-  if runtime == "claude" {
-    "CLAUDE_CONFIG_DIR=" + home + " claude auth login"
-  } else if runtime == "codex" {
-    "CODEX_HOME=" + home + " codex login"
-  } else if runtime == "grok" {
-    "GROK_HOME=" + home + sep + "grok grok login --device-auth"
-  } else if runtime == "devin" {
-    "XDG_DATA_HOME=" + home + sep + "devin" + sep + "data devin auth login --force-manual-token-flow"
-  } else if runtime == "agy" {
-    "AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true SSH_CLIENT='1' HOME=" + home + sep + "agy agy"
-  } else if runtime == "kiro" {
-    "XDG_DATA_HOME=" + home + sep + "kiro" + sep + "data KIRO_HOME=" + home + sep + "kiro kiro-cli login --use-device-flow"
-  } else {
-    ""
-  }
+  } else { "" }
 }
 
 /// Probe a drive root directory state (1:1 with Node `station/src/drive/drive.ts` `rootView`).
@@ -425,6 +404,8 @@ pub fn build_overview_with_counts(
   disk_free_bytes : Option[Int64] = None,
   disk_total_bytes : Option[Int64] = None,
   path_sep : String = "/",
+  os_name : String = "",
+  connect_status_of : Option[(String) -> Option[(String, Option[String])]] = None,
 ) -> base_codec::Json {
   let raw_cfg = read_config_raw(cfg_opt)
   let raw_profiles = jarr_field(raw_cfg, "profiles")
@@ -533,7 +514,7 @@ pub fn build_overview_with_counts(
       None => None
     }
     let plogin_cmd = if acc_kind == "subscription" {
-      profile_login_command(prt, phome, pmachine, sep=path_sep)
+      profile_login_command(prt, phome, pmachine, sep=path_sep, os_name=os_name)
     } else {
       ""
     }
@@ -585,7 +566,7 @@ pub fn build_overview_with_counts(
     }),
     reached: true,
     built_at: base_in.built_at,
-    connects: base_in.connects,
+    connects: build_connect_overview_inputs(raw_cfg, viewer, home_ws_str, connect_status_of),
     profiles: profile_inputs,
     mcp_servers: mcp_servers_in,
     backup_s3: base_in.backup_s3,
@@ -666,7 +647,8 @@ fn build_whole_overview(
     Some(s) => station_jobs::parse_disk_of(s)
     None => station_jobs::ParsedDisk::{ free: None, total: None }
   }
-  let path_sep = if station_sys::os_name() == "win32" { "\\" } else { "/" }
+  let os_name = station_sys::os_name()
+  let path_sep = if os_name == "win32" { "\\" } else { "/" }
   let base_ov = build_overview_with_counts(
     station_id_str,
     home_ws_str,
@@ -689,6 +671,8 @@ fn build_whole_overview(
     disk_free_bytes=disk_parsed.free,
     disk_total_bytes=disk_parsed.total,
     path_sep=path_sep,
+    os_name=os_name,
+    connect_status_of=hooks.connect_status_of,
   )
   let ov_out = match hooks.copies_restoring_json {
     Some(f) => match f(viewer.workspace) {

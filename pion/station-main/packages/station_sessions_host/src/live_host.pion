@@ -59,28 +59,6 @@ pub fn LiveFsWatchHub::new_with(
   }
 }
 
-pub fn LiveFsWatchHub::live(base_event_id : Int64) -> LiveFsWatchHub {
-  LiveFsWatchHub::new_with(
-    base_event_id,
-    fn(path : String) -> Bool {
-      match station_sys::lstat_raw(path) {
-        Some(_) => true
-        None => false
-      }
-    },
-    fn(ev_id : Int64, path : String) -> Option[Int64] {
-      match station_sys::fs_watch_open(ev_id, path) {
-        Some(h) => Some(h.id)
-        None => None
-      }
-    },
-    fn(id : Int64) -> Bool {
-      let h = station_sys::FsWatchHandle::{ id: id }
-      h.close()
-    },
-  )
-}
-
 pub fn LiveFsWatchHub::active_count(self : LiveFsWatchHub) -> Int {
   self.by_event_id.keys().length()
 }
@@ -136,14 +114,6 @@ pub fn LiveFsWatchHub::as_port(self : LiveFsWatchHub) -> FsWatchPort {
   }
 }
 
-pub fn FsWatchPort::noop() -> FsWatchPort {
-  FsWatchPort::{
-    exists: fn(_p : String) -> Bool { false },
-    open_watch: fn(_p : String, _cb : (Bool) -> Unit) -> Option[Int64] { None },
-    close_watch: fn(_id : Int64) -> Bool { true },
-  }
-}
-
 /// Async host callbacks answering `#live`'s 4 bare RPCs (`locate`, `page`, `state`, `tailRead`)
 /// and consuming `#live`'s `tell` notifications.
 pub struct LiveHostPorts {
@@ -156,77 +126,6 @@ pub struct LiveHostPorts {
   pub on_count : (String) -> Unit
   pub on_log : (String, String, base_codec::Json) -> Unit
   pub usage_of : (String) -> Option[base_codec::Json]
-}
-
-pub fn LiveHostPorts::noop() -> LiveHostPorts {
-  LiveHostPorts::{
-    locate: fn(_key : String, _following : Bool, reply : (Result[base_codec::Json, RpcError]) -> Unit) -> Unit {
-      reply(Ok(base_codec::json_null()))
-    },
-    page: fn(_key : String, _before : Int, _limit : Int, _brief : Bool, reply : (Result[base_codec::Json, RpcError]) -> Unit) -> Unit {
-      reply(
-        Ok(
-          base_codec::json_obj([
-            ("start", base_codec::json_int(0)),
-            ("entries", base_codec::json_arr([])),
-            (WIRE_KEY_END, base_codec::json_int(0)),
-          ]),
-        ),
-      )
-    },
-    state: fn(_key : String, reply : (Result[base_codec::Json, RpcError]) -> Unit) -> Unit {
-      reply(Ok(base_codec::json_null()))
-    },
-    tail_read: fn(_runtime : String, _st : base_codec::Json, reply : (Result[base_codec::Json, RpcError]) -> Unit) -> Unit {
-      reply(
-        Ok(
-          base_codec::json_obj([
-            ("start", base_codec::json_int(0)),
-            ("entries", base_codec::json_arr([])),
-            ("state", base_codec::json_obj([("count", base_codec::json_int(0))])),
-          ]),
-        ),
-      )
-    },
-    on_held_told: fn(_key : String, _msg : base_codec::Json) -> Unit { () },
-    on_length: fn(_key : String, _len : Int) -> Unit { () },
-    on_count: fn(_key : String) -> Unit { () },
-    on_log: fn(_level : String, _msg : String, _fields : base_codec::Json) -> Unit { () },
-    usage_of: fn(_key : String) -> Option[base_codec::Json] { None },
-  }
-}
-
-/// Lightweight sync adapter for pure in-memory tests.
-pub fn LiveHostPorts::from_sync(
-  locate : (String, Bool) -> Result[base_codec::Json, RpcError],
-  page : (String, Int, Int, Bool) -> Result[base_codec::Json, RpcError],
-  state : (String) -> Result[base_codec::Json, RpcError],
-  tail_read : (String, base_codec::Json) -> Result[base_codec::Json, RpcError],
-  on_held_told : (String, base_codec::Json) -> Unit,
-  on_length : (String, Int) -> Unit,
-  on_count : (String) -> Unit,
-  on_log : (String, String, base_codec::Json) -> Unit,
-  usage_of : (String) -> Option[base_codec::Json],
-) -> LiveHostPorts {
-  LiveHostPorts::{
-    locate: fn(k : String, f : Bool, reply : (Result[base_codec::Json, RpcError]) -> Unit) -> Unit {
-      reply(locate(k, f))
-    },
-    page: fn(k : String, b : Int, l : Int, br : Bool, reply : (Result[base_codec::Json, RpcError]) -> Unit) -> Unit {
-      reply(page(k, b, l, br))
-    },
-    state: fn(k : String, reply : (Result[base_codec::Json, RpcError]) -> Unit) -> Unit {
-      reply(state(k))
-    },
-    tail_read: fn(rt : String, st : base_codec::Json, reply : (Result[base_codec::Json, RpcError]) -> Unit) -> Unit {
-      reply(tail_read(rt, st))
-    },
-    on_held_told: on_held_told,
-    on_length: on_length,
-    on_count: on_count,
-    on_log: on_log,
-    usage_of: usage_of,
-  }
 }
 
 pub struct LiveSub {

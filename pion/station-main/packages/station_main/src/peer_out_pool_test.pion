@@ -456,3 +456,69 @@ test "W17H R4: outbound_queue anti-starvation (caps, dedup, per-peer eviction, i
   assert_true(popped[2].ask_id == 0L && popped[2].ref_id == "b1", "third slot goes to oldest due bg tell b1")
   assert_true(q5.length() == 3, "3 entries remain in queue (b2, b3, not-due ask 102)")
 }
+
+// Test-only pool & front-arg helpers moved out of `peer_out_pool.pion`.
+
+fn PeerOutboundPool::pooled_conn_count(self : PeerOutboundPool) -> Int {
+  self.peer_out_conns.length()
+}
+
+fn PeerOutboundPool::inflight_dial_count(self : PeerOutboundPool) -> Int {
+  self.peer_out_dials.length()
+}
+
+fn build_front_connect_args_with_alpn(
+  peer : String,
+  relays : Array[String],
+  disabled_relays : Array[String],
+  ips : Array[String],
+  alpn : String,
+  additional : Array[String] = [],
+) -> Array[(String, base_codec::Json)] {
+  let relays_j : Array[base_codec::Json] = []
+  for i in 0..<relays.length() {
+    relays_j.push(base_codec::json_str(relays[i]))
+  }
+  let ips_j : Array[base_codec::Json] = []
+  for i in 0..<ips.length() {
+    ips_j.push(base_codec::json_str(ips[i]))
+  }
+  let addr_fields : Array[(String, base_codec::Json)] = [
+    ("id", base_codec::json_str(peer)),
+    ("relays", base_codec::json_arr(relays_j)),
+    ("ips", base_codec::json_arr(ips_j)),
+  ]
+  if disabled_relays.length() > 0 {
+    let dis_j : Array[base_codec::Json] = []
+    for i in 0..<disabled_relays.length() {
+      dis_j.push(base_codec::json_str(disabled_relays[i]))
+    }
+    addr_fields.push(("disabledRelays", base_codec::json_arr(dis_j)))
+  }
+  let add_arr : Array[base_codec::Json] = []
+  for i in 0..<additional.length() {
+    add_arr.push(base_codec::json_str(base_codec::hex_encode(additional[i].to_bytes())))
+  }
+  [
+    ("addr", base_codec::json_obj(addr_fields)),
+    ("alpn", base_codec::json_str(base_codec::hex_encode(alpn.to_bytes()))),
+    ("additional", base_codec::json_arr(add_arr)),
+  ]
+}
+
+fn build_front_connect_args(
+  peer : String,
+  relays : Array[String],
+  disabled_relays : Array[String],
+  ips : Array[String],
+) -> Array[(String, base_codec::Json)] {
+  build_front_connect_args_with_alpn(peer, relays, disabled_relays, ips, station_mesh::PEER_ALPN)
+}
+
+fn build_front_keep_args(urls : Array[String]) -> Array[(String, base_codec::Json)] {
+  let arr : Array[base_codec::Json] = []
+  for i in 0..<urls.length() {
+    arr.push(base_codec::json_str(urls[i]))
+  }
+  [("args", base_codec::json_obj([("urls", base_codec::json_arr(arr))]))]
+}

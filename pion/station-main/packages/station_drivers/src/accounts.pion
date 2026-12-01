@@ -1,3 +1,4 @@
+import "station_common"
 // Accounts, model catalog, stored quota & overage-credit helpers, pace weights,
 // cooldowns, and profile selection / failover with local + cross-station
 // `maxConcurrentSessions` slot coordination.
@@ -44,7 +45,7 @@ pub fn ModelCatalogStore::new() -> ModelCatalogStore {
 }
 
 pub fn normalize_model_key(model : String) -> String {
-  let mut s = ascii_lower(str_trim(model))
+  let mut s = station_common::ascii_lower(station_common::trim_ascii(model))
   let slash = last_index_of_byte(s, 47)
   if slash >= 0 {
     s = str_slice_bytes(s, slash + 1, s.to_bytes().length())
@@ -208,33 +209,6 @@ fn parse_epoch_ms(item : Option[base_codec::Json]) -> Option[Int64] {
   }
 }
 
-pub fn is_account_blocked(text : String) -> Bool {
-  let lower = ascii_lower(text)
-  any_contains(
-    lower,
-    [
-      "on hold",
-      "restricted",
-      "suspend",
-      "disabled",
-      "deactivat",
-      "banned",
-      "terminated",
-      "violat",
-      "can't receive replies",
-      "cannot receive replies",
-      "verification portal",
-    ],
-  )
-}
-
-/// Kimi token renewal due check: less than half its life left (min 5 minutes).
-pub fn kimi_due(expires_at : Int64, life_ms : Int64, now_ms : Int64) -> Bool {
-  let half = life_ms / 2L
-  let margin = if half > 300000L { half } else { 300000L }
-  expires_at - now_ms < margin
-}
-
 // ---------------------------------------------------------------------------
 // Cooldowns, Pool Signals, Concurrency Slots & Profile Selection / Failover
 // ---------------------------------------------------------------------------
@@ -261,15 +235,6 @@ pub fn AccountCooldowns::mark(self : AccountCooldowns, profile_id : String, unti
     }
   }
   self.entries.push(AccountCooldown::{ profile_id: profile_id, until_ms: until_ms, reason: reason })
-}
-
-pub fn AccountCooldowns::is_cooling(self : AccountCooldowns, profile_id : String, now_ms : Int64) -> Bool {
-  for i in 0..<self.entries.length() {
-    if self.entries[i].profile_id == profile_id && self.entries[i].until_ms > now_ms {
-      return true
-    }
-  }
-  false
 }
 
 /// Injectable signals for profile selection, including local + cross-station
@@ -426,42 +391,13 @@ pub fn quota_within_windows(quota : Option[ProfileQuota], now_ms : Int64) -> Boo
   quota_used_max(quota, now_ms) < 100
 }
 
-/// Whether a profile's quota has meaningful headroom below the near-exhausted cliff
-/// (`station/src/sessions/pool.ts` `hasHeadroom` 1:1).
-pub fn quota_has_headroom(quota : Option[ProfileQuota], now_ms : Int64) -> Bool {
-  quota_used_max(quota, now_ms) < NEAR_EXHAUSTED_PERCENT
-}
-
-/// Whether a subscription's quota is healthy enough to pull a session back off a
-/// billed-per-use fallback (`station/src/sessions/pool.ts` `canReturnToPaid` 1:1).
-pub fn quota_can_return_to_paid(quota : Option[ProfileQuota], now_ms : Int64) -> Bool {
-  quota_has_headroom(quota, now_ms) || quota_overage_credits(quota)
-}
-
-/// Whether a post-rate-limit cooldown recorded at `spent_at_ms` is cleared by `quota`
-/// or by `spent_for_ms` elapsing (`station/src/sessions/accounts.ts` `healthOf`/`scopeSpentAt` 1:1).
-pub fn spent_cleared_by_quota(
-  spent_at_ms : Int64,
-  quota : Option[ProfileQuota],
-  now_ms : Int64,
-  spent_for_ms : Int64,
-) -> Bool {
-  if now_ms - spent_at_ms > spent_for_ms {
-    return true
-  }
-  match quota {
-    Some(q) => q.state == "ok" && q.checked_at > spent_at_ms && quota_has_headroom(quota, now_ms)
-    None => false
-  }
-}
-
 fn parse_positive_credit_balance(raw : String) -> Bool {
-  if str_contains(raw, "/") {
+  if station_common::str_contains(raw, "/") {
     return false
   }
-  let mut s = str_trim(raw)
-  if str_starts_with(s, "$") {
-    s = str_trim(str_slice_bytes(s, 1, s.to_bytes().length()))
+  let mut s = station_common::trim_ascii(raw)
+  if station_common::str_has_prefix(s, "$") {
+    s = station_common::trim_ascii(str_slice_bytes(s, 1, s.to_bytes().length()))
   }
   if s == "" {
     return false
@@ -519,136 +455,22 @@ pub fn profile_usable(h : ProfileHealth, now_ms : Int64) -> Bool {
   !h.spent && signs_in(h) && (quota_within_windows(h.quota, now_ms) || quota_overage_credits(h.quota))
 }
 
-/// Formats a numeric balance string with comma thousands separators and up to 2 fractional digits
-/// stripped of trailing zeros (`client/core-ts/src/format.ts` `decimal` 1:1).
-pub fn format_credits_decimal(text : String) -> String {
-  let s = str_trim(text)
-  let bs = s.to_bytes()
-  if bs.length() == 0 {
-    return s
-  }
-  let mut idx = 0
-  let neg = (bs[0].to_int() & 0xFF) == 45
-  if neg {
-    idx = 1
-  }
-  let whole_start = idx
-  while idx < bs.length() {
-    let c = bs[idx].to_int() & 0xFF
-    if c >= 48 && c <= 57 {
-      idx = idx + 1
-    } else {
-      break
-    }
-  }
-  if idx == whole_start {
-    return s
-  }
-  let whole_raw = str_slice_bytes(s, whole_start, idx)
-  let mut frac_raw = ""
-  if idx < bs.length() {
-    if (bs[idx].to_int() & 0xFF) != 46 {
-      return s
-    }
-    idx = idx + 1
-    let frac_start = idx
-    while idx < bs.length() {
-      let c = bs[idx].to_int() & 0xFF
-      if c >= 48 && c <= 57 {
-        idx = idx + 1
-      } else {
-        return s
-      }
-    }
-    if idx == frac_start {
-      return s
-    }
-    frac_raw = str_slice_bytes(s, frac_start, idx)
-  }
-  let wbs = whole_raw.to_bytes()
-  let mut w_trim = 0
-  while w_trim + 1 < wbs.length() && (wbs[w_trim].to_int() & 0xFF) == 48 {
-    w_trim = w_trim + 1
-  }
-  let w_clean = str_slice_bytes(whole_raw, w_trim, wbs.length())
-  let wc_bs = w_clean.to_bytes()
-  let w_sb = StringBuilder::new()
-  for i in 0..<wc_bs.length() {
-    if i > 0 && (wc_bs.length() - i) % 3 == 0 {
-      w_sb.write_string(",")
-    }
-    w_sb.write_string(str_slice_bytes(w_clean, i, i + 1))
-  }
-  let whole_fmt = w_sb.to_string()
-  let fbs = frac_raw.to_bytes()
-  let mut f_len = if fbs.length() > 2 { 2 } else { fbs.length() }
-  while f_len > 0 && (fbs[f_len - 1].to_int() & 0xFF) == 48 {
-    f_len = f_len - 1
-  }
-  let frac_fmt = if f_len > 0 { str_slice_bytes(frac_raw, 0, f_len) } else { "" }
-  let sign = if neg && (w_clean != "0" || frac_fmt != "") { "-" } else { "" }
-  if frac_fmt != "" {
-    sign + whole_fmt + "." + frac_fmt
-  } else {
-    sign + whole_fmt
-  }
-}
-
-/// Extracts `<num>` from `<num> CU` (case-insensitive), else `None`.
-pub fn extract_cu_amount(raw : String) -> Option[String] {
-  let s = str_trim(raw)
-  let bs = s.to_bytes()
-  if bs.length() < 3 {
-    return None
-  }
-  let n = bs.length()
-  let c1 = bs[n - 2].to_int() & 0xFF
-  let c2 = bs[n - 1].to_int() & 0xFF
-  let is_cu = (c1 == 67 || c1 == 99) && (c2 == 85 || c2 == 117)
-  if !is_cu {
-    return None
-  }
-  let num_part = str_trim(str_slice_bytes(s, 0, n - 2))
-  let nbs = num_part.to_bytes()
-  if nbs.length() == 0 {
-    return None
-  }
-  let mut i = 0
-  if (nbs[0].to_int() & 0xFF) == 45 {
-    i = 1
-  }
-  let mut seen_digit = false
-  let mut seen_dot = false
-  while i < nbs.length() {
-    let ch = nbs[i].to_int() & 0xFF
-    if ch >= 48 && ch <= 57 {
-      seen_digit = true
-    } else if ch == 46 && !seen_dot {
-      seen_dot = true
-    } else {
-      return None
-    }
-    i = i + 1
-  }
-  if seen_digit { Some(num_part) } else { None }
-}
-
 /// Parses a persisted `profile_status.quota_json` string into `ProfileQuota`.
 pub fn parse_stored_profile_quota(raw : String) -> Option[ProfileQuota] {
   let obj = match base_codec::json_parse(raw) {
     base_codec::JsonParseResult::Ok(j) => j
     base_codec::JsonParseResult::Err(_) => return None
   }
-  let state = match json_get_str(obj, "state") {
+  let state = match station_common::json_str_field(obj, "state") {
     Some(s) => s
     None => return None
   }
   let windows : Array[QuotaWindow] = []
-  match json_get_field(obj, "windows") {
+  match base_codec::json_get(obj, "windows") {
     Some(base_codec::Json::Arr(arr)) => {
       for i in 0..<arr.length() {
         let w = arr[i]
-        let label = match json_get_str(w, "label") {
+        let label = match station_common::json_str_field(w, "label") {
           Some(l) => l
           None => ""
         }
@@ -656,12 +478,12 @@ pub fn parse_stored_profile_quota(raw : String) -> Option[ProfileQuota] {
           Some(n) => percent_clamped(n)
           None => 0
         }
-        let resets_at = parse_epoch_ms(json_get_field(w, "resetsAt"))
+        let resets_at = parse_epoch_ms(base_codec::json_get(w, "resetsAt"))
         let minutes = match json_get_num(w, "minutes") {
           Some(m) if m > 0.0 => Some(m.to_int())
           _ => None
         }
-        let model_scope = json_get_str(w, "scope")
+        let model_scope = station_common::json_str_field(w, "scope")
         windows.push(QuotaWindow::{
           label: label,
           used_percent: used,
@@ -673,17 +495,17 @@ pub fn parse_stored_profile_quota(raw : String) -> Option[ProfileQuota] {
     }
     _ => ()
   }
-  let credits = match json_get_field(obj, "credits") {
+  let credits = match base_codec::json_get(obj, "credits") {
     Some(c) => {
-      let has = match json_get_bool(c, "hasCredits") {
+      let has = match station_common::json_bool_field(c, "hasCredits") {
         Some(b) => b
         None => false
       }
-      let unlim = match json_get_bool(c, "unlimited") {
+      let unlim = match station_common::json_bool_field(c, "unlimited") {
         Some(b) => b
         None => false
       }
-      let bal = match json_get_str(c, "balance") {
+      let bal = match station_common::json_str_field(c, "balance") {
         Some(s) => Some(s)
         None => match json_get_num(c, "balance") {
           Some(n) => Some(n.to_string())
@@ -694,7 +516,7 @@ pub fn parse_stored_profile_quota(raw : String) -> Option[ProfileQuota] {
     }
     None => None
   }
-  let checked_at = match parse_epoch_ms(json_get_field(obj, "checkedAt")) {
+  let checked_at = match parse_epoch_ms(base_codec::json_get(obj, "checkedAt")) {
     Some(ms) => ms
     None => 0L
   }
@@ -705,65 +527,9 @@ pub fn parse_stored_profile_quota(raw : String) -> Option[ProfileQuota] {
     resets: [],
     credits: credits,
     extra_usage: None,
-    detail: json_get_str(obj, "detail"),
+    detail: station_common::json_str_field(obj, "detail"),
     checked_at: checked_at,
   })
-}
-
-/// Returns `Some((epoch_key, since_ms, credits))` when `quota` has full allowance window(s) covered by usable overage credits.
-pub fn overage_window_since_ms(quota : Option[ProfileQuota], now_ms : Int64) -> Option[(String, Int64, QuotaCredits)] {
-  if quota_within_windows(quota, now_ms) || !quota_overage_credits(quota) {
-    return None
-  }
-  let q = match quota {
-    Some(v) => v
-    None => return None
-  }
-  let c = match q.credits {
-    Some(v) => v
-    None => return None
-  }
-  let epoch_parts : Array[String] = []
-  let mut max_since = -1L
-  for i in 0..<q.windows.length() {
-    let w = q.windows[i]
-    let refilled = match w.resets_at {
-      Some(r) => r <= now_ms
-      None => false
-    }
-    if w.used_percent >= 100 && !refilled {
-      let key_part = match w.resets_at {
-        Some(r) => r.to_string()
-        None => w.label + ":none"
-      }
-      epoch_parts.push(key_part)
-      let start_ms = match (w.resets_at, w.minutes) {
-        (Some(r), Some(mins)) if mins > 0 => {
-          let s = r - mins.to_int64() * 60000L
-          let nonneg = if s > 0L { s } else { 0L }
-          if nonneg > now_ms { now_ms } else { nonneg }
-        }
-        _ => {
-          let s = now_ms - DAY_MS
-          if s > 0L { s } else { 0L }
-        }
-      }
-      if start_ms > max_since {
-        max_since = start_ms
-      }
-    }
-  }
-  if epoch_parts.length() == 0 {
-    return None
-  }
-  let sb = StringBuilder::new()
-  for i in 0..<epoch_parts.length() {
-    if i > 0 {
-      sb.write_string(",")
-    }
-    sb.write_string(epoch_parts[i])
-  }
-  Some((sb.to_string(), if max_since >= 0L { max_since } else { 0L }, c))
 }
 
 /// Pick the best profile matching `station/src/sessions/pool.ts` `pickProfile`,
@@ -972,23 +738,6 @@ fn rank_better(
     return share_a < share_b
   }
   (signals.last_picked_fn)(pa.id) < (signals.last_picked_fn)(pb.id)
-}
-
-/// Failover to the next best profile after `failed_id` hit a limit or error.
-pub fn failover_profile(
-  candidates : Array[Profile],
-  failed_id : String,
-  model : Option[String],
-  signals : PoolSignals,
-  strict : Bool,
-) -> Result[Profile, String] {
-  let rest : Array[Profile] = []
-  for i in 0..<candidates.length() {
-    if candidates[i].id != failed_id {
-      rest.push(candidates[i])
-    }
-  }
-  pick_profile(rest, model, signals, strict)
 }
 
 /// 1:1 aligned with `station/src/sessions/config.ts` `profilesFor`:

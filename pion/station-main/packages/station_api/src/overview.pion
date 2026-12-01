@@ -414,10 +414,16 @@ pub struct ConnectOverviewInput {
   pub feishu_app_secret : String
   pub sessions : Int
   pub connection_state : String
+  pub connection_error : Option[String]
 }
 
 /// Sanitize connect entry: always mask Slack/Feishu tokens/secrets.
 pub fn sanitize_connect(c : ConnectOverviewInput) -> base_codec::Json {
+  let conn_fields : Array[(String, base_codec::Json)] = [("state", base_codec::json_str(c.connection_state))]
+  match c.connection_error {
+    Some(e) if e.length() > 0 => conn_fields.push(("error", base_codec::json_str(e)))
+    _ => ()
+  }
   let fields : Array[(String, base_codec::Json)] = [
     ("id", base_codec::json_str(c.id)),
     ("name", base_codec::json_str(c.name)),
@@ -440,7 +446,7 @@ pub fn sanitize_connect(c : ConnectOverviewInput) -> base_codec::Json {
         ("botToken", base_codec::json_str(mask_secret(c.slack_bot_token))),
       ]),
     ),
-    ("connection", base_codec::json_obj([("state", base_codec::json_str(c.connection_state))])),
+    ("connection", base_codec::json_obj(conn_fields)),
     ("sessions", base_codec::json_int(c.sessions)),
     ("moves", base_codec::json_bool(true)),
   ]

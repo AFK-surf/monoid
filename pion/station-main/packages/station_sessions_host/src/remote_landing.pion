@@ -518,14 +518,6 @@ pub struct PlacesPort {
   pub check_directory : (String, (Result[Unit, PlaceError]) -> Unit) -> Unit
 }
 
-pub fn PlacesPort::noop() -> PlacesPort {
-  PlacesPort::{
-    check_directory: fn(_path : String, reply : (Result[Unit, PlaceError]) -> Unit) -> Unit {
-      reply(Ok(()))
-    },
-  }
-}
-
 // ---------------------------------------------------------------------------
 // 4. Async `RemoteBulkQueue` (Strictly for Outbound `syncPut`, Timeout + Cancel Advances Head)
 // ---------------------------------------------------------------------------

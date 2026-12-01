@@ -338,7 +338,7 @@ test "F8 R4: host leaving workspace narrows borrowed selection/config, autoChats
   assert_true(retry_ups.length() == 1 && retry_ups[0].0 == sid && retry_ups[0].3 == false, "retry emits gone")
 
   //    (c) gone ConfigFile.update operates on latest disk current_raw, preserving concurrent admin edit
-  let cfg_mem = station_ops::MemFs::new()
+  let cfg_mem = MemFs::new()
   let _ = cfg_mem.put_text("/cfg/config.json", base_codec::json_stringify(borrowed_cfg), 384)
   let cfg_file = match station_ops::ConfigFile::open(cfg_mem.ops(), "/cfg", sep="/") {
     Ok(c) => c

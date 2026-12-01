@@ -1734,6 +1734,7 @@ pub struct PreparedSecretRun {
   pub cwd : String
   pub timeout_ms : Int64
   pub expires_sec : Int64
+  pub ssh_key : Option[station_vault::SshEd25519Key]
 }
 
 /// Safe filename for `mode == "file"` (1:1 Node `run.ts:119-122`).
@@ -1753,177 +1754,6 @@ pub fn vault_safe_secret_filename(name_opt : Option[String]) -> String {
     }
   }
   n
-}
-
-fn vault_normalize_path(sep : String, raw : String) -> String {
-  let is_abs = raw.starts_with(sep)
-  let parts = raw.split(sep)
-  let stack : Array[String] = []
-  for i in 0..<parts.length() {
-    let seg = parts[i]
-    if seg.length() == 0 || seg == "." {
-      continue
-    }
-    if seg == ".." {
-      if stack.length() > 0 && stack[stack.length() - 1] != ".." {
-        let _ = stack.pop()
-      } else if !is_abs {
-        stack.push("..")
-      }
-    } else {
-      stack.push(seg)
-    }
-  }
-  let joined = station_common::join_strings(stack, sep)
-  if is_abs { sep + joined } else { joined }
-}
-
-fn vault_last_sep_idx(s : String, sep : String) -> Int {
-  let sep_cu = sep.code_unit_at(0)
-  let mut idx = s.length() - 1
-  while idx >= 0 {
-    if s.code_unit_at(idx) == sep_cu {
-      return idx
-    }
-    idx = idx - 1
-  }
-  -1
-}
-
-fn vault_canonicalize_with_ancestor(
-  sep : String,
-  raw : String,
-  realpath_fn : (String) -> Result[String, Int],
-) -> Result[String, String] {
-  let norm = vault_normalize_path(sep, raw)
-  match realpath_fn(norm) {
-    Ok(c) => return Ok(vault_normalize_path(sep, c))
-    Err(-2) => () // ENOENT: walk up to nearest existing ancestor
-    Err(code) => return Err("cwd realpath failed (" + code.to_string() + ")")
-  }
-  let mut cur = norm
-  let tail : Array[String] = []
-  while true {
-    let idx = vault_last_sep_idx(cur, sep)
-    if idx < 0 {
-      return Err("cwd has no existing ancestor")
-    }
-    let seg = cur.slice(idx + 1, cur.length())
-    let parent = if idx == 0 { sep } else { cur.slice(0, idx) }
-    if seg.length() > 0 {
-      tail.push(seg)
-    }
-    match realpath_fn(parent) {
-      Ok(cp) => {
-        let mut out = vault_normalize_path(sep, cp)
-        let mut ti = tail.length() - 1
-        while ti >= 0 {
-          out = if out == sep { sep + tail[ti] } else { out + sep + tail[ti] }
-          ti = ti - 1
-        }
-        return Ok(vault_normalize_path(sep, out))
-      }
-      Err(-2) => {
-        if parent == cur {
-          return Err("cwd has no existing ancestor")
-        }
-        cur = parent
-      }
-      Err(code) => return Err("cwd ancestor realpath failed (" + code.to_string() + ")")
-    }
-  }
-  Err("cwd canonicalization failed")
-}
-
-/// Pure DI canonical `cwd` workspace-boundary check (aligned with `whole_daemon_runner.pion:415-455`):
-/// when `trusted_sessions_root` is provided (`<data>/sessions`), anchors the session workspace root
-/// itself strictly inside `canon_sessions` (rejecting workspace roots replaced with external or
-/// cross-session symlinks), then verifies `cwd` resolves inside that canonical workspace root.
-pub fn vault_resolve_cwd_in_workspace_with(
-  workspace : String,
-  raw_cwd : Option[String],
-  realpath_fn : (String) -> Result[String, Int],
-  trusted_sessions_root : Option[String] = None,
-) -> Result[String, String] {
-  let ws_norm = workspace.trim()
-  if ws_norm.length() == 0 {
-    return Err("session workspace is empty")
-  }
-  let sep = if ws_norm.contains("\\") { "\\" } else { "/" }
-  let ws_clean = match vault_canonicalize_with_ancestor(sep, ws_norm, realpath_fn) {
-    Ok(c) => c
-    Err(e) => return Err(e)
-  }
-  match trusted_sessions_root {
-    Some(sr) if sr.trim().length() > 0 => {
-      let sr_norm = sr.trim()
-      let canon_sessions = match vault_canonicalize_with_ancestor(sep, sr_norm, realpath_fn) {
-        Ok(c) => c
-        Err(e) => return Err("cannot canonicalize sessions root: " + e)
-      }
-      if ws_clean == canon_sessions || !ws_clean.starts_with(canon_sessions + sep) {
-        return Err("session workspace symlink escape")
-      }
-      let sr_prefix = if sr_norm.ends_with(sep) { sr_norm } else { sr_norm + sep }
-      if ws_norm.starts_with(sr_prefix) {
-        let mut rel = ws_norm.slice(sr_prefix.length(), ws_norm.length())
-        while rel.ends_with(sep) && rel.length() > 0 {
-          rel = rel.slice(0, rel.length() - sep.length())
-        }
-        if rel.length() == 0 {
-          return Err("session workspace symlink escape")
-        }
-        let segs = rel.split(sep)
-        for i in 0..<segs.length() {
-          if segs[i] == ".." {
-            return Err("session workspace symlink escape")
-          }
-        }
-        let expected_ws = nodepath::join(sep, [canon_sessions, rel])
-        if ws_clean != expected_ws {
-          return Err("session workspace symlink escape")
-        }
-      }
-    }
-    _ => ()
-  }
-  let candidate = match raw_cwd {
-    Some(c) => {
-      let tr = c.trim()
-      if tr.length() == 0 {
-        ws_norm
-      } else if tr.starts_with("/") || tr.starts_with("\\") || (tr.length() >= 2 && tr.code_unit_at(1) == 58) {
-        tr
-      } else {
-        nodepath::join(sep, [ws_norm, tr])
-      }
-    }
-    None => ws_norm
-  }
-  let cand_clean = match vault_canonicalize_with_ancestor(sep, candidate, realpath_fn) {
-    Ok(c) => c
-    Err(e) => return Err(e)
-  }
-  if cand_clean == ws_clean || cand_clean.starts_with(ws_clean + sep) {
-    Ok(cand_clean)
-  } else {
-    Err("cwd must be inside the session workspace")
-  }
-}
-
-/// Validate that `raw_cwd` resolves inside `workspace` (anchored to `trusted_sessions_root` when
-/// provided) using real OS `station_sys::realpath_err`.
-pub fn vault_resolve_cwd_in_workspace(
-  workspace : String,
-  raw_cwd : Option[String],
-  trusted_sessions_root : Option[String] = None,
-) -> Result[String, String] {
-  vault_resolve_cwd_in_workspace_with(
-    workspace,
-    raw_cwd,
-    station_sys::realpath_err,
-    trusted_sessions_root=trusted_sessions_root,
-  )
 }
 
 /// Live grant-active check for `VaultProxy` / `SshAgentServer` (immediately reflects
@@ -2184,9 +2014,6 @@ pub fn prepare_secret_run(
     Ok(None) => return Err("unknown session " + session)
     Err(e) => return Err("session lookup failed: " + e.message)
   }
-  if srow.archived_at.is_some() {
-    return Err("this grant ended with its chat (archived): ask again")
-  }
   let ws = match srow.ws { Some(w) if w.length() > 0 => w, _ => home_ws }
   let grant_id = jstr_trim(args, "grant")
   if grant_id.length() == 0 {
@@ -2217,6 +2044,9 @@ pub fn prepare_secret_run(
   }
   if g.session != session {
     return Err("this grant is another session's")
+  }
+  if srow.archived_at.is_some() {
+    return Err("this grant ended with its chat (archived): ask again")
   }
   if g.revoked || g.expires_sec <= now_sec {
     let _ = whole_store.vault_grants.revoke(grant_id)
@@ -2283,15 +2113,21 @@ pub fn prepare_secret_run(
     Some(v) => v
     None => return Err("the grant's secret has no value to use")
   }
-  // Security check BEFORE spending: SSH mode requires a supported unencrypted Ed25519 key.
-  match g.mode {
+  // Security check BEFORE spending: parse SSH key once and reuse in `SecretRunManager`.
+  let parsed_ssh_key : Option[station_vault::SshEd25519Key] = match g.mode {
     station_vault::DeliveryMode::Ssh => {
-      match station_vault::parse_openssh_ed25519_key(secret_val) {
-        Ok(_) => ()
-        Err(e) => return Err("SSH agent currently supports unencrypted Ed25519 keys only: " + e)
+      match station_vault::parse_ssh_private_key(secret_val) {
+        Ok(k) => Some(k)
+        Err(e) => return Err("unsupported SSH key: " + e)
       }
     }
-    _ => ()
+    _ => None
+  }
+  let scrub_ssh = fn() -> Unit {
+    match parsed_ssh_key {
+      Some(k) => k.scrub()
+      None => ()
+    }
   }
   // Resolve timeout_seconds (default 600s, min 1s, max 3600s).
   let timeout_ms : Int64 = match base_codec::json_get(args, "timeout_seconds") {
@@ -2306,17 +2142,20 @@ pub fn prepare_secret_run(
     }
     _ => VAULT_RUN_DEFAULT_MS
   }
-  // Security check BEFORE spending: `cwd` MUST be strictly inside the session workspace anchored
-  // to trusted `<data_dir>/sessions` (rejects workspace roots swapped to external symlinks).
+  // Security check BEFORE spending: `cwd` MUST resolve strictly inside the session workspace
+  // (and `<data_dir>/sessions/*` workspaces are anchored against symlink swaps).
   let ws_sep = if whole_store.data_dir.contains("\\") { "\\" } else { "/" }
   let sessions_root = nodepath::join(ws_sep, [whole_store.data_dir, "sessions"])
-  let cwd = match vault_resolve_cwd_in_workspace(
+  let cwd = match vault_resolve_run_cwd(
     srow.workspace,
     station_common::json_str_field(args, "cwd"),
     trusted_sessions_root=Some(sessions_root),
   ) {
     Ok(c) => c
-    Err(e) => return Err(e)
+    Err(e) => {
+      scrub_ssh()
+      return Err(e)
+    }
   }
   // Resolve & validate default env variable BEFORE spending (fail-closed on invalid default name!).
   let eff_env : Option[String] = match env_opt {
@@ -2325,6 +2164,7 @@ pub fn prepare_secret_run(
       Some(ev) if ev.trim().length() > 0 => {
         let tr = ev.trim()
         if !vd_is_valid_env_var(tr) {
+          scrub_ssh()
           return Err("default env variable name is invalid: " + tr)
         }
         Some(tr)
@@ -2342,7 +2182,10 @@ pub fn prepare_secret_run(
   if req_vault == "plain" {
     match vault_spend_plain_grant_cas(st, ws, session, grant_id, req_item, g.mode.as_str(), is_once, renew_now_idle, now_sec) {
       Ok(_) => ()
-      Err(e) => return Err(e)
+      Err(e) => {
+        scrub_ssh()
+        return Err(e)
+      }
     }
   }
   // All preconditions satisfied -> spend the in-memory grant now!
@@ -2368,6 +2211,7 @@ pub fn prepare_secret_run(
     cwd: cwd,
     timeout_ms: timeout_ms,
     expires_sec: g.expires_sec,
+    ssh_key: parsed_ssh_key,
   })
 }
 

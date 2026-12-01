@@ -770,19 +770,44 @@ fn new_composer_place_node(c : @view.View, on : NewOn, roomy : () -> Bool) -> Un
 }
 
 ///|
+/// Whether the new-chat view currently has any notice line (quota spent, station down, or safeModeBlock).
+fn has_new_notice(on : NewOn) -> Bool {
+  let v = (on.view)()
+  text(v, "spent") != "" || flag(v, "down") || field(v, "safeModeBlock") is Some(Object(_))
+}
+
+///|
 /// What is wrong for now (new_notices'), `width()` wide: what is sent waits for its quota; its station went as it was
-/// written in.
+/// written in; or safe mode paused cross-station sharing on an unprotected station.
 fn new_notices_node(n : @view.View, on : NewOn, width : () -> Double) -> Unit {
-  let line = fn(shown : () -> Bool, words : () -> String) {
-    n.show(shown, fn(b) {
-      @sf.style_node(b, fn() { new_notice_box })
-      b.width(By(fn() { Some(width()) })) |> ignore
-      @sf.words_node(b, words, fn() { new_notice_words }) |> ignore
+  n.show(fn() { has_new_notice(on) }, at_once=true, fn(box) {
+    box.lines_up(Is(Some(Middle))) |> ignore
+    let line = fn(shown : () -> Bool, words : () -> String) {
+      box.show(shown, fn(b) {
+        @sf.style_node(b, fn() { new_notice_box })
+        b.width(By(fn() { Some(width()) })) |> ignore
+        @sf.words_node(b, words, fn() { new_notice_words }) |> ignore
+      })
+    }
+    line(fn() { text((on.view)(), "spent") != "" }, fn() { text((on.view)(), "spent") })
+    line(fn() { flag((on.view)(), "down") }, fn() {
+      @sf.t("web-main.newChat.down", args=[("name", new_station_words((on.station)()))])
     })
-  }
-  line(fn() { text((on.view)(), "spent") != "" }, fn() { text((on.view)(), "spent") })
-  line(fn() { flag((on.view)(), "down") }, fn() {
-    @sf.t("web-main.newChat.down", args=[("name", new_station_words((on.station)()))])
+    box.show(fn() { field((on.view)(), "safeModeBlock") is Some(Object(_)) }, fn(b) {
+      b.width(By(fn() { Some(width()) })) |> ignore
+      safe_mode_inline_hint_node(
+        b,
+        on.src,
+        fn() { on.address() },
+        fn() { text((on.station)(), "name") },
+        fn() { field((on.view)(), "safeModeBlock") },
+        fn(route) {
+          if !(on.going)() {
+            open_page(Setting(route))
+          }
+        },
+      )
+    })
   })
 }
 
@@ -984,6 +1009,17 @@ fn new_blocked_node(
         })
       },
     )
+    o.show(fn() { field(view(), "safeModeBlock") is Some(Object(_)) }, fn(b) {
+      b.width_share(Is(1.0)).padding(Is((0.0, @ui.Space::px(S3), 0.0, 0.0))) |> ignore
+      safe_mode_inline_hint_node(
+        b,
+        src,
+        address,
+        fn() { text(station(), "name") },
+        fn() { field(view(), "safeModeBlock") },
+        fn(route) { open_page(Setting(route)) },
+      )
+    })
   })
   |> ignore
 }

@@ -821,19 +821,6 @@ pub fn StationMarksStore::restore_record(
   }
 }
 
-pub fn StationMarksStore::all_records(self : StationMarksStore) -> Array[(String, MarkRecord)] {
-  let out : Array[(String, MarkRecord)] = []
-  let keys = self.kept.keys()
-  for i in 0..<keys.length() {
-    let k = keys[i]
-    match self.kept.get(k) {
-      Some(r) => out.push((k, r))
-      None => ()
-    }
-  }
-  out
-}
-
 pub fn load_station_marks_from_json(
   station_id : String,
   raw_json : Option[String],

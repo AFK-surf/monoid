@@ -414,14 +414,8 @@ fn ftab_folder_node(
     }
   }
   let go_to = fn(abs : String) {
-    let prefix = if root.has_suffix("/") { root } else { root + "/" }
-    if abs == root {
-      go_in(at.station, root, "")
-    } else if abs.has_prefix(prefix) {
-      go_in(at.station, root, abs.exact_view(start=prefix.length()).to_owned())
-    } else {
-      go_in(at.station, abs, "")
-    }
+    let (r, path) = ftab_place_in(root, abs)
+    go_in(at.station, r, path)
   }
   let kept = fn() { @sfpages.favorite_has(@sfpages.favorites_in(src, ws, [st()]), at.station, root, at.path) }
   let previewing = fn() { @sfpages.preview_shown(src, "tab") }
