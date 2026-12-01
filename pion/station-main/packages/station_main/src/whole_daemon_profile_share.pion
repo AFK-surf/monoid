@@ -671,6 +671,21 @@ pub fn pshare_gen_matches(gens : Map[String, Int64], host_peer : String, share_i
   gens.get(host_peer + "\x00" + share_id).unwrap_or(0L) == expected
 }
 
+pub fn pshare_revoked_key(host_peer : String, share_id : String) -> String {
+  host_peer + "\n" + share_id
+}
+
+pub fn pshare_is_borrowed_revoked(
+  share_host : Option[String],
+  share_id : Option[String],
+  revoked : Option[Map[String, Bool]],
+) -> Bool {
+  match (revoked, share_host, share_id) {
+    (Some(m), Some(h), Some(sid)) => m.get(pshare_revoked_key(h, sid)).unwrap_or(false)
+    _ => false
+  }
+}
+
 fn profile_share_place_borrowed(
   ctx : DaemonCtx,
   st : WholeRuntimeState,
@@ -685,7 +700,7 @@ fn profile_share_place_borrowed(
   }
   let common_ws = pshare_common_workspaces_for_peer(ctx, host_peer, fallback_ws)
   let mut placed_home : Option[String] = None
-  let _ = ctx.config_file.update(fn(raw : base_codec::Json) -> base_codec::Json {
+  let upd_res = ctx.config_file.update(fn(raw : base_codec::Json) -> base_codec::Json {
     match pshare_apply_borrowed_config(raw, host_peer, share_id, got, common_ws) {
       Ok((next_raw, home_rel)) => {
         placed_home = Some(home_rel)
@@ -694,13 +709,14 @@ fn profile_share_place_borrowed(
       Err(_) => raw
     }
   })
-  match placed_home {
-    Some(home_rel) => {
+  match (upd_res, placed_home) {
+    (Ok(_), Some(home_rel)) => {
+      st.copilot.revoked_borrowed.remove(pshare_revoked_key(host_peer, share_id))
       let abs_home = nodepath::join(ctx.sep, [ctx.data, home_rel])
       let _ = station_sys::mkdir_p(abs_home)
       st.core.api.events.overview_changed("profiles")
     }
-    None => ()
+    _ => ()
   }
 }
 
@@ -868,17 +884,32 @@ pub fn pshare_plan_auto_peer_updates(
   out
 }
 
-/// Pure helper for borrower-side `gone` revocation: bumps generation in memory, removes matching
-/// borrowed profile, and only returns `Ok` if `persist_fn` succeeds (Astra P1-3).
-pub fn pshare_apply_gone_with(
-  gens : Map[String, Int64],
-  raw : base_codec::Json,
+/// Reads only the persisted disk value of `autoPeers[peer_id]` from `<data>/share/state.json`.
+pub fn pshare_disk_auto_peer(fs : station_jobs::FsPort, data_dir : String, peer_id : String) -> Option[Bool] {
+  pshare_effective_auto_peers(fs, data_dir, Map::new()).get(peer_id)
+}
+
+/// Pure decision helper for `share.autoChats` retry semantics (Astra P1-1):
+/// returns `(should_broadcast, next_dirty)` so a retry after a prior persist failure always broadcasts.
+pub fn pshare_auto_chats_should_broadcast(
+  disk_prev : Option[Bool],
+  was_dirty : Bool,
+  next_ok : Bool,
+  persisted : Bool,
+) -> (Bool, Bool) {
+  if !persisted {
+    return (false, true)
+  }
+  (was_dirty || disk_prev != Some(next_ok), false)
+}
+
+/// Pure config transformer removing a borrowed profile matching `(host_peer, share_id)` from `current_raw`.
+pub fn pshare_remove_borrowed_from_raw(
+  current_raw : base_codec::Json,
   host_peer : String,
   share_id : String,
-  persist_fn : (base_codec::Json) -> Result[Unit, String],
-) -> Result[base_codec::Json, String] {
-  let _ = pshare_bump_gen(gens, host_peer, share_id)
-  let next_raw = match base_codec::json_get(raw, "profiles") {
+) -> base_codec::Json {
+  match base_codec::json_get(current_raw, "profiles") {
     Some(base_codec::Json::Arr(list)) => {
       let next : Array[base_codec::Json] = []
       for i in 0..<list.length() {
@@ -892,19 +923,32 @@ pub fn pshare_apply_gone_with(
         }
         if !drop_it { next.push(list[i]) }
       }
-      station_whole::json_obj_set(raw, "profiles", Some(base_codec::json_arr(next)))
+      station_whole::json_obj_set(current_raw, "profiles", Some(base_codec::json_arr(next)))
     }
-    _ => raw
-  }
-  match persist_fn(next_raw) {
-    Ok(_) => Ok(next_raw)
-    Err(e) => Err(e)
+    _ => current_raw
   }
 }
 
-/// Handles incoming `share.autoChats` peer RPC: persists first (failing RPC on write error while
-/// keeping in-memory rejection, Astra P1-3), then broadcasts `changed`/`gone` for `allowAuto`
-/// profiles when the peer's boolean state changed (Astra P1-2).
+/// Pure helper for borrower-side `gone` revocation: bumps generation and marks `revoked_borrowed`
+/// in memory immediately, then delegates mutation to `update_fn` (which receives the latest disk
+/// `current_raw` inside `ConfigFile::update`), returning `Ok` only when persistence succeeds.
+pub fn pshare_apply_gone_with(
+  gens : Map[String, Int64],
+  revoked : Map[String, Bool],
+  host_peer : String,
+  share_id : String,
+  update_fn : ((base_codec::Json) -> base_codec::Json) -> Result[base_codec::Json, String],
+) -> Result[base_codec::Json, String] {
+  let _ = pshare_bump_gen(gens, host_peer, share_id)
+  revoked.set(pshare_revoked_key(host_peer, share_id), true)
+  update_fn(fn(current_raw : base_codec::Json) -> base_codec::Json {
+    pshare_remove_borrowed_from_raw(current_raw, host_peer, share_id)
+  })
+}
+
+/// Handles incoming `share.autoChats` peer RPC: compares against persisted disk state + dirty flag
+/// (Astra P1-1), persists first (failing RPC on write error while keeping in-memory rejection),
+/// then broadcasts `changed`/`gone` for `allowAuto` profiles on state change or retry recovery.
 pub fn profile_share_handle_auto_chats(
   ctx : DaemonCtx,
   st : WholeRuntimeState,
@@ -917,7 +961,8 @@ pub fn profile_share_handle_auto_chats(
   let auto_ok = station_common::json_bool_field(req, "acceptAutoChats").unwrap_or(false)
   && !station_common::json_bool_field(req, "tasksOnly").unwrap_or(false)
   let fs = st.core.agents.jobs.fs
-  let prev_ok = pshare_effective_auto_peers(fs, ctx.data, st.copilot.auto_peers).get(auth.remote_id)
+  let disk_prev = pshare_disk_auto_peer(fs, ctx.data, auth.remote_id)
+  let was_dirty = st.copilot.auto_peer_dirty.get(auth.remote_id).unwrap_or(false)
   st.copilot.auto_peers.set(auth.remote_id, auto_ok)
   let persisted = match st.core.api.hooks.on_profile_live_op {
     Some(f) => {
@@ -930,11 +975,17 @@ pub fn profile_share_handle_auto_chats(
     None => pshare_persist_auto_peer(fs, ctx.data, auth.remote_id, auto_ok)
   }
   copilot_recheck_recipients(ctx, st)
+  let (should_bcast, next_dirty) = pshare_auto_chats_should_broadcast(disk_prev, was_dirty, auto_ok, persisted)
+  if next_dirty {
+    st.copilot.auto_peer_dirty.set(auth.remote_id, true)
+  } else {
+    st.copilot.auto_peer_dirty.remove(auth.remote_id)
+  }
   if !persisted {
     ctx.reply_peer_rpc(sid, station_mesh::encode_peer_answer_err("failed to persist autoChats state", v2_bytes), None, v2_bytes, is_front)
     return
   }
-  if prev_ok != Some(auto_ok) {
+  if should_bcast {
     let now_ms = host_shim::wall_ms()
     let pairs = pshare_memberships_pairs(ctx.cloud.full_memberships((now_ms / 1000L).to_double()))
     let home_ws = ctx.cloud.home().unwrap_or("")
@@ -990,16 +1041,14 @@ pub fn profile_share_handle_changed(
   }
   st.copilot.forget(auth.remote_id, changed_id)
   if station_common::json_bool_field(req, "gone").unwrap_or(false) {
-    let mut updated_raw = ctx.config_file.raw()
     let res = pshare_apply_gone_with(
       st.copilot.borrowed_gens,
-      updated_raw,
+      st.copilot.revoked_borrowed,
       auth.remote_id,
       changed_id,
-      fn(next_raw : base_codec::Json) -> Result[Unit, String] {
-        updated_raw = next_raw
-        match ctx.config_file.update(fn(_raw : base_codec::Json) -> base_codec::Json { next_raw }) {
-          Ok(_) => Ok(())
+      fn(mutate : (base_codec::Json) -> base_codec::Json) -> Result[base_codec::Json, String] {
+        match ctx.config_file.update(mutate) {
+          Ok(nr) => Ok(nr)
           Err(_) => Err("failed to persist share removal")
         }
       },

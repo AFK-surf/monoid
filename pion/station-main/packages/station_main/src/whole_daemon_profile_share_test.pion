@@ -279,19 +279,93 @@ test "F8 R4: host leaving workspace narrows borrowed selection/config, autoChats
   let ups_off = pshare_plan_auto_peer_updates(hosted_cfg, host_b, "ws-home", self_id, ms, ap_off)
   assert_true(ups_off.length() == 1 && ups_off[0].0 == sid && ups_off[0].3 == false, "autoChats=false plans gone")
 
-  // 3. Astra P1-3: persist failure on autoChats and gone returns Err/false while keeping in-memory revocation
-  let fail_fs = station_jobs::FsPort::{
-    ..test_noop_fs(),
-    write_file_mode: fn(_p : String, _b : Bytes, _m : Int, _a : Bool) -> Bool { false },
-  }
-  assert_true(!pshare_persist_auto_peer(fail_fs, "/data", host_b, false), "failed persist must return false")
+  // 3. Astra P1-3 & R5 behavioral tests:
+  //    (a) gone persist failure keeps in-memory revocation & runner immediately refuses stale disk profile
   let gens : Map[String, Int64] = Map::new()
+  let revoked : Map[String, Bool] = Map::new()
   let g_before = pshare_bump_gen(gens, host_b, sid)
-  match pshare_apply_gone_with(gens, borrowed_cfg, host_b, sid, fn(_r : base_codec::Json) -> Result[Unit, String] { Err("disk full") }) {
+  match pshare_apply_gone_with(
+    gens,
+    revoked,
+    host_b,
+    sid,
+    fn(_mutate : (base_codec::Json) -> base_codec::Json) -> Result[base_codec::Json, String] { Err("disk full") },
+  ) {
     Err(e) => assert_true(e == "disk full", "gone persist failure must return Err so host retries")
     Ok(_) => panic("gone persist failure must not return Ok")
   }
-  assert_true(!pshare_gen_matches(gens, host_b, sid, g_before), "in-memory revocation generation must still advance on persist failure")
+  assert_true(!pshare_gen_matches(gens, host_b, sid, g_before), "in-memory revocation generation must advance")
+  assert_true(
+    resolve_authorized_profile(
+      borrowed_cfg, sid, station_drivers::RuntimeKind::Claude, "ws-a", "ws-home", "/data", "/",
+      host_workspaces=Some(hw), revoked_borrowed=Some(revoked),
+    ).is_err(),
+    "runner must immediately refuse borrowed profile after gone persist failure",
+  )
+
+  //    (b) share.autoChats=false 1st persist fails -> retry succeeds -> still broadcasts gone
+  let ap_files : Map[String, String] = Map::new()
+  ap_files.set("/data/share/state.json", "{\"autoPeers\":{\"" + host_b + "\":true}}")
+  let mut allow_write = false
+  let retry_fs = station_jobs::FsPort::{
+    ..test_noop_fs(),
+    read_file: fn(p : String) -> Option[String] { ap_files.get(p) },
+    write_file_mode: fn(p : String, b : Bytes, _m : Int, _a : Bool) -> Bool {
+      if !allow_write { return false }
+      ap_files.set(p, b.to_string())
+      true
+    },
+    rename: fn(src : String, dst : String) -> Bool {
+      match ap_files.get(src) {
+        Some(v) => { ap_files.set(dst, v); ap_files.remove(src); true }
+        None => false
+      }
+    },
+    remove_file: fn(p : String) -> Bool { ap_files.remove(p); true },
+  }
+  let disk_prev_1 = pshare_disk_auto_peer(retry_fs, "/data", host_b)
+  let ok_1 = pshare_persist_auto_peer(retry_fs, "/data", host_b, false)
+  let (bcast_1, dirty_1) = pshare_auto_chats_should_broadcast(disk_prev_1, false, false, ok_1)
+  assert_true(!ok_1 && !bcast_1 && dirty_1, "1st failed persist must fail RPC and mark dirty")
+  // Retry after transient write error clears: disk still has true + dirty_1 is true -> must broadcast gone!
+  allow_write = true
+  let disk_prev_2 = pshare_disk_auto_peer(retry_fs, "/data", host_b)
+  let ok_2 = pshare_persist_auto_peer(retry_fs, "/data", host_b, false)
+  let (bcast_2, dirty_2) = pshare_auto_chats_should_broadcast(disk_prev_2, dirty_1, false, ok_2)
+  assert_true(ok_2 && bcast_2 && !dirty_2, "successful retry must clear dirty and trigger broadcast")
+  let retry_eff = pshare_effective_auto_peers(retry_fs, "/data", Map::new())
+  let retry_ups = pshare_plan_auto_peer_updates(hosted_cfg, host_b, "ws-home", self_id, ms, retry_eff)
+  assert_true(retry_ups.length() == 1 && retry_ups[0].0 == sid && retry_ups[0].3 == false, "retry emits gone")
+
+  //    (c) gone ConfigFile.update operates on latest disk current_raw, preserving concurrent admin edit
+  let cfg_mem = station_ops::MemFs::new()
+  let _ = cfg_mem.put_text("/cfg/config.json", base_codec::json_stringify(borrowed_cfg), 384)
+  let cfg_file = match station_ops::ConfigFile::open(cfg_mem.ops(), "/cfg", sep="/") {
+    Ok(c) => c
+    Err(_) => panic("open MemFs ConfigFile failed")
+  }
+  // Concurrent admin change lands on disk (e.g. a new local profile / setting)
+  let concurrent_disk = station_whole::json_obj_set(borrowed_cfg, "adminNote", Some(base_codec::json_str("keep-me")))
+  let _ = cfg_mem.put_text("/cfg/config.json", base_codec::json_stringify(concurrent_disk), 384)
+  match pshare_apply_gone_with(
+    gens,
+    revoked,
+    host_b,
+    sid,
+    fn(mutate : (base_codec::Json) -> base_codec::Json) -> Result[base_codec::Json, String] {
+      match cfg_file.update(mutate) {
+        Ok(nr) => Ok(nr)
+        Err(_) => Err("update failed")
+      }
+    },
+  ) {
+    Ok(after_raw) => {
+      let s = base_codec::json_stringify(after_raw)
+      assert_true(s.contains("\"adminNote\":\"keep-me\""), "concurrent disk change must be preserved")
+      assert_true(!s.contains(sid), "target borrowed profile must be removed")
+    }
+    Err(e) => panic("gone ConfigFile.update failed: " + e)
+  }
 
   // 4. Astra P2: portable_profile_json preserves disabledModels
   let hosted_p = match base_codec::json_get(hosted_cfg, "profiles") {

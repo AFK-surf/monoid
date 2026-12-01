@@ -328,6 +328,7 @@ fn WholeSessionsHostBridge::enter_ready_and_sweep(
               self.data_dir,
               self.sep,
               host_workspaces=pshare_current_host_workspaces(ctx),
+              revoked_borrowed=Some(st.copilot.revoked_borrowed),
             ) {
               Ok(policy) => {
                 let rid = station_drivers::runner_id(rt_kind, skey)

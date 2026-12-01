@@ -2366,6 +2366,7 @@ pub fn resolve_authorized_profile(
   allowed_models~ : Map[String, Array[String]] = Map::new(),
   profile_pinned~ : Bool = false,
   host_workspaces~ : Option[Map[String, Array[String]]] = None,
+  revoked_borrowed~ : Option[Map[String, Bool]] = None,
 ) -> Result[station_drivers::Profile, String] {
   let rt_str = station_drivers::runtime_kind_to_str(runtime_kind)
   let disabled_rts = station_whole::disabled_runtimes_from_json(cfg_raw)
@@ -2402,7 +2403,7 @@ pub fn resolve_authorized_profile(
               borrowed = station_common::json_bool_field(sh, "borrowed").unwrap_or(false)
               match station_common::json_str_field(sh, "id") { Some(s) if s.trim().length() > 0 => share_id = Some(s.trim()), _ => () }
               match station_common::json_str_field(sh, "host") { Some(s) if s.trim().length() > 0 => share_host = Some(s.trim()), _ => () }
-              if station_common::json_bool_field(sh, "paused").unwrap_or(false) || station_common::json_bool_field(sh, "hostOff").unwrap_or(false) { enabled = false }
+              if station_common::json_bool_field(sh, "paused").unwrap_or(false) || station_common::json_bool_field(sh, "hostOff").unwrap_or(false) || (borrowed && pshare_is_borrowed_revoked(share_host, share_id, revoked_borrowed)) { enabled = false }
               share_ws = pshare_effective_borrowed_workspaces(borrowed, share_host, sh, host_workspaces)
             }
             None => ()
@@ -2518,6 +2519,7 @@ pub fn resolve_authorized_profile(
                   cfg_raw, picked_id, runtime_kind, session_ws, home_ws, data_dir, sep,
                   model=model, now_ms=now_ms, discovered_models=discovered_models,
                   allowed_models=allowed_models, profile_pinned=true, host_workspaces=host_workspaces,
+                  revoked_borrowed=revoked_borrowed,
                 )
                 _ => ()
               }
@@ -2559,7 +2561,7 @@ pub fn resolve_authorized_profile(
         return resolve_authorized_profile(
           cfg_raw, picked_id, runtime_kind, session_ws, home_ws, data_dir, sep,
           model=model, now_ms=now_ms, discovered_models=discovered_models,
-          allowed_models=allowed_models, host_workspaces=host_workspaces,
+          allowed_models=allowed_models, host_workspaces=host_workspaces, revoked_borrowed=revoked_borrowed,
         )
       }
       Err(e) => return Err("no available profile for runtime " + rt_str + " in workspace " + session_ws + ": " + e)
@@ -2601,6 +2603,7 @@ pub fn resolve_session_launch_policy(
   allowed_models~ : Map[String, Array[String]] = Map::new(),
   profile_pinned~ : Bool = false,
   host_workspaces~ : Option[Map[String, Array[String]]] = None,
+  revoked_borrowed~ : Option[Map[String, Bool]] = None,
 ) -> Result[SessionLaunchPolicy, String] {
   let sess_ws = match row.ws {
     Some(w) => if w.length() > 0 { w } else { home_ws }
@@ -2609,7 +2612,8 @@ pub fn resolve_session_launch_policy(
   let profile = match resolve_authorized_profile(
     cfg_raw, row.profile, runtime_kind, sess_ws, home_ws, data_dir, sep,
     model=row.model, discovered_models=discovered_models,
-    allowed_models=allowed_models, profile_pinned=profile_pinned, host_workspaces=host_workspaces,
+    allowed_models=allowed_models, profile_pinned=profile_pinned,
+    host_workspaces=host_workspaces, revoked_borrowed=revoked_borrowed,
   ) {
     Ok(p) => p
     Err(e) => return Err(e)

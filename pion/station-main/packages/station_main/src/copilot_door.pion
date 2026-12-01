@@ -71,7 +71,9 @@ struct CopilotDoorState {
   host_requests : Map[Int, CopilotHostRequest]
   recipients : Map[String, CopilotRecipient]
   auto_peers : Map[String, Bool]
+  auto_peer_dirty : Map[String, Bool]
   borrowed_gens : Map[String, Int64]
+  revoked_borrowed : Map[String, Bool]
   mut slot_epoch : String
   grants : Map[String, CopilotGrant]
   queued : Array[CopilotRequest]
@@ -85,7 +87,9 @@ fn CopilotDoorState::new() -> CopilotDoorState {
     host_requests: Map::new(),
     recipients: Map::new(),
     auto_peers: Map::new(),
+    auto_peer_dirty: Map::new(),
     borrowed_gens: Map::new(),
+    revoked_borrowed: Map::new(),
     slot_epoch: "",
     grants: Map::new(),
     queued: [],
