@@ -22,15 +22,21 @@ fn workspace_drag(
     x >= l && x < l + w && y >= t && y < t + h
   }
   key.offset(By(fn() {
-    let (dx, dy) = delta.get()
-    if dx == 0.0 && dy == 0.0 { (0.0, 0.0) } else { (dx, dy + scroll.at(row.tree) - scroll_start.val) }
+    if dragging.get() != id {
+      (0.0, 0.0)
+    } else {
+      let (dx, dy) = delta.get()
+      (dx, dy + scroll.at(row.tree) - scroll_start.val)
+    }
   }))
-  .alpha(By(fn() { if delta.get() == (0.0, 0.0) { 1.0 } else { 0.6 } }))
+  .alpha(By(fn() { if dragging.get() == id { 0.6 } else { 1.0 } }))
   |> ignore
-  row.stacked(By(fn() { if delta.get() == (0.0, 0.0) { 0 } else { 1 } }))
+  row.stacked(By(fn() { if dragging.get() == id { 1 } else { 0 } }))
   |> ignore
   key.claims(fn(dx, dy) {
-    if dx.abs() <= rail_slop && dy.abs() <= rail_slop { return false }
+    if !@sf.pointer_rests() || (dx.abs() <= rail_slop && dy.abs() <= rail_slop) {
+      return false
+    }
     claimed.val = (dx, dy)
     true
   })
@@ -69,7 +75,10 @@ fn workspace_drag(
     }
   })
   .owns(fn() {
-    rows.remove(id)
+    match rows.get(id) {
+      Some(v) if physical_equal(v, row) => rows.remove(id)
+      _ => ()
+    }
     if dragging.untracked() == id {
       dragging.set("")
       scroll.edge_toward(0.0)
