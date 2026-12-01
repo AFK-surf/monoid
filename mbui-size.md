@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [bae16295d](https://github.com/AFK-surf/monoid/commit/bae16295dea164c2ab922d18aed201e4bd38b902) fix(pion-station): verify Copies restore SHA-256 a | 3.04 | 4.16 | 17.7 | 40.18 | 62.85 | 35.31 | 72.09 | 121.64 | 124.48 |
 | [0a51fe6bb](https://github.com/AFK-surf/monoid/commit/0a51fe6bb0a5e9edd7c11e7c5721dfd453c96843) feat(client): keep the runtime choice in the model | 3.04 | 4.16 | 17.7 | 40.18 | 62.85 | 35.31 | 72.09 | 121.95 | 141.61 |
 | [609749c8a](https://github.com/AFK-surf/monoid/commit/609749c8a7b0508ca79a2e78caab208773565b16) refactor(pion-station): move test-only stubs out o | 3.04 | 4.16 | 17.7 | 40.18 | 62.88 | 35.31 | 72.09 | 121.95 | 140.78 |
 | [b2ed5c9e0](https://github.com/AFK-surf/monoid/commit/b2ed5c9e0ce07523e03fe97901ce91bc35db82bb) perf(ui,mbui): eliminate hot-path allocations in N | 3.04 | 4.16 | 17.7 | 40.18 | 62.88 | 35.31 | 72.09 | 121.95 | 140.78 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [654018979](https://github.com/AFK-surf/monoid/commit/6540189796e4d08ea2a476a6be1d4ec4af7863df) refactor(station-pion): slim station_whole (-12.4k | 3.03 | 4.15 | 17.66 | 40.12 | 62.76 | 35.24 | 71.99 | 121.54 | 138.93 |
 | [2de48934a](https://github.com/AFK-surf/monoid/commit/2de48934a05369b46e81b0ec9296b2159c9b1070) refactor(pion/station): slim core packages (-8.5k  | 3.03 | 4.15 | 17.66 | 40.12 | 62.76 | 35.24 | 71.99 | 121.54 | 138.93 |
 | [cebda566b](https://github.com/AFK-surf/monoid/commit/cebda566b8cd15cc4786352c03f325fa41f65476) fix(launcher): use unbiased uptime clock on Window | 3.03 | 4.15 | 17.66 | 40.12 | 62.76 | 35.24 | 71.99 | 121.54 | 138.93 |
-| [ef70a1a96](https://github.com/AFK-surf/monoid/commit/ef70a1a9653605284f90b743eeead2ab0cb60b4d) refactor(pion-station): Stage 1 collapse --session | 3.03 | 4.15 | 17.66 | 40.12 | 62.76 | 35.24 | 71.99 | 121.54 | 138.93 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [bae16295d](https://github.com/AFK-surf/monoid/commit/bae16295dea164c2ab922d18aed201e4bd38b902) fix(pion-station): verify Copies restore SHA-256 a | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.29 | 6.44 | 59.02 |
 | [0a51fe6bb](https://github.com/AFK-surf/monoid/commit/0a51fe6bb0a5e9edd7c11e7c5721dfd453c96843) feat(client): keep the runtime choice in the model | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.29 | 6.44 | 58.9 |
 | [609749c8a](https://github.com/AFK-surf/monoid/commit/609749c8a7b0508ca79a2e78caab208773565b16) refactor(pion-station): move test-only stubs out o | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.29 | 6.44 | 58.95 |
 | [b2ed5c9e0](https://github.com/AFK-surf/monoid/commit/b2ed5c9e0ce07523e03fe97901ce91bc35db82bb) perf(ui,mbui): eliminate hot-path allocations in N | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.29 | 6.44 | 59.03 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [654018979](https://github.com/AFK-surf/monoid/commit/6540189796e4d08ea2a476a6be1d4ec4af7863df) refactor(station-pion): slim station_whole (-12.4k | 0.61 | 0.8 | 3.1 | 4.13 | 7.68 | 2.28 | 6.44 | 59.21 |
 | [2de48934a](https://github.com/AFK-surf/monoid/commit/2de48934a05369b46e81b0ec9296b2159c9b1070) refactor(pion/station): slim core packages (-8.5k  | 0.61 | 0.8 | 3.1 | 4.13 | 7.68 | 2.28 | 6.44 | 59.21 |
 | [cebda566b](https://github.com/AFK-surf/monoid/commit/cebda566b8cd15cc4786352c03f325fa41f65476) fix(launcher): use unbiased uptime clock on Window | 0.61 | 0.8 | 3.1 | 4.13 | 7.68 | 2.28 | 6.44 | 59.13 |
-| [ef70a1a96](https://github.com/AFK-surf/monoid/commit/ef70a1a9653605284f90b743eeead2ab0cb60b4d) refactor(pion-station): Stage 1 collapse --session | 0.61 | 0.8 | 3.1 | 4.13 | 7.68 | 2.28 | 6.44 | 58.98 |
