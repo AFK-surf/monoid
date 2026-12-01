@@ -698,7 +698,8 @@ let real_size_bindings_known : Map[String, Int] = {
   "wide place-stations screens/screen": 31,
   "wide place-stations stationNet/sample": 6,
   "wide place-stations resources/sample": 6,
-  "wide place-profiles profiles/down": 117,
+  // Budget-raise: profile sidebar and workspace list rows now render each profile's station mark and name, shifting the virtualized fold boundary on profiles/down.
+  "wide place-profiles profiles/down": 161,
   "wide place-profiles profilesOverview/down": 8,
   "wide newchat-station stationNet/sample": 1,
   "wide newchat-station-many newChat/host": 28,
@@ -1473,7 +1474,7 @@ let real_size_bindings_known : Map[String, Int] = {
   "wide chat-jobs live/step": 5,
   "phone place-stations stationNet/sample": 7,
   // (raised, 2026-11-26: three-tier top collection + add entry shifts virtualized viewport boundary on profiles/down)
-  "phone place-profiles profiles/down": 68,
+  "phone place-profiles profiles/down": 89,
   "phone settings-stations stationNet/sample": 7,
   "phone settings-stations-unprotected stationNet/sample": 7,
   "phone settings-stations-add stationNet/sample": 7,

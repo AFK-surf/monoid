@@ -497,3 +497,88 @@ test "profiles_list: pooled group with long refill countdown and cross-account p
     assert_true(t.find("14h21m") is Some(_), msg="14h21m refill shown at scale=\{scale}")
   }
 }
+
+///|
+test "profiles_list: workspace rows show each profile's station cleanly at 390pt, 320pt, and 1.3x scale without middots" {
+  let st_jhy : Json = { "station": "ws1/jhy", "name": "usc-jhy", "emoji": "", "icon": "", "online": true }
+  let st_main : Json = { "station": "ws1/main", "name": "usc-main", "emoji": "", "icon": "", "online": false }
+  let items : Array[Json] = [
+    {
+      "key": "c1",
+      "station": "ws1/jhy",
+      "group": "claude",
+      "groupTitle": "Claude 订阅",
+      "title": "alice@example.com",
+      "usable": true,
+      "profile": {
+        "id": "c1",
+        "name": "alice@example.com",
+        "runtime": "claude",
+        "planText": "Max",
+        "access": { "kind": "subscription" },
+        "quota": {
+          "state": "ok",
+          "windows": [
+            { "label": "5 小时", "mark": "5H", "left": 80.0, "level": "ok" },
+            { "label": "每周", "mark": "W", "left": 65.0, "level": "ok" },
+          ],
+        },
+      },
+    },
+    {
+      "key": "k1",
+      "station": "ws1/main",
+      "group": "key",
+      "groupTitle": "API Key",
+      "title": "Anthropic API",
+      "usable": true,
+      "state": { "text": "额度受限", "tone": "warn" },
+      "profile": {
+        "id": "k1",
+        "name": "Anthropic API",
+        "runtime": "claude",
+        "kindText": "API Key",
+        "usesText": "Claude Code",
+        "access": { "kind": "anthropic-api" },
+      },
+    },
+  ]
+  for cfg in [(390.0, 1.0), (320.0, 1.0), (390.0, 1.3)] {
+    let (w, scale) = cfg
+    @sfbase.reset()
+    reset()
+    @settings.reset()
+    @sf.presenters_reset()
+    @sf.set_words(@sfbase.fill)
+    let ws : Workspace = { id: "ws-pl-st", name: "W", emoji: "", icon: "", email: "" }
+    let src = @sfbase.made_source(
+      topic=fn(name, _) {
+        match name {
+          "profiles" => Some({ "items": Json::array(items), "manages": true })
+          "stations" => Some(Json::array([st_jhy, st_main]))
+          _ => None
+        }
+      },
+    )
+    let core = @sfbase.settings_core(src, ws)
+    let here = fn() { @settings.here_of(core, ws.id, ws.name) }
+    let frame = fn() -> PageFrame { { back: None, top: 0.0, foot: 0.0, named: false } }
+    let t = @ui.Tester::new(fn(ctx) { @sf.begin(ctx) |> ignore }, w~, h=844.0, platform=2)
+    t.set_font_scale(scale)
+    @ui.set_view_app(fn(root) {
+      @ui.set_tree_theme(@sf.ui_theme_now)
+      root.box(fn(p) {
+        p.width(Is(Some(w))).height(Is(Some(844.0))) |> ignore
+        profiles_list_node(p, core, here, "", on_back=fn() {  }, frame~, width=fn() { w })
+      })
+      |> ignore
+    })
+    t.draw()
+    assert_eq(t.audit(), [], msg="audit failed at w=\{w} scale=\{scale}: " + t.audit().join("; "))
+    assert_true(t.words().iter().any(fn(x) { x.0 == "usc-jhy" }), msg="usc-jhy shown at w=\{w} scale=\{scale}")
+    assert_true(t.words().iter().any(fn(x) { x.0 == "usc-main" }), msg="usc-main shown at w=\{w} scale=\{scale}")
+    assert_true(t.words().iter().any(fn(x) { x.0 == "额度受限" }), msg="额度受限 shown beside station at w=\{w} scale=\{scale}")
+    let middots = t.words().filter(fn(x) { x.0.contains(" · ") })
+    assert_eq(middots, [], msg="unexpected middot at w=\{w} scale=\{scale}: \{Repr(middots)}")
+  }
+}

@@ -109,7 +109,7 @@ pub fn profile_node(
               let sv = fn() { ss }
               let ov = fn() { so }
               let entry = fn() -> Json? { None }
-              profile_head_node(w, quiet, here, "sample", "sample", sv, ps, entry, tips)
+              profile_head_node(w, quiet, here, "sample", "sample", sv, ps, entry, stint, tips)
               w.each(
                 at_once=true,
                 fn() { profile_keys(quiet, here, ov, ps, entry) },
@@ -177,7 +177,7 @@ fn profile_found_node(
     said?,
     width?,
     tips?,
-    head=fn(h) { profile_head_node(h, core, here, address, id, s, p, entry, tips) },
+    head=fn(h) { profile_head_node(h, core, here, address, id, s, p, entry, stint, tips) },
     actions=fn(a) { profile_more_node(a, core, here, address, s, p) },
     // (every block it may have, in their order, each in a room that opens as profile_keys comes to name it and closes
     // as it stops naming it, on its way, as the old page's `keys` did: none come or gone at once over what is under them)
@@ -360,7 +360,7 @@ fn profile_block_node(
 
 ///|
 /// Its head (AccountView's identity) in node `h`: its provider's mark, its name (renamed here, but for the machine's own
-/// and a copy) and the runtimes it serves, what it is (its station's name where it is on several), its last check and
+/// and a copy), what it is, the station it lives on (with its station mark), the runtimes it serves, its last check and
 /// when, checking again (its allowance read again with it); its ⋯.
 fn profile_head_node(
   h : @view.View,
@@ -371,10 +371,11 @@ fn profile_head_node(
   s : () -> Json?,
   p : () -> Json?,
   entry : () -> Json?,
+  stint : () -> Int,
   tips : @sf.TipLayer?,
 ) -> Unit {
   let on = [("station", address), ("id", id)]
-  // what it is, in a line: its kind, its plan, the address signed in (when not its name), where it is
+  // what it is, in a line: its kind, its plan, the address signed in (when not its name)
   let facts = fn() {
     let pv = p()
     let ak = text(field(pv, "access"), "kind")
@@ -386,14 +387,7 @@ fn profile_head_node(
       text(pv, "kindText")
     }
     let email = text(pv, "email")
-    // of an account on several stations, this station's (each's own part is under Station), not all of them
-    let several = items(entry(), "members").filter(fn(m) { text(Some(m), "role") != "user" }).length() > 1
-    let place = if several {
-      @sf.t("web-pages.profiles.onStation", args=[("station", text(s(), "name"))])
-    } else {
-      ""
-    }
-    join([kind_word, text(pv, "planText"), if email != text(pv, "name") { email } else { "" }, place], " · ")
+    join([kind_word, text(pv, "planText"), if email != text(pv, "name") { email } else { "" }], " · ")
   }
   @sf.own_head_node(
     h,
@@ -409,11 +403,103 @@ fn profile_head_node(
     rename_label=fn() { @sf.t("web-pages.settings.stations.rename") },
     // its new name shows while it is saved
     busy=fn() { is_doing(core, ["profile.put"], on) },
-    tags=fn(t) { runtime_tags_node(t, p) },
+    tags=fn(t) {
+      profile_station_tag_node(t, s, p, entry, stint)
+      runtime_tags_node(t, p)
+    },
     lines=fn() { [facts()] },
     state=fn(st) { profile_state_node(st, core, address, id, p, tips) },
     actions=fn(a) { profile_more_node(a, core, here, address, s, p) },
   )
+}
+
+///|
+/// Display identity of the station shown in a profile's header tag, memoized so unrelated station topic ticks
+/// (quota, sessions, updates) do not re-run header bindings.
+#derive(Eq)
+priv struct ProfileHeadStation {
+  addr : String
+  name : String
+  emoji : String
+  icon : String
+}
+
+///|
+/// The station this profile is attached to, shown in node `t` with its station mark (and, for a borrowed copy,
+/// the host station lending it).
+fn profile_station_tag_node(
+  t : @view.View,
+  s : () -> Json?,
+  p : () -> Json?,
+  entry : () -> Json?,
+  stint : () -> Int,
+) -> Unit {
+  let st_id_c = @signals.computed(
+    fn(_) -> ProfileHeadStation {
+      let sv = s()
+      {
+        addr: text(sv, "station"),
+        name: text(sv, "name"),
+        emoji: text(sv, "emoji"),
+        icon: text(sv, "icon"),
+      }
+    },
+    same=fn(a, b) { a == b },
+  )
+  let st_off_c = @signals.computed(fn(_) {
+    let sv = s()
+    sv is Some(_) && !flag(sv, "online")
+  })
+  let host_name_c = @signals.computed(fn(_) {
+    let pv = p()
+    if !profile_copy(pv) {
+      return ""
+    }
+    let host = text(field(pv, "share"), "host")
+    if host == "" {
+      return ""
+    }
+    for x in items(entry(), "stations") {
+      if text(Some(x), "id") == host {
+        let n = text(Some(x), "name")
+        if n != "" {
+          return n
+        }
+      }
+    }
+    host.clamped_view(end=@cmp.minimum(8, host.length())).to_owned()
+  })
+  t.show(fn() { st_id_c.get().name != "" }, fn(row) {
+    @sf.style_node(row, fn() { pf_tags })
+    row.wraps(Is(Some(pf_tags_line_gap))) |> ignore
+    @sf.words_node(row, fn() { @sf.t("web-pages.profiles.stationLabel") }, fn() { pf_tags_lead }) |> ignore
+    row.box(fn(item) {
+      @sf.tag_node(
+        item,
+        fn() { st_id_c.get().name },
+        lead=fn(m) {
+          @sfbase.station_mark_at_node(
+            m,
+            fn() { st_id_c.get().addr },
+            fn() { st_id_c.get().emoji },
+            fn() { st_id_c.get().icon },
+            Inline,
+            faint=fn() { st_off_c.get() },
+            stint~,
+          )
+        },
+      )
+    })
+    |> ignore
+    row.show(at_once=true, fn() { host_name_c.get() != "" }, fn(from) {
+      @sf.words_node(
+        from,
+        fn() { @sf.t("core-views.profiles.borrows", args=[("station", host_name_c.get())]) },
+        fn() { pf_tags_lead },
+      )
+      |> ignore
+    })
+  })
 }
 
 ///|
@@ -1736,14 +1822,17 @@ fn profile_station_rows_node(
   let movable = fn() {
     has_sharing() && !user() && !flag(p(), "machine") && ((shared() && subscription()) || targets().iter().any(fn(x) { flag(Some(x), "online") }))
   }
-  g.show(at_once=true, movable, fn(x) {
-    x.pick(at_once=true, fn() { !moving() && targets().length() > 0 }, fn(r, goes) {
+  let station_name_c = @signals.computed(fn(_) { text(s(), "name") })
+  let has_station_row_c = @signals.computed(fn(_) { !user() && !flag(p(), "machine") && station_name_c.get() != "" })
+  let can_move_c = @signals.computed(fn(_) { movable() && !moving() && targets().length() > 0 })
+  g.show(at_once=true, fn() { has_station_row_c.get() }, fn(x) {
+    x.pick(at_once=true, fn() { can_move_c.get() }, fn(r, goes) {
       @sf.link_row_node(
         r,
         fn() { @sf.t("web-pages.profiles.share.where") },
         fn() { move_dialog(core, @signals.untracked(s), @signals.untracked(p), @signals.untracked(targets)) },
         note=fn() { if goes { @sf.t("web-pages.profiles.share.whereNote") } else { "" } },
-        value=fn() { text(s(), "name") },
+        value=fn() { station_name_c.get() },
         value_cut=true,
         goes~,
         tail=fn(t) { doing_mark_node(t, moving, fn() { failed_of(core, ["profile.move"], on) }) },
