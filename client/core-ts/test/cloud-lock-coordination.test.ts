@@ -1707,41 +1707,49 @@ test("Astra R8 P1 #1/#2 + P2 #3/#4 + Opus R8 #1/#2: Cloud CAS/409 keep cloudOnly
   assert.equal(safeNow(inner3fLost, "ws"), true);
   await inner3fLost.runner.run(inner3fLost.data.writtenDurableForWorkspace("ws"));
   inner3fLost.runner.shutdown();
-  // Reopen fresh Core from the same SQLite DB offline first, then reconnect Cloud (which is ALREADY empty!) and call
-  // lock.open WITHOUT running an intervening normal read()!
+  // Reopen fresh Core from the same SQLite DB offline first, then reconnect Cloud (which is ALREADY empty!):
+  // 1) First test retry DELETE returning 503 while Cloud WOULD accept POST -> must fail closed with 0 new-genesis POSTs
+  //    and preserve confirmed H0 + resetGenesis across another offline SQLite restart;
+  // 2) Then allow retry DELETE to return 200 -> open() converges Cloud, S1, opener held, pinnedHeld, and offline restart to G1!
   let cloudOfflineLost = true;
+  let failRetryDelete503 = true;
+  let lostPostCalls = 0;
   stationReplies(r3fLost.host, (req) => {
     if (cloudOfflineLost) return new Status(503, { error: "offline" });
     if (req.url.endsWith("/.well-known/stillfail-grant-keys")) return g.keys;
+    if (/\/v1\/workspaces\/ws\/lock(\?.*)?$/.test(req.url) && req.method === "POST") {
+      lostPostCalls++;
+      return r3fLost.cloud.reply(req);
+    }
     if (/\/v1\/workspaces\/ws\/lock(\?.*)?$/.test(req.url) && req.method === "DELETE") {
       lostDeleteCalls++;
+      if (failRetryDelete503) return new Status(503, { error: "retry delete temporarily unavailable" });
       return r3fLost.cloud.reply(req);
     }
     return r3fLost.cloud.reply(req);
   });
-  const reopenedLost = await Core.create(r3fLost.host, { clock: r3fLost.host.time.clock, sample: 0, wire: () => new HostWire(r3fLost.host) });
-  reopenedLost.inner.mesh = () => withoutMesh(ME);
-  const uiLost = reopenedLost.connect();
-  let idLost = 700;
-  const askLost = async (name: string, params: Record<string, unknown>) => {
-    const n = ++idLost;
-    const done = new Map<number, Record<string, unknown>>();
-    const take = () => {
-      for (const [, m] of r3fLost.host.takeEmitted()) {
-        const msg = m as Record<string, unknown>;
-        if ("ok" in msg || "error" in msg) done.set(msg.id as number, msg);
-      }
+  const makeReopenedLost = async () => {
+    const core = await Core.create(r3fLost.host, { clock: r3fLost.host.time.clock, sample: 0, wire: () => new HostWire(r3fLost.host) });
+    core.inner.mesh = () => withoutMesh(ME);
+    const ui = core.connect();
+    let seqId = 700;
+    const ask = async (name: string, params: Record<string, unknown>) => {
+      const n = ++seqId;
+      const done = new Map<number, Record<string, unknown>>();
+      const take = () => {
+        for (const [, m] of r3fLost.host.takeEmitted()) {
+          const msg = m as Record<string, unknown>;
+          if ("ok" in msg || "error" in msg) done.set(msg.id as number, msg);
+        }
+      };
+      call(core, ui, n, name, params);
+      await r3fLost.host.time.passUntil(40_000, () => (take(), done.has(n)));
+      const a = done.get(n);
+      if (!a) throw new Error(`${name}: no answer`);
+      if ("error" in a) throw Object.assign(new Error((a.error as { message: string }).message), { code: (a.error as { code: string }).code });
+      return a.ok;
     };
-    call(reopenedLost, uiLost, n, name, params);
-    await r3fLost.host.time.passUntil(40_000, () => (take(), done.has(n)));
-    const a = done.get(n);
-    if (!a) throw new Error(`${name}: no answer`);
-    if ("error" in a) throw Object.assign(new Error((a.error as { message: string }).message), { code: (a.error as { code: string }).code });
-    return a.ok;
-  };
-  let newGenLost = "";
-  try {
-    reopenedLost.inner.stations.requests.call = (addr, method, path, body) => {
+    core.inner.stations.requests.call = (addr, method, path, body) => {
       if (addr.station === S1 && path.startsWith("/lock")) {
         if (method === "GET") {
           const h = s1LostChain.length === 0 ? null : { seq: s1LostChain.length - 1, hash: entryHash(s1LostChain.at(-1)!), genesis: entryHash(s1LostChain[0]!) };
@@ -1754,27 +1762,62 @@ test("Astra R8 P1 #1/#2 + P2 #3/#4 + Opus R8 #1/#2: Cloud CAS/409 keep cloudOnly
       }
       return Effect.fail(new CoreError("offline", "offline"));
     };
+    return { core, ask };
+  };
+  // Phase 1: retry DELETE hits 503 while Cloud accepts POST -> 0 POSTs, H0 + resetGenesis survive offline restart!
+  const reopenedLost503 = await makeReopenedLost();
+  try {
     await r3fLost.host.time.pass(200);
-    assert.equal(held(reopenedLost.inner, "ws")?.head?.hash, h0LostHash, "reopened offline still holds H0");
-    assert.equal(held(reopenedLost.inner, "ws")?.cloudOnly ?? false, false);
-    // Cloud comes back online (ALREADY empty, so POST G1 will NOT hit 409!) -> open() directly without read()!
+    assert.equal(held(reopenedLost503.core.inner, "ws")?.head?.hash, h0LostHash, "reopened offline still holds H0");
+    assert.equal(held(reopenedLost503.core.inner, "ws")?.cloudOnly ?? false, false);
     cloudOfflineLost = false;
     await r3fLost.host.time.pass(2_000);
-    const openedLost = (await askLost("lock.open", { workspace: "ws" })) as { head: Head };
+    await assert.rejects(reopenedLost503.ask("lock.open", { workspace: "ws" }));
+    assert.equal(lostPostCalls, 0, "Astra R20 P1: when retry DELETE returns 503, 0 new-genesis POSTs may be sent");
+    assert.equal(r3fLost.cloud.chains.has("ws"), false, "Cloud remains empty with 0 premature G1 commits");
+    assert.equal(held(reopenedLost503.core.inner, "ws")?.head?.hash, h0LostHash, "confirmed H0 retained after retry DELETE 503");
+    assert.equal(held(reopenedLost503.core.inner, "ws")?.cloudOnly ?? false, false);
+    assert.deepEqual(
+      (reopenedLost503.core.inner.data.record("lockServes", "ws") as { resetGenesis?: unknown } | undefined)?.resetGenesis,
+      { genesis: h0LostHash, head: h0LostHash },
+      "resetGenesis credential preserved after retry DELETE 503",
+    );
+    await reopenedLost503.core.inner.runner.run(reopenedLost503.core.inner.data.writtenDurableForWorkspace("ws"));
+  } finally {
+    reopenedLost503.core.inner.runner.shutdown();
+  }
+  // Phase 2: offline restart after retry DELETE 503 confirms H0 + resetGenesis intact, then DELETE 200 -> converges to G1!
+  cloudOfflineLost = true;
+  const reopenedLost = await makeReopenedLost();
+  let newGenLost = "";
+  try {
+    await r3fLost.host.time.pass(200);
+    assert.equal(held(reopenedLost.core.inner, "ws")?.head?.hash, h0LostHash, "confirmed H0 survived offline restart after retry DELETE 503");
+    assert.equal(held(reopenedLost.core.inner, "ws")?.cloudOnly ?? false, false);
+    assert.deepEqual(
+      (reopenedLost.core.inner.data.record("lockServes", "ws") as { resetGenesis?: unknown } | undefined)?.resetGenesis,
+      { genesis: h0LostHash, head: h0LostHash },
+      "resetGenesis survived offline restart after retry DELETE 503",
+    );
+    assert.equal(safeNow(reopenedLost.core.inner, "ws"), true);
+    cloudOfflineLost = false;
+    failRetryDelete503 = false;
+    await r3fLost.host.time.pass(2_000);
+    const openedLost = (await reopenedLost.ask("lock.open", { workspace: "ws" })) as { head: Head };
     newGenLost = openedLost.head.genesis;
     assert.notEqual(newGenLost, h0LostHash);
     assert.equal(entryHash(r3fLost.cloud.chains.get("ws")![0]!), newGenLost, "Cloud points to G1");
     assert.equal(entryHash(s1LostChain[0]!), newGenLost, "station S1 points to G1");
-    assert.equal(held(reopenedLost.inner, "ws")?.head?.genesis, newGenLost, "Astra R19 P1: opener held points to G1 after lost-response DELETE");
-    assert.equal(held(reopenedLost.inner, "ws")?.cloudOnly ?? false, false);
+    assert.equal(held(reopenedLost.core.inner, "ws")?.head?.genesis, newGenLost, "Astra R19/R20 P1: opener held points to G1 after lost-response DELETE");
+    assert.equal(held(reopenedLost.core.inner, "ws")?.cloudOnly ?? false, false);
     assert.deepEqual(
-      (reopenedLost.inner.data.record("lockServes", "ws") as { pinned?: unknown } | undefined)?.pinned,
+      (reopenedLost.core.inner.data.record("lockServes", "ws") as { pinned?: unknown } | undefined)?.pinned,
       { genesis: newGenLost, ids: [S1] },
-      "Astra R19 P1: opener pinnedHeld points to G1 after lost-response DELETE",
+      "Astra R19/R20 P1: opener pinnedHeld points to G1 after lost-response DELETE",
     );
-    await reopenedLost.inner.runner.run(reopenedLost.inner.data.writtenDurableForWorkspace("ws"));
+    await reopenedLost.core.inner.runner.run(reopenedLost.core.inner.data.writtenDurableForWorkspace("ws"));
   } finally {
-    reopenedLost.inner.runner.shutdown();
+    reopenedLost.core.inner.runner.shutdown();
   }
   // Third Core offline against same SQLite DB -> verify G1 + pinnedHeld + safeNow persist!
   cloudOfflineLost = true;

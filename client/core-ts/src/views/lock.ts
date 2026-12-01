@@ -5273,29 +5273,40 @@ export class Lock {
           return true;
         });
 
-      // If this device still holds a confirmed unmoved old root paired with a matching verified `resetGenesis`
-      // credential (e.g. a prior conditional DELETE lost its response or hit 503), verify every named station is still
-      // empty and complete the Cloud-confirmed `endConfirmedLock` transition BEFORE posting the new genesis so recovery
-      // works identically whether Cloud already deleted the old root (no 409) or still holds it.
-      if (adding[0]!.seq === 0) {
-        const wasPre = held(inner, self.ws);
-        if (wasPre?.head != null && movedRoot(wasPre.entries) === null) {
-          const resetRec = canRetryResetDelete(inner, self.ws, wasPre.head);
-          const remPre = yield* remaining();
-          if (
-            resetRec !== null
-            && remPre > 1_000
-            && (yield* self.#allCloudNamedReset(wasPre.entries, remPre, resetRec.allowOther ? wasPre.head.genesis : undefined))
-          ) {
-            const delPath = `/lock?genesis=${encodeURIComponent(wasPre.head.genesis)}&head=${encodeURIComponent(resetRec.head)}`;
-            const del = yield* Effect.result(
-              Effect.timeoutOption(self.#cloud("DELETE", delPath), Math.min(ASKED_MS, yield* remaining())),
-            );
-            if (del._tag === "Success" && del.success._tag === "Some") {
-              clearResetGenesis(inner, self.ws);
-              endConfirmedLock(inner, self.ws, wasPre.head.genesis, resetRec.head);
-            }
-          }
+      // Shared precondition for any seq-0 genesis POST: if this device still holds a different active confirmed old
+      // root, we MUST complete an authorized Cloud-confirmed `endConfirmedLock` transition FIRST (or observe a
+      // concurrent clear) before issuing ANY new-genesis POST; any probe/DELETE failure fails closed with 0 POSTs.
+      const newGenesisHash = adding[0]!.seq === 0 ? entryHash(adding[0]!) : null;
+      const hasBlockingLocalRoot = () => {
+        if (newGenesisHash === null) return null;
+        const cur = held(inner, self.ws);
+        return cur?.head != null && cur.cloudOnly !== true && !fold(cur.entries).disabled && cur.head.genesis !== newGenesisHash ? cur : null;
+      };
+      const blockingBefore = hasBlockingLocalRoot();
+      if (blockingBefore !== null && blockingBefore.head !== null) {
+        if (movedRoot(blockingBefore.entries) !== null) {
+          return yield* Effect.fail(new CoreError("lock_exists", "workspace lock is still active", 409));
+        }
+        const resetRec = canRetryResetDelete(inner, self.ws, blockingBefore.head);
+        const remPre = yield* remaining();
+        if (
+          resetRec === null
+          || remPre <= 1_000
+          || !(yield* self.#allCloudNamedReset(blockingBefore.entries, remPre, resetRec.allowOther ? blockingBefore.head.genesis : undefined))
+        ) {
+          return yield* Effect.fail(new CoreError("lock_exists", "workspace lock is still active", 409));
+        }
+        const delPath = `/lock?genesis=${encodeURIComponent(blockingBefore.head.genesis)}&head=${encodeURIComponent(resetRec.head)}`;
+        const del = yield* Effect.timeoutOption(
+          Effect.result(self.#cloud("DELETE", delPath)),
+          Math.min(ASKED_MS, yield* remaining()),
+        );
+        if (del._tag === "None") return yield* Effect.fail(cloudSilent());
+        if (del.value._tag === "Failure") return yield* Effect.fail(del.value.failure);
+        clearResetGenesis(inner, self.ws);
+        endConfirmedLock(inner, self.ws, blockingBefore.head.genesis, resetRec.head);
+        if (hasBlockingLocalRoot() !== null) {
+          return yield* Effect.fail(new CoreError("lock_exists", "workspace lock is still active", 409));
         }
       }
 
@@ -5358,6 +5369,7 @@ export class Lock {
           if (del._tag === "Success" && del.success._tag === "Some") {
             clearResetGenesis(inner, self.ws);
             endConfirmedLock(inner, self.ws, cloudHead.genesis, resetRec.head);
+            if (hasBlockingLocalRoot() !== null) return yield* Effect.fail(err);
             const retry = yield* Effect.result(post(adding, ASKED_MS));
             if (retry._tag === "Success") return "ok" as const;
             const rErr = retry.failure;
