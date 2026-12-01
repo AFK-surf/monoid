@@ -73,6 +73,7 @@ fn make_profile(
     max_concurrent_sessions: max_sessions,
     direct_quota: false,
     priority: None,
+    managed: false,
   }
 }
 
@@ -811,12 +812,13 @@ test "review P1: workspace isolation (borrowed empty share_workspaces, homeWorks
   expect(!allowed_in(borrowed_empty, None, Some("ws-home")), "borrowed empty share_workspaces denied in home")
   expect(!profile_serves_workspace(borrowed_empty, Some("ws-a"), None), "profile_serves_workspace denies borrowed empty")
 
-  // Home workspace ignores withheld; joined workspace honors withheld
+  // Both home and joined workspaces honor withheld
   let base_w = Profile::default("local-withheld", Some(RuntimeKind::Claude), "/h/w")
   let local_w = Profile::{ ..base_w, access_kind: AccessKind::Subscription, withheld: ["ws-home", "ws-joined"] }
-  expect(allowed_in(local_w, Some("ws-home"), Some("ws-home")), "home workspace bypasses withheld")
-  expect(allowed_in(local_w, None, Some("ws-home")), "null ws means home workspace")
+  expect(!allowed_in(local_w, Some("ws-home"), Some("ws-home")), "home workspace blocked by withheld")
+  expect(!allowed_in(local_w, None, Some("ws-home")), "null ws means home workspace blocked by withheld")
   expect(!allowed_in(local_w, Some("ws-joined"), Some("ws-home")), "joined workspace blocked by withheld")
+  expect(allowed_in(local_w, Some("ws-other"), Some("ws-home")), "unlisted workspace allowed")
 
   // colab_accounts_for sorted by id
   let c_b = make_profile("colab-b", None, "/h/cb", true, false, None, AccessKind::Service, "", None, Some(COLAB_SERVICE_ID), [], None)
@@ -1478,12 +1480,14 @@ test "wave17b3: Agy Stop hook, background eviction guard, and stateDir removal r
     Err(e) => panic(e)
   }
   expect(env_get(spec_text.env, "STILLFAIL_AGY_STATE_DIR").is_none(), "text_only agy omits STILLFAIL_AGY_STATE_DIR")
+  expect(spec_text.mcp_config_json == Some("[]"), "text_only agy sends empty mcpServers")
   let opts_probe = OpenOptions::{ ..opts_norm, probe: true }
   let spec_probe = match build_agy_launch(opts_probe) {
     Ok(s) => s
     Err(e) => panic(e)
   }
   expect(env_get(spec_probe.env, "STILLFAIL_AGY_STATE_DIR").is_none(), "probe agy omits STILLFAIL_AGY_STATE_DIR")
+  expect(spec_probe.mcp_config_json == Some("[]"), "probe agy sends empty mcpServers")
 
   // 2. agy_stillfail_hooks_json matches Node JSON.stringify(next.stillfail) byte-for-byte (flat PostInvocation & Stop),
   //    and merge_agy_hooks_json preserves unrelated top-level keys in hooks.json.

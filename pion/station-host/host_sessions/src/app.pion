@@ -1,0 +1,55 @@
+import "base_codec"
+import "effect"
+import "host_shim"
+import "host_native"
+import "host_runtime"
+import "host_http"
+import "reader_sessions"
+import "sessions_core"
+import "sql_db"
+
+extern "C" fn sth_push_sys(id : Int64, bytes : Ptr, length : Int64) -> Unit
+
+// Only this actor consumes the native shell completion queue. Wake it when
+// another actor posts a typed request or when the owner closes its input.
+pub fn wake() -> Unit { sth_push_sys(1L,ptr_null(),0L) }
+
+struct SessionEngine {
+  app : reader_sessions::SessionsApp
+}
+
+fn attach(data : String, admin : host_runtime::Mailbox[host_http::Publication]) -> Result[SessionEngine,String] {
+  if !host_native::acquire_shell(data + "/shell") { return Err("cannot start the sessions shell") }
+  let live = sessions_core::HostTransport::live()
+  let host = sessions_core::SessionHost::new(effect::Runtime::live(live.now_ms),sessions_core::HostTransport::{
+    ..live,
+    attach_db:fn(path : String, _ : Int) -> Result[sql_db::Db,sql_db::SqlError] { sql_db::Db::attach(path,250) },
+    exit_process:fn(_ : Int) -> Unit { wake() },
+    on_direct_frame:Some(fn(head : base_codec::Json, _ : Option[Bytes]) -> Unit { match base_codec::json_get(head,"changes") {
+      Some(Arr(rows)) if rows.length() > 0 => { let _ = admin.send(host_http::Publication::{name:"changes",data:base_codec::json_stringify(base_codec::json_arr(rows))}) }
+      _ => ()
+    } })
+  })
+  let app = reader_sessions::SessionsApp::new(host,"/")
+  app.heard_json(base_codec::json_obj([("db",base_codec::json_str(data + "/stillfail.db"))]))
+  let engine = SessionEngine::{app:app}
+  if app.gen().resources.db.is_none() {
+    engine.close()
+    return Err("sessions could not attach the station database")
+  }
+  Ok(engine)
+}
+
+fn SessionEngine::close(self : SessionEngine) -> Unit {
+  self.app.close()
+  self.app.host.proc_closed = true
+  self.app.host.proc_scope.close_now()
+  self.app.host.tick()
+  host_native::release_shell()
+}
+
+fn SessionEngine::wait(self : SessionEngine, warm_delay : Int64) -> Option[host_shim::HostEvent] {
+  let rt = self.app.host.rt
+  let delay = match rt.next_timer() { Some(at) => { let left = at - rt.now(); if left < 0L { 0L } else { left } }; None => -1L }
+  host_shim::wait(if warm_delay>=0L && (delay<0L || warm_delay<delay) { warm_delay } else { delay })
+}

@@ -113,7 +113,8 @@ pub fn PeerDialer::dial_cancellable(
     let _ = self.in_flight.fetch_add(-1)
     return Err((500, "cannot open dial wake fd"))
   }
-  let reactor : host_runtime::Reactor[Int] = match host_runtime::Reactor::open(w, token) {
+  let opened : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, token)
+  let reactor = match opened {
     Ok(r) => r
     Err(e) => {
       let _ = self.in_flight.fetch_add(-1)
@@ -467,7 +468,8 @@ fn read_http_head_nb(
   if !tcp_set_nonblock(w, client_fd, true) {
     return Err((500, "cannot set client nonblocking"))
   }
-  let reactor : host_runtime::Reactor[Int] = match host_runtime::Reactor::open(w, token) {
+  let opened : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, token)
+  let reactor = match opened {
     Ok(r) => r
     Err(e) => return Err((500, e))
   }
@@ -705,7 +707,8 @@ pub fn serve_peer_forward(
       return Err(msg)
     }
   }
-  let reactor : host_runtime::Reactor[ForwardSource] = match host_runtime::Reactor::open(w, token) {
+  let opened : Result[host_runtime::Reactor[ForwardSource], String] = host_runtime::Reactor::open(w, token)
+  let reactor = match opened {
     Ok(r) => r
     Err(e) => {
       let _ = mesh.unregister_forward(forward_id)

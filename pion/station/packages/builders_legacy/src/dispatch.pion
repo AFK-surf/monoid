@@ -41,6 +41,7 @@ pub fn session_backfill_kinds() -> Array[String] {
     "conversation-backfill",
     "job-ends",
     "job-ended-time",
+    "usage-files-session",
   ]
 }
 
@@ -99,6 +100,35 @@ pub fn dispatch_legacy_said(
   }
 }
 
+fn wrap_step(r : Result[Bool, builders_core::StepError]) -> Result[Option[Bool], builders_core::StepError] {
+  match r {
+    Ok(done) => Ok(Some(done))
+    Err(e) => Err(e)
+  }
+}
+
+fn has_usage_files_session(db : sql_db::Db) -> Result[Bool, builders_core::StepError] {
+  let a = match db.has_schema("table", "usage_files_session_meta") {
+    Ok(b) => b
+    Err(e) => return Err(builders_core::StepError::Sql(e))
+  }
+  let b = match db.has_schema("table", "usage_files_by_session") {
+    Ok(v) => v
+    Err(e) => return Err(builders_core::StepError::Sql(e))
+  }
+  let c = match db.has_schema("table", "usage_files_session_by_path") {
+    Ok(v) => v
+    Err(e) => return Err(builders_core::StepError::Sql(e))
+  }
+  if !a || !b || !c {
+    return Ok(false)
+  }
+  match checked_state(db, "usage_files_session_meta", "the usage files' session lookup has an unsupported version") {
+    Ok(_) => Ok(true)
+    Err(e) => Err(e)
+  }
+}
+
 pub fn dispatch_session_backfill(
   db : sql_db::Db,
   letters_cell : LettersCell,
@@ -110,45 +140,34 @@ pub fn dispatch_session_backfill(
     None => return Ok(None)
   }
   if kind == "activity" {
-    match activity_step(db) {
-      Ok(done) => Ok(Some(done))
-      Err(e) => Err(e)
-    }
+    wrap_step(activity_step(db))
   } else if kind == "recovery" {
-    match recovery_step(db) {
-      Ok(done) => Ok(Some(done))
-      Err(e) => Err(e)
-    }
+    wrap_step(recovery_step(db))
   } else if kind == "awake" {
-    match awake_step(db) {
-      Ok(done) => Ok(Some(done))
-      Err(e) => Err(e)
-    }
+    wrap_step(awake_step(db))
   } else if kind == "legacy-said" {
-    match said_maintenance(db) {
-      Ok(done) => Ok(Some(done))
-      Err(e) => Err(e)
-    }
+    wrap_step(said_maintenance(db))
   } else if kind == "legacy-edits" {
-    match edits_maintenance(db) {
-      Ok(done) => Ok(Some(done))
-      Err(e) => Err(e)
-    }
+    wrap_step(edits_maintenance(db))
   } else if kind == "legacy-policy" {
-    match policy_step(db) {
-      Ok(done) => Ok(Some(done))
-      Err(e) => Err(e)
-    }
+    wrap_step(policy_step(db))
   } else if kind == "job-ends" {
-    match job_ends_step(db) {
-      Ok(done) => Ok(Some(done))
-      Err(e) => Err(e)
-    }
+    wrap_step(job_ends_step(db))
   } else if kind == "job-ended-time" {
-    match job_ended_time_step(db) {
-      Ok(done) => Ok(Some(done))
-      Err(e) => Err(e)
-    }
+    wrap_step(job_ended_time_step(db))
+  } else if kind == "usage-files-session" {
+    wrap_step(
+      copy_ids(
+        db,
+        "usage_files_session_meta",
+        "usage_files",
+        "INSERT INTO usage_files_session_by_path(path,session) SELECT u.path,u.session FROM usage_files u WHERE u.rowid=CAST(?1 AS INTEGER) AND u.path IS NOT NULL AND u.session IS NOT NULL ON CONFLICT(path) DO UPDATE SET session=excluded.session",
+        "unsupported preparation of the usage files' sessions",
+        LEGACY_BATCH,
+        has_usage_files_session,
+        "rowid",
+      ),
+    )
   } else if kind == "directory" {
     match directory_install(db) {
       Ok(_) => ()

@@ -487,6 +487,10 @@ let real_size_bindings_known : Map[String, Int] = {
   "phone settings-profile-signin station/archiving": 40,
   "phone settings-usage usage/usage": 117,
   "phone settings-prices usage/usage": 2,
+  // Budget-raise: a station that goes down keeps its usage as last read (usage.ts heldOffline): the page
+  // changes its notes alone.
+  "phone settings-usage usage/down": 104,
+  "phone settings-prices usage/down": 2,
   "phone archived archive/down": 60,
   "phone archived archive/archived": 31,
   "phone settings-archive archive/down": 60,
@@ -1408,6 +1412,10 @@ let real_size_bindings_known : Map[String, Int] = {
   "wide settings-memory-doc profiles/down": 6,
   "wide settings-usage profiles/down": 6,
   "wide settings-usage usage/usage": 134,
+  // Budget-raise: a station that goes down keeps its usage as last read (usage.ts heldOffline): the page
+  // changes its notes alone.
+  "wide settings-usage usage/down": 115,
+  "wide settings-prices usage/down": 2,
   // Added 2026-11-28: moving live output rates below workload brings usageWorkload into view on wide settings-usage.
   "wide settings-usage usageWorkload/workload": 39,
   "wide settings-usage usageWorkload/down": 47,

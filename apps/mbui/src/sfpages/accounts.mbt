@@ -574,9 +574,13 @@ fn profile_state_node(st : @view.View, core : Core, address : String, id : Strin
   let acting = fn() { is_doing(core, ["profile.check", "profile.quota"], on) }
   let checking = fn() { is_doing(core, ["profile.check"], on) }
   let refreshing_quota = fn() { is_doing(core, ["profile.quota"], on) }
-  st.show(at_once=true, fn() { text(p(), "checkTone") != "green" }, fn(x) {
+  let disabled_here = fn() { !(has(p(), "enabled") && !flag(p(), "enabled")) && field(p(), "serves") is Some(False) }
+  st.show(at_once=true, fn() { text(p(), "checkTone") != "green" || disabled_here() }, fn(x) {
     // (its tone as the check has it now: the pill made again in it)
-    x.pick(at_once=true, fn() { pill_tone(text(p(), "checkTone")) }, fn(y, tone) { @sf.pill_node(y, fn() { text(p(), "checkText") }, tone~) |> ignore })
+    x.pick(at_once=true, fn() { if disabled_here() { (@sf.PillTone::Neutral, true) } else { (pill_tone(text(p(), "checkTone")), false) } }, fn(y, state) {
+      let (tone, here_off) = state
+      @sf.pill_node(y, fn() { if here_off { @sf.t("core-views.present.profile.disabledHere") } else { text(p(), "checkText") } }, tone~) |> ignore
+    })
   })
   st.box(fn(b) {
     @sf.style_node(b, fn() { pf_state })
@@ -2082,18 +2086,6 @@ fn profile_settings_node(
   let machine = fn() { flag(p(), "machine") }
   let keyed = fn() { ["opencode-go", "anthropic-api", "api-provider"].contains(kind()) && !flag(access(), "login") }
   let busy = fn() { is_doing(core, ["profile.put"], on) }
-  let joined = fn() {
-    if profile_copy(p()) {
-      []
-    } else {
-      let m = (core.topic)("memberships", { "station": str(address) }).get().value
-      if flag(m, "manages") {
-        items(m, "workspaces").filter(fn(w) { !flag(Some(w), "home") })
-      } else {
-        []
-      }
-    }
-  }
   let put = fn(what : String, key : String, value : Bool, done : String) {
     @settings.act(core, what, "profile.put", obj([("station", str(address)), ("id", str(id)), ("input", obj([(key, Json::boolean(value))]))]), done~)
   }
@@ -2340,50 +2332,111 @@ fn profile_settings_node(
           })
         },
       )
-      // The workspaces this station joined besides its own: what they are said once over them, each row only its name.
-      x.show(at_once=true, fn() { joined().length() > 0 }, fn(ws_sec) {
-        @sf.section_node(ws_sec, fn() { @sf.t("web-pages.profiles.workspaces.title") }, note=fn() { @sf.t("web-pages.profiles.workspaces.lead") }, fn(sec) {
-          @sf.group_node(sec, fn(g) {
-            g.each(joined, fn(w) { text(Some(w), "workspace") }, fn(r, w) {
-              let wv = fn() { Some(w.get()) }
-              let ws = @signals.untracked(fn() { text(wv(), "workspace") })
-              let name = fn() { text(wv(), "name") }
-              let emoji = fn() { text(wv(), "emoji") }
-              let icon = fn() { text(wv(), "icon") }
-              let on_ws = fn() { strings(p(), "workspaces").contains(ws) }
-              r.pick(at_once=true, fn() { @sf.has_station_mark(emoji(), icon()) }, fn(y, marked) {
-                @sf.switch_row_node(
-                  y,
-                  name,
-                  on_ws,
-                  fn(next) {
-                    let now = strings(@signals.untracked(p), "workspaces")
-                    let list = if next { now.copy() } else { now.filter(fn(x) { x != ws }) }
-                    if next {
-                      list.push(ws)
-                    }
-                    let named = @signals.untracked(name)
-                    @settings.act(
-                      core,
-                      @sf.t("web-pages.profiles.workspaces.title"),
-                      "profile.put",
-                      obj([("station", str(address)), ("id", str(id)), ("input", obj([("workspaces", Json::array(list.map(str)))]))]),
-                      done=@sf.t(if next { "web-pages.profiles.workspaces.turnedOn" } else { "web-pages.profiles.workspaces.turnedOff" }, args=[("name", named)]),
-                    )
-                  },
-                  busy~,
-                  lead?=if marked {
-                    Some(fn(l) { @sf.station_mark_node(l, emoji, icon, profile_ws_mark, fn() { @sf.theme().p.text }, stint) })
-                  } else {
-                    None
-                  },
+    }
+  })
+  profile_workspaces_section_node(b, core, address, id, o, p, stint)
+}
+
+///|
+/// Per-workspace switches for a profile on a multi-workspace station. On stations advertising `profileWithheld`, lists
+/// all full workspaces for an owned profile (including home) and writes `input.withheld`;
+/// on older stations, lists joined workspaces on owned profiles and writes legacy `input.workspaces`.
+fn profile_workspaces_section_node(
+  x : @view.View,
+  core : Core,
+  address : String,
+  id : String,
+  o : () -> Json?,
+  p : () -> Json?,
+  stint : () -> Int,
+) -> Unit {
+  let on = [("station", address), ("id", id)]
+  let busy = fn() { is_doing(core, ["profile.put"], on) }
+  let supports_withheld = fn() { flag(o(), "profileWithheld") }
+  let rows = fn() -> Array[Json] {
+    if profile_copy(p()) { return [] }
+    let m = (core.topic)("memberships", { "station": str(address) }).get().value
+    if !flag(m, "manages") {
+      return []
+    }
+    if supports_withheld() {
+      let full = items(m, "workspaces").filter(fn(w) { text(Some(w), "mode") != "tasks" })
+      let withheld = strings(p(), "withheld")
+      if full.length() > 1 || full.iter().any(fn(w) {
+        !flag(Some(w), "home") || withheld.contains(text(Some(w), "workspace"))
+      }) {
+        full
+      } else {
+        []
+      }
+    } else {
+      items(m, "workspaces").filter(fn(w) { !flag(Some(w), "home") })
+    }
+  }
+  x.show(at_once=true, fn() { rows().length() > 0 }, fn(ws_sec) {
+    let title = fn() {
+      @sf.t(if supports_withheld() { "web-pages.profiles.workspaces.allTitle" } else { "web-pages.profiles.workspaces.title" })
+    }
+    let lead = fn() {
+      @sf.t(if supports_withheld() { "web-pages.profiles.workspaces.allLead" } else { "web-pages.profiles.workspaces.lead" })
+    }
+    @sf.section_node(ws_sec, title, note=lead, fn(sec) {
+      @sf.group_node(sec, fn(g) {
+        g.each(rows, fn(w) { text(Some(w), "workspace") }, fn(r, w) {
+          let wv = fn() { Some(w.get()) }
+          let ws = @signals.untracked(fn() { text(wv(), "workspace") })
+          let name = fn() { text(wv(), "name") }
+          let emoji = fn() { text(wv(), "emoji") }
+          let icon = fn() { text(wv(), "icon") }
+          let on_ws = fn() {
+            if supports_withheld() {
+              !strings(p(), "withheld").contains(ws)
+            } else {
+              strings(p(), "workspaces").contains(ws)
+            }
+          }
+          r.pick(at_once=true, fn() { @sf.has_station_mark(emoji(), icon()) }, fn(y, marked) {
+            @sf.switch_row_node(
+              y,
+              name,
+              on_ws,
+              fn(next) {
+                let named = @signals.untracked(name)
+                let use_withheld = @signals.untracked(supports_withheld)
+                let input = if use_withheld {
+                  let now = strings(@signals.untracked(p), "withheld")
+                  let list = now.filter(fn(k) { k != ws })
+                  if !next {
+                    list.push(ws)
+                  }
+                  obj([("withheld", Json::array(list.map(str)))])
+                } else {
+                  let now = strings(@signals.untracked(p), "workspaces")
+                  let list = if next { now.copy() } else { now.filter(fn(k) { k != ws }) }
+                  if next && !list.contains(ws) {
+                    list.push(ws)
+                  }
+                  obj([("workspaces", Json::array(list.map(str)))])
+                }
+                @settings.act(
+                  core,
+                  @signals.untracked(title),
+                  "profile.put",
+                  obj([("station", str(address)), ("id", str(id)), ("input", input)]),
+                  done=@sf.t(if next { "web-pages.profiles.workspaces.turnedOn" } else { "web-pages.profiles.workspaces.turnedOff" }, args=[("name", named)]),
                 )
-              })
-            })
+              },
+              busy~,
+              lead?=if marked {
+                Some(fn(l) { @sf.station_mark_node(l, emoji, icon, profile_ws_mark, fn() { @sf.theme().p.text }, stint) })
+              } else {
+                None
+              },
+            )
           })
         })
       })
-    }
+    })
   })
 }
 

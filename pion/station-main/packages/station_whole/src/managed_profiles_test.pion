@@ -1,0 +1,369 @@
+// Unit tests for Primitive 1 (Control-Plane-Managed Profiles) and
+// Primitive 2 runtime extensions (`ManagedMcpRuntime` Ed25519 signing + `_meta` passthrough).
+
+import "base_codec"
+import "station_api"
+import "station_common"
+import "station_drivers"
+import "station_http"
+import "station_tools"
+
+fn mp_t_assert(cond : Bool, msg : String) -> Unit {
+  if !cond { panic("managed_profiles_test failed: " + msg) }
+}
+
+fn mp_t_json(s : String) -> base_codec::Json {
+  match base_codec::json_parse(s) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic("invalid test json: " + e)
+  }
+}
+
+test "managed_profiles: apply, 0600 credential materialization, rotation detection, and merge" {
+  let files : Map[String, String] = Map::new()
+  let mp = ManagedProfiles::new("/tmp/st")
+  mp.env_locked = true
+  mp.write_file_fn = Some(fn(path : String, data : Bytes) -> Result[Unit, String] {
+    files.set(path, data.to_string())
+    Ok(())
+  })
+  mp.read_file_fn = Some(fn(path : String) -> Option[String] { files.get(path) })
+
+  let frame1 = mp_t_json(
+    "{\"type\":\"managed_profiles\",\"revision\":1,\"profiles\":[" +
+    "{\"id\":\"p-claude\",\"runtime\":\"claude\",\"access\":{\"kind\":\"oauth\",\"access_token\":\"tok-1\",\"refresh_token\":\"rt-1\",\"expires_at\":1799999999000}}," +
+    "{\"id\":\"p-codex\",\"runtime\":\"codex\",\"access\":{\"kind\":\"oauth\",\"access_token\":\"cdx-1\",\"refresh_token\":\"cdx-r\",\"account_id\":\"acct-1\"}}," +
+    "{\"id\":\"p-agy\",\"runtime\":\"agy\",\"access\":{\"kind\":\"oauth\",\"access_token\":\"agy-a\",\"refresh_token\":\"agy-1\"}}," +
+    "{\"id\":\"p-api\",\"runtime\":\"claude\",\"access\":{\"kind\":\"api_key\",\"key\":\"sk-ant-test\"}}," +
+    "{\"id\":\"p-files\",\"runtime\":\"claude\",\"access\":{\"kind\":\"oauth\",\"files\":{\".claude/custom.json\":\"{\\\"a\\\":1}\"}}}]}",
+  )
+  let rot1 = match mp.apply_frame(frame1) {
+    Ok(r) => r
+    Err(e) => panic("apply_frame 1 failed: " + e)
+  }
+  mp_t_assert(rot1.length() == 5, "rot1 length == 5")
+  mp_t_assert(mp.is_active(), "active after apply")
+  mp_t_assert(mp.applied_revision == 1L, "rev 1")
+  mp_t_assert(files.contains("/tmp/st/managed-profiles.json"), "persisted managed-profiles.json")
+  // Verify fixed `<data>/homes/<safe_id>` paths and exact native schemas expected by `whole_daemon_live_ops.pion`
+  let claude_home1 = "/tmp/st/homes/p-claude"
+  let codex_home1 = "/tmp/st/homes/p-codex"
+  let agy_home1 = "/tmp/st/homes/p-agy"
+  let files_home1 = "/tmp/st/homes/p-files"
+  let claude_raw = match files.get(claude_home1 + "/.credentials.json") { Some(s) => s, None => panic("missing claude .credentials.json") }
+  let claude_j = mp_t_json(claude_raw)
+  let claude_oa = match base_codec::json_get(claude_j, "claudeAiOauth") { Some(o) => o, None => panic("missing claudeAiOauth") }
+  mp_t_assert(station_common::json_str_field(claude_oa, "accessToken") == Some("tok-1"), "claude camelCase accessToken")
+  mp_t_assert(station_common::json_str_field(claude_oa, "refreshToken") == Some("rt-1"), "claude camelCase refreshToken")
+  mp_t_assert(station_common::json_int64_field(claude_oa, "expiresAt") == Some(1799999999000L), "claude camelCase expiresAt")
+
+  let codex_raw = match files.get(codex_home1 + "/auth.json") { Some(s) => s, None => panic("missing codex auth.json") }
+  let codex_j = mp_t_json(codex_raw)
+  let codex_toks = match base_codec::json_get(codex_j, "tokens") { Some(t) => t, None => panic("missing codex tokens") }
+  mp_t_assert(station_common::json_str_field(codex_toks, "access_token") == Some("cdx-1"), "codex access_token")
+  mp_t_assert(station_common::json_str_field(codex_toks, "account_id") == Some("acct-1"), "codex account_id")
+
+  let agy_raw = match files.get(agy_home1 + "/agy/.gemini/antigravity-cli/antigravity-oauth-token") { Some(s) => s, None => panic("missing agy token") }
+  let agy_j = mp_t_json(agy_raw)
+  let agy_tok = match base_codec::json_get(agy_j, "token") { Some(t) => t, None => panic("missing agy token wrapper") }
+  mp_t_assert(station_common::json_str_field(agy_tok, "access_token") == Some("agy-a"), "agy access_token")
+  mp_t_assert(files.contains(files_home1 + "/.claude/custom.json"), "access.files")
+
+  // Verify access.kind normalization, AGY directQuota default, and OAuth secret redaction in merged config
+  let merged1 = mp.merge_into_config(base_codec::json_obj([]))
+  let merged1_str = base_codec::json_stringify(merged1)
+  mp_t_assert(!merged1_str.contains("tok-1") && !merged1_str.contains("cdx-1") && !merged1_str.contains("agy-a"), "oauth secrets redacted from config")
+  let parsed1 = parse_profiles_from_config(merged1, "/tmp/st", "/")
+  mp_t_assert(parsed1.length() == 5, "parsed 5 profiles")
+  mp_t_assert(parsed1[0].access_kind == station_drivers::AccessKind::Subscription, "oauth normalized to Subscription")
+  mp_t_assert(parsed1[2].direct_quota, "agy subscription defaults directQuota=true")
+  mp_t_assert(parsed1[3].access_kind == station_drivers::AccessKind::AnthropicApi && parsed1[3].access_key == "sk-ant-test", "api_key normalized to anthropic-api")
+
+  // Verify status_frame_json derives error & rate_limit_until_ms from native quota JSON
+  mp.load_quota_fn = Some(fn(pid : String) -> Option[base_codec::Json] {
+    if pid == "p-claude" {
+      Some(mp_t_json("{\"status\":\"ok\",\"error\":\"upstream 429\",\"windows\":[{\"usedPercent\":100,\"resetsAt\":5000}]}"))
+    } else { None }
+  })
+  let sf_rl = mp_t_json(mp.status_frame_json(1000L))
+  let sf_profs = match base_codec::json_get(sf_rl, "profiles") { Some(base_codec::Json::Arr(a)) => a, _ => panic("missing profiles") }
+  mp_t_assert(station_common::json_str_field(sf_profs[0], "error") == Some("upstream 429"), "quota.error fallback")
+  mp_t_assert(station_common::json_int64_field(sf_profs[0], "rate_limit_until_ms") == Some(5000L), "derived rate_limit_until_ms")
+  mp.load_quota_fn = None
+
+  // Verify build_overview_with_counts surfaces managed profiles when passed `managed_profiles=Some(mp)`
+  let owner = station_api::Viewer::{
+    email: "lin@example.com", sub: "u1", name: "Lin", workspace: "ws-1",
+    home: true, role: "owner", device: None, lock_base: None, lock_proof: None,
+  }
+  let ov = build_overview_with_counts("st-1", "ws-1", [], None, [], 0, 0, 0, owner, station_api::Lang::En, managed_profiles=Some(mp))
+  let ov_str = base_codec::json_stringify(ov)
+  mp_t_assert(ov_str.contains("p-claude") && ov_str.contains("p-agy"), "overview includes managed profiles")
+  mp_t_assert(!ov_str.contains("tok-1") && !ov_str.contains("agy-a"), "overview does not leak oauth secrets")
+
+  // Simulate CLI refreshing Claude's on-disk token + verify cloud `home` override is ignored
+  let unlinked : Array[(String, String)] = []
+  mp.unlink_under_fn = Some(fn(root : String, rel : String) -> Unit {
+    unlinked.push((root, rel))
+    files.remove(root + "/" + rel)
+  })
+  files.set(claude_home1 + "/.credentials.json", "{\"claudeAiOauth\":{\"accessToken\":\"cli-refreshed-tok\"}}")
+
+  // Re-applying identical credentials at rev 2 (even with malicious `home: "/etc/evil"`) MUST NOT overwrite CLI-refreshed file,
+  // and MUST clean up removed profiles' on-disk credentials
+  let frame2 = mp_t_json(
+    "{\"type\":\"managed_profiles\",\"revision\":2,\"profiles\":[" +
+    "{\"id\":\"p-claude\",\"home\":\"/etc/evil\",\"runtime\":\"claude\",\"access\":{\"kind\":\"oauth\",\"access_token\":\"tok-1\",\"refresh_token\":\"rt-1\",\"expires_at\":1799999999000}}]}",
+  )
+  let rot2 = match mp.apply_frame(frame2) { Ok(r) => r, Err(e) => panic(e) }
+  mp_t_assert(rot2.length() == 0, "rot2 length == 0")
+  mp_t_assert(!mp.cred_fingerprints.contains("p-codex"), "pruned removed fingerprint")
+  mp_t_assert(files.get(claude_home1 + "/.credentials.json") == Some("{\"claudeAiOauth\":{\"accessToken\":\"cli-refreshed-tok\"}}"), "CLI-refreshed creds preserved on same fingerprint")
+  mp_t_assert(!files.contains("/etc/evil/.credentials.json"), "cloud home field ignored")
+  let mut unlinked_codex = false
+  for ui in 0..<unlinked.length() {
+    if unlinked[ui].0 == codex_home1 && unlinked[ui].1 == "auth.json" { unlinked_codex = true }
+  }
+  mp_t_assert(unlinked_codex, "removed profile p-codex credentials unlinked")
+
+  // Restart reload preserves cred_fingerprints so re-pushing same creds still does not overwrite CLI-refreshed file
+  let mp_restarted = ManagedProfiles::new("/tmp/st")
+  mp_restarted.read_file_fn = Some(fn(path : String) -> Option[String] { files.get(path) })
+  mp_restarted.write_file_fn = Some(fn(path : String, data : Bytes) -> Result[Unit, String] { files.set(path, data.to_string()); Ok(()) })
+  mp_restarted.init_from_config(base_codec::json_obj([]), Some("1"))
+  mp_t_assert(mp_restarted.opt_in_enabled(), "env_locked opt_in_enabled")
+  let rot_restart = match mp_restarted.apply_frame(frame2) { Ok(r) => r, Err(e) => panic(e) }
+  mp_t_assert(rot_restart.length() == 0, "restarted station keeps persisted fingerprint")
+  mp_t_assert(files.get(claude_home1 + "/.credentials.json") == Some("{\"claudeAiOauth\":{\"accessToken\":\"cli-refreshed-tok\"}}"), "restarted station preserves CLI-refreshed creds")
+
+  // Simulate CLI session state file under fixed home (must survive credential rotation for `--resume`)
+  let session_state_path = claude_home1 + "/projects/session-1.jsonl"
+  files.set(session_state_path, "{\"sessionId\":\"sid-1\"}\n")
+
+  // P1-1a: Phase 1 disk-full failure returns Err BEFORE touching active `.credentials.json` (OLD_P1 untouched!)
+  let old_p1_disk = files.get(claude_home1 + "/.credentials.json").unwrap_or("")
+  mp.write_file_fn = Some(fn(path : String, data : Bytes) -> Result[Unit, String] {
+    if path.ends_with("managed-profiles.json") { return Err("disk full") }
+    files.set(path, data.to_string())
+    Ok(())
+  })
+  let frame_fail = mp_t_json(
+    "{\"type\":\"managed_profiles\",\"revision\":5,\"profiles\":[" +
+    "{\"id\":\"p-claude\",\"runtime\":\"claude\",\"access\":{\"kind\":\"oauth\",\"access_token\":\"NEW_P1_UNCOMMITTED\"}}]}",
+  )
+  mp_t_assert(mp.apply_frame(frame_fail).is_err(), "Phase 1 state persist failure returns Err")
+  mp_t_assert(files.get(claude_home1 + "/.credentials.json") == Some(old_p1_disk), "Phase 1 failure leaves active OLD_P1 credential untouched on disk")
+  let mp_after_crash = ManagedProfiles::new("/tmp/st")
+  mp_after_crash.read_file_fn = Some(fn(path : String) -> Option[String] { files.get(path) })
+  mp_after_crash.init_from_config(base_codec::json_obj([]), Some("1"))
+  mp_t_assert(mp_after_crash.applied_revision == 2L, "after Phase 1 crash restart, revision is still 2")
+  let crashed_parsed = parse_profiles_from_config(mp_after_crash.merge_into_config(base_codec::json_obj([])), "/tmp/st", "/")
+  mp_t_assert(crashed_parsed.length() == 1 && crashed_parsed[0].home == claude_home1, "after Phase 1 crash restart, fixed home is preserved")
+
+  // P1-1b: Phase 1 succeeds (clearing fingerprint), Phase 2 writes NEW_P1, Phase 3 commit fails ->
+  // on restart, control plane reverts rotation by re-sending OLD_P1 (frame2), and station rewrites OLD_P1!
+  let mut manifest_writes = 0
+  mp.write_file_fn = Some(fn(path : String, data : Bytes) -> Result[Unit, String] {
+    if path.ends_with("managed-profiles.json") {
+      manifest_writes = manifest_writes + 1
+      if manifest_writes == 2 { return Err("phase 3 disk full") }
+    }
+    files.set(path, data.to_string())
+    Ok(())
+  })
+  mp_t_assert(mp.apply_frame(frame_fail).is_err(), "Phase 3 commit failure returns Err")
+  mp_t_assert(files.get(claude_home1 + "/.credentials.json").unwrap_or("").contains("NEW_P1_UNCOMMITTED"), "Phase 2 wrote new cred before Phase 3 failed")
+  let mp_after_p3 = ManagedProfiles::new("/tmp/st")
+  mp_after_p3.read_file_fn = Some(fn(path : String) -> Option[String] { files.get(path) })
+  mp_after_p3.write_file_fn = Some(fn(path : String, data : Bytes) -> Result[Unit, String] { files.set(path, data.to_string()); Ok(()) })
+  mp_after_p3.init_from_config(base_codec::json_obj([]), Some("1"))
+  mp_t_assert(mp_after_p3.applied_revision == 2L, "after Phase 3 crash restart, revision is still 2")
+  mp_t_assert(!mp_after_p3.cred_fingerprints.contains("p-claude"), "Phase 1 cleared rotating fingerprint on disk")
+  let rot_revert = match mp_after_p3.apply_frame(frame2) { Ok(r) => r, Err(e) => panic(e) }
+  mp_t_assert(rot_revert.length() == 1 && rot_revert[0] == "p-claude", "reverting to OLD_P1 after Phase 3 crash rewrites authoritative cred")
+  mp_t_assert(files.get(claude_home1 + "/.credentials.json").unwrap_or("").contains("tok-1"), "OLD_P1 tok-1 restored after revert")
+
+  // P1-6: Disabling local opt-in on restart ignores persisted managed-profiles.json and suppresses merge/status
+  let mp_opt_off = ManagedProfiles::new("/tmp/st")
+  mp_opt_off.read_file_fn = Some(fn(path : String) -> Option[String] { files.get(path) })
+  mp_opt_off.init_from_config(base_codec::json_obj([]), None)
+  mp_t_assert(!mp_opt_off.opt_in_enabled(), "opt-in disabled")
+  let merged_off = mp_opt_off.merge_into_config(base_codec::json_obj([("profiles", base_codec::json_arr([]))]))
+  mp_t_assert(!base_codec::json_stringify(merged_off).contains("p-claude"), "opt-in off does not merge old managed profiles")
+  let mut sent_off = 0
+  mp_t_assert(!mp_opt_off.maybe_send_status(fn(_s : String) -> Bool { sent_off = sent_off + 1; true }, 2000L, force=true), "opt-in off suppresses status")
+  mp_t_assert(sent_off == 0, "opt-in off sent 0 status frames")
+
+  mp.write_file_fn = Some(fn(path : String, data : Bytes) -> Result[Unit, String] { files.set(path, data.to_string()); Ok(()) })
+
+  // Rotating token at rev 3 keeps fixed `profile.home` unchanged, preserves `projects/session-1.jsonl`,
+  // and atomically updates `.credentials.json` to `tok-2`
+  let frame3 = mp_t_json(
+    "{\"type\":\"managed_profiles\",\"revision\":3,\"profiles\":[" +
+    "{\"id\":\"p-claude\",\"runtime\":\"claude\",\"access\":{\"kind\":\"oauth\",\"access_token\":\"tok-2\"}}]}",
+  )
+  let rot3 = match mp.apply_frame(frame3) { Ok(r) => r, Err(e) => panic(e) }
+  mp_t_assert(rot3.length() == 1 && rot3[0] == "p-claude", "rot3 detected p-claude")
+  let parsed3 = parse_profiles_from_config(mp.merge_into_config(base_codec::json_obj([])), "/tmp/st", "/")
+  mp_t_assert(parsed3.length() == 1 && parsed3[0].home == claude_home1, "fixed home unchanged across credential rotation")
+  mp_t_assert(files.get(session_state_path) == Some("{\"sessionId\":\"sid-1\"}\n"), "CLI session state preserved across rotation")
+  let rot_cred_j = mp_t_json(files.get(claude_home1 + "/.credentials.json").unwrap_or(""))
+  let rot_oa = match base_codec::json_get(rot_cred_j, "claudeAiOauth") { Some(o) => o, None => panic("missing rotated claudeAiOauth") }
+  mp_t_assert(station_common::json_str_field(rot_oa, "accessToken") == Some("tok-2"), "rotated credential updated to tok-2")
+
+  // P1-2: Custom `access.files` rename (custom/a.json -> custom/b.json) cleans up retired file while keeping projects/session-1.jsonl
+  let frame4a = mp_t_json(
+    "{\"type\":\"managed_profiles\",\"revision\":4,\"profiles\":[" +
+    "{\"id\":\"p-claude\",\"runtime\":\"claude\",\"access\":{\"kind\":\"oauth\",\"files\":{\"custom/a.json\":\"{\\\"k\\\":\\\"a\\\"}\"}}}]}",
+  )
+  let _ = match mp.apply_frame(frame4a) { Ok(r) => r, Err(e) => panic(e) }
+  mp_t_assert(files.contains(claude_home1 + "/custom/a.json"), "custom/a.json materialized")
+  let frame4b = mp_t_json(
+    "{\"type\":\"managed_profiles\",\"revision\":5,\"profiles\":[" +
+    "{\"id\":\"p-claude\",\"runtime\":\"claude\",\"access\":{\"kind\":\"oauth\",\"files\":{\"custom/b.json\":\"{\\\"k\\\":\\\"b\\\"}\"}}}]}",
+  )
+  let _ = match mp.apply_frame(frame4b) { Ok(r) => r, Err(e) => panic(e) }
+  mp_t_assert(files.contains(claude_home1 + "/custom/b.json"), "custom/b.json materialized")
+  mp_t_assert(!files.contains(claude_home1 + "/custom/a.json"), "retired custom/a.json unlinked after filename switch")
+  mp_t_assert(files.get(session_state_path) == Some("{\"sessionId\":\"sid-1\"}\n"), "CLI session state preserved across access.files rename")
+
+  // Stale revision rejected
+  match mp.apply_frame(frame1) {
+    Err(_) => ()
+    Ok(_) => panic("expected stale revision error")
+  }
+
+  // Merge into native config preserves local profiles and marks managed profiles `managed: true`
+  let base_cfg = mp_t_json(
+    "{\"profiles\":[{\"id\":\"local-1\",\"runtime\":\"claude\"},{\"id\":\"p-claude\",\"runtime\":\"claude\"}]}",
+  )
+  let merged = mp.merge_into_config(base_cfg)
+  let parsed = parse_profiles_from_config(merged, "/tmp/st", "/")
+  mp_t_assert(parsed.length() == 2, "merged 2 profiles")
+  mp_t_assert(parsed[0].id == "local-1" && !parsed[0].managed, "local-1 unmanaged")
+  mp_t_assert(parsed[1].id == "p-claude" && parsed[1].managed, "p-claude managed")
+
+  // Status frame JSON & dedupe
+  let sent : Array[String] = []
+  let ok1 = mp.maybe_send_status(fn(s : String) -> Bool { sent.push(s); true }, 1000L)
+  let ok2 = mp.maybe_send_status(fn(s : String) -> Bool { sent.push(s); true }, 1001L)
+  let ok3 = mp.maybe_send_status(fn(s : String) -> Bool { sent.push(s); true }, 1002L, force=true)
+  mp_t_assert(ok1 && !ok2 && ok3 && sent.length() == 2, "status dedupe + force")
+  let sj = mp_t_json(sent[0])
+  mp_t_assert(station_common::json_str_field(sj, "type") == Some("managed_profiles_status"), "status type")
+  mp_t_assert(station_common::json_int64_field(sj, "applied_revision") == Some(5L), "status rev 5")
+}
+
+test "managed_profiles: path traversal rejected and 403 mutation guard" {
+  let mp = ManagedProfiles::new("/tmp/st")
+  mp.write_file_fn = Some(fn(_p : String, _d : Bytes) -> Result[Unit, String] { Ok(()) })
+  let bad = mp_t_json(
+    "{\"type\":\"managed_profiles\",\"revision\":1,\"profiles\":[{\"id\":\"p1\",\"runtime\":\"claude\",\"access\":{\"kind\":\"oauth\",\"files\":{\"../escape\":\"x\"}}}]}",
+  )
+  // Path traversal fails closed atomically
+  mp_t_assert(mp.apply_frame(bad).is_err(), "path traversal returns Err")
+  mp_t_assert(mp.errors.contains("p1"), "path traversal recorded error")
+  mp_t_assert(!mp.is_managed_id("p1"), "path traversal profile not committed")
+
+  let is_m = fn(id : String) -> Bool { id == "p1" }
+  // Global locked mode blocks all write mutations (including async reset-quota & claude-token) with actionable 403
+  match managed_profiles_check_mutation(true, is_m, "POST", "/profiles") {
+    Some(station_http::HandlerAction::Respond(r)) => mp_t_assert(r.status == 403 && r.body.to_string().contains("organization console"), "POST /profiles 403")
+    _ => panic("expected 403 on POST /profiles")
+  }
+  match managed_profiles_check_mutation(true, is_m, "POST", "/profiles/p1/reset-quota") {
+    Some(station_http::HandlerAction::Respond(r)) => mp_t_assert(r.status == 403, "POST /profiles/p1/reset-quota 403")
+    _ => panic("expected 403 on POST /profiles/p1/reset-quota")
+  }
+  match managed_profiles_check_mutation(true, is_m, "POST", "/profiles/claude-token") {
+    Some(station_http::HandlerAction::Respond(r)) => mp_t_assert(r.status == 403, "POST /profiles/claude-token 403")
+    _ => panic("expected 403 on POST /profiles/claude-token")
+  }
+  match managed_profiles_check_mutation(true, is_m, "DELETE", "/profiles/p1") {
+    Some(station_http::HandlerAction::Respond(r)) => mp_t_assert(r.status == 403, "DELETE /profiles/p1 403")
+    _ => panic("expected 403 on DELETE /profiles/p1")
+  }
+  // Read-like quota probe and GET allowed
+  mp_t_assert(managed_profiles_check_mutation(true, is_m, "POST", "/profiles/p1/quota").is_none(), "POST /quota allowed")
+  mp_t_assert(managed_profiles_check_mutation(true, is_m, "GET", "/profiles").is_none(), "GET /profiles allowed")
+  // Partial mode (not globally locked): blocks managed profile writes, allows user-owned profile writes
+  mp_t_assert(managed_profiles_check_mutation(false, is_m, "POST", "/profiles/p1/reset-quota").is_some(), "partial blocks managed p1")
+  mp_t_assert(managed_profiles_check_mutation(false, is_m, "POST", "/profiles/user-local/reset-quota").is_none(), "partial allows user-local")
+  mp_t_assert(managed_profiles_check_mutation(false, is_m, "POST", "/profiles").is_none(), "partial allows POST /profiles")
+}
+
+test "managed_mcp_os: station_ed25519 signing headers and tools/call _meta passthrough" {
+  let (h, io) = MockMcpHarness::new()
+  let rt = ManagedMcpRuntime::new(io)
+  let signed_calls : Array[(String, String)] = []
+  rt.sign_request_fn = Some(fn(url : String, auth_scope : String, _body : String, _now : Int64) -> Result[Array[(String, String)], String] {
+    signed_calls.push((url, auth_scope))
+    Ok([
+      ("X-Station-Id", "st-1"),
+      ("X-Station-Timestamp", "1700000000"),
+      ("X-Station-Signature", "sig-hex"),
+    ])
+  })
+
+  let cfg = mp_t_json(
+    "{\"mcpServers\":{\"cloud_gw\":{\"type\":\"http\",\"url\":\"https://mcp.example.com/rpc\",\"managed\":true,\"auth\":\"station_ed25519\",\"authScope\":\"custom-mcp-v1\"}}}",
+  )
+  rt.start(cfg, 1000L)
+  let mnames = rt.managed_server_names()
+  mp_t_assert(mnames.length() == 1 && mnames[0] == "cloud_gw", "managed server names")
+  // 1. initialize signed
+  mp_t_assert(signed_calls.length() == 1, "signed initialize")
+  mp_t_assert(signed_calls[0].0 == "https://mcp.example.com/rpc", "signed url")
+  mp_t_assert(signed_calls[0].1 == "custom-mcp-v1", "signed auth_scope")
+  mp_t_assert(h.stream_opens.length() == 1 && h.stream_opens[0].1.contains("sig-hex"), "init sig header")
+
+  let _ = rt.handle_role_done(h.stream_opens[0].0, mock_shell_done_ok_id(1L, "{\"id\":11,\"status\":200,\"headers\":[[\"content-type\",\"application/json\"]]}", None), 1010L)
+  let r0 = h.stream_reads[0].0
+  let _ = rt.handle_role_done(r0, mock_shell_done_ok_id(1001L, "{\"end\":false}", Some("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}".to_bytes())), 1020L)
+  let _ = rt.handle_role_done(r0, mock_shell_done_ok_id(1002L, "{\"end\":true}", None), 1030L)
+  // 2. notifications/initialized signed
+  mp_t_assert(signed_calls.length() == 2 && h.stream_opens[1].1.contains("sig-hex"), "signed notify")
+  let _ = rt.handle_role_done(h.stream_opens[1].0, mock_shell_done_ok_id(2L, "{\"id\":12,\"status\":202,\"headers\":[]}", None), 1040L)
+  // 3. tools/list signed
+  mp_t_assert(signed_calls.length() == 3 && h.stream_opens[2].1.contains("sig-hex"), "signed tools/list")
+  let _ = rt.handle_role_done(h.stream_opens[2].0, mock_shell_done_ok_id(3L, "{\"id\":13,\"status\":200,\"headers\":[[\"content-type\",\"application/json\"]]}", None), 1050L)
+  let r2 = h.stream_reads[h.stream_reads.length() - 1].0
+  let _ = rt.handle_role_done(r2, mock_shell_done_ok_id(1003L, "{\"end\":false}", Some("{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"tools\":[{\"name\":\"ping\",\"description\":\"Ping\"}]}}".to_bytes())), 1060L)
+  let _ = rt.handle_role_done(r2, mock_shell_done_ok_id(1004L, "{\"end\":true}", None), 1070L)
+
+  match rt.server_config_for_tool("cloud_gw__ping") {
+    Some(c) => mp_t_assert(c.managed && c.auth == "station_ed25519", "server_config_for_tool")
+    None => panic("expected server config for cloud_gw__ping")
+  }
+  let meta = base_codec::json_obj([
+    ("thread_key", base_codec::json_str("t-42")),
+    ("metadata", base_codec::json_obj([("org", base_codec::json_str("acme"))])),
+  ])
+  let _ = rt.start_tool_call(
+    "cloud_gw__ping",
+    base_codec::json_obj([("q", base_codec::json_str("hi"))]),
+    75,
+    base_codec::json_int(4),
+    None,
+    2000L,
+    None,
+    meta=Some(meta),
+  )
+  // 4. tools/call signed + `_meta` injected
+  mp_t_assert(signed_calls.length() == 4, "signed tools/call")
+  mp_t_assert(h.stream_opens.length() == 4 && h.stream_opens[3].1.contains("sig-hex"), "tools/call sig header")
+  let body_str = match h.stream_opens[3].2 { Some(b) => b.to_string(), None => "" }
+  mp_t_assert(body_str.contains("\"_meta\""), "body has _meta")
+  mp_t_assert(body_str.contains("\"thread_key\":\"t-42\""), "body has thread_key")
+
+  // Signing error on initialize MUST fail fast (expose error state, never hang silently)
+  let (h2, io2) = MockMcpHarness::new()
+  let rt2 = ManagedMcpRuntime::new(io2)
+  rt2.sign_request_fn = Some(fn(_u : String, _s : String, _b : String, _t : Int64) -> Result[Array[(String, String)], String] {
+    Err("invalid managed MCP authScope")
+  })
+  rt2.start(cfg, 1000L)
+  mp_t_assert(h2.stream_opens.length() == 0, "no stream opened when signing fails")
+  let v2 = base_codec::json_stringify(base_codec::json_arr(rt2.view(cfg)))
+  mp_t_assert(v2.contains("invalid managed MCP authScope"), "signing error surfaced in server view")
+}

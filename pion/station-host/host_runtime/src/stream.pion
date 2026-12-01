@@ -54,7 +54,7 @@ fn flush(w : World, dest : Stream, source : Stream) -> Bool {
   if !dest.drain(w) { return false }
   let pending = dest.pending()
   if source.eof && pending == 0 && !dest.finished {
-    if host_write_fin(dest.fd) < 0 { return false }
+    if tcp_shutdown_write(w, dest.fd) < 0 { return false }
     dest.finished = true
   }
   true

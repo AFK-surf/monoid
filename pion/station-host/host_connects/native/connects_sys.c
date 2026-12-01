@@ -1,0 +1,464 @@
+#define _GNU_SOURCE
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <pty.h>
+#include <signal.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/inotify.h>
+#include <sys/ioctl.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <termios.h>
+#include <time.h>
+#include <unistd.h>
+
+// Opens a trusted canonical root directory as a pinned dirfd.
+int hc_fs_open_root(const char *abs_path) {
+  if (!abs_path || abs_path[0] != '/') return -EINVAL;
+  int fd = open(abs_path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+  return fd < 0 ? -errno : fd;
+}
+
+int hc_fs_close_root(int root_fd) {
+  if (root_fd < 0) return 0;
+  return close(root_fd) == 0 ? 0 : -errno;
+}
+
+// Returns realpath of an existing directory/file (used for canonical root pinning & overlap check).
+char *hc_fs_realpath_raw(const char *path, int32_t *out_len) {
+  if (out_len) *out_len = 0;
+  if (!path || path[0] == '\0') return NULL;
+  char *rp = realpath(path, NULL);
+  if (!rp) return NULL;
+  if (out_len) *out_len = (int32_t)strlen(rp);
+  return rp;
+}
+
+// Component-by-component openat(O_NOFOLLOW) traversal starting strictly from a trusted root_fd.
+static int hc_open_dir_chain_fd(int root_fd, const char *rel, int open_leaf_dir, int *out_dirfd, char *leaf_out, size_t leaf_cap) {
+  if (root_fd < 0 || !rel) return -EINVAL;
+  int dirfd = fcntl(root_fd, F_DUPFD_CLOEXEC, 3);
+  if (dirfd < 0) return -errno;
+  if (rel[0] == '\0') {
+    if (open_leaf_dir) {
+      *out_dirfd = dirfd;
+      if (leaf_out && leaf_cap > 0) leaf_out[0] = '\0';
+      return 0;
+    }
+    close(dirfd);
+    return -EINVAL;
+  }
+  if (rel[0] == '/') {
+    close(dirfd);
+    return -EACCES;
+  }
+  const char *p = rel;
+  while (*p != '\0') {
+    const char *slash = strchr(p, '/');
+    size_t seg_len = slash ? (size_t)(slash - p) : strlen(p);
+    if (seg_len == 0 || seg_len >= NAME_MAX) {
+      close(dirfd);
+      return -EINVAL;
+    }
+    if ((seg_len == 1 && p[0] == '.') || (seg_len == 2 && p[0] == '.' && p[1] == '.')) {
+      close(dirfd);
+      return -EACCES;
+    }
+    char seg[NAME_MAX + 1];
+    memcpy(seg, p, seg_len);
+    seg[seg_len] = '\0';
+    if (!slash && !open_leaf_dir) {
+      if (!leaf_out || seg_len + 1 > leaf_cap) {
+        close(dirfd);
+        return -ENAMETOOLONG;
+      }
+      memcpy(leaf_out, seg, seg_len + 1);
+      *out_dirfd = dirfd;
+      return 0;
+    }
+    int next = openat(dirfd, seg, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    close(dirfd);
+    if (next < 0) return -errno;
+    dirfd = next;
+    if (!slash) {
+      *out_dirfd = dirfd;
+      if (leaf_out && leaf_cap > 0) leaf_out[0] = '\0';
+      return 0;
+    }
+    p = slash + 1;
+    if (*p == '\0') {
+      close(dirfd);
+      return -EINVAL;
+    }
+  }
+  *out_dirfd = dirfd;
+  if (leaf_out && leaf_cap > 0) leaf_out[0] = '\0';
+  return 0;
+}
+
+int hc_fs_stat(int root_fd, const char *rel, int64_t *out_size, int64_t *out_mtime_ms) {
+  int dirfd = -1;
+  char leaf[NAME_MAX + 1];
+  int rc;
+  struct stat st;
+  if (!rel || rel[0] == '\0') {
+    rc = hc_open_dir_chain_fd(root_fd, "", 1, &dirfd, NULL, 0);
+    if (rc < 0) return rc;
+    if (fstat(dirfd, &st) < 0) {
+      int e = -errno;
+      close(dirfd);
+      return e;
+    }
+    close(dirfd);
+  } else {
+    rc = hc_open_dir_chain_fd(root_fd, rel, 0, &dirfd, leaf, sizeof(leaf));
+    if (rc < 0) return rc;
+    if (fstatat(dirfd, leaf, &st, AT_SYMLINK_NOFOLLOW) < 0) {
+      int e = -errno;
+      close(dirfd);
+      return e;
+    }
+    close(dirfd);
+  }
+  if (S_ISLNK(st.st_mode)) return -ELOOP;
+  if (out_size) *out_size = S_ISDIR(st.st_mode) ? 0 : (int64_t)st.st_size;
+  if (out_mtime_ms) *out_mtime_ms = (int64_t)st.st_mtim.tv_sec * 1000LL + (int64_t)(st.st_mtim.tv_nsec / 1000000L);
+  if (S_ISDIR(st.st_mode)) return 2;
+  if (S_ISREG(st.st_mode)) return 1;
+  return -EACCES;
+}
+
+int hc_fs_mkdir(int root_fd, const char *rel) {
+  int dirfd = -1;
+  char leaf[NAME_MAX + 1];
+  int rc = hc_open_dir_chain_fd(root_fd, rel, 0, &dirfd, leaf, sizeof(leaf));
+  if (rc < 0) return rc;
+  int r = mkdirat(dirfd, leaf, 0755);
+  int e = r < 0 ? -errno : 0;
+  close(dirfd);
+  return e;
+}
+
+int hc_fs_unlink(int root_fd, const char *rel, int is_dir) {
+  int dirfd = -1;
+  char leaf[NAME_MAX + 1];
+  int rc = hc_open_dir_chain_fd(root_fd, rel, 0, &dirfd, leaf, sizeof(leaf));
+  if (rc < 0) return rc;
+  struct stat st;
+  if (fstatat(dirfd, leaf, &st, AT_SYMLINK_NOFOLLOW) < 0) {
+    int e = -errno;
+    close(dirfd);
+    return e;
+  }
+  if (S_ISLNK(st.st_mode)) {
+    close(dirfd);
+    return -ELOOP;
+  }
+  int flags = is_dir ? AT_REMOVEDIR : 0;
+  int r = unlinkat(dirfd, leaf, flags);
+  int e = r < 0 ? -errno : 0;
+  close(dirfd);
+  return e;
+}
+
+char *hc_fs_read_at(int root_fd, const char *rel, int64_t offset, int32_t length, int32_t *out_len, int64_t *out_total) {
+  if (out_len) *out_len = 0;
+  if (out_total) *out_total = 0;
+  if (offset < 0 || length < 0) return NULL;
+  int dirfd = -1;
+  char leaf[NAME_MAX + 1];
+  int rc = hc_open_dir_chain_fd(root_fd, rel, 0, &dirfd, leaf, sizeof(leaf));
+  if (rc < 0) return NULL;
+  int fd = openat(dirfd, leaf, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+  close(dirfd);
+  if (fd < 0) return NULL;
+  struct stat st;
+  if (fstat(fd, &st) < 0 || !S_ISREG(st.st_mode)) {
+    close(fd);
+    return NULL;
+  }
+  if (out_total) *out_total = (int64_t)st.st_size;
+  int64_t avail = (int64_t)st.st_size - offset;
+  if (avail < 0) avail = 0;
+  int32_t want = (int64_t)length < avail ? length : (int32_t)avail;
+  char *buf = (char *)malloc((size_t)want + 1);
+  if (!buf) {
+    close(fd);
+    return NULL;
+  }
+  int32_t got = 0;
+  while (got < want) {
+    ssize_t n = pread(fd, buf + got, (size_t)(want - got), (off_t)(offset + got));
+    if (n <= 0) {
+      if (n < 0 && errno == EINTR) continue;
+      break;
+    }
+    got += (int32_t)n;
+  }
+  buf[got] = '\0';
+  close(fd);
+  if (out_len) *out_len = got;
+  return buf;
+}
+
+int64_t hc_fs_write_at(int root_fd, const char *rel, int64_t offset, const char *data, int32_t len, int create_flag, int truncate_flag) {
+  if (offset < 0 || len < 0) return -EINVAL;
+  int dirfd = -1;
+  char leaf[NAME_MAX + 1];
+  int rc = hc_open_dir_chain_fd(root_fd, rel, 0, &dirfd, leaf, sizeof(leaf));
+  if (rc < 0) return rc;
+  int flags = O_RDWR | O_NOFOLLOW | O_CLOEXEC | (create_flag ? O_CREAT : 0);
+  int fd = openat(dirfd, leaf, flags, 0644);
+  close(dirfd);
+  if (fd < 0) return -errno;
+  struct stat st;
+  if (fstat(fd, &st) < 0 || !S_ISREG(st.st_mode)) {
+    close(fd);
+    return -EACCES;
+  }
+  int32_t written = 0;
+  while (written < len) {
+    ssize_t n = pwrite(fd, data + written, (size_t)(len - written), (off_t)(offset + written));
+    if (n < 0) {
+      if (errno == EINTR) continue;
+      int e = -errno;
+      close(fd);
+      return e;
+    }
+    written += (int32_t)n;
+  }
+  if (truncate_flag && ftruncate(fd, (off_t)(offset + written)) < 0) {
+    int e = -errno;
+    close(fd);
+    return e;
+  }
+  if (fstat(fd, &st) < 0) {
+    int e = -errno;
+    close(fd);
+    return e;
+  }
+  close(fd);
+  return (int64_t)st.st_size;
+}
+
+char *hc_fs_list(int root_fd, const char *rel, int32_t *out_len) {
+  if (out_len) *out_len = 0;
+  int dirfd = -1;
+  int rc = hc_open_dir_chain_fd(root_fd, rel ? rel : "", 1, &dirfd, NULL, 0);
+  if (rc < 0) return NULL;
+  DIR *d = fdopendir(dirfd);
+  if (!d) {
+    close(dirfd);
+    return NULL;
+  }
+  size_t cap = 512, used = 0;
+  char *buf = (char *)malloc(cap);
+  if (!buf) {
+    closedir(d);
+    return NULL;
+  }
+  struct dirent *ent;
+  while ((ent = readdir(d)) != NULL) {
+    if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0) continue;
+    struct stat st;
+    if (fstatat(dirfd, ent->d_name, &st, AT_SYMLINK_NOFOLLOW) < 0) continue;
+    if (S_ISLNK(st.st_mode)) continue;
+    char kind = S_ISDIR(st.st_mode) ? 'D' : (S_ISREG(st.st_mode) ? 'F' : 0);
+    if (!kind) continue;
+    char line[NAME_MAX + 64];
+    int64_t sz = S_ISDIR(st.st_mode) ? 0 : (int64_t)st.st_size;
+    int n = snprintf(line, sizeof(line), "%c\t%lld\t%s\n", kind, (long long)sz, ent->d_name);
+    if (n <= 0) continue;
+    while (used + (size_t)n + 1 > cap) {
+      cap *= 2;
+      char *nb = (char *)realloc(buf, cap);
+      if (!nb) {
+        free(buf);
+        closedir(d);
+        return NULL;
+      }
+      buf = nb;
+    }
+    memcpy(buf + used, line, (size_t)n);
+    used += (size_t)n;
+  }
+  buf[used] = '\0';
+  closedir(d);
+  if (out_len) *out_len = (int32_t)used;
+  return buf;
+}
+
+int hc_symlink(const char *target, const char *linkpath) {
+  return symlink(target, linkpath) == 0 ? 0 : -errno;
+}
+
+int hc_mkdir_p(const char *path) {
+  if (!path || path[0] == '\0') return -EINVAL;
+  char buf[PATH_MAX];
+  size_t len = strlen(path);
+  if (len >= sizeof(buf)) return -ENAMETOOLONG;
+  memcpy(buf, path, len + 1);
+  for (size_t i = 1; i < len; i++) {
+    if (buf[i] == '/') {
+      buf[i] = '\0';
+      if (mkdir(buf, 0755) < 0 && errno != EEXIST) return -errno;
+      buf[i] = '/';
+    }
+  }
+  if (mkdir(buf, 0755) < 0 && errno != EEXIST) return -errno;
+  return 0;
+}
+
+int hc_write_raw(const char *path, const char *data, int32_t len) {
+  int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+  if (fd < 0) return -errno;
+  int32_t done = 0;
+  while (done < len) {
+    ssize_t n = write(fd, data + done, (size_t)(len - done));
+    if (n < 0) {
+      if (errno == EINTR) continue;
+      int e = -errno;
+      close(fd);
+      return e;
+    }
+    done += (int32_t)n;
+  }
+  close(fd);
+  return 0;
+}
+
+int hc_watch_open(void) {
+  return inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
+}
+
+int hc_watch_add(int ifd, const char *path) {
+  uint32_t mask = IN_CREATE | IN_DELETE | IN_MODIFY | IN_MOVED_FROM | IN_MOVED_TO | IN_ATTRIB | IN_DELETE_SELF | IN_MOVE_SELF;
+  return inotify_add_watch(ifd, path, mask);
+}
+
+int hc_watch_drain(int ifd) {
+  char buf[4096];
+  int total = 0;
+  for (;;) {
+    ssize_t n = read(ifd, buf, sizeof(buf));
+    if (n <= 0) break;
+    total += (int)n;
+  }
+  return total;
+}
+
+int hc_pty_spawn(const char *cmd, const char *cwd, int cols, int rows, int *out_pid) {
+  struct winsize ws;
+  memset(&ws, 0, sizeof(ws));
+  ws.ws_col = (unsigned short)(cols > 0 ? cols : 80);
+  ws.ws_row = (unsigned short)(rows > 0 ? rows : 24);
+  int master = -1, slave = -1;
+  if (openpty(&master, &slave, NULL, NULL, &ws) < 0) return -errno;
+  fcntl(master, F_SETFD, FD_CLOEXEC);
+  int flags = fcntl(master, F_GETFL, 0);
+  if (flags >= 0) fcntl(master, F_SETFL, flags | O_NONBLOCK);
+  pid_t pid = fork();
+  if (pid < 0) {
+    int e = -errno;
+    close(master);
+    close(slave);
+    return e;
+  }
+  if (pid == 0) {
+    close(master);
+    setsid();
+    ioctl(slave, TIOCSCTTY, 0);
+    dup2(slave, 0);
+    dup2(slave, 1);
+    dup2(slave, 2);
+    if (slave > 2) close(slave);
+    if (cwd && cwd[0] != '\0') {
+      if (chdir(cwd) != 0) _exit(126);
+    }
+    const char *sh = "/bin/sh";
+    if (cmd && cmd[0] != '\0') {
+      execl(sh, "sh", "-c", cmd, (char *)NULL);
+    } else {
+      execl(sh, "sh", (char *)NULL);
+    }
+    _exit(127);
+  }
+  close(slave);
+  if (out_pid) *out_pid = (int)pid;
+  return master;
+}
+
+int hc_pty_resize(int master_fd, int cols, int rows) {
+  struct winsize ws;
+  memset(&ws, 0, sizeof(ws));
+  ws.ws_col = (unsigned short)cols;
+  ws.ws_row = (unsigned short)rows;
+  return ioctl(master_fd, TIOCSWINSZ, &ws) == 0 ? 0 : -errno;
+}
+
+int hc_pty_kill_reap(int pid) {
+  if (pid <= 0) return 0;
+  kill(-pid, SIGKILL);
+  kill(pid, SIGKILL);
+  int status = 0;
+  if (waitpid(pid, &status, 0) < 0) return -errno;
+  return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+}
+
+int hc_pty_poll_exit(int pid, int *out_code) {
+  if (pid <= 0) return 0;
+  int status = 0;
+  pid_t r = waitpid(pid, &status, WNOHANG);
+  if (r <= 0) return 0;
+  if (out_code) *out_code = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+  return 1;
+}
+
+int hc_socketpair(int *out_a, int *out_b) {
+  int fds[2];
+  if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0, fds) < 0) return -errno;
+  if (out_a) *out_a = fds[0];
+  if (out_b) *out_b = fds[1];
+  return 0;
+}
+
+char *hc_fd_read_nb(int fd, int32_t max_len, int32_t *out_len) {
+  if (out_len) *out_len = 0;
+  if (max_len <= 0) return NULL;
+  char *buf = (char *)malloc((size_t)max_len + 1);
+  if (!buf) return NULL;
+  ssize_t n = read(fd, buf, (size_t)max_len);
+  if (n < 0) {
+    int e = errno;
+    free(buf);
+    if (out_len) *out_len = (e == EAGAIN || e == EWOULDBLOCK) ? -11 : -e;
+    return NULL;
+  }
+  buf[n] = '\0';
+  if (out_len) *out_len = (int32_t)n;
+  return buf;
+}
+
+int32_t hc_fd_write_nb(int fd, const char *data, int32_t len) {
+  if (len <= 0) return 0;
+  ssize_t n = write(fd, data, (size_t)len);
+  if (n < 0) {
+    int e = errno;
+    return (e == EAGAIN || e == EWOULDBLOCK) ? -11 : -e;
+  }
+  return (int32_t)n;
+}
+
+void hc_sleep_ms(int ms) {
+  if (ms <= 0) return;
+  struct timespec ts;
+  ts.tv_sec = ms / 1000;
+  ts.tv_nsec = (long)(ms % 1000) * 1000000L;
+  nanosleep(&ts, NULL);
+}

@@ -3,14 +3,22 @@ name = "host_mesh"
 version = "0.1.0"
 
 [dependencies]
+mesh_wire = { path = "../../station-main/packages/mesh_wire" }
+mesh_door = { path = "../../station-main/packages/mesh_door" }
+station_mesh = { path = "../../station-main/packages/station_mesh" }
+station_cloud = { path = "../../station-main/packages/station_cloud" }
+station_common = { path = "../../station-main/packages/station_common" }
+host_shim = { path = "../../station/packages/host_shim" }
+station_http = { path = "../../station-main/packages/station_http" }
+host_native = { path = "../host_native" }
 host_runtime = { path = "../host_runtime" }
 base_codec = { path = "../../base/packages/base_codec" }
 lock = { path = "../../rules/packages/lock" }
 form = { path = "../../rules/packages/form" }
 crypto = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "crypto-v0.4.1", subdir = "packages/crypto" }
-net = { git = "https://github.com/AFK-surf/pion.git", rev = "eb21eeb966c894a3ee89db022247bab3566dd626", subdir = "std/net" }
+net = { git = "https://github.com/AFK-surf/pion.git", rev = "d87ca24b1450ec37ea4d5a38d963897627cfba57", subdir = "std/net" }
 http1 = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "http1-v0.1.0", subdir = "packages/http1" }
-http = { git = "https://github.com/AFK-surf/pion.git", rev = "eb21eeb966c894a3ee89db022247bab3566dd626", subdir = "std/http" }
+http = { git = "https://github.com/AFK-surf/pion.git", rev = "d87ca24b1450ec37ea4d5a38d963897627cfba57", subdir = "std/http" }
 
 [link.linux]
 c_sources = ["native/mesh_sock.c"]

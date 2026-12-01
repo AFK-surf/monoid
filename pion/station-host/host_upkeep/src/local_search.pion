@@ -1,0 +1,41 @@
+import "base_codec"
+import "builders_core"
+import "builders_index"
+import "host_runtime"
+import "sql_db"
+import "station_common"
+import "upkeep_routes_wire"
+
+fn index_error(e : builders_core::StepError) -> String {
+  match e { Sql(s) => s.message; App(message) => message; Fallback => "search index unavailable" }
+}
+
+// Take one bounded preparation step for each dirty index. A subsequent query
+// picks up the stored cursor, so large histories do not monopolize this actor.
+fn local_search(w : World,db : sql_db::Db,data : String,stop : host_runtime::CancelToken,viewer : UpkeepViewer,raw : String) -> Result[String,String] {
+  let ask=upkeep_routes_wire::SearchQuery::from_json(raw)?
+  if ask.query.trim()=="" { return Err("search requires a query") }
+  let cloud=match base_codec::json_parse(fs_read(w,data+"/mesh/cloud.json")?) { Ok(v) => v; Err(e) => return Err(e) }
+  let origin=station_common::json_str_field(cloud,"origin").unwrap_or("")
+  let id=station_common::json_str_field(cloud,"station").unwrap_or("")
+  let flags=AtomicInt::new(0)
+  let catalog=SearchCatalog::{files:None,index_pending:fn(scope_pending : Bool,list_pending : Bool) -> Unit {
+    flags.store(flags.load() | (if scope_pending { 1 } else { 0 }) | (if list_pending { 2 } else { 0 }))
+  },chat_link:fn(v : UpkeepViewer,chat : String) -> Option[String] {
+    if origin=="" || id=="" { return None }
+    Some(origin+"/o/"+station_common::encode_uri_component(v.workspace)+"/"+station_common::encode_uri_component(id)+"/"+station_common::encode_uri_component(chat))
+  }}
+  let found=search_query(db,data,stop,viewer,ask,catalog)?
+  let pending=flags.load()
+  if (pending & 1)!=0 {
+    match builders_index::search_scope_step(db,0) { Err(e) => return Err(index_error(e)); Ok(_) => () }
+  }
+  if (pending & 2)!=0 {
+    match builders_index::session_list_step(db) {
+      Err(e) => return Err(index_error(e))
+      Ok(true) => match builders_index::session_list_audit(db) { Err(e) => return Err(index_error(e)); Ok(_) => () }
+      Ok(false) => ()
+    }
+  }
+  Ok(upkeep_routes_wire::SearchResult::{groups:found.groups,building:pending!=0}.to_json())
+}

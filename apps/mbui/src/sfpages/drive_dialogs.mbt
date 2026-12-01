@@ -244,11 +244,17 @@ fn picker_here() -> String {
 }
 
 ///|
+/// The station cleans the current path before returning it, while home can keep its original spelling.
+fn picker_at_home(path : String, home : String) -> Bool {
+  home != "" && (path == home || favorite_same_path(path, "", home, ""))
+}
+
+///|
 /// The folder shown's name: the home's 主目录, else its own (its way's last step).
 fn picker_here_name() -> String {
   let v = dialogs.value.get()
   let path = text(v, "path")
-  if path != "" && path == text(v, "home") {
+  if picker_at_home(path, text(v, "home")) {
     return @sf.t("web-pages.drive.home")
   }
   match v {
@@ -340,8 +346,7 @@ fn picker_rows() -> Array[String] {
   let wanted = picker_wanted()
   let has = fn(e : PickerEntry) { wanted == "" || e.name.to_lower().contains(wanted) }
   let rows = picker_entries(v, "entries").filter(has).map(fn(e) { "e\n" + e.path })
-  let path = text(v, "path")
-  if path != "" && path == text(v, "home") {
+  if picker_at_home(text(v, "path"), text(v, "home")) {
     let disks = picker_entries(v, "places").filter(fn(e) { e.disk && has(e) })
     if disks.length() > 0 {
       rows.push("h")
@@ -606,8 +611,11 @@ fn way_of(here : Json) -> Array[(String, String)] {
   }
   let path = text(h, "path")
   let home_path = text(h, "home")
+  if picker_at_home(path, home_path) {
+    return [(@sf.t("web-pages.drive.home"), home_path)]
+  }
   let home = @sfbase.dv_trim_root(home_path)
-  let under = home != "" && (path == home_path || path.has_prefix(home + "/"))
+  let under = home != "" && path.has_prefix(home + "/")
   let way : Array[(String, String)] = [if under { (@sf.t("web-pages.drive.home"), home_path) } else { ("/", "/") }]
   let mut at = if under { home } else { "" }
   let rest = if under { path.exact_view(start=home.length()).to_owned() } else { path }

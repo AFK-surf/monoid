@@ -1,0 +1,7 @@
+[package]
+name = "runtime_contract"
+version = "0.1.0"
+
+[dependencies]
+host_runtime = { path = "../../host_runtime" }
+net = { git = "https://github.com/AFK-surf/pion.git", rev = "d87ca24b1450ec37ea4d5a38d963897627cfba57", subdir = "std/net" }

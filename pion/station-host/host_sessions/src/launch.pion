@@ -1,0 +1,145 @@
+import "base_codec"
+import "station_drivers"
+
+import "station_sys"
+
+fn station_environment() -> Array[(String,String)] {
+  let entries : Array[(String,String)] = []
+  for entry in station_sys::env_all() {
+    let split = entry.index_of("=")
+    if split > 0 { entries.push((entry.slice(0,split),entry.slice(split+1,entry.length()))) }
+  }
+  entries
+}
+
+fn disk_json(w : World, path : String) -> Result[base_codec::Json,String] {
+  let text = match fs_read(w,path) { Ok(t) => t; Err(_) => return Err("cannot read station configuration") }
+  match base_codec::json_parse(text) { Ok(j) => Ok(j); Err(_) => Err("invalid station configuration") }
+}
+
+fn prop(j : base_codec::Json, name : String) -> base_codec::Json {
+  base_codec::json_get(j,name).unwrap_or(base_codec::json_null())
+}
+
+fn string_items(j : base_codec::Json) -> Array[String] {
+  let names : Array[String] = []
+  match j { Arr(items) => { for item in items { match item { Str(v) => names.push(v); _ => () } } }; _ => () }
+  names
+}
+
+fn has_name(names : Array[String], name : String) -> Bool {
+  for item in names { if item == name { return true } }
+  false
+}
+
+fn runner_binary(w : World, assets : String) -> Option[String] {
+  match env_get(w,"STILLFAIL_RUNNER") { Some(path) if path!="" => return Some(path); _ => () }
+  if fs_exists(w,assets+"/stillfail-runner") { return Some(assets+"/stillfail-runner") }
+  let exe = station_sys::readlink("/proc/self/exe").unwrap_or("")
+  if !exe.starts_with("/") { return None }
+  let parts = exe.split("/")
+  let sibling = exe.slice(0,exe.length()-parts[parts.length()-1].length())+"stillfail-runner"
+  if fs_exists(w,sibling) { Some(sibling) } else { None }
+}
+
+fn optional(s : String) -> Option[String] { if s == "" { None } else { Some(s) } }
+
+fn profile_config(w : World, data : String, id : String, runtime : String) -> Result[station_drivers::Profile,String] {
+  let cfg = disk_json(w,data + "/config.json")?
+  let entries = match prop(cfg,"profiles") { Arr(a) => a; _ => return Err("missing station profiles") }
+  for j in entries {
+    if field(j,"id") != id { continue }
+    if field(j,"runtime") != runtime && !has_name(string_items(prop(j,"runtimes")),runtime) { return Err("session profile has a different runtime") }
+    match prop(j,"enabled") { Bool(false) => return Err("session profile disabled"); _ => () }
+    // Borrowed profiles need a current lease from their owner.
+    if prop(prop(j,"share"),"borrowed") is Bool(true) || field(prop(j,"share"),"role") == "user" { return Err("borrowed session needs an account lease") }
+    let access = prop(j,"access")
+    let home = field(j,"home")
+    if home == "" { return Err("session profile has no home") }
+    let dir = if home.starts_with("/") { home } else { data + "/" + home }
+    let base = station_drivers::Profile::default(id,station_drivers::runtime_kind_from_str(runtime),dir)
+    let env : Array[(String,String)] = []
+    match prop(j,"env") {
+      Obj(entries) => { for pair in entries { let (key,value) = pair; match value { Str(s) => env.push((key,s)); _ => return Err("invalid profile environment") } } }
+      _ => ()
+    }
+    let withheld : Array[String] = []
+    match prop(j,"withheld") {
+      Arr(ws) => { for value in ws { match value { Str(name) => withheld.push(name); _ => return Err("invalid withheld workspace") } } }
+      Null => ()
+      _ => return Err("invalid withheld workspaces")
+    }
+    let cap = match prop(j,"maxConcurrentSessions") { Num(n,_) if n>=0.0 => Some(n.to_int()); _ => None }
+    return Ok(station_drivers::Profile::{..base,models:string_items(prop(j,"models")),disabled_models:string_items(prop(j,"disabledModels")),max_concurrent_sessions:cap,machine:prop(j,"machine") is Bool(true),withheld:withheld,access_kind:station_drivers::access_kind_from_str(field(access,"kind")),access_key:field(access,"key"),access_provider:optional(field(access,"provider")),access_endpoint:optional(field(access,"endpoint")),access_protocol:optional(field(access,"protocol")),model:optional(field(j,"model")),env:env})
+  }
+  Err("unknown session profile")
+}
+
+fn claude_token(w : World, profile : station_drivers::Profile) -> Result[Option[String],String] {
+  if !station_drivers::access_kind_eq(profile.access_kind,station_drivers::AccessKind::Subscription) { return Ok(None) }
+  setup_token(w,profile.home)
+}
+
+fn setup_token(w : World, home : String) -> Result[Option[String],String] {
+  let path = home + "/.credentials.json"
+  if !fs_exists(w,path) { return Ok(None) }
+  let login = prop(disk_json(w,path)?,"claudeAiOauth")
+  if field(login,"refreshToken") != "" { return Ok(None) }
+  match prop(login,"scopes") {
+    Arr(scopes) => {
+      let mut inference = false
+      for item in scopes { match item { Str(s) if s == "user:profile" => return Ok(None); Str(s) if s == "user:inference" => inference = true; _ => () } }
+      if !inference { return Ok(None) }
+    }
+    _ => return Ok(None)
+  }
+  match prop(login,"expiresAt") { Num(n,_) if n > clock_now_ms(w).to_double() => (); _ => return Err("session credential expired") }
+  match optional(field(login,"accessToken")) { Some(token) => Ok(Some(token)); None => Err("missing session credential") }
+}
+
+fn plan(w : World, data : String, assets : String, port : Int, row : Map[String,base_codec::Json]) -> Result[(station_drivers::DriverLaunchSpec,String),String] {
+  let runtime = text_column(row,"runtime")
+  let profile = profile_config(w,data,text_column(row,"profile"),runtime)?
+  let home = home_workspace(w,data)
+  if !session_member(w,data,optional(text_column(row,"ws"))) { return Err("station is not a member of the session workspace") }
+  if !station_drivers::allowed_in(profile,optional(text_column(row,"ws")),home) { return Err("profile unavailable in this workspace") }
+  let kind = match profile.runtime { Some(k) => k; None => return Err("unknown agent runtime") }
+  let external = if runtime == "claude" { claude_token(w,profile)? } else { None }
+  let cwd = optional(text_column(row,"cwd")).unwrap_or(text_column(row,"workspace"))
+  let opts = station_drivers::OpenOptions::new(text_column(row,"key"),profile,cwd,"http://127.0.0.1:"+port.to_string()+"/mcp",text_column(row,"token"),env_get(w,"HOME").unwrap_or(""),fn(p : String) -> Bool { fs_exists(w,p) },fn() -> String { new_id(w) })
+  let fast = match row.get("fast") { Some(Num(n,_)) => Some(n != 0.0); _ => None }
+  if runtime=="agy" { install_agy_hook(w,assets,profile.home)? }
+  let spec = station_drivers::build_driver_launch(kind,station_drivers::OpenOptions::{..opts,assets_dir:assets,data_dir:data,station_env:station_environment(),model:optional(text_column(row,"model")),effort:optional(text_column(row,"effort")),fast:fast,speed:optional(text_column(row,"speed")),resume:optional(text_column(row,"runtime_session_id")),external_token:external})?
+  Ok((spec,profile.home))
+}
+
+fn new_id(_ : World) -> String {
+  match station_sys::random_bytes(16) {
+    Ok(raw) if raw.length() == 16 => station_drivers::uuid_v4_from_bytes(raw)
+    _ => ""
+  }
+}
+
+fn full_member(cloud : base_codec::Json, wanted : Option[String]) -> Bool {
+  let home = field(cloud,"workspace")
+  if home=="" || !matches_null(prop(cloud,"removed_at")) { return false }
+  let ws = wanted.unwrap_or(home)
+  if has_name(string_items(prop(cloud,"rig_due")),ws) { return false }
+  if ws==home { return matches_null(prop(cloud,"rig")) }
+  match prop(cloud,"joined") {
+    Arr(members) => { for member in members { if field(member,"workspace")==ws { return matches_null(prop(member,"rig")) } } }
+    _ => ()
+  }
+  false
+}
+
+fn session_member(w : World, data : String, ws : Option[String]) -> Bool {
+  match disk_json(w,data+"/mesh/cloud.json") { Ok(cloud) => full_member(cloud,ws); _ => false }
+}
+
+fn home_workspace(w : World, data : String) -> Option[String] {
+  match disk_json(w,data+"/mesh/cloud.json") {
+    Ok(cloud) if matches_null(prop(cloud,"removed_at")) => optional(field(cloud,"workspace"))
+    _ => None
+  }
+}

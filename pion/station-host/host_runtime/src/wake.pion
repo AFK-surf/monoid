@@ -1,0 +1,29 @@
+// Mailbox::new, send, receive and subscribe predate World parameters. Bind
+// only the three descriptor operations they need. Their native runtime ABI
+// ignores the context pointer on all targets. Closing uses the typed builtin.
+extern "C" fn pion_poll_wakeup_open(context : Ptr) -> Int64
+extern "C" fn pion_poll_wakeup_signal(context : Ptr, fd : Int) -> Int
+extern "C" fn pion_poll_wakeup_drain(context : Ptr, fd : Int) -> Int
+
+pub val struct Wake {
+  reader : Int
+  writer : Int
+}
+
+fn Wake::open() -> Result[Wake, String] {
+  let pair = pion_poll_wakeup_open(ptr_null())
+  if pair < 0L { return Err("cannot open wake handle") }
+  Ok(Wake::{ reader: (pair >> 32L).to_int(), writer: pair.to_int() })
+}
+
+fn Wake::signal(self : Wake) -> Unit {
+  let _ = pion_poll_wakeup_signal(ptr_null(), self.writer)
+}
+
+fn Wake::drain(self : Wake) -> Unit {
+  let _ = pion_poll_wakeup_drain(ptr_null(), self.reader)
+}
+
+fn Wake::close(self : Wake, w : World) -> Unit {
+  poll_wakeup_close(w, self.reader, self.writer)
+}

@@ -1,0 +1,134 @@
+// A workspace's memory brought to where its files now are (1:1 `station/src/share/memory.ts` `#placed`): the
+// station's home workspace changed (a joined one took over, an enrolment anew), so the agents' home or
+// `workspaces/<id>` is the workspace's now and holds another workspace's files, or none. Nothing there is taken for an
+// edit or a deletion: what is not of the workspace's records is moved aside (`<data>/share/memory/aside/`), and its
+// records are written there from blobs/ (one that cannot be is forgotten, for the other stations to bring again).
+
+import "base_codec"
+import "crypto"
+import "nodepath"
+import "station_common"
+
+/// Where in the agents' home a workspace's files are, as `<ws>.json` `dir` keeps it ("" or `workspaces/<id>`).
+pub fn mem_dir_of(ws_rel : String) -> String {
+  if ws_rel.ends_with("/") { ws_rel.slice(0, ws_rel.length() - 1) } else { ws_rel }
+}
+
+fn mem_join_rel(sep : String, base : String, rel : String) -> String {
+  let parts = [base]
+  let rs = rel.split("/")
+  for i in 0..<rs.length() {
+    parts.push(rs[i])
+  }
+  nodepath::join(sep, parts)
+}
+
+/// Whether another workspace's records say `dir` of the agents' home is where its files are.
+fn mem_dir_claimed(cfg : MemFsConfig, ops : MemFsOps, ws : String, dir : String) -> Bool {
+  let root = nodepath::join(cfg.sep, [cfg.data_dir, "share", "memory"])
+  let names = match (ops.read_dir)(root) {
+    Some(n) => n
+    None => return false
+  }
+  for i in 0..<names.length() {
+    let name = names[i]
+    if !name.ends_with(".json") || name == ws + ".json" { continue }
+    match (ops.read_file)(nodepath::join(cfg.sep, [root, name])) {
+      Ok(bytes) => {
+        match base_codec::json_parse(bytes.to_string()) {
+          base_codec::JsonParseResult::Ok(j) => if station_common::json_str_field(j, "dir") == Some(dir) { return true }
+          _ => ()
+        }
+      }
+      Err(_) => ()
+    }
+  }
+  false
+}
+
+/// `candidates` and `held`: what the scan found in the workspace's directory before it read anything. Whether the files
+/// were brought (the scan is then made again); records from before `dir` was kept are taken as made there.
+pub fn mem_place_with(
+  cfg : MemFsConfig,
+  ops : MemFsOps,
+  ws : String,
+  ws_home : String,
+  ws_rel : String,
+  kept : MemKeptState,
+  candidates : Array[(String, Int64, Int)],
+  held : Array[String],
+  now_ms : Int64,
+) -> Result[Bool, String] {
+  let sep = cfg.sep
+  let at = mem_dir_of(ws_rel)
+  if kept.dir == Some(at) { return Ok(false) }
+  let was = kept.dir
+  kept.dir = Some(at)
+  if was.is_none() && !(kept.fresh && mem_dir_claimed(cfg, ops, ws, at)) {
+    if kept.fresh { return Ok(false) }
+    return match mem_save_kept_with(cfg, ops, ws, kept.clock, kept.files, kept.owned_blobs) {
+      Ok(()) => Ok(false)
+      Err(e) => Err(e)
+    }
+  }
+  let aside = nodepath::join(sep, [cfg.data_dir, "share", "memory", "aside", ws + "-" + now_ms.to_string()])
+  let there : Map[String, String] = Map::new()
+  for i in 0..<candidates.length() {
+    let (rel, _, _) = candidates[i]
+    let bytes = match (ops.read_nofollow)(cfg.agent_home, ws_rel + rel, 0L, MEMORY_FILE_MOST.to_int64()) {
+      Some((b, _)) => b
+      None => continue
+    }
+    let hash = crypto::sha256_hex(bytes)
+    let mine = match kept.files.get(rel) {
+      Some(r) => r.hash == hash
+      None => false
+    }
+    if mine || (rel == "MEMORY.md" && mem_is_empty_memory_bytes(bytes)) {
+      there.set(rel, hash)
+      continue
+    }
+    let to = mem_join_rel(sep, aside, rel)
+    let _ = (ops.mkdir_p)(nodepath::dirname(sep, to))
+    if !(ops.rename)(mem_join_rel(sep, ws_home, rel), to) {
+      return Err("a file of another workspace's not moved aside: " + rel)
+    }
+    mem_cleanup_empty_skill_dirs(ops, ws_home, rel, sep)
+  }
+  let keys = mem_sort_strings(kept.files.keys())
+  for i in 0..<keys.length() {
+    let path = keys[i]
+    let rec = match kept.files.get(path) {
+      Some(r) if r.hash.length() > 0 && there.get(path) != Some(r.hash) => r
+      _ => continue
+    }
+    let old = match was {
+      Some(w) => match (ops.read_nofollow)(cfg.agent_home, (if w == "" { "" } else { w + "/" }) + path, 0L, MEMORY_FILE_MOST.to_int64()) {
+        Some((b, _)) if crypto::sha256_hex(b) == rec.hash => Some(b)
+        _ => None
+      }
+      None => None
+    }
+    let content = match mem_read_blob_with(cfg, ops, rec.hash) {
+      Some(b) => Some(b)
+      None => old
+    }
+    match content {
+      Some(b) if !mem_is_held(held, path) => {
+        let _ = (ops.mkdir_p)(nodepath::dirname(sep, mem_join_rel(sep, ws_home, path)))
+        if !(ops.write_atomic_nofollow)(cfg.agent_home, ws_rel + path, b, rec.mode) {
+          return Err("a file of the memory not written where the workspace's now are: " + path)
+        }
+        match mem_keep_blob_with(cfg, ops, rec.hash, b) {
+          Ok(h) => kept.owned_blobs.set(h, true)
+          Err(e) => return Err(e)
+        }
+      }
+      _ => kept.files.remove(path)
+    }
+  }
+  match mem_save_kept_with(cfg, ops, ws, kept.clock, kept.files, kept.owned_blobs) {
+    Ok(()) => Ok(true)
+    Err(e) => Err(e)
+  }
+}

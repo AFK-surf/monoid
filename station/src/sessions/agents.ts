@@ -806,7 +806,7 @@ export const AgentsLive = (control: Control) =>
         loginExpired: (id) => accounts.markLoginExpired(id),
         borrowUnavailable: (id) => accounts.markBorrowUnavailable(id),
         changed: () => events.overviewSoon("sharing"),
-        recheck: () => accounts.recheckBorrowed(),
+        recheck: (host) => accounts.recheckBorrowed(host),
         profileAdded: (id) => accounts.sharedAdded(id),
         profileChanged: (id, reset) => accounts.sharedChanged(id, reset),
         quotaReset: (id) => accounts.sharedQuotaReset(id),

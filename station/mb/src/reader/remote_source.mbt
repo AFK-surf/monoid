@@ -639,7 +639,15 @@ async fn Actors::tool(self : Actors, tool : String, session : String, args : Jso
       if field_of(described, "sync") is Null {
         raise refusal("\{station} is from before directory sync and would run the task without the files; update that station first, or upload inputs with station_file")
       }
-      spec["dir"] = self.rnode("resolve", [jstr(d)])
+      let resolved = self.rnode("resolve", [jstr(d)])
+      spec["dir"] = resolved
+      if resolved is String(rd) {
+        if self.compute_pool_hint(rd) is Some((pool_id, pool_slug)) {
+          // Top-level placement hints (outside `spec`) so rolling upgrades and retries keep `spec` equality intact.
+          request["pool"] = jstr(pool_id)
+          request["poolSlug"] = jstr(pool_slug)
+        }
+      }
     }
     match back {
       Null => ()
@@ -653,7 +661,17 @@ async fn Actors::tool(self : Actors, tool : String, session : String, args : Jso
     if text_of(self.read_json(prepared), "preparing") != attempt {
       raise refusal("a newer prepare superseded this one; prepare again before starting")
     }
-    self.write_json(prepared, { "workspace": jstr(workspace), "session": jstr(session), "station": jstr(station), "key": jstr(key), "dir": spec.get("dir").unwrap_or(Json::null()), "back": spec.get("back").unwrap_or(Json::null()), "small": spec.get("small").unwrap_or(jbool(false)), "screen": spec.get("screen").unwrap_or(jbool(false)) })
+    self.write_json(prepared, {
+      "workspace": jstr(workspace),
+      "session": jstr(session),
+      "station": jstr(station),
+      "key": jstr(key),
+      "dir": spec.get("dir").unwrap_or(Json::null()),
+      "mirror": field_of(answer, "dir"),
+      "back": spec.get("back").unwrap_or(Json::null()),
+      "small": spec.get("small").unwrap_or(jbool(false)),
+      "screen": spec.get("screen").unwrap_or(jbool(false)),
+    })
     return answer
   }
   request["spec"] = Json::object(spec)
@@ -673,7 +691,11 @@ async fn Actors::tool(self : Actors, tool : String, session : String, args : Jso
       raise refusal("the last prepare failed or is still in progress; prepare again before starting this key")
     }
     if field_of(local, "dir") is String(dir) {
-      let id = rhash(Json::array([jstr(workspace), jstr(session), jstr(station), jstr(dir)]))
+      let sync_lane = match field_of(local, "mirror") {
+        String(m) if m != "" => m
+        _ => dir
+      }
+      let id = rhash(Json::array([jstr(workspace), jstr(session), jstr(station), jstr(sync_lane)]))
       let sync = self.sync_of(id, key, [jstr(station), jstr(workspace), jstr(session), jstr(key), jstr(dir)])
       guard self.bounded(sync.result, sync_answer_ms) is Some(got) else {
         return {

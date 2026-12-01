@@ -16,9 +16,9 @@ fn viewer(ws : String) -> host_upkeep::UpkeepViewer {
   host_upkeep::UpkeepViewer::{workspace:ws,home:ws == "home",scopes:["write"],email:"lin@example.com",lang:"en",manage:true}
 }
 
-fn query(w : World,data : String,lib : String,ws : String,query : String) -> Result[String,String] {
+fn query(w : World,data : String,ws : String,query : String) -> Result[String,String] {
   let db = match sql_db::Db::attach(data + "/stillfail.db") { Ok(d) => d; Err(e) => return Err(e.message) }
-  let catalog = host_upkeep::SearchCatalog::{shell_library:lib,files:None,
+  let catalog = host_upkeep::SearchCatalog::{files:None,
     chat_link:fn(_v : host_upkeep::UpkeepViewer,chat : String) -> Option[String] { Some("https://example.com/chat/" + chat) },
     index_pending:fn(scope_index : Bool,list_index : Bool) -> Unit {
       let _ = fs_write(w,data + "/pending",if scope_index { "scope" } else if list_index { "list" } else { "" })

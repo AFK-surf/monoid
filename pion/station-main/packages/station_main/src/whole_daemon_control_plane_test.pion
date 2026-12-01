@@ -1,0 +1,81 @@
+// Pure-Pion regression tests for control-plane daemon glue (`whole_daemon_control_plane.pion`):
+// - Unix wall-clock seconds signing (`control_plane_sign_mcp_request`)
+// - `channel_outbound` held-post filtering & `send=<held_id>` stored-text fallback (`cp_resolve_channel_outbound`)
+// - `managed_mcp` config preservation across config.json hot-reloads
+
+import "base_codec"
+import "station_cloud"
+import "station_common"
+import "station_tools"
+
+fn cp_t_assert(cond : Bool, msg : String) -> Unit {
+  if !cond { panic("whole_daemon_control_plane_test failed: " + msg) }
+}
+
+fn cp_t_json(s : String) -> base_codec::Json {
+  match base_codec::json_parse(s) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic("invalid json: " + e)
+  }
+}
+
+test "control_plane: Ed25519 MCP signing uses Unix wall_ms seconds and locks provider mcp_tag" {
+  let sk = station_cloud::StationKey::{ id: "st-1", seed: Bytes::new(32) }
+  let hdrs = match control_plane_sign_mcp_request(
+    sk,
+    "https://mcp.example.com/v1/rpc",
+    "comma-station-mcp-v1",
+    "comma-station-mcp-v1",
+    "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}",
+    1796136000000L,
+  ) {
+    Ok(h) => h
+    Err(e) => panic("sign failed: " + e)
+  }
+  let mut got_ts = ""
+  let mut got_sig = ""
+  for i in 0..<hdrs.length() {
+    let k = station_common::ascii_lower(hdrs[i].0)
+    if k == "x-stillfail-ts" { got_ts = hdrs[i].1 }
+    if k == "x-stillfail-signature" { got_sig = hdrs[i].1 }
+  }
+  cp_t_assert(got_ts == "1796136000", "x-stillfail-ts must be Unix seconds, got " + got_ts)
+  cp_t_assert(got_sig.length() > 16, "x-stillfail-signature non-empty")
+
+  // Fail-closed: empty expected_tag (stillfail provider) MUST be rejected
+  cp_t_assert(control_plane_sign_mcp_request(sk, "https://mcp.example.com/v1", "", "", "{}", 1796136000000L).is_err(), "empty expected_tag rejected")
+  // Fail-closed: arbitrary cloud authScope MUST be rejected
+  cp_t_assert(control_plane_sign_mcp_request(sk, "https://mcp.example.com/v1", "stillfail-station-notify-v1", "comma-station-mcp-v1", "{}", 1796136000000L).is_err(), "mismatched authScope rejected")
+}
+
+test "control_plane: channel_outbound skips held posts and resolves send=<held_id> stored text" {
+  // Held post MUST NOT emit channel_outbound
+  let held_pj = cp_t_json("{\"held\":true,\"id\":\"h-1\",\"thread\":10}")
+  cp_t_assert(cp_resolve_channel_outbound(held_pj, "draft text", "draft text", "999").is_none(), "held post skipped")
+
+  // Normal post emits directly
+  let normal_pj = cp_t_json("{\"ts\":\"1796136001.000\",\"thread\":10}")
+  match cp_resolve_channel_outbound(normal_pj, "hello world", "", "999") {
+    Some((mid, txt)) => cp_t_assert(mid == "1796136001.000" && txt == "hello world", "normal post emitted")
+    None => panic("expected normal post outbound")
+  }
+
+  // `send=<held_id>` has empty post_text_raw and resolves from stored_text in `entries`
+  let send_pj = cp_t_json("{\"ts\":\"1796136002.000\",\"thread\":10}")
+  match cp_resolve_channel_outbound(send_pj, "", "released held text", "999") {
+    Some((mid, txt)) => cp_t_assert(mid == "1796136002.000" && txt == "released held text", "send=<held_id> resolved")
+    None => panic("expected send=<held_id> outbound")
+  }
+
+  // Empty text on both produces None
+  cp_t_assert(cp_resolve_channel_outbound(send_pj, "", "", "999").is_none(), "empty text skipped")
+}
+
+test "control_plane: managed_mcp_servers preserved across config.json hot-reload merge" {
+  let managed = cp_t_json("{\"cloud_gw\":{\"type\":\"http\",\"url\":\"https://mcp.example.com/rpc\",\"auth\":\"station_ed25519\"}}")
+  let reloaded_cfg = cp_t_json("{\"mcpServers\":{\"local_tool\":{\"type\":\"http\",\"url\":\"http://127.0.0.1:8080\"}}}")
+  let merged = station_tools::merge_managed_mcp_configs(reloaded_cfg, managed)
+  let srvs = match base_codec::json_get(merged, "mcpServers") { Some(s) => s, None => panic("missing mcpServers") }
+  cp_t_assert(base_codec::json_get(srvs, "cloud_gw").is_some(), "managed server preserved after reload")
+  cp_t_assert(base_codec::json_get(srvs, "local_tool").is_some(), "local server preserved after reload")
+}
