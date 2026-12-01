@@ -14,7 +14,11 @@
 //   timer deadline reached. It is woken by `mb_core_send`, `mb_core_wake`, its timer deadline, or
 //   `mb_core_stop`, and never polls.
 
+#ifdef _MSC_VER
+#include "win_pthread.h" // pion/base/packages/shell/native: no <pthread.h> or clock_gettime in the MSVC runtime
+#else
 #include <pthread.h>
+#endif
 #include <stddef.h>
 #include <stdio.h>
 #include <time.h>
