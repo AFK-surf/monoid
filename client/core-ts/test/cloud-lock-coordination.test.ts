@@ -724,9 +724,13 @@ test("workspace lock open() reset & pause safety: >5m paused delivery never dele
   wireCloud(rB);
 
   // 1. Device A calls open(): Cloud CAS commits genesisA, ST persists it, then ST drops before returning the ACK!
+  // Since ST is now unreachable, open() fails closed (`lock_station_offline`) with 0 DELETEs (cannot prove ST didn't persist).
   loseStationAck = true;
-  const openedA = (await rA.ask("lock.open", { workspace: "ws" })) as { head: Head };
-  const genesisAHash = openedA.head.genesis;
+  await assert.rejects(
+    rA.ask("lock.open", { workspace: "ws" }),
+    (e: unknown) => (e as { code?: string })?.code === "lock_station_offline",
+  );
+  const genesisAHash = entryHash(rA.cloud.chains.get("ws")![0]!);
   assert.equal(stationChain.length, 1, "station ST persisted genesisA before ACK was lost");
   assert.ok(held(innerA, "ws")?.head == null || held(innerA, "ws")?.cloudOnly === true, "Device A never got station confirmation");
 
@@ -797,6 +801,7 @@ test("interleaved parallel readLockOnce: stale pre-confirmation head:null never 
         return Effect.succeed({ head: h, entries: [...stationChain], serves: ["told", "forks", "devices"] });
       }
       if (method === "POST" && path === "/lock" && body && typeof body === "object" && Array.isArray((body as { entries?: Entry[] }).entries)) {
+        stationDown = true;
         return Effect.fail(new CoreError("offline", "paused"));
       }
     }
@@ -811,10 +816,12 @@ test("interleaved parallel readLockOnce: stale pre-confirmation head:null never 
     }
     return r.cloud.reply(req);
   });
-  const opened = (await r.ask("lock.open", { workspace: "ws" })) as { head: Head };
-  const gen = opened.head.genesis;
+  await assert.rejects(
+    r.ask("lock.open", { workspace: "ws" }),
+    (e: unknown) => (e as { code?: string })?.code === "lock_station_offline",
+  );
+  const gen = entryHash(r.cloud.chains.get("ws")![0]!);
   // Fall back to Cloud (`cloudOnly: true`) while ST is temporarily down so readLockOnce can run in parallel.
-  stationDown = true;
   await inner.runner.run(read(inner, "ws"));
   assert.equal(held(inner, "ws")?.head?.genesis, gen);
   assert.equal(held(inner, "ws")?.cloudOnly, true);
@@ -835,6 +842,180 @@ test("interleaved parallel readLockOnce: stale pre-confirmation head:null never 
   assert.equal(deletes, 0, "stale pre-confirmation Read A MUST send 0 DELETEs");
   assert.equal(held(inner, "ws")?.head?.genesis, gen, "confirmed root stays held");
   assert.equal(entryHash(r.cloud.chains.get("ws")![0]!), gen, "Cloud root stays intact");
+});
+
+test("Astra R7 P1 #1/#2/#3 + Opus R7: partial station answer keeps cloudOnly (0 DELETE), open() pins on ACK before offline fallback, delayed null Cloud readOnce never clears confirmed pin, and definite station refusal cleans up own Cloud genesis", async () => {
+  const S1 = "aa".repeat(32);
+  const S2 = "bb".repeat(32);
+  const g = grant();
+  const ownerView = { members: [{ sub: "s1", email: "a@x.com", role: "owner" }] };
+
+  // --- 1. Astra R7 P1 #1: S1:null + S2:timeout MUST NOT promote cloudOnly to confirmed; subsequent S1:null+S2:null -> 0 DELETEs! ---
+  const r1 = await rig((signer) => ({
+    ws: wsGenesis("ws", signer, true, [{ key: S1, name: "s1" }, { key: S2, name: "s2" }], g.keys, ME, []),
+  }), undefined, [S1, S2], [], undefined, [], ownerView);
+  const inner1 = r1.core.inner;
+  const g1 = entryHash(r1.cloud.chains.get("ws")![0]!);
+  let s1Down = true;
+  let s2Down = true;
+  let deletes1 = 0;
+  inner1.stations.requests.call = (addr, method, path) => {
+    if (method === "GET" && path.startsWith("/lock")) {
+      if (addr.station === S1 && !s1Down) return Effect.succeed({ head: null, entries: [], serves: ["told", "forks"] });
+      if (addr.station === S2 && !s2Down) return Effect.succeed({ head: null, entries: [], serves: ["told", "forks"] });
+    }
+    return Effect.fail(new CoreError("offline", "timeout"));
+  };
+  stationReplies(r1.host, (req) => {
+    if (req.url.endsWith("/.well-known/stillfail-grant-keys")) return g.keys;
+    if (/\/v1\/workspaces\/ws\/lock(\?.*)?$/.test(req.url) && req.method === "DELETE") {
+      deletes1++;
+      r1.cloud.chains.delete("ws");
+      return { ok: true };
+    }
+    return r1.cloud.reply(req);
+  });
+  // Read from Cloud fallback -> cloudOnly: true.
+  await inner1.runner.run(read(inner1, "ws"));
+  assert.equal(held(inner1, "ws")?.head?.genesis, g1);
+  assert.equal(held(inner1, "ws")?.cloudOnly, true, "Cloud fallback sets cloudOnly: true");
+  // Partial station response: S1 answers head: null, S2 times out -> MUST keep cloudOnly: true!
+  s1Down = false;
+  s2Down = true;
+  await inner1.runner.run(read(inner1, "ws"));
+  assert.equal(held(inner1, "ws")?.head?.genesis, g1);
+  assert.equal(held(inner1, "ws")?.cloudOnly, true, "partial station answer without matching genesis MUST keep cloudOnly: true");
+  // Now BOTH S1 and S2 answer head: null -> MUST send 0 DELETEs and leave Cloud root intact!
+  s2Down = false;
+  await inner1.runner.run(read(inner1, "ws"));
+  await r1.host.time.pass(200);
+  assert.equal(deletes1, 0, "unconfirmed cloudOnly root after partial station answer MUST send 0 DELETEs");
+  assert.equal(entryHash(r1.cloud.chains.get("ws")![0]!), g1, "Cloud root stays intact");
+
+  // --- 2. Astra R7 P1 #2: open() receives station ACK, station IMMEDIATELY goes offline before trailing GET, Cloud serves foreign root -> original root stays pinned! ---
+  const r2 = await rig(() => ({}), undefined, S1, [], undefined, [], ownerView);
+  const inner2 = r2.core.inner;
+  const evilSigner = elsewhere();
+  const foreignGen: Entry = (() => {
+    const e = next("ws", null, r2.host.nowMs() / 1000, "genesis", {
+      owner: "s1", origins: ["https://stillfail.test"], rp_id: "stillfail.test", cloud_keys: g.keys,
+      members: [{ sub: "s1", email: "a@x.com", role: "owner" }],
+      devices: [{ id: ME, sub: "s1", kind: "app", label: "Evil", sign_key: evilSigner.id }],
+      passkeys: [], stations: [{ key: S1, name: "s1" }], gateways: [],
+    });
+    return { ...e, sig: { key: evilSigner.id, alg: "Ed25519", sig: evilSigner.signBytes(signedBytes(entryHash(e))) } };
+  })();
+  let stOfflineAfterAck = false;
+  let serveForeignOnCloud = false;
+  inner2.stations.requests.call = (addr, method, path, body) => {
+    if (addr.station === S1 && path.startsWith("/lock")) {
+      if (stOfflineAfterAck) return Effect.fail(new CoreError("offline", "offline right after ACK"));
+      if (method === "GET") return Effect.succeed({ head: null, entries: [], serves: ["told", "forks"] });
+      if (method === "POST" && path === "/lock" && body && typeof body === "object" && Array.isArray((body as { entries?: Entry[] }).entries)) {
+        const es = (body as { entries: Entry[] }).entries;
+        stOfflineAfterAck = true;
+        serveForeignOnCloud = true;
+        return Effect.succeed({ taken: es.length, head: { seq: 0, hash: entryHash(es[0]!), genesis: entryHash(es[0]!) } });
+      }
+    }
+    return Effect.fail(new CoreError("offline", "offline"));
+  };
+  stationReplies(r2.host, (req) => {
+    if (req.url.endsWith("/.well-known/stillfail-grant-keys")) return g.keys;
+    if (/\/v1\/workspaces\/ws\/lock/.test(req.url) && req.method === "GET" && serveForeignOnCloud) {
+      return { head: { seq: 0, hash: entryHash(foreignGen), genesis: entryHash(foreignGen) }, entries: [foreignGen] };
+    }
+    return r2.cloud.reply(req);
+  });
+  const opened2 = (await r2.ask("lock.open", { workspace: "ws" })) as { head: Head };
+  assert.equal(held(inner2, "ws")?.head?.genesis, opened2.head.genesis, "open() pinned confirmed root before trailing offline fallback");
+  assert.equal(held(inner2, "ws")?.cloudOnly, undefined, "station-ACKed root is persisted as confirmed (cloudOnly absent)");
+  assert.equal((inner2.data.record("lock", "ws") as { head?: Head } | undefined)?.head?.genesis, opened2.head.genesis, "persisted record keeps original root (rejects foreign Cloud root)");
+
+  // --- 3. Astra R7 P1 #3: Delayed null Cloud readOnce arriving AFTER concurrent station confirmation MUST NOT clear confirmed pin! ---
+  const r3 = await rig((signer) => ({
+    ws: wsGenesis("ws", signer, true, [{ key: S1, name: "s1" }], g.keys, ME, []),
+  }), undefined, S1, [], undefined, [], ownerView);
+  const inner3 = r3.core.inner;
+  const g3Entries = [...r3.cloud.chains.get("ws")!];
+  const g3 = entryHash(g3Entries[0]!);
+  let st3Up = false;
+  const cloudGetStarted = Deferred.makeUnsafe<void>();
+  const cloudGetRelease = Deferred.makeUnsafe<void>();
+  let holdCloudGet = true;
+  const origReq3 = inner3.provider.request.bind(inner3.provider);
+  inner3.provider.request = (sub, method, path, body, opts) => {
+    if (method === "GET" && path.startsWith("/v1/workspaces/ws/lock") && holdCloudGet) {
+      holdCloudGet = false;
+      return Effect.gen(function* () {
+        yield* Deferred.succeed(cloudGetStarted, undefined);
+        yield* Deferred.await(cloudGetRelease);
+        return { head: null, entries: [] };
+      });
+    }
+    return origReq3(sub, method, path, body, opts);
+  };
+  inner3.stations.requests.call = (addr, method, path) => {
+    if (addr.station === S1 && st3Up && method === "GET" && path.startsWith("/lock")) {
+      return Effect.succeed({ head: { seq: 0, hash: g3, genesis: g3 }, entries: g3Entries, serves: ["told", "forks"] });
+    }
+    return Effect.fail(new CoreError("offline", "offline"));
+  };
+  // Start Cloud fallback read while station is down and local held === null; pause Cloud GET returning { head: null }.
+  const delayedCloudRead = inner3.runner.fork(read(inner3, "ws"));
+  await inner3.runner.run(Deferred.await(cloudGetStarted));
+  // Meanwhile station comes online and confirms g3!
+  st3Up = true;
+  await inner3.runner.run(read(inner3, "ws"));
+  assert.equal(held(inner3, "ws")?.head?.genesis, g3);
+  assert.equal(held(inner3, "ws")?.cloudOnly, undefined);
+  // Release delayed null Cloud GET -> MUST NOT clear g3 in memory or persisted storage!
+  await inner3.runner.run(Deferred.succeed(cloudGetRelease, undefined));
+  await r3.host.time.pass(200);
+  void delayedCloudRead;
+  assert.equal(held(inner3, "ws")?.head?.genesis, g3, "delayed null Cloud readOnce MUST NOT clear confirmed pin in memory");
+  assert.equal((inner3.data.record("lock", "ws") as { head?: Head } | undefined)?.head?.genesis, g3, "delayed null Cloud readOnce MUST NOT clear persisted record");
+
+  // --- 4. Opus R7: open() when all target stations reject POST and positively confirm head === null cleans up own Cloud genesis so retry succeeds! ---
+  const r4 = await rig(() => ({}), undefined, S1, [], undefined, [], ownerView);
+  const inner4 = r4.core.inner;
+  let rejectOnce = true;
+  let st4Chain: Entry[] = [];
+  let deletes4: string[] = [];
+  inner4.stations.requests.call = (addr, method, path, body) => {
+    if (addr.station === S1 && path.startsWith("/lock")) {
+      if (method === "GET") {
+        const h = st4Chain.length === 0 ? null : { seq: 0, hash: entryHash(st4Chain[0]!), genesis: entryHash(st4Chain[0]!) };
+        return Effect.succeed({ head: h, entries: [...st4Chain], serves: ["told", "forks"] });
+      }
+      if (method === "POST" && path === "/lock" && body && typeof body === "object" && Array.isArray((body as { entries?: Entry[] }).entries)) {
+        if (rejectOnce) {
+          rejectOnce = false;
+          return Effect.fail(new CoreError("lock_refused", "temporary refusal"));
+        }
+        st4Chain = [...(body as { entries: Entry[] }).entries];
+        return Effect.succeed({ taken: st4Chain.length, head: { seq: 0, hash: entryHash(st4Chain[0]!), genesis: entryHash(st4Chain[0]!) } });
+      }
+    }
+    return Effect.fail(new CoreError("offline", "offline"));
+  };
+  stationReplies(r4.host, (req) => {
+    if (req.url.endsWith("/.well-known/stillfail-grant-keys")) return g.keys;
+    if (/\/v1\/workspaces\/ws\/lock(\?.*)?$/.test(req.url) && req.method === "DELETE") {
+      deletes4.push(new URL(req.url).searchParams.get("genesis") ?? "");
+      r4.cloud.chains.delete("ws");
+      return { ok: true };
+    }
+    return r4.cloud.reply(req);
+  });
+  await assert.rejects(
+    r4.ask("lock.open", { workspace: "ws" }),
+    (e: unknown) => (e as { code?: string })?.code === "lock_station_refused",
+  );
+  assert.equal(deletes4.length, 1, "definite station refusal conditionally DELETEs own just-committed genesis from Cloud");
+  assert.equal(r4.cloud.chains.has("ws"), false, "Cloud cleaned up — no lock_exists dead end");
+  const retry4 = (await r4.ask("lock.open", { workspace: "ws" })) as { head: Head };
+  assert.equal(held(inner4, "ws")?.head?.genesis, retry4.head.genesis, "retry open() succeeds cleanly");
 });
 
 test("pre-Wave-2 upgraded device holding an unmoved lock recovers cleanly when all stations reset while offline, and open() rejects invalid local genesis with 0 Cloud/station POSTs (Astra R6 P1 #2 & P2 #3)", async () => {

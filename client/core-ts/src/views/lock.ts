@@ -1240,8 +1240,12 @@ function readLockOnce(inner: Inner, ws: string, stations: string[], said?: { ref
       }
     }
     // Record stations observed holding the active genesis (prevents moved locks from re-bringing reset stations).
-    if (head !== null) keepPinned(inner, ws, head.genesis, served.flatMap((a) => (a.head !== null && a.head.genesis === head!.genesis ? [a.id] : [])));
-    yield* hold(inner, ws, sub, head, entries, mergeSeen([...(whole ? [] : [(was?.seen ?? []) as J[]]), ...served.map((a) => a.seen)]), head === null ? [] : parted, logsKept || bodiesKept || leftCleared, headsMoved);
+    // Only clear `cloudOnly` when at least one station positively confirmed `head.genesis` (a partial read where S1
+    // answers null and S2 times out must never promote a Cloud-only root to station-confirmed!).
+    const confirmedIds = head === null ? [] : served.flatMap((a) => (a.head !== null && a.head.genesis === head!.genesis ? [a.id] : []));
+    if (head !== null && confirmedIds.length > 0) keepPinned(inner, ws, head.genesis, confirmedIds);
+    const stayCloudOnly = head !== null && confirmedIds.length === 0 && was?.cloudOnly === true;
+    yield* hold(inner, ws, sub, head, entries, mergeSeen([...(whole ? [] : [(was?.seen ?? []) as J[]]), ...served.map((a) => a.seen)]), head === null ? [] : parted, logsKept || bodiesKept || leftCleared, headsMoved, stayCloudOnly);
     if (leftCleared) {
       touch(inner, ws);
       pairs.moved(inner, ws);
@@ -1485,6 +1489,11 @@ function hold(inner: Inner, ws: string, sub: string, said: Head | null, entries:
     if (said !== null && inner.provider.kind === "stillfail") yield* Effect.ignore(new Lock(inner, ws, sub, null).base());
     // (as held now, not as it was when the read began)
     const was = held(inner, ws);
+    // A Cloud-only fallback read (`cloudOnly === true`) can NEVER clear or switch a live active station-confirmed pin
+    // (closing delayed null/foreign Cloud GET responses that arrive after a concurrent station confirmation).
+    if (cloudOnly && was?.head != null && was.cloudOnly !== true && !fold(was.entries).disabled) {
+      if (said === null || said.genesis !== was.head.genesis) return;
+    }
     const now = chosen(was, said, entries, parted);
     const head = now.head;
     const nextCloudOnly = head !== null && cloudOnly && (was?.head == null || was.head.genesis !== head.genesis || was.cloudOnly === true);
@@ -5295,7 +5304,40 @@ export class Lock {
             return h !== null && h.genesis === head.genesis;
           })
           .map(([id]) => id);
-        if (pinnedIds.length > 0) keepPinned(inner, self.ws, head.genesis, pinnedIds);
+        if (pinnedIds.length > 0) {
+          keepPinned(inner, self.ws, head.genesis, pinnedIds);
+          yield* self.#taken(head, [genesis]);
+        } else if (targetIds.length > 0) {
+          // Verify whether any target station actually persisted `genesis` (lost POST ACK) or all positively report
+          // `head === null` (definite non-persistence -> safe to conditionally DELETE our own just-committed genesis).
+          const probes = yield* Effect.forEach(
+            targetIds,
+            (id) =>
+              Effect.map(
+                Effect.result(Effect.timeoutOption(inner.stations.requests.call(new StationAddr(self.ws, id), "GET", "/lock?after=999999999", null, { quiet: true }), ASKED_MS)),
+                (r) => {
+                  if (r._tag !== "Success" || r.success._tag !== "Some") return "unreachable" as const;
+                  const h = readHead(get(r.success.value, "head"));
+                  if (h !== null && h.genesis === head.genesis) return "pinned" as const;
+                  return h === null ? ("empty" as const) : ("other" as const);
+                },
+              ),
+            { concurrency: 4 },
+          );
+          const confirmedAfter = targetIds.filter((_, i) => probes[i] === "pinned");
+          if (confirmedAfter.length > 0) {
+            keepPinned(inner, self.ws, head.genesis, confirmedAfter);
+            yield* self.#taken(head, [genesis]);
+          } else {
+            if (probes.every((x) => x === "empty")) {
+              yield* Effect.ignore(
+                Effect.timeoutOption(self.#cloud("DELETE", `/lock?genesis=${encodeURIComponent(head.genesis)}`), ASKED_MS),
+              );
+              return yield* Effect.fail(new CoreError("lock_station_refused", "no station accepted the new workspace lock"));
+            }
+            return yield* Effect.fail(new CoreError("lock_station_offline", "no station confirmed the new workspace lock"));
+          }
+        }
         p.excluded.clear();
         return { head, stations: stations.map((s) => ({ id: s.key, name: s.name, pinned: pinned[s.key] ?? null })), devices: devices.length, members: members.length };
       }));
