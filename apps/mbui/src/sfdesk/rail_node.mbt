@@ -853,15 +853,12 @@ fn rail_workspaces_node(
           square=true,
           rest=@sfpages.workspace_menu_open,
           fn(k) {
-            k.sq.edge(By(fn() {
-              if shows_hide() {
-                (2.0, if over_hide.get() { @sf.theme().p.accent_text } else { @sf.theme().p.muted })
-              } else {
-                (0.0, 0L)
-              }
-            })).edge_dashed(Is(true)) |> ignore
             k.sq.pick(shows_hide, fn(slot, hide) {
               if hide {
+                slot.width(Is(Some(rail_sq_side))).height(Is(Some(rail_sq_side)))
+                .radius(By(fn() { @ui.tree_theme().corner(Sm) }))
+                .edge(By(fn() { (2.0, if over_hide.get() { @sf.theme().p.accent_text } else { @sf.theme().p.muted }) }))
+                .edge_dashed(Is(true)) |> ignore
                 if (tips.layer)() is Some(layer) {
                   layer.box(fn(hint) {
                     hint.over(Is(true)).beside(k.sq.id(), side=Right, along=Middle, offset=6.0)
