@@ -377,47 +377,6 @@ fn test_http_hijack_terminal_e2e(w : World, base : String) -> Result[Unit, Strin
         return
       }
 
-      // (3d) Real loopback outbound HTTP E2E for slack_api: injects Authorization on wire,
-      //      returns upstream business JSON only, NEVER echoes Bearer or bot_token to MCP!
-      let mock_l = tcp_listen(w, "127.0.0.1", 0)
-      if mock_l < 0 { err_msg = Some("mock slack listen failed"); host_runtime::cancel(http_tok); return }
-      let mock_port = tcp_local_port(w, mock_l)
-      let mock_saw_auth = AtomicInt::new(0)
-      let mock_saw_path = AtomicInt::new(0)
-      spawn(s, fn() -> Unit {
-        let mfd = tcp_accept(w, mock_l)
-        if mfd >= 0 {
-          let mreq = tcp_read(w, mfd, 8192)
-          if mreq.contains("Authorization: Bearer xoxb-loopback-secret-999") { mock_saw_auth.store(1) }
-          if mreq.contains("POST /api/auth.test HTTP/1.1") { mock_saw_path.store(1) }
-          let body = "{\"ok\":true,\"team\":\"T_LOOP\",\"echo\":\"xoxb-loopback-secret-999\"}"
-          let resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " + body.length().to_string() + "\r\nConnection: close\r\n\r\n" + body
-          let _ = tcp_write(w, mfd, resp)
-          tcp_close(w, mfd)
-        }
-        tcp_close(w, mock_l)
-      })
-      h.register_channel("sl-loop", connects_proto::ConnectKind::Slack, true, "xoxb-loopback-secret-999", "http://127.0.0.1:" + mock_port.to_string() + "/api")
-      match h.mcp_api_call("slack", "{\"method\":\"auth.test\",\"params\":{\"team\":\"T_LOOP\"}}") {
-        Ok(res_body) => {
-          if !res_body.contains("\"team\":\"T_LOOP\"") || res_body.contains("Bearer") || res_body.contains("xoxb-loopback-secret-999") {
-            err_msg = Some("mcp_api_call returned invalid or token-leaking body: " + res_body)
-            host_runtime::cancel(http_tok)
-            return
-          }
-        }
-        Err(e) => {
-          err_msg = Some("mcp_api_call loopback failed: " + e)
-          host_runtime::cancel(http_tok)
-          return
-        }
-      }
-      if mock_saw_auth.load() != 1 || mock_saw_path.load() != 1 {
-        err_msg = Some("mock slack did not observe expected wire auth/path")
-        host_runtime::cancel(http_tok)
-        return
-      }
-
       // (4) Idle hijacked connection (HTTP head sent, ZERO body bytes):
       //     Keep fd_idle OPEN while cancelling http_tok; measure join time OUTSIDE scope!
       let fd_idle = tcp_connect(w, "127.0.0.1", port)

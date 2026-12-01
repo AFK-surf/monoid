@@ -119,8 +119,8 @@ fn handle_command(
       sb.write_string("]")
       let _ = reply.send(sb.to_string())
     }
-    DeviceCommand::AskPhoneGrantForMcp(session, workspace, device, reason, at_ms, reply) => {
-      handle_ask_phone_grant_for_mcp(store, phones, seq, session, workspace, device, reason, at_ms, reply)
+    DeviceCommand::AskPhoneGrantForMcp(session, workspace, requester, device, reason, at_ms, reply) => {
+      handle_ask_phone_grant_for_mcp(store, phones, seq, session, workspace, requester, device, reason, at_ms, reply)
     }
     DeviceCommand::AskPhoneGrant(req, reply) => {
       let pending_req = grant_proto::PhoneRequestRecord::{
@@ -221,10 +221,10 @@ fn handle_command(
       handle_get_rigs(rigs, now_secs, workspace, reply)
     }
     DeviceCommand::AskStationUse(req, owner, reply) => {
-      handle_ask_station_use(store, seq, now_secs, req, owner, reply)
+      handle_ask_station_use(store, seq, now_secs, req, owner, "fixed", reply)
     }
-    DeviceCommand::AskStationUseForMcp(session, workspace, station, device, reason, timeout_secs, reply) => {
-      handle_ask_station_use_for_mcp(store, rigs, seq, now_secs, session, workspace, station, device, reason, timeout_secs, reply)
+    DeviceCommand::AskStationUseForMcp(session, workspace, station, device, reason, timeout_kind, timeout_secs, reply) => {
+      handle_ask_station_use_for_mcp(store, rigs, seq, now_secs, session, workspace, station, device, reason, timeout_kind, timeout_secs, reply)
     }
     DeviceCommand::DecideStationUse(dec_json, owner, reply) => {
       match rig_use_proto::StationUseDecision::from_json(dec_json) {
@@ -570,7 +570,55 @@ fn handle_start_phone_send(
     Ok(_) => ()
   }
   let tid = random_id("send_", seq)
-  let send_tok = match caller_stop { Some(t) => t; None => host_runtime::CancelToken::new() }
+  // Independent per-transfer child CancelToken: parent shutdown (`caller_stop`)
+  // propagates one-way to `send_tok`, while cancelling this transfer by `tid`
+  // never cancels `caller_stop` or sibling transfers.
+  let send_tok = host_runtime::CancelToken::new()
+  match caller_stop {
+    Some(parent) => {
+      if host_runtime::cancelled(parent) {
+        host_runtime::cancel(send_tok)
+      } else {
+        spawn(s, fn() -> Unit {
+          let opened : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, parent)
+          match opened {
+            Ok(r) => {
+              let sub_fd = host_runtime::subscribe(send_tok)
+              if sub_fd >= 0 {
+                let _ = r.add(w, sub_fd, 1, 1)
+                while !host_runtime::cancelled(send_tok) {
+                  match r.wait(w, 1000) {
+                    Ok(xs) => {
+                      let mut stop_loop = false
+                      for ev in xs {
+                        match ev {
+                          host_runtime::Ready::Cancelled => {
+                            host_runtime::cancel(send_tok)
+                            stop_loop = true
+                          }
+                          host_runtime::Ready::Source(1, _) => { stop_loop = true }
+                          _ => ()
+                        }
+                      }
+                      if stop_loop { break }
+                    }
+                    Err(_) => break
+                  }
+                }
+                let _ = r.remove(w, sub_fd)
+                host_runtime::unsubscribe(w, send_tok, sub_fd)
+              }
+              r.close(w)
+            }
+            Err(_) => {
+              if host_runtime::cancelled(parent) { host_runtime::cancel(send_tok) }
+            }
+          }
+        })
+      }
+    }
+    None => ()
+  }
   let alive = AtomicInt::new(1)
   let done : Channel[Result[PhoneSendOutcome, String]] = Channel::new(1)
   sends.set(tid, ActiveSend::{ token: send_tok, alive: alive })
@@ -591,6 +639,7 @@ fn handle_start_phone_send(
         alive.store(0)
       }
     }
+    host_runtime::cancel(send_tok)
   })
   let _ = reply.send(Ok(PhoneSendHandle::{
     transfer_id: own_str(tid),

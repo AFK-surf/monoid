@@ -10,7 +10,7 @@ fn is_devices_tool(name : String) -> Bool {
 }
 
 fn is_connects_tool(name : String) -> Bool {
-  name == "feishu_api" || name == "slack_api" || name == "browser" || name == "sign_in"
+  name == "browser" || name == "sign_in"
 }
 
 // Always force-overwrite `session` from the verified MCP bearer token;
@@ -35,10 +35,10 @@ fn session_workspace_dir(db : sql_db::Db, session : String) -> String {
   }
 }
 
-fn int64_field(args : base_codec::Json, key : String) -> Int64 {
-  match base_codec::json_get(args, key) {
-    Some(Num(f, _)) => f.to_int64()
-    _ => 0L
+fn session_created_by(db : sql_db::Db, session : String) -> String {
+  match db.first("SELECT COALESCE(created_by, '') AS created_by FROM sessions WHERE key=?1 LIMIT 1", [base_codec::json_str(session)]) {
+    Ok(Some(row)) => text_column(row, "created_by")
+    _ => ""
   }
 }
 
@@ -116,17 +116,16 @@ fn call_devices_or_connects_tool(
         let rigs = svc.get_rigs(ws).unwrap_or("{\"rigs\":[]}")
         text_result("{\"phones\":" + phones + ",\"rigs\":" + rigs + "}", false)
       }
-      "device_use" => match svc.ask_phone_grant_for_mcp(session, ws, field(args, "device").trim(), field(args, "reason").trim(), clock_now_ms(w)) {
-        Ok(v) => text_result(v, false)
-        Err(e) => text_result(e, true)
-      }
-      "station_use" => {
-        let dev = optional(field(args, "device").trim())
-        let timeout_secs = int64_field(args, "timeout")
-        match svc.ask_station_use_for_mcp(session, ws, field(args, "station").trim(), dev, field(args, "reason").trim(), timeout_secs) {
+      "device_use" => {
+        let requester = session_created_by(db, session)
+        match svc.ask_phone_grant_mcp_json(session, ws, requester, base_codec::json_stringify(args), clock_now_ms(w)) {
           Ok(v) => text_result(v, false)
           Err(e) => text_result(e, true)
         }
+      }
+      "station_use" => match svc.ask_station_use_mcp_json(session, ws, base_codec::json_stringify(args)) {
+        Ok(v) => text_result(v, false)
+        Err(e) => text_result(e, true)
       }
       _ => text_result("unknown device tool: " + name, true)
     }))
@@ -151,14 +150,6 @@ fn call_devices_or_connects_tool(
         Err(e) => text_result(e, true)
       }
       "sign_in" => match svc.handle_sign_in_json(force_session_field(args, session)) {
-        Ok(v) => text_result(v, false)
-        Err(e) => text_result(e, true)
-      }
-      "slack_api" => match svc.mcp_api_call("slack", base_codec::json_stringify(args)) {
-        Ok(v) => text_result(v, false)
-        Err(e) => text_result(e, true)
-      }
-      "feishu_api" => match svc.mcp_api_call("feishu", base_codec::json_stringify(args)) {
         Ok(v) => text_result(v, false)
         Err(e) => text_result(e, true)
       }

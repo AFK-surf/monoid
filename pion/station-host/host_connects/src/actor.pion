@@ -19,7 +19,6 @@ enum ConnectsCmd {
   RegisterGroupChannel(String, Bool, String, String, Channel[Result[Unit, String]])
   ApplySocketEvent(String, SocketEvent, Channel[Bool])
   BuildOutbound(String, Channel[Result[String, String]])
-  McpApiCall(String, String, Channel[Result[String, String]])
   RegisterDriveRoot(String, String, Bool, Channel[Result[Unit, String]])
   ListScreens(Channel[String])
   RegisterScreen(String, Channel[Unit])
@@ -354,14 +353,6 @@ pub fn ConnectsHandle::handle_browser(
   browser_proto::BrowserToolResponse::from_json(raw)
 }
 
-// Safe MCP-facing Slack/Feishu API entry: never returns internal OutboundHttpRequest
-// headers, Authorization, or bot_token to MCP callers.
-pub fn ConnectsHandle::mcp_api_call(self : ConnectsHandle, kind_name : String, raw_args : String) -> Result[String, String] {
-  let ch : Channel[Result[String, String]] = Channel::new(1)
-  if !self.box.send(ConnectsCmd::McpApiCall(kind_name, raw_args, ch)) { return Err("connects actor stopped") }
-  ch.recv().unwrap_or(Err("connects actor stopped"))
-}
-
 pub fn ConnectsHandle::handle_browser_json(self : ConnectsHandle, raw : String) -> Result[String, String] {
   let ch : Channel[Result[String, String]] = Channel::new(1)
   if !self.box.send(ConnectsCmd::HandleBrowser(raw, ch)) { return Err("connects actor stopped") }
@@ -545,9 +536,6 @@ fn dispatch_cmd(
         Err(e) => Err(e)
       }
       let _ = reply.send(res)
-    }
-    McpApiCall(kind_name, raw_args, reply) => {
-      let _ = reply.send(mcp_api_call_for_channels(w, channels, kind_name, raw_args))
     }
     RegisterDriveRoot(id, abs_path, writable, reply) => {
       let _ = reply.send(drive_roots.register_root(id, abs_path, writable))
