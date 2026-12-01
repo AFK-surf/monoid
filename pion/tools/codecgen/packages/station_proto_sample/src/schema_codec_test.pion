@@ -1,0 +1,283 @@
+import "base_codec"
+
+fn assert(cond : Bool) -> Unit {
+  if !cond {
+    panic("assertion failed")
+  }
+}
+
+fn str_contains(hay : String, needle : String) -> Bool {
+  let n = hay.length()
+  let m = needle.length()
+  if m == 0 {
+    return true
+  }
+  if m > n {
+    return false
+  }
+  let limit = n - m
+  let mut i = 0
+  while i <= limit {
+    let mut ok = true
+    for j in 0..<m {
+      if hay.code_unit_at(i + j) != needle.code_unit_at(j) {
+        ok = false
+        break
+      }
+    }
+    if ok {
+      return true
+    }
+    i += 1
+  }
+  false
+}
+
+fn make_sample_session() -> SessionSummary {
+  let labels : Map[String, String] = Map::new()
+  labels.set("zeta", "last")
+  labels.set("alpha", "first")
+  labels.set("mid", "middle")
+  let max_u64 : UInt64 = 18446744073709551615
+  SessionSummary::{
+    session_key: "chat:c-1001",
+    title: "Deploy \"prod\" \\ v2\n中文 🚀\tline2",
+    status: SessionStatus::Active,
+    archived_at: Some(1796131602533L),
+    last_event_id: max_u64,
+    cost_usd: 12.75,
+    pinned: true,
+    labels: labels,
+  }
+}
+
+test "SessionSummary roundtrip camelCase unicode escaping and deterministic map order" {
+  let s = make_sample_session()
+  let json = s.to_json()
+  assert(str_contains(json, "\"sessionKey\":\"chat:c-1001\""))
+  assert(str_contains(json, "\"archivedAt\":1796131602533"))
+  assert(str_contains(json, "\"lastEventId\":18446744073709551615"))
+  assert(str_contains(json, "\"status\":\"active\""))
+  // Map keys must be sorted deterministically: alpha before mid before zeta
+  assert(str_contains(json, "\"labels\":{\"alpha\":\"first\",\"mid\":\"middle\",\"zeta\":\"last\"}"))
+
+  let decoded = match SessionSummary::from_json(json) {
+    Ok(x) => x
+    Err(e) => panic("roundtrip failed: " + e)
+  }
+  assert(decoded.session_key == s.session_key)
+  assert(decoded.title == s.title)
+  assert(decoded.last_event_id == s.last_event_id)
+  assert(decoded.pinned == true)
+  match decoded.archived_at {
+    Some(ts) => assert(ts == 1796131602533L)
+    None => panic("expected archived_at Some")
+  }
+  match decoded.labels.get("alpha") {
+    Some(v) => assert(v == "first")
+    None => panic("missing alpha label")
+  }
+}
+
+test "ArchivePolicy omit_none false vs true and rename override" {
+  let p = ArchivePolicy::{
+    enabled: true,
+    max_age_days: 30,
+    retain_pinned: None,
+    excluded_tags: None,
+  }
+  let json = p.to_json()
+  assert(str_contains(json, "\"maxAgeDays\":30"))
+  // retain_pinned has rename="keepPinned", omit_none=false -> explicit null
+  assert(str_contains(json, "\"keepPinned\":null"))
+  // excluded_tags has omit_none=true -> omitted
+  assert(!str_contains(json, "excludedTags"))
+
+  // Missing optional key and explicit null both decode to None; unknown fields tolerated
+  let raw = "{\"enabled\":false,\"maxAgeDays\":7,\"keepPinned\":null,\"unknownExtra\":{\"nested\":[1,2,3]}}"
+  let decoded = match ArchivePolicy::from_json(raw) {
+    Ok(x) => x
+    Err(e) => panic("decode failed: " + e)
+  }
+  assert(!decoded.enabled)
+  assert(decoded.max_age_days == 7)
+  match decoded.retain_pinned {
+    None => ()
+    Some(_) => panic("expected None for null keepPinned")
+  }
+  match decoded.excluded_tags {
+    None => ()
+    Some(_) => panic("expected None for missing excludedTags")
+  }
+}
+
+test "Overview full nested roundtrip with VaultUse and ShareGrant" {
+  let meta : Map[String, String] = Map::new()
+  meta.set("env", "staging")
+  let vault_use = VaultUse::{
+    vault_id: "v-1",
+    secret_name: "OPENAI_KEY",
+    requested_by: "lin@example.com",
+    approved_at: None,
+    scopes: ["read", "sign"],
+    metadata: meta,
+  }
+  let exp_u64 : UInt64 = 9007199254740999
+  let grant = ShareGrant::{
+    grant_id: "g-9",
+    target_workspace: "ws-demo",
+    access_scope: ShareScope::AdminGrant,
+    allowed_channels: ["C01", "C02"],
+    expires_at: Some(exp_u64),
+  }
+  let counters : Map[String, Int] = Map::new()
+  counters.set("active", 3)
+  counters.set("archived", 12)
+  let ov = Overview::{
+    station_id: "st-tokyo-0",
+    version: "0.24.0",
+    uptime_ms: 86400000 as Int64,
+    sessions: [make_sample_session()],
+    archive_policy: ArchivePolicy::{
+      enabled: true,
+      max_age_days: 14,
+      retain_pinned: Some(true),
+      excluded_tags: Some(["keep", "audit"]),
+    },
+    vault_uses: [vault_use],
+    share_grants: [grant],
+    counters: counters,
+  }
+  let json = ov.to_json()
+  assert(str_contains(json, "\"scope\":\"admin_grant\""))
+  assert(str_contains(json, "\"expiresAt\":9007199254740999"))
+  let decoded = match Overview::from_json(json) {
+    Ok(x) => x
+    Err(e) => panic("Overview roundtrip failed: " + e)
+  }
+  assert(decoded.station_id == "st-tokyo-0")
+  assert(decoded.sessions.length() == 1)
+  assert(decoded.vault_uses.length() == 1)
+  assert(decoded.share_grants.length() == 1)
+  match decoded.share_grants[0].access_scope {
+    ShareScope::AdminGrant => ()
+    _ => panic("expected AdminGrant")
+  }
+  match decoded.share_grants[0].expires_at {
+    Some(v) => assert(v == exp_u64)
+    None => panic("expected expires_at")
+  }
+}
+
+test "EventEnvelope and tagged enums kind and type with Json passthrough" {
+  let detail_json = base_codec::json_obj([
+    ("attempt", base_codec::json_int(2)),
+    ("reasons", base_codec::json_arr([base_codec::json_str("timeout")])),
+  ])
+  let err_payload = ErrorPayload::{
+    code: "RATE_LIMIT",
+    message: "slow down",
+    retry_after_ms: Some(2500 as Int64),
+    details: Some(detail_json),
+  }
+  let env1 = EventEnvelope::{
+    last_event_id: 42 as UInt64,
+    station_id: "st-1",
+    emitted_at: -100 as Int64,
+    payload: EventPayload::Error(err_payload),
+    notice: Some(WireNotice::Text("backoff active")),
+  }
+  let j1 = env1.to_json()
+  // Flattened struct payload under kind="error"
+  assert(str_contains(j1, "\"kind\":\"error\""))
+  assert(str_contains(j1, "\"code\":\"RATE_LIMIT\""))
+  assert(str_contains(j1, "\"type\":\"text\",\"data\":\"backoff active\""))
+  let d1 = match EventEnvelope::from_json(j1) {
+    Ok(x) => x
+    Err(e) => panic("EventEnvelope error variant failed: " + e)
+  }
+  assert(d1.emitted_at == (-100 as Int64))
+  match d1.payload {
+    EventPayload::Error(ep) => {
+      assert(ep.code == "RATE_LIMIT")
+      match ep.details {
+        Some(det) => assert(base_codec::json_eq(det, detail_json))
+        None => panic("expected details json passthrough")
+      }
+    }
+    _ => panic("expected Error payload")
+  }
+
+  // Unit, primitive, and multi-field tuple variants
+  let variants = [
+    EventPayload::Heartbeat,
+    EventPayload::Notice("hello"),
+    EventPayload::Progress("sync", 75),
+    EventPayload::SessionUpdated(make_sample_session()),
+  ]
+  for i in 0..<variants.length() {
+    let raw = variants[i].to_json()
+    match EventPayload::from_json(raw) {
+      Ok(rt) => assert(rt.to_json() == raw)
+      Err(e) => panic("variant roundtrip failed: " + e)
+    }
+  }
+}
+
+test "strict validation errors include exact field paths" {
+  // Missing required nested field
+  let bad_missing = "{\"stationId\":\"s\",\"version\":\"1\",\"uptimeMs\":1,\"sessions\":[{\"title\":\"t\",\"status\":\"active\",\"lastEventId\":1,\"costUsd\":0.0,\"pinned\":false,\"labels\":{}}],\"archivePolicy\":{\"enabled\":true,\"maxAgeDays\":1},\"vaultUses\":[],\"shareGrants\":[],\"counters\":{}}"
+  match Overview::from_json(bad_missing) {
+    Err(e) => {
+      assert(str_contains(e, "$.sessions[0].sessionKey"))
+      assert(str_contains(e, "missing required field"))
+    }
+    Ok(_) => panic("must reject missing sessionKey")
+  }
+
+  // Type mismatch inside nested struct
+  let bad_type = "{\"stationId\":\"s\",\"version\":\"1\",\"uptimeMs\":1,\"sessions\":[],\"archivePolicy\":{\"enabled\":true,\"maxAgeDays\":\"thirty\"},\"vaultUses\":[],\"shareGrants\":[],\"counters\":{}}"
+  match Overview::from_json(bad_type) {
+    Err(e) => {
+      assert(str_contains(e, "$.archivePolicy.maxAgeDays"))
+      assert(str_contains(e, "expected Int"))
+    }
+    Ok(_) => panic("must reject non-Int maxAgeDays")
+  }
+
+  // Negative UInt64 and UInt64 overflow rejected
+  let neg_u64 = "{\"sessionKey\":\"k\",\"title\":\"t\",\"status\":\"active\",\"lastEventId\":-1,\"costUsd\":0.0,\"pinned\":false,\"labels\":{}}"
+  match SessionSummary::from_json(neg_u64) {
+    Err(e) => assert(str_contains(e, "$.lastEventId"))
+    Ok(_) => panic("must reject negative UInt64")
+  }
+  let ovf_u64 = "{\"sessionKey\":\"k\",\"title\":\"t\",\"status\":\"active\",\"lastEventId\":18446744073709551616,\"costUsd\":0.0,\"pinned\":false,\"labels\":{}}"
+  match SessionSummary::from_json(ovf_u64) {
+    Err(e) => assert(str_contains(e, "$.lastEventId"))
+    Ok(_) => panic("must reject overflowing UInt64")
+  }
+
+  // Unknown unit enum variant & custom rename variant
+  match SessionStatus::from_json("\"failed_permanently\"") {
+    Ok(SessionStatus::FailedPermanently) => ()
+    _ => panic("expected FailedPermanently")
+  }
+  match SessionStatus::from_json("\"bogus\"") {
+    Err(e) => assert(str_contains(e, "unknown SessionStatus variant"))
+    Ok(_) => panic("must reject unknown enum variant")
+  }
+
+  // Missing / unknown tagged enum kind & wrong tuple arity
+  match EventPayload::from_json("{}") {
+    Err(e) => assert(str_contains(e, "$.kind"))
+    Ok(_) => panic("must reject missing kind")
+  }
+  match EventPayload::from_json("{\"kind\":\"unknownEvent\"}") {
+    Err(e) => assert(str_contains(e, "unknown EventPayload variant"))
+    Ok(_) => panic("must reject unknown EventPayload variant")
+  }
+  match EventPayload::from_json("{\"kind\":\"progress\",\"values\":[\"only-one\"]}") {
+    Err(e) => assert(str_contains(e, "$.values"))
+    Ok(_) => panic("must reject wrong tuple arity")
+  }
+}
