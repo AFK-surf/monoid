@@ -839,14 +839,23 @@ fn resolve(program: &str) -> PathBuf {
     path.to_path_buf()
 }
 
-/// What a `.cmd` shim runs, when it is one whose arguments can go around cmd (which cannot pass a newline, and which
-/// Rust then refuses: an agent's instructions have them), as `shim::read` tells: npm's and pnpm's for a script as Node
-/// and the script; theirs for a binary (Claude Code's npm package's is `claude.exe`) as the binary; one that only
-/// hands on to another `.cmd` (Vite+'s) as what that one runs. None for anything else, which cmd runs.
+fn is_batch(path: &Path) -> bool {
+    path.extension().is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"))
+}
+
+/// What a `.cmd` or `.bat` shim runs, when it is one whose arguments can go around cmd (which cannot pass a newline,
+/// and which Rust then refuses), as `shim::read` tells: npm's and pnpm's for a script as Node and the script (also
+/// unshimming `node` when it is itself a `.cmd`/`.bat` shim); theirs for a binary (Claude Code's npm package's is
+/// `claude.exe`) as the binary; one that only hands on to another `.cmd`/`.bat` (Vite+'s, `call` forwarders) as what
+/// that one runs. None for anything else, which cmd runs.
 pub fn unshim(path: &Path) -> Option<(PathBuf, Vec<String>)> {
+    unshim_depth(path, 4)
+}
+
+fn unshim_depth(path: &Path, limit: usize) -> Option<(PathBuf, Vec<String>)> {
     let mut path = path.to_path_buf();
-    for _ in 0..4 {
-        if !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("cmd")) {
+    for step in 0..limit {
+        if !is_batch(&path) {
             return None;
         }
         let text = fs::read(&path).ok().filter(|t| t.len() < 16 * 1024)?;
@@ -858,9 +867,20 @@ pub fn unshim(path: &Path) -> Option<(PathBuf, Vec<String>)> {
         };
         match shim::read(&text)? {
             Runs::Node(script) => {
-                let node = dir.join("node.exe");
-                let node = if node.is_file() { node } else { resolve("node") };
-                return Some((node, vec![at(script).to_string_lossy().into_owned()]));
+                let script = at(script).to_string_lossy().into_owned();
+                let beside = dir.join("node.exe");
+                if beside.is_file() {
+                    return Some((beside, vec![script]));
+                }
+                let node = resolve("node");
+                let left = limit - step - 1;
+                if is_batch(&node) && left > 0 {
+                    if let Some((real_node, mut extra)) = unshim_depth(&node, left) {
+                        extra.push(script);
+                        return Some((real_node, extra));
+                    }
+                }
+                return Some((node, vec![script]));
             }
             Runs::Program(program) => {
                 let program = at(program);

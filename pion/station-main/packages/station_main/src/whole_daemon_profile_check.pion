@@ -52,6 +52,19 @@ fn live_save_check_and_answer(st : WholeRuntimeState, id : String, check_j : bas
   station_api::json_ok(merged)
 }
 
+/// Classify Claude OAuth refresh failure for `accounts.profiles.check`:
+/// only an explicit auth rejection (HTTP 400/401 / `signInExpired`) marks `"login"`;
+/// network errors, 5xx, parse/save errors, or cancellation stay `"failed"`.
+pub fn profile_check_refresh_error(
+  outcome_opt : Option[Result[String, String]],
+  reauth : Bool,
+) -> (String, String) {
+  match outcome_opt {
+    Some(Err(d)) => (if reauth { "login" } else { "failed" }, d)
+    _ => ("failed", "OAuth refresh cancelled")
+  }
+}
+
 /// Pure decision helper for `POST /profiles/:id/check`: resolves HTTP spec, synchronous check JSON, or honest 501.
 pub enum ProfileCheckPlan {
   Http(String, Array[(String, String)], ProfileCheckOp)
@@ -92,11 +105,6 @@ pub fn plan_profile_check_non_claude(
     }
     let op = ProfileCheckOp::{ id: id, acc_kind: acc_kind, rt: rt, provider_label: "OpenCode Go", is_login: is_login, step: 0, retried_refresh: false, cred_path_opt: None, refresh_tok_opt: None, key: acc_key }
     return ProfileCheckPlan::Http("https://opencode.ai/zen/go/v1/usage", [("authorization", "Bearer " + acc_key)], op)
-  }
-  if acc_kind == "openai-api" {
-    if acc_key.length() == 0 { return sync("failed", "station.profile.keyRequired") }
-    let op = ProfileCheckOp::{ id: id, acc_kind: acc_kind, rt: rt, provider_label: "OpenAI", is_login: false, step: 0, retried_refresh: false, cred_path_opt: None, refresh_tok_opt: None, key: acc_key }
-    return ProfileCheckPlan::Http("https://api.openai.com/v1/models", [("authorization", "Bearer " + acc_key)], op)
   }
   if acc_kind == "api-provider" {
     let src = match station_drivers::find_source(acc_prov) {

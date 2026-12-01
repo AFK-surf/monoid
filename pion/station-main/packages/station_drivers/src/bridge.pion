@@ -99,6 +99,12 @@ pub fn dsh_sessions_root(profile_home : String, sep : String) -> String {
   nodepath::join(sep, [profile_home, "dsh-sessions"])
 }
 
+/// Deterministic per-session Claude instructions markdown file (`<home>/stillfail/<sha256(key)[0..16]>.md`).
+pub fn claude_instructions_file_path(profile_home : String, key : String, sep : String) -> String {
+  let hash = str_slice_bytes(crypto::sha256_hex(key.to_bytes()), 0, 16)
+  nodepath::join(sep, [profile_home, "stillfail", hash + ".md"])
+}
+
 /// Deterministic per-session Pi instructions markdown file (`<home>/pi/stillfail/<sha256(key)[0..16]>.md`).
 pub fn pi_instructions_file_path(profile_home : String, key : String, sep : String) -> String {
   let hash = str_slice_bytes(crypto::sha256_hex(key.to_bytes()), 0, 16)

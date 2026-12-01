@@ -84,3 +84,18 @@ test "profile.check plan: never fabricates ok; enforces limit=100, opencode-go, 
     _ => panic("valid vertex key expected Sync(unknown)")
   }
 }
+
+test "profile.check OAuth refresh error: only auth rejection (reauth=true) yields login; network/cancel yield failed" {
+  let (st1, m1) = profile_check_refresh_error(Some(Err("Sign-in expired")), true)
+  if st1 != "login" || m1 != "Sign-in expired" {
+    panic("expected (login, Sign-in expired), got: " + st1 + " / " + m1)
+  }
+  let (st2, m2) = profile_check_refresh_error(Some(Err("Refresh unavailable (503)")), false)
+  if st2 != "failed" || m2 != "Refresh unavailable (503)" {
+    panic("expected (failed, Refresh unavailable (503)), got: " + st2 + " / " + m2)
+  }
+  let (st3, m3) = profile_check_refresh_error(None, false)
+  if st3 != "failed" || m3 != "OAuth refresh cancelled" {
+    panic("expected (failed, OAuth refresh cancelled), got: " + st3 + " / " + m3)
+  }
+}

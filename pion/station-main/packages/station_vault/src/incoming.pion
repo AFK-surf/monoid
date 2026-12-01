@@ -686,17 +686,6 @@ pub fn validate_browser_listing(
   vault::browser_listing_ok(kind, modes, hosts)
 }
 
-/// Re-export / bridge to `pion/rules/packages/vault` signed vault record validation.
-pub fn validate_vault_record(
-  lock : vault::LockView,
-  prev : Option[form::Json],
-  next : form::Json,
-  copy : Bool,
-  crypto_ops : vault::Crypto,
-) -> Option[String] {
-  vault::vault_ok(lock, prev, next, copy, crypto_ops)
-}
-
 /// A secret as held in memory for a grant (never serialized to logs or errors).
 pub struct VaultSecret {
   pub kind : String

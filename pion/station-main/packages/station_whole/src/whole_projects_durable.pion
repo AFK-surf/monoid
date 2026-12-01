@@ -101,20 +101,6 @@ pub struct CommitLocalRenameResult {
   pub preset_notifies : Array[(String, String)]
 }
 
-fn dur_row_str(row : Map[String, base_codec::Json], key : String) -> String {
-  match row.get(key) { Some(base_codec::Json::Str(s)) => s, _ => "" }
-}
-
-fn dur_row_i64(row : Map[String, base_codec::Json], key : String) -> Int64 {
-  match row.get(key) {
-    Some(base_codec::Json::Num(n, raw)) => match base_codec::parse_int64_str(raw) {
-      Some(v) => v
-      None => n.to_int64()
-    }
-    _ => 0L
-  }
-}
-
 fn dur_parse_str_arr(raw : String) -> Array[String] {
   let out : Array[String] = []
   match base_codec::json_parse(raw) {
@@ -140,29 +126,29 @@ fn dur_encode_str_arr(xs : Array[String]) -> String {
 }
 
 fn parse_durable_rename_row(row : Map[String, base_codec::Json]) -> DurableProjectRenameRow {
-  let seq = dur_row_i64(row, "seq")
-  let renamed_at = dur_row_i64(row, "renamed_at")
-  let raw_wall = dur_row_i64(row, "wall_at")
-  let raw_origin = dur_row_i64(row, "origin_seq")
-  let raw_info = dur_row_i64(row, "pending_info").to_int()
+  let seq = sql_row_i64(row, "seq")
+  let renamed_at = sql_row_i64(row, "renamed_at")
+  let raw_wall = sql_row_i64(row, "wall_at")
+  let raw_origin = sql_row_i64(row, "origin_seq")
+  let raw_info = sql_row_i64(row, "pending_info").to_int()
   let pending_info_state = if raw_info == 1 || raw_info == 2 || raw_info == 3 { raw_info } else { 0 }
-  let action_raw = dur_row_str(row, "action")
+  let action_raw = sql_row_str(row, "action")
   DurableProjectRenameRow::{
     seq: seq,
-    workspace: dur_row_str(row, "workspace"),
+    workspace: sql_row_str(row, "workspace"),
     action: if action_raw == "merge" { "merge" } else { "rename" },
-    from_name: dur_row_str(row, "from_name"),
-    to_name: dur_row_str(row, "to_name"),
+    from_name: sql_row_str(row, "from_name"),
+    to_name: sql_row_str(row, "to_name"),
     renamed_at: renamed_at,
     wall_at: if raw_wall > 0L { raw_wall } else { renamed_at },
     origin_seq: if raw_origin > 0L { raw_origin } else { seq },
     op_key: sql_row_opt_str(row, "op_key"),
     op_id: sql_row_opt_str(row, "op_id"),
-    pending_peers: dur_parse_str_arr(dur_row_str(row, "pending_peers")),
-    pending_roster: dur_row_i64(row, "pending_roster") == 1L,
+    pending_peers: dur_parse_str_arr(sql_row_str(row, "pending_peers")),
+    pending_roster: sql_row_i64(row, "pending_roster") == 1L,
     pending_info_state: pending_info_state,
-    local_updated: dur_row_i64(row, "local_updated").to_int(),
-    remote_updated: dur_row_i64(row, "remote_updated") == 1L,
+    local_updated: sql_row_i64(row, "local_updated").to_int(),
+    remote_updated: sql_row_i64(row, "remote_updated") == 1L,
   }
 }
 
@@ -195,14 +181,14 @@ pub fn list_project_rename_events_sql(
     Ok(rows) => {
       for i in 0..<rows.length() {
         let r = rows[i]
-        let seq = dur_row_i64(r, "seq")
-        let renamed_at = dur_row_i64(r, "renamed_at")
-        let raw_wall = dur_row_i64(r, "wall_at")
-        let raw_origin = dur_row_i64(r, "origin_seq")
+        let seq = sql_row_i64(r, "seq")
+        let renamed_at = sql_row_i64(r, "renamed_at")
+        let raw_wall = sql_row_i64(r, "wall_at")
+        let raw_origin = sql_row_i64(r, "origin_seq")
         out.push(station_api::ProjectRenameEventMeta::{
           seq: seq,
-          from: dur_row_str(r, "from_name"),
-          to: dur_row_str(r, "to_name"),
+          from: sql_row_str(r, "from_name"),
+          to: sql_row_str(r, "to_name"),
           renamed_at: renamed_at,
           wall_at: if raw_wall > 0L { raw_wall } else { renamed_at },
           origin_seq: if raw_origin > 0L { raw_origin } else { seq },
@@ -353,7 +339,7 @@ pub fn max_project_rename_at_sql(store : WholeStore, ws : String) -> Int64 {
     Err(_) => return 0L
   }
   match st.db.first("SELECT MAX(renamed_at) AS m FROM project_rename_events WHERE workspace = ?1", [base_codec::json_str(ws)]) {
-    Ok(Some(r)) => dur_row_i64(r, "m")
+    Ok(Some(r)) => sql_row_i64(r, "m")
     _ => 0L
   }
 }
@@ -382,7 +368,7 @@ pub fn list_pending_rename_info_op_ids_sql(store : WholeStore, ws : String) -> A
   ) {
     Ok(rows) => {
       for i in 0..<rows.length() {
-        let id = dur_row_str(rows[i], "op_id").trim()
+        let id = sql_row_str(rows[i], "op_id").trim()
         if id.length() > 0 {
           out.push(id)
         }
@@ -419,7 +405,7 @@ pub fn claim_rename_roster_result_sql(
   match st.db.tx(fn(txdb : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
     match txdb.first("SELECT pending_roster FROM project_rename_events WHERE seq = ?1", [sql_db::int64_to_json(seq)]) {
       Ok(Some(r)) => {
-        if dur_row_i64(r, "pending_roster") != 1L {
+        if sql_row_i64(r, "pending_roster") != 1L {
           return Ok(false)
         }
         match txdb.run(
@@ -461,7 +447,7 @@ pub fn mark_rename_peers_resolved_sql(
       Ok(None) => return Ok(())
       Err(e) => return Err(e)
     }
-    let current = dur_parse_str_arr(dur_row_str(r, "pending_peers"))
+    let current = dur_parse_str_arr(sql_row_str(r, "pending_peers"))
     let next_peers : Array[String] = []
     for i in 0..<current.length() {
       let mut is_res = false
@@ -475,9 +461,9 @@ pub fn mark_rename_peers_resolved_sql(
         next_peers.push(current[i])
       }
     }
-    let cur_info = dur_row_i64(r, "pending_info").to_int()
+    let cur_info = sql_row_i64(r, "pending_info").to_int()
     let next_info = if any_remote_updated && (cur_info == 0 || cur_info == 2) { 3 } else { cur_info }
-    let cur_remote = dur_row_i64(r, "remote_updated").to_int()
+    let cur_remote = sql_row_i64(r, "remote_updated").to_int()
     let next_remote = if any_remote_updated { 1 } else { cur_remote }
     if next_peers.length() != current.length() || next_info != cur_info || next_remote != cur_remote {
       match txdb.run(
@@ -588,7 +574,7 @@ pub fn workspace_project_names_and_tags_sql(
         [base_codec::json_str(w), base_codec::json_str(cursor)],
       ) {
         Ok(Some(r)) => {
-          let p = dur_row_str(r, "project")
+          let p = sql_row_str(r, "project")
           if p.length() == 0 {
             break
           }
@@ -613,7 +599,7 @@ pub fn workspace_project_names_and_tags_sql(
         c_args,
       ) {
         Ok(Some(r)) => {
-          let raw_cnt = dur_row_i64(r, "c").to_int()
+          let raw_cnt = sql_row_i64(r, "c").to_int()
           if raw_cnt > 10000 {
             projects.push((pname, 10000, true))
           } else if raw_cnt > 0 {
@@ -638,7 +624,7 @@ pub fn workspace_project_names_and_tags_sql(
     match st.db.all(p_sql, p_args) {
       Ok(rows) => {
         for i in 0..<rows.length() {
-          let pname = dur_row_str(rows[i], "name")
+          let pname = sql_row_str(rows[i], "name")
           if pname.length() == 0 {
             continue
           }
@@ -653,7 +639,7 @@ pub fn workspace_project_names_and_tags_sql(
           ") LIMIT 10001)"
           match st.db.first(c_sql, c_args) {
             Ok(Some(cr)) => {
-              let raw_cnt = dur_row_i64(cr, "c").to_int()
+              let raw_cnt = sql_row_i64(cr, "c").to_int()
               if raw_cnt > 10000 {
                 projects.push((pname, 10000, true))
               } else if raw_cnt > 0 {
@@ -680,7 +666,7 @@ pub fn workspace_project_names_and_tags_sql(
         [base_codec::json_str(w), base_codec::json_str(cursor)],
       ) {
         Ok(Some(r)) => {
-          let t = dur_row_str(r, "tag")
+          let t = sql_row_str(r, "tag")
           if t.length() == 0 {
             break
           }
@@ -706,7 +692,7 @@ pub fn workspace_project_names_and_tags_sql(
         c_args,
       ) {
         Ok(Some(r)) => {
-          let raw_cnt = dur_row_i64(r, "c").to_int()
+          let raw_cnt = sql_row_i64(r, "c").to_int()
           if raw_cnt > 10000 {
             tags.push((tag, 10000, true))
           } else if raw_cnt > 0 {
@@ -735,8 +721,8 @@ pub fn workspace_project_names_and_tags_sql(
     match st.db.all(fb_sql, fb_args) {
       Ok(rows) => {
         for i in 0..<rows.length() {
-          let name = dur_row_str(rows[i], "tag")
-          let raw_cnt = dur_row_i64(rows[i], "cnt").to_int()
+          let name = sql_row_str(rows[i], "tag")
+          let raw_cnt = sql_row_i64(rows[i], "cnt").to_int()
           if name.length() > 0 && raw_cnt > 0 {
             if raw_cnt > 10000 {
               tags.push((name, 10000, true))
@@ -813,13 +799,13 @@ pub fn commit_local_project_rename_atomic_sql(
           [base_codec::json_str(ws_key), base_codec::json_str(oid)],
         ) {
           Ok(Some(dup)) => {
-            let dseq = dur_row_i64(dup, "seq")
-            let dorig = dur_row_i64(dup, "origin_seq")
+            let dseq = sql_row_i64(dup, "seq")
+            let dorig = sql_row_i64(dup, "origin_seq")
             return Ok(CommitLocalRenameResult::{
               seq: dseq,
               origin_seq: if dorig > 0L { dorig } else { dseq },
               already_applied: true,
-              updated: dur_row_i64(dup, "local_updated").to_int(),
+              updated: sql_row_i64(dup, "local_updated").to_int(),
               skipped_locked: 0,
               updated_thread_ids: [],
               preset_notifies: [],
@@ -860,7 +846,7 @@ pub fn commit_local_project_rename_atomic_sql(
     }
 
     let seq = match txdb.first("SELECT last_insert_rowid() AS seq", []) {
-      Ok(Some(r)) => dur_row_i64(r, "seq")
+      Ok(Some(r)) => sql_row_i64(r, "seq")
       Ok(None) => 0L
       Err(e) => return Err(e)
     }
@@ -927,7 +913,7 @@ pub fn commit_local_project_rename_atomic_sql(
           break
         }
         for ri in 0..<rows.length() {
-          let tid = dur_row_i64(rows[ri], "id")
+          let tid = sql_row_i64(rows[ri], "id")
           last_id = tid
           match txdb.run(
             "UPDATE threads SET project = ?1 WHERE id = ?2",
@@ -955,8 +941,8 @@ pub fn commit_local_project_rename_atomic_sql(
         }
         for pri in 0..<p_rows.length() {
           let pr = p_rows[pri]
-          let sub = dur_row_str(pr, "sub")
-          let raw_json = dur_row_str(pr, "json")
+          let sub = sql_row_str(pr, "sub")
+          let raw_json = sql_row_str(pr, "json")
           let obj_fields = match base_codec::json_parse(raw_json) {
             base_codec::JsonParseResult::Ok(base_codec::Json::Obj(fs)) => fs
             _ => continue

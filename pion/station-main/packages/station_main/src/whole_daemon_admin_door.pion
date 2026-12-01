@@ -1,3 +1,4 @@
+import "station_common"
 // `WholeDaemonRuntime` member admin door (`stillfail/admin/1`, `whole_daemon_runtime.pion`): member checks, stream
 // framing and early streams, Drive downloads and uploads, response writing and admin connection lifecycle.
 
@@ -686,10 +687,7 @@ fn WholeDaemonRuntime::process_admin_request_stream_rx(self : WholeDaemonRuntime
         return Ok(())
       }
       let headers = parse_admin_headers(base_codec::json_get(head_j, "headers"))
-      let is_socket = match base_codec::json_get(head_j, "socket") {
-        Some(base_codec::Json::Bool(true)) => true
-        _ => false
-      }
+      let is_socket = station_common::json_bool_field(head_j, "socket").unwrap_or(false)
       let expected_cl : Option[Int64] = match req_header_ci(headers, "content-length") {
         Some(cls) => match base_codec::parse_int64_str(cls.trim()) {
           Some(n) => if n >= 0L { Some(n) } else {

@@ -10,7 +10,7 @@ import { test } from "node:test";
 import { portableComponent, portableName } from "../src/ops/paths.ts";
 import { elasticMemory, isMonoidStationVm } from "../src/platform/text.ts";
 import { elasticMemoryReader, unix } from "../src/platform/unix.ts";
-import { cmdPath, drives, gitShell, gitShellSoon, posixShells, readShim, savedPathOf, windows } from "../src/platform/windows.ts";
+import { cmdPath, drives, gitShell, gitShellSoon, posixShells, readShim, savedPathOf, unshim, unshimSoon, windows } from "../src/platform/windows.ts";
 import { syncCalls } from "./main-thread-sync.ts";
 
 const src = fileURLToPath(new URL("../src", import.meta.url));
@@ -169,19 +169,57 @@ test("what an npm or pnpm shim runs is run without cmd, which cannot pass a newl
   const claude = { program: { beside: "node_modules\\@anthropic-ai\\claude-code\\bin\\claude.exe" } };
   assert.deepEqual(readShim(npmExe), claude);
   assert.deepEqual(readShim(pnpmExe), claude);
-  // Vite+'s hands on to another.
+  // Vite+'s hands on to another; call forwarders with comments and endlocal do too.
   assert.deepEqual(readShim('@echo off\r\n"C:\\Users\\a\\.vite-plus\\npm\\said.cmd" %*\r\nexit /b %ERRORLEVEL%\r\n'), {
     program: { at: "C:\\Users\\a\\.vite-plus\\npm\\said.cmd" },
+  });
+  assert.deepEqual(readShim('@echo off\r\nsetlocal\r\nREM wrapper comment\r\nrem\r\n:: another\r\nCALL "C:\\tools\\claude.exe" %*\r\nendlocal\r\nexit /b %ERRORLEVEL%\r\n'), {
+    program: { at: "C:\\tools\\claude.exe" },
+  });
+  assert.deepEqual(readShim('@echo off\r\n@call "%~dp0\\claude.exe" %*\r\n'), {
+    program: { beside: "claude.exe" },
   });
   // Anything else is cmd's: what the station writes for a script (Git's sh, through a variable) among them.
   for (const other of [
     "@echo said %*\r\n",
     '@echo off\r\nset X=1\r\n"%~dp0\\said.exe" %*\r\n',
     '@"%~dp0\\said.exe" --flag %*\r\n',
+    '@echo off\r\ncall "%~dp0\\said.exe" --flag %*\r\n',
+    '@echo off\r\nremtool "C:\\a\\b.exe" %*\r\n',
+    '@echo off\r\nset X=1\r\ncall "C:\\tools\\claude.exe" %*\r\n',
     '@"%USERPROFILE%\\Git\\bin\\sh.exe" "%~dp0said" %*\r\n',
     '@"%USERPROFILE%\\bin\\said.exe" %*\r\n',
   ])
     assert.equal(readShim(other), null, other);
+});
+
+test("unshim and unshimSoon follow .bat, call forwarders, and nested node.cmd shims with bounded depth", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "unshim-"));
+  try {
+    const realNode = join(dir, "real-node.exe");
+    writeFileSync(realNode, "");
+    const nodeCmd = join(dir, "node.cmd");
+    writeFileSync(nodeCmd, `@echo off\r\nREM volta-style node shim\r\ncall "${realNode}" %*\r\n`);
+    const npmDir = join(dir, "npm");
+    mkdirSync(npmDir, { recursive: true });
+    const cli = join(npmDir, "cli.js");
+    writeFileSync(cli, "");
+    const npmShim = join(npmDir, "claude.cmd");
+    writeFileSync(npmShim, `@SETLOCAL\r\n@IF EXIST "%~dp0\\node.exe" (\r\n  "%~dp0\\node.exe" "%~dp0\\cli.js" %*\r\n) ELSE (\r\n  node "%~dp0\\cli.js" %*\r\n)\r\n`);
+    const batWrapper = join(dir, "claude.bat");
+    writeFileSync(batWrapper, `@echo off\r\nsetlocal\r\n:: wrapper\r\ncall "${npmShim}" %*\r\nendlocal\r\nexit /b %ERRORLEVEL%\r\n`);
+
+    const env = { PATH: dir, PATHEXT: ".CMD;.BAT;.EXE" };
+    assert.deepEqual(unshim(batWrapper, env), { file: realNode, args: [cli] });
+    assert.deepEqual(await unshimSoon(batWrapper, env), { file: realNode, args: [cli] });
+
+    // Self-looping node.cmd terminates within the 4-layer depth budget instead of recursing forever.
+    writeFileSync(nodeCmd, `@echo off\r\n"${nodeCmd}" %*\r\n`);
+    assert.deepEqual(unshim(batWrapper, env), { file: nodeCmd, args: [cli] });
+    assert.deepEqual(await unshimSoon(batWrapper, env), { file: nodeCmd, args: [cli] });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("a .cmd so written runs what is at such a path", { skip: process.platform !== "win32" && "cmd is Windows'" }, () => {

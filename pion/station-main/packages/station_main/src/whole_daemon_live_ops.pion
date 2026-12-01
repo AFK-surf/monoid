@@ -1024,6 +1024,7 @@ fn live_finish_claude_refresh_lock(
   cred_path_opt : Option[String],
   sid : Int64,
   outcome_opt : Option[Result[String, String]],
+  reauth : Bool = false,
 ) -> Unit {
   let p = match cred_path_opt {
     Some(path) if path.length() > 0 => path
@@ -1095,11 +1096,11 @@ fn live_finish_claude_refresh_lock(
             _ => ()
           }
           Some(Err(_)) | None => {
-            let err_msg = match outcome_opt { Some(Err(d)) => d, _ => "OAuth refresh cancelled" }
+            let (check_state, err_msg) = profile_check_refresh_error(outcome_opt, reauth)
             astream.mode = AdminStreamMode::Done
             let base_resp = match wstate.op {
               AsyncAdminOpKind::ProfileCheck(pc) => live_save_check_and_answer(
-                st, pc.id, station_whole::make_profile_check_json("login", err_msg, None, host_shim::wall_ms()), host_shim::wall_ms(),
+                st, pc.id, station_whole::make_profile_check_json(check_state, err_msg, None, host_shim::wall_ms()), host_shim::wall_ms(),
               )
               _ => station_api::json_error(502, err_msg)
             }
@@ -2951,7 +2952,7 @@ fn complete_async_admin_op(
               }
               if status == 400 || status == 401 {
                 let detail = station_ops::tr(ops_lang, "station.quota.signInExpired")
-                live_finish_claude_refresh_lock(ctx, st, cred_path_opt, state.sid, Some(Err(detail)))
+                live_finish_claude_refresh_lock(ctx, st, cred_path_opt, state.sid, Some(Err(detail)), reauth=true)
                 if is_bg_flight {
                   return Some(station_api::json_ok(base_codec::json_null()))
                 }
@@ -3330,7 +3331,8 @@ fn complete_async_admin_op(
             None => Err(station_ops::tr(ops_lang, "station.quota.signInExpired"))
           }
         }
-        live_finish_claude_refresh_lock(ctx, st, cred_path_opt, state.sid, Some(next_tok_res))
+        let is_reauth = match fetch_res { Ok((s, _)) => s == 400 || s == 401, _ => false }
+        live_finish_claude_refresh_lock(ctx, st, cred_path_opt, state.sid, Some(next_tok_res), reauth=is_reauth)
         match next_tok_res {
           Err(msg) => station_api::json_error(502, msg)
           Ok(new_tok) => {

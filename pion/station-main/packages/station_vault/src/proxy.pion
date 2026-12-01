@@ -876,27 +876,6 @@ pub fn VaultProxy::revoke_token(self : VaultProxy, token : String) -> Bool {
   }
 }
 
-/// Revoke all admitted runs belonging to `grant_id`.
-pub fn VaultProxy::revoke_grant(self : VaultProxy, grant_id : String) -> Int {
-  let doomed : Array[String] = []
-  let keys = self.runs.keys()
-  for i in 0..<keys.length() {
-    let tok = keys[i]
-    match self.runs.get(tok) {
-      Some(r) => {
-        if r.grant_id == grant_id {
-          doomed.push(tok)
-        }
-      }
-      None => ()
-    }
-  }
-  for i in 0..<doomed.length() {
-    let _ = self.revoke_token(doomed[i])
-  }
-  doomed.length()
-}
-
 /// Constant-time authentication of `Proxy-Authorization: Basic <base64(user:token)>`.
 pub fn VaultProxy::authenticate_proxy_auth(self : VaultProxy, header_val : String) -> Option[String] {
   let trimmed = header_val.trim()

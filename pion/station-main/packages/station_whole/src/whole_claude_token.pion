@@ -139,9 +139,9 @@ pub fn claude_token_precheck_give(
     Some(e) => e
     None => return Err(api_not_found("unknown profile " + id))
   }
-  let rt = match station_common::json_str_field(e, "runtime") { Some(s) => s, None => "" }
+  let rt = station_common::json_str_field(e, "runtime").unwrap_or("")
   let kind = match base_codec::json_get(e, "access") {
-    Some(acc) => match station_common::json_str_field(acc, "kind") { Some(k) => k, None => "" }
+    Some(acc) => station_common::json_str_field(acc, "kind").unwrap_or("")
     None => ""
   }
   if rt != "claude" || kind != "subscription" {

@@ -1,3 +1,4 @@
+import "station_common"
 // Mesh peer connection/stream state, outbound `OutboundTell` retry queue, front frame codecs and
 // byte helpers for `run_daemon` (`daemon_core.pion`).
 
@@ -737,10 +738,7 @@ pub fn extract_peer_ips(cloud : station_cloud::CloudStore, now_secs : Double) ->
   for i in 0..<ms.length() {
     for pi in 0..<ms[i].peers.length() {
       let p = ms[i].peers[pi]
-      let pid = match base_codec::json_get(p, "id") {
-        Some(base_codec::Json::Str(s)) => s
-        _ => ""
-      }
+      let pid = station_common::json_str_field(p, "id").unwrap_or("")
       if pid.length() == 0 {
         continue
       }

@@ -2707,7 +2707,8 @@ function argAfter(flag) {
   return idx >= 0 && idx + 1 < process.argv.length ? process.argv[idx + 1] : "";
 }
 
-const sysPrompt = argAfter("--append-system-prompt");
+const sysPromptFile = argAfter("--append-system-prompt-file");
+const sysPrompt = sysPromptFile ? fs.readFileSync(sysPromptFile, "utf8") : argAfter("--append-system-prompt");
 const mcpCfgRaw = argAfter("--mcp-config");
 let mcpUrl = "";
 let mcpAuth = "";

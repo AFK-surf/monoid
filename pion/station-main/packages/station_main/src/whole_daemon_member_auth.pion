@@ -1,3 +1,4 @@
+import "station_common"
 // Member admission for `run_whole_daemon` (`whole_daemon.pion`): `hello` / renew replies, personal
 // lock chains, `/lock/device-keys`, and member lock and credential verification.
 
@@ -1337,14 +1338,8 @@ fn verify_member_credential(
       base_codec::JsonParseResult::Ok(j) => j
       base_codec::JsonParseResult::Err(_) => return refuse("invalid credential header json", 3, "unauthorized")
     }
-    let alg = match base_codec::json_get(head_j, "alg") {
-      Some(base_codec::Json::Str(s)) => s
-      _ => ""
-    }
-    let typ = match base_codec::json_get(head_j, "typ") {
-      Some(base_codec::Json::Str(s)) => s
-      _ => ""
-    }
+    let alg = station_common::json_str_field(head_j, "alg").unwrap_or("")
+    let typ = station_common::json_str_field(head_j, "typ").unwrap_or("")
     let spec = station_cloud::spec_of(cloud.provider())
     if alg != "EdDSA" || !str_in_arr(spec.credential.types, typ) {
       return refuse("not a member's credential", 3, "unauthorized")
@@ -1412,10 +1407,7 @@ fn verify_member_credential(
     let mut matched_x : Option[String] = None
     for ki in 0..<jwk_arr.length() {
       let jwk = jwk_arr[ki]
-      let jkid = match base_codec::json_get(jwk, "kid") {
-        Some(base_codec::Json::Str(s)) => s
-        _ => ""
-      }
+      let jkid = station_common::json_str_field(jwk, "kid").unwrap_or("")
       let kid_ok = match kid_opt {
         None => true
         Some(want) => jkid == want
