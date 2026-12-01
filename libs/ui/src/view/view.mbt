@@ -4088,21 +4088,32 @@ fn Tree::order_again(self : Tree) -> Unit {
 /// none held by another of them; none where that is the root's or more than a few (all of it again).
 fn Tree::order_holders(self : Tree) -> Array[Int]? {
   let hs : Array[Int] = []
+  let nodes = self.nodes
+  let nlen = nodes.length()
+  let order_of = self.order_of
+  let olen = self.order.length()
+  let mut prev_r = -1
   for r in self.order_in {
+    if r == prev_r {
+      continue
+    }
+    prev_r = r
     // (let go of since: its going said by what held it as it went)
-    guard r >= 0 && r < self.nodes.length() && self.nodes[r].live else { continue }
+    guard r >= 0 && r < nlen && nodes.unsafe_get(r).live else { continue }
     let mut h = r
-    while h > 0 && (self.nodes[h].slot || self.order_of[h] < 0) {
-      h = self.nodes[h].parent
+    while h > 0 && (nodes.unsafe_get(h).slot || order_of[h] < 0) {
+      h = nodes.unsafe_get(h).parent
     }
     // (held by nothing: in no order)
     guard h >= 0 else { continue }
-    guard h > 0 && self.order_of[h] < self.order.length() && self.order[self.order_of[h]] == h else { return None }
+    guard h > 0 && order_of[h] < olen && self.order.unsafe_get(order_of[h]) == h else { return None }
     if !hs.contains(h) {
+      if hs.length() >= 4 {
+        return None
+      }
       hs.push(h)
     }
   }
-  guard hs.length() <= 4 else { return None }
   let firsts = hs.filter(fn(h) {
     let i = self.order_of[h]
     !hs.iter().any(fn(g) {
@@ -7527,14 +7538,18 @@ pub fn Tree::content_lens_of(self : Tree, id : NodeId) -> @paint.ContentLens {
 /// How node `id` draws its own ground other than as it is laid out (View::ground_drawn; as laid out for one let go).
 pub fn Tree::ground_drawn_of(self : Tree, id : NodeId) -> GroundShape {
   if self.alive_id(id) {
+    let n = self.nodes.unsafe_get(id.at)
     // (by how tall the one it follows shows, given it where it is drawn: View::shown_by)
-    let g = match self.shown_bys.get(id.at) {
-      Some((of, f)) if self.alive_id(of) => f(self.nodes[of.at].flex.height)
-      _ => self.nodes[id.at].look.ground_drawn
+    let g = if self.shown_bys.is_empty() {
+      n.look.ground_drawn
+    } else {
+      match self.shown_bys.get(id.at) {
+        Some((of, f)) if self.alive_id(of) => f(self.nodes[of.at].flex.height)
+        _ => n.look.ground_drawn
+      }
     }
     // (drawn shorter as what it holds changes in a block of a page's list said `flips`, View::flip_in; and narrower,
     // its corners on their way, where the block is as wide as it was)
-    let n = self.nodes[id.at]
     let less = n.flip_in.1
     let less_w = n.flip_across.1
     let g = if less != 0.0 || less_w != 0.0 { { ..g, dh: g.dh - less, dw: g.dw - less_w } } else { g }
@@ -11147,6 +11162,9 @@ fn View::let_go(self : View) -> Unit {
     self.tree.hits_bump()
   }
   n.parent = -1
+  if self.tree.rooming >= 0 {
+    self.tree.room_marks_invalidate()
+  }
   n.inputs_own = false
   n.inputs_in = 0
   // (what it holds as this begins, each by its handle: one's going may take another out of it (View::lives_with, the
@@ -11410,6 +11428,9 @@ fn View::retire_parked(self : View) -> Unit {
     }
   }
   n.parent = -1
+  if self.tree.rooming >= 0 {
+    self.tree.room_marks_invalidate()
+  }
   n.inputs_own = false
   n.inputs_in = 0
   if n.kids.length() == 1 {

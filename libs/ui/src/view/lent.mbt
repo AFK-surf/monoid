@@ -42,13 +42,54 @@ pub fn[T] View::lends(self : View, key : Lent[T], value : T) -> View {
 ///|
 /// What of kind `key` is lent to it: its own, else the nearest of what holds it that lends one; None where none does.
 pub fn[T] View::lent(self : View, key : Lent[T]) -> T? {
-  guard key.lenders.length() > 0 else { return None }
-  let mut at : View? = Some(self)
-  while at is Some(v) {
-    match key.lenders.search_by(fn(e) { e.0.same(v) }) {
-      Some(i) => return Some(key.lenders[i].1)
-      None => at = v.parent()
+  let n_lenders = key.lenders.length()
+  guard n_lenders > 0 else { return None }
+  let tree = self.tree
+  let nodes = tree.nodes
+  let nlen = nodes.length()
+  if n_lenders == 1 {
+    let (lender, val) = key.lenders.unsafe_get(0)
+    guard physical_equal(lender.tree, tree) else { return None }
+    let lat = lender.at
+    let lgen = lender.gen
+    if self.at == lat && self.gen == lgen {
+      return Some(val)
     }
+    guard self.live() is Some(first_n) else { return None }
+    let mut idx = first_n.parent
+    while idx >= 0 && idx < nlen {
+      let n = nodes.unsafe_get(idx)
+      if !n.live {
+        return None
+      }
+      if idx == lat && n.gen == lgen {
+        return Some(val)
+      }
+      idx = n.parent
+    }
+    return None
+  }
+  for j = 0; j < n_lenders; j = j + 1 {
+    let (lender, val) = key.lenders.unsafe_get(j)
+    if lender.at == self.at && lender.gen == self.gen && physical_equal(lender.tree, tree) {
+      return Some(val)
+    }
+  }
+  guard self.live() is Some(first_n) else { return None }
+  let mut idx = first_n.parent
+  while idx >= 0 && idx < nlen {
+    let n = nodes.unsafe_get(idx)
+    if !n.live {
+      return None
+    }
+    let gen = n.gen
+    for j = 0; j < n_lenders; j = j + 1 {
+      let (lender, val) = key.lenders.unsafe_get(j)
+      if lender.at == idx && lender.gen == gen && physical_equal(lender.tree, tree) {
+        return Some(val)
+      }
+    }
+    idx = n.parent
   }
   None
 }
