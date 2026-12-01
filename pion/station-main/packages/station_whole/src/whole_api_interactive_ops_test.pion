@@ -16,7 +16,72 @@ fn w17d3_assert(cond : Bool, msg : String) -> Unit {
   }
 }
 
-test "w17d3: links.preview proxy env blocks fail-closed" {
+test "w17d3: links.preview blocks SSRF (literal, multi-A DNS, redirect, proxy env) and extracts HTML head" {
+  // 1. Non-http(s) rejected
+  w17d3_assert(validate_link_preview_url("file:///etc/passwd") is Err(_), "file:// must be rejected")
+  w17d3_assert(validate_link_preview_url("javascript:alert(1)") is Err(_), "javascript: must be rejected")
+
+  // 2. Private/loopback/metadata/userinfo literal hosts blocked
+  let ssrf_urls : Array[String] = [
+    "http://127.0.0.1/secret",
+    "http://0.0.0.0/",
+    "http://169.254.169.254/latest/meta-data/",
+    "http://10.0.0.5/",
+    "http://172.16.0.1/",
+    "http://192.168.1.1/",
+    "http://[::1]/",
+    "http://[::ffff:127.0.0.1]/",
+    "http://2130706433/",
+    "http://localhost/admin",
+    "http://user:pass@example.com/",
+  ]
+  for i in 0..<ssrf_urls.length() {
+    w17d3_assert(validate_link_preview_url(ssrf_urls[i]) is Err(_), "SSRF URL must be rejected: " + ssrf_urls[i])
+  }
+  w17d3_assert(validate_link_preview_url("https://public.example.com/page") is Ok(_), "public https URL must be allowed")
+
+  // 3. DNS IP check: metadata IP `169.254.169.254` and private IP `10.0.0.5` blocked; public IP allowed
+  w17d3_assert(!is_public_link_preview_ip("169.254.169.254"), "metadata IP must be rejected")
+  w17d3_assert(!is_public_link_preview_ip("10.0.0.5"), "RFC1918 private IP must be rejected")
+  w17d3_assert(!is_public_link_preview_ip("::1"), "IPv6 loopback must be rejected")
+  w17d3_assert(!is_public_link_preview_ip("::ffff:127.0.0.1"), "IPv4-mapped loopback must be rejected")
+  w17d3_assert(is_public_link_preview_ip("93.184.216.34"), "public IPv4 must be allowed")
+  // Multi-A DNS record containing a private IP fails closed when every resolved IP must be public
+  let dual_a = ["93.184.216.34", "10.0.0.5"]
+  let mut all_public = true
+  for i in 0..<dual_a.length() {
+    if !is_public_link_preview_ip(dual_a[i]) {
+      all_public = false
+    }
+  }
+  w17d3_assert(!all_public, "multi-A record containing private IP must fail closed")
+
+  // 4. 302 redirect to metadata IP resolves and is blocked by validate_link_preview_url
+  match resolve_redirect_url("https://public.example.com/start", "http://169.254.169.254/latest/meta-data/") {
+    Some(next_url) => w17d3_assert(validate_link_preview_url(next_url) is Err(_), "redirect to metadata IP must be blocked")
+    None => panic("expected redirect URL to resolve")
+  }
+  match resolve_redirect_url("https://public.example.com/a/b", "/next") {
+    Some(next_url) => w17d3_assert(next_url == "https://public.example.com/next", "relative redirect mismatch")
+    None => panic("expected relative redirect to resolve")
+  }
+
+  // 5. Public HTML page extracts title/description/site, decodes entities, and omits raw third-party image URL
+  let ok_html =
+  "<html><head>" +
+  "<meta property=\"og:title\" content=\"Pion &amp; Monoid &#39;Docs&#39;\">" +
+  "<meta name=\"description\" content=\"Fast  system  language\">" +
+  "<meta property=\"og:site_name\" content=\"Monoid\">" +
+  "<meta property=\"og:image\" content=\"/hero.png\">" +
+  "</head><body>ignored</body></html>"
+  let parsed_html = parse_link_preview_html(ok_html, "https://public.example.com/page")
+  w17d3_assert(station_common::json_str_field(parsed_html, "kind") == Some("page"), "expected kind:page")
+  w17d3_assert(station_common::json_str_field(parsed_html, "title") == Some("Pion & Monoid 'Docs'"), "title decode mismatch")
+  w17d3_assert(station_common::json_str_field(parsed_html, "description") == Some("Fast system language"), "desc mismatch")
+  w17d3_assert(station_common::json_str_field(parsed_html, "site") == Some("Monoid"), "site mismatch")
+  w17d3_assert(station_common::json_str_field(parsed_html, "image") is None, "raw third-party image URL must be omitted")
+
+  // 6. Proxy env vars must fail-closed block
   w17d3_assert(
     link_preview_proxy_blocked(fn(k : String) -> Option[String] { if k == "HTTPS_PROXY" { Some("http://proxy.internal:8080") } else { None } }),
     "HTTPS_PROXY must block links.preview fail-closed",
@@ -50,7 +115,11 @@ test "w17d3: links.preview & feedback.report hook dispatch, channel resolution, 
     parse_feedback_cloud_response(200, "{\"number\":77,\"duplicate\":true}")
   })
   match (api.admin.host.call)("feedback.report", make_test_api_req_as("POST", "/threads/10/report", owner), ["10"], base_codec::json_obj([("n", base_codec::json_int(3))])) {
-    Ok(r) => w17d3_assert(jexact_int(r, "number") == Some(77) && station_common::json_bool_field(r, "duplicate") == Some(true), "feedback.report hook mismatch")
+    Ok(r) => w17d3_assert(
+      station_common::json_strict_int64_field(r, "number") == Some(77L) &&
+      station_common::json_bool_field(r, "duplicate") == Some(true),
+      "feedback.report hook mismatch",
+    )
     Err(e) => panic("feedback.report failed: " + e.message)
   }
   match parse_feedback_cloud_response(503, "down") {

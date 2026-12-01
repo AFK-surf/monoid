@@ -13,6 +13,7 @@ import "station_api"
 import "station_ops"
 import "station_sys"
 import "station_common"
+import "station_drivers"
 
 test "wave17e4c: disjoint event_id interval [14<<32, 15<<32) strict half-open check" {
   if ACCOUNTS_LIVE_EVENT_BASE != 60129542144L || ACCOUNTS_LIVE_EVENT_END != 64424509440L {

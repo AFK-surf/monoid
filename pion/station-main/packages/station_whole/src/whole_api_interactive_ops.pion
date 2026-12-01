@@ -26,7 +26,10 @@ pub let LINK_PREVIEW_TIMEOUT_MS : Int64 = 6000L
 pub fn link_preview_proxy_blocked(env_get : (String) -> Option[String]) -> Bool {
   let keys : Array[String] = ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"]
   for i in 0..<keys.length() {
-    match env_get(keys[i]) { Some(v) if v.trim().length() > 0 => return true, _ => () }
+    match env_get(keys[i]) {
+      Some(v) if v.trim().length() > 0 => return true
+      _ => ()
+    }
   }
   false
 }
@@ -39,7 +42,10 @@ pub fn validate_link_preview_url(raw_url : String) -> Result[ParsedAuthorityUrl,
   if u.length() == 0 || u.to_bytes().length() > LINK_PREVIEW_MAX_URL_LEN {
     return Err("an http(s) url is required")
   }
-  let parsed = match parse_strict_url(u) { Ok(p) => p, Err(e) => return Err(e) }
+  let parsed = match parse_strict_url(u) {
+    Ok(p) => p
+    Err(e) => return Err(e)
+  }
   if parsed.scheme != "http" && parsed.scheme != "https" {
     return Err("an http(s) url is required")
   }
@@ -67,7 +73,10 @@ pub fn is_public_link_preview_ip(ip : String) -> Bool {
   if clean.contains(":") {
     return !brw_is_private_or_reserved_host(clean)
   }
-  match brw_parse_ipv4(clean) { Some(_) => !brw_is_private_or_reserved_host(clean), None => false }
+  match brw_parse_ipv4(clean) {
+    Some(_) => !brw_is_private_or_reserved_host(clean)
+    None => false
+  }
 }
 
 /// Resolves a `Location` redirect header against `base_url`.
@@ -83,12 +92,18 @@ pub fn resolve_redirect_url(base_url : String, location : String) -> Option[Stri
   if loc.contains("://") || low.starts_with("javascript:") || low.starts_with("data:") || low.starts_with("file:") {
     return None
   }
-  let base = match parse_strict_url(base_url) { Ok(b) => b, Err(_) => return None }
+  let base = match parse_strict_url(base_url) {
+    Ok(b) => b
+    Err(_) => return None
+  }
   if loc.starts_with("//") {
     return Some(base.scheme + ":" + loc)
   }
   let host_part = if base.host.contains(":") { "[" + base.host + "]" } else { base.host }
-  let port_part = match base.port { Some(p) => ":" + p.to_string(), None => "" }
+  let port_part = match base.port {
+    Some(p) => ":" + p.to_string()
+    None => ""
+  }
   let origin = base.scheme + "://" + host_part + port_part
   if loc.starts_with("/") {
     return Some(origin + loc)
@@ -240,7 +255,10 @@ pub fn parse_link_preview_html(html : String, final_url : String) -> base_codec:
     let tag = head.slice(mstart, mend + 1)
     let key_opt = match lp_extract_attr(tag, "property") {
       Some(p) => Some(station_common::ascii_lower(p.trim()))
-      None => match lp_extract_attr(tag, "name") { Some(n) => Some(station_common::ascii_lower(n.trim())), None => None }
+      None => match lp_extract_attr(tag, "name") {
+        Some(n) => Some(station_common::ascii_lower(n.trim()))
+        None => None
+      }
     }
     match (key_opt, lp_extract_attr(tag, "content")) {
       (Some(k), Some(v)) => {
@@ -283,7 +301,10 @@ pub fn parse_link_preview_html(html : String, final_url : String) -> base_codec:
     }
   }
 
-  let title = match title_opt { Some(t) => lp_truncate(t, 200), None => return base_codec::json_obj([("kind", base_codec::json_str("none"))]) }
+  let title = match title_opt {
+    Some(t) => lp_truncate(t, 200)
+    None => return base_codec::json_obj([("kind", base_codec::json_str("none"))])
+  }
   let desc_opt = find_meta(["og:description", "description", "twitter:description"])
   let site_opt = find_meta(["og:site_name"])
 
@@ -379,7 +400,10 @@ pub fn prepare_feedback_notice_report(
   home_dir : String,
   _log_tail : Option[String],
 ) -> Result[(base_codec::Json, Option[String]), station_api::ApiError] {
-  let st = match whole_store.require_open() { Ok(s) => s, Err(e) => return Err(api_unavail(e)) }
+  let st = match whole_store.require_open() {
+    Ok(s) => s
+    Err(e) => return Err(api_unavail(e))
+  }
   let (t_channel, t_ts) = match st.db.first(
     "SELECT channel, thread_ts FROM threads WHERE id = ?1 LIMIT 1",
     [base_codec::json_int(thread_id)],
@@ -435,9 +459,18 @@ pub fn prepare_feedback_notice_report(
           ],
         ) {
           Ok(Some(trow)) => {
-            match trow.get("id") { Some(base_codec::Json::Str(id_s)) if id_s.length() > 0 => turn_id_opt = Some(id_s), _ => () }
-            match trow.get("outcome") { Some(base_codec::Json::Str(o)) if o == "failed" || o == "completed" => turn_outcome = o, _ => () }
-            match trow.get("detail") { Some(base_codec::Json::Str(d)) => failure_category = classify_feedback_detail(d), _ => () }
+            match trow.get("id") {
+              Some(base_codec::Json::Str(id_s)) if id_s.length() > 0 => turn_id_opt = Some(id_s)
+              _ => ()
+            }
+            match trow.get("outcome") {
+              Some(base_codec::Json::Str(o)) if o == "failed" || o == "completed" => turn_outcome = o
+              _ => ()
+            }
+            match trow.get("detail") {
+              Some(base_codec::Json::Str(d)) => failure_category = classify_feedback_detail(d)
+              _ => ()
+            }
           }
           Ok(None) => ()
           Err(e) => return Err(api_internal(e.message))
@@ -479,7 +512,10 @@ pub fn prepare_feedback_notice_report(
       }
       next_ctx.push(("outcome", base_codec::json_str(turn_outcome)))
       next_ctx.push(("category", base_codec::json_str(failure_category)))
-      match turn_id_opt { Some(tid_s) => next_ctx.push(("turnId", base_codec::json_str(tid_s))), None => () }
+      match turn_id_opt {
+        Some(tid_s) => next_ctx.push(("turnId", base_codec::json_str(tid_s)))
+        None => ()
+      }
       report = json_obj_set(report, "context", Some(base_codec::json_obj(next_ctx)))
     }
     _ => ()
@@ -515,8 +551,8 @@ pub fn parse_feedback_cloud_response(
       ))
     }
   }
-  let num = match jexact_int(parsed, "number") {
-    Some(n) if n >= 0 => n
+  let num = match station_common::json_strict_int64_field(parsed, "number") {
+    Some(n) if n >= 0L && n <= 2147483647L => n.to_int()
     _ => {
       return Err(station_api::ApiError::json(
         502,
@@ -528,7 +564,10 @@ pub fn parse_feedback_cloud_response(
     }
   }
   let out : Array[(String, base_codec::Json)] = [("number", base_codec::json_int(num))]
-  match station_common::json_bool_field(parsed, "duplicate") { Some(true) => out.push(("duplicate", base_codec::json_bool(true))), _ => () }
+  match station_common::json_bool_field(parsed, "duplicate") {
+    Some(true) => out.push(("duplicate", base_codec::json_bool(true)))
+    _ => ()
+  }
   Ok(base_codec::json_obj(out))
 }
 
@@ -561,8 +600,14 @@ pub fn dispatch_interactive_call_op(
     match hooks.on_feedback_report {
       Some(f) => {
         let tid_str = if params.length() > 0 { params[0] } else { "" }
-        let tid = match station_api::parse_uint_str(tid_str) { Some(v) if v >= 1 => v, _ => return Some(Err(api_bad("invalid thread id"))) }
-        let entry_n = match jexact_int(body, "n") { Some(n) if n >= 1 => n, _ => return Some(Err(api_bad("n must be a positive integer"))) }
+        let tid = match station_api::parse_uint_str(tid_str) {
+          Some(v) if v >= 1 => v
+          _ => return Some(Err(api_bad("invalid thread id")))
+        }
+        let entry_n = match station_common::json_strict_int64_field(body, "n") {
+          Some(n) if n >= 1L && n <= 2147483647L => n.to_int()
+          _ => return Some(Err(api_bad("n must be a positive integer")))
+        }
         return Some(f(req, tid, entry_n))
       }
       None => return Some(Err(err_not_implemented(op)))

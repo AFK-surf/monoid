@@ -3,6 +3,7 @@
 
 import "base_codec"
 import "crypto"
+import "station_drivers"
 
 fn wps_assert(cond : Bool, msg : String) -> Unit {
   if !cond {
@@ -508,4 +509,17 @@ test "tier models: a profile asked for by name refuses a model its tier does not
   }
   wps_assert(profile_runs_model(devin, "devin", "fusion-gpt-6-sol-max-sidekick-swe-2-medium"), "a Fusion pair at a level runs")
   wps_assert(!profile_runs_model(devin, "devin", "fusion-gpt-6-sol-sidekick-swe-2-high"), "another sidekick does not")
+}
+
+test "sql_row_nonempty_str treats empty string as None for title and prev_state fallback parity" {
+  let row : Map[String, base_codec::Json] = Map::new()
+  row.set("title", base_codec::json_str(""))
+  row.set("auto_title", base_codec::json_str("Auto Fallback"))
+  row.set("state", base_codec::json_str(""))
+  row.set("link", base_codec::json_str("https://app.still.fail/chats/x"))
+  wps_assert(sql_row_nonempty_str(row, "title").is_none(), "empty title must be None")
+  wps_assert(sql_row_nonempty_str(row, "state").is_none(), "empty prev_state must be None")
+  wps_assert(sql_row_nonempty_str(row, "auto_title") == Some("Auto Fallback"), "non-empty auto_title preserved")
+  wps_assert(sql_row_nonempty_str(row, "link") == Some("https://app.still.fail/chats/x"), "non-empty link preserved")
+  wps_assert(sql_row_opt_str(row, "title") == Some(""), "sql_row_opt_str preserves empty string")
 }

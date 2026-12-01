@@ -6,6 +6,7 @@ import "base_codec"
 import "station_jobs"
 import "station_sessions"
 import "station_common"
+import "station_tools"
 
 fn wa3_assert(cond : Bool, msg : String) -> Unit {
   if !cond {
@@ -262,11 +263,11 @@ test "wave_a3 P0-G4: wired MCP catalog, Comma builtin skill filter, Slack/Feishu
   wa3_assert(is_valid_slack_method("conversations.history"), "valid Slack method")
   wa3_assert(is_valid_slack_method("chat.postMessage"), "valid Slack write method")
   wa3_assert(!is_valid_slack_method("nodot"), "Slack method requires dot")
-  wa3_assert(is_slack_write_method("chat.postMessage"), "chat.postMessage is write")
-  wa3_assert(is_slack_write_method("chat.meMessage"), "chat.meMessage is write")
-  wa3_assert(is_slack_write_method("files.completeUploadExternal"), "files.completeUploadExternal is write")
-  wa3_assert(is_slack_write_method("assistant.threads.setStatus"), "assistant.threads.* is write")
-  wa3_assert(!is_slack_write_method("conversations.history"), "conversations.history is read")
+  wa3_assert(station_tools::is_slack_write("chat.postMessage"), "chat.postMessage is write")
+  wa3_assert(station_tools::is_slack_write("chat.meMessage"), "chat.meMessage is write")
+  wa3_assert(station_tools::is_slack_write("files.completeUploadExternal"), "files.completeUploadExternal is write")
+  wa3_assert(station_tools::is_slack_write("assistant.threads.setStatus"), "assistant.threads.* is write")
+  wa3_assert(!station_tools::is_slack_write("conversations.history"), "conversations.history is read")
 
   // Feishu method parsing & path normalization blocks extra spaces, '.', '..', '//', control chars (TAB), backslashes, and encoded escapes.
   wa3_assert(

@@ -17,9 +17,14 @@ import "readops_usage"
 import "sql_db"
 import "station_connects"
 import "station_sys"
+import "station_common"
 
 fn wc_read_err(e : readops_core::ReadError) -> String {
-  match e { readops_core::ReadError::Refused(_, m) => m, readops_core::ReadError::Sql(se) => se.message, readops_core::ReadError::App(m) => m }
+  match e {
+    readops_core::ReadError::Refused(_, m) => m
+    readops_core::ReadError::Sql(se) => se.message
+    readops_core::ReadError::App(m) => m
+  }
 }
 
 fn wc_row_str(row : Map[String, base_codec::Json], key : String) -> String {
@@ -89,7 +94,7 @@ pub fn build_comma_task_models_from_config(
   let by_rt : Map[String, Array[String]] = Map::new()
   let rt_order : Array[String] = []
   let add_profile = fn(p : base_codec::Json) -> Unit {
-    if !jbool_or(p, "enabled", true) || jbool_or(p, "withheld", false) {
+    if !station_common::json_bool_field(p, "enabled").unwrap_or(true) || station_common::json_bool_field(p, "withheld").unwrap_or(false) {
       return
     }
     match base_codec::json_get(p, "allowedIn") {
@@ -109,7 +114,7 @@ pub fn build_comma_task_models_from_config(
       }
       _ => ()
     }
-    let rt = jstr_or(p, "runtime", "").trim()
+    let rt = station_common::json_str_field(p, "runtime").unwrap_or("").trim()
     if rt.length() == 0 {
       return
     }
@@ -122,7 +127,7 @@ pub fn build_comma_task_models_from_config(
         fresh
       }
     }
-    let m = jstr_or(p, "model", "").trim()
+    let m = station_common::json_str_field(p, "model").unwrap_or("").trim()
     if m.length() > 0 {
       let mut seen = false
       for j in 0..<arr.length() {
@@ -153,14 +158,20 @@ pub fn build_comma_task_models_from_config(
   let out : Array[(String, Array[String])] = []
   let pref = preferred_runtime.trim()
   if pref.length() > 0 {
-    match by_rt.get(pref) { Some(ms) => out.push((pref, ms)), None => () }
+    match by_rt.get(pref) {
+      Some(ms) => out.push((pref, ms))
+      None => ()
+    }
   }
   for i in 0..<rt_order.length() {
     let rt = rt_order[i]
     if rt == pref {
       continue
     }
-    match by_rt.get(rt) { Some(ms) => out.push((rt, ms)), None => () }
+    match by_rt.get(rt) {
+      Some(ms) => out.push((rt, ms))
+      None => ()
+    }
   }
   out
 }
@@ -197,9 +208,15 @@ pub fn handle_comma_task_read_local(
   }
   let eff_after = if after < 0L { 0L } else { after }
   let eff_limit = if limit <= 0 { 100 } else if limit > 100 { 100 } else { limit }
-  let st = match core.store.require_open() { Ok(s) => s, Err(e) => return Err(e) }
+  let st = match core.store.require_open() {
+    Ok(s) => s
+    Err(e) => return Err(e)
+  }
   let home_ws = core.config.home_workspace
-  let visible = match thread_visible_in_ws(st, thread_id, ws, home_ws) { Ok(v) => v, Err(e) => return Err(e) }
+  let visible = match thread_visible_in_ws(st, thread_id, ws, home_ws) {
+    Ok(v) => v
+    Err(e) => return Err(e)
+  }
   if !visible {
     return Err("no such chat of the workspace")
   }
@@ -220,7 +237,10 @@ pub fn handle_comma_task_read_local(
     ("messagesOnly", base_codec::json_bool(true)),
     (
       "ws",
-      base_codec::json_obj([("workspace", base_codec::json_str(ws)), ("home", base_codec::json_bool(ws == home_ws))]),
+      base_codec::json_obj([
+        ("workspace", base_codec::json_str(ws)),
+        ("home", base_codec::json_bool(ws == home_ws)),
+      ]),
     ),
   ])
   let sep = if station_sys::os_name() == "win32" { "\\" } else { "/" }
@@ -238,24 +258,27 @@ pub fn handle_comma_task_read_local(
         let m = arr[i]
         let author_name = match base_codec::json_get(m, "person") {
           Some(p) => {
-            let nm = jstr_or(p, "name", "")
+            let nm = station_common::json_str_field(p, "name").unwrap_or("")
             if nm.length() > 0 {
               nm
             } else {
-              let em = jstr_or(p, "email", "")
-              if em.length() > 0 { em } else { jstr_or(m, "author", "") }
+              let em = station_common::json_str_field(p, "email").unwrap_or("")
+              if em.length() > 0 { em } else { station_common::json_str_field(m, "author").unwrap_or("") }
             }
           }
-          None => jstr_or(m, "author", "")
+          None => station_common::json_str_field(m, "author").unwrap_or("")
         }
         let mfields : Array[(String, base_codec::Json)] = [
           ("seq", match base_codec::json_get(m, "n") { Some(v) => v, None => base_codec::json_int(0) }),
-          ("author_kind", base_codec::json_str(jstr_or(m, "authorKind", ""))),
+          ("author_kind", base_codec::json_str(station_common::json_str_field(m, "authorKind").unwrap_or(""))),
           ("author", base_codec::json_str(author_name)),
-          ("text", base_codec::json_str(jstr_or(m, "text", ""))),
+          ("text", base_codec::json_str(station_common::json_str_field(m, "text").unwrap_or(""))),
           ("at", match base_codec::json_get(m, "at") { Some(v) => v, None => base_codec::json_int(0) }),
         ]
-        match base_codec::json_get(m, "card") { Some(base_codec::Json::Obj(cf)) => mfields.push(("card", base_codec::Json::Obj(cf))), _ => () }
+        match base_codec::json_get(m, "card") {
+          Some(base_codec::Json::Obj(cf)) => mfields.push(("card", base_codec::Json::Obj(cf)))
+          _ => ()
+        }
         match base_codec::json_get(m, "files") {
           Some(base_codec::Json::Arr(fl)) => if fl.length() > 0 { mfields.push(("files", base_codec::Json::Arr(fl))) }
           _ => ()
@@ -265,9 +288,16 @@ pub fn handle_comma_task_read_local(
     }
     _ => ()
   }
-  let through = match base_codec::json_get(got, "last") { Some(v) => v, None => sql_db::int64_to_json(eff_after) }
+  let through = match base_codec::json_get(got, "last") {
+    Some(v) => v
+    None => sql_db::int64_to_json(eff_after)
+  }
   Ok(
-    base_codec::json_obj([("title", base_codec::json_str(title)), ("messages", base_codec::json_arr(msgs_out)), ("through", through)]),
+    base_codec::json_obj([
+      ("title", base_codec::json_str(title)),
+      ("messages", base_codec::json_arr(msgs_out)),
+      ("through", through),
+    ]),
   )
 }
 
@@ -292,11 +322,17 @@ pub fn handle_comma_task_say_local(
     ("requester", base_codec::json_str(req.requester)),
     ("connect", base_codec::json_str(connect_id)),
   ]
-  match req.requester_email { Some(em) => say_fields.push(("requesterEmail", base_codec::json_str(em))), None => () }
+  match req.requester_email {
+    Some(em) => say_fields.push(("requesterEmail", base_codec::json_str(em)))
+    None => ()
+  }
   if req.close_card {
     say_fields.push(("closeCard", base_codec::json_bool(true)))
   }
-  match req.expected_card_seq { Some(ecs) => say_fields.push(("expectedCardSeq", sql_db::int64_to_json(ecs))), None => () }
+  match req.expected_card_seq {
+    Some(ecs) => say_fields.push(("expectedCardSeq", sql_db::int64_to_json(ecs)))
+    None => ()
+  }
   let rpc_req = base_codec::json_obj([
     ("method", base_codec::json_str("comma.say")),
     ("workspace", base_codec::json_str(ws)),
@@ -335,9 +371,15 @@ pub fn handle_comma_read_file_local(
   if offset < 0L {
     return Err("offset must be a non-negative integer")
   }
-  let st = match core.store.require_open() { Ok(s) => s, Err(e) => return Err(e) }
+  let st = match core.store.require_open() {
+    Ok(s) => s
+    Err(e) => return Err(e)
+  }
   let home_ws = core.config.home_workspace
-  let visible = match thread_visible_in_ws(st, thread_id, ws, home_ws) { Ok(v) => v, Err(e) => return Err(e) }
+  let visible = match thread_visible_in_ws(st, thread_id, ws, home_ws) {
+    Ok(v) => v
+    Err(e) => return Err(e)
+  }
   if !visible {
     return Err("no such chat of the workspace")
   }
@@ -358,8 +400,8 @@ pub fn handle_comma_read_file_local(
   let mut found_path = ""
   for i in 0..<parsed.length() {
     let item = parsed[i]
-    if jstr_or(item, "name", "") == clean_name {
-      let pt = jstr_or(item, "path", "")
+    if station_common::json_str_field(item, "name").unwrap_or("") == clean_name {
+      let pt = station_common::json_str_field(item, "path").unwrap_or("")
       if pt.length() > 0 {
         found_path = pt
         break
@@ -381,7 +423,10 @@ pub fn handle_comma_read_file_local(
   }
   // Fail closed if `realpath` fails; verify strictly inside one of the thread's sessions' `uploads` dirs.
   let sep = if station_sys::os_name() == "win32" { "\\" } else { "/" }
-  let norm_att = match station_sys::realpath(found_path) { Some(rp) => rp, None => return Ok(base_codec::json_obj([("missing", base_codec::json_str("no longer on its station"))])) }
+  let norm_att = match station_sys::realpath(found_path) {
+    Some(rp) => rp
+    None => return Ok(base_codec::json_obj([("missing", base_codec::json_str("no longer on its station"))]))
+  }
   let mut within_uploads = false
   match st.db.all(
     "SELECT s.workspace AS workspace FROM thread_sessions ts JOIN sessions s ON s.key = ts.session WHERE ts.thread = ?1",
@@ -437,14 +482,20 @@ pub fn build_comma_task_index_rows(
   to_ms : Int64,
   station_id : Option[String] = None,
 ) -> Result[Array[station_connects::CommaIndexRow], String] {
-  let st = match core.store.require_open() { Ok(s) => s, Err(e) => return Err(e) }
+  let st = match core.store.require_open() {
+    Ok(s) => s
+    Err(e) => return Err(e)
+  }
   let home_ws = core.config.home_workspace
   let args = base_codec::json_obj([
     ("from", sql_db::int64_to_json(from_ms)),
     ("to", sql_db::int64_to_json(to_ms)),
     (
       "ws",
-      base_codec::json_obj([("workspace", base_codec::json_str(ws)), ("home", base_codec::json_bool(ws == home_ws))]),
+      base_codec::json_obj([
+        ("workspace", base_codec::json_str(ws)),
+        ("home", base_codec::json_bool(ws == home_ws)),
+      ]),
     ),
   ])
   let sep = if station_sys::os_name() == "win32" { "\\" } else { "/" }
@@ -459,11 +510,14 @@ pub fn build_comma_task_index_rows(
   let mut rev = 1L
   for i in 0..<chats.length() {
     let c = chats[i]
-    let tid = match base_codec::json_get(c, "thread") { Some(base_codec::Json::Num(n, _)) => n.to_int64(), _ => continue }
+    let tid = match base_codec::json_get(c, "thread") {
+      Some(base_codec::Json::Num(n, _)) => n.to_int64()
+      _ => continue
+    }
     if tid <= 0L { continue }
     let ref_key = station_connects::comma_chat_ref(tid, station=station_id)
-    let archived = jbool_or(c, "archived", false)
-    let state_s = jstr_or(c, "state", "")
+    let archived = station_common::json_bool_field(c, "archived").unwrap_or(false)
+    let state_s = station_common::json_str_field(c, "state").unwrap_or("")
     let status = if archived {
       "archived"
     } else if state_s == "need_human" {
@@ -475,9 +529,9 @@ pub fn build_comma_task_index_rows(
     }
     let creator_val : base_codec::Json = match base_codec::json_get(c, "creator") {
       Some(cr) => {
-        let em = jstr_or(cr, "email", "")
-        let nm = jstr_or(cr, "name", "")
-        let rf = jstr_or(cr, "ref", "")
+        let em = station_common::json_str_field(cr, "email").unwrap_or("")
+        let nm = station_common::json_str_field(cr, "name").unwrap_or("")
+        let rf = station_common::json_str_field(cr, "ref").unwrap_or("")
         let who = if em.length() > 0 { em } else if nm.length() > 0 { nm } else { rf }
         if who.length() > 0 { base_codec::json_str(who) } else { base_codec::json_null() }
       }
@@ -485,8 +539,8 @@ pub fn build_comma_task_index_rows(
     }
     let (rt_val, model_val) = match base_codec::json_get(c, "agents") {
       Some(base_codec::Json::Arr(ags)) if ags.length() > 0 => {
-        let rt = jstr_or(ags[0], "runtime", "")
-        let md = jstr_or(ags[0], "model", "")
+        let rt = station_common::json_str_field(ags[0], "runtime").unwrap_or("")
+        let md = station_common::json_str_field(ags[0], "model").unwrap_or("")
         (
           if rt.length() > 0 { base_codec::json_str(rt) } else { base_codec::json_null() },
           if md.length() > 0 { base_codec::json_str(md) } else { base_codec::json_null() },
@@ -496,9 +550,9 @@ pub fn build_comma_task_index_rows(
     }
     let row_fields : Array[(String, base_codec::Json)] = [
       ("task", base_codec::json_str(ref_key)),
-      ("title", base_codec::json_str(jstr_or(c, "title", ""))),
+      ("title", base_codec::json_str(station_common::json_str_field(c, "title").unwrap_or(""))),
       ("status", base_codec::json_str(status)),
-      ("surface", base_codec::json_str(if jstr_or(c, "surface", "") != "" { jstr_or(c, "surface", "") } else { "unknown" })),
+      ("surface", base_codec::json_str(if station_common::json_str_field(c, "surface").unwrap_or("") != "" { station_common::json_str_field(c, "surface").unwrap_or("") } else { "unknown" })),
       ("created_by", creator_val),
       ("created_at", match base_codec::json_get(c, "createdAt") { Some(v) => v, None => base_codec::json_int(0) }),
       ("last_activity_at", match base_codec::json_get(c, "lastActiveAt") { Some(v) => v, None => base_codec::json_int(0) }),
@@ -512,15 +566,18 @@ pub fn build_comma_task_index_rows(
     if !archived {
       match base_codec::json_get(c, "attention") {
         Some(a) => {
-          let ak = jstr_or(a, "kind", "")
+          let ak = station_common::json_str_field(a, "kind").unwrap_or("")
           if ak == "need" || ak == "done" || ak == "failed" {
             row_fields.push(("attention", base_codec::json_str(ak)))
-            match base_codec::json_get(a, "waitsFor") { Some(base_codec::Json::Arr(wf)) if wf.length() > 0 => row_fields.push(("waits_for", base_codec::json_arr(wf))), _ => () }
-            let nt = jstr_or(a, "note", "").trim()
+            match base_codec::json_get(a, "waitsFor") {
+              Some(base_codec::Json::Arr(wf)) if wf.length() > 0 => row_fields.push(("waits_for", base_codec::json_arr(wf)))
+              _ => ()
+            }
+            let nt = station_common::json_str_field(a, "note").unwrap_or("").trim()
             if nt.length() > 0 {
               row_fields.push(("note", base_codec::json_str(nt)))
             }
-            let ck = jstr_or(a, "card", "")
+            let ck = station_common::json_str_field(a, "card").unwrap_or("")
             if ak == "need" && ck.length() > 0 {
               row_fields.push(("card", base_codec::json_str(ck)))
             }
@@ -529,9 +586,18 @@ pub fn build_comma_task_index_rows(
         None => ()
       }
     }
-    match base_codec::json_get(c, "router") { Some(base_codec::Json::Bool(true)) => row_fields.push(("router", base_codec::json_bool(true))), _ => () }
-    match base_codec::json_get(c, "routerConnects") { Some(base_codec::Json::Arr(rc)) if rc.length() > 0 => row_fields.push(("router_connects", base_codec::json_arr(rc))), _ => () }
-    match base_codec::json_get(c, "participants") { Some(base_codec::Json::Arr(ps)) if ps.length() > 0 => row_fields.push(("participants", base_codec::json_arr(ps))), _ => () }
+    match base_codec::json_get(c, "router") {
+      Some(base_codec::Json::Bool(true)) => row_fields.push(("router", base_codec::json_bool(true)))
+      _ => ()
+    }
+    match base_codec::json_get(c, "routerConnects") {
+      Some(base_codec::Json::Arr(rc)) if rc.length() > 0 => row_fields.push(("router_connects", base_codec::json_arr(rc)))
+      _ => ()
+    }
+    match base_codec::json_get(c, "participants") {
+      Some(base_codec::Json::Arr(ps)) if ps.length() > 0 => row_fields.push(("participants", base_codec::json_arr(ps)))
+      _ => ()
+    }
     match base_codec::json_get(c, "connectParticipants") {
       Some(base_codec::Json::Obj(cp)) if cp.length() > 0 => row_fields.push(("connect_participants", base_codec::Json::Obj(cp)))
       _ => ()
@@ -563,41 +629,53 @@ pub fn build_comma_stats_index_rows(
   to_day : String,
   station_id : Option[String] = None,
 ) -> Result[Array[station_connects::CommaIndexRow], String] {
-  let st = match core.store.require_open() { Ok(s) => s, Err(e) => return Err(e) }
+  let st = match core.store.require_open() {
+    Ok(s) => s
+    Err(e) => return Err(e)
+  }
   let home_ws = core.config.home_workspace
   let args = base_codec::json_obj([
     ("from", base_codec::json_str(from_day)),
     ("to", base_codec::json_str(to_day)),
     (
       "ws",
-      base_codec::json_obj([("workspace", base_codec::json_str(ws)), ("home", base_codec::json_bool(ws == home_ws))]),
+      base_codec::json_obj([
+        ("workspace", base_codec::json_str(ws)),
+        ("home", base_codec::json_bool(ws == home_ws)),
+      ]),
     ),
   ])
   let sep = if station_sys::os_name() == "win32" { "\\" } else { "/" }
   let client = builders_core::ShellClient::new()
   let rstate = readops_core::ReaderState::new(client, sep)
   let ask_j = base_codec::json_obj([("op", base_codec::json_str("outflowUsage")), ("args", args)])
-  let parsed = match readops_usage::outflow_usage(st.db, rstate, core.config.data_dir, ask_j) { Ok(j) => j, Err(e) => return Err("outflow_usage failed: " + wc_read_err(e)) }
+  let parsed = match readops_usage::outflow_usage(st.db, rstate, core.config.data_dir, ask_j) {
+    Ok(j) => j
+    Err(e) => return Err("outflow_usage failed: " + wc_read_err(e))
+  }
   let rows : Array[station_connects::CommaIndexRow] = []
   let mut rev = 1L
-  let people_obj = match base_codec::json_get(parsed, "people") { Some(p) => p, None => base_codec::json_obj([]) }
+  let people_obj = match base_codec::json_get(parsed, "people") {
+    Some(p) => p
+    None => base_codec::json_obj([])
+  }
   match base_codec::json_get(parsed, "rows") {
     Some(base_codec::Json::Arr(arr)) => {
       for i in 0..<arr.length() {
         let r = arr[i]
-        let day = jstr_or(r, "day", "")
-        let sess = jstr_or(r, "session", "")
+        let day = station_common::json_str_field(r, "day").unwrap_or("")
+        let sess = station_common::json_str_field(r, "session").unwrap_or("")
         if day.length() == 0 || sess.length() == 0 || day < from_day {
           continue
         }
-        let person_ref = jstr_or(r, "person", "")
-        let account = jstr_or(r, "account", "")
-        let runtime = jstr_or(r, "runtime", "")
-        let model = jstr_or(r, "model", "")
+        let person_ref = station_common::json_str_field(r, "person").unwrap_or("")
+        let account = station_common::json_str_field(r, "account").unwrap_or("")
+        let runtime = station_common::json_str_field(r, "runtime").unwrap_or("")
+        let model = station_common::json_str_field(r, "model").unwrap_or("")
         let who_person = match base_codec::json_get(people_obj, person_ref) {
           Some(pobj) => {
-            let em = jstr_or(pobj, "email", "")
-            let nm = jstr_or(pobj, "name", "")
+            let em = station_common::json_str_field(pobj, "email").unwrap_or("")
+            let nm = station_common::json_str_field(pobj, "name").unwrap_or("")
             if em.length() > 0 { em } else if nm.length() > 0 { nm } else { person_ref }
           }
           None => person_ref

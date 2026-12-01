@@ -135,7 +135,7 @@ Standalone `--sessions` worker host driving `reader_sessions::SessionsApp`. It i
 
 Production OS adapter layer and transport-independent full-station business core.
 
-- `packages/station_whole/src/drive_fs_os.pion`: real `pread`/`pwrite`/`fsync` `DriveFs` over `station_sys`, with a byte/sequence probe wrapper.
+- `packages/station_whole/src/drive_fs_os.pion`: real `pread`/`pwrite`/`fsync` `DriveFs` over `station_sys`.
 - `packages/station_whole/src/drivers_os.pion`: OS CSPRNG UUID v4, real `getuid`/`geteuid`/`STILLFAIL_NODE`, 10 CLI runtimes via `OpenOptions`, ACP framing and MCP declarations.
 - `packages/station_whole/src/thumb_os.pion`: non-blocking `ShellMux` async and sync adapters for `client/shell` `image.thumb`.
 - `packages/station_whole/src/connects_os.pion`:
@@ -144,7 +144,7 @@ Production OS adapter layer and transport-independent full-station business core
   - `ConnectsOsRuntime` for Slack/Feishu/Comma/Group.
 - `packages/station_whole/src/replica_os.pion`: atomic binary I/O over `station_sys`, safe relative path validation, and `ReplicaOsRuntime` (`open` fail-closed on corrupt `kept.jsonl`, `before_store`/`take_back_soon`/`after_store` failure-locked gate).
 - `packages/station_whole/src/browser_os.pion`: strict URL parser and full IPv4/IPv6/localhost CIDR private-network policy; `BrowserOsManager` process-group lifecycle with `ProcExit` reclamation and `SIGTERM` grace.
-- `packages/station_whole/src/devices_os.pion`: `station_sys` PTY `TerminalsOsRuntime` with `scroll_max_bytes` and exit cleanup; immediate-stdin `LoginsOsRuntime`; event-driven `AdbOsRunner` with stdout/stderr byte caps; `DevicesOsRuntime` (`reach_device_os`, AirPlay/Android TV HTTP & control, `tick_expiry`).
+- `packages/station_whole/src/devices_os.pion`: immediate-stdin `LoginsOsRuntime`; event-driven `AdbOsRunner` with stdout/stderr byte caps; `DevicesOsRuntime` (`reach_device_os`, AirPlay/Android TV HTTP & control, `tick_expiry`).
 - `packages/station_whole/src/whole_helpers.pion`: internal JSON/SQL/ApiError/`NewMessage` helpers shared across `station_whole` (reusing `station_common` directly for byte/string/JSON primitives).
 - `packages/station_whole/src/managed_mcp_os.pion`: non-blocking `ManagedMcpRuntime`:
   - stdio JSON-RPC 2.0 over `station_sys` in `[16<<32, 17<<32)` with `station_drivers::clean_env` + `agentEnv`;
@@ -224,7 +224,7 @@ Its helpers are split by concern into `packages/station_main/src/whole_daemon_ad
 It mounts `station_whole::WholeCore` and the 4 edge OS adapters:
 
 - `ReplicaOsRuntime`: when `<data>/restore/ready.json` exists, `before_store` runs `--internal-replica-restore` (resolved through `resolve_self_executable_with`), using `ensure_restore_target_schema` with orphan-WAL protection. `builders_replica::take_back` alone owns `<data>/restore/` and `<data>/replica/restored.json`. Any spawn, exit or timeout error is logged and fails open, so a restore error never bricks startup (1:1 with Node `main.ts:238-240`).
-- `DevicesOsRuntime` + `TerminalsOsRuntime` + `LoginsOsRuntime`: `on_sys_event`, `on_tick` with split `(mono_ms, wall_ms)` expiry, `on_shutdown`. `stillfail/http/1` `device:` tunnels:
+- `DevicesOsRuntime` + `LoginsOsRuntime`: `on_sys_event`, `on_tick` with split `(mono_ms, wall_ms)` expiry, `on_shutdown`. `stillfail/http/1` `device:` tunnels:
   - live SQLite `devices` queries; a miss or cross-workspace device is a single `404`; `rig_in` is `403`;
   - a pure-C11, zero-FD literal IP/localhost parser blocks `127.0.0.0/8`, `0.0.0.0`, `::1`, `::`, `::ffff:127.0.0.0/104`, `::ffff:0.0.0.0`, `2130706433`, `0x7f000001`, `0177.0.0.1`, `localhost`;
   - hostnames resolve on the detached async DNS worker `sts_resolve_host_for_tunnel_async`, which emits `STS_EV_DNS_RESOLVED` (`60`); `tcp` dials the resolved IP; `adb` goes to `127.0.0.1:5037`; `serial`/`airplay`/`android_tv` answer `501`.

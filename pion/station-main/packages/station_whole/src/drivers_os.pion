@@ -30,12 +30,18 @@ pub fn os_uuid_v4() -> Result[String, String] {
 /// Callback adapter for `OpenOptions::new`'s `next_uuid : () -> String`.
 /// Fails closed (returns empty string, which `build_claude_launch` rejects) if OS CSPRNG fails.
 pub fn os_next_uuid() -> String {
-  match os_uuid_v4() { Ok(id) => id, Err(_) => "" }
+  match os_uuid_v4() {
+    Ok(id) => id
+    Err(_) => ""
+  }
 }
 
 /// Returns true if `path` exists on the host filesystem (via `station_sys::lstat_raw`).
 pub fn os_has_path(path : String) -> Bool {
-  match station_sys::lstat_raw(path) { Some(_) => true, None => false }
+  match station_sys::lstat_raw(path) {
+    Some(_) => true
+    None => false
+  }
 }
 
 fn parse_env_pairs(entries : Array[String]) -> Array[(String, String)] {
@@ -211,7 +217,10 @@ pub fn os_open_options(
   model_output : Option[Int] = None,
   node_exec_override : Option[String] = None,
 ) -> station_drivers::OpenOptions {
-  let node_env = match node_exec_override { Some(p) => Some(p), None => station_sys::env_get("STILLFAIL_NODE") }
+  let node_env = match node_exec_override {
+    Some(p) => Some(p)
+    None => station_sys::env_get("STILLFAIL_NODE")
+  }
   let os = station_sys::os_name()
   let sep = if os == "win32" { "\\" } else { "/" }
   let priv_stub = if os == "darwin" && data_dir.length() > 0 {

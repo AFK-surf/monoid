@@ -611,6 +611,67 @@ test "connects_os_ws_send_async_two_arg_default_awaitable" {
   edge_assert(h.hub.deferred_done_count() == 0)
 }
 
+test "browser_os_strict_url_and_full_cidr_blocklist" {
+  let non_http_urls = [
+    "javascript:alert(1)",
+    "file:///etc/passwd",
+    "data:text/html,hi",
+    "ftp://example.com/a",
+  ]
+  for i in 0..<non_http_urls.length() {
+    match parse_strict_url(non_http_urls[i]) {
+      Ok(u) => edge_assert(u.scheme != "http" && u.scheme != "https")
+      Err(_) => ()
+    }
+  }
+  match parse_strict_url("http://user:pass@example.com/a") {
+    Ok(u) => edge_assert(u.has_userinfo)
+    Err(e) => panic("expected userinfo flag, got Err: " + e)
+  }
+
+  let blocked_urls = [
+    "http://localhost/a",
+    "http://localhost./a",
+    "http://foo.localhost/a",
+    "http://0.0.0.1/",
+    "http://10.0.0.5/admin",
+    "http://100.64.0.1/",
+    "http://127.0.0.1:9222/json",
+    "http://169.254.169.254/latest/meta-data",
+    "http://172.16.0.1/",
+    "http://192.0.0.1/",
+    "http://192.168.1.1/",
+    "http://198.18.0.1/",
+    "http://198.19.255.254/",
+    "http://224.0.0.1/",
+    "http://240.0.0.1/",
+    "http://[::]/",
+    "http://[::1]/",
+    "http://[::7f00:1]/",
+    "http://[::ffff:127.0.0.1]/",
+    "http://[::ffff:0:7f00:1]/",
+    "http://[64:ff9b::7f00:1]/",
+    "http://[2001::1]/",
+    "http://[2001:db8::1]/",
+    "http://[2002:7f00:1::]/",
+    "http://[fc00::1]/",
+    "http://[fd12:3456::1]/",
+    "http://[fe80::1]/",
+    "http://[fec0::1]/",
+    "http://[ff02::1]/",
+  ]
+  for i in 0..<blocked_urls.length() {
+    match parse_strict_url(blocked_urls[i]) {
+      Ok(u) => edge_assert(brw_is_private_or_reserved_host(u.host))
+      Err(_) => ()
+    }
+  }
+  match parse_strict_url("https://example.com/path") {
+    Ok(u) => edge_assert(!brw_is_private_or_reserved_host(u.host))
+    Err(e) => panic("public https URL failed parse: " + e)
+  }
+}
+
 test "devices_os_tick_expiry_uses_monotonic_clock_for_grant_kills" {
   let now_cell : Array[Int64] = [1000L]
   let mock_now = fn() -> Int64 { now_cell[0] }

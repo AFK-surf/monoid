@@ -28,6 +28,7 @@ import "station_screens"
 import "station_sessions"
 import "station_store"
 import "station_sys"
+import "station_common"
 
 pub struct WholeCoreConfig {
   pub station_id : String
@@ -45,15 +46,6 @@ pub struct WholeCoreConfig {
   pub rig_owner_email : String
   pub rig_owner_name : String
   pub rig_person_lock_id : String
-}
-
-fn contains_ws(list : Array[String], ws : String) -> Bool {
-  for i in 0..<list.length() {
-    if list[i] == ws {
-      return true
-    }
-  }
-  false
 }
 
 /// Build production `station_rig::RigCrypto` backed by `station_rules_bridge` (Ed25519 +
@@ -75,7 +67,7 @@ fn os_command_log_backend() -> station_rig::LogBackend {
     stat_size: fn(path : String) -> Int64 {
       match station_sys::stat_raw(path) {
         Some(raw) => {
-          let parts = split_pipe_fields(raw)
+          let parts = station_common::split_by_byte(raw, 124)
           if parts.length() >= 2 { parse_i64_dec(parts[1]) } else { 0L }
         }
         None => 0L
@@ -88,11 +80,14 @@ fn os_command_log_backend() -> station_rig::LogBackend {
     read_tail: fn(path : String, max_bytes : Int64) -> Option[(Bytes, Int64)] {
       match station_sys::stat_raw(path) {
         Some(raw) => {
-          let parts = split_pipe_fields(raw)
+          let parts = station_common::split_by_byte(raw, 124)
           let sz = if parts.length() >= 2 { parse_i64_dec(parts[1]) } else { 0L }
           let off = if sz > max_bytes { sz - max_bytes } else { 0L }
           let want = sz - off
-          match station_sys::read_range_meta(path, off, want) { Ok((b, _, _)) => Some((b, off)), Err(_) => None }
+          match station_sys::read_range_meta(path, off, want) {
+            Ok((b, _, _)) => Some((b, off))
+            Err(_) => None
+          }
         }
         None => None
       }
@@ -102,14 +97,20 @@ fn os_command_log_backend() -> station_rig::LogBackend {
 
 fn form_param_str(params : form::Json, key : String) -> Option[String] {
   match params {
-    form::Json::Obj(entries) => match form::json_obj_get(entries, key) { Some(form::Json::Str(s)) => Some(s), _ => None }
+    form::Json::Obj(entries) => match form::json_obj_get(entries, key) {
+      Some(form::Json::Str(s)) => Some(s)
+      _ => None
+    }
     _ => None
   }
 }
 
 fn form_param_int(params : form::Json, key : String, fallback : Int) -> Int {
   match params {
-    form::Json::Obj(entries) => match form::json_obj_get(entries, key) { Some(form::Json::Num(n)) => n.to_int(), _ => fallback }
+    form::Json::Obj(entries) => match form::json_obj_get(entries, key) {
+      Some(form::Json::Num(n)) => n.to_int()
+      _ => fallback
+    }
     _ => fallback
   }
 }
@@ -142,7 +143,10 @@ fn remote_task_spec_form(t : station_jobs::RemoteTaskRecord) -> form::Json {
     ("screen", form::Json::Bool(t.screen)),
     ("small", form::Json::Bool(t.small)),
   ]
-  match t.mirror_name { Some(m) => fields.push(("dir", form::Json::Str(m))), None => () }
+  match t.mirror_name {
+    Some(m) => fields.push(("dir", form::Json::Str(m)))
+    None => ()
+  }
   form::Json::Obj(fields)
 }
 
@@ -154,16 +158,34 @@ fn synthetic_remote_task_job_form(
   t : station_jobs::RemoteTaskRecord,
   jid : String,
 ) -> form::Json {
-  let is_queued = match t.state { station_jobs::RemoteTaskState::Queued => true, _ => false }
+  let is_queued = match t.state {
+    station_jobs::RemoteTaskState::Queued => true
+    _ => false
+  }
   let state_str = match t.state {
     station_jobs::RemoteTaskState::Queued | station_jobs::RemoteTaskState::Running | station_jobs::RemoteTaskState::Stopping => "running"
-    station_jobs::RemoteTaskState::Released => match t.exit_code { Some(_) => "exited", None => "stopped" }
+    station_jobs::RemoteTaskState::Released => match t.exit_code {
+      Some(_) => "exited"
+      None => "stopped"
+    }
     _ => station_jobs::remote_task_state_str(t.state)
   }
-  let started_at = match t.started_at { Some(s) => s, None => t.queued_at.unwrap_or(t.created_at) }
-  let log_path = match remote.adopted_log_paths.get(t.task_id) { Some(lp) => lp, None => nodepath::join(remote.fs.sep, [remote.jobs.jobs_dir, "logs", jid + ".log"]) }
-  let exit_json = match t.exit_code { Some(c) => form::Json::Num(c.to_double()), None => form::Json::Null }
-  let ended_json = match t.ended_at { Some(e) => form::Json::Num(e.to_double()), None => form::Json::Null }
+  let started_at = match t.started_at {
+    Some(s) => s
+    None => t.queued_at.unwrap_or(t.created_at)
+  }
+  let log_path = match remote.adopted_log_paths.get(t.task_id) {
+    Some(lp) => lp
+    None => nodepath::join(remote.fs.sep, [remote.jobs.jobs_dir, "logs", jid + ".log"])
+  }
+  let exit_json = match t.exit_code {
+    Some(c) => form::Json::Num(c.to_double())
+    None => form::Json::Null
+  }
+  let ended_json = match t.ended_at {
+    Some(e) => form::Json::Num(e.to_double())
+    None => form::Json::Null
+  }
   let owner = "remote:" + t.workspace + ":" + t.source_station + ":" + t.source_session
   let fields : Array[(String, form::Json)] = [
     ("id", form::Json::Str(jid)),
@@ -213,21 +235,33 @@ pub fn remote_task_job_form(
             ("cwd", form::Json::Str(j.cwd)),
             (
               "port",
-              match j.port { Some(p) => form::Json::Num(p.to_double()), None => form::Json::Null },
+              match j.port {
+                Some(p) => form::Json::Num(p.to_double())
+                None => form::Json::Null
+              },
             ),
             ("state", form::Json::Str(station_jobs::job_state_to_str(j.state))),
             (
               "pgid",
-              match j.pgid { Some(p) => form::Json::Num(p.to_double()), None => form::Json::Null },
+              match j.pgid {
+                Some(p) => form::Json::Num(p.to_double())
+                None => form::Json::Null
+              },
             ),
             (
               "exitCode",
-              match j.exit_code { Some(c) => form::Json::Num(c.to_double()), None => form::Json::Null },
+              match j.exit_code {
+                Some(c) => form::Json::Num(c.to_double())
+                None => form::Json::Null
+              },
             ),
             ("startedAt", form::Json::Num(j.started_at.to_double())),
             (
               "endedAt",
-              match j.ended_at { Some(e) => form::Json::Num(e.to_double()), None => form::Json::Null },
+              match j.ended_at {
+                Some(e) => form::Json::Num(e.to_double())
+                None => form::Json::Null
+              },
             ),
             ("restarts", form::Json::Num(j.restarts.to_double())),
             ("log", form::Json::Str(j.log_path)),
@@ -259,8 +293,14 @@ fn remote_task_queue_form(
       let fields : Array[(String, form::Json)] = [
         ("place", form::Json::Num(qi.place.to_double())),
       ]
-      match qi.why { Some(w) => fields.push(("why", form::Json::Str(w))), None => () }
-      match qi.holder { Some(h) => fields.push(("holder", form::Json::Str(h))), None => () }
+      match qi.why {
+        Some(w) => fields.push(("why", form::Json::Str(w)))
+        None => ()
+      }
+      match qi.holder {
+        Some(h) => fields.push(("holder", form::Json::Str(h)))
+        None => ()
+      }
       fields.push(("note", form::Json::Str(qi.note)))
       Some(form::Json::Obj(fields))
     }
@@ -376,21 +416,24 @@ pub struct WholeCore {
   /// `tick_stops`, `tick_restarts`). Set to `false` in `whole_daemon` where `#jobs` is sole owner.
   pub mut manage_jobs : Bool
   pub mut on_read_only_handover_change : Option[(Bool) -> Unit]
-  pending_job_notices : Array[(String, String)]
-  job_notify_ready : Array[Bool]
-  rig_can_migrate : Array[Bool]
-  rig_load_failed : Array[Bool]
-  sep : String
+  pub pending_job_notices : Array[(String, String)]
+  pub job_notify_ready : Array[Bool]
+  pub rig_can_migrate : Array[Bool]
+  pub rig_load_failed : Array[Bool]
+  pub sep : String
 }
 
 /// Synchronously updates `self.api.read_only_handover` and notifies any registered listener
 /// (e.g. `ConnectsOsRuntime::set_read_only_handover`).
 pub fn WholeCore::set_read_only_handover(self : WholeCore, enabled : Bool) -> Unit {
   self.api.read_only_handover = enabled
-  match self.on_read_only_handover_change { Some(cb) => cb(enabled), None => () }
+  match self.on_read_only_handover_change {
+    Some(cb) => cb(enabled)
+    None => ()
+  }
 }
 
-fn build_rig_for_core(
+pub fn build_rig_for_core(
   config : WholeCoreConfig,
   remote : station_jobs::RemoteManager,
   clock_ms : () -> Int64,
@@ -433,7 +476,7 @@ fn build_rig_for_core(
     write_text: grants_write,
     now_ms: clock_ms,
     self_for: fn(ws : String) -> Option[station_rig::RigWs] {
-      if contains_ws(rig_ws_list, ws) {
+      if str_arr_contains(rig_ws_list, ws) {
         Some(station_rig::RigWs::{
           id: st_id,
           workspace: ws,
@@ -482,9 +525,9 @@ fn build_rig_for_core(
     station_rig::RigModuleDeps::{
       boot: st_id,
       now_ms: clock_ms,
-      is_rig_workspace: fn(ws : String) -> Bool { contains_ws(rig_ws_list, ws) },
+      is_rig_workspace: fn(ws : String) -> Bool { str_arr_contains(rig_ws_list, ws) },
       owner_meta: fn(ws : String) -> Option[station_rig::RigOwnerMeta] {
-        if contains_ws(rig_ws_list, ws) {
+        if str_arr_contains(rig_ws_list, ws) {
           Some(station_rig::RigOwnerMeta::{ owner_email: owner_email, owner_name: owner_name })
         } else {
           None
@@ -527,7 +570,7 @@ pub fn legacy_rig_grants_file_path(data_dir : String, sep : String = "/") -> Str
 /// Parse `mtime_ms` (column 3, 0-indexed) from `station_sys::stat_raw`'s pipe-delimited output
 /// (`kind|size|exec|mtime_ms|dev|ino|mode|uid`, `station_sys.c:7939`).
 pub fn parse_stat_raw_mtime_ms(raw : String) -> Option[Int64] {
-  let parts = split_pipe_fields(raw)
+  let parts = station_common::split_by_byte(raw, 124)
   if parts.length() < 4 {
     return None
   }
@@ -571,7 +614,10 @@ pub fn classify_legacy_remove_result(
   if unlinked {
     return Ok(())
   }
-  match stat_res { Err(code) if code == -2 => Ok(()), _ => Err("failed to remove legacy rig grants file: " + path + "; remove it manually and retry") }
+  match stat_res {
+    Err(code) if code == -2 => Ok(())
+    _ => Err("failed to remove legacy rig grants file: " + path + "; remove it manually and retry")
+  }
 }
 
 /// Single OS-backed `RigGrantsStore` shared by both mixed-mode (`WholeCore`) and pure-rig (`rig_daemon`).
@@ -611,261 +657,12 @@ pub fn open_os_rig_grants_store(data_dir : String, sep : String = "/") -> statio
       }
     },
     mtime_fn: fn(p : String) -> Option[Int64] {
-      match station_sys::stat_raw(p) { Some(raw) => parse_stat_raw_mtime_ms(raw), None => None }
-    },
-  }
-}
-
-/// Read `<data>/rig/grants.json` with fail-closed error handling, strict JSON validation,
-/// and per-workspace revocation-preserving one-way migration via `station_rig::RigGrantsStore`.
-pub fn resolve_and_read_rig_grants(
-  data_dir : String,
-  sep : String,
-  read_fn : (String) -> RigGrantsReadOutcome,
-  write_fn : (String, Bytes) -> Result[Unit, String],
-  remove_fn : (String) -> Result[Unit, String],
-  mtime_fn : (String) -> Option[Int64],
-  migrate : Bool = true,
-) -> Result[Option[String], String] {
-  let store = station_rig::RigGrantsStore::{
-    canonical_path: rig_grants_file_path(data_dir, sep=sep),
-    legacy_path: legacy_rig_grants_file_path(data_dir, sep=sep),
-    read_fn: fn(p : String) -> station_rig::RigGrantsReadOutcome {
-      match read_fn(p) {
-        RigGrantsReadOutcome::Missing => station_rig::RigGrantsReadOutcome::Missing
-        RigGrantsReadOutcome::Loaded(b) => station_rig::RigGrantsReadOutcome::Loaded(b)
-        RigGrantsReadOutcome::IoErr(m) => station_rig::RigGrantsReadOutcome::IoErr(m)
+      match station_sys::stat_raw(p) {
+        Some(raw) => parse_stat_raw_mtime_ms(raw)
+        None => None
       }
     },
-    write_fn: write_fn,
-    remove_fn: remove_fn,
-    mtime_fn: mtime_fn,
   }
-  store.load_and_migrate(migrate, station_rig::default_rig_crypto().lock_crypto)
-}
-
-/// Pure dependency-injected `WholeCore` constructor (zero OS or SQLite FFI references,
-/// suitable for standalone `pionc test` with injectable mutable clock & real `RemoteManager`).
-pub fn WholeCore::init_pre_handover_with_deps(
-  config : WholeCoreConfig,
-  drive_fs : station_screens::DriveFs,
-  thumb_port : Option[station_screens::ThumbPort],
-  job_fs : station_jobs::FsPort,
-  job_backend : station_jobs::ProcBackend,
-  rng : (Int) -> Result[Bytes, String],
-  verify_fn : Option[(String, Bytes, Bytes, Bytes) -> Bool],
-  clock_ms : () -> Int64,
-  held_rig : Bool = false,
-  config_fs : Option[station_ops::OpsFs] = None,
-) -> WholeCore {
-  let store = WholeStore::new_pre_handover_with_sep(config.data_dir, "/")
-  let agents_cfg = WholeAgentsConfig::{
-    data_dir: config.data_dir,
-    assets_dir: config.assets_dir,
-    runner_bin: config.runner_bin,
-    mcp_port: config.mcp_port,
-    home_ws: config.home_workspace,
-  }
-  let agents = WholeAgents::new_with_deps(agents_cfg, job_fs, job_backend, rng)
-  let eff_cfg_fs = match config_fs { Some(f) => f, None => station_ops::MemFs::new().ops() }
-  let (cfg_opt, cfg_err) = match station_ops::ConfigFile::open(eff_cfg_fs, config.data_dir, sep="/") {
-    Ok(c) => {
-      bind_config_file_disabled_runtimes(c, agents)
-      (Some(c), None)
-    }
-    Err(e) => (None, Some(e))
-  }
-  let remote = station_jobs::RemoteManager::new(
-    config.data_dir,
-    job_fs,
-    agents.jobs,
-    station_jobs::noop_remote_callbacks(),
-  )
-  agents.jobs.on_remote_changed = fn(j : station_jobs::JobRecord) -> Unit {
-    let _ = remote.on_job_event(j, clock_ms())
-  }
-  let auth_policy = PeerAuthPolicy::{
-    station_id: config.station_id,
-    station_build: config.station_build,
-    home_workspace: config.home_workspace,
-    allowed_workspaces: config.allowed_workspaces,
-    verify_fn: verify_fn,
-  }
-  let protected : Array[String] = [config.data_dir]
-  for i in 0..<config.drive_protected.length() {
-    let p = config.drive_protected[i]
-    if p.length() > 0 && p != config.data_dir {
-      protected.push(p)
-    }
-  }
-  let trash_root = if config.drive_roots.length() > 0 { config.drive_roots[0] } else { config.data_dir }
-  let drive = station_screens::Drive::new(
-    drive_fs,
-    config.drive_roots,
-    protected,
-    false,
-    trash_root,
-    station_screens::TrashKind::Freedesktop,
-  )
-  let screens = station_screens::ScreenHub::new()
-  let events = station_api::EventsHub::new(config.station_id, station_api::EventKeeps::default())
-  let api_host_stub = station_api::ApiHost::stub()
-  let di_overview_fn = fn(
-    viewer : station_api::Viewer,
-    lang : station_api::Lang,
-  ) -> Result[base_codec::Json, station_api::ApiError] {
-    let base_in = station_api::OverviewInput::minimal()
-    let input = station_api::OverviewInput::{
-      ..base_in,
-      cloud: Some(station_api::StatusCloudState::{
-        origin: None,
-        workspace: Some(viewer.workspace),
-        workspace_name: Some(viewer.workspace),
-        station: Some(config.station_id),
-        removed_at: None,
-      }),
-      reached: true,
-      disabled_runtimes: agents.disabled_runtimes,
-      drive_roots: config.drive_roots,
-    }
-    Ok(station_api::build_overview(input, viewer, lang))
-  }
-  let di_host = station_api::ApiHost::{
-    ..api_host_stub,
-    overview: di_overview_fn,
-    call: fn(
-      op : String,
-      req : station_api::ApiRequest,
-      params : Array[String],
-      body : base_codec::Json,
-    ) -> Result[base_codec::Json, station_api::ApiError] {
-      if op == "accounts.runtimes.put" {
-        return handle_accounts_runtimes_put_with(
-          agents,
-          cfg_opt,
-          cfg_err,
-          body,
-          req.viewer,
-          req.lang,
-          di_overview_fn,
-        )
-      }
-      if op == "hub.session.create" {
-        return handle_hub_session_create_with(
-          agents,
-          body,
-          req,
-          clock_ms(),
-          fn(
-            key : String,
-            _connect : String,
-            _title : Option[String],
-            _runtime : String,
-            _profile : String,
-            _model : Option[String],
-            _workspace_dir : String,
-          ) -> Result[(String, Int64), String] {
-            Ok((key, 1L))
-          },
-        )
-      }
-      (api_host_stub.call)(op, req, params, body)
-    },
-  }
-  let api = WholeApi::new_with_ports(
-    auth_policy,
-    drive,
-    config.drive_roots,
-    thumb_port,
-    screens,
-    events,
-    station_api::SeenStore::empty(),
-    di_host,
-  )
-  agents.on_thread_entry = Some(fn(ws : String, tid : Int64, entry_j : base_codec::Json, ts_ms : Int64) -> Unit {
-    emit_thread_message_sse(api.events, ws, tid, entry_j, ts_ms)
-  })
-  agents.on_thread_change = Some(fn(ws : String, tid : Int64, closed_n : Option[Int64], ts_ms : Int64) -> Unit {
-    emit_thread_change_sse(api.events, ws, tid, closed_n, ts_ms)
-  })
-  agents.jobs.on_job_changed = fn(_j : station_jobs::JobRecord) -> Unit {
-    api.events.overview_changed("jobs")
-  }
-  let rig = build_rig_for_core(
-    config,
-    remote,
-    clock_ms,
-    verify_fn,
-    fn() -> Option[String] { None },
-    fn(_s : String) -> Result[Unit, String] { Ok(()) },
-    config.data_dir + "/rig-commands.jsonl",
-    station_rig::MemLogFs::new().backend(),
-    held_rig,
-  )
-  let updates = station_drivers::RuntimeUpdatesManager::new()
-  let waiting_tracker = station_api::WaitingTracker::new(build_empty_waiting_store_port())
-  api.waiting_tracker_factory = Some(fn(_ws : String) -> station_api::WaitingTracker {
-    station_api::WaitingTracker::new(build_empty_waiting_store_port())
-  })
-  WholeCore::{
-    config: config,
-    config_file: cfg_opt,
-    store: store,
-    agents: agents,
-    api: api,
-    remote: remote,
-    rig: rig,
-    updates: updates,
-    waiting_tracker: waiting_tracker,
-    load_sampler: None,
-    devices_list_override: None,
-    clock_ms: clock_ms,
-    started_at_ms: clock_ms(),
-    ready: false,
-    shut_down: false,
-    manage_jobs: true,
-    on_read_only_handover_change: None,
-    pending_job_notices: [],
-    job_notify_ready: [false],
-    rig_can_migrate: [true],
-    rig_load_failed: [false],
-    sep: "/",
-  }
-}
-
-/// Clean shutdown when `store` was never opened (no SQLite FFI call).
-pub fn WholeCore::shutdown_pre_handover(self : WholeCore) -> Unit {
-  if self.shut_down {
-    return
-  }
-  self.shut_down = true
-  self.ready = false
-  self.job_notify_ready[0] = false
-  while self.pending_job_notices.length() > 0 {
-    let _ = self.pending_job_notices.pop()
-  }
-  self.set_read_only_handover(true)
-  match self.config_file { Some(cfg_file) => cfg_file.unwatch(), None => () }
-  self.rig.close()
-  self.agents.jobs.on_notify = fn(_s : String, _t : String) -> Unit {}
-  self.agents.jobs.on_remote_changed = fn(_j : station_jobs::JobRecord) -> Unit {}
-  self.agents.jobs.on_job_changed = fn(_j : station_jobs::JobRecord) -> Unit {}
-  self.agents.on_thread_entry = None
-  self.agents.on_thread_change = None
-  self.agents.on_external_post = None
-  self.agents.on_external_post_async = None
-  self.agents.on_platform_download = None
-  self.agents.on_resolve_slack_connect = None
-  self.agents.on_slack_api = None
-  self.agents.on_feishu_api = None
-  self.agents.comma_memory_managed_fn = None
-  self.agents.profiles_json_fn = None
-  self.agents.chat_link_fn = None
-  self.agents.session_history_fn = None
-  self.remote.callbacks = station_jobs::noop_remote_callbacks()
-  self.remote.can_start = None
-  self.agents.clear_runtime_state_on_shutdown()
-  self.store.close_pre_handover()
 }
 
 /// Production `WholeCore` initializer in pre-handover stage:
@@ -886,9 +683,15 @@ pub fn WholeCore::init_pre_handover(
   use_mem_rig_log : Bool = false,
   config_file_override : Option[station_ops::ConfigFile] = None,
 ) -> WholeCore {
-  let live_clock : () -> Int64 = match clock_ms { Some(c) => c, None => host_shim::wall_ms }
+  let live_clock : () -> Int64 = match clock_ms {
+    Some(c) => c
+    None => host_shim::wall_ms
+  }
   let sep = if station_sys::os_name() == "win32" { "\\" } else { "/" }
-  let effective_job_fs = match job_fs { Some(f) => f, None => station_jobs::sys_fs(sep=sep) }
+  let effective_job_fs = match job_fs {
+    Some(f) => f
+    None => station_jobs::sys_fs(sep=sep)
+  }
   let store = WholeStore::new_pre_handover(config.data_dir)
   let agents_cfg = WholeAgentsConfig::{
     data_dir: config.data_dir,
@@ -1092,8 +895,14 @@ fn deliver_job_notice_to_session(
   if session_key.length() == 0 || notice_text.length() == 0 {
     return false
   }
-  let st = match store.require_open() { Ok(s) => s, Err(_) => return false }
-  let srow = match st.get_session(session_key) { Ok(Some(r)) => r, _ => return false }
+  let st = match store.require_open() {
+    Ok(s) => s
+    Err(_) => return false
+  }
+  let srow = match st.get_session(session_key) {
+    Ok(Some(r)) => r
+    _ => return false
+  }
   if srow.archived_at is Some(_) {
     return false
   }
@@ -1130,7 +939,10 @@ pub fn disabled_runtimes_from_json(raw : base_codec::Json) -> Array[String] {
   match base_codec::json_get(raw, "disabledRuntimes") {
     Some(base_codec::Json::Arr(items)) => {
       for i in 0..<items.length() {
-        match items[i] { base_codec::Json::Str(s) => raw_list.push(s), _ => () }
+        match items[i] {
+          base_codec::Json::Str(s) => raw_list.push(s)
+          _ => ()
+        }
       }
     }
     _ => ()
@@ -1149,7 +961,7 @@ pub fn bind_config_file_disabled_runtimes(cfg : station_ops::ConfigFile, agents 
 }
 
 fn parse_sys_stat_meta(raw : String) -> station_ops::FileMeta {
-  let parts = split_pipe_fields(raw)
+  let parts = station_common::split_by_byte(raw, 124)
   let kind = if parts.length() >= 1 { parts[0] } else { "file" }
   let size = if parts.length() >= 2 { parse_i64_dec(parts[1]) } else { 0L }
   let mtime = if parts.length() >= 3 { parse_i64_dec(parts[2]) } else { 0L }
@@ -1185,16 +997,28 @@ pub fn os_ops_fs() -> station_ops::OpsFs {
       }
     },
     stat: fn(path : String) -> Result[station_ops::FileMeta, station_ops::FsErr] {
-      match station_sys::stat_raw(path) { Some(raw) => Ok(parse_sys_stat_meta(raw)), None => Err(station_ops::FsErr::NotFound) }
+      match station_sys::stat_raw(path) {
+        Some(raw) => Ok(parse_sys_stat_meta(raw))
+        None => Err(station_ops::FsErr::NotFound)
+      }
     },
     lstat: fn(path : String) -> Result[station_ops::FileMeta, station_ops::FsErr] {
-      match station_sys::lstat_raw(path) { Some(raw) => Ok(parse_sys_stat_meta(raw)), None => Err(station_ops::FsErr::NotFound) }
+      match station_sys::lstat_raw(path) {
+        Some(raw) => Ok(parse_sys_stat_meta(raw))
+        None => Err(station_ops::FsErr::NotFound)
+      }
     },
     readlink: fn(path : String) -> Result[String, station_ops::FsErr] {
-      match station_sys::readlink(path) { Some(s) => Ok(s), None => Err(station_ops::FsErr::NotFound) }
+      match station_sys::readlink(path) {
+        Some(s) => Ok(s)
+        None => Err(station_ops::FsErr::NotFound)
+      }
     },
     realpath: fn(path : String) -> Result[String, station_ops::FsErr] {
-      match station_sys::realpath(path) { Some(s) => Ok(s), None => Err(station_ops::FsErr::NotFound) }
+      match station_sys::realpath(path) {
+        Some(s) => Ok(s)
+        None => Err(station_ops::FsErr::NotFound)
+      }
     },
     mkdir_p: fn(path : String) -> Result[Unit, station_ops::FsErr] {
       if station_sys::mkdir_p(path) {
@@ -1270,21 +1094,33 @@ pub fn WholeCore::open_after_predecessor_gone(
   }
   match handover {
     Some(snap) => {
-      match self.store.apply_handover_restore(snap, self.api.admin, None) { Ok(_) => (), Err(e) => return Err(e) }
+      match self.store.apply_handover_restore(snap, self.api.admin, None) {
+        Ok(_) => ()
+        Err(e) => return Err(e)
+      }
     }
     None => ()
   }
   // Unconditionally adopt all active (non-archived, non-revoked) tokens and session runtimes
   // from SQLite so crash restarts and Node->Pion takeovers (without a Pion handover snapshot)
   // still recover active sessions and claim their live runners.
-  match self.agents.adopt_all_active_tokens_from_store(self.store) { Ok(_) => (), Err(e) => return Err(e) }
+  match self.agents.adopt_all_active_tokens_from_store(self.store) {
+    Ok(_) => ()
+    Err(e) => return Err(e)
+  }
   match handover {
     Some(snap) => {
-      match self.agents.adopt_sessions(self.store, snap.session_snapshots, runners, eff_now) { Ok(_) => (), Err(e) => return Err(e) }
+      match self.agents.adopt_sessions(self.store, snap.session_snapshots, runners, eff_now) {
+        Ok(_) => ()
+        Err(e) => return Err(e)
+      }
     }
     None => {
       if runners.length() > 0 {
-        match self.agents.adopt_sessions(self.store, [], runners, eff_now) { Ok(_) => (), Err(e) => return Err(e) }
+        match self.agents.adopt_sessions(self.store, [], runners, eff_now) {
+          Ok(_) => ()
+          Err(e) => return Err(e)
+        }
       }
     }
   }
@@ -1293,9 +1129,15 @@ pub fn WholeCore::open_after_predecessor_gone(
   // records passively without adopting, following, finalizing, signaling, or restarting them.
   self.manage_jobs = adopt_jobs
   if adopt_jobs {
-    match self.store.adopt_active_jobs(self.agents.jobs, eff_now) { Ok(_) => (), Err(e) => return Err(e) }
+    match self.store.adopt_active_jobs(self.agents.jobs, eff_now) {
+      Ok(_) => ()
+      Err(e) => return Err(e)
+    }
   } else {
-    match self.store.load_active_jobs(self.agents.jobs) { Ok(_) => (), Err(e) => return Err(e) }
+    match self.store.load_active_jobs(self.agents.jobs) {
+      Ok(_) => ()
+      Err(e) => return Err(e)
+    }
   }
   // Adopt persisted remote rooms and mirrors; only adopt incoming tasks into `RemoteManager`
   // when `JobManager` owns job lifecycles (`adopt_jobs == true`). In whole mode (`adopt_jobs == false`),
@@ -1305,10 +1147,16 @@ pub fn WholeCore::open_after_predecessor_gone(
     let _ = self.remote.adopt_incoming_tasks(
       eff_now,
       lookup_job=Some(fn(jid : String) -> Result[Option[(String, Option[Int], Option[Int64])], String] {
-        match self.store.require_open() { Ok(st_db) => station_store::lookup_job_status(st_db.db, jid), Err(e) => Err(e) }
+        match self.store.require_open() {
+          Ok(st_db) => station_store::lookup_job_status(st_db.db, jid)
+          Err(e) => Err(e)
+        }
       }),
       lookup_job_started_at=Some(fn(jid : String) -> Option[Int64] {
-        match self.store.require_open() { Ok(st_db) => station_store::lookup_job_started_at(st_db.db, jid), Err(_) => None }
+        match self.store.require_open() {
+          Ok(st_db) => station_store::lookup_job_started_at(st_db.db, jid)
+          Err(_) => None
+        }
       }),
     )
   }
@@ -1365,7 +1213,7 @@ pub fn WholeCore::handle_peer_rpc(
   let eff_now = if now_ms > 0L { now_ms } else { (self.clock_ms)() }
 
   // MixedRig isolation boundary: rig workspaces can NEVER invoke full-station RPCs.
-  if contains_ws(self.config.rig_workspaces, workspace) {
+  if str_arr_contains(self.config.rig_workspaces, workspace) {
     if !station_rig::is_rig_allowed(method) {
       return Err("method not allowed for rig workspace: " + method)
     }
@@ -1381,7 +1229,10 @@ pub fn WholeCore::handle_peer_rpc(
       }
     }
     // Enforce signed grant / live-clock expiry / revocation / freeze / ungated allowlist!
-    match self.rig.guard_request(workspace, peer_station, req_obj) { Ok(_) => (), Err(refusal) => return Err(station_rig::refusal_code_str(refusal.code) + ": " + refusal.message) }
+    match self.rig.guard_request(workspace, peer_station, req_obj) {
+      Ok(_) => ()
+      Err(refusal) => return Err(station_rig::refusal_code_str(refusal.code) + ": " + refusal.message)
+    }
     // Real `RemoteManager` execution for rig RPCs (wire-aligned with `rig_helpers.pion` & `remote.ts`):
     let session = form_param_str(params, "session").unwrap_or("")
     if method == "task.list" {
@@ -1400,7 +1251,10 @@ pub fn WholeCore::handle_peer_rpc(
       return Ok(form::Json::Obj([("tasks", form::Json::Arr(arr))]))
     }
     if method == "task.get" {
-      let key = match form_param_str(params, "key") { Some(k) => k, None => return Err("task.get requires key") }
+      let key = match form_param_str(params, "key") {
+        Some(k) => k
+        None => return Err("task.get requires key")
+      }
       match self.remote.get_scoped(workspace, peer_station, session, key) {
         Some(rec) => {
           let log_v = match self.remote.log_scoped(
@@ -1428,7 +1282,10 @@ pub fn WholeCore::handle_peer_rpc(
       }
     }
     if method == "task.log" {
-      let key = match form_param_str(params, "key") { Some(k) => k, None => return Err("task.log requires key") }
+      let key = match form_param_str(params, "key") {
+        Some(k) => k
+        None => return Err("task.log requires key")
+      }
       let lines = form_param_int(params, "lines", station_jobs::JOB_LOG_LINES_DEFAULT)
       match self.remote.get_scoped(workspace, peer_station, session, key) {
         Some(rec) => {
@@ -1448,7 +1305,10 @@ pub fn WholeCore::handle_peer_rpc(
       }
     }
     if method == "task.stop" {
-      let key = match form_param_str(params, "key") { Some(k) => k, None => return Err("task.stop requires key") }
+      let key = match form_param_str(params, "key") {
+        Some(k) => k
+        None => return Err("task.stop requires key")
+      }
       match self.remote.stop_scoped(workspace, peer_station, session, key, eff_now) {
         Ok(rec) => return Ok(
           form::Json::Obj([
@@ -1468,7 +1328,10 @@ pub fn WholeCore::handle_peer_rpc(
       return Ok(form::Json::Obj([("mirrors", form::Json::Arr(arr))]))
     }
     if method == "task.clean" {
-      let mirror = match form_param_str(params, "mirror") { Some(m) => m, None => return Err("task.clean requires mirror") }
+      let mirror = match form_param_str(params, "mirror") {
+        Some(m) => m
+        None => return Err("task.clean requires mirror")
+      }
       match self.remote.clean_mirror_scoped(workspace, peer_station, session, mirror) {
         Ok(removed) => return Ok(form::Json::Obj([("removed", form::Json::Bool(removed))]))
         Err(e) => return Err(e)
@@ -1506,7 +1369,7 @@ pub fn WholeCore::handle_peer_rpc(
   }
 
   // Full-station workspace RPCs.
-  if !contains_ws(self.config.allowed_workspaces, workspace) {
+  if !str_arr_contains(self.config.allowed_workspaces, workspace) {
     return Err("workspace not authorized: " + workspace)
   }
   if method == "describe" {
@@ -1515,7 +1378,10 @@ pub fn WholeCore::handle_peer_rpc(
   if method == "devices.list" {
     return Ok(handle_devices_list_rpc(self, workspace))
   }
-  match handle_whole_core_task_rpc(self, peer_station, workspace, method, params, eff_now) { Some(res) => return res, None => () }
+  match handle_whole_core_task_rpc(self, peer_station, workspace, method, params, eff_now) {
+    Some(res) => return res
+    None => ()
+  }
   Err("unsupported peer rpc method: " + method)
 }
 
@@ -1611,14 +1477,20 @@ pub fn WholeCore::on_tick(self : WholeCore, now_ms : Int64) -> Unit {
     let _ = self.api.events.flush_overviews(
       eff_now,
       fn(viewer : station_api::Viewer, lang : station_api::Lang, _round : station_api::OverviewRound) -> Option[base_codec::Json] {
-        match (self.api.admin.host.overview)(viewer, lang) { Ok(v) => Some(v), Err(_) => None }
+        match (self.api.admin.host.overview)(viewer, lang) {
+          Ok(v) => Some(v)
+          Err(_) => None
+        }
       },
     )
   }
   let _ = self.api.events.flush_host(
     eff_now,
     fn() -> Option[base_codec::Json] {
-      match (self.api.admin.host.host_sample)(station_api::Lang::En) { Ok(v) => Some(v), Err(_) => None }
+      match (self.api.admin.host.host_sample)(station_api::Lang::En) {
+        Ok(v) => Some(v)
+        Err(_) => None
+      }
     },
   )
 }
@@ -1636,7 +1508,10 @@ pub fn WholeCore::shutdown(self : WholeCore) -> Unit {
     let _ = self.pending_job_notices.pop()
   }
   self.set_read_only_handover(true)
-  match self.config_file { Some(cfg_file) => cfg_file.unwatch(), None => () }
+  match self.config_file {
+    Some(cfg_file) => cfg_file.unwatch()
+    None => ()
+  }
   self.rig.close()
   self.agents.jobs.on_notify = fn(_s : String, _t : String) -> Unit {}
   self.agents.jobs.on_remote_changed = fn(_j : station_jobs::JobRecord) -> Unit {}

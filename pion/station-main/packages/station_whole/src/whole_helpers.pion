@@ -8,12 +8,8 @@ import "station_common"
 import "station_store"
 import "station_tools"
 
-fn jstr_or(obj : base_codec::Json, key : String, def : String) -> String {
-  station_common::json_str_field(obj, key).unwrap_or(def)
-}
-
 fn jstr_trim(obj : base_codec::Json, key : String) -> String {
-  station_common::trim_ascii(jstr_or(obj, key, ""))
+  station_common::trim_ascii(station_common::json_str_field(obj, key).unwrap_or(""))
 }
 
 fn jstr_nonempty(obj : base_codec::Json, key : String) -> Option[String] {
@@ -21,40 +17,25 @@ fn jstr_nonempty(obj : base_codec::Json, key : String) -> Option[String] {
   if t.length() > 0 { Some(t) } else { None }
 }
 
-fn jbool_or(obj : base_codec::Json, key : String, def : Bool) -> Bool {
-  station_common::json_bool_field(obj, key).unwrap_or(def)
-}
-
 fn jint_or(obj : base_codec::Json, key : String, def : Int) -> Int {
-  match base_codec::json_get(obj, key) { Some(base_codec::Json::Num(n, _)) => n.to_int(), _ => def }
-}
-
-fn ji64_or(obj : base_codec::Json, key : String, def : Int64) -> Int64 {
-  match base_codec::json_get(obj, key) { Some(base_codec::Json::Num(n, _)) => n.to_int64(), _ => def }
-}
-
-fn jexact_int(obj : base_codec::Json, key : String) -> Option[Int] {
   match base_codec::json_get(obj, key) {
-    Some(base_codec::Json::Num(d, _)) => {
-      let i = d.to_int()
-      if i.to_double() == d { Some(i) } else { None }
-    }
-    _ => None
+    Some(base_codec::Json::Num(n, _)) => n.to_int()
+    _ => def
   }
 }
 
-fn jexact_i64(obj : base_codec::Json, key : String) -> Option[Int64] {
+fn ji64_or(obj : base_codec::Json, key : String, def : Int64) -> Int64 {
   match base_codec::json_get(obj, key) {
-    Some(base_codec::Json::Num(d, _)) => {
-      let i = d.to_int64()
-      if i.to_double() == d { Some(i) } else { None }
-    }
-    _ => None
+    Some(base_codec::Json::Num(n, _)) => n.to_int64()
+    _ => def
   }
 }
 
 fn jnum_field(obj : base_codec::Json, key : String) -> Option[Double] {
-  match base_codec::json_get(obj, key) { Some(base_codec::Json::Num(d, _)) => Some(d), _ => None }
+  match base_codec::json_get(obj, key) {
+    Some(base_codec::Json::Num(d, _)) => Some(d)
+    _ => None
+  }
 }
 
 fn jarr_field(obj : base_codec::Json, key : String) -> Array[base_codec::Json] {
@@ -94,26 +75,27 @@ fn mcp_json_reply(j : base_codec::Json) -> station_tools::ToolReply {
   station_tools::text_reply(base_codec::json_stringify(j))
 }
 
-fn is_hex64(s : String, lower_only : Bool = false) -> Bool {
-  let b = s.to_bytes()
-  if b.length() != 64 {
-    return false
-  }
-  for i in 0..<64 {
-    let c = b[i].to_int() & 0xFF
-    if lower_only {
-      if !(station_common::is_ascii_digit(c) || (c >= 0x61 && c <= 0x66)) {
-        return false
-      }
-    } else if station_common::hex_val(c) < 0 {
-      return false
+fn str_arr_contains(xs : Array[String], target : String) -> Bool {
+  for i in 0..<xs.length() {
+    if xs[i] == target {
+      return true
     }
   }
-  true
+  false
 }
 
 fn sql_row_opt_str(row : Map[String, base_codec::Json], col : String) -> Option[String] {
-  match row.get(col) { Some(base_codec::Json::Str(s)) => Some(s), _ => None }
+  match row.get(col) {
+    Some(base_codec::Json::Str(s)) => Some(s)
+    _ => None
+  }
+}
+
+fn sql_row_nonempty_str(row : Map[String, base_codec::Json], col : String) -> Option[String] {
+  match row.get(col) {
+    Some(base_codec::Json::Str(s)) => if s.length() > 0 { Some(s) } else { None }
+    _ => None
+  }
 }
 
 fn api_bad(msg : String) -> station_api::ApiError { station_api::ApiError::new(400, msg) }

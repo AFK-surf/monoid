@@ -1,3 +1,5 @@
+import "station_screens"
+import "station_rig"
 // Test-only in-memory port implementations moved out of production `station_whole` files.
 
 import "base_codec"
@@ -14,6 +16,7 @@ import "station_sessions"
 import "station_vault"
 import "vault"
 import "station_common"
+import "station_tools"
 
 // --- mem_job_fs_port ---
 /// Pure in-memory `station_jobs::FsPort` for deterministic unit tests without disk side effects.
@@ -1332,4 +1335,366 @@ pub fn ConnectsOsRuntime::status_of(
   connect_id : String,
 ) -> Option[station_connects::ConnectStatus] {
   self.statuses.get(connect_id)
+}
+
+// Test-only DI constructors and wrappers moved out of production files
+
+/// Read `<data>/rig/grants.json` with fail-closed error handling, strict JSON validation,
+/// and per-workspace revocation-preserving one-way migration via `station_rig::RigGrantsStore`.
+pub fn resolve_and_read_rig_grants(
+  data_dir : String,
+  sep : String,
+  read_fn : (String) -> RigGrantsReadOutcome,
+  write_fn : (String, Bytes) -> Result[Unit, String],
+  remove_fn : (String) -> Result[Unit, String],
+  mtime_fn : (String) -> Option[Int64],
+  migrate : Bool = true,
+) -> Result[Option[String], String] {
+  let store = station_rig::RigGrantsStore::{
+    canonical_path: rig_grants_file_path(data_dir, sep=sep),
+    legacy_path: legacy_rig_grants_file_path(data_dir, sep=sep),
+    read_fn: fn(p : String) -> station_rig::RigGrantsReadOutcome {
+      match read_fn(p) {
+        RigGrantsReadOutcome::Missing => station_rig::RigGrantsReadOutcome::Missing
+        RigGrantsReadOutcome::Loaded(b) => station_rig::RigGrantsReadOutcome::Loaded(b)
+        RigGrantsReadOutcome::IoErr(m) => station_rig::RigGrantsReadOutcome::IoErr(m)
+      }
+    },
+    write_fn: write_fn,
+    remove_fn: remove_fn,
+    mtime_fn: mtime_fn,
+  }
+  store.load_and_migrate(migrate, station_rig::default_rig_crypto().lock_crypto)
+}
+
+/// Pure dependency-injected `WholeCore` constructor (zero OS or SQLite FFI references,
+/// suitable for standalone `pionc test` with injectable mutable clock & real `RemoteManager`).
+pub fn WholeCore::init_pre_handover_with_deps(
+  config : WholeCoreConfig,
+  drive_fs : station_screens::DriveFs,
+  thumb_port : Option[station_screens::ThumbPort],
+  job_fs : station_jobs::FsPort,
+  job_backend : station_jobs::ProcBackend,
+  rng : (Int) -> Result[Bytes, String],
+  verify_fn : Option[(String, Bytes, Bytes, Bytes) -> Bool],
+  clock_ms : () -> Int64,
+  held_rig : Bool = false,
+  config_fs : Option[station_ops::OpsFs] = None,
+) -> WholeCore {
+  let store = WholeStore::new_pre_handover_with_sep(config.data_dir, "/")
+  let agents_cfg = WholeAgentsConfig::{
+    data_dir: config.data_dir,
+    assets_dir: config.assets_dir,
+    runner_bin: config.runner_bin,
+    mcp_port: config.mcp_port,
+    home_ws: config.home_workspace,
+  }
+  let agents = WholeAgents::new_with_deps(agents_cfg, job_fs, job_backend, rng)
+  let eff_cfg_fs = match config_fs {
+    Some(f) => f
+    None => station_ops::MemFs::new().ops()
+  }
+  let (cfg_opt, cfg_err) = match station_ops::ConfigFile::open(eff_cfg_fs, config.data_dir, sep="/") {
+    Ok(c) => {
+      bind_config_file_disabled_runtimes(c, agents)
+      (Some(c), None)
+    }
+    Err(e) => (None, Some(e))
+  }
+  let remote = station_jobs::RemoteManager::new(
+    config.data_dir,
+    job_fs,
+    agents.jobs,
+    station_jobs::noop_remote_callbacks(),
+  )
+  agents.jobs.on_remote_changed = fn(j : station_jobs::JobRecord) -> Unit {
+    let _ = remote.on_job_event(j, clock_ms())
+  }
+  let auth_policy = PeerAuthPolicy::{
+    station_id: config.station_id,
+    station_build: config.station_build,
+    home_workspace: config.home_workspace,
+    allowed_workspaces: config.allowed_workspaces,
+    verify_fn: verify_fn,
+  }
+  let protected : Array[String] = [config.data_dir]
+  for i in 0..<config.drive_protected.length() {
+    let p = config.drive_protected[i]
+    if p.length() > 0 && p != config.data_dir {
+      protected.push(p)
+    }
+  }
+  let trash_root = if config.drive_roots.length() > 0 { config.drive_roots[0] } else { config.data_dir }
+  let drive = station_screens::Drive::new(
+    drive_fs,
+    config.drive_roots,
+    protected,
+    false,
+    trash_root,
+    station_screens::TrashKind::Freedesktop,
+  )
+  let screens = station_screens::ScreenHub::new()
+  let events = station_api::EventsHub::new(config.station_id, station_api::EventKeeps::default())
+  let api_host_stub = station_api::ApiHost::stub()
+  let di_overview_fn = fn(
+    viewer : station_api::Viewer,
+    lang : station_api::Lang,
+  ) -> Result[base_codec::Json, station_api::ApiError] {
+    let base_in = station_api::OverviewInput::minimal()
+    let input = station_api::OverviewInput::{
+      ..base_in,
+      cloud: Some(station_api::StatusCloudState::{
+        origin: None,
+        workspace: Some(viewer.workspace),
+        workspace_name: Some(viewer.workspace),
+        station: Some(config.station_id),
+        removed_at: None,
+      }),
+      reached: true,
+      disabled_runtimes: agents.disabled_runtimes,
+      drive_roots: config.drive_roots,
+    }
+    Ok(station_api::build_overview(input, viewer, lang))
+  }
+  let di_host = station_api::ApiHost::{
+    ..api_host_stub,
+    overview: di_overview_fn,
+    call: fn(
+      op : String,
+      req : station_api::ApiRequest,
+      params : Array[String],
+      body : base_codec::Json,
+    ) -> Result[base_codec::Json, station_api::ApiError] {
+      if op == "accounts.runtimes.put" {
+        return handle_accounts_runtimes_put_with(
+          agents,
+          cfg_opt,
+          cfg_err,
+          body,
+          req.viewer,
+          req.lang,
+          di_overview_fn,
+        )
+      }
+      if op == "hub.session.create" {
+        return handle_hub_session_create_with(
+          agents,
+          body,
+          req,
+          clock_ms(),
+          fn(
+            key : String,
+            _connect : String,
+            _title : Option[String],
+            _runtime : String,
+            _profile : String,
+            _model : Option[String],
+            _workspace_dir : String,
+          ) -> Result[(String, Int64), String] {
+            Ok((key, 1L))
+          },
+        )
+      }
+      (api_host_stub.call)(op, req, params, body)
+    },
+  }
+  let api = WholeApi::new_with_ports(
+    auth_policy,
+    drive,
+    config.drive_roots,
+    thumb_port,
+    screens,
+    events,
+    station_api::SeenStore::empty(),
+    di_host,
+  )
+  agents.on_thread_entry = Some(fn(ws : String, tid : Int64, entry_j : base_codec::Json, ts_ms : Int64) -> Unit {
+    emit_thread_message_sse(api.events, ws, tid, entry_j, ts_ms)
+  })
+  agents.on_thread_change = Some(fn(ws : String, tid : Int64, closed_n : Option[Int64], ts_ms : Int64) -> Unit {
+    emit_thread_change_sse(api.events, ws, tid, closed_n, ts_ms)
+  })
+  agents.jobs.on_job_changed = fn(_j : station_jobs::JobRecord) -> Unit {
+    api.events.overview_changed("jobs")
+  }
+  let rig = build_rig_for_core(
+    config,
+    remote,
+    clock_ms,
+    verify_fn,
+    fn() -> Option[String] { None },
+    fn(_s : String) -> Result[Unit, String] { Ok(()) },
+    config.data_dir + "/rig-commands.jsonl",
+    station_rig::MemLogFs::new().backend(),
+    held_rig,
+  )
+  let updates = station_drivers::RuntimeUpdatesManager::new()
+  let waiting_tracker = station_api::WaitingTracker::new(build_empty_waiting_store_port())
+  api.waiting_tracker_factory = Some(fn(_ws : String) -> station_api::WaitingTracker {
+    station_api::WaitingTracker::new(build_empty_waiting_store_port())
+  })
+  WholeCore::{
+    config: config,
+    config_file: cfg_opt,
+    store: store,
+    agents: agents,
+    api: api,
+    remote: remote,
+    rig: rig,
+    updates: updates,
+    waiting_tracker: waiting_tracker,
+    load_sampler: None,
+    devices_list_override: None,
+    clock_ms: clock_ms,
+    started_at_ms: clock_ms(),
+    ready: false,
+    shut_down: false,
+    manage_jobs: true,
+    on_read_only_handover_change: None,
+    pending_job_notices: [],
+    job_notify_ready: [false],
+    rig_can_migrate: [true],
+    rig_load_failed: [false],
+    sep: "/",
+  }
+}
+
+/// Clean shutdown when `store` was never opened (no SQLite FFI call).
+pub fn WholeCore::shutdown_pre_handover(self : WholeCore) -> Unit {
+  if self.shut_down {
+    return
+  }
+  self.shut_down = true
+  self.ready = false
+  self.job_notify_ready[0] = false
+  while self.pending_job_notices.length() > 0 {
+    let _ = self.pending_job_notices.pop()
+  }
+  self.set_read_only_handover(true)
+  match self.config_file {
+    Some(cfg_file) => cfg_file.unwatch()
+    None => ()
+  }
+  self.rig.close()
+  self.agents.jobs.on_notify = fn(_s : String, _t : String) -> Unit {}
+  self.agents.jobs.on_remote_changed = fn(_j : station_jobs::JobRecord) -> Unit {}
+  self.agents.jobs.on_job_changed = fn(_j : station_jobs::JobRecord) -> Unit {}
+  self.agents.on_thread_entry = None
+  self.agents.on_thread_change = None
+  self.agents.on_external_post = None
+  self.agents.on_external_post_async = None
+  self.agents.on_platform_download = None
+  self.agents.on_resolve_slack_connect = None
+  self.agents.on_slack_api = None
+  self.agents.on_feishu_api = None
+  self.agents.comma_memory_managed_fn = None
+  self.agents.profiles_json_fn = None
+  self.agents.chat_link_fn = None
+  self.agents.session_history_fn = None
+  self.remote.callbacks = station_jobs::noop_remote_callbacks()
+  self.remote.can_start = None
+  self.agents.clear_runtime_state_on_shutdown()
+  self.store.close_pre_handover()
+}
+
+/// Pure dependency-injected `WholeApi` constructor (no OS or SQLite FFI references).
+pub fn WholeApi::new_with_ports(
+  auth_policy : PeerAuthPolicy,
+  drive : station_screens::Drive,
+  drive_roots : Array[String],
+  thumb_port : Option[station_screens::ThumbPort],
+  screens : station_screens::ScreenHub,
+  events : station_api::EventsHub,
+  seen_store : station_api::SeenStore,
+  api_host : station_api::ApiHost,
+) -> WholeApi {
+  let admin = station_api::AdminApi::new(api_host, seen_store, auth_policy.station_build)
+  let ws_roots : Map[String, Array[String]] = Map::new()
+  ws_roots.set(auth_policy.home_workspace, drive_roots)
+  let ws_drives : Map[String, station_screens::Drive] = Map::new()
+  ws_drives.set(auth_policy.home_workspace, drive)
+  WholeApi::{
+    read_offload: ReadOffload::off(),
+    auth_policy: auth_policy,
+    admin: admin,
+    drive: drive,
+    drive_roots: drive_roots,
+    workspace_drive_roots: ws_roots,
+    workspace_drives: ws_drives,
+    drive_fs_opt: None,
+    drive_protected_paths: [],
+    drive_trash_root: "",
+    drive_is_win: false,
+    thumb_port: thumb_port,
+    screens: screens,
+    events: events,
+    host_cache: station_api::HostCache::new(),
+    cpu_window: station_api::CpuWindow::new(),
+    read_only_handover: true,
+    edge_status_fn: None,
+    health_status_fn: None,
+    hooks: WholeApiRuntimeHooks::new(),
+    waiting_trackers: Map::new(),
+    waiting_tracker_factory: None,
+    transfers: station_screens::TransfersManager::new(fn(n : Int) -> Bytes { Bytes::new(n) }),
+    session_binary_fn: None,
+    session_plan_fn: None,
+    request_now_cell: [0L],
+  }
+}
+
+/// Filtered MCP tool declarations matching only genuinely wired handlers (zero fake entries).
+pub fn wired_station_tools() -> Array[station_tools::ToolDecl] {
+  let all = station_tools::station_tools()
+  let out : Array[station_tools::ToolDecl] = []
+  for i in 0..<all.length() {
+    if is_wired_mcp_tool(all[i].name) {
+      out.push(all[i])
+    }
+  }
+  out
+}
+
+/// Issue an in-memory 32-byte CSPRNG hex MCP bearer token (pure DI tests / pre-DB callers).
+pub fn WholeAgents::issue_session_token(
+  self : WholeAgents,
+  session_key : String,
+) -> Result[String, String] {
+  let tok = match self.generate_token_hex() { Ok(t) => t, Err(e) => return Err(e) }
+  self.set_active_token_mem(session_key, tok)
+  Ok(tok)
+}
+
+/// Handle a local HTTP request to `/mcp` against live SQLite `WholeStore` + `SessionHub` + `JobManager`.
+pub fn WholeAgents::handle_mcp_http(
+  self : WholeAgents,
+  whole_store : WholeStore,
+  method : String,
+  path : String,
+  host_header : Option[String],
+  origin_header : Option[String],
+  authorization : Option[String],
+  body : String,
+  now_ms : Int64,
+  vault_deps : Option[VaultMcpDeps] = None,
+) -> McpHttpResponse {
+  match self.handle_mcp_http_or_defer(
+    whole_store,
+    method,
+    path,
+    host_header,
+    origin_header,
+    authorization,
+    body,
+    now_ms,
+    [],
+    vault_deps=vault_deps,
+  ) {
+    McpHttpOrDefer::Immediate(r) => r
+    McpHttpOrDefer::DeferredCall(_, _, _, _, _) => McpHttpResponse::{
+      status: 500,
+      content_type: "application/json",
+      body: "{\"error\":\"unexpected deferred call\"}",
+    }
+  }
 }

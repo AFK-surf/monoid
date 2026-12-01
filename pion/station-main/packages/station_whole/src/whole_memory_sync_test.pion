@@ -273,6 +273,36 @@ test "a3b: BUILTIN_SKILLS exclusion, traversal guard, strict MemRec, and narrow 
   ])
   wms_assert(mem_rec_from_json(bad_at).is_none(), "unsafe integer `at` must be rejected")
 
+  // Strict lowercase [0-9a-f]{64} parity with Node memory.ts:70
+  let upper_hex = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+  let bad_upper_hash = base_codec::json_obj([
+    ("hash", base_codec::json_str(upper_hex)),
+    ("at", base_codec::json_int64(1000L)),
+    ("by", base_codec::json_str(by1)),
+    ("prev", base_codec::json_arr([])),
+    ("size", base_codec::json_int(2)),
+    ("mode", base_codec::json_int(420)),
+  ])
+  wms_assert(mem_rec_from_json(bad_upper_hash).is_none(), "uppercase hex64 hash must be rejected")
+  let bad_upper_by = base_codec::json_obj([
+    ("hash", base_codec::json_str(h1)),
+    ("at", base_codec::json_int64(1000L)),
+    ("by", base_codec::json_str(upper_hex)),
+    ("prev", base_codec::json_arr([])),
+    ("size", base_codec::json_int(2)),
+    ("mode", base_codec::json_int(420)),
+  ])
+  wms_assert(mem_rec_from_json(bad_upper_by).is_none(), "uppercase hex64 by must be rejected")
+  let bad_upper_prev = base_codec::json_obj([
+    ("hash", base_codec::json_str(h1)),
+    ("at", base_codec::json_int64(1000L)),
+    ("by", base_codec::json_str(by1)),
+    ("prev", base_codec::json_arr([base_codec::json_str(upper_hex)])),
+    ("size", base_codec::json_int(2)),
+    ("mode", base_codec::json_int(420)),
+  ])
+  wms_assert(mem_rec_from_json(bad_upper_prev).is_none(), "uppercase hex64 prev must be rejected")
+
   wms_assert(memory_followed_rel("skills"), "skills dir followed")
   wms_assert(memory_followed_rel("skills/team-ops"), "team skill dir followed")
   wms_assert(memory_followed_rel("skills/team-ops/references"), "team skill subdir followed")

@@ -107,7 +107,10 @@ pub fn build_image_thumb_args(req : ThumbRequest) -> Result[base_codec::Json, St
   let fields : Array[(String, base_codec::Json)] = [
     ("mode", base_codec::json_str(thumb_mode_name(req.mode))),
   ]
-  match req.path { Some(p) => fields.push(("path", base_codec::json_str(p))), None => () }
+  match req.path {
+    Some(p) => fields.push(("path", base_codec::json_str(p)))
+    None => ()
+  }
   match req.dir {
     Some(d) => {
       if d.length() == 0 {
@@ -117,13 +120,34 @@ pub fn build_image_thumb_args(req : ThumbRequest) -> Result[base_codec::Json, St
     }
     None => ()
   }
-  match req.max_width { Some(v) => fields.push(("maxWidth", base_codec::json_int(v))), None => () }
-  match req.max_height { Some(v) => fields.push(("maxHeight", base_codec::json_int(v))), None => () }
-  match req.min_short { Some(v) => fields.push(("minShort", base_codec::json_int(v))), None => () }
-  match req.max_long { Some(v) => fields.push(("maxLong", base_codec::json_int(v))), None => () }
-  match req.quality { Some(v) => fields.push(("quality", base_codec::json_int(v))), None => () }
-  match req.lossless { Some(v) => fields.push(("lossless", base_codec::json_bool(v))), None => () }
-  match req.ratio { Some(v) => fields.push(("ratio", base_codec::json_int(v))), None => () }
+  match req.max_width {
+    Some(v) => fields.push(("maxWidth", base_codec::json_int(v)))
+    None => ()
+  }
+  match req.max_height {
+    Some(v) => fields.push(("maxHeight", base_codec::json_int(v)))
+    None => ()
+  }
+  match req.min_short {
+    Some(v) => fields.push(("minShort", base_codec::json_int(v)))
+    None => ()
+  }
+  match req.max_long {
+    Some(v) => fields.push(("maxLong", base_codec::json_int(v)))
+    None => ()
+  }
+  match req.quality {
+    Some(v) => fields.push(("quality", base_codec::json_int(v)))
+    None => ()
+  }
+  match req.lossless {
+    Some(v) => fields.push(("lossless", base_codec::json_bool(v)))
+    None => ()
+  }
+  match req.ratio {
+    Some(v) => fields.push(("ratio", base_codec::json_int(v)))
+    None => ()
+  }
   match req.small_bytes {
     Some(v) => {
       if v < 0L {
@@ -133,7 +157,10 @@ pub fn build_image_thumb_args(req : ThumbRequest) -> Result[base_codec::Json, St
     }
     None => ()
   }
-  match req.thumbhash { Some(v) => fields.push(("thumbhash", base_codec::json_bool(v))), None => () }
+  match req.thumbhash {
+    Some(v) => fields.push(("thumbhash", base_codec::json_bool(v)))
+    None => ()
+  }
   Ok(base_codec::json_obj(fields))
 }
 
@@ -146,12 +173,15 @@ pub fn parse_image_thumb_response(
     base_codec::JsonParseResult::Ok(v) => v
     base_codec::JsonParseResult::Err(e) => return Err("image.thumb: invalid JSON response: " + e)
   }
-  match station_common::json_str_field(j, "error") { Some(err_msg) => return Err("image.thumb: " + err_msg), None => () }
+  match station_common::json_str_field(j, "error") {
+    Some(err_msg) => return Err("image.thumb: " + err_msg)
+    None => ()
+  }
   Ok(ThumbResponse::{
-    skipped: jbool_or(j, "skipped", false),
+    skipped: station_common::json_bool_field(j, "skipped").unwrap_or(false),
     reason: station_common::json_str_field(j, "reason"),
     write_error: station_common::json_str_field(j, "writeError"),
-    cached: jbool_or(j, "cached", false),
+    cached: station_common::json_bool_field(j, "cached").unwrap_or(false),
     path: station_common::json_str_field(j, "path"),
     mime: station_common::json_str_field(j, "mime"),
     width: station_common::json_int_field(j, "width"),
@@ -170,7 +200,10 @@ pub fn parse_image_thumb_response(
 /// aspect ratio rather than the thumbnail's resized dimensions), and falls back to `(width, height)`
 /// for `mode: "hash"` responses which only return `width` and `height`.
 pub fn extract_thumbhash_info(resp : ThumbResponse) -> Option[station_screens::ThumbHashInfo] {
-  let h = match resp.thumbhash { Some(v) => v, None => return None }
+  let h = match resp.thumbhash {
+    Some(v) => v
+    None => return None
+  }
   match (resp.original_width, resp.original_height) {
     (Some(ow), Some(oh)) => {
       if ow > 0 && oh > 0 {
@@ -205,9 +238,15 @@ pub fn invoke_image_thumb(
   shell : builders_core::ShellClient,
   req : ThumbRequest,
 ) -> Result[ThumbResponse, String] {
-  let args = match build_image_thumb_args(req) { Ok(a) => a, Err(e) => return Err(e) }
+  let args = match build_image_thumb_args(req) {
+    Ok(a) => a
+    Err(e) => return Err(e)
+  }
   // sync: standalone helper for dedicated ShellClient callers; event loops use dispatch_image_thumb_mux
-  let res = match shell.shell_call_wait("image.thumb", args, req.bytes) { Ok(r) => r, Err(e) => return Err("image.thumb shell error: " + e.message) }
+  let res = match shell.shell_call_wait("image.thumb", args, req.bytes) {
+    Ok(r) => r
+    Err(e) => return Err("image.thumb shell error: " + e.message)
+  }
   let (json_opt, raw_bytes) = res
   let raw_json = match json_opt {
     Some(j) => base_codec::json_stringify(j)
@@ -267,7 +306,10 @@ pub fn thumbhash_result(
 ) -> Result[station_screens::ThumbHashInfo, String] {
   let req = ThumbRequest::for_path(ThumbMode::Hash, image_path, None)
   match invoke_image_thumb(shell, req) {
-    Ok(resp) => match extract_thumbhash_info(resp) { Some(info) => Ok(info), None => Err("image.thumb: hash response missing thumbhash/width/height") }
+    Ok(resp) => match extract_thumbhash_info(resp) {
+      Some(info) => Ok(info)
+      None => Err("image.thumb: hash response missing thumbhash/width/height")
+    }
     Err(e) => Err(e)
   }
 }
@@ -283,16 +325,25 @@ pub fn os_thumb_port(shell : builders_core::ShellClient) -> station_screens::Thu
       thumbs_dir : String,
       boxed : Bool,
     ) -> Option[station_screens::Thumbnail] {
-      match thumbnail_result(shell, image_path, thumbs_dir, boxed) { Ok(opt) => opt, Err(_) => None }
+      match thumbnail_result(shell, image_path, thumbs_dir, boxed) {
+        Ok(opt) => opt
+        Err(_) => None
+      }
     },
     preview: fn(image_path : String, thumbs_dir : String) -> Option[station_screens::Thumbnail] {
-      match preview_result(shell, image_path, thumbs_dir) { Ok(opt) => opt, Err(_) => None }
+      match preview_result(shell, image_path, thumbs_dir) {
+        Ok(opt) => opt
+        Err(_) => None
+      }
     },
     thumbhash: fn(
       image_path : String,
       _mime : Option[String],
     ) -> Option[station_screens::ThumbHashInfo] {
-      match thumbhash_result(shell, image_path) { Ok(info) => Some(info), Err(_) => None }
+      match thumbhash_result(shell, image_path) {
+        Ok(info) => Some(info)
+        Err(_) => None
+      }
     },
   }
 }

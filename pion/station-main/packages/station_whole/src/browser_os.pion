@@ -1,18 +1,14 @@
-// Production OS adapter for `station_browser`:
-// - Fail-closed literal IP / scheme / hostname navigation gate (rejects userinfo `@` in CDP URLs,
-//   normalizes case & trailing dot, blocks `localhost`/`*.localhost`/`*.local`/`*.internal`,
-//   IPv4 private/reserved CIDRs including `198.18.0.0/15`, and 128-bit IPv6 including `::/96`,
-//   `::ffff:0:0/96`, `64:ff9b::/96`, `64:ff9b:1::/48`, `2002::/16`, `100::/64`, `fc00::/7`,
-//   `fe80::/10`, `ff00::/8`), wired directly into `BrowserProxyOsAdapter`. Note: this is a
-//   literal URL/hostname/IP gate and does not replace browser-level DNS pinning or JS runtime
-//   navigation interception.
-// - Single-owner shared `EdgeMuxHub` for DevTools `/json/version`, `/json/list`, `ws.open`,
-//   `ws.next`, and `BrowserProxyOsAdapter` (zero temporary hubs, zero `ShellMux::step`).
+// Production OS adapter for `station_browser` and SSRF URL/CIDR validation:
+// - Fail-closed literal IP / scheme / hostname gate (`parse_strict_url`,
+//   `brw_is_private_or_reserved_host`): rejects userinfo `@`, normalizes case & trailing dot,
+//   blocks `localhost`/`*.localhost`/`*.local`/`*.internal`, IPv4 private/reserved CIDRs
+//   including `198.18.0.0/15`, and 128-bit IPv6 including `::/96`, `::ffff:0:0/96`,
+//   `64:ff9b::/96`, `64:ff9b:1::/48`, `2002::/16`, `100::/64`, `fc00::/7`, `fe80::/10`,
+//   `ff00::/8` (shared by `whole_api_interactive_ops` `links.preview`).
 // - `BrowserOsManager`: `station_sys::proc_spawn` (`new_pgid: true`), non-blocking graceful
 //   teardown (`SIGTERM` + `pending_kills` state machine, ZERO nested `host_shim::wait`), and
 //   unconditional process-group `SIGKILL` before `close()` so `trap "" TERM` descendants never
 //   survive even if the group leader exits first.
-// - Self-contained `build_signin_form_port` DOM autofill bridge.
 
 import "base_codec"
 import "builders_core"
@@ -180,8 +176,14 @@ fn brw_parse_ipv6(raw_host : String) -> Option[Bytes] {
   } else {
     let left_str = host.slice(0, double_colon)
     let right_str = host.slice(double_colon + 2, host.length())
-    let left = match parse_side(left_str, false) { Some(ws) => ws, None => return None }
-    let right = match parse_side(right_str, true) { Some(ws) => ws, None => return None }
+    let left = match parse_side(left_str, false) {
+      Some(ws) => ws
+      None => return None
+    }
+    let right = match parse_side(right_str, true) {
+      Some(ws) => ws
+      None => return None
+    }
     let zeros = 8 - left.length() - right.length()
     if zeros < 1 {
       return None
@@ -428,7 +430,10 @@ pub fn brw_is_private_or_reserved_host(raw_host : String) -> Bool {
   if h.contains(":") {
     match brw_parse_ipv6(h) { Some(b) => return brw_is_blocked_ipv6(b), None => return true }
   }
-  match brw_parse_ipv4(h) { Some((a, b, c, d)) => return brw_is_blocked_ipv4(a, b, c, d), None => () }
+  match brw_parse_ipv4(h) {
+    Some((a, b, c, d)) => return brw_is_blocked_ipv4(a, b, c, d)
+    None => ()
+  }
   if brw_looks_like_noncanonical_ipv4(h) {
     return true
   }
@@ -547,7 +552,10 @@ pub fn BrowserOsManager::handle_sys_event(
     }
     None => ()
   }
-  let session = match self.by_event.get(event_id) { Some(s) => s, None => return false }
+  let session = match self.by_event.get(event_id) {
+    Some(s) => s
+    None => return false
+  }
   match ev {
     station_sys::SysEvent::ProcExit(_) => {
       self.by_event.remove(event_id)

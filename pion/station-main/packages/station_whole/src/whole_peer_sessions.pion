@@ -28,6 +28,7 @@ import "station_sessions"
 import "station_store"
 import "station_sys"
 import "station_common"
+import "station_jobs"
 
 pub let PEER_SESSION_CHUNK_BYTES : Int = 262144 // 256 KiB
 pub let PEER_SESSION_MAX_SENT_BYTES : Int64 = 52428800L // 50 MiB
@@ -74,7 +75,10 @@ fn ps_row_str(row : Map[String, base_codec::Json], key : String) -> String {
 }
 
 fn ps_row_i64(row : Map[String, base_codec::Json], key : String) -> Int64 {
-  match row.get(key) { Some(base_codec::Json::Num(n, _)) => n.to_int64(), _ => 0L }
+  match row.get(key) {
+    Some(base_codec::Json::Num(n, _)) => n.to_int64()
+    _ => 0L
+  }
 }
 
 fn ps_row_opt_i64(row : Map[String, base_codec::Json], key : String) -> Option[Int64] {
@@ -303,7 +307,10 @@ pub fn parse_linked_session(reference : String) -> Option[(String, Option[Int])]
         if c >= 48 && c <= 57 { dlen = dlen + 1 } else { break }
       }
       if dlen > 0 {
-        match base_codec::parse_int64_str(erest.slice(0, dlen)) { Some(v) => entry = Some(v.to_int()), None => () }
+        match base_codec::parse_int64_str(erest.slice(0, dlen)) {
+          Some(v) => entry = Some(v.to_int())
+          None => ()
+        }
       }
     }
     return Some((key, entry))
@@ -380,7 +387,10 @@ fn resolve_peer_named(
           for i in 0..<rows.length() {
             let tid = ps_row_i64(rows[i], "id")
             if tid > 0L {
-              match thread_visible_in_ws(st, tid, ws, home_ws) { Ok(true) => return Ok(NamedTarget::Thread(tid)), _ => () }
+              match thread_visible_in_ws(st, tid, ws, home_ws) {
+                Ok(true) => return Ok(NamedTarget::Thread(tid))
+                _ => ()
+              }
             }
           }
           return Err("no conversation " + reference + " on this station")
@@ -477,18 +487,24 @@ fn handle_session_list(
   req : base_codec::Json,
   hooks : PeerSessionHooks,
 ) -> PeerSessionRpcOutcome {
-  let st = match core.store.require_open() { Ok(s) => s, Err(e) => return PeerSessionRpcOutcome::Err(e) }
+  let st = match core.store.require_open() {
+    Ok(s) => s
+    Err(e) => return PeerSessionRpcOutcome::Err(e)
+  }
   let args = match base_codec::json_get(req, "args") {
     Some(base_codec::Json::Obj(_)) => match base_codec::json_get(req, "args") { Some(a) => a, None => base_codec::json_obj([]) }
     _ => req
   }
-  let compact = match station_common::json_bool_field(args, "compact") { Some(b) => b, None => false }
+  let compact = station_common::json_bool_field(args, "compact").unwrap_or(false)
   let max_limit = if compact { 500 } else { 100 }
   let raw_limit = jint_or(args, "limit", if compact { 200 } else { 20 })
   let limit = if raw_limit < 1 { 1 } else if raw_limit > max_limit { max_limit } else { raw_limit }
   let raw_offset = jint_or(args, "offset", 0)
   let offset = if raw_offset < 0 { 0 } else { raw_offset }
-  let query = match station_common::json_str_field(args, "query") { Some(s) => s.trim(), None => "" }
+  let query = match station_common::json_str_field(args, "query") {
+    Some(s) => s.trim()
+    None => ""
+  }
   let model = jstr_nonempty(args, "model")
   let created_by = jstr_nonempty(args, "created_by")
   let archived = station_common::json_bool_field(args, "archived")
@@ -514,7 +530,10 @@ fn handle_session_list(
       "No conversation matches the filter."
     }
     return PeerSessionRpcOutcome::Ok(
-      base_codec::json_obj([("text", base_codec::json_str(empty)), ("filtered", base_codec::json_bool(true))]),
+      base_codec::json_obj([
+        ("text", base_codec::json_str(empty)),
+        ("filtered", base_codec::json_bool(true)),
+      ]),
       None,
     )
   }
@@ -572,7 +591,10 @@ fn handle_session_list(
     }
   }
   PeerSessionRpcOutcome::Ok(
-    base_codec::json_obj([("text", base_codec::json_str(sb.to_string())), ("filtered", base_codec::json_bool(true))]),
+    base_codec::json_obj([
+      ("text", base_codec::json_str(sb.to_string())),
+      ("filtered", base_codec::json_bool(true)),
+    ]),
     None,
   )
 }
@@ -587,22 +609,37 @@ fn handle_session_read(
   req : base_codec::Json,
   hooks : PeerSessionHooks,
 ) -> PeerSessionRpcOutcome {
-  let st = match core.store.require_open() { Ok(s) => s, Err(e) => return PeerSessionRpcOutcome::Err(e) }
-  let tool = match station_common::json_str_field(req, "tool") { Some(t) => t, None => "chat_read" }
+  let st = match core.store.require_open() {
+    Ok(s) => s
+    Err(e) => return PeerSessionRpcOutcome::Err(e)
+  }
+  let tool = station_common::json_str_field(req, "tool").unwrap_or("chat_read")
   let args = match base_codec::json_get(req, "args") {
     Some(base_codec::Json::Obj(_)) => match base_codec::json_get(req, "args") { Some(a) => a, None => base_codec::json_obj([]) }
     _ => req
   }
-  let chat_ref = match jstr_nonempty(args, "chat") { Some(c) => c, None => return PeerSessionRpcOutcome::Err("chat is required") }
+  let chat_ref = match jstr_nonempty(args, "chat") {
+    Some(c) => c
+    None => return PeerSessionRpcOutcome::Err("chat is required")
+  }
   let home_ws = core.config.home_workspace
-  let named = match resolve_peer_named(st, chat_ref, ws, home_ws) { Ok(n) => n, Err(e) => return PeerSessionRpcOutcome::Err(e) }
+  let named = match resolve_peer_named(st, chat_ref, ws, home_ws) {
+    Ok(n) => n
+    Err(e) => return PeerSessionRpcOutcome::Err(e)
+  }
   if tool == "chat_read" {
     let (tid, ch, tts) = match named {
       NamedTarget::Thread(id) => {
-        match st.get_thread(id) { Ok(Some(t)) => (t.id, t.channel, t.thread_ts), _ => return PeerSessionRpcOutcome::Err("unknown thread") }
+        match st.get_thread(id) {
+          Ok(Some(t)) => (t.id, t.channel, t.thread_ts)
+          _ => return PeerSessionRpcOutcome::Err("unknown thread")
+        }
       }
       NamedTarget::Session(skey, _) => {
-        match session_home_or_latest_thread(st, skey) { Ok((id, _, c, ts, _)) => (id, c, ts), Err(e) => return PeerSessionRpcOutcome::Err(e) }
+        match session_home_or_latest_thread(st, skey) {
+          Ok((id, _, c, ts, _)) => (id, c, ts)
+          Err(e) => return PeerSessionRpcOutcome::Err(e)
+        }
       }
     }
     let raw_limit = jint_or(args, "limit", 30)
@@ -673,9 +710,9 @@ fn handle_session_read(
             base_codec::JsonParseResult::Ok(base_codec::Json::Arr(atts)) => {
               for ai in 0..<atts.length() {
                 let a = atts[ai]
-                let apath = match station_common::json_str_field(a, "path") { Some(p) => p, None => "" }
-                let aname = match station_common::json_str_field(a, "name") { Some(nm) => nm, None => "" }
-                let asize = match jexact_i64(a, "size") { Some(sz) => sz, None => 0L }
+                let apath = station_common::json_str_field(a, "path").unwrap_or("")
+                let aname = station_common::json_str_field(a, "name").unwrap_or("")
+                let asize = match station_common::json_strict_int64_field(a, "size") { Some(sz) => sz, None => 0L }
                 if apath.length() > 0 {
                   out.write_string("  - " + apath + " (" + asize.to_string() + " bytes)\n")
                   files_arr.push(
@@ -695,7 +732,10 @@ fn handle_session_read(
       }
     }
     return PeerSessionRpcOutcome::Ok(
-      base_codec::json_obj([("text", base_codec::json_str(out.to_string())), ("files", base_codec::json_arr(files_arr))]),
+      base_codec::json_obj([
+        ("text", base_codec::json_str(out.to_string())),
+        ("files", base_codec::json_arr(files_arr)),
+      ]),
       None,
     )
   }
@@ -713,7 +753,10 @@ fn handle_session_read(
         agents[0]
       }
     }
-    let srow = match st.get_session(skey) { Ok(Some(sr)) => sr, _ => return PeerSessionRpcOutcome::Err("unknown session " + skey) }
+    let srow = match st.get_session(skey) {
+      Ok(Some(sr)) => sr
+      _ => return PeerSessionRpcOutcome::Err("unknown session " + skey)
+    }
     let raw_limit = jint_or(args, "limit", 40)
     let limit = if raw_limit < 1 { 1 } else if raw_limit > 200 { 200 } else { raw_limit }
     let raw_max = jint_or(args, "max_chars", 1500)
@@ -779,8 +822,14 @@ fn handle_session_file(
   req : base_codec::Json,
   v2_bytes : Bool,
 ) -> PeerSessionRpcOutcome {
-  let st = match core.store.require_open() { Ok(s) => s, Err(e) => return PeerSessionRpcOutcome::Err(e) }
-  let chat = match jstr_nonempty(req, "chat") { Some(c) => c, None => return PeerSessionRpcOutcome::Err("chat and path are required") }
+  let st = match core.store.require_open() {
+    Ok(s) => s
+    Err(e) => return PeerSessionRpcOutcome::Err(e)
+  }
+  let chat = match jstr_nonempty(req, "chat") {
+    Some(c) => c
+    None => return PeerSessionRpcOutcome::Err("chat and path are required")
+  }
   let given = match station_common::json_str_field(req, "path") {
     Some(p) => if p.length() > 0 { p } else { return PeerSessionRpcOutcome::Err("chat and path are required") }
     None => return PeerSessionRpcOutcome::Err("chat and path are required")
@@ -788,13 +837,19 @@ fn handle_session_file(
   if ps_has_dotdot(given) {
     return PeerSessionRpcOutcome::Err(given + " is not a file of that chat")
   }
-  let offset = match jexact_i64(req, "offset") {
+  let offset = match station_common::json_strict_int64_field(req, "offset") {
     Some(v) => if v >= 0L { v } else { 0L }
     None => 0L
   }
   let home_ws = core.config.home_workspace
-  let named = match resolve_peer_named(st, chat, ws, home_ws) { Ok(n) => n, Err(e) => return PeerSessionRpcOutcome::Err(e) }
-  let sessions : Array[String] = match named { NamedTarget::Session(k, _) => [k], NamedTarget::Thread(tid) => thread_sessions_list(st, tid) }
+  let named = match resolve_peer_named(st, chat, ws, home_ws) {
+    Ok(n) => n
+    Err(e) => return PeerSessionRpcOutcome::Err(e)
+  }
+  let sessions : Array[String] = match named {
+    NamedTarget::Session(k, _) => [k]
+    NamedTarget::Thread(tid) => thread_sessions_list(st, tid)
+  }
   let sep = core.agents.jobs.fs.sep
   let base = nodepath::basename(sep, given)
   if base.length() == 0 || base == "." || base == ".." || base.contains("/") || base.contains("\\") {
@@ -821,8 +876,11 @@ fn handle_session_file(
       _ => ()
     }
   }
-  let (anchor_root, anchor_rel) = match matched_root { Some(r) => r, None => return PeerSessionRpcOutcome::Err(given + " is not a file of that chat") }
-  let whole = match station_common::json_bool_field(req, "whole") { Some(b) => b, None => false }
+  let (anchor_root, anchor_rel) = match matched_root {
+    Some(r) => r
+    None => return PeerSessionRpcOutcome::Err(given + " is not a file of that chat")
+  }
+  let whole = station_common::json_bool_field(req, "whole").unwrap_or(false)
   let want = if whole && v2_bytes { PEER_SESSION_MAX_SENT_BYTES + 1L } else { PEER_SESSION_CHUNK_BYTES.to_int64() }
   // FD-anchored `openat(..., O_NOFOLLOW | O_DIRECTORY)` from trusted base `<data>/sessions` + `fstat` regular file check.
   match station_sys::read_under_nofollow(anchor_root, anchor_rel, offset, want) {
@@ -905,7 +963,10 @@ fn handle_session_put(
   bin_opt : Option[Bytes],
   now_ms : Int64,
 ) -> PeerSessionRpcOutcome {
-  let st = match core.store.require_open() { Ok(s) => s, Err(e) => return PeerSessionRpcOutcome::Err(e) }
+  let st = match core.store.require_open() {
+    Ok(s) => s
+    Err(e) => return PeerSessionRpcOutcome::Err(e)
+  }
   let from = match station_common::json_str_field(req, "session") { Some(s) => s, None => "" }
   let to = match station_common::json_str_field(req, "to") { Some(s) => s, None => "" }
   let id = match station_common::json_str_field(req, "id") { Some(s) => s, None => "" }
@@ -931,7 +992,7 @@ fn handle_session_put(
   let dst_rel = "staged/" + fname
   match bin_opt {
     Some(raw) => {
-      let declared_size = match jexact_i64(req, "size") {
+      let declared_size = match station_common::json_strict_int64_field(req, "size") {
         Some(v) => if v >= 0L { v } else { return PeerSessionRpcOutcome::Err("a file needs session, id and size") }
         None => return PeerSessionRpcOutcome::Err("a file needs session, id and size")
       }
@@ -960,12 +1021,15 @@ fn handle_session_put(
     }
     None => ()
   }
-  let offset = match jexact_i64(req, "offset") {
+  let offset = match station_common::json_strict_int64_field(req, "offset") {
     Some(v) => if v >= 0L { v } else { return PeerSessionRpcOutcome::Err("a file needs session, id and offset") }
     None => return PeerSessionRpcOutcome::Err("a file needs session, id and offset")
   }
   let b64 = match station_common::json_str_field(req, "data") { Some(s) => s, None => "" }
-  let chunk = match base64::decode(b64) { Ok(b) => b, Err(_) => return PeerSessionRpcOutcome::Err("invalid base64 data") }
+  let chunk = match base64::decode(b64) {
+    Ok(b) => b
+    Err(_) => return PeerSessionRpcOutcome::Err("invalid base64 data")
+  }
   if chunk.length() > PEER_SESSION_CHUNK_BYTES || offset + chunk.length().to_int64() > PEER_SESSION_MAX_SENT_BYTES {
     return PeerSessionRpcOutcome::Err("too large (over 50 MB)")
   }
@@ -980,7 +1044,10 @@ fn handle_session_put(
     return PeerSessionRpcOutcome::Err("failed to write staged chunk")
   }
   if station_common::json_bool_field(req, "final") == Some(true) {
-    match station_sys::publish_replace_under_nofollow(rroot, part_rel, dst_rel) { Ok(()) => (), Err(_) => return PeerSessionRpcOutcome::Err("failed to finalize staged file") }
+    match station_sys::publish_replace_under_nofollow(rroot, part_rel, dst_rel) {
+      Ok(()) => ()
+      Err(_) => return PeerSessionRpcOutcome::Err("failed to finalize staged file")
+    }
   }
   PeerSessionRpcOutcome::Ok(
     base_codec::json_obj([("bytes", base_codec::json_int(chunk.length()))]),
@@ -1018,20 +1085,32 @@ fn handle_session_message(
   now_ms : Int64,
   hooks : PeerSessionHooks,
 ) -> PeerSessionRpcOutcome {
-  let st = match core.store.require_open() { Ok(s) => s, Err(e) => return PeerSessionRpcOutcome::Err(e) }
-  let text = match station_common::json_str_field(req, "text") { Some(s) => s.trim(), None => "" }
+  let st = match core.store.require_open() {
+    Ok(s) => s
+    Err(e) => return PeerSessionRpcOutcome::Err(e)
+  }
+  let text = match station_common::json_str_field(req, "text") {
+    Some(s) => s.trim()
+    None => ""
+  }
   let target = match station_common::json_str_field(req, "to") { Some(s) => s, None => "" }
   let from = match station_common::json_str_field(req, "session") { Some(s) => s, None => "" }
   if text.length() == 0 || target.length() == 0 || from.length() == 0 || utf8_codepoint_len(text) > PEER_SESSION_MAX_TEXT_CHARS {
     return PeerSessionRpcOutcome::Err("a message needs to, session and text (at most 200000 characters)")
   }
   let home_ws = core.config.home_workspace
-  let target_row = match st.get_session(target) { Ok(Some(sr)) => sr, _ => return PeerSessionRpcOutcome::Err("no session " + target + " on this station (it may have been deleted)") }
+  let target_row = match st.get_session(target) {
+    Ok(Some(sr)) => sr
+    _ => return PeerSessionRpcOutcome::Err("no session " + target + " on this station (it may have been deleted)")
+  }
   let target_ws = match target_row.ws { Some(w) => if w.length() > 0 { w } else { home_ws }, None => home_ws }
   if target_ws != ws {
     return PeerSessionRpcOutcome::Err("no session " + target + " on this station (it may have been deleted)")
   }
-  let (tid, _, ch, tts, _) = match session_home_or_latest_thread(st, target) { Ok(t) => t, Err(e) => return PeerSessionRpcOutcome::Err(e) }
+  let (tid, _, ch, tts, _) = match session_home_or_latest_thread(st, target) {
+    Ok(t) => t
+    Err(e) => return PeerSessionRpcOutcome::Err(e)
+  }
   if is_thread_manually_archived(st, tid) {
     return PeerSessionRpcOutcome::Err("that chat was archived by hand: it takes no messages until someone restores it")
   }
@@ -1048,7 +1127,10 @@ fn handle_session_message(
       Ok(Some(op_row)) => {
         if ps_row_str(op_row, "parent_station") == peer && ps_row_str(op_row, "parent") == from {
           opened = true
-          opened_led = match ps_row_opt_i64(op_row, "led") { Some(v) => Some(v != 0L), None => None }
+          opened_led = match ps_row_opt_i64(op_row, "led") {
+            Some(v) => Some(v != 0L)
+            None => None
+          }
         }
       }
       _ => ()
@@ -1107,7 +1189,10 @@ fn handle_session_message(
     Some(fobj) => match jstr_nonempty(fobj, "title") { Some(t) => t, None => from }
     None => from
   }
-  let from_link = match base_codec::json_get(req, "from") { Some(fobj) => jstr_nonempty(fobj, "link"), None => None }
+  let from_link = match base_codec::json_get(req, "from") {
+    Some(fobj) => jstr_nonempty(fobj, "link")
+    None => None
+  }
   let author = peer + "/" + from
   let header = cs_format_message_header(from_title, from_link, opened, opened_led)
   let full_text = header + "\n\n" + text
@@ -1191,7 +1276,13 @@ fn handle_session_message(
       Err(e) => return PeerSessionRpcOutcome::Err("session.message insertLetter failed: " + e.message)
     }
     // Emit live `"letters"` SSE change event so clients refresh without polling
-    let ev_target = station_api::EventTarget::{ ..station_api::EventTarget::everyone(), workspace: Some(ws), sees_ws: Some(Some(ws)), sees_session: Some(target), sees_thread: Some(tid.to_int()) }
+    let ev_target = station_api::EventTarget::{
+      ..station_api::EventTarget::everyone(),
+      workspace: Some(ws),
+      sees_ws: Some(Some(ws)),
+      sees_session: Some(target),
+      sees_thread: Some(tid.to_int()),
+    }
     // Emit live `"letters"` SSE event aligned 1:1 with `station/src/api/events.ts:1579-1587` (`{ id, letters: [view] }`)
     let letter_view = ps_build_letter_sse_payload(
       tid,
@@ -1231,7 +1322,10 @@ fn handle_session_notice(
   req : base_codec::Json,
   now_ms : Int64,
 ) -> PeerSessionRpcOutcome {
-  let st = match core.store.require_open() { Ok(s) => s, Err(e) => return PeerSessionRpcOutcome::Err(e) }
+  let st = match core.store.require_open() {
+    Ok(s) => s
+    Err(e) => return PeerSessionRpcOutcome::Err(e)
+  }
   let child = match station_common::json_str_field(req, "session") { Some(s) => s, None => "" }
   let parent = match station_common::json_str_field(req, "to") { Some(s) => s, None => "" }
   let state = match station_common::json_str_field(req, "state") { Some(s) => s, None => "" }
@@ -1266,9 +1360,9 @@ fn handle_session_notice(
   )
   let title = match jstr_nonempty(req, "title") {
     Some(t) => t
-    None => match sql_row_opt_str(rec, "title") { Some(t) => t, None => child }
+    None => match sql_row_nonempty_str(rec, "title") { Some(t) => t, None => child }
   }
-  let link = sql_row_opt_str(rec, "link")
+  let link = sql_row_nonempty_str(rec, "link")
   let words = jstr_nonempty(req, "words")
   let led = ps_row_opt_i64(rec, "led") == Some(1L)
   let notice_text = cs_format_leader_notice(title, link, state, words, led)
@@ -1432,7 +1526,10 @@ pub fn ps_parse_driver_profile(
   allowed_models : Array[String] = [],
 ) -> station_drivers::Profile {
   let id = match station_common::json_str_field(prof, "id") { Some(s) => s, None => "" }
-  let explicit_rt = match station_common::json_str_field(prof, "runtime") { Some(s) => station_drivers::runtime_kind_from_str(s), None => None }
+  let explicit_rt = match station_common::json_str_field(prof, "runtime") {
+    Some(s) => station_drivers::runtime_kind_from_str(s)
+    None => None
+  }
   let mut rt = explicit_rt
   if rt.is_none() {
     match target_rt {
@@ -1449,7 +1546,7 @@ pub fn ps_parse_driver_profile(
       None => ()
     }
   }
-  let home = match station_common::json_str_field(prof, "home") { Some(s) => s, None => data_dir }
+  let home = station_common::json_str_field(prof, "home").unwrap_or(data_dir)
   let mut access_kind = station_drivers::AccessKind::Env
   let mut access_key = ""
   let mut access_provider : Option[String] = None
@@ -1459,13 +1556,22 @@ pub fn ps_parse_driver_profile(
   let mut access_login = false
   match base_codec::json_get(prof, "access") {
     Some(acc) => {
-      match station_common::json_str_field(acc, "kind") { Some(k) => access_kind = station_drivers::access_kind_from_str(k), None => () }
-      match station_common::json_str_field(acc, "key") { Some(k) => access_key = k, None => () }
+      match station_common::json_str_field(acc, "kind") {
+        Some(k) => access_kind = station_drivers::access_kind_from_str(k)
+        None => ()
+      }
+      match station_common::json_str_field(acc, "key") {
+        Some(k) => access_key = k
+        None => ()
+      }
       access_provider = station_common::json_str_field(acc, "provider")
       access_endpoint = station_common::json_str_field(acc, "endpoint")
       access_protocol = station_common::json_str_field(acc, "protocol")
       access_service = station_common::json_str_field(acc, "service")
-      match station_common::json_bool_field(acc, "login") { Some(b) => access_login = b, None => () }
+      match station_common::json_bool_field(acc, "login") {
+        Some(b) => access_login = b
+        None => ()
+      }
     }
     None => ()
   }
@@ -1489,11 +1595,14 @@ pub fn ps_parse_driver_profile(
   )
   let models = ps_merge_profile_models(tier.named, extra_models)
   let def_model = tier.model
-  let max_conc : Option[Int] = match jexact_i64(prof, "maxConcurrentSessions") { Some(v) if v > 0L => Some(v.to_int()), _ => None }
+  let max_conc : Option[Int] = match station_common::json_strict_int64_field(prof, "maxConcurrentSessions") {
+    Some(v) if v > 0L => Some(v.to_int())
+    _ => None
+  }
   let base = station_drivers::Profile::default(id, rt, home)
   station_drivers::Profile::{
     ..base,
-    enabled: match station_common::json_bool_field(prof, "enabled") { Some(b) => b, None => true },
+    enabled: station_common::json_bool_field(prof, "enabled").unwrap_or(true),
     machine: station_common::json_bool_field(prof, "machine") == Some(true),
     fast: station_common::json_bool_field(prof, "fast") == Some(true),
     model: def_model,
@@ -1533,10 +1642,19 @@ pub fn ps_pick_profile_for_session_create(
   status_models : Map[String, Array[String]] = Map::new(),
   status_allowed : Map[String, Array[String]] = Map::new(),
 ) -> Result[(String, Bool, Option[String]), String] {
-  let rt_kind = match station_drivers::runtime_kind_from_str(runtime) { Some(rk) => rk, None => return Err("unsupported runtime: " + runtime) }
-  match station_drivers::check_runtime_enabled(rt_kind, disabled_runtimes) { Ok(_) => (), Err(e) => return Err(e) }
+  let rt_kind = match station_drivers::runtime_kind_from_str(runtime) {
+    Some(rk) => rk
+    None => return Err("unsupported runtime: " + runtime)
+  }
+  match station_drivers::check_runtime_enabled(rt_kind, disabled_runtimes) {
+    Ok(_) => ()
+    Err(e) => return Err(e)
+  }
   if profiles_json.length() == 0 {
-    return match req_profile { Some(pid) => Ok((pid, true, model)), None => Ok(("", false, model)) }
+    return match req_profile {
+      Some(pid) => Ok((pid, true, model))
+      None => Ok(("", false, model))
+    }
   }
   let parsed : Array[station_drivers::Profile] = []
   for i in 0..<profiles_json.length() {
@@ -1609,12 +1727,21 @@ fn handle_session_create(
   method == "session.create.preset.tui" {
     return PeerSessionRpcOutcome::Err("unsupported peer method: " + method + " (preset/tui copy is not yet supported on Pion station)")
   }
-  let st = match core.store.require_open() { Ok(s) => s, Err(e) => return PeerSessionRpcOutcome::Err(e) }
-  let parent = match jstr_nonempty(req, "session") { Some(p) => p, None => return PeerSessionRpcOutcome::Err("session is required") }
+  let st = match core.store.require_open() {
+    Ok(s) => s
+    Err(e) => return PeerSessionRpcOutcome::Err(e)
+  }
+  let parent = match jstr_nonempty(req, "session") {
+    Some(p) => p
+    None => return PeerSessionRpcOutcome::Err("session is required")
+  }
   let req_key = match jstr_nonempty(req, "key") {
     Some(k) => k
     None => {
-      let raw_id = match (core.agents.random_bytes_fn)(8) { Ok(b) => crypto::bytes_to_hex(b), Err(e) => return PeerSessionRpcOutcome::Err("CSPRNG failed: " + e) }
+      let raw_id = match (core.agents.random_bytes_fn)(8) {
+        Ok(b) => crypto::bytes_to_hex(b)
+        Err(e) => return PeerSessionRpcOutcome::Err("CSPRNG failed: " + e)
+      }
       "k-" + raw_id
     }
   }
@@ -1633,7 +1760,10 @@ fn handle_session_create(
           if cws != ws {
             return PeerSessionRpcOutcome::Err("the chat key " + req_key + " opened here is gone (deleted, or of another workspace): use another key")
           }
-          let (tid, _, ch, tts, _) = match session_home_or_latest_thread(st, child) { Ok(t) => t, Err(e) => return PeerSessionRpcOutcome::Err(e) }
+          let (tid, _, ch, tts, _) = match session_home_or_latest_thread(st, child) {
+            Ok(t) => t
+            Err(e) => return PeerSessionRpcOutcome::Err(e)
+          }
           let said = match st.db.first(
             "SELECT 1 AS ok FROM entries WHERE thread = ?1 AND kind = 'message' AND author = ?2 LIMIT 1",
             [sql_db::int64_to_json(tid), base_codec::json_str(peer + "/" + parent)],
@@ -1657,20 +1787,30 @@ fn handle_session_create(
     }
     _ => ()
   }
-  let runtime = match jstr_nonempty(req, "runtime") { Some(r) => r, None => return PeerSessionRpcOutcome::Err("runtime is required") }
+  let runtime = match jstr_nonempty(req, "runtime") {
+    Some(r) => r
+    None => return PeerSessionRpcOutcome::Err("runtime is required")
+  }
   if station_drivers::runtime_kind_from_str(runtime).is_none() {
     return PeerSessionRpcOutcome::Err("unsupported runtime: " + runtime)
   }
   let title = jstr_nonempty(req, "title")
-  let created_by = match jstr_nonempty(req, "createdBy") { Some(cb) => cb, None => peer + "/" + parent }
+  let created_by = match jstr_nonempty(req, "createdBy") {
+    Some(cb) => cb
+    None => peer + "/" + parent
+  }
   let model = jstr_nonempty(req, "model")
   let effort = jstr_nonempty(req, "effort")
   let speed = jstr_nonempty(req, "speed")
   let fast = station_common::json_bool_field(req, "fast")
-  let context = jexact_i64(req, "context")
+  let context = station_common::json_strict_int64_field(req, "context")
   let project = jstr_nonempty(req, "project")
   let (opener_title, led_opt) = ps_parse_opened_meta(req)
-  let led_param : base_codec::Json = match led_opt { Some(true) => base_codec::json_int(1), Some(false) => base_codec::json_int(0), None => base_codec::json_null() }
+  let led_param : base_codec::Json = match led_opt {
+    Some(true) => base_codec::json_int(1)
+    Some(false) => base_codec::json_int(0)
+    None => base_codec::json_null()
+  }
   let req_profile = jstr_nonempty(req, "profile")
   let profiles_arr = match hooks.profiles_json { Some(f) => f(), None => [] }
   let status_models = ps_load_profile_status_models(st)
@@ -1691,7 +1831,10 @@ fn handle_session_create(
     Ok(res) => res
     Err(e) => return PeerSessionRpcOutcome::Err(e)
   }
-  let raw_id = match (core.agents.random_bytes_fn)(5) { Ok(b) => crypto::bytes_to_hex(b), Err(e) => return PeerSessionRpcOutcome::Err("CSPRNG failed: " + e) }
+  let raw_id = match (core.agents.random_bytes_fn)(5) {
+    Ok(b) => crypto::bytes_to_hex(b)
+    Err(e) => return PeerSessionRpcOutcome::Err("CSPRNG failed: " + e)
+  }
   let child_key = ps_format_chat_session_key(raw_id)
   let max_chat_ts = match st.db.first(
     "SELECT MAX(thread_ts) AS max_ts FROM threads WHERE surface = 'chat' AND channel = 'CHAT'",
@@ -1811,8 +1954,14 @@ fn handle_session_archive(
   now_ms : Int64,
   hooks : PeerSessionHooks,
 ) -> PeerSessionRpcOutcome {
-  let st = match core.store.require_open() { Ok(s) => s, Err(e) => return PeerSessionRpcOutcome::Err(e) }
-  let chat = match jstr_nonempty(req, "chat") { Some(c) => c, None => return PeerSessionRpcOutcome::Err("chat is required") }
+  let st = match core.store.require_open() {
+    Ok(s) => s
+    Err(e) => return PeerSessionRpcOutcome::Err(e)
+  }
+  let chat = match jstr_nonempty(req, "chat") {
+    Some(c) => c
+    None => return PeerSessionRpcOutcome::Err("chat is required")
+  }
   let reference = if chat.contains("/o/") || chat.contains("/chats/") {
     let q = ps_find_sub(chat, "?")
     if q >= 0 { chat.slice(0, q) } else { chat }
@@ -1820,10 +1969,16 @@ fn handle_session_archive(
     chat
   }
   let home_ws = core.config.home_workspace
-  let named = match resolve_peer_named(st, reference, ws, home_ws) { Ok(n) => n, Err(e) => return PeerSessionRpcOutcome::Err(e) }
+  let named = match resolve_peer_named(st, reference, ws, home_ws) {
+    Ok(n) => n
+    Err(e) => return PeerSessionRpcOutcome::Err(e)
+  }
   let (tid, surface, home_sess) = match named {
     NamedTarget::Thread(id) => {
-      match st.get_thread(id) { Ok(Some(t)) => (t.id, t.surface, t.home), _ => return PeerSessionRpcOutcome::Err("unknown thread") }
+      match st.get_thread(id) {
+        Ok(Some(t)) => (t.id, t.surface, t.home)
+        _ => return PeerSessionRpcOutcome::Err("unknown thread")
+      }
     }
     NamedTarget::Session(k, _) => {
       match session_home_or_latest_thread(st, k) {
@@ -1855,7 +2010,10 @@ fn handle_session_archive(
                 let _ = core.agents.jobs.stop(sjobs[ji].id, now_ms)
               }
             }
-            match hooks.on_session_archived { Some(cb) => cb(skey), None => () }
+            match hooks.on_session_archived {
+              Some(cb) => cb(skey)
+              None => ()
+            }
           }
           Err(e) => return PeerSessionRpcOutcome::Err(e)
         }
@@ -1927,7 +2085,10 @@ fn handle_session_configure(
   now_ms : Int64,
   hooks : PeerSessionHooks,
 ) -> PeerSessionRpcOutcome {
-  let st = match core.store.require_open() { Ok(s) => s, Err(e) => return PeerSessionRpcOutcome::Err(e) }
+  let st = match core.store.require_open() {
+    Ok(s) => s
+    Err(e) => return PeerSessionRpcOutcome::Err(e)
+  }
   let home_ws = core.config.home_workspace
   match base_codec::json_get(req, "leadMirror") {
     Some(base_codec::Json::Obj(_)) => {
@@ -1965,8 +2126,14 @@ fn handle_session_configure(
     }
     _ => ()
   }
-  let chat = match jstr_nonempty(req, "chat") { Some(c) => c, None => return PeerSessionRpcOutcome::Err("chat is required") }
-  let named = match resolve_peer_named(st, chat, ws, home_ws) { Ok(n) => n, Err(e) => return PeerSessionRpcOutcome::Err(e) }
+  let chat = match jstr_nonempty(req, "chat") {
+    Some(c) => c
+    None => return PeerSessionRpcOutcome::Err("chat is required")
+  }
+  let named = match resolve_peer_named(st, chat, ws, home_ws) {
+    Ok(n) => n
+    Err(e) => return PeerSessionRpcOutcome::Err(e)
+  }
   let (target_key, tid) = match named {
     NamedTarget::Session(k, _) => {
       let id = match session_home_or_latest_thread(st, k) { Ok((t, _, _, _, _)) => t, Err(_) => 0L }
@@ -1980,10 +2147,19 @@ fn handle_session_configure(
       (agents[0], id)
     }
   }
-  let before_row = match st.get_session(target_key) { Ok(Some(sr)) => sr, _ => return PeerSessionRpcOutcome::Err("unknown session " + target_key) }
+  let before_row = match st.get_session(target_key) {
+    Ok(Some(sr)) => sr
+    _ => return PeerSessionRpcOutcome::Err("unknown session " + target_key)
+  }
   let before_j = describe_session_row_json(st, before_row, tid)
-  let change_opt = match base_codec::json_get(req, "change") { Some(base_codec::Json::Obj(_)) => base_codec::json_get(req, "change"), _ => None }
-  let lead_opt = match base_codec::json_get(req, "lead") { Some(base_codec::Json::Obj(_)) => base_codec::json_get(req, "lead"), _ => None }
+  let change_opt = match base_codec::json_get(req, "change") {
+    Some(base_codec::Json::Obj(_)) => base_codec::json_get(req, "change")
+    _ => None
+  }
+  let lead_opt = match base_codec::json_get(req, "lead") {
+    Some(base_codec::Json::Obj(_)) => base_codec::json_get(req, "lead")
+    _ => None
+  }
   let lnk = ps_chat_link(core, ws, target_key, hooks)
   if change_opt.is_none() && lead_opt.is_none() {
     return PeerSessionRpcOutcome::Ok(
@@ -2007,7 +2183,10 @@ fn handle_session_configure(
       if mode == "person" {
         validated_lead_mode = Some("person")
       } else if mode == "me" {
-        let parent = match jstr_nonempty(ld, "parent") { Some(p) => p, None => return PeerSessionRpcOutcome::Err("lead.parent is required") }
+        let parent = match jstr_nonempty(ld, "parent") {
+          Some(p) => p
+          None => return PeerSessionRpcOutcome::Err("lead.parent is required")
+        }
         if peer.length() == 0 {
           return PeerSessionRpcOutcome::Err("caller station is required for cross-station lead")
         }
@@ -2023,8 +2202,8 @@ fn handle_session_configure(
             Some(base_codec::Json::Arr(ancs)) => {
               let max_anc = if ancs.length() > CROSS_MAX_ANCESTOR_HOPS { CROSS_MAX_ANCESTOR_HOPS } else { ancs.length() }
               for ai in 0..<max_anc {
-                let ast = match station_common::json_str_field(ancs[ai], "station") { Some(s) => s, None => "" }
-                let asess = match station_common::json_str_field(ancs[ai], "session") { Some(s) => s, None => "" }
+                let ast = station_common::json_str_field(ancs[ai], "station").unwrap_or("")
+                let asess = station_common::json_str_field(ancs[ai], "session").unwrap_or("")
                 if ast == here_st && asess.length() > 0 {
                   if asess == target_key {
                     return PeerSessionRpcOutcome::Err("cannot lead a chat that already leads this one")
@@ -2179,7 +2358,10 @@ fn handle_session_configure(
             lead_changed = true
             let _ = cs_insert_lead_notice(core.agents, st, ws, tid, "Handed back to people.", now_ms)
             match prev {
-              Some((prev_ps, _)) if ps_should_clear_remote_mirror(prev_ps, peer) => match core.agents.on_clear_remote_mirror { Some(cb) => cb(prev_ps, ws, target_key), None => () }
+              Some((prev_ps, _)) if ps_should_clear_remote_mirror(prev_ps, peer) => match core.agents.on_clear_remote_mirror {
+                Some(cb) => cb(prev_ps, ws, target_key)
+                None => ()
+              }
               _ => ()
             }
           }
@@ -2194,7 +2376,10 @@ fn handle_session_configure(
               let who = match validated_lead_ptitle { Some(t) => t, None => validated_lead_parent }
               let _ = cs_insert_lead_notice(core.agents, st, ws, tid, "Now led by " + who + ".", now_ms)
               match prev {
-                Some((prev_ps, _)) if ps_should_clear_remote_mirror(prev_ps, peer) => match core.agents.on_clear_remote_mirror { Some(cb) => cb(prev_ps, ws, target_key), None => () }
+                Some((prev_ps, _)) if ps_should_clear_remote_mirror(prev_ps, peer) => match core.agents.on_clear_remote_mirror {
+                  Some(cb) => cb(prev_ps, ws, target_key)
+                  None => ()
+                }
                 _ => ()
               }
             }
@@ -2208,7 +2393,11 @@ fn handle_session_configure(
   let after_row = match st.get_session(target_key) { Ok(Some(sr)) => sr, _ => before_row }
   let after_j = describe_session_row_json(st, after_row, tid)
   let body = base_codec::json_stringify(
-    base_codec::json_obj([("updated", base_codec::json_bool(updated || lead_changed)), ("before", before_j), ("after", after_j)]),
+    base_codec::json_obj([
+      ("updated", base_codec::json_bool(updated || lead_changed)),
+      ("before", before_j),
+      ("after", after_j),
+    ]),
   )
   PeerSessionRpcOutcome::Ok(
     base_codec::json_obj([
@@ -2275,7 +2464,10 @@ pub fn ps_build_letter_sse_payload(
     ("at", base_codec::json_int64(at)),
     ("letter", letter_info),
   ])
-  base_codec::json_obj([("id", base_codec::json_int64(tid)), ("letters", base_codec::json_arr([item]))])
+  base_codec::json_obj([
+    ("id", base_codec::json_int64(tid)),
+    ("letters", base_codec::json_arr([item])),
+  ])
 }
 
 fn ps_parse_int_str(s : String) -> Int64 {
@@ -2341,7 +2533,10 @@ pub fn ps_ws_rel_prefix_checked(ws : String, home_ws : String) -> Result[String,
   if ws == home_ws {
     return Ok("")
   }
-  match station_sessions::workspace_agent_home_path("root", Some(ws), Some(home_ws)) { Ok(_) => Ok("workspaces/" + ws + "/"), Err(e) => Err(e) }
+  match station_sessions::workspace_agent_home_path("root", Some(ws), Some(home_ws)) {
+    Ok(_) => Ok("workspaces/" + ws + "/")
+    Err(e) => Err(e)
+  }
 }
 
 fn read_skill_from_root_nofollow(
@@ -2363,7 +2558,10 @@ fn read_skill_from_root_nofollow(
     }
     None => return None
   }
-  let bytes = match station_sys::read_under_nofollow(anchor_root, rel, 0L, PEER_MEMORY_FILE_MOST.to_int64()) { Some((b, _)) => b, None => return None }
+  let bytes = match station_sys::read_under_nofollow(anchor_root, rel, 0L, PEER_MEMORY_FILE_MOST.to_int64()) {
+    Some((b, _)) => b
+    None => return None
+  }
   let skill_dir = nodepath::join(sep, [anchor_root, rel_prefix + "skills/" + name])
   let avail : Array[String] = ["SKILL.md"]
   match station_sys::read_dir(skill_dir) {
@@ -2412,7 +2610,10 @@ fn read_builtin_skill_from_assets_nofollow(
     }
     None => return None
   }
-  let bytes = match station_sys::read_under_nofollow(assets_root, rel, 0L, PEER_MEMORY_FILE_MOST.to_int64()) { Some((b, _)) => b, None => return None }
+  let bytes = match station_sys::read_under_nofollow(assets_root, rel, 0L, PEER_MEMORY_FILE_MOST.to_int64()) {
+    Some((b, _)) => b
+    None => return None
+  }
   let avail : Array[String] = []
   let main_full = nodepath::join(sep, [assets_root, "skills/" + name + ".md"])
   match station_sys::lstat_raw(main_full) {
@@ -2454,7 +2655,10 @@ fn handle_skill_read(
   req : base_codec::Json,
   hooks : PeerSessionHooks,
 ) -> PeerSessionRpcOutcome {
-  let name = match jstr_nonempty(req, "name") { Some(n) => n, None => return PeerSessionRpcOutcome::Err("name is required: use a skill name returned by search") }
+  let name = match jstr_nonempty(req, "name") {
+    Some(n) => n
+    None => return PeerSessionRpcOutcome::Err("name is required: use a skill name returned by search")
+  }
   let file = match station_common::json_str_field(req, "file") {
     Some(f) => if f.length() == 0 {
       return PeerSessionRpcOutcome::Err("file must be a listed Markdown filename")
@@ -2472,8 +2676,14 @@ fn handle_skill_read(
   let sep = core.agents.jobs.fs.sep
   let home_ws = core.config.home_workspace
   let agent_home = ps_agent_home(core, hooks)
-  let ws_home = match station_sessions::workspace_agent_home_path(agent_home, Some(ws), Some(home_ws)) { Ok(p) => p, Err(e) => return PeerSessionRpcOutcome::Err(e) }
-  let ws_rel = match ps_ws_rel_prefix_checked(ws, home_ws) { Ok(r) => r, Err(e) => return PeerSessionRpcOutcome::Err(e) }
+  let ws_home = match station_sessions::workspace_agent_home_path(agent_home, Some(ws), Some(home_ws)) {
+    Ok(p) => p
+    Err(e) => return PeerSessionRpcOutcome::Err(e)
+  }
+  let ws_rel = match ps_ws_rel_prefix_checked(ws, home_ws) {
+    Ok(r) => r
+    Err(e) => return PeerSessionRpcOutcome::Err(e)
+  }
   let found = match read_skill_from_root_nofollow(agent_home, ws_rel, name, file, sep) {
     Some(res) => Some(res)
     None => if core.config.assets_dir.length() > 0 {
@@ -2564,8 +2774,14 @@ fn handle_search_query(
   req : base_codec::Json,
   hooks : PeerSessionHooks,
 ) -> PeerSessionRpcOutcome {
-  let st = match core.store.require_open() { Ok(s) => s, Err(e) => return PeerSessionRpcOutcome::Err(e) }
-  let query = match station_common::json_str_field(req, "query") { Some(s) => s.trim(), None => "" }
+  let st = match core.store.require_open() {
+    Ok(s) => s
+    Err(e) => return PeerSessionRpcOutcome::Err(e)
+  }
+  let query = match station_common::json_str_field(req, "query") {
+    Some(s) => s.trim()
+    None => ""
+  }
   let words = station_api::search_terms(query)
   let kinds = jstr_arr_field(req, "kinds")
   let raw_limit = jint_or(req, "limit", 5)
@@ -2573,7 +2789,10 @@ fn handle_search_query(
   let groups : Array[base_codec::Json] = []
   if words.length() == 0 {
     return PeerSessionRpcOutcome::Ok(
-      base_codec::json_obj([("groups", base_codec::json_arr(groups)), ("building", base_codec::json_bool(false))]),
+      base_codec::json_obj([
+        ("groups", base_codec::json_arr(groups)),
+        ("building", base_codec::json_bool(false)),
+      ]),
       None,
     )
   }
@@ -2602,9 +2821,12 @@ fn handle_search_query(
         let n = if more { limit } else { rows.length() }
         for i in 0..<n {
           let r = rows[i]
-          let title = match sql_row_opt_str(r, "title") {
+          let title = match sql_row_nonempty_str(r, "title") {
             Some(s) => s
-            None => match sql_row_opt_str(r, "auto_title") { Some(a) => a, None => "(untitled)" }
+            None => match sql_row_nonempty_str(r, "auto_title") {
+              Some(a) => a
+              None => "(untitled)"
+            }
           }
           let chat_key = ps_row_str(r, "home")
           let fields : Array[(String, base_codec::Json)] = [
@@ -2742,7 +2964,10 @@ fn handle_search_query(
             ("chat", base_codec::json_str(ps_row_str(r, "session_key"))),
             ("at", base_codec::json_int64(ps_row_i64(r, "started_at"))),
           ]
-          match ps_row_opt_i64(r, "port") { Some(p) => fields.push(("port", base_codec::json_int64(p))), None => () }
+          match ps_row_opt_i64(r, "port") {
+            Some(p) => fields.push(("port", base_codec::json_int64(p)))
+            None => ()
+          }
           hits.push(base_codec::json_obj(fields))
         }
         if hits.length() > 0 {
@@ -2758,7 +2983,10 @@ fn handle_search_query(
   let agent_home = ps_agent_home(core, hooks)
   match station_sessions::workspace_agent_home_path(agent_home, Some(ws), Some(home_ws)) {
     Ok(ws_home) => {
-      let ws_rel = match ps_ws_rel_prefix_checked(ws, home_ws) { Ok(r) => r, Err(e) => return PeerSessionRpcOutcome::Err(e) }
+      let ws_rel = match ps_ws_rel_prefix_checked(ws, home_ws) {
+        Ok(r) => r
+        Err(e) => return PeerSessionRpcOutcome::Err(e)
+      }
       if kind_requested(kinds, "memory") {
         match station_sys::read_under_nofollow(agent_home, ws_rel + "MEMORY.md", 0L, PEER_MEMORY_FILE_MOST.to_int64()) {
           Some((bytes, _)) => {
@@ -2835,8 +3063,8 @@ fn handle_search_query(
           let p = profs[i]
           if !profile_visible_in_ws(p, ws, home_ws) { continue }
           let pid = match station_common::json_str_field(p, "id") { Some(s) => s, None => "" }
-          let pname = match station_common::json_str_field(p, "name") { Some(s) => s, None => pid }
-          let prt = match station_common::json_str_field(p, "runtime") { Some(s) => s, None => "" }
+          let pname = station_common::json_str_field(p, "name").unwrap_or(pid)
+          let prt = station_common::json_str_field(p, "runtime").unwrap_or("")
           let hay = pid + " " + pname + " " + prt
           if station_api::has_all_terms(hay, words) {
             if hits.length() >= limit {
@@ -2844,7 +3072,10 @@ fn handle_search_query(
               break
             }
             hits.push(
-              base_codec::json_obj([("title", base_codec::json_str(pname)), ("text", base_codec::json_str(pid + " (" + prt + ")"))]),
+              base_codec::json_obj([
+                ("title", base_codec::json_str(pname)),
+                ("text", base_codec::json_str(pid + " (" + prt + ")")),
+              ]),
             )
           }
         }
@@ -2857,7 +3088,10 @@ fn handle_search_query(
   }
 
   PeerSessionRpcOutcome::Ok(
-    base_codec::json_obj([("groups", base_codec::json_arr(groups)), ("building", base_codec::json_bool(false))]),
+    base_codec::json_obj([
+      ("groups", base_codec::json_arr(groups)),
+      ("building", base_codec::json_bool(false)),
+    ]),
     None,
   )
 }
@@ -2921,7 +3155,10 @@ fn handle_outflow_and_comma(
   now_ms : Int64,
   hooks : PeerSessionHooks,
 ) -> PeerSessionRpcOutcome {
-  let st = match core.store.require_open() { Ok(s) => s, Err(e) => return PeerSessionRpcOutcome::Err(e) }
+  let st = match core.store.require_open() {
+    Ok(s) => s
+    Err(e) => return PeerSessionRpcOutcome::Err(e)
+  }
   let home_ws = core.config.home_workspace
   let sep = core.agents.jobs.fs.sep
   if method == "outflow.read" || method == "comma.read" {
@@ -2929,8 +3166,14 @@ fn handle_outflow_and_comma(
     if op != "outflowUsage" && op != "outflowChats" && op != "outflowMessages" {
       return PeerSessionRpcOutcome::Err("no such read")
     }
-    let raw_args = match base_codec::json_get(req, "args") { Some(base_codec::Json::Obj(es)) => es, _ => [] }
-    let ws_obj = base_codec::json_obj([("workspace", base_codec::json_str(ws)), ("home", base_codec::json_bool(ws == home_ws))])
+    let raw_args = match base_codec::json_get(req, "args") {
+      Some(base_codec::Json::Obj(es)) => es
+      _ => []
+    }
+    let ws_obj = base_codec::json_obj([
+      ("workspace", base_codec::json_str(ws)),
+      ("home", base_codec::json_bool(ws == home_ws)),
+    ])
     // Override both `ws` and `pages` with locally computed station values (object `{origin, workspace, station}` per `outflowchats.pion:796-809`).
     let origin_base = match hooks.cloud_origin {
       Some(o) if o.length() > 0 => o
@@ -2955,10 +3198,17 @@ fn handle_outflow_and_comma(
     let client = builders_core::ShellClient::new()
     let rstate = readops_core::ReaderState::new(client, sep)
     let err_msg = fn(e : readops_core::ReadError) -> String {
-      match e { readops_core::ReadError::Refused(_, m) => m, readops_core::ReadError::Sql(se) => se.message, readops_core::ReadError::App(m) => m }
+      match e {
+        readops_core::ReadError::Refused(_, m) => m
+        readops_core::ReadError::Sql(se) => se.message
+        readops_core::ReadError::App(m) => m
+      }
     }
     let result_j = if op == "outflowUsage" {
-      match readops_usage::outflow_usage(st.db, rstate, core.config.data_dir, ask_j) { Ok(j) => j, Err(e) => return PeerSessionRpcOutcome::Err("outflowUsage failed: " + err_msg(e)) }
+      match readops_usage::outflow_usage(st.db, rstate, core.config.data_dir, ask_j) {
+        Ok(j) => j
+        Err(e) => return PeerSessionRpcOutcome::Err("outflowUsage failed: " + err_msg(e))
+      }
     } else if op == "outflowChats" {
       match readops_usage::outflow_chats(st.db, client, core.config.data_dir, sep, ask_j) {
         Ok(j) => j
@@ -2985,8 +3235,8 @@ fn handle_outflow_and_comma(
       Some(base_codec::Json::Obj(_)) => match base_codec::json_get(req, "say") { Some(s) => s, None => return PeerSessionRpcOutcome::Err("no such write") }
       _ => return PeerSessionRpcOutcome::Err("no such write")
     }
-    let tid = match jexact_i64(say_obj, "thread") { Some(v) => v, None => 0L }
-    let text = match station_common::json_str_field(say_obj, "text") { Some(s) => s, None => "" }
+    let tid = match station_common::json_strict_int64_field(say_obj, "thread") { Some(v) => v, None => 0L }
+    let text = station_common::json_str_field(say_obj, "text").unwrap_or("")
     if tid <= 0L || text.trim().length() == 0 {
       return PeerSessionRpcOutcome::Err("no such write")
     }
@@ -3002,8 +3252,11 @@ fn handle_outflow_and_comma(
       }
       _ => return PeerSessionRpcOutcome::Err("no such write")
     }
-    let req_key = match station_common::json_str_field(say_obj, "key") { Some(k) => k, None => "" }
-    let requester = match jstr_nonempty(say_obj, "requester") { Some(r) => r, None => "Router" }
+    let req_key = station_common::json_str_field(say_obj, "key").unwrap_or("")
+    let requester = match jstr_nonempty(say_obj, "requester") {
+      Some(r) => r
+      None => "Router"
+    }
     let connect = match jstr_nonempty(say_obj, "connect") { Some(c) => c, None => "comma" }
     let close_card = station_common::json_bool_field(say_obj, "closeCard") == Some(true)
     // Bind idempotency key to `(ws, tid, peer, connect, req_key)` AND check ONLY AFTER workspace/thread verification!
@@ -3065,7 +3318,10 @@ fn handle_outflow_and_comma(
         ) {
           Ok(Some(er)) => {
             let card_raw = ps_row_str(er, "card")
-            match ps_match_close_option(card_raw, trimmed) { Some(lbl) => Some((pn, lbl, ps_row_str(er, "author"), ps_row_str(er, "ts"), ps_row_i64(er, "at"))), None => None }
+            match ps_match_close_option(card_raw, trimmed) {
+              Some(lbl) => Some((pn, lbl, ps_row_str(er, "author"), ps_row_str(er, "ts"), ps_row_i64(er, "at")))
+              None => None
+            }
           }
           _ => None
         }
@@ -3101,7 +3357,10 @@ fn handle_outflow_and_comma(
                   Ok(_) => ()
                   Err(e) => return Err(e)
                 }
-                match t.run("DELETE FROM pending_cards WHERE thread = ?1 AND n = ?2", [sql_db::int64_to_json(tid), sql_db::int64_to_json(pn)]) { Ok(_) => (), Err(e) => return Err(e) }
+                match t.run("DELETE FROM pending_cards WHERE thread = ?1 AND n = ?2", [sql_db::int64_to_json(tid), sql_db::int64_to_json(pn)]) {
+                  Ok(_) => ()
+                  Err(e) => return Err(e)
+                }
                 match t.run(
                   "INSERT OR REPLACE INTO card_choices (thread, n, session, ts, viewer, option, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                   [
@@ -3193,7 +3452,10 @@ fn handle_outflow_and_comma(
     // Canonical connect scope key `<peerStation>/<connectId>` derived strictly from authenticated peer + connect (never trust caller `connectScope`).
     let scope_key = peer + "/" + connect
     match st.tx(fn(t : sql_db::Db) -> Result[Int64, sql_db::SqlError] {
-      let (n, _) = match station_store::insert_message_in_tx(t, msg, active_targets) { Ok(r) => r, Err(e) => return Err(e) }
+      let (n, _) = match station_store::insert_message_in_tx(t, msg, active_targets) {
+        Ok(r) => r
+        Err(e) => return Err(e)
+      }
       if dedupe_key.length() > 0 {
         match t.run(
           "INSERT OR IGNORE INTO comma_router_once (key, thread, n, at, pending) VALUES (?1, ?2, ?3, ?4, 0)",
@@ -3245,7 +3507,7 @@ pub fn handle_whole_peer_sessions_rpc(
   if core.shut_down || !core.ready {
     return PeerSessionRpcOutcome::Err("station is not ready")
   }
-  if !contains_ws(core.config.allowed_workspaces, ws) {
+  if !str_arr_contains(core.config.allowed_workspaces, ws) {
     return PeerSessionRpcOutcome::Err("workspace not authorized: " + ws)
   }
   if method == "session.list" {

@@ -21,6 +21,7 @@ import "readops_local"
 import "readops_views"
 import "sql_db"
 import "station_api"
+import "station_common"
 
 /// The status an armed read answers with after recording its job (never sent to anyone).
 pub let OFFLOADED : Int = 599
@@ -88,11 +89,17 @@ fn ro_read_or_offload(
   run : () -> Result[base_codec::Json, readops_core::ReadError],
 ) -> Result[base_codec::Json, station_api::ApiError] {
   if offload.armed && offload.submit.is_some() {
-    match offload.job { Some(_) => offload.spoiled = true, None => offload.job = Some((name, base_codec::json_stringify(ask))) }
+    match offload.job {
+      Some(_) => offload.spoiled = true
+      None => offload.job = Some((name, base_codec::json_stringify(ask)))
+    }
     return Err(station_api::ApiError::new(OFFLOADED, "answered by a read worker"))
   }
   if name == "timeline" {
-    return match run() { Ok(j) => Ok(j), Err(e) => Err(read_error_to_api(e)) }
+    return match run() {
+      Ok(j) => Ok(j)
+      Err(e) => Err(read_error_to_api(e))
+    }
   }
   ro_run_with_pending(db, budget, run)
 }
@@ -139,7 +146,11 @@ pub fn run_offloaded_read(
     }
   }
   let res = if name == "timeline" { run() } else { db.read_snapshot_err(readops_core::map_sql_err, run) }
-  match res { Ok(j) => "o" + base_codec::json_stringify(j), Err(readops_core::ReadError::Refused(503, msg)) => "p" + msg, Err(e) => offload_error(read_error_to_api(e)) }
+  match res {
+    Ok(j) => "o" + base_codec::json_stringify(j)
+    Err(readops_core::ReadError::Refused(503, msg)) => "p" + msg
+    Err(e) => offload_error(read_error_to_api(e))
+  }
 }
 
 fn offload_error(e : station_api::ApiError) -> String {
@@ -148,7 +159,10 @@ fn offload_error(e : station_api::ApiError) -> String {
     ("message", base_codec::json_str(e.message)),
     ("noCache", base_codec::json_bool(e.no_cache)),
   ]
-  match e.raw_body { Some(b) => fields.push(("raw", b)), None => () }
+  match e.raw_body {
+    Some(b) => fields.push(("raw", b))
+    None => ()
+  }
   "e" + base_codec::json_stringify(base_codec::json_obj(fields))
 }
 
@@ -156,8 +170,8 @@ fn offload_decode_error(text : String) -> station_api::ApiError {
   match base_codec::json_parse(text) {
     base_codec::JsonParseResult::Ok(v) => {
       let status = jint_or(v, "status", 500)
-      let message = jstr_or(v, "message", "read failed")
-      let no_cache = jbool_or(v, "noCache", false)
+      let message = station_common::json_str_field(v, "message").unwrap_or("read failed")
+      let no_cache = station_common::json_bool_field(v, "noCache").unwrap_or(false)
       match base_codec::json_get(v, "raw") {
         Some(raw) => station_api::ApiError::json(status, raw, no_cache=no_cache)
         None => station_api::ApiError::{ status: status, message: message, no_cache: no_cache, raw_body: None }
@@ -180,14 +194,20 @@ pub fn offload_read_later(
   if !offload.waiting {
     return None
   }
-  let submit = match offload.submit { Some(f) => f, None => return None }
+  let submit = match offload.submit {
+    Some(f) => f
+    None => return None
+  }
   offload.arm()
   let res = read_op(op, req, args)
   offload.disarm()
   let job = offload.job
   offload.job = None
   let now = fn() -> station_api::RouteResult {
-    match read_op(op, req, args) { Ok(v) => station_api::RouteResult::ok(v), Err(e) => station_api::RouteResult::err(e) }
+    match read_op(op, req, args) {
+      Ok(v) => station_api::RouteResult::ok(v)
+      Err(e) => station_api::RouteResult::err(e)
+    }
   }
   match (job, res) {
     (Some((name, ask_text)), Err(e)) => {
@@ -228,7 +248,10 @@ fn offload_start(
       if !wanted() {
         return
       }
-      let st = match whole_store.require_open() { Ok(s) => s, Err(e) => return done(station_api::RouteResult::err(api_unavail(e))) }
+      let st = match whole_store.require_open() {
+        Ok(s) => s
+        Err(e) => return done(station_api::RouteResult::err(api_unavail(e)))
+      }
       if attempt >= OFFLOAD_ATTEMPTS {
         return done(station_api::RouteResult::err(api_unavail("readops index preparation did not converge")))
       }
@@ -275,9 +298,15 @@ pub fn ReadWorker::new(db_path : String, data_dir : String, sep : String) -> Rea
 
 fn ReadWorker::reset_for_gen(self : ReadWorker, opened : Int) -> Unit {
   if self.gen != opened {
-    match self.db { Some(old) => old.close(), None => () }
+    match self.db {
+      Some(old) => old.close()
+      None => ()
+    }
     self.db = None
-    match self.ckpt_db { Some(old) => old.close(), None => () }
+    match self.ckpt_db {
+      Some(old) => old.close()
+      None => ()
+    }
     self.ckpt_db = None
     self.gen = opened
     // A store opened anew may be another database: what the readers cached of the old one goes.
@@ -291,7 +320,10 @@ fn ReadWorker::connection(self : ReadWorker, opened : Int) -> Result[sql_db::Db,
   }
   self.reset_for_gen(opened)
   if self.db.is_none() {
-    let db = match sql_db::Db::attach(self.db_path, wait_ms=5000) { Ok(d) => d, Err(e) => return Err("a read worker could not open the store: " + e.message) }
+    let db = match sql_db::Db::attach(self.db_path, wait_ms=5000) {
+      Ok(d) => d
+      Err(e) => return Err("a read worker could not open the store: " + e.message)
+    }
     match db.exec("PRAGMA query_only = ON") {
       Ok(_) => ()
       Err(e) => {
@@ -301,7 +333,10 @@ fn ReadWorker::connection(self : ReadWorker, opened : Int) -> Result[sql_db::Db,
     }
     self.db = Some(db)
   }
-  match self.db { Some(d) => Ok(d), None => Err("the station's store is not open yet") }
+  match self.db {
+    Some(d) => Ok(d)
+    None => Err("the station's store is not open yet")
+  }
 }
 
 fn ReadWorker::checkpoint_connection(self : ReadWorker, opened : Int) -> Result[sql_db::Db, String] {
@@ -310,7 +345,10 @@ fn ReadWorker::checkpoint_connection(self : ReadWorker, opened : Int) -> Result[
   }
   self.reset_for_gen(opened)
   if self.ckpt_db.is_none() {
-    match sql_db::Db::attach(self.db_path, wait_ms=0) { Ok(d) => self.ckpt_db = Some(d), Err(e) => return Err("a read worker could not open the store for checkpoint: " + e.message) }
+    match sql_db::Db::attach(self.db_path, wait_ms=0) {
+      Ok(d) => self.ckpt_db = Some(d)
+      Err(e) => return Err("a read worker could not open the store for checkpoint: " + e.message)
+    }
   }
   match self.ckpt_db { Some(d) => Ok(d), None => Err("the station's store is not open yet") }
 }
@@ -322,7 +360,10 @@ pub fn ReadWorker::run(self : ReadWorker, opened : Int, name : String, ask_text 
   if name == "wal_checkpoint" {
     return match self.checkpoint_connection(opened) {
       Ok(db) => {
-        match db.exec("PRAGMA busy_timeout = 1000") { Ok(_) => (), Err(e) => return offload_error(api_internal("wal_checkpoint busy_timeout failed: " + e.message)) }
+        match db.exec("PRAGMA busy_timeout = 1000") {
+          Ok(_) => ()
+          Err(e) => return offload_error(api_internal("wal_checkpoint busy_timeout failed: " + e.message))
+        }
         let ckpt_res = db.all_ordered("PRAGMA wal_checkpoint(TRUNCATE)", [])
         match db.exec("PRAGMA busy_timeout = 0") {
           Ok(_) => ()
@@ -343,14 +384,23 @@ pub fn ReadWorker::run(self : ReadWorker, opened : Int, name : String, ask_text 
       Err(msg) => offload_error(api_unavail(msg))
     }
   }
-  match self.connection(opened) { Ok(db) => run_offloaded_read(db, self.state, self.data_dir, self.sep, name, ask_text), Err(msg) => offload_error(api_unavail(msg)) }
+  match self.connection(opened) {
+    Ok(db) => run_offloaded_read(db, self.state, self.data_dir, self.sep, name, ask_text)
+    Err(msg) => offload_error(api_unavail(msg))
+  }
 }
 
 /// Closes the worker's connections (its thread is ending).
 pub fn ReadWorker::close(self : ReadWorker) -> Unit {
-  match self.db { Some(d) => d.close(), None => () }
+  match self.db {
+    Some(d) => d.close()
+    None => ()
+  }
   self.db = None
-  match self.ckpt_db { Some(d) => d.close(), None => () }
+  match self.ckpt_db {
+    Some(d) => d.close()
+    None => ()
+  }
   self.ckpt_db = None
 }
 

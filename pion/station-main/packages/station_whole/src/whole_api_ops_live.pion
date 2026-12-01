@@ -126,10 +126,22 @@ pub fn live_validate_vertex_key(raw_key : String) -> Bool {
   }
   match base_codec::json_parse(trimmed) {
     base_codec::JsonParseResult::Ok(j) => {
-      let typ = match station_common::json_str_field(j, "type") { Some(s) => s.trim(), None => "" }
-      let proj = match station_common::json_str_field(j, "project_id") { Some(s) => s.trim(), None => "" }
-      let email = match station_common::json_str_field(j, "client_email") { Some(s) => s.trim(), None => "" }
-      let pkey = match station_common::json_str_field(j, "private_key") { Some(s) => s.trim(), None => "" }
+      let typ = match station_common::json_str_field(j, "type") {
+        Some(s) => s.trim()
+        None => ""
+      }
+      let proj = match station_common::json_str_field(j, "project_id") {
+        Some(s) => s.trim()
+        None => ""
+      }
+      let email = match station_common::json_str_field(j, "client_email") {
+        Some(s) => s.trim()
+        None => ""
+      }
+      let pkey = match station_common::json_str_field(j, "private_key") {
+        Some(s) => s.trim()
+        None => ""
+      }
       let pem_start = "BE" + "GIN"
       typ == "service_account" && proj.length() > 0 && email.length() > 0 && pkey.contains(pem_start) && pkey.contains("PRIVATE KEY")
     }
@@ -161,7 +173,10 @@ pub fn prepare_s3_test_target(
 ) -> Result[station_replica::NormalizedS3Target, station_api::ApiError] {
   match body { base_codec::Json::Obj(_) => (), _ => return Err(api_bad("invalid JSON")) }
   let saved = station_replica::read_backup_config(raw_cfg).s3
-  let req_id = match station_common::json_str_field(body, "id") { Some(s) if s.length() > 0 => Some(s), _ => None }
+  let req_id = match station_common::json_str_field(body, "id") {
+    Some(s) if s.length() > 0 => Some(s)
+    _ => None
+  }
   let mut prev_opt : Option[station_replica::NormalizedS3Target] = None
   match req_id {
     Some(rid) => {
@@ -207,10 +222,16 @@ pub fn prepare_s3_test_target(
   }
   let dummy_key = "0000000000000000000000000000000000000000000000000000000000000000"
   let pick_str = fn(k : String, fallback : String) -> String {
-    match station_common::json_str_field(body, k) { Some(s) if s.trim().length() > 0 => s.trim(), _ => fallback }
+    match station_common::json_str_field(body, k) {
+      Some(s) if s.trim().length() > 0 => s.trim()
+      _ => fallback
+    }
   }
   let pick_exact = fn(k : String, fallback : String) -> String {
-    match station_common::json_str_field(body, k) { Some(s) if s.length() > 0 => s, _ => fallback }
+    match station_common::json_str_field(body, k) {
+      Some(s) if s.length() > 0 => s
+      _ => fallback
+    }
   }
   let fallback_ak = if reuse_saved_creds { match prev_opt { Some(p) => p.access_key_id, None => "" } } else { "" }
   let fallback_sk = if reuse_saved_creds { match prev_opt { Some(p) => p.secret_access_key, None => "" } } else { "" }
@@ -224,23 +245,20 @@ pub fn prepare_s3_test_target(
     ("prefix", base_codec::json_str(pick_str("prefix", match prev_opt { Some(p) => p.prefix, None => "" }))),
     (
       "forcePathStyle",
-      base_codec::json_bool(match station_common::json_bool_field(body, "forcePathStyle") {
-        Some(b) => b
-        None => match prev_opt { Some(p) => p.force_path_style, None => true }
-      }),
+      base_codec::json_bool(station_common::json_bool_field(body, "forcePathStyle").unwrap_or(match prev_opt { Some(p) => p.force_path_style, None => true })),
     ),
     ("accessKeyId", base_codec::json_str(pick_str("accessKeyId", fallback_ak))),
     ("secretAccessKey", base_codec::json_str(pick_exact("secretAccessKey", fallback_sk))),
     ("encryptionKey", base_codec::json_str(pick_exact("encryptionKey", fallback_ek))),
     (
       "includeTranscripts",
-      base_codec::json_bool(match station_common::json_bool_field(body, "includeTranscripts") {
-        Some(b) => b
-        None => match prev_opt { Some(p) => p.include_transcripts, None => false }
-      }),
+      base_codec::json_bool(station_common::json_bool_field(body, "includeTranscripts").unwrap_or(match prev_opt { Some(p) => p.include_transcripts, None => false })),
     ),
   ]
-  match station_replica::normalize_s3_target(base_codec::json_obj(merged_fs), 0) { Ok(t) => Ok(t), Err(msg) => Err(api_bad(msg)) }
+  match station_replica::normalize_s3_target(base_codec::json_obj(merged_fs), 0) {
+    Ok(t) => Ok(t)
+    Err(msg) => Err(api_bad(msg))
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -380,11 +398,14 @@ pub fn updates_view_json(
 ) -> base_codec::Json {
   let channel = match resolved_channel {
     Some(ch) if ch == "stable" || ch == "beta" => ch
-    _ => match station_common::json_str_field(raw_cfg, "updateChannel") { Some(ch) if ch == "stable" || ch == "beta" => ch, _ => "stable" }
+    _ => match station_common::json_str_field(raw_cfg, "updateChannel") {
+      Some(ch) if ch == "stable" || ch == "beta" => ch
+      _ => "stable"
+    }
   }
   // 1:1 with `station/src/updates/updates.ts:448` & `station_cli/src/update.pion:1020`:
   // default `autoUpdate` when omitted is `false` (never silently force `true`).
-  let auto_on = jbool_or(raw_cfg, "autoUpdate", false)
+  let auto_on = station_common::json_bool_field(raw_cfg, "autoUpdate").unwrap_or(false)
   let auto_when_strs : Array[String] = []
   let mut has_auto_when = false
   match base_codec::json_get(raw_cfg, "autoUpdateWhen") {
@@ -410,7 +431,10 @@ pub fn updates_view_json(
   let st = updates.station
   // Scope cached check results strictly to `st.checked_channel` (`station/src/updates/updates.ts:614-620`):
   // never present a cached beta `latest`/`newer`/`failed` result under `"channel": "stable"` (or vice versa).
-  let ch_matches = match st.checked_channel { Some(cc) => cc == channel, None => true }
+  let ch_matches = match st.checked_channel {
+    Some(cc) => cc == channel
+    None => true
+  }
   let eff_updatable = if ch_matches { st.updatable } else { false }
   let eff_latest = if ch_matches { st.latest } else { None }
   let eff_failed_key = if ch_matches { st.failed_key } else { None }
@@ -428,14 +452,23 @@ pub fn updates_view_json(
     ("uninstallable", base_codec::json_bool(false)),
     ("state", base_codec::json_str(st_state)),
   ]
-  match st.version { Some(v) => st_fields.push(("version", base_codec::json_str(v))), None => () }
-  match eff_latest { Some(l) => st_fields.push(("latest", base_codec::json_str(l))), None => () }
+  match st.version {
+    Some(v) => st_fields.push(("version", base_codec::json_str(v)))
+    None => ()
+  }
+  match eff_latest {
+    Some(l) => st_fields.push(("latest", base_codec::json_str(l)))
+    None => ()
+  }
   if auto_when_strs.length() > 0 {
     st_fields.push(("autoWhen", jstr_arr(auto_when_strs)))
   } else if has_auto_when {
     st_fields.push(("autoHeld", base_codec::json_bool(true)))
   }
-  match eff_failed_text { Some(m) => st_fields.push(("message", base_codec::json_str(m))), None => () }
+  match eff_failed_text {
+    Some(m) => st_fields.push(("message", base_codec::json_str(m)))
+    None => ()
+  }
   let items : Array[base_codec::Json] = [base_codec::json_obj(st_fields)]
   for i in 0..<updates.runtimes.length() {
     let rt = updates.runtimes[i]
@@ -450,10 +483,22 @@ pub fn updates_view_json(
       ("uninstallable", base_codec::json_bool(rt.is_uninstallable())),
       ("state", base_codec::json_str(rt_state)),
     ]
-    match rt.version { Some(v) => rfs.push(("version", base_codec::json_str(v))), None => () }
-    match rt.latest { Some(l) => rfs.push(("latest", base_codec::json_str(l))), None => () }
-    match rt.at { Some(p) => rfs.push(("at", base_codec::json_str(p))), None => () }
-    match rt.failed_text { Some(m) => rfs.push(("message", base_codec::json_str(m))), None => () }
+    match rt.version {
+      Some(v) => rfs.push(("version", base_codec::json_str(v)))
+      None => ()
+    }
+    match rt.latest {
+      Some(l) => rfs.push(("latest", base_codec::json_str(l)))
+      None => ()
+    }
+    match rt.at {
+      Some(p) => rfs.push(("at", base_codec::json_str(p)))
+      None => ()
+    }
+    match rt.failed_text {
+      Some(m) => rfs.push(("message", base_codec::json_str(m)))
+      None => ()
+    }
     items.push(base_codec::json_obj(rfs))
   }
   base_codec::json_arr(items)
@@ -480,7 +525,10 @@ pub fn dispatch_live_updates_op(
   if hooks.read_only_handover_cell[0] {
     return Some(Err(api_forbid("station is in read-only handover mode")))
   }
-  let resolved_ch : Option[String] = match hooks.resolved_update_channel { Some(f) => Some(f()), None => None }
+  let resolved_ch : Option[String] = match hooks.resolved_update_channel {
+    Some(f) => Some(f())
+    None => None
+  }
 
   if op == "updates.wait" {
     let wait_opt = base_codec::json_get(body, "wait")
@@ -501,7 +549,10 @@ pub fn dispatch_live_updates_op(
         }) {
           Ok(written) => {
             hooks_notify_overview(hooks, "updates")
-            match hooks.on_updates_wait_changed { Some(f) => f(restored_auto), None => () }
+            match hooks.on_updates_wait_changed {
+              Some(f) => f(restored_auto)
+              None => ()
+            }
             return Some(Ok(updates_view_json(updates, written, resolved_channel=resolved_ch)))
           }
           Err(e) => return Some(Err(e))
@@ -511,7 +562,10 @@ pub fn dispatch_live_updates_op(
         let parsed : Array[base_codec::Json] = []
         for i in 0..<xs.length() {
           match xs[i] {
-            base_codec::Json::Str(spec) => match live_parse_wait_spec(spec) { Ok(cond) => parsed.push(cond), Err(msg) => return Some(Err(api_bad(msg))) }
+            base_codec::Json::Str(spec) => match live_parse_wait_spec(spec) {
+              Ok(cond) => parsed.push(cond)
+              Err(msg) => return Some(Err(api_bad(msg)))
+            }
             _ => return Some(Err(api_bad("wait: string[] or null")))
           }
         }
@@ -519,7 +573,7 @@ pub fn dispatch_live_updates_op(
           // 1:1 with `station_cli::set_wait_config` & `updates.ts:906`: default `autoUpdate` is `false` when unset!
           let restore_auto = match base_codec::json_get(raw, "autoUpdateWhen") {
             Some(existing) => station_common::json_bool_field(existing, "restoreAuto") == Some(true)
-            None => match station_common::json_bool_field(raw, "autoUpdate") { Some(b) => b, None => false }
+            None => station_common::json_bool_field(raw, "autoUpdate").unwrap_or(false)
           }
           let when_fs : Array[(String, base_codec::Json)] = [
             ("wait", base_codec::json_arr(parsed)),
@@ -534,7 +588,10 @@ pub fn dispatch_live_updates_op(
         }) {
           Ok(written) => {
             hooks_notify_overview(hooks, "updates")
-            match hooks.on_updates_wait_changed { Some(f) => f(true), None => () }
+            match hooks.on_updates_wait_changed {
+              Some(f) => f(true)
+              None => ()
+            }
             return Some(Ok(updates_view_json(updates, written, resolved_channel=resolved_ch)))
           }
           Err(e) => return Some(Err(e))
@@ -661,7 +718,10 @@ fn live_login_needs_deferred_protocol(kind : String, rt : String, prov : String)
 
 fn live_overview_payload(hooks : WholeApiRuntimeHooks, viewer : station_api::Viewer, lang : station_api::Lang) -> base_codec::Json {
   match hooks.overview_for {
-    Some(f) => match f(viewer, lang) { Ok(v) => v, Err(_) => base_codec::json_obj([]) }
+    Some(f) => match f(viewer, lang) {
+      Ok(v) => v
+      Err(_) => base_codec::json_obj([])
+    }
     None => base_codec::json_obj([])
   }
 }
@@ -698,7 +758,10 @@ pub fn dispatch_live_accounts_op(
       return Some(Err(api_bad(station_ops::tr(ops_lang, "station.profile.subscriptionBySignIn"))))
     }
     let trim_opt = fn(k : String) -> Option[String] {
-      match station_common::json_str_field(acc, k) { Some(s) if s.trim().length() > 0 => Some(s.trim()), _ => None }
+      match station_common::json_str_field(acc, k) {
+        Some(s) if s.trim().length() > 0 => Some(s.trim())
+        _ => None
+      }
     }
     let given_provider = trim_opt("provider")
     let given_endpoint = trim_opt("endpoint")
@@ -708,7 +771,10 @@ pub fn dispatch_live_accounts_op(
     let mut final_proto : Option[String] = None
     if kind == "api-provider" {
       let src = match given_provider {
-        Some(pid) => match station_drivers::find_source(pid) { Some(s) => s, None => return Some(Err(api_bad(station_ops::tr(ops_lang, "station.profile.unknownProvider")))) }
+        Some(pid) => match station_drivers::find_source(pid) {
+          Some(s) => s
+          None => return Some(Err(api_bad(station_ops::tr(ops_lang, "station.profile.unknownProvider"))))
+        }
         None => return Some(Err(api_bad(station_ops::tr(ops_lang, "station.profile.unknownProvider"))))
       }
       let chosen_proto = if src.endpoint_required {
@@ -737,12 +803,18 @@ pub fn dispatch_live_accounts_op(
       }
       source_opt = Some(src)
     }
-    let key = match station_common::json_str_field(acc, "key") { Some(s) => s.trim(), None => "" }
+    let key = match station_common::json_str_field(acc, "key") {
+      Some(s) => s.trim()
+      None => ""
+    }
     let is_vertex = match source_opt { Some(src) => src.id == "google-vertex", None => false }
     let key_required = if kind == "env" || kind == "openai-api" {
       false
     } else {
-      match source_opt { Some(src) => !src.key_optional, None => true }
+      match source_opt {
+        Some(src) => !src.key_optional
+        None => true
+      }
     }
     if key_required && key.length() == 0 {
       return Some(Err(api_bad(station_ops::tr(ops_lang, "station.profile.keyRequired"))))
@@ -768,7 +840,10 @@ pub fn dispatch_live_accounts_op(
     // and optional-key profiles when key is omitted.
     if !is_vertex && key.length() > 0 && kind != "env" {
       match hooks.on_profile_live_op {
-        Some(f) => match f("accounts.profiles.createKeyed.check", [], body, req.viewer, req.lang) { Ok(_) => (), Err(e) => return Some(Err(e)) }
+        Some(f) => match f("accounts.profiles.createKeyed.check", [], body, req.viewer, req.lang) {
+          Ok(_) => ()
+          Err(e) => return Some(Err(e))
+        }
         None => return Some(Err(err_not_implemented(op)))
       }
     }
@@ -810,9 +885,18 @@ pub fn dispatch_live_accounts_op(
       if key.length() > 0 {
         acc_fs.push(("key", base_codec::json_str(key)))
       }
-      match source_opt { Some(src) => acc_fs.push(("provider", base_codec::json_str(src.id))), None => () }
-      match clean_ep { Some(ep) => acc_fs.push(("endpoint", base_codec::json_str(ep))), None => () }
-      match final_proto { Some(pr) => acc_fs.push(("protocol", base_codec::json_str(pr))), None => () }
+      match source_opt {
+        Some(src) => acc_fs.push(("provider", base_codec::json_str(src.id)))
+        None => ()
+      }
+      match clean_ep {
+        Some(ep) => acc_fs.push(("endpoint", base_codec::json_str(ep)))
+        None => ()
+      }
+      match final_proto {
+        Some(pr) => acc_fs.push(("protocol", base_codec::json_str(pr)))
+        None => ()
+      }
       let made_fs : Array[(String, base_codec::Json)] = [
         ("id", base_codec::json_str(id)),
         ("name", base_codec::json_str(label)),
@@ -820,7 +904,10 @@ pub fn dispatch_live_accounts_op(
         ("home", base_codec::json_str("homes/" + id)),
         ("env", base_codec::json_obj([])),
       ]
-      match env_runtime { Some(rt) => made_fs.push(("runtime", base_codec::json_str(rt))), None => () }
+      match env_runtime {
+        Some(rt) => made_fs.push(("runtime", base_codec::json_str(rt)))
+        None => ()
+      }
       let made = base_codec::json_obj(made_fs)
       let next : Array[base_codec::Json] = []
       for i in 0..<cur.length() {
@@ -847,7 +934,7 @@ pub fn dispatch_live_accounts_op(
     if !req.viewer.manages_station() {
       return Some(Err(api_forbid("only workspace owners and admins can manage profiles")))
     }
-    let rt_raw = match station_common::json_str_field(body, "runtime") { Some(s) => s, None => "" }
+    let rt_raw = station_common::json_str_field(body, "runtime").unwrap_or("")
     let rt_str = match station_drivers::runtime_kind_from_str(rt_raw) {
       Some(rk) => station_drivers::runtime_kind_to_str(rk)
       None => return Some(Err(api_bad("unknown runtime " + rt_raw)))
@@ -870,7 +957,10 @@ pub fn dispatch_live_accounts_op(
     let default_name = if rt_str == "claude" { "Claude Code" } else { "Codex" }
     let label = match station_common::json_str_field(probe_res, "email") {
       Some(em) if em.trim().length() > 0 => live_trim_max(em, 120)
-      _ => match station_common::json_str_field(probe_res, "name") { Some(n) if n.trim().length() > 0 => live_trim_max(n, 120), _ => default_name }
+      _ => match station_common::json_str_field(probe_res, "name") {
+        Some(n) if n.trim().length() > 0 => live_trim_max(n, 120)
+        _ => default_name
+      }
     }
     let home_dir = nodepath::join(agents.jobs.fs.sep, [agents.config.data_dir, "homes", id])
     if !(agents.jobs.fs.mkdir_p)(home_dir) {
@@ -900,7 +990,10 @@ pub fn dispatch_live_accounts_op(
       Ok(_) => {
         hooks_notify_overview(hooks, "profiles")
         // 1:1 with Node `station/src/api/routes/accounts.ts:79`: `{ id, overview }`.
-        return Some(Ok(base_codec::json_obj([("id", base_codec::json_str(id)), ("overview", live_overview_payload(hooks, req.viewer, req.lang))])))
+        return Some(Ok(base_codec::json_obj([
+          ("id", base_codec::json_str(id)),
+          ("overview", live_overview_payload(hooks, req.viewer, req.lang)),
+        ])))
       }
       Err(e) => return Some(Err(e))
     }
@@ -913,7 +1006,10 @@ pub fn dispatch_live_accounts_op(
     let home_opt = live_viewer_home_ws(req.viewer)
     for i in 0..<raw_profiles.length() {
       if live_profile_allowed_in_ws(raw_profiles[i], req.viewer.workspace, home_opt) {
-        match station_common::json_str_field(raw_profiles[i], "id") { Some(pid) if pid.length() > 0 => visible.push(pid), _ => () }
+        match station_common::json_str_field(raw_profiles[i], "id") {
+          Some(pid) if pid.length() > 0 => visible.push(pid)
+          _ => ()
+        }
       }
     }
     return Some(compute_pace_response(
@@ -945,13 +1041,16 @@ pub fn dispatch_live_accounts_op(
     let id = params[0]
     let entry = match find_visible_profile(id) { Ok(e) => e, Err(e) => return Some(Err(e)) }
     if station_common::json_bool_field(entry, "enabled") == Some(false) {
-      let cached = match (accounts_store.load_quota)(id) { Some(q) => q, None => base_codec::json_null() }
+      let cached = match (accounts_store.load_quota)(id) {
+        Some(q) => q
+        None => base_codec::json_null()
+      }
       return Some(Ok(cached))
     }
     let kind = live_profile_access_kind(entry)
-    let rt = match station_common::json_str_field(entry, "runtime") { Some(s) => s, None => "" }
+    let rt = station_common::json_str_field(entry, "runtime").unwrap_or("")
     let prov = match base_codec::json_get(entry, "access") {
-      Some(acc) => match station_common::json_str_field(acc, "provider") { Some(s) => s, None => "" }
+      Some(acc) => station_common::json_str_field(acc, "provider").unwrap_or("")
       None => ""
     }
     let is_plan_provider = kind == "api-provider" && (prov == "kimi-code" || prov == "minimax-cn" || prov == "zai-coding-cn")
@@ -990,7 +1089,10 @@ pub fn dispatch_live_accounts_op(
       hooks_notify_overview(hooks, "profiles")
       return Some(Ok(q))
     }
-    match hooks.on_profile_live_op { Some(f) => return Some(f(op, [id], body, req.viewer, req.lang)), None => return Some(Err(err_not_implemented(op))) }
+    match hooks.on_profile_live_op {
+      Some(f) => return Some(f(op, [id], body, req.viewer, req.lang))
+      None => return Some(Err(err_not_implemented(op)))
+    }
   }
 
   // 5. `accounts.profiles.resetQuota` (`POST /profiles/:id/reset-quota`)
@@ -998,24 +1100,33 @@ pub fn dispatch_live_accounts_op(
     if !req.viewer.manages_station() {
       return Some(Err(api_forbid("only workspace owners and admins can reset profile quota")))
     }
-    let idem_ok = match req.header("idempotency-key") { Some(k) => k.length() > 0 && k.length() <= 200, None => false }
+    let idem_ok = match req.header("idempotency-key") {
+      Some(k) => k.length() > 0 && k.length() <= 200
+      None => false
+    }
     if !idem_ok {
       return Some(Err(api_bad("reset requires an idempotency key")))
     }
     let id = params[0]
-    let entry = match find_visible_profile(id) { Ok(e) => e, Err(e) => return Some(Err(e)) }
+    let entry = match find_visible_profile(id) {
+      Ok(e) => e
+      Err(e) => return Some(Err(e))
+    }
     if is_profile_borrowed(entry) {
       return Some(Err(station_api::ApiError::new(409, station_ops::tr(ops_lang, "station.share.borrowedEdit"))))
     }
     let kind = live_profile_access_kind(entry)
-    let rt = match station_common::json_str_field(entry, "runtime") { Some(s) => s, None => "" }
+    let rt = station_common::json_str_field(entry, "runtime").unwrap_or("")
     if kind != "subscription" || (rt != "claude" && rt != "codex") {
       return Some(Err(api_bad(station_ops::tr(ops_lang, "station.quota.resetSubscriptionOnly"))))
     }
     if rt == "codex" {
       return Some(Err(station_api::ApiError::new(501, "Codex resetQuota via app-server is not yet implemented on Pion station")))
     }
-    match hooks.on_profile_live_op { Some(f) => return Some(f(op, [id], body, req.viewer, req.lang)), None => return Some(Err(err_not_implemented(op))) }
+    match hooks.on_profile_live_op {
+      Some(f) => return Some(f(op, [id], body, req.viewer, req.lang))
+      None => return Some(Err(err_not_implemented(op)))
+    }
   }
 
   // 6. `accounts.profiles.login` (`POST /profiles/:id/login`)
@@ -1024,7 +1135,10 @@ pub fn dispatch_live_accounts_op(
       return Some(Err(api_forbid("only workspace owners and admins can start profile login")))
     }
     let id = params[0]
-    let entry = match find_visible_profile(id) { Ok(e) => e, Err(e) => return Some(Err(e)) }
+    let entry = match find_visible_profile(id) {
+      Ok(e) => e
+      Err(e) => return Some(Err(e))
+    }
     if is_profile_borrowed(entry) {
       return Some(Err(station_api::ApiError::new(409, station_ops::tr(ops_lang, "station.share.borrowedEdit"))))
     }
@@ -1032,9 +1146,9 @@ pub fn dispatch_live_accounts_op(
       return Some(Err(api_bad(station_ops::tr(ops_lang, "station.admin.loginOnMachine"))))
     }
     let kind = live_profile_access_kind(entry)
-    let rt = match station_common::json_str_field(entry, "runtime") { Some(s) => s, None => "" }
+    let rt = station_common::json_str_field(entry, "runtime").unwrap_or("")
     let prov = match base_codec::json_get(entry, "access") {
-      Some(acc) => match station_common::json_str_field(acc, "provider") { Some(s) => s, None => "" }
+      Some(acc) => station_common::json_str_field(acc, "provider").unwrap_or("")
       None => ""
     }
     if live_login_needs_deferred_protocol(kind, rt, prov) {
@@ -1043,13 +1157,19 @@ pub fn dispatch_live_accounts_op(
     if kind != "subscription" || !live_supports_cli_login(rt) {
       return Some(Err(api_bad(station_ops::tr(ops_lang, "station.admin.loginSubscriptionOnly"))))
     }
-    match hooks.on_profile_live_op { Some(f) => return Some(f(op, [id], entry, req.viewer, req.lang)), None => return Some(Err(err_not_implemented(op))) }
+    match hooks.on_profile_live_op {
+      Some(f) => return Some(f(op, [id], entry, req.viewer, req.lang))
+      None => return Some(Err(err_not_implemented(op)))
+    }
   }
 
   // 7. `accounts.profiles.login.get` (`GET /profiles/:id/login`) — role-safe redaction enforced!
   if op == "accounts.profiles.login.get" && params.length() >= 1 {
     let id = params[0]
-    let _ = match find_visible_profile(id) { Ok(e) => e, Err(e) => return Some(Err(e)) }
+    let _ = match find_visible_profile(id) {
+      Ok(e) => e
+      Err(e) => return Some(Err(e))
+    }
     match hooks.on_profile_live_op {
       Some(f) => match f(op, [id], body, req.viewer, req.lang) {
         Ok(res) => {
@@ -1071,11 +1191,17 @@ pub fn dispatch_live_accounts_op(
       return Some(Err(api_forbid("only workspace owners and admins can cancel profile login")))
     }
     let id = params[0]
-    let entry = match find_visible_profile(id) { Ok(e) => e, Err(e) => return Some(Err(e)) }
+    let entry = match find_visible_profile(id) {
+      Ok(e) => e
+      Err(e) => return Some(Err(e))
+    }
     if is_profile_borrowed(entry) {
       return Some(Err(station_api::ApiError::new(409, station_ops::tr(ops_lang, "station.share.borrowedEdit"))))
     }
-    match hooks.on_profile_live_op { Some(f) => return Some(f(op, [id], body, req.viewer, req.lang)), None => return Some(Err(err_not_implemented(op))) }
+    match hooks.on_profile_live_op {
+      Some(f) => return Some(f(op, [id], body, req.viewer, req.lang))
+      None => return Some(Err(err_not_implemented(op)))
+    }
   }
 
   // 9. `accounts.profiles.login-code` (`POST /profiles/:id/login-code`)
@@ -1084,11 +1210,17 @@ pub fn dispatch_live_accounts_op(
       return Some(Err(api_forbid("only workspace owners and admins can submit login code")))
     }
     let id = params[0]
-    let entry = match find_visible_profile(id) { Ok(e) => e, Err(e) => return Some(Err(e)) }
+    let entry = match find_visible_profile(id) {
+      Ok(e) => e
+      Err(e) => return Some(Err(e))
+    }
     if is_profile_borrowed(entry) {
       return Some(Err(station_api::ApiError::new(409, station_ops::tr(ops_lang, "station.share.borrowedEdit"))))
     }
-    match hooks.on_profile_live_op { Some(f) => return Some(f(op, [id], body, req.viewer, req.lang)), None => return Some(Err(err_not_implemented(op))) }
+    match hooks.on_profile_live_op {
+      Some(f) => return Some(f(op, [id], body, req.viewer, req.lang))
+      None => return Some(Err(err_not_implemented(op)))
+    }
   }
 
   // 10. `accounts.profiles.claudeToken` (`POST /profiles/claude-token`) and `accounts.profiles.login-token`
@@ -1096,7 +1228,10 @@ pub fn dispatch_live_accounts_op(
   // in the daemon's non-blocking interceptor (`try_intercept_async_admin_op`); here only what needs no network is
   // answered, and an unhooked fixture gets the honest 501 as `createKeyed` does.
   if op == "accounts.profiles.claudeToken" {
-    match claude_token_precheck_new(req.viewer, body, ops_lang) { Ok(_) => return Some(Err(err_not_implemented(op))), Err(e) => return Some(Err(e)) }
+    match claude_token_precheck_new(req.viewer, body, ops_lang) {
+      Ok(_) => return Some(Err(err_not_implemented(op)))
+      Err(e) => return Some(Err(e))
+    }
   }
   if op == "accounts.profiles.login-token" && params.length() >= 1 {
     let id = params[0]
@@ -1107,7 +1242,10 @@ pub fn dispatch_live_accounts_op(
     } else {
       None
     }
-    match claude_token_precheck_give(req.viewer, entry, id, body, ops_lang) { Ok(_) => return Some(Err(err_not_implemented(op))), Err(e) => return Some(Err(e)) }
+    match claude_token_precheck_give(req.viewer, entry, id, body, ops_lang) {
+      Ok(_) => return Some(Err(err_not_implemented(op)))
+      Err(e) => return Some(Err(e))
+    }
   }
 
   // `accounts.profiles.login-browser` remains honest 501.
@@ -1131,7 +1269,10 @@ pub fn dispatch_live_copies_s3_test_op(
   if !req.viewer.manages_station() {
     return Some(Err(api_forbid("only the workspace's owners and admins test backup targets")))
   }
-  let target = match prepare_s3_test_target(body, read_config_raw(cfg_opt)) { Ok(t) => t, Err(e) => return Some(Err(e)) }
+  let target = match prepare_s3_test_target(body, read_config_raw(cfg_opt)) {
+    Ok(t) => t
+    Err(e) => return Some(Err(e))
+  }
   match hooks.on_s3_test {
     Some(f) => match f(target) {
       Ok(_) => Some(Ok(jok_json()))
@@ -1177,11 +1318,11 @@ pub fn parse_copies_restore_request(
     _ => return Err(api_bad("station, gen and from: {station} or {s3} are needed"))
   }
   let origin = match station_common::json_str_field(body, "station") {
-    Some(s) => s
+    Some(v) => v
     None => return Err(api_bad("station, gen and from: {station} or {s3} are needed"))
   }
   let gen = match station_common::json_str_field(body, "gen") {
-    Some(s) => s
+    Some(v) => v
     None => return Err(api_bad("station, gen and from: {station} or {s3} are needed"))
   }
   let from_obj = match base_codec::json_get(body, "from") {
@@ -1228,7 +1369,10 @@ pub fn dispatch_live_copies_restore_op(
   if hooks.read_only_handover_cell[0] {
     return Some(Err(api_forbid("station is in read-only handover mode")))
   }
-  let (origin, gen, from_kind, from_id) = match parse_copies_restore_request(body, req.viewer.workspace) { Ok(v) => v, Err(e) => return Some(Err(e)) }
+  let (origin, gen, from_kind, from_id) = match parse_copies_restore_request(body, req.viewer.workspace) {
+    Ok(v) => v
+    Err(e) => return Some(Err(e))
+  }
   // 1:1 with Node `copies.ts:1781`: unconfigured S3 target is accepted (202) and fails asynchronously
   // with `reason: "gone"` in `copies.restoring` + SSE so UI renders the exact restore error state.
   match hooks.on_copies_restore {
@@ -1312,14 +1456,23 @@ pub fn parse_xshare_host_put_entry(
   if !is_valid_xshare_id(ws) || ws == own_ws || !is_valid_xshare_id(st) {
     return Err(api_bad("workspace and station are another workspace's"))
   }
-  let raw_name = match station_common::json_str_field(body, "name") { Some(s) => xshare_trim_max_codepoints(s, 80), None => "" }
+  let raw_name = match station_common::json_str_field(body, "name") {
+    Some(s) => xshare_trim_max_codepoints(s, 80)
+    None => ""
+  }
   let name = if raw_name.length() > 0 { raw_name } else { ws }
-  let st_name = match station_common::json_str_field(body, "stationName") { Some(s) => xshare_trim_max_codepoints(s, 80), None => "" }
+  let st_name = match station_common::json_str_field(body, "stationName") {
+    Some(s) => xshare_trim_max_codepoints(s, 80)
+    None => ""
+  }
   Ok(XshareHostPutEntry::{ workspace: ws, name: name, station: st, station_name: st_name })
 }
 
 fn xshare_ensure_obj_field(raw : base_codec::Json, key : String) -> base_codec::Json {
-  match base_codec::json_get(raw, key) { Some(base_codec::Json::Obj(fs)) => base_codec::Json::Obj(fs), _ => base_codec::json_obj([]) }
+  match base_codec::json_get(raw, key) {
+    Some(base_codec::Json::Obj(fs)) => base_codec::Json::Obj(fs)
+    _ => base_codec::json_obj([])
+  }
 }
 
 /// Atomically merge a trusted host entry into `<data>/xshare/state.json` with `0600` permissions.
@@ -1347,7 +1500,10 @@ pub fn apply_xshare_hosts_put_with_fs(
       }
     }
     Err(station_ops::FsErr::NotFound) => {
-      match (fs.mkdir_p)(xdir) { Ok(_) => (), Err(_) => return Err("failed to create xshare directory") }
+      match (fs.mkdir_p)(xdir) {
+        Ok(_) => ()
+        Err(_) => return Err("failed to create xshare directory")
+      }
     }
     Err(e) => return Err("failed to stat xshare directory: " + station_ops::fs_err_msg(e))
   }
@@ -1367,7 +1523,10 @@ pub fn apply_xshare_hosts_put_with_fs(
     Err(e) => return Err("failed to stat xshare/state.json: " + station_ops::fs_err_msg(e))
   }
   let existing = if state_exists {
-    let raw_txt = match fs.read_text(state_path) { Ok(s) => s, Err(_) => return Err("existing xshare/state.json is unreadable") }
+    let raw_txt = match fs.read_text(state_path) {
+      Ok(s) => s
+      Err(_) => return Err("existing xshare/state.json is unreadable")
+    }
     match base_codec::json_parse(raw_txt) {
       base_codec::JsonParseResult::Ok(base_codec::Json::Obj(fs_list)) => base_codec::Json::Obj(fs_list)
       _ => return Err("existing xshare/state.json is corrupt")
@@ -1379,7 +1538,7 @@ pub fn apply_xshare_hosts_put_with_fs(
   // Remove legacy unprefixed `<station>` entry ONLY when its effective `as` (`h.as ?? home_ws`) equals `own_ws`!
   match base_codec::json_get(hosts_obj, entry.station) {
     Some(old_h) => {
-      let old_as = match station_common::json_str_field(old_h, "as") { Some(a) => a, None => home_ws }
+      let old_as = station_common::json_str_field(old_h, "as").unwrap_or(home_ws)
       if old_as == own_ws {
         hosts_obj = json_obj_set(hosts_obj, entry.station, None)
       }
@@ -1404,7 +1563,10 @@ pub fn apply_xshare_hosts_put_with_fs(
     ("roster", xshare_ensure_obj_field(existing, "roster")),
   ])
   let payload = (base_codec::json_stringify(next_state) + "\n").to_bytes()
-  match (fs.write_bytes)(state_path, payload, 384) { Ok(_) => Ok(()), Err(_) => Err("failed to atomically write xshare/state.json") }
+  match (fs.write_bytes)(state_path, payload, 384) {
+    Ok(_) => Ok(())
+    Err(_) => Err("failed to atomically write xshare/state.json")
+  }
 }
 
 pub fn dispatch_live_xshare_hosts_put_op(
@@ -1428,11 +1590,20 @@ pub fn dispatch_live_xshare_hosts_put_op(
   if own_ws.length() == 0 || !ws_allowed(auth_policy.allowed_workspaces, own_ws) {
     return Some(Err(api_bad("this station is in no workspace")))
   }
-  let entry = match parse_xshare_host_put_entry(body, own_ws) { Ok(e) => e, Err(e) => return Some(Err(e)) }
-  let fs = match cfg_opt { Some(cf) => cf.fs, None => return Some(Err(api_internal("station config fs unavailable"))) }
+  let entry = match parse_xshare_host_put_entry(body, own_ws) {
+    Ok(e) => e
+    Err(e) => return Some(Err(e))
+  }
+  let fs = match cfg_opt {
+    Some(cf) => cf.fs
+    None => return Some(Err(api_internal("station config fs unavailable")))
+  }
   match apply_xshare_hosts_put_with_fs(fs, agents.config.data_dir, agents.jobs.fs.sep, own_ws, auth_policy.home_workspace, entry) {
     Ok(_) => {
-      match hooks.on_xshare_reconcile { Some(f) => f(own_ws, entry.station, entry.workspace), None => () }
+      match hooks.on_xshare_reconcile {
+        Some(f) => f(own_ws, entry.station, entry.workspace)
+        None => ()
+      }
       hooks_notify_overview(hooks, "xshare")
       Some(Ok(jok_json()))
     }

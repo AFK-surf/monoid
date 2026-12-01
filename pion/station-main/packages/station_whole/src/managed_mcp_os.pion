@@ -137,7 +137,10 @@ fn sse_flush_event(self : SseFrameParser) -> Option[(String, String)] {
 
 fn sse_process_line(self : SseFrameParser, line : String, out : Array[(String, String)]) -> Result[Unit, String] {
   if line.length() == 0 {
-    match sse_flush_event(self) { Some(pair) => out.push(pair), None => () }
+    match sse_flush_event(self) {
+      Some(pair) => out.push(pair)
+      None => ()
+    }
     return Ok(())
   }
   if line.starts_with(":") {
@@ -187,7 +190,10 @@ pub fn SseFrameParser::feed(self : SseFrameParser, chunk : Bytes) -> Result[Arra
         line_bytes[k] = combined[start + k]
       }
       start = i + 1
-      match sse_process_line(self, line_bytes.to_string(), out) { Err(e) => return Err(e), Ok(_) => () }
+      match sse_process_line(self, line_bytes.to_string(), out) {
+        Err(e) => return Err(e)
+        Ok(_) => ()
+      }
     }
     i = i + 1
   }
@@ -221,7 +227,10 @@ pub fn SseFrameParser::finish(self : SseFrameParser) -> Array[(String, String)] 
     self.line_buf = Bytes::new(0)
     let _ = sse_process_line(self, line_bytes.to_string(), out)
   }
-  match sse_flush_event(self) { Some(pair) => out.push(pair), None => () }
+  match sse_flush_event(self) {
+    Some(pair) => out.push(pair)
+    None => ()
+  }
   out
 }
 
@@ -307,15 +316,21 @@ pub fn parse_upstream_tools_result(result : base_codec::Json) -> (Array[Upstream
     Some(base_codec::Json::Arr(items)) => {
       for i in 0..<items.length() {
         let item = items[i]
-        let name = match base_codec::json_get(item, "name") { Some(base_codec::Json::Str(s)) if s.trim().length() > 0 => s, _ => continue }
-        let desc = jstr_or(item, "description", "")
+        let name = match base_codec::json_get(item, "name") {
+          Some(base_codec::Json::Str(s)) if s.trim().length() > 0 => s
+          _ => continue
+        }
+        let desc = station_common::json_str_field(item, "description").unwrap_or("")
         let schema = normalize_tool_schema(base_codec::json_get(item, "inputSchema"))
         tools.push(UpstreamTool::{ name: name, description: desc, input_schema: schema })
       }
     }
     _ => ()
   }
-  let next_cursor = match base_codec::json_get(result, "nextCursor") { Some(base_codec::Json::Str(s)) if s.length() > 0 => Some(s), _ => None }
+  let next_cursor = match base_codec::json_get(result, "nextCursor") {
+    Some(base_codec::Json::Str(s)) if s.length() > 0 => Some(s)
+    _ => None
+  }
   (tools, next_cursor)
 }
 
@@ -324,15 +339,21 @@ pub fn parse_upstream_call_result(result : base_codec::Json) -> station_tools::T
   match base_codec::json_get(result, "content") {
     Some(base_codec::Json::Arr(arr)) => {
       for i in 0..<arr.length() {
-        match arr[i] { base_codec::Json::Obj(_) => items.push(station_tools::content_item_from_json(arr[i])), _ => () }
+        match arr[i] {
+          base_codec::Json::Obj(_) => items.push(station_tools::content_item_from_json(arr[i]))
+          _ => ()
+        }
       }
     }
     _ => {
-      let txt = match result { base_codec::Json::Null => "", other => base_codec::json_stringify(other) }
+      let txt = match result {
+        base_codec::Json::Null => ""
+        other => base_codec::json_stringify(other)
+      }
       items.push(station_tools::ContentItem::Text(txt))
     }
   }
-  let is_err = jbool_or(result, "isError", false)
+  let is_err = station_common::json_bool_field(result, "isError").unwrap_or(false)
   let truncated = station_tools::truncate_content(items, station_tools::MAX_RESULT_BYTES)
   station_tools::ToolReply::{ content: truncated, is_error: is_err, ends_turn: false }
 }
@@ -544,7 +565,10 @@ fn host_matches_no_proxy(host : String, port : String, no_proxy_raw : String) ->
         }
       }
     }
-    match entry_port { Some(ep) if ep != port => continue, _ => () }
+    match entry_port {
+      Some(ep) if ep != port => continue
+      _ => ()
+    }
     if entry_host == "*" {
       return true
     }
@@ -571,8 +595,14 @@ pub fn resolve_mcp_proxy(url : String, agent_env : Array[(String, String)]) -> O
   if !station_common::ascii_lower(url.trim()).starts_with("https://") {
     return None
   }
-  let proxy_opt = match env_get_either_case(agent_env, "HTTPS_PROXY") { Some(p) => Some(p), None => env_get_either_case(agent_env, "ALL_PROXY") }
-  let proxy_url = match proxy_opt { Some(p) => p, None => return None }
+  let proxy_opt = match env_get_either_case(agent_env, "HTTPS_PROXY") {
+    Some(p) => Some(p)
+    None => env_get_either_case(agent_env, "ALL_PROXY")
+  }
+  let proxy_url = match proxy_opt {
+    Some(p) => p
+    None => return None
+  }
   let (host, port) = extract_url_host_port_lower(url)
   let no_proxy = env_get_either_case(agent_env, "NO_PROXY").unwrap_or("")
   if host_matches_no_proxy(host, port, no_proxy) {
@@ -601,7 +631,10 @@ fn build_mcp_stream_open_args(
     ("headers", base_codec::json_arr(hdr_arr)),
     ("timeoutMs", base_codec::json_int64(timeout_ms)),
   ]
-  match proxy_opt { Some(p) if p.length() > 0 => fields.push(("proxy", base_codec::json_str(p))), _ => () }
+  match proxy_opt {
+    Some(p) if p.length() > 0 => fields.push(("proxy", base_codec::json_str(p)))
+    _ => ()
+  }
   base_codec::json_stringify(base_codec::json_obj(fields))
 }
 
@@ -610,7 +643,10 @@ fn extract_agent_env_pairs(raw_cfg : base_codec::Json) -> Array[(String, String)
   match base_codec::json_get(raw_cfg, "agentEnv") {
     Some(base_codec::Json::Obj(fields)) => {
       for i in 0..<fields.length() {
-        match fields[i].1 { base_codec::Json::Str(v) => out.push((fields[i].0, v)), _ => () }
+        match fields[i].1 {
+          base_codec::Json::Str(v) => out.push((fields[i].0, v))
+          _ => ()
+        }
       }
     }
     _ => ()
@@ -631,7 +667,10 @@ fn encode_mcp_tool_rpc_reply(
   if reply.is_error {
     res_fields.push(("isError", base_codec::json_bool(true)))
   } else if reply.ends_turn {
-    match ended_meta { Some(m) => res_fields.push(("_meta", m)), None => () }
+    match ended_meta {
+      Some(m) => res_fields.push(("_meta", m))
+      None => ()
+    }
   }
   base_codec::json_stringify(base_codec::json_obj([
     ("jsonrpc", base_codec::json_str("2.0")),
@@ -675,7 +714,10 @@ pub fn ManagedMcpIo::production(
     },
     stream_read: fn(tok : builders_core::MuxToken, stream_id : Int, stall_ms_opt : Option[Int]) -> Int64 {
       let fields : Array[(String, base_codec::Json)] = [("id", base_codec::json_int(stream_id))]
-      match stall_ms_opt { Some(ms) => fields.push(("stallMs", base_codec::json_int(ms))), None => () }
+      match stall_ms_opt {
+        Some(ms) => fields.push(("stallMs", base_codec::json_int(ms)))
+        None => ()
+      }
       mux_role.call_async_raw(tok, "stream.read", base_codec::json_stringify(base_codec::json_obj(fields)), None)
     },
     stream_close: fn(stream_id : Int) -> Unit {
@@ -905,7 +947,10 @@ fn server_remote_headers(s : ManagedServerState, for_sse_get : Bool) -> Array[(S
     out.push(s.cfg.headers[i])
   }
   if !for_sse_get {
-    match s.session_id { Some(sid) if sid.length() > 0 => out.push(("mcp-session-id", sid)), _ => () }
+    match s.session_id {
+      Some(sid) if sid.length() > 0 => out.push(("mcp-session-id", sid))
+      _ => ()
+    }
   }
   out
 }
@@ -928,7 +973,10 @@ fn ManagedMcpRuntime::settle_call(
     }
     None => ()
   }
-  match call.on_done { Some(cb) => cb(reply), None => () }
+  match call.on_done {
+    Some(cb) => cb(reply)
+    None => ()
+  }
   if call.http_conn_id > 0 {
     if deliver_http {
       let body = encode_mcp_tool_rpc_reply(call.mcp_req_id, reply, call.ended_meta)
@@ -1145,7 +1193,10 @@ fn ManagedMcpRuntime::on_unexpected_failure(
   if s.generation != gen || self.closed || !self.running {
     return
   }
-  let uptime = match s.connected_at { Some(ca) => now_ms - ca, None => 0L }
+  let uptime = match s.connected_at {
+    Some(ca) => now_ms - ca
+    None => 0L
+  }
   if s.connected_at.is_some() && uptime >= MANAGED_MCP_STABLE_RUN_MS {
     s.failures = 0
   }
@@ -1168,7 +1219,10 @@ fn ManagedMcpRuntime::on_unexpected_failure(
 }
 
 fn ManagedMcpRuntime::send_stdio_line(self : ManagedMcpRuntime, s : ManagedServerState, line : String) -> Bool {
-  match s.child { Some(ch) => (self.io.write_stdin)(ch, (line + "\n").to_bytes()), None => false }
+  match s.child {
+    Some(ch) => (self.io.write_stdin)(ch, (line + "\n").to_bytes())
+    None => false
+  }
 }
 
 fn ManagedMcpRuntime::send_remote_post(
@@ -1179,7 +1233,10 @@ fn ManagedMcpRuntime::send_remote_post(
   body : String,
   timeout_ms : Int64,
 ) -> Int64 {
-  let url = match s.cfg.transport { station_tools::ManagedTransport::Sse => s.sse_endpoint.unwrap_or(s.cfg.url), _ => s.cfg.url }
+  let url = match s.cfg.transport {
+    station_tools::ManagedTransport::Sse => s.sse_endpoint.unwrap_or(s.cfg.url)
+    _ => s.cfg.url
+  }
   let args = build_mcp_stream_open_args(
     "POST",
     url,
@@ -1201,7 +1258,10 @@ fn ManagedMcpRuntime::start_initialize(self : ManagedMcpRuntime, s : ManagedServ
   let params = base_codec::json_obj([
     ("protocolVersion", base_codec::json_str(MANAGED_MCP_PROTOCOL_VERSION)),
     ("capabilities", base_codec::json_obj([])),
-    ("clientInfo", base_codec::json_obj([("name", base_codec::json_str("still.fail")), ("version", base_codec::json_str("0.0.0"))])),
+    ("clientInfo", base_codec::json_obj([
+      ("name", base_codec::json_str("still.fail")),
+      ("version", base_codec::json_str("0.0.0")),
+    ])),
   ])
   let payload = build_jsonrpc_request(rpc_id, "initialize", params)
   s.phase = ServerPhase::Initializing(rpc_id, now_ms + MANAGED_MCP_HANDSHAKE_TIMEOUT_MS)
@@ -1262,7 +1322,10 @@ fn ManagedMcpRuntime::start_list_tools(
   let rpc_id = s.next_rpc_id
   s.next_rpc_id = s.next_rpc_id + 1
   s.handshake_seq = s.handshake_seq + 1
-  let params = match cursor_opt { Some(c) => base_codec::json_obj([("cursor", base_codec::json_str(c))]), None => base_codec::json_obj([]) }
+  let params = match cursor_opt {
+    Some(c) => base_codec::json_obj([("cursor", base_codec::json_str(c))])
+    None => base_codec::json_obj([])
+  }
   let payload = build_jsonrpc_request(rpc_id, "tools/list", params)
   let deadline = now_ms + MANAGED_MCP_HANDSHAKE_TIMEOUT_MS
   s.phase = if is_refresh {
@@ -1298,7 +1361,11 @@ fn ManagedMcpRuntime::start_list_tools(
 }
 
 fn ManagedMcpRuntime::trigger_tools_refresh(self : ManagedMcpRuntime, s : ManagedServerState, now_ms : Int64) -> Unit {
-  match s.phase { ServerPhase::Ready => self.start_list_tools(s, None, 0, [], true, now_ms), ServerPhase::RefreshingTools(_, _, _, _) => s.pending_tools_refresh = true, _ => () }
+  match s.phase {
+    ServerPhase::Ready => self.start_list_tools(s, None, 0, [], true, now_ms)
+    ServerPhase::RefreshingTools(_, _, _, _) => s.pending_tools_refresh = true
+    _ => ()
+  }
 }
 
 fn ManagedMcpRuntime::connect_server(self : ManagedMcpRuntime, s : ManagedServerState, now_ms : Int64) -> Unit {
@@ -1331,7 +1398,10 @@ fn ManagedMcpRuntime::connect_server(self : ManagedMcpRuntime, s : ManagedServer
       let env_list : Array[String] = []
       let eks = merged.keys()
       for i in 0..<eks.length() {
-        match merged.get(eks[i]) { Some(v) => env_list.push(eks[i] + "=" + v), None => () }
+        match merged.get(eks[i]) {
+          Some(v) => env_list.push(eks[i] + "=" + v)
+          None => ()
+        }
       }
       let opts = station_sys::SpawnOptions::{
         program: s.cfg.command,
@@ -1389,8 +1459,14 @@ fn ManagedMcpRuntime::handle_jsonrpc_message(
   if s.generation != gen || self.closed {
     return
   }
-  let msg = match base_codec::json_parse(raw_json) { base_codec::JsonParseResult::Ok(j) => j, base_codec::JsonParseResult::Err(_) => return }
-  match msg { base_codec::Json::Obj(_) => (), _ => return }
+  let msg = match base_codec::json_parse(raw_json) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(_) => return
+  }
+  match msg {
+    base_codec::Json::Obj(_) => ()
+    _ => return
+  }
   // Notification: `notifications/tools/list_changed`
   match base_codec::json_get(msg, "method") {
     Some(base_codec::Json::Str(m)) if m == "notifications/tools/list_changed" => {
@@ -1400,10 +1476,16 @@ fn ManagedMcpRuntime::handle_jsonrpc_message(
     _ => ()
   }
   // Response with numeric `id`
-  let rpc_id = match base_codec::json_get(msg, "id") { Some(base_codec::Json::Num(n, _)) => n.to_int(), _ => return }
+  let rpc_id = match base_codec::json_get(msg, "id") {
+    Some(base_codec::Json::Num(n, _)) => n.to_int()
+    _ => return
+  }
   let rpc_err_opt : Option[String] = match base_codec::json_get(msg, "error") {
     Some(base_codec::Json::Null) | None => None
-    Some(err_v) => match base_codec::json_get(err_v, "message") { Some(base_codec::Json::Str(m)) => Some(m), _ => Some(base_codec::json_stringify(err_v)) }
+    Some(err_v) => match base_codec::json_get(err_v, "message") {
+      Some(base_codec::Json::Str(m)) => Some(m)
+      _ => Some(base_codec::json_stringify(err_v))
+    }
   }
   let result_val = base_codec::json_get(msg, "result").unwrap_or(base_codec::json_null())
 
@@ -1601,7 +1683,10 @@ pub fn ManagedMcpRuntime::reload(
   let entries = parse_managed_mcp_entries(raw_cfg)
   for i in 0..<entries.length() {
     let (name, scfg) = entries[i]
-    let matches_target = match name_opt { Some(want) => want == name, None => true }
+    let matches_target = match name_opt {
+      Some(want) => want == name
+      None => true
+    }
     if !matches_target || !scfg.enabled {
       continue
     }
@@ -1784,7 +1869,10 @@ pub fn ManagedMcpRuntime::start_tool_call(
   let payload = build_jsonrpc_request(
     rpc_id,
     "tools/call",
-    base_codec::json_obj([("name", base_codec::json_str(orig_name)), ("arguments", args)]),
+    base_codec::json_obj([
+      ("name", base_codec::json_str(orig_name)),
+      ("arguments", args),
+    ]),
   )
   match s.cfg.transport {
     station_tools::ManagedTransport::Stdio => {
@@ -1849,8 +1937,14 @@ pub fn ManagedMcpRuntime::handle_sys_event(
     }
     None => ()
   }
-  let sname = match self.server_by_ev.get(ev_id) { Some(n) => n, None => return true }
-  let s = match self.servers.get(sname) { Some(st) if st.event_id == ev_id => st, _ => return true }
+  let sname = match self.server_by_ev.get(ev_id) {
+    Some(n) => n
+    None => return true
+  }
+  let s = match self.servers.get(sname) {
+    Some(st) if st.event_id == ev_id => st
+    _ => return true
+  }
   let gen = s.generation
   match ev {
     station_sys::SysEvent::ProcStdout(chunk) => {
@@ -2038,7 +2132,10 @@ fn ManagedMcpRuntime::finish_http_call_body(
             }
             _ => ()
           }
-          match base_codec::json_get(m, "id") { Some(base_codec::Json::Num(n, _)) if n.to_int() == call.rpc_id => matched = Some(m), _ => () }
+          match base_codec::json_get(m, "id") {
+            Some(base_codec::Json::Num(n, _)) if n.to_int() == call.rpc_id => matched = Some(m)
+            _ => ()
+          }
         }
         _ => ()
       }
@@ -2059,13 +2156,19 @@ fn ManagedMcpRuntime::finish_http_call_body(
       process_sse_data(tail[i].1)
     }
     if saw_list_changed {
-      match self.servers_by_id.get(call.server_id) { Some(s) if s.generation == call.server_gen => self.trigger_tools_refresh(s, now_ms), _ => () }
+      match self.servers_by_id.get(call.server_id) {
+        Some(s) if s.generation == call.server_gen => self.trigger_tools_refresh(s, now_ms)
+        _ => ()
+      }
     }
     match matched {
       None => self.settle_call(call, station_tools::error_reply("no JSON-RPC response for id " + call.rpc_id.to_string() + " in SSE stream"))
       Some(m) => match base_codec::json_get(m, "error") {
         Some(err_v) if !(err_v is base_codec::Json::Null) => {
-          let em = match base_codec::json_get(err_v, "message") { Some(base_codec::Json::Str(ms)) => ms, _ => base_codec::json_stringify(err_v) }
+          let em = match base_codec::json_get(err_v, "message") {
+            Some(base_codec::Json::Str(ms)) => ms
+            _ => base_codec::json_stringify(err_v)
+          }
           self.settle_call(call, station_tools::error_reply(clip_err_str(em, 500)))
         }
         _ => {
@@ -2081,7 +2184,10 @@ fn ManagedMcpRuntime::finish_http_call_body(
       }
       base_codec::JsonParseResult::Ok(m) => match base_codec::json_get(m, "error") {
         Some(err_v) if !(err_v is base_codec::Json::Null) => {
-          let em = match base_codec::json_get(err_v, "message") { Some(base_codec::Json::Str(ms)) => ms, _ => base_codec::json_stringify(err_v) }
+          let em = match base_codec::json_get(err_v, "message") {
+            Some(base_codec::Json::Str(ms)) => ms
+            _ => base_codec::json_stringify(err_v)
+          }
           self.settle_call(call, station_tools::error_reply(clip_err_str(em, 500)))
         }
         _ => {
@@ -2094,7 +2200,10 @@ fn ManagedMcpRuntime::finish_http_call_body(
 }
 
 fn close_orphaned_mcp_open(io : ManagedMcpIo, done : host_shim::ShellDone) -> Unit {
-  match station_http::decode_stream_open_done(done) { Ok(h) if h.id > 0 => (io.stream_close)(h.id), _ => () }
+  match station_http::decode_stream_open_done(done) {
+    Ok(h) if h.id > 0 => (io.stream_close)(h.id)
+    _ => ()
+  }
 }
 
 /// Handle one `ctx.mux_role` completion. Returns `true` iff token kind is in `5300..5309`.
@@ -2104,7 +2213,10 @@ pub fn ManagedMcpRuntime::handle_role_done(
   done : host_shim::ShellDone,
   now_ms : Int64,
 ) -> Bool {
-  let (server_id, kind, tag) = match tok { builders_core::MuxToken::Tagged(a, b, c) => (a, b, c), _ => return false }
+  let (server_id, kind, tag) = match tok {
+    builders_core::MuxToken::Tagged(a, b, c) => (a, b, c)
+    _ => return false
+  }
   if !is_managed_mcp_mux_kind(kind) {
     return false
   }
@@ -2124,7 +2236,10 @@ pub fn ManagedMcpRuntime::handle_role_done(
     match self.servers_by_id.get(server_id) {
       Some(s) if s.generation == tag.to_int() && !self.closed => {
         s.notify_mux_call_id = 0L
-        match s.phase { ServerPhase::Notifying(_) => self.start_list_tools(s, None, 0, [], false, now_ms), _ => () }
+        match s.phase {
+          ServerPhase::Notifying(_) => self.start_list_tools(s, None, 0, [], false, now_ms)
+          _ => ()
+        }
       }
       _ => ()
     }
@@ -2148,7 +2263,10 @@ pub fn ManagedMcpRuntime::handle_role_done(
         Err(e) => self.settle_call(call, station_tools::error_reply(clip_err_str(e.message, 500)))
         Ok(head) => {
           match self.servers_by_id.get(call.server_id) {
-            Some(s) if s.generation == call.server_gen => match header_get_ci(head.headers, "mcp-session-id") { Some(sid) if sid.length() > 0 => s.session_id = Some(sid), _ => () }
+            Some(s) if s.generation == call.server_gen => match header_get_ci(head.headers, "mcp-session-id") {
+              Some(sid) if sid.length() > 0 => s.session_id = Some(sid)
+              _ => ()
+            }
             _ => ()
           }
           call.stream_id = Some(head.id)
@@ -2234,7 +2352,10 @@ pub fn ManagedMcpRuntime::handle_role_done(
       return true
     }
     let gen = s.generation
-    let is_refresh = match s.phase { ServerPhase::RefreshingTools(_, _, _, _) => true, _ => false }
+    let is_refresh = match s.phase {
+      ServerPhase::RefreshingTools(_, _, _, _) => true
+      _ => false
+    }
     if kind == MANAGED_MCP_TOK_HTTP_OPEN {
       match station_http::decode_stream_open_done(done) {
         Err(e) => {
@@ -2245,7 +2366,10 @@ pub fn ManagedMcpRuntime::handle_role_done(
           }
         }
         Ok(head) => {
-          match header_get_ci(head.headers, "mcp-session-id") { Some(sid) if sid.length() > 0 => s.session_id = Some(sid), _ => () }
+          match header_get_ci(head.headers, "mcp-session-id") {
+            Some(sid) if sid.length() > 0 => s.session_id = Some(sid)
+            _ => ()
+          }
           s.handshake_stream_id = Some(head.id)
           s.handshake_status = head.status
           s.handshake_ct = match header_get_ci(head.headers, "content-type") { Some(ct) => ct, None => "" }
@@ -2370,7 +2494,10 @@ pub fn ManagedMcpRuntime::handle_role_done(
                   }
                   Ok(resolved) => {
                     s.sse_endpoint = Some(resolved)
-                    match s.phase { ServerPhase::SseOpening(_) => self.start_initialize(s, now_ms), _ => () }
+                    match s.phase {
+                      ServerPhase::SseOpening(_) => self.start_initialize(s, now_ms)
+                      _ => ()
+                    }
                   }
                 }
               } else {
@@ -2407,7 +2534,10 @@ pub fn ManagedMcpRuntime::handle_role_done(
       match station_http::decode_stream_open_done(done) {
         Err(e) => {
           if tag == want_neg && !self.closed {
-            match s.phase { ServerPhase::RefreshingTools(_, _, _, _) => self.abort_tools_refresh(s, now_ms), _ => self.on_unexpected_failure(s, s.generation, e.message, now_ms) }
+            match s.phase {
+              ServerPhase::RefreshingTools(_, _, _, _) => self.abort_tools_refresh(s, now_ms)
+              _ => self.on_unexpected_failure(s, s.generation, e.message, now_ms)
+            }
           }
         }
         Ok(head) => {
@@ -2553,7 +2683,10 @@ pub fn ManagedMcpRuntime::shutdown(self : ManagedMcpRuntime, now_ms : Int64) -> 
   }
   let ckeys = self.pending_calls.keys()
   for i in 0..<ckeys.length() {
-    match self.pending_calls.get(ckeys[i]) { Some(call) => self.settle_call(call, station_tools::error_reply("station shutting down")), None => () }
+    match self.pending_calls.get(ckeys[i]) {
+      Some(call) => self.settle_call(call, station_tools::error_reply("station shutting down"))
+      None => ()
+    }
   }
   self.servers.clear()
   self.servers_by_id.clear()
@@ -2577,7 +2710,10 @@ pub fn ManagedMcpRuntime::drain_kills_with_hub(
     let now = (hub.now_fn)()
     let _ = hub.drain_deferred_sys(fn(ev_id : Int64, payload : Bytes) -> Bool {
       if is_managed_mcp_event(ev_id) {
-        match station_sys::decode_sys_event(payload) { Some(sev) => self.handle_sys_event(ev_id, sev, now), None => true }
+        match station_sys::decode_sys_event(payload) {
+          Some(sev) => self.handle_sys_event(ev_id, sev, now)
+          None => true
+        }
       } else {
         false
       }

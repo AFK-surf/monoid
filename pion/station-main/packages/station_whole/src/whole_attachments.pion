@@ -57,8 +57,14 @@ pub fn AttachmentItem::to_json(self : AttachmentItem) -> base_codec::Json {
     Some(th) => if th.length() > 0 { fields.push(("thumbhash", base_codec::json_str(th))) }
     None => ()
   }
-  match self.duration { Some(d) => fields.push(("duration", base_codec::json_int64(d))), None => () }
-  match self.frames { Some(f) => fields.push(("frames", base_codec::json_int(f))), None => () }
+  match self.duration {
+    Some(d) => fields.push(("duration", base_codec::json_int64(d)))
+    None => ()
+  }
+  match self.frames {
+    Some(f) => fields.push(("frames", base_codec::json_int(f)))
+    None => ()
+  }
   base_codec::json_obj(fields)
 }
 
@@ -108,7 +114,10 @@ pub fn build_thread_entry_json(
     base_codec::json_str(eff_ts)
   }
   let fields : Array[(String, base_codec::Json)] = []
-  match agent_identity { Some(id_j) => fields.push(("agentIdentity", id_j)), None => () }
+  match agent_identity {
+    Some(id_j) => fields.push(("agentIdentity", id_j))
+    None => ()
+  }
   fields.push(("thread", base_codec::json_int64(tid)))
   fields.push(("n", base_codec::json_int64(n)))
   fields.push(("kind", base_codec::json_str(kind)))
@@ -139,10 +148,19 @@ pub fn build_thread_entry_json(
     Some(c) => if c.length() > 0 { fields.push(("client", base_codec::json_str(c))) }
     None => ()
   }
-  match options { Some(o) => fields.push(("options", o)), None => () }
-  match card { Some(c) => fields.push(("card", c)), None => () }
+  match options {
+    Some(o) => fields.push(("options", o))
+    None => ()
+  }
+  match card {
+    Some(c) => fields.push(("card", c))
+    None => ()
+  }
   fields.push(("at", base_codec::json_int64(at)))
-  match proposal { Some(p) => fields.push(("proposal", p)), None => () }
+  match proposal {
+    Some(p) => fields.push(("proposal", p))
+    None => ()
+  }
   base_codec::json_obj(fields)
 }
 
@@ -154,7 +172,11 @@ pub fn emit_thread_message_sse(
   now_ms : Int64,
 ) -> Unit {
   let ev_payload = base_codec::json_obj([("id", base_codec::json_int64(tid)), ("entries", base_codec::json_arr([entry_json]))])
-  let ev_target = station_api::EventTarget::{ ..station_api::EventTarget::everyone(), workspace: Some(ws), sees_ws: Some(Some(ws)) }
+  let ev_target = station_api::EventTarget::{
+    ..station_api::EventTarget::everyone(),
+    workspace: Some(ws),
+    sees_ws: Some(Some(ws)),
+  }
   // Never coalesce incremental `"thread"` message frames by thread ID so consecutive
   // messages replay individually (`station/src/api/events.ts:1152`).
   let _ = events.emit("thread", ev_payload, ev_target, now_ms, None)
@@ -169,7 +191,10 @@ pub fn emit_thread_change_sse(
   _closed_n : Option[Int64],
   now_ms : Int64,
 ) -> Unit {
-  let ev_target = station_api::EventTarget::{ ..station_api::EventTarget::everyone(), sees_thread: Some(tid.to_int()) }
+  let ev_target = station_api::EventTarget::{
+    ..station_api::EventTarget::everyone(),
+    sees_thread: Some(tid.to_int()),
+  }
   let _ = events.emit(
     "chat-changed",
     base_codec::json_obj([("thread", base_codec::json_int64(tid))]),
@@ -335,7 +360,10 @@ pub fn clean_client_tag(raw : Option[String]) -> Option[String] {
 
 /// Parse and sanitize `quotes` (`station/src/api/routes/hub.ts:248-264` `quotesOf`).
 pub fn parse_quotes_from_json(given : Option[base_codec::Json]) -> Array[base_codec::Json] {
-  let arr = match given { Some(base_codec::Json::Arr(xs)) => xs, _ => return [] }
+  let arr = match given {
+    Some(base_codec::Json::Arr(xs)) => xs
+    _ => return []
+  }
   let limit = if arr.length() < MAX_QUOTES { arr.length() } else { MAX_QUOTES }
   let out : Array[base_codec::Json] = []
   for i in 0..<limit {
@@ -393,12 +421,11 @@ pub fn parse_quotes_from_json(given : Option[base_codec::Json]) -> Array[base_co
   out
 }
 
-pub fn probe_image_dimensions(b : Bytes) -> Option[(Int, Int)] {
-  station_sessions::parse_image_size(b)
-}
-
 fn probe_file_dimensions(fs : station_jobs::FsPort, path : String) -> Option[(Int, Int)] {
-  match (fs.read_range)(path, 0L, 65536L) { Some(head) => probe_image_dimensions(head), None => None }
+  match (fs.read_range)(path, 0L, 65536L) {
+    Some(head) => station_sessions::parse_image_size(head)
+    None => None
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -446,7 +473,10 @@ fn move_or_copy_file(fs : station_jobs::FsPort, src : String, dst : String) -> B
 /// (24 hours) inside `<data_dir>/uploads` (`station/src/api/routes/hub.ts` `sweepStaged`).
 /// Uses `lstat` and never follows symlinks or touches directories.
 pub fn sweep_staged_uploads(fs : station_jobs::FsPort, staged_dir : String, now_ms : Int64) -> Int {
-  let names = match (fs.read_dir)(staged_dir) { Some(xs) => xs, None => return 0 }
+  let names = match (fs.read_dir)(staged_dir) {
+    Some(xs) => xs
+    None => return 0
+  }
   let mut removed = 0
   let sep = fs.sep
   for i in 0..<names.length() {
@@ -494,7 +524,10 @@ pub fn save_staged_upload(
     None => ()
   }
   let safe_name = att_safe_upload_basename(raw_name)
-  let rand_hex = match random_bytes_fn(4) { Ok(rb) => crypto::bytes_to_hex(rb), Err(e) => return Err((500, "failed to generate upload id: " + e)) }
+  let rand_hex = match random_bytes_fn(4) {
+    Ok(rb) => crypto::bytes_to_hex(rb)
+    Err(e) => return Err((500, "failed to generate upload id: " + e))
+  }
   let dest_path = att_clean_path(
     nodepath::join(sep, [staged_dir, now_ms.to_string() + "-" + rand_hex + "-" + safe_name]),
     sep,
@@ -502,7 +535,10 @@ pub fn save_staged_upload(
   if !(fs.write_file_mode)(dest_path, data, 384, false) {
     return Err((500, "failed to save upload"))
   }
-  let (w_opt, h_opt) = match probe_image_dimensions(data) { Some((w, h)) => (Some(w), Some(h)), None => (None, None) }
+  let (w_opt, h_opt) = match station_sessions::parse_image_size(data) {
+    Some((w, h)) => (Some(w), Some(h))
+    None => (None, None)
+  }
   Ok(AttachmentItem::{
     name: safe_name,
     path: dest_path,
@@ -536,21 +572,6 @@ fn att_is_valid_upload_part_id(id : String) -> Bool {
   for i in 0..<b.length() {
     let c = b[i].to_int() & 0xFF
     let ok = (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 45 || c == 95
-    if !ok {
-      return false
-    }
-  }
-  true
-}
-
-fn att_is_valid_sha256_hex(s : String) -> Bool {
-  let b = s.to_bytes()
-  if b.length() != 64 {
-    return false
-  }
-  for i in 0..<b.length() {
-    let c = b[i].to_int() & 0xFF
-    let ok = (c >= 48 && c <= 57) || (c >= 97 && c <= 102)
     if !ok {
       return false
     }
@@ -597,13 +618,16 @@ pub fn save_staged_upload_part(
     return Err((413, "upload part too large"))
   }
   match sha256_opt {
-    Some(sh) => if !att_is_valid_sha256_hex(sh) { return Err((400, "invalid sha256")) }
+    Some(sh) => if !station_jobs::is_hex64(sh) { return Err((400, "invalid sha256")) }
     None => ()
   }
   match parts_state.assembled.get(id) {
     Some(done) => {
       return Ok(
-        base_codec::json_obj([("have", base_codec::json_int64(size)), ("file", done.file.to_json())]),
+        base_codec::json_obj([
+          ("have", base_codec::json_int64(size)),
+          ("file", done.file.to_json()),
+        ]),
       )
     }
     None => ()
@@ -613,7 +637,10 @@ pub fn save_staged_upload_part(
   let _ = (fs.mkdir_p)(staged_dir)
   let _ = sweep_staged_uploads(fs, staged_dir, now_ms)
   let part_path = att_clean_path(nodepath::join(sep, [staged_dir, UPLOAD_PART_PREFIX + id]), sep)
-  let have = match (fs.stat)(part_path) { Some(st) => st.size, None => 0L }
+  let have = match (fs.stat)(part_path) {
+    Some(st) => st.size
+    None => 0L
+  }
   if have > size {
     let _ = (fs.remove_file)(part_path)
     return Err((400, "invalid upload size"))
@@ -644,12 +671,18 @@ pub fn save_staged_upload_part(
       return Err((500, "failed to append upload part"))
     }
   }
-  let got = match (fs.stat)(part_path) { Some(st) => st.size, None => 0L }
+  let got = match (fs.stat)(part_path) {
+    Some(st) => st.size
+    None => 0L
+  }
   if got < size {
     return Ok(base_codec::json_obj([("have", base_codec::json_int64(got))]))
   }
   let safe_name = att_safe_upload_basename(raw_name)
-  let rand_hex = match random_bytes_fn(4) { Ok(rb) => crypto::bytes_to_hex(rb), Err(e) => return Err((500, "failed to generate upload id: " + e)) }
+  let rand_hex = match random_bytes_fn(4) {
+    Ok(rb) => crypto::bytes_to_hex(rb)
+    Err(e) => return Err((500, "failed to generate upload id: " + e))
+  }
   let dest_path = att_clean_path(
     nodepath::join(sep, [staged_dir, now_ms.to_string() + "-" + rand_hex + "-" + safe_name]),
     sep,
@@ -662,7 +695,10 @@ pub fn save_staged_upload_part(
   } else if !(fs.rename)(part_path, dest_path) {
     return Err((500, "failed to finalize upload"))
   }
-  let (w_opt, h_opt) = match probe_file_dimensions(fs, dest_path) { Some((w, h)) => (Some(w), Some(h)), None => (None, None) }
+  let (w_opt, h_opt) = match probe_file_dimensions(fs, dest_path) {
+    Some((w, h)) => (Some(w), Some(h))
+    None => (None, None)
+  }
   let file = AttachmentItem::{
     name: safe_name,
     path: dest_path,
@@ -675,7 +711,10 @@ pub fn save_staged_upload_part(
   }
   parts_state.assembled.set(id, AssembledUpload::{ at: now_ms, file: file })
   Ok(
-    base_codec::json_obj([("have", base_codec::json_int64(size)), ("file", file.to_json())]),
+    base_codec::json_obj([
+      ("have", base_codec::json_int64(size)),
+      ("file", file.to_json()),
+    ]),
   )
 }
 
@@ -685,7 +724,10 @@ pub fn resolve_hub_message_attachments(
   session_workspaces : Array[String],
   given : Option[base_codec::Json],
 ) -> Result[Array[AttachmentItem], String] {
-  let arr = match given { Some(base_codec::Json::Arr(xs)) => xs, _ => return Ok([]) }
+  let arr = match given {
+    Some(base_codec::Json::Arr(xs)) => xs
+    _ => return Ok([])
+  }
   if arr.length() == 0 {
     return Ok([])
   }
@@ -702,7 +744,7 @@ pub fn resolve_hub_message_attachments(
   let out : Array[AttachmentItem] = []
   for i in 0..<limit {
     let item = arr[i]
-    let raw_path = jstr_or(item, "path", "")
+    let raw_path = station_common::json_str_field(item, "path").unwrap_or("")
     let mut path = att_clean_path(raw_path, sep)
     if path.length() == 0 {
       return Err("attachment file was not uploaded to this station")
@@ -727,7 +769,10 @@ pub fn resolve_hub_message_attachments(
         break
       }
     }
-    let matched_dir = match owner_dir { Some(od) => od, None => return Err("attachment file was not uploaded to this station") }
+    let matched_dir = match owner_dir {
+      Some(od) => od
+      None => return Err("attachment file was not uploaded to this station")
+    }
     let st_meta = match (fs.stat)(path) {
       Some(m) => if m.is_file() { m } else { return Err("attachment file was not uploaded to this station") }
       None => return Err("attachment file was not uploaded to this station")
@@ -736,7 +781,10 @@ pub fn resolve_hub_message_attachments(
     let given_h = parse_valid_dim_json(item, "height")
     let (width, height) = match (given_w, given_h) {
       (Some(w), Some(h)) => (Some(w), Some(h))
-      _ => match probe_file_dimensions(fs, path) { Some((pw, ph)) => (Some(pw), Some(ph)), None => (None, None) }
+      _ => match probe_file_dimensions(fs, path) {
+        Some((pw, ph)) => (Some(pw), Some(ph))
+        None => (None, None)
+      }
     }
     let fallback_name = if path.length() > matched_dir.length() + sep.length() {
       path.slice(matched_dir.length() + sep.length(), path.length())
@@ -806,7 +854,10 @@ pub fn attach_agent_files(
     } else {
       att_clean_path(nodepath::join(sep, [src_workspace, given]), sep)
     }
-    let meta = match (fs.stat)(full) { Some(m) => m, None => return Err("no such file: " + given) }
+    let meta = match (fs.stat)(full) {
+      Some(m) => m
+      None => return Err("no such file: " + given)
+    }
     if !meta.is_file() {
       return Err("not a file: " + given)
     }
@@ -820,11 +871,17 @@ pub fn attach_agent_files(
     let mut h_opt : Option[Int] = None
     match fs.clone_file {
       Some(cloner) => {
-        let src_path = match (fs.realpath)(full) { Some(rp) => rp, None => full }
+        let src_path = match (fs.realpath)(full) {
+          Some(rp) => rp
+          None => full
+        }
         let mut cloned_ok = false
         let mut attempt = 0
         while attempt < 8 {
-          let rand_hex = match random_bytes_fn(4) { Ok(rb) => crypto::bytes_to_hex(rb), Err(e) => return Err("failed to generate attachment id: " + e) }
+          let rand_hex = match random_bytes_fn(4) {
+            Ok(rb) => crypto::bytes_to_hex(rb)
+            Err(e) => return Err("failed to generate attachment id: " + e)
+          }
           let dest_name = now_ms.to_string() + "-" + rand_hex + "-" + safe_name
           let cand_dest = att_clean_path(nodepath::join(sep, [uploads_dir, dest_name]), sep)
           match cloner(src_path, cand_dest, true) {
@@ -853,14 +910,20 @@ pub fn attach_agent_files(
         }
       }
       None => {
-        let rand_hex = match random_bytes_fn(4) { Ok(rb) => crypto::bytes_to_hex(rb), Err(e) => return Err("failed to generate attachment id: " + e) }
+        let rand_hex = match random_bytes_fn(4) {
+          Ok(rb) => crypto::bytes_to_hex(rb)
+          Err(e) => return Err("failed to generate attachment id: " + e)
+        }
         let dest_name = now_ms.to_string() + "-" + rand_hex + "-" + safe_name
         dest_path = att_clean_path(nodepath::join(sep, [uploads_dir, dest_name]), sep)
-        let bytes = match (fs.read_bytes)(full) { Some(b) => b, None => return Err("failed to read file: " + given) }
+        let bytes = match (fs.read_bytes)(full) {
+          Some(b) => b
+          None => return Err("failed to read file: " + given)
+        }
         if !(fs.write_file_mode)(dest_path, bytes, 384, false) {
           return Err("failed to copy attachment: " + given)
         }
-        match probe_image_dimensions(bytes) {
+        match station_sessions::parse_image_size(bytes) {
           Some((w, h)) => {
             w_opt = Some(w)
             h_opt = Some(h)
@@ -920,13 +983,22 @@ fn fs_port_to_link_drive_fs(fs : station_jobs::FsPort) -> station_screens::Drive
       Err(station_ops::FsErr::Other("unsupported"))
     },
     stat: fn(p : String) -> Result[station_ops::FileMeta, station_ops::FsErr] {
-      match (fs.stat)(p) { Some(st) => Ok(to_meta(st)), None => Err(station_ops::FsErr::NotFound) }
+      match (fs.stat)(p) {
+        Some(st) => Ok(to_meta(st))
+        None => Err(station_ops::FsErr::NotFound)
+      }
     },
     lstat: fn(p : String) -> Result[station_ops::FileMeta, station_ops::FsErr] {
-      match (fs.lstat)(p) { Some(st) => Ok(to_meta(st)), None => Err(station_ops::FsErr::NotFound) }
+      match (fs.lstat)(p) {
+        Some(st) => Ok(to_meta(st))
+        None => Err(station_ops::FsErr::NotFound)
+      }
     },
     realpath: fn(p : String) -> Result[String, station_ops::FsErr] {
-      match (fs.realpath)(p) { Some(rp) => Ok(rp), None => Err(station_ops::FsErr::NotFound) }
+      match (fs.realpath)(p) {
+        Some(rp) => Ok(rp)
+        None => Err(station_ops::FsErr::NotFound)
+      }
     },
     mkdir_p: fn(_p : String) -> Result[Unit, station_ops::FsErr] { Ok(()) },
     rename: fn(_a : String, _b : String) -> Result[Unit, station_ops::FsErr] { Ok(()) },
@@ -943,7 +1015,10 @@ pub fn prepare_local_links(
   workspace : String,
 ) -> Result[(String, Array[String]), String] {
   let is_win = fs.sep == "\\"
-  match station_screens::prepare_local_links(text, given_paths, workspace, is_win, fs_port_to_link_drive_fs(fs)) { Ok(prep) => Ok((prep.text, prep.paths)), Err(e) => Err(e) }
+  match station_screens::prepare_local_links(text, given_paths, workspace, is_win, fs_port_to_link_drive_fs(fs)) {
+    Ok(prep) => Ok((prep.text, prep.paths))
+    Err(e) => Err(e)
+  }
 }
 
 pub fn guess_mime_for_filename(name : String) -> String {

@@ -1,3 +1,4 @@
+import "nodepath"
 // Comprehensive unit tests for `packages/station_whole` production OS adapters
 // (`drive_fs_os`, `drivers_os`, `thumb_os`), runnable standalone via
 // `pionc test --json --package station_whole`.
@@ -11,6 +12,7 @@ import "host_shim"
 import "station_drivers"
 import "station_ops"
 import "station_screens"
+import "station_sessions"
 
 fn assert(cond : Bool) -> Unit {
   if !cond {
@@ -445,4 +447,166 @@ test "w17b2_r3_skills_derives_runtimes_from_real_config_json_and_disabled_runtim
   let agy_ctx = resolve_skills_context_from_json("/data", "", Some(real_cfg), Some("ws-home"), "ws-home", Some("agy"), None, None, None, None)
   assert(agy_ctx.profile_home == Some("/data/homes/ag"))
   assert(agy_ctx.fallback_agy_homes.length() == 1 && agy_ctx.fallback_agy_homes[0] == "/data/homes/ag")
+}
+
+// ---------------------------------------------------------------------------
+// Instrumented DriveFs probe wrapper (Opus gate: byte count + op sequence)
+// ---------------------------------------------------------------------------
+
+pub struct DriveProbeStats {
+  pub mut total_bytes_read : Int64
+  pub mut read_range_calls : Int
+  pub mut read_bytes_calls : Int
+  pub mut part_read_calls : Int
+  pub mut part_bytes_read : Int64
+  pub mut write_at_calls : Int
+  pub mut sync_calls : Int
+  pub mut rename_calls : Int
+  pub ops_log : Array[String]
+}
+
+pub fn DriveProbeStats::new() -> DriveProbeStats {
+  DriveProbeStats::{
+    total_bytes_read: 0L,
+    read_range_calls: 0,
+    read_bytes_calls: 0,
+    part_read_calls: 0,
+    part_bytes_read: 0L,
+    write_at_calls: 0,
+    sync_calls: 0,
+    rename_calls: 0,
+    ops_log: [],
+  }
+}
+
+fn is_part_file_path(path : String) -> Bool {
+  let base = nodepath::basename("/", path)
+  station_screens::is_upload_part_name(base) || base.ends_with(".part")
+}
+
+/// Wraps any `DriveFs` (typically `os_drive_fs()`) to record exact bytes read,
+/// `.part` read count, and ordered `sync`/`rename` operation sequences.
+pub fn instrument_drive_fs(
+  inner : station_screens::DriveFs,
+  stats : DriveProbeStats,
+) -> station_screens::DriveFs {
+  station_screens::DriveFs::{
+    read_range: fn(
+      path : String,
+      offset : Int64,
+      length : Int,
+    ) -> Result[(Bytes, Int64, Int64), station_ops::FsErr] {
+      stats.read_range_calls = stats.read_range_calls + 1
+      let is_part = is_part_file_path(path)
+      if is_part {
+        stats.part_read_calls = stats.part_read_calls + 1
+      }
+      let res = (inner.read_range)(path, offset, length)
+      match res {
+        Ok((b, _, _)) => {
+          stats.total_bytes_read = stats.total_bytes_read + b.length().to_int64()
+          if is_part {
+            stats.part_bytes_read = stats.part_bytes_read + b.length().to_int64()
+          }
+          stats.ops_log.push("read_range:" + path + ":" + b.length().to_string())
+        }
+        Err(_) => ()
+      }
+      res
+    },
+    write_at: fn(
+      path : String,
+      offset : Int64,
+      data : Bytes,
+      create : Bool,
+      at_least : Option[Int64],
+      truncate_to : Option[Int64],
+      sync : Bool,
+    ) -> Result[(Int64, Bool), station_ops::FsErr] {
+      stats.write_at_calls = stats.write_at_calls + 1
+      let res = (inner.write_at)(path, offset, data, create, at_least, truncate_to, sync)
+      match res {
+        Ok((_, is_short)) => {
+          stats.ops_log.push("write_at:" + path)
+          if sync && !is_short {
+            stats.sync_calls = stats.sync_calls + 1
+            stats.ops_log.push("sync:" + path)
+          }
+        }
+        Err(_) => ()
+      }
+      res
+    },
+    truncate: inner.truncate,
+    sync_file: fn(path : String) -> Result[Unit, station_ops::FsErr] {
+      let res = (inner.sync_file)(path)
+      match res {
+        Ok(_) => {
+          stats.sync_calls = stats.sync_calls + 1
+          stats.ops_log.push("sync:" + path)
+        }
+        Err(_) => ()
+      }
+      res
+    },
+    read_bytes: fn(path : String) -> Result[Bytes, station_ops::FsErr] {
+      stats.read_bytes_calls = stats.read_bytes_calls + 1
+      let is_part = is_part_file_path(path)
+      if is_part {
+        stats.part_read_calls = stats.part_read_calls + 1
+      }
+      let res = (inner.read_bytes)(path)
+      match res {
+        Ok(b) => {
+          stats.total_bytes_read = stats.total_bytes_read + b.length().to_int64()
+          if is_part {
+            stats.part_bytes_read = stats.part_bytes_read + b.length().to_int64()
+          }
+          stats.ops_log.push("read_bytes:" + path + ":" + b.length().to_string())
+        }
+        Err(_) => ()
+      }
+      res
+    },
+    write_bytes: inner.write_bytes,
+    stat: inner.stat,
+    lstat: inner.lstat,
+    realpath: inner.realpath,
+    mkdir_p: inner.mkdir_p,
+    rename: fn(src : String, dst : String) -> Result[Unit, station_ops::FsErr] {
+      let res = (inner.rename)(src, dst)
+      match res {
+        Ok(_) => {
+          stats.rename_calls = stats.rename_calls + 1
+          stats.ops_log.push("rename:" + src + "->" + dst)
+        }
+        Err(_) => ()
+      }
+      res
+    },
+    remove: inner.remove,
+    readdir: inner.readdir,
+    clone_file: inner.clone_file,
+  }
+}
+
+/// Checks whether a `sync:<src>` occurred strictly before `rename:<src>-><dst>` in `ops_log`.
+pub fn probe_sync_preceded_rename(
+  stats : DriveProbeStats,
+  src_contains : String,
+  dst_contains : String,
+) -> Bool {
+  let mut last_sync_idx = -1
+  let mut rename_idx = -1
+  for i in 0..<stats.ops_log.length() {
+    let entry = stats.ops_log[i]
+    if entry.starts_with("sync:") && entry.contains(src_contains) {
+      last_sync_idx = i
+    }
+    if entry.starts_with("rename:") && entry.contains(src_contains) && entry.contains(dst_contains) {
+      rename_idx = i
+      break
+    }
+  }
+  last_sync_idx >= 0 && rename_idx > last_sync_idx
 }

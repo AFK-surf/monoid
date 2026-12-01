@@ -493,10 +493,8 @@ pub fn run_w17c3a_sqlite_selftest() -> Result[Unit, String] {
   agents.on_thread_entry = Some(fn(ws : String, tid : Int64, entry_j : base_codec::Json, ts_ms : Int64) -> Unit {
     station_whole::emit_thread_message_sse(api.events, ws, tid, entry_j, ts_ms)
   })
-  let s_main_tok = match agents.issue_session_token("s-main") {
-    Ok(t) => t
-    Err(e) => return Err("issue_session_token s-main failed: " + e)
-  }
+  let s_main_tok = "tok-s-main-e2e"
+  agents.register_adopted_token("s-main", s_main_tok)
   let png_bytes = Bytes::new(24)
   png_bytes[0] = 0x89.to_byte()
   png_bytes[1] = 0x50.to_byte()
@@ -623,7 +621,7 @@ pub fn run_w17c3a_sqlite_selftest() -> Result[Unit, String] {
       ),
     ]),
   )
-  let mcp_chat_resp = agents.handle_mcp_http(
+  let mcp_chat_resp = harness_handle_mcp_http(agents,
     store,
     "POST",
     "/mcp",
@@ -664,7 +662,7 @@ pub fn run_w17c3a_sqlite_selftest() -> Result[Unit, String] {
       ),
     ]),
   )
-  let mcp_send_resp = agents.handle_mcp_http(
+  let mcp_send_resp = harness_handle_mcp_http(agents,
     store,
     "POST",
     "/mcp",
@@ -723,7 +721,7 @@ pub fn run_w17c3a_sqlite_selftest() -> Result[Unit, String] {
       ),
     ]),
   )
-  let mcp_slack_resp = agents.handle_mcp_http(
+  let mcp_slack_resp = harness_handle_mcp_http(agents,
     store,
     "POST",
     "/mcp",
@@ -809,7 +807,7 @@ pub fn run_w17c3a_sqlite_selftest() -> Result[Unit, String] {
       ),
     ]),
   )
-  let ext_fail_resp = agents.handle_mcp_http(store, "POST", "/mcp", Some("127.0.0.1:0"), None, Some("Bearer " + s_main_tok), rpc_comma_post, 1700000006050L)
+  let ext_fail_resp = harness_handle_mcp_http(agents, store, "POST", "/mcp", Some("127.0.0.1:0"), None, Some("Bearer " + s_main_tok), rpc_comma_post, 1700000006050L)
   if !ext_fail_resp.body.contains("\"isError\":true") || !ext_fail_resp.body.contains("Comma offline") {
     return Err("failed external chat_post did not surface error: " + ext_fail_resp.body)
   }
@@ -824,7 +822,7 @@ pub fn run_w17c3a_sqlite_selftest() -> Result[Unit, String] {
     _ => return Err("comma_tid1 missing")
   }
   ext_fail[0] = false
-  let ext_ok_resp = agents.handle_mcp_http(store, "POST", "/mcp", Some("127.0.0.1:0"), None, Some("Bearer " + s_main_tok), rpc_comma_post, 1700000006060L)
+  let ext_ok_resp = harness_handle_mcp_http(agents, store, "POST", "/mcp", Some("127.0.0.1:0"), None, Some("Bearer " + s_main_tok), rpc_comma_post, 1700000006060L)
   if ext_ok_resp.body.contains("\"isError\":true") || !ext_ok_resp.body.contains("42.000000") {
     return Err("successful external chat_post missing platform ts: " + ext_ok_resp.body)
   }
@@ -926,7 +924,7 @@ pub fn run_w17c3a_sqlite_selftest() -> Result[Unit, String] {
       ),
     ]),
   )
-  let rf1 = agents.handle_mcp_http(store, "POST", "/mcp", Some("127.0.0.1:0"), None, Some("Bearer " + s_main_tok), rpc_fetch1, 1700000006080L)
+  let rf1 = harness_handle_mcp_http(agents, store, "POST", "/mcp", Some("127.0.0.1:0"), None, Some("Bearer " + s_main_tok), rpc_fetch1, 1700000006080L)
   if dl_count[0] != 1 || !rf1.body.contains("cm-fid-1-image.png") || !rf1.body.contains("over 50 MB") {
     return Err("chat_history fetch 1 unexpected: count=" + dl_count[0].to_string() + " body=" + rf1.body)
   }
@@ -950,7 +948,7 @@ pub fn run_w17c3a_sqlite_selftest() -> Result[Unit, String] {
       ),
     ]),
   )
-  let rf2 = agents.handle_mcp_http(store, "POST", "/mcp", Some("127.0.0.1:0"), None, Some("Bearer tok-s-ext2"), rpc_fetch2, 1700000006085L)
+  let rf2 = harness_handle_mcp_http(agents, store, "POST", "/mcp", Some("127.0.0.1:0"), None, Some("Bearer tok-s-ext2"), rpc_fetch2, 1700000006085L)
   if dl_count[0] != 1 || !rf2.body.contains(ext_ws2) || !rf2.body.contains("cm-fid-1-image.png") {
     return Err("chat_history fetch 2 must hit downloaded_files cache: count=" + dl_count[0].to_string() + " body=" + rf2.body)
   }
@@ -2201,22 +2199,22 @@ pub fn run_w17j_sqlite_selftest(root_tmp : String) -> Result[Unit, String] {
     rig_owner_name: "Owner",
     rig_person_lock_id: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
   }
-  let core = station_whole::WholeCore::init_pre_handover_with_deps(
+  let core = station_whole::WholeCore::init_pre_handover(
     cfg,
-    station_screens::MemDriveFs::new().fs(),
-    None,
-    station_jobs::sys_fs(),
-    fake_proc,
-    fn(n : Int) -> Result[Bytes, String] {
+    drive_fs=Some(station_screens::MemDriveFs::new().fs()),
+    thumb_port=None,
+    job_fs=Some(station_jobs::sys_fs()),
+    job_backend=Some(fake_proc),
+    verify_fn=None,
+    random_bytes_fn=Some(fn(n : Int) -> Result[Bytes, String] {
       let b = Bytes::new(n)
       for i in 0..<n {
         b[i] = ((i + 13) & 0xFF) as Byte
       }
       Ok(b)
-    },
-    None,
-    fn() -> Int64 { 320000L },
-    held_rig=false,
+    }),
+    clock_ms=Some(fn() -> Int64 { 320000L }),
+    use_mem_rig_log=true,
   )
   match core.open_after_predecessor_gone(true, fn(_d : String) -> Result[Unit, String] { Ok(()) }, now_ms=320000L) {
     Ok(_) => ()
@@ -2489,4 +2487,35 @@ pub fn run_replica_delete_sqlite_selftest() -> Result[Unit, String] {
     return Err("tid_home deleted callback must have None ws")
   }
   Ok(())
+}
+
+fn harness_handle_mcp_http(
+  agents : station_whole::WholeAgents,
+  whole_store : station_whole::WholeStore,
+  method : String,
+  path : String,
+  host_header : Option[String],
+  origin_header : Option[String],
+  authorization : Option[String],
+  body : String,
+  now_ms : Int64,
+) -> station_whole::McpHttpResponse {
+  match agents.handle_mcp_http_or_defer(
+    whole_store,
+    method,
+    path,
+    host_header,
+    origin_header,
+    authorization,
+    body,
+    now_ms,
+    [],
+  ) {
+    station_whole::McpHttpOrDefer::Immediate(r) => r
+    station_whole::McpHttpOrDefer::DeferredCall(_, _, _, _, _) => station_whole::McpHttpResponse::{
+      status: 500,
+      content_type: "application/json",
+      body: "{\"error\":\"unexpected deferred call\"}",
+    }
+  }
 }

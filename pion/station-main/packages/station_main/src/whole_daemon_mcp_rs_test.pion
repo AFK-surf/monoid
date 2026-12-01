@@ -179,7 +179,7 @@ test "w17e2a_r2 McpServer indirect station_tool routing, UNBOUND_REFUSAL, and un
           unbound_reason: if bound { None } else { Some(station_tools::UNBOUND_REFUSAL) },
         }
       },
-      static_tools: fn() -> Array[station_tools::ToolDecl] { station_whole::wired_station_tools() },
+      static_tools: fn() -> Array[station_tools::ToolDecl] { station_tools::station_tools() },
       dynamic_tools: fn(_s : String) -> Array[station_tools::ToolDecl] { [] },
       listing_of: fn(_s : String) -> Option[station_tools::Listing] { station_tools::listing_for("agy", false) },
       call_tool: fn(s : String, tool : String, args : base_codec::Json) -> station_tools::ToolReply {

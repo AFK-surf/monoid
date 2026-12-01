@@ -75,7 +75,10 @@ fn vault_new_box_pair(rng : (Int) -> Result[Bytes, String]) -> Result[(Bytes, St
     Ok(b) => if b.length() >= 32 { b } else { return Err("CSPRNG returned fewer than 32 bytes for box key") }
     Err(e) => return Err("CSPRNG failed for box key: " + e)
   }
-  let pub_key = match vault_box_public(priv) { Ok(p) => p, Err(e) => return Err(e) }
+  let pub_key = match vault_box_public(priv) {
+    Ok(p) => p
+    Err(e) => return Err(e)
+  }
   Ok((priv, pub_key))
 }
 
@@ -92,7 +95,10 @@ fn vault_seal_to_cert(
     Err(e) => return Err("CSPRNG failed for seal: " + e)
   }
   let plain = base_codec::json_stringify(vd_fields_map_to_json(fields)).to_bytes()
-  let sealed = match vault_seal_with(cert_box, plain, vault_save_context(ws, req_id), eph) { Ok(s) => s, Err(e) => return Err(e) }
+  let sealed = match vault_seal_with(cert_box, plain, vault_save_context(ws, req_id), eph) {
+    Ok(s) => s
+    Err(e) => return Err(e)
+  }
   Ok(
     base_codec::json_obj([
       ("device", base_codec::json_str(cert_device)),
@@ -172,7 +178,11 @@ fn vault_member_sub_by_email(l : lock::LockState, email_lower : String) -> Optio
 }
 
 fn vault_session_starter(st : station_store::Store, session : String) -> Result[Option[String], String] {
-  let srow = match st.get_session(session) { Ok(Some(r)) => r, Ok(None) => return Err("unknown session " + session), Err(e) => return Err("session lookup failed: " + e.message) }
+  let srow = match st.get_session(session) {
+    Ok(Some(r)) => r
+    Ok(None) => return Err("unknown session " + session)
+    Err(e) => return Err("session lookup failed: " + e.message)
+  }
   match srow.created_by {
     Some(cb) => {
       let clean = jscase::lower(cb.trim())
@@ -235,14 +245,23 @@ pub fn vault_person_for(
   session : String,
   person_opt : Option[String],
 ) -> Result[Option[String], String] {
-  let starter = match vault_session_starter(st, session) { Ok(s) => s, Err(e) => return Err(e) }
+  let starter = match vault_session_starter(st, session) {
+    Ok(s) => s
+    Err(e) => return Err(e)
+  }
   let raw_person = person_opt.unwrap_or("")
   let named = jscase::lower(raw_person.trim())
   if named.length() == 0 {
     return Ok(starter)
   }
-  match starter { Some(s) if s == named => return Ok(starter), _ => () }
-  let people = match vault_session_participants(st, session) { Ok(ps) => ps, Err(e) => return Err(e) }
+  match starter {
+    Some(s) if s == named => return Ok(starter)
+    _ => ()
+  }
+  let people = match vault_session_participants(st, session) {
+    Ok(ps) => ps
+    Err(e) => return Err(e)
+  }
   for i in 0..<people.length() {
     if people[i] == named {
       return Ok(Some(named))
@@ -262,7 +281,10 @@ pub fn vault_person_for(
 }
 
 fn vault_is_session_ended(st : station_store::Store, session : String) -> Bool {
-  match st.get_session(session) { Ok(Some(r)) => r.archived_at.is_some(), _ => true }
+  match st.get_session(session) {
+    Ok(Some(r)) => r.archived_at.is_some()
+    _ => true
+  }
 }
 
 fn vault_certs_of(
@@ -301,9 +323,18 @@ fn vault_certs_of(
       Ok(Some(cert_f)) => {
         match vault::cert_ok(lv, Some(cert_f), false, vc) {
           None => {
-            let c_dev = match form::json_field(Some(cert_f), "device") { Some(form::Json::Str(s)) => s, _ => "" }
-            let c_box = match form::json_field(Some(cert_f), "box") { Some(form::Json::Str(s)) => s, _ => "" }
-            match l.devices.get(c_dev) { Some(d) if d.sub == sub && c_box.length() > 0 => out.push((c_dev, c_box)), _ => () }
+            let c_dev = match form::json_field(Some(cert_f), "device") {
+              Some(form::Json::Str(s)) => s
+              _ => ""
+            }
+            let c_box = match form::json_field(Some(cert_f), "box") {
+              Some(form::Json::Str(s)) => s
+              _ => ""
+            }
+            match l.devices.get(c_dev) {
+              Some(d) if d.sub == sub && c_box.length() > 0 => out.push((c_dev, c_box))
+              _ => ()
+            }
           }
           Some(_) => ()
         }
@@ -335,12 +366,18 @@ fn vault_is_healthy_personal(
     Some(form::Json::Arr(ks)) => {
       for i in 0..<ks.length() {
         let cert_opt = form::json_field(Some(ks[i]), "cert")
-        let c_dev = match form::json_field(cert_opt, "device") { Some(form::Json::Str(s)) => s, _ => return false }
+        let c_dev = match form::json_field(cert_opt, "device") {
+          Some(form::Json::Str(s)) => s
+          _ => return false
+        }
         if !l.devices.contains(c_dev) {
           return false
         }
         match cert_opt {
-          Some(cf) => match vault::cert_ok(lv, Some(cf), true, vc) { None => (), Some(_) => return false }
+          Some(cf) => match vault::cert_ok(lv, Some(cf), true, vc) {
+            None => ()
+            Some(_) => return false
+          }
           None => return false
         }
       }
@@ -368,29 +405,41 @@ fn vault_choose_personal_for(
   }
   let lv = station_vault::lock_view_of(l)
   let vc = station_rules_bridge::vault_crypto_with(verify_fn)
-  let vaults = match vstore.vaults(l.ws) { Ok(vs) => vs, Err(_) => return "" }
+  let vaults = match vstore.vaults(l.ws) {
+    Ok(vs) => vs
+    Err(_) => return ""
+  }
   let mut first_healthy = ""
   let mut first_fallback = ""
   let mut owned_fallback = ""
   for i in 0..<vaults.length() {
     let v_f = vaults[i]
-    let is_del = match form::json_field(Some(v_f), "deleted") { Some(form::Json::Bool(true)) => true, _ => false }
+    let is_del = match form::json_field(Some(v_f), "deleted") {
+      Some(form::Json::Bool(true)) => true
+      _ => false
+    }
     if is_del {
       continue
     }
-    let is_ws_scope = match form::json_field(Some(v_f), "scope") { Some(form::Json::Str(s)) => s == "workspace", _ => false }
+    let is_ws_scope = match form::json_field(Some(v_f), "scope") {
+      Some(form::Json::Str(s)) => s == "workspace"
+      _ => false
+    }
     if is_ws_scope {
       continue
     }
     let members = vd_form_str_arr(v_f, "members")
-    if !vd_has_str(members, sub) {
+    if !str_arr_contains(members, sub) {
       continue
     }
     let mut keyed_to_user = false
     match form::json_field(Some(v_f), "keys") {
       Some(form::Json::Arr(ks)) => {
         for ki in 0..<ks.length() {
-          let c_dev = match form::json_field(form::json_field(Some(ks[ki]), "cert"), "device") { Some(form::Json::Str(s)) => s, _ => "" }
+          let c_dev = match form::json_field(form::json_field(Some(ks[ki]), "cert"), "device") {
+            Some(form::Json::Str(s)) => s
+            _ => ""
+          }
           if dev_set.contains(c_dev) {
             keyed_to_user = true
             break
@@ -402,11 +451,17 @@ fn vault_choose_personal_for(
     if !keyed_to_user {
       continue
     }
-    let vid = match form::json_field(Some(v_f), "id") { Some(form::Json::Str(s)) => s, _ => "" }
+    let vid = match form::json_field(Some(v_f), "id") {
+      Some(form::Json::Str(s)) => s
+      _ => ""
+    }
     if vid.length() == 0 {
       continue
     }
-    let owner_sub = match form::json_field(Some(v_f), "owner") { Some(form::Json::Str(s)) => s, _ => "" }
+    let owner_sub = match form::json_field(Some(v_f), "owner") {
+      Some(form::Json::Str(s)) => s
+      _ => ""
+    }
     let ok = vault_is_healthy_personal(l, lv, vc, v_f)
     if ok && first_healthy.length() == 0 {
       first_healthy = vid
@@ -437,8 +492,14 @@ fn vault_status_for(
   email_opt : Option[String],
   verify_fn : Option[(String, Bytes, Bytes, Bytes) -> Bool],
 ) -> String {
-  let email = match email_opt { Some(e) if e.length() > 0 => e, _ => return "none" }
-  let l = match lock_opt { Some(ls) => ls, None => return "plain" }
+  let email = match email_opt {
+    Some(e) if e.length() > 0 => e
+    _ => return "none"
+  }
+  let l = match lock_opt {
+    Some(ls) => ls
+    None => return "plain"
+  }
   let sub = match vault_member_sub_by_email(l, email) {
     Some(s) => s
     None => return if l.genesis.length() == 0 { "off" } else { "none" }
@@ -478,7 +539,10 @@ pub struct VaultListed {
 }
 
 fn form_opt_i64(j : form::Json, key : String) -> Option[Int64] {
-  match form::json_field(Some(j), key) { Some(form::Json::Num(n)) => Some(n.to_int64()), _ => None }
+  match form::json_field(Some(j), key) {
+    Some(form::Json::Num(n)) => Some(n.to_int64())
+    _ => None
+  }
 }
 
 fn vault_cross_listings(
@@ -497,23 +561,44 @@ fn vault_cross_listings(
     Ok(rs) => rs
     Err(_) => return []
   }
-  let want = match owner_filter { Some(o) => Some(jscase::lower(o.trim())), None => None }
+  let want = match owner_filter {
+    Some(o) => Some(jscase::lower(o.trim()))
+    None => None
+  }
   let out : Array[VaultListed] = []
   for i in 0..<rows.length() {
     let raw = match rows[i].get("body") { Some(base_codec::Json::Str(s)) => s, _ => continue }
-    let j = match base_codec::json_parse(raw) { base_codec::JsonParseResult::Ok(v) => v, _ => continue }
+    let j = match base_codec::json_parse(raw) {
+      base_codec::JsonParseResult::Ok(v) => v
+      _ => continue
+    }
     let entry_owner = station_common::json_str_field(j, "owner")
     match want {
-      Some(w) => match entry_owner { Some(eo) if jscase::lower(eo.trim()) == w => (), _ => continue }
+      Some(w) => match entry_owner {
+        Some(eo) if jscase::lower(eo.trim()) == w => ()
+        _ => continue
+      }
       None => ()
     }
-    let listing = match base_codec::json_get(j, "listing") { Some(base_codec::Json::Obj(fs)) => base_codec::json_obj(fs), _ => continue }
-    let v_id = match station_common::json_str_field(j, "vault") { Some(s) => s, None => continue }
-    let v_name = match station_common::json_str_field(j, "vaultName") { Some(s) => s, None => "" }
-    let it_id = match station_common::json_str_field(j, "item") { Some(s) => s, None => continue }
-    let src_ws = match station_common::json_str_field(j, "sourceWs") { Some(s) => s, None => "" }
-    let src_ws_name = match station_common::json_str_field(j, "sourceWsName") { Some(s) => s, None => "" }
-    let eff_owner = match entry_owner { Some(eo) => Some(jscase::lower(eo.trim())), None => want }
+    let listing = match base_codec::json_get(j, "listing") {
+      Some(base_codec::Json::Obj(fs)) => base_codec::json_obj(fs)
+      _ => continue
+    }
+    let v_id = match station_common::json_str_field(j, "vault") {
+      Some(v) => v
+      None => continue
+    }
+    let v_name = station_common::json_str_field(j, "vaultName").unwrap_or("")
+    let it_id = match station_common::json_str_field(j, "item") {
+      Some(v) => v
+      None => continue
+    }
+    let src_ws = station_common::json_str_field(j, "sourceWs").unwrap_or("")
+    let src_ws_name = station_common::json_str_field(j, "sourceWsName").unwrap_or("")
+    let eff_owner = match entry_owner {
+      Some(eo) => Some(jscase::lower(eo.trim()))
+      None => want
+    }
     out.push(VaultListed::{
       vault: v_id,
       vault_name: Some(v_name),
@@ -537,7 +622,10 @@ pub fn vault_mcp_listings(
   session : String,
   email_opt : Option[String],
 ) -> Array[VaultListed] {
-  let email = match email_opt { Some(e) if e.length() > 0 => e, _ => return [] }
+  let email = match email_opt {
+    Some(e) if e.length() > 0 => e
+    _ => return []
+  }
   let out : Array[VaultListed] = []
   match lock_opt {
     None => {
@@ -555,9 +643,18 @@ pub fn vault_mcp_listings(
         if station_common::json_bool_field(j, "deleted") == Some(true) {
           continue
         }
-        let listing = match base_codec::json_get(j, "listing") { Some(base_codec::Json::Obj(fs)) => base_codec::json_obj(fs), _ => continue }
-        let it_id = match station_common::json_str_field(j, "id") { Some(s) => s, None => continue }
-        let it_owner = match station_common::json_str_field(j, "owner") { Some(s) => Some(jscase::lower(s)), None => Some(email) }
+        let listing = match base_codec::json_get(j, "listing") {
+          Some(base_codec::Json::Obj(fs)) => base_codec::json_obj(fs)
+          _ => continue
+        }
+        let it_id = match station_common::json_str_field(j, "id") {
+          Some(v) => v
+          None => continue
+        }
+        let it_owner = match station_common::json_str_field(j, "owner") {
+          Some(s) => Some(jscase::lower(s))
+          None => Some(email)
+        }
         out.push(VaultListed::{
           vault: "plain",
           vault_name: None,
@@ -575,28 +672,43 @@ pub fn vault_mcp_listings(
         Some(sub) => {
           match whole_store.vault_store {
             Some(vs) => {
-              let vaults = match vs.vaults(l.ws) { Ok(xs) => xs, Err(_) => [] }
+              let vaults = match vs.vaults(l.ws) {
+                Ok(xs) => xs
+                Err(_) => []
+              }
               for vi in 0..<vaults.length() {
                 let v_f = vaults[vi]
-                let is_del = match form::json_field(Some(v_f), "deleted") { Some(form::Json::Bool(true)) => true, _ => false }
+                let is_del = match form::json_field(Some(v_f), "deleted") {
+                  Some(form::Json::Bool(true)) => true
+                  _ => false
+                }
                 if is_del {
                   continue
                 }
                 let members = vd_form_str_arr(v_f, "members")
-                if !vd_has_str(members, sub) {
+                if !str_arr_contains(members, sub) {
                   continue
                 }
                 let vid = match form::json_field(Some(v_f), "id") { Some(form::Json::Str(s)) => s, _ => continue }
                 let vname = match form::json_field(Some(v_f), "name") { Some(form::Json::Str(s)) => s, _ => "" }
-                let vscope = match form::json_field(Some(v_f), "scope") { Some(form::Json::Str(s)) if s == "workspace" => "workspace", _ => "personal" }
+                let vscope = match form::json_field(Some(v_f), "scope") {
+                  Some(form::Json::Str(s)) if s == "workspace" => "workspace"
+                  _ => "personal"
+                }
                 let v_owner_sub = match form::json_field(Some(v_f), "owner") { Some(form::Json::Str(s)) => s, _ => "" }
                 let v_owner_email = vd_lock_member_email(l, v_owner_sub)
                 let v_epoch = form_opt_i64(v_f, "epoch")
                 let v_lasts = match form::json_field(Some(v_f), "lasts") { Some(form::Json::Str(s)) => Some(s), _ => None }
-                let items = match vs.items(l.ws, vid) { Ok(xs) => xs, Err(_) => [] }
+                let items = match vs.items(l.ws, vid) {
+                  Ok(xs) => xs
+                  Err(_) => []
+                }
                 for ii in 0..<items.length() {
                   let it_f = items[ii]
-                  let it_del = match form::json_field(Some(it_f), "deleted") { Some(form::Json::Bool(true)) => true, _ => false }
+                  let it_del = match form::json_field(Some(it_f), "deleted") {
+                    Some(form::Json::Bool(true)) => true
+                    _ => false
+                  }
                   if it_del {
                     continue
                   }
@@ -605,7 +717,10 @@ pub fn vault_mcp_listings(
                   if it_epoch != v_epoch {
                     continue
                   }
-                  let listing_f = match form::json_field(Some(it_f), "listing") { Some(form::Json::Obj(fs)) => form::Json::Obj(fs), _ => continue }
+                  let listing_f = match form::json_field(Some(it_f), "listing") {
+                    Some(form::Json::Obj(fs)) => form::Json::Obj(fs)
+                    _ => continue
+                  }
                   let it_id = match form::json_field(Some(it_f), "id") { Some(form::Json::Str(s)) => s, _ => continue }
                   out.push(VaultListed::{
                     vault: vid,
@@ -643,7 +758,10 @@ fn vault_mcp_find_listing(
   wanted_raw : String,
   person_opt : Option[String],
 ) -> Result[(Option[VaultListed], Option[String]), String] {
-  let email_opt = match vault_person_for(st, session, person_opt) { Ok(e) => e, Err(e) => return Err(e) }
+  let email_opt = match vault_person_for(st, session, person_opt) {
+    Ok(e) => e
+    Err(e) => return Err(e)
+  }
   if email_opt.is_none() {
     return Ok((None, None))
   }
@@ -665,7 +783,7 @@ fn vault_mcp_find_listing(
   for i in 0..<locals.length() {
     let l = locals[i]
     let id_match = jscase::lower(l.item) == wanted
-    let lname = match station_common::json_str_field(l.listing, "name") { Some(s) => s, None => "" }
+    let lname = station_common::json_str_field(l.listing, "name").unwrap_or("")
     let name_match = jscase::lower(lname) == wanted
     if id_match {
       return Ok((Some(l), email_opt))
@@ -673,7 +791,7 @@ fn vault_mcp_find_listing(
     if name_match {
       let cross_same : Array[VaultListed] = []
       for ci in 0..<crosses.length() {
-        let cname = match station_common::json_str_field(crosses[ci].listing, "name") { Some(s) => s, None => "" }
+        let cname = station_common::json_str_field(crosses[ci].listing, "name").unwrap_or("")
         if jscase::lower(cname) == wanted {
           cross_same.push(crosses[ci])
         }
@@ -681,7 +799,10 @@ fn vault_mcp_find_listing(
       if cross_same.length() > 0 {
         let choices : Array[String] = [l.item + " (this workspace)"]
         for ci in 0..<cross_same.length() {
-          match cross_same[ci].cross { Some((_, ws_n, v_n)) => choices.push(cross_same[ci].item + " (" + ws_n + " / " + v_n + ")"), None => () }
+          match cross_same[ci].cross {
+            Some((_, ws_n, v_n)) => choices.push(cross_same[ci].item + " (" + ws_n + " / " + v_n + ")")
+            None => ()
+          }
         }
         return Err(
           "Multiple secrets named " +
@@ -702,7 +823,7 @@ fn vault_mcp_find_listing(
   }
   let cross_name_hits : Array[VaultListed] = []
   for ci in 0..<crosses.length() {
-    let cname = match station_common::json_str_field(crosses[ci].listing, "name") { Some(s) => s, None => "" }
+    let cname = station_common::json_str_field(crosses[ci].listing, "name").unwrap_or("")
     if jscase::lower(cname) == wanted {
       cross_name_hits.push(crosses[ci])
     }
@@ -711,10 +832,13 @@ fn vault_mcp_find_listing(
     return Ok((Some(cross_name_hits[0]), email_opt))
   }
   if cross_name_hits.length() > 1 {
-    let cname = match station_common::json_str_field(cross_name_hits[0].listing, "name") { Some(s) => s, None => "" }
+    let cname = station_common::json_str_field(cross_name_hits[0].listing, "name").unwrap_or("")
     let choices : Array[String] = []
     for ci in 0..<cross_name_hits.length() {
-      match cross_name_hits[ci].cross { Some((_, ws_n, v_n)) => choices.push(cross_name_hits[ci].item + " (" + ws_n + " / " + v_n + ")"), None => () }
+      match cross_name_hits[ci].cross {
+        Some((_, ws_n, v_n)) => choices.push(cross_name_hits[ci].item + " (" + ws_n + " / " + v_n + ")")
+        None => ()
+      }
     }
     return Err(
       "Multiple cross-workspace secrets are named " +
@@ -804,7 +928,10 @@ fn vault_pending_card_ts_in_db(db : sql_db::Db, thread_id : Int64) -> Result[Opt
         " ORDER BY p.n DESC LIMIT 1",
         [tid_j],
       ) {
-        Ok(Some(r)) => match r.get("ts") { Some(base_codec::Json::Str(ts)) if ts.length() > 0 => return Ok(Some(ts)), _ => () }
+        Ok(Some(r)) => match r.get("ts") {
+          Some(base_codec::Json::Str(ts)) if ts.length() > 0 => return Ok(Some(ts))
+          _ => ()
+        }
         Ok(None) => ()
         Err(e) => return Err(e)
       }
@@ -900,8 +1027,8 @@ fn vault_commit_request_with_card(
   now_sec : Int64,
 ) -> Result[Unit, String] {
   let raw_body = base_codec::json_stringify(req_body)
-  let vault_id = match station_common::json_str_field(req_body, "vault") { Some(s) => s, None => "" }
-  let item_id = match station_common::json_str_field(req_body, "item") { Some(s) => s, None => "" }
+  let vault_id = station_common::json_str_field(req_body, "vault").unwrap_or("")
+  let item_id = station_common::json_str_field(req_body, "item").unwrap_or("")
   let mut committed_n = 0L
   let mut committed_ts = ""
   match st.db.tx(fn(txdb : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
@@ -909,7 +1036,10 @@ fn vault_commit_request_with_card(
     let mut cts_j = base_codec::json_null()
     match (thr_opt, card_and_text_opt) {
       (Some(thr), Some((text, card_opt))) => {
-        let card_str_opt : Option[String] = match card_opt { Some(c) => Some(base_codec::json_stringify(c)), None => None }
+        let card_str_opt : Option[String] = match card_opt {
+          Some(c) => Some(base_codec::json_stringify(c))
+          None => None
+        }
         let next_n_est : Int64 = match txdb.first(
           "SELECT COALESCE(MAX(n), 0) + 1 AS nn FROM entries WHERE thread = ?1",
           [sql_db::int64_to_json(thr.id)],
@@ -920,7 +1050,10 @@ fn vault_commit_request_with_card(
         }
         let ts_str = vault_card_ts_format(now_ms, next_n_est)
         let msg = new_message(thr.id, "agent", session, now_ms, ts=Some(ts_str), text=Some(text), card=card_str_opt)
-        let (ins_n, _) = match station_store::insert_message_in_tx(txdb, msg) { Ok(res) => res, Err(e) => return Err(e) }
+        let (ins_n, _) = match station_store::insert_message_in_tx(txdb, msg) {
+          Ok(res) => res
+          Err(e) => return Err(e)
+        }
         committed_n = ins_n
         committed_ts = ts_str
         tid_j = sql_db::int64_to_json(thr.id)
@@ -996,10 +1129,16 @@ fn vault_commit_request_with_card(
             ("at", sql_db::int64_to_json(now_ms)),
           ]
           match card_opt { Some(c) => entry_fs.push(("card", c)), None => () }
-          let ev_target = station_api::EventTarget::{ ..station_api::EventTarget::everyone(), sees_thread: Some(thr.id.to_int()) }
+          let ev_target = station_api::EventTarget::{
+            ..station_api::EventTarget::everyone(),
+            sees_thread: Some(thr.id.to_int()),
+          }
           let _ = ev.emit(
             "thread",
-            base_codec::json_obj([("id", sql_db::int64_to_json(thr.id)), ("entries", base_codec::json_arr([base_codec::json_obj(entry_fs)]))]),
+            base_codec::json_obj([
+              ("id", sql_db::int64_to_json(thr.id)),
+              ("entries", base_codec::json_arr([base_codec::json_obj(entry_fs)])),
+            ]),
             ev_target,
             now_ms,
             None,
@@ -1019,7 +1158,10 @@ fn vault_emit_req_sse(
   req_body : base_codec::Json,
   now_ms : Int64,
 ) -> Unit {
-  match events_opt { Some(ev) => vd_emit_request_event(ev, req_body, now_ms), None => () }
+  match events_opt {
+    Some(ev) => vd_emit_request_event(ev, req_body, now_ms)
+    None => ()
+  }
 }
 
 fn vault_how_words(mode : String, hosts : Array[String]) -> String {
@@ -1079,7 +1221,10 @@ fn vault_lasts_of(
   listing : base_codec::Json,
   vault_lasts_opt : Option[String],
 ) -> Option[String] {
-  match station_common::json_str_field(listing, "lasts") { Some(l) if l.length() > 0 => return Some(l), _ => () }
+  match station_common::json_str_field(listing, "lasts") {
+    Some(l) if l.length() > 0 => return Some(l)
+    _ => ()
+  }
   match vault_lasts_opt { Some(l) if l.length() > 0 => return Some(l), _ => () }
   if vault_id == "plain" {
     match owner_opt {
@@ -1087,7 +1232,10 @@ fn vault_lasts_of(
         "SELECT lasts FROM vault_plain_lasts WHERE ws = ?1 AND LOWER(owner) = ?2",
         [base_codec::json_str(ws), base_codec::json_str(jscase::lower(own))],
       ) {
-        Ok(Some(r)) => match r.get("lasts") { Some(base_codec::Json::Str(s)) if s.length() > 0 => return Some(s), _ => () }
+        Ok(Some(r)) => match r.get("lasts") {
+          Some(base_codec::Json::Str(s)) if s.length() > 0 => return Some(s)
+          _ => ()
+        }
         _ => ()
       }
       None => ()
@@ -1096,7 +1244,10 @@ fn vault_lasts_of(
   } else {
     match whole_store.vault_store {
       Some(vs) => match vs.vault(ws, vault_id) {
-        Ok(Some(vf)) => match form::json_field(Some(vf), "lasts") { Some(form::Json::Str(s)) if s.length() > 0 => Some(s), _ => None }
+        Ok(Some(vf)) => match form::json_field(Some(vf), "lasts") {
+          Some(form::Json::Str(s)) if s.length() > 0 => Some(s)
+          _ => None
+        }
         _ => None
       }
       None => None
@@ -1114,27 +1265,42 @@ fn vault_build_use_card_and_text(
   vault_lasts_opt : Option[String],
   is_stillfail : Bool,
 ) -> (String, Option[base_codec::Json]) {
-  let req_id = match station_common::json_str_field(req_body, "id") { Some(s) => s, None => "" }
-  let vault_id = match station_common::json_str_field(req_body, "vault") { Some(s) => s, None => "" }
-  let mode = match station_common::json_str_field(req_body, "mode") { Some(s) => s, None => "env" }
-  let reason = match station_common::json_str_field(req_body, "reason") { Some(s) => s, None => "" }
+  let req_id = station_common::json_str_field(req_body, "id").unwrap_or("")
+  let vault_id = station_common::json_str_field(req_body, "vault").unwrap_or("")
+  let mode = station_common::json_str_field(req_body, "mode").unwrap_or("env")
+  let reason = station_common::json_str_field(req_body, "reason").unwrap_or("")
   let cmd_opt = station_common::json_str_field(req_body, "command")
   let hosts = match vd_str_arr(req_body, "hosts") {
     Some(hs) => hs
     None => match vd_str_arr(listing, "hosts") { Some(hs) => hs, None => [] }
   }
-  let lname = match station_common::json_str_field(listing, "name") { Some(s) => s, None => "" }
-  let cross_ws_name : Option[String] = match base_codec::json_get(req_body, "cross") { Some(c) => station_common::json_str_field(c, "workspaceName"), None => None }
-  let run_on_name : Option[String] = match base_codec::json_get(req_body, "runOn") { Some(ro) => station_common::json_str_field(ro, "name"), None => None }
+  let lname = station_common::json_str_field(listing, "name").unwrap_or("")
+  let cross_ws_name : Option[String] = match base_codec::json_get(req_body, "cross") {
+    Some(c) => station_common::json_str_field(c, "workspaceName")
+    None => None
+  }
+  let run_on_name : Option[String] = match base_codec::json_get(req_body, "runOn") {
+    Some(ro) => station_common::json_str_field(ro, "name")
+    None => None
+  }
   let parts : Array[String] = []
-  let cross_suffix = match cross_ws_name { Some(wn) if wn.length() > 0 => "（来自「" + wn + "」）", _ => "" }
+  let cross_suffix = match cross_ws_name {
+    Some(wn) if wn.length() > 0 => "（来自「" + wn + "」）"
+    _ => ""
+  }
   parts.push("申请使用「" + lname + "」" + cross_suffix + "：" + reason)
-  match cmd_opt { Some(c) if c.length() > 0 => parts.push("命令：`" + c + "`"), _ => () }
+  match cmd_opt {
+    Some(c) if c.length() > 0 => parts.push("命令：`" + c + "`")
+    _ => ()
+  }
   parts.push("方式：" + vault_how_words(mode, hosts))
-  match run_on_name { Some(rn) if rn.length() > 0 => parts.push("运行在：" + rn), _ => () }
+  match run_on_name {
+    Some(rn) if rn.length() > 0 => parts.push("运行在：" + rn)
+    _ => ()
+  }
   match base_codec::json_get(req_body, "timeout") {
     Some(t_obj) => {
-      let tk = match station_common::json_str_field(t_obj, "kind") { Some(s) => s, None => "idle" }
+      let tk = station_common::json_str_field(t_obj, "kind").unwrap_or("idle")
       let ts = match vd_safe_int64(t_obj, "seconds") { Some(v) => v, None => 3600L }
       parts.push("申请时限：" + (if tk == "idle" { "闲置" } else { "固定" }) + " " + (ts / 60L).to_string() + " 分钟")
     }
@@ -1157,7 +1323,10 @@ fn vault_build_use_card_and_text(
     options.push(vault_scope_option(allowed_scopes[i], i == allowed_scopes.length() - 1))
   }
   options.push(
-    base_codec::json_obj([("label", base_codec::json_str("拒绝")), ("detail", base_codec::json_str("通知 agent 已拒绝"))]),
+    base_codec::json_obj([
+      ("label", base_codec::json_str("拒绝")),
+      ("detail", base_codec::json_str("通知 agent 已拒绝")),
+    ]),
   )
   let v_fs : Array[(String, base_codec::Json)] = [
     ("request", base_codec::json_str(req_id)),
@@ -1166,16 +1335,31 @@ fn vault_build_use_card_and_text(
     ("mode", base_codec::json_str(mode)),
     ("hosts", if vd_hosted(mode) { jstr_arr(hosts) } else { base_codec::json_arr([]) }),
   ]
-  match cmd_opt { Some(c) if c.length() > 0 => v_fs.push(("command", base_codec::json_str(c))), _ => () }
-  match run_on_name { Some(rn) if rn.length() > 0 => v_fs.push(("station", base_codec::json_str(rn))), _ => () }
-  match base_codec::json_get(req_body, "timeout") { Some(t_obj) => v_fs.push(("timeout", t_obj)), None => () }
-  match base_codec::json_get(req_body, "cross") { Some(c_obj) => v_fs.push(("cross", c_obj)), None => () }
+  match cmd_opt {
+    Some(c) if c.length() > 0 => v_fs.push(("command", base_codec::json_str(c)))
+    _ => ()
+  }
+  match run_on_name {
+    Some(rn) if rn.length() > 0 => v_fs.push(("station", base_codec::json_str(rn)))
+    _ => ()
+  }
+  match base_codec::json_get(req_body, "timeout") {
+    Some(t_obj) => v_fs.push(("timeout", t_obj))
+    None => ()
+  }
+  match base_codec::json_get(req_body, "cross") {
+    Some(c_obj) => v_fs.push(("cross", c_obj))
+    None => ()
+  }
   let card_fs : Array[(String, base_codec::Json)] = [
     ("type", base_codec::json_str("options")),
     ("options", base_codec::json_arr(options)),
     ("vault", base_codec::json_obj(v_fs)),
   ]
-  match decider_opt { Some(d) if d.length() > 0 => card_fs.push(("assignee", base_codec::json_str(jscase::lower(d)))), _ => () }
+  match decider_opt {
+    Some(d) if d.length() > 0 => card_fs.push(("assignee", base_codec::json_str(jscase::lower(d))))
+    _ => ()
+  }
   (station_common::join_strings(parts, "\n\n"), Some(base_codec::json_obj(card_fs)))
 }
 
@@ -1183,12 +1367,15 @@ fn vault_build_save_card_and_text(
   req_body : base_codec::Json,
   is_stillfail : Bool,
 ) -> (String, Option[base_codec::Json]) {
-  let req_id = match station_common::json_str_field(req_body, "id") { Some(s) => s, None => "" }
-  let reason = match station_common::json_str_field(req_body, "reason") { Some(s) => s, None => "" }
-  let owner = match station_common::json_str_field(req_body, "owner") { Some(s) => s, None => "" }
-  let save_obj = match base_codec::json_get(req_body, "save") { Some(v) => v, None => base_codec::json_obj([]) }
-  let s_kind = match station_common::json_str_field(save_obj, "kind") { Some(s) => s, None => "token" }
-  let s_name = match station_common::json_str_field(save_obj, "name") { Some(s) => s, None => "" }
+  let req_id = station_common::json_str_field(req_body, "id").unwrap_or("")
+  let reason = station_common::json_str_field(req_body, "reason").unwrap_or("")
+  let owner = station_common::json_str_field(req_body, "owner").unwrap_or("")
+  let save_obj = match base_codec::json_get(req_body, "save") {
+    Some(v) => v
+    None => base_codec::json_obj([])
+  }
+  let s_kind = station_common::json_str_field(save_obj, "kind").unwrap_or("token")
+  let s_name = station_common::json_str_field(save_obj, "name").unwrap_or("")
   let s_about = station_common::json_str_field(save_obj, "about")
   let s_user = station_common::json_str_field(save_obj, "username")
   let s_file = station_common::json_str_field(save_obj, "filename")
@@ -1198,7 +1385,10 @@ fn vault_build_save_card_and_text(
   let first_mode = if s_modes.length() > 0 { s_modes[0] } else { "env" }
   let extra_meta = match s_user {
     Some(u) if u.length() > 0 => " · " + u
-    _ => match s_file { Some(f) if f.length() > 0 => " · " + f, _ => "" }
+    _ => match s_file {
+      Some(f) if f.length() > 0 => " · " + f
+      _ => ""
+    }
   }
   let kind_str = "（" + vault_kind_words(s_kind) + extra_meta + "）"
   let parts : Array[String] = []
@@ -1207,7 +1397,10 @@ fn vault_build_save_card_and_text(
   } else {
     parts.push("申请将「" + s_name + "」存入密钥库" + kind_str + "：" + reason)
   }
-  match s_about { Some(ab) if ab.length() > 0 => parts.push("说明：" + ab), _ => () }
+  match s_about {
+    Some(ab) if ab.length() > 0 => parts.push("说明：" + ab)
+    _ => ()
+  }
   if !is_stillfail {
     parts.push(if s_typed { "请在 still.fail 客户端的「密钥」中填写并存入。" } else { "请在 still.fail 客户端的「密钥」中批准。" })
     return (station_common::join_strings(parts, "\n\n"), None)
@@ -1237,7 +1430,10 @@ fn vault_build_save_card_and_text(
           ("detail", base_codec::json_str("agent 之后每次使用仍需你批准")),
           ("recommended", base_codec::json_bool(true)),
         ]),
-        base_codec::json_obj([("label", base_codec::json_str("拒绝")), ("detail", base_codec::json_str("不保存，通知 agent"))]),
+        base_codec::json_obj([
+          ("label", base_codec::json_str("拒绝")),
+          ("detail", base_codec::json_str("不保存，通知 agent")),
+        ]),
       ]),
     ),
     ("assignee", base_codec::json_str(jscase::lower(owner))),
@@ -1251,15 +1447,15 @@ fn vault_build_describe_card_and_text(
   decider_opt : Option[String],
   is_stillfail : Bool,
 ) -> (String, Option[base_codec::Json]) {
-  let req_id = match station_common::json_str_field(req_body, "id") { Some(s) => s, None => "" }
-  let reason = match station_common::json_str_field(req_body, "reason") { Some(s) => s, None => "" }
-  let mode = match station_common::json_str_field(req_body, "mode") { Some(s) => s, None => "env" }
+  let req_id = station_common::json_str_field(req_body, "id").unwrap_or("")
+  let reason = station_common::json_str_field(req_body, "reason").unwrap_or("")
+  let mode = station_common::json_str_field(req_body, "mode").unwrap_or("env")
   let d_obj = match base_codec::json_get(req_body, "describe") { Some(v) => v, None => base_codec::json_obj([]) }
   let name = match station_common::json_str_field(d_obj, "name") { Some(s) => s, None => "" }
   let about = match station_common::json_str_field(d_obj, "about") { Some(s) => s, None => "" }
   let was_obj = match base_codec::json_get(d_obj, "was") { Some(v) => v, None => base_codec::json_obj([]) }
-  let was_name = match station_common::json_str_field(was_obj, "name") { Some(s) => s, None => "" }
-  let was_about = match station_common::json_str_field(was_obj, "about") { Some(s) => s, None => "" }
+  let was_name = station_common::json_str_field(was_obj, "name").unwrap_or("")
+  let was_about = station_common::json_str_field(was_obj, "about").unwrap_or("")
   let what = if name != was_name && about != was_about {
     "名称与说明"
   } else if name != was_name {
@@ -1288,7 +1484,10 @@ fn vault_build_describe_card_and_text(
           ("detail", base_codec::json_str("按以上内容修改名称与说明")),
           ("recommended", base_codec::json_bool(true)),
         ]),
-        base_codec::json_obj([("label", base_codec::json_str("保持不变")), ("detail", base_codec::json_str("不作修改，通知 agent"))]),
+        base_codec::json_obj([
+          ("label", base_codec::json_str("保持不变")),
+          ("detail", base_codec::json_str("不作修改，通知 agent")),
+        ]),
       ]),
     ),
     (
@@ -1310,7 +1509,10 @@ fn vault_build_describe_card_and_text(
       ]),
     ),
   ]
-  match decider_opt { Some(d) if d.length() > 0 => card_fs.push(("assignee", base_codec::json_str(jscase::lower(d)))), _ => () }
+  match decider_opt {
+    Some(d) if d.length() > 0 => card_fs.push(("assignee", base_codec::json_str(jscase::lower(d))))
+    _ => ()
+  }
   (station_common::join_strings(parts, "\n\n"), Some(base_codec::json_obj(card_fs)))
 }
 
@@ -1319,9 +1521,9 @@ fn vault_build_remove_card_and_text(
   decider_opt : Option[String],
   is_stillfail : Bool,
 ) -> (String, Option[base_codec::Json]) {
-  let req_id = match station_common::json_str_field(req_body, "id") { Some(s) => s, None => "" }
-  let reason = match station_common::json_str_field(req_body, "reason") { Some(s) => s, None => "" }
-  let mode = match station_common::json_str_field(req_body, "mode") { Some(s) => s, None => "env" }
+  let req_id = station_common::json_str_field(req_body, "id").unwrap_or("")
+  let reason = station_common::json_str_field(req_body, "reason").unwrap_or("")
+  let mode = station_common::json_str_field(req_body, "mode").unwrap_or("env")
   let r_obj = match base_codec::json_get(req_body, "remove") { Some(v) => v, None => base_codec::json_obj([]) }
   let name = match station_common::json_str_field(r_obj, "name") { Some(s) => s, None => "" }
   let parts : Array[String] = ["申请删除密钥「" + name + "」：" + reason]
@@ -1339,7 +1541,10 @@ fn vault_build_remove_card_and_text(
           ("detail", base_codec::json_str("从密钥库删除这条密钥")),
           ("recommended", base_codec::json_bool(true)),
         ]),
-        base_codec::json_obj([("label", base_codec::json_str("保留")), ("detail", base_codec::json_str("不删除，通知 agent"))]),
+        base_codec::json_obj([
+          ("label", base_codec::json_str("保留")),
+          ("detail", base_codec::json_str("不删除，通知 agent")),
+        ]),
       ]),
     ),
     (
@@ -1354,7 +1559,10 @@ fn vault_build_remove_card_and_text(
       ]),
     ),
   ]
-  match decider_opt { Some(d) if d.length() > 0 => card_fs.push(("assignee", base_codec::json_str(jscase::lower(d)))), _ => () }
+  match decider_opt {
+    Some(d) if d.length() > 0 => card_fs.push(("assignee", base_codec::json_str(jscase::lower(d))))
+    _ => ()
+  }
   (station_common::join_strings(parts, "\n\n"), Some(base_codec::json_obj(card_fs)))
 }
 
@@ -1362,13 +1570,16 @@ fn vault_build_browse_card_and_text(
   req_body : base_codec::Json,
   is_stillfail : Bool,
 ) -> (String, Option[base_codec::Json]) {
-  let req_id = match station_common::json_str_field(req_body, "id") { Some(s) => s, None => "" }
-  let reason = match station_common::json_str_field(req_body, "reason") { Some(s) => s, None => "" }
-  let owner = match station_common::json_str_field(req_body, "owner") { Some(s) => s, None => "" }
+  let req_id = station_common::json_str_field(req_body, "id").unwrap_or("")
+  let reason = station_common::json_str_field(req_body, "reason").unwrap_or("")
+  let owner = station_common::json_str_field(req_body, "owner").unwrap_or("")
   let b_obj = match base_codec::json_get(req_body, "browse") { Some(v) => v, None => base_codec::json_obj([]) }
   let hint = station_common::json_str_field(b_obj, "workspace")
   let parts : Array[String] = ["申请查看你在其它工作区的个人密钥列表：" + reason]
-  match hint { Some(h) if h.length() > 0 => parts.push("目标工作区：" + h), _ => () }
+  match hint {
+    Some(h) if h.length() > 0 => parts.push("目标工作区：" + h)
+    _ => ()
+  }
   if !is_stillfail {
     parts.push("请在 still.fail 客户端的「密钥」中批准。")
     return (station_common::join_strings(parts, "\n\n"), None)
@@ -1383,7 +1594,10 @@ fn vault_build_browse_card_and_text(
           ("detail", base_codec::json_str("仅向本对话提供名称与说明，不含密钥明文")),
           ("recommended", base_codec::json_bool(true)),
         ]),
-        base_codec::json_obj([("label", base_codec::json_str("拒绝")), ("detail", base_codec::json_str("不提供，通知 agent"))]),
+        base_codec::json_obj([
+          ("label", base_codec::json_str("拒绝")),
+          ("detail", base_codec::json_str("不提供，通知 agent")),
+        ]),
       ]),
     ),
     ("assignee", base_codec::json_str(jscase::lower(owner))),
@@ -1417,15 +1631,30 @@ pub fn vault_rebox_for_cert(
   verify_fn : Option[(String, Bytes, Bytes, Bytes) -> Bool],
   now_ms : Int64,
 ) -> Bool {
-  let st = match whole_store.require_open() { Ok(s) => s, Err(_) => return true }
-  let vstore = match whole_store.require_vault_store() { Ok(vs) => vs, Err(_) => return true }
+  let st = match whole_store.require_open() {
+    Ok(s) => s
+    Err(_) => return true
+  }
+  let vstore = match whole_store.require_vault_store() {
+    Ok(vs) => vs
+    Err(_) => return true
+  }
   let lv = station_vault::lock_view_of(l)
   let vc = station_rules_bridge::vault_crypto_with(verify_fn)
-  match vault::cert_ok(lv, Some(cert_form), false, vc) { Some(_) => return true, None => () }
+  match vault::cert_ok(lv, Some(cert_form), false, vc) {
+    Some(_) => return true
+    None => ()
+  }
   let cert_dev = match form::json_field(Some(cert_form), "device") { Some(form::Json::Str(s)) => s, _ => return true }
   let cert_box = match form::json_field(Some(cert_form), "box") { Some(form::Json::Str(s)) => s, _ => return true }
-  let sub = match l.devices.get(cert_dev) { Some(d) => d.sub, None => return true }
-  let email = match vd_lock_member_email(l, sub) { Some(e) => e, None => return true }
+  let sub = match l.devices.get(cert_dev) {
+    Some(d) => d.sub
+    None => return true
+  }
+  let email = match vd_lock_member_email(l, sub) {
+    Some(e) => e
+    None => return true
+  }
   // Collect unsaved request IDs scoped to `(l.ws, email)` (or unscoped carried saves).
   let cand_ids : Array[String] = []
   let ukeys = whole_store.vault_unsaved.keys()
@@ -1453,7 +1682,10 @@ pub fn vault_rebox_for_cert(
   let mut all_ok = true
   for i in 0..<cand_ids.length() {
     let id = cand_ids[i]
-    let fields = match whole_store.vault_unsaved.get(id) { Some(f) => f, None => continue }
+    let fields = match whole_store.vault_unsaved.get(id) {
+      Some(f) => f
+      None => continue
+    }
     let row = match st.db.first(
       "SELECT body, thread, card_ts FROM vault_requests WHERE ws = ?1 AND id = ?2 AND status = 'pending'",
       [base_codec::json_str(l.ws), base_codec::json_str(id)],
@@ -1484,11 +1716,14 @@ pub fn vault_rebox_for_cert(
     if base_codec::json_get(req_j, "save").is_none() {
       continue
     }
-    let req_vault = match station_common::json_str_field(req_j, "vault") { Some(s) => s, None => "" }
+    let req_vault = station_common::json_str_field(req_j, "vault").unwrap_or("")
     if req_vault == "plain" {
       continue
     }
-    let req_owner = match station_common::json_str_field(req_j, "owner") { Some(s) => jscase::lower(s), None => "" }
+    let req_owner = match station_common::json_str_field(req_j, "owner") {
+      Some(s) => jscase::lower(s)
+      None => ""
+    }
     if req_owner != email {
       continue
     }
@@ -1498,8 +1733,8 @@ pub fn vault_rebox_for_cert(
     match base_codec::json_get(req_j, "sealed") {
       Some(base_codec::Json::Arr(xs)) => {
         for si in 0..<xs.length() {
-          let sb = match station_common::json_str_field(xs[si], "box") { Some(s) => s, None => "" }
-          let sd = match station_common::json_str_field(xs[si], "device") { Some(s) => s, None => "" }
+          let sb = station_common::json_str_field(xs[si], "box").unwrap_or("")
+          let sd = station_common::json_str_field(xs[si], "device").unwrap_or("")
           if sb == cert_box {
             already = true
             break
@@ -1581,7 +1816,10 @@ pub struct PreparedSecretRun {
 
 /// Safe filename for `mode == "file"` (1:1 Node `run.ts:119-122`).
 pub fn vault_safe_secret_filename(name_opt : Option[String]) -> String {
-  let n = match name_opt { Some(s) => s.trim(), None => "" }
+  let n = match name_opt {
+    Some(s) => s.trim()
+    None => ""
+  }
   if n.length() == 0 || n == "." || n == ".." {
     return "secret"
   }
@@ -1690,11 +1928,17 @@ pub fn vault_resolve_cwd_in_workspace_with(
     return Err("session workspace is empty")
   }
   let sep = if ws_norm.contains("\\") { "\\" } else { "/" }
-  let ws_clean = match vault_canonicalize_with_ancestor(sep, ws_norm, realpath_fn) { Ok(c) => c, Err(e) => return Err(e) }
+  let ws_clean = match vault_canonicalize_with_ancestor(sep, ws_norm, realpath_fn) {
+    Ok(c) => c
+    Err(e) => return Err(e)
+  }
   match trusted_sessions_root {
     Some(sr) if sr.trim().length() > 0 => {
       let sr_norm = sr.trim()
-      let canon_sessions = match vault_canonicalize_with_ancestor(sep, sr_norm, realpath_fn) { Ok(c) => c, Err(e) => return Err("cannot canonicalize sessions root: " + e) }
+      let canon_sessions = match vault_canonicalize_with_ancestor(sep, sr_norm, realpath_fn) {
+        Ok(c) => c
+        Err(e) => return Err("cannot canonicalize sessions root: " + e)
+      }
       if ws_clean == canon_sessions || !ws_clean.starts_with(canon_sessions + sep) {
         return Err("session workspace symlink escape")
       }
@@ -1734,7 +1978,10 @@ pub fn vault_resolve_cwd_in_workspace_with(
     }
     None => ws_norm
   }
-  let cand_clean = match vault_canonicalize_with_ancestor(sep, candidate, realpath_fn) { Ok(c) => c, Err(e) => return Err(e) }
+  let cand_clean = match vault_canonicalize_with_ancestor(sep, candidate, realpath_fn) {
+    Ok(c) => c
+    Err(e) => return Err(e)
+  }
   if cand_clean == ws_clean || cand_clean.starts_with(ws_clean + sep) {
     Ok(cand_clean)
   } else {
@@ -1793,7 +2040,10 @@ pub fn vault_record_audit_by_grant(
   detail : String,
   now_sec : Int64,
 ) -> Unit {
-  let st = match whole_store.require_open() { Ok(s) => s, Err(_) => return }
+  let st = match whole_store.require_open() {
+    Ok(s) => s
+    Err(_) => return
+  }
   let (ws, vault_id, item_id) = match whole_store.vault_held_meta.get(grant_id) {
     Some((req_j, _, _)) => (
       match station_common::json_str_field(req_j, "ws") { Some(s) => s, None => "" },
@@ -1835,8 +2085,11 @@ pub fn vault_renew_and_audit_use(
         let mut req_ws = ""
         match whole_store.vault_held_meta.get(grant_id) {
           Some((req_j, _, _)) => {
-            is_plain = match station_common::json_str_field(req_j, "vault") { Some("plain") => true, _ => false }
-            req_ws = match station_common::json_str_field(req_j, "ws") { Some(s) => s, None => "" }
+            is_plain = match station_common::json_str_field(req_j, "vault") {
+              Some("plain") => true
+              _ => false
+            }
+            req_ws = station_common::json_str_field(req_j, "ws").unwrap_or("")
           }
           None => ()
         }
@@ -1908,16 +2161,22 @@ fn vault_spend_plain_grant_cas(
     Ok(None) => return Err("persisted plain grant missing: ask again")
     Err(e) => return Err("plain grant lookup failed: " + e.message)
   }
-  let raw_body = match row.get("body") { Some(base_codec::Json::Str(s)) => s, _ => return Err("malformed persisted plain grant") }
-  let stored = match base_codec::json_parse(raw_body) { base_codec::JsonParseResult::Ok(j) => j, _ => return Err("malformed persisted plain grant JSON") }
+  let raw_body = match row.get("body") {
+    Some(base_codec::Json::Str(s)) => s
+    _ => return Err("malformed persisted plain grant")
+  }
+  let stored = match base_codec::json_parse(raw_body) {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => return Err("malformed persisted plain grant JSON")
+  }
   // Verify stored request & grant identity matches `(ws, session, grant_id, "plain", item, mode)`.
   match base_codec::json_get(stored, "request") {
     Some(rj) => {
       let r_id = match station_common::json_str_field(rj, "id") { Some(s) => s, None => "" }
       let r_ws = match station_common::json_str_field(rj, "ws") { Some(s) => s, None => "" }
-      let r_sess = match station_common::json_str_field(rj, "session") { Some(s) => s, None => "" }
-      let r_vault = match station_common::json_str_field(rj, "vault") { Some(s) => s, None => "" }
-      let r_item = match station_common::json_str_field(rj, "item") { Some(s) => s, None => "" }
+      let r_sess = station_common::json_str_field(rj, "session").unwrap_or("")
+      let r_vault = station_common::json_str_field(rj, "vault").unwrap_or("")
+      let r_item = station_common::json_str_field(rj, "item").unwrap_or("")
       if r_id != grant_id
       || r_ws != ws
       || r_sess != session
@@ -1934,18 +2193,27 @@ fn vault_spend_plain_grant_cas(
       if gm != expected_mode {
         return Err("persisted plain grant mode mismatch")
       }
-      match vd_safe_int64(gj, "exp") { Some(e) if e > 0L => e, _ => return Err("malformed persisted plain grant exp") }
+      match vd_safe_int64(gj, "exp") {
+        Some(e) if e > 0L => e
+        _ => return Err("malformed persisted plain grant exp")
+      }
     }
     None => return Err("malformed persisted plain grant (missing grant)")
   }
-  let cur_uses = match vd_safe_int64(stored, "uses") { Some(u) if u >= 0L => u, _ => return Err("malformed persisted plain grant uses") }
+  let cur_uses = match vd_safe_int64(stored, "uses") {
+    Some(u) if u >= 0L => u
+    _ => return Err("malformed persisted plain grant uses")
+  }
   if is_once && cur_uses != 0L {
     return Err("this grant was for one use and is used: ask again")
   }
   // Treat malformed `until` as corrupt (fail-closed) rather than falling back to `grant.exp`!
   let exp_sec : Int64 = match base_codec::json_get(stored, "until") {
     None => grant_exp
-    Some(_) => match vd_safe_int64(stored, "until") { Some(u) if u > 0L => u, _ => return Err("malformed persisted plain grant until") }
+    Some(_) => match vd_safe_int64(stored, "until") {
+      Some(u) if u > 0L => u
+      _ => return Err("malformed persisted plain grant until")
+    }
   }
   if exp_sec <= now_sec {
     return Err("this grant ran out: ask again")
@@ -1985,17 +2253,27 @@ pub fn prepare_secret_run(
   now_ms : Int64,
   this_station_name : String = "",
 ) -> Result[PreparedSecretRun, String] {
-  let st = match whole_store.require_open() { Ok(s) => s, Err(e) => return Err(e) }
-  let srow = match st.get_session(session) { Ok(Some(r)) => r, Ok(None) => return Err("unknown session " + session), Err(e) => return Err("session lookup failed: " + e.message) }
+  let st = match whole_store.require_open() {
+    Ok(s) => s
+    Err(e) => return Err(e)
+  }
+  let srow = match st.get_session(session) {
+    Ok(Some(r)) => r
+    Ok(None) => return Err("unknown session " + session)
+    Err(e) => return Err("session lookup failed: " + e.message)
+  }
   if srow.archived_at.is_some() {
     return Err("this grant ended with its chat (archived): ask again")
   }
   let ws = match srow.ws { Some(w) if w.length() > 0 => w, _ => home_ws }
-  let grant_id = match station_common::json_str_field(args, "grant") { Some(g) => g.trim(), None => "" }
+  let grant_id = match station_common::json_str_field(args, "grant") {
+    Some(g) => g.trim()
+    None => ""
+  }
   if grant_id.length() == 0 {
     return Err("grant is required")
   }
-  let command = jstr_or(args, "command", "")
+  let command = station_common::json_str_field(args, "command").unwrap_or("")
   if command.trim().length() == 0 {
     return Err("command is required")
   }
@@ -2047,16 +2325,22 @@ pub fn prepare_secret_run(
   let mut req_item = ""
   match whole_store.vault_held_meta.get(grant_id) {
     Some((req_j, _, _)) => {
-      req_vault = match station_common::json_str_field(req_j, "vault") { Some(s) => s, None => "" }
-      req_item = match station_common::json_str_field(req_j, "item") { Some(s) => s, None => "" }
+      req_vault = station_common::json_str_field(req_j, "vault").unwrap_or("")
+      req_item = station_common::json_str_field(req_j, "item").unwrap_or("")
       match base_codec::json_get(req_j, "runOn") {
         Some(base_codec::Json::Null) | None => ()
         Some(ro) => {
           let ro_id = match station_common::json_str_field(ro, "id") {
             Some(s) if s.trim().length() > 0 => s.trim()
-            _ => match station_common::json_str_field(ro, "station") { Some(s) if s.trim().length() > 0 => s.trim(), _ => "" }
+            _ => match station_common::json_str_field(ro, "station") {
+              Some(s) if s.trim().length() > 0 => s.trim()
+              _ => ""
+            }
           }
-          let ro_name = match station_common::json_str_field(ro, "name") { Some(s) if s.trim().length() > 0 => s.trim(), _ => ro_id }
+          let ro_name = match station_common::json_str_field(ro, "name") {
+            Some(s) if s.trim().length() > 0 => s.trim()
+            _ => ro_id
+          }
           // Strict canonical station_id match for issued grant `runOn.id` (NEVER match display name!).
           if ro_id.length() == 0 || ro_id != this_station_id {
             let label = if ro_name.length() > 0 { ro_name } else { "another station" }
@@ -2076,11 +2360,17 @@ pub fn prepare_secret_run(
     }
     None => ()
   }
-  let secret_val = match g.secret.value() { Some(v) => v, None => return Err("the grant's secret has no value to use") }
+  let secret_val = match g.secret.value() {
+    Some(v) => v
+    None => return Err("the grant's secret has no value to use")
+  }
   // Security check BEFORE spending: SSH mode requires a supported unencrypted Ed25519 key.
   match g.mode {
     station_vault::DeliveryMode::Ssh => {
-      match station_vault::parse_openssh_ed25519_key(secret_val) { Ok(_) => (), Err(e) => return Err("SSH agent currently supports unencrypted Ed25519 keys only: " + e) }
+      match station_vault::parse_openssh_ed25519_key(secret_val) {
+        Ok(_) => ()
+        Err(e) => return Err("SSH agent currently supports unencrypted Ed25519 keys only: " + e)
+      }
     }
     _ => ()
   }
@@ -2125,10 +2415,16 @@ pub fn prepare_secret_run(
   }
   // For `env`/`file`, delivery happens immediately at spawn; for `proxy`/`ssh`, idle renewal happens
   // on actual proxy swap / SSH sign (`vault_renew_and_audit_use`).
-  let renew_now_idle : Int64 = match g.mode { station_vault::DeliveryMode::Proxy | station_vault::DeliveryMode::Ssh => 0L, _ => g.idle_sec }
+  let renew_now_idle : Int64 = match g.mode {
+    station_vault::DeliveryMode::Proxy | station_vault::DeliveryMode::Ssh => 0L
+    _ => g.idle_sec
+  }
   // For plain grants, atomically CAS-spend in SQLite (`secrets.ts:355-377`).
   if req_vault == "plain" {
-    match vault_spend_plain_grant_cas(st, ws, session, grant_id, req_item, g.mode.as_str(), is_once, renew_now_idle, now_sec) { Ok(_) => (), Err(e) => return Err(e) }
+    match vault_spend_plain_grant_cas(st, ws, session, grant_id, req_item, g.mode.as_str(), is_once, renew_now_idle, now_sec) {
+      Ok(_) => ()
+      Err(e) => return Err(e)
+    }
   }
   // All preconditions satisfied -> spend the in-memory grant now!
   g.uses = g.uses + 1
@@ -2169,7 +2465,10 @@ pub fn format_secret_run_output(
   } else {
     match exit_code {
       Some(c) => "exit code " + c.to_string()
-      None => match signal_name { Some(sig) if sig.length() > 0 => "ended by " + sig, _ => "ended" }
+      None => match signal_name {
+        Some(sig) if sig.length() > 0 => "ended by " + sig
+        _ => "ended"
+      }
     }
   }
   let cut_str = if cut { " (output cut in the middle)" } else { "" }
@@ -2212,30 +2511,48 @@ pub fn handle_vault_mcp_tool(
   args : base_codec::Json,
   now_ms : Int64,
 ) -> station_tools::ToolReply {
-  let st = match whole_store.require_open() { Ok(s) => s, Err(e) => return station_tools::error_reply(e) }
+  let st = match whole_store.require_open() {
+    Ok(s) => s
+    Err(e) => return station_tools::error_reply(e)
+  }
   let ws = match session_effective_ws(st, session, home_ws) {
     Ok(Some(w)) => w
     Ok(None) => return station_tools::error_reply("unknown session " + session)
     Err(e) => return station_tools::error_reply(e)
   }
-  let lock_opt : Option[lock::LockState] = match deps.lock_of { Some(f) => f(ws), None => None }
+  let lock_opt : Option[lock::LockState] = match deps.lock_of {
+    Some(f) => f(ws)
+    None => None
+  }
   let now_sec = now_ms / 1000L
 
   // ── 1. secret_list ──
   if tool == "secret_list" {
     if station_common::json_bool_field(args, "other_workspaces") == Some(true) {
-      let email_opt = match vault_person_for(st, session, station_common::json_str_field(args, "person")) { Ok(e) => e, Err(e) => return station_tools::error_reply(e) }
+      let email_opt = match vault_person_for(st, session, station_common::json_str_field(args, "person")) {
+        Ok(e) => e
+        Err(e) => return station_tools::error_reply(e)
+      }
       let email = match email_opt {
         Some(e) => e
         None => return station_tools::error_reply("No one started this chat: there is no one to ask for other workspaces' personal secrets; name the person (person).")
       }
-      let reason = match station_common::json_str_field(args, "reason") { Some(r) => r.trim(), None => "" }
+      let reason = match station_common::json_str_field(args, "reason") {
+        Some(r) => r.trim()
+        None => ""
+      }
       if reason.length() == 0 {
         return station_tools::error_reply("reason is required: why you need to browse their personal secrets in other workspaces")
       }
-      let uid = match vault_ulid(now_ms, rng) { Ok(u) => u, Err(e) => return station_tools::error_reply(e) }
+      let uid = match vault_ulid(now_ms, rng) {
+        Ok(u) => u
+        Err(e) => return station_tools::error_reply(e)
+      }
       let req_id = "r_" + uid
-      let hint = match station_common::json_str_field(args, "workspace") { Some(w) => w.trim(), None => "" }
+      let hint = match station_common::json_str_field(args, "workspace") {
+        Some(w) => w.trim()
+        None => ""
+      }
       let browse_obj = if hint.length() > 0 {
         base_codec::json_obj([("workspace", base_codec::json_str(hint))])
       } else {
@@ -2297,26 +2614,41 @@ pub fn handle_vault_mcp_tool(
       )
     }
     let person_opt = station_common::json_str_field(args, "person")
-    let email_opt = match vault_person_for(st, session, person_opt) { Ok(e) => e, Err(e) => return station_tools::error_reply(e) }
+    let email_opt = match vault_person_for(st, session, person_opt) {
+      Ok(e) => e
+      Err(e) => return station_tools::error_reply(e)
+    }
     let listed = vault_mcp_listings(whole_store, st, ws, lock_opt, session, email_opt)
     let items_json : Array[base_codec::Json] = []
     for i in 0..<listed.length() {
       let l = listed[i]
-      let name = match station_common::json_str_field(l.listing, "name") { Some(s) => s, None => "" }
-      let kind = match station_common::json_str_field(l.listing, "kind") { Some(s) => s, None => "token" }
+      let name = station_common::json_str_field(l.listing, "name").unwrap_or("")
+      let kind = station_common::json_str_field(l.listing, "kind").unwrap_or("token")
       let modes = match vd_str_arr(l.listing, "modes") { Some(ms) => ms, None => [] }
       let hosts = match vd_str_arr(l.listing, "hosts") { Some(hs) => hs, None => [] }
       let fs : Array[(String, base_codec::Json)] = [
         ("item", base_codec::json_str(l.item)),
         ("name", base_codec::json_str(name)),
       ]
-      match station_common::json_str_field(l.listing, "about") { Some(ab) if ab.length() > 0 => fs.push(("about", base_codec::json_str(ab))), _ => () }
+      match station_common::json_str_field(l.listing, "about") {
+        Some(ab) if ab.length() > 0 => fs.push(("about", base_codec::json_str(ab)))
+        _ => ()
+      }
       fs.push(("kind", base_codec::json_str(kind)))
       fs.push(("modes", jstr_arr(modes)))
       fs.push(("hosts", jstr_arr(hosts)))
-      match station_common::json_str_field(l.listing, "env") { Some(ev) if ev.length() > 0 => fs.push(("env", base_codec::json_str(ev))), _ => () }
-      match l.vault_name { Some(vn) => fs.push(("vaultName", base_codec::json_str(vn))), None => () }
-      match l.vault_scope { Some(sc) => fs.push(("scope", base_codec::json_str(sc))), None => () }
+      match station_common::json_str_field(l.listing, "env") {
+        Some(ev) if ev.length() > 0 => fs.push(("env", base_codec::json_str(ev)))
+        _ => ()
+      }
+      match l.vault_name {
+        Some(vn) => fs.push(("vaultName", base_codec::json_str(vn)))
+        None => ()
+      }
+      match l.vault_scope {
+        Some(sc) => fs.push(("scope", base_codec::json_str(sc)))
+        None => ()
+      }
       match l.cross {
         Some((cws, cws_name, _)) => {
           fs.push(("crossWorkspace", base_codec::json_bool(true)))
@@ -2332,15 +2664,25 @@ pub fn handle_vault_mcp_tool(
     for i in 0..<active_grants.length() {
       let g = active_grants[i]
       let mode_s = g.mode.as_str()
-      let scope_s = match g.grant_scope { station_vault::GrantScope::Once => "once", station_vault::GrantScope::Hour => "hour", station_vault::GrantScope::Chat => "chat" }
+      let scope_s = match g.grant_scope {
+        station_vault::GrantScope::Once => "once"
+        station_vault::GrantScope::Hour => "hour"
+        station_vault::GrantScope::Chat => "chat"
+      }
       let mut item_id = ""
       let mut timeout_opt : Option[base_codec::Json] = None
       let mut station_opt : Option[String] = None
       match whole_store.vault_held_meta.get(g.id) {
         Some((req_j, grant_j, _)) => {
-          match station_common::json_str_field(req_j, "item") { Some(s) => item_id = s, None => () }
+          match station_common::json_str_field(req_j, "item") {
+            Some(s) => item_id = s
+            None => ()
+          }
           timeout_opt = base_codec::json_get(grant_j, "timeout")
-          match base_codec::json_get(req_j, "runOn") { Some(ro) => station_opt = station_common::json_str_field(ro, "name"), None => () }
+          match base_codec::json_get(req_j, "runOn") {
+            Some(ro) => station_opt = station_common::json_str_field(ro, "name")
+            None => ()
+          }
         }
         None => ()
       }
@@ -2352,18 +2694,30 @@ pub fn handle_vault_mcp_tool(
         ("scope", base_codec::json_str(scope_s)),
         ("until", base_codec::json_str(vault_iso_utc(g.expires_sec))),
       ]
-      match timeout_opt { Some(t) => gfs.push(("timeout", t)), None => () }
+      match timeout_opt {
+        Some(t) => gfs.push(("timeout", t))
+        None => ()
+      }
       if mode_s == "proxy" {
         gfs.push(("placeholder", base_codec::json_str(station_vault::placeholder(g.id))))
       }
-      match station_opt { Some(sn) if sn.length() > 0 => gfs.push(("station", base_codec::json_str(sn))), _ => () }
-      match g.secret.account() { Some(u) => gfs.push(("username", base_codec::json_str(u))), None => () }
+      match station_opt {
+        Some(sn) if sn.length() > 0 => gfs.push(("station", base_codec::json_str(sn)))
+        _ => ()
+      }
+      match g.secret.account() {
+        Some(u) => gfs.push(("username", base_codec::json_str(u)))
+        None => ()
+      }
       grants_json.push(base_codec::json_obj(gfs))
     }
     let v_status = vault_status_for(whole_store, lock_opt, email_opt, deps.verify_fn)
     let v_words = vault_status_words(v_status)
     if items_json.length() == 0 && grants_json.length() == 0 {
-      let who_str = match person_opt { Some(p) if p.trim().length() > 0 => p.trim(), _ => "whoever started this chat" }
+      let who_str = match person_opt {
+        Some(p) if p.trim().length() > 0 => p.trim()
+        _ => "whoever started this chat"
+      }
       return station_tools::text_reply(
         "No secrets may be asked for here: this station holds none of the vault's items open to agents for " +
         who_str +
@@ -2384,8 +2738,11 @@ pub fn handle_vault_mcp_tool(
 
   // ── 2. secret_use ──
   if tool == "secret_use" {
-    let item_arg = match station_common::json_str_field(args, "item") { Some(s) => s, None => "" }
-    let reason = match station_common::json_str_field(args, "reason") { Some(s) => s.trim(), None => "" }
+    let item_arg = station_common::json_str_field(args, "item").unwrap_or("")
+    let reason = match station_common::json_str_field(args, "reason") {
+      Some(s) => s.trim()
+      None => ""
+    }
     let person_opt = station_common::json_str_field(args, "person")
     let (found_opt, email_opt) = match vault_mcp_find_listing(whole_store, st, ws, lock_opt, session, item_arg, person_opt) {
       Ok(res) => res
@@ -2435,12 +2792,12 @@ pub fn handle_vault_mcp_tool(
     }
     let listing_modes = match vd_str_arr(found.listing, "modes") { Some(ms) => ms, None => [] }
     let listing_hosts = match vd_str_arr(found.listing, "hosts") { Some(hs) => hs, None => [] }
-    let listing_name = match station_common::json_str_field(found.listing, "name") { Some(s) => s, None => "" }
+    let listing_name = station_common::json_str_field(found.listing, "name").unwrap_or("")
     let mode = match station_common::json_str_field(args, "mode") {
       Some(m) if m.trim().length() > 0 => m.trim()
       _ => if listing_modes.length() > 0 { listing_modes[0] } else { "env" }
     }
-    if !vd_has_str(listing_modes, mode) {
+    if !str_arr_contains(listing_modes, mode) {
       return station_tools::error_reply("「" + listing_name + "」 is given only by " + station_common::join_strings(listing_modes, ", ") + ".")
     }
     if reason.length() == 0 {
@@ -2449,7 +2806,7 @@ pub fn handle_vault_mcp_tool(
     let timeout_j : base_codec::Json = match base_codec::json_get(args, "timeout") {
       None => base_codec::json_obj([("kind", base_codec::json_str("idle")), ("seconds", base_codec::json_int(3600))])
       Some(t_obj) => {
-        let tk = match station_common::json_str_field(t_obj, "kind") { Some(s) => s, None => "" }
+        let tk = station_common::json_str_field(t_obj, "kind").unwrap_or("")
         let ts = match vd_safe_int64(t_obj, "seconds") { Some(v) => v, None => -1L }
         if (tk != "idle" && tk != "fixed") || ts < 60L || ts > 2592000L || (ts % 60L) != 0L {
           return station_tools::error_reply("timeout must be idle or fixed, in whole minutes from 1 minute to 30 days")
@@ -2468,12 +2825,18 @@ pub fn handle_vault_mcp_tool(
       }
       _ => if vd_hosted(mode) { listing_hosts } else { [] }
     }
-    let uid = match vault_ulid(now_ms, rng) { Ok(u) => u, Err(e) => return station_tools::error_reply(e) }
+    let uid = match vault_ulid(now_ms, rng) {
+      Ok(u) => u
+      Err(e) => return station_tools::error_reply(e)
+    }
     let req_id = "r_" + uid
     let is_plain = found.cross.is_none() && found.vault == "plain"
     let mut box_pub = ""
     if !is_plain {
-      let (priv, pub_k) = match vault_new_box_pair(rng) { Ok(pair) => pair, Err(e) => return station_tools::error_reply(e) }
+      let (priv, pub_k) = match vault_new_box_pair(rng) {
+        Ok(pair) => pair
+        Err(e) => return station_tools::error_reply(e)
+      }
       whole_store.vault_boxes.set(req_id, priv)
       box_pub = pub_k
     }
@@ -2498,7 +2861,10 @@ pub fn handle_vault_mcp_tool(
       ("at", base_codec::json_int64(now_sec)),
       ("status", base_codec::json_str("pending")),
     ]
-    match station_common::json_str_field(args, "command") { Some(c) if c.length() > 0 => req_fs.push(("command", base_codec::json_str(c))), _ => () }
+    match station_common::json_str_field(args, "command") {
+      Some(c) if c.length() > 0 => req_fs.push(("command", base_codec::json_str(c)))
+      _ => ()
+    }
     if hosts.length() > 0 {
       req_fs.push(("hosts", jstr_arr(hosts)))
     }
@@ -2512,7 +2878,10 @@ pub fn handle_vault_mcp_tool(
       }
       _ => ()
     }
-    match owner_email { Some(oe) if oe.length() > 0 => req_fs.push(("owner", base_codec::json_str(oe))), _ => () }
+    match owner_email {
+      Some(oe) if oe.length() > 0 => req_fs.push(("owner", base_codec::json_str(oe)))
+      _ => ()
+    }
     match found.cross {
       Some((cws, cws_n, cv_n)) => {
         req_fs.push((
@@ -2583,7 +2952,10 @@ pub fn handle_vault_mcp_tool(
 
   // ── 3. secret_save ──
   if tool == "secret_save" {
-    let kind = match station_common::json_str_field(args, "kind") { Some(k) => k.trim(), None => "" }
+    let kind = match station_common::json_str_field(args, "kind") {
+      Some(k) => k.trim()
+      None => ""
+    }
     // Explicitly refuse unsupported input flows (never write partial/broken requests).
     if kind == "browser" {
       return station_tools::error_reply("Refused: kind=\"browser\" sign-in capture is not wired in secret_save yet.")
@@ -2609,20 +2981,32 @@ pub fn handle_vault_mcp_tool(
     if kind != "token" && kind != "login" && kind != "ssh_key" && kind != "file" {
       return station_tools::error_reply("kind is token, login, ssh_key, file or browser")
     }
-    let email_opt = match vault_person_for(st, session, station_common::json_str_field(args, "person")) { Ok(e) => e, Err(e) => return station_tools::error_reply(e) }
+    let email_opt = match vault_person_for(st, session, station_common::json_str_field(args, "person")) {
+      Ok(e) => e
+      Err(e) => return station_tools::error_reply(e)
+    }
     let email = match email_opt {
       Some(e) => e
       None => return station_tools::error_reply("No one started this chat: there is no one to keep a secret for; name the person it is for (person).")
     }
-    let name = match station_common::json_str_field(args, "name") { Some(s) => s.trim(), None => "" }
+    let name = match station_common::json_str_field(args, "name") {
+      Some(s) => s.trim()
+      None => ""
+    }
     if name.length() == 0 || name.length() > 200 {
       return station_tools::error_reply("name is required (at most 200 characters): what the person and agents will know it by")
     }
-    let reason = match station_common::json_str_field(args, "reason") { Some(s) => s.trim(), None => "" }
+    let reason = match station_common::json_str_field(args, "reason") {
+      Some(s) => s.trim()
+      None => ""
+    }
     if reason.length() == 0 {
       return station_tools::error_reply("reason is required: why it is worth keeping, for the person deciding")
     }
-    let about = match station_common::json_str_field(args, "about") { Some(s) => s.trim(), None => "" }
+    let about = match station_common::json_str_field(args, "about") {
+      Some(s) => s.trim()
+      None => ""
+    }
     if about.length() == 0 {
       return station_tools::error_reply("about is required: what it is for and how it is used, for whoever uses it next")
     }
@@ -2642,7 +3026,7 @@ pub fn handle_vault_mcp_tool(
       Some(hs) => {
         for i in 0..<hs.length() {
           let h = jscase::lower(hs[i].trim())
-          if h.length() > 0 && !vd_has_str(hosts, h) {
+          if h.length() > 0 && !str_arr_contains(hosts, h) {
             if !vd_is_listing_host(h) {
               return station_tools::error_reply("a listing's hosts are host names")
             }
@@ -2660,7 +3044,7 @@ pub fn handle_vault_mcp_tool(
           if m != "proxy" && m != "ssh" && m != "env" && m != "file" && m != "browser" {
             return station_tools::error_reply("modes are proxy, ssh, env, file or browser")
           }
-          if !vd_has_str(dedup, m) {
+          if !str_arr_contains(dedup, m) {
             dedup.push(m)
           }
         }
@@ -2676,16 +3060,16 @@ pub fn handle_vault_mcp_tool(
         ["env"]
       }
     }
-    if vd_has_str(modes, "ssh") != (kind == "ssh_key") {
+    if str_arr_contains(modes, "ssh") != (kind == "ssh_key") {
       return station_tools::error_reply("an SSH key is given by ssh (or env), and only an SSH key is")
     }
     if kind == "file" && (modes.length() != 1 || modes[0] != "file") {
       return station_tools::error_reply("a file is given as a file (modes: [\"file\"])")
     }
-    if vd_has_str(modes, "file") && kind != "file" {
+    if str_arr_contains(modes, "file") && kind != "file" {
       return station_tools::error_reply("a file is given as a file, and only a file is")
     }
-    if vd_has_str(modes, "proxy") && hosts.length() == 0 {
+    if str_arr_contains(modes, "proxy") && hosts.length() == 0 {
       return station_tools::error_reply("given through the proxy, it names its hosts")
     }
     let env_opt : Option[String] = match station_common::json_str_field(args, "env") {
@@ -2703,7 +3087,10 @@ pub fn handle_vault_mcp_tool(
       None => None
     }
     // Check lock & member eligibility BEFORE creating any request or box.
-    let sub_opt : Option[String] = match lock_opt { Some(l) => vault_member_sub_by_email(l, email), None => None }
+    let sub_opt : Option[String] = match lock_opt {
+      Some(l) => vault_member_sub_by_email(l, email)
+      None => None
+    }
     match lock_opt {
       Some(l) => {
         if sub_opt.is_none() && l.genesis.length() > 0 {
@@ -2714,11 +3101,17 @@ pub fn handle_vault_mcp_tool(
     }
     let typed = value_opt.is_none() && path_opt.is_none()
     let mut secret_val = ""
-    let mut filename = match station_common::json_str_field(args, "filename") { Some(f) => f.trim(), None => "" }
+    let mut filename = match station_common::json_str_field(args, "filename") {
+      Some(f) => f.trim()
+      None => ""
+    }
     if kind == "file" {
       match path_opt {
         Some(p) => {
-          let srow = match st.get_session(session) { Ok(Some(r)) => r, _ => return station_tools::error_reply("unknown session " + session) }
+          let srow = match st.get_session(session) {
+            Ok(Some(r)) => r
+            _ => return station_tools::error_reply("unknown session " + session)
+          }
           let sep = if srow.workspace.contains("\\") { "\\" } else { "/" }
           let full_p = if p.starts_with("/") || p.starts_with("\\") || (p.length() >= 2 && p.code_unit_at(1) == 58) {
             p
@@ -2764,19 +3157,31 @@ pub fn handle_vault_mcp_tool(
         return station_tools::error_reply("a file's name is a name, not a path")
       }
     } else {
-      match value_opt { Some(v) => secret_val = v, None => () }
+      match value_opt {
+        Some(v) => secret_val = v
+        None => ()
+      }
     }
     if !typed && secret_val.length() == 0 {
       return station_tools::error_reply("The secret is empty; nothing was kept.")
     }
-    let item_uid = match vault_ulid(now_ms, rng) { Ok(u) => u, Err(e) => return station_tools::error_reply(e) }
-    let req_uid = match vault_ulid(now_ms, rng) { Ok(u) => u, Err(e) => return station_tools::error_reply(e) }
+    let item_uid = match vault_ulid(now_ms, rng) {
+      Ok(u) => u
+      Err(e) => return station_tools::error_reply(e)
+    }
+    let req_uid = match vault_ulid(now_ms, rng) {
+      Ok(u) => u
+      Err(e) => return station_tools::error_reply(e)
+    }
     let item_id = "i_" + item_uid
     let req_id = "r_" + req_uid
     // Choose target vault strictly from real lock state + `#personFor` (NEVER ws first vault, NEVER fallback to `plain`).
     let target_vault = match lock_opt {
       None => "plain"
-      Some(l) => match (sub_opt, whole_store.vault_store) { (Some(sub), Some(vs)) => vault_choose_personal_for(vs, l, sub, deps.verify_fn), _ => "" }
+      Some(l) => match (sub_opt, whole_store.vault_store) {
+        (Some(sub), Some(vs)) => vault_choose_personal_for(vs, l, sub, deps.verify_fn)
+        _ => ""
+      }
     }
     let fields_opt : Option[Map[String, String]] = if typed {
       None
@@ -2785,7 +3190,10 @@ pub fn handle_vault_mcp_tool(
       if kind == "token" {
         fm.set("value", secret_val)
       } else if kind == "login" {
-        match station_common::json_str_field(args, "username") { Some(u) if u.length() > 0 => fm.set("username", u), _ => () }
+        match station_common::json_str_field(args, "username") {
+          Some(u) if u.length() > 0 => fm.set("username", u)
+          _ => ()
+        }
         fm.set("password", secret_val)
       } else if kind == "file" {
         fm.set("content", secret_val)
@@ -2794,13 +3202,19 @@ pub fn handle_vault_mcp_tool(
         }
       } else {
         fm.set("private_key", secret_val)
-        match station_common::json_str_field(args, "public_key") { Some(pk) if pk.length() > 0 => fm.set("public_key", pk), _ => () }
+        match station_common::json_str_field(args, "public_key") {
+          Some(pk) if pk.length() > 0 => fm.set("public_key", pk)
+          _ => ()
+        }
       }
       Some(fm)
     }
     let mut box_pub = ""
     if lock_opt.is_some() {
-      let (priv, pub_k) = match vault_new_box_pair(rng) { Ok(pair) => pair, Err(e) => return station_tools::error_reply(e) }
+      let (priv, pub_k) = match vault_new_box_pair(rng) {
+        Ok(pair) => pair
+        Err(e) => return station_tools::error_reply(e)
+      }
       whole_store.vault_boxes.set(req_id, priv)
       box_pub = pub_k
     }
@@ -2835,8 +3249,14 @@ pub fn handle_vault_mcp_tool(
       ("about", base_codec::json_str(about)),
     ]
     match env_opt { Some(e) => save_fs.push(("env", base_codec::json_str(e))), None => () }
-    match station_common::json_str_field(args, "username") { Some(u) if u.length() > 0 => save_fs.push(("username", base_codec::json_str(u))), _ => () }
-    match station_common::json_str_field(args, "public_key") { Some(pk) if pk.length() > 0 => save_fs.push(("public_key", base_codec::json_str(pk))), _ => () }
+    match station_common::json_str_field(args, "username") {
+      Some(u) if u.length() > 0 => save_fs.push(("username", base_codec::json_str(u)))
+      _ => ()
+    }
+    match station_common::json_str_field(args, "public_key") {
+      Some(pk) if pk.length() > 0 => save_fs.push(("public_key", base_codec::json_str(pk)))
+      _ => ()
+    }
     if filename.length() > 0 { save_fs.push(("filename", base_codec::json_str(filename))) }
     if typed { save_fs.push(("typed", base_codec::json_bool(true))) }
 
@@ -2858,7 +3278,10 @@ pub fn handle_vault_mcp_tool(
     if hosts.length() > 0 {
       req_fs.push(("hosts", jstr_arr(hosts)))
     }
-    match sealed_opt { Some(sarr) => req_fs.push(("sealed", base_codec::json_arr(sarr))), None => () }
+    match sealed_opt {
+      Some(sarr) => req_fs.push(("sealed", base_codec::json_arr(sarr)))
+      None => ()
+    }
     let mut req_body = base_codec::json_obj(req_fs)
     let thr_opt = vault_latest_thread(st, session)
     let card_and_text_opt = match thr_opt {
@@ -2926,7 +3349,7 @@ pub fn handle_vault_mcp_tool(
 
   // ── 4. secret_describe ──
   if tool == "secret_describe" {
-    let item_arg = match station_common::json_str_field(args, "item") { Some(s) => s, None => "" }
+    let item_arg = station_common::json_str_field(args, "item").unwrap_or("")
     let person_opt = station_common::json_str_field(args, "person")
     let (found_opt, email_opt) = match vault_mcp_find_listing(whole_store, st, ws, lock_opt, session, item_arg, person_opt) {
       Ok(res) => res
@@ -2942,11 +3365,20 @@ pub fn handle_vault_mcp_tool(
       }
       None => ()
     }
-    let decider_opt = match person_opt { Some(p) if p.trim().length() > 0 => email_opt, _ => found.owner }
-    let was_name = match station_common::json_str_field(found.listing, "name") { Some(s) => s, None => "" }
-    let was_about = match station_common::json_str_field(found.listing, "about") { Some(s) => s, None => "" }
-    let next_name = match station_common::json_str_field(args, "name") { Some(s) => s.trim(), None => was_name }
-    let next_about = match station_common::json_str_field(args, "about") { Some(s) => s.trim(), None => was_about }
+    let decider_opt = match person_opt {
+      Some(p) if p.trim().length() > 0 => email_opt
+      _ => found.owner
+    }
+    let was_name = station_common::json_str_field(found.listing, "name").unwrap_or("")
+    let was_about = station_common::json_str_field(found.listing, "about").unwrap_or("")
+    let next_name = match station_common::json_str_field(args, "name") {
+      Some(s) => s.trim()
+      None => was_name
+    }
+    let next_about = match station_common::json_str_field(args, "about") {
+      Some(s) => s.trim()
+      None => was_about
+    }
     if next_name.length() == 0 || next_name.length() > 200 {
       return station_tools::error_reply("name is at most 200 characters, and not empty: what the person and agents will know it by")
     }
@@ -2956,7 +3388,10 @@ pub fn handle_vault_mcp_tool(
     if next_name == was_name && next_about == was_about {
       return station_tools::error_reply("「" + was_name + "」 is named and described so already: nothing to change.")
     }
-    let reason = match station_common::json_str_field(args, "reason") { Some(s) => s.trim(), None => "" }
+    let reason = match station_common::json_str_field(args, "reason") {
+      Some(s) => s.trim()
+      None => ""
+    }
     if reason.length() == 0 {
       return station_tools::error_reply("reason is required: why, for the person deciding")
     }
@@ -3029,7 +3464,7 @@ pub fn handle_vault_mcp_tool(
 
   // ── 5. secret_delete ──
   if tool == "secret_delete" {
-    let item_arg = match station_common::json_str_field(args, "item") { Some(s) => s, None => "" }
+    let item_arg = station_common::json_str_field(args, "item").unwrap_or("")
     let person_opt = station_common::json_str_field(args, "person")
     let (found_opt, email_opt) = match vault_mcp_find_listing(whole_store, st, ws, lock_opt, session, item_arg, person_opt) {
       Ok(res) => res
@@ -3045,12 +3480,18 @@ pub fn handle_vault_mcp_tool(
       }
       None => ()
     }
-    let reason = match station_common::json_str_field(args, "reason") { Some(s) => s.trim(), None => "" }
+    let reason = match station_common::json_str_field(args, "reason") {
+      Some(s) => s.trim()
+      None => ""
+    }
     if reason.length() == 0 {
       return station_tools::error_reply("reason is required: why, for the person deciding")
     }
-    let decider_opt = match person_opt { Some(p) if p.trim().length() > 0 => email_opt, _ => found.owner }
-    let lname = match station_common::json_str_field(found.listing, "name") { Some(s) => s, None => "" }
+    let decider_opt = match person_opt {
+      Some(p) if p.trim().length() > 0 => email_opt
+      _ => found.owner
+    }
+    let lname = station_common::json_str_field(found.listing, "name").unwrap_or("")
     let uid = match vault_ulid(now_ms, rng) { Ok(u) => u, Err(e) => return station_tools::error_reply(e) }
     let req_id = "r_" + uid
     let modes = match vd_str_arr(found.listing, "modes") { Some(ms) if ms.length() > 0 => ms, _ => ["env"] }
@@ -3113,7 +3554,10 @@ pub fn handle_vault_mcp_tool(
 
   // ── 6. secret_cancel ──
   if tool == "secret_cancel" {
-    let req_id = match station_common::json_str_field(args, "request") { Some(s) => s.trim(), None => "" }
+    let req_id = match station_common::json_str_field(args, "request") {
+      Some(s) => s.trim()
+      None => ""
+    }
     let row = match st.db.first(
       "SELECT session, status, body, thread, card_ts FROM vault_requests WHERE ws = ?1 AND id = ?2",
       [base_codec::json_str(ws), base_codec::json_str(req_id)],
@@ -3131,7 +3575,10 @@ pub fn handle_vault_mcp_tool(
       return station_tools::error_reply("Request " + req_id + " is no longer pending (" + row_status + "): nothing to withdraw.")
     }
     let raw_body = match row.get("body") { Some(base_codec::Json::Str(s)) => s, _ => "{}" }
-    let req_j = match base_codec::json_parse(raw_body) { base_codec::JsonParseResult::Ok(v) => v, _ => base_codec::json_obj([]) }
+    let req_j = match base_codec::json_parse(raw_body) {
+      base_codec::JsonParseResult::Ok(v) => v
+      _ => base_codec::json_obj([])
+    }
     let next_j = json_obj_set(req_j, "status", Some(base_codec::json_str("withdrawn")))
     let next_raw = base_codec::json_stringify(next_j)
     let tid_opt : Option[Int64] = match row.get("thread") { Some(base_codec::Json::Num(d, _)) => Some(d.to_int64()), _ => None }
@@ -3148,7 +3595,10 @@ pub fn handle_vault_mcp_tool(
         match (tid_opt, cts_opt) {
           (Some(tid), Some(cts)) => {
             match station_store::install_card_outbox(txdb) { Ok(_) => (), Err(e) => return Err(e) }
-            match station_store::enqueue_card_outcome(txdb, tid, cts, session, "vault", true, "{\"status\":\"withdrawn\"}", dedup=true) { Ok(_) => (), Err(e) => return Err(e) }
+            match station_store::enqueue_card_outcome(txdb, tid, cts, session, "vault", true, "{\"status\":\"withdrawn\"}", dedup=true) {
+              Ok(_) => ()
+              Err(e) => return Err(e)
+            }
           }
           _ => ()
         }
@@ -3171,7 +3621,10 @@ pub fn handle_vault_mcp_tool(
 
   // ── 7. secret_reask ──
   if tool == "secret_reask" {
-    let req_id = match station_common::json_str_field(args, "request") { Some(s) => s.trim(), None => "" }
+    let req_id = match station_common::json_str_field(args, "request") {
+      Some(s) => s.trim()
+      None => ""
+    }
     let row = match st.db.first(
       "SELECT session, status, body, thread, card_ts FROM vault_requests WHERE ws = ?1 AND id = ?2",
       [base_codec::json_str(ws), base_codec::json_str(req_id)],
@@ -3189,7 +3642,10 @@ pub fn handle_vault_mcp_tool(
       return station_tools::error_reply("Request " + req_id + " is no longer pending (" + row_status + ").")
     }
     let raw_body = match row.get("body") { Some(base_codec::Json::Str(s)) => s, _ => "{}" }
-    let req_j = match base_codec::json_parse(raw_body) { base_codec::JsonParseResult::Ok(v) => v, _ => return station_tools::error_reply("malformed request body") }
+    let req_j = match base_codec::json_parse(raw_body) {
+      base_codec::JsonParseResult::Ok(v) => v
+      _ => return station_tools::error_reply("malformed request body")
+    }
     let req_at = match vd_safe_int64(req_j, "at") { Some(a) => a, None => 0L }
     if req_at + VAULT_PENDING_SECS <= now_sec || vault_is_session_ended(st, session) {
       return station_tools::error_reply("Request " + req_id + " is no longer pending (expired).")
@@ -3221,7 +3677,10 @@ pub fn handle_vault_mcp_tool(
       Some(o) if o.length() > 0 => Some(o)
       _ => match (lock_opt, whole_store.vault_store, station_common::json_str_field(req_j, "vault")) {
         (Some(l), Some(vs), Some(vid)) => match vs.vault(ws, vid) {
-          Ok(Some(vf)) => match form::json_field(Some(vf), "owner") { Some(form::Json::Str(osub)) => vd_lock_member_email(l, osub), _ => None }
+          Ok(Some(vf)) => match form::json_field(Some(vf), "owner") {
+            Some(form::Json::Str(osub)) => vd_lock_member_email(l, osub)
+            _ => None
+          }
           _ => None
         }
         _ => None
@@ -3237,8 +3696,8 @@ pub fn handle_vault_mcp_tool(
       vault_build_remove_card_and_text(req_j, decider_opt, thr.surface == "chat")
     } else {
       // `secret_use`: resolve current listing for the item.
-      let v_id = match station_common::json_str_field(req_j, "vault") { Some(s) => s, None => "" }
-      let it_id = match station_common::json_str_field(req_j, "item") { Some(s) => s, None => "" }
+      let v_id = station_common::json_str_field(req_j, "vault").unwrap_or("")
+      let it_id = station_common::json_str_field(req_j, "item").unwrap_or("")
       let listing_opt : Option[base_codec::Json] = if base_codec::json_get(req_j, "cross").is_some() {
         let cs = vault_cross_listings(st, ws, session, None)
         let mut found_l : Option[base_codec::Json] = None
@@ -3249,7 +3708,10 @@ pub fn handle_vault_mcp_tool(
       } else if v_id == "plain" {
         match st.db.first("SELECT body FROM vault_plain WHERE ws = ?1 AND id = ?2", [base_codec::json_str(ws), base_codec::json_str(it_id)]) {
           Ok(Some(r)) => match r.get("body") {
-            Some(base_codec::Json::Str(b)) => match base_codec::json_parse(b) { base_codec::JsonParseResult::Ok(j) => base_codec::json_get(j, "listing"), _ => None }
+            Some(base_codec::Json::Str(b)) => match base_codec::json_parse(b) {
+              base_codec::JsonParseResult::Ok(j) => base_codec::json_get(j, "listing")
+              _ => None
+            }
             _ => None
           }
           _ => None
@@ -3257,20 +3719,29 @@ pub fn handle_vault_mcp_tool(
       } else {
         match whole_store.vault_store {
           Some(vs) => match vs.item_snapshot(ws, v_id, it_id) {
-            Ok(Some(snap)) => match form::json_field(Some(snap.value), "listing") { Some(lf) => Some(station_rules_bridge::form_to_base(lf)), None => None }
+            Ok(Some(snap)) => match form::json_field(Some(snap.value), "listing") {
+              Some(lf) => Some(station_rules_bridge::form_to_base(lf))
+              None => None
+            }
             _ => None
           }
           None => None
         }
       }
-      let listing = match listing_opt { Some(l) => l, None => return station_tools::error_reply("The secret is no longer available to request.") }
+      let listing = match listing_opt {
+        Some(l) => l
+        None => return station_tools::error_reply("The secret is no longer available to request.")
+      }
       vault_build_use_card_and_text(whole_store, st, ws, req_j, listing, decider_opt, None, thr.surface == "chat")
     }
     // Atomic SQLite transaction (R4 P1-4): re-verify pending-card slot, insert the new card
     // message via `insert_message_in_tx`, and CAS-update `vault_requests` in ONE transaction!
     // On any conflict or error, the transaction rolls back with ZERO orphan unapprovable cards;
     // SSE & Connects are emitted ONLY AFTER the transaction commits.
-    let card_str_opt : Option[String] = match card_opt { Some(c) => Some(base_codec::json_stringify(c)), None => None }
+    let card_str_opt : Option[String] = match card_opt {
+      Some(c) => Some(base_codec::json_stringify(c))
+      None => None
+    }
     let old_tid_j = match old_tid_opt { Some(id) => sql_db::int64_to_json(id), None => base_codec::json_null() }
     let old_cts_j = match old_cts_opt { Some(s) => base_codec::json_str(s), None => base_codec::json_null() }
     let mut committed_n = 0L
@@ -3289,7 +3760,10 @@ pub fn handle_vault_mcp_tool(
       match (old_tid_opt, old_cts_opt) {
         (Some(otid), Some(octs)) => {
           match station_store::install_card_outbox(txdb) { Ok(_) => (), Err(e) => return Err(e) }
-          match station_store::enqueue_card_outcome(txdb, otid, octs, session, "vault", true, "{\"status\":\"reasked\"}", dedup=true) { Ok(_) => (), Err(e) => return Err(e) }
+          match station_store::enqueue_card_outcome(txdb, otid, octs, session, "vault", true, "{\"status\":\"reasked\"}", dedup=true) {
+            Ok(_) => ()
+            Err(e) => return Err(e)
+          }
         }
         _ => ()
       }
@@ -3303,7 +3777,10 @@ pub fn handle_vault_mcp_tool(
       }
       let ts_str = vault_card_ts_format(now_ms, next_n_est)
       let msg = new_message(thr.id, "agent", session, now_ms, ts=Some(ts_str), text=Some(text), card=card_str_opt)
-      let (ins_n, _) = match station_store::insert_message_in_tx(txdb, msg) { Ok(res) => res, Err(e) => return Err(e) }
+      let (ins_n, _) = match station_store::insert_message_in_tx(txdb, msg) {
+        Ok(res) => res
+        Err(e) => return Err(e)
+      }
       let new_cts_j = if card_opt.is_some() { base_codec::json_str(ts_str) } else { base_codec::json_null() }
       let changed = match txdb.run(
         "UPDATE vault_requests SET thread = ?1, card_ts = ?2 WHERE ws = ?3 AND id = ?4 AND status = 'pending' AND body = ?5 AND thread IS ?6 AND card_ts IS ?7",
@@ -3365,10 +3842,16 @@ pub fn handle_vault_mcp_tool(
           ("at", sql_db::int64_to_json(now_ms)),
         ]
         match card_opt { Some(c) => entry_fs.push(("card", c)), None => () }
-        let ev_target = station_api::EventTarget::{ ..station_api::EventTarget::everyone(), sees_thread: Some(thr.id.to_int()) }
+        let ev_target = station_api::EventTarget::{
+          ..station_api::EventTarget::everyone(),
+          sees_thread: Some(thr.id.to_int()),
+        }
         let _ = ev.emit(
           "thread",
-          base_codec::json_obj([("id", sql_db::int64_to_json(thr.id)), ("entries", base_codec::json_arr([base_codec::json_obj(entry_fs)]))]),
+          base_codec::json_obj([
+            ("id", sql_db::int64_to_json(thr.id)),
+            ("entries", base_codec::json_arr([base_codec::json_obj(entry_fs)])),
+          ]),
           ev_target,
           now_ms,
           None,
@@ -3389,8 +3872,14 @@ pub fn handle_vault_mcp_tool(
       Some(f) => f
       None => return station_tools::error_reply("secret_run requires the async daemon runtime (not available in synchronous handler)")
     }
-    let prep = match prepare_secret_run(whole_store, session, home_ws, deps.station_id, args, now_ms) { Ok(p) => p, Err(e) => return station_tools::error_reply(e) }
-    match exec_fn(prep) { Ok(out) => return station_tools::text_reply(out), Err(e) => return station_tools::error_reply(e) }
+    let prep = match prepare_secret_run(whole_store, session, home_ws, deps.station_id, args, now_ms) {
+      Ok(p) => p
+      Err(e) => return station_tools::error_reply(e)
+    }
+    match exec_fn(prep) {
+      Ok(out) => return station_tools::text_reply(out)
+      Err(e) => return station_tools::error_reply(e)
+    }
   }
 
   station_tools::error_reply("unsupported secret tool: " + tool)

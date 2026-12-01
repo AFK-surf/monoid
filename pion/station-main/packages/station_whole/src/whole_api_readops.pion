@@ -115,7 +115,10 @@ fn viewer_to_readops_json(v : station_api::Viewer) -> base_codec::Json {
 }
 
 fn agy_machine_root(sep : String, home : String) -> base_codec::Json {
-  let root = match station_sys::env_get("ANTIGRAVITY_GEMINI_DIR") { Some(path) if path != "" => path, _ => nodepath::join(sep, [home, ".gemini"]) }
+  let root = match station_sys::env_get("ANTIGRAVITY_GEMINI_DIR") {
+    Some(path) if path != "" => path
+    _ => nodepath::join(sep, [home, ".gemini"])
+  }
   base_codec::json_str(root)
 }
 
@@ -130,7 +133,10 @@ fn ro_parse_i64_param(req : station_api::ApiRequest, name : String) -> Result[Op
       if s.length() == 0 {
         return Ok(None)
       }
-      match base_codec::parse_int64_str(s) { Some(v) => Ok(Some(v)), None => Err(api_bad(name + " must be an integer")) }
+      match base_codec::parse_int64_str(s) {
+        Some(v) => Ok(Some(v))
+        None => Err(api_bad(name + " must be an integer"))
+      }
     }
   }
 }
@@ -284,7 +290,10 @@ fn ro_resolve_upload_path(
     return Err(api_not_found("station.files.notFound"))
   }
   let uploads = ro_strip_trailing_sep(nodepath::join(fs.sep, [workspace, "uploads"]), fs.sep)
-  let real_uploads = match (fs.realpath)(uploads) { Some(r) => ro_strip_trailing_sep(r, fs.sep), None => uploads }
+  let real_uploads = match (fs.realpath)(uploads) {
+    Some(r) => ro_strip_trailing_sep(r, fs.sep)
+    None => uploads
+  }
   let candidate = nodepath::join(fs.sep, [uploads, base])
   if !ro_path_within(candidate, uploads, fs.sep) || candidate == uploads {
     return Err(api_not_found("station.files.notFound"))
@@ -340,26 +349,6 @@ fn ro_is_video_name(name : String) -> Bool {
   lc.ends_with(".mp4") || lc.ends_with(".mov") || lc.ends_with(".webm") || lc.ends_with(".mkv") || lc.ends_with(".m4v")
 }
 
-fn ro_uri_encode_component(s : String) -> String {
-  let b = s.to_bytes()
-  let hex = "0123456789ABCDEF"
-  let sb = StringBuilder::new()
-  for i in 0..<b.length() {
-    let c = b[i].to_int() & 0xFF
-    let unreserved = (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 45 || c == 95 || c == 46 || c == 126
-    if unreserved {
-      sb.write_char(c.unsafe_to_char())
-    } else {
-      sb.write_char('%')
-      let hi = (c >> 4) & 0xF
-      let lo = c & 0xF
-      sb.write_string(hex.slice(hi, hi + 1))
-      sb.write_string(hex.slice(lo, lo + 1))
-    }
-  }
-  sb.to_string()
-}
-
 fn ro_agent_home_for_viewer(
   fs : station_jobs::FsPort,
   data_dir : String,
@@ -404,7 +393,11 @@ fn ro_processes_pairs(agents : WholeAgents) -> base_codec::Json {
   for i in 0..<keys.length() {
     let k = keys[i]
     let state = match agents.hub.actors.get(k) {
-      Some(actor) => match actor.phase { station_sessions::ActorPhase::Running => "running", station_sessions::ActorPhase::Starting => "running", _ => "warm" }
+      Some(actor) => match actor.phase {
+        station_sessions::ActorPhase::Running => "running"
+        station_sessions::ActorPhase::Starting => "running"
+        _ => "warm"
+      }
       None => "warm"
     }
     out.push(base_codec::json_arr([base_codec::json_str(k), base_codec::json_str(state)]))
@@ -423,7 +416,10 @@ fn ro_names_pairs(seen_names : Map[String, String]) -> base_codec::Json {
   let keys = seen_names.keys()
   for i in 0..<keys.length() {
     let k = keys[i]
-    match seen_names.get(k) { Some(v) => out.push(base_codec::json_arr([base_codec::json_str(k), base_codec::json_str(v)])), None => () }
+    match seen_names.get(k) {
+      Some(v) => out.push(base_codec::json_arr([base_codec::json_str(k), base_codec::json_str(v)]))
+      None => ()
+    }
   }
   base_codec::json_arr(out)
 }
@@ -458,7 +454,10 @@ fn ro_build_ask(
   viewer_opt : Option[station_api::Viewer],
   args_fields : Array[(String, base_codec::Json)],
 ) -> base_codec::Json {
-  match viewer_opt { Some(v) => ro_note_viewer(seen_names, v), None => () }
+  match viewer_opt {
+    Some(v) => ro_note_viewer(seen_names, v)
+    None => ()
+  }
   let now_ms = host_shim::wall_ms()
   args_fields.push(("now", base_codec::json_int64(now_ms)))
   base_codec::json_obj([
@@ -492,7 +491,10 @@ pub fn load_thread_entry_view(
     ("thread", base_codec::json_int64(tid)),
     ("params", params),
   ]
-  match viewer_opt { Some(v) => af.push(("viewer", viewer_to_readops_json(v))), None => () }
+  match viewer_opt {
+    Some(v) => af.push(("viewer", viewer_to_readops_json(v)))
+    None => ()
+  }
   let ask = ro_build_ask(agents, seen_names, client_keys, viewer_opt, af)
   let sep = agents.jobs.fs.sep
   match readops_views::thread_entries(st.db, builders_core::ShellClient::new(), data_dir, sep, ask) {
@@ -505,11 +507,17 @@ pub fn load_thread_entry_view(
 }
 
 fn ro_ensure_session_list_index(db : sql_db::Db, budget : RoStepBudget) -> Result[Unit, station_api::ApiError] {
-  let has = match db.has_schema("table", "session_list_meta") { Ok(b) => b, Err(e) => return Err(api_internal(e.message)) }
+  let has = match db.has_schema("table", "session_list_meta") {
+    Ok(b) => b
+    Err(e) => return Err(api_internal(e.message))
+  }
   if !has {
     let tx_res = db.tx_err(
       fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-        let already = match t.has_schema("table", "session_list_meta") { Ok(b) => b, Err(e) => return Err(e) }
+        let already = match t.has_schema("table", "session_list_meta") {
+          Ok(b) => b
+          Err(e) => return Err(e)
+        }
         if already {
           return Ok(())
         }
@@ -531,17 +539,27 @@ fn ro_ensure_session_list_index(db : sql_db::Db, budget : RoStepBudget) -> Resul
   }
   while budget.remaining > 0 {
     budget.remaining = budget.remaining - 1
-    match builders_index::session_list_step(db, limit=256) { Ok(true) => return Ok(()), Ok(false) => (), Err(e) => return Err(read_error_to_api(readops_core::map_step_err(e))) }
+    match builders_index::session_list_step(db, limit=256) {
+      Ok(true) => return Ok(())
+      Ok(false) => ()
+      Err(e) => return Err(read_error_to_api(readops_core::map_step_err(e)))
+    }
   }
   Ok(())
 }
 
 fn ro_ensure_session_binding_index(db : sql_db::Db, budget : RoStepBudget) -> Result[Unit, station_api::ApiError] {
-  let has = match db.has_schema("table", "session_binding_meta") { Ok(b) => b, Err(e) => return Err(api_internal(e.message)) }
+  let has = match db.has_schema("table", "session_binding_meta") {
+    Ok(b) => b
+    Err(e) => return Err(api_internal(e.message))
+  }
   if !has {
     let tx_res = db.tx_err(
       fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-        let already = match t.has_schema("table", "session_binding_meta") { Ok(b) => b, Err(e) => return Err(e) }
+        let already = match t.has_schema("table", "session_binding_meta") {
+          Ok(b) => b
+          Err(e) => return Err(e)
+        }
         if already {
           return Ok(())
         }
@@ -562,7 +580,11 @@ fn ro_ensure_session_binding_index(db : sql_db::Db, budget : RoStepBudget) -> Re
   }
   while budget.remaining > 0 {
     budget.remaining = budget.remaining - 1
-    match builders_core::session_bindings_step(db, limit=256) { Ok(true) => return Ok(()), Ok(false) => (), Err(e) => return Err(read_error_to_api(readops_core::map_step_err(e))) }
+    match builders_core::session_bindings_step(db, limit=256) {
+      Ok(true) => return Ok(())
+      Ok(false) => ()
+      Err(e) => return Err(read_error_to_api(readops_core::map_step_err(e)))
+    }
   }
   Ok(())
 }
@@ -570,11 +592,17 @@ fn ro_ensure_session_binding_index(db : sql_db::Db, budget : RoStepBudget) -> Re
 // 1:1 port of `station/src/store/legacy-said-build.ts` (`hasLegacySaid`, `legacySaidLatest`)
 // and `station/src/store/said-state.ts` (`installSaidState`).
 fn ro_has_legacy_said(db : sql_db::Db) -> Result[Bool, String] {
-  let has_view = match db.has_schema("view", "legacy_said") { Ok(b) => b, Err(e) => return Err(e.message) }
+  let has_view = match db.has_schema("view", "legacy_said") {
+    Ok(b) => b
+    Err(e) => return Err(e.message)
+  }
   if !has_view {
     return Ok(false)
   }
-  let has_meta = match db.has_schema("table", "legacy_said_meta") { Ok(b) => b, Err(e) => return Err(e.message) }
+  let has_meta = match db.has_schema("table", "legacy_said_meta") {
+    Ok(b) => b
+    Err(e) => return Err(e.message)
+  }
   if !has_meta {
     return Err("legacy said view has no metadata")
   }
@@ -623,7 +651,10 @@ fn ro_legacy_said_latest_new_thread(except : Option[String]) -> String {
 }
 
 fn ro_legacy_write_head(except : Option[String]) -> String {
-  let where_clause = match except { Some(ex) => "thread=NEW.thread AND n != " + ex, None => "thread=NEW.thread" }
+  let where_clause = match except {
+    Some(ex) => "thread=NEW.thread AND n != " + ex
+    None => "thread=NEW.thread"
+  }
   let ordinary = "kind='message' AND letter IS NULL"
   let bounded = "(SELECT scanned FROM legacy_said_meta WHERE id=1)=1 AND NOT EXISTS (" +
   " SELECT 1 FROM legacy_said_dirty WHERE " + where_clause + " LIMIT 1 OFFSET 64)"
@@ -747,7 +778,10 @@ fn ro_trigger_sql(db : sql_db::Db, name : String) -> Result[String, sql_db::SqlE
       if rows.length() == 0 {
         return Ok("")
       }
-      match rows[0].get("sql") { Some(base_codec::Json::Str(s)) => Ok(s), _ => Ok("") }
+      match rows[0].get("sql") {
+        Some(base_codec::Json::Str(s)) => Ok(s)
+        _ => Ok("")
+      }
     }
     Err(e) => Err(e)
   }
@@ -755,29 +789,54 @@ fn ro_trigger_sql(db : sql_db::Db, name : String) -> Result[String, sql_db::SqlE
 
 fn ro_said_state_current(db : sql_db::Db, legacy : Bool) -> Result[Bool, sql_db::SqlError] {
   let source = if legacy { "said_write_probe" } else { "entries_said" }
-  let s1 = match ro_trigger_sql(db, "said_state_before_insert") { Ok(s) => s, Err(e) => return Err(e) }
+  let s1 = match ro_trigger_sql(db, "said_state_before_insert") {
+    Ok(s) => s
+    Err(e) => return Err(e)
+  }
   if !s1.contains(source) || !s1.contains("said_after_insert_v2") {
     return Ok(false)
   }
-  let s2 = match ro_trigger_sql(db, "thread_state_add") { Ok(s) => s, Err(e) => return Err(e) }
+  let s2 = match ro_trigger_sql(db, "thread_state_add") {
+    Ok(s) => s
+    Err(e) => return Err(e)
+  }
   if !s2.contains(source) || !s2.contains("said_after_insert_v2") {
     return Ok(false)
   }
-  let s3 = match ro_trigger_sql(db, "said_state_before_update") { Ok(s) => s, Err(e) => return Err(e) }
+  let s3 = match ro_trigger_sql(db, "said_state_before_update") {
+    Ok(s) => s
+    Err(e) => return Err(e)
+  }
   Ok(s3.contains("said_rowid_v2"))
 }
 
 fn ro_ensure_said_state_index(db : sql_db::Db) -> Result[Unit, station_api::ApiError] {
-  let installed = match db.has_schema("table", "said_state_guard") { Ok(b) => b, Err(e) => return Err(api_internal(e.message)) }
-  let legacy = match ro_has_legacy_said(db) { Ok(b) => b, Err(msg) => return Err(api_internal(msg)) }
+  let installed = match db.has_schema("table", "said_state_guard") {
+    Ok(b) => b
+    Err(e) => return Err(api_internal(e.message))
+  }
+  let legacy = match ro_has_legacy_said(db) {
+    Ok(b) => b
+    Err(msg) => return Err(api_internal(msg))
+  }
   if installed {
-    match ro_said_state_current(db, legacy) { Ok(true) => return Ok(()), Ok(false) => (), Err(e) => return Err(api_internal(e.message)) }
+    match ro_said_state_current(db, legacy) {
+      Ok(true) => return Ok(())
+      Ok(false) => ()
+      Err(e) => return Err(api_internal(e.message))
+    }
   }
   let tx_res = db.tx_err(
     fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-      let already = match t.has_schema("table", "said_state_guard") { Ok(b) => b, Err(e) => return Err(e) }
+      let already = match t.has_schema("table", "said_state_guard") {
+        Ok(b) => b
+        Err(e) => return Err(e)
+      }
       let is_current = if already {
-        match ro_said_state_current(t, legacy) { Ok(b) => b, Err(e) => return Err(e) }
+        match ro_said_state_current(t, legacy) {
+          Ok(b) => b
+          Err(e) => return Err(e)
+        }
       } else {
         false
       }
@@ -785,7 +844,10 @@ fn ro_ensure_said_state_index(db : sql_db::Db) -> Result[Unit, station_api::ApiE
         return Ok(())
       }
       if !already {
-        let cols = match t.all("PRAGMA table_info(thread_state)", []) { Ok(rs) => rs, Err(e) => return Err(e) }
+        let cols = match t.all("PRAGMA table_info(thread_state)", []) {
+          Ok(rs) => rs
+          Err(e) => return Err(e)
+        }
         let mut has_other_n = false
         let mut has_other_known = false
         for i in 0..<cols.length() {
@@ -796,10 +858,16 @@ fn ro_ensure_said_state_index(db : sql_db::Db) -> Result[Unit, station_api::ApiE
           }
         }
         if !has_other_n {
-          match t.exec("ALTER TABLE thread_state ADD COLUMN said_other_n INTEGER") { Ok(_) => (), Err(e) => return Err(e) }
+          match t.exec("ALTER TABLE thread_state ADD COLUMN said_other_n INTEGER") {
+            Ok(_) => ()
+            Err(e) => return Err(e)
+          }
         }
         if !has_other_known {
-          match t.exec("ALTER TABLE thread_state ADD COLUMN said_other_known INTEGER NOT NULL DEFAULT 0") { Ok(_) => (), Err(e) => return Err(e) }
+          match t.exec("ALTER TABLE thread_state ADD COLUMN said_other_known INTEGER NOT NULL DEFAULT 0") {
+            Ok(_) => ()
+            Err(e) => return Err(e)
+          }
         }
         match t.exec("CREATE TABLE said_state_guard(thread INTEGER PRIMARY KEY, token TEXT NOT NULL, author TEXT, other_n INTEGER, ready INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID;") {
           Ok(_) => ()
@@ -818,13 +886,19 @@ fn ro_ensure_said_state_index(db : sql_db::Db) -> Result[Unit, station_api::ApiE
 }
 
 fn ro_ensure_card_post_index(db : sql_db::Db) -> Result[Unit, station_api::ApiError] {
-  let has = match db.has_schema("table", "card_post_meta") { Ok(b) => b, Err(e) => return Err(api_internal(e.message)) }
+  let has = match db.has_schema("table", "card_post_meta") {
+    Ok(b) => b
+    Err(e) => return Err(api_internal(e.message))
+  }
   if has {
     return Ok(())
   }
   let tx_res = db.tx_err(
     fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-      let already = match t.has_schema("table", "card_post_meta") { Ok(b) => b, Err(e) => return Err(e) }
+      let already = match t.has_schema("table", "card_post_meta") {
+        Ok(b) => b
+        Err(e) => return Err(e)
+      }
       if already {
         return Ok(())
       }
@@ -849,13 +923,19 @@ fn ro_ensure_card_post_index(db : sql_db::Db) -> Result[Unit, station_api::ApiEr
 }
 
 fn ro_ensure_cc_index(db : sql_db::Db) -> Result[Unit, station_api::ApiError] {
-  let has = match db.has_schema("table", "cc_index_meta") { Ok(b) => b, Err(e) => return Err(api_internal(e.message)) }
+  let has = match db.has_schema("table", "cc_index_meta") {
+    Ok(b) => b
+    Err(e) => return Err(api_internal(e.message))
+  }
   if has {
     return Ok(())
   }
   let tx_res = db.tx_err(
     fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-      let already = match t.has_schema("table", "cc_index_meta") { Ok(b) => b, Err(e) => return Err(e) }
+      let already = match t.has_schema("table", "cc_index_meta") {
+        Ok(b) => b
+        Err(e) => return Err(e)
+      }
       if already {
         return Ok(())
       }
@@ -911,7 +991,11 @@ fn ro_settle_pending(db : sql_db::Db, budget : RoStepBudget, msg : String) -> Re
                   return Err(api_unavail(msg))
                 }
                 budget.remaining = budget.remaining - 1
-                match builders_core::card_posts_step(db, tid, limit=256) { Ok(true) => break, Ok(false) => (), Err(e) => return Err(read_error_to_api(readops_core::map_step_err(e))) }
+                match builders_core::card_posts_step(db, tid, limit=256) {
+                  Ok(true) => break
+                  Ok(false) => ()
+                  Err(e) => return Err(read_error_to_api(readops_core::map_step_err(e)))
+                }
               }
             }
             _ => ()
@@ -935,7 +1019,11 @@ fn ro_settle_pending(db : sql_db::Db, budget : RoStepBudget, msg : String) -> Re
                   return Err(api_unavail(msg))
                 }
                 budget.remaining = budget.remaining - 1
-                match cc.step(db, sk, existing=true, limit=256) { Ok(true) => break, Ok(false) => (), Err(e) => return Err(read_error_to_api(readops_core::map_step_err(e))) }
+                match cc.step(db, sk, existing=true, limit=256) {
+                  Ok(true) => break
+                  Ok(false) => ()
+                  Err(e) => return Err(read_error_to_api(readops_core::map_step_err(e)))
+                }
               }
             }
             _ => ()
@@ -985,7 +1073,10 @@ fn ro_scoped_args(req : station_api::ApiRequest) -> (Bool, Array[base_codec::Jso
   }
   let t_arr : Array[base_codec::Json] = []
   for i in 0..<raw_threads.length() {
-    match readops_views::parse_i64(raw_threads[i]) { Some(n) => t_arr.push(n), None => () }
+    match readops_views::parse_i64(raw_threads[i]) {
+      Some(n) => t_arr.push(n)
+      None => ()
+    }
   }
   (some, s_arr, t_arr)
 }
@@ -1013,17 +1104,44 @@ pub fn ReadOpsPort::production(
         }
         base_codec::json_obj([("workspace", base_codec::json_str(viewer.workspace))])
       }
-      match readops_local::memory(reader_state.client, data_dir, sep, args) { Ok(j) => Ok(j), Err(e) => Err(read_error_to_api(e)) }
+      match readops_local::memory(reader_state.client, data_dir, sep, args) {
+        Ok(j) => Ok(j)
+        Err(e) => Err(read_error_to_api(e))
+      }
     },
     read_usage: fn(req : station_api::ApiRequest, reading : Bool) -> Result[base_codec::Json, station_api::ApiError] {
-      let st = match whole_store.require_open() { Ok(s) => s, Err(e) => return Err(api_unavail(e)) }
-      let from_ms = match ro_parse_i64_param(req, "from") { Ok(Some(v)) => v, Ok(None) => 0L, Err(e) => return Err(e) }
-      let to_ms = match ro_parse_i64_param(req, "to") { Ok(Some(v)) => v, Ok(None) => 9223372036854775807L, Err(e) => return Err(e) }
-      let raw_tz = match ro_parse_i64_param(req, "tz") { Ok(Some(v)) => v, Ok(None) => 0L, Err(e) => return Err(e) }
+      let st = match whole_store.require_open() {
+        Ok(s) => s
+        Err(e) => return Err(api_unavail(e))
+      }
+      let from_ms = match ro_parse_i64_param(req, "from") {
+        Ok(Some(v)) => v
+        Ok(None) => 0L
+        Err(e) => return Err(e)
+      }
+      let to_ms = match ro_parse_i64_param(req, "to") {
+        Ok(Some(v)) => v
+        Ok(None) => 9223372036854775807L
+        Err(e) => return Err(e)
+      }
+      let raw_tz = match ro_parse_i64_param(req, "tz") {
+        Ok(Some(v)) => v
+        Ok(None) => 0L
+        Err(e) => return Err(e)
+      }
       let tz = if raw_tz < -1440L { -1440L } else if raw_tz > 1440L { 1440L } else { raw_tz }
-      let remote_from = match ro_parse_i64_param(req, "remoteFrom") { Ok(v) => v, Err(e) => return Err(e) }
-      let h_from = match ro_parse_i64_param(req, "historyFrom") { Ok(v) => v, Err(e) => return Err(e) }
-      let h_to = match ro_parse_i64_param(req, "historyTo") { Ok(v) => v, Err(e) => return Err(e) }
+      let remote_from = match ro_parse_i64_param(req, "remoteFrom") {
+        Ok(v) => v
+        Err(e) => return Err(e)
+      }
+      let h_from = match ro_parse_i64_param(req, "historyFrom") {
+        Ok(v) => v
+        Err(e) => return Err(e)
+      }
+      let h_to = match ro_parse_i64_param(req, "historyTo") {
+        Ok(v) => v
+        Err(e) => return Err(e)
+      }
       if h_from.is_some() != h_to.is_some() {
         return Err(api_bad("history range needs both bounds"))
       }
@@ -1043,7 +1161,10 @@ pub fn ReadOpsPort::production(
         ("words", usage_words),
         ("now", base_codec::json_int64(host_shim::wall_ms())),
       ]
-      match remote_from { Some(rf) => args_fields.push(("remoteFrom", base_codec::json_str(rf.to_string()))), None => () }
+      match remote_from {
+        Some(rf) => args_fields.push(("remoteFrom", base_codec::json_str(rf.to_string())))
+        None => ()
+      }
       match (h_from, h_to) {
         (Some(hf), Some(ht)) => {
           let local_end = ht + tz * 60000L
@@ -1067,12 +1188,35 @@ pub fn ReadOpsPort::production(
       }
     },
     read_usage_calls: fn(req : station_api::ApiRequest, session : String) -> Result[base_codec::Json, station_api::ApiError] {
-      let st = match whole_store.require_open() { Ok(s) => s, Err(e) => return Err(api_unavail(e)) }
-      let from_ms = match ro_parse_i64_param(req, "from") { Ok(Some(v)) => v, Ok(None) => 0L, Err(e) => return Err(e) }
-      let to_ms = match ro_parse_i64_param(req, "to") { Ok(Some(v)) => v, Ok(None) => 9223372036854775807L, Err(e) => return Err(e) }
-      let before_at = match ro_parse_i64_param(req, "beforeAt") { Ok(Some(v)) => v, Ok(None) => 9223372036854775807L, Err(e) => return Err(e) }
-      let before_seq = match ro_parse_i64_param(req, "beforeSeq") { Ok(Some(v)) => v, Ok(None) => 9223372036854775807L, Err(e) => return Err(e) }
-      let limit = match ro_parse_i64_param(req, "limit") { Ok(Some(v)) => v.to_int(), Ok(None) => 100, Err(e) => return Err(e) }
+      let st = match whole_store.require_open() {
+        Ok(s) => s
+        Err(e) => return Err(api_unavail(e))
+      }
+      let from_ms = match ro_parse_i64_param(req, "from") {
+        Ok(Some(v)) => v
+        Ok(None) => 0L
+        Err(e) => return Err(e)
+      }
+      let to_ms = match ro_parse_i64_param(req, "to") {
+        Ok(Some(v)) => v
+        Ok(None) => 9223372036854775807L
+        Err(e) => return Err(e)
+      }
+      let before_at = match ro_parse_i64_param(req, "beforeAt") {
+        Ok(Some(v)) => v
+        Ok(None) => 9223372036854775807L
+        Err(e) => return Err(e)
+      }
+      let before_seq = match ro_parse_i64_param(req, "beforeSeq") {
+        Ok(Some(v)) => v
+        Ok(None) => 9223372036854775807L
+        Err(e) => return Err(e)
+      }
+      let limit = match ro_parse_i64_param(req, "limit") {
+        Ok(Some(v)) => v.to_int()
+        Ok(None) => 100
+        Err(e) => return Err(e)
+      }
       let args = base_codec::json_obj([
         ("session", base_codec::json_str(session)),
         ("from", base_codec::json_str(from_ms.to_string())),
@@ -1082,14 +1226,35 @@ pub fn ReadOpsPort::production(
         ("limit", base_codec::json_int(limit)),
         ("viewer", viewer_to_readops_json(req.viewer)),
       ])
-      match readops_local::usage_calls(st.db, args) { Ok(j) => Ok(j), Err(e) => Err(read_error_to_api(e)) }
+      match readops_local::usage_calls(st.db, args) {
+        Ok(j) => Ok(j)
+        Err(e) => Err(read_error_to_api(e))
+      }
     },
     read_usage_workload: fn(req : station_api::ApiRequest) -> Result[base_codec::Json, station_api::ApiError] {
-      let st = match whole_store.require_open() { Ok(s) => s, Err(e) => return Err(api_unavail(e)) }
-      let from_ms = match ro_parse_i64_param(req, "from") { Ok(Some(v)) => v, Ok(None) => return Err(api_bad("from, to and stepMs are required")), Err(e) => return Err(e) }
-      let to_ms = match ro_parse_i64_param(req, "to") { Ok(Some(v)) => v, Ok(None) => return Err(api_bad("from, to and stepMs are required")), Err(e) => return Err(e) }
-      let step_ms = match ro_parse_i64_param(req, "stepMs") { Ok(Some(v)) => v, Ok(None) => return Err(api_bad("from, to and stepMs are required")), Err(e) => return Err(e) }
-      let raw_as_of = match ro_parse_i64_param(req, "asOf") { Ok(v) => v, Err(e) => return Err(e) }
+      let st = match whole_store.require_open() {
+        Ok(s) => s
+        Err(e) => return Err(api_unavail(e))
+      }
+      let from_ms = match ro_parse_i64_param(req, "from") {
+        Ok(Some(v)) => v
+        Ok(None) => return Err(api_bad("from, to and stepMs are required"))
+        Err(e) => return Err(e)
+      }
+      let to_ms = match ro_parse_i64_param(req, "to") {
+        Ok(Some(v)) => v
+        Ok(None) => return Err(api_bad("from, to and stepMs are required"))
+        Err(e) => return Err(e)
+      }
+      let step_ms = match ro_parse_i64_param(req, "stepMs") {
+        Ok(Some(v)) => v
+        Ok(None) => return Err(api_bad("from, to and stepMs are required"))
+        Err(e) => return Err(e)
+      }
+      let raw_as_of = match ro_parse_i64_param(req, "asOf") {
+        Ok(v) => v
+        Err(e) => return Err(e)
+      }
       let q_ms = 900000L
       let max_span_ms = 35L * 86400000L
       if step_ms < q_ms || step_ms % q_ms != 0L || from_ms % q_ms != 0L || to_ms % q_ms != 0L || to_ms <= from_ms || to_ms - from_ms > max_span_ms {
@@ -1118,10 +1283,16 @@ pub fn ReadOpsPort::production(
         ("asOf", base_codec::json_str(as_of.to_string())),
         ("viewer", viewer_to_readops_json(req.viewer)),
       ])
-      match readops_local::usage_workload(st.db, args) { Ok(j) => Ok(j), Err(e) => Err(read_error_to_api(e)) }
+      match readops_local::usage_workload(st.db, args) {
+        Ok(j) => Ok(j)
+        Err(e) => Err(read_error_to_api(e))
+      }
     },
     read_machine_sessions: fn(req : station_api::ApiRequest) -> Result[base_codec::Json, station_api::ApiError] {
-      let st = match whole_store.require_open() { Ok(s) => s, Err(e) => return Err(api_unavail(e)) }
+      let st = match whole_store.require_open() {
+        Ok(s) => s
+        Err(e) => return Err(api_unavail(e))
+      }
       let home = station_sys::homedir()
       let roots = base_codec::json_obj([
         ("claude", base_codec::json_str(nodepath::join(sep, [home, ".claude", "projects"]))),
@@ -1132,10 +1303,16 @@ pub fn ReadOpsPort::production(
         fields.push(("agyRoot", agy_machine_root(sep, home)))
       }
       let args = base_codec::json_obj(fields)
-      match readops_local::machine_sessions(st.db, reader_state.client, sep, args) { Ok(j) => Ok(j), Err(e) => Err(read_error_to_api(e)) }
+      match readops_local::machine_sessions(st.db, reader_state.client, sep, args) {
+        Ok(j) => Ok(j)
+        Err(e) => Err(read_error_to_api(e))
+      }
     },
     read_machine_session: fn(req : station_api::ApiRequest, runtime : String, id : String) -> Result[base_codec::Json, station_api::ApiError] {
-      let st = match whole_store.require_open() { Ok(s) => s, Err(e) => return Err(api_unavail(e)) }
+      let st = match whole_store.require_open() {
+        Ok(s) => s
+        Err(e) => return Err(api_unavail(e))
+      }
       let home = station_sys::homedir()
       let roots = base_codec::json_obj([
         ("claude", base_codec::json_str(nodepath::join(sep, [home, ".claude", "projects"]))),
@@ -1150,11 +1327,20 @@ pub fn ReadOpsPort::production(
       if req.viewer.home && req.viewer.role == "owner" && runtime == "agy" {
         fs.push(("agyRoot", agy_machine_root(sep, home)))
       }
-      match req.param("limit") { Some(l) => fs.push(("limit", base_codec::json_str(l))), None => () }
-      match readops_local::machine_session(st.db, reader_state.client, sep, base_codec::json_obj(fs)) { Ok(j) => Ok(j), Err(e) => Err(read_error_to_api(e)) }
+      match req.param("limit") {
+        Some(l) => fs.push(("limit", base_codec::json_str(l)))
+        None => ()
+      }
+      match readops_local::machine_session(st.db, reader_state.client, sep, base_codec::json_obj(fs)) {
+        Ok(j) => Ok(j)
+        Err(e) => Err(read_error_to_api(e))
+      }
     },
     read_session_timeline: fn(req : station_api::ApiRequest, key : String) -> Result[base_codec::Json, station_api::ApiError] {
-      let st = match whole_store.require_open() { Ok(s) => s, Err(e) => return Err(api_unavail(e)) }
+      let st = match whole_store.require_open() {
+        Ok(s) => s
+        Err(e) => return Err(api_unavail(e))
+      }
       let af : Array[(String, base_codec::Json)] = [
         ("key", base_codec::json_str(key)),
         ("lang", base_codec::json_str(lang_to_readops_str(req.lang))),
@@ -1171,7 +1357,10 @@ pub fn ReadOpsPort::production(
       })
     },
     resolve_session_place: fn(req : station_api::ApiRequest, key : String, path : String) -> Result[SessionPlaceInfo, station_api::ApiError] {
-      let st = match whole_store.require_open() { Ok(s) => s, Err(e) => return Err(api_unavail(e)) }
+      let st = match whole_store.require_open() {
+        Ok(s) => s
+        Err(e) => return Err(api_unavail(e))
+      }
       let hd = station_sys::homedir()
       let ask = base_codec::json_obj([
         ("args", base_codec::json_obj([
@@ -1190,18 +1379,21 @@ pub fn ReadOpsPort::production(
       match readops_core::session_place(st.db, reader_state, data_dir, ask) {
         Ok(j) => {
           let p = match station_common::json_str_field(j, "path") { Some(s) => s, None => "" }
-          let n = match station_common::json_str_field(j, "name") { Some(s) => s, None => nodepath::basename(sep, p) }
-          let d = match station_common::json_bool_field(j, "dir") { Some(b) => b, None => false }
-          let sz = match jexact_i64(j, "size") { Some(v) => v, None => 0L }
-          let mt = match jexact_i64(j, "mtime") { Some(v) => v, None => 0L }
-          let ct = match station_common::json_str_field(j, "contentType") { Some(s) => s, None => ro_mime_of(p) }
+          let n = station_common::json_str_field(j, "name").unwrap_or(nodepath::basename(sep, p))
+          let d = station_common::json_bool_field(j, "dir").unwrap_or(false)
+          let sz = match station_common::json_strict_int64_field(j, "size") { Some(v) => v, None => 0L }
+          let mt = match station_common::json_strict_int64_field(j, "mtime") { Some(v) => v, None => 0L }
+          let ct = station_common::json_str_field(j, "contentType").unwrap_or(ro_mime_of(p))
           Ok(SessionPlaceInfo::{ path: p, name: n, dir: d, size: sz, mtime: mt, content_type: ct })
         }
         Err(e) => Err(read_error_to_api(e))
       }
     },
     session_workspace: fn(key : String) -> Result[Option[SessionWorkspaceInfo], station_api::ApiError] {
-      let st = match whole_store.require_open() { Ok(s) => s, Err(e) => return Err(api_unavail(e)) }
+      let st = match whole_store.require_open() {
+        Ok(s) => s
+        Err(e) => return Err(api_unavail(e))
+      }
       match st.get_session(key) {
         Ok(Some(row)) => Ok(Some(SessionWorkspaceInfo::{
           workspace: row.workspace,
@@ -1224,14 +1416,20 @@ pub fn ReadOpsPort::production(
         }
       }
       let usage_raw = station_sys::process_usage_json(pids)
-      let usage_j = match base_codec::json_parse(usage_raw) { base_codec::JsonParseResult::Ok(j) => j, _ => base_codec::json_obj([]) }
+      let usage_j = match base_codec::json_parse(usage_raw) {
+        base_codec::JsonParseResult::Ok(j) => j
+        _ => base_codec::json_obj([])
+      }
       let groups : Array[base_codec::Json] = []
       let mut total_mem : Int64 = 0L
       let mut total_cpu : Double = 0.0
       let seen_chat : Map[String, Bool] = Map::new()
       for i in 0..<jobs.length() {
         let j = jobs[i]
-        let is_running = match j.state { station_jobs::JobState::Running => true, _ => false }
+        let is_running = match j.state {
+          station_jobs::JobState::Running => true
+          _ => false
+        }
         let pid = match j.pgid { Some(p) => p, None => 0 }
         let mut mem : Int64 = 0L
         let mut cpu : Double = 0.0
@@ -1308,12 +1506,18 @@ pub fn ReadOpsPort::production(
       ])
     },
     resource_chats: fn(sessions : Array[String], ws : String) -> Result[base_codec::Json, station_api::ApiError] {
-      let st = match whole_store.require_open() { Ok(s) => s, Err(e) => return Err(api_unavail(e)) }
+      let st = match whole_store.require_open() {
+        Ok(s) => s
+        Err(e) => return Err(api_unavail(e))
+      }
       let s_arr : Array[base_codec::Json] = []
       for i in 0..<sessions.length() {
         s_arr.push(base_codec::json_str(sessions[i]))
       }
-      let viewer_j = base_codec::json_obj([("workspace", base_codec::json_str(ws)), ("home", base_codec::json_bool(ws == get_home_ws()))])
+      let viewer_j = base_codec::json_obj([
+        ("workspace", base_codec::json_str(ws)),
+        ("home", base_codec::json_bool(ws == get_home_ws())),
+      ])
       let budget = RoStepBudget::new()
       let ask = ro_build_ask(agents, seen_names, client_keys, None, [
         ("sessions", base_codec::json_arr(s_arr)),
@@ -1335,7 +1539,10 @@ pub fn ReadOpsPort::production(
               if p == pid {
                 match j.state {
                   station_jobs::JobState::Running => {
-                    match agents.jobs.stop(j.id, now_ms) { Ok(_) => return Ok(j.name), Err(msg) => return Err(station_api::ApiError::new(409, msg)) }
+                    match agents.jobs.stop(j.id, now_ms) {
+                      Ok(_) => return Ok(j.name)
+                      Err(msg) => return Err(station_api::ApiError::new(409, msg))
+                    }
                   }
                   _ => return Err(station_api::ApiError::new(409, "process is no longer running"))
                 }
@@ -1348,7 +1555,10 @@ pub fn ReadOpsPort::production(
       Err(station_api::ApiError::new(409, "process is not a tracked process for this session"))
     },
     list_project_rename_events: fn(ws : String) -> Array[ProjectRenameEventRec] {
-      let st = match whole_store.require_open() { Ok(s) => s, Err(_) => return [] }
+      let st = match whole_store.require_open() {
+        Ok(s) => s
+        Err(_) => return []
+      }
       match st.db.all(
         "SELECT seq, from_name, to_name, renamed_at, wall_at, origin_seq FROM project_rename_events" +
         " WHERE workspace = ?1 ORDER BY renamed_at ASC, origin_seq ASC, seq ASC",
@@ -1412,15 +1622,27 @@ pub fn ReadOpsPort::production(
     // `EdgeMuxHub` (`ctx.mux_role.call_async_raw("tar.file", ...)`), never via sync `host_shim::wait`.
     read_archived_upload: fn(_room : String, _rel : String) -> Option[Bytes] { None },
     read_chats: fn(req : station_api::ApiRequest) -> Result[base_codec::Json, station_api::ApiError] {
-      let st = match whole_store.require_open() { Ok(s) => s, Err(e) => return Err(api_unavail(e)) }
+      let st = match whole_store.require_open() {
+        Ok(s) => s
+        Err(e) => return Err(api_unavail(e))
+      }
       let budget = RoStepBudget::new()
-      match ro_ensure_said_state_index(st.db) { Ok(_) => (), Err(e) => return Err(e) }
-      match ro_ensure_card_post_index(st.db) { Ok(_) => (), Err(e) => return Err(e) }
+      match ro_ensure_said_state_index(st.db) {
+        Ok(_) => ()
+        Err(e) => return Err(e)
+      }
+      match ro_ensure_card_post_index(st.db) {
+        Ok(_) => ()
+        Err(e) => return Err(e)
+      }
       let (some, s_arr, t_arr) = ro_scoped_args(req)
       let viewer_j = viewer_to_readops_json(req.viewer)
       if req.param("marks") == Some("1") {
         let scope_j = if some {
-          base_codec::json_obj([("sessions", base_codec::json_arr(s_arr)), ("threads", base_codec::json_arr(t_arr))])
+          base_codec::json_obj([
+            ("sessions", base_codec::json_arr(s_arr)),
+            ("threads", base_codec::json_arr(t_arr)),
+          ])
         } else {
           base_codec::json_null()
         }
@@ -1469,15 +1691,24 @@ pub fn ReadOpsPort::production(
         ("archived", base_codec::json_bool(req.param("archived") == Some("1"))),
         ("words", base_codec::json_obj([])),
       ]
-      match req.param("page") { Some(p) => af.push(("page", base_codec::json_str(p))), None => () }
+      match req.param("page") {
+        Some(p) => af.push(("page", base_codec::json_str(p)))
+        None => ()
+      }
       let ask = ro_build_ask(agents, seen_names, client_keys, Some(req.viewer), af)
       ro_read_or_offload(offload, "viewer_chat_list", st.db, budget, ask, fn() -> Result[base_codec::Json, readops_core::ReadError] {
         readops_chats::viewer_chat_list(st.db, reader_state.client, data_dir, sep, ask)
       })
     },
     read_thread_entries: fn(req : station_api::ApiRequest, id_s : String) -> Result[base_codec::Json, station_api::ApiError] {
-      let st = match whole_store.require_open() { Ok(s) => s, Err(e) => return Err(api_unavail(e)) }
-      let tid = match readops_views::parse_i64(id_s) { Some(n) => n, None => return Err(api_not_found("unknown thread " + id_s)) }
+      let st = match whole_store.require_open() {
+        Ok(s) => s
+        Err(e) => return Err(api_unavail(e))
+      }
+      let tid = match readops_views::parse_i64(id_s) {
+        Some(n) => n
+        None => return Err(api_not_found("unknown thread " + id_s))
+      }
       let budget = RoStepBudget::new()
       let ask = ro_build_ask(agents, seen_names, client_keys, Some(req.viewer), [
         ("viewer", viewer_to_readops_json(req.viewer)),
@@ -1489,8 +1720,14 @@ pub fn ReadOpsPort::production(
       })
     },
     read_thread_letters: fn(req : station_api::ApiRequest, id_s : String) -> Result[base_codec::Json, station_api::ApiError] {
-      let st = match whole_store.require_open() { Ok(s) => s, Err(e) => return Err(api_unavail(e)) }
-      let tid = match readops_views::parse_i64(id_s) { Some(n) => n, None => return Err(api_not_found("unknown thread " + id_s)) }
+      let st = match whole_store.require_open() {
+        Ok(s) => s
+        Err(e) => return Err(api_unavail(e))
+      }
+      let tid = match readops_views::parse_i64(id_s) {
+        Some(n) => n
+        None => return Err(api_not_found("unknown thread " + id_s))
+      }
       let budget = RoStepBudget::new()
       let ask = ro_build_ask(agents, seen_names, client_keys, Some(req.viewer), [
         ("viewer", viewer_to_readops_json(req.viewer)),
@@ -1502,10 +1739,19 @@ pub fn ReadOpsPort::production(
       })
     },
     read_sessions: fn(req : station_api::ApiRequest) -> Result[base_codec::Json, station_api::ApiError] {
-      let st = match whole_store.require_open() { Ok(s) => s, Err(e) => return Err(api_unavail(e)) }
+      let st = match whole_store.require_open() {
+        Ok(s) => s
+        Err(e) => return Err(api_unavail(e))
+      }
       let budget = RoStepBudget::new()
-      match ro_ensure_session_list_index(st.db, budget) { Ok(_) => (), Err(e) => return Err(e) }
-      match ro_ensure_session_binding_index(st.db, budget) { Ok(_) => (), Err(e) => return Err(e) }
+      match ro_ensure_session_list_index(st.db, budget) {
+        Ok(_) => ()
+        Err(e) => return Err(e)
+      }
+      match ro_ensure_session_binding_index(st.db, budget) {
+        Ok(_) => ()
+        Err(e) => return Err(e)
+      }
       let af : Array[(String, base_codec::Json)] = [
         ("connect", match req.param("connect") { Some(c) => base_codec::json_str(c), None => base_codec::json_null() }),
         ("archived", base_codec::json_bool(req.param("archived") == Some("1"))),
@@ -1518,10 +1764,19 @@ pub fn ReadOpsPort::production(
       })
     },
     read_session: fn(req : station_api::ApiRequest, key : String) -> Result[base_codec::Json, station_api::ApiError] {
-      let st = match whole_store.require_open() { Ok(s) => s, Err(e) => return Err(api_unavail(e)) }
+      let st = match whole_store.require_open() {
+        Ok(s) => s
+        Err(e) => return Err(api_unavail(e))
+      }
       let budget = RoStepBudget::new()
-      match ro_ensure_cc_index(st.db) { Ok(_) => (), Err(e) => return Err(e) }
-      match ro_ensure_session_binding_index(st.db, budget) { Ok(_) => (), Err(e) => return Err(e) }
+      match ro_ensure_cc_index(st.db) {
+        Ok(_) => ()
+        Err(e) => return Err(e)
+      }
+      match ro_ensure_session_binding_index(st.db, budget) {
+        Ok(_) => ()
+        Err(e) => return Err(e)
+      }
       let af : Array[(String, base_codec::Json)] = [
         ("key", base_codec::json_str(key)),
         ("viewer", viewer_to_readops_json(req.viewer)),
@@ -1545,9 +1800,15 @@ pub fn ReadOpsPort::production(
       Ok(json_obj_set(page, "adoptedOutput", Some(base_codec::json_arr(out_items))))
     },
     read_threads: fn(req : station_api::ApiRequest) -> Result[base_codec::Json, station_api::ApiError] {
-      let st = match whole_store.require_open() { Ok(s) => s, Err(e) => return Err(api_unavail(e)) }
+      let st = match whole_store.require_open() {
+        Ok(s) => s
+        Err(e) => return Err(api_unavail(e))
+      }
       let budget = RoStepBudget::new()
-      match ro_ensure_cc_index(st.db) { Ok(_) => (), Err(e) => return Err(e) }
+      match ro_ensure_cc_index(st.db) {
+        Ok(_) => ()
+        Err(e) => return Err(e)
+      }
       let ask = ro_build_ask(agents, seen_names, client_keys, Some(req.viewer), [
         ("viewer", viewer_to_readops_json(req.viewer)),
         ("session", match req.param("session") { Some(s) => base_codec::json_str(s), None => base_codec::json_null() }),
@@ -1558,9 +1819,15 @@ pub fn ReadOpsPort::production(
       })
     },
     read_thread: fn(req : station_api::ApiRequest, id_s : String) -> Result[base_codec::Json, station_api::ApiError] {
-      let st = match whole_store.require_open() { Ok(s) => s, Err(e) => return Err(api_unavail(e)) }
+      let st = match whole_store.require_open() {
+        Ok(s) => s
+        Err(e) => return Err(api_unavail(e))
+      }
       let budget = RoStepBudget::new()
-      match ro_ensure_cc_index(st.db) { Ok(_) => (), Err(e) => return Err(e) }
+      match ro_ensure_cc_index(st.db) {
+        Ok(_) => ()
+        Err(e) => return Err(e)
+      }
       let ask = ro_build_ask(agents, seen_names, client_keys, Some(req.viewer), [
         ("id", base_codec::json_str(id_s)),
         ("viewer", viewer_to_readops_json(req.viewer)),
@@ -1571,9 +1838,15 @@ pub fn ReadOpsPort::production(
       })
     },
     read_open_jobs: fn(req : station_api::ApiRequest) -> Result[base_codec::Json, station_api::ApiError] {
-      let st = match whole_store.require_open() { Ok(s) => s, Err(e) => return Err(api_unavail(e)) }
+      let st = match whole_store.require_open() {
+        Ok(s) => s
+        Err(e) => return Err(api_unavail(e))
+      }
       let budget = RoStepBudget::new()
-      match ro_ensure_cc_index(st.db) { Ok(_) => (), Err(e) => return Err(e) }
+      match ro_ensure_cc_index(st.db) {
+        Ok(_) => ()
+        Err(e) => return Err(e)
+      }
       let ask = ro_build_ask(agents, seen_names, client_keys, Some(req.viewer), [
         ("viewer", viewer_to_readops_json(req.viewer)),
         ("lang", base_codec::json_str(lang_to_readops_str(req.lang))),
@@ -1593,7 +1866,10 @@ pub fn ReadOpsPort::production(
         Some(base_codec::Json::Obj(fs)) => base_codec::json_obj(fs)
         _ => return Err(api_bad("held: each held row's digest by its id"))
       }
-      let st = match whole_store.require_open() { Ok(s) => s, Err(e) => return Err(api_unavail(e)) }
+      let st = match whole_store.require_open() {
+        Ok(s) => s
+        Err(e) => return Err(api_unavail(e))
+      }
       let budget = RoStepBudget::new()
       let list_op = if op == "changed.sharedChats" {
         "sharedChats"
@@ -1607,12 +1883,24 @@ pub fn ReadOpsPort::production(
         return Err(api_not_found("no read " + op))
       }
       if list_op == "sharedChats" || list_op == "chats" {
-        match ro_ensure_said_state_index(st.db) { Ok(_) => (), Err(e) => return Err(e) }
-        match ro_ensure_card_post_index(st.db) { Ok(_) => (), Err(e) => return Err(e) }
+        match ro_ensure_said_state_index(st.db) {
+          Ok(_) => ()
+          Err(e) => return Err(e)
+        }
+        match ro_ensure_card_post_index(st.db) {
+          Ok(_) => ()
+          Err(e) => return Err(e)
+        }
       } else if list_op == "threads" {
-        match ro_ensure_cc_index(st.db) { Ok(_) => (), Err(e) => return Err(e) }
+        match ro_ensure_cc_index(st.db) {
+          Ok(_) => ()
+          Err(e) => return Err(e)
+        }
       } else if list_op == "sessions" {
-        match ro_ensure_session_list_index(st.db, budget) { Ok(_) => (), Err(e) => return Err(e) }
+        match ro_ensure_session_list_index(st.db, budget) {
+          Ok(_) => ()
+          Err(e) => return Err(e)
+        }
       }
       let id_key = if list_op == "sessions" { "key" } else { "id" }
       let rts = station_api::client_runtimes(req)
@@ -1620,7 +1908,11 @@ pub fn ReadOpsPort::production(
       for i in 0..<rts.length() {
         rts_json.push(base_codec::json_str(rts[i]))
       }
-      let changed_args = base_codec::json_obj([("id", base_codec::json_str(id_key)), ("held", held), ("runtimes", base_codec::json_arr(rts_json))])
+      let changed_args = base_codec::json_obj([
+        ("id", base_codec::json_str(id_key)),
+        ("held", held),
+        ("runtimes", base_codec::json_arr(rts_json)),
+      ])
       let viewer_j = viewer_to_readops_json(req.viewer)
       let ask = if list_op == "sharedChats" {
         ro_build_ask(agents, seen_names, client_keys, Some(req.viewer), [
@@ -1634,7 +1926,10 @@ pub fn ReadOpsPort::production(
           ("archived", base_codec::json_bool(req.param("archived") == Some("1"))),
           ("words", base_codec::json_obj([])),
         ]
-        match req.param("page") { Some(p) => af.push(("page", base_codec::json_str(p))), None => () }
+        match req.param("page") {
+          Some(p) => af.push(("page", base_codec::json_str(p)))
+          None => ()
+        }
         ro_build_ask(agents, seen_names, client_keys, Some(req.viewer), af)
       } else if list_op == "threads" {
         ro_build_ask(agents, seen_names, client_keys, Some(req.viewer), [
@@ -1660,7 +1955,10 @@ pub fn ReadOpsPort::production(
         } else {
           readops_views::session_list(st.db, reader_state.client, data_dir, sep, ask)
         }
-        match list_res { Ok(list_val) => Ok(readops_core::changed_of(list_op, list_val, changed_args)), Err(e) => Err(e) }
+        match list_res {
+          Ok(list_val) => Ok(readops_core::changed_of(list_op, list_val, changed_args))
+          Err(e) => Err(e)
+        }
       })
     },
     record_client_key: fn(session_key : String, raw_ck : String, now_ms : Int64) -> Unit {
@@ -1807,7 +2105,10 @@ pub fn plan_daemon_session_file(
       return SessionFilePlan::NotMatched
     }
     let rel_path = match http_req.query_get("path") { Some(p) => p, None => "" }
-    let found = match (ro.resolve_session_place)(api_req, key, rel_path) { Ok(p) => p, Err(_) => return SessionFilePlan::NotMatched }
+    let found = match (ro.resolve_session_place)(api_req, key, rel_path) {
+      Ok(p) => p
+      Err(_) => return SessionFilePlan::NotMatched
+    }
     if found.dir {
       return SessionFilePlan::NotMatched
     }
@@ -1819,8 +2120,8 @@ pub fn plan_daemon_session_file(
       return SessionFilePlan::NotMatched
     }
     let extra : Array[http1::Header] = [
-      http1::Header::{ name: "stillfail-name", value: ro_uri_encode_component(found.name) },
-      http1::Header::{ name: "stillfail-path", value: ro_uri_encode_component(found.path) },
+      http1::Header::{ name: "stillfail-name", value: ps_percent_encode_segment(found.name) },
+      http1::Header::{ name: "stillfail-path", value: ps_percent_encode_segment(found.path) },
       http1::Header::{ name: "stillfail-mtime", value: found.mtime.to_string() },
       http1::Header::{ name: "stillfail-total", value: found.size.to_string() },
     ]
@@ -1836,9 +2137,15 @@ pub fn plan_daemon_session_file(
   }
 
   // `files`, `parts`, or `poster`
-  let ws_info = match (ro.session_workspace)(key) { Ok(Some(info)) => info, _ => return SessionFilePlan::NotMatched }
+  let ws_info = match (ro.session_workspace)(key) {
+    Ok(Some(info)) => info
+    _ => return SessionFilePlan::NotMatched
+  }
   let raw_name = match http_req.query_get("name") { Some(n) => n, None => "" }
-  let file_path = match ro_resolve_upload_path(fs, ws_info.workspace, raw_name) { Ok(p) => p, Err(_) => return SessionFilePlan::NotMatched }
+  let file_path = match ro_resolve_upload_path(fs, ws_info.workspace, raw_name) {
+    Ok(p) => p
+    Err(_) => return SessionFilePlan::NotMatched
+  }
   let mime = ro_mime_of(file_path)
   let base_name = nodepath::basename(fs.sep, file_path)
   let on_disk = match (fs.stat)(file_path) {
@@ -1958,7 +2265,10 @@ pub fn plan_daemon_session_file(
   if act == "files" && (http_req.query_get("thumb") == Some("1") || http_req.query_get("thumb") == Some("2")) {
     return SessionFilePlan::NotMatched
   }
-  match archive_fallback { Some(aspec) => SessionFilePlan::ExtractArchive(aspec), None => SessionFilePlan::NotMatched }
+  match archive_fallback {
+    Some(aspec) => SessionFilePlan::ExtractArchive(aspec)
+    None => SessionFilePlan::NotMatched
+  }
 }
 
 fn binary_http_bounded_file(
@@ -1977,7 +2287,10 @@ fn binary_http_bounded_file(
   let bytes = if total_size == 0L {
     Bytes::new(0)
   } else {
-    match (fs.read_range)(file_path, 0L, total_size) { Some(b) => b, None => return station_api::json_error(500, "failed to read file") }
+    match (fs.read_range)(file_path, 0L, total_size) {
+      Some(b) => b
+      None => return station_api::json_error(500, "failed to read file")
+    }
   }
   let hdrs : Array[http1::Header] = []
   for i in 0..<extra.length() {
@@ -2019,13 +2332,16 @@ pub fn handle_session_binary_get(
 
   if act == "open" {
     let rel_path = match http_req.query_get("path") { Some(p) => p, None => "" }
-    let found = match (ro.resolve_session_place)(api_req, key, rel_path) { Ok(p) => p, Err(e) => return Some(station_api::api_error_response(e)) }
+    let found = match (ro.resolve_session_place)(api_req, key, rel_path) {
+      Ok(p) => p
+      Err(e) => return Some(station_api::api_error_response(e))
+    }
     if found.dir {
       return Some(station_api::json_error(400, "a directory"))
     }
     let named : Array[http1::Header] = [
-      http1::Header::{ name: "stillfail-name", value: ro_uri_encode_component(found.name) },
-      http1::Header::{ name: "stillfail-path", value: ro_uri_encode_component(found.path) },
+      http1::Header::{ name: "stillfail-name", value: ps_percent_encode_segment(found.name) },
+      http1::Header::{ name: "stillfail-path", value: ps_percent_encode_segment(found.path) },
       http1::Header::{ name: "stillfail-mtime", value: found.mtime.to_string() },
     ]
     let is_raw = http_req.query_get("raw") == Some("1")
@@ -2059,7 +2375,10 @@ pub fn handle_session_binary_get(
         Ok(None) => max_part
         Err(_) => return Some(station_api::json_error(400, "invalid offset or length"))
       }
-      let chunk = match (fs.read_range)(found.path, offset, length) { Some(b) => b, None => Bytes::new(0) }
+      let chunk = match (fs.read_range)(found.path, offset, length) {
+        Some(b) => b
+        None => Bytes::new(0)
+      }
       named.push(http1::Header::{ name: "stillfail-total", value: found.size.to_string() })
       return Some(binary_http_ok(found.content_type, chunk, build_ver, named))
     }
@@ -2072,7 +2391,10 @@ pub fn handle_session_binary_get(
     let bytes = if found.size == 0L {
       Bytes::new(0)
     } else {
-      match (fs.read_range)(found.path, 0L, found.size) { Some(b) => b, None => return Some(station_api::json_error(500, "failed to read file")) }
+      match (fs.read_range)(found.path, 0L, found.size) {
+        Some(b) => b
+        None => return Some(station_api::json_error(500, "failed to read file"))
+      }
     }
     return Some(
       station_api::json_ok(base_codec::json_obj([
@@ -2092,10 +2414,16 @@ pub fn handle_session_binary_get(
     Err(e) => return Some(station_api::api_error_response(e))
   }
   let raw_name = match http_req.query_get("name") { Some(n) => n, None => "" }
-  let file_path = match ro_resolve_upload_path(fs, ws_info.workspace, raw_name) { Ok(p) => p, Err(e) => return Some(station_api::api_error_response(e)) }
+  let file_path = match ro_resolve_upload_path(fs, ws_info.workspace, raw_name) {
+    Ok(p) => p
+    Err(e) => return Some(station_api::api_error_response(e))
+  }
   let mime = ro_mime_of(file_path)
   let base_name = nodepath::basename(fs.sep, file_path)
-  let mut on_disk = match (fs.stat)(file_path) { Some(st) => st.is_file(), None => false }
+  let mut on_disk = match (fs.stat)(file_path) {
+    Some(st) => st.is_file()
+    None => false
+  }
 
   let serve_cached_thumb = fn(img_path : String, img_mime : String) -> Option[station_http::HttpResponse] {
     match thumb_port {
@@ -2143,7 +2471,10 @@ pub fn handle_session_binary_get(
     if !on_disk {
       match on_deferred_file {
         Some(cb) => match cb(key, base_name, true, true) {
-          Ok(Some((cpath, cmime))) => match serve_cached_thumb(cpath, cmime) { Some(resp) => return Some(resp), None => () }
+          Ok(Some((cpath, cmime))) => match serve_cached_thumb(cpath, cmime) {
+            Some(resp) => return Some(resp)
+            None => ()
+          }
           _ => ()
         }
         None => ()
@@ -2159,9 +2490,15 @@ pub fn handle_session_binary_get(
       Some(cb) => {
         let want_thumb = act == "files" && http_req.query_get("thumb") == Some("1")
         match cb(key, base_name, want_thumb, false) {
-          Ok(Some((tpath, tmime))) => match serve_cached_thumb(tpath, tmime) { Some(resp) => return Some(resp), None => () }
+          Ok(Some((tpath, tmime))) => match serve_cached_thumb(tpath, tmime) {
+            Some(resp) => return Some(resp)
+            None => ()
+          }
           Ok(None) => {
-            on_disk = match (fs.stat)(file_path) { Some(st) => st.is_file(), None => false }
+            on_disk = match (fs.stat)(file_path) {
+              Some(st) => st.is_file()
+              None => false
+            }
           }
           Err(e) => return Some(station_api::json_error(502, e))
         }
@@ -2205,7 +2542,10 @@ pub fn handle_session_binary_get(
     }
   }
 
-  let st_info = match (fs.stat)(file_path) { Some(s) => s, None => return Some(station_api::json_error(404, "station.files.notFound")) }
+  let st_info = match (fs.stat)(file_path) {
+    Some(s) => s
+    None => return Some(station_api::json_error(404, "station.files.notFound"))
+  }
 
   if act == "parts" {
     let max_part : Int64 = 8L * 1024L * 1024L
@@ -2247,7 +2587,10 @@ pub fn handle_session_binary_get(
       }
       extra.push(http1::Header::{ name: "stillfail-preview", value: preview_ver })
     }
-    let chunk = match (fs.read_range)(serve_path, offset, length) { Some(b) => b, None => Bytes::new(0) }
+    let chunk = match (fs.read_range)(serve_path, offset, length) {
+      Some(b) => b
+      None => Bytes::new(0)
+    }
     extra.push(http1::Header::{ name: "stillfail-total", value: serve_total.to_string() })
     return Some(binary_http_ok(serve_mime, chunk, build_ver, extra))
   }
@@ -2308,7 +2651,10 @@ pub fn dispatch_wave17c3a_read_op(
         None => ()
       }
     }
-    let chats_j = match (ro.resource_chats)(session_keys, req.viewer.workspace) { Ok(c) => c, Err(e) => return Some(Err(e)) }
+    let chats_j = match (ro.resource_chats)(session_keys, req.viewer.workspace) {
+      Ok(c) => c
+      Err(e) => return Some(Err(e))
+    }
     let filtered_groups : Array[base_codec::Json] = []
     let hidden_procs : Array[base_codec::Json] = []
     let mut hidden_cpu : Double = 0.0
@@ -2402,7 +2748,7 @@ pub fn dispatch_wave17c3a_read_op(
   }
 
   if op == "usage" {
-    let reading = match station_common::json_bool_field(args, "reading") { Some(b) => b, None => false }
+    let reading = station_common::json_bool_field(args, "reading").unwrap_or(false)
     return Some((ro.read_usage)(req, reading))
   }
 
@@ -2432,7 +2778,7 @@ pub fn dispatch_wave17c3a_read_op(
     if !req.viewer.home {
       return Some(Err(api_forbid("machine sessions belong to the station's home workspace")))
     }
-    let runtime = match station_common::json_str_field(args, "runtime") { Some(r) => r, None => "" }
+    let runtime = station_common::json_str_field(args, "runtime").unwrap_or("")
     let id = match station_common::json_str_field(args, "id") { Some(i) => i, None => "" }
     if !ro_is_safe_segment(runtime) || !ro_is_safe_segment(id) {
       return Some(Err(api_bad("invalid machine session identifier")))
@@ -2463,7 +2809,10 @@ pub fn dispatch_wave17c3a_read_op(
       Some(p) => p
       None => match station_common::json_str_field(args, "path") { Some(p) => p, None => "" }
     }
-    let found = match (ro.resolve_session_place)(req, key, rel_path) { Ok(p) => p, Err(e) => return Some(Err(e)) }
+    let found = match (ro.resolve_session_place)(req, key, rel_path) {
+      Ok(p) => p
+      Err(e) => return Some(Err(e))
+    }
     if found.dir {
       let raw_entries = match (fs.read_dir)(found.path) { Some(es) => es, None => [] }
       let visible : Array[String] = []
@@ -2580,7 +2929,10 @@ pub fn dispatch_wave17c3a_read_op(
       Some(p) => p
       None => match station_common::json_str_field(args, "path") { Some(p) => p, None => "" }
     }
-    let found = match (ro.resolve_session_place)(req, key, rel_path) { Ok(p) => p, Err(e) => return Some(Err(e)) }
+    let found = match (ro.resolve_session_place)(req, key, rel_path) {
+      Ok(p) => p
+      Err(e) => return Some(Err(e))
+    }
     if found.dir {
       return Some(Err(api_bad("a directory")))
     }
@@ -2590,7 +2942,10 @@ pub fn dispatch_wave17c3a_read_op(
     let bytes = if found.size == 0L {
       Bytes::new(0)
     } else {
-      match (fs.read_range)(found.path, 0L, found.size) { Some(b) => b, None => return Some(Err(api_internal("failed to read file"))) }
+      match (fs.read_range)(found.path, 0L, found.size) {
+        Some(b) => b
+        None => return Some(Err(api_internal("failed to read file")))
+      }
     }
     return Some(Ok(base_codec::json_obj([
       ("name", base_codec::json_str(found.name)),
@@ -2656,12 +3011,15 @@ fn parse_stars_map(raw : base_codec::Json) -> Result[Map[String, station_replica
         if k.length() == 0 || k.length() > 128 {
           return Err(api_bad("stars: a model's key is 1 to 128 characters"))
         }
-        let on = match station_common::json_bool_field(v, "on") { Some(b) => b, None => return Err(api_bad("stars: " + k + " is {on, rev, at}")) }
-        let rev = match jexact_int(v, "rev") {
-          Some(r) => if r >= 1 { r } else { return Err(api_bad("stars: " + k + " is {on, rev, at}")) }
+        let on = match station_common::json_bool_field(v, "on") {
+          Some(v) => v
           None => return Err(api_bad("stars: " + k + " is {on, rev, at}"))
         }
-        let at = match jexact_i64(v, "at") {
+        let rev = match station_common::json_strict_int64_field(v, "rev") {
+          Some(r) if r >= 1L && r <= 2147483647L => r.to_int()
+          _ => return Err(api_bad("stars: " + k + " is {on, rev, at}"))
+        }
+        let at = match station_common::json_strict_int64_field(v, "at") {
           Some(a) => if a >= 0L { a } else { return Err(api_bad("stars: " + k + " is {on, rev, at}")) }
           None => return Err(api_bad("stars: " + k + " is {on, rev, at}"))
         }
@@ -2690,11 +3048,26 @@ fn stars_map_to_json(m : Map[String, station_replica::StarRecord]) -> base_codec
 }
 
 fn parse_progress_json(raw : base_codec::Json) -> Result[station_replica::ProgressPrefs, station_api::ApiError] {
-  let minutes = match jexact_int(raw, "minutes") { Some(m) => m, None => return Err(api_bad("progress: minutes is 5 to 1440")) }
-  let strength = match station_common::json_str_field(raw, "strength") { Some(s) => s, None => return Err(api_bad("progress: strength is require or remind")) }
-  let rev = match jexact_int(raw, "rev") { Some(r) => r, None => return Err(api_bad("progress: rev and at are whole numbers")) }
-  let at = match jexact_i64(raw, "at") { Some(a) => a, None => return Err(api_bad("progress: rev and at are whole numbers")) }
-  match station_replica::validate_progress(station_replica::ProgressPrefs::{ minutes: minutes, strength: strength, rev: rev, at: at }) { Ok(p) => Ok(p), Err(msg) => Err(api_bad(msg)) }
+  let minutes = match station_common::json_strict_int64_field(raw, "minutes") {
+    Some(m) if m >= -2147483648L && m <= 2147483647L => m.to_int()
+    _ => return Err(api_bad("progress: minutes is 5 to 1440"))
+  }
+  let strength = match station_common::json_str_field(raw, "strength") {
+    Some(v) => v
+    None => return Err(api_bad("progress: strength is require or remind"))
+  }
+  let rev = match station_common::json_strict_int64_field(raw, "rev") {
+    Some(r) if r >= -2147483648L && r <= 2147483647L => r.to_int()
+    _ => return Err(api_bad("progress: rev and at are whole numbers"))
+  }
+  let at = match station_common::json_strict_int64_field(raw, "at") {
+    Some(v) => v
+    None => return Err(api_bad("progress: rev and at are whole numbers"))
+  }
+  match station_replica::validate_progress(station_replica::ProgressPrefs::{ minutes: minutes, strength: strength, rev: rev, at: at }) {
+    Ok(p) => Ok(p)
+    Err(msg) => Err(api_bad(msg))
+  }
 }
 
 fn progress_to_json(p : station_replica::ProgressPrefs) -> base_codec::Json {
@@ -2726,24 +3099,27 @@ fn parse_preset_projects_map(raw : base_codec::Json) -> Result[Map[String, Prese
         if !ro_is_valid_id(pid) {
           return Err(api_bad("presetProjects: preset id must be 1 to 64 letters, digits, - or _"))
         }
-        let rev = match jexact_int(v, "rev") {
-          Some(r) => if r >= 1 { r } else { return Err(api_bad("presetProjects: " + pid + " is {project, rev, at}")) }
-          None => return Err(api_bad("presetProjects: " + pid + " is {project, rev, at}"))
+        let rev = match station_common::json_strict_int64_field(v, "rev") {
+          Some(r) if r >= 1L && r <= 2147483647L => r.to_int()
+          _ => return Err(api_bad("presetProjects: " + pid + " is {project, rev, at}"))
         }
-        let at = match jexact_i64(v, "at") {
+        let at = match station_common::json_strict_int64_field(v, "at") {
           Some(a) => if a >= 0L { a } else { return Err(api_bad("presetProjects: " + pid + " is {project, rev, at}")) }
           None => return Err(api_bad("presetProjects: " + pid + " is {project, rev, at}"))
         }
         let ren : Option[Int64] = match base_codec::json_get(v, "ren") {
           None => None
-          Some(_) => match jexact_i64(v, "ren") {
+          Some(_) => match station_common::json_strict_int64_field(v, "ren") {
             Some(rv) => if rv >= 0L { Some(rv) } else { return Err(api_bad("presetProjects: " + pid + ".ren must be a non-negative integer")) }
             None => return Err(api_bad("presetProjects: " + pid + ".ren must be a non-negative integer"))
           }
         }
         let proj : Option[String] = match base_codec::json_get(v, "project") {
           Some(base_codec::Json::Null) => None
-          Some(base_codec::Json::Str(s)) => match station_api::normalize_project_name(s) { Ok(clean) => Some(clean), Err(e) => return Err(api_bad("presetProjects: " + pid + " " + e)) }
+          Some(base_codec::Json::Str(s)) => match station_api::normalize_project_name(s) {
+            Ok(clean) => Some(clean)
+            Err(e) => return Err(api_bad("presetProjects: " + pid + " " + e))
+          }
           _ => return Err(api_bad("presetProjects: " + pid + ".project must be a string or null"))
         }
         out.set(pid, PresetProjectRec::{ project: proj, rev: rev, at: at, ren: ren })
@@ -2852,16 +3228,17 @@ fn parse_draft_record(raw : base_codec::Json) -> Result[station_replica::DraftRe
     Some(s) => if s.length() > 0 && s.length() <= 320 { s } else { return Err(api_bad("draft: owner is required")) }
     None => return Err(api_bad("draft: owner is required"))
   }
-  let rev = match jexact_int(raw, "rev") {
-    Some(r) => if r >= 1 { r } else { return Err(api_bad("draft: rev must be >= 1")) }
+  let rev = match station_common::json_strict_int64_field(raw, "rev") {
+    Some(r) if r >= 1L && r <= 2147483647L => r.to_int()
+    Some(_) => return Err(api_bad("draft: rev must be >= 1"))
     None => return Err(api_bad("draft: rev is required"))
   }
   let gone = match station_common::json_bool_field(raw, "gone") { Some(b) => b, None => false }
-  let at = match jexact_i64(raw, "at") {
+  let at = match station_common::json_strict_int64_field(raw, "at") {
     Some(a) => if a >= 0L { a } else { return Err(api_bad("draft: at must be >= 0")) }
     None => 0L
   }
-  let updated_at = match jexact_i64(raw, "updatedAt") {
+  let updated_at = match station_common::json_strict_int64_field(raw, "updatedAt") {
     Some(u) => if u >= 0L { u } else { return Err(api_bad("draft: updatedAt must be >= 0")) }
     None => at
   }
@@ -2878,7 +3255,10 @@ fn parse_draft_record(raw : base_codec::Json) -> Result[station_replica::DraftRe
       title: "", station: "", canonical_text: base_codec::json_stringify(gone_obj),
     })
   }
-  let raw_title = match station_common::json_str_field(raw, "title") { Some(t) => t.trim(), None => "" }
+  let raw_title = match station_common::json_str_field(raw, "title") {
+    Some(t) => t.trim()
+    None => ""
+  }
   if raw_title.length() > 4000 {
     return Err(api_bad("draft: title too long"))
   }
@@ -2944,7 +3324,7 @@ fn parse_draft_record(raw : base_codec::Json) -> Result[station_replica::DraftRe
           }
           None => return Err(api_bad("draft: file name is required"))
         }
-        let fsize = match jexact_i64(f, "size") {
+        let fsize = match station_common::json_strict_int64_field(f, "size") {
           Some(sz) => if sz >= 0L { sz } else { return Err(api_bad("draft: invalid file size")) }
           None => return Err(api_bad("draft: file size is required"))
         }
@@ -2975,7 +3355,10 @@ fn parse_draft_record(raw : base_codec::Json) -> Result[station_replica::DraftRe
 
 fn draft_record_to_json(r : station_replica::DraftRecord) -> base_codec::Json {
   if r.canonical_text.length() > 0 {
-    match base_codec::json_parse(r.canonical_text) { base_codec::JsonParseResult::Ok(j) => return j, _ => () }
+    match base_codec::json_parse(r.canonical_text) {
+      base_codec::JsonParseResult::Ok(j) => return j
+      _ => ()
+    }
   }
   if r.gone {
     return base_codec::json_obj([
@@ -3065,13 +3448,22 @@ fn read_workspace_projects_jsonl(
   viewer : station_api::Viewer,
   config_path_override : Option[String] = None,
 ) -> Result[(String, station_api::ParsedProjectsJsonl), station_api::ApiError] {
-  let home = match ro_agent_home_for_viewer(fs, data_dir, viewer, config_path_override=config_path_override) { Ok(h) => h, Err(e) => return Err(e) }
+  let home = match ro_agent_home_for_viewer(fs, data_dir, viewer, config_path_override=config_path_override) {
+    Ok(h) => h
+    Err(e) => return Err(e)
+  }
   let path = nodepath::join(fs.sep, [home, station_api::PROJECTS_INFO_FILE])
-  let raw = match (fs.read_file)(path) { Some(t) => t, None => "" }
+  let raw = match (fs.read_file)(path) {
+    Some(t) => t
+    None => ""
+  }
   if raw.to_bytes().length() > station_api::PROJECTS_INFO_MAX_BYTES {
     return Err(api_internal("PROJECTS.jsonl exceeds maximum size"))
   }
-  match station_api::parse_projects_jsonl(raw, false) { Ok(parsed) => Ok((path, parsed)), Err(msg) => Err(api_internal(msg)) }
+  match station_api::parse_projects_jsonl(raw, false) {
+    Ok(parsed) => Ok((path, parsed))
+    Err(msg) => Err(api_internal(msg))
+  }
 }
 
 fn write_workspace_projects_jsonl_atomic(
@@ -3079,7 +3471,10 @@ fn write_workspace_projects_jsonl_atomic(
   path : String,
   parsed : station_api::ParsedProjectsJsonl,
 ) -> Result[Unit, station_api::ApiError] {
-  let text = match station_api::serialize_projects_jsonl(parsed) { Ok(t) => t, Err(e) => return Err(api_internal(e)) }
+  let text = match station_api::serialize_projects_jsonl(parsed) {
+    Ok(t) => t
+    Err(e) => return Err(api_internal(e))
+  }
   let bytes = text.to_bytes()
   if bytes.length() > station_api::PROJECTS_INFO_MAX_BYTES {
     return Err(api_internal("PROJECTS.jsonl exceeds maximum size"))
@@ -3125,13 +3520,19 @@ pub fn dispatch_wave17c3a_call_op(
     if op == "stars.GET" {
       return Some(Ok(base_codec::json_obj([("stars", stars_map_to_json(was))])))
     }
-    let given_raw = match base_codec::json_get(body, "stars") { Some(v) => v, None => return Some(Err(api_bad("stars: an object of models' stars"))) }
+    let given_raw = match base_codec::json_get(body, "stars") {
+      Some(v) => v
+      None => return Some(Err(api_bad("stars: an object of models' stars")))
+    }
     let given = match parse_stars_map(given_raw) { Ok(m) => m, Err(e) => return Some(Err(e)) }
     let merged = station_replica::merge_stars(was, given)
     let was_j = stars_map_to_json(was)
     let now_j = stars_map_to_json(merged)
     if base_codec::json_stringify(now_j) != base_codec::json_stringify(was_j) {
-      match (port.put_stars)(ws, sub, now_j) { Ok(_) => ro_emit_private_event(events, "stars", ws, sub, now_ms), Err(e) => return Some(Err(e)) }
+      match (port.put_stars)(ws, sub, now_j) {
+        Ok(_) => ro_emit_private_event(events, "stars", ws, sub, now_ms)
+        Err(e) => return Some(Err(e))
+      }
     }
     return Some(Ok(base_codec::json_obj([("stars", now_j)])))
   }
@@ -3151,13 +3552,22 @@ pub fn dispatch_wave17c3a_call_op(
       let pj = match was_opt { Some(p) => progress_to_json(p), None => base_codec::json_null() }
       return Some(Ok(base_codec::json_obj([("progress", pj)])))
     }
-    let given_raw = match base_codec::json_get(body, "progress") { Some(v) => v, None => return Some(Err(api_bad("progress is required"))) }
+    let given_raw = match base_codec::json_get(body, "progress") {
+      Some(v) => v
+      None => return Some(Err(api_bad("progress is required")))
+    }
     let given = match parse_progress_json(given_raw) { Ok(p) => p, Err(e) => return Some(Err(e)) }
     let merged = match was_opt { Some(w) => station_replica::newer_progress(w, given), None => given }
     let now_j = progress_to_json(merged)
-    let changed = match was_opt { None => true, Some(w) => base_codec::json_stringify(now_j) != base_codec::json_stringify(progress_to_json(w)) }
+    let changed = match was_opt {
+      None => true
+      Some(w) => base_codec::json_stringify(now_j) != base_codec::json_stringify(progress_to_json(w))
+    }
     if changed {
-      match (port.put_progress)(ws, sub, req.viewer.email, now_j) { Ok(_) => ro_emit_private_event(events, "progress", ws, sub, now_ms), Err(e) => return Some(Err(e)) }
+      match (port.put_progress)(ws, sub, req.viewer.email, now_j) {
+        Ok(_) => ro_emit_private_event(events, "progress", ws, sub, now_ms)
+        Err(e) => return Some(Err(e))
+      }
     }
     return Some(Ok(base_codec::json_obj([("progress", now_j)])))
   }
@@ -3176,14 +3586,20 @@ pub fn dispatch_wave17c3a_call_op(
     if op == "presetProjects.GET" {
       return Some(Ok(base_codec::json_obj([("presetProjects", preset_projects_map_to_json(was))])))
     }
-    let given_raw = match base_codec::json_get(body, "presetProjects") { Some(v) => v, None => return Some(Err(api_bad("presetProjects: an object of presets' project preferences"))) }
+    let given_raw = match base_codec::json_get(body, "presetProjects") {
+      Some(v) => v
+      None => return Some(Err(api_bad("presetProjects: an object of presets' project preferences")))
+    }
     let given = match parse_preset_projects_map(given_raw) { Ok(m) => m, Err(e) => return Some(Err(e)) }
     let renames = (ro.list_project_rename_events)(ws)
     let merged = merge_preset_projects_map(was, given, renames)
     let was_j = preset_projects_map_to_json(was)
     let now_j = preset_projects_map_to_json(merged)
     if base_codec::json_stringify(now_j) != base_codec::json_stringify(was_j) {
-      match (port.put_preset_projects)(ws, sub, now_j) { Ok(_) => ro_emit_private_event(events, "presetProjects", ws, sub, now_ms), Err(e) => return Some(Err(e)) }
+      match (port.put_preset_projects)(ws, sub, now_j) {
+        Ok(_) => ro_emit_private_event(events, "presetProjects", ws, sub, now_ms)
+        Err(e) => return Some(Err(e))
+      }
     }
     return Some(Ok(base_codec::json_obj([("presetProjects", now_j)])))
   }
@@ -3204,12 +3620,18 @@ pub fn dispatch_wave17c3a_call_op(
     match stored_raw {
       base_codec::Json::Obj(entries) => {
         for i in 0..<entries.length() {
-          match parse_draft_record(entries[i].1) { Ok(dr) => was.set(dr.id, dr), Err(_) => () }
+          match parse_draft_record(entries[i].1) {
+            Ok(dr) => was.set(dr.id, dr)
+            Err(_) => ()
+          }
         }
       }
       base_codec::Json::Arr(items) => {
         for i in 0..<items.length() {
-          match parse_draft_record(items[i]) { Ok(dr) => was.set(dr.id, dr), Err(_) => () }
+          match parse_draft_record(items[i]) {
+            Ok(dr) => was.set(dr.id, dr)
+            Err(_) => ()
+          }
         }
       }
       _ => ()
@@ -3234,7 +3656,10 @@ pub fn dispatch_wave17c3a_call_op(
     if op == "board.drafts.GET" {
       return Some(Ok(base_codec::json_obj([("drafts", map_to_arr(was)), ("files", ro_list_draft_files_on_disk(fs, data_dir, ws, sub, was))])))
     }
-    let given_arr = match base_codec::json_get(body, "drafts") { Some(base_codec::Json::Arr(xs)) => xs, _ => return Some(Err(api_bad("drafts: a list of drafts"))) }
+    let given_arr = match base_codec::json_get(body, "drafts") {
+      Some(base_codec::Json::Arr(xs)) => xs
+      _ => return Some(Err(api_bad("drafts: a list of drafts")))
+    }
     let incoming : Array[station_replica::DraftRecord] = []
     for i in 0..<given_arr.length() {
       let dr = match parse_draft_record(given_arr[i]) { Ok(d) => d, Err(e) => return Some(Err(e)) }
@@ -3256,7 +3681,10 @@ pub fn dispatch_wave17c3a_call_op(
             let wid = wks[wi]
             match was.get(wid) {
               Some(before) => if !before.gone {
-                let became_gone = match merged.get(wid) { None => true, Some(after) => after.gone }
+                let became_gone = match merged.get(wid) {
+                  None => true
+                  Some(after) => after.gone
+                }
                 if became_gone { gone_ids.push(wid) }
               }
               None => ()
@@ -3270,23 +3698,35 @@ pub fn dispatch_wave17c3a_call_op(
         Err(e) => return Some(Err(e))
       }
     }
-    return Some(Ok(base_codec::json_obj([("drafts", map_to_arr(merged)), ("files", ro_list_draft_files_on_disk(fs, data_dir, ws, sub, merged))])))
+    return Some(Ok(base_codec::json_obj([
+      ("drafts", map_to_arr(merged)),
+      ("files", ro_list_draft_files_on_disk(fs, data_dir, ws, sub, merged)),
+    ])))
   }
 
   // ── B. Projects Info (`projects.info.put` atomic `PROJECTS.jsonl`) & Rename/Merge (hooked or honest 501) ──
 
   if op == "projects.info.put" {
-    let raw_name = match station_common::json_str_field(body, "name") { Some(s) => s, None => return Some(Err(api_bad("provide name (single project update)"))) }
+    let raw_name = match station_common::json_str_field(body, "name") {
+      Some(v) => v
+      None => return Some(Err(api_bad("provide name (single project update)")))
+    }
     let name = match station_api::normalize_project_name(raw_name) {
       Ok(clean) => if clean.length() > 0 { clean } else { return Some(Err(api_bad("project name is required"))) }
       Err(e) => return Some(Err(api_bad(e)))
     }
-    let is_delete = match station_common::json_bool_field(body, "delete") { Some(true) => true, _ => false }
+    let is_delete = match station_common::json_bool_field(body, "delete") {
+      Some(true) => true
+      _ => false
+    }
     let has_note = base_codec::json_get(body, "note").is_some()
     let note_val : Option[String] = match base_codec::json_get(body, "note") {
       None => None
       Some(base_codec::Json::Null) => None
-      Some(base_codec::Json::Str(s)) => match station_api::normalize_project_note(Some(s), true) { Ok(v) => v, Err(e) => return Some(Err(api_bad(e))) }
+      Some(base_codec::Json::Str(s)) => match station_api::normalize_project_note(Some(s), true) {
+        Ok(v) => v
+        Err(e) => return Some(Err(api_bad(e)))
+      }
       Some(_) => return Some(Err(api_bad("note must be a string or null")))
     }
     let has_refs = base_codec::json_get(body, "refs").is_some()
@@ -3296,13 +3736,22 @@ pub fn dispatch_wave17c3a_call_op(
       Some(base_codec::Json::Arr(xs)) => {
         let raw_rs : Array[String] = []
         for i in 0..<xs.length() {
-          match xs[i] { base_codec::Json::Str(s) => raw_rs.push(s), _ => return Some(Err(api_bad("refs must be an array of strings or null"))) }
+          match xs[i] {
+            base_codec::Json::Str(s) => raw_rs.push(s)
+            _ => return Some(Err(api_bad("refs must be an array of strings or null")))
+          }
         }
-        match station_api::normalize_project_refs(raw_rs, true) { Ok(rs) => rs, Err(e) => return Some(Err(api_bad(e))) }
+        match station_api::normalize_project_refs(raw_rs, true) {
+          Ok(rs) => rs
+          Err(e) => return Some(Err(api_bad(e)))
+        }
       }
       Some(_) => return Some(Err(api_bad("refs must be an array of strings or null")))
     }
-    let (jsonl_path, parsed) = match read_workspace_projects_jsonl(fs, data_dir, req.viewer, config_path_override=config_path_override) { Ok(v) => v, Err(e) => return Some(Err(e)) }
+    let (jsonl_path, parsed) = match read_workspace_projects_jsonl(fs, data_dir, req.viewer, config_path_override=config_path_override) {
+      Ok(v) => v
+      Err(e) => return Some(Err(e))
+    }
     let next_entries : Array[station_api::ProjectInfoEntry] = []
     let mut existing : Option[station_api::ProjectInfoEntry] = None
     for i in 0..<parsed.entries.length() {
@@ -3351,8 +3800,14 @@ pub fn dispatch_wave17c3a_call_op(
     match hooks.on_project_rename_merge {
       Some(f) => {
         let action = if op == "projects.merge" { "merge" } else { "rename" }
-        let raw_from = match station_common::json_str_field(body, "from") { Some(s) => s, None => return Some(Err(api_bad("from and to must be strings"))) }
-        let raw_to = match station_common::json_str_field(body, "to") { Some(s) => s, None => return Some(Err(api_bad("from and to must be strings"))) }
+        let raw_from = match station_common::json_str_field(body, "from") {
+          Some(v) => v
+          None => return Some(Err(api_bad("from and to must be strings")))
+        }
+        let raw_to = match station_common::json_str_field(body, "to") {
+          Some(v) => v
+          None => return Some(Err(api_bad("from and to must be strings")))
+        }
         let from_name = match station_api::normalize_project_name(raw_from) {
           Ok(clean) => if clean.length() > 0 { clean } else { return Some(Err(api_bad("from project name is required"))) }
           Err(e) => return Some(Err(api_bad(e)))
@@ -3388,11 +3843,11 @@ pub fn dispatch_wave17c3a_call_op(
         if !station_api::session_seen(seen_store, req.viewer, key) {
           return Some(Err(api_not_found("unknown session " + key)))
         }
-        let tid = match jexact_i64(body, "thread") {
+        let tid = match station_common::json_strict_int64_field(body, "thread") {
           Some(t) => if t > 0L { t } else { return Some(Err(api_bad("invalid failure notice"))) }
           None => return Some(Err(api_bad("invalid failure notice")))
         }
-        let seq = match jexact_i64(body, "seq") {
+        let seq = match station_common::json_strict_int64_field(body, "seq") {
           Some(s) => if s > 0L { s } else { return Some(Err(api_bad("invalid failure notice"))) }
           None => return Some(Err(api_bad("invalid failure notice")))
         }
@@ -3439,7 +3894,10 @@ pub fn dispatch_wave17c3a_call_op(
       None => return Some(Err(api_bad("path is required")))
     }
     let _ = drive
-    let ws_drive = match hooks.drive_for_ws { Some(f) => f(req.viewer.workspace), None => return Some(Err(api_internal("workspace drive resolver not configured"))) }
+    let ws_drive = match hooks.drive_for_ws {
+      Some(f) => f(req.viewer.workspace)
+      None => return Some(Err(api_internal("workspace drive resolver not configured")))
+    }
     // Home write members reach any non-protected root (`anywhere = !read_only`); joined workspaces are strictly
     // confined to their own workspace-pinned Drive roots (`anywhere = false`).
     let anywhere = req.viewer.home && !req.viewer.is_read_only()
@@ -3467,7 +3925,10 @@ pub fn dispatch_wave17c3a_call_op(
 
   // ── E. Links Preview & Feedback Report (delegated to `whole_api_interactive_ops.pion`, honest 501 when unhooked) ──
 
-  match dispatch_interactive_call_op(op, req, params, body, hooks) { Some(res) => return Some(res), None => () }
+  match dispatch_interactive_call_op(op, req, params, body, hooks) {
+    Some(res) => return Some(res)
+    None => ()
+  }
 
   // ── F. Resources Process End (Node-aligned visibility + handle-bound stop, zero PID-reuse TOCTOU) ──
 
