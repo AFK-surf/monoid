@@ -857,13 +857,33 @@ test("macOS Kiro keeps multiple accounts isolated across login, checkProfile, an
     assert.equal(cEmpty.state, "login");
 
     // Pre-isolation legacy macOS profile (has account.json, no mac-home, no isolated DB) keeps reading realHome's
-    // shared DB so existing Mac profiles do not sign out on upgrade; re-signing in migrates it to isolated storage.
+    // shared DB so existing Mac profiles do not sign out on upgrade; cancelling a re-login removes the freshly-created
+    // empty mac-home so the legacy login stays intact, while completing re-login migrates it to isolated storage.
     const hLegacy = join(dir, "homes", "legacy");
     await noteKiroAccount(hLegacy, { email: "global@example.com", method: "google" });
     const cLegacy = await checkProfile({ runtime: "kiro", kind: "subscription", key: "", via: {}, home: hLegacy, env: baseEnv, machine: false, lang: "en", os: "macos" });
     assert.equal(cLegacy.state, "ok");
     assert.ok(cLegacy.detail.includes("global@example.com"), cLegacy.detail);
     assert.equal(existsSync(kiroMacAuthHome(hLegacy)), false);
+
+    // Start re-login on the legacy profile, then cancel before approval: freshly-created mac-home must be cleaned up.
+    const approveLegacy = join(dir, "approve-legacy");
+    const cliLegacy = join(dir, "kiro-legacy");
+    script(cliLegacy, macFakeKiro(approveLegacy, "migrated@gmail.com"));
+    const loginsLegacy = new LoginManager(join(dir, "d-legacy"), { claude: "claude", codex: "codex", kiro: exe(cliLegacy) }, () => baseEnv);
+    try {
+      await loginsLegacy.start({ id: "legacy", runtime: "kiro", home: hLegacy, kiro: "google", os: "macos" }, "en");
+      await wait(loginsLegacy, "legacy", "needs_approval");
+      assert.equal(existsSync(kiroMacAuthHome(hLegacy)), true);
+      loginsLegacy.cancel("legacy");
+      await loginsLegacy.close();
+    } finally {
+      await loginsLegacy.close();
+    }
+    assert.equal(existsSync(kiroMacAuthHome(hLegacy)), false);
+    const cLegacyAfterCancel = await checkProfile({ runtime: "kiro", kind: "subscription", key: "", via: {}, home: hLegacy, env: baseEnv, machine: false, lang: "en", os: "macos" });
+    assert.equal(cLegacyAfterCancel.state, "ok");
+    assert.ok(cLegacyAfterCancel.detail.includes("global@example.com"), cLegacyAfterCancel.detail);
 
     // loginCommand switches between HOME=... on macOS and XDG_DATA_HOME=... on Linux.
     assert.equal(loginCommand("kiro", h1, false, "macos"), `HOME=${kiroMacAuthHome(h1)} KIRO_HOME=${kiroHome(h1)} kiro-cli login --use-device-flow`);

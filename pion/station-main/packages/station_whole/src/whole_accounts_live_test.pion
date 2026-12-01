@@ -323,6 +323,7 @@ test "wave17e4c: LoginJob lifecycle (claude code flow, codex device flow, timeou
     os_name: fn() -> String { "linux" },
     readlink: fn(_path : String) -> Option[String] { None },
     symlink: fn(_target : String, _link_path : String, _is_dir : Bool) -> Bool { false },
+    remove_dir_all: fn(_path : String) -> Bool { true },
   }
 
   let mgr = AccountsLoginManager::new(backend, timeout_ms=5000L, verify_wait_ms=1000L)
@@ -538,6 +539,7 @@ test "kiro sign-in: in a terminal, its menu answered with the way asked for, ano
     os_name: fn() -> String { "linux" },
     readlink: fn(_path : String) -> Option[String] { None },
     symlink: fn(_target : String, _link_path : String, _is_dir : Bool) -> Bool { false },
+    remove_dir_all: fn(_path : String) -> Bool { true },
   }
   let data = "/h/kiro/data/kiro-cli"
   let db = data + "/data.sqlite3"
@@ -742,6 +744,7 @@ test "kiro restore: puts abandoned set-aside back on startup and session open, s
     os_name: fn() -> String { "linux" },
     readlink: fn(_path : String) -> Option[String] { None },
     symlink: fn(_target : String, _link_path : String, _is_dir : Bool) -> Bool { false },
+    remove_dir_all: fn(_path : String) -> Bool { true },
   }
   let mgr = AccountsLoginManager::new(backend, timeout_ms=900000L, verify_wait_ms=1000L)
   let db_of = fn(home : String) -> String { home + "/kiro/data/kiro-cli/data.sqlite3" }
@@ -836,7 +839,10 @@ test "kiro restore: puts abandoned set-aside back on startup and session open, s
 test "kiro macos: login_build_env isolates HOME without duplicates, prepares relative mac-home symlink, and profile_login_command switches by OS" {
   let links : Map[String, String] = Map::new()
   let dirs : Array[String] = []
+  let existing : Map[String, Bool] = Map::new()
+  let removed_dirs : Array[String] = []
   let spawned_envs : Array[Array[String]] = []
+  let spawned_ev_ids : Array[Int64] = []
   let backend = LoginProcBackend::{
     spawn_proc: fn(_ev_id : Int64, _opts : station_sys::SpawnOptions) -> Result[station_sys::ChildProcess, String] {
       Ok(station_sys::ChildProcess::{ handle: 1L, pid: 1 })
@@ -849,7 +855,8 @@ test "kiro macos: login_build_env isolates HOME without duplicates, prepares rel
     env_all: fn() -> Array[String] { ["PATH=/usr/bin:/bin", "HOME=/Users/alice"] },
     write_file_mode: fn(_p : String, _b : Bytes, _m : Int) -> Bool { true },
     cred_fingerprint: fn(_rt : String, _home : String, _sep : String) -> Option[String] { None },
-    spawn_pty: fn(_ev_id : Int64, _program : String, _args : Array[String], env : Array[String], _cwd : String) -> Result[station_sys::PtyHandle, String] {
+    spawn_pty: fn(ev_id : Int64, _program : String, _args : Array[String], env : Array[String], _cwd : String) -> Result[station_sys::PtyHandle, String] {
+      spawned_ev_ids.push(ev_id)
       spawned_envs.push(env)
       Ok(station_sys::PtyHandle::{ handle: 91L, pid: 901 })
     },
@@ -858,10 +865,11 @@ test "kiro macos: login_build_env isolates HOME without duplicates, prepares rel
     pty_close: fn(_p : station_sys::PtyHandle) -> Bool { true },
     rename: fn(_from : String, _to : String) -> Bool { false },
     unlink: fn(path : String) -> Bool { links.remove(path); true },
-    exists: fn(_path : String) -> Bool { false },
+    exists: fn(path : String) -> Bool { existing.get(path) == Some(true) },
     os_name: fn() -> String { "darwin" },
     readlink: fn(path : String) -> Option[String] { links.get(path) },
     symlink: fn(target : String, link_path : String, _is_dir : Bool) -> Bool { links.set(link_path, target); true },
+    remove_dir_all: fn(path : String) -> Bool { removed_dirs.push(path); existing.remove(path); true },
   }
   let mgr = AccountsLoginManager::new(backend)
   let _ = mgr.start("k1", "kiro", "/data/homes/k1", None, "/", 1000L, 1795862100000L, station_ops::Lang::En, kiro=Some("google"))
@@ -869,6 +877,17 @@ test "kiro macos: login_build_env isolates HOME without duplicates, prepares rel
   if links.get("/data/homes/k1/kiro/mac-home/Library/Application Support/kiro-cli") != Some("../../../data/kiro-cli")
   || links.get("/data/homes/k2/kiro/mac-home/Library/Application Support/kiro-cli") != Some("../../../data/kiro-cli") {
     panic("macOS Kiro login must link each profile's Library/Application Support/kiro-cli relatively to ../../../data/kiro-cli")
+  }
+  // Cancelling a fresh login before any DB is written removes the freshly-created mac-home so legacy profiles stay intact.
+  let _ = mgr.cancel("k1", now_mono_ms=1200L)
+  if removed_dirs != ["/data/homes/k1/kiro/mac-home"] {
+    panic("cancelling macOS Kiro login without DB must remove freshly-created mac-home")
+  }
+  // Completing a login with a DB written keeps mac-home.
+  existing.set("/data/homes/k2/kiro/data/kiro-cli/data.sqlite3", true)
+  let _ = mgr.handle_sys_event(spawned_ev_ids[1], station_sys::SysEvent::PtyExit(station_sys::ExitStatus::{ code: 0, signal: 0, signal_name: "" }), now_mono_ms=1300L)
+  if removed_dirs != ["/data/homes/k1/kiro/mac-home"] {
+    panic("completed macOS Kiro login with DB must keep mac-home")
   }
   if spawned_envs.length() != 2 {
     panic("expected two spawned PTY logins")
@@ -1183,6 +1202,49 @@ test "tier models: the overview lists a Free subscription's tier models once eac
   // (the allowance itself is shown as read; its models are not the profile's)
   if !ov.contains("\"model\":null") || ov.contains("\"model\":\"gpt-6.2-astra\"") {
     panic("a Pro default must not show on a Free tier: " + ov)
+  }
+  if !ov.contains("\"profileDisabledModels\":true") {
+    panic("overview must advertise profileDisabledModels: " + ov)
+  }
+}
+
+test "whole_api overview keeps disabled quota.models out of enabled models" {
+  let owner = make_test_viewer("owner@example.com", "u-owner", "ws-main", true, "owner")
+  let cfg_fs = station_ops::MemFs::new()
+  let _ = cfg_fs.put_text(
+    "/cfg/config.json",
+    "{\"profiles\":[{\"id\":\"cx\",\"runtime\":\"codex\",\"access\":{\"kind\":\"subscription\"},\"models\":[\"gpt-6-luna\"],\"disabledModels\":[\"gpt-6.2-astra\"]}]}",
+    384,
+  )
+  let cfg_file = match station_ops::ConfigFile::open(cfg_fs.ops(), "/cfg", sep="/") {
+    Ok(c) => c
+    Err(e) => panic("ConfigFile::open failed: " + station_ops::config_err_msg(e))
+  }
+  let quotas : Map[String, base_codec::Json] = Map::new()
+  quotas.set("cx", base_codec::json_obj([
+    ("state", base_codec::json_str("ok")),
+    ("models", base_codec::json_arr([base_codec::json_str("gpt-6.2-astra"), base_codec::json_str("gpt-6-mini")])),
+  ]))
+  let ov = base_codec::json_stringify(
+    build_overview_with_counts(
+      "st-1",
+      "ws-main",
+      [],
+      Some(cfg_file),
+      [],
+      0,
+      0,
+      0,
+      owner,
+      station_api::Lang::En,
+      profile_quotas=quotas,
+    ),
+  )
+  if !ov.contains("\"models\":[\"gpt-6-luna\",\"gpt-6-mini\"]") {
+    panic("disabled cached quota model must not enter enabled models: " + ov)
+  }
+  if !ov.contains("\"disabledModels\":[\"gpt-6.2-astra\"]") {
+    panic("disabled cached quota model must appear in disabledModels: " + ov)
   }
 }
 

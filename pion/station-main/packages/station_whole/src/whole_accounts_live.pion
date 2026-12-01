@@ -2697,10 +2697,11 @@ pub struct LoginProcBackend {
   pub rename : (String, String) -> Bool
   pub unlink : (String) -> Bool
   pub exists : (String) -> Bool
-  /// Host OS name (`station_sys::os_name()`), plus symlink helpers for macOS Kiro per-profile `HOME` isolation.
+  /// Host OS name (`station_sys::os_name()`), plus symlink/cleanup helpers for macOS Kiro per-profile `HOME` isolation.
   pub os_name : () -> String
   pub readlink : (String) -> Option[String]
   pub symlink : (String, String, Bool) -> Bool
+  pub remove_dir_all : (String) -> Bool
 }
 
 fn profile_credentials_fingerprint_fs(runtime : String, home_dir : String, sep : String) -> Option[String] {
@@ -2832,6 +2833,9 @@ pub fn LoginProcBackend::production() -> LoginProcBackend {
     symlink: fn(target : String, link_path : String, is_dir : Bool) -> Bool {
       station_sys::symlink(target, link_path, is_dir=is_dir)
     },
+    remove_dir_all: fn(path : String) -> Bool {
+      (station_jobs::sys_fs().remove_dir_all)(path)
+    },
   }
 }
 
@@ -2860,9 +2864,10 @@ struct RunningProfileLogin {
   mut verify_deadline_ms : Option[Int64]
   /// The terminal its command runs in, where it runs in one (Kiro's): `child` is then only its pid.
   pty : Option[station_sys::PtyHandle]
-  /// A Kiro sign-in: the way asked for, and where its sign-in is kept (set aside as it started).
+  /// A Kiro sign-in: the way asked for, where its sign-in is kept (set aside as it started), and a freshly-created mac-home.
   kiro : Option[String]
   kiro_data : String
+  kiro_created_mac_home : Option[String]
   /// Its menu answered (once), the keys still to type into it, and when the next is due.
   mut chose : Bool
   keys : Array[String]
@@ -3041,6 +3046,7 @@ fn AccountsLoginManager::terminate_running(
         kiro_drop_aside(self.backend, running.kiro_data, running.sep)
       } else {
         kiro_put_back(self.backend, running.kiro_data, running.sep)
+        kiro_cleanup_created_mac_home(self.backend, running.kiro_created_mac_home, running.kiro_data, running.sep)
       }
     }
     None => ()
@@ -3288,6 +3294,7 @@ pub fn AccountsLoginManager::start(
   let _ = self.cancel(profile_id, now_mono_ms=now_mono_ms)
   self.finished.remove(profile_id)
   let _ = (self.backend.mkdir_p)(home_dir)
+  let mut kiro_created_mac_home : Option[String] = None
   if runtime == "grok" {
     let _ = (self.backend.mkdir_p)(nodepath::join(sep, [home_dir, "grok"]))
   } else if runtime == "kiro" {
@@ -3296,6 +3303,10 @@ pub fn AccountsLoginManager::start(
     let _ = (self.backend.mkdir_p)(nodepath::join(sep, [khome, "data"]))
     let _ = (self.backend.mkdir_p)(nodepath::join(sep, [khome, "data", "kiro-cli"]))
     if station_drivers::is_macos_os((self.backend.os_name)()) {
+      let mac_home = kiro_mac_auth_home(home_dir, sep)
+      if !(self.backend.exists)(mac_home) {
+        kiro_created_mac_home = Some(mac_home)
+      }
       let _ = prepare_kiro_mac_auth_home(self.backend, home_dir, sep)
     }
   }
@@ -3331,6 +3342,7 @@ pub fn AccountsLoginManager::start(
       Ok(p) => Ok((station_sys::ChildProcess::{ handle: 0L, pid: p.pid }, Some(p)))
       Err(e) => {
         kiro_put_back(self.backend, kiro_data, sep)
+        kiro_cleanup_created_mac_home(self.backend, kiro_created_mac_home, kiro_data, sep)
         Err(e)
       }
     }
@@ -3378,6 +3390,7 @@ pub fn AccountsLoginManager::start(
         pty: pty,
         kiro: kiro_method,
         kiro_data: kiro_data,
+        kiro_created_mac_home: kiro_created_mac_home,
         chose: false,
         keys: [],
         key_at: 0,
@@ -3714,31 +3727,17 @@ pub fn live_profile_allowed_in_ws(
     }
     _ => ()
   }
+  let base_p = station_drivers::Profile::default(
+    match station_common::json_str_field(entry, "id") { Some(s) => s, None => "" },
+    None,
+    "",
+  )
   let p = station_drivers::Profile::{
-    id: station_common::json_str_field(entry, "id").unwrap_or(""),
-    runtime: None,
-    home: "",
-    enabled: true,
-    machine: false,
-    fast: false,
-    model: None,
-    models: [],
+    ..base_p,
     access_kind: station_drivers::AccessKind::Subscription,
-    access_key: "",
-    access_provider: None,
-    access_endpoint: None,
-    access_protocol: None,
-    access_service: None,
-    access_login: false,
-    env: [],
     borrowed: borrowed,
-    share_id: None,
-    share_host: None,
     share_workspaces: share_ws,
     withheld: withheld,
-    max_concurrent_sessions: None,
-    direct_quota: false,
-    priority: None,
   }
   let ws_opt = if ws.length() > 0 { Some(ws) } else { None }
   let home_opt = match home_ws {

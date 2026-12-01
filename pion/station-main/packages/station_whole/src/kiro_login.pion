@@ -108,6 +108,18 @@ fn prepare_kiro_mac_auth_home(backend : LoginProcBackend, home_dir : String, sep
   mac_home
 }
 
+fn kiro_cleanup_created_mac_home(backend : LoginProcBackend, created : Option[String], data : String, sep : String) -> Unit {
+  match created {
+    Some(mac_home) => {
+      let name = kiro_sign_in_files()[0]
+      if !(backend.exists)(nodepath::join(sep, [data, name])) && !(backend.exists)(nodepath::join(sep, [data, kiro_aside_name(name)])) {
+        let _ = (backend.remove_dir_all)(mac_home)
+      }
+    }
+    None => ()
+  }
+}
+
 pub fn kiro_put_back(backend : LoginProcBackend, data : String, sep : String) -> Unit {
   let names = kiro_sign_in_files()
   if !(backend.exists)(nodepath::join(sep, [data, kiro_aside_name(names[0])])) { return }

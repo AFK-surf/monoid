@@ -489,50 +489,38 @@ pub fn build_overview_with_counts(
       }
       if !is_disabled { pruntimes.push(r) }
     }
-    // 1:1 with Node `sessions/config.ts:126-147` & `accounts/index.ts:2309`:
-    // union explicit `config.json` `models[]` with any probed/checked `models[]` stored in cache/quota (empty `[]` when unset; NEVER fabricate!).
-    let pmodels : Array[String] = []
-    let seen_models : Map[String, Bool] = Map::new()
-    let push_model = fn(s : String) -> Unit {
-      let trimmed = s.trim()
-      let mk = station_sessions::model_key(trimmed)
-      if trimmed.length() > 0 && !seen_models.contains(mk) {
-        seen_models.set(mk, true)
-        pmodels.push(trimmed)
-      }
-    }
-    let cfg_models : Array[String] = []
-    match base_codec::json_get(pe, "models") {
-      Some(base_codec::Json::Arr(xs)) => {
-        for xi in 0..<xs.length() {
-          match xs[xi] { base_codec::Json::Str(s) => cfg_models.push(s), _ => () }
-        }
-      }
-      _ => ()
-    }
-    // A subscription runs only what its tier's check lists of the models it names; each model once in any spelling
-    // (`hubConfig` 1:1).
-    let checked_ms = profile_checked_models.get(pid).unwrap_or([])
-    let tier = station_sessions::tier_named_models(
-      acc_kind == "subscription", cfg_models, pmodel, checked_ms,
-      profile_allowed_models.get(pid).unwrap_or([]),
+    // 1:1 with Node `sessions/config.ts` `hubConfig`: tier + `disabledModels` filtering.
+    let listed = match profile_checked_models.get(pid) { Some(xs) => xs, None => [] }
+    let resolved = station_sessions::resolve_profile_models(
+      acc_kind == "subscription",
+      pe,
+      pmodel,
+      listed,
+      match profile_allowed_models.get(pid) { Some(xs) => xs, None => [] },
     )
-    let pmodel = tier.model
-    for xi in 0..<tier.named.length() { push_model(tier.named[xi]) }
-    for xi in 0..<checked_ms.length() { push_model(checked_ms[xi]) }
+    let pmodel = resolved.model
+    let pmodels = resolved.models
+    let pdisabled = resolved.disabled_models
+    let seen_models : Map[String, Bool] = Map::new()
+    for xi in 0..<pmodels.length() { seen_models.set(station_sessions::model_key(pmodels[xi]), true) }
+    for xi in 0..<pdisabled.length() { seen_models.set(station_sessions::model_key(pdisabled[xi]), true) }
+    let raw_dis_keys : Map[String, Bool] = Map::new()
+    let raw_dis = station_common::json_str_list(pe, "disabledModels")
+    for xi in 0..<raw_dis.length() { raw_dis_keys.set(station_sessions::model_key(raw_dis[xi]), true) }
     // An allowance's models of before say nothing of a tier its check listed (`hubConfig` runs named and found alone).
-    if !(acc_kind == "subscription" && checked_ms.length() > 0) {
-      match profile_quotas.get(pid) {
-        Some(qj) => match base_codec::json_get(qj, "models") {
-          Some(base_codec::Json::Arr(xs)) => {
-            for xi in 0..<xs.length() {
-              match xs[xi] { base_codec::Json::Str(s) => push_model(s), _ => () }
-            }
+    let tier_listed = acc_kind == "subscription" && listed.length() > 0
+    match (if tier_listed { None } else { profile_quotas.get(pid) }) {
+      Some(qj) => {
+        let qms = station_common::json_str_list(qj, "models")
+        for xi in 0..<qms.length() {
+          let mk = station_sessions::model_key(qms[xi])
+          if !seen_models.contains(mk) {
+            seen_models.set(mk, true)
+            if raw_dis_keys.contains(mk) { pdisabled.push(qms[xi]) } else { pmodels.push(qms[xi]) }
           }
-          _ => ()
         }
-        None => ()
       }
+      None => ()
     }
     let login_opt : Option[base_codec::Json] = match profile_login_of {
       Some(f) => f(pid, manages)
@@ -549,6 +537,8 @@ pub fn build_overview_with_counts(
       label: plabel,
       status: "ok",
       models: pmodels,
+      named: resolved.named,
+      disabled_models: pdisabled,
       api_key: api_key_opt,
       refresh_token: None,
       quota: profile_quotas.get(pid),
@@ -733,6 +723,8 @@ pub enum PeerIdentity {
   AuthenticatedMember(station_api::Viewer, String)
   /// `(station_id, workspace, is_home)`.
   AuthenticatedStation(String, String, Bool)
+  /// Loopback-only owner identity for `STILLFAIL_LOCAL_ADMIN=1` on the agents' door (never from mesh peers).
+  LocalOwner(station_api::Viewer)
 }
 
 /// Authorization & cryptographic verification policy for `WholeApi`.
@@ -768,15 +760,7 @@ pub fn PeerAuthPolicy::set_home_workspace(self : PeerAuthPolicy, ws : String) ->
 }
 
 fn ws_allowed(allowed : Array[String], ws : String) -> Bool {
-  if ws.length() == 0 {
-    return false
-  }
-  for i in 0..<allowed.length() {
-    if allowed[i] == ws {
-      return true
-    }
-  }
-  false
+  ws.length() > 0 && station_common::str_array_contains(allowed, ws)
 }
 
 /// Strip optional `/admin/api` or `/api` prefix so `/admin/api/status`, `/admin/api/chats`,
@@ -2445,6 +2429,7 @@ fn WholeApi::authenticate_peer(
 ) -> Result[station_api::Viewer, station_http::HttpResponse] {
   match peer {
     PeerIdentity::Unknown => Err(station_api::json_error(403, "unauthenticated peer rejected"))
+    PeerIdentity::LocalOwner(viewer) => Ok(station_api::Viewer::{ ..viewer, home: true })
     PeerIdentity::AuthenticatedMember(viewer, key_id) => {
       if viewer.email.length() == 0 || viewer.workspace.length() == 0 {
         return Err(station_api::json_error(403, "incomplete member identity"))

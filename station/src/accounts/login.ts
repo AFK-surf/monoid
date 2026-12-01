@@ -55,7 +55,7 @@ import { CURSOR, type CursorUrls, cursorHandshake, mintCursorKey, pollCursor, wr
 import { copilotDeviceToken, startCopilotDevice, writeCopilotToken } from "./copilot.ts";
 import { cleanEnv } from "../agents/runtime.ts";
 import { devinData } from "../agents/devin.ts";
-import { type KiroMethod, kiroData, kiroHome, prepareKiroMacAuthHome } from "../agents/kiro.ts";
+import { type KiroMethod, kiroData, kiroHome, kiroMacAuthHome, prepareKiroMacAuthHome } from "../agents/kiro.ts";
 import { AGY_FILE_TOKENS, agyToken, agyTokenIn, agyTokenReady, noteAgyEmail } from "../agents/agy.ts";
 import { writePrivateSoon } from "../ops/files.ts";
 import type { Runtime } from "../agents/profiles.ts";
@@ -209,9 +209,11 @@ type AgySteps = {
   terminal: boolean;
 };
 
-/// A Kiro sign-in: the way asked for, where its sign-in is kept (`data`), and the setting aside of the one there
-/// (`aside`, once begun: its end puts it back or removes it after).
-type KiroSteps = { method: KiroMethod; data: string; aside?: Promise<void> };
+/// A Kiro sign-in: the way asked for, where its sign-in is kept (`data`), the setting aside of the one there
+/// (`aside`, once begun: its end puts it back or removes it after), and `createdMacHome` if this sign-in freshly
+/// created `<home>/kiro/mac-home` on macOS (removed on cancel/failure when no isolated DB exists so legacy profiles
+/// stay working).
+type KiroSteps = { method: KiroMethod; data: string; aside?: Promise<void>; createdMacHome?: string };
 
 export class LoginManager {
   private jobs = new Map<string, Running>();
@@ -443,9 +445,7 @@ export class LoginManager {
     try {
       // (Claude Code kept off the keychain: its sign-in in the profile's home)
       const keychain = profile.runtime === "claude" ? fileCredentialsSoon(env) : null;
-      const kiroMac = profile.runtime === "kiro" && (profile.os ?? platform.os) === "macos" ? prepareKiroMacAuthHome(profile.home) : null;
-      const [open, , , macHome] = await Promise.all([this.noBrowser(), rm(opened, { force: true }), keychain, kiroMac, ...dirs.map((d) => mkdir(d, { recursive: true }))]);
-      if (macHome !== null) env.HOME = macHome;
+      const [open] = await Promise.all([this.noBrowser(), rm(opened, { force: true }), keychain, ...dirs.map((d) => mkdir(d, { recursive: true }))]);
       env.BROWSER = open;
     } catch (e) {
       if (this.jobs.get(id) !== running) return { ...job, state: "cancelled" };
@@ -455,11 +455,20 @@ export class LoginManager {
     }
     if (this.jobs.get(id) !== running) return { ...job, state: "cancelled" };
     // Kiro's sign-in there already is set aside: with it in place the command only says it is signed in. (Ended
-    // meanwhile, its end puts it back.)
+    // meanwhile, its end puts it back, and removes a freshly-created macOS `mac-home` if no DB was written.)
     if (running.kiro) {
-      const { data } = running.kiro;
-      running.kiro.aside = this.kiroFile(data, () => kiroSetAside(data));
-      await running.kiro.aside;
+      const kiro = running.kiro;
+      const { data } = kiro;
+      const wantKiroMac = (profile.os ?? platform.os) === "macos";
+      kiro.aside = this.kiroFile(data, async () => {
+        if (wantKiroMac) {
+          const macAuthPath = kiroMacAuthHome(profile.home);
+          if (!(await access(macAuthPath).then(() => true, () => false))) kiro.createdMacHome = macAuthPath;
+          env.HOME = await prepareKiroMacAuthHome(profile.home);
+        }
+        await kiroSetAside(data);
+      });
+      await kiro.aside;
       if (this.jobs.get(id) !== running) return { ...job, state: "cancelled" };
     }
     const dropStage = () => (stage !== null ? rm(stage, { recursive: true, force: true }).catch(() => {}) : Promise.resolve());
@@ -1145,10 +1154,14 @@ export class LoginManager {
     // its command is gone (one still closing its database would take the log put back beside it for its own, and
     // remove it).
     if (running.kiro?.aside !== undefined) {
-      const { data } = running.kiro;
+      const kiro = running.kiro;
+      const { data } = kiro;
       void this.kiroFile(data, async () => {
         await gone;
         await (state === "done" && (await kiroSignedIn(data)) ? kiroDropAside(data) : kiroPutBack(data));
+        if (kiro.createdMacHome !== undefined && !(await kiroSignedIn(data)) && !(await kiroHeld(data))) {
+          await rm(kiro.createdMacHome, { recursive: true, force: true }).catch(() => {});
+        }
       });
     }
     this.pages?.close(pageKey(profile));

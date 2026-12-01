@@ -631,10 +631,7 @@ fn mem_history(rec : MemRec) -> Array[String] {
 }
 
 fn mem_str_in(xs : Array[String], target : String) -> Bool {
-  for i in 0..<xs.length() {
-    if xs[i] == target { return true }
-  }
-  false
+  station_common::str_array_contains(xs, target)
 }
 
 fn mem_after_prev(rec : MemRec) -> Array[String] {
