@@ -47,6 +47,11 @@ const asideAs = (sub: string) => `personal-lock-aside-${hex(utf8(sub))}`;
 /// What this device signed on the lock that no station took yet (src/lock-pending.ts), kept beside it: a core from
 /// before never reads it (it knows none pending, and leaves them for this one).
 const pendingAs = (sub: string) => `personal-lock-pending-${hex(utf8(sub))}`;
+/// Persist-before-publish record for an in-flight personal-lock genesis (`{ replace, entry }`): written before
+/// `POST /v1/me/personal-lock` and cleared only on `#pin`, definitive `409 lock_exists`, or `forget()`, so lost Cloud
+/// responses, transient station refusals, and app restarts replay and deliver the exact same signed root without
+/// overwriting `KEY_ID` or creating orphan roots.
+const genesisAs = (sub: string) => `personal-lock-genesis-${hex(utf8(sub))}`;
 /// What each statement this device signed for a person's act does, as the person knows it, by its entry's hash, the
 /// last STATED_KEPT of each person's (`#shown`): kept across a restart, as views/lock.ts keeps `lockAsked`, so that one
 /// found lost after it is told still.
@@ -303,7 +308,7 @@ export class EarlyReads {
   readonly #reads = new Map<string, Effect.Effect<Uint8Array | null>>();
 
   constructor(host: Host, runner: Runner, subs: readonly string[]) {
-    const keys = subs.length === 0 ? [] : [KEY_ID, ...subs.flatMap((sub) => [keptAs(sub), asideAs(sub), leftAs(sub), pendingAs(sub), statedAs(sub), preregMetaAs(sub), rejectedTofuAs(sub), notMineAs(sub), tofuWalAs(sub), tofuRecoveryKeepAs(sub)])];
+    const keys = subs.length === 0 ? [] : [KEY_ID, ...subs.flatMap((sub) => [keptAs(sub), asideAs(sub), leftAs(sub), pendingAs(sub), statedAs(sub), preregMetaAs(sub), rejectedTofuAs(sub), notMineAs(sub), tofuWalAs(sub), tofuRecoveryKeepAs(sub), genesisAs(sub)])];
     for (const key of keys) this.#reads.set(key, Fiber.join(runner.fork(Effect.orElseSucceed(host.storageGet(key), () => null))));
   }
 
@@ -564,9 +569,10 @@ export class PersonalLock {
   /// Of each person, a genesis of this device's not known taken nor refused (`#beginHere`): the number of the read of
   /// them all begun last as it failed.
   readonly #doubted = new Map<string, number>();
-  /// Of each person, a genesis already committed on Cloud CAS whose station delivery failed (e.g. station temporarily
-  /// refused): reused verbatim on retry so the exact same Cloud-committed root completes delivery without creating an
-  /// orphan root. Cleared on `#landed` or `forget()`.
+  /// Of each person, an in-flight genesis persisted to `genesisAs(sub)` BEFORE `POST /v1/me/personal-lock`: reused
+  /// verbatim on retry after a lost Cloud response, transient station refusal, or app restart so the exact same signed
+  /// root completes delivery without overwriting `KEY_ID` or creating an orphan root. Cleared only on `#pin`, definitive
+  /// `409 lock_exists`, or `forget()`.
   readonly #cloudGenesis = new Map<string, { replace: string | null; entry: Entry }>();
   /// Of each person, a verified chain surfaced from Cloud on `409 lock_exists` (`#surfaceCloudLock`): preserved across
   /// empty station `refresh()` calls (e.g. `adb.personalJoin` before pairing dials the approver) so an out-of-date
@@ -578,6 +584,10 @@ export class PersonalLock {
   /// The key `beginQuietly` made, while nothing else took it up (`#madeKey` gave it out again): only such a key is
   /// forgotten where its lock was not begun.
   #keyFresh: string | null = null;
+  /// In-memory copy of the seed `beginQuietly` just generated, kept ONLY while `#keyFresh` is active so a same-process
+  /// retry of `beginQuietly` after a transient Cloud/station error can still run `#addApproved` without prompting.
+  /// Always zeroed and cleared as soon as `#keyFresh` ends, `beginQuietly` finishes, or the key is forgotten.
+  #freshSeed: { key: string; seed: Uint8Array } | null = null;
 
   constructor(env: PersonalEnv) {
     this.#env = env;
@@ -628,8 +638,8 @@ export class PersonalLock {
         // (read together, not one after another: at a start each waits its turn on the host's disk behind whatever else is
         // read or written then, and the vaults' pages and cards wait on all of them; core.start `own_lock_ms`)
         const read = (key: string) => this.#read(key);
-        const [kept, asideKept, left, pendingKept, statedKept, id, preregKept, rejectedKept, walKept, recKeepKept, notMineKept] = yield* Effect.all(
-          [read(keptAs(sub)), read(asideAs(sub)), this.#leftKept(sub), read(pendingAs(sub)), read(statedAs(sub)), read(KEY_ID), read(preregMetaAs(sub)), read(rejectedTofuAs(sub)), read(tofuWalAs(sub)), read(tofuRecoveryKeepAs(sub)), read(notMineAs(sub))],
+        const [kept, asideKept, left, pendingKept, statedKept, id, preregKept, rejectedKept, walKept, recKeepKept, notMineKept, genesisKept] = yield* Effect.all(
+          [read(keptAs(sub)), read(asideAs(sub)), this.#leftKept(sub), read(pendingAs(sub)), read(statedAs(sub)), read(KEY_ID), read(preregMetaAs(sub)), read(rejectedTofuAs(sub)), read(tofuWalAs(sub)), read(tofuRecoveryKeepAs(sub)), read(notMineAs(sub)), read(genesisAs(sub))],
           { concurrency: "unbounded" },
         );
         // (another refresh of this person read and took them meanwhile, and may have taken newer since: what was read here
@@ -772,6 +782,20 @@ export class PersonalLock {
             }
           }
           if (id !== null) this.#myKey = fromUtf8(id);
+          const pendingGen = parseJson(genesisKept) as J;
+          if (
+            (this.#pinned.get(sub)?.length ?? 0) === 0
+            && isObject(pendingGen)
+            && isObject(pendingGen.entry)
+            && (pendingGen.replace === null || typeof pendingGen.replace === "string")
+            && (pendingGen.entry as Entry).seq === 0
+            && (pendingGen.entry as Entry).kind === "genesis"
+            && checkChain([pendingGen.entry as Entry], sub) !== null
+          ) {
+            this.#cloudGenesis.set(sub, { replace: pendingGen.replace as string | null, entry: pendingGen.entry as Entry });
+          } else if (genesisKept !== null && (this.#pinned.get(sub)?.length ?? 0) > 0) {
+            this.#env.runner.fork(Effect.ignore(this.#write(genesisAs(sub), null)));
+          }
           this.#loaded.add(sub);
           const waiting = this.#loads.get(sub);
           if (waiting !== undefined) {
@@ -1539,6 +1563,10 @@ export class PersonalLock {
     this.#pinned.set(sub, entries);
     this.#aside.set(sub, off);
     this.#cloudSeen.delete(sub);
+    if (this.#cloudGenesis.has(sub)) {
+      this.#cloudGenesis.delete(sub);
+      this.#env.runner.fork(Effect.ignore(this.#write(genesisAs(sub), null)));
+    }
     const pinnedRoot = entries[0] === undefined ? null : entryHash(entries[0]);
     const activeWal = this.#tofuWal.get(sub);
     if (activeWal !== undefined && pinnedRoot !== null && activeWal.root !== pinnedRoot) {
@@ -1744,6 +1772,19 @@ export class PersonalLock {
     return Effect.map(this.#madeKey(null), (k) => k.id);
   }
 
+  #clearFreshSeed(): void {
+    if (this.#freshSeed !== null) {
+      this.#freshSeed.seed.fill(0);
+      this.#freshSeed = null;
+    }
+  }
+
+  #putPendingGenesis(sub: string, val: { replace: string | null; entry: Entry } | null): Effect.Effect<void> {
+    if (val === null) this.#cloudGenesis.delete(sub);
+    else this.#cloudGenesis.set(sub, val);
+    return Effect.ignore(this.#write(genesisAs(sub), val === null ? null : utf8(JSON.stringify(val))));
+  }
+
   /// This device's key's id; made just now, its seed too: the person was asked once for that, and is not asked again to
   /// read what is in hand.
   /// One at a time (`#keying`): two made at once, the later's seed kept and the earlier's signing a genesis, the device
@@ -1754,7 +1795,10 @@ export class PersonalLock {
     return this.#keying.withPermits(1)(Effect.gen({ self: this }, function* () {
       if (this.#myKey !== null) {
         // (given out to one that goes by it; a quiet begin finding one made returns without it)
-        if (!quietly) this.#keyFresh = null;
+        if (!quietly) {
+          this.#keyFresh = null;
+          this.#clearFreshSeed();
+        }
         return { id: this.#myKey, seed: null };
       }
       if (!host.appKeys || !host.secureSet) return yield* Effect.fail(new CoreError("personal_no_key", t("core-misc.personal.noKey")));
@@ -1766,6 +1810,8 @@ export class PersonalLock {
       yield* Effect.mapError(this.#write(KEY_ID, utf8(id)), asCoreError);
       this.#myKey = id;
       this.#keyFresh = quietly ? id : null;
+      this.#clearFreshSeed();
+      if (quietly) this.#freshSeed = { key: id, seed: seed.slice() };
       return { id, seed };
     }));
   }
@@ -2113,7 +2159,8 @@ export class PersonalLock {
     return Effect.ignore(Effect.gen({ self: this }, function* () {
       const got = (yield* this.#env.cloud(sub, "GET", PATH, null)) as { entries?: Entry[] } | null | undefined;
       const entries = Array.isArray(got?.entries) ? got.entries : [];
-      if (entries.length === 0 || checkChain(entries, sub) === null) return;
+      const verified = entries.length > 0 ? checkChain(entries, sub) : null;
+      if (verified === null) return;
       const pinned = this.#pinned.get(sub) ?? [];
       if (pinned.length > 0 && rootOf(pinned) === rootOf(entries)) {
         this.#cloudSeen.delete(sub);
@@ -2122,12 +2169,17 @@ export class PersonalLock {
         return;
       }
       if (pinned.length === 0) {
-        this.#recordCandidates(sub, [entries], false);
-        // If Cloud holds a single-entry genesis signed by THIS device's own key (e.g. committed before a crash/refusal),
-        // remember it so a subsequent open/begin retry can deliver the exact same root to stations cleanly.
-        if (entries.length === 1 && this.#myKey !== null && entries[0]!.sig?.key === this.#myKey && (entries[0]!.body as J)?.device?.key === this.#myKey) {
-          this.#cloudGenesis.set(sub, { replace: null, entry: entries[0]! });
+        // If Cloud already holds an active genesis signed by THIS device's own key (where this device is still a
+        // member, e.g. committed before a crash or station refusal), persist it as our pending genesis for exact
+        // same-root station delivery instead of marking this device `outside` its own lock.
+        if (this.#myKey !== null && entries[0]!.sig?.key === this.#myKey && verified.devices.has(this.#myKey)) {
+          yield* this.#putPendingGenesis(sub, { replace: null, entry: entries[0]! });
+          this.#cloudSeen.delete(sub);
+          this.#putSeen(sub, null);
+          this.#env.changed();
+          return;
         }
+        this.#recordCandidates(sub, [entries], false);
       }
       this.#cloudSeen.set(sub, entries);
       this.#putSeen(sub, entries);
@@ -2168,7 +2220,10 @@ export class PersonalLock {
       // `#seen` after the prompt so a concurrent root arriving during confirmation cannot be silently overwritten.
       const replaceTarget = explicitRestart ? confirmedReplace : null;
       const savedGenesis = kind === "genesis" ? this.#cloudGenesis.get(sub) : undefined;
-      const reuseGenesis = savedGenesis !== undefined && savedGenesis.replace === replaceTarget && savedGenesis.entry.sig?.key === signingKey;
+      const reuseGenesis =
+        savedGenesis !== undefined
+        && savedGenesis.entry.sig?.key === signingKey
+        && (!explicitRestart || replaceTarget === null || savedGenesis.replace === replaceTarget);
       const e = reuseGenesis ? savedGenesis.entry : this.#entry(sub, seed, signingKey, kind, body, after);
       const chain = [...(e.seq === 0 ? [] : after), e];
       // (signed again: only where the rules still take it after the head; else the lock changed meanwhile)
@@ -2177,13 +2232,18 @@ export class PersonalLock {
       if (from !== null) this.#again.set(hashOf(e), from);
       const postCloud = (replace: string | null) =>
         this.#env.cloud(sub, "POST", PATH, { entries: [e], cas: true, ...(replace !== null ? { replace } : {}) });
+      const rejectGenesis = () =>
+        Effect.andThen(
+          kind === "genesis" ? this.#putPendingGenesis(sub, null) : Effect.void,
+          Effect.andThen(this.#surfaceCloudLock(sub), Effect.fail(this.#begunMeanwhile())),
+        );
       const toCloud = postCloud(replaceTarget).pipe(
         Effect.catch((err) => {
           if (err.code !== "lock_exists") return Effect.fail(err);
           if (!explicitRestart || replaceTarget !== null) {
-            // Surface Cloud's verified chain via `#seen` / `#candidates` so the person sees the existing lock's
-            // devices and can join it or explicitly confirm replacing it, rather than dead-looping on `personal_begun`.
-            return Effect.andThen(this.#surfaceCloudLock(sub), Effect.fail(this.#begunMeanwhile()));
+            // Cloud definitively rejected `e`: clear pending genesis (unless `#surfaceCloudLock` recognizes our own key
+            // on Cloud) and surface Cloud's verified chain so the device enters `outside` or re-confirms `restart`.
+            return rejectGenesis();
           }
           // Explicit user-confirmed "all other devices lost" (`restart`) on a device that had not yet pinned or seen
           // any root: discover the cloud's exact current genesis once and retry with `replace`. If a specific root was
@@ -2197,7 +2257,7 @@ export class PersonalLock {
                 : null;
             if (genesis === null) return Effect.fail(err);
             return postCloud(genesis).pipe(
-              Effect.catch((e2) => (e2.code === "lock_exists" ? Effect.andThen(this.#surfaceCloudLock(sub), Effect.fail(this.#begunMeanwhile())) : Effect.fail(e2))),
+              Effect.catch((e2) => (e2.code === "lock_exists" ? rejectGenesis() : Effect.fail(e2))),
             );
           });
         }),
@@ -2208,13 +2268,13 @@ export class PersonalLock {
       // Every personal-lock genesis (`begin`, `open`, `beginQuietly`, `restart`) MUST pass Cloud linear CAS BEFORE any
       // station sees it so concurrent devices can never fork two roots across stations.
       if (kind === "genesis") {
+        // Persist-before-publish: record the exact signed genesis BEFORE issuing Cloud POST so a lost HTTP response,
+        // transient station refusal, or app restart replays the same root without overwriting `KEY_ID`.
+        yield* this.#putPendingGenesis(sub, { replace: replaceTarget, entry: e });
         // (a genesis waits in the turn, so always by CLOUD_WRITE_MS: a cloud that never answers would hold the person's
         // lock, and every read of it, for the rest of the run)
         const inTime = Effect.flatMap(Effect.timeoutOption(cloudTakes, CLOUD_WRITE_MS), (o) => (o._tag === "Some" ? Effect.void : Effect.fail(cloudSilent()))); // timer: a deadline on what a call waits for
         yield* inTime;
-        // Record the exact Cloud-committed genesis so if station delivery fails (e.g. temporary refusal), retrying
-        // completes delivery of this exact root rather than creating an orphan root on Cloud.
-        this.#cloudGenesis.set(sub, { replace: replaceTarget, entry: e });
         const brought = this.#env.stations ? yield* Effect.result(this.#env.stations.bring(sub, chain, within, stated === null ? undefined : { ws: stated.ws, bodies: [stated.body] })) : null;
         if (brought !== null && brought._tag === "Failure") {
           if (brought.failure.code === "lock_refused") return yield* this.#lost(sub, seed, e, once, within, tries, brought.failure, true, of);
@@ -2222,7 +2282,6 @@ export class PersonalLock {
         }
         const taken = brought === null ? null : brought.success;
         if (typeof taken === "object" && taken !== null) this.#env.runner.fork(Effect.ignore(taken.later));
-        this.#cloudGenesis.delete(sub);
         this.#cloudSeen.delete(sub);
         return yield* landed;
       }
@@ -2276,6 +2335,7 @@ export class PersonalLock {
       if (e.seq === 0) {
         if (!this.#beginning.has(sub) || this.root(sub) !== this.#beginning.get(sub)) return yield* Effect.fail(this.#begunMeanwhile());
         yield* this.#pin(sub, [e]);
+        yield* this.#putPendingGenesis(sub, null);
         const seenThen = this.#seen.get(sub);
         if (seenThen !== undefined) this.#seenAsLanded.set(sub, rootOf(seenThen));
         this.#putSeen(sub, null);
@@ -2555,30 +2615,33 @@ export class PersonalLock {
     return Effect.gen({ self: this }, function* () {
       if (!this.mayBeginQuietly(sub) || !this.heardNone(sub, acted, read) || (!acted && this.#env.stations?.answered?.(sub) !== true)) return false;
       const saved = this.#cloudGenesis.get(sub);
-      if (saved !== undefined && saved.replace === null && this.#myKey !== null && saved.entry.sig?.key === this.#myKey) {
-        // Cloud already committed this device's signed genesis on an earlier attempt whose station delivery failed;
-        // replay the exact committed entry without regenerating or overwriting the signing key.
-        const begun = yield* Effect.result(this.#beginHere(sub, new Uint8Array(0), saved.entry.body, null, this.#decidedOn(sub, read)));
-        if (begun._tag === "Failure") {
-          if (begun.failure.code === "personal_begun") return false;
-          return yield* Effect.fail(begun.failure);
-        }
-        this.#keyFresh = null;
-        return true;
+      const retrying = saved !== undefined && saved.replace === null && this.#myKey !== null && saved.entry.sig?.key === this.#myKey;
+      let key: string;
+      let seed: Uint8Array | null;
+      let body: unknown;
+      if (retrying) {
+        key = this.#myKey!;
+        seed = null;
+        body = saved.entry.body;
+      } else {
+        const made = yield* this.#madeKey(null, true);
+        if (made.seed === null) return false;
+        key = made.id;
+        seed = made.seed;
+        const id = yield* this.#env.device();
+        const signKey = this.#mySignKey();
+        body = { sub, device: { key, id, label: this.#env.label(), ...(signKey !== null ? { sign_key: signKey } : {}) } };
       }
-      const { id: key, seed } = yield* this.#madeKey(null, true);
-      if (seed === null) return false;
-      const id = yield* this.#env.device();
-      const signKey = this.#mySignKey();
-      const begun = yield* Effect.result(this.#beginHere(sub, seed, { sub, device: { key, id, label: this.#env.label(), ...(signKey !== null ? { sign_key: signKey } : {}) } }, null, this.#decidedOn(sub, read)));
+      const begun = yield* Effect.result(this.#beginHere(sub, seed ?? new Uint8Array(0), body, null, this.#decidedOn(sub, read)));
       if (begun._tag === "Failure") {
-        // Only forget the freshly generated key if Cloud did NOT already commit a genesis signed by it (`#cloudGenesis`).
-        // Keeping the key when Cloud committed prevents the next retry from overwriting the sole signing key of a live root.
-        const committed = this.#cloudGenesis.get(sub);
-        if (committed === undefined || committed.entry.sig?.key !== key) {
+        // Only forget the freshly generated key if no persisted in-flight genesis signed by it remains (cleared on
+        // definitive `409 lock_exists`, `#pin`, or `forget`; retained on lost Cloud responses and station refusals).
+        const pending = this.#cloudGenesis.get(sub);
+        if (pending === undefined || pending.entry.sig?.key !== key) {
           yield* this.#keying.withPermits(1)(Effect.suspend(() => {
             if (this.#keyFresh !== key || this.#myKey !== key) return Effect.void;
             this.#keyFresh = null;
+            this.#clearFreshSeed();
             this.#myKey = null;
             return Effect.ignore(this.#write(KEY_ID, null));
           }));
@@ -2586,8 +2649,16 @@ export class PersonalLock {
         if (begun.failure.code === "personal_begun") return false;
         return yield* Effect.fail(begun.failure);
       }
+      const approveSeed = seed ?? (this.#freshSeed?.key === key ? this.#freshSeed.seed.slice() : null);
       this.#keyFresh = null;
-      yield* this.#addApproved(sub, seed);
+      this.#clearFreshSeed();
+      if (approveSeed !== null) {
+        try {
+          yield* this.#addApproved(sub, approveSeed);
+        } finally {
+          approveSeed.fill(0);
+        }
+      }
       return true;
     });
   }
@@ -3199,6 +3270,9 @@ export class PersonalLock {
         this.#aside.delete(sub);
         this.#cloudGenesis.delete(sub);
         this.#cloudSeen.delete(sub);
+        if (this.#freshSeed !== null && ![...this.#cloudGenesis.values()].some((g) => g.entry.sig?.key === this.#freshSeed!.key)) {
+          this.#clearFreshSeed();
+        }
         // Clear any claimed TOFU pre-registration binding so `#heard` can never silently re-pin the forgotten lock
         // or an adversary root carrying this device's old pre-registration public key.
         this.#prereg.delete(sub);
@@ -3206,6 +3280,7 @@ export class PersonalLock {
         this.#clearCandidateCache(sub);
         yield* Effect.mapError(this.#write(keptAs(sub), null), asCoreError);
         yield* Effect.ignore(this.#write(asideAs(sub), null));
+        yield* Effect.ignore(this.#write(genesisAs(sub), null));
         yield* Effect.ignore(this.#write(preregMetaAs(sub), null));
         this.#env.changed();
       }));
