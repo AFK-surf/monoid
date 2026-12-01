@@ -2024,3 +2024,45 @@ fn test_shutdown_pre_handover(core : station_whole::WholeCore) -> Unit {
   }
   core.rig.close()
 }
+
+test "resolve_authorized_profile refuses or moves existing sessions off disabled models" {
+  let parse = fn(s : String) -> base_codec::Json {
+    match base_codec::json_parse(s) {
+      base_codec::JsonParseResult::Ok(j) => j
+      base_codec::JsonParseResult::Err(e) => panic(e)
+    }
+  }
+  let cfg = parse(
+    "{\"profiles\":[{\"id\":\"p1\",\"runtime\":\"claude\",\"home\":\"homes/p1\",\"models\":[\"claude-opus-5-5\",\"claude-sonnet-5\"],\"disabledModels\":[\"claude-opus-5-5\"]},{\"id\":\"p2\",\"runtime\":\"claude\",\"home\":\"homes/p2\",\"models\":[\"claude-opus-5-5\",\"claude-sonnet-5\"]}]}",
+  )
+  // Unpinned session on p1 running disabled claude-opus-5-5 (or [1m] variant) moves to p2.
+  match resolve_authorized_profile(cfg, "p1", station_drivers::RuntimeKind::Claude, "ws-home", "ws-home", "/data", "/", model=Some("claude-opus-5-5[1m]")) {
+    Ok(pr) => assert_str_eq(pr.id, "p2")
+    Err(e) => panic("expected unpinned session to move to p2: " + e)
+  }
+  // Pinned session on p1 refuses rather than running disabled model or moving to p2.
+  assert_true(
+    resolve_authorized_profile(cfg, "p1", station_drivers::RuntimeKind::Claude, "ws-home", "ws-home", "/data", "/", model=Some("claude-opus-5-5"), profile_pinned=true).is_err(),
+    "pinned profile refuses disabled model",
+  )
+  // All-disabled profile refuses model=None when pinned, and moves to p2 when unpinned.
+  let cfg_all = parse(
+    "{\"profiles\":[{\"id\":\"p1\",\"runtime\":\"claude\",\"home\":\"homes/p1\",\"models\":[\"claude-opus-5-5\"],\"disabledModels\":[\"claude-opus-5-5\"]},{\"id\":\"p2\",\"runtime\":\"claude\",\"home\":\"homes/p2\",\"models\":[\"claude-opus-5-5\"]}]}",
+  )
+  match resolve_authorized_profile(cfg_all, "p1", station_drivers::RuntimeKind::Claude, "ws-home", "ws-home", "/data", "/", model=None) {
+    Ok(pr) => assert_str_eq(pr.id, "p2")
+    Err(e) => panic("expected unpinned all-disabled profile to move to p2: " + e)
+  }
+  assert_true(
+    resolve_authorized_profile(cfg_all, "p1", station_drivers::RuntimeKind::Claude, "ws-home", "ws-home", "/data", "/", model=None, profile_pinned=true).is_err(),
+    "pinned all-disabled profile refuses model=None",
+  )
+  // No other profile allows the model -> Err even when unpinned.
+  let cfg_none = parse(
+    "{\"profiles\":[{\"id\":\"p1\",\"runtime\":\"claude\",\"home\":\"homes/p1\",\"models\":[\"claude-opus-5-5\"],\"disabledModels\":[\"claude-opus-5-5\"]}]}",
+  )
+  assert_true(
+    resolve_authorized_profile(cfg_none, "p1", station_drivers::RuntimeKind::Claude, "ws-home", "ws-home", "/data", "/", model=Some("claude-opus-5-5")).is_err(),
+    "refuses when no profile allows disabled model",
+  )
+}

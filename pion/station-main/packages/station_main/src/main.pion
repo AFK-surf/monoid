@@ -1038,6 +1038,9 @@ fn should_run_whole_daemon(argv : Array[String]) -> Bool {
 
 fn main(world : World) -> Unit {
   let argv = host_shim::args()
+  if argv.length() > 0 && argv[0].length() > 0 {
+    station_ops::set_json_file_program(argv[0])
+  }
   if argv.length() == 2 && argv[1] == "--version" {
     let _ = host_shim::write_stdout_line(version_line())
     return
@@ -1069,6 +1072,17 @@ fn main(world : World) -> Unit {
       host_shim::exit_process(rc)
     }
     return
+  }
+  if argv.length() >= 3 && argv[1] == "--builder" {
+    if argv[2] == "replica-restore" {
+      let fwd : Array[String] = [argv[0], "--internal-replica-restore"]
+      for bi in 3..<argv.length() { fwd.push(argv[bi]) }
+      let rc = run_internal_replica_restore(fwd)
+      if rc != 0 { host_shim::exit_process(rc) }
+      return
+    }
+    let _ = host_shim::write_stderr_line("stillfail-station-pion: --builder " + argv[2] + " is handled by stillfail-pion")
+    host_shim::exit_process(2)
   }
   if argv.length() >= 2 && argv[1] == "--internal-replica-restore" {
     let rc = run_internal_replica_restore(argv)

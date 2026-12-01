@@ -423,3 +423,48 @@ fn map_has_str_value(m : Map[Int64, String], needle : String) -> Bool {
   }
   false
 }
+
+/// Constant-time lookup of `candidate` token, falling back to a single indexed SQLite
+/// `sessions` lookup on memory miss (1:1 with Node `store.ts` `sessionKeyByToken`).
+pub fn WholeAgents::resolve_token_ct_in_store(
+  self : WholeAgents,
+  whole_store : WholeStore,
+  candidate : String,
+) -> Option[String] {
+  match self.resolve_token_ct(candidate) {
+    Some(sk) => return Some(sk)
+    None => ()
+  }
+  if candidate.length() == 0 || candidate.starts_with("revoked:") || self.revoked_tokens.get(candidate).is_some() {
+    return None
+  }
+  let st = match whole_store.require_open() {
+    Ok(s) => s
+    Err(_) => return None
+  }
+  let row = match st.db.first(
+    "SELECT key, runtime, token FROM sessions WHERE token = ?1 AND archived_at IS NULL LIMIT 1",
+    [base_codec::json_str(candidate)],
+  ) {
+    Ok(Some(r)) => r
+    _ => return None
+  }
+  let key = match row.get("key") {
+    Some(base_codec::Json::Str(s)) => s
+    _ => ""
+  }
+  let rt = match row.get("runtime") {
+    Some(base_codec::Json::Str(s)) => s
+    _ => "claude"
+  }
+  let tok = match row.get("token") {
+    Some(base_codec::Json::Str(s)) => s
+    _ => ""
+  }
+  if key.length() == 0 || tok.length() == 0 || tok.starts_with("revoked:") || !ct_eq_str(tok, candidate) {
+    return None
+  }
+  self.session_runtimes.set(key, rt)
+  self.register_adopted_token(key, tok)
+  Some(key)
+}

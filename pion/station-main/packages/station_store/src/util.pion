@@ -3,6 +3,7 @@
 
 import "base_codec"
 import "js_json"
+import "station_common"
 import "sql_db"
 import "station_common"
 
@@ -38,10 +39,7 @@ fn str_index_of_byte(s : String, target : Int) -> Int {
 }
 
 fn str_slice_bytes(s : String, start : Int, end : Int) -> String {
-  let b = s.to_bytes()
-  let lo = if start < 0 { 0 } else if start > b.length() { b.length() } else { start }
-  let hi = if end < lo { lo } else if end > b.length() { b.length() } else { end }
-  station_common::slice_bytes_str(b, lo, hi)
+  station_common::slice_bytes_str(s.to_bytes(), start, end)
 }
 
 fn trim_ascii(s : String) -> String {

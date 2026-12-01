@@ -209,24 +209,18 @@ pub fn build_loopback_place(cloud : station_cloud::CloudStore) -> Option[station
 }
 
 fn json_str_field(v : base_codec::Json, key : String, fallback : String = "") -> String {
-  match base_codec::json_get(v, key) {
-    Some(base_codec::Json::Str(s)) => s
-    _ => fallback
-  }
+  station_common::json_str_field(v, key).unwrap_or(fallback)
 }
 
 fn json_opt_str_field(v : base_codec::Json, key : String) -> Option[String] {
-  match base_codec::json_get(v, key) {
-    Some(base_codec::Json::Str(s)) => if s.length() > 0 { Some(s) } else { None }
+  match station_common::json_str_field(v, key) {
+    Some(s) if s.length() > 0 => Some(s)
     _ => None
   }
 }
 
 fn json_bool_field(v : base_codec::Json, key : String, fallback : Bool = false) -> Bool {
-  match base_codec::json_get(v, key) {
-    Some(base_codec::Json::Bool(b)) => b
-    _ => fallback
-  }
+  station_common::json_bool_field(v, key).unwrap_or(fallback)
 }
 
 fn json_int_field(v : base_codec::Json, key : String, fallback : Int = 0) -> Int {

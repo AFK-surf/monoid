@@ -4,6 +4,7 @@
 // month catches up; the stations that keep a copy change without fewer than two holding it; a
 // workspace's copies stay with its stations; a station rolled back loses nothing they hold.
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -858,8 +859,8 @@ test("concurrent replica.put during handover aborts deletion without ENOENT/ENOT
     await handoverPaused.promise;
 
     // While third's handover is in flight, a new replica.put arrives on third for A.
-    const freshHash = "f".repeat(64);
     const freshBody = Buffer.from("written-during-handover");
+    const freshHash = createHash("sha256").update(freshBody).digest("hex");
     await a.bus.ask(third, withBytes({ method: "replica.put", workspace: HOME, origin: A, kind: "file", name: freshHash }, oneBytes(freshBody)));
 
     // Resume third's handover and let it finish its current pass.
@@ -893,6 +894,7 @@ test("concurrent replica.put during handover aborts deletion without ENOENT/ENOT
       "zero ENOENT/ENOTEMPTY or handover failures",
     );
   } finally {
+    handoverRelease.resolve();
     hearLines(null);
   }
 });

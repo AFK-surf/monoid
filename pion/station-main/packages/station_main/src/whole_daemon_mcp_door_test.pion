@@ -1,0 +1,127 @@
+// Unit tests for loopback agents' door security guards (`check_local_door_origin` and
+// `local_preview_port_allowed` in `whole_daemon_mcp_door.pion`).
+
+import "station_jobs"
+
+fn md_assert(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    abort("whole_daemon_mcp_door_test failed: " + msg)
+  }
+}
+
+test "check_local_door_origin refuses Origin headers and non-loopback or wrong-port Host" {
+  let ports = [4750]
+  // Any Origin header (including null or empty) must be refused (403) to block browser DNS rebinding.
+  md_assert(
+    check_local_door_origin(Some("127.0.0.1:4750"), Some("http://evil.test"), ports).is_some(),
+    "must refuse cross-origin Origin header",
+  )
+  md_assert(
+    check_local_door_origin(Some("127.0.0.1:4750"), Some("null"), ports).is_some(),
+    "must refuse Origin: null",
+  )
+  md_assert(
+    check_local_door_origin(Some("localhost:4750"), Some(""), ports).is_some(),
+    "must refuse empty Origin header",
+  )
+  // Missing or non-loopback Host must be refused.
+  md_assert(
+    check_local_door_origin(None, None, ports).is_some(),
+    "must refuse missing Host",
+  )
+  md_assert(
+    check_local_door_origin(Some("evil.test:4750"), None, ports).is_some(),
+    "must refuse DNS-rebound domain Host",
+  )
+  md_assert(
+    check_local_door_origin(Some("192.168.1.10:4750"), None, ports).is_some(),
+    "must refuse LAN IP Host",
+  )
+  md_assert(
+    check_local_door_origin(Some("127.0.0.1:9999"), None, ports).is_some(),
+    "must refuse wrong loopback port",
+  )
+  // Valid loopback Host (with door port or bare loopback for raw local HTTP clients) without Origin passes.
+  md_assert(
+    check_local_door_origin(Some("127.0.0.1:4750"), None, ports).is_none(),
+    "must allow 127.0.0.1:<door_port>",
+  )
+  md_assert(
+    check_local_door_origin(Some("localhost:4750"), None, ports).is_none(),
+    "must allow localhost:<door_port>",
+  )
+  md_assert(
+    check_local_door_origin(Some("[::1]:4750"), None, ports).is_none(),
+    "must allow [::1]:<door_port>",
+  )
+  md_assert(
+    check_local_door_origin(Some("127.0.0.1"), None, ports).is_none(),
+    "must allow bare 127.0.0.1",
+  )
+  md_assert(
+    check_local_door_origin(Some("LOCALHOST"), None, ports).is_none(),
+    "must allow case-insensitive bare localhost",
+  )
+}
+
+test "local_preview_port_allowed refuses unauthorized localhost ports by default and always refuses own ports" {
+  let own_ports = [4750, 4751]
+  let no_jobs : Array[station_jobs::JobRecord] = []
+  let ws_lookup = fn(_s : String) -> Option[Option[String]] { Some(Some("ws-home")) }
+  // Production default (local_admin=false): arbitrary localhost port 5173 must be refused.
+  match local_preview_port_allowed_with(5173, own_ports, false, fn() -> Result[Unit, String] {
+    authorize_preview_port_with(no_jobs, ws_lookup, "ws-home", "ws-home", 5173, own_ports)
+  }) {
+    Err(_) => ()
+    Ok(()) => md_assert(false, "production default must refuse arbitrary localhost port 5173")
+  }
+  // Own station ports must always be refused even when local_admin=true.
+  match local_preview_port_allowed_with(4750, own_ports, true, fn() -> Result[Unit, String] { Ok(()) }) {
+    Err(_) => ()
+    Ok(()) => md_assert(false, "must always refuse own MCP port")
+  }
+  // Invalid ports must always be refused.
+  match local_preview_port_allowed_with(0, own_ports, true, fn() -> Result[Unit, String] { Ok(()) }) {
+    Err(_) => ()
+    Ok(()) => md_assert(false, "must refuse port 0")
+  }
+  // Local admin test mode (STILLFAIL_LOCAL_ADMIN=1) permits non-own test ports.
+  match local_preview_port_allowed_with(5173, own_ports, true, fn() -> Result[Unit, String] {
+    Err("should not call authorize_fn when local_admin=true")
+  }) {
+    Ok(()) => ()
+    Err(e) => md_assert(false, "local_admin=true should allow non-own port 5173: " + e)
+  }
+  // Production default permits an active Running service job in home_ws.
+  let active_job = station_jobs::JobRecord::{
+    id: "job-1",
+    session: "chat:c-1",
+    name: "dev",
+    command: "srv",
+    cwd: "/tmp",
+    port: Some(8080),
+    token: "tok-1",
+    state: station_jobs::JobState::Running,
+    pgid: Some(1234),
+    start_time_ms: None,
+    exit_code: None,
+    started_at: 1L,
+    ended_at: None,
+    restarts: 0,
+    log_path: "/tmp/job.log",
+    watch: false,
+    queued: false,
+    screen: false,
+    small: false,
+    ran_at: None,
+    notices: [],
+    next_restart_at: None,
+    stop_deadline_at: None,
+  }
+  match local_preview_port_allowed_with(8080, own_ports, false, fn() -> Result[Unit, String] {
+    authorize_preview_port_with([active_job], ws_lookup, "ws-home", "ws-home", 8080, own_ports)
+  }) {
+    Ok(()) => ()
+    Err(e) => md_assert(false, "production default should allow active Running service job: " + e)
+  }
+}

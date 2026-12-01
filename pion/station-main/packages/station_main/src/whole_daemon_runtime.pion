@@ -515,7 +515,9 @@ fn WholeDaemonRuntime::on_extra_host_event(self : WholeDaemonRuntime, ctx : Daem
           flush_deferred_mcp_starts(ctx, st.core, st.core.agents.jobs.fs, st.mcp_srv, st.mcp_cb, st.mcp_pending, st.remote_outbox, st.peer_inbound)
         }
         DaemonExtraEvent::RoleDone(tok, d) => {
-          if !copilot_stream_done(ctx, st, tok, d) { self.handle_proxy_role_done(ctx, st, tok, d) }
+          if !local_preview_stream_done(ctx, st, tok, d) && !copilot_stream_done(ctx, st, tok, d) {
+            self.handle_proxy_role_done(ctx, st, tok, d)
+          }
         }
       }
     }
@@ -541,7 +543,11 @@ fn WholeDaemonRuntime::on_loop_step(self : WholeDaemonRuntime, ctx : DaemonCtx, 
           ctx.mark_role_ready()
           if ctx.announce_mcp_port(mport) {
             st.mcp_announced = true
-            ctx.log("mcp server listening on 127.0.0.1:" + mport.to_string())
+            let shown_mcp = match ctx.args.launcher.ports {
+              Some(lp) if lp.mcp > 0 => lp.mcp
+              _ => mport
+            }
+            ctx.log("agents' door open url=http://127.0.0.1:" + shown_mcp.to_string() + "/mcp")
           }
         }
       }

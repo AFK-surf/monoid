@@ -569,32 +569,12 @@ fn api_env(runtime : RuntimeKind, key : String, model : Option[String], via : Vi
     return env
   }
   if runtime_kind_eq(runtime, RuntimeKind::Dsh) {
-    let base = Profile::default("", Some(RuntimeKind::Dsh), "")
     let probe = Profile::{
-      id: base.id,
-      runtime: base.runtime,
-      home: base.home,
-      enabled: base.enabled,
-      machine: base.machine,
-      fast: base.fast,
-      model: base.model,
-      models: base.models,
+      ..Profile::default("", Some(RuntimeKind::Dsh), ""),
       access_kind: AccessKind::ApiProvider,
-      access_key: base.access_key,
       access_provider: via.provider,
       access_endpoint: via.endpoint,
       access_protocol: via.protocol,
-      access_service: base.access_service,
-      access_login: base.access_login,
-      env: base.env,
-      borrowed: base.borrowed,
-      share_id: base.share_id,
-      share_host: base.share_host,
-      share_workspaces: base.share_workspaces,
-      withheld: base.withheld,
-      max_concurrent_sessions: base.max_concurrent_sessions,
-      direct_quota: base.direct_quota,
-      priority: base.priority,
     }
     match dsh_route(probe) {
       None => return []
@@ -603,32 +583,12 @@ fn api_env(runtime : RuntimeKind, key : String, model : Option[String], via : Vi
     }
   }
   if runtime_kind_eq(runtime, RuntimeKind::Pi) {
-    let base = Profile::default("", Some(RuntimeKind::Pi), "")
     let probe = Profile::{
-      id: base.id,
-      runtime: base.runtime,
-      home: base.home,
-      enabled: base.enabled,
-      machine: base.machine,
-      fast: base.fast,
-      model: base.model,
-      models: base.models,
+      ..Profile::default("", Some(RuntimeKind::Pi), ""),
       access_kind: AccessKind::ApiProvider,
-      access_key: base.access_key,
       access_provider: via.provider,
       access_endpoint: via.endpoint,
       access_protocol: via.protocol,
-      access_service: base.access_service,
-      access_login: base.access_login,
-      env: base.env,
-      borrowed: base.borrowed,
-      share_id: base.share_id,
-      share_host: base.share_host,
-      share_workspaces: base.share_workspaces,
-      withheld: base.withheld,
-      max_concurrent_sessions: base.max_concurrent_sessions,
-      direct_quota: base.direct_quota,
-      priority: base.priority,
     }
     match pi_route(probe) {
       None => return []
