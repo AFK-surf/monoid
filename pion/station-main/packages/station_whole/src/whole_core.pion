@@ -1089,7 +1089,13 @@ pub fn WholeCore::open_after_predecessor_gone(
     wait_ms=wait_ms,
     now_ms=eff_now,
   ) {
-    Ok(_) => self.store.seed_host_workload(eff_now)
+    Ok(_) => {
+      self.store.seed_host_workload(eff_now)
+      match self.store.require_open() {
+        Ok(st) => restore_plain_vault_grants_on_startup(self.store, st, eff_now / 1000L, self.api.hooks.lock_of)
+        Err(_) => ()
+      }
+    }
     Err(e) => return Err(e)
   }
   match handover {

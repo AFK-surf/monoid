@@ -232,3 +232,46 @@ test "w17e1 R5: vault_resolve_cwd_in_workspace_with anchors workspace root to tr
     Err(_) => ()
   }
 }
+
+test "vault_resolve_run_cwd_with allows custom workspace subdirs and rejects out-of-workspace and symlink escapes" {
+  let mock_rp = fn(p : String) -> Result[String, Int] {
+    if p == "/data/sessions" {
+      Ok("/data/sessions")
+    } else if p == "/data/sessions/s-escaped/workspace" {
+      Ok("/etc")
+    } else if p == "/tmp/custom-ws" || p == "/tmp/custom-ws/sub" || p == "/tmp/other-ws" || p == "/etc" {
+      Ok(p)
+    } else if p == "/tmp/custom-ws/escape-link" {
+      Ok("/etc")
+    } else {
+      Err(-2)
+    }
+  }
+  // Custom session workspace outside <data>/sessions -> allowed, subdir inside -> allowed.
+  match vault_resolve_run_cwd_with("/tmp/custom-ws", None, mock_rp, trusted_sessions_root=Some("/data/sessions")) {
+    Ok(c) => vmcp_assert_eq_str(c, "/tmp/custom-ws", "custom workspace root")
+    Err(e) => panic("custom workspace root rejected: " + e)
+  }
+  match vault_resolve_run_cwd_with("/tmp/custom-ws", Some("sub"), mock_rp, trusted_sessions_root=Some("/data/sessions")) {
+    Ok(c) => vmcp_assert_eq_str(c, "/tmp/custom-ws/sub", "custom workspace subdir")
+    Err(e) => panic("custom workspace subdir rejected: " + e)
+  }
+  // External absolute path, .. traversal, and symlink escape -> MUST reject!
+  match vault_resolve_run_cwd_with("/tmp/custom-ws", Some("/tmp/other-ws"), mock_rp, trusted_sessions_root=Some("/data/sessions")) {
+    Ok(p) => panic("must reject absolute cwd outside custom workspace, got: " + p)
+    Err(_) => ()
+  }
+  match vault_resolve_run_cwd_with("/tmp/custom-ws", Some("../other-ws"), mock_rp, trusted_sessions_root=Some("/data/sessions")) {
+    Ok(p) => panic("must reject .. escape outside custom workspace, got: " + p)
+    Err(_) => ()
+  }
+  match vault_resolve_run_cwd_with("/tmp/custom-ws", Some("escape-link"), mock_rp, trusted_sessions_root=Some("/data/sessions")) {
+    Ok(p) => panic("must reject symlink escape outside custom workspace, got: " + p)
+    Err(_) => ()
+  }
+  // Session workspace under <data>/sessions swapped to symlink -> MUST reject!
+  match vault_resolve_run_cwd_with("/data/sessions/s-escaped/workspace", None, mock_rp, trusted_sessions_root=Some("/data/sessions")) {
+    Ok(p) => panic("must reject <data>/sessions symlink swap, got: " + p)
+    Err(_) => ()
+  }
+}

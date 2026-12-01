@@ -1,4 +1,36 @@
 // Wave 17E-2B R2: Production wiring for:
+// 1. `DomainHandlers.device`:
+//    - `device_list` & `device_control` (non-blocking JSON actions) synced 1:1 from real SQLite
+//      `devices(id, ws, body)` table (`station/src/devices/registry.ts`) with error propagation and
+//      immediate diff-deletion of removed devices, strict workspace isolation & rig owner approval.
+//    - `adb_devices` honest guidance.
+//    - `device_use`, `phone_use`, `phone_send`, and `device_control stream_audio` return explicit
+//      honest unwired errors until per-chat 127.0.0.1 device door, approval card posting, and
+//      non-blocking file transfer land (ZERO fake 127.0.0.1 ports, ZERO fake approval claims,
+//      ZERO synchronous file reads on the main loop).
+// 2. `DomainHandlers.screen`:
+//    - `screen` (`list`, `take_control`, `watch_only`, `disconnect`, `disconnect_all`) over
+//      `ScreenHub` hiding private `user_tab: true` screens (`station.screen.userOnly`).
+//    - `computer` enforces human-control precedence and returns honest errors when no live capture
+//      backend is attached; `permissions` is non-blocking across platforms.
+// 3. `DomainHandlers.browser` + `screens.browser.open`:
+//    - `normalize_open_browser_url` rejects ASCII control chars BEFORE `trim()`, maps empty ->
+//      `about:blank`, allows `localhost:3000`, blocks dangerous schemes (`file://`/`javascript:`/`data:` etc.),
+//      and threads the single validated URL through wake & `UserTabsState` without double `address_or_search`.
+//    - No browser available -> `503 station.screen.noBrowser`; browser available without async CDP
+//      wake channel -> honest `501`; wake failure restores any prior sleeping screen instead of deleting it.
+// 4. `signins.{self,deny,fill}` + `sign_in` MCP tool:
+//    - `signins.fill` checks `async_signin_driver_available()` BEFORE touching any plaintext password
+//      (returns honest `501` when no real async CDP driver is wired; never stores plaintext in RAM
+//      and never uses a fake synchronous `drive_signin_form` loop on `on_tick`).
+//    - `signins.self` & `signins.deny` preserve ALL unknown JSON fields in `signin_asks.body`,
+//      check workspace/owner/archive/24h expiry, enqueue `card_outbox` + `drain_card_outbox_once`
+//      (`closed_cards` + append `kind='edit'` + SSE) and `SessionActor::enqueue_internal_notice`.
+//    - `WholeAgents::archive_session` atomically ends all OPEN `signin_asks` (`status='ended'`,
+//      `card_outbox` close=true) inside the same SQLite transaction and purges in-memory state.
+//    - `sign_in` MCP inserts the card message + `signin_asks` row inside ONE atomic SQLite tx +
+//      emits `"thread"` SSE, checks `is_public_suffix` and `vault.held`, and gives honest `done` text.
+// 5. `WholeAgents::wired_tools` only advertises tools backed by live production backends.
 
 import "base_codec"
 import "sql_db"
@@ -16,7 +48,9 @@ pub let SIGNIN_PENDING_SECS : Int64 = 86400L
 pub let SIGNIN_HELD_MS : Int64 = 900000L // 15 * 60_000 ms
 pub let SIGNIN_FIELD_MAX_LEN : Int = 4096
 
+// ---------------------------------------------------------------------------
 // 1. URL Normalization for `screens.browser.open` (1:1 Node `url.ts` + `user-tabs.ts`)
+// ---------------------------------------------------------------------------
 
 fn dsb_has_ascii_ctrl(s : String) -> Bool {
   let raw = s.to_bytes()
@@ -30,6 +64,12 @@ fn dsb_has_ascii_ctrl(s : String) -> Bool {
 }
 
 /// Normalize `url` for `screens.browser.open`:
+/// - Rejects any ASCII control characters (`< 0x20` or `0x7F`, e.g. `\n`, `\r`, `\t`, `\0`) BEFORE `trim()`.
+/// - Empty/space-only opens `about:blank` (`station_browser::BLANK_PAGE`).
+/// - Non-empty URLs follow `station_browser::normalize_browser_url` (1:1 Node `normalizeBrowserUrl`):
+///   allows `http://`, `https://`, and bare hosts including `localhost:3000`, `127.0.0.1:8080`,
+///   `mail.proton.me`; strictly rejects `file://`, `javascript:`, `data:`, `chrome://`, `about:`,
+///   `mailto:`, userinfo `@`.
 pub fn normalize_open_browser_url(raw : String) -> Result[String, String] {
   if dsb_has_ascii_ctrl(raw) {
     return Err("station.screen.badUrl")
@@ -65,7 +105,9 @@ fn dsb_arg_str(args : base_codec::Json, key : String) -> Option[String] {
   }
 }
 
+// ---------------------------------------------------------------------------
 // 2. Sign-In Body Patching, Archive-Tx Cleanup, & Storage Port
+// ---------------------------------------------------------------------------
 
 pub fn ensure_signin_asks_schema(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
   db.exec(
@@ -85,6 +127,7 @@ pub fn is_open_signin_status(status : String) -> Bool {
 }
 
 /// Update `signin_asks.body` JSON while preserving EVERY unknown / existing JSON field
+/// (`thread`, `cardTs`, `said`, `save`, `kept`, etc.).
 pub fn patch_signin_ask_body(
   raw_body : String,
   next_status : String,
@@ -148,6 +191,8 @@ pub fn signin_outcome_json(body : base_codec::Json) -> base_codec::Json {
 }
 
 /// Atomically end all OPEN `signin_asks` for an archived session inside the caller's
+/// `archive_session` SQLite transaction (preserving unknown JSON fields and enqueuing
+/// `card_outbox` `close=true` outcomes). Missing `signin_asks` table is cleanly ignored.
 pub fn end_signin_asks_for_archived_session_tx(
   txdb : sql_db::Db,
   session_key : String,
@@ -242,6 +287,7 @@ pub struct DsbStorePort {
 }
 
 /// Build the `"thread"` SSE payload matching `client/core-ts/src/station/sync.ts:2321-2325`
+/// (`{"id": <thread_id>, "entries": [<entry>]}`).
 pub fn signin_thread_sse_payload(tid : Int64, entry_j : base_codec::Json) -> base_codec::Json {
   base_codec::json_obj([
     ("id", sql_db::int64_to_json(tid)),
@@ -250,6 +296,8 @@ pub fn signin_thread_sse_payload(tid : Int64, entry_j : base_codec::Json) -> bas
 }
 
 /// Production SQLite `DsbStorePort` backed by `WholeStore`, `card_outbox`, `drain_card_outbox_once`,
+/// atomic `insert_message` + `INSERT INTO signin_asks` + `"thread"` SSE push, and
+/// `deliver_vault_decision_own_notice` (`SessionActor::enqueue_internal_notice`).
 pub fn DsbStorePort::sqlite(
   whole_store : WholeStore,
   agents : WholeAgents,
@@ -493,6 +541,7 @@ pub struct PendingSigninFill {
 }
 
 /// Injectable platform & CDP ports for `DeviceScreenBrowserRuntime` (deterministic in tests,
+/// live OS/CDP-backed in `whole_daemon`).
 pub struct DeviceScreenBrowserPorts {
   pub os_name : () -> String
   pub random_hex : (Int) -> String
@@ -510,6 +559,7 @@ pub struct DeviceScreenBrowserPorts {
   /// Check if `session` currently has an attached live browser tab `tab_id` for origin-bound autofill.
   pub has_live_session_tab : (String, String) -> Bool
   /// Non-blocking single-step async autofill poller: returns `None` while still in flight, or
+  /// `Some(Driven)` when settled (ZERO synchronous `drive_signin_form` polling!).
   pub step_async_signin_fill : Option[(PendingSigninFill, HeldSigninCreds) -> Option[station_browser::Driven]]
   /// Optional non-blocking `computer` backend (capture/input/tree). `None` -> honest refusal & not advertised in `wired_tools`.
   pub computer_act : Option[(String, String, String, base_codec::Json) -> Result[station_tools::ToolReply, String]]
@@ -523,8 +573,6 @@ pub struct DeviceScreenBrowserPorts {
   pub rig_device_approved : (String, String, String) -> Bool
   /// Filesystem port for `device_control`.
   pub device_fs : DeviceFsPort
-  /// Optional vault browser sign-in lookup `(session, site, reason, now_ms) -> Option[ToolReply]`.
-  pub vault_signin_use : Option[(String, String, String, Int64) -> Option[station_tools::ToolReply]]
 }
 
 pub fn DeviceScreenBrowserPorts::default_os() -> DeviceScreenBrowserPorts {
@@ -560,11 +608,11 @@ pub fn DeviceScreenBrowserPorts::default_os() -> DeviceScreenBrowserPorts {
     device_control_available: fn() -> Bool { false },
     rig_device_approved: fn(_ws : String, _session : String, _dev_id : String) -> Bool { false },
     device_fs: device_fs_os(),
-    vault_signin_use: None,
   }
 }
 
 /// Unified runtime owning Wave 17E-2B state (device/screen/browser MCP handlers,
+/// `screens.browser.open`, and `signins.{self,deny,fill}` + `sign_in` async state machine).
 pub struct DeviceScreenBrowserRuntime {
   pub devices : DevicesOsRuntime
   pub browser : BrowserOsManager
@@ -626,6 +674,7 @@ pub fn DeviceScreenBrowserRuntime::purge_expired_creds(self : DeviceScreenBrowse
 }
 
 /// Purge all in-memory credentials, pending fills, and phone grants for an archived session
+/// (called by `WholeAgents::archive_session` immediately after the SQLite transaction commits).
 pub fn DeviceScreenBrowserRuntime::purge_mem_for_archived_session(
   self : DeviceScreenBrowserRuntime,
   session_key : String,
@@ -657,7 +706,9 @@ pub fn DeviceScreenBrowserRuntime::shutdown(self : DeviceScreenBrowserRuntime) -
   while self.pending_fills.length() > 0 { let _ = self.pending_fills.pop() }
 }
 
+// ---------------------------------------------------------------------------
 // 3. `screens.browser.open` Real Async Wake + Sleeping-Tab Rollback + Honest 501/503
+// ---------------------------------------------------------------------------
 
 pub fn DeviceScreenBrowserRuntime::open_browser_screen(
   self : DeviceScreenBrowserRuntime,
@@ -731,6 +782,7 @@ pub fn DeviceScreenBrowserRuntime::open_browser_screen(
     }
   }
   // Pass `""` for `about:blank` so `UserTabsState::open_new` stores `BLANK_PAGE` directly
+  // without passing `"about:blank"` through `address_or_search`!
   let tab_url_arg = if resolved_url == station_browser::BLANK_PAGE { "" } else { resolved_url }
   match self.browser.user_tabs.open_new(key, tab_url_arg, target_id, now_ms) {
     Ok(sid) => Ok(sid)
@@ -741,7 +793,9 @@ pub fn DeviceScreenBrowserRuntime::open_browser_screen(
   }
 }
 
+// ---------------------------------------------------------------------------
 // 4. `signins.{self,deny,fill}` + Async CDP Autofill State Machine
+// ---------------------------------------------------------------------------
 
 fn signin_refused_err(msg : String) -> station_api::ApiError {
   station_api::ApiError::{
@@ -900,6 +954,8 @@ pub fn DeviceScreenBrowserRuntime::handle_signins_op_with_port(
   }
 
   // P0-1 FAIL-CLOSED GUARD BEFORE TOUCHING ANY PLAINTEXT CREDENTIALS:
+  // If no real async CDP autofill driver is wired on this station, return honest 501 immediately
+  // without reading, logging, or holding `username`/`password`/`code`!
   if op == "signins.fill" && (!(self.ports.async_signin_driver_available)() || self.ports.step_async_signin_fill is None) {
     return Err(station_api::ApiError::new(501, "signins.fill async CDP autofill driver is not yet wired on Pion station"))
   }
@@ -1045,6 +1101,9 @@ pub fn DeviceScreenBrowserRuntime::handle_signins_op_with_port(
 }
 
 /// Non-blocking tick driven by `whole_daemon.pion`'s event loop:
+/// 1. Purges expired RAM-only `held_creds` (15-min `SIGNIN_HELD_MS` TTL).
+/// 2. Re-verifies each queued fill's session is not archived, then steps the non-blocking
+///    async CDP autofill driver (`step_async_signin_fill`).
 pub fn DeviceScreenBrowserRuntime::tick_with_port(
   self : DeviceScreenBrowserRuntime,
   store_port : DsbStorePort,
@@ -1175,7 +1234,9 @@ pub fn DeviceScreenBrowserRuntime::tick(
   self.tick_with_port(port, now_ms)
 }
 
+// ---------------------------------------------------------------------------
 // 5. MCP `sign_in` Tool Handler
+// ---------------------------------------------------------------------------
 
 pub fn DeviceScreenBrowserRuntime::handle_signin_mcp_tool_with_port(
   self : DeviceScreenBrowserRuntime,
@@ -1188,8 +1249,7 @@ pub fn DeviceScreenBrowserRuntime::handle_signin_mcp_tool_with_port(
     Some(s) => s
     None => return station_tools::error_reply("site is the site's host, e.g. github.com")
   }
-  let site_in = if raw_site.contains("://") { station_browser::host_of(raw_site) } else { raw_site }
-  let site = match station_browser::validate_signin_site(site_in) {
+  let site = match station_browser::validate_signin_site(raw_site) {
     Ok(s) => {
       if !s.contains(".") {
         return station_tools::error_reply("site is the site's host, e.g. github.com")
@@ -1308,13 +1368,6 @@ pub fn DeviceScreenBrowserRuntime::handle_signin_mcp_tool_with_port(
     match (store_port.vault_held_browser)(session, site, now_ms) {
       Some(held_msg) => {
         return station_tools::text_reply(held_msg + " If the site still asks you to sign in there, call sign_in again with again: true.")
-      }
-      None => ()
-    }
-    match self.ports.vault_signin_use {
-      Some(f) => match f(session, site, reason, now_ms) {
-        Some(reply) => return reply
-        None => ()
       }
       None => ()
     }
@@ -1450,9 +1503,12 @@ pub fn DeviceScreenBrowserRuntime::handle_signin_mcp_tool_with_port(
   )
 }
 
+// ---------------------------------------------------------------------------
 // 6. `DomainHandlers.device` (real `devices(id, ws, body)` sync + diff-delete + honest refusals)
+// ---------------------------------------------------------------------------
 
 /// Sync workspace devices 1:1 from real SQLite `devices(id, ws, body)` (`station/src/devices/registry.ts:13-38`,
+/// `whole_daemon.pion:1912`), propagating SQL errors and diff-deleting removed devices immediately.
 pub fn sync_workspace_devices_from_sqlite(
   st : station_store::Store,
   devices : DevicesOsRuntime,
@@ -1637,6 +1693,7 @@ pub fn DeviceScreenBrowserRuntime::handle_device_tool_with_port(
   }
 
   // P0-2: Honest unwired refusals for `device_use`, `phone_use`, and `phone_send` until
+  // per-chat 127.0.0.1 door listener, real approval cards, and async transfer are wired.
   if tool == "device_use" {
     return station_tools::error_reply(
       "device_use is not yet wired on Pion station (per-chat 127.0.0.1 device door and owner approval cards are pending).",
@@ -1690,7 +1747,9 @@ pub fn DeviceScreenBrowserRuntime::handle_device_tool_with_port(
   station_tools::error_reply("unsupported device tool: " + tool)
 }
 
+// ---------------------------------------------------------------------------
 // 7. `DomainHandlers.screen` (`screen`, `computer`, `permissions`)
+// ---------------------------------------------------------------------------
 
 fn view_where_label(v : station_screens::ViewShown) -> String {
   match v.client {
@@ -2007,8 +2066,6 @@ pub fn DeviceScreenBrowserRuntime::honest_wired_tool_names(self : DeviceScreenBr
   }
   if self.ports.ensure_session_browser is Some(_) {
     names.push("browser")
-    names.push("sign_in")
-  } else if self.ports.vault_signin_use is Some(_) {
     names.push("sign_in")
   }
   names

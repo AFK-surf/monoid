@@ -1,3 +1,11 @@
+// Per-command isolated Unix socket `ssh-agent` protocol server (`station/src/vault/ssh-agent.ts`).
+// Implements draft-miller-ssh-agent messages:
+// - `SSH_AGENTC_REQUEST_IDENTITIES` (11) -> `SSH_AGENT_IDENTITIES_ANSWER` (12)
+// - `SSH_AGENTC_SIGN_REQUEST` (13) -> `SSH_AGENT_SIGN_RESPONSE` (14)
+// - Everything else / unauthorized / wrong key -> `SSH_AGENT_FAILURE` (5)
+// Supports Ed25519 keys in OpenSSH (`openssh-key-v1`) unencrypted format or raw 32-byte seed,
+// 0600 Unix socket mode, and immediate socket teardown + unlink when the command ends.
+
 import "base64"
 import "base_codec"
 import "builders_core"
@@ -143,6 +151,7 @@ pub fn frame_agent_message(payload : Bytes) -> Bytes {
 }
 
 /// Decode zero or more complete length-prefixed ssh-agent messages from `buf`.
+/// Returns `(messages, remaining_tail)`. Rejects frames larger than `SSH_AGENT_MAX_MSG_LEN`.
 pub fn unframe_agent_messages(buf : Bytes) -> Result[(Array[Bytes], Bytes), String] {
   let msgs : Array[Bytes] = []
   let mut at = 0
@@ -173,12 +182,25 @@ pub fn unframe_agent_messages(buf : Bytes) -> Result[(Array[Bytes], Bytes), Stri
 }
 
 /// An Ed25519 or RSA SSH key held in memory by the per-command agent.
+/// Note: `crypto-v0.4.1`'s `RsaPrivateKey` holds opaque private `BigUint` limbs that cannot be
+/// overwritten byte-by-byte from `station_vault`; `scrub()` drops the reference and zeroes every
+/// byte buffer owned by `station_vault` (`seed`, `blob`, and transient DER buffers during parsing).
 pub struct SshEd25519Key {
   pub mut seed : Bytes
   pub pub_key : Bytes
   pub mut blob : Bytes
   pub comment : String
   pub mut rsa : Option[crypto::RsaPrivateKey]
+}
+
+/// Immediately zero and release all key material owned by `station_vault`.
+pub fn SshEd25519Key::scrub(self : SshEd25519Key) -> Unit {
+  for i in 0..<self.seed.length() {
+    self.seed[i] = 0 as Byte
+  }
+  self.seed = Bytes::new(0)
+  self.blob = Bytes::new(0)
+  self.rsa = None
 }
 
 /// Build an `SshEd25519Key` directly from a 32-byte Ed25519 seed.
@@ -327,7 +349,13 @@ pub fn parse_openssh_ed25519_key(text : String) -> Result[SshEd25519Key, String]
   SshEd25519Key::from_seed(seed, comment)
 }
 
-fn der_read_tlv(b : Bytes, pos : Int, want_tag : Int) -> Result[(Bytes, Int), String] {
+fn zero_bytes(b : Bytes) -> Unit {
+  for i in 0..<b.length() {
+    b[i] = 0 as Byte
+  }
+}
+
+fn der_read_tlv_exact(b : Bytes, pos : Int, want_tag : Int) -> Result[(Bytes, Int), String] {
   if pos + 2 > b.length() || (b[pos].to_int() & 0xFF) != want_tag {
     return Err("unexpected DER tag")
   }
@@ -371,50 +399,161 @@ fn ssh_write_mpint(buf : SshBuf, raw : Bytes) -> Unit {
   }
 }
 
-/// Parse an unencrypted OpenSSH or PKCS#8 PEM private key (Ed25519 or RSA).
+fn der_bytes_eq(a : Bytes, want : Array[Int]) -> Bool {
+  if a.length() != want.length() {
+    return false
+  }
+  for i in 0..<want.length() {
+    if (a[i].to_int() & 0xFF) != want[i] {
+      return false
+    }
+  }
+  true
+}
+
+/// Parse an unencrypted OpenSSH Ed25519 or PKCS#8 PEM private key (Ed25519 or RSA).
+/// OpenSSH-format RSA keys are explicitly refused at parse time because `crypto-v0.4.1` only
+/// exposes PKCS#8 DER/PEM constructors and `rsa_sign_rs256` (no public `BigUint` / RS512 / SHA-1).
 pub fn parse_ssh_private_key(text : String) -> Result[SshEd25519Key, String] {
   if text.contains("-----BEGIN OPENSSH PRIVATE KEY-----") {
-    return parse_openssh_ed25519_key(text)
+    match parse_openssh_ed25519_key(text) {
+      Ok(k) => return Ok(k)
+      Err(e) => {
+        if e.contains("ssh-rsa") {
+          return Err("OpenSSH-format RSA private keys are not supported yet (store PKCS#8 PEM or Ed25519)")
+        }
+        return Err(e)
+      }
+    }
   }
   let der = match pem_decode(text, "PRIVATE KEY") {
     Ok(b) => b
-    Err(_) => return Err("unsupported SSH private key format")
+    Err(_) => return Err("unsupported SSH private key format (expected OpenSSH Ed25519 or PKCS#8 PEM)")
   }
-  if der.length() == 48 &&
-  (der[9].to_int() & 0xFF) == 0x2B &&
-  (der[10].to_int() & 0xFF) == 0x65 &&
-  (der[11].to_int() & 0xFF) == 0x70 &&
-  (der[14].to_int() & 0xFF) == 0x04 &&
-  (der[15].to_int() & 0xFF) == 0x20 {
-    let seed = Bytes::new(32)
-    for i in 0..<32 {
-      seed[i] = der[16 + i]
+  let res = parse_pkcs8_ssh_der(der)
+  zero_bytes(der)
+  res
+}
+
+fn parse_pkcs8_ssh_der(der : Bytes) -> Result[SshEd25519Key, String] {
+  let (seq, end_seq) = match der_read_tlv_exact(der, 0, 0x30) {
+    Ok(v) => v
+    Err(e) => return Err("invalid PKCS#8 DER: " + e)
+  }
+  if end_seq != der.length() {
+    zero_bytes(seq)
+    return Err("invalid PKCS#8 DER: trailing bytes")
+  }
+  let (ver, p1) = match der_read_tlv_exact(seq, 0, 0x02) {
+    Ok(v) => v
+    Err(e) => {
+      zero_bytes(seq)
+      return Err("invalid PKCS#8 version: " + e)
+    }
+  }
+  if !der_bytes_eq(ver, [0]) {
+    zero_bytes(seq)
+    return Err("unsupported PKCS#8 version")
+  }
+  let (alg_seq, p2) = match der_read_tlv_exact(seq, p1, 0x30) {
+    Ok(v) => v
+    Err(e) => {
+      zero_bytes(seq)
+      return Err("invalid PKCS#8 algorithm identifier: " + e)
+    }
+  }
+  let (oid, alg_next) = match der_read_tlv_exact(alg_seq, 0, 0x06) {
+    Ok(v) => v
+    Err(e) => {
+      zero_bytes(seq)
+      return Err("invalid PKCS#8 OID: " + e)
+    }
+  }
+  let (priv_oct, p3) = match der_read_tlv_exact(seq, p2, 0x04) {
+    Ok(v) => v
+    Err(e) => {
+      zero_bytes(seq)
+      return Err("invalid PKCS#8 privateKey: " + e)
+    }
+  }
+  zero_bytes(seq)
+  // OID 1.3.101.112 (Ed25519): exact 3-byte OID with no algorithm parameters.
+  if der_bytes_eq(oid, [0x2B, 0x65, 0x70]) {
+    if alg_next != alg_seq.length() {
+      zero_bytes(priv_oct)
+      return Err("invalid PKCS#8 Ed25519 algorithm parameters")
+    }
+    let (seed, seed_end) = match der_read_tlv_exact(priv_oct, 0, 0x04) {
+      Ok(v) => v
+      Err(e) => {
+        zero_bytes(priv_oct)
+        return Err("invalid PKCS#8 Ed25519 inner key: " + e)
+      }
+    }
+    let ok_len = seed_end == priv_oct.length() && seed.length() == 32
+    zero_bytes(priv_oct)
+    if !ok_len {
+      zero_bytes(seed)
+      return Err("invalid PKCS#8 Ed25519 seed length")
     }
     return SshEd25519Key::from_seed(seed, "")
   }
-  let rsa = match crypto::RsaPrivateKey::from_pkcs8_pem(text) {
-    Ok(k) => k
-    Err(_) => return Err("only Ed25519 and RSA SSH keys are supported")
+  // OID 1.2.840.113549.1.1.1 (rsaEncryption): parse once via `from_pkcs8_der(der)` and extract
+  // public `(n, e)` from the inner PKCS#1 `RSAPrivateKey` SEQUENCE because `crypto-v0.4.1`'s
+  // `RsaPublicKey.n` and `RsaPublicKey.e` fields are private.
+  if der_bytes_eq(oid, [0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x01, 0x01]) {
+    let rsa = match crypto::RsaPrivateKey::from_pkcs8_der(der) {
+      Ok(k) => k
+      Err(_) => {
+        zero_bytes(priv_oct)
+        return Err("invalid PKCS#8 RSA private key")
+      }
+    }
+    let (rseq, _) = match der_read_tlv_exact(priv_oct, 0, 0x30) {
+      Ok(v) => v
+      Err(e) => {
+        zero_bytes(priv_oct)
+        return Err("invalid PKCS#1 RSAPrivateKey: " + e)
+      }
+    }
+    zero_bytes(priv_oct)
+    let (_, rp1) = match der_read_tlv_exact(rseq, 0, 0x02) {
+      Ok(v) => v
+      Err(e) => {
+        zero_bytes(rseq)
+        return Err(e)
+      }
+    }
+    let (n_b, rp2) = match der_read_tlv_exact(rseq, rp1, 0x02) {
+      Ok(v) => v
+      Err(e) => {
+        zero_bytes(rseq)
+        return Err(e)
+      }
+    }
+    let (e_b, _) = match der_read_tlv_exact(rseq, rp2, 0x02) {
+      Ok(v) => v
+      Err(e) => {
+        zero_bytes(rseq)
+        return Err(e)
+      }
+    }
+    zero_bytes(rseq)
+    let blob = SshBuf::new()
+    blob.write_string("ssh-rsa")
+    ssh_write_mpint(blob, e_b)
+    ssh_write_mpint(blob, n_b)
+    return Ok(SshEd25519Key::{
+      seed: Bytes::new(0),
+      pub_key: Bytes::new(0),
+      blob: blob.to_bytes(),
+      comment: "",
+      rsa: Some(rsa),
+    })
   }
-  let (seq, _) = match der_read_tlv(der, 0, 0x30) { Ok(v) => v, Err(e) => return Err(e) }
-  let (_, p1) = match der_read_tlv(seq, 0, 0x02) { Ok(v) => v, Err(e) => return Err(e) }
-  let (_, p2) = match der_read_tlv(seq, p1, 0x30) { Ok(v) => v, Err(e) => return Err(e) }
-  let (inner, _) = match der_read_tlv(seq, p2, 0x04) { Ok(v) => v, Err(e) => return Err(e) }
-  let (rseq, _) = match der_read_tlv(inner, 0, 0x30) { Ok(v) => v, Err(e) => return Err(e) }
-  let (_, rp1) = match der_read_tlv(rseq, 0, 0x02) { Ok(v) => v, Err(e) => return Err(e) }
-  let (n_b, rp2) = match der_read_tlv(rseq, rp1, 0x02) { Ok(v) => v, Err(e) => return Err(e) }
-  let (e_b, _) = match der_read_tlv(rseq, rp2, 0x02) { Ok(v) => v, Err(e) => return Err(e) }
-  let blob = SshBuf::new()
-  blob.write_string("ssh-rsa")
-  ssh_write_mpint(blob, e_b)
-  ssh_write_mpint(blob, n_b)
-  Ok(SshEd25519Key::{
-    seed: Bytes::new(0),
-    pub_key: Bytes::new(0),
-    blob: blob.to_bytes(),
-    comment: "",
-    rsa: Some(rsa),
-  })
+  zero_bytes(priv_oct)
+  let _ = p3
+  Err("only Ed25519 and RSA SSH keys are supported")
 }
 
 /// Sign `data` with `key` and return the SSH wire signature blob (`string("ssh-ed25519") || string(sig)`).
@@ -430,6 +569,10 @@ pub fn ssh_sign_ed25519(key : SshEd25519Key, data : Bytes) -> Result[Bytes, Stri
 }
 
 /// Process a single unframed ssh-agent message (type byte + payload).
+/// Returns `(reply_payload, did_sign)`.
+/// For RSA keys, `crypto-v0.4.1` currently exposes `rsa_sign_rs256` (SHA-256) only; requests with
+/// `SSH_AGENT_RSA_SHA2_256` (`flags & 2 != 0` and `flags & 4 == 0`) succeed, while `rsa-sha2-512`
+/// (`flags & 4`) and legacy SHA-1 `ssh-rsa` (`flags == 0`) fail closed with `SSH_AGENT_FAILURE`.
 pub fn handle_agent_message(
   key : SshEd25519Key,
   message : Bytes,
@@ -472,8 +615,8 @@ pub fn handle_agent_message(
     }
     let sig_res = match key.rsa {
       Some(rk) => {
-        if (flags & 2) == 0 {
-          Err("RSA signing requires rsa-sha2-256")
+        if (flags & 4) != 0 || (flags & 2) == 0 {
+          Err("RSA ssh-agent signing supports rsa-sha2-256 (flags=2) only under crypto-v0.4.1")
         } else {
           match crypto::rsa_sign_rs256(rk, data) {
             Ok(s) => {
@@ -509,6 +652,7 @@ struct AgentConn {
 }
 
 /// Per-command isolated Unix socket ssh-agent server driven by `builders_core::ShellMux`.
+/// Zero RC cycles: all mux tokens are primitive `MuxToken::Tagged` integers.
 pub struct SshAgentServer {
   pub socket_path : String
   pub owned_dir : Option[String]
@@ -524,6 +668,8 @@ pub struct SshAgentServer {
 }
 
 /// Create an `SshAgentServer` bound at a caller-supplied `socket_path`.
+/// Does NOT `chmod` the caller's parent directory (avoids modifying shared `/tmp` or `$HOME`).
+/// Prefer `SshAgentServer::new_in_private_dir` for per-command `mkdtemp`-style `0700` isolation.
 pub fn SshAgentServer::new(socket_path : String, key : SshEd25519Key) -> SshAgentServer {
   SshAgentServer::{
     socket_path: socket_path,
@@ -541,6 +687,8 @@ pub fn SshAgentServer::new(socket_path : String, key : SshEd25519Key) -> SshAgen
 }
 
 /// Create an `SshAgentServer` inside a fresh random `mkdtemp`-style private subdirectory
+/// (`<base_dir>/sf-ssh-<32-hex>/agent.sock`) created with `recursive: false` + `chmod 0700`
+/// and removed on `close()` (aligned with `station/src/vault/run.ts`).
 pub fn SshAgentServer::new_in_private_dir(
   mux : builders_core::ShellMux,
   base_dir : String,
@@ -617,6 +765,10 @@ fn SshAgentServer::issue_unix_listen(self : SshAgentServer, mux : builders_core:
 }
 
 /// Start the per-command Unix socket ssh-agent server:
+/// - When created via `new_in_private_dir`, creates the owned directory (`fs.mkdir` with
+///   `recursive: false`) -> sets mode `0700` (`fs.chmod`) -> binds `unix.listen` with mode `0600`.
+/// - When created via `new(socket_path, key)`, binds `unix.listen` directly with mode `0600`
+///   without modifying permissions of any caller-owned shared parent directory.
 pub fn SshAgentServer::start(self : SshAgentServer, mux : builders_core::ShellMux) -> Int64 {
   match self.owned_dir {
     Some(dir) => {
@@ -637,17 +789,14 @@ pub fn SshAgentServer::start(self : SshAgentServer, mux : builders_core::ShellMu
 }
 
 /// Tear down the listener (`listen.close`), close all active client sockets (`tcp.close`),
+/// remove the socket file (`fs.remove`), and remove the owned private directory if any.
 pub fn SshAgentServer::close(self : SshAgentServer, mux : builders_core::ShellMux) -> Unit {
   if self.closed {
     return
   }
   self.closed = true
-  for i in 0..<self.key.seed.length() {
-    self.key.seed[i] = 0 as Byte
-  }
-  self.key.seed = Bytes::new(0)
-  self.key.blob = Bytes::new(0)
-  self.key.rsa = None
+  // Scrub private key material immediately on close so closed tombstones NEVER retain keys in memory.
+  self.key.scrub()
   if self.listener_id >= 0 {
     let lid = self.listener_id
     self.listener_id = -1
@@ -775,6 +924,7 @@ fn SshAgentServer::close_conn(self : SshAgentServer, mux : builders_core::ShellM
 }
 
 /// Handle a `ShellMux` completion event belonging to this `SshAgentServer`.
+/// `allowed` is evaluated on every `SSH_AGENTC_SIGN_REQUEST`.
 pub fn SshAgentServer::on_shell_done(
   self : SshAgentServer,
   mux : builders_core::ShellMux,
@@ -799,6 +949,7 @@ pub fn SshAgentServer::on_shell_done(
           return true
         }
         if self.closed {
+          // `close()` ran while `fs.mkdir` was in flight: clean up the freshly created empty dir.
           match self.owned_dir {
             Some(dir) => {
               let _ = self.submit_mux(
@@ -866,6 +1017,7 @@ pub fn SshAgentServer::on_shell_done(
           return true
         }
         if self.closed {
+          // Reclaim late-arriving listener handle after agent close.
           match json_int_field(done.json, "id") {
             Some(lid) => {
               let _ = self.submit_mux(
@@ -891,6 +1043,7 @@ pub fn SshAgentServer::on_shell_done(
       } else if tag == SSH_MUX_TAG_ACCEPT {
         if done.error.length() == 0 {
           if self.closed {
+            // Reclaim late-arriving accepted socket handle after agent close.
             match json_int_field(done.json, "id") {
               Some(cid) => {
                 let _ = self.submit_mux(

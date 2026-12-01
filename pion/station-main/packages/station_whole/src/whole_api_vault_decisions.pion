@@ -1,3 +1,20 @@
+// Wave 17D-1: Production HTTP API handlers for all 11 Vault approval decision `call_op`s:
+// - Encrypted Vault (6): `vault.grants.post`, `vault.denials.post`, `vault.saves.post`,
+//   `vault.described.post`, `vault.removed.post`, `vault.browses.post`
+// - Plain Vault (5): `vault.plain.grants.post`, `vault.plain.denials.post`, `vault.plain.saves.post`,
+//   `vault.plain.described.post`, `vault.plain.removed.post`
+//
+// 1:1 aligned with Node `station/src/api/routes/vault-requests.ts`, `station/src/vault/secrets.ts`,
+// `station/src/vault/keeper.ts`, `station/src/vault/crypto.ts`, and `station/src/vault/plain.ts`.
+//
+// Security invariants:
+// - Encrypted Vault decisions verify lock membership/owner AND Ed25519/ES256 signatures against
+//   the workspace/personal `LockState` (fail-closed 403 on auth/signature failure).
+// - Zero cross-user / cross-workspace approval, zero replay of settled requests (atomic SQLite
+//   `WHERE ws = ? AND id = ? AND status = 'pending' AND body = ?`), strict plain/encrypted isolation.
+// - Zero secret values ever written to errors, logs, SSE events, or `vault_grants` SQLite rows.
+// - All SQLite transactions go exclusively through `sql_db::Db::tx` (zero raw transaction SQL).
+
 import "base_codec"
 import "crypto"
 import "form"
@@ -18,6 +35,10 @@ let VAULT_SEAL_INFO : String = "stillfail-vault-seal/1"
 let VAULT_GRANT_SLACK_SEC : Int64 = 60L
 let VAULT_TYPED_MOST : Int = 65536
 let VAULT_ABOUT_MOST : Int = 2000
+
+// ---------------------------------------------------------------------------
+// Base64url + X25519 / HKDF-SHA256 / ChaCha20-Poly1305 Seal (1:1 crypto.ts)
+// ---------------------------------------------------------------------------
 
 pub fn vault_base64url_encode(data : Bytes) -> String {
   let alpha = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
@@ -76,6 +97,7 @@ fn vault_seal_derive_key(shared : Bytes, eph_pub : Bytes, to_pub : Bytes) -> Res
 }
 
 /// Seal `plain` to `pub_key` (`x25519:<64hex>`) under `context` using ephemeral key `eph_priv`.
+/// Exact wire compatibility with Node `station/src/vault/crypto.ts` `sealWith`.
 pub fn vault_seal_with(
   pub_key : String,
   plain : Bytes,
@@ -117,6 +139,7 @@ pub fn vault_seal_with(
 }
 
 /// Open a sealed payload created by `seal`/`sealWith` using `priv` under `context`.
+/// Exact wire compatibility with Node `station/src/vault/crypto.ts` `openSeal`.
 pub fn vault_open_seal(
   priv : Bytes,
   sealed_b64url : String,
@@ -156,6 +179,10 @@ pub fn vault_open_seal(
     Err(_) => Err("the grant's secret does not open")
   }
 }
+
+// ---------------------------------------------------------------------------
+// Decision Storage & Atomic Transaction Port (`VaultDecisionsPort`)
+// ---------------------------------------------------------------------------
 
 pub struct VaultRequestRow {
   pub ws : String
@@ -335,6 +362,8 @@ pub fn VaultDecisionsPort::production(whole_store : WholeStore) -> VaultDecision
         Err(sql_db::sql_error(1, "vault_refused"))
       }
       let tx_res = db.tx(fn(txdb : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
+        // 1. Re-verify pending row + exact body inside write tx AND read fresh `(thread, card_ts)`
+        //    so reissued cards (`secret_reask`) are never settled against stale pre-tx coordinates.
         let cur_fields = match txdb.first(
           "SELECT thread, card_ts FROM vault_requests WHERE ws = ?1 AND id = ?2 AND status = 'pending' AND body = ?3",
           [base_codec::json_str(ws), base_codec::json_str(id), base_codec::json_str(expected_raw)],
@@ -345,6 +374,8 @@ pub fn VaultDecisionsPort::production(whole_store : WholeStore) -> VaultDecision
         }
         let fresh_thread = sql_row_opt_i64(cur_fields, "thread")
         let fresh_card_ts = sql_row_opt_str(cur_fields, "card_ts")
+        // 1b. For any `granted` decision, verify inside the SAME write tx that the target session
+        //     still exists, is not archived, and belongs to this workspace (zero TOCTOU / fail-open).
         if next_status == "granted" && sess.length() > 0 {
           match txdb.first("SELECT ws, archived_at FROM sessions WHERE key = ?1", [base_codec::json_str(sess)]) {
             Ok(Some(sr)) => {
@@ -361,6 +392,7 @@ pub fn VaultDecisionsPort::production(whole_store : WholeStore) -> VaultDecision
             Err(e) => return Err(e)
           }
         }
+        // 2. Apply side effect atomically inside the write tx
         match effect {
           VaultSettleEffect::NoEffect => ()
           VaultSettleEffect::CheckVaultAndItem(cv_id, ci_id, exp_v_body, exp_i_body) => {
@@ -559,6 +591,7 @@ pub fn VaultDecisionsPort::production(whole_store : WholeStore) -> VaultDecision
             }
           }
         }
+        // 3. Conditional UPDATE on `vault_requests`
         let updated = match txdb.run(
           "UPDATE vault_requests SET status = ?1, body = ?2 WHERE ws = ?3 AND id = ?4 AND status = 'pending' AND body = ?5",
           [
@@ -575,6 +608,7 @@ pub fn VaultDecisionsPort::production(whole_store : WholeStore) -> VaultDecision
         if updated == 0 {
           return Ok(false)
         }
+        // 4. Audit trail
         match txdb.run(
           "INSERT INTO vault_audit (ws, at, request, vault, item, session, kind, detail) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
           [
@@ -591,6 +625,7 @@ pub fn VaultDecisionsPort::production(whole_store : WholeStore) -> VaultDecision
           Ok(_) => ()
           Err(e) => return Err(e)
         }
+        // 5. Enqueue `card_outbox` outcome atomically inside same tx using FRESH `(fresh_thread, fresh_card_ts)`
         match (fresh_thread, fresh_card_ts) {
           (Some(tid), Some(cts)) => {
             match station_store::install_card_outbox(txdb) {
@@ -687,6 +722,10 @@ pub fn VaultDecisionsPort::production(whole_store : WholeStore) -> VaultDecision
     list_card_outcomes: fn() -> Array[(Int64, String, String)] { [] },
   }
 }
+
+// ---------------------------------------------------------------------------
+// Validation Helpers (1:1 with `keeper.ts`, `crypto.ts`, `secrets.ts`)
+// ---------------------------------------------------------------------------
 
 fn vd_scope_lasts_sec(g_scope : String) -> Option[Int64] {
   if g_scope == "once" {
@@ -1027,6 +1066,10 @@ fn vd_sig_key_of(obj : form::Json) -> String {
   }
 }
 
+// ---------------------------------------------------------------------------
+// SSE & Session Notification Helpers (zero secret leakage)
+// ---------------------------------------------------------------------------
+
 fn vd_emit_request_event(
   events : station_api::EventsHub,
   req_body : base_codec::Json,
@@ -1078,6 +1121,8 @@ fn vd_notify_session(
   session : String,
   notice : String,
 ) -> Unit {
+  // Single authoritative dispatch: `on_vault_decision_notify` persists the notice, wakes the
+  // session's turn actor, and emits any session refresh (no redundant double `hooks_notify_session`).
   match hooks.on_vault_decision_notify {
     Some(f) => f(session, notice)
     None => hooks_notify_session(hooks, session)
@@ -1085,6 +1130,7 @@ fn vd_notify_session(
 }
 
 /// Format agent-facing decision notice 1:1 with Node `station/src/vault/secrets.ts`:
+/// `#said`, `#saidSave`, `#saidBrowse` (with browse listing summary JSON), `#saidDescribe`, `#saidRemove`.
 fn vd_format_decision_notice(
   req_body : base_codec::Json,
   status : String,
@@ -1255,6 +1301,7 @@ fn vd_decision_changed_err(vd : VaultDecisionsPort, ws : String, id : String) ->
 }
 
 /// Validate and open an encrypted grant payload (normal or cross-workspace), returning the
+/// `GrantRecord` ready to register in `WholeStore::register_vault_grant`.
 fn vd_prepare_encrypted_grant(
   lock_state : lock::LockState,
   req_body : base_codec::Json,
@@ -1298,6 +1345,9 @@ fn vd_prepare_encrypted_grant(
     None => ()
   }
   let listing_modes = match vd_str_arr(listing_json, "modes") { Some(ms) => ms, None => [] }
+  if r_mode == "browser" {
+    return Err(station_api::ApiError::new(501, "browser sign-in delivery is not yet wired on Pion station (Wave 17E)"))
+  }
   if !station_common::str_array_contains(listing_modes, r_mode) {
     return Err(vault_err_json(409, "vault_refused", "the item is not given by " + r_mode))
   }
@@ -1311,6 +1361,7 @@ fn vd_prepare_encrypted_grant(
   }
   let req_has_timeout = json_is_non_null(req_body, "timeout")
   let g_timeout_opt = base_codec::json_get(grant_json, "timeout")
+  // 1:1 Node: explicitly reject `timeout: null` on signed grants (only omitted `None` means no timeout).
   match g_timeout_opt {
     Some(base_codec::Json::Null) => return Err(vault_err_json(409, "vault_refused", "invalid grant timeout"))
     _ => ()
@@ -1357,6 +1408,7 @@ fn vd_prepare_encrypted_grant(
     return Err(vault_err_json(409, "vault_refused", "a sign-in's grant names its sites"))
   }
 
+  // Cryptographic signer + signature verification (fail-closed, 409 `vault_refused` 1:1 Node `vault-requests.ts:73`)
   let g_form = station_rules_bridge::base_to_form(grant_json)
   let lv = station_vault::lock_view_of(lock_state)
   let sig_key = vd_sig_key_of(g_form)
@@ -1384,6 +1436,7 @@ fn vd_prepare_encrypted_grant(
     return Err(vault_err_json(409, "vault_refused", "the grant's signature is invalid"))
   }
 
+  // Open sealed secret from the request's in-memory box
   let box_priv = match (vd.get_box_priv)(r_id) {
     Some(b) => b
     None => return Err(vault_err_json(409, "vault_refused", "this station no longer holds the request's box (it restarted): ask again"))
@@ -1430,6 +1483,7 @@ fn vd_prepare_encrypted_grant(
     uses: 0,
     revoked: false,
   }
+  // P1-3: Validate `GrantRecord` BEFORE SQLite commit so post-commit memory publication never fails.
   match station_vault::GrantStore::validate_grant(rec, now_sec) {
     Ok(_) => ()
     Err(msg) => return Err(vault_err_json(409, "vault_refused", msg))
@@ -1440,6 +1494,10 @@ fn vd_prepare_encrypted_grant(
   }
   Ok((rec, g_scope, timeout_out))
 }
+
+// ---------------------------------------------------------------------------
+// Main Dispatcher for all 11 Vault Decision `call_op`s
+// ---------------------------------------------------------------------------
 
 fn vd_load_req(
   vd : VaultDecisionsPort,
@@ -1608,7 +1666,9 @@ pub fn dispatch_vault_decisions_op(
     let lv = station_vault::lock_view_of(l)
     let verify_fn = auth_policy.verify_fn
 
+    // =========================================================================
     // ENCRYPTED VAULT DECISIONS (6 ops)
+    // =========================================================================
 
     // 1. `vault.grants.post` (POST /vault/grants)
     if op == "vault.grants.post" {
@@ -1763,6 +1823,9 @@ pub fn dispatch_vault_decisions_op(
       json_is_non_null(row.body, "cross")
       if owner_only {
         // Owner-only deny branch (1:1 Node `secrets.ts`): in personal-lock mode (`genesis == ""`),
+        // allow the owner's authenticated session to refuse a save/browse/cross request from any
+        // of their signed-in app devices (even before this device joins their personal lock), while
+        // still verifying the refusal signature and rejecting another member's lock key.
         let r_owner = station_common::ascii_lower(station_common::json_str_field(row.body, "owner").unwrap_or(""))
         if l.genesis == "" {
           if r_owner.length() == 0 || owner != r_owner {
@@ -1820,6 +1883,10 @@ pub fn dispatch_vault_decisions_op(
     }
 
     // 3. `vault.saves.post` (POST /vault/saves)
+    // Two-phase confirmation protocol (1:1 Node `secrets.ts`): the app first uploads the signed
+    // item via `PUT /vault/items` (verified at write time), then calls `POST /vault/saves` to
+    // settle the request. Stored item signatures are NOT re-verified against current device keys
+    // here so device-key rotation never rejects an already-committed item.
     if op == "vault.saves.post" {
       let (req_id, row) = match vd_load_req(vd, ws, body, "no such request to keep a secret in a vault") {
         Ok(v) => v
@@ -1922,6 +1989,7 @@ pub fn dispatch_vault_decisions_op(
     }
 
     // 4. `vault.described.post` (POST /vault/described)
+    // Two-phase confirmation protocol: updated listing is already committed via `PUT /vault/items`.
     if op == "vault.described.post" {
       let (_, row) = match vd_load_req(vd, ws, body, "no such request to rename an item of a vault") {
         Ok(v) => v
@@ -1971,6 +2039,8 @@ pub fn dispatch_vault_decisions_op(
     }
 
     // 5. `vault.removed.post` (POST /vault/removed)
+    // Two-phase confirmation protocol: tombstone is already committed via `PUT /vault/items`,
+    // and we atomically re-verify vault + tombstoned/absent item inside the settlement write tx.
     if op == "vault.removed.post" {
       let (_, row) = match vd_load_req(vd, ws, body, "no such request to delete an item of a vault") {
         Ok(v) => v
@@ -2123,7 +2193,9 @@ pub fn dispatch_vault_decisions_op(
     }
   }
 
+  // =========================================================================
   // PLAIN VAULT DECISIONS (5 ops)
+  // =========================================================================
 
   // 7. `vault.plain.grants.post` (POST /vault/plain/grants)
   if op == "vault.plain.grants.post" {
@@ -2421,6 +2493,8 @@ pub fn dispatch_vault_decisions_op(
       false,
     )
     // P1-3 & R4 P1-4: Prepare and validate the immediate GrantRecord BEFORE SQLite commit;
+    // never register an uninjected `browser` grant (deferred to Wave 17E), and only write
+    // `vault_grants` row when the immediate grant is valid.
     let prepped_grant : Option[station_vault::GrantRecord] = if first_mode == "browser" {
       None
     } else {

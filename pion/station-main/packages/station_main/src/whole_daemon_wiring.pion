@@ -1,4 +1,11 @@
 // Wave 17C-2 production daemon wiring helpers (isolated from `whole_daemon.pion` to prevent
+// merge conflicts with parallel Wave 17C-1 work):
+// 1. Devices OS tunnel resolution (`DevicesOsRuntime::reach_device_os` for all 5 kinds, zero 501)
+// 2. Runtime hooks (`lock_of` from `CloudStore`, restart trigger, logins/signins bridges)
+// 3. Admin SSE outbox flush (delivers `EventsHub::flush_overviews` incremental patches + `vault*` SSE)
+// 4. `DaemonRelayRanker` (`station_mesh::RelayRanker` periodic 30s RTT ranking & public_relays toggle)
+// 5. `AsyncUpkeepRunner` (non-blocking `station_sys::proc_spawn` `git gc --auto` pack upkeep
+//    with disjoint `9 << 32` `event_id` base and 30-minute per-repo deadline — NEVER blocks loop!)
 
 import "station_common"
 import "base64"
@@ -33,7 +40,9 @@ pub let ASYNC_UPKEEP_INTERVAL_MS : Int64 = 3600000L
 /// Periodic relay ranking check interval (30 seconds, 1:1 with `station/src/mesh/relays.ts`).
 pub let DAEMON_RELAY_CHECK_INTERVAL_MS : Int64 = 30000L
 
+// ---------------------------------------------------------------------------
 // 1. Devices OS Tunnel Resolution (replaces `501` placeholder in `whole_daemon.pion`)
+// ---------------------------------------------------------------------------
 
 pub enum ResolvedDeviceTunnel {
   /// Dial a local/LAN TCP target `(ip_or_host, port)`.
@@ -76,6 +85,7 @@ fn device_spec_changed(a : station_devices::DeviceSpec, b : station_devices::Dev
 }
 
 /// Sync `spec` into `devices.registry` (refreshing if changed in SQLite) and resolve via
+/// `DevicesOsRuntime::reach_device_os`.
 pub fn resolve_device_tunnel_via_os(
   devices : station_whole::DevicesOsRuntime,
   spec : station_devices::KeptDevice,
@@ -114,6 +124,7 @@ pub fn resolve_device_tunnel_via_os(
 }
 
 /// Parse an HTTP/1.1 request carried on a `device:` tunnel into `(method, path, headers, body)`.
+/// Returns `None` if `carry` does not begin with a valid HTTP request line (e.g. Android TV ADB wire stream).
 pub fn parse_device_tunnel_http_req(carry : Bytes) -> Option[(String, String, Array[(String, String)], Bytes)] {
   let n = carry.length()
   if n < 14 {
@@ -176,7 +187,9 @@ pub fn parse_device_tunnel_http_req(carry : Bytes) -> Option[(String, String, Ar
   Some((method, path, hdrs, body))
 }
 
+// ---------------------------------------------------------------------------
 // 2. Wire WholeCore Runtime Hooks (`CloudStore` lock_of, restart, logins, signins)
+// ---------------------------------------------------------------------------
 
 pub struct SeenMember {
   pub email : String
@@ -187,6 +200,8 @@ pub struct SeenMember {
 }
 
 /// Always key per Mesh connection (`conn:<conn_id>`, aligned 1:1 with `station_mesh/src/serve.pion:182`)
+/// so kicking an older connection never deletes a newer connection sharing the same `sid_claim`;
+/// `SeenMember.sid_claim` is still retained for cloud `sid` revocation filtering.
 pub fn seen_member_session_key(_sid_claim : String, conn_id : Int64) -> String {
   "conn:" + conn_id.to_string()
 }
@@ -235,6 +250,7 @@ pub fn record_seen_member(
 }
 
 /// Remove only the specific revoked/kicked session (`sid` or `conn_id`) for `(ws, sub)`,
+/// preserving any other active device sessions held by the same member.
 pub fn revoke_seen_member_session(
   seen_members : Map[String, Map[String, Map[String, SeenMember]]],
   ws : String,
@@ -256,6 +272,7 @@ pub fn revoke_seen_member_session(
 }
 
 /// Periodically evict expired `SeenMember` entries (`exp_unix > 0 && now_secs >= exp_unix`)
+/// and prune empty sub/ws maps so long-running stations never accumulate stale sessions.
 pub fn prune_expired_seen_members(
   seen_members : Map[String, Map[String, Map[String, SeenMember]]],
   now_secs : Double,
@@ -302,6 +319,8 @@ pub fn prune_expired_seen_members(
 }
 
 /// Filter `seen_members` for `ws` against live `full_memberships(now_secs)`, exact Mesh credential
+/// expiry (`now_secs >= exp_unix`), and cloud revocations (`sub`/`sid` with `iat <= r.at`),
+/// aggregating all remaining valid sessions per `(ws, sub)`.
 pub fn active_seen_members_for_ws(
   seen_members : Map[String, Map[String, Map[String, SeenMember]]],
   cloud : station_cloud::CloudStore,
@@ -444,6 +463,7 @@ fn build_personal_lock_sources(
             let del = match form::json_field(Some(v), "deleted") { Some(form::Json::Bool(true)) => true, _ => false }
             let sk = match form::json_field(form::json_field(Some(v), "sig"), "key") { Some(form::Json::Str(s)) => s, _ => "" }
             // Only keep vault records for currently active authorized subjects so historical
+            // departed members can never re-enter `personal_vault_lock` or `GET /vault/boxes`.
             if !del && ws_subs.contains(owner) {
               let mem_arr : Array[String] = []
               match form::json_field(Some(v), "members") {
@@ -487,6 +507,7 @@ fn build_personal_lock_sources(
     None => ()
   }
   // Filter `person_chains` strictly to currently active members of target workspace `ws`
+  // so revoked/expired/departed/other-workspace personal chains never leak into vault lock or GET /vault/boxes.
   let filtered_chains : Array[(String, Array[form::Json])] = []
   for ci in 0..<cloud.person_chains.length() {
     let (g, ch) = cloud.person_chains[ci]
@@ -512,6 +533,12 @@ fn build_personal_lock_sources(
 }
 
 /// Resolve the effective Vault `LockState` for `ws`, sharing the exact live lock state as Mesh
+/// admission (`cloud.locked(now_secs, ws=joined_ws)`):
+/// - If `ws` is not a full membership of this station: `None`.
+/// - If workspace security mode is active (`Some(eff)`): returns `eff.state` when `!eff.waiting`,
+///   and `None` when `eff.waiting` or broken (`eff.state == None`), NEVER falling back to personal lock.
+/// - Only when security mode is explicitly off (`None`): builds `personal_vault_lock` scoped strictly
+///   to `ws`'s active non-expired non-revoked members, roles, and person chains.
 pub fn resolve_vault_lock_for_ws(
   cloud : station_cloud::CloudStore,
   vault_store : Option[station_vault::VaultStore],
@@ -532,6 +559,7 @@ pub fn resolve_vault_lock_for_ws(
     Some(eff) => {
       if eff.waiting {
         // 1:1 with Node `cloud/state.ts:677-684`: a moved chain in `waiting` state admits nobody
+        // but is STILL a non-null `LockState` so plain-vault decisions fail closed (never fail-open).
         match eff.state {
           Some(s) => Some(s)
           None => Some(station_cloud::personal_vault_lock(ws, station_cloud::PersonalLockSources::empty(), verify_fn=verify_fn))
@@ -543,6 +571,8 @@ pub fn resolve_vault_lock_for_ws(
     }
     None => {
       // 1:1 with Node `cloud/state.ts:683` & `cloud/vault-lock.ts:32,130`: any joined workspace
+      // outside security mode ALWAYS returns a non-null personal `LockState` (even with empty
+      // sources, admitting nobody), so plain-vault decisions never fail-open on joined stations.
       let sources = build_personal_lock_sources(cloud, vault_store, known_members, ws, verify_fn)
       Some(station_cloud::personal_vault_lock(ws, sources, verify_fn=verify_fn))
     }
@@ -550,6 +580,8 @@ pub fn resolve_vault_lock_for_ws(
 }
 
 /// Resolve the selected personal chains for `GET /vault/boxes` in `ws`:
+/// returns `{}` whenever `ws` is not a full membership or security mode is not explicitly off,
+/// and otherwise returns strictly the chains belonging to `ws`'s active non-expired non-revoked members.
 pub fn resolve_vault_chains_for_ws(
   cloud : station_cloud::CloudStore,
   vault_store : Option[station_vault::VaultStore],
@@ -585,6 +617,8 @@ pub fn resolve_vault_chains_for_ws(
 }
 
 /// Trigger a real hot handover restart via launcher discovery (`station_ops::plan_page_restart`).
+/// - Unix: verifies launcher PID identity via `is_launcher` (`stillfail-station` parent check) and sends `SIGUSR2`.
+/// - Windows: verifies launcher PID identity via `is_launcher` and sends `{"op":"handover"}` on `\\.\pipe\stillfail-launcher-<pid>`.
 pub fn trigger_hot_handover_restart(
   os_name : String,
   ops_fs : station_ops::OpsFs,
@@ -811,9 +845,6 @@ pub fn wire_whole_core_runtime_hooks(
       core.rig.grants.device_refusal(ws, ctx.station_key.id, session, dev_id, false) is None
     },
     device_fs: base_ports.device_fs,
-    vault_signin_use: Some(fn(session : String, site : String, reason : String, now_ms : Int64) -> Option[station_tools::ToolReply] {
-      station_whole::vault_signin_use_for_site(core.store, core.agents, core.api.events, core.api.hooks, ctx.cloud.home().unwrap_or(""), session, site, reason, now_ms)
-    }),
   }
   let dsb = station_whole::DeviceScreenBrowserRuntime::new(
     devices,
@@ -912,6 +943,12 @@ pub fn wire_whole_core_runtime_hooks(
   })
 
   // Wave 17E-4D: `updates.install` (station), `updates.wait`, `copies.restore`, and `xshare.hosts.put`
+  // are wired live in `whole_daemon_updates.pion`, `whole_daemon_copies_restore.pion`, and `whole_daemon_xshare.pion`.
+  // Wave 17E-4A: Managed MCP runtime wiring (`mcpServers.reloadAll/One`, live views, `mcp_servers` tool & cards).
+  // Remaining deferred Wave 17E ops (runtime installs/Codex repair, `workspaces.join`,
+  // `accounts.profiles.{login*,pace,quota,resetQuota}`) remain honest 501 (hooks stay `None`).
+  // Network-bound live ops (`updates.check`, `copies.s3.test`, keyed profile check) are intercepted
+  // non-blockingly in `whole_daemon_live_ops.pion` via `AdminStreamMode::WaitingAsyncOp`.
   match managed_mcp {
     Some(mmcp) => {
       core.api.hooks.on_mcp_reload = Some(fn(name_opt : Option[String]) -> Unit {

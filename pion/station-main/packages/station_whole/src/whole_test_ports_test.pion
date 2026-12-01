@@ -1054,7 +1054,6 @@ pub fn DeviceScreenBrowserPorts::in_memory() -> DeviceScreenBrowserPorts {
       write_file: fn(_p : String, _b : Bytes) -> Result[Unit, String] { Ok(()) },
       tmpdir: fn() -> String { "/tmp" },
     },
-    vault_signin_use: None,
   }
 }
 
