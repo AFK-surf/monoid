@@ -581,28 +581,47 @@ pub fn validate_defs(defs : Array[TypeDef]) -> Result[Unit, String] {
             has_payload = true
           }
         }
-        if has_payload && td.opts.content.length() == 0 {
+        if has_payload {
+          let tag_key = td.opts.tag
+          let force_content = td.opts.content.length() > 0
+          let content_key = if force_content { td.opts.content } else { "value" }
           for j in 0..<vs.length() {
             let v = vs[j]
-            if v.payloads.length() == 1 {
-              match v.payloads[0] {
-                TypeExpr::TNamed(tn) =>
-                match find_struct_fields(defs, tn) {
-                  Some(pfs) => {
-                    for k in 0..<pfs.length() {
-                      if pfs[k].wire_name == td.opts.tag {
-                        return Err(
-                          "enum " + td.name + "::" + v.name + ": flattened struct " + tn +
-                          " field `" + pfs[k].name + "` has wire name `" + pfs[k].wire_name +
-                          "` which collides with enum tag `" + td.opts.tag + "`",
-                        )
+            let plen = v.payloads.length()
+            if plen == 1 {
+              let mut flattened = false
+              if !force_content {
+                match v.payloads[0] {
+                  TypeExpr::TNamed(tn) =>
+                  match find_struct_fields(defs, tn) {
+                    Some(pfs) => {
+                      flattened = true
+                      for k in 0..<pfs.length() {
+                        if pfs[k].wire_name == tag_key {
+                          return Err(
+                            "enum " + td.name + "::" + v.name + ": flattened struct " + tn +
+                            " field `" + pfs[k].name + "` has wire name `" + pfs[k].wire_name +
+                            "` which collides with enum tag `" + tag_key + "`",
+                          )
+                        }
                       }
                     }
+                    None => ()
                   }
-                  None => ()
+                  _ => ()
                 }
-                _ => ()
               }
+              if !flattened && content_key == tag_key {
+                return Err(
+                  "enum " + td.name + "::" + v.name + ": payload key `" + content_key +
+                  "` collides with enum tag `" + tag_key + "`",
+                )
+              }
+            } else if plen > 1 && tag_key == "values" {
+              return Err(
+                "enum " + td.name + "::" + v.name + ": tuple payload key `values` collides with enum tag `" +
+                tag_key + "`",
+              )
             }
           }
         }
