@@ -3042,6 +3042,7 @@ let zh : Map[String, String] = {
   "web-pages.profiles.share.goHost": "去 {station}",
   "web-pages.profiles.share.here": "此 station",
   "web-pages.profiles.share.hereNote": "允许此 station 上的对话使用此共享账号",
+  "web-pages.profiles.share.pickedStations": "指定 station",
   "web-pages.profiles.share.stationsNote": "选择哪些 station 可以使用此账号",
   "web-pages.profiles.share.switchNote": "允许其他 station 上的对话使用此账号",
   "web-pages.profiles.share.unsupported": "不支持",

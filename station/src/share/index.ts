@@ -2728,10 +2728,11 @@ export class Sharing {
   }
 
   /// Who may use profile `p` once a person chose among stations `among` (shareProfile): those of them `allow` names
-  /// (null: all of them), and every other station as it was. Every station it reaches allowed so (those of the workspaces
-  /// it is shared in, as the cloud said last) is every station again (null: those to come too), as all of them ticked in
-  /// a station's one workspace says; one left out where there were none makes the others it reaches a list, which needs
-  /// them said (refused till they are).
+  /// (null: all of them, including future stations), and every other station as it was. Every station it reaches
+  /// allowed so (those of the workspaces it is shared in, as the cloud said last) becomes every station again (null:
+  /// those to come too) only when `allow` is null; an explicit station list keeps a fixed list even if it names every
+  /// current station, so stations added later are not added automatically. Narrowing or pinning an explicit list where
+  /// every station was allowed before needs the reachable stations said (refused till they are).
   private allowAmong(p: Json, allow: string[] | null, among: string[]): string[] | null {
     const me = this.me();
     const shown = new Set(among);
@@ -2740,12 +2741,12 @@ export class Sharing {
     const before: string[] | null = isObject(p.share) && p.share.allowAuto === true ? this.autoAllow(p.share.allow) : isObject(p.share) && Array.isArray(p.share.allow) ? p.share.allow : null;
     const rosters = this.rosters();
     const reached = rosters === null ? null : [...rosters.keys()].filter((peer) => this.reach({ kind: "profile", profile: p }, peer, rosters) !== null);
-    if (before === null && among.every((s) => s === me || yes.has(s))) return null;
+    if (before === null && allow === null) return null;
     if (before === null && reached === null) throw new Said(tr(stationLang(), "station.share.stationsUnknown"));
     const next = new Set((before ?? reached!).filter((s) => !shown.has(s)));
     if (me !== null) next.add(me);
     for (const s of among) if (yes.has(s)) next.add(s);
-    if (reached !== null && reached.every((s) => next.has(s))) return null;
+    if (allow === null && reached !== null && reached.every((s) => next.has(s))) return null;
     return [...next];
   }
 
