@@ -291,6 +291,7 @@ static void run_scripts(View *v);
 static void apply_visibility(View *v);
 static void resume_view(View *v);
 static void maybe_suspend(View *v);
+static double scale_now(void);
 static View *view_at_in(int wid, double x, double y);
 
 static void clear_hover_view(View *v) {
@@ -305,6 +306,7 @@ static void sync_hover_view(View *v) {
   HWND hw = (HWND)mb_app_hwnd_of(v->wid);
   POINT pt;
   double s = v->raster > 0 ? v->raster : scale_now();
+  if (s <= 0) s = 1.0;
   if (!hw || !GetCursorPos(&pt)) {
     clear_hover_view(v);
     return;
