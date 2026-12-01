@@ -23,6 +23,7 @@ import "station_sessions"
 import "station_store"
 import "station_sys"
 import "station_tools"
+import "station_common"
 
 pub struct WholeAgentsConfig {
   pub data_dir : String
@@ -350,18 +351,9 @@ pub fn WholeAgents::new(
   random_bytes_fn : Option[(Int) -> Result[Bytes, String]] = None,
 ) -> WholeAgents {
   let sep = if station_sys::os_name() == "win32" { "\\" } else { "/" }
-  let fs = match job_fs {
-    Some(f) => f
-    None => station_jobs::sys_fs(sep=sep)
-  }
-  let backend = match job_backend {
-    Some(b) => b
-    None => station_jobs::real_proc_backend()
-  }
-  let rng = match random_bytes_fn {
-    Some(r) => r
-    None => station_sys::random_bytes
-  }
+  let fs = match job_fs { Some(f) => f, None => station_jobs::sys_fs(sep=sep) }
+  let backend = match job_backend { Some(b) => b, None => station_jobs::real_proc_backend() }
+  let rng = match random_bytes_fn { Some(r) => r, None => station_sys::random_bytes }
   WholeAgents::new_with_deps(config, fs, backend, rng)
 }
 
@@ -373,51 +365,13 @@ pub fn WholeAgents::actor_count(self : WholeAgents) -> Int {
   self.hub.actors.length()
 }
 
-/// How many turns are currently running on `runtime` (`hub.runningOn` in `09aa2b9d5e` #8861).
-pub fn WholeAgents::running_on(self : WholeAgents, runtime : String) -> Int {
-  let mut count = 0
-  let keys = self.hub.actors.keys()
-  for i in 0..<keys.length() {
-    match self.hub.actors.get(keys[i]) {
-      Some(actor) => {
-        if actor.runtime == runtime {
-          match actor.phase {
-            station_sessions::ActorPhase::Running => count = count + 1
-            _ => ()
-          }
-        }
-      }
-      None => ()
-    }
-  }
-  count
-}
-
 /// Set station-level `disabledRuntimes` (`56d3d84e5b` #8793) in canonical runtime order.
 pub fn WholeAgents::set_disabled_runtimes(self : WholeAgents, raw : Array[String]) -> Unit {
   self.disabled_runtimes = station_drivers::normalize_disabled_runtime_names(raw)
 }
 
-/// Apply `PUT /runtimes { runtime, enabled }` (`56d3d84e5b` #8793) and return the new canonical list.
-pub fn WholeAgents::put_disabled_runtime(
-  self : WholeAgents,
-  runtime : String,
-  enabled : Bool,
-) -> Result[Array[String], String] {
-  match station_drivers::apply_disabled_runtime_toggle(self.disabled_runtimes, runtime, enabled) {
-    Ok(next) => {
-      self.disabled_runtimes = next
-      Ok(next)
-    }
-    Err(e) => Err(e)
-  }
-}
-
 pub fn WholeAgents::is_runtime_disabled(self : WholeAgents, runtime : String) -> Bool {
-  match station_drivers::runtime_kind_from_str(runtime) {
-    Some(rk) => station_drivers::is_runtime_disabled(rk, self.disabled_runtimes)
-    None => false
-  }
+  match station_drivers::runtime_kind_from_str(runtime) { Some(rk) => station_drivers::is_runtime_disabled(rk, self.disabled_runtimes), None => false }
 }
 
 /// Check whether `runtime` is allowed to run on this station, returning a localized
@@ -428,20 +382,14 @@ pub fn WholeAgents::check_runtime_enabled_tr(
   lang : station_ops::Lang = station_ops::Lang::Zh,
 ) -> Result[Unit, String] {
   if self.is_runtime_disabled(runtime) {
-    let label = match station_drivers::runtime_kind_from_str(runtime) {
-      Some(rk) => station_drivers::runtime_label(rk)
-      None => runtime
-    }
+    let label = match station_drivers::runtime_kind_from_str(runtime) { Some(rk) => station_drivers::runtime_label(rk), None => runtime }
     return Err(station_ops::tr(lang, "station.runtime.disabled", [("runtime", label)]))
   }
   Ok(())
 }
 
 fn WholeAgents::generate_token_hex(self : WholeAgents) -> Result[String, String] {
-  let raw = match (self.random_bytes_fn)(32) {
-    Ok(b) => b
-    Err(e) => return Err("CSPRNG failed while issuing MCP token: " + e)
-  }
+  let raw = match (self.random_bytes_fn)(32) { Ok(b) => b, Err(e) => return Err("CSPRNG failed while issuing MCP token: " + e) }
   if raw.length() < 32 {
     return Err("CSPRNG returned fewer than 32 bytes for MCP token")
   }
@@ -449,10 +397,7 @@ fn WholeAgents::generate_token_hex(self : WholeAgents) -> Result[String, String]
 }
 
 fn WholeAgents::generate_revoked_marker(self : WholeAgents, session_key : String) -> String {
-  let suffix = match (self.random_bytes_fn)(16) {
-    Ok(b) => crypto::bytes_to_hex(b)
-    Err(_) => session_key
-  }
+  let suffix = match (self.random_bytes_fn)(16) { Ok(b) => crypto::bytes_to_hex(b), Err(_) => session_key }
   "revoked:" + session_key + ":" + suffix
 }
 
@@ -474,67 +419,9 @@ pub fn WholeAgents::issue_session_token(
   self : WholeAgents,
   session_key : String,
 ) -> Result[String, String] {
-  let tok = match self.generate_token_hex() {
-    Ok(t) => t
-    Err(e) => return Err(e)
-  }
+  let tok = match self.generate_token_hex() { Ok(t) => t, Err(e) => return Err(e) }
   self.set_active_token_mem(session_key, tok)
   Ok(tok)
-}
-
-/// Rotate a session's MCP token atomically: persists the new token into SQLite `sessions.token`
-/// FIRST, and only on commit revokes the old token and activates the new one in memory.
-pub fn WholeAgents::rotate_session_token(
-  self : WholeAgents,
-  whole_store : WholeStore,
-  session_key : String,
-) -> Result[String, String] {
-  let st = match whole_store.require_open() {
-    Ok(s) => s
-    Err(e) => return Err(e)
-  }
-  let tok = match self.generate_token_hex() {
-    Ok(t) => t
-    Err(e) => return Err(e)
-  }
-  let updated = match st.tx(fn(t : sql_db::Db) -> Result[Int, sql_db::SqlError] {
-    t.run(
-      "UPDATE sessions SET token = ?1 WHERE key = ?2 AND archived_at IS NULL",
-      [base_codec::json_str(tok), base_codec::json_str(session_key)],
-    )
-  }) {
-    Ok(n) => n
-    Err(e) => return Err("rotate_session_token SQLite update failed: " + e.message)
-  }
-  if updated == 0 {
-    return Err("cannot rotate token: session not found or archived: " + session_key)
-  }
-  self.set_active_token_mem(session_key, tok)
-  Ok(tok)
-}
-
-/// Persist token revocation to SQLite `sessions.token = 'revoked:...'` FIRST, then revoke in memory.
-/// Guarantees revoked tokens NEVER resurrect on restart!
-pub fn WholeAgents::revoke_session_token_persisted(
-  self : WholeAgents,
-  whole_store : WholeStore,
-  session_key : String,
-) -> Result[Bool, String] {
-  let st = match whole_store.require_open() {
-    Ok(s) => s
-    Err(e) => return Err(e)
-  }
-  let marker = self.generate_revoked_marker(session_key)
-  match st.tx(fn(t : sql_db::Db) -> Result[Int, sql_db::SqlError] {
-    t.run(
-      "UPDATE sessions SET token = ?1 WHERE key = ?2",
-      [base_codec::json_str(marker), base_codec::json_str(session_key)],
-    )
-  }) {
-    Ok(_) => ()
-    Err(e) => return Err("revoke_session_token SQLite update failed: " + e.message)
-  }
-  Ok(self.revoke_session_token(session_key))
 }
 
 /// Register an existing persisted token (never registers empty or `revoked:` markers;
@@ -643,17 +530,6 @@ pub fn WholeAgents::resolve_token_ct(self : WholeAgents, candidate : String) -> 
   }
 }
 
-pub fn WholeAgents::set_subagent(self : WholeAgents, session_key : String, is_sub : Bool) -> Unit {
-  self.session_is_subagent.set(session_key, is_sub)
-}
-
-fn opt_str_json_param(v : Option[String]) -> base_codec::Json {
-  match v {
-    Some(s) => base_codec::json_str(s)
-    None => base_codec::json_null()
-  }
-}
-
 /// Collision-free server-owned session workspace directory derived strictly from `(data_dir, ws, key)`.
 /// Uses injective length-prefixed `(ws, key)` preimage hashed via SHA-256 (`s-<hash32>`) so no two
 /// distinct `(ws, key)` pairs ever map to the same directory (even if their sanitized segments match).
@@ -709,27 +585,15 @@ fn model_dedup_key(m : String) -> String {
 /// `profile_status` does not exist or cannot be queried.
 pub fn read_profile_status_models_from_db(db : sql_db::Db) -> Map[String, Array[String]] {
   let out : Map[String, Array[String]] = Map::new()
-  let rows = match db.all("SELECT profile, check_json FROM profile_status WHERE check_json IS NOT NULL", []) {
-    Ok(r) => r
-    Err(_) => return out
-  }
+  let rows = match db.all("SELECT profile, check_json FROM profile_status WHERE check_json IS NOT NULL", []) { Ok(r) => r, Err(_) => return out }
   for i in 0..<rows.length() {
     let row = rows[i]
-    let pid = match row.get("profile") {
-      Some(base_codec::Json::Str(s)) => s.trim()
-      _ => ""
-    }
-    let cj = match row.get("check_json") {
-      Some(base_codec::Json::Str(s)) => s
-      _ => ""
-    }
+    let pid = match row.get("profile") { Some(base_codec::Json::Str(s)) => s.trim(), _ => "" }
+    let cj = match row.get("check_json") { Some(base_codec::Json::Str(s)) => s, _ => "" }
     if pid.length() == 0 || cj.length() == 0 {
       continue
     }
-    let parsed = match base_codec::json_parse(cj) {
-      base_codec::JsonParseResult::Ok(j) => j
-      _ => continue
-    }
+    let parsed = match base_codec::json_parse(cj) { base_codec::JsonParseResult::Ok(j) => j, _ => continue }
     match base_codec::json_get(parsed, "models") {
       Some(base_codec::Json::Arr(arr)) => {
         let ms : Array[String] = []
@@ -758,19 +622,10 @@ pub fn read_profile_status_models_from_db(db : sql_db::Db) -> Map[String, Array[
 /// `allowedModels`), for those whose check listed any.
 pub fn read_profile_status_allowed_from_db(db : sql_db::Db) -> Map[String, Array[String]] {
   let out : Map[String, Array[String]] = Map::new()
-  let rows = match db.all("SELECT profile, check_json FROM profile_status WHERE check_json IS NOT NULL", []) {
-    Ok(r) => r
-    Err(_) => return out
-  }
+  let rows = match db.all("SELECT profile, check_json FROM profile_status WHERE check_json IS NOT NULL", []) { Ok(r) => r, Err(_) => return out }
   for i in 0..<rows.length() {
-    let pid = match rows[i].get("profile") {
-      Some(base_codec::Json::Str(s)) => s.trim()
-      _ => ""
-    }
-    let cj = match rows[i].get("check_json") {
-      Some(base_codec::Json::Str(s)) => s
-      _ => ""
-    }
+    let pid = match rows[i].get("profile") { Some(base_codec::Json::Str(s)) => s.trim(), _ => "" }
+    let cj = match rows[i].get("check_json") { Some(base_codec::Json::Str(s)) => s, _ => "" }
     if pid.length() == 0 || cj.length() == 0 {
       continue
     }
@@ -837,37 +692,22 @@ pub fn parse_profiles_from_config(
   allowed_models~ : Map[String, Array[String]] = Map::new(),
 ) -> Array[station_drivers::Profile] {
   let out : Array[station_drivers::Profile] = []
-  let arr = match base_codec::json_get(cfg_raw, "profiles") {
-    Some(base_codec::Json::Arr(a)) => a
-    _ => return out
-  }
+  let arr = match base_codec::json_get(cfg_raw, "profiles") { Some(base_codec::Json::Arr(a)) => a, _ => return out }
   for i in 0..<arr.length() {
     let p = arr[i]
-    let pid = match base_codec::json_get(p, "id") {
-      Some(base_codec::Json::Str(s)) => s.trim()
-      _ => ""
-    }
+    let pid = match base_codec::json_get(p, "id") { Some(base_codec::Json::Str(s)) => s.trim(), _ => "" }
     if pid.length() == 0 {
       continue
     }
-    let mut enabled = match base_codec::json_get(p, "enabled") {
-      Some(base_codec::Json::Bool(b)) => b
-      _ => true
-    }
-    let machine = match base_codec::json_get(p, "machine") {
-      Some(base_codec::Json::Bool(b)) => b
-      _ => false
-    }
+    let mut enabled = jbool_or(p, "enabled", true)
+    let machine = jbool_or(p, "machine", false)
     let mut borrowed = false
     let mut share_id : Option[String] = None
     let mut share_host : Option[String] = None
     let share_ws : Array[String] = []
     match base_codec::json_get(p, "share") {
       Some(sh) => {
-        match base_codec::json_get(sh, "borrowed") {
-          Some(base_codec::Json::Bool(b)) => borrowed = b
-          _ => ()
-        }
+        match base_codec::json_get(sh, "borrowed") { Some(base_codec::Json::Bool(b)) => borrowed = b, _ => () }
         match base_codec::json_get(sh, "id") {
           Some(base_codec::Json::Str(s)) => if s.trim().length() > 0 { share_id = Some(s.trim()) }
           _ => ()
@@ -876,14 +716,8 @@ pub fn parse_profiles_from_config(
           Some(base_codec::Json::Str(s)) => if s.trim().length() > 0 { share_host = Some(s.trim()) }
           _ => ()
         }
-        match base_codec::json_get(sh, "paused") {
-          Some(base_codec::Json::Bool(true)) => enabled = false
-          _ => ()
-        }
-        match base_codec::json_get(sh, "hostOff") {
-          Some(base_codec::Json::Bool(true)) => enabled = false
-          _ => ()
-        }
+        match base_codec::json_get(sh, "paused") { Some(base_codec::Json::Bool(true)) => enabled = false, _ => () }
+        match base_codec::json_get(sh, "hostOff") { Some(base_codec::Json::Bool(true)) => enabled = false, _ => () }
         match base_codec::json_get(sh, "workspaces") {
           Some(base_codec::Json::Arr(ws_arr)) => {
             for wi in 0..<ws_arr.length() {
@@ -914,10 +748,7 @@ pub fn parse_profiles_from_config(
       Some(base_codec::Json::Str(rs)) => station_drivers::runtime_kind_from_str(rs)
       _ => None
     }
-    let home_raw = match base_codec::json_get(p, "home") {
-      Some(base_codec::Json::Str(s)) => s.trim()
-      _ => ""
-    }
+    let home_raw = match base_codec::json_get(p, "home") { Some(base_codec::Json::Str(s)) => s.trim(), _ => "" }
     let home = if home_raw.length() > 0 {
       if nodepath::is_absolute(sep, home_raw) {
         home_raw
@@ -946,10 +777,7 @@ pub fn parse_profiles_from_config(
       _ => ()
     }
     let subscription = match base_codec::json_get(p, "access") {
-      Some(acc) => match base_codec::json_get(acc, "kind") {
-        Some(base_codec::Json::Str(k)) => k == "subscription"
-        _ => false
-      }
+      Some(acc) => match base_codec::json_get(acc, "kind") { Some(base_codec::Json::Str(k)) => k == "subscription", _ => false }
       None => false
     }
     let tier = station_sessions::tier_named_models(
@@ -985,18 +813,12 @@ pub fn parse_profiles_from_config(
       }
       None => ()
     }
-    let fast = match base_codec::json_get(p, "fast") {
-      Some(base_codec::Json::Bool(b)) => b
-      _ => false
-    }
+    let fast = jbool_or(p, "fast", false)
     let max_conc : Option[Int] = match base_codec::json_get(p, "maxConcurrentSessions") {
       Some(base_codec::Json::Num(n, _)) => if n.to_int() > 0 { Some(n.to_int()) } else { None }
       _ => None
     }
-    let direct_quota = match base_codec::json_get(p, "directQuota") {
-      Some(base_codec::Json::Bool(b)) => b
-      _ => false
-    }
+    let direct_quota = jbool_or(p, "directQuota", false)
     let mut access_kind = station_drivers::AccessKind::Env
     let mut access_key = ""
     let mut access_provider : Option[String] = None
@@ -1006,14 +828,8 @@ pub fn parse_profiles_from_config(
     let mut access_login = false
     match base_codec::json_get(p, "access") {
       Some(acc) => {
-        match base_codec::json_get(acc, "kind") {
-          Some(base_codec::Json::Str(ks)) => access_kind = station_drivers::access_kind_from_str(ks)
-          _ => ()
-        }
-        match base_codec::json_get(acc, "key") {
-          Some(base_codec::Json::Str(s)) => access_key = s
-          _ => ()
-        }
+        match base_codec::json_get(acc, "kind") { Some(base_codec::Json::Str(ks)) => access_kind = station_drivers::access_kind_from_str(ks), _ => () }
+        match base_codec::json_get(acc, "key") { Some(base_codec::Json::Str(s)) => access_key = s, _ => () }
         match base_codec::json_get(acc, "provider") {
           Some(base_codec::Json::Str(s)) => if s.length() > 0 { access_provider = Some(s) }
           _ => ()
@@ -1030,10 +846,7 @@ pub fn parse_profiles_from_config(
           Some(base_codec::Json::Str(s)) => if s.length() > 0 { access_service = Some(s) }
           _ => ()
         }
-        match base_codec::json_get(acc, "login") {
-          Some(base_codec::Json::Bool(b)) => access_login = b
-          _ => ()
-        }
+        match base_codec::json_get(acc, "login") { Some(base_codec::Json::Bool(b)) => access_login = b, _ => () }
       }
       None => ()
     }
@@ -1042,10 +855,7 @@ pub fn parse_profiles_from_config(
       Some(base_codec::Json::Obj(entries)) => {
         for ei in 0..<entries.length() {
           let (ek, ev) = entries[ei]
-          match ev {
-            base_codec::Json::Str(vs) => env_pairs.push((ek, vs))
-            _ => ()
-          }
+          match ev { base_codec::Json::Str(vs) => env_pairs.push((ek, vs)), _ => () }
         }
       }
       _ => ()
@@ -1130,10 +940,7 @@ pub fn pick_profile_id_from_config(
     }
     return Ok(req)
   }
-  let rt_kind = match station_drivers::runtime_kind_from_str(runtime) {
-    Some(k) => k
-    None => return Err("unknown runtime: " + runtime)
-  }
+  let rt_kind = match station_drivers::runtime_kind_from_str(runtime) { Some(k) => k, None => return Err("unknown runtime: " + runtime) }
   let eff_disabled = if disabled_runtimes.length() > 0 {
     disabled_runtimes
   } else {
@@ -1148,117 +955,7 @@ pub fn pick_profile_id_from_config(
     last_picked_fn: fn(_id : String) -> Int64 { 0L },
     max_sessions_fn: fn(_id : String) -> Option[Int] { None },
   }
-  match station_drivers::pick_profile_for_workspace_checked(profiles, rt_kind, eff_disabled, ws, home_ws, model, signals, strict) {
-    Ok(picked) => Ok(picked.id)
-    Err(e) => Err(e)
-  }
-}
-
-/// Clears the per-turn `model_unsupported` tried-profile list for `session_key` (on turn completion or new turn).
-pub fn WholeAgents::clear_model_unsupported_tried(self : WholeAgents, session_key : String) -> Unit {
-  let _ = self.model_unsupported_tried.remove(session_key)
-}
-
-/// Attempts a same-turn account failover when Codex rejects the requested model with `model_unsupported`.
-/// Uses the W1-A1 tier-filtered profile list (`config_profiles_from_raw` + `read_profile_status_allowed_from_db`)
-/// and strictly excludes `current_profile` + all profiles already tried in this turn (bounded by
-/// `station_sessions::MODEL_UNSUPPORTED_TRIED_MOST`), never failing over pinned sessions.
-/// Returns `Some(next_profile_id)` after updating `sessions.profile` in SQLite, or `None` to fail fast.
-pub fn WholeAgents::try_model_unsupported_failover(
-  self : WholeAgents,
-  st : station_store::Store,
-  cfg_raw : base_codec::Json,
-  session_key : String,
-  runtime : String,
-  model : Option[String],
-  ws : Option[String],
-  home_ws : Option[String],
-  current_profile : String,
-) -> Option[String] {
-  let pinned = match st.db.all(
-    "SELECT profile_pinned FROM sessions WHERE key = ?1 LIMIT 1",
-    [base_codec::Json::Str(session_key)],
-  ) {
-    Ok(rows) => if rows.length() > 0 {
-      match rows[0].get("profile_pinned") {
-        Some(base_codec::Json::Num(v, _)) => v != 0.0
-        Some(base_codec::Json::Bool(b)) => b
-        _ => false
-      }
-    } else {
-      false
-    }
-    Err(_) => false
-  }
-  if pinned {
-    self.clear_model_unsupported_tried(session_key)
-    return None
-  }
-  let tried = match self.model_unsupported_tried.get(session_key) {
-    Some(xs) => xs
-    None => []
-  }
-  let discovered_models = read_profile_status_models_from_db(st.db)
-  let allowed_models = read_profile_status_allowed_from_db(st.db)
-  let sep = if self.config.data_dir.contains("\\") { "\\" } else { "/" }
-  let profiles = parse_profiles_from_config(
-    cfg_raw,
-    self.config.data_dir,
-    sep,
-    discovered_models=discovered_models,
-    allowed_models=allowed_models,
-  )
-  let eligible : Array[String] = []
-  for i in 0..<profiles.length() {
-    let p = profiles[i]
-    if !p.enabled {
-      continue
-    }
-    let runs_rt = match p.runtime {
-      Some(rk) => station_drivers::runtime_kind_to_str(rk) == runtime
-      None => false
-    }
-    if !runs_rt {
-      continue
-    }
-    if !station_drivers::allowed_in(p, ws, home_ws) {
-      continue
-    }
-    match model {
-      Some(m) if m.length() > 0 => if !profile_runs_model(p, runtime, m) {
-        continue
-      }
-      _ => ()
-    }
-    eligible.push(p.id)
-  }
-  match station_sessions::pick_model_unsupported_fallback(eligible, current_profile, tried, pinned) {
-    Some(next_id) => {
-      let next_tried : Array[String] = []
-      let mut has_cur = false
-      for i in 0..<tried.length() {
-        next_tried.push(tried[i])
-        if tried[i] == current_profile {
-          has_cur = true
-        }
-      }
-      if current_profile.length() > 0 && !has_cur {
-        next_tried.push(current_profile)
-      }
-      self.model_unsupported_tried.set(session_key, next_tried)
-      let _ = st.tx(fn(t : sql_db::Db) -> Result[Int, sql_db::SqlError] {
-        t.run(
-          "UPDATE sessions SET profile = ?1 WHERE key = ?2",
-          [base_codec::json_str(next_id), base_codec::json_str(session_key)],
-        )
-      })
-      Some(next_id)
-    }
-    None => {
-      self.clear_model_unsupported_tried(session_key)
-      None
-    }
-  }
+  match station_drivers::pick_profile_for_workspace_checked(profiles, rt_kind, eff_disabled, ws, home_ws, model, signals, strict) { Ok(picked) => Ok(picked.id), Err(e) => Err(e) }
 }
 
 pub fn WholeAgents::read_live_config_raw(self : WholeAgents) -> base_codec::Json {
@@ -1268,10 +965,7 @@ pub fn WholeAgents::read_live_config_raw(self : WholeAgents) -> base_codec::Json
       let sep = if self.config.data_dir.contains("\\") { "\\" } else { "/" }
       let path = nodepath::join(sep, [self.config.data_dir, "config.json"])
       match (self.job_fs.read_file)(path) {
-        Some(text) => match base_codec::json_parse(text) {
-          base_codec::JsonParseResult::Ok(j) => j
-          _ => base_codec::json_obj([])
-        }
+        Some(text) => match base_codec::json_parse(text) { base_codec::JsonParseResult::Ok(j) => j, _ => base_codec::json_obj([]) }
         None => base_codec::json_obj([])
       }
     }
@@ -1334,14 +1028,8 @@ pub fn WholeAgents::create_session(
   thread_ts : Option[String] = None,
   skip_profile_resolve : Bool = false,
 ) -> Result[(String, Int64), String] {
-  let st = match whole_store.require_open() {
-    Ok(s) => s
-    Err(e) => return Err(e)
-  }
-  match self.check_runtime_enabled_tr(runtime) {
-    Ok(_) => ()
-    Err(msg) => return Err(msg)
-  }
+  let st = match whole_store.require_open() { Ok(s) => s, Err(e) => return Err(e) }
+  match self.check_runtime_enabled_tr(runtime) { Ok(_) => (), Err(msg) => return Err(msg) }
   let effective_ws : Option[String] = match ws {
     Some(w) => if w.length() > 0 { Some(w) } else { Some(self.config.home_ws) }
     None => Some(self.config.home_ws)
@@ -1364,16 +1052,10 @@ pub fn WholeAgents::create_session(
       Err(e) => return Err(e)
     }
   }
-  let token = match self.generate_token_hex() {
-    Ok(t) => t
-    Err(e) => return Err(e)
-  }
+  let token = match self.generate_token_hex() { Ok(t) => t, Err(e) => return Err(e) }
   // R6/R7 Invariant 1: `sessions.workspace` is ALWAYS server-owned & collision-free by `(data_dir, ws, key)`.
   // Any caller-supplied `workspace` path goes ONLY into `sessions.cwd` for live policy validation!
-  let eff_ws_str = match effective_ws {
-    Some(w) => w
-    None => self.config.home_ws
-  }
+  let eff_ws_str = effective_ws.unwrap_or(self.config.home_ws)
   let sep = if self.config.data_dir.contains("\\") { "\\" } else { "/" }
   let eff_workspace = server_session_workspace_dir(self.config.data_dir, eff_ws_str, key, sep)
   let caller_path = workspace.trim()
@@ -1389,33 +1071,30 @@ pub fn WholeAgents::create_session(
       [
         base_codec::json_str(key),
         base_codec::json_str(connect),
-        opt_str_json_param(title),
-        opt_str_json_param(created_by),
+        jopt_str(title),
+        jopt_str(created_by),
         base_codec::json_str(runtime),
         base_codec::json_str(resolved_profile),
-        opt_str_json_param(model),
+        jopt_str(model),
         base_codec::json_str(eff_workspace),
-        opt_str_json_param(eff_cwd),
+        jopt_str(eff_cwd),
         base_codec::json_str(token),
         sql_db::int64_to_json(now_ms),
-        opt_str_json_param(effective_ws),
+        jopt_str(effective_ws),
       ],
     ) {
       Ok(_) => ()
       Err(e) => return Err(e)
     }
-    let eff_thread_ts = match thread_ts {
-      Some(ts) if ts.length() > 0 => ts
-      _ => key
-    }
+    let eff_thread_ts = match thread_ts { Some(ts) if ts.length() > 0 => ts, _ => key }
     match t.run(
       "INSERT OR IGNORE INTO threads (surface, channel, thread_ts, title, created_by, created_at, home)" +
       " SELECT 'chat', 'CHAT', ?1, ?2, ?3, ?4, ?5 WHERE NOT EXISTS" +
       " (SELECT 1 FROM threads WHERE surface = 'chat' AND channel = 'CHAT' AND thread_ts = ?1)",
       [
         base_codec::json_str(eff_thread_ts),
-        opt_str_json_param(title),
-        opt_str_json_param(created_by),
+        jopt_str(title),
+        jopt_str(created_by),
         sql_db::int64_to_json(now_ms),
         base_codec::json_str(key),
       ],
@@ -1427,10 +1106,7 @@ pub fn WholeAgents::create_session(
       "SELECT id FROM threads WHERE surface = 'chat' AND channel = 'CHAT' AND thread_ts = ?1",
       [base_codec::json_str(eff_thread_ts)],
     ) {
-      Ok(Some(r)) => match r.get("id") {
-        Some(base_codec::Json::Num(n, _)) => n.to_int64()
-        _ => return Err(sql_db::sql_error(1, "missing thread id after insert"))
-      }
+      Ok(Some(r)) => match r.get("id") { Some(base_codec::Json::Num(n, _)) => n.to_int64(), _ => return Err(sql_db::sql_error(1, "missing thread id after insert")) }
       Ok(None) => return Err(sql_db::sql_error(1, "thread not found after insert"))
       Err(e) => return Err(e)
     }
@@ -1447,10 +1123,7 @@ pub fn WholeAgents::create_session(
       Ok(_) => ()
       Err(e) => return Err(e)
     }
-    match station_store::settle_conversation_in_tx(t, thread_id, now_ms, born=None) {
-      Ok(_) => ()
-      Err(e) => return Err(e)
-    }
+    match station_store::settle_conversation_in_tx(t, thread_id, now_ms, born=None) { Ok(_) => (), Err(e) => return Err(e) }
     match initial_msg {
       Some((author, text)) => {
         if text.length() > 0 {
@@ -1502,18 +1175,12 @@ pub fn WholeAgents::archive_session(
   by : String,
   now_ms : Int64,
 ) -> Result[Unit, String] {
-  let st = match whole_store.require_open() {
-    Ok(s) => s
-    Err(e) => return Err(e)
-  }
+  let st = match whole_store.require_open() { Ok(s) => s, Err(e) => return Err(e) }
   // Atomically archive the session (and owned conversation members), persist token revocation,
   // revoke persistent Vault state (`vault_grants`, `vault_cross_listings`, pending `vault_requests`),
   // and end all open `signin_asks` (`card_outbox` close=true) inside ONE single SQLite transaction.
   let archived_entries = match st.tx(fn(t : sql_db::Db) -> Result[Array[(String, Array[String], Array[String])], sql_db::SqlError] {
-    let outcome = match station_store::archive_session(t, key, now_ms, by) {
-      Ok(o) => o
-      Err(e) => return Err(e)
-    }
+    let outcome = match station_store::archive_session(t, key, now_ms, by) { Ok(o) => o, Err(e) => return Err(e) }
     let keys : Array[String] = if outcome.sessions.length() > 0 { outcome.sessions } else { [key] }
     let entries : Array[(String, Array[String], Array[String])] = []
     for i in 0..<keys.length() {
@@ -1526,14 +1193,8 @@ pub fn WholeAgents::archive_session(
         Ok(_) => ()
         Err(e) => return Err(e)
       }
-      let dropped_ids = match revoke_vault_db_for_archived_session_tx(t, sk) {
-        Ok(ids) => ids
-        Err(e) => return Err(e)
-      }
-      let ended_signins = match end_signin_asks_for_archived_session_tx(t, sk) {
-        Ok(ids) => ids
-        Err(e) => return Err(e)
-      }
+      let dropped_ids = match revoke_vault_db_for_archived_session_tx(t, sk) { Ok(ids) => ids, Err(e) => return Err(e) }
+      let ended_signins = match end_signin_asks_for_archived_session_tx(t, sk) { Ok(ids) => ids, Err(e) => return Err(e) }
       entries.push((sk, dropped_ids, ended_signins))
     }
     Ok(entries)
@@ -1546,20 +1207,14 @@ pub fn WholeAgents::archive_session(
     let _ = self.revoke_session_token(sk)
     purge_vault_mem_for_archived_session(whole_store, sk, dropped_ids)
     archive_passwords_for_session(whole_store, sk, now_ms / 1000L)
-    match self.on_session_archived_dsb {
-      Some(f) => f(sk, ended_signins, now_ms)
-      None => ()
-    }
+    match self.on_session_archived_dsb { Some(f) => f(sk, ended_signins, now_ms), None => () }
     match self.hub.actors.get(sk) {
       Some(a) => {
         let _ = a.evict()
       }
       None => ()
     }
-    match self.on_session_archived {
-      Some(cb) => cb(sk)
-      None => ()
-    }
+    match self.on_session_archived { Some(cb) => cb(sk), None => () }
   }
   Ok(())
 }
@@ -1570,15 +1225,9 @@ pub fn WholeAgents::delete_session(
   whole_store : WholeStore,
   key : String,
 ) -> Result[Bool, String] {
-  let st = match whole_store.require_open() {
-    Ok(s) => s
-    Err(e) => return Err(e)
-  }
+  let st = match whole_store.require_open() { Ok(s) => s, Err(e) => return Err(e) }
   let ws_opt : Option[String] = match st.db.all("SELECT ws FROM sessions WHERE key = ?1 LIMIT 1", [base_codec::json_str(key)]) {
-    Ok(rows) if rows.length() > 0 => match rows[0].get("ws") {
-      Some(base_codec::Json::Str(w)) if w.length() > 0 => Some(w)
-      _ => None
-    }
+    Ok(rows) if rows.length() > 0 => match rows[0].get("ws") { Some(base_codec::Json::Str(w)) if w.length() > 0 => Some(w), _ => None }
     _ => None
   }
   let cand_threads : Array[Int64] = []
@@ -1588,10 +1237,7 @@ pub fn WholeAgents::delete_session(
   ) {
     Ok(rows) => {
       for i in 0..<rows.length() {
-        let tid = match rows[i].get("thread") {
-          Some(base_codec::Json::Num(n, _)) => n.to_int64()
-          _ => 0L
-        }
+        let tid = match rows[i].get("thread") { Some(base_codec::Json::Num(n, _)) => n.to_int64(), _ => 0L }
         if tid > 0L {
           cand_threads.push(tid)
         }
@@ -1599,27 +1245,18 @@ pub fn WholeAgents::delete_session(
     }
     Err(_) => ()
   }
-  let deleted = match st.delete_session(key) {
-    Ok(b) => b
-    Err(e) => return Err("delete_session failed: " + e.message)
-  }
+  let deleted = match st.delete_session(key) { Ok(b) => b, Err(e) => return Err("delete_session failed: " + e.message) }
   let _ = self.revoke_session_token(key)
   archive_passwords_for_session(whole_store, key, 0L)
   let _ = self.hub.actors.remove(key)
   let _ = self.session_runtimes.remove(key)
   if deleted {
-    match self.on_session_deleted {
-      Some(f) => f(key, ws_opt)
-      None => ()
-    }
+    match self.on_session_deleted { Some(f) => f(key, ws_opt), None => () }
     match self.on_thread_deleted {
       Some(ft) => {
         for i in 0..<cand_threads.length() {
           let tid = cand_threads[i]
-          match st.db.all("SELECT 1 AS x FROM threads WHERE id = ?1 LIMIT 1", [sql_db::int64_to_json(tid)]) {
-            Ok(rows) if rows.length() == 0 => ft(tid, ws_opt)
-            _ => ()
-          }
+          match st.db.all("SELECT 1 AS x FROM threads WHERE id = ?1 LIMIT 1", [sql_db::int64_to_json(tid)]) { Ok(rows) if rows.length() == 0 => ft(tid, ws_opt), _ => () }
         }
       }
       None => ()
@@ -1635,10 +1272,7 @@ pub fn WholeAgents::adopt_all_active_tokens_from_store(
   self : WholeAgents,
   whole_store : WholeStore,
 ) -> Result[Int, String] {
-  let st = match whole_store.require_open() {
-    Ok(s) => s
-    Err(e) => return Err(e)
-  }
+  let st = match whole_store.require_open() { Ok(s) => s, Err(e) => return Err(e) }
   let mut last_rowid = 0L
   let mut count = 0
   while true {
@@ -1654,19 +1288,13 @@ pub fn WholeAgents::adopt_all_active_tokens_from_store(
     }
     for i in 0..<rows.length() {
       let r = rows[i]
-      match r.get("rowid") {
-        Some(base_codec::Json::Num(n, _)) => last_rowid = n.to_int64()
-        _ => ()
-      }
+      match r.get("rowid") { Some(base_codec::Json::Num(n, _)) => last_rowid = n.to_int64(), _ => () }
       let k = match r.get("key") { Some(base_codec::Json::Str(s)) => s, _ => "" }
       let rt = match r.get("runtime") { Some(base_codec::Json::Str(s)) => s, _ => "claude" }
       let tok = match r.get("token") { Some(base_codec::Json::Str(s)) => s, _ => "" }
       if k.length() > 0 && tok.length() > 0 && !tok.starts_with("revoked:") {
         self.session_runtimes.set(k, rt)
-        let already_same = match self.token_for_session(k) {
-          Some(existing) => ct_eq_str(existing, tok)
-          None => false
-        }
+        let already_same = match self.token_for_session(k) { Some(existing) => ct_eq_str(existing, tok), None => false }
         if !already_same {
           self.register_adopted_token(k, tok)
           count = count + 1
@@ -1689,10 +1317,7 @@ pub fn WholeAgents::adopt_sessions(
   runners : Array[station_drivers::RunnerInfo],
   now_ms : Int64,
 ) -> Result[Array[station_sessions::AdoptOutcome], String] {
-  let st = match whole_store.require_open() {
-    Ok(s) => s
-    Err(e) => return Err(e)
-  }
+  let st = match whole_store.require_open() { Ok(s) => s, Err(e) => return Err(e) }
   self.drivers.adoption = station_drivers::RunnerAdoptionMachine::new(runners)
   self.adopted_session_by_runner_id.clear()
   let rows_map : Map[String, station_sessions::HubSessionRow] = Map::new()
@@ -1714,14 +1339,8 @@ pub fn WholeAgents::adopt_sessions(
     }
     match st.get_session(snap.key) {
       Ok(Some(row)) => {
-        let cb = match row.created_by {
-          Some(c) => c
-          None => ""
-        }
-        let ab = match row.archived_by {
-          Some(b) => b
-          None => ""
-        }
+        let cb = row.created_by.unwrap_or("")
+        let ab = row.archived_by.unwrap_or("")
         rows_map.set(
           row.key,
           station_sessions::HubSessionRow::{
@@ -1777,18 +1396,12 @@ pub fn WholeAgents::adopt_sessions(
   let known_keys = self.session_runtimes.keys()
   for ki in 0..<known_keys.length() {
     let skey = known_keys[ki]
-    let rt = match self.session_runtimes.get(skey) {
-      Some(r) => r
-      None => ""
-    }
+    let rt = self.session_runtimes.get(skey).unwrap_or("")
     match station_drivers::runtime_kind_from_str(rt) {
       Some(rk) => {
         let rid = station_drivers::runner_id(rk, skey)
         if self.adopted_session_by_runner_id.get(rid).is_none() {
-          match self.drivers.adoption.adopt_once(rid) {
-            Ok(_) => self.adopted_session_by_runner_id.set(rid, skey)
-            Err(_) => ()
-          }
+          match self.drivers.adoption.adopt_once(rid) { Ok(_) => self.adopted_session_by_runner_id.set(rid, skey), Err(_) => () }
         }
       }
       None => ()
@@ -1799,20 +1412,6 @@ pub fn WholeAgents::adopt_sessions(
 
 let RUNNER_OUTPUT_MAX_BYTES : Int64 = 16777216L
 
-fn adopted_row_i64(row : Map[String, base_codec::Json], col : String) -> Int64 {
-  match row.get(col) {
-    Some(base_codec::Json::Num(n, _)) => n.to_int64()
-    _ => 0L
-  }
-}
-
-fn adopted_row_str(row : Map[String, base_codec::Json], col : String) -> String {
-  match row.get(col) {
-    Some(base_codec::Json::Str(s)) => s
-    _ => ""
-  }
-}
-
 /// Stable runner instance identity isolating restarts of the same `runner_id` across PIDs/timestamps.
 pub fn WholeAgents::runner_instance_id(
   runner_id : String,
@@ -1820,150 +1419,6 @@ pub fn WholeAgents::runner_instance_id(
   started_at : Int64,
 ) -> String {
   runner_id + ":" + runner_pid.to_string() + ":" + started_at.to_string()
-}
-
-/// Return the byte length of the maximal complete UTF-8 prefix of `b`.
-/// If `b` ends with 1..3 bytes of an incomplete valid UTF-8 multi-byte sequence, returns the index
-/// where that incomplete tail starts; otherwise returns `b.length()`.
-fn utf8_complete_prefix_len(b : Bytes) -> Int {
-  let n = b.length()
-  if n == 0 {
-    return 0
-  }
-  let mut idx = n - 1
-  let mut cont = 0
-  while idx >= 0 && cont < 3 && ((b[idx].to_int() & 0xC0) == 0x80) {
-    cont = cont + 1
-    idx = idx - 1
-  }
-  if idx < 0 {
-    return n
-  }
-  let lead = b[idx].to_int() & 0xFF
-  let avail = n - idx
-  let expected = if lead >= 0xC2 && lead <= 0xDF {
-    2
-  } else if lead >= 0xE0 && lead <= 0xEF {
-    3
-  } else if lead >= 0xF0 && lead <= 0xF4 {
-    4
-  } else {
-    0
-  }
-  if expected > 0 && avail < expected {
-    if avail >= 2 {
-      let b1 = b[idx + 1].to_int() & 0xFF
-      if (lead == 0xE0 && b1 < 0xA0)
-      || (lead == 0xED && b1 > 0x9F)
-      || (lead == 0xF0 && b1 < 0x90)
-      || (lead == 0xF4 && b1 > 0x8F) {
-        return n
-      }
-    }
-    idx
-  } else {
-    n
-  }
-}
-
-fn slice_bytes_agents(b : Bytes, start : Int, end : Int) -> Bytes {
-  let len = if end > start { end - start } else { 0 }
-  let out = Bytes::new(len)
-  for i in 0..<len {
-    out[i] = b[start + i]
-  }
-  out
-}
-
-/// Stream chunks in exact commit (`id ASC`) order while holding only 0..3 incomplete trailing UTF-8
-/// bytes per `(instance_id, stream)` key across offset-contiguous records (`start_off == last_end_off`).
-/// On an offset gap (e.g. Pion -> Node -> Pion skipping `[23,38) -> [52,66)`), the previous trailing
-/// bytes are flushed before decoding the new chunk so unrelated bytes never stitch into a bogus rune.
-/// For still-active (not yet exited) runner instances in `active_instances`, a valid incomplete
-/// 1..3-byte trailing UTF-8 sequence is held back without emitting `U+FFFD` until the next chunk
-/// arrives or the instance exits.
-pub fn coalesce_runner_output_chunks(
-  chunks : Array[(String, String, Int64, Int64, Bytes)],
-  active_instances : Map[String, Bool] = Map::new(),
-) -> Array[String] {
-  let out : Array[String] = []
-  let pending_utf8 : Map[String, Bytes] = Map::new()
-  let pending_inst : Map[String, String] = Map::new()
-  let last_end_off : Map[String, Int64] = Map::new()
-  let pending_order : Array[String] = []
-  for i in 0..<chunks.length() {
-    let (inst, stream, start_off, end_off, data) = chunks[i]
-    if data.length() == 0 {
-      continue
-    }
-    let key = inst + "\n" + stream
-    let combined = match pending_utf8.get(key) {
-      Some(prev) => {
-        if prev.length() == 0 {
-          data
-        } else {
-          let contiguous = match last_end_off.get(key) {
-            Some(prev_end) => prev_end == start_off
-            None => false
-          }
-          if contiguous {
-            let merged = Bytes::new(prev.length() + data.length())
-            for j in 0..<prev.length() {
-              merged[j] = prev[j]
-            }
-            for j in 0..<data.length() {
-              merged[prev.length() + j] = data[j]
-            }
-            merged
-          } else {
-            // Offset gap: flush prior incomplete tail before decoding the new non-contiguous chunk.
-            out.push(sql_db::decode_utf8_lossy_bytes(prev))
-            pending_utf8.set(key, Bytes::new(0))
-            data
-          }
-        }
-      }
-      None => data
-    }
-    last_end_off.set(key, end_off)
-    let complete_len = utf8_complete_prefix_len(combined)
-    if complete_len > 0 {
-      let head = if complete_len == combined.length() {
-        combined
-      } else {
-        slice_bytes_agents(combined, 0, complete_len)
-      }
-      out.push(sql_db::decode_utf8_lossy_bytes(head))
-    }
-    if complete_len < combined.length() {
-      let tail = slice_bytes_agents(combined, complete_len, combined.length())
-      if pending_utf8.get(key).is_none() {
-        pending_order.push(key)
-      }
-      pending_utf8.set(key, tail)
-      pending_inst.set(key, inst)
-    } else if pending_utf8.get(key).is_some() {
-      pending_utf8.set(key, Bytes::new(0))
-    }
-  }
-  for pi in 0..<pending_order.length() {
-    let key = pending_order[pi]
-    match pending_utf8.get(key) {
-      Some(rem) => {
-        if rem.length() > 0 {
-          let is_active = match pending_inst.get(key) {
-            Some(inst) => active_instances.contains(inst)
-            None => false
-          }
-          if !is_active {
-            out.push(sql_db::decode_utf8_lossy_bytes(rem))
-          }
-        }
-      }
-      None => ()
-    }
-  }
-  out
 }
 
 /// Build a real OS driver launch spec for any of the 10 CLI coding-agent runtimes using
@@ -1996,10 +1451,7 @@ pub fn WholeAgents::build_driver_launch_spec(
         }
       }
       let auth_path = nodepath::join(sep, [profile.home, "cursor", "auth.json"])
-      match (self.jobs.fs.read_file)(auth_path) {
-        Some(raw) => cursor_key = station_drivers::parse_cursor_auth_key(raw)
-        None => ()
-      }
+      match (self.jobs.fs.read_file)(auth_path) { Some(raw) => cursor_key = station_drivers::parse_cursor_auth_key(raw), None => () }
     }
     station_drivers::RuntimeKind::Copilot => {
       let cands = station_drivers::copilot_sdk_candidates(self.config.data_dir, sep)
@@ -2018,10 +1470,7 @@ pub fn WholeAgents::build_driver_launch_spec(
     }
     _ => ()
   }
-  let eff_model = match model {
-    Some(m) => Some(m)
-    None => profile.model
-  }
+  let eff_model = match model { Some(m) => Some(m), None => profile.model }
   let mut model_context : Option[Int] = None
   let mut model_output : Option[Int] = None
   match eff_model {
@@ -2039,10 +1488,7 @@ pub fn WholeAgents::build_driver_launch_spec(
     fn(p : String) -> Bool { (self.jobs.fs.stat)(p).is_some() },
     sep=sep,
   )
-  let token = match self.token_for_session(session_key) {
-    Some(t) => t
-    None => return Err("no active MCP token for session: " + session_key)
-  }
+  let token = match self.token_for_session(session_key) { Some(t) => t, None => return Err("no active MCP token for session: " + session_key) }
   let mcp_url = "http://127.0.0.1:" + self.config.mcp_port.to_string() + "/mcp"
   let opts = os_open_options(
     session_key,
@@ -2068,65 +1514,9 @@ pub fn WholeAgents::build_driver_launch_spec(
   build_os_driver_launch(runtime, opts)
 }
 
-/// Export handover snapshots for all tracked active sessions.
-pub fn WholeAgents::export_session_snapshots(
-  self : WholeAgents,
-) -> Array[station_sessions::HandoverSnapshot] {
-  let out : Array[station_sessions::HandoverSnapshot] = []
-  let seen : Map[String, Bool] = Map::new()
-  for i in 0..<self.active_tokens.length() {
-    let (_, key) = self.active_tokens[i]
-    if seen.get(key).is_some() {
-      continue
-    }
-    seen.set(key, true)
-    match self.hub.actors.get(key) {
-      Some(actor) => {
-        let notices : Array[String] = []
-        match self.codex_active_turns.get(key) {
-          Some(tid) => if tid.length() > 0 {
-            notices.push("codex_turn:" + tid)
-          }
-          None => ()
-        }
-        out.push(station_sessions::HandoverSnapshot::{
-          key: key,
-          runtime: actor.runtime,
-          has_agent: actor.has_process,
-          has_turn: actor.is_busy(),
-          notices: notices,
-        })
-      }
-      None => ()
-    }
-  }
-  out
-}
-
 // ---------------------------------------------------------------------------
 // Real SQLite-backed MCP Tool Dispatch (Strict Workspace Isolation)
 // ---------------------------------------------------------------------------
-
-fn mcp_arg_str(args : base_codec::Json, key : String) -> Option[String] {
-  match base_codec::json_get(args, key) {
-    Some(base_codec::Json::Str(s)) => Some(s)
-    _ => None
-  }
-}
-
-fn mcp_arg_int(args : base_codec::Json, key : String, fallback : Int) -> Int {
-  match base_codec::json_get(args, key) {
-    Some(base_codec::Json::Num(n, _)) => n.to_int()
-    _ => fallback
-  }
-}
-
-fn mcp_arg_bool(args : base_codec::Json, key : String) -> Option[Bool] {
-  match base_codec::json_get(args, key) {
-    Some(base_codec::Json::Bool(b)) => Some(b)
-    _ => None
-  }
-}
 
 /// Resolve the station assets root directory (`<assets_dir>/skills/<name>.md` and bridge scripts):
 /// 1. Release bundle layout (`scripts/station-bundle.sh`): `<app>/station/skills` exists -> `<app>/station`
@@ -2316,28 +1706,6 @@ fn parse_feishu_api_method(raw_method : String) -> Result[(String, String, Strin
   Ok((verb, clean_path, raw_query))
 }
 
-/// Parse `/o/<ws>/<station>/<key>` segments from a chat link, if present.
-/// Returns `Some((ws_seg, station_seg))` for `/o/` links, `None` for non-`/o/` references.
-fn parse_o_link_scope(raw : String) -> Option[(String, String)] {
-  let idx = raw.index_of("/o/")
-  if idx < 0 {
-    return None
-  }
-  let mut rest = raw.slice(idx + 3, raw.length())
-  let q = rest.index_of("?")
-  if q >= 0 { rest = rest.slice(0, q) }
-  let h = rest.index_of("#")
-  if h >= 0 { rest = rest.slice(0, h) }
-  let s1 = rest.index_of("/")
-  if s1 <= 0 { return None }
-  let ws_seg = rest.slice(0, s1)
-  let after_ws = rest.slice(s1 + 1, rest.length())
-  let s2 = after_ws.index_of("/")
-  if s2 <= 0 { return None }
-  let st_seg = after_ws.slice(0, s2)
-  Some((ws_seg, st_seg))
-}
-
 /// Check if an explicit `station` parameter refers to another station (not this station).
 /// Returns `Some(given)` when it targets another station, `None` when omitted or matching this station.
 fn WholeAgents::other_station_arg(self : WholeAgents, station_opt : Option[String]) -> Option[String] {
@@ -2364,10 +1732,7 @@ fn WholeAgents::other_station_arg(self : WholeAgents, station_opt : Option[Strin
 }
 
 pub fn WholeAgents::is_comma_memory_managed(self : WholeAgents, session : String) -> Bool {
-  match self.comma_memory_managed_fn {
-    Some(f) => f(session)
-    None => false
-  }
+  match self.comma_memory_managed_fn { Some(f) => f(session), None => false }
 }
 
 fn is_valid_slack_method(method : String) -> Bool {
@@ -2407,18 +1772,15 @@ fn truncate_api_reply(text : String, suffix : String) -> String {
 }
 
 fn format_timeline_entry(idx : Int, entry : base_codec::Json, max_chars : Int) -> String {
-  let kind = match mcp_arg_str(entry, "kind") {
+  let kind = match station_common::json_str_field(entry, "kind") {
     Some(k) => k
-    None => match mcp_arg_str(entry, "type") { Some(t) => t, None => "entry" }
+    None => match station_common::json_str_field(entry, "type") { Some(t) => t, None => "entry" }
   }
-  let raw_text = match mcp_arg_str(entry, "text") {
+  let raw_text = match station_common::json_str_field(entry, "text") {
     Some(s) => s
-    None => match mcp_arg_str(entry, "summary") {
+    None => match station_common::json_str_field(entry, "summary") {
       Some(s) => s
-      None => match mcp_arg_str(entry, "output") {
-        Some(s) => s
-        None => base_codec::json_stringify(entry)
-      }
+      None => match station_common::json_str_field(entry, "output") { Some(s) => s, None => base_codec::json_stringify(entry) }
     }
   }
   let cut = if utf8_codepoints(raw_text).length() > max_chars {
@@ -2448,10 +1810,7 @@ fn search_workspace_files_bounded(
     let rel_dir = queue[qi]
     qi = qi + 1
     let full_dir = if rel_dir.length() == 0 { root } else { nodepath::join(sep, [root, rel_dir]) }
-    let names = match station_sys::read_dir(full_dir) {
-      Some(ns) => ns
-      None => continue
-    }
+    let names = match station_sys::read_dir(full_dir) { Some(ns) => ns, None => continue }
     for i in 0..<names.length() {
       if visited >= max_visited { break }
       let name = names[i]
@@ -2694,17 +2053,6 @@ fn is_lower_alnum_login_id(s : String) -> Bool {
   true
 }
 
-fn is_hex64_str(s : String) -> Bool {
-  if s.length() != 64 { return false }
-  let b = s.to_bytes()
-  for i in 0..<64 {
-    let c = b[i].to_int()
-    let ok = (c >= 48 && c <= 57) || (c >= 97 && c <= 102)
-    if !ok { return false }
-  }
-  true
-}
-
 fn validate_card_options(raw : base_codec::Json) -> Result[Option[Array[base_codec::Json]], String] {
   let parsed : base_codec::Json = match raw {
     base_codec::Json::Null => return Ok(None)
@@ -2735,10 +2083,7 @@ fn validate_card_options(raw : base_codec::Json) -> Result[Option[Array[base_cod
       base_codec::Json::Obj(_) => item
       _ => return Err("options[" + i.to_string() + "] must be an object {label, detail?, recommended?}")
     }
-    let label = match mcp_arg_str(obj, "label") {
-      Some(s) => s.trim()
-      None => ""
-    }
+    let label = match station_common::json_str_field(obj, "label") { Some(s) => s.trim(), None => "" }
     if label.length() == 0 {
       return Err("options[" + i.to_string() + "].label is empty: a short phrase that reads on its own")
     }
@@ -2749,18 +2094,14 @@ fn validate_card_options(raw : base_codec::Json) -> Result[Option[Array[base_cod
     }
     labels.push(label)
     let kept : Array[(String, base_codec::Json)] = [("label", base_codec::json_str(label))]
-    match mcp_arg_str(obj, "detail") {
+    match station_common::json_str_field(obj, "detail") {
       Some(d) => {
         let dt = d.trim()
         if dt.length() > 0 { kept.push(("detail", base_codec::json_str(dt))) }
       }
       None => ()
     }
-    let is_rec = match base_codec::json_get(obj, "recommended") {
-      Some(base_codec::Json::Bool(true)) => true
-      Some(base_codec::Json::Str("true")) => true
-      _ => false
-    }
+    let is_rec = match base_codec::json_get(obj, "recommended") { Some(base_codec::Json::Bool(true)) => true, Some(base_codec::Json::Str("true")) => true, _ => false }
     if is_rec {
       rec_count = rec_count + 1
       kept.push(("recommended", base_codec::json_bool(true)))
@@ -2782,10 +2123,7 @@ fn validate_card_options(raw : base_codec::Json) -> Result[Option[Array[base_cod
 fn validate_chat_post_card(args : base_codec::Json) -> Result[Option[base_codec::Json], String] {
   let shape = "card must be an object: {\"type\": \"options\", \"options\": [{label, detail?, recommended?}]}, {\"type\": \"text\", \"placeholder\"?} or {\"type\": \"login\", \"login\": \"<id>\"}"
   let legacy_opts = match base_codec::json_get(args, "options") {
-    Some(o) => match validate_card_options(o) {
-      Ok(v) => v
-      Err(e) => return Err(e)
-    }
+    Some(o) => match validate_card_options(o) { Ok(v) => v, Err(e) => return Err(e) }
     None => None
   }
   let raw_card = match base_codec::json_get(args, "card") {
@@ -2795,10 +2133,7 @@ fn validate_chat_post_card(args : base_codec::Json) -> Result[Option[base_codec:
       if tr.length() == 0 {
         None
       } else {
-        match base_codec::json_parse(tr) {
-          Ok(j) => Some(j)
-          Err(_) => return Err(shape)
-        }
+        match base_codec::json_parse(tr) { Ok(j) => Some(j), Err(_) => return Err(shape) }
       }
     }
     Some(other) => Some(other)
@@ -2812,16 +2147,10 @@ fn validate_chat_post_card(args : base_codec::Json) -> Result[Option[base_codec:
       if legacy_opts.is_some() {
         return Err("give the options in card ({\"type\": \"options\", \"options\": [...]}), not also as options")
       }
-      match c {
-        base_codec::Json::Obj(_) => c
-        _ => return Err(shape)
-      }
+      match c { base_codec::Json::Obj(_) => c, _ => return Err(shape) }
     }
   }
-  let kind = match mcp_arg_str(card_obj, "type") {
-    Some(k) => k.trim()
-    None => ""
-  }
+  let kind = match station_common::json_str_field(card_obj, "type") { Some(k) => k.trim(), None => "" }
   let kept : Array[(String, base_codec::Json)] = []
   if kind == "options" {
     let opts_raw = match base_codec::json_get(card_obj, "options") {
@@ -2837,7 +2166,7 @@ fn validate_chat_post_card(args : base_codec::Json) -> Result[Option[base_codec:
     kept.push(("options", base_codec::json_arr(opts)))
   } else if kind == "text" {
     kept.push(("type", base_codec::json_str("text")))
-    match mcp_arg_str(card_obj, "placeholder") {
+    match station_common::json_str_field(card_obj, "placeholder") {
       Some(p) => {
         let pt = p.trim()
         if utf8_codepoints(pt).length() > 80 {
@@ -2850,10 +2179,7 @@ fn validate_chat_post_card(args : base_codec::Json) -> Result[Option[base_codec:
       None => ()
     }
   } else if kind == "login" {
-    let login = match mcp_arg_str(card_obj, "login") {
-      Some(l) => l.trim()
-      None => ""
-    }
+    let login = match station_common::json_str_field(card_obj, "login") { Some(l) => l.trim(), None => "" }
     if !is_lower_alnum_login_id(login) {
       return Err("a login card names the login: {\"type\": \"login\", \"login\": \"<the id login start answered>\"}")
     }
@@ -2862,7 +2188,7 @@ fn validate_chat_post_card(args : base_codec::Json) -> Result[Option[base_codec:
     match base_codec::json_get(card_obj, "station") {
       None | Some(base_codec::Json::Null) | Some(base_codec::Json::Str("")) => ()
       Some(base_codec::Json::Str(st_key)) => {
-        if !is_hex64_str(st_key) {
+        if !is_hex64(st_key) {
           return Err("card.station: the key of the station the login runs on, when it is another station")
         }
         kept.push(("station", base_codec::json_str(st_key)))
@@ -2966,10 +2292,7 @@ fn WholeAgents::store_held_post(
   post_args : base_codec::Json,
 ) -> String {
   let clean_post = strip_state_keys(post_args)
-  let list = match self.held_posts.get(session) {
-    Some(l) => l
-    None => []
-  }
+  let list = self.held_posts.get(session).unwrap_or([])
   match existing_id {
     Some(id) => {
       let next : Array[(String, base_codec::Json)] = []
@@ -3054,14 +2377,14 @@ fn parse_turn_declared(
   args : base_codec::Json,
   has_active_watch : Bool = false,
 ) -> Result[station_sessions::TurnDeclared, String] {
-  let need_opt : Option[String] = match mcp_arg_str(args, "need") {
+  let need_opt : Option[String] = match station_common::json_str_field(args, "need") {
     Some(s) => {
       let tr = s.trim()
       if tr.length() > 0 { Some(tr) } else { None }
     }
     None => None
   }
-  let done_opt : Option[String] = match mcp_arg_str(args, "done") {
+  let done_opt : Option[String] = match station_common::json_str_field(args, "done") {
     Some(s) => {
       let tr = s.trim()
       if tr.length() > 0 { Some(tr) } else { None }
@@ -3113,7 +2436,7 @@ fn parse_turn_declared(
     if done_opt.is_some() {
       return Err("done goes only with kind \"all_done\"")
     }
-    let fw = match mcp_arg_str(args, "for") {
+    let fw = match station_common::json_str_field(args, "for") {
       Some(s) => {
         let tr = s.trim()
         if tr.length() == 0 {
@@ -3123,15 +2446,12 @@ fn parse_turn_declared(
       }
       None => return Err("for is required for waiting: what you wait for, in a few words people read under your name")
     }
-    let wt = match mcp_arg_bool(args, "watch") {
-      Some(b) => b
-      None => false
-    }
+    let wt = jbool_or(args, "watch", false)
     if wt && !has_active_watch {
       return Err("watch: true is for waiting on a watch of yours that runs (job_start with watch); none does: leave it out, or start the watch first")
     }
     let sc = if wt {
-      let raw_sc = mcp_arg_int(args, "seconds", 60)
+      let raw_sc = jint_or(args, "seconds", 60)
       if raw_sc < 10 { 10 } else if raw_sc > 3600 { 3600 } else { raw_sc }
     } else {
       let parsed_sc : Option[Int] = match base_codec::json_get(args, "seconds") {
@@ -3142,10 +2462,7 @@ fn parse_turn_declared(
             Some(n.to_int())
           }
         }
-        Some(base_codec::Json::Str(s)) => match base_codec::parse_int64_str(s.trim()) {
-          Some(v) => Some(v.to_int())
-          None => None
-        }
+        Some(base_codec::Json::Str(s)) => match base_codec::parse_int64_str(s.trim()) { Some(v) => Some(v.to_int()), None => None }
         _ => None
       }
       match parsed_sc {
@@ -3184,10 +2501,7 @@ fn resolve_scoped_thread_id(
             "SELECT id FROM threads WHERE channel = ?1 AND thread_ts = ?2 LIMIT 1",
             [base_codec::json_str(ch), base_codec::json_str(ts)],
           ) {
-            Ok(Some(r)) => match r.get("id") {
-              Some(base_codec::Json::Num(n, _)) => found = Some(n.to_int64())
-              _ => ()
-            }
+            Ok(Some(r)) => match r.get("id") { Some(base_codec::Json::Num(n, _)) => found = Some(n.to_int64()), _ => () }
             Ok(None) => ()
             Err(e) => return Err("lookup thread failed: " + e.message)
           }
@@ -3195,21 +2509,14 @@ fn resolve_scoped_thread_id(
         if found.is_none() {
           match base_codec::parse_int64_str(trimmed) {
             Some(parsed_id) => {
-              match st.get_thread(parsed_id) {
-                Ok(Some(_)) => found = Some(parsed_id)
-                Ok(None) => ()
-                Err(e) => return Err("lookup thread failed: " + e.message)
-              }
+              match st.get_thread(parsed_id) { Ok(Some(_)) => found = Some(parsed_id), Ok(None) => (), Err(e) => return Err("lookup thread failed: " + e.message) }
             }
             None => ()
           }
         }
         if found.is_none() {
           // Support resolving a local session key (raw key, `chat:<key>`, `.../chats/<key>`, or `/o/<ws>/<st>/<key>`).
-          let mut sess_cand = match parse_chat_link_parts(cs_strip_query_if_link(trimmed)) {
-            Some(lnk) => lnk.session_key
-            None => trimmed
-          }
+          let mut sess_cand = match parse_chat_link_parts(cs_strip_query_if_link(trimmed)) { Some(lnk) => lnk.session_key, None => trimmed }
           let chats_idx = sess_cand.index_of("/chats/")
           if chats_idx >= 0 {
             sess_cand = sess_cand.slice(chats_idx + 7, sess_cand.length())
@@ -3218,10 +2525,7 @@ fn resolve_scoped_thread_id(
             "SELECT thread FROM thread_sessions WHERE session = ?1 AND left_at IS NULL ORDER BY joined_at DESC LIMIT 1",
             [base_codec::json_str(sess_cand)],
           ) {
-            Ok(Some(r)) => match r.get("thread") {
-              Some(base_codec::Json::Num(n, _)) => found = Some(n.to_int64())
-              _ => ()
-            }
+            Ok(Some(r)) => match r.get("thread") { Some(base_codec::Json::Num(n, _)) => found = Some(n.to_int64()), _ => () }
             Ok(None) => ()
             Err(e) => return Err("lookup session thread failed: " + e.message)
           }
@@ -3230,28 +2534,19 @@ fn resolve_scoped_thread_id(
               "SELECT id FROM threads WHERE home = ?1 LIMIT 1",
               [base_codec::json_str(sess_cand)],
             ) {
-              Ok(Some(r)) => match r.get("id") {
-                Some(base_codec::Json::Num(n, _)) => found = Some(n.to_int64())
-                _ => ()
-              }
+              Ok(Some(r)) => match r.get("id") { Some(base_codec::Json::Num(n, _)) => found = Some(n.to_int64()), _ => () }
               Ok(None) => ()
               Err(e) => return Err("lookup home thread failed: " + e.message)
             }
           }
         }
-        match found {
-          Some(id) => id
-          None => return Err("unknown thread target: " + trimmed)
-        }
+        match found { Some(id) => id, None => return Err("unknown thread target: " + trimmed) }
       } else {
         match st.db.first(
           "SELECT thread FROM thread_sessions WHERE session = ?1 AND left_at IS NULL ORDER BY joined_at DESC LIMIT 1",
           [base_codec::json_str(session_key)],
         ) {
-          Ok(Some(r)) => match r.get("thread") {
-            Some(base_codec::Json::Num(n, _)) => n.to_int64()
-            _ => return Err("no thread bound to session " + session_key)
-          }
+          Ok(Some(r)) => match r.get("thread") { Some(base_codec::Json::Num(n, _)) => n.to_int64(), _ => return Err("no thread bound to session " + session_key) }
           Ok(None) => return Err("no thread bound to session " + session_key)
           Err(e) => return Err("lookup thread failed: " + e.message)
         }
@@ -3261,10 +2556,7 @@ fn resolve_scoped_thread_id(
       "SELECT thread FROM thread_sessions WHERE session = ?1 AND left_at IS NULL ORDER BY joined_at DESC LIMIT 1",
       [base_codec::json_str(session_key)],
     ) {
-      Ok(Some(r)) => match r.get("thread") {
-        Some(base_codec::Json::Num(n, _)) => n.to_int64()
-        _ => return Err("no thread bound to session " + session_key)
-      }
+      Ok(Some(r)) => match r.get("thread") { Some(base_codec::Json::Num(n, _)) => n.to_int64(), _ => return Err("no thread bound to session " + session_key) }
       Ok(None) => return Err("no thread bound to session " + session_key)
       Err(e) => return Err("lookup thread failed: " + e.message)
     }
@@ -3288,17 +2580,11 @@ fn resolve_owned_thread_id(
   caller_ws : String,
   home_ws : String,
 ) -> Result[Int64, String] {
-  let tid = match resolve_scoped_thread_id(st, session_key, explicit_target, caller_ws, home_ws) {
-    Ok(id) => id
-    Err(e) => return Err(e)
-  }
+  let tid = match resolve_scoped_thread_id(st, session_key, explicit_target, caller_ws, home_ws) { Ok(id) => id, Err(e) => return Err(e) }
   match st.is_session_in_thread(tid, session_key) {
     Ok(true) => Ok(tid)
     Ok(false) => {
-      let label = match explicit_target {
-        Some(raw) if raw.trim().length() > 0 => raw.trim()
-        _ => tid.to_string()
-      }
+      let label = match explicit_target { Some(raw) if raw.trim().length() > 0 => raw.trim(), _ => tid.to_string() }
       Err(label + " is not a conversation of this session")
     }
     Err(e) => Err("is_session_in_thread failed: " + e.message)
@@ -3313,19 +2599,13 @@ fn thread_row_to_json(t : station_store::ThreadRow) -> base_codec::Json {
     ("threadTs", base_codec::json_str(t.thread_ts)),
     (
       "title",
-      match t.title {
-        Some(s) => base_codec::json_str(s)
-        None => base_codec::json_null()
-      },
+      jopt_str(t.title),
     ),
     (
       "project",
-      match t.project {
-        Some(s) => base_codec::json_str(s)
-        None => base_codec::json_null()
-      },
+      jopt_str(t.project),
     ),
-    ("tags", json_str_array(t.tags)),
+    ("tags", jstr_arr(t.tags)),
     ("createdAt", base_codec::json_int64(t.created_at)),
   ])
 }
@@ -3335,11 +2615,7 @@ fn WholeAgents::resolve_caller_ws(
   st : station_store::Store,
   session_key : String,
 ) -> Result[String, String] {
-  match session_effective_ws(st, session_key, self.config.home_ws) {
-    Ok(Some(ws)) => Ok(ws)
-    Ok(None) => Err("unknown caller session: " + session_key)
-    Err(e) => Err(e)
-  }
+  match session_effective_ws(st, session_key, self.config.home_ws) { Ok(Some(ws)) => Ok(ws), Ok(None) => Err("unknown caller session: " + session_key), Err(e) => Err(e) }
 }
 
 pub fn WholeAgents::build_domain_handlers(
@@ -3350,20 +2626,11 @@ pub fn WholeAgents::build_domain_handlers(
 ) -> station_tools::DomainHandlers {
   let base = station_tools::default_domain_handlers()
   let home_ws = self.config.home_ws
-  let eff_vault_deps = match vault_deps {
-    Some(d) => d
-    None => VaultMcpDeps::empty()
-  }
+  let eff_vault_deps = match vault_deps { Some(d) => d, None => VaultMcpDeps::empty() }
 
   let chat_handler = fn(session : String, tool : String, args : base_codec::Json) -> station_tools::ToolReply {
-    let st = match whole_store.require_open() {
-      Ok(s) => s
-      Err(e) => return station_tools::error_reply(e)
-    }
-    let caller_ws = match self.resolve_caller_ws(st, session) {
-      Ok(w) => w
-      Err(e) => return station_tools::error_reply(e)
-    }
+    let st = match whole_store.require_open() { Ok(s) => s, Err(e) => return station_tools::error_reply(e) }
+    let caller_ws = match self.resolve_caller_ws(st, session) { Ok(w) => w, Err(e) => return station_tools::error_reply(e) }
     if tool == "chat_post" {
       // 1) `withdraw` path: withdraw one exact answer card without posting or ending the turn.
       match base_codec::json_get(args, "withdraw") {
@@ -3379,14 +2646,11 @@ pub fn WholeAgents::build_domain_handlers(
             }
             _ => ()
           }
-          let w_ts = match w_val {
-            base_codec::Json::Str(s) => s.trim()
-            _ => ""
-          }
+          let w_ts = match w_val { base_codec::Json::Str(s) => s.trim(), _ => "" }
           if w_ts.length() == 0 {
             return station_tools::error_reply("withdraw must be your question's message ts")
           }
-          let tid = match resolve_owned_thread_id(st, session, mcp_arg_str(args, "to"), caller_ws, home_ws) {
+          let tid = match resolve_owned_thread_id(st, session, station_common::json_str_field(args, "to"), caller_ws, home_ws) {
             Ok(id) => id
             Err(e) => return station_tools::error_reply(e)
           }
@@ -3394,7 +2658,7 @@ pub fn WholeAgents::build_domain_handlers(
             Ok(Some(raw_card)) => {
               match base_codec::json_parse(raw_card) {
                 Ok(cj) => match base_codec::json_get(cj, "vault") {
-                  Some(vj) => match mcp_arg_str(vj, "request") {
+                  Some(vj) => match station_common::json_str_field(vj, "request") {
                     Some(req_id) => return station_tools::error_reply("That card is the vault request " + req_id + ": withdraw it with secret_cancel {request: \"" + req_id + "\"}, which closes its card too.")
                     None => ()
                   }
@@ -3408,10 +2672,7 @@ pub fn WholeAgents::build_domain_handlers(
           }
           match st.withdraw_card(session, tid, w_ts, now_ms) {
             Ok(Some(closed_n)) => {
-              match self.on_thread_change {
-                Some(cb) => cb(caller_ws, tid, Some(closed_n), now_ms)
-                None => ()
-              }
+              match self.on_thread_change { Some(cb) => cb(caller_ws, tid, Some(closed_n), now_ms), None => () }
               return station_tools::text_reply("Withdrew the answer card; its message is kept. Continue your work and record the appropriate ending state.")
             }
             Ok(None) => return station_tools::error_reply("withdraw must name your own message with a card in this conversation")
@@ -3436,16 +2697,13 @@ pub fn WholeAgents::build_domain_handlers(
             }
             _ => ()
           }
-          let sid = match send_v {
-            base_codec::Json::Str(s) => s
-            other => base_codec::json_stringify(other)
-          }
+          let sid = match send_v { base_codec::Json::Str(s) => s, other => base_codec::json_stringify(other) }
           let held_post = match self.find_held_post(session, sid) {
             Some(hp) => hp
             None => return station_tools::error_reply("no held post " + sid + ": it was sent already, or the station restarted since; write the post again")
           }
-          let given_to = match mcp_arg_str(args, "to") { Some(s) => s, None => "" }
-          let held_to = match mcp_arg_str(held_post, "to") { Some(s) => s, None => "" }
+          let given_to = match station_common::json_str_field(args, "to") { Some(s) => s, None => "" }
+          let held_to = match station_common::json_str_field(held_post, "to") { Some(s) => s, None => "" }
           if given_to != held_to {
             return station_tools::error_reply("held post " + sid + " goes to " + held_to)
           }
@@ -3472,12 +2730,12 @@ pub fn WholeAgents::build_domain_handlers(
           }
           _ => ()
         }
-        let raw_title = match mcp_arg_str(eff_args, "title") { Some(s) => s, None => "" }
+        let raw_title = match station_common::json_str_field(eff_args, "title") { Some(s) => s, None => "" }
         let cleaned = clean_chat_title(raw_title)
         if cleaned.length() == 0 {
           return station_tools::error_reply("title is empty")
         }
-        let tid = match resolve_owned_thread_id(st, session, mcp_arg_str(eff_args, "to"), caller_ws, home_ws) {
+        let tid = match resolve_owned_thread_id(st, session, station_common::json_str_field(eff_args, "to"), caller_ws, home_ws) {
           Ok(id) => id
           Err(e) => return station_tools::error_reply(e)
         }
@@ -3489,10 +2747,7 @@ pub fn WholeAgents::build_domain_handlers(
         match st.set_auto_title(tid, cleaned) {
           Ok(changed) => {
             if changed {
-              match self.on_thread_change {
-                Some(cb) => cb(caller_ws, tid, None, now_ms)
-                None => ()
-              }
+              match self.on_thread_change { Some(cb) => cb(caller_ws, tid, None, now_ms), None => () }
             }
             return station_tools::text_reply(
               base_codec::json_stringify(
@@ -3508,20 +2763,14 @@ pub fn WholeAgents::build_domain_handlers(
         }
       }
 
-      let text = match mcp_arg_str(eff_args, "text") {
-        Some(s) => s
-        None => ""
-      }
-      let title_opt = mcp_arg_str(eff_args, "title")
-      let kind_opt = mcp_arg_str(eff_args, "kind")
+      let text = jstr_or(eff_args, "text", "")
+      let title_opt = station_common::json_str_field(eff_args, "title")
+      let kind_opt = station_common::json_str_field(eff_args, "kind")
       let parsed_decl : Option[station_sessions::TurnDeclared] = match kind_opt {
-        Some(k) => match parse_turn_declared(k, eff_args, has_active_watch=self.has_active_watch_job(session)) {
-          Ok(d) => Some(d)
-          Err(e) => return station_tools::error_reply(e)
-        }
+        Some(k) => match parse_turn_declared(k, eff_args, has_active_watch=self.has_active_watch_job(session)) { Ok(d) => Some(d), Err(e) => return station_tools::error_reply(e) }
         None => None
       }
-      let about_ts_opt : Option[String] = match mcp_arg_str(eff_args, "about") {
+      let about_ts_opt : Option[String] = match station_common::json_str_field(eff_args, "about") {
         Some(s) => {
           let tr = s.trim()
           if tr.length() > 0 { Some(tr) } else { None }
@@ -3531,10 +2780,7 @@ pub fn WholeAgents::build_domain_handlers(
       if kind_opt.is_none() && about_ts_opt.is_some() {
         return station_tools::error_reply("about goes with kind: the message the state this post records is about")
       }
-      let card_val_opt : Option[base_codec::Json] = match validate_chat_post_card(eff_args) {
-        Ok(c) => c
-        Err(e) => return station_tools::error_reply(e)
-      }
+      let card_val_opt : Option[base_codec::Json] = match validate_chat_post_card(eff_args) { Ok(c) => c, Err(e) => return station_tools::error_reply(e) }
       if card_val_opt.is_some() {
         match parsed_decl {
           Some(station_sessions::TurnDeclared::Waiting(_, _, _)) => {
@@ -3554,18 +2800,15 @@ pub fn WholeAgents::build_domain_handlers(
       if kind_opt == Some("need_decision") && card_val_opt.is_none() {
         return station_tools::error_reply("need_decision carries options: a card {\"type\": \"options\", \"options\": [...]} people pick from (or end with kind \"need_human\" and say in need what they have to decide)")
       }
-      let card_json_opt : Option[String] = match card_val_opt {
-        Some(c) => Some(base_codec::json_stringify(c))
-        None => None
-      }
-      let tid = match resolve_owned_thread_id(st, session, mcp_arg_str(eff_args, "to"), caller_ws, home_ws) {
+      let card_json_opt : Option[String] = match card_val_opt { Some(c) => Some(base_codec::json_stringify(c)), None => None }
+      let tid = match resolve_owned_thread_id(st, session, station_common::json_str_field(eff_args, "to"), caller_ws, home_ws) {
         Ok(id) => id
         Err(e) => return station_tools::error_reply(e)
       }
       // `runnerAssignee` guard (1:1 with Node `conversations.ts:330`): reject card.assignee when it is an
       // agent runner profile account (`name` or `email`) and nobody with that email wrote in this thread.
       match card_val_opt {
-        Some(card_j) => match mcp_arg_str(card_j, "assignee") {
+        Some(card_j) => match station_common::json_str_field(card_j, "assignee") {
           Some(assignee_raw) => {
             let assignee = jscase::lower(assignee_raw.trim())
             if assignee.length() > 0 {
@@ -3575,14 +2818,8 @@ pub fn WholeAgents::build_domain_handlers(
                   let profs = pfn()
                   for pi in 0..<profs.length() {
                     let p = profs[pi]
-                    match mcp_arg_str(p, "name") {
-                      Some(pn) if jscase::lower(pn.trim()) == assignee => is_runner_acct = true
-                      _ => ()
-                    }
-                    match mcp_arg_str(p, "email") {
-                      Some(pe) if jscase::lower(pe.trim()) == assignee => is_runner_acct = true
-                      _ => ()
-                    }
+                    match station_common::json_str_field(p, "name") { Some(pn) if jscase::lower(pn.trim()) == assignee => is_runner_acct = true, _ => () }
+                    match station_common::json_str_field(p, "email") { Some(pe) if jscase::lower(pe.trim()) == assignee => is_runner_acct = true, _ => () }
                   }
                 }
                 None => ()
@@ -3604,10 +2841,7 @@ pub fn WholeAgents::build_domain_handlers(
                   ) {
                     Ok(rows) => {
                       for ri in 0..<rows.length() {
-                        match rows[ri].get("author") {
-                          Some(base_codec::Json::Str(a)) if a.length() > 0 => people.push(a)
-                          _ => ()
-                        }
+                        match rows[ri].get("author") { Some(base_codec::Json::Str(a)) if a.length() > 0 => people.push(a), _ => () }
                       }
                     }
                     Err(_) => ()
@@ -3665,10 +2899,7 @@ pub fn WholeAgents::build_domain_handlers(
         }
         _ => ()
       }
-      let sess_workspace = match st.get_session(session) {
-        Ok(Some(sr)) => sr.workspace
-        _ => ""
-      }
+      let sess_workspace = match st.get_session(session) { Ok(Some(sr)) => sr.workspace, _ => "" }
       let (thread_surface, thread_channel, thread_ts_val) = match st.db.first(
         "SELECT surface, channel, thread_ts FROM threads WHERE id = ?1 LIMIT 1",
         [sql_db::int64_to_json(tid)],
@@ -3693,7 +2924,7 @@ pub fn WholeAgents::build_domain_handlers(
           _ => ""
         }
       }
-      let reply_to_opt : Option[String] = match mcp_arg_str(eff_args, "reply_to") {
+      let reply_to_opt : Option[String] = match station_common::json_str_field(eff_args, "reply_to") {
         Some(s) => {
           let tr = s.trim()
           if tr.length() > 0 { Some(tr) } else { None }
@@ -3741,10 +2972,7 @@ pub fn WholeAgents::build_domain_handlers(
           return station_tools::text_reply(msg)
         }
       }
-      match held_id_opt {
-        Some(hid) => self.delete_held_post(session, hid)
-        None => ()
-      }
+      match held_id_opt { Some(hid) => self.delete_held_post(session, hid), None => () }
 
       if is_stillfail_surface && sess_workspace.length() > 0 && (final_text.length() > 0 || resolved_paths.length() > 0) {
         match prepare_local_links(self.jobs.fs, final_text, resolved_paths, sess_workspace) {
@@ -3788,10 +3016,7 @@ pub fn WholeAgents::build_domain_handlers(
                 Ok(changed) => {
                   title_updated = changed
                   if changed {
-                    match self.on_thread_change {
-                      Some(cb) => cb(caller_ws, tid, None, now_ms)
-                      None => ()
-                    }
+                    match self.on_thread_change { Some(cb) => cb(caller_ws, tid, None, now_ms), None => () }
                   }
                 }
                 Err(e) => return station_tools::error_reply("set_auto_title failed: " + e.message)
@@ -3804,22 +3029,7 @@ pub fn WholeAgents::build_domain_handlers(
         let att_json_arr = attachments_to_json(attached_items)
         let att_json_opt = attachments_to_opt_json_str(attached_items)
         if has_payload {
-          let msg = station_store::NewMessage::{
-            thread: tid,
-            ts: platform_ts_opt,
-            author_kind: "agent",
-            author: session,
-            agent_identity: None,
-            text: Some(final_text),
-            attachments: att_json_opt,
-            quotes: None,
-            declared: kind_opt,
-            client: None,
-            card: card_json_opt,
-            options: None,
-            proposal: None,
-            at: now_ms,
-          }
+          let msg = new_message(tid, "agent", session, now_ms, ts=platform_ts_opt, text=Some(final_text), attachments=att_json_opt, declared=kind_opt, card=card_json_opt)
           match st.insert_message(msg) {
             Ok((n, _)) => {
               let ends = match parsed_decl {
@@ -3881,10 +3091,7 @@ pub fn WholeAgents::build_domain_handlers(
         station_tools::error_reply("text is empty")
       }
       if !is_stillfail_surface && has_payload {
-        let pkey = match (self.random_bytes_fn)(16) {
-          Ok(rb) => crypto::bytes_to_hex(rb)
-          Err(_) => tid.to_string() + ":" + now_ms.to_string()
-        }
+        let pkey = match (self.random_bytes_fn)(16) { Ok(rb) => crypto::bytes_to_hex(rb), Err(_) => tid.to_string() + ":" + now_ms.to_string() }
         let ext_req = ExternalPostRequest::{
           thread_id: tid,
           surface: thread_surface,
@@ -3906,30 +3113,18 @@ pub fn WholeAgents::build_domain_handlers(
           }
           None => ()
         }
-        match self.on_external_post {
-          Some(ext_cb) => return finalize_chat_post(ext_cb(ext_req))
-          None => ()
-        }
+        match self.on_external_post { Some(ext_cb) => return finalize_chat_post(ext_cb(ext_req)), None => () }
       }
       return finalize_chat_post(Ok(None))
     }
     if tool == "chat_state" {
-      let kind = match mcp_arg_str(args, "kind") {
-        Some(k) => k
-        None => return station_tools::error_reply("kind is required")
-      }
+      let kind = match station_common::json_str_field(args, "kind") { Some(k) => k, None => return station_tools::error_reply("kind is required") }
       if kind == "need_decision" {
         return station_tools::error_reply("need_decision is posted with chat_post: the question in the text, its options in a card; then the turn ends need_human")
       }
-      let decl = match parse_turn_declared(kind, args, has_active_watch=self.has_active_watch_job(session)) {
-        Ok(d) => d
-        Err(e) => return station_tools::error_reply(e)
-      }
-      let explicit_to = mcp_arg_str(args, "to")
-      let has_explicit_to = match explicit_to {
-        Some(s) if s.trim().length() > 0 => true
-        _ => false
-      }
+      let decl = match parse_turn_declared(kind, args, has_active_watch=self.has_active_watch_job(session)) { Ok(d) => d, Err(e) => return station_tools::error_reply(e) }
+      let explicit_to = station_common::json_str_field(args, "to")
+      let has_explicit_to = match explicit_to { Some(s) if s.trim().length() > 0 => true, _ => false }
       let state_tid = match resolve_owned_thread_id(st, session, explicit_to, caller_ws, home_ws) {
         Ok(id) => id
         Err(e) => {
@@ -3944,10 +3139,7 @@ pub fn WholeAgents::build_domain_handlers(
       match decl {
         station_sessions::TurnDeclared::NeedHuman(_) => {
           if kind != "block" {
-            let candidate_tids : Array[Int64] = match st.session_thread_ids(session, limit=64) {
-              Ok(ids) => ids
-              Err(_) => []
-            }
+            let candidate_tids : Array[Int64] = match st.session_thread_ids(session, limit=64) { Ok(ids) => ids, Err(_) => [] }
             if state_tid > 0L {
               let mut seen = false
               for i in 0..<candidate_tids.length() {
@@ -3955,7 +3147,7 @@ pub fn WholeAgents::build_domain_handlers(
               }
               if !seen { candidate_tids.push(state_tid) }
             }
-            let about_ts_opt : Option[String] = match mcp_arg_str(args, "about") {
+            let about_ts_opt : Option[String] = match station_common::json_str_field(args, "about") {
               Some(s) => {
                 let tr = s.trim()
                 if tr.length() > 0 { Some(tr) } else { None }
@@ -4012,21 +3204,15 @@ pub fn WholeAgents::build_domain_handlers(
       )
     }
     if tool == "chat_list" {
-      match mcp_handle_chat_list_cross(self, st, session, caller_ws, home_ws, args) {
-        Some(r) => return r
-        None => ()
-      }
-      let q = match mcp_arg_str(args, "query") {
-        Some(s) => s
-        None => ""
-      }
-      let limit = mcp_arg_int(args, "limit", 20)
+      match mcp_handle_chat_list_cross(self, st, session, caller_ws, home_ws, args) { Some(r) => return r, None => () }
+      let q = jstr_or(args, "query", "")
+      let limit = jint_or(args, "limit", 20)
       let filter = station_store::ChatListFilter::{
-        model: mcp_arg_str(args, "model"),
-        created_by: mcp_arg_str(args, "created_by"),
-        archived: mcp_arg_bool(args, "archived"),
-        project: mcp_arg_str(args, "project"),
-        offset: mcp_arg_int(args, "offset", 0),
+        model: station_common::json_str_field(args, "model"),
+        created_by: station_common::json_str_field(args, "created_by"),
+        archived: station_common::json_bool_field(args, "archived"),
+        project: station_common::json_str_field(args, "project"),
+        offset: jint_or(args, "offset", 0),
       }
       // Strictly scoped to `caller_ws` (NEVER `None`).
       match st.search_chat_threads(Some(caller_ws), Some(home_ws), q, filter, limit) {
@@ -4037,10 +3223,7 @@ pub fn WholeAgents::build_domain_handlers(
           }
           return station_tools::text_reply(
             base_codec::json_stringify(
-              base_codec::json_obj([
-                ("total", base_codec::json_int(total)),
-                ("chats", base_codec::json_arr(items)),
-              ]),
+              base_codec::json_obj([("total", base_codec::json_int(total)), ("chats", base_codec::json_arr(items))]),
             ),
           )
         }
@@ -4049,44 +3232,26 @@ pub fn WholeAgents::build_domain_handlers(
     }
     if tool == "chat_history" || tool == "chat_read" {
       if tool == "chat_read" {
-        match mcp_handle_chat_read_cross(self, st, session, caller_ws, args) {
-          Some(r) => return r
-          None => ()
-        }
+        match mcp_handle_chat_read_cross(self, st, session, caller_ws, args) { Some(r) => return r, None => () }
       }
       let target_opt = if tool == "chat_read" {
-        match mcp_arg_str(args, "chat") {
-          Some(c) => Some(c)
-          None => mcp_arg_str(args, "to")
-        }
+        match station_common::json_str_field(args, "chat") { Some(c) => Some(c), None => station_common::json_str_field(args, "to") }
       } else {
-        mcp_arg_str(args, "to")
+        station_common::json_str_field(args, "to")
       }
       if tool == "chat_read" && target_opt.is_none() {
         return station_tools::error_reply("chat is required for chat_read")
       }
       let tid = if tool == "chat_history" {
-        match resolve_owned_thread_id(st, session, target_opt, caller_ws, home_ws) {
-          Ok(id) => id
-          Err(e) => return station_tools::error_reply(e)
-        }
+        match resolve_owned_thread_id(st, session, target_opt, caller_ws, home_ws) { Ok(id) => id, Err(e) => return station_tools::error_reply(e) }
       } else {
-        match resolve_scoped_thread_id(st, session, target_opt, caller_ws, home_ws) {
-          Ok(id) => id
-          Err(e) => return station_tools::error_reply(e)
-        }
+        match resolve_scoped_thread_id(st, session, target_opt, caller_ws, home_ws) { Ok(id) => id, Err(e) => return station_tools::error_reply(e) }
       }
-      let fetch_ids = if tool == "chat_history" { parse_str_array_field(args, "fetch") } else { [] }
+      let fetch_ids = if tool == "chat_history" { jstr_arr_field(args, "fetch") } else { [] }
       let fetched_json : Array[base_codec::Json] = []
       if fetch_ids.length() > 0 {
-        let sess_row = match st.get_session(session) {
-          Ok(Some(sr)) => sr
-          _ => return station_tools::error_reply("unknown session: " + session)
-        }
-        let thr_row = match st.get_thread(tid) {
-          Ok(Some(tr)) => tr
-          _ => return station_tools::error_reply("unknown thread")
-        }
+        let sess_row = match st.get_session(session) { Ok(Some(sr)) => sr, _ => return station_tools::error_reply("unknown session: " + session) }
+        let thr_row = match st.get_thread(tid) { Ok(Some(tr)) => tr, _ => return station_tools::error_reply("unknown thread") }
         let dl_scope = caller_ws + "\u{0000}" + thr_row.surface
         let thread_connect = match st.db.first(
           "SELECT connect FROM thread_sessions WHERE thread = ?1 AND session = ?2 LIMIT 1",
@@ -4118,21 +3283,12 @@ pub fn WholeAgents::build_domain_handlers(
           }
           if matches.length() == 0 {
             fetched_json.push(
-              base_codec::json_obj([
-                ("id", base_codec::json_str(fid)),
-                ("error", base_codec::json_str("no unfetched file " + fid + " in thread")),
-              ]),
+              base_codec::json_obj([("id", base_codec::json_str(fid)), ("error", base_codec::json_str("no unfetched file " + fid + " in thread"))]),
             )
             continue
           }
-          let fname = match matches[0].get("name") {
-            Some(base_codec::Json::Str(s)) => s
-            _ => "attachment"
-          }
-          let fsize = match matches[0].get("size") {
-            Some(base_codec::Json::Num(v, _)) => v.to_int64()
-            _ => 0L
-          }
+          let fname = match matches[0].get("name") { Some(base_codec::Json::Str(s)) => s, _ => "attachment" }
+          let fsize = match matches[0].get("size") { Some(base_codec::Json::Num(v, _)) => v.to_int64(), _ => 0L }
           let furl : Option[String] = match matches[0].get("url") {
             Some(base_codec::Json::Str(s)) => if s.length() > 0 { Some(s) } else { None }
             _ => None
@@ -4188,10 +3344,7 @@ pub fn WholeAgents::build_domain_handlers(
                       match (self.jobs.fs.read_bytes)(cpath) {
                         Some(raw_bytes) => {
                           let _ = (self.jobs.fs.mkdir_p)(uploads_dir)
-                          let cpart_sfx = match (self.random_bytes_fn)(4) {
-                            Ok(rb) => crypto::bytes_to_hex(rb)
-                            Err(_) => now_ms.to_string()
-                          }
+                          let cpart_sfx = match (self.random_bytes_fn)(4) { Ok(rb) => crypto::bytes_to_hex(rb), Err(_) => now_ms.to_string() }
                           let part = dest_path + ".part-" + cpart_sfx
                           if (self.jobs.fs.write_bytes)(part, raw_bytes) && (self.jobs.fs.rename)(part, dest_path) {
                             ready_path = Some(dest_path)
@@ -4259,10 +3412,7 @@ pub fn WholeAgents::build_domain_handlers(
                 (
                   "error",
                   base_codec::json_str(
-                    match dl_error {
-                      Some(e) => e
-                      None => "platform download unavailable for " + fid
-                    },
+                    match dl_error { Some(e) => e, None => "platform download unavailable for " + fid },
                   ),
                 ),
               ]),
@@ -4291,10 +3441,7 @@ pub fn WholeAgents::build_domain_handlers(
                   Err(e) => return Err(e)
                 }
                 for ui in 0..<unresolved.length() {
-                  let target_n = match unresolved[ui].get("n") {
-                    Some(base_codec::Json::Num(v, _)) => v.to_int64()
-                    _ => continue
-                  }
+                  let target_n = match unresolved[ui].get("n") { Some(base_codec::Json::Num(v, _)) => v.to_int64(), _ => continue }
                   let msg_row = match t.first(
                     "SELECT author_kind, author, text, attachments, quotes FROM entries WHERE thread = ?1 AND n = ?2 AND kind = 'message' LIMIT 1",
                     [sql_db::int64_to_json(tid), sql_db::int64_to_json(target_n)],
@@ -4317,10 +3464,7 @@ pub fn WholeAgents::build_domain_handlers(
                     Some(le) => match le.get("attachments") { Some(base_codec::Json::Str(s)) => s, _ => "[]" }
                     None => match msg_row.get("attachments") { Some(base_codec::Json::Str(s)) => s, _ => "[]" }
                   }
-                  let att_list : Array[base_codec::Json] = match base_codec::json_parse(cur_att_raw) {
-                    base_codec::JsonParseResult::Ok(base_codec::Json::Arr(arr)) => arr
-                    _ => []
-                  }
+                  let att_list : Array[base_codec::Json] = match base_codec::json_parse(cur_att_raw) { base_codec::JsonParseResult::Ok(base_codec::Json::Arr(arr)) => arr, _ => [] }
                   let mut has_path = false
                   for ai in 0..<att_list.length() {
                     match base_codec::json_get(att_list[ai], "path") {
@@ -4412,24 +3556,18 @@ pub fn WholeAgents::build_domain_handlers(
             }
           }
         }
-        let has_before = mcp_arg_str(args, "before").is_some()
-        let has_limit = match base_codec::json_get(args, "limit") {
-          Some(base_codec::Json::Num(_, _)) => true
-          _ => false
-        }
+        let has_before = station_common::json_str_field(args, "before").is_some()
+        let has_limit = match base_codec::json_get(args, "limit") { Some(base_codec::Json::Num(_, _)) => true, _ => false }
         if !has_before && !has_limit {
           return station_tools::text_reply(
             base_codec::json_stringify(
-              base_codec::json_obj([
-                ("thread", base_codec::json_int64(tid)),
-                ("fetched", base_codec::json_arr(fetched_json)),
-              ]),
+              base_codec::json_obj([("thread", base_codec::json_int64(tid)), ("fetched", base_codec::json_arr(fetched_json))]),
             ),
           )
         }
       }
-      let limit = mcp_arg_int(args, "limit", 30)
-      let before_n : Option[Int64] = match mcp_arg_str(args, "before") {
+      let limit = jint_or(args, "limit", 30)
+      let before_n : Option[Int64] = match station_common::json_str_field(args, "before") {
         Some(bts) => if bts.length() > 0 {
           match st.db.first(
             "SELECT n FROM entries WHERE thread = ?1 AND ts = ?2 AND kind = 'message' LIMIT 1",
@@ -4519,23 +3657,14 @@ pub fn WholeAgents::build_domain_handlers(
       return mcp_handle_chat_configure(self, whole_store, st, session, caller_ws, home_ws, args, now_ms)
     }
     if tool == "chat_archive" {
-      match mcp_handle_chat_archive_cross(self, session, caller_ws, args) {
-        Some(r) => return r
-        None => ()
-      }
-      let raw_target = match mcp_arg_str(args, "chat") {
-        Some(c) => c.trim()
-        None => return station_tools::error_reply("chat is required")
-      }
+      match mcp_handle_chat_archive_cross(self, session, caller_ws, args) { Some(r) => return r, None => () }
+      let raw_target = match station_common::json_str_field(args, "chat") { Some(c) => c.trim(), None => return station_tools::error_reply("chat is required") }
       let stripped = cs_strip_query_if_link(raw_target)
       let mut target_opt : Option[String] = None
       match parse_chat_link_parts(stripped) {
         Some(lnk) => target_opt = Some(lnk.session_key)
         None => {
-          match st.get_session(stripped) {
-            Ok(Some(_)) => target_opt = Some(stripped)
-            _ => ()
-          }
+          match st.get_session(stripped) { Ok(Some(_)) => target_opt = Some(stripped), _ => () }
         }
       }
       let (target, tid) : (String, Int64) = match target_opt {
@@ -4549,21 +3678,12 @@ pub fn WholeAgents::build_domain_handlers(
             Ok(None) => return station_tools::error_reply("unknown session " + sk)
             Err(e) => return station_tools::error_reply(e)
           }
-          let t = match resolve_scoped_thread_id(st, sk, None, caller_ws, home_ws) {
-            Ok(id) => id
-            Err(e) => return station_tools::error_reply(e)
-          }
+          let t = match resolve_scoped_thread_id(st, sk, None, caller_ws, home_ws) { Ok(id) => id, Err(e) => return station_tools::error_reply(e) }
           (sk, t)
         }
         None => {
-          let t = match resolve_scoped_thread_id(st, session, Some(stripped), caller_ws, home_ws) {
-            Ok(id) => id
-            Err(e) => return station_tools::error_reply(e)
-          }
-          let tr = match st.get_thread(t) {
-            Ok(Some(row)) => row
-            _ => return station_tools::error_reply("unknown thread")
-          }
+          let t = match resolve_scoped_thread_id(st, session, Some(stripped), caller_ws, home_ws) { Ok(id) => id, Err(e) => return station_tools::error_reply(e) }
+          let tr = match st.get_thread(t) { Ok(Some(row)) => row, _ => return station_tools::error_reply("unknown thread") }
           let sk = match tr.home {
             Some(h) if h.length() > 0 => h
             _ => {
@@ -4606,24 +3726,12 @@ pub fn WholeAgents::build_domain_handlers(
       return mcp_handle_chat_create(self, whole_store, st, session, caller_ws, home_ws, args, now_ms)
     }
     if tool == "session_send" {
-      match mcp_handle_session_send_cross(self, st, session, caller_ws, args) {
-        Some(r) => return r
-        None => ()
-      }
-      let raw_target = match mcp_arg_str(args, "to") {
-        Some(t) => t.trim()
-        None => return station_tools::error_reply("to is required")
-      }
-      let target = match parse_chat_link_parts(raw_target) {
-        Some(lnk) => lnk.session_key
-        None => raw_target
-      }
-      let raw_body_text = match mcp_arg_str(args, "text") {
+      match mcp_handle_session_send_cross(self, st, session, caller_ws, args) { Some(r) => return r, None => () }
+      let raw_target = match station_common::json_str_field(args, "to") { Some(t) => t.trim(), None => return station_tools::error_reply("to is required") }
+      let target = match parse_chat_link_parts(raw_target) { Some(lnk) => lnk.session_key, None => raw_target }
+      let raw_body_text = match station_common::json_str_field(args, "text") {
         Some(t) => t
-        None => match mcp_arg_str(args, "message") {
-          Some(m) => m
-          None => return station_tools::error_reply("text is required")
-        }
+        None => match station_common::json_str_field(args, "message") { Some(m) => m, None => return station_tools::error_reply("text is required") }
       }
       let (from_title, from_link) = cs_sender_info(self, st, caller_ws, session)
       let body_text = cs_format_message_header(from_title, from_link, false, None) + "\n\n" + raw_body_text
@@ -4639,10 +3747,7 @@ pub fn WholeAgents::build_domain_handlers(
       if target_ws != caller_ws {
         return station_tools::error_reply("access denied: target session belongs to another workspace")
       }
-      let tid = match resolve_scoped_thread_id(st, target, None, caller_ws, home_ws) {
-        Ok(id) => id
-        Err(e) => return station_tools::error_reply(e)
-      }
+      let tid = match resolve_scoped_thread_id(st, target, None, caller_ws, home_ws) { Ok(id) => id, Err(e) => return station_tools::error_reply(e) }
       let send_files : Array[String] = []
       match base_codec::json_get(args, "files") {
         Some(base_codec::Json::Arr(xs)) => {
@@ -4658,10 +3763,7 @@ pub fn WholeAgents::build_domain_handlers(
         }
         _ => ()
       }
-      let caller_workspace = match st.get_session(session) {
-        Ok(Some(sr)) => sr.workspace
-        _ => ""
-      }
+      let caller_workspace = match st.get_session(session) { Ok(Some(sr)) => sr.workspace, _ => "" }
       let send_attached = if send_files.length() > 0 {
         if caller_workspace.length() == 0 || target_row.workspace.length() == 0 {
           return station_tools::error_reply("unknown session")
@@ -4675,22 +3777,7 @@ pub fn WholeAgents::build_domain_handlers(
       }
       let send_att_json_arr = attachments_to_json(send_attached)
       let send_att_opt = attachments_to_opt_json_str(send_attached)
-      let msg = station_store::NewMessage::{
-        thread: tid,
-        ts: None,
-        author_kind: "agent",
-        author: session,
-        agent_identity: None,
-        text: Some(body_text),
-        attachments: send_att_opt,
-        quotes: None,
-        declared: None,
-        client: None,
-        card: None,
-        options: None,
-        proposal: None,
-        at: now_ms,
-      }
+      let msg = new_message(tid, "agent", session, now_ms, text=Some(body_text), attachments=send_att_opt)
       match st.insert_message(msg, deliver_to=[target]) {
         Ok((n, _)) => {
           let posted_ts = station_store::format_message_ts(now_ms, n)
@@ -4739,7 +3826,7 @@ pub fn WholeAgents::build_domain_handlers(
       }
     }
     if tool == "chat_leave" {
-      let to_str = match mcp_arg_str(args, "to") {
+      let to_str = match station_common::json_str_field(args, "to") {
         Some(s) => {
           let tr = s.trim()
           if tr.length() == 0 {
@@ -4749,10 +3836,7 @@ pub fn WholeAgents::build_domain_handlers(
         }
         None => return station_tools::error_reply("to is required: CHANNEL/THREAD_TS of the thread to leave")
       }
-      let tid = match resolve_scoped_thread_id(st, session, Some(to_str), caller_ws, home_ws) {
-        Ok(id) => id
-        Err(e) => return station_tools::error_reply(e)
-      }
+      let tid = match resolve_scoped_thread_id(st, session, Some(to_str), caller_ws, home_ws) { Ok(id) => id, Err(e) => return station_tools::error_reply(e) }
       match st.is_session_in_thread(tid, session) {
         Ok(true) => ()
         Ok(false) => return station_tools::error_reply(to_str + " is not a conversation of this session")
@@ -4773,36 +3857,21 @@ pub fn WholeAgents::build_domain_handlers(
       }
     }
     if tool == "slack_api" {
-      let method = match mcp_arg_str(args, "method") {
-        Some(s) => s.trim()
-        None => ""
-      }
+      let method = match station_common::json_str_field(args, "method") { Some(s) => s.trim(), None => "" }
       if !is_valid_slack_method(method) {
         return station_tools::error_reply("not a Slack method: \"" + method + "\"")
       }
       if method.starts_with("admin.") || method.starts_with("apps.") || method.starts_with("oauth.") || method == "auth.revoke" {
         return station_tools::error_reply(method + " is not for agents: it manages the Slack app itself")
       }
-      let params = match base_codec::json_get(args, "params") {
-        Some(base_codec::Json::Obj(fields)) => base_codec::Json::Obj(fields)
-        _ => base_codec::json_obj([])
-      }
-      let sess_row_opt = match st.get_session(session) {
-        Ok(r) => r
-        Err(_) => None
-      }
-      let sess_runtime_opt : Option[String] = match sess_row_opt {
-        Some(sr) => Some(sr.runtime)
-        None => None
-      }
-      let via_connect : Option[String] = match mcp_arg_str(args, "to") {
+      let params = match base_codec::json_get(args, "params") { Some(base_codec::Json::Obj(fields)) => base_codec::Json::Obj(fields), _ => base_codec::json_obj([]) }
+      let sess_row_opt = match st.get_session(session) { Ok(r) => r, Err(_) => None }
+      let sess_runtime_opt : Option[String] = match sess_row_opt { Some(sr) => Some(sr.runtime), None => None }
+      let via_connect : Option[String] = match station_common::json_str_field(args, "to") {
         Some(to_raw) => {
           let tr = to_raw.trim()
           if tr.length() > 0 {
-            let tid = match resolve_scoped_thread_id(st, session, Some(tr), caller_ws, home_ws) {
-              Ok(id) => id
-              Err(e) => return station_tools::error_reply(e)
-            }
+            let tid = match resolve_scoped_thread_id(st, session, Some(tr), caller_ws, home_ws) { Ok(id) => id, Err(e) => return station_tools::error_reply(e) }
             match st.is_session_in_thread(tid, session) {
               Ok(true) => ()
               Ok(false) => return station_tools::error_reply(tr + " is not a conversation of this session")
@@ -4824,46 +3893,31 @@ pub fn WholeAgents::build_domain_handlers(
           None => None
         }
       }
-      let bot_opt : Option[String] = match mcp_arg_str(args, "bot") {
+      let bot_opt : Option[String] = match station_common::json_str_field(args, "bot") {
         Some(b) => {
           let tr = b.trim()
           if tr.length() > 0 { Some(tr) } else { None }
         }
         None => None
       }
-      let save_files = match mcp_arg_bool(args, "save_files") {
-        Some(b) => b
-        None => false
-      }
+      let save_files = jbool_or(args, "save_files", false)
       if save_files {
         return station_tools::error_reply("save_files is not yet supported on Pion station")
       }
       // Resolve target Slack connect and surface within `caller_ws` BEFORE write-thread ownership guard.
       let (resolved_cid, resolved_surface) : (String, String) = match self.on_resolve_slack_connect {
-        Some(resolver) => match resolver(caller_ws, via_connect, bot_opt, sess_runtime_opt) {
-          Ok(pair) => pair
-          Err(e) => return station_tools::error_reply(e)
-        }
-        None => match via_connect {
-          Some(cid) => (cid, "slack:" + cid)
-          None => return station_tools::error_reply("this station has no Slack bot in this chat's workspace")
-        }
+        Some(resolver) => match resolver(caller_ws, via_connect, bot_opt, sess_runtime_opt) { Ok(pair) => pair, Err(e) => return station_tools::error_reply(e) }
+        None => match via_connect { Some(cid) => (cid, "slack:" + cid), None => return station_tools::error_reply("this station has no Slack bot in this chat's workspace") }
       }
       let is_write = is_slack_write_method(method)
-      let channel_opt = match mcp_arg_str(params, "channel") {
-        Some(c) => Some(c)
-        None => mcp_arg_str(params, "channel_id")
-      }
+      let channel_opt = match station_common::json_str_field(params, "channel") { Some(c) => Some(c), None => station_common::json_str_field(params, "channel_id") }
       let mut resolved_thread_ts : Option[String] = None
       // Enforce Slack write-thread ownership guard using `station_tools::is_slack_write` + `thread_of_message` (fail-closed).
       if is_write {
         match channel_opt {
           Some(ch) => {
-            let named = mcp_arg_str(params, "thread_ts")
-            let about = match mcp_arg_str(params, "ts") {
-              Some(t) => Some(t)
-              None => mcp_arg_str(params, "timestamp")
-            }
+            let named = station_common::json_str_field(params, "thread_ts")
+            let about = match station_common::json_str_field(params, "ts") { Some(t) => Some(t), None => station_common::json_str_field(params, "timestamp") }
             resolved_thread_ts = match named {
               Some(n) => Some(n)
               None => match about {
@@ -4898,10 +3952,7 @@ pub fn WholeAgents::build_domain_handlers(
           None => ()
         }
       }
-      let posted_text = match mcp_arg_str(params, "text") {
-        Some(t) => t
-        None => ""
-      }
+      let posted_text = jstr_or(params, "text", "")
       match self.on_slack_api {
         Some(cb) => match cb(caller_ws, session, resolved_cid, method, params, save_files) {
           Ok(reply) => {
@@ -4910,17 +3961,11 @@ pub fn WholeAgents::build_domain_handlers(
               match channel_opt {
                 Some(ch) => {
                   let (result_ts, result_ch) : (Option[String], Option[String]) = match base_codec::json_parse(reply) {
-                    base_codec::JsonParseResult::Ok(rj) => (mcp_arg_str(rj, "ts"), mcp_arg_str(rj, "channel"))
+                    base_codec::JsonParseResult::Ok(rj) => (station_common::json_str_field(rj, "ts"), station_common::json_str_field(rj, "channel"))
                     base_codec::JsonParseResult::Err(_) => (None, None)
                   }
-                  let root_opt = match resolved_thread_ts {
-                    Some(r) => Some(r)
-                    None => result_ts
-                  }
-                  let where_ch = match (resolved_thread_ts, result_ch) {
-                    (None, Some(rc)) if rc.length() > 0 => rc
-                    _ => ch
-                  }
+                  let root_opt = match resolved_thread_ts { Some(r) => Some(r), None => result_ts }
+                  let where_ch = match (resolved_thread_ts, result_ch) { (None, Some(rc)) if rc.length() > 0 => rc, _ => ch }
                   match root_opt {
                     Some(root_ts) => {
                       match st.ensure_thread(resolved_surface, where_ch, root_ts, None, Some(session), now_ms) {
@@ -4930,22 +3975,7 @@ pub fn WholeAgents::build_domain_handlers(
                             match result_ts {
                               Some(rts) => {
                                 let _ = st.insert_message(
-                                  station_store::NewMessage::{
-                                    thread: wtid,
-                                    ts: Some(rts),
-                                    author_kind: "agent",
-                                    author: session,
-                                    agent_identity: None,
-                                    text: Some(posted_text),
-                                    attachments: None,
-                                    quotes: None,
-                                    declared: None,
-                                    client: None,
-                                    card: None,
-                                    options: None,
-                                    proposal: None,
-                                    at: now_ms,
-                                  },
+                                  new_message(wtid, "agent", session, now_ms, ts=Some(rts), text=Some(posted_text)),
                                 )
                               }
                               None => ()
@@ -4969,14 +3999,8 @@ pub fn WholeAgents::build_domain_handlers(
       }
     }
     if tool == "feishu_api" {
-      let method = match mcp_arg_str(args, "method") {
-        Some(s) => s
-        None => ""
-      }
-      let (verb, clean_path, raw_query) = match parse_feishu_api_method(method) {
-        Ok(parsed) => parsed
-        Err(e) => return station_tools::error_reply(e)
-      }
+      let method = jstr_or(args, "method", "")
+      let (verb, clean_path, raw_query) = match parse_feishu_api_method(method) { Ok(parsed) => parsed, Err(e) => return station_tools::error_reply(e) }
       if clean_path.starts_with("/open-apis/auth/") || clean_path.starts_with("/open-apis/application/") || clean_path.starts_with("/open-apis/app_engine/") {
         return station_tools::error_reply(clean_path + " is not for agents: it manages the Feishu app itself")
       }
@@ -4984,18 +4008,12 @@ pub fn WholeAgents::build_domain_handlers(
       if verb != "GET" && clean_path.starts_with("/open-apis/im/v1/messages") && !is_reactions_seg {
         return station_tools::error_reply("send, answer and change messages with chat_post (it keeps what is said in the conversation); feishu_api reads messages and adds reactions")
       }
-      let params = match base_codec::json_get(args, "params") {
-        Some(base_codec::Json::Obj(fields)) => base_codec::Json::Obj(fields)
-        _ => base_codec::json_obj([])
-      }
-      let via_connect : Option[String] = match mcp_arg_str(args, "to") {
+      let params = match base_codec::json_get(args, "params") { Some(base_codec::Json::Obj(fields)) => base_codec::Json::Obj(fields), _ => base_codec::json_obj([]) }
+      let via_connect : Option[String] = match station_common::json_str_field(args, "to") {
         Some(to_raw) => {
           let tr = to_raw.trim()
           if tr.length() > 0 {
-            let tid = match resolve_scoped_thread_id(st, session, Some(tr), caller_ws, home_ws) {
-              Ok(id) => id
-              Err(e) => return station_tools::error_reply(e)
-            }
+            let tid = match resolve_scoped_thread_id(st, session, Some(tr), caller_ws, home_ws) { Ok(id) => id, Err(e) => return station_tools::error_reply(e) }
             match st.is_session_in_thread(tid, session) {
               Ok(true) => ()
               Ok(false) => return station_tools::error_reply(tr + " is not a conversation of this session")
@@ -5039,14 +4057,8 @@ pub fn WholeAgents::build_domain_handlers(
       }
     }
     if tool == "session_history" {
-      match mcp_handle_session_history_cross(self, session, caller_ws, args) {
-        Some(r) => return r
-        None => ()
-      }
-      let raw_ref = match mcp_arg_str(args, "chat") {
-        Some(c) => c.trim()
-        None => ""
-      }
+      match mcp_handle_session_history_cross(self, session, caller_ws, args) { Some(r) => return r, None => () }
+      let raw_ref = match station_common::json_str_field(args, "chat") { Some(c) => c.trim(), None => "" }
       let mut target = if raw_ref.length() > 0 { raw_ref } else { session }
       let mut entry_hint : Option[Int] = None
       match parse_linked_session(target) {
@@ -5084,17 +4096,11 @@ pub fn WholeAgents::build_domain_handlers(
                       if srows.length() > 1 {
                         let names : Array[String] = []
                         for si in 0..<srows.length() {
-                          match srows[si].get("session") {
-                            Some(base_codec::Json::Str(sn)) => names.push(sn)
-                            _ => ()
-                          }
+                          match srows[si].get("session") { Some(base_codec::Json::Str(sn)) => names.push(sn), _ => () }
                         }
                         return station_tools::error_reply(raw_ref + " has several agents; give one of them as chat: " + names.join(", "))
                       }
-                      match srows[0].get("session") {
-                        Some(base_codec::Json::Str(sn)) => target = sn
-                        _ => ()
-                      }
+                      match srows[0].get("session") { Some(base_codec::Json::Str(sn)) => target = sn, _ => () }
                     }
                     Err(_) => ()
                   }
@@ -5115,9 +4121,9 @@ pub fn WholeAgents::build_domain_handlers(
         Ok(None) => return station_tools::error_reply("unknown session " + target)
         Err(e) => return station_tools::error_reply(e)
       }
-      let raw_limit = mcp_arg_int(args, "limit", 40)
+      let raw_limit = jint_or(args, "limit", 40)
       let limit = if raw_limit < 1 { 1 } else if raw_limit > 200 { 200 } else { raw_limit }
-      let raw_max_chars = mcp_arg_int(args, "max_chars", 1500)
+      let raw_max_chars = jint_or(args, "max_chars", 1500)
       let max_chars = if raw_max_chars < 100 { 100 } else if raw_max_chars > 4000 { 4000 } else { raw_max_chars }
       let before : Int = match base_codec::json_get(args, "before") {
         Some(base_codec::Json::Num(n, _)) => {
@@ -5128,16 +4134,10 @@ pub fn WholeAgents::build_domain_handlers(
           Some(v) => if v < 0L { 0 } else if v > 2147483647L { 2147483647 } else { v.to_int() }
           None => 0
         }
-        _ => match entry_hint {
-          Some(eh) => eh + 1 + (limit / 2)
-          None => 2147483647
-        }
+        _ => match entry_hint { Some(eh) => eh + 1 + (limit / 2), None => 2147483647 }
       }
       match self.session_history_fn {
-        Some(cb) => match cb(target, before, limit, max_chars) {
-          Ok(txt) => return station_tools::text_reply(txt)
-          Err(e) => return station_tools::error_reply(e)
-        }
+        Some(cb) => match cb(target, before, limit, max_chars) { Ok(txt) => return station_tools::text_reply(txt), Err(e) => return station_tools::error_reply(e) }
         None => ()
       }
       let row = match st.get_session(target) {
@@ -5161,10 +4161,7 @@ pub fn WholeAgents::build_domain_handlers(
         Ok(tl) => {
           let start = match base_codec::json_get(tl, "start") { Some(base_codec::Json::Num(n, _)) => n.to_int(), _ => 0 }
           let total = match base_codec::json_get(tl, "e" + "nd") { Some(base_codec::Json::Num(n, _)) => n.to_int(), _ => 0 }
-          let entries : Array[base_codec::Json] = match base_codec::json_get(tl, "entries") {
-            Some(base_codec::Json::Arr(xs)) => xs
-            _ => []
-          }
+          let entries : Array[base_codec::Json] = jarr_field(tl, "entries")
           if total == 0 {
             return station_tools::text_reply("Session " + target + " has no execution history yet.")
           }
@@ -5191,14 +4188,8 @@ pub fn WholeAgents::build_domain_handlers(
   }
 
   let search_handler = fn(session : String, tool : String, args : base_codec::Json) -> station_tools::ToolReply {
-    let st = match whole_store.require_open() {
-      Ok(s) => s
-      Err(e) => return station_tools::error_reply(e)
-    }
-    let caller_ws = match self.resolve_caller_ws(st, session) {
-      Ok(w) => w
-      Err(e) => return station_tools::error_reply(e)
-    }
+    let st = match whole_store.require_open() { Ok(s) => s, Err(e) => return station_tools::error_reply(e) }
+    let caller_ws = match self.resolve_caller_ws(st, session) { Ok(w) => w, Err(e) => return station_tools::error_reply(e) }
     let sep = self.jobs.fs.sep
     let agent_home = match self.agent_home_override {
       Some(ah) => if ah.length() > 0 { ah } else { nodepath::join(sep, [self.config.data_dir, "agent"]) }
@@ -5206,18 +4197,12 @@ pub fn WholeAgents::build_domain_handlers(
     }
     let comma_managed = self.is_comma_memory_managed(session)
     if tool == "skill_read" {
-      match mcp_handle_skill_read_cross(self, session, caller_ws, args, comma_managed) {
-        Some(r) => return r
-        None => ()
-      }
-      let name = match mcp_arg_str(args, "name") {
-        Some(s) => s.trim()
-        None => ""
-      }
+      match mcp_handle_skill_read_cross(self, session, caller_ws, args, comma_managed) { Some(r) => return r, None => () }
+      let name = match station_common::json_str_field(args, "name") { Some(s) => s.trim(), None => "" }
       if name.length() == 0 {
         return station_tools::error_reply("name is required: use a skill name returned by search")
       }
-      let file = match mcp_arg_str(args, "file") {
+      let file = match station_common::json_str_field(args, "file") {
         Some(f) => {
           if f.length() == 0 {
             return station_tools::error_reply("file must be a listed Markdown filename")
@@ -5237,10 +4222,7 @@ pub fn WholeAgents::build_domain_handlers(
       }
       // For Comma-managed sessions, ONLY read from the builtin release assets root (`<assets>/skills/<name>.md`
       // and `<assets>/skills/<name>/<file>`), never allowing a workspace skill to spoof a builtin skill.
-      let eff_assets_dir = match self.assets_dir_override {
-        Some(ad) if ad.length() > 0 => ad
-        _ => self.config.assets_dir
-      }
+      let eff_assets_dir = match self.assets_dir_override { Some(ad) if ad.length() > 0 => ad, _ => self.config.assets_dir }
       let found = if comma_managed {
         if eff_assets_dir.length() > 0 {
           read_builtin_skill_from_assets_nofollow(eff_assets_dir, name, file, sep)
@@ -5248,10 +4230,7 @@ pub fn WholeAgents::build_domain_handlers(
           None
         }
       } else {
-        let ws_rel = match ps_ws_rel_prefix_checked(caller_ws, home_ws) {
-          Ok(r) => r
-          Err(e) => return station_tools::error_reply(e)
-        }
+        let ws_rel = match ps_ws_rel_prefix_checked(caller_ws, home_ws) { Ok(r) => r, Err(e) => return station_tools::error_reply(e) }
         match read_skill_from_root_nofollow(agent_home, ws_rel, name, file, sep) {
           Some(res) => Some(res)
           None => if eff_assets_dir.length() > 0 {
@@ -5279,11 +4258,8 @@ pub fn WholeAgents::build_domain_handlers(
     if tool != "search" {
       return station_tools::error_reply("unsupported search tool: " + tool)
     }
-    let search_station_arg = mcp_arg_str(args, "station")
-    let q = match mcp_arg_str(args, "query") {
-      Some(s) => s.trim()
-      None => return station_tools::error_reply("query is required")
-    }
+    let search_station_arg = station_common::json_str_field(args, "station")
+    let q = match station_common::json_str_field(args, "query") { Some(s) => s.trim(), None => return station_tools::error_reply("query is required") }
     if q.length() == 0 {
       return station_tools::error_reply("query is required")
     }
@@ -5291,7 +4267,7 @@ pub fn WholeAgents::build_domain_handlers(
       return station_tools::error_reply("a search is at most 200 characters")
     }
     let all_kinds : Array[String] = ["chat", "message", "history", "job", "skill", "memory", "profile", "file"]
-    let asked_kinds = parse_str_array_field(args, "kinds")
+    let asked_kinds = jstr_arr_field(args, "kinds")
     let raw_kinds = if asked_kinds.length() > 0 { asked_kinds } else { all_kinds }
     let kinds : Array[String] = []
     for ki in 0..<raw_kinds.length() {
@@ -5304,15 +4280,12 @@ pub fn WholeAgents::build_domain_handlers(
     if comma_managed && kinds.length() == 0 {
       return station_tools::text_reply("This Comma Task uses Comma memory; local workspace memory and skills are not searched.")
     }
-    let raw_limit = mcp_arg_int(args, "limit", 5)
+    let raw_limit = jint_or(args, "limit", 5)
     let limit = if raw_limit < 1 { 1 } else if raw_limit > 50 { 50 } else { raw_limit }
     // If explicit remote `station` was given, defer directly to that station without scanning locally.
     match search_station_arg {
       Some(st_ref) if st_ref.trim().length() > 0 => {
-        match mcp_handle_search_cross(self, session, caller_ws, q, kinds, limit, Some(st_ref), fn() { [] }) {
-          Some(r) => return r
-          None => ()
-        }
+        match mcp_handle_search_cross(self, session, caller_ws, q, kinds, limit, Some(st_ref), fn() { [] }) { Some(r) => return r, None => () }
       }
       _ => ()
     }
@@ -5320,9 +4293,7 @@ pub fn WholeAgents::build_domain_handlers(
     let groups : Array[base_codec::Json] = []
     let flat_hits : Array[base_codec::Json] = []
     if words.length() == 0 {
-      return station_tools::text_reply(
-        base_codec::json_stringify(base_codec::json_obj([("groups", base_codec::json_arr(groups)), ("hits", base_codec::json_arr(flat_hits))])),
-      )
+      return mcp_json_reply(base_codec::json_obj([("groups", base_codec::json_arr(groups)), ("hits", base_codec::json_arr(flat_hits))]))
     }
     let ws_scope_sql =
     " CASE WHEN t.home IS NOT NULL THEN COALESCE(h.ws, ?1) = ?2" +
@@ -5348,9 +4319,9 @@ pub fn WholeAgents::build_domain_handlers(
           let n = if more { limit } else { rows.length() }
           for i in 0..<n {
             let r = rows[i]
-            let title = match ps_row_opt_str(r, "title") {
+            let title = match sql_row_opt_str(r, "title") {
               Some(s) => s
-              None => match ps_row_opt_str(r, "auto_title") { Some(a) => a, None => "(untitled)" }
+              None => match sql_row_opt_str(r, "auto_title") { Some(a) => a, None => "(untitled)" }
             }
             let chat_key = ps_row_str(r, "home")
             let fields : Array[(String, base_codec::Json)] = [
@@ -5510,10 +4481,7 @@ pub fn WholeAgents::build_domain_handlers(
               ("chat", base_codec::json_str(ps_row_str(r, "session_key"))),
               ("at", base_codec::json_int64(ps_row_i64(r, "started_at"))),
             ]
-            match ps_row_opt_i64(r, "port") {
-              Some(p) => fields.push(("port", base_codec::json_int64(p)))
-              None => ()
-            }
+            match ps_row_opt_i64(r, "port") { Some(p) => fields.push(("port", base_codec::json_int64(p))), None => () }
             let hj = base_codec::json_obj(fields)
             hits.push(hj)
             flat_hits.push(hj)
@@ -5627,9 +4595,9 @@ pub fn WholeAgents::build_domain_handlers(
           for i in 0..<profs.length() {
             let p = profs[i]
             if !profile_visible_in_ws(p, caller_ws, home_ws) { continue }
-            let pname = match mcp_arg_str(p, "name") { Some(s) => s, None => "" }
-            let prt = match mcp_arg_str(p, "runtime") { Some(s) => s, None => "" }
-            let pemail = match mcp_arg_str(p, "email") { Some(s) => s, None => "" }
+            let pname = match station_common::json_str_field(p, "name") { Some(s) => s, None => "" }
+            let prt = match station_common::json_str_field(p, "runtime") { Some(s) => s, None => "" }
+            let pemail = match station_common::json_str_field(p, "email") { Some(s) => s, None => "" }
             let hay = pname + " " + prt + " " + pemail
             if station_api::has_all_terms(hay, words) {
               if hits.length() >= limit {
@@ -5655,10 +4623,7 @@ pub fn WholeAgents::build_domain_handlers(
 
     // 7) `file`
     if kind_requested(kinds, "file") {
-      let sess_ws = match st.get_session(session) {
-        Ok(Some(sr)) => sr.workspace
-        _ => ""
-      }
+      let sess_ws = match st.get_session(session) { Ok(Some(sr)) => sr.workspace, _ => "" }
       if sess_ws.length() > 0 {
         let (fhits, fmore) = search_workspace_files_bounded(sess_ws, sep, words, limit)
         if fhits.length() > 0 {
@@ -5681,53 +4646,29 @@ pub fn WholeAgents::build_domain_handlers(
         }
       }
       if remote_kinds.length() > 0 {
-        match mcp_handle_search_cross(self, session, caller_ws, q, remote_kinds, limit, None, fn() { groups }) {
-          Some(r) => return r
-          None => ()
-        }
+        match mcp_handle_search_cross(self, session, caller_ws, q, remote_kinds, limit, None, fn() { groups }) { Some(r) => return r, None => () }
       }
     }
 
     station_tools::text_reply(
       base_codec::json_stringify(
-        base_codec::json_obj([
-          ("groups", base_codec::json_arr(groups)),
-          ("hits", base_codec::json_arr(flat_hits)),
-        ]),
+        base_codec::json_obj([("groups", base_codec::json_arr(groups)), ("hits", base_codec::json_arr(flat_hits))]),
       ),
     )
   }
 
   let job_handler = fn(session : String, tool : String, args : base_codec::Json) -> station_tools::ToolReply {
-    let st = match whole_store.require_open() {
-      Ok(s) => s
-      Err(e) => return station_tools::error_reply(e)
-    }
-    let caller_ws = match self.resolve_caller_ws(st, session) {
-      Ok(w) => w
-      Err(e) => return station_tools::error_reply(e)
-    }
+    let st = match whole_store.require_open() { Ok(s) => s, Err(e) => return station_tools::error_reply(e) }
+    let caller_ws = match self.resolve_caller_ws(st, session) { Ok(w) => w, Err(e) => return station_tools::error_reply(e) }
     if tool == "job_start" {
-      let command = match mcp_arg_str(args, "command") {
-        Some(c) => c
-        None => return station_tools::error_reply("command is required")
-      }
-      let name = match mcp_arg_str(args, "name") {
-        Some(n) => n
-        None => ""
-      }
-      let cwd = match mcp_arg_str(args, "cwd") {
+      let command = match station_common::json_str_field(args, "command") { Some(c) => c, None => return station_tools::error_reply("command is required") }
+      let name = jstr_or(args, "name", "")
+      let cwd = match station_common::json_str_field(args, "cwd") {
         Some(c) => if c.length() > 0 { c } else { self.config.data_dir }
         None => self.config.data_dir
       }
-      let port_opt : Option[Int] = match base_codec::json_get(args, "port") {
-        Some(base_codec::Json::Num(n, _)) => Some(n.to_int())
-        _ => None
-      }
-      let watch = match mcp_arg_bool(args, "watch") {
-        Some(b) => b
-        None => false
-      }
+      let port_opt : Option[Int] = match base_codec::json_get(args, "port") { Some(base_codec::Json::Num(n, _)) => Some(n.to_int()), _ => None }
+      let watch = jbool_or(args, "watch", false)
       let req = station_jobs::JobStartRequest::{
         session: session,
         name: name,
@@ -5764,19 +4705,11 @@ pub fn WholeAgents::build_domain_handlers(
       for i in 0..<list.length() {
         out.push(list[i].to_json())
       }
-      return station_tools::text_reply(
-        base_codec::json_stringify(base_codec::json_obj([("jobs", base_codec::json_arr(out))])),
-      )
+      return mcp_json_reply(base_codec::json_obj([("jobs", base_codec::json_arr(out))]))
     }
     if tool == "job_stop" || tool == "job_log" {
-      let id = match mcp_arg_str(args, "id") {
-        Some(s) => s
-        None => return station_tools::error_reply("id is required")
-      }
-      let job_rec = match self.jobs.get(id) {
-        Some(r) => r
-        None => return station_tools::error_reply("no job " + id)
-      }
+      let id = match station_common::json_str_field(args, "id") { Some(s) => s, None => return station_tools::error_reply("id is required") }
+      let job_rec = match self.jobs.get(id) { Some(r) => r, None => return station_tools::error_reply("no job " + id) }
       match session_effective_ws(st, job_rec.session, home_ws) {
         Ok(Some(jws)) => {
           if jws != caller_ws {
@@ -5789,20 +4722,14 @@ pub fn WholeAgents::build_domain_handlers(
       if tool == "job_stop" {
         match self.jobs.stop(id, now_ms) {
           Ok(rec) => {
-            match whole_store.update_job_state(rec) {
-              Ok(_) => ()
-              Err(e) => return station_tools::error_reply(e)
-            }
+            match whole_store.update_job_state(rec) { Ok(_) => (), Err(e) => return station_tools::error_reply(e) }
             return station_tools::text_reply(base_codec::json_stringify(rec.to_json()))
           }
           Err(e) => return station_tools::error_reply(e)
         }
       }
-      let lines = mcp_arg_int(args, "lines", 50)
-      match self.jobs.log(id, lines=lines) {
-        Ok(text) => return station_tools::text_reply(text)
-        Err(e) => return station_tools::error_reply(e)
-      }
+      let lines = jint_or(args, "lines", 50)
+      match self.jobs.log(id, lines=lines) { Ok(text) => return station_tools::text_reply(text), Err(e) => return station_tools::error_reply(e) }
     }
     station_tools::error_reply("unsupported job tool: " + tool)
   }
@@ -5811,34 +4738,19 @@ pub fn WholeAgents::build_domain_handlers(
     if tool != "project_manage" {
       return station_tools::error_reply("unsupported project tool: " + tool)
     }
-    let st = match whole_store.require_open() {
-      Ok(s) => s
-      Err(e) => return station_tools::error_reply(e)
-    }
-    let caller_ws = match self.resolve_caller_ws(st, session) {
-      Ok(w) => w
-      Err(e) => return station_tools::error_reply(e)
-    }
-    let action = match mcp_arg_str(args, "action") {
+    let st = match whole_store.require_open() { Ok(s) => s, Err(e) => return station_tools::error_reply(e) }
+    let caller_ws = match self.resolve_caller_ws(st, session) { Ok(w) => w, Err(e) => return station_tools::error_reply(e) }
+    let action = match station_common::json_str_field(args, "action") {
       Some(a) => a
       None => return station_tools::error_reply("action is required (list, set_info, rename, merge, reclassify)")
     }
     // Schema passes parameters under nested `args` object; fall back to top-level `args`.
-    let sub_args : base_codec::Json = match base_codec::json_get(args, "args") {
-      Some(base_codec::Json::Obj(o)) => base_codec::Json::Obj(o)
-      _ => args
-    }
+    let sub_args : base_codec::Json = match base_codec::json_get(args, "args") { Some(base_codec::Json::Obj(o)) => base_codec::Json::Obj(o), _ => args }
     let p_str = fn(k : String) -> Option[String] {
-      match mcp_arg_str(sub_args, k) {
-        Some(v) => Some(v)
-        None => mcp_arg_str(args, k)
-      }
+      match station_common::json_str_field(sub_args, k) { Some(v) => Some(v), None => station_common::json_str_field(args, k) }
     }
     if action == "list" {
-      let info_entries = match read_projects_info_map(self.jobs.fs, self.config.data_dir) {
-        Ok(m) => m
-        Err(e) => return station_tools::error_reply(e)
-      }
+      let info_entries = match read_projects_info_map(self.jobs.fs, self.config.data_dir) { Ok(m) => m, Err(e) => return station_tools::error_reply(e) }
       match st.db.all(
         "SELECT t.project, COUNT(*) AS cnt FROM threads t" +
         " LEFT JOIN sessions h ON h.key = t.home" +
@@ -5862,11 +4774,8 @@ pub fn WholeAgents::build_domain_handlers(
             let mut refs_arr : Array[String] = []
             for j in 0..<info_entries.length() {
               if info_entries[j].0 == entry_key {
-                match mcp_arg_str(info_entries[j].1, "note") {
-                  Some(ns) => note_str = ns
-                  None => ()
-                }
-                refs_arr = parse_str_array_field(info_entries[j].1, "refs")
+                match station_common::json_str_field(info_entries[j].1, "note") { Some(ns) => note_str = ns, None => () }
+                refs_arr = jstr_arr_field(info_entries[j].1, "refs")
                 break
               }
             }
@@ -5875,7 +4784,7 @@ pub fn WholeAgents::build_domain_handlers(
                 ("name", base_codec::json_str(name)),
                 ("count", cnt),
                 ("note", base_codec::json_str(note_str)),
-                ("refs", json_str_array(refs_arr)),
+                ("refs", jstr_arr(refs_arr)),
               ]),
             )
           }
@@ -5886,22 +4795,20 @@ pub fn WholeAgents::build_domain_handlers(
             if ek.starts_with(ws_prefix) {
               let pname = ek.slice(ws_prefix.length(), ek.length())
               if pname.length() > 0 && seen_names.get(pname).is_none() {
-                let note_str = match mcp_arg_str(ev, "note") { Some(ns) => ns, None => "" }
-                let refs_arr = parse_str_array_field(ev, "refs")
+                let note_str = match station_common::json_str_field(ev, "note") { Some(ns) => ns, None => "" }
+                let refs_arr = jstr_arr_field(ev, "refs")
                 projs.push(
                   base_codec::json_obj([
                     ("name", base_codec::json_str(pname)),
                     ("count", base_codec::json_int(0)),
                     ("note", base_codec::json_str(note_str)),
-                    ("refs", json_str_array(refs_arr)),
+                    ("refs", jstr_arr(refs_arr)),
                   ]),
                 )
               }
             }
           }
-          return station_tools::text_reply(
-            base_codec::json_stringify(base_codec::json_obj([("projects", base_codec::json_arr(projs))])),
-          )
+          return mcp_json_reply(base_codec::json_obj([("projects", base_codec::json_arr(projs))]))
         }
         Err(e) => return station_tools::error_reply("project_manage list failed: " + e.message)
       }
@@ -5914,50 +4821,35 @@ pub fn WholeAgents::build_domain_handlers(
     if action == "set_info" {
       let raw_name = match p_str("name") {
         Some(n) => n
-        None => match p_str("project") {
-          Some(n) => n
-          None => return station_tools::error_reply("name is required for set_info")
-        }
+        None => match p_str("project") { Some(n) => n, None => return station_tools::error_reply("name is required for set_info") }
       }
       let clean = match station_api::normalize_project_name(raw_name) {
         Ok(c) => if c.length() > 0 { c } else { return station_tools::error_reply("project name must not be empty") }
         Err(e) => return station_tools::error_reply(e)
       }
-      let store_map = match read_projects_info_map(self.jobs.fs, self.config.data_dir) {
-        Ok(m) => m
-        Err(e) => return station_tools::error_reply(e)
-      }
+      let store_map = match read_projects_info_map(self.jobs.fs, self.config.data_dir) { Ok(m) => m, Err(e) => return station_tools::error_reply(e) }
       let entry_key = caller_ws + ":" + clean
       let mut prev_note = ""
       let mut prev_refs : Array[String] = []
       for i in 0..<store_map.length() {
         if store_map[i].0 == entry_key {
-          match mcp_arg_str(store_map[i].1, "note") {
-            Some(ns) => prev_note = ns
-            None => ()
-          }
-          prev_refs = parse_str_array_field(store_map[i].1, "refs")
+          match station_common::json_str_field(store_map[i].1, "note") { Some(ns) => prev_note = ns, None => () }
+          prev_refs = jstr_arr_field(store_map[i].1, "refs")
           break
         }
       }
       // Preserve omitted `note` or `refs` on update (aligned with `station/src/sessions/projects.ts:1682`).
-      let note = match p_str("note") {
-        Some(s) => s
-        None => prev_note
-      }
+      let note = p_str("note").unwrap_or(prev_note)
       let refs_list = match base_codec::json_get(sub_args, "refs") {
-        Some(base_codec::Json::Arr(_)) => parse_str_array_field(sub_args, "refs")
-        _ => match base_codec::json_get(args, "refs") {
-          Some(base_codec::Json::Arr(_)) => parse_str_array_field(args, "refs")
-          _ => prev_refs
-        }
+        Some(base_codec::Json::Arr(_)) => jstr_arr_field(sub_args, "refs")
+        _ => match base_codec::json_get(args, "refs") { Some(base_codec::Json::Arr(_)) => jstr_arr_field(args, "refs"), _ => prev_refs }
       }
       let info_path = nodepath::join(self.jobs.fs.sep, [self.config.data_dir, "projects-info.json"])
       let entry_val = base_codec::json_obj([
         ("workspace", base_codec::json_str(caller_ws)),
         ("name", base_codec::json_str(clean)),
         ("note", base_codec::json_str(note)),
-        ("refs", json_str_array(refs_list)),
+        ("refs", jstr_arr(refs_list)),
         ("updatedAt", base_codec::json_int64(now_ms)),
       ])
       let next_map : Array[(String, base_codec::Json)] = []
@@ -5986,24 +4878,15 @@ pub fn WholeAgents::build_domain_handlers(
             ("workspace", base_codec::json_str(caller_ws)),
             ("name", base_codec::json_str(clean)),
             ("note", base_codec::json_str(note)),
-            ("refs", json_str_array(refs_list)),
+            ("refs", jstr_arr(refs_list)),
           ]),
         ),
       )
     }
     if action == "reclassify" {
-      let tid = match resolve_scoped_thread_id(st, session, p_str("chat"), caller_ws, home_ws) {
-        Ok(id) => id
-        Err(e) => return station_tools::error_reply(e)
-      }
-      let raw_proj = match p_str("project") {
-        Some(p) => p
-        None => return station_tools::error_reply("project is required for reclassify")
-      }
-      let clean = match station_api::normalize_project_name(raw_proj) {
-        Ok(c) => c
-        Err(e) => return station_tools::error_reply(e)
-      }
+      let tid = match resolve_scoped_thread_id(st, session, p_str("chat"), caller_ws, home_ws) { Ok(id) => id, Err(e) => return station_tools::error_reply(e) }
+      let raw_proj = match p_str("project") { Some(p) => p, None => return station_tools::error_reply("project is required for reclassify") }
+      let clean = match station_api::normalize_project_name(raw_proj) { Ok(c) => c, Err(e) => return station_tools::error_reply(e) }
       match st.update_thread_metadata(tid, None, Some(clean), None, None) {
         Ok(updated) => return station_tools::text_reply(
           base_codec::json_stringify(
@@ -6018,14 +4901,8 @@ pub fn WholeAgents::build_domain_handlers(
       }
     }
     if action == "rename" || action == "merge" {
-      let from_name = match p_str("from") {
-        Some(f) => f
-        None => return station_tools::error_reply("from is required for " + action)
-      }
-      let raw_to = match p_str("to") {
-        Some(t) => t
-        None => return station_tools::error_reply("to is required for " + action)
-      }
+      let from_name = match p_str("from") { Some(f) => f, None => return station_tools::error_reply("from is required for " + action) }
+      let raw_to = match p_str("to") { Some(t) => t, None => return station_tools::error_reply("to is required for " + action) }
       let to_name = match station_api::normalize_project_name(raw_to) {
         Ok(c) => if c.length() > 0 { c } else { return station_tools::error_reply("target project name must not be empty") }
         Err(e) => return station_tools::error_reply(e)
@@ -6063,10 +4940,7 @@ pub fn WholeAgents::build_domain_handlers(
 
   let managed_mcp_handler = fn(session : String, tool : String, args : base_codec::Json) -> station_tools::ToolReply {
     if tool == "mcp_servers" {
-      let st = match whole_store.require_open() {
-        Ok(s) => s
-        Err(e) => return station_tools::error_reply(e)
-      }
+      let st = match whole_store.require_open() { Ok(s) => s, Err(e) => return station_tools::error_reply(e) }
       let ws_opt : Option[String] = match st.get_session(session) {
         Ok(Some(row)) => match row.ws {
           Some(w) if w.length() > 0 => Some(w)
@@ -6092,33 +4966,12 @@ pub fn WholeAgents::build_domain_handlers(
       let post_card = fn(sess : String, text : String, card : base_codec::Json) -> Option[(Int, String)] {
         let home_ws = self.config.home_ws
         let c_ws = match ws_opt { Some(w) => w, None => home_ws }
-        let tid = match resolve_scoped_thread_id(st, sess, None, c_ws, home_ws) {
-          Ok(id) => id
-          Err(_) => return None
-        }
+        let tid = match resolve_scoped_thread_id(st, sess, None, c_ws, home_ws) { Ok(id) => id, Err(_) => return None }
         let ts = "mcp-card-" + now_ms.to_string() + "-" + self.mcp_asks.seq.to_string()
-        let msg = station_store::NewMessage::{
-          thread: tid,
-          ts: Some(ts),
-          author_kind: "agent",
-          author: sess,
-          agent_identity: None,
-          text: Some(text),
-          attachments: None,
-          quotes: None,
-          declared: None,
-          client: None,
-          card: Some(base_codec::json_stringify(card)),
-          options: None,
-          proposal: None,
-          at: now_ms,
-        }
+        let msg = new_message(tid, "agent", sess, now_ms, ts=Some(ts), text=Some(text), card=Some(base_codec::json_stringify(card)))
         match st.insert_message(msg) {
           Ok(_) => {
-            match self.on_mcp_card_posted {
-              Some(cb) => cb(tid)
-              None => ()
-            }
+            match self.on_mcp_card_posted { Some(cb) => cb(tid), None => () }
             Some((tid.to_int(), ts))
           }
           Err(_) => None
@@ -6132,42 +4985,24 @@ pub fn WholeAgents::build_domain_handlers(
     (base.managed_mcp)(session, tool, args)
   }
 
-  let rs_port = match self.remote_system_port {
-    Some(p) => p
-    None => default_mcp_remote_system_port("", "", self.job_fs)
-  }
+  let rs_port = match self.remote_system_port { Some(p) => p, None => default_mcp_remote_system_port("", "", self.job_fs) }
   let data_dir = self.config.data_dir
 
   let remote_handler = fn(session : String, tool : String, args : base_codec::Json) -> station_tools::ToolReply {
-    let st = match whole_store.require_open() {
-      Ok(s) => s
-      Err(e) => return station_tools::error_reply(e)
-    }
-    let caller_ws = match self.resolve_caller_ws(st, session) {
-      Ok(w) => w
-      Err(e) => return station_tools::error_reply(e)
-    }
+    let st = match whole_store.require_open() { Ok(s) => s, Err(e) => return station_tools::error_reply(e) }
+    let caller_ws = match self.resolve_caller_ws(st, session) { Ok(w) => w, Err(e) => return station_tools::error_reply(e) }
     handle_remote_domain_tool(rs_port, data_dir, McpSessionStorePort::from_sqlite(st), caller_ws, session, tool, args, now_ms)
   }
 
   let system_handler = fn(session : String, tool : String, args : base_codec::Json) -> station_tools::ToolReply {
-    let st = match whole_store.require_open() {
-      Ok(s) => s
-      Err(e) => return station_tools::error_reply(e)
-    }
-    let caller_ws = match self.resolve_caller_ws(st, session) {
-      Ok(w) => w
-      Err(e) => return station_tools::error_reply(e)
-    }
+    let st = match whole_store.require_open() { Ok(s) => s, Err(e) => return station_tools::error_reply(e) }
+    let caller_ws = match self.resolve_caller_ws(st, session) { Ok(w) => w, Err(e) => return station_tools::error_reply(e) }
     handle_system_domain_tool(rs_port, data_dir, home_ws, McpSessionStorePort::from_sqlite(st), caller_ws, session, tool, args, now_ms)
   }
 
   let secret_handler = fn(session : String, tool : String, args : base_codec::Json) -> station_tools::ToolReply {
     if tool == "sign_in" {
-      match self.signin_tool_override {
-        Some(f) => return f(session, tool, args)
-        None => return (base.secret)(session, tool, args)
-      }
+      match self.signin_tool_override { Some(f) => return f(session, tool, args), None => return (base.secret)(session, tool, args) }
     }
     if tool == "secret_list"
     || tool == "secret_use"
@@ -6191,18 +5026,9 @@ pub fn WholeAgents::build_domain_handlers(
     (base.secret)(session, tool, args)
   }
 
-  let device_handler = match self.device_tool_override {
-    Some(f) => f
-    None => base.device
-  }
-  let screen_handler = match self.screen_tool_override {
-    Some(f) => f
-    None => base.screen
-  }
-  let browser_handler = match self.browser_tool_override {
-    Some(f) => f
-    None => base.browser
-  }
+  let device_handler = self.device_tool_override.unwrap_or(base.device)
+  let screen_handler = self.screen_tool_override.unwrap_or(base.screen)
+  let browser_handler = self.browser_tool_override.unwrap_or(base.browser)
 
   let password_handler = fn(session : String, tool : String, args : base_codec::Json) -> station_tools::ToolReply {
     handle_password_mcp_tool(whole_store, session, tool, args, home_ws, now_ms, events_opt=eff_vault_deps.events)
@@ -6266,10 +5092,7 @@ pub fn WholeAgents::handle_mcp_http_with_handlers_or_defer(
   let tools_host = station_tools::ToolsHost::{
     resolve_token: fn(tok : String) -> Option[String] { self.resolve_token_ct(tok) },
     call_context: fn(session : String) -> station_tools::CallContext {
-      let bound = match self.is_workspace_bound {
-        Some(f) => f(session)
-        None => self.bound_to_workspace
-      }
+      let bound = match self.is_workspace_bound { Some(f) => f(session), None => self.bound_to_workspace }
       station_tools::CallContext::{
         session: session,
         unbound_reason: if bound {
@@ -6282,10 +5105,7 @@ pub fn WholeAgents::handle_mcp_http_with_handlers_or_defer(
     static_tools: fn() -> Array[station_tools::ToolDecl] { self.wired_tools() },
     dynamic_tools: fn(_session : String) -> Array[station_tools::ToolDecl] { (self.dynamic_tools_fn)() },
     listing_of: fn(session : String) -> Option[station_tools::Listing] {
-      let rt = match self.session_runtimes.get(session) {
-        Some(r) => r
-        None => "claude"
-      }
+      let rt = self.session_runtimes.get(session).unwrap_or("claude")
       station_tools::listing_for(rt, false)
     },
     call_tool: fn(session : String, tool : String, args : base_codec::Json) -> station_tools::ToolReply {
@@ -6303,35 +5123,6 @@ pub fn WholeAgents::handle_mcp_http_with_handlers_or_defer(
   }
 }
 
-/// Pure dependency-injected `/mcp` HTTP handler (no SQLite FFI references).
-pub fn WholeAgents::handle_mcp_http_with_handlers(
-  self : WholeAgents,
-  method : String,
-  path : String,
-  host_header : Option[String],
-  origin_header : Option[String],
-  authorization : Option[String],
-  body : String,
-  handlers : station_tools::DomainHandlers,
-) -> McpHttpResponse {
-  match self.handle_mcp_http_with_handlers_or_defer(
-    method,
-    path,
-    host_header,
-    origin_header,
-    authorization,
-    body,
-    handlers,
-    [],
-  ) {
-    McpHttpOrDefer::Immediate(r) => r
-    McpHttpOrDefer::DeferredCall(_, _, _, _, _) => McpHttpResponse::{
-      status: 500,
-      content_type: "application/json",
-      body: "{\"error\":\"unexpected deferred call\"}",
-    }
-  }
-}
 /// Handle a local HTTP request to `/mcp` with optional async deferral (`secret_run`).
 pub fn WholeAgents::handle_mcp_http_or_defer(
   self : WholeAgents,
@@ -6430,35 +5221,14 @@ pub fn WholeAgents::deferred_file_for_session(
   if upload_name.length() == 0 {
     return None
   }
-  let st = match whole_store.store {
-    Some(s) => s
-    None => return None
-  }
+  let st = match whole_store.store { Some(s) => s, None => return None }
   let parse_row = fn(r : Map[String, base_codec::Json]) -> DeferredSessionFile {
-    let tid = match r.get("thread") {
-      Some(base_codec::Json::Num(v, _)) => v.to_int64()
-      _ => 0L
-    }
-    let surf = match r.get("surface") {
-      Some(base_codec::Json::Str(s)) => s
-      _ => ""
-    }
-    let cid = match r.get("ts_connect") {
-      Some(base_codec::Json::Str(s)) => s
-      _ => ""
-    }
-    let fid = match r.get("df_file_id") {
-      Some(base_codec::Json::Str(s)) => s
-      _ => ""
-    }
-    let fname = match r.get("df_name") {
-      Some(base_codec::Json::Str(s)) => s
-      _ => "attachment"
-    }
-    let fsize = match r.get("df_size") {
-      Some(base_codec::Json::Num(v, _)) => v.to_int64()
-      _ => 0L
-    }
+    let tid = match r.get("thread") { Some(base_codec::Json::Num(v, _)) => v.to_int64(), _ => 0L }
+    let surf = match r.get("surface") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+    let cid = match r.get("ts_connect") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+    let fid = match r.get("df_file_id") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+    let fname = match r.get("df_name") { Some(base_codec::Json::Str(s)) => s, _ => "attachment" }
+    let fsize = match r.get("df_size") { Some(base_codec::Json::Num(v, _)) => v.to_int64(), _ => 0L }
     let furl = match r.get("df_url") {
       Some(base_codec::Json::Str(s)) => if s.length() > 0 { Some(s) } else { None }
       _ => None
@@ -6523,10 +5293,7 @@ pub fn WholeAgents::check_cached_deferred_thumb(
     Some(u) => if u.length() > 0 { u } else { return None }
     None => return None
   }
-  let st = match whole_store.store {
-    Some(s) => s
-    None => return None
-  }
+  let st = match whole_store.store { Some(s) => s, None => return None }
   let caller_ws = match st.get_session(session) {
     Ok(Some(sr)) => match sr.ws {
       Some(w) => if w.length() > 0 { w } else { self.config.home_ws }
@@ -6562,10 +5329,7 @@ pub fn WholeAgents::commit_deferred_thumb_bytes(
     Some(u) => if u.length() > 0 { u } else { return Err("no thumbnail url") }
     None => return Err("no thumbnail url")
   }
-  let st = match whole_store.store {
-    Some(s) => s
-    None => return Err("store unavailable")
-  }
+  let st = match whole_store.store { Some(s) => s, None => return Err("store unavailable") }
   let rlen = bytes.length().to_int64()
   if rlen <= 0L || rlen > MAX_AGENT_FILE_BYTES {
     return Err("invalid thumbnail size")
@@ -6585,10 +5349,7 @@ pub fn WholeAgents::commit_deferred_thumb_bytes(
   let (ext, mime) = sniff_image_format(bytes)
   let dest_path = base + "." + ext
   let _ = (self.jobs.fs.mkdir_p)(thumbs_dir)
-  let sfx = match (self.random_bytes_fn)(4) {
-    Ok(rb) => crypto::bytes_to_hex(rb)
-    Err(_) => "tmp"
-  }
+  let sfx = match (self.random_bytes_fn)(4) { Ok(rb) => crypto::bytes_to_hex(rb), Err(_) => "tmp" }
   let part = dest_path + ".part-" + sfx
   if (self.jobs.fs.write_bytes)(part, bytes) && (self.jobs.fs.rename)(part, dest_path) {
     Ok((dest_path, mime))
@@ -6612,23 +5373,14 @@ pub fn download_and_stage_deferred_attachment(
   if req.size > MAX_AGENT_FILE_BYTES {
     return Err("over 50 MB")
   }
-  let dl_cb = match on_platform_download {
-    Some(cb) => cb
-    None => return Err("platform download unavailable for " + req.file_id)
-  }
-  let raw_bytes = match dl_cb(req) {
-    Ok(b) => b
-    Err(e) => return Err(e)
-  }
+  let dl_cb = match on_platform_download { Some(cb) => cb, None => return Err("platform download unavailable for " + req.file_id) }
+  let raw_bytes = match dl_cb(req) { Ok(b) => b, Err(e) => return Err(e) }
   let rlen = raw_bytes.length().to_int64()
   if rlen > MAX_AGENT_FILE_BYTES {
     return Err("over 50 MB")
   }
   let _ = (fs.mkdir_p)(uploads_dir)
-  let part_sfx = match random_bytes_fn(4) {
-    Ok(rb) => crypto::bytes_to_hex(rb)
-    Err(_) => now_ms.to_string()
-  }
+  let part_sfx = match random_bytes_fn(4) { Ok(rb) => crypto::bytes_to_hex(rb), Err(_) => now_ms.to_string() }
   let part = dest_path + ".part-" + part_sfx
   if (fs.write_bytes)(part, raw_bytes) && (fs.rename)(part, dest_path) {
     Ok((dest_path, rlen))
@@ -6650,10 +5402,7 @@ pub fn WholeAgents::download_deferred_thumb(
     Some(u) => if u.length() > 0 { u } else { return Ok(None) }
     None => return Ok(None)
   }
-  let st = match whole_store.store {
-    Some(s) => s
-    None => return Ok(None)
-  }
+  let st = match whole_store.store { Some(s) => s, None => return Ok(None) }
   let caller_ws = match st.get_session(session) {
     Ok(Some(sr)) => match sr.ws {
       Some(w) => if w.length() > 0 { w } else { self.config.home_ws }
@@ -6674,10 +5423,7 @@ pub fn WholeAgents::download_deferred_thumb(
       None => ()
     }
   }
-  let dl_cb = match self.on_platform_download {
-    Some(cb) => cb
-    None => return Err("platform download unavailable for " + def.file_id)
-  }
+  let dl_cb = match self.on_platform_download { Some(cb) => cb, None => return Err("platform download unavailable for " + def.file_id) }
   let bytes = match dl_cb(PlatformDownloadRequest::{
     workspace: caller_ws,
     surface: def.surface,
@@ -6697,10 +5443,7 @@ pub fn WholeAgents::download_deferred_thumb(
   let (ext, mime) = sniff_image_format(bytes)
   let dest_path = base + "." + ext
   let _ = (self.jobs.fs.mkdir_p)(thumbs_dir)
-  let sfx = match (self.random_bytes_fn)(4) {
-    Ok(rb) => crypto::bytes_to_hex(rb)
-    Err(_) => "tmp"
-  }
+  let sfx = match (self.random_bytes_fn)(4) { Ok(rb) => crypto::bytes_to_hex(rb), Err(_) => "tmp" }
   let part = dest_path + ".part-" + sfx
   if (self.jobs.fs.write_bytes)(part, bytes) && (self.jobs.fs.rename)(part, dest_path) {
     Ok(Some((dest_path, mime)))
@@ -6720,14 +5463,8 @@ pub fn WholeAgents::try_resolve_deferred_from_cache(
   def : DeferredSessionFile,
   now_ms : Int64,
 ) -> Option[String] {
-  let st = match whole_store.store {
-    Some(s) => s
-    None => return None
-  }
-  let sess_row = match st.get_session(session) {
-    Ok(Some(sr)) => sr
-    _ => return None
-  }
+  let st = match whole_store.store { Some(s) => s, None => return None }
+  let sess_row = match st.get_session(session) { Ok(Some(sr)) => sr, _ => return None }
   let caller_ws = match sess_row.ws {
     Some(w) => if w.length() > 0 { w } else { self.config.home_ws }
     None => self.config.home_ws
@@ -6754,10 +5491,7 @@ pub fn WholeAgents::try_resolve_deferred_from_cache(
               match (self.jobs.fs.read_bytes)(cpath) {
                 Some(raw_bytes) => {
                   let _ = (self.jobs.fs.mkdir_p)(uploads_dir)
-                  let sfx = match (self.random_bytes_fn)(4) {
-                    Ok(rb) => crypto::bytes_to_hex(rb)
-                    Err(_) => now_ms.to_string()
-                  }
+                  let sfx = match (self.random_bytes_fn)(4) { Ok(rb) => crypto::bytes_to_hex(rb), Err(_) => now_ms.to_string() }
                   let part = dest_path + ".part-" + sfx
                   if (self.jobs.fs.write_bytes)(part, raw_bytes) && (self.jobs.fs.rename)(part, dest_path) {
                     ready_size = raw_bytes.length().to_int64()
@@ -6779,10 +5513,7 @@ pub fn WholeAgents::try_resolve_deferred_from_cache(
   if ready_size < 0L {
     return None
   }
-  match self.finalize_resolved_deferred_file(st, def, dest_path, ready_size, now_ms) {
-    Ok(p) => Some(p)
-    Err(_) => None
-  }
+  match self.finalize_resolved_deferred_file(st, def, dest_path, ready_size, now_ms) { Ok(p) => Some(p), Err(_) => None }
 }
 
 /// Persists already-downloaded deferred file bytes into `<workspace>/uploads/<upload_name>`, updates
@@ -6795,14 +5526,8 @@ pub fn WholeAgents::commit_deferred_file_bytes(
   raw_bytes : Bytes,
   now_ms : Int64,
 ) -> Result[String, String] {
-  let st = match whole_store.store {
-    Some(s) => s
-    None => return Err("store unavailable")
-  }
-  let sess_row = match st.get_session(session) {
-    Ok(Some(sr)) => sr
-    _ => return Err("unknown session: " + session)
-  }
+  let st = match whole_store.store { Some(s) => s, None => return Err("store unavailable") }
+  let sess_row = match st.get_session(session) { Ok(Some(sr)) => sr, _ => return Err("unknown session: " + session) }
   let rlen = raw_bytes.length().to_int64()
   if rlen > MAX_AGENT_FILE_BYTES {
     return Err("over 50 MB")
@@ -6815,10 +5540,7 @@ pub fn WholeAgents::commit_deferred_file_bytes(
   let uploads_dir = nodepath::join(self.jobs.fs.sep, [sess_row.workspace, "uploads"])
   let dest_path = nodepath::join(self.jobs.fs.sep, [uploads_dir, def.upload_name])
   let _ = (self.jobs.fs.mkdir_p)(uploads_dir)
-  let sfx = match (self.random_bytes_fn)(4) {
-    Ok(rb) => crypto::bytes_to_hex(rb)
-    Err(_) => now_ms.to_string()
-  }
+  let sfx = match (self.random_bytes_fn)(4) { Ok(rb) => crypto::bytes_to_hex(rb), Err(_) => now_ms.to_string() }
   let part = dest_path + ".part-" + sfx
   if (self.jobs.fs.write_bytes)(part, raw_bytes) && (self.jobs.fs.rename)(part, dest_path) {
     let cutoff_ms = now_ms - 30L * 86400L * 1000L
@@ -6874,10 +5596,7 @@ fn WholeAgents::finalize_resolved_deferred_file(
       Err(e) => return Err(e)
     }
     for ui in 0..<unresolved.length() {
-      let target_n = match unresolved[ui].get("n") {
-        Some(base_codec::Json::Num(v, _)) => v.to_int64()
-        _ => continue
-      }
+      let target_n = match unresolved[ui].get("n") { Some(base_codec::Json::Num(v, _)) => v.to_int64(), _ => continue }
       let msg_row = match t.first(
         "SELECT author_kind, author, text, attachments, quotes FROM entries WHERE thread = ?1 AND n = ?2 AND kind = 'message' LIMIT 1",
         [sql_db::int64_to_json(def.thread), sql_db::int64_to_json(target_n)],
@@ -6932,14 +5651,8 @@ pub fn WholeAgents::fetch_deferred_file_for_session(
   def : DeferredSessionFile,
   now_ms : Int64,
 ) -> Result[String, String] {
-  let st = match whole_store.store {
-    Some(s) => s
-    None => return Err("store unavailable")
-  }
-  let sess_row = match st.get_session(session) {
-    Ok(Some(sr)) => sr
-    _ => return Err("unknown session: " + session)
-  }
+  let st = match whole_store.store { Some(s) => s, None => return Err("store unavailable") }
+  let sess_row = match st.get_session(session) { Ok(Some(sr)) => sr, _ => return Err("unknown session: " + session) }
   let caller_ws = match sess_row.ws {
     Some(w) => if w.length() > 0 { w } else { self.config.home_ws }
     None => self.config.home_ws
@@ -6971,10 +5684,7 @@ pub fn WholeAgents::fetch_deferred_file_for_session(
               match (self.jobs.fs.read_bytes)(cpath) {
                 Some(raw_bytes) => {
                   let _ = (self.jobs.fs.mkdir_p)(uploads_dir)
-                  let sfx = match (self.random_bytes_fn)(4) {
-                    Ok(rb) => crypto::bytes_to_hex(rb)
-                    Err(_) => now_ms.to_string()
-                  }
+                  let sfx = match (self.random_bytes_fn)(4) { Ok(rb) => crypto::bytes_to_hex(rb), Err(_) => now_ms.to_string() }
                   let part = dest_path + ".part-" + sfx
                   if (self.jobs.fs.write_bytes)(part, raw_bytes) && (self.jobs.fs.rename)(part, dest_path) {
                     ready_path = Some(dest_path)
@@ -6998,10 +5708,7 @@ pub fn WholeAgents::fetch_deferred_file_for_session(
     if def.size > MAX_AGENT_FILE_BYTES {
       return Err("over 50 MB")
     }
-    let dl_cb = match self.on_platform_download {
-      Some(cb) => cb
-      None => return Err("platform download unavailable for " + def.file_id)
-    }
+    let dl_cb = match self.on_platform_download { Some(cb) => cb, None => return Err("platform download unavailable for " + def.file_id) }
     let raw_bytes = match dl_cb(PlatformDownloadRequest::{
       workspace: caller_ws,
       surface: def.surface,
@@ -7019,10 +5726,7 @@ pub fn WholeAgents::fetch_deferred_file_for_session(
       return Err("over 50 MB")
     }
     let _ = (self.jobs.fs.mkdir_p)(uploads_dir)
-    let sfx = match (self.random_bytes_fn)(4) {
-      Ok(rb) => crypto::bytes_to_hex(rb)
-      Err(_) => now_ms.to_string()
-    }
+    let sfx = match (self.random_bytes_fn)(4) { Ok(rb) => crypto::bytes_to_hex(rb), Err(_) => now_ms.to_string() }
     let part = dest_path + ".part-" + sfx
     if (self.jobs.fs.write_bytes)(part, raw_bytes) && (self.jobs.fs.rename)(part, dest_path) {
       ready_path = Some(dest_path)
@@ -7045,10 +5749,7 @@ pub fn WholeAgents::fetch_deferred_file_for_session(
       return Err("failed to write downloaded file " + def.file_id)
     }
   }
-  let local_path = match ready_path {
-    Some(p) => p
-    None => return Err("platform download unavailable for " + def.file_id)
-  }
+  let local_path = match ready_path { Some(p) => p, None => return Err("platform download unavailable for " + def.file_id) }
   let att_fields : Array[(String, base_codec::Json)] = [
     ("name", base_codec::json_str(def.name)),
     ("path", base_codec::json_str(local_path)),
@@ -7074,10 +5775,7 @@ pub fn WholeAgents::fetch_deferred_file_for_session(
       Err(e) => return Err(e)
     }
     for ui in 0..<unresolved.length() {
-      let target_n = match unresolved[ui].get("n") {
-        Some(base_codec::Json::Num(v, _)) => v.to_int64()
-        _ => continue
-      }
+      let target_n = match unresolved[ui].get("n") { Some(base_codec::Json::Num(v, _)) => v.to_int64(), _ => continue }
       let msg_row = match t.first(
         "SELECT author_kind, author, text, attachments, quotes FROM entries WHERE thread = ?1 AND n = ?2 AND kind = 'message' LIMIT 1",
         [sql_db::int64_to_json(def.thread), sql_db::int64_to_json(target_n)],
@@ -7100,10 +5798,7 @@ pub fn WholeAgents::fetch_deferred_file_for_session(
         Some(le) => match le.get("attachments") { Some(base_codec::Json::Str(s)) => s, _ => "[]" }
         None => match msg_row.get("attachments") { Some(base_codec::Json::Str(s)) => s, _ => "[]" }
       }
-      let att_list : Array[base_codec::Json] = match base_codec::json_parse(cur_att_raw) {
-        base_codec::JsonParseResult::Ok(base_codec::Json::Arr(arr)) => arr
-        _ => []
-      }
+      let att_list : Array[base_codec::Json] = match base_codec::json_parse(cur_att_raw) { base_codec::JsonParseResult::Ok(base_codec::Json::Arr(arr)) => arr, _ => [] }
       let mut has_path = false
       for ai in 0..<att_list.length() {
         match base_codec::json_get(att_list[ai], "path") {
@@ -7165,10 +5860,7 @@ pub fn WholeAgents::validate_and_persist_turn_state(
   home_ws : String,
   deadline_ms : Int64 = 0L,
 ) -> Result[Unit, (Bool, String)] {
-  let kind = match mcp_arg_str(args, "kind") {
-    Some(k) => k
-    None => return Err((false, "kind is required"))
-  }
+  let kind = match station_common::json_str_field(args, "kind") { Some(k) => k, None => return Err((false, "kind is required")) }
   if kind == "need_decision" {
     return Err(
       (
@@ -7177,15 +5869,9 @@ pub fn WholeAgents::validate_and_persist_turn_state(
       ),
     )
   }
-  let decl = match parse_turn_declared(kind, args, has_active_watch=self.has_active_watch_job(session)) {
-    Ok(d) => d
-    Err(e) => return Err((false, e))
-  }
-  let explicit_to = mcp_arg_str(args, "to")
-  let has_explicit_to = match explicit_to {
-    Some(s) if s.trim().length() > 0 => true
-    _ => false
-  }
+  let decl = match parse_turn_declared(kind, args, has_active_watch=self.has_active_watch_job(session)) { Ok(d) => d, Err(e) => return Err((false, e)) }
+  let explicit_to = station_common::json_str_field(args, "to")
+  let has_explicit_to = match explicit_to { Some(s) if s.trim().length() > 0 => true, _ => false }
   let state_tid = match resolve_owned_thread_id(st, session, explicit_to, caller_ws, home_ws) {
     Ok(id) => id
     Err(e) => {
@@ -7195,7 +5881,7 @@ pub fn WholeAgents::validate_and_persist_turn_state(
       0L
     }
   }
-  let about_ts_opt : Option[String] = match mcp_arg_str(args, "about") {
+  let about_ts_opt : Option[String] = match station_common::json_str_field(args, "about") {
     Some(s) => {
       let tr = s.trim()
       if tr.length() > 0 { Some(tr) } else { None }
@@ -7205,10 +5891,7 @@ pub fn WholeAgents::validate_and_persist_turn_state(
   match decl {
     station_sessions::TurnDeclared::NeedHuman(_) => {
       if kind != "block" {
-        let candidate_tids : Array[Int64] = match st.session_thread_ids(session, limit=64) {
-          Ok(ids) => ids
-          Err(_) => []
-        }
+        let candidate_tids : Array[Int64] = match st.session_thread_ids(session, limit=64) { Ok(ids) => ids, Err(_) => [] }
         if state_tid > 0L {
           let mut seen = false
           for i in 0..<candidate_tids.length() {
@@ -7297,28 +5980,19 @@ pub fn WholeAgents::validate_and_persist_turn_state(
       false,
     )
   }
-  let about_ts_j = match about_ts_opt {
-    Some(s) => base_codec::json_str(s)
-    None => base_codec::json_null()
-  }
+  let about_ts_j = jopt_str(about_ts_opt)
   // Read & save original `PRAGMA busy_timeout` before switching to 0 so SQLite lock contention
   // immediately surfaces `SQLITE_BUSY` (`StateWriteBusy`) for `ActorsHost` async retry without
   // blocking the main event loop, then restore the exact saved value on exit.
   let saved_busy_ms = match st.db.first("PRAGMA busy_timeout", []) {
     Ok(Some(row)) => match row.get("timeout") {
       Some(base_codec::Json::Num(n, _)) => n.to_int()
-      _ => match row.get("busy_timeout") {
-        Some(base_codec::Json::Num(n, _)) => n.to_int()
-        _ => 5000
-      }
+      _ => match row.get("busy_timeout") { Some(base_codec::Json::Num(n, _)) => n.to_int(), _ => 5000 }
     }
     Ok(None) => 5000
     Err(e) => return Err((sql_db::is_busy(e), "failed to read busy_timeout: " + e.message))
   }
-  match st.db.exec("PRAGMA busy_timeout = 0") {
-    Ok(_) => ()
-    Err(e) => return Err((sql_db::is_busy(e), "failed to set busy_timeout=0: " + e.message))
-  }
+  match st.db.exec("PRAGMA busy_timeout = 0") { Ok(_) => (), Err(e) => return Err((sql_db::is_busy(e), "failed to set busy_timeout=0: " + e.message)) }
   let tx_res = st.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
     if deadline_ms > 0L && host_shim::now_ms() >= deadline_ms {
       return Err(sql_db::SqlError::{ code: 0, message: "stateWrite deadline exceeded before commit" })
@@ -7367,17 +6041,11 @@ pub fn WholeAgents::validate_and_persist_turn_state(
   }
   match tx_res {
     Ok(_) => {
-      match self.hub.actors.get(session) {
-        Some(a) => a.record_state(decl)
-        None => ()
-      }
+      match self.hub.actors.get(session) { Some(a) => a.record_state(decl), None => () }
       Ok(())
     }
     Err(e) => {
-      let msg = match restore_err {
-        Some(re) => e.message + " (also failed to restore busy_timeout: " + re + ")"
-        None => e.message
-      }
+      let msg = match restore_err { Some(re) => e.message + " (also failed to restore busy_timeout: " + re + ")", None => e.message }
       Err((sql_db::is_busy(e), msg))
     }
   }

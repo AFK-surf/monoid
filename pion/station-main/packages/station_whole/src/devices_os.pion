@@ -152,112 +152,6 @@ pub fn TerminalsOsRuntime::pending_kill_count(self : TerminalsOsRuntime) -> Int 
   self.pending_kills.length()
 }
 
-pub fn TerminalsOsRuntime::spawn_terminal(
-  self : TerminalsOsRuntime,
-  asked : station_devices::TerminalAsked,
-  by : String,
-  by_email : Option[String],
-  workspace : String,
-  program : String,
-  args : Array[String],
-  env : Option[Array[String]],
-  now_ms : Int64,
-) -> Result[station_devices::TerminalSession, String] {
-  let sess = match self.registry.open(asked, by, by_email, workspace, false, None, now_ms) {
-    Ok(s) => s
-    Err(r) => return Err("terminal open refused (" + r.status.to_string() + "): " + r.message)
-  }
-  let ev_id = self.next_event_id
-  self.next_event_id = self.next_event_id + 1L
-  let pty = match station_sys::pty_spawn(
-    ev_id,
-    program,
-    args,
-    env,
-    sess.cwd,
-    sess.size.cols,
-    sess.size.rows,
-    strip_malloc_space_efficient=true,
-  ) {
-    Ok(h) => h
-    Err(e) => {
-      self.registry.mark_ended(sess.id, Some(station_devices::TerminalEnded::{ code: Some(-1), signal: None }))
-      return Err("pty_spawn failed: " + e)
-    }
-  }
-  let vt = station_devices::VtTerminal::new(sess.size.cols, sess.size.rows, DEVICES_DEFAULT_VT_SCROLLBACK)
-  self.by_id.set(
-    sess.id,
-    LiveTerminalProc::{
-      term_id: sess.id,
-      workspace: workspace,
-      pty: pty,
-      event_id: ev_id,
-      vt: vt,
-      exited: false,
-      pty_eof: false,
-      exit_status: None,
-    },
-  )
-  self.by_event.set(ev_id, sess.id)
-  Ok(sess)
-}
-
-pub fn TerminalsOsRuntime::write_stdin(
-  self : TerminalsOsRuntime,
-  term_id : String,
-  data : Bytes,
-) -> Result[Unit, String] {
-  match self.by_id.get(term_id) {
-    None => Err("terminal not running: " + term_id)
-    Some(p) => {
-      if p.exited {
-        return Err("terminal already exited: " + term_id)
-      }
-      if p.pty.write(data) {
-        Ok(())
-      } else {
-        Err("pty write failed for terminal: " + term_id)
-      }
-    }
-  }
-}
-
-pub fn TerminalsOsRuntime::resize(
-  self : TerminalsOsRuntime,
-  term_id : String,
-  cols : Int,
-  rows : Int,
-) -> Result[Unit, String] {
-  if !station_devices::is_valid_terminal_size(cols, rows) {
-    return Err("invalid terminal size")
-  }
-  match self.by_id.get(term_id) {
-    None => Err("terminal not found: " + term_id)
-    Some(p) => {
-      if !p.pty.resize(cols, rows) {
-        return Err("pty resize failed for terminal: " + term_id)
-      }
-      p.vt.resize(cols, rows)
-      match self.registry.get(term_id, p.workspace) {
-        Some(s) => s.size = station_devices::TerminalSize::{ cols: cols, rows: rows }
-        None => ()
-      }
-      Ok(())
-    }
-  }
-}
-
-pub fn TerminalsOsRuntime::screen(
-  self : TerminalsOsRuntime,
-  term_id : String,
-) -> Option[station_devices::VtScreen] {
-  match self.by_id.get(term_id) {
-    Some(p) => Some(p.vt.screen())
-    None => self.ended_screens.get(term_id)
-  }
-}
-
 /// Feed EVERY output byte from `pos = 0` into `TerminalSession::on_output` in `<= 512`-byte
 /// slices so `s.out_offset` accurately accounts for 100% of bytes emitted while
 /// `TerminalSession::on_output` evicts oldest chunks to keep `scrollback_bytes() <= scroll_max_bytes`.
@@ -303,14 +197,8 @@ pub fn TerminalsOsRuntime::handle_sys_event(
     }
     None => ()
   }
-  let term_id = match self.by_event.get(event_id) {
-    Some(id) => id
-    None => return false
-  }
-  let p = match self.by_id.get(term_id) {
-    Some(proc) => proc
-    None => return true
-  }
+  let term_id = match self.by_event.get(event_id) { Some(id) => id, None => return false }
+  let p = match self.by_id.get(term_id) { Some(proc) => proc, None => return true }
   match ev {
     station_sys::SysEvent::PtyData(bytes) => {
       p.vt.write_bytes(bytes)
@@ -318,10 +206,7 @@ pub fn TerminalsOsRuntime::handle_sys_event(
       for i in 0..<replies.length() {
         let _ = p.pty.write(replies[i].to_bytes())
       }
-      match self.registry.get(term_id, p.workspace) {
-        Some(s) => self.feed_bounded_scrollback(s, bytes, now_ms)
-        None => ()
-      }
+      match self.registry.get(term_id, p.workspace) { Some(s) => self.feed_bounded_scrollback(s, bytes, now_ms), None => () }
     }
     station_sys::SysEvent::PtyEof => {
       p.pty_eof = true
@@ -488,32 +373,6 @@ pub fn LoginsOsRuntime::pending_kill_count(self : LoginsOsRuntime) -> Int {
   self.pending_kills.length()
 }
 
-pub fn LoginsOsRuntime::start_login(
-  self : LoginsOsRuntime,
-  command_line : String,
-  starter : station_devices::LoginStarter,
-  cwd : String,
-  env_pairs : Array[(String, String)],
-  now_ms : Int64,
-  by_code_line : Option[String] = None,
-  paste_on_open : Bool = false,
-) -> Result[station_devices::LoginView, String] {
-  self.start_login_inner(command_line, starter, cwd, env_pairs, now_ms, by_code_line, paste_on_open, false)
-}
-
-pub fn LoginsOsRuntime::start_login_isolated(
-  self : LoginsOsRuntime,
-  command_line : String,
-  starter : station_devices::LoginStarter,
-  cwd : String,
-  env_pairs : Array[(String, String)],
-  now_ms : Int64,
-  by_code_line : Option[String] = None,
-  paste_on_open : Bool = false,
-) -> Result[station_devices::LoginView, String] {
-  self.start_login_inner(command_line, starter, cwd, env_pairs, now_ms, by_code_line, paste_on_open, true)
-}
-
 pub fn LoginsOsRuntime::start_login_words(
   self : LoginsOsRuntime,
   command_words : Array[String],
@@ -525,29 +384,6 @@ pub fn LoginsOsRuntime::start_login_words(
   paste_on_open : Bool = false,
 ) -> Result[station_devices::LoginView, String] {
   let view = match self.manager.start_words(command_words, starter, by_code_words, paste_on_open, now_ms) {
-    Ok(v) => v
-    Err(r) => return Err("login start refused (" + r.status.to_string() + "): " + r.message)
-  }
-  self.spawn_for_login_view(view, cwd, env_pairs, now_ms)
-}
-
-fn LoginsOsRuntime::start_login_inner(
-  self : LoginsOsRuntime,
-  command_line : String,
-  starter : station_devices::LoginStarter,
-  cwd : String,
-  env_pairs : Array[(String, String)],
-  now_ms : Int64,
-  by_code_line : Option[String],
-  paste_on_open : Bool,
-  isolated : Bool,
-) -> Result[station_devices::LoginView, String] {
-  let start_res = if isolated {
-    self.manager.start_isolated(command_line, starter, by_code_line, paste_on_open, now_ms)
-  } else {
-    self.manager.start(command_line, starter, by_code_line, paste_on_open, now_ms)
-  }
-  let view = match start_res {
     Ok(v) => v
     Err(r) => return Err("login start refused (" + r.status.to_string() + "): " + r.message)
   }
@@ -590,10 +426,7 @@ fn LoginsOsRuntime::spawn_for_login_view(
   let child = match station_sys::proc_spawn(ev_id, opts) {
     Ok(c) => c
     Err(e) => {
-      match self.manager.get_run(view.id) {
-        Some(run) => run.on_exit(Some(-1), None, now_ms)
-        None => ()
-      }
+      match self.manager.get_run(view.id) { Some(run) => run.on_exit(Some(-1), None, now_ms), None => () }
       return Err("spawn login command failed: " + e)
     }
   }
@@ -614,48 +447,19 @@ fn LoginsOsRuntime::spawn_for_login_view(
   Ok(view)
 }
 
-pub fn LoginsOsRuntime::write_stdin(
-  self : LoginsOsRuntime,
-  login_id : String,
-  data : Bytes,
-) -> Result[Unit, String] {
-  match self.by_id.get(login_id) {
-    None => Err("login process not running: " + login_id)
-    Some(p) => {
-      if p.exited {
-        return Err("login process already exited: " + login_id)
-      }
-      if p.child.write_stdin(data) {
-        Ok(())
-      } else {
-        Err("write_stdin failed for login: " + login_id)
-      }
-    }
-  }
-}
-
 pub fn LoginsOsRuntime::send_input(
   self : LoginsOsRuntime,
   login_id : String,
   text : Option[String],
   key : Option[station_devices::LoginKey],
 ) -> Result[Int, String] {
-  match self.manager.input(login_id, text, key) {
-    Err(r) => return Err("login input refused: " + r.message)
-    Ok(_) => ()
-  }
+  match self.manager.input(login_id, text, key) { Err(r) => return Err("login input refused: " + r.message), Ok(_) => () }
   Ok(self.flush_writes(login_id))
 }
 
 pub fn LoginsOsRuntime::flush_writes(self : LoginsOsRuntime, login_id : String) -> Int {
-  let run = match self.manager.get_run(login_id) {
-    Some(r) => r
-    None => return 0
-  }
-  let proc = match self.by_id.get(login_id) {
-    Some(p) => p
-    None => return 0
-  }
+  let run = match self.manager.get_run(login_id) { Some(r) => r, None => return 0 }
+  let proc = match self.by_id.get(login_id) { Some(p) => p, None => return 0 }
   if proc.exited {
     return 0
   }
@@ -688,18 +492,9 @@ pub fn LoginsOsRuntime::handle_sys_event(
     }
     None => ()
   }
-  let login_id = match self.by_event.get(event_id) {
-    Some(id) => id
-    None => return false
-  }
-  let proc = match self.by_id.get(login_id) {
-    Some(p) => p
-    None => return true
-  }
-  let run = match self.manager.get_run(login_id) {
-    Some(r) => r
-    None => return true
-  }
+  let login_id = match self.by_event.get(event_id) { Some(id) => id, None => return false }
+  let proc = match self.by_id.get(login_id) { Some(p) => p, None => return true }
+  let run = match self.manager.get_run(login_id) { Some(r) => r, None => return true }
   match ev {
     station_sys::SysEvent::ProcStdout(bytes) => {
       run.output(dev_bytes_to_str(bytes))
@@ -733,24 +528,6 @@ pub fn LoginsOsRuntime::handle_sys_event(
   true
 }
 
-pub fn LoginsOsRuntime::handle_callback(
-  self : LoginsOsRuntime,
-  login_id : String,
-  cb : station_devices::LoginCallback,
-) -> Result[String, String] {
-  let run = match self.manager.get_run(login_id) {
-    Some(r) => r
-    None => return Err("unknown login: " + login_id)
-  }
-  match station_devices::check_callback(run, cb) {
-    Err(r) => Err("callback refused (" + r.status.to_string() + "): " + r.message)
-    Ok(loopback) => {
-      run.relayed_now()
-      Ok(loopback.host + ":" + loopback.port.to_string() + loopback.path)
-    }
-  }
-}
-
 /// Purely non-blocking login cancel (zero `host_shim::wait`).
 pub fn LoginsOsRuntime::cancel_login(
   self : LoginsOsRuntime,
@@ -780,10 +557,7 @@ pub fn LoginsOsRuntime::cancel_login(
     }
     None => ()
   }
-  match self.manager.cancel(login_id, by, now_ms) {
-    Ok(v) => Ok(v)
-    Err(r) => Err("cancel login refused: " + r.message)
-  }
+  match self.manager.cancel(login_id, by, now_ms) { Ok(v) => Ok(v), Err(r) => Err("cancel login refused: " + r.message) }
 }
 
 pub fn LoginsOsRuntime::tick(self : LoginsOsRuntime, now_ms : Int64) -> Array[String] {
@@ -913,61 +687,6 @@ pub fn AdbOsRunner::new(start_event_id : Int64 = 21474836480L) -> AdbOsRunner {
   }
 }
 
-pub fn AdbOsRunner::active_count(self : AdbOsRunner) -> Int {
-  self.by_event.length()
-}
-
-pub fn AdbOsRunner::start_cmd(
-  self : AdbOsRunner,
-  program : String,
-  args : Array[String],
-  cwd : String,
-  now_ms : Int64,
-  timeout_ms : Int64 = DEVICES_DEFAULT_ADB_TIMEOUT_MS,
-  max_output_bytes : Int = DEVICES_DEFAULT_ADB_MAX_BYTES,
-  env : Option[Array[String]] = None,
-) -> Result[Int64, String] {
-  let ev_id = self.next_event_id
-  self.next_event_id = self.next_event_id + 1L
-  let eff_timeout = if timeout_ms > 0L { timeout_ms } else { DEVICES_DEFAULT_ADB_TIMEOUT_MS }
-  let eff_cap = if max_output_bytes > 0 { max_output_bytes } else { DEVICES_DEFAULT_ADB_MAX_BYTES }
-  let opts = station_sys::SpawnOptions::{
-    program: program,
-    args: args,
-    env: env,
-    cwd: cwd,
-    new_pgid: true,
-    strip_malloc_space_efficient: true,
-    pipe_stdin: false,
-    pipe_stdout: true,
-    pipe_stderr: true,
-  }
-  let child = match station_sys::proc_spawn(ev_id, opts) {
-    Ok(c) => c
-    Err(e) => return Err("adb proc_spawn failed: " + e)
-  }
-  self.by_event.set(
-    ev_id,
-    LiveAdbProc::{
-      event_id: ev_id,
-      child: child,
-      deadline_ms: now_ms + eff_timeout,
-      max_output_bytes: eff_cap,
-      out_chunks: [],
-      err_chunks: [],
-      out_bytes: 0,
-      err_bytes: 0,
-      stdout_eof: false,
-      stderr_eof: false,
-      exit_code: None,
-      timed_out: false,
-      truncated: false,
-      error: None,
-    },
-  )
-  Ok(ev_id)
-}
-
 fn AdbOsRunner::finalize_proc(self : AdbOsRunner, p : LiveAdbProc, force_kill : Bool = false) -> Unit {
   if force_kill {
     let _ = p.child.kill(station_sys::SIG_TERM, true)
@@ -980,10 +699,7 @@ fn AdbOsRunner::finalize_proc(self : AdbOsRunner, p : LiveAdbProc, force_kill : 
   self.completed.set(
     p.event_id,
     AdbExecResult::{
-      exit_code: match p.exit_code {
-        Some(c) => c
-        None => -1
-      },
+      exit_code: p.exit_code.unwrap_or(-1),
       stdout: dev_concat_bytes(p.out_chunks),
       stderr: dev_concat_bytes(p.err_chunks),
       timed_out: p.timed_out,
@@ -998,10 +714,7 @@ pub fn AdbOsRunner::handle_sys_event(
   event_id : Int64,
   ev : station_sys::SysEvent,
 ) -> Bool {
-  let p = match self.by_event.get(event_id) {
-    Some(proc) => proc
-    None => return false
-  }
+  let p = match self.by_event.get(event_id) { Some(proc) => proc, None => return false }
   match ev {
     station_sys::SysEvent::ProcStdout(b) => {
       if p.out_bytes + b.length() > p.max_output_bytes {
@@ -1068,218 +781,9 @@ pub fn AdbOsRunner::tick(self : AdbOsRunner, now_ms : Int64) -> Array[Int64] {
   timed_out_ids
 }
 
-pub fn AdbOsRunner::take_result(self : AdbOsRunner, event_id : Int64) -> Option[AdbExecResult] {
-  match self.completed.get(event_id) {
-    Some(r) => {
-      self.completed.remove(event_id)
-      Some(r)
-    }
-    None => None
-  }
-}
-
-pub fn AdbOsRunner::stop_all(self : AdbOsRunner) -> Unit {
-  let ids = self.by_event.keys()
-  for i in 0..<ids.length() {
-    match self.by_event.get(ids[i]) {
-      Some(p) => {
-        self.finalize_proc(p, force_kill=true)
-      }
-      None => ()
-    }
-  }
-}
-
-/// Synchronous ADB helper pumped strictly through the shared `EdgeMuxHub` (ZERO raw
-/// `host_shim::wait`): routes `ev_id` to `AdbOsRunner` while forwarding EVERY unrelated
-/// `ShellDone`, `Sys`, and `Stdin` event through `hub` losslessly.
-pub fn run_adb_command_os(
-  hub : EdgeMuxHub,
-  program : String,
-  args : Array[String],
-  cwd : String,
-  timeout_ms : Int64 = DEVICES_DEFAULT_ADB_TIMEOUT_MS,
-  max_output_bytes : Int = DEVICES_DEFAULT_ADB_MAX_BYTES,
-  runner : Option[AdbOsRunner] = None,
-  env : Option[Array[String]] = None,
-) -> Result[AdbExecResult, String] {
-  let r = match runner {
-    Some(existing) => existing
-    None => AdbOsRunner::new(start_event_id=21474836480L + ((hub.now_fn)() & 0xFFFFL))
-  }
-  let ev_id = match r.start_cmd(
-    program,
-    args,
-    cwd,
-    (hub.now_fn)(),
-    timeout_ms=timeout_ms,
-    max_output_bytes=max_output_bytes,
-    env=env,
-  ) {
-    Ok(id) => id
-    Err(e) => return Err(e)
-  }
-  let prev_sys = hub.get_sys_router()
-  hub.set_sys_router(
-    fn(id : Int64, payload : Bytes) -> Bool {
-      if id == ev_id {
-        match station_sys::decode_sys_event(payload) {
-          Some(sev) => {
-            let _ = r.handle_sys_event(id, sev)
-          }
-          None => ()
-        }
-        return true
-      }
-      match prev_sys {
-        Some(f) => f(id, payload)
-        None => false
-      }
-    },
-  )
-  let mut out : Result[AdbExecResult, String] = Err("adb command loop exited unexpectedly")
-  while true {
-    match r.take_result(ev_id) {
-      Some(res) => {
-        out = Ok(res)
-        break
-      }
-      None => ()
-    }
-    let _ = r.tick((hub.now_fn)())
-    match r.take_result(ev_id) {
-      Some(res) => {
-        out = Ok(res)
-        break
-      }
-      None => ()
-    }
-    let _ = hub.pump_one(50L)
-  }
-  hub.restore_sys_router(prev_sys)
-  out
-}
-
 // ---------------------------------------------------------------------------
 // 4. Unified `DevicesOsRuntime` + `DeviceSources` Aggregated View
 // ---------------------------------------------------------------------------
-
-pub enum DeviceSourceOrigin {
-  LocalStation
-  Rig(String)
-  LentPhone(String)
-}
-
-pub struct AggregatedDeviceView {
-  pub id : String
-  pub name : String
-  pub kind : station_devices::DeviceKind
-  pub origin : DeviceSourceOrigin
-  pub requires_approval : Bool
-  pub active_grant_id : Option[String]
-}
-
-pub struct DeviceCredentialStoreOs {
-  pub dir : String
-  seed : Bytes
-}
-
-pub fn DeviceCredentialStoreOs::new(data_dir : String, seed : Bytes) -> DeviceCredentialStoreOs {
-  DeviceCredentialStoreOs::{
-    dir: data_dir + "/devices/credentials",
-    seed: seed,
-  }
-}
-
-fn DeviceCredentialStoreOs::file_for(self : DeviceCredentialStoreOs, device_id : String) -> Result[String, String] {
-  if !station_devices::is_valid_device_id(device_id) {
-    return Err("invalid device id")
-  }
-  Ok(self.dir + "/" + device_id + ".enc")
-}
-
-pub fn DeviceCredentialStoreOs::get(
-  self : DeviceCredentialStoreOs,
-  ws : String,
-  device_id : String,
-) -> Result[Option[String], String] {
-  let file = match self.file_for(device_id) {
-    Ok(p) => p
-    Err(e) => return Err(e)
-  }
-  match station_sys::read_file_strict(file) {
-    Ok(raw) => {
-      match station_devices::open_device_credentials(self.seed, ws, device_id, dev_bytes_to_str(raw)) {
-        Ok(plain) => Ok(Some(plain))
-        Err(e) => Err(e)
-      }
-    }
-    Err(station_sys::StrictReadErr::NotFound) => Ok(None)
-    Err(_) => Err("failed to read device credentials file")
-  }
-}
-
-pub fn DeviceCredentialStoreOs::set(
-  self : DeviceCredentialStoreOs,
-  ws : String,
-  device_id : String,
-  payload_json : String,
-) -> Result[Unit, String] {
-  let file = match self.file_for(device_id) {
-    Ok(p) => p
-    Err(e) => return Err(e)
-  }
-  let _ = station_sys::mkdir_p(self.dir)
-  if station_sys::os_name() != "win32" {
-    let _ = station_sys::chmod(self.dir, 448) // 0o700
-  }
-  let salt = match station_sys::random_bytes(16) {
-    Ok(b) => b
-    Err(e) => return Err("csprng salt failed: " + e)
-  }
-  let iv = match station_sys::random_bytes(12) {
-    Ok(b) => b
-    Err(e) => return Err("csprng iv failed: " + e)
-  }
-  let env_json = match station_devices::seal_device_credentials(self.seed, ws, device_id, salt, iv, payload_json) {
-    Ok(s) => s
-    Err(e) => return Err(e)
-  }
-  if !station_sys::write_file_atomic(file, env_json.to_bytes(), mode=384) {
-    return Err("failed to atomically write device credentials")
-  }
-  if station_sys::os_name() != "win32" {
-    let _ = station_sys::chmod(file, 384) // 0o600
-  }
-  Ok(())
-}
-
-pub fn DeviceCredentialStoreOs::delete(
-  self : DeviceCredentialStoreOs,
-  _ws : String,
-  device_id : String,
-) -> Result[Unit, String] {
-  let file = match self.file_for(device_id) {
-    Ok(p) => p
-    Err(e) => return Err(e)
-  }
-  if station_sys::unlink(file) {
-    return Ok(())
-  }
-  match station_sys::lstat_raw_err(file) {
-    Err(-2) => Ok(()) // ENOENT: already absent
-    Err(code) => Err("failed to delete device credentials file (errno=" + code.to_string() + ")")
-    Ok(_) => Err("failed to delete device credentials file")
-  }
-}
-
-pub fn DeviceCredentialStoreOs::as_port(self : DeviceCredentialStoreOs) -> station_devices::DeviceCredentialPort {
-  station_devices::DeviceCredentialPort::{
-    get: fn(ws : String, id : String) -> Result[Option[String], String] { self.get(ws, id) },
-    set: fn(ws : String, id : String, payload : String) -> Result[Unit, String] { self.set(ws, id, payload) },
-    delete: fn(ws : String, id : String) -> Result[Unit, String] { self.delete(ws, id) },
-  }
-}
 
 pub struct AirPlayDeviceRefOs {
   pub id : String
@@ -1303,22 +807,10 @@ pub enum DeviceTunnelTarget {
   AndroidTvDemux(AndroidTvDeviceRefOs, station_devices::AndroidTvDemuxer, station_devices::AndroidTvHttpBuffer)
 }
 
-pub enum AndroidTvTunnelStep {
-  NeedMoreBytes
-  AdbForward(String, Bytes)
-  HttpReply(station_devices::DeviceHttpResponse)
-  Closed
-}
-
-pub let MDNS_SCAN_DEFAULT_TIMEOUT_MS : Int64 = 2500L
-pub let MDNS_SCAN_MIN_TIMEOUT_MS : Int64 = 300L
-pub let MDNS_SCAN_MAX_TIMEOUT_MS : Int64 = 10000L
 /// Retention TTL for unclaimed completed mDNS scan results before `tick_expiry_with` evicts them.
 pub let MDNS_RESULT_TTL_MS : Int64 = 60000L
 /// Disjoint event_id base (`10 << 32`, clear of `whole_daemon`'s `1<<32..9<<32` & `secret_run`'s `11<<32`).
 pub let MDNS_EVENT_ID_BASE : Int64 = 42949672960L
-pub let MDNS_BIND_ADDR : String = "0.0.0.0"
-
 struct ActiveMdnsScan {
   event_id : Int64
   on_close : Option[() -> Unit]
@@ -1330,31 +822,6 @@ struct ActiveMdnsScan {
 struct CompletedMdnsScan {
   candidates : Array[station_devices::AndroidTvCandidate]
   expires_at_ms : Int64
-}
-
-/// Configure a serial port raw at `baud` via `stty` (`-f` on macOS, `-F` on Linux; rejects Windows).
-pub fn configure_serial_raw_os(
-  hub : EdgeMuxHub,
-  path : String,
-  baud : Int,
-  cwd : String = "/tmp",
-) -> Result[Unit, String] {
-  let os = station_sys::os_name()
-  if os == "win32" {
-    return Err("serial ports are not reached on Windows stations yet")
-  }
-  let flag = if os == "darwin" { "-f" } else { "-F" }
-  match run_adb_command_os(hub, "stty", [flag, path, "raw", "-echo", baud.to_string()], cwd, timeout_ms=5000L) {
-    Ok(res) => {
-      if res.exit_code == 0 {
-        Ok(())
-      } else {
-        let msg = dev_bytes_to_str(res.stderr).trim()
-        Err("stty " + path + ": " + (if msg != "" { msg } else { "exit " + res.exit_code.to_string() }))
-      }
-    }
-    Err(e) => Err("stty " + path + ": " + e)
-  }
 }
 
 pub struct DeviceFsPort {
@@ -1384,10 +851,7 @@ pub fn device_fs_os() -> DeviceFsPort {
       }
     },
     read_file: fn(path : String) -> Result[Bytes, String] {
-      match station_sys::read_file_strict(path) {
-        Ok(b) => Ok(b)
-        Err(_) => Err("not a regular file: " + path)
-      }
+      match station_sys::read_file_strict(path) { Ok(b) => Ok(b), Err(_) => Err("not a regular file: " + path) }
     },
     write_file: fn(path : String, data : Bytes) -> Result[Unit, String] {
       if station_sys::write_file_atomic(path, data, mode=384) {
@@ -1452,91 +916,12 @@ pub fn DevicesOsRuntime::new(
   }
 }
 
-pub fn DevicesOsRuntime::configure_storage(
-  self : DevicesOsRuntime,
-  data_dir : String,
-  station_seed : Bytes,
-) -> Unit {
-  self.data_dir = data_dir
-  self.cred_port = Some(DeviceCredentialStoreOs::new(data_dir, station_seed).as_port())
-}
-
-pub fn DevicesOsRuntime::set_credential_port(
-  self : DevicesOsRuntime,
-  data_dir : String,
-  port : station_devices::DeviceCredentialPort,
-) -> Unit {
-  self.data_dir = data_dir
-  self.cred_port = Some(port)
-}
-
-pub fn DevicesOsRuntime::android_tv_adb_socket_path(self : DevicesOsRuntime) -> Result[String, String] {
-  if self.data_dir.trim() == "" {
-    return Err("data_dir is not configured for isolated Android TV ADB")
-  }
-  Ok(self.data_dir + "/run/android-tv-adb.sock")
-}
-
-pub fn DevicesOsRuntime::android_tv_adb_key_dir(self : DevicesOsRuntime) -> Result[String, String] {
-  if self.data_dir.trim() == "" {
-    return Err("data_dir is not configured for isolated Android TV ADB")
-  }
-  Ok(self.data_dir + "/devices/adb-keys")
-}
-
-/// Environment variables isolating Android TV ADB from the host's `:5037` server and `~/.android/adbkey`.
-/// Fails closed if `data_dir` has not been configured (never falls back to `/tmp`).
-pub fn DevicesOsRuntime::isolated_android_tv_adb_env(self : DevicesOsRuntime) -> Result[Array[String], String] {
-  let key_dir = match self.android_tv_adb_key_dir() {
-    Ok(d) => d
-    Err(e) => return Err(e)
-  }
-  let sock_path = match self.android_tv_adb_socket_path() {
-    Ok(p) => p
-    Err(e) => return Err(e)
-  }
-  let base_env = station_sys::env_all()
-  let out : Array[String] = []
-  for i in 0..<base_env.length() {
-    let e = base_env[i]
-    if !e.starts_with("ADB_VENDOR_KEYS=") && !e.starts_with("ADB_SERVER_SOCKET=") {
-      out.push(e)
-    }
-  }
-  out.push("ADB_VENDOR_KEYS=" + key_dir)
-  if station_sys::os_name() != "win32" {
-    out.push("ADB_SERVER_SOCKET=localfilesystem:" + sock_path)
-  }
-  Ok(out)
-}
-
-pub fn DevicesOsRuntime::set_airplay_handlers(
-  self : DevicesOsRuntime,
-  on_action : (AirPlayDeviceRefOs, String, Option[base_codec::Json], Option[String]) -> Result[base_codec::Json, station_devices::AirPlayError],
-  on_audio : (AirPlayDeviceRefOs, Bytes, String, Option[String]) -> Result[base_codec::Json, station_devices::AirPlayError],
-) -> Unit {
-  self.airplay_action_fn = Some(on_action)
-  self.airplay_audio_fn = Some(on_audio)
-}
-
-pub fn DevicesOsRuntime::set_android_tv_handlers(
-  self : DevicesOsRuntime,
-  on_action : (AndroidTvDeviceRefOs, String, Option[base_codec::Json], Option[String]) -> Result[base_codec::Json, station_devices::AndroidTvError],
-  on_screenshot : (AndroidTvDeviceRefOs, Option[String]) -> Result[(Bytes, station_devices::PngDimensions), station_devices::AndroidTvError],
-) -> Unit {
-  self.android_tv_action_fn = Some(on_action)
-  self.android_tv_screenshot_fn = Some(on_screenshot)
-}
-
 fn DevicesOsRuntime::load_device_creds(
   self : DevicesOsRuntime,
   ws : String,
   device_id : String,
 ) -> Result[Option[String], String] {
-  match self.cred_port {
-    Some(port) => (port.get)(ws, device_id)
-    None => Ok(None)
-  }
+  match self.cred_port { Some(port) => (port.get)(ws, device_id), None => Ok(None) }
 }
 
 /// Unified `reachDevice` dispatch across all 5 device kinds (`tcp`, `adb`, `serial`, `airplay`, `android_tv`)
@@ -1546,24 +931,15 @@ pub fn DevicesOsRuntime::reach_device_os(
   ws : String,
   device_id : String,
 ) -> Result[DeviceTunnelTarget, (Int, String)] {
-  let kept = match self.registry.get(ws, device_id) {
-    Some(k) => k
-    None => return Err((404, "no such device on this station"))
-  }
+  let kept = match self.registry.get(ws, device_id) { Some(k) => k, None => return Err((404, "no such device on this station")) }
   let d = kept.device
   match d.kind {
     station_devices::DeviceKind::Tcp => {
-      match station_devices::host_port(d.target) {
-        Some(hp) => Ok(DeviceTunnelTarget::TcpDial(hp.host, hp.port))
-        None => Err((422, "invalid tcp device target: " + d.target))
-      }
+      match station_devices::host_port(d.target) { Some(hp) => Ok(DeviceTunnelTarget::TcpDial(hp.host, hp.port)), None => Err((422, "invalid tcp device target: " + d.target)) }
     }
     station_devices::DeviceKind::Adb => Ok(DeviceTunnelTarget::TcpDial("127.0.0.1", station_devices::DEVICE_ADB_PORT))
     station_devices::DeviceKind::Serial => {
-      let baud = match d.baud {
-        Some(b) => b
-        None => station_devices::DEVICE_BAUD_DEFAULT
-      }
+      let baud = match d.baud { Some(b) => b, None => station_devices::DEVICE_BAUD_DEFAULT }
       Ok(DeviceTunnelTarget::SerialPort(d.target, baud))
     }
     station_devices::DeviceKind::AirPlay => {
@@ -1623,10 +999,7 @@ pub fn DevicesOsRuntime::handle_airplay_http(
           ("ok", base_codec::json_bool(false)),
           (
             "error",
-            base_codec::json_obj([
-              ("code", base_codec::json_str("auth_failed")),
-              ("message", base_codec::json_str(e)),
-            ]),
+            base_codec::json_obj([("code", base_codec::json_str("auth_failed")), ("message", base_codec::json_str(e))]),
           ),
         ]),
       )
@@ -1670,10 +1043,7 @@ pub fn DevicesOsRuntime::handle_android_tv_http(
           ("ok", base_codec::json_bool(false)),
           (
             "error",
-            base_codec::json_obj([
-              ("code", base_codec::json_str("auth_failed")),
-              ("message", base_codec::json_str(e)),
-            ]),
+            base_codec::json_obj([("code", base_codec::json_str("auth_failed")), ("message", base_codec::json_str(e))]),
           ),
         ]),
       )
@@ -1698,95 +1068,6 @@ pub fn DevicesOsRuntime::handle_android_tv_http(
   )
 }
 
-/// Feed bytes into a 4-byte transparent `android_tv` tunnel demuxer with streaming HTTP buffering:
-/// - Routes `^[0-9a-f]{4}$` (when `adb` protocol is paired) to the isolated ADB server socket (fail-closed if `data_dir` unset).
-/// - Buffers HTTP chunks until `\r\n\r\n` + full `Content-Length` bytes arrive (immediate 413 if `> ATV_MAX_JSON_BYTES`),
-///   dispatches once with `Connection: close`, and discards trailing bytes (`AndroidTvTunnelStep::Closed`).
-pub fn DevicesOsRuntime::handle_android_tv_tunnel_bytes(
-  self : DevicesOsRuntime,
-  dev_ref : AndroidTvDeviceRefOs,
-  demux : station_devices::AndroidTvDemuxer,
-  http_buf : station_devices::AndroidTvHttpBuffer,
-  chunk : Bytes,
-  is_eof : Bool = false,
-) -> AndroidTvTunnelStep {
-  if http_buf.is_responded() {
-    return AndroidTvTunnelStep::Closed
-  }
-  let decided = match demux.push(chunk) {
-    Some(res) => Some(res)
-    None => if is_eof { demux.finish() } else { None }
-  }
-  match decided {
-    None => AndroidTvTunnelStep::NeedMoreBytes
-    Some((station_devices::AndroidTvRoute::AdbRaw, payload)) => {
-      match self.android_tv_adb_socket_path() {
-        Ok(sock) => AndroidTvTunnelStep::AdbForward(sock, payload)
-        Err(msg) => {
-          AndroidTvTunnelStep::HttpReply(
-            station_devices::device_http_json(
-              503,
-              base_codec::json_obj([
-                ("ok", base_codec::json_bool(false)),
-                (
-                  "error",
-                  base_codec::json_obj([
-                    ("code", base_codec::json_str("adb_missing")),
-                    ("message", base_codec::json_str(msg)),
-                  ]),
-                ),
-              ]),
-            ),
-          )
-        }
-      }
-    }
-    Some((station_devices::AndroidTvRoute::HttpControl, payload)) => {
-      match http_buf.push(payload, is_eof) {
-        station_devices::HttpAccumStep::NeedMore => AndroidTvTunnelStep::NeedMoreBytes
-        station_devices::HttpAccumStep::AlreadyResponded => AndroidTvTunnelStep::Closed
-        station_devices::HttpAccumStep::TooLarge => {
-          AndroidTvTunnelStep::HttpReply(
-            station_devices::device_http_json(
-              413,
-              base_codec::json_obj([
-                ("ok", base_codec::json_bool(false)),
-                (
-                  "error",
-                  base_codec::json_obj([
-                    ("code", base_codec::json_str("payload_too_large")),
-                    ("message", base_codec::json_str("request body exceeds 1 MB")),
-                  ]),
-                ),
-              ]),
-            ),
-          )
-        }
-        station_devices::HttpAccumStep::BadRequest(msg) => {
-          AndroidTvTunnelStep::HttpReply(
-            station_devices::device_http_json(
-              400,
-              base_codec::json_obj([
-                ("ok", base_codec::json_bool(false)),
-                (
-                  "error",
-                  base_codec::json_obj([
-                    ("code", base_codec::json_str("invalid_params")),
-                    ("message", base_codec::json_str(msg)),
-                  ]),
-                ),
-              ]),
-            ),
-          )
-        }
-        station_devices::HttpAccumStep::Ready(req) => {
-          AndroidTvTunnelStep::HttpReply(self.handle_android_tv_http(dev_ref, req.method, req.path, req.body))
-        }
-      }
-    }
-  }
-}
-
 /// Execute `device_control` with an injected `DeviceFsPort` (deterministic in unit tests).
 pub fn DevicesOsRuntime::control_device_with_fs(
   self : DevicesOsRuntime,
@@ -1804,26 +1085,14 @@ pub fn DevicesOsRuntime::control_device_with_fs(
   if action.trim() == "" {
     return Err("action is required.")
   }
-  let kept = match self.registry.find_by_name_or_id(ws, device_query) {
-    Ok(k) => k
-    Err(e) => return Err(e)
-  }
-  let has_audio = match audio_path {
-    Some(p) => p.trim() != ""
-    None => false
-  }
-  let dispatch = match station_devices::validate_device_control_request(kept.device, action, has_audio) {
-    Ok(d) => d
-    Err(e) => return Err(e)
-  }
+  let kept = match self.registry.find_by_name_or_id(ws, device_query) { Ok(k) => k, Err(e) => return Err(e) }
+  let has_audio = match audio_path { Some(p) => p.trim() != "", None => false }
+  let dispatch = match station_devices::validate_device_control_request(kept.device, action, has_audio) { Ok(d) => d, Err(e) => return Err(e) }
   match dispatch {
     station_devices::DeviceControlDispatch::AirPlayAction(act) => {
       let ref_ap = AirPlayDeviceRefOs::{ id: kept.device.id, ws: kept.ws, target: kept.device.target, name: kept.device.name }
       let req_fields : Array[(String, base_codec::Json)] = [("action", base_codec::json_str(act))]
-      match args {
-        Some(a) => req_fields.push(("args", a))
-        None => ()
-      }
+      match args { Some(a) => req_fields.push(("args", a)), None => () }
       let resp = self.handle_airplay_http(
         ref_ap,
         "POST",
@@ -1831,28 +1100,16 @@ pub fn DevicesOsRuntime::control_device_with_fs(
         [],
         base_codec::json_stringify(base_codec::json_obj(req_fields)).to_bytes(),
       )
-      match station_devices::parse_airplay_tunnel_reply(resp.status, dev_bytes_to_str(resp.body)) {
-        Ok(res) => Ok(base_codec::json_stringify(res))
-        Err(e) => Err(e.message)
-      }
+      match station_devices::parse_airplay_tunnel_reply(resp.status, dev_bytes_to_str(resp.body)) { Ok(res) => Ok(base_codec::json_stringify(res)), Err(e) => Err(e.message) }
     }
     station_devices::DeviceControlDispatch::AirPlayStreamAudio => {
-      let apath = match audio_path {
-        Some(p) => p.trim()
-        None => return Err("stream_audio requires audio_path (a local audio file path on this station)")
-      }
+      let apath = match audio_path { Some(p) => p.trim(), None => return Err("stream_audio requires audio_path (a local audio file path on this station)") }
       // lstat size check BEFORE reading file into memory (rejects > 100 MB & non-regular files).
-      let file_size = match (fs.stat_size)(apath) {
-        Ok(sz) => sz
-        Err(e) => return Err(e)
-      }
+      let file_size = match (fs.stat_size)(apath) { Ok(sz) => sz, Err(e) => return Err(e) }
       if file_size > station_devices::AIRPLAY_MAX_AUDIO_BYTES.to_int64() {
         return Err("audio file exceeds 100 MB limit")
       }
-      let audio_bytes = match (fs.read_file)(apath) {
-        Ok(b) => b
-        Err(e) => return Err(e)
-      }
+      let audio_bytes = match (fs.read_file)(apath) { Ok(b) => b, Err(e) => return Err(e) }
       if audio_bytes.length() > station_devices::AIRPLAY_MAX_AUDIO_BYTES {
         return Err("audio file exceeds 100 MB limit")
       }
@@ -1864,16 +1121,10 @@ pub fn DevicesOsRuntime::control_device_with_fs(
         [("x-filename", apath)],
         audio_bytes,
       )
-      match station_devices::parse_airplay_tunnel_reply(resp.status, dev_bytes_to_str(resp.body)) {
-        Ok(res) => Ok(base_codec::json_stringify(res))
-        Err(e) => Err(e.message)
-      }
+      match station_devices::parse_airplay_tunnel_reply(resp.status, dev_bytes_to_str(resp.body)) { Ok(res) => Ok(base_codec::json_stringify(res)), Err(e) => Err(e.message) }
     }
     station_devices::DeviceControlDispatch::AndroidTvAction(act) => {
-      let protos = match kept.device.protocols {
-        Some(ps) => ps
-        None => []
-      }
+      let protos = kept.device.protocols.unwrap_or([])
       let ref_atv = AndroidTvDeviceRefOs::{
         id: kept.device.id,
         ws: kept.ws,
@@ -1882,26 +1133,17 @@ pub fn DevicesOsRuntime::control_device_with_fs(
         protocols: protos,
       }
       let req_fields : Array[(String, base_codec::Json)] = [("action", base_codec::json_str(act))]
-      match args {
-        Some(a) => req_fields.push(("args", a))
-        None => ()
-      }
+      match args { Some(a) => req_fields.push(("args", a)), None => () }
       let resp = self.handle_android_tv_http(
         ref_atv,
         "POST",
         "/action",
         base_codec::json_stringify(base_codec::json_obj(req_fields)).to_bytes(),
       )
-      match station_devices::parse_android_tv_tunnel_reply(resp.status, dev_bytes_to_str(resp.body)) {
-        Ok(res) => Ok(base_codec::json_stringify(res))
-        Err(e) => Err(e.message)
-      }
+      match station_devices::parse_android_tv_tunnel_reply(resp.status, dev_bytes_to_str(resp.body)) { Ok(res) => Ok(base_codec::json_stringify(res)), Err(e) => Err(e.message) }
     }
     station_devices::DeviceControlDispatch::AndroidTvScreenshot => {
-      let protos = match kept.device.protocols {
-        Some(ps) => ps
-        None => []
-      }
+      let protos = kept.device.protocols.unwrap_or([])
       let ref_atv = AndroidTvDeviceRefOs::{
         id: kept.device.id,
         ws: kept.ws,
@@ -1916,16 +1158,10 @@ pub fn DevicesOsRuntime::control_device_with_fs(
           Err(e) => return Err(e.message)
         }
       }
-      let dim = match station_devices::parse_png_dimensions(resp.body) {
-        Ok(d) => d
-        Err(e) => return Err(e)
-      }
+      let dim = match station_devices::parse_png_dimensions(resp.body) { Ok(d) => d, Err(e) => return Err(e) }
       let dir = if session_workspace.trim() != "" { session_workspace.trim() } else { (fs.tmpdir)() }
       let dest_path = dir + "/android-tv-" + kept.device.id + "-" + (self.now_fn)().to_string() + ".png"
-      match (fs.write_file)(dest_path, resp.body) {
-        Ok(_) => ()
-        Err(e) => return Err(e)
-      }
+      match (fs.write_file)(dest_path, resp.body) { Ok(_) => (), Err(e) => return Err(e) }
       Ok(
         base_codec::json_stringify(
           base_codec::json_obj([
@@ -1941,205 +1177,13 @@ pub fn DevicesOsRuntime::control_device_with_fs(
   }
 }
 
-/// Execute `device_control` directly for an AirPlay or Android TV device attached to this station
-/// (1:1 with `station/src/devices/module.ts:321-359`, including PNG screenshot saved to `session_workspace`).
-pub fn DevicesOsRuntime::control_device_os(
-  self : DevicesOsRuntime,
-  ws : String,
-  session_workspace : String,
-  device_query : String,
-  action : String,
-  args : Option[base_codec::Json],
-  audio_path : Option[String],
-) -> Result[String, String] {
-  if session_workspace.trim() != "" {
-    let _ = station_sys::mkdir_p(session_workspace.trim())
-  }
-  self.control_device_with_fs(device_fs_os(), ws, session_workspace, device_query, action, args, audio_path)
-}
-
-/// Commit adding a device with encrypted `DeviceCredentialStoreOs` persistence (atomic rollback on write error).
-pub fn DevicesOsRuntime::commit_add_device_os(
-  self : DevicesOsRuntime,
-  ws : String,
-  owner_sub : String,
-  owner_email : String,
-  owner_name : String,
-  spec : station_devices::DeviceSpec,
-  pair_id : Option[String],
-  at_secs : Int64,
-) -> station_devices::DeviceCommitResult {
-  let port = match self.cred_port {
-    Some(p) => p
-    None =>
-    station_devices::DeviceCredentialPort::{
-      get: fn(_w : String, _id : String) -> Result[Option[String], String] { Ok(None) },
-      set: fn(_w : String, _id : String, _p : String) -> Result[Unit, String] { Err("device credential store not configured") },
-      delete: fn(_w : String, _id : String) -> Result[Unit, String] { Ok(()) },
-    }
-  }
-  station_devices::commit_any_device_add(
-    self.registry,
-    self.airplay_pairing,
-    self.android_tv_pairing,
-    port,
-    ws,
-    owner_sub,
-    owner_email,
-    owner_name,
-    spec,
-    pair_id,
-    at_secs,
-  )
-}
-
-/// Commit re-pairing an existing AirPlay or Android TV device (merges credentials for Android TV).
-pub fn DevicesOsRuntime::commit_rebind_device_os(
-  self : DevicesOsRuntime,
-  ws : String,
-  device_id : String,
-  pair_id : String,
-) -> station_devices::DeviceCommitResult {
-  let port = match self.cred_port {
-    Some(p) => p
-    None =>
-    station_devices::DeviceCredentialPort::{
-      get: fn(_w : String, _id : String) -> Result[Option[String], String] { Ok(None) },
-      set: fn(_w : String, _id : String, _p : String) -> Result[Unit, String] { Err("device credential store not configured") },
-      delete: fn(_w : String, _id : String) -> Result[Unit, String] { Ok(()) },
-    }
-  }
-  station_devices::commit_device_rebind(
-    self.registry,
-    self.airplay_pairing,
-    self.android_tv_pairing,
-    port,
-    ws,
-    device_id,
-    pair_id,
-  )
-}
-
-fn clamp_mdns_timeout_ms(timeout_ms : Int64) -> Int64 {
-  if timeout_ms < MDNS_SCAN_MIN_TIMEOUT_MS {
-    MDNS_SCAN_MIN_TIMEOUT_MS
-  } else if timeout_ms > MDNS_SCAN_MAX_TIMEOUT_MS {
-    MDNS_SCAN_MAX_TIMEOUT_MS
-  } else {
-    timeout_ms
-  }
-}
-
-/// Pure event-driven LAN mDNS scan for Android TV services (`_androidtvremote2`,
-/// `_adb-tls-connect`, `_adb-tls-pairing`):
-/// - Binds ephemeral UDP4 port 0 on `0.0.0.0` (aligns with Node `dgram.createSocket("udp4").bind(0)`)
-/// - Allocates a monotonic `event_id` from disjoint base `8 << 32` (`MDNS_EVENT_ID_BASE`)
-/// - Sends one mDNS PTR query to `224.0.0.251:5353` and returns immediately (zero blocking `pump_one`)
-/// - Inbound `SysEvent::UdpRecv` packets are collected via `handle_sys_event`, and expiry is finalized
-///   by `tick_expiry` / `tick_expiry_with`, making candidates retrievable via `take_android_tv_mdns_result`.
-pub fn DevicesOsRuntime::start_android_tv_mdns_scan(
-  self : DevicesOsRuntime,
-  now_ms : Int64,
-  timeout_ms : Int64 = MDNS_SCAN_DEFAULT_TIMEOUT_MS,
-) -> Result[Int64, String] {
-  let ev_id = self.next_mdns_event_id
-  self.next_mdns_event_id = ev_id + 1L
-  let sock = match station_sys::udp_bind(ev_id, "0.0.0.0", 0) {
-    Some(s) => s
-    None => return Err("failed to bind ephemeral UDP4 socket (0.0.0.0:0) for mDNS scan")
-  }
-  let query = station_devices::build_mdns_query([
-    station_devices::MDNS_SVC_REMOTE,
-    station_devices::MDNS_SVC_ADB_CONNECT,
-    station_devices::MDNS_SVC_ADB_PAIR,
-  ])
-  let _ = sock.send_to("224.0.0.251", 5353, query)
-  let eff_ms = clamp_mdns_timeout_ms(timeout_ms)
-  self.mdns_scans.set(
-    ev_id,
-    ActiveMdnsScan::{
-      event_id: ev_id,
-      on_close: Some(
-        fn() -> Unit {
-          let _ = sock.close()
-        },
-      ),
-      bind_addr: MDNS_BIND_ADDR,
-      deadline_ms: now_ms + eff_ms,
-      packets: [],
-    },
-  )
-  Ok(ev_id)
-}
-
-/// Deterministic virtual mDNS scan registration (no OS socket FFI) for unit tests.
-/// Returns `(event_id, bind_addr, deadline_ms)`.
-pub fn DevicesOsRuntime::start_android_tv_mdns_scan_virtual(
-  self : DevicesOsRuntime,
-  now_ms : Int64,
-  timeout_ms : Int64 = MDNS_SCAN_DEFAULT_TIMEOUT_MS,
-) -> (Int64, String, Int64) {
-  let ev_id = self.next_mdns_event_id
-  self.next_mdns_event_id = ev_id + 1L
-  let eff_ms = clamp_mdns_timeout_ms(timeout_ms)
-  let deadline = now_ms + eff_ms
-  self.mdns_scans.set(
-    ev_id,
-    ActiveMdnsScan::{
-      event_id: ev_id,
-      on_close: None,
-      bind_addr: MDNS_BIND_ADDR,
-      deadline_ms: deadline,
-      packets: [],
-    },
-  )
-  (ev_id, MDNS_BIND_ADDR, deadline)
-}
-
-pub fn DevicesOsRuntime::active_mdns_scan_count(self : DevicesOsRuntime) -> Int {
-  self.mdns_scans.length()
-}
-
-pub fn DevicesOsRuntime::take_android_tv_mdns_result(
-  self : DevicesOsRuntime,
-  event_id : Int64,
-) -> Option[Array[station_devices::AndroidTvCandidate]] {
-  match self.completed_mdns_scans.get(event_id) {
-    Some(rec) => {
-      self.completed_mdns_scans.remove(event_id)
-      Some(rec.candidates)
-    }
-    None => None
-  }
-}
-
-pub fn DevicesOsRuntime::cancel_android_tv_mdns_scan(
-  self : DevicesOsRuntime,
-  event_id : Int64,
-) -> Bool {
-  match self.mdns_scans.get(event_id) {
-    Some(scan) => {
-      self.mdns_scans.remove(event_id)
-      match scan.on_close {
-        Some(f) => f()
-        None => ()
-      }
-      true
-    }
-    None => false
-  }
-}
-
 fn DevicesOsRuntime::finalize_mdns_scan(
   self : DevicesOsRuntime,
   scan : ActiveMdnsScan,
   now_ms : Int64,
 ) -> Unit {
   self.mdns_scans.remove(scan.event_id)
-  match scan.on_close {
-    Some(f) => f()
-    None => ()
-  }
+  match scan.on_close { Some(f) => f(), None => () }
   self.completed_mdns_scans.set(
     scan.event_id,
     CompletedMdnsScan::{
@@ -2151,23 +1195,6 @@ fn DevicesOsRuntime::finalize_mdns_scan(
 
 pub fn DevicesOsRuntime::pending_kill_count(self : DevicesOsRuntime) -> Int {
   self.pending_grant_kills.length()
-}
-
-pub fn DevicesOsRuntime::set_rig_devices(
-  self : DevicesOsRuntime,
-  rig_station : String,
-  devices : Array[station_devices::KeptDevice],
-) -> Unit {
-  self.rig_devices.set(rig_station, devices)
-}
-
-pub fn DevicesOsRuntime::register_grant_process(
-  self : DevicesOsRuntime,
-  grant_id : String,
-  child : station_sys::ChildProcess,
-  event_id : Int64,
-) -> Unit {
-  self.grant_procs.set(grant_id, (child, event_id))
 }
 
 pub fn DevicesOsRuntime::handle_sys_event(
@@ -2206,123 +1233,6 @@ pub fn DevicesOsRuntime::handle_sys_event(
     None => ()
   }
   self.adb_runner.handle_sys_event(event_id, ev)
-}
-
-pub fn DevicesOsRuntime::aggregate_sources(
-  self : DevicesOsRuntime,
-  workspace : String,
-  session : String,
-  now_ms : Int64,
-  rig_open_override : Bool = false,
-) -> Array[AggregatedDeviceView] {
-  let out : Array[AggregatedDeviceView] = []
-  let local = self.registry.of(workspace)
-  for i in 0..<local.length() {
-    let d = local[i].device
-    out.push(
-      AggregatedDeviceView::{
-        id: d.id,
-        name: d.name,
-        kind: d.kind,
-        origin: DeviceSourceOrigin::LocalStation,
-        requires_approval: station_devices::device_requires_approval(
-          station_devices::DeviceAccessPolicy::WholeStationOpen,
-          rig_open_override,
-        ),
-        active_grant_id: None,
-      },
-    )
-  }
-  let rigs = self.rig_devices.keys()
-  for i in 0..<rigs.length() {
-    let rig_name = rigs[i]
-    match self.rig_devices.get(rig_name) {
-      Some(devs) => {
-        for j in 0..<devs.length() {
-          if devs[j].ws == workspace {
-            let d = devs[j].device
-            out.push(
-              AggregatedDeviceView::{
-                id: d.id,
-                name: d.name,
-                kind: d.kind,
-                origin: DeviceSourceOrigin::Rig(rig_name),
-                requires_approval: station_devices::device_requires_approval(
-                  station_devices::DeviceAccessPolicy::RigApprovalRequired,
-                  rig_open_override,
-                ),
-                active_grant_id: None,
-              },
-            )
-          }
-        }
-      }
-      None => ()
-    }
-  }
-  let held = self.phone_grants.held(session, now_ms)
-  for i in 0..<held.length() {
-    let r = held[i]
-    if r.workspace == workspace {
-      out.push(
-        AggregatedDeviceView::{
-          id: "phone:" + r.owner,
-          name: r.owner + " phone",
-          kind: station_devices::DeviceKind::Adb,
-          origin: DeviceSourceOrigin::LentPhone(r.owner),
-          requires_approval: station_devices::device_requires_approval(
-            station_devices::DeviceAccessPolicy::PhoneApprovalRequired,
-            false,
-          ),
-          active_grant_id: Some(r.id),
-        },
-      )
-    }
-  }
-  out
-}
-
-pub fn encode_android_tv_pairing_start_frame(service_name : String, client_name : String) -> Bytes {
-  station_devices::atv_frame_message(station_devices::encode_pairing_request(service_name, client_name))
-}
-
-pub fn encode_android_tv_key_frame(key_name : String, direction : Int) -> Result[Bytes, String] {
-  match station_devices::resolve_android_key_code(key_name) {
-    Some(code) => Ok(station_devices::atv_frame_message(station_devices::encode_remote_key_inject(code, direction)))
-    None => Err("unknown Android TV key: " + key_name)
-  }
-}
-
-/// Purely non-blocking graceful stop of a `GrantServers` daemon via its managed `ChildProcess`
-/// handle (zero `host_shim::wait`). Subsequent `handle_sys_event` or `tick_expiry` escalates
-/// with unconditional pgid `SIGKILL` + `close()`.
-pub fn DevicesOsRuntime::stop_grant_server_os(
-  self : DevicesOsRuntime,
-  grant_id : String,
-  grace_ms : Int64 = DEVICES_STOP_GRACE_MS,
-) -> Bool {
-  let stopped_rec = self.grant_servers.stop(grant_id) is Some(_)
-  match self.grant_procs.get(grant_id) {
-    Some((child, ev_id)) => {
-      self.grant_procs.remove(grant_id)
-      let _ = child.kill(station_sys::SIG_TERM, true)
-      if grace_ms <= 0L {
-        let _ = dev_force_kill_proc_explicit_and_close(child, false)
-      } else {
-        self.pending_grant_kills.set(
-          ev_id,
-          PendingProcKill::{
-            child: child,
-            event_id: ev_id,
-            deadline_ms: (self.now_fn)() + grace_ms,
-            pgid_killed: false,
-          },
-        )
-      }
-      true
-    }
-    None => stopped_rec
-  }
 }
 
 pub fn DevicesOsRuntime::tick_expiry_with(

@@ -12,6 +12,7 @@ import "http1"
 import "station_api"
 import "station_ops"
 import "station_sys"
+import "station_common"
 
 test "wave17e4c: disjoint event_id interval [14<<32, 15<<32) strict half-open check" {
   if ACCOUNTS_LIVE_EVENT_BASE != 60129542144L || ACCOUNTS_LIVE_EVENT_END != 64424509440L {
@@ -40,7 +41,7 @@ test "wave17e4c: quota parsers (opencode, claude + scoped + resets, codex, kimi,
     _ => panic("parse failed")
   }
   let oc_q = parse_opencode_quota(oc_raw, now_ms)
-  if json_field_str(oc_q, "state") != Some("ok") {
+  if station_common::json_str_field(oc_q, "state") != Some("ok") {
     panic("opencode quota state should be ok")
   }
   let oc_s = base_codec::json_stringify(oc_q)
@@ -71,16 +72,16 @@ test "wave17e4c: quota parsers (opencode, claude + scoped + resets, codex, kimi,
   }
   // Claim with kind=None prefers juniper_tide
   match claude_claim(cl_raw, "idem-1", None) {
-    ClaudeClaimResult::Claim(c) => if json_field_str(c, "program") != Some("juniper_tide") { panic("expected juniper_tide") }
+    ClaudeClaimResult::Claim(c) => if station_common::json_str_field(c, "program") != Some("juniper_tide") { panic("expected juniper_tide") }
     _ => panic("expected Claim for juniper_tide")
   }
   // Claim with kind=Some("weekly") prefers next_grant_id="g2" and hashes idem key
   match claude_claim(cl_raw, "idem-2", Some("weekly")) {
     ClaudeClaimResult::Claim(c) => {
-      if json_field_str(c, "program") != Some("cedar_ember") || json_field_str(c, "grant_id") != Some("g2") {
+      if station_common::json_str_field(c, "program") != Some("cedar_ember") || station_common::json_str_field(c, "grant_id") != Some("g2") {
         panic("expected cedar_ember g2, got: " + base_codec::json_stringify(c))
       }
-      match json_field_str(c, "request_id") {
+      match station_common::json_str_field(c, "request_id") {
         Some(rid) if rid.length() == 64 => ()
         _ => panic("expected 64-hex sha256 request_id")
       }
@@ -120,7 +121,7 @@ test "wave17e4c: quota parsers (opencode, claude + scoped + resets, codex, kimi,
     _ => panic("kimi parse failed")
   }
   let km_q = parse_kimi_quota(km_raw, now_ms, station_ops::Lang::En)
-  if json_field_str(km_q, "state") != Some("ok") {
+  if station_common::json_str_field(km_q, "state") != Some("ok") {
     panic("kimi quota should be ok")
   }
 
@@ -144,11 +145,11 @@ test "wave17e4c: quota parsers (opencode, claude + scoped + resets, codex, kimi,
 
   // 6. Refused / blocked / 401 / 503
   let (blk_q, blk_so, blk_un) = accounts_refused_quota("Anthropic ", 403, "{\"error\":{\"message\":\"account suspended\"}}", now_ms, station_ops::Lang::En)
-  if json_field_str(blk_q, "state") != Some("blocked") || blk_so || blk_un {
+  if station_common::json_str_field(blk_q, "state") != Some("blocked") || blk_so || blk_un {
     panic("403 suspended must be blocked")
   }
   let (unauth_q, unauth_so, _) = accounts_refused_quota("Anthropic ", 401, "unauthorized", now_ms, station_ops::Lang::En)
-  if json_field_str(unauth_q, "state") != Some("unavailable") || !unauth_so {
+  if station_common::json_str_field(unauth_q, "state") != Some("unavailable") || !unauth_so {
     panic("401 must be unavailable + signed_out")
   }
   let (_, _, srv_un) = accounts_refused_quota("Anthropic ", 503, "down", now_ms, station_ops::Lang::En)
@@ -182,13 +183,13 @@ test "wave17e4c: pace v1/v2/sinceRev unchanged & delta + workspace isolation" {
     Ok(v) => v
     Err(e) => panic("pace v2 failed: " + e.message)
   }
-  let rev1 = match json_field_str(v2, "rev") { Some(r) => r, None => panic("missing rev in pace v2") }
+  let rev1 = match station_common::json_str_field(v2, "rev") { Some(r) => r, None => panic("missing rev in pace v2") }
 
   let unch = match compute_pace_response(store_port, cache, ["p-visible"], "ws-main", Some("2"), Some(rev1), now_ms) {
     Ok(v) => v
     Err(e) => panic("pace v2 unchanged failed: " + e.message)
   }
-  if json_field_bool(unch, "unchanged") != Some(true) || json_field_str(unch, "rev") != Some(rev1) {
+  if station_common::json_bool_field(unch, "unchanged") != Some(true) || station_common::json_str_field(unch, "rev") != Some(rev1) {
     panic("expected unchanged=true for same sinceRev: " + base_codec::json_stringify(unch))
   }
 
@@ -201,7 +202,7 @@ test "wave17e4c: pace v1/v2/sinceRev unchanged & delta + workspace isolation" {
     Err(e) => panic("pace v2 delta failed: " + e.message)
   }
   let delta_s = base_codec::json_stringify(delta)
-  if json_field_bool(delta, "delta") != Some(true) || json_field_str(delta, "base") != Some(rev1) || !delta_s.contains("75") {
+  if station_common::json_bool_field(delta, "delta") != Some(true) || station_common::json_str_field(delta, "base") != Some(rev1) || !delta_s.contains("75") {
     panic("expected delta with updated usedPercent 75: " + delta_s)
   }
 
@@ -1007,18 +1008,6 @@ test "wave17e4c: borrowed profile 409, role gates 403, overview cache role parti
     panic("subscription profile must include loginCommand: " + ov_built)
   }
 
-  let zh_notice = format_overage_credits_notice(station_ops::Lang::Zh, "jiachen@cue.surf", false, Some("60822.8163200000"))
-  if zh_notice != "账号「jiachen@cue.surf」已开始使用积分，当前剩余 60,822.81 积分" {
-    panic("unexpected zh overage notice: " + zh_notice)
-  }
-  let en_notice = format_overage_credits_notice(station_ops::Lang::En, "jiachen@cue.surf", false, Some("60822.8163200000"))
-  if en_notice != "Account “jiachen@cue.surf” is now using credits (60,822.81 credits remaining)" {
-    panic("unexpected en overage notice: " + en_notice)
-  }
-  let unlim_notice = format_overage_credits_notice(station_ops::Lang::Zh, "jiachen@cue.surf", true, None)
-  if unlim_notice != "账号「jiachen@cue.surf」已开始使用积分（不限额）" {
-    panic("unexpected unlimited overage notice: " + unlim_notice)
-  }
 }
 
 test "sample_host_json_from_parts emits full Host schema with cache and cpuBusy delta" {

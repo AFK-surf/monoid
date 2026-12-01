@@ -123,10 +123,7 @@ pub fn os_drive_fs() -> station_screens::DriveFs {
       offset : Int64,
       length : Int,
     ) -> Result[(Bytes, Int64, Int64), station_ops::FsErr] {
-      match station_sys::read_range_meta(path, offset, length.to_int64()) {
-        Ok((bytes, total, mtime)) => Ok((bytes, total, mtime))
-        Err(code) => Err(map_sys_err(code))
-      }
+      match station_sys::read_range_meta(path, offset, length.to_int64()) { Ok((bytes, total, mtime)) => Ok((bytes, total, mtime)), Err(code) => Err(map_sys_err(code)) }
     },
     write_at: fn(
       path : String,
@@ -137,10 +134,7 @@ pub fn os_drive_fs() -> station_screens::DriveFs {
       truncate_to : Option[Int64],
       sync : Bool,
     ) -> Result[(Int64, Bool), station_ops::FsErr] {
-      match station_sys::write_at(path, offset, data, create, at_least, truncate_to, sync) {
-        Ok((sz, is_short)) => Ok((sz, is_short))
-        Err(code) => Err(map_sys_err(code))
-      }
+      match station_sys::write_at(path, offset, data, create, at_least, truncate_to, sync) { Ok((sz, is_short)) => Ok((sz, is_short)), Err(code) => Err(map_sys_err(code)) }
     },
     truncate: fn(path : String, size : Int64) -> Result[Unit, station_ops::FsErr] {
       if station_sys::truncate_in_place(path, size) {
@@ -150,17 +144,11 @@ pub fn os_drive_fs() -> station_screens::DriveFs {
       }
     },
     sync_file: fn(path : String) -> Result[Unit, station_ops::FsErr] {
-      match station_sys::sync_file(path) {
-        Ok(_) => Ok(())
-        Err(code) => Err(map_sys_err(code))
-      }
+      match station_sys::sync_file(path) { Ok(_) => Ok(()), Err(code) => Err(map_sys_err(code)) }
     },
     read_bytes: fn(path : String) -> Result[Bytes, station_ops::FsErr] {
       let meta = match station_sys::stat_raw_err(path) {
-        Ok(raw) => match parse_stat_meta(raw) {
-          Ok(m) => m
-          Err(e) => return Err(e)
-        }
+        Ok(raw) => match parse_stat_meta(raw) { Ok(m) => m, Err(e) => return Err(e) }
         Err(code) => return Err(map_sys_err(code))
       }
       if meta.is_dir {
@@ -173,10 +161,7 @@ pub fn os_drive_fs() -> station_screens::DriveFs {
         return Err(station_ops::FsErr::Other("file too large for read_bytes"))
       }
       let read_len = if meta.size < 0L { 0L } else { meta.size }
-      match station_sys::read_range_meta(path, 0L, read_len) {
-        Ok((bytes, _, _)) => Ok(bytes)
-        Err(code) => Err(map_sys_err(code))
-      }
+      match station_sys::read_range_meta(path, 0L, read_len) { Ok((bytes, _, _)) => Ok(bytes), Err(code) => Err(map_sys_err(code)) }
     },
     write_bytes: fn(path : String, data : Bytes, mode : Int) -> Result[Unit, station_ops::FsErr] {
       if station_sys::write_file_mode(path, data, mode=mode, append=false) {
@@ -186,22 +171,13 @@ pub fn os_drive_fs() -> station_screens::DriveFs {
       }
     },
     stat: fn(path : String) -> Result[station_ops::FileMeta, station_ops::FsErr] {
-      match station_sys::stat_raw_err(path) {
-        Ok(raw) => parse_stat_meta(raw)
-        Err(code) => Err(map_sys_err(code))
-      }
+      match station_sys::stat_raw_err(path) { Ok(raw) => parse_stat_meta(raw), Err(code) => Err(map_sys_err(code)) }
     },
     lstat: fn(path : String) -> Result[station_ops::FileMeta, station_ops::FsErr] {
-      match station_sys::lstat_raw_err(path) {
-        Ok(raw) => parse_stat_meta(raw)
-        Err(code) => Err(map_sys_err(code))
-      }
+      match station_sys::lstat_raw_err(path) { Ok(raw) => parse_stat_meta(raw), Err(code) => Err(map_sys_err(code)) }
     },
     realpath: fn(path : String) -> Result[String, station_ops::FsErr] {
-      match station_sys::realpath_err(path) {
-        Ok(p) => Ok(p)
-        Err(code) => Err(map_sys_err(code))
-      }
+      match station_sys::realpath_err(path) { Ok(p) => Ok(p), Err(code) => Err(map_sys_err(code)) }
     },
     mkdir_p: fn(path : String) -> Result[Unit, station_ops::FsErr] {
       if station_sys::mkdir_p(path) {
@@ -231,10 +207,7 @@ pub fn os_drive_fs() -> station_screens::DriveFs {
     readdir: fn(path : String) -> Result[Array[String], station_ops::FsErr] {
       match station_sys::read_dir(path) {
         Some(list) => Ok(list)
-        None => match station_sys::stat_raw_err(path) {
-          Err(code) => Err(map_sys_err(code))
-          Ok(_) => Err(station_ops::FsErr::Other("readdir failed"))
-        }
+        None => match station_sys::stat_raw_err(path) { Err(code) => Err(map_sys_err(code)), Ok(_) => Err(station_ops::FsErr::Other("readdir failed")) }
       }
     },
     clone_file: Some(fn(src : String, dst : String, excl : Bool) -> Result[Bool, station_ops::FsErr] {

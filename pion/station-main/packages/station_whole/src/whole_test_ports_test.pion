@@ -13,6 +13,7 @@ import "station_ops"
 import "station_sessions"
 import "station_vault"
 import "vault"
+import "station_common"
 
 // --- mem_job_fs_port ---
 /// Pure in-memory `station_jobs::FsPort` for deterministic unit tests without disk side effects.
@@ -211,7 +212,7 @@ pub fn VaultPlainStorePort::in_memory() -> VaultPlainStorePort {
       for i in 0..<ks.length() {
         match items.get(ks[i]) {
           Some(item) => {
-            if json_field_str(item, "ws") == Some(ws) && json_field_str(item, "owner") == Some(owner) {
+            if station_common::json_str_field(item, "ws") == Some(ws) && station_common::json_str_field(item, "owner") == Some(owner) {
               out.push(item)
             }
           }
@@ -263,13 +264,13 @@ pub fn VaultPlainStorePort::in_memory() -> VaultPlainStorePort {
             Some((_, status, j)) if status == "granted" || status == "denied" => {
               let mut keep = true
               match vault_opt {
-                Some(v) => if json_field_str(j, "vault") != Some(v) { keep = false }
+                Some(v) => if station_common::json_str_field(j, "vault") != Some(v) { keep = false }
                 None => ()
               }
               match owner_opt {
                 Some(o) => {
-                  let ro = match json_field_str(j, "owner") { Some(s) => admin_ascii_lower(s), None => "" }
-                  if ro != admin_ascii_lower(o) { keep = false }
+                  let ro = match station_common::json_str_field(j, "owner") { Some(s) => station_common::ascii_lower(s), None => "" }
+                  if ro != station_common::ascii_lower(o) { keep = false }
                 }
                 None => ()
               }
@@ -810,8 +811,8 @@ pub fn VaultDecisionsPort::in_memory(vault_plain : VaultPlainStorePort) -> Vault
       }
       requests.set(rk, updated)
       (vault_plain.seed_request_for_test)(ws, id, cur.session, next_status, next_body)
-      let vid = match json_field_str(next_body, "vault") { Some(s) => s, None => "" }
-      let iid = match json_field_str(next_body, "item") { Some(s) => s, None => "" }
+      let vid = match station_common::json_str_field(next_body, "vault") { Some(s) => s, None => "" }
+      let iid = match station_common::json_str_field(next_body, "item") { Some(s) => s, None => "" }
       audits.push((
         ws,
         base_codec::json_obj([
@@ -974,14 +975,14 @@ pub fn DsbStorePort::in_memory(
       close_card : Bool,
       _now_ms : Int64,
     ) -> Result[Unit, String] {
-      let next_status = match json_field_str(next_body, "status") { Some(s) => s, None => "ended" }
-      let session = match json_field_str(next_body, "session") { Some(s) => s, None => "" }
+      let next_status = match station_common::json_str_field(next_body, "status") { Some(s) => s, None => "ended" }
+      let session = match station_common::json_str_field(next_body, "session") { Some(s) => s, None => "" }
       mem.asks.set(id, (session, next_status, base_codec::json_stringify(next_body)))
       let tid_opt : Option[Int64] = match base_codec::json_get(next_body, "thread") {
         Some(base_codec::Json::Num(d, _)) => Some(d.to_int64())
         _ => None
       }
-      let cts_opt = json_field_str(next_body, "cardTs")
+      let cts_opt = station_common::json_str_field(next_body, "cardTs")
       match (tid_opt, cts_opt) {
         (Some(tid), Some(cts)) if tid > 0L && cts.length() > 0 => {
           mem.card_edits.push((tid, cts, base_codec::json_stringify(signin_outcome_json(next_body)), close_card))
@@ -1170,4 +1171,165 @@ fn stub_vault_store() -> station_vault::VaultStore {
     Ok(s) => s
     Err(e) => panic("stub_vault_store failed: " + e)
   }
+}
+
+fn vd_k2(a : String, b : String) -> String {
+  a + "\x00" + b
+}
+
+fn vd_k3(a : String, b : String, c : String) -> String {
+  a + "\x00" + b + "\x00" + c
+}
+
+// Test-only inspection getters moved out of production files.
+pub fn ManagedMcpRuntime::active_count(self : ManagedMcpRuntime) -> Int {
+  self.servers.length() + self.pending_calls.length() + self.pending_kills.length() + self.delete_mux_calls.length()
+}
+
+pub fn AccountsLoginManager::active_count(self : AccountsLoginManager) -> Int {
+  self.active.keys().length()
+}
+
+pub fn AccountsLoginManager::draining_count(self : AccountsLoginManager) -> Int {
+  self.draining.length()
+}
+
+pub fn ClaudeProbeRunner::running_count(self : ClaudeProbeRunner) -> Int {
+  self.running.keys().length()
+}
+
+pub fn ConnectsOsRuntime::is_download_in_flight(
+  self : ConnectsOsRuntime,
+  connect_id : String,
+  file_id : String,
+) -> Bool {
+  self.download_flights.contains(connect_id + "\u{0000}" + file_id)
+}
+
+pub fn ConnectsOsRuntime::comma_index_asks_count(self : ConnectsOsRuntime) -> Int {
+  self.comma_index_asks.length()
+}
+
+pub fn DeviceScreenBrowserRuntime::held_cred_count(self : DeviceScreenBrowserRuntime) -> Int {
+  self.held_creds.length()
+}
+
+pub fn DeviceScreenBrowserRuntime::pending_fill_count(self : DeviceScreenBrowserRuntime) -> Int {
+  self.pending_fills.length()
+}
+
+pub fn McpPendingTable::set_part_path(
+  self : McpPendingTable,
+  conn_id : Int,
+  req_gen : Int64,
+  part_path : Option[String],
+) -> Unit {
+  match self.by_conn.get(conn_id) {
+    Some(r) => if r.req_gen == req_gen { r.part_path = part_path }
+    None => ()
+  }
+}
+
+pub fn ConnectMuxBridge::has_ws_next_inflight(self : ConnectMuxBridge, handle : Int64) -> Bool {
+  self.ws_next_inflight.contains(handle)
+}
+
+pub fn EdgeMuxHub::set_overflow_handler(
+  self : EdgeMuxHub,
+  handler : (String, Int64) -> Unit,
+) -> Unit {
+  self.on_overflow = Some(handler)
+}
+
+pub fn Utf8ChunkDecoder::flush(self : Utf8ChunkDecoder) -> String {
+  if self.carry.length() == 0 {
+    return ""
+  }
+  let out = Bytes::new(self.carry.length())
+  for i in 0..<self.carry.length() {
+    out[i] = self.carry[i]
+  }
+  self.carry.clear()
+  out.to_string()
+}
+
+pub fn WholeAgents::handle_mcp_http_with_handlers(
+  self : WholeAgents,
+  method : String,
+  path : String,
+  host_header : Option[String],
+  origin_header : Option[String],
+  authorization : Option[String],
+  body : String,
+  handlers : station_tools::DomainHandlers,
+) -> McpHttpResponse {
+  match self.handle_mcp_http_with_handlers_or_defer(
+    method,
+    path,
+    host_header,
+    origin_header,
+    authorization,
+    body,
+    handlers,
+    [],
+  ) {
+    McpHttpOrDefer::Immediate(r) => r
+    McpHttpOrDefer::DeferredCall(_, _, _, _, _) => McpHttpResponse::{
+      status: 500,
+      content_type: "application/json",
+      body: "{\"error\":\"unexpected deferred call\"}",
+    }
+  }
+}
+
+pub fn WholeCore::handle_mcp_http_with_handlers(
+  self : WholeCore,
+  method : String,
+  path : String,
+  host_header : Option[String],
+  origin_header : Option[String],
+  authorization : Option[String],
+  body : String,
+  handlers : station_tools::DomainHandlers,
+) -> McpHttpResponse {
+  if self.shut_down || !self.ready {
+    return McpHttpResponse::{
+      status: 503,
+      content_type: "application/json",
+      body: base_codec::json_stringify(
+        base_codec::json_obj([("error", base_codec::json_str("station is not ready for MCP requests"))]),
+      ),
+    }
+  }
+  self.agents.handle_mcp_http_with_handlers(
+    method,
+    path,
+    host_header,
+    origin_header,
+    authorization,
+    body,
+    handlers,
+  )
+}
+
+pub fn WholeStore::active_vault_grant_ids_at(
+  self : WholeStore,
+  now_sec : Int64,
+) -> Array[String] {
+  let active : Array[String] = []
+  for i in 0..<self.active_vault_grant_ids.length() {
+    let id = self.active_vault_grant_ids[i]
+    if self.vault_grants.is_active(id, now_sec) {
+      active.push(id)
+    }
+  }
+  self.active_vault_grant_ids = active
+  active
+}
+
+pub fn ConnectsOsRuntime::status_of(
+  self : ConnectsOsRuntime,
+  connect_id : String,
+) -> Option[station_connects::ConnectStatus] {
+  self.statuses.get(connect_id)
 }

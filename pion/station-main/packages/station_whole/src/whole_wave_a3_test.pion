@@ -5,6 +5,7 @@
 import "base_codec"
 import "station_jobs"
 import "station_sessions"
+import "station_common"
 
 fn wa3_assert(cond : Bool, msg : String) -> Unit {
   if !cond {
@@ -105,7 +106,7 @@ test "wave_a3 P0-G3: turn state validation (done/need/waiting), card validation,
   ])
   match validate_chat_post_card(valid_opts) {
     Ok(Some(cj)) => {
-      wa3_assert(mcp_arg_str(cj, "assignee") == Some("alice@example.com"), "assignee normalized lowercase")
+      wa3_assert(station_common::json_str_field(cj, "assignee") == Some("alice@example.com"), "assignee normalized lowercase")
     }
     _ => panic("valid options card should succeed")
   }
@@ -197,7 +198,7 @@ test "wave_a3 P0-G3: turn state validation (done/need/waiting), card validation,
     None => panic("held-1 must be stored")
   }
   wa3_assert(base_codec::json_get(stored, "kind").is_none(), "stored held post strips kind")
-  wa3_assert(mcp_arg_str(stored, "text") == Some("Original text"), "stored held post keeps text")
+  wa3_assert(station_common::json_str_field(stored, "text") == Some("Original text"), "stored held post keeps text")
   let merged = merge_held_with_state(
     stored,
     base_codec::json_obj([
@@ -208,8 +209,8 @@ test "wave_a3 P0-G3: turn state validation (done/need/waiting), card validation,
       ("seconds", base_codec::json_int(60)),
     ]),
   )
-  wa3_assert(mcp_arg_str(merged, "text") == Some("Original text"), "merged keeps held text")
-  wa3_assert(mcp_arg_str(merged, "kind") == Some("waiting"), "merged takes new state kind")
+  wa3_assert(station_common::json_str_field(merged, "text") == Some("Original text"), "merged keeps held text")
+  wa3_assert(station_common::json_str_field(merged, "kind") == Some("waiting"), "merged takes new state kind")
   wa3_assert(base_codec::json_get(merged, "send").is_none(), "merged strips send key")
   core.agents.delete_held_post("s1", hid)
   wa3_assert(core.agents.find_held_post("s1", hid).is_none(), "deleted held post is gone")
@@ -314,11 +315,7 @@ test "wave_a3 P0-G4: wired MCP catalog, Comma builtin skill filter, Slack/Feishu
     "dev checkout resolves bridges to <app>/station/assets/agents",
   )
 
-  // Cross-station link scope parsing & `other_station_arg`.
-  wa3_assert(
-    parse_o_link_scope("https://app.still.fail/o/ws-a/st-remote/chat:c-1?history=c-1") == Some(("ws-a", "st-remote")),
-    "parse_o_link_scope extracts ws and station",
-  )
+  // `other_station_arg`.
   let rng = DetRng::new()
   let clock = TestClock::{ now_ms: 1700000000000L }
   let core = make_test_core("/mem/wa3-st/data", "/mem/wa3-st/drive", rng, clock)

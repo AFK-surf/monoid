@@ -26,6 +26,7 @@ import "station_sessions"
 import "station_store"
 import "station_sys"
 import "station_vault"
+import "station_common"
 
 // ---------------------------------------------------------------------------
 // 1. Archive-time runtime vault cleanup (P1-5, 1:1 Node `secrets.ts:402-418`)
@@ -87,20 +88,11 @@ pub fn revoke_vault_db_for_archived_session_tx(
     }
     if updated > 0 {
       dropped_ids.push(id)
-      let tid_opt : Option[Int64] = match r.get("thread") {
-        Some(base_codec::Json::Num(d, _)) => Some(d.to_int64())
-        _ => None
-      }
-      let cts_opt : Option[String] = match r.get("card_ts") {
-        Some(base_codec::Json::Str(s)) => Some(s)
-        _ => None
-      }
+      let tid_opt : Option[Int64] = match r.get("thread") { Some(base_codec::Json::Num(d, _)) => Some(d.to_int64()), _ => None }
+      let cts_opt : Option[String] = match r.get("card_ts") { Some(base_codec::Json::Str(s)) => Some(s), _ => None }
       match (tid_opt, cts_opt) {
         (Some(tid), Some(cts)) => {
-          match station_store::install_card_outbox(txdb) {
-            Ok(_) => ()
-            Err(e) => return Err(e)
-          }
+          match station_store::install_card_outbox(txdb) { Ok(_) => (), Err(e) => return Err(e) }
           match station_store::enqueue_card_outcome(
             txdb,
             tid,
@@ -143,7 +135,7 @@ pub fn purge_vault_mem_for_archived_session(
   for i in 0..<mkeys.length() {
     match whole_store.vault_held_meta.get(mkeys[i]) {
       Some((req_j, _, _)) => {
-        if json_field_str(req_j, "session") == Some(session_key) {
+        if station_common::json_str_field(req_j, "session") == Some(session_key) {
           whole_store.vault_boxes.remove(mkeys[i])
           whole_store.vault_unsaved.remove(mkeys[i])
           whole_store.vault_unsaved_scopes.remove(mkeys[i])
@@ -155,39 +147,12 @@ pub fn purge_vault_mem_for_archived_session(
   }
 }
 
-/// Standalone helper to expire pending `vault_requests`, delete `vault_grants`/`vault_cross_listings`,
-/// and drop ephemeral in-memory Vault state for an archived session `session_key`.
-pub fn expire_vault_state_for_archived_session(
-  whole_store : WholeStore,
-  session_key : String,
-  now_sec : Int64,
-) -> Result[Int, String] {
-  let st = match whole_store.require_open() {
-    Ok(s) => s
-    Err(e) => return Err(e)
-  }
-  let tx_res = st.db.tx(fn(txdb : sql_db::Db) -> Result[Array[String], sql_db::SqlError] {
-    revoke_vault_db_for_archived_session_tx(txdb, session_key)
-  })
-  match tx_res {
-    Ok(dropped_ids) => {
-      purge_vault_mem_for_archived_session(whole_store, session_key, dropped_ids)
-      let _ = now_sec
-      Ok(dropped_ids.length())
-    }
-    Err(e) => Err(e.message)
-  }
-}
-
 // ---------------------------------------------------------------------------
 // 2. Production `card_outbox` consumer (1:1 Node `store.ts #restateCard`)
 // ---------------------------------------------------------------------------
 
 fn row_opt_json_val(row : Map[String, base_codec::Json], col : String) -> base_codec::Json {
-  match row.get(col) {
-    Some(v) => v
-    None => base_codec::json_null()
-  }
+  row.get(col).unwrap_or(base_codec::json_null())
 }
 
 /// Drain up to 64 queued `card_outbox` heads in SQLite, 1:1 with Node `store.ts:4665-4795`:
@@ -203,14 +168,8 @@ pub fn drain_card_outbox_once(
   events_opt : Option[station_api::EventsHub],
   now_ms : Int64,
 ) -> Result[Int, String] {
-  let st = match whole_store.require_open() {
-    Ok(s) => s
-    Err(e) => return Err(e)
-  }
-  let heads = match station_store::card_outcome_heads(st.db, "0", limit=64) {
-    Ok(xs) => xs
-    Err(e) => return Err(e.message)
-  }
+  let st = match whole_store.require_open() { Ok(s) => s, Err(e) => return Err(e) }
+  let heads = match station_store::card_outcome_heads(st.db, "0", limit=64) { Ok(xs) => xs, Err(e) => return Err(e.message) }
   if heads.length() == 0 {
     return Ok(0)
   }
@@ -218,10 +177,7 @@ pub fn drain_card_outbox_once(
   let touched : Array[(Int64, Option[Int64], base_codec::Json)] = []
   for i in 0..<heads.length() {
     let co = heads[i]
-    let outcome_val = match base_codec::json_parse(co.outcome_json) {
-      base_codec::JsonParseResult::Ok(j) => j
-      _ => base_codec::json_obj([])
-    }
+    let outcome_val = match base_codec::json_parse(co.outcome_json) { base_codec::JsonParseResult::Ok(j) => j, _ => base_codec::json_obj([]) }
     let mut closed_n : Option[Int64] = None
     let mut appended_entry_opt : Option[base_codec::Json] = None
     let tx_res = st.db.tx(fn(txdb : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
@@ -238,17 +194,11 @@ pub fn drain_card_outbox_once(
         Some(r) => r
         None => {
           // Missing or foreign post: discard outbox item cleanly without appending an edit.
-          let _ = match station_store::complete_card_outcome(txdb, co.id, co.thread, co.ts) {
-            Ok(b) => b
-            Err(e) => return Err(e)
-          }
+          let _ = match station_store::complete_card_outcome(txdb, co.id, co.thread, co.ts) { Ok(b) => b, Err(e) => return Err(e) }
           return Ok(false)
         }
       }
-      let msg_n : Int64 = match mr.get("n") {
-        Some(base_codec::Json::Num(d, _)) => d.to_int64()
-        _ => return Ok(false)
-      }
+      let msg_n : Int64 = match mr.get("n") { Some(base_codec::Json::Num(d, _)) => d.to_int64(), _ => return Ok(false) }
       let author_kind = match mr.get("author_kind") { Some(base_codec::Json::Str(s)) => s, _ => "agent" }
       let author = match mr.get("author") { Some(base_codec::Json::Str(s)) => s, _ => co.agent }
       let mut latest_text = row_opt_json_val(mr, "text")
@@ -292,10 +242,7 @@ pub fn drain_card_outbox_once(
       }
 
       // 3. Complete outbox head atomically first; if stale/already completed, abort append
-      let completed = match station_store::complete_card_outcome(txdb, co.id, co.thread, co.ts) {
-        Ok(b) => b
-        Err(e) => return Err(e)
-      }
+      let completed = match station_store::complete_card_outcome(txdb, co.id, co.thread, co.ts) { Ok(b) => b, Err(e) => return Err(e) }
       if !completed {
         return Ok(false)
       }
@@ -321,10 +268,7 @@ pub fn drain_card_outbox_once(
         base_codec::JsonParseResult::Ok(base_codec::Json::Obj(fs)) => base_codec::json_obj(fs)
         _ => base_codec::json_obj([])
       }
-      let cur_field : base_codec::Json = match base_codec::json_get(cur_card, co.field) {
-        Some(base_codec::Json::Obj(fs)) => base_codec::json_obj(fs)
-        _ => base_codec::json_obj([])
-      }
+      let cur_field : base_codec::Json = match base_codec::json_get(cur_card, co.field) { Some(base_codec::Json::Obj(fs)) => base_codec::json_obj(fs), _ => base_codec::json_obj([]) }
       let next_field = json_obj_set(cur_field, "outcome", Some(outcome_val))
       let next_card = json_obj_set(cur_card, co.field, Some(next_field))
       let next_n : Int64 = match txdb.first(
@@ -399,10 +343,7 @@ pub fn drain_card_outbox_once(
     match tx_res {
       Ok(true) => {
         applied = applied + 1
-        match appended_entry_opt {
-          Some(ej) => touched.push((co.thread, closed_n, ej))
-          None => ()
-        }
+        match appended_entry_opt { Some(ej) => touched.push((co.thread, closed_n, ej)), None => () }
       }
       Ok(false) => ()
       Err(e) => return Err(e.message)
@@ -412,29 +353,12 @@ pub fn drain_card_outbox_once(
     Some(ev) => {
       for i in 0..<touched.length() {
         let (tid, closed_opt, entry_j) = touched[i]
-        let ev_target = station_api::EventTarget::{
-          lang: None,
-          viewer: None,
-          device: None,
-          email: None,
-          workspace: None,
-          subs: None,
-          read_only: None,
-          managers: None,
-          vault: None,
-          sees_ws: None,
-          sees_session: None,
-          sees_thread: Some(tid.to_int()),
-          sees_job: None,
-        }
+        let ev_target = station_api::EventTarget::{ ..station_api::EventTarget::everyone(), sees_thread: Some(tid.to_int()) }
         let payload_fs : Array[(String, base_codec::Json)] = [
           ("id", sql_db::int64_to_json(tid)),
           ("entries", base_codec::json_arr([entry_j])),
         ]
-        match closed_opt {
-          Some(cn) => payload_fs.push(("closed", sql_db::int64_to_json(cn)))
-          None => ()
-        }
+        match closed_opt { Some(cn) => payload_fs.push(("closed", sql_db::int64_to_json(cn))), None => () }
         // R5 P1-3: Append-only (`of_key = None`) so consecutive card edits on the same thread
         // are NEVER coalesced/overwritten in SSE replay.
         let _ = ev.emit(
@@ -477,18 +401,11 @@ pub fn WholeStore::export_vault_carried_json(self : WholeStore) -> base_codec::J
     if g.revoked {
       continue
     }
-    let scope_s = match g.grant_scope {
-      station_vault::GrantScope::Once => "once"
-      station_vault::GrantScope::Hour => "hour"
-      station_vault::GrantScope::Chat => "chat"
-    }
+    let scope_s = match g.grant_scope { station_vault::GrantScope::Once => "once", station_vault::GrantScope::Hour => "hour", station_vault::GrantScope::Chat => "chat" }
     let field_entries : Array[(String, base_codec::Json)] = []
     let fkeys = g.secret.fields.keys()
     for fi in 0..<fkeys.length() {
-      match g.secret.fields.get(fkeys[fi]) {
-        Some(fv) => field_entries.push((fkeys[fi], base_codec::json_str(fv)))
-        None => ()
-      }
+      match g.secret.fields.get(fkeys[fi]) { Some(fv) => field_entries.push((fkeys[fi], base_codec::json_str(fv))), None => () }
     }
     // R4 P1-1: NEVER export a stripped fallback `{id, session}` without `vault_held_meta`
     // (which carries `ws`, `vault`, `item`, `runOn`, `sig`, `at`, `timeout`): dropping `runOn`
@@ -516,10 +433,7 @@ pub fn WholeStore::export_vault_carried_json(self : WholeStore) -> base_codec::J
       ),
       ("uses", base_codec::json_int(g.uses)),
     ]
-    match until_opt {
-      Some(u) => held_fs.push(("until", base_codec::json_int64(u)))
-      None => ()
-    }
+    match until_opt { Some(u) => held_fs.push(("until", base_codec::json_int64(u))), None => () }
     held_arr.push(base_codec::json_obj(held_fs))
   }
   let unsaved_arr : Array[base_codec::Json] = []
@@ -531,10 +445,7 @@ pub fn WholeStore::export_vault_carried_json(self : WholeStore) -> base_codec::J
         let f_entries : Array[(String, base_codec::Json)] = []
         let fk = fm.keys()
         for j in 0..<fk.length() {
-          match fm.get(fk[j]) {
-            Some(v) => f_entries.push((fk[j], base_codec::json_str(v)))
-            None => ()
-          }
+          match fm.get(fk[j]) { Some(v) => f_entries.push((fk[j], base_codec::json_str(v))), None => () }
         }
         match self.vault_unsaved_scopes.get(uid) {
           Some(scopes) if scopes.length() > 0 => {
@@ -554,10 +465,7 @@ pub fn WholeStore::export_vault_carried_json(self : WholeStore) -> base_codec::J
   base_codec::json_obj([
     (
       "keeper",
-      base_codec::json_obj([
-        ("boxes", base_codec::json_arr(boxes_arr)),
-        ("held", base_codec::json_arr(held_arr)),
-      ]),
+      base_codec::json_obj([("boxes", base_codec::json_arr(boxes_arr)), ("held", base_codec::json_arr(held_arr))]),
     ),
     ("unsaved", base_codec::json_arr(unsaved_arr)),
   ])
@@ -572,10 +480,7 @@ pub fn WholeStore::export_vault_carried_json(self : WholeStore) -> base_codec::J
 ///   `(ws, session, vault, item, scope='once', mode, at, exp)` match.
 /// - Restores `unsaved` `[id, fields, ...]` entries into `vault_unsaved` if not already present.
 pub fn WholeStore::import_vault_carried_json(self : WholeStore, j : base_codec::Json, now_sec : Int64) -> Unit {
-  let keeper_j = match base_codec::json_get(j, "keeper") {
-    Some(base_codec::Json::Obj(fs)) => base_codec::json_obj(fs)
-    _ => return
-  }
+  let keeper_j = match base_codec::json_get(j, "keeper") { Some(base_codec::Json::Obj(fs)) => base_codec::json_obj(fs), _ => return }
   match base_codec::json_get(keeper_j, "boxes") {
     Some(base_codec::Json::Arr(xs)) => {
       for i in 0..<xs.length() {
@@ -584,10 +489,7 @@ pub fn WholeStore::import_vault_carried_json(self : WholeStore, j : base_codec::
             match (pair[0], pair[1]) {
               (base_codec::Json::Str(id), base_codec::Json::Str(b64)) => {
                 if id.length() > 0 && !self.vault_boxes.contains(id) {
-                  match base64::decode(b64) {
-                    Ok(priv) => self.vault_boxes.set(id, priv)
-                    Err(_) => ()
-                  }
+                  match base64::decode(b64) { Ok(priv) => self.vault_boxes.set(id, priv), Err(_) => () }
                 }
               }
               _ => ()
@@ -606,17 +508,14 @@ pub fn WholeStore::import_vault_carried_json(self : WholeStore, j : base_codec::
         let req_obj = match base_codec::json_get(h, "request") { Some(x) => x, None => continue }
         let grant_obj = match base_codec::json_get(h, "grant") { Some(x) => x, None => continue }
         let secret_obj = match base_codec::json_get(h, "secret") { Some(x) => x, None => continue }
-        let id = match json_field_str(req_obj, "id") { Some(s) if s.length() > 0 => s, _ => continue }
-        let sess = match json_field_str(req_obj, "session") { Some(s) if s.length() > 0 => s, _ => continue }
+        let id = match station_common::json_str_field(req_obj, "id") { Some(s) if s.length() > 0 => s, _ => continue }
+        let sess = match station_common::json_str_field(req_obj, "session") { Some(s) if s.length() > 0 => s, _ => continue }
         // Cross-check workspace consistency when both `request.ws` and `grant.ws` are present
-        let req_ws = json_field_str(req_obj, "ws")
-        let grant_ws = json_field_str(grant_obj, "ws")
-        match (req_ws, grant_ws) {
-          (Some(rw), Some(gw)) if rw.length() > 0 && gw.length() > 0 && rw != gw => continue
-          _ => ()
-        }
-        let mode_s = match json_field_str(grant_obj, "mode") { Some(s) => s, None => continue }
-        let scope_s = match json_field_str(grant_obj, "scope") { Some(s) => s, None => continue }
+        let req_ws = station_common::json_str_field(req_obj, "ws")
+        let grant_ws = station_common::json_str_field(grant_obj, "ws")
+        match (req_ws, grant_ws) { (Some(rw), Some(gw)) if rw.length() > 0 && gw.length() > 0 && rw != gw => continue, _ => () }
+        let mode_s = match station_common::json_str_field(grant_obj, "mode") { Some(s) => s, None => continue }
+        let scope_s = match station_common::json_str_field(grant_obj, "scope") { Some(s) => s, None => continue }
         let dmode = match station_vault::DeliveryMode::parse(mode_s) { Some(m) => m, None => continue }
         let gscope = match station_vault::GrantScope::parse(scope_s) { Some(s) => s, None => continue }
         let hosts = match vd_str_arr(grant_obj, "hosts") { Some(hs) => hs, None => [] }
@@ -624,7 +523,7 @@ pub fn WholeStore::import_vault_carried_json(self : WholeStore, j : base_codec::
         let until_opt = vd_safe_int64(h, "until")
         let eff_exp = match until_opt { Some(u) => u, None => grant_exp }
         let idle_sec : Int64 = match base_codec::json_get(grant_obj, "timeout") {
-          Some(t) if json_field_str(t, "kind") == Some("idle") => match vd_safe_int64(t, "seconds") { Some(v) => v, None => 0L }
+          Some(t) if station_common::json_str_field(t, "kind") == Some("idle") => match vd_safe_int64(t, "seconds") { Some(v) => v, None => 0L }
           _ => 0L
         }
         let uses = match vd_safe_int64(h, "uses") { Some(u) => u.to_int(), None => 0 }
@@ -634,9 +533,9 @@ pub fn WholeStore::import_vault_carried_json(self : WholeStore, j : base_codec::
             // 1:1 Node `keeper.ts:342-348`: merge `once` grant uses when identity fields match
             let meta_match = match self.vault_held_meta.get(id) {
               Some((cur_req, cur_grant, _)) => {
-                json_field_str(cur_req, "ws") == req_ws &&
-                json_field_str(cur_req, "vault") == json_field_str(req_obj, "vault") &&
-                json_field_str(cur_req, "item") == json_field_str(req_obj, "item") &&
+                station_common::json_str_field(cur_req, "ws") == req_ws &&
+                station_common::json_str_field(cur_req, "vault") == station_common::json_str_field(req_obj, "vault") &&
+                station_common::json_str_field(cur_req, "item") == station_common::json_str_field(req_obj, "item") &&
                 vd_safe_int64(cur_grant, "at") == vd_safe_int64(grant_obj, "at") &&
                 vd_safe_int64(cur_grant, "exp") == Some(grant_exp)
               }
@@ -659,17 +558,14 @@ pub fn WholeStore::import_vault_carried_json(self : WholeStore, j : base_codec::
               mode: dmode,
               grant_scope: gscope,
               hosts: hosts,
-              env_var: json_field_str(grant_obj, "env"),
+              env_var: station_common::json_str_field(grant_obj, "env"),
               secret: sec,
               expires_sec: eff_exp,
               idle_sec: idle_sec,
               uses: uses,
               revoked: false,
             }
-            match self.register_vault_grant(rec, now_sec) {
-              Ok(_) => self.vault_held_meta.set(id, (req_obj, grant_obj, until_opt))
-              Err(_) => ()
-            }
+            match self.register_vault_grant(rec, now_sec) { Ok(_) => self.vault_held_meta.set(id, (req_obj, grant_obj, until_opt)), Err(_) => () }
           }
         }
       }
@@ -687,10 +583,7 @@ pub fn WholeStore::import_vault_carried_json(self : WholeStore, j : base_codec::
                   let fm : Map[String, String] = Map::new()
                   for fi in 0..<fields.length() {
                     let (fk, fv) = fields[fi]
-                    match fv {
-                      base_codec::Json::Str(s) => fm.set(fk, s)
-                      _ => ()
-                    }
+                    match fv { base_codec::Json::Str(s) => fm.set(fk, s), _ => () }
                   }
                   self.vault_unsaved.set(id, fm)
                   if entry.length() >= 3 {
@@ -698,7 +591,7 @@ pub fn WholeStore::import_vault_carried_json(self : WholeStore, j : base_codec::
                       base_codec::Json::Arr(sxs) => {
                         let scopes : Array[(String, String)] = []
                         for si in 0..<sxs.length() {
-                          match (json_field_str(sxs[si], "ws"), json_field_str(sxs[si], "owner")) {
+                          match (station_common::json_str_field(sxs[si], "ws"), station_common::json_str_field(sxs[si], "owner")) {
                             (Some(sws), Some(sowner)) if sws.length() > 0 && sowner.length() > 0 => scopes.push((sws, sowner))
                             _ => ()
                           }
@@ -744,15 +637,8 @@ pub fn deliver_vault_decision_own_notice(
     return
   }
   let _ = drain_card_outbox_once(whole_store, Some(events), now_ms)
-  let st = match whole_store.require_open() {
-    Ok(s) => s
-    Err(_) => return
-  }
-  let row = match st.get_session(session_key) {
-    Ok(Some(r)) => r
-    Ok(None) => return
-    Err(_) => return
-  }
+  let st = match whole_store.require_open() { Ok(s) => s, Err(_) => return }
+  let row = match st.get_session(session_key) { Ok(Some(r)) => r, _ => return }
   if row.archived_at.is_some() {
     return
   }

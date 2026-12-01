@@ -13,6 +13,7 @@ import "nodepath"
 import "station_jobs"
 import "station_ops"
 import "station_sys"
+import "station_common"
 
 /// Disjoint `station_sys` `event_id` range `[23 << 32, 24 << 32)` for allowance probes.
 pub let CLAUDE_PROBE_EVENT_BASE : Int64 = 23L << 32
@@ -89,32 +90,14 @@ fn claude_probe_line_told(line : String) -> Option[base_codec::Json] {
   }
   match base_codec::json_parse(line) {
     base_codec::JsonParseResult::Ok(frame) => {
-      match base_codec::json_get(frame, "type") {
-        Some(base_codec::Json::Str(t)) if t == "rate_limit_event" => ()
-        _ => return None
-      }
+      match base_codec::json_get(frame, "type") { Some(base_codec::Json::Str(t)) if t == "rate_limit_event" => (), _ => return None }
       match base_codec::json_get(frame, "rate_limit_info") {
-        Some(info) => match info {
-          base_codec::Json::Obj(_) | base_codec::Json::Arr(_) => Some(info)
-          _ => None
-        }
+        Some(info) => match info { base_codec::Json::Obj(_) | base_codec::Json::Arr(_) => Some(info), _ => None }
         None => None
       }
     }
     base_codec::JsonParseResult::Err(_) => None
   }
-}
-
-/// The first `rate_limit_event`'s `rate_limit_info` of a run's stream-json lines; none where none says one.
-pub fn claude_probe_told(stdout : String) -> Option[base_codec::Json] {
-  let lines = stdout.split("\n")
-  for i in 0..<lines.length() {
-    match claude_probe_line_told(lines[i]) {
-      Some(info) => return Some(info)
-      None => ()
-    }
-  }
-  None
 }
 
 /// What one probe came to: the frame's `rate_limit_info`; Claude Code ran and said none (`Silent`); it did not end in
@@ -145,10 +128,7 @@ pub fn ClaudeTokenQuotas::new() -> ClaudeTokenQuotas {
 }
 
 fn ClaudeTokenQuotas::count_of(self : ClaudeTokenQuotas, id : String) -> Int64 {
-  match self.told_count.get(id) {
-    Some(n) => n
-    None => 0L
-  }
+  self.told_count.get(id).unwrap_or(0L)
 }
 
 /// Whether a probe of profile `id` is on its way.
@@ -164,28 +144,16 @@ pub fn ClaudeTokenQuotas::reading(
   generation : Int64,
   stored : Option[base_codec::Json],
 ) -> Option[base_codec::Json] {
-  let by = match self.told_by.get(id) {
-    Some(g) => g
-    None => 0L
-  }
-  match stored {
-    Some(q) if json_field_str(q, "state") == Some("ok") && by == generation => Some(q)
-    _ => None
-  }
+  let by = self.told_by.get(id).unwrap_or(0L)
+  match stored { Some(q) if station_common::json_str_field(q, "state") == Some("ok") && by == generation => Some(q), _ => None }
 }
 
 fn claude_quota_restricted(stored : Option[base_codec::Json]) -> Bool {
-  match stored {
-    Some(q) => json_field_bool(q, "restricted") == Some(true)
-    None => false
-  }
+  match stored { Some(q) => station_common::json_bool_field(q, "restricted") == Some(true), None => false }
 }
 
 fn claude_quota_number(q : base_codec::Json, key : String) -> Option[Int64] {
-  match base_codec::json_get(q, key) {
-    Some(base_codec::Json::Num(d, _)) if d == d && d - d == 0.0 => Some(d.to_int64())
-    _ => None
-  }
+  match base_codec::json_get(q, key) { Some(base_codec::Json::Num(d, _)) if d == d && d - d == 0.0 => Some(d.to_int64()), _ => None }
 }
 
 /// Whether a window of `q` says it is used up until a time still to come.
@@ -193,14 +161,8 @@ fn claude_quota_full_until_later(q : base_codec::Json, now_ms : Int64) -> Bool {
   match base_codec::json_get(q, "windows") {
     Some(base_codec::Json::Arr(ws)) => {
       for i in 0..<ws.length() {
-        let used = match base_codec::json_get(ws[i], "usedPercent") {
-          Some(base_codec::Json::Num(d, _)) => d
-          _ => 0.0
-        }
-        match claude_quota_number(ws[i], "resetsAt") {
-          Some(at) if used >= 100.0 && at > now_ms => return true
-          _ => ()
-        }
+        let used = match base_codec::json_get(ws[i], "usedPercent") { Some(base_codec::Json::Num(d, _)) => d, _ => 0.0 }
+        match claude_quota_number(ws[i], "resetsAt") { Some(at) if used >= 100.0 && at > now_ms => return true, _ => () }
       }
       false
     }
@@ -226,37 +188,19 @@ pub fn ClaudeTokenQuotas::probe_due(
   if self.probing(id) {
     return false
   }
-  match check_state {
-    Some(s) if s == "login" || s == "failed" => return false
-    _ => ()
-  }
+  match check_state { Some(s) if s == "login" || s == "failed" => return false, _ => () }
   if claude_quota_restricted(stored) {
     return false
   }
-  let probed_at : Option[Int64] = match self.probed_at.get(id) {
-    Some((g, at)) if g == generation => Some(at)
-    _ => None
-  }
+  let probed_at : Option[Int64] = match self.probed_at.get(id) { Some((g, at)) if g == generation => Some(at), _ => None }
   if manual {
-    return match probed_at {
-      Some(at) => now_ms - at >= CLAUDE_PROBE_AGAIN_MS
-      None => true
-    }
+    return match probed_at { Some(at) => now_ms - at >= CLAUDE_PROBE_AGAIN_MS, None => true }
   }
   match self.reading(id, generation, stored) {
-    None => match probed_at {
-      Some(at) => now_ms - at >= CLAUDE_PROBE_EVERY_MS
-      None => true
-    }
+    None => match probed_at { Some(at) => now_ms - at >= CLAUDE_PROBE_EVERY_MS, None => true }
     Some(reading) => {
-      let checked = match claude_quota_number(reading, "checkedAt") {
-        Some(c) => c
-        None => 0L
-      }
-      let last = match probed_at {
-        Some(at) if at > checked => at
-        _ => checked
-      }
+      let checked = claude_quota_number(reading, "checkedAt").unwrap_or(0L)
+      let last = match probed_at { Some(at) if at > checked => at, _ => checked }
       if now_ms - last < CLAUDE_PROBE_EVERY_MS {
         return false
       }
@@ -283,10 +227,7 @@ pub fn ClaudeTokenQuotas::told(self : ClaudeTokenQuotas, id : String, generation
 
 /// The login generation profile `id`'s allowance was last told of (0 where none is known, as after a restart).
 pub fn ClaudeTokenQuotas::told_by(self : ClaudeTokenQuotas, id : String) -> Int64 {
-  match self.told_by.get(id) {
-    Some(g) => g
-    None => 0L
-  }
+  self.told_by.get(id).unwrap_or(0L)
 }
 
 /// What a probe that ended leaves.
@@ -311,27 +252,18 @@ pub fn ClaudeTokenQuotas::settle_probe(
   stored : Option[base_codec::Json],
   now_ms : Int64,
 ) -> ClaudeProbeSettled {
-  let (probed_of, count) = match self.probing.get(id) {
-    Some(p) => p
-    None => return ClaudeProbeSettled::Stands
-  }
+  let (probed_of, count) = match self.probing.get(id) { Some(p) => p, None => return ClaudeProbeSettled::Stands }
   self.probing.remove(id)
   // (signed in anew meanwhile, or told since by its turns, newer than the probe)
   if !exists || probed_of != generation || self.count_of(id) != count {
     return ClaudeProbeSettled::Stands
   }
   match probe {
-    ClaudeProbe::Told(info) => match claude_rate_limit_quota(info, self.reading(id, generation, stored), now_ms) {
-      Some(q) => return ClaudeProbeSettled::Told(q)
-      None => ()
-    }
+    ClaudeProbe::Told(info) => match claude_rate_limit_quota(info, self.reading(id, generation, stored), now_ms) { Some(q) => return ClaudeProbeSettled::Told(q), None => () }
     _ => ()
   }
   ClaudeProbeSettled::NotTold(
-    match probe {
-      ClaudeProbe::Failed => true
-      _ => false
-    },
+    match probe { ClaudeProbe::Failed => true, _ => false },
   )
 }
 
@@ -343,7 +275,7 @@ pub fn claude_token_not_told(
   lang : station_ops::Lang,
 ) -> Option[base_codec::Json] {
   match stored {
-    Some(q) if json_field_str(q, "state") == Some("unsupported") || json_field_bool(q, "restricted") == Some(true) => None
+    Some(q) if station_common::json_str_field(q, "state") == Some("unsupported") || station_common::json_bool_field(q, "restricted") == Some(true) => None
     _ => Some(make_quota_json("unsupported", [], Some(station_ops::tr(lang, "station.quota.claudeTokenUnsupported")), now_ms))
   }
 }
@@ -380,10 +312,7 @@ pub fn ClaudeProbeBackend::production() -> ClaudeProbeBackend {
         return None
       }
       let dir = nodepath::join(sep, [station_sys::tmpdir(), "stillfail-claude-probe-" + id])
-      match station_sys::mkdir_mode(dir, mode=448) {
-        station_sys::MkdirModeResult::Ok => Some(dir)
-        _ => None
-      }
+      match station_sys::mkdir_mode(dir, mode=448) { station_sys::MkdirModeResult::Ok => Some(dir), _ => None }
     },
     remove_dir: fn(dir : String) -> Unit {
       let _ = station_jobs::remove_tree_bounded(station_jobs::sys_fs(sep=sep), dir, max_entries=10000)
@@ -429,10 +358,6 @@ pub fn ClaudeProbeRunner::production() -> ClaudeProbeRunner {
   ClaudeProbeRunner::new(ClaudeProbeBackend::production())
 }
 
-pub fn ClaudeProbeRunner::running_count(self : ClaudeProbeRunner) -> Int {
-  self.running.keys().length()
-}
-
 /// Run the probe of profile `profile` (its login's config directory `home`, its `token`) at `now_mono_ms`: false where
 /// it could not be started (no directory, or not spawned), which is a probe `Failed`.
 pub fn ClaudeProbeRunner::start(
@@ -442,10 +367,7 @@ pub fn ClaudeProbeRunner::start(
   token : String,
   now_mono_ms : Int64,
 ) -> Bool {
-  let dir = match (self.backend.make_dir)() {
-    Some(d) => d
-    None => return false
-  }
+  let dir = match (self.backend.make_dir)() { Some(d) => d, None => return false }
   let ev_id = self.next_event_id
   let next = ev_id + 1L
   self.next_event_id = if next >= CLAUDE_PROBE_EVENT_END { CLAUDE_PROBE_EVENT_BASE } else { next }
@@ -526,10 +448,7 @@ pub fn ClaudeProbeRunner::handle_sys_event(self : ClaudeProbeRunner, ev_id : Int
   if !is_claude_probe_event_id(ev_id) {
     return false
   }
-  let run = match self.running.get(ev_id) {
-    Some(r) => r
-    None => return true
-  }
+  let run = match self.running.get(ev_id) { Some(r) => r, None => return true }
   match sev {
     station_sys::SysEvent::ProcStdout(data) => run.stdout(data)
     station_sys::SysEvent::ProcStdoutEof => {
@@ -562,10 +481,7 @@ pub fn ClaudeProbeRunner::tick(self : ClaudeProbeRunner, now_mono_ms : Int64) ->
   for i in 0..<ks.length() {
     match self.running.get(ks[i]) {
       Some(run) if now_mono_ms >= run.deadline_ms => {
-        let outcome = match run.told {
-          Some(info) => ClaudeProbe::Told(info)
-          None => ClaudeProbe::Timeout
-        }
+        let outcome = match run.told { Some(info) => ClaudeProbe::Told(info), None => ClaudeProbe::Timeout }
         self.finish(run, outcome)
         ended = true
       }

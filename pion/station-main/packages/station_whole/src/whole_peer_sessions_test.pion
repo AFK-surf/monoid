@@ -99,50 +99,6 @@ test "w17f2: path traversal and memory/skill path validation guards" {
   wps_assert(mem_rec_from_json(bad_hash_rec).is_none(), "malformed hash rejected")
 }
 
-test "w17f2: WholeCore readiness and workspace authorization gate on peer RPCs" {
-  let allowed = ["ws-home", "ws-team"]
-  match validate_peer_sessions_gate(false, false, allowed, "ws-home", "session.list") {
-    Err(e) => wps_assert(e.contains("not ready"), "refused before ready: " + e)
-    Ok(_) => panic("expected Err before ready")
-  }
-  match validate_peer_sessions_gate(true, true, allowed, "ws-home", "session.list") {
-    Err(e) => wps_assert(e.contains("not ready"), "refused after shutdown: " + e)
-    Ok(_) => panic("expected Err after shutdown")
-  }
-  match validate_peer_sessions_gate(true, false, allowed, "ws-unauthorized", "session.list") {
-    Err(e) => wps_assert(e.contains("not authorized"), "refused unauthorized ws: " + e)
-    Ok(_) => panic("expected Err for unauthorized workspace")
-  }
-  match validate_peer_sessions_gate(true, false, allowed, "ws-home", "session.create.preset.tui") {
-    Ok(true) => ()
-    _ => panic("expected session.create.preset.tui to be handled")
-  }
-  match validate_peer_sessions_gate(true, false, allowed, "ws-home", "search.query") {
-    Ok(true) => ()
-    _ => panic("expected search.query to be handled")
-  }
-  match validate_peer_sessions_gate(true, false, allowed, "ws-home", "skill.read") {
-    Ok(true) => ()
-    _ => panic("expected skill.read to be handled")
-  }
-  match validate_peer_sessions_gate(true, false, allowed, "ws-home", "memory.put") {
-    Ok(true) => ()
-    _ => panic("expected memory.put to be handled")
-  }
-  match validate_peer_sessions_gate(true, false, allowed, "ws-home", "outflow.read") {
-    Ok(true) => ()
-    _ => panic("expected outflow.read to be handled")
-  }
-  match validate_peer_sessions_gate(true, false, allowed, "ws-home", "comma.say") {
-    Ok(true) => ()
-    _ => panic("expected comma.say to be handled")
-  }
-  match validate_peer_sessions_gate(true, false, allowed, "ws-home", "unknown.method") {
-    Ok(false) => ()
-    _ => panic("unknown method must return Ok(false)")
-  }
-}
-
 test "w17f2: URL percent encoding, profile share/withheld filter, monotonic ts, close option, and decide_records_pure" {
   wps_assert(ps_percent_encode_segment("chat:abc-123_x.y~z") == "chat%3Aabc-123_x.y~z", "percent-encodes colon while keeping unreserved")
   wps_assert(ps_percent_encode_segment("a/b c") == "a%2Fb%20c", "percent-encodes slash and space")

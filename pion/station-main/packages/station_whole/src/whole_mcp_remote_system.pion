@@ -26,6 +26,7 @@ import "station_rig"
 import "station_sessions"
 import "station_store"
 import "station_tools"
+import "station_common"
 
 pub let WORKSPACE_LIMIT_GIB : Int64 = 1073741824L
 pub let WORKSPACE_LIMIT_DEFAULT_GIB : Int = 10
@@ -244,22 +245,13 @@ pub fn McpLoginsPort::from_os_runtime(rt : LoginsOsRuntime) -> McpLoginsPort {
       rt.start_login_words(words, starter, cwd, [], now_ms, by_code_words=by_code)
     },
     send_input: fn(id : String, inp : Option[String], key : Option[station_devices::LoginKey]) -> Result[Unit, String] {
-      match rt.send_input(id, inp, key) {
-        Ok(_) => Ok(())
-        Err(e) => Err(e)
-      }
+      match rt.send_input(id, inp, key) { Ok(_) => Ok(()), Err(e) => Err(e) }
     },
     set_paste: fn(id : String, on : Bool) -> Result[Unit, String] {
-      match rt.manager.paste(id, on) {
-        Ok(_) => Ok(())
-        Err(r) => Err(r.message)
-      }
+      match rt.manager.paste(id, on) { Ok(_) => Ok(()), Err(r) => Err(r.message) }
     },
     cancel: fn(id : String, now_ms : Int64) -> Result[Unit, String] {
-      match rt.cancel_login(id, None, now_ms) {
-        Ok(_) => Ok(())
-        Err(e) => Err(e)
-      }
+      match rt.cancel_login(id, None, now_ms) { Ok(_) => Ok(()), Err(e) => Err(e) }
     },
   }
 }
@@ -418,6 +410,10 @@ pub struct McpPendingTable {
   fsync_pending : Map[Int64, PendingFsyncEntry]
 }
 
+pub fn McpPendingTable::count(self : McpPendingTable) -> Int {
+  self.by_conn.length()
+}
+
 pub fn McpPendingTable::new() -> McpPendingTable {
   McpPendingTable::{
     next_gen: 1L,
@@ -446,10 +442,6 @@ pub fn McpPendingTable::take_fsync(self : McpPendingTable, ev_id : Int64) -> Opt
     }
     None => None
   }
-}
-
-pub fn McpPendingTable::count(self : McpPendingTable) -> Int {
-  self.by_conn.length()
 }
 
 pub fn McpPendingTable::enqueue_start(self : McpPendingTable, intent : DeferredMcpIntent) -> Unit {
@@ -664,23 +656,8 @@ pub fn McpPendingTable::set_part_location(
   }
 }
 
-pub fn McpPendingTable::set_part_path(
-  self : McpPendingTable,
-  conn_id : Int,
-  req_gen : Int64,
-  part_path : Option[String],
-) -> Unit {
-  match self.by_conn.get(conn_id) {
-    Some(r) => if r.req_gen == req_gen { r.part_path = part_path }
-    None => ()
-  }
-}
-
 pub fn McpPendingTable::is_active(self : McpPendingTable, conn_id : Int, req_gen : Int64) -> Bool {
-  match self.by_conn.get(conn_id) {
-    Some(r) => r.req_gen == req_gen
-    None => false
-  }
+  match self.by_conn.get(conn_id) { Some(r) => r.req_gen == req_gen, None => false }
 }
 
 /// Atomically remove and return the pending request only if `(conn_id, req_gen)` matches.
@@ -764,10 +741,7 @@ pub fn McpPendingTable::drain_all(self : McpPendingTable) -> Array[McpPendingReq
   let all : Array[McpPendingReq] = []
   let keys = self.by_conn.keys()
   for i in 0..<keys.length() {
-    match self.by_conn.get(keys[i]) {
-      Some(r) => all.push(r)
-      None => ()
-    }
+    match self.by_conn.get(keys[i]) { Some(r) => all.push(r), None => () }
   }
   for i in 0..<all.length() {
     let _ = self.by_conn.remove(all[i].conn_id)
@@ -796,10 +770,7 @@ pub fn encode_mcp_tool_jsonrpc(rpc_id : base_codec::Json, reply : station_tools:
   for i in 0..<reply.content.length() {
     match reply.content[i] {
       station_tools::ContentItem::Text(t) => content.push(
-        base_codec::json_obj([
-          ("type", base_codec::json_str("text")),
-          ("text", base_codec::json_str(truncate_utf8_safe(t, MCP_MAX_REPLY_BYTES))),
-        ]),
+        base_codec::json_obj([("type", base_codec::json_str("text")), ("text", base_codec::json_str(truncate_utf8_safe(t, MCP_MAX_REPLY_BYTES)))]),
       )
       station_tools::ContentItem::Raw(raw) => content.push(raw)
       _ => ()
@@ -810,38 +781,13 @@ pub fn encode_mcp_tool_jsonrpc(rpc_id : base_codec::Json, reply : station_tools:
     res_fields.push(("isError", base_codec::json_bool(true)))
   }
   base_codec::json_stringify(
-    base_codec::json_obj([
-      ("jsonrpc", base_codec::json_str("2.0")),
-      ("id", rpc_id),
-      ("result", base_codec::json_obj(res_fields)),
-    ]),
+    base_codec::json_obj([("jsonrpc", base_codec::json_str("2.0")), ("id", rpc_id), ("result", base_codec::json_obj(res_fields))]),
   )
 }
 
 // ---------------------------------------------------------------------------
 // 3. Shared Argument, Station Resolution & Path Security Helpers
 // ---------------------------------------------------------------------------
-
-fn rs_arg_str(args : base_codec::Json, key : String) -> Option[String] {
-  match base_codec::json_get(args, key) {
-    Some(base_codec::Json::Str(s)) => Some(s)
-    _ => None
-  }
-}
-
-fn rs_arg_trim(args : base_codec::Json, key : String) -> String {
-  match rs_arg_str(args, key) {
-    Some(s) => s.trim()
-    None => ""
-  }
-}
-
-fn rs_arg_bool(args : base_codec::Json, key : String) -> Option[Bool] {
-  match base_codec::json_get(args, key) {
-    Some(base_codec::Json::Bool(b)) => Some(b)
-    _ => None
-  }
-}
 
 fn rs_arg_int(args : base_codec::Json, key : String) -> Result[Option[Int], String] {
   match base_codec::json_get(args, key) {
@@ -1023,22 +969,13 @@ pub fn resolve_session_local_file(
     return Err("session has no workspace directory")
   }
   let relative = if nodepath::is_absolute(fs.sep, trimmed) {
-    match strip_workspace_prefix(fs.sep, session_ws_root, trimmed) {
-      Some(rel) => rel
-      None => return Err("local file must be inside this session workspace")
-    }
+    match strip_workspace_prefix(fs.sep, session_ws_root, trimmed) { Some(rel) => rel, None => return Err("local file must be inside this session workspace") }
   } else {
     trimmed
   }
-  let resolved = match station_jobs::safe_transfer_path(fs, session_ws_root, relative, create_parent=is_download) {
-    Ok(p) => p
-    Err(e) => return Err(e)
-  }
+  let resolved = match station_jobs::safe_transfer_path(fs, session_ws_root, relative, create_parent=is_download) { Ok(p) => p, Err(e) => return Err(e) }
   if is_download {
-    match (fs.lstat)(resolved) {
-      Some(_) => return Err("local file already exists: downloads never overwrite an existing local file")
-      None => return Ok((resolved, 0L))
-    }
+    match (fs.lstat)(resolved) { Some(_) => return Err("local file already exists: downloads never overwrite an existing local file"), None => return Ok((resolved, 0L)) }
   }
   match (fs.lstat)(resolved) {
     None => Err("local file does not exist")
@@ -1069,10 +1006,7 @@ pub fn check_rig_access(
       let open = reqs.of(session, peer.id, None)
       for i in 0..<open.length() {
         if open[i].ws == caller_ws {
-          match open[i].status {
-            station_rig::RequestStatus::Granted => return Ok(())
-            _ => ()
-          }
+          match open[i].status { station_rig::RequestStatus::Granted => return Ok(()), _ => () }
         }
       }
       Err("this chat has no grant of this station, which only runs tasks: ask for one with station_use (its owner approves it in still.fail)")
@@ -1122,10 +1056,7 @@ fn format_station_peer_json(
     ("self", base_codec::json_bool(p.is_self)),
     ("mode", base_codec::json_str(p.mode)),
   ]
-  match p.version {
-    Some(v) => fields.push(("version", base_codec::json_str(v)))
-    None => ()
-  }
+  match p.version { Some(v) => fields.push(("version", base_codec::json_str(v))), None => () }
   if p.cores > 0 {
     fields.push(("cores", base_codec::json_int(p.cores)))
   }
@@ -1135,31 +1066,13 @@ fn format_station_peer_json(
   if p.os.length() > 0 {
     fields.push(("os", base_codec::json_str(p.os)))
   }
-  match p.cpu_busy {
-    Some(v) => fields.push(("cpuBusy", base_codec::json_num(v)))
-    None => ()
-  }
-  match p.load_1m {
-    Some(v) => fields.push(("load", base_codec::json_num(v)))
-    None => ()
-  }
-  match p.free_mem_bytes {
-    Some(v) => fields.push(("freeMemoryBytes", base_codec::json_int64(v)))
-    None => ()
-  }
-  match p.free_disk_bytes {
-    Some(v) => fields.push(("freeDiskBytes", base_codec::json_int64(v)))
-    None => ()
-  }
+  match p.cpu_busy { Some(v) => fields.push(("cpuBusy", base_codec::json_num(v))), None => () }
+  match p.load_1m { Some(v) => fields.push(("load", base_codec::json_num(v))), None => () }
+  match p.free_mem_bytes { Some(v) => fields.push(("freeMemoryBytes", base_codec::json_int64(v))), None => () }
+  match p.free_disk_bytes { Some(v) => fields.push(("freeDiskBytes", base_codec::json_int64(v))), None => () }
   fields.push(("runningJobs", base_codec::json_int(p.running_jobs)))
-  match p.relay_ping_ms {
-    Some(ms) => fields.push(("relayPingMs", base_codec::json_int(ms)))
-    None => ()
-  }
-  match p.unprotected_why {
-    Some(why) => fields.push(("unprotected", base_codec::json_str(why)))
-    None => ()
-  }
+  match p.relay_ping_ms { Some(ms) => fields.push(("relayPingMs", base_codec::json_int(ms))), None => () }
+  match p.unprotected_why { Some(why) => fields.push(("unprotected", base_codec::json_str(why))), None => () }
   if p.mode == "tasks" {
     let owner_label = if p.owner_email.length() > 0 { p.owner_email } else { p.owner_name }
     fields.push(("owner", base_codec::json_str(owner_label)))
@@ -1192,16 +1105,10 @@ pub struct McpSessionStorePort {
 pub fn McpSessionStorePort::from_sqlite(st : station_store::Store) -> McpSessionStorePort {
   McpSessionStorePort::{
     session_exists: fn(session : String) -> Bool {
-      match st.get_session(session) {
-        Ok(Some(_)) => true
-        _ => false
-      }
+      match st.get_session(session) { Ok(Some(_)) => true, _ => false }
     },
     session_workspace: fn(session : String) -> String {
-      match st.get_session(session) {
-        Ok(Some(srow)) => srow.workspace
-        _ => ""
-      }
+      match st.get_session(session) { Ok(Some(srow)) => srow.workspace, _ => "" }
     },
     session_chat_title: fn(session : String) -> Option[String] {
       match st.db.first(
@@ -1220,10 +1127,7 @@ pub fn McpSessionStorePort::from_sqlite(st : station_store::Store) -> McpSession
         "SELECT created_by FROM threads WHERE home = ?1 ORDER BY id DESC LIMIT 1",
         [base_codec::json_str(session)],
       ) {
-        Ok(Some(row)) => match row.get("created_by") {
-          Some(base_codec::Json::Str(s)) => s
-          _ => ""
-        }
+        Ok(Some(row)) => match row.get("created_by") { Some(base_codec::Json::Str(s)) => s, _ => "" }
         _ => ""
       }
     },
@@ -1242,10 +1146,7 @@ pub fn McpSessionStorePort::from_sqlite(st : station_store::Store) -> McpSession
         )
       }
       match row_opt {
-        Ok(Some(row)) => match row.get("policy") {
-          Some(base_codec::Json::Str(raw)) => Some(raw)
-          _ => None
-        }
+        Ok(Some(row)) => match row.get("policy") { Some(base_codec::Json::Str(raw)) => Some(raw), _ => None }
         _ => None
       }
     },
@@ -1298,7 +1199,7 @@ pub fn handle_remote_domain_tool(
   let stations = (port.list_stations)(caller_ws)
 
   if tool == "station_list" {
-    let named = rs_arg_trim(args, "station")
+    let named = jstr_trim(args, "station")
     if named.length() > 0 {
       match resolve_ws_station(stations, caller_ws, named) {
         Some(p) => {
@@ -1370,8 +1271,8 @@ pub fn handle_remote_domain_tool(
   }
 
   if tool == "station_task" {
-    let target_name = rs_arg_trim(args, "station")
-    let action = rs_arg_trim(args, "action")
+    let target_name = jstr_trim(args, "station")
+    let action = jstr_trim(args, "action")
     if target_name.length() == 0 {
       return station_tools::error_reply("station is required (station_list lists them)")
     }
@@ -1380,47 +1281,32 @@ pub fn handle_remote_domain_tool(
     action != "clean" {
       return station_tools::error_reply("action must be one of prepare, start, get, log, stop, release, list, mirrors, clean")
     }
-    let key = rs_arg_trim(args, "key")
+    let key = jstr_trim(args, "key")
     if (action == "prepare" || action == "start" || action == "get" || action == "log" ||
       action == "stop" || action == "release") && key.length() == 0 {
       return station_tools::error_reply("key is required for station_task " + action)
     }
-    if action == "prepare" && rs_arg_trim(args, "command").length() == 0 {
+    if action == "prepare" && jstr_trim(args, "command").length() == 0 {
       return station_tools::error_reply("command is required for station_task prepare")
     }
-    if action == "clean" && rs_arg_trim(args, "mirror").length() == 0 {
+    if action == "clean" && jstr_trim(args, "mirror").length() == 0 {
       return station_tools::error_reply("mirror is required for station_task clean")
     }
     match resolve_ws_station(stations, caller_ws, target_name) {
       Some(peer) => {
-        match peer.unprotected_why {
-          Some(why) => return station_tools::error_reply("cannot call " + peer.name + ": " + why)
-          None => ()
-        }
+        match peer.unprotected_why { Some(why) => return station_tools::error_reply("cannot call " + peer.name + ": " + why), None => () }
         if action == "prepare" || action == "start" || action == "release" || action == "clean" {
-          match check_rig_access(port, peer, session, caller_ws) {
-            Ok(()) => ()
-            Err(e) => return station_tools::error_reply(e)
-          }
+          match check_rig_access(port, peer, session, caller_ws) { Ok(()) => (), Err(e) => return station_tools::error_reply(e) }
         }
         // Validate and record `prepare` spec (including `dir` mirror source and `back` relative paths).
         if !peer.is_self && action == "prepare" {
-          let cmd = rs_arg_trim(args, "command")
-          let name = rs_arg_trim(args, "name")
-          let screen = match rs_arg_bool(args, "screen") {
-            Some(true) => true
-            _ => false
-          }
-          let small = match rs_arg_bool(args, "small") {
-            Some(true) => true
-            _ => false
-          }
-          let dir_raw = rs_arg_trim(args, "dir")
+          let cmd = jstr_trim(args, "command")
+          let name = jstr_trim(args, "name")
+          let screen = match station_common::json_bool_field(args, "screen") { Some(true) => true, _ => false }
+          let small = match station_common::json_bool_field(args, "small") { Some(true) => true, _ => false }
+          let dir_raw = jstr_trim(args, "dir")
           let dir_opt : Option[String] = if dir_raw.length() > 0 {
-            match validate_dir_sync_path(port.fs, dir_raw) {
-              Ok(valid_dir) => Some(valid_dir)
-              Err(e) => return station_tools::error_reply(e)
-            }
+            match validate_dir_sync_path(port.fs, dir_raw) { Ok(valid_dir) => Some(valid_dir), Err(e) => return station_tools::error_reply(e) }
           } else {
             None
           }
@@ -1429,10 +1315,7 @@ pub fn handle_remote_domain_tool(
             None | Some(base_codec::Json::Null) => ()
             Some(base_codec::Json::Arr(xs)) => {
               if xs.length() > 0 {
-                match validate_back_key(key) {
-                  Ok(_) => ()
-                  Err(e) => return station_tools::error_reply(e)
-                }
+                match validate_back_key(key) { Ok(_) => (), Err(e) => return station_tools::error_reply(e) }
               }
               for bi in 0..<xs.length() {
                 match xs[bi] {
@@ -1533,11 +1416,11 @@ pub fn handle_remote_domain_tool(
   }
 
   if tool == "station_file" {
-    let target_name = rs_arg_trim(args, "station")
-    let key = rs_arg_trim(args, "key")
-    let direction = rs_arg_trim(args, "direction")
-    let remote_path_raw = rs_arg_trim(args, "path")
-    let local_raw = rs_arg_trim(args, "local")
+    let target_name = jstr_trim(args, "station")
+    let key = jstr_trim(args, "key")
+    let direction = jstr_trim(args, "direction")
+    let remote_path_raw = jstr_trim(args, "path")
+    let local_raw = jstr_trim(args, "local")
     if target_name.length() == 0 {
       return station_tools::error_reply("station is required")
     }
@@ -1547,26 +1430,14 @@ pub fn handle_remote_domain_tool(
     if direction != "upload" && direction != "download" {
       return station_tools::error_reply("direction must be upload or download")
     }
-    let remote_path = match validate_remote_file_path(remote_path_raw) {
-      Ok(p) => p
-      Err(e) => return station_tools::error_reply(e)
-    }
-    let peer = match resolve_ws_station_unique(stations, caller_ws, target_name) {
-      Ok(p) => p
-      Err(e) => return station_tools::error_reply(e)
-    }
+    let remote_path = match validate_remote_file_path(remote_path_raw) { Ok(p) => p, Err(e) => return station_tools::error_reply(e) }
+    let peer = match resolve_ws_station_unique(stations, caller_ws, target_name) { Ok(p) => p, Err(e) => return station_tools::error_reply(e) }
     if peer.is_self {
       return station_tools::error_reply("that is this station: name another")
     }
-    match peer.unprotected_why {
-      Some(why) => return station_tools::error_reply("cannot call " + peer.name + ": " + why)
-      None => ()
-    }
+    match peer.unprotected_why { Some(why) => return station_tools::error_reply("cannot call " + peer.name + ": " + why), None => () }
     if direction == "upload" {
-      match check_rig_access(port, peer, session, caller_ws) {
-        Ok(()) => ()
-        Err(e) => return station_tools::error_reply(e)
-      }
+      match check_rig_access(port, peer, session, caller_ws) { Ok(()) => (), Err(e) => return station_tools::error_reply(e) }
     }
     let session_ws_dir = (store_port.session_workspace)(session)
     let (local_resolved, file_size) = match resolve_session_local_file(port.fs, session_ws_dir, local_raw, direction == "download") {
@@ -1618,11 +1489,8 @@ pub fn handle_remote_domain_tool(
   }
 
   if tool == "station_use" {
-    let rig_name = rs_arg_trim(args, "station")
-    let is_done = match rs_arg_bool(args, "done") {
-      Some(true) => true
-      _ => false
-    }
+    let rig_name = jstr_trim(args, "station")
+    let is_done = match station_common::json_bool_field(args, "done") { Some(true) => true, _ => false }
     let reqs = match port.rig_requests {
       Some(r) => r
       None => {
@@ -1663,11 +1531,11 @@ pub fn handle_remote_domain_tool(
     if peer.rig_open {
       return station_tools::text_reply(peer.name + " is open to every chat in this workspace: no station_use is needed.")
     }
-    let reason = rs_arg_trim(args, "reason")
+    let reason = jstr_trim(args, "reason")
     let timeout_opt : Option[station_rig::Timeout] = match base_codec::json_get(args, "timeout") {
       None | Some(base_codec::Json::Null) => None
       Some(t_obj) => {
-        let kind_s = rs_arg_trim(t_obj, "kind")
+        let kind_s = jstr_trim(t_obj, "kind")
         let kind = if kind_s == "idle" {
           station_rig::TimeoutKind::Idle
         } else if kind_s == "fixed" {
@@ -1675,10 +1543,7 @@ pub fn handle_remote_domain_tool(
         } else {
           return station_tools::error_reply("timeout.kind must be idle or fixed")
         }
-        let secs = match rs_arg_int(t_obj, "seconds") {
-          Ok(Some(v)) => v.to_int64()
-          _ => return station_tools::error_reply("timeout.seconds must be an integer")
-        }
+        let secs = match rs_arg_int(t_obj, "seconds") { Ok(Some(v)) => v.to_int64(), _ => return station_tools::error_reply("timeout.seconds must be an integer") }
         Some(station_rig::Timeout::{ kind: kind, seconds: secs })
       }
     }
@@ -1709,19 +1574,10 @@ pub fn handle_remote_domain_tool(
   }
 
   if tool == "peer_forward" {
-    let close_opt = match rs_arg_int(args, "close") {
-      Ok(v) => v
-      Err(e) => return station_tools::error_reply(e)
-    }
-    let port_opt = match rs_arg_int(args, "port") {
-      Ok(v) => v
-      Err(e) => return station_tools::error_reply(e)
-    }
-    let local_port_opt = match rs_arg_int(args, "local_port") {
-      Ok(v) => v
-      Err(e) => return station_tools::error_reply(e)
-    }
-    let station_name = rs_arg_trim(args, "station")
+    let close_opt = match rs_arg_int(args, "close") { Ok(v) => v, Err(e) => return station_tools::error_reply(e) }
+    let port_opt = match rs_arg_int(args, "port") { Ok(v) => v, Err(e) => return station_tools::error_reply(e) }
+    let local_port_opt = match rs_arg_int(args, "local_port") { Ok(v) => v, Err(e) => return station_tools::error_reply(e) }
+    let station_name = jstr_trim(args, "station")
     match close_opt {
       Some(cport) => {
         match (port.forward_close)(session, cport) {
@@ -1746,10 +1602,7 @@ pub fn handle_remote_domain_tool(
       }
       return station_tools::text_reply(base_codec::json_stringify(base_codec::json_arr(arr)))
     }
-    let rport = match port_opt {
-      Some(p) => p
-      None => return station_tools::error_reply("give both station and port to forward one (none: list them; close: close one)")
-    }
+    let rport = match port_opt { Some(p) => p, None => return station_tools::error_reply("give both station and port to forward one (none: list them; close: close one)") }
     match local_port_opt {
       Some(lp) => {
         if lp < 1 || lp > 65535 {
@@ -1765,15 +1618,9 @@ pub fn handle_remote_domain_tool(
     if peer.is_self {
       return station_tools::error_reply("that is this station: name another")
     }
-    match peer.unprotected_why {
-      Some(why) => return station_tools::error_reply("cannot forward to " + peer.name + ": " + why)
-      None => ()
-    }
-    match check_rig_access(port, peer, session, caller_ws) {
-      Ok(()) => ()
-      Err(e) => return station_tools::error_reply(e)
-    }
-    let job_raw = rs_arg_trim(args, "job")
+    match peer.unprotected_why { Some(why) => return station_tools::error_reply("cannot forward to " + peer.name + ": " + why), None => () }
+    match check_rig_access(port, peer, session, caller_ws) { Ok(()) => (), Err(e) => return station_tools::error_reply(e) }
+    let job_raw = jstr_trim(args, "job")
     let job_opt = if job_raw.length() > 0 { Some(job_raw) } else { None }
     match (port.forward_open)(caller_ws, session, peer.id, peer.name, rport, local_port_opt, job_opt) {
       Ok(entry) => return station_tools::text_reply(base_codec::json_stringify(format_forward_entry_json(entry)))
@@ -1787,7 +1634,7 @@ pub fn handle_remote_domain_tool(
         "workspace_limit is not yet wired on the Pion engine (workspace size watcher pending)",
       )
     }
-    let named = rs_arg_trim(args, "station")
+    let named = jstr_trim(args, "station")
     let target_key = if named.length() == 0 {
       "local"
     } else {
@@ -1812,10 +1659,7 @@ pub fn handle_remote_domain_tool(
         let label = if target_key == "local" { "this station" } else { target_key }
         return station_tools::text_reply(
           base_codec::json_stringify(
-            base_codec::json_obj([
-              ("station", base_codec::json_str(label)),
-              ("limit_gib", base_codec::json_int(gib)),
-            ]),
+            base_codec::json_obj([("station", base_codec::json_str(label)), ("limit_gib", base_codec::json_int(gib))]),
           ),
         )
       }
@@ -1824,8 +1668,8 @@ pub fn handle_remote_domain_tool(
   }
 
   if tool == "station_rescue" {
-    let target_name = rs_arg_trim(args, "station")
-    let action = rs_arg_trim(args, "action")
+    let target_name = jstr_trim(args, "station")
+    let action = jstr_trim(args, "action")
     if target_name.length() == 0 {
       return station_tools::error_reply("station is required (station_list lists them)")
     }
@@ -1836,20 +1680,14 @@ pub fn handle_remote_domain_tool(
         "action must be one of ping, diag, exec, file_stat, file_read, file_write, rollback_app, service, config_patch, kill_front, upgrade_rescue",
       )
     }
-    let peer = match resolve_ws_station_unique(stations, caller_ws, target_name) {
-      Ok(p) => p
-      Err(e) => return station_tools::error_reply(e)
-    }
+    let peer = match resolve_ws_station_unique(stations, caller_ws, target_name) { Ok(p) => p, Err(e) => return station_tools::error_reply(e) }
     if peer.is_self {
       return station_tools::error_reply("that is this station: name another")
     }
     if peer.mode == "tasks" {
       return station_tools::error_reply(peer.name + " is a tasks-only rig and does not accept station_rescue")
     }
-    match peer.unprotected_why {
-      Some(why) => return station_tools::error_reply("cannot rescue " + peer.name + ": " + why)
-      None => ()
-    }
+    match peer.unprotected_why { Some(why) => return station_tools::error_reply("cannot rescue " + peer.name + ": " + why), None => () }
     match port.defer_capture {
       Some(cap) => {
         match cap.cur_rpc_id {
@@ -1899,10 +1737,7 @@ fn format_forward_entry_json(e : McpPeerForwardEntry) -> base_codec::Json {
     ("stationId", base_codec::json_str(e.station_id)),
     ("port", base_codec::json_int(e.remote_port)),
   ]
-  match e.job {
-    Some(j) => fields.push(("job", base_codec::json_str(j)))
-    None => ()
-  }
+  match e.job { Some(j) => fields.push(("job", base_codec::json_str(j))), None => () }
   base_codec::json_obj(fields)
 }
 
@@ -1939,11 +1774,7 @@ fn read_or_update_workspace_limit(
       let bytes = gib.to_int64() * WORKSPACE_LIMIT_GIB
       entries.set(
         station_key,
-        base_codec::json_obj([
-          ("bytes", base_codec::json_int64(bytes)),
-          ("over", base_codec::json_bool(false)),
-          ("told", base_codec::json_null()),
-        ]),
+        base_codec::json_obj([("bytes", base_codec::json_int64(bytes)), ("over", base_codec::json_bool(false)), ("told", base_codec::json_null())]),
       )
       let dir = nodepath::dirname(fs.sep, path)
       let _ = (fs.mkdir_p)(dir)
@@ -1951,10 +1782,7 @@ fn read_or_update_workspace_limit(
       let ks = entries.keys()
       for i in 0..<ks.length() {
         let k = ks[i]
-        match entries.get(k) {
-          Some(v) => out_kvs.push((k, v))
-          None => ()
-        }
+        match entries.get(k) { Some(v) => out_kvs.push((k, v)), None => () }
       }
       let payload = base_codec::json_stringify(base_codec::json_obj(out_kvs))
       if !(fs.write_file)(path, payload) {
@@ -2033,10 +1861,7 @@ fn build_version_line(port : McpRemoteSystemPort) -> base_codec::Json {
     ("newer", base_codec::json_bool(false)),
     (
       "channel",
-      match (port.station_channel)() {
-        Some(ch) => base_codec::json_str(ch)
-        None => base_codec::json_null()
-      },
+      jopt_str((port.station_channel)()),
     ),
     ("auto", base_codec::json_null()),
     ("autoAfter", base_codec::json_null()),
@@ -2049,17 +1874,14 @@ fn handle_station_version_tool(
   port : McpRemoteSystemPort,
   args : base_codec::Json,
 ) -> station_tools::ToolReply {
-  let action = rs_arg_trim(args, "action")
+  let action = jstr_trim(args, "action")
   if action == "list" {
     return station_tools::text_reply(base_codec::json_stringify(build_version_line(port)))
   }
   if action == "wait" {
     match port.update_trigger {
       Some(trigger) => {
-        match trigger("wait", None) {
-          Ok(res) => return station_tools::text_reply(base_codec::json_stringify(res))
-          Err(e) => return station_tools::error_reply(e)
-        }
+        match trigger("wait", None) { Ok(res) => return station_tools::text_reply(base_codec::json_stringify(res)), Err(e) => return station_tools::error_reply(e) }
       }
       None => {
         return station_tools::error_reply(
@@ -2071,10 +1893,7 @@ fn handle_station_version_tool(
   if action == "update" {
     match port.update_trigger {
       Some(trigger) => {
-        match trigger("update", None) {
-          Ok(res) => return station_tools::text_reply(base_codec::json_stringify(res))
-          Err(e) => return station_tools::error_reply(e)
-        }
+        match trigger("update", None) { Ok(res) => return station_tools::text_reply(base_codec::json_stringify(res)), Err(e) => return station_tools::error_reply(e) }
       }
       None => {
         return station_tools::error_reply(
@@ -2084,16 +1903,13 @@ fn handle_station_version_tool(
     }
   }
   if action == "back" {
-    let to_ver = rs_arg_trim(args, "to")
+    let to_ver = jstr_trim(args, "to")
     if to_ver.length() == 0 {
       return station_tools::error_reply("to: a version list names in earlier")
     }
     match port.update_trigger {
       Some(trigger) => {
-        match trigger("back", Some(to_ver)) {
-          Ok(res) => return station_tools::text_reply(base_codec::json_stringify(res))
-          Err(e) => return station_tools::error_reply(e)
-        }
+        match trigger("back", Some(to_ver)) { Ok(res) => return station_tools::text_reply(base_codec::json_stringify(res)), Err(e) => return station_tools::error_reply(e) }
       }
       None => {
         return station_tools::error_reply(
@@ -2120,29 +1936,17 @@ fn archive_policy_to_json(p : station_sessions::ArchivePolicy) -> base_codec::Js
       ]),
     )
   }
-  base_codec::json_obj([
-    ("policy", base_codec::json_str(p.policy)),
-    ("options", base_codec::json_arr(opts)),
-  ])
+  base_codec::json_obj([("policy", base_codec::json_str(p.policy)), ("options", base_codec::json_arr(opts))])
 }
 
 fn parse_archive_options_json(arr : Array[base_codec::Json]) -> Result[Array[station_sessions::ArchiveOption], String] {
   let out : Array[station_sessions::ArchiveOption] = []
   for i in 0..<arr.length() {
     let item = arr[i]
-    let id = rs_arg_trim(item, "id")
-    let name = match rs_arg_str(item, "name") {
-      Some(s) => s
-      None => return Err("option " + (i + 1).to_string() + " is missing name")
-    }
-    let rubric = match rs_arg_str(item, "rubric") {
-      Some(s) => s
-      None => return Err("option " + (i + 1).to_string() + " is missing rubric")
-    }
-    let archive = match rs_arg_bool(item, "archive") {
-      Some(b) => b
-      None => return Err("option " + (i + 1).to_string() + " is missing archive boolean")
-    }
+    let id = jstr_trim(item, "id")
+    let name = match station_common::json_str_field(item, "name") { Some(s) => s, None => return Err("option " + (i + 1).to_string() + " is missing name") }
+    let rubric = match station_common::json_str_field(item, "rubric") { Some(s) => s, None => return Err("option " + (i + 1).to_string() + " is missing rubric") }
+    let archive = match station_common::json_bool_field(item, "archive") { Some(b) => b, None => return Err("option " + (i + 1).to_string() + " is missing archive boolean") }
     out.push(station_sessions::ArchiveOption::{ id: id, name: name, rubric: rubric, archive: archive })
   }
   Ok(out)
@@ -2157,19 +1961,10 @@ fn read_current_archive_policy(
     Some(raw) => {
       match base_codec::json_parse(raw) {
         base_codec::JsonParseResult::Ok(j) => {
-          let p_str = match rs_arg_str(j, "policy") {
-            Some(s) => s
-            None => ""
-          }
-          let opts_res = match base_codec::json_get(j, "options") {
-            Some(base_codec::Json::Arr(a)) => parse_archive_options_json(a)
-            _ => Err("bad options")
-          }
+          let p_str = jstr_or(j, "policy", "")
+          let opts_res = match base_codec::json_get(j, "options") { Some(base_codec::Json::Arr(a)) => parse_archive_options_json(a), _ => Err("bad options") }
           match opts_res {
-            Ok(opts) => match station_sessions::checked_policy(p_str, opts) {
-              Ok(valid) => valid
-              Err(_) => station_sessions::default_archive_policy()
-            }
+            Ok(opts) => match station_sessions::checked_policy(p_str, opts) { Ok(valid) => valid, Err(_) => station_sessions::default_archive_policy() }
             Err(_) => station_sessions::default_archive_policy()
           }
         }
@@ -2191,50 +1986,32 @@ fn handle_archive_policy_tool(
   let cur = read_current_archive_policy(store_port, caller_ws, home_ws)
   let pol_arg = base_codec::json_get(args, "policy")
   let opts_arg = base_codec::json_get(args, "options")
-  let has_pol = match pol_arg {
-    None | Some(base_codec::Json::Null) => false
-    _ => true
-  }
-  let has_opts = match opts_arg {
-    None | Some(base_codec::Json::Null) => false
-    _ => true
-  }
+  let has_pol = match pol_arg { None | Some(base_codec::Json::Null) => false, _ => true }
+  let has_opts = match opts_arg { None | Some(base_codec::Json::Null) => false, _ => true }
   if !has_pol && !has_opts {
     return station_tools::text_reply(base_codec::json_stringify(archive_policy_to_json(cur)))
   }
   let next_pol_str = if has_pol {
-    match pol_arg {
-      Some(base_codec::Json::Str(s)) => s
-      _ => return station_tools::error_reply("policy must be a string")
-    }
+    match pol_arg { Some(base_codec::Json::Str(s)) => s, _ => return station_tools::error_reply("policy must be a string") }
   } else {
     cur.policy
   }
   let next_opts = if has_opts {
     match opts_arg {
-      Some(base_codec::Json::Arr(a)) => match parse_archive_options_json(a) {
-        Ok(xs) => xs
-        Err(e) => return station_tools::error_reply(e)
-      }
+      Some(base_codec::Json::Arr(a)) => match parse_archive_options_json(a) { Ok(xs) => xs, Err(e) => return station_tools::error_reply(e) }
       _ => return station_tools::error_reply("options must be an array")
     }
   } else {
     cur.options
   }
-  let validated = match station_sessions::checked_policy(next_pol_str, next_opts) {
-    Ok(p) => p
-    Err(e) => return station_tools::error_reply(e)
-  }
+  let validated = match station_sessions::checked_policy(next_pol_str, next_opts) { Ok(p) => p, Err(e) => return station_tools::error_reply(e) }
   let summary = station_sessions::policy_change_summary(cur, validated)
   if summary.length() == 0 {
     return station_tools::text_reply("Nothing changed: the policy is already so.")
   }
   let pol_json = base_codec::json_stringify(archive_policy_to_json(validated))
   let author_json = base_codec::json_stringify(
-    base_codec::json_obj([
-      ("kind", base_codec::json_str("agent")),
-      ("session", base_codec::json_str(session)),
-    ]),
+    base_codec::json_obj([("kind", base_codec::json_str("agent")), ("session", base_codec::json_str(session))]),
   )
   match (store_port.write_archive_policy_raw)(caller_ws, home_ws, pol_json, author_json, summary, now_ms) {
     Ok(()) => station_tools::text_reply("Saved (" + summary + "). Tell the person what you changed.")
@@ -2256,10 +2033,7 @@ fn parse_login_cmd_words(v : Option[base_codec::Json]) -> Option[Array[String]] 
     Some(base_codec::Json::Arr(xs)) => {
       let parts : Array[String] = []
       for i in 0..<xs.length() {
-        match xs[i] {
-          base_codec::Json::Str(s) => parts.push(s)
-          _ => return None
-        }
+        match xs[i] { base_codec::Json::Str(s) => parts.push(s), _ => return None }
       }
       if parts.length() > 0 { Some(parts) } else { None }
     }
@@ -2275,7 +2049,7 @@ fn handle_login_tool(
   args : base_codec::Json,
   now_ms : Int64,
 ) -> station_tools::ToolReply {
-  let target_station = rs_arg_trim(args, "station")
+  let target_station = jstr_trim(args, "station")
   if target_station.length() > 0 {
     let stations = (port.list_stations)(caller_ws)
     let peer = match resolve_ws_station(stations, caller_ws, target_station) {
@@ -2283,10 +2057,7 @@ fn handle_login_tool(
       None => return station_tools::error_reply("no station " + target_station + " in this chat's workspace")
     }
     if !peer.is_self {
-      match peer.unprotected_why {
-        Some(why) => return station_tools::error_reply("cannot call " + peer.name + ": " + why)
-        None => ()
-      }
+      match peer.unprotected_why { Some(why) => return station_tools::error_reply("cannot call " + peer.name + ": " + why), None => () }
       match port.defer_capture {
         Some(cap) => {
           match cap.cur_rpc_id {
@@ -2324,10 +2095,7 @@ fn handle_login_tool(
       }
       match port.remote_login {
         Some(rfn) => {
-          match rfn(caller_ws, session, peer.id, args) {
-            Ok(txt) => return station_tools::text_reply(txt)
-            Err(e) => return station_tools::error_reply(e)
-          }
+          match rfn(caller_ws, session, peer.id, args) { Ok(txt) => return station_tools::text_reply(txt), Err(e) => return station_tools::error_reply(e) }
         }
         None => {
           return station_tools::error_reply("logging in another station is not there yet: log in on this station")
@@ -2335,16 +2103,10 @@ fn handle_login_tool(
       }
     }
   }
-  let logins_rt = match port.logins {
-    Some(l) => l
-    None => return station_tools::error_reply("the station is starting: try again in a moment")
-  }
-  let id_str = rs_arg_trim(args, "id")
+  let logins_rt = match port.logins { Some(l) => l, None => return station_tools::error_reply("the station is starting: try again in a moment") }
+  let id_str = jstr_trim(args, "id")
   if id_str.length() > 0 {
-    let existing = match (logins_rt.get)(id_str) {
-      Some(v) => v
-      None => return station_tools::error_reply("no login " + id_str)
-    }
+    let existing = match (logins_rt.get)(id_str) { Some(v) => v, None => return station_tools::error_reply("no login " + id_str) }
     // Enforce workspace isolation: callers cannot inspect/control logins of another workspace.
     match existing.workspace {
       Some(lws) => {
@@ -2354,23 +2116,17 @@ fn handle_login_tool(
       }
       None => ()
     }
-    let is_cancel = match rs_arg_bool(args, "cancel") {
-      Some(true) => true
-      _ => false
-    }
+    let is_cancel = match station_common::json_bool_field(args, "cancel") { Some(true) => true, _ => false }
     if is_cancel {
       let _ = (logins_rt.cancel)(id_str, now_ms)
     } else {
-      match rs_arg_bool(args, "paste") {
+      match station_common::json_bool_field(args, "paste") {
         Some(p) => {
-          match (logins_rt.set_paste)(id_str, p) {
-            Ok(_) => ()
-            Err(e) => return station_tools::error_reply(e)
-          }
+          match (logins_rt.set_paste)(id_str, p) { Ok(_) => (), Err(e) => return station_tools::error_reply(e) }
         }
         None => {
-          let inp_opt = rs_arg_str(args, "input")
-          let key_str_opt = rs_arg_str(args, "key")
+          let inp_opt = station_common::json_str_field(args, "input")
+          let key_str_opt = station_common::json_str_field(args, "key")
           let key_opt : Option[station_devices::LoginKey] = match key_str_opt {
             Some(ks) => match station_devices::parse_login_key(ks) {
               Some(k) => Some(k)
@@ -2379,18 +2135,12 @@ fn handle_login_tool(
             None => None
           }
           if inp_opt is Some(_) || key_opt is Some(_) {
-            match (logins_rt.send_input)(id_str, inp_opt, key_opt) {
-              Ok(_) => ()
-              Err(e) => return station_tools::error_reply(e)
-            }
+            match (logins_rt.send_input)(id_str, inp_opt, key_opt) { Ok(_) => (), Err(e) => return station_tools::error_reply(e) }
           }
         }
       }
     }
-    let view = match (logins_rt.get)(id_str) {
-      Some(v) => v
-      None => existing
-    }
+    let view = match (logins_rt.get)(id_str) { Some(v) => v, None => existing }
     let screen = (logins_rt.screen)(id_str)
     let link = (port.login_link)(session, id_str)
     return station_tools::text_reply(station_devices::login_told(view, screen, link))
@@ -2447,26 +2197,8 @@ fn format_relays_view_fields(v : McpRelaysView) -> Array[(String, base_codec::Js
     ("still_fail", base_codec::json_arr(sf_arr)),
     ("off", base_codec::json_arr(off_arr)),
   ]
-  match v.mesh {
-    Some(m) => fields.push(("mesh", base_codec::json_arr(m)))
-    None => ()
-  }
+  match v.mesh { Some(m) => fields.push(("mesh", base_codec::json_arr(m))), None => () }
   fields
-}
-
-fn is_lower_hex64(s : String) -> Bool {
-  let b = s.to_bytes()
-  if b.length() != 64 {
-    return false
-  }
-  for i in 0..<64 {
-    let c = b[i].to_int() & 0xFF
-    let ok = (c >= 48 && c <= 57) || (c >= 97 && c <= 102)
-    if !ok {
-      return false
-    }
-  }
-  true
 }
 
 fn handle_relays_tool(
@@ -2477,7 +2209,7 @@ fn handle_relays_tool(
   args : base_codec::Json,
   now_ms : Int64,
 ) -> station_tools::ToolReply {
-  let action = rs_arg_trim(args, "action")
+  let action = jstr_trim(args, "action")
   if action == "list" {
     match (port.relays_list)(caller_ws) {
       Ok(v) => return station_tools::text_reply(base_codec::json_stringify(base_codec::json_obj(format_relays_view_fields(v))))
@@ -2485,36 +2217,24 @@ fn handle_relays_tool(
     }
   }
   if action == "revoke" {
-    let revoke_fn = match port.relays_revoke {
-      Some(f) => f
-      None => return station_tools::error_reply("mesh relay revocation is not available on this station")
-    }
-    let node = rs_arg_trim(args, "node")
-    if !is_lower_hex64(node) {
+    let revoke_fn = match port.relays_revoke { Some(f) => f, None => return station_tools::error_reply("mesh relay revocation is not available on this station") }
+    let node = jstr_trim(args, "node")
+    if !is_hex64(node, lower_only=true) {
       return station_tools::error_reply("node must be a mesh relay public key from list")
     }
-    match revoke_fn(caller_ws, node) {
-      Ok(res) => return station_tools::text_reply(base_codec::json_stringify(res))
-      Err(e) => return station_tools::error_reply(e)
-    }
+    match revoke_fn(caller_ws, node) { Ok(res) => return station_tools::text_reply(base_codec::json_stringify(res)), Err(e) => return station_tools::error_reply(e) }
   }
   if action == "enroll" {
-    let enroll_fn = match port.relays_enroll {
-      Some(f) => f
-      None => return station_tools::error_reply("mesh relay enrollment is not available on this station")
-    }
-    let name = rs_arg_trim(args, "name")
+    let enroll_fn = match port.relays_enroll { Some(f) => f, None => return station_tools::error_reply("mesh relay enrollment is not available on this station") }
+    let name = jstr_trim(args, "name")
     if name.length() == 0 {
       return station_tools::error_reply("name is required for mesh relay enrollment")
     }
     let by = session_chat_label(store_port, session)
-    match enroll_fn(caller_ws, name, by) {
-      Ok(res) => return station_tools::text_reply(base_codec::json_stringify(res))
-      Err(e) => return station_tools::error_reply(e)
-    }
+    match enroll_fn(caller_ws, name, by) { Ok(res) => return station_tools::text_reply(base_codec::json_stringify(res)), Err(e) => return station_tools::error_reply(e) }
   }
   if action == "add" {
-    let raw = rs_arg_trim(args, "url")
+    let raw = jstr_trim(args, "url")
     if raw.length() == 0 {
       return station_tools::error_reply("url: https://host[:port][/path], with no account, query or fragment")
     }
@@ -2535,7 +2255,7 @@ fn handle_relays_tool(
     }
   }
   if action == "remove" {
-    let raw = rs_arg_trim(args, "url")
+    let raw = jstr_trim(args, "url")
     if raw.length() == 0 {
       return station_tools::error_reply("url is required to remove a relay")
     }
@@ -2587,10 +2307,7 @@ fn move_item_brief_json(p : station_replica::PlannedItem) -> base_codec::Json {
     }
     fields.push(("needs", base_codec::json_arr(narr)))
   }
-  match p.item.cannot {
-    Some(c) => fields.push(("cannot", base_codec::json_str(c)))
-    None => ()
-  }
+  match p.item.cannot { Some(c) => fields.push(("cannot", base_codec::json_str(c))), None => () }
   match p.state {
     station_replica::MoveItemStateKind::Failed(e) => fields.push(("error", base_codec::json_str(e)))
     station_replica::MoveItemStateKind::Stopped(w) => {
@@ -2694,27 +2411,21 @@ fn handle_station_move_tool(
   _session : String,
   args : base_codec::Json,
 ) -> station_tools::ToolReply {
-  let action = rs_arg_trim(args, "action")
+  let action = jstr_trim(args, "action")
   if action != "plan" && action != "move" && action != "back" && action != "status" && action != "stop" {
     return station_tools::error_reply("action is one of plan, move, back, status, stop")
   }
-  let sched = match port.move_scheduler {
-    Some(s) => s
-    None => return station_tools::error_reply("station_move is not initialized on this station")
-  }
+  let sched = match port.move_scheduler { Some(s) => s, None => return station_tools::error_reply("station_move is not initialized on this station") }
   if action == "stop" {
     sched.stop_turn()
     return station_tools::text_reply(
       base_codec::json_stringify(
-        base_codec::json_obj([
-          ("stopping", base_codec::json_bool(true)),
-          ("say", base_codec::json_str("Stop requested for any move under way.")),
-        ]),
+        base_codec::json_obj([("stopping", base_codec::json_bool(true)), ("say", base_codec::json_str("Stop requested for any move under way."))]),
       ),
     )
   }
   let stations = (port.list_stations)(caller_ws)
-  let to_raw = rs_arg_trim(args, "to")
+  let to_raw = jstr_trim(args, "to")
   let to_peer_opt : Option[McpStationPeer] = if to_raw.length() == 0 {
     if action == "status" {
       None
@@ -2732,36 +2443,22 @@ fn handle_station_move_tool(
       None => return station_tools::error_reply("no station " + to_raw + " in this chat's workspace: station_list lists them")
     }
   }
-  let to_id = match to_peer_opt {
-    Some(p) => p.id
-    None => ""
-  }
-  let to_name = match to_peer_opt {
-    Some(p) => p.name
-    None => ""
-  }
-  let mod_raw = rs_arg_trim(args, "module")
-  let item_raw = rs_arg_trim(args, "item")
+  let to_id = match to_peer_opt { Some(p) => p.id, None => "" }
+  let to_name = match to_peer_opt { Some(p) => p.name, None => "" }
+  let mod_raw = jstr_trim(args, "module")
+  let item_raw = jstr_trim(args, "item")
   let mod_opt = if mod_raw.length() > 0 { Some(mod_raw) } else { None }
   let item_opt = if item_raw.length() > 0 { Some(item_raw) } else { None }
 
   if action == "plan" || action == "status" {
-    let plan = match sched.plan(caller_ws, to_id) {
-      Ok(p) => p
-      Err(e) => return station_tools::error_reply(e)
-    }
+    let plan = match sched.plan(caller_ws, to_id) { Ok(p) => p, Err(e) => return station_tools::error_reply(e) }
     match item_opt {
       Some(iid) => {
         for i in 0..<plan.items.length() {
           let x = plan.items[i]
-          let mod_ok = match mod_opt {
-            Some(m) => x.item.module_id == m
-            None => true
-          }
+          let mod_ok = match mod_opt { Some(m) => x.item.module_id == m, None => true }
           if x.item.id == iid && mod_ok {
-            return station_tools::text_reply(
-              base_codec::json_stringify(base_codec::json_obj([("item", move_item_brief_json(x))])),
-            )
+            return mcp_json_reply(base_codec::json_obj([("item", move_item_brief_json(x))]))
           }
         }
         return station_tools::error_reply("no item " + iid + " in the plan: plan with module lists them")
@@ -2776,7 +2473,7 @@ fn handle_station_move_tool(
             mine.push(plan.items[i])
           }
         }
-        let after_raw = rs_arg_trim(args, "after")
+        let after_raw = jstr_trim(args, "after")
         let mut from_idx = 0
         if after_raw.length() > 0 {
           for i in 0..<mine.length() {
@@ -2786,10 +2483,7 @@ fn handle_station_move_tool(
             }
           }
         }
-        let lim_raw = match rs_arg_int(args, "limit") {
-          Ok(Some(v)) => v
-          _ => MOVE_PAGE_DEFAULT
-        }
+        let lim_raw = match rs_arg_int(args, "limit") { Ok(Some(v)) => v, _ => MOVE_PAGE_DEFAULT }
         let lim = if lim_raw < 1 { 1 } else if lim_raw > MOVE_PAGE_MAX { MOVE_PAGE_MAX } else { lim_raw }
         let page : Array[base_codec::Json] = []
         let end_idx = if from_idx + lim < mine.length() { from_idx + lim } else { mine.length() }
@@ -2822,18 +2516,9 @@ fn handle_station_move_tool(
       "station_move " + action + " is not yet available on the Pion engine: remote move execution is not wired yet",
     )
   }
-  let all_flag = match rs_arg_bool(args, "all") {
-    Some(true) => true
-    _ => false
-  }
-  let with_needs = match rs_arg_bool(args, "withNeeds") {
-    Some(true) => true
-    _ => false
-  }
-  let arrive_stopped = match rs_arg_bool(args, "arriveStopped") {
-    Some(true) => true
-    _ => false
-  }
+  let all_flag = match station_common::json_bool_field(args, "all") { Some(true) => true, _ => false }
+  let with_needs = match station_common::json_bool_field(args, "withNeeds") { Some(true) => true, _ => false }
+  let arrive_stopped = match station_common::json_bool_field(args, "arriveStopped") { Some(true) => true, _ => false }
   if action == "move" && !all_flag && (mod_opt is None || item_opt is None) {
     return station_tools::error_reply("move: name the module and the item (station_move plan lists them), or all")
   }
@@ -2863,7 +2548,7 @@ fn handle_station_move_tool(
 // --- 5f. `station_retire` ---
 
 fn handle_station_retire_tool(args : base_codec::Json) -> station_tools::ToolReply {
-  let action = rs_arg_trim(args, "action")
+  let action = jstr_trim(args, "action")
   if action != "preview" && action != "status" && action != "start" &&
   action != "hand_over" && action != "again" && action != "cancel" {
     return station_tools::error_reply("action must be one of preview, status, start, hand_over, again, cancel")
@@ -2884,8 +2569,8 @@ fn handle_feedback_tool(
     return station_tools::error_reply("unknown session")
   }
   if tool == "feedback_send" {
-    let title = rs_arg_trim(args, "title")
-    let body = rs_arg_trim(args, "body")
+    let title = jstr_trim(args, "title")
+    let body = jstr_trim(args, "body")
     if title.length() == 0 || body.length() == 0 {
       return station_tools::error_reply("title and body are required")
     }
@@ -2897,7 +2582,7 @@ fn handle_feedback_tool(
         )
       }
     }
-    let area_raw = rs_arg_trim(args, "area")
+    let area_raw = jstr_trim(args, "area")
     let area = if area_raw == "station" || area_raw == "web" || area_raw == "android" ||
     area_raw == "desktop" || area_raw == "slack" || area_raw == "cloud" || area_raw == "unknown" {
       area_raw
@@ -2910,7 +2595,7 @@ fn handle_feedback_tool(
       ("title", base_codec::json_str(title)),
       ("body", base_codec::json_str(body)),
       ("area", base_codec::json_str(area)),
-      ("reporter", base_codec::json_str(rs_arg_trim(args, "reporter"))),
+      ("reporter", base_codec::json_str(jstr_trim(args, "reporter"))),
       ("session", base_codec::json_str(session)),
     ])
     match sender(report) {
@@ -2918,10 +2603,7 @@ fn handle_feedback_tool(
         match base_codec::json_get(ans, "number") {
           Some(base_codec::Json::Num(d, _)) => {
             let n = d.to_int()
-            let dup = match rs_arg_bool(ans, "duplicate") {
-              Some(true) => true
-              _ => false
-            }
+            let dup = match station_common::json_bool_field(ans, "duplicate") { Some(true) => true, _ => false }
             if dup {
               return station_tools::text_reply("This report was already sent as FB-" + n.to_string() + ".")
             }
@@ -2941,7 +2623,7 @@ fn handle_feedback_tool(
     Ok(Some(n)) => if n >= 1 { n } else { return station_tools::error_reply("number must be the report's number (12 for FB-12)") }
     _ => return station_tools::error_reply("number must be the report's number (12 for FB-12)")
   }
-  let text = rs_arg_trim(args, "text")
+  let text = jstr_trim(args, "text")
   if text.length() == 0 {
     return station_tools::error_reply("text is required")
   }
@@ -2954,11 +2636,7 @@ fn handle_feedback_tool(
     }
   }
   match sender(
-    base_codec::json_obj([
-      ("number", base_codec::json_int(num)),
-      ("text", base_codec::json_str(text)),
-      ("session", base_codec::json_str(session)),
-    ]),
+    base_codec::json_obj([("number", base_codec::json_int(num)), ("text", base_codec::json_str(text)), ("session", base_codec::json_str(session))]),
   ) {
     Ok(_) => station_tools::text_reply("Sent to the still.fail team as a reply on FB-" + num.to_string() + ".")
     Err(e) => station_tools::error_reply("the answer was not sent (" + e + "); give the person the text to pass on themselves")
@@ -3094,42 +2772,17 @@ fn str_arr_push_unique(xs : Array[String], v : String) -> Unit {
   }
 }
 
-fn rs_parse_str_array_field(obj : base_codec::Json, key : String) -> Array[String] {
-  let out : Array[String] = []
-  match base_codec::json_get(obj, key) {
-    Some(base_codec::Json::Arr(items)) => {
-      for i in 0..<items.length() {
-        match items[i] {
-          base_codec::Json::Str(s) => {
-            let t = s.trim()
-            str_arr_push_unique(out, t)
-          }
-          _ => ()
-        }
-      }
-    }
-    _ => ()
-  }
-  out
-}
-
 fn read_used_record_from_disk(fs : station_jobs::FsPort, path : String) -> Option[UsedRecord] {
   match (fs.read_bytes)(path) {
     Some(raw) => {
       match base_codec::json_parse(raw.to_string()) {
         base_codec::JsonParseResult::Ok(obj) => {
-          let sess = rs_arg_trim(obj, "session")
-          let ws = rs_arg_trim(obj, "workspace")
-          let stations = rs_parse_str_array_field(obj, "stations")
-          let closed = rs_parse_str_array_field(obj, "closed")
-          let closing = match base_codec::json_get(obj, "closing") {
-            Some(base_codec::Json::Bool(b)) => b
-            _ => false
-          }
-          let since = match base_codec::json_get(obj, "since") {
-            Some(base_codec::Json::Num(d, _)) => d.to_int64()
-            _ => 0L
-          }
+          let sess = jstr_trim(obj, "session")
+          let ws = jstr_trim(obj, "workspace")
+          let stations = jstr_arr_field(obj, "stations")
+          let closed = jstr_arr_field(obj, "closed")
+          let closing = jbool_or(obj, "closing", false)
+          let since = ji64_or(obj, "since", 0L)
           if sess.length() > 0 && ws.length() > 0 && stations.length() > 0 {
             Some(UsedRecord::{
               session: sess,
@@ -3214,10 +2867,7 @@ pub fn RemoteTaskOutbox::mark_task_get_inflight(self : RemoteTaskOutbox, push_re
 
 /// Complete an in-flight `task.get` and return whether another `task.changed` arrived while it was running.
 pub fn RemoteTaskOutbox::finish_task_get_inflight(self : RemoteTaskOutbox, push_ref : String) -> Bool {
-  let dirty = match self.inflight_gets.get(push_ref) {
-    Some(d) => d
-    None => false
-  }
+  let dirty = self.inflight_gets.get(push_ref).unwrap_or(false)
   let _ = self.inflight_gets.remove(push_ref)
   dirty
 }
@@ -3230,10 +2880,7 @@ pub fn RemoteTaskOutbox::schedule_task_get_retry(
   if self.lookup_outgoing(push_ref) is None {
     return 0L
   }
-  let prev_attempts = match self.retry_attempts.get(push_ref) {
-    Some(a) => a
-    None => 0
-  }
+  let prev_attempts = self.retry_attempts.get(push_ref).unwrap_or(0)
   let next_attempts = prev_attempts + 1
   let backoff = if next_attempts <= 1 {
     5000L
@@ -3283,99 +2930,6 @@ pub fn RemoteTaskOutbox::due_task_get_retries(
   out
 }
 
-pub fn RemoteTaskOutbox::set_outgoing_dir(
-  self : RemoteTaskOutbox,
-  push_ref : String,
-  dir_path : String,
-) -> Unit {
-  if push_ref.length() == 0 {
-    return
-  }
-  if dir_path.length() > 0 {
-    self.outgoing_dir.set(push_ref, dir_path)
-  } else {
-    let _ = self.outgoing_dir.remove(push_ref)
-  }
-}
-
-pub fn RemoteTaskOutbox::get_outgoing_dir(
-  self : RemoteTaskOutbox,
-  push_ref : String,
-) -> Option[String] {
-  match self.outgoing_dir.get(push_ref) {
-    Some(d) if d.length() > 0 => return Some(d)
-    _ => ()
-  }
-  if self.data_dir.length() > 0 && station_jobs::is_hex64(push_ref) {
-    match (self.fs.read_bytes)(outbox_outgoing_path(self, push_ref)) {
-      Some(raw) => match base_codec::json_parse(raw.to_string()) {
-        base_codec::JsonParseResult::Ok(j) => match base_codec::json_get(j, "dir") {
-          Some(base_codec::Json::Str(d)) if d.length() > 0 => return Some(d)
-          _ => ()
-        }
-        _ => ()
-      }
-      None => ()
-    }
-  }
-  None
-}
-
-pub fn RemoteTaskOutbox::has_outgoing_dir(
-  self : RemoteTaskOutbox,
-  push_ref : String,
-) -> Bool {
-  self.get_outgoing_dir(push_ref).is_some()
-}
-
-pub fn RemoteTaskOutbox::set_outgoing_back(
-  self : RemoteTaskOutbox,
-  push_ref : String,
-  back_paths : Array[String],
-  ws_root : String,
-) -> Unit {
-  if push_ref.length() == 0 {
-    return
-  }
-  if back_paths.length() > 0 {
-    self.outgoing_back.set(push_ref, (back_paths, ws_root))
-  } else {
-    let _ = self.outgoing_back.remove(push_ref)
-  }
-}
-
-pub fn RemoteTaskOutbox::get_outgoing_back(
-  self : RemoteTaskOutbox,
-  push_ref : String,
-) -> (Array[String], String) {
-  match self.outgoing_back.get(push_ref) {
-    Some(pair) => return pair
-    None => ()
-  }
-  if self.data_dir.length() > 0 && station_jobs::is_hex64(push_ref) {
-    match (self.fs.read_bytes)(outbox_outgoing_path(self, push_ref)) {
-      Some(raw) => match base_codec::json_parse(raw.to_string()) {
-        base_codec::JsonParseResult::Ok(j) => match base_codec::json_get(j, "back") {
-          Some(base_codec::Json::Arr(xs)) => {
-            let paths : Array[String] = []
-            for i in 0..<xs.length() {
-              match xs[i] {
-                base_codec::Json::Str(s) if s.length() > 0 => paths.push(s)
-                _ => ()
-              }
-            }
-            return (paths, "")
-          }
-          _ => ()
-        }
-        _ => ()
-      }
-      None => ()
-    }
-  }
-  ([], "")
-}
-
 pub fn RemoteTaskOutbox::record_outgoing(
   self : RemoteTaskOutbox,
   rec : RemoteOutgoingTask,
@@ -3393,10 +2947,7 @@ pub fn RemoteTaskOutbox::record_outgoing(
       Some(existing_raw) => {
         match base_codec::json_parse(existing_raw.to_string()) {
           base_codec::JsonParseResult::Ok(existing_j) => {
-            let was_refused = match base_codec::json_get(existing_j, "refused") {
-              Some(base_codec::Json::Bool(true)) => true
-              _ => false
-            }
+            let was_refused = jbool_or(existing_j, "refused", false)
             if !was_refused {
               return
             }
@@ -3427,10 +2978,7 @@ pub fn RemoteTaskOutbox::record_outgoing(
       }
       _ => ()
     }
-    match self.outgoing_dir.get(rec.push_ref) {
-      Some(d) if d.length() > 0 => out_fields.push(("dir", base_codec::json_str(d)))
-      _ => ()
-    }
+    match self.outgoing_dir.get(rec.push_ref) { Some(d) if d.length() > 0 => out_fields.push(("dir", base_codec::json_str(d))), _ => () }
     let body = base_codec::json_stringify(base_codec::json_obj(out_fields))
     let tmp_path = final_path + ".tmp"
     if (self.fs.write_bytes)(tmp_path, body.to_bytes()) {
@@ -3442,10 +2990,7 @@ pub fn RemoteTaskOutbox::record_outgoing(
 }
 
 pub fn RemoteTaskOutbox::lookup_outgoing(self : RemoteTaskOutbox, push_ref : String) -> Option[RemoteOutgoingTask] {
-  match self.outgoing.get(push_ref) {
-    Some(r) => return Some(r)
-    None => ()
-  }
+  match self.outgoing.get(push_ref) { Some(r) => return Some(r), None => () }
   if self.data_dir.length() == 0 || !station_jobs::is_hex64(push_ref) {
     return None
   }
@@ -3453,14 +2998,11 @@ pub fn RemoteTaskOutbox::lookup_outgoing(self : RemoteTaskOutbox, push_ref : Str
     Some(raw) => {
       match base_codec::json_parse(raw.to_string()) {
         base_codec::JsonParseResult::Ok(j) => {
-          match base_codec::json_get(j, "delivered") {
-            Some(base_codec::Json::Bool(true)) => return None
-            _ => ()
-          }
-          let ws = rs_arg_trim(j, "workspace")
-          let sess = rs_arg_trim(j, "session")
-          let st = rs_arg_trim(j, "station")
-          let key = rs_arg_trim(j, "key")
+          match base_codec::json_get(j, "delivered") { Some(base_codec::Json::Bool(true)) => return None, _ => () }
+          let ws = jstr_trim(j, "workspace")
+          let sess = jstr_trim(j, "session")
+          let st = jstr_trim(j, "station")
+          let key = jstr_trim(j, "key")
           if ws.length() > 0 && sess.length() > 0 && st.length() > 0 && key.length() > 0 {
             let rec = RemoteOutgoingTask::{
               push_ref: push_ref,
@@ -3492,10 +3034,7 @@ pub fn RemoteTaskOutbox::outgoing_has_back(self : RemoteTaskOutbox, push_ref : S
     Some(raw) => {
       match base_codec::json_parse(raw.to_string()) {
         base_codec::JsonParseResult::Ok(j) => {
-          match base_codec::json_get(j, "back") {
-            Some(base_codec::Json::Arr(xs)) => xs.length() > 0
-            _ => false
-          }
+          match base_codec::json_get(j, "back") { Some(base_codec::Json::Arr(xs)) => xs.length() > 0, _ => false }
         }
         _ => false
       }
@@ -3566,10 +3105,7 @@ pub fn RemoteTaskOutbox::record_use(self : RemoteTaskOutbox, workspace : String,
   if !self.used_loaded.contains(session) {
     self.used_loaded.set(session, true)
     if self.data_dir.length() > 0 {
-      match read_used_record_from_disk(self.fs, outbox_used_path(self, session)) {
-        Some(disk_rec) => self.used_records.set(session, disk_rec)
-        None => ()
-      }
+      match read_used_record_from_disk(self.fs, outbox_used_path(self, session)) { Some(disk_rec) => self.used_records.set(session, disk_rec), None => () }
     }
   }
   let stations : Array[String] = []
@@ -3620,10 +3156,7 @@ pub fn RemoteTaskOutbox::begin_session_close(
       None
     }
   }
-  let rec = match rec_opt {
-    Some(r) => r
-    None => return []
-  }
+  let rec = match rec_opt { Some(r) => r, None => return [] }
   let since = if rec.closing && rec.since > 0L { rec.since } else { now_wall_ms }
   let pending = pending_stations_of(rec.stations, rec.closed)
   if pending.length() == 0 {
@@ -3857,25 +3390,19 @@ pub fn parse_remote_task_get_outcome(ans : base_codec::Json) -> (String, Option[
   let job_opt = base_codec::json_get(ans, "job")
   let state = match job_opt {
     Some(job) => {
-      let s = rs_arg_trim(job, "state")
-      if s.length() > 0 { s } else { rs_arg_trim(ans, "state") }
+      let s = jstr_trim(job, "state")
+      if s.length() > 0 { s } else { jstr_trim(ans, "state") }
     }
-    None => rs_arg_trim(ans, "state")
+    None => jstr_trim(ans, "state")
   }
   let exit_code : Option[Int] = match job_opt {
     Some(job) => {
       match rs_arg_int(job, "exitCode") {
         Ok(Some(c)) => Some(c)
-        _ => match rs_arg_int(ans, "exitCode") {
-          Ok(Some(c)) => Some(c)
-          _ => None
-        }
+        _ => match rs_arg_int(ans, "exitCode") { Ok(Some(c)) => Some(c), _ => None }
       }
     }
-    None => match rs_arg_int(ans, "exitCode") {
-      Ok(Some(c)) => Some(c)
-      _ => None
-    }
+    None => match rs_arg_int(ans, "exitCode") { Ok(Some(c)) => Some(c), _ => None }
   }
   let notices : Array[String] = []
   match base_codec::json_get(ans, "notices") {
@@ -3889,7 +3416,7 @@ pub fn parse_remote_task_get_outcome(ans : base_codec::Json) -> (String, Option[
             }
           }
           obj => {
-            let t = rs_arg_trim(obj, "text")
+            let t = jstr_trim(obj, "text")
             if t.length() > 0 {
               notices.push(t)
             }
@@ -3910,10 +3437,7 @@ pub fn format_remote_task_changed_notice(
   notices : Array[String] = [],
 ) -> String {
   let label = if rec.name.length() > 0 { rec.name + " (" + rec.key + ")" } else { rec.key }
-  let detail = match exit_code {
-    Some(c) => state + " (exit " + c.to_string() + ")"
-    None => state
-  }
+  let detail = match exit_code { Some(c) => state + " (exit " + c.to_string() + ")", None => state }
   let mut msg = "Remote task " + label + " on " + rec.peer_name + " " + detail + "."
   for i in 0..<notices.length() {
     msg = msg + "\n" + notices[i]

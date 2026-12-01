@@ -28,6 +28,7 @@ import "station_screens"
 import "station_sessions"
 import "station_store"
 import "station_sys"
+import "station_common"
 
 pub fn api_lang_to_ops(lang : station_api::Lang) -> station_ops::Lang {
   match lang {
@@ -41,9 +42,9 @@ pub fn api_lang_to_ops(lang : station_api::Lang) -> station_ops::Lang {
 
 fn config_error_to_api_error(e : station_ops::ConfigError) -> station_api::ApiError {
   match e {
-    station_ops::ConfigError::InvalidJson(inv) => station_api::ApiError::new(400, inv.message)
-    station_ops::ConfigError::CheckFailed(msg) => station_api::ApiError::new(400, msg)
-    station_ops::ConfigError::Io(fs_err) => station_api::ApiError::new(500, station_ops::fs_err_msg(fs_err))
+    station_ops::ConfigError::InvalidJson(inv) => api_bad(inv.message)
+    station_ops::ConfigError::CheckFailed(msg) => api_bad(msg)
+    station_ops::ConfigError::Io(fs_err) => api_internal(station_ops::fs_err_msg(fs_err))
   }
 }
 
@@ -66,53 +67,28 @@ pub fn handle_accounts_runtimes_put_with(
   let ops_lang = api_lang_to_ops(lang)
   let is_manager = viewer.role == "owner" || viewer.role == "admin"
   if !is_manager {
-    return Err(station_api::ApiError::new(403, station_ops::tr(ops_lang, "station.runtimes.managersOnly")))
+    return Err(api_forbid(station_ops::tr(ops_lang, "station.runtimes.managersOnly")))
   }
-  let rt_opt = json_field_str(body, "runtime")
-  let en_opt = json_field_bool(body, "enabled")
-  let (rt, en) = match (rt_opt, en_opt) {
-    (Some(r), Some(b)) => (r, b)
-    _ => return Err(station_api::ApiError::new(400, station_ops::tr(ops_lang, "station.runtimes.badSettings")))
-  }
+  let rt_opt = station_common::json_str_field(body, "runtime")
+  let en_opt = station_common::json_bool_field(body, "enabled")
+  let (rt, en) = match (rt_opt, en_opt) { (Some(r), Some(b)) => (r, b), _ => return Err(api_bad(station_ops::tr(ops_lang, "station.runtimes.badSettings"))) }
   // Validate runtime name before touching config file.
-  match station_drivers::apply_disabled_runtime_toggle([], rt, en) {
-    Ok(_) => ()
-    Err(_) => return Err(station_api::ApiError::new(400, station_ops::tr(ops_lang, "station.runtimes.badSettings")))
-  }
+  match station_drivers::apply_disabled_runtime_toggle([], rt, en) { Ok(_) => (), Err(_) => return Err(api_bad(station_ops::tr(ops_lang, "station.runtimes.badSettings"))) }
   let cfg = match cfg_opt {
     Some(c) => c
-    None => match cfg_open_err {
-      Some(err) => return Err(config_error_to_api_error(err))
-      None => return Err(station_api::ApiError::new(500, "config file is not configured"))
-    }
+    None => match cfg_open_err { Some(err) => return Err(config_error_to_api_error(err)), None => return Err(api_internal("config file is not configured")) }
   }
   // Fail closed on unreadable or malformed disk config BEFORE attempting any write
   // (explicitly probe `read_text` so `chmod 0000` with unchanged mtime/size/ino cannot bypass stamp caching).
-  match cfg.fs.read_text(cfg.path) {
-    Ok(_) => ()
-    Err(station_ops::FsErr::NotFound) => ()
-    Err(e) => return Err(config_error_to_api_error(station_ops::ConfigError::Io(e)))
-  }
-  match cfg.reload_now() {
-    Ok(_) => ()
-    Err(e) => return Err(config_error_to_api_error(e))
-  }
-  match cfg.invalid {
-    Some(inv) => return Err(station_api::ApiError::new(400, inv.message))
-    None => ()
-  }
+  match cfg.fs.read_text(cfg.path) { Ok(_) => (), Err(station_ops::FsErr::NotFound) => (), Err(e) => return Err(config_error_to_api_error(station_ops::ConfigError::Io(e))) }
+  match cfg.reload_now() { Ok(_) => (), Err(e) => return Err(config_error_to_api_error(e)) }
+  match cfg.invalid { Some(inv) => return Err(api_bad(inv.message)), None => () }
   // Reject non-object root JSON so we never wipe a non-object config file.
-  match cfg.value {
-    base_codec::Json::Obj(_) => ()
-    _ => return Err(station_api::ApiError::new(400, "config.json root must be a JSON object"))
-  }
+  match cfg.value { base_codec::Json::Obj(_) => (), _ => return Err(api_bad("config.json root must be a JSON object")) }
   let mut applied_next : Array[String] = []
   let written = match cfg.update(fn(raw : base_codec::Json) -> base_codec::Json {
     let cur = disabled_runtimes_from_json(raw)
-    let next = match station_drivers::apply_disabled_runtime_toggle(cur, rt, en) {
-      Ok(v) => v
-      Err(_) => cur
-    }
+    let next = match station_drivers::apply_disabled_runtime_toggle(cur, rt, en) { Ok(v) => v, Err(_) => cur }
     applied_next = next
     let out_fields : Array[(String, base_codec::Json)] = []
     match raw {
@@ -154,46 +130,34 @@ pub fn handle_hub_session_create_with(
   discovered_models~ : Map[String, Array[String]] = Map::new(),
   allowed_models~ : Map[String, Array[String]] = Map::new(),
 ) -> Result[base_codec::Json, station_api::ApiError] {
-  let key = match json_field_str(body, "key") {
+  let key = match station_common::json_str_field(body, "key") {
     Some(k) => if k.length() > 0 {
       k
     } else {
-      let raw_id = match (agents.random_bytes_fn)(5) {
-        Ok(b) => crypto::bytes_to_hex(b)
-        Err(e) => return Err(station_api::ApiError::new(500, "CSPRNG failed: " + e))
-      }
+      let raw_id = match (agents.random_bytes_fn)(5) { Ok(b) => crypto::bytes_to_hex(b), Err(e) => return Err(api_internal("CSPRNG failed: " + e)) }
       ps_format_chat_session_key(raw_id)
     }
     None => {
-      let raw_id = match (agents.random_bytes_fn)(5) {
-        Ok(b) => crypto::bytes_to_hex(b)
-        Err(e) => return Err(station_api::ApiError::new(500, "CSPRNG failed: " + e))
-      }
+      let raw_id = match (agents.random_bytes_fn)(5) { Ok(b) => crypto::bytes_to_hex(b), Err(e) => return Err(api_internal("CSPRNG failed: " + e)) }
       ps_format_chat_session_key(raw_id)
     }
   }
-  let connect = match json_field_str(body, "connect") {
+  let connect = match station_common::json_str_field(body, "connect") {
     Some(c) => if c.length() > 0 { c } else { "chat" }
     None => "chat"
   }
-  let title = json_field_str(body, "title")
-  let runtime = match json_field_str(body, "runtime") {
+  let title = station_common::json_str_field(body, "title")
+  let runtime = match station_common::json_str_field(body, "runtime") {
     Some(r) => if r.length() > 0 { r } else { "claude" }
     None => "claude"
   }
-  let requested_profile = match json_field_str(body, "profile") {
-    Some(p) => p.trim()
-    None => ""
-  }
-  let model = json_field_str(body, "model")
-  let workspace_dir = match json_field_str(body, "workspace") {
+  let requested_profile = match station_common::json_str_field(body, "profile") { Some(p) => p.trim(), None => "" }
+  let model = station_common::json_str_field(body, "model")
+  let workspace_dir = match station_common::json_str_field(body, "workspace") {
     Some(w) => if w.length() > 0 { w } else { agents.config.data_dir }
     None => agents.config.data_dir
   }
-  match agents.check_runtime_enabled_tr(runtime, lang=api_lang_to_ops(req.lang)) {
-    Ok(_) => ()
-    Err(msg) => return Err(station_api::ApiError::new(400, msg))
-  }
+  match agents.check_runtime_enabled_tr(runtime, lang=api_lang_to_ops(req.lang)) { Ok(_) => (), Err(msg) => return Err(api_bad(msg)) }
   let profile = match agents.resolve_profile_for_create(
     requested_profile,
     runtime,
@@ -204,16 +168,13 @@ pub fn handle_hub_session_create_with(
     allowed_models=allowed_models,
   ) {
     Ok(p) => p
-    Err(msg) => return Err(station_api::ApiError::new(400, msg))
+    Err(msg) => return Err(api_bad(msg))
   }
   match create_fn(key, connect, title, runtime, profile, model, workspace_dir) {
     Ok((_, tid)) => Ok(
-      base_codec::json_obj([
-        ("key", base_codec::json_str(key)),
-        ("thread", base_codec::json_int64(tid)),
-      ]),
+      base_codec::json_obj([("key", base_codec::json_str(key)), ("thread", base_codec::json_int64(tid))]),
     )
-    Err(e) => Err(station_api::ApiError::new(500, e))
+    Err(e) => Err(api_internal(e))
   }
 }
 
@@ -310,15 +271,9 @@ pub fn sample_host_json_from_parts(
   own_rss_bytes : Int64,
   is_win : Bool = false,
 ) -> base_codec::Json {
-  match host_cache.get_fresh(now_ms) {
-    Some(cached) => return cached.to_json()
-    None => ()
-  }
+  match host_cache.get_fresh(now_ms) { Some(cached) => return cached.to_json(), None => () }
   let parsed = station_jobs::parse_machine_stats(machine_stats_raw)
-  let cpus = match parsed.cpus {
-    Some(c) if c > 0 => c
-    _ => 1
-  }
+  let cpus = match parsed.cpus { Some(c) if c > 0 => c, _ => 1 }
   let uptime_sec : Int64 = match base_codec::json_parse(machine_stats_raw) {
     base_codec::JsonParseResult::Ok(j) => match base_codec::json_get(j, "uptime") {
       Some(base_codec::Json::Num(n, _)) => if n >= 0.0 { n.to_int64() } else { 0L }
@@ -331,10 +286,7 @@ pub fn sample_host_json_from_parts(
   } else {
     parsed.load_avg
   }
-  let load_ratio : Double = match load_avg {
-    Some(avgs) if avgs.length() > 0 && cpus > 0 => avgs[0] / cpus.to_double()
-    _ => 0.0
-  }
+  let load_ratio : Double = match load_avg { Some(avgs) if avgs.length() > 0 && cpus > 0 => avgs[0] / cpus.to_double(), _ => 0.0 }
   let cpu_busy : Option[Double] = if parsed.cpu_total_ms > 0L {
     let busy_ticks = if parsed.cpu_total_ms > parsed.cpu_idle_ms {
       parsed.cpu_total_ms - parsed.cpu_idle_ms
@@ -344,34 +296,19 @@ pub fn sample_host_json_from_parts(
     let ticks = station_api::CpuTicks::{ busy: busy_ticks, total: parsed.cpu_total_ms }
     let recent = cpu_window.busy(now_ms, ticks)
     cpu_window.note(now_ms, ticks)
-    match recent {
-      Some(r) => Some(r.busy)
-      None => None
-    }
+    match recent { Some(r) => Some(r.busy), None => None }
   } else {
     None
   }
-  let mem_total = match parsed.total_mem {
-    Some(t) if t >= 0L => t
-    _ => 0L
-  }
-  let mem_free = match parsed.free_mem {
-    Some(f) if f >= 0L => f
-    _ => 0L
-  }
+  let mem_total = match parsed.total_mem { Some(t) if t >= 0L => t, _ => 0L }
+  let mem_free = match parsed.free_mem { Some(f) if f >= 0L => f, _ => 0L }
   let mem_used = if mem_total > mem_free { mem_total - mem_free } else { 0L }
   let disk_parsed = match disk_json_opt {
     Some(s) => station_jobs::parse_disk_of(s)
     None => station_jobs::ParsedDisk::{ free: None, total: None }
   }
-  let disk_total = match disk_parsed.total {
-    Some(t) if t >= 0L => t
-    _ => 0L
-  }
-  let disk_free = match disk_parsed.free {
-    Some(f) if f >= 0L => f
-    _ => 0L
-  }
+  let disk_total = match disk_parsed.total { Some(t) if t >= 0L => t, _ => 0L }
+  let disk_free = match disk_parsed.free { Some(f) if f >= 0L => f, _ => 0L }
   let sample = station_api::HostSample::{
     hostname: hostname,
     os: os_display,
@@ -405,10 +342,7 @@ fn own_process_rss_bytes() -> Int64 {
   let raw = station_sys::process_usage_json([pid])
   match base_codec::json_parse(raw) {
     base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) if xs.length() > 0 => {
-      match base_codec::json_get(xs[0], "footprint") {
-        Some(base_codec::Json::Num(n, _)) if n >= 0.0 => n.to_int64()
-        _ => 0L
-      }
+      match base_codec::json_get(xs[0], "footprint") { Some(base_codec::Json::Num(n, _)) if n >= 0.0 => n.to_int64(), _ => 0L }
     }
     _ => 0L
   }
@@ -438,7 +372,7 @@ pub fn build_overview_with_counts(
   path_sep : String = "/",
 ) -> base_codec::Json {
   let raw_cfg = read_config_raw(cfg_opt)
-  let raw_profiles = read_profiles_array(raw_cfg)
+  let raw_profiles = jarr_field(raw_cfg, "profiles")
   let profile_inputs : Array[station_api::ProfileOverviewInput] = []
   let manages = viewer.manages_station()
   let home_opt : Option[String] = if home_ws_str.length() > 0 {
@@ -453,44 +387,38 @@ pub fn build_overview_with_counts(
     if !live_profile_allowed_in_ws(pe, viewer.workspace, home_opt) {
       continue
     }
-    let pid = match json_field_str(pe, "id") { Some(s) => s, None => "" }
+    let pid = match station_common::json_str_field(pe, "id") { Some(s) => s, None => "" }
     if pid.length() == 0 {
       continue
     }
-    let prt = match json_field_str(pe, "runtime") { Some(s) => s, None => "" }
-    let plabel = match json_field_str(pe, "name") { Some(s) if s.length() > 0 => s, _ => pid }
+    let prt = match station_common::json_str_field(pe, "runtime") { Some(s) => s, None => "" }
+    let plabel = match station_common::json_str_field(pe, "name") { Some(s) if s.length() > 0 => s, _ => pid }
     let acc_obj = base_codec::json_get(pe, "access")
     let acc_kind = match acc_obj {
-      Some(acc) => match json_field_str(acc, "kind") { Some(k) if k.length() > 0 => k, _ => "subscription" }
+      Some(acc) => match station_common::json_str_field(acc, "kind") { Some(k) if k.length() > 0 => k, _ => "subscription" }
       None => "subscription"
     }
     let api_key_opt : Option[String] = match acc_obj {
-      Some(acc) => match json_field_str(acc, "key") {
-        Some(k) if k.length() > 0 => Some(k)
-        _ => None
-      }
+      Some(acc) => match station_common::json_str_field(acc, "key") { Some(k) if k.length() > 0 => Some(k), _ => None }
       None => None
     }
-    let acc_prov = match acc_obj { Some(acc) => json_field_str(acc, "provider"), None => None }
-    let acc_ep = match acc_obj { Some(acc) => json_field_str(acc, "endpoint"), None => None }
-    let acc_proto = match acc_obj { Some(acc) => json_field_str(acc, "protocol"), None => None }
+    let acc_prov = match acc_obj { Some(acc) => station_common::json_str_field(acc, "provider"), None => None }
+    let acc_ep = match acc_obj { Some(acc) => station_common::json_str_field(acc, "endpoint"), None => None }
+    let acc_proto = match acc_obj { Some(acc) => station_common::json_str_field(acc, "protocol"), None => None }
     let acc_login = match acc_obj {
-      Some(acc) => (acc_kind == "opencode-go" || (acc_kind == "api-provider" && acc_prov == Some("kimi-code"))) && json_field_bool(acc, "login") == Some(true)
+      Some(acc) => (acc_kind == "opencode-go" || (acc_kind == "api-provider" && acc_prov == Some("kimi-code"))) && station_common::json_bool_field(acc, "login") == Some(true)
       None => false
     }
-    let pmodel = json_field_str(pe, "model")
-    let phome = match json_field_str(pe, "home") { Some(h) if h.length() > 0 => h, _ => "homes/" + pid }
-    let penabled = json_field_bool(pe, "enabled") != Some(false)
-    let pmachine = json_field_bool(pe, "machine") == Some(true)
+    let pmodel = station_common::json_str_field(pe, "model")
+    let phome = match station_common::json_str_field(pe, "home") { Some(h) if h.length() > 0 => h, _ => "homes/" + pid }
+    let penabled = station_common::json_bool_field(pe, "enabled") != Some(false)
+    let pmachine = station_common::json_bool_field(pe, "machine") == Some(true)
     // Reuse `station_drivers::profile_runtimes` + filter by `disabled_runtimes` (Node `sessions/config.ts:135-136`).
     let all_runtimes : Array[String] = []
     match base_codec::json_get(pe, "runtimes") {
       Some(base_codec::Json::Arr(xs)) => {
         for xi in 0..<xs.length() {
-          match xs[xi] {
-            base_codec::Json::Str(s) if s.length() > 0 => all_runtimes.push(s)
-            _ => ()
-          }
+          match xs[xi] { base_codec::Json::Str(s) if s.length() > 0 => all_runtimes.push(s), _ => () }
         }
       }
       _ => ()
@@ -531,10 +459,7 @@ pub fn build_overview_with_counts(
     match base_codec::json_get(pe, "models") {
       Some(base_codec::Json::Arr(xs)) => {
         for xi in 0..<xs.length() {
-          match xs[xi] {
-            base_codec::Json::Str(s) => cfg_models.push(s)
-            _ => ()
-          }
+          match xs[xi] { base_codec::Json::Str(s) => cfg_models.push(s), _ => () }
         }
       }
       _ => ()
@@ -591,10 +516,7 @@ pub fn build_overview_with_counts(
       }
       None => ()
     }
-    let login_opt : Option[base_codec::Json] = match profile_login_of {
-      Some(f) => f(pid, manages)
-      None => None
-    }
+    let login_opt : Option[base_codec::Json] = match profile_login_of { Some(f) => f(pid, manages), None => None }
     let plogin_cmd = if acc_kind == "subscription" {
       profile_login_command(prt, phome, pmachine, sep=path_sep)
     } else {
@@ -625,16 +547,10 @@ pub fn build_overview_with_counts(
     })
   }
   let base_in = station_api::OverviewInput::minimal()
-  let accept_auto_chats = json_field_bool(raw_cfg, "acceptAutoChats") == Some(true)
-  let auto_archive_days = match base_codec::json_get(raw_cfg, "autoArchiveDays") {
-    Some(base_codec::Json::Num(n, _)) if n >= 0.0 => n.to_int()
-    _ => base_in.auto_archive_days
-  }
-  let slack_archive_days = match base_codec::json_get(raw_cfg, "slackArchiveDays") {
-    Some(base_codec::Json::Num(n, _)) if n >= 0.0 => n.to_int()
-    _ => base_in.slack_archive_days
-  }
-  let auto_archive_reviewed = json_field_bool(raw_cfg, "autoArchiveReviewed") == Some(true)
+  let accept_auto_chats = station_common::json_bool_field(raw_cfg, "acceptAutoChats") == Some(true)
+  let auto_archive_days = match base_codec::json_get(raw_cfg, "autoArchiveDays") { Some(base_codec::Json::Num(n, _)) if n >= 0.0 => n.to_int(), _ => base_in.auto_archive_days }
+  let slack_archive_days = match base_codec::json_get(raw_cfg, "slackArchiveDays") { Some(base_codec::Json::Num(n, _)) if n >= 0.0 => n.to_int(), _ => base_in.slack_archive_days }
+  let auto_archive_reviewed = station_common::json_bool_field(raw_cfg, "autoArchiveReviewed") == Some(true)
   let input = station_api::OverviewInput::{
     cloud: Some(station_api::StatusCloudState::{
       origin: None,
@@ -705,15 +621,12 @@ fn build_whole_overview(
             }
           }
         }
-        Err(e) => return Err(station_api::ApiError::new(500, "overview query failed: " + e.message))
+        Err(e) => return Err(api_internal("overview query failed: " + e.message))
       }
     }
     Err(_) => ()
   }
-  let mcp_servers_in = match hooks.mcp_servers_overview {
-    Some(f) => f()
-    None => []
-  }
+  let mcp_servers_in = match hooks.mcp_servers_overview { Some(f) => f(), None => [] }
   let profile_quotas = load_all_profile_quotas_sql(whole_store)
   let profile_checked_models = load_all_profile_checked_models_sql(whole_store)
   let profile_allowed_models = load_all_profile_allowed_models_sql(whole_store)
@@ -856,35 +769,6 @@ pub fn normalize_api_path(raw_path : String) -> String {
   raw_path
 }
 
-fn json_field_str(obj : base_codec::Json, key : String) -> Option[String] {
-  match base_codec::json_get(obj, key) {
-    Some(base_codec::Json::Str(s)) => Some(s)
-    _ => None
-  }
-}
-
-fn json_field_bool(obj : base_codec::Json, key : String) -> Option[Bool] {
-  match base_codec::json_get(obj, key) {
-    Some(base_codec::Json::Bool(b)) => Some(b)
-    _ => None
-  }
-}
-
-fn parse_opt_bool_param(v : Option[String]) -> Option[Bool] {
-  match v {
-    Some(s) => {
-      if s == "1" || s == "true" {
-        Some(true)
-      } else if s == "0" || s == "false" {
-        Some(false)
-      } else {
-        None
-      }
-    }
-    None => None
-  }
-}
-
 fn drive_code_str(c : station_screens::DriveCode) -> String {
   match c {
     station_screens::DriveCode::InvalidRequest => "invalid_request"
@@ -919,10 +803,7 @@ fn drive_error_response(e : station_screens::DriveError) -> station_http::HttpRe
     ("error", base_codec::json_str(e.message)),
     ("code", base_codec::json_str(drive_code_str(e.code))),
   ]
-  match e.have {
-    Some(h) => fields.push(("have", base_codec::json_int64(h)))
-    None => ()
-  }
+  match e.have { Some(h) => fields.push(("have", base_codec::json_int64(h))), None => () }
   station_api::json_status(status, base_codec::json_obj(fields))
 }
 
@@ -939,34 +820,19 @@ struct WholeSkillsContext {
 fn build_whole_skill_fs(agents : WholeAgents) -> station_sessions::SkillFs {
   station_sessions::SkillFs::{
     list_dir: fn(d : String) -> Array[String] {
-      match (agents.jobs.fs.read_dir)(d) {
-        Some(items) => items
-        None => []
-      }
+      match (agents.jobs.fs.read_dir)(d) { Some(items) => items, None => [] }
     },
     is_file: fn(p : String) -> Bool {
-      match (agents.jobs.fs.stat)(p) {
-        Some(st) => st.is_file()
-        None => false
-      }
+      match (agents.jobs.fs.stat)(p) { Some(st) => st.is_file(), None => false }
     },
     is_dir: fn(p : String) -> Bool {
-      match (agents.jobs.fs.stat)(p) {
-        Some(st) => st.is_dir()
-        None => false
-      }
+      match (agents.jobs.fs.stat)(p) { Some(st) => st.is_dir(), None => false }
     },
     read_head: fn(p : String, limit : Int) -> Option[String] {
-      match (agents.jobs.fs.read_range)(p, 0L, limit.to_int64()) {
-        Some(b) => Some(b.to_string())
-        None => None
-      }
+      match (agents.jobs.fs.read_range)(p, 0L, limit.to_int64()) { Some(b) => Some(b.to_string()), None => None }
     },
     canonical: fn(p : String) -> String {
-      match (agents.jobs.fs.realpath)(p) {
-        Some(r) => r
-        None => p
-      }
+      match (agents.jobs.fs.realpath)(p) { Some(r) => r, None => p }
     },
   }
 }
@@ -1010,10 +876,7 @@ fn profile_allowed_in_ws(prof : base_codec::Json, ws : Option[String], home_ws :
   }
   match base_codec::json_get(prof, "share") {
     Some(share) => {
-      let is_borrowed = match json_field_bool(share, "borrowed") {
-        Some(true) => true
-        _ => false
-      }
+      let is_borrowed = match station_common::json_bool_field(share, "borrowed") { Some(true) => true, _ => false }
       if is_borrowed {
         match base_codec::json_get(share, "workspaces") {
           Some(base_codec::Json::Arr(only)) => {
@@ -1039,27 +902,15 @@ fn profile_allowed_in_ws(prof : base_codec::Json, ws : Option[String], home_ws :
       if w == h {
         return true
       }
-      match base_codec::json_get(prof, "withheld") {
-        Some(base_codec::Json::Arr(wh)) => !json_str_arr_has(wh, w)
-        _ => true
-      }
+      match base_codec::json_get(prof, "withheld") { Some(base_codec::Json::Arr(wh)) => !json_str_arr_has(wh, w), _ => true }
     }
   }
 }
 
 fn parse_driver_profile_for_skills(prof : base_codec::Json, data_dir : String) -> station_drivers::Profile {
-  let id = match json_field_str(prof, "id") {
-    Some(s) => s
-    None => ""
-  }
-  let rt = match json_field_str(prof, "runtime") {
-    Some(s) => station_drivers::runtime_kind_from_str(s)
-    None => None
-  }
-  let home = match json_field_str(prof, "home") {
-    Some(s) => under_data_dir(data_dir, s)
-    None => under_data_dir(data_dir, "")
-  }
+  let id = jstr_or(prof, "id", "")
+  let rt = match station_common::json_str_field(prof, "runtime") { Some(s) => station_drivers::runtime_kind_from_str(s), None => None }
+  let home = match station_common::json_str_field(prof, "home") { Some(s) => under_data_dir(data_dir, s), None => under_data_dir(data_dir, "") }
   let mut access_kind = station_drivers::AccessKind::Env
   let mut access_key = ""
   let mut access_provider : Option[String] = None
@@ -1069,36 +920,21 @@ fn parse_driver_profile_for_skills(prof : base_codec::Json, data_dir : String) -
   let mut access_login = false
   match base_codec::json_get(prof, "access") {
     Some(acc) => {
-      match json_field_str(acc, "kind") {
-        Some(k) => access_kind = station_drivers::access_kind_from_str(k)
-        None => ()
-      }
-      match json_field_str(acc, "key") {
-        Some(k) => access_key = k
-        None => ()
-      }
-      access_provider = json_field_str(acc, "provider")
-      access_endpoint = json_field_str(acc, "endpoint")
-      access_protocol = json_field_str(acc, "protocol")
-      access_service = json_field_str(acc, "service")
-      match json_field_bool(acc, "login") {
-        Some(b) => access_login = b
-        None => ()
-      }
+      match station_common::json_str_field(acc, "kind") { Some(k) => access_kind = station_drivers::access_kind_from_str(k), None => () }
+      match station_common::json_str_field(acc, "key") { Some(k) => access_key = k, None => () }
+      access_provider = station_common::json_str_field(acc, "provider")
+      access_endpoint = station_common::json_str_field(acc, "endpoint")
+      access_protocol = station_common::json_str_field(acc, "protocol")
+      access_service = station_common::json_str_field(acc, "service")
+      match station_common::json_bool_field(acc, "login") { Some(b) => access_login = b, None => () }
     }
     None => ()
   }
   let base = station_drivers::Profile::default(id, rt, home)
   station_drivers::Profile::{
     ..base,
-    enabled: match json_field_bool(prof, "enabled") {
-      Some(b) => b
-      None => true
-    },
-    machine: match json_field_bool(prof, "machine") {
-      Some(b) => b
-      None => false
-    },
+    enabled: jbool_or(prof, "enabled", true),
+    machine: jbool_or(prof, "machine", false),
     access_kind: access_kind,
     access_key: access_key,
     access_provider: access_provider,
@@ -1128,10 +964,7 @@ fn profile_has_runtime(
     }
   }
   if derived.length() == 0 {
-    match base_codec::json_get(prof, "runtimes") {
-      Some(base_codec::Json::Arr(rts)) => return json_str_arr_has(rts, rt)
-      _ => ()
-    }
+    match base_codec::json_get(prof, "runtimes") { Some(base_codec::Json::Arr(rts)) => return json_str_arr_has(rts, rt), _ => () }
   }
   false
 }
@@ -1143,14 +976,11 @@ fn parse_preset_dirs(dirs_json : Option[base_codec::Json]) -> Array[String] {
     Some(base_codec::Json::Arr(arr)) => {
       for i in 0..<arr.length() {
         let d = arr[i]
-        let elsewhere = match json_field_str(d, "elsewhere") {
-          Some(e) => e
-          None => ""
-        }
+        let elsewhere = jstr_or(d, "elsewhere", "")
         if elsewhere.length() > 0 {
           continue
         }
-        match json_field_str(d, "path") {
+        match station_common::json_str_field(d, "path") {
           Some(p) => if p.length() > 0 { out.push(p) }
           None => ()
         }
@@ -1166,7 +996,7 @@ fn parse_preset_dirs(dirs_json : Option[base_codec::Json]) -> Array[String] {
 fn parse_preset_copy_json(raw : String) -> Option[(String, Array[String])] {
   match base_codec::json_parse(raw) {
     base_codec::JsonParseResult::Ok(j) => {
-      match (json_field_str(j, "id"), json_field_str(j, "name")) {
+      match (station_common::json_str_field(j, "id"), station_common::json_str_field(j, "name")) {
         (Some(_), Some(name)) => Some((name, parse_preset_dirs(base_codec::json_get(j, "dirs"))))
         _ => None
       }
@@ -1187,7 +1017,7 @@ fn lookup_preset_in_file_json(raw : String, wanted_id : String) -> Option[(Strin
         Some(base_codec::Json::Arr(arr)) => {
           for i in 0..<arr.length() {
             let p = arr[i]
-            match (json_field_str(p, "id"), json_field_str(p, "name")) {
+            match (station_common::json_str_field(p, "id"), station_common::json_str_field(p, "name")) {
               (Some(id), Some(name)) => {
                 if id == wanted_id {
                   return Some((name, parse_preset_dirs(base_codec::json_get(p, "dirs"))))
@@ -1229,7 +1059,7 @@ fn resolve_skills_context_from_json(
     Some(raw) => {
       match base_codec::json_parse(raw) {
         base_codec::JsonParseResult::Ok(cfg) => {
-          match json_field_str(cfg, "agentHome") {
+          match station_common::json_str_field(cfg, "agentHome") {
             Some(ah) => if ah.length() > 0 { agent_home = under_data_dir(data_dir, ah) }
             None => ()
           }
@@ -1252,10 +1082,7 @@ fn resolve_skills_context_from_json(
               let allowed : Array[base_codec::Json] = []
               for i in 0..<profs.length() {
                 let prof = profs[i]
-                let enabled = match base_codec::json_get(prof, "enabled") {
-                  Some(base_codec::Json::Bool(false)) => false
-                  _ => true
-                }
+                let enabled = jbool_or(prof, "enabled", true)
                 if enabled && profile_allowed_in_ws(prof, ws, home_opt) {
                   allowed.push(prof)
                 }
@@ -1265,10 +1092,7 @@ fn resolve_skills_context_from_json(
                 for i in 0..<allowed.length() {
                   let prof = allowed[i]
                   if profile_has_runtime(prof, data_dir, disabled_runtimes, "agy") {
-                    let h = match json_field_str(prof, "home") {
-                      Some(s) => s
-                      None => ""
-                    }
+                    let h = jstr_or(prof, "home", "")
                     fallback_agy_homes.push(under_data_dir(data_dir, h))
                   }
                 }
@@ -1280,7 +1104,7 @@ fn resolve_skills_context_from_json(
                   if pid.length() > 0 {
                     for i in 0..<profs.length() {
                       let prof = profs[i]
-                      match json_field_str(prof, "id") {
+                      match station_common::json_str_field(prof, "id") {
                         Some(id) => {
                           if id == pid && profile_allowed_in_ws(prof, ws, home_opt) {
                             picked = Some(prof)
@@ -1310,15 +1134,9 @@ fn resolve_skills_context_from_json(
               }
               match picked {
                 Some(prof) => {
-                  let h = match json_field_str(prof, "home") {
-                    Some(s) => s
-                    None => ""
-                  }
+                  let h = jstr_or(prof, "home", "")
                   profile_home = Some(under_data_dir(data_dir, h))
-                  profile_is_machine = match json_field_bool(prof, "machine") {
-                    Some(b) => b
-                    None => false
-                  }
+                  profile_is_machine = jbool_or(prof, "machine", false)
                 }
                 None => ()
               }
@@ -1364,10 +1182,7 @@ fn resolve_skills_context_from_json(
     }
   }
 
-  let ws_skills_dir : Option[String] = match station_sessions::workspace_skills_dir(agent_home, ws, home_opt) {
-    Ok(d) => Some(d)
-    Err(_) => None
-  }
+  let ws_skills_dir : Option[String] = match station_sessions::workspace_skills_dir(agent_home, ws, home_opt) { Ok(d) => Some(d), Err(_) => None }
   let site_skills_dir : Option[String] = if assets_dir.length() > 0 {
     Some(assets_dir + "/skills")
   } else {
@@ -1400,7 +1215,7 @@ fn resolve_skills_context(
     Some(raw) => {
       match base_codec::json_parse(raw) {
         base_codec::JsonParseResult::Ok(cfg) => {
-          match json_field_str(cfg, "agentHome") {
+          match station_common::json_str_field(cfg, "agentHome") {
             Some(ah) => if ah.length() > 0 { agent_home = under_data_dir(agents.config.data_dir, ah) }
             None => ()
           }
@@ -1417,10 +1232,7 @@ fn resolve_skills_context(
   let presets_file_raw : Option[String] = match preset_id {
     Some(pid) => {
       if pid.length() > 0 && preset_copy_raw is None {
-        match station_sessions::workspace_agent_home_path(agent_home, ws, home_opt) {
-          Ok(ws_ah) => (agents.jobs.fs.read_file)(ws_ah + "/presets.json")
-          Err(_) => None
-        }
+        match station_sessions::workspace_agent_home_path(agent_home, ws, home_opt) { Ok(ws_ah) => (agents.jobs.fs.read_file)(ws_ah + "/presets.json"), Err(_) => None }
       } else {
         None
       }
@@ -1451,10 +1263,7 @@ pub fn build_real_seen_store(whole_store : WholeStore) -> station_api::SeenStore
         return false
       }
       match whole_store.require_open() {
-        Ok(st) => match st.get_session(key) {
-          Ok(Some(_)) => true
-          _ => false
-        }
+        Ok(st) => match st.get_session(key) { Ok(Some(_)) => true, _ => false }
         Err(_) => false
       }
     },
@@ -1473,10 +1282,7 @@ pub fn build_real_seen_store(whole_store : WholeStore) -> station_api::SeenStore
     },
     thread_exists: fn(id : Int) -> Bool {
       match whole_store.require_open() {
-        Ok(st) => match st.get_thread(id.to_int64()) {
-          Ok(Some(_)) => true
-          _ => false
-        }
+        Ok(st) => match st.get_thread(id.to_int64()) { Ok(Some(_)) => true, _ => false }
         Err(_) => false
       }
     },
@@ -1492,10 +1298,7 @@ pub fn build_real_seen_store(whole_store : WholeStore) -> station_api::SeenStore
           Ok(rows) => {
             let out : Array[String] = []
             for i in 0..<rows.length() {
-              match rows[i].get("session") {
-                Some(base_codec::Json::Str(s)) => out.push(s)
-                _ => ()
-              }
+              match rows[i].get("session") { Some(base_codec::Json::Str(s)) => out.push(s), _ => () }
             }
             out
           }
@@ -1510,10 +1313,7 @@ pub fn build_real_seen_store(whole_store : WholeStore) -> station_api::SeenStore
           "SELECT session_key FROM jobs WHERE id = ?1 LIMIT 1",
           [base_codec::json_str(id)],
         ) {
-          Ok(Some(r)) => match r.get("session_key") {
-            Some(base_codec::Json::Str(s)) => Some(s)
-            _ => None
-          }
+          Ok(Some(r)) => match r.get("session_key") { Some(base_codec::Json::Str(s)) => Some(s), _ => None }
           _ => None
         }
         Err(_) => None
@@ -1525,14 +1325,8 @@ pub fn build_real_seen_store(whole_store : WholeStore) -> station_api::SeenStore
           Ok(Some(h)) => Some(station_api::HandedRecord::{
             ws: h.ws,
             station: h.station,
-            thread: match h.thread {
-              Some(t) => Some(t.to_int())
-              None => None
-            },
-            there: match h.there {
-              Some(t) => Some(t.to_int())
-              None => None
-            },
+            thread: match h.thread { Some(t) => Some(t.to_int()), None => None },
+            there: match h.there { Some(t) => Some(t.to_int()), None => None },
           })
           _ => None
         }
@@ -1637,20 +1431,14 @@ pub fn WholeApi::waiting_tracker_for(self : WholeApi, ws : String) -> Option[sta
 pub fn WholeApi::note_waiting_session(self : WholeApi, key : String) -> Unit {
   let ks = self.waiting_trackers.keys()
   for i in 0..<ks.length() {
-    match self.waiting_trackers.get(ks[i]) {
-      Some(wt) => wt.note("session", Some(key))
-      None => ()
-    }
+    match self.waiting_trackers.get(ks[i]) { Some(wt) => wt.note("session", Some(key)), None => () }
   }
 }
 
 pub fn WholeApi::note_waiting_all(self : WholeApi) -> Unit {
   let ks = self.waiting_trackers.keys()
   for i in 0..<ks.length() {
-    match self.waiting_trackers.get(ks[i]) {
-      Some(wt) => wt.reset()
-      None => ()
-    }
+    match self.waiting_trackers.get(ks[i]) { Some(wt) => wt.reset(), None => () }
   }
 }
 
@@ -1667,16 +1455,10 @@ pub fn WholeApi::new(
   updates : Option[station_drivers::RuntimeUpdatesManager] = None,
   waiting_tracker_factory : Option[(String) -> station_api::WaitingTracker] = None,
 ) -> WholeApi {
-  let eff_updates = match updates {
-    Some(u) => u
-    None => station_drivers::RuntimeUpdatesManager::new()
-  }
+  let eff_updates = match updates { Some(u) => u, None => station_drivers::RuntimeUpdatesManager::new() }
   let hooks = WholeApiRuntimeHooks::new()
   let shared_transfers = station_screens::TransfersManager::new(fn(n : Int) -> Bytes {
-    match station_sys::random_bytes(n) {
-      Ok(b) => b
-      Err(_) => Bytes::new(n)
-    }
+    match station_sys::random_bytes(n) { Ok(b) => b, Err(_) => Bytes::new(n) }
   })
   let read_offload = ReadOffload::off()
   let runtime_port = WholeApiRuntimePort::production(
@@ -1686,10 +1468,7 @@ pub fn WholeApi::new(
     shared_transfers,
     offload=read_offload,
   )
-  let effective_fs = match drive_fs {
-    Some(f) => f
-    None => os_drive_fs()
-  }
+  let effective_fs = match drive_fs { Some(f) => f, None => os_drive_fs() }
   // Always protect `<data_dir>` (SQLite DB, secrets, grants) plus caller-supplied protected paths.
   let protected : Array[String] = [whole_store.data_dir]
   for i in 0..<drive_protected.length() {
@@ -1712,10 +1491,7 @@ pub fn WholeApi::new(
   let screens = station_screens::ScreenHub::new()
   let seen_store = build_real_seen_store(whole_store)
   let in_vault_fn = fn(v : station_api::Viewer, vid : String) -> Bool {
-    match whole_store.vault_store {
-      Some(vs) => vs.in_vault(v.workspace, v.sub, vid)
-      None => false
-    }
+    match whole_store.vault_store { Some(vs) => vs.in_vault(v.workspace, v.sub, vid), None => false }
   }
   let events = station_api::EventsHub::with_visibility(
     auth_policy.station_id,
@@ -1733,10 +1509,7 @@ pub fn WholeApi::new(
     req : station_api::ApiRequest,
     args : base_codec::Json,
   ) -> Result[base_codec::Json, station_api::ApiError] {
-    let _ = match whole_store.require_open() {
-      Ok(s) => s
-      Err(e) => return Err(station_api::ApiError::new(503, e))
-    }
+    let _ = match whole_store.require_open() { Ok(s) => s, Err(e) => return Err(api_unavail(e)) }
     if op == "chats" {
       return (runtime_port.readops.read_chats)(req)
     }
@@ -1744,33 +1517,21 @@ pub fn WholeApi::new(
       return (runtime_port.readops.read_sessions)(req)
     }
     if op == "session" {
-      let key = match json_field_str(args, "key") {
-        Some(k) => k
-        None => return Err(station_api::ApiError::new(400, "missing key"))
-      }
+      let key = match station_common::json_str_field(args, "key") { Some(k) => k, None => return Err(api_bad("missing key")) }
       return (runtime_port.readops.read_session)(req, key)
     }
     if op == "threads" {
       return (runtime_port.readops.read_threads)(req)
     }
     if op == "thread" {
-      let id_s = match json_field_str(args, "id") {
-        Some(s) => s
-        None => return Err(station_api::ApiError::new(400, "missing thread id"))
-      }
+      let id_s = match station_common::json_str_field(args, "id") { Some(s) => s, None => return Err(api_bad("missing thread id")) }
       return (runtime_port.readops.read_thread)(req, id_s)
     }
     if op == "thread.entries" {
-      let id_s = match json_field_str(args, "id") {
-        Some(s) => s
-        None => return Err(station_api::ApiError::new(400, "missing thread id"))
-      }
-      let tid = match base_codec::parse_int64_str(id_s) {
-        Some(n) => n
-        None => return Err(station_api::ApiError::new(404, "unknown thread " + id_s))
-      }
+      let id_s = match station_common::json_str_field(args, "id") { Some(s) => s, None => return Err(api_bad("missing thread id")) }
+      let tid = match base_codec::parse_int64_str(id_s) { Some(n) => n, None => return Err(api_not_found("unknown thread " + id_s)) }
       if !station_api::thread_seen(seen_store, req.viewer, tid.to_int()) {
-        return Err(station_api::ApiError::new(404, "unknown thread " + id_s))
+        return Err(api_not_found("unknown thread " + id_s))
       }
       return (runtime_port.readops.read_thread_entries)(req, id_s)
     }
@@ -1778,18 +1539,15 @@ pub fn WholeApi::new(
       return (runtime_port.readops.read_open_jobs)(req)
     }
     if op == "job" {
-      let id = match json_field_str(args, "id") {
-        Some(s) => s
-        None => return Err(station_api::ApiError::new(400, "missing job id"))
-      }
+      let id = match station_common::json_str_field(args, "id") { Some(s) => s, None => return Err(api_bad("missing job id")) }
       match agents.jobs.get(id) {
         Some(rec) => {
           if !station_api::session_seen(seen_store, req.viewer, rec.session) {
-            return Err(station_api::ApiError::new(404, "no job " + id))
+            return Err(api_not_found("no job " + id))
           }
           return Ok(rec.to_json())
         }
-        None => return Err(station_api::ApiError::new(404, "no job " + id))
+        None => return Err(api_not_found("no job " + id))
       }
     }
     if op == "skills" {
@@ -1824,27 +1582,14 @@ pub fn WholeApi::new(
       return Ok(listed.to_json())
     }
     if op == "session.skills" {
-      let st = match whole_store.require_open() {
-        Ok(s) => s
-        Err(e) => return Err(station_api::ApiError::new(503, e))
-      }
-      let key = match json_field_str(args, "key") {
-        Some(k) => k
-        None => return Err(station_api::ApiError::new(400, "missing session key"))
-      }
-      let row = match st.get_session(key) {
-        Ok(Some(r)) => r
-        Ok(None) => return Err(station_api::ApiError::new(404, "unknown session " + key))
-        Err(e) => return Err(station_api::ApiError::new(500, e.message))
-      }
+      let st = match whole_store.require_open() { Ok(s) => s, Err(e) => return Err(api_unavail(e)) }
+      let key = match station_common::json_str_field(args, "key") { Some(k) => k, None => return Err(api_bad("missing session key")) }
+      let row = match st.get_session(key) { Ok(Some(r)) => r, Ok(None) => return Err(api_not_found("unknown session " + key)), Err(e) => return Err(api_internal(e.message)) }
       if !station_api::sees_workspace(req.viewer, row.ws) {
-        return Err(station_api::ApiError::new(404, "unknown session " + key))
+        return Err(api_not_found("unknown session " + key))
       }
       let skill_fs = build_whole_skill_fs(agents)
-      let has_custom_cwd = match row.cwd {
-        Some(c) => c.length() > 0
-        None => false
-      }
+      let has_custom_cwd = match row.cwd { Some(c) => c.length() > 0, None => false }
       let cwd = match row.cwd {
         Some(c) => if c.length() > 0 { c } else { row.workspace }
         None => row.workspace
@@ -1895,11 +1640,8 @@ pub fn WholeApi::new(
       }
       return Ok(listed.to_json())
     }
-    match dispatch_extra_read_op(op, req, args, agents, seen_store, runtime_port) {
-      Some(res) => return res
-      None => ()
-    }
-    Err(station_api::ApiError::new(404, "unsupported read op: " + op))
+    match dispatch_extra_read_op(op, req, args, agents, seen_store, runtime_port) { Some(res) => return res, None => () }
+    Err(api_not_found("unsupported read op: " + op))
   }
 
   let call_op = fn(
@@ -1910,14 +1652,8 @@ pub fn WholeApi::new(
   ) -> Result[base_codec::Json, station_api::ApiError] {
     let now_ms = request_now_cell[0]
     if op == "projects.info.get" {
-      let st = match whole_store.require_open() {
-        Ok(s) => s
-        Err(e) => return Err(station_api::ApiError::new(503, e))
-      }
-      let cfg_override = match config_file {
-        Some(cf) => Some(cf.path)
-        None => None
-      }
+      let st = match whole_store.require_open() { Ok(s) => s, Err(e) => return Err(api_unavail(e)) }
+      let cfg_override = match config_file { Some(cf) => Some(cf.path), None => None }
       let jsonl_entries : Array[station_api::ProjectInfoEntry] = match read_workspace_projects_jsonl(agents.jobs.fs, agents.config.data_dir, req.viewer, config_path_override=cfg_override) {
         Ok((_, parsed)) => parsed.entries
         Err(_) => []
@@ -1944,10 +1680,7 @@ pub fn WholeApi::new(
             let mut refs_arr : Array[String] = []
             for j in 0..<jsonl_entries.length() {
               if jsonl_entries[j].name == name {
-                match jsonl_entries[j].note {
-                  Some(ns) => note_str = ns
-                  None => ()
-                }
+                match jsonl_entries[j].note { Some(ns) => note_str = ns, None => () }
                 refs_arr = jsonl_entries[j].refs
                 break
               }
@@ -1957,7 +1690,7 @@ pub fn WholeApi::new(
                 ("name", base_codec::json_str(name)),
                 ("count", cnt),
                 ("note", base_codec::json_str(note_str)),
-                ("refs", json_str_array(refs_arr)),
+                ("refs", jstr_arr(refs_arr)),
               ]),
             )
           }
@@ -1970,21 +1703,18 @@ pub fn WholeApi::new(
                   ("name", base_codec::json_str(je.name)),
                   ("count", base_codec::json_int(0)),
                   ("note", base_codec::json_str(note_str)),
-                  ("refs", json_str_array(je.refs)),
+                  ("refs", jstr_arr(je.refs)),
                 ]),
               )
             }
           }
           return Ok(base_codec::json_obj([("projects", base_codec::json_arr(projs))]))
         }
-        Err(e) => return Err(station_api::ApiError::new(500, e.message))
+        Err(e) => return Err(api_internal(e.message))
       }
     }
     if op == "hub.upload" {
-      let name = match req.param("name") {
-        Some(n) => n
-        None => "file"
-      }
+      let name = req.param("name").unwrap_or("file")
       match save_staged_upload(
         agents.jobs.fs,
         agents.random_bytes_fn,
@@ -1999,27 +1729,18 @@ pub fn WholeApi::new(
       }
     }
     if op == "hub.upload.parts" {
-      let id = match req.param("id") {
-        Some(s) => s
-        None => ""
-      }
+      let id = req.param("id").unwrap_or("")
       let name = match req.param("name") {
         Some(n) => if n.length() > 0 { n } else { "file" }
         None => "file"
       }
       let size = match req.param("size") {
-        Some(s) => match base_codec::parse_int64_str(s) {
-          Some(v) => v
-          None => return Err(station_api::ApiError::new(400, "invalid upload size or offset"))
-        }
-        None => return Err(station_api::ApiError::new(400, "invalid upload size or offset"))
+        Some(s) => match base_codec::parse_int64_str(s) { Some(v) => v, None => return Err(api_bad("invalid upload size or offset")) }
+        None => return Err(api_bad("invalid upload size or offset"))
       }
       let offset = match req.param("offset") {
-        Some(s) => match base_codec::parse_int64_str(s) {
-          Some(v) => v
-          None => return Err(station_api::ApiError::new(400, "invalid upload size or offset"))
-        }
-        None => return Err(station_api::ApiError::new(400, "invalid upload size or offset"))
+        Some(s) => match base_codec::parse_int64_str(s) { Some(v) => v, None => return Err(api_bad("invalid upload size or offset")) }
+        None => return Err(api_bad("invalid upload size or offset"))
       }
       let sha256_opt = match req.param("sha256") {
         Some(s) => if s.length() > 0 { Some(s) } else { None }
@@ -2044,18 +1765,9 @@ pub fn WholeApi::new(
       }
     }
     if op == "hub.thread.messages" && params.length() >= 1 {
-      let st = match whole_store.require_open() {
-        Ok(s) => s
-        Err(e) => return Err(station_api::ApiError::new(503, e))
-      }
-      let tid = match base_codec::parse_int64_str(params[0]) {
-        Some(n) => n
-        None => return Err(station_api::ApiError::new(404, "unknown thread " + params[0]))
-      }
-      let text = match json_field_str(body, "text") {
-        Some(t) => t.trim()
-        None => ""
-      }
+      let st = match whole_store.require_open() { Ok(s) => s, Err(e) => return Err(api_unavail(e)) }
+      let tid = match base_codec::parse_int64_str(params[0]) { Some(n) => n, None => return Err(api_not_found("unknown thread " + params[0])) }
+      let text = match station_common::json_str_field(body, "text") { Some(t) => t.trim(), None => "" }
       // Query real active member sessions of this thread as delivery recipients (ordered so
       // `recipients[0]` is the chat's first session for moving staged uploads).
       let recipients : Array[String] = []
@@ -2080,7 +1792,7 @@ pub fn WholeApi::new(
             }
           }
         }
-        Err(e) => return Err(station_api::ApiError::new(500, "lookup recipients failed: " + e.message))
+        Err(e) => return Err(api_internal("lookup recipients failed: " + e.message))
       }
       let parsed_attachments = match resolve_hub_message_attachments(
         agents.jobs.fs,
@@ -2089,12 +1801,12 @@ pub fn WholeApi::new(
         base_codec::json_get(body, "attachments"),
       ) {
         Ok(xs) => xs
-        Err(msg) => return Err(station_api::ApiError::new(400, msg))
+        Err(msg) => return Err(api_bad(msg))
       }
       let parsed_quotes = parse_quotes_from_json(base_codec::json_get(body, "quotes"))
-      let client_opt = clean_client_tag(json_field_str(body, "client"))
+      let client_opt = clean_client_tag(station_common::json_str_field(body, "client"))
       if text.trim().length() == 0 && parsed_attachments.length() == 0 && parsed_quotes.length() == 0 {
-        return Err(station_api::ApiError::new(400, "text is required"))
+        return Err(api_bad("text is required"))
       }
       let att_json_arr = attachments_to_json(parsed_attachments)
       let att_json_str = attachments_to_opt_json_str(parsed_attachments)
@@ -2104,22 +1816,7 @@ pub fn WholeApi::new(
       } else {
         None
       }
-      let msg = station_store::NewMessage::{
-        thread: tid,
-        ts: None,
-        author_kind: "person",
-        author: req.viewer.email,
-        agent_identity: None,
-        text: Some(text),
-        attachments: att_json_str,
-        quotes: quotes_json_str,
-        declared: None,
-        client: client_opt,
-        card: None,
-        options: None,
-        proposal: None,
-        at: now_ms,
-      }
+      let msg = new_message(tid, "person", req.viewer.email, now_ms, text=Some(text), attachments=att_json_str, quotes=quotes_json_str, client=client_opt)
       match st.insert_message(msg, deliver_to=recipients) {
         Ok((n, fresh)) => {
           // Wake / route to recipient SessionHub actors via `accept_in_turn`.
@@ -2179,45 +1876,27 @@ pub fn WholeApi::new(
             ]),
           )
         }
-        Err(e) => return Err(station_api::ApiError::new(500, e.message))
+        Err(e) => return Err(api_internal(e.message))
       }
     }
     if op == "projects.thread.classification" && params.length() >= 1 {
-      let st = match whole_store.require_open() {
-        Ok(s) => s
-        Err(e) => return Err(station_api::ApiError::new(503, e))
-      }
-      let tid = match base_codec::parse_int64_str(params[0]) {
-        Some(n) => n
-        None => return Err(station_api::ApiError::new(404, "unknown thread " + params[0]))
-      }
-      let proj_opt = match json_field_str(body, "project") {
-        Some(raw_p) => match station_api::normalize_project_name(raw_p) {
-          Ok(clean) => Some(clean)
-          Err(e) => return Err(station_api::ApiError::new(400, e))
-        }
+      let st = match whole_store.require_open() { Ok(s) => s, Err(e) => return Err(api_unavail(e)) }
+      let tid = match base_codec::parse_int64_str(params[0]) { Some(n) => n, None => return Err(api_not_found("unknown thread " + params[0])) }
+      let proj_opt = match station_common::json_str_field(body, "project") {
+        Some(raw_p) => match station_api::normalize_project_name(raw_p) { Ok(clean) => Some(clean), Err(e) => return Err(api_bad(e)) }
         None => None
       }
-      let locked = json_field_bool(body, "locked")
+      let locked = station_common::json_bool_field(body, "locked")
       match st.update_thread_metadata(tid, None, proj_opt, locked, None) {
         Ok(updated) => return Ok(
-          base_codec::json_obj([
-            ("updated", base_codec::json_bool(updated)),
-            ("thread", base_codec::json_int64(tid)),
-          ]),
+          base_codec::json_obj([("updated", base_codec::json_bool(updated)), ("thread", base_codec::json_int64(tid))]),
         )
-        Err(e) => return Err(station_api::ApiError::new(500, e.message))
+        Err(e) => return Err(api_internal(e.message))
       }
     }
     if op == "hub.session.create" {
-      let disc_models : Map[String, Array[String]] = match whole_store.require_open() {
-        Ok(st_db) => read_profile_status_models_from_db(st_db.db)
-        Err(_) => Map::new()
-      }
-      let allowed_models : Map[String, Array[String]] = match whole_store.require_open() {
-        Ok(st_db) => read_profile_status_allowed_from_db(st_db.db)
-        Err(_) => Map::new()
-      }
+      let disc_models : Map[String, Array[String]] = match whole_store.require_open() { Ok(st_db) => read_profile_status_models_from_db(st_db.db), Err(_) => Map::new() }
+      let allowed_models : Map[String, Array[String]] = match whole_store.require_open() { Ok(st_db) => read_profile_status_allowed_from_db(st_db.db), Err(_) => Map::new() }
       let created = handle_hub_session_create_with(
         agents,
         body,
@@ -2251,7 +1930,7 @@ pub fn WholeApi::new(
       )
       match created {
         Ok(j) => {
-          match (json_field_str(j, "key"), json_field_str(body, "clientKey")) {
+          match (station_common::json_str_field(j, "key"), station_common::json_str_field(body, "clientKey")) {
             (Some(k), Some(ck)) => (runtime_port.readops.record_client_key)(k, ck, now_ms)
             _ => ()
           }
@@ -2277,12 +1956,9 @@ pub fn WholeApi::new(
       let key = params[0]
       match agents.archive_session(whole_store, key, req.viewer.email, now_ms) {
         Ok(_) => return Ok(
-          base_codec::json_obj([
-            ("archived", base_codec::json_bool(true)),
-            ("key", base_codec::json_str(key)),
-          ]),
+          base_codec::json_obj([("archived", base_codec::json_bool(true)), ("key", base_codec::json_str(key))]),
         )
-        Err(e) => return Err(station_api::ApiError::new(500, e))
+        Err(e) => return Err(api_internal(e))
       }
     }
     if op == "screens.list" {
@@ -2311,7 +1987,7 @@ pub fn WholeApi::new(
       Some(res) => return res
       None => ()
     }
-    Err(station_api::ApiError::new(404, "unsupported api op: " + op))
+    Err(api_not_found("unsupported api op: " + op))
   }
 
   let ws_roots : Map[String, Array[String]] = Map::new()
@@ -2322,10 +1998,7 @@ pub fn WholeApi::new(
     let viewer_drive_roots = if viewer.workspace == cur_home {
       drive_roots
     } else {
-      match ws_roots.get(viewer.workspace) {
-        Some(r) => r
-        None => []
-      }
+      ws_roots.get(viewer.workspace).unwrap_or([])
     }
     build_whole_overview(whole_store, agents, station_id_str, cur_home, viewer_drive_roots, config_file, hooks, viewer, lang)
   }
@@ -2363,10 +2036,7 @@ pub fn WholeApi::new(
     offset : Int,
     archived : Bool,
   ) -> Result[station_api::SearchResult, station_api::ApiError] {
-    let st = match whole_store.require_open() {
-      Ok(s) => s
-      Err(e) => return Err(station_api::ApiError::new(503, e))
-    }
+    let st = match whole_store.require_open() { Ok(s) => s, Err(e) => return Err(api_unavail(e)) }
     let words = station_api::search_terms(query)
     if words.length() == 0 {
       return Ok(station_api::SearchResult::{ groups: [], building: false })
@@ -2469,7 +2139,7 @@ pub fn WholeApi::new(
             }
             Ok(())
           }
-          Err(e) => Err(station_api::ApiError::new(500, e.message))
+          Err(e) => Err(api_internal(e.message))
         }
       }
       // First-term title-hit query first (aligned with `search_pick` `titled` ranking), then full title+project query.
@@ -2479,19 +2149,13 @@ pub fn WholeApi::new(
         words,
         3,
       )
-      match run_chat_q(t1_sql, t1_params) {
-        Ok(_) => ()
-        Err(e) => return Err(e)
-      }
+      match run_chat_q(t1_sql, t1_params) { Ok(_) => (), Err(e) => return Err(e) }
       let (t2_sql, t2_params) = build_like_clauses(
         "COALESCE(t.title, '') || ' ' || COALESCE(t.project, '')",
         words,
         3,
       )
-      match run_chat_q(t2_sql, t2_params) {
-        Ok(_) => ()
-        Err(e) => return Err(e)
-      }
+      match run_chat_q(t2_sql, t2_params) { Ok(_) => (), Err(e) => return Err(e) }
     }
     if want_msg {
       let seen_msgs : Map[String, Bool] = Map::new()
@@ -2560,7 +2224,7 @@ pub fn WholeApi::new(
             }
             Ok(())
           }
-          Err(e) => Err(station_api::ApiError::new(500, e.message))
+          Err(e) => Err(api_internal(e.message))
         }
       }
       // First-term title-hit query first (aligned with `search_pick` `titled` ranking), then full title+body query.
@@ -2570,19 +2234,13 @@ pub fn WholeApi::new(
         words,
         3,
       )
-      match run_msg_q(e1_sql, e1_params) {
-        Ok(_) => ()
-        Err(e) => return Err(e)
-      }
+      match run_msg_q(e1_sql, e1_params) { Ok(_) => (), Err(e) => return Err(e) }
       let (e2_sql, e2_params) = build_like_clauses(
         "COALESCE(t.title, '') || ' ' || COALESCE(e.text, '')",
         words,
         3,
       )
-      match run_msg_q(e2_sql, e2_params) {
-        Ok(_) => ()
-        Err(e) => return Err(e)
-      }
+      match run_msg_q(e2_sql, e2_params) { Ok(_) => (), Err(e) => return Err(e) }
     }
     match station_api::search_pick(docs, query, asker, Some(kinds), window_lim, eff_off) {
       Ok(res) => {
@@ -2660,10 +2318,7 @@ pub fn WholeApi::new(
             if want_thumb && def.thumb_url.is_some() {
               return agents.download_deferred_thumb(whole_store, skey, def)
             }
-            match agents.fetch_deferred_file_for_session(whole_store, skey, def, request_now_cell[0]) {
-              Ok(_) => Ok(None)
-              Err(e) => Err(e)
-            }
+            match agents.fetch_deferred_file_for_session(whole_store, skey, def, request_now_cell[0]) { Ok(_) => Ok(None), Err(e) => Err(e) }
           }
         }
       })
@@ -2727,10 +2382,7 @@ pub fn WholeApi::drive_for_workspace(
   match self.workspace_drives.get(workspace) {
     Some(d) => d
     None => {
-      let roots = match self.workspace_drive_roots.get(workspace) {
-        Some(r) => r
-        None => []
-      }
+      let roots = self.workspace_drive_roots.get(workspace).unwrap_or([])
       match self.drive_fs_opt {
         Some(fs) => {
           let sep = if self.drive_is_win { "\\" } else { "/" }
@@ -2757,10 +2409,7 @@ fn WholeApi::resolve_drive_root_for_viewer(
   viewer : station_api::Viewer,
   requested : Option[String],
 ) -> Result[String, station_http::HttpResponse] {
-  let allowed = match self.workspace_drive_roots.get(viewer.workspace) {
-    Some(r) => r
-    None => []
-  }
+  let allowed = self.workspace_drive_roots.get(viewer.workspace).unwrap_or([])
   if allowed.length() == 0 {
     return Err(station_api::json_error(403, "no drive roots authorized for workspace " + viewer.workspace))
   }
@@ -2777,76 +2426,6 @@ fn WholeApi::resolve_drive_root_for_viewer(
       Err(station_api::json_error(403, "drive root not authorized for workspace " + viewer.workspace))
     }
     None => Ok(allowed[0])
-  }
-}
-
-/// Real `station_rules_bridge` tagged signature verification (Ed25519 / P-256).
-pub fn WholeApi::verify_tagged_signature(
-  self : WholeApi,
-  key_id : String,
-  sig_hex : String,
-  tag : String,
-  digest_hex : String,
-) -> Bool {
-  station_rules_bridge::tagged_sig_valid_with(
-    key_id,
-    sig_hex,
-    tag,
-    digest_hex,
-    self.auth_policy.verify_fn,
-  )
-}
-
-/// Real `station_rules_bridge` signed record verification.
-pub fn WholeApi::verify_record_signature(
-  self : WholeApi,
-  sig_json : form::Json,
-  tag : String,
-  text : String,
-) -> Bool {
-  station_rules_bridge::record_sig_valid_with(sig_json, tag, text, self.auth_policy.verify_fn)
-}
-
-/// Real `station_rules_bridge` lock entry signature verification (Ed25519 / ES256 / WebAuthn DER P-256).
-pub fn WholeApi::verify_lock_signature(
-  self : WholeApi,
-  sig_json : form::Json,
-  hash_hex : String,
-  origins : Array[String],
-  rp_id : String,
-  passkey : Bool,
-) -> Bool {
-  station_rules_bridge::sig_valid_with(
-    sig_json,
-    hash_hex,
-    origins,
-    rp_id,
-    passkey,
-    self.auth_policy.verify_fn,
-  )
-}
-
-/// Generate a thumbnail using the wired `os_thumb_port` (`image.thumb`).
-pub fn WholeApi::generate_thumbnail(
-  self : WholeApi,
-  image_path : String,
-  thumbs_dir : String,
-  boxed : Bool,
-) -> Result[Option[station_screens::Thumbnail], String] {
-  match self.thumb_port {
-    Some(tp) => Ok((tp.thumbnail)(image_path, thumbs_dir, boxed))
-    None => Err("thumb_port not wired")
-  }
-}
-
-/// Compute a ThumbHash using the wired `os_thumb_port` (`image.thumb` `mode: "hash"`).
-pub fn WholeApi::compute_thumbhash(
-  self : WholeApi,
-  image_path : String,
-) -> Result[Option[station_screens::ThumbHashInfo], String] {
-  match self.thumb_port {
-    Some(tp) => Ok((tp.thumbhash)(image_path, None))
-    None => Err("thumb_port not wired")
   }
 }
 
@@ -2914,10 +2493,7 @@ pub fn WholeApi::handle_authenticated_api_with_status(
   later_to : Option[(station_http::HttpResponse) -> Unit] = None,
 ) -> station_http::HandlerAction {
   self.request_now_cell[0] = now_ms
-  let viewer = match self.authenticate_peer(peer) {
-    Ok(v) => v
-    Err(resp) => return station_http::HandlerAction::Respond(resp)
-  }
+  let viewer = match self.authenticate_peer(peer) { Ok(v) => v, Err(resp) => return station_http::HandlerAction::Respond(resp) }
   let norm_raw = normalize_api_path(path)
   let (norm_path, norm_query_raw, norm_query) = station_http::parse_request_target(norm_raw)
   let http_req = station_http::HttpRequest::{
@@ -3007,10 +2583,7 @@ pub fn WholeApi::handle_authenticated_api_with_status(
   // 4. `PUT /drive/upload` (raw binary body + query params, default `overwrite = false`,
   //    1:1 with `client/core-ts/src/station/requests.ts:737-752`).
   if method == "PUT" && norm_path == "/drive/upload" {
-    let root = match self.resolve_drive_root_for_viewer(viewer, http_req.query_get("root")) {
-      Ok(r) => r
-      Err(resp) => return station_http::HandlerAction::Respond(resp)
-    }
+    let root = match self.resolve_drive_root_for_viewer(viewer, http_req.query_get("root")) { Ok(r) => r, Err(resp) => return station_http::HandlerAction::Respond(resp) }
     let rel = match http_req.query_get("path") {
       Some(p) => if p.length() > 0 { p } else {
         return station_http::HandlerAction::Respond(station_api::json_error(400, "path is required"))
@@ -3024,38 +2597,23 @@ pub fn WholeApi::handle_authenticated_api_with_status(
       None => return station_http::HandlerAction::Respond(station_api::json_error(400, "id is required"))
     }
     let offset = match http_req.query_get("offset") {
-      Some(s) => match base_codec::parse_int64_str(s) {
-        Some(n) => n
-        None => return station_http::HandlerAction::Respond(station_api::json_error(400, "invalid offset"))
-      }
+      Some(s) => match base_codec::parse_int64_str(s) { Some(n) => n, None => return station_http::HandlerAction::Respond(station_api::json_error(400, "invalid offset")) }
       None => 0L
     }
     let total = match http_req.query_get("total") {
-      Some(s) => match base_codec::parse_int64_str(s) {
-        Some(n) => n
-        None => return station_http::HandlerAction::Respond(station_api::json_error(400, "invalid total"))
-      }
+      Some(s) => match base_codec::parse_int64_str(s) { Some(n) => n, None => return station_http::HandlerAction::Respond(station_api::json_error(400, "invalid total")) }
       None => return station_http::HandlerAction::Respond(station_api::json_error(400, "total is required"))
     }
     // Default overwrite = false; ONLY exact `replace=1` allows overwriting an existing file
     // (1:1 with `station/src/api/routes/drive.ts:152`).
-    let replace = match http_req.query_get("replace") {
-      Some(v) => v == "1"
-      None => false
-    }
+    let replace = match http_req.query_get("replace") { Some(v) => v == "1", None => false }
     let ws_drive = self.drive_for_workspace(viewer.workspace)
     match ws_drive.upload(root, rel, up_id, offset, total, body, replace, false, now_ms) {
       Ok(res) => {
-        let entry_j = match res.entry {
-          Some(e) => drive_entry_to_json(e)
-          None => base_codec::json_null()
-        }
+        let entry_j = match res.entry { Some(e) => drive_entry_to_json(e), None => base_codec::json_null() }
         return station_http::HandlerAction::Respond(
           station_api::json_ok(
-            base_codec::json_obj([
-              ("have", base_codec::json_int64(res.have)),
-              ("entry", entry_j),
-            ]),
+            base_codec::json_obj([("have", base_codec::json_int64(res.have)), ("entry", entry_j)]),
           )
           .with_header(station_api::BUILD_HEADER, self.auth_policy.station_build),
         )
@@ -3067,10 +2625,7 @@ pub fn WholeApi::handle_authenticated_api_with_status(
   // 5. `GET /drive/read` (query params `root`, `path`, `offset`, `length` -> raw binary body
   //    + `stillfail-total` & `stillfail-mtime` headers, 1:1 with `requests.ts:710-731`).
   if method == "GET" && norm_path == "/drive/read" {
-    let root = match self.resolve_drive_root_for_viewer(viewer, http_req.query_get("root")) {
-      Ok(r) => r
-      Err(resp) => return station_http::HandlerAction::Respond(resp)
-    }
+    let root = match self.resolve_drive_root_for_viewer(viewer, http_req.query_get("root")) { Ok(r) => r, Err(resp) => return station_http::HandlerAction::Respond(resp) }
     let rel = match http_req.query_get("path") {
       Some(p) => if p.length() > 0 { p } else {
         return station_http::HandlerAction::Respond(station_api::json_error(400, "path is required"))
@@ -3078,22 +2633,13 @@ pub fn WholeApi::handle_authenticated_api_with_status(
       None => return station_http::HandlerAction::Respond(station_api::json_error(400, "path is required"))
     }
     let offset = match http_req.query_get("offset") {
-      Some(s) => match base_codec::parse_int64_str(s) {
-        Some(n) => n
-        None => return station_http::HandlerAction::Respond(station_api::json_error(400, "invalid offset"))
-      }
+      Some(s) => match base_codec::parse_int64_str(s) { Some(n) => n, None => return station_http::HandlerAction::Respond(station_api::json_error(400, "invalid offset")) }
       None => 0L
     }
     let length = match http_req.query_get("length") {
-      Some(s) => match base_codec::parse_int64_str(s) {
-        Some(n) => n.to_int()
-        None => return station_http::HandlerAction::Respond(station_api::json_error(400, "invalid length"))
-      }
+      Some(s) => match base_codec::parse_int64_str(s) { Some(n) => n.to_int(), None => return station_http::HandlerAction::Respond(station_api::json_error(400, "invalid length")) }
       None => match http_req.query_get("len") {
-        Some(s) => match base_codec::parse_int64_str(s) {
-          Some(n) => n.to_int()
-          None => return station_http::HandlerAction::Respond(station_api::json_error(400, "invalid length"))
-        }
+        Some(s) => match base_codec::parse_int64_str(s) { Some(n) => n.to_int(), None => return station_http::HandlerAction::Respond(station_api::json_error(400, "invalid length")) }
         None => 65536
       }
     }
@@ -3122,10 +2668,7 @@ pub fn WholeApi::handle_authenticated_api_with_status(
 
   // 5b. Raw binary session file routes (`GET /sessions/:key/(files|parts|poster|open)`).
   match self.session_binary_fn {
-    Some(f) => match f(http_req, viewer) {
-      Some(resp) => return station_http::HandlerAction::Respond(resp)
-      None => ()
-    }
+    Some(f) => match f(http_req, viewer) { Some(resp) => return station_http::HandlerAction::Respond(resp), None => () }
     None => ()
   }
 

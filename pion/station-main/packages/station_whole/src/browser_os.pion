@@ -20,41 +20,9 @@ import "host_shim"
 import "station_browser"
 import "station_http"
 import "station_sys"
+import "station_common"
 
-pub let BROWSER_OS_FETCH_TIMEOUT_MS : Int64 = 10000L
-pub let BROWSER_OS_MAX_DEVTOOLS_BYTES : Int = 4194304
 pub let BROWSER_OS_STOP_GRACE_MS : Int64 = 500L
-pub let BROWSER_OS_TOK_WS_OPEN : Int = 3302
-pub let BROWSER_OS_TOK_WS_NEXT : Int = 3303
-pub let BROWSER_OS_TOK_WS_SEND : Int = 3304
-pub let BROWSER_OS_TOK_WS_CLOSE : Int = 3305
-
-fn brw_ascii_lower(s : String) -> String {
-  let raw = s.to_bytes()
-  let sb = StringBuilder::new()
-  for i in 0..<raw.length() {
-    let c = raw[i].to_int() & 0xFF
-    if c >= 65 && c <= 90 {
-      sb.write_byte((c + 32) as Byte)
-    } else {
-      sb.write_byte(raw[i])
-    }
-  }
-  sb.to_string()
-}
-
-fn brw_hex_val(c : Int) -> Int {
-  if c >= 48 && c <= 57 {
-    c - 48
-  } else if c >= 97 && c <= 102 {
-    c - 97 + 10
-  } else if c >= 65 && c <= 70 {
-    c - 65 + 10
-  } else {
-    -1
-  }
-}
-
 /// Strict canonical dotted-quad IPv4 parser (4 decimal octets 0..255, no leading zeros).
 fn brw_parse_ipv4(host : String) -> Option[(Int, Int, Int, Int)] {
   let raw = host.to_bytes()
@@ -182,7 +150,7 @@ fn brw_parse_ipv6(raw_host : String) -> Option[Bytes] {
           let sraw = seg.to_bytes()
           let mut acc = 0
           for k in 0..<sraw.length() {
-            let hv = brw_hex_val(sraw[k].to_int() & 0xFF)
+            let hv = station_common::hex_val(sraw[k].to_int() & 0xFF)
             if hv < 0 {
               return None
             }
@@ -212,14 +180,8 @@ fn brw_parse_ipv6(raw_host : String) -> Option[Bytes] {
   } else {
     let left_str = host.slice(0, double_colon)
     let right_str = host.slice(double_colon + 2, host.length())
-    let left = match parse_side(left_str, false) {
-      Some(ws) => ws
-      None => return None
-    }
-    let right = match parse_side(right_str, true) {
-      Some(ws) => ws
-      None => return None
-    }
+    let left = match parse_side(left_str, false) { Some(ws) => ws, None => return None }
+    let right = match parse_side(right_str, true) { Some(ws) => ws, None => return None }
     let zeros = 8 - left.length() - right.length()
     if zeros < 1 {
       return None
@@ -370,7 +332,7 @@ pub fn parse_strict_url(raw_url : String) -> Result[ParsedAuthorityUrl, String] 
   if sep <= 0 {
     return Err("missing scheme:// in URL: " + raw_url)
   }
-  let scheme = brw_ascii_lower(raw_url.slice(0, sep))
+  let scheme = station_common::ascii_lower(raw_url.slice(0, sep))
   let after = raw_url.slice(sep + 3, raw_url.length())
   let araw = after.to_bytes()
   let mut auth_end = araw.length()
@@ -451,51 +413,8 @@ pub fn parse_strict_url(raw_url : String) -> Result[ParsedAuthorityUrl, String] 
   )
 }
 
-/// Strictly validates a loopback CDP WebSocket URL:
-/// - Rejects any userinfo (`@`, e.g. `ws://127.0.0.1:1@10.77.0.20/...`)
-/// - Scheme must be `ws`
-/// - Host must strictly be `127.0.0.1`, `::1`, or `localhost`
-/// - Explicit valid port required
-pub fn validate_loopback_cdp_ws_url(ws_url : String) -> Result[ParsedAuthorityUrl, String] {
-  let p = match parse_strict_url(ws_url) {
-    Ok(v) => v
-    Err(e) => return Err("invalid CDP WebSocket URL: " + e)
-  }
-  if p.scheme != "ws" {
-    return Err("CDP WebSocket URL must use ws:// scheme: " + ws_url)
-  }
-  if p.has_userinfo {
-    return Err("CDP WebSocket URL must not contain userinfo (@): " + ws_url)
-  }
-  if p.port is None {
-    return Err("CDP WebSocket URL requires explicit port: " + ws_url)
-  }
-  let low = brw_ascii_lower(p.host)
-  let is_lb = if low == "127.0.0.1" || low == "localhost" {
-    true
-  } else {
-    match brw_parse_ipv6(low) {
-      Some(b) => {
-        let mut z = true
-        for i in 0..<15 {
-          if (b[i].to_int() & 0xFF) != 0 {
-            z = false
-            break
-          }
-        }
-        z && (b[15].to_int() & 0xFF) == 1
-      }
-      None => false
-    }
-  }
-  if !is_lb {
-    return Err("CDP WebSocket URL host is not loopback: " + p.host)
-  }
-  Ok(p)
-}
-
 pub fn brw_is_private_or_reserved_host(raw_host : String) -> Bool {
-  let mut h = brw_ascii_lower(raw_host)
+  let mut h = station_common::ascii_lower(raw_host)
   if h.length() > 1 && h.ends_with(".") {
     h = h.slice(0, h.length() - 1)
   }
@@ -507,188 +426,18 @@ pub fn brw_is_private_or_reserved_host(raw_host : String) -> Bool {
     return true
   }
   if h.contains(":") {
-    match brw_parse_ipv6(h) {
-      Some(b) => return brw_is_blocked_ipv6(b)
-      None => return true
-    }
+    match brw_parse_ipv6(h) { Some(b) => return brw_is_blocked_ipv6(b), None => return true }
   }
-  match brw_parse_ipv4(h) {
-    Some((a, b, c, d)) => return brw_is_blocked_ipv4(a, b, c, d)
-    None => ()
-  }
+  match brw_parse_ipv4(h) { Some((a, b, c, d)) => return brw_is_blocked_ipv4(a, b, c, d), None => () }
   if brw_looks_like_noncanonical_ipv4(h) {
     return true
   }
   false
 }
 
-/// Fail-closed literal IP / scheme / hostname browser navigation gate:
-/// - Normalizes via `station_browser::normalize_browser_url` AND parses strictly.
-/// - Strictly allows only `http` / `https`.
-/// - Blocks `localhost`/`*.localhost`, all private/reserved IPv4 CIDRs (incl. `198.18.0.0/15`),
-///   and IPv6 special/tunnel/mapped CIDRs (`::/96`, `::ffff:0:0/96`, `64:ff9b::/96`, `2002::/16`,
-///   `fc00::/7`, `fe80::/10`, `ff00::/8`) unless `allow_private` is explicitly `true`.
-pub fn validate_browser_navigation_url(
-  raw_url : String,
-  allow_private : Bool = false,
-) -> Result[String, String] {
-  let norm = match station_browser::normalize_browser_url(raw_url) {
-    Some(u) => u
-    None => return Err("rejected browser URL (invalid or disallowed scheme): " + raw_url)
-  }
-  let parsed = match parse_strict_url(norm) {
-    Ok(p) => p
-    Err(e) => return Err("rejected malformed browser URL: " + e)
-  }
-  if parsed.scheme != "http" && parsed.scheme != "https" {
-    return Err("disallowed browser URL scheme: " + parsed.scheme)
-  }
-  if !allow_private && brw_is_private_or_reserved_host(parsed.host) {
-    return Err("blocked private/reserved browser target: " + parsed.host)
-  }
-  Ok(norm)
-}
-
 // ---------------------------------------------------------------------------
 // 1. Real `CdpWsPort` & DevTools HTTP/WS Bridge over shared `EdgeMuxHub`
 // ---------------------------------------------------------------------------
-
-pub fn fetch_devtools_version(
-  hub : EdgeMuxHub,
-  port : Int,
-  timeout_ms : Int64 = BROWSER_OS_FETCH_TIMEOUT_MS,
-) -> Result[base_codec::Json, String] {
-  if port <= 0 || port > 65535 {
-    return Err("invalid DevTools port")
-  }
-  let url = "http://127.0.0.1:" + port.to_string() + "/json/version"
-  match hub.fetch_bounded_stream("GET", url, [], None, BROWSER_OS_MAX_DEVTOOLS_BYTES, timeout_ms) {
-    Err(e) => Err(e)
-    Ok(resp) => {
-      if resp.status != 200 {
-        return Err("DevTools /json/version HTTP " + resp.status.to_string())
-      }
-      match base_codec::json_parse(resp.body_text()) {
-        base_codec::JsonParseResult::Ok(j) => Ok(j)
-        base_codec::JsonParseResult::Err(e) => Err("invalid /json/version JSON: " + e)
-      }
-    }
-  }
-}
-
-pub fn fetch_devtools_list(
-  hub : EdgeMuxHub,
-  port : Int,
-  timeout_ms : Int64 = BROWSER_OS_FETCH_TIMEOUT_MS,
-) -> Result[base_codec::Json, String] {
-  if port <= 0 || port > 65535 {
-    return Err("invalid DevTools port")
-  }
-  let url = "http://127.0.0.1:" + port.to_string() + "/json/list"
-  match hub.fetch_bounded_stream("GET", url, [], None, BROWSER_OS_MAX_DEVTOOLS_BYTES, timeout_ms) {
-    Err(e) => Err(e)
-    Ok(resp) => {
-      if resp.status != 200 {
-        return Err("DevTools /json/list HTTP " + resp.status.to_string())
-      }
-      match base_codec::json_parse(resp.body_text()) {
-        base_codec::JsonParseResult::Ok(j) => Ok(j)
-        base_codec::JsonParseResult::Err(e) => Err("invalid /json/list JSON: " + e)
-      }
-    }
-  }
-}
-
-pub fn cdp_ws_port_for_hub(hub : EdgeMuxHub, ws_id : Int) -> station_browser::CdpWsPort {
-  station_browser::CdpWsPort::{
-    send_text: fn(text : String) -> Bool {
-      let args = base_codec::json_obj([
-        ("id", base_codec::json_int(ws_id)),
-        ("text", base_codec::json_str(text)),
-      ])
-      let _ = hub.call_async_discard(
-        "ws.send",
-        base_codec::json_stringify(args),
-        None,
-      )
-      true
-    },
-    close_ws: fn() -> Unit {
-      let _ = hub.call_async_discard(
-        "ws.close",
-        "{\"id\":" + ws_id.to_string() + "}",
-        None,
-      )
-    },
-  }
-}
-
-pub fn open_cdp_session_os(
-  hub : EdgeMuxHub,
-  ws_url : String,
-  timeout_ms : Int64 = BROWSER_OS_FETCH_TIMEOUT_MS,
-) -> Result[(Int, station_browser::CdpSession), String] {
-  match validate_loopback_cdp_ws_url(ws_url) {
-    Ok(_) => ()
-    Err(e) => return Err(e)
-  }
-  let args = base_codec::json_obj([
-    ("url", base_codec::json_str(ws_url)),
-    ("binary", base_codec::json_bool(false)),
-    ("control", base_codec::json_bool(true)),
-    ("timeoutMs", base_codec::json_int(timeout_ms.to_int())),
-  ])
-  let rid = hub.next_id()
-  let cid = hub.call_async_raw(
-    builders_core::MuxToken::Tagged(rid, BROWSER_OS_TOK_WS_OPEN, 0L),
-    "ws.open",
-    base_codec::json_stringify(args),
-    None,
-  )
-  match hub.await_call(cid, timeout_ms, cancel_on_timeout=true) {
-    Err(e) => Err(e)
-    Ok(done) => match station_http::decode_ws_open_done(done) {
-      Err(e) => Err(e.message)
-      Ok(ws_id) => {
-        let port = cdp_ws_port_for_hub(hub, ws_id)
-        let sess = station_browser::CdpSession::new(port)
-        Ok((ws_id, sess))
-      }
-    }
-  }
-}
-
-pub fn pump_cdp_session_once(
-  hub : EdgeMuxHub,
-  ws_id : Int,
-  session : station_browser::CdpSession,
-  timeout_ms : Int64 = BROWSER_OS_FETCH_TIMEOUT_MS,
-) -> Result[Bool, String] {
-  let cid = hub.call_async_raw(
-    builders_core::MuxToken::Tagged(ws_id, BROWSER_OS_TOK_WS_NEXT, 0L),
-    "ws.next",
-    "{\"id\":" + ws_id.to_string() + "}",
-    None,
-  )
-  match hub.await_call(cid, timeout_ms, cancel_on_timeout=false) {
-    Err(e) => Err(e)
-    Ok(done) => match station_http::decode_ws_next_done(done) {
-      Err(e) => {
-        let _ = session.close()
-        Err(e.message)
-      }
-      Ok(station_http::WsClientEvent::Text(raw)) => {
-        session.on_message(raw)
-        Ok(true)
-      }
-      Ok(station_http::WsClientEvent::Closed(_, _)) => {
-        let _ = session.close()
-        Ok(false)
-      }
-      Ok(_) => Ok(true)
-    }
-  }
-}
 
 // ---------------------------------------------------------------------------
 // 2. Managed Browser Processes + Non-Blocking Graceful Kill (`BrowserOsManager`)
@@ -762,102 +511,6 @@ pub fn BrowserOsManager::pending_kill_count(self : BrowserOsManager) -> Int {
   self.pending_kills.length()
 }
 
-pub fn BrowserOsManager::spawn_chrome(
-  self : BrowserOsManager,
-  session : String,
-  binary : String,
-  opts : station_browser::ChromeArgsOptions,
-  cwd : String,
-) -> Result[station_browser::BrowserStatus, String] {
-  if self.procs.contains(session) {
-    return self.status_of(session)
-  }
-  let argv = station_browser::chrome_args(opts)
-  let ev_id = self.next_event_id
-  self.next_event_id = self.next_event_id + 1L
-  let spawn_opts = station_sys::SpawnOptions::{
-    program: binary,
-    args: argv,
-    env: None,
-    cwd: cwd,
-    new_pgid: true,
-    strip_malloc_space_efficient: true,
-    pipe_stdin: false,
-    pipe_stdout: true,
-    pipe_stderr: true,
-  }
-  let child = match station_sys::proc_spawn(ev_id, spawn_opts) {
-    Ok(c) => c
-    Err(e) => return Err("spawn chrome failed: " + e)
-  }
-  let now = (self.now_fn)()
-  self.procs.set(
-    session,
-    ManagedBrowserProc::{
-      session: session,
-      engine: station_browser::BrowserEngine::Chrome,
-      binary: binary,
-      profile_dir: opts.profile,
-      port: opts.port,
-      headless: opts.headless,
-      child: child,
-      event_id: ev_id,
-      started_at_ms: now,
-      last_use_ms: now,
-    },
-  )
-  self.by_event.set(ev_id, session)
-  self.status_of(session)
-}
-
-pub fn BrowserOsManager::spawn_farview(
-  self : BrowserOsManager,
-  session : String,
-  cfg : station_browser::FarviewConfig,
-  port : Int,
-  cwd : String,
-) -> Result[station_browser::BrowserStatus, String] {
-  if self.procs.contains(session) {
-    return self.status_of(session)
-  }
-  let profile = station_browser::farview_profile_dir(cfg.dir, session)
-  let ev_id = self.next_event_id
-  self.next_event_id = self.next_event_id + 1L
-  let spawn_opts = station_sys::SpawnOptions::{
-    program: cfg.host,
-    args: ["--profile=" + profile, "--port=" + port.to_string()],
-    env: None,
-    cwd: cwd,
-    new_pgid: true,
-    strip_malloc_space_efficient: true,
-    pipe_stdin: false,
-    pipe_stdout: true,
-    pipe_stderr: true,
-  }
-  let child = match station_sys::proc_spawn(ev_id, spawn_opts) {
-    Ok(c) => c
-    Err(e) => return Err("spawn farview failed: " + e)
-  }
-  let now = (self.now_fn)()
-  self.procs.set(
-    session,
-    ManagedBrowserProc::{
-      session: session,
-      engine: station_browser::BrowserEngine::Farview,
-      binary: cfg.host,
-      profile_dir: profile,
-      port: port,
-      headless: true,
-      child: child,
-      event_id: ev_id,
-      started_at_ms: now,
-      last_use_ms: now,
-    },
-  )
-  self.by_event.set(ev_id, session)
-  self.status_of(session)
-}
-
 fn brw_force_kill_explicit_and_close(child : station_sys::ChildProcess, pgid_killed : Bool) -> Bool {
   let _ = child.kill(station_sys::SIG_KILL, true)
   // On Windows, Job Object teardown via `child.kill` atomically kills the process tree
@@ -894,10 +547,7 @@ pub fn BrowserOsManager::handle_sys_event(
     }
     None => ()
   }
-  let session = match self.by_event.get(event_id) {
-    Some(s) => s
-    None => return false
-  }
+  let session = match self.by_event.get(event_id) { Some(s) => s, None => return false }
   match ev {
     station_sys::SysEvent::ProcExit(_) => {
       self.by_event.remove(event_id)
@@ -964,57 +614,6 @@ pub fn BrowserOsManager::status_of(
       )
     }
   }
-}
-
-/// Create or fetch a fail-closed `Gate` keyed strictly by `(session, context_id)`.
-pub fn BrowserOsManager::gate_for(
-  self : BrowserOsManager,
-  session : String,
-  context_id : String,
-) -> station_browser::Gate {
-  let gk = session + "\u{0000}" + context_id
-  match self.gates.get(gk) {
-    Some(g) => g
-    None => {
-      let hooks = station_browser::GateHooks::{
-        context_of: fn(target_id : String) -> Option[String] {
-          self.tabs.context_of(target_id)
-        },
-        on_opened: fn(target_id : String) -> Unit {
-          let _ = self.owners.set(target_id, session)
-        },
-        on_used: fn(_target_id : String, _method : Option[String]) -> Unit {
-          match self.procs.get(session) {
-            Some(p) => p.last_use_ms = (self.now_fn)()
-            None => ()
-          }
-        },
-        on_act: fn(target_id : String, method : String) -> Option[String] {
-          self.agent_hold.act(session, target_id, method, (self.now_fn)())
-        },
-      }
-      let gate = station_browser::Gate::new(context_id, hooks)
-      self.gates.set(gk, gate)
-      gate
-    }
-  }
-}
-
-/// Validate a navigation URL against the fail-closed URL/private-network gate before
-/// opening a user tab in `UserTabsState`.
-pub fn BrowserOsManager::open_user_tab_checked(
-  self : BrowserOsManager,
-  key : String,
-  raw_url : String,
-  target_id : String,
-  now_ms : Int64,
-  allow_private : Bool = false,
-) -> Result[String, String] {
-  let clean = match validate_browser_navigation_url(raw_url, allow_private=allow_private) {
-    Ok(u) => u
-    Err(e) => return Err(e)
-  }
-  self.user_tabs.open_new(key, clean, target_id, now_ms)
 }
 
 /// Purely non-blocking graceful stop: sends `SIGTERM` to the browser process group and registers
@@ -1101,213 +700,3 @@ pub fn BrowserOsManager::drain_kills_with_hub(
 // ---------------------------------------------------------------------------
 // 3. Self-Contained `SignInFormPort` Vault Autofill Bridge & `BrowserProxy` Forwarding
 // ---------------------------------------------------------------------------
-
-pub fn build_signin_form_port(
-  eval_str : (String) -> String,
-  insert_text : (String) -> Bool,
-  send_enter : () -> Unit,
-) -> station_browser::SignInFormPort {
-  let look_js = "JSON.stringify({username:!!document.querySelector('input[type=email],input[autocomplete=username],input[name*=user i]'),password:!!document.querySelector('input[type=password]'),code:!!document.querySelector('input[autocomplete=one-time-code],input[name*=otp i],input[name*=code i]'),blocked:!!document.querySelector('iframe[src*=captcha],.g-recaptcha,.cf-turnstile')})"
-  let focus_js = fn(field : station_browser::FormField) -> String {
-    let sel = match field {
-      station_browser::FormField::Username => "input[type=email],input[autocomplete=username],input[name*=user i]"
-      station_browser::FormField::Password => "input[type=password]"
-      station_browser::FormField::Code => "input[autocomplete=one-time-code],input[name*=otp i],input[name*=code i]"
-    }
-    "(()=>{const e=document.querySelector(" + base_codec::json_stringify(base_codec::json_str(sel)) + ");if(!e)return 'none';e.focus();return 'ok'})()"
-  }
-  let submit_js = "(()=>{const b=document.querySelector('button[type=submit],input[type=submit]');if(b){b.click();return 'ok'}const f=document.querySelector('form');if(f){f.requestSubmit?f.requestSubmit():f.submit();return 'ok'}return 'none'})()"
-  station_browser::SignInFormPort::{
-    get_url: fn() -> String { eval_str("location.href") },
-    on_site: fn(site : String) -> Bool {
-      let cur = eval_str("location.hostname")
-      station_browser::of_sites(cur, [site])
-    },
-    look: fn() -> station_browser::FormAsks {
-      let raw = eval_str(look_js)
-      match base_codec::json_parse(raw) {
-        base_codec::JsonParseResult::Ok(j) => {
-          let get_b = fn(k : String) -> Bool {
-            match base_codec::json_get(j, k) {
-              Some(base_codec::Json::Bool(b)) => b
-              _ => false
-            }
-          }
-          station_browser::FormAsks::{
-            username: get_b("username"),
-            password: get_b("password"),
-            code: get_b("code"),
-            blocked: get_b("blocked"),
-          }
-        }
-        _ => station_browser::FormAsks::{ username: false, password: false, code: false, blocked: true }
-      }
-    },
-    type_field: fn(field : station_browser::FormField, site : String, value : String) -> Bool {
-      let cur = eval_str("location.hostname")
-      if !station_browser::of_sites(cur, [site]) {
-        return false
-      }
-      if eval_str(focus_js(field)) != "ok" {
-        return false
-      }
-      insert_text(value)
-    },
-    enter: send_enter,
-    press: fn() -> Bool { eval_str(submit_js) == "ok" },
-    mark: fn() -> Unit { let _ = eval_str("window.__sf_signin_marked=true") },
-    marked: fn() -> Bool { eval_str("String(!!window.__sf_signin_marked)") == "true" },
-  }
-}
-
-/// Inspect a CDP client JSON frame for navigation methods (`Page.navigate`, `Target.createTarget`)
-/// and enforce `validate_browser_navigation_url` fail-closed before forwarding to Chrome.
-pub fn check_cdp_client_navigation_policy(
-  text : String,
-  allow_private : Bool = false,
-) -> Option[String] {
-  let j = match base_codec::json_parse(text) {
-    base_codec::JsonParseResult::Ok(v) => v
-    base_codec::JsonParseResult::Err(_) => return None
-  }
-  let method_name = match base_codec::json_get(j, "method") {
-    Some(base_codec::Json::Str(m)) => m
-    _ => return None
-  }
-  if method_name != "Page.navigate" && method_name != "Target.createTarget" {
-    return None
-  }
-  let url_str = match base_codec::json_get(j, "params") {
-    Some(params) => match base_codec::json_get(params, "url") {
-      Some(base_codec::Json::Str(u)) => u
-      _ => return None
-    }
-    None => return None
-  }
-  match validate_browser_navigation_url(url_str, allow_private=allow_private) {
-    Ok(_) => None
-    Err(reason) => {
-      let err_fields : Array[(String, base_codec::Json)] = [
-        (
-          "error",
-          base_codec::json_obj([
-            ("code", base_codec::json_int(-32000)),
-            ("message", base_codec::json_str(reason)),
-          ]),
-        ),
-      ]
-      match base_codec::json_get(j, "id") {
-        Some(id_val) => err_fields.push(("id", id_val))
-        None => ()
-      }
-      Some(base_codec::json_stringify(base_codec::json_obj(err_fields)))
-    }
-  }
-}
-
-/// Forwarding adapter bridging `station_browser::BrowserProxy` actions to a shared `EdgeMuxHub`
-/// with fail-closed literal URL/IP navigation enforcement on every client CDP frame.
-pub struct BrowserProxyOsAdapter {
-  pub proxy : station_browser::BrowserProxy
-  pub hub : EdgeMuxHub
-  pub allow_private : Bool
-  upstream_ws : Map[Int, Int]
-}
-
-pub fn BrowserProxyOsAdapter::new(
-  proxy : station_browser::BrowserProxy,
-  hub : EdgeMuxHub,
-  allow_private : Bool = false,
-) -> BrowserProxyOsAdapter {
-  BrowserProxyOsAdapter::{
-    proxy: proxy,
-    hub: hub,
-    allow_private: allow_private,
-    upstream_ws: Map::new(),
-  }
-}
-
-pub fn BrowserProxyOsAdapter::bind_upstream(
-  self : BrowserProxyOsAdapter,
-  client_conn_id : Int,
-  upstream_ws_id : Int,
-) -> Unit {
-  self.upstream_ws.set(client_conn_id, upstream_ws_id)
-}
-
-pub fn BrowserProxyOsAdapter::on_client_text_checked(
-  self : BrowserProxyOsAdapter,
-  conn_id : Int,
-  text : String,
-) -> Array[station_browser::ProxyAction] {
-  match check_cdp_client_navigation_policy(text, allow_private=self.allow_private) {
-    Some(err_frame) => [station_browser::ProxyAction::SendToClientText(conn_id, err_frame)]
-    None => self.proxy.on_client_text(conn_id, text)
-  }
-}
-
-pub fn BrowserProxyOsAdapter::apply_actions(
-  self : BrowserProxyOsAdapter,
-  actions : Array[station_browser::ProxyAction],
-  send_client_text : (Int, String) -> Unit,
-  send_client_binary : (Int, Bytes) -> Unit,
-  close_client : (Int, Int, String) -> Unit,
-) -> Int {
-  let mut count = 0
-  for i in 0..<actions.length() {
-    match actions[i] {
-      station_browser::ProxyAction::SendToClientText(cid, text) => {
-        send_client_text(cid, text)
-        count = count + 1
-      }
-      station_browser::ProxyAction::SendToClientBinary(cid, data) => {
-        send_client_binary(cid, data)
-        count = count + 1
-      }
-      station_browser::ProxyAction::SendToUpstreamText(cid, text) => {
-        match check_cdp_client_navigation_policy(text, allow_private=self.allow_private) {
-          Some(err_frame) => {
-            send_client_text(cid, err_frame)
-            count = count + 1
-            continue
-          }
-          None => ()
-        }
-        match self.upstream_ws.get(cid) {
-          Some(ws_id) => {
-            let args = base_codec::json_obj([
-              ("id", base_codec::json_int(ws_id)),
-              ("text", base_codec::json_str(text)),
-            ])
-            let _ = self.hub.call_async_discard(
-              "ws.send",
-              base_codec::json_stringify(args),
-              None,
-            )
-            count = count + 1
-          }
-          None => ()
-        }
-      }
-      station_browser::ProxyAction::CloseClient(cid, code, reason) => {
-        close_client(cid, code, reason)
-        count = count + 1
-      }
-      station_browser::ProxyAction::CloseUpstream(cid) => {
-        match self.upstream_ws.get(cid) {
-          Some(ws_id) => {
-            self.upstream_ws.remove(cid)
-            let _ = self.hub.call_async_discard(
-              "ws.close",
-              "{\"id\":" + ws_id.to_string() + "}",
-              None,
-            )
-            count = count + 1
-          }
-          None => ()
-        }
-      }
-    }
-  }
-  count
-}

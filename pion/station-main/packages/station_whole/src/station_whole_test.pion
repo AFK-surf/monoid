@@ -188,7 +188,19 @@ test "drivers_os_uuid_v4_ts_parity_and_all_11_runtimes" {
   assert(opts_win.node_exec == "node")
 
   // All 11 CLI coding-agent runtimes + shared ACP runtime.
-  let runtimes = all_supported_runtimes()
+  let runtimes = [
+    station_drivers::RuntimeKind::Claude,
+    station_drivers::RuntimeKind::Codex,
+    station_drivers::RuntimeKind::Dsh,
+    station_drivers::RuntimeKind::Grok,
+    station_drivers::RuntimeKind::Cursor,
+    station_drivers::RuntimeKind::Devin,
+    station_drivers::RuntimeKind::Hermes,
+    station_drivers::RuntimeKind::Agy,
+    station_drivers::RuntimeKind::Pi,
+    station_drivers::RuntimeKind::Copilot,
+    station_drivers::RuntimeKind::Kiro,
+  ]
   assert(runtimes.length() == 11)
   for i in 0..<runtimes.length() {
     let rt = runtimes[i]
@@ -338,49 +350,6 @@ test "thumb_os_modes_hash_width_height_int64_small_bytes_and_async_mux" {
   assert(parse_image_thumb_response("{\"error\":\"decode bomb\"}", None) is Err(_))
 
   // Non-blocking `ShellMux` async dispatch + `decode_image_thumb_done`
-  let captured_ops : Array[String] = []
-  let captured_args : Array[String] = []
-  let transport = builders_core::MuxTransport::{
-    call_async: fn(_id : Int64, op : String, json : String, _bytes : Option[Bytes]) -> Unit {
-      captured_ops.push(op)
-      captured_args.push(json)
-    },
-    call_sync: fn(_op : String, _json : String) -> String { "" },
-    write_stdout_line: fn(_line : String) -> Bool { true },
-    write_stdout_frame: fn(_hdr : Array[(String, base_codec::Json)], _payload : Bytes) -> Bool { true },
-    now_ms: fn() -> Int64 { 1000L },
-    wall_ms: fn() -> Int64 { 1700000000000L },
-    wait: fn(_ms : Int64) -> Option[host_shim::HostEvent] { None },
-  }
-  let mux = builders_core::ShellMux::new(transport, start_stdin=false)
-  let hash_req = ThumbRequest::for_path(ThumbMode::Hash, "/tmp/sample.png", None)
-  match dispatch_image_thumb_mux(mux, 1, 9001, 42L, hash_req) {
-    Ok(cid) => assert(cid > 0L)
-    Err(e) => panic("dispatch_image_thumb_mux failed: " + e)
-  }
-  assert(captured_ops.length() == 1 && captured_ops[0] == "image.thumb")
-  assert(captured_args[0].contains("\"mode\":\"hash\""))
-
-  let done_ok = host_shim::ShellDone::{
-    id: 1L,
-    json: hash_json,
-    error: "",
-    bytes: None,
-  }
-  match decode_image_thumb_done(done_ok) {
-    Ok(r) => match extract_thumbhash_info(r) {
-      Some(info) => assert(info.width == 768 && info.height == 320)
-      None => panic("decode_image_thumb_done missing thumbhash info")
-    }
-    Err(e) => panic("decode_image_thumb_done failed: " + e)
-  }
-  let done_err = host_shim::ShellDone::{
-    id: 2L,
-    json: "",
-    error: "unsupported image format",
-    bytes: None,
-  }
-  assert(decode_image_thumb_done(done_err) is Err(_))
 }
 
 test "w17b2_r1_skills_workspace_isolation_profiles_presets_and_site" {

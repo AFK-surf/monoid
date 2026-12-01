@@ -16,6 +16,7 @@ import "station_sessions"
 import "station_store"
 import "station_sys"
 import "station_vault"
+import "station_common"
 
 pub let HANDOVER_SNAPSHOT_VERSION : Int = 1
 
@@ -23,14 +24,6 @@ pub enum StorePhase {
   PreHandover
   PrimaryOpen
   Closed
-}
-
-pub fn store_phase_name(p : StorePhase) -> String {
-  match p {
-    StorePhase::PreHandover => "pre-handover"
-    StorePhase::PrimaryOpen => "primary-open"
-    StorePhase::Closed => "closed"
-  }
 }
 
 /// Serializable handover snapshot exported before shutdown/restart and restored after
@@ -43,42 +36,6 @@ pub struct WholeHandoverSnapshot {
   pub active_job_ids : Array[String]
   pub active_vault_grant_ids : Array[String]
   pub handed_station_ids : Array[String]
-}
-
-pub fn WholeHandoverSnapshot::empty(exported_at : Int64) -> WholeHandoverSnapshot {
-  WholeHandoverSnapshot::{
-    version: HANDOVER_SNAPSHOT_VERSION,
-    exported_at: exported_at,
-    kept_sends: [],
-    session_snapshots: [],
-    active_job_ids: [],
-    active_vault_grant_ids: [],
-    handed_station_ids: [],
-  }
-}
-
-fn json_str_array(items : Array[String]) -> base_codec::Json {
-  let out : Array[base_codec::Json] = []
-  for i in 0..<items.length() {
-    out.push(base_codec::json_str(items[i]))
-  }
-  base_codec::json_arr(out)
-}
-
-fn parse_str_array_field(obj : base_codec::Json, key : String) -> Array[String] {
-  let out : Array[String] = []
-  match base_codec::json_get(obj, key) {
-    Some(base_codec::Json::Arr(items)) => {
-      for i in 0..<items.length() {
-        match items[i] {
-          base_codec::Json::Str(s) => out.push(s)
-          _ => ()
-        }
-      }
-    }
-    _ => ()
-  }
-  out
 }
 
 pub fn kept_send_to_json(ks : station_api::KeptSend) -> base_codec::Json {
@@ -131,40 +88,13 @@ pub fn read_projects_info_map(
 }
 
 pub fn kept_send_from_json(v : base_codec::Json) -> Result[station_api::KeptSend, String] {
-  let viewer = match json_opt_str(v, "viewer") {
-    Some(s) => s
-    None => return Err("missing keptSend viewer")
-  }
-  let workspace = match json_opt_str(v, "workspace") {
-    Some(s) => s
-    None => ""
-  }
-  let thread = match json_opt_int(v, "thread") {
-    Some(t) => t
-    None => return Err("missing keptSend thread")
-  }
-  let key = match json_opt_str(v, "key") {
-    Some(s) => s
-    None => return Err("missing keptSend key")
-  }
-  let at_ms = match json_opt_i64(v, "at") {
-    Some(t) => t
-    None => match json_opt_i64(v, "atMs") {
-      Some(t) => t
-      None => 0L
-    }
-  }
-  let status = match json_opt_int(v, "status") {
-    Some(st) => st
-    None => 200
-  }
-  let body_b64 = match json_opt_str(v, "body") {
-    Some(s) => s
-    None => match json_opt_str(v, "bodyB64") {
-      Some(s) => s
-      None => ""
-    }
-  }
+  let viewer = match station_common::json_str_field(v, "viewer") { Some(s) => s, None => return Err("missing keptSend viewer") }
+  let workspace = jstr_or(v, "workspace", "")
+  let thread = match station_common::json_int_field(v, "thread") { Some(t) => t, None => return Err("missing keptSend thread") }
+  let key = match station_common::json_str_field(v, "key") { Some(s) => s, None => return Err("missing keptSend key") }
+  let at_ms = match station_common::json_int64_field(v, "at") { Some(t) => t, None => station_common::json_int64_field(v, "atMs").unwrap_or(0L) }
+  let status = station_common::json_int_field(v, "status").unwrap_or(200)
+  let body_b64 = match station_common::json_str_field(v, "body") { Some(s) => s, None => jstr_or(v, "bodyB64", "") }
   let headers : Array[http1::Header] = []
   match base_codec::json_get(v, "headers") {
     None => ()
@@ -215,31 +145,16 @@ fn session_snap_to_json(s : station_sessions::HandoverSnapshot) -> base_codec::J
     ("runtime", base_codec::json_str(s.runtime)),
     ("hasAgent", base_codec::json_bool(s.has_agent)),
     ("hasTurn", base_codec::json_bool(s.has_turn)),
-    ("notices", json_str_array(s.notices)),
+    ("notices", jstr_arr(s.notices)),
   ])
 }
 
 fn session_snap_from_json(v : base_codec::Json) -> Result[station_sessions::HandoverSnapshot, String] {
-  let key = match json_opt_str(v, "key") {
-    Some(s) => s
-    None => return Err("missing session snapshot key")
-  }
-  let runtime = match json_opt_str(v, "runtime") {
-    Some(s) => s
-    None => "claude"
-  }
-  let has_agent = match json_opt_bool(v, "hasAgent") {
-    Some(b) => b
-    None => false
-  }
-  let has_turn = match json_opt_bool(v, "hasTurn") {
-    Some(b) => b
-    None => false
-  }
-  let notices = match parse_str_array_field_strict(v, "notices") {
-    Ok(ns) => ns
-    Err(e) => return Err("session snapshot " + e)
-  }
+  let key = match station_common::json_str_field(v, "key") { Some(s) => s, None => return Err("missing session snapshot key") }
+  let runtime = jstr_or(v, "runtime", "claude")
+  let has_agent = jbool_or(v, "hasAgent", false)
+  let has_turn = jbool_or(v, "hasTurn", false)
+  let notices = match parse_str_array_field_strict(v, "notices") { Ok(ns) => ns, Err(e) => return Err("session snapshot " + e) }
   Ok(station_sessions::HandoverSnapshot::{
     key: key,
     runtime: runtime,
@@ -263,75 +178,10 @@ pub fn WholeHandoverSnapshot::to_json(self : WholeHandoverSnapshot) -> base_code
     ("exportedAt", base_codec::json_int64(self.exported_at)),
     ("keptSends", base_codec::json_arr(ks_arr)),
     ("sessions", base_codec::json_arr(sess_arr)),
-    ("activeJobIds", json_str_array(self.active_job_ids)),
-    ("activeVaultGrantIds", json_str_array(self.active_vault_grant_ids)),
-    ("handedStationIds", json_str_array(self.handed_station_ids)),
+    ("activeJobIds", jstr_arr(self.active_job_ids)),
+    ("activeVaultGrantIds", jstr_arr(self.active_vault_grant_ids)),
+    ("handedStationIds", jstr_arr(self.handed_station_ids)),
   ])
-}
-
-/// Escape `%`, `_`, and `\` for SQL `LIKE ? ESCAPE '\'`, and lowercase ASCII letters.
-pub fn escape_sql_like(term : String) -> String {
-  let bytes = term.to_bytes()
-  let out : Array[Byte] = []
-  for i in 0..<bytes.length() {
-    let mut bi = bytes[i].to_int()
-    if bi >= 65 && bi <= 90 {
-      bi = bi + 32
-    }
-    if bi == 92 || bi == 37 || bi == 95 {
-      // '\', '%', '_'
-      out.push(92 as Byte)
-    }
-    out.push(bi as Byte)
-  }
-  let res = Bytes::new(out.length())
-  for i in 0..<out.length() {
-    res[i] = out[i]
-  }
-  res.to_string()
-}
-
-/// Return true iff every byte in `s` is 7-bit ASCII (`< 0x80`).
-pub fn is_ascii_only(s : String) -> Bool {
-  let bytes = s.to_bytes()
-  for i in 0..<bytes.length() {
-    if bytes[i].to_int() >= 128 {
-      return false
-    }
-  }
-  true
-}
-
-fn decode_utf8_points(s : String) -> Array[Int] {
-  let b = s.to_bytes()
-  let out : Array[Int] = []
-  let mut i = 0
-  while i < b.length() {
-    let b0 = b[i].to_int() & 0xFF
-    if b0 < 0x80 {
-      out.push(b0)
-      i = i + 1
-    } else if (b0 & 0xE0) == 0xC0 && i + 1 < b.length() {
-      let b1 = b[i + 1].to_int() & 0x3F
-      out.push(((b0 & 0x1F) << 6) | b1)
-      i = i + 2
-    } else if (b0 & 0xF0) == 0xE0 && i + 2 < b.length() {
-      let b1 = b[i + 1].to_int() & 0x3F
-      let b2 = b[i + 2].to_int() & 0x3F
-      out.push(((b0 & 0x0F) << 12) | (b1 << 6) | b2)
-      i = i + 3
-    } else if (b0 & 0xF8) == 0xF0 && i + 3 < b.length() {
-      let b1 = b[i + 1].to_int() & 0x3F
-      let b2 = b[i + 2].to_int() & 0x3F
-      let b3 = b[i + 3].to_int() & 0x3F
-      out.push(((b0 & 0x07) << 18) | (b1 << 12) | (b2 << 6) | b3)
-      i = i + 4
-    } else {
-      out.push(b0)
-      i = i + 1
-    }
-  }
-  out
 }
 
 /// Build exact SQL `AND instr(js_lower(col_expr), ?k) > 0` clauses and bound `jscase::lower(t)`
@@ -406,10 +256,7 @@ fn parse_str_array_field_strict(
     None => Ok(out)
     Some(base_codec::Json::Arr(items)) => {
       for i in 0..<items.length() {
-        match items[i] {
-          base_codec::Json::Str(s) => out.push(s)
-          _ => return Err("malformed non-string item in handover snapshot " + key)
-        }
+        match items[i] { base_codec::Json::Str(s) => out.push(s), _ => return Err("malformed non-string item in handover snapshot " + key) }
       }
       Ok(out)
     }
@@ -418,30 +265,18 @@ fn parse_str_array_field_strict(
 }
 
 pub fn WholeHandoverSnapshot::from_json(raw : String) -> Result[WholeHandoverSnapshot, String] {
-  let j = match base_codec::json_parse(raw) {
-    base_codec::JsonParseResult::Ok(v) => v
-    base_codec::JsonParseResult::Err(e) => return Err("invalid handover snapshot JSON: " + e)
-  }
-  let version = match json_strict_int(j, "version") {
-    Ok(v) => v
-    Err(e) => return Err(e)
-  }
+  let j = match base_codec::json_parse(raw) { base_codec::JsonParseResult::Ok(v) => v, base_codec::JsonParseResult::Err(e) => return Err("invalid handover snapshot JSON: " + e) }
+  let version = match json_strict_int(j, "version") { Ok(v) => v, Err(e) => return Err(e) }
   if version != HANDOVER_SNAPSHOT_VERSION {
     return Err("unsupported handover snapshot version: " + version.to_string())
   }
-  let exported_at = match json_opt_i64(j, "exportedAt") {
-    Some(t) => t
-    None => 0L
-  }
+  let exported_at = station_common::json_int64_field(j, "exportedAt").unwrap_or(0L)
   let kept_sends : Array[station_api::KeptSend] = []
   match base_codec::json_get(j, "keptSends") {
     None => ()
     Some(base_codec::Json::Arr(items)) => {
       for i in 0..<items.length() {
-        match kept_send_from_json(items[i]) {
-          Ok(ks) => kept_sends.push(ks)
-          Err(e) => return Err("malformed keptSends item at index " + i.to_string() + ": " + e)
-        }
+        match kept_send_from_json(items[i]) { Ok(ks) => kept_sends.push(ks), Err(e) => return Err("malformed keptSends item at index " + i.to_string() + ": " + e) }
       }
     }
     Some(_) => return Err("invalid non-array keptSends in handover snapshot")
@@ -451,26 +286,14 @@ pub fn WholeHandoverSnapshot::from_json(raw : String) -> Result[WholeHandoverSna
     None => ()
     Some(base_codec::Json::Arr(items)) => {
       for i in 0..<items.length() {
-        match session_snap_from_json(items[i]) {
-          Ok(ss) => session_snapshots.push(ss)
-          Err(e) => return Err("malformed sessions item at index " + i.to_string() + ": " + e)
-        }
+        match session_snap_from_json(items[i]) { Ok(ss) => session_snapshots.push(ss), Err(e) => return Err("malformed sessions item at index " + i.to_string() + ": " + e) }
       }
     }
     Some(_) => return Err("invalid non-array sessions in handover snapshot")
   }
-  let active_job_ids = match parse_str_array_field_strict(j, "activeJobIds") {
-    Ok(a) => a
-    Err(e) => return Err(e)
-  }
-  let active_vault_grant_ids = match parse_str_array_field_strict(j, "activeVaultGrantIds") {
-    Ok(a) => a
-    Err(e) => return Err(e)
-  }
-  let handed_station_ids = match parse_str_array_field_strict(j, "handedStationIds") {
-    Ok(a) => a
-    Err(e) => return Err(e)
-  }
+  let active_job_ids = match parse_str_array_field_strict(j, "activeJobIds") { Ok(a) => a, Err(e) => return Err(e) }
+  let active_vault_grant_ids = match parse_str_array_field_strict(j, "activeVaultGrantIds") { Ok(a) => a, Err(e) => return Err(e) }
+  let handed_station_ids = match parse_str_array_field_strict(j, "handedStationIds") { Ok(a) => a, Err(e) => return Err(e) }
   Ok(WholeHandoverSnapshot::{
     version: version,
     exported_at: exported_at,
@@ -575,19 +398,13 @@ pub fn WholeStore::new_pre_handover(data_dir : String) -> WholeStore {
 }
 
 pub fn WholeStore::is_primary_open(self : WholeStore) -> Bool {
-  match self.phase {
-    StorePhase::PrimaryOpen => self.store.is_some()
-    _ => false
-  }
+  match self.phase { StorePhase::PrimaryOpen => self.store.is_some(), _ => false }
 }
 
 /// Returns the open primary `station_store::Store` or fails closed if still in `PreHandover` or `Closed`.
 pub fn WholeStore::require_open(self : WholeStore) -> Result[station_store::Store, String] {
   match self.phase {
-    StorePhase::PrimaryOpen => match self.store {
-      Some(st) => Ok(st)
-      None => Err("primary SQLite store handle missing")
-    }
+    StorePhase::PrimaryOpen => match self.store { Some(st) => Ok(st), None => Err("primary SQLite store handle missing") }
     StorePhase::PreHandover => Err(
       "primary SQLite store not open: predecessor exit must be confirmed before writing",
     )
@@ -605,16 +422,9 @@ pub fn WholeStore::check_open_guard(
   if !predecessor_gone {
     return Err("refused to open primary SQLite store before predecessor process exit is confirmed")
   }
-  match self.phase {
-    StorePhase::PrimaryOpen => return Ok(false)
-    StorePhase::Closed => return Err("cannot reopen a closed WholeStore")
-    StorePhase::PreHandover => ()
-  }
+  match self.phase { StorePhase::PrimaryOpen => return Ok(false), StorePhase::Closed => return Err("cannot reopen a closed WholeStore"), StorePhase::PreHandover => () }
   if !self.before_store_ran {
-    match before_store(self.data_dir) {
-      Ok(_) => self.before_store_ran = true
-      Err(e) => return Err("before_store hook failed: " + e)
-    }
+    match before_store(self.data_dir) { Ok(_) => self.before_store_ran = true, Err(e) => return Err("before_store hook failed: " + e) }
   }
   Ok(true)
 }
@@ -634,17 +444,11 @@ pub fn WholeStore::open_primary_after_predecessor_gone(
   wait_ms : Int = 5000,
   now_ms : Int64 = 0L,
 ) -> Result[Unit, String] {
-  let should_open = match self.check_open_guard(predecessor_gone, before_store) {
-    Ok(b) => b
-    Err(e) => return Err(e)
-  }
+  let should_open = match self.check_open_guard(predecessor_gone, before_store) { Ok(b) => b, Err(e) => return Err(e) }
   if !should_open {
     return Ok(())
   }
-  match WholeStore::ensure_sqlite_js_lower() {
-    Ok(_) => ()
-    Err(e) => return Err("failed to register SQLite js_lower extension: " + e)
-  }
+  match WholeStore::ensure_sqlite_js_lower() { Ok(_) => (), Err(e) => return Err("failed to register SQLite js_lower extension: " + e) }
   if !station_sys::mkdir_p(self.data_dir) {
     return Err("failed to create station data directory: " + self.data_dir)
   }
@@ -669,17 +473,11 @@ pub fn WholeStore::open_primary_after_predecessor_gone(
       self.vault_store = Some(vs)
       self.workload_db_hooks = Some(WorkloadDbHooks::{
         backfill_step: fn(lim : Int) -> Bool {
-          match station_store::backfill_job_ended_time_step(db_ref, limit=lim) {
-            Ok((done, _)) => done
-            Err(_) => false
-          }
+          match station_store::backfill_job_ended_time_step(db_ref, limit=lim) { Ok((done, _)) => done, Err(_) => false }
         },
         has_active: fn() -> Bool { station_store::has_active_workload(db_ref) },
         drain_host_15m: fn(acc : station_store::HostWorkloadAccumulator, at_ms : Int64) -> Bool {
-          match acc.drain_to(db_ref, at_ms) {
-            Ok((wrote, q_changed)) => wrote || q_changed
-            Err(_) => false
-          }
+          match acc.drain_to(db_ref, at_ms) { Ok((wrote, q_changed)) => wrote || q_changed, Err(_) => false }
         },
       })
       self.vault_plain_schema_ready = true
@@ -692,10 +490,7 @@ pub fn WholeStore::open_primary_after_predecessor_gone(
 
 /// Return the live SQLite-backed `VaultStore` (or error if store is not open yet).
 pub fn WholeStore::require_vault_store(self : WholeStore) -> Result[station_vault::VaultStore, String] {
-  match self.vault_store {
-    Some(vs) => Ok(vs)
-    None => Err("vault store not open yet")
-  }
+  match self.vault_store { Some(vs) => Ok(vs), None => Err("vault store not open yet") }
 }
 
 /// Advance background batched `backfill_vault_members` by one bounded batch per workspace,
@@ -708,10 +503,7 @@ pub fn WholeStore::backfill_vault_members_step(
   limit : Int = 64,
   now_ms : Int64 = 0L,
 ) -> Bool {
-  let vs = match self.vault_store {
-    Some(v) => v
-    None => return true
-  }
+  let vs = match self.vault_store { Some(v) => v, None => return true }
   let mut all_done = true
   for i in 0..<workspaces.length() {
     let ws = workspaces[i]
@@ -739,10 +531,7 @@ pub fn WholeStore::backfill_vault_members_step(
         return false
       }
       Err(err_msg) => {
-        let prev_delay = match self.vault_backfill_backoff.get(ws) {
-          Some((_, d)) => d
-          None => 0L
-        }
+        let prev_delay = match self.vault_backfill_backoff.get(ws) { Some((_, d)) => d, None => 0L }
         let next_delay = if prev_delay <= 0L {
           1000L
         } else if prev_delay * 2L > 300000L {
@@ -815,20 +604,11 @@ fn job_record_to_store(rec : station_jobs::JobRecord) -> station_store::JobRecor
     name: rec.name,
     command: rec.command,
     cwd: rec.cwd,
-    port: match rec.port {
-      Some(p) => Some(p.to_int64())
-      None => None
-    },
+    port: match rec.port { Some(p) => Some(p.to_int64()), None => None },
     token: rec.token,
     state: job_state_to_store_str(rec),
-    pgid: match rec.pgid {
-      Some(p) => Some(p.to_int64())
-      None => None
-    },
-    exit_code: match rec.exit_code {
-      Some(c) => Some(c.to_int64())
-      None => None
-    },
+    pgid: match rec.pgid { Some(p) => Some(p.to_int64()), None => None },
+    exit_code: match rec.exit_code { Some(c) => Some(c.to_int64()), None => None },
     started_at: rec.started_at,
     ended_at: rec.ended_at,
     restarts: rec.restarts.to_int64(),
@@ -845,48 +625,27 @@ fn job_record_to_store(rec : station_jobs::JobRecord) -> station_store::JobRecor
 pub fn job_record_from_store(rec : station_store::JobRecord) -> station_jobs::JobRecord {
   // Use `ran_at ?? started_at` so restarted services (`restarts > 0`) compare their current process
   // start time against the latest restart timestamp rather than the original `started_at`.
-  let eff_start_ms = match rec.ran_at {
-    Some(t) => Some(t)
-    None => Some(rec.started_at)
-  }
+  let eff_start_ms = match rec.ran_at { Some(t) => Some(t), None => Some(rec.started_at) }
   station_jobs::JobRecord::{
     id: rec.id,
     session: rec.session_key,
     name: rec.name,
     command: rec.command,
     cwd: rec.cwd,
-    port: match rec.port {
-      Some(p) => Some(p.to_int())
-      None => None
-    },
+    port: match rec.port { Some(p) => Some(p.to_int()), None => None },
     token: rec.token,
     state: station_jobs::job_state_from_str(rec.state),
-    pgid: match rec.pgid {
-      Some(p) => Some(p.to_int())
-      None => None
-    },
+    pgid: match rec.pgid { Some(p) => Some(p.to_int()), None => None },
     start_time_ms: eff_start_ms,
-    exit_code: match rec.exit_code {
-      Some(c) => Some(c.to_int())
-      None => None
-    },
+    exit_code: match rec.exit_code { Some(c) => Some(c.to_int()), None => None },
     started_at: rec.started_at,
     ended_at: rec.ended_at,
     restarts: rec.restarts.to_int(),
     log_path: rec.log,
     watch: rec.watch,
-    queued: match rec.queued {
-      Some(v) => v != 0L
-      None => false
-    },
-    screen: match rec.screen {
-      Some(v) => v != 0L
-      None => false
-    },
-    small: match rec.small {
-      Some(v) => v != 0L
-      None => false
-    },
+    queued: match rec.queued { Some(v) => v != 0L, None => false },
+    screen: match rec.screen { Some(v) => v != 0L, None => false },
+    small: match rec.small { Some(v) => v != 0L, None => false },
     ran_at: rec.ran_at,
     next_restart_at: None,
     stop_deadline_at: None,
@@ -899,14 +658,8 @@ pub fn WholeStore::persist_job(
   self : WholeStore,
   rec : station_jobs::JobRecord,
 ) -> Result[Unit, String] {
-  let st = match self.require_open() {
-    Ok(s) => s
-    Err(e) => return Err(e)
-  }
-  match station_store::insert_job(st.db, job_record_to_store(rec)) {
-    Ok(_) => Ok(())
-    Err(e) => Err("persist_job failed: " + e.message)
-  }
+  let st = match self.require_open() { Ok(s) => s, Err(e) => return Err(e) }
+  match station_store::insert_job(st.db, job_record_to_store(rec)) { Ok(_) => Ok(()), Err(e) => Err("persist_job failed: " + e.message) }
 }
 
 /// Update an existing job's state in SQLite `jobs` (guarded by `token` to prevent cross-row clobber).
@@ -914,22 +667,13 @@ pub fn WholeStore::update_job_state(
   self : WholeStore,
   rec : station_jobs::JobRecord,
 ) -> Result[Unit, String] {
-  let st = match self.require_open() {
-    Ok(s) => s
-    Err(e) => return Err(e)
-  }
+  let st = match self.require_open() { Ok(s) => s, Err(e) => return Err(e) }
   match station_store::update_job_state(
     st.db,
     rec.id,
     job_state_to_store_str(rec),
-    match rec.pgid {
-      Some(p) => Some(p.to_int64())
-      None => None
-    },
-    match rec.exit_code {
-      Some(c) => Some(c.to_int64())
-      None => None
-    },
+    match rec.pgid { Some(p) => Some(p.to_int64()), None => None },
+    match rec.exit_code { Some(c) => Some(c.to_int64()), None => None },
     rec.ended_at,
     ran_at=rec.ran_at,
     restarts=Some(rec.restarts.to_int64()),
@@ -945,10 +689,7 @@ pub fn WholeStore::backfill_job_ended_time_step(self : WholeStore, limit : Int =
   if !self.is_primary_open() {
     return true
   }
-  match self.workload_db_hooks {
-    Some(h) => (h.backfill_step)(limit)
-    None => true
-  }
+  match self.workload_db_hooks { Some(h) => (h.backfill_step)(limit), None => true }
 }
 
 /// Seed CPU and memory baseline in `host_workload` without touching SQLite so side-by-side `SIGUSR2`
@@ -993,18 +734,12 @@ pub fn WholeStore::beat_host_workload(self : WholeStore, now_ms : Int64) -> Bool
   if now_ms - self.last_workload_beat_ms < station_store::HOST_CPU_BEAT_MS {
     return false
   }
-  let hooks_ready = match self.phase {
-    StorePhase::PrimaryOpen => self.workload_db_hooks.is_some()
-    _ => false
-  }
+  let hooks_ready = match self.phase { StorePhase::PrimaryOpen => self.workload_db_hooks.is_some(), _ => false }
   if !hooks_ready {
     self.seed_host_workload(now_ms)
     return false
   }
-  let hooks = match self.workload_db_hooks {
-    Some(h) => h
-    None => return false
-  }
+  let hooks = match self.workload_db_hooks { Some(h) => h, None => return false }
   self.last_workload_beat_ms = now_ms
   let stats = station_jobs::parse_machine_stats((self.machine_stats_json_fn)())
   let active = (hooks.has_active)()
@@ -1041,17 +776,11 @@ pub fn WholeStore::beat_host_workload(self : WholeStore, now_ms : Int64) -> Bool
 /// Flush any buffered in-memory CPU and memory tail up to `up_to_ms` into `host_15m` before answering
 /// `GET /usage/workload` or handing over / shutting down.
 pub fn WholeStore::flush_host_workload(self : WholeStore, up_to_ms : Int64) -> Bool {
-  let hooks_ready = match self.phase {
-    StorePhase::PrimaryOpen => self.workload_db_hooks.is_some()
-    _ => false
-  }
+  let hooks_ready = match self.phase { StorePhase::PrimaryOpen => self.workload_db_hooks.is_some(), _ => false }
   if !hooks_ready {
     return false
   }
-  let hooks = match self.workload_db_hooks {
-    Some(h) => h
-    None => return false
-  }
+  let hooks = match self.workload_db_hooks { Some(h) => h, None => return false }
   let stats = station_jobs::parse_machine_stats((self.machine_stats_json_fn)())
   let active = (hooks.has_active)()
   match stats.cpus {
@@ -1096,10 +825,7 @@ pub fn normalize_job_for_sessions_host(rec : station_jobs::JobRecord) -> station
   let is_remote = rec.session.starts_with("remote:") || rec.id.starts_with("remote_")
   let (next_state, next_queued) = match rec.state {
     station_jobs::JobState::Stopping => {
-      let has_pgid = match rec.pgid {
-        Some(pg) => pg > 0
-        None => false
-      }
+      let has_pgid = match rec.pgid { Some(pg) => pg > 0, None => false }
       if has_pgid {
         (station_jobs::JobState::Running, rec.queued)
       } else {
@@ -1149,14 +875,8 @@ pub fn WholeStore::load_active_jobs(
   self : WholeStore,
   jobs : station_jobs::JobManager,
 ) -> Result[Int, String] {
-  let st = match self.require_open() {
-    Ok(s) => s
-    Err(e) => return Err(e)
-  }
-  let running = match station_store::list_adoptable_jobs(st.db) {
-    Ok(rows) => rows
-    Err(e) => return Err("list_adoptable_jobs failed: " + e.message)
-  }
+  let st = match self.require_open() { Ok(s) => s, Err(e) => return Err(e) }
+  let running = match station_store::list_adoptable_jobs(st.db) { Ok(rows) => rows, Err(e) => return Err("list_adoptable_jobs failed: " + e.message) }
   let mut count = 0
   for i in 0..<running.length() {
     let jrec = normalize_job_for_sessions_host(job_record_from_store(running[i]))
@@ -1173,14 +893,8 @@ pub fn WholeStore::adopt_active_jobs(
   jobs : station_jobs::JobManager,
   now_ms : Int64,
 ) -> Result[Int, String] {
-  let st = match self.require_open() {
-    Ok(s) => s
-    Err(e) => return Err(e)
-  }
-  let running = match station_store::list_adoptable_jobs(st.db) {
-    Ok(rows) => rows
-    Err(e) => return Err("list_adoptable_jobs failed: " + e.message)
-  }
+  let st = match self.require_open() { Ok(s) => s, Err(e) => return Err(e) }
+  let running = match station_store::list_adoptable_jobs(st.db) { Ok(rows) => rows, Err(e) => return Err("list_adoptable_jobs failed: " + e.message) }
   let mut count = 0
   for i in 0..<running.length() {
     let row = running[i]
@@ -1192,18 +906,9 @@ pub fn WholeStore::adopt_active_jobs(
       match (jobs.fs.read_file)(state_p) {
         Some(raw) => match base_codec::json_parse(raw) {
           base_codec::JsonParseResult::Ok(j) => {
-            let st_s = match base_codec::json_get(j, "state") {
-              Some(base_codec::Json::Str(s)) => s
-              _ => ""
-            }
-            let tok_s = match base_codec::json_get(j, "token") {
-              Some(base_codec::Json::Str(s)) => s
-              _ => ""
-            }
-            let state_pgid : Option[Int] = match base_codec::json_get(j, "pgid") {
-              Some(base_codec::Json::Num(v, _)) => Some(v.to_int())
-              _ => None
-            }
+            let st_s = jstr_or(j, "state", "")
+            let tok_s = jstr_or(j, "token", "")
+            let state_pgid : Option[Int] = match base_codec::json_get(j, "pgid") { Some(base_codec::Json::Num(v, _)) => Some(v.to_int()), _ => None }
             if st_s == "stopping" && tok_s.length() > 0 && tok_s == jrec.token && state_pgid == jrec.pgid {
               jrec.state = station_jobs::JobState::Stopping
             }
@@ -1220,55 +925,9 @@ pub fn WholeStore::adopt_active_jobs(
   Ok(count)
 }
 
-pub fn WholeStore::record_handover_in(
-  self : WholeStore,
-  id : String,
-  ctx_json : String,
-) -> Result[Unit, String] {
-  let st = match self.require_open() {
-    Ok(s) => s
-    Err(e) => return Err(e)
-  }
-  match station_store::save_handover_in(st.db, id, ctx_json) {
-    Ok(_) => Ok(())
-    Err(e) => Err("save_handover_in failed: " + e.message)
-  }
-}
-
-pub fn WholeStore::load_handover_in(
-  self : WholeStore,
-  id : String,
-) -> Result[Option[String], String] {
-  let st = match self.require_open() {
-    Ok(s) => s
-    Err(e) => return Err(e)
-  }
-  match station_store::load_handover_in(st.db, id) {
-    Ok(v) => Ok(v)
-    Err(e) => Err("load_handover_in failed: " + e.message)
-  }
-}
-
-pub fn WholeStore::delete_handover_in(self : WholeStore, id : String) -> Result[Bool, String] {
-  let st = match self.require_open() {
-    Ok(s) => s
-    Err(e) => return Err(e)
-  }
-  match station_store::delete_handover_in(st.db, id) {
-    Ok(b) => Ok(b)
-    Err(e) => Err("delete_handover_in failed: " + e.message)
-  }
-}
-
 pub fn WholeStore::handed_stations(self : WholeStore) -> Result[Array[String], String] {
-  let st = match self.require_open() {
-    Ok(s) => s
-    Err(e) => return Err(e)
-  }
-  match station_store::handed_stations(st.db) {
-    Ok(list) => Ok(list)
-    Err(e) => Err("handed_stations failed: " + e.message)
-  }
+  let st = match self.require_open() { Ok(s) => s, Err(e) => return Err(e) }
+  match station_store::handed_stations(st.db) { Ok(list) => Ok(list), Err(e) => Err("handed_stations failed: " + e.message) }
 }
 
 /// Register a vault grant and track its ID for handover export.
@@ -1295,22 +954,6 @@ pub fn WholeStore::register_vault_grant(
   }
 }
 
-/// Return currently active (unexpired, non-revoked) vault grant IDs at `now_sec`.
-pub fn WholeStore::active_vault_grant_ids_at(
-  self : WholeStore,
-  now_sec : Int64,
-) -> Array[String] {
-  let active : Array[String] = []
-  for i in 0..<self.active_vault_grant_ids.length() {
-    let id = self.active_vault_grant_ids[i]
-    if self.vault_grants.is_active(id, now_sec) {
-      active.push(id)
-    }
-  }
-  self.active_vault_grant_ids = active
-  active
-}
-
 /// Apply a handover snapshot: persists audit state into SQLite FIRST, and ONLY on SQLite commit
 /// updates in-memory `last_restored_handover_at` and `AdminApi::keep_sends`.
 pub fn WholeStore::apply_handover_restore(
@@ -1322,15 +965,9 @@ pub fn WholeStore::apply_handover_restore(
   if snap.version != HANDOVER_SNAPSHOT_VERSION {
     return Err("unsupported handover snapshot version: " + snap.version.to_string())
   }
-  let st = match self.require_open() {
-    Ok(s) => s
-    Err(e) => return Err(e)
-  }
+  let st = match self.require_open() { Ok(s) => s, Err(e) => return Err(e) }
   let snap_json = base_codec::json_stringify(snap.to_json())
-  match station_store::save_handover_in(st.db, "whole-core-last", snap_json) {
-    Ok(_) => ()
-    Err(e) => return Err("persist restored handover snapshot failed: " + e.message)
-  }
+  match station_store::save_handover_in(st.db, "whole-core-last", snap_json) { Ok(_) => (), Err(e) => return Err("persist restored handover snapshot failed: " + e.message) }
   admin_api.keep_sends(snap.kept_sends, ws_override)
   self.last_restored_handover_at = Some(snap.exported_at)
   Ok(())

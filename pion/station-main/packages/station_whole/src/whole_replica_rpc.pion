@@ -25,6 +25,7 @@ import "crypto"
 import "nodepath"
 import "station_replica"
 import "station_sys"
+import "station_common"
 
 pub let REPLICA_RPC_MAX_BYTES : Int = 268435456 // 256 MiB (`peers.ts` `MOST`)
 pub let REPLICA_HEAD_MAX_BYTES : Int = 16777216 // 16 MiB cap for `head.json`
@@ -59,240 +60,31 @@ pub fn ReplicaRpcFs::os() -> ReplicaRpcFs {
     write_atomic: fn(p : String, d : Bytes) -> Result[Unit, String] { rep_write_binary_atomic(p, d) },
     write_at: fn(p : String, off : Int64, chunk : Bytes, create : Bool) -> Result[Unit, String] {
       let trunc = if create && chunk.length() == 0 { Some(0L) } else { None }
-      match station_sys::write_at(p, off, chunk, create, None, trunc, create && chunk.length() == 0) {
-        Ok(_) => Ok(())
-        Err(c) => Err("write_at failed (code=" + c.to_string() + ")")
-      }
+      match station_sys::write_at(p, off, chunk, create, None, trunc, create && chunk.length() == 0) { Ok(_) => Ok(()), Err(c) => Err("write_at failed (code=" + c.to_string() + ")") }
     },
     sync_file: fn(p : String) -> Result[Unit, String] {
-      match station_sys::sync_file(p) {
-        Ok(_) => Ok(())
-        Err(c) => Err("sync_file failed (code=" + c.to_string() + ")")
-      }
+      match station_sys::sync_file(p) { Ok(_) => Ok(()), Err(c) => Err("sync_file failed (code=" + c.to_string() + ")") }
     },
     rename: fn(a : String, b : String) -> Bool { station_sys::rename(a, b) },
     unlink: fn(p : String) -> Bool { station_sys::unlink(p) },
     mkdir_p: fn(p : String) -> Bool { station_sys::mkdir_p(p) },
     remove_tree: fn(p : String) -> Unit { rep_remove_tree(p) },
     open_ro_nofollow: fn(root : String, rel : String) -> Result[Option[station_sys::ReadOnlyFile], Int] {
-      match station_sys::file_open_ro_under_nofollow(root, rel) {
-        Ok(ro) => Ok(Some(ro))
-        Err(c) => Err(c)
-      }
+      match station_sys::file_open_ro_under_nofollow(root, rel) { Ok(ro) => Ok(Some(ro)), Err(c) => Err(c) }
     },
     random_hex: fn(n : Int) -> Result[String, String] { station_sys::random_hex(n) },
     disk_free: fn(p : String) -> Option[Int64] {
       match station_sys::disk_of_json(p) {
         Some(raw) => match base_codec::json_parse(raw) {
-          base_codec::JsonParseResult::Ok(j) => match base_codec::json_get(j, "free") {
-            Some(base_codec::Json::Num(n, _)) => Some(n.to_int64())
-            _ => None
-          }
+          base_codec::JsonParseResult::Ok(j) => match base_codec::json_get(j, "free") { Some(base_codec::Json::Num(n, _)) => Some(n.to_int64()), _ => None }
           _ => None
         }
         None => None
       }
     },
     clones_at: fn(p : String) -> Bool {
-      match station_sys::clones_at(p) {
-        Some(b) => b
-        None => false
-      }
+      station_sys::clones_at(p).unwrap_or(false)
     },
-  }
-}
-
-pub struct MemReplicaFs {
-  pub files : Map[String, Bytes]
-  pub dirs : Map[String, Bool]
-  pub symlinks : Map[String, String]
-  pub mut seq : Int
-}
-
-pub fn MemReplicaFs::new() -> MemReplicaFs {
-  MemReplicaFs::{ files: Map::new(), dirs: Map::new(), symlinks: Map::new(), seq: 0 }
-}
-
-fn mem_norm_path(p : String) -> String {
-  if p.length() > 1 && p.ends_with("/") {
-    p.slice(0, p.length() - 1)
-  } else {
-    p
-  }
-}
-
-fn mem_ensure_parents(m : MemReplicaFs, path : String) -> Unit {
-  let mut cur = nodepath::dirname("/", mem_norm_path(path))
-  while cur.length() > 0 && cur != "/" && cur != "." {
-    if m.dirs.contains(cur) {
-      break
-    }
-    m.dirs.set(cur, true)
-    let next = nodepath::dirname("/", cur)
-    if next == cur {
-      break
-    }
-    cur = next
-  }
-}
-
-fn mem_is_dir(m : MemReplicaFs, dir : String) -> Bool {
-  let d = mem_norm_path(dir)
-  if m.dirs.contains(d) {
-    return true
-  }
-  let prefix = d + "/"
-  let fks = m.files.keys()
-  for i in 0..<fks.length() {
-    if fks[i].starts_with(prefix) {
-      return true
-    }
-  }
-  let sks = m.symlinks.keys()
-  for i in 0..<sks.length() {
-    if sks[i].starts_with(prefix) {
-      return true
-    }
-  }
-  false
-}
-
-pub fn MemReplicaFs::as_fs(self : MemReplicaFs) -> ReplicaRpcFs {
-  ReplicaRpcFs::{
-    read_dir: fn(dir : String) -> Option[Array[String]] {
-      let d = mem_norm_path(dir)
-      if !mem_is_dir(self, d) {
-        return None
-      }
-      let prefix = d + "/"
-      let seen : Map[String, Bool] = Map::new()
-      let collect = fn(keys : Array[String]) -> Unit {
-        for i in 0..<keys.length() {
-          let k = keys[i]
-          if k.starts_with(prefix) {
-            let rest = k.slice(prefix.length(), k.length())
-            let parts = rest.split("/")
-            if parts.length() > 0 && parts[0].length() > 0 {
-              seen.set(parts[0], true)
-            }
-          }
-        }
-      }
-      collect(self.files.keys())
-      collect(self.dirs.keys())
-      collect(self.symlinks.keys())
-      Some(station_replica::sort_strings(seen.keys()))
-    },
-    lstat_raw_err: fn(path : String) -> Result[String, Int] {
-      let p = mem_norm_path(path)
-      if self.symlinks.contains(p) {
-        return Ok("link|0|0")
-      }
-      match self.files.get(p) {
-        Some(b) => return Ok("file|" + b.length().to_string() + "|0")
-        None => ()
-      }
-      if mem_is_dir(self, p) {
-        return Ok("dir|0|0")
-      }
-      Err(-2)
-    },
-    read_binary: fn(path : String) -> Result[Bytes, String] {
-      let p = mem_norm_path(path)
-      match self.files.get(p) {
-        Some(b) => Ok(b)
-        None => Err("ENOENT: " + p)
-      }
-    },
-    write_atomic: fn(path : String, data : Bytes) -> Result[Unit, String] {
-      let p = mem_norm_path(path)
-      mem_ensure_parents(self, p)
-      self.files.set(p, data)
-      Ok(())
-    },
-    write_at: fn(path : String, off : Int64, chunk : Bytes, create : Bool) -> Result[Unit, String] {
-      let p = mem_norm_path(path)
-      mem_ensure_parents(self, p)
-      let prev = if create && off == 0L {
-        Bytes::new(0)
-      } else {
-        match self.files.get(p) {
-          Some(b) => b
-          None => Bytes::new(0)
-        }
-      }
-      let out = Bytes::new(prev.length() + chunk.length())
-      for i in 0..<prev.length() {
-        out[i] = prev[i]
-      }
-      for i in 0..<chunk.length() {
-        out[prev.length() + i] = chunk[i]
-      }
-      self.files.set(p, out)
-      Ok(())
-    },
-    sync_file: fn(_p : String) -> Result[Unit, String] { Ok(()) },
-    rename: fn(a : String, b : String) -> Bool {
-      let pa = mem_norm_path(a)
-      let pb = mem_norm_path(b)
-      match self.files.get(pa) {
-        Some(data) => {
-          self.files.remove(pa)
-          mem_ensure_parents(self, pb)
-          self.files.set(pb, data)
-          true
-        }
-        None => false
-      }
-    },
-    unlink: fn(path : String) -> Bool {
-      let p = mem_norm_path(path)
-      if self.files.contains(p) {
-        self.files.remove(p)
-        true
-      } else {
-        false
-      }
-    },
-    mkdir_p: fn(path : String) -> Bool {
-      let p = mem_norm_path(path)
-      mem_ensure_parents(self, p)
-      self.dirs.set(p, true)
-      true
-    },
-    remove_tree: fn(path : String) -> Unit {
-      let p = mem_norm_path(path)
-      let prefix = p + "/"
-      let fks = self.files.keys()
-      for i in 0..<fks.length() {
-        if fks[i] == p || fks[i].starts_with(prefix) {
-          self.files.remove(fks[i])
-        }
-      }
-      let dks = self.dirs.keys()
-      for i in 0..<dks.length() {
-        if dks[i] == p || dks[i].starts_with(prefix) {
-          self.dirs.remove(dks[i])
-        }
-      }
-    },
-    open_ro_nofollow: fn(root : String, rel : String) -> Result[Option[station_sys::ReadOnlyFile], Int] {
-      let p = mem_norm_path(nodepath::join("/", [root, rel]))
-      if self.symlinks.contains(p) {
-        return Err(-5)
-      }
-      if self.files.contains(p) {
-        Ok(None)
-      } else {
-        Err(-2)
-      }
-    },
-    random_hex: fn(_n : Int) -> Result[String, String] {
-      self.seq = self.seq + 1
-      Ok("memtmp" + self.seq.to_string())
-    },
-    disk_free: fn(_p : String) -> Option[Int64] { Some(107374182400L) },
-    clones_at: fn(_p : String) -> Bool { true },
   }
 }
 
@@ -396,37 +188,6 @@ fn load_local_formerly_with(fs : ReplicaRpcFs, data_dir : String, sep : String) 
       }
       _ => []
     }
-  }
-}
-
-fn rpc_str_field(obj : base_codec::Json, key : String) -> String {
-  match base_codec::json_get(obj, key) {
-    Some(base_codec::Json::Str(s)) => s
-    _ => ""
-  }
-}
-
-fn rpc_opt_str_field(obj : base_codec::Json, key : String) -> Option[String] {
-  match base_codec::json_get(obj, key) {
-    Some(base_codec::Json::Str(s)) => Some(s)
-    Some(base_codec::Json::Null) => None
-    _ => None
-  }
-}
-
-fn rpc_str_list_field(obj : base_codec::Json, key : String) -> Array[String] {
-  match base_codec::json_get(obj, key) {
-    Some(base_codec::Json::Arr(items)) => {
-      let out : Array[String] = []
-      for i in 0..<items.length() {
-        match items[i] {
-          base_codec::Json::Str(s) => out.push(s)
-          _ => ()
-        }
-      }
-      out
-    }
-    _ => []
   }
 }
 
@@ -545,25 +306,16 @@ fn rpc_file_exists_no_symlink(fs : ReplicaRpcFs, root : String, rel : String) ->
   if !rep_is_safe_rel_path(rel) {
     return false
   }
-  match rpc_reject_symlinks_along(fs, root, rel) {
-    Err(_) => return false
-    Ok(_) => ()
-  }
+  match rpc_reject_symlinks_along(fs, root, rel) { Err(_) => return false, Ok(_) => () }
   let full = nodepath::join("/", [root, rel])
-  match (fs.lstat_raw_err)(full) {
-    Ok(st) => st.starts_with("file|")
-    Err(_) => false
-  }
+  match (fs.lstat_raw_err)(full) { Ok(st) => st.starts_with("file|"), Err(_) => false }
 }
 
 fn rpc_read_regular_under(fs : ReplicaRpcFs, root : String, rel : String, max_bytes : Int) -> Result[Option[Bytes], String] {
   if !rep_is_safe_rel_path(rel) {
     return Err("unsafe replica path")
   }
-  match rpc_reject_symlinks_along(fs, root, rel) {
-    Err(e) => return Err(e)
-    Ok(_) => ()
-  }
+  match rpc_reject_symlinks_along(fs, root, rel) { Err(e) => return Err(e), Ok(_) => () }
   let full = nodepath::join("/", [root, rel])
   match (fs.lstat_raw_err)(full) {
     Err(-2) => Ok(None)
@@ -574,10 +326,7 @@ fn rpc_read_regular_under(fs : ReplicaRpcFs, root : String, rel : String, max_by
         if sz > max_bytes.to_int64() {
           return Err("replica object exceeds maximum size")
         }
-        match (fs.read_binary)(full) {
-          Ok(b) => Ok(Some(b))
-          Err(e) => Err(e)
-        }
+        match (fs.read_binary)(full) { Ok(b) => Ok(Some(b)), Err(e) => Err(e) }
       }
     }
   }
@@ -592,10 +341,7 @@ fn rpc_union_transcript_files(
     Some(tf) => {
       let ks = tf.keys()
       for i in 0..<ks.length() {
-        match tf.get(ks[i]) {
-          Some(sz) => out.set(ks[i], sz)
-          None => ()
-        }
+        match tf.get(ks[i]) { Some(sz) => out.set(ks[i], sz), None => () }
       }
     }
     None => ()
@@ -604,10 +350,7 @@ fn rpc_union_transcript_files(
     Some(loaded) => {
       let ks = loaded.files.keys()
       for i in 0..<ks.length() {
-        match loaded.files.get(ks[i]) {
-          Some(sz) => out.set(ks[i], sz)
-          None => ()
-        }
+        match loaded.files.get(ks[i]) { Some(sz) => out.set(ks[i], sz), None => () }
       }
     }
     None => ()
@@ -634,14 +377,8 @@ fn rpc_validate_and_decide_head(
   if raw.length() > REPLICA_HEAD_MAX_BYTES {
     return Err("head.json exceeds size limit")
   }
-  let parsed = match base_codec::json_parse(raw.to_string()) {
-    base_codec::JsonParseResult::Ok(j) => j
-    base_codec::JsonParseResult::Err(e) => return Err("invalid head.json: " + e)
-  }
-  let head = match station_replica::as_head(parsed) {
-    Some(h) => h
-    None => return Err("head.json failed schema validation")
-  }
+  let parsed = match base_codec::json_parse(raw.to_string()) { base_codec::JsonParseResult::Ok(j) => j, base_codec::JsonParseResult::Err(e) => return Err("invalid head.json: " + e) }
+  let head = match station_replica::as_head(parsed) { Some(h) => h, None => return Err("head.json failed schema validation") }
   if head.gen != gen || head.origin != origin || head.workspace != ws {
     return Err("not a head of this copy")
   }
@@ -786,15 +523,9 @@ pub fn replica_scan_held_with(
   }
   let root = rpc_replicas_root(data_dir, sep)
   let rel = rpc_origin_rel(ws, origin)
-  match rpc_reject_symlinks_along(fs, root, rel) {
-    Err(e) => return Err(e)
-    Ok(_) => ()
-  }
+  match rpc_reject_symlinks_along(fs, root, rel) { Err(e) => return Err(e), Ok(_) => () }
   let dir = rpc_origin_dir(data_dir, sep, ws, origin)
-  let entries = match (fs.read_dir)(dir) {
-    None => return Ok(station_replica::nothing_held())
-    Some(xs) => station_replica::sort_strings(xs)
-  }
+  let entries = match (fs.read_dir)(dir) { None => return Ok(station_replica::nothing_held()), Some(xs) => station_replica::sort_strings(xs) }
   let gens : Array[station_replica::Holding] = []
   let files : Array[String] = []
   let mut has_unverified = false
@@ -818,10 +549,7 @@ pub fn replica_scan_held_with(
       }
     } else if station_replica::is_gen(name) {
       let gdir = rpc_gen_dir(data_dir, sep, ws, origin, name)
-      let gentries = match (fs.read_dir)(gdir) {
-        Some(gxs) => station_replica::sort_strings(gxs)
-        None => []
-      }
+      let gentries = match (fs.read_dir)(gdir) { Some(gxs) => station_replica::sort_strings(gxs), None => [] }
       let mut has_head_file = false
       for j in 0..<gentries.length() {
         if gentries[j] == "head.json" {
@@ -893,16 +621,9 @@ pub fn replica_held_to_json(held : station_replica::Held) -> base_codec::Json {
     for j in 0..<g.batches.length() {
       b_arr.push(base_codec::json_str(g.batches[j]))
     }
-    let h_val = match g.head {
-      Some(h) => station_replica::head_to_json(h)
-      None => base_codec::json_null()
-    }
+    let h_val = match g.head { Some(h) => station_replica::head_to_json(h), None => base_codec::json_null() }
     gens_arr.push(
-      base_codec::json_obj([
-        ("gen", base_codec::json_str(g.gen)),
-        ("head", h_val),
-        ("batches", base_codec::json_arr(b_arr)),
-      ]),
+      base_codec::json_obj([("gen", base_codec::json_str(g.gen)), ("head", h_val), ("batches", base_codec::json_arr(b_arr))]),
     )
   }
   let files_arr : Array[base_codec::Json] = []
@@ -936,10 +657,7 @@ pub fn replica_scan_origins_with(
     return Err("invalid workspace")
   }
   let ws_dir = nodepath::join(sep, [data_dir, "replicas", ws])
-  let entries = match (fs.read_dir)(ws_dir) {
-    None => return Ok([])
-    Some(xs) => station_replica::sort_strings(xs)
-  }
+  let entries = match (fs.read_dir)(ws_dir) { None => return Ok([]), Some(xs) => station_replica::sort_strings(xs) }
   let out : Array[base_codec::Json] = []
   for i in 0..<entries.length() {
     let origin = entries[i]
@@ -950,17 +668,11 @@ pub fn replica_scan_origins_with(
       Ok(held) => {
         let heads : Array[base_codec::Json] = []
         for j in 0..<held.gens.length() {
-          match held.gens[j].head {
-            Some(h) => heads.push(station_replica::head_to_json(h))
-            None => ()
-          }
+          match held.gens[j].head { Some(h) => heads.push(station_replica::head_to_json(h)), None => () }
         }
         if heads.length() > 0 {
           out.push(
-            base_codec::json_obj([
-              ("origin", base_codec::json_str(origin)),
-              ("heads", base_codec::json_arr(heads)),
-            ]),
+            base_codec::json_obj([("origin", base_codec::json_str(origin)), ("heads", base_codec::json_arr(heads))]),
           )
         }
       }
@@ -1209,10 +921,7 @@ pub fn replica_drop_copy(
                     }
                   }
                 }
-                match manifest_err {
-                  Some(me) => Err(me)
-                  None => Ok(())
-                }
+                match manifest_err { Some(me) => Err(me), None => Ok(()) }
               }
             }
           }
@@ -1239,21 +948,18 @@ pub fn begin_replica_stream_put(
   read_only_handover : Bool,
   now_ms : Int64,
 ) -> Result[Unit, String] {
-  let method = rpc_str_field(req, "method")
+  let method = jstr_or(req, "method", "")
   if method == "retire.put" {
-    match station_replica::check_retire_allowed() {
-      Err(e) => return Err(e)
-      Ok(_) => ()
-    }
+    match station_replica::check_retire_allowed() { Err(e) => return Err(e), Ok(_) => () }
   }
   if read_only_handover {
     return Err("station is in read-only handover")
   }
-  let ws = rpc_str_field(req, "workspace")
+  let ws = jstr_or(req, "workspace", "")
   if !station_replica::is_workspace(ws) || ws != env_ws || !in_workspace(peer, ws) {
     return Err("not a station of this workspace")
   }
-  let origin = rpc_str_field(req, "origin")
+  let origin = jstr_or(req, "origin", "")
   if !station_replica::is_station(origin) {
     return Err("not a station")
   }
@@ -1261,9 +967,9 @@ pub fn begin_replica_stream_put(
     if !accept_others {
       return Err("not accepting copies")
     }
-    let kind = rpc_str_field(req, "kind")
-    let name = rpc_str_field(req, "name")
-    let gen = rpc_str_field(req, "gen")
+    let kind = jstr_or(req, "kind", "")
+    let name = jstr_or(req, "name", "")
+    let gen = jstr_or(req, "gen", "")
     let root = rpc_replicas_root(state.data_dir, state.sep)
     let base_rel = rpc_origin_rel(ws, origin)
     let (target, rel, dst_path, max_bytes, can_skip_existing) : (ReplicaStreamTargetKind, String, String, Int, Bool) = if kind == "file" {
@@ -1302,10 +1008,7 @@ pub fn begin_replica_stream_put(
     } else {
       return Err("not a kind of copy")
     }
-    match rpc_reject_symlinks_along(state.fs, root, rel) {
-      Err(e) => return Err(e)
-      Ok(_) => ()
-    }
+    match rpc_reject_symlinks_along(state.fs, root, rel) { Err(e) => return Err(e), Ok(_) => () }
     let skip_existing = can_skip_existing && rpc_file_exists_no_symlink(state.fs, root, rel)
     let tmp_path = if skip_existing {
       ""
@@ -1314,10 +1017,7 @@ pub fn begin_replica_stream_put(
       if !(state.fs.mkdir_p)(parent) {
         return Err("mkdir_p failed")
       }
-      let suffix = match (state.fs.random_hex)(8) {
-        Ok(h) => h
-        Err(e) => return Err("random_hex failed: " + e)
-      }
+      let suffix = match (state.fs.random_hex)(8) { Ok(h) => h, Err(e) => return Err("random_hex failed: " + e) }
       rep_make_tmp_path(dst_path, suffix, state.sep)
     }
     let _ = state.write_gate.begin_write(ws, origin, now_ms)
@@ -1341,10 +1041,7 @@ pub fn begin_replica_stream_put(
 }
 
 pub fn feed_replica_stream_put(state : ReplicaRpcState, sid : Int64, chunk : Bytes) -> Result[Unit, String] {
-  let ps = match state.stream_puts.get(sid) {
-    Some(p) => p
-    None => return Err("replica streaming put state missing")
-  }
+  let ps = match state.stream_puts.get(sid) { Some(p) => p, None => return Err("replica streaming put state missing") }
   if chunk.length() == 0 {
     return Ok(())
   }
@@ -1375,20 +1072,14 @@ pub fn finish_replica_stream_put(
   sid : Int64,
   now_ms : Int64,
 ) -> Result[base_codec::Json, String] {
-  let ps = match state.stream_puts.get(sid) {
-    Some(p) => p
-    None => return Err("replica streaming put state missing")
-  }
+  let ps = match state.stream_puts.get(sid) { Some(p) => p, None => return Err("replica streaming put state missing") }
   state.stream_puts.remove(sid)
   let release_gate = fn() -> Unit {
-    match ps.write_gate_ws {
-      Some((gws, gorigin)) => state.write_gate.end_write(gws, gorigin, now_ms)
-      None => ()
-    }
+    match ps.write_gate_ws { Some((gws, gorigin)) => state.write_gate.end_write(gws, gorigin, now_ms), None => () }
   }
   if ps.skip_existing {
     release_gate()
-    return Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
+    return Ok(jok_json())
   }
   if ps.written_bytes == 0L {
     match (state.fs.write_at)(ps.tmp_path, 0L, Bytes::new(0), true) {
@@ -1424,7 +1115,7 @@ pub fn finish_replica_stream_put(
         Ok(HeadPutDecision::IgnoreKeepExisting) => {
           let _ = (state.fs.unlink)(ps.tmp_path)
           release_gate()
-          return Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
+          return Ok(jok_json())
         }
         Err(e) => {
           let _ = (state.fs.unlink)(ps.tmp_path)
@@ -1449,7 +1140,7 @@ pub fn finish_replica_stream_put(
     return Err("atomic rename failed")
   }
   release_gate()
-  Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
+  Ok(jok_json())
 }
 
 pub fn abort_replica_stream_put(state : ReplicaRpcState, sid : Int64, now_ms : Int64) -> Unit {
@@ -1459,10 +1150,7 @@ pub fn abort_replica_stream_put(state : ReplicaRpcState, sid : Int64, now_ms : I
       if ps.tmp_path.length() > 0 {
         let _ = (state.fs.unlink)(ps.tmp_path)
       }
-      match ps.write_gate_ws {
-        Some((gws, gorigin)) => state.write_gate.end_write(gws, gorigin, now_ms)
-        None => ()
-      }
+      match ps.write_gate_ws { Some((gws, gorigin)) => state.write_gate.end_write(gws, gorigin, now_ms), None => () }
     }
     None => ()
   }
@@ -1484,20 +1172,17 @@ pub fn handle_whole_replica_rpc(
   read_only_handover : Bool,
   now_ms : Int64,
 ) -> ReplicaRpcReply {
-  let ws = rpc_str_field(req, "workspace")
+  let ws = jstr_or(req, "workspace", "")
   if !station_replica::is_workspace(ws) || ws != env_ws || !in_workspace(peer, ws) {
     return ReplicaRpcReply::Refused("not a station of this workspace")
   }
-  let method = rpc_str_field(req, "method")
-  let origin = rpc_str_field(req, "origin")
+  let method = jstr_or(req, "method", "")
+  let origin = jstr_or(req, "origin", "")
 
   if method == "replica.hello" {
-    let accept_copies = match base_codec::json_get(req, "acceptCopies") {
-      Some(base_codec::Json::Bool(false)) => false
-      _ => true
-    }
+    let accept_copies = jbool_or(req, "acceptCopies", true)
     state.peer_accept_copies.set(ws + "\u{0000}" + peer, accept_copies)
-    let raw_formerly = rpc_str_list_field(req, "formerly")
+    let raw_formerly = jstr_arr_field(req, "formerly")
     let valid_formerly : Array[String] = []
     for i in 0..<raw_formerly.length() {
       if station_replica::is_station(raw_formerly[i]) {
@@ -1512,10 +1197,7 @@ pub fn handle_whole_replica_rpc(
     // P2-1: Always report configured `accept_others` (never flip to `false` during transient
     // `read_only_handover`, avoiding Node origin `levelAll` churn).
     return ReplicaRpcReply::JsonOk(
-      base_codec::json_obj([
-        ("formerly", base_codec::json_arr(out_formerly)),
-        ("acceptCopies", base_codec::json_bool(accept_others)),
-      ]),
+      base_codec::json_obj([("formerly", base_codec::json_arr(out_formerly)), ("acceptCopies", base_codec::json_bool(accept_others))]),
     )
   }
 
@@ -1550,7 +1232,7 @@ pub fn handle_whole_replica_rpc(
     if !station_replica::is_station(origin) {
       return ReplicaRpcReply::Refused("not a station")
     }
-    let want_gen = rpc_opt_str_field(req, "gen")
+    let want_gen = station_common::json_str_field(req, "gen")
     match replica_scan_held_with(state.fs, state.data_dir, state.sep, ws, origin) {
       Err(e) => return ReplicaRpcReply::Refused(e)
       Ok(held) => match want_gen {
@@ -1586,8 +1268,8 @@ pub fn handle_whole_replica_rpc(
     if !station_replica::is_station(origin) {
       return ReplicaRpcReply::Refused("not a copy's name")
     }
-    let gen_opt = rpc_opt_str_field(req, "gen")
-    let name = rpc_str_field(req, "name")
+    let gen_opt = station_common::json_str_field(req, "gen")
+    let name = jstr_or(req, "name", "")
     let root = rpc_replicas_root(state.data_dir, state.sep)
     let base_rel = rpc_origin_rel(ws, origin)
     let rel = match gen_opt {
@@ -1610,18 +1292,12 @@ pub fn handle_whole_replica_rpc(
         }
       }
     }
-    match rpc_reject_symlinks_along(state.fs, root, rel) {
-      Err(e) => return ReplicaRpcReply::Refused(e)
-      Ok(_) => ()
-    }
+    match rpc_reject_symlinks_along(state.fs, root, rel) { Err(e) => return ReplicaRpcReply::Refused(e), Ok(_) => () }
     let full = nodepath::join("/", [root, rel])
     let size = match (state.fs.lstat_raw_err)(full) {
       Err(-2) => return ReplicaRpcReply::Refused(name + " is not kept here")
       Err(code) => return ReplicaRpcReply::Refused("stat failed (code=" + code.to_string() + ")")
-      Ok(st) => match rpc_parse_lstat_file_size(st) {
-        Some(sz) => sz
-        None => return ReplicaRpcReply::Refused(name + " is not kept here")
-      }
+      Ok(st) => match rpc_parse_lstat_file_size(st) { Some(sz) => sz, None => return ReplicaRpcReply::Refused(name + " is not kept here") }
     }
     match (state.fs.open_ro_nofollow)(root, rel) {
       Err(-2) => return ReplicaRpcReply::Refused(name + " is not kept here")
@@ -1653,10 +1329,7 @@ pub fn handle_whole_replica_rpc(
         None => {
           if replica_has_newer_head_with(state.fs, state.data_dir, state.sep, ws, origin) {
             return ReplicaRpcReply::JsonOk(
-              base_codec::json_obj([
-                ("kept", base_codec::json_bool(false)),
-                ("newer", base_codec::json_bool(true)),
-              ]),
+              base_codec::json_obj([("kept", base_codec::json_bool(false)), ("newer", base_codec::json_bool(true))]),
             )
           }
           return ReplicaRpcReply::JsonOk(base_codec::json_obj([("kept", base_codec::json_bool(false))]))
@@ -1665,14 +1338,8 @@ pub fn handle_whole_replica_rpc(
           let cache_key = ws + "\u{0000}" + origin + "\u{0000}" + holding.gen + "\u{0000}" + thread.to_string()
           match state.chat_cache.get(cache_key) {
             Some(cached_bytes) => {
-              let meta = base_codec::json_obj([
-                ("kept", base_codec::json_bool(true)),
-                ("size", base_codec::json_int(cached_bytes.length())),
-              ])
-              let parsed_v1 = match base_codec::json_parse(cached_bytes.to_string()) {
-                base_codec::JsonParseResult::Ok(j) => j
-                _ => meta
-              }
+              let meta = base_codec::json_obj([("kept", base_codec::json_bool(true)), ("size", base_codec::json_int(cached_bytes.length()))])
+              let parsed_v1 = match base_codec::json_parse(cached_bytes.to_string()) { base_codec::JsonParseResult::Ok(j) => j, _ => meta }
               return ReplicaRpcReply::BytesOk(meta, cached_bytes, parsed_v1)
             }
             None => ()
@@ -1694,18 +1361,15 @@ pub fn handle_whole_replica_rpc(
     let data_bytes = match bin_opt {
       Some(b) => b
       None => match base_codec::json_get(req, "data") {
-        Some(base_codec::Json::Str(b64)) => match base64::decode(b64) {
-          Ok(b) => b
-          Err(_) => return ReplicaRpcReply::Refused("invalid base64 payload")
-        }
+        Some(base_codec::Json::Str(b64)) => match base64::decode(b64) { Ok(b) => b, Err(_) => return ReplicaRpcReply::Refused("invalid base64 payload") }
         _ => return ReplicaRpcReply::Refused("nothing sent")
       }
     }
-    let kind = rpc_str_field(req, "kind")
-    let gen = rpc_str_field(req, "gen")
-    let name = rpc_str_field(req, "name")
+    let kind = jstr_or(req, "kind", "")
+    let gen = jstr_or(req, "gen", "")
+    let name = jstr_or(req, "name", "")
     match replica_put_buffered(state, ws, origin, kind, gen, name, data_bytes, now_ms) {
-      Ok(_) => return ReplicaRpcReply::JsonOk(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
+      Ok(_) => return ReplicaRpcReply::JsonOk(jok_json())
       Err(e) => return ReplicaRpcReply::Refused(e)
     }
   }
@@ -1717,13 +1381,10 @@ pub fn handle_whole_replica_rpc(
     if peer != origin {
       return ReplicaRpcReply::Refused("only the station a copy is of folds it")
     }
-    let gen = rpc_str_field(req, "gen")
-    let batches = rpc_str_list_field(req, "batches")
-    let files = rpc_str_list_field(req, "files")
-    match replica_drop_copy(state, ws, origin, gen, batches, files, now_ms) {
-      Ok(_) => return ReplicaRpcReply::JsonOk(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
-      Err(e) => return ReplicaRpcReply::Refused(e)
-    }
+    let gen = jstr_or(req, "gen", "")
+    let batches = jstr_arr_field(req, "batches")
+    let files = jstr_arr_field(req, "files")
+    match replica_drop_copy(state, ws, origin, gen, batches, files, now_ms) { Ok(_) => return ReplicaRpcReply::JsonOk(jok_json()), Err(e) => return ReplicaRpcReply::Refused(e) }
   }
 
   ReplicaRpcReply::Refused("no such replica request")
@@ -1770,10 +1431,7 @@ fn persist_retire_taking(state : ReplicaRpcState, rec : RetireTakingRecord) -> R
     ("step", base_codec::json_str(rec.step)),
     (
       "error",
-      match rec.error {
-        Some(e) => base_codec::json_str(e)
-        None => base_codec::json_null()
-      },
+      jopt_str(rec.error),
     ),
     ("updatedAt", base_codec::json_int64(rec.updated_at)),
   ])
@@ -1781,16 +1439,9 @@ fn persist_retire_taking(state : ReplicaRpcState, rec : RetireTakingRecord) -> R
 }
 
 fn retire_room_json_with(fs : ReplicaRpcFs, data_dir : String) -> base_codec::Json {
-  let free_j = match (fs.disk_free)(data_dir) {
-    Some(avail) => base_codec::json_int64(avail)
-    None => base_codec::json_null()
-  }
+  let free_j = jopt_i64((fs.disk_free)(data_dir))
   let clones = (fs.clones_at)(data_dir)
-  base_codec::json_obj([
-    ("free", free_j),
-    ("clones", base_codec::json_bool(clones)),
-    ("git", base_codec::json_bool(true)),
-  ])
+  base_codec::json_obj([("free", free_j), ("clones", base_codec::json_bool(clones)), ("git", base_codec::json_bool(true))])
 }
 
 pub fn handle_whole_retire_rpc(
@@ -1804,11 +1455,11 @@ pub fn handle_whole_retire_rpc(
   now_ms : Int64,
   on_tell : Option[(String, String) -> Result[Unit, String]] = None,
 ) -> ReplicaRpcReply {
-  let ws = rpc_str_field(req, "workspace")
+  let ws = jstr_or(req, "workspace", "")
   if !station_replica::is_workspace(ws) || ws != env_ws || !in_workspace(peer, ws) {
     return ReplicaRpcReply::Refused("not a station of this workspace")
   }
-  let method = rpc_str_field(req, "method")
+  let method = jstr_or(req, "method", "")
 
   if method == "retire.took" {
     match state.retire_status.get(ws) {
@@ -1821,11 +1472,11 @@ pub fn handle_whole_retire_rpc(
       }
       None => ()
     }
-    return ReplicaRpcReply::JsonOk(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
+    return ReplicaRpcReply::JsonOk(jok_json())
   }
 
   if method == "retire.failed" {
-    let err_msg = rpc_str_field(req, "error")
+    let err_msg = jstr_or(req, "error", "")
     match state.retire_status.get(ws) {
       Some(st) => {
         if st.to == peer {
@@ -1836,12 +1487,12 @@ pub fn handle_whole_retire_rpc(
       }
       None => ()
     }
-    return ReplicaRpcReply::JsonOk(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
+    return ReplicaRpcReply::JsonOk(jok_json())
   }
 
   if method == "retire.tell" {
-    let session = rpc_str_field(req, "session")
-    let text = rpc_truncate_chars(rpc_str_field(req, "text"), RETIRE_TELL_MAX_CHARS)
+    let session = jstr_or(req, "session", "")
+    let text = rpc_truncate_chars(jstr_or(req, "text", ""), RETIRE_TELL_MAX_CHARS)
     if session.length() == 0 || text.length() == 0 {
       return ReplicaRpcReply::Refused("session and text are needed")
     }
@@ -1852,29 +1503,20 @@ pub fn handle_whole_retire_rpc(
         break
       }
     }
-    let is_driver = match state.retire_drivers.get(peer) {
-      Some(s) => s == session
-      None => false
-    }
+    let is_driver = match state.retire_drivers.get(peer) { Some(s) => s == session, None => false }
     if !is_formerly && !is_driver {
       return ReplicaRpcReply::Refused("no session here asked for that station's retirement")
     }
     match on_tell {
       None => return ReplicaRpcReply::Refused("nobody to tell here")
-      Some(tell_fn) => match tell_fn(session, text) {
-        Ok(_) => return ReplicaRpcReply::JsonOk(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
-        Err(e) => return ReplicaRpcReply::Refused(e)
-      }
+      Some(tell_fn) => match tell_fn(session, text) { Ok(_) => return ReplicaRpcReply::JsonOk(jok_json()), Err(e) => return ReplicaRpcReply::Refused(e) }
     }
   }
 
   if method == "retire.ask" {
-    let op = rpc_str_field(req, "op")
+    let op = jstr_or(req, "op", "")
     if op == "start" || op == "hand_over" {
-      match station_replica::check_retire_allowed() {
-        Err(e) => return ReplicaRpcReply::Refused(e)
-        Ok(_) => ()
-      }
+      match station_replica::check_retire_allowed() { Err(e) => return ReplicaRpcReply::Refused(e), Ok(_) => () }
     }
     if op == "status" {
       let cur_j = match state.retire_status.get(ws) {
@@ -1892,12 +1534,12 @@ pub fn handle_whole_retire_rpc(
         return ReplicaRpcReply::Refused("station is in read-only handover")
       }
       state.retire_status.remove(ws)
-      return ReplicaRpcReply::JsonOk(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
+      return ReplicaRpcReply::JsonOk(jok_json())
     }
     return ReplicaRpcReply::Refused("retiring a station is disabled; use station_move instead")
   }
 
-  let origin = rpc_str_field(req, "origin")
+  let origin = jstr_or(req, "origin", "")
   if origin != peer {
     return ReplicaRpcReply::Refused("a station's own chats only")
   }
@@ -1916,7 +1558,7 @@ pub fn handle_whole_retire_rpc(
   }
 
   if method == "retire.lacking" {
-    let hashes = rpc_str_list_field(req, "hashes")
+    let hashes = jstr_arr_field(req, "hashes")
     if hashes.length() > RETIRE_LACKING_MAX {
       return ReplicaRpcReply::Refused("at most " + RETIRE_LACKING_MAX.to_string() + " files' hashes")
     }
@@ -1938,10 +1580,7 @@ pub fn handle_whole_retire_rpc(
       }
     }
     return ReplicaRpcReply::JsonOk(
-      base_codec::json_obj([
-        ("lacking", base_codec::json_arr(lacking)),
-        ("pack", base_codec::json_str(RETIRE_PACK_ENCODING)),
-      ]),
+      base_codec::json_obj([("lacking", base_codec::json_arr(lacking)), ("pack", base_codec::json_str(RETIRE_PACK_ENCODING))]),
     )
   }
 
@@ -1949,10 +1588,7 @@ pub fn handle_whole_retire_rpc(
     if read_only_handover {
       return ReplicaRpcReply::Refused("station is in read-only handover")
     }
-    let keep = match base_codec::json_get(req, "keep") {
-      Some(base_codec::Json::Bool(true)) => true
-      _ => false
-    }
+    let keep = jbool_or(req, "keep", false)
     if keep {
       match state.retire_taking.get(peer) {
         Some(t) => {
@@ -1964,12 +1600,12 @@ pub fn handle_whole_retire_rpc(
         }
         None => ()
       }
-      return ReplicaRpcReply::JsonOk(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
+      return ReplicaRpcReply::JsonOk(jok_json())
     }
     state.retire_taking.remove(peer)
     let _ = (state.fs.unlink)(rpc_taking_file(state.data_dir, state.sep, peer))
     (state.fs.remove_tree)(nodepath::join(state.sep, [state.data_dir, "replica", "carried", ws, peer]))
-    return ReplicaRpcReply::JsonOk(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
+    return ReplicaRpcReply::JsonOk(jok_json())
   }
 
   ReplicaRpcReply::Refused("no such retire request")
