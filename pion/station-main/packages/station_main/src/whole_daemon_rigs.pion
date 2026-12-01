@@ -1,0 +1,770 @@
+// Whole-station rig access requests (`station_use` / `rig_requests` SQLite persistence + approval cards
+// + `card_outbox` atomic outcomes) and member HTTP `/rigs/*` & `POST /mode` routes
+// (1:1 with Node `station/src/rigs/module.ts` & `station/src/rigs/requests.ts`).
+
+import "base_codec"
+import "form"
+import "host_shim"
+import "sql_db"
+import "station_api"
+import "station_cloud"
+import "station_common"
+import "station_http"
+import "station_rig"
+import "station_rules_bridge"
+import "station_store"
+import "station_sys"
+import "station_whole"
+import "url"
+
+pub fn build_daemon_rig_requests(
+  ctx : DaemonCtx,
+  core : station_whole::WholeCore,
+  rig_req_cards : Map[String, (Int64, String)],
+) -> station_rig::RigRequests {
+  station_rig::RigRequests::new(station_rig::RequestsDeps::{
+    self_station: fn() -> String { ctx.station_key.id },
+    now_ms: host_shim::wall_ms,
+    session_archived: fn(sess : String) -> Bool {
+      match core.store.require_open() {
+        Ok(s) => match s.get_session(sess) {
+          Ok(Some(row)) => row.archived_at is Some(_)
+          _ => true
+        }
+        Err(_) => false
+      }
+    },
+    session_chat: fn(sess : String) -> Option[String] {
+      match core.store.require_open() {
+        Ok(s) => match s.db.first(
+          "SELECT t.channel, t.thread_ts FROM thread_sessions ts JOIN threads t ON t.id = ts.thread WHERE ts.session = ?1 ORDER BY t.id DESC LIMIT 1",
+          [base_codec::json_str(sess)],
+        ) {
+          Ok(Some(row)) => {
+            let ch = match row.get("channel") { Some(base_codec::Json::Str(v)) => v; _ => "CHAT" }
+            let ts = match row.get("thread_ts") { Some(base_codec::Json::Str(v)) => v; _ => sess }
+            Some(ch + "/" + ts)
+          }
+          _ => Some("CHAT/" + sess)
+        }
+        Err(_) => Some("CHAT/" + sess)
+      }
+    },
+    session_starter: fn(sess : String) -> Option[String] {
+      match core.store.require_open() {
+        Ok(s) => match s.db.first("SELECT created_by FROM sessions WHERE key = ?1", [base_codec::json_str(sess)]) {
+          Ok(Some(row)) => match row.get("created_by") {
+            Some(base_codec::Json::Str(v)) if v.length() > 0 => Some(v)
+            _ => None
+          }
+          _ => None
+        }
+        Err(_) => None
+      }
+    },
+    chat_title: fn(sess : String, _chat : String) -> Option[String] {
+      match core.store.require_open() {
+        Ok(s) => match s.db.first(
+          "SELECT t.title FROM thread_sessions ts JOIN threads t ON t.id = ts.thread WHERE ts.session = ?1 ORDER BY t.id DESC LIMIT 1",
+          [base_codec::json_str(sess)],
+        ) {
+          Ok(Some(row)) => match row.get("title") { Some(base_codec::Json::Str(v)) => Some(v); _ => None }
+          _ => None
+        }
+        Err(_) => None
+      }
+    },
+    next_id: fn() -> String {
+      match station_sys::random_bytes(8) {
+        Ok(b) => "rq-" + base_codec::hex_encode(b)
+        Err(_) => "rq-" + host_shim::wall_ms().to_string()
+      }
+    },
+    bring: fn(_r : station_rig::RigRequest) -> Result[Int64, station_rig::BringError] {
+      Err(station_rig::BringError::Unavailable("async"))
+    },
+    release_remote: fn(r : station_rig::RigRequest, rev : Option[(station_rig::Signed[station_rig::RevokeBody], form::Json, Option[Array[form::Json]])]) -> Unit {
+      let rpc_req = match rev {
+        Some((_, sj, ch_opt)) => {
+          let ch_j = match ch_opt {
+            Some(xs) => {
+              let arr : Array[base_codec::Json] = []
+              for i in 0..<xs.length() { arr.push(station_rules_bridge::form_to_base(xs[i])) }
+              base_codec::json_arr(arr)
+            }
+            None => base_codec::json_null()
+          }
+          base_codec::json_obj([
+            ("method", base_codec::json_str("rig.revoke")),
+            ("workspace", base_codec::json_str(r.ws)),
+            ("signed", station_rules_bridge::form_to_base(sj)),
+            ("chain", ch_j),
+          ])
+        }
+        None => base_codec::json_obj([
+          ("method", base_codec::json_str("rig.release")),
+          ("workspace", base_codec::json_str(r.ws)),
+          ("request", base_codec::json_str(r.id)),
+        ])
+      }
+      let _ = ctx.ask_peer_rpc_outcome(r.rig, r.ws, rpc_req, fn(_o : PeerAskOutcome) -> Unit { () })
+    },
+    notify: fn(_sess : String, _text : String) -> Unit { () },
+    told: fn(r : station_rig::RigRequest) -> Unit {
+      let now_ms = host_shim::wall_ms()
+      match r.status {
+        station_rig::RequestStatus::Pending => {
+          if !rig_req_cards.contains(r.id) {
+            match station_whole::post_rig_request_card(core, r, now_ms) {
+              Some(pair) => rig_req_cards.set(r.id, pair)
+              None => ()
+            }
+          }
+          match core.store.require_open() {
+            Ok(s) => { let _ = station_whole::persist_rig_req_sql(s.db, r, rig_req_cards.get(r.id)) }
+            Err(_) => ()
+          }
+        }
+        _ => ()
+      }
+    },
+  })
+}
+
+fn parse_form_chain_opt(op : base_codec::Json) -> Option[Array[form::Json]] {
+  match base_codec::json_get(op, "chain") {
+    Some(base_codec::Json::Arr(xs)) => {
+      let out : Array[form::Json] = []
+      for i in 0..<xs.length() { out.push(station_rules_bridge::base_to_form(xs[i])) }
+      Some(out)
+    }
+    _ => None
+  }
+}
+
+fn dispatch_rig_admin_routes(
+  rt : WholeDaemonRuntime,
+  ctx : DaemonCtx,
+  st : WholeRuntimeState,
+  astream : AdminStreamState,
+  head : AdminReqHead,
+  norm_path : String,
+  norm_query : url::QueryParams,
+  peer_id : station_whole::PeerIdentity,
+  body : Bytes,
+  now_w : Int64,
+) -> Bool {
+  let is_rig_route = (head.method == "GET" && norm_path == "/rigs")
+  || (head.method == "POST" && norm_path == "/mode")
+  || norm_path.starts_with("/rigs/")
+  if !is_rig_route { return false }
+  match rt.check_oldest_core_fast(st, head.method, head.path, head.headers) {
+    Some(old_resp) => {
+      rt.send_admin_resp_and_finish(ctx, astream.sid, old_resp)
+      astream.mode = AdminStreamMode::Done
+      return true
+    }
+    None => ()
+  }
+  let v = match peer_id {
+    station_whole::PeerIdentity::AuthenticatedMember(m, _) => m
+    _ => {
+      rt.send_admin_resp_and_finish(ctx, astream.sid, station_api::json_error(403, "unauthenticated peer rejected"))
+      astream.mode = AdminStreamMode::Done
+      return true
+    }
+  }
+  let ws = v.workspace
+  let now_s = (now_w / 1000L).to_double()
+  let reqs = st.rig_reqs
+
+  // 1. GET /rigs
+  if head.method == "GET" && norm_path == "/rigs" {
+    rt.send_admin_resp_and_finish(ctx, astream.sid, build_rigs_list_resp(ctx, ws, now_s))
+    astream.mode = AdminStreamMode::Done
+    return true
+  }
+
+  // 2. POST /mode
+  if head.method == "POST" && norm_path == "/mode" {
+    rt.send_admin_resp_and_finish(ctx, astream.sid, handle_post_mode(ctx, ws, v.sub, v.email, v.name, body, now_w, now_s))
+    astream.mode = AdminStreamMode::Done
+    return true
+  }
+
+  // 3. POST /rigs/requests/:id/decide
+  if head.method == "POST" && norm_path.starts_with("/rigs/requests/") && norm_path.ends_with("/decide") {
+    let req_id = norm_path.slice(15, norm_path.length() - 7)
+    let sid = astream.sid
+    handle_rig_request_decide(ctx, st, v, req_id, body, now_w, fn(resp : station_http::HttpResponse) -> Unit {
+      rt.send_admin_resp_and_finish(ctx, sid, resp)
+      astream.mode = AdminStreamMode::Done
+    })
+    return true
+  }
+
+  // 4. POST /rigs/requests/:id/revoke
+  if head.method == "POST" && norm_path.starts_with("/rigs/requests/") && norm_path.ends_with("/revoke") {
+    if body.length() > station_rig::rig_request_signed_max {
+      rt.send_admin_resp_and_finish(ctx, astream.sid, station_api::json_error(413, "too large"))
+      astream.mode = AdminStreamMode::Done
+      return true
+    }
+    let req_id = norm_path.slice(15, norm_path.length() - 7)
+    let op = match base_codec::json_parse(body.to_string()) {
+      base_codec::JsonParseResult::Ok(j) => j
+      _ => base_codec::json_obj([])
+    }
+    let signed_f = match base_codec::json_get(op, "signed") { Some(sj) => Some(station_rules_bridge::base_to_form(sj)); None => None }
+    let chain_opt = parse_form_chain_opt(op)
+    match reqs.revoke(v.sub, req_id, ws, signed_f, chain_opt) {
+      Some(why) => {
+        rt.send_admin_resp_and_finish(ctx, astream.sid, station_api::json_error(422, why))
+        astream.mode = AdminStreamMode::Done
+        return true
+      }
+      None => ()
+    }
+    match reqs.get(req_id) {
+      Some(r) => {
+        let card_opt = st.rig_req_cards.get(r.id)
+        let _ = station_whole::save_rig_req_with_outcome(st.core, r, card_opt, now_w)
+        rt.send_admin_resp_and_finish(ctx, astream.sid, station_api::json_status(200, base_codec::json_obj([("request", station_whole::rig_req_public_json(r, card_opt))])))
+      }
+      None => rt.send_admin_resp_and_finish(ctx, astream.sid, station_api::json_status(200, base_codec::json_obj([("request", base_codec::json_null())])))
+    }
+    astream.mode = AdminStreamMode::Done
+    return true
+  }
+
+  // 5. POST /rigs/:id/full, /settings, /devices, /join and GET /rigs/:id/log
+  if norm_path.length() > 71 {
+    let rig_id = norm_path.slice(6, 70)
+    let suffix = norm_path.slice(70, norm_path.length())
+    if station_rules_bridge::is_hex32(rig_id) {
+      let op = match base_codec::json_parse(body.to_string()) {
+        base_codec::JsonParseResult::Ok(j) => j
+        _ => base_codec::json_obj([])
+      }
+      if head.method == "POST" && suffix == "/full" {
+        if v.role != "owner" && v.role != "admin" {
+          rt.send_admin_resp_and_finish(ctx, astream.sid, station_api::json_error(403, "only the workspace's owners and admins add a whole station"))
+          astream.mode = AdminStreamMode::Done
+          return true
+        }
+        let rpc_req = base_codec::json_obj([
+          ("method", base_codec::json_str("rig.full")),
+          ("workspace", base_codec::json_str(ws)),
+          ("signed", match base_codec::json_get(op, "signed") { Some(sj) => sj; None => base_codec::json_null() }),
+          ("chain", match base_codec::json_get(op, "chain") { Some(cj) => cj; None => base_codec::json_null() }),
+        ])
+        let sid = astream.sid
+        let _ = ctx.ask_peer_rpc_outcome(rig_id, ws, rpc_req, fn(outcome : PeerAskOutcome) -> Unit {
+          match outcome {
+            PeerAskOutcome::Ok(_) => rt.send_admin_resp_and_finish(ctx, sid, station_api::json_status(200, base_codec::json_obj([("ok", base_codec::json_bool(true))])))
+            PeerAskOutcome::Refused(msg) => rt.send_admin_resp_and_finish(ctx, sid, station_api::json_error(422, msg))
+            PeerAskOutcome::Transport(msg) => rt.send_admin_resp_and_finish(ctx, sid, station_api::json_error(504, msg))
+          }
+          astream.mode = AdminStreamMode::Done
+        })
+        return true
+      }
+      if head.method == "GET" && suffix == "/log" {
+        let limit = match norm_query.get("limit") {
+          Some(ls) => match base_codec::parse_int64_str(ls) { Some(n) => n.to_int(); None => 50 }
+          None => 50
+        }
+        let rpc_req = base_codec::json_obj([
+          ("method", base_codec::json_str("rig.log")),
+          ("workspace", base_codec::json_str(ws)),
+          ("limit", base_codec::json_int(limit)),
+        ])
+        let sid = astream.sid
+        let _ = ctx.ask_peer_rpc_outcome(rig_id, ws, rpc_req, fn(outcome : PeerAskOutcome) -> Unit {
+          match outcome {
+            PeerAskOutcome::Ok(res) => rt.send_admin_resp_and_finish(ctx, sid, station_api::json_status(200, res))
+            PeerAskOutcome::Refused(msg) => rt.send_admin_resp_and_finish(ctx, sid, station_api::json_error(422, msg))
+            PeerAskOutcome::Transport(msg) => rt.send_admin_resp_and_finish(ctx, sid, station_api::json_error(504, msg))
+          }
+          astream.mode = AdminStreamMode::Done
+        })
+        return true
+      }
+      if head.method == "POST" && (suffix == "/settings" || suffix == "/devices" || suffix == "/join") {
+        let mname = if suffix == "/settings" { "rig.settings" } else if suffix == "/devices" { "rig.device" } else { "rig.join" }
+        let rpc_req = base_codec::json_obj([
+          ("method", base_codec::json_str(mname)),
+          ("workspace", base_codec::json_str(ws)),
+          ("signed", match base_codec::json_get(op, "signed") { Some(sj) => sj; None => base_codec::json_null() }),
+          ("chain", match base_codec::json_get(op, "chain") { Some(cj) => cj; None => base_codec::json_null() }),
+        ])
+        let sid = astream.sid
+        let _ = ctx.ask_peer_rpc_outcome(rig_id, ws, rpc_req, fn(outcome : PeerAskOutcome) -> Unit {
+          match outcome {
+            PeerAskOutcome::Ok(res) => rt.send_admin_resp_and_finish(ctx, sid, station_api::json_status(200, res))
+            PeerAskOutcome::Refused(msg) => rt.send_admin_resp_and_finish(ctx, sid, station_api::json_error(422, msg))
+            PeerAskOutcome::Transport(msg) => rt.send_admin_resp_and_finish(ctx, sid, station_api::json_error(504, msg))
+          }
+          astream.mode = AdminStreamMode::Done
+        })
+        return true
+      }
+    }
+  }
+  false
+}
+
+fn build_rigs_list_resp(ctx : DaemonCtx, ws : String, now_s : Double) -> station_http::HttpResponse {
+  let roster = build_cloud_roster(ctx.cloud, now_s, ctx.cloud.peers_current, rig_adds=Some(ctx.rig_adds))
+  let rigs_arr : Array[base_codec::Json] = []
+  match roster.membership(ws) {
+    Some(rm) => {
+      for i in 0..<rm.rigs.length() {
+        let r = rm.rigs[i]
+        let mut peer_online = false
+        if ctx.cloud.peers_current {
+          match ctx.cloud.membership(ws, now_s) {
+            Some(cm) => {
+              for pi in 0..<cm.peers.length() {
+                let p = cm.peers[pi]
+                if station_common::json_str_field(p, "id").unwrap_or("") == r.id {
+                  peer_online = match station_common::json_bool_field(p, "online") {
+                    Some(v) => v
+                    None => match base_codec::json_get(p, "ips") {
+                      Some(base_codec::Json::Arr(xs)) => xs.length() > 0
+                      _ => station_common::json_str_field(p, "relay").unwrap_or("").length() > 0
+                    }
+                  }
+                  break
+                }
+              }
+            }
+            None => ()
+          }
+        }
+        rigs_arr.push(base_codec::json_obj([
+          ("id", base_codec::json_str(r.id)),
+          ("name", base_codec::json_str(r.name)),
+          ("owner", base_codec::json_str(r.owner)),
+          ("ownerEmail", base_codec::json_str(r.owner_email)),
+          ("ownerName", base_codec::json_str(r.owner_name)),
+          ("online", base_codec::json_bool(peer_online)),
+        ]))
+      }
+    }
+    None => ()
+  }
+  station_api::json_status(200, base_codec::json_obj([
+    ("workspace", base_codec::json_str(ws)),
+    ("rigs", base_codec::json_arr(rigs_arr)),
+  ]))
+}
+
+fn handle_post_mode(
+  ctx : DaemonCtx,
+  ws : String,
+  sub : String,
+  email : String,
+  name : String,
+  body : Bytes,
+  now_w : Int64,
+  now_s : Double,
+) -> station_http::HttpResponse {
+  let op = match base_codec::json_parse(body.to_string()) {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => base_codec::json_obj([])
+  }
+  let mode_s = match base_codec::json_get(op, "mode") { Some(base_codec::Json::Str(s)) => s; _ => "" }
+  let person_s = match base_codec::json_get(op, "person") { Some(base_codec::Json::Str(s)) => s; _ => "" }
+  let cs = match ctx.cloud.state {
+    Some(c) => c
+    None => return station_api::json_error(503, "station cloud state is unavailable")
+  }
+  if mode_s != "tasks" || !station_rules_bridge::is_hex32(person_s) {
+    return station_api::json_error(400, "mode tasks, with its person's own lock")
+  }
+  if ctx.cloud.membership(ws, now_s) is None || ctx.cloud.rig_in(ws) is Some(_) {
+    return station_api::json_error(409, "this station is not a whole station in this workspace")
+  }
+  cs.rig_pending.set(ws, station_cloud::RigPendingEntry::{
+    rig: station_cloud::RigSelf::{ owner: sub, owner_email: email, owner_name: name, person: person_s },
+    at: now_w / 1000L,
+  })
+  match ctx.cloud.save_state() {
+    Ok(_) => station_api::json_status(200, base_codec::json_obj([("ok", base_codec::json_bool(true))]))
+    Err(e) => {
+      cs.rig_pending.remove(ws)
+      station_api::json_error(500, "failed to save cloud state: " + e)
+    }
+  }
+}
+
+fn handle_rig_request_decide(
+  ctx : DaemonCtx,
+  st : WholeRuntimeState,
+  v : station_api::Viewer,
+  req_id : String,
+  body : Bytes,
+  now_w : Int64,
+  reply : (station_http::HttpResponse) -> Unit,
+) -> Unit {
+  if body.length() > station_rig::rig_request_signed_max {
+    reply(station_api::json_error(413, "too large"))
+    return
+  }
+  let op = match base_codec::json_parse(body.to_string()) {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => base_codec::json_obj([])
+  }
+  let allow = match base_codec::json_get(op, "allow") { Some(base_codec::Json::Bool(true)) => true; _ => false }
+  let signed_opt : Option[form::Json] = if allow {
+    match base_codec::json_get(op, "signed") { Some(sj) => Some(station_rules_bridge::base_to_form(sj)); None => None }
+  } else {
+    None
+  }
+  let chain_opt = parse_form_chain_opt(op)
+  let ws = v.workspace
+  match st.rig_reqs.decide(v.sub, req_id, ws, signed_opt, chain_opt) {
+    Some(why) => {
+      reply(station_api::json_error(422, why))
+      return
+    }
+    None => ()
+  }
+  let r = match st.rig_reqs.get(req_id) {
+    Some(x) => x
+    None => {
+      reply(station_api::json_error(404, "no such request"))
+      return
+    }
+  }
+  let card_opt = st.rig_req_cards.get(r.id)
+  if !allow {
+    match station_whole::save_rig_req_with_outcome(st.core, r, card_opt, now_w) {
+      Ok(_) => reply(station_api::json_status(200, base_codec::json_obj([("request", station_whole::rig_req_public_json(r, card_opt))])))
+      Err(e) => {
+        r.status = station_rig::RequestStatus::Pending
+        reply(station_api::json_error(500, e))
+      }
+    }
+    return
+  }
+  let signed_b = match base_codec::json_get(op, "signed") { Some(sj) => sj; None => base_codec::json_null() }
+  let chain_b = match base_codec::json_get(op, "chain") { Some(cj) => cj; None => base_codec::json_null() }
+  let rpc_req = base_codec::json_obj([
+    ("method", base_codec::json_str("rig.grant")),
+    ("workspace", base_codec::json_str(ws)),
+    ("signed", signed_b),
+    ("chain", chain_b),
+  ])
+  let _ = ctx.ask_peer_rpc_outcome(r.rig, ws, rpc_req, fn(outcome : PeerAskOutcome) -> Unit {
+    let now_done = host_shim::wall_ms()
+    match outcome {
+      PeerAskOutcome::Ok(res) => {
+        r.delivered = true
+        match base_codec::json_get(res, "until") {
+          Some(base_codec::Json::Num(u, _)) => r.until = Some(u.to_int64())
+          _ => ()
+        }
+        match station_whole::save_rig_req_with_outcome(st.core, r, card_opt, now_done) {
+          Ok(_) => reply(station_api::json_status(200, base_codec::json_obj([("request", station_whole::rig_req_public_json(r, card_opt))])))
+          Err(e) => {
+            r.status = station_rig::RequestStatus::Pending
+            reply(station_api::json_error(500, e))
+          }
+        }
+      }
+      PeerAskOutcome::Refused(msg) => {
+        r.status = station_rig::RequestStatus::Denied
+        r.why = Some("这台 station 拒绝了这份授权：" + msg)
+        r.signed = None
+        r.signed_json = None
+        r.chain = None
+        let _ = station_whole::save_rig_req_with_outcome(st.core, r, card_opt, now_done)
+        reply(station_api::json_status(200, base_codec::json_obj([("request", station_whole::rig_req_public_json(r, card_opt))])))
+      }
+      PeerAskOutcome::Transport(_) => {
+        let _ = station_whole::save_rig_req_with_outcome(st.core, r, card_opt, now_done)
+        reply(station_api::json_status(200, base_codec::json_obj([("request", station_whole::rig_req_public_json(r, card_opt))])))
+      }
+    }
+  })
+}
+
+fn dispatch_local_rig_admin_http(
+  ctx : DaemonCtx,
+  st : WholeRuntimeState,
+  peer_id : station_whole::PeerIdentity,
+  req : station_http::HttpRequest,
+  sub_target : String,
+  now_w : Int64,
+) -> Option[station_http::HandlerAction] {
+  let norm_raw = station_whole::normalize_api_path(sub_target)
+  let (norm_path, _, _) = station_http::parse_request_target(norm_raw)
+  if !(norm_path == "/rigs" || norm_path == "/mode" || norm_path.starts_with("/rigs/")) {
+    return None
+  }
+  let v = match peer_id {
+    station_whole::PeerIdentity::AuthenticatedMember(v, _) => v
+    station_whole::PeerIdentity::LocalOwner(v) => v
+    _ => return Some(station_http::HandlerAction::Respond(station_api::json_error(403, "unauthenticated peer rejected")))
+  }
+  let ws = v.workspace
+  let now_s = (now_w / 1000L).to_double()
+  if req.method == "GET" && norm_path == "/rigs" {
+    return Some(station_http::HandlerAction::Respond(build_rigs_list_resp(ctx, ws, now_s)))
+  }
+  if req.method == "POST" && norm_path == "/mode" {
+    return Some(station_http::HandlerAction::Respond(handle_post_mode(ctx, ws, v.sub, v.email, v.name, req.body, now_w, now_s)))
+  }
+  if req.method == "POST" && norm_path.starts_with("/rigs/requests/") && norm_path.ends_with("/decide") {
+    let req_id = norm_path.slice(15, norm_path.length() - 7)
+    let sync_resp : Array[Option[station_http::HttpResponse]] = [None]
+    let deferred : Array[Bool] = [false]
+    let conn_id = req.conn_id
+    handle_rig_request_decide(ctx, st, v, req_id, req.body, now_w, fn(resp : station_http::HttpResponse) -> Unit {
+      if deferred[0] {
+        let _ = st.mcp_srv.respond_with_callbacks(conn_id, station_http::HandlerAction::Respond(resp), st.mcp_cb)
+      } else {
+        sync_resp[0] = Some(resp)
+      }
+    })
+    match sync_resp[0] {
+      Some(resp) => return Some(station_http::HandlerAction::Respond(resp))
+      None => {
+        deferred[0] = true
+        return Some(station_http::HandlerAction::Defer)
+      }
+    }
+  }
+  None
+}
+
+fn commit_rig_due_with(
+  cloud : station_cloud::CloudStore,
+  now_s : Double,
+  on_rig_only : (String) -> Unit,
+  on_leave_ws : (String, Bool) -> Unit,
+  on_clear_grants : (String) -> Unit,
+) -> Bool {
+  let cs = match cloud.state {
+    Some(c) => c
+    None => return false
+  }
+  if cs.rig_due.length() == 0 {
+    return false
+  }
+  let mut changed = false
+  for i in 0..<cs.rig_due.length() {
+    let ws = cs.rig_due[i]
+    match cs.rig_pending.get(ws) {
+      Some(pend) => {
+        let full_ms = cloud.full_memberships(now_s)
+        let mut remaining_full = 0
+        for fi in 0..<full_ms.length() {
+          if full_ms[fi].workspace != ws {
+            remaining_full = remaining_full + 1
+          }
+        }
+        if remaining_full == 0 {
+          on_rig_only(ws)
+        } else {
+          on_leave_ws(ws, ws == cs.workspace)
+        }
+        on_clear_grants(ws)
+        if ws == cs.workspace {
+          cs.rig = Some(pend.rig)
+          cs.rigs = []
+        } else {
+          for ji in 0..<cs.joined.length() {
+            if cs.joined[ji].workspace == ws {
+              let j = cs.joined[ji]
+              cs.joined[ji] = station_cloud::Joined::{
+                workspace: j.workspace,
+                workspace_name: j.workspace_name,
+                workspace_emoji: j.workspace_emoji,
+                workspace_icon: j.workspace_icon,
+                name: j.name,
+                peers: j.peers,
+                revocations: j.revocations,
+                locked: j.locked,
+                rigs: None,
+                ways: j.ways,
+                rig: Some(pend.rig),
+              }
+            }
+          }
+        }
+        cs.rig_pending.remove(ws)
+        changed = true
+      }
+      None => changed = true
+    }
+  }
+  cs.rig_due = []
+  if changed {
+    let _ = cloud.save_state()
+  }
+  changed
+}
+
+fn stop_all_sessions_and_jobs_for_rig(ctx : DaemonCtx, st : WholeRuntimeState, now_ms : Int64) -> Unit {
+  let mut has_hold = false
+  for i in 0..<st.core.agents.hub.holds.length() {
+    if st.core.agents.hub.holds[i] == "unbound" { has_hold = true }
+  }
+  if !has_hold { st.core.agents.hub.holds.push("unbound") }
+  let actor_keys = st.sessions_host.actors_by_key.keys()
+  for ai in 0..<actor_keys.length() {
+    let _ = st.sessions_host.stop_session(ctx, st, actor_keys[ai])
+  }
+  match st.sessions_host.bundle {
+    Some(b) => {
+      let running = b.jobs.running_snapshot()
+      for ri in 0..<running.length() {
+        let _ = b.jobs.stop(running[ri].id, fn(_r : Result[base_codec::Json, String]) -> Unit { () })
+      }
+    }
+    None => ()
+  }
+  let proc_ids = st.sessions_host.job_procs_by_id.keys()
+  for pi in 0..<proc_ids.length() {
+    let _ = st.sessions_host.stop_job(proc_ids[pi])
+  }
+  let catalog_jobs = st.core.agents.jobs.list()
+  for ji in 0..<catalog_jobs.length() {
+    let _ = st.core.agents.jobs.stop(catalog_jobs[ji].id, now_ms)
+  }
+  st.connects.stop()
+}
+
+fn stop_workspace_sessions_and_jobs_for_rig(
+  ctx : DaemonCtx,
+  st : WholeRuntimeState,
+  ws : String,
+  is_home : Bool,
+  now_ms : Int64,
+) -> Unit {
+  let ws_sessions : Map[String, Bool] = Map::new()
+  match st.core.store.require_open() {
+    Ok(sdb) => {
+      if is_home {
+        let _ = sdb.db.run("UPDATE sessions SET ws = ?1 WHERE ws IS NULL OR ws = ''", [base_codec::json_str(ws)])
+      }
+      match sdb.db.all("SELECT key FROM sessions WHERE ws = ?1", [base_codec::json_str(ws)]) {
+        Ok(rows) => {
+          for ri in 0..<rows.length() {
+            match rows[ri].get("key") {
+              Some(base_codec::Json::Str(skey)) if skey.length() > 0 => ws_sessions.set(skey, true)
+              _ => ()
+            }
+          }
+        }
+        Err(_) => ()
+      }
+    }
+    Err(_) => ()
+  }
+  let skeys = ws_sessions.keys()
+  for si in 0..<skeys.length() {
+    let _ = st.sessions_host.stop_session(ctx, st, skeys[si])
+  }
+  let catalog_jobs = st.core.agents.jobs.list()
+  for ji in 0..<catalog_jobs.length() {
+    if ws_sessions.contains(catalog_jobs[ji].session) {
+      let _ = st.sessions_host.stop_job(catalog_jobs[ji].id)
+      let _ = st.core.agents.jobs.stop(catalog_jobs[ji].id, now_ms)
+    }
+  }
+}
+
+fn commit_rig_due(ctx : DaemonCtx, st : WholeRuntimeState) -> Unit {
+  let now_ms = host_shim::wall_ms()
+  let now_s = (now_ms / 1000L).to_double()
+  let _ = commit_rig_due_with(
+    ctx.cloud,
+    now_s,
+    fn(_ws : String) -> Unit { stop_all_sessions_and_jobs_for_rig(ctx, st, now_ms) },
+    fn(ws : String, is_home : Bool) -> Unit { stop_workspace_sessions_and_jobs_for_rig(ctx, st, ws, is_home, now_ms) },
+    fn(ws : String) -> Unit { let _ = st.core.rig.grants.clear_workspace(ws) },
+  )
+}
+
+fn handle_station_list_all_deferred(
+  ctx : DaemonCtx,
+  fs : station_jobs::FsPort,
+  mcp_srv : station_http::HttpServer,
+  mcp_cb : station_http::ServerCallbacks,
+  mcp_pending : station_whole::McpPendingTable,
+  intent : station_whole::DeferredMcpIntent,
+  now_mono : Int64,
+) -> Unit {
+  let req_gen = mcp_pending.register(intent.conn_id, intent.rpc_id, intent.session, intent.caller_ws, "station_list", now_mono, timeout_ms=8000L)
+  let st_list : Array[base_codec::Json] = match base_codec::json_get(intent.args, "stations") { Some(base_codec::Json::Arr(xs)) => xs; _ => [] }
+  let targets : Array[(Int, String)] = []
+  for si in 0..<st_list.length() {
+    let is_here = match base_codec::json_get(st_list[si], "here") { Some(base_codec::Json::Bool(true)) => true; _ => false }
+    let mode_s = match base_codec::json_get(st_list[si], "mode") { Some(base_codec::Json::Str(s)) => s; _ => "" }
+    let pid = match base_codec::json_get(st_list[si], "id") { Some(base_codec::Json::Str(s)) => s; _ => "" }
+    if !is_here && mode_s != "tasks" && pid.length() > 0 { targets.push((si, pid)) }
+  }
+  if targets.length() == 0 {
+    complete_deferred_mcp(mcp_srv, mcp_cb, mcp_pending, fs, intent.conn_id, req_gen, station_tools::text_reply(base_codec::json_stringify(intent.args)))
+    return
+  }
+  let rem : Array[Int] = [targets.length()]
+  let updated : Array[base_codec::Json] = []
+  for si in 0..<st_list.length() { updated.push(st_list[si]) }
+  let desc_req = base_codec::json_obj([("method", base_codec::json_str("describe")), ("workspace", base_codec::json_str(intent.caller_ws))])
+  for ti in 0..<targets.length() {
+    let (idx, pid) = targets[ti]
+    let _ = ctx.ask_peer_rpc_outcome(pid, intent.caller_ws, desc_req, fn(outcome : PeerAskOutcome) -> Unit {
+      if !mcp_pending.is_active(intent.conn_id, req_gen) { return }
+      let mut cur = updated[idx]
+      match outcome {
+        PeerAskOutcome::Ok(desc) => {
+          match base_codec::json_get(desc, "version") { Some(v) => cur = station_whole::rig_json_set_field(cur, "version", v); None => () }
+          match base_codec::json_get(desc, "os") { Some(v) => cur = station_whole::rig_json_set_field(cur, "os", v); None => () }
+          match base_codec::json_get(desc, "arch") { Some(v) => cur = station_whole::rig_json_set_field(cur, "arch", v); None => () }
+          match station_whole::parse_peer_load_summary(desc) {
+            Some(ls) => cur = station_whole::rig_json_set_field(cur, "load", base_codec::json_str(ls))
+            None => ()
+          }
+        }
+        PeerAskOutcome::Refused(msg) => {
+          match base_codec::json_get(cur, "version") { Some(v) => cur = station_whole::rig_json_set_field(cur, "version_seen", v); None => () }
+          cur = station_whole::rig_json_set_field(cur, "refused", base_codec::json_str(msg))
+        }
+        PeerAskOutcome::Transport(msg) => {
+          match base_codec::json_get(cur, "version") { Some(v) => cur = station_whole::rig_json_set_field(cur, "version_seen", v); None => () }
+          let lower = station_common::ascii_lower(msg)
+          if lower.contains("no link") || lower.contains("nolink") {
+            cur = station_whole::rig_json_set_field(cur, "offline", base_codec::json_str(msg))
+          } else {
+            let reason = if lower.contains("timed out") || lower.contains("timeout") {
+              "did not answer within 2.5 s; not known to be offline: ask it alone"
+            } else {
+              msg + "; not known to be offline: ask it alone"
+            }
+            cur = station_whole::rig_json_set_field(cur, "unanswered", base_codec::json_str(reason))
+          }
+        }
+      }
+      updated[idx] = cur
+      rem[0] = rem[0] - 1
+      if rem[0] == 0 {
+        let out_j = station_whole::rig_json_set_field(intent.args, "stations", base_codec::json_arr(updated))
+        complete_deferred_mcp(mcp_srv, mcp_cb, mcp_pending, fs, intent.conn_id, req_gen, station_tools::text_reply(base_codec::json_stringify(out_j)))
+      }
+    }, timeout_ms=2500L)
+  }
+}
+
+fn on_rig_store_ready(st : WholeRuntimeState, ctx : DaemonCtx) -> Unit {
+  rig_meet_look(st.rig_meet_tracker, ctx, (host_shim::wall_ms() / 1000L).to_double())
+  rig_outbox_flush_all(st.rig_meet_tracker, st.core, ctx)
+  match st.core.store.require_open() {
+    Ok(sdb) => station_whole::ensure_rig_requests_schema(sdb.db)
+    Err(_) => ()
+  }
+}

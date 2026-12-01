@@ -9,6 +9,7 @@ import "station_drivers"
 import "station_http"
 import "station_mesh"
 import "station_ops"
+import "station_rig"
 import "station_sys"
 import "station_whole"
 
@@ -191,6 +192,8 @@ struct WholeRuntimeState {
   station_marks : station_mesh::StationMarksStore
   mut marks_write_seq : Int
   rig_meet_tracker : RigMeetTracker
+  rig_reqs : station_rig::RigRequests
+  rig_req_cards : Map[String, (Int64, String)]
   sessions_host : WholeSessionsHostBridge
 }
 
