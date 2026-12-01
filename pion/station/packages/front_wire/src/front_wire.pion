@@ -151,14 +151,6 @@ pub fn shutdown_client() -> FrontAsk {
   FrontAsk::ShutdownClient
 }
 
-pub fn conn_close(
-  conn : base_codec::Json,
-  code : base_codec::Json,
-  reason : base_codec::Json,
-) -> FrontAsk {
-  FrontAsk::ConnClose(conn, code, reason)
-}
-
 pub fn conn_close_int(conn : Int64, code : Int, reason : String) -> FrontAsk {
   FrontAsk::ConnClose(
     base_codec::json_int64(conn),

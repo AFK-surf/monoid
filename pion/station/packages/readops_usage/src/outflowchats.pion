@@ -117,7 +117,7 @@ fn outflow_participants(
       _ => continue
     }
     if is_chat {
-      if readops_core::str_has_prefix(author, "slack:") || author == "local" {
+      if author.starts_with("slack:") || author == "local" {
         continue
       }
       add(author)
@@ -150,7 +150,7 @@ fn outflow_participants(
 
 /// Extracts `<cid>` from `slack:<cid>:<req>`, or None when malformed / empty.
 pub fn legacy_router_connect(author : String) -> Option[String] {
-  if !readops_core::str_has_prefix(author, "slack:") {
+  if !author.starts_with("slack:") {
     return None
   }
   let rest = readops_core::str_slice_bytes(author, 6, author.to_bytes().length())
@@ -213,7 +213,7 @@ fn outflow_router_connects(
     let suffix = "/" + cid
     let mut covered = false
     for j in 0..<recorded.length() {
-      if recorded[j] == cid || readops_core::str_has_suffix(recorded[j], suffix) {
+      if recorded[j] == cid || recorded[j].ends_with(suffix) {
         covered = true
         break
       }
@@ -266,7 +266,7 @@ fn outflow_connect_participants(
     js_json::utf16_len(connect) > MAX_PARTICIPANT_TEXT ||
     !participant_email_like(email) ||
     js_json::utf16_len(email) > MAX_PARTICIPANT_TEXT ||
-    readops_core::str_contains_sub(email, ":") {
+    email.contains(":") {
       continue
     }
     let list = match grouped.get(connect) {

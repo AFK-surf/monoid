@@ -192,9 +192,9 @@ test "lossless JValue config_profiles & split UsageAnswer serialization (P1-1)" 
     test_stringify_base,
     fn(jv : js_json::JValue) -> String { js_json::stringify_with_num(jv, test_fmt_num) },
   )
-  assert(readops_core::str_contains_sub(full_wire, "\"from\":9007199254740993,\"to\":9007199254740993"))
-  assert(readops_core::str_contains_sub(full_wire, "\"places\":{\"chat\":3,\"10\":1,\"2\":2}"))
-  assert(readops_core::str_contains_sub(full_wire, "\"people\":{},\"profiles\":" + expected + ",\"history\":"))
+  assert(full_wire.contains("\"from\":9007199254740993,\"to\":9007199254740993"))
+  assert(full_wire.contains("\"places\":{\"chat\":3,\"10\":1,\"2\":2}"))
+  assert(full_wire.contains("\"people\":{},\"profiles\":" + expected + ",\"history\":"))
 
   // Duplicate keys + non-finite numbers via normalize_jval
   let dup_obj = js_json::JValue::Obj([
@@ -276,7 +276,7 @@ test "whole, outflow_of, outflow_state, outflow_card, valid_history_range, big_g
   }
   match big_given_with(Some(base_codec::json_num(1.5)), test_fmt_num, test_stringify_base) {
     Err(readops_core::ReadError::App(m)) => {
-      assert(readops_core::str_contains_sub(m, "cannot be converted to a BigInt because it is not an integer"))
+      assert(m.contains("cannot be converted to a BigInt because it is not an integer"))
     }
     _ => assert(false)
   }

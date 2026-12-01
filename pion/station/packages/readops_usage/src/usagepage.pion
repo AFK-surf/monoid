@@ -85,33 +85,6 @@ pub fn normalize_jval(v : js_json::JValue) -> js_json::JValue {
   }
 }
 
-/// Convert `base_codec::Json` into `js_json::JValue` losslessly.
-pub fn json_to_jval(j : base_codec::Json) -> js_json::JValue {
-  match j {
-    base_codec::Json::Null => js_json::JValue::Null
-    base_codec::Json::Bool(b) => js_json::JValue::Bool(b)
-    base_codec::Json::Num(d, _) => {
-      if is_nan_or_inf(d) { js_json::JValue::Null } else { js_json::JValue::Num(d) }
-    }
-    base_codec::Json::Str(s) => js_json::JValue::Str(js_json::utf16_units(s))
-    base_codec::Json::Arr(items) => {
-      let out : Array[js_json::JValue] = []
-      for i in 0..<items.length() {
-        out.push(json_to_jval(items[i]))
-      }
-      js_json::JValue::Arr(out)
-    }
-    base_codec::Json::Obj(fields) => {
-      let out : Array[(Array[Int], js_json::JValue)] = []
-      for i in 0..<fields.length() {
-        let (k, v) = fields[i]
-        out.push((js_json::utf16_units(k), json_to_jval(v)))
-      }
-      js_json::JValue::Obj(out)
-    }
-  }
-}
-
 fn jv_key(s : String) -> Array[Int] {
   js_json::utf16_units(s)
 }
@@ -265,12 +238,12 @@ pub fn clean_endpoint(v : js_json::JValue) -> Result[Option[String], readops_cor
     _ => return Err(readops_core::ReadError::App("text.trim is not a function"))
   }
   let mut trimmed = jscase::trim(s)
-  while readops_core::str_has_suffix(trimmed, "/") {
+  while trimmed.ends_with("/") {
     trimmed = readops_core::str_slice_bytes(trimmed, 0, trimmed.to_bytes().length() - 1)
   }
-  let rest : Option[String] = if readops_core::str_has_prefix(trimmed, "https://") {
+  let rest : Option[String] = if trimmed.starts_with("https://") {
     Some(readops_core::str_slice_bytes(trimmed, 8, trimmed.to_bytes().length()))
-  } else if readops_core::str_has_prefix(trimmed, "http://") {
+  } else if trimmed.starts_with("http://") {
     Some(readops_core::str_slice_bytes(trimmed, 7, trimmed.to_bytes().length()))
   } else {
     None
@@ -345,7 +318,7 @@ pub fn endpoints_of(
     Some("chat_completions") => Ok(Some((true, false, false)))
     Some("responses") => Ok(Some((false, true, false)))
     Some(_) => Ok(Some((false, false, true)))
-    None => Ok(Some((true, true, readops_core::str_has_suffix(base, "/v1"))))
+    None => Ok(Some((true, true, base.ends_with("/v1"))))
   }
 }
 
@@ -745,7 +718,7 @@ pub fn valid_history_range(range : Option[(Int64, Int64)], offset : Int64) -> Bo
   local <= max_ms
 }
 
-fn usage_history(
+pub fn usage_history(
   db : sql_db::Db,
   offset : Int64,
   viewer : Option[readops_local::Viewer],

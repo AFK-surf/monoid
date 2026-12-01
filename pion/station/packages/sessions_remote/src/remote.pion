@@ -671,16 +671,6 @@ pub fn ascii_lower(s : String) -> String {
   sb.to_string()
 }
 
-pub fn str_contains(haystack : String, needle : String) -> Bool {
-  if needle.length() == 0 {
-    return true
-  }
-  if needle.length() > haystack.length() {
-    return false
-  }
-  haystack.index_of(needle) >= 0
-}
-
 pub fn opt_str_eq(a : Option[String], b : String) -> Bool {
   match a {
     Some(s) => s == b

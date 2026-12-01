@@ -1,6 +1,7 @@
 // Linked-binary real-SQLite + real-shell self-test for `readops_local` (all 8 modules).
 // Invoked by `stillfail-pion --smoke-readops <temp-dir>` in `build-linux` CI.
 
+import "readops_local"
 import "base_codec"
 import "builders_core"
 import "host_shim"
@@ -8,35 +9,35 @@ import "locate"
 import "readops_core"
 import "sql_db"
 
-fn opt_json_str_eq(v : Option[base_codec::Json], expected : String) -> Bool {
+fn rl_opt_json_str_eq(v : Option[base_codec::Json], expected : String) -> Bool {
   match v {
     Some(base_codec::Json::Str(s)) => s == expected
     _ => false
   }
 }
 
-fn opt_json_num_eq(v : Option[base_codec::Json], expected : Double) -> Bool {
+fn rl_opt_json_num_eq(v : Option[base_codec::Json], expected : Double) -> Bool {
   match v {
     Some(base_codec::Json::Num(n, _)) => n == expected
     _ => false
   }
 }
 
-fn opt_json_null(v : Option[base_codec::Json]) -> Bool {
+fn rl_opt_json_null(v : Option[base_codec::Json]) -> Bool {
   match v {
     Some(base_codec::Json::Null) => true
     _ => false
   }
 }
 
-fn timeline_entries_match(res : base_codec::Json, expected : Array[String]) -> Bool {
+fn rl_timeline_entries_match(res : base_codec::Json, expected : Array[String]) -> Bool {
   match builders_core::json_get_last(res, "entries") {
     Some(base_codec::Json::Arr(es)) => {
       if es.length() != expected.length() {
         return false
       }
       for i in 0..<expected.length() {
-        if !opt_json_str_eq(builders_core::json_get_last(es[i], "text"), expected[i]) {
+        if !rl_opt_json_str_eq(builders_core::json_get_last(es[i], "text"), expected[i]) {
           return false
         }
       }
@@ -46,14 +47,14 @@ fn timeline_entries_match(res : base_codec::Json, expected : Array[String]) -> B
   }
 }
 
-fn mkdir_sync(client : builders_core::ShellClient, path : String) -> Result[Unit, String] {
+fn rl_mkdir_sync(client : builders_core::ShellClient, path : String) -> Result[Unit, String] {
   match client.shell_sync_json("fs.mkdir", base_codec::json_obj([("path", base_codec::json_str(path))])) {
     Ok(_) => Ok(())
     Err(e) => Err("fs.mkdir " + path + " failed: " + e.message)
   }
 }
 
-fn write_sync(client : builders_core::ShellClient, path : String, text : String) -> Result[Unit, String] {
+fn rl_write_sync(client : builders_core::ShellClient, path : String, text : String) -> Result[Unit, String] {
   match client.shell_sync_json(
     "fs.write",
     base_codec::json_obj([("path", base_codec::json_str(path)), ("text", base_codec::json_str(text))]),
@@ -63,7 +64,7 @@ fn write_sync(client : builders_core::ShellClient, path : String, text : String)
   }
 }
 
-fn write_zst_sync(client : builders_core::ShellClient, path : String, text : String) -> Result[Unit, String] {
+fn rl_write_zst_sync(client : builders_core::ShellClient, path : String, text : String) -> Result[Unit, String] {
   match client.shell_sync_json(
     "fs.write",
     base_codec::json_obj([
@@ -77,7 +78,7 @@ fn write_zst_sync(client : builders_core::ShellClient, path : String, text : Str
   }
 }
 
-pub fn run_selftest(temp_dir : String) -> Result[Int, String] {
+pub fn run_readops_local_selftest(temp_dir : String) -> Result[Int, String] {
   let started_shell = if !host_shim::shell_active() {
     if !host_shim::start(temp_dir, false) {
       return Err("host_shim::start failed")
@@ -86,18 +87,18 @@ pub fn run_selftest(temp_dir : String) -> Result[Int, String] {
   } else {
     false
   }
-  let res = run_selftest_inner(temp_dir)
+  let res = rl_run_selftest_inner(temp_dir)
   if started_shell {
     host_shim::stop()
   }
   res
 }
 
-fn run_selftest_inner(temp_dir : String) -> Result[Int, String] {
+fn rl_run_selftest_inner(temp_dir : String) -> Result[Int, String] {
   let root = temp_dir + "/w7c_readops_local"
   let client = builders_core::ShellClient::new()
   let state = readops_core::ReaderState::new(client, "/")
-  match mkdir_sync(client, root) {
+  match rl_mkdir_sync(client, root) {
     Ok(_) => ()
     Err(e) => return Err(e)
   }
@@ -142,7 +143,7 @@ fn run_selftest_inner(temp_dir : String) -> Result[Int, String] {
 
   // ── 1. jobs (`job`, `shown`, `job_log`, `fs.meta`, `NOTICES_SHOWN=20` DESC + rowid DESC, `parse_usize`) ──
   let log_path = root + "/job1.log"
-  match write_sync(client, log_path, "line1\r\nline2\r\nline3\n") {
+  match rl_write_sync(client, log_path, "line1\r\nline2\r\nline3\n") {
     Ok(_) => ()
     Err(e) => {
       db.close()
@@ -217,7 +218,7 @@ fn run_selftest_inner(temp_dir : String) -> Result[Int, String] {
       return Err("seed job_notices tie failed: " + e.message)
     }
   }
-  match job(db, client, base_codec::json_obj([("id", base_codec::json_str("j1"))])) {
+  match readops_local::job(db, client, base_codec::json_obj([("id", base_codec::json_str("j1"))])) {
     Ok(res) => {
       match builders_core::json_get_last(res, "notices") {
         Some(base_codec::Json::Arr(ns)) => {
@@ -225,9 +226,9 @@ fn run_selftest_inner(temp_dir : String) -> Result[Int, String] {
             db.close()
             return Err("job notices expected 20, got " + ns.length().to_string())
           }
-          if !opt_json_str_eq(builders_core::json_get_last(ns[0], "text"), "n24-tie") ||
-          !opt_json_str_eq(builders_core::json_get_last(ns[1], "text"), "n23") ||
-          !opt_json_str_eq(builders_core::json_get_last(ns[19], "text"), "n5") {
+          if !rl_opt_json_str_eq(builders_core::json_get_last(ns[0], "text"), "n24-tie") ||
+          !rl_opt_json_str_eq(builders_core::json_get_last(ns[1], "text"), "n23") ||
+          !rl_opt_json_str_eq(builders_core::json_get_last(ns[19], "text"), "n5") {
             db.close()
             return Err("job notices ordering mismatch: " + sql_db::stringify_json(base_codec::json_arr(ns)))
           }
@@ -263,14 +264,14 @@ fn run_selftest_inner(temp_dir : String) -> Result[Int, String] {
       return Err("job(j1) failed: " + readops_core::read_error_message(e))
     }
   }
-  match job(db, client, base_codec::json_obj([("id", base_codec::json_str("missing"))])) {
+  match readops_local::job(db, client, base_codec::json_obj([("id", base_codec::json_str("missing"))])) {
     Err(readops_core::ReadError::Refused(404, _)) => passed = passed + 1
     _ => {
       db.close()
       return Err("job(missing) expected 404")
     }
   }
-  match job_log(
+  match readops_local::job_log(
     db,
     client,
     base_codec::json_obj([("id", base_codec::json_str("j1")), ("lines", base_codec::json_str("2"))]),
@@ -289,7 +290,7 @@ fn run_selftest_inner(temp_dir : String) -> Result[Int, String] {
       return Err("job_log failed: " + readops_core::read_error_message(e))
     }
   }
-  match job_log(
+  match readops_local::job_log(
     db,
     client,
     base_codec::json_obj([("id", base_codec::json_str("j1")), ("lines", base_codec::json_num(5.0))]),
@@ -320,43 +321,43 @@ fn run_selftest_inner(temp_dir : String) -> Result[Int, String] {
       return Err("seed jobs_sql failed: " + e.message)
     }
   }
-  match db.all(JOBS_UP_SQL, []) {
+  match db.all(readops_local::JOBS_UP_SQL, []) {
     Ok(rs) => {
       if rs.length() != 1 {
         db.close()
-        return Err("JOBS_UP_SQL expected 1 row")
+        return Err("readops_local::JOBS_UP_SQL expected 1 row")
       }
       passed = passed + 1
     }
     Err(e) => {
       db.close()
-      return Err("JOBS_UP_SQL failed: " + e.message)
+      return Err("readops_local::JOBS_UP_SQL failed: " + e.message)
     }
   }
-  match db.all(WORKSPACE_UP_JOBS_SQL, [base_codec::json_str("ws1"), base_codec::json_int(1)]) {
+  match db.all(readops_local::WORKSPACE_UP_JOBS_SQL, [base_codec::json_str("ws1"), base_codec::json_int(1)]) {
     Ok(rs) => {
       if rs.length() != 1 {
         db.close()
-        return Err("WORKSPACE_UP_JOBS_SQL expected 1 row")
+        return Err("readops_local::WORKSPACE_UP_JOBS_SQL expected 1 row")
       }
       passed = passed + 1
     }
     Err(e) => {
       db.close()
-      return Err("WORKSPACE_UP_JOBS_SQL failed: " + e.message)
+      return Err("readops_local::WORKSPACE_UP_JOBS_SQL failed: " + e.message)
     }
   }
-  match db.all(HAS_NAMING_ORIGIN_SQL, [base_codec::json_str("s1"), base_codec::json_str("chat")]) {
+  match db.all(readops_local::HAS_NAMING_ORIGIN_SQL, [base_codec::json_str("s1"), base_codec::json_str("chat")]) {
     Ok(rs) => {
       if rs.length() != 1 {
         db.close()
-        return Err("HAS_NAMING_ORIGIN_SQL expected 1 row")
+        return Err("readops_local::HAS_NAMING_ORIGIN_SQL expected 1 row")
       }
       passed = passed + 1
     }
     Err(e) => {
       db.close()
-      return Err("HAS_NAMING_ORIGIN_SQL failed: " + e.message)
+      return Err("readops_local::HAS_NAMING_ORIGIN_SQL failed: " + e.message)
     }
   }
 
@@ -365,14 +366,14 @@ fn run_selftest_inner(temp_dir : String) -> Result[Int, String] {
   let claude_root = mroot + "/claude"
   let claude_proj = claude_root + "/proj1"
   let codex_root = mroot + "/codex/sessions"
-  match mkdir_sync(client, claude_proj) {
+  match rl_mkdir_sync(client, claude_proj) {
     Ok(_) => ()
     Err(e) => {
       db.close()
       return Err(e)
     }
   }
-  match mkdir_sync(client, codex_root) {
+  match rl_mkdir_sync(client, codex_root) {
     Ok(_) => ()
     Err(e) => {
       db.close()
@@ -384,7 +385,7 @@ fn run_selftest_inner(temp_dir : String) -> Result[Int, String] {
   "{\"type\":\"assistant\",\"timestamp\":\"2026-11-25T01:00:05.000Z\",\"message\":{\"model\":\"claude-opus-5-5\",\"content\":[{\"type\":\"text\",\"text\":\"Part one\"}]}}\n" +
   "{\"type\":\"assistant\",\"timestamp\":\"2026-11-25T01:00:06.000Z\",\"message\":{\"model\":\"claude-opus-5-5\",\"content\":[{\"type\":\"text\",\"text\":\"Part two\"}]}}\n" +
   "{\"type\":\"custom-title\",\"customTitle\":\"My Claude Chat\"}\n"
-  match write_sync(client, claude_file, claude_jsonl) {
+  match rl_write_sync(client, claude_file, claude_jsonl) {
     Ok(_) => ()
     Err(e) => {
       db.close()
@@ -397,7 +398,7 @@ fn run_selftest_inner(temp_dir : String) -> Result[Int, String] {
   "{\"type\":\"event_msg\",\"timestamp\":\"2026-11-25T02:00:01.000Z\",\"payload\":{\"type\":\"agent_message\",\"message\":\"Step 1\"}}\n" +
   "{\"type\":\"event_msg\",\"timestamp\":\"2026-11-25T02:00:02.000Z\",\"payload\":{\"type\":\"agent_message\",\"message\":\"Step 2\"}}\n" +
   "{\"type\":\"turn_context\",\"payload\":{\"model\":\"gpt-6.1-sol\"}}\n"
-  match write_sync(client, codex_file, codex_jsonl) {
+  match rl_write_sync(client, codex_file, codex_jsonl) {
     Ok(_) => ()
     Err(e) => {
       db.close()
@@ -406,7 +407,7 @@ fn run_selftest_inner(temp_dir : String) -> Result[Int, String] {
   }
   // Duplicate rollout file with the same codex-rt-1 id (must be deduplicated)
   let codex_dup = codex_root + "/rollout-2026-11-24-codex-rt-1_dup.jsonl"
-  match write_sync(client, codex_dup, codex_jsonl) {
+  match rl_write_sync(client, codex_dup, codex_jsonl) {
     Ok(_) => ()
     Err(e) => {
       db.close()
@@ -417,14 +418,14 @@ fn run_selftest_inner(temp_dir : String) -> Result[Int, String] {
   let codex_fffd = codex_root + "/rollout-2026-11-25-fffd.jsonl"
   let codex_fffd_jsonl = "{\"type\":\"session_meta\",\"payload\":{\"id\":\"\\ufffd\",\"cwd\":\"/tmp/fffd\"}}\n" +
   "{\"type\":\"event_msg\",\"timestamp\":\"2026-11-25T02:10:00.000Z\",\"payload\":{\"type\":\"user_message\",\"message\":\"Check surrogate\"}}\n"
-  match write_sync(client, codex_fffd, codex_fffd_jsonl) {
+  match rl_write_sync(client, codex_fffd, codex_fffd_jsonl) {
     Ok(_) => ()
     Err(e) => {
       db.close()
       return Err(e)
     }
   }
-  match write_sync(
+  match rl_write_sync(
     client,
     mroot + "/codex/session_index.jsonl",
     "{\"id\":\"codex-rt-1\",\"thread_name\":\"Codex Named\"}\n{\"id\":\"\\ud800\",\"thread_name\":\"Wrong Surrogate Name\"}\n",
@@ -439,7 +440,7 @@ fn run_selftest_inner(temp_dir : String) -> Result[Int, String] {
     ("claude", base_codec::json_str(claude_root)),
     ("codex", base_codec::json_str(codex_root)),
   ])
-  match machine_sessions(db, client, "/", base_codec::json_obj([("roots", roots_json)])) {
+  match readops_local::machine_sessions(db, client, "/", base_codec::json_obj([("roots", roots_json)])) {
     Ok(res) => {
       match builders_core::json_get_last(res, "sessions") {
         Some(base_codec::Json::Arr(ss)) => {
@@ -467,18 +468,18 @@ fn run_selftest_inner(temp_dir : String) -> Result[Int, String] {
             }
             match builders_core::json_get_last(s, "id") {
               Some(base_codec::Json::Str("claude-rt-1")) => {
-                if opt_json_str_eq(builders_core::json_get_last(s, "session"), "s1") &&
-                opt_json_str_eq(builders_core::json_get_last(s, "title"), "My Claude Chat") {
+                if rl_opt_json_str_eq(builders_core::json_get_last(s, "session"), "s1") &&
+                rl_opt_json_str_eq(builders_core::json_get_last(s, "title"), "My Claude Chat") {
                   saw_claude = true
                 }
               }
               Some(base_codec::Json::Str("codex-rt-1")) => {
-                if opt_json_str_eq(builders_core::json_get_last(s, "title"), "Codex Named") {
+                if rl_opt_json_str_eq(builders_core::json_get_last(s, "title"), "Codex Named") {
                   saw_codex = true
                 }
               }
               Some(base_codec::Json::Str("\u{FFFD}")) => {
-                if opt_json_null(builders_core::json_get_last(s, "title")) {
+                if rl_opt_json_null(builders_core::json_get_last(s, "title")) {
                   saw_fffd_null_title = true
                 }
               }
@@ -503,7 +504,7 @@ fn run_selftest_inner(temp_dir : String) -> Result[Int, String] {
     }
   }
   // Claude machine_session: 2 consecutive assistant messages merged with \n\n => total=2
-  match machine_session(
+  match readops_local::machine_session(
     db,
     client,
     "/",
@@ -514,13 +515,13 @@ fn run_selftest_inner(temp_dir : String) -> Result[Int, String] {
     ]),
   ) {
     Ok(res) => {
-      if !opt_json_num_eq(builders_core::json_get_last(res, "total"), 2.0) {
+      if !rl_opt_json_num_eq(builders_core::json_get_last(res, "total"), 2.0) {
         db.close()
         return Err("machine_session claude expected total=2, got " + sql_db::stringify_json(res))
       }
       match builders_core::json_get_last(res, "said") {
         Some(base_codec::Json::Arr(said)) => {
-          if said.length() != 2 || !opt_json_str_eq(builders_core::json_get_last(said[1], "text"), "Part one\n\nPart two") {
+          if said.length() != 2 || !rl_opt_json_str_eq(builders_core::json_get_last(said[1], "text"), "Part one\n\nPart two") {
             db.close()
             return Err("machine_session claude assistant merge mismatch")
           }
@@ -538,7 +539,7 @@ fn run_selftest_inner(temp_dir : String) -> Result[Int, String] {
     }
   }
   // Codex machine_session: consecutive agent_message merged with \n\n => total=2 + title "Codex Named"
-  match machine_session(
+  match readops_local::machine_session(
     db,
     client,
     "/",
@@ -549,13 +550,13 @@ fn run_selftest_inner(temp_dir : String) -> Result[Int, String] {
     ]),
   ) {
     Ok(res) => {
-      if !opt_json_num_eq(builders_core::json_get_last(res, "total"), 2.0) {
+      if !rl_opt_json_num_eq(builders_core::json_get_last(res, "total"), 2.0) {
         db.close()
         return Err("machine_session codex expected total=2")
       }
       match builders_core::json_get_last(res, "said") {
         Some(base_codec::Json::Arr(said)) => {
-          if said.length() != 2 || !opt_json_str_eq(builders_core::json_get_last(said[1], "text"), "Step 1\n\nStep 2") {
+          if said.length() != 2 || !rl_opt_json_str_eq(builders_core::json_get_last(said[1], "text"), "Step 1\n\nStep 2") {
             db.close()
             return Err("machine_session codex assistant merge mismatch")
           }
@@ -573,7 +574,7 @@ fn run_selftest_inner(temp_dir : String) -> Result[Int, String] {
     }
   }
   // machine_session(found=true) returns path
-  match machine_session(
+  match readops_local::machine_session(
     db,
     client,
     "/",
@@ -587,7 +588,7 @@ fn run_selftest_inner(temp_dir : String) -> Result[Int, String] {
     Ok(res) => {
       match builders_core::json_get_last(res, "session") {
         Some(sess) => {
-          if !opt_json_str_eq(builders_core::json_get_last(sess, "path"), claude_file) {
+          if !rl_opt_json_str_eq(builders_core::json_get_last(sess, "path"), claude_file) {
             db.close()
             return Err("machine_session(found=true) path mismatch")
           }
@@ -605,7 +606,7 @@ fn run_selftest_inner(temp_dir : String) -> Result[Int, String] {
     }
   }
   // machine_session 404s: invalid runtime + missing session (zh & en)
-  match machine_session(
+  match readops_local::machine_session(
     db,
     client,
     "/",
@@ -627,7 +628,7 @@ fn run_selftest_inner(temp_dir : String) -> Result[Int, String] {
       return Err("machine_session invalid runtime expected 404")
     }
   }
-  match machine_session(
+  match readops_local::machine_session(
     db,
     client,
     "/",
@@ -652,28 +653,28 @@ fn run_selftest_inner(temp_dir : String) -> Result[Int, String] {
 
   // ── 4. memory (`memory`, frontmatter, sorting, prev blob, invalid ws 400, lone-surrogate non-collision) ──
   let data_dir = root + "/data"
-  match mkdir_sync(client, data_dir + "/mesh") {
+  match rl_mkdir_sync(client, data_dir + "/mesh") {
     Ok(_) => ()
     Err(e) => {
       db.close()
       return Err(e)
     }
   }
-  match mkdir_sync(client, data_dir + "/share/memory/blobs") {
+  match rl_mkdir_sync(client, data_dir + "/share/memory/blobs") {
     Ok(_) => ()
     Err(e) => {
       db.close()
       return Err(e)
     }
   }
-  match mkdir_sync(client, data_dir + "/agent/skills/demo-proj") {
+  match rl_mkdir_sync(client, data_dir + "/agent/skills/demo-proj") {
     Ok(_) => ()
     Err(e) => {
       db.close()
       return Err(e)
     }
   }
-  match mkdir_sync(client, data_dir + "/agent/skills/stillfail-jobs") {
+  match rl_mkdir_sync(client, data_dir + "/agent/skills/stillfail-jobs") {
     Ok(_) => ()
     Err(e) => {
       db.close()
@@ -681,14 +682,14 @@ fn run_selftest_inner(temp_dir : String) -> Result[Int, String] {
     }
   }
   let blob_hash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-  match write_sync(client, data_dir + "/config.json", "{\"agentHome\":\"agent\",\"sharedSkills\":{\"demo-proj\":\"sh-surr1\"}}") {
+  match rl_write_sync(client, data_dir + "/config.json", "{\"agentHome\":\"agent\",\"sharedSkills\":{\"demo-proj\":\"sh-surr1\"}}") {
     Ok(_) => ()
     Err(e) => {
       db.close()
       return Err(e)
     }
   }
-  match write_sync(
+  match rl_write_sync(
     client,
     data_dir + "/share/state.json",
     "{\"hosted\":{\"sh-surr1\":{\"missing\":{\"\\ud800\":7},\"told\":{\"\\ufffd\":1}}}}",
@@ -699,7 +700,7 @@ fn run_selftest_inner(temp_dir : String) -> Result[Int, String] {
       return Err(e)
     }
   }
-  match write_sync(
+  match rl_write_sync(
     client,
     data_dir + "/mesh/cloud.json",
     "{\"workspace\":\"ws1\",\"station\":\"st-self\",\"name\":\"OfficeHost\",\"peers\":[{\"id\":\"\\ud800\",\"name\":\"Wrong\"},{\"id\":\"\\ufffd\",\"name\":\"Right\"}]}",
@@ -710,7 +711,7 @@ fn run_selftest_inner(temp_dir : String) -> Result[Int, String] {
       return Err(e)
     }
   }
-  match write_sync(
+  match rl_write_sync(
     client,
     data_dir + "/share/memory/ws-peer.json",
     "{\"files\":{\"MEMORY.md\":{\"hash\":\"" + blob_hash + "\",\"at\":1700000000001,\"by\":\"\\ufffd\",\"prev\":[]}}}",
@@ -721,14 +722,14 @@ fn run_selftest_inner(temp_dir : String) -> Result[Int, String] {
       return Err(e)
     }
   }
-  match write_sync(client, data_dir + "/share/memory/blobs/" + blob_hash, "old memory") {
+  match rl_write_sync(client, data_dir + "/share/memory/blobs/" + blob_hash, "old memory") {
     Ok(_) => ()
     Err(e) => {
       db.close()
       return Err(e)
     }
   }
-  match write_sync(
+  match rl_write_sync(
     client,
     data_dir + "/share/memory/ws1.json",
     "{\"files\":{\"MEMORY.md\":{\"hash\":\"" +
@@ -747,40 +748,40 @@ fn run_selftest_inner(temp_dir : String) -> Result[Int, String] {
       return Err(e)
     }
   }
-  match write_sync(client, data_dir + "/agent/MEMORY.md", "# Global Memory\n") {
+  match rl_write_sync(client, data_dir + "/agent/MEMORY.md", "# Global Memory\n") {
     Ok(_) => ()
     Err(e) => {
       db.close()
       return Err(e)
     }
   }
-  match write_sync(client, data_dir + "/agent/skills/demo-proj/SKILL.md", "---\nname: demo-proj\ndescription: 项目记忆：演示\n---\nbody\n") {
+  match rl_write_sync(client, data_dir + "/agent/skills/demo-proj/SKILL.md", "---\nname: demo-proj\ndescription: 项目记忆：演示\n---\nbody\n") {
     Ok(_) => ()
     Err(e) => {
       db.close()
       return Err(e)
     }
   }
-  match write_sync(client, data_dir + "/agent/skills/demo-proj/extra.md", "# Extra\n") {
+  match rl_write_sync(client, data_dir + "/agent/skills/demo-proj/extra.md", "# Extra\n") {
     Ok(_) => ()
     Err(e) => {
       db.close()
       return Err(e)
     }
   }
-  match write_sync(client, data_dir + "/agent/skills/stillfail-jobs/SKILL.md", "---\nname: stillfail-jobs\ndescription: builtin\n---\n") {
+  match rl_write_sync(client, data_dir + "/agent/skills/stillfail-jobs/SKILL.md", "---\nname: stillfail-jobs\ndescription: builtin\n---\n") {
     Ok(_) => ()
     Err(e) => {
       db.close()
       return Err(e)
     }
   }
-  match memory(client, data_dir, "/", base_codec::json_obj([])) {
+  match readops_local::memory(client, data_dir, "/", base_codec::json_obj([])) {
     Ok(res) => {
       match builders_core::json_get_last(res, "global") {
         Some(g) => {
-          if !opt_json_str_eq(builders_core::json_get_last(g, "by"), "OfficeHost") ||
-          !opt_json_str_eq(builders_core::json_get_last(g, "prev"), "old memory") {
+          if !rl_opt_json_str_eq(builders_core::json_get_last(g, "by"), "OfficeHost") ||
+          !rl_opt_json_str_eq(builders_core::json_get_last(g, "prev"), "old memory") {
             db.close()
             return Err("memory global mismatch: " + sql_db::stringify_json(g))
           }
@@ -793,8 +794,8 @@ fn run_selftest_inner(temp_dir : String) -> Result[Int, String] {
       match builders_core::json_get_last(res, "skills") {
         Some(base_codec::Json::Arr(ss)) => {
           if ss.length() != 2 ||
-          !opt_json_str_eq(builders_core::json_get_last(ss[0], "name"), "demo-proj") ||
-          !opt_json_str_eq(builders_core::json_get_last(ss[0], "by"), "Right") {
+          !rl_opt_json_str_eq(builders_core::json_get_last(ss[0], "name"), "demo-proj") ||
+          !rl_opt_json_str_eq(builders_core::json_get_last(ss[0], "by"), "Right") {
             db.close()
             return Err("memory skills ordering or newer_rec surrogate tie-break mismatch: " + sql_db::stringify_json(ss[0]))
           }
@@ -803,7 +804,7 @@ fn run_selftest_inner(temp_dir : String) -> Result[Int, String] {
             Some(sh) => {
               match (builders_core::json_get_last(sh, "users"), builders_core::json_get_last(sh, "missing")) {
                 (Some(base_codec::Json::Arr(users)), Some(base_codec::Json::Arr(miss))) => {
-                  if users.length() != 1 || !opt_json_str_eq(Some(users[0]), "\u{FFFD}") || miss.length() != 0 {
+                  if users.length() != 1 || !rl_opt_json_str_eq(Some(users[0]), "\u{FFFD}") || miss.length() != 0 {
                     db.close()
                     return Err("memory lone-surrogate sharing mismatch: " + sql_db::stringify_json(sh))
                   }
@@ -832,11 +833,11 @@ fn run_selftest_inner(temp_dir : String) -> Result[Int, String] {
       return Err("memory() failed: " + readops_core::read_error_message(e))
     }
   }
-  match memory(client, data_dir, "/", base_codec::json_obj([("workspace", base_codec::json_str("ws-peer"))])) {
+  match readops_local::memory(client, data_dir, "/", base_codec::json_obj([("workspace", base_codec::json_str("ws-peer"))])) {
     Ok(res) => {
       match builders_core::json_get_last(res, "global") {
         Some(g) => {
-          if !opt_json_str_eq(builders_core::json_get_last(g, "by"), "Right") {
+          if !rl_opt_json_str_eq(builders_core::json_get_last(g, "by"), "Right") {
             db.close()
             return Err("memory peer lone-surrogate by mismatch: " + sql_db::stringify_json(g))
           }
@@ -853,7 +854,7 @@ fn run_selftest_inner(temp_dir : String) -> Result[Int, String] {
       return Err("memory(ws-peer) failed: " + readops_core::read_error_message(e))
     }
   }
-  match memory(client, data_dir, "/", base_codec::json_obj([("workspace", base_codec::json_str("../bad"))])) {
+  match readops_local::memory(client, data_dir, "/", base_codec::json_obj([("workspace", base_codec::json_str("../bad"))])) {
     Err(readops_core::ReadError::Refused(400, _)) => passed = passed + 1
     _ => {
       db.close()
@@ -862,7 +863,7 @@ fn run_selftest_inner(temp_dir : String) -> Result[Int, String] {
   }
 
   // ── 5. models (`ReaderState.model_catalog` update + persistence) ──
-  learn_catalog(
+  readops_local::learn_catalog(
     state,
     base_codec::json_obj([
       (
@@ -880,7 +881,7 @@ fn run_selftest_inner(temp_dir : String) -> Result[Int, String] {
       ),
     ]),
   )
-  match price(state, "neon-test-medium") {
+  match readops_local::price(state, "neon-test-medium") {
     Some(p) => {
       if p.input != 2.0 || p.output != 8.0 || p.cache_read != 0.5 {
         db.close()
@@ -895,7 +896,7 @@ fn run_selftest_inner(temp_dir : String) -> Result[Int, String] {
   }
 
   // ── 6. usage (`big_of` JS double format, `usage_turns`, `usage_calls` SAME+EARLIER 2-page cursor + viewer isolation) ──
-  match big_of(Some(base_codec::json_num(0.00001))) {
+  match readops_local::big_of(Some(base_codec::json_num(0.00001))) {
     Err(readops_core::ReadError::App(msg)) => {
       if msg != "Cannot convert 0.00001 to a BigInt" {
         db.close()
@@ -920,7 +921,7 @@ fn run_selftest_inner(temp_dir : String) -> Result[Int, String] {
       return Err("seed usage failed: " + e.message)
     }
   }
-  match usage_turns(
+  match readops_local::usage_turns(
     db,
     base_codec::json_obj([
       ("session", base_codec::json_str("s1")),
@@ -941,7 +942,7 @@ fn run_selftest_inner(temp_dir : String) -> Result[Int, String] {
     }
   }
   // Page 1: beforeAt=2000 < to=5000 exercises USAGE_CALLS_SAME_SQL and returns u2 + next cursor
-  let page1_next = match usage_calls(
+  let page1_next = match readops_local::usage_calls(
     db,
     base_codec::json_obj([
       ("session", base_codec::json_str("s1")),
@@ -955,7 +956,7 @@ fn run_selftest_inner(temp_dir : String) -> Result[Int, String] {
     Ok(res) => {
       match (builders_core::json_get_last(res, "rows"), builders_core::json_get_last(res, "next")) {
         (Some(base_codec::Json::Arr(rows)), Some(base_codec::Json::Obj(nf))) => {
-          if rows.length() != 1 || !opt_json_str_eq(builders_core::json_get_last(rows[0], "id"), "u2") {
+          if rows.length() != 1 || !rl_opt_json_str_eq(builders_core::json_get_last(rows[0], "id"), "u2") {
             db.close()
             return Err("usage_calls page 1 expected u2, got " + sql_db::stringify_json(res))
           }
@@ -974,7 +975,7 @@ fn run_selftest_inner(temp_dir : String) -> Result[Int, String] {
     }
   }
   // Page 2: follow next.at/next.seq cursor -> returns u1
-  match usage_calls(
+  match readops_local::usage_calls(
     db,
     base_codec::json_obj([
       ("session", base_codec::json_str("s1")),
@@ -989,8 +990,8 @@ fn run_selftest_inner(temp_dir : String) -> Result[Int, String] {
       match builders_core::json_get_last(res, "rows") {
         Some(base_codec::Json::Arr(rows)) => {
           if rows.length() != 1 ||
-          !opt_json_str_eq(builders_core::json_get_last(rows[0], "id"), "u1") ||
-          !opt_json_null(builders_core::json_get_last(res, "next")) {
+          !rl_opt_json_str_eq(builders_core::json_get_last(rows[0], "id"), "u1") ||
+          !rl_opt_json_null(builders_core::json_get_last(res, "next")) {
             db.close()
             return Err("usage_calls page 2 expected u1 + null next: " + sql_db::stringify_json(res))
           }
@@ -1007,7 +1008,7 @@ fn run_selftest_inner(temp_dir : String) -> Result[Int, String] {
       return Err("usage_calls page 2 failed: " + readops_core::read_error_message(e))
     }
   }
-  match usage_calls(
+  match readops_local::usage_calls(
     db,
     base_codec::json_obj([
       ("session", base_codec::json_str("s1")),
@@ -1052,24 +1053,24 @@ fn run_selftest_inner(temp_dir : String) -> Result[Int, String] {
       return Err("seed usage_15m failed: " + e.message)
     }
   }
-  match table_installed(db, "usage_15m") {
+  match readops_local::table_installed(db, "usage_15m") {
     Ok(true) => passed = passed + 1
     _ => {
       db.close()
       return Err("table_installed(usage_15m) expected true")
     }
   }
-  let v_ws1 = viewer_of(
+  let v_ws1 = readops_local::viewer_of(
     Some(base_codec::json_obj([("workspace", base_codec::json_str("ws1")), ("home", base_codec::json_bool(true))])),
   )
-  match usage_groups(db, 900000.to_int64(), 1800000.to_int64(), 0.to_int64(), v_ws1) {
+  match readops_local::usage_groups(db, 900000.to_int64(), 1800000.to_int64(), 0.to_int64(), v_ws1) {
     Ok(gs) => {
       if gs.length() != 1 || gs[0].calls != 2.0 {
         db.close()
         return Err("usage_groups expected 1 group with calls=2")
       }
       // 1M * $2 + 0.5M * $8 = $6
-      match cost(state, gs[0]) {
+      match readops_local::cost(state, gs[0]) {
         base_codec::Json::Num(c, _) => {
           if c != 6.0 {
             db.close()
@@ -1089,7 +1090,7 @@ fn run_selftest_inner(temp_dir : String) -> Result[Int, String] {
     }
   }
   // Unaligned `from=1000` (inside quarter 0, reads raw `usage` rows u1 & u2) + quarter 1 + non-15m `offset=10` (straddle SQL active)
-  match usage_groups(db, 1000.to_int64(), 1800000.to_int64(), 10.to_int64(), v_ws1) {
+  match readops_local::usage_groups(db, 1000.to_int64(), 1800000.to_int64(), 10.to_int64(), v_ws1) {
     Ok(gs) => {
       // fast=0: raw u1 (calls=1, input=1M) + quarter 1 (calls=2, input=1M) => calls=3, input=2M
       // fast=1: raw u2 (calls=1, input=500k)
@@ -1126,14 +1127,14 @@ fn run_selftest_inner(temp_dir : String) -> Result[Int, String] {
     None => "-tmp-tl"
   }
   let tl_proj_dir = prof_home + "/projects/" + proj_slug
-  match mkdir_sync(client, tl_proj_dir) {
+  match rl_mkdir_sync(client, tl_proj_dir) {
     Ok(_) => ()
     Err(e) => {
       db.close()
       return Err(e)
     }
   }
-  match write_sync(client, data_dir + "/config.json", "{\"agentHome\":\"agent\",\"profiles\":[{\"id\":\"p1\",\"home\":\"homes/p1\"}]}") {
+  match rl_write_sync(client, data_dir + "/config.json", "{\"agentHome\":\"agent\",\"profiles\":[{\"id\":\"p1\",\"home\":\"homes/p1\"}]}") {
     Ok(_) => ()
     Err(e) => {
       db.close()
@@ -1144,7 +1145,7 @@ fn run_selftest_inner(temp_dir : String) -> Result[Int, String] {
   let tl_line1 = "{\"type\":\"user\",\"timestamp\":\"2026-11-25T03:00:00.000Z\",\"message\":{\"role\":\"user\",\"content\":\"First prompt\"}}\n"
   let tl_line2 = "{\"type\":\"assistant\",\"timestamp\":\"2026-11-25T03:00:01.000Z\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"First reply\"}]}}\n"
   let tl_line3 = "{\"type\":\"user\",\"timestamp\":\"2026-11-25T03:00:02.000Z\",\"message\":{\"role\":\"user\",\"content\":\"Second prompt\"}}\n"
-  match write_sync(client, tl_file, tl_line1 + tl_line2) {
+  match rl_write_sync(client, tl_file, tl_line1 + tl_line2) {
     Ok(_) => ()
     Err(e) => {
       db.close()
@@ -1182,12 +1183,12 @@ fn run_selftest_inner(temp_dir : String) -> Result[Int, String] {
       ]),
     ),
   ])
-  match timeline(db, state, data_dir, tl_ask) {
+  match readops_local::timeline(db, state, data_dir, tl_ask) {
     Ok(res) => {
       let wire = sql_db::stringify_json(res)
-      if !opt_json_num_eq(builders_core::json_get_last(res, "start"), 0.0) ||
-      !readops_core::str_contains_sub(wire, ",\"end\":2}") ||
-      !timeline_entries_match(res, ["First prompt", "First reply"]) {
+      if !rl_opt_json_num_eq(builders_core::json_get_last(res, "start"), 0.0) ||
+      !wire.contains(",\"end\":2}") ||
+      !rl_timeline_entries_match(res, ["First prompt", "First reply"]) {
         db.close()
         return Err("timeline initial mismatch: " + wire)
       }
@@ -1199,14 +1200,14 @@ fn run_selftest_inner(temp_dir : String) -> Result[Int, String] {
     }
   }
   // 8b. Append 3rd line -> same ReaderState tx_cache picks up end=3 + test `after`, `before`, `limit`
-  match write_sync(client, tl_file, tl_line1 + tl_line2 + tl_line3) {
+  match rl_write_sync(client, tl_file, tl_line1 + tl_line2 + tl_line3) {
     Ok(_) => ()
     Err(e) => {
       db.close()
       return Err(e)
     }
   }
-  match timeline(
+  match readops_local::timeline(
     db,
     state,
     data_dir,
@@ -1223,9 +1224,9 @@ fn run_selftest_inner(temp_dir : String) -> Result[Int, String] {
   ) {
     Ok(res) => {
       let wire = sql_db::stringify_json(res)
-      if !opt_json_num_eq(builders_core::json_get_last(res, "start"), 1.0) ||
-      !readops_core::str_contains_sub(wire, ",\"end\":3}") ||
-      !timeline_entries_match(res, ["First reply"]) {
+      if !rl_opt_json_num_eq(builders_core::json_get_last(res, "start"), 1.0) ||
+      !wire.contains(",\"end\":3}") ||
+      !rl_timeline_entries_match(res, ["First reply"]) {
         db.close()
         return Err("timeline after+limit mismatch: " + wire)
       }
@@ -1236,7 +1237,7 @@ fn run_selftest_inner(temp_dir : String) -> Result[Int, String] {
       return Err("timeline after+limit failed: " + readops_core::read_error_message(e))
     }
   }
-  match timeline(
+  match readops_local::timeline(
     db,
     state,
     data_dir,
@@ -1253,9 +1254,9 @@ fn run_selftest_inner(temp_dir : String) -> Result[Int, String] {
   ) {
     Ok(res) => {
       let wire = sql_db::stringify_json(res)
-      if !opt_json_num_eq(builders_core::json_get_last(res, "start"), 2.0) ||
-      !readops_core::str_contains_sub(wire, ",\"end\":3}") ||
-      !timeline_entries_match(res, ["Second prompt"]) {
+      if !rl_opt_json_num_eq(builders_core::json_get_last(res, "start"), 2.0) ||
+      !wire.contains(",\"end\":3}") ||
+      !rl_timeline_entries_match(res, ["Second prompt"]) {
         db.close()
         return Err("timeline before+limit mismatch: " + wire)
       }
@@ -1267,17 +1268,17 @@ fn run_selftest_inner(temp_dir : String) -> Result[Int, String] {
     }
   }
   // 8c. Truncate back to 1 line -> same ReaderState tx_cache handles truncation (end=1)
-  match write_sync(client, tl_file, tl_line1) {
+  match rl_write_sync(client, tl_file, tl_line1) {
     Ok(_) => ()
     Err(e) => {
       db.close()
       return Err(e)
     }
   }
-  match timeline(db, state, data_dir, tl_ask) {
+  match readops_local::timeline(db, state, data_dir, tl_ask) {
     Ok(res) => {
       let wire = sql_db::stringify_json(res)
-      if !readops_core::str_contains_sub(wire, ",\"end\":1}") || !timeline_entries_match(res, ["First prompt"]) {
+      if !wire.contains(",\"end\":1}") || !rl_timeline_entries_match(res, ["First prompt"]) {
         db.close()
         return Err("timeline after truncate expected end=1 + First prompt, got " + wire)
       }
@@ -1289,7 +1290,7 @@ fn run_selftest_inner(temp_dir : String) -> Result[Int, String] {
     }
   }
   // 8d. transcript_state + tail_read (plain file)
-  match transcript_state(db, state, data_dir, base_codec::json_obj([("key", base_codec::json_str("s-tl"))])) {
+  match readops_local::transcript_state(db, state, data_dir, base_codec::json_obj([("key", base_codec::json_str("s-tl"))])) {
     Ok(res) => {
       match builders_core::json_get_last(res, "states") {
         Some(base_codec::Json::Arr(sts)) => {
@@ -1297,14 +1298,14 @@ fn run_selftest_inner(temp_dir : String) -> Result[Int, String] {
             db.close()
             return Err("transcript_state expected 1 state")
           }
-          match write_sync(client, tl_file, tl_line1 + tl_line2) {
+          match rl_write_sync(client, tl_file, tl_line1 + tl_line2) {
             Ok(_) => ()
             Err(e) => {
               db.close()
               return Err(e)
             }
           }
-          match tail_read(
+          match readops_local::tail_read(
             state,
             base_codec::json_obj([
               ("runtime", base_codec::json_str("claude")),
@@ -1312,7 +1313,7 @@ fn run_selftest_inner(temp_dir : String) -> Result[Int, String] {
             ]),
           ) {
             Ok(tres) => {
-              if !timeline_entries_match(tres, ["First reply"]) {
+              if !rl_timeline_entries_match(tres, ["First reply"]) {
                 db.close()
                 return Err("tail_read expected 1 new entry [First reply], got " + sql_db::stringify_json(tres))
               }
@@ -1337,7 +1338,7 @@ fn run_selftest_inner(temp_dir : String) -> Result[Int, String] {
   }
   // 8e. .zst-only transcript + packedStamp change on the SAME ReaderState (body + tail_read offset)
   let zst_file = tl_proj_dir + "/tl-zst-1.jsonl.zst"
-  match write_zst_sync(client, zst_file, tl_line1) {
+  match rl_write_zst_sync(client, zst_file, tl_line1) {
     Ok(_) => ()
     Err(e) => {
       db.close()
@@ -1374,10 +1375,10 @@ fn run_selftest_inner(temp_dir : String) -> Result[Int, String] {
       ]),
     ),
   ])
-  match timeline(db, state, data_dir, zst_ask) {
+  match readops_local::timeline(db, state, data_dir, zst_ask) {
     Ok(res) => {
       let wire = sql_db::stringify_json(res)
-      if !readops_core::str_contains_sub(wire, ",\"end\":1}") || !timeline_entries_match(res, ["First prompt"]) {
+      if !wire.contains(",\"end\":1}") || !rl_timeline_entries_match(res, ["First prompt"]) {
         db.close()
         return Err("timeline zst initial mismatch: " + wire)
       }
@@ -1388,7 +1389,7 @@ fn run_selftest_inner(temp_dir : String) -> Result[Int, String] {
       return Err("timeline zst initial failed: " + readops_core::read_error_message(e))
     }
   }
-  let zst_st0 = match transcript_state(db, state, data_dir, base_codec::json_obj([("key", base_codec::json_str("s-tl-zst"))])) {
+  let zst_st0 = match readops_local::transcript_state(db, state, data_dir, base_codec::json_obj([("key", base_codec::json_str("s-tl-zst"))])) {
     Ok(res) => {
       match builders_core::json_get_last(res, "states") {
         Some(base_codec::Json::Arr(sts)) => {
@@ -1414,18 +1415,18 @@ fn run_selftest_inner(temp_dir : String) -> Result[Int, String] {
     _ => 0.0
   }
   // Overwrite .zst with 2 lines -> packedStamp changes, same ReaderState sees end=2 + tail_read advances offset
-  match write_zst_sync(client, zst_file, tl_line1 + tl_line2) {
+  match rl_write_zst_sync(client, zst_file, tl_line1 + tl_line2) {
     Ok(_) => ()
     Err(e) => {
       db.close()
       return Err(e)
     }
   }
-  match timeline(db, state, data_dir, zst_ask) {
+  match readops_local::timeline(db, state, data_dir, zst_ask) {
     Ok(res) => {
       let wire = sql_db::stringify_json(res)
-      if !readops_core::str_contains_sub(wire, ",\"end\":2}") ||
-      !timeline_entries_match(res, ["First prompt", "First reply"]) {
+      if !wire.contains(",\"end\":2}") ||
+      !rl_timeline_entries_match(res, ["First prompt", "First reply"]) {
         db.close()
         return Err("timeline zst after packedStamp change mismatch: " + wire)
       }
@@ -1436,7 +1437,7 @@ fn run_selftest_inner(temp_dir : String) -> Result[Int, String] {
       return Err("timeline zst after packedStamp change failed: " + readops_core::read_error_message(e))
     }
   }
-  match tail_read(
+  match readops_local::tail_read(
     state,
     base_codec::json_obj([
       ("runtime", base_codec::json_str("claude")),
@@ -1453,7 +1454,7 @@ fn run_selftest_inner(temp_dir : String) -> Result[Int, String] {
         }
         None => 0.0
       }
-      if off1 <= off0 || !timeline_entries_match(tres, ["First reply"]) {
+      if off1 <= off0 || !rl_timeline_entries_match(tres, ["First reply"]) {
         db.close()
         return Err("tail_read zst offset/body mismatch: " + sql_db::stringify_json(tres))
       }

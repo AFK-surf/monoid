@@ -104,13 +104,6 @@ pub fn ShellSender::close_abandoned_tcp_handle_json(
   self.close_abandoned_handle_json("tcp.close", j)
 }
 
-pub fn ShellSender::close_abandoned_tcp_handle(
-  self : ShellSender,
-  done : host_shim::ShellDone,
-) -> Unit {
-  self.close_abandoned_op(AbandonedOp::CloseTcpHandle, done)
-}
-
 /// Abstract host I/O & clock transport so production uses `host_shim` + `sql_db` while
 /// deterministic unit tests inject `MemHostTransport` without touching OS FDs or wall clocks.
 pub struct HostTransport {
@@ -224,23 +217,6 @@ pub fn MemHostTransport::push_eof(self : MemHostTransport) -> Unit {
 /// `None` once at this index so `run_host_loop` runs `rt.tick()` before pulling the next event.
 pub fn MemHostTransport::push_round_barrier(self : MemHostTransport) -> Unit {
   self.barriers.push(self.events.length())
-}
-
-pub fn MemHostTransport::push_shell_done(
-  self : MemHostTransport,
-  id : Int64,
-  json : String,
-  error : String = "",
-  bytes : Option[Bytes] = None,
-) -> Unit {
-  self.events.push(
-    host_shim::HostEvent::ShellDone(host_shim::ShellDone::{
-      id: id,
-      error: error,
-      json: json,
-      bytes: bytes,
-    }),
-  )
 }
 
 pub fn MemHostTransport::advance_now(self : MemHostTransport, delta_ms : Int64) -> Unit {
@@ -506,19 +482,6 @@ pub fn SessionHost::proc_daemon_k(
   }
   let _ = self.proc_scope.fork_daemon(name, body, fn(_e : effect::EffectError) -> Unit { () })
   true
-}
-
-/// Process-scope silent atomic manifest publish (`fs.put(temp)` + `fs.rename(temp, path)`
-/// over `ShellOwner::Process` in `self.scope`, surviving `rotate_hub_gen` with zero business
-/// frames, zero SQLite writes, and zero old-generation counter mutations).
-pub fn SessionHost::publish_manifest_k(
-  self : SessionHost,
-  path : String,
-  temp : String,
-  json : String,
-  wait_before : Option[effect::Deferred[Unit]],
-) -> effect::Deferred[effect::Exit[Unit]] {
-  self.publish_manifest_lazy_k(path, temp, fn() -> String { json }, wait_before)
 }
 
 /// Lazy-JSON variant of `publish_manifest_k` so callers waiting on an in-flight mirror

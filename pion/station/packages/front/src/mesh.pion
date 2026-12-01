@@ -76,34 +76,6 @@ pub fn mesh_stringify(j : base_codec::Json) -> String {
   base_codec::json_stringify(normalize_json(j))
 }
 
-fn str_contains(hay : String, needle : String) -> Bool {
-  let hb = hay.to_bytes()
-  let nb = needle.to_bytes()
-  let hn = hb.length()
-  let nn = nb.length()
-  if nn == 0 {
-    return true
-  }
-  if nn > hn {
-    return false
-  }
-  let mut i = 0
-  while i + nn <= hn {
-    let mut ok = true
-    for j in 0..<nn {
-      if hb[i + j] != nb[j] {
-        ok = false
-        break
-      }
-    }
-    if ok {
-      return true
-    }
-    i = i + 1
-  }
-  false
-}
-
 fn str_starts_with(s : String, prefix : String) -> Bool {
   let sb = s.to_bytes()
   let pb = prefix.to_bytes()
@@ -119,7 +91,7 @@ fn str_starts_with(s : String, prefix : String) -> Bool {
 }
 
 pub fn listener_gone_msg(msg : String) -> Bool {
-  str_contains(msg, "no handle") || str_contains(msg, "not a listening socket")
+  msg.contains("no handle") || msg.contains("not a listening socket")
 }
 
 /// Whether an endpoint that gives no more connections ended unbidden:
@@ -280,10 +252,6 @@ fn args_with_id(raw_args : base_codec::Json, endpoint : base_codec::Json) -> bas
   }
   fields.push(("id", endpoint))
   base_codec::json_obj(fields)
-}
-
-fn asked_args_with_id(asked : base_codec::Json, endpoint : base_codec::Json) -> base_codec::Json {
-  args_with_id(mesh_field(asked, "args"), endpoint)
 }
 
 pub fn make_istream_hand_header(conn : base_codec::Json, stream_id : base_codec::Json) -> Bytes {
@@ -544,21 +512,12 @@ pub fn MeshRunner::exit_code(self : MeshRunner) -> Int {
   self.exit_code
 }
 
-pub fn MeshRunner::stop_with(self : MeshRunner, code : Int) -> Unit {
-  self.running = false
-  self.exit_code = code
-}
-
 pub fn MeshRunner::waiting_len(self : MeshRunner) -> Int {
   self.waiting.length()
 }
 
 pub fn MeshRunner::client_count(self : MeshRunner) -> Int {
   self.clients.length()
-}
-
-pub fn MeshRunner::pending_asks_len(self : MeshRunner) -> Int {
-  self.pending_asks.length()
 }
 
 pub fn MeshRunner::bind_lock_busy(self : MeshRunner) -> Bool {
