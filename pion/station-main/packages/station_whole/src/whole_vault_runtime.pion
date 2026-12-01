@@ -946,6 +946,19 @@ fn try_restore_plain_grant_row(
   }
 }
 
+/// Seed host workload and restore persisted plain-library vault grants when the primary store opens.
+pub fn on_primary_opened_restore_vault(
+  whole_store : WholeStore,
+  now_ms : Int64,
+  lock_of : Option[(String) -> Option[lock::LockState]],
+) -> Unit {
+  whole_store.seed_host_workload(now_ms)
+  match whole_store.require_open() {
+    Ok(st) => restore_plain_vault_grants_on_startup(whole_store, st, now_ms / 1000L, lock_of)
+    Err(_) => ()
+  }
+}
+
 /// Cursor-batched startup restoration of persisted plain-library grants (`vault_grants`) with
 /// 32-row CAS expiry purges (1:1 Node `secrets.ts:427-533`).
 /// Must be invoked after `lock_of` is wired so `#plainHeld(ws)` is enforced accurately.
