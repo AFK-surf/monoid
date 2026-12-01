@@ -189,6 +189,7 @@ fn pair_steps_node(col : @view.View, core : Core, ws : () -> String, in_card? : 
           })
         })
         lock_devices_node(v, showing, in_card)
+        lock_unverified_node(v, pair, fn() { showing().length() > 0 }, in_card)
       }
       Finding => {
         lock_note_node(v, fn() { @sf.t("web-pages.security.pairFinding") }, turning=true, in_card~)
@@ -204,6 +205,7 @@ fn pair_steps_node(col : @view.View, core : Core, ws : () -> String, in_card? : 
           })
         })
         lock_devices_node(v, dialled, in_card)
+        lock_unverified_node(v, pair, fn() { dialled().length() > 0 }, in_card)
       }
       Waits => lock_note_node(v, fn() { waits.get() }, in_card~)
       // (nobody could answer an ask: no button that asks, the core's words the page's lead; the owner, 2026-11-13: 「开了
@@ -268,6 +270,7 @@ fn pair_steps_node(col : @view.View, core : Core, ws : () -> String, in_card? : 
         })
         v.show(can_restart, fn(n) { lock_note_node(n, fn() { text(me(), "restartNoteText") }, in_card~) })
         lock_devices_node(v, asked_devices, in_card)
+        lock_unverified_node(v, pair, fn() { asked_devices().length() > 0 }, in_card)
       }
     }
   })
@@ -469,3 +472,12 @@ let lock_actions : @ui.Style = @ui.css("row gap=S2_5 align=ACenter")
 /// On the waiting page: each line of them in the middle, where two go one over the other.
 // kept across runs: a value (no field of it changes)
 let lock_actions_centred : @ui.Style = @ui.css("row gap=S2_5 align=ACenter justify=JCenter")
+
+///|
+/// Under the devices it dials (`lock_devices_node`): that some are named by the person's stations alone, as the try began
+/// (`LockPair.approversUnverifiedText`), with what to do, while they are listed (`listed`); nothing where none is.
+fn lock_unverified_node(v : @view.View, pair : () -> Json?, listed : () -> Bool, in_card : Bool) -> Unit {
+  v.show(fn() { listed() && text(pair(), "approversUnverifiedText") != "" }, fn(u) {
+    lock_note_node(u, fn() { text(pair(), "approversUnverifiedText") }, in_card~)
+  })
+}

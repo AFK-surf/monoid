@@ -2316,10 +2316,13 @@ pub fn fixture_topic_inner(f : Fixture, name : String, params : Map[String, Json
         "rigs": [],
       })
     "passwords" => {
+      // (chat-signin-bitwarden…: a site's sign-in card with the plugin on and connected here)
+      let signin_bitwarden = f.mode.has_prefix("chat-signin-bitwarden")
       let enabled = f.mode == "settings-plugin-bitwarden-connect" ||
         f.mode == "settings-plugin-bitwarden-connected" ||
-        f.mode == "chat-bitwarden-approve"
-      let connected = f.mode == "settings-plugin-bitwarden-connected" || f.mode == "chat-bitwarden-approve"
+        f.mode == "chat-bitwarden-approve" ||
+        signin_bitwarden
+      let connected = f.mode == "settings-plugin-bitwarden-connected" || f.mode == "chat-bitwarden-approve" || signin_bitwarden
       let unlocked = connected
       Some({
         "available": true,
@@ -3499,6 +3502,11 @@ pub fn fixture(mode : String) -> Source {
           @settings.fixture_pair_asking()
           fix_later(2500.0, fn() { done(@settings.fixture_pair_answer()) })
         })
+        return
+      }
+      // a sign-in's card answered from Bitwarden (chat-signin-bitwarden…: chat_fixture.mbt fixture_signin_bitwarden)
+      if name == "password.signinFill" && f.mode.has_prefix("chat-signin-bitwarden") {
+        done(fixture_signin_bitwarden(f.mode, params))
         return
       }
       // a chat of Willow's gone on with on Maple (chat_fixture.mbt fix_handoff_call)

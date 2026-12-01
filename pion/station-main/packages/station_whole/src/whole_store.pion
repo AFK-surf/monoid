@@ -530,10 +530,15 @@ pub fn WholeStore::open_primary_after_predecessor_gone(
       self.vault_store = Some(vs)
       self.workload_db_hooks = Some(WorkloadDbHooks::{
         backfill_step: fn(lim : Int) -> Bool {
-          match station_store::backfill_job_ended_time_step(db_ref, limit=lim) {
+          let jobs_done = match station_store::backfill_job_ended_time_step(db_ref, limit=lim) {
             Ok((done, _)) => done
             Err(_) => false
           }
+          let uf_done = match station_store::backfill_usage_files_session_step(db_ref, limit=lim) {
+            Ok((done, _)) => done
+            Err(_) => false
+          }
+          jobs_done && uf_done
         },
         has_active: fn() -> Bool { station_store::has_active_workload(db_ref) },
         drain_host_15m: fn(acc : station_store::HostWorkloadAccumulator, at_ms : Int64) -> Bool {

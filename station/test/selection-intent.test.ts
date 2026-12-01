@@ -308,3 +308,140 @@ test("connects, running sessions, pinned sessions, and selection-intent refuse d
     await r.close();
   }
 });
+
+test("inferSelectionIntent skips an exhausted member profile and uses a healthy sibling", async () => {
+  const r = new Rig();
+  try {
+    r.edit((raw) => {
+      raw.profiles = [
+        { id: "c1", runtime: "claude", home: "homes/c1", access: { kind: "subscription" }, models: ["claude-haiku-5-5", "claude-opus-5-5"] },
+        { id: "c2", runtime: "claude", home: "homes/c2", access: { kind: "subscription" }, models: ["claude-haiku-5-5", "claude-opus-5-5"] },
+      ];
+    });
+    const [key, thread] = await newSession(r.hub, { runtime: "claude", profile: "c1", model: "claude-opus-5-5", createdBy: "a@x" });
+    const healthMap: Record<string, any> = {
+      c1: {
+        check: { state: "ok", models: ["claude-haiku-5-5", "claude-opus-5-5"] },
+        quota: { state: "ok", windows: [{ label: "weekly", usedPercent: 100 }] },
+      },
+      c2: {
+        check: { state: "ok", models: ["claude-haiku-5-5", "claude-opus-5-5"] },
+        quota: { state: "ok", windows: [{ label: "weekly", usedPercent: 40 }] },
+      },
+    };
+    r.hub.accounts.setHealth((id) => healthMap[id] ?? {});
+    r.store.insertMessage(newMessage(thread.id, "1.1", "agent", "agent", "ECONNRESET from peer"));
+
+    const pending = inferSelectionIntent(r.hub, thread.id, [r.session(key)], { selection: "ECONNRESET" });
+    await settle();
+    const helper = r.claude.last();
+    assert.equal(helper.options.profile.id, "c2");
+    assert.equal(helper.options.model, "claude-haiku-5-5");
+    helper.says("对端重置了 TCP 连接。");
+    helper.complete();
+
+    const result = await pending;
+    assert.equal(result.reply, "对端重置了 TCP 连接。");
+    assert.equal(result.model, "claude-haiku-5-5");
+  } finally {
+    await r.close();
+  }
+});
+
+test("inferSelectionIntent evaluates AGY scoped Gemini quota instead of rejecting when 3P quota is full", async () => {
+  const r = new Rig();
+  try {
+    const agy = new FakeDriver("agy");
+    r.hub.drivers.set("agy", agy);
+    r.edit((raw) => {
+      raw.profiles = [
+        { id: "c1", runtime: "claude", home: "homes/c1", access: { kind: "subscription" }, models: ["claude-haiku-5-5"] },
+        { id: "ag1", runtime: "agy", home: "homes/ag1", access: { kind: "subscription" }, models: ["gemini-4-neon", "gemini-4-hydrogen"] },
+      ];
+    });
+    const [key, thread] = await newSession(r.hub, { runtime: "claude", profile: "c1", createdBy: "a@x" });
+    const healthMap: Record<string, any> = {
+      c1: {
+        check: { state: "ok", models: ["claude-haiku-5-5"] },
+        quota: { state: "ok", windows: [{ label: "weekly", usedPercent: 100 }] },
+      },
+      ag1: {
+        check: { state: "ok", models: ["gemini-4-neon", "gemini-4-hydrogen"] },
+        quota: {
+          state: "ok",
+          windows: [
+            { label: "weekly-gemini", scope: "gemini", usedPercent: 5 },
+            { label: "weekly-3p", scope: "3p", usedPercent: 100 },
+          ],
+        },
+      },
+    };
+    r.hub.accounts.setHealth((id) => healthMap[id] ?? {});
+    r.store.insertMessage(newMessage(thread.id, "1.1", "agent", "agent", "scoped quota check"));
+
+    const pending = inferSelectionIntent(r.hub, thread.id, [r.session(key)], { selection: "scoped quota" });
+    await settle();
+    const helper = agy.last();
+    assert.equal(helper.options.profile.id, "ag1");
+    assert.equal(helper.options.model, "gemini-4-hydrogen");
+    helper.says("Gemini 与第三方模型额度分窗计算。");
+    helper.complete();
+
+    const result = await pending;
+    assert.equal(result.reply, "Gemini 与第三方模型额度分窗计算。");
+    assert.equal(result.model, "gemini-4-hydrogen");
+  } finally {
+    await r.close();
+  }
+});
+
+test("inferSelectionIntent fails over to the next healthy profile on rate_limit and skips unreachable borrowed profiles", async () => {
+  const r = new Rig();
+  try {
+    r.edit((raw) => {
+      raw.profiles = [
+        { id: "c-down", runtime: "claude", home: "homes/cd", access: { kind: "subscription" }, models: ["claude-haiku-5-5"] },
+        { id: "c1", runtime: "claude", home: "homes/c1", access: { kind: "subscription" }, models: ["claude-haiku-5-5"] },
+        { id: "c2", runtime: "claude", home: "homes/c2", access: { kind: "subscription" }, models: ["claude-haiku-5-5"] },
+      ];
+    });
+    const [key, thread] = await newSession(r.hub, { runtime: "claude", profile: "c1", createdBy: "a@x" });
+    const healthMap: Record<string, any> = {
+      "c-down": {
+        check: { state: "ok", models: ["claude-haiku-5-5"] },
+        quota: { state: "ok", windows: [{ label: "weekly", usedPercent: 10 }] },
+        hostUnreachable: true,
+      },
+      c1: {
+        check: { state: "ok", models: ["claude-haiku-5-5"] },
+        quota: { state: "ok", windows: [{ label: "weekly", usedPercent: 80 }] },
+      },
+      c2: {
+        check: { state: "ok", models: ["claude-haiku-5-5"] },
+        quota: { state: "ok", windows: [{ label: "weekly", usedPercent: 20 }] },
+      },
+    };
+    r.hub.accounts.setHealth((id) => healthMap[id] ?? {});
+    r.store.insertMessage(newMessage(thread.id, "1.1", "agent", "agent", "rate limit failover"));
+
+    const pending = inferSelectionIntent(r.hub, thread.id, [r.session(key)], { selection: "failover" });
+    await settle();
+    const first = r.claude.last();
+    assert.equal(first.options.profile.id, "c1");
+    first.end({ kind: "failed", reason: "rate_limit", message: "hit limit" });
+
+    await settle();
+    assert.equal(first.disposed, true);
+    const second = r.claude.last();
+    assert.notEqual(second, first);
+    assert.equal(second.options.profile.id, "c2");
+    second.says("自动切到第二个可用账号完成回复。");
+    second.complete();
+
+    const result = await pending;
+    assert.equal(result.reply, "自动切到第二个可用账号完成回复。");
+    assert.equal(second.disposed, true);
+  } finally {
+    await r.close();
+  }
+});

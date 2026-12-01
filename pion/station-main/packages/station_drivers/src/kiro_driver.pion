@@ -74,7 +74,7 @@ pub fn build_kiro_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String]
     env: env,
     cwd: opts.cwd,
     bridge_script: None,
-    mcp_config_json: Some(acp_mcp_servers_json(opts.mcp_url, opts.mcp_token)),
+    mcp_config_json: Some(if opts.probe || opts.text_only || opts.mcp_url == "" { "[]" } else { acp_mcp_servers_json(opts.mcp_url, opts.mcp_token) }),
     settings_json: None,
     setup_json: None,
     patch_yaml: None,
