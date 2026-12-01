@@ -1346,11 +1346,20 @@ export class PersonalLock {
         && !this.#hasCompetingCandidate(sub, entryHash(entries[0]!))
       ) {
         // Confirmed recovery for an in-flight persisted genesis (`genesisAs`):
-        // - When stations confirmed it (`stations === true`), or on a cloud-only client with no stations configured
-        //   (`this.#env.stations === undefined`), pin durably (clearing `genesisAs` once `keptAs` writes).
-        // - When stations exist but are offline (`!stations && this.#env.stations !== undefined`), never auto-pin from
-        //   Cloud alone and never mark our own pending root `outside`.
-        if ((stations || this.#env.stations === undefined) && (this.#pinned.get(sub)?.length ?? 0) === 0 && !this.#beginning.has(sub)) {
+        // - When stations confirmed it (`stations === true`), or when the account genuinely has zero stations to ask
+        //   (either `this.#env.stations === undefined` or `personalStations` reports 0 known/required/unasked stations
+        //   with `reachedAnswered`), pin durably (clearing `genesisAs` once `keptAs` writes).
+        // - When configured stations exist but are offline (`!stations && !noStations`), never auto-pin from Cloud alone
+        //   and never mark our own pending root `outside`.
+        const noStations =
+          this.#env.stations === undefined
+          || (
+            (this.#env.stations.names?.(sub).length ?? 0) === 0
+            && (this.#env.stations.words?.(sub).required.length ?? 0) === 0
+            && (this.#env.stations.unasked?.(sub).length ?? 0) === 0
+            && (this.#env.stations.reachedAnswered?.(sub) ?? true)
+          );
+        if ((stations || noStations) && (this.#pinned.get(sub)?.length ?? 0) === 0 && !this.#beginning.has(sub)) {
           yield* this.#pin(sub, entries);
           this.#putSeen(sub, null);
           this.#candidates.delete(sub);
@@ -1612,16 +1621,23 @@ export class PersonalLock {
       return this.#write(key, now.length === 0 ? null : utf8(JSON.stringify(now)));
     }), asCoreError);
     const keptAside = off.length === had.length && off.every((e, i) => e === had[i]) ? Effect.void : kept(asideAs(sub), this.#aside);
-    // Roll back in-memory pin on disk write failure ONLY for initial pin of our own pending genesis (`was.length === 0
-    // && #cloudGenesis.has(sub)`), NEVER for extensions or revocations on an already-pinned chain (so a disk error can
-    // never restore revoked local membership). Only clear persisted pending genesis AFTER `keptAs` is durably written,
-    // and never while still pinned on the old root that a pending `restart` is replacing.
-    const rollbackPendingGenesis = was.length === 0 && this.#cloudGenesis.has(sub);
+    // Roll back in-memory pin on disk write failure ONLY when pinning our own pending genesis (either initial creation
+    // with `was.length === 0`, or explicit `restart()` transitioning directly from `pendingGen.replace` to
+    // `pendingGen.entry`), NEVER for extensions or revocations on an already-pinned chain (so a disk error can never
+    // restore revoked local membership). Only clear persisted pending genesis AFTER `keptAs` is durably written, and
+    // never while still pinned on the old root that a pending `restart` is replacing.
+    const pendingGen = this.#cloudGenesis.get(sub);
+    const rollbackPendingGenesis =
+      pendingGen !== undefined
+      && entries.length > 0
+      && entryHash(entries[0]!) === entryHash(pendingGen.entry)
+      && (was.length === 0 || (pendingGen.replace !== null && entryHash(was[0]!) === pendingGen.replace));
     const writePin = Effect.andThen(keptAside, kept(keptAs(sub), this.#pinned));
     const pinnedWrite = rollbackPendingGenesis
       ? Effect.tapError(writePin, () => Effect.sync(() => {
         if (this.#pinned.get(sub) === entries) {
-          this.#pinned.delete(sub);
+          if (was.length === 0) this.#pinned.delete(sub);
+          else this.#pinned.set(sub, was);
           if (had.length === 0) this.#aside.delete(sub);
           else this.#aside.set(sub, had);
         }
