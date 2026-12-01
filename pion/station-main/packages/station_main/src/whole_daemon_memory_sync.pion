@@ -1,3 +1,4 @@
+import "station_common"
 // Wave A3b (P0-G5): Active cross-station `MEMORY.md`, `PROJECTS.jsonl`, and team `skills/` sync.
 // 1:1 aligned with `station/src/share/memory.ts`:
 // - Narrow non-recursive directory watch under `<data>/agent` (`memory_followed_rel`, capped at 1000)
@@ -102,10 +103,7 @@ fn mds_extract_peer_names(
   }
   for i in 0..<peers.length() {
     let p = peers[i]
-    let pid = match base_codec::json_get(p, "id") {
-      Some(base_codec::Json::Str(s)) => s
-      _ => ""
-    }
+    let pid = station_common::json_str_field(p, "id").unwrap_or("")
     if !mds_is_hex64(pid) {
       continue
     }

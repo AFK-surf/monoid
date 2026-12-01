@@ -1,3 +1,4 @@
+import "station_common"
 // `DaemonCtx` (the role-facing handle onto `run_daemon` state) and `DaemonRoleHooks` (the role
 // callbacks `rig_daemon` / `whole_daemon` plug into `run_daemon`).
 
@@ -435,10 +436,7 @@ fn parse_peer_ask_outcome_inner(reply_str : String, allow_legacy_ok_unwrap : Boo
   let head_str = if nl >= 0 { reply_str.slice(0, nl).trim() } else { trimmed_all }
   match base_codec::json_parse(head_str) {
     base_codec::JsonParseResult::Ok(j) => {
-      let is_timeout = match base_codec::json_get(j, "timeout") {
-        Some(base_codec::Json::Bool(true)) => true
-        _ => false
-      }
+      let is_timeout = station_common::json_bool_field(j, "timeout").unwrap_or(false)
       match base_codec::json_get(j, "error") {
         Some(base_codec::Json::Str(e)) => {
           if is_timeout || e == "peer request timed out" {
@@ -460,10 +458,7 @@ fn parse_peer_ask_outcome_inner(reply_str : String, allow_legacy_ok_unwrap : Boo
           return PeerAskOutcome::Transport("malformed peer error reply")
         }
       }
-      let has_bytes = match base_codec::json_get(j, "bytes") {
-        Some(base_codec::Json::Bool(b)) => b
-        _ => false
-      }
+      let has_bytes = station_common::json_bool_field(j, "bytes").unwrap_or(false)
       if has_bytes && nl >= 0 {
         let tail_str = reply_str.slice(nl + 1, reply_str.length()).trim()
         if tail_str.length() == 0 {
@@ -654,10 +649,7 @@ pub struct DaemonRoleHooks {
 
 fn parse_v2_header_has_bytes(line : String) -> Bool {
   match base_codec::json_parse(line) {
-    base_codec::JsonParseResult::Ok(j) => match base_codec::json_get(j, "bytes") {
-      Some(base_codec::Json::Bool(true)) => true
-      _ => false
-    }
+    base_codec::JsonParseResult::Ok(j) => station_common::json_bool_field(j, "bytes").unwrap_or(false)
     _ => false
   }
 }

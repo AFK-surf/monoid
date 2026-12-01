@@ -2428,7 +2428,7 @@ test "r5_p2_proxy_http_truncates_content_length_and_aborts_on_premature_eof_or_b
     wait: fn(_ms : Int64) -> Option[host_shim::HostEvent] { None },
   }
   let mux = builders_core::ShellMux::new(tr, start_stdin=false)
-  let make_harness = fn(sid : Int64) -> (RigPeerHttpProxy, ProxyIo, Array[Bytes], Array[Int], Array[Int]) {
+  let make_harness = fn(sid : Int64, preview_port : Int) -> (RigPeerHttpProxy, ProxyIo, Array[Bytes], Array[Int], Array[Int]) {
     let chunks : Array[Bytes] = []
     let finishes : Array[Int] = [0]
     let closes : Array[Int] = [0]
@@ -2454,7 +2454,7 @@ test "r5_p2_proxy_http_truncates_content_length_and_aborts_on_premature_eof_or_b
       tcp_write_queue: [], tcp_write_queue_bytes: 0, tcp_write_in_flight: false,
       tcp_end_pending: false, tcp_read_paused: false, mesh_read_paused: false,
       downstream_pending: [], downstream_pending_idx: 0, downstream_finish_after: false,
-      preview_port: 0,
+      preview_port: preview_port,
     }
     proxy.proxy_streams.set(sid, pstream)
     proxy.proxy_by_sock.set(42L, sid)
@@ -2462,31 +2462,56 @@ test "r5_p2_proxy_http_truncates_content_length_and_aborts_on_premature_eof_or_b
   }
 
   // Case 1: Fixed Content-Length: 5 with extra trailing bytes "helloEXTRA" -> MUST forward only "hello"!
-  let (p1, io1, ch1, fin1, cls1) = make_harness(1L)
+  let (p1, io1, ch1, fin1, cls1) = make_harness(1L, 0)
   let resp1 = "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhelloEXTRA".to_bytes()
   p1.on_role_done_with_io(io1, builders_core::MuxToken::Tagged(0, PROXY_TOK_TCP_READ, 1L), host_shim::ShellDone::{ id: 1L, json: "{}", bytes: Some(resp1), error: "" })
   test_wd_assert(fin1[0] == 1 && cls1[0] == 0, "exact CL response finishes cleanly")
   test_wd_assert(ch1.length() == 2 && ch1[1].to_string() == "hello", "CL=5 MUST truncate body to 5 bytes, not forward EXTRA")
 
   // Case 2: Fixed Content-Length: 10 with premature EOF after 2 bytes -> MUST abort (close_peer_http), NOT finish!
-  let (p2, io2, _, fin2, cls2) = make_harness(2L)
+  let (p2, io2, _, fin2, cls2) = make_harness(2L, 0)
   let resp2 = "HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nhi".to_bytes()
   p2.on_role_done_with_io(io2, builders_core::MuxToken::Tagged(0, PROXY_TOK_TCP_READ, 2L), host_shim::ShellDone::{ id: 1L, json: "{}", bytes: Some(resp2), error: "" })
   p2.on_role_done_with_io(io2, builders_core::MuxToken::Tagged(0, PROXY_TOK_TCP_READ, 2L), host_shim::ShellDone::{ id: 2L, json: "{}", bytes: Some(Bytes::new(0)), error: "" })
   test_wd_assert(cls2[0] == 1 && fin2[0] == 0, "premature EOF on CL body MUST call close_peer_http, NOT finish_peer_http")
 
   // Case 3: Malformed chunked body "ZZZ\r\n" -> MUST abort (close_peer_http), NOT finish!
-  let (p3, io3, _, fin3, cls3) = make_harness(3L)
+  let (p3, io3, _, fin3, cls3) = make_harness(3L, 0)
   let resp3 = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nZZZ\r\n".to_bytes()
   p3.on_role_done_with_io(io3, builders_core::MuxToken::Tagged(0, PROXY_TOK_TCP_READ, 3L), host_shim::ShellDone::{ id: 1L, json: "{}", bytes: Some(resp3), error: "" })
   test_wd_assert(cls3[0] == 1 && fin3[0] == 0, "malformed chunked body MUST call close_peer_http, NOT finish_peer_http")
 
   // Case 4: Truncated chunked body (EOF before 0\r\n\r\n) -> MUST abort (close_peer_http), NOT finish!
-  let (p4, io4, _, fin4, cls4) = make_harness(4L)
+  let (p4, io4, _, fin4, cls4) = make_harness(4L, 0)
   let resp4 = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n".to_bytes()
   p4.on_role_done_with_io(io4, builders_core::MuxToken::Tagged(0, PROXY_TOK_TCP_READ, 4L), host_shim::ShellDone::{ id: 1L, json: "{}", bytes: Some(resp4), error: "" })
   p4.on_role_done_with_io(io4, builders_core::MuxToken::Tagged(0, PROXY_TOK_TCP_READ, 4L), host_shim::ShellDone::{ id: 2L, json: "{}", bytes: Some(Bytes::new(0)), error: "" })
   test_wd_assert(cls4[0] == 1 && fin4[0] == 0, "premature EOF on chunked body MUST call close_peer_http, NOT finish_peer_http")
+
+  // Case 5 (preview_port > 0): MUST strip hop-by-hop & framing headers, rewrite same-port localhost Location, and drop CRLF headers.
+  let (p5, io5, ch5, fin5, cls5) = make_harness(5L, 3000)
+  let resp5 = "HTTP/1.1 302 Found\r\nConnection: keep-alive\r\nKeep-Alive: timeout=5\r\nContent-Length: 0\r\nLocation: http://localhost:3000/dashboard?x=1\r\nX-Custom: ok\r\n\r\n".to_bytes()
+  p5.on_role_done_with_io(io5, builders_core::MuxToken::Tagged(0, PROXY_TOK_TCP_READ, 5L), host_shim::ShellDone::{ id: 1L, json: "{}", bytes: Some(resp5), error: "" })
+  test_wd_assert(fin5[0] == 1 && cls5[0] == 0, "preview 302 finishes cleanly")
+  test_wd_assert(ch5.length() >= 1, "preview 302 emits response head")
+  let head5 = ch5[0].to_string()
+  test_wd_assert(!head5.contains("\"connection\""), "preview MUST strip hop-by-hop connection header")
+  test_wd_assert(!head5.contains("\"keep-alive\""), "preview MUST strip hop-by-hop keep-alive header")
+  test_wd_assert(!head5.contains("\"content-length\""), "preview MUST strip framing content-length header")
+  test_wd_assert(head5.contains("\"/dashboard?x=1\""), "preview MUST rewrite same-port localhost Location to relative path")
+  test_wd_assert(head5.contains("\"x-custom\",\"ok\""), "preview MUST preserve safe custom headers")
+  let filtered_crlf = filter_preview_http_resp_headers(
+    [
+      ("X-Evil", "ok\r\nInjected: 1"),
+      ("Transfer-Encoding", "chunked"),
+      ("Location", "http://127.0.0.1:3000/home"),
+      ("X-Safe", "yes"),
+    ],
+    3000,
+  )
+  test_wd_assert(filtered_crlf.length() == 2, "filter_preview_http_resp_headers MUST drop CRLF and framing headers")
+  test_wd_assert(filtered_crlf[0].0 == "location" && filtered_crlf[0].1 == "/home", "rewrites 127.0.0.1:port Location")
+  test_wd_assert(filtered_crlf[1].0 == "x-safe" && filtered_crlf[1].1 == "yes", "keeps safe header")
 }
 
 test "r7_p1_3_sync_rig_workspace_memberships_retries_pending_clears_until_persisted" {

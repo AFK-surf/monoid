@@ -216,15 +216,12 @@ pub struct MemRec {
 }
 
 pub fn mem_rec_to_json(r : MemRec) -> base_codec::Json {
-  let prev_arr : Array[base_codec::Json] = []
-  for i in 0..<r.prev.length() {
-    prev_arr.push(base_codec::json_str(r.prev[i]))
-  }
+
   let fields : Array[(String, base_codec::Json)] = [
     ("hash", base_codec::json_str(r.hash)),
     ("at", base_codec::json_int64(r.at)),
     ("by", base_codec::json_str(r.by)),
-    ("prev", base_codec::json_arr(prev_arr)),
+    ("prev", jstr_arr(r.prev)),
     ("size", base_codec::json_int(r.size)),
     ("mode", base_codec::json_int(r.mode)),
   ]
@@ -1926,7 +1923,7 @@ pub fn handle_memory_rpc_shared_with(
   peer_names : Map[String, String],
   on_applied : Option[(MemApplyResult) -> Unit],
 ) -> PeerSessionRpcOutcome {
-  if !str_arr_contains(cfg.allowed_workspaces, ws) {
+  if !station_common::str_array_contains(cfg.allowed_workspaces, ws) {
     return PeerSessionRpcOutcome::Err("not a workspace of this station's")
   }
   if method == "memory.get" {

@@ -452,27 +452,6 @@ pub fn user_version(db : sql_db::Db) -> Result[Int, sql_db::SqlError] {
   }
 }
 
-fn first_delivery_rowid_sql(session : String) -> String {
-  "WITH RECURSIVE first_threads(thread) AS (" +
-  "  VALUES ((SELECT thread FROM deliveries INDEXED BY deliveries_session WHERE session = " +
-  session +
-  " ORDER BY thread LIMIT 1))" +
-  "  UNION ALL" +
-  "  SELECT (SELECT thread FROM deliveries INDEXED BY deliveries_session WHERE session = " +
-  session +
-  " AND thread > first_threads.thread ORDER BY thread LIMIT 1)" +
-  "    FROM first_threads WHERE thread IS NOT NULL" +
-  ")" +
-  " SELECT MIN((SELECT rowid FROM deliveries INDEXED BY deliveries_session WHERE session = " +
-  session +
-  " AND thread = first_threads.thread ORDER BY rowid LIMIT 1))" +
-  " FROM first_threads WHERE thread IS NOT NULL"
-}
-
-fn first_delivery_sql(session : String) -> String {
-  "SELECT thread, n FROM deliveries WHERE rowid = (" + first_delivery_rowid_sql(session) + ")"
-}
-
 fn add_archive_columns(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
   let session_cols : Array[(String, String)] = [
     ("archived_by", "TEXT"),

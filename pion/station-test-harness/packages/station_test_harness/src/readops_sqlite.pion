@@ -580,11 +580,25 @@ pub fn run_w17c3a_sqlite_selftest() -> Result[Unit, String] {
   ).to_bytes()
   match api.handle_authenticated_api(store, agents, home_peer, "POST", "/threads/" + chat_tid.to_string() + "/messages", [], msg_body, 1700000006010L) {
     station_http::HandlerAction::Respond(r) => {
-      if r.status != 200 || !r.body.to_string().contains("\"ts\":\"1700000006.") {
-        return Err("prod POST /threads/:id/messages failed: " + r.status.to_string() + " " + r.body.to_string())
+      let s = r.body.to_string()
+      if r.status != 200 || !s.contains("\"ts\":\"1700000006.") || !s.contains("\"deliveredTo\":1") || !s.contains("\"woken\":1") || !s.contains("\"fresh\":true") {
+        return Err("prod POST /threads/:id/messages failed: " + r.status.to_string() + " " + s)
       }
     }
     _ => return Err("prod POST /threads/:id/messages unexpected action")
+  }
+  match st.db.first(
+    "SELECT COUNT(*) AS cnt FROM deliveries WHERE thread = ?1 AND session = 's-main'",
+    [sql_db::int64_to_json(chat_tid)],
+  ) {
+    Ok(Some(r)) => match r.get("cnt") {
+      Some(base_codec::Json::Num(v, _)) if v.to_int64() == 1L => ()
+      _ => return Err("prod POST /threads/:id/messages missing persisted delivery row for s-main")
+    }
+    _ => return Err("prod POST /threads/:id/messages failed querying deliveries table")
+  }
+  if agents.hub.actors.get("s-main").is_some() {
+    return Err("prod POST /threads/:id/messages must not double-post into shadow SessionHub")
   }
   let mut saw_human_sse = false
   for si in 0..<sse_captured.length() {

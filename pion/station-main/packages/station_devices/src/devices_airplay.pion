@@ -368,17 +368,6 @@ pub fn AirPlayPairingManager::close_all(self : AirPlayPairingManager) -> Array[S
   tokens
 }
 
-pub fn airplay_credentials_to_json(creds : Array[(String, String)]) -> String {
-  let pairs : Array[(String, base_codec::Json)] = []
-  let mut i = 0
-  while i < creds.length() {
-    let (proto, cred) = creds[i]
-    pairs.push((proto, base_codec::json_str(cred)))
-    i = i + 1
-  }
-  base_codec::json_stringify(base_codec::json_obj(pairs))
-}
-
 // ── AirPlay Candidate Discovery & Worker NDJSON RPC (`types.ts`, `worker.ts`) ──
 
 // ── AirPlay In-Process HTTP Control Route Dispatcher (`airplay/server.ts`) ──

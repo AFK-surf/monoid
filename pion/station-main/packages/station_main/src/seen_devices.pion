@@ -1,3 +1,4 @@
+import "station_common"
 // Persistent `seen-devices.json` tracker (1:1 with `station/src/mesh/seen-devices.ts`):
 // records every member device that presented a valid credential (before workspace/personal lock
 // admission!) so owners/admins can inspect and approve new devices via `GET /lock/devices`.
@@ -111,10 +112,7 @@ fn seen_device_from_json(j : base_codec::Json) -> Option[SeenDevice] {
     Some(base_codec::Json::Str(s)) if s.length() > 0 => s
     _ => return None
   }
-  let email = match base_codec::json_get(j, "email") {
-    Some(base_codec::Json::Str(s)) => s
-    _ => ""
-  }
+  let email = station_common::json_str_field(j, "email").unwrap_or("")
   let role = match base_codec::json_get(j, "role") {
     Some(base_codec::Json::Str(s)) if s.length() > 0 => Some(s)
     _ => None

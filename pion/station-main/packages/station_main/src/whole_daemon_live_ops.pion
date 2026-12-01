@@ -153,17 +153,11 @@ pub fn live_version_newer(current : String, latest : String) -> Bool {
 }
 
 fn live_json_str_f(obj : base_codec::Json, key : String) -> Option[String] {
-  match base_codec::json_get(obj, key) {
-    Some(base_codec::Json::Str(s)) => Some(s)
-    _ => None
-  }
+  station_common::json_str_field(obj, key)
 }
 
 fn live_json_bool_f(obj : base_codec::Json, key : String) -> Option[Bool] {
-  match base_codec::json_get(obj, key) {
-    Some(base_codec::Json::Bool(b)) => Some(b)
-    _ => None
-  }
+  station_common::json_bool_field(obj, key)
 }
 
 fn live_concat_chunks(chunks : Array[Bytes], total : Int) -> Bytes {

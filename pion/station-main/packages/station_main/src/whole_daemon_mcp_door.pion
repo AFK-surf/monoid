@@ -1,3 +1,4 @@
+import "station_common"
 // `WholeDaemonRuntime` loopback `/mcp` HTTP door (`whole_daemon_runtime.pion`): agent MCP, runner, Copilot and
 // managed MCP requests served on `mcp_srv`.
 
@@ -105,17 +106,15 @@ pub fn check_local_door_origin(
   None
 }
 
-/// Authorizes `/preview/<port>/*` on the loopback agents' door:
-/// - ALWAYS rejects `own_ports` (even when `local_admin == true`).
-/// - Production default (`local_admin == false`): strictly requires `authorize_preview_port`
-///   (an active `Running` `job_start(port=...)` service in `home_ws`).
+/// Pure testable core of `local_preview_port_allowed`:
+/// - ALWAYS rejects invalid ports and `own_ports` (even when `local_admin == true`).
+/// - Production default (`local_admin == false`): delegates to `authorize_fn` (`authorize_preview_port`).
 /// - Test mode (`STILLFAIL_LOCAL_ADMIN=1`): allows non-own loopback test servers.
-pub fn local_preview_port_allowed(
-  core : station_whole::WholeCore,
-  home_ws : String,
+pub fn local_preview_port_allowed_with(
   pv_port : Int,
   own_ports : Array[Int],
   local_admin : Bool,
+  authorize_fn : () -> Result[Unit, String],
 ) -> Result[Unit, String] {
   if pv_port < 1 || pv_port > 65535 {
     return Err("invalid preview port")
@@ -128,7 +127,20 @@ pub fn local_preview_port_allowed(
   if local_admin {
     return Ok(())
   }
-  authorize_preview_port(core, home_ws, pv_port, own_ports)
+  authorize_fn()
+}
+
+/// Authorizes `/preview/<port>/*` on the loopback agents' door.
+pub fn local_preview_port_allowed(
+  core : station_whole::WholeCore,
+  home_ws : String,
+  pv_port : Int,
+  own_ports : Array[Int],
+  local_admin : Bool,
+) -> Result[Unit, String] {
+  local_preview_port_allowed_with(pv_port, own_ports, local_admin, fn() -> Result[Unit, String] {
+    authorize_preview_port(core, home_ws, pv_port, own_ports)
+  })
 }
 
 fn local_preview_on_conn_closed(ctx : DaemonCtx, lp : LocalPreviewState, conn_id : Int) -> Unit {
@@ -842,14 +854,17 @@ fn WholeDaemonRuntime::handle_mcp_http(
       match base_codec::json_parse(mresp.body) {
         base_codec::JsonParseResult::Ok(rj) => match base_codec::json_get(rj, "result") {
           Some(res_obj) => {
-            let is_err = match base_codec::json_get(res_obj, "isError") { Some(base_codec::Json::Bool(true)) => true, _ => false }
+            let is_err = station_common::json_bool_field(res_obj, "isError").unwrap_or(false)
             if !is_err {
               match base_codec::json_get(res_obj, "content") {
                 Some(base_codec::Json::Arr(carr)) if carr.length() > 0 => {
-                  let ctxt = match base_codec::json_get(carr[0], "text") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+                  let ctxt = station_common::json_str_field(carr[0], "text").unwrap_or("")
                   match base_codec::json_parse(ctxt) {
                     base_codec::JsonParseResult::Ok(pj) => {
-                      let tid = match base_codec::json_get(pj, "thread") { Some(base_codec::Json::Num(n, _)) => n.to_int64(), _ => 0L }
+                      let tid = match base_codec::json_get(pj, "thread") {
+                        Some(base_codec::Json::Num(n, _)) => n.to_int64()
+                        _ => 0L
+                      }
                       if is_chat_post || is_chat_create {
                         match self.state_opt {
                           Some(st) => {
@@ -858,7 +873,7 @@ fn WholeDaemonRuntime::handle_mcp_http(
                               st.replica_runner.record_thread(tid.to_int(), host_shim::now_ms())
                             }
                             if is_chat_create {
-                              let skey = match base_codec::json_get(pj, "key") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+                              let skey = station_common::json_str_field(pj, "key").unwrap_or("")
                               if skey.length() > 0 {
                                 st.sessions_host.notify_session_message(ctx, st, skey)
                                 st.replica_runner.record_session(skey, host_shim::now_ms())

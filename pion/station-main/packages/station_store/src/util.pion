@@ -23,10 +23,6 @@ pub fn own_name(name : String) -> String {
   }
 }
 
-pub fn handed_ws(ws : String) -> String {
-  "handed:" + ws
-}
-
 pub fn coming_ws(ws : String) -> String {
   "coming:" + ws
 }
@@ -261,15 +257,6 @@ fn push_unique_i64(arr : Array[Int64], v : Int64) -> Unit {
     }
   }
   arr.push(v)
-}
-
-fn arr_contains_str(arr : Array[String], s : String) -> Bool {
-  for i in 0..<arr.length() {
-    if arr[i] == s {
-      return true
-    }
-  }
-  false
 }
 
 fn json_str_arr(items : Array[String]) -> String {

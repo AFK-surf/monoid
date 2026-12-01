@@ -122,22 +122,10 @@ pub fn live_validate_vertex_key(raw_key : String) -> Bool {
   }
   match base_codec::json_parse(trimmed) {
     base_codec::JsonParseResult::Ok(j) => {
-      let typ = match station_common::json_str_field(j, "type") {
-        Some(s) => s.trim()
-        None => ""
-      }
-      let proj = match station_common::json_str_field(j, "project_id") {
-        Some(s) => s.trim()
-        None => ""
-      }
-      let email = match station_common::json_str_field(j, "client_email") {
-        Some(s) => s.trim()
-        None => ""
-      }
-      let pkey = match station_common::json_str_field(j, "private_key") {
-        Some(s) => s.trim()
-        None => ""
-      }
+      let typ = jstr_trim(j, "type")
+      let proj = jstr_trim(j, "project_id")
+      let email = jstr_trim(j, "client_email")
+      let pkey = jstr_trim(j, "private_key")
       let pem_start = "BE" + "GIN"
       typ == "service_account" && proj.length() > 0 && email.length() > 0 && pkey.contains(pem_start) && pkey.contains("PRIVATE KEY")
     }
@@ -364,7 +352,7 @@ pub fn live_parse_wait_spec(spec : String) -> Result[base_codec::Json, String] {
 }
 
 fn live_format_wait_condition(c : base_codec::Json) -> String {
-  let kind = match station_common::json_str_field(c, "kind") { Some(s) => s, None => "" }
+  let kind = station_common::json_str_field(c, "kind").unwrap_or("")
   if kind == "pr" {
     match jnum_field(c, "value") { Some(d) => "#" + d.to_int64().to_string(), None => "" }
   } else if kind == "fix" {
@@ -448,23 +436,14 @@ pub fn updates_view_json(
     ("uninstallable", base_codec::json_bool(false)),
     ("state", base_codec::json_str(st_state)),
   ]
-  match st.version {
-    Some(v) => st_fields.push(("version", base_codec::json_str(v)))
-    None => ()
-  }
-  match eff_latest {
-    Some(l) => st_fields.push(("latest", base_codec::json_str(l)))
-    None => ()
-  }
+  jpush_opt_str(st_fields, "version", st.version)
+  jpush_opt_str(st_fields, "latest", eff_latest)
   if auto_when_strs.length() > 0 {
     st_fields.push(("autoWhen", jstr_arr(auto_when_strs)))
   } else if has_auto_when {
     st_fields.push(("autoHeld", base_codec::json_bool(true)))
   }
-  match eff_failed_text {
-    Some(m) => st_fields.push(("message", base_codec::json_str(m)))
-    None => ()
-  }
+  jpush_opt_str(st_fields, "message", eff_failed_text)
   let items : Array[base_codec::Json] = [base_codec::json_obj(st_fields)]
   for i in 0..<updates.runtimes.length() {
     let rt = updates.runtimes[i]
@@ -479,22 +458,10 @@ pub fn updates_view_json(
       ("uninstallable", base_codec::json_bool(rt.is_uninstallable())),
       ("state", base_codec::json_str(rt_state)),
     ]
-    match rt.version {
-      Some(v) => rfs.push(("version", base_codec::json_str(v)))
-      None => ()
-    }
-    match rt.latest {
-      Some(l) => rfs.push(("latest", base_codec::json_str(l)))
-      None => ()
-    }
-    match rt.at {
-      Some(p) => rfs.push(("at", base_codec::json_str(p)))
-      None => ()
-    }
-    match rt.failed_text {
-      Some(m) => rfs.push(("message", base_codec::json_str(m)))
-      None => ()
-    }
+    jpush_opt_str(rfs, "version", rt.version)
+    jpush_opt_str(rfs, "latest", rt.latest)
+    jpush_opt_str(rfs, "at", rt.at)
+    jpush_opt_str(rfs, "message", rt.failed_text)
     items.push(base_codec::json_obj(rfs))
   }
   base_codec::json_arr(items)
@@ -611,7 +578,7 @@ pub fn dispatch_live_updates_op(
   }
 
   // `updates.install` (`POST /updates`): strict input, override, busy & path/URL injection guard before calling live executor.
-  let id = match station_common::json_str_field(body, "id") { Some(s) => s.trim(), None => "" }
+  let id = jstr_trim(body, "id")
   let valid_id = id == "station" || station_drivers::runtime_kind_from_str(id).is_some()
   if !valid_id {
     return Some(Err(api_bad(station_ops::tr(ops_lang, "station.updates.noSuchItem"))))
@@ -683,7 +650,7 @@ pub fn unique_profile_id(base : String, profiles : Array[base_codec::Json]) -> S
 
 fn live_profile_access_kind(entry : base_codec::Json) -> String {
   match base_codec::json_get(entry, "access") {
-    Some(acc) => match station_common::json_str_field(acc, "kind") { Some(k) => k, None => "" }
+    Some(acc) => station_common::json_str_field(acc, "kind").unwrap_or("")
     None => ""
   }
 }
@@ -799,10 +766,7 @@ pub fn dispatch_live_accounts_op(
       }
       source_opt = Some(src)
     }
-    let key = match station_common::json_str_field(acc, "key") {
-      Some(s) => s.trim()
-      None => ""
-    }
+    let key = jstr_trim(acc, "key")
     let is_vertex = match source_opt { Some(src) => src.id == "google-vertex", None => false }
     let key_required = if kind == "env" || kind == "openai-api" {
       false
@@ -885,14 +849,8 @@ pub fn dispatch_live_accounts_op(
         Some(src) => acc_fs.push(("provider", base_codec::json_str(src.id)))
         None => ()
       }
-      match clean_ep {
-        Some(ep) => acc_fs.push(("endpoint", base_codec::json_str(ep)))
-        None => ()
-      }
-      match final_proto {
-        Some(pr) => acc_fs.push(("protocol", base_codec::json_str(pr)))
-        None => ()
-      }
+      jpush_opt_str(acc_fs, "endpoint", clean_ep)
+      jpush_opt_str(acc_fs, "protocol", final_proto)
       let made_fs : Array[(String, base_codec::Json)] = [
         ("id", base_codec::json_str(id)),
         ("name", base_codec::json_str(label)),
@@ -900,10 +858,7 @@ pub fn dispatch_live_accounts_op(
         ("home", base_codec::json_str("homes/" + id)),
         ("env", base_codec::json_obj([])),
       ]
-      match env_runtime {
-        Some(rt) => made_fs.push(("runtime", base_codec::json_str(rt)))
-        None => ()
-      }
+      jpush_opt_str(made_fs, "runtime", env_runtime)
       let made = base_codec::json_obj(made_fs)
       let next : Array[base_codec::Json] = []
       for i in 0..<cur.length() {
@@ -1442,8 +1397,8 @@ pub fn parse_xshare_host_put_entry(
   own_ws : String,
 ) -> Result[XshareHostPutEntry, station_api::ApiError] {
   match body { base_codec::Json::Obj(_) => (), _ => return Err(api_bad("invalid JSON")) }
-  let ws = match station_common::json_str_field(body, "workspace") { Some(s) => s, None => "" }
-  let st = match station_common::json_str_field(body, "station") { Some(s) => s, None => "" }
+  let ws = station_common::json_str_field(body, "workspace").unwrap_or("")
+  let st = station_common::json_str_field(body, "station").unwrap_or("")
   if !is_valid_xshare_id(ws) || ws == own_ws || !is_valid_xshare_id(st) {
     return Err(api_bad("workspace and station are another workspace's"))
   }

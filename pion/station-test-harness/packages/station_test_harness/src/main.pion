@@ -105,9 +105,8 @@ fn smoke_token_fallback_sqlite() -> Result[Unit, String] {
   let sep = if station_sys::os_name() == "win32" { "\\" } else { "/" }
   let dir = nodepath::join(sep, [tmp_root(), "sf-harness-tok-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()])
   let _ = station_sys::mkdir_p(dir)
-  let db_path = nodepath::join(sep, [dir, "stillfail.db"])
-  let ws_store = station_whole::WholeStore::new(db_path, dir, sep=sep)
-  match ws_store.open_primary_after_predecessor_gone(now_ms=1700000000000L) {
+  let ws_store = station_whole::WholeStore::new_pre_handover_with_sep(dir, sep)
+  match ws_store.open_primary_after_predecessor_gone(true, fn(_d : String) -> Result[Unit, String] { Ok(()) }) {
     Err(e) => {
       remove_tree(dir, 0)
       return Err("open_primary failed: " + e)
@@ -122,11 +121,11 @@ fn smoke_token_fallback_sqlite() -> Result[Unit, String] {
       return Err(e)
     }
   }
-  let ins_ok = st_db.db.exec(
+  let ins_ok = st_db.db.run(
     "INSERT INTO sessions (key, connect, scope, title, created_by, runtime, profile, workspace, token, created_at, last_active_at, ws) VALUES (?1, 'chat', 'chat', 'Late', 'u1', 'codex', 'p1', '/tmp/w', ?2, 1000, 1000, 'w1')",
     [base_codec::json_str("chat:c-late"), base_codec::json_str("tok-late-active-123456")],
   )
-  let ins_arch = st_db.db.exec(
+  let ins_arch = st_db.db.run(
     "INSERT INTO sessions (key, connect, scope, title, created_by, runtime, profile, workspace, token, created_at, last_active_at, archived_at, ws) VALUES (?1, 'chat', 'chat', 'Arch', 'u1', 'claude', 'p1', '/tmp/w2', ?2, 1000, 1000, 2000, 'w1')",
     [base_codec::json_str("chat:c-arch"), base_codec::json_str("tok-archived-999999")],
   )
@@ -138,12 +137,13 @@ fn smoke_token_fallback_sqlite() -> Result[Unit, String] {
       return Err("insert test sessions failed")
     }
   }
-  let agents = station_whole::WholeAgents::new(
-    station_whole::WholeAgentsConfig::default(dir, data_dir=dir),
-    station_jobs::sys_fs(),
-    station_jobs::sys_proc_backend(),
-    fn(n : Int) -> Result[Bytes, String] { Ok(Bytes::new(n)) },
-  )
+  let agents = station_whole::WholeAgents::new(station_whole::WholeAgentsConfig::{
+    data_dir: dir,
+    assets_dir: dir,
+    runner_bin: "/usr/bin/true",
+    mcp_port: 0,
+    home_ws: "w1",
+  })
   let res : Result[Unit, String] = match agents.resolve_token_ct_in_store(ws_store, "tok-late-active-123456") {
     Some(k) if k == "chat:c-late" => match (
       agents.resolve_token_ct("tok-late-active-123456"),

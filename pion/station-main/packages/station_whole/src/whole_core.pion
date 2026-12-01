@@ -476,7 +476,7 @@ pub fn build_rig_for_core(
     write_text: grants_write,
     now_ms: clock_ms,
     self_for: fn(ws : String) -> Option[station_rig::RigWs] {
-      if str_arr_contains(rig_ws_list, ws) {
+      if station_common::str_array_contains(rig_ws_list, ws) {
         Some(station_rig::RigWs::{
           id: st_id,
           workspace: ws,
@@ -525,9 +525,9 @@ pub fn build_rig_for_core(
     station_rig::RigModuleDeps::{
       boot: st_id,
       now_ms: clock_ms,
-      is_rig_workspace: fn(ws : String) -> Bool { str_arr_contains(rig_ws_list, ws) },
+      is_rig_workspace: fn(ws : String) -> Bool { station_common::str_array_contains(rig_ws_list, ws) },
       owner_meta: fn(ws : String) -> Option[station_rig::RigOwnerMeta] {
-        if str_arr_contains(rig_ws_list, ws) {
+        if station_common::str_array_contains(rig_ws_list, ws) {
           Some(station_rig::RigOwnerMeta::{ owner_email: owner_email, owner_name: owner_name })
         } else {
           None
@@ -1213,7 +1213,7 @@ pub fn WholeCore::handle_peer_rpc(
   let eff_now = if now_ms > 0L { now_ms } else { (self.clock_ms)() }
 
   // MixedRig isolation boundary: rig workspaces can NEVER invoke full-station RPCs.
-  if str_arr_contains(self.config.rig_workspaces, workspace) {
+  if station_common::str_array_contains(self.config.rig_workspaces, workspace) {
     if !station_rig::is_rig_allowed(method) {
       return Err("method not allowed for rig workspace: " + method)
     }
@@ -1369,7 +1369,7 @@ pub fn WholeCore::handle_peer_rpc(
   }
 
   // Full-station workspace RPCs.
-  if !str_arr_contains(self.config.allowed_workspaces, workspace) {
+  if !station_common::str_array_contains(self.config.allowed_workspaces, workspace) {
     return Err("workspace not authorized: " + workspace)
   }
   if method == "describe" {

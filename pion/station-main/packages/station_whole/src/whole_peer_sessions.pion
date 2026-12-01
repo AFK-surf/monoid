@@ -70,21 +70,6 @@ pub fn PeerSessionHooks::empty() -> PeerSessionHooks {
 // JSON & string helpers
 // ---------------------------------------------------------------------------
 
-fn ps_row_str(row : Map[String, base_codec::Json], key : String) -> String {
-  match row.get(key) { Some(base_codec::Json::Str(s)) => s, _ => "" }
-}
-
-fn ps_row_i64(row : Map[String, base_codec::Json], key : String) -> Int64 {
-  match row.get(key) {
-    Some(base_codec::Json::Num(n, _)) => n.to_int64()
-    _ => 0L
-  }
-}
-
-fn ps_row_opt_i64(row : Map[String, base_codec::Json], key : String) -> Option[Int64] {
-  match row.get(key) { Some(base_codec::Json::Num(n, _)) => Some(n.to_int64()), _ => None }
-}
-
 fn ps_flatten_line(text : String, max_chars : Int) -> String {
   let sb = StringBuilder::new()
   let bs = text.to_bytes()
@@ -236,31 +221,6 @@ fn ps_percent_decode(s : String) -> String {
   buf.to_string()
 }
 
-fn ps_find_sub(hay : String, needle : String) -> Int {
-  let hb = hay.to_bytes()
-  let nb = needle.to_bytes()
-  if nb.length() == 0 {
-    return 0
-  }
-  if nb.length() > hb.length() {
-    return -1
-  }
-  let limit = hb.length() - nb.length()
-  for i in 0..<(limit + 1) {
-    let mut ok = true
-    for j in 0..<nb.length() {
-      if hb[i + j] != nb[j] {
-        ok = false
-        break
-      }
-    }
-    if ok {
-      return i
-    }
-  }
-  -1
-}
-
 fn ps_seg_end(s : String) -> Int {
   let bs = s.to_bytes()
   for i in 0..<bs.length() {
@@ -274,7 +234,7 @@ fn ps_seg_end(s : String) -> Int {
 
 /// Parse a chat link (`.../o/<ws>/<st>/<key>`, `.../chats/<key>`, `?history=<key>&entry=<n>`).
 pub fn parse_linked_session(reference : String) -> Option[(String, Option[Int])] {
-  let hist_idx = ps_find_sub(reference, "history=")
+  let hist_idx = reference.index_of("history=")
   if hist_idx >= 0 {
     let rest = reference.slice(hist_idx + 8, reference.length())
     let rb = rest.to_bytes()
@@ -291,7 +251,7 @@ pub fn parse_linked_session(reference : String) -> Option[(String, Option[Int])]
       return None
     }
     let mut entry : Option[Int] = None
-    let ent_idx = ps_find_sub(reference, "entry=")
+    let ent_idx = reference.index_of("entry=")
     if ent_idx >= 0 {
       let erest = reference.slice(ent_idx + 6, reference.length())
       let eb = erest.to_bytes()
@@ -309,7 +269,7 @@ pub fn parse_linked_session(reference : String) -> Option[(String, Option[Int])]
     }
     return Some((key, entry))
   }
-  let chats_idx = ps_find_sub(reference, "/chats/")
+  let chats_idx = reference.index_of("/chats/")
   if chats_idx >= 0 {
     let rest = reference.slice(chats_idx + 7, reference.length())
     let raw_seg = rest.slice(0, ps_seg_end(rest))
@@ -318,13 +278,13 @@ pub fn parse_linked_session(reference : String) -> Option[(String, Option[Int])]
       return Some((key, None))
     }
   }
-  let o_idx = ps_find_sub(reference, "/o/")
+  let o_idx = reference.index_of("/o/")
   if o_idx >= 0 {
     let rest = reference.slice(o_idx + 3, reference.length())
-    let s1 = ps_find_sub(rest, "/")
+    let s1 = rest.index_of("/")
     if s1 > 0 {
       let after1 = rest.slice(s1 + 1, rest.length())
-      let s2 = ps_find_sub(after1, "/")
+      let s2 = after1.index_of("/")
       if s2 > 0 {
         let after2 = after1.slice(s2 + 1, after1.length())
         let raw_seg = after2.slice(0, ps_seg_end(after2))
@@ -368,7 +328,7 @@ fn resolve_peer_named(
     }
     None => ()
   }
-  let slash = ps_find_sub(reference, "/")
+  let slash = reference.index_of("/")
   if slash > 0 && slash + 1 < reference.length() {
     let ch = reference.slice(0, slash)
     let tts = reference.slice(slash + 1, reference.length())
@@ -379,7 +339,7 @@ fn resolve_peer_named(
       ) {
         Ok(rows) => {
           for i in 0..<rows.length() {
-            let tid = ps_row_i64(rows[i], "id")
+            let tid = sql_row_i64(rows[i], "id")
             if tid > 0L {
               match thread_visible_in_ws(st, tid, ws, home_ws) {
                 Ok(true) => return Ok(NamedTarget::Thread(tid))
@@ -413,9 +373,9 @@ pub fn session_home_or_latest_thread(st : station_store::Store, key : String) ->
     [base_codec::json_str(key)],
   ) {
     Ok(Some(r)) => {
-      let tid = ps_row_i64(r, "id")
+      let tid = sql_row_i64(r, "id")
       if tid > 0L {
-        return Ok((tid, ps_row_str(r, "surface"), ps_row_str(r, "channel"), ps_row_str(r, "thread_ts"), ps_row_str(r, "connect")))
+        return Ok((tid, sql_row_str(r, "surface"), sql_row_str(r, "channel"), sql_row_str(r, "thread_ts"), sql_row_str(r, "connect")))
       }
     }
     _ => ()
@@ -427,9 +387,9 @@ pub fn session_home_or_latest_thread(st : station_store::Store, key : String) ->
     [base_codec::json_str(key)],
   ) {
     Ok(Some(r)) => {
-      let tid = ps_row_i64(r, "id")
+      let tid = sql_row_i64(r, "id")
       if tid > 0L {
-        return Ok((tid, ps_row_str(r, "surface"), ps_row_str(r, "channel"), ps_row_str(r, "thread_ts"), ps_row_str(r, "connect")))
+        return Ok((tid, sql_row_str(r, "surface"), sql_row_str(r, "channel"), sql_row_str(r, "thread_ts"), sql_row_str(r, "connect")))
       }
     }
     _ => ()
@@ -445,7 +405,7 @@ fn thread_sessions_list(st : station_store::Store, tid : Int64) -> Array[String]
   ) {
     Ok(rows) => {
       for i in 0..<rows.length() {
-        let s = ps_row_str(rows[i], "session")
+        let s = sql_row_str(rows[i], "session")
         if s.length() > 0 { out.push(s) }
       }
     }
@@ -460,11 +420,11 @@ fn is_thread_manually_archived(st : station_store::Store, tid : Int64) -> Bool {
     [sql_db::int64_to_json(tid)],
   ) {
     Ok(Some(r)) => {
-      let home = ps_row_str(r, "home")
+      let home = sql_row_str(r, "home")
       if home.length() > 0 {
-        ps_row_str(r, "archived_by") == "manual"
+        sql_row_str(r, "archived_by") == "manual"
       } else {
-        ps_row_str(r, "hidden_by") == "manual"
+        sql_row_str(r, "hidden_by") == "manual"
       }
     }
     _ => false
@@ -495,10 +455,7 @@ fn handle_session_list(
   let limit = if raw_limit < 1 { 1 } else if raw_limit > max_limit { max_limit } else { raw_limit }
   let raw_offset = jint_or(args, "offset", 0)
   let offset = if raw_offset < 0 { 0 } else { raw_offset }
-  let query = match station_common::json_str_field(args, "query") {
-    Some(s) => s.trim()
-    None => ""
-  }
+  let query = jstr_trim(args, "query")
   let model = jstr_nonempty(args, "model")
   let created_by = jstr_nonempty(args, "created_by")
   let archived = station_common::json_bool_field(args, "archived")
@@ -644,7 +601,7 @@ fn handle_session_read(
           "SELECT n FROM entries WHERE thread = ?1 AND ts = ?2 AND kind = 'message' LIMIT 1",
           [sql_db::int64_to_json(tid), base_codec::json_str(bts)],
         ) {
-          Ok(Some(br)) => ps_row_opt_i64(br, "n")
+          Ok(Some(br)) => sql_row_opt_i64(br, "n")
           _ => match base_codec::parse_int64_str(bts) { Some(v) => Some(v), None => None }
         }
       }
@@ -690,15 +647,15 @@ fn handle_session_read(
       let mut idx = rows.length() - 1
       while idx >= 0 {
         let r = rows[idx]
-        let n = ps_row_i64(r, "n")
-        let ts = ps_row_str(r, "ts")
-        let ak = ps_row_str(r, "author_kind")
-        let au = ps_row_str(r, "author")
-        let tx = ps_row_str(r, "text")
-        let at_ms = ps_row_i64(r, "at")
+        let n = sql_row_i64(r, "n")
+        let ts = sql_row_str(r, "ts")
+        let ak = sql_row_str(r, "author_kind")
+        let au = sql_row_str(r, "author")
+        let tx = sql_row_str(r, "text")
+        let at_ms = sql_row_i64(r, "at")
         let ts_tag = if ts.length() > 0 { ts } else { n.to_string() }
         out.write_string("[" + ts_tag + " " + ak + ":" + au + " @" + at_ms.to_string() + "] " + tx + "\n")
-        let att_raw = ps_row_str(r, "attachments")
+        let att_raw = sql_row_str(r, "attachments")
         if att_raw.length() > 2 {
           match base_codec::json_parse(att_raw) {
             base_codec::JsonParseResult::Ok(base_codec::Json::Arr(atts)) => {
@@ -775,11 +732,11 @@ fn handle_session_read(
     let mut num = 0
     while idx >= 0 {
       let r = rows[idx]
-      let kind = ps_row_str(r, "kind")
-      let outcome = ps_row_str(r, "outcome")
-      let detail = ps_row_str(r, "detail")
-      let declared = ps_row_str(r, "declared")
-      let started = ps_row_i64(r, "started_at")
+      let kind = sql_row_str(r, "kind")
+      let outcome = sql_row_str(r, "outcome")
+      let detail = sql_row_str(r, "detail")
+      let declared = sql_row_str(r, "declared")
+      let started = sql_row_i64(r, "started_at")
       let body = if detail.length() > 0 { detail } else if declared.length() > 0 { declared } else { outcome }
       sb.write_string("#" + num.to_string() + " " + started.to_string() + " " + kind + ":\n" + ps_cut_chars(body, max_chars) + "\n\n")
       num = num + 1
@@ -961,9 +918,9 @@ fn handle_session_put(
     Ok(s) => s
     Err(e) => return PeerSessionRpcOutcome::Err(e)
   }
-  let from = match station_common::json_str_field(req, "session") { Some(s) => s, None => "" }
-  let to = match station_common::json_str_field(req, "to") { Some(s) => s, None => "" }
-  let id = match station_common::json_str_field(req, "id") { Some(s) => s, None => "" }
+  let from = station_common::json_str_field(req, "session").unwrap_or("")
+  let to = station_common::json_str_field(req, "to").unwrap_or("")
+  let id = station_common::json_str_field(req, "id").unwrap_or("")
   if from.length() == 0 || id.length() == 0 || id.length() > 64 {
     return PeerSessionRpcOutcome::Err("a file needs session, id and offset")
   }
@@ -1019,7 +976,7 @@ fn handle_session_put(
     Some(v) => if v >= 0L { v } else { return PeerSessionRpcOutcome::Err("a file needs session, id and offset") }
     None => return PeerSessionRpcOutcome::Err("a file needs session, id and offset")
   }
-  let b64 = match station_common::json_str_field(req, "data") { Some(s) => s, None => "" }
+  let b64 = station_common::json_str_field(req, "data").unwrap_or("")
   let chunk = match base64::decode(b64) {
     Ok(b) => b
     Err(_) => return PeerSessionRpcOutcome::Err("invalid base64 data")
@@ -1083,12 +1040,9 @@ fn handle_session_message(
     Ok(s) => s
     Err(e) => return PeerSessionRpcOutcome::Err(e)
   }
-  let text = match station_common::json_str_field(req, "text") {
-    Some(s) => s.trim()
-    None => ""
-  }
-  let target = match station_common::json_str_field(req, "to") { Some(s) => s, None => "" }
-  let from = match station_common::json_str_field(req, "session") { Some(s) => s, None => "" }
+  let text = jstr_trim(req, "text")
+  let target = station_common::json_str_field(req, "to").unwrap_or("")
+  let from = station_common::json_str_field(req, "session").unwrap_or("")
   if text.length() == 0 || target.length() == 0 || from.length() == 0 || utf8_codepoint_len(text) > PEER_SESSION_MAX_TEXT_CHARS {
     return PeerSessionRpcOutcome::Err("a message needs to, session and text (at most 200000 characters)")
   }
@@ -1119,9 +1073,9 @@ fn handle_session_message(
       [base_codec::json_str(target)],
     ) {
       Ok(Some(op_row)) => {
-        if ps_row_str(op_row, "parent_station") == peer && ps_row_str(op_row, "parent") == from {
+        if sql_row_str(op_row, "parent_station") == peer && sql_row_str(op_row, "parent") == from {
           opened = true
-          opened_led = match ps_row_opt_i64(op_row, "led") {
+          opened_led = match sql_row_opt_i64(op_row, "led") {
             Some(v) => Some(v != 0L)
             None => None
           }
@@ -1145,7 +1099,7 @@ fn handle_session_message(
       let uploads_dir = nodepath::join(sep, [target_row.workspace, "uploads"])
       for fi in 0..<farr.length() {
         let f = farr[fi]
-        let fid = match station_common::json_str_field(f, "id") { Some(s) => s, None => "" }
+        let fid = station_common::json_str_field(f, "id").unwrap_or("")
         let fname = match jstr_nonempty(f, "name") { Some(s) => s, None => "file" }
         if fid.length() == 0 {
           return PeerSessionRpcOutcome::Err("file " + fname + " did not all arrive: send it again")
@@ -1225,7 +1179,7 @@ fn handle_session_message(
         "SELECT COALESCE(MAX(n), 0) + 1 AS next_n FROM letters WHERE thread = ?1",
         [sql_db::int64_to_json(tid)],
       ) {
-        Ok(Some(nr)) => ps_row_i64(nr, "next_n")
+        Ok(Some(nr)) => sql_row_i64(nr, "next_n")
         Ok(None) => 1L
         Err(e) => return Err(e)
       }
@@ -1234,7 +1188,7 @@ fn handle_session_message(
         "SELECT MAX(ts) AS max_ts FROM (SELECT ts FROM letters WHERE thread = ?1 UNION ALL SELECT ts FROM entries WHERE thread = ?1)",
         [sql_db::int64_to_json(tid)],
       ) {
-        Ok(Some(r)) => ps_row_str(r, "max_ts")
+        Ok(Some(r)) => sql_row_str(r, "max_ts")
         _ => ""
       }
       let ts_str = ps_next_monotonic_ts(base_sec, base_usec, max_ts)
@@ -1270,13 +1224,7 @@ fn handle_session_message(
       Err(e) => return PeerSessionRpcOutcome::Err("session.message insertLetter failed: " + e.message)
     }
     // Emit live `"letters"` SSE change event so clients refresh without polling
-    let ev_target = station_api::EventTarget::{
-      ..station_api::EventTarget::everyone(),
-      workspace: Some(ws),
-      sees_ws: Some(Some(ws)),
-      sees_session: Some(target),
-      sees_thread: Some(tid.to_int()),
-    }
+    let ev_target = station_api::EventTarget::with(workspace=Some(ws), sees_ws=Some(Some(ws)), sees_session=Some(target), sees_thread=Some(tid.to_int()))
     // Emit live `"letters"` SSE event aligned 1:1 with `station/src/api/events.ts:1579-1587` (`{ id, letters: [view] }`)
     let letter_view = ps_build_letter_sse_payload(
       tid,
@@ -1320,9 +1268,9 @@ fn handle_session_notice(
     Ok(s) => s
     Err(e) => return PeerSessionRpcOutcome::Err(e)
   }
-  let child = match station_common::json_str_field(req, "session") { Some(s) => s, None => "" }
-  let parent = match station_common::json_str_field(req, "to") { Some(s) => s, None => "" }
-  let state = match station_common::json_str_field(req, "state") { Some(s) => s, None => "" }
+  let child = station_common::json_str_field(req, "session").unwrap_or("")
+  let parent = station_common::json_str_field(req, "to").unwrap_or("")
+  let state = station_common::json_str_field(req, "state").unwrap_or("")
   let home_ws = core.config.home_workspace
   match session_effective_ws(st, parent, home_ws) {
     Ok(Some(pws)) => {
@@ -1347,7 +1295,7 @@ fn handle_session_notice(
     Ok(Some(r)) => r
     _ => return PeerSessionRpcOutcome::Err(parent + " opened no chat " + child + " on that station")
   }
-  let cstation = ps_row_str(rec, "child_station")
+  let cstation = sql_row_str(rec, "child_station")
   let _ = st.db.run(
     "UPDATE opened_chats SET state = ?1 WHERE child_station = ?2 AND child = ?3",
     [base_codec::json_str(state), base_codec::json_str(cstation), base_codec::json_str(child)],
@@ -1358,7 +1306,7 @@ fn handle_session_notice(
   }
   let link = sql_row_nonempty_str(rec, "link")
   let words = jstr_nonempty(req, "words")
-  let led = ps_row_opt_i64(rec, "led") == Some(1L)
+  let led = sql_row_opt_i64(rec, "led") == Some(1L)
   let notice_text = cs_format_leader_notice(title, link, state, words, led)
   match st.get_session(parent) {
     Ok(Some(prow)) => {
@@ -1443,8 +1391,8 @@ fn ps_load_profile_status_allowed(st : station_store::Store) -> Map[String, Arra
   match st.db.all("SELECT profile, check_json FROM profile_status WHERE check_json IS NOT NULL", []) {
     Ok(rows) => {
       for i in 0..<rows.length() {
-        let pid = ps_row_str(rows[i], "profile")
-        let cj = ps_row_str(rows[i], "check_json")
+        let pid = sql_row_str(rows[i], "profile")
+        let cj = sql_row_str(rows[i], "check_json")
         if pid.length() > 0 && cj.length() > 0 {
           match base_codec::json_parse(cj) {
             base_codec::JsonParseResult::Ok(j) => {
@@ -1468,8 +1416,8 @@ fn ps_load_profile_status_models(st : station_store::Store) -> Map[String, Array
   match st.db.all("SELECT profile, check_json FROM profile_status WHERE check_json IS NOT NULL", []) {
     Ok(rows) => {
       for i in 0..<rows.length() {
-        let pid = ps_row_str(rows[i], "profile")
-        let cj = ps_row_str(rows[i], "check_json")
+        let pid = sql_row_str(rows[i], "profile")
+        let cj = sql_row_str(rows[i], "check_json")
         if pid.length() > 0 && cj.length() > 0 {
           let ms = ps_extract_check_json_models(cj)
           if ms.length() > 0 {
@@ -1519,100 +1467,58 @@ pub fn ps_parse_driver_profile(
   extra_models : Array[String] = [],
   allowed_models : Array[String] = [],
 ) -> station_drivers::Profile {
-  let id = match station_common::json_str_field(prof, "id") { Some(s) => s, None => "" }
-  let explicit_rt = match station_common::json_str_field(prof, "runtime") {
+  let id = station_common::json_str_field(prof, "id").unwrap_or("")
+  let mut rt = match station_common::json_str_field(prof, "runtime") {
     Some(s) => station_drivers::runtime_kind_from_str(s)
     None => None
   }
-  let mut rt = explicit_rt
   if rt.is_none() {
     match target_rt {
       Some(want_rt) => {
-        let want_s = station_drivers::runtime_kind_to_str(want_rt)
-        let rts = jstr_arr_field(prof, "runtimes")
-        for i in 0..<rts.length() {
-          if rts[i] == want_s {
-            rt = Some(want_rt)
-            break
-          }
+        if station_common::str_array_contains(
+          jstr_arr_field(prof, "runtimes"),
+          station_drivers::runtime_kind_to_str(want_rt),
+        ) {
+          rt = Some(want_rt)
         }
       }
       None => ()
     }
   }
   let home = station_common::json_str_field(prof, "home").unwrap_or(data_dir)
-  let mut access_kind = station_drivers::AccessKind::Env
-  let mut access_key = ""
-  let mut access_provider : Option[String] = None
-  let mut access_endpoint : Option[String] = None
-  let mut access_protocol : Option[String] = None
-  let mut access_service : Option[String] = None
-  let mut access_login = false
-  match base_codec::json_get(prof, "access") {
-    Some(acc) => {
-      match station_common::json_str_field(acc, "kind") {
-        Some(k) => access_kind = station_drivers::access_kind_from_str(k)
-        None => ()
-      }
-      match station_common::json_str_field(acc, "key") {
-        Some(k) => access_key = k
-        None => ()
-      }
-      access_provider = station_common::json_str_field(acc, "provider")
-      access_endpoint = station_common::json_str_field(acc, "endpoint")
-      access_protocol = station_common::json_str_field(acc, "protocol")
-      access_service = station_common::json_str_field(acc, "service")
-      match station_common::json_bool_field(acc, "login") {
-        Some(b) => access_login = b
-        None => ()
-      }
-    }
-    None => ()
-  }
+  let with_acc = apply_profile_access_json(prof, station_drivers::Profile::default(id, rt, home))
   let mut borrowed = false
   let mut share_ws : Array[String] = []
   match base_codec::json_get(prof, "share") {
     Some(sh) => {
-      borrowed = station_common::json_bool_field(sh, "borrowed") == Some(true)
+      borrowed = station_common::json_bool_field(sh, "borrowed").unwrap_or(false)
       share_ws = jstr_arr_field(sh, "workspaces")
     }
     None => ()
   }
-  let withheld = jstr_arr_field(prof, "withheld")
-  // A subscription runs only what its tier's check lists of the models it names (`hubConfig` 1:1).
   let tier = station_sessions::tier_named_models(
-    station_drivers::access_kind_to_str(access_kind) == "subscription",
+    station_drivers::access_kind_to_str(with_acc.access_kind) == "subscription",
     jstr_arr_field(prof, "models"),
     jstr_nonempty(prof, "model"),
     extra_models,
     allowed_models,
   )
-  let models = ps_merge_profile_models(tier.named, extra_models)
-  let def_model = tier.model
   let max_conc : Option[Int] = match station_common::json_strict_int64_field(prof, "maxConcurrentSessions") {
     Some(v) if v > 0L => Some(v.to_int())
     _ => None
   }
-  let base = station_drivers::Profile::default(id, rt, home)
   station_drivers::Profile::{
-    ..base,
+    ..with_acc,
     enabled: station_common::json_bool_field(prof, "enabled").unwrap_or(true),
-    machine: station_common::json_bool_field(prof, "machine") == Some(true),
-    fast: station_common::json_bool_field(prof, "fast") == Some(true),
-    model: def_model,
-    models: models,
-    access_kind: access_kind,
-    access_key: access_key,
-    access_provider: access_provider,
-    access_endpoint: access_endpoint,
-    access_protocol: access_protocol,
-    access_service: access_service,
-    access_login: access_login,
+    machine: station_common::json_bool_field(prof, "machine").unwrap_or(false),
+    fast: station_common::json_bool_field(prof, "fast").unwrap_or(false),
+    model: tier.model,
+    models: ps_merge_profile_models(tier.named, extra_models),
     borrowed: borrowed,
     share_workspaces: share_ws,
-    withheld: withheld,
+    withheld: jstr_arr_field(prof, "withheld"),
     max_concurrent_sessions: max_conc,
-    direct_quota: station_common::json_bool_field(prof, "directQuota") == Some(true),
+    direct_quota: station_common::json_bool_field(prof, "directQuota").unwrap_or(false),
   }
 }
 
@@ -1653,7 +1559,7 @@ pub fn ps_pick_profile_for_session_create(
   let parsed : Array[station_drivers::Profile] = []
   for i in 0..<profiles_json.length() {
     let pj = profiles_json[i]
-    let pid = match station_common::json_str_field(pj, "id") { Some(s) => s, None => "" }
+    let pid = station_common::json_str_field(pj, "id").unwrap_or("")
     let extra = match status_models.get(pid) { Some(ms) => ms, None => [] }
     let allowed = match status_allowed.get(pid) { Some(ms) => ms, None => [] }
     parsed.push(ps_parse_driver_profile(pj, data_dir, Some(rt_kind), extra_models=extra, allowed_models=allowed))
@@ -1748,7 +1654,7 @@ fn handle_session_create(
     [base_codec::json_str(peer), base_codec::json_str(parent), base_codec::json_str(req_key)],
   ) {
     Ok(Some(existing)) => {
-      let child = ps_row_str(existing, "child")
+      let child = sql_row_str(existing, "child")
       match session_effective_ws(st, child, home_ws) {
         Ok(Some(cws)) => {
           if cws != ws {
@@ -1834,7 +1740,7 @@ fn handle_session_create(
     "SELECT MAX(thread_ts) AS max_ts FROM threads WHERE surface = 'chat' AND channel = 'CHAT'",
     [],
   ) {
-    Ok(Some(r)) => ps_row_str(r, "max_ts")
+    Ok(Some(r)) => sql_row_str(r, "max_ts")
     _ => ""
   }
   let chat_thread_ts = ps_next_monotonic_ts(now_ms / 1000L, (now_ms % 1000L) * 1000L, max_chat_ts)
@@ -1957,7 +1863,7 @@ fn handle_session_archive(
     None => return PeerSessionRpcOutcome::Err("chat is required")
   }
   let reference = if chat.contains("/o/") || chat.contains("/chats/") {
-    let q = ps_find_sub(chat, "?")
+    let q = chat.index_of("?")
     if q >= 0 { chat.slice(0, q) } else { chat }
   } else {
     chat
@@ -2034,9 +1940,8 @@ fn describe_session_row_json(st : station_store::Store, row : station_store::Ses
   let (proj_j, tags_j) = match st.get_thread(tid) {
     Ok(Some(t)) => {
       let p = match t.project { Some(s) => base_codec::json_str(s), None => base_codec::json_null() }
-      let tgs : Array[base_codec::Json] = []
-      for i in 0..<t.tags.length() { tgs.push(base_codec::json_str(t.tags[i])) }
-      (p, base_codec::json_arr(tgs))
+
+      (p, jstr_arr(t.tags))
     }
     _ => (base_codec::json_null(), base_codec::json_arr([]))
   }
@@ -2094,8 +1999,8 @@ fn handle_session_configure(
           [base_codec::json_str(peer), base_codec::json_str(child)],
         ) {
           Ok(Some(rec)) => {
-            let pstation = ps_row_str(rec, "parent_station")
-            let parent = ps_row_str(rec, "parent")
+            let pstation = sql_row_str(rec, "parent_station")
+            let parent = sql_row_str(rec, "parent")
             if pstation.length() > 0 {
               return PeerSessionRpcOutcome::Err("that chat is in another workspace: only this workspace's chats can be configured")
             }
@@ -2173,7 +2078,7 @@ fn handle_session_configure(
   let mut validated_lead_ptitle : Option[String] = None
   match lead_opt {
     Some(ld) => {
-      let mode = match station_common::json_str_field(ld, "mode") { Some(m) => m, None => "" }
+      let mode = station_common::json_str_field(ld, "mode").unwrap_or("")
       if mode == "person" {
         validated_lead_mode = Some("person")
       } else if mode == "me" {
@@ -2762,6 +2667,323 @@ pub fn profile_visible_in_ws(p : base_codec::Json, ws : String, home_ws : String
   }
 }
 
+fn whole_search_local(
+  st : station_store::Store,
+  sep : String,
+  agent_home : String,
+  ws : String,
+  home_ws : String,
+  words : Array[String],
+  kinds : Array[String],
+  limit : Int,
+  link_fn : (String) -> String,
+  profiles_fn : Option[() -> Array[base_codec::Json]],
+  mcp_mode : Bool,
+  session_ws_opt : Option[String],
+) -> Result[(Array[base_codec::Json], Array[base_codec::Json]), String] {
+  let groups : Array[base_codec::Json] = []
+  let flat_hits : Array[base_codec::Json] = []
+  if words.length() == 0 {
+    return Ok((groups, flat_hits))
+  }
+  let push_group = fn(kind : String, hits : Array[base_codec::Json], more : Bool) -> Unit {
+    if hits.length() > 0 {
+      if mcp_mode {
+        for i in 0..<hits.length() { flat_hits.push(hits[i]) }
+      }
+      groups.push(base_codec::json_obj([
+        ("kind", base_codec::json_str(kind)),
+        ("hits", base_codec::json_arr(hits)),
+        ("more", base_codec::json_bool(more)),
+      ]))
+    }
+  }
+  let ws_scope_sql =
+  " CASE WHEN t.home IS NOT NULL THEN COALESCE(h.ws, ?1) = ?2" +
+  " WHEN NOT EXISTS (SELECT 1 FROM thread_sessions m WHERE m.thread = t.id) THEN ?1 = ?2" +
+  " ELSE EXISTS (SELECT 1 FROM thread_sessions m LEFT JOIN sessions a ON a.key = m.session WHERE m.thread = t.id AND COALESCE(a.ws, ?1) = ?2) END"
+
+  let run_sql_search = fn(expr : String, select_prefix : String, order_suffix : String) -> Array[Map[String, base_codec::Json]] {
+    let (like_sql, like_params) = build_like_clauses(expr, words, 3)
+    let params : Array[base_codec::Json] = [base_codec::json_str(home_ws), base_codec::json_str(ws)]
+    for i in 0..<like_params.length() { params.push(like_params[i]) }
+    let lim_idx = 3 + like_params.length()
+    params.push(base_codec::json_int(limit + 1))
+    st.db.all(select_prefix + like_sql + order_suffix + " LIMIT ?" + lim_idx.to_string(), params).unwrap_or([])
+  }
+
+  if kind_requested(kinds, "chat") {
+    let rows = run_sql_search(
+      "COALESCE(t.title, '') || ' ' || COALESCE(t.auto_title, '') || ' ' || COALESCE(t.home, '')",
+      "SELECT t.id, t.title, t.auto_title, t.home, t.created_at, t.archived_at, t.hidden_at FROM threads t" +
+      " LEFT JOIN sessions h ON h.key = t.home WHERE" + ws_scope_sql,
+      " ORDER BY t.created_at DESC",
+    )
+    let hits : Array[base_codec::Json] = []
+    let more = rows.length() > limit
+    let n = if more { limit } else { rows.length() }
+    for i in 0..<n {
+      let r = rows[i]
+      let title = match sql_row_nonempty_str(r, "title") {
+        Some(s) => s
+        None => sql_row_nonempty_str(r, "auto_title").unwrap_or("(untitled)")
+      }
+      let chat_key = sql_row_str(r, "home")
+      let fields : Array[(String, base_codec::Json)] = []
+      if mcp_mode { fields.push(("kind", base_codec::json_str("chat"))) }
+      fields.push(("title", base_codec::json_str(title)))
+      fields.push(("text", base_codec::json_str(title)))
+      fields.push(("at", base_codec::json_int64(sql_row_i64(r, "created_at"))))
+      if chat_key.length() > 0 {
+        fields.push(("chat", base_codec::json_str(chat_key)))
+        let lnk = link_fn(chat_key)
+        if lnk.length() > 0 { fields.push(("link", base_codec::json_str(lnk))) }
+      }
+      if sql_row_opt_i64(r, "archived_at").is_some() || sql_row_opt_i64(r, "hidden_at").is_some() {
+        fields.push(("archived", base_codec::json_bool(true)))
+      }
+      hits.push(base_codec::json_obj(fields))
+    }
+    push_group("chat", hits, more)
+  }
+
+  if kind_requested(kinds, "message") {
+    let rows = run_sql_search(
+      "COALESCE(t.title, '') || ' ' || COALESCE(e.text, '')",
+      "SELECT e.thread, e.n, e.text, e.at, t.title, t.home FROM entries e" +
+      " JOIN threads t ON t.id = e.thread LEFT JOIN sessions h ON h.key = t.home" +
+      " WHERE e.kind = 'message' AND" + ws_scope_sql,
+      " ORDER BY e.at DESC, e.rowid DESC",
+    )
+    let hits : Array[base_codec::Json] = []
+    let more = rows.length() > limit
+    let n = if more { limit } else { rows.length() }
+    for i in 0..<n {
+      let r = rows[i]
+      let ttl = sql_row_str(r, "title")
+      let chat_key = sql_row_str(r, "home")
+      let excerpt = station_api::make_excerpt(sql_row_str(r, "text"), words)
+      let fields : Array[(String, base_codec::Json)] = []
+      if mcp_mode {
+        fields.push(("kind", base_codec::json_str("message")))
+        fields.push(("thread", base_codec::json_int64(sql_row_i64(r, "thread"))))
+        fields.push(("n", base_codec::json_int64(sql_row_i64(r, "n"))))
+        fields.push(("title", base_codec::json_str(ttl)))
+        fields.push(("text", base_codec::json_str(excerpt)))
+        fields.push(("excerpt", base_codec::json_str(excerpt)))
+      } else {
+        fields.push(("title", base_codec::json_str("")))
+        fields.push(("text", base_codec::json_str(excerpt)))
+      }
+      fields.push(("seq", base_codec::json_int64(sql_row_i64(r, "n"))))
+      fields.push(("at", base_codec::json_int64(sql_row_i64(r, "at"))))
+      if ttl.length() > 0 { fields.push(("chatTitle", base_codec::json_str(ttl))) }
+      if chat_key.length() > 0 {
+        fields.push(("chat", base_codec::json_str(chat_key)))
+        let lnk = link_fn(chat_key)
+        if lnk.length() > 0 { fields.push(("link", base_codec::json_str(lnk))) }
+      }
+      hits.push(base_codec::json_obj(fields))
+    }
+    push_group("message", hits, more)
+  }
+
+  if kind_requested(kinds, "history") {
+    let rows = run_sql_search(
+      "COALESCE(tu.detail, '') || ' ' || COALESCE(tu.declared, '')",
+      "SELECT tu.session_key, tu.started_at, tu.detail, tu.declared, s.title FROM turns tu" +
+      " JOIN sessions s ON s.key = tu.session_key WHERE COALESCE(s.ws, ?1) = ?2",
+      " ORDER BY tu.started_at DESC",
+    )
+    let hits : Array[base_codec::Json] = []
+    let more = rows.length() > limit
+    let n = if more { limit } else { rows.length() }
+    for i in 0..<n {
+      let r = rows[i]
+      let skey = sql_row_str(r, "session_key")
+      let det = sql_row_str(r, "detail")
+      let txt = if det.length() > 0 { det } else { sql_row_str(r, "declared") }
+      let fields : Array[(String, base_codec::Json)] = []
+      if mcp_mode { fields.push(("kind", base_codec::json_str("history"))) }
+      fields.push(("title", base_codec::json_str(sql_row_str(r, "title"))))
+      fields.push(("text", base_codec::json_str(station_api::make_excerpt(txt, words))))
+      fields.push(("chat", base_codec::json_str(skey)))
+      fields.push(("at", base_codec::json_int64(sql_row_i64(r, "started_at"))))
+      if !mcp_mode {
+        let lnk = link_fn(skey)
+        if lnk.length() > 0 { fields.push(("link", base_codec::json_str(lnk))) }
+      }
+      hits.push(base_codec::json_obj(fields))
+    }
+    push_group("history", hits, more)
+  }
+
+  if kind_requested(kinds, "job") {
+    let rows = run_sql_search(
+      "COALESCE(j.name, '') || ' ' || COALESCE(j.command, '')",
+      "SELECT j.id, j.session_key, j.name, j.command, j.port, j.started_at FROM jobs j" +
+      " JOIN sessions s ON s.key = j.session_key WHERE COALESCE(s.ws, ?1) = ?2",
+      " ORDER BY j.started_at DESC",
+    )
+    let hits : Array[base_codec::Json] = []
+    let more = rows.length() > limit
+    let n = if more { limit } else { rows.length() }
+    for i in 0..<n {
+      let r = rows[i]
+      let fields : Array[(String, base_codec::Json)] = []
+      if mcp_mode { fields.push(("kind", base_codec::json_str("job"))) }
+      fields.push(("title", base_codec::json_str(sql_row_str(r, "name"))))
+      fields.push(("text", base_codec::json_str(sql_row_str(r, "command"))))
+      fields.push(("job", base_codec::json_str(sql_row_str(r, "id"))))
+      fields.push(("chat", base_codec::json_str(sql_row_str(r, "session_key"))))
+      fields.push(("at", base_codec::json_int64(sql_row_i64(r, "started_at"))))
+      jpush_opt_i64(fields, "port", sql_row_opt_i64(r, "port"))
+      hits.push(base_codec::json_obj(fields))
+    }
+    push_group("job", hits, more)
+  }
+
+  if kind_requested(kinds, "memory") || kind_requested(kinds, "skill") {
+    match station_sessions::workspace_agent_home_path(agent_home, Some(ws), Some(home_ws)) {
+      Ok(ws_home) => {
+        let ws_rel = match ps_ws_rel_prefix_checked(ws, home_ws) {
+          Ok(r) => r
+          Err(e) => if !mcp_mode { return Err(e) } else { "" }
+        }
+        if ws_rel.length() > 0 || ws == home_ws {
+          if kind_requested(kinds, "memory") {
+            match station_sys::read_under_nofollow(agent_home, ws_rel + "MEMORY.md", 0L, PEER_MEMORY_FILE_MOST.to_int64()) {
+              Some((bytes, _)) => {
+                let text = bytes.to_string()
+                if station_api::has_all_terms(text, words) {
+                  let fs : Array[(String, base_codec::Json)] = []
+                  if mcp_mode { fs.push(("kind", base_codec::json_str("memory"))) }
+                  fs.push(("title", base_codec::json_str("MEMORY.md")))
+                  fs.push(("text", base_codec::json_str(station_api::make_excerpt(text, words))))
+                  fs.push(("path", base_codec::json_str(nodepath::join(sep, [ws_home, "MEMORY.md"]))))
+                  push_group("memory", [base_codec::json_obj(fs)], false)
+                }
+              }
+              None => ()
+            }
+          }
+          if kind_requested(kinds, "skill") {
+            match station_sys::read_dir(nodepath::join(sep, [ws_home, "skills"])) {
+              Some(names) => {
+                let hits : Array[base_codec::Json] = []
+                let mut more = false
+                if mcp_mode {
+                  let sub_tokens = station_api::skill_sub_tokens(words)
+                  let ex_words = station_api::skill_excerpt_words(words, sub_tokens)
+                  let scored : Array[(Int, String, String)] = []
+                  for i in 0..<names.length() {
+                    let sname = names[i]
+                    if !is_safe_skill_component(sname) { continue }
+                    match read_skill_from_root_nofollow(agent_home, ws_rel, sname, "SKILL.md", sep) {
+                      Some((text, _)) => {
+                        let sc = station_api::skill_match_score(sname, station_api::skill_front_description(text), text, words, sub_tokens)
+                        if sc > 0 { scored.push((sc, sname, text)) }
+                      }
+                      None => ()
+                    }
+                  }
+                  let mut si = 1
+                  while si < scored.length() {
+                    let cur = scored[si]
+                    let mut pos = si
+                    while pos > 0 && (cur.0 > scored[pos - 1].0 || (cur.0 == scored[pos - 1].0 && cur.1 < scored[pos - 1].1)) {
+                      scored[pos] = scored[pos - 1]
+                      pos = pos - 1
+                    }
+                    scored[pos] = cur
+                    si = si + 1
+                  }
+                  more = scored.length() > limit
+                  let take = if more { limit } else { scored.length() }
+                  for i in 0..<take {
+                    let (_, sname, text) = scored[i]
+                    hits.push(base_codec::json_obj([
+                      ("kind", base_codec::json_str("skill")),
+                      ("title", base_codec::json_str(sname)),
+                      ("skill", base_codec::json_str(sname)),
+                      ("text", base_codec::json_str(station_api::make_excerpt(text, ex_words))),
+                    ]))
+                  }
+                } else {
+                  for i in 0..<names.length() {
+                    let sname = names[i]
+                    if !is_safe_skill_component(sname) { continue }
+                    match read_skill_from_root_nofollow(agent_home, ws_rel, sname, "SKILL.md", sep) {
+                      Some((text, _)) if station_api::has_all_terms(sname + " " + text, words) => {
+                        if hits.length() >= limit { more = true; break }
+                        hits.push(base_codec::json_obj([
+                          ("title", base_codec::json_str(sname)),
+                          ("skill", base_codec::json_str(sname)),
+                          ("text", base_codec::json_str(station_api::make_excerpt(text, words))),
+                        ]))
+                      }
+                      _ => ()
+                    }
+                  }
+                }
+                push_group("skill", hits, more)
+              }
+              None => ()
+            }
+          }
+        }
+      }
+      Err(_) => ()
+    }
+  }
+
+  if kind_requested(kinds, "profile") {
+    match profiles_fn {
+      Some(get_profs) => {
+        let profs = get_profs()
+        let hits : Array[base_codec::Json] = []
+        let mut more = false
+        for i in 0..<profs.length() {
+          let p = profs[i]
+          if !profile_visible_in_ws(p, ws, home_ws) { continue }
+          let prt = station_common::json_str_field(p, "runtime").unwrap_or("")
+          let (title, text, hay) = if mcp_mode {
+            let pname = station_common::json_str_field(p, "name").unwrap_or("")
+            let pemail = station_common::json_str_field(p, "email").unwrap_or("")
+            (pname, prt + (if pemail.length() > 0 { " (" + pemail + ")" } else { "" }), pname + " " + prt + " " + pemail)
+          } else {
+            let pid = station_common::json_str_field(p, "id").unwrap_or("")
+            let pname = station_common::json_str_field(p, "name").unwrap_or(pid)
+            (pname, pid + " (" + prt + ")", pid + " " + pname + " " + prt)
+          }
+          if station_api::has_all_terms(hay, words) {
+            if hits.length() >= limit { more = true; break }
+            let fs : Array[(String, base_codec::Json)] = []
+            if mcp_mode { fs.push(("kind", base_codec::json_str("profile"))) }
+            fs.push(("title", base_codec::json_str(title)))
+            fs.push(("text", base_codec::json_str(text)))
+            hits.push(base_codec::json_obj(fs))
+          }
+        }
+        push_group("profile", hits, more)
+      }
+      None => ()
+    }
+  }
+
+  if mcp_mode && kind_requested(kinds, "file") {
+    match session_ws_opt {
+      Some(sess_ws) if sess_ws.length() > 0 => {
+        let (fhits, fmore) = search_workspace_files_bounded(sess_ws, sep, words, limit)
+        push_group("file", fhits, fmore)
+      }
+      _ => ()
+    }
+  }
+
+  Ok((groups, flat_hits))
+}
+
 fn handle_search_query(
   core : WholeCore,
   ws : String,
@@ -2772,322 +2994,30 @@ fn handle_search_query(
     Ok(s) => s
     Err(e) => return PeerSessionRpcOutcome::Err(e)
   }
-  let query = match station_common::json_str_field(req, "query") {
-    Some(s) => s.trim()
-    None => ""
-  }
-  let words = station_api::search_terms(query)
+  let words = station_api::search_terms(jstr_trim(req, "query"))
   let kinds = jstr_arr_field(req, "kinds")
   let raw_limit = jint_or(req, "limit", 5)
   let limit = if raw_limit < 1 { 1 } else if raw_limit > 50 { 50 } else { raw_limit }
-  let groups : Array[base_codec::Json] = []
-  if words.length() == 0 {
-    return PeerSessionRpcOutcome::Ok(
-      base_codec::json_obj([
-        ("groups", base_codec::json_arr(groups)),
-        ("building", base_codec::json_bool(false)),
-      ]),
+  match whole_search_local(
+    st,
+    core.agents.jobs.fs.sep,
+    ps_agent_home(core, hooks),
+    ws,
+    core.config.home_workspace,
+    words,
+    kinds,
+    limit,
+    fn(ck : String) -> String { ps_chat_link(core, ws, ck, hooks) },
+    hooks.profiles_json,
+    false,
+    None,
+  ) {
+    Ok((groups, _)) => PeerSessionRpcOutcome::Ok(
+      base_codec::json_obj([("groups", base_codec::json_arr(groups)), ("building", base_codec::json_bool(false))]),
       None,
     )
+    Err(e) => PeerSessionRpcOutcome::Err(e)
   }
-  let home_ws = core.config.home_workspace
-  let ws_scope_sql =
-  " CASE WHEN t.home IS NOT NULL THEN COALESCE(h.ws, ?1) = ?2" +
-  " WHEN NOT EXISTS (SELECT 1 FROM thread_sessions m WHERE m.thread = t.id) THEN ?1 = ?2" +
-  " ELSE EXISTS (SELECT 1 FROM thread_sessions m LEFT JOIN sessions a ON a.key = m.session WHERE m.thread = t.id AND COALESCE(a.ws, ?1) = ?2) END"
-
-  // 1) `chat`
-  if kind_requested(kinds, "chat") {
-    let (like_sql, like_params) = build_like_clauses("COALESCE(t.title, '') || ' ' || COALESCE(t.auto_title, '') || ' ' || COALESCE(t.home, '')", words, 3)
-    let params : Array[base_codec::Json] = [base_codec::json_str(home_ws), base_codec::json_str(ws)]
-    for i in 0..<like_params.length() { params.push(like_params[i]) }
-    let lim_idx = 3 + like_params.length()
-    params.push(base_codec::json_int(limit + 1))
-    match st.db.all(
-      "SELECT t.id, t.title, t.auto_title, t.home, t.created_at, t.archived_at, t.hidden_at FROM threads t" +
-      " LEFT JOIN sessions h ON h.key = t.home WHERE" + ws_scope_sql + like_sql +
-      " ORDER BY t.created_at DESC LIMIT ?" + lim_idx.to_string(),
-      params,
-    ) {
-      Ok(rows) => {
-        let hits : Array[base_codec::Json] = []
-        let more = rows.length() > limit
-        let n = if more { limit } else { rows.length() }
-        for i in 0..<n {
-          let r = rows[i]
-          let title = match sql_row_nonempty_str(r, "title") {
-            Some(s) => s
-            None => match sql_row_nonempty_str(r, "auto_title") {
-              Some(a) => a
-              None => "(untitled)"
-            }
-          }
-          let chat_key = ps_row_str(r, "home")
-          let fields : Array[(String, base_codec::Json)] = [
-            ("title", base_codec::json_str(title)),
-            ("text", base_codec::json_str(title)),
-            ("at", base_codec::json_int64(ps_row_i64(r, "created_at"))),
-          ]
-          if chat_key.length() > 0 {
-            fields.push(("chat", base_codec::json_str(chat_key)))
-            let lnk = ps_chat_link(core, ws, chat_key, hooks)
-            if lnk.length() > 0 { fields.push(("link", base_codec::json_str(lnk))) }
-          }
-          if ps_row_opt_i64(r, "archived_at").is_some() || ps_row_opt_i64(r, "hidden_at").is_some() {
-            fields.push(("archived", base_codec::json_bool(true)))
-          }
-          hits.push(base_codec::json_obj(fields))
-        }
-        if hits.length() > 0 {
-          groups.push(base_codec::json_obj([("kind", base_codec::json_str("chat")), ("hits", base_codec::json_arr(hits)), ("more", base_codec::json_bool(more))]))
-        }
-      }
-      Err(_) => ()
-    }
-  }
-
-  // 2) `message`
-  if kind_requested(kinds, "message") {
-    let (like_sql, like_params) = build_like_clauses("COALESCE(t.title, '') || ' ' || COALESCE(e.text, '')", words, 3)
-    let params : Array[base_codec::Json] = [base_codec::json_str(home_ws), base_codec::json_str(ws)]
-    for i in 0..<like_params.length() { params.push(like_params[i]) }
-    let lim_idx = 3 + like_params.length()
-    params.push(base_codec::json_int(limit + 1))
-    match st.db.all(
-      "SELECT e.thread, e.n, e.text, e.at, t.title, t.home FROM entries e" +
-      " JOIN threads t ON t.id = e.thread LEFT JOIN sessions h ON h.key = t.home" +
-      " WHERE e.kind = 'message' AND" + ws_scope_sql + like_sql +
-      " ORDER BY e.at DESC, e.rowid DESC LIMIT ?" + lim_idx.to_string(),
-      params,
-    ) {
-      Ok(rows) => {
-        let hits : Array[base_codec::Json] = []
-        let more = rows.length() > limit
-        let n = if more { limit } else { rows.length() }
-        for i in 0..<n {
-          let r = rows[i]
-          let txt = ps_row_str(r, "text")
-          let ttl = ps_row_str(r, "title")
-          let chat_key = ps_row_str(r, "home")
-          let fields : Array[(String, base_codec::Json)] = [
-            ("title", base_codec::json_str("")),
-            ("text", base_codec::json_str(station_api::make_excerpt(txt, words))),
-            ("seq", base_codec::json_int64(ps_row_i64(r, "n"))),
-            ("at", base_codec::json_int64(ps_row_i64(r, "at"))),
-          ]
-          if ttl.length() > 0 { fields.push(("chatTitle", base_codec::json_str(ttl))) }
-          if chat_key.length() > 0 {
-            fields.push(("chat", base_codec::json_str(chat_key)))
-            let lnk = ps_chat_link(core, ws, chat_key, hooks)
-            if lnk.length() > 0 { fields.push(("link", base_codec::json_str(lnk))) }
-          }
-          hits.push(base_codec::json_obj(fields))
-        }
-        if hits.length() > 0 {
-          groups.push(base_codec::json_obj([("kind", base_codec::json_str("message")), ("hits", base_codec::json_arr(hits)), ("more", base_codec::json_bool(more))]))
-        }
-      }
-      Err(_) => ()
-    }
-  }
-
-  // 3) `history`
-  if kind_requested(kinds, "history") {
-    let (like_sql, like_params) = build_like_clauses("COALESCE(tu.detail, '') || ' ' || COALESCE(tu.declared, '')", words, 3)
-    let params : Array[base_codec::Json] = [base_codec::json_str(home_ws), base_codec::json_str(ws)]
-    for i in 0..<like_params.length() { params.push(like_params[i]) }
-    let lim_idx = 3 + like_params.length()
-    params.push(base_codec::json_int(limit + 1))
-    match st.db.all(
-      "SELECT tu.session_key, tu.started_at, tu.detail, tu.declared, s.title FROM turns tu" +
-      " JOIN sessions s ON s.key = tu.session_key WHERE COALESCE(s.ws, ?1) = ?2" + like_sql +
-      " ORDER BY tu.started_at DESC LIMIT ?" + lim_idx.to_string(),
-      params,
-    ) {
-      Ok(rows) => {
-        let hits : Array[base_codec::Json] = []
-        let more = rows.length() > limit
-        let n = if more { limit } else { rows.length() }
-        for i in 0..<n {
-          let r = rows[i]
-          let skey = ps_row_str(r, "session_key")
-          let det = ps_row_str(r, "detail")
-          let dec = ps_row_str(r, "declared")
-          let txt = if det.length() > 0 { det } else { dec }
-          let fields : Array[(String, base_codec::Json)] = [
-            ("title", base_codec::json_str(ps_row_str(r, "title"))),
-            ("text", base_codec::json_str(station_api::make_excerpt(txt, words))),
-            ("chat", base_codec::json_str(skey)),
-            ("at", base_codec::json_int64(ps_row_i64(r, "started_at"))),
-          ]
-          let lnk = ps_chat_link(core, ws, skey, hooks)
-          if lnk.length() > 0 { fields.push(("link", base_codec::json_str(lnk))) }
-          hits.push(base_codec::json_obj(fields))
-        }
-        if hits.length() > 0 {
-          groups.push(base_codec::json_obj([("kind", base_codec::json_str("history")), ("hits", base_codec::json_arr(hits)), ("more", base_codec::json_bool(more))]))
-        }
-      }
-      Err(_) => ()
-    }
-  }
-
-  // 4) `job`
-  if kind_requested(kinds, "job") {
-    let (like_sql, like_params) = build_like_clauses("COALESCE(j.name, '') || ' ' || COALESCE(j.command, '')", words, 3)
-    let params : Array[base_codec::Json] = [base_codec::json_str(home_ws), base_codec::json_str(ws)]
-    for i in 0..<like_params.length() { params.push(like_params[i]) }
-    let lim_idx = 3 + like_params.length()
-    params.push(base_codec::json_int(limit + 1))
-    match st.db.all(
-      "SELECT j.id, j.session_key, j.name, j.command, j.port, j.started_at FROM jobs j" +
-      " JOIN sessions s ON s.key = j.session_key WHERE COALESCE(s.ws, ?1) = ?2" + like_sql +
-      " ORDER BY j.started_at DESC LIMIT ?" + lim_idx.to_string(),
-      params,
-    ) {
-      Ok(rows) => {
-        let hits : Array[base_codec::Json] = []
-        let more = rows.length() > limit
-        let n = if more { limit } else { rows.length() }
-        for i in 0..<n {
-          let r = rows[i]
-          let fields : Array[(String, base_codec::Json)] = [
-            ("title", base_codec::json_str(ps_row_str(r, "name"))),
-            ("text", base_codec::json_str(ps_row_str(r, "command"))),
-            ("job", base_codec::json_str(ps_row_str(r, "id"))),
-            ("chat", base_codec::json_str(ps_row_str(r, "session_key"))),
-            ("at", base_codec::json_int64(ps_row_i64(r, "started_at"))),
-          ]
-          match ps_row_opt_i64(r, "port") {
-            Some(p) => fields.push(("port", base_codec::json_int64(p)))
-            None => ()
-          }
-          hits.push(base_codec::json_obj(fields))
-        }
-        if hits.length() > 0 {
-          groups.push(base_codec::json_obj([("kind", base_codec::json_str("job")), ("hits", base_codec::json_arr(hits)), ("more", base_codec::json_bool(more))]))
-        }
-      }
-      Err(_) => ()
-    }
-  }
-
-  // 5) `skill` & `memory` (strictly `O_NOFOLLOW` anchored at trusted `agent_home`)
-  let sep = core.agents.jobs.fs.sep
-  let agent_home = ps_agent_home(core, hooks)
-  match station_sessions::workspace_agent_home_path(agent_home, Some(ws), Some(home_ws)) {
-    Ok(ws_home) => {
-      let ws_rel = match ps_ws_rel_prefix_checked(ws, home_ws) {
-        Ok(r) => r
-        Err(e) => return PeerSessionRpcOutcome::Err(e)
-      }
-      if kind_requested(kinds, "memory") {
-        match station_sys::read_under_nofollow(agent_home, ws_rel + "MEMORY.md", 0L, PEER_MEMORY_FILE_MOST.to_int64()) {
-          Some((bytes, _)) => {
-            let text = bytes.to_string()
-            if station_api::has_all_terms(text, words) {
-              groups.push(
-                base_codec::json_obj([
-                  ("kind", base_codec::json_str("memory")),
-                  (
-                    "hits",
-                    base_codec::json_arr([
-                      base_codec::json_obj([
-                        ("title", base_codec::json_str("MEMORY.md")),
-                        ("text", base_codec::json_str(station_api::make_excerpt(text, words))),
-                        ("path", base_codec::json_str(nodepath::join(sep, [ws_home, "MEMORY.md"]))),
-                      ]),
-                    ]),
-                  ),
-                  ("more", base_codec::json_bool(false)),
-                ]),
-              )
-            }
-          }
-          None => ()
-        }
-      }
-      if kind_requested(kinds, "skill") {
-        let skills_dir = nodepath::join(sep, [ws_home, "skills"])
-        match station_sys::read_dir(skills_dir) {
-          Some(names) => {
-            let hits : Array[base_codec::Json] = []
-            let mut more = false
-            for i in 0..<names.length() {
-              let sname = names[i]
-              if !is_safe_skill_component(sname) { continue }
-              match read_skill_from_root_nofollow(agent_home, ws_rel, sname, "SKILL.md", sep) {
-                Some((text, _)) => {
-                  if station_api::has_all_terms(sname + " " + text, words) {
-                    if hits.length() >= limit {
-                      more = true
-                      break
-                    }
-                    hits.push(
-                      base_codec::json_obj([
-                        ("title", base_codec::json_str(sname)),
-                        ("skill", base_codec::json_str(sname)),
-                        ("text", base_codec::json_str(station_api::make_excerpt(text, words))),
-                      ]),
-                    )
-                  }
-                }
-                None => ()
-              }
-            }
-            if hits.length() > 0 {
-              groups.push(base_codec::json_obj([("kind", base_codec::json_str("skill")), ("hits", base_codec::json_arr(hits)), ("more", base_codec::json_bool(more))]))
-            }
-          }
-          None => ()
-        }
-      }
-    }
-    Err(_) => ()
-  }
-
-  // 6) `profile` (filtered by workspace visibility)
-  if kind_requested(kinds, "profile") {
-    match hooks.profiles_json {
-      Some(get_profiles) => {
-        let profs = get_profiles()
-        let hits : Array[base_codec::Json] = []
-        let mut more = false
-        for i in 0..<profs.length() {
-          let p = profs[i]
-          if !profile_visible_in_ws(p, ws, home_ws) { continue }
-          let pid = match station_common::json_str_field(p, "id") { Some(s) => s, None => "" }
-          let pname = station_common::json_str_field(p, "name").unwrap_or(pid)
-          let prt = station_common::json_str_field(p, "runtime").unwrap_or("")
-          let hay = pid + " " + pname + " " + prt
-          if station_api::has_all_terms(hay, words) {
-            if hits.length() >= limit {
-              more = true
-              break
-            }
-            hits.push(
-              base_codec::json_obj([
-                ("title", base_codec::json_str(pname)),
-                ("text", base_codec::json_str(pid + " (" + prt + ")")),
-              ]),
-            )
-          }
-        }
-        if hits.length() > 0 {
-          groups.push(base_codec::json_obj([("kind", base_codec::json_str("profile")), ("hits", base_codec::json_arr(hits)), ("more", base_codec::json_bool(more))]))
-        }
-      }
-      None => ()
-    }
-  }
-
-  PeerSessionRpcOutcome::Ok(
-    base_codec::json_obj([
-      ("groups", base_codec::json_arr(groups)),
-      ("building", base_codec::json_bool(false)),
-    ]),
-    None,
-  )
 }
 
 // ---------------------------------------------------------------------------
@@ -3156,7 +3086,7 @@ fn handle_outflow_and_comma(
   let home_ws = core.config.home_workspace
   let sep = core.agents.jobs.fs.sep
   if method == "outflow.read" || method == "comma.read" {
-    let op = match station_common::json_str_field(req, "op") { Some(s) => s, None => "" }
+    let op = station_common::json_str_field(req, "op").unwrap_or("")
     if op != "outflowUsage" && op != "outflowChats" && op != "outflowMessages" {
       return PeerSessionRpcOutcome::Err("no such read")
     }
@@ -3271,13 +3201,13 @@ fn handle_outflow_and_comma(
     let active_targets : Array[String] = []
     for i in 0..<member_rows.length() {
       let mr = member_rows[i]
-      if ps_row_str(mr, "eff_ws") != ws {
+      if sql_row_str(mr, "eff_ws") != ws {
         return PeerSessionRpcOutcome::Err("no such chat of the workspace")
       }
-      let left_at = ps_row_opt_i64(mr, "left_at")
-      let arch_by = ps_row_str(mr, "archived_by")
+      let left_at = sql_row_opt_i64(mr, "left_at")
+      let arch_by = sql_row_str(mr, "archived_by")
       if left_at.is_none() && arch_by != "manual" {
-        let sk = ps_row_str(mr, "session")
+        let sk = sql_row_str(mr, "session")
         if sk.length() > 0 { active_targets.push(sk) }
       }
     }
@@ -3287,7 +3217,7 @@ fn handle_outflow_and_comma(
       match st.db.first("SELECT n FROM comma_router_once WHERE key = ?1 AND thread = ?2 LIMIT 1", [base_codec::json_str(dedupe_key), sql_db::int64_to_json(tid)]) {
         Ok(Some(existing)) => {
           return PeerSessionRpcOutcome::Ok(
-            base_codec::json_obj([("seq", base_codec::json_int64(ps_row_i64(existing, "n")))]),
+            base_codec::json_obj([("seq", base_codec::json_int64(sql_row_i64(existing, "n")))]),
             None,
           )
         }
@@ -3300,7 +3230,7 @@ fn handle_outflow_and_comma(
       "SELECT n FROM pending_cards WHERE thread = ?1 ORDER BY n DESC LIMIT 1",
       [sql_db::int64_to_json(tid)],
     ) {
-      Ok(Some(pr)) => Some(ps_row_i64(pr, "n"))
+      Ok(Some(pr)) => Some(sql_row_i64(pr, "n"))
       _ => None
     }
     let trimmed = text.trim()
@@ -3311,9 +3241,9 @@ fn handle_outflow_and_comma(
           [sql_db::int64_to_json(tid), sql_db::int64_to_json(pn)],
         ) {
           Ok(Some(er)) => {
-            let card_raw = ps_row_str(er, "card")
+            let card_raw = sql_row_str(er, "card")
             match ps_match_close_option(card_raw, trimmed) {
-              Some(lbl) => Some((pn, lbl, ps_row_str(er, "author"), ps_row_str(er, "ts"), ps_row_i64(er, "at")))
+              Some(lbl) => Some((pn, lbl, sql_row_str(er, "author"), sql_row_str(er, "ts"), sql_row_i64(er, "at")))
               None => None
             }
           }
@@ -3501,7 +3431,7 @@ pub fn handle_whole_peer_sessions_rpc(
   if core.shut_down || !core.ready {
     return PeerSessionRpcOutcome::Err("station is not ready")
   }
-  if !str_arr_contains(core.config.allowed_workspaces, ws) {
+  if !station_common::str_array_contains(core.config.allowed_workspaces, ws) {
     return PeerSessionRpcOutcome::Err("workspace not authorized: " + ws)
   }
   if method == "session.list" {
