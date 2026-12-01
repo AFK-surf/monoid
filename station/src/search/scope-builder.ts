@@ -7,7 +7,7 @@ export class SearchScopeBuilder extends RequestedBuilder<string> {
   constructor(path: string, options: BackfillOptions = {}, binary?: string) {
     super(
       options,
-      { select: { mode: "search-scope", options: { binary, config: options.readers, logAt: "readers" } }, args: ["--builder", "search-scope", "--db", path] },
+      { binary, args: ["--builder", "search-scope", "--db", path] },
       "scope",
       "search scope preparation",
     );

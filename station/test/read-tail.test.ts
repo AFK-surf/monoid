@@ -81,7 +81,7 @@ test("a watched transcript is read by the readers as it was read here, read afte
     pionDataDir = mkdtempSync(join(tmpdir(), "read-tail-pion-"));
     const pionStore = Store.open(join(pionDataDir, "stillfail.db"), join(pionDataDir, "archive"));
     t.after(() => { pionStore.close(); rmSync(pionDataDir!, { recursive: true, force: true }); });
-    const r = new Readers(pionDataDir, 1, undefined, 1, { readers: () => ({ readers: { data: "pion" } }) });
+    const r = new Readers(pionDataDir, 1, undefined, 1, {});
     open.push(r);
     return async (runtime, state) => JSON.parse(await r.read("tailRead", { runtime, state }, "zh", { told: true }));
   };

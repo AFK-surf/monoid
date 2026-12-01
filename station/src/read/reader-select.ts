@@ -173,23 +173,7 @@ export const READER_MODES = {
 
 export type ReaderMode = keyof typeof READER_MODES;
 
-/// What callers hand the reader's selection: `config.json` as the station holds it (no part of it chooses the program
-/// any more; `readers` is read by nothing).
-export type ReaderSelectConfig = {
-  readonly readers?: Readonly<Record<string, unknown>> | null;
-} | null | undefined;
-
-export type ReaderSelection = {
-  readonly mode: ReaderMode;
-  readonly engine: "pion";
-};
-
 /** Type guard for known reader modes. */
 export function isReaderMode(value: string): value is ReaderMode {
   return Object.hasOwn(READER_MODES, value);
-}
-
-/// The engine that runs `mode`: Pion, the only one.
-export function resolveReaderEngine(mode: ReaderMode): ReaderSelection {
-  return { mode, engine: "pion" };
 }

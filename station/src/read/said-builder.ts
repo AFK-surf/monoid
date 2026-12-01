@@ -8,7 +8,7 @@ export class SaidBuilder extends RequestedBuilder<number> {
   constructor(path: string, options: BackfillOptions = {}, binary?: string) {
     super(
       options,
-      { select: { mode: "said", options: { binary, config: options.readers, logAt: "readers" } }, args: ["--builder", "said", "--db", path], lazy: true },
+      { binary, args: ["--builder", "said", "--db", path], lazy: true },
       "thread",
       "sidebar said state",
     );

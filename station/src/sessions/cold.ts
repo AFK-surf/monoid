@@ -18,7 +18,6 @@ import * as archive from "./archive.ts";
 import { runtimeNamed } from "./config.ts";
 import { MEASURE_UP_TO, measureRoom, measuredUpTo, roomOfSoon, safeToRemove, sessionTmpDir, within } from "./footprint.ts";
 import type { PackedProgram } from "./packed-mb.ts";
-import type { ReaderSelectConfig } from "../read/reader-select.ts";
 import type { ColdStorage, Hub } from "./hub.ts";
 import type { Located } from "./live.ts";
 import type { RuntimeKind } from "../agents/runtime.ts";
@@ -148,7 +147,6 @@ export class ColdRooms implements ColdStorage {
   /// Packed left subagent transcripts found not to be the start of where they went on (`packLeft`), by both paths: not
   /// restored to be checked against it again while the station runs.
   private readonly notCarried = new Set<string>();
-  private readonly readers: (() => ReaderSelectConfig) | undefined;
   private readonly packed: PackedProgram | undefined;
   private readonly packing = new Map<string, Set<AbortController>>();
   private packBusy = false;
@@ -157,12 +155,11 @@ export class ColdRooms implements ColdStorage {
   /// Archived sessions whose workspace a lock kept from being packed: not asked again (`needsPack`) until `until`.
   private readonly busyRetry = new Map<string, { until: number; attempts: number }>();
 
-  constructor(hub: () => Hub, opts?: { measureRoom?: typeof measureRoom; maxPackWorkspaceBytes?: number; readers?: () => ReaderSelectConfig; packed?: PackedProgram; packWorkspace?: typeof archive.packWorkspaceIf }) {
+  constructor(hub: () => Hub, opts?: { measureRoom?: typeof measureRoom; maxPackWorkspaceBytes?: number; packed?: PackedProgram; packWorkspace?: typeof archive.packWorkspaceIf }) {
     this.hub = hub;
     this.packWorkspace = opts?.packWorkspace ?? archive.packWorkspaceIf;
-    this.readers = opts?.readers;
     this.packed = opts?.packed;
-    this.measure = opts?.measureRoom ?? ((dir, budget) => measureRoom(dir, budget, this.readers));
+    this.measure = opts?.measureRoom ?? ((dir, budget) => measureRoom(dir, budget));
     this.maxPackWorkspaceBytes = opts?.maxPackWorkspaceBytes ?? MAX_PACK_WORKSPACE_BYTES;
   }
 
@@ -506,7 +503,7 @@ export class ColdRooms implements ColdStorage {
           } else {
             let check: { bytes: number; complete: boolean } | null;
             try {
-              check = await measuredUpTo(join(room, "workspace"), this.maxPackWorkspaceBytes, ac.signal, MEASURE_UP_TO, false, this.readers);
+              check = await measuredUpTo(join(room, "workspace"), this.maxPackWorkspaceBytes, ac.signal, MEASURE_UP_TO, false);
             } catch (error) {
               if (ac.signal.aborted) return;
               log.warn("hub", "re-measuring archived workspace failed; leaving unpacked", {
@@ -535,7 +532,7 @@ export class ColdRooms implements ColdStorage {
         let workspaceDeferred = false;
         if (shouldPackWorkspace) {
           try {
-            await this.packWorkspace(room, ready, { signal: ac.signal, readers: this.readers });
+            await this.packWorkspace(room, ready, { signal: ac.signal });
           } catch (error) {
             if (ac.signal.aborted || !ready()) return;
             const code = (error as NodeJS.ErrnoException)?.code;

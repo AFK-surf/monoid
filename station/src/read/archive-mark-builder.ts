@@ -7,7 +7,7 @@ export class ArchiveMarkBuilder extends RequestedBuilder<string> {
   constructor(path: string, options: BackfillOptions = {}, binary?: string) {
     super(
       options,
-      { select: { mode: "archive-marks", options: { binary, config: options.readers, logAt: "readers" } }, args: ["--builder", "archive-marks", "--db", path] },
+      { binary, args: ["--builder", "archive-marks", "--db", path] },
       "scope",
       "archive mark preparation",
     );

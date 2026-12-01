@@ -31,7 +31,7 @@ import { fileURLToPath } from "node:url";
 import { platform } from "../src/platform/index.ts";
 import { pionBinary, resetReaderSelectionStateForTest } from "../src/read/mb-reader.ts";
 import { Readers } from "../src/read/pool.ts";
-import { type ReaderMode, type ReaderSelectConfig } from "../src/read/reader-select.ts";
+import { type ReaderMode } from "../src/read/reader-select.ts";
 import { Store } from "../src/store/store.ts";
 import { golden } from "./pion-golden.ts";
 import { pinnedPion } from "./pion-pinned.ts";

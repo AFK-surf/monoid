@@ -24,7 +24,7 @@ import { ProcessJobsBuilder } from "../src/jobs/process-jobs-builder.ts";
 import { platform } from "../src/platform/index.ts";
 import { pionBinary, resetReaderSelectionStateForTest } from "../src/read/mb-reader.ts";
 import { Readers } from "../src/read/pool.ts";
-import type { ReaderMode, ReaderSelectConfig } from "../src/read/reader-select.ts";
+import type { ReaderMode } from "../src/read/reader-select.ts";
 import { SandboxNameBuilder } from "../src/sessions/sandbox-name-builder.ts";
 import { SessionDirectoryBuilder } from "../src/sessions/session-directory-builder.ts";
 import { buildWorkspaceActivity } from "../src/sessions/workspace-activity-builder.ts";
@@ -485,7 +485,7 @@ test("all 6 production session-backfill TS spawn sites spawn the station's still
       }
     }
 
-    // Site 6: buildLegacySaid (store/legacy-said-builder.ts), given a readers config (read by nothing now)
+    // Site 6: buildLegacySaid (store/legacy-said-builder.ts)
     {
       {
         clearSpawns(pionLog);
@@ -496,8 +496,7 @@ test("all 6 production session-backfill TS spawn sites spawn the station's still
           const th = store.openThread("ember", "CHAT", "ls-1", null, null).id;
           store.db.prepare("INSERT INTO entries(thread,n,kind,author_kind,author,text,at,ts) VALUES(?,1,'message','agent','a','hi',1,'ts1')").run(th);
           installLegacySaid(store.db);
-          const cfg: () => ReaderSelectConfig = () => ({ readers: { "session-backfill": "pion" } });
-          const handle = buildLegacySaid(store, Promise.resolve(), undefined, cfg);
+          const handle = buildLegacySaid(store, Promise.resolve());
           try {
             assert.equal(await handle.ready, true, "site6: legacy said ready");
           } finally {

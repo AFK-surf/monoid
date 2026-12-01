@@ -16,9 +16,8 @@ import { join } from "node:path";
 import type { BackgroundTask, LiveEvent, PlanItem } from "../agents/runtime.ts";
 import { liveClock, wall } from "../ops/fibers.ts";
 import { log } from "../ops/log.ts";
-import { type Answer, MbReader, engineOfSelection, resolveReaderSelectionAsync } from "../read/mb-reader.ts";
-import { type TelemetryEngine, readerTelemetry } from "../read/reader-telemetry.ts";
-import type { ReaderSelectConfig } from "../read/reader-select.ts";
+import { type Answer, MbReader, readerBinary } from "../read/mb-reader.ts";
+import { readerTelemetry } from "../read/reader-telemetry.ts";
 import type { TailState, TimelineEntry, TranscriptRef } from "../read/transcript.ts";
 import { type SessionUsage, noUsage } from "../read/usage.ts";
 import type { RuntimeKind } from "../agents/runtime.ts";
@@ -487,7 +486,6 @@ export class OwnReader {
   #dir: Promise<string> | null = null;
   #reader: MbReader | null = null;
   #starting: Promise<MbReader> | null = null;
-  readonly #readers: ReaderSelectConfig | (() => ReaderSelectConfig) | undefined;
   /// What is asked and not answered yet, of which process.
   readonly #waiting = new Map<number, { reader: MbReader; resolve: (answer: Json) => void; reject: (error: Error) => void; at: number }>();
   #next = 0;
@@ -495,10 +493,6 @@ export class OwnReader {
   /// Readers being ended and not gone yet (one ended as its last answer came): `close` waits for them before it takes
   /// their directory away, a database of theirs still open in it.
   readonly #ending = new Set<Promise<unknown>>();
-
-  constructor(readers?: ReaderSelectConfig | (() => ReaderSelectConfig)) {
-    this.#readers = readers;
-  }
 
   tailRead(runtime: RuntimeKind, state: TailState | { path: string; runtime?: RuntimeKind; entries?: false }): Promise<{ start: number; entries: Json[]; state: TailState }> {
     return this.#ask("tailRead", { runtime, state });
@@ -525,10 +519,10 @@ export class OwnReader {
 
   async #startAsync(dir: string): Promise<MbReader> {
     try {
-      const sel = await resolveReaderSelectionAsync("data", { config: this.#readers, logAt: "live" });
+      const sel = readerBinary();
       if (this.#closed) throw new Error("the live view is closed");
       if (this.#reader !== null) return this.#reader;
-      const reader = this.#start(sel.primaryBinary, dir, engineOfSelection(sel));
+      const reader = this.#start(sel, dir);
       this.#reader = reader;
       return reader;
     } finally {
@@ -536,8 +530,8 @@ export class OwnReader {
     }
   }
 
-  #start(binary: string, dir: string, engine?: TelemetryEngine): MbReader {
-    const reader = new MbReader(binary, dir, { engine });
+  #start(binary: string, dir: string): MbReader {
+    const reader = new MbReader(binary, dir);
     const ended = (error: Error) => {
       if (this.#reader === reader) this.#reader = null;
       const now = wall.now();

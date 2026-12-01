@@ -110,7 +110,7 @@ test("carry: rejects hash/list traversal, symlink & room escapes, widening, and 
     for (const c of cases) {
       const fx = makeCarryFx("carry-rej-");
       const { idx, auth, secret } = c.setup(fx);
-      await assert.rejects(() => placeSoon(fx.newData, idx, fx.fromDir, null, null, null, false, undefined, auth), `[${eng}] ${c.name}`);
+      await assert.rejects(() => placeSoon(fx.newData, idx, fx.fromDir, null, null, null, false, auth), `[${eng}] ${c.name}`);
       if (secret) assert.equal(readFileSync(secret, "utf8"), "SECRET");
       assert.equal(existsSync(join(fx.outsideDir, "pwn.txt")), false, `[${eng}] ${c.name} leaked outside`);
     }
@@ -138,7 +138,7 @@ test("carry: mode masking, no CAS hardlink, harmless external symlink, JSONL log
       allowedRooms: { "chat:room-a": fx.roomNew },
       allowedTranscripts: ["grok-id:g1", "dsh-id:d1", "codex-id:cid1"],
     };
-    const r1 = await placeSoon(fx.newData, idx, fx.fromDir, made, null, placed, false, undefined, auth);
+    const r1 = await placeSoon(fx.newData, idx, fx.fromDir, made, null, placed, false, auth);
     assert.equal(r1.placed, 6, `[${eng}] placed 6`);
     const suid = join(fx.roomNew, "workspace", "suid.sh");
     assert.equal(statSync(suid).mode & 0o7777, 0o755, `[${eng}] setuid bit masked`);
@@ -148,10 +148,10 @@ test("carry: mode masking, no CAS hardlink, harmless external symlink, JSONL log
     assert.ok(madeRecs.includes(join(fx.roomNew, "workspace", tricky)), `[${eng}] JSONL encodes tab filename`);
 
     // Fast-path keeps same (size, mtime), but replaces same-size different-mtime tampered file.
-    const r2 = await placeSoon(fx.newData, idx, fx.fromDir, made, null, placed, false, undefined, auth);
+    const r2 = await placeSoon(fx.newData, idx, fx.fromDir, made, null, placed, false, auth);
     assert.equal(r2.kept, 6, `[${eng}] fast-path kept all 6`);
     writeFileSync(suid, "TAMPERED!!!"); // same length 11, different mtime
-    const r3 = await placeSoon(fx.newData, idx, fx.fromDir, made, null, placed, false, undefined, auth);
+    const r3 = await placeSoon(fx.newData, idx, fx.fromDir, made, null, placed, false, auth);
     assert.equal(readFileSync(suid, "utf8"), body, `[${eng}] tampered same-size file replaced`);
     assert.equal(r3.placed, 1);
 
@@ -163,8 +163,8 @@ test("carry: mode masking, no CAS hardlink, harmless external symlink, JSONL log
     ];
     for (const bt of badTrs) {
       const idxBad = writeCarryIndex(fx.fromDir, fx.oldData, { workspace: fx.wsOld, list: "bad.jsonl" }, "bad.jsonl", [{ path: bt, hash: h, size: body.length, mode: 0o644, mtimeMs: NOW }]);
-      await assert.rejects(() => placeSoon(fx.newData, idxBad, fx.fromDir, null, null, null, false, undefined, auth), `[${eng}] reject ${bt}`);
-      const skipped = await placeSoon(fx.newData, idxBad, fx.fromDir, null, null, null, false, undefined, { ...auth, skipUnallowedTranscripts: true });
+      await assert.rejects(() => placeSoon(fx.newData, idxBad, fx.fromDir, null, null, null, false, auth), `[${eng}] reject ${bt}`);
+      const skipped = await placeSoon(fx.newData, idxBad, fx.fromDir, null, null, null, false, { ...auth, skipUnallowedTranscripts: true });
       assert.equal(skipped.placed, 0, `[${eng}] skipUnallowedTranscripts skips ${bt}`);
     }
   });
@@ -552,7 +552,7 @@ test("carry rejects workspace/uploads symlink; restore publish_excl preserves lo
     for (const badLinkPath of [join(fx.wsOld, "uploads"), join(fx.wsOld, "UPLOADS"), join(fx.roomOld, "Uploads")]) {
       const idxPath = writeCarryIndex(fx.fromDir, fx.oldData, { workspace: fx.wsOld, room: fx.roomOld, list: "up.jsonl" }, "up.jsonl", [{ path: badLinkPath, link: hostSecretDir }]);
       await assert.rejects(
-        () => placeSoon(fx.newData, idxPath, fx.fromDir, null, null, null, true, undefined, { allowedRooms: { "chat:room-a": fx.roomNew } }),
+        () => placeSoon(fx.newData, idxPath, fx.fromDir, null, null, null, true, { allowedRooms: { "chat:room-a": fx.roomNew } }),
         /uploads/i,
         `[${engine}] carry must reject symlink at ${badLinkPath}`,
       );
@@ -571,7 +571,7 @@ test("carry rejects workspace/uploads symlink; restore publish_excl preserves lo
     const idxCrash = writeCarryIndex(fx.fromDir, fx.oldData, { workspace: fx.wsOld, room: fx.roomOld, list: "cr.jsonl" }, "cr.jsonl", [
       { path: join(fx.wsOld, "keep.txt"), hash: repH, size: repPayload.length, mode: 0o644, mtimeMs: NOW },
     ]);
-    await placeSoon(fx.newData, idxCrash, fx.fromDir, null, asideDir, null, true, undefined, { allowedRooms: { "chat:room-a": fx.roomNew } });
+    await placeSoon(fx.newData, idxCrash, fx.fromDir, null, asideDir, null, true, { allowedRooms: { "chat:room-a": fx.roomNew } });
     const asideLines = readFileSync(join(asideDir, "list.txt"), "utf8").trim().split("\n");
     assert.equal(asideLines.length, 1, `[${engine}] retry must reuse pending slot without appending duplicate intent`);
     assert.equal(readFileSync(join(asideDir, "missing-slot-1234"), "utf8"), "KEEP-ORIGINAL", `[${engine}] reused slot must hold original content`);

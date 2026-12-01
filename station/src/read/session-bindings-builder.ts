@@ -7,7 +7,7 @@ export class SessionBindingsBuilder extends RequestedBuilder<string> {
   constructor(path: string, options: BackfillOptions = {}, binary?: string) {
     super(
       options,
-      { select: { mode: "session-bindings", options: { binary, config: options.readers, logAt: "readers" } }, args: ["--builder", "session-bindings", "--db", path] },
+      { binary, args: ["--builder", "session-bindings", "--db", path] },
       "scope",
       "session binding preparation",
     );

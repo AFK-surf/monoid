@@ -5,9 +5,8 @@ import { basename, dirname, join, normalize, sep } from "node:path";
 import { wall } from "../ops/fibers.ts";
 import { log } from "../ops/log.ts";
 import { fileName, samePath, segments, within } from "../ops/paths.ts";
-import { MbProcess, engineOfSelection, resolveReaderSelection } from "../read/mb-reader.ts";
+import { MbProcess, readerBinary } from "../read/mb-reader.ts";
 import { type TelemetryEngine, readerTelemetry } from "../read/reader-telemetry.ts";
-import type { ReaderSelectConfig } from "../read/reader-select.ts";
 
 /// Path::starts_with: `path` is `dir` or under it.
 export { within };
@@ -344,20 +343,18 @@ function measure(
   ask: Ask,
   budget: MeasureBudget,
   signal?: AbortSignal,
-  readers?: () => ReaderSelectConfig,
 ): Promise<Measured> {
   if (signal?.aborted) return Promise.reject(signal.reason);
-  const resolved = resolveReaderSelection("footprint", { config: readers, logAt: "footprint" });
-  return spawnMeasureBinary(resolved.primaryBinary, path, ask, budget, signal, engineOfSelection(resolved)).result;
+  const resolved = readerBinary();
+  return spawnMeasureBinary(resolved, path, ask, budget, signal).result;
 }
 
 /// Measures one chat's directory again (after something in it was cleaned).
 export async function measureRoom(
   dir: string,
   budget: MeasureBudget = MEASURE_ROOM,
-  readers?: () => ReaderSelectConfig,
 ): Promise<Room> {
-  const { bytes, rebuild, complete, reason } = await measure(dir, { finding: true, strict: false }, budget, undefined, readers);
+  const { bytes, rebuild, complete, reason } = await measure(dir, { finding: true, strict: false }, budget);
   return { bytes, rebuild: rebuild ?? [], complete, ...(reason !== undefined ? { reason } : {}) };
 }
 
@@ -366,8 +363,7 @@ export const measured = async (
   path: string,
   signal?: AbortSignal,
   budget: MeasureBudget = MEASURE_ROOM,
-  readers?: () => ReaderSelectConfig,
-) => (await measure(path, { finding: false, strict: false }, budget, signal, readers)).bytes;
+) => (await measure(path, { finding: false, strict: false }, budget, signal)).bytes;
 
 /// Count the whole path when it fits; once it exceeds `limit`, return a lower bound without traversing the rest. A
 /// workspace too large or too slow to walk within `budget` (MEASURE_UP_TO) is a lower bound too, `truncated`.
@@ -377,9 +373,8 @@ export async function measuredUpTo(
   signal?: AbortSignal,
   budget: MeasureBudget = MEASURE_UP_TO,
   strict = true,
-  readers?: () => ReaderSelectConfig,
 ): Promise<{ bytes: number; complete: boolean; truncated?: true }> {
-  const got = await measure(path, { finding: false, strict, stopAfter: limit }, budget, signal, readers);
+  const got = await measure(path, { finding: false, strict, stopAfter: limit }, budget, signal);
   if (got.enough) return { bytes: got.bytes, complete: false };
   if (got.complete) return { bytes: got.bytes, complete: true };
   log.info("workspace-size", "workspace walk cut short", { path, bytes: got.bytes, reason: got.reason });

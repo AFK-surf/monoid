@@ -51,7 +51,6 @@ import {
   isRescueMutatingAction,
   parseRescueToolArgs,
 } from "../rescue/client.ts";
-import type { ReaderSelectConfig } from "../read/reader-select.ts";
 import { COLAB_GPUS, type ColabAccount, type ColabGpu, SANDBOX, SANDBOX_NAME_RE, type Sandbox, ensureIdentity, isColab, parseRemoteSandbox, sandboxDescribed } from "../agents/sandbox.ts";
 
 // The requests between stations are the platform's bus (mesh/bus.ts); its types, here as they always were.
@@ -105,8 +104,6 @@ export type RemoteOptions = {
   acceptAutoChats?: () => boolean;
   /// Active OTLP traces batcher for internal `station.task` spans.
   traces?: () => Traces | null;
-  /// Live `config.json` `readers` snapshot getter for `--builder footprint` workspace size reads.
-  readers?: () => ReaderSelectConfig;
   /// Lazily reads `<data>/rescue/node_id` and signs the domain-separated binding for `describe`.
   rescueBinding?: () => Promise<RescueBinding | null>;
   /// Persisted offline cache of cryptographically verified peer `rescueId` bindings.
@@ -439,7 +436,7 @@ export class Remote {
     this.store = options.store;
     this.workspaceReader = new WorkspaceReader(
       () => this.store.now(),
-      (path, limit, signal) => measuredUpTo(path, limit, signal, MEASURE_UP_TO, true, options.readers),
+      (path, limit, signal) => measuredUpTo(path, limit, signal, MEASURE_UP_TO, true),
     );
     this.jobs = options.jobs;
     this.notify = options.notify;

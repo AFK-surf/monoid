@@ -3,9 +3,8 @@
 // to line by line in the test's thread in tests (test/reference/replica-work.ts `InlineRunner`).
 import { sep } from "node:path";
 import { wall } from "../ops/fibers.ts";
-import { MbProcess, type ResolvedReaderSelection, engineOfSelection, resolveReaderSelection } from "../read/mb-reader.ts";
+import { MbProcess, readerBinary } from "../read/mb-reader.ts";
 import { readerTelemetry } from "../read/reader-telemetry.ts";
-import type { ReaderSelectConfig } from "../read/reader-select.ts";
 import type { Passed, Places, Told } from "./export.ts";
 
 /// A pass, and whether the station has no chat of its own (a copy is taken back only into such a one).
@@ -36,7 +35,6 @@ export type RunnerOptions = {
   transcriptPassBytes?: number;
   transcriptPassDeletes?: number;
   chunkGcGraceMs?: number;
-  readers?: ReaderSelectConfig | (() => ReaderSelectConfig);
 };
 
 /// What the work runs in: the reader's process, or a test's own, asked and answering a message each,
@@ -51,7 +49,7 @@ type Thread = {
 };
 
 /// The work in the program (`--builder replica-export`).
-export function exportThread(o: RunnerOptions, binary?: string | ResolvedReaderSelection): Thread {
+export function exportThread(o: RunnerOptions, binary?: string): Thread {
   const args = ["--builder", "replica-export", "--db", o.db, "--replica", o.replica, "--data-dir", o.dataDir, "--origin", o.origin, "--sep", sep, "--compact-heads"];
   if (o.chunkBytes !== undefined) args.push("--chunk-bytes", String(o.chunkBytes));
   if (o.transcriptPassFiles !== undefined) args.push("--transcript-pass-files", String(o.transcriptPassFiles));
@@ -61,8 +59,8 @@ export function exportThread(o: RunnerOptions, binary?: string | ResolvedReaderS
   if (typeof binary === "string") {
     return new MbProcess(binary, args);
   }
-  const sel = binary ?? resolveReaderSelection("replica-export", { config: o.readers, logAt: "replica" });
-  return new MbProcess(sel.primaryBinary, args, { engine: engineOfSelection(sel) });
+  const sel = binary ?? readerBinary();
+  return new MbProcess(sel, args);
 }
 
 /// The work in a process of its own, started again (told the workspaces again) at the next thing asked once
@@ -70,7 +68,7 @@ export function exportThread(o: RunnerOptions, binary?: string | ResolvedReaderS
 /// the time (`now`): the program's clock is the station's.
 export class ProgramRunner implements Runner {
   readonly #o: RunnerOptions;
-  readonly #start: (o: RunnerOptions, binary?: string | ResolvedReaderSelection) => Thread;
+  readonly #start: (o: RunnerOptions, binary?: string) => Thread;
   readonly #isDefaultStart: boolean;
   readonly #closeGraceMs: number;
   #worker: Thread | null = null;
@@ -87,7 +85,7 @@ export class ProgramRunner implements Runner {
     this.#closeGraceMs = closeGraceMs;
   }
 
-  #begin(resolved?: ResolvedReaderSelection): Thread {
+  #begin(resolved?: string): Thread {
     if (this.#worker !== null) return this.#worker;
     const worker = this.#isDefaultStart ? exportThread(this.#o, resolved) : this.#start(this.#o);
     worker.on("message", (m: { id: number; answer?: unknown; error?: string }) => {
@@ -135,7 +133,7 @@ export class ProgramRunner implements Runner {
     if (!this.#isDefaultStart) return this.#sendAsk(this.#begin(), m);
     let sync;
     try {
-      sync = resolveReaderSelection("replica-export", { config: this.#o.readers, logAt: "replica" });
+      sync = readerBinary();
     } catch (e) {
       return Promise.reject(e);
     }

@@ -233,7 +233,7 @@ test("MbProcess lifecycle records spawns, stderrLines, STDIN_MOST stall without 
   readerTelemetry.resetForTest(1_000);
   const stderrLogs: Line[] = [];
   hearLines((l) => {
-    if (l.at === "readers" && l.message === "a MoonBit reader said") stderrLogs.push(l);
+    if (l.at === "readers" && l.message === "a reader program said") stderrLogs.push(l);
   });
 
   try {
@@ -326,7 +326,7 @@ test("ReaderPool records its spawns and reads, ignores abort/close in errors, an
   let onHangSignal: (() => void) | null = null;
   const nextHangSignal = () => new Promise<void>((resolve) => { onHangSignal = resolve; });
   hearLines((l) => {
-    if (l.at === "readers" && l.message === "a MoonBit reader said" && l.fields.line === "HANG_RECEIVED") {
+    if (l.at === "readers" && l.message === "a reader program said" && l.fields.line === "HANG_RECEIVED") {
       const wake = onHangSignal;
       onHangSignal = null;
       wake?.();
@@ -651,7 +651,7 @@ test("background wrapper exec failure (bad shebang) stays uncredited even across
     let midFlightFlushed = false;
     let window1: ReturnType<typeof readerTelemetry.flushWindow> = [];
     hearLines((entry) => {
-      if (!midFlightFlushed && entry.at === "readers" && entry.message === "a MoonBit reader said") {
+      if (!midFlightFlushed && entry.at === "readers" && entry.message === "a reader program said") {
         midFlightFlushed = true;
         window1 = readerTelemetry.flushWindow(31_000);
       }

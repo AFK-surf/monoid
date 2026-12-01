@@ -54,7 +54,6 @@ import { knownOf, localOf } from "../connects/remote.ts";
 import { type CarriedJob, type CarriedSession, type CarryIndex, type Gathered, type RuntimeTranscriptEntry, carriedPlace, deriveAllowedTranscripts, gatherSoon, placeSoon, previewSoon, safePlaceUnder, safeSingleFileIn, sessionRoomOfPath, validSingleFilename } from "./carry.ts";
 import { keptDir } from "./copies.ts";
 import { sessionRoomDirOf } from "../sessions/internal.ts";
-import type { ReaderSelectConfig } from "../read/reader-select.ts";
 import { BATCH, GEN, HASH, STATION, WORKSPACE } from "./format.ts";
 import { FolderPlace } from "./places.ts";
 import type { Ask } from "./peers.ts";
@@ -210,8 +209,6 @@ export type RetireDeps = {
   /// carry.ts's gathering, placing and preview (the reader's, a gathering stopped by `signal`, unless a test
   /// says otherwise).
   work?: { gather: typeof gatherSoon; place: typeof placeSoon; preview?: typeof previewSoon };
-  /// Live `config.json` `readers` snapshot or getter for `replica-carry` engine selection.
-  readers?: ReaderSelectConfig | (() => ReaderSelectConfig);
   /// The jobs and services of `ws`'s chats up now (what `quiet` stops), and its connects as the app names them.
   jobsIn: (ws: string) => CarriedJob[];
   connectsNamed: (ws: string) => { id: string; name: string; kind: string }[];
@@ -407,10 +404,10 @@ export class Retire {
     this.#git = d.git ?? gitRun;
     this.#work = d.work ?? {
       gather: (dataDir, db, ws, home, scratch, signal, agent = null, keys = null) =>
-        gatherSoon(dataDir, db, ws, home, scratch, signal, agent, keys, d.readers),
-      place: (dataDir, index, from, made = null, aside = null, placed = null, projects = false, _readers = undefined, auth = undefined) =>
-        placeSoon(dataDir, index, from, made, aside, placed, projects, d.readers, auth),
-      preview: (dataDir, db, ws, home) => previewSoon(dataDir, db, ws, home, d.readers),
+        gatherSoon(dataDir, db, ws, home, scratch, signal, agent, keys),
+      place: (dataDir, index, from, made = null, aside = null, placed = null, projects = false, auth = undefined) =>
+        placeSoon(dataDir, index, from, made, aside, placed, projects, auth),
+      preview: (dataDir, db, ws, home) => previewSoon(dataDir, db, ws, home),
     };
     this.#room = d.room ?? roomHere(d.data);
     this.#hasGit = d.hasGit ?? gitHere;
@@ -1244,7 +1241,7 @@ export class Retire {
   /// What retiring this station from `ws` would move (GET /retire/preview).
   async preview(ws: string): Promise<Preview> {
     const home = this.#d.home() === ws;
-    const counts = await (this.#work.preview ?? ((dataDir, db, wsName, isHome) => previewSoon(dataDir, db, wsName, isHome, this.#d.readers)))(
+    const counts = await (this.#work.preview ?? ((dataDir, db, wsName, isHome) => previewSoon(dataDir, db, wsName, isHome)))(
       this.#d.data,
       join(this.#d.data, "stillfail.db"),
       ws,
@@ -1536,7 +1533,7 @@ export class Retire {
       }
       let placed;
       try {
-        placed = await this.#work.place(this.#d.data, placeIndex, files, null, null, null, false, undefined, {
+        placed = await this.#work.place(this.#d.data, placeIndex, files, null, null, null, false, {
           allowedRooms: allowedRoomsMap,
           allowedWorkspaces: allowedWorkspacesMap,
           allowedTranscripts,

@@ -7,7 +7,7 @@
 import { sep } from "node:path";
 import { wall } from "../ops/fibers.ts";
 import { log } from "../ops/log.ts";
-import { MbProcess, engineOfSelection, pionBinary, resolveReaderSelection } from "../read/mb-reader.ts";
+import { MbProcess, pionBinary, readerBinary } from "../read/mb-reader.ts";
 import { type TelemetryEngine, readerTelemetry } from "../read/reader-telemetry.ts";
 
 type Json = any;
@@ -132,8 +132,8 @@ export class SessionsProgram {
       return existing;
     }
 
-    const selected = resolveReaderSelection("sessions", { binary: options?.binary, logAt: "sessions" });
-    const make = () => new SessionsProgram(data, selected.primaryBinary, engineOfSelection(selected));
+    const selected = readerBinary(options?.binary);
+    const make = () => new SessionsProgram(data, selected, "pion");
 
     if (options !== undefined) {
       return make();

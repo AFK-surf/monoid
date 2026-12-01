@@ -4,7 +4,6 @@
 // keys, the paths in its rows moved from the lost station's data directory to this one's, its files put where the rows
 // say. Only into a station that has no chats of its own yet; the station then says it was that one (`formerly`).
 import { claudeProject } from "../read/transcript.ts";
-import type { ReaderSelectConfig } from "../read/reader-select.ts";
 import { existsSync } from "node:fs";
 import { join, sep } from "node:path";
 
@@ -70,18 +69,17 @@ export async function takeBackSoon(
   db: string,
   now: number,
   given?: string,
-  options?: { readers?: ReaderSelectConfig | (() => ReaderSelectConfig) },
 ): Promise<Ready | null> {
   if (!existsSync(readyFile(data))) return null; // sync: before the station serves (its store not open yet)
-  const [{ MbProcess, engineOfSelection, resolveReaderSelectionAsync }, { wall }, { readerTelemetry }] = await Promise.all([
+  const [{ MbProcess, readerBinary }, { wall }, { readerTelemetry }] = await Promise.all([
     import("../read/mb-reader.ts"),
     import("../ops/fibers.ts"),
     import("../read/reader-telemetry.ts"),
   ]);
-  const sel = await resolveReaderSelectionAsync("replica-restore", { binary: given, config: options?.readers, logAt: "replica" });
+  const sel = readerBinary(given);
   return new Promise((resolve, reject) => {
     const startedAt = wall.now();
-    const p = new MbProcess(sel.primaryBinary, ["--builder", "replica-restore", "--db", db, "--data", data, "--now", String(now), "--sep", sep], { engine: engineOfSelection(sel) });
+    const p = new MbProcess(sel, ["--builder", "replica-restore", "--db", db, "--data", data, "--now", String(now), "--sep", sep]);
     let said = false;
     const finish = (ok: boolean, f: () => void) => {
       if (said) return;

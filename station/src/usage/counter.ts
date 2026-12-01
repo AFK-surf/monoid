@@ -19,7 +19,6 @@ import { liveClock } from "../ops/fibers.ts";
 import { log } from "../ops/log.ts";
 import { allTranscriptHints, takeTranscriptHints } from "../read/transcript.ts";
 import { pionBinary } from "../read/mb-reader.ts";
-import type { ReaderSelectConfig } from "../read/reader-select.ts";
 import { MbCounterStopped, MbUsageCounter } from "./counter-mb.ts";
 import type { Store } from "../store/store.ts";
 
@@ -47,8 +46,6 @@ export type UsageCounterOptions = {
   /// (`dbPath`).
   mb?: string | null;
   dbPath?: string | null;
-  /// Live `config.json` `readers` snapshot or getter for `usage-counter` engine selection.
-  readers?: ReaderSelectConfig | (() => ReaderSelectConfig);
   /// The program's idle timer (a test's own; else the wall's).
   after?: (ms: number, f: () => void) => () => void;
 };
@@ -74,7 +71,7 @@ export class UsageCounter {
   #fiber: Fiber.Fiber<void> | null = null;
   #unsubscribe: (() => void) | null = null;
   #clock: Clock.Clock;
-  /// Explicit binary override if provided (`null` explicitly disables; `undefined` uses `resolveReaderSelection`).
+  /// Explicit binary override if provided (`null` explicitly disables; `undefined` uses `readerBinary`).
   readonly #explicit: string | null | undefined;
   /// The program that reads.
   readonly #mb: MbUsageCounter;
@@ -93,7 +90,7 @@ export class UsageCounter {
     if (this.#explicit === null || (this.#explicit === undefined && pionBinary() === null)) {
       throw new Error("the usage counter needs the station's reader (stillfail-pion, pion/station/scripts/build.sh), which this station was not built with");
     }
-    this.#mb = new MbUsageCounter(this.#explicit, location, { after: options.after, readers: options.readers });
+    this.#mb = new MbUsageCounter(this.#explicit, location, { after: options.after });
   }
 
   /// The program let go if nothing is asked of it (read/pool.ts `onTrim`): 1, else 0.

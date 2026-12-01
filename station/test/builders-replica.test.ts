@@ -712,13 +712,13 @@ test("carry move: gather in one process and place in another, each way round", a
   symlinkSync("alpha.txt", join(wsA, "alpha-link"));
 
   // Check preview & sizes 0-diff between the twin and Pion
-  const prevTwin = await previewSoon(src.data, src.db, HOME, true, { readers: { "replica-carry": "pion" } });
-  const prevPion = await previewSoon(src.data, src.db, HOME, true, { readers: { "replica-carry": "pion" } });
+  const prevTwin = await previewSoon(src.data, src.db, HOME, true);
+  const prevPion = await previewSoon(src.data, src.db, HOME, true);
   GOLDEN.check("carry: preview", prevPion);
   assert.deepEqual(prevPion, prevTwin);
 
-  const szTwin = await sizesSoon(src.data, src.db, ["chat:a"], { most: 1000 }, { readers: { "replica-carry": "pion" } });
-  const szPion = await sizesSoon(src.data, src.db, ["chat:a"], { most: 1000 }, { readers: { "replica-carry": "pion" } });
+  const szTwin = await sizesSoon(src.data, src.db, ["chat:a"], { most: 1000 });
+  const szPion = await sizesSoon(src.data, src.db, ["chat:a"], { most: 1000 });
   GOLDEN.check("carry: sizes", szPion);
   assert.deepEqual(szPion, szTwin);
 
@@ -727,9 +727,7 @@ test("carry move: gather in one process and place in another, each way round", a
     ["pion", "twin"],
   ] as const) {
     const scratch = tempDir(`w6b-carry-scratch-${gName}-${pName}-`);
-    const gathered = await gatherSoon(src.data, src.db, HOME, true, scratch, undefined, null, ["chat:a"], {
-      readers: { "replica-carry": gName },
-    });
+    const gathered = await gatherSoon(src.data, src.db, HOME, true, scratch, undefined, null, ["chat:a"]);
     assert.ok(gathered.files >= 1);
 
     // Stage blobs into a transfer dir `from` keyed by hash (as sending.ts does)
@@ -744,9 +742,7 @@ test("carry move: gather in one process and place in another, each way round", a
     }
 
     const dest = tempDir(`w6b-carry-dest-${gName}-${pName}-`);
-    const placed = await placeSoon(dest, gathered.index, fromDir, null, null, null, false, {
-      readers: { "replica-carry": pName },
-    });
+    const placed = await placeSoon(dest, gathered.index, fromDir, null, null, null, false);
     assert.equal(placed.missing, 0);
     assert.ok(placed.placed >= 2);
     const destAlpha = wsA.replace(src.data, dest);

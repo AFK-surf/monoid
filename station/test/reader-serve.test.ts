@@ -17,7 +17,7 @@ import { withFront } from "../src/mesh/front.ts";
 import { loadMesh, type Endpoint, type Stream } from "../src/mesh/native.ts";
 import { SERVED_ROUTES, Served } from "../src/mesh/served.ts";
 import { fileURLToPath } from "node:url";
-import { MbProcess, pionBinary, resetReaderSelectionStateForTest, resolveReaderSelectionAsync } from "../src/read/mb-reader.ts";
+import { MbProcess, pionBinary, readerBinary, resetReaderSelectionStateForTest } from "../src/read/mb-reader.ts";
 import { READS_PENDING } from "../src/read/pool.ts";
 import { Store, newMessage, LAST_KNOWN } from "../src/store/store.ts";
 import { readersOf } from "./reference.ts";
@@ -946,14 +946,13 @@ test("Real Served integration: spawns the station's stillfail-pion --serve (veri
   // 1. `serve` resolves to the station's reader
   process.env.STILLFAIL_PION_READER = pionBin;
   resetReaderSelectionStateForTest();
-  const pionSel = await resolveReaderSelectionAsync("serve");
-  assert.equal(pionSel.engine, "pion");
-  assert.equal(realpathSync(pionSel.primaryBinary), pionBin);
+  const pionSel = readerBinary();
+  assert.equal(realpathSync(pionSel), pionBin);
 
-  // 2. Start real `Served` using `pionSel.primaryBinary` (verified via MbProcess.live())
+  // 2. Start real `Served` using `pionSel` (verified via MbProcess.live())
   const fallbackHits: string[] = [];
   const served = new Served(
-    pionSel.primaryBinary,
+    pionSel,
     dataDir,
     async (_v, head) => {
       fallbackHits.push(head.path);

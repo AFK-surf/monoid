@@ -6,9 +6,8 @@
 import { sep } from "node:path";
 import { wall } from "../ops/fibers.ts";
 import { log } from "../ops/log.ts";
-import { MbProcess, engineOfSelection, resolveReaderSelection } from "../read/mb-reader.ts";
+import { MbProcess, readerBinary } from "../read/mb-reader.ts";
 import { type TelemetryEngine, readerTelemetry } from "../read/reader-telemetry.ts";
-import type { ReaderSelectConfig } from "../read/reader-select.ts";
 import type { TranscriptLocationHints } from "../read/transcript.ts";
 
 /// How long a program with nothing asked of it is kept.
@@ -34,7 +33,6 @@ export class MbUsageCounter {
   readonly #binary: string | undefined;
   readonly #db: string;
   readonly #after: (ms: number, f: () => void) => () => void;
-  readonly #readers: ReaderSelectConfig | (() => ReaderSelectConfig) | undefined;
   #process: MbProcess | null = null;
   #termination: Promise<number> | null = null;
   #next = 0;
@@ -48,12 +46,11 @@ export class MbUsageCounter {
   constructor(
     binary: string | undefined,
     db: string,
-    options: { after?: (ms: number, f: () => void) => () => void; readers?: ReaderSelectConfig | (() => ReaderSelectConfig) } = {},
+    options: { after?: (ms: number, f: () => void) => () => void } = {},
   ) {
     this.#binary = binary;
     this.#db = db;
     this.#after = options.after ?? wall.after;
-    this.#readers = options.readers;
   }
 
   /// Whether a program runs now.
@@ -94,14 +91,14 @@ export class MbUsageCounter {
       }
       let syncSel;
       try {
-        syncSel = resolveReaderSelection("usage-counter", { config: this.#readers, logAt: "usage" });
+        syncSel = readerBinary();
       } catch (error) {
         this.#waiting.delete(id);
         reject(error as Error);
         return;
       }
       try {
-        send(this.#startWith(syncSel.primaryBinary, engineOfSelection(syncSel)));
+        send(this.#startWith(syncSel));
       } catch (error) {
         this.#waiting.delete(id);
         reject(error as Error);

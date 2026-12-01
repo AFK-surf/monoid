@@ -1,12 +1,6 @@
 import { wall } from "../ops/fibers.ts";
 import { log } from "../ops/log.ts";
-import {
-  type BackfillOptions,
-  MbProcess,
-  type ResolvedReaderSelection,
-  engineOfSelection,
-  resolveReaderSelection,
-} from "../read/mb-reader.ts";
+import { type BackfillOptions, MbProcess, readerBinary } from "../read/mb-reader.ts";
 import { readerTelemetry } from "../read/reader-telemetry.ts";
 import type { InWorkspace } from "../store/rows.ts";
 
@@ -24,7 +18,6 @@ const IDLE_MS = 60_000;
 export class MinuteReader {
   readonly #path: string;
   readonly #mb: string | undefined;
-  readonly #readers: BackfillOptions["readers"];
   #worker: MbProcess | null = null;
   #next = 0;
   #closed = false;
@@ -38,7 +31,6 @@ export class MinuteReader {
   constructor(path: string, options: BackfillOptions & { after?: (ms: number, f: () => void) => () => void } = {}, binary?: string) {
     this.#path = path;
     this.#mb = binary;
-    this.#readers = options.readers;
     this.#after = options.after ?? wall.after;
   }
 
@@ -73,9 +65,9 @@ export class MinuteReader {
 
   start(): void {
     if (this.#closed || this.#complete || this.#worker !== null) return;
-    let sync: ResolvedReaderSelection;
+    let sync: string;
     try {
-      sync = resolveReaderSelection("usage-check", { binary: this.#mb, config: this.#readers, logAt: "readers" });
+      sync = readerBinary(this.#mb);
     } catch (error) {
       const err = error instanceof Error ? error : new Error(String(error));
       for (const waiting of this.#waiting.values()) waiting.reject(err);
@@ -92,10 +84,9 @@ export class MinuteReader {
     }
   }
 
-  #spawnWorker(sel: ResolvedReaderSelection): void {
-    const worker = new MbProcess(sel.primaryBinary, ["--builder", "usage-check", "--db", this.#path], {
-      engine: engineOfSelection(sel),
-    });
+  #spawnWorker(sel: string): void {
+    const worker = new MbProcess(sel, ["--builder", "usage-check", "--db", this.#path], {
+      });
     this.#worker = worker;
     worker.on("message", (answer: MinuteResponse) => {
       if (answer.complete) {

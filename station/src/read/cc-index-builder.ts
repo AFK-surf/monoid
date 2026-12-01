@@ -7,7 +7,7 @@ export class CcIndexBuilder extends RequestedBuilder<string> {
   constructor(path: string, options: BackfillOptions = {}, binary?: string) {
     super(
       options,
-      { select: { mode: "cc-index", options: { binary, config: options.readers, logAt: "readers" } }, args: ["--builder", "cc-index", "--db", path] },
+      { binary, args: ["--builder", "cc-index", "--db", path] },
       "session",
       "session conversation preparation",
       (key, cancel) => ({

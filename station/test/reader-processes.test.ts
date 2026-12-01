@@ -42,7 +42,6 @@ import {
   Paths,
   Peers,
   Previous,
-  ReaderConfig,
   RigSide,
   ScreenRegistry,
   StationConfig,
@@ -455,7 +454,6 @@ test("MeshLive + Served: serves with the station's reader, an explicit mbReader,
       Layer.succeed(Parts)(new StationParts()),
       Layer.succeed(Paths)({ data: dir, app: dir }),
       Layer.succeed(StationConfig)({ raw: () => ({}), listen: () => () => {} } as never),
-      Layer.succeed(ReaderConfig)(() => undefined),
       Layer.succeed(ControlPlane)({
         state: cloud,
         changes: Stream.never,
@@ -586,7 +584,7 @@ test("a spawn or post that throws fails what was asked (RequestedBuilder, Outflo
 
       // 4. MbBackfill started by its mode: gives the backfill permit back and ends 1 with no error listener
       MbProcess.prototype.postMessage = () => { throw new Error("boom-backfill"); };
-      const bf = new MbBackfill({ mode: "session-counts", options: {} }, ["--builder", "session-counts", "--db", dbPath], store.backfillPriority, 20);
+      const bf = new MbBackfill(undefined, ["--builder", "session-counts", "--db", dbPath], store.backfillPriority, 20);
       const exited = new Promise<number>((res) => bf.once("exit", (code: number) => res(code)));
       bf.postMessage({});
       const prio = new Int32Array(store.backfillPriority);

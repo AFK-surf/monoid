@@ -76,7 +76,6 @@ import { profileFetch } from "../ops/agent-env.ts";
 import { workspaceAgentHomePath } from "../sessions/agent-home.ts";
 import { SKIPPED } from "./memory.ts";
 import { MemoryProgram, MemoryProgramStopped } from "./memory-mb.ts";
-import type { ReaderSelectConfig } from "../read/reader-select.ts";
 import { allowedIn } from "../sessions/config.ts";
 import { type Lang, Said, isLang, stationLang, tr } from "../ops/i18n.ts";
 
@@ -185,8 +184,6 @@ export type SharingDeps = {
   copilotExchange?: typeof profileFetch;
   /// Tests: the reader that reads and writes the skills' files (readerBinary's where none is given).
   binary?: string;
-  /// Live `config.json` `readers` snapshot getter for `--builder memory`.
-  readers?: () => ReaderSelectConfig;
   /// Service profile adapters for non-agent-runtime accounts (`access.kind === "service"`).
   services?: ServiceRegistry;
   /// Canonical account key for a local profile id (e.g. `account:<email>` or `profile:<id>`).
@@ -466,7 +463,6 @@ export class Sharing {
     this.time = new Fibers("share", deps.clock);
     this.program = new MemoryProgram(this.root, {
       ...(deps.binary === undefined ? {} : { binary: deps.binary }),
-      ...(deps.readers === undefined ? {} : { readers: deps.readers }),
     });
     this.readState();
   }

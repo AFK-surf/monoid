@@ -59,7 +59,7 @@ test("the readers read profile quota hours, spend hours, and speed quarters iden
   });
 
   const engines: [string, Readers][] = [["reference", new Readers(data, 1, REFERENCE)], ["mb", readersOf(data, mb)]];
-  if (pion !== null) engines.push(["pion", new Readers(data, 1, undefined, 1, { readers: () => ({ readers: { data: "pion" } }) })]);
+  if (pion !== null) engines.push(["pion", new Readers(data, 1, undefined, 1, {})]);
   try {
     assert.equal((expected[1]!.quotas as unknown[]).length, 4);
     assert.equal((expected[1]!.spend as unknown[]).length, 3);

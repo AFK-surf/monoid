@@ -7,7 +7,7 @@ export class SessionUpJobsBuilder extends RequestedBuilder<string> {
   constructor(path: string, options: BackfillOptions = {}, binary?: string) {
     super(
       options,
-      { select: { mode: "session-up-jobs", options: { binary, config: options.readers, logAt: "readers" } }, args: ["--builder", "session-up-jobs", "--db", path] },
+      { binary, args: ["--builder", "session-up-jobs", "--db", path] },
       "session",
       "session up jobs preparation",
     );
@@ -20,7 +20,7 @@ export class JobNameFirstBuilder extends RequestedBuilder<string> {
   constructor(path: string, options: BackfillOptions = {}, binary?: string) {
     super(
       options,
-      { select: { mode: "session-up-jobs", options: { binary, config: options.readers, logAt: "readers" } }, args: ["--builder", "session-up-jobs", "--db", path] },
+      { binary, args: ["--builder", "session-up-jobs", "--db", path] },
       "scope",
       "job name first member",
       (key, cancel) => { const [session, first] = JSON.parse(key) as [string, number]; return { session, first, ...(cancel ? { cancel: true } : {}) }; },

@@ -32,7 +32,6 @@ import { PROJECTS_INFO_FILE, PROJECTS_INFO_MAX_BYTES, withProjectsFileLock } fro
 import { portableName } from "../ops/paths.ts";
 import { BUILTIN_SKILLS, FEEDBACK_SKILL, RETIRED_SKILLS, workspaceAgentHome } from "../sessions/agent-home.ts";
 import { MemoryProgram } from "./memory-mb.ts";
-import type { ReaderSelectConfig } from "../read/reader-select.ts";
 
 type Json = any;
 
@@ -120,8 +119,6 @@ export type MemoryDeps = {
   watch?: Watch;
   /// Tests: the reader (readerBinary's where none is given).
   binary?: string;
-  /// Live `config.json` `readers` snapshot getter for `--builder memory`.
-  readers?: () => ReaderSelectConfig;
   /// Called whenever `PROJECTS.jsonl` changes locally or is updated from a peer in workspace `ws`.
   onProjectsChanged?: (ws: string) => void;
 };
@@ -183,7 +180,6 @@ export class MemorySync {
     this.#time = new Fibers("memory", deps.clock);
     this.#program = new MemoryProgram(this.#root(), {
       ...(deps.binary === undefined ? {} : { binary: deps.binary }),
-      ...(deps.readers === undefined ? {} : { readers: deps.readers }),
     });
   }
 

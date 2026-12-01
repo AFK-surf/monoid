@@ -10,7 +10,7 @@ import { chmodSync, createReadStream, existsSync, mkdirSync, readFileSync, readd
 import { basename, join, sep } from "node:path";
 import { after, test } from "node:test";
 import { DatabaseSync } from "node:sqlite";
-import { pionBinary, resetReaderSelectionStateForTest, resolveReaderSelectionAsync } from "../src/read/mb-reader.ts";
+import { pionBinary, readerBinary, resetReaderSelectionStateForTest } from "../src/read/mb-reader.ts";
 import { readerTelemetry } from "../src/read/reader-telemetry.ts";
 import { CHAT_BYTES, CHAT_ENTRIES, CHAT_READ_TIMEOUT, CHAT_SESSIONS, CHAT_TEXT, readChatSoon } from "../src/replica/chat.ts";
 import { nothingTold } from "../src/replica/export.ts";
@@ -361,9 +361,8 @@ test("replica-chat: readChatSoon spawns the station's stillfail-pion once with i
     const line = JSON.parse(raw(bin, c, String(c.big))).chat;
     // (on every platform: the reading is one spawn of the station's program, by the readers' own counts)
     use(bin);
-    const chosen = await resolveReaderSelectionAsync("replica-chat", { logAt: "replica" });
-    assert.equal(chosen.engine, "pion");
-    assert.equal(realpathSync(chosen.primaryBinary), realpathSync(bin));
+    const chosen = readerBinary();
+    assert.equal(realpathSync(chosen), realpathSync(bin));
     readerTelemetry.flushWindow();
     const selected = await read();
     const counted = readerTelemetry.flushWindow().filter((b) => b.mode === "replica-chat");

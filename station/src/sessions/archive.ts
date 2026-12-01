@@ -28,7 +28,6 @@ import { clean, inside, segments } from "../ops/paths.ts";
 import { walkBounded } from "../ops/walk.ts";
 import { link as symlinkOrStandIn } from "../ops/links.ts";
 import { platform } from "../platform/index.ts";
-import type { ReaderSelectConfig } from "../read/reader-select.ts";
 import { PackAborted, type PackedProgram, packedProgram, runPackedOnce } from "./packed-mb.ts";
 
 export type ArchiveProgramOpts = { program?: PackedProgram };
@@ -449,7 +448,7 @@ export async function removeWorktreeRegistrations(adminDirs: readonly string[], 
 
 // ── workspaces ─────────────────────────────────────────────────────────────────────────────────────────────────────
 
-export const packWorkspace = (room: string, opts?: { readers?: () => ReaderSelectConfig }) => packWorkspaceIf(room, () => true, opts);
+export const packWorkspace = (room: string, opts?: { signal?: AbortSignal }) => packWorkspaceIf(room, () => true, opts);
 
 /// How long moving a whole workspace directory aside waits for a lock to clear (1.55 s in all): on Windows an agent's
 /// process just stopped (`evict`), a scanner or the indexer keeps a handle in it a moment after (0.1.10630: EPERM 90 ms
@@ -459,7 +458,7 @@ export const WORKSPACE_RENAME_BACKOFF = [50, 100, 200, 400, 800] as const;
 export async function packWorkspaceIf(
   room: string,
   ready: () => boolean,
-  opts?: Omit<RenameRetry, "backoff"> & { signal?: AbortSignal; readers?: () => ReaderSelectConfig },
+  opts?: Omit<RenameRetry, "backoff"> & { signal?: AbortSignal },
 ): Promise<void> {
   if (opts?.signal?.aborted) return;
   const archive = workspaceArchive(room);
@@ -493,7 +492,7 @@ export async function packWorkspaceIf(
     // Into `temp`, every entry read back to the end of the zstd stream and its checksum, and the workspace found as it
     // was before (each path's size and modification time) before any original is touched.
     try {
-      await runPackedOnce("workspace.pack", { dir: workspace, out: temp }, { background: true, signal: opts?.signal, readers: opts?.readers });
+      await runPackedOnce("workspace.pack", { dir: workspace, out: temp }, { background: true, signal: opts?.signal });
     } catch (error) {
       await unlockWorktrees(room).catch(() => {});
       if (opts?.signal?.aborted || error instanceof PackAborted) return;

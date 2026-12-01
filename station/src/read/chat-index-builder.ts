@@ -3,13 +3,7 @@ import { Fibers, wall } from "../ops/fibers.ts";
 import { giveBackfill, releaseStoppedBackfill, takeBackfill } from "../store/backfill.ts";
 import { outflowChatScopes } from "../store/outflow-index.ts";
 import type { InWorkspace } from "../store/rows.ts";
-import {
-  type BackfillOptions,
-  MbProcess,
-  type ResolvedReaderSelection,
-  engineOfSelection,
-  resolveReaderSelection,
-} from "./mb-reader.ts";
+import { type BackfillOptions, MbProcess, readerBinary } from "./mb-reader.ts";
 import { readerTelemetry } from "./reader-telemetry.ts";
 
 type Waiter = { resolve: () => void; reject: (error: Error) => void; done: () => void };
@@ -102,10 +96,8 @@ export class OutflowChatIndex {
       return;
     }
     if (this.#worker === null) {
-      const selOpts = { binary: this.#mb, config: this.#options.readers, logAt: "readers" } as const;
       try {
-        const sync = resolveReaderSelection("outflow-chats", selOpts);
-        this.#attachWorker(sync);
+        this.#attachWorker(readerBinary(this.#mb));
       } catch (error) {
         const err = error instanceof Error ? error : new Error(String(error));
         log.warn("outflow", "the chat order builder could not start", { mode: "outflow-chats", error: err.message });
@@ -126,10 +118,8 @@ export class OutflowChatIndex {
     }
   }
 
-  #attachWorker(sel: ResolvedReaderSelection): void {
-    const mb = new MbProcess(sel.primaryBinary, ["--builder", "outflow-chats", "--db", this.#path], {
-      engine: engineOfSelection(sel),
-    });
+  #attachWorker(sel: string): void {
+    const mb = new MbProcess(sel, ["--builder", "outflow-chats", "--db", this.#path]);
     const owner = this.#owner = nextOwner++;
     this.#worker = mb;
     mb.on("message", (result: { done: boolean; error?: string }) => {

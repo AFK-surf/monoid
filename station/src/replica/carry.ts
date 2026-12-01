@@ -24,9 +24,8 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { claudeProject } from "../read/transcript.ts";
 import { HASH } from "./format.ts";
 import { wall } from "../ops/fibers.ts";
-import { MbProcess, type ResolvedReaderSelection, engineOfSelection, resolveReaderSelection } from "../read/mb-reader.ts";
-import type { ReaderSelectConfig } from "../read/reader-select.ts";
-import { type TelemetryEngine, readerTelemetry } from "../read/reader-telemetry.ts";
+import { MbProcess, readerBinary } from "../read/mb-reader.ts";
+import { readerTelemetry } from "../read/reader-telemetry.ts";
 import { BUILTIN_SKILLS, FEEDBACK_SKILL, RETIRED_SKILLS } from "../sessions/agent-home.ts";
 
 /// A file that goes along, a line of its session's list: where it is (under the station's data directory), its bytes'
@@ -198,18 +197,17 @@ export function inProgram<T>(
   asked: Record<string, unknown> & { dataDir: string },
   signal?: AbortSignal,
   binary?: string | null,
-  readers?: ReaderSelectConfig | (() => ReaderSelectConfig),
 ): Promise<T> {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) return reject(new Error("called off"));
     if (binary === null) return reject(new Error(MISSING_CARRY_BINARY_ERROR));
 
-    const spawnAndRun = (bin: string, engine?: TelemetryEngine) => {
+    const spawnAndRun = (bin: string) => {
       if (signal?.aborted) return reject(new Error("called off"));
       const startedAt = wall.now();
       let p: MbProcess;
       try {
-        p = new MbProcess(bin, ["--builder", "replica-carry", "--sep", sep, "--shell-dir", join(asked.dataDir, "shell")], { engine });
+        p = new MbProcess(bin, ["--builder", "replica-carry", "--sep", sep, "--shell-dir", join(asked.dataDir, "shell")]);
       } catch (e) {
         return reject(e instanceof Error ? e : new Error(String(e)));
       }
@@ -255,13 +253,13 @@ export function inProgram<T>(
       return;
     }
 
-    let resolved: ResolvedReaderSelection;
+    let resolved: string;
     try {
-      resolved = resolveReaderSelection("replica-carry", { config: readers, logAt: "replica" });
+      resolved = readerBinary();
     } catch {
       return reject(new Error(MISSING_CARRY_BINARY_ERROR));
     }
-    spawnAndRun(resolved.primaryBinary, engineOfSelection(resolved));
+    spawnAndRun(resolved);
   });
 }
 
@@ -274,8 +272,7 @@ export const gatherSoon = (
   signal?: AbortSignal,
   agent: string | null = null,
   keys: readonly string[] | null = null,
-  readers?: ReaderSelectConfig | (() => ReaderSelectConfig),
-) => inProgram<Gathered>({ op: "gather", dataDir, db, ws, home, scratch, agent, keys, own: OWN_SKILLS }, signal, undefined, readers);
+) => inProgram<Gathered>({ op: "gather", dataDir, db, ws, home, scratch, agent, keys, own: OWN_SKILLS }, signal);
 
 export type PlaceAuth = {
   allowedRooms?: Record<string, string>;
@@ -292,7 +289,6 @@ export const placeSoon = (
   aside: string | null = null,
   placed: string | null = null,
   projects = false,
-  readers?: ReaderSelectConfig | (() => ReaderSelectConfig),
   auth?: PlaceAuth,
 ) =>
   inProgram<Placed>(
@@ -310,9 +306,6 @@ export const placeSoon = (
       ...(auth?.allowedTranscripts !== undefined ? { allowedTranscripts: [...auth.allowedTranscripts] } : {}),
       ...(auth?.skipUnallowedTranscripts === true ? { skipUnallowedTranscripts: true } : {}),
     },
-    undefined,
-    undefined,
-    readers,
   );
 
 export const sizesSoon = (
@@ -320,16 +313,14 @@ export const sizesSoon = (
   db: string,
   keys: readonly string[],
   sizing: Sizing,
-  readers?: ReaderSelectConfig | (() => ReaderSelectConfig),
-) => inProgram<Sized[]>({ op: "sizes", dataDir, db, keys, sizing, own: OWN_SKILLS }, undefined, undefined, readers);
+) => inProgram<Sized[]>({ op: "sizes", dataDir, db, keys, sizing, own: OWN_SKILLS });
 
 export const previewSoon = (
   dataDir: string,
   db: string,
   ws: string,
   home: boolean,
-  readers?: ReaderSelectConfig | (() => ReaderSelectConfig),
-) => inProgram<Counted>({ op: "preview", dataDir, db, ws, home }, undefined, undefined, readers);
+) => inProgram<Counted>({ op: "preview", dataDir, db, ws, home });
 
 export type RuntimeTranscriptEntry = { key: string; runtime: string; id: string; profile: string | null; oldWorkspace?: string | null };
 

@@ -2,19 +2,11 @@ import { setMaxListeners } from "node:events";
 import { Fibers, wall } from "../ops/fibers.ts";
 import { log } from "../ops/log.ts";
 import { REQUEST_BACKFILL_PAUSE_MS, giveBackfill, releaseStoppedBackfill, takeBackfill } from "../store/backfill.ts";
-import {
-  type BackfillOptions,
-  MbProcess,
-  type ResolveReaderSelectionOptions,
-  type ResolvedReaderSelection,
-  engineOfSelection,
-  resolveReaderSelection,
-} from "./mb-reader.ts";
-import type { ReaderMode } from "./reader-select.ts";
+import { type BackfillOptions, MbProcess, readerBinary } from "./mb-reader.ts";
 import { classifyProgram, readerTelemetry } from "./reader-telemetry.ts";
 
-/// A builder of the reader (read/mb-reader.ts): its program (resolved on each spawn when given as a getter
-/// or async-probe-capable `select` descriptor) and arguments. It knows nothing of the backfill permit, which
+/// A builder of the reader (read/mb-reader.ts): its program (the station's, `readerBinary`, where none is given; a
+/// getter is asked on each spawn) and arguments. It knows nothing of the backfill permit, which
 /// the builder here takes for it around each batch it asks, and gives back when the batch is answered; or (`lazy`) it
 /// asks for the permit itself when it is about to write: a line `{"take": true}` answered `{"permit": …}`,
 /// `{"give": true}` when it is done with it before its answer. Each is told of what is let go (`cancel`). One that
@@ -22,8 +14,7 @@ import { classifyProgram, readerTelemetry } from "./reader-telemetry.ts";
 /// older station dropped an index under it) has `repair` called, and the batch asked again (after a pause where the
 /// repair found the database busy: `repair` waits for no lock).
 export type MbBuilder = {
-  binary?: string | (() => string | ResolvedReaderSelection);
-  select?: { readonly mode: ReaderMode; readonly options: ResolveReaderSelectionOptions };
+  binary?: string | (() => string);
   args: string[];
   lazy?: boolean;
   repair?: () => void;
@@ -92,7 +83,7 @@ export class RequestedBuilder<K extends number | string> {
       if (this.#holding) { this.#holding = false; giveBackfill(this.#priority(), this.#owner); }
       const repair = this.#mb.repair;
       if (repair === undefined) return void this.#answer({ done: false, error: "the store needs a repair this builder cannot make" });
-      log.info("readers", "a MoonBit builder left this store's schema to the writer to repair", { engine: process.engine, mode: process.mode, args: this.#mb.args.slice(0, 2) });
+      log.info("readers", "a reader builder left this store's schema to the writer to repair", { engine: process.engine, mode: process.mode, args: this.#mb.args.slice(0, 2) });
       try { repair(); }
       catch (error) {
         // (the database busy with another's write: no error, the batch asked again after a pause, as any batch not done)
@@ -198,29 +189,15 @@ export class RequestedBuilder<K extends number | string> {
       return;
     }
     if (this.#worker === null) {
-      if (this.#mb.select !== undefined) {
-        const { mode, options } = this.#mb.select;
-        try {
-          const sync = resolveReaderSelection(mode, options);
-          this.#attachWorker(sync);
-        } catch (error) {
-          const err = error instanceof Error ? error : new Error(String(error));
-          log.warn("readers", "an old-state builder could not start", { mode, error: err.message });
-          for (const item of [...this.#waiting.keys()]) this.#fail(item, err);
-          return;
-        }
-      } else {
-        try {
-          const bin = this.#mb.binary!;
-          const resolved = typeof bin === "function" ? bin() : bin;
-          this.#attachWorker(resolved);
-        } catch (error) {
-          const err = error instanceof Error ? error : new Error(String(error));
-          const mode = classifyProgram("", this.#mb.args).mode;
-          log.warn("readers", "an old-state builder could not start", { mode, error: err.message });
-          for (const item of [...this.#waiting.keys()]) this.#fail(item, err);
-          return;
-        }
+      try {
+        const bin = this.#mb.binary;
+        this.#attachWorker(bin === undefined ? readerBinary() : typeof bin === "function" ? bin() : bin);
+      } catch (error) {
+        const err = error instanceof Error ? error : new Error(String(error));
+        const mode = classifyProgram("", this.#mb.args).mode;
+        log.warn("readers", "an old-state builder could not start", { mode, error: err.message });
+        for (const item of [...this.#waiting.keys()]) this.#fail(item, err);
+        return;
       }
     }
     try {
@@ -230,19 +207,15 @@ export class RequestedBuilder<K extends number | string> {
       this.#current = null;
       this.#askedAt = 0;
       if (this.#holding) { this.#holding = false; giveBackfill(this.#priority(), this.#owner); }
-      const mode = this.#mb.select?.mode ?? classifyProgram("", this.#mb.args).mode;
+      const mode = classifyProgram("", this.#mb.args).mode;
       log.warn("readers", "an old-state builder could not dispatch", { mode, error: err.message });
       for (const item of [...this.#waiting.keys()]) this.#fail(item, err);
       this.#pump();
     }
   }
 
-  #attachWorker(resolved: string | ResolvedReaderSelection): void {
-    const mb = typeof resolved === "string"
-      ? new MbProcess(resolved, this.#mb.args)
-      : new MbProcess(resolved.primaryBinary, this.#mb.args, {
-        engine: engineOfSelection(resolved),
-      });
+  #attachWorker(binary: string): void {
+    const mb = new MbProcess(binary, this.#mb.args);
     const owner = this.#owner = nextOwner++;
     this.#worker = mb;
     mb.on("message", (result: { done: boolean; error?: string }) => { if (this.#worker === mb) this.#answeredMb(mb, result); });

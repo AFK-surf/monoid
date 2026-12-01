@@ -1,5 +1,4 @@
 import { MbBackfill } from "../read/mb-reader.ts";
-import type { ReaderSelectConfig } from "../read/reader-select.ts";
 import { log } from "../ops/log.ts";
 import { releaseStoppedBackfill } from "../store/backfill.ts";
 import { hasProcessJobs, processJobs, processJobsReady, refreshProcessJobs, type ProcessJob } from "../store/process-jobs.ts";
@@ -15,12 +14,10 @@ export class ProcessJobsBuilder {
   private readonly previous: Promise<boolean>;
   private readonly store: Store;
   private readonly binary: string | undefined;
-  private readonly readers: (() => ReaderSelectConfig) | undefined;
 
-  constructor(store: Store, previous: Promise<void>, binary?: string, readers?: () => ReaderSelectConfig) {
+  constructor(store: Store, previous: Promise<void>, binary?: string) {
     this.store = store;
     this.binary = binary;
-    this.readers = readers;
     this.previous = previous.then(() => true, (error) => {
       log.warn("memory", "could not wait for the previous station before preparing jobs", { error: (error as Error).message });
       return false;
@@ -62,7 +59,7 @@ export class ProcessJobsBuilder {
     return new Promise<boolean>((resolve) => {
       let worker: MbBackfill;
       try {
-        worker = new MbBackfill({ mode: "session-backfill", options: { binary: this.binary, config: this.readers, logAt: "readers" } }, ["--builder", "session-backfill", "--db", path], this.store.backfillPriority, 20);
+        worker = new MbBackfill(this.binary, ["--builder", "session-backfill", "--db", path], this.store.backfillPriority, 20);
       }
       catch (error) { log.warn("memory", "the process job worker could not start", { error: (error as Error).message }); resolve(false); return; }
       const owner = worker.threadId;

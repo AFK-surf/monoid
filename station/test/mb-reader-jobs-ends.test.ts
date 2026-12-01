@@ -30,7 +30,7 @@ test("the readers read the jobs' ends as the store does, from job_ends once it h
   store.insertJob(row("remote_task", "exited", null));
   const asks: string[][] = [[], ["ended"], ["ended", "failed", "running", "remote_task"], ["missing"], ["running", "missing", "ended", "ended"]];
   const engines: [string, Readers][] = [["reference", new Readers(data, 1, REFERENCE)], ["mb", readersOf(data, mb)]];
-  if (pion !== null) engines.push(["pion", new Readers(data, 1, undefined, 1, { readers: () => ({ readers: { data: "pion" } }) })]);
+  if (pion !== null) engines.push(["pion", new Readers(data, 1, undefined, 1, {})]);
   const read = async (readers: Readers) => {
     const out: string[] = [];
     for (const ids of asks) out.push(ids.length === 0 ? JSON.stringify(await readers.jobsEnds(ids)) : await readers.read("internalJobsEnds", { ids }, "zh", { background: true }));

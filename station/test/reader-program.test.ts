@@ -13,8 +13,8 @@ import { Effect } from "effect";
 import { checkConfig } from "../src/accounts/check.ts";
 import { ConfigFile } from "../src/ops/config.ts";
 import { platform } from "../src/platform/index.ts";
-import { MbProcess, pionBinary, readerBinary, resetReaderSelectionStateForTest, resolveReaderSelection } from "../src/read/mb-reader.ts";
-import { isReaderMode, READER_MODES, type ReaderMode, resolveReaderEngine } from "../src/read/reader-select.ts";
+import { MbProcess, pionBinary, readerBinary, resetReaderSelectionStateForTest } from "../src/read/mb-reader.ts";
+import { isReaderMode, READER_MODES, type ReaderMode } from "../src/read/reader-select.ts";
 import { RequestedBuilder } from "../src/read/requested-builder.ts";
 import { Store } from "../src/store/store.ts";
 import { retireAfterPrevious } from "../src/usage/module.ts";
@@ -90,11 +90,10 @@ test("READER_MODES are exactly the modes stillfail-pion --version runs, besides 
   assert.deepEqual([...advertised].sort(), [...Object.keys(READER_MODES), "forward"].sort());
 });
 
-test("every reader mode runs on Pion, and only reader modes are modes", () => {
+test("every reader mode says what it does to the station, and only reader modes are modes", () => {
   const sideEffects = new Set(["read-only", "read-with-side-effects", "write-db", "write-fs", "network"]);
   for (const [mode, meta] of Object.entries(READER_MODES) as [ReaderMode, (typeof READER_MODES)[ReaderMode]][]) {
     assert.equal(isReaderMode(mode), true);
-    assert.deepEqual(resolveReaderEngine(mode), { mode, engine: "pion" });
     assert.ok(sideEffects.has(meta.sideEffect), `${mode}: ${meta.sideEffect}`);
   }
   for (const notOne of ["unknown-mode", "toString", "__proto__", "forward", ""]) assert.equal(isReaderMode(notOne), false, notOne);
@@ -118,7 +117,7 @@ test("pionBinary takes an explicit STILLFAIL_PION_READER only when it is an exec
     resetReaderSelectionStateForTest();
     assert.equal(pionBinary(), null, "a directory is no program");
     assert.throws(() => readerBinary(), /stillfail-pion\) is not built here/);
-    assert.throws(() => resolveReaderSelection("footprint"), /stillfail-pion\) is not built here/);
+    assert.throws(() => readerBinary(), /stillfail-pion\) is not built here/);
   });
   withEnvSync({ STILLFAIL_PION_READER: nonExec }, () => {
     resetReaderSelectionStateForTest();
@@ -131,9 +130,9 @@ test("pionBinary takes an explicit STILLFAIL_PION_READER only when it is an exec
   withEnvSync({ STILLFAIL_PION_READER: deletable }, () => {
     resetReaderSelectionStateForTest();
     assert.equal(pionBinary(), deletable);
-    assert.deepEqual(resolveReaderSelection("footprint"), { engine: "pion", primaryBinary: deletable, selection: { mode: "footprint", engine: "pion" } });
+    assert.equal(readerBinary(), deletable);
     // (an explicit binary given wins over the station's)
-    assert.equal(resolveReaderSelection("footprint", { binary: nonExec }).primaryBinary, nonExec);
+    assert.equal(readerBinary(nonExec), nonExec);
     rmSync(deletable);
     // A found one is kept (no disk read on the hot path) until its start fails or it is forgotten.
     assert.equal(pionBinary(), deletable);

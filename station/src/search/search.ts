@@ -18,9 +18,8 @@ export type Told = { type: "query"; id: number; query: string; asker: Asker; kin
 export type Answered = { id: number; groups?: Group[]; error?: string } | { scopePending: true } | { sessionListPending: true };
 import { SearchScopeBuilder } from "./scope-builder.ts";
 import { SessionListBuilder } from "../read/session-list-builder.ts";
-import { type BackfillOptions, MbProcess, type ResolvedReaderSelection, engineOfSelection, resolveReaderSelection } from "../read/mb-reader.ts";
+import { type BackfillOptions, MbProcess, readerBinary } from "../read/mb-reader.ts";
 import { type TelemetryEngine, readerTelemetry } from "../read/reader-telemetry.ts";
-import type { ReaderSelectConfig } from "../read/reader-select.ts";
 
 /// How long a search may take before it is answered with nothing.
 const QUERY_MS = 30_000;
@@ -41,9 +40,8 @@ export interface Looker {
 
 export class Search {
   #data: string;
-  /// Test reference looker if provided; otherwise spawns `--builder search` via `resolveReaderSelection`.
+  /// Test reference looker if provided; otherwise spawns `--builder search` via `readerBinary`.
   readonly #reference: ((data: string) => Looker) | undefined;
-  readonly #readers: ReaderSelectConfig | (() => ReaderSelectConfig) | undefined;
   #looker: Looker | null = null;
   #next = 0;
   #waiting = new Map<number, { resolve: (found: Found) => void; reject: (error: Error) => void; timer: () => void; at: number; engine: TelemetryEngine | null }>();
@@ -64,7 +62,6 @@ export class Search {
     this.#data = options.data;
     this.#after = options.after ?? wall.after;
     this.#reference = options.reference;
-    this.#readers = options.backfill?.readers;
     this.#files = options.files ?? null;
     this.#scope = new SearchScopeBuilder(join(options.data, "stillfail.db"), options.backfill);
     this.#sessionList = new SessionListBuilder(join(options.data, "stillfail.db"), options.backfill);
@@ -115,10 +112,10 @@ export class Search {
     return looker;
   }
 
-  #spawnLooker(resolved: ResolvedReaderSelection): Looker | null {
+  #spawnLooker(resolved: string): Looker | null {
     if (this.#closed) return null;
     if (this.#looker !== null) return this.#looker;
-    const looker = new MbProcess(resolved.primaryBinary, ["--builder", "search", "--db", join(this.#data, "stillfail.db"), "--data", this.#data, "--sep", sep], { engine: engineOfSelection(resolved) });
+    const looker = new MbProcess(resolved, ["--builder", "search", "--db", join(this.#data, "stillfail.db"), "--data", this.#data, "--sep", sep]);
     return this.#spawnWith(looker);
   }
 
@@ -128,7 +125,7 @@ export class Search {
     if (this.#reference !== undefined) return this.#ask(this.#spawnWith(this.#reference(this.#data)), query, asker, options);
     let sync;
     try {
-      sync = resolveReaderSelection("search", { config: this.#readers, logAt: "search" });
+      sync = readerBinary();
     } catch (e) {
       return Promise.reject(e);
     }

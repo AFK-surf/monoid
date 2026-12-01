@@ -14,7 +14,6 @@ import type { Lang } from "../ops/i18n.ts";
 import { log } from "../ops/log.ts";
 import { isBackgroundWrapperExecFailure, isBackgroundWrapperStderrLine, platform } from "../platform/index.ts";
 import { giveBackfill, takeBackfill } from "../store/backfill.ts";
-import { type ReaderMode, type ReaderSelectConfig, type ReaderSelection, resolveReaderEngine } from "./reader-select.ts";
 import { type TelemetryEngine, classifyProgram, readerTelemetry } from "./reader-telemetry.ts";
 
 /// A read asked of a reader (reader_data `answer`).
@@ -77,12 +76,13 @@ export function pionBinary(): string | null {
   return found;
 }
 
-/// The program, which every station has (`pionBinary`); where it is not built (a checkout that has not), what needs
-/// it fails saying so.
-export function readerBinary(): string {
-  const binary = pionBinary();
-  if (binary === null) throw new Error("the station's reader (stillfail-pion) is not built here (pion/station/scripts/build.sh, or STILLFAIL_PION_READER)");
-  return binary;
+/// The program, which every station has (`pionBinary`), or `binary` where the caller names one; where it is not built (a
+/// checkout that has not), what needs it fails saying so.
+export function readerBinary(binary?: string | null): string {
+  if (binary != null) return binary;
+  const found = pionBinary();
+  if (found === null) throw new Error("the station's reader (stillfail-pion) is not built here (pion/station/scripts/build.sh, or STILLFAIL_PION_READER)");
+  return found;
 }
 
 /// Clear cached binary lookups (tests only).
@@ -90,49 +90,10 @@ export function resetReaderSelectionStateForTest(): void {
   invalidatePionBinaryCache();
 }
 
-export type ResolveReaderSelectionOptions = {
-  /// Explicit binary override; always wins over `pionBinary()`.
-  readonly binary?: string | null;
-  /// Live `config.json` snapshot or getter (kept for its callers; the reader no longer depends on it).
-  readonly config?: ReaderSelectConfig | (() => ReaderSelectConfig);
-  /// Log component tag.
-  readonly logAt?: string;
-};
-
-export type ResolvedReaderSelection = {
-  readonly engine: "pion";
-  readonly primaryBinary: string;
-  readonly selection: ReaderSelection;
-};
-
-/// The binary that runs `mode`: the explicit one, else the station's `stillfail-pion` (`readerBinary`).
-export function resolveReaderSelection(
-  mode: ReaderMode,
-  options: ResolveReaderSelectionOptions = {},
-): ResolvedReaderSelection {
-  const primaryBinary = options.binary != null ? options.binary : readerBinary();
-  return { engine: "pion", primaryBinary, selection: resolveReaderEngine(mode) };
-}
-
-/// `resolveReaderSelection` for callers that may start it off a request: resolving reads no disk past the cached lookup.
-export async function resolveReaderSelectionAsync(
-  mode: ReaderMode,
-  options: ResolveReaderSelectionOptions = {},
-  signal?: AbortSignal,
-): Promise<ResolvedReaderSelection> {
-  if (signal?.aborted) throw new Error("called off");
-  return resolveReaderSelection(mode, options);
-}
-
-export function engineOfSelection(_resolved: ResolvedReaderSelection): TelemetryEngine {
-  return "pion";
-}
-
 /// Shared options for background and on-demand reader builders.
 export type BackfillOptions = {
   previousGone?: Promise<void>;
   priority?: SharedArrayBuffer;
-  readers?: () => ReaderSelectConfig;
 };
 
 /// What the pool asks of a reader: the program's process, or what a test gives in its place (test/reference.ts).
@@ -189,7 +150,7 @@ export class Said {
       let head: unknown;
       try { head = JSON.parse(line); }
       catch {
-        log.warn("readers", "a MoonBit program said what is not JSON", { line: line.slice(0, 200) });
+        log.warn("readers", "a reader program said what is not JSON", { line: line.slice(0, 200) });
         continue;
       }
       const wanted = (head as { bytes?: unknown } | null)?.bytes;
@@ -358,7 +319,7 @@ export class MbProcess extends EventEmitter {
         this.#commitWrappedSpawn();
         readerTelemetry.recordStderr(this.engine, this.mode);
       }
-      log.warn("readers", "a MoonBit reader said", { line, engine: this.engine, mode: this.mode });
+      log.warn("readers", "a reader program said", { line, engine: this.engine, mode: this.mode });
     });
     // (a failed write is the process gone, told by its exit)
     this.#child.stdin?.on("error", () => {});
@@ -385,7 +346,7 @@ export class MbProcess extends EventEmitter {
     const unread = stdin.writableLength;
     if (unread > STDIN_BEHIND && this.#behind === null) {
       this.#behind = { at: wall.now(), written: this.#written, unread };
-      log.warn("readers", "a MoonBit program is behind what it is asked", { engine: this.engine, mode: this.mode, args: this.#args.slice(0, 6), pid: this.#child.pid ?? null, unreadBytes: unread });
+      log.warn("readers", "a reader program is behind what it is asked", { engine: this.engine, mode: this.mode, args: this.#args.slice(0, 6), pid: this.#child.pid ?? null, unreadBytes: unread });
     } else if (unread <= STDIN_BEHIND / 2) this.#behind = null;
     if (unread <= this.#stdinMost) return;
     this.#stalled = true;
@@ -393,7 +354,7 @@ export class MbProcess extends EventEmitter {
     // Since it was found behind: how long, and what it read of what it was given (next to nothing, it stopped reading).
     const behind = this.#behind;
     const since = behind === null ? {} : { behindMs: wall.now() - behind.at, readBytes: this.#written - behind.written - (unread - behind.unread) };
-    log.error("readers", "a MoonBit program stopped reading what it is asked; ending it", { engine: this.engine, mode: this.mode, args: this.#args.slice(0, 6), pid: this.#child.pid ?? null, unreadBytes: unread, ...since });
+    log.error("readers", "a reader program stopped reading what it is asked; ending it", { engine: this.engine, mode: this.mode, args: this.#args.slice(0, 6), pid: this.#child.pid ?? null, unreadBytes: unread, ...since });
     this.#child.kill("SIGKILL");
   }
 
@@ -459,11 +420,6 @@ export class MbReader extends MbProcess implements ReaderLike {
 /// What stands for a reader's backfill in the permit: never a thread's.
 let nextOwner = 0x60000000;
 
-export type MbBackfillSelection = {
-  readonly mode: ReaderMode;
-  readonly options: ResolveReaderSelectionOptions;
-};
-
 /// A backfill the station drives itself, by the builder `args`: each message asks for a batch, answered
 /// `{done, error?}` (`threadId`: its owner in the permit, which its user releases on its exit). It knows nothing of the backfill permit,
 /// which this takes for each batch and gives back when it is answered; a batch the permit is not had for, and one that
@@ -478,54 +434,43 @@ export class MbBackfill extends EventEmitter {
   #exited = false;
   #askedAt = 0;
   #pendingMessages: unknown[] = [];
-  #probeAbort: AbortController | null = null;
+  /// Finding the station's program, the process not started yet.
+  #starting = false;
 
-  constructor(binary: string | ResolvedReaderSelection | MbBackfillSelection, args: string[], priority: SharedArrayBuffer | undefined, pauseMs: number) {
+  /// `binary`: the program, or none for the station's (`readerBinary`), found as the backfill starts: one not built here
+  /// is told as its `error` and `exit`, never thrown at its maker.
+  constructor(binary: string | undefined, args: string[], priority: SharedArrayBuffer | undefined, pauseMs: number) {
     super();
     this.#args = args;
     this.#priority = priority instanceof SharedArrayBuffer ? new Int32Array(priority) : null;
     this.#pauseMs = pauseMs;
-    if (typeof binary === "object" && "mode" in binary && "options" in binary) {
-      {
-        const abort = new AbortController();
-        this.#probeAbort = abort;
-        resolveReaderSelectionAsync(binary.mode, binary.options, abort.signal).then((resolved) => {
-          if (this.#probeAbort === abort) this.#probeAbort = null;
-          if (this.#exited) return;
-          this.#spawn(resolved);
-          const queued = this.#pendingMessages.splice(0);
-          for (const msg of queued) {
-            this.#process?.postMessage(msg);
-          }
-        }).catch((error: unknown) => {
-          if (this.#probeAbort === abort) this.#probeAbort = null;
-          if (this.#exited) return;
-          this.#pendingMessages.length = 0;
-          this.#give();
-          this.#exited = true;
-          if (this.#process !== null) {
-            const proc = this.#process;
-            this.#process = null;
-            proc.kill();
-          }
-          const err = error instanceof Error ? error : new Error(String(error));
-          if (this.listenerCount("error") > 0) this.emit("error", err);
-          else log.warn("readers", "backfill process failed to start", { mode: binary.mode, error: err.message });
-          this.emit("exit", 1);
-        });
-      }
-    } else {
+    if (binary !== undefined) {
       this.#spawn(binary);
+      return;
     }
+    this.#starting = true;
+    Promise.resolve().then(() => readerBinary()).then((found) => {
+      this.#starting = false;
+      if (this.#exited) return;
+      this.#spawn(found);
+      const queued = this.#pendingMessages.splice(0);
+      for (const msg of queued) this.#process?.postMessage(msg);
+    }).catch((error: unknown) => {
+      this.#starting = false;
+      if (this.#exited) return;
+      this.#pendingMessages.length = 0;
+      this.#give();
+      this.#exited = true;
+      const err = error instanceof Error ? error : new Error(String(error));
+      if (this.listenerCount("error") > 0) this.emit("error", err);
+      else log.warn("readers", "backfill process failed to start", { args: this.#args.slice(0, 2), error: err.message });
+      this.emit("exit", 1);
+    });
   }
 
-  #spawn(binary: string | ResolvedReaderSelection) {
+  #spawn(binary: string) {
     // (a backfill is the station's own, nobody waiting on it: the system's background work, whatever its kind)
-    const bin = typeof binary === "string" ? binary : binary.primaryBinary;
-    const opts = typeof binary === "string"
-      ? { background: true }
-      : { background: true, engine: engineOfSelection(binary) };
-    const proc = new MbProcess(bin, this.#args, opts);
+    const proc = new MbProcess(binary, this.#args, { background: true });
     this.#process = proc;
     proc.on("message", (result: { done: boolean; error?: string }) => {
       if (this.#askedAt > 0) {
@@ -577,13 +522,11 @@ export class MbBackfill extends EventEmitter {
   unref() {}
 
   kill(): void {
-    if (this.#probeAbort !== null) {
-      const abort = this.#probeAbort;
-      this.#probeAbort = null;
+    if (this.#starting) {
+      this.#starting = false;
       this.#exited = true;
       this.#pendingMessages.length = 0;
       this.#give();
-      abort.abort();
       this.emit("exit", 0);
       return;
     }
@@ -591,13 +534,11 @@ export class MbBackfill extends EventEmitter {
   }
 
   terminate(): Promise<number> {
-    if (this.#probeAbort !== null) {
-      const abort = this.#probeAbort;
-      this.#probeAbort = null;
+    if (this.#starting) {
+      this.#starting = false;
       this.#exited = true;
       this.#pendingMessages.length = 0;
       this.#give();
-      abort.abort();
       this.emit("exit", 0);
       return Promise.resolve(0);
     }

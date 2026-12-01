@@ -10,7 +10,6 @@ import { type ScreenHub, ScreenRefused } from "../screens/hub.ts";
 import { USER_TAB_ID } from "../screens/source.ts";
 import type { SimDebug } from "../screens/sim-debug.ts";
 import type { Readers } from "../read/pool.ts";
-import type { ReaderSelectConfig } from "../read/reader-select.ts";
 import type { PackedProgram } from "../sessions/packed-mb.ts";
 import { HttpError } from "../read/views.ts";
 import { toEntry } from "../store/rows.ts";
@@ -97,9 +96,7 @@ export type Tools = {
   agents?: AgentsParts;
   /// The part whose own kind of options card `card` is (parts.ts `cardChoice`): who may choose on it, and what then.
   cardChoice?(card: unknown): CardChoice | undefined;
-  /// Live `config.json` `readers` snapshot getter for `--builder packed` reads.
-  readerConfig?: () => ReaderSelectConfig;
-  /// Station-scoped `--builder packed` program bound to this station's `ReaderConfig`.
+  /// Station-scoped `--builder packed` program.
   packed?: PackedProgram;
 };
 
@@ -112,8 +109,6 @@ export type AdminDeps = {
   /// config.json, the data directory and where the station stands with its control plane, for the platform's routes
   /// (the drive, the device tools, the workspaces); the agents' when not given (tests).
   config?: ConfigFile;
-  /// Live `config.json` `readers` snapshot getter.
-  readerConfig?: () => ReaderSelectConfig;
   /// Station-scoped `--builder packed` program.
   packed?: PackedProgram;
   data?: string;
@@ -183,7 +178,6 @@ export class Admin {
         return agentsNow();
       },
       cardChoice: (card) => deps.parts?.cardChoiceOf(card),
-      readerConfig: deps.readerConfig,
       packed: deps.packed,
     };
     this.tools = tools;

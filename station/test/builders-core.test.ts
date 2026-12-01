@@ -16,7 +16,7 @@ import { platform } from "../src/platform/index.ts";
 import { ArchiveMarkBuilder } from "../src/read/archive-mark-builder.ts";
 import { CardPostsBuilder, ClosedCardsBuilder, PeopleSinceBuilder } from "../src/read/card-posts-builder.ts";
 import { pionBinary, resetReaderSelectionStateForTest } from "../src/read/mb-reader.ts";
-import type { ReaderMode, ReaderSelectConfig } from "../src/read/reader-select.ts";
+import type { ReaderMode } from "../src/read/reader-select.ts";
 import { SessionBindingsBuilder } from "../src/read/session-bindings-builder.ts";
 import { WidgetSourcesBuilder } from "../src/read/widget-sources-builder.ts";
 import { PostBlockBuilder } from "../src/sessions/post-block-builder.ts";
@@ -108,7 +108,7 @@ const CORE_MODES: readonly ReaderMode[] = [
 type Fixture = {
   readonly mode: ReaderMode;
   readonly seedPath: string;
-  readonly run: (dbPath: string, archiveDir: string, readers?: () => ReaderSelectConfig) => Promise<void>;
+  readonly run: (dbPath: string, archiveDir: string) => Promise<void>;
   readonly snapshot: (dbPath: string) => string;
 };
 
@@ -275,8 +275,8 @@ function buildFixtures(dir: string): Fixture[] {
     {
       mode: "archive-marks",
       seedPath: archiveMarksSeed,
-      run: async (dbPath, _archiveDir, readers) => {
-        const b = new ArchiveMarkBuilder(dbPath, readers ? { readers } : {});
+      run: async (dbPath, _archiveDir) => {
+        const b = new ArchiveMarkBuilder(dbPath, {});
         try { await b.readyIndex(); } finally { await b.close(); }
       },
       snapshot: (dbPath) => {
@@ -294,8 +294,8 @@ function buildFixtures(dir: string): Fixture[] {
     {
       mode: "session-bindings",
       seedPath: sessionBindingsSeed,
-      run: async (dbPath, _archiveDir, readers) => {
-        const b = new SessionBindingsBuilder(dbPath, readers ? { readers } : {});
+      run: async (dbPath, _archiveDir) => {
+        const b = new SessionBindingsBuilder(dbPath, {});
         try { await b.readyIndex(); } finally { await b.close(); }
       },
       snapshot: (dbPath) => {
@@ -312,9 +312,9 @@ function buildFixtures(dir: string): Fixture[] {
     {
       mode: "session-counts",
       seedPath: sessionCountsSeed,
-      run: async (dbPath, archiveDir, readers) => {
+      run: async (dbPath, archiveDir) => {
         const store = Store.open(dbPath, archiveDir);
-        const h = buildSessionCounts(store, Promise.resolve(), undefined, readers);
+        const h = buildSessionCounts(store, Promise.resolve());
         try {
           const ok = await h.ready;
           assert.equal(ok, true, "buildSessionCounts must complete");
@@ -339,14 +339,14 @@ function buildFixtures(dir: string): Fixture[] {
     {
       mode: "signin-save",
       seedPath: signinSaveSeed,
-      run: async (dbPath, _archiveDir, readers) => {
+      run: async (dbPath, _archiveDir) => {
         const db = new DatabaseSync(dbPath);
         let settled = false;
         const { promise, resolve: resolveDone } = Promise.withResolvers<string | null>();
         const b = new SigninSaveBuilder(
           db,
           (_pending, body) => { settled = true; resolveDone(body); },
-          readers ? { readers } : {},
+          {},
         );
         try {
           b.wait("target", "wanted-save", "done");
@@ -372,9 +372,9 @@ function buildFixtures(dir: string): Fixture[] {
     {
       mode: "post-blocks",
       seedPath: postBlocksSeed,
-      run: async (dbPath, archiveDir, readers) => {
+      run: async (dbPath, archiveDir) => {
         const store = Store.open(dbPath, archiveDir);
-        const b = new PostBlockBuilder(store, Promise.resolve(), undefined, readers);
+        const b = new PostBlockBuilder(store, Promise.resolve());
         try {
           await b.ready([{ thread: postBlocksThread, n: 1 }]);
         } finally {
@@ -396,10 +396,10 @@ function buildFixtures(dir: string): Fixture[] {
     {
       mode: "usage-retire",
       seedPath: usageRetireSeed,
-      run: async (dbPath, archiveDir, readers) => {
+      run: async (dbPath, archiveDir) => {
         const store = Store.open(dbPath, archiveDir);
         try {
-          const ok = await Effect.runPromise(retireAfterPrevious(store, Promise.resolve(), undefined, readers));
+          const ok = await Effect.runPromise(retireAfterPrevious(store, Promise.resolve()));
           assert.equal(ok, true, "retireAfterPrevious must succeed");
         } finally {
           store.close();
@@ -421,8 +421,8 @@ function buildFixtures(dir: string): Fixture[] {
     {
       mode: "widget-sources",
       seedPath: widgetSourcesSeed,
-      run: async (dbPath, _archiveDir, readers) => {
-        const b = new WidgetSourcesBuilder(dbPath, readers ? { readers } : {});
+      run: async (dbPath, _archiveDir) => {
+        const b = new WidgetSourcesBuilder(dbPath, {});
         try { await b.ready([widgetThread]); } finally { await b.close(); }
       },
       snapshot: (dbPath) => {
@@ -442,8 +442,8 @@ function buildFixtures(dir: string): Fixture[] {
     {
       mode: "card-posts",
       seedPath: cardPostsSeed,
-      run: async (dbPath, _archiveDir, readers) => {
-        const b = new CardPostsBuilder(dbPath, readers ? { readers } : {});
+      run: async (dbPath, _archiveDir) => {
+        const b = new CardPostsBuilder(dbPath, {});
         try { await b.ready([cardThread]); } finally { await b.close(); }
       },
       snapshot: (dbPath) => {
@@ -460,8 +460,8 @@ function buildFixtures(dir: string): Fixture[] {
     {
       mode: "closed-cards",
       seedPath: lookupSeed,
-      run: async (dbPath, _archiveDir, readers) => {
-        const b = new ClosedCardsBuilder(dbPath, readers ? { readers } : {});
+      run: async (dbPath, _archiveDir) => {
+        const b = new ClosedCardsBuilder(dbPath, {});
         try { await b.ready([lookupThread]); } finally { await b.close(); }
       },
       snapshot: (dbPath) => {
@@ -478,8 +478,8 @@ function buildFixtures(dir: string): Fixture[] {
     {
       mode: "people-since",
       seedPath: lookupSeed,
-      run: async (dbPath, _archiveDir, readers) => {
-        const b = new PeopleSinceBuilder(dbPath, readers ? { readers } : {});
+      run: async (dbPath, _archiveDir) => {
+        const b = new PeopleSinceBuilder(dbPath, {});
         try { await b.ready([lookupThread]); } finally { await b.close(); }
       },
       snapshot: (dbPath) => {

@@ -23,7 +23,7 @@ import { fileURLToPath } from "node:url";
 import { platform } from "../src/platform/index.ts";
 import { CcIndexBuilder } from "../src/read/cc-index-builder.ts";
 import { pionBinary, resetReaderSelectionStateForTest } from "../src/read/mb-reader.ts";
-import { type ReaderMode, type ReaderSelectConfig } from "../src/read/reader-select.ts";
+import { type ReaderMode } from "../src/read/reader-select.ts";
 import { SaidBuilder } from "../src/read/said-builder.ts";
 import { TurnBuilder } from "../src/read/turn-builder.ts";
 import { addSessionTurns } from "../src/store/schema.ts";
@@ -392,16 +392,16 @@ test("builders_requested: the production builders run the station's reader and a
   type ModeCase = {
     readonly mode: ReaderMode;
     readonly seedPath: string;
-    readonly run: (dbPath: string, cfg?: () => ReaderSelectConfig) => Promise<string>;
+    readonly run: (dbPath: string) => Promise<string>;
   };
 
   const cases: readonly ModeCase[] = [
     {
       mode: "turn-counts",
       seedPath: turnsSeed,
-      run: async (dbPath, cfg) => {
+      run: async (dbPath) => {
         const priority = new SharedArrayBuffer(8);
-        const builder = new TurnBuilder(dbPath, { priority, readers: cfg });
+        const builder = new TurnBuilder(dbPath, { priority });
         try {
           await builder.ready(["A", "B", "empty"]);
           assert.equal(Atomics.load(new Int32Array(priority), 1), 0, "permit released");
@@ -414,9 +414,9 @@ test("builders_requested: the production builders run the station's reader and a
     {
       mode: "said",
       seedPath: saidSeed.path,
-      run: async (dbPath, cfg) => {
+      run: async (dbPath) => {
         const priority = new SharedArrayBuffer(8);
-        const builder = new SaidBuilder(dbPath, { priority, readers: cfg });
+        const builder = new SaidBuilder(dbPath, { priority });
         try {
           await builder.ready([saidSeed.longThread, saidSeed.shortThread]);
           assert.equal(Atomics.load(new Int32Array(priority), 1), 0, "permit released");
@@ -429,8 +429,8 @@ test("builders_requested: the production builders run the station's reader and a
     {
       mode: "cc-index",
       seedPath: ccSeed,
-      run: async (dbPath, cfg) => {
-        const builder = new CcIndexBuilder(dbPath, { readers: cfg });
+      run: async (dbPath) => {
+        const builder = new CcIndexBuilder(dbPath, {});
         try {
           await builder.ready(["long", "short", "none"]);
           await builder.readyNames(["long", "short"]);
@@ -444,8 +444,8 @@ test("builders_requested: the production builders run the station's reader and a
     {
       mode: "usage-check",
       seedPath: usageSeed,
-      run: async (dbPath, cfg) => {
-        const reader = new MinuteReader(dbPath, { readers: cfg });
+      run: async (dbPath) => {
+        const reader = new MinuteReader(dbPath, {});
         try {
           const out: string[] = [];
           const said = (p: Promise<void>) => p.then(() => "ok", (e: Error) => e.message);

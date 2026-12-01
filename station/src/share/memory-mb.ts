@@ -9,9 +9,8 @@
 import { sep } from "node:path";
 import { wall } from "../ops/fibers.ts";
 import { log } from "../ops/log.ts";
-import { MbProcess, type ResolvedReaderSelection, engineOfSelection, resolveReaderSelection } from "../read/mb-reader.ts";
+import { MbProcess, readerBinary } from "../read/mb-reader.ts";
 import { readerTelemetry } from "../read/reader-telemetry.ts";
-import type { ReaderSelectConfig } from "../read/reader-select.ts";
 
 /// How long a program with nothing asked of it is kept.
 export const IDLE_MS = 60_000;
@@ -63,7 +62,6 @@ export class MemoryProgram {
   readonly #binary: string | null;
   readonly #shellDir: string;
   readonly #after: (ms: number, f: () => void) => () => void;
-  readonly #readers: (() => ReaderSelectConfig) | undefined;
   #process: MbProcess | null = null;
   #termination: Promise<number> | null = null;
   #next = 0;
@@ -75,12 +73,10 @@ export class MemoryProgram {
 
   /// `shellDir`: where the program's shell keeps its own files (the memory's directory). `binary`: the program
   /// (readerBinary's where none is given). `after`: the timer of IDLE_MS (a test's own; else the wall's).
-  /// `readers`: live `config.json` `readers` snapshot getter read on each spawn.
-  constructor(shellDir: string, options: { binary?: string; after?: (ms: number, f: () => void) => () => void; readers?: () => ReaderSelectConfig } = {}) {
+  constructor(shellDir: string, options: { binary?: string; after?: (ms: number, f: () => void) => () => void } = {}) {
     this.#binary = options.binary ?? null;
     this.#shellDir = shellDir;
     this.#after = options.after ?? wall.after;
-    this.#readers = options.readers;
   }
 
   /// Whether a program runs now.
@@ -114,18 +110,14 @@ export class MemoryProgram {
     });
   }
 
-  #resolveSelection(): ResolvedReaderSelection {
-    return resolveReaderSelection("memory", {
-      binary: this.#binary,
-      config: this.#readers,
-      logAt: "memory",
-    });
+  #resolveSelection(): string {
+    return readerBinary(this.#binary);
   }
 
   #start(): MbProcess {
     if (this.#process !== null) return this.#process;
     const sel = this.#resolveSelection();
-    const child = new MbProcess(sel.primaryBinary, ["--builder", "memory", "--sep", sep, "--shell-dir", this.#shellDir], { engine: engineOfSelection(sel) });
+    const child = new MbProcess(sel, ["--builder", "memory", "--sep", sep, "--shell-dir", this.#shellDir]);
     this.started++;
     this.#process = child;
     child.on("message", (answer: Json) => {
