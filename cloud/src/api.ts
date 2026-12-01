@@ -568,10 +568,11 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
       });
     }
     if (method === "DELETE") {
-      const genesis = url.searchParams.get("genesis") ?? undefined;
-      const head = url.searchParams.get("head") ?? undefined;
+      const genesis = url.searchParams.has("genesis") ? (url.searchParams.get("genesis") ?? "") : undefined;
+      const head = url.searchParams.has("head") ? (url.searchParams.get("head") ?? "") : undefined;
+      const logs = url.searchParams.has("logs") ? (url.searchParams.get("logs") ?? "") : undefined;
       return directory(async () => {
-        const said = await dir.clearLock(sub, ws, genesis, head);
+        const said = await dir.clearLock(sub, ws, genesis, head, logs);
         if ("refused" in said) {
           return reply({ error: said.refused, head: said.head, entries: said.entries }, said.status);
         }

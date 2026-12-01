@@ -353,8 +353,9 @@ export class Directory extends DurableObject<Env> {
     workspace: string,
     genesis?: string,
     head?: string,
-  ): { ok: true } | { refused: string; status: number; head: LockHead | null; entries: any[] } {
-    return this.#locks.clearLock(sub, workspace, genesis, head);
+    logs?: string,
+  ): Promise<{ ok: true } | { refused: string; status: number; head: LockHead | null; entries: any[] }> {
+    return this.#locks.clearLock(sub, workspace, genesis, head, logs);
   }
 
   recordDevice(sub: string, workspace: string, device: string, said: { base?: string; kind?: string; label?: string }): ReturnType<typeof relays> {

@@ -403,6 +403,33 @@ test("workspace cas: true latches lock_strict, rejects keep: true forks, and per
     const forkAfterMove = await alice("POST", `/v1/workspaces/${ws1}/lock`, { entries: [competing], keep: true });
     assert.equal(forkAfterMove.status, 409);
     assert.equal(((await forkAfterMove.json()) as any).error, "lock_fork");
+
+    // Moved workspace lock conditional DELETE MUST verify authority personal-lock heads (`&logs=`) against Account DOs!
+    const aliceSub = aliceTok.subject;
+    const pKey = edKey();
+    const pGen = pEntry(aliceSub, pKey, 0, null, "genesis", { sub: aliceSub, device: pDevice(pKey) });
+    const pRoot = pHash(pGen);
+    assert.equal((await alice("POST", "/v1/me/personal-lock", { entries: [pGen], cas: true })).status, 200);
+    const movedEntry = await owner.entry(ws1, e2, "moved", { root: pRoot });
+    const movedHash = entryHash(movedEntry as unknown as Entry);
+    assert.equal((await alice("POST", `/v1/workspaces/${ws1}/lock`, { entries: [movedEntry], cas: true })).status, 200);
+    // Missing `&logs=` on a moved workspace MUST refuse with 409 and preserve the moved lock.
+    const movedNoLogs = await alice("DELETE", `/v1/workspaces/${ws1}/lock?genesis=${encodeURIComponent(gHash)}&head=${encodeURIComponent(movedHash)}`);
+    assert.equal(movedNoLogs.status, 409);
+    assert.equal(((await movedNoLogs.json()) as any).entries.length, 4);
+    // Advance alice's personal lock (e.g. another owner/device added S2 on Cloud) -> stale personal head in `&logs=` MUST refuse with 409!
+    const pWs1 = pEntry(aliceSub, pKey, 1, pRoot, "ws", { t: "ab".repeat(32), h: "cd".repeat(32) });
+    const pHead1 = pHash(pWs1);
+    assert.equal((await alice("POST", "/v1/me/personal-lock", { entries: [pWs1], cas: true })).status, 200);
+    const staleLogs = encodeURIComponent(JSON.stringify([{ sub: aliceSub, root: pRoot, head: pRoot }]));
+    const movedStaleLogs = await alice("DELETE", `/v1/workspaces/${ws1}/lock?genesis=${encodeURIComponent(gHash)}&head=${encodeURIComponent(movedHash)}&logs=${staleLogs}`);
+    assert.equal(movedStaleLogs.status, 409);
+    assert.equal(((await movedStaleLogs.json()) as any).entries.length, 4);
+    // Exact current authority personal-lock head in `&logs=` succeeds cleanly!
+    const freshLogs = encodeURIComponent(JSON.stringify([{ sub: aliceSub, root: pRoot, head: pHead1 }]));
+    const movedFreshLogs = await alice("DELETE", `/v1/workspaces/${ws1}/lock?genesis=${encodeURIComponent(gHash)}&head=${encodeURIComponent(movedHash)}&logs=${freshLogs}`);
+    assert.equal(movedFreshLogs.status, 200);
+    assert.equal(((await (await alice("GET", `/v1/workspaces/${ws1}/lock`)).json()) as any).head, null);
   } finally {
     await h.close();
   }

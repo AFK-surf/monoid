@@ -227,12 +227,16 @@ export class DirectoryLocks {
     }
   }
 
+  /** Monotonic counter bumped on every personalLockChanged notification to guard cross-DO moved-lock clearLock checks. */
+  #personalTick = 0;
+
   /**
    * Sends a stateless `person_lock` wakeup hint to every station in workspaces where `sub` is a member (and, when
    * `notifyAccount` is true, to primary-mode `/v1/events` sockets for `sub`). Holds no secondary head table in
    * Directory: stations read the authoritative chain directly from `Account` DO via `person_lock.get`.
    */
   personalLockChanged(sub: string, head: LockHead | null, notifyAccount = true): void {
+    this.#personalTick++;
     if (notifyAccount && sockets.where(this.#db.env) === "primary") {
       this.#host.sendPrimaryAccount(sub, { type: "personal_lock", head });
     }
@@ -278,44 +282,95 @@ export class DirectoryLocks {
    * given, deletes only if the current lock's genesis matches (or none exists), returning 409 `{ head, entries }`
    * otherwise so a concurrent owner's new genesis is never clobbered. When `head` is also given, additionally requires
    * the current head hash to equal `head` (atomically refusing cleanup if another device already advanced the chain).
+   * For a moved workspace lock (`kind === "moved"`), conditional deletes also require `logs` (JSON array of
+   * `{ sub, root, head }` covering the moved root and every authority personal log) and verify every entry against the
+   * authoritative `Account` DO personal-lock head so a stale moved-workspace roster can never delete a live lock.
    */
-  clearLock(
+  async clearLock(
     sub: string,
     workspace: string,
     genesis?: string,
     head?: string,
-  ): { ok: true } | { refused: string; status: number; head: LockHead | null; entries: any[] } {
+    logsRaw?: string,
+  ): Promise<{ ok: true } | { refused: string; status: number; head: LockHead | null; entries: any[] }> {
     this.#db.role(sub, workspace, ["owner"]);
+    const refuse = () => ({ refused: "lock_exists", status: 409, head: this.lockHead(workspace), entries: this.lockAfter(workspace, -1) });
+    const hex64 = /^[0-9a-f]{64}$/;
+    const checkHeader = (): { ok: boolean; hasLock: boolean; movedRoot: string | null } => {
+      if (genesis !== undefined) {
+        if (typeof genesis !== "string" || !hex64.test(genesis)) return { ok: false, hasLock: false, movedRoot: null };
+        const cur = this.#db.one("SELECT hash FROM lock_entries WHERE workspace = ? AND seq = 0", workspace);
+        if (cur !== undefined && cur !== null && cur.hash !== genesis) return { ok: false, hasLock: true, movedRoot: null };
+      }
+      const curHead = this.#db.one("SELECT hash, entry FROM lock_entries WHERE workspace = ? ORDER BY seq DESC LIMIT 1", workspace);
+      const hasLock = curHead !== undefined && curHead !== null;
+      if (head !== undefined) {
+        if (typeof head !== "string" || !hex64.test(head)) return { ok: false, hasLock, movedRoot: null };
+        if (hasLock && curHead.hash !== head) return { ok: false, hasLock, movedRoot: null };
+      }
+      let movedRoot: string | null = null;
+      if (hasLock && typeof curHead.entry === "string") {
+        try {
+          const parsed = JSON.parse(curHead.entry) as { kind?: unknown; body?: { root?: unknown } };
+          if (parsed?.kind === "moved" && typeof parsed.body?.root === "string") movedRoot = parsed.body.root;
+        } catch {}
+      }
+      return { ok: true, hasLock, movedRoot };
+    };
+    const pre = checkHeader();
+    if (!pre.ok) return refuse();
+    const conditional = genesis !== undefined || head !== undefined || logsRaw !== undefined;
+    let parsedLogs: { sub: string; root: string; head: string }[] | null = null;
+    if (logsRaw !== undefined || (pre.movedRoot !== null && conditional)) {
+      if (typeof logsRaw !== "string" || logsRaw.length === 0) return refuse();
+      let raw: unknown;
+      try {
+        raw = JSON.parse(logsRaw);
+      } catch {
+        return refuse();
+      }
+      if (!Array.isArray(raw) || raw.length === 0 || raw.length > 64) return refuse();
+      parsedLogs = [];
+      for (const item of raw) {
+        if (
+          !item
+          || typeof item !== "object"
+          || typeof (item as { sub?: unknown }).sub !== "string"
+          || (item as { sub: string }).sub.length === 0
+          || (item as { sub: string }).sub.length > 200
+          || typeof (item as { root?: unknown }).root !== "string"
+          || !hex64.test((item as { root: string }).root)
+          || typeof (item as { head?: unknown }).head !== "string"
+          || !hex64.test((item as { head: string }).head)
+        ) {
+          return refuse();
+        }
+        parsedLogs.push({ sub: (item as { sub: string }).sub, root: (item as { root: string }).root, head: (item as { head: string }).head });
+      }
+      if (pre.movedRoot !== null && !parsedLogs.some((l) => l.root === pre.movedRoot)) return refuse();
+    }
+    const tickBefore = this.#personalTick;
+    if (pre.hasLock && parsedLogs !== null) {
+      for (const l of parsedLogs) {
+        const st = (await this.#db.env.ACCOUNTS.getByName(l.sub).personalLockState(l.root)) as unknown as { head: LockHead | null };
+        if (st.head === null || st.head.genesis !== l.root || st.head.hash !== l.head) return refuse();
+      }
+    }
     let mismatch = false;
     this.#db.ctx.storage.transactionSync(() => {
-      if (genesis !== undefined) {
-        if (typeof genesis !== "string" || genesis.length === 0) {
-          mismatch = true;
-          return;
-        }
-        const cur = this.#db.one("SELECT hash FROM lock_entries WHERE workspace = ? AND seq = 0", workspace);
-        if (cur !== undefined && cur !== null && cur.hash !== genesis) {
-          mismatch = true;
-          return;
-        }
+      if (pre.hasLock && parsedLogs !== null && this.#personalTick !== tickBefore) {
+        mismatch = true;
+        return;
       }
-      if (head !== undefined) {
-        if (typeof head !== "string" || head.length === 0) {
-          mismatch = true;
-          return;
-        }
-        const curHead = this.#db.one("SELECT hash FROM lock_entries WHERE workspace = ? ORDER BY seq DESC LIMIT 1", workspace);
-        if (curHead !== undefined && curHead !== null && curHead.hash !== head) {
-          mismatch = true;
-          return;
-        }
+      const post = checkHeader();
+      if (!post.ok || post.hasLock !== pre.hasLock || post.movedRoot !== pre.movedRoot) {
+        mismatch = true;
+        return;
       }
       this.#db.run("DELETE FROM lock_entries WHERE workspace = ?", workspace);
       this.#db.run("DELETE FROM lock_aside WHERE workspace = ?", workspace);
     });
-    if (mismatch) {
-      return { refused: "lock_exists", status: 409, head: this.lockHead(workspace), entries: this.lockAfter(workspace, -1) };
-    }
+    if (mismatch) return refuse();
     // Tell lock-only: `appendLockInternal` updates no `told` row, so a full view diff sees `lock: null` against a stale
     // pre-lock `told` view and emits a no-op rev, leaving clients' cached `lock` stale.
     this.#host.changed(workspace, false, [], "lock");

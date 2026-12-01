@@ -10,6 +10,7 @@ import { Core } from "../src/core.ts";
 import { CoreError, HostError } from "../src/error.ts";
 import { SqlError } from "../src/host.ts";
 import { type Entry, type Head, Signer, entryHash, next, signedBytes } from "../src/lock.ts";
+import { bodyHash, wsTag } from "../src/lock-moved.ts";
 import { PersonalLock, checkChain } from "../src/personal-lock.ts";
 import { Runner } from "../src/runtime.ts";
 import { HostWire } from "../src/station/wire.ts";
@@ -1539,6 +1540,105 @@ test("Astra R8 P1 #1/#2 + P2 #3/#4 + Opus R8 #1/#2: Cloud CAS/409 keep cloudOnly
   await assert.rejects(r3f.ask("lock.open", { workspace: "ws" }), (e: unknown) => (e as { code?: string })?.code === "lock_exists");
   assert.equal(deleteUrls3f.length, 1, "readLockOnce resetGenesis (allowOther=false) MUST NOT delete H0 when station holds foreign otherHead");
   assert.equal(r3f.cloud.chains.get("ws")?.length, 1, "Cloud preserves H0 when allowOther=false probe sees foreign genesis");
+
+  // --- 3g. Astra R15 P1: moved workspace where another owner adds S2B on Cloud (advancing authority personal log while ws head stays H_moved) -> B's stale logs get 409 on both direct DELETE & 409 retry preserving H_moved; matching logs + all effective stations reset succeeds and opens fresh lock ---
+  const r3g = await rig(() => ({}), undefined, [S1, S2B], [], undefined, [], ownerView);
+  const inner3g = r3g.core.inner;
+  const s3gSigner = await inner3g.runner.run(Signer.make(r3g.host));
+  const pAliceSeed = new Uint8Array(32).fill(41);
+  const pAliceKey = `ed25519:${hex(ed25519.getPublicKey(pAliceSeed))}`;
+  const signP = (seed: Uint8Array, kid: string, e: Omit<Entry, "sig">): Entry => ({
+    ...e,
+    sig: { key: kid, alg: "Ed25519", sig: hex(ed25519.sign(signedBytes(entryHash(e)), seed)) },
+  });
+  const pFrankSeed = new Uint8Array(32).fill(42);
+  const pFrankKey = `ed25519:${hex(ed25519.getPublicKey(pFrankSeed))}`;
+  const aliceP0 = signP(pAliceSeed, pAliceKey, next("person:s1", null, 990, "genesis", { sub: "s1", device: { key: pAliceKey, id: ME, label: "alice-mac" } }));
+  const aliceRoot = entryHash(aliceP0);
+  const frankP0 = signP(pFrankSeed, pFrankKey, next("person:r2", null, 991, "genesis", { sub: "r2", device: { key: pFrankKey, id: PHONE, label: "frank-mac" } }));
+  const frankRoot = entryHash(frankP0);
+  const aliceChain: Entry[] = [aliceP0];
+  const frankChain: Entry[] = [frankP0];
+  const movedBodies: unknown[] = [];
+  let alicePrevBody: string | null = null;
+  const addStmt = (seed: Uint8Array, kid: string, chain: Entry[], root: string, kind: string, fields: Record<string, unknown>) => {
+    const body = { ws: "ws", kind, prev: alicePrevBody, salt: hex(new Uint8Array(16).fill(movedBodies.length + 1)), ...fields };
+    const h = bodyHash(body)!;
+    alicePrevBody = h;
+    movedBodies.push(body);
+    const prevHead: Head = { seq: chain.length - 1, hash: entryHash(chain.at(-1)!), genesis: root };
+    const e = signP(seed, kid, next(`person:${(chain[0]!.body as { sub: string }).sub}`, prevHead, 995 + movedBodies.length, "ws", { t: wsTag("ws", root), h }));
+    chain.push(e);
+    return e;
+  };
+  addStmt(pAliceSeed, pAliceKey, aliceChain, aliceRoot, "open", { origins: ["https://stillfail.test"], rp_id: "stillfail.test", cloud_keys: g.keys, email: "a@x.com" });
+  addStmt(pAliceSeed, pAliceKey, aliceChain, aliceRoot, "member", { sub: "r2", email: "b@x.com", lock: frankRoot, role: "owner" });
+  addStmt(pAliceSeed, pAliceKey, aliceChain, aliceRoot, "station", { key: S1 });
+  const wsG3g = wsGenesis("ws", s3gSigner, true, [{ key: S1, name: "studio" }], g.keys, ME, []);
+  const wsG3gHash = entryHash(wsG3g);
+  const wsMoved3g = s3gSigner.sign(next("ws", { seq: 0, hash: wsG3gHash, genesis: wsG3gHash }, 1001, "moved", { root: aliceRoot }));
+  const wsMovedHash = entryHash(wsMoved3g);
+  r3g.cloud.chains.set("ws", [wsG3g, wsMoved3g]);
+  const aliceHead0 = entryHash(aliceChain.at(-1)!);
+  const frankHead0 = entryHash(frankChain.at(-1)!);
+  // Cloud's authoritative personal-lock heads: Frank advances his personal lock on Cloud (e.g. adding S2B)!
+  const frankHead1 = "99".repeat(32);
+  r3g.cloud.personalHeads.set(`s1:${aliceRoot}`, aliceHead0);
+  r3g.cloud.personalHeads.set(`r2:${frankRoot}`, frankHead1);
+  let s1Moved3g: Entry[] = [wsG3g, wsMoved3g];
+  let deleteUrls3g: string[] = [];
+  inner3g.stations.requests.call = (addr, method, path, body) => {
+    if (addr.station === S1 && path.startsWith("/lock")) {
+      if (method === "GET" && (path === "/lock" || path.startsWith("/lock?after="))) {
+        const h = s1Moved3g.length === 0 ? null : { seq: s1Moved3g.length - 1, hash: entryHash(s1Moved3g.at(-1)!), genesis: entryHash(s1Moved3g[0]!) };
+        return Effect.succeed({ head: h, entries: [...s1Moved3g], serves: ["told", "forks", "bodies", "logs"] });
+      }
+      if (method === "GET" && path === "/lock/logs") {
+        return Effect.succeed({ chains: [{ genesis: aliceRoot, entries: aliceChain }, { genesis: frankRoot, entries: frankChain }] });
+      }
+      if (method === "GET" && path === "/lock/bodies") {
+        return Effect.succeed({ bodies: movedBodies, lacking: [] });
+      }
+      if (method === "GET" && path === "/lock/devices") {
+        return Effect.succeed({ devices: [] });
+      }
+      if (method === "POST" && path === "/lock" && body && typeof body === "object" && Array.isArray((body as { entries?: Entry[] }).entries)) {
+        s1Moved3g = [...(body as { entries: Entry[] }).entries];
+        return Effect.succeed({ taken: s1Moved3g.length, head: { seq: 0, hash: entryHash(s1Moved3g[0]!), genesis: entryHash(s1Moved3g[0]!) } });
+      }
+    }
+    return Effect.fail(new CoreError("offline", "offline"));
+  };
+  stationReplies(r3g.host, (req) => {
+    if (req.url.endsWith("/.well-known/stillfail-grant-keys")) return g.keys;
+    if (/\/v1\/workspaces\/ws\/lock(\?.*)?$/.test(req.url) && req.method === "DELETE") {
+      deleteUrls3g.push(req.url);
+      return r3g.cloud.reply(req);
+    }
+    return r3g.cloud.reply(req);
+  });
+  // Step 1: Device B reads moved workspace from S1 with stale Frank log (`frankHead0`, naming only [S1]).
+  await inner3g.runner.run(read(inner3g, "ws"));
+  assert.equal(held(inner3g, "ws")?.head?.hash, wsMovedHash, "B confirmed moved lock on S1");
+  // Step 2: S1 resets while S2B (added by Frank on Cloud at frankHead1) is unreachable!
+  s1Moved3g = [];
+  await inner3g.runner.run(read(inner3g, "ws"));
+  await r3g.host.time.pass(200);
+  assert.equal(deleteUrls3g.length, 1, "B sent conditional moved DELETE with &logs=");
+  const sentLogs = JSON.parse(new URL(deleteUrls3g[0]!).searchParams.get("logs") ?? "[]") as { sub: string; root: string; head: string }[];
+  assert.equal(sentLogs.some((l) => l.sub === "s1" && l.root === aliceRoot && l.head === aliceHead0), true);
+  assert.equal(sentLogs.some((l) => l.sub === "r2" && l.root === frankRoot && l.head === frankHead0), true);
+  assert.equal(r3g.cloud.chains.get("ws")?.length, 2, "Cloud returned 409 because Frank's authority personal log advanced (S2B added), preserving moved lock");
+  // Step 3: B retries open() for G2 -> 409 retry ALSO sends stale &logs= -> Cloud refuses 409 and preserves moved lock!
+  await r3g.host.time.pass(2_000);
+  await assert.rejects(r3g.ask("lock.open", { workspace: "ws" }), (e: unknown) => (e as { code?: string })?.code === "lock_exists");
+  assert.equal(r3g.cloud.chains.get("ws")?.length, 2, "409 retry with stale moved authority logs MUST preserve moved lock on Cloud");
+  // Step 4: When NO authority log advanced (Frank is still at frankHead0) and every effective station (S1) reset -> DELETE succeeds 200 and fresh open() succeeds!
+  r3g.cloud.personalHeads.set(`r2:${frankRoot}`, frankHead0);
+  await r3g.host.time.pass(2_000);
+  const freshMovedReopen = (await r3g.ask("lock.open", { workspace: "ws" })) as { head: Head };
+  assert.notEqual(freshMovedReopen.head.genesis, wsG3gHash, "once authority logs match and all effective stations are reset, fresh genesis opens cleanly");
+  assert.equal(r3g.cloud.chains.get("ws")?.length, 1);
 
   // --- 4. Astra R9 P1 #2 (readLockOnce missing `head`) + P2 #4 (open() stations[].pinned return shape on direct ACK & lost-ACK GET recovery) ---
   const r5 = await rig(() => ({}), undefined, S1, [], undefined, [], ownerView);
