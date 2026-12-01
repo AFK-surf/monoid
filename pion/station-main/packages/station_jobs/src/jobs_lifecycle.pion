@@ -1,6 +1,4 @@
-// Background job persistence, restart adoption/relaunch, follow/stop ticks, notify/screen endpoints, and upkeep.
-
-import "admit"
+// Background job persistence, restart adoption/relaunch, follow/stop ticks, and upkeep.
 
 import "base_codec"
 
@@ -54,70 +52,53 @@ fn job_state_persist_json(j : JobRecord) -> String {
   base_codec::json_stringify(base_codec::json_obj(fields))
 }
 
-fn job_json_str(j : base_codec::Json, key : String) -> String {
-  match station_common::json_str_field(j, key) {
-    Some(s) => s
-    None => ""
-  }
-}
-
-fn job_json_bool(j : base_codec::Json, key : String) -> Bool {
-  match station_common::json_bool_field(j, key) {
-    Some(b) => b
-    None => false
-  }
-}
-
 fn parse_persisted_job(text : String) -> Option[JobRecord] {
   let j = match base_codec::json_parse(text) {
     base_codec::JsonParseResult::Ok(v) => v
     _ => return None
   }
-  let id = job_json_str(j, "id")
+  let id = station_common::json_str_field(j, "id").unwrap_or("")
   if id.length() == 0 {
     return None
   }
-  let port = match json_opt_i64(j, "port") {
+  let port = match station_common::json_int64_field(j, "port") {
     Some(p) => Some(p.to_int())
     None => None
   }
-  let pgid = match json_opt_i64(j, "pgid") {
+  let pgid = match station_common::json_int64_field(j, "pgid") {
     Some(p) => Some(p.to_int())
     None => None
   }
-  let exit_code = match json_opt_i64(j, "exitCode") {
+  let exit_code = match station_common::json_int64_field(j, "exitCode") {
     Some(c) => Some(c.to_int())
     None => None
   }
-  let started_at = match json_opt_i64(j, "startedAt") {
-    Some(t) => t
-    None => 0.to_int64()
-  }
-  let restarts = match json_opt_i64(j, "restarts") {
+  let started_at = station_common::json_int64_field(j, "startedAt").unwrap_or(0.to_int64())
+  let restarts = match station_common::json_int64_field(j, "restarts") {
     Some(r) => r.to_int()
     None => 0
   }
   Some(JobRecord::{
     id: id,
-    session: job_json_str(j, "session"),
-    name: job_json_str(j, "name"),
-    command: job_json_str(j, "command"),
-    cwd: job_json_str(j, "cwd"),
+    session: station_common::json_str_field(j, "session").unwrap_or(""),
+    name: station_common::json_str_field(j, "name").unwrap_or(""),
+    command: station_common::json_str_field(j, "command").unwrap_or(""),
+    cwd: station_common::json_str_field(j, "cwd").unwrap_or(""),
     port: port,
-    token: job_json_str(j, "token"),
-    state: job_state_from_str(job_json_str(j, "state")),
+    token: station_common::json_str_field(j, "token").unwrap_or(""),
+    state: job_state_from_str(station_common::json_str_field(j, "state").unwrap_or("")),
     pgid: pgid,
-    start_time_ms: json_opt_i64(j, "startTimeMs"),
+    start_time_ms: station_common::json_int64_field(j, "startTimeMs"),
     exit_code: exit_code,
     started_at: started_at,
-    ended_at: json_opt_i64(j, "endedAt"),
+    ended_at: station_common::json_int64_field(j, "endedAt"),
     restarts: restarts,
-    log_path: job_json_str(j, "log"),
-    watch: job_json_bool(j, "watch"),
-    queued: job_json_bool(j, "queued"),
-    screen: job_json_bool(j, "screen"),
-    small: job_json_bool(j, "small"),
-    ran_at: json_opt_i64(j, "ranAt"),
+    log_path: station_common::json_str_field(j, "log").unwrap_or(""),
+    watch: station_common::json_bool_field(j, "watch").unwrap_or(false),
+    queued: station_common::json_bool_field(j, "queued").unwrap_or(false),
+    screen: station_common::json_bool_field(j, "screen").unwrap_or(false),
+    small: station_common::json_bool_field(j, "small").unwrap_or(false),
+    ran_at: station_common::json_int64_field(j, "ranAt"),
     notices: [],
     next_restart_at: None,
     stop_deadline_at: None,
@@ -139,6 +120,12 @@ pub fn JobManager::detach_all_for_handover(self : JobManager) -> Unit {
   }
 }
 
+/// Station restart/handover adoption (`jobs.ts` `relaunch`):
+/// loads persisted job records from `<data>/jobs/state/*.json`, checks `.exit` files and
+/// `still_ours(job, pgid)` (start-time check within 5s, preventing PID-reuse hijacking),
+/// adopts still-running jobs into `followed_jobs`, finalizes jobs that ended while the station
+/// was down, marks lost `remote_*` jobs as `Failed` (never re-spawning remote tasks), and
+/// relaunches non-remote jobs whose process died without an exit file (e.g. machine reboot).
 pub fn JobManager::relaunch(
   self : JobManager,
   now_ms : Int64,
@@ -592,177 +579,13 @@ pub fn JobManager::tick_stops(self : JobManager, now_ms : Int64) -> Array[String
   escalated
 }
 
-/// Lists jobs (newest first), optionally filtered by session key.
-
-pub fn JobManager::handle_notify(
-  self : JobManager,
-  authorization : String,
-  body : Bytes,
-  now_ms : Int64,
-) -> EndpointReply {
-  if body.length() > JOB_NOTIFY_BODY_LIMIT {
-    return EndpointReply::{
-      status: 400,
-      body: base_codec::json_obj([("error", base_codec::json_str("length limit exceeded"))]),
-    }
-  }
-  let token = if station_common::str_has_prefix(authorization, "Bearer ") {
-    station_common::slice_bytes_str((authorization).to_bytes(), 7, authorization.length())
-  } else {
-    ""
-  }
-  let job_id = match self.token_to_job.get(token) {
-    Some(id) => id
-    None => {
-      return EndpointReply::{
-        status: 400,
-        body: base_codec::json_obj([("error", base_codec::json_str("unknown job token"))]),
-      }
-    }
-  }
-  let job = match self.jobs.get(job_id) {
-    Some(j) => j
-    None => {
-      return EndpointReply::{
-        status: 400,
-        body: base_codec::json_obj([("error", base_codec::json_str("unknown job"))]),
-      }
-    }
-  }
-  let text = station_common::trim_ascii((body).to_string())
-  if text.length() == 0 {
-    return EndpointReply::{
-      status: 400,
-      body: base_codec::json_obj([("error", base_codec::json_str("empty notice"))]),
-    }
-  }
-  job.notices.push(JobNotice::{ at: now_ms, text: text })
-  self.tell_job(job, job_named(job) + ": " + text)
-  EndpointReply::{
-    status: 200,
-    body: base_codec::json_obj([("ok", base_codec::json_bool(true))]),
-  }
-}
-
-/// Handles `POST /jobs/screen` (`stillfail-job screen`: `take <pid>` / `give <pid>`).
-pub fn JobManager::handle_screen(
-  self : JobManager,
-  authorization : String,
-  body : String,
-  now_ms : Int64,
-  person_present : Bool = false,
-) -> EndpointReply {
-  let token = if station_common::str_has_prefix(authorization, "Bearer ") {
-    station_common::slice_bytes_str((authorization).to_bytes(), 7, authorization.length())
-  } else {
-    ""
-  }
-  let job_id = match self.token_to_job.get(token) {
-    Some(id) => id
-    None => {
-      return EndpointReply::{
-        status: 400,
-        body: base_codec::json_obj([("error", base_codec::json_str("unknown job token"))]),
-      }
-    }
-  }
-  let parts = sj_split_byte(station_common::trim_ascii(body), 32)
-  if parts.length() != 2 {
-    return EndpointReply::{
-      status: 400,
-      body: base_codec::json_obj([("error", base_codec::json_str("take <pid> or give <pid>"))]),
-    }
-  }
-  let verb = parts[0]
-  let pid = match sj_parse_int64(parts[1]) {
-    Some(p) => if p > 0.to_int64() { p.to_int() } else { -1 }
-    None => -1
-  }
-  if pid <= 0 || (verb != "take" && verb != "give") {
-    return EndpointReply::{
-      status: 400,
-      body: base_codec::json_obj([("error", base_codec::json_str("take <pid> or give <pid>"))]),
-    }
-  }
-  if verb == "give" {
-    let next : Array[admit::Claim] = []
-    for i in 0..<self.screen_claims.length() {
-      let c = self.screen_claims[i]
-      if !(c.job == job_id && c.pid == pid) {
-        next.push(c)
-      }
-    }
-    self.screen_claims = next
-    return EndpointReply::{
-      status: 200,
-      body: base_codec::json_obj([("screen", base_codec::json_str("given"))]),
-    }
-  }
-
-  let mut exists = false
-  for i in 0..<self.screen_claims.length() {
-    let c = self.screen_claims[i]
-    if c.job == job_id && c.pid == pid {
-      exists = true
-      break
-    }
-  }
-  if !exists {
-    self.screen_claims.push(admit::Claim::{
-      job: job_id,
-      pid: pid,
-      at: now_ms.to_double(),
-      held: false,
-      since: None,
-    })
-  }
-  let screen_jobs : Array[String] = []
-  for i in 0..<self.job_ids.length() {
-    match self.jobs.get(self.job_ids[i]) {
-      Some(j) => {
-        if j.screen && job_state_is_up(j.state) {
-          screen_jobs.push(j.id)
-        }
-      }
-      None => ()
-    }
-  }
-  self.screen_claims = admit::served(self.screen_claims, screen_jobs, now_ms.to_double(), person_present)
-  let mut mine_held = false
-  let mut place = 1
-  for i in 0..<self.screen_claims.length() {
-    let c = self.screen_claims[i]
-    if c.job == job_id && c.pid == pid {
-      mine_held = c.held
-      break
-    }
-    if !c.held {
-      place = place + 1
-    }
-  }
-  if mine_held {
-    EndpointReply::{
-      status: 200,
-      body: base_codec::json_obj([("screen", base_codec::json_str("yours"))]),
-    }
-  } else {
-    EndpointReply::{
-      status: 200,
-      body: base_codec::json_obj([
-        ("screen", base_codec::json_str("waiting")),
-        ("place", base_codec::json_int(place)),
-      ]),
-    }
-  }
-}
-
 fn log_file_job_id(name : String) -> Option[String] {
   if station_common::str_has_suffix(name, ".log.1.tmp") {
-    Some(station_common::slice_bytes_str((name).to_bytes(), 0, name.length() - 10))
+    Some(station_common::slice_bytes_str(name.to_bytes(), 0, name.length() - 10))
   } else if station_common::str_has_suffix(name, ".log.1") {
-    Some(station_common::slice_bytes_str((name).to_bytes(), 0, name.length() - 6))
+    Some(station_common::slice_bytes_str(name.to_bytes(), 0, name.length() - 6))
   } else if station_common::str_has_suffix(name, ".log") {
-    Some(station_common::slice_bytes_str((name).to_bytes(), 0, name.length() - 4))
+    Some(station_common::slice_bytes_str(name.to_bytes(), 0, name.length() - 4))
   } else {
     None
   }
@@ -773,9 +596,9 @@ fn exit_file_job_id(name : String) -> Option[String] {
     return None
   }
   if station_common::str_has_suffix(name, ".lost") {
-    Some(station_common::slice_bytes_str((name).to_bytes(), 0, name.length() - 5))
+    Some(station_common::slice_bytes_str(name.to_bytes(), 0, name.length() - 5))
   } else if station_common::str_has_suffix(name, ".tmp") {
-    Some(station_common::slice_bytes_str((name).to_bytes(), 0, name.length() - 4))
+    Some(station_common::slice_bytes_str(name.to_bytes(), 0, name.length() - 4))
   } else {
     Some(name)
   }
@@ -783,9 +606,9 @@ fn exit_file_job_id(name : String) -> Option[String] {
 
 fn state_file_job_id(name : String) -> Option[String] {
   if station_common::str_has_suffix(name, ".json.tmp") {
-    Some(station_common::slice_bytes_str((name).to_bytes(), 0, name.length() - 9))
+    Some(station_common::slice_bytes_str(name.to_bytes(), 0, name.length() - 9))
   } else if station_common::str_has_suffix(name, ".json") {
-    Some(station_common::slice_bytes_str((name).to_bytes(), 0, name.length() - 5))
+    Some(station_common::slice_bytes_str(name.to_bytes(), 0, name.length() - 5))
   } else {
     None
   }

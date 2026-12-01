@@ -1,4 +1,4 @@
-// Remote room/mirror adoption, incoming task persistence, and adopted task reconciliation.
+// Remote room/mirror adoption and adopted task reconciliation.
 
 import "base_codec"
 
@@ -6,6 +6,12 @@ import "nodepath"
 
 import "station_common"
 
+/// Scans `<data>/remote/sessions/*` and `<room>/mirrors/*` on startup to adopt rooms & mirrors
+/// created before a station restart so `sweep` and `remote_budget` govern them.
+/// - When `latest_in_checked` truncates past `latest_limit`, preserves the room/mirror (`last_used_at = now_ms`,
+///   aligned with TS `Infinity`) rather than falling back to a stale directory mtime.
+/// - Cross-checks `self.jobs` for any active `remote_*` job whose `cwd` lies inside a room or mirror
+///   so live remote work is never evicted.
 pub fn RemoteManager::adopt_existing(
   self : RemoteManager,
   now_ms : Int64,
@@ -79,7 +85,7 @@ pub fn RemoteManager::adopt_existing(
           if !est.is_file() || est.is_symlink() {
             continue
           }
-          let mname = station_common::slice_bytes_str((entry).to_bytes(), 0, entry.length() - 5)
+          let mname = station_common::slice_bytes_str(entry.to_bytes(), 0, entry.length() - 5)
           if !is_valid_mirror_name(mname) {
             continue
           }
@@ -268,166 +274,6 @@ fn RemoteManager::release_task_mirror_idle(self : RemoteManager, task : RemoteTa
   }
 }
 
-fn RemoteManager::ensure_room_v2(
-  self : RemoteManager,
-  workspace : String,
-  source_station : String,
-  source_session : String,
-  now_ms : Int64,
-) -> RemoteRoomRecord {
-  let rid = remote_room_id_v2(workspace, source_station, source_session)
-  match self.rooms.get(rid) {
-    Some(r) => {
-      if r.closed {
-        let _ = (self.fs.mkdir_p)(r.work_dir)
-      }
-      r.last_used_at = now_ms
-      r.closed = false
-      r
-    }
-    None => {
-      let work_dir = nodepath::join(self.fs.sep, [self.root, "sessions", rid, "work"])
-      let _ = (self.fs.mkdir_p)(work_dir)
-      let room = RemoteRoomRecord::{
-        room_id: rid,
-        workspace: workspace,
-        source_station: source_station,
-        source_session: source_session,
-        work_dir: work_dir,
-        last_used_at: now_ms,
-        closed: false,
-      }
-      self.rooms.set(rid, room)
-      self.room_ids.push(rid)
-      room
-    }
-  }
-}
-
-fn RemoteManager::persist_incoming_task(self : RemoteManager, task : RemoteTaskRecord) -> Result[Unit, String] {
-  if task.task_id.length() == 0 || task.workspace.length() == 0 || task.source_station.length() == 0 || task.source_session.length() == 0 {
-    return Ok(())
-  }
-  let dir = nodepath::join(self.fs.sep, [self.root, "incoming", task.task_id])
-  if !(self.fs.mkdir_p)(dir) {
-    return Err("failed to create incoming task dir")
-  }
-  let back_arr : Array[base_codec::Json] = []
-  for i in 0..<task.back_paths.length() {
-    back_arr.push(base_codec::json_str(task.back_paths[i]))
-  }
-  let spec_obj = match base_codec::json_parse(task.spec_json) {
-    base_codec::JsonParseResult::Ok(j) => j
-    base_codec::JsonParseResult::Err(_) => {
-      let sf : Array[(String, base_codec::Json)] = [
-        ("name", base_codec::json_str(task.name)),
-        ("command", base_codec::json_str(task.command)),
-        ("back", base_codec::json_arr(back_arr)),
-        ("screen", base_codec::json_bool(task.screen)),
-        ("small", base_codec::json_bool(task.small)),
-      ]
-      match task.dir_source {
-        Some(ds) => sf.push(("dir", base_codec::json_str(ds)))
-        None => ()
-      }
-      base_codec::json_obj(sf)
-    }
-  }
-  let upload_fields : Array[(String, base_codec::Json)] = []
-  let ukeys = task.uploads.keys()
-  for ui in 0..<ukeys.length() {
-    let uk = ukeys[ui]
-    match task.uploads.get(uk) {
-      Some(done) => upload_fields.push((uk, base_codec::json_bool(done)))
-      None => ()
-    }
-  }
-  // 1:1 Node/MB `remote_target.mbt:166` field names (`spec`, `workspace`, `station`, `session`, `key`, `layout`, `mirror`, `push`, `uploads`, `synced`, `collected`).
-  let fields : Array[(String, base_codec::Json)] = [
-    ("spec", spec_obj),
-    ("workspace", base_codec::json_str(task.workspace)),
-    ("station", base_codec::json_str(task.source_station)),
-    ("session", base_codec::json_str(task.source_session)),
-    ("key", base_codec::json_str(task.key)),
-    ("layout", base_codec::json_str("session")),
-    ("state", base_codec::json_str(remote_task_state_str(task.state))),
-    ("created_at", base_codec::json_int64(task.created_at)),
-    ("uploads", base_codec::json_obj(upload_fields)),
-    ("synced", base_codec::json_bool(task.synced)),
-    ("collected", base_codec::json_bool(task.collected)),
-    ("pending_results", base_codec::json_bool(task.pending_results)),
-  ]
-  match task.mirror_name {
-    Some(m) => fields.push(("mirror", base_codec::json_str(m)))
-    None => ()
-  }
-  match task.push_ref {
-    Some(p) => fields.push(("push", base_codec::json_str(p)))
-    None => ()
-  }
-  match task.job_id {
-    Some(j) => fields.push(("job_id", base_codec::json_str(j)))
-    None => ()
-  }
-  match task.exit_code {
-    Some(c) => fields.push(("exit_code", base_codec::json_int(c)))
-    None => ()
-  }
-  match task.queued_at {
-    Some(q) => fields.push(("queued_at", base_codec::json_int64(q)))
-    None => ()
-  }
-  match task.started_at {
-    Some(s) => fields.push(("started_at", base_codec::json_int64(s)))
-    None => ()
-  }
-  match task.ended_at {
-    Some(e) => fields.push(("ended_at", base_codec::json_int64(e)))
-    None => ()
-  }
-  let path = nodepath::join(self.fs.sep, [dir, "task.json"])
-  // Preserve unknown top-level fields from an existing on-disk `task.json` (e.g. Node's `safe`,
-  // `sandbox`, `pushed`) so rollback/cutover never drops foreign metadata.
-  match (self.fs.read_file)(path) {
-    Some(existing_raw) => match base_codec::json_parse(existing_raw) {
-      base_codec::JsonParseResult::Ok(base_codec::Json::Obj(old_fields)) => {
-        let managed : Map[String, Bool] = Map::new()
-        for fi in 0..<fields.length() {
-          let (fk, _) = fields[fi]
-          managed.set(fk, true)
-        }
-        managed.set("mirror", true)
-        managed.set("push", true)
-        managed.set("job_id", true)
-        managed.set("exit_code", true)
-        managed.set("queued_at", true)
-        managed.set("started_at", true)
-        managed.set("ended_at", true)
-        for oi in 0..<old_fields.length() {
-          let (ok, ov) = old_fields[oi]
-          if !managed.contains(ok) {
-            fields.push((ok, ov))
-          }
-        }
-      }
-      _ => ()
-    }
-    None => ()
-  }
-  let tmp = path + ".tmp"
-  let data = (base_codec::json_stringify(base_codec::json_obj(fields)) + "\n").to_bytes()
-  if !(self.fs.write_file_mode)(tmp, data, 384, false) {
-    return Err("failed to write task.json")
-  }
-  if !(self.fs.rename)(tmp, path) {
-    let _ = (self.fs.remove_file)(tmp)
-    return Err("failed to rename task.json")
-  }
-  Ok(())
-}
-
-/// Reloads persisted `<data>/remote/incoming/<task_id>/task.json` records (both Node/MB and Pion format)
-/// and reconciles them against adopted `self.jobs` records.
 fn is_safe_adopt_component(name : String) -> Bool {
   if name.length() == 0 || name == "." || name == ".." || station_common::str_has_prefix(name, ".") {
     return false

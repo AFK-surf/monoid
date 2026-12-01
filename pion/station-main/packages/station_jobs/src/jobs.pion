@@ -19,7 +19,6 @@ import "station_sys"
 pub let JOB_LOGS_KEPT_MS : Int64 = 1209600000.to_int64() // 14 days
 pub let JOB_FILES_ORPHAN_MS : Int64 = 3600000.to_int64() // 1 hour
 pub let JOB_LOG_LINES_DEFAULT : Int = 50
-pub let JOB_NOTICES_SHOWN : Int = 20
 pub let JOB_NOTIFY_BODY_LIMIT : Int = 64 * 1024
 pub let JOB_STOP_GRACE_MS : Int64 = 5000.to_int64()
 pub let STILL_OURS_TOLERANCE_MS : Int64 = 5000.to_int64()
@@ -386,10 +385,10 @@ pub fn JobManager::new(
 fn default_job_name(name : String, command : String) -> String {
   let trimmed = station_common::trim_ascii(name)
   if trimmed.length() > 0 {
-    return if trimmed.length() > 60 { station_common::slice_bytes_str((trimmed).to_bytes(), 0, 60) } else { trimmed }
+    return if trimmed.length() > 60 { station_common::slice_bytes_str(trimmed.to_bytes(), 0, 60) } else { trimmed }
   }
   let cmd_t = station_common::trim_ascii(command)
-  let parts = sj_split_byte(cmd_t, 32)
+  let parts = cmd_t.split(" ")
   if parts.length() > 0 && parts[0].length() > 0 {
     parts[0]
   } else {
@@ -428,11 +427,11 @@ pub fn JobManager::build_env(self : JobManager, job : JobRecord) -> Array[String
   let mut saw_path = false
   for i in 0..<base.length() {
     let entry = base[i]
-    let eq = sj_index_of(entry, "=", 0)
+    let eq = entry.index_of("=")
     if eq <= 0 {
       continue
     }
-    let k = station_common::slice_bytes_str((entry).to_bytes(), 0, eq)
+    let k = station_common::slice_bytes_str(entry.to_bytes(), 0, eq)
     if k == "STILLFAIL_JOB_ID"
     || k == "STILLFAIL_JOB_TOKEN"
     || k == "STILLFAIL_JOB_NOTIFY"
@@ -449,7 +448,7 @@ pub fn JobManager::build_env(self : JobManager, job : JobRecord) -> Array[String
     }
     if k == "PATH" {
       saw_path = true
-      let rest = station_common::slice_bytes_str((entry).to_bytes(), eq + 1, entry.length())
+      let rest = station_common::slice_bytes_str(entry.to_bytes(), eq + 1, entry.length())
       let new_path = if rest.length() > 0 { bin_dir + path_sep + rest } else { bin_dir }
       env.push("PATH=" + new_path)
     } else {
@@ -464,7 +463,7 @@ pub fn JobManager::build_env(self : JobManager, job : JobRecord) -> Array[String
   env.push("STILLFAIL_JOB_NOTIFY=" + self.notify_url)
   if self.notify_url.length() > 0 {
     let peer_url = if station_common::str_has_suffix(self.notify_url, "/jobs/notify") {
-      station_common::slice_bytes_str((self.notify_url).to_bytes(), 0, self.notify_url.length() - 12) + "/peer"
+      station_common::slice_bytes_str(self.notify_url.to_bytes(), 0, self.notify_url.length() - 12) + "/peer"
     } else {
       ""
     }
@@ -472,7 +471,7 @@ pub fn JobManager::build_env(self : JobManager, job : JobRecord) -> Array[String
       env.push("STILLFAIL_PEER_HTTP=" + peer_url)
     }
     let screen_url = if station_common::str_has_suffix(self.notify_url, "/notify") {
-      station_common::slice_bytes_str((self.notify_url).to_bytes(), 0, self.notify_url.length() - 7) + "/screen"
+      station_common::slice_bytes_str(self.notify_url.to_bytes(), 0, self.notify_url.length() - 7) + "/screen"
     } else {
       self.notify_url + "/screen"
     }
@@ -607,7 +606,7 @@ pub fn JobManager::start(
           if t.length() < 8 {
             return Err("random job id token too short")
           }
-          station_common::slice_bytes_str((t).to_bytes(), 0, 8)
+          station_common::slice_bytes_str(t.to_bytes(), 0, 8)
         }
         Err(e) => return Err("failed to generate job id: " + e)
       }
@@ -851,13 +850,7 @@ pub fn JobManager::still_ours(self : JobManager, job : JobRecord, pgid : Int) ->
   }
 }
 
-/// Station restart/handover adoption (`jobs.ts` `relaunch`):
-/// loads persisted job records from `<data>/jobs/state/*.json`, checks `.exit` files and
-/// `still_ours(job, pgid)` (start-time check within 5s, preventing PID-reuse hijacking),
-/// adopts still-running jobs into `followed_jobs`, finalizes jobs that ended while the station
-/// was down, marks lost `remote_*` jobs as `Failed` (never re-spawning remote tasks), and
-/// relaunches non-remote jobs whose process died without an exit file (e.g. machine reboot).
-
+/// Lists jobs (newest first), optionally filtered by session key.
 pub fn JobManager::list(self : JobManager, session_opt : Option[String] = None) -> Array[JobRecord] {
   let out : Array[JobRecord] = []
   let mut i = self.job_ids.length() - 1
@@ -884,7 +877,7 @@ pub fn tail_text_lines(text : String, lines : Int) -> String {
   if lines <= 0 || text.length() == 0 {
     return ""
   }
-  let all = sj_split_byte(text, 10) // '\n'
+  let all = text.split("\n")
   let mut end = all.length()
   if end > 0 && all[end - 1].length() == 0 {
     end = end - 1
@@ -1056,41 +1049,5 @@ pub fn JobManager::running_counts(self : JobManager) -> RunningCounts {
     jobs: jobs,
     services: services,
     turns: 0,
-  }
-}
-
-/// Handles `POST /jobs/notify` (`stillfail-job notify <words>`).
-
-pub fn preview_target(path : String) -> Option[(Int, String)] {
-  if !station_common::str_has_prefix(path, "/preview/") {
-    return None
-  }
-  let rest = station_common::slice_bytes_str((path).to_bytes(), 9, path.length())
-  let slash = sj_index_of(rest, "/", 0)
-  let (port_str, target) = if slash >= 0 {
-    (station_common::slice_bytes_str((rest).to_bytes(), 0, slash), station_common::slice_bytes_str((rest).to_bytes(), slash, rest.length()))
-  } else {
-    (rest, "/")
-  }
-  if port_str.length() == 0 || port_str.length() > 5 {
-    return None
-  }
-  let p_raw = port_str.to_bytes()
-  for i in 0..<p_raw.length() {
-    let b = p_raw[i].to_int() & 0xFF
-    if b < 48 || b > 57 {
-      return None
-    }
-  }
-  match sj_parse_int64(port_str) {
-    Some(n) => {
-      let port = n.to_int()
-      if port >= 1 && port <= 65535 {
-        Some((port, target))
-      } else {
-        None
-      }
-    }
-    None => None
   }
 }

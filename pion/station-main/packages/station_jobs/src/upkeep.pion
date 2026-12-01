@@ -29,7 +29,6 @@ pub let THUMBS_CAP : Int64 = 512.to_int64() * MIB
 pub let CONFIG_BACKUPS_KEPT : Int = 3
 pub let NODE_PART_MS : Int64 = DAY_MS
 pub let BOARD_FILES_GONE_MS : Int64 = DAY_MS
-pub let ORPHAN_ROOM_MS : Int64 = DAY_MS
 pub let ORPHAN_ROOM_EVERY_MS : Int64 = DAY_MS
 pub let REPO_BRANCHES_EVERY_MS : Int64 = DAY_MS
 pub let REPO_BUNDLE_MS : Int64 = 30.to_int64() * DAY_MS
@@ -46,20 +45,12 @@ pub let EXTERNAL_NO_GAIN_BACKOFF_MS : Int64 = 6.to_int64() * HOUR_MS
 pub let MBC_IDLE_OK_MS : Int64 = 12.to_int64() * HOUR_MS
 pub let MBC_IDLE_SOFT_MS : Int64 = 3.to_int64() * HOUR_MS
 pub let MBC_IDLE_LOW_MS : Int64 = HOUR_MS
-pub let CARGO_TARGET_IDLE_OK_MS : Int64 = 3.to_int64() * DAY_MS
-pub let CARGO_TARGET_IDLE_SOFT_MS : Int64 = DAY_MS
-pub let CARGO_TARGET_IDLE_LOW_MS : Int64 = 6.to_int64() * HOUR_MS
-pub let CACHEDIR_TAG_SIGNATURE : String = "Signature: 8a477f597d28d172789f06886806bc55"
 
 pub let UPKEEP_STATE_FILE : String = "upkeep-state.json"
 pub let IDLE_MEASURED_MAX : Int = 4096
 pub let IDLE_MEASURED_VERSION : Int = 3
 /// Exact prefix from `station/src/sessions/archive.ts:311`.
 pub let ARCHIVE_WORKTREE_LOCK_PREFIX : String = "still.fail archived workspace: "
-
-// ---------------------------------------------------------------------------
-// STORAGE_MANIFEST
-// ---------------------------------------------------------------------------
 
 pub struct UpkeepState {
   pub idle_measured_version : Int
@@ -105,10 +96,6 @@ pub fn empty_upkeep_patch() -> UpkeepStatePatch {
   }
 }
 
-fn json_opt_i64(j : base_codec::Json, key : String) -> Option[Int64] {
-  station_common::json_int64_field(j, key)
-}
-
 fn trim_idle_measured(
   keys : Array[String],
   vals : Array[Int64],
@@ -129,7 +116,7 @@ pub fn parse_upkeep_state(text : String) -> UpkeepState {
     base_codec::JsonParseResult::Ok(j) => {
       match j {
         base_codec::Json::Obj(_) => {
-          let ver = match json_opt_i64(j, "idleMeasuredVersion") {
+          let ver = match station_common::json_int64_field(j, "idleMeasuredVersion") {
             Some(v) => v.to_int()
             None => 1
           }
@@ -166,11 +153,11 @@ pub fn parse_upkeep_state(text : String) -> UpkeepState {
             idle_measured_version: if current_ver { IDLE_MEASURED_VERSION } else { 1 },
             idle_measured_keys: tk,
             idle_measured_vals: tv,
-            last_repo_branches_at: json_opt_i64(j, "lastRepoBranchesAt"),
-            last_orphan_rooms_at: json_opt_i64(j, "lastOrphanRoomsAt"),
-            last_full_relieve_at: json_opt_i64(j, "lastFullRelieveAt"),
-            last_archive_upkeep_at: json_opt_i64(j, "lastArchiveUpkeepAt"),
-            last_external_caches_at: json_opt_i64(j, "lastExternalCachesAt"),
+            last_repo_branches_at: station_common::json_int64_field(j, "lastRepoBranchesAt"),
+            last_orphan_rooms_at: station_common::json_int64_field(j, "lastOrphanRoomsAt"),
+            last_full_relieve_at: station_common::json_int64_field(j, "lastFullRelieveAt"),
+            last_archive_upkeep_at: station_common::json_int64_field(j, "lastArchiveUpkeepAt"),
+            last_external_caches_at: station_common::json_int64_field(j, "lastExternalCachesAt"),
           }
         }
         _ => empty_upkeep_state()
@@ -399,7 +386,7 @@ pub fn prune_stale_job_states(
             if state_s == "queued" || state_s == "running" || state_s == "stopping" {
               false
             } else {
-              let ref_ts = match json_opt_i64(j, "endedAt") {
+              let ref_ts = match station_common::json_int64_field(j, "endedAt") {
                 Some(t) => t
                 None => st.mtime_ms
               }

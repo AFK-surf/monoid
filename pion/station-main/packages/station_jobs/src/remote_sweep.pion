@@ -6,10 +6,6 @@ import "nodepath"
 
 import "station_common"
 
-fn RemoteManager::get(self : RemoteManager, key : String) -> Option[RemoteTaskRecord] {
-  self.tasks.get(key)
-}
-
 fn RemoteManager::log(
   self : RemoteManager,
   key : String,

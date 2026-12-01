@@ -178,7 +178,14 @@ pub fn route_input(phase : ActorPhase) -> InputRoute {
   }
 }
 
-/// Evaluates what to do when a runtime turn ends (`actor_run.mbt:2866-2890` `on_turn_ended` 1:1).
+/// Evaluates what to do when a runtime turn ends (`actor_run.mbt:2866-2890` `on_turn_ended` 1:1):
+/// - Plain text answers are never forwarded; turns must declare `all_done`, `need_human`, or `waiting`.
+/// - When a turn ends without a declared state (or posted after a terminal state without declaring anew):
+///   1. If the turn posted AND a pending card it posted still waits (`cardAsks`): IMMEDIATELY end
+///      `ForceNeedHuman` without re-prompting first!
+///   2. Else if the turn posted AND `reprompt_count >= min(max_nudges, 1)`: end `ForceAllDone`.
+///   3. Else if `reprompt_count < max_nudges`: re-prompt while keeping the session running (never flash stopped).
+///   4. Otherwise: `EndUndeclared`.
 pub fn evaluate_turn_end_with_limit(
   declared : TurnDeclared,
   posted : Bool,
@@ -316,14 +323,6 @@ pub fn SessionActor::pop_next_with_meta(self : SessionActor) -> Option[(ActorWor
   Some((first.work, first.meta))
 }
 
-/// Pops the next queued work item in strict FIFO order.
-pub fn SessionActor::pop_next(self : SessionActor) -> Option[ActorWork] {
-  match self.pop_next_with_meta() {
-    Some((item, _)) => Some(item)
-    None => None
-  }
-}
-
 fn SessionActor::start_prompt_now(
   self : SessionActor,
   text : String,
@@ -384,8 +383,10 @@ pub fn SessionActor::enqueue_internal_notice(self : SessionActor, text : String)
   }
 }
 
-/// Pops and starts the first queued Prompt/Deliver/Steer in strict FIFO order,
-/// then falls back to `pending_internal_notices` when `queue` has no pending prompt.
+/// Pops and starts the first queued Prompt/Deliver/Steer in strict FIFO order (draining any
+/// leading barriers first), then falls back to `pending_internal_notices` when `queue` has no
+/// pending prompt. A residual `Steer` left at queue head after a turn ends becomes the next
+/// turn's prompt so the actor never deadlocks in Idle.
 pub fn SessionActor::pump_next_prompt(self : SessionActor) -> Unit {
   while self.queue.length() > 0 {
     match self.queue[0].work {

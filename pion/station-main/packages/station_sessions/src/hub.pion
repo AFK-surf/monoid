@@ -49,7 +49,12 @@ pub enum ThreadAcceptAction {
   DeliverActive
 }
 
-/// Evaluates how a platform thread message is handled for a session (`hub.ts:1261-1278` `acceptInTurn` 1:1).
+/// Evaluates how a platform thread message is handled for a session (`hub.ts:1261-1278` `acceptInTurn` 1:1):
+/// - `out = left || archived_by == "manual" || thread_hidden_by == "manual"`.
+/// - When `out`:
+///   - `addressed == true` (direct mention of this bot): restore whole conversation & deliver.
+///   - `addressed == false` (unaddressed or mention of another bot): record only, no wake, no file fetch.
+/// - Otherwise: if archived (`archived_at != None`, e.g. auto-archived), restore & deliver; else deliver active.
 pub fn accept_in_turn_full(
   archived_at : Option[Int64],
   archived_by : String,
@@ -80,6 +85,9 @@ pub fn accept_in_turn(
   accept_in_turn_full(archived_at, archived_by, false, "", addressed)
 }
 
+/// Validates a person email tag 1:1 with `station/src/agents/instructions.ts:170` `personTag`:
+/// rejects empty, `"local"`, `slack:*`, missing/multiple `@`, `@` at start/end, or any whitespace.
+/// Other characters (such as `+` or `..` in non-plain emails) are accepted by `personTag` (which hashes them).
 fn is_valid_person_tag(raw : String) -> Bool {
   let s = station_common::ascii_lower(js_json::trim_js(raw))
   if s.length() < 3 || s == "local" || s.starts_with("slack:") {

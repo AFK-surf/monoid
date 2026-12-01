@@ -78,51 +78,8 @@ pub struct FsPort {
 }
 
 // ---------------------------------------------------------------------------
-// Shared string / byte helpers for the `station_jobs` package
+// Shared helpers for the `station_jobs` package
 // ---------------------------------------------------------------------------
-
-pub fn sj_index_of(s : String, needle : String, from : Int) -> Int {
-  let sr = s.to_bytes()
-  let nr = needle.to_bytes()
-  let sn = sr.length()
-  let nn = nr.length()
-  if nn == 0 {
-    return if from < 0 { 0 } else if from > sn { sn } else { from }
-  }
-  let start = if from < 0 { 0 } else { from }
-  if start + nn > sn {
-    return -1
-  }
-  for i in start..<(sn - nn + 1) {
-    let mut matched = true
-    for j in 0..<nn {
-      if sr[i + j] != nr[j] {
-        matched = false
-        break
-      }
-    }
-    if matched {
-      return i
-    }
-  }
-  -1
-}
-
-pub fn sj_split_byte(s : String, sep : Int) -> Array[String] {
-  let raw = s.to_bytes()
-  let out : Array[String] = []
-  let mut sb = StringBuilder::new()
-  for i in 0..<raw.length() {
-    if (raw[i].to_int() & 0xFF) == sep {
-      out.push(sb.to_string())
-      sb = StringBuilder::new()
-    } else {
-      sb.write_byte(raw[i])
-    }
-  }
-  out.push(sb.to_string())
-  out
-}
 
 pub fn sj_parse_int64(s : String) -> Option[Int64] {
   base_codec::parse_int64_str(station_common::trim_ascii(s))
@@ -130,7 +87,7 @@ pub fn sj_parse_int64(s : String) -> Option[Int64] {
 
 /// Parses `"kind|size|exec|mtime_ms|dev"` or `"kind|size|exec|mtime_ms|dev|ino"`.
 pub fn parse_lstat_str(raw : String) -> Option[FsStat] {
-  let parts = sj_split_byte(raw, 124) // '|'
+  let parts = raw.split("|")
   if parts.length() < 5 {
     return None
   }
@@ -464,19 +421,6 @@ pub struct WalkOptions {
   pub need_stat : Bool
   pub follow_root : Bool
   pub follow_links : Bool
-}
-
-pub fn default_walk_options() -> WalkOptions {
-  WalkOptions::{
-    same_device: true,
-    max_entries: WALK_MAX_ENTRIES,
-    max_depth: WALK_MAX_DEPTH,
-    max_duration_ms: WALK_MAX_DURATION_MS,
-    yield_every: WALK_YIELD_EVERY,
-    need_stat: false,
-    follow_root: false,
-    follow_links: false,
-  }
 }
 
 pub struct WalkResult {
@@ -1053,13 +997,5 @@ pub fn latest_in_checked(fs : FsPort, path : String, most : Int = LATEST_MOST) -
     LatestInStatus::Empty
   } else {
     LatestInStatus::Found(latest)
-  }
-}
-
-/// Newest mtime under `path`, or `None` if the walk was truncated or found nothing.
-pub fn latest_in(fs : FsPort, path : String, most : Int = LATEST_MOST) -> Option[Int64] {
-  match latest_in_checked(fs, path, most) {
-    LatestInStatus::Found(ts) => Some(ts)
-    _ => None
   }
 }

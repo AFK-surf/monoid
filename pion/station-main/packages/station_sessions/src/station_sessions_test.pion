@@ -59,10 +59,31 @@ test "actor serial queue, idle->prompt, running->steer, starting->queue" {
     InputRoute::Queue => ()
     _ => panic("expected Queue when starting")
   }
-  match a2.pop_next() {
-    Some(ActorWork::Prompt(t)) => expect(t == "queued msg", "FIFO prompt preserved")
+  match a2.pop_next_with_meta() {
+    Some((ActorWork::Prompt(t), _)) => expect(t == "queued msg", "FIFO prompt preserved")
     _ => panic("expected queued Prompt")
   }
+}
+
+test "R2 residual Steer drain: Running -> Steer -> AllDone promotes steer without deadlocking Idle" {
+  let a = SessionActor::new("s-steer-drain", "claude")
+  let _ = a.submit_input("go")
+  let r_steer = a.submit_input("steer me")
+  match r_steer {
+    InputRoute::Steer => ()
+    _ => panic("expected Steer while running")
+  }
+  a.record_state(TurnDeclared::AllDone("done"))
+  let _ = a.on_turn_ended(false, 1000L)
+  expect(a.started_prompts.length() == 2 && a.started_prompts[1] == "steer me", "residual Steer promoted to next turn")
+  match a.phase {
+    ActorPhase::Running => ()
+    _ => panic("actor must be Running on promoted steer, not stuck Idle")
+  }
+  let _ = a.submit_input("next")
+  a.record_state(TurnDeclared::AllDone("done2"))
+  let _ = a.on_turn_ended(false, 2000L)
+  expect(a.started_prompts.length() == 3 && a.started_prompts[2] == "next", "next runs in order after steer me")
 }
 
 test "goesOn single reprompt without flashing stopped, then all_done or need_human" {
@@ -498,10 +519,8 @@ test "tier models: an old Devin Fusion name with its lead's level is the pair" {
   expect(devin_fusion_base("fusion-gpt-6-sol-high-sidekick-swe-2-medium") == "fusion-gpt-6-sol-sidekick-swe-2-medium", "base")
 }
 
-test "model_unsupported: detail check, retryable classification, and bounded non-looping fallback pick" {
+test "model_unsupported: retryable classification and bounded non-looping fallback pick" {
   let detail = "model_unsupported: The 'gpt-6.2-astra' model is not supported when using Codex with a ChatGPT account."
-  expect(is_model_unsupported_detail(detail), "detects model_unsupported prefix")
-  expect(!is_model_unsupported_detail("auth: 401"), "does not match auth")
   expect(is_failed_again(Some("failed"), None, Some(detail)), "model_unsupported is retryable like model")
   expect(
     pick_model_unsupported_fallback(["p1", "p2", "p3"], "p1", [], false) == Some("p2"),

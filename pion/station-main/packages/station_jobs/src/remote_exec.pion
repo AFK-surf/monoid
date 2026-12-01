@@ -8,14 +8,14 @@ import "nodepath"
 
 import "station_common"
 
-fn RemoteManager::ensure_room(
+fn RemoteManager::ensure_room_v2(
   self : RemoteManager,
   workspace : String,
   source_station : String,
   source_session : String,
   now_ms : Int64,
 ) -> RemoteRoomRecord {
-  let rid = remote_room_id(workspace, source_station, source_session)
+  let rid = remote_room_id_v2(workspace, source_station, source_session)
   match self.rooms.get(rid) {
     Some(r) => {
       if r.closed {
@@ -44,92 +44,137 @@ fn RemoteManager::ensure_room(
   }
 }
 
+fn RemoteManager::persist_incoming_task(self : RemoteManager, task : RemoteTaskRecord) -> Result[Unit, String] {
+  if task.task_id.length() == 0 || task.workspace.length() == 0 || task.source_station.length() == 0 || task.source_session.length() == 0 {
+    return Ok(())
+  }
+  let dir = nodepath::join(self.fs.sep, [self.root, "incoming", task.task_id])
+  if !(self.fs.mkdir_p)(dir) {
+    return Err("failed to create incoming task dir")
+  }
+  let back_arr : Array[base_codec::Json] = []
+  for i in 0..<task.back_paths.length() {
+    back_arr.push(base_codec::json_str(task.back_paths[i]))
+  }
+  let spec_obj = match base_codec::json_parse(task.spec_json) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(_) => {
+      let sf : Array[(String, base_codec::Json)] = [
+        ("name", base_codec::json_str(task.name)),
+        ("command", base_codec::json_str(task.command)),
+        ("back", base_codec::json_arr(back_arr)),
+        ("screen", base_codec::json_bool(task.screen)),
+        ("small", base_codec::json_bool(task.small)),
+      ]
+      match task.dir_source {
+        Some(ds) => sf.push(("dir", base_codec::json_str(ds)))
+        None => ()
+      }
+      base_codec::json_obj(sf)
+    }
+  }
+  let upload_fields : Array[(String, base_codec::Json)] = []
+  let ukeys = task.uploads.keys()
+  for ui in 0..<ukeys.length() {
+    let uk = ukeys[ui]
+    match task.uploads.get(uk) {
+      Some(done) => upload_fields.push((uk, base_codec::json_bool(done)))
+      None => ()
+    }
+  }
+  // 1:1 Node/MB `remote_target.mbt:166` field names (`spec`, `workspace`, `station`, `session`, `key`, `layout`, `mirror`, `push`, `uploads`, `synced`, `collected`).
+  let fields : Array[(String, base_codec::Json)] = [
+    ("spec", spec_obj),
+    ("workspace", base_codec::json_str(task.workspace)),
+    ("station", base_codec::json_str(task.source_station)),
+    ("session", base_codec::json_str(task.source_session)),
+    ("key", base_codec::json_str(task.key)),
+    ("layout", base_codec::json_str("session")),
+    ("state", base_codec::json_str(remote_task_state_str(task.state))),
+    ("created_at", base_codec::json_int64(task.created_at)),
+    ("uploads", base_codec::json_obj(upload_fields)),
+    ("synced", base_codec::json_bool(task.synced)),
+    ("collected", base_codec::json_bool(task.collected)),
+    ("pending_results", base_codec::json_bool(task.pending_results)),
+  ]
+  match task.mirror_name {
+    Some(m) => fields.push(("mirror", base_codec::json_str(m)))
+    None => ()
+  }
+  match task.push_ref {
+    Some(p) => fields.push(("push", base_codec::json_str(p)))
+    None => ()
+  }
+  match task.job_id {
+    Some(j) => fields.push(("job_id", base_codec::json_str(j)))
+    None => ()
+  }
+  match task.exit_code {
+    Some(c) => fields.push(("exit_code", base_codec::json_int(c)))
+    None => ()
+  }
+  match task.queued_at {
+    Some(q) => fields.push(("queued_at", base_codec::json_int64(q)))
+    None => ()
+  }
+  match task.started_at {
+    Some(s) => fields.push(("started_at", base_codec::json_int64(s)))
+    None => ()
+  }
+  match task.ended_at {
+    Some(e) => fields.push(("ended_at", base_codec::json_int64(e)))
+    None => ()
+  }
+  let path = nodepath::join(self.fs.sep, [dir, "task.json"])
+  // Preserve unknown top-level fields from an existing on-disk `task.json` (e.g. Node's `safe`,
+  // `sandbox`, `pushed`) so rollback/cutover never drops foreign metadata.
+  match (self.fs.read_file)(path) {
+    Some(existing_raw) => match base_codec::json_parse(existing_raw) {
+      base_codec::JsonParseResult::Ok(base_codec::Json::Obj(old_fields)) => {
+        let managed : Map[String, Bool] = Map::new()
+        for fi in 0..<fields.length() {
+          let (fk, _) = fields[fi]
+          managed.set(fk, true)
+        }
+        managed.set("mirror", true)
+        managed.set("push", true)
+        managed.set("job_id", true)
+        managed.set("exit_code", true)
+        managed.set("queued_at", true)
+        managed.set("started_at", true)
+        managed.set("ended_at", true)
+        for oi in 0..<old_fields.length() {
+          let (ok, ov) = old_fields[oi]
+          if !managed.contains(ok) {
+            fields.push((ok, ov))
+          }
+        }
+      }
+      _ => ()
+    }
+    None => ()
+  }
+  let tmp = path + ".tmp"
+  let data = (base_codec::json_stringify(base_codec::json_obj(fields)) + "\n").to_bytes()
+  if !(self.fs.write_file_mode)(tmp, data, 384, false) {
+    return Err("failed to write task.json")
+  }
+  if !(self.fs.rename)(tmp, path) {
+    let _ = (self.fs.remove_file)(tmp)
+    return Err("failed to rename task.json")
+  }
+  Ok(())
+}
+
 fn is_valid_mirror_name(mname : String) -> Bool {
   if mname.length() == 0 || mname == "." || mname == ".." {
     return false
   }
   // Reject both POSIX '/' and Windows '\\' separators.
-  if sj_index_of(mname, "/", 0) >= 0 || sj_index_of(mname, "\\", 0) >= 0 {
+  if mname.index_of("/") >= 0 || mname.index_of("\\") >= 0 {
     return false
   }
   true
-}
-
-/// Prepares a remote task under `req.key`. Idempotent when `req.key` already exists.
-fn RemoteManager::prepare(
-  self : RemoteManager,
-  req : RemotePrepareRequest,
-  now_ms : Int64,
-) -> Result[RemoteTaskRecord, String] {
-  if req.key.length() == 0 {
-    return Err("task key is required")
-  }
-  if req.command.length() == 0 {
-    return Err("task command is required")
-  }
-  match self.tasks.get(req.key) {
-    Some(existing) => return Ok(existing)
-    None => ()
-  }
-  let room = self.ensure_room(req.workspace, req.source_station, req.source_session, now_ms)
-  match req.mirror_name {
-    Some(mname) => {
-      if !is_valid_mirror_name(mname) {
-        return Err("invalid mirror name: " + mname)
-      }
-      let mk = mirror_compound_key(room.room_id, mname)
-      if !self.mirrors_map.contains(mk) {
-        let mpath = nodepath::join(self.fs.sep, [self.root, "sessions", room.room_id, "mirrors", mname])
-        let _ = (self.fs.mkdir_p)(mpath)
-        self.mirrors_map.set(
-          mk,
-          MirrorRecord::{
-            name: mname,
-            room_id: room.room_id,
-            path: mpath,
-            state: MirrorState::Idle,
-            active_task: None,
-            last_used_at: now_ms,
-            bytes: 0.to_int64(),
-            manifest_hash: "",
-          },
-        )
-        self.mirror_keys.push(mk)
-      }
-    }
-    None => ()
-  }
-  let task = RemoteTaskRecord::{
-    task_id: req.key,
-    key: req.key,
-    room_id: room.room_id,
-    workspace: req.workspace,
-    source_station: req.source_station,
-    source_session: req.source_session,
-    name: if req.name.length() > 0 { req.name } else { req.key },
-    command: req.command,
-    mirror_name: req.mirror_name,
-    dir_source: req.mirror_name,
-    spec_json: "",
-    back_paths: req.back_paths,
-    screen: req.screen,
-    small: req.small,
-    push_ref: None,
-    uploads: Map::new(),
-    synced: false,
-    collected: false,
-    state: RemoteTaskState::Prepared,
-    job_id: None,
-    exit_code: None,
-    created_at: now_ms,
-    queued_at: None,
-    started_at: None,
-    ended_at: None,
-    pending_results: false,
-  }
-  self.tasks.set(req.key, task)
-  self.task_keys.push(req.key)
-  Ok(task)
 }
 
 fn RemoteManager::spawn_task_job(
@@ -564,50 +609,6 @@ pub fn RemoteManager::end_mirror_sync(
     }
     _ => ()
   }
-}
-
-/// Marks a mirror dirsync as complete and advances the task into the admission queue.
-fn RemoteManager::sync_complete(
-  self : RemoteManager,
-  key : String,
-  manifest_hash : String,
-  now_ms : Int64,
-  pressure : Option[Pressure] = None,
-  person_present : Bool = false,
-) -> Result[RemoteTaskRecord, String] {
-  let task = match self.tasks.get(key) {
-    Some(t) => t
-    None => return Err("unknown remote task: " + key)
-  }
-  match task.state {
-    RemoteTaskState::Syncing => ()
-    _ => return Err("task is not syncing: " + key)
-  }
-  match task.mirror_name {
-    Some(mname) => {
-      self.evict_sync_entries_cache(self.mirror_sync_dir(task.room_id, mname))
-      let mk = mirror_compound_key(task.room_id, mname)
-      match self.mirrors_map.get(mk) {
-        Some(m) => {
-          m.manifest_hash = manifest_hash
-          m.last_used_at = now_ms
-        }
-        None => ()
-      }
-    }
-    None => ()
-  }
-  task.state = RemoteTaskState::Queued
-  task.queued_at = Some(now_ms)
-  let _ = self.drain_queue(now_ms, pressure, person_present)
-  match task.state {
-    RemoteTaskState::Queued => {
-      let _ = self.persist_incoming_task(task)
-      (self.callbacks.on_task_changed)(task)
-    }
-    _ => ()
-  }
-  Ok(task)
 }
 
 /// Admits queued remote tasks using `admit::pick`. Returns task keys started in this drain.

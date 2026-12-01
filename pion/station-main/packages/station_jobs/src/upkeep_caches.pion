@@ -287,10 +287,6 @@ pub fn orphan_marks(fs : FsPort, dir : String) -> Array[String] {
   gone
 }
 
-/// Removes `.bundle` and `.txt` regular files under `<data>/repo-bundles/<clone>` older than
-/// `max_age_ms`, skipping symlinks and dot-prefixed entries, and removing `<clone>` only when empty
-/// (`station/src/ops/repo-branches.ts:382-412`).
-
 pub enum FlockProbeOutcome {
   Acquired(() -> Unit)
   Missing

@@ -44,19 +44,6 @@ fn is_version_stamp(s : String) -> Bool {
   is_all_digits(s.slice(0, colon)) && is_all_digits(s.slice(colon + 1, s.length()))
 }
 
-fn split_by_char(s : String, sep : Int) -> Array[String] {
-  let out : Array[String] = []
-  let mut start = 0
-  for i in 0..<s.length() {
-    if s.code_unit_at(i) == sep {
-      out.push(s.slice(start, i))
-      start = i + 1
-    }
-  }
-  out.push(s.slice(start, s.length()))
-  out
-}
-
 fn join_with_dash(parts : Array[String], count : Int) -> String {
   let sb = StringBuilder::new()
   for i in 0..<count {
@@ -143,7 +130,7 @@ pub fn model_key(id : String) -> String {
   if last_v >= 0 && is_version_stamp(m.slice(last_v + 2, m.length())) {
     m = m.slice(0, last_v)
   }
-  let parts = split_by_char(m, 45)
+  let parts = m.split("-")
   let n = parts.length()
   if n > 1 && parts[n - 1].length() == 8 && is_all_digits(parts[n - 1]) {
     m = join_with_dash(parts, n - 1)
@@ -170,7 +157,8 @@ fn fusion_key_split(m : String) -> Option[(String, String)] {
   if !m.starts_with("fusion-") {
     return None
   }
-  let at = index_of_from(m, "-sidekick-", 7)
+  let rel = m.slice(7, m.length()).index_of("-sidekick-")
+  let at = if rel >= 0 { 7 + rel } else { -1 }
   if at <= 7 || at + 10 >= m.length() {
     return None
   }
@@ -192,7 +180,8 @@ pub fn split_devin_fusion(id : String) -> Option[(String, String)] {
   if !s.starts_with("fusion-") {
     return None
   }
-  let at = index_of_from(s, "-sidekick-", 7)
+  let rel = s.slice(7, s.length()).index_of("-sidekick-")
+  let at = if rel >= 0 { 7 + rel } else { -1 }
   if at < 0 {
     return None
   }
@@ -235,18 +224,6 @@ pub fn base_model_key(model : String) -> String {
     }
   }
   k
-}
-
-fn index_of_from(hay : String, needle : String, from : Int) -> Int {
-  let n = needle.length()
-  let mut i = from
-  while i + n <= hay.length() {
-    if hay.slice(i, i + n) == needle {
-      return i
-    }
-    i = i + 1
-  }
-  -1
 }
 
 /// A Fusion lead as `devin.ts` `expandDevinFusion` names it: `splitDevinFusion("fusion-<raw>-sidekick-x").lead`, else `raw`.
@@ -400,28 +377,15 @@ pub fn shared_repo_config_pairs() -> Array[(String, String)] {
   ]
 }
 
-/// Git config arguments written into every shared clone in `<data>/repos` (`#8900`, `#8901`).
-pub fn shared_repo_clone_config_args() -> Array[String] {
-  let pairs = shared_repo_config_pairs()
-  let out : Array[String] = []
-  for i in 0..<pairs.length() {
-    let (k, v) = pairs[i]
-    out.push("--config")
-    out.push(k + "=" + v)
-  }
-  out
-}
-
 /// Hard upper bound on distinct profiles tried for `model_unsupported` within a single turn
 /// (1:1 with `station/src/sessions/accounts.ts` `MODEL_UNSUPPORTED_TRIED_MOST`).
 pub let MODEL_UNSUPPORTED_TRIED_MOST : Int = 16
 
-/// Whether a normalized turn failure detail represents a `model_unsupported` failure.
-pub fn is_model_unsupported_detail(detail : String) -> Bool {
-  detail.starts_with("model_unsupported:")
-}
-
-/// Picks the next eligible profile id for a same-turn `model_unsupported` failover.
+/// Picks the next eligible profile id for a same-turn `model_unsupported` failover:
+/// - Returns `None` when the session is pinned (`pinned == true`) or the per-turn retry cap
+///   (`MODEL_UNSUPPORTED_TRIED_MOST`) has been reached.
+/// - Excludes `current_profile` and every profile already in `tried`, preventing retry loops.
+/// - Picks the first eligible candidate id in `eligible_ids` not excluded.
 pub fn pick_model_unsupported_fallback(
   eligible_ids : Array[String],
   current_profile : String,

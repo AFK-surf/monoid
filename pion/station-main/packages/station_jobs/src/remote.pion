@@ -12,7 +12,6 @@ import "nodepath"
 pub let REMOTE_CHUNK : Int = 256 * 1024
 pub let REMOTE_MAX_FILE : Int64 = (1024 * 1024 * 1024).to_int64()
 pub let REMOTE_IDLE_MS : Int64 = 1209600000.to_int64() // 14 days
-pub let REMOTE_GIVE_UP_MS : Int64 = 600000.to_int64() // 10 min
 pub let MIRROR_IDLE_MS : Int64 = 86400000.to_int64() // 24 hours
 pub let MIRROR_RECENT_MS : Int64 = 3600000.to_int64() // 1 hour
 pub let ROOM_RECENT_MS : Int64 = 3600000.to_int64() // 1 hour
@@ -32,8 +31,6 @@ pub fn remote_budget(total_bytes : Option[Int64]) -> Int64 {
     None => REMOTE_BUDGET_UNKNOWN
   }
 }
-
-/// Computes a Git-compatible SHA-1 blob id (`"blob <len>\0" + content`).
 
 pub fn safe_transfer_path(
   fs : FsPort,
@@ -486,11 +483,6 @@ fn RemoteManager::tombstone_dir(self : RemoteManager, dir_path : String, now_ms 
   }
 }
 
-fn remote_room_id(workspace : String, source_station : String, source_session : String) -> String {
-  let raw = (workspace + ":" + source_station + ":" + source_session).to_bytes()
-  station_common::slice_bytes_str((crypto::sha256_hex(raw)).to_bytes(), 0, 16)
-}
-
 /// Computes the Node/MB-compatible full 64-char SHA-256 hex room ID (`rhash([workspace, peer, session])`).
 pub fn remote_room_id_v2(workspace : String, source_station : String, source_session : String) -> String {
   let arr = base_codec::json_arr([
@@ -531,8 +523,6 @@ pub fn is_hex64(s : String) -> Bool {
   }
   true
 }
-
-/// Deep structural JSON equality (key-order independent for objects).
 
 pub fn derive_mirror_name(dir : String, claimed : Map[String, String]) -> String {
   let slash_parts = dir.split("/")
@@ -599,7 +589,7 @@ pub fn derive_mirror_name(dir : String, claimed : Map[String, String]) -> String
     }
     n = n + 1
   }
-  base + "-" + station_common::slice_bytes_str((crypto::sha256_hex(dir.to_bytes())).to_bytes(), 0, 8)
+  base + "-" + station_common::slice_bytes_str(crypto::sha256_hex(dir.to_bytes()).to_bytes(), 0, 8)
 }
 
 fn mirror_compound_key(room_id : String, mirror_name : String) -> String {
@@ -629,13 +619,7 @@ fn RemoteManager::room_has_live_job(self : RemoteManager, rid : String) -> Bool 
   self.path_has_live_remote_job(room_dir)
 }
 
-/// Scans `<data>/remote/sessions/*` and `<room>/mirrors/*` on startup to adopt rooms & mirrors
-/// created before a station restart so `sweep` and `remote_budget` govern them.
-/// - When `latest_in_checked` truncates past `latest_limit`, preserves the room/mirror (`last_used_at = now_ms`,
-///   aligned with TS `Infinity`) rather than falling back to a stale directory mtime.
-/// - Cross-checks `self.jobs` for any active `remote_*` job whose `cwd` lies inside a room or mirror
-///   so live remote work is never evicted.
-
+/// Prepares a scoped remote task keyed by `remote_task_id(workspace, peer, session, key)`.
 pub fn RemoteManager::prepare_scoped(
   self : RemoteManager,
   req : RemotePrepareRequest,
@@ -1062,7 +1046,7 @@ pub fn visit_files_recursive(
         sort_strings_asc(names)
         let mut base = rel
         while base.ends_with("/") && base.length() > 0 {
-          base = station_common::slice_bytes_str((base).to_bytes(), 0, base.length() - 1)
+          base = station_common::slice_bytes_str(base.to_bytes(), 0, base.length() - 1)
         }
         for i in 0..<names.length() {
           let child_rel = if base.length() > 0 { base + "/" + names[i] } else { names[i] }

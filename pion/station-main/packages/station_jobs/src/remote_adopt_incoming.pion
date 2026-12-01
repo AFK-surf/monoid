@@ -6,6 +6,8 @@ import "nodepath"
 
 import "station_common"
 
+/// Reloads persisted `<data>/remote/incoming/<task_id>/task.json` records (both Node/MB and Pion format)
+/// and reconciles them against adopted `self.jobs` records.
 pub fn RemoteManager::adopt_incoming_tasks(
   self : RemoteManager,
   now_ms : Int64,

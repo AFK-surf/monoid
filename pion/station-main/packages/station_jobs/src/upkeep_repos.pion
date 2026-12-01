@@ -228,39 +228,6 @@ pub fn discover_shared_clones(fs : FsPort, data_dir : String) -> Array[Discovere
   out
 }
 
-/// Encodes a POSIX relative clone name into a collision-free single-segment directory key under `<data>/repo-bundles/`:
-/// - Legacy single-segment names (`!startsWith(".")`, `!includes("/")`, `!includes("\\")`, `<= 200B`)
-///   are preserved verbatim (e.g. `"monoid"` -> `"monoid"`, literal `"a%2Fb"` -> `"a%2Fb"`).
-/// - Multi-segment, dot-prefixed, or overlong names encode into reserved `".r-" + <ascii_slug_max_120B> + "~" + <sha256_16>`,
-///   which legacy `repos/*` discovery never accepted (since dot-prefixed entries are always skipped).
-pub fn repo_bundle_key(repo_name : String) -> String {
-  let raw = repo_name.to_bytes()
-  if raw.length() > 0 &&
-  raw.length() <= 200 &&
-  !station_common::str_has_prefix(repo_name, ".") &&
-  sj_index_of(repo_name, "/", 0) < 0 &&
-  sj_index_of(repo_name, "\\", 0) < 0 {
-    return repo_name
-  }
-  let sb = StringBuilder::new()
-  sb.write_string(".r-")
-  let limit = if raw.length() < 120 { raw.length() } else { 120 }
-  for i in 0..<limit {
-    let b = raw[i].to_int() & 0xFF
-    if (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 46 || b == 95 || b == 45 {
-      sb.write_byte(b as Byte)
-    } else if b == 47 || b == 92 {
-      sb.write_byte(95 as Byte)
-    } else {
-      sb.write_byte(45 as Byte)
-    }
-  }
-  sb.write_string("~")
-  let digest = crypto::sha256_hex(raw)
-  sb.write_string(station_common::slice_bytes_str((digest).to_bytes(), 0, 16))
-  sb.to_string()
-}
-
 // ---------------------------------------------------------------------------
 // Safe worktree registration pruning (`pruneRepoWorktrees`)
 // ---------------------------------------------------------------------------
@@ -446,7 +413,7 @@ pub fn prune_repo_worktrees(fs : FsPort, data_dir : String) -> Array[String] {
             continue
           }
           let locked_room = station_common::trim_ascii(
-            station_common::slice_bytes_str((locked_text).to_bytes(), ARCHIVE_WORKTREE_LOCK_PREFIX.length(), locked_text.length()),
+            station_common::slice_bytes_str(locked_text.to_bytes(), ARCHIVE_WORKTREE_LOCK_PREFIX.length(), locked_text.length()),
           )
           if locked_room.length() == 0 || !nodepath::is_absolute(fs.sep, locked_room) {
             continue
@@ -479,19 +446,13 @@ pub fn prune_repo_worktrees(fs : FsPort, data_dir : String) -> Array[String] {
 }
 
 // ---------------------------------------------------------------------------
-// `upkeep-state.json` persistence (`station/src/ops/upkeep-state.ts`)
+// Shared repo git gc & maintenance
 // ---------------------------------------------------------------------------
 
 pub let REPO_GC_TIMEOUT_MS : Int64 = (30 * 60000).to_int64()
 pub let REPO_GIT_TERM_GRACE_MS : Int64 = 10000.to_int64()
 pub let GC_LOOSE_MOST : Int = 6700
 pub let GC_PACKS_MOST : Int = 50
-
-/// Written into every shared clone's config when it is cloned (`#8900`, `#8901`).
-/// Delegates to `station_sessions::shared_repo_clone_config_args` as the single source of truth.
-pub fn shared_repo_clone_config_args() -> Array[String] {
-  station_sessions::shared_repo_clone_config_args()
-}
 
 /// Config `(key, value)` pairs kept in every shared clone (`#8900`, `#8901`).
 /// Delegates to `station_sessions::shared_repo_config_pairs` as the single source of truth.
