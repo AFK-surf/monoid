@@ -224,37 +224,6 @@ pub fn SshEd25519Key::from_seed(seed : Bytes, comment : String) -> Result[SshEd2
   })
 }
 
-/// Encode an `SshEd25519Key` as an unencrypted OpenSSH private key PEM (`openssh-key-v1`).
-pub fn encode_openssh_ed25519_key(key : SshEd25519Key) -> String {
-  let priv_sec = SshBuf::new()
-  priv_sec.write_u32_be(0x07070707)
-  priv_sec.write_u32_be(0x07070707)
-  priv_sec.write_string("ssh-ed25519")
-  priv_sec.write_bytes(key.pub_key)
-  let sk64 = Bytes::new(64)
-  for i in 0..<32 {
-    sk64[i] = key.seed[i]
-    sk64[32 + i] = key.pub_key[i]
-  }
-  priv_sec.write_bytes(sk64)
-  priv_sec.write_string(key.comment)
-  let mut pad = 1
-  while priv_sec.data.length() % 8 != 0 {
-    priv_sec.write_byte(pad)
-    pad = pad + 1
-  }
-  let body = SshBuf::new()
-  body.write_raw("openssh-key-v1".to_bytes())
-  body.write_byte(0)
-  body.write_string("none") // ciphername
-  body.write_string("none") // kdfname
-  body.write_bytes(Bytes::new(0)) // kdfoptions
-  body.write_u32_be(1) // number of keys
-  body.write_bytes(key.blob)
-  body.write_bytes(priv_sec.to_bytes())
-  pem_encode(body.to_bytes(), "OPENSSH PRIVATE KEY")
-}
-
 /// Parse an unencrypted OpenSSH Ed25519 private key (`-----BEGIN OPENSSH PRIVATE KEY-----`).
 pub fn parse_openssh_ed25519_key(text : String) -> Result[SshEd25519Key, String] {
   let raw = match pem_decode(text, "OPENSSH PRIVATE KEY") {

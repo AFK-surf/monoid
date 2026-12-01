@@ -1,0 +1,65 @@
+// Unit tests for Farview release resolution, source fallback, and SHA-256 verification.
+
+import "crypto"
+
+test "F8: farview_release sources, gh_source parsing, and SHA-256 refusal wording" {
+  let rel = match farview_release_for("linux-x64") {
+    Some(r) => r
+    None => panic("expected linux-x64 release")
+  }
+  let name = farview_asset_name("linux-x64", rel)
+  if name != "farview-linux-x64-29078d90f435.tar.gz" {
+    panic("unexpected asset name: " + name)
+  }
+  match farview_gh_source("gh:AFK-surf/farview-legacy@builds/" + name) {
+    Some((repo, tag, asset)) => {
+      if repo != "AFK-surf/farview-legacy" || tag != "builds" || asset != name {
+        panic("bad gh_source parse")
+      }
+    }
+    None => panic("expected Some for gh: source")
+  }
+  if farview_gh_source("http://127.0.0.1/a/" + name).is_some() {
+    panic("http url must not parse as gh_source")
+  }
+
+  let srcs = farview_sources(name, Some("gh:sf-nobody/none@nope, http://127.0.0.1/a , http://127.0.0.1/b"), None, None, None)
+  if srcs.length() != 3 { panic("expected 3 sources") }
+
+  // 1. All sources fail -> exact `could not be downloaded` + `browser.farview` wording
+  match farview_fetch_verified("linux-x64", rel, srcs, fn(_u : String) -> Option[Bytes] { None }) {
+    Err(msg) => {
+      if !msg.contains("could not be downloaded") || !msg.contains("browser.farview") {
+        panic("missing guidance in error: " + msg)
+      }
+      if !msg.contains("gh:sf-nobody/none@nope/" + name) || !msg.contains("http://127.0.0.1/b/" + name) {
+        panic("missing source names in error: " + msg)
+      }
+    }
+    Ok(_) => panic("must fail when no source answers")
+  }
+
+  // 2. Forged tarball bytes -> exact `was refused` wording with SHA-256 and omitting skipped gh: source
+  let forged = "forged-tarball-bytes".to_bytes()
+  let forged_sha = crypto::sha256_hex(forged)
+  match farview_fetch_verified("linux-x64", rel, srcs, fn(u : String) -> Option[Bytes] {
+    if u.starts_with("gh:") { None } else { Some(forged) }
+  }) {
+    Err(msg) => {
+      let want = "Farview's release " + name + " was refused: http://127.0.0.1/a/" + name + " (SHA-256 " + forged_sha + ", not " + rel.sha256 + "); http://127.0.0.1/b/" + name + " (SHA-256 " + forged_sha + ", not " + rel.sha256 + ")"
+      if msg != want {
+        panic("wrong refused message:\ngot:  " + msg + "\nwant: " + want)
+      }
+    }
+    Ok(_) => panic("forged tarball must be refused")
+  }
+
+  // 3. Matching SHA-256 passes
+  let fake_rel = FarviewRelease::{ target: "linux-x64", rev: rel.rev, sha256: forged_sha }
+  match farview_fetch_verified("linux-x64", fake_rel, srcs, fn(u : String) -> Option[Bytes] {
+    if u.starts_with("http://127.0.0.1/b/") { Some(forged) } else { None }
+  }) {
+    Ok(b) => if b.length() != forged.length() { panic("wrong bytes length") }
+    Err(e) => panic("expected Ok for matching sha256, got: " + e)
+  }
+}

@@ -9,6 +9,7 @@ import "station_drivers"
 import "station_http"
 import "station_mesh"
 import "station_ops"
+import "station_rig"
 import "station_sys"
 import "station_whole"
 
@@ -130,6 +131,8 @@ struct WholeRuntimeState {
   claude_probes : station_whole::ClaudeProbeRunner
   claude_probe_waiters : Map[String, Array[Int64]]
   claude_refresh_inflight : Map[String, Array[Int64]]
+  kiro_refreshes : station_whole::KiroRefreshRunner
+  kiro_refresh_waiters : Map[String, Array[Int64]]
   browser : station_whole::BrowserOsManager
   dsb : station_whole::DeviceScreenBrowserRuntime
   connects : station_whole::ConnectsOsRuntime
@@ -191,6 +194,8 @@ struct WholeRuntimeState {
   station_marks : station_mesh::StationMarksStore
   mut marks_write_seq : Int
   rig_meet_tracker : RigMeetTracker
+  rig_reqs : station_rig::RigRequests
+  rig_req_cards : Map[String, (Int64, String)]
   sessions_host : WholeSessionsHostBridge
 }
 
@@ -439,4 +444,72 @@ pub fn validate_cloud_entry_config(
     _ => return Err(err_msg)
   }
   Ok(Some((origin, host, port)))
+}
+
+fn build_edge_status_json(
+  ctx : DaemonCtx,
+  core : station_whole::WholeCore,
+  replica : station_whole::ReplicaOsRuntime,
+  before_store_called : Bool,
+  devices : station_whole::DevicesOsRuntime,
+  logins : station_whole::LoginsOsRuntime,
+  browser : station_whole::BrowserOsManager,
+  connects : station_whole::ConnectsOsRuntime,
+  remote_connects : Map[String, RemoteConnectRecord],
+  enabled_in_cfg : Int,
+  sessions_host_json : Option[base_codec::Json] = None,
+) -> base_codec::Json {
+  let fields : Array[(String, base_codec::Json)] = [
+    (
+      "replica",
+      base_codec::json_obj([
+        ("ready", base_codec::json_bool(true)),
+        ("beforeStoreCalled", base_codec::json_bool(before_store_called)),
+        ("inFlightMoves", base_codec::json_int(replica.in_flight_moves.length())),
+      ]),
+    ),
+    (
+      "devices",
+      base_codec::json_obj([
+        ("registered", base_codec::json_int(count_registered_devices_sql(core.store))),
+        // Kept at 0 for `/status` JSON schema compatibility after removing `TerminalsOsRuntime`.
+        ("terminals", base_codec::json_int(0)),
+        ("logins", base_codec::json_int(logins.live_count())),
+        ("pendingKills", base_codec::json_int(devices.pending_kill_count() + logins.pending_kill_count())),
+      ]),
+    ),
+    (
+      "browser",
+      base_codec::json_obj([
+        ("running", base_codec::json_int(browser.running_count())),
+        ("pendingKills", base_codec::json_int(browser.pending_kill_count())),
+      ]),
+    ),
+    (
+      "connects",
+      base_codec::json_obj([
+        ("enabledInConfig", base_codec::json_int(enabled_in_cfg)),
+        ("total", base_codec::json_int(connects.connector_count())),
+        ("running", base_codec::json_int(connects.running_count())),
+        ("remote", base_codec::json_int(remote_connects.length())),
+        ("stopped", base_codec::json_bool(connects.is_stopped())),
+      ]),
+    ),
+  ]
+  match sessions_host_json {
+    Some(j) => fields.push(("sessionsHost", j))
+    None => ()
+  }
+  fields.push(
+    (
+      "mux",
+      base_codec::json_obj([
+        ("deferredSys", base_codec::json_int(ctx.edge_hub.deferred_sys_count())),
+        ("deferredDone", base_codec::json_int(ctx.edge_hub.deferred_done_count())),
+        ("deferredSysDropped", base_codec::json_int64(ctx.edge_hub.deferred_sys_dropped_count())),
+        ("deferredDoneDropped", base_codec::json_int64(ctx.edge_hub.deferred_done_dropped_count())),
+      ]),
+    ),
+  )
+  base_codec::json_obj(fields)
 }

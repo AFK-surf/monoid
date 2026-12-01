@@ -37,6 +37,10 @@ pub fn read_only_may(method : String, path : String) -> Bool {
     if segs.length() == 3 && segs[0] == "threads" && segs[2] == "report" {
       return true
     }
+    // Read-only members may grant another station read-only copy access to pinned folders (`station/src/drive/module.ts`).
+    if segs.length() == 2 && segs[0] == "drive" && segs[1] == "grant" {
+      return true
+    }
   }
   false
 }

@@ -95,7 +95,7 @@ test "wave17e4b: forward_resolve_target resolves causal chains and respects orig
 test "wave17e4b: PROJECTS.jsonl consumer rename/merge/replay/prune and 0600 private isolation" {
   let init_jsonl = "{\"name\":\"Alpha\",\"note\":\"Alpha note\",\"noteAt\":100,\"refs\":[\"https://a.example\"],\"refsAt\":100,\"refAts\":{\"https://a.example\":100},\"updatedAt\":100}\n{\"name\":\"Beta\",\"note\":\"Beta note\",\"noteAt\":150,\"refs\":[\"https://b.example\"],\"refsAt\":150,\"refAts\":{\"https://b.example\":150},\"updatedAt\":150}\n"
   // Verify MemFs 0600 private isolation with skip_private=true
-  let mfs = station_ops::MemFs::new()
+  let mfs = MemFs::new()
   let path = match workspace_projects_jsonl_path("/agent", "ws-1", "ws-1", "/") {
     Ok(p) => p
     Err(e) => panic("workspace_projects_jsonl_path failed: " + e)
@@ -307,7 +307,7 @@ test "wave17e4b R3: custom agentHome resolution, strict 3rd-attempt CAS conflict
     panic("expected /data/agent, got: " + def_ah)
   }
   // 2. Strict CAS conflict on final (3rd) attempt MUST return Err and NEVER clobber!
-  let mfs = station_ops::MemFs::new()
+  let mfs = MemFs::new()
   let path = match workspace_projects_jsonl_path("/agent", "ws-1", "ws-1", "/") {
     Ok(p) => p
     Err(e) => panic("path failed: " + e)

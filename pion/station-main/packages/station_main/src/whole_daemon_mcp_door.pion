@@ -342,8 +342,16 @@ fn WholeDaemonRuntime::handle_local_admin_http(
   if !core.ready {
     return station_http::HandlerAction::Respond(station_api::json_error(503, "station is not ready"))
   }
+  let local_id = local_owner_identity(ctx, core)
+  match self.state_opt {
+    Some(st) => match dispatch_local_rig_admin_http(ctx, st, local_id, req, sub_target, host_shim::wall_ms()) {
+      Some(act) => return act
+      None => ()
+    }
+    None => ()
+  }
   let action = core.handle_peer_http(
-    local_owner_identity(ctx, core),
+    local_id,
     req.method,
     sub_target,
     req.headers,

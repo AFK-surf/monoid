@@ -114,7 +114,7 @@ fn peer_tasks_test_core(now_ref : Array[Int64]) -> station_whole::WholeCore {
     rig_owner_name: "Owner",
     rig_person_lock_id: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
   }
-  let drive_fs = station_screens::MemDriveFs::new().fs()
+  let drive_fs = MemDriveFs::new().fs()
   let job_fs = mem_job_fs_port(fn() -> Int64 { now_ref[0] })
   test_init_pre_handover_with_deps(
     cfg,

@@ -54,6 +54,10 @@ fn run_vault_suite() -> Result[Unit, String] {
     Err(e) => return Err("vault store: " + e)
     Ok(_) => ()
   }
+  match run_vault_routes_sqlite_selftest() {
+    Err(e) => return Err("vault routes: " + e)
+    Ok(_) => ()
+  }
   match run_vault_decisions_sqlite_selftest() {
     Err(e) => return Err("vault decisions: " + e)
     Ok(_) => ()

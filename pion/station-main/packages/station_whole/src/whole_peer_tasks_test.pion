@@ -92,7 +92,7 @@ fn w17f1_make_core(
     rig_owner_name: "Owner",
     rig_person_lock_id: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
   }
-  let drive_fs = station_screens::MemDriveFs::new().fs()
+  let drive_fs = MemDriveFs::new().fs()
   WholeCore::init_pre_handover_with_deps(
     cfg,
     drive_fs,
@@ -183,7 +183,7 @@ test "w17f1: WholeCore handle_peer_rpc describe returns full Node-aligned versio
   let now_ref = [200000L]
   let job_fs = mem_job_fs_port(fn() -> Int64 { now_ref[0] })
   let fake_proc = w17f1_fake_proc_backend()
-  let cfg_mfs = station_ops::MemFs::new()
+  let cfg_mfs = MemFs::new()
   let _ = cfg_mfs.put_text("/data-w17f1/config.json", "{\"acceptAutoChats\":true,\"sandboxes\":[{\"name\":\"sb1\",\"kind\":\"local\"}]}\n", 420)
   let core = w17f1_make_core(now_ref, job_fs, fake_proc, station_build="0.1.12040", cfg_fs=Some(cfg_mfs.ops()))
   let probe = station_jobs::SysLoadProbe::{

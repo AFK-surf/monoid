@@ -466,6 +466,7 @@ pub fn wire_daemon_mcp_remote_system(
   move_sched : Option[station_replica::MoveScheduler],
   defer_capture : station_whole::DeferredMcpCapture,
   remote_outbox : station_whole::RemoteTaskOutbox,
+  rig_reqs : Option[station_rig::RigRequests] = None,
 ) -> Unit {
   let port = station_whole::McpRemoteSystemPort::{
     station_id: fn() -> String { ctx.station_key.id },
@@ -481,7 +482,7 @@ pub fn wire_daemon_mcp_remote_system(
     },
     list_sandboxes: fn() -> Array[station_whole::McpSandboxInfo] { [] },
     // Zero fake success: `station_use` returns honest not-wired error until signed rig_requests + SSE cards land.
-    rig_requests: None,
+    rig_requests: rig_reqs,
     prepared_tasks: Map::new(),
     defer_capture: Some(defer_capture),
     dispatch_remote_task: fn(ws : String, session : String, target : String, action : String, args : base_codec::Json) -> Result[base_codec::Json, String] {
@@ -1687,6 +1688,8 @@ pub fn flush_deferred_mcp_starts(
         timeout_ms=5000L,
       )
       mcp_pending.set_ask_id(intent.conn_id, req_gen, aid)
+    } else if intent.tool == "station_list_all" {
+      handle_station_list_all_deferred(ctx, fs, mcp_srv, mcp_cb, mcp_pending, intent, now_mono)
     }
   }
 }

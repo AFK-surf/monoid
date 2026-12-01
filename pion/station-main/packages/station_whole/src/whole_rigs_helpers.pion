@@ -1,0 +1,324 @@
+// Pure rig-request SQL/JSON/load/MCP helpers shared between `station_whole` and `station_main`.
+
+import "base_codec"
+import "sql_db"
+import "station_api"
+import "station_common"
+import "station_jobs"
+import "station_rig"
+import "station_rules_bridge"
+import "station_store"
+import "station_tools"
+
+let RIG_REQUESTS_DDL : String =
+"CREATE TABLE IF NOT EXISTS rig_requests (" +
+"id TEXT PRIMARY KEY, ws TEXT NOT NULL, session TEXT NOT NULL, rig TEXT NOT NULL, owner TEXT NOT NULL, status TEXT NOT NULL, body TEXT NOT NULL);" +
+"CREATE INDEX IF NOT EXISTS rig_requests_by_session ON rig_requests (session, status);" +
+"CREATE INDEX IF NOT EXISTS rig_requests_by_rig ON rig_requests (rig, status);" +
+"CREATE INDEX IF NOT EXISTS rig_requests_by_owner ON rig_requests (owner, status);"
+
+pub fn ensure_rig_requests_schema(db : sql_db::Db) -> Unit {
+  let _ = db.exec(RIG_REQUESTS_DDL)
+}
+
+pub fn rig_req_body_json(r : station_rig::RigRequest, card_opt : Option[(Int64, String)]) -> base_codec::Json {
+  let fields : Array[(String, base_codec::Json)] = [
+    ("id", base_codec::json_str(r.id)),
+    ("ws", base_codec::json_str(r.ws)),
+    ("session", base_codec::json_str(r.session)),
+    ("chat", base_codec::json_str(r.chat)),
+    ("rig", base_codec::json_str(r.rig)),
+    ("rigName", base_codec::json_str(r.rig_name)),
+    ("owner", base_codec::json_str(r.owner)),
+    ("ownerEmail", base_codec::json_str(r.owner_email)),
+    ("reason", base_codec::json_str(r.reason)),
+    ("timeout", station_rules_bridge::form_to_base(station_rig::timeout_to_json(r.timeout))),
+    ("at", base_codec::json_int64(r.at)),
+    ("status", base_codec::json_str(station_rig::request_status_str(r.status))),
+    ("title", base_codec::json_str(r.title)),
+    ("by", base_codec::json_str(r.by)),
+    ("delivered", base_codec::json_bool(r.delivered)),
+  ]
+  match r.why { Some(w) => fields.push(("why", base_codec::json_str(w))); None => () }
+  match r.until { Some(u) => fields.push(("until", base_codec::json_int64(u))); None => () }
+  match r.device { Some(d) => fields.push(("device", base_codec::json_str(d))); None => () }
+  match r.device_name { Some(dn) => fields.push(("deviceName", base_codec::json_str(dn))); None => () }
+  match card_opt {
+    Some((th, ts)) => {
+      fields.push(("thread", base_codec::json_int64(th)))
+      fields.push(("cardTs", base_codec::json_str(ts)))
+    }
+    None => ()
+  }
+  base_codec::json_obj(fields)
+}
+
+pub fn rig_req_public_json(r : station_rig::RigRequest, card_opt : Option[(Int64, String)]) -> base_codec::Json {
+  let fields : Array[(String, base_codec::Json)] = [
+    ("id", base_codec::json_str(r.id)),
+    ("ws", base_codec::json_str(r.ws)),
+    ("session", base_codec::json_str(r.session)),
+    ("chat", base_codec::json_str(r.chat)),
+    ("rig", base_codec::json_str(r.rig)),
+    ("rigName", base_codec::json_str(r.rig_name)),
+    ("owner", base_codec::json_str(r.owner)),
+    ("ownerEmail", base_codec::json_str(r.owner_email)),
+    ("reason", base_codec::json_str(r.reason)),
+    ("timeout", station_rules_bridge::form_to_base(station_rig::timeout_to_json(match r.signed { Some(s) => s.body.timeout; None => r.timeout }))),
+    ("at", base_codec::json_int64(r.at)),
+    ("status", base_codec::json_str(station_rig::request_status_str(r.status))),
+    ("title", base_codec::json_str(r.title)),
+    ("by", base_codec::json_str(r.by)),
+    ("delivered", base_codec::json_bool(r.delivered)),
+  ]
+  match r.why { Some(w) => fields.push(("why", base_codec::json_str(w))); None => () }
+  match r.until { Some(u) => fields.push(("until", base_codec::json_int64(u))); None => () }
+  match r.device { Some(d) => fields.push(("device", base_codec::json_str(d))); None => () }
+  match r.device_name { Some(dn) => fields.push(("deviceName", base_codec::json_str(dn))); None => () }
+  match card_opt {
+    Some((th, ts)) => {
+      fields.push(("thread", base_codec::json_int64(th)))
+      fields.push(("cardTs", base_codec::json_str(ts)))
+    }
+    None => ()
+  }
+  base_codec::json_obj(fields)
+}
+
+pub fn persist_rig_req_sql(
+  db : sql_db::Db,
+  r : station_rig::RigRequest,
+  card_opt : Option[(Int64, String)],
+) -> Result[Unit, sql_db::SqlError] {
+  ensure_rig_requests_schema(db)
+  let body_str = base_codec::json_stringify(rig_req_body_json(r, card_opt))
+  match db.run(
+    "INSERT OR REPLACE INTO rig_requests (id, ws, session, rig, owner, status, body) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+    [
+      base_codec::json_str(r.id),
+      base_codec::json_str(r.ws),
+      base_codec::json_str(r.session),
+      base_codec::json_str(r.rig),
+      base_codec::json_str(r.owner),
+      base_codec::json_str(station_rig::request_status_str(r.status)),
+      base_codec::json_str(body_str),
+    ],
+  ) {
+    Ok(_) => Ok(())
+    Err(e) => Err(e)
+  }
+}
+
+pub fn format_pad6(n : Int64) -> String {
+  let mut out = n.to_string()
+  while out.length() < 6 {
+    out = "0" + out
+  }
+  out
+}
+
+pub fn rig_req_outcome_json(r : station_rig::RigRequest) -> String {
+  let fields : Array[(String, base_codec::Json)] = [
+    ("status", base_codec::json_str(station_rig::request_status_str(r.status))),
+  ]
+  match r.why { Some(w) => fields.push(("why", base_codec::json_str(w))); None => () }
+  match r.until { Some(u) => fields.push(("until", base_codec::json_int64(u))); None => () }
+  base_codec::json_stringify(base_codec::json_obj(fields))
+}
+
+pub fn rig_json_set_field(j : base_codec::Json, k : String, v : base_codec::Json) -> base_codec::Json {
+  let out : Array[(String, base_codec::Json)] = []
+  let mut replaced = false
+  match j {
+    base_codec::Json::Obj(fs) => {
+      for i in 0..<fs.length() {
+        if fs[i].0 == k {
+          out.push((k, v))
+          replaced = true
+        } else {
+          out.push(fs[i])
+        }
+      }
+    }
+    _ => ()
+  }
+  if !replaced {
+    out.push((k, v))
+  }
+  base_codec::json_obj(out)
+}
+
+pub fn parse_peer_load_summary(desc : base_codec::Json) -> Option[String] {
+  let lj = match base_codec::json_get(desc, "load") {
+    Some(v) => v
+    None => return None
+  }
+  let os_s = station_common::json_str_field(desc, "os").unwrap_or(station_common::json_str_field(lj, "os").unwrap_or(""))
+  let arch_s = station_common::json_str_field(desc, "arch").unwrap_or(station_common::json_str_field(lj, "arch").unwrap_or(""))
+  let cpus = match base_codec::json_get(lj, "cpus") { Some(base_codec::Json::Num(n, _)) => Some(n.to_int()); _ => None }
+  let cpu_model = station_common::json_str_field(lj, "cpuModel").unwrap_or("")
+  let mem_j = base_codec::json_get(lj, "memory")
+  let mem_total = match mem_j { Some(m) => match base_codec::json_get(m, "totalBytes") { Some(base_codec::Json::Num(n, _)) => Some(n.to_int64()); _ => None }; None => None }
+  let mem_avail = match mem_j { Some(m) => match base_codec::json_get(m, "availableBytes") { Some(base_codec::Json::Num(n, _)) => Some(n.to_int64()); _ => None }; None => None }
+  let disk_j = base_codec::json_get(lj, "disk")
+  let disk_total = match disk_j { Some(d) => match base_codec::json_get(d, "totalBytes") { Some(base_codec::Json::Num(n, _)) => Some(n.to_int64()); _ => None }; None => None }
+  let disk_free = match disk_j { Some(d) => match base_codec::json_get(d, "freeBytes") { Some(base_codec::Json::Num(n, _)) => Some(n.to_int64()); _ => None }; None => None }
+  let load = station_jobs::Load::{
+    os: os_s,
+    arch: arch_s,
+    cpus: cpus,
+    cpu_model: cpu_model,
+    cpu_busy: None,
+    load_avg: None,
+    memory: station_jobs::MemoryLoad::{ total_bytes: mem_total, available_bytes: mem_avail },
+    disk: station_jobs::DiskLoad::{ path: "", total_bytes: disk_total, free_bytes: disk_free },
+    gpus: None,
+    psi: None,
+    running: station_jobs::RunningCounts::{ remote_tasks: 0, jobs: 0, services: 0, turns: 0 },
+    relay: None,
+    checked_at: None,
+  }
+  let s = station_jobs::load_summary(load)
+  if s.length() > 0 { Some(s) } else { None }
+}
+
+fn rig_peer_has_access_json(port : McpRemoteSystemPort, rig_id : String, caller_ws : String) -> base_codec::Json {
+  let access_arr : Array[base_codec::Json] = []
+  match port.rig_requests {
+    Some(reqs) => {
+      let granted = reqs.granted_for_rig(rig_id, caller_ws)
+      for gi in 0..<granted.length() {
+        match granted[gi].status {
+          station_rig::RequestStatus::Granted => {
+            let label = if granted[gi].title.length() > 0 { granted[gi].title } else { granted[gi].chat }
+            access_arr.push(base_codec::json_str(label))
+          }
+          _ => ()
+        }
+      }
+    }
+    None => ()
+  }
+  base_codec::json_arr(access_arr)
+}
+
+fn maybe_defer_station_list_all(
+  port : McpRemoteSystemPort,
+  stations : Array[McpStationPeer],
+  caller_ws : String,
+  session : String,
+  out_json : base_codec::Json,
+) -> Option[station_tools::ToolReply] {
+  let mut has_remote_full = false
+  for i in 0..<stations.length() {
+    let p = stations[i]
+    if p.workspace == caller_ws && !p.is_self && p.mode != "tasks" && p.unprotected_why is None {
+      has_remote_full = true
+      break
+    }
+  }
+  if has_remote_full {
+    match port.defer_capture {
+      Some(cap) => match cap.cur_rpc_id {
+        Some(rid) => {
+          cap.pending = Some(DeferredMcpIntent::{ conn_id: cap.cur_conn_id, rpc_id: rid, caller_ws: caller_ws, session: session, tool: "station_list_all", peer_id: "", peer_name: "", action: "describe", args: out_json, ws_root: "", local_rel: "", local_path: "", file_size: 0L, remote_path: "", task_key: "", starter_email: "", starter_name: "", chat_title: None, prepared_spec: None })
+          return Some(station_tools::text_reply("deferred"))
+        }
+        None => ()
+      }
+      None => ()
+    }
+  }
+  None
+}
+
+pub fn post_rig_request_card(
+  core : WholeCore,
+  r : station_rig::RigRequest,
+  now_ms : Int64,
+) -> Option[(Int64, String)] {
+  let st_db = match core.store.require_open() { Ok(s) => s; Err(_) => return None }
+  let th_row = match st_db.db.first(
+    "SELECT t.id FROM thread_sessions ts JOIN threads t ON t.id = ts.thread WHERE ts.session = ?1 ORDER BY t.id DESC LIMIT 1",
+    [base_codec::json_str(r.session)],
+  ) {
+    Ok(Some(row)) => row
+    _ => return None
+  }
+  let thread_id = match th_row.get("id") { Some(base_codec::Json::Num(n, _)) => n.to_int64(); _ => return None }
+  let card_ts = (now_ms / 1000L).to_string() + "." + format_pad6((now_ms % 1000L) * 1000L)
+  let rig_card = base_codec::json_obj([
+    ("rig", base_codec::json_obj([
+      ("request", base_codec::json_str(r.id)),
+      ("rig", base_codec::json_str(r.rig)),
+      ("rigName", base_codec::json_str(r.rig_name)),
+      ("owner", base_codec::json_str(r.owner)),
+      ("ownerEmail", base_codec::json_str(r.owner_email)),
+      ("reason", base_codec::json_str(r.reason)),
+      ("timeout", station_rules_bridge::form_to_base(station_rig::timeout_to_json(r.timeout))),
+      ("chat", base_codec::json_str(r.chat)),
+      ("title", base_codec::json_str(r.title)),
+      ("by", base_codec::json_str(r.by)),
+    ])),
+  ])
+  let msg = station_store::NewMessage::{
+    thread: thread_id,
+    ts: Some(card_ts),
+    author_kind: "agent",
+    author: r.session,
+    agent_identity: None,
+    text: Some("Requested access to " + r.rig_name + ": " + r.reason),
+    attachments: None,
+    quotes: None,
+    declared: None,
+    client: None,
+    card: Some(base_codec::json_stringify(rig_card)),
+    options: None,
+    proposal: None,
+    at: now_ms,
+  }
+  match st_db.insert_message(msg) {
+    Ok(_) => {
+      let _ = core.api.events.emit("chat-changed", base_codec::json_obj([("thread", base_codec::json_int64(thread_id))]), station_api::EventTarget::with(sees_thread=Some(thread_id.to_int())), now_ms, Some("chat-changed:" + thread_id.to_string()))
+      Some((thread_id, card_ts))
+    }
+    Err(_) => None
+  }
+}
+
+pub fn save_rig_req_with_outcome(
+  core : WholeCore,
+  r : station_rig::RigRequest,
+  card_opt : Option[(Int64, String)],
+  now_ms : Int64,
+) -> Result[Unit, String] {
+  let st_db = match core.store.require_open() { Ok(s) => s; Err(e) => return Err(e) }
+  match card_opt {
+    Some((thread_id, card_ts)) => {
+      let out_json = rig_req_outcome_json(r)
+      match station_store::save_with_card_outcome(
+        st_db.db,
+        thread_id,
+        card_ts,
+        r.session,
+        "rig",
+        true,
+        out_json,
+        fn(txdb : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+          persist_rig_req_sql(txdb, r, card_opt)
+        },
+      ) {
+        Ok(_) => {
+          let _ = drain_card_outbox_once(core.store, Some(core.api.events), now_ms)
+          let _ = core.api.events.emit("chat-changed", base_codec::json_obj([("thread", base_codec::json_int64(thread_id))]), station_api::EventTarget::with(sees_thread=Some(thread_id.to_int())), now_ms, Some("chat-changed:" + thread_id.to_string()))
+          Ok(())
+        }
+        Err(e) => Err(e.message)
+      }
+    }
+    None => match persist_rig_req_sql(st_db.db, r, None) {
+      Ok(_) => Ok(())
+      Err(e) => Err(e.message)
+    }
+  }
+}

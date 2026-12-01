@@ -170,16 +170,19 @@ fn WholeDaemonRuntime::on_peer_rpc(self : WholeDaemonRuntime, ctx : DaemonCtx, s
         return
       }
       if method == "share.changed" {
-        // The share protocol retains responsibility for accepting moves and updating profiles.
-        // Evict only entries issued by this authenticated peer. An old in-flight reply is discarded.
-        let changed_id = station_common::json_str_field(req, "id").unwrap_or("")
-        st.copilot.forget(auth.remote_id, changed_id)
+        profile_share_handle_changed(ctx, st, auth, req, sid, v2_bytes, is_front)
+        return
       }
-      if method == "share.autoChats" || method == "share.copilotInvalidate" {
-        if method == "share.autoChats" {
-          st.copilot.auto_peers.set(auth.remote_id, station_common::json_bool_field(req, "acceptAutoChats").unwrap_or(false) && !station_common::json_bool_field(req, "tasksOnly").unwrap_or(false))
-          copilot_recheck_recipients(ctx, st)
-        } else { st.copilot.forget(auth.remote_id, station_common::json_str_field(req, "id").unwrap_or("")) }
+      if method == "share.version" || method == "share.get" {
+        profile_share_handle_host_rpc(ctx, st, auth, method, req, sid, v2_bytes, is_front)
+        return
+      }
+      if method == "share.autoChats" {
+        profile_share_handle_auto_chats(ctx, st, auth, req, sid, v2_bytes, is_front)
+        return
+      }
+      if method == "share.copilotInvalidate" {
+        st.copilot.forget(auth.remote_id, station_common::json_str_field(req, "id").unwrap_or(""))
         let answer = base_codec::json_obj([("heard", base_codec::json_bool(true))])
         ctx.reply_peer_rpc(sid, station_mesh::encode_peer_answer_ok(answer, false, v2_bytes), None, v2_bytes, is_front)
         return

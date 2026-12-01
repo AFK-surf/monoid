@@ -544,10 +544,37 @@ fn Ctx::segs_cut(self : Ctx, len : Int) -> Unit {
 fn seg_inst_put(a : FixedArray[Double], b : Int, segs : Array[Double], j : Int, n : Int) -> Unit {
   seg_inst.blit_to(a, len=inst_size, dst_offset=b)
   let first = j * 6
-  let last = if first + 6 < n { first + 6 } else { n }
+  if first + 6 <= n {
+    let p = 4 * first
+    a.unsafe_set(b, segs.unsafe_get(p))
+    a.unsafe_set(b + 1, segs.unsafe_get(p + 1))
+    a.unsafe_set(b + 2, segs.unsafe_get(p + 2))
+    a.unsafe_set(b + 3, segs.unsafe_get(p + 3))
+    a.unsafe_set(b + 8, segs.unsafe_get(p + 4))
+    a.unsafe_set(b + 9, segs.unsafe_get(p + 5))
+    a.unsafe_set(b + 10, segs.unsafe_get(p + 6))
+    a.unsafe_set(b + 11, segs.unsafe_get(p + 7))
+    a.unsafe_set(b + 12, segs.unsafe_get(p + 8))
+    a.unsafe_set(b + 13, segs.unsafe_get(p + 9))
+    a.unsafe_set(b + 14, segs.unsafe_get(p + 10))
+    a.unsafe_set(b + 15, segs.unsafe_get(p + 11))
+    a.unsafe_set(b + 16, segs.unsafe_get(p + 12))
+    a.unsafe_set(b + 17, segs.unsafe_get(p + 13))
+    a.unsafe_set(b + 18, segs.unsafe_get(p + 14))
+    a.unsafe_set(b + 19, segs.unsafe_get(p + 15))
+    a.unsafe_set(b + 24, segs.unsafe_get(p + 16))
+    a.unsafe_set(b + 25, segs.unsafe_get(p + 17))
+    a.unsafe_set(b + 26, segs.unsafe_get(p + 18))
+    a.unsafe_set(b + 27, segs.unsafe_get(p + 19))
+    a.unsafe_set(b + 28, segs.unsafe_get(p + 20))
+    a.unsafe_set(b + 29, segs.unsafe_get(p + 21))
+    a.unsafe_set(b + 30, segs.unsafe_get(p + 22))
+    a.unsafe_set(b + 31, segs.unsafe_get(p + 23))
+    return
+  }
   // (each read and written unchecked: the room for the instance there, `4 * n` numbers in the pieces, six slots in
   // an instance)
-  for i in first..<last {
+  for i in first..<n {
     let o = b + seg_slots.unsafe_get(i - first) * 4
     let p = 4 * i
     a.unsafe_set(o, segs.unsafe_get(p))

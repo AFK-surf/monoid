@@ -943,9 +943,9 @@ test "whole_daemon EV_CONFIG_WATCH routes FsChange to ConfigFile::on_fs_event an
   let data_dir = "/tmp/stillfail-w17b3-daemon-watch"
   let drive_dir = "/tmp/stillfail-w17b3-daemon-drive"
   let cfg_path = data_dir + "/config.json"
-  let mem_cfg = station_ops::MemFs::new()
+  let mem_cfg = MemFs::new()
   let _ = mem_cfg.put_text(cfg_path, "{\n  \"disabledRuntimes\": [\n    \"agy\"\n  ]\n}\n", 384)
-  let mem_drive = station_screens::MemDriveFs::new()
+  let mem_drive = MemDriveFs::new()
   mem_drive.put_dir(data_dir)
   mem_drive.put_dir(drive_dir)
   let cfg = station_whole::WholeCoreConfig::{
@@ -1673,7 +1673,7 @@ test "W17C-1 R8 P0 modern root symlink anchor, legacy Node Connects cwd=NULL, en
 }
 
 test "W17C-1 R8 canonical legacy cross-ws symlink & parent/child collision checks" {
-  let base_ops = station_ops::MemFs::new().ops()
+  let base_ops = MemFs::new().ops()
   let custom_ops = station_ops::OpsFs::{
     ..base_ops,
     lstat: fn(p : String) -> Result[station_ops::FileMeta, station_ops::FsErr] {
@@ -1883,7 +1883,7 @@ fn test_init_pre_handover_with_deps(
   let agents = station_whole::WholeAgents::new_with_deps(agents_cfg, job_fs, job_backend, rng)
   let eff_cfg_fs = match config_fs {
     Some(f) => f
-    None => station_ops::MemFs::new().ops()
+    None => MemFs::new().ops()
   }
   let (cfg_opt, cfg_err) = match station_ops::ConfigFile::open(eff_cfg_fs, config.data_dir, sep="/") {
     Ok(c) => {

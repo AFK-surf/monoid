@@ -625,10 +625,11 @@ fn dispatch_accounts_op(
     }) {
       Ok(_) => {
         hooks_notify_overview(hooks, "profiles")
-        return Some(Ok(base_codec::json_obj([
-          ("id", base_codec::json_str(id)),
-          ("profile", updated_view),
-        ])))
+        match hooks.on_profile_live_op {
+          Some(f) => { let _ = f("accounts.profiles.share.sync", [id], base_codec::json_obj([]), req.viewer, req.lang) }
+          None => ()
+        }
+        return Some(Ok(base_codec::json_obj([("id", base_codec::json_str(id)), ("profile", updated_view)])))
       }
       Err(e) => return Some(Err(e))
     }
@@ -973,16 +974,15 @@ fn dispatch_accounts_op(
     }
   }
 
-  // Wave 17D-2 / 17E-4C live `accounts.profiles.*` ops
+  if op == "accounts.profiles.share" && params.length() >= 1 {
+    return Some(handle_accounts_profiles_share(req, params[0], body, port, cfg_opt, cfg_open_err, hooks))
+  }
   match dispatch_live_accounts_op(op, req, params, body, port.accounts_store, agents, cfg_opt, cfg_open_err, hooks, now_ms) {
     Some(r) => return Some(r)
     None => ()
   }
-
-  // All remaining unbacked `accounts.*` ops return honest 501.
   Some(Err(err_not_implemented(op)))
 }
-
 // ---------------------------------------------------------------------------
 // 3. Connects CRUD & Workspaces Join
 // ---------------------------------------------------------------------------
