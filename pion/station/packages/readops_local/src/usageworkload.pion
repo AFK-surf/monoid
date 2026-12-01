@@ -94,7 +94,7 @@ fn wl_contains_slash(s : String) -> Bool {
 
 /// Parse `remote:<ws>:<station>:<session>` matching `rows.ts` `remoteWs` (`^remote:([^:/]+):[^:/]+:.+$`).
 pub fn wl_remote_ws(session_key : String) -> Option[String] {
-  if !readops_core::str_has_prefix(session_key, "remote:") {
+  if !session_key.starts_with("remote:") {
     return None
   }
   let total_len = session_key.to_bytes().length()
@@ -354,7 +354,7 @@ pub fn usage_workload(
   }
 
   let check_job_vis = fn(sk : String) -> Result[(Bool, Bool), readops_core::ReadError] {
-    if readops_core::str_has_prefix(sk, "remote:") {
+    if sk.starts_with("remote:") {
       match wl_remote_ws(sk) {
         Some(w) => Ok((w == viewer_ws && viewer_ws.length() > 0, true))
         None => Ok((false, true))

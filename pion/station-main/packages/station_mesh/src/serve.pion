@@ -30,14 +30,6 @@ pub struct MemberCheckHooks {
   pub is_lock_confirmed : (MemberSession, String) -> Bool
 }
 
-pub fn MemberCheckHooks::default() -> MemberCheckHooks {
-  MemberCheckHooks::{
-    is_station_removed: fn(_ws : String) -> Bool { false },
-    is_credential_revoked: fn(_s : MemberSession) -> Bool { false },
-    is_lock_confirmed: fn(_s : MemberSession, _remote : String) -> Bool { true },
-  }
-}
-
 /// Evaluate whether a member connection is gone (mirrors `station/src/mesh/serve.ts:822-837`):
 /// 1. `station_removed` (code 2): station removed, membership gone, or rig in workspace
 /// 2. `credential_revoked` (code 3): revocation list matches

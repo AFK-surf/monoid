@@ -479,14 +479,14 @@ fn grok_query(text : String) -> String {
   let ib = inner.to_bytes()
   let ob = open.to_bytes()
   let cb = close.to_bytes()
-  if !str_has_prefix(inner, open) || !str_has_suffix(inner, close) || ib.length() < ob.length() + cb.length() {
+  if !inner.starts_with(open) || !inner.ends_with(close) || ib.length() < ob.length() + cb.length() {
     return text
   }
   let mut body = str_slice_bytes(inner, ob.length(), ib.length() - cb.length())
-  if str_has_prefix(body, "\n") {
+  if body.starts_with("\n") {
     body = str_slice_bytes(body, 1, body.to_bytes().length())
   }
-  if str_has_suffix(body, "\n") {
+  if body.ends_with("\n") {
     let bb = body.to_bytes()
     body = str_slice_bytes(body, 0, bb.length() - 1)
   }
@@ -553,9 +553,9 @@ fn cursor_result(result : Option[js_json::JValue]) -> String {
 
 fn claude_command(content : String) -> Bool {
   let rest = jscase::trim_start(content)
-  str_has_prefix(rest, "<command-name>") ||
-  str_has_prefix(rest, "<local-command-stdout>") ||
-  str_has_prefix(rest, "<local-command-caveat>")
+  rest.starts_with("<command-name>") ||
+  rest.starts_with("<local-command-stdout>") ||
+  rest.starts_with("<local-command-caveat>")
 }
 
 fn injected(text : String) -> Bool {
@@ -569,7 +569,7 @@ fn injected(text : String) -> Bool {
   ]
   for i in 0..<tags.length() {
     let prefix = "<" + tags[i]
-    if !str_has_prefix(t, prefix) {
+    if !t.starts_with(prefix) {
       continue
     }
     let plen = prefix.length()
@@ -596,10 +596,10 @@ fn injected(text : String) -> Bool {
 
 fn typed(text : String) -> Option[String] {
   let t = hist_trim_start(text)
-  if str_has_prefix(t, "# AGENTS.md instructions") {
+  if t.starts_with("# AGENTS.md instructions") {
     return None
   }
-  if !str_has_prefix(t, "#") {
+  if !t.starts_with("#") {
     return Some(text)
   }
   let marks = ["## My request for Codex:", "## My request:"]
@@ -618,7 +618,7 @@ fn typed(text : String) -> Option[String] {
 
 fn wrapped(text : String) -> Bool {
   let t = hist_trim(text)
-  if !str_has_prefix(t, "<") {
+  if !t.starts_with("<") {
     return false
   }
   let tb = t.to_bytes()
@@ -638,7 +638,7 @@ fn wrapped(text : String) -> Bool {
       return false
     }
   }
-  str_has_suffix(t, "</" + name + ">")
+  t.ends_with("</" + name + ">")
 }
 
 fn typed_parts(content : Option[js_json::JValue]) -> String {

@@ -1,3 +1,4 @@
+import "host_shim"
 fn expect(cond : Bool, msg : String) -> Unit {
   if !cond {
     panic(msg)
@@ -50,7 +51,7 @@ test "escape_line_separators escapes U+2028 and U+2029" {
   b[5] = 0x80 as Byte
   b[6] = 0xA9 as Byte // U+2029
   b[7] = 98 as Byte // 'b'
-  let raw = decode_utf8_lossy_arr([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]])
+  let raw = host_shim::decode_utf8_lossy_arr([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]])
   expect(escape_line_separators(raw) == "a\\u2028\\u2029b", "escaped separators")
 }
 

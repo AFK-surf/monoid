@@ -42,9 +42,9 @@ pub fn big_of_with(
   if s == "" {
     return Ok(0.to_int64())
   }
-  let (neg, digits) = if readops_core::str_has_prefix(s, "-") {
+  let (neg, digits) = if s.starts_with("-") {
     (true, readops_core::str_slice_bytes(s, 1, s.to_bytes().length()))
-  } else if readops_core::str_has_prefix(s, "+") {
+  } else if s.starts_with("+") {
     (false, readops_core::str_slice_bytes(s, 1, s.to_bytes().length()))
   } else {
     (false, s)

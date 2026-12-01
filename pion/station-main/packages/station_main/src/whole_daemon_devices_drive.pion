@@ -359,11 +359,6 @@ fn clean_abs_drive_roots_with_sep(raw : Array[String], sep : String) -> Array[St
   out
 }
 
-fn clean_abs_drive_roots(raw : Array[String]) -> Array[String] {
-  let sep = if station_sys::os_name() == "win32" { "\\" } else { "/" }
-  clean_abs_drive_roots_with_sep(raw, sep)
-}
-
 /// Strictly resolve Drive roots for a single workspace (1:1 with `station/src/drive/drive.ts:104-107`):
 /// - Home workspace (`is_home == true`): `drive.roots` (or `driveRoots` / `STILLFAIL_DRIVE_ROOTS`).
 /// - Joined workspace (`is_home == false`): `drive.workspaces[ws]` ONLY.

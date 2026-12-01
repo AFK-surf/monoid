@@ -221,8 +221,8 @@ test "usagegroups math viewer_of and query builder" {
   }
   match usage_15m_query_all(0.to_int64(), 1800000.to_int64(), 330.to_int64()) {
     Some((sql, args)) => {
-      assert(readops_core::str_contains_sub(sql, "INDEXED BY usage_15m_quarter"))
-      assert(readops_core::str_contains_sub(sql, "usage_15m c"))
+      assert(sql.contains("INDEXED BY usage_15m_quarter"))
+      assert(sql.contains("usage_15m c"))
       assert(args.length() == 3)
     }
     None => assert(false)

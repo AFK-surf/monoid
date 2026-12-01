@@ -2,6 +2,8 @@
 // 1:1 aligned with `station/src/replica/format.ts`.
 
 import "base_codec"
+import "js_json"
+import "station_common"
 
 pub let replica_version : Int = 1
 
@@ -30,39 +32,12 @@ pub struct Head {
   pub runs : Array[RunEntry]
 }
 
-fn is_digit(c : Int) -> Bool {
-  c >= 48 && c <= 57
-}
-
-fn is_lower_hex(c : Int) -> Bool {
-  (c >= 48 && c <= 57) || (c >= 97 && c <= 102)
-}
-
 fn is_lower_alnum(c : Int) -> Bool {
   (c >= 48 && c <= 57) || (c >= 97 && c <= 122)
 }
 
-fn is_ascii_alnum(c : Int) -> Bool {
-  (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
-}
-
-pub fn is_hex2(s : String) -> Bool {
-  if s.length() != 2 {
-    return false
-  }
-  is_lower_hex(s.code_unit_at(0)) && is_lower_hex(s.code_unit_at(1))
-}
-
 pub fn is_hex64(s : String) -> Bool {
-  if s.length() != 64 {
-    return false
-  }
-  for i in 0..<64 {
-    if !is_lower_hex(s.code_unit_at(i)) {
-      return false
-    }
-  }
-  true
+  station_common::is_lower_hex_len(s, 64)
 }
 
 /// Matches `/^[0-9A-Za-z_-]{1,64}$/`.
@@ -73,7 +48,7 @@ pub fn is_workspace(s : String) -> Bool {
   }
   for i in 0..<n {
     let c = s.code_unit_at(i)
-    if !is_ascii_alnum(c) && c != 95 && c != 45 {
+    if !station_common::is_ascii_alnum(c) && c != 95 && c != 45 {
       return false
     }
   }
@@ -109,7 +84,7 @@ pub fn is_gen(s : String) -> Bool {
     }
   }
   for i in (dash + 1)..<n {
-    if !is_lower_hex(s.code_unit_at(i)) {
+    if !station_common::is_lower_hex_byte(s.code_unit_at(i)) {
       return false
     }
   }
@@ -122,7 +97,7 @@ pub fn is_batch(s : String) -> Bool {
     return false
   }
   for i in 0..<10 {
-    if !is_digit(s.code_unit_at(i)) {
+    if !station_common::is_ascii_digit(s.code_unit_at(i)) {
       return false
     }
   }
@@ -130,7 +105,7 @@ pub fn is_batch(s : String) -> Bool {
     return false
   }
   for i in 11..<21 {
-    if !is_digit(s.code_unit_at(i)) {
+    if !station_common::is_ascii_digit(s.code_unit_at(i)) {
       return false
     }
   }
@@ -138,33 +113,11 @@ pub fn is_batch(s : String) -> Bool {
     return false
   }
   for i in 22..<30 {
-    if !is_lower_hex(s.code_unit_at(i)) {
+    if !station_common::is_lower_hex_byte(s.code_unit_at(i)) {
       return false
     }
   }
   s.slice(30, 41) == ".ndjson.zst"
-}
-
-/// Parses the base-36 timestamp prefix of a generation name.
-pub fn gen_made(gen : String) -> Int64 {
-  let mut acc : Int64 = 0.to_int64()
-  for i in 0..<gen.length() {
-    let c = gen.code_unit_at(i)
-    if c == 45 {
-      break
-    }
-    let d = if c >= 48 && c <= 57 {
-      c - 48
-    } else if c >= 97 && c <= 122 {
-      c - 97 + 10
-    } else if c >= 65 && c <= 90 {
-      c - 65 + 10
-    } else {
-      return 0.to_int64()
-    }
-    acc = acc * 36.to_int64() + d.to_int64()
-  }
-  acc
 }
 
 pub fn str_cmp(a : String, b : String) -> Int {
@@ -271,23 +224,6 @@ pub fn dedup_strings(xs : Array[String]) -> Array[String] {
   out
 }
 
-fn json_int64_field(j : base_codec::Json, key : String) -> Option[Int64] {
-  match base_codec::json_get(j, key) {
-    Some(base_codec::Json::Num(n, _)) => {
-      let i = n.to_int64()
-      if i.to_double() == n { Some(i) } else { None }
-    }
-    _ => None
-  }
-}
-
-fn json_str_field(j : base_codec::Json, key : String) -> Option[String] {
-  match base_codec::json_get(j, key) {
-    Some(base_codec::Json::Str(s)) => Some(s)
-    _ => None
-  }
-}
-
 fn parse_file_map(v : base_codec::Json) -> Option[Map[String, Int64]] {
   match v {
     base_codec::Json::Obj(fields) => {
@@ -316,7 +252,7 @@ fn parse_file_map(v : base_codec::Json) -> Option[Map[String, Int64]] {
 
 /// Validates and decodes a `Head` from JSON; returns `None` if malformed or newer than `replica_version`.
 pub fn as_head(v : base_codec::Json) -> Option[Head] {
-  let ver64 = match json_int64_field(v, "v") {
+  let ver64 = match station_common::json_strict_int64_field(v, "v") {
     Some(n) => n
     None => return None
   }
@@ -324,20 +260,20 @@ pub fn as_head(v : base_codec::Json) -> Option[Head] {
     return None
   }
   let ver = ver64.to_int()
-  let origin = match json_str_field(v, "origin") {
+  let origin = match station_common::json_str_field(v, "origin") {
     Some(s) => s
     None => return None
   }
-  let workspace = match json_str_field(v, "workspace") {
+  let workspace = match station_common::json_str_field(v, "workspace") {
     Some(s) => s
     None => return None
   }
-  let gen = match json_str_field(v, "gen") {
+  let gen = match station_common::json_str_field(v, "gen") {
     Some(s) => if is_gen(s) { s } else { return None }
     None => return None
   }
-  let to = match json_int64_field(v, "to") {
-    Some(n) => n
+  let to = match station_common::json_strict_int64_field(v, "to") {
+    Some(n) => if n >= -9007199254740991L && n <= 9007199254740991L { n } else { return None }
     None => return None
   }
   let batches : Array[String] = []
@@ -382,12 +318,12 @@ pub fn as_head(v : base_codec::Json) -> Option[Head] {
   match base_codec::json_get(v, "runs") {
     Some(base_codec::Json::Arr(xs)) => {
       for i in 0..<xs.length() {
-        let r = match json_str_field(xs[i], "run") {
+        let r = match station_common::json_str_field(xs[i], "run") {
           Some(s) => s
           None => return None
         }
-        let f = match json_int64_field(xs[i], "from") {
-          Some(n) => n
+        let f = match station_common::json_strict_int64_field(xs[i], "from") {
+          Some(n) => if n >= -9007199254740991L && n <= 9007199254740991L { n } else { return None }
           None => return None
         }
         runs.push(RunEntry::{ run: r, from: f })
@@ -399,27 +335,27 @@ pub fn as_head(v : base_codec::Json) -> Option[Head] {
     Some(base_codec::Json::Bool(true)) => true
     _ => false
   }
-  let name = match json_str_field(v, "name") {
+  let name = match station_common::json_str_field(v, "name") {
     Some(s) => s
     None => ""
   }
-  let data_dir = match json_str_field(v, "dataDir") {
+  let data_dir = match station_common::json_str_field(v, "dataDir") {
     Some(s) => s
     None => ""
   }
-  let made = match json_int64_field(v, "made") {
+  let made = match station_common::json_int64_field(v, "made") {
     Some(n) => n
     None => 0.to_int64()
   }
-  let chats = match json_int64_field(v, "chats") {
+  let chats = match station_common::json_int64_field(v, "chats") {
     Some(n) => n.to_int()
     None => 0
   }
-  let messages = match json_int64_field(v, "messages") {
+  let messages = match station_common::json_int64_field(v, "messages") {
     Some(n) => n.to_int()
     None => 0
   }
-  let bytes = match json_int64_field(v, "bytes") {
+  let bytes = match station_common::json_int64_field(v, "bytes") {
     Some(n) => n
     None => 0.to_int64()
   }

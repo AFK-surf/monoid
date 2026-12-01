@@ -1,3 +1,5 @@
+import "station_common"
+
 // Device-carried sync rules for Presets, Starred Models, Preset Projects, Board Drafts, and Progress Prefs.
 // 1:1 aligned with `client/core-ts/src/{preset-records,board-drafts,progress-prefs}.ts`.
 
@@ -148,7 +150,7 @@ fn prune_gone_records(records : Map[String, PresetRecord], limit : Int) -> Map[S
 }
 
 fn same_email(a : String, b : String) -> Bool {
-  a != "" && b != "" && ascii_lower(a) == ascii_lower(b)
+  a != "" && b != "" && station_common::ascii_lower(a) == station_common::ascii_lower(b)
 }
 
 fn preset_equal(a : PresetRecord, b : PresetRecord) -> Bool {
@@ -286,56 +288,6 @@ pub fn carry_presets_for_asker(
     }
   }
   CarryPresetsResult::{ kept: after, records: records, refused: refused, changed: changed }
-}
-
-/// Convenience merge helper for tests/internal callers (without asker checks).
-pub fn carry_presets(
-  kept : Map[String, PresetRecord],
-  incoming : Array[PresetRecord],
-  limit~ : Int = gone_kept_limit,
-) -> Map[String, PresetRecord] {
-  let merged : Map[String, PresetRecord] = Map::new()
-  let kkeys = kept.keys()
-  for i in 0..<kkeys.length() {
-    let k = kkeys[i]
-    match kept.get(k) {
-      Some(r) => merged.set(k, r)
-      None => ()
-    }
-  }
-  for i in 0..<incoming.length() {
-    let r = incoming[i]
-    match merged.get(r.id) {
-      Some(prev) => merged.set(r.id, newer_preset(prev, r))
-      None => merged.set(r.id, r)
-    }
-  }
-  prune_gone_records(merged, limit)
-}
-
-/// Returns records for `GET /presets/kept` for `owner`: requires `owner != ""` to return ownerless (`""`)
-/// deletions (and ownerless live presets whose `created_by` matches non-empty `email`, 1:1 with TS `kept()`).
-pub fn presets_for_owner_get(
-  kept : Map[String, PresetRecord],
-  owner : String,
-  email~ : String = "",
-) -> Array[PresetRecord] {
-  if owner == "" {
-    return []
-  }
-  let out : Array[PresetRecord] = []
-  let ks = sort_strings(kept.keys())
-  for i in 0..<ks.length() {
-    match kept.get(ks[i]) {
-      Some(r) => {
-        if r.owner == owner || (r.owner == "" && (r.gone || same_email(r.created_by, email))) {
-          out.push(r)
-        }
-      }
-      None => ()
-    }
-  }
-  out
 }
 
 // ── 2. Starred models (`STARS_MOST = 200`) ──

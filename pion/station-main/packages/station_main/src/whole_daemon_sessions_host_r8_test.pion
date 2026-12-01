@@ -8,6 +8,7 @@
 // own file on real files and SQLite is `smoke_sessions_host_r8_kept_sends` (`--smoke-sessions-host-sqlite`).
 
 import "base_codec"
+import "station_common"
 import "station_drivers"
 import "station_sessions_host"
 
@@ -45,7 +46,7 @@ test "w3-a2-r8: a codex open answers a fresh per-open generation its batches and
   // The worker's `actor_run_agent` reads these two (a missing generation was 0, never `is_current`).
   let gen1 = r8_int(opened, "generation")
   r8_assert(gen1 > 0, "open answers positive generation")
-  r8_assert(sh_json_str(opened, "runtime") == "codex", "open answers runtime codex")
+  r8_assert((match station_common::json_str_field(opened, "runtime") { Some(v) => v, None => "" }) == "codex", "open answers runtime codex")
   // A routed batch carries that same generation, and so does the compensating turnEnded of a refused one.
   b.agents.on_frame(r6_lines_frame(host.proc_n, 100L, "thr-1", r6_thread_events("turn/started", "{\"threadId\":\"thr-1\",\"turn\":{\"id\":\"a\"}}", 40L, 100L), 1))
   let gen_field = "\"generation\":" + gen1.to_string()
@@ -630,8 +631,8 @@ test "w3-a2-r11: disposing one WaitInit codex handle never tears down shared hos
   }
   let handle_a = r8_int(open_a, "handle")
   let handle_b = r8_int(open_b, "handle")
-  r8_assert(sh_json_str(open_a, "profile") == "prof-wait", "node.open returns profile for codex handle A")
-  r8_assert(sh_json_str(open_b, "profile") == "prof-wait", "node.open returns profile for codex handle B")
+  r8_assert((match station_common::json_str_field(open_a, "profile") { Some(v) => v, None => "" }) == "prof-wait", "node.open returns profile for codex handle A")
+  r8_assert((match station_common::json_str_field(open_b, "profile") { Some(v) => v, None => "" }) == "prof-wait", "node.open returns profile for codex handle B")
   r8_assert(host.mounted_generations.length() == 2, "both WaitInit handles tracked in mounted_generations")
   r8_assert(host.threads.length() == 0 && host.pending_thread_opens.length() == 0, "neither has thread_id or open RPC yet")
   // Dispose A while host is still in WaitInit: shared host MUST NOT be torn down because B is still mounted!

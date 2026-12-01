@@ -173,7 +173,7 @@ test "wave17c2 DaemonRelayRanker ranks relays by RTT and retries apply_public_re
       if !o.up {
         panic("expected relay ranker outcome up=true")
       }
-      if dr.ranker.preferred_relay() != Some("https://r-fast.example/") {
+      if test_preferred_relay(dr.ranker) != Some("https://r-fast.example/") {
         panic("expected fastest relay to be preferred")
       }
     }

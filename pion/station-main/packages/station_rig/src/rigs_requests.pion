@@ -5,6 +5,7 @@
 ///| persistence (`rig_requests` table via `station_store`).
 
 import "form"
+import "station_common"
 import "jscase"
 
 pub let rig_request_signed_max : Int = 524288 // 512 * 1024
@@ -25,10 +26,6 @@ pub fn request_status_str(s : RequestStatus) -> String {
     RequestStatus::Denied => "denied"
     RequestStatus::Ended => "ended"
   }
-}
-
-pub fn request_status_eq(a : RequestStatus, b : RequestStatus) -> Bool {
-  request_status_str(a) == request_status_str(b)
 }
 
 pub struct RigTarget {
@@ -93,14 +90,6 @@ pub struct RequestsDeps {
   pub release_remote : (RigRequest, Option[(Signed[RevokeBody], form::Json, Option[Array[form::Json]])]) -> Unit
   pub notify : (String, String) -> Unit
   pub told : (RigRequest) -> Unit
-}
-
-fn opt_str_match(a : Option[String], b : Option[String]) -> Bool {
-  match (a, b) {
-    (None, None) => true
-    (Some(x), Some(y)) => x == y
-    _ => false
-  }
 }
 
 pub struct RigRequests {
@@ -176,47 +165,8 @@ pub fn RigRequests::of(
   let mut i = 0
   while i < xs.length() {
     let r = xs[i]
-    if r.rig == rig && opt_str_match(r.device, device) && self.live(r) {
+    if r.rig == rig && station_common::opt_str_eq(r.device, device) && self.live(r) {
       out.push(r)
-    }
-    i = i + 1
-  }
-  out
-}
-
-///| Open requests of a workspace's rig across all chats.
-pub fn RigRequests::of_rig(self : RigRequests, ws : String, rig : String) -> Array[RigRequest] {
-  let out : Array[RigRequest] = []
-  let vals = self.records.values()
-  let mut i = 0
-  while i < vals.length() {
-    let r = vals[i]
-    let open = match r.status {
-      RequestStatus::Pending | RequestStatus::Granted => true
-      _ => false
-    }
-    if open && r.ws == ws && r.rig == rig && self.live(r) {
-      out.push(r)
-    }
-    i = i + 1
-  }
-  out
-}
-
-///| Granted requests not yet delivered to the rig.
-pub fn RigRequests::undelivered(self : RigRequests, ws : String, rig : String) -> Array[RigRequest] {
-  let out : Array[RigRequest] = []
-  let xs = self.of_rig(ws, rig)
-  let mut i = 0
-  while i < xs.length() {
-    let r = xs[i]
-    match r.status {
-      RequestStatus::Granted => {
-        if !r.delivered {
-          out.push(r)
-        }
-      }
-      _ => ()
     }
     i = i + 1
   }
@@ -359,7 +309,7 @@ pub fn RigRequests::decide(
   || b.request != r.id
   || b.title != r.title
   || b.by != r.by
-  || !opt_str_match(b.device, r.device) {
+  || !station_common::opt_str_eq(b.device, r.device) {
     return Some("signed for something else than this request")
   }
   if b.exp > latest(b.at, b.timeout) {
@@ -526,58 +476,6 @@ pub fn RigRequests::release(
     i = i + 1
   }
   ended
-}
-
-///| Rig reports that a delivered grant ended there.
-pub fn RigRequests::ended_there(self : RigRequests, id : String, why : String) -> Unit {
-  match self.get(id) {
-    Some(r) => {
-      match r.status {
-        RequestStatus::Granted => {
-          if r.delivered {
-            self.end_req(r, why, false, true, None)
-          }
-        }
-        _ => ()
-      }
-    }
-    None => ()
-  }
-}
-
-///| Rig reports updated `until` timestamp for a delivered grant.
-pub fn RigRequests::held_there(self : RigRequests, id : String, until : Int64) -> Unit {
-  match self.get(id) {
-    Some(r) => {
-      match r.status {
-        RequestStatus::Granted => {
-          let same = match r.until {
-            Some(u) => u == until
-            None => false
-          }
-          if r.delivered && !same {
-            r.until = Some(until)
-            (self.deps.told)(r)
-          }
-        }
-        _ => ()
-      }
-    }
-    None => ()
-  }
-}
-
-///| Called when a session is archived or removed: ends all open requests for it.
-pub fn RigRequests::on_session_archived(self : RigRequests, session : String) -> Unit {
-  if !(self.deps.session_archived)(session) {
-    return
-  }
-  let xs = self.by_session(session)
-  let mut i = 0
-  while i < xs.length() {
-    self.end_req(xs[i], "对话已归档", true, false, None)
-    i = i + 1
-  }
 }
 
 fn RigRequests::end_req(

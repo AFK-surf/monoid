@@ -228,7 +228,7 @@ fn Counter::read_before(
   let roots = self.ways(data, homes, runtime)
   let mut matched_idx = -1
   for i in 0..<roots.length() {
-    if str_has_prefix(path, roots[i] + self.sep) {
+    if path.starts_with(roots[i] + self.sep) {
       matched_idx = i
       break
     }

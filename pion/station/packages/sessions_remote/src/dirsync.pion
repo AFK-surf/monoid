@@ -18,7 +18,7 @@ pub fn reuse_key(hash : String, mode : String) -> String {
 }
 
 fn is_enoent_error(msg : String) -> Bool {
-  str_contains(msg, "ENOENT") || str_contains(msg, "No such file or directory") || str_contains(msg, "cannot find the file")
+  msg.contains("ENOENT") || msg.contains("No such file or directory") || msg.contains("cannot find the file")
 }
 
 /// A page of a manifest or a plan, as JSON, at most about this much.
@@ -2246,7 +2246,7 @@ pub fn dirsync_submodule_clones(host : RemoteHost, url : String) -> Array[String
       parts.push(raw_parts[i])
     }
   }
-  let ok = fn(p : String) -> Bool { p != "." && p != ".." && !str_contains(p, "\\") }
+  let ok = fn(p : String) -> Bool { p != "." && p != ".." && !p.contains("\\") }
   if parts.length() == 0 || !ok(parts[parts.length() - 1]) {
     return []
   }

@@ -4,27 +4,22 @@
 // blocks, 3-step external upload + `sharedTs`, and resumable 429 retries).
 
 import "base_codec"
+import "station_common"
 
 pub let SLACK_API_BASE : String = "https://slack.com/api"
 pub let SLACK_PING_MS : Int64 = 5000.to_int64()
 pub let SLACK_STALE_MS : Int64 = 20000.to_int64()
 pub let SLACK_POST_SPLIT_LIMIT : Int = 3500
-pub let SLACK_ACTION_SEND : String = "sf_answer"
-pub let SLACK_ACTION_PICK : String = "sf_pick"
-pub let SLACK_ACTION_FIELD : String = "sf_text"
-pub let SLACK_ACTION_CODE : String = "sf_code"
-pub let SLACK_ACTION_LOGIN : String = "sf_login"
-pub let SLACK_NEW_CHAT_COMMAND : String = "/sf"
 
 // ---------------------------------------------------------------------------
 // Token Validation & Web API Request Builders
 // ---------------------------------------------------------------------------
 
 pub fn validate_slack_tokens(app_token : String, bot_token : String) -> Result[Unit, String] {
-  if !str_starts_with(app_token, "xapp-") {
+  if !station_common::str_has_prefix(app_token, "xapp-") {
     return Err("slack.appToken must be an app-level token (xapp-...)")
   }
-  if !str_starts_with(bot_token, "xoxb-") {
+  if !station_common::str_has_prefix(bot_token, "xoxb-") {
     return Err("slack.botToken must be a bot token (xoxb-...)")
   }
   Ok(())
@@ -36,7 +31,7 @@ fn trim_trailing_slash(base : String) -> String {
   while end > 0 && (raw[end - 1].to_int() & 0xFF) == 47 {
     end = end - 1
   }
-  str_slice(base, 0, end)
+  station_common::slice_bytes_str((base).to_bytes(), 0, end)
 }
 
 pub fn slack_api_request(
@@ -145,7 +140,7 @@ pub fn parse_slack_api_response(method : String, resp : HttpResponse) -> SlackAp
   if resp.status == 429 {
     let retry_sec = match header_get(resp.headers, "retry-after") {
       Some(v) => {
-        match base_codec::parse_int64_str(str_trim(v)) {
+        match base_codec::parse_int64_str(station_common::trim_ascii(v)) {
           Some(s) => if s > 0.to_int64() { s } else { 1.to_int64() }
           None => 1.to_int64()
         }
@@ -154,16 +149,16 @@ pub fn parse_slack_api_response(method : String, resp : HttpResponse) -> SlackAp
     }
     return SlackApiOutcome::RateLimited(retry_sec)
   }
-  let body_str = bytes_to_string(resp.body)
+  let body_str = (resp.body).to_string()
   match base_codec::json_parse(body_str) {
     base_codec::JsonParseResult::Err(err) => {
       SlackApiOutcome::ApiError("slack " + method + ": invalid json (" + err + ")")
     }
     base_codec::JsonParseResult::Ok(j) => {
-      if json_bool_field(j, "ok") {
+      if json_bool_or(j, "ok") {
         SlackApiOutcome::Ok(j)
       } else {
-        let code = json_str_field(j, "error")
+        let code = json_str_or(j, "error")
         let label = if code != "" { code } else { "HTTP " + resp.status.to_string() }
         SlackApiOutcome::ApiError("slack " + method + ": " + label)
       }
@@ -185,7 +180,7 @@ pub fn slack_file_shared_ts(file_obj : base_codec::Json, channel : String) -> Op
         match base_codec::json_get(scope_obj, channel) {
           Some(base_codec::Json::Arr(entries)) => {
             if entries.length() > 0 {
-              let ts = json_str_field(entries[0], "ts")
+              let ts = json_str_or(entries[0], "ts")
               if ts != "" {
                 return Some(ts)
               }
@@ -222,8 +217,8 @@ pub fn decode_slack_envelope(raw : String) -> Option[SlackEnvelope] {
   match base_codec::json_parse(raw) {
     base_codec::JsonParseResult::Err(_) => None
     base_codec::JsonParseResult::Ok(j) => {
-      let kind_str = json_str_field(j, "type")
-      let env_id = json_str_field(j, "envelope_id")
+      let kind_str = json_str_or(j, "type")
+      let env_id = json_str_or(j, "envelope_id")
       let payload = match base_codec::json_get(j, "payload") {
         Some(p) => p
         None => base_codec::json_null()
@@ -231,7 +226,7 @@ pub fn decode_slack_envelope(raw : String) -> Option[SlackEnvelope] {
       let kind = if kind_str == "hello" {
         SlackEnvelopeKind::Hello
       } else if kind_str == "disconnect" {
-        SlackEnvelopeKind::Disconnect(json_str_field(j, "reason"))
+        SlackEnvelopeKind::Disconnect(json_str_or(j, "reason"))
       } else if kind_str == "events_api" {
         SlackEnvelopeKind::EventsApi(payload)
       } else if kind_str == "interactive" {
@@ -260,7 +255,7 @@ pub fn encode_slack_ack(envelope_id : String, payload : Option[base_codec::Json]
 // ---------------------------------------------------------------------------
 
 fn slack_rich_text(el : base_codec::Json) -> String {
-  let kind = json_str_field(el, "type")
+  let kind = json_str_or(el, "type")
   match base_codec::json_get(el, "elements") {
     Some(base_codec::Json::Arr(elems)) => {
       let sb = StringBuilder::new()
@@ -283,25 +278,25 @@ fn slack_rich_text(el : base_codec::Json) -> String {
     _ => {}
   }
   if kind == "text" {
-    json_str_field(el, "text")
+    json_str_or(el, "text")
   } else if kind == "link" {
-    let url = json_str_field(el, "url")
-    let t = json_str_field(el, "text")
+    let url = json_str_or(el, "url")
+    let t = json_str_or(el, "text")
     if t != "" { "<" + url + "|" + t + ">" } else { "<" + url + ">" }
   } else if kind == "user" {
-    "<@" + json_str_field(el, "user_id") + ">"
+    "<@" + json_str_or(el, "user_id") + ">"
   } else if kind == "usergroup" {
-    "<!subteam^" + json_str_field(el, "usergroup_id") + ">"
+    "<!subteam^" + json_str_or(el, "usergroup_id") + ">"
   } else if kind == "channel" {
-    "<#" + json_str_field(el, "channel_id") + ">"
+    "<#" + json_str_or(el, "channel_id") + ">"
   } else if kind == "broadcast" {
-    "<!" + json_str_field(el, "range") + ">"
+    "<!" + json_str_or(el, "range") + ">"
   } else if kind == "emoji" {
-    ":" + json_str_field(el, "name") + ":"
+    ":" + json_str_or(el, "name") + ":"
   } else if kind == "date" {
-    json_str_field(el, "fallback")
+    json_str_or(el, "fallback")
   } else {
-    json_str_field(el, "text")
+    json_str_or(el, "text")
   }
 }
 
@@ -327,20 +322,20 @@ fn escape_table_pipes_outside_angle(s : String) -> String {
 }
 
 fn slack_cell_text(cell : base_codec::Json) -> String {
-  let kind = json_str_field(cell, "type")
+  let kind = json_str_or(cell, "type")
   let raw = if kind == "rich_text" {
     slack_rich_text(cell)
   } else if kind == "raw_number" {
     match base_codec::json_get(cell, "number") {
       Some(base_codec::Json::Num(n, repr)) => if repr != "" { repr } else { n.to_string() }
-      _ => json_str_field(cell, "text")
+      _ => json_str_or(cell, "text")
     }
   } else {
-    json_str_field(cell, "text")
+    json_str_or(cell, "text")
   }
   // Collapse newlines into spaces and escape bare pipes.
   let no_nl = str_replace_all(str_replace_all(raw, "\r\n", " "), "\n", " ")
-  str_trim(escape_table_pipes_outside_angle(no_nl))
+  station_common::trim_ascii(escape_table_pipes_outside_angle(no_nl))
 }
 
 fn slack_table_text(block : base_codec::Json) -> String {
@@ -402,7 +397,7 @@ fn slack_table_text(block : base_codec::Json) -> String {
 /// `attachments[].blocks`, matching `station/src/slack/surface.ts` `messageText`.
 pub fn slack_message_text(m : base_codec::Json) -> String {
   let parts : Array[String] = []
-  let base_txt = json_str_field(m, "text")
+  let base_txt = json_str_or(m, "text")
   if base_txt != "" {
     parts.push(base_txt)
   }
@@ -431,7 +426,7 @@ pub fn slack_message_text(m : base_codec::Json) -> String {
     _ => {}
   }
   for i in 0..<blocks.length() {
-    if json_str_field(blocks[i], "type") == "table" {
+    if json_str_or(blocks[i], "type") == "table" {
       let t = slack_table_text(blocks[i])
       if t != "" {
         parts.push(t)
@@ -458,31 +453,31 @@ fn slack_files_of(m : base_codec::Json) -> Array[InboundFile] {
     Some(base_codec::Json::Arr(arr)) => {
       for i in 0..<arr.length() {
         let f = arr[i]
-        let id = json_str_field(f, "id")
+        let id = json_str_or(f, "id")
         if id == "" {
           continue
         }
-        let mode = json_str_field(f, "mode")
+        let mode = json_str_or(f, "mode")
         let held = mode != "tombstone" && mode != "hidden_by_limit" && mode != "external"
-        let u1 = json_str_field(f, "url_private_download")
-        let u2 = json_str_field(f, "url_private")
+        let u1 = json_str_or(f, "url_private_download")
+        let u2 = json_str_or(f, "url_private")
         let chosen = if u1 != "" { u1 } else { u2 }
-        let tv = json_str_field(f, "thumb_video")
-        let t720 = json_str_field(f, "thumb_720")
-        let t480 = json_str_field(f, "thumb_480")
-        let t360 = json_str_field(f, "thumb_360")
-        let t160 = json_str_field(f, "thumb_160")
+        let tv = json_str_or(f, "thumb_video")
+        let t720 = json_str_or(f, "thumb_720")
+        let t480 = json_str_or(f, "thumb_480")
+        let t360 = json_str_or(f, "thumb_360")
+        let t160 = json_str_or(f, "thumb_160")
         let thumb_chosen = if tv != "" { tv } else if t720 != "" { t720 } else if t480 != "" { t480 } else if t360 != "" { t360 } else { t160 }
-        let ow = match json_int64_field(f, "original_w") {
+        let ow = match station_common::json_int64_field(f, "original_w") {
           Some(v) => if v > 0L { Some(v) } else { None }
-          None => match json_int64_field(f, "thumb_video_w") {
+          None => match station_common::json_int64_field(f, "thumb_video_w") {
             Some(v) => if v > 0L { Some(v) } else { None }
             None => None
           }
         }
-        let oh = match json_int64_field(f, "original_h") {
+        let oh = match station_common::json_int64_field(f, "original_h") {
           Some(v) => if v > 0L { Some(v) } else { None }
-          None => match json_int64_field(f, "thumb_video_h") {
+          None => match station_common::json_int64_field(f, "thumb_video_h") {
             Some(v) => if v > 0L { Some(v) } else { None }
             None => None
           }
@@ -491,10 +486,10 @@ fn slack_files_of(m : base_codec::Json) -> Array[InboundFile] {
           (Some(w), Some(h)) => (Some(w), Some(h))
           _ => (None, None)
         }
-        let n1 = json_str_field(f, "name")
-        let n2 = json_str_field(f, "title")
+        let n1 = json_str_or(f, "name")
+        let n2 = json_str_or(f, "title")
         let name = if n1 != "" { n1 } else if n2 != "" { n2 } else { id }
-        let size = match json_int64_field(f, "size") {
+        let size = match station_common::json_int64_field(f, "size") {
           Some(s) => s
           None => 0.to_int64()
         }
@@ -521,8 +516,8 @@ fn is_allowed_slack_subtype(subtype : String) -> Bool {
 }
 
 fn is_own_slack_event(e : base_codec::Json, bot_user_id : String, bot_id : String) -> Bool {
-  let u = json_str_field(e, "user")
-  let b = json_str_field(e, "bot_id")
+  let u = json_str_or(e, "user")
+  let b = json_str_or(e, "bot_id")
   (bot_user_id != "" && u == bot_user_id) || (bot_id != "" && b == bot_id)
 }
 
@@ -533,13 +528,13 @@ pub fn slack_to_event(
   bot_user_id : String,
   bot_id : String,
 ) -> Option[ChatEvent] {
-  let kind = json_str_field(event, "type")
-  let subtype = json_str_field(event, "subtype")
+  let kind = json_str_or(event, "type")
+  let subtype = json_str_or(event, "subtype")
 
   if kind == "agent_session_stopped" {
-    let channel = json_str_field(event, "channel")
-    let thread_ts = json_str_field(event, "thread_ts")
-    let ts = json_str_field(event, "event_ts")
+    let channel = json_str_or(event, "channel")
+    let thread_ts = json_str_or(event, "thread_ts")
+    let ts = json_str_or(event, "event_ts")
     if channel == "" || thread_ts == "" || ts == "" {
       return None
     }
@@ -551,15 +546,15 @@ pub fn slack_to_event(
       Some(m) => m
       None => return None
     }
-    let ts = json_str_field(changed, "ts")
+    let ts = json_str_or(changed, "ts")
     if ts == "" || is_own_slack_event(changed, bot_user_id, bot_id) {
       return None
     }
-    let tts_raw = json_str_field(changed, "thread_ts")
+    let tts_raw = json_str_or(changed, "thread_ts")
     let thread_ts = if tts_raw != "" { tts_raw } else { ts }
     return Some(
       ChatEvent::Changed(
-        json_str_field(event, "channel"),
+        json_str_or(event, "channel"),
         thread_ts,
         ts,
         slack_message_text(changed),
@@ -578,12 +573,12 @@ pub fn slack_to_event(
   }
 
   let body = slack_message_text(event)
-  let ts = json_str_field(event, "ts")
-  let channel = json_str_field(event, "channel")
-  let tts_raw = json_str_field(event, "thread_ts")
+  let ts = json_str_or(event, "ts")
+  let channel = json_str_or(event, "channel")
+  let tts_raw = json_str_or(event, "thread_ts")
   let thread_ts = if tts_raw != "" { tts_raw } else { ts }
-  let u_raw = json_str_field(event, "user")
-  let b_raw = json_str_field(event, "bot_id")
+  let u_raw = json_str_or(event, "user")
+  let b_raw = json_str_or(event, "bot_id")
   let by = if u_raw != "" { u_raw } else { b_raw }
 
   if is_own_slack_event(event, bot_user_id, bot_id) {
@@ -615,8 +610,8 @@ pub fn slack_to_event(
   }
   let mention_tag = if bot_user_id != "" { "<@" + bot_user_id + ">" } else { "" }
   let addressed = kind == "app_mention"
-  || json_str_field(event, "channel_type") == "im"
-  || (mention_tag != "" && str_contains(body, mention_tag))
+  || json_str_or(event, "channel_type") == "im"
+  || (mention_tag != "" && station_common::str_contains(body, mention_tag))
   let files = slack_files_of(event)
   Some(
     ChatEvent::Message(
@@ -731,16 +726,16 @@ pub fn SlackConnector::identify(
   let resp = (transport.fetch)(slack_auth_test_request(self.base_url, self.bot_token))
   match parse_slack_api_response("auth.test", resp) {
     SlackApiOutcome::Ok(j) => {
-      self.team_id = json_str_field(j, "team_id")
-      self.bot_user_id = json_str_field(j, "user_id")
-      self.bot_id = json_str_field(j, "bot_id")
+      self.team_id = json_str_or(j, "team_id")
+      self.bot_user_id = json_str_or(j, "user_id")
+      self.bot_id = json_str_or(j, "bot_id")
       Ok(
         BotIdentity::{
-          team: json_str_field(j, "team"),
+          team: json_str_or(j, "team"),
           team_id: self.team_id,
-          url: json_str_field(j, "url"),
+          url: json_str_or(j, "url"),
           bot_user_id: self.bot_user_id,
-          bot_name: json_str_field(j, "user"),
+          bot_name: json_str_or(j, "user"),
           bot_image: None,
           bot_id: self.bot_id,
         },
@@ -761,7 +756,7 @@ pub fn SlackConnector::connect(
   let resp = (transport.fetch)(slack_connections_open_request(self.base_url, self.app_token))
   let ws_url = match parse_slack_api_response("apps.connections.open", resp) {
     SlackApiOutcome::Ok(j) => {
-      let u = json_str_field(j, "url")
+      let u = json_str_or(j, "url")
       if u == "" {
         self.machine.on_close(now, Some("slack gave no socket url"))
         return Err("slack gave no socket url")
@@ -868,11 +863,11 @@ pub fn SlackConnector::handle_frame(
                   // Distinct edits to the same message share `(ch, tts, ts)`: key on the edit
                   // event's own unique id (`payload.event_id` -> `inner.event_ts` -> `inner.message.edited.ts`).
                   // If none is present, skip transport dedupe and let SQLite `cur_text == new_text` dedupe.
-                  let ev_id = json_str_field(payload, "event_id")
-                  let ev_ts = json_str_field(inner, "event_ts")
+                  let ev_id = json_str_or(payload, "event_id")
+                  let ev_ts = json_str_or(inner, "event_ts")
                   let edited_ts = match base_codec::json_get(inner, "message") {
                     Some(msg_obj) => match base_codec::json_get(msg_obj, "edited") {
-                      Some(ed_obj) => json_str_field(ed_obj, "ts")
+                      Some(ed_obj) => json_str_or(ed_obj, "ts")
                       None => ""
                     }
                     None => ""
@@ -906,14 +901,14 @@ pub fn SlackConnector::handle_frame(
           }
         }
         SlackEnvelopeKind::Interactive(payload) => {
-          let ptype = json_str_field(payload, "type")
+          let ptype = json_str_or(payload, "type")
           if ptype == "block_actions" {
             // Fast ACK immediately per Slack Socket Mode 3s requirement (`surface.ts:428-434`).
             let _ = self.ack(transport, env.envelope_id)
-            let trig = json_str_field(payload, "trigger_id")
+            let trig = json_str_or(payload, "trigger_id")
             let act_ts = match base_codec::json_get(payload, "actions") {
               Some(base_codec::Json::Arr(acts)) => {
-                if acts.length() > 0 { json_str_field(acts[0], "action_ts") } else { "" }
+                if acts.length() > 0 { json_str_or(acts[0], "action_ts") } else { "" }
               }
               _ => ""
             }
@@ -937,7 +932,7 @@ pub fn SlackConnector::handle_frame(
         SlackEnvelopeKind::SlashCommands(payload) => {
           // Fast ACK `/sf` and other slash commands immediately (trigger_id expires in 3s, `surface.ts:398-402`).
           let _ = self.ack(transport, env.envelope_id)
-          let trig = json_str_field(payload, "trigger_id")
+          let trig = json_str_or(payload, "trigger_id")
           let uid = if trig != "" { trig } else { env.envelope_id }
           if uid != "" {
             let dk = "slack:slash:" + uid
@@ -984,13 +979,13 @@ pub enum SlackPostOutcome {
 /// throttle backoff and returns `RateLimited(wait_ms)` with `progress` intact.
 fn slack_card_blocks(card : base_codec::Json, thread : ThreadRef) -> Array[base_codec::Json] {
   let blocks : Array[base_codec::Json] = []
-  let ctype = json_str_field(card, "type")
+  let ctype = json_str_or(card, "type")
   if ctype == "options" {
     let elements : Array[base_codec::Json] = []
     match base_codec::json_get(card, "options") {
       Some(base_codec::Json::Arr(opts)) => {
         for i in 0..<opts.length() {
-          let label = json_str_field(opts[i], "label")
+          let label = json_str_or(opts[i], "label")
           if label.length() > 0 {
             elements.push(
               base_codec::json_obj([
@@ -1021,11 +1016,11 @@ fn slack_card_blocks(card : base_codec::Json, thread : ThreadRef) -> Array[base_
       )
     }
   } else if ctype == "text" {
-    let ph = json_str_field(card, "placeholder")
+    let ph = json_str_or(card, "placeholder")
     let hint = if ph.length() > 0 { ph } else { "Reply in thread" }
     blocks.push(slack_markdown_block("_" + hint + "_"))
   } else if ctype == "login" {
-    let lid = json_str_field(card, "login")
+    let lid = json_str_or(card, "login")
     let label = if lid.length() > 0 { "Login required: `" + lid + "`" } else { "Login required" }
     blocks.push(slack_markdown_block(label))
   }
@@ -1054,7 +1049,7 @@ pub fn SlackConnector::post_step(
     let (up_url, file_id) = match parse_slack_api_response("files.getUploadURLExternal", r1) {
       SlackApiOutcome::Ok(j) => {
         self.throttle.on_success()
-        (json_str_field(j, "upload_url"), json_str_field(j, "file_id"))
+        (json_str_or(j, "upload_url"), json_str_or(j, "file_id"))
       }
       SlackApiOutcome::RateLimited(sec) => {
         match self.throttle.on_rate_limited(now, sec) {
@@ -1118,7 +1113,7 @@ pub fn SlackConnector::post_step(
     match parse_slack_api_response("chat.postMessage", resp) {
       SlackApiOutcome::Ok(j) => {
         self.throttle.on_success()
-        let ts = json_str_field(j, "ts")
+        let ts = json_str_or(j, "ts")
         if progress.first_ts == "" && ts != "" {
           progress.first_ts = ts
         }
@@ -1216,16 +1211,16 @@ pub fn SlackConnector::post_message(
 // ---------------------------------------------------------------------------
 
 fn slack_parse_url_origin(raw : String) -> Option[(String, String, String)] {
-  let u = str_trim(raw)
+  let u = station_common::trim_ascii(raw)
   let scheme_idx = str_index_of(u, "://", 0)
   if scheme_idx <= 0 {
     return None
   }
-  let scheme = str_to_lower_ascii(str_slice(u, 0, scheme_idx))
+  let scheme = station_common::ascii_lower(station_common::slice_bytes_str((u).to_bytes(), 0, scheme_idx))
   if scheme != "http" && scheme != "https" {
     return None
   }
-  let rest = str_slice(u, scheme_idx + 3, u.to_bytes().length())
+  let rest = station_common::slice_bytes_str((u).to_bytes(), scheme_idx + 3, u.to_bytes().length())
   let rb = rest.to_bytes()
   let mut auth_end = rb.length()
   for i in 0..<rb.length() {
@@ -1238,12 +1233,12 @@ fn slack_parse_url_origin(raw : String) -> Option[(String, String, String)] {
   if auth_end <= 0 {
     return None
   }
-  let authority = str_to_lower_ascii(str_slice(rest, 0, auth_end))
-  if str_contains(authority, "@") {
+  let authority = station_common::ascii_lower(station_common::slice_bytes_str((rest).to_bytes(), 0, auth_end))
+  if station_common::str_contains(authority, "@") {
     return None
   }
   let colon = str_index_of(authority, ":", 0)
-  let host = if colon >= 0 { str_slice(authority, 0, colon) } else { authority }
+  let host = if colon >= 0 { station_common::slice_bytes_str((authority).to_bytes(), 0, colon) } else { authority }
   if host == "" {
     return None
   }
@@ -1257,7 +1252,7 @@ pub fn slack_url_allowed_for_download(url : String, base_url : String) -> Result
     None => return Err("not an address: " + url)
   }
   let is_slack_host = scheme == "https"
-  && (host == "slack.com" || str_ends_with(host, ".slack.com") || str_ends_with(host, ".slack-edge.com"))
+  && (host == "slack.com" || station_common::str_has_suffix(host, ".slack.com") || station_common::str_has_suffix(host, ".slack-edge.com"))
   if is_slack_host {
     return Ok(())
   }
@@ -1274,7 +1269,7 @@ pub fn SlackConnector::download_file(
   file : InboundFile,
 ) -> Result[Bytes, String] {
   let initial_url = match file.url {
-    Some(u) => if str_trim(u) != "" { str_trim(u) } else { return Err("Slack does not give its contents") }
+    Some(u) => if station_common::trim_ascii(u) != "" { station_common::trim_ascii(u) } else { return Err("Slack does not give its contents") }
     None => return Err("Slack does not give its contents")
   }
   match slack_url_allowed_for_download(initial_url, self.base_url) {
@@ -1299,13 +1294,13 @@ pub fn SlackConnector::download_file(
     if resp.status == 301 || resp.status == 302 || resp.status == 303 || resp.status == 307 || resp.status == 308 {
       match header_get(resp.headers, "location") {
         Some(loc_raw) => {
-          let loc = str_trim(loc_raw)
-          if str_starts_with(loc, "http://") || str_starts_with(loc, "https://") {
+          let loc = station_common::trim_ascii(loc_raw)
+          if station_common::str_has_prefix(loc, "http://") || station_common::str_has_prefix(loc, "https://") {
             cur_url = loc
             redirected = true
             continue
           }
-          if str_starts_with(loc, "/") {
+          if station_common::str_has_prefix(loc, "/") {
             match slack_parse_url_origin(cur_url) {
               Some((_, _, orig)) => {
                 cur_url = orig + loc
@@ -1324,12 +1319,12 @@ pub fn SlackConnector::download_file(
       return Err("HTTP " + resp.status.to_string())
     }
     let ct = match header_get(resp.headers, "content-type") {
-      Some(v) => str_to_lower_ascii(str_trim(v))
+      Some(v) => station_common::ascii_lower(station_common::trim_ascii(v))
       None => ""
     }
-    let lname = str_to_lower_ascii(file.name)
-    let is_html_name = str_ends_with(lname, ".html") || str_ends_with(lname, ".htm")
-    if str_starts_with(ct, "text/html") && (redirected || !is_html_name) {
+    let lname = station_common::ascii_lower(file.name)
+    let is_html_name = station_common::str_has_suffix(lname, ".html") || station_common::str_has_suffix(lname, ".htm")
+    if station_common::str_has_prefix(ct, "text/html") && (redirected || !is_html_name) {
       return Err("Slack answered with its sign-in page: the app lacks files:read")
     }
     return Ok(resp.body)
@@ -1363,58 +1358,15 @@ pub fn SlackConnector::call_api(
 // 1:1 with `station/src/slack/cards.ts` & `surface.ts`
 // ---------------------------------------------------------------------------
 
-pub struct SlackCardAnswer {
-  pub channel : String
-  pub thread_ts : String
-  pub message_ts : String
-  pub user : String
-  pub said : String
-  pub is_login : Bool
-  pub action_ts : String
-}
-
 fn slack_escape_mrkdwn(s : String) -> String {
   let s1 = str_replace_all(s, "&", "&amp;")
   let s2 = str_replace_all(s1, "<", "&lt;")
   str_replace_all(s2, ">", "&gt;")
 }
 
-pub fn slack_is_sf_slash_command(payload : base_codec::Json) -> Bool {
-  str_trim(json_str_field(payload, "command")) == SLACK_NEW_CHAT_COMMAND
-}
-
-pub fn slack_answered_blocks(
-  text : String,
-  who : String,
-  said : String,
-) -> Array[base_codec::Json] {
-  let blocks : Array[base_codec::Json] = []
-  if str_trim(text) != "" {
-    let md = slack_markdown_blocks(text)
-    for i in 0..<md.length() {
-      blocks.push(md[i])
-    }
-  }
-  blocks.push(
-    base_codec::json_obj([
-      ("type", base_codec::json_str("context")),
-      (
-        "elements",
-        base_codec::json_arr([
-          base_codec::json_obj([
-            ("type", base_codec::json_str("mrkdwn")),
-            ("text", base_codec::json_str("✓ " + slack_escape_mrkdwn(who + ": " + said))),
-          ]),
-        ]),
-      ),
-    ]),
-  )
-  blocks
-}
-
 pub fn slack_ended_blocks(text : String, words : String) -> Array[base_codec::Json] {
   let blocks : Array[base_codec::Json] = []
-  if str_trim(text) != "" {
+  if station_common::trim_ascii(text) != "" {
     let md = slack_markdown_blocks(text)
     for i in 0..<md.length() {
       blocks.push(md[i])
@@ -1439,10 +1391,10 @@ pub fn slack_ended_blocks(text : String, words : String) -> Array[base_codec::Js
 
 pub fn slack_stands_text(kind : String, words : Option[String], lang : String = "en") -> String {
   let w = match words {
-    Some(s) => str_trim(s)
+    Some(s) => station_common::trim_ascii(s)
     None => ""
   }
-  let is_zh = lang == "zh" || str_starts_with(lang, "zh-")
+  let is_zh = lang == "zh" || station_common::str_has_prefix(lang, "zh-")
   if kind == "left" {
     if is_zh { "🔕 已退出这个 thread，@ 我即可回来" } else { "🔕 Left this thread: mention me to bring me back" }
   } else if kind == "done" {
@@ -1474,150 +1426,6 @@ pub fn slack_stands_block(kind : String, words : Option[String], lang : String =
       ]),
     ),
   ])
-}
-
-/// Parses a Slack `block_actions` interactive payload (`sf_answer`, `sf_login`, or `card_option_*`).
-pub fn slack_parse_block_action(payload : base_codec::Json) -> Option[SlackCardAnswer] {
-  if json_str_field(payload, "type") != "block_actions" {
-    return None
-  }
-  let actions = match base_codec::json_get(payload, "actions") {
-    Some(base_codec::Json::Arr(arr)) => arr
-    _ => return None
-  }
-  if actions.length() == 0 {
-    return None
-  }
-  let channel = match base_codec::json_get(payload, "channel") {
-    Some(ch) => json_str_field(ch, "id")
-    None => ""
-  }
-  let (msg_ts, thread_ts) = match base_codec::json_get(payload, "message") {
-    Some(m) => {
-      let mts = json_str_field(m, "ts")
-      let tts = json_str_field(m, "thread_ts")
-      (mts, if tts != "" { tts } else { mts })
-    }
-    None => ("", "")
-  }
-  let user = match base_codec::json_get(payload, "user") {
-    Some(u) => json_str_field(u, "id")
-    None => ""
-  }
-  if channel == "" || msg_ts == "" || user == "" {
-    return None
-  }
-  // Helper to look up a state.values[*][field_key] object
-  let find_state_val = fn(field_key : String) -> Option[base_codec::Json] {
-    match base_codec::json_get(payload, "state") {
-      Some(st) => match base_codec::json_get(st, "values") {
-        Some(base_codec::Json::Obj(blocks)) => {
-          for i in 0..<blocks.length() {
-            let (_, blk_val) = blocks[i]
-            match base_codec::json_get(blk_val, field_key) {
-              Some(v) => return Some(v)
-              None => ()
-            }
-          }
-          None
-        }
-        _ => None
-      }
-      None => None
-    }
-  }
-  for i in 0..<actions.length() {
-    let act = actions[i]
-    let aid = json_str_field(act, "action_id")
-    let ats = json_str_field(act, "action_ts")
-    if aid == SLACK_ACTION_LOGIN {
-      let code = match find_state_val(SLACK_ACTION_CODE) {
-        Some(f) => str_trim(json_str_field(f, "value"))
-        None => ""
-      }
-      return Some(
-        SlackCardAnswer::{
-          channel: channel,
-          thread_ts: thread_ts,
-          message_ts: msg_ts,
-          user: user,
-          said: code,
-          is_login: true,
-          action_ts: ats,
-        },
-      )
-    }
-    if aid == SLACK_ACTION_SEND {
-      let said = match find_state_val(SLACK_ACTION_FIELD) {
-        Some(f) => str_trim(json_str_field(f, "value"))
-        None => {
-          match find_state_val(SLACK_ACTION_PICK) {
-            Some(pick_obj) => match base_codec::json_get(pick_obj, "selected_option") {
-              Some(opt) => {
-                let idx_s = json_str_field(opt, "value")
-                let mut resolved = ""
-                match base_codec::json_parse(json_str_field(act, "value")) {
-                  base_codec::JsonParseResult::Ok(sent_j) => {
-                    match (base_codec::json_get(sent_j, "l"), base_codec::parse_int64_str(idx_s)) {
-                      (Some(base_codec::Json::Arr(labels)), Some(idx64)) => {
-                        let idx = idx64.to_int()
-                        if idx >= 0 && idx < labels.length() {
-                          match labels[idx] {
-                            base_codec::Json::Str(lbl) => resolved = lbl
-                            _ => ()
-                          }
-                        }
-                      }
-                      _ => ()
-                    }
-                  }
-                  _ => ()
-                }
-                if resolved != "" {
-                  resolved
-                } else {
-                  match base_codec::json_get(opt, "text") {
-                    Some(tx) => json_str_field(tx, "text")
-                    None => ""
-                  }
-                }
-              }
-              None => ""
-            }
-            None => ""
-          }
-        }
-      }
-      return Some(
-        SlackCardAnswer::{
-          channel: channel,
-          thread_ts: thread_ts,
-          message_ts: msg_ts,
-          user: user,
-          said: said,
-          is_login: false,
-          action_ts: ats,
-        },
-      )
-    }
-    if str_starts_with(aid, "card_option_") {
-      let opt_val = str_trim(json_str_field(act, "value"))
-      if opt_val != "" {
-        return Some(
-          SlackCardAnswer::{
-            channel: channel,
-            thread_ts: thread_ts,
-            message_ts: msg_ts,
-            user: user,
-            said: opt_val,
-            is_login: false,
-            action_ts: ats,
-          },
-        )
-      }
-    }
-  }
-  None
 }
 
 pub fn SlackConnector::update_message(
@@ -1752,7 +1560,7 @@ pub fn SlackConnector::update_stands_at(
       )
       match parse_slack_api_response("chat.postMessage", resp) {
         SlackApiOutcome::Ok(j) => {
-          let new_ts = json_str_field(j, "ts")
+          let new_ts = json_str_or(j, "ts")
           if new_ts != "" {
             if !self.stands_ts.contains(key) {
               self.stands_order.push(key)
@@ -1784,7 +1592,7 @@ pub fn SlackConnector::lookup_person(
   transport : ConnectTransport,
   user_id : String,
 ) -> Result[Option[(String, String)], String] {
-  if str_trim(user_id) == "" {
+  if station_common::trim_ascii(user_id) == "" {
     return Ok(None)
   }
   match self.user_cache.get(user_id) {
@@ -1800,13 +1608,13 @@ pub fn SlackConnector::lookup_person(
         Some(u) => {
           let prof_name = match base_codec::json_get(u, "profile") {
             Some(p) => {
-              email = str_trim(json_str_field(p, "email"))
-              let dn = str_trim(json_str_field(p, "display_name"))
-              if dn != "" { dn } else { str_trim(json_str_field(p, "real_name")) }
+              email = station_common::trim_ascii(json_str_or(p, "email"))
+              let dn = station_common::trim_ascii(json_str_or(p, "display_name"))
+              if dn != "" { dn } else { station_common::trim_ascii(json_str_or(p, "real_name")) }
             }
             None => ""
           }
-          name = if prof_name != "" { prof_name } else { str_trim(json_str_field(u, "name")) }
+          name = if prof_name != "" { prof_name } else { station_common::trim_ascii(json_str_or(u, "name")) }
         }
         None => ()
       }
@@ -1854,7 +1662,7 @@ pub fn SlackConnector::lookup_channel_name(
   transport : ConnectTransport,
   channel_id : String,
 ) -> Result[Option[String], String] {
-  if str_trim(channel_id) == "" {
+  if station_common::trim_ascii(channel_id) == "" {
     return Ok(None)
   }
   match self.channel_cache.get(channel_id) {
@@ -1865,7 +1673,7 @@ pub fn SlackConnector::lookup_channel_name(
   match parse_slack_api_response("conversations.info", resp) {
     SlackApiOutcome::Ok(j) => {
       let name = match base_codec::json_get(j, "channel") {
-        Some(c) => str_trim(json_str_field(c, "name"))
+        Some(c) => station_common::trim_ascii(json_str_or(c, "name"))
         None => ""
       }
       if name != "" {

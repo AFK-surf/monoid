@@ -313,7 +313,7 @@ test "staged_upload_raw_route_and_hub_message_attachments_move_and_guards" {
     Err(_) => panic("ed25519_public_key")
   }
   let owner = PeerIdentity::AuthenticatedMember(
-    station_api::Viewer::owner("alice@example.com", "ws-home"),
+    test_viewer_owner("alice@example.com", "ws-home"),
     "ed25519:" + crypto::bytes_to_hex(pub_b),
   )
   let up_act = core.api.handle_authenticated_api_with_status(

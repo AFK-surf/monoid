@@ -71,19 +71,19 @@ test "UTF-16 key_part 24-unit truncation and sandbox_name Kelvin/İ/emoji parity
   let k_boundary = "aaaaaaaaaaaaaaaaaaaaaaa😀"
   let kp = key_part(k_boundary)
   expect(kp.length() == 24 + 1 + 10, "boundary key_part len must be 35, got " + kp.length().to_string())
-  expect(str_has_prefix(kp, "aaaaaaaaaaaaaaaaaaaaaaa_-"), "boundary key_part prefix: " + kp)
+  expect(kp.starts_with("aaaaaaaaaaaaaaaaaaaaaaa_-"), "boundary key_part prefix: " + kp)
 
   // Emoji inside first 24 units counts as 2 UTF-16 code units -> two '_' chars.
   let kp_emoji = key_part("a😀b")
-  expect(str_has_prefix(kp_emoji, "a__b-"), "emoji occupies 2 UTF-16 units -> two underscores: " + kp_emoji)
+  expect(kp_emoji.starts_with("a__b-"), "emoji occupies 2 UTF-16 units -> two underscores: " + kp_emoji)
 
   // Kelvin sign (U+212A) -> 'k', Turkish dotted I (U+0130) -> 'i' + combining dot (dropped to '-').
   let sn = sandbox_name("K1İ")
-  expect(str_has_prefix(sn, "s-k1i-"), "Kelvin/İ sandbox_name: " + sn)
+  expect(sn.starts_with("s-k1i-"), "Kelvin/İ sandbox_name: " + sn)
 
   // Non-alnum only -> "s-<hash10>"
   let sn_empty = sandbox_name("😀😀")
-  expect(str_has_prefix(sn_empty, "s-") && sn_empty.length() == 12, "empty clean sandbox_name: " + sn_empty)
+  expect(sn_empty.starts_with("s-") && sn_empty.length() == 12, "empty clean sandbox_name: " + sn_empty)
 }
 
 test "share_values enforces 16384 UTF-16 code-unit limit and safe integer bounds for used and used+idle_ms" {

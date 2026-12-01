@@ -27,10 +27,6 @@ pub fn LineAccumulator::reset(self : LineAccumulator) -> Unit {
   self.overflowed = false
 }
 
-pub fn LineAccumulator::pending_bytes(self : LineAccumulator) -> Int {
-  self.pending_len
-}
-
 fn assemble_line_bytes(
   chunks : Array[Bytes],
   pending_len : Int,

@@ -3,6 +3,7 @@
 // `AgentsHost::on_frame` as the worker says them, lines out recorded), never by filling host maps by hand.
 
 import "base_codec"
+import "station_common"
 import "js_json"
 import "parse_codex"
 import "station_drivers"
@@ -36,7 +37,6 @@ fn r6_bridge(wire : R6Wire) -> (WholeSessionsHostBridge, station_sessions_host::
     set_on_frame: fn(_cb : (station_sessions_host::SaidFrame) -> Unit) -> Unit { () },
     set_on_exit: fn(_cb : (Int) -> Unit) -> Unit { () },
     is_closed: fn() -> Bool { false },
-    is_stalled: fn() -> Bool { false },
     close: fn() -> Unit { () },
     kill: fn() -> Unit { () },
   }
@@ -154,7 +154,7 @@ fn r6_thread_events(method : String, params : String, from : Int64, to : Int64) 
       base_codec::JsonParseResult::Ok(v) => v
       _ => panic("event does not parse")
     }
-    let typ = sh_json_str(j, "type")
+    let typ = (match station_common::json_str_field(j, "type") { Some(v) => v, None => "" })
     if typ == "turnStarted" || typ == "turnEnded" {
       match j {
         base_codec::Json::Obj(fields) => {
@@ -498,7 +498,7 @@ test "w3-a2-r6: one recovery barrier for cold and hot: Ready waits for attached 
     let l = wire.lines[i]
     if l.contains("cutOffByRestart") && l.contains("chat:cx-2") {
       match base_codec::json_parse(l) {
-        base_codec::JsonParseResult::Ok(j) => call_id = sh_json_int(j, "call")
+        base_codec::JsonParseResult::Ok(j) => call_id = (match station_common::json_int_field(j, "call") { Some(v) => v, None => 0 })
         _ => ()
       }
     }
@@ -624,7 +624,7 @@ test "w3-a2-r6: pending spawn stops only on its spawn-time identity; handover ab
     Ok((size, Bytes::new(want.to_int())))
   }, 0L) {
     Ok(j) => {
-      r6_assert(sh_json_i64(j, "size") == 1073741824L && !sh_json_bool(j, "eof") && !sh_json_bool(j, "whole"), "one chunk of a 1 GiB file, not whole")
+      r6_assert((match station_common::json_int64_field(j, "size") { Some(v) => v, None => 0L }) == 1073741824L && !(match station_common::json_bool_field(j, "eof") { Some(v) => v, None => false }) && !(match station_common::json_bool_field(j, "whole") { Some(v) => v, None => false }), "one chunk of a 1 GiB file, not whole")
     }
     Err(e) => panic(e)
   }

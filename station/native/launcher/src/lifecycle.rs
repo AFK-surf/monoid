@@ -7,9 +7,10 @@
 //! Node, a Node's end, a stop, a handover asked for); they decide nothing of the lifecycle themselves, so a change to
 //! restarts, timeouts or stopping is made here once and tested here once, on every platform.
 
+use std::cell::Cell;
 use std::io::Result;
 use std::path::PathBuf;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::Value;
 
@@ -97,6 +98,85 @@ const EVENTS: &str = "launcher-events.jsonl";
 const EVENTS_KEPT: usize = 50;
 /// The longest `reason` kept of a handover given up (its words are the launcher's own).
 const REASON_MOST: usize = 240;
+
+/// Minimum wall-vs-monotonic skew or wait overshoot treated as a system sleep/wake or OS/VM freeze.
+pub const WAKE_JUMP: Duration = Duration::from_secs(15);
+
+/// Monotonic clock anchored to an unbiased 100 ns tick counter (such as Windows'
+/// `QueryUnbiasedInterruptTime`, which pauses during S3/S4 sleep and Modern Standby).
+#[cfg_attr(not(windows), allow(dead_code))]
+pub struct UnbiasedClock {
+    origin_instant: Instant,
+    origin_ticks_100ns: u64,
+    last_ticks_100ns: Cell<u64>,
+    last_returned: Cell<Instant>,
+    last_fallback_ref: Cell<Instant>,
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+impl UnbiasedClock {
+    pub fn new(origin_instant: Instant, origin_ticks_100ns: u64) -> Self {
+        Self {
+            origin_instant,
+            origin_ticks_100ns,
+            last_ticks_100ns: Cell::new(origin_ticks_100ns),
+            last_returned: Cell::new(origin_instant),
+            last_fallback_ref: Cell::new(origin_instant),
+        }
+    }
+
+    /// Maps a 100 ns unbiased tick reading onto an `Instant`. Clamps monotonically so a zero or
+    /// backward reading never moves the clock backwards, and splits seconds and nanoseconds before
+    /// multiplying to avoid `u64` overflow.
+    pub fn now_from_ticks(&self, ticks_100ns: u64) -> Instant {
+        let ticks = ticks_100ns.max(self.last_ticks_100ns.get());
+        self.last_ticks_100ns.set(ticks);
+        let delta = ticks.saturating_sub(self.origin_ticks_100ns);
+        let secs = delta / 10_000_000;
+        let nanos = ((delta % 10_000_000) * 100) as u32;
+        let candidate = self.origin_instant + Duration::new(secs, nanos);
+        let monotonic = candidate.max(self.last_returned.get());
+        self.last_returned.set(monotonic);
+        monotonic
+    }
+
+    /// Reads the unbiased clock when `ticks_100ns` is `Some`, or fails open onto `fallback`
+    /// deltas when the OS counter is unavailable (`None`) so the clock never freezes permanently.
+    /// Strict monotonicity is preserved across both modes and transitions between them.
+    pub fn now_or_fallback(&self, ticks_100ns: Option<u64>, fallback: Instant) -> Instant {
+        let result = match ticks_100ns {
+            Some(ticks) => self.now_from_ticks(ticks),
+            None => {
+                let delta = fallback.saturating_duration_since(self.last_fallback_ref.get());
+                let next = self.last_returned.get() + delta;
+                self.last_returned.set(next);
+                next
+            }
+        };
+        self.last_fallback_ref.set(fallback.max(self.last_fallback_ref.get()));
+        result
+    }
+}
+
+/// Detects a system sleep/resume or OS/VM process freeze across a blocking wait.
+///
+/// Triggers when wall-clock elapsed time outpaces monotonic elapsed time by at least `WAKE_JUMP`
+/// (monotonic clock paused during sleep), or when monotonic elapsed time overshoots the requested
+/// wait by at least `WAKE_JUMP` (process or VM frozen while monotonic clock kept running).
+/// Backward wall-clock steps saturate to zero and never trigger.
+pub fn detect_system_wake(
+    before_wall: SystemTime,
+    before_mono: Instant,
+    requested_wait: Option<Duration>,
+    after_wall: SystemTime,
+    after_mono: Instant,
+) -> bool {
+    let wall_delta = after_wall.duration_since(before_wall).unwrap_or_default();
+    let mono_delta = after_mono.saturating_duration_since(before_mono);
+    let wall_skew = wall_delta.saturating_sub(mono_delta);
+    let wait_overshoot = requested_wait.map_or(Duration::ZERO, |req| mono_delta.saturating_sub(req));
+    wall_skew >= WAKE_JUMP || wait_overshoot >= WAKE_JUMP
+}
 
 impl Times {
     pub fn of_env() -> Times {
@@ -256,6 +336,8 @@ pub struct Node<P> {
     heartbeats: bool,
     /// When it last said so (or took over, or was taken up).
     heartbeat_at: Option<Instant>,
+    /// Whether `note_wake()` already granted one post-wake heartbeat extension since the last real heartbeat.
+    wake_extended: bool,
     /// Killed for saying nothing.
     hung: bool,
     /// Whether this Node was started linked to a running front (`STILLFAIL_MESH_FRONT`).
@@ -534,6 +616,7 @@ impl<O: Os> Lifecycle<O> {
             given_up: false,
             heartbeats: false,
             heartbeat_at: None,
+            wake_extended: false,
             hung: false,
             linked_front,
             kill_by: None,
@@ -664,6 +747,7 @@ impl<O: Os> Lifecycle<O> {
         // Held to its word from now on (how long taking over took is `take`'s).
         if node.heartbeats {
             node.heartbeat_at = Some(self.os.now());
+            node.wake_extended = false;
         }
         log::info(&format!("Node {} has taken over", node.process.pid()));
         self.failures = 0;
@@ -725,6 +809,7 @@ impl<O: Os> Lifecycle<O> {
             given_up: false,
             heartbeats,
             heartbeat_at: heartbeats.then_some(now),
+            wake_extended: false,
             hung: false,
             linked_front,
             kill_by: None,
@@ -1000,6 +1085,7 @@ impl<O: Os> Lifecycle<O> {
             if let Some(node) = self.node_mut(slot) {
                 node.heartbeats = true;
                 node.heartbeat_at = Some(now);
+                node.wake_extended = false;
             }
         } else if message["taking"] == true {
             let by = self.os.now() + self.times.take;
@@ -1293,6 +1379,24 @@ impl<O: Os> Lifecycle<O> {
         }
         let node = self.current.as_ref().filter(|n| n.taken && !n.hung && !n.given_up)?;
         node.heartbeat_at.map(|at| at + self.times.heartbeat)
+    }
+
+    /// Refreshes the serving Node's heartbeat window at most once per real heartbeat after a
+    /// detected system wake or OS/VM freeze so a healthy Node is not killed before its first
+    /// post-wake heartbeat arrives, while repeated host stalls cannot extend a genuinely hung Node
+    /// indefinitely. Never revives a Node already marked hung or given up, and never extends kill,
+    /// stop, or handover deadlines.
+    pub fn note_wake(&mut self) -> bool {
+        let now = self.os.now();
+        let Some(node) = self.current.as_mut() else {
+            return false;
+        };
+        if node.taken && !node.hung && !node.given_up && node.heartbeat_at.is_some() && !node.wake_extended {
+            node.heartbeat_at = Some(now);
+            node.wake_extended = true;
+            return true;
+        }
+        false
     }
 
     /// Whether a front may be started again now: none being started or stopped, no handover under way (it ends with a
@@ -4042,5 +4146,197 @@ mod tests {
         st_inside.ended(q3, EXITED_1);
         assert!(st_inside.os.breaker_tripped, "3 crashes within 299.999s must trip G6 breaker");
         assert_eq!(st_inside.os.spawned_engines.last().map(|(_, e)| *e), Some("Node"));
+    }
+
+    #[test]
+    fn unbiased_clock_advances_monotonically_across_sleep_and_large_ticks() {
+        let origin = Instant::now();
+        let origin_ticks = 50_000_000u64; // 5 s
+        let clock = UnbiasedClock::new(origin, origin_ticks);
+
+        // Normal progression (1.2345678 s).
+        assert_eq!(clock.now_from_ticks(origin_ticks), origin);
+        let t1 = clock.now_from_ticks(origin_ticks + 12_345_678);
+        assert_eq!(t1.duration_since(origin), Duration::new(1, 234_567_800));
+
+        // Across sleep: ticks pause at the pre-sleep value, then advance by 2 s after wake.
+        let t_pause = clock.now_from_ticks(origin_ticks + 12_345_678);
+        assert_eq!(t_pause, t1);
+        let t_wake = clock.now_from_ticks(origin_ticks + 32_345_678);
+        assert_eq!(t_wake.duration_since(origin), Duration::new(3, 234_567_800));
+
+        // Backward or zero readings (e.g. OS call failure returning 0) never move the clock back.
+        assert_eq!(clock.now_from_ticks(0), t_wake);
+        assert_eq!(clock.now_from_ticks(origin_ticks), t_wake);
+        assert_eq!(clock.now_from_ticks(origin_ticks + 32_345_677), t_wake);
+
+        // Large tick delta where `delta * 100` would overflow u64 does not overflow.
+        let huge_delta = (u64::MAX / 100) + 123_456_789;
+        assert!(huge_delta.checked_mul(100).is_none());
+        let expected = Duration::new(huge_delta / 10_000_000, ((huge_delta % 10_000_000) * 100) as u32);
+        let huge_clock = UnbiasedClock::new(origin, 0);
+        assert_eq!(huge_clock.now_from_ticks(huge_delta).duration_since(origin), expected);
+
+        // Ticks near u64::MAX advance accurately without overflow.
+        let near_max = UnbiasedClock::new(origin, u64::MAX - 50_000_000);
+        assert_eq!(near_max.now_from_ticks(u64::MAX).duration_since(origin), Duration::from_secs(5));
+    }
+
+    #[test]
+    fn detect_system_wake_handles_normal_backward_sleep_freeze_and_hung_timeout() {
+        let wall0 = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let mono0 = Instant::now();
+
+        // Normal wait: wall and monotonic advance together within requested timeout.
+        assert!(!detect_system_wake(wall0, mono0, Some(s(5)), wall0 + s(5), mono0 + s(5)));
+
+        // Backward wall-clock jump (NTP step): saturates to 0, never triggers.
+        assert!(!detect_system_wake(wall0, mono0, Some(s(10)), wall0 - s(60), mono0 + s(1)));
+
+        // Sleep/wake: wall time jumped by 1 hour while monotonic paused (2 s elapsed).
+        assert!(detect_system_wake(wall0, mono0, Some(s(10)), wall0 + s(3600), mono0 + s(2)));
+        assert!(detect_system_wake(wall0, mono0, None, wall0 + s(3600), mono0 + s(2)));
+        // Exact WAKE_JUMP boundary on wall_skew.
+        assert!(!detect_system_wake(wall0, mono0, Some(s(10)), wall0 + WAKE_JUMP - MS + s(2), mono0 + s(2)));
+        assert!(detect_system_wake(wall0, mono0, Some(s(10)), wall0 + WAKE_JUMP + s(2), mono0 + s(2)));
+
+        // OS/VM freeze: monotonic kept running and overshot requested_wait by >= WAKE_JUMP.
+        assert!(detect_system_wake(wall0, mono0, Some(s(10)), wall0 + s(25), mono0 + s(25)));
+        assert!(!detect_system_wake(wall0, mono0, Some(s(10)), wall0 + s(10) + WAKE_JUMP - MS, mono0 + s(10) + WAKE_JUMP - MS));
+        assert!(detect_system_wake(wall0, mono0, Some(s(10)), wall0 + s(10) + WAKE_JUMP, mono0 + s(10) + WAKE_JUMP));
+
+        // Genuine hung Node timing out on schedule (50 ms scheduling jitter < 15 s): must NOT trigger.
+        let jitter = Duration::from_millis(50);
+        assert!(!detect_system_wake(wall0, mono0, Some(s(90)), wall0 + s(90) + jitter, mono0 + s(90) + jitter));
+    }
+
+    #[test]
+    fn note_wake_refreshes_heartbeat_window_and_still_kills_genuine_hang() {
+        let mut station = station("wake-refresh", false);
+        let node = station.last();
+        station.said(Slot::Current, heartbeat());
+        station.up(Slot::Current, "0.1.0", 5000);
+
+        // Approach the end of the 90 s heartbeat window, then wake from sleep.
+        station.pass(s(89));
+        assert!(station.os.killed.is_empty());
+        assert!(station.note_wake(), "healthy heartbeating Node must get a refreshed window on wake");
+
+        // Passing 10 s (99 s since original heartbeat, 10 s since wake) must NOT kill Node.
+        station.pass(s(10));
+        assert!(station.os.killed.is_empty());
+
+        // If Node is genuinely hung after wake, it is still killed once the fresh 90 s expires.
+        station.pass(s(80) - MS);
+        assert!(station.os.killed.is_empty());
+        station.pass(MS);
+        assert_eq!(station.os.killed, [node]);
+        let events = station.events();
+        assert!(events.iter().any(|e| e["kind"] == "node_hung_killed" && e["pid"] == node));
+    }
+
+    #[test]
+    fn note_wake_is_noop_for_hung_given_up_untaken_and_no_heartbeat_nodes() {
+        // 1. Not yet taken over: no-op even if heartbeat was already received.
+        let mut untaken = station("wake-untaken", false);
+        untaken.said(Slot::Current, heartbeat());
+        untaken.said(Slot::Current, ready("0.1.0"));
+        assert!(!untaken.note_wake());
+
+        // 2. Taken over, but never sent a heartbeat: no-op and stays without heartbeat deadline.
+        let mut no_hb = station("wake-nohb", false);
+        no_hb.up(Slot::Current, "0.1.0", 5000);
+        assert!(!no_hb.note_wake());
+        assert_eq!(no_hb.heartbeat_by(), None);
+
+        // 3. Already marked hung (SIGKILL sent, waiting kill_grace): no-op, kill_by untouched.
+        let mut hung = station("wake-hung", false);
+        let hung_pid = hung.last();
+        hung.said(Slot::Current, heartbeat());
+        hung.up(Slot::Current, "0.1.0", 5000);
+        hung.pass(s(90));
+        assert_eq!(hung.os.killed, [hung_pid]);
+        let kill_due = hung.next_due();
+        assert!(kill_due.is_some());
+        hung.pass(s(5));
+        assert!(!hung.note_wake(), "must not revive an already hung Node");
+        assert_eq!(hung.next_due(), kill_due, "must not extend kill_by");
+
+        // 4. Already given_up (failed to take over within take): no-op, kill_by untouched.
+        let mut given_up = station("wake-givenup", false);
+        let gu_pid = given_up.last();
+        given_up.said(Slot::Current, heartbeat());
+        given_up.said(Slot::Current, ready("0.1.0"));
+        given_up.pass(s(90));
+        assert_eq!(given_up.os.killed, [gu_pid]);
+        let gu_due = given_up.next_due();
+        assert!(gu_due.is_some());
+        given_up.pass(s(5));
+        assert!(!given_up.note_wake(), "must not revive a given_up Node");
+        assert_eq!(given_up.next_due(), gu_due, "must not extend kill_by");
+    }
+
+    #[test]
+    fn note_wake_caps_extension_to_once_until_real_heartbeat_arrives() {
+        // Without a real heartbeat in between, repeated wakes/stalls cannot keep extending the deadline.
+        let mut hung = station("wake-cap-hung", false);
+        let node = hung.last();
+        hung.said(Slot::Current, heartbeat());
+        hung.up(Slot::Current, "0.1.0", 5000);
+
+        hung.pass(s(80));
+        assert!(hung.note_wake(), "first wake refreshes heartbeat window");
+        let due_after_first = hung.heartbeat_by();
+        assert!(due_after_first.is_some());
+
+        hung.pass(s(50));
+        assert!(!hung.note_wake(), "second wake without a real heartbeat must be rejected");
+        assert_eq!(hung.heartbeat_by(), due_after_first, "heartbeat_by must not be pushed back");
+
+        hung.pass(s(40) - MS);
+        assert!(hung.os.killed.is_empty());
+        hung.pass(MS);
+        assert_eq!(hung.os.killed, [node]);
+        let events = hung.events();
+        assert!(events.iter().any(|e| e["kind"] == "node_hung_killed" && e["pid"] == node));
+
+        // Receiving a real heartbeat clears wake_extended so a subsequent sleep/wake gets grace again.
+        let mut healthy = station("wake-cap-reset", false);
+        healthy.said(Slot::Current, heartbeat());
+        healthy.up(Slot::Current, "0.1.0", 5000);
+
+        healthy.pass(s(80));
+        assert!(healthy.note_wake());
+        assert!(!healthy.note_wake(), "capped before real heartbeat arrives");
+
+        healthy.pass(s(5));
+        healthy.said(Slot::Current, heartbeat());
+        healthy.pass(s(80));
+        assert!(healthy.note_wake(), "real heartbeat must reset wake_extended for the next wake");
+        assert!(healthy.os.killed.is_empty());
+    }
+
+    #[test]
+    fn unbiased_clock_fallback_advances_monotonically_when_ticks_unavailable() {
+        let origin = Instant::now();
+        let origin_ticks = 50_000_000u64; // 5 s
+        let clock = UnbiasedClock::new(origin, origin_ticks);
+
+        // Normal Some(ticks): advances by 5 s.
+        assert_eq!(clock.now_or_fallback(Some(origin_ticks + 50_000_000), origin + s(5)), origin + s(5));
+
+        // API fails (None): fails open using fallback deltas so the clock never freezes.
+        assert_eq!(clock.now_or_fallback(None, origin + s(8)), origin + s(8));
+        assert_eq!(clock.now_or_fallback(None, origin + s(12)), origin + s(12));
+
+        // Non-advancing or backward fallback neither rewinds nor double-counts the next delta.
+        assert_eq!(clock.now_or_fallback(None, origin + s(10)), origin + s(12));
+        assert_eq!(clock.now_or_fallback(None, origin + s(12)), origin + s(12));
+
+        // API recovers with ticks behind last_returned (+10 s < +12 s): stays strictly monotonic.
+        assert_eq!(clock.now_or_fallback(Some(origin_ticks + 100_000_000), origin + s(13)), origin + s(12));
+
+        // Once ticks catch up past +12 s (+15 s): resumes advancing smoothly.
+        assert_eq!(clock.now_or_fallback(Some(origin_ticks + 150_000_000), origin + s(15)), origin + s(15));
     }
 }
