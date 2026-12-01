@@ -71,11 +71,11 @@ const pathExists = (p: string) => access(p).then(() => true, () => false);
 /// cleanly to isolated `kiro/mac-home` + `kiro/data/kiro-cli`.
 export async function isLegacyMacKiro(home: string, realHome: string | undefined): Promise<boolean> {
   if (!home || typeof realHome !== "string" || realHome === "" || !isAbsolute(realHome)) return false;
-  const dataDir = join(kiroData(home), "kiro-cli");
+  const cliDir = join(kiroData(home), "kiro-cli");
   const [hasMacHome, hasDb, hasAside, hasAccount, hasSessions, hasSharedDb] = await Promise.all([
     pathExists(kiroMacAuthHome(home)),
-    pathExists(join(dataDir, "data.sqlite3")),
-    pathExists(join(dataDir, "data.sqlite3.before-sign-in")),
+    pathExists(join(cliDir, "data.sqlite3")),
+    pathExists(join(cliDir, "data.sqlite3.before-sign-in")),
     pathExists(kiroAccountFile(home)),
     pathExists(join(kiroHome(home), SESSIONS)),
     pathExists(join(realHome, "Library", "Application Support", "kiro-cli", "data.sqlite3")),
@@ -88,15 +88,15 @@ const KIRO_DB_FILES = ["data.sqlite3", "data.sqlite3-wal", "data.sqlite3-shm"] a
 /// If a person ran the manual `loginCommand` before `mac-home` was linked, `kiro-cli` wrote a real directory at
 /// `<home>/kiro/mac-home/Library/Application Support/kiro-cli`. Move its SQLite files into `<home>/kiro/data/kiro-cli`
 /// before replacing that slot with the symlink so the manual sign-in is preserved.
-async function rescueManualKiroDb(realDir: string, dataDir: string): Promise<void> {
+async function rescueManualKiroDb(realDir: string, cliDir: string): Promise<void> {
   const st = await lstat(realDir).catch(() => null);
   if (!st?.isDirectory() || st.isSymbolicLink()) return;
   const srcDb = join(realDir, KIRO_DB_FILES[0]);
   if (!(await pathExists(srcDb))) return;
-  if ((await pathExists(join(dataDir, KIRO_DB_FILES[0]))) || (await pathExists(join(dataDir, `${KIRO_DB_FILES[0]}.before-sign-in`)))) return;
-  await rename(srcDb, join(dataDir, KIRO_DB_FILES[0]));
+  if ((await pathExists(join(cliDir, KIRO_DB_FILES[0]))) || (await pathExists(join(cliDir, `${KIRO_DB_FILES[0]}.before-sign-in`)))) return;
+  await rename(srcDb, join(cliDir, KIRO_DB_FILES[0]));
   for (const extra of KIRO_DB_FILES.slice(1)) {
-    await rename(join(realDir, extra), join(dataDir, extra)).catch((e: any) => {
+    await rename(join(realDir, extra), join(cliDir, extra)).catch((e: any) => {
       if (e?.code !== "ENOENT") throw e;
     });
   }
@@ -127,11 +127,11 @@ async function ensureSymlink(target: string, dest: string, rescueToDir?: string)
 /// `Library/Application Support/kiro-cli -> ../../../data/kiro-cli`.
 export async function prepareKiroMacAuthHome(home: string): Promise<string> {
   const macHome = kiroMacAuthHome(home);
-  const dataDir = join(kiroData(home), "kiro-cli");
+  const cliDir = join(kiroData(home), "kiro-cli");
   const appSupport = join(macHome, "Library", "Application Support");
-  await mkdir(dataDir, { recursive: true, mode: 0o700 });
+  await mkdir(cliDir, { recursive: true, mode: 0o700 });
   await mkdir(appSupport, { recursive: true, mode: 0o700 });
-  await ensureSymlink(KIRO_MAC_AUTH_LINK, join(appSupport, "kiro-cli"), dataDir);
+  await ensureSymlink(KIRO_MAC_AUTH_LINK, join(appSupport, "kiro-cli"), cliDir);
   return macHome;
 }
 
@@ -181,12 +181,12 @@ export async function prepareKiroMacSessionHome(data: string, home: string, real
   // Ensure `<home>/kiro/mac-home` also exists so this isolated profile is never misclassified as legacy on future opens.
   await prepareKiroMacAuthHome(home);
   const shim = kiroMacSessionHome(data, home);
-  const dataDir = resolve(kiroData(home), "kiro-cli");
+  const cliDir = resolve(kiroData(home), "kiro-cli");
   const libDir = join(shim, "Library");
   const appSupport = join(libDir, "Application Support");
-  await mkdir(dataDir, { recursive: true, mode: 0o700 });
+  await mkdir(cliDir, { recursive: true, mode: 0o700 });
   await mkdir(appSupport, { recursive: true, mode: 0o700 });
-  await ensureSymlink(dataDir, join(appSupport, "kiro-cli"));
+  await ensureSymlink(cliDir, join(appSupport, "kiro-cli"));
   if (typeof realHome === "string" && realHome !== "" && isAbsolute(realHome) && resolve(realHome) !== resolve(shim)) {
     const skipRoot = new Set(["Library", ".kiro"]);
     const rootSeg = childSegmentIn(realHome, shim);

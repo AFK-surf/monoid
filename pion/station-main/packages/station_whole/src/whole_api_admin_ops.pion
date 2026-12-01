@@ -702,6 +702,7 @@ fn dispatch_accounts_op(
       return Some(Err(api_forbid("only workspace owners and admins can manage profiles")))
     }
     let id = params[0]
+    let mut gone_kiro_shim : Option[String] = None
     match update_config_with(cfg_opt, cfg_open_err, fn(raw : base_codec::Json) -> Result[base_codec::Json, station_api::ApiError] {
       let cur = jarr_field(raw, "profiles")
       let idx = find_profile_index(cur, id)
@@ -710,6 +711,12 @@ fn dispatch_accounts_op(
       }
       if is_borrowed_profile(cur[idx]) {
         return Err(station_api::ApiError::new(409, "cannot delete a shared profile owned by another station"))
+      }
+      if station_common::json_str_field(cur[idx], "runtime") == Some("kiro") {
+        let sep = agents.jobs.fs.sep
+        let raw_h = station_common::json_str_field(cur[idx], "home").unwrap_or("homes/" + id)
+        let abs_h = if nodepath::is_absolute(sep, raw_h) { raw_h } else { nodepath::join(sep, [agents.config.data_dir, raw_h]) }
+        gone_kiro_shim = Some(station_drivers::kiro_mac_session_home(agents.config.data_dir, abs_h, sep))
       }
       let next : Array[base_codec::Json] = []
       for i in 0..<cur.length() {
@@ -720,6 +727,7 @@ fn dispatch_accounts_op(
       Ok(json_obj_set(raw, "profiles", Some(base_codec::json_arr(next))))
     }) {
       Ok(_) => {
+        match gone_kiro_shim { Some(shim) => { let _ = station_jobs::remove_tree_bounded(agents.jobs.fs, shim) }, None => () }
         hooks.pace_cache.forget_profile(id)
         hooks_notify_overview(hooks, "profiles")
         return Some(Ok(base_codec::json_obj([("deleted", base_codec::json_bool(true)), ("id", base_codec::json_str(id))])))
