@@ -1308,6 +1308,9 @@ test("Astra R8 P1 #1/#2 + P2 #3/#4 + Opus R8 #1/#2: Cloud CAS/409 keep cloudOnly
     }
     return r3c.cloud.reply(req);
   });
+  // Align to the start of a fresh second so reopening Core + time.pass(200) deterministically lands in the EXACT same second!
+  await r3c.host.time.pass(1000 - (r3c.host.nowMs() % 1000));
+  const openSec3c = Math.floor(r3c.host.nowMs() / 1000);
   await assert.rejects(r3c.ask("lock.open", { workspace: "ws" }));
   assert.equal(prePostMarked3c, true, "uncertainOpens persisted BEFORE sending station POST");
   assert.equal(deletes3c, 0, "interrupted POST sends 0 DELETEs");
@@ -1335,7 +1338,8 @@ test("Astra R8 P1 #1/#2 + P2 #3/#4 + Opus R8 #1/#2: Cloud CAS/409 keep cloudOnly
     return a.ok;
   };
   try {
-    await r3c.host.time.pass(500);
+    await r3c.host.time.pass(200);
+    assert.equal(Math.floor(r3c.host.nowMs() / 1000), openSec3c, "reopened Core still in exact same second as g3c");
     postMode3c = "refuse";
     reopened3c.inner.stations.requests.call = (addr, method, path) => {
       if (addr.station === S1 && path.startsWith("/lock")) {
@@ -1347,13 +1351,10 @@ test("Astra R8 P1 #1/#2 + P2 #3/#4 + Opus R8 #1/#2: Cloud CAS/409 keep cloudOnly
     // Verify SQLite reload restored `uncertainOpens` containing g3c!
     const reloadedRec = reopened3c.inner.data.record("lockServes", "ws") as { uncertainOpens?: string[] } | undefined;
     assert.equal(reloadedRec?.uncertainOpens?.includes(g3c), true, "fresh Core reloaded uncertainOpens from SQLite after mid-POST crash");
-    // Same-second replay (NO extra time.pass beyond boot; advance to next second hits 409, same second replays G if within same floor(now/1000)):
-    // Force exact same second as g3c by checking both same-second and new-genesis 409 paths:
-    await assert.rejects(ask3c("lock.open", { workspace: "ws" }), (e: unknown) => {
-      const code = (e as { code?: string })?.code;
-      return code === "lock_station_offline" || code === "lock_exists";
-    });
-    assert.equal(deletes3c, 0, "reopened Core after mid-POST interrupt MUST send 0 DELETEs");
+    // Exact same-second replay of g3c (Cloud answers idempotent 200 OK, station refuses + head: null) MUST fail strictly
+    // with `lock_station_offline` (NOT `lock_station_refused` and NOT `lock_exists`) and send 0 DELETEs!
+    await assert.rejects(ask3c("lock.open", { workspace: "ws" }), (e: unknown) => (e as { code?: string })?.code === "lock_station_offline");
+    assert.equal(deletes3c, 0, "reopened Core same-second replay after mid-POST interrupt MUST send 0 DELETEs");
     assert.equal(entryHash(r3c.cloud.chains.get("ws")![0]!), g3c, "Cloud preserves G across SQLite reopen");
     await r3c.host.time.pass(2_000);
     await assert.rejects(ask3c("lock.open", { workspace: "ws" }), (e: unknown) => (e as { code?: string })?.code === "lock_exists");
@@ -1424,6 +1425,51 @@ test("Astra R8 P1 #1/#2 + P2 #3/#4 + Opus R8 #1/#2: Cloud CAS/409 keep cloudOnly
   await r3d.host.time.pass(2_000);
   await assert.rejects(r3d.ask("lock.open", { workspace: "ws" }), (e: unknown) => (e as { code?: string })?.code === "lock_exists");
   assert.equal(deletes3d, 0, "new open() MUST send 0 DELETEs and refuse to create second root while G is uncertain");
+  assert.equal(entryHash(r3d.cloud.chains.get("ws")![0]!), g3d, "Cloud still preserves single root G");
+
+  // --- 3e. Astra R13 P1: 2-device (independent SQLite B) + 2-station partial confirmation (A confirms S1, S2 POST in flight) -> B reads S1=G & S2=null -> S1 resets -> B refreshes => 0 DELETEs, Cloud keeps G, B's G2 hits 409 ---
+  const r3eB = await rig(() => ({}), undefined, [S1, S2B], [], undefined, [], ownerView);
+  const inner3eB = r3eB.core.inner;
+  // Share the EXACT same Cloud state and stations S1/S2B as r3d (with B on its own completely independent SQLite DB!).
+  let deletes3eB = 0;
+  // Restore S1 holding G (from A's open) while S2B still hasn't received A's delayed POST!
+  s1Chain3d = [...r3d.cloud.chains.get("ws")!];
+  s2Chain3d = [];
+  inner3eB.stations.requests.call = (addr, method, path) => {
+    if (path.startsWith("/lock")) {
+      if (addr.station === S1 && method === "GET") {
+        const h = s1Chain3d.length === 0 ? null : { seq: 0, hash: entryHash(s1Chain3d[0]!), genesis: entryHash(s1Chain3d[0]!) };
+        return Effect.succeed({ head: h, entries: [...s1Chain3d], serves: ["told", "forks"] });
+      }
+      if (addr.station === S2B && method === "GET") {
+        const h = s2Chain3d.length === 0 ? null : { seq: 0, hash: entryHash(s2Chain3d[0]!), genesis: entryHash(s2Chain3d[0]!) };
+        return Effect.succeed({ head: h, entries: [...s2Chain3d], serves: ["told", "forks"] });
+      }
+    }
+    return Effect.fail(new CoreError("offline", "offline"));
+  };
+  stationReplies(r3eB.host, (req) => {
+    if (req.url.endsWith("/.well-known/stillfail-grant-keys")) return g.keys;
+    if (/\/v1\/workspaces\/ws\/lock(\?.*)?$/.test(req.url) && req.method === "DELETE") {
+      deletes3eB++;
+      r3d.cloud.chains.delete("ws");
+      return { ok: true };
+    }
+    return r3d.cloud.reply(req);
+  });
+  // Step 1: Independent owner device B refreshes while S1=G and S2B=null -> B observes G on S1 alone (`pinnedHeld = {S1}`).
+  await inner3eB.runner.run(read(inner3eB, "ws"));
+  assert.equal(held(inner3eB, "ws")?.head?.genesis, g3d, "Device B confirms G from S1");
+  // Step 2: S1 is reset (`head: null`) while S2B still temporarily reports `head: null` (before A's delayed POST lands).
+  s1Chain3d = [];
+  await inner3eB.runner.run(read(inner3eB, "ws"));
+  await r3eB.host.time.pass(200);
+  assert.equal(deletes3eB, 0, "Device B MUST send 0 DELETEs because B never observed every named station (S2B) holding G");
+  assert.equal(entryHash(r3d.cloud.chains.get("ws")![0]!), g3d, "Cloud preserves G after Device B refresh");
+  // Step 3: Device B tries to open a new genesis G2 -> hits 409 lock_exists with 0 DELETEs!
+  await r3eB.host.time.pass(2_000);
+  await assert.rejects(r3eB.ask("lock.open", { workspace: "ws" }), (e: unknown) => (e as { code?: string })?.code === "lock_exists");
+  assert.equal(deletes3eB, 0, "Device B open(G2) MUST send 0 DELETEs and refuse to create a second root");
   assert.equal(entryHash(r3d.cloud.chains.get("ws")![0]!), g3d, "Cloud still preserves single root G");
 
   // --- 4. Astra R9 P1 #2 (readLockOnce missing `head`) + P2 #4 (open() stations[].pinned return shape on direct ACK & lost-ACK GET recovery) ---
@@ -1539,12 +1585,26 @@ test("pre-Wave-2 upgraded device holding an unmoved lock recovers cleanly when a
     return r.cloud.reply(req);
   });
 
-  // 1. Single device refreshes with NO other device involved -> detects reset, clears local lock & Cloud copy!
+  // 1a. Pre-Wave-2 DB with NO `pinnedHeld` evidence that ST ever held oldGen: clears local lock without re-installing
+  // onto ST, and sends 0 DELETEs to Cloud (cannot prove every named station held oldGen before going empty!).
   await inner.runner.run(read(inner, "ws"));
   await r.host.time.pass(200);
   assert.equal(stationPosts, 0, "refresh MUST NOT re-install old lock onto reset station");
   assert.equal(held(inner, "ws")?.head ?? null, null, "pre-Wave-2 upgraded device clears local lock on reset");
-  assert.deepEqual(deletes, [oldHead.genesis], "conditional DELETE clears exact old genesis on Cloud");
+  assert.deepEqual(deletes, [], "without prior confirmation evidence covering all named stations, Cloud root is preserved");
+  assert.equal(r.cloud.chains.has("ws"), true, "Cloud old root preserved when confirmation evidence is absent");
+
+  // 1b. Once a device HAS observed every named station (ST) holding oldGen (`pinnedHeld` covers ST), a subsequent
+  // `stillfail lock reset` on ST clears BOTH local lock AND Cloud's exact old genesis via conditional DELETE!
+  stationChain = [oldGen];
+  await inner.runner.run(read(inner, "ws"));
+  assert.equal(held(inner, "ws")?.head?.genesis, oldHead.genesis, "device observes ST holding oldGen");
+  stationChain = [];
+  await inner.runner.run(read(inner, "ws"));
+  await r.host.time.pass(200);
+  assert.equal(stationPosts, 0, "refresh MUST NOT re-install old lock onto reset station");
+  assert.equal(held(inner, "ws")?.head ?? null, null, "local lock cleared after verified all-station reset");
+  assert.deepEqual(deletes, [oldHead.genesis], "conditional DELETE clears exact old genesis on Cloud once all named stations were observed holding it");
   assert.equal(r.cloud.chains.has("ws"), false, "Cloud old root cleared");
 
   // 2. Owner immediately turns safe mode back on with a fresh genesis -> pins cleanly on Cloud and station!

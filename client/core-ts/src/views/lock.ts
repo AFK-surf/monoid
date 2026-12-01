@@ -1203,8 +1203,10 @@ function readLockOnce(inner: Inner, ws: string, stations: string[], said?: { ref
         // by genesis so a concurrent owner's new genesis is never clobbered; not when `was` is already disabled, where
         // the disable entry itself is being mirrored and must not race DELETE)
         if (was?.head && was.cloudOnly !== true && HEX64.test(was.head.genesis)) {
+          const seenPinned = pinnedHeld(inner, ws, was.head.genesis);
+          const allNamedConfirmed = named.length > 0 && named.every((id) => seenPinned.has(id));
           letPinnedGo(inner, ws);
-          if (!isUncertainOpen(inner, ws, was.head.genesis)) {
+          if (allNamedConfirmed && !isUncertainOpen(inner, ws, was.head.genesis)) {
             keepResetGenesis(inner, ws, was.head.genesis);
             if (!off && get(view(inner, ws), "role") === "owner") {
               inner.runner.fork(Effect.ignore(inner.provider.request(sub, "DELETE", `/v1/workspaces/${encodeURIComponent(ws)}/lock?genesis=${encodeURIComponent(was.head.genesis)}`, null, null)));
@@ -1248,7 +1250,10 @@ function readLockOnce(inner: Inner, ws: string, stations: string[], said?: { ref
     // Record stations observed holding the active genesis (prevents moved locks from re-bringing reset stations).
     // Only clear `cloudOnly` when at least one station positively confirmed `head.genesis` (a partial read where S1
     // answers null and S2 times out must never promote a Cloud-only root to station-confirmed!).
-    const confirmedIds = head === null ? [] : served.flatMap((a) => (a.head !== null && a.head.genesis === head!.genesis ? [a.id] : []));
+    const confirmedIds =
+      head === null
+        ? []
+        : served.flatMap((a) => (a.head !== null && a.head.genesis === head!.genesis && a.known !== null && a.known.length > 0 && entryHash(a.known[0]!) === head!.genesis ? [a.id] : []));
     if (head !== null && confirmedIds.length > 0) keepPinned(inner, ws, head.genesis, confirmedIds);
     const stayCloudOnly = head !== null && confirmedIds.length === 0 && was?.cloudOnly === true;
     yield* hold(inner, ws, sub, head, entries, mergeSeen([...(whole ? [] : [(was?.seen ?? []) as J[]]), ...served.map((a) => a.seen)]), head === null ? [] : parted, logsKept || bodiesKept || leftCleared, headsMoved, stayCloudOnly);
