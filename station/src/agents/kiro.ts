@@ -23,8 +23,8 @@
 //     current model's effort. Both are set with `session/set_config_option`, by the option's id (`effortLevel` today:
 //     looked up by category, as `thought_level` given as an id is ignored without an error).
 import { createHash } from "node:crypto";
-import { access, lstat, mkdir, readdir, readFile, readlink, rm, symlink, unlink, writeFile } from "node:fs/promises";
-import { isAbsolute, join, resolve } from "node:path";
+import { access, lstat, mkdir, readdir, readFile, readlink, rename, rm, symlink, unlink, writeFile } from "node:fs/promises";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { keepLocal } from "../ops/agent-env.ts";
 import { applyGitIdentityEnv } from "../ops/git-identity.ts";
 import { link } from "../ops/links.ts";
@@ -83,15 +83,35 @@ export async function isLegacyMacKiro(home: string, realHome: string | undefined
   return !hasMacHome && !hasDb && !hasAside && (hasAccount || hasSessions) && hasSharedDb;
 }
 
-async function ensureSymlink(target: string, dest: string): Promise<void> {
+const KIRO_DB_FILES = ["data.sqlite3", "data.sqlite3-wal", "data.sqlite3-shm"] as const;
+
+/// If a person ran the manual `loginCommand` before `mac-home` was linked, `kiro-cli` wrote a real directory at
+/// `<home>/kiro/mac-home/Library/Application Support/kiro-cli`. Move its SQLite files into `<home>/kiro/data/kiro-cli`
+/// before replacing that slot with the symlink so the manual sign-in is preserved.
+async function rescueManualKiroDb(realDir: string, dataDir: string): Promise<void> {
+  const st = await lstat(realDir).catch(() => null);
+  if (!st?.isDirectory() || st.isSymbolicLink()) return;
+  const srcDb = join(realDir, KIRO_DB_FILES[0]);
+  if (!(await pathExists(srcDb))) return;
+  if ((await pathExists(join(dataDir, KIRO_DB_FILES[0]))) || (await pathExists(join(dataDir, `${KIRO_DB_FILES[0]}.before-sign-in`)))) return;
+  await rename(srcDb, join(dataDir, KIRO_DB_FILES[0]));
+  for (const extra of KIRO_DB_FILES.slice(1)) {
+    await rename(join(realDir, extra), join(dataDir, extra)).catch((e: any) => {
+      if (e?.code !== "ENOENT") throw e;
+    });
+  }
+}
+
+async function ensureSymlink(target: string, dest: string, rescueToDir?: string): Promise<void> {
   try {
     const existing = await readlink(dest);
     if (existing === target) return;
     await unlink(dest).catch(() => {});
   } catch (e: any) {
     if (e?.code !== "ENOENT") {
-      // Existing non-symlink entry at the dedicated `kiro-cli` slot: replace it so the profile link wins.
-      await rm(dest, { recursive: true, force: true }).catch(() => {});
+      // Existing non-symlink entry at the dedicated `kiro-cli` slot: rescue any manual DB first, then replace it.
+      if (rescueToDir !== undefined) await rescueManualKiroDb(dest, rescueToDir);
+      await rm(dest, { recursive: true, force: true });
     }
   }
   try {
@@ -111,8 +131,17 @@ export async function prepareKiroMacAuthHome(home: string): Promise<string> {
   const appSupport = join(macHome, "Library", "Application Support");
   await mkdir(dataDir, { recursive: true, mode: 0o700 });
   await mkdir(appSupport, { recursive: true, mode: 0o700 });
-  await ensureSymlink(KIRO_MAC_AUTH_LINK, join(appSupport, "kiro-cli"));
+  await ensureSymlink(KIRO_MAC_AUTH_LINK, join(appSupport, "kiro-cli"), dataDir);
   return macHome;
+}
+
+/// First path component of `target` under `parent` when `target` lies inside `parent` (used to skip `<data>`'s
+/// ancestor segment—e.g. `.stillfail` when `<data>` is `~/.stillfail`—so mirroring `$HOME` never creates a cycle).
+function childSegmentIn(parent: string, target: string): string | null {
+  const rel = relative(resolve(parent), resolve(target));
+  if (rel === "" || rel.startsWith("..") || isAbsolute(rel)) return null;
+  const idx = rel.indexOf(sep);
+  return idx >= 0 ? rel.slice(0, idx) : rel;
 }
 
 /// Shallowly mirrors entries of `srcDir` into `dstDir` as symlinks, skipping `skip`, pruning stale symlinks whose
@@ -159,9 +188,18 @@ export async function prepareKiroMacSessionHome(data: string, home: string, real
   await mkdir(appSupport, { recursive: true, mode: 0o700 });
   await ensureSymlink(dataDir, join(appSupport, "kiro-cli"));
   if (typeof realHome === "string" && realHome !== "" && isAbsolute(realHome) && resolve(realHome) !== resolve(shim)) {
-    await mirrorShallowDir(realHome, shim, new Set(["Library", ".kiro"]));
-    await mirrorShallowDir(join(realHome, "Library"), libDir, new Set(["Application Support"]));
-    await mirrorShallowDir(join(realHome, "Library", "Application Support"), appSupport, new Set(["kiro-cli"]));
+    const skipRoot = new Set(["Library", ".kiro"]);
+    const rootSeg = childSegmentIn(realHome, shim);
+    if (rootSeg !== null) skipRoot.add(rootSeg);
+    const skipLib = new Set(["Application Support"]);
+    const libSeg = childSegmentIn(join(realHome, "Library"), shim);
+    if (libSeg !== null) skipLib.add(libSeg);
+    const skipApp = new Set(["kiro-cli"]);
+    const appSeg = childSegmentIn(join(realHome, "Library", "Application Support"), shim);
+    if (appSeg !== null) skipApp.add(appSeg);
+    await mirrorShallowDir(realHome, shim, skipRoot);
+    await mirrorShallowDir(join(realHome, "Library"), libDir, skipLib);
+    await mirrorShallowDir(join(realHome, "Library", "Application Support"), appSupport, skipApp);
   }
   return shim;
 }

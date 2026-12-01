@@ -94,18 +94,91 @@ pub fn kiro_mac_auth_home(home_dir : String, sep : String) -> String {
   station_drivers::kiro_mac_auth_home(home_dir, sep)
 }
 
-fn prepare_kiro_mac_auth_home(backend : LoginProcBackend, home_dir : String, sep : String) -> String {
-  let mac_home = kiro_mac_auth_home(home_dir, sep)
-  let app_support = nodepath::join(sep, [mac_home, "Library", "Application Support"])
-  let link_path = nodepath::join(sep, [app_support, "kiro-cli"])
-  let target = "../../../data/kiro-cli"
-  let _ = (backend.mkdir_p)(kiro_data_dir(home_dir, sep))
-  let _ = (backend.mkdir_p)(app_support)
-  if (backend.readlink)(link_path) != Some(target) {
-    let _ = (backend.unlink)(link_path)
-    let _ = (backend.symlink)(target, link_path, true)
+/// Filesystem port for preparing per-profile macOS Kiro `HOME` symlinks (shared by login and session runner).
+pub struct KiroMacAuthFs {
+  pub mkdir_p : (String) -> Bool
+  pub readlink : (String) -> Option[String]
+  pub is_symlink : (String) -> Bool
+  pub is_dir : (String) -> Bool
+  pub exists : (String) -> Bool
+  pub unlink : (String) -> Bool
+  pub remove_dir_all : (String) -> Bool
+  pub rename : (String, String) -> Bool
+  pub symlink : (String, String) -> Bool
+}
+
+/// Moves a manual `kiro-cli` DB from a real `dest` directory into `data_dir` before replacing `dest` with a symlink.
+fn rescue_manual_kiro_db(fs : KiroMacAuthFs, real_dir : String, data_dir : String, sep : String) -> Bool {
+  let names = kiro_sign_in_files()
+  let src_db = nodepath::join(sep, [real_dir, names[0]])
+  if !(fs.exists)(src_db) { return true }
+  if (fs.exists)(nodepath::join(sep, [data_dir, names[0]])) || (fs.exists)(nodepath::join(sep, [data_dir, kiro_aside_name(names[0])])) {
+    return true
   }
-  mac_home
+  if !(fs.rename)(src_db, nodepath::join(sep, [data_dir, names[0]])) { return false }
+  for i in 1..<names.length() {
+    let extra = nodepath::join(sep, [real_dir, names[i]])
+    if (fs.exists)(extra) { let _ = (fs.rename)(extra, nodepath::join(sep, [data_dir, names[i]])) }
+  }
+  true
+}
+
+/// Ensures `dest` is a symlink pointing to `target` without unconditional unlink races; replaces non-empty real dirs
+/// (rescuing any manual `data.sqlite3` into `rescue_to_dir` first when provided).
+pub fn ensure_kiro_symlink_with(
+  fs : KiroMacAuthFs,
+  target : String,
+  dest : String,
+  rescue_to_dir : Option[String],
+  sep : String,
+) -> Bool {
+  if (fs.readlink)(dest) == Some(target) { return true }
+  if (fs.is_symlink)(dest) {
+    let _ = (fs.unlink)(dest)
+  } else if (fs.exists)(dest) {
+    if (fs.is_dir)(dest) {
+      match rescue_to_dir {
+        Some(dir) => if !rescue_manual_kiro_db(fs, dest, dir, sep) { return false }
+        None => ()
+      }
+      if !(fs.remove_dir_all)(dest) { return false }
+    } else if !(fs.unlink)(dest) {
+      return false
+    }
+  }
+  if (fs.symlink)(target, dest) { return true }
+  (fs.readlink)(dest) == Some(target)
+}
+
+/// Prepares `<home_dir>/kiro/mac-home` creating each directory level explicitly and linking
+/// `Library/Application Support/kiro-cli -> ../../../data/kiro-cli`.
+pub fn prepare_kiro_mac_auth_home_with(fs : KiroMacAuthFs, home_dir : String, sep : String) -> Bool {
+  let khome = nodepath::join(sep, [home_dir, "kiro"])
+  let data_root = nodepath::join(sep, [khome, "data"])
+  let data_dir = nodepath::join(sep, [data_root, "kiro-cli"])
+  let mac_home = kiro_mac_auth_home(home_dir, sep)
+  let lib_dir = nodepath::join(sep, [mac_home, "Library"])
+  let app_support = nodepath::join(sep, [lib_dir, "Application Support"])
+  let levels = [home_dir, khome, data_root, data_dir, mac_home, lib_dir, app_support]
+  for i in 0..<levels.length() {
+    if !(fs.mkdir_p)(levels[i]) { return false }
+  }
+  ensure_kiro_symlink_with(fs, "../../../data/kiro-cli", nodepath::join(sep, [app_support, "kiro-cli"]), Some(data_dir), sep)
+}
+
+fn prepare_kiro_mac_auth_home(backend : LoginProcBackend, home_dir : String, sep : String) -> Bool {
+  let fs = KiroMacAuthFs::{
+    mkdir_p: backend.mkdir_p,
+    readlink: backend.readlink,
+    is_symlink: backend.is_symlink,
+    is_dir: backend.is_dir,
+    exists: backend.exists,
+    unlink: backend.unlink,
+    remove_dir_all: backend.remove_dir_all,
+    rename: backend.rename,
+    symlink: fn(src : String, dst : String) -> Bool { (backend.symlink)(src, dst, true) },
+  }
+  prepare_kiro_mac_auth_home_with(fs, home_dir, sep)
 }
 
 fn kiro_cleanup_created_mac_home(backend : LoginProcBackend, created : Option[String], data : String, sep : String) -> Unit {

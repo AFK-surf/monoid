@@ -885,6 +885,27 @@ test("macOS Kiro keeps multiple accounts isolated across login, checkProfile, an
     assert.equal(cLegacyAfterCancel.state, "ok");
     assert.ok(cLegacyAfterCancel.detail.includes("global@example.com"), cLegacyAfterCancel.detail);
 
+    // Explicit profile.env.HOME is honored by checkProfile without overriding HOME or creating mac-home.
+    const customProfileHome = join(dir, "homes", "custom-env-profile");
+    const customMacHome = join(dir, "custom-home-override");
+    mkdirSync(join(customMacHome, "Library", "Application Support", "kiro-cli"), { recursive: true });
+    writeFileSync(join(customMacHome, "Library", "Application Support", "kiro-cli", "data.sqlite3"), JSON.stringify({ accountType: "SocialGoogle", email: "custom@gmail.com" }));
+    const cCustom = await checkProfile({
+      runtime: "kiro",
+      kind: "subscription",
+      key: "",
+      via: {},
+      home: customProfileHome,
+      profile: { id: "k-custom", name: "k-custom", runtime: "kiro", runtimes: ["kiro"], models: [], named: [], backgroundOnMessage: false, access: { kind: "subscription" }, home: customProfileHome, env: { HOME: customMacHome }, maxConcurrentSessions: 1 },
+      env: baseEnv,
+      machine: false,
+      lang: "en",
+      os: "macos",
+    });
+    assert.equal(cCustom.state, "ok");
+    assert.ok(cCustom.detail.includes("custom@gmail.com"), cCustom.detail);
+    assert.equal(existsSync(kiroMacAuthHome(customProfileHome)), false);
+
     // loginCommand switches between HOME=... on macOS and XDG_DATA_HOME=... on Linux.
     assert.equal(loginCommand("kiro", h1, false, "macos"), `HOME=${kiroMacAuthHome(h1)} KIRO_HOME=${kiroHome(h1)} kiro-cli login --use-device-flow`);
     assert.equal(loginCommand("kiro", h1, false, "linux"), `XDG_DATA_HOME=${kiroData(h1)} KIRO_HOME=${kiroHome(h1)} kiro-cli login --use-device-flow`);

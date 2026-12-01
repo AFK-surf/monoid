@@ -2700,6 +2700,8 @@ pub struct LoginProcBackend {
   /// Host OS name (`station_sys::os_name()`), plus symlink/cleanup helpers for macOS Kiro per-profile `HOME` isolation.
   pub os_name : () -> String
   pub readlink : (String) -> Option[String]
+  pub is_symlink : (String) -> Bool
+  pub is_dir : (String) -> Bool
   pub symlink : (String, String, Bool) -> Bool
   pub remove_dir_all : (String) -> Bool
 }
@@ -2786,10 +2788,7 @@ pub fn LoginProcBackend::production() -> LoginProcBackend {
       ch.close()
     },
     mkdir_p: fn(dir : String) -> Bool {
-      match station_sys::mkdir_mode(dir, mode=448) {
-        station_sys::MkdirModeResult::Ok | station_sys::MkdirModeResult::AlreadyExists => true
-        _ => false
-      }
+      station_sys::mkdir_p(dir)
     },
     env_get: fn(k : String) -> Option[String] {
       station_sys::env_get(k)
@@ -2829,6 +2828,12 @@ pub fn LoginProcBackend::production() -> LoginProcBackend {
     },
     readlink: fn(path : String) -> Option[String] {
       station_sys::readlink(path)
+    },
+    is_symlink: fn(path : String) -> Bool {
+      match station_sys::lstat_raw(path) { Some(s) => s.starts_with("link|"), None => false }
+    },
+    is_dir: fn(path : String) -> Bool {
+      match station_sys::lstat_raw(path) { Some(s) => s.starts_with("dir|"), None => false }
     },
     symlink: fn(target : String, link_path : String, is_dir : Bool) -> Bool {
       station_sys::symlink(target, link_path, is_dir=is_dir)
@@ -3295,6 +3300,7 @@ pub fn AccountsLoginManager::start(
   self.finished.remove(profile_id)
   let _ = (self.backend.mkdir_p)(home_dir)
   let mut kiro_created_mac_home : Option[String] = None
+  let mut kiro_mac_prep_failed = false
   if runtime == "grok" {
     let _ = (self.backend.mkdir_p)(nodepath::join(sep, [home_dir, "grok"]))
   } else if runtime == "kiro" {
@@ -3307,8 +3313,26 @@ pub fn AccountsLoginManager::start(
       if !(self.backend.exists)(mac_home) {
         kiro_created_mac_home = Some(mac_home)
       }
-      let _ = prepare_kiro_mac_auth_home(self.backend, home_dir, sep)
+      if !prepare_kiro_mac_auth_home(self.backend, home_dir, sep) {
+        kiro_mac_prep_failed = true
+      }
     }
+  }
+  if kiro_mac_prep_failed {
+    kiro_cleanup_created_mac_home(self.backend, kiro_created_mac_home, kiro_data_dir(home_dir, sep), sep)
+    let failed = ProfileLoginJob::{
+      profile: profile_id,
+      runtime: Some(runtime),
+      provider: None,
+      state: "failed",
+      url: None,
+      user_code: None,
+      error: Some(station_ops::tr(lang, "station.login.cannotRun", [("error", "failed to prepare Kiro macOS auth HOME")])),
+      started_at: now_wall_ms,
+      expires_at: now_wall_ms + self.timeout_ms,
+    }
+    self.finished.set(profile_id, failed)
+    return failed.clone()
   }
   let before_fp = (self.backend.cred_fingerprint)(runtime, home_dir, sep)
   self.run_seq = self.run_seq + 1L

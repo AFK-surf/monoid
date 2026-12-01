@@ -470,12 +470,14 @@ async function checkInner(o: CheckOptions, lang: Lang): Promise<ProfileCheck> {
   if (o.kind === "subscription" && o.runtime === "kiro") {
     // On macOS, `kiro-cli` ignores XDG_DATA_HOME / KIRO_DATA_DIR and reads `$HOME/Library/Application Support/kiro-cli/`,
     // so `HOME` is pointed to `<profile.home>/kiro/mac-home` (`prepareKiroMacAuthHome`) while `o.env` is kept as the
-    // shell PATH lookup environment so user-installed `kiro-cli` remains discoverable. Pre-isolation macOS profiles
-    // whose login lives in the shared `$HOME` stay on `o.env.HOME` until re-signed in.
-    const macHome = (o.os ?? platform.os) === "macos" && !(await isLegacyMacKiro(o.home, o.env.HOME)) ? await prepareKiroMacAuthHome(o.home) : null;
+    // shell PATH lookup environment so user-installed `kiro-cli` remains discoverable. Explicit `profile.env.HOME` is
+    // kept as given (matching KiroDriver and Pion), and pre-isolation macOS profiles stay on `o.env.HOME` until re-signed in.
+    const rawExplicitHome = (o.profile?.env as Record<string, unknown> | undefined)?.HOME;
+    const explicitHome = typeof rawExplicitHome === "string" && rawExplicitHome !== "" ? rawExplicitHome : null;
+    const macHome = explicitHome === null && (o.os ?? platform.os) === "macos" && !(await isLegacyMacKiro(o.home, o.env.HOME)) ? await prepareKiroMacAuthHome(o.home) : null;
     const env: Env = {
       ...o.env,
-      ...(macHome !== null ? { HOME: macHome } : {}),
+      ...(explicitHome !== null ? { HOME: explicitHome } : macHome !== null ? { HOME: macHome } : {}),
       KIRO_HOME: kiroHome(o.home),
       XDG_DATA_HOME: kiroData(o.home),
       KIRO_DATA_DIR: join(kiroData(o.home), "kiro-cli"),

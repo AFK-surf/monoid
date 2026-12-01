@@ -2103,9 +2103,11 @@ test "kiro macos prespawn: prepares relative auth symlink, mirrors real home int
     read_dir: fn(p : String) -> Option[Array[String]] { dirs.get(p) },
     readlink: fn(p : String) -> Option[String] { links.get(p) },
     is_symlink: fn(p : String) -> Bool { links.get(p).is_some() },
+    is_dir: fn(p : String) -> Bool { real_entries.get(p) == Some(true) && links.get(p).is_none() },
     lstat_exists: fn(p : String) -> Bool { links.get(p).is_some() || real_entries.get(p).is_some() },
-    unlink: fn(p : String) -> Bool { links.remove(p); true },
-    rmdir: fn(_p : String) -> Bool { false },
+    unlink: fn(p : String) -> Bool { links.remove(p); real_entries.remove(p); true },
+    remove_dir_all: fn(p : String) -> Bool { real_entries.remove(p); true },
+    rename: fn(_from : String, _to : String) -> Bool { true },
     symlink: fn(src : String, dst : String) -> Bool { links.set(dst, src); true },
   }
   let prof = station_drivers::Profile::{
@@ -2156,4 +2158,18 @@ test "kiro macos prespawn: prepares relative auth symlink, mirrors real home int
   let legacy_res = prepare_kiro_mac_home_for_spec(fs, prof, dummy_spec("/Users/alice"), "/", "darwin", "/Users/alice")
   r8_assert(legacy_res is Ok(_), "legacy profile prespawn is a no-op")
   r8_assert(links.get("/Users/alice/Library/Application Support/kiro-cli") is None, "never overwrites real home's kiro-cli")
+
+  // 4. When `<data>` sits inside `$HOME` (`~/.stillfail`), mirroring skips `.stillfail` so no symlink cycle forms.
+  dirs.set("/Users/alice", [".ssh", ".gitconfig", ".stillfail", ".kiro", "Library"])
+  let nested_prof = station_drivers::Profile::{
+    ..station_drivers::Profile::default("k-nested", Some(station_drivers::RuntimeKind::Kiro), "/Users/alice/.stillfail/homes/k-nested"),
+    access_kind: station_drivers::AccessKind::Subscription,
+  }
+  let nested_shim = station_drivers::kiro_mac_session_home("/Users/alice/.stillfail", "/Users/alice/.stillfail/homes/k-nested", "/")
+  match prepare_kiro_mac_home_for_spec(fs, nested_prof, dummy_spec(nested_shim), "/", "darwin", "/Users/alice") {
+    Ok(_) => ()
+    Err(e) => panic("nested session home prep failed: " + e)
+  }
+  r8_assert(links.get(nested_shim + "/.stillfail") is None, "must skip .stillfail when <data> is inside $HOME to prevent cycle")
+  r8_assert(links.get(nested_shim + "/.ssh") == Some("/Users/alice/.ssh"), "still mirrors sibling entries when <data> is inside $HOME")
 }

@@ -314,6 +314,27 @@ test("macOS Kiro auth home and session home isolate kiro-cli data per profile, s
   assert.equal(readFileSync(join(shim1, ".shim-owned"), "utf8"), "keep me");
   assert.equal(lstatSync(join(shim1, ".shim-owned")).isSymbolicLink(), false);
   assert.equal(existsSync(join(shim1, ".gitconfig")), false);
+
+  // 3. When `<data>` sits inside `$HOME` (e.g. `~/.stillfail`), mirroring skips `.stillfail` so no symlink cycle forms.
+  const nestedData = join(realHome, ".stillfail");
+  mkdirSync(nestedData, { recursive: true });
+  const nestedHome = join(nestedData, "homes", "k-nested");
+  const nestedShim = await prepareKiroMacSessionHome(nestedData, nestedHome, realHome);
+  assert.equal(existsSync(join(nestedShim, ".stillfail")), false);
+  assert.equal(readlinkSync(join(nestedShim, ".ssh")), join(realHome, ".ssh"));
+  assert.equal(kiroMacSessionHome(nestedData, `${nestedHome}/`), nestedShim);
+
+  // 4. Manual `loginCommand` run before linking wrote a real `mac-home/Library/Application Support/kiro-cli/data.sqlite3`:
+  //    `prepareKiroMacAuthHome` rescues it into `<home>/kiro/data/kiro-cli` before replacing the directory with the symlink.
+  const manualHome = join(root, "homes", "manual-login");
+  const manualSlot = join(kiroMacAuthHome(manualHome), "Library", "Application Support", "kiro-cli");
+  mkdirSync(manualSlot, { recursive: true });
+  writeFileSync(join(manualSlot, "data.sqlite3"), "manual-db");
+  writeFileSync(join(manualSlot, "data.sqlite3-wal"), "manual-wal");
+  await prepareKiroMacAuthHome(manualHome);
+  assert.equal(readlinkSync(manualSlot), "../../../data/kiro-cli");
+  assert.equal(readFileSync(join(kiroData(manualHome), "kiro-cli", "data.sqlite3"), "utf8"), "manual-db");
+  assert.equal(readFileSync(join(kiroData(manualHome), "kiro-cli", "data.sqlite3-wal"), "utf8"), "manual-wal");
 });
 
 test("KiroDriver on macOS sets isolated HOME for probe and live sessions, and honors explicit profile HOME", { skip: process.platform === "win32" }, async () => {

@@ -2,9 +2,17 @@
 
 import "crypto"
 import "nodepath"
+import "station_common"
 
 /// Whether `os_name` denotes macOS (`station_sys::os_name()` returns `"darwin"`, Node `platform.os` `"macos"`).
 pub fn is_macos_os(os_name : String) -> Bool { os_name == "darwin" || os_name == "macos" }
+
+/// Normalizes a profile/home path consistently with Node `path.resolve` (collapses `.`/`..` and strips trailing `/`).
+pub fn normalize_kiro_home_path(path : String, sep : String) -> String {
+  let norm = nodepath::join(sep, [path])
+  let trimmed = station_common::trim_trailing_slashes(norm)
+  if trimmed.length() == 0 && norm.starts_with(sep) { sep } else { trimmed }
+}
 
 /// Minimal per-profile `HOME` for `kiro-cli` auth/whoami/probe on macOS: `<profile_home>/kiro/mac-home`,
 /// whose `Library/Application Support/kiro-cli` links relatively to `../../../data/kiro-cli`.
@@ -12,11 +20,12 @@ pub fn kiro_mac_auth_home(profile_home : String, sep : String) -> String {
   nodepath::join(sep, [profile_home, "kiro", "mac-home"])
 }
 
-/// Ephemeral per-profile `HOME` shim under `<data_dir>/run/kiro-home/<sha256(profile_home)[0..16]>` for
+/// Ephemeral per-profile `HOME` shim under `<data_dir>/run/kiro-home/<sha256(normalized_profile_home)[0..16]>` for
 /// live macOS ACP sessions, isolating `Library/Application Support/kiro-cli` and `.kiro` without placing
 /// symlinks to the user's real `$HOME` inside `<profile_home>`.
 pub fn kiro_mac_session_home(data_dir : String, profile_home : String, sep : String) -> String {
-  let hash = str_slice_bytes(crypto::sha256_hex(profile_home.to_bytes()), 0, 16)
+  let norm = normalize_kiro_home_path(profile_home, sep)
+  let hash = str_slice_bytes(crypto::sha256_hex(norm.to_bytes()), 0, 16)
   nodepath::join(sep, [data_dir, "run", "kiro-home", hash])
 }
 

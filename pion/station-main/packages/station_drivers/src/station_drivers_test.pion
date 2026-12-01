@@ -2029,6 +2029,7 @@ test "kiro macos: build_kiro_launch isolates HOME for live sessions and probes, 
   let h1 = home_of(build_kiro_launch(make_opts(prof1, "darwin", false)))
   let h2 = home_of(build_kiro_launch(make_opts(prof2, "darwin", false)))
   expect(h1 == Some(kiro_mac_session_home("/data/station", "/data/homes/k1", "/")), "macOS live session uses per-profile session HOME shim")
+  expect(kiro_mac_session_home("/data/station", "/data/homes/k1/", "/") == kiro_mac_session_home("/data/station", "/data/homes/./k1", "/"), "session HOME normalizes trailing slash and dot segments identically to Node resolve")
   expect(h1 != h2 && h1 != Some("/Users/alice"), "two macOS Kiro profiles get distinct session HOMEs")
 
   let p1_home = home_of(build_kiro_launch(make_opts(prof1, "darwin", true)))

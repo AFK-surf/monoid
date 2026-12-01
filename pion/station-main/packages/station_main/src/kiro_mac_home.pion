@@ -3,16 +3,20 @@
 import "nodepath"
 import "station_common"
 import "station_drivers"
+import "station_jobs"
 import "station_sys"
+import "station_whole"
 
 pub struct KiroMacFs {
   pub mkdir_p : (String) -> Bool
   pub read_dir : (String) -> Option[Array[String]]
   pub readlink : (String) -> Option[String]
   pub is_symlink : (String) -> Bool
+  pub is_dir : (String) -> Bool
   pub lstat_exists : (String) -> Bool
   pub unlink : (String) -> Bool
-  pub rmdir : (String) -> Bool
+  pub remove_dir_all : (String) -> Bool
+  pub rename : (String, String) -> Bool
   pub symlink : (String, String) -> Bool
 }
 
@@ -22,37 +26,44 @@ pub fn KiroMacFs::production() -> KiroMacFs {
     read_dir: fn(p : String) -> Option[Array[String]] { station_sys::read_dir(p) },
     readlink: fn(p : String) -> Option[String] { station_sys::readlink(p) },
     is_symlink: fn(p : String) -> Bool { stat_raw_has_type(station_sys::lstat_raw(p), "link") },
+    is_dir: fn(p : String) -> Bool { stat_raw_has_type(station_sys::lstat_raw(p), "dir") },
     lstat_exists: fn(p : String) -> Bool { station_sys::lstat_raw(p).is_some() },
     unlink: fn(p : String) -> Bool { station_sys::unlink(p) },
-    rmdir: fn(p : String) -> Bool { station_sys::rmdir(p) },
+    remove_dir_all: fn(p : String) -> Bool { (station_jobs::sys_fs().remove_dir_all)(p) },
+    rename: fn(from : String, to : String) -> Bool { station_sys::rename(from, to) },
     symlink: fn(src : String, dst : String) -> Bool { station_sys::symlink(src, dst, is_dir=true) },
   }
 }
 
-fn spec_env_get(env : Array[(String, String)], key : String) -> Option[String] {
-  for i in 0..<env.length() {
-    if env[i].0 == key { return Some(env[i].1) }
+fn kiro_auth_fs(fs : KiroMacFs) -> station_whole::KiroMacAuthFs {
+  station_whole::KiroMacAuthFs::{
+    mkdir_p: fs.mkdir_p,
+    readlink: fs.readlink,
+    is_symlink: fs.is_symlink,
+    is_dir: fs.is_dir,
+    exists: fs.lstat_exists,
+    unlink: fs.unlink,
+    remove_dir_all: fs.remove_dir_all,
+    rename: fs.rename,
+    symlink: fs.symlink,
   }
-  None
 }
 
-fn ensure_kiro_symlink(fs : KiroMacFs, target : String, dest : String) -> Bool {
-  if (fs.readlink)(dest) == Some(target) { return true }
-  let _ = (fs.unlink)(dest)
-  let _ = (fs.rmdir)(dest)
-  if (fs.symlink)(target, dest) { return true }
-  (fs.readlink)(dest) == Some(target)
-}
-
-/// Prepares `<profile_home>/kiro/mac-home` with a relative symlink
-/// `Library/Application Support/kiro-cli -> ../../../data/kiro-cli`.
-pub fn prepare_kiro_mac_auth_home_with(fs : KiroMacFs, profile_home : String, sep : String) -> Bool {
-  let mac_home = station_drivers::kiro_mac_auth_home(profile_home, sep)
-  let data_dir = nodepath::join(sep, [profile_home, "kiro", "data", "kiro-cli"])
-  let app_support = nodepath::join(sep, [mac_home, "Library", "Application Support"])
-  let _ = (fs.mkdir_p)(data_dir)
-  let _ = (fs.mkdir_p)(app_support)
-  ensure_kiro_symlink(fs, "../../../data/kiro-cli", nodepath::join(sep, [app_support, "kiro-cli"]))
+/// First path component of `target` under `parent` when `target` lies inside `parent` (so mirroring `$HOME` skips
+/// `<data>`'s ancestor segment such as `.stillfail` when `<data>` is `~/.stillfail` and never creates a symlink cycle).
+fn child_segment_in(parent : String, target : String, sep : String) -> Option[String] {
+  let p = station_drivers::normalize_kiro_home_path(parent, sep)
+  let t = station_drivers::normalize_kiro_home_path(target, sep)
+  let prefix = if p == sep { sep } else { p + sep }
+  if !t.starts_with(prefix) {
+    return None
+  }
+  let rest = t.slice(prefix.length(), t.length())
+  if rest.length() == 0 {
+    return None
+  }
+  let idx = rest.index_of(sep)
+  Some(if idx >= 0 { rest.slice(0, idx) } else { rest })
 }
 
 fn mirror_shallow_dir(fs : KiroMacFs, src_dir : String, dst_dir : String, skip : Array[String], sep : String) -> Unit {
@@ -60,17 +71,25 @@ fn mirror_shallow_dir(fs : KiroMacFs, src_dir : String, dst_dir : String, skip :
   let dst_names = (fs.read_dir)(dst_dir).unwrap_or([])
   let wanted : Map[String, Bool] = Map::new()
   for i in 0..<src_names.length() {
-    if !station_common::str_array_contains(skip, src_names[i]) { wanted.set(src_names[i], true) }
+    if !station_common::str_array_contains(skip, src_names[i]) {
+      wanted.set(src_names[i], true)
+    }
   }
   for i in 0..<dst_names.length() {
     let name = dst_names[i]
-    if station_common::str_array_contains(skip, name) || wanted.contains(name) { continue }
+    if station_common::str_array_contains(skip, name) || wanted.contains(name) {
+      continue
+    }
     let dst = nodepath::join(sep, [dst_dir, name])
-    if (fs.is_symlink)(dst) { let _ = (fs.unlink)(dst) }
+    if (fs.is_symlink)(dst) {
+      let _ = (fs.unlink)(dst)
+    }
   }
   for i in 0..<src_names.length() {
     let name = src_names[i]
-    if station_common::str_array_contains(skip, name) { continue }
+    if station_common::str_array_contains(skip, name) {
+      continue
+    }
     let src = nodepath::join(sep, [src_dir, name])
     let dst = nodepath::join(sep, [dst_dir, name])
     if !(fs.lstat_exists)(dst) {
@@ -90,19 +109,46 @@ pub fn prepare_kiro_mac_session_home_with(
   real_home : String,
   sep : String,
 ) -> Bool {
-  let _ = prepare_kiro_mac_auth_home_with(fs, profile_home, sep)
-  let data_dir = nodepath::join(sep, [profile_home, "kiro", "data", "kiro-cli"])
+  let afs = kiro_auth_fs(fs)
+  if !station_whole::prepare_kiro_mac_auth_home_with(afs, profile_home, sep) {
+    return false
+  }
+  let norm_home = station_drivers::normalize_kiro_home_path(profile_home, sep)
+  let data_dir = nodepath::join(sep, [norm_home, "kiro", "data", "kiro-cli"])
   let lib_dir = nodepath::join(sep, [shim, "Library"])
   let app_support = nodepath::join(sep, [lib_dir, "Application Support"])
-  let _ = (fs.mkdir_p)(data_dir)
-  let _ = (fs.mkdir_p)(app_support)
-  let linked = ensure_kiro_symlink(fs, data_dir, nodepath::join(sep, [app_support, "kiro-cli"]))
-  if real_home.length() > 0 && nodepath::is_absolute(sep, real_home) && real_home != shim {
-    mirror_shallow_dir(fs, real_home, shim, ["Library", ".kiro"], sep)
-    mirror_shallow_dir(fs, nodepath::join(sep, [real_home, "Library"]), lib_dir, ["Application Support"], sep)
-    mirror_shallow_dir(fs, nodepath::join(sep, [real_home, "Library", "Application Support"]), app_support, ["kiro-cli"], sep)
+  if !(fs.mkdir_p)(shim) || !(fs.mkdir_p)(lib_dir) || !(fs.mkdir_p)(app_support) {
+    return false
   }
-  linked
+  let linked = station_whole::ensure_kiro_symlink_with(afs, data_dir, nodepath::join(sep, [app_support, "kiro-cli"]), None, sep)
+  if !linked {
+    return false
+  }
+  let norm_real = station_drivers::normalize_kiro_home_path(real_home, sep)
+  let norm_shim = station_drivers::normalize_kiro_home_path(shim, sep)
+  if norm_real.length() > 0 && nodepath::is_absolute(sep, norm_real) && norm_real != norm_shim {
+    let skip_root = ["Library", ".kiro"]
+    match child_segment_in(norm_real, norm_shim, sep) {
+      Some(seg) => skip_root.push(seg)
+      None => ()
+    }
+    let real_lib = nodepath::join(sep, [norm_real, "Library"])
+    let skip_lib = ["Application Support"]
+    match child_segment_in(real_lib, norm_shim, sep) {
+      Some(seg) => skip_lib.push(seg)
+      None => ()
+    }
+    let real_app = nodepath::join(sep, [real_lib, "Application Support"])
+    let skip_app = ["kiro-cli"]
+    match child_segment_in(real_app, norm_shim, sep) {
+      Some(seg) => skip_app.push(seg)
+      None => ()
+    }
+    mirror_shallow_dir(fs, norm_real, shim, skip_root, sep)
+    mirror_shallow_dir(fs, real_lib, lib_dir, skip_lib, sep)
+    mirror_shallow_dir(fs, real_app, app_support, skip_app, sep)
+  }
+  true
 }
 
 pub fn prepare_kiro_mac_home_for_spec(
@@ -113,14 +159,24 @@ pub fn prepare_kiro_mac_home_for_spec(
   os_name : String,
   real_home : String,
 ) -> Result[Unit, String] {
-  if !station_drivers::is_macos_os(os_name) || spec_env_get(profile.env, "HOME").is_some() { return Ok(()) }
+  if !station_drivers::is_macos_os(os_name) || station_drivers::env_get(profile.env, "HOME").is_some() {
+    return Ok(())
+  }
   let ph = profile.home.trim()
   let auth_home = station_drivers::kiro_mac_auth_home(ph, sep)
-  match spec_env_get(spec.env, "HOME") {
+  match station_drivers::env_get(spec.env, "HOME") {
     Some(h) if h == auth_home =>
-    if prepare_kiro_mac_auth_home_with(fs, ph, sep) { Ok(()) } else { Err("failed to prepare Kiro macOS auth HOME: " + auth_home) }
+    if station_whole::prepare_kiro_mac_auth_home_with(kiro_auth_fs(fs), ph, sep) {
+      Ok(())
+    } else {
+      Err("failed to prepare Kiro macOS auth HOME: " + auth_home)
+    }
     Some(shim) if shim.length() > 0 && shim != real_home && shim.contains(sep + "kiro-home" + sep) =>
-    if prepare_kiro_mac_session_home_with(fs, shim, ph, real_home, sep) { Ok(()) } else { Err("failed to prepare Kiro macOS session HOME: " + shim) }
+    if prepare_kiro_mac_session_home_with(fs, shim, ph, real_home, sep) {
+      Ok(())
+    } else {
+      Err("failed to prepare Kiro macOS session HOME: " + shim)
+    }
     _ => Ok(())
   }
 }
