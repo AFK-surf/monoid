@@ -29,132 +29,6 @@ import "station_vault"
 import "station_common"
 import "station_tools"
 
-/// Mutable runtime hooks attached to `WholeApi` so `whole_daemon` can inject live daemon
-/// capabilities (pinned workspace locks, restart trigger, workspace join, machine logins,
-/// browser sign-ins, hot Drive roots) without cyclic package imports.
-pub struct WholeApiRuntimeHooks {
-  pub mut lock_of : Option[(String) -> Option[lock::LockState]]
-  pub mut chains_of : Option[(String) -> form::Json]
-  pub mut on_restart : Option[() -> Result[Unit, station_api::ApiError]]
-  pub mut on_cloud_origin : Option[(String, station_ops::Lang) -> Result[base_codec::Json, station_api::ApiError]]
-  pub mut on_workspace_join : Option[(base_codec::Json) -> Result[base_codec::Json, String]]
-  pub mut on_logins_op : Option[(String, Array[String], base_codec::Json) -> Result[base_codec::Json, station_api::ApiError]]
-  pub mut on_signins_op : Option[(String, Array[String], base_codec::Json) -> Result[base_codec::Json, station_api::ApiError]]
-  pub mut on_session_changed : Option[(String) -> Unit]
-  pub mut on_overview_dirty : Option[(String) -> Unit]
-  pub mut on_drive_roots_changed : Option[(String, Array[String]) -> Unit]
-  pub mut on_mcp_reload : Option[(Option[String]) -> Unit]
-  pub mut on_mcp_sync : Option[() -> Unit]
-  pub mut mcp_servers_view : Option[() -> Array[base_codec::Json]]
-  pub mut mcp_servers_overview : Option[() -> Array[station_api::McpServerOverviewInput]]
-  pub mut on_mcp_card_notify : Option[(String, String) -> Unit]
-  pub mut on_s3_test : Option[(station_replica::NormalizedS3Target) -> Result[Unit, String]]
-  pub mut on_updates_op : Option[(String, base_codec::Json, station_api::Lang) -> Result[base_codec::Json, station_api::ApiError]]
-  pub mut on_updates_wait_changed : Option[(Bool) -> Unit]
-  pub mut is_update_override_present : Option[() -> Bool]
-  pub mut resolved_update_channel : Option[() -> String]
-  pub mut on_copies_restore : Option[(String, String, String, String, String) -> Result[base_codec::Json, station_api::ApiError]]
-  pub mut copies_restoring_json : Option[(String) -> Option[base_codec::Json]]
-  pub mut on_xshare_reconcile : Option[(String, String, String) -> Unit]
-  pub mut on_profile_live_op : Option[(String, Array[String], base_codec::Json, station_api::Viewer, station_api::Lang) -> Result[base_codec::Json, station_api::ApiError]]
-  pub mut profile_login_of : Option[(String, Bool) -> Option[base_codec::Json]]
-  pub pace_cache : AccountsPaceCache
-  pub mut overview_for : Option[(station_api::Viewer, station_api::Lang) -> Result[base_codec::Json, station_api::ApiError]]
-  pub mut on_screens_browser_open : Option[(String, Option[String]) -> Result[String, station_api::ApiError]]
-  pub mut drive_for_ws : Option[(String) -> station_screens::Drive]
-  pub mut on_session_retry : Option[(String, Int64, Int64) -> Result[Unit, station_api::ApiError]]
-  pub mut on_session_compact : Option[(String) -> Result[Unit, station_api::ApiError]]
-  pub mut on_session_evict : Option[(String) -> Result[Unit, station_api::ApiError]]
-  pub mut on_job_stop : Option[(String) -> Result[Unit, String]]
-  pub mut on_session_warm : Option[(String) -> Result[Unit, station_api::ApiError]]
-  pub mut on_session_reassign : Option[(String, Int64, Int64) -> Result[Unit, station_api::ApiError]]
-  pub mut on_session_cancel_retry : Option[(String, Int64, Int64) -> Result[Unit, station_api::ApiError]]
-  pub mut on_session_clear : Option[(String, Bool) -> Result[Unit, station_api::ApiError]]
-  pub mut on_sessions_resume_interrupted : Option[(station_api::Viewer, Option[Array[String]]) -> Result[Int, station_api::ApiError]]
-  pub mut on_sessions_dismiss_interrupted : Option[(station_api::Viewer, Option[Array[String]]) -> Result[Int, station_api::ApiError]]
-  pub mut on_thread_regenerate_title : Option[(Int64, station_api::Viewer, station_api::Lang) -> Result[base_codec::Json, station_api::ApiError]]
-  pub mut on_project_rename_merge : Option[(String, String, String, String, Option[String]) -> Result[base_codec::Json, station_api::ApiError]]
-  pub mut on_vault_decision_notify : Option[(String, String) -> Unit]
-  pub mut on_vault_box : Option[(lock::LockState, form::Json, Int64) -> Bool]
-  pub mut on_links_preview : Option[(String) -> Result[base_codec::Json, station_api::ApiError]]
-  pub mut on_feedback_report : Option[(station_api::ApiRequest, Int, Int) -> Result[base_codec::Json, station_api::ApiError]]
-  pub mut on_replica_mark : Option[(String, base_codec::Json) -> Unit]
-  pub mut read_only_handover_cell : Array[Bool]
-}
-
-pub fn WholeApiRuntimeHooks::new() -> WholeApiRuntimeHooks {
-  WholeApiRuntimeHooks::{
-    lock_of: None,
-    chains_of: None,
-    on_restart: None,
-    on_cloud_origin: None,
-    on_workspace_join: None,
-    on_logins_op: None,
-    on_signins_op: None,
-    on_session_changed: None,
-    on_overview_dirty: None,
-    on_drive_roots_changed: None,
-    on_mcp_reload: None,
-    on_mcp_sync: None,
-    mcp_servers_view: None,
-    mcp_servers_overview: None,
-    on_mcp_card_notify: None,
-    on_s3_test: None,
-    on_updates_op: None,
-    on_updates_wait_changed: None,
-    is_update_override_present: None,
-    resolved_update_channel: None,
-    on_copies_restore: None,
-    copies_restoring_json: None,
-    on_xshare_reconcile: None,
-    on_profile_live_op: None,
-    profile_login_of: None,
-    pace_cache: AccountsPaceCache::new("boot"),
-    overview_for: None,
-    on_screens_browser_open: None,
-    drive_for_ws: None,
-    on_session_retry: None,
-    on_session_compact: None,
-    on_session_evict: None,
-    on_job_stop: None,
-    on_session_warm: None,
-    on_session_reassign: None,
-    on_session_cancel_retry: None,
-    on_session_clear: None,
-    on_sessions_resume_interrupted: None,
-    on_sessions_dismiss_interrupted: None,
-    on_thread_regenerate_title: None,
-    on_project_rename_merge: None,
-    on_vault_decision_notify: None,
-    on_vault_box: None,
-    on_links_preview: None,
-    on_feedback_report: None,
-    on_replica_mark: None,
-    read_only_handover_cell: [true],
-  }
-}
-
-fn hooks_notify_replica_mark(hooks : WholeApiRuntimeHooks, table : String, key_obj : base_codec::Json) -> Unit {
-  match hooks.on_replica_mark {
-    Some(f) => f(table, key_obj)
-    None => ()
-  }
-}
-
-fn hooks_notify_session(hooks : WholeApiRuntimeHooks, key : String) -> Unit {
-  match hooks.on_session_changed {
-    Some(f) => f(key)
-    None => ()
-  }
-}
-
-fn hooks_notify_overview(hooks : WholeApiRuntimeHooks, reason : String) -> Unit {
-  match hooks.on_overview_dirty {
-    Some(f) => f(reason)
-    None => ()
-  }
-}
-
 fn err_not_implemented(op : String) -> station_api::ApiError {
   station_api::ApiError::new(501, op + " is not yet implemented on Pion station")
 }
@@ -852,25 +726,7 @@ fn is_secret_env_key(k : String) -> Bool {
 }
 
 fn is_valid_env_name(name : String) -> Bool {
-  let n = name.length()
-  if n == 0 || n > 128 {
-    return false
-  }
-  let c0 = name.code_unit_at(0)
-  let first_ok = (c0 >= 65 && c0 <= 90) || (c0 >= 97 && c0 <= 122) || c0 == 95
-  if !first_ok {
-    return false
-  }
-  let mut i = 1
-  while i < n {
-    let c = name.code_unit_at(i)
-    let ok = (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 95
-    if !ok {
-      return false
-    }
-    i = i + 1
-  }
-  true
+  station_common::is_valid_env_name(name, max_len=128)
 }
 
 fn agent_env_view_json(env_map : Map[String, String]) -> base_codec::Json {
@@ -1433,6 +1289,21 @@ fn ops_bool_thread_mark(
   }
 }
 
+fn require_seen_thread(
+  seen_store : station_api::SeenStore,
+  viewer : station_api::Viewer,
+  raw_id : String,
+) -> Result[(Int64, Int), station_api::ApiError] {
+  let (tid, tid_i) = match parse_safe_tid(raw_id) {
+    Some(pair) => pair
+    None => return Err(api_not_found("unknown thread " + raw_id))
+  }
+  if !station_api::thread_seen(seen_store, viewer, tid_i) {
+    return Err(api_not_found("unknown thread " + raw_id))
+  }
+  Ok((tid, tid_i))
+}
+
 pub fn dispatch_extra_call_op(
   op : String,
   req : station_api::ApiRequest,
@@ -1711,12 +1582,9 @@ pub fn dispatch_extra_call_op(
     }
   }
   if (op == "hub.thread.archive.POST" || op == "hub.thread.archive.DELETE") && params.length() >= 1 {
-    let (tid, tid_i) = match parse_safe_tid(params[0]) {
-      Some(pair) => pair
-      None => return Some(Err(api_not_found("unknown thread " + params[0])))
-    }
-    if !station_api::thread_seen(seen_store, req.viewer, tid_i) {
-      return Some(Err(api_not_found("unknown thread " + params[0])))
+    let (tid, tid_i) = match require_seen_thread(seen_store, req.viewer, params[0]) {
+      Ok(pair) => pair
+      Err(e) => return Some(Err(e))
     }
     let archiving = op == "hub.thread.archive.POST"
     match (port.archive_thread)(tid, archiving, now_ms) {
@@ -1872,12 +1740,9 @@ pub fn dispatch_extra_call_op(
     if req.viewer.is_read_only() {
       return Some(Err(api_forbid("read-only members cannot add sessions to threads")))
     }
-    let (tid, tid_i) = match parse_safe_tid(params[0]) {
-      Some(pair) => pair
-      None => return Some(Err(api_not_found("unknown thread " + params[0])))
-    }
-    if !station_api::thread_seen(seen_store, req.viewer, tid_i) {
-      return Some(Err(api_not_found("unknown thread " + params[0])))
+    let (tid, tid_i) = match require_seen_thread(seen_store, req.viewer, params[0]) {
+      Ok(pair) => pair
+      Err(e) => return Some(Err(e))
     }
     let key = match station_common::json_str_field(body, "session") {
       Some(s) if s.length() > 0 => s
@@ -1912,12 +1777,9 @@ pub fn dispatch_extra_call_op(
     if req.viewer.is_read_only() {
       return Some(Err(api_forbid("read-only members cannot regenerate titles")))
     }
-    let (tid, tid_i) = match parse_safe_tid(params[0]) {
-      Some(pair) => pair
-      None => return Some(Err(api_not_found("unknown thread " + params[0])))
-    }
-    if !station_api::thread_seen(seen_store, req.viewer, tid_i) {
-      return Some(Err(api_not_found("unknown thread " + params[0])))
+    let (tid, tid_i) = match require_seen_thread(seen_store, req.viewer, params[0]) {
+      Ok(pair) => pair
+      Err(e) => return Some(Err(e))
     }
     match (port.thread_surface)(tid) {
       Ok(Some(surf)) if surf == station_store::STILLFAIL_SURFACE => ()
@@ -1966,12 +1828,9 @@ pub fn dispatch_extra_call_op(
     if hooks.read_only_handover_cell[0] {
       return Some(Err(api_unavail("station is in read-only handover mode")))
     }
-    let (tid, tid_i) = match parse_safe_tid(params[0]) {
-      Some(pair) => pair
-      None => return Some(Err(api_not_found("unknown thread " + params[0])))
-    }
-    if !station_api::thread_seen(seen_store, req.viewer, tid_i) {
-      return Some(Err(api_not_found("unknown thread " + params[0])))
+    let (tid, tid_i) = match require_seen_thread(seen_store, req.viewer, params[0]) {
+      Ok(pair) => pair
+      Err(e) => return Some(Err(e))
     }
     let title = station_common::json_str_field(body, "title").unwrap_or("")
     (port.set_thread_title)(tid, title)
@@ -2016,12 +1875,9 @@ pub fn dispatch_extra_call_op(
     if hooks.read_only_handover_cell[0] {
       return Some(Err(api_unavail("station is in read-only handover mode")))
     }
-    let (tid, tid_i) = match parse_safe_tid(params[0]) {
-      Some(pair) => pair
-      None => return Some(Err(api_not_found("unknown thread " + params[0])))
-    }
-    if !station_api::thread_seen(seen_store, req.viewer, tid_i) {
-      return Some(Err(api_not_found("unknown thread " + params[0])))
+    let (tid, tid_i) = match require_seen_thread(seen_store, req.viewer, params[0]) {
+      Ok(pair) => pair
+      Err(e) => return Some(Err(e))
     }
     let n = match base_codec::json_get(body, "n") {
       Some(base_codec::Json::Num(d, _)) => {
@@ -2081,12 +1937,9 @@ pub fn dispatch_extra_call_op(
     if hooks.read_only_handover_cell[0] {
       return Some(Err(api_unavail("station is in read-only handover mode")))
     }
-    let (tid, tid_i) = match parse_safe_tid(params[0]) {
-      Some(pair) => pair
-      None => return Some(Err(api_not_found("unknown thread " + params[0])))
-    }
-    if !station_api::thread_seen(seen_store, req.viewer, tid_i) {
-      return Some(Err(api_not_found("unknown thread " + params[0])))
+    let (tid, tid_i) = match require_seen_thread(seen_store, req.viewer, params[0]) {
+      Ok(pair) => pair
+      Err(e) => return Some(Err(e))
     }
     let entry_n = match base_codec::json_get(body, "n") {
       Some(base_codec::Json::Num(d, _)) => {
@@ -2128,12 +1981,9 @@ pub fn dispatch_extra_call_op(
     if hooks.read_only_handover_cell[0] {
       return Some(Err(api_unavail("station is in read-only handover mode")))
     }
-    let (tid, tid_i) = match parse_safe_tid(params[0]) {
-      Some(pair) => pair
-      None => return Some(Err(api_not_found("unknown thread " + params[0])))
-    }
-    if !station_api::thread_seen(seen_store, req.viewer, tid_i) {
-      return Some(Err(api_not_found("unknown thread " + params[0])))
+    let (tid, tid_i) = match require_seen_thread(seen_store, req.viewer, params[0]) {
+      Ok(pair) => pair
+      Err(e) => return Some(Err(e))
     }
     let entry_n = match base_codec::json_get(body, "n") {
       Some(base_codec::Json::Num(d, _)) => {

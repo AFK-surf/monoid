@@ -10,7 +10,7 @@ fn cli_wa4_assert(cond : Bool, msg : String) -> Unit {
 }
 
 test "wave_a4_p1_3_lock_reset_fails_when_rename_or_remove_fails" {
-  let mem = station_ops::MemFs::new()
+  let mem = MemFs::new()
   let data = "/tmp/sf-wa4-lock"
   let lock_file = station_cloud::lock_path(data, sep="/")
   let joined_lock = station_cloud::joined_lock_path(data, "ws-2", sep="/")

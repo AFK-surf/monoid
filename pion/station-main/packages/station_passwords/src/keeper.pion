@@ -79,10 +79,6 @@ pub fn PasswordKeeper::open_box(
   Ok(pub_key)
 }
 
-pub fn PasswordKeeper::has_box(self : PasswordKeeper, request_id : String) -> Bool {
-  self.boxes.contains(request_id)
-}
-
 pub fn PasswordKeeper::drop_box(self : PasswordKeeper, request_id : String) -> Unit {
   self.boxes.remove(request_id)
 }

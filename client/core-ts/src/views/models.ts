@@ -490,7 +490,7 @@ export function machineMeta(session: J, now: number, offsetMin = 0): J {
 // ── the workspace's models on a station ( 借用) ──
 
 /// A station of the workspace as `stations` lists it: its address, id, name, whether it is up, and its overview.
-type StationOf = { station: string; id: string; name: string; online: boolean; joined: boolean; overview: J; emoji: string | null; icon: string | null };
+type StationOf = { station: string; id: string; name: string; online: boolean; joined: boolean; unprotected: boolean; overview: J; emoji: string | null; icon: string | null };
 
 /// A station as an option names it: its name, and its mark where the workspace gave it one.
 const markOf = (s: StationOf | undefined, name: string): J => ({ name: s?.name ?? name, ...(s?.emoji ? { emoji: s.emoji } : {}), ...(s?.icon ? { icon: s.icon } : {}) });
@@ -498,7 +498,7 @@ const markOf = (s: StationOf | undefined, name: string): J => ({ name: s?.name ?
 const stationsOf = (stations: J): StationOf[] =>
   arr(stations).flatMap((s) =>
     typeof get(s, "station") === "string" && typeof get(s, "id") === "string"
-      ? [{ station: s.station, id: s.id, name: str(get(s, "name")) ?? s.id.slice(0, 8), online: get(s, "online") === true, joined: get(s, "joined") === true, overview: get(s, "overview"), emoji: str(get(s, "emoji")), icon: str(get(s, "icon")) }]
+      ? [{ station: s.station, id: s.id, name: str(get(s, "name")) ?? s.id.slice(0, 8), online: get(s, "online") === true, joined: get(s, "joined") === true, unprotected: get(s, "unprotected") === true, overview: get(s, "overview"), emoji: str(get(s, "emoji")), icon: str(get(s, "icon")) }]
       : [],
   );
 
@@ -531,7 +531,7 @@ export function borrowable(stations: J, here: string, have: J[], runtime: string
   const ownHere = copiesHere(self.overview);
   const out: J[] = [];
   for (const s of all) {
-    if (s.station === here || !s.online || s.joined || get(s.overview, "sharing") !== true) continue;
+    if (s.station === here || !s.online || s.joined || s.unprotected !== self.unprotected || get(s.overview, "sharing") !== true) continue;
     for (const p of profilesOf(s.overview)) {
       if (!lent(p, ownHere)) continue;
       const share = get(p, "share");
@@ -623,9 +623,10 @@ export function lends(stations: J, here: string, overviewOf: (station: string) =
   const all = arr(stations).filter((s) => typeof get(s, "station") === "string" && typeof get(s, "id") === "string");
   const self = all.find((s) => s.station === here);
   if (self === undefined || get(self, "joined") === true) return false;
+  const selfUnprotected = get(self, "unprotected") === true;
   const ownHere = copiesHere(overviewOf(here));
   return all.some((s) => {
-    if (s.station === here || get(s, "online") !== true || get(s, "joined") === true || !isObject(get(s, "overview"))) return false;
+    if (s.station === here || get(s, "online") !== true || get(s, "joined") === true || (get(s, "unprotected") === true) !== selfUnprotected || !isObject(get(s, "overview"))) return false;
     const o = overviewOf(s.station);
     return get(o, "sharing") === true && profilesOf(o).some((p) => lent(p, ownHere) && arr(get(p, "models")).some((m) => typeof m === "string"));
   });

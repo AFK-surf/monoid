@@ -45,45 +45,6 @@ pub struct HostedProcessCallbacks {
   pub on_ended : () -> Unit
 }
 
-pub fn HostedProcessCallbacks::noop() -> HostedProcessCallbacks {
-  HostedProcessCallbacks::{
-    on_heard: fn(_b : HeardBatch, done : (Bool, Option[base_codec::Json]) -> Unit) -> Unit {
-      done(false, None)
-    },
-    on_exit: fn(_code : Option[Int], _sig : Option[String], _stderr : String, done : () -> Unit) -> Unit {
-      done()
-    },
-    on_closed: fn(_stderr : String, done : () -> Unit) -> Unit { done() },
-    on_left: fn() -> Unit { () },
-    on_ended: fn() -> Unit { () },
-  }
-}
-
-/// Lightweight sync adapter for in-memory tests.
-pub fn HostedProcessCallbacks::from_sync(
-  on_heard : (HeardBatch) -> Bool,
-  on_exit : (Option[Int], Option[String], String) -> Unit,
-  on_closed : (String) -> Unit,
-  on_left : () -> Unit,
-  on_ended : () -> Unit,
-) -> HostedProcessCallbacks {
-  HostedProcessCallbacks::{
-    on_heard: fn(b : HeardBatch, done : (Bool, Option[base_codec::Json]) -> Unit) -> Unit {
-      done(on_heard(b), None)
-    },
-    on_exit: fn(code : Option[Int], sig : Option[String], stderr : String, done : () -> Unit) -> Unit {
-      on_exit(code, sig, stderr)
-      done()
-    },
-    on_closed: fn(stderr : String, done : () -> Unit) -> Unit {
-      on_closed(stderr)
-      done()
-    },
-    on_left: on_left,
-    on_ended: on_ended,
-  }
-}
-
 /// Leaf once-only guard for an `in_turn` task's completion callback.
 struct TurnDoneGuard {
   mut done : Bool

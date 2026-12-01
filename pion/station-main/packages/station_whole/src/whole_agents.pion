@@ -243,7 +243,7 @@ pub fn WholeAgents::new_with_deps(
   backend : station_jobs::ProcBackend,
   rng : (Int) -> Result[Bytes, String],
 ) -> WholeAgents {
-  let notify_url = "http://127.0.0.1:" + config.mcp_port.to_string() + "/job-notify"
+  let notify_url = "http://127.0.0.1:" + config.mcp_port.to_string() + "/jobs/notify"
   let jobs = station_jobs::JobManager::new(
     config.data_dir,
     fs,
@@ -1378,15 +1378,6 @@ pub fn WholeAgents::adopt_sessions(
 
 let RUNNER_OUTPUT_MAX_BYTES : Int64 = 16777216L
 
-/// Stable runner instance identity isolating restarts of the same `runner_id` across PIDs/timestamps.
-pub fn WholeAgents::runner_instance_id(
-  runner_id : String,
-  runner_pid : Int,
-  started_at : Int64,
-) -> String {
-  runner_id + ":" + runner_pid.to_string() + ":" + started_at.to_string()
-}
-
 /// Build a real OS driver launch spec for any of the 10 CLI coding-agent runtimes using
 /// `drivers_os` (OS CSPRNG UUID v4, real `geteuid()`, `STILLFAIL_NODE`, `stub_dir`).
 pub fn WholeAgents::build_driver_launch_spec(
@@ -1538,16 +1529,6 @@ pub fn resolve_driver_assets_dir(
     }
   }
   assets_dir
-}
-
-fn is_builtin_skill(name : String) -> Bool {
-  let builtins = station_sessions::builtin_skill_names()
-  for i in 0..<builtins.length() {
-    if builtins[i] == name {
-      return true
-    }
-  }
-  false
 }
 
 fn has_ascii_ctl(s : String) -> Bool {
@@ -4385,10 +4366,7 @@ pub fn WholeAgents::build_domain_handlers(
         Some(c) => if c.length() > 0 { c } else { self.config.data_dir }
         None => self.config.data_dir
       }
-      let port_opt : Option[Int] = match base_codec::json_get(args, "port") {
-        Some(base_codec::Json::Num(n, _)) => Some(n.to_int())
-        _ => None
-      }
+      let port_opt : Option[Int] = station_common::json_int_field(args, "port")
       let watch = station_common::json_bool_field(args, "watch").unwrap_or(false)
       let req = station_jobs::JobStartRequest::{
         session: session,

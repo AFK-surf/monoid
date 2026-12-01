@@ -1680,6 +1680,7 @@ test("a connect stays on its runtime on a station from before", async () => {
   apply(host, values);
   assert.equal(v(values, 1).runtimeFixed, true);
   assert.ok(!v(values, 1).options.some((o: J) => o.model === "gpt-6-astra"));
+  assert.deepEqual(v(values, 1).runtimes, [], "no runtime to set where it cannot change");
   core.close();
 });
 

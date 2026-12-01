@@ -79,7 +79,7 @@ fn transition_run(scope_at : Int, f : () -> Unit) -> Unit {
   // (what it wrote told now where nothing holds it back, while it is still the transition's: below, as it is over)
   @signals.end_batch_in_turn()
   transition_depth.val -= 1
-  transition_scopes.pop() |> ignore
+  transition_scopes.unsafe_pop() |> ignore
 }
 
 ///|
@@ -238,6 +238,6 @@ fn transition_again(scopes : Array[Int], f : () -> Unit) -> Unit {
   f()
   transition_depth.val -= 1
   for _ in scopes {
-    transition_scopes.pop() |> ignore
+    transition_scopes.unsafe_pop() |> ignore
   }
 }

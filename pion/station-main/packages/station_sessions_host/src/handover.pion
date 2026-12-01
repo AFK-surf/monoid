@@ -90,10 +90,6 @@ pub struct HandoverFile {
   pub kept_sends : Array[base_codec::Json]
 }
 
-pub fn HandoverFile::empty() -> HandoverFile {
-  HandoverFile::{ sessions: [], kept_sends: [] }
-}
-
 pub fn encode_handover_json(file : HandoverFile) -> String {
   let fields : Array[(String, base_codec::Json)] = [("sessions", base_codec::json_arr(file.sessions))]
   if file.kept_sends.length() > 0 {

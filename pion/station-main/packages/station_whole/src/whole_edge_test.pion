@@ -118,7 +118,7 @@ test "connects_os_shared_hub_sys_zero_drop_utf8_and_group_sse_reconnect" {
   sb.write_string(dec.flush())
   edge_assert(sb.to_string() == "你好🚀世界")
 
-  let mem = station_ops::MemFs::new()
+  let mem = MemFs::new()
   mem.put_dir("/att")
   let _ = mem.put_file("/att/hello.txt", "attachment-bytes".to_bytes())
 
@@ -481,13 +481,13 @@ test "replica_os_paths_corrupt_ledger_and_move_failure_lock" {
   edge_assert(!rep_is_safe_rel_path("a\\b"))
 
   // `ReplicaOsRuntime::open` fails closed on corrupt `kept.jsonl`
-  let mem = station_ops::MemFs::new()
+  let mem = MemFs::new()
   mem.put_dir("/rep/ledger")
   let _ = mem.put_text("/rep/ledger/kept.jsonl", "{not valid json\n")
   edge_assert(ReplicaOsRuntime::open(mem.ops(), "/rep/ledger") is Err(_))
 
   // MoveScheduler `back_item` failure keeps moving lock engaged and fails `before_store`
-  let mem2 = station_ops::MemFs::new()
+  let mem2 = MemFs::new()
   mem2.put_dir("/rep2/ledger")
   let mut fail_back = true
   let mut item_there = true
@@ -561,7 +561,7 @@ test "replica_os_paths_corrupt_ledger_and_move_failure_lock" {
 // ---------------------------------------------------------------------------
 
 test "connects_os_ws_send_async_two_arg_default_awaitable" {
-  let mem = station_ops::MemFs::new()
+  let mem = MemFs::new()
   let h = MockMuxHarness::new(
     1000L,
     fn(id : Int64, op : String, _json : String, _payload : Option[Bytes], q : Array[host_shim::HostEvent]) -> Unit {
@@ -699,7 +699,7 @@ test "devices_os_tick_expiry_uses_monotonic_clock_for_grant_kills" {
 }
 
 test "connects_os_fail_closed_ack_on_callback_false" {
-  let mem = station_ops::MemFs::new()
+  let mem = MemFs::new()
   let mut ack_count = 0
   let mut ws_next_served = 0
   let mut stream10_reads = 0
@@ -808,7 +808,7 @@ test "connects_os_fail_closed_ack_on_callback_false" {
 }
 
 test "connects_os_r9_group_sse_ordered_async_queue_and_stale_gen_drop" {
-  let mem = station_ops::MemFs::new()
+  let mem = MemFs::new()
   let h = MockMuxHarness::new(1000L, fn(_id, _op, _json, _payload, _q) {})
   let bridge = ConnectMuxBridge::with_hub(h.hub, mem.ops())
   let seen : Array[String] = []
@@ -920,7 +920,7 @@ test "connects_os_r9_group_sse_ordered_async_queue_and_stale_gen_drop" {
 }
 
 test "connects_os_group_hex64_endpoint_and_cursor_retry_on_callback_false" {
-  let mem = station_ops::MemFs::new()
+  let mem = MemFs::new()
   let h = MockMuxHarness::new(1000L, fn(_id, _op, _json, _payload, _q) {})
   let bridge = ConnectMuxBridge::with_hub(h.hub, mem.ops())
   let allow : Array[Bool] = [false]
@@ -1044,7 +1044,7 @@ test "connects_os_group_hex64_endpoint_and_cursor_retry_on_callback_false" {
 }
 
 test "W17B-5 Opus R2 P1-C & P1-D: ConnectsOsRuntime feishu_apply_status_line gating & Feishu create_time cursor" {
-  let mem = station_ops::MemFs::new()
+  let mem = MemFs::new()
   let h = MockMuxHarness::new(
     1700000099000L,
     fn(_id : Int64, _op : String, _json : String, _payload : Option[Bytes], _q : Array[host_shim::HostEvent]) -> Unit {},
@@ -1191,7 +1191,7 @@ test "W17C-1 R11 Feishu catch_up_async clears reading lock on failure, stops wat
 }
 
 test "W17C-1 R12 Feishu multi-page (>10 pages) deferred read.token, on-demand taking & ConnectsOsRuntime::tick 5s backoff retry" {
-  let mem = station_ops::MemFs::new()
+  let mem = MemFs::new()
   let now_ref : Array[Int64] = [10000L]
   let fail_om1 : Array[Bool] = [true]
   let seen_msgs : Array[String] = []
@@ -1366,7 +1366,7 @@ test "W17C-1 R12 Feishu multi-page (>10 pages) deferred read.token, on-demand ta
 }
 
 test "ConnectsOsRuntime Comma outbound task.post + task.posted_file & inbound multi-chunk task.file" {
-  let mem = station_ops::MemFs::new()
+  let mem = MemFs::new()
   let mut pending_ws_next_id = 0L
   let incoming_ws_frames : Array[String] = []
   let received_chunks : Array[String] = []

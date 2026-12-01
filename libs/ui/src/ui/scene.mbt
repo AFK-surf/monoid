@@ -122,8 +122,8 @@ fn clip_is_apart(k : Int) -> Bool {
 /// The level just pushed said to have its outer apart from it, or not (clip_apart).
 fn clip_say_apart(apart : Bool) -> Unit {
   let levels = clip_stack.length() / clip_n
-  while clip_apart.length() > levels {
-    clip_apart.pop() |> ignore
+  if clip_apart.length() > levels {
+    clip_apart.truncate(levels)
   }
   while clip_apart.length() < levels - 1 {
     clip_apart.push(false)
@@ -146,8 +146,8 @@ fn clip_is_window(k : Int) -> Bool {
 /// The level just pushed said to be the window's own edges, or not (clip_window).
 fn clip_say_window(window : Bool) -> Unit {
   let levels = clip_stack.length() / clip_n
-  while clip_window.length() > levels {
-    clip_window.pop() |> ignore
+  if clip_window.length() > levels {
+    clip_window.truncate(levels)
   }
   while clip_window.length() < levels - 1 {
     clip_window.push(false)
@@ -246,11 +246,15 @@ fn box_corner_r(r : Double, room : Double) -> Double {
 /// A clip of its own rect (x0 y0 x1 y1, as given) pushed: its corners round where they are the clip it is in's.
 fn push_clip(x0 : Double, y0 : Double, x1 : Double, y1 : Double) -> Unit {
   let k = clip_top()
-  let (tl, stl) = clip_corner_r(k, 0, x0, y0)
-  let (tr, s_tr) = clip_corner_r(k, 1, x1, y0)
-  let (br, sbr) = clip_corner_r(k, 2, x1, y1)
-  let (bl, sbl) = clip_corner_r(k, 3, x0, y1)
-  push_clip_r(x0, y0, x1, y1, (tl, tr, br, bl), (stl, s_tr, sbr, sbl))
+  let tl = clip_corner_radius(k, 0, x0, y0)
+  let tr = clip_corner_radius(k, 1, x1, y0)
+  let br = clip_corner_radius(k, 2, x1, y1)
+  let bl = clip_corner_radius(k, 3, x0, y1)
+  let stl = clip_corner_smooth(k, 0, x0, y0)
+  let s_tr = clip_corner_smooth(k, 1, x1, y0)
+  let sbr = clip_corner_smooth(k, 2, x1, y1)
+  let sbl = clip_corner_smooth(k, 3, x0, y1)
+  push_clip_r_flat(x0, y0, x1, y1, tl, tr, br, bl, stl, s_tr, sbr, sbl)
 }
 
 ///|
@@ -270,6 +274,26 @@ fn push_clip_r(
   outer_kept? : Bool = false,
   outer_whole? : Bool = false,
 ) -> Unit {
+  push_clip_r_flat(x0, y0, x1, y1, r.0, r.1, r.2, r.3, sm.0, sm.1, sm.2, sm.3, outer_kept~, outer_whole~)
+}
+
+///|
+fn push_clip_r_flat(
+  x0 : Double,
+  y0 : Double,
+  x1 : Double,
+  y1 : Double,
+  r0 : Double,
+  r1 : Double,
+  r2 : Double,
+  r3 : Double,
+  s0 : Double,
+  s1 : Double,
+  s2 : Double,
+  s3 : Double,
+  outer_kept? : Bool = false,
+  outer_whole? : Bool = false,
+) -> Unit {
   let k = clip_top()
   let has_outer = clip_has_outer(k)
   // (an outer apart from the clip it is in, where that is laid out (clip_apart): not measured against it, kept unless
@@ -280,23 +304,43 @@ fn push_clip_r(
   } else if outer_kept {
     k + 12
   } else {
-    match clip_cutting(k, if has_outer && !apart { k + 12 } else { -1 }, clip_stack, x0, y0, x1, y1, r, sm) {
-      Some(c) => c
-      None => if apart { k + 12 } else { -1 }
+    let found = clip_cutting_flat(
+      k,
+      if has_outer && !apart { k + 12 } else { -1 },
+      clip_stack,
+      x0,
+      y0,
+      x1,
+      y1,
+      r0,
+      r1,
+      r2,
+      r3,
+      s0,
+      s1,
+      s2,
+      s3,
+    )
+    if found >= 0 {
+      found
+    } else if apart {
+      k + 12
+    } else {
+      -1
     }
   }
   clip_stack.push(x0)
   clip_stack.push(y0)
   clip_stack.push(x1)
   clip_stack.push(y1)
-  clip_stack.push(r.0)
-  clip_stack.push(r.1)
-  clip_stack.push(r.2)
-  clip_stack.push(r.3)
-  clip_stack.push(sm.0)
-  clip_stack.push(sm.1)
-  clip_stack.push(sm.2)
-  clip_stack.push(sm.3)
+  clip_stack.push(r0)
+  clip_stack.push(r1)
+  clip_stack.push(r2)
+  clip_stack.push(r3)
+  clip_stack.push(s0)
+  clip_stack.push(s1)
+  clip_stack.push(s2)
+  clip_stack.push(s3)
   for j in 0..<12 {
     clip_stack.push(if from >= 0 { clip_stack[from + j] } else { 0.0 })
   }
@@ -310,10 +354,10 @@ fn push_clip_r(
     y0 <= s[k + 1] &&
     x1 >= s[k + 2] &&
     y1 >= s[k + 3] &&
-    r.0 <= 0.0 &&
-    r.1 <= 0.0 &&
-    r.2 <= 0.0 &&
-    r.3 <= 0.0 &&
+    r0 <= 0.0 &&
+    r1 <= 0.0 &&
+    r2 <= 0.0 &&
+    r3 <= 0.0 &&
     !has_outer,
   )
 }
@@ -322,9 +366,10 @@ fn push_clip_r(
 /// No clip pushed, nor any outer: what is painted till it is popped is cut by nothing (an editor's handles, which are
 /// also put after everything else painted: Ctx::paint_top).
 fn push_unclipped() -> Unit {
-  for v in [-1.0e9, -1.0e9, 1.0e9, 1.0e9] {
-    clip_stack.push(v)
-  }
+  clip_stack.push(-1.0e9)
+  clip_stack.push(-1.0e9)
+  clip_stack.push(1.0e9)
+  clip_stack.push(1.0e9)
   for _ in 0..<20 {
     clip_stack.push(0.0)
   }
@@ -340,11 +385,11 @@ fn clip_has_outer(k : Int) -> Bool {
 ///|
 /// Of the clips that may be the outer of a clip of rect (x0 y0 x1 y1), its corners `r` as smooth as `sm` (`c0`, and `c1`
 /// unless that is -1: each at its offset in `at`, 12 numbers, a clip_stack level's or an instance's 40-51), the one whose curves cut into it the most
-/// (clip_cut_depth), none where none cuts any of it. Straight edges are no cut (it is cut to their rects already), nor
+/// (clip_cut_depth), -1 where none cuts any of it. Straight edges are no cut (it is cut to their rects already), nor
 /// a corner it shares, as round or rounder (sd_clip draws a corner where its box has it): only a curve that reaches
 /// into its shape where it is not that corner, a band brushed across a frame's foot, a frame scrolled into a pane's
 /// corner.
-fn clip_cutting(
+fn clip_cutting_flat(
   c0 : Int,
   c1 : Int,
   at : Array[Double],
@@ -352,17 +397,27 @@ fn clip_cutting(
   y0 : Double,
   x1 : Double,
   y1 : Double,
-  r : (Double, Double, Double, Double),
-  sm : (Double, Double, Double, Double),
-) -> Int? {
-  let d0 = clip_cut_depth(at, c0, x0, y0, x1, y1, r, sm)
-  let d1 = if c1 >= 0 { clip_cut_depth(at, c1, x0, y0, x1, y1, r, sm) } else { clip_cut_least }
-  if d1 > d0 && d1 > clip_cut_least {
-    Some(c1)
-  } else if d0 > clip_cut_least {
-    Some(c0)
+  r0 : Double,
+  r1 : Double,
+  r2 : Double,
+  r3 : Double,
+  s0 : Double,
+  s1 : Double,
+  s2 : Double,
+  s3 : Double,
+) -> Int {
+  let d0 = clip_cut_depth_flat(at, c0, x0, y0, x1, y1, r0, r1, r2, r3, s0, s1, s2, s3)
+  let d1 = if c1 >= 0 {
+    clip_cut_depth_flat(at, c1, x0, y0, x1, y1, r0, r1, r2, r3, s0, s1, s2, s3)
   } else {
-    None
+    clip_cut_least
+  }
+  if d1 > d0 && d1 > clip_cut_least {
+    c1
+  } else if d0 > clip_cut_least {
+    c0
+  } else {
+    -1
   }
 }
 
@@ -429,16 +484,58 @@ fn clip_cut_depth(
   r : (Double, Double, Double, Double),
   sm : (Double, Double, Double, Double),
 ) -> Double {
-  clip_cut_depth_of(
-    (at[o], at[o + 1], at[o + 2], at[o + 3]),
-    (at[o + 4], at[o + 5], at[o + 6], at[o + 7]),
-    (at[o + 8], at[o + 9], at[o + 10], at[o + 11]),
+  clip_cut_depth_flat(at, o, x0, y0, x1, y1, r.0, r.1, r.2, r.3, sm.0, sm.1, sm.2, sm.3)
+}
+
+///|
+fn clip_cut_depth_flat(
+  at : Array[Double],
+  o : Int,
+  x0 : Double,
+  y0 : Double,
+  x1 : Double,
+  y1 : Double,
+  r0 : Double,
+  r1 : Double,
+  r2 : Double,
+  r3 : Double,
+  s0 : Double,
+  s1 : Double,
+  s2 : Double,
+  s3 : Double,
+) -> Double {
+  let or0 = at[o + 4]
+  let or1 = at[o + 5]
+  let or2 = at[o + 6]
+  let or3 = at[o + 7]
+  if or0 <= 0.0 && or1 <= 0.0 && or2 <= 0.0 && or3 <= 0.0 {
+    return -1.0e9
+  }
+  clip_cut_depth_of_flat(
+    at[o],
+    at[o + 1],
+    at[o + 2],
+    at[o + 3],
+    or0,
+    or1,
+    or2,
+    or3,
+    at[o + 8],
+    at[o + 9],
+    at[o + 10],
+    at[o + 11],
     x0,
     y0,
     x1,
     y1,
-    r,
-    sm,
+    r0,
+    r1,
+    r2,
+    r3,
+    s0,
+    s1,
+    s2,
+    s3,
   )
 }
 
@@ -454,51 +551,89 @@ fn clip_cut_depth_fixed(
   r : (Double, Double, Double, Double),
   sm : (Double, Double, Double, Double),
 ) -> Double {
-  clip_cut_depth_of(
-    (at[o], at[o + 1], at[o + 2], at[o + 3]),
-    (at[o + 4], at[o + 5], at[o + 6], at[o + 7]),
-    (at[o + 8], at[o + 9], at[o + 10], at[o + 11]),
+  let or0 = at[o + 4]
+  let or1 = at[o + 5]
+  let or2 = at[o + 6]
+  let or3 = at[o + 7]
+  if or0 <= 0.0 && or1 <= 0.0 && or2 <= 0.0 && or3 <= 0.0 {
+    return -1.0e9
+  }
+  clip_cut_depth_of_flat(
+    at[o],
+    at[o + 1],
+    at[o + 2],
+    at[o + 3],
+    or0,
+    or1,
+    or2,
+    or3,
+    at[o + 8],
+    at[o + 9],
+    at[o + 10],
+    at[o + 11],
     x0,
     y0,
     x1,
     y1,
-    r,
-    sm,
+    r.0,
+    r.1,
+    r.2,
+    r.3,
+    sm.0,
+    sm.1,
+    sm.2,
+    sm.3,
   )
 }
 
 ///|
-/// clip_cut_depth's body: the clip's rect `orect`, its corners `ors` as smooth as `oss`.
-fn clip_cut_depth_of(
-  orect : (Double, Double, Double, Double),
-  ors : (Double, Double, Double, Double),
-  oss : (Double, Double, Double, Double),
+/// clip_cut_depth's body: scalar-flattened to avoid tuple allocations on every clip push.
+fn clip_cut_depth_of_flat(
+  ox0 : Double,
+  oy0 : Double,
+  ox1 : Double,
+  oy1 : Double,
+  or0 : Double,
+  or1 : Double,
+  or2 : Double,
+  or3 : Double,
+  os0 : Double,
+  os1 : Double,
+  os2 : Double,
+  os3 : Double,
   x0 : Double,
   y0 : Double,
   x1 : Double,
   y1 : Double,
-  r : (Double, Double, Double, Double),
-  sm : (Double, Double, Double, Double),
+  r0 : Double,
+  r1 : Double,
+  r2 : Double,
+  r3 : Double,
+  s0 : Double,
+  s1 : Double,
+  s2 : Double,
+  s3 : Double,
 ) -> Double {
-  let (ox0, oy0, ox1, oy1) = orect
   let ohx = dmax((ox1 - ox0) / 2.0, 0.0)
   let ohy = dmax((oy1 - oy0) / 2.0, 0.0)
   let mut most = -1.0e9
+  let mut r_tup : (Double, Double, Double, Double)? = None
+  let mut sm_tup : (Double, Double, Double, Double)? = None
   for j in 0..<4 {
     let rr = match j {
-      0 => ors.0
-      1 => ors.1
-      2 => ors.2
-      _ => ors.3
+      0 => or0
+      1 => or1
+      2 => or2
+      _ => or3
     }
     if rr <= 0.0 {
       continue
     }
     let ss = match j {
-      0 => oss.0
-      1 => oss.1
-      2 => oss.2
-      _ => oss.3
+      0 => os0
+      1 => os1
+      2 => os2
+      _ => os3
     }
     let reach = rr * (1.0 + (smooth_scale - 1.0) * ss)
     let left = j == 0 || j == 3
@@ -508,13 +643,31 @@ fn clip_cut_depth_of(
     let ix = if left { 1.0 } else { -1.0 }
     let iy = if top { 1.0 } else { -1.0 }
     // the square its curve lies in
-    let (zx0, zx1) = if left { (kx, kx + reach) } else { (kx - reach, kx) }
-    let (zy0, zy1) = if top { (ky, ky + reach) } else { (ky - reach, ky) }
+    let zx0 = if left { kx } else { kx - reach }
+    let zx1 = if left { kx + reach } else { kx }
+    let zy0 = if top { ky } else { ky - reach }
+    let zy1 = if top { ky + reach } else { ky }
     if x1 <= zx0 || x0 >= zx1 || y1 <= zy0 || y0 >= zy1 {
       continue
     }
     let vx = dmax(ohx, reach)
     let vy = dmax(ohy, reach)
+    let r = match r_tup {
+      Some(t) => t
+      None => {
+        let t = (r0, r1, r2, r3)
+        r_tup = Some(t)
+        t
+      }
+    }
+    let sm = match sm_tup {
+      Some(t) => t
+      None => {
+        let t = (s0, s1, s2, s3)
+        sm_tup = Some(t)
+        t
+      }
+    }
     // the shape's corners within that square
     for i in 0..<4 {
       let sl = i == 0 || i == 3
@@ -524,16 +677,16 @@ fn clip_cut_depth_of(
       let jx = if sl { 1.0 } else { -1.0 }
       let jy = if st { 1.0 } else { -1.0 }
       let sr = match i {
-        0 => r.0
-        1 => r.1
-        2 => r.2
-        _ => r.3
+        0 => r0
+        1 => r1
+        2 => r2
+        _ => r3
       }
       let si = match i {
-        0 => sm.0
-        1 => sm.1
-        2 => sm.2
-        _ => sm.3
+        0 => s0
+        1 => s1
+        2 => s2
+        _ => s3
       }
       if sr <= 0.0 {
         if cx >= zx0 && cx <= zx1 && cy >= zy0 && cy <= zy1 {
@@ -547,8 +700,10 @@ fn clip_cut_depth_of(
       }
       let sreach = sr * (1.0 + (smooth_scale - 1.0) * si)
       // (its curve's square, met by that one)
-      let (ax0, ax1) = if sl { (cx, cx + sreach) } else { (cx - sreach, cx) }
-      let (ay0, ay1) = if st { (cy, cy + sreach) } else { (cy - sreach, cy) }
+      let ax0 = if sl { cx } else { cx - sreach }
+      let ax1 = if sl { cx + sreach } else { cx }
+      let ay0 = if st { cy } else { cy - sreach }
+      let ay1 = if st { cy + sreach } else { cy }
       if ax1 < zx0 || ax0 > zx1 || ay1 < zy0 || ay0 > zy1 {
         continue
       }
@@ -607,16 +762,22 @@ fn push_circle_clip(cx : Double, cy : Double, r : Double) -> Unit {
   let k = clip_top()
   let s = clip_stack
   if clip_has_outer(k) {
-    push_clip_r(
+    push_clip_r_flat(
       dmax(cx - r, s[k]),
       dmax(cy - r, s[k + 1]),
       dmin(cx + r, s[k + 2]),
       dmin(cy + r, s[k + 3]),
-      (r, r, r, r),
-      (0.0, 0.0, 0.0, 0.0),
+      r,
+      r,
+      r,
+      r,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
     )
   } else {
-    push_clip_r(cx - r, cy - r, cx + r, cy + r, (r, r, r, r), (0.0, 0.0, 0.0, 0.0), outer_whole=true)
+    push_clip_r_flat(cx - r, cy - r, cx + r, cy + r, r, r, r, r, 0.0, 0.0, 0.0, 0.0, outer_whole=true)
   }
 }
 
@@ -676,7 +837,7 @@ fn push_box_clip(
   let s_tr = if own1 && r1 >= p1 { smoothness(r1, room) } else { clip_corner_smooth(k, 1, x1, y0) }
   let sbr = if own2 && r2 >= p2 { smoothness(r2, room) } else { clip_corner_smooth(k, 2, x1, y1) }
   let sbl = if own3 && r3 >= p3 { smoothness(r3, room) } else { clip_corner_smooth(k, 3, x0, y1) }
-  push_clip_r(x0, y0, x1, y1, (tl, tr, br, bl), (stl, s_tr, sbr, sbl))
+  push_clip_r_flat(x0, y0, x1, y1, tl, tr, br, bl, stl, s_tr, sbr, sbl)
 }
 
 ///|
@@ -684,11 +845,12 @@ fn pop_clip() -> Unit {
   // (cut, not popped: a Double popped comes boxed in its Option, an allocation each)
   let len = clip_stack.length() - clip_n
   clip_stack.truncate(if len < 0 { 0 } else { len })
-  while clip_window.length() > clip_stack.length() / clip_n {
-    clip_window.pop() |> ignore
+  let levels = clip_stack.length() / clip_n
+  if clip_window.length() > levels {
+    clip_window.truncate(levels)
   }
-  while clip_apart.length() > clip_stack.length() / clip_n {
-    clip_apart.pop() |> ignore
+  if clip_apart.length() > levels {
+    clip_apart.truncate(levels)
   }
 }
 
@@ -703,6 +865,38 @@ fn clip_at(
     (s[k + 4], s[k + 5], s[k + 6], s[k + 7]),
     (s[k + 8], s[k + 9], s[k + 10], s[k + 11]),
   )
+}
+
+///|
+fn clamp_inst_clip_corner(
+  a : FixedArray[Double],
+  b : Int,
+  j : Int,
+  xi : Int,
+  yi : Int,
+  mx : Double,
+  my : Double,
+  cx : Double,
+  cy : Double,
+  cr : Double,
+  cs : Double,
+) -> Unit {
+  // (an edge moved by less than a hair is where it was, as push_box_clip has it (clip_edge_near): the same edge
+  // worked out two ways, its own moved by a slide and the clip it is cut to, parts by that, and its corner squared
+  // there was round where the frame was built whole: a ripple's disc in a card on a page sliding off, its corner 26
+  // built whole and 0 painted alone, sfreplay's station-rename at 120 a second, 2026-11-16)
+  let ax = a[b + xi]
+  let ay = a[b + yi]
+  let theirs = clip_edge_is(ax, cx) && clip_edge_is(ay, cy)
+  if !clip_edge_near(ax, mx) || !clip_edge_near(ay, my) {
+    a[b + 24 + j] = if theirs { cr } else { 0.0 }
+    a[b + 28 + j] = if theirs { cs } else { 0.0 }
+  } else if (!clip_edge_is(ax, mx) || !clip_edge_is(ay, my)) && theirs && cr > a[b + 24 + j] {
+    // (moved by a hair onto a rounder corner of the clip it is cut to: that corner, as push_box_clip takes the
+    // rounder of the two, so nothing of it shows past that corner)
+    a[b + 24 + j] = cr
+    a[b + 28 + j] = cs
+  }
 }
 
 ///|
@@ -724,36 +918,10 @@ fn clamp_inst_clip(
   a[b + 17] = dmax(m1, c1)
   a[b + 18] = dmin(m2, c2)
   a[b + 19] = dmin(m3, c3)
-  let corner = fn(
-    j : Int,
-    xi : Int,
-    yi : Int,
-    mx : Double,
-    my : Double,
-    cx : Double,
-    cy : Double,
-    cr : Double,
-    cs : Double,
-  ) {
-    // (an edge moved by less than a hair is where it was, as push_box_clip has it (clip_edge_near): the same edge
-    // worked out two ways, its own moved by a slide and the clip it is cut to, parts by that, and its corner squared
-    // there was round where the frame was built whole: a ripple's disc in a card on a page sliding off, its corner 26
-    // built whole and 0 painted alone, sfreplay's station-rename at 120 a second, 2026-11-16)
-    let theirs = clip_edge_is(a[b + xi], cx) && clip_edge_is(a[b + yi], cy)
-    if !clip_edge_near(a[b + xi], mx) || !clip_edge_near(a[b + yi], my) {
-      a[b + 24 + j] = if theirs { cr } else { 0.0 }
-      a[b + 28 + j] = if theirs { cs } else { 0.0 }
-    } else if (!clip_edge_is(a[b + xi], mx) || !clip_edge_is(a[b + yi], my)) && theirs && cr > a[b + 24 + j] {
-      // (moved by a hair onto a rounder corner of the clip it is cut to: that corner, as push_box_clip takes the
-      // rounder of the two, so nothing of it shows past that corner)
-      a[b + 24 + j] = cr
-      a[b + 28 + j] = cs
-    }
-  }
-  corner(0, 16, 17, m0, m1, c0, c1, r.0, sm.0)
-  corner(1, 18, 17, m2, m1, c2, c1, r.1, sm.1)
-  corner(2, 18, 19, m2, m3, c2, c3, r.2, sm.2)
-  corner(3, 16, 19, m0, m3, c0, c3, r.3, sm.3)
+  clamp_inst_clip_corner(a, b, 0, 16, 17, m0, m1, c0, c1, r.0, sm.0)
+  clamp_inst_clip_corner(a, b, 1, 18, 17, m2, m1, c2, c1, r.1, sm.1)
+  clamp_inst_clip_corner(a, b, 2, 18, 19, m2, m3, c2, c3, r.2, sm.2)
+  clamp_inst_clip_corner(a, b, 3, 16, 19, m0, m3, c0, c3, r.3, sm.3)
 }
 
 ///|

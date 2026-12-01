@@ -254,3 +254,41 @@ test "regression: LoginsManager enforces cross-workspace sees() 404 isolation" {
     Ok(_) => t_assert(false, "other ws cancel must fail")
   }
 }
+
+test "LoginRun::set_opened_text, finish_timeout history, and remote login_told card guidance" {
+  let starter = LoginStarter::{
+    by: LoginPerson::{ email: "alice@example.com", name: "Alice" },
+    workspace: Some("ws-a"),
+    chat: Some("c-1"),
+    chat_title: None,
+  }
+  let mgr = LoginsManager::new(None)
+  let v1 = match mgr.start_words(["gh", "auth", "login"], starter, None, false, 1000L) {
+    Ok(v) => v
+    Err(e) => panic("start_words failed: " + e.message)
+  }
+  // Opened URL from stand-in browser shim drives `url` and `step: Open`
+  match mgr.get_run(v1.id) {
+    Some(run) => run.set_opened_text("https://github.com/login/device\n")
+    None => panic("missing run for v1")
+  }
+  let v1_after = match mgr.get(v1.id) {
+    Some(v) => v
+    None => panic("missing view after set_opened_text")
+  }
+  t_assert(v1_after.url == Some("https://github.com/login/device"), "set_opened_text must update view.url")
+  let told = login_told(
+    v1_after,
+    mgr.screen(v1.id),
+    Some("https://app.still.fail/w/ws-a/s/st-b/login/" + v1.id),
+    where_station=Some(("st-b", "login-b")),
+  )
+  t_assert(told.contains("\"station\": \"st-b\""), "login_told must include station id")
+  t_assert(told.contains("\"stationName\": \"login-b\""), "login_told must include stationName")
+  t_assert(told.contains("on login-b"), "login_told must mention on login-b")
+  t_assert(told.contains("\"type\": \"login\", \"login\": \"" + v1.id + "\", \"station\": \"st-b\""), "login_told must include remote login card guidance")
+  // Timeout must record into history_views()
+  let timed = mgr.finish_timeout(v1.id, 999999L)
+  t_assert(timed is Some(_), "finish_timeout must return LoginView")
+  t_assert(mgr.history_views().length() == 1 && mgr.history_views()[0].id == v1.id && mgr.history_views()[0].timed_out, "finish_timeout must append to history")
+}

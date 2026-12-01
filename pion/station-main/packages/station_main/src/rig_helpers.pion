@@ -16,27 +16,6 @@ import "station_store"
 import "station_sys"
 import "station_vault"
 
-pub struct RigRunArgs {
-  pub app : Option[String]
-  pub data : String
-  pub port : Option[Int]
-  pub launcher : station_ops::LauncherArgs
-}
-
-/// Parse `stillfail-station-pion run [--app DIR] [--port N] [--data DIR] [--control-fd N] [--launcher-*]`
-/// arguments into a normalized `RigRunArgs`.
-pub fn parse_rig_run_args(
-  argv : Array[String],
-  env_data : Option[String],
-  home : String,
-  sep : String = "/",
-) -> Result[RigRunArgs, String] {
-  match parse_daemon_run_args(argv, env_data, home, sep=sep) {
-    Ok(a) => Ok(RigRunArgs::{ app: a.app, data: a.data, port: a.port, launcher: a.launcher })
-    Err(e) => Err(e)
-  }
-}
-
 fn rig_self_valid_json(v : base_codec::Json) -> Bool {
   match v {
     base_codec::Json::Obj(_) => {
@@ -142,10 +121,6 @@ pub fn parse_owner(session_key : String) -> Option[station_rig::RunningChat] {
   Some(station_rig::RunningChat::{ workspace: ws, station: st, session: sess })
 }
 
-pub fn format_hub_json(pid : Int) -> String {
-  "{\"pid\":" + pid.to_string() + "}\n"
-}
-
 pub fn format_hub_json_with_start(
   pid : Int,
   proc_start_time_ms : Option[Int64],
@@ -224,17 +199,11 @@ fn json_bool_field(v : base_codec::Json, key : String, fallback : Bool = false) 
 }
 
 fn json_int_field(v : base_codec::Json, key : String, fallback : Int = 0) -> Int {
-  match base_codec::json_get(v, key) {
-    Some(base_codec::Json::Num(d, _)) => d.to_int()
-    _ => fallback
-  }
+  station_common::json_int_field(v, key).unwrap_or(fallback)
 }
 
 fn json_int64_field(v : base_codec::Json, key : String, fallback : Int64 = 0L) -> Int64 {
-  match base_codec::json_get(v, key) {
-    Some(base_codec::Json::Num(d, _)) => d.to_int64()
-    _ => fallback
-  }
+  station_common::json_int64_field(v, key).unwrap_or(fallback)
 }
 
 fn json_str_array_field(v : base_codec::Json, key : String) -> Array[String] {
@@ -270,22 +239,7 @@ fn require_key(req : base_codec::Json) -> Result[String, String] {
 }
 
 fn is_valid_env_name(s : String) -> Bool {
-  let raw = s.to_bytes()
-  if raw.length() == 0 || raw.length() > 128 {
-    return false
-  }
-  for i in 0..<raw.length() {
-    let b = raw[i].to_int() & 0xFF
-    let is_alpha = (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
-    let is_digit = b >= 48 && b <= 57
-    if i == 0 && !is_alpha {
-      return false
-    }
-    if !(is_alpha || is_digit) {
-      return false
-    }
-  }
-  true
+  station_common::is_valid_env_name(s, max_len=128)
 }
 
 fn is_safe_under(under : String) -> Bool {
@@ -766,40 +720,6 @@ pub struct RigDispatchHooks {
   pub pread_ro_hook : Option[(station_sys::ReadOnlyFile, Int64, Int64) -> Result[Bytes, Int]]
   pub close_ro_hook : Option[(station_sys::ReadOnlyFile) -> Unit]
   pub unlink_under_hook : Option[(String, String) -> Bool]
-}
-
-pub fn default_rig_dispatch_hooks() -> RigDispatchHooks {
-  RigDispatchHooks::{
-    on_lock_sync: fn(_ws : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
-      station_mesh::answer_lock(
-        0,
-        None,
-        None,
-        [],
-        req,
-        fn(_entries : Array[base_codec::Json]) -> Result[station_mesh::LockWriteResult, String] {
-          Err("lock write not configured")
-        },
-        fn(_entries : Array[base_codec::Json]) -> Result[station_mesh::LockWriteResult, String] {
-          Err("lock offer not configured")
-        },
-      )
-    },
-    on_ways_sync: fn(_ws : String, _req : base_codec::Json) -> Result[base_codec::Json, String] {
-      Err("ways sync not configured")
-    },
-    on_vault_exec: fn(_req : VaultExecRequest) -> Result[Unit, String] {
-      Err("vault execution runner not configured")
-    },
-    on_vault_revoke: fn(_peer : String, _id : String) -> Unit {},
-    take_grants_write_err: fn() -> Option[String] { None },
-    read_under_hook: None,
-    write_under_hook: None,
-    open_ro_under_hook: None,
-    pread_ro_hook: None,
-    close_ro_hook: None,
-    unlink_under_hook: None,
-  }
 }
 
 /// Safe read under `root`/`rel`: uses FD-level `O_NOFOLLOW` hook in production, or `remote.fs` in pure tests.
@@ -3032,37 +2952,6 @@ pub fn dispatch_rig_peer_rpc_ext(
     }
   }
   Err("unknown method " + method)
-}
-
-/// Convenience wrapper for pure unit tests without binary tail or custom hooks.
-pub fn dispatch_rig_peer_rpc(
-  roster : station_mesh::CloudRoster,
-  peer : String,
-  env : station_mesh::PeerRequestEnvelope,
-  rig : station_rig::Rig,
-  remote : station_jobs::RemoteManager,
-  incoming : station_vault::IncomingRegistry,
-  vault_grants : station_vault::GrantStore,
-  load_json : () -> base_codec::Json,
-  now_ms : Int64,
-) -> Result[base_codec::Json, String] {
-  match dispatch_rig_peer_rpc_ext(
-    roster,
-    peer,
-    env,
-    None,
-    false,
-    rig,
-    remote,
-    incoming,
-    vault_grants,
-    load_json,
-    default_rig_dispatch_hooks(),
-    now_ms,
-  ) {
-    Ok(rep) => Ok(rep.json)
-    Err(e) => Err(e)
-  }
 }
 
 /// Filter the station's OS environment for `vault.run` / `vault.capture`, stripping

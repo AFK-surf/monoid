@@ -5536,11 +5536,11 @@ test("W17E-4B: durable projects.rename/merge (with restart recovery), non-blocki
 
   const create1 = await adminCall(conn, "POST", "/sessions", { "content-type": "application/json" }, Buffer.from(JSON.stringify({ prompt: "hello alpha" })));
   assert.equal(create1.status, 200, `POST /sessions 1 failed: ${create1.body.toString()}`);
-  const tid1 = JSON.parse(create1.body.toString("utf8")).thread as number;
+  const tid1 = JSON.parse(create1.body.toString("utf8")).thread.id as number;
 
   const create2 = await adminCall(conn, "POST", "/sessions", { "content-type": "application/json" }, Buffer.from(JSON.stringify({ prompt: "hello target" })));
   assert.equal(create2.status, 200, `POST /sessions 2 failed: ${create2.body.toString()}`);
-  const tid2 = JSON.parse(create2.body.toString("utf8")).thread as number;
+  const tid2 = JSON.parse(create2.body.toString("utf8")).thread.id as number;
 
   const cls1 = await adminCall(conn, "PUT", `/threads/${tid1}/classification`, { "content-type": "application/json" }, Buffer.from(JSON.stringify({ project: "ProjAlpha" })));
   assert.equal(cls1.status, 200, `PUT classification 1 failed: ${cls1.body.toString()}`);

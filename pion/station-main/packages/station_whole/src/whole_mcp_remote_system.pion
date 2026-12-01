@@ -766,16 +766,10 @@ pub fn McpPendingTable::drain_all(self : McpPendingTable) -> Array[McpPendingReq
 
 /// Safely truncate UTF-8 text to at most `max_bytes` without splitting a multi-byte character.
 fn truncate_utf8_safe(s : String, max_bytes : Int) -> String {
-  let b = s.to_bytes()
-  if b.length() <= max_bytes {
+  if s.to_bytes().length() <= max_bytes {
     return s
   }
-  let mut cut = max_bytes
-  // Back up over UTF-8 continuation bytes `(b & 0xC0) == 0x80`.
-  while cut > 0 && (b[cut].to_int() & 0xC0) == 0x80 {
-    cut = cut - 1
-  }
-  station_common::slice_bytes_str(s.to_bytes(), 0, cut) + "\n... [truncated]"
+  station_common::truncate_utf8(s, max_bytes) + "\n... [truncated]"
 }
 
 /// Encode a `station_tools::ToolReply` into a JSON-RPC 2.0 `tools/call` HTTP body,
@@ -1077,6 +1071,7 @@ fn format_station_peer_json(
     ("id", base_codec::json_str(p.id)),
     ("name", base_codec::json_str(p.name)),
     ("self", base_codec::json_bool(p.is_self)),
+    ("here", base_codec::json_bool(p.is_self)),
     ("mode", base_codec::json_str(p.mode)),
   ]
   jpush_opt_str(fields, "version", p.version)
@@ -1109,6 +1104,7 @@ fn format_station_peer_json(
     let owner_label = if p.owner_email.length() > 0 { p.owner_email } else { p.owner_name }
     fields.push(("owner", base_codec::json_str(owner_label)))
     fields.push(("access", base_codec::json_str(if p.rig_open { "open" } else { "approval" })))
+    fields.push(("hasAccess", rig_peer_has_access_json(port, p.id, caller_ws)))
     fields.push(("thisChat", base_codec::json_str(rig_this_chat_status(port, p, session, caller_ws))))
   }
   if detailed {
@@ -1334,7 +1330,11 @@ pub fn handle_remote_domain_tool(
     if sb_arr.length() > 0 {
       out_fields.push(("sandboxes", base_codec::json_arr(sb_arr)))
     }
-    return mcp_json_reply(base_codec::json_obj(out_fields))
+    let out_json = base_codec::json_obj(out_fields)
+    match maybe_defer_station_list_all(port, stations, caller_ws, session, out_json) {
+      Some(rep) => return rep
+      None => return mcp_json_reply(out_json)
+    }
   }
 
   if tool == "station_task" {
@@ -1457,10 +1457,7 @@ pub fn handle_remote_domain_tool(
             _ => ()
           }
         }
-        match (port.dispatch_remote_task)(caller_ws, session, peer.id, action, args) {
-          Ok(res) => return mcp_json_reply(res)
-          Err(e) => return station_tools::error_reply(e)
-        }
+        return mcp_result_reply((port.dispatch_remote_task)(caller_ws, session, peer.id, action, args))
       }
       None => {
         let sbs = (port.list_sandboxes)()
@@ -1470,10 +1467,7 @@ pub fn handle_remote_domain_tool(
             if !sbs[i].available {
               return station_tools::error_reply("sandbox " + sbs[i].name + " is not available: " + sbs[i].detail)
             }
-            match (port.dispatch_remote_task)(caller_ws, session, "sandbox:" + sbs[i].name, action, args) {
-              Ok(res) => return mcp_json_reply(res)
-              Err(e) => return station_tools::error_reply(e)
-            }
+            return mcp_result_reply((port.dispatch_remote_task)(caller_ws, session, "sandbox:" + sbs[i].name, action, args))
           }
         }
         return station_tools::error_reply("no station or sandbox " + target_name + " in this chat's workspace")
@@ -1544,10 +1538,7 @@ pub fn handle_remote_domain_tool(
     ) {
       return station_tools::text_reply("deferred")
     }
-    match (port.dispatch_remote_file)(caller_ws, session, peer.id, key, direction, remote_path, local_resolved) {
-      Ok(res) => return mcp_json_reply(res)
-      Err(e) => return station_tools::error_reply(e)
-    }
+    return mcp_result_reply((port.dispatch_remote_file)(caller_ws, session, peer.id, key, direction, remote_path, local_resolved))
   }
 
   if tool == "station_use" {
@@ -1956,10 +1947,7 @@ fn handle_station_version_tool(
   if action == "wait" {
     match port.update_trigger {
       Some(trigger) => {
-        match trigger("wait", None) {
-          Ok(res) => return mcp_json_reply(res)
-          Err(e) => return station_tools::error_reply(e)
-        }
+        return mcp_result_reply(trigger("wait", None))
       }
       None => {
         return station_tools::error_reply(
@@ -1971,10 +1959,7 @@ fn handle_station_version_tool(
   if action == "update" {
     match port.update_trigger {
       Some(trigger) => {
-        match trigger("update", None) {
-          Ok(res) => return mcp_json_reply(res)
-          Err(e) => return station_tools::error_reply(e)
-        }
+        return mcp_result_reply(trigger("update", None))
       }
       None => {
         return station_tools::error_reply(
@@ -1990,10 +1975,7 @@ fn handle_station_version_tool(
     }
     match port.update_trigger {
       Some(trigger) => {
-        match trigger("back", Some(to_ver)) {
-          Ok(res) => return mcp_json_reply(res)
-          Err(e) => return station_tools::error_reply(e)
-        }
+        return mcp_result_reply(trigger("back", Some(to_ver)))
       }
       None => {
         return station_tools::error_reply(
@@ -2346,10 +2328,7 @@ fn handle_relays_tool(
     if !station_jobs::is_hex64(node) {
       return station_tools::error_reply("node must be a mesh relay public key from list")
     }
-    match revoke_fn(caller_ws, node) {
-      Ok(res) => return mcp_json_reply(res)
-      Err(e) => return station_tools::error_reply(e)
-    }
+    return mcp_result_reply(revoke_fn(caller_ws, node))
   }
   if action == "enroll" {
     let enroll_fn = match port.relays_enroll {
@@ -2361,10 +2340,7 @@ fn handle_relays_tool(
       return station_tools::error_reply("name is required for mesh relay enrollment")
     }
     let by = session_chat_label(store_port, session)
-    match enroll_fn(caller_ws, name, by) {
-      Ok(res) => return mcp_json_reply(res)
-      Err(e) => return station_tools::error_reply(e)
-    }
+    return mcp_result_reply(enroll_fn(caller_ws, name, by))
   }
   if action == "add" {
     let raw = jstr_trim(args, "url")

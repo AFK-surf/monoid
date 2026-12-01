@@ -12,6 +12,131 @@ fn expect(cond : Bool, msg : String) -> Unit {
   }
 }
 
+fn HostedProcessCallbacks::from_sync(
+  on_heard : (HeardBatch) -> Bool,
+  on_exit : (Option[Int], Option[String], String) -> Unit,
+  on_closed : (String) -> Unit,
+  on_left : () -> Unit,
+  on_ended : () -> Unit,
+) -> HostedProcessCallbacks {
+  HostedProcessCallbacks::{
+    on_heard: fn(b : HeardBatch, done : (Bool, Option[base_codec::Json]) -> Unit) -> Unit {
+      done(on_heard(b), None)
+    },
+    on_exit: fn(code : Option[Int], sig : Option[String], stderr : String, done : () -> Unit) -> Unit {
+      on_exit(code, sig, stderr)
+      done()
+    },
+    on_closed: fn(stderr : String, done : () -> Unit) -> Unit {
+      on_closed(stderr)
+      done()
+    },
+    on_left: on_left,
+    on_ended: on_ended,
+  }
+}
+
+fn ActorsHost::is_busy(self : ActorsHost) -> Bool {
+  self.sent > self.seen || self.active > 0 || self.answering > 0
+}
+
+fn ActorsHost::is_quiet(self : ActorsHost) -> Bool {
+  !self.is_busy()
+}
+
+fn ActorsHost::next_timer_deadline_ms(self : ActorsHost) -> Option[Int64] {
+  let mut best : Option[Int64] = None
+  let tids = self.timers.keys()
+  for i in 0..<tids.length() {
+    match self.timers.get(tids[i]) {
+      Some(t) => {
+        best = match best {
+          None => Some(t.fire_at_ms)
+          Some(b) => Some(if t.fire_at_ms < b { t.fire_at_ms } else { b })
+        }
+      }
+      None => ()
+    }
+  }
+  let sw_toks = self.state_write_records.keys()
+  for i in 0..<sw_toks.length() {
+    match self.state_write_records.get(sw_toks[i]) {
+      Some(rec) => {
+        let dl = match rec.retry_at_ms {
+          Some(rt) => if rt < rec.deadline_ms { rt } else { rec.deadline_ms }
+          None => rec.deadline_ms
+        }
+        best = match best {
+          None => Some(dl)
+          Some(b) => Some(if dl < b { dl } else { b })
+        }
+      }
+      None => ()
+    }
+  }
+  best
+}
+
+fn JobsHost::is_running(self : JobsHost, id : String) -> Bool {
+  match self.running.get(id) {
+    Some(_) => true
+    None => false
+  }
+}
+
+fn JobsHost::running_count(self : JobsHost) -> Int {
+  self.running.keys().length()
+}
+
+fn JobsHost::has_running_pgid(self : JobsHost, pgid : Int) -> Bool {
+  let keys = self.running.keys()
+  for i in 0..<keys.length() {
+    match self.running.get(keys[i]) {
+      Some(r) => if r.pgid == pgid { return true }
+      None => ()
+    }
+  }
+  false
+}
+
+fn RemoteHost::active_landed_count(self : RemoteHost) -> Int {
+  self.active_landed.keys().length()
+}
+
+fn RemoteHost::pending_written_waiters(self : RemoteHost) -> Int {
+  let keys = self.written_waiters.keys()
+  let mut total = 0
+  for i in 0..<keys.length() {
+    match self.written_waiters.get(keys[i]) {
+      Some(arr) => total = total + arr.length()
+      None => ()
+    }
+  }
+  let akeys = self.asking_waiters.keys()
+  for i in 0..<akeys.length() {
+    match self.asking_waiters.get(akeys[i]) {
+      Some(arr) => total = total + arr.length()
+      None => ()
+    }
+  }
+  total
+}
+
+fn RemoteHost::handle(
+  self : RemoteHost,
+  workspace : String,
+  peer : String,
+  request : base_codec::Json,
+  on_done : (Result[base_codec::Json, String]) -> Unit,
+) -> Unit {
+  self.handle_peer_request(workspace, peer, request, None, fn(res : Result[HandleResult, RpcError]) -> Unit {
+    match res {
+      Ok(hr) => on_done(Ok(hr.response))
+      Err(e) => on_done(Err(e.message))
+    }
+  })
+}
+
 fn test_store_provider(_gen : sessions_core::HubGen) -> Option[sessions_actors::StoreDb] {
   None
 }

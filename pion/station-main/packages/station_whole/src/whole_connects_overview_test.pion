@@ -1,0 +1,71 @@
+// Unit tests for `parse_comma_connect_line` and `build_connect_overview_inputs`.
+
+import "base_codec"
+import "station_api"
+
+test "parse_comma_connect_line: normalizes schemes, strips userinfo and path, validates token" {
+  assert(
+    parse_comma_connect_line("comma wss://user:pass@comma.example.com:8443/ws/connect?a=1 salix_conn_abcd1234") ==
+    Some(("https://comma.example.com:8443", "salix_conn_abcd1234")),
+  )
+  assert(
+    parse_comma_connect_line("  comma   ws://127.0.0.1:9000/v1   tok_12345678  ") ==
+    Some(("http://127.0.0.1:9000", "tok_12345678")),
+  )
+  assert(parse_comma_connect_line("comma https://comma.example.com short") is None)
+  assert(parse_comma_connect_line("comma ftp://comma.example.com salix_conn_abcd1234") is None)
+  assert(parse_comma_connect_line("other https://comma.example.com salix_conn_abcd1234") is None)
+}
+
+test "build_connect_overview_inputs: filters workspace and exposes live reconnecting error" {
+  let raw_cfg = base_codec::json_obj([
+    (
+      "connects",
+      base_codec::json_arr([
+        base_codec::json_obj([
+          ("id", base_codec::json_str("cm")),
+          ("kind", base_codec::json_str("comma")),
+          ("enabled", base_codec::json_bool(true)),
+          ("bind", base_codec::json_obj([("runtime", base_codec::json_str("claude"))])),
+        ]),
+        base_codec::json_obj([
+          ("id", base_codec::json_str("c-off")),
+          ("kind", base_codec::json_str("slack")),
+          ("enabled", base_codec::json_bool(false)),
+        ]),
+        base_codec::json_obj([
+          ("id", base_codec::json_str("other-ws")),
+          ("workspace", base_codec::json_str("w2")),
+          ("kind", base_codec::json_str("feishu")),
+          ("enabled", base_codec::json_bool(true)),
+        ]),
+      ]),
+    ),
+  ])
+  let viewer = station_api::Viewer::{
+    sub: "u1",
+    email: "ada@example.com",
+    name: "Ada",
+    role: "owner",
+    workspace: "w1",
+    home: true,
+    device: Some("d1"),
+    lock_base: None,
+    lock_proof: None,
+  }
+  let status_of = Some(fn(cid : String) -> Option[(String, Option[String])] {
+    if cid == "cm" {
+      Some(("reconnecting", Some("HTTP 409: another station holds this connector")))
+    } else {
+      None
+    }
+  })
+  let rows = build_connect_overview_inputs(raw_cfg, viewer, "w1", status_of)
+  assert(rows.length() == 2)
+  assert(rows[0].id == "cm")
+  assert(rows[0].connection_state == "reconnecting")
+  assert(rows[0].connection_error == Some("HTTP 409: another station holds this connector"))
+  assert(rows[1].id == "c-off")
+  assert(rows[1].connection_state == "disabled")
+  assert(rows[1].connection_error is None)
+}

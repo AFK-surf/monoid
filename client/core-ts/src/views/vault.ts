@@ -6246,6 +6246,8 @@ export class Vaults {
         if (errs.length > 0 && errs.every((e) => e.status === 404 && e.code !== "vault_unknown")) {
           return yield* fail("vault_station_old", t("core-misc.vault.askStationOld"));
         }
+        // A station that answered and turned the ask down (this device is not on the lock it goes by, or the ask does
+        // not hold under it) is not one that is offline: say what the person can do about it.
         if (errs.some(isLockTrustRefusal)) {
           return yield* fail("vault_ask_refused", t("core-misc.vault.askRefused"));
         }

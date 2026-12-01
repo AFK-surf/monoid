@@ -40,6 +40,7 @@ struct DaemonLoop {
   prev_proc : station_ops::PreviousProcess
   mut handover_done : Bool
   mut handover_failed : Bool
+  mut carry_sent : Bool
   mut fail_stop_exit_code : Option[Int]
   mut async_handover_pending : Bool
   mut stopping : Bool
@@ -147,6 +148,8 @@ struct DaemonLoop {
   mut loop_lag_window_start_ms : Int64
   mut next_heartbeat_ms : Int64
   mut next_tick_ms : Int64
+  device_tools : DeviceTools
+  bg_sync : BgSyncState
   hooks : DaemonRoleHooks
 }
 
@@ -989,23 +992,20 @@ fn DaemonLoop::loop_presence_and_health(self : DaemonLoop, now : Int64, wall : I
   }
   if has_origin && ws_guard.can_start_connect() && now >= self.next_ws_connect_ms {
     let now_s = wall / 1000L
-    match presence.prepare_connect(station_version, now_s, now) {
-      Ok((ws_url, ws_headers, _prov)) => {
-        let _ = ws_guard.begin_open()
-        let ws_opts = station_http::WsOpenOptions::{
-          url: ws_url,
-          headers: ws_headers,
-          protocols: [],
-          timeout_ms: Some(station_cloud::CONNECT_TIMEOUT_MS.to_int64()),
-          entry: None,
-          binary: false,
-          control: true,
-        }
-        let _ = ws_client.open_async(1, ws_opts)
-      }
-      Err(_) => {
-        // timer: presence connect retry backoff
+    let ce_res = match self.ctx_opt { Some(c) => validate_cloud_entry_config(c.config_file.raw()); None => Ok(None) }
+    match ce_res {
+      Err(ce_err) => {
+        presence.last_presence_json = station_cloud::format_presence_json(false, now_s, Some(ce_err), conflict=false)
+        self.write_presence_status_if_changed()
         self.next_ws_connect_ms = now + 5000L
+      }
+      Ok(_) => match presence.prepare_connect(station_version, now_s, now) {
+        Ok((ws_url, ws_headers, _prov)) => {
+          let _ = ws_guard.begin_open()
+          let ws_opts = station_http::WsOpenOptions::{ url: ws_url, headers: ws_headers, protocols: [], timeout_ms: Some(station_cloud::CONNECT_TIMEOUT_MS.to_int64()), entry: None, binary: false, control: true }
+          let _ = ws_client.open_async(1, ws_opts)
+        }
+        Err(_) => { self.next_ws_connect_ms = now + 5000L } // timer: presence connect retry backoff
       }
     }
   }
@@ -1470,34 +1470,14 @@ fn DaemonLoop::dispatch_sys_event(self : DaemonLoop, ev_id : Int64, payload : By
     }
     _ => {
       match station_sys::decode_sys_event(payload) {
-        Some(sev) => (hooks.on_sys_event)(ctx, ev_id, sev)
+        Some(sev) => {
+          if !self.device_tools.on_sys_event(ev_id, sev) {
+            (hooks.on_sys_event)(ctx, ev_id, sev)
+          }
+        }
         None => ()
       }
       return true
     }
   }
-}
-
-fn DaemonLoop::reconnect_presence_now(self : DaemonLoop, reason : String) -> Unit {
-  let w_ms = host_shim::wall_ms()
-  let w_s = w_ms / 1000L
-  let now_m = host_shim::now_ms()
-  let ctx = self.ctx()
-  match self.ws_guard.invalidate() {
-    Some(wid) => {
-      let _ = self.ws_client.close_async(wid)
-      let _ = self.presence.on_close(None, reason, w_s, now_m)
-      self.write_presence_status_if_changed()
-    }
-    None => ()
-  }
-  let has_origin = match self.cloud.state {
-    Some(s) => s.origin.length() > 0 && !self.cloud.removed()
-    None => false
-  }
-  if has_origin {
-    self.next_ws_connect_ms = now_m
-  }
-  self.write_health_if_allowed()
-  (self.hooks.on_cloud_changed)(ctx, w_s, w_ms, self.ws_guard.handle is Some(_))
 }

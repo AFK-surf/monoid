@@ -68,7 +68,7 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
     Err(e) => return Err("failed to open ReplicaOsRuntime: " + e)
   }
   let devices = station_whole::DevicesOsRuntime::new()
-  let logins = station_whole::LoginsOsRuntime::new(None)
+  let logins = station_whole::LoginsOsRuntime::new(None, data_dir=ctx.data)
   let hold_hub = station_browser::AgentHoldHubPort::{
     people_views: fn(_sid : String) -> Array[station_browser::ScreenWatcherView] { [] },
     has_taken_view: fn(_sid : String) -> Bool { false },
@@ -614,6 +614,13 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
   let mcp_cb = station_http::ServerCallbacks::new(fn(req : station_http::HttpRequest) -> station_http::HandlerAction {
     self.handle_mcp_http(ctx, core, connects, copilot_door, managed_mcp, mcp_defer_capture, mcp_pending, mcp_srv, remote_connects, secret_runs, req)
   })
+  let status_srv = station_http::HttpServer::with_tok_offset(ctx.mux_door, station_http::ServerLimits::default(), 200)
+  let status_cb = station_http::ServerCallbacks::new(fn(req : station_http::HttpRequest) -> station_http::HandlerAction {
+    match self.state_opt {
+      Some(st) => handle_status_sock_http(ctx, st, req)
+      None => station_http::HandlerAction::Respond(station_http::HttpResponse::json(503, "{\"error\":\"starting\"}"))
+    }
+  })
 
   // Defer `mcp_srv` bind & `control.serving("mcp", port)` until `on_predecessor_gone` succeeds
   // (after SQLite primary store open, handover restore, and `ctx.mark_role_ready()`), matching
@@ -635,8 +642,10 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
     )
   }
   let dsb = wire_whole_core_runtime_hooks(ctx, core, devices, logins, accounts_logins, browser, seen_members, managed_mcp=Some(managed_mcp))
+  let rig_req_cards : Map[String, (Int64, String)] = Map::new()
+  let rig_reqs = build_daemon_rig_requests(ctx, core, rig_req_cards)
   let move_sched = build_daemon_move_scheduler(core)
-  wire_daemon_mcp_remote_system(ctx, core, logins, ctx.ways_store, move_sched, mcp_defer_capture, remote_outbox)
+  wire_daemon_mcp_remote_system(ctx, core, logins, ctx.ways_store, move_sched, mcp_defer_capture, remote_outbox, rig_reqs=Some(rig_reqs))
   let marks_raw_opt : Option[String] = match ctx.ops_fs.read_text(nodepath::join(ctx.sep, [ctx.data, "mesh", "station-marks.json"])) {
     Ok(text) => Some(text)
     Err(_) => None
@@ -666,6 +675,8 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
     claude_probes: station_whole::ClaudeProbeRunner::production(),
     claude_probe_waiters: Map::new(),
     claude_refresh_inflight: Map::new(),
+    kiro_refreshes: station_whole::KiroRefreshRunner::production(),
+    kiro_refresh_waiters: Map::new(),
     browser: browser,
     dsb: dsb,
     connects: connects,
@@ -688,6 +699,10 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
     replica_before_store_ok: false,
     mcp_srv: mcp_srv,
     mcp_cb: mcp_cb,
+    status_srv: status_srv,
+    status_cb: status_cb,
+    status_watch: StatusWatchState::new(),
+    device_builds: DeviceBuildsCache::new(),
     local_previews: local_previews,
     mcp_pending: mcp_pending,
     remote_outbox: remote_outbox,
@@ -724,6 +739,8 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
     station_marks: station_marks,
     marks_write_seq: 0,
     rig_meet_tracker: RigMeetTracker::new(),
+    rig_reqs: rig_reqs,
+    rig_req_cards: rig_req_cards,
     sessions_host: WholeSessionsHostBridge::new(
       ctx.data,
       ctx.sep,
@@ -1029,8 +1046,7 @@ fn WholeDaemonRuntime::on_predecessor_gone(self : WholeDaemonRuntime, ctx : Daem
           for fi in 0..<flush_errs.length() {
             ctx.log("[rigs] " + flush_errs[fi])
           }
-          rig_meet_look(st.rig_meet_tracker, ctx, (host_shim::wall_ms() / 1000L).to_double())
-          rig_outbox_flush_all(st.rig_meet_tracker, st.core, ctx)
+          on_rig_store_ready(st, ctx)
           // Put back any Kiro sign-in left set aside by a station that ended mid-sign-in once the predecessor is gone.
           st.accounts_logins.restore_kiro_profiles(live_config_raw(st.core, ctx.cfg_raw), ctx.data, ctx.sep)
           match st.sessions_host.begin_async_startup(ctx, st, live_runners.length()) {
@@ -1140,6 +1156,11 @@ fn WholeDaemonRuntime::on_predecessor_gone(self : WholeDaemonRuntime, ctx : Daem
           })
           let adopt_wall_ms = host_shim::wall_ms()
           let adopt_now_ms = host_shim::now_ms()
+          events_handover_take_up(ctx, st.core)
+          if station_sys::os_name() != "windows" && !st.status_srv.is_listening() && !st.status_srv.is_listen_pending() {
+            let _ = (ctx.ops_fs.mkdir_p)(ctx.run_dir)
+            st.status_srv.listen_unix_mode(status_sock_path(ctx), 384)
+          }
           ctx.emit_taking()
           let _ = st.core.release_job_notices()
           st.memory_sync.start(st.core, ctx.cloud, MemoryRpcTransport::from_daemon(ctx), adopt_now_ms, adopt_wall_ms)

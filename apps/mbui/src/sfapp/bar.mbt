@@ -136,7 +136,11 @@ fn bar_slot(w : Double, n : Int) -> Double {
 pub fn bar_centres(w : Double, k : Double, n : Int) -> Array[Double] {
   let m = if n < 1 { 1 } else { n }
   let iw = bar_item_w(w, k, m)
-  [0, 1, 2, 3].map(fn(j) { tab_edge + ((if j < m { j } else { m - 1 }).to_double() + 0.5) * iw })
+  let c0 = tab_edge + 0.5 * iw
+  let c1 = tab_edge + ((if 1 < m { 1 } else { m - 1 }).to_double() + 0.5) * iw
+  let c2 = tab_edge + ((if 2 < m { 2 } else { m - 1 }).to_double() + 0.5) * iw
+  let c3 = tab_edge + ((if 3 < m { 3 } else { m - 1 }).to_double() + 0.5) * iw
+  [c0, c1, c2, c3]
 }
 
 ///|
@@ -144,7 +148,10 @@ pub fn bar_centres(w : Double, k : Double, n : Int) -> Array[Double] {
 /// binding reads is read once more, as the bar it stood in is laid out again, before the slot goes with it (the More
 /// slot's `-1` as a workspace with no menu came into view: a crash, 0.1.0 (135) on iOS).
 fn bar_centre(w : Double, k : Double, n : Int, i : Int) -> Double {
-  bar_centres(w, k, n)[if i < 0 { 0 } else if i > 3 { 3 } else { i }]
+  let m = if n < 1 { 1 } else { n }
+  let j = if i < 0 { 0 } else if i > 3 { 3 } else { i }
+  let slot = if j < m { j } else { m - 1 }
+  tab_edge + (slot.to_double() + 0.5) * bar_item_w(w, k, m)
 }
 
 ///|

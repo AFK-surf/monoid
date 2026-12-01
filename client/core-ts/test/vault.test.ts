@@ -5477,6 +5477,12 @@ test("vault.ask & standalone KeyAsk hardening: concurrent asks independent, cloc
     return undefined;
   });
   await fails(d2.ask("vault.ask", { vault: third.id }), "vault_ask_unsent");
+  // A station that answers and refuses this device (not on the lock it goes by) is told as such, not as offline.
+  stationLater(d2.host, (req) => {
+    if (req.method === "PUT" && req.url.includes("/vault/asks")) return Promise.resolve(jsonResponse(403, { error: "a device publishes its own key ask", code: "vault_not_device" }));
+    return undefined;
+  });
+  await fails(d2.ask("vault.ask", { vault: third.id }), "vault_ask_refused");
   stationLater(d2.host, (req) => {
     if (req.method === "PUT" && req.url.includes("/vault/asks")) return Promise.resolve(jsonResponse(403, { error: "not trusted", code: "lock_unconfirmed" }));
     return undefined;

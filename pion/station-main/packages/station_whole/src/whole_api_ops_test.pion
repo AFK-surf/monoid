@@ -62,8 +62,8 @@ fn make_test_api_req(method : String, path : String) -> station_api::ApiRequest 
 fn make_mem_whole_api_fixture_full(
   seen_store_override : Option[station_api::SeenStore] = None,
   job_fs_override : Option[station_jobs::FsPort] = None,
-) -> (WholeStore, WholeAgents, WholeApi, station_drivers::RuntimeUpdatesManager, station_ops::MemFs, WholeApiRuntimeHooks, WholeApiRuntimePort) {
-  let mem_fs = station_ops::MemFs::new()
+) -> (WholeStore, WholeAgents, WholeApi, station_drivers::RuntimeUpdatesManager, MemFs, WholeApiRuntimeHooks, WholeApiRuntimePort) {
+  let mem_fs = MemFs::new()
   let _ = mem_fs.put_text("/tmp/w17c2-api-test/config.json", "{}", 384)
   let ops_fs = mem_fs.ops()
   let cfg_file = match station_ops::ConfigFile::open(ops_fs, "/tmp/w17c2-api-test", sep="/") {
@@ -101,7 +101,7 @@ fn make_mem_whole_api_fixture_full(
     allowed_workspaces: ["ws-main", "ws-other"],
     verify_fn: None,
   }
-  let drive_fs = station_screens::MemDriveFs::new().fs()
+  let drive_fs = MemDriveFs::new().fs()
   let drive = station_screens::Drive::new(
     drive_fs,
     ["/tmp/w17c2-api-test"],
@@ -113,7 +113,7 @@ fn make_mem_whole_api_fixture_full(
   let screens = station_screens::ScreenHub::new()
   let seen_store = match seen_store_override {
     Some(s) => s
-    None => station_api::SeenStore::empty()
+    None => test_seen_store_empty()
   }
   let events = station_api::EventsHub::with_visibility(
     "st-w17c2",
@@ -193,7 +193,7 @@ fn make_mem_whole_api_fixture_full(
 
 fn make_mem_whole_api_fixture(
   seen_store_override : Option[station_api::SeenStore] = None,
-) -> (WholeStore, WholeAgents, WholeApi, station_drivers::RuntimeUpdatesManager, station_ops::MemFs, WholeApiRuntimeHooks) {
+) -> (WholeStore, WholeAgents, WholeApi, station_drivers::RuntimeUpdatesManager, MemFs, WholeApiRuntimeHooks) {
   let (store, agents, api, updates, mem_fs, hooks, _) = make_mem_whole_api_fixture_full(seen_store_override=seen_store_override)
   (store, agents, api, updates, mem_fs, hooks)
 }
