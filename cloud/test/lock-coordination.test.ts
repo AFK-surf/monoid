@@ -404,9 +404,8 @@ test("workspace cas: true latches lock_strict, rejects keep: true forks, and per
     assert.equal(forkAfterMove.status, 409);
     assert.equal(((await forkAfterMove.json()) as any).error, "lock_fork");
 
-    // Moved workspace lock conditional DELETE atomically verifies `&stations=` against live `station_members`!
-    const st1 = await enrollAndConnectStation(h, alice, ws1, "st1");
-    const st2 = await enrollAndConnectStation(h, alice, ws1, "st2");
+    // Conditional automatic DELETE on a moved workspace lock is refused with 409 lock_exists (until station reset
+    // receipts land in Wave 3), while explicit unconditional owner DELETE still clears cleanly.
     const aliceSub = aliceTok.subject;
     const pKey = edKey();
     const pGen = pEntry(aliceSub, pKey, 0, null, "genesis", { sub: aliceSub, device: pDevice(pKey) });
@@ -415,24 +414,12 @@ test("workspace cas: true latches lock_strict, rejects keep: true forks, and per
     const movedEntry = await owner.entry(ws1, e2, "moved", { root: pRoot });
     const movedHash = entryHash(movedEntry as unknown as Entry);
     assert.equal((await alice("POST", `/v1/workspaces/${ws1}/lock`, { entries: [movedEntry], cas: true })).status, 200);
-    // Missing `&stations=` on a moved workspace MUST refuse with 409 and preserve the moved lock.
-    const movedNoStations = await alice("DELETE", `/v1/workspaces/${ws1}/lock?genesis=${encodeURIComponent(gHash)}&head=${encodeURIComponent(movedHash)}`);
-    assert.equal(movedNoStations.status, 409);
-    assert.equal(((await movedNoStations.json()) as any).entries.length, 4);
-    // Partial `&stations=[st1]` omitting enrolled station `st2` MUST refuse with 409 and preserve the moved lock!
-    const partialStations = encodeURIComponent(JSON.stringify([st1.id]));
-    const movedPartial = await alice("DELETE", `/v1/workspaces/${ws1}/lock?genesis=${encodeURIComponent(gHash)}&head=${encodeURIComponent(movedHash)}&stations=${partialStations}`);
-    assert.equal(movedPartial.status, 409);
-    assert.equal(((await movedPartial.json()) as any).entries.length, 4);
-    // Advancing alice's personal lock (e.g. adding a phone) MUST NOT block recovery when ALL enrolled stations are covered!
-    const pWs1 = pEntry(aliceSub, pKey, 1, pRoot, "ws", { t: "ab".repeat(32), h: "cd".repeat(32) });
-    assert.equal((await alice("POST", "/v1/me/personal-lock", { entries: [pWs1], cas: true })).status, 200);
-    const allStations = encodeURIComponent(JSON.stringify([st1.id, st2.id]));
-    const movedComplete = await alice("DELETE", `/v1/workspaces/${ws1}/lock?genesis=${encodeURIComponent(gHash)}&head=${encodeURIComponent(movedHash)}&stations=${allStations}`);
-    assert.equal(movedComplete.status, 200);
+    const movedConditional = await alice("DELETE", `/v1/workspaces/${ws1}/lock?genesis=${encodeURIComponent(gHash)}&head=${encodeURIComponent(movedHash)}`);
+    assert.equal(movedConditional.status, 409);
+    assert.equal(((await movedConditional.json()) as any).entries.length, 4);
+    const movedExplicit = await alice("DELETE", `/v1/workspaces/${ws1}/lock`);
+    assert.equal(movedExplicit.status, 200);
     assert.equal(((await (await alice("GET", `/v1/workspaces/${ws1}/lock`)).json()) as any).head, null);
-    st1.socket.close();
-    st2.socket.close();
   } finally {
     await h.close();
   }

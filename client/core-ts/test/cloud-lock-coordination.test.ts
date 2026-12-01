@@ -16,7 +16,7 @@ import { Runner } from "../src/runtime.ts";
 import { HostWire } from "../src/station/wire.ts";
 import { FakeHost } from "../src/testing.ts";
 import { hex } from "../src/util.ts";
-import { held, pendingHeld, read } from "../src/views/lock.ts";
+import { held, pendingHeld, read, safeNow } from "../src/views/lock.ts";
 import { call } from "./helpers.ts";
 import { ME, PHONE, elsewhere, genesis as wsGenesis, grant, rig, withoutMesh } from "./lock-rig.ts";
 import { Status, stationReplies } from "./station-fixture.ts";
@@ -1509,6 +1509,9 @@ test("Astra R8 P1 #1/#2 + P2 #3/#4 + Opus R8 #1/#2: Cloud CAS/409 keep cloudOnly
   });
   await inner3f.runner.run(read(inner3f, "ws"));
   assert.equal(held(inner3f, "ws")?.head?.hash, h0Hash, "B confirmed H0 on S1");
+  // Set workspace view `locked: false` so `safeNow(inner, "ws") === true` proves permissions come from the confirmed local lock (not workspace view)!
+  inner3f.data.update({ topic: "workspace", workspace: "ws" }, (v: any) => ({ ...v, locked: false }));
+  assert.equal(safeNow(inner3f, "ws"), true, "safeNow derives from confirmed local lock H0");
   // Step 2: S1 resets while S2B is unreachable; Cloud holds H1!
   s1Chain3f = [];
   await inner3f.runner.run(read(inner3f, "ws"));
@@ -1518,12 +1521,17 @@ test("Astra R8 P1 #1/#2 + P2 #3/#4 + Opus R8 #1/#2: Cloud CAS/409 keep cloudOnly
   assert.equal(new URL(deleteUrls3f[0]!).searchParams.get("head"), h0Hash, "DELETE binds exact head H0");
   assert.equal(r3f.cloud.chains.get("ws")?.length, 2, "Cloud atomically returned 409 and preserved H1");
   assert.equal(entryHash(r3f.cloud.chains.get("ws")!.at(-1)!), h1Hash);
-  // Step 3: B retries open() for G2 -> Cloud 409 returns H1 -> retry sees resetRec.head (H0) !== H1 -> 0 additional DELETEs!
+  // Astra R17 P1 #1: after Cloud 409 refusal, client MUST retain confirmed local head, pinned confirmation, and safeNow permissions!
+  assert.equal(held(inner3f, "ws")?.head?.hash, h0Hash, "after 409, client retains original confirmed head H0");
+  assert.equal(held(inner3f, "ws")?.cloudOnly ?? false, false, "after 409, client retains confirmed status");
+  assert.equal(safeNow(inner3f, "ws"), true, "after 409, safeNow retains original lock permissions");
+  assert.deepEqual((inner3f.data.record("lockServes", "ws") as { pinned?: { ids?: string[] } } | undefined)?.pinned?.ids, [S1], "after 409, pinnedHeld retained");
+  // Step 3: B retries open() for G2 -> Cloud 409 returns H1 -> 0 additional DELETEs!
   await r3f.host.time.pass(2_000);
   await assert.rejects(r3f.ask("lock.open", { workspace: "ws" }), (e: unknown) => (e as { code?: string })?.code === "lock_exists");
-  assert.equal(deleteUrls3f.length, 1, "409 retry MUST NOT delete H1 using stale H0 reset credential");
+  assert.equal(deleteUrls3f.length, 1, "409 retry MUST NOT delete H1 using stale H0");
   assert.equal(r3f.cloud.chains.get("ws")?.length, 2, "Cloud preserves H1 across retry");
-  // Step 4: Verify `readLockOnce` resetGenesis (`allowOther: false`) NEVER accepts `"other"` genesis on 409 retry!
+  // Step 4: Cloud at exact H0 + transient 503 on DELETE -> BOTH Cloud and client retain confirmed H0, pinned, safeNow across 503 AND SQLite offline restart, foreign genesis still refused, then recovery opens cleanly!
   r3f.cloud.chains.set("ws", [h0Entry]); // Cloud is at exact H0 now
   deleteUrls3f = [];
   s1Chain3f = [h0Entry];
@@ -1533,15 +1541,88 @@ test("Astra R8 P1 #1/#2 + P2 #3/#4 + Opus R8 #1/#2: Cloud CAS/409 keep cloudOnly
   await inner3f.runner.run(read(inner3f, "ws"));
   await r3f.host.time.pass(200);
   assert.equal(deleteUrls3f.length, 1, "direct DELETE hit 503 and persisted readLockOnce resetGenesis (allowOther=false)");
-  // Station S1 now holds a foreign genesis `otherHead` instead of `head: null` -> retry MUST refuse DELETE!
-  forceDelete503 = false;
-  s1Other3f = otherHead;
-  await r3f.host.time.pass(2_000);
-  await assert.rejects(r3f.ask("lock.open", { workspace: "ws" }), (e: unknown) => (e as { code?: string })?.code === "lock_exists");
-  assert.equal(deleteUrls3f.length, 1, "readLockOnce resetGenesis (allowOther=false) MUST NOT delete H0 when station holds foreign otherHead");
-  assert.equal(r3f.cloud.chains.get("ws")?.length, 1, "Cloud preserves H0 when allowOther=false probe sees foreign genesis");
+  assert.equal(r3f.cloud.chains.get("ws")?.length, 1, "after 503, Cloud preserves H0");
+  assert.equal(held(inner3f, "ws")?.head?.hash, h0Hash, "after 503, client preserves confirmed head H0");
+  assert.equal(held(inner3f, "ws")?.cloudOnly ?? false, false, "after 503, client preserves confirmed status");
+  assert.equal(safeNow(inner3f, "ws"), true, "after 503, safeNow preserves original lock permissions");
+  assert.deepEqual((inner3f.data.record("lockServes", "ws") as { pinned?: { ids?: string[] } } | undefined)?.pinned?.ids, [S1], "after 503, pinnedHeld preserved");
+  // Shut down Core and reopen SQLite completely offline -> verify H0, confirmed status, pinnedHeld, and safeNow all survive restart offline!
+  await inner3f.runner.run(inner3f.data.writtenDurableForWorkspace("ws"));
+  inner3f.runner.shutdown();
+  let cloudOffline3f = true;
+  stationReplies(r3f.host, (req) => {
+    if (cloudOffline3f) return new Status(503, { error: "offline" });
+    if (req.url.endsWith("/.well-known/stillfail-grant-keys")) return g.keys;
+    if (/\/v1\/workspaces\/ws\/lock(\?.*)?$/.test(req.url) && req.method === "DELETE") {
+      deleteUrls3f.push(req.url);
+      return r3f.cloud.reply(req);
+    }
+    return r3f.cloud.reply(req);
+  });
+  const reopened3f = await Core.create(r3f.host, { clock: r3f.host.time.clock, sample: 0, wire: () => new HostWire(r3f.host) });
+  reopened3f.inner.mesh = () => withoutMesh(ME);
+  const ui3f = reopened3f.connect();
+  let id3f = 600;
+  const ask3f = async (name: string, params: Record<string, unknown>) => {
+    const n = ++id3f;
+    const done = new Map<number, Record<string, unknown>>();
+    const take = () => {
+      for (const [, m] of r3f.host.takeEmitted()) {
+        const msg = m as Record<string, unknown>;
+        if ("ok" in msg || "error" in msg) done.set(msg.id as number, msg);
+      }
+    };
+    call(reopened3f, ui3f, n, name, params);
+    await r3f.host.time.passUntil(40_000, () => (take(), done.has(n)));
+    const a = done.get(n);
+    if (!a) throw new Error(`${name}: no answer`);
+    if ("error" in a) throw Object.assign(new Error((a.error as { message: string }).message), { code: (a.error as { code: string }).code });
+    return a.ok;
+  };
+  try {
+    reopened3f.inner.stations.requests.call = (addr, method, path, body) => {
+      if (addr.station === S1 && path.startsWith("/lock")) {
+        if (method === "GET") {
+          if (s1Other3f !== null) return Effect.succeed({ head: s1Other3f, entries: [], serves: ["told", "forks"] });
+          const h = s1Chain3f.length === 0 ? null : { seq: s1Chain3f.length - 1, hash: entryHash(s1Chain3f.at(-1)!), genesis: entryHash(s1Chain3f[0]!) };
+          return Effect.succeed({ head: h, entries: [...s1Chain3f], serves: ["told", "forks"] });
+        }
+        if (method === "POST" && body && typeof body === "object" && Array.isArray((body as { entries?: Entry[] }).entries)) {
+          s1Chain3f = [...(body as { entries: Entry[] }).entries];
+          return Effect.succeed({ taken: s1Chain3f.length, head: { seq: 0, hash: entryHash(s1Chain3f[0]!), genesis: entryHash(s1Chain3f[0]!) } });
+        }
+      }
+      return Effect.fail(new CoreError("offline", "offline"));
+    };
+    await r3f.host.time.pass(200);
+    assert.equal(r3f.cloud.chains.get("ws")?.length, 1, "after restart offline, Cloud still preserves H0");
+    assert.equal(held(reopened3f.inner, "ws")?.head?.hash, h0Hash, "after restart offline, reopened client retains confirmed head H0");
+    assert.equal(held(reopened3f.inner, "ws")?.cloudOnly ?? false, false, "after restart offline, reopened client retains confirmed status");
+    assert.equal(safeNow(reopened3f.inner, "ws"), true, "after restart offline, reopened client retains original lock permissions");
+    assert.deepEqual((reopened3f.inner.data.record("lockServes", "ws") as { pinned?: { ids?: string[] } } | undefined)?.pinned?.ids, [S1], "after restart offline, pinnedHeld survived SQLite reload");
+    // Cloud comes back online; station S1 holds foreign `otherHead` -> retry MUST refuse DELETE (`allowOther=false`)!
+    cloudOffline3f = false;
+    s1Other3f = otherHead;
+    await r3f.host.time.pass(2_000);
+    await assert.rejects(ask3f("lock.open", { workspace: "ws" }), (e: unknown) => (e as { code?: string })?.code === "lock_exists");
+    assert.equal(deleteUrls3f.length, 1, "readLockOnce resetGenesis (allowOther=false) MUST NOT delete H0 when station holds foreign otherHead");
+    assert.equal(r3f.cloud.chains.get("ws")?.length, 1, "Cloud preserves H0 when allowOther=false probe sees foreign genesis");
+    // Now S1 genuinely reports `head: null` -> open() completes conditional DELETE (200) and reopens cleanly!
+    s1Other3f = null;
+    await r3f.host.time.pass(2_000);
+    const reopenedFresh = (await ask3f("lock.open", { workspace: "ws" })) as { head: Head };
+    assert.notEqual(reopenedFresh.head.genesis, h0Hash, "after sufficient reset confirmation and Cloud recovery, unmoved workspace reopens cleanly");
+    assert.ok(deleteUrls3f.length >= 2, `conditional DELETE completed cleanly on recovery (${deleteUrls3f.length})`);
+    for (const u of deleteUrls3f) {
+      assert.equal(new URL(u).searchParams.get("genesis"), h0Hash);
+      assert.equal(new URL(u).searchParams.get("head"), h0Hash);
+    }
+    assert.equal(r3f.cloud.chains.get("ws")?.length, 1);
+  } finally {
+    reopened3f.inner.runner.shutdown();
+  }
 
-  // --- 3g. Astra R16 P1 + P2 #1 + P2 #2: moved workspace reset verifies ALL enrolled stations (`&stations=` against Cloud `station_members`), protecting missing-body / unbound-admin rosters, surviving normal personal-lock updates, and scaling to 66+ owner/admin roots ---
+  // --- 3g. Astra R17 P1 #1 & #2: moved workspace stays fail-closed across missing body, 66+ admin roots, first-time `bringMoved` overlap, and SQLite offline restart (preserving BOTH Cloud and local confirmed root/permissions) ---
   const r3g = await rig(() => ({}), undefined, [S1], [], undefined, [], ownerView);
   const inner3g = r3g.core.inner;
   const s3gSigner = await inner3g.runner.run(Signer.make(r3g.host));
@@ -1568,7 +1649,6 @@ test("Astra R8 P1 #1/#2 + P2 #3/#4 + Opus R8 #1/#2: Cloud CAS/409 keep cloudOnly
   };
   addStmt(pAliceSeed, pAliceKey, aliceChain, aliceRoot, "open", { origins: ["https://stillfail.test"], rp_id: "stillfail.test", cloud_keys: g.keys, email: "a@x.com" });
   addStmt(pAliceSeed, pAliceKey, aliceChain, aliceRoot, "station", { key: S1 });
-  // Add 66 independent owner/admin personal-lock roots (verifying Astra R16 P2 #2: >= 65 authority roots work without any cap!).
   const extraLogChains: { genesis: string; entries: Entry[] }[] = [];
   for (let i = 0; i < 66; i++) {
     const seed = new Uint8Array(32).fill(60 + i);
@@ -1579,20 +1659,16 @@ test("Astra R8 P1 #1/#2 + P2 #3/#4 + Opus R8 #1/#2: Cloud CAS/409 keep cloudOnly
     extraLogChains.push({ genesis: root, entries: [p0] });
     addStmt(pAliceSeed, pAliceKey, aliceChain, aliceRoot, "member", { sub, email: `${sub}@x.com`, lock: root, role: "admin" });
   }
-  // Same personal-lock head, missing plaintext body for `station S2B` (Astra R16 P1: `roster.mbt:256` skips missing body,
-  // so B's `inForce` still computes `on` with only `[S1]` even though alice's personal-lock head matches Cloud!).
+  // Missing plaintext body for `station S2B` while `bringMoved` first-time install is still in flight on S2B.
   addStmt(pAliceSeed, pAliceKey, aliceChain, aliceRoot, "station", { key: S2B }, false);
   const wsG3g = wsGenesis("ws", s3gSigner, true, [{ key: S1, name: "studio" }], g.keys, ME, []);
   const wsG3gHash = entryHash(wsG3g);
   const wsMoved3g = s3gSigner.sign(next("ws", { seq: 0, hash: wsG3gHash, genesis: wsG3gHash }, 1001, "moved", { root: aliceRoot }));
   const wsMovedHash = entryHash(wsMoved3g);
   r3g.cloud.chains.set("ws", [wsG3g, wsMoved3g]);
-  // Cloud's authoritative `station_members` has BOTH S1 and S2B (even though B's stale view only lists `[S1]`!).
-  r3g.cloud.stations.set("ws", [S1, S2B]);
   let s1Moved3g: Entry[] = [wsG3g, wsMoved3g];
   let s2Moved3g: Entry[] | "offline" = "offline";
   let deleteUrls3g: string[] = [];
-  let failDelete3gOnce = false;
   inner3g.stations.requests.call = (addr, method, path, body) => {
     if (addr.station === S1 && path.startsWith("/lock")) {
       if (method === "GET" && (path === "/lock" || path.startsWith("/lock?after="))) {
@@ -1606,10 +1682,6 @@ test("Astra R8 P1 #1/#2 + P2 #3/#4 + Opus R8 #1/#2: Cloud CAS/409 keep cloudOnly
         return Effect.succeed({ bodies: movedBodies, lacking: [] });
       }
       if (method === "GET" && path === "/lock/devices") return Effect.succeed({ devices: [] });
-      if (method === "POST" && path === "/lock" && body && typeof body === "object" && Array.isArray((body as { entries?: Entry[] }).entries)) {
-        s1Moved3g = [...(body as { entries: Entry[] }).entries];
-        return Effect.succeed({ taken: s1Moved3g.length, head: { seq: 0, hash: entryHash(s1Moved3g[0]!), genesis: entryHash(s1Moved3g[0]!) } });
-      }
     }
     if (addr.station === S2B && path.startsWith("/lock") && s2Moved3g !== "offline") {
       if (method === "GET" && (path === "/lock" || path.startsWith("/lock?after="))) {
@@ -1619,7 +1691,7 @@ test("Astra R8 P1 #1/#2 + P2 #3/#4 + Opus R8 #1/#2: Cloud CAS/409 keep cloudOnly
       if (method === "GET" && path === "/lock/devices") return Effect.succeed({ devices: [] });
       if (method === "POST" && path === "/lock" && body && typeof body === "object" && Array.isArray((body as { entries?: Entry[] }).entries)) {
         s2Moved3g = [...(body as { entries: Entry[] }).entries];
-        return Effect.succeed({ taken: s2Moved3g.length, head: { seq: 0, hash: entryHash(s2Moved3g[0]!), genesis: entryHash(s2Moved3g[0]!) } });
+        return Effect.succeed({ taken: s2Moved3g.length, head: { seq: s2Moved3g.length - 1, hash: entryHash(s2Moved3g.at(-1)!), genesis: entryHash(s2Moved3g[0]!) } });
       }
     }
     return Effect.fail(new CoreError("offline", "offline"));
@@ -1628,31 +1700,28 @@ test("Astra R8 P1 #1/#2 + P2 #3/#4 + Opus R8 #1/#2: Cloud CAS/409 keep cloudOnly
     if (req.url.endsWith("/.well-known/stillfail-grant-keys")) return g.keys;
     if (/\/v1\/workspaces\/ws\/lock(\?.*)?$/.test(req.url) && req.method === "DELETE") {
       deleteUrls3g.push(req.url);
-      if (failDelete3gOnce) {
-        failDelete3gOnce = false;
-        return new Status(503, { error: "unavailable" });
-      }
       return r3g.cloud.reply(req);
     }
     return r3g.cloud.reply(req);
   });
-  // Step 1: Device B reads moved lock from S1 (with 66 admins + missing body for S2B -> inForce still computes `on` with `[S1]`).
+  // Step 1: Device B reads moved lock from S1 (with workspace view `locked: false` so `safeNow` proves local lock enforcement).
   await inner3g.runner.run(read(inner3g, "ws"));
+  inner3g.data.update({ topic: "workspace", workspace: "ws" }, (v: any) => ({ ...v, locked: false }));
   assert.equal(held(inner3g, "ws")?.head?.hash, wsMovedHash, "B confirmed moved lock on S1");
-  // Step 2: S1 resets while S2B is enrolled on Cloud and unreachable -> B's stale view only probes `[S1]`, Cloud `station_members`
-  // sees S2B missing from `&stations=["S1"]` -> returns 409 and PRESERVES H_moved (both direct DELETE and 409 retry)!
+  assert.equal(held(inner3g, "ws")?.cloudOnly ?? false, false);
+  assert.equal(safeNow(inner3g, "ws"), true, "safeNow enforces confirmed local moved lock");
+  // Step 2: S1 resets while S2B is offline -> 0 DELETEs, BOTH Cloud and client retain confirmed H_moved and safeNow!
   s1Moved3g = [];
   await inner3g.runner.run(read(inner3g, "ws"));
   await r3g.host.time.pass(200);
-  assert.equal(deleteUrls3g.length, 1);
-  assert.deepEqual(JSON.parse(new URL(deleteUrls3g[0]!).searchParams.get("stations") ?? "[]"), [S1]);
-  assert.equal(r3g.cloud.chains.get("ws")?.length, 2, "Cloud refused DELETE because enrolled station S2B was not confirmed empty");
-  await r3g.host.time.pass(2_000);
-  await assert.rejects(r3g.ask("lock.open", { workspace: "ws" }), (e: unknown) => (e as { code?: string })?.code === "lock_exists");
-  assert.equal(r3g.cloud.chains.get("ws")?.length, 2, "409 retry also preserved H_moved while S2B is unreachable");
-  // Step 3 (Astra R16 P2 #1 & #2): S2B is also reset (`head: null`), B's view updates to `[S1, S2B]`, alice's personal lock
-  // advances (normal phone add — irrelevant to station_members!), and workspace has 66+ admin roots -> open() retries with
-  // `&stations=[S1, S2B]` (after transient 503 too!), Cloud returns 200 and fresh lock opens cleanly!
+  assert.equal(deleteUrls3g.length, 0, "moved lock sends 0 automatic DELETEs while station reset receipts are pending Wave 3");
+  assert.equal(r3g.cloud.chains.get("ws")?.length, 2, "Cloud preserves H_moved");
+  assert.equal(held(inner3g, "ws")?.head?.hash, wsMovedHash, "client preserves confirmed H_moved");
+  assert.equal(held(inner3g, "ws")?.cloudOnly ?? false, false, "client preserves confirmed status");
+  assert.equal(safeNow(inner3g, "ws"), true, "client preserves original safeNow permissions");
+  // Step 3 (Astra R17 P1 #2): first-time `bringMoved` overlap! S2B is enrolled and answers `head: null` BEFORE first-time
+  // installation completes -> direct read() AND open() retry BOTH send 0 DELETEs and preserve H_moved; delayed install
+  // then lands on S2B with zero split-brain!
   inner3g.data.update({ topic: "workspace", workspace: "ws" }, (v: any) => ({
     ...v,
     stations: [
@@ -1661,17 +1730,44 @@ test("Astra R8 P1 #1/#2 + P2 #3/#4 + Opus R8 #1/#2: Cloud CAS/409 keep cloudOnly
     ],
   }));
   s2Moved3g = [];
-  failDelete3gOnce = true;
+  await inner3g.runner.run(read(inner3g, "ws"));
+  await r3g.host.time.pass(200);
+  assert.equal(deleteUrls3g.length, 0, "first-time empty S2B during bringMoved overlap sends 0 DELETEs");
+  assert.equal(r3g.cloud.chains.get("ws")?.length, 2, "Cloud preserves H_moved during bringMoved overlap");
+  assert.equal(held(inner3g, "ws")?.head?.hash, wsMovedHash, "client preserves confirmed H_moved during bringMoved overlap");
+  assert.equal(safeNow(inner3g, "ws"), true);
   await r3g.host.time.pass(2_000);
-  await assert.rejects(r3g.ask("lock.open", { workspace: "ws" }), (e: unknown) => (e as { code?: string })?.code === "lock_exists");
-  assert.equal(r3g.cloud.chains.get("ws")?.length, 2, "transient 503 kept H_moved for next retry");
-  // Personal lock advances normally (e.g. adding a phone) — MUST NOT break recovery!
-  const prevA = { seq: aliceChain.length - 1, hash: entryHash(aliceChain.at(-1)!), genesis: aliceRoot };
-  aliceChain.push(signP(pAliceSeed, pAliceKey, next("person:s1", prevA, 1200, "device", { key: `ed25519:${"55".repeat(32)}`, id: "55".repeat(32), label: "phone" })));
-  await r3g.host.time.pass(2_000);
-  const freshMovedReopen = (await r3g.ask("lock.open", { workspace: "ws" })) as { head: Head };
-  assert.notEqual(freshMovedReopen.head.genesis, wsG3gHash, "66+ admin moved workspace recovers cleanly across personal-lock updates once all enrolled stations are reset");
-  assert.equal(r3g.cloud.chains.get("ws")?.length, 1);
+  await assert.rejects(r3g.ask("lock.open", { workspace: "ws" }), (e: unknown) => (e as { code?: string })?.code === "lock_moved");
+  assert.equal(deleteUrls3g.length, 0, "open() retry sends 0 DELETEs during bringMoved overlap");
+  assert.equal(r3g.cloud.chains.get("ws")?.length, 2, "Cloud never allows a new root before S2B finishes first-time install");
+  // Even a direct conditional DELETE against Cloud for the moved lock MUST return 409 and preserve H_moved!
+  const directCondDel = r3g.cloud.reply({
+    method: "DELETE",
+    url: `https://stillfail.test/v1/workspaces/ws/lock?genesis=${encodeURIComponent(wsG3gHash)}&head=${encodeURIComponent(wsMovedHash)}`,
+    headers: [],
+    body: null,
+  });
+  assert.ok(directCondDel instanceof Status && directCondDel.code === 409, "Cloud refuses conditional DELETE on moved lock with 409");
+  assert.equal(r3g.cloud.chains.get("ws")?.length, 2, "Cloud still preserves H_moved after conditional DELETE attempt");
+  // Delayed first-time `bringMoved` lands on S2B -> Cloud and S2B both agree on wsG3gHash!
+  s2Moved3g = [wsG3g, wsMoved3g];
+  await inner3g.runner.run(read(inner3g, "ws"));
+  assert.equal(held(inner3g, "ws")?.head?.hash, wsMovedHash);
+  // Step 4: Restart offline on the same SQLite DB -> confirmed H_moved and original safeNow permissions survive offline!
+  await inner3g.runner.run(inner3g.data.writtenDurableForWorkspace("ws"));
+  inner3g.runner.shutdown();
+  stationReplies(r3g.host, () => new Status(503, { error: "offline" }));
+  const reopened3g = await Core.create(r3g.host, { clock: r3g.host.time.clock, sample: 0, wire: () => new HostWire(r3g.host) });
+  reopened3g.inner.mesh = () => withoutMesh(ME);
+  try {
+    await r3g.host.time.pass(200);
+    assert.equal(r3g.cloud.chains.get("ws")?.length, 2, "after restart offline, Cloud preserves H_moved");
+    assert.equal(held(reopened3g.inner, "ws")?.head?.hash, wsMovedHash, "after restart offline, client preserves H_moved");
+    assert.equal(held(reopened3g.inner, "ws")?.cloudOnly ?? false, false, "after restart offline, client preserves confirmed status");
+    assert.equal(safeNow(reopened3g.inner, "ws"), true, "after restart offline, safeNow preserves original moved-lock permissions");
+  } finally {
+    reopened3g.inner.runner.shutdown();
+  }
 
   // --- 4. Astra R9 P1 #2 (readLockOnce missing `head`) + P2 #4 (open() stations[].pinned return shape on direct ACK & lost-ACK GET recovery) ---
   const r5 = await rig(() => ({}), undefined, S1, [], undefined, [], ownerView);
@@ -1786,12 +1882,12 @@ test("pre-Wave-2 upgraded device holding an unmoved lock recovers cleanly when a
     return r.cloud.reply(req);
   });
 
-  // 1a. Pre-Wave-2 DB with NO `pinnedHeld` evidence that ST ever held oldGen: clears local lock without re-installing
-  // onto ST, and sends 0 DELETEs to Cloud (cannot prove every named station held oldGen before going empty!).
+  // 1a. Pre-Wave-2 DB with NO `pinnedHeld` evidence that ST ever held oldGen: preserves BOTH local confirmed lock and
+  // Cloud's root (0 station POSTs, 0 DELETEs — evidence insufficient to prove ST held oldGen before going empty!).
   await inner.runner.run(read(inner, "ws"));
   await r.host.time.pass(200);
   assert.equal(stationPosts, 0, "refresh MUST NOT re-install old lock onto reset station");
-  assert.equal(held(inner, "ws")?.head ?? null, null, "pre-Wave-2 upgraded device clears local lock on reset");
+  assert.equal(held(inner, "ws")?.head?.genesis, oldHead.genesis, "without prior confirmation evidence, local confirmed lock is preserved");
   assert.deepEqual(deletes, [], "without prior confirmation evidence covering all named stations, Cloud root is preserved");
   assert.equal(r.cloud.chains.has("ws"), true, "Cloud old root preserved when confirmation evidence is absent");
 

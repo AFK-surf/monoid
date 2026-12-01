@@ -278,17 +278,14 @@ export class DirectoryLocks {
    * given, deletes only if the current lock's genesis matches (or none exists), returning 409 `{ head, entries }`
    * otherwise so a concurrent owner's new genesis is never clobbered. When `head` is also given, additionally requires
    * the current head hash to equal `head` (atomically refusing cleanup if another device already advanced the chain).
-   * For a moved workspace lock (`kind === "moved"`), conditional deletes also require `stations` (JSON array of station
-   * IDs confirmed empty) and atomically verify inside the same transaction that every non-rig station enrolled in
-   * `station_members` for `workspace` is covered, so a stale moved-workspace roster or missing body can never delete a
-   * live moved lock.
+   * Conditional deletes on a moved workspace lock (`kind === "moved"`) are refused with `409 lock_exists` until station
+   * reset receipts land in Wave 3; unconditional owner `DELETE /lock` still clears as before.
    */
   clearLock(
     sub: string,
     workspace: string,
     genesis?: string,
     head?: string,
-    stationsRaw?: string,
   ): { ok: true } | { refused: string; status: number; head: LockHead | null; entries: any[] } {
     this.#db.role(sub, workspace, ["owner"]);
     const hex64 = /^[0-9a-f]{64}$/;
@@ -317,38 +314,15 @@ export class DirectoryLocks {
           return;
         }
       }
-      let isMoved = false;
-      if (hasLock && typeof curHead.entry === "string") {
+      const conditional = genesis !== undefined || head !== undefined;
+      if (conditional && hasLock && typeof curHead.entry === "string") {
+        let isMoved = false;
         try {
           isMoved = (JSON.parse(curHead.entry) as { kind?: unknown })?.kind === "moved";
         } catch {}
-      }
-      const conditional = genesis !== undefined || head !== undefined || stationsRaw !== undefined;
-      if (stationsRaw !== undefined || (isMoved && conditional)) {
-        if (typeof stationsRaw !== "string" || stationsRaw.length === 0) {
+        if (isMoved) {
           mismatch = true;
           return;
-        }
-        let parsed: unknown;
-        try {
-          parsed = JSON.parse(stationsRaw);
-        } catch {
-          mismatch = true;
-          return;
-        }
-        if (!Array.isArray(parsed) || parsed.some((x) => typeof x !== "string" || x.length === 0 || x.length > 200)) {
-          mismatch = true;
-          return;
-        }
-        if (hasLock && isMoved) {
-          const covered = new Set(parsed as string[]);
-          const enrolled = this.#db
-            .rows("SELECT station FROM station_members WHERE workspace = ? AND rig IS NULL", workspace)
-            .map((r) => r.station as string);
-          if (enrolled.some((id) => !covered.has(id))) {
-            mismatch = true;
-            return;
-          }
         }
       }
       this.#db.run("DELETE FROM lock_entries WHERE workspace = ?", workspace);

@@ -618,21 +618,27 @@ test("a role lowered, then the app closed and s1's log moved off its statements 
 // 2026-11-14, the root's person gone (station/test/lock-root-gone-ways.test.ts holds the stations' side): what the way
 // out lock_root_only names does on this device, every station of the workspace reset on its machine. What is so, held as
 // found: nothing here is a design.
-test("the root's person gone: another owner told lock_root_only names `stillfail lock reset`; once every station the chain names keeps none, the moved chain is let go here and safe mode turned on anew is a new genesis brought to the stations", async () => {
+test("the root's person gone: another owner told lock_root_only names `stillfail lock reset`; moved lock stays fail-closed on empty station reads until station reset receipts land", async () => {
   const o = await setUp({ root: "alice" });
+  const beforeHead = held(o.inner, "ws")?.head?.hash;
+  assert.ok(beforeHead, "moved lock confirmed before reset");
   const refused = await o.run(Effect.tryPromise({ try: () => o.r.ask("lock.disable", { workspace: "ws" }), catch: (e) => e as CoreError }));
   assert.equal((refused.error as { code?: string } | undefined)?.code, "lock_root_only");
   assert.match(String(refused.error?.message), /stillfail lock reset/, "the way out it names");
   o.st.reset = true;
   // (the view as a cloud of today has it once the chain moved: `locked` for good, whatever the root's log says)
   o.inner.data.update({ topic: "workspace", workspace: "ws" }, (v: any) => ({ ...v, locked: true, members: [{ sub: "s1", email: "a@x.com", role: "owner" }] }));
+  const deletes = () => o.r.host.requests.filter((q) => q.method === "DELETE" && /\/v1\/workspaces\/ws\/lock(\?.*)?$/.test(q.url)).length;
+  const beforeDeletes = deletes();
   await o.run(read(o.inner, "ws"));
-  assert.equal(held(o.inner, "ws")?.head ?? null, null, "the moved chain let go: every station the chain names keeps none");
-  assert.equal(movedHere(o.inner, "ws"), false);
-  assert.equal(safeMode(o.inner, "ws"), true, "still shown in safe mode, by the view's `locked` (none held on)");
+  assert.equal(held(o.inner, "ws")?.head?.hash, beforeHead, "moved lock preserved locally until station reset receipts land");
+  assert.equal(held(o.inner, "ws")?.cloudOnly ?? false, false);
+  assert.equal(movedHere(o.inner, "ws"), true);
+  assert.equal(safeMode(o.inner, "ws"), true);
+  assert.equal(deletes() - beforeDeletes, 0, "no automatic DELETE issued for moved lock");
   const on = await o.run(Effect.tryPromise({ try: () => o.r.ask("lock.open", { workspace: "ws" }), catch: (e) => e as CoreError }));
-  assert.equal(on.error, undefined, on.error?.message);
-  assert.deepEqual(o.st.opened.slice(0, 2).map((es) => es.map((e) => e.kind).join(",")), ["genesis", "genesis"], "a new genesis brought to A and C, as on a chain that never moved");
+  assert.equal((on.error as { code?: string } | undefined)?.code, "lock_root_only");
+  assert.equal(deletes() - beforeDeletes, 0, "open() retry also sends no automatic DELETE for moved lock");
 });
 
 // After a move the root's person is a member like any other (rules/AGENTS.md, `~root`; the lead, 2026-11-14): another
@@ -744,11 +750,12 @@ test("a station reset on its machine after the move: never brought the lock agai
   assert.equal(s.posts.length, 0);
 });
 
-// A workspace upgraded on A whose stations since are C alone (A taken out, retired): every station of it reset, the
-// lock held for good here, as the read went by the chain's own (A, not reached); and only A keeping none, C still
-// keeping it, the lock let go.
-test("the stations in force reset, those the chain named as it moved gone: the lock let go and the cloud's copy dropped; one gone keeping none lets nothing go", async () => {
+// A workspace upgraded on A whose stations since are C alone (A taken out, retired): while station reset receipts are
+// pending Wave 3, neither a removed station nor in-force stations returning empty auto-drops a moved lock.
+test("moved workspace stays fail-closed on empty station reads (neither removed nor in-force stations auto-drop local or cloud moved lock)", async () => {
   const w = await setUp();
+  const beforeHead = held(w.inner, "ws")?.head?.hash;
+  assert.ok(beforeHead);
   assert.equal((await w.run(Effect.tryPromise({ try: () => w.r.ask("lock.joinStation", { workspace: "ws", station: C }), catch: (e) => e as CoreError }))).error, undefined);
   assert.equal((await w.run(roster(w.inner, "s1", "ws", { station: A }))).error, undefined);
   assert.deepEqual([...inForceOf(w.inner, "ws").f.stations.keys()], [C]);
@@ -759,8 +766,8 @@ test("the stations in force reset, those the chain named as it moved gone: the l
   c.down = true;
   a.keeps = "none";
   await w.run(read(w.inner, "ws"));
-  assert.ok(held(w.inner, "ws")?.head, "held: a station gone keeping none says nothing of the lock");
-  // Every one in force (C) keeps none, A retired from workspace: let go, and the owner's device drops the cloud's copy.
+  assert.equal(held(w.inner, "ws")?.head?.hash, beforeHead, "held: a station gone keeping none says nothing of the lock");
+  // Even when C also reports none and A is retired, moved lock stays preserved locally and on Cloud until station reset receipts land.
   a.down = true;
   w.inner.data.update({ topic: "workspace", workspace: "ws" }, (v: any) => ({ ...v, stations: [{ id: C, name: "studio 2", online: true, last_seen: null }] }));
   c.down = false;
@@ -769,49 +776,32 @@ test("the stations in force reset, those the chain named as it moved gone: the l
   const before = deletes();
   await w.run(read(w.inner, "ws"));
   await w.r.host.time.pass(1000);
-  assert.equal(held(w.inner, "ws")?.head ?? null, null, "let go: every station in force keeps none");
-  assert.equal(deletes() - before, 1, "the cloud's copy dropped");
+  assert.equal(held(w.inner, "ws")?.head?.hash, beforeHead, "moved lock preserved locally until station reset receipts land");
+  assert.equal(held(w.inner, "ws")?.cloudOnly ?? false, false);
+  assert.equal(deletes() - before, 0, "no automatic cloud DELETE for moved lock");
+  assert.equal(w.r.cloud.chains.get("ws")?.length, 2, "cloud moved chain preserved");
 });
 
-// 2026-11-17: every station reset and the cloud keeping the stale lock of before (nothing told it), turning safe mode
-// on again verifies that every station named by Cloud's lock keeps none, conditionally deletes ONLY that exact genesis
-// (`DELETE /lock?genesis=...`), and commits the fresh genesis via Cloud CAS.
-test("turned on anew where the cloud keeps the stale lock of before and every station was reset: conditional DELETE clears it and genesis is taken", async () => {
+// While station reset receipts are pending Wave 3, a moved lock on Cloud is never auto-deleted by `open()` on 409.
+test("moved lock kept on cloud while stations report empty: open() refuses lock_exists with no automatic DELETE", async () => {
   const o = await setUp({ root: "alice" });
   const staleChain = [...(o.r.cloud.chains.get("ws") ?? [])];
   assert.ok(staleChain.length > 0, "stale cloud chain exists before reset");
-  const staleGenesis = entryHash(staleChain[0]!);
+  const staleHead = entryHash(staleChain.at(-1)!);
   o.st.reset = true;
   o.inner.data.update({ topic: "workspace", workspace: "ws" }, (v: any) => ({ ...v, locked: true, members: [{ sub: "s1", email: "a@x.com", role: "owner" }] }));
   await o.run(read(o.inner, "ws"));
   await o.r.host.time.pass(100);
-  assert.equal(held(o.inner, "ws")?.head ?? null, null);
-  // Simulate Cloud still holding the pre-reset chain (e.g. earlier DELETE was missed).
-  o.r.cloud.chains.set("ws", staleChain);
-  let keeps = true;
+  assert.equal(held(o.inner, "ws")?.head?.hash, staleHead, "confirmed local moved lock preserved");
   const told: string[] = [];
   stationReplies(o.r.host, (req) => {
     if (/\/v1\/workspaces\/ws\/lock(\?.*)?$/.test(req.url) && (req.method === "POST" || req.method === "DELETE")) {
-      told.push(`${req.method}${req.method === "POST" && keeps ? " lock_exists" : ""}`);
-      if (req.method === "DELETE") {
-        assert.equal(new URL(req.url).searchParams.get("genesis"), staleGenesis, "conditional DELETE must name exact stale genesis");
-        keeps = false;
-        o.r.cloud.chains.delete("ws");
-        return { ok: true };
-      }
-      if (keeps) {
-        return new Status(409, {
-          error: "lock_exists",
-          head: { seq: staleChain.length - 1, hash: entryHash(staleChain.at(-1)!), genesis: staleGenesis },
-          entries: staleChain,
-        });
-      }
+      told.push(req.method);
     }
     return o.r.cloud.reply(req);
   });
   const on = await o.run(Effect.tryPromise({ try: () => o.r.ask("lock.open", { workspace: "ws" }), catch: (e) => e as CoreError }));
-  assert.equal(on.error, undefined, on.error?.message);
-  await o.r.host.time.pass(1000);
-  assert.deepEqual(told.slice(0, 3), ["POST lock_exists", "DELETE", "POST"], `conditional delete of verified reset lock, then taken: ${told}`);
-  assert.equal(o.r.cloud.chains.get("ws")?.[0]?.kind, "genesis");
+  assert.equal((on.error as { code?: string } | undefined)?.code, "lock_root_only");
+  assert.deepEqual(told, [], `confirmed local moved lock blocks open() without touching Cloud: ${told}`);
+  assert.equal(o.r.cloud.chains.get("ws")?.length, staleChain.length, "cloud moved chain preserved");
 });

@@ -570,9 +570,8 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
     if (method === "DELETE") {
       const genesis = url.searchParams.has("genesis") ? (url.searchParams.get("genesis") ?? "") : undefined;
       const head = url.searchParams.has("head") ? (url.searchParams.get("head") ?? "") : undefined;
-      const stations = url.searchParams.has("stations") ? (url.searchParams.get("stations") ?? "") : undefined;
       return directory(async () => {
-        const said = await dir.clearLock(sub, ws, genesis, head, stations);
+        const said = await dir.clearLock(sub, ws, genesis, head);
         if ("refused" in said) {
           return reply({ error: said.refused, head: said.head, entries: said.entries }, said.status);
         }

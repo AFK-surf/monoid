@@ -47,7 +47,6 @@ export function elsewhere() {
 /// `devices` has the workspace's, the devices that asked it for credentials (/v1/workspaces/:ws/devices).
 export function lockCloud() {
   const chains = new Map<string, Entry[]>();
-  const stations = new Map<string, string[]>();
   const requests = new Map<string, Record<string, unknown>[]>();
   const devices = new Map<string, Record<string, unknown>[]>();
   const posted: { ws: string; kind: string; id?: string }[] = [];
@@ -82,12 +81,11 @@ export function lockCloud() {
       requests.set(ws, [...(requests.get(ws) ?? []).filter((x) => x.base !== body.base), r]);
       return r;
     }
-    // (the owner lets the lock kept here go: cloud/src/directory/locks.ts `clearLock`, conditional on `?genesis=`, `?head=`, and `&stations=` for moved locks)
+    // (the owner lets the lock kept here go: cloud/src/directory/locks.ts `clearLock`, conditional on `?genesis=` and `?head=`; conditional deletes on moved locks refuse with 409)
     if (req.method === "DELETE") {
       const sp = new URL(req.url).searchParams;
       const genesis = sp.has("genesis") ? (sp.get("genesis") ?? "") : undefined;
       const wantHead = sp.has("head") ? (sp.get("head") ?? "") : undefined;
-      const stationsRaw = sp.has("stations") ? (sp.get("stations") ?? "") : undefined;
       const cur = chains.get(ws) ?? [];
       if (genesis !== undefined && (genesis.length === 0 || (cur.length > 0 && entryHash(cur[0]!) !== genesis))) {
         return new Status(409, { error: "lock_exists", head: head(ws), entries: cur });
@@ -95,27 +93,9 @@ export function lockCloud() {
       if (wantHead !== undefined && (wantHead.length === 0 || (cur.length > 0 && entryHash(cur.at(-1)!) !== wantHead))) {
         return new Status(409, { error: "lock_exists", head: head(ws), entries: cur });
       }
-      const last = cur.at(-1);
-      const isMoved = last?.kind === "moved";
-      const conditional = genesis !== undefined || wantHead !== undefined || stationsRaw !== undefined;
-      if (cur.length > 0 && (stationsRaw !== undefined || (isMoved && conditional))) {
-        if (!stationsRaw) return new Status(409, { error: "lock_exists", head: head(ws), entries: cur });
-        let parsed: unknown;
-        try {
-          parsed = JSON.parse(stationsRaw);
-        } catch {
-          return new Status(409, { error: "lock_exists", head: head(ws), entries: cur });
-        }
-        if (!Array.isArray(parsed) || parsed.some((x) => typeof x !== "string" || x.length === 0)) {
-          return new Status(409, { error: "lock_exists", head: head(ws), entries: cur });
-        }
-        if (isMoved) {
-          const covered = new Set(parsed as string[]);
-          const enrolled = stations.get(ws) ?? [];
-          if (enrolled.some((id) => !covered.has(id))) {
-            return new Status(409, { error: "lock_exists", head: head(ws), entries: cur });
-          }
-        }
+      const conditional = genesis !== undefined || wantHead !== undefined;
+      if (conditional && cur.length > 0 && cur.at(-1)?.kind === "moved") {
+        return new Status(409, { error: "lock_exists", head: head(ws), entries: cur });
       }
       chains.delete(ws);
       return { ok: true };
@@ -155,7 +135,7 @@ export function lockCloud() {
     }
     return { head: head(ws) };
   };
-  return { chains, stations, requests, devices, posted, asked, lose, head, reply };
+  return { chains, requests, devices, posted, asked, lose, head, reply };
 }
 
 /// A core on an app's host reaching `ws` (W) and `w2` (日常), each with its lock in the cloud; `before` changes the host.
