@@ -1,11 +1,15 @@
+import "base_codec"
 import "browser_proto"
+import "comma_proto"
 import "connects_proto"
+import "crypto"
 import "drive_io_proto"
+import "group_proto"
 import "host_connects"
-import "host_http"
 import "host_runtime"
 import "net"
 import "screens_proto"
+import "signin_proto"
 import "terminals_proto"
 
 extern "C" fn getpid() -> Int
@@ -14,17 +18,6 @@ extern "C" fn chmod(path : Ptr, mode : Int) -> Int
 fn fail(w : World, msg : String) -> Int {
   io_eprintln(w, "FAIL: " + msg)
   1
-}
-
-fn write_all_nb(w : World, fd : Int, data : String) -> Bool {
-  let st = host_runtime::Stream::new(fd)
-  if !st.enqueue(data) { return false }
-  let mut tries = 0
-  while st.pending() > 0 && tries < 200 {
-    if !st.drain(w) { return false }
-    tries = tries + 1
-  }
-  st.pending() == 0
 }
 
 fn hex_chunk(s : String) -> String {
@@ -41,69 +34,32 @@ fn hex_chunk(s : String) -> String {
   h + "\r\n" + s + "\r\n"
 }
 
-// ── 1. End-to-End HTTP Route Test: ConnectsRoutes + Real PTY + Viewer Read-Only Gate ──
+// ── 1. End-to-End HTTP Route Test: Async PTY Output 400ms AFTER Last Client Input ──
 
-fn test_http_routes_and_real_pty(w : World, base : String) -> Result[Unit, String] {
+fn test_http_async_pty_400ms(w : World, base : String) -> Result[Unit, String] {
   let mut err_msg : Option[String] = None
   let _ = host_connects::with_connects(w, base + "/actor", "", fn(h : host_connects::ConnectsHandle) -> Unit {
     h.register_channel("sl-actor", connects_proto::ConnectKind::Slack, true, "xoxb-actor", "")
     debug_assert(h.apply_socket_event("sl-actor", host_connects::SocketEvent::Opened("U_ACT")), "opened")
     debug_assert(!h.apply_socket_event("sl-actor", host_connects::SocketEvent::AuthFailed("invalid_auth")), "invalid_auth")
-    let ovs = h.overviews_json()
-    debug_assert(ovs.contains("sl-actor") && ovs.contains("\"authStopped\":true"), "actor overview json")
 
-    h.register_screen(screens_proto::ScreenInfo::{
-      id: "desktop:0",
-      kind: "desktop",
-      title: "Main Display",
-      width: 1920,
-      height: 1080,
-      capture: true,
-      control: true,
-    })
-
-    // Start real host_http::serve_routes on loopback TCP and exercise registered routes!
     let listener = tcp_listen(w, "127.0.0.1", 0)
     if listener < 0 { err_msg = Some("tcp_listen failed"); return }
     let port = tcp_local_port(w, listener)
     let http_stop = host_runtime::CancelToken::new()
-    let opened_pub : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(16)
-    let pub_box = match opened_pub {
-      Ok(b) => b
-      Err(e) => { tcp_close(w, listener); err_msg = Some(e); return }
-    }
     let http_ready : Channel[Bool] = Channel::new(1)
     scope(w, fn(s : Scope) -> Unit {
       spawn(s, fn() -> Unit {
-        let routes = host_http::Routes::new()
-        host_connects::ConnectsRoutes::new(move h, fn(req : host_http::Request) -> host_connects::TerminalViewer {
-          let ro = req.head.header("x-viewer-role") == Some("readonly")
-          host_connects::TerminalViewer::{ name: "alice", email: "alice@example.com", workspace: "ws-1", read_only: ro }
-        }).register(routes)
-        let _ = host_http::serve_routes(
-          w,
-          None,
-          http_stop,
-          listener,
-          host_http::Door::Admin,
-          pub_box,
-          fn() -> String { "{}" },
-          http_ready,
-          routes,
-        )
+        let _ = host_connects::serve_connects_http(w, move h, listener, http_stop, http_ready, "/bin/sh", "x-viewer-role")
       })
       if http_ready.recv() != Some(true) {
         err_msg = Some("http server failed to start")
         host_runtime::cancel(http_stop)
         return
       }
-      // (A) Read-only viewer MUST be rejected with 403 on POST /admin/api/terminals/new/view
+      // (A) Read-only viewer MUST be rejected with 403
       let fd_ro = tcp_connect(w, "127.0.0.1", port)
-      if fd_ro < 0 {
-        err_msg = Some("connect ro failed")
-        host_runtime::cancel(http_stop)
-        return
-      }
+      if fd_ro < 0 { err_msg = Some("connect ro failed"); host_runtime::cancel(http_stop); return }
       let ro_req = "POST /admin/api/terminals/new/view HTTP/1.1\r\nHost: 127.0.0.1:" + port.to_string() + "\r\nX-Viewer-Role: readonly\r\nContent-Length: 0\r\n\r\n"
       let _ = tcp_write(w, fd_ro, ro_req)
       let ro_resp = tcp_read(w, fd_ro, 4096)
@@ -114,101 +70,109 @@ fn test_http_routes_and_real_pty(w : World, base : String) -> Result[Unit, Strin
         return
       }
 
-      // (B) Writable viewer streams chunked head BEFORE EOF -> receives real PTY state + output!
+      // (B) Writable viewer sends `sleep 0.4; echo ASYNC_MARK\n` and then sends ZERO further
+      // bytes while keeping the request open, reading purely for 2 seconds -> MUST receive ASYNC_MARK!
       let fd_rw = tcp_connect(w, "127.0.0.1", port)
-      if fd_rw < 0 {
-        err_msg = Some("connect rw failed")
-        host_runtime::cancel(http_stop)
-        return
-      }
+      if fd_rw < 0 { err_msg = Some("connect rw failed"); host_runtime::cancel(http_stop); return }
       let head = terminals_proto::TerminalHead::{
         terminal: terminals_proto::TerminalHeadInner::{
-          cols: 80,
-          rows: 24,
-          control: Some(true),
-          taken: Some(true),
-          cwd: Some("/tmp"),
-          chat: None,
+          cols: 80, rows: 24, control: Some(true), taken: Some(true), cwd: Some("/tmp"), chat: None,
         },
       }
       let req_hdr = "POST /admin/api/terminals/new/view HTTP/1.1\r\nHost: 127.0.0.1:" + port.to_string() + "\r\nTransfer-Encoding: chunked\r\n\r\n"
-      let _ = tcp_write(w, fd_rw, req_hdr)
-      let hdr_resp = tcp_read(w, fd_rw, 4096)
-      let saw_200 = hdr_resp.contains("200")
-      let _ = tcp_write(w, fd_rw, hex_chunk(head.to_json() + "\n"))
+      let _ = tcp_write(w, fd_rw, req_hdr + hex_chunk(head.to_json() + "\n"))
+      let _ = tcp_set_nonblock(w, fd_rw, true)
+
+      let cli_tok = host_runtime::CancelToken::new()
+      let cli_opened : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, cli_tok)
+      let cli_reactor = match cli_opened {
+        Ok(r) => r
+        Err(_) => { tcp_close(w, fd_rw); host_runtime::cancel(http_stop); return }
+      }
+      let added = cli_reactor.add(w, fd_rw, 1, net::EV_READ)
+      if !added { err_msg = Some("cli_reactor.add failed"); cli_reactor.close(w); tcp_close(w, fd_rw); host_runtime::cancel(http_stop); return }
       let mut rx = ""
-      let mut saw_state_80 = false
-      let mut saw_state_120 = false
-      let mut saw_route_pty = false
+      let mut saw_200 = false
+      let mut saw_80 = false
+      let mut saw_120 = false
+      let mut saw_async = false
+      let mut sent_cmd = false
       let mut rounds = 0
-      while rounds < 10 && !saw_state_80 {
+      while rounds < 25 && (!saw_120 || !saw_async) {
         rounds = rounds + 1
-        let c = tcp_read(w, fd_rw, 4096)
-        if c == "" { break }
-        rx = rx + c
-        while true {
-          match host_connects::decode_terminal_frame(rx) {
-            Ok(Some((kind, payload, rest))) => {
-              rx = rest
-              if kind == host_connects::TERM_KIND_STATE && payload.contains("\"cols\":80") { saw_state_80 = true }
+        let batch = match cli_reactor.wait(w, 150) {
+          Ok(xs) => xs
+          Err(_) => break
+        }
+        for ev in batch {
+          match ev {
+            host_runtime::Ready::Source(_, _) => {
+              let sb = StringBuilder()
+              let n = tcp_read_nb(w, fd_rw, sb, 16384)
+              if n > 0 { rx = rx + sb.to_string() }
             }
-            _ => break
+            _ => ()
           }
         }
-      }
-      if saw_state_80 {
-        let rsz = terminals_proto::TerminalSize::{ cols: 120, rows: 40 }
-        let payload = host_connects::encode_terminal_frame(host_connects::TERM_KIND_RESIZE, rsz.to_json()) +
-        host_connects::encode_terminal_frame(host_connects::TERM_KIND_INPUT, "echo ROUTE_PTY_OK\n")
-        let _ = tcp_write(w, fd_rw, hex_chunk(payload))
-        let mut r2 = 0
-        while r2 < 10 && (!saw_state_120 || !saw_route_pty) {
-          r2 = r2 + 1
-          let c = tcp_read(w, fd_rw, 4096)
-          if c == "" { break }
-          rx = rx + c
+        if !saw_200 {
+          let sep = rx.index_of("\r\n\r\n")
+          if sep >= 0 {
+            let hdrs = rx.slice(0, sep)
+            rx = rx.slice(sep + 4, rx.length())
+            saw_200 = hdrs.contains("200")
+          }
+        }
+        if saw_200 {
           while true {
             match host_connects::decode_terminal_frame(rx) {
               Ok(Some((kind, payload, rest))) => {
                 rx = rest
-                if kind == host_connects::TERM_KIND_STATE && payload.contains("\"cols\":120") { saw_state_120 = true }
-                if kind == host_connects::TERM_KIND_OUT && payload.contains("ROUTE_PTY_OK") { saw_route_pty = true }
+                if kind == host_connects::TERM_KIND_STATE {
+                  if payload.contains("\"cols\":80") { saw_80 = true }
+                  if payload.contains("\"cols\":120") { saw_120 = true }
+                } else if kind == host_connects::TERM_KIND_OUT {
+                  if payload.contains("ASYNC_MARK") { saw_async = true }
+                }
               }
               _ => break
             }
           }
         }
+        if saw_80 && !sent_cmd {
+          sent_cmd = true
+          let rsz = terminals_proto::TerminalSize::{ cols: 120, rows: 40 }
+          let payload = host_connects::encode_terminal_frame(host_connects::TERM_KIND_RESIZE, rsz.to_json()) +
+          host_connects::encode_terminal_frame(host_connects::TERM_KIND_INPUT, "sleep 0.4; echo ASYNC_MARK\n")
+          let _ = tcp_write(w, fd_rw, hex_chunk(payload))
+        }
       }
-      let _ = tcp_write(w, fd_rw, "0\r\n\r\n")
+      cli_reactor.close(w)
       tcp_close(w, fd_rw)
       host_runtime::cancel(http_stop)
-      if !saw_200 || !saw_state_80 || !saw_state_120 || !saw_route_pty {
-        err_msg = Some("route PTY duplex failed: 200=" + saw_200.to_string() + " s80=" + saw_state_80.to_string() + " s120=" + saw_state_120.to_string() + " pty=" + saw_route_pty.to_string())
+      if !saw_200 || !saw_80 || !saw_120 || !saw_async {
+        err_msg = Some("async PTY HTTP failed: 200=" + saw_200.to_string() + " s80=" + saw_80.to_string() + " s120=" + saw_120.to_string() + " async=" + saw_async.to_string())
       }
     })
-    pub_box.release(w)
     tcp_close(w, listener)
   })
-  match err_msg {
-    Some(m) => Err(m)
-    None => Ok(())
-  }
+  match err_msg { Some(m) => Err(m); None => Ok(()) }
 }
 
-// ── 2. Real Farview Child Publishing host.json Port + URL Pass-through ──
+// ── 2. Farview FV_STATE_DIR Env Var + URL Pass-through + Real host.json Port ──
 
-fn test_farview_real_port_publish(w : World, base : String) -> Result[Unit, String] {
+fn test_farview_env_fv_state_dir(w : World, base : String) -> Result[Unit, String] {
   let script_path = base + "/fake_farview.sh"
   let url_record = base + "/captured_url.txt"
+  // Reads $FV_STATE_DIR directly from environment (matching Farview release 29078d90)!
   let script = "#!/bin/sh\n" +
   "URL=\"$3\"\n" +
-  "STATE_DIR=\"$5\"\n" +
   "printf '%s' \"$URL\" > \"" + url_record + "\"\n" +
-  "printf '{\"pid\":%d,\"port\":24566,\"agent\":24567,\"frame\":24568}' \"$$\" > \"$STATE_DIR/host.json\"\n" +
+  "if [ -z \"$FV_STATE_DIR\" ]; then exit 2; fi\n" +
+  "printf '{\"pid\":%d,\"port\":24566,\"agent\":24567,\"frame\":24568}' \"$$\" > \"$FV_STATE_DIR/host.json\"\n" +
   "exec sleep 60\n"
   if fs_write(w, script_path, script).is_err() { return Err("write fake_farview.sh failed") }
-  let _ = chmod(script_path.as_cstr(), 493) // 0755
-  let mgr = host_connects::BrowserManager::new(base + "/fv", script_path, host_connects::SignInCardSink::noop())
+  let _ = chmod(script_path.as_cstr(), 493)
+  let mgr = host_connects::BrowserManager::new(base + "/fv", script_path, None)
   let mut err_msg : Option[String] = None
   scope(w, fn(s : Scope) -> Unit {
     match mgr.handle_browser_tool(w, s, browser_proto::BrowserToolRequest::{
@@ -226,17 +190,10 @@ fn test_farview_real_port_publish(w : World, base : String) -> Result[Unit, Stri
       Err(e) => { err_msg = Some("farview start failed: " + e) }
     }
     let _ = mgr.handle_browser_tool(w, s, browser_proto::BrowserToolRequest::{
-      session: "chat:c-alpha",
-      action: "stop",
-      tab: None,
-      url: None,
-      engine: None,
+      session: "chat:c-alpha", action: "stop", tab: None, url: None, engine: None,
     })
   })
-  match err_msg {
-    Some(e) => return Err(e)
-    None => ()
-  }
+  match err_msg { Some(e) => return Err(e); None => () }
   let captured = fs_read(w, url_record).unwrap_or("")
   if captured != "https://example.org/login" {
     return Err("farview did not receive requested URL, got: " + captured)
@@ -244,7 +201,72 @@ fn test_farview_real_port_publish(w : World, base : String) -> Result[Unit, Stri
   Ok(())
 }
 
-// ── 3. Drive Real inotify Watch ──
+// ── 3. Injected SignInCardSink + Full DriveCaller Grant Pass-through via ConnectsActor ──
+
+fn test_signin_sink_and_drive_grant(w : World, base : String) -> Result[Unit, String] {
+  let posted_cnt = AtomicInt::new(0)
+  let withdrawn_cnt = AtomicInt::new(0)
+  let grant_root = base + "/grant_root"
+  if !fs_mkdir_p(w, grant_root + "/allowed") || !fs_mkdir_p(w, grant_root + "/denied") {
+    return Err("mkdir grant dirs failed")
+  }
+  let _ = fs_write(w, grant_root + "/allowed/ok.txt", "OK")
+  let _ = fs_write(w, grant_root + "/denied/no.txt", "NO")
+  let mut err_msg : Option[String] = None
+  let _ = host_connects::with_connects_with_sink(
+    w,
+    base + "/sink_actor",
+    "",
+    fn() -> Option[host_connects::SignInCardSink] {
+      Some(host_connects::SignInCardSink::{
+        post_card: fn(c : signin_proto::SignInCardState) -> Result[String, String] {
+          let _ = posted_cnt.fetch_add(1)
+          Ok("real-ts-" + c.id)
+        },
+        withdraw_card: fn(_ts : String, _c : signin_proto::SignInCardState) -> Result[Unit, String] {
+          let _ = withdrawn_cnt.fetch_add(1)
+          Ok(())
+        },
+      })
+    },
+    fn(h : host_connects::ConnectsHandle) -> Unit {
+      // sign_in create + cancel must hit real injected callbacks
+      let c1 = h.handle_sign_in(signin_proto::SignInRequest::{
+        session: "chat:c-1", site: "github.com", reason: Some("ci"), tab: None,
+        again: None, reask: None, done: None, stuck: None, cancel: None, name: None, about: None,
+      })
+      let c2 = h.handle_sign_in(signin_proto::SignInRequest::{
+        session: "chat:c-1", site: "github.com", reason: None, tab: None,
+        again: None, reask: None, done: None, stuck: None, cancel: Some(true), name: None, about: None,
+      })
+      if c1.is_err() || c2.is_err() || posted_cnt.load() != 1 || withdrawn_cnt.load() != 1 {
+        err_msg = Some("injected sign_in sink not invoked")
+        return
+      }
+      // Drive full grant pass-through via ConnectsHandle
+      if h.register_drive_root("r1", grant_root, true).is_err() {
+        err_msg = Some("register_drive_root failed")
+        return
+      }
+      let grant = host_connects::DriveCaller::grant("r1", "allowed", false)
+      let ok_read = h.drive_part(drive_io_proto::DrivePartRequest::{
+        root: "r1", path: "allowed/ok.txt", offset: 0L, length: Some(16), data_base64: None, create: None, truncate: None,
+      }, grant)
+      let bad_prefix = h.drive_part(drive_io_proto::DrivePartRequest::{
+        root: "r1", path: "denied/no.txt", offset: 0L, length: Some(16), data_base64: None, create: None, truncate: None,
+      }, grant)
+      let bad_release = h.drive_release(drive_io_proto::DriveReleaseRequest::{
+        root: "r1", path: "allowed", names: ["ok.txt"],
+      }, grant)
+      if ok_read.is_err() || bad_prefix.is_ok() || bad_release.is_ok() {
+        err_msg = Some("actor DriveCaller grant enforcement failed")
+      }
+    },
+  )
+  match err_msg { Some(e) => Err(e); None => Ok(()) }
+}
+
+// ── 4. Drive Real inotify Watch ──
 
 fn test_drive_inotify_watch(w : World, base : String) -> Result[Unit, String] {
   let watch_dir = base + "/watch"
@@ -260,9 +282,7 @@ fn test_drive_inotify_watch(w : World, base : String) -> Result[Unit, String] {
     if ready.recv() == Some(true) {
       let _ = fs_write(w, watch_dir + "/created.txt", "ping")
       match ev_ch.recv() {
-        Some(ev) => {
-          if ev.changed && ev.seq >= 1L { got_event = true }
-        }
+        Some(ev) => { if ev.changed && ev.seq >= 1L { got_event = true } }
         None => ()
       }
     }
@@ -271,126 +291,80 @@ fn test_drive_inotify_watch(w : World, base : String) -> Result[Unit, String] {
   if got_event { Ok(()) } else { Err("inotify did not fire") }
 }
 
-// ── 4. Raw Socketpair PTY Duplex Stream + CancelToken ──
+// ── 5. Node Bidirectional Interop CLI Mode ──
 
-fn test_pty_duplex_before_eof(w : World) -> Result[Unit, String] {
-  let (client_fd, server_fd) = host_connects::make_socketpair()?
-  let tok = host_runtime::CancelToken::new()
-  let viewer = host_connects::TerminalViewer::{ name: "alice", email: "alice@example.com", workspace: "ws-1", read_only: false }
-  let mut saw_head = false
-  let mut saw_state_init = false
-  let mut saw_state_resized = false
-  let mut saw_pty_output = false
-
-  scope(w, fn(s : Scope) -> Unit {
-    spawn(s, fn() -> Unit {
-      let mgr = host_connects::TerminalsManager::new()
-      match host_connects::serve_terminal_view_stream(w, mgr, server_fd, tok, "/bin/sh", viewer, 3000) {
-        Ok(_) => ()
-        Err(e) => io_eprintln(w, "serve_terminal_view_stream err: " + e)
-      }
-    })
-    let head = terminals_proto::TerminalHead::{
-      terminal: terminals_proto::TerminalHeadInner::{
-        cols: 80,
-        rows: 24,
-        control: Some(true),
-        taken: Some(true),
-        cwd: Some("/tmp"),
-        chat: None,
-      },
-    }
-    let head_line = head.to_json() + "\n"
-    if tcp_write(w, client_fd, head_line) != head_line.length() {
-      io_eprintln(w, "client head write failed")
-      host_runtime::cancel(tok)
-      return
-    }
-    let opened : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, tok)
-    let reactor = match opened {
-      Ok(r) => r
-      Err(e) => { io_eprintln(w, "reactor open err: " + e); host_runtime::cancel(tok); return }
-    }
-    let _ = reactor.add(w, client_fd, 1, net::EV_READ)
-    let mut rx = ""
-    let mut sent_input = false
-    let mut rounds = 0
-    while rounds < 40 && (!saw_state_resized || !saw_pty_output) {
-      rounds = rounds + 1
-      let batch = match reactor.wait(w, 200) {
-        Ok(xs) => xs
-        Err(_) => break
-      }
-      for ev in batch {
-        match ev {
-          Source(_, _) => {
-            let sb = StringBuilder()
-            let n = tcp_read_nb(w, client_fd, sb, 16384)
-            if n > 0 { rx = rx + sb.to_string() }
-          }
-          _ => ()
-        }
-      }
-      if !saw_head {
-        let nl = rx.index_of("\n")
-        if nl >= 0 {
-          let line = rx.slice(0, nl)
-          rx = rx.slice(nl + 1, rx.length())
-          saw_head = line.contains("\"status\":200") && line.contains(host_connects::TERMINAL_CONTENT_TYPE)
-        }
-      }
-      if saw_head {
-        while true {
-          match host_connects::decode_terminal_frame(rx) {
-            Ok(Some((kind, payload, rest))) => {
-              rx = rest
-              if kind == host_connects::TERM_KIND_STATE {
-                if payload.contains("\"cols\":80") { saw_state_init = true }
-                if payload.contains("\"cols\":120") { saw_state_resized = true }
-              } else if kind == host_connects::TERM_KIND_OUT {
-                if payload.contains("N2C_PTY_OK") { saw_pty_output = true }
-              }
-            }
-            _ => break
-          }
-        }
-      }
-      if saw_state_init && !sent_input {
-        sent_input = true
-        let resize_msg = terminals_proto::TerminalSize::{ cols: 120, rows: 40 }
-        let frames = host_connects::encode_terminal_frame(host_connects::TERM_KIND_RESIZE, resize_msg.to_json()) +
-        host_connects::encode_terminal_frame(host_connects::TERM_KIND_INPUT, "echo N2C_PTY_OK\n")
-        let _ = write_all_nb(w, client_fd, frames)
-      }
-    }
-    reactor.close(w)
-    host_runtime::cancel(tok)
-  })
-  tcp_close(w, client_fd)
-  tcp_close(w, server_fd)
-  if !saw_head || !saw_state_init || !saw_state_resized || !saw_pty_output {
-    return Err("raw pty duplex failed: head=" + saw_head.to_string() + " s80=" + saw_state_init.to_string() + " s120=" + saw_state_resized.to_string() + " out=" + saw_pty_output.to_string())
+fn run_interop_emit(w : World) -> Int {
+  let seed = crypto::sha256("interop-group-seed-v2".to_bytes())
+  let g = host_connects::GroupChannel::new("dev-1", seed)
+  g.member = "m_interop"
+  let built = match g.build_signed_post_events(
+    "s_0123456789abcdef01234567",
+    "lobby",
+    "post",
+    base_codec::json_obj([("text", base_codec::json_str("hello from pion\nline2"))]),
+    1796140000000L,
+    1L,
+  ) {
+    Ok(v) => v
+    Err(e) => return fail(w, e)
   }
-  Ok(())
+  let ev = g.outbox[0]
+  let ev_id = host_connects::group_event_id(ev)
+  io_println(w, "GROUP_EVENT=" + ev.to_json())
+  io_println(w, "GROUP_EVENT_ID=" + ev_id)
+  io_println(w, "GROUP_POST_URL=" + built.url)
+  0
+}
+
+fn run_interop_verify(w : World, group_json : String, comma_req_json : String) -> Int {
+  let seed = crypto::sha256("interop-group-seed-v2".to_bytes())
+  let g = host_connects::GroupChannel::new("dev-1", seed)
+  let ev = match g.ingest_event_line(group_json) {
+    Ok(v) => v
+    Err(e) => return fail(w, "group ingest failed: " + e)
+  }
+  let ev_id = host_connects::group_event_id(ev)
+  let req = match comma_proto::CommaToolRequest::from_json(comma_req_json) {
+    Ok(r) => r
+    Err(e) => return fail(w, "comma req parse failed: " + e)
+  }
+  let cm = host_connects::CommaChannel::new("c-1", "ws-interop", comma_proto::CommaToolsAccess::Read)
+  let exec = host_connects::CommaToolExecutor::{
+    fs_read: fn(p : String) -> Result[String, String] { Ok("pion-read:" + p) },
+    fs_write: fn(_p : String, _c : String) -> Result[Int64, String] { Ok(0L) },
+    fs_list: fn(_p : String) -> Result[Array[String], String] { Ok([]) },
+    exec_cmd: fn(_c : String) -> Result[String, String] { Ok("") },
+  }
+  let resp = cm.handle_tool_request(req, exec)
+  io_println(w, "VERIFIED_GROUP_ID=" + ev_id)
+  io_println(w, "COMMA_RESP=" + resp.to_json())
+  0
 }
 
 pub fn main(w : World) -> Int {
+  let args = world_args(w)
+  if args.length() >= 2 && args[1] == "--interop-emit" {
+    return run_interop_emit(w)
+  }
+  if args.length() >= 4 && args[1] == "--interop-verify" {
+    return run_interop_verify(w, args[2], args[3])
+  }
   let base = "/tmp/host_connects_int_" + getpid().to_string() + "_" + clock_monotonic_us().to_string()
   if !fs_mkdir_p(w, base) { return fail(w, "mkdir base") }
-  match test_http_routes_and_real_pty(w, base) {
-    Ok(_) => io_println(w, "PASS: http_routes_and_real_pty")
+  match test_http_async_pty_400ms(w, base) {
+    Ok(_) => io_println(w, "PASS: http_async_pty_400ms")
     Err(e) => return fail(w, e)
   }
-  match test_farview_real_port_publish(w, base) {
-    Ok(_) => io_println(w, "PASS: farview_real_port_publish")
+  match test_farview_env_fv_state_dir(w, base) {
+    Ok(_) => io_println(w, "PASS: farview_env_fv_state_dir")
+    Err(e) => return fail(w, e)
+  }
+  match test_signin_sink_and_drive_grant(w, base) {
+    Ok(_) => io_println(w, "PASS: signin_sink_and_drive_grant")
     Err(e) => return fail(w, e)
   }
   match test_drive_inotify_watch(w, base) {
     Ok(_) => io_println(w, "PASS: drive_inotify_watch")
-    Err(e) => return fail(w, e)
-  }
-  match test_pty_duplex_before_eof(w) {
-    Ok(_) => io_println(w, "PASS: pty_duplex_before_eof")
     Err(e) => return fail(w, e)
   }
   0

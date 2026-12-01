@@ -5,6 +5,7 @@ import "proc"
 import "signin_proto"
 
 extern "C" fn hc_sleep_ms(ms : Int) -> Unit
+extern "C" fn hc_spawn_farview(bin : Ptr, url : Ptr, state_dir : Ptr, profile_dir : Ptr, tab_id : Ptr) -> Int
 
 pub let BROWSER_TOOL_NAME : String = "browser"
 pub let SIGN_IN_TOOL_NAME : String = "sign_in"
@@ -19,17 +20,10 @@ pub fn browser_chat_dir_path(data_dir : String, session : String) -> String {
   data_dir + "/browser/farview/" + browser_chat_dir_name(session)
 }
 
-// Explicit card delivery/withdrawal callbacks for `sign_in` (not in-memory map only).
+// Explicit card delivery/withdrawal callbacks for `sign_in` (never fabricated silently).
 pub struct SignInCardSink {
   pub post_card : (signin_proto::SignInCardState) -> Result[String, String]
   pub withdraw_card : (String, signin_proto::SignInCardState) -> Result[Unit, String]
-}
-
-pub fn SignInCardSink::noop() -> SignInCardSink {
-  SignInCardSink::{
-    post_card: fn(c : signin_proto::SignInCardState) -> Result[String, String] { Ok("ts-" + c.id) },
-    withdraw_card: fn(_ts : String, _c : signin_proto::SignInCardState) -> Result[Unit, String] { Ok(()) },
-  }
 }
 
 pub struct FarviewTabProc {
@@ -46,7 +40,7 @@ pub struct FarviewTabProc {
 pub struct BrowserManager {
   pub data_dir : String
   pub farview_bin : String
-  pub card_sink : SignInCardSink
+  pub card_sink : Option[SignInCardSink]
   engines : Map[String, browser_proto::BrowserEngine]
   tabs : Map[String, Array[FarviewTabProc]]
   sign_ins : Map[String, signin_proto::SignInCardState]
@@ -54,7 +48,7 @@ pub struct BrowserManager {
   mut next_tab_seq : Int
 }
 
-pub fn BrowserManager::new(data_dir : String, farview_bin : String, card_sink : SignInCardSink) -> BrowserManager {
+pub fn BrowserManager::new(data_dir : String, farview_bin : String, card_sink : Option[SignInCardSink]) -> BrowserManager {
   BrowserManager::{
     data_dir: data_dir,
     farview_bin: farview_bin,
@@ -98,8 +92,9 @@ fn valid_host_file(f : browser_proto::FarviewHostFile) -> Bool {
   f.pid > 0 && f.port > 0 && f.port < 65536 && f.agent > 0 && f.agent < 65536 && f.frame > 0 && f.frame < 65536
 }
 
-// Spawns Farview with requested URL, waits for `host.json` to publish its real
-// agent port before reporting ready (matching station/src/browser/farview.ts:325,353).
+// Spawns Farview with real FV_STATE_DIR / FV_PROFILE_DIR / FV_TAB_ID env vars and
+// requested URL, waits for `$FV_STATE_DIR/host.json` to publish its real agent port
+// before reporting ready (matching station/src/browser/farview.ts:325,353).
 fn spawn_farview_worker(
   w : World,
   s : Scope,
@@ -118,34 +113,35 @@ fn spawn_farview_worker(
   }
   let host_json_path = tab_dir + "/host.json"
   let _ = fs_remove(w, host_json_path)
+  let pid = hc_spawn_farview(bin.as_cstr(), url.as_cstr(), tab_dir.as_cstr(), profile_dir.as_cstr(), tab_id.as_cstr())
+  if pid <= 0 { return Err("cannot spawn farview child") }
   spawn(s, fn() -> Unit {
-    let argv = [bin, "--tab", "0", url, "--state-dir", tab_dir, "--profile-dir", profile_dir, "--tab-id", tab_id]
-    let opts = proc::spawn_options()
-    let _ = host_runtime::with_child(w, argv, opts, fn(_child : proc::Child) -> Result[Unit, String] {
-      let opened : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, tok)
-      match opened {
-        Ok(reactor) => {
-          while !host_runtime::cancelled(tok) {
-            match reactor.wait(w, 200) {
-              Ok(events) => {
-                let mut stop_now = false
-                for ev in events {
-                  match ev {
-                    Cancelled => { stop_now = true }
-                    _ => ()
-                  }
+    let opened : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, tok)
+    let code_p = ptr_alloc(4L)
+    match opened {
+      Ok(reactor) => {
+        while !host_runtime::cancelled(tok) {
+          if hc_pty_poll_exit(pid, code_p) == 1 { break }
+          match reactor.wait(w, 100) {
+            Ok(events) => {
+              let mut stop_now = false
+              for ev in events {
+                match ev {
+                  Cancelled => { stop_now = true }
+                  _ => ()
                 }
-                if stop_now { break }
               }
-              Err(_) => break
+              if stop_now { break }
             }
+            Err(_) => break
           }
-          reactor.close(w)
         }
-        Err(_) => ()
+        reactor.close(w)
       }
-      Ok(())
-    })
+      Err(_) => ()
+    }
+    ptr_free(code_p)
+    let _ = hc_pty_kill_reap(pid)
     exited.store(1)
   })
   // Wait for child to publish host.json with its real listening agent port.
@@ -313,6 +309,10 @@ pub fn BrowserManager::handle_sign_in(
   req : signin_proto::SignInRequest,
 ) -> Result[signin_proto::SignInCardState, String] {
   if req.session == "" || req.site == "" { return Err("session and site are required") }
+  let sink = match self.card_sink {
+    Some(s) => s
+    None => return Err("sign_in card sink is not configured")
+  }
   let key = sign_in_key(req.session, req.site)
   let chat_dir = browser_chat_dir_path(self.data_dir, req.session)
   if req.cancel == Some(true) {
@@ -333,7 +333,7 @@ pub fn BrowserManager::handle_sign_in(
       message: "sign_in card withdrawn for " + req.site,
     }
     match existing.card_ts {
-      Some(ts) => (self.card_sink.withdraw_card)(ts, closed)?
+      Some(ts) => (sink.withdraw_card)(ts, closed)?
       None => ()
     }
     self.sign_ins.set(key, closed)
@@ -357,7 +357,7 @@ pub fn BrowserManager::handle_sign_in(
       message: "sign_in completed for " + req.site,
     }
     match existing.card_ts {
-      Some(ts) => (self.card_sink.withdraw_card)(ts, done_card)?
+      Some(ts) => (sink.withdraw_card)(ts, done_card)?
       None => ()
     }
     self.sign_ins.set(key, done_card)
@@ -381,7 +381,7 @@ pub fn BrowserManager::handle_sign_in(
         tab: existing.tab,
         message: "sign_in stuck: " + what,
       }
-      let ts = (self.card_sink.post_card)(draft)?
+      let ts = (sink.post_card)(draft)?
       let stuck_card = signin_proto::SignInCardState::{
         id: draft.id,
         session: draft.session,
@@ -416,7 +416,7 @@ pub fn BrowserManager::handle_sign_in(
       tab: existing.tab,
       message: "reasked sign_in card " + existing.id,
     }
-    let ts = (self.card_sink.post_card)(draft)?
+    let ts = (sink.post_card)(draft)?
     let reopened = signin_proto::SignInCardState::{
       id: draft.id,
       session: draft.session,
@@ -446,7 +446,7 @@ pub fn BrowserManager::handle_sign_in(
     tab: req.tab,
     message: "created sign_in card " + id + " for " + req.site,
   }
-  let ts = (self.card_sink.post_card)(draft)?
+  let ts = (sink.post_card)(draft)?
   let card = signin_proto::SignInCardState::{
     id: draft.id,
     session: draft.session,

@@ -23,10 +23,10 @@ enum ConnectsCmd {
   RegisterTerminalRecord(String, String, String, Int, Int, Channel[Unit])
   CloseTerminalRecord(String, Channel[Unit])
   HandleSignIn(String, Channel[Result[String, String]])
-  DriveWalk(String, Bool, Channel[Result[String, String]])
-  DrivePart(String, Bool, Channel[Result[String, String]])
-  DriveTransferPost(String, Bool, Channel[Result[String, String]])
-  DriveRelease(String, Bool, Channel[Result[Int, String]])
+  DriveWalk(String, DriveCaller, Channel[Result[String, String]])
+  DrivePart(String, DriveCaller, Channel[Result[String, String]])
+  DriveTransferPost(String, DriveCaller, Channel[Result[String, String]])
+  DriveRelease(String, DriveCaller, Channel[Result[Int, String]])
 }
 
 pub struct ConnectsHandle {
@@ -48,8 +48,13 @@ pub fn ConnectsRoutes::new(
   ConnectsRoutes::{ handle: handle, viewer_of: viewer_of, pty_cmd: "/bin/sh" }
 }
 
-// Mounts all Connects / Screens / Terminals (real PTY duplex + viewer auth) /
-// Drive (trusted roots only) / sign_in routes onto `host_http::Routes`.
+fn caller_for_viewer(v : TerminalViewer) -> DriveCaller {
+  if v.read_only { DriveCaller::read_only() } else { DriveCaller::member_rw() }
+}
+
+// Mounts all Connects / Screens / Terminals / Drive (trusted roots + full DriveCaller) /
+// sign_in routes onto `host_http::Routes`. For true async PTY stdout push without
+// inbound request traffic, also expose `ConnectsRoutes::serve_http` (`http_server.pion`).
 pub fn ConnectsRoutes::register(self : ConnectsRoutes, routes : host_http::Routes) -> Unit {
   let h = self.handle
   let viewer_of = self.viewer_of
@@ -65,10 +70,10 @@ pub fn ConnectsRoutes::register(self : ConnectsRoutes, routes : host_http::Route
     host_http::Handler::Respond(host_http::Reply::{ status: 200, body: h.list_terminals_json() })
   }))
   routes.add("POST", "/admin/api/drive/walk", host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
-    let viewer = viewer_of(req)
+    let caller = caller_for_viewer(viewer_of(req))
     host_http::Handler::Json(fn(v : json::JsonValue) -> host_http::Reply {
       match drive_io_proto::DriveWalkRequest::from_json(json::stringify(v)) {
-        Ok(dreq) => match h.drive_walk(dreq, !viewer.read_only) {
+        Ok(dreq) => match h.drive_walk(dreq, caller) {
           Ok(res) => host_http::Reply::{ status: 200, body: res.to_json() }
           Err(e) => host_http::Reply::{ status: 403, body: "{\"error\":\"" + e + "\"}" }
         }
@@ -77,10 +82,10 @@ pub fn ConnectsRoutes::register(self : ConnectsRoutes, routes : host_http::Route
     })
   }))
   routes.add("POST", "/admin/api/drive/part", host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
-    let viewer = viewer_of(req)
+    let caller = caller_for_viewer(viewer_of(req))
     host_http::Handler::Json(fn(v : json::JsonValue) -> host_http::Reply {
       match drive_io_proto::DrivePartRequest::from_json(json::stringify(v)) {
-        Ok(dreq) => match h.drive_part(dreq, !viewer.read_only) {
+        Ok(dreq) => match h.drive_part(dreq, caller) {
           Ok(res) => host_http::Reply::{ status: 200, body: res.to_json() }
           Err(e) => host_http::Reply::{ status: 403, body: "{\"error\":\"" + e + "\"}" }
         }
@@ -89,10 +94,10 @@ pub fn ConnectsRoutes::register(self : ConnectsRoutes, routes : host_http::Route
     })
   }))
   routes.add("POST", "/admin/api/drive/transfers", host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
-    let viewer = viewer_of(req)
+    let caller = caller_for_viewer(viewer_of(req))
     host_http::Handler::Json(fn(v : json::JsonValue) -> host_http::Reply {
       match drive_transfer_proto::DriveTransferPostRequest::from_json(json::stringify(v)) {
-        Ok(dreq) => match h.drive_transfer_post(dreq, !viewer.read_only) {
+        Ok(dreq) => match h.drive_transfer_post(dreq, caller) {
           Ok(res) => host_http::Reply::{ status: 200, body: res.to_json() }
           Err(e) => host_http::Reply::{ status: 403, body: "{\"error\":\"" + e + "\"}" }
         }
@@ -101,10 +106,10 @@ pub fn ConnectsRoutes::register(self : ConnectsRoutes, routes : host_http::Route
     })
   }))
   routes.add("POST", "/admin/api/drive/release", host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
-    let viewer = viewer_of(req)
+    let caller = caller_for_viewer(viewer_of(req))
     host_http::Handler::Json(fn(v : json::JsonValue) -> host_http::Reply {
       match drive_io_proto::DriveReleaseRequest::from_json(json::stringify(v)) {
-        Ok(dreq) => match h.drive_release(dreq, !viewer.read_only) {
+        Ok(dreq) => match h.drive_release(dreq, caller) {
           Ok(n) => host_http::Reply::{ status: 200, body: "{\"released\":" + n.to_string() + "}" }
           Err(e) => host_http::Reply::{ status: 403, body: "{\"error\":\"" + e + "\"}" }
         }
@@ -123,8 +128,6 @@ pub fn ConnectsRoutes::register(self : ConnectsRoutes, routes : host_http::Route
       }
     })
   }))
-  // Real PTY duplex route: enforces trusted viewer read_only, spawns real PTY on
-  // streaming head before request EOF, forwards stdin/resize/stdout, and cleans up on close.
   routes.add("POST", "/admin/api/terminals/new/view", host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
     let viewer = viewer_of(req)
     if viewer.read_only {
@@ -304,10 +307,10 @@ pub fn ConnectsHandle::handle_sign_in(
 pub fn ConnectsHandle::drive_walk(
   self : ConnectsHandle,
   req : drive_io_proto::DriveWalkRequest,
-  allow_write : Bool,
+  caller : DriveCaller,
 ) -> Result[drive_io_proto::DriveWalkResponse, String] {
   let ch : Channel[Result[String, String]] = Channel::new(1)
-  if !self.box.send(ConnectsCmd::DriveWalk(req.to_json(), allow_write, ch)) { return Err("connects actor stopped") }
+  if !self.box.send(ConnectsCmd::DriveWalk(req.to_json(), caller, ch)) { return Err("connects actor stopped") }
   let raw = ch.recv().unwrap_or(Err("connects actor stopped"))?
   drive_io_proto::DriveWalkResponse::from_json(raw)
 }
@@ -315,10 +318,10 @@ pub fn ConnectsHandle::drive_walk(
 pub fn ConnectsHandle::drive_part(
   self : ConnectsHandle,
   req : drive_io_proto::DrivePartRequest,
-  allow_write : Bool,
+  caller : DriveCaller,
 ) -> Result[drive_io_proto::DrivePartResponse, String] {
   let ch : Channel[Result[String, String]] = Channel::new(1)
-  if !self.box.send(ConnectsCmd::DrivePart(req.to_json(), allow_write, ch)) { return Err("connects actor stopped") }
+  if !self.box.send(ConnectsCmd::DrivePart(req.to_json(), caller, ch)) { return Err("connects actor stopped") }
   let raw = ch.recv().unwrap_or(Err("connects actor stopped"))?
   drive_io_proto::DrivePartResponse::from_json(raw)
 }
@@ -326,10 +329,10 @@ pub fn ConnectsHandle::drive_part(
 pub fn ConnectsHandle::drive_transfer_post(
   self : ConnectsHandle,
   req : drive_transfer_proto::DriveTransferPostRequest,
-  allow_write : Bool,
+  caller : DriveCaller,
 ) -> Result[drive_transfer_proto::DriveTransferState, String] {
   let ch : Channel[Result[String, String]] = Channel::new(1)
-  if !self.box.send(ConnectsCmd::DriveTransferPost(req.to_json(), allow_write, ch)) { return Err("connects actor stopped") }
+  if !self.box.send(ConnectsCmd::DriveTransferPost(req.to_json(), caller, ch)) { return Err("connects actor stopped") }
   let raw = ch.recv().unwrap_or(Err("connects actor stopped"))?
   drive_transfer_proto::DriveTransferState::from_json(raw)
 }
@@ -337,10 +340,10 @@ pub fn ConnectsHandle::drive_transfer_post(
 pub fn ConnectsHandle::drive_release(
   self : ConnectsHandle,
   req : drive_io_proto::DriveReleaseRequest,
-  allow_write : Bool,
+  caller : DriveCaller,
 ) -> Result[Int, String] {
   let ch : Channel[Result[Int, String]] = Channel::new(1)
-  if !self.box.send(ConnectsCmd::DriveRelease(req.to_json(), allow_write, ch)) { return Err("connects actor stopped") }
+  if !self.box.send(ConnectsCmd::DriveRelease(req.to_json(), caller, ch)) { return Err("connects actor stopped") }
   ch.recv().unwrap_or(Err("connects actor stopped"))
 }
 
@@ -348,6 +351,7 @@ fn connects_actor_loop(
   w : World,
   data_dir : String,
   farview_bin : String,
+  card_sink : Option[SignInCardSink],
   box : host_runtime::Mailbox[ConnectsCmd],
   stop : host_runtime::CancelToken,
   ready : Channel[Bool],
@@ -366,7 +370,7 @@ fn connects_actor_loop(
     return
   }
   let channels : Map[String, ChannelRecord] = Map::new()
-  let browser = BrowserManager::new(data_dir, farview_bin, SignInCardSink::noop())
+  let browser = BrowserManager::new(data_dir, farview_bin, card_sink)
   let drive = DriveManager::new()
   let drive_roots = DriveRootRegistry::new()
   let screens = ScreensRegistry::new()
@@ -397,10 +401,6 @@ fn connects_actor_loop(
     }
   }
   reactor.close(w)
-}
-
-fn caller_of_flag(allow_write : Bool) -> DriveCaller {
-  if allow_write { DriveCaller::member_rw() } else { DriveCaller::read_only() }
 }
 
 fn dispatch_cmd(
@@ -490,9 +490,9 @@ fn dispatch_cmd(
       }
       let _ = reply.send(res)
     }
-    DriveWalk(raw, allow_write, reply) => {
+    DriveWalk(raw, caller, reply) => {
       let res = match drive_io_proto::DriveWalkRequest::from_json(raw) {
-        Ok(req) => match drive_walk(drive_roots, caller_of_flag(allow_write), req) {
+        Ok(req) => match drive_walk(drive_roots, caller, req) {
           Ok(wres) => Ok(wres.to_json())
           Err(e) => Err(e)
         }
@@ -500,9 +500,9 @@ fn dispatch_cmd(
       }
       let _ = reply.send(res)
     }
-    DrivePart(raw, allow_write, reply) => {
+    DrivePart(raw, caller, reply) => {
       let res = match drive_io_proto::DrivePartRequest::from_json(raw) {
-        Ok(req) => match drive_part(drive_roots, caller_of_flag(allow_write), req) {
+        Ok(req) => match drive_part(drive_roots, caller, req) {
           Ok(pres) => Ok(pres.to_json())
           Err(e) => Err(e)
         }
@@ -510,9 +510,9 @@ fn dispatch_cmd(
       }
       let _ = reply.send(res)
     }
-    DriveTransferPost(raw, allow_write, reply) => {
+    DriveTransferPost(raw, caller, reply) => {
       let res = match drive_transfer_proto::DriveTransferPostRequest::from_json(raw) {
-        Ok(req) => match drive.transfers_post(drive_roots, caller_of_flag(allow_write), req) {
+        Ok(req) => match drive.transfers_post(drive_roots, caller, req) {
           Ok(st) => Ok(st.to_json())
           Err(e) => Err(e)
         }
@@ -520,9 +520,9 @@ fn dispatch_cmd(
       }
       let _ = reply.send(res)
     }
-    DriveRelease(raw, allow_write, reply) => {
+    DriveRelease(raw, caller, reply) => {
       let res = match drive_io_proto::DriveReleaseRequest::from_json(raw) {
-        Ok(req) => drive_release(drive_roots, caller_of_flag(allow_write), req)
+        Ok(req) => drive_release(drive_roots, caller, req)
         Err(e) => Err(e)
       }
       let _ = reply.send(res)
@@ -530,10 +530,11 @@ fn dispatch_cmd(
   }
 }
 
-pub fn with_connects(
+pub fn with_connects_with_sink(
   w : World,
   data_dir : String,
   farview_bin : String,
+  card_sink_factory : () -> Option[SignInCardSink],
   run : (ConnectsHandle) -> Unit,
 ) -> Result[Unit, String] {
   let opened : Result[host_runtime::Mailbox[ConnectsCmd], String] = host_runtime::Mailbox::new(64)
@@ -542,7 +543,11 @@ pub fn with_connects(
   let stop = host_runtime::CancelToken::new()
   let started = AtomicInt::new(0)
   scope(w, fn(s : Scope) -> Unit {
-    spawn(s, fn() -> Unit { connects_actor_loop(w, data_dir, farview_bin, box, stop, ready) })
+    let factory = card_sink_factory
+    spawn(s, fn() -> Unit {
+      let sink = (move factory)()
+      connects_actor_loop(w, data_dir, farview_bin, sink, box, stop, ready)
+    })
     if ready.recv() == Some(true) {
       started.store(1)
       run(ConnectsHandle::{ box: box, stop: stop, data_dir: data_dir })
@@ -551,4 +556,13 @@ pub fn with_connects(
   })
   box.release(w)
   if started.load() == 1 { Ok(()) } else { Err("cannot start connects actor") }
+}
+
+pub fn with_connects(
+  w : World,
+  data_dir : String,
+  farview_bin : String,
+  run : (ConnectsHandle) -> Unit,
+) -> Result[Unit, String] {
+  with_connects_with_sink(w, data_dir, farview_bin, fn() -> Option[SignInCardSink] { None }, run)
 }

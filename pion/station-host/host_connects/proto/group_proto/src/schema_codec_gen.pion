@@ -187,15 +187,17 @@ fn _cg_sort_strings(xs : Array[String]) -> Unit {
 
 pub fn GroupEventFrame::to_json_value(self : GroupEventFrame) -> base_codec::Json {
   let _fields : Array[(String, base_codec::Json)] = []
+  _fields.push(("v", base_codec::json_int(self.v)))
   _fields.push(("space", base_codec::json_str(self.space)))
   _fields.push(("author", base_codec::json_str(self.author)))
   _fields.push(("device", base_codec::json_str(self.device)))
   _fields.push(("dseq", base_codec::json_int64(self.dseq)))
-  _fields.push(("hlc", base_codec::json_int64(self.hlc)))
+  _fields.push(("hlc", { let _arr0 : Array[base_codec::Json] = []; for _i0 in 0..<self.hlc.length() { _arr0.push(base_codec::json_int64(self.hlc[_i0])) }; base_codec::json_arr(_arr0) }))
   _fields.push(("prev", base_codec::json_str(self.prev)))
   _fields.push(("topic", base_codec::json_str(self.topic)))
   _fields.push(("kind", base_codec::json_str(self.kind)))
-  _fields.push(("body", base_codec::json_str(self.body)))
+  _fields.push(("enc", base_codec::json_int(self.enc)))
+  _fields.push(("body", self.body))
   match self.sig {
     Some(_v) => _fields.push(("sig", base_codec::json_str(_v)))
     None => ()
@@ -211,6 +213,14 @@ fn GroupEventFrame::_from_json_at(v : base_codec::Json, path : String) -> Result
   let _fs = match _cg_obj(v, path) {
     Ok(x) => x
     Err(e) => return Err(e)
+  }
+  let f_v = match base_codec::json_obj_get(_fs, "v") {
+    None => return Err(path + "." + "v" + ": missing required field")
+    Some(_raw) =>
+    match _cg_int(_raw, path + "." + "v") {
+      Ok(_x) => _x
+      Err(e) => return Err(e)
+    }
   }
   let f_space = match base_codec::json_obj_get(_fs, "space") {
     None => return Err(path + "." + "space" + ": missing required field")
@@ -247,7 +257,7 @@ fn GroupEventFrame::_from_json_at(v : base_codec::Json, path : String) -> Result
   let f_hlc = match base_codec::json_obj_get(_fs, "hlc") {
     None => return Err(path + "." + "hlc" + ": missing required field")
     Some(_raw) =>
-    match _cg_int64(_raw, path + "." + "hlc") {
+    match match _cg_arr(_raw, path + "." + "hlc") { Err(_ae0) => Err(_ae0); Ok(_xs0) => { let _out0 = []; let mut _aerr = ""; for _i0 in 0..<_xs0.length() { match _cg_int64(_xs0[_i0], path + "." + "hlc" + "[" + _i0.to_string() + "]") { Ok(_it0) => _out0.push(_it0); Err(_ae0) => { _aerr = _ae0; break } } }; if _aerr.length() > 0 { Err(_aerr) } else { Ok(_out0) } } } {
       Ok(_x) => _x
       Err(e) => return Err(e)
     }
@@ -276,10 +286,18 @@ fn GroupEventFrame::_from_json_at(v : base_codec::Json, path : String) -> Result
       Err(e) => return Err(e)
     }
   }
+  let f_enc = match base_codec::json_obj_get(_fs, "enc") {
+    None => return Err(path + "." + "enc" + ": missing required field")
+    Some(_raw) =>
+    match _cg_int(_raw, path + "." + "enc") {
+      Ok(_x) => _x
+      Err(e) => return Err(e)
+    }
+  }
   let f_body = match base_codec::json_obj_get(_fs, "body") {
     None => return Err(path + "." + "body" + ": missing required field")
     Some(_raw) =>
-    match _cg_str(_raw, path + "." + "body") {
+    match Ok(_raw) {
       Ok(_x) => _x
       Err(e) => return Err(e)
     }
@@ -294,6 +312,7 @@ fn GroupEventFrame::_from_json_at(v : base_codec::Json, path : String) -> Result
     }
   }
   Ok(GroupEventFrame::{
+    v: f_v,
     space: f_space,
     author: f_author,
     device: f_device,
@@ -302,6 +321,7 @@ fn GroupEventFrame::_from_json_at(v : base_codec::Json, path : String) -> Result
     prev: f_prev,
     topic: f_topic,
     kind: f_kind,
+    enc: f_enc,
     body: f_body,
     sig: f_sig,
   })

@@ -244,27 +244,163 @@ pub fn CommaTaskCursor::from_json(raw : String) -> Result[CommaTaskCursor, Strin
   }
 }
 
-pub fn CommaToolRequest::to_json_value(self : CommaToolRequest) -> base_codec::Json {
+pub fn CommaToolContext::to_json_value(self : CommaToolContext) -> base_codec::Json {
   let _fields : Array[(String, base_codec::Json)] = []
-  _fields.push(("id", base_codec::json_str(self.id)))
-  _fields.push(("protocol", base_codec::json_str(self.protocol)))
-  _fields.push(("op", base_codec::json_str(self.op)))
-  match self.path {
-    Some(_v) => _fields.push(("path", base_codec::json_str(_v)))
-    None => ()
-  }
-  match self.content {
-    Some(_v) => _fields.push(("content", base_codec::json_str(_v)))
-    None => ()
-  }
-  match self.command {
-    Some(_v) => _fields.push(("command", base_codec::json_str(_v)))
-    None => ()
-  }
   match self.workspace {
     Some(_v) => _fields.push(("workspace", base_codec::json_str(_v)))
     None => ()
   }
+  match self.user_id {
+    Some(_v) => _fields.push(("user_id", base_codec::json_str(_v)))
+    None => ()
+  }
+  match self.user_email {
+    Some(_v) => _fields.push(("user_email", base_codec::json_str(_v)))
+    None => ()
+  }
+  match self.agent {
+    Some(_v) => _fields.push(("agent", base_codec::json_str(_v)))
+    None => ()
+  }
+  match self.conversation {
+    Some(_v) => _fields.push(("conversation", base_codec::json_str(_v)))
+    None => ()
+  }
+  base_codec::json_obj(_fields)
+}
+
+pub fn CommaToolContext::to_json(self : CommaToolContext) -> String {
+  base_codec::json_stringify(self.to_json_value())
+}
+
+fn CommaToolContext::_from_json_at(v : base_codec::Json, path : String) -> Result[CommaToolContext, String] {
+  let _fs = match _cg_obj(v, path) {
+    Ok(x) => x
+    Err(e) => return Err(e)
+  }
+  let f_workspace = match base_codec::json_obj_get(_fs, "workspace") {
+    None => None
+    Some(base_codec::Json::Null) => None
+    Some(_raw) =>
+    match _cg_str(_raw, path + "." + "workspace") {
+      Ok(_x) => Some(_x)
+      Err(e) => return Err(e)
+    }
+  }
+  let f_user_id = match base_codec::json_obj_get(_fs, "user_id") {
+    None => None
+    Some(base_codec::Json::Null) => None
+    Some(_raw) =>
+    match _cg_str(_raw, path + "." + "user_id") {
+      Ok(_x) => Some(_x)
+      Err(e) => return Err(e)
+    }
+  }
+  let f_user_email = match base_codec::json_obj_get(_fs, "user_email") {
+    None => None
+    Some(base_codec::Json::Null) => None
+    Some(_raw) =>
+    match _cg_str(_raw, path + "." + "user_email") {
+      Ok(_x) => Some(_x)
+      Err(e) => return Err(e)
+    }
+  }
+  let f_agent = match base_codec::json_obj_get(_fs, "agent") {
+    None => None
+    Some(base_codec::Json::Null) => None
+    Some(_raw) =>
+    match _cg_str(_raw, path + "." + "agent") {
+      Ok(_x) => Some(_x)
+      Err(e) => return Err(e)
+    }
+  }
+  let f_conversation = match base_codec::json_obj_get(_fs, "conversation") {
+    None => None
+    Some(base_codec::Json::Null) => None
+    Some(_raw) =>
+    match _cg_str(_raw, path + "." + "conversation") {
+      Ok(_x) => Some(_x)
+      Err(e) => return Err(e)
+    }
+  }
+  Ok(CommaToolContext::{
+    workspace: f_workspace,
+    user_id: f_user_id,
+    user_email: f_user_email,
+    agent: f_agent,
+    conversation: f_conversation,
+  })
+}
+
+pub fn CommaToolContext::from_json_value(v : base_codec::Json) -> Result[CommaToolContext, String] {
+  CommaToolContext::_from_json_at(v, "$")
+}
+
+pub fn CommaToolContext::from_json(raw : String) -> Result[CommaToolContext, String] {
+  match base_codec::json_parse(raw) {
+    base_codec::JsonParseResult::Ok(j) => CommaToolContext::from_json_value(j)
+    base_codec::JsonParseResult::Err(e) => Err("invalid JSON: " + e)
+  }
+}
+
+pub fn CommaToolError::to_json_value(self : CommaToolError) -> base_codec::Json {
+  let _fields : Array[(String, base_codec::Json)] = []
+  _fields.push(("code", base_codec::json_str(self.code)))
+  _fields.push(("message", base_codec::json_str(self.message)))
+  base_codec::json_obj(_fields)
+}
+
+pub fn CommaToolError::to_json(self : CommaToolError) -> String {
+  base_codec::json_stringify(self.to_json_value())
+}
+
+fn CommaToolError::_from_json_at(v : base_codec::Json, path : String) -> Result[CommaToolError, String] {
+  let _fs = match _cg_obj(v, path) {
+    Ok(x) => x
+    Err(e) => return Err(e)
+  }
+  let f_code = match base_codec::json_obj_get(_fs, "code") {
+    None => return Err(path + "." + "code" + ": missing required field")
+    Some(_raw) =>
+    match _cg_str(_raw, path + "." + "code") {
+      Ok(_x) => _x
+      Err(e) => return Err(e)
+    }
+  }
+  let f_message = match base_codec::json_obj_get(_fs, "message") {
+    None => return Err(path + "." + "message" + ": missing required field")
+    Some(_raw) =>
+    match _cg_str(_raw, path + "." + "message") {
+      Ok(_x) => _x
+      Err(e) => return Err(e)
+    }
+  }
+  Ok(CommaToolError::{
+    code: f_code,
+    message: f_message,
+  })
+}
+
+pub fn CommaToolError::from_json_value(v : base_codec::Json) -> Result[CommaToolError, String] {
+  CommaToolError::_from_json_at(v, "$")
+}
+
+pub fn CommaToolError::from_json(raw : String) -> Result[CommaToolError, String] {
+  match base_codec::json_parse(raw) {
+    base_codec::JsonParseResult::Ok(j) => CommaToolError::from_json_value(j)
+    base_codec::JsonParseResult::Err(e) => Err("invalid JSON: " + e)
+  }
+}
+
+pub fn CommaToolRequest::to_json_value(self : CommaToolRequest) -> base_codec::Json {
+  let _fields : Array[(String, base_codec::Json)] = []
+  _fields.push(("op", base_codec::json_str(self.op)))
+  match self.id {
+    Some(_v) => _fields.push(("id", base_codec::json_str(_v)))
+    None => ()
+  }
+  _fields.push(("context", self.context.to_json_value()))
+  _fields.push(("args", self.args))
   base_codec::json_obj(_fields)
 }
 
@@ -277,22 +413,6 @@ fn CommaToolRequest::_from_json_at(v : base_codec::Json, path : String) -> Resul
     Ok(x) => x
     Err(e) => return Err(e)
   }
-  let f_id = match base_codec::json_obj_get(_fs, "id") {
-    None => return Err(path + "." + "id" + ": missing required field")
-    Some(_raw) =>
-    match _cg_str(_raw, path + "." + "id") {
-      Ok(_x) => _x
-      Err(e) => return Err(e)
-    }
-  }
-  let f_protocol = match base_codec::json_obj_get(_fs, "protocol") {
-    None => return Err(path + "." + "protocol" + ": missing required field")
-    Some(_raw) =>
-    match _cg_str(_raw, path + "." + "protocol") {
-      Ok(_x) => _x
-      Err(e) => return Err(e)
-    }
-  }
   let f_op = match base_codec::json_obj_get(_fs, "op") {
     None => return Err(path + "." + "op" + ": missing required field")
     Some(_raw) =>
@@ -301,50 +421,36 @@ fn CommaToolRequest::_from_json_at(v : base_codec::Json, path : String) -> Resul
       Err(e) => return Err(e)
     }
   }
-  let f_path = match base_codec::json_obj_get(_fs, "path") {
+  let f_id = match base_codec::json_obj_get(_fs, "id") {
     None => None
     Some(base_codec::Json::Null) => None
     Some(_raw) =>
-    match _cg_str(_raw, path + "." + "path") {
+    match _cg_str(_raw, path + "." + "id") {
       Ok(_x) => Some(_x)
       Err(e) => return Err(e)
     }
   }
-  let f_content = match base_codec::json_obj_get(_fs, "content") {
-    None => None
-    Some(base_codec::Json::Null) => None
+  let f_context = match base_codec::json_obj_get(_fs, "context") {
+    None => return Err(path + "." + "context" + ": missing required field")
     Some(_raw) =>
-    match _cg_str(_raw, path + "." + "content") {
-      Ok(_x) => Some(_x)
+    match CommaToolContext::_from_json_at(_raw, path + "." + "context") {
+      Ok(_x) => _x
       Err(e) => return Err(e)
     }
   }
-  let f_command = match base_codec::json_obj_get(_fs, "command") {
-    None => None
-    Some(base_codec::Json::Null) => None
+  let f_args = match base_codec::json_obj_get(_fs, "args") {
+    None => return Err(path + "." + "args" + ": missing required field")
     Some(_raw) =>
-    match _cg_str(_raw, path + "." + "command") {
-      Ok(_x) => Some(_x)
-      Err(e) => return Err(e)
-    }
-  }
-  let f_workspace = match base_codec::json_obj_get(_fs, "workspace") {
-    None => None
-    Some(base_codec::Json::Null) => None
-    Some(_raw) =>
-    match _cg_str(_raw, path + "." + "workspace") {
-      Ok(_x) => Some(_x)
+    match Ok(_raw) {
+      Ok(_x) => _x
       Err(e) => return Err(e)
     }
   }
   Ok(CommaToolRequest::{
-    id: f_id,
-    protocol: f_protocol,
     op: f_op,
-    path: f_path,
-    content: f_content,
-    command: f_command,
-    workspace: f_workspace,
+    id: f_id,
+    context: f_context,
+    args: f_args,
   })
 }
 
@@ -361,18 +467,13 @@ pub fn CommaToolRequest::from_json(raw : String) -> Result[CommaToolRequest, Str
 
 pub fn CommaToolResponse::to_json_value(self : CommaToolResponse) -> base_codec::Json {
   let _fields : Array[(String, base_codec::Json)] = []
-  _fields.push(("id", base_codec::json_str(self.id)))
   _fields.push(("ok", base_codec::json_bool(self.ok)))
-  match self.code {
-    Some(_v) => _fields.push(("code", base_codec::json_str(_v)))
+  match self.result {
+    Some(_v) => _fields.push(("result", _v))
     None => ()
   }
-  match self.message {
-    Some(_v) => _fields.push(("message", base_codec::json_str(_v)))
-    None => ()
-  }
-  match self.data {
-    Some(_v) => _fields.push(("data", _v))
+  match self.error {
+    Some(_v) => _fields.push(("error", _v.to_json_value()))
     None => ()
   }
   base_codec::json_obj(_fields)
@@ -387,14 +488,6 @@ fn CommaToolResponse::_from_json_at(v : base_codec::Json, path : String) -> Resu
     Ok(x) => x
     Err(e) => return Err(e)
   }
-  let f_id = match base_codec::json_obj_get(_fs, "id") {
-    None => return Err(path + "." + "id" + ": missing required field")
-    Some(_raw) =>
-    match _cg_str(_raw, path + "." + "id") {
-      Ok(_x) => _x
-      Err(e) => return Err(e)
-    }
-  }
   let f_ok = match base_codec::json_obj_get(_fs, "ok") {
     None => return Err(path + "." + "ok" + ": missing required field")
     Some(_raw) =>
@@ -403,25 +496,7 @@ fn CommaToolResponse::_from_json_at(v : base_codec::Json, path : String) -> Resu
       Err(e) => return Err(e)
     }
   }
-  let f_code = match base_codec::json_obj_get(_fs, "code") {
-    None => None
-    Some(base_codec::Json::Null) => None
-    Some(_raw) =>
-    match _cg_str(_raw, path + "." + "code") {
-      Ok(_x) => Some(_x)
-      Err(e) => return Err(e)
-    }
-  }
-  let f_message = match base_codec::json_obj_get(_fs, "message") {
-    None => None
-    Some(base_codec::Json::Null) => None
-    Some(_raw) =>
-    match _cg_str(_raw, path + "." + "message") {
-      Ok(_x) => Some(_x)
-      Err(e) => return Err(e)
-    }
-  }
-  let f_data = match base_codec::json_obj_get(_fs, "data") {
+  let f_result = match base_codec::json_obj_get(_fs, "result") {
     None => None
     Some(base_codec::Json::Null) => None
     Some(_raw) =>
@@ -430,12 +505,19 @@ fn CommaToolResponse::_from_json_at(v : base_codec::Json, path : String) -> Resu
       Err(e) => return Err(e)
     }
   }
+  let f_error = match base_codec::json_obj_get(_fs, "error") {
+    None => None
+    Some(base_codec::Json::Null) => None
+    Some(_raw) =>
+    match CommaToolError::_from_json_at(_raw, path + "." + "error") {
+      Ok(_x) => Some(_x)
+      Err(e) => return Err(e)
+    }
+  }
   Ok(CommaToolResponse::{
-    id: f_id,
     ok: f_ok,
-    code: f_code,
-    message: f_message,
-    data: f_data,
+    result: f_result,
+    error: f_error,
   })
 }
 

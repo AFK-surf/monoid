@@ -343,16 +343,28 @@ fn last_dot_index(s : String) -> Int {
   idx
 }
 
-fn pick_free_name(root_fd : Int, base : String, name : String, is_dir : Bool) -> String {
+fn pick_free_name(
+  to_root : TrustedRoot,
+  base : String,
+  name : String,
+  is_dir : Bool,
+  reserved : Map[String, Bool],
+) -> String {
   let dot = if is_dir { -1 } else { last_dot_index(name) }
   let (stem, ext) = if dot > 0 { (name.slice(0, dot), name.slice(dot, name.length())) } else { (name, "") }
   let mut n = 2
   while n < 1000 {
     let cand = stem + " " + n.to_string() + ext
-    match stat_rel(root_fd, join_rel(base, cand)) {
-      Err(_) => return cand
-      Ok(_) => n = n + 1
+    let cand_rel = join_rel(base, cand)
+    let cand_canon = canonical_of(to_root, cand_rel)
+    let taken_in_batch = reserved.get(cand_canon) == Some(true)
+    if !taken_in_batch {
+      match stat_rel(to_root.dirfd, cand_rel) {
+        Err(_) => return cand
+        Ok(_) => ()
+      }
     }
+    n = n + 1
   }
   stem + " copy" + ext
 }
@@ -430,28 +442,48 @@ pub fn DriveManager::transfers_post_with_reader(
       }
     }
   }
-  // Phase 2: validate conflict decisions before mutating any destination entry.
+  // Phase 2: plan target names with batch-wide canonical uniqueness reservation BEFORE any mutation.
   let placed : Map[String, String] = Map::new()
   let skipped : Map[String, Bool] = Map::new()
+  let reserved : Map[String, Bool] = Map::new()
   let to_remove : Array[String] = []
+  let seen_src : Map[String, Bool] = Map::new()
   for name in req.names {
+    if seen_src.get(name) == Some(true) {
+      return Err("invalid_request: duplicate source name in batch: " + name)
+    }
+    seen_src.set(name, true)
     let dest_rel = join_rel(to_base, name)
-    match stat_rel(to_root.dirfd, dest_rel) {
-      Ok((existing_kind, _)) => {
-        match req.conflicts.get(name) {
-          Some(Skip) => { skipped.set(name, true) }
-          Some(Keep) => {
-            let free = pick_free_name(to_root.dirfd, to_base, name, existing_kind == 2)
-            placed.set(name, free)
+    let dest_canon = canonical_of(to_root, dest_rel)
+    let on_disk = stat_rel(to_root.dirfd, dest_rel)
+    let taken_in_batch = reserved.get(dest_canon) == Some(true)
+    let exists_or_taken = on_disk.is_ok() || taken_in_batch
+    if exists_or_taken {
+      let existing_is_dir = match on_disk { Ok((k, _)) => k == 2; Err(_) => false }
+      match req.conflicts.get(name) {
+        Some(Skip) => { skipped.set(name, true) }
+        Some(Keep) => {
+          let free = pick_free_name(to_root, to_base, name, existing_is_dir, reserved)
+          let free_canon = canonical_of(to_root, join_rel(to_base, free))
+          if reserved.get(free_canon) == Some(true) {
+            return Err("conflict: batch target collision for " + name)
           }
-          Some(Replace) => {
-            to_remove.push(dest_rel)
-            placed.set(name, name)
-          }
-          None => return Err("exists: destination " + name + " already exists without conflict decision")
+          reserved.set(free_canon, true)
+          placed.set(name, free)
         }
+        Some(Replace) => {
+          if taken_in_batch {
+            return Err("conflict: cannot replace a target already reserved in the same batch: " + name)
+          }
+          reserved.set(dest_canon, true)
+          to_remove.push(dest_rel)
+          placed.set(name, name)
+        }
+        None => return Err("exists: destination " + name + " already exists or collides in batch without conflict decision")
       }
-      Err(_) => placed.set(name, name)
+    } else {
+      reserved.set(dest_canon, true)
+      placed.set(name, name)
     }
   }
   for dest_rel in to_remove {

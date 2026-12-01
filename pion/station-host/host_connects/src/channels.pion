@@ -66,15 +66,36 @@ fn kind_eq(a : connects_proto::ConnectKind, b : connects_proto::ConnectKind) -> 
   }
 }
 
-// ── URL Origin & Slack Host Validation (station/src/slack/web.ts:124) ──
+// ── Strict URL Normalization & Slack Host Validation (station/src/slack/web.ts:124) ──
 
 struct ParsedUrl {
   scheme : String
   host : String
   origin : String
+  canonical : String
 }
 
-fn parse_url_origin(raw : String) -> Result[ParsedUrl, String] {
+fn parse_port_digits(s : String) -> Result[Int, String] {
+  if s == "" || s.length() > 5 { return Err("invalid port") }
+  let mut v = 0
+  for i in 0..<s.length() {
+    let c = s.code_unit_at(i)
+    if c < 48 || c > 57 { return Err("non-digit port") }
+    v = v * 10 + (c - 48)
+  }
+  if v < 1 || v > 65535 { return Err("port out of range") }
+  Ok(v)
+}
+
+fn parse_and_normalize_url(raw : String) -> Result[ParsedUrl, String] {
+  if raw == "" { return Err("empty url") }
+  for i in 0..<raw.length() {
+    let c = raw.code_unit_at(i)
+    // Explicitly reject control chars, whitespace, and backslash (\) to prevent parser confusion.
+    if c <= 32 || c == 127 || c == 92 {
+      return Err("invalid character in url")
+    }
+  }
   let sep = raw.index_of("://")
   if sep <= 0 { return Err("invalid url: missing scheme") }
   let scheme = http::ascii_lower(raw.slice(0, sep))
@@ -90,24 +111,51 @@ fn parse_url_origin(raw : String) -> Result[ParsedUrl, String] {
     }
   }
   let authority = rest.slice(0, end)
+  let tail = rest.slice(end, rest.length())
   if authority == "" || authority.contains("@") { return Err("invalid url authority") }
   let colon = authority.index_of(":")
-  let host = http::ascii_lower(if colon < 0 { authority } else { authority.slice(0, colon) })
-  if host == "" { return Err("invalid url host") }
-  let origin = scheme + "://" + http::ascii_lower(authority)
-  Ok(ParsedUrl::{ scheme: scheme, host: host, origin: origin })
+  let (raw_host, port_opt) = if colon < 0 {
+    (authority, None)
+  } else {
+    let h = authority.slice(0, colon)
+    let p_str = authority.slice(colon + 1, authority.length())
+    if p_str.contains(":") { return Err("invalid url authority") }
+    let p = parse_port_digits(p_str)?
+    (h, Some(p))
+  }
+  let host = http::ascii_lower(raw_host)
+  if host == "" || host.starts_with(".") || host.ends_with(".") || host.contains("..") {
+    return Err("invalid url host")
+  }
+  for i in 0..<host.length() {
+    let c = host.code_unit_at(i)
+    let ok = (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 45 || c == 46
+    if !ok { return Err("invalid host character") }
+  }
+  let is_default_port = match port_opt {
+    None => true
+    Some(p) => (scheme == "https" && p == 443) || (scheme == "http" && p == 80)
+  }
+  let norm_auth = match port_opt {
+    Some(p) if !is_default_port => host + ":" + p.to_string()
+    _ => host
+  }
+  let norm_tail = if tail == "" { "/" } else if tail.starts_with("/") { tail } else { "/" + tail }
+  let origin = scheme + "://" + norm_auth
+  let canonical = origin + norm_tail
+  Ok(ParsedUrl::{ scheme: scheme, host: host, origin: origin, canonical: canonical })
 }
 
 pub fn validate_slack_download_url(url : String, configured_base : String) -> Result[String, String] {
-  let parsed = parse_url_origin(url)?
+  let parsed = parse_and_normalize_url(url)?
   let is_slack_host = parsed.scheme == "https" &&
   (parsed.host == "slack.com" ||
     parsed.host.ends_with(".slack.com") ||
     parsed.host.ends_with(".slack-edge.com"))
-  if is_slack_host { return Ok(url) }
+  if is_slack_host { return Ok(parsed.canonical) }
   if configured_base != "" {
-    let base_parsed = parse_url_origin(configured_base)?
-    if parsed.origin == base_parsed.origin { return Ok(url) }
+    let base_parsed = parse_and_normalize_url(configured_base)?
+    if parsed.origin == base_parsed.origin { return Ok(parsed.canonical) }
   }
   Err("refusing Slack Bearer on untrusted download origin: " + parsed.origin)
 }
@@ -129,6 +177,8 @@ pub struct ChannelRecord {
   pub mut reconnect_attempts : Int
   pub mut next_backoff_ms : Option[Int64]
   pub mut stop_callback_fired : Bool
+  pub mut group_dseq : Int64
+  pub mut group_prev : String
 }
 
 pub fn ChannelRecord::new(
@@ -161,6 +211,8 @@ pub fn ChannelRecord::new(
     reconnect_attempts: 0,
     next_backoff_ms: None,
     stop_callback_fired: false,
+    group_dseq: 0L,
+    group_prev: "",
   }
 }
 
@@ -444,7 +496,8 @@ fn build_feishu_outbound(
   }
 }
 
-// Aligned with station/src/group/surface.ts:792: signed event envelope sent to POST /events.
+// Aligned with station/src/group/surface.ts:792 & event.ts: signed GroupEvent (v=2, enc=0,
+// monotonic dseq, hlc=[ms,n], device=64-hex Ed25519 pubkey) sent to POST /events.
 fn build_group_outbound(
   ch : ChannelRecord,
   req : connects_proto::ConnectOutboundReq,
@@ -455,20 +508,25 @@ fn build_group_outbound(
     CardEnded => "card_ended"
     Download => "download"
   }
+  let seed = crypto::sha256(ch.bot_token.to_bytes())
+  ch.group_dseq = ch.group_dseq + 1L
+  let dseq = ch.group_dseq
   let unsigned = group_proto::GroupEventFrame::{
+    v: 2,
     space: req.channel,
     author: ch.bot_user_id,
-    device: ch.id,
-    dseq: 1L,
-    hlc: 1L,
-    prev: "",
+    device: "",
+    dseq: dseq,
+    hlc: [dseq * 1000L, 0L],
+    prev: ch.group_prev,
     topic: req.thread_ts,
     kind: kind,
-    body: req.text.unwrap_or(""),
+    enc: 0,
+    body: base_codec::json_obj([("text", base_codec::json_str(req.text.unwrap_or("")))]),
     sig: None,
   }
-  let seed = crypto::sha256(ch.bot_token.to_bytes())
   let signed = sign_group_event(seed, unsigned)?
+  ch.group_prev = group_event_id(signed)
   let body = "{\"events\":[" + signed.to_json() + "]}"
   Ok(connects_proto::ConnectOutboundBuilt::{
     method: "POST",
@@ -502,35 +560,150 @@ fn build_comma_outbound(
   })
 }
 
-// ── Group IM Channel (im/2 + signed POST /events) ──
+// ── Group Canonical JSON & Ed25519 Signing (byte-for-byte with station/src/group/event.ts) ──
+
+fn moon_order_lt(a : String, b : String) -> Bool {
+  if a.length() != b.length() { return a.length() < b.length() }
+  for i in 0..<a.length() {
+    let ca = a.code_unit_at(i)
+    let cb = b.code_unit_at(i)
+    if ca != cb { return ca < cb }
+  }
+  false
+}
+
+fn canon_escape_str(s : String) -> String {
+  let sb = StringBuilder()
+  let hex = "0123456789abcdef"
+  sb.write_string("\"")
+  for i in 0..<s.length() {
+    let c = s.code_unit_at(i)
+    if c == 34 { sb.write_string("\\\"") }
+    else if c == 92 { sb.write_string("\\\\") }
+    else if c == 10 { sb.write_string("\\n") }
+    else if c == 13 { sb.write_string("\\r") }
+    else if c == 9 { sb.write_string("\\t") }
+    else if c < 32 {
+      sb.write_string("\\u00")
+      sb.write_string(hex.slice(c / 16, c / 16 + 1))
+      sb.write_string(hex.slice(c % 16, c % 16 + 1))
+    } else {
+      sb.write_string(s.slice(i, i + 1))
+    }
+  }
+  sb.write_string("\"")
+  sb.to_string()
+}
+
+pub fn group_canonical_json(j : base_codec::Json) -> String {
+  match j {
+    Null => "null"
+    Bool(true) => "true"
+    Bool(false) => "false"
+    Num(_, repr) => repr
+    Str(s) => canon_escape_str(s)
+    Arr(items) => {
+      let sb = StringBuilder()
+      sb.write_string("[")
+      for i in 0..<items.length() {
+        if i > 0 { sb.write_string(",") }
+        sb.write_string(group_canonical_json(items[i]))
+      }
+      sb.write_string("]")
+      sb.to_string()
+    }
+    Obj(fields) => {
+      let sorted : Array[(String, base_codec::Json)] = []
+      for kv in fields { sorted.push(kv) }
+      // Insertion sort by MoonBit string order (length first, then code unit).
+      for i in 1..<sorted.length() {
+        let cur = sorted[i]
+        let mut j_idx = i
+        while j_idx > 0 && moon_order_lt(cur.0, sorted[j_idx - 1].0) {
+          sorted[j_idx] = sorted[j_idx - 1]
+          j_idx = j_idx - 1
+        }
+        sorted[j_idx] = cur
+      }
+      let sb = StringBuilder()
+      sb.write_string("{")
+      for i in 0..<sorted.length() {
+        if i > 0 { sb.write_string(",") }
+        sb.write_string(canon_escape_str(sorted[i].0))
+        sb.write_string(":")
+        sb.write_string(group_canonical_json(sorted[i].1))
+      }
+      sb.write_string("}")
+      sb.to_string()
+    }
+  }
+}
+
+pub fn group_unsigned_json(frame : group_proto::GroupEventFrame) -> base_codec::Json {
+  let h0 = if frame.hlc.length() >= 1 { frame.hlc[0] } else { 0L }
+  let h1 = if frame.hlc.length() >= 2 { frame.hlc[1] } else { 0L }
+  base_codec::json_obj([
+    ("v", base_codec::json_int(2)),
+    ("space", base_codec::json_str(frame.space)),
+    ("author", base_codec::json_str(frame.author)),
+    ("device", base_codec::json_str(frame.device)),
+    ("dseq", base_codec::json_int64(frame.dseq)),
+    ("hlc", base_codec::json_arr([base_codec::json_int64(h0), base_codec::json_int64(h1)])),
+    ("prev", base_codec::json_str(frame.prev)),
+    ("topic", base_codec::json_str(frame.topic)),
+    ("kind", base_codec::json_str(frame.kind)),
+    ("enc", base_codec::json_int(0)),
+    ("body", frame.body),
+  ])
+}
+
+pub fn group_signed_text(frame : group_proto::GroupEventFrame) -> String {
+  group_canonical_json(group_unsigned_json(frame))
+}
+
+pub fn group_event_id(frame : group_proto::GroupEventFrame) -> String {
+  crypto::sha256_hex(group_signed_text(frame).to_bytes())
+}
 
 pub fn sign_group_event(seed : Bytes, frame : group_proto::GroupEventFrame) -> Result[group_proto::GroupEventFrame, String] {
-  let canonical = group_proto::GroupEventFrame::{
+  let pub_bytes = match crypto::ed25519_public_key(seed) {
+    Ok(b) => b
+    Err(_) => return Err("ed25519 public key failed")
+  }
+  let device_hex = crypto::bytes_to_hex(pub_bytes)
+  let h0 = if frame.hlc.length() >= 1 { frame.hlc[0] } else { 0L }
+  let h1 = if frame.hlc.length() >= 2 { frame.hlc[1] } else { 0L }
+  let unsigned = group_proto::GroupEventFrame::{
+    v: 2,
     space: frame.space,
     author: frame.author,
-    device: frame.device,
+    device: device_hex,
     dseq: frame.dseq,
-    hlc: frame.hlc,
+    hlc: [h0, h1],
     prev: frame.prev,
     topic: frame.topic,
     kind: frame.kind,
+    enc: 0,
     body: frame.body,
     sig: None,
   }
-  let sig_bytes = match crypto::ed25519_sign(seed, canonical.to_json().to_bytes()) {
+  let text = group_signed_text(unsigned)
+  let sig_bytes = match crypto::ed25519_sign(seed, text.to_bytes()) {
     Ok(b) => b
     Err(_) => return Err("ed25519 sign failed")
   }
   Ok(group_proto::GroupEventFrame::{
-    space: canonical.space,
-    author: canonical.author,
-    device: canonical.device,
-    dseq: canonical.dseq,
-    hlc: canonical.hlc,
-    prev: canonical.prev,
-    topic: canonical.topic,
-    kind: canonical.kind,
-    body: canonical.body,
+    v: 2,
+    space: unsigned.space,
+    author: unsigned.author,
+    device: device_hex,
+    dseq: unsigned.dseq,
+    hlc: unsigned.hlc,
+    prev: unsigned.prev,
+    topic: unsigned.topic,
+    kind: unsigned.kind,
+    enc: 0,
+    body: unsigned.body,
     sig: Some(crypto::bytes_to_hex(sig_bytes)),
   })
 }

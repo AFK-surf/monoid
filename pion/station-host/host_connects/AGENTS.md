@@ -18,13 +18,15 @@ and directory watching, Screens enumeration, and member PTY Terminals.
   configured base origin.
 - Drive resolves logical root IDs exclusively through `DriveRootRegistry`
   (pinned `dirfd`, never trusting raw paths from requests), enforces caller/grant
-  permissions, checks canonical source/destination overlap before any mutation,
-  refuses implicit `replace`, and never releases source on premature EOF.
-- Farview launches pass the requested URL and wait for the child's published
-  `host.json` port before reporting ready; `sign_in` delegates card post/withdraw
-  through `SignInCardSink`.
-- `ConnectsRoutes` wires `POST /admin/api/terminals/new/view` directly to a real
-  PTY duplex stream with trusted `TerminalViewer` read-only enforcement.
+  permissions, reserves unique canonical target paths across the whole batch
+  before any mutation, refuses implicit `replace`, and never releases source on
+  premature EOF.
+- Farview launches pass the requested URL and `FV_STATE_DIR` / `FV_PROFILE_DIR`
+  / `FV_TAB_ID` env vars, waiting for `host.json` before reporting ready;
+  `sign_in` requires an injected `SignInCardSink` (no silent noop).
+- `serve_connects_http` / `ConnectsRoutes` wire `POST /admin/api/terminals/new/view`
+  to a real PTY duplex reactor with trusted `TerminalViewer` read-only enforcement
+  and independent async PTY stdout push.
 
 ## Checks
 
@@ -39,4 +41,5 @@ done
 "$PIONC" check --json pion/station-host/host_connects/tests
 "$PIONC" test --json pion/station-host/host_connects
 "$PIONC" run pion/station-host/host_connects/tests
+PIONC="$PIONC" node pion/station-host/host_connects/tests/node_interop.mjs
 ```

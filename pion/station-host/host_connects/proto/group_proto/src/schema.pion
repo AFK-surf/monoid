@@ -17,16 +17,19 @@ pub struct GroupHelloResp {
   pub why : Option[String]
 }
 
+// Matches station/src/group/event.ts GroupEvent byte-for-byte.
 // @json(rename_all = "camelCase")
 pub struct GroupEventFrame {
+  pub v : Int
   pub space : String
   pub author : String
   pub device : String
   pub dseq : Int64
-  pub hlc : Int64
+  pub hlc : Array[Int64]
   pub prev : String
   pub topic : String
   pub kind : String
-  pub body : String
+  pub enc : Int
+  pub body : base_codec::Json
   pub sig : Option[String]
 }

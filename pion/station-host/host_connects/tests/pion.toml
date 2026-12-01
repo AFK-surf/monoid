@@ -4,7 +4,10 @@ version = "0.1.0"
 
 [dependencies]
 host_connects = { path = ".." }
+base_codec = { path = "../../../base/packages/base_codec" }
 connects_proto = { path = "../proto/connects_proto" }
+group_proto = { path = "../proto/group_proto" }
+comma_proto = { path = "../proto/comma_proto" }
 browser_proto = { path = "../proto/browser_proto" }
 signin_proto = { path = "../proto/signin_proto" }
 drive_io_proto = { path = "../proto/drive_io_proto" }
@@ -13,4 +16,5 @@ screens_proto = { path = "../proto/screens_proto" }
 terminals_proto = { path = "../proto/terminals_proto" }
 host_http = { path = "../../host_http" }
 host_runtime = { path = "../../host_runtime" }
+crypto = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "crypto-v0.4.1", subdir = "packages/crypto" }
 net = { git = "https://github.com/AFK-surf/pion.git", rev = "eb21eeb966c894a3ee89db022247bab3566dd626", subdir = "std/net" }
