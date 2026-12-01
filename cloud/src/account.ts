@@ -3,12 +3,13 @@ import { header } from "./compat";
 import { EVENTS_PROTOCOLS, sockets, type Delivery } from "./directory";
 import type { Env } from "./env";
 import { noted, type SpanNotes } from "./tracing";
-import { extendPersonal, extendPersonalKept, type PersonalEntry } from "./personal-lock";
+import { coordinatePersonal, personalHead, PersonalLockRefused, type PersonalEntry, type PersonalState } from "./personal-lock";
+import type { LockHead } from "./types";
 import { ACCESS_TTL_SEC, REFRESH_RETRY_SEC, SESSION_IDLE_SEC, SESSION_TTL_SEC, bearerToken, denied, digest, limited, nowSeconds, randomSecret, readJson, reply, seal, signToken, unseal, validId, verifyToken, type Claims, type Identity, type Tokens } from "./auth";
 
 const LIMITS = { sessions: 16, requestsPerMinute: 120, credentialsPerMinute: 360 };
 /** What of an account moves into another cloud (moveExport). */
-const MOVED_KEYS = ["account", "personal-lock", "personal-lock-aside", "beta"];
+const MOVED_KEYS = ["account", "personal-lock", "personal-lock-strict", "beta"];
 /** The minutes requests are counted in (`charge`). */
 type Quota = "quota" | "quota-lock" | "quota-credential";
 type Retry = { hash: string; request: string; until: number; response: string };
@@ -131,20 +132,57 @@ export class Account extends DurableObject<Env> {
     return this.ctx.storage.kv.get<PersonalEntry[]>("personal-lock") ?? [];
   }
 
-  /** Entries brought to it; the code it refuses them with, or the whole lock now (its chain gone by). `keep`: what a
-   * station took, kept by the rules' fork choice, the entries off the chain beside it (`personal-lock-aside`, none in
-   * a record from before). */
-  appendPersonalLock(sub: string, entries: unknown, keep = false): { entries: PersonalEntry[] } | { refused: string } {
+  /** The person's own lock head and entries. */
+  personalLockState(): { head: LockHead | null; entries: PersonalEntry[] } {
+    const entries = this.personalLock();
+    return { head: personalHead(entries), entries };
+  }
+
+  #personalState(): PersonalState {
+    return {
+      entries: this.personalLock(),
+      strict: this.ctx.storage.kv.get<boolean>("personal-lock-strict") === true,
+    };
+  }
+
+  /**
+   * Coordinates entries for the person's own lock (`coordinatePersonal`).
+   * Once `cas: true` or `replace` is sent, latches this account into strict linear CAS mode (conflicting writes return
+   * 409 + `current` `{ head, entries }`). Broadcasts `personal_lock` on `/v1/events` whenever the active head changes.
+   */
+  appendPersonalLock(
+    sub: string,
+    entries: unknown,
+    opts?: { cas?: boolean; replace?: string },
+  ): { head: LockHead | null; entries: PersonalEntry[]; changed: boolean } | { refused: string; status: number; current?: { head: LockHead | null; entries: PersonalEntry[] } } {
+    const state = this.#personalState();
     try {
-      const aside = this.ctx.storage.kv.get<PersonalEntry[]>("personal-lock-aside") ?? [];
-      const next = keep ? extendPersonalKept(sub, { entries: this.personalLock(), aside }, entries) : { entries: extendPersonal(sub, this.personalLock(), entries), aside };
-      this.ctx.storage.kv.put("personal-lock", next.entries);
-      if (next.aside.length > 0) this.ctx.storage.kv.put("personal-lock-aside", next.aside);
-      else if (aside.length > 0) this.ctx.storage.kv.delete("personal-lock-aside");
-      return { entries: next.entries };
+      const next = coordinatePersonal(sub, state, entries, opts);
+      if (next.changed || next.strict !== state.strict) {
+        this.ctx.storage.kv.put("personal-lock", next.entries);
+        if (next.strict) this.ctx.storage.kv.put("personal-lock-strict", true);
+        // Clean up any legacy off-chain aside once coordinated linearly.
+        this.ctx.storage.kv.delete("personal-lock-aside");
+      }
+      const head = personalHead(next.entries);
+      if (next.changed) this.#broadcastEvent({ type: "personal_lock", head });
+      return { head, entries: next.entries, changed: next.changed };
     } catch (error) {
-      return { refused: (error as Error).message };
+      if (error instanceof PersonalLockRefused) {
+        return {
+          refused: error.code,
+          status: error.status,
+          ...(error.conflict ? { current: { head: personalHead(state.entries), entries: state.entries } } : {}),
+        };
+      }
+      return { refused: (error as Error).message, status: 409 };
     }
+  }
+
+  #broadcastEvent(event: { type: "personal_lock"; head: LockHead | null }): void {
+    const frame = JSON.stringify(event);
+    for (const ws of this.#liveSockets()) this.#send(ws, [frame]);
+    if (this.#opening > 0) this.#toldMeanwhile.push(frame);
   }
 
   /** A new access credential for the session. */

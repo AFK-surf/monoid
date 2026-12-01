@@ -64,7 +64,12 @@ function device(name: string, at: ReturnType<typeof stations>) {
   });
   host.secureAsk = () => Effect.sync(() => void asked.n++);
   const runner = new Runner(host.time.clock);
-  const down = () => Effect.fail(new CoreError("network", "the cloud is down"));
+  const down = (_sub: string, method: string, _path: string, body: unknown) => {
+    const adding = method === "POST" ? ((body as { entries?: Entry[] })?.entries ?? []) : [];
+    // Cloud-first genesis CAS runs during setUp(); post-genesis appends stay cloud-down so station re-signing is exercised.
+    if (method === "POST" && adding[0]?.seq === 0) return Effect.succeed({ entries: adding });
+    return Effect.fail(new CoreError("network", "the cloud is down"));
+  };
   // (the key it signs workspaces' things with: none said at first, as an app from before signers were said there)
   const signKey = { v: null as string | null };
   const lock = new PersonalLock({ host, runner, cloud: down, device: () => Effect.succeed(id), label: () => name, changed: () => {}, stations: at.env, signKey: () => signKey.v });
