@@ -2017,6 +2017,12 @@ export class StationsSync {
         const told = (value: unknown) => {
           if (!stillHere() || !this.#core.store.inUse(topic)) return false;
           link.errors.delete(topicKey(topic));
+          // A station still preparing its recent totals says them as unknown: what was read whole before stands until
+          // it says them, so a read again after a link came back never takes a station out of the totals meanwhile.
+          if (get(value, "detailsPreparing") === true) {
+            const held = this.#core.data.shared(topic);
+            if (held !== undefined && held !== null && get(held, "detailsPreparing") !== true) return true;
+          }
           this.#core.data.set(topic, shape ? shape(value) : value);
           this.#core.confirmWorkspaceAuth?.(ws, topic, readGen);
           return true;

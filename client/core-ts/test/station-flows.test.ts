@@ -2747,6 +2747,55 @@ test("leaving a preparing usage page closes its stream and reopening starts a ne
   }
 });
 
+test("a usage read again while its station prepares keeps what was read whole till the station says it", async () => {
+  // (a phone whose link to a station came back read it again: the station's first word, still preparing, took the
+  // station out of the workspace's totals till it answered whole)
+  const feeds: { queue: Queue.Queue<Uint8Array | null>; closed: boolean }[] = [];
+  class UsageStream extends HostWire {
+    override request(...args: Parameters<HostWire["request"]>) {
+      if (args[1].path.includes("/usage?") && args[1].headers.some(([key, value]) => key.toLowerCase() === "accept" && value.includes("text/event-stream"))) {
+        return Effect.gen(function* () {
+          const queue = yield* Queue.unbounded<Uint8Array | null>();
+          const feed = { queue, closed: false };
+          feeds.push(feed);
+          yield* Effect.addFinalizer(() => Effect.sync(() => { feed.closed = true; }));
+          return { status: 200, headers: [["content-type", "text/event-stream"]] as [string, string][], body: { take: Queue.take(queue) }, via: null };
+        });
+      }
+      return super.request(...args);
+    }
+  }
+  const { host, core, push } = await started(base(), 0, (h) => new UsageStream(h));
+  try {
+    const ui = core.connect(), topic = { topic: "stationUsage", station: ST };
+    const send = (index: number, data: unknown) => Queue.offerUnsafe(feeds[index]!.queue,
+      new TextEncoder().encode(`event: usage\ndata: ${JSON.stringify(data)}\n\n`));
+    const whole = (calls: number) => ({ rows: [{ day: "d", calls }], history: { days: [] } });
+    subscribe(core, ui, 1, topic);
+    await host.settle();
+    send(0, { detailsPreparing: true, rows: [], history: { days: [] } });
+    await host.settle();
+    assert.equal((core.inner.data.shared(topic) as J).detailsPreparing, true, "nothing read before: preparing is what there is");
+    send(0, whole(1));
+    await host.settle();
+    assert.equal((core.inner.data.shared(topic) as J).rows[0].calls, 1);
+    // (read whole again, as after a link came back)
+    push("usage", { from: host.nowMs() - 1 });
+    await host.settle();
+    assert.equal(feeds.length, 2);
+    send(1, { detailsPreparing: true, rows: [], history: { days: [] } });
+    await host.settle();
+    const held = core.inner.data.shared(topic) as J;
+    assert.notEqual(held.detailsPreparing, true, "what was read whole stands while the station prepares");
+    assert.equal(held.rows[0].calls, 1);
+    send(1, whole(2));
+    await host.settle();
+    assert.equal((core.inner.data.shared(topic) as J).rows[0].calls, 2);
+  } finally {
+    await core.close();
+  }
+});
+
 test("a dropped usage preparation retries, and a later refusal removes incomplete data", async () => {
   const feeds: { queue: Queue.Queue<Uint8Array | null>; closed: boolean }[] = [];
   class UsageStream extends HostWire {
