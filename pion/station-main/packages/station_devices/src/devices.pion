@@ -90,39 +90,33 @@ pub fn is_valid_device_id(id : String) -> Bool {
   if raw.length() != 16 {
     return false
   }
-  let mut i = 0
-  while i < 16 {
+  for i in 0..<16 {
     let b = raw[i].to_int() & 0xFF
     if !(station_common::is_ascii_digit(b) || (b >= 0x61 && b <= 0x66)) {
       return false
     }
-    i = i + 1
   }
   true
 }
 
 fn has_ascii_ctrl(s : String) -> Bool {
   let raw = s.to_bytes()
-  let mut i = 0
-  while i < raw.length() {
+  for i in 0..<raw.length() {
     let b = raw[i].to_int() & 0xFF
     if b < 0x20 || b == 0x7F {
       return true
     }
-    i = i + 1
   }
   false
 }
 
 fn has_space_or_nul(s : String) -> Bool {
   let raw = s.to_bytes()
-  let mut i = 0
-  while i < raw.length() {
+  for i in 0..<raw.length() {
     let b = raw[i].to_int() & 0xFF
     if is_ascii_space(b) || b == 0 {
       return true
     }
-    i = i + 1
   }
   false
 }
@@ -132,13 +126,11 @@ fn is_valid_host_target_chars(s : String) -> Bool {
   if raw.length() == 0 {
     return false
   }
-  let mut i = 0
-  while i < raw.length() {
+  for i in 0..<raw.length() {
     let b = raw[i].to_int() & 0xFF
     if !(station_common::is_ascii_alnum(b) || b == 0x2E || b == 0x5F || b == 0x3A || b == 0x2D || b == 0x5B || b == 0x5D) {
       return false
     }
-    i = i + 1
   }
   true
 }
@@ -171,13 +163,11 @@ fn is_valid_tcp_target(target : String) -> Option[String] {
       k = k + 1
     }
   } else {
-    let mut k = 0
-    while k < hb.length() {
+    for k in 0..<hb.length() {
       let b = hb[k].to_int() & 0xFF
       if !(station_common::is_ascii_alnum(b) || b == 0x2E || b == 0x2D) {
         return Some("a tcp device's target is host:port")
       }
-      k = k + 1
     }
   }
   if port_s.length() > 5 || (port_s.to_bytes()[0].to_int() & 0xFF) == 0x30 {
@@ -268,26 +258,22 @@ pub fn device_refusal(d : DeviceSpec) -> Option[String] {
           if protos.length() > 3 || has_duplicate_str(protos) {
             return Some("protocols: up to 3 distinct values from airplay, companion or raop")
           }
-          let mut i = 0
-          while i < protos.length() {
+          for i in 0..<protos.length() {
             let p = protos[i]
             if p != "airplay" && p != "companion" && p != "raop" {
               return Some("protocols: up to 3 distinct values from airplay, companion or raop")
             }
-            i = i + 1
           }
         }
         DeviceKind::AndroidTv => {
           if protos.length() > 2 || has_duplicate_str(protos) {
             return Some("protocols: up to 2 distinct values from atv_remote or adb")
           }
-          let mut i = 0
-          while i < protos.length() {
+          for i in 0..<protos.length() {
             let p = protos[i]
             if p != "atv_remote" && p != "adb" {
               return Some("protocols: up to 2 distinct values from atv_remote or adb")
             }
-            i = i + 1
           }
         }
         _ => {
@@ -303,8 +289,7 @@ pub fn device_refusal(d : DeviceSpec) -> Option[String] {
 }
 
 fn has_duplicate_str(arr : Array[String]) -> Bool {
-  let mut i = 0
-  while i < arr.length() {
+  for i in 0..<arr.length() {
     let mut j = i + 1
     while j < arr.length() {
       if arr[i] == arr[j] {
@@ -312,7 +297,6 @@ fn has_duplicate_str(arr : Array[String]) -> Bool {
       }
       j = j + 1
     }
-    i = i + 1
   }
   false
 }
@@ -340,12 +324,10 @@ pub fn DeviceRegistry::of(self : DeviceRegistry, ws : String) -> Array[KeptDevic
 }
 
 pub fn DeviceRegistry::get(self : DeviceRegistry, ws : String, id : String) -> Option[KeptDevice] {
-  let mut i = 0
-  while i < self.devices.length() {
+  for i in 0..<self.devices.length() {
     if self.devices[i].ws == ws && self.devices[i].device.id == id {
       return Some(self.devices[i])
     }
-    i = i + 1
   }
   None
 }
@@ -380,24 +362,20 @@ pub fn DeviceRegistry::add(
     None => ()
   }
   // Reject duplicate device IDs globally across all workspaces to prevent cross-workspace credential overwrite/deletion.
-  let mut g = 0
-  while g < self.devices.length() {
+  for g in 0..<self.devices.length() {
     if self.devices[g].device.id == normalized.id {
       return Err("a device with id " + normalized.id + " already exists")
     }
-    g = g + 1
   }
   let all = self.of(ws)
   if all.length() >= DEVICES_MAX {
     return Err("a station holds " + DEVICES_MAX.to_string() + " devices at most")
   }
   let name_lo = station_common::ascii_lower(normalized.name)
-  let mut i = 0
-  while i < all.length() {
+  for i in 0..<all.length() {
     if station_common::ascii_lower(all[i].device.name) == name_lo {
       return Err("a device named " + normalized.name + " is attached here already")
     }
-    i = i + 1
   }
   let kept = KeptDevice::{
     device: normalized,
@@ -413,8 +391,7 @@ pub fn DeviceRegistry::add(
 
 /// Generate a collision-free 16-hex device ID derived via SHA-256 from caller entropy + timestamp.
 pub fn DeviceRegistry::generate_id(self : DeviceRegistry, seed_text : String, at_secs : Int64) -> String {
-  let mut attempt = 0
-  while attempt < 64 {
+  for attempt in 0..<64 {
     let material = seed_text + ":" + at_secs.to_string() + ":" + self.devices.length().to_string() + ":" + attempt.to_string()
     let digest = crypto::sha256_hex(material.to_bytes())
     let id = station_common::slice_bytes_str(digest.to_bytes(), 0, 16)
@@ -430,7 +407,6 @@ pub fn DeviceRegistry::generate_id(self : DeviceRegistry, seed_text : String, at
     if !exists {
       return id
     }
-    attempt = attempt + 1
   }
   "0000000000000000"
 }
@@ -438,14 +414,12 @@ pub fn DeviceRegistry::generate_id(self : DeviceRegistry, seed_text : String, at
 pub fn DeviceRegistry::remove(self : DeviceRegistry, ws : String, id : String) -> Bool {
   let kept : Array[KeptDevice] = []
   let mut removed = false
-  let mut i = 0
-  while i < self.devices.length() {
+  for i in 0..<self.devices.length() {
     if self.devices[i].ws == ws && self.devices[i].device.id == id {
       removed = true
     } else {
       kept.push(self.devices[i])
     }
-    i = i + 1
   }
   self.devices = kept
   removed
@@ -485,16 +459,12 @@ pub fn seal_device_credentials(
   }
   let ct_len = sealed.length() - 16
   let ct = Bytes::new(ct_len)
-  let mut i = 0
-  while i < ct_len {
+  for i in 0..<ct_len {
     ct[i] = sealed[i]
-    i = i + 1
   }
   let tag = Bytes::new(16)
-  let mut j = 0
-  while j < 16 {
+  for j in 0..<16 {
     tag[j] = sealed[ct_len + j]
-    j = j + 1
   }
   let env = base_codec::json_obj([
     ("v", base_codec::json_int(1)),
@@ -567,15 +537,11 @@ pub fn open_device_credentials(
     Err(_) => return Err("hkdf derivation failed")
   }
   let combined = Bytes::new(ct.length() + tag.length())
-  let mut i = 0
-  while i < ct.length() {
+  for i in 0..<ct.length() {
     combined[i] = ct[i]
-    i = i + 1
   }
-  let mut k = 0
-  while k < tag.length() {
+  for k in 0..<tag.length() {
     combined[ct.length() + k] = tag[k]
-    k = k + 1
   }
   let aad = (ws + "\u{00}" + device_id).to_bytes()
   let plain = match crypto::aes256_gcm_open(key, iv, aad, combined) {
@@ -626,13 +592,11 @@ pub fn is_adb_frame_head(bytes : Bytes) -> Bool {
   if bytes.length() < 4 {
     return false
   }
-  let mut i = 0
-  while i < 4 {
+  for i in 0..<4 {
     let b = bytes[i].to_int() & 0xFF
     if !(station_common::is_ascii_digit(b) || (b >= 0x61 && b <= 0x66)) {
       return false
     }
-    i = i + 1
   }
   true
 }
@@ -656,12 +620,6 @@ pub fn classify_android_tv_stream(first_bytes : Bytes, has_adb_protocol : Bool) 
 
 // ── Capabilities, Admin Error Mapping & Lookup (`station/src/devices/module.ts`) ──
 
-fn push_unique_str(arr : Array[String], v : String) -> Unit {
-  if !array_contains_str(arr, v) {
-    arr.push(v)
-  }
-}
-
 /// Resolve a device by exact ID or case-insensitive name within a workspace (`module.ts` `named`).
 pub fn DeviceRegistry::find_by_name_or_id(
   self : DeviceRegistry,
@@ -671,24 +629,20 @@ pub fn DeviceRegistry::find_by_name_or_id(
   let list = self.of(ws)
   let trimmed = station_common::trim_ascii(given)
   let by_id : Array[KeptDevice] = []
-  let mut i = 0
-  while i < list.length() {
+  for i in 0..<list.length() {
     if list[i].device.id == trimmed {
       by_id.push(list[i])
     }
-    i = i + 1
   }
   let found = if by_id.length() > 0 {
     by_id
   } else {
     let lower = station_common::ascii_lower(trimmed)
     let by_name : Array[KeptDevice] = []
-    let mut j = 0
-    while j < list.length() {
+    for j in 0..<list.length() {
       if station_common::ascii_lower(list[j].device.name) == lower {
         by_name.push(list[j])
       }
-      j = j + 1
     }
     by_name
   }
@@ -698,10 +652,8 @@ pub fn DeviceRegistry::find_by_name_or_id(
   if found.length() == 0 {
     if list.length() > 0 {
       let names : Array[String] = []
-      let mut k = 0
-      while k < list.length() {
+      for k in 0..<list.length() {
         names.push(list[k].device.name)
-        k = k + 1
       }
       return Err("no device " + trimmed + " in this workspace; those it has: " + station_common::join_strings(names, ", "))
     }
@@ -899,13 +851,11 @@ pub fn parse_device_http_request(raw : Bytes) -> Result[ParsedDeviceHttpRequest,
 }
 
 pub fn device_http_header_get(headers : Array[(String, String)], name_lower : String) -> Option[String] {
-  let mut i = 0
-  while i < headers.length() {
+  for i in 0..<headers.length() {
     let (k, v) = headers[i]
     if station_common::ascii_lower(k) == name_lower {
       return Some(v)
     }
-    i = i + 1
   }
   None
 }

@@ -1,0 +1,44 @@
+// Cohesive device tunnel resolution types & spec comparison for `whole_daemon_wiring.pion`.
+
+import "station_devices"
+import "station_whole"
+
+pub enum ResolvedDeviceTunnel {
+  /// Dial a local/LAN TCP target `(ip_or_host, port)`.
+  Tcp(String, Int)
+  /// Serial port device ready (`(path, baud)`).
+  Serial(String, Int)
+  /// AirPlay HTTP control target handled by `DevicesOsRuntime::handle_airplay_http`.
+  AirPlay(station_whole::AirPlayDeviceRefOs)
+  /// Android TV HTTP/ADB multiplexed target `(dev_ref, adb_host, adb_port)`.
+  AndroidTv(station_whole::AndroidTvDeviceRefOs, String, Int)
+  /// Refusal `(http_status, message)`.
+  Refuse(Int, String)
+}
+
+fn str_array_eq(a : Option[Array[String]], b : Option[Array[String]]) -> Bool {
+  match (a, b) {
+    (None, None) => true
+    (Some(xs), Some(ys)) => {
+      if xs.length() != ys.length() {
+        return false
+      }
+      for i in 0..<xs.length() {
+        if xs[i] != ys[i] {
+          return false
+        }
+      }
+      true
+    }
+    _ => false
+  }
+}
+
+fn device_spec_changed(a : station_devices::DeviceSpec, b : station_devices::DeviceSpec) -> Bool {
+  a.name != b.name ||
+  a.target != b.target ||
+  a.baud != b.baud ||
+  a.model != b.model ||
+  a.paired != b.paired ||
+  !str_array_eq(a.protocols, b.protocols)
+}

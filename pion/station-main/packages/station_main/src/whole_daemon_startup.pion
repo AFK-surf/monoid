@@ -221,6 +221,10 @@ struct WholeRuntimeState {
   mut replica_before_store_ok : Bool
   mcp_srv : station_http::HttpServer
   mcp_cb : station_http::ServerCallbacks
+  status_srv : station_http::HttpServer
+  status_cb : station_http::ServerCallbacks
+  status_watch : StatusWatchState
+  device_builds : DeviceBuildsCache
   local_previews : LocalPreviewState
   mcp_pending : station_whole::McpPendingTable
   remote_outbox : station_whole::RemoteTaskOutbox
@@ -263,28 +267,42 @@ fn WholeRuntimeState::next_bg_sid(self : WholeRuntimeState) -> Int64 {
   self.bg_sids.next()
 }
 
+/// Single source of truth for full-station `allowed_workspaces`, shared by startup
+/// (`build_whole_core_config`) and live cloud reloads (`WholeDaemonRuntime::on_cloud_changed`).
+/// Returns `["local"]` when unenrolled, `[]` when removed (fail-closed), and otherwise all
+/// `full_memberships` plus `home_ws` when it is not a rig workspace.
+pub fn compute_allowed_workspaces(cloud : station_cloud::CloudStore, now_secs : Double) -> Array[String] {
+  let state = match cloud.state {
+    None => return ["local"]
+    Some(s) => s
+  }
+  if cloud.removed() {
+    return []
+  }
+  if state.workspace.length() == 0 {
+    return ["local"]
+  }
+  let allowed : Array[String] = []
+  let full_ms = cloud.full_memberships(now_secs)
+  for i in 0..<full_ms.length() {
+    let w = full_ms[i].workspace
+    if w.length() > 0 && !allowed.contains(w) {
+      allowed.push(w)
+    }
+  }
+  match cloud.home() {
+    Some(h) if h.length() > 0 && cloud.rig_in(h) is None && !allowed.contains(h) => allowed.push(h)
+    _ => ()
+  }
+  allowed
+}
+
 fn build_whole_core_config(ctx : DaemonCtx, now_secs : Double) -> station_whole::WholeCoreConfig {
   let home_ws = match ctx.cloud.state {
     Some(s) => if s.workspace.length() > 0 { s.workspace } else { "local" }
     None => "local"
   }
-  let allowed : Array[String] = []
-  let full_ms = ctx.cloud.full_memberships(now_secs)
-  for i in 0..<full_ms.length() {
-    let w = full_ms[i].workspace
-    if w.length() > 0 {
-      allowed.push(w)
-    }
-  }
-  let mut has_home = false
-  for i in 0..<allowed.length() {
-    if allowed[i] == home_ws {
-      has_home = true
-    }
-  }
-  if !has_home && home_ws.length() > 0 && ctx.cloud.rig_in(home_ws) is None {
-    allowed.push(home_ws)
-  }
+  let allowed = compute_allowed_workspaces(ctx.cloud, now_secs)
 
   let rig_ws : Array[String] = []
   let mut rig_owner_email = ""
@@ -460,4 +478,34 @@ pub fn ensure_darwin_no_keychain_stub(
       let _ = station_sys::unlink(p)
     },
   )
+}
+
+pub fn validate_cloud_entry_config(
+  raw : base_codec::Json,
+) -> Result[Option[(String, String, Int)], String] {
+  let e = match base_codec::json_get(raw, "cloudEntry") {
+    Some(v) => v
+    None => return Ok(None)
+  }
+  let err_msg = "cloudEntry needs origin https://app.still.fail or https://app.monoid.build, a host and a TCP port (1\u{2013}65535); correct config.json"
+  let origin = match station_common::json_str_field(e, "origin") {
+    Some(s) if s == "https://app.still.fail" || s == "https://app.monoid.build" => s
+    _ => return Err(err_msg)
+  }
+  let host = match station_common::json_str_field(e, "host") {
+    Some(s) if s.length() > 0 => s
+    _ => return Err(err_msg)
+  }
+  let port = match base_codec::json_get(e, "port") {
+    Some(base_codec::Json::Num(n, _)) => {
+      let p = n.to_int()
+      if p.to_double() == n && p >= 1 && p <= 65535 {
+        p
+      } else {
+        return Err(err_msg)
+      }
+    }
+    _ => return Err(err_msg)
+  }
+  Ok(Some((origin, host, port)))
 }

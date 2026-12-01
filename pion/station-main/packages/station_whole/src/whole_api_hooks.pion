@@ -1,0 +1,147 @@
+// Mutable runtime hooks injected by `whole_daemon` into `WholeApi` without cyclic package imports.
+
+import "base_codec"
+import "form"
+import "lock"
+import "station_api"
+import "station_ops"
+import "station_replica"
+import "station_screens"
+
+/// Mutable runtime hooks attached to `WholeApi` so `whole_daemon` can inject live daemon
+/// capabilities (pinned workspace locks, restart trigger, workspace join, machine logins,
+/// browser sign-ins, hot Drive roots) without cyclic package imports.
+pub struct WholeApiRuntimeHooks {
+  pub mut lock_of : Option[(String) -> Option[lock::LockState]]
+  pub mut chains_of : Option[(String) -> form::Json]
+  pub mut on_restart : Option[() -> Result[Unit, station_api::ApiError]]
+  pub mut on_cloud_origin : Option[(String, station_ops::Lang) -> Result[base_codec::Json, station_api::ApiError]]
+  pub mut on_workspace_join : Option[(base_codec::Json) -> Result[base_codec::Json, String]]
+  pub mut on_logins_op : Option[(String, Array[String], base_codec::Json) -> Result[base_codec::Json, station_api::ApiError]]
+  pub mut on_signins_op : Option[(String, Array[String], base_codec::Json) -> Result[base_codec::Json, station_api::ApiError]]
+  pub mut on_session_changed : Option[(String) -> Unit]
+  pub mut on_overview_dirty : Option[(String) -> Unit]
+  pub mut on_drive_roots_changed : Option[(String, Array[String]) -> Unit]
+  pub mut on_mcp_reload : Option[(Option[String]) -> Unit]
+  pub mut on_mcp_sync : Option[() -> Unit]
+  pub mut mcp_servers_view : Option[() -> Array[base_codec::Json]]
+  pub mut mcp_servers_overview : Option[() -> Array[station_api::McpServerOverviewInput]]
+  pub mut on_mcp_card_notify : Option[(String, String) -> Unit]
+  pub mut on_s3_test : Option[(station_replica::NormalizedS3Target) -> Result[Unit, String]]
+  pub mut on_updates_op : Option[(String, base_codec::Json, station_api::Lang) -> Result[base_codec::Json, station_api::ApiError]]
+  pub mut on_updates_wait_changed : Option[(Bool) -> Unit]
+  pub mut is_update_override_present : Option[() -> Bool]
+  pub mut resolved_update_channel : Option[() -> String]
+  pub mut on_copies_restore : Option[(String, String, String, String, String) -> Result[base_codec::Json, station_api::ApiError]]
+  pub mut copies_restoring_json : Option[(String) -> Option[base_codec::Json]]
+  pub mut on_xshare_reconcile : Option[(String, String, String) -> Unit]
+  pub mut on_profile_live_op : Option[(String, Array[String], base_codec::Json, station_api::Viewer, station_api::Lang) -> Result[base_codec::Json, station_api::ApiError]]
+  pub mut profile_login_of : Option[(String, Bool) -> Option[base_codec::Json]]
+  pub pace_cache : AccountsPaceCache
+  pub mut overview_for : Option[(station_api::Viewer, station_api::Lang) -> Result[base_codec::Json, station_api::ApiError]]
+  pub mut on_screens_browser_open : Option[(String, Option[String]) -> Result[String, station_api::ApiError]]
+  pub mut drive_for_ws : Option[(String) -> station_screens::Drive]
+  pub mut on_session_retry : Option[(String, Int64, Int64) -> Result[Unit, station_api::ApiError]]
+  pub mut on_session_compact : Option[(String) -> Result[Unit, station_api::ApiError]]
+  pub mut on_session_evict : Option[(String) -> Result[Unit, station_api::ApiError]]
+  pub mut on_job_stop : Option[(String) -> Result[Unit, String]]
+  pub mut on_session_warm : Option[(String) -> Result[Unit, station_api::ApiError]]
+  pub mut on_session_reassign : Option[(String, Int64, Int64) -> Result[Unit, station_api::ApiError]]
+  pub mut on_session_cancel_retry : Option[(String, Int64, Int64) -> Result[Unit, station_api::ApiError]]
+  pub mut on_session_clear : Option[(String, Bool) -> Result[Unit, station_api::ApiError]]
+  pub mut on_sessions_resume_interrupted : Option[(station_api::Viewer, Option[Array[String]]) -> Result[Int, station_api::ApiError]]
+  pub mut on_sessions_dismiss_interrupted : Option[(station_api::Viewer, Option[Array[String]]) -> Result[Int, station_api::ApiError]]
+  pub mut on_thread_regenerate_title : Option[(Int64, station_api::Viewer, station_api::Lang) -> Result[base_codec::Json, station_api::ApiError]]
+  pub mut on_project_rename_merge : Option[(String, String, String, String, Option[String]) -> Result[base_codec::Json, station_api::ApiError]]
+  pub mut on_vault_decision_notify : Option[(String, String) -> Unit]
+  pub mut on_vault_box : Option[(lock::LockState, form::Json, Int64) -> Bool]
+  pub mut on_links_preview : Option[(String) -> Result[base_codec::Json, station_api::ApiError]]
+  pub mut on_feedback_report : Option[(station_api::ApiRequest, Int, Int) -> Result[base_codec::Json, station_api::ApiError]]
+  pub mut on_replica_mark : Option[(String, base_codec::Json) -> Unit]
+  pub mut connect_status_of : Option[(String) -> Option[(String, Option[String])]]
+  pub mut read_only_handover_cell : Array[Bool]
+}
+
+pub fn WholeApiRuntimeHooks::new() -> WholeApiRuntimeHooks {
+  WholeApiRuntimeHooks::{
+    lock_of: None,
+    chains_of: None,
+    on_restart: None,
+    on_cloud_origin: None,
+    on_workspace_join: None,
+    on_logins_op: None,
+    on_signins_op: None,
+    on_session_changed: None,
+    on_overview_dirty: None,
+    on_drive_roots_changed: None,
+    on_mcp_reload: None,
+    on_mcp_sync: None,
+    mcp_servers_view: None,
+    mcp_servers_overview: None,
+    on_mcp_card_notify: None,
+    on_s3_test: None,
+    on_updates_op: None,
+    on_updates_wait_changed: None,
+    is_update_override_present: None,
+    resolved_update_channel: None,
+    on_copies_restore: None,
+    copies_restoring_json: None,
+    on_xshare_reconcile: None,
+    on_profile_live_op: None,
+    profile_login_of: None,
+    pace_cache: AccountsPaceCache::new("boot"),
+    overview_for: None,
+    on_screens_browser_open: None,
+    drive_for_ws: None,
+    on_session_retry: None,
+    on_session_compact: None,
+    on_session_evict: None,
+    on_job_stop: None,
+    on_session_warm: None,
+    on_session_reassign: None,
+    on_session_cancel_retry: None,
+    on_session_clear: None,
+    on_sessions_resume_interrupted: None,
+    on_sessions_dismiss_interrupted: None,
+    on_thread_regenerate_title: None,
+    on_project_rename_merge: None,
+    on_vault_decision_notify: None,
+    on_vault_box: None,
+    on_links_preview: None,
+    on_feedback_report: None,
+    on_replica_mark: None,
+    connect_status_of: None,
+    read_only_handover_cell: [true],
+  }
+}
+
+fn hooks_notify_replica_mark(hooks : WholeApiRuntimeHooks, table : String, key_obj : base_codec::Json) -> Unit {
+  match hooks.on_replica_mark {
+    Some(f) => f(table, key_obj)
+    None => ()
+  }
+}
+
+fn hooks_notify_session(hooks : WholeApiRuntimeHooks, key : String) -> Unit {
+  match hooks.on_session_changed {
+    Some(f) => f(key)
+    None => ()
+  }
+}
+
+fn hooks_notify_overview(hooks : WholeApiRuntimeHooks, reason : String) -> Unit {
+  match hooks.on_overview_dirty {
+    Some(f) => f(reason)
+    None => ()
+  }
+}
+
+pub fn api_lang_to_ops(lang : station_api::Lang) -> station_ops::Lang {
+  match lang {
+    station_api::Lang::Zh => station_ops::Lang::Zh
+    station_api::Lang::ZhTw => station_ops::Lang::ZhTw
+    station_api::Lang::En => station_ops::Lang::En
+    station_api::Lang::Ja => station_ops::Lang::Ja
+    station_api::Lang::Ko => station_ops::Lang::Ko
+  }
+}
