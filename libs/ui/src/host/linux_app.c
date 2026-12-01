@@ -1001,6 +1001,16 @@ static void app_state(void) {
 
 static void on_active(GObject *o, GParamSpec *p, gpointer data) {
   (void)o, (void)p, (void)data;
+  for (int k = 0; k < MB_WINS; k++) {
+    GtkWidget *w = win_slots[k].win;
+    if (!w) continue;
+    int vis = gtk_widget_get_visible(w) ? 1 : 0;
+    GdkSurface *surf = gtk_native_get_surface(GTK_NATIVE(w));
+    if (vis && surf && GDK_IS_TOPLEVEL(surf) &&
+        (gdk_toplevel_get_state(GDK_TOPLEVEL(surf)) & GDK_TOPLEVEL_STATE_MINIMIZED))
+      vis = 0;
+    mb_views_set_window_visible(k, vis);
+  }
   app_state();
 }
 
