@@ -14456,13 +14456,15 @@ fn Tree::wheelless_at(self : Tree, at : Int) -> Bool {
 /// Whether node `at` or what holds it is leaving, said to take no press or left out of its row (View::drops: laid out
 /// nowhere), whatever a modal layer says of it.
 fn Tree::pressless_own_at(self : Tree, at : Int) -> Bool {
+  let len = self.nodes.length()
   let mut i = at
-  while i >= 0 {
+  while i >= 0 && i < len {
+    let n = self.nodes.unsafe_get(i)
     // (in its bones: not there yet, View::bones)
-    if self.nodes[i].left_at >= 0.0 || self.nodes[i].inert || self.nodes[i].out || self.nodes[i].bones != 0L {
+    if n.left_at >= 0.0 || n.inert || n.out || n.bones != 0L {
       return true
     }
-    i = self.nodes[i].parent
+    i = n.parent
   }
   false
 }
@@ -16970,6 +16972,7 @@ fn Tree::made_again_inner(self : Tree, at : Int, already_touched : Bool) -> Unit
   } else {
     n.look.ring
   }
+  let bones = self.bones_of_at(at)
   n.content = Some({
     id,
     w: n.lw,
@@ -17026,8 +17029,8 @@ fn Tree::made_again_inner(self : Tree, at : Int, already_touched : Bool) -> Unit
     glyphs_said: n.look.glyphs_said,
     ellipsis_past: n.look.ellipsis_past,
     picture: n.look.picture,
-    bones: self.bones_of_at(at),
-    bone_as: self.bone_as_at(at),
+    bones,
+    bone_as: self.bone_as_at_with(at, bones),
     draws_any: look_draws_any(n.look, n.hosted, ring),
   })
   // (on a flight's way: as big as it is drawn there, as it looks there, shared.mbt; one that fills what is on its way
@@ -17648,7 +17651,8 @@ fn Tree::each_drawn_in_order(
     }
     // (each read and written unchecked: `i` within the order (above), the order's three arrays as long as it, each
     // node it names one of the tree's, what holds it before it in the order, the walk's room fitted to `len`)
-    let n = self.nodes.unsafe_get(self.order.unsafe_get(i))
+    let at = self.order.unsafe_get(i)
+    let n = self.nodes.unsafe_get(at)
     let h = self.order_holder.unsafe_get(i)
     // (left out: it and all it holds, the order's run of them passed over at once)
     if n.out || (inputs_only && n.inputs_in == 0) {
@@ -17703,7 +17707,7 @@ fn Tree::each_drawn_in_order(
       y = wy.unsafe_get(h) + bs * y
       a = wa.unsafe_get(h) * a * (if flying { self.held_a(self.order.unsafe_get(h)) } else { 1.0 })
       // (what flies apart from an old copy that holds it drawn nowhere in it: View::flies_apart)
-      if flying && self.apart_hidden(self.order.unsafe_get(i)) {
+      if flying && self.apart_hidden(at) {
         a = 0.0
       }
       s = bs * s
@@ -17711,7 +17715,7 @@ fn Tree::each_drawn_in_order(
       ly = uy.unsafe_get(h) + ly
       // (a mark over what flies: at its own size by its nearest corner, going as the way goes: Tree::mark_on_flight)
       if n.flight_mark {
-        match self.mark_on_flight(self.order.unsafe_get(i), fn(o) { (wx[o], wy[o], ws[o]) }) {
+        match self.mark_on_flight(at, fn(o) { (wx[o], wy[o], ws[o]) }) {
           Some((mx, my, ms, ma)) => {
             x = mx
             y = my
@@ -17732,12 +17736,12 @@ fn Tree::each_drawn_in_order(
         } else {
           n.grid_put = 0.0
         }
-      } else if (n.flip_in.2 != 1.0 || self.grown_cut_at(self.order.unsafe_get(i)) > 0.0) && rows_at >= 0 {
+      } else if rows_at >= 0 && (n.flip_in.2 != 1.0 || (n.flip_in.1 > 0.0 && self.grown_cut_at(at) > 0.0)) {
         // (grown from its top on its block's way (flip_in's), or cut as tall as that way has it (Tree::grown_cut_of):
         // where that way has it, its row's put on the grid taken back, so that its foot, which the way holds where it
         // is, is not seen to shake by half a pixel as its row is put on the grid frame by frame against its growth)
         // (never over the top of what cuts it as it is drawn, its row's or one in it: cut there as it opens)
-        let (r, cut) = self.grid_row_of(self.order.unsafe_get(i), rows_at, wy)
+        let (r, cut) = self.grid_row_of(at, rows_at, wy)
         if r >= 0 {
           y = dmax(y - self.nodes[r].grid_put, dmin(y, cut))
         }
@@ -17757,16 +17761,14 @@ fn Tree::each_drawn_in_order(
       None => if n.share_stays && self.stays_hidden(n) { a = 0.0 }
     }
     // (held at a top as what scrolls it moves: View::sticky / View::sticky_section; none said, nothing looked at)
-    if !self.stickies.is_empty() || !self.section_stickies.is_empty() {
-      let dy = self.sticky_dy_at(
-        i,
-        self.order.unsafe_get(i),
-        n,
-        y,
-        s,
-        fn(k) { wy.unsafe_get(k) },
-        fn(k) { ws.unsafe_get(k) },
-      )
+    if !self.stickies.is_empty() && self.stickies.contains(at) {
+      let dy = self.sticky_dy_plain_arrays(i, at, n, y, s, wy, ws)
+      if dy != 0.0 {
+        y = y + dy
+        ly = ly + dy
+      }
+    } else if !self.section_stickies.is_empty() && self.section_stickies.contains(at) {
+      let dy = self.sticky_dy_section_arrays(at, n, y, s, ws)
       if dy != 0.0 {
         y = y + dy
         ly = ly + dy
@@ -17774,7 +17776,7 @@ fn Tree::each_drawn_in_order(
     }
     // (what reveals what it holds, its reveal not yet begun (a face still on its way to it): none of it seen, it
     // and all it holds, as the paint draws none of it: View::spatial_reveal)
-    if !self.reveals.is_empty() && self.reveal_waits(self.order.unsafe_get(i), n.gen) {
+    if !self.reveals.is_empty() && self.reveal_waits(at, n.gen) {
       a = 0.0
     }
     wx.unsafe_set(i, x)
@@ -17829,7 +17831,9 @@ pub fn Tree::drawn_one(
   let mut ux = 0.0
   let mut uy = 0.0
   for k = path.length() - 1; k >= 0; k = k - 1 {
-    let n = self.nodes[self.order[path[k]]]
+    let pk = path[k]
+    let pat = self.order[pk]
+    let n = self.nodes[pat]
     if n.out {
       return None
     }
@@ -17857,7 +17861,7 @@ pub fn Tree::drawn_one(
       nx = x + s * nx
       ny = y + s * ny
       na = a * na * (if self.flights.length() > 0 { self.held_a(self.order[path[k + 1]]) } else { 1.0 })
-      if self.flights.length() > 0 && self.apart_hidden(self.order[path[k]]) {
+      if self.flights.length() > 0 && self.apart_hidden(pat) {
         na = 0.0
       }
       ns = s * ns
@@ -17865,7 +17869,7 @@ pub fn Tree::drawn_one(
       ly = uy + ly
       // (a mark over what flies, as the walk has it: Tree::mark_on_flight)
       if n.flight_mark {
-        match self.mark_on_flight(self.order[path[k]], fn(o) { path_drawn.get(o).unwrap_or((0.0, 0.0, 1.0)) }) {
+        match self.mark_on_flight(pat, fn(o) { path_drawn.get(o).unwrap_or((0.0, 0.0, 1.0)) }) {
           Some((mx, my, ms, ma)) => {
             nx = mx
             ny = my
@@ -17884,7 +17888,7 @@ pub fn Tree::drawn_one(
       } else if rows_kids {
         row_put = 0.0
         cut_y = @double.neg_infinity
-      } else if n.flip_in.2 != 1.0 || self.grown_cut_at(self.order[path[k]]) > 0.0 {
+      } else if n.flip_in.2 != 1.0 || (n.flip_in.1 > 0.0 && self.grown_cut_at(pat) > 0.0) {
         // (as Tree::each_drawn_in_order: its row's put on the grid taken back, never over what cuts it)
         ny = dmax(ny - row_put, dmin(ny, cut_y))
       }
@@ -17914,10 +17918,11 @@ pub fn Tree::drawn_one(
       None => if n.share_stays && self.stays_hidden(n) { a = 0.0 }
     }
     // (held at a top, as the walk has it: View::sticky / View::sticky_section)
-    if !self.stickies.is_empty() || !self.section_stickies.is_empty() {
+    if (!self.stickies.is_empty() && self.stickies.contains(pat)) ||
+      (!self.section_stickies.is_empty() && self.section_stickies.contains(pat)) {
       let dy = self.sticky_dy_at(
-        path[k],
-        self.order[path[k]],
+        pk,
+        pat,
         n,
         y,
         s,
@@ -17930,10 +17935,10 @@ pub fn Tree::drawn_one(
       }
     }
     // (what reveals what it holds not yet begun: none of it seen, as the walk has it: View::spatial_reveal)
-    if !self.reveals.is_empty() && self.reveal_waits(self.order[path[k]], n.gen) {
+    if !self.reveals.is_empty() && self.reveal_waits(pat, n.gen) {
       a = 0.0
     }
-    path_drawn[path[k]] = (x, y, s)
+    path_drawn[pk] = (x, y, s)
   }
   Some((c, x, y, a, s, ux, uy, i))
 }
@@ -18249,17 +18254,24 @@ pub fn Tree::holds(self : Tree, outer : NodeId, inner : NodeId) -> Bool {
 /// `inner`: for what is asked of each drawn as the scene is gone through (ui's view_paint, each drawn asked of all
 /// still open round it).
 pub fn Tree::holds_in_order(self : Tree, outer : NodeId, inner : NodeId) -> Bool {
-  guard !self.order_due &&
-    self.alive_id(outer) &&
-    self.alive_id(inner) &&
-    outer.at < self.order_of.length() &&
-    inner.at < self.order_of.length() else {
-    return self.holds(outer, inner)
+  if !self.order_due {
+    let nlen = self.nodes.length()
+    let olen = self.order_of.length()
+    let oa = outer.at
+    let ia = inner.at
+    if oa >= 0 && oa < nlen && oa < olen && ia >= 0 && ia < nlen && ia < olen {
+      let on = self.nodes.unsafe_get(oa)
+      let in_ = self.nodes.unsafe_get(ia)
+      if on.live && on.gen == outer.gen && in_.live && in_.gen == inner.gen {
+        let o = self.order_of.unsafe_get(oa)
+        let i = self.order_of.unsafe_get(ia)
+        if o >= 0 && i >= 0 && o < self.order_end.length() {
+          return i >= o && i < self.order_end.unsafe_get(o)
+        }
+      }
+    }
   }
-  let o = self.order_of[outer.at]
-  let i = self.order_of[inner.at]
-  guard o >= 0 && i >= 0 else { return self.holds(outer, inner) }
-  i >= o && i < self.order_end[o]
+  self.holds(outer, inner)
 }
 
 ///|
@@ -18667,9 +18679,12 @@ fn Tree::finger_on(
   tracked~ : Bool,
   wheel? : Bool = false,
 ) -> Bool {
+  if x < cx || y < cy || x >= cx + c.w * s || y >= cy + c.h * s {
+    return false
+  }
   // (a wheel's: as a press's, but on under a modal layer that lets the wheel through, Tree::wheelless_at)
   let kept = if wheel { self.wheelless_at(c.id.at) } else { self.pressless_at(c.id.at) }
-  if x < cx || y < cy || x >= cx + c.w * s || y >= cy + c.h * s || kept {
+  if kept {
     return false
   }
   // (within what holds it bounds it to: View::bounds_input)

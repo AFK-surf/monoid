@@ -758,8 +758,11 @@ fn Damage::pair_step(self : Damage, a : FixedArray[Double], ka : Int, b : FixedA
 fn same_pair(a : FixedArray[Double], ka : Int, b : FixedArray[Double], kb : Int) -> Bool {
   let oa = ka * inst_size
   let ob = kb * inst_size
+  guard oa >= 0 && ob >= 0 && oa + inst_size <= a.length() && ob + inst_size <= b.length() else {
+    @halt.saying("damage: an instance past its frame")
+  }
   for j in 0..<inst_size {
-    if a[oa + j] != b[ob + j] {
+    if a.unsafe_get(oa + j) != b.unsafe_get(ob + j) {
       return false
     }
   }
@@ -797,40 +800,68 @@ fn same_pieces(
 }
 
 ///|
-/// An instance's numbers as one (FNV-1a over their bits): equal where they are, nearly never where not (a match is
-/// checked whole: same_pair).
+/// An instance's numbers as one (4-way unrolled FNV-1a over their bits): equal where they are, nearly never where not
+/// (a match is checked whole: same_pair).
 fn inst_hash(a : FixedArray[Double], k : Int) -> Int64 {
-  let mut h = -3750763034362895579L
   let o = k * inst_size
-  guard o + inst_size <= a.length() else { @halt.saying("damage: an instance past its frame") }
-  for j in 0..<inst_size {
-    h = (h ^ a.unsafe_get(o + j).reinterpret_as_int64()) * 1099511628211L
+  guard k >= 0 && o + inst_size <= a.length() else { @halt.saying("damage: an instance past its frame") }
+  let prime = 1099511628211L
+  let mut h0 = -3750763034362895579L
+  let mut h1 = -3750763034362895579L ^ 0x9e3779b97f4a7c15L
+  let mut h2 = -3750763034362895579L ^ 0x517cc1b727220a95L
+  let mut h3 = -3750763034362895579L ^ 0x2545f4914f6cdd1dL
+  let mut j = 0
+  while j + 3 < inst_size {
+    h0 = (h0 ^ a.unsafe_get(o + j).reinterpret_as_int64()) * prime
+    h1 = (h1 ^ a.unsafe_get(o + j + 1).reinterpret_as_int64()) * prime
+    h2 = (h2 ^ a.unsafe_get(o + j + 2).reinterpret_as_int64()) * prime
+    h3 = (h3 ^ a.unsafe_get(o + j + 3).reinterpret_as_int64()) * prime
+    j = j + 4
   }
-  h
+  while j < inst_size {
+    h0 = (h0 ^ a.unsafe_get(o + j).reinterpret_as_int64()) * prime
+    j = j + 1
+  }
+  let mut h = (h0 ^ h1) * prime
+  h = (h ^ h2) * prime
+  (h ^ h3) * prime
 }
 
 ///|
-/// Instance `k`'s hash (inst_hash) of the kept frame (`prev`: the kept one) or of this one, worked out once in it.
-fn Damage::hash_at(self : Damage, prev : Bool, inst : FixedArray[Double], k : Int) -> Int64 {
+/// Hashes of `n` consecutive instances starting at `head` of the kept frame (`prev`) or this frame, cached per stamp.
+fn Damage::hashes_of(self : Damage, prev : Bool, inst : FixedArray[Double], head : Int, n : Int) -> FixedArray[Int64] {
+  if n <= 0 {
+    return []
+  }
+  let last = head + n - 1
   let stamp = if prev { self.prev_stamp } else { self.stamp }
   if prev {
-    if k >= self.prev_at.length() {
-      self.prev_at = grown_at(self.prev_at, k)
-      self.prev_hash = grown_hash(self.prev_hash, k)
+    if last >= self.prev_at.length() {
+      self.prev_at = grown_at(self.prev_at, last)
+      self.prev_hash = grown_hash(self.prev_hash, last)
     }
-  } else if k >= self.cur_at.length() {
-    self.cur_at = grown_at(self.cur_at, k)
-    self.cur_hash = grown_hash(self.cur_hash, k)
+  } else if last >= self.cur_at.length() {
+    self.cur_at = grown_at(self.cur_at, last)
+    self.cur_hash = grown_hash(self.cur_hash, last)
   }
   let at = if prev { self.prev_at } else { self.cur_at }
   let hs = if prev { self.prev_hash } else { self.cur_hash }
-  if at[k] == stamp {
-    return hs[k]
+  let out = FixedArray::make(n, 0L)
+  for i in 0..<n {
+    let k = head + i
+    let h = if stamp >= 0 && at.unsafe_get(k) == stamp {
+      hs.unsafe_get(k)
+    } else {
+      let computed = inst_hash(inst, k)
+      if stamp >= 0 {
+        hs.unsafe_set(k, computed)
+        at.unsafe_set(k, stamp)
+      }
+      computed
+    }
+    out.unsafe_set(i, h)
   }
-  let h = inst_hash(inst, k)
-  hs[k] = h
-  at[k] = stamp
-  h
+  out
 }
 
 ///|
@@ -1217,8 +1248,8 @@ fn Damage::changed(
     // of it
     let n_a = seg_old - tail - head
     let n_b = seg - tail - head
-    let ha = FixedArray::makei(n_a, fn(i) { self.hash_at(true, prev, head + i) })
-    let hb = FixedArray::makei(n_b, fn(i) { self.hash_at(false, inst, head + i) })
+    let ha = self.hashes_of(true, prev, head, n_a)
+    let hb = self.hashes_of(false, inst, head, n_b)
     let sa = ha.copy()
     let sb = hb.copy()
     sa.sort()

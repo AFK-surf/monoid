@@ -505,3 +505,37 @@ fn Tree::estimate_origin_x_with_aux(self : Tree, aux : PerfAux, at : Int) -> Dou
   }
   self.ox_eval(aux, aux.ox_cache_epoch, at)
 }
+
+///|
+/// Revision of the tree's draw order when up to date and non-empty, or -1 when `order_due` or empty.
+pub fn Tree::order_rev(self : Tree) -> Int {
+  if self.order_due || self.order.is_empty() {
+    -1
+  } else {
+    self.work.orders
+  }
+}
+
+///|
+/// Position of live node `id` in the current draw order (`>= 0`), or -1 when `order_due`, dead, or not in `order`.
+pub fn Tree::order_pos_of(self : Tree, id : NodeId) -> Int {
+  if self.order_due || id.at < 0 || id.at >= self.nodes.length() || id.at >= self.order_of.length() {
+    return -1
+  }
+  let n = self.nodes.unsafe_get(id.at)
+  if !n.live || n.gen != id.gen {
+    return -1
+  }
+  self.order_of.unsafe_get(id.at)
+}
+
+///|
+/// Exclusive end index in `order` of the subtree rooted at draw-order position `ord`, or -1 when `order_due` or out of
+/// range.
+pub fn Tree::order_end_at(self : Tree, ord : Int) -> Int {
+  if self.order_due || ord < 0 || ord >= self.order_end.length() {
+    -1
+  } else {
+    self.order_end.unsafe_get(ord)
+  }
+}

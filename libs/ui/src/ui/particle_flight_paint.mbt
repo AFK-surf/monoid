@@ -167,7 +167,7 @@ fn Ctx::particle_apply(self : Ctx, at : ParticleAt, from_k : Int, till_k : Int) 
   let count = till_k - from_k
   let keep_owners = inst_owners_kept()
   // Snapshot original instances and owners so we can safely truncate and grow while splitting glyphs/tiles.
-  let snap = FixedArray::makei(count * inst_size, fn(i) { self.inst.unsafe_get(from_k * inst_size + i) })
+  let snap = inst_copy(self.inst, from_k * inst_size, count * inst_size)
   let ow_snap : Array[Int] = []
   let cel_snap : Array[(Double, Double)] = []
   let tre_snap : Array[@view.NodeId?] = []

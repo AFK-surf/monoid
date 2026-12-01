@@ -16,6 +16,7 @@ import "builders_core"
 import "host_shim"
 import "nodepath"
 import "station_cli"
+import "station_common"
 import "station_http"
 import "station_ops"
 import "station_rules_bridge"
@@ -678,7 +679,7 @@ fn build_production_cli_ports(
           if code != 0 {
             return false
           }
-          let low = station_cli::cli_ascii_lower(station_cli::cli_trim(out))
+          let low = station_cli::cli_ascii_lower(station_common::trim_ascii(out))
           low == "stillfail-station" || low == "stillfail-station-w"
         }
         Err(_) => false
@@ -828,7 +829,7 @@ fn build_production_cli_ports(
         if code == 0 {
           Ok(())
         } else {
-          let detail = station_cli::cli_trim(err_out)
+          let detail = station_common::trim_ascii(err_out)
           Err(
             "archive extraction failed (exit " +
             code.to_string() +

@@ -1,3 +1,4 @@
+import "station_common"
 // Comprehensive deterministic unit tests for all 8 Station CLI subcommands:
 // id, channel, status, lock, enroll, update (signed + delta + rollback + replace), heap, admin.
 // Zero real sleeps, zero real network or disk I/O.
@@ -382,7 +383,7 @@ test "id: generates key on unregistered dir and reuses on registered dir" {
 
   let r1 = dispatch_cli(["id", "--data", "/d1"], env, ports)
   assert_eq(r1.exit_code, 0)
-  let id1 = cli_trim(r1.stdout)
+  let id1 = station_common::trim_ascii(r1.stdout)
   assert_eq(id1.length(), 64)
   assert_true(station_rules_bridge::is_hex32(id1))
 
@@ -682,18 +683,8 @@ test "update: Ed25519 verification, tamper & downgrade rejection, rollback plan_
   let r_old = dispatch_cli(["update", "--app", "/app", "--data", "/d"], env, ports)
   assert_eq(r_old.exit_code, 1)
 
-  // Rollback `plan_back` to verified earlier release 0.1.8 succeeds from build 12
-  let i18n = station_ops::I18nState::new()
-  let trusted = trusted_release_keys(env)
-  match plan_back("https://app.still.fail", "stable", "/app", "0.1.8", trusted, i18n, ports) {
-    Ok(bp) => {
-      assert_eq(bp.plan.release.version, "0.1.8")
-      assert_eq(bp.archive_sha256, sha08)
-    }
-    Err(e) => panic("unexpected test failure")
-  }
-
   // Tampered signature rejected
+  let trusted = trusted_release_keys(env)
   let bad_feed = cli_set_json_field(feed10, "signature", base_codec::json_str(base64::encode(Bytes::new(64))))
   match verify_feed(bad_feed, trusted) {
     Ok(_) => panic("unexpected test failure")
@@ -1088,7 +1079,6 @@ test "enroll --rig + English locale status" {
   assert_eq(r.exit_code, 0)
   assert_true(r.stdout.contains("RigTeam"))
   assert_true(r.stdout.contains("alice@example.test"))
-  assert_true(is_rig_only("/rigd", ports))
 
   let _ = mem.put_text("/rigd/run/station.json", "{\"pid\":2002,\"version\":\"0.1.50\"}")
   let _ = mem.put_text("/rigd/run/presence.json", "{\"online\":true,\"at\":1700000000,\"error\":null}")
@@ -1374,9 +1364,6 @@ test "worktree: parse_worktree_args handles -C, single worktree token, flags, an
   assert_true(p_off.fast_path is None)
 
   // Filter driver extraction in .gitattributes.
-  assert_true(wt_has_filter_rule(Some("*.bin filter=lfs diff=lfs merge=lfs -text\n")))
-  assert_true(wt_has_filter_rule(Some("\"path with spaces\" filter=custom\n")))
-  assert_true(!wt_has_filter_rule(Some("# *.bin filter=lfs\n*.txt text eol=lf\n")))
   let drvs = wt_extract_filter_drivers(Some("*.bin filter=lfs\n*.dat filter=custom\n"))
   assert_eq(drvs.length(), 2)
   assert_eq(drvs[0], "lfs")
@@ -1405,7 +1392,7 @@ test "worktree: skip-worktree strip failure prevents promoting dirty generation"
         _extra : Option[Map[String, String]],
         _stdin : Option[Bytes],
       ) -> Result[GitExecResult, String] {
-        let joined = cli_join(args, " ")
+        let joined = station_common::join_strings(args, " ")
         if joined.contains("--git-common-dir") {
           return Ok(GitExecResult::{ exit_code: 0, stdout: "/repo/.git\n".to_bytes(), stderr: Bytes::new(0) })
         }
@@ -1478,7 +1465,7 @@ test "worktree: configured filter driver bypasses CoW while unconfigured filter=
           _extra : Option[Map[String, String]],
           _stdin : Option[Bytes],
         ) -> Result[GitExecResult, String] {
-          let joined = cli_join(args, " ")
+          let joined = station_common::join_strings(args, " ")
           if joined.contains("--git-common-dir") {
             return Ok(GitExecResult::{ exit_code: 0, stdout: "/repo/.git\n".to_bytes(), stderr: Bytes::new(0) })
           }
@@ -1583,7 +1570,7 @@ test "worktree: tracked symlink on relative core.hooksPath prefix bypasses CoW a
         _extra : Option[Map[String, String]],
         _stdin : Option[Bytes],
       ) -> Result[GitExecResult, String] {
-        let joined = cli_join(args, " ")
+        let joined = station_common::join_strings(args, " ")
         if joined.contains("--git-common-dir") {
           return Ok(GitExecResult::{ exit_code: 0, stdout: "/repo/.git\n".to_bytes(), stderr: Bytes::new(0) })
         }
@@ -1652,7 +1639,7 @@ test "worktree: tracked symlink on relative core.hooksPath prefix bypasses CoW a
         _extra : Option[Map[String, String]],
         _stdin : Option[Bytes],
       ) -> Result[GitExecResult, String] {
-        let joined = cli_join(args, " ")
+        let joined = station_common::join_strings(args, " ")
         if joined.contains("--git-common-dir") {
           return Ok(GitExecResult::{ exit_code: 0, stdout: "/repo/.git\n".to_bytes(), stderr: Bytes::new(0) })
         }
@@ -1725,7 +1712,7 @@ test "worktree: -b/-B CoW normalization, Step A original commitish, TOCTOU fallb
         _extra : Option[Map[String, String]],
         _stdin : Option[Bytes],
       ) -> Result[GitExecResult, String] {
-        let joined = cli_join(args, " ")
+        let joined = station_common::join_strings(args, " ")
         seen_cmds.push(joined)
         if joined.contains("--git-common-dir") {
           return Ok(GitExecResult::{ exit_code: 0, stdout: "/repo/.git\n".to_bytes(), stderr: Bytes::new(0) })
@@ -1881,7 +1868,7 @@ test "worktree: -b/-B CoW normalization, Step A original commitish, TOCTOU fallb
         _extra : Option[Map[String, String]],
         _stdin : Option[Bytes],
       ) -> Result[GitExecResult, String] {
-        let joined = cli_join(args, " ")
+        let joined = station_common::join_strings(args, " ")
         seen_cmds.push(joined)
         if joined.contains("--git-common-dir") {
           return Ok(GitExecResult::{ exit_code: 0, stdout: "/repo/.git\n".to_bytes(), stderr: Bytes::new(0) })

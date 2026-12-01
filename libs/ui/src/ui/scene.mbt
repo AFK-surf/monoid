@@ -52,9 +52,14 @@
 let inst_size = 60
 
 ///|
-/// `len` of the numbers of `a` from `from` on, as an array of their own: copied, not made first and then written over.
+/// `len` of the numbers of `a` from `from` on, as an array of their own: copied in one blit.
 fn inst_copy(a : FixedArray[Double], from : Int, len : Int) -> FixedArray[Double] {
-  FixedArray::makei(len, fn(i) { a[from + i] })
+  if len <= 0 {
+    return []
+  }
+  let out = FixedArray::make(len, 0.0)
+  a.blit_to(out, len~, src_offset=from, dst_offset=0)
+  out
 }
 
 ///|

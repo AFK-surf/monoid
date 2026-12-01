@@ -101,6 +101,8 @@ fn ride_scrims() -> Int {
 /// (list_put).
 priv struct ListRiding {
   id : @view.NodeId
+  ord : Int
+  ord_end : Int
   /// the node of the column that scrolls it
   by : Int
   rev : Int
@@ -179,6 +181,8 @@ let list_riding : Ref[ListRiding?] = Ref(None)
 /// A row being drawn as the tree is painted, kept as it closes (Ctx::ride_end).
 priv struct Riding {
   id : @view.NodeId
+  ord : Int
+  ord_end : Int
   rev : Int
   k0 : Int
   seg0 : Int
@@ -444,47 +448,90 @@ fn ride_put_out(
 /// where it has none: an outer with no corner's radius is none (scene.mbt 40-51), what it cut drawn whole (a row's
 /// words in a round box scrolled past the list's top, over what is above it). As the host draws a header out
 /// (groups.h's mb_groups_floats), the same.
+fn inst_cut_to_unchecked(
+  s : FixedArray[Double],
+  b : Int,
+  h0 : Double,
+  h1 : Double,
+  h2 : Double,
+  h3 : Double,
+) -> Unit {
+  let own_square = s.unsafe_get(b + 24) == 0.0 &&
+    s.unsafe_get(b + 25) == 0.0 &&
+    s.unsafe_get(b + 26) == 0.0 &&
+    s.unsafe_get(b + 27) == 0.0
+  if own_square ||
+    (s.unsafe_get(b + 40) == 0.0 &&
+    s.unsafe_get(b + 41) == 0.0 &&
+    s.unsafe_get(b + 42) == 0.0 &&
+    s.unsafe_get(b + 43) == 0.0) {
+    let m0 = s.unsafe_get(b + 16)
+    let m1 = s.unsafe_get(b + 17)
+    let m2 = s.unsafe_get(b + 18)
+    let m3 = s.unsafe_get(b + 19)
+    let n0 = dmax(m0, h0)
+    let n1 = dmax(m1, h1)
+    let n2 = dmin(m2, h2)
+    let n3 = dmin(m3, h3)
+    s.unsafe_set(b + 16, n0)
+    s.unsafe_set(b + 17, n1)
+    s.unsafe_set(b + 18, n2)
+    s.unsafe_set(b + 19, n3)
+    if !own_square ||
+      s.unsafe_get(b + 28) != 0.0 ||
+      s.unsafe_get(b + 29) != 0.0 ||
+      s.unsafe_get(b + 30) != 0.0 ||
+      s.unsafe_get(b + 31) != 0.0 {
+      // (a corner the cut moves by more than a hair square: clip_hair)
+      let l = !clip_edge_near(n0, m0)
+      let t = !clip_edge_near(n1, m1)
+      let r = !clip_edge_near(n2, m2)
+      let f = !clip_edge_near(n3, m3)
+      if l || t {
+        s.unsafe_set(b + 24, 0.0)
+        s.unsafe_set(b + 28, 0.0)
+      }
+      if r || t {
+        s.unsafe_set(b + 25, 0.0)
+        s.unsafe_set(b + 29, 0.0)
+      }
+      if r || f {
+        s.unsafe_set(b + 26, 0.0)
+        s.unsafe_set(b + 30, 0.0)
+      }
+      if l || f {
+        s.unsafe_set(b + 27, 0.0)
+        s.unsafe_set(b + 31, 0.0)
+      }
+    }
+  } else {
+    s.unsafe_set(b + 40, dmax(s.unsafe_get(b + 40), h0))
+    s.unsafe_set(b + 41, dmax(s.unsafe_get(b + 41), h1))
+    s.unsafe_set(b + 42, dmin(s.unsafe_get(b + 42), h2))
+    s.unsafe_set(b + 43, dmin(s.unsafe_get(b + 43), h3))
+  }
+}
+
+///|
 fn inst_cut_to(s : FixedArray[Double], b : Int, h0 : Double, h1 : Double, h2 : Double, h3 : Double) -> Unit {
   if h0 == 0.0 && h1 == 0.0 && h2 == 0.0 && h3 == 0.0 {
     return
   }
-  if (s[b + 24] == 0.0 && s[b + 25] == 0.0 && s[b + 26] == 0.0 && s[b + 27] == 0.0) ||
-    (s[b + 40] == 0.0 && s[b + 41] == 0.0 && s[b + 42] == 0.0 && s[b + 43] == 0.0) {
-    let m0 = s[b + 16]
-    let m1 = s[b + 17]
-    let m2 = s[b + 18]
-    let m3 = s[b + 19]
-    s[b + 16] = dmax(m0, h0)
-    s[b + 17] = dmax(m1, h1)
-    s[b + 18] = dmin(m2, h2)
-    s[b + 19] = dmin(m3, h3)
-    // (a corner the cut moves by more than a hair square: clip_hair)
-    let l = !clip_edge_near(s[b + 16], m0)
-    let t = !clip_edge_near(s[b + 17], m1)
-    let r = !clip_edge_near(s[b + 18], m2)
-    let f = !clip_edge_near(s[b + 19], m3)
-    if l || t {
-      s[b + 24] = 0.0
-      s[b + 28] = 0.0
-    }
-    if r || t {
-      s[b + 25] = 0.0
-      s[b + 29] = 0.0
-    }
-    if r || f {
-      s[b + 26] = 0.0
-      s[b + 30] = 0.0
-    }
-    if l || f {
-      s[b + 27] = 0.0
-      s[b + 31] = 0.0
-    }
-  } else {
-    s[b + 40] = dmax(s[b + 40], h0)
-    s[b + 41] = dmax(s[b + 41], h1)
-    s[b + 42] = dmin(s[b + 42], h2)
-    s[b + 43] = dmin(s[b + 43], h3)
+  guard b >= 0 && b + inst_size <= s.length() else { @halt.saying("inst_cut_to: out of bounds") }
+  inst_cut_to_unchecked(s, b, h0, h1, h2, h3)
+}
+
+///|
+fn moves_to_doubles(moves : FixedArray[Int], n : Int) -> FixedArray[Double] {
+  if n <= 0 {
+    return []
   }
+  guard n <= moves.length() else { @halt.saying("moves_to_doubles: out of bounds") }
+  let out = FixedArray::make(n, 0.0)
+  for i in 0..<n {
+    out.unsafe_set(i, moves.unsafe_get(i).to_double())
+  }
+  out
 }
 
 ///|
@@ -629,12 +676,16 @@ fn Ctx::ride_begin(
   rings : Int,
   island? : Bool = false,
   holder? : Bool = false,
+  ord? : Int = -1,
+  ord_end? : Int = -1,
 ) -> Unit {
   if !holder {
     ridings_rows.val = ridings_rows.val + 1
   }
   ridings.push({
     id: c.id,
+    ord,
+    ord_end,
     rev,
     k0: self.ninst,
     seg0: self.segs_whole_at(),
@@ -770,7 +821,7 @@ fn Ctx::ride_end(self : Ctx) -> Unit {
   if group >= 0 {
     ride_groups[group] = kept
     presented.group_set(group, inst, n)
-    @hostapi.group_set(group, inst, FixedArray::makei(n, fn(i) { moves[i].to_double() }), n)
+    @hostapi.group_set(group, inst, moves_to_doubles(moves, n), n)
   }
 }
 
@@ -1087,14 +1138,27 @@ fn ride_put(
   h2 : Double,
   h3 : Double,
 ) -> Unit {
+  if n <= 0 {
+    return
+  }
+  guard at >= 0 && (at + n) * inst_size <= s.length() && i0 >= 0 && i0 + n <= k.moves.length() else {
+    @halt.saying("ride_put: out of bounds")
+  }
   k.inst.blit_to(s, len=n * inst_size, src_offset=i0 * inst_size, dst_offset=at * inst_size)
+  let has_shift = dx != 0.0 || dy != 0.0
+  let has_cut = h0 != 0.0 || h1 != 0.0 || h2 != 0.0 || h3 != 0.0
+  let has_seg = seg_by != 0.0
   for i in 0..<n {
     let b = (at + i) * inst_size
-    s.unsafe_set(b, s.unsafe_get(b) + dx)
-    s.unsafe_set(b + 1, s.unsafe_get(b + 1) + dy)
+    if has_shift {
+      s.unsafe_set(b, s.unsafe_get(b) + dx)
+      s.unsafe_set(b + 1, s.unsafe_get(b + 1) + dy)
+    }
     let kind = s.unsafe_get(b + 5)
     if kind == 11.0 {
-      s.unsafe_set(b + 12, s.unsafe_get(b + 12) + seg_by)
+      if has_seg {
+        s.unsafe_set(b + 12, s.unsafe_get(b + 12) + seg_by)
+      }
     } else if (kind == 5.0 || kind == 6.0) && s.unsafe_get(b + 20) < 0.0 {
       // (glass, an old view's: a capture of this frame's, as one kept and drawn again takes, Ctx::insts_replay)
       let was = (-s.unsafe_get(b + 20)).to_int()
@@ -1133,29 +1197,54 @@ fn ride_put(
       glass_paint.run_start = -1
       glass_paint.run_len = 0
     }
-    let m = k.moves.unsafe_get(i0 + i)
-    if m != 0 {
-      for j in 0..<4 {
-        let d = if j % 2 == 0 { dx } else { dy }
-        if (m & (1 << j)) != 0 {
-          s.unsafe_set(b + 16 + j, s.unsafe_get(b + 16 + j) + d)
+    if has_shift {
+      let m = k.moves.unsafe_get(i0 + i)
+      if m != 0 {
+        if (m & 1) != 0 {
+          s.unsafe_set(b + 16, s.unsafe_get(b + 16) + dx)
         }
-        if (m & (1 << (4 + j))) != 0 {
-          s.unsafe_set(b + 40 + j, s.unsafe_get(b + 40 + j) + d)
+        if (m & 2) != 0 {
+          s.unsafe_set(b + 17, s.unsafe_get(b + 17) + dy)
         }
-      }
-      if (m & 256) != 0 {
-        s.unsafe_set(b + 33, s.unsafe_get(b + 33) + dx)
-        s.unsafe_set(b + 34, s.unsafe_get(b + 34) + dy)
-      }
-      for j in 0..<4 {
-        if (m & (512 << j)) != 0 {
-          let d = if j < 2 { dy } else { dx }
-          s.unsafe_set(b + 52 + 2 * j, s.unsafe_get(b + 52 + 2 * j) + d)
+        if (m & 4) != 0 {
+          s.unsafe_set(b + 18, s.unsafe_get(b + 18) + dx)
+        }
+        if (m & 8) != 0 {
+          s.unsafe_set(b + 19, s.unsafe_get(b + 19) + dy)
+        }
+        if (m & 16) != 0 {
+          s.unsafe_set(b + 40, s.unsafe_get(b + 40) + dx)
+        }
+        if (m & 32) != 0 {
+          s.unsafe_set(b + 41, s.unsafe_get(b + 41) + dy)
+        }
+        if (m & 64) != 0 {
+          s.unsafe_set(b + 42, s.unsafe_get(b + 42) + dx)
+        }
+        if (m & 128) != 0 {
+          s.unsafe_set(b + 43, s.unsafe_get(b + 43) + dy)
+        }
+        if (m & 256) != 0 {
+          s.unsafe_set(b + 33, s.unsafe_get(b + 33) + dx)
+          s.unsafe_set(b + 34, s.unsafe_get(b + 34) + dy)
+        }
+        if (m & 512) != 0 {
+          s.unsafe_set(b + 52, s.unsafe_get(b + 52) + dy)
+        }
+        if (m & 1024) != 0 {
+          s.unsafe_set(b + 54, s.unsafe_get(b + 54) + dy)
+        }
+        if (m & 2048) != 0 {
+          s.unsafe_set(b + 56, s.unsafe_get(b + 56) + dx)
+        }
+        if (m & 4096) != 0 {
+          s.unsafe_set(b + 58, s.unsafe_get(b + 58) + dx)
         }
       }
     }
-    inst_cut_to(s, b, h0, h1, h2, h3)
+    if has_cut {
+      inst_cut_to_unchecked(s, b, h0, h1, h2, h3)
+    }
   }
 }
 
@@ -1450,12 +1539,16 @@ fn Ctx::list_ride_begin(
   dy : Double,
   clips : Int,
   rings : Int,
+  ord? : Int = -1,
+  ord_end? : Int = -1,
 ) -> Unit {
   let k = clip_top()
-  let hc = FixedArray::makei(4, fn(j) { clip_stack[k + j] })
+  let hc : FixedArray[Double] = [clip_stack[k], clip_stack[k + 1], clip_stack[k + 2], clip_stack[k + 3]]
   push_unclipped()
   list_riding.val = Some({
     id: c.id,
+    ord,
+    ord_end,
     by,
     rev,
     k0: self.ninst,
@@ -1653,7 +1746,7 @@ fn Ctx::list_ride_end(self : Ctx) -> Unit {
   } else {
     ride_keep(l.id, kept)
     presented.group_set(group, inst, m)
-    @hostapi.group_set(group, inst, FixedArray::makei(m, fn(i) { moves[i].to_double() }), m)
+    @hostapi.group_set(group, inst, moves_to_doubles(moves, m), m)
   }
   ride_groups[group] = kept
   let s = self.inst
@@ -1847,26 +1940,52 @@ fn list_put(
 ///|
 /// Instance `b` of `s` moved by (dx, dy), what of its clip and outer `m` says (ride_moves) with it.
 fn list_move(s : FixedArray[Double], b : Int, m : Int, dx : Double, dy : Double) -> Unit {
-  s[b] = s[b] + dx
-  s[b + 1] = s[b + 1] + dy
+  if dx == 0.0 && dy == 0.0 {
+    return
+  }
+  guard b >= 0 && b + inst_size <= s.length() else { @halt.saying("list_move: out of bounds") }
+  s.unsafe_set(b, s.unsafe_get(b) + dx)
+  s.unsafe_set(b + 1, s.unsafe_get(b + 1) + dy)
   if m != 0 {
-    for j in 0..<4 {
-      let d = if j % 2 == 0 { dx } else { dy }
-      if (m & (1 << j)) != 0 {
-        s[b + 16 + j] = s[b + 16 + j] + d
-      }
-      if (m & (1 << (4 + j))) != 0 {
-        s[b + 40 + j] = s[b + 40 + j] + d
-      }
+    if (m & 1) != 0 {
+      s.unsafe_set(b + 16, s.unsafe_get(b + 16) + dx)
+    }
+    if (m & 2) != 0 {
+      s.unsafe_set(b + 17, s.unsafe_get(b + 17) + dy)
+    }
+    if (m & 4) != 0 {
+      s.unsafe_set(b + 18, s.unsafe_get(b + 18) + dx)
+    }
+    if (m & 8) != 0 {
+      s.unsafe_set(b + 19, s.unsafe_get(b + 19) + dy)
+    }
+    if (m & 16) != 0 {
+      s.unsafe_set(b + 40, s.unsafe_get(b + 40) + dx)
+    }
+    if (m & 32) != 0 {
+      s.unsafe_set(b + 41, s.unsafe_get(b + 41) + dy)
+    }
+    if (m & 64) != 0 {
+      s.unsafe_set(b + 42, s.unsafe_get(b + 42) + dx)
+    }
+    if (m & 128) != 0 {
+      s.unsafe_set(b + 43, s.unsafe_get(b + 43) + dy)
     }
     if (m & 256) != 0 {
-      s[b + 33] = s[b + 33] + dx
-      s[b + 34] = s[b + 34] + dy
+      s.unsafe_set(b + 33, s.unsafe_get(b + 33) + dx)
+      s.unsafe_set(b + 34, s.unsafe_get(b + 34) + dy)
     }
-    for j in 0..<4 {
-      if (m & (512 << j)) != 0 {
-        s[b + 52 + 2 * j] = s[b + 52 + 2 * j] + (if j < 2 { dy } else { dx })
-      }
+    if (m & 512) != 0 {
+      s.unsafe_set(b + 52, s.unsafe_get(b + 52) + dy)
+    }
+    if (m & 1024) != 0 {
+      s.unsafe_set(b + 54, s.unsafe_get(b + 54) + dy)
+    }
+    if (m & 2048) != 0 {
+      s.unsafe_set(b + 56, s.unsafe_get(b + 56) + dx)
+    }
+    if (m & 4096) != 0 {
+      s.unsafe_set(b + 58, s.unsafe_get(b + 58) + dx)
     }
   }
 }

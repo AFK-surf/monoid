@@ -1604,6 +1604,9 @@ pub fn Tree::on_way_at(Self, Int32, Double, within? : Int32) -> Bool
 pub fn Tree::opener_of(Self, NodeId) -> Opener?
 pub fn Tree::opens_first(Self, NodeId) -> Bool
 pub fn Tree::opens_first_takes(Self, NodeId) -> ((Said) -> Bool)?
+pub fn Tree::order_end_at(Self, Int32) -> Int32
+pub fn Tree::order_pos_of(Self, NodeId) -> Int32
+pub fn Tree::order_rev(Self) -> Int32
 pub fn Tree::over_all(Self, NodeId) -> Bool
 pub fn Tree::over_all_takes(Self, Double, Double) -> Bool
 pub fn Tree::over_scrim_of(Self, NodeId) -> Bool

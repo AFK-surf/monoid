@@ -186,13 +186,6 @@ pub fn ConfigFile::open(
   }
 }
 
-pub fn ConfigFile::set_check(
-  self : ConfigFile,
-  check : (base_codec::Json, String) -> Option[String],
-) -> Unit {
-  self.check = check
-}
-
 pub fn ConfigFile::listen(self : ConfigFile, listener : (base_codec::Json) -> Unit) -> Int {
   let id = self.listeners.length()
   self.listeners.push(listener)
