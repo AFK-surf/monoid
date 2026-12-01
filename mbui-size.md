@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [f7749af4c](https://github.com/AFK-surf/monoid/commit/f7749af4cd64c681e181013dda7783b80b45a153) fix(cloud): retry Cloudflare authorization server  | 3.04 | 4.16 | 17.72 | 40.21 | 62.87 | 35.34 | 72.16 | 121.91 | 133.91 |
 | [0814bf002](https://github.com/AFK-surf/monoid/commit/0814bf0029c057dcb670a5328ee6f8e83560672d) fix(mbui): show APK install button only on Android | 3.04 | 4.16 | 17.72 | 40.21 | 62.87 | 35.34 | 72.16 | 121.75 | 135.03 |
 | [8c61818dc](https://github.com/AFK-surf/monoid/commit/8c61818dc0df6dfc40bf929bc53d75d8a6ab32be) fix(cloud,ci): bind all dev.ts listeners before RE | 3.04 | 4.16 | 17.71 | 40.21 | 62.87 | 35.34 | 72.16 | 122.18 | 133.44 |
 | [c1b5ee041](https://github.com/AFK-surf/monoid/commit/c1b5ee04158d31ab780c4a8891d2a1ed8733ba8a) perf(ui,mbui): eliminate exp/bar/ByNode allocation | 3.04 | 4.16 | 17.71 | 40.21 | 62.87 | 35.33 | 72.14 | 117.7 | 118.41 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [08a43113c](https://github.com/AFK-surf/monoid/commit/08a43113c852b481a4501168778013dfa6170ca8) fix(pion-station): wire local admin/preview/parts/ | 3.03 | 4.15 | 17.67 | 40.16 | 62.8 | 35.27 | 72.02 | 121.83 | 126.82 |
 | [22039ddb5](https://github.com/AFK-surf/monoid/commit/22039ddb50b552bd84dda685c2f43d7ab337a8c8) feat(profiles): allow enabling and disabling model | 3.03 | 4.15 | 17.66 | 40.13 | 62.78 | 35.25 | 72.01 | 121.57 | 138.72 |
 | [d7e4356de](https://github.com/AFK-surf/monoid/commit/d7e4356de36a56d8ef3b5c33e2688f9edb09dab1) fix(client): tell an unapproved device how to appr | 3.03 | 4.15 | 17.66 | 40.13 | 62.78 | 35.25 | 72.01 | 121.57 | 138.72 |
-| [7bb72c1ee](https://github.com/AFK-surf/monoid/commit/7bb72c1eeae96a75915237f8c2659c45861b41f6) feat(core,mbui): tell a device of trusted devices  | 3.03 | 4.15 | 17.66 | 40.13 | 62.78 | 35.25 | 72.01 | 121.8 | 138.93 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [f7749af4c](https://github.com/AFK-surf/monoid/commit/f7749af4cd64c681e181013dda7783b80b45a153) fix(cloud): retry Cloudflare authorization server  | 0.61 | 0.8 | 3.11 | 4.13 | 7.69 | 2.3 | 6.46 | 59.26 |
 | [0814bf002](https://github.com/AFK-surf/monoid/commit/0814bf0029c057dcb670a5328ee6f8e83560672d) fix(mbui): show APK install button only on Android | 0.61 | 0.8 | 3.11 | 4.13 | 7.69 | 2.3 | 6.46 | 59.21 |
 | [8c61818dc](https://github.com/AFK-surf/monoid/commit/8c61818dc0df6dfc40bf929bc53d75d8a6ab32be) fix(cloud,ci): bind all dev.ts listeners before RE | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.3 | 6.46 | 59.13 |
 | [c1b5ee041](https://github.com/AFK-surf/monoid/commit/c1b5ee04158d31ab780c4a8891d2a1ed8733ba8a) perf(ui,mbui): eliminate exp/bar/ByNode allocation | 0.61 | 0.8 | 3.11 | 4.13 | 7.69 | 2.3 | 6.46 | 59.15 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [08a43113c](https://github.com/AFK-surf/monoid/commit/08a43113c852b481a4501168778013dfa6170ca8) fix(pion-station): wire local admin/preview/parts/ | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.29 | 6.44 | 58.98 |
 | [22039ddb5](https://github.com/AFK-surf/monoid/commit/22039ddb50b552bd84dda685c2f43d7ab337a8c8) feat(profiles): allow enabling and disabling model | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.29 | 6.44 | 59.16 |
 | [d7e4356de](https://github.com/AFK-surf/monoid/commit/d7e4356de36a56d8ef3b5c33e2688f9edb09dab1) fix(client): tell an unapproved device how to appr | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.29 | 6.44 | 58.92 |
-| [7bb72c1ee](https://github.com/AFK-surf/monoid/commit/7bb72c1eeae96a75915237f8c2659c45861b41f6) feat(core,mbui): tell a device of trusted devices  | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.29 | 6.44 | 59.26 |
