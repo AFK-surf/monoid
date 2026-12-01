@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [cb22bfb9b](https://github.com/AFK-surf/monoid/commit/cb22bfb9bbd0f298efda9eab41d266c4314ef190) fix(station): discover detached workspace orphans  | 3.03 | 4.15 | 17.66 | 40.12 | 62.76 | 35.24 | 71.99 | 121.54 | 138.93 |
 | [def4269f1](https://github.com/AFK-surf/monoid/commit/def4269f116600ad43070958fe3a2b4cbd80c0b0) feat(comma): layer Comma memory over read-only hos | 3.03 | 4.15 | 17.66 | 40.12 | 62.76 | 35.24 | 71.99 | 121.54 | 138.93 |
 | [1d3a974df](https://github.com/AFK-surf/monoid/commit/1d3a974dfe1bcc2438003ad4018c4a9cd3f413ba) perf(ui): optimize view_paint stack closing, ride/ | 3.03 | 4.15 | 17.66 | 40.12 | 62.76 | 35.24 | 71.99 | 121.54 | 138.93 |
 | [16ce9e435](https://github.com/AFK-surf/monoid/commit/16ce9e4353600f1c31f3c03c92d72c60f4c51a6a) refactor(station-pion): prune dead code and adopt  | 3.03 | 4.15 | 17.65 | 40.12 | 62.75 | 35.24 | 71.99 | 121.54 | 130.08 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [dd10868e0](https://github.com/AFK-surf/monoid/commit/dd10868e0e8ebe436cb0c620c5d97e3028d51ced) fix(mbui,ui): draw dashed edges over held nodes an | 3.02 | 4.14 | 17.62 | 40.05 | 62.66 | 35.19 | 71.91 | 116 | 151.78 |
 | [67067008f](https://github.com/AFK-surf/monoid/commit/67067008f1904e5cedea6e4edbc97366ede19f98) fix(mbui): keep beta desktop URL schemes separate  | 3.02 | 4.14 | 17.62 | 40.05 | 62.66 | 35.19 | 71.91 | 116 | 151.78 |
 | [879db62a5](https://github.com/AFK-surf/monoid/commit/879db62a59e6c1c715d14fda8b09386d60fcca0f) fix(core,cloud,extension): fix moved-lock pairing  | 3.02 | 4.14 | 17.62 | 40.05 | 62.66 | 35.19 | 71.91 | 116 | 151.78 |
-| [82f7ec57c](https://github.com/AFK-surf/monoid/commit/82f7ec57c5367dcd966435c473a8fd4a83b9bd81) fix(station): suppress export failure warnings and | 3.02 | 4.14 | 17.62 | 40.05 | 62.66 | 35.18 | 71.91 | 116 | 151.78 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [cb22bfb9b](https://github.com/AFK-surf/monoid/commit/cb22bfb9bbd0f298efda9eab41d266c4314ef190) fix(station): discover detached workspace orphans  | 0.61 | 0.8 | 3.1 | 4.13 | 7.68 | 2.28 | 6.44 | 58.79 |
 | [def4269f1](https://github.com/AFK-surf/monoid/commit/def4269f116600ad43070958fe3a2b4cbd80c0b0) feat(comma): layer Comma memory over read-only hos | 0.61 | 0.8 | 3.1 | 4.13 | 7.68 | 2.28 | 6.44 | 58.97 |
 | [1d3a974df](https://github.com/AFK-surf/monoid/commit/1d3a974dfe1bcc2438003ad4018c4a9cd3f413ba) perf(ui): optimize view_paint stack closing, ride/ | 0.61 | 0.8 | 3.1 | 4.13 | 7.68 | 2.28 | 6.44 | 59.07 |
 | [16ce9e435](https://github.com/AFK-surf/monoid/commit/16ce9e4353600f1c31f3c03c92d72c60f4c51a6a) refactor(station-pion): prune dead code and adopt  | 0.61 | 0.8 | 3.09 | 4.13 | 7.67 | 2.28 | 6.44 | 58.89 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [dd10868e0](https://github.com/AFK-surf/monoid/commit/dd10868e0e8ebe436cb0c620c5d97e3028d51ced) fix(mbui,ui): draw dashed edges over held nodes an | 0.61 | 0.79 | 3.08 | 4.12 | 7.65 | 2.27 | 6.42 | 58.56 |
 | [67067008f](https://github.com/AFK-surf/monoid/commit/67067008f1904e5cedea6e4edbc97366ede19f98) fix(mbui): keep beta desktop URL schemes separate  | 0.61 | 0.79 | 3.08 | 4.12 | 7.65 | 2.27 | 6.42 | 59.15 |
 | [879db62a5](https://github.com/AFK-surf/monoid/commit/879db62a59e6c1c715d14fda8b09386d60fcca0f) fix(core,cloud,extension): fix moved-lock pairing  | 0.61 | 0.79 | 3.08 | 4.12 | 7.65 | 2.27 | 6.42 | 59.23 |
-| [82f7ec57c](https://github.com/AFK-surf/monoid/commit/82f7ec57c5367dcd966435c473a8fd4a83b9bd81) fix(station): suppress export failure warnings and | 0.61 | 0.79 | 3.08 | 4.12 | 7.65 | 2.27 | 6.42 | 59.23 |
