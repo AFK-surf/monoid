@@ -338,6 +338,7 @@ fn WholeDaemonRuntime::handle_local_admin_http(
   core : station_whole::WholeCore,
   req : station_http::HttpRequest,
   sub_target : String,
+  allow_defer : Bool = true,
 ) -> station_http::HandlerAction {
   if !core.ready {
     return station_http::HandlerAction::Respond(station_api::json_error(503, "station is not ready"))
@@ -350,6 +351,28 @@ fn WholeDaemonRuntime::handle_local_admin_http(
     }
     None => ()
   }
+  let later_opt : Option[(station_http::HttpResponse) -> Unit] = if allow_defer {
+    match self.state_opt {
+      Some(st) => match st.mcp_srv.connection_generation(req.conn_id) {
+        Some(gen) => {
+          let cid = req.conn_id
+          Some(fn(later_resp : station_http::HttpResponse) -> Unit {
+            if st.mcp_srv.connection_generation(cid) == Some(gen) {
+              let _ = st.mcp_srv.respond_with_callbacks(
+                cid,
+                station_http::HandlerAction::Respond(later_resp),
+                st.mcp_cb,
+              )
+            }
+          })
+        }
+        None => None
+      }
+      None => None
+    }
+  } else {
+    None
+  }
   let action = core.handle_peer_http(
     local_id,
     req.method,
@@ -357,9 +380,10 @@ fn WholeDaemonRuntime::handle_local_admin_http(
     req.headers,
     req.body,
     host_shim::wall_ms(),
-    later_to=None,
+    later_to=later_opt,
   )
   match action {
+    station_http::HandlerAction::Defer => station_http::HandlerAction::Defer
     station_http::HandlerAction::Respond(resp) => {
       if resp.status >= 200 && resp.status < 300 {
         match self.state_opt {
@@ -407,7 +431,7 @@ fn WholeDaemonRuntime::handle_local_parts_http(
   if req.path.starts_with("/parts/overview/") {
     let field = req.path.slice(16, req.path.length())
     let ov_req = station_http::HttpRequest::{ ..req, method: "GET", body: Bytes::new(0) }
-    match self.handle_local_admin_http(ctx, core, ov_req, "/overview") {
+    match self.handle_local_admin_http(ctx, core, ov_req, "/overview", allow_defer=false) {
       station_http::HandlerAction::Respond(resp) => {
         if resp.status != 200 {
           return station_http::HandlerAction::Respond(resp)

@@ -2249,6 +2249,9 @@ pub fn WholeApi::new(
   let api_host = station_api::ApiHost::{
     read_op: read_op,
     read_later: fn(op : String, req : station_api::ApiRequest, args : base_codec::Json) -> Option[station_api::RouteResult] {
+      if op == "vault.uses.get" || op == "vault.cross-uses.get" {
+        return Some(vault_uses_read_later(read_offload, whole_store, hooks, runtime_port.vault_plain, op, req))
+      }
       offload_read_later(read_offload, whole_store, read_op, op, req, args)
     },
     call: call_op,
