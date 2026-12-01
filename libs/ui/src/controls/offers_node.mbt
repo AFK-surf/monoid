@@ -270,7 +270,19 @@ pub fn offers_node(
       let shown_open = @signals.signal(!animate, same=fn(a, b) { a == b })
       let shown_keys = @signals.signal(@signals.untracked(keys), same=fn(a, b) { a == b })
       o.reacts(open, fn(on) { @view.transition(within=o, fn() { shown_open.set(on) }) }, at_start=false)
-      o.reacts(keys, fn(ks) { @view.transition(within=o, fn() { shown_keys.set(ks) }) }, at_start=false)
+      // (rows come and go as typing narrows them; the first rows in place of `none` (still being found, an answer come
+      // late) are an answer, set out at once: each row grown from nothing, a long list showed slivers of its words)
+      o.reacts(
+        keys,
+        fn(ks) {
+          if shown_keys.untracked().is_empty() {
+            @view.answering(within=o, fn() { shown_keys.set(ks) })
+          } else {
+            @view.transition(within=o, fn() { shown_keys.set(ks) })
+          }
+        },
+        at_start=false,
+      )
       o.show(fn() { shown_open.get() }, leave=@motion.pop_out_ms, fn(shown) {
         shown.over(Is(true)) |> ignore
         live.val = true
