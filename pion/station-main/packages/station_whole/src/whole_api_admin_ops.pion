@@ -393,26 +393,10 @@ fn is_valid_access_kind(kind : String) -> Bool {
 }
 
 fn is_borrowed_profile(entry : base_codec::Json) -> Bool {
-  match station_common::json_str_field(entry, "sharedFrom") {
-    Some(s) if s.length() > 0 => return true
-    _ => ()
-  }
-  match station_common::json_str_field(entry, "host") {
-    Some(s) if s.length() > 0 => return true
-    _ => ()
-  }
-  match station_common::json_bool_field(entry, "borrowed") {
-    Some(true) => return true
-    _ => ()
-  }
-  match base_codec::json_get(entry, "share") {
-    Some(sh) => match station_common::json_bool_field(sh, "borrowed") {
-      Some(true) => return true
-      _ => ()
-    }
-    None => ()
-  }
-  false
+  station_common::json_str_field(entry, "sharedFrom").unwrap_or("").length() > 0 ||
+  station_common::json_str_field(entry, "host").unwrap_or("").length() > 0 ||
+  station_common::json_bool_field(entry, "borrowed") == Some(true) ||
+  station_common::json_bool_field(base_codec::json_get(entry, "share").unwrap_or(base_codec::json_obj([])), "borrowed") == Some(true)
 }
 
 fn parse_station_allow_list(v_opt : Option[base_codec::Json]) -> Result[Option[Array[String]], String] {
@@ -464,7 +448,11 @@ fn dispatch_accounts_op(
         return Err(api_not_found("unknown profile " + id))
       }
       let mut entry = cur[idx]
-      if is_borrowed_profile(entry) {
+      if station_common::json_bool_field(entry, "machine") == Some(true) && base_codec::json_get(body, "enabled").is_some() {
+        return Err(api_bad("a machine login cannot be paused here"))
+      }
+      let borrowed = is_borrowed_profile(entry)
+      if borrowed {
         match body {
           base_codec::Json::Obj(bfs) => {
             for bi in 0..<bfs.length() {
@@ -489,7 +477,15 @@ fn dispatch_accounts_op(
       }
       match base_codec::json_get(body, "enabled") {
         None => ()
-        Some(base_codec::Json::Bool(en)) => entry = json_obj_set(entry, "enabled", Some(base_codec::json_bool(en)))
+        Some(base_codec::Json::Bool(en)) if borrowed => {
+          let sh0 = match base_codec::json_get(entry, "share") { Some(base_codec::Json::Obj(sfs)) => base_codec::json_obj(sfs), _ => base_codec::json_obj([]) }
+          let host_off = station_common::json_bool_field(sh0, "hostOff") == Some(true) ||
+          (station_common::json_bool_field(entry, "enabled") == Some(false) && station_common::json_bool_field(sh0, "paused") != Some(true))
+          let sh = json_obj_set(sh0, "hostOff", if host_off { Some(base_codec::json_bool(true)) } else { base_codec::json_get(sh0, "hostOff") })
+          entry = json_obj_set(entry, "share", Some(json_obj_set(sh, "paused", if !en { Some(base_codec::json_bool(true)) } else { None })))
+          entry = json_obj_set(entry, "enabled", if !en || host_off { Some(base_codec::json_bool(false)) } else { None })
+        }
+        Some(base_codec::Json::Bool(en)) => entry = json_obj_set(entry, "enabled", if en { None } else { Some(base_codec::json_bool(false)) })
         Some(_) => return Err(api_bad("enabled must be a boolean"))
       }
       match base_codec::json_get(body, "runtime") {
@@ -623,11 +619,7 @@ fn dispatch_accounts_op(
       }
       let next : Array[base_codec::Json] = []
       for i in 0..<cur.length() {
-        if i == idx {
-          next.push(entry)
-        } else {
-          next.push(cur[i])
-        }
+        next.push(if i == idx { entry } else { cur[i] })
       }
       updated_view = redact_profile_json(entry)
       Ok(json_obj_set(raw, "profiles", Some(base_codec::json_arr(next))))
@@ -826,11 +818,7 @@ fn dispatch_accounts_op(
         Err(key) => return Err(api_bad(station_ops::tr(ops_lang, key)))
       }
       final_disabled = next_dis
-      if next_dis.length() == 0 {
-        Ok(json_obj_set(raw, "disabledRuntimes", None))
-      } else {
-        Ok(json_obj_set(raw, "disabledRuntimes", Some(jstr_arr(next_dis))))
-      }
+      Ok(json_obj_set(raw, "disabledRuntimes", if next_dis.length() == 0 { None } else { Some(jstr_arr(next_dis)) }))
     }) {
       Ok(_) => {
         hooks_notify_overview(hooks, "runtimes")
