@@ -26,6 +26,7 @@ import "station_rig"
 import "station_sessions"
 import "station_store"
 import "station_tools"
+import "station_common"
 
 pub let WORKSPACE_LIMIT_GIB : Int64 = 1073741824L
 pub let WORKSPACE_LIMIT_DEFAULT_GIB : Int = 10
@@ -418,6 +419,10 @@ pub struct McpPendingTable {
   fsync_pending : Map[Int64, PendingFsyncEntry]
 }
 
+pub fn McpPendingTable::count(self : McpPendingTable) -> Int {
+  self.by_conn.length()
+}
+
 pub fn McpPendingTable::new() -> McpPendingTable {
   McpPendingTable::{
     next_gen: 1L,
@@ -446,10 +451,6 @@ pub fn McpPendingTable::take_fsync(self : McpPendingTable, ev_id : Int64) -> Opt
     }
     None => None
   }
-}
-
-pub fn McpPendingTable::count(self : McpPendingTable) -> Int {
-  self.by_conn.length()
 }
 
 pub fn McpPendingTable::enqueue_start(self : McpPendingTable, intent : DeferredMcpIntent) -> Unit {
@@ -664,18 +665,6 @@ pub fn McpPendingTable::set_part_location(
   }
 }
 
-pub fn McpPendingTable::set_part_path(
-  self : McpPendingTable,
-  conn_id : Int,
-  req_gen : Int64,
-  part_path : Option[String],
-) -> Unit {
-  match self.by_conn.get(conn_id) {
-    Some(r) => if r.req_gen == req_gen { r.part_path = part_path }
-    None => ()
-  }
-}
-
 pub fn McpPendingTable::is_active(self : McpPendingTable, conn_id : Int, req_gen : Int64) -> Bool {
   match self.by_conn.get(conn_id) {
     Some(r) => r.req_gen == req_gen
@@ -786,7 +775,7 @@ fn truncate_utf8_safe(s : String, max_bytes : Int) -> String {
   while cut > 0 && (b[cut].to_int() & 0xC0) == 0x80 {
     cut = cut - 1
   }
-  rs_str_slice_bytes(s, 0, cut) + "\n... [truncated]"
+  station_common::slice_bytes_str(s.to_bytes(), 0, cut) + "\n... [truncated]"
 }
 
 /// Encode a `station_tools::ToolReply` into a JSON-RPC 2.0 `tools/call` HTTP body,
@@ -822,27 +811,6 @@ pub fn encode_mcp_tool_jsonrpc(rpc_id : base_codec::Json, reply : station_tools:
 // 3. Shared Argument, Station Resolution & Path Security Helpers
 // ---------------------------------------------------------------------------
 
-fn rs_arg_str(args : base_codec::Json, key : String) -> Option[String] {
-  match base_codec::json_get(args, key) {
-    Some(base_codec::Json::Str(s)) => Some(s)
-    _ => None
-  }
-}
-
-fn rs_arg_trim(args : base_codec::Json, key : String) -> String {
-  match rs_arg_str(args, key) {
-    Some(s) => s.trim()
-    None => ""
-  }
-}
-
-fn rs_arg_bool(args : base_codec::Json, key : String) -> Option[Bool] {
-  match base_codec::json_get(args, key) {
-    Some(base_codec::Json::Bool(b)) => Some(b)
-    _ => None
-  }
-}
-
 fn rs_arg_int(args : base_codec::Json, key : String) -> Result[Option[Int], String] {
   match base_codec::json_get(args, key) {
     None | Some(base_codec::Json::Null) => Ok(None)
@@ -856,17 +824,6 @@ fn rs_arg_int(args : base_codec::Json, key : String) -> Result[Option[Int], Stri
     }
     _ => Err(key + " must be an integer")
   }
-}
-
-fn rs_str_slice_bytes(s : String, start : Int, end : Int) -> String {
-  let b = s.to_bytes()
-  let lo = if start < 0 { 0 } else if start > b.length() { b.length() } else { start }
-  let hi = if end < lo { lo } else if end > b.length() { b.length() } else { end }
-  let out = Bytes::new(hi - lo)
-  for i in lo..<hi {
-    out[i - lo] = b[i]
-  }
-  out.to_string()
 }
 
 fn rs_has_nul(s : String) -> Bool {
@@ -992,14 +949,14 @@ pub fn validate_remote_file_path(raw : String) -> Result[String, String] {
 fn strip_workspace_prefix(sep : String, root : String, abs_path : String) -> Option[String] {
   let mut norm_root = root
   while norm_root.length() > 1 && norm_root.ends_with(sep) {
-    norm_root = rs_str_slice_bytes(norm_root, 0, norm_root.to_bytes().length() - sep.to_bytes().length())
+    norm_root = station_common::slice_bytes_str(norm_root.to_bytes(), 0, norm_root.to_bytes().length() - sep.to_bytes().length())
   }
   if abs_path == norm_root {
     return Some("")
   }
   let prefix = norm_root + sep
   if abs_path.starts_with(prefix) {
-    Some(rs_str_slice_bytes(abs_path, prefix.to_bytes().length(), abs_path.to_bytes().length()))
+    Some(station_common::slice_bytes_str(abs_path.to_bytes(), prefix.to_bytes().length(), abs_path.to_bytes().length()))
   } else {
     None
   }
@@ -1298,7 +1255,7 @@ pub fn handle_remote_domain_tool(
   let stations = (port.list_stations)(caller_ws)
 
   if tool == "station_list" {
-    let named = rs_arg_trim(args, "station")
+    let named = jstr_trim(args, "station")
     if named.length() > 0 {
       match resolve_ws_station(stations, caller_ws, named) {
         Some(p) => {
@@ -1370,8 +1327,8 @@ pub fn handle_remote_domain_tool(
   }
 
   if tool == "station_task" {
-    let target_name = rs_arg_trim(args, "station")
-    let action = rs_arg_trim(args, "action")
+    let target_name = jstr_trim(args, "station")
+    let action = jstr_trim(args, "action")
     if target_name.length() == 0 {
       return station_tools::error_reply("station is required (station_list lists them)")
     }
@@ -1380,15 +1337,15 @@ pub fn handle_remote_domain_tool(
     action != "clean" {
       return station_tools::error_reply("action must be one of prepare, start, get, log, stop, release, list, mirrors, clean")
     }
-    let key = rs_arg_trim(args, "key")
+    let key = jstr_trim(args, "key")
     if (action == "prepare" || action == "start" || action == "get" || action == "log" ||
       action == "stop" || action == "release") && key.length() == 0 {
       return station_tools::error_reply("key is required for station_task " + action)
     }
-    if action == "prepare" && rs_arg_trim(args, "command").length() == 0 {
+    if action == "prepare" && jstr_trim(args, "command").length() == 0 {
       return station_tools::error_reply("command is required for station_task prepare")
     }
-    if action == "clean" && rs_arg_trim(args, "mirror").length() == 0 {
+    if action == "clean" && jstr_trim(args, "mirror").length() == 0 {
       return station_tools::error_reply("mirror is required for station_task clean")
     }
     match resolve_ws_station(stations, caller_ws, target_name) {
@@ -1405,17 +1362,17 @@ pub fn handle_remote_domain_tool(
         }
         // Validate and record `prepare` spec (including `dir` mirror source and `back` relative paths).
         if !peer.is_self && action == "prepare" {
-          let cmd = rs_arg_trim(args, "command")
-          let name = rs_arg_trim(args, "name")
-          let screen = match rs_arg_bool(args, "screen") {
+          let cmd = jstr_trim(args, "command")
+          let name = jstr_trim(args, "name")
+          let screen = match station_common::json_bool_field(args, "screen") {
             Some(true) => true
             _ => false
           }
-          let small = match rs_arg_bool(args, "small") {
+          let small = match station_common::json_bool_field(args, "small") {
             Some(true) => true
             _ => false
           }
-          let dir_raw = rs_arg_trim(args, "dir")
+          let dir_raw = jstr_trim(args, "dir")
           let dir_opt : Option[String] = if dir_raw.length() > 0 {
             match validate_dir_sync_path(port.fs, dir_raw) {
               Ok(valid_dir) => Some(valid_dir)
@@ -1533,11 +1490,11 @@ pub fn handle_remote_domain_tool(
   }
 
   if tool == "station_file" {
-    let target_name = rs_arg_trim(args, "station")
-    let key = rs_arg_trim(args, "key")
-    let direction = rs_arg_trim(args, "direction")
-    let remote_path_raw = rs_arg_trim(args, "path")
-    let local_raw = rs_arg_trim(args, "local")
+    let target_name = jstr_trim(args, "station")
+    let key = jstr_trim(args, "key")
+    let direction = jstr_trim(args, "direction")
+    let remote_path_raw = jstr_trim(args, "path")
+    let local_raw = jstr_trim(args, "local")
     if target_name.length() == 0 {
       return station_tools::error_reply("station is required")
     }
@@ -1618,8 +1575,8 @@ pub fn handle_remote_domain_tool(
   }
 
   if tool == "station_use" {
-    let rig_name = rs_arg_trim(args, "station")
-    let is_done = match rs_arg_bool(args, "done") {
+    let rig_name = jstr_trim(args, "station")
+    let is_done = match station_common::json_bool_field(args, "done") {
       Some(true) => true
       _ => false
     }
@@ -1648,7 +1605,7 @@ pub fn handle_remote_domain_tool(
       for i in 0..<ended.length() {
         names.push(ended[i].rig_name)
       }
-      return station_tools::text_reply("Handed back: " + rs_join(names, ", ") + ".")
+      return station_tools::text_reply("Handed back: " + station_common::join_strings(names, ", ") + ".")
     }
     if rig_name.length() == 0 {
       return station_tools::error_reply("station is required (its name from station_list)")
@@ -1663,11 +1620,11 @@ pub fn handle_remote_domain_tool(
     if peer.rig_open {
       return station_tools::text_reply(peer.name + " is open to every chat in this workspace: no station_use is needed.")
     }
-    let reason = rs_arg_trim(args, "reason")
+    let reason = jstr_trim(args, "reason")
     let timeout_opt : Option[station_rig::Timeout] = match base_codec::json_get(args, "timeout") {
       None | Some(base_codec::Json::Null) => None
       Some(t_obj) => {
-        let kind_s = rs_arg_trim(t_obj, "kind")
+        let kind_s = jstr_trim(t_obj, "kind")
         let kind = if kind_s == "idle" {
           station_rig::TimeoutKind::Idle
         } else if kind_s == "fixed" {
@@ -1721,7 +1678,7 @@ pub fn handle_remote_domain_tool(
       Ok(v) => v
       Err(e) => return station_tools::error_reply(e)
     }
-    let station_name = rs_arg_trim(args, "station")
+    let station_name = jstr_trim(args, "station")
     match close_opt {
       Some(cport) => {
         match (port.forward_close)(session, cport) {
@@ -1773,7 +1730,7 @@ pub fn handle_remote_domain_tool(
       Ok(()) => ()
       Err(e) => return station_tools::error_reply(e)
     }
-    let job_raw = rs_arg_trim(args, "job")
+    let job_raw = jstr_trim(args, "job")
     let job_opt = if job_raw.length() > 0 { Some(job_raw) } else { None }
     match (port.forward_open)(caller_ws, session, peer.id, peer.name, rport, local_port_opt, job_opt) {
       Ok(entry) => return station_tools::text_reply(base_codec::json_stringify(format_forward_entry_json(entry)))
@@ -1787,7 +1744,7 @@ pub fn handle_remote_domain_tool(
         "workspace_limit is not yet wired on the Pion engine (workspace size watcher pending)",
       )
     }
-    let named = rs_arg_trim(args, "station")
+    let named = jstr_trim(args, "station")
     let target_key = if named.length() == 0 {
       "local"
     } else {
@@ -1824,8 +1781,8 @@ pub fn handle_remote_domain_tool(
   }
 
   if tool == "station_rescue" {
-    let target_name = rs_arg_trim(args, "station")
-    let action = rs_arg_trim(args, "action")
+    let target_name = jstr_trim(args, "station")
+    let action = jstr_trim(args, "action")
     if target_name.length() == 0 {
       return station_tools::error_reply("station is required (station_list lists them)")
     }
@@ -2033,10 +1990,7 @@ fn build_version_line(port : McpRemoteSystemPort) -> base_codec::Json {
     ("newer", base_codec::json_bool(false)),
     (
       "channel",
-      match (port.station_channel)() {
-        Some(ch) => base_codec::json_str(ch)
-        None => base_codec::json_null()
-      },
+      jopt_str((port.station_channel)()),
     ),
     ("auto", base_codec::json_null()),
     ("autoAfter", base_codec::json_null()),
@@ -2049,7 +2003,7 @@ fn handle_station_version_tool(
   port : McpRemoteSystemPort,
   args : base_codec::Json,
 ) -> station_tools::ToolReply {
-  let action = rs_arg_trim(args, "action")
+  let action = jstr_trim(args, "action")
   if action == "list" {
     return station_tools::text_reply(base_codec::json_stringify(build_version_line(port)))
   }
@@ -2084,7 +2038,7 @@ fn handle_station_version_tool(
     }
   }
   if action == "back" {
-    let to_ver = rs_arg_trim(args, "to")
+    let to_ver = jstr_trim(args, "to")
     if to_ver.length() == 0 {
       return station_tools::error_reply("to: a version list names in earlier")
     }
@@ -2130,17 +2084,17 @@ fn parse_archive_options_json(arr : Array[base_codec::Json]) -> Result[Array[sta
   let out : Array[station_sessions::ArchiveOption] = []
   for i in 0..<arr.length() {
     let item = arr[i]
-    let id = rs_arg_trim(item, "id")
-    let name = match rs_arg_str(item, "name") {
-      Some(s) => s
+    let id = jstr_trim(item, "id")
+    let name = match station_common::json_str_field(item, "name") {
+      Some(v) => v
       None => return Err("option " + (i + 1).to_string() + " is missing name")
     }
-    let rubric = match rs_arg_str(item, "rubric") {
-      Some(s) => s
+    let rubric = match station_common::json_str_field(item, "rubric") {
+      Some(v) => v
       None => return Err("option " + (i + 1).to_string() + " is missing rubric")
     }
-    let archive = match rs_arg_bool(item, "archive") {
-      Some(b) => b
+    let archive = match station_common::json_bool_field(item, "archive") {
+      Some(v) => v
       None => return Err("option " + (i + 1).to_string() + " is missing archive boolean")
     }
     out.push(station_sessions::ArchiveOption::{ id: id, name: name, rubric: rubric, archive: archive })
@@ -2157,10 +2111,7 @@ fn read_current_archive_policy(
     Some(raw) => {
       match base_codec::json_parse(raw) {
         base_codec::JsonParseResult::Ok(j) => {
-          let p_str = match rs_arg_str(j, "policy") {
-            Some(s) => s
-            None => ""
-          }
+          let p_str = station_common::json_str_field(j, "policy").unwrap_or("")
           let opts_res = match base_codec::json_get(j, "options") {
             Some(base_codec::Json::Arr(a)) => parse_archive_options_json(a)
             _ => Err("bad options")
@@ -2275,7 +2226,7 @@ fn handle_login_tool(
   args : base_codec::Json,
   now_ms : Int64,
 ) -> station_tools::ToolReply {
-  let target_station = rs_arg_trim(args, "station")
+  let target_station = jstr_trim(args, "station")
   if target_station.length() > 0 {
     let stations = (port.list_stations)(caller_ws)
     let peer = match resolve_ws_station(stations, caller_ws, target_station) {
@@ -2339,7 +2290,7 @@ fn handle_login_tool(
     Some(l) => l
     None => return station_tools::error_reply("the station is starting: try again in a moment")
   }
-  let id_str = rs_arg_trim(args, "id")
+  let id_str = jstr_trim(args, "id")
   if id_str.length() > 0 {
     let existing = match (logins_rt.get)(id_str) {
       Some(v) => v
@@ -2354,14 +2305,14 @@ fn handle_login_tool(
       }
       None => ()
     }
-    let is_cancel = match rs_arg_bool(args, "cancel") {
+    let is_cancel = match station_common::json_bool_field(args, "cancel") {
       Some(true) => true
       _ => false
     }
     if is_cancel {
       let _ = (logins_rt.cancel)(id_str, now_ms)
     } else {
-      match rs_arg_bool(args, "paste") {
+      match station_common::json_bool_field(args, "paste") {
         Some(p) => {
           match (logins_rt.set_paste)(id_str, p) {
             Ok(_) => ()
@@ -2369,8 +2320,8 @@ fn handle_login_tool(
           }
         }
         None => {
-          let inp_opt = rs_arg_str(args, "input")
-          let key_str_opt = rs_arg_str(args, "key")
+          let inp_opt = station_common::json_str_field(args, "input")
+          let key_str_opt = station_common::json_str_field(args, "key")
           let key_opt : Option[station_devices::LoginKey] = match key_str_opt {
             Some(ks) => match station_devices::parse_login_key(ks) {
               Some(k) => Some(k)
@@ -2454,21 +2405,6 @@ fn format_relays_view_fields(v : McpRelaysView) -> Array[(String, base_codec::Js
   fields
 }
 
-fn is_lower_hex64(s : String) -> Bool {
-  let b = s.to_bytes()
-  if b.length() != 64 {
-    return false
-  }
-  for i in 0..<64 {
-    let c = b[i].to_int() & 0xFF
-    let ok = (c >= 48 && c <= 57) || (c >= 97 && c <= 102)
-    if !ok {
-      return false
-    }
-  }
-  true
-}
-
 fn handle_relays_tool(
   port : McpRemoteSystemPort,
   store_port : McpSessionStorePort,
@@ -2477,7 +2413,7 @@ fn handle_relays_tool(
   args : base_codec::Json,
   now_ms : Int64,
 ) -> station_tools::ToolReply {
-  let action = rs_arg_trim(args, "action")
+  let action = jstr_trim(args, "action")
   if action == "list" {
     match (port.relays_list)(caller_ws) {
       Ok(v) => return station_tools::text_reply(base_codec::json_stringify(base_codec::json_obj(format_relays_view_fields(v))))
@@ -2489,8 +2425,8 @@ fn handle_relays_tool(
       Some(f) => f
       None => return station_tools::error_reply("mesh relay revocation is not available on this station")
     }
-    let node = rs_arg_trim(args, "node")
-    if !is_lower_hex64(node) {
+    let node = jstr_trim(args, "node")
+    if !station_jobs::is_hex64(node) {
       return station_tools::error_reply("node must be a mesh relay public key from list")
     }
     match revoke_fn(caller_ws, node) {
@@ -2503,7 +2439,7 @@ fn handle_relays_tool(
       Some(f) => f
       None => return station_tools::error_reply("mesh relay enrollment is not available on this station")
     }
-    let name = rs_arg_trim(args, "name")
+    let name = jstr_trim(args, "name")
     if name.length() == 0 {
       return station_tools::error_reply("name is required for mesh relay enrollment")
     }
@@ -2514,7 +2450,7 @@ fn handle_relays_tool(
     }
   }
   if action == "add" {
-    let raw = rs_arg_trim(args, "url")
+    let raw = jstr_trim(args, "url")
     if raw.length() == 0 {
       return station_tools::error_reply("url: https://host[:port][/path], with no account, query or fragment")
     }
@@ -2535,7 +2471,7 @@ fn handle_relays_tool(
     }
   }
   if action == "remove" {
-    let raw = rs_arg_trim(args, "url")
+    let raw = jstr_trim(args, "url")
     if raw.length() == 0 {
       return station_tools::error_reply("url is required to remove a relay")
     }
@@ -2694,7 +2630,7 @@ fn handle_station_move_tool(
   _session : String,
   args : base_codec::Json,
 ) -> station_tools::ToolReply {
-  let action = rs_arg_trim(args, "action")
+  let action = jstr_trim(args, "action")
   if action != "plan" && action != "move" && action != "back" && action != "status" && action != "stop" {
     return station_tools::error_reply("action is one of plan, move, back, status, stop")
   }
@@ -2714,7 +2650,7 @@ fn handle_station_move_tool(
     )
   }
   let stations = (port.list_stations)(caller_ws)
-  let to_raw = rs_arg_trim(args, "to")
+  let to_raw = jstr_trim(args, "to")
   let to_peer_opt : Option[McpStationPeer] = if to_raw.length() == 0 {
     if action == "status" {
       None
@@ -2732,16 +2668,10 @@ fn handle_station_move_tool(
       None => return station_tools::error_reply("no station " + to_raw + " in this chat's workspace: station_list lists them")
     }
   }
-  let to_id = match to_peer_opt {
-    Some(p) => p.id
-    None => ""
-  }
-  let to_name = match to_peer_opt {
-    Some(p) => p.name
-    None => ""
-  }
-  let mod_raw = rs_arg_trim(args, "module")
-  let item_raw = rs_arg_trim(args, "item")
+  let to_id = match to_peer_opt { Some(p) => p.id, None => "" }
+  let to_name = match to_peer_opt { Some(p) => p.name, None => "" }
+  let mod_raw = jstr_trim(args, "module")
+  let item_raw = jstr_trim(args, "item")
   let mod_opt = if mod_raw.length() > 0 { Some(mod_raw) } else { None }
   let item_opt = if item_raw.length() > 0 { Some(item_raw) } else { None }
 
@@ -2759,9 +2689,7 @@ fn handle_station_move_tool(
             None => true
           }
           if x.item.id == iid && mod_ok {
-            return station_tools::text_reply(
-              base_codec::json_stringify(base_codec::json_obj([("item", move_item_brief_json(x))])),
-            )
+            return mcp_json_reply(base_codec::json_obj([("item", move_item_brief_json(x))]))
           }
         }
         return station_tools::error_reply("no item " + iid + " in the plan: plan with module lists them")
@@ -2776,7 +2704,7 @@ fn handle_station_move_tool(
             mine.push(plan.items[i])
           }
         }
-        let after_raw = rs_arg_trim(args, "after")
+        let after_raw = jstr_trim(args, "after")
         let mut from_idx = 0
         if after_raw.length() > 0 {
           for i in 0..<mine.length() {
@@ -2822,15 +2750,15 @@ fn handle_station_move_tool(
       "station_move " + action + " is not yet available on the Pion engine: remote move execution is not wired yet",
     )
   }
-  let all_flag = match rs_arg_bool(args, "all") {
+  let all_flag = match station_common::json_bool_field(args, "all") {
     Some(true) => true
     _ => false
   }
-  let with_needs = match rs_arg_bool(args, "withNeeds") {
+  let with_needs = match station_common::json_bool_field(args, "withNeeds") {
     Some(true) => true
     _ => false
   }
-  let arrive_stopped = match rs_arg_bool(args, "arriveStopped") {
+  let arrive_stopped = match station_common::json_bool_field(args, "arriveStopped") {
     Some(true) => true
     _ => false
   }
@@ -2863,7 +2791,7 @@ fn handle_station_move_tool(
 // --- 5f. `station_retire` ---
 
 fn handle_station_retire_tool(args : base_codec::Json) -> station_tools::ToolReply {
-  let action = rs_arg_trim(args, "action")
+  let action = jstr_trim(args, "action")
   if action != "preview" && action != "status" && action != "start" &&
   action != "hand_over" && action != "again" && action != "cancel" {
     return station_tools::error_reply("action must be one of preview, status, start, hand_over, again, cancel")
@@ -2884,8 +2812,8 @@ fn handle_feedback_tool(
     return station_tools::error_reply("unknown session")
   }
   if tool == "feedback_send" {
-    let title = rs_arg_trim(args, "title")
-    let body = rs_arg_trim(args, "body")
+    let title = jstr_trim(args, "title")
+    let body = jstr_trim(args, "body")
     if title.length() == 0 || body.length() == 0 {
       return station_tools::error_reply("title and body are required")
     }
@@ -2897,20 +2825,20 @@ fn handle_feedback_tool(
         )
       }
     }
-    let area_raw = rs_arg_trim(args, "area")
+    let area_raw = jstr_trim(args, "area")
     let area = if area_raw == "station" || area_raw == "web" || area_raw == "android" ||
     area_raw == "desktop" || area_raw == "slack" || area_raw == "cloud" || area_raw == "unknown" {
       area_raw
     } else {
       "unknown"
     }
-    let key_hex = rs_str_slice_bytes(crypto::sha256_hex((session + "\n" + title + "\n" + body).to_bytes()), 0, 32)
+    let key_hex = station_common::slice_bytes_str(crypto::sha256_hex((session + "\n" + title + "\n" + body).to_bytes()).to_bytes(), 0, 32)
     let report = base_codec::json_obj([
       ("key", base_codec::json_str(key_hex)),
       ("title", base_codec::json_str(title)),
       ("body", base_codec::json_str(body)),
       ("area", base_codec::json_str(area)),
-      ("reporter", base_codec::json_str(rs_arg_trim(args, "reporter"))),
+      ("reporter", base_codec::json_str(jstr_trim(args, "reporter"))),
       ("session", base_codec::json_str(session)),
     ])
     match sender(report) {
@@ -2918,7 +2846,7 @@ fn handle_feedback_tool(
         match base_codec::json_get(ans, "number") {
           Some(base_codec::Json::Num(d, _)) => {
             let n = d.to_int()
-            let dup = match rs_arg_bool(ans, "duplicate") {
+            let dup = match station_common::json_bool_field(ans, "duplicate") {
               Some(true) => true
               _ => false
             }
@@ -2941,7 +2869,7 @@ fn handle_feedback_tool(
     Ok(Some(n)) => if n >= 1 { n } else { return station_tools::error_reply("number must be the report's number (12 for FB-12)") }
     _ => return station_tools::error_reply("number must be the report's number (12 for FB-12)")
   }
-  let text = rs_arg_trim(args, "text")
+  let text = jstr_trim(args, "text")
   if text.length() == 0 {
     return station_tools::error_reply("text is required")
   }
@@ -2963,17 +2891,6 @@ fn handle_feedback_tool(
     Ok(_) => station_tools::text_reply("Sent to the still.fail team as a reply on FB-" + num.to_string() + ".")
     Err(e) => station_tools::error_reply("the answer was not sent (" + e + "); give the person the text to pass on themselves")
   }
-}
-
-fn rs_join(parts : Array[String], sep : String) -> String {
-  let sb = StringBuilder::new()
-  for i in 0..<parts.length() {
-    if i > 0 {
-      sb.write_string(sep)
-    }
-    sb.write_string(parts[i])
-  }
-  sb.to_string()
 }
 
 // ---------------------------------------------------------------------------
@@ -3079,38 +2996,10 @@ fn outbox_used_path(self : RemoteTaskOutbox, session : String) -> String {
   nodepath::join(self.fs.sep, [self.data_dir, "remote", "used", h + ".json"])
 }
 
-fn str_arr_contains(xs : Array[String], target : String) -> Bool {
-  for i in 0..<xs.length() {
-    if xs[i] == target {
-      return true
-    }
-  }
-  false
-}
-
 fn str_arr_push_unique(xs : Array[String], v : String) -> Unit {
   if v.length() > 0 && !str_arr_contains(xs, v) {
     xs.push(v)
   }
-}
-
-fn rs_parse_str_array_field(obj : base_codec::Json, key : String) -> Array[String] {
-  let out : Array[String] = []
-  match base_codec::json_get(obj, key) {
-    Some(base_codec::Json::Arr(items)) => {
-      for i in 0..<items.length() {
-        match items[i] {
-          base_codec::Json::Str(s) => {
-            let t = s.trim()
-            str_arr_push_unique(out, t)
-          }
-          _ => ()
-        }
-      }
-    }
-    _ => ()
-  }
-  out
 }
 
 fn read_used_record_from_disk(fs : station_jobs::FsPort, path : String) -> Option[UsedRecord] {
@@ -3118,18 +3007,12 @@ fn read_used_record_from_disk(fs : station_jobs::FsPort, path : String) -> Optio
     Some(raw) => {
       match base_codec::json_parse(raw.to_string()) {
         base_codec::JsonParseResult::Ok(obj) => {
-          let sess = rs_arg_trim(obj, "session")
-          let ws = rs_arg_trim(obj, "workspace")
-          let stations = rs_parse_str_array_field(obj, "stations")
-          let closed = rs_parse_str_array_field(obj, "closed")
-          let closing = match base_codec::json_get(obj, "closing") {
-            Some(base_codec::Json::Bool(b)) => b
-            _ => false
-          }
-          let since = match base_codec::json_get(obj, "since") {
-            Some(base_codec::Json::Num(d, _)) => d.to_int64()
-            _ => 0L
-          }
+          let sess = jstr_trim(obj, "session")
+          let ws = jstr_trim(obj, "workspace")
+          let stations = jstr_arr_field(obj, "stations")
+          let closed = jstr_arr_field(obj, "closed")
+          let closing = station_common::json_bool_field(obj, "closing").unwrap_or(false)
+          let since = ji64_or(obj, "since", 0L)
           if sess.length() > 0 && ws.length() > 0 && stations.length() > 0 {
             Some(UsedRecord::{
               session: sess,
@@ -3214,10 +3097,7 @@ pub fn RemoteTaskOutbox::mark_task_get_inflight(self : RemoteTaskOutbox, push_re
 
 /// Complete an in-flight `task.get` and return whether another `task.changed` arrived while it was running.
 pub fn RemoteTaskOutbox::finish_task_get_inflight(self : RemoteTaskOutbox, push_ref : String) -> Bool {
-  let dirty = match self.inflight_gets.get(push_ref) {
-    Some(d) => d
-    None => false
-  }
+  let dirty = self.inflight_gets.get(push_ref).unwrap_or(false)
   let _ = self.inflight_gets.remove(push_ref)
   dirty
 }
@@ -3230,10 +3110,7 @@ pub fn RemoteTaskOutbox::schedule_task_get_retry(
   if self.lookup_outgoing(push_ref) is None {
     return 0L
   }
-  let prev_attempts = match self.retry_attempts.get(push_ref) {
-    Some(a) => a
-    None => 0
-  }
+  let prev_attempts = self.retry_attempts.get(push_ref).unwrap_or(0)
   let next_attempts = prev_attempts + 1
   let backoff = if next_attempts <= 1 {
     5000L
@@ -3283,99 +3160,6 @@ pub fn RemoteTaskOutbox::due_task_get_retries(
   out
 }
 
-pub fn RemoteTaskOutbox::set_outgoing_dir(
-  self : RemoteTaskOutbox,
-  push_ref : String,
-  dir_path : String,
-) -> Unit {
-  if push_ref.length() == 0 {
-    return
-  }
-  if dir_path.length() > 0 {
-    self.outgoing_dir.set(push_ref, dir_path)
-  } else {
-    let _ = self.outgoing_dir.remove(push_ref)
-  }
-}
-
-pub fn RemoteTaskOutbox::get_outgoing_dir(
-  self : RemoteTaskOutbox,
-  push_ref : String,
-) -> Option[String] {
-  match self.outgoing_dir.get(push_ref) {
-    Some(d) if d.length() > 0 => return Some(d)
-    _ => ()
-  }
-  if self.data_dir.length() > 0 && station_jobs::is_hex64(push_ref) {
-    match (self.fs.read_bytes)(outbox_outgoing_path(self, push_ref)) {
-      Some(raw) => match base_codec::json_parse(raw.to_string()) {
-        base_codec::JsonParseResult::Ok(j) => match base_codec::json_get(j, "dir") {
-          Some(base_codec::Json::Str(d)) if d.length() > 0 => return Some(d)
-          _ => ()
-        }
-        _ => ()
-      }
-      None => ()
-    }
-  }
-  None
-}
-
-pub fn RemoteTaskOutbox::has_outgoing_dir(
-  self : RemoteTaskOutbox,
-  push_ref : String,
-) -> Bool {
-  self.get_outgoing_dir(push_ref).is_some()
-}
-
-pub fn RemoteTaskOutbox::set_outgoing_back(
-  self : RemoteTaskOutbox,
-  push_ref : String,
-  back_paths : Array[String],
-  ws_root : String,
-) -> Unit {
-  if push_ref.length() == 0 {
-    return
-  }
-  if back_paths.length() > 0 {
-    self.outgoing_back.set(push_ref, (back_paths, ws_root))
-  } else {
-    let _ = self.outgoing_back.remove(push_ref)
-  }
-}
-
-pub fn RemoteTaskOutbox::get_outgoing_back(
-  self : RemoteTaskOutbox,
-  push_ref : String,
-) -> (Array[String], String) {
-  match self.outgoing_back.get(push_ref) {
-    Some(pair) => return pair
-    None => ()
-  }
-  if self.data_dir.length() > 0 && station_jobs::is_hex64(push_ref) {
-    match (self.fs.read_bytes)(outbox_outgoing_path(self, push_ref)) {
-      Some(raw) => match base_codec::json_parse(raw.to_string()) {
-        base_codec::JsonParseResult::Ok(j) => match base_codec::json_get(j, "back") {
-          Some(base_codec::Json::Arr(xs)) => {
-            let paths : Array[String] = []
-            for i in 0..<xs.length() {
-              match xs[i] {
-                base_codec::Json::Str(s) if s.length() > 0 => paths.push(s)
-                _ => ()
-              }
-            }
-            return (paths, "")
-          }
-          _ => ()
-        }
-        _ => ()
-      }
-      None => ()
-    }
-  }
-  ([], "")
-}
-
 pub fn RemoteTaskOutbox::record_outgoing(
   self : RemoteTaskOutbox,
   rec : RemoteOutgoingTask,
@@ -3393,10 +3177,7 @@ pub fn RemoteTaskOutbox::record_outgoing(
       Some(existing_raw) => {
         match base_codec::json_parse(existing_raw.to_string()) {
           base_codec::JsonParseResult::Ok(existing_j) => {
-            let was_refused = match base_codec::json_get(existing_j, "refused") {
-              Some(base_codec::Json::Bool(true)) => true
-              _ => false
-            }
+            let was_refused = station_common::json_bool_field(existing_j, "refused").unwrap_or(false)
             if !was_refused {
               return
             }
@@ -3457,10 +3238,10 @@ pub fn RemoteTaskOutbox::lookup_outgoing(self : RemoteTaskOutbox, push_ref : Str
             Some(base_codec::Json::Bool(true)) => return None
             _ => ()
           }
-          let ws = rs_arg_trim(j, "workspace")
-          let sess = rs_arg_trim(j, "session")
-          let st = rs_arg_trim(j, "station")
-          let key = rs_arg_trim(j, "key")
+          let ws = jstr_trim(j, "workspace")
+          let sess = jstr_trim(j, "session")
+          let st = jstr_trim(j, "station")
+          let key = jstr_trim(j, "key")
           if ws.length() > 0 && sess.length() > 0 && st.length() > 0 && key.length() > 0 {
             let rec = RemoteOutgoingTask::{
               push_ref: push_ref,
@@ -3545,7 +3326,7 @@ pub fn RemoteTaskOutbox::unfollow_session(self : RemoteTaskOutbox, session : Str
         for i in 0..<names.length() {
           let fname = names[i]
           if fname.ends_with(".json") && fname.length() == 69 {
-            let pref = rs_str_slice_bytes(fname, 0, 64)
+            let pref = station_common::slice_bytes_str(fname.to_bytes(), 0, 64)
             match self.lookup_outgoing(pref) {
               Some(rec) => if rec.session == session { self.unfollow(pref) }
               None => ()
@@ -3857,10 +3638,10 @@ pub fn parse_remote_task_get_outcome(ans : base_codec::Json) -> (String, Option[
   let job_opt = base_codec::json_get(ans, "job")
   let state = match job_opt {
     Some(job) => {
-      let s = rs_arg_trim(job, "state")
-      if s.length() > 0 { s } else { rs_arg_trim(ans, "state") }
+      let s = jstr_trim(job, "state")
+      if s.length() > 0 { s } else { jstr_trim(ans, "state") }
     }
-    None => rs_arg_trim(ans, "state")
+    None => jstr_trim(ans, "state")
   }
   let exit_code : Option[Int] = match job_opt {
     Some(job) => {
@@ -3889,7 +3670,7 @@ pub fn parse_remote_task_get_outcome(ans : base_codec::Json) -> (String, Option[
             }
           }
           obj => {
-            let t = rs_arg_trim(obj, "text")
+            let t = jstr_trim(obj, "text")
             if t.length() > 0 {
               notices.push(t)
             }

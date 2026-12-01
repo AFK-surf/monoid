@@ -1,3 +1,5 @@
+import "station_drivers"
+import "station_api"
 import "base_codec"
 import "station_jobs"
 import "station_mesh"
@@ -977,7 +979,7 @@ test "whole_daemon EV_CONFIG_WATCH routes FsChange to ConfigFile::on_fs_event an
     rig_owner_name: "Owner",
     rig_person_lock_id: "lock-1",
   }
-  let core = station_whole::WholeCore::init_pre_handover_with_deps(
+  let core = test_init_pre_handover_with_deps(
     cfg,
     mem_drive.fs(),
     None,
@@ -1045,7 +1047,7 @@ test "whole_daemon EV_CONFIG_WATCH routes FsChange to ConfigFile::on_fs_event an
   )
 
   // Shutdown unwatch clears watching flag
-  core.shutdown_pre_handover()
+  test_shutdown_pre_handover(core)
   assert_true(!cfg_file.watching, "shutdown must unwatch config_file")
 }
 
@@ -1845,4 +1847,180 @@ test "should_retry_connect_event_on_peer_stopped_predicate" {
   assert_true(should_retry_connect_event_on_peer_stopped(stop_ev, "the other station's process stopped or handed over"), "stop retries on handover")
   assert_true(!should_retry_connect_event_on_peer_stopped(login_ev, "station stopping"), "loginCode never retries")
   assert_true(!should_retry_connect_event_on_peer_stopped(msg_ev, "peer request timed out"), "timeout does not retry")
+}
+
+fn test_resolve_and_read_rig_grants(
+  data_dir : String,
+  sep : String,
+  read_fn : (String) -> station_whole::RigGrantsReadOutcome,
+  write_fn : (String, Bytes) -> Result[Unit, String],
+  remove_fn : (String) -> Result[Unit, String],
+  mtime_fn : (String) -> Option[Int64],
+  migrate : Bool = true,
+) -> Result[Option[String], String] {
+  let store = station_rig::RigGrantsStore::{
+    canonical_path: station_whole::rig_grants_file_path(data_dir, sep=sep),
+    legacy_path: station_whole::legacy_rig_grants_file_path(data_dir, sep=sep),
+    read_fn: fn(p : String) -> station_rig::RigGrantsReadOutcome {
+      match read_fn(p) {
+        station_whole::RigGrantsReadOutcome::Missing => station_rig::RigGrantsReadOutcome::Missing
+        station_whole::RigGrantsReadOutcome::Loaded(b) => station_rig::RigGrantsReadOutcome::Loaded(b)
+        station_whole::RigGrantsReadOutcome::IoErr(m) => station_rig::RigGrantsReadOutcome::IoErr(m)
+      }
+    },
+    write_fn: write_fn,
+    remove_fn: remove_fn,
+    mtime_fn: mtime_fn,
+  }
+  store.load_and_migrate(migrate, station_rig::default_rig_crypto().lock_crypto)
+}
+
+fn test_init_pre_handover_with_deps(
+  config : station_whole::WholeCoreConfig,
+  drive_fs : station_screens::DriveFs,
+  thumb_port : Option[station_screens::ThumbPort],
+  job_fs : station_jobs::FsPort,
+  job_backend : station_jobs::ProcBackend,
+  rng : (Int) -> Result[Bytes, String],
+  verify_fn : Option[(String, Bytes, Bytes, Bytes) -> Bool],
+  clock_ms : () -> Int64,
+  held_rig : Bool = false,
+  config_fs : Option[station_ops::OpsFs] = None,
+) -> station_whole::WholeCore {
+  let store = station_whole::WholeStore::new_pre_handover_with_sep(config.data_dir, "/")
+  let agents_cfg = station_whole::WholeAgentsConfig::{
+    data_dir: config.data_dir,
+    assets_dir: config.assets_dir,
+    runner_bin: config.runner_bin,
+    mcp_port: config.mcp_port,
+    home_ws: config.home_workspace,
+  }
+  let agents = station_whole::WholeAgents::new_with_deps(agents_cfg, job_fs, job_backend, rng)
+  let eff_cfg_fs = match config_fs {
+    Some(f) => f
+    None => station_ops::MemFs::new().ops()
+  }
+  let (cfg_opt, cfg_err) = match station_ops::ConfigFile::open(eff_cfg_fs, config.data_dir, sep="/") {
+    Ok(c) => {
+      station_whole::bind_config_file_disabled_runtimes(c, agents)
+      (Some(c), None)
+    }
+    Err(e) => (None, Some(e))
+  }
+  let remote = station_jobs::RemoteManager::new(
+    config.data_dir,
+    job_fs,
+    agents.jobs,
+    station_jobs::noop_remote_callbacks(),
+  )
+  agents.jobs.on_remote_changed = fn(j : station_jobs::JobRecord) -> Unit {
+    let _ = remote.on_job_event(j, clock_ms())
+  }
+  let auth_policy = station_whole::PeerAuthPolicy::{
+    station_id: config.station_id,
+    station_build: config.station_build,
+    home_workspace: config.home_workspace,
+    allowed_workspaces: config.allowed_workspaces,
+    verify_fn: verify_fn,
+  }
+  let drive = station_screens::Drive::new(
+    drive_fs,
+    config.drive_roots,
+    [],
+    false,
+    config.data_dir + "/drive-trash",
+    station_screens::TrashKind::Freedesktop,
+  )
+  let screens = station_screens::ScreenHub::new()
+  let events = station_api::EventsHub::new(config.station_id, station_api::EventKeeps::default())
+  let api_host = station_api::ApiHost::stub()
+  let _ = cfg_err
+  let admin = station_api::AdminApi::new(api_host, station_api::SeenStore::empty(), auth_policy.station_build)
+  let ws_roots : Map[String, Array[String]] = Map::new()
+  ws_roots.set(auth_policy.home_workspace, config.drive_roots)
+  let ws_drives : Map[String, station_screens::Drive] = Map::new()
+  ws_drives.set(auth_policy.home_workspace, drive)
+  let api = station_whole::WholeApi::{
+    read_offload: station_whole::ReadOffload::off(),
+    auth_policy: auth_policy,
+    admin: admin,
+    drive: drive,
+    drive_roots: config.drive_roots,
+    workspace_drive_roots: ws_roots,
+    workspace_drives: ws_drives,
+    drive_fs_opt: None,
+    drive_protected_paths: [],
+    drive_trash_root: "",
+    drive_is_win: false,
+    thumb_port: thumb_port,
+    screens: screens,
+    events: events,
+    host_cache: station_api::HostCache::new(),
+    cpu_window: station_api::CpuWindow::new(),
+    read_only_handover: true,
+    edge_status_fn: None,
+    health_status_fn: None,
+    hooks: station_whole::WholeApiRuntimeHooks::new(),
+    waiting_trackers: Map::new(),
+    waiting_tracker_factory: None,
+    transfers: station_screens::TransfersManager::new(fn(n : Int) -> Bytes { Bytes::new(n) }),
+    session_binary_fn: None,
+    session_plan_fn: None,
+    request_now_cell: [0L],
+  }
+  let rig = station_whole::build_rig_for_core(
+    config,
+    remote,
+    clock_ms,
+    verify_fn,
+    fn() -> Option[String] { None },
+    fn(_s : String) -> Result[Unit, String] { Ok(()) },
+    config.data_dir + "/rig-commands.jsonl",
+    station_rig::MemLogFs::new().backend(),
+    held_rig,
+  )
+  let updates = station_drivers::RuntimeUpdatesManager::new()
+  let waiting_tracker = station_api::WaitingTracker::new(station_whole::build_empty_waiting_store_port())
+  station_whole::WholeCore::{
+    config: config,
+    config_file: cfg_opt,
+    store: store,
+    agents: agents,
+    api: api,
+    remote: remote,
+    rig: rig,
+    updates: updates,
+    waiting_tracker: waiting_tracker,
+    load_sampler: None,
+    devices_list_override: None,
+    clock_ms: clock_ms,
+    started_at_ms: clock_ms(),
+    ready: false,
+    shut_down: false,
+    manage_jobs: true,
+    on_read_only_handover_change: None,
+    pending_job_notices: [],
+    job_notify_ready: [false],
+    rig_can_migrate: [true],
+    rig_load_failed: [false],
+    sep: "/",
+  }
+}
+
+fn test_shutdown_pre_handover(core : station_whole::WholeCore) -> Unit {
+  if core.shut_down {
+    return
+  }
+  core.shut_down = true
+  core.ready = false
+  core.job_notify_ready[0] = false
+  while core.pending_job_notices.length() > 0 {
+    let _ = core.pending_job_notices.pop()
+  }
+  core.set_read_only_handover(true)
+  match core.config_file {
+    Some(cfg_file) => cfg_file.unwatch()
+    None => ()
+  }
+  core.rig.close()
 }
