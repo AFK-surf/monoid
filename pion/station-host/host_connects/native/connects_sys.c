@@ -15,11 +15,35 @@
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <termios.h>
+#include <time.h>
 #include <unistd.h>
 
-static int hc_open_dir_chain(const char *root, const char *rel, int open_leaf_dir, int *out_dirfd, char *leaf_out, size_t leaf_cap) {
-  if (!root || !rel || root[0] == '\0') return -EINVAL;
-  int dirfd = open(root, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+// Opens a trusted canonical root directory as a pinned dirfd.
+int hc_fs_open_root(const char *abs_path) {
+  if (!abs_path || abs_path[0] != '/') return -EINVAL;
+  int fd = open(abs_path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+  return fd < 0 ? -errno : fd;
+}
+
+int hc_fs_close_root(int root_fd) {
+  if (root_fd < 0) return 0;
+  return close(root_fd) == 0 ? 0 : -errno;
+}
+
+// Returns realpath of an existing directory/file (used for canonical root pinning & overlap check).
+char *hc_fs_realpath_raw(const char *path, int32_t *out_len) {
+  if (out_len) *out_len = 0;
+  if (!path || path[0] == '\0') return NULL;
+  char *rp = realpath(path, NULL);
+  if (!rp) return NULL;
+  if (out_len) *out_len = (int32_t)strlen(rp);
+  return rp;
+}
+
+// Component-by-component openat(O_NOFOLLOW) traversal starting strictly from a trusted root_fd.
+static int hc_open_dir_chain_fd(int root_fd, const char *rel, int open_leaf_dir, int *out_dirfd, char *leaf_out, size_t leaf_cap) {
+  if (root_fd < 0 || !rel) return -EINVAL;
+  int dirfd = fcntl(root_fd, F_DUPFD_CLOEXEC, 3);
   if (dirfd < 0) return -errno;
   if (rel[0] == '\0') {
     if (open_leaf_dir) {
@@ -78,13 +102,13 @@ static int hc_open_dir_chain(const char *root, const char *rel, int open_leaf_di
   return 0;
 }
 
-int hc_fs_stat(const char *root, const char *rel, int64_t *out_size, int64_t *out_mtime_ms) {
+int hc_fs_stat(int root_fd, const char *rel, int64_t *out_size, int64_t *out_mtime_ms) {
   int dirfd = -1;
   char leaf[NAME_MAX + 1];
   int rc;
   struct stat st;
   if (!rel || rel[0] == '\0') {
-    rc = hc_open_dir_chain(root, "", 1, &dirfd, NULL, 0);
+    rc = hc_open_dir_chain_fd(root_fd, "", 1, &dirfd, NULL, 0);
     if (rc < 0) return rc;
     if (fstat(dirfd, &st) < 0) {
       int e = -errno;
@@ -93,7 +117,7 @@ int hc_fs_stat(const char *root, const char *rel, int64_t *out_size, int64_t *ou
     }
     close(dirfd);
   } else {
-    rc = hc_open_dir_chain(root, rel, 0, &dirfd, leaf, sizeof(leaf));
+    rc = hc_open_dir_chain_fd(root_fd, rel, 0, &dirfd, leaf, sizeof(leaf));
     if (rc < 0) return rc;
     if (fstatat(dirfd, leaf, &st, AT_SYMLINK_NOFOLLOW) < 0) {
       int e = -errno;
@@ -110,10 +134,10 @@ int hc_fs_stat(const char *root, const char *rel, int64_t *out_size, int64_t *ou
   return -EACCES;
 }
 
-int hc_fs_mkdir(const char *root, const char *rel) {
+int hc_fs_mkdir(int root_fd, const char *rel) {
   int dirfd = -1;
   char leaf[NAME_MAX + 1];
-  int rc = hc_open_dir_chain(root, rel, 0, &dirfd, leaf, sizeof(leaf));
+  int rc = hc_open_dir_chain_fd(root_fd, rel, 0, &dirfd, leaf, sizeof(leaf));
   if (rc < 0) return rc;
   int r = mkdirat(dirfd, leaf, 0755);
   int e = r < 0 ? -errno : 0;
@@ -121,10 +145,10 @@ int hc_fs_mkdir(const char *root, const char *rel) {
   return e;
 }
 
-int hc_fs_unlink(const char *root, const char *rel, int is_dir) {
+int hc_fs_unlink(int root_fd, const char *rel, int is_dir) {
   int dirfd = -1;
   char leaf[NAME_MAX + 1];
-  int rc = hc_open_dir_chain(root, rel, 0, &dirfd, leaf, sizeof(leaf));
+  int rc = hc_open_dir_chain_fd(root_fd, rel, 0, &dirfd, leaf, sizeof(leaf));
   if (rc < 0) return rc;
   struct stat st;
   if (fstatat(dirfd, leaf, &st, AT_SYMLINK_NOFOLLOW) < 0) {
@@ -143,13 +167,13 @@ int hc_fs_unlink(const char *root, const char *rel, int is_dir) {
   return e;
 }
 
-char *hc_fs_read_at(const char *root, const char *rel, int64_t offset, int32_t length, int32_t *out_len, int64_t *out_total) {
+char *hc_fs_read_at(int root_fd, const char *rel, int64_t offset, int32_t length, int32_t *out_len, int64_t *out_total) {
   if (out_len) *out_len = 0;
   if (out_total) *out_total = 0;
   if (offset < 0 || length < 0) return NULL;
   int dirfd = -1;
   char leaf[NAME_MAX + 1];
-  int rc = hc_open_dir_chain(root, rel, 0, &dirfd, leaf, sizeof(leaf));
+  int rc = hc_open_dir_chain_fd(root_fd, rel, 0, &dirfd, leaf, sizeof(leaf));
   if (rc < 0) return NULL;
   int fd = openat(dirfd, leaf, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
   close(dirfd);
@@ -183,11 +207,11 @@ char *hc_fs_read_at(const char *root, const char *rel, int64_t offset, int32_t l
   return buf;
 }
 
-int64_t hc_fs_write_at(const char *root, const char *rel, int64_t offset, const char *data, int32_t len, int create_flag, int truncate_flag) {
+int64_t hc_fs_write_at(int root_fd, const char *rel, int64_t offset, const char *data, int32_t len, int create_flag, int truncate_flag) {
   if (offset < 0 || len < 0) return -EINVAL;
   int dirfd = -1;
   char leaf[NAME_MAX + 1];
-  int rc = hc_open_dir_chain(root, rel, 0, &dirfd, leaf, sizeof(leaf));
+  int rc = hc_open_dir_chain_fd(root_fd, rel, 0, &dirfd, leaf, sizeof(leaf));
   if (rc < 0) return rc;
   int flags = O_RDWR | O_NOFOLLOW | O_CLOEXEC | (create_flag ? O_CREAT : 0);
   int fd = openat(dirfd, leaf, flags, 0644);
@@ -223,10 +247,10 @@ int64_t hc_fs_write_at(const char *root, const char *rel, int64_t offset, const 
   return (int64_t)st.st_size;
 }
 
-char *hc_fs_list(const char *root, const char *rel, int32_t *out_len) {
+char *hc_fs_list(int root_fd, const char *rel, int32_t *out_len) {
   if (out_len) *out_len = 0;
   int dirfd = -1;
-  int rc = hc_open_dir_chain(root, rel ? rel : "", 1, &dirfd, NULL, 0);
+  int rc = hc_open_dir_chain_fd(root_fd, rel ? rel : "", 1, &dirfd, NULL, 0);
   if (rc < 0) return NULL;
   DIR *d = fdopendir(dirfd);
   if (!d) {
@@ -429,4 +453,12 @@ int32_t hc_fd_write_nb(int fd, const char *data, int32_t len) {
     return (e == EAGAIN || e == EWOULDBLOCK) ? -11 : -e;
   }
   return (int32_t)n;
+}
+
+void hc_sleep_ms(int ms) {
+  if (ms <= 0) return;
+  struct timespec ts;
+  ts.tv_sec = ms / 1000;
+  ts.tv_nsec = (long)(ms % 1000) * 1000000L;
+  nanosleep(&ts, NULL);
 }

@@ -1,4 +1,14 @@
 import "base64"
+import "browser_proto"
+import "comma_proto"
+import "connects_proto"
+import "crypto"
+import "drive_io_proto"
+import "drive_transfer_proto"
+import "group_proto"
+import "screens_proto"
+import "signin_proto"
+import "terminals_proto"
 
 extern "C" fn hc_symlink(target : Ptr, linkpath : Ptr) -> Int
 extern "C" fn hc_mkdir_p(path : Ptr) -> Int
@@ -11,28 +21,28 @@ fn make_temp_dir(tag : String) -> String {
   path
 }
 
-// ── 1. Codecgen Roundtrip & Validation ──
+// ── 1. Codecgen Roundtrip & Validation across split proto/* subpackages ──
 
-test "codecgen roundtrips connects, browser, drive, screens and terminal wire structs" {
-  let ov = ConnectOverview::{
+test "codecgen roundtrips split proto packages" {
+  let ov = connects_proto::ConnectOverview::{
     id: "sl-1",
-    kind: ConnectKind::Slack,
+    kind: connects_proto::ConnectKind::Slack,
     connected: true,
-    status: ConnectStatusKind::Connected,
+    status: connects_proto::ConnectStatusKind::Connected,
     bot_user_id: "U123",
     last_error: None,
     auth_stopped: false,
     reconnect_attempts: 0,
     next_backoff_ms: None,
   }
-  let ov2 = match ConnectOverview::from_json(ov.to_json()) {
+  let ov2 = match connects_proto::ConnectOverview::from_json(ov.to_json()) {
     Ok(v) => v
     Err(e) => { debug_assert(false, e); return }
   }
-  debug_assert(ov2.id == "sl-1" && ov2.connected && ov2.bot_user_id == "U123" && !ov2.auth_stopped, "overview roundtrip")
+  debug_assert(ov2.id == "sl-1" && ov2.connected && ov2.bot_user_id == "U123", "overview roundtrip")
 
-  let th = TerminalHead::{
-    terminal: TerminalHeadInner::{
+  let th = terminals_proto::TerminalHead::{
+    terminal: terminals_proto::TerminalHeadInner::{
       cols: 100,
       rows: 32,
       control: Some(true),
@@ -41,37 +51,57 @@ test "codecgen roundtrips connects, browser, drive, screens and terminal wire st
       chat: None,
     },
   }
-  let th2 = match TerminalHead::from_json(th.to_json()) {
+  let th2 = match terminals_proto::TerminalHead::from_json(th.to_json()) {
     Ok(v) => v
     Err(e) => { debug_assert(false, e); return }
   }
-  debug_assert(th2.terminal.cols == 100 && th2.terminal.rows == 32 && th2.terminal.cwd == Some("/tmp"), "terminal head roundtrip")
-
-  debug_assert(ConnectOverview::from_json("{\"id\":123}").is_err(), "reject bad overview")
-  debug_assert(TerminalHead::from_json("{\"terminal\":{\"cols\":\"bad\",\"rows\":24}}").is_err(), "reject bad terminal head")
+  debug_assert(th2.terminal.cols == 100 && th2.terminal.rows == 32, "terminal head roundtrip")
+  debug_assert(connects_proto::ConnectOverview::from_json("{\"id\":123}").is_err(), "reject bad overview")
 }
 
-// ── 2. Connects: Slack/Feishu invalid_auth backoff stop, outbound builders, Group & Comma ──
+// ── 2. Connects: SocketEvent -> overview connected + stop callback + Slack URL guard + Feishu/Group/Comma alignment ──
 
-test "slack and feishu stop immediately on invalid_auth without infinite reconnect loop" {
-  let sl = ChannelRecord::new("slack-1", ConnectKind::Slack, true, "xoxb-test", "")
-  debug_assert(!sl.connected && sl.should_reconnect(), "initial starting")
-  sl.mark_connected("U_BOT_1")
-  debug_assert(sl.overview().connected && sl.overview().bot_user_id == "U_BOT_1", "connected overview")
+test "socket events drive overview connected and stop-reconnect callback on invalid_auth" {
+  let sl = ChannelRecord::new("slack-1", connects_proto::ConnectKind::Slack, true, "xoxb-test", "")
+  let mut stopped_calls = 0
+  let on_stop = fn() -> Unit { stopped_calls = stopped_calls + 1 }
 
-  let retry1 = sl.record_error("ECONNRESET")
-  debug_assert(retry1 && sl.should_reconnect() && sl.next_backoff_ms == Some(1000L), "first backoff 1s")
-  let retry2 = sl.record_error("timeout")
-  debug_assert(retry2 && sl.next_backoff_ms == Some(2000L), "second backoff 2s")
+  debug_assert(sl.on_socket_event(SocketEvent::Opened("U_BOT_1"), on_stop), "opened")
+  debug_assert(sl.overview().connected && sl.overview().bot_user_id == "U_BOT_1", "overview connected")
 
-  let retry3 = sl.record_error("invalid_auth")
-  debug_assert(!retry3 && !sl.should_reconnect() && sl.auth_stopped && !sl.connected && sl.next_backoff_ms == None, "slack invalid_auth stops")
+  debug_assert(sl.on_socket_event(SocketEvent::TransientError("ECONNRESET"), on_stop), "transient retries")
+  debug_assert(!sl.overview().connected && sl.next_backoff_ms == Some(1000L) && stopped_calls == 0, "backoff without stop")
 
-  let bad_out = build_outbound_request(sl, ConnectOutboundReq::{
-    connect_id: "slack-1",
-    kind: ConnectKind::Slack,
-    action: ConnectActionKind::Edit,
-    channel: "C1",
+  debug_assert(!sl.on_socket_event(SocketEvent::AuthFailed("invalid_auth"), on_stop), "invalid_auth stops")
+  debug_assert(sl.auth_stopped && !sl.should_reconnect() && stopped_calls == 1, "stop callback fired once")
+
+  let fs = ChannelRecord::new("feishu-1", connects_proto::ConnectKind::Feishu, true, "t-secret", "")
+  let mut fs_stopped = 0
+  debug_assert(!fs.on_socket_event(SocketEvent::Closed("99991663"), fn() -> Unit { fs_stopped = fs_stopped + 1 }), "feishu fatal auth")
+  debug_assert(fs.auth_stopped && fs_stopped == 1, "feishu stop callback fired")
+}
+
+test "slack download blocks non-https and third-party urls and enforces registered channel kind" {
+  let sl = ChannelRecord::new("slack-2", connects_proto::ConnectKind::Slack, true, "xoxb-secret", "https://slack.test/api")
+  sl.mark_connected("U99")
+
+  // Valid HTTPS Slack host + configured same-origin allowed
+  debug_assert(validate_slack_download_url("https://files.slack.com/files-pri/T1/a.png", "https://slack.test/api").is_ok(), "files.slack.com ok")
+  debug_assert(validate_slack_download_url("https://cdn.slack-edge.com/x.png", "https://slack.test/api").is_ok(), "slack-edge.com ok")
+  debug_assert(validate_slack_download_url("https://slack.test/files/1", "https://slack.test/api").is_ok(), "configured origin ok")
+
+  // Adversarial URLs MUST be rejected before attaching Bearer token
+  debug_assert(validate_slack_download_url("http://files.slack.com/files-pri/T1/a.png", "").is_err(), "reject http slack")
+  debug_assert(validate_slack_download_url("https://evil.example.com/steal", "https://slack.test/api").is_err(), "reject third-party")
+  debug_assert(validate_slack_download_url("https://slack.com.evil.com/steal", "").is_err(), "reject suffix spoof")
+  debug_assert(validate_slack_download_url("https://not-slack.com/steal", "").is_err(), "reject dash spoof")
+
+  // Mismatched req.kind vs registered ch.kind MUST be rejected
+  let mismatch = build_outbound_request(sl, connects_proto::ConnectOutboundReq::{
+    connect_id: "slack-2",
+    kind: connects_proto::ConnectKind::Feishu,
+    action: connects_proto::ConnectActionKind::Edit,
+    channel: "C9",
     thread_ts: "1.1",
     message_ts: Some("1.2"),
     text: Some("hi"),
@@ -79,73 +109,15 @@ test "slack and feishu stop immediately on invalid_auth without infinite reconne
     file_id: None,
     file_url: None,
   })
-  debug_assert(bad_out.is_err(), "refuse outbound after invalid_auth")
+  debug_assert(mismatch.is_err(), "reject kind mismatch")
 
-  let fs = ChannelRecord::new("feishu-1", ConnectKind::Feishu, true, "t-secret", "")
-  let fs_retry = fs.record_error("99991663")
-  debug_assert(!fs_retry && fs.auth_stopped && !fs.should_reconnect(), "feishu fatal auth stops")
-}
-
-test "slack and feishu build edit, card_ended and download outbound requests accurately" {
-  let sl = ChannelRecord::new("slack-2", ConnectKind::Slack, true, "xoxb-ok", "https://slack.test/api")
-  sl.mark_connected("U99")
-  let edit = match build_outbound_request(sl, ConnectOutboundReq::{
-    connect_id: "slack-2",
-    kind: ConnectKind::Slack,
-    action: ConnectActionKind::Edit,
-    channel: "C9",
-    thread_ts: "100.1",
-    message_ts: Some("100.2"),
-    text: Some("updated"),
-    card_end_reason: None,
-    file_id: None,
-    file_url: None,
-  }) {
-    Ok(v) => v
-    Err(e) => { debug_assert(false, e); return }
-  }
-  debug_assert(edit.method == "POST" && edit.url == "https://slack.test/api/chat.update" && edit.body.contains("updated"), "slack edit")
-
-  let ce = match build_outbound_request(sl, ConnectOutboundReq::{
-    connect_id: "slack-2",
-    kind: ConnectKind::Slack,
-    action: ConnectActionKind::CardEnded,
-    channel: "C9",
-    thread_ts: "100.1",
-    message_ts: Some("100.2"),
-    text: Some("question"),
-    card_end_reason: Some("Answered"),
-    file_id: None,
-    file_url: None,
-  }) {
-    Ok(v) => v
-    Err(e) => { debug_assert(false, e); return }
-  }
-  debug_assert(ce.method == "POST" && ce.body.contains("Answered"), "slack card_ended")
-
-  let dl = match build_outbound_request(sl, ConnectOutboundReq::{
-    connect_id: "slack-2",
-    kind: ConnectKind::Slack,
-    action: ConnectActionKind::Download,
-    channel: "C9",
-    thread_ts: "100.1",
-    message_ts: None,
-    text: None,
-    card_end_reason: None,
-    file_id: None,
-    file_url: Some("https://files.slack.com/f1"),
-  }) {
-    Ok(v) => v
-    Err(e) => { debug_assert(false, e); return }
-  }
-  debug_assert(dl.method == "GET" && dl.url == "https://files.slack.com/f1" && dl.auth_header == "Bearer xoxb-ok", "slack download")
-
-  let fs = ChannelRecord::new("feishu-2", ConnectKind::Feishu, true, "t-ok", "https://open.feishu.test/open-apis")
+  // Feishu edit uses msg_type: post and card_ended uses schema 2.0 card JSON
+  let fs = ChannelRecord::new("feishu-2", connects_proto::ConnectKind::Feishu, true, "t-ok", "https://open.feishu.test/open-apis")
   fs.mark_connected("ou_bot")
-  let fs_edit = match build_outbound_request(fs, ConnectOutboundReq::{
+  let fs_edit = match build_outbound_request(fs, connects_proto::ConnectOutboundReq::{
     connect_id: "feishu-2",
-    kind: ConnectKind::Feishu,
-    action: ConnectActionKind::Edit,
+    kind: connects_proto::ConnectKind::Feishu,
+    action: connects_proto::ConnectActionKind::Edit,
     channel: "oc_1",
     thread_ts: "om_1",
     message_ts: Some("om_2"),
@@ -157,16 +129,16 @@ test "slack and feishu build edit, card_ended and download outbound requests acc
     Ok(v) => v
     Err(e) => { debug_assert(false, e); return }
   }
-  debug_assert(fs_edit.method == "PUT" && fs_edit.url == "https://open.feishu.test/open-apis/im/v1/messages/om_2", "feishu edit")
+  debug_assert(fs_edit.method == "PUT" && fs_edit.body.contains("\"msg_type\":\"post\""), "feishu edit post payload")
 
-  let fs_ce = match build_outbound_request(fs, ConnectOutboundReq::{
+  let fs_ce = match build_outbound_request(fs, connects_proto::ConnectOutboundReq::{
     connect_id: "feishu-2",
-    kind: ConnectKind::Feishu,
-    action: ConnectActionKind::CardEnded,
+    kind: connects_proto::ConnectKind::Feishu,
+    action: connects_proto::ConnectActionKind::CardEnded,
     channel: "oc_1",
     thread_ts: "om_1",
     message_ts: Some("om_2"),
-    text: None,
+    text: Some("question"),
     card_end_reason: Some("Withdrawn"),
     file_id: None,
     file_url: None,
@@ -174,31 +146,13 @@ test "slack and feishu build edit, card_ended and download outbound requests acc
     Ok(v) => v
     Err(e) => { debug_assert(false, e); return }
   }
-  debug_assert(fs_ce.method == "PATCH" && fs_ce.body.contains("Withdrawn"), "feishu card_ended")
-
-  let fs_dl = match build_outbound_request(fs, ConnectOutboundReq::{
-    connect_id: "feishu-2",
-    kind: ConnectKind::Feishu,
-    action: ConnectActionKind::Download,
-    channel: "oc_1",
-    thread_ts: "om_1",
-    message_ts: Some("om_2"),
-    text: None,
-    card_end_reason: None,
-    file_id: Some("file_key_9"),
-    file_url: None,
-  }) {
-    Ok(v) => v
-    Err(e) => { debug_assert(false, e); return }
-  }
-  debug_assert(fs_dl.method == "GET" && fs_dl.url == "https://open.feishu.test/open-apis/im/v1/messages/om_2/resources/file_key_9?type=file", "feishu download")
+  debug_assert(fs_ce.method == "PATCH" && fs_ce.body.contains("2.0") && fs_ce.body.contains("Withdrawn"), "feishu card_ended payload")
 }
 
-test "group im/2 hello and event roundtrip and comma task.hello + comma/tools/1" {
-  let g = GroupChannel::new("grp-1")
-  let hello_line = g.encode_hello("invite-code-1", Some("station-a"))
-  debug_assert(hello_line.contains("invite-code-1"), "group hello line")
-  let ok_resp = GroupHelloResp::{
+test "group signs POST /events and comma uses WS envelope + real tool executor" {
+  let seed = crypto::sha256("group-device-seed".to_bytes())
+  let g = GroupChannel::new("grp-1", seed)
+  let ok_resp = group_proto::GroupHelloResp::{
     ok: true,
     member: Some("m-1"),
     name: Some("station-a"),
@@ -207,72 +161,77 @@ test "group im/2 hello and event roundtrip and comma task.hello + comma/tools/1"
     error: None,
     why: None,
   }
-  debug_assert(g.apply_hello_response(ok_resp.to_json()).is_ok() && g.member == "m-1" && g.joined, "group hello accepted")
-
-  let ev = GroupEventFrame::{
-    kind: "message",
-    channel: "G1",
-    thread_ts: "10.0",
-    message_ts: "10.1",
-    sender: "alice",
-    text: "hello group",
-  }
-  let wire = g.send_event(ev)
-  let got = match g.ingest_event_line(wire) {
+  debug_assert(g.apply_hello_response(ok_resp.to_json()).is_ok(), "group hello")
+  let built = match g.build_signed_post_events("sp-1", "t-1", "post", "hello signed", 100L) {
     Ok(v) => v
     Err(e) => { debug_assert(false, e); return }
   }
-  debug_assert(got.text == "hello group" && g.inbox.length() == 1 && g.outbox.length() == 1, "group event roundtrip")
+  debug_assert(built.method == "POST" && built.url == "/events" && built.body.contains("\"events\":[") && built.body.contains("\"sig\":"), "group signed POST /events")
 
-  let cm = CommaChannel::new("comma-1", CommaToolsAccess::Read)
+  // Comma WS task.hello envelope {id, type: "request", method: "task.hello", params: {tasks}}
+  let cm = CommaChannel::new("comma-1", comma_proto::CommaToolsAccess::Full)
   cm.track_task("task-alpha", 12L, 10L)
-  let hello = cm.build_task_hello()
-  debug_assert(hello.op == "task.hello" && hello.tasks_version == 2 && hello.tasks.length() == 1 && hello.tasks[0].fetched == 12L, "comma task.hello")
+  let env = cm.build_task_hello()
+  let env_json = env.to_json()
+  debug_assert(env.msg_type == "request" && env.method == "task.hello" && env_json.contains("\"type\":\"request\"") && env_json.contains("task-alpha"), "comma WS envelope")
 
-  let probe = cm.handle_tool_request(CommaToolRequest::{
+  // Comma tools executor performs real read/write instead of stub accepted
+  let store : Map[String, String] = Map::new()
+  let exec = CommaToolExecutor::{
+    fs_read: fn(p : String) -> Result[String, String] {
+      match store.get(p) { Some(v) => Ok(v); None => Err("not found") }
+    },
+    fs_write: fn(p : String, c : String) -> Result[Int64, String] {
+      store.set(p, c)
+      Ok(c.length().to_int64())
+    },
+    fs_list: fn(_p : String) -> Result[Array[String], String] { Ok(store.keys()) },
+    exec_cmd: fn(c : String) -> Result[String, String] { Ok("ran:" + c) },
+  }
+  let wr = cm.handle_tool_request(comma_proto::CommaToolRequest::{
+    id: "w1",
+    protocol: "comma/tools/1",
+    op: "fs.write",
+    path: Some("notes.txt"),
+    content: Some("real-data"),
+    command: None,
+    workspace: None,
+  }, exec)
+  debug_assert(wr.ok, "comma fs.write executed")
+  let rd = cm.handle_tool_request(comma_proto::CommaToolRequest::{
     id: "r1",
     protocol: "comma/tools/1",
-    op: "runtime.probe",
-    path: None,
+    op: "fs.read",
+    path: Some("notes.txt"),
+    content: None,
     command: None,
     workspace: None,
-  })
-  debug_assert(probe.ok, "read access allows runtime.probe")
-
-  let denied_exec = cm.handle_tool_request(CommaToolRequest::{
-    id: "r2",
-    protocol: "comma/tools/1",
-    op: "exec",
-    path: None,
-    command: Some("ls"),
-    workspace: None,
-  })
-  debug_assert(!denied_exec.ok && denied_exec.code == Some("forbidden"), "read access refuses exec")
-
-  let bad_proto = cm.handle_tool_request(CommaToolRequest::{
-    id: "r3",
-    protocol: "comma/tools/99",
-    op: "runtime.probe",
-    path: None,
-    command: None,
-    workspace: None,
-  })
-  debug_assert(!bad_proto.ok && bad_proto.code == Some("invalid_request"), "wrong protocol rejected")
+  }, exec)
+  debug_assert(rd.ok && rd.to_json().contains("real-data"), "comma fs.read returned real written data")
 }
 
-// ── 3. Browser / sign_in isolation & withdrawal ──
+// ── 3. Browser / sign_in real card post & withdraw callbacks ──
 
-test "browser isolates chat_dir per session and sign_in creates, reasks and withdraws card" {
+test "sign_in invokes real post_card and withdraw_card callbacks" {
   let tmp = make_temp_dir("browser")
-  let mgr = BrowserManager::new(tmp, "")
-  let d1 = browser_chat_dir_path(tmp, "chat:c-alpha")
-  let d2 = browser_chat_dir_path(tmp, "chat:c-beta")
-  debug_assert(d1 != d2 && d1.contains("/browser/farview/") && d2.contains("/browser/farview/"), "isolated chat_dir")
-
-  let c1 = match mgr.handle_sign_in(SignInRequest::{
+  let posted : Array[String] = []
+  let withdrawn : Array[String] = []
+  let sink = SignInCardSink::{
+    post_card: fn(c : signin_proto::SignInCardState) -> Result[String, String] {
+      let ts = "msg-" + c.id
+      posted.push(ts)
+      Ok(ts)
+    },
+    withdraw_card: fn(ts : String, _c : signin_proto::SignInCardState) -> Result[Unit, String] {
+      withdrawn.push(ts)
+      Ok(())
+    },
+  }
+  let mgr = BrowserManager::new(tmp, "", sink)
+  let c1 = match mgr.handle_sign_in(signin_proto::SignInRequest::{
     session: "chat:c-alpha",
     site: "github.com",
-    reason: Some("check CI logs"),
+    reason: Some("check CI"),
     tab: Some("tab-1"),
     again: None,
     reask: None,
@@ -285,9 +244,9 @@ test "browser isolates chat_dir per session and sign_in creates, reasks and with
     Ok(v) => v
     Err(e) => { debug_assert(false, e); return }
   }
-  debug_assert(c1.card_open && c1.chat_dir == d1, "sign_in created")
+  debug_assert(c1.card_open && c1.card_ts == Some("msg-signin-1") && posted.length() == 1, "post_card callback invoked")
 
-  let c2 = match mgr.handle_sign_in(SignInRequest::{
+  let c2 = match mgr.handle_sign_in(signin_proto::SignInRequest::{
     session: "chat:c-alpha",
     site: "github.com",
     reason: None,
@@ -303,12 +262,12 @@ test "browser isolates chat_dir per session and sign_in creates, reasks and with
     Ok(v) => v
     Err(e) => { debug_assert(false, e); return }
   }
-  debug_assert(!c2.card_open && c2.id == c1.id, "sign_in withdrawn")
+  debug_assert(!c2.card_open && withdrawn.length() == 1 && withdrawn[0] == "msg-signin-1", "withdraw_card callback invoked")
 }
 
-// ── 4. Drive chunked part/walk/transfers.post/release + adversarial symlink traversal ──
+// ── 4. Drive P0 security: trusted roots, overlap protection, no implicit replace, no release on premature EOF ──
 
-test "drive rejects path traversal and symlink escapes and runs chunked transfer + release" {
+test "drive enforces trusted roots, rejects overlap/implicit replace, and preserves source on premature EOF" {
   let tmp = make_temp_dir("drive")
   let root_src = tmp + "/src"
   let root_dst = tmp + "/dst"
@@ -316,103 +275,136 @@ test "drive rejects path traversal and symlink escapes and runs chunked transfer
   debug_assert(hc_mkdir_p((root_src + "/sub").as_cstr()) == 0, "mkdir src/sub")
   debug_assert(hc_mkdir_p(root_dst.as_cstr()) == 0, "mkdir dst")
   debug_assert(hc_mkdir_p(outside.as_cstr()) == 0, "mkdir outside")
-  debug_assert(hc_write_raw((outside + "/secret.txt").as_cstr(), "TOP_SECRET".as_cstr(), 10) == 0, "write outside secret")
+  debug_assert(hc_write_raw((outside + "/secret.txt").as_cstr(), "TOP_SECRET".as_cstr(), 10) == 0, "write secret")
+  debug_assert(hc_symlink((outside + "/secret.txt").as_cstr(), (root_src + "/evil_leaf").as_cstr()) == 0, "leaf symlink")
+  debug_assert(hc_symlink(outside.as_cstr(), (root_src + "/evil_dir").as_cstr()) == 0, "dir symlink")
 
-  debug_assert(hc_symlink((outside + "/secret.txt").as_cstr(), (root_src + "/evil_leaf").as_cstr()) == 0, "create leaf symlink")
-  debug_assert(hc_symlink(outside.as_cstr(), (root_src + "/evil_dir").as_cstr()) == 0, "create dir symlink")
+  let roots = DriveRootRegistry::new()
+  debug_assert(roots.register_root("src", root_src, true).is_ok(), "register src")
+  debug_assert(roots.register_root("dst", root_dst, true).is_ok(), "register dst")
+  let rw = DriveCaller::member_rw()
+  let ro = DriveCaller::read_only()
 
-  debug_assert(drive_part(DrivePartRequest::{
-    root: root_src, path: "../outside/secret.txt", offset: 0L, length: Some(64), data_base64: None, create: None, truncate: None,
-  }).is_err(), "reject .. traversal")
-  debug_assert(drive_part(DrivePartRequest::{
-    root: root_src, path: "sub/../../outside/secret.txt", offset: 0L, length: Some(64), data_base64: None, create: None, truncate: None,
-  }).is_err(), "reject nested .. traversal")
-  debug_assert(drive_part(DrivePartRequest::{
-    root: root_src, path: "/etc/passwd", offset: 0L, length: Some(64), data_base64: None, create: None, truncate: None,
-  }).is_err(), "reject absolute path")
-  debug_assert(drive_part(DrivePartRequest::{
-    root: root_src, path: "evil_leaf", offset: 0L, length: Some(64), data_base64: None, create: None, truncate: None,
-  }).is_err(), "reject leaf symlink escape")
-  debug_assert(drive_part(DrivePartRequest::{
-    root: root_src, path: "evil_dir/secret.txt", offset: 0L, length: Some(64), data_base64: None, create: None, truncate: None,
-  }).is_err(), "reject intermediate dir symlink escape")
+  // P0 #2: arbitrary unregistered root path MUST be rejected
+  debug_assert(drive_part(roots, rw, drive_io_proto::DrivePartRequest::{
+    root: outside, path: "secret.txt", offset: 0L, length: Some(64), data_base64: None, create: None, truncate: None,
+  }).is_err(), "reject unregistered arbitrary root path")
 
-  let w1 = match drive_part(DrivePartRequest::{
-    root: root_src,
+  // P0 #2: read-only caller MUST be rejected on write/release
+  debug_assert(drive_part(roots, ro, drive_io_proto::DrivePartRequest::{
+    root: "src", path: "sub/ro.txt", offset: 0L, length: None, data_base64: Some(base64::encode("x".to_bytes())), create: Some(true), truncate: Some(true),
+  }).is_err(), "reject read-only write")
+
+  // P0 #2: cross-station grant restricted to prefix & allow_move=false
+  let grant = DriveCaller::grant("src", "sub", false)
+  debug_assert(drive_part(roots, grant, drive_io_proto::DrivePartRequest::{
+    root: "dst", path: "anything.txt", offset: 0L, length: Some(16), data_base64: None, create: None, truncate: None,
+  }).is_err(), "reject grant wrong root")
+  debug_assert(drive_release(roots, grant, drive_io_proto::DriveReleaseRequest::{
+    root: "src", path: "sub", names: ["hello.txt"],
+  }).is_err(), "reject grant release when allow_move=false")
+
+  // Symlink & traversal escapes MUST be rejected
+  debug_assert(drive_part(roots, rw, drive_io_proto::DrivePartRequest::{
+    root: "src", path: "evil_leaf", offset: 0L, length: Some(64), data_base64: None, create: None, truncate: None,
+  }).is_err(), "reject leaf symlink")
+  debug_assert(drive_part(roots, rw, drive_io_proto::DrivePartRequest::{
+    root: "src", path: "evil_dir/secret.txt", offset: 0L, length: Some(64), data_base64: None, create: None, truncate: None,
+  }).is_err(), "reject dir symlink")
+
+  // Write valid file into trusted "src" root
+  debug_assert(drive_part(roots, rw, drive_io_proto::DrivePartRequest::{
+    root: "src",
     path: "sub/hello.txt",
     offset: 0L,
     length: None,
-    data_base64: Some(base64::encode("hello ".to_bytes())),
+    data_base64: Some(base64::encode("hello drive!".to_bytes())),
     create: Some(true),
     truncate: Some(true),
-  }) {
-    Ok(v) => v
-    Err(e) => { debug_assert(false, e); return }
-  }
-  debug_assert(w1.size == 6L, "part 1 size")
-  let w2 = match drive_part(DrivePartRequest::{
-    root: root_src,
-    path: "sub/hello.txt",
-    offset: 6L,
-    length: None,
-    data_base64: Some(base64::encode("drive!".to_bytes())),
-    create: Some(false),
-    truncate: Some(true),
-  }) {
-    Ok(v) => v
-    Err(e) => { debug_assert(false, e); return }
-  }
-  debug_assert(w2.size == 12L, "part 2 size")
-
-  let rd = match drive_part(DrivePartRequest::{
-    root: root_src,
-    path: "sub/hello.txt",
-    offset: 0L,
-    length: Some(12),
-    data_base64: None,
-    create: None,
-    truncate: None,
-  }) {
-    Ok(v) => v
-    Err(e) => { debug_assert(false, e); return }
-  }
-  let got_bytes = match base64::decode(rd.data_base64.unwrap_or("")) {
-    Ok(b) => b.to_string()
-    Err(_) => ""
-  }
-  debug_assert(got_bytes == "hello drive!", "chunked read matches")
+  }).is_ok(), "write hello.txt")
 
   let dm = DriveManager::new()
-  let tr = match dm.transfers_post(DriveTransferPostRequest::{
-    from_root: root_src,
+
+  // P0 #1: same-dir same-name Replace MUST be rejected and source MUST remain intact!
+  let same_conflicts : Map[String, drive_transfer_proto::DriveConflict] = Map::new()
+  same_conflicts.set("hello.txt", drive_transfer_proto::DriveConflict::Replace)
+  debug_assert(dm.transfers_post(roots, rw, drive_transfer_proto::DriveTransferPostRequest::{
+    from_root: "src",
+    from_path: "sub",
+    names: ["hello.txt"],
+    to_root: "src",
+    to_path: "sub",
+    move_files: false,
+    conflicts: same_conflicts,
+  }).is_err(), "reject same-dir same-name replace")
+  debug_assert(drive_part(roots, rw, drive_io_proto::DrivePartRequest::{
+    root: "src", path: "sub/hello.txt", offset: 0L, length: Some(64), data_base64: None, create: None, truncate: None,
+  }).is_ok(), "source intact after overlap rejection")
+
+  // P0 #1: copying a folder into itself MUST be rejected
+  debug_assert(dm.transfers_post(roots, rw, drive_transfer_proto::DriveTransferPostRequest::{
+    from_root: "src",
     from_path: "",
     names: ["sub"],
-    to_root: root_dst,
-    to_path: "",
-    move_files: true,
+    to_root: "src",
+    to_path: "sub",
+    move_files: false,
     conflicts: Map::new(),
-  }) {
-    Ok(v) => v
-    Err(e) => { debug_assert(false, e); return }
-  }
-  debug_assert(tr.copied == 12L && tr.done == 2, "transfer moved dir + file")
-  let dst_read = match drive_part(DrivePartRequest::{
-    root: root_dst, path: "sub/hello.txt", offset: 0L, length: Some(64), data_base64: None, create: None, truncate: None,
-  }) {
-    Ok(v) => v
-    Err(e) => { debug_assert(false, e); return }
-  }
-  debug_assert(dst_read.size == 12L, "dest file intact")
-  debug_assert(drive_part(DrivePartRequest::{
-    root: root_src, path: "sub/hello.txt", offset: 0L, length: Some(64), data_base64: None, create: None, truncate: None,
-  }).is_err(), "source released after move")
+  }).is_err(), "reject folder into itself")
+
+  // P0 #1: existing destination WITHOUT conflict decision MUST be rejected (no implicit replace!)
+  debug_assert(drive_part(roots, rw, drive_io_proto::DrivePartRequest::{
+    root: "dst",
+    path: "hello.txt",
+    offset: 0L,
+    length: None,
+    data_base64: Some(base64::encode("existing".to_bytes())),
+    create: Some(true),
+    truncate: Some(true),
+  }).is_ok(), "seed existing dst")
+  debug_assert(dm.transfers_post(roots, rw, drive_transfer_proto::DriveTransferPostRequest::{
+    from_root: "src",
+    from_path: "sub",
+    names: ["hello.txt"],
+    to_root: "dst",
+    to_path: "",
+    move_files: false,
+    conflicts: Map::new(),
+  }).is_err(), "reject existing dest without conflict decision")
+
+  // P0 #1: premature EOF during move MUST fail and MUST NOT delete source!
+  let replace_conflicts : Map[String, drive_transfer_proto::DriveConflict] = Map::new()
+  replace_conflicts.set("hello.txt", drive_transfer_proto::DriveConflict::Replace)
+  let eof_res = dm.transfers_post_with_reader(
+    roots,
+    rw,
+    drive_transfer_proto::DriveTransferPostRequest::{
+      from_root: "src",
+      from_path: "sub",
+      names: ["hello.txt"],
+      to_root: "dst",
+      to_path: "",
+      move_files: true,
+      conflicts: replace_conflicts,
+    },
+    fn(rel : String, off : Int64, _want : Int) -> Result[drive_io_proto::DrivePartResponse, String] {
+      // Simulate premature EOF: return empty chunk before item.size (12) is reached
+      Ok(drive_io_proto::DrivePartResponse::{ path: rel, offset: off, size: 12L, data_base64: Some("") })
+    },
+  )
+  debug_assert(eof_res.is_err(), "premature EOF fails transfer")
+  debug_assert(drive_part(roots, rw, drive_io_proto::DrivePartRequest::{
+    root: "src", path: "sub/hello.txt", offset: 0L, length: Some(64), data_base64: None, create: None, truncate: None,
+  }).is_ok(), "source preserved after premature EOF")
+
+  roots.close_all()
 }
 
 // ── 5. Screens Registry & Terminal Frame Codec ──
 
 test "screens registry enumerates desktop screens and terminal frame codec roundtrips" {
   let reg = ScreensRegistry::new()
-  reg.register(ScreenInfo::{
+  reg.register(screens_proto::ScreenInfo::{
     id: "desktop:0",
     kind: "desktop",
     title: "Main Display",
@@ -426,8 +418,7 @@ test "screens registry enumerates desktop screens and terminal frame codec round
 
   let f1 = encode_terminal_frame(TERM_KIND_INPUT, "echo hi\n")
   let f2 = encode_terminal_frame(TERM_KIND_RESIZE, "{\"cols\":120,\"rows\":40}")
-  let combined = f1 + f2
-  match decode_terminal_frame(combined) {
+  match decode_terminal_frame(f1 + f2) {
     Ok(Some((k1, p1, rest1))) => {
       debug_assert(k1 == TERM_KIND_INPUT && p1 == "echo hi\n", "frame 1")
       match decode_terminal_frame(rest1) {

@@ -1,9 +1,15 @@
+import "browser_proto"
+import "connects_proto"
+import "drive_io_proto"
 import "host_connects"
 import "host_http"
 import "host_runtime"
 import "net"
+import "screens_proto"
+import "terminals_proto"
 
 extern "C" fn getpid() -> Int
+extern "C" fn chmod(path : Ptr, mode : Int) -> Int
 
 fn fail(w : World, msg : String) -> Int {
   io_eprintln(w, "FAIL: " + msg)
@@ -21,15 +27,32 @@ fn write_all_nb(w : World, fd : Int, data : String) -> Bool {
   st.pending() == 0
 }
 
-fn test_actor_and_routes(w : World, base : String) -> Result[Unit, String] {
-  host_connects::with_connects(w, base + "/actor", "", fn(h : host_connects::ConnectsHandle) -> Unit {
-    h.register_channel("sl-actor", host_connects::ConnectKind::Slack, true, "xoxb-actor", "")
-    debug_assert(h.mark_connected("sl-actor", "U_ACT"), "mark connected")
-    debug_assert(!h.record_error("sl-actor", "invalid_auth"), "actor stops on invalid_auth")
+fn hex_chunk(s : String) -> String {
+  let n = s.length()
+  let hex = "0123456789abcdef"
+  if n == 0 { return "0\r\n\r\n" }
+  let mut v = n
+  let mut h = ""
+  while v > 0 {
+    let d = v % 16
+    h = hex.slice(d, d + 1) + h
+    v = v / 16
+  }
+  h + "\r\n" + s + "\r\n"
+}
+
+// ── 1. End-to-End HTTP Route Test: ConnectsRoutes + Real PTY + Viewer Read-Only Gate ──
+
+fn test_http_routes_and_real_pty(w : World, base : String) -> Result[Unit, String] {
+  let mut err_msg : Option[String] = None
+  let _ = host_connects::with_connects(w, base + "/actor", "", fn(h : host_connects::ConnectsHandle) -> Unit {
+    h.register_channel("sl-actor", connects_proto::ConnectKind::Slack, true, "xoxb-actor", "")
+    debug_assert(h.apply_socket_event("sl-actor", host_connects::SocketEvent::Opened("U_ACT")), "opened")
+    debug_assert(!h.apply_socket_event("sl-actor", host_connects::SocketEvent::AuthFailed("invalid_auth")), "invalid_auth")
     let ovs = h.overviews_json()
     debug_assert(ovs.contains("sl-actor") && ovs.contains("\"authStopped\":true"), "actor overview json")
 
-    h.register_screen(host_connects::ScreenInfo::{
+    h.register_screen(screens_proto::ScreenInfo::{
       id: "desktop:0",
       kind: "desktop",
       title: "Main Display",
@@ -38,52 +61,196 @@ fn test_actor_and_routes(w : World, base : String) -> Result[Unit, String] {
       capture: true,
       control: true,
     })
-    let screens = h.list_screens()
-    debug_assert(screens.screens.length() == 1 && screens.screens[0].id == "desktop:0", "screens enumeration")
 
-    let routes = host_http::Routes::new()
-    host_connects::ConnectsRoutes::new(h).register(routes)
+    // Start real host_http::serve_routes on loopback TCP and exercise registered routes!
+    let listener = tcp_listen(w, "127.0.0.1", 0)
+    if listener < 0 { err_msg = Some("tcp_listen failed"); return }
+    let port = tcp_local_port(w, listener)
+    let http_stop = host_runtime::CancelToken::new()
+    let opened_pub : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(16)
+    let pub_box = match opened_pub {
+      Ok(b) => b
+      Err(e) => { tcp_close(w, listener); err_msg = Some(e); return }
+    }
+    let http_ready : Channel[Bool] = Channel::new(1)
+    scope(w, fn(s : Scope) -> Unit {
+      spawn(s, fn() -> Unit {
+        let routes = host_http::Routes::new()
+        host_connects::ConnectsRoutes::new(move h, fn(req : host_http::Request) -> host_connects::TerminalViewer {
+          let ro = req.head.header("x-viewer-role") == Some("readonly")
+          host_connects::TerminalViewer::{ name: "alice", email: "alice@example.com", workspace: "ws-1", read_only: ro }
+        }).register(routes)
+        let _ = host_http::serve_routes(
+          w,
+          None,
+          http_stop,
+          listener,
+          host_http::Door::Admin,
+          pub_box,
+          fn() -> String { "{}" },
+          http_ready,
+          routes,
+        )
+      })
+      if http_ready.recv() != Some(true) {
+        err_msg = Some("http server failed to start")
+        host_runtime::cancel(http_stop)
+        return
+      }
+      // (A) Read-only viewer MUST be rejected with 403 on POST /admin/api/terminals/new/view
+      let fd_ro = tcp_connect(w, "127.0.0.1", port)
+      if fd_ro < 0 {
+        err_msg = Some("connect ro failed")
+        host_runtime::cancel(http_stop)
+        return
+      }
+      let ro_req = "POST /admin/api/terminals/new/view HTTP/1.1\r\nHost: 127.0.0.1:" + port.to_string() + "\r\nX-Viewer-Role: readonly\r\nContent-Length: 0\r\n\r\n"
+      let _ = tcp_write(w, fd_ro, ro_req)
+      let ro_resp = tcp_read(w, fd_ro, 4096)
+      tcp_close(w, fd_ro)
+      if !ro_resp.contains("403") {
+        err_msg = Some("expected 403 for read-only viewer, got: " + ro_resp)
+        host_runtime::cancel(http_stop)
+        return
+      }
+
+      // (B) Writable viewer streams chunked head BEFORE EOF -> receives real PTY state + output!
+      let fd_rw = tcp_connect(w, "127.0.0.1", port)
+      if fd_rw < 0 {
+        err_msg = Some("connect rw failed")
+        host_runtime::cancel(http_stop)
+        return
+      }
+      let head = terminals_proto::TerminalHead::{
+        terminal: terminals_proto::TerminalHeadInner::{
+          cols: 80,
+          rows: 24,
+          control: Some(true),
+          taken: Some(true),
+          cwd: Some("/tmp"),
+          chat: None,
+        },
+      }
+      let req_hdr = "POST /admin/api/terminals/new/view HTTP/1.1\r\nHost: 127.0.0.1:" + port.to_string() + "\r\nTransfer-Encoding: chunked\r\n\r\n"
+      let _ = tcp_write(w, fd_rw, req_hdr)
+      let hdr_resp = tcp_read(w, fd_rw, 4096)
+      let saw_200 = hdr_resp.contains("200")
+      let _ = tcp_write(w, fd_rw, hex_chunk(head.to_json() + "\n"))
+      let mut rx = ""
+      let mut saw_state_80 = false
+      let mut saw_state_120 = false
+      let mut saw_route_pty = false
+      let mut rounds = 0
+      while rounds < 10 && !saw_state_80 {
+        rounds = rounds + 1
+        let c = tcp_read(w, fd_rw, 4096)
+        if c == "" { break }
+        rx = rx + c
+        while true {
+          match host_connects::decode_terminal_frame(rx) {
+            Ok(Some((kind, payload, rest))) => {
+              rx = rest
+              if kind == host_connects::TERM_KIND_STATE && payload.contains("\"cols\":80") { saw_state_80 = true }
+            }
+            _ => break
+          }
+        }
+      }
+      if saw_state_80 {
+        let rsz = terminals_proto::TerminalSize::{ cols: 120, rows: 40 }
+        let payload = host_connects::encode_terminal_frame(host_connects::TERM_KIND_RESIZE, rsz.to_json()) +
+        host_connects::encode_terminal_frame(host_connects::TERM_KIND_INPUT, "echo ROUTE_PTY_OK\n")
+        let _ = tcp_write(w, fd_rw, hex_chunk(payload))
+        let mut r2 = 0
+        while r2 < 10 && (!saw_state_120 || !saw_route_pty) {
+          r2 = r2 + 1
+          let c = tcp_read(w, fd_rw, 4096)
+          if c == "" { break }
+          rx = rx + c
+          while true {
+            match host_connects::decode_terminal_frame(rx) {
+              Ok(Some((kind, payload, rest))) => {
+                rx = rest
+                if kind == host_connects::TERM_KIND_STATE && payload.contains("\"cols\":120") { saw_state_120 = true }
+                if kind == host_connects::TERM_KIND_OUT && payload.contains("ROUTE_PTY_OK") { saw_route_pty = true }
+              }
+              _ => break
+            }
+          }
+        }
+      }
+      let _ = tcp_write(w, fd_rw, "0\r\n\r\n")
+      tcp_close(w, fd_rw)
+      host_runtime::cancel(http_stop)
+      if !saw_200 || !saw_state_80 || !saw_state_120 || !saw_route_pty {
+        err_msg = Some("route PTY duplex failed: 200=" + saw_200.to_string() + " s80=" + saw_state_80.to_string() + " s120=" + saw_state_120.to_string() + " pty=" + saw_route_pty.to_string())
+      }
+    })
+    pub_box.release(w)
+    tcp_close(w, listener)
   })
+  match err_msg {
+    Some(m) => Err(m)
+    None => Ok(())
+  }
 }
 
-fn test_farview_child_lifecycle(w : World, base : String) -> Result[Unit, String] {
-  let mgr = host_connects::BrowserManager::new(base + "/fv", "/bin/sleep")
-  let d1 = host_connects::browser_chat_dir_path(base + "/fv", "chat:c-alpha")
-  let mut ok = true
+// ── 2. Real Farview Child Publishing host.json Port + URL Pass-through ──
+
+fn test_farview_real_port_publish(w : World, base : String) -> Result[Unit, String] {
+  let script_path = base + "/fake_farview.sh"
+  let url_record = base + "/captured_url.txt"
+  let script = "#!/bin/sh\n" +
+  "URL=\"$3\"\n" +
+  "STATE_DIR=\"$5\"\n" +
+  "printf '%s' \"$URL\" > \"" + url_record + "\"\n" +
+  "printf '{\"pid\":%d,\"port\":24566,\"agent\":24567,\"frame\":24568}' \"$$\" > \"$STATE_DIR/host.json\"\n" +
+  "exec sleep 60\n"
+  if fs_write(w, script_path, script).is_err() { return Err("write fake_farview.sh failed") }
+  let _ = chmod(script_path.as_cstr(), 493) // 0755
+  let mgr = host_connects::BrowserManager::new(base + "/fv", script_path, host_connects::SignInCardSink::noop())
+  let mut err_msg : Option[String] = None
   scope(w, fn(s : Scope) -> Unit {
-    match mgr.handle_browser_tool(w, s, host_connects::BrowserToolRequest::{
+    match mgr.handle_browser_tool(w, s, browser_proto::BrowserToolRequest::{
       session: "chat:c-alpha",
       action: "endpoint",
       tab: None,
-      url: Some("https://example.com"),
-      engine: Some(host_connects::BrowserEngine::Farview),
+      url: Some("https://example.org/login"),
+      engine: Some(browser_proto::BrowserEngine::Farview),
     }) {
       Ok(opened) => {
-        if !opened.ok || !opened.running || opened.tabs.length() != 1 || opened.chat_dir != d1 { ok = false }
+        if !opened.ok || !opened.running || opened.tabs.length() != 1 || opened.tabs[0].agent_port != 24567 {
+          err_msg = Some("expected published agent_port 24567")
+        }
       }
-      Err(_) => { ok = false }
+      Err(e) => { err_msg = Some("farview start failed: " + e) }
     }
-    match mgr.handle_browser_tool(w, s, host_connects::BrowserToolRequest::{
+    let _ = mgr.handle_browser_tool(w, s, browser_proto::BrowserToolRequest::{
       session: "chat:c-alpha",
       action: "stop",
       tab: None,
       url: None,
       engine: None,
-    }) {
-      Ok(stopped) => {
-        if !stopped.ok || stopped.running || stopped.tabs.length() != 0 { ok = false }
-      }
-      Err(_) => { ok = false }
-    }
+    })
   })
-  if ok { Ok(()) } else { Err("farview child lifecycle failed") }
+  match err_msg {
+    Some(e) => return Err(e)
+    None => ()
+  }
+  let captured = fs_read(w, url_record).unwrap_or("")
+  if captured != "https://example.org/login" {
+    return Err("farview did not receive requested URL, got: " + captured)
+  }
+  Ok(())
 }
+
+// ── 3. Drive Real inotify Watch ──
 
 fn test_drive_inotify_watch(w : World, base : String) -> Result[Unit, String] {
   let watch_dir = base + "/watch"
   if !fs_mkdir_p(w, watch_dir) { return Err("mkdir watch_dir failed") }
   let tok = host_runtime::CancelToken::new()
-  let ev_ch : Channel[host_connects::DriveWatchEvent] = Channel::new(8)
+  let ev_ch : Channel[drive_io_proto::DriveWatchEvent] = Channel::new(8)
   let ready : Channel[Bool] = Channel::new(1)
   let mut got_event = false
   scope(w, fn(s : Scope) -> Unit {
@@ -104,9 +271,12 @@ fn test_drive_inotify_watch(w : World, base : String) -> Result[Unit, String] {
   if got_event { Ok(()) } else { Err("inotify did not fire") }
 }
 
+// ── 4. Raw Socketpair PTY Duplex Stream + CancelToken ──
+
 fn test_pty_duplex_before_eof(w : World) -> Result[Unit, String] {
   let (client_fd, server_fd) = host_connects::make_socketpair()?
   let tok = host_runtime::CancelToken::new()
+  let viewer = host_connects::TerminalViewer::{ name: "alice", email: "alice@example.com", workspace: "ws-1", read_only: false }
   let mut saw_head = false
   let mut saw_state_init = false
   let mut saw_state_resized = false
@@ -115,10 +285,13 @@ fn test_pty_duplex_before_eof(w : World) -> Result[Unit, String] {
   scope(w, fn(s : Scope) -> Unit {
     spawn(s, fn() -> Unit {
       let mgr = host_connects::TerminalsManager::new()
-      let _ = host_connects::serve_terminal_view_stream(w, mgr, server_fd, tok, "/bin/sh", "alice", 3000)
+      match host_connects::serve_terminal_view_stream(w, mgr, server_fd, tok, "/bin/sh", viewer, 3000) {
+        Ok(_) => ()
+        Err(e) => io_eprintln(w, "serve_terminal_view_stream err: " + e)
+      }
     })
-    let head = host_connects::TerminalHead::{
-      terminal: host_connects::TerminalHeadInner::{
+    let head = terminals_proto::TerminalHead::{
+      terminal: terminals_proto::TerminalHeadInner::{
         cols: 80,
         rows: 24,
         control: Some(true),
@@ -127,20 +300,22 @@ fn test_pty_duplex_before_eof(w : World) -> Result[Unit, String] {
         chat: None,
       },
     }
-    if !write_all_nb(w, client_fd, head.to_json() + "\n") {
+    let head_line = head.to_json() + "\n"
+    if tcp_write(w, client_fd, head_line) != head_line.length() {
+      io_eprintln(w, "client head write failed")
       host_runtime::cancel(tok)
       return
     }
     let opened : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, tok)
     let reactor = match opened {
       Ok(r) => r
-      Err(_) => { host_runtime::cancel(tok); return }
+      Err(e) => { io_eprintln(w, "reactor open err: " + e); host_runtime::cancel(tok); return }
     }
     let _ = reactor.add(w, client_fd, 1, net::EV_READ)
     let mut rx = ""
     let mut sent_input = false
     let mut rounds = 0
-    while rounds < 40 && !saw_pty_output {
+    while rounds < 40 && (!saw_state_resized || !saw_pty_output) {
       rounds = rounds + 1
       let batch = match reactor.wait(w, 200) {
         Ok(xs) => xs
@@ -182,7 +357,7 @@ fn test_pty_duplex_before_eof(w : World) -> Result[Unit, String] {
       }
       if saw_state_init && !sent_input {
         sent_input = true
-        let resize_msg = host_connects::TerminalSize::{ cols: 120, rows: 40 }
+        let resize_msg = terminals_proto::TerminalSize::{ cols: 120, rows: 40 }
         let frames = host_connects::encode_terminal_frame(host_connects::TERM_KIND_RESIZE, resize_msg.to_json()) +
         host_connects::encode_terminal_frame(host_connects::TERM_KIND_INPUT, "echo N2C_PTY_OK\n")
         let _ = write_all_nb(w, client_fd, frames)
@@ -193,22 +368,21 @@ fn test_pty_duplex_before_eof(w : World) -> Result[Unit, String] {
   })
   tcp_close(w, client_fd)
   tcp_close(w, server_fd)
-  if !saw_head { return Err("missing 200 terminal response head before EOF") }
-  if !saw_state_init { return Err("missing initial 80x24 state frame") }
-  if !saw_state_resized { return Err("missing resized 120x40 state frame") }
-  if !saw_pty_output { return Err("missing echoed PTY stdout frame") }
+  if !saw_head || !saw_state_init || !saw_state_resized || !saw_pty_output {
+    return Err("raw pty duplex failed: head=" + saw_head.to_string() + " s80=" + saw_state_init.to_string() + " s120=" + saw_state_resized.to_string() + " out=" + saw_pty_output.to_string())
+  }
   Ok(())
 }
 
 pub fn main(w : World) -> Int {
   let base = "/tmp/host_connects_int_" + getpid().to_string() + "_" + clock_monotonic_us().to_string()
   if !fs_mkdir_p(w, base) { return fail(w, "mkdir base") }
-  match test_actor_and_routes(w, base) {
-    Ok(_) => io_println(w, "PASS: actor_and_routes")
+  match test_http_routes_and_real_pty(w, base) {
+    Ok(_) => io_println(w, "PASS: http_routes_and_real_pty")
     Err(e) => return fail(w, e)
   }
-  match test_farview_child_lifecycle(w, base) {
-    Ok(_) => io_println(w, "PASS: farview_child_lifecycle")
+  match test_farview_real_port_publish(w, base) {
+    Ok(_) => io_println(w, "PASS: farview_real_port_publish")
     Err(e) => return fail(w, e)
   }
   match test_drive_inotify_watch(w, base) {

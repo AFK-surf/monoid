@@ -1,0 +1,44 @@
+import "base_codec"
+
+// @json(rename_all = "camelCase")
+pub struct CommaTaskCursor {
+  pub task : String
+  pub fetched : Int64
+  pub answered : Int64
+}
+
+// @json(rename_all = "camelCase")
+pub struct CommaWsEnvelope {
+  pub id : String
+  // @json(rename = "type")
+  pub msg_type : String
+  pub method : String
+  pub params : base_codec::Json
+}
+
+// @json(rename_all = "snake_case")
+pub enum CommaToolsAccess {
+  Off
+  Read
+  Full
+}
+
+// @json(rename_all = "camelCase")
+pub struct CommaToolRequest {
+  pub id : String
+  pub protocol : String
+  pub op : String
+  pub path : Option[String]
+  pub content : Option[String]
+  pub command : Option[String]
+  pub workspace : Option[String]
+}
+
+// @json(rename_all = "camelCase")
+pub struct CommaToolResponse {
+  pub id : String
+  pub ok : Bool
+  pub code : Option[String]
+  pub message : Option[String]
+  pub data : Option[base_codec::Json]
+}

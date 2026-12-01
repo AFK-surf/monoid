@@ -1,5 +1,7 @@
 import "host_runtime"
 import "net"
+import "screens_proto"
+import "terminals_proto"
 
 extern "C" fn hc_pty_spawn(cmd : Ptr, cwd : Ptr, cols : Int, rows : Int, out_pid : Ptr) -> Int
 extern "C" fn hc_pty_resize(master_fd : Int, cols : Int, rows : Int) -> Int
@@ -9,17 +11,26 @@ extern "C" fn hc_socketpair(out_a : Ptr, out_b : Ptr) -> Int
 extern "C" fn hc_fd_read_nb(fd : Int, max_len : Int, out_len : Ptr) -> Ptr
 extern "C" fn hc_fd_write_nb(fd : Int, data : Ptr, len : Int) -> Int
 
+// ── Trusted Viewer Identity (station/src/terminals/terminals.ts:227,241) ──
+
+pub struct TerminalViewer {
+  pub name : String
+  pub email : String
+  pub workspace : String
+  pub read_only : Bool
+}
+
 // ── Screens Registry (Desktop Screen Enumeration Contract) ──
 
 pub struct ScreensRegistry {
-  sources : Map[String, ScreenInfo]
+  sources : Map[String, screens_proto::ScreenInfo]
 }
 
 pub fn ScreensRegistry::new() -> ScreensRegistry {
   ScreensRegistry::{ sources: Map::new() }
 }
 
-pub fn ScreensRegistry::register(self : ScreensRegistry, info : ScreenInfo) -> Unit {
+pub fn ScreensRegistry::register(self : ScreensRegistry, info : screens_proto::ScreenInfo) -> Unit {
   self.sources.set(info.id, info)
 }
 
@@ -27,15 +38,15 @@ pub fn ScreensRegistry::remove(self : ScreensRegistry, id : String) -> Unit {
   let _ = self.sources.remove(id)
 }
 
-pub fn ScreensRegistry::list(self : ScreensRegistry) -> ScreensListResponse {
-  let list : Array[ScreenInfo] = []
+pub fn ScreensRegistry::list(self : ScreensRegistry) -> screens_proto::ScreensListResponse {
+  let list : Array[screens_proto::ScreenInfo] = []
   for k in self.sources.keys() {
     match self.sources.get(k) {
       Some(s) => list.push(s)
       None => ()
     }
   }
-  ScreensListResponse::{ screens: list }
+  screens_proto::ScreensListResponse::{ screens: list }
 }
 
 // ── Terminals Wire Framing (matching station/src/terminals/terminals.ts) ──
@@ -81,7 +92,7 @@ pub fn decode_terminal_frame(buf : String) -> Result[Option[(Int, String, String
   Ok(Some((kind, payload, rest)))
 }
 
-// ── Member Terminal Manager & Real PTY Duplex Streaming ──
+// ── Member Terminal Manager & Real PTY Sessions ──
 
 pub struct TerminalRecord {
   pub id : String
@@ -115,11 +126,11 @@ pub fn TerminalsManager::alloc_id(self : TerminalsManager) -> Result[String, Str
   Ok(id)
 }
 
-pub fn TerminalsManager::list(self : TerminalsManager) -> TerminalsListResponse {
-  let out : Array[TerminalShown] = []
+pub fn TerminalsManager::list(self : TerminalsManager) -> terminals_proto::TerminalsListResponse {
+  let out : Array[terminals_proto::TerminalShown] = []
   for k in self.records.keys() {
     match self.records.get(k) {
-      Some(r) => out.push(TerminalShown::{
+      Some(r) => out.push(terminals_proto::TerminalShown::{
         id: r.id,
         by: r.by,
         cwd: r.cwd,
@@ -130,32 +141,148 @@ pub fn TerminalsManager::list(self : TerminalsManager) -> TerminalsListResponse 
       None => ()
     }
   }
-  TerminalsListResponse::{ terminals: out }
+  terminals_proto::TerminalsListResponse::{ terminals: out }
 }
+
+// ── Real PTY Session for HTTP BodyStream Route (`POST /admin/api/terminals/new/view`) ──
+
+pub struct LivePtySession {
+  pub id : String
+  pub pty_fd : Int
+  pub pid : Int
+  pub types : Bool
+  pub mut cols : Int
+  pub mut rows : Int
+  pub cwd : String
+  pub mut closed : Bool
+}
+
+pub fn LivePtySession::open(
+  id : String,
+  viewer : TerminalViewer,
+  head : terminals_proto::TerminalHead,
+  cmd : String,
+) -> Result[LivePtySession, String] {
+  if viewer.read_only { return Err("a read-only member does not open a terminal") }
+  let cols = head.terminal.cols
+  let rows = head.terminal.rows
+  if !valid_terminal_size(cols, rows) { return Err("invalid terminal size") }
+  let cwd = head.terminal.cwd.unwrap_or("/tmp")
+  let ask_control = head.terminal.control.unwrap_or(true)
+  let types = ask_control && !viewer.read_only
+  let pid_p = ptr_alloc(4L)
+  let pty_fd = hc_pty_spawn(cmd.as_cstr(), cwd.as_cstr(), cols, rows, pid_p)
+  let pid = ptr_read_i32(pid_p, 0L)
+  ptr_free(pid_p)
+  if pty_fd < 0 { return Err("cannot spawn PTY") }
+  Ok(LivePtySession::{
+    id: id,
+    pty_fd: pty_fd,
+    pid: pid,
+    types: types,
+    cols: cols,
+    rows: rows,
+    cwd: cwd,
+    closed: false,
+  })
+}
+
+pub fn LivePtySession::state_frame(self : LivePtySession, ended : Option[Int]) -> String {
+  let st = terminals_proto::TerminalStateMsg::{
+    id: self.id,
+    types: self.types,
+    cols: self.cols,
+    rows: self.rows,
+    cwd: self.cwd,
+    inband: true,
+    ended: ended,
+  }
+  encode_terminal_frame(TERM_KIND_STATE, st.to_json())
+}
+
+pub fn LivePtySession::feed_frame(self : LivePtySession, kind : Int, payload : String) -> String {
+  if self.closed { return "" }
+  let out = StringBuilder()
+  if kind == TERM_KIND_INPUT && self.types && payload.length() > 0 {
+    let _ = hc_fd_write_nb(self.pty_fd, payload.as_cstr(), payload.length())
+    let mut tries = 0
+    let mut idle_after_data = 0
+    let mut got_any = false
+    while tries < 20 {
+      let chunk = self.drain_out()
+      if chunk != "" {
+        out.write_string(chunk)
+        got_any = true
+        idle_after_data = 0
+      } else if got_any {
+        idle_after_data = idle_after_data + 1
+        if idle_after_data >= 3 { break }
+      }
+      hc_sleep_ms(10)
+      tries = tries + 1
+    }
+  } else if kind == TERM_KIND_RESIZE && self.types {
+    match terminals_proto::TerminalSize::from_json(payload) {
+      Ok(sz) if valid_terminal_size(sz.cols, sz.rows) => {
+        self.cols = sz.cols
+        self.rows = sz.rows
+        let _ = hc_pty_resize(self.pty_fd, sz.cols, sz.rows)
+        out.write_string(self.state_frame(None))
+      }
+      _ => ()
+    }
+  }
+  out.write_string(self.drain_out())
+  out.to_string()
+}
+
+pub fn LivePtySession::drain_out(self : LivePtySession) -> String {
+  if self.closed { return "" }
+  let out = StringBuilder()
+  let rlen_p = ptr_alloc(4L)
+  let mut loops = 0
+  while loops < 8 {
+    loops = loops + 1
+    let p = hc_fd_read_nb(self.pty_fd, 16384, rlen_p)
+    let n = ptr_read_i32(rlen_p, 0L)
+    if !ptr_is_null(p) {
+      if n > 0 {
+        out.write_string(encode_terminal_frame(TERM_KIND_OUT, bytes_from_ptr(p, n).to_string()))
+      }
+      ptr_free(p)
+      if n <= 0 { break }
+    } else {
+      break
+    }
+  }
+  ptr_free(rlen_p)
+  out.to_string()
+}
+
+pub fn LivePtySession::close(self : LivePtySession) -> Unit {
+  if self.closed { return }
+  self.closed = true
+  let _ = hc_pty_kill_reap(self.pid)
+  let _ = hc_fs_close_root(self.pty_fd)
+}
+
+// ── Full Duplex Reactor Stream Handler (host_runtime::Stream + CancelToken) ──
 
 enum TermSide {
   Client
   Pty
 }
 
-// Runs a full duplex terminal view stream on `client_fd` using `host_runtime::Stream`
-// + `host_runtime::Reactor` + `host_runtime::CancelToken`:
-// 1. Reads the streaming JSON head line `{terminal:{cols,rows,...}}\n` BEFORE client EOF;
-// 2. Immediately writes the response head `{status:200,content-type:application/x-stillfail-terminal}\n`
-//    plus initial `TERM_KIND_STATE` frame;
-// 3. Spawns the real PTY child process and continuously forwards bidirectional
-//    `TERM_KIND_INPUT` -> PTY stdin, `TERM_KIND_RESIZE` -> `TIOCSWINSZ`, and
-//    PTY stdout -> `TERM_KIND_OUT`;
-// 4. Cleanly kills/reaps the PTY child and closes descriptors on EOF or `CancelToken`.
 pub fn serve_terminal_view_stream(
   w : World,
   mgr : TerminalsManager,
   client_fd : Int,
   token : host_runtime::CancelToken,
   cmd : String,
-  by : String,
+  viewer : TerminalViewer,
   idle_timeout_ms : Int,
 ) -> Result[Unit, String] {
+  if viewer.read_only { return Err("a read-only member does not open a terminal") }
   if !tcp_set_nonblock(w, client_fd, true) { return Err("cannot set client stream nonblocking") }
   let client = host_runtime::Stream::new(client_fd)
   let opened : Result[host_runtime::Reactor[TermSide], String] = host_runtime::Reactor::open(w, token)
@@ -164,9 +291,8 @@ pub fn serve_terminal_view_stream(
     reactor.close(w)
     return Err("cannot watch client stream")
   }
-  // Phase 1: read streaming head JSON line before EOF.
   let mut head_buf = ""
-  let mut head_parsed : Option[TerminalHead] = None
+  let mut head_parsed : Option[terminals_proto::TerminalHead] = None
   let mut carry = ""
   while head_parsed.is_none() && !host_runtime::cancelled(token) {
     let batch = match reactor.wait(w, idle_timeout_ms) {
@@ -189,7 +315,7 @@ pub fn serve_terminal_view_stream(
             if nl >= 0 {
               let line = head_buf.slice(0, nl).trim()
               carry = head_buf.slice(nl + 1, head_buf.length())
-              match TerminalHead::from_json(line) {
+              match terminals_proto::TerminalHead::from_json(line) {
                 Ok(h) => head_parsed = Some(h)
                 Err(e) => { abort_err = Some("invalid terminal head: " + e) }
               }
@@ -217,6 +343,7 @@ pub fn serve_terminal_view_stream(
     reactor.close(w)
     return Err("invalid terminal size")
   }
+  let types = head.terminal.control.unwrap_or(true) && !viewer.read_only
   let cwd = head.terminal.cwd.unwrap_or("/tmp")
   let id = match mgr.alloc_id() {
     Ok(v) => v
@@ -230,7 +357,7 @@ pub fn serve_terminal_view_stream(
     reactor.close(w)
     return Err("cannot spawn PTY (errno=" + (-pty_fd).to_string() + ")")
   }
-  let rec = TerminalRecord::{ id: id, by: by, cwd: cwd, cols: cols, rows: rows, active: true }
+  let rec = TerminalRecord::{ id: id, by: viewer.name, cwd: cwd, cols: cols, rows: rows, active: true }
   mgr.records.set(id, rec)
   let pty = host_runtime::Stream::new(pty_fd)
   if !reactor.add(w, pty.fd, TermSide::Pty, net::EV_READ) {
@@ -240,11 +367,10 @@ pub fn serve_terminal_view_stream(
     reactor.close(w)
     return Err("cannot watch PTY fd")
   }
-  // Phase 2: send immediate 200 streaming response head + initial state frame BEFORE request EOF!
   let resp_head = "{\"status\":200,\"headers\":{\"content-type\":\"" + TERMINAL_CONTENT_TYPE + "\"}}\n"
-  let init_state = TerminalStateMsg::{
+  let init_state = terminals_proto::TerminalStateMsg::{
     id: id,
-    types: true,
+    types: types,
     cols: rec.cols,
     rows: rec.rows,
     cwd: rec.cwd,
@@ -255,29 +381,27 @@ pub fn serve_terminal_view_stream(
   let _ = client.enqueue(encode_terminal_frame(TERM_KIND_STATE, init_state.to_json()))
   let _ = client.drain(w)
 
-  // Phase 3: bidirectional duplex forwarding loop.
   let mut in_buf = carry
   let mut pty_tx = ""
   let mut running = true
   let code_p = ptr_alloc(4L)
   let rlen_p = ptr_alloc(4L)
   while running && !host_runtime::cancelled(token) {
-    // Process any already-buffered frames in `in_buf`.
     while true {
       match decode_terminal_frame(in_buf) {
         Ok(Some((kind, payload, rest))) => {
           in_buf = rest
-          if kind == TERM_KIND_INPUT && payload.length() > 0 {
+          if kind == TERM_KIND_INPUT && types && payload.length() > 0 {
             pty_tx = pty_tx + payload
-          } else if kind == TERM_KIND_RESIZE {
-            match TerminalSize::from_json(payload) {
+          } else if kind == TERM_KIND_RESIZE && types {
+            match terminals_proto::TerminalSize::from_json(payload) {
               Ok(sz) if valid_terminal_size(sz.cols, sz.rows) => {
                 rec.cols = sz.cols
                 rec.rows = sz.rows
                 let _ = hc_pty_resize(pty.fd, sz.cols, sz.rows)
-                let st = TerminalStateMsg::{
+                let st = terminals_proto::TerminalStateMsg::{
                   id: id,
-                  types: true,
+                  types: types,
                   cols: rec.cols,
                   rows: rec.rows,
                   cwd: rec.cwd,
@@ -312,9 +436,9 @@ pub fn serve_terminal_view_stream(
         Timeout => {
           if hc_pty_poll_exit(pid, code_p) == 1 {
             let exit_code = ptr_read_i32(code_p, 0L)
-            let st = TerminalStateMsg::{
+            let st = terminals_proto::TerminalStateMsg::{
               id: id,
-              types: true,
+              types: types,
               cols: rec.cols,
               rows: rec.rows,
               cwd: rec.cwd,

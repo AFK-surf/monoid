@@ -1,13 +1,18 @@
 import "base64"
+import "drive_io_proto"
+import "drive_transfer_proto"
 import "host_runtime"
 import "net"
 
-extern "C" fn hc_fs_stat(root : Ptr, rel : Ptr, out_size : Ptr, out_mtime_ms : Ptr) -> Int
-extern "C" fn hc_fs_mkdir(root : Ptr, rel : Ptr) -> Int
-extern "C" fn hc_fs_unlink(root : Ptr, rel : Ptr, is_dir : Int) -> Int
-extern "C" fn hc_fs_read_at(root : Ptr, rel : Ptr, offset : Int64, length : Int, out_len : Ptr, out_total : Ptr) -> Ptr
-extern "C" fn hc_fs_write_at(root : Ptr, rel : Ptr, offset : Int64, data : Ptr, len : Int, create_flag : Int, truncate_flag : Int) -> Int64
-extern "C" fn hc_fs_list(root : Ptr, rel : Ptr, out_len : Ptr) -> Ptr
+extern "C" fn hc_fs_open_root(abs_path : Ptr) -> Int
+extern "C" fn hc_fs_close_root(root_fd : Int) -> Int
+extern "C" fn hc_fs_realpath_raw(path : Ptr, out_len : Ptr) -> Ptr
+extern "C" fn hc_fs_stat(root_fd : Int, rel : Ptr, out_size : Ptr, out_mtime_ms : Ptr) -> Int
+extern "C" fn hc_fs_mkdir(root_fd : Int, rel : Ptr) -> Int
+extern "C" fn hc_fs_unlink(root_fd : Int, rel : Ptr, is_dir : Int) -> Int
+extern "C" fn hc_fs_read_at(root_fd : Int, rel : Ptr, offset : Int64, length : Int, out_len : Ptr, out_total : Ptr) -> Ptr
+extern "C" fn hc_fs_write_at(root_fd : Int, rel : Ptr, offset : Int64, data : Ptr, len : Int, create_flag : Int, truncate_flag : Int) -> Int64
+extern "C" fn hc_fs_list(root_fd : Int, rel : Ptr, out_len : Ptr) -> Ptr
 extern "C" fn hc_watch_open() -> Int
 extern "C" fn hc_watch_add(ifd : Int, path : Ptr) -> Int
 extern "C" fn hc_watch_drain(ifd : Int) -> Int
@@ -15,7 +20,122 @@ extern "C" fn hc_watch_drain(ifd : Int) -> Int
 pub let DRIVE_MAX_READ : Int = 262144
 pub let DRIVE_MOST_ITEMS : Int = 100000
 
-// Validates a relative path strictly before passing to openat/O_NOFOLLOW C layer.
+// ── Trusted Root Registry & Caller Authorization (never trust raw request paths) ──
+
+pub struct TrustedRoot {
+  pub id : String
+  pub dirfd : Int
+  pub real_path : String
+  pub writable : Bool
+}
+
+pub struct DriveCaller {
+  pub allow_write : Bool
+  pub allow_move : Bool
+  pub allowed_root : Option[String]
+  pub allowed_prefix : Option[String]
+}
+
+pub fn DriveCaller::member_rw() -> DriveCaller {
+  DriveCaller::{ allow_write: true, allow_move: true, allowed_root: None, allowed_prefix: None }
+}
+
+pub fn DriveCaller::read_only() -> DriveCaller {
+  DriveCaller::{ allow_write: false, allow_move: false, allowed_root: None, allowed_prefix: None }
+}
+
+pub fn DriveCaller::grant(root_id : String, prefix : String, allow_move : Bool) -> DriveCaller {
+  DriveCaller::{
+    allow_write: false,
+    allow_move: allow_move,
+    allowed_root: Some(root_id),
+    allowed_prefix: Some(prefix),
+  }
+}
+
+pub struct DriveRootRegistry {
+  roots : Map[String, TrustedRoot]
+}
+
+pub fn DriveRootRegistry::new() -> DriveRootRegistry {
+  DriveRootRegistry::{ roots: Map::new() }
+}
+
+fn realpath_of(abs_path : String) -> Result[String, String] {
+  let len_p = ptr_alloc(4L)
+  let p = hc_fs_realpath_raw(abs_path.as_cstr(), len_p)
+  let n = if ptr_is_null(p) { 0 } else { ptr_read_i32(len_p, 0L) }
+  ptr_free(len_p)
+  if ptr_is_null(p) { return Err("cannot resolve canonical root path") }
+  let s = bytes_from_ptr(p, n).to_string()
+  ptr_free(p)
+  Ok(s)
+}
+
+pub fn DriveRootRegistry::register_root(self : DriveRootRegistry, id : String, abs_path : String, writable : Bool) -> Result[Unit, String] {
+  if id == "" || id.contains("/") || id.contains("..") { return Err("invalid root id") }
+  let real = realpath_of(abs_path)?
+  let fd = hc_fs_open_root(real.as_cstr())
+  if fd < 0 { return Err("cannot open trusted root (errno=" + (-fd).to_string() + ")") }
+  match self.roots.get(id) {
+    Some(old) => { let _ = hc_fs_close_root(old.dirfd) }
+    None => ()
+  }
+  self.roots.set(id, TrustedRoot::{ id: id, dirfd: fd, real_path: real, writable: writable })
+  Ok(())
+}
+
+pub fn DriveRootRegistry::close_all(self : DriveRootRegistry) -> Unit {
+  for k in self.roots.keys() {
+    match self.roots.get(k) {
+      Some(r) => { let _ = hc_fs_close_root(r.dirfd) }
+      None => ()
+    }
+  }
+  self.roots.clear()
+}
+
+pub fn path_within(candidate : String, base : String) -> Bool {
+  if candidate == base { return true }
+  if base == "/" { return candidate.starts_with("/") }
+  candidate.starts_with(base + "/")
+}
+
+pub fn DriveRootRegistry::resolve(
+  self : DriveRootRegistry,
+  root_id : String,
+  rel : String,
+  caller : DriveCaller,
+  need_write : Bool,
+  need_move : Bool,
+) -> Result[TrustedRoot, String] {
+  let root = match self.roots.get(root_id) {
+    Some(r) => r
+    None => return Err("forbidden: unregistered drive root " + root_id)
+  }
+  match caller.allowed_root {
+    Some(allowed) if allowed != root_id => return Err("forbidden: root outside grant scope")
+    _ => ()
+  }
+  match caller.allowed_prefix {
+    Some(prefix) if prefix != "" => {
+      if rel != prefix && !rel.starts_with(prefix + "/") {
+        return Err("forbidden: path outside grant prefix")
+      }
+    }
+    _ => ()
+  }
+  if need_write && (!caller.allow_write || !root.writable) {
+    return Err("forbidden: write not permitted on root " + root_id)
+  }
+  if need_move && (!caller.allow_move || !root.writable) {
+    return Err("forbidden: move/release not permitted")
+  }
+  Ok(root)
+}
+
+// ── Path Validation & Low-Level Trusted-Dirfd FS Helpers ──
+
 pub fn validate_drive_rel(rel : String, allow_empty : Bool) -> Result[String, String] {
   if rel == "" {
     return if allow_empty { Ok("") } else { Err("empty path") }
@@ -46,11 +166,15 @@ fn join_rel(a : String, b : String) -> String {
   if a == "" { b } else if b == "" { a } else { a + "/" + b }
 }
 
-fn stat_rel(root : String, rel : String) -> Result[(Int, Int64), String] {
+fn canonical_of(root : TrustedRoot, rel : String) -> String {
+  if rel == "" { root.real_path } else { root.real_path + "/" + rel }
+}
+
+fn stat_rel(root_fd : Int, rel : String) -> Result[(Int, Int64), String] {
   let _ = validate_drive_rel(rel, true)?
   let sz_p = ptr_alloc(8L)
   let mt_p = ptr_alloc(8L)
-  let rc = hc_fs_stat(root.as_cstr(), rel.as_cstr(), sz_p, mt_p)
+  let rc = hc_fs_stat(root_fd, rel.as_cstr(), sz_p, mt_p)
   let sz = ptr_read_i64(sz_p, 0L)
   ptr_free(sz_p)
   ptr_free(mt_p)
@@ -58,10 +182,10 @@ fn stat_rel(root : String, rel : String) -> Result[(Int, Int64), String] {
   Ok((rc, sz))
 }
 
-fn list_dir_entries(root : String, rel : String) -> Result[Array[(Bool, Int64, String)], String] {
+fn list_dir_entries(root_fd : Int, rel : String) -> Result[Array[(Bool, Int64, String)], String] {
   let _ = validate_drive_rel(rel, true)?
   let len_p = ptr_alloc(4L)
-  let p = hc_fs_list(root.as_cstr(), rel.as_cstr(), len_p)
+  let p = hc_fs_list(root_fd, rel.as_cstr(), len_p)
   let n = if ptr_is_null(p) { 0 } else { ptr_read_i32(len_p, 0L) }
   ptr_free(len_p)
   if ptr_is_null(p) { return Err("drive list denied or not a directory") }
@@ -90,48 +214,58 @@ fn parse_i64_decimal(s : String) -> Int64 {
   v
 }
 
-// ── Drive: walk / part / transfers.post / release ──
+// ── Drive: walk / part / release / transfers.post ──
 
-pub fn drive_walk(req : DriveWalkRequest) -> Result[DriveWalkResponse, String] {
+pub fn drive_walk(
+  roots : DriveRootRegistry,
+  caller : DriveCaller,
+  req : drive_io_proto::DriveWalkRequest,
+) -> Result[drive_io_proto::DriveWalkResponse, String] {
   let base = validate_drive_rel(req.path, true)?
-  let items : Array[DriveItem] = []
+  let items : Array[drive_io_proto::DriveItem] = []
   for name in req.names {
     let _ = validate_drive_name(name)?
     let rel = join_rel(base, name)
-    let (kind, sz) = stat_rel(req.root, rel)?
+    let root = roots.resolve(req.root, rel, caller, false, false)?
+    let (kind, sz) = stat_rel(root.dirfd, rel)?
     if kind == 2 {
-      walk_dir_rec(req.root, base, name, items)?
+      walk_dir_rec(root.dirfd, base, name, items)?
     } else {
       if items.length() >= DRIVE_MOST_ITEMS { return Err("too many items") }
-      items.push(DriveItem::{ path: name, dir: false, size: sz })
+      items.push(drive_io_proto::DriveItem::{ path: name, dir: false, size: sz })
     }
   }
-  Ok(DriveWalkResponse::{ items: items })
+  Ok(drive_io_proto::DriveWalkResponse::{ items: items })
 }
 
-fn walk_dir_rec(root : String, base : String, rel_from_base : String, items : Array[DriveItem]) -> Result[Unit, String] {
+fn walk_dir_rec(root_fd : Int, base : String, rel_from_base : String, items : Array[drive_io_proto::DriveItem]) -> Result[Unit, String] {
   if items.length() >= DRIVE_MOST_ITEMS { return Err("too many items") }
-  items.push(DriveItem::{ path: rel_from_base, dir: true, size: 0L })
+  items.push(drive_io_proto::DriveItem::{ path: rel_from_base, dir: true, size: 0L })
   let full_rel = join_rel(base, rel_from_base)
-  let entries = list_dir_entries(root, full_rel)?
+  let entries = list_dir_entries(root_fd, full_rel)?
   for entry in entries {
     let (is_dir, sz, name) = entry
     let child_rel = join_rel(rel_from_base, name)
     if is_dir {
-      walk_dir_rec(root, base, child_rel, items)?
+      walk_dir_rec(root_fd, base, child_rel, items)?
     } else {
       if items.length() >= DRIVE_MOST_ITEMS { return Err("too many items") }
-      items.push(DriveItem::{ path: child_rel, dir: false, size: sz })
+      items.push(drive_io_proto::DriveItem::{ path: child_rel, dir: false, size: sz })
     }
   }
   Ok(())
 }
 
-pub fn drive_part(req : DrivePartRequest) -> Result[DrivePartResponse, String] {
+pub fn drive_part(
+  roots : DriveRootRegistry,
+  caller : DriveCaller,
+  req : drive_io_proto::DrivePartRequest,
+) -> Result[drive_io_proto::DrivePartResponse, String] {
   let rel = validate_drive_rel(req.path, false)?
   if req.offset < 0L { return Err("negative offset") }
   match req.data_base64 {
     Some(b64) => {
+      let root = roots.resolve(req.root, rel, caller, true, false)?
       let decoded = match base64::decode(b64) {
         Ok(b) => b
         Err(_) => return Err("invalid base64 payload")
@@ -139,16 +273,17 @@ pub fn drive_part(req : DrivePartRequest) -> Result[DrivePartResponse, String] {
       let create_flag = if req.create == Some(true) { 1 } else { 0 }
       let truncate_flag = if req.truncate == Some(true) { 1 } else { 0 }
       let s = decoded.to_string()
-      let new_size = hc_fs_write_at(req.root.as_cstr(), rel.as_cstr(), req.offset, s.as_cstr(), decoded.length(), create_flag, truncate_flag)
+      let new_size = hc_fs_write_at(root.dirfd, rel.as_cstr(), req.offset, s.as_cstr(), decoded.length(), create_flag, truncate_flag)
       if new_size < 0L { return Err("drive write denied (errno=" + (-new_size).to_string() + ")") }
-      Ok(DrivePartResponse::{ path: rel, offset: req.offset, size: new_size, data_base64: None })
+      Ok(drive_io_proto::DrivePartResponse::{ path: rel, offset: req.offset, size: new_size, data_base64: None })
     }
     None => {
+      let root = roots.resolve(req.root, rel, caller, false, false)?
       let want = req.length.unwrap_or(DRIVE_MAX_READ)
       let capped = if want <= 0 { 0 } else if want > DRIVE_MAX_READ { DRIVE_MAX_READ } else { want }
       let out_len_p = ptr_alloc(4L)
       let out_tot_p = ptr_alloc(8L)
-      let p = hc_fs_read_at(req.root.as_cstr(), rel.as_cstr(), req.offset, capped, out_len_p, out_tot_p)
+      let p = hc_fs_read_at(root.dirfd, rel.as_cstr(), req.offset, capped, out_len_p, out_tot_p)
       let got = if ptr_is_null(p) { 0 } else { ptr_read_i32(out_len_p, 0L) }
       let total = ptr_read_i64(out_tot_p, 0L)
       ptr_free(out_len_p)
@@ -156,7 +291,7 @@ pub fn drive_part(req : DrivePartRequest) -> Result[DrivePartResponse, String] {
       if ptr_is_null(p) { return Err("drive read denied or missing") }
       let bytes = if got > 0 { bytes_from_ptr(p, got) } else { Bytes::new(0) }
       ptr_free(p)
-      Ok(DrivePartResponse::{
+      Ok(drive_io_proto::DrivePartResponse::{
         path: rel,
         offset: req.offset,
         size: total,
@@ -166,30 +301,35 @@ pub fn drive_part(req : DrivePartRequest) -> Result[DrivePartResponse, String] {
   }
 }
 
-fn remove_tree_rel(root : String, rel : String) -> Result[Unit, String] {
-  let (kind, _) = stat_rel(root, rel)?
+fn remove_tree_rel(root_fd : Int, rel : String) -> Result[Unit, String] {
+  let (kind, _) = stat_rel(root_fd, rel)?
   if kind == 2 {
-    let entries = list_dir_entries(root, rel)?
+    let entries = list_dir_entries(root_fd, rel)?
     for entry in entries {
       let (_, _, name) = entry
-      remove_tree_rel(root, join_rel(rel, name))?
+      remove_tree_rel(root_fd, join_rel(rel, name))?
     }
-    let rc = hc_fs_unlink(root.as_cstr(), rel.as_cstr(), 1)
+    let rc = hc_fs_unlink(root_fd, rel.as_cstr(), 1)
     if rc < 0 { return Err("drive rmdir failed (errno=" + (-rc).to_string() + ")") }
   } else {
-    let rc = hc_fs_unlink(root.as_cstr(), rel.as_cstr(), 0)
+    let rc = hc_fs_unlink(root_fd, rel.as_cstr(), 0)
     if rc < 0 { return Err("drive unlink failed (errno=" + (-rc).to_string() + ")") }
   }
   Ok(())
 }
 
-pub fn drive_release(req : DriveReleaseRequest) -> Result[Int, String] {
+pub fn drive_release(
+  roots : DriveRootRegistry,
+  caller : DriveCaller,
+  req : drive_io_proto::DriveReleaseRequest,
+) -> Result[Int, String] {
   let base = validate_drive_rel(req.path, true)?
   let mut removed = 0
   for name in req.names {
     let _ = validate_drive_name(name)?
     let rel = join_rel(base, name)
-    remove_tree_rel(req.root, rel)?
+    let root = roots.resolve(req.root, rel, caller, false, true)?
+    remove_tree_rel(root.dirfd, rel)?
     removed = removed + 1
   }
   Ok(removed)
@@ -203,13 +343,13 @@ fn last_dot_index(s : String) -> Int {
   idx
 }
 
-fn pick_free_name(root : String, base : String, name : String, is_dir : Bool) -> String {
+fn pick_free_name(root_fd : Int, base : String, name : String, is_dir : Bool) -> String {
   let dot = if is_dir { -1 } else { last_dot_index(name) }
   let (stem, ext) = if dot > 0 { (name.slice(0, dot), name.slice(dot, name.length())) } else { (name, "") }
   let mut n = 2
   while n < 1000 {
     let cand = stem + " " + n.to_string() + ext
-    match stat_rel(root, join_rel(base, cand)) {
+    match stat_rel(root_fd, join_rel(base, cand)) {
       Err(_) => return cand
       Ok(_) => n = n + 1
     }
@@ -218,7 +358,7 @@ fn pick_free_name(root : String, base : String, name : String, is_dir : Bool) ->
 }
 
 pub struct DriveManager {
-  pub transfers : Map[String, DriveTransferState]
+  pub transfers : Map[String, drive_transfer_proto::DriveTransferState]
   mut next_id : Int
 }
 
@@ -226,37 +366,105 @@ pub fn DriveManager::new() -> DriveManager {
   DriveManager::{ transfers: Map::new(), next_id: 1 }
 }
 
-pub fn DriveManager::transfers_post(self : DriveManager, req : DriveTransferPostRequest) -> Result[DriveTransferState, String] {
+pub fn DriveManager::transfers_post(
+  self : DriveManager,
+  roots : DriveRootRegistry,
+  caller : DriveCaller,
+  req : drive_transfer_proto::DriveTransferPostRequest,
+) -> Result[drive_transfer_proto::DriveTransferState, String] {
+  self.transfers_post_with_reader(roots, caller, req, fn(rel : String, off : Int64, want : Int) -> Result[drive_io_proto::DrivePartResponse, String] {
+    drive_part(roots, caller, drive_io_proto::DrivePartRequest::{
+      root: req.from_root,
+      path: rel,
+      offset: off,
+      length: Some(want),
+      data_base64: None,
+      create: None,
+      truncate: None,
+    })
+  })
+}
+
+// Aligned with station/src/drive/transfers.ts:338,371,391:
+// 1) Check canonical source/destination overlap BEFORE any mutation;
+// 2) Refuse existing destination without explicit conflict decision (never default to Replace);
+// 3) Verify complete copy (no premature EOF) before `move_files` releases source.
+pub fn DriveManager::transfers_post_with_reader(
+  self : DriveManager,
+  roots : DriveRootRegistry,
+  caller : DriveCaller,
+  req : drive_transfer_proto::DriveTransferPostRequest,
+  read_chunk : (String, Int64, Int) -> Result[drive_io_proto::DrivePartResponse, String],
+) -> Result[drive_transfer_proto::DriveTransferState, String] {
   let from_base = validate_drive_rel(req.from_path, true)?
   let to_base = validate_drive_rel(req.to_path, true)?
-  let (to_kind, _) = stat_rel(req.to_root, to_base)?
+  let to_root = roots.resolve(req.to_root, to_base, caller, true, false)?
+  let (to_kind, _) = stat_rel(to_root.dirfd, to_base)?
   if to_kind != 2 { return Err("destination is not a directory") }
-  let walked = drive_walk(DriveWalkRequest::{ root: req.from_root, path: from_base, names: req.names })?
-  let id = "tr-" + self.next_id.to_string()
-  self.next_id = self.next_id + 1
-  let mut total_bytes = 0L
-  for item in walked.items {
-    if !item.dir { total_bytes = total_bytes + item.size }
+  let walked = drive_walk(roots, caller, drive_io_proto::DriveWalkRequest::{
+    root: req.from_root,
+    path: from_base,
+    names: req.names,
+  })?
+  let from_root = roots.resolve(req.from_root, from_base, caller, false, req.move_files)?
+  // Phase 1: check source/dest overlap on canonical real paths BEFORE touching anything!
+  let into_real = canonical_of(to_root, to_base)
+  let src_reals : Array[String] = []
+  for name in req.names {
+    if req.conflicts.get(name) == Some(drive_transfer_proto::DriveConflict::Skip) { continue }
+    let src_real = canonical_of(from_root, join_rel(from_base, name))
+    if path_within(into_real, src_real) {
+      return Err("invalid_request: cannot copy or move a folder into itself")
+    }
+    src_reals.push(src_real)
   }
+  for name in req.names {
+    let decision = req.conflicts.get(name)
+    if decision == Some(drive_transfer_proto::DriveConflict::Skip) || decision == Some(drive_transfer_proto::DriveConflict::Keep) {
+      continue
+    }
+    let dst_real = canonical_of(to_root, join_rel(to_base, name))
+    for src_real in src_reals {
+      if path_within(src_real, dst_real) || path_within(dst_real, src_real) {
+        return Err("invalid_request: destination overlaps source")
+      }
+    }
+  }
+  // Phase 2: validate conflict decisions before mutating any destination entry.
   let placed : Map[String, String] = Map::new()
   let skipped : Map[String, Bool] = Map::new()
+  let to_remove : Array[String] = []
   for name in req.names {
     let dest_rel = join_rel(to_base, name)
-    match stat_rel(req.to_root, dest_rel) {
+    match stat_rel(to_root.dirfd, dest_rel) {
       Ok((existing_kind, _)) => {
         match req.conflicts.get(name) {
           Some(Skip) => { skipped.set(name, true) }
           Some(Keep) => {
-            let free = pick_free_name(req.to_root, to_base, name, existing_kind == 2)
+            let free = pick_free_name(to_root.dirfd, to_base, name, existing_kind == 2)
             placed.set(name, free)
           }
-          _ => {
-            let _ = remove_tree_rel(req.to_root, dest_rel)
+          Some(Replace) => {
+            to_remove.push(dest_rel)
             placed.set(name, name)
           }
+          None => return Err("exists: destination " + name + " already exists without conflict decision")
         }
       }
       Err(_) => placed.set(name, name)
+    }
+  }
+  for dest_rel in to_remove {
+    remove_tree_rel(to_root.dirfd, dest_rel)?
+  }
+  let id = "tr-" + self.next_id.to_string()
+  self.next_id = self.next_id + 1
+  let mut total_bytes = 0L
+  for item in walked.items {
+    let slash = item.path.index_of("/")
+    let top_name = if slash < 0 { item.path } else { item.path.slice(0, slash) }
+    if skipped.get(top_name) != Some(true) && !item.dir {
+      total_bytes = total_bytes + item.size
     }
   }
   let mut done = 0
@@ -273,23 +481,29 @@ pub fn DriveManager::transfers_post(self : DriveManager, req : DriveTransferPost
     let src_rel = join_rel(from_base, item.path)
     let dst_rel = join_rel(to_base, mapped_rel)
     if item.dir {
-      let rc = hc_fs_mkdir(req.to_root.as_cstr(), dst_rel.as_cstr())
+      let rc = hc_fs_mkdir(to_root.dirfd, dst_rel.as_cstr())
       if rc < 0 && rc != -17 { return Err("drive mkdir failed (errno=" + (-rc).to_string() + ")") }
     } else {
       let mut off = 0L
       let mut first = true
       while off < item.size || first {
-        let part = drive_part(DrivePartRequest::{
-          root: req.from_root,
-          path: src_rel,
-          offset: off,
-          length: Some(DRIVE_MAX_READ),
-          data_base64: None,
-          create: None,
-          truncate: None,
-        })?
+        let part = read_chunk(src_rel, off, DRIVE_MAX_READ)?
         let b64 = part.data_base64.unwrap_or("")
-        let _ = drive_part(DrivePartRequest::{
+        let decoded_len = match base64::decode(b64) { Ok(b) => b.length().to_int64(); Err(_) => return Err("invalid base64 chunk") }
+        if decoded_len == 0L && off < item.size {
+          let failed = drive_transfer_proto::DriveTransferState::{
+            id: id,
+            state: drive_transfer_proto::DriveTransferStatus::Failed,
+            count: walked.items.length(),
+            done: done,
+            total: total_bytes,
+            copied: copied,
+            error: Some("premature EOF while copying " + item.path),
+          }
+          self.transfers.set(id, failed)
+          return Err("premature EOF while copying " + item.path)
+        }
+        let _ = drive_part(roots, caller, drive_io_proto::DrivePartRequest::{
           root: req.to_root,
           path: dst_rel,
           offset: off,
@@ -298,27 +512,35 @@ pub fn DriveManager::transfers_post(self : DriveManager, req : DriveTransferPost
           create: Some(first),
           truncate: Some(true),
         })?
-        let decoded_len = match base64::decode(b64) { Ok(b) => b.length().to_int64(); Err(_) => 0L }
         off = off + decoded_len
         copied = copied + decoded_len
         first = false
         if decoded_len == 0L { break }
       }
+      if off != item.size {
+        return Err("incomplete copy for " + item.path)
+      }
     }
     done = done + 1
   }
+  // Phase 3: only release source after ALL items verified complete!
   if req.move_files {
+    if copied != total_bytes { return Err("refusing source release: byte count mismatch") }
     let to_release : Array[String] = []
     for name in req.names {
       if skipped.get(name) != Some(true) { to_release.push(name) }
     }
     if to_release.length() > 0 {
-      let _ = drive_release(DriveReleaseRequest::{ root: req.from_root, path: from_base, names: to_release })?
+      let _ = drive_release(roots, caller, drive_io_proto::DriveReleaseRequest::{
+        root: req.from_root,
+        path: from_base,
+        names: to_release,
+      })?
     }
   }
-  let st = DriveTransferState::{
+  let st = drive_transfer_proto::DriveTransferState::{
     id: id,
-    state: DriveTransferStatus::Done,
+    state: drive_transfer_proto::DriveTransferStatus::Done,
     count: walked.items.length(),
     done: done,
     total: total_bytes,
@@ -335,7 +557,7 @@ pub fn watch_drive_dir(
   w : World,
   dir : String,
   token : host_runtime::CancelToken,
-  events : Channel[DriveWatchEvent],
+  events : Channel[drive_io_proto::DriveWatchEvent],
   ready : Channel[Bool],
   timeout_ms : Int,
 ) -> Result[Unit, String] {
@@ -385,7 +607,7 @@ pub fn watch_drive_dir(
           let n = hc_watch_drain(ifd)
           if n > 0 {
             seq = seq + 1L
-            let _ = events.send(DriveWatchEvent::{ dir: dir, seq: seq, changed: true })
+            let _ = events.send(drive_io_proto::DriveWatchEvent::{ dir: dir, seq: seq, changed: true })
           }
         }
       }
