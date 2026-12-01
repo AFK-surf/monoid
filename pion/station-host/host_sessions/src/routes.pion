@@ -18,6 +18,7 @@ pub enum Command {
 }
 
 pub enum Request {
+  Lease(String,Int64,Bool,Channel[Bool])
   Serving
   Http(Command, Channel[host_http::Reply])
   RuntimeId(String,String,String)
