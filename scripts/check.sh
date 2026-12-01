@@ -534,9 +534,6 @@ if part ts; then
   if touches '^station/src/|^pion/station-main/packages/mesh_(wire|door|accept)/|^scripts/mesh-base\.ts$'; then
     step "the mesh's base imports nothing of the station's business" node scripts/mesh-base.ts
   fi
-  # The Pion station only shrinks (pion/station-main/AGENTS.md, Anti-bloat rules): file sizes, total lines, wave-named
-  # files and production test hooks against pion/station-main/size-ratchet.json, and that ratchet against the one
-  # this change starts from (HEAD for a commit, the range's start for a push), so no number of it is raised by hand.
   if touches '^pion/station-main/|^pion/station/|^scripts/pion-station-hygiene\.mjs$'; then
     case "$mode" in
       commit) hygiene_base="--base HEAD" ;;
@@ -544,7 +541,7 @@ if part ts; then
       *) hygiene_base="" ;;
     esac
     # shellcheck disable=SC2086
-    step "pion station: size ratchet, no wave names, no production test hooks" node scripts/pion-station-hygiene.mjs $hygiene_base
+    step "pion station: no wave names, no production test hooks" node scripts/pion-station-hygiene.mjs $hygiene_base
   fi
   if touches '^scripts/pion-station-hygiene\.mjs$|^station/test/pion-station-hygiene\.test\.ts$'; then
     step "pion station hygiene's own test" node --test station/test/pion-station-hygiene.test.ts
