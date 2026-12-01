@@ -1783,11 +1783,14 @@ export class Data {
   }
 
   /// `undefined`: none any more.
-  keepStationMemory(station: string, key: string, value: unknown): void {
+  keepStationMemory(station: string, key: string, value: unknown, soonMs?: number): void {
     const db = this.of(station);
     if (!db) return;
-    if (value !== undefined) db.putStationDoc(station, `${MEMORY}${key}`, value, this.#host.nowMs(), null, false);
-    else if (db.stationDoc(station, `${MEMORY}${key}`) !== undefined) db.dropStationDoc(station, `${MEMORY}${key}`, null);
+    if (value !== undefined) {
+      const write = () => db.putStationDoc(station, `${MEMORY}${key}`, value, this.#host.nowMs(), null, false);
+      if (soonMs !== undefined) db.soon(soonMs, write);
+      else write();
+    } else if (db.stationDoc(station, `${MEMORY}${key}`) !== undefined) db.dropStationDoc(station, `${MEMORY}${key}`, null);
   }
 
   boundStationMemory(station: string, prefix: string, most: number): void {

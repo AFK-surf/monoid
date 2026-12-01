@@ -1,0 +1,15 @@
+import "station_cloud"
+
+pub fn cloud_files(w : World) -> station_cloud::CloudFs {
+  station_cloud::CloudFs::{
+    read_text:fn(path : String) -> Result[Option[String],String] {
+      if !fs_exists(w,path) { return Ok(None) }
+      Ok(Some(fs_read(w,path)?))
+    },
+    write_private_text:fn(path : String,text : String) -> Result[Unit,String] { fs_write_atomic_bytes(path,text.to_bytes()) },
+    remove_file:fn(path : String) -> Result[Unit,String] { if fs_remove(w,path) || !fs_exists(w,path) { Ok(()) } else { Err("cannot remove " + path) } },
+    rename_file:fn(src : String,dest : String) -> Result[Unit,String] { if fs_rename(w,src,dest) { Ok(()) } else { Err("cannot rename " + src) } },
+    mkdir_p:fn(path : String) -> Result[Unit,String] { if fs_mkdir_p(w,path) { Ok(()) } else { Err("cannot create " + path) } },
+    exists:fn(path : String) -> Bool { fs_exists(w,path) }
+  }
+}

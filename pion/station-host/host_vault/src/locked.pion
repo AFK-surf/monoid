@@ -14,7 +14,12 @@ pub struct Lease {
   session : String
   mode : String
   hosts : ImmArray[String]
+  signer : String
+  device : String
+  sign_key : String
+  filename : String
   secret : String
+  username : String
   once : Bool
   idle_sec : Int64
 }
@@ -64,7 +69,7 @@ fn locked_item(tx : sql_db::Db, ws : String, v : String, id : String) -> Result[
   let listing = base_codec::json_get(ibody, "listing").unwrap_or(base_codec::Json::Null)
   let limit = field(listing, "lasts")
   let item = Item::{
-    owner: "", value: "", listing: listing, lasts: if limit == "" {
+    filename:"", username:"", owner: "", value: "", listing: listing, lasts: if limit == "" {
       field(vbody, "lasts")
     } else {
       limit
@@ -185,8 +190,10 @@ pub fn VaultActor::approve_locked(self : VaultActor, ws : String, home : String,
         _ => Err(Storage)
       }
     }, storage)?
-    let lease = Lease::{
-      vault: v, item: field(g, "item"), scope_name: field(g, "scope"), session: grant.session, mode: field(g, "mode"), hosts: grant.hosts.to_imm(), secret: grant.secret.value().unwrap_or(""), once: field(g, "scope") == "once", idle_sec: grant.idle_sec
+    let sign_key = field(base_codec::json_get(g,"sig").unwrap_or(base_codec::json_null()),"key")
+    let (signer,device) = match vault::signer_of(lock,sign_key) { Some(pair) => pair; None => return Err(Refused(403,"signer no longer available")) }
+    let lease = Lease::{signer:signer,device:device,sign_key:sign_key,
+      vault: v, item: field(g, "item"), scope_name: field(g, "scope"), session: grant.session, mode: field(g, "mode"), hosts: grant.hosts.to_imm(), filename: grant.secret.fields.get("filename").unwrap_or(""), username: grant.secret.fields.get("username").unwrap_or(""), secret: grant.secret.value().unwrap_or(""), once: field(g, "scope") == "once", idle_sec: grant.idle_sec
     }
     entries.set(key, Held::Granted(lease, grant.expires_sec, 0))
     Ok(())
