@@ -476,14 +476,17 @@ fn test_terminal_workspace_isolation_and_backpressure_512k(w : World, base : Str
         if !saw_done || x_count < 524288 {
           err_msg = Some("512KiB backpressure dropped bytes: x_count=" + x_count.to_string() + " saw_done=" + saw_done.to_string())
         } else {
-          // (C) Normal PTY exit (`exit 7`): must drain final output AND emit `ended: {code: 7}` state frame before closing!
-          let exit_cmd = "printf '%s%s\\n' EXIT_ BODY; exit 7\n"
+          // (C) PTY EOF 800ms BEFORE child exit: close all 3 stdio fds on PTY, sleep 0.8s,
+          // write completion marker file, then `exit 7` -> marker MUST exist AND ended.code == 7!
+          let marker_path = base + "/pty_eof_then_exit7.marker"
+          let _ = fs_remove(w, marker_path)
+          let exit_cmd = "printf '%s%s\\n' EXIT_ BODY; exec </dev/null >/dev/null 2>&1; sleep 0.8; printf DONE > \"" + marker_path + "\"; exit 7\n"
           let _ = tcp_write(w, cli_a, host_connects::encode_terminal_frame(host_connects::TERM_KIND_INPUT, exit_cmd))
           let mut saw_exit_body = false
           let mut ended_code : Option[Int] = None
           let mut cli_eof = false
           let mut exit_rounds = 0
-          while exit_rounds < 50 && !cli_eof {
+          while exit_rounds < 60 && !cli_eof {
             exit_rounds = exit_rounds + 1
             match cli_reactor.wait(w, 100) {
               Ok(xs) => {
@@ -524,8 +527,9 @@ fn test_terminal_workspace_isolation_and_backpressure_512k(w : World, base : Str
               }
             }
           }
-          if !saw_exit_body || ended_code != Some(7) {
-            err_msg = Some("normal exit ended frame failed: body=" + saw_exit_body.to_string() + " code=" + ended_code.unwrap_or(-1).to_string())
+          let marker_val = fs_read(w, marker_path).unwrap_or("")
+          if !saw_exit_body || marker_val != "DONE" || ended_code != Some(7) {
+            err_msg = Some("pty-eof-before-exit failed: body=" + saw_exit_body.to_string() + " marker=" + marker_val + " code=" + ended_code.unwrap_or(-1).to_string())
           }
         }
       }

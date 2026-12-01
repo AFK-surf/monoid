@@ -335,6 +335,7 @@ pub fn serve_terminal_duplex(
   let mut pty_tx = ""
   let mut client_overflow = ""
   let mut pty_eof = false
+  let mut pty_removed = false
   let mut ended_sent = false
   let mut exit_code_val = 0
   let mut running = true
@@ -379,21 +380,17 @@ pub fn serve_terminal_duplex(
       }
     }
     if !running { break }
-    // When PTY reaches EOF, reap real exit code and enqueue one `ended` state frame
-    // matching `client/core-ts/src/terminals.ts:466,508` through the same backpressure queue.
-    if pty_eof && !ended_sent {
-      if !pty_reaped {
-        let mut wait_tries = 0
-        while wait_tries < 40 {
-          if hc_pty_poll_exit(pid, code_p) == 1 {
-            pty_reaped = true
-            exit_code_val = ptr_read_i32(code_p, 0L)
-            break
-          }
-          hc_sleep_ms(5)
-          wait_tries = wait_tries + 1
-        }
-      }
+    // Once PTY hits EOF, stop watching pty.fd in the reactor, but keep running the cancellable
+    // reactor until the child actually exits (never synthesize code 0 or SIGKILL a working child).
+    if pty_eof && !pty_removed {
+      reactor.remove(w, pty.fd)
+      pty_removed = true
+    }
+    if pty_eof && !pty_reaped && hc_pty_poll_exit(pid, code_p) == 1 {
+      pty_reaped = true
+      exit_code_val = ptr_read_i32(code_p, 0L)
+    }
+    if pty_eof && pty_reaped && !ended_sent {
       let end_st = terminals_proto::TerminalStateMsg::{
         id: term_id,
         types: types,
@@ -420,7 +417,7 @@ pub fn serve_terminal_duplex(
         if !client.drain(w) { break }
       }
     }
-    if pty_eof && ended_sent && client.pending() == 0 && client_overflow.length() == 0 {
+    if pty_eof && pty_reaped && ended_sent && client.pending() == 0 && client_overflow.length() == 0 {
       break
     }
     if pty_tx.length() > 0 && !pty_eof {
@@ -431,8 +428,11 @@ pub fn serve_terminal_duplex(
     let client_want_write = client.pending() > 0 || client_overflow.length() > 0
     let pty_want_read = !pty_eof && !client_want_write
     let _ = reactor.interest(w, client.fd, true, client_want_write)
-    let _ = reactor.interest(w, pty.fd, pty_want_read, !pty_eof && pty_tx.length() > 0)
-    let batch = match reactor.wait(w, 200) {
+    if !pty_removed {
+      let _ = reactor.interest(w, pty.fd, pty_want_read, !pty_eof && pty_tx.length() > 0)
+    }
+    let wait_ms = if pty_eof && !pty_reaped { 50 } else { 200 }
+    let batch = match reactor.wait(w, wait_ms) {
       Ok(xs) => xs
       Err(_) => break
     }
@@ -443,24 +443,25 @@ pub fn serve_terminal_duplex(
           if !pty_reaped && hc_pty_poll_exit(pid, code_p) == 1 {
             pty_reaped = true
             exit_code_val = ptr_read_i32(code_p, 0L)
-            // Keep draining any buffered PTY bytes until EOF; if PTY is already idle, mark EOF now.
-            let p = hc_fd_read_nb(pty.fd, 16384, rlen_p)
-            let n = ptr_read_i32(rlen_p, 0L)
-            if !ptr_is_null(p) {
-              if n > 0 {
-                let chunk = bytes_from_ptr(p, n).to_string()
-                let frame = encode_terminal_frame(TERM_KIND_OUT, chunk)
-                if client_overflow.length() == 0 && client.enqueue(frame) {
-                  ()
+            if !pty_eof {
+              let p = hc_fd_read_nb(pty.fd, 16384, rlen_p)
+              let n = ptr_read_i32(rlen_p, 0L)
+              if !ptr_is_null(p) {
+                if n > 0 {
+                  let chunk = bytes_from_ptr(p, n).to_string()
+                  let frame = encode_terminal_frame(TERM_KIND_OUT, chunk)
+                  if client_overflow.length() == 0 && client.enqueue(frame) {
+                    ()
+                  } else {
+                    client_overflow = client_overflow + frame
+                  }
                 } else {
-                  client_overflow = client_overflow + frame
+                  pty_eof = true
                 }
+                ptr_free(p)
               } else {
                 pty_eof = true
               }
-              ptr_free(p)
-            } else {
-              pty_eof = true
             }
           }
         }
