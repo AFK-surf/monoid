@@ -349,7 +349,7 @@ test "wide: while the device looks for its trusted devices, 没收到？重新�
 ///|
 test "a waiting device's code approved, no station having taken it yet: the code put away, its sentence said, not the done words" {
   for (lang, title, expected) in [
-    ("zh", "已批准", "等 Willow、Maple 或 Cedar 上线后，你就能进入工作区。"),
+    ("zh", "已批准", "等 Willow、Maple 或 Cedar 上线后，你就能进入这个 workspace。"),
     ("en", "Approved", "You can open the workspace when Willow, Maple or Cedar comes online."),
   ] {
     new_run()
