@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [379539ba3](https://github.com/AFK-surf/monoid/commit/379539ba30aec6baad476b6dbf0554306cbd92b8) feat(station): add a threaded Pion host for local  | 3.04 | 4.16 | 17.72 | 40.23 | 62.87 | 35.36 | 72.16 | 122.28 | 136.68 |
 | [c28fb42a9](https://github.com/AFK-surf/monoid/commit/c28fb42a9c6efc5d232c3e27c705fc36eb17f31c) fix(web): preserve SqlError across WasmSql reset a | 3.04 | 4.16 | 17.72 | 40.23 | 62.87 | 35.36 | 72.16 | 122.28 | 136.68 |
 | [d91a97470](https://github.com/AFK-surf/monoid/commit/d91a9747034807f5a26f3f26249f09810d7c376a) fix(station,i18n): replace hardcoded Chinese stati | 3.04 | 4.16 | 17.72 | 40.23 | 62.87 | 35.36 | 72.16 | 122.03 | 119.93 |
 | [f7749af4c](https://github.com/AFK-surf/monoid/commit/f7749af4cd64c681e181013dda7783b80b45a153) fix(cloud): retry Cloudflare authorization server  | 3.04 | 4.16 | 17.72 | 40.21 | 62.87 | 35.34 | 72.16 | 121.91 | 133.91 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [b6b6c7556](https://github.com/AFK-surf/monoid/commit/b6b6c755614f294a229d45116726d109db60cca2) refactor(pion-station): remove confirmed zero-prod | 3.03 | 4.15 | 17.67 | 40.16 | 62.81 | 35.28 | 72.04 | 121.87 | 142.64 |
 | [35f475cd7](https://github.com/AFK-surf/monoid/commit/35f475cd72fe6c8ec3bef028ebe79f51832b7baa) fix(station-pion): sync multi-workspace auth, fix  | 3.03 | 4.15 | 17.67 | 40.16 | 62.81 | 35.28 | 72.04 | 121.87 | 142.64 |
 | [29a7f37a3](https://github.com/AFK-surf/monoid/commit/29a7f37a33ee4164a798ab3724547bcdb54a8e6d) ci(pion-station): self-build missing Linux gate na | 3.03 | 4.15 | 17.67 | 40.16 | 62.81 | 35.28 | 72.04 | 121.87 | 142.64 |
-| [08a43113c](https://github.com/AFK-surf/monoid/commit/08a43113c852b481a4501168778013dfa6170ca8) fix(pion-station): wire local admin/preview/parts/ | 3.03 | 4.15 | 17.67 | 40.16 | 62.8 | 35.27 | 72.02 | 121.83 | 126.82 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [379539ba3](https://github.com/AFK-surf/monoid/commit/379539ba30aec6baad476b6dbf0554306cbd92b8) feat(station): add a threaded Pion host for local  | 0.61 | 0.8 | 3.11 | 4.13 | 7.69 | 2.3 | 6.46 | 59.13 |
 | [c28fb42a9](https://github.com/AFK-surf/monoid/commit/c28fb42a9c6efc5d232c3e27c705fc36eb17f31c) fix(web): preserve SqlError across WasmSql reset a | 0.61 | 0.8 | 3.11 | 4.13 | 7.69 | 2.3 | 6.46 | 59.1 |
 | [d91a97470](https://github.com/AFK-surf/monoid/commit/d91a9747034807f5a26f3f26249f09810d7c376a) fix(station,i18n): replace hardcoded Chinese stati | 0.61 | 0.8 | 3.11 | 4.13 | 7.69 | 2.3 | 6.46 | 59.11 |
 | [f7749af4c](https://github.com/AFK-surf/monoid/commit/f7749af4cd64c681e181013dda7783b80b45a153) fix(cloud): retry Cloudflare authorization server  | 0.61 | 0.8 | 3.11 | 4.13 | 7.69 | 2.3 | 6.46 | 59.26 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [b6b6c7556](https://github.com/AFK-surf/monoid/commit/b6b6c755614f294a229d45116726d109db60cca2) refactor(pion-station): remove confirmed zero-prod | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.29 | 6.44 | 58.79 |
 | [35f475cd7](https://github.com/AFK-surf/monoid/commit/35f475cd72fe6c8ec3bef028ebe79f51832b7baa) fix(station-pion): sync multi-workspace auth, fix  | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.29 | 6.44 | 59.07 |
 | [29a7f37a3](https://github.com/AFK-surf/monoid/commit/29a7f37a33ee4164a798ab3724547bcdb54a8e6d) ci(pion-station): self-build missing Linux gate na | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.29 | 6.44 | 58.8 |
-| [08a43113c](https://github.com/AFK-surf/monoid/commit/08a43113c852b481a4501168778013dfa6170ca8) fix(pion-station): wire local admin/preview/parts/ | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.29 | 6.44 | 58.98 |
