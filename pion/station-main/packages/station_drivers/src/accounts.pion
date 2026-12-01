@@ -1,3 +1,4 @@
+import "station_common"
 // Accounts, model catalog, stored quota & overage-credit helpers, pace weights,
 // cooldowns, and profile selection / failover with local + cross-station
 // `maxConcurrentSessions` slot coordination.
@@ -44,7 +45,7 @@ pub fn ModelCatalogStore::new() -> ModelCatalogStore {
 }
 
 pub fn normalize_model_key(model : String) -> String {
-  let mut s = ascii_lower(str_trim(model))
+  let mut s = station_common::ascii_lower(station_common::trim_ascii(model))
   let slash = last_index_of_byte(s, 47)
   if slash >= 0 {
     s = str_slice_bytes(s, slash + 1, s.to_bytes().length())
@@ -209,7 +210,7 @@ fn parse_epoch_ms(item : Option[base_codec::Json]) -> Option[Int64] {
 }
 
 pub fn is_account_blocked(text : String) -> Bool {
-  let lower = ascii_lower(text)
+  let lower = station_common::ascii_lower(text)
   any_contains(
     lower,
     [
@@ -456,12 +457,12 @@ pub fn spent_cleared_by_quota(
 }
 
 fn parse_positive_credit_balance(raw : String) -> Bool {
-  if str_contains(raw, "/") {
+  if station_common::str_contains(raw, "/") {
     return false
   }
-  let mut s = str_trim(raw)
-  if str_starts_with(s, "$") {
-    s = str_trim(str_slice_bytes(s, 1, s.to_bytes().length()))
+  let mut s = station_common::trim_ascii(raw)
+  if station_common::str_has_prefix(s, "$") {
+    s = station_common::trim_ascii(str_slice_bytes(s, 1, s.to_bytes().length()))
   }
   if s == "" {
     return false
@@ -522,7 +523,7 @@ pub fn profile_usable(h : ProfileHealth, now_ms : Int64) -> Bool {
 /// Formats a numeric balance string with comma thousands separators and up to 2 fractional digits
 /// stripped of trailing zeros (`client/core-ts/src/format.ts` `decimal` 1:1).
 pub fn format_credits_decimal(text : String) -> String {
-  let s = str_trim(text)
+  let s = station_common::trim_ascii(text)
   let bs = s.to_bytes()
   if bs.length() == 0 {
     return s
@@ -596,7 +597,7 @@ pub fn format_credits_decimal(text : String) -> String {
 
 /// Extracts `<num>` from `<num> CU` (case-insensitive), else `None`.
 pub fn extract_cu_amount(raw : String) -> Option[String] {
-  let s = str_trim(raw)
+  let s = station_common::trim_ascii(raw)
   let bs = s.to_bytes()
   if bs.length() < 3 {
     return None
@@ -608,7 +609,7 @@ pub fn extract_cu_amount(raw : String) -> Option[String] {
   if !is_cu {
     return None
   }
-  let num_part = str_trim(str_slice_bytes(s, 0, n - 2))
+  let num_part = station_common::trim_ascii(str_slice_bytes(s, 0, n - 2))
   let nbs = num_part.to_bytes()
   if nbs.length() == 0 {
     return None
@@ -639,16 +640,16 @@ pub fn parse_stored_profile_quota(raw : String) -> Option[ProfileQuota] {
     base_codec::JsonParseResult::Ok(j) => j
     base_codec::JsonParseResult::Err(_) => return None
   }
-  let state = match json_get_str(obj, "state") {
+  let state = match station_common::json_str_field(obj, "state") {
     Some(s) => s
     None => return None
   }
   let windows : Array[QuotaWindow] = []
-  match json_get_field(obj, "windows") {
+  match base_codec::json_get(obj, "windows") {
     Some(base_codec::Json::Arr(arr)) => {
       for i in 0..<arr.length() {
         let w = arr[i]
-        let label = match json_get_str(w, "label") {
+        let label = match station_common::json_str_field(w, "label") {
           Some(l) => l
           None => ""
         }
@@ -656,12 +657,12 @@ pub fn parse_stored_profile_quota(raw : String) -> Option[ProfileQuota] {
           Some(n) => percent_clamped(n)
           None => 0
         }
-        let resets_at = parse_epoch_ms(json_get_field(w, "resetsAt"))
+        let resets_at = parse_epoch_ms(base_codec::json_get(w, "resetsAt"))
         let minutes = match json_get_num(w, "minutes") {
           Some(m) if m > 0.0 => Some(m.to_int())
           _ => None
         }
-        let model_scope = json_get_str(w, "scope")
+        let model_scope = station_common::json_str_field(w, "scope")
         windows.push(QuotaWindow::{
           label: label,
           used_percent: used,
@@ -673,17 +674,17 @@ pub fn parse_stored_profile_quota(raw : String) -> Option[ProfileQuota] {
     }
     _ => ()
   }
-  let credits = match json_get_field(obj, "credits") {
+  let credits = match base_codec::json_get(obj, "credits") {
     Some(c) => {
-      let has = match json_get_bool(c, "hasCredits") {
+      let has = match station_common::json_bool_field(c, "hasCredits") {
         Some(b) => b
         None => false
       }
-      let unlim = match json_get_bool(c, "unlimited") {
+      let unlim = match station_common::json_bool_field(c, "unlimited") {
         Some(b) => b
         None => false
       }
-      let bal = match json_get_str(c, "balance") {
+      let bal = match station_common::json_str_field(c, "balance") {
         Some(s) => Some(s)
         None => match json_get_num(c, "balance") {
           Some(n) => Some(n.to_string())
@@ -694,7 +695,7 @@ pub fn parse_stored_profile_quota(raw : String) -> Option[ProfileQuota] {
     }
     None => None
   }
-  let checked_at = match parse_epoch_ms(json_get_field(obj, "checkedAt")) {
+  let checked_at = match parse_epoch_ms(base_codec::json_get(obj, "checkedAt")) {
     Some(ms) => ms
     None => 0L
   }
@@ -705,7 +706,7 @@ pub fn parse_stored_profile_quota(raw : String) -> Option[ProfileQuota] {
     resets: [],
     credits: credits,
     extra_usage: None,
-    detail: json_get_str(obj, "detail"),
+    detail: station_common::json_str_field(obj, "detail"),
     checked_at: checked_at,
   })
 }

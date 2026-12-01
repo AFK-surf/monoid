@@ -1427,3 +1427,20 @@ test "AccountsPaceCache::apply_quota and forget_profile update warm cache in mem
     panic("expected in-memory profile removal with 0 reloads: " + gone_s)
   }
 }
+
+// Test-only helpers moved out of `whole_accounts_live.pion`.
+
+fn AccountsPaceCache::mark_quotas_dirty(self : AccountsPaceCache) -> Unit {
+  self.dirty_quotas = true
+}
+
+fn sort_quota_rows_if_needed(
+  rows : Array[(String, Int64, Int64, base_codec::Json)],
+) -> Unit {
+  let sorted = readops_core::sort_quota_rows_if_needed(rows)
+  if sorted.length() == rows.length() {
+    for i in 0..<sorted.length() {
+      rows[i] = sorted[i]
+    }
+  }
+}

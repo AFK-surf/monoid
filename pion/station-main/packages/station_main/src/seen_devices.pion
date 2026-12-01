@@ -147,19 +147,6 @@ fn seen_device_from_json(j : base_codec::Json) -> Option[SeenDevice] {
   })
 }
 
-pub fn SeenDevices::new() -> SeenDevices {
-  SeenDevices::{
-    rows: Map::new(),
-    order: [],
-    path: None,
-    ops_fs: None,
-    sep: "/",
-    pid: 0,
-    write_seq: 0,
-    dirty: false,
-  }
-}
-
 pub fn SeenDevices::open(
   ops_fs : station_ops::OpsFs,
   path : String,

@@ -1691,10 +1691,6 @@ pub fn AccountsPaceCache::set_boot_epoch(self : AccountsPaceCache, epoch : Strin
   }
 }
 
-pub fn AccountsPaceCache::mark_quotas_dirty(self : AccountsPaceCache) -> Unit {
-  self.dirty_quotas = true
-}
-
 /// Apply one committed `save_profile_quota_sql` row in memory when the pace cache is already warm,
 /// avoiding a full `profile_quota_hours` reload on routine quota refreshes.
 pub fn AccountsPaceCache::apply_quota(
@@ -1818,17 +1814,6 @@ pub fn AccountsStorePort::production(store : WholeStore) -> AccountsStorePort {
 
 /// Shared loose-index-scan CTE and fallback sort from `readops_core`.
 let QUOTA_HOURS_READ_SQL : String = readops_core::QUOTA_HOURS_READ_SQL
-
-fn sort_quota_rows_if_needed(
-  rows : Array[(String, Int64, Int64, base_codec::Json)],
-) -> Unit {
-  let sorted = readops_core::sort_quota_rows_if_needed(rows)
-  if sorted.length() == rows.length() {
-    for i in 0..<sorted.length() {
-      rows[i] = sorted[i]
-    }
-  }
-}
 
 fn read_pace_rows_sql(
   store : WholeStore,
