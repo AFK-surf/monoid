@@ -245,3 +245,22 @@ test "a line through Chinese words is through their body's middle, a line under 
   assert_eq(lines[3].1, glyph_y(base + 20.0 * 0.12, sc))
   assert_true(lines[2].1 > lines[3].1)
 }
+
+///|
+test "a Latin link after an ideographic full stop has a trimmable eighth-em gap" {
+  let t = edges_spaced()
+  let link = @text.link("PR #9707", "pr")
+  let r = edges_bare_rich([plain("通过。"), link])
+  for by_host in [false, true] {
+    t.words_spaced_here(by_host~)
+    let p = rich_prep(r, one=false)
+    assert_eq(p.adv[2], 11.25)
+    let wrapped = rich_lines(r, p, 30.0)
+    assert_eq(wrapped.line_start[1], 3)
+    assert_true(wrapped.line_w[0] <= 30.0)
+  }
+  assert_eq(spaced_rich([plain("通过。 "), link])[2], 10.0)
+  assert_eq(spaced_rich([plain("通过。"), @text.link("详情", "pr")])[2], 10.0)
+  t.words_spaced_here(none=true)
+  assert_eq(rich_prep(r, one=false).adv[2], 10.0)
+}

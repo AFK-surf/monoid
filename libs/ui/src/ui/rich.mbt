@@ -902,15 +902,18 @@ fn rich_prep(r : Rich, one? : Bool = true, batch? : Bool = true) -> RichPrep {
     }
     if n > 0 {
       match spaced_before {
-        Some((c, before, before_size, before_code)) if spaced || (bare_code && !before_code) =>
-          if spaced_pair(before, s.cu[0]) {
+        Some((c, before, before_size, before_code)) if spaced || (bare_code && !before_code) => {
+          let starts_link_after_stop = before == 0x3002 && spaced && !before_code &&
+            spaced_narrow(s.cu[0]) && run.link != "" && r.runs[run_of[c]].link != run.link
+          if spaced_pair(before, s.cu[0]) || starts_link_after_stop {
             // (code keeps its grid: the eighth after it, of the words' size)
             let gap = (if before_code { size } else { before_size }) * 0.125
             adv[c] = adv[c] + gap
-            sparse_put(trail, c, gap)
+            sparse_put(trail, c, sparse_at(trail, c) + gap)
           } else if spaced && !before_code {
             rich_marks_meet(adv, pre, trail, lead, c, before, d, s.cu[0])
           }
+        }
         _ => ()
       }
       spaced_before = if spaced || bare_code {
