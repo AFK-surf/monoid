@@ -242,8 +242,17 @@ test("the root's person's own logs, as a station tells them: both while `~root` 
   bring(c, w.bob);
   assert.equal((of(c, "alice") as any).lock, r2.genesis);
   assert.deepEqual([own(), told(), logs()], ["R2", "R2", true], "bound by R2");
-  // (more of her logs begun anew than a person's few kept: the root's stays)
-  for (let i = 0; i < CHAINS_A_PERSON + 1; i++) bring(c, new Log("alice"));
+  // (more of her logs begun anew than a person's few kept: those past them refused, `person_full`; the root's stays)
+  let refused = 0;
+  for (let i = 0; i < CHAINS_A_PERSON + 1; i++) {
+    try {
+      bring(c, new Log("alice"));
+    } catch (e) {
+      assert.match((e as Error).message, /person_full/);
+      refused++;
+    }
+  }
+  assert.ok(refused > 0, "past the cap refused");
   assert.ok(personChainsOf(c).kept(w.alice.genesis) !== null, "the root's log kept");
   assert.equal(c.locked()?.waiting, undefined, "the state not waiting for it");
 });

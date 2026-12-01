@@ -954,7 +954,7 @@ pub fn ReplicaPlannedQueue::next_item(self : ReplicaPlannedQueue) -> Option[Repl
 
 fn replica_stat_file_size_os(path : String) -> Option[Int64] {
   match station_sys::lstat_raw(path) {
-    Some(raw_st) => w17e4d_parse_lstat_file_size(raw_st)
+    Some(raw_st) => upd_restore_parse_lstat_file_size(raw_st)
     None => None
   }
 }
@@ -1096,7 +1096,7 @@ pub fn ReplicaBulkWorker::run_with(
   }
   // An S3 target's listed files (`ftag:<fileTag>` in `uploaded`) are matched by the tag its key gives a hash.
   let file_tag : Option[(String) -> String] = match base_codec::json_get(req_j, "fileTagKey") {
-    Some(base_codec::Json::Str(hex)) => match w17e4d_hex_to_bytes32(hex) {
+    Some(base_codec::Json::Str(hex)) => match upd_restore_hex_to_bytes32(hex) {
       Some(tag_key) => Some(fn(h : String) -> String { station_replica::s3_file_tag(tag_key, h) })
       None => return station_pool::Done::failed(job.id, "invalid fileTagKey in replica plan args")
     }
@@ -3794,7 +3794,7 @@ fn schedule_replica_target_uploads(ctx : DaemonCtx, st : WholeRuntimeState, now_
       if !st.replica_runner.try_claim_target(ws, tkey, head_key, false, now_ms) {
         continue
       }
-      let enc_key = match w17e4d_hex_to_bytes32(target.encryption_key) {
+      let enc_key = match upd_restore_hex_to_bytes32(target.encryption_key) {
         Some(k) => k
         None => {
           st.replica_runner.complete_target_err(ws, tkey, "invalid S3 encryption key", now_ms)
@@ -4454,6 +4454,45 @@ pub fn replica_daemon_wire_hooks(ctx : DaemonCtx, st : WholeRuntimeState) -> Uni
   })
 }
 
+let REPLICA_EXPORT_CLOSE_GRACE_MS : Int64 = 800L
+let REPLICA_PROC_KILL_WAIT_MS : Int64 = 500L
+let REPLICA_PROC_POLL_STEP_MS : Int64 = 10L
+
+/// Bounded wait for a spawned child process to exit, escalating to `SIGKILL` after `grace_ms`
+/// when `grace_ms > 0`, before closing its handle so SQLite/export file handles are released.
+/// Shutdown-only bounded wait (monotonic clock + `ctx.edge_hub.pump_one`, matching
+/// `managed_mcp.drain_kills_with_hub`: no busy-spin, bounded re-entrancy into `deferred_sys`).
+pub fn reap_child_proc_with(
+  is_alive : () -> Bool,
+  kill_hard : () -> Unit,
+  close_handle : () -> Unit,
+  now_ms : () -> Int64,
+  wait_step : (Int64) -> Unit,
+  grace_ms : Int64,
+  kill_wait_ms : Int64 = REPLICA_PROC_KILL_WAIT_MS,
+  poll_step_ms : Int64 = REPLICA_PROC_POLL_STEP_MS,
+) -> Bool {
+  if grace_ms > 0L {
+    // timer: bounded graceful wait for replica child exit on shutdown
+    let grace_deadline = now_ms() + grace_ms
+    while is_alive() && now_ms() < grace_deadline {
+      wait_step(poll_step_ms)
+    }
+  }
+  let mut killed = false
+  if is_alive() {
+    kill_hard()
+    killed = true
+    // timer: bounded post-SIGKILL exit confirmation wait for replica child
+    let kill_deadline = now_ms() + kill_wait_ms
+    while is_alive() && now_ms() < kill_deadline {
+      wait_step(poll_step_ms)
+    }
+  }
+  close_handle()
+  killed
+}
+
 pub fn replica_daemon_shutdown(ctx : DaemonCtx, st : WholeRuntimeState) -> Unit {
   st.replica_runner.clear_bulk_submit()
   st.replica_runner.export_line_accum.reset()
@@ -4466,20 +4505,49 @@ pub fn replica_daemon_shutdown(ctx : DaemonCtx, st : WholeRuntimeState) -> Unit 
         ("now", base_codec::json_int64(host_shim::wall_ms())),
       ])
       let _ = p.write_stdin((base_codec::json_stringify(msg) + "\n").to_bytes())
-      let _ = p.kill(15, false)
-      let _ = p.close()
+      let _ = p.close_stdin()
+      let _ = p.kill(station_sys::SIG_TERM, false)
+      let _ = reap_child_proc_with(
+        fn() -> Bool { p.kill(station_sys::SIG_PROBE, false) == 0 },
+        fn() -> Unit { let _ = p.kill(station_sys::SIG_KILL, false) },
+        fn() -> Unit { let _ = p.close() },
+        host_shim::now_ms,
+        fn(ms : Int64) -> Unit { let _ = ctx.edge_hub.pump_one(ms) },
+        REPLICA_EXPORT_CLOSE_GRACE_MS,
+      )
       st.replica_runner.export_proc = None
       st.replica_runner.export_ev_id = 0L
     }
     None => ()
   }
+  let kill_procs : Array[station_sys::ChildProcess] = []
   for i in 0..<st.replica_runner.chat_reads_running.length() {
     match st.replica_runner.chat_reads_running[i].proc {
       Some(p) => {
-        let _ = p.kill(9, false)
-        let _ = p.close()
+        let _ = p.kill(station_sys::SIG_KILL, false)
+        kill_procs.push(p)
       }
       None => ()
+    }
+  }
+  if kill_procs.length() > 0 {
+    // timer: bounded post-SIGKILL exit confirmation wait for replica chat_read children
+    let kill_deadline = host_shim::now_ms() + REPLICA_PROC_KILL_WAIT_MS
+    while host_shim::now_ms() < kill_deadline {
+      let mut any_alive = false
+      for i in 0..<kill_procs.length() {
+        if kill_procs[i].kill(station_sys::SIG_PROBE, false) == 0 {
+          any_alive = true
+          break
+        }
+      }
+      if !any_alive {
+        break
+      }
+      let _ = ctx.edge_hub.pump_one(REPLICA_PROC_POLL_STEP_MS)
+    }
+    for i in 0..<kill_procs.length() {
+      let _ = kill_procs[i].close()
     }
   }
   st.replica_runner.chat_reads_running.clear()

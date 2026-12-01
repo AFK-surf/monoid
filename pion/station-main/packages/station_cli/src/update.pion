@@ -1,8 +1,9 @@
 // `update` subcommand: feed fetch + Ed25519 verification, delta download/apply,
-// rollback (`plan_back` / `take_archive`), `--apply-delta`, and `--replace-*`.
+// `--apply-delta`, and `--replace-*`.
 // 1:1 with `station/src/updates/{command,release,replace}.ts`.
 
 import "base_codec"
+import "station_common"
 import "crypto"
 import "nodepath"
 import "station_cloud"
@@ -30,13 +31,6 @@ pub struct UpdatePlan {
   pub script : String
   pub env : Array[(String, String)]
   pub delta : Option[DeltaSpec]
-}
-
-pub struct BackPlan {
-  pub plan : UpdatePlan
-  pub archive_url : String
-  pub archive_sha256 : String
-  pub archive_size : Int64
 }
 
 // ── Recursive directory helpers (pure `OpsFs` fallback + optional host ports) ──
@@ -314,7 +308,7 @@ fn fetch_feed_json(channel : String, base : String, ports : CliPorts) -> Result[
           return Err(url + ": " + resp.status.to_string())
         } else {
           match resp.header("content-length") {
-            Some(cl) => match parse_nonneg_i64(cli_trim(cl)) {
+            Some(cl) => match parse_nonneg_i64(station_common::trim_ascii(cl)) {
               Some(n) => if n > MAX_FEED_BYTES { return Err(url + ": feed exceeds maximum size") }
               None => ()
             }
@@ -414,81 +408,6 @@ pub fn plan_update(
   })
 }
 
-/// Plan a verified rollback to an earlier release in `feed.earlier` (`planBack`).
-pub fn plan_back(
-  base : String,
-  channel : String,
-  app : String,
-  target_version : String,
-  trusted : Map[String, String],
-  i18n : station_ops::I18nState,
-  ports : CliPorts,
-) -> Result[BackPlan, String] {
-  let said = match fetch_feed_json(channel, base, ports) {
-    Ok(j) => j
-    Err(e) => return Err(e)
-  }
-  let (releases, _) = earlier_in(said, trusted, verify_fn=ports.verify_fn)
-  let mut found : Option[SignedRelease] = None
-  let mut i = 0
-  while i < releases.length() {
-    if releases[i].version == target_version {
-      found = Some(releases[i])
-      break
-    }
-    i = i + 1
-  }
-  let release = match found {
-    Some(r) => r
-    None => return Err(i18n.tr(i18n.lang, "station.updates.backUnknown", [("version", target_version)]))
-  }
-  let cur_ver = station_ops::station_version(ports.fs, app, sep=ports.sep)
-  let cur_build = version_build(cur_ver)
-  let ok_older = match cur_build {
-    Some(cb) => release.build < cb
-    None => false
-  }
-  if !ok_older {
-    let cur_s = match cur_ver {
-      Some(v) => v
-      None => ""
-    }
-    return Err(i18n.tr(i18n.lang, "station.updates.backNotOlder", [("version", release.version), ("current", cur_s)]))
-  }
-  let plat = cli_platform_id(ports.platform_os, ports.arch)
-  let build = match expected_build(release, plat) {
-    Ok(b) => b
-    Err(_) => return Err(i18n.tr(i18n.lang, "station.updates.noBuild", [("version", release.version)]))
-  }
-  let script = bundled_installer(app, i18n.lang, ports.platform_os, sep=ports.sep)
-  if !ports.fs.exists(script) {
-    return Err(i18n.tr(i18n.lang, "station.updates.noInstaller"))
-  }
-  let plat_name = match plat {
-    Some(p) => p
-    None => ""
-  }
-  let ext = if cli_installer_ext(ports.platform_os) == "ps1" { ".zip" } else { ".tar.gz" }
-  let url = base + "/releases/station/archive/" + channel + "/" + release.build.to_string() + "-" + build.sha256 + "-" + plat_name + ext
-  Ok(BackPlan::{
-    plan: UpdatePlan::{
-      release: release,
-      script: script,
-      env: [
-        ("STILLFAIL_ORIGIN", base),
-        ("STILLFAIL_CHANNEL", channel),
-        ("STILLFAIL_RELEASE_SHA256", build.sha256),
-        ("STILLFAIL_NODE_SHA256", build.node_sha256),
-        ("STILLFAIL_INSTALL_LANG", station_ops::installer_lang_code(i18n.lang)),
-      ],
-      delta: None,
-    },
-    archive_url: url,
-    archive_sha256: build.sha256,
-    archive_size: build.size,
-  })
-}
-
 /// Download and verify an archive or delta to `to_path` (checks `content-length`, exact size,
 /// and sha256; retries 502/503/504 and transient network/timeout errors with 1s/2s/4s backoff).
 fn download_verified(
@@ -520,7 +439,7 @@ fn download_verified(
           return Err(url + ": " + resp.status.to_string())
         } else {
           match resp.header("content-length") {
-            Some(cl) => match parse_nonneg_i64(cli_trim(cl)) {
+            Some(cl) => match parse_nonneg_i64(station_common::trim_ascii(cl)) {
               Some(n) => if n != expected_size {
                 return Err("the " + what + " is " + cl + " bytes, the feed says " + expected_size.to_string())
               }
@@ -611,27 +530,6 @@ pub fn take_delta(plan : UpdatePlan, app : String, ports : CliPorts) -> Array[(S
   }
 }
 
-/// Download and verify a rollback release archive (`takeArchive`), cleaning up exclusive temp dir on failure.
-pub fn take_archive(back : BackPlan, ports : CliPorts) -> Result[Array[(String, String)], String] {
-  let hex = (ports.random_hex)(16)
-  let is_win = cli_installer_ext(ports.platform_os) == "ps1"
-  let dir_name = if is_win { "stillfail-handed-" + hex } else { "stillfail-handed." + hex }
-  let archive_name = if is_win { "stillfail.zip" } else { "stillfail.tar.gz" }
-  let dir = nodepath::join(ports.sep, [ports.tmpdir, dir_name])
-  let file = nodepath::join(ports.sep, [dir, archive_name])
-  match mkdir_exclusive_0700(ports, dir) {
-    Ok(_) => ()
-    Err(e) => return Err(e)
-  }
-  match download_verified(back.archive_url, back.archive_sha256, back.archive_size, file, "release", DELTA_TIMEOUT_MS, ports) {
-    Ok(_) => Ok([("STILLFAIL_ARCHIVE", file)])
-    Err(e) => {
-      remove_tree_best_effort(ports, dir)
-      Err(e)
-    }
-  }
-}
-
 // ── `--replace-*` subcommands (`station/src/updates/replace.ts`) ──
 
 fn multi_flag(args : Array[String], name : String) -> Array[String] {
@@ -706,7 +604,7 @@ pub fn prepare_replace(
     Some(ov) => ov.base_commit
     None => match ports.fs.read_text(nodepath::join(ports.sep, [app, "VERSION"])) {
       Ok(t) => {
-        let tr = cli_trim(t)
+        let tr = station_common::trim_ascii(t)
         if tr != "" { Some(tr) } else { None }
       }
       Err(_) => None
@@ -790,7 +688,7 @@ pub fn prepare_replace(
     let stage_node = nodepath::join(ports.sep, [stage, "node"])
     if ports.fs.exists(stage_nv) && !ports.fs.exists(stage_node) {
       let node_ver = match ports.fs.read_text(stage_nv) {
-        Ok(t) => cli_trim(t)
+        Ok(t) => station_common::trim_ascii(t)
         Err(_) => ""
       }
       let node_dir = nodepath::join(ports.sep, [data, "node", "v" + node_ver])
@@ -882,7 +780,7 @@ pub fn prepare_replace(
     replaced_at: (ports.now_ms)(),
     note: match note {
       Some(n) => {
-        let t = cli_trim(n)
+        let t = station_common::trim_ascii(n)
         if t != "" { Some(t) } else { None }
       }
       None => None
@@ -958,7 +856,7 @@ pub fn set_wait_config(
           match (ports.wait_for_file)(ans_path, 2000L) {
             Some(text) => {
               let _ = (ports.fs.remove)(ans_path)
-              let t = cli_trim(text)
+              let t = station_common::trim_ascii(text)
               if t.starts_with("ok") {
                 return Ok(())
               }
@@ -1082,7 +980,7 @@ pub fn replace_status_text(
           fmt.push(format_wait_condition(w.wait[i]))
           i = i + 1
         }
-        lines.push(i18n.tr(i18n.lang, "station.cli.status.autoWhen", [("conditions", cli_join(fmt, ", "))]))
+        lines.push(i18n.tr(i18n.lang, "station.cli.status.autoWhen", [("conditions", station_common::join_strings(fmt, ", "))]))
       }
       None => ()
     }
@@ -1101,7 +999,7 @@ pub fn replace_status_text(
   if has_backup {
     lines.push(i18n.tr(i18n.lang, "station.cli.replace.backup", [("path", backup_path)]))
   }
-  cli_join(lines, "\n")
+  station_common::join_strings(lines, "\n")
 }
 
 /// Dispatch `--replace-*` subcommands in exact TS order:
@@ -1139,7 +1037,7 @@ fn run_replace_subcommand(
           Some(v) => out_lines.push("baseVersion=" + v)
           None => ()
         }
-        CliResult::ok(cli_join(out_lines, "\n") + "\n")
+        CliResult::ok(station_common::join_strings(out_lines, "\n") + "\n")
       }
       Err(e) => CliResult::err(1, "Error: " + e + "\n")
     }
@@ -1368,5 +1266,5 @@ pub fn run_update_command(
     ])
     return CliResult::ok(base_codec::json_stringify(obj) + "\n")
   }
-  CliResult::ok(cli_join(lines, "\n") + "\n")
+  CliResult::ok(station_common::join_strings(lines, "\n") + "\n")
 }

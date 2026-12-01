@@ -1,6 +1,7 @@
 // What the agents spent, the machine's own sessions, the agents' memory and the machine itself
 // (admin/mod.rs: GET /usage, /machine-sessions, /machine-sessions/:runtime/:id, /memory, /host), and what
 // still.fail uses of the machine (GET /resources, POST /resources/processes/:pid/end).
+import { agyMachineRoot } from "../../read/machine.ts";
 import { type Request, type Answer, error, json, param, Refused, segment } from "../request.ts";
 import type { Route, Tools } from "../admin.ts";
 import { cpus, totalmem } from "node:os";
@@ -40,14 +41,14 @@ export const routes = (tools: Tools): Route[] => {
   const { read, host } = tools;
   return [
     // Sessions this machine's own Claude Code and Codex kept (in a terminal), to go on with one in a chat.
-    { method: "GET", pattern: /^\/machine-sessions$/, handle: async (r: Request) => read(r, "machineSessions", {}) },
+    { method: "GET", pattern: /^\/machine-sessions$/, handle: async (r: Request) => read(r, "machineSessions", agyMachineRoot(r.viewer)) },
     // One of them, to look at before going on with it: what was said, the latest `limit`. As the Rust matches its
     // segments (empty ones dropped, any after the third ignored).
     {
       method: "GET",
       pattern: /^\/+machine-sessions\/+([^/]+)\/+([^/]+)(?:\/.*)?$/,
       handle: async (r: Request, [runtime, id]: string[]) =>
-        read(r, "machineSession", { lang: r.lang, runtime: segment(runtime!), id: segment(id!), limit: param(r, "limit") }),
+        read(r, "machineSession", { ...agyMachineRoot(r.viewer), lang: r.lang, runtime: segment(runtime!), id: segment(id!), limit: param(r, "limit") }),
     },
     // The agents' memory, for the pages to show: the global one, and the shared skills (projects' memories among them).
     // A member of a workspace the station joined sees that workspace's.

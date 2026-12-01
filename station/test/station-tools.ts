@@ -7,6 +7,7 @@ import { browserTools } from "../src/browser/tool.ts";
 import { deviceTools } from "../src/devices/tool.ts";
 import { feishuTools } from "../src/feishu/tool.ts";
 import { loginTools } from "../src/logins/tool.ts";
+import { gitIdentityTools } from "../src/git-identity/module.ts";
 import { rigTools } from "../src/rigs/tool.ts";
 import { searchTools } from "../src/search/tool.ts";
 import { archiveTools } from "../src/tools/archive.ts";
@@ -54,6 +55,7 @@ export function stationTools(): Tool[] {
     ...feedbackTools(none, () => null, () => null),
     ...feishuTools(() => undefined, () => false),
     ...loginTools(none),
+    ...gitIdentityTools(none),
     ...retireTools(none),
     ...versionTools(none),
     ...moveTools(none),

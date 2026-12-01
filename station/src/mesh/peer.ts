@@ -205,6 +205,9 @@ function workspaceFor(cloud: Cloud, target: string, workspace: string | null, ou
 
 /// How long a request's answer is waited for.
 const ANSWER_MS = 30_000;
+/// How long the receiving station waits to read a request's head line (aligned with ANSWER_MS so weak links carrying
+/// large JSON heads do not fail earlier than the caller's own deadline).
+const HEAD_READ_MS = ANSWER_MS;
 /// A connection whose request was not answered in time is kept when its peer is heard within this (the answer is
 /// late, the connection fine), closed when not. Asked three times within it (the addon's `answers`): a relay's round
 /// trip of over a second still answers.
@@ -505,7 +508,10 @@ export function peerCall(
         const watched = watch(target, conn, before);
         const read = await Promise.race([readAll(stream, MAX_MESSAGE), watched.gone]).finally(watched.stop);
         const answer = JSON.parse(read.toString("utf8"));
-        if (typeof answer?.error === "string") throw new Refused(answer.error);
+        if (typeof answer?.error === "string") {
+          if (answer.timeout === true || answer.error === "peer request timed out") throw new Error(answer.error);
+          throw new Refused(answer.error);
+        }
         return answer?.result ?? null;
       }
       const stream = await open(conn);
@@ -548,7 +554,10 @@ export function peerCall(
         if (answer === null && sourceFailed !== null) throw sourceFailed;
       }
       if (answer === null) throw new Error("the other station answered nothing");
-      if (typeof answer?.error === "string") throw new Refused(answer.error);
+      if (typeof answer?.error === "string") {
+        if (answer.timeout === true || answer.error === "peer request timed out") throw new Error(answer.error);
+        throw new Refused(answer.error);
+      }
       const result = answer?.result ?? null;
       if (answer?.bytes !== true) return result;
       if (result === null || typeof result !== "object") throw new Error("bytes after an answer that is no object");
@@ -631,7 +640,14 @@ export function peerCall(
 /// was not current yet (this station just started) was taken for an outsider's for its whole life, every request of
 /// the workspace's own stations refused as sharing no chat until it idled out (2026-10-17). While the roster is not
 /// current a request is refused as that, and the caller asks again.
-export async function servePeer(conn: Connection, cloud: Cloud, remote: Pick<PeerBus, "handle" | "handleOutside" | "hearsOutside">, meshDirectory?: (peer: string, workspace: string, request: any) => Promise<unknown>) {
+export async function servePeer(
+  conn: Connection,
+  cloud: Cloud,
+  remote: Pick<PeerBus, "handle" | "handleOutside" | "hearsOutside">,
+  meshDirectory?: (peer: string, workspace: string, request: any) => Promise<unknown>,
+  timing: { headReadMs?: number } = {},
+) {
+  const headReadMs = timing.headReadMs ?? HEAD_READ_MS;
   const peer = conn.remoteId();
   const outsider = (error: unknown) =>
     cloud.peersCurrent && remote.hearsOutside?.() === true && cloud.state !== null && cloud.home() !== null && peer !== cloud.state.station ? false : error;
@@ -679,7 +695,8 @@ export async function servePeer(conn: Connection, cloud: Cloud, remote: Pick<Pee
   async function answerStream(stream: Stream) {
     const bytes = conn.alpn().equals(PEER_BYTES_ALPN);
     const reader = new Reader(stream, MAX_MESSAGE);
-    let answer: { result?: unknown; error?: string; bytes?: true };
+    let answer: { result?: unknown; error?: string; timeout?: true; bytes?: true };
+    let headTimedOut = false;
     let asked: unknown = null;
     // The request's bytes, and the answer's.
     let incoming: Incoming | null = null;
@@ -692,9 +709,13 @@ export async function servePeer(conn: Connection, cloud: Cloud, remote: Pick<Pee
     let unanswered = true;
     void stream.stopped().then((code) => { if (unanswered && typeof code === "number") void stream.reset(STOPPED).catch(() => {}); }, () => {});
     try {
-      const envelope = bytes
-        ? await within(15_000, reader.line(), "peer request timed out")
-        : JSON.parse((await within(15_000, readAll(stream, MAX_MESSAGE), "peer request timed out")).toString("utf8"));
+      const envelope = await (bytes
+        ? within(headReadMs, reader.line(), "peer request timed out")
+        : within(headReadMs, readAll(stream, MAX_MESSAGE), "peer request timed out").then((buf) => JSON.parse(buf.toString("utf8")))
+      ).catch((err) => {
+        if ((err as Error)?.message === "peer request timed out") headTimedOut = true;
+        throw err;
+      });
       if (typeof envelope?.workspace !== "string") throw new Error("workspace missing");
       asked = envelope.request;
       // A file asked for whole (`whole`, bus.ts) on the transport of before: answered as then, a chunk.
@@ -745,7 +766,7 @@ export async function servePeer(conn: Connection, cloud: Cloud, remote: Pick<Pee
       if (outgoing !== null && !bytes) throw new Error("this answer has bytes the caller's transport cannot take");
       answer = outgoing === null ? { result } : { result, bytes: true };
     } catch (error) {
-      answer = { error: (error as Error).message };
+      answer = headTimedOut ? { error: (error as Error).message, timeout: true } : { error: (error as Error).message };
       outgoing = null;
     }
     // A request this slow has callers giving up at 30 s: said, so who held the station up is found (2026-10-20: nothing

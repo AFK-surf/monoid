@@ -40,7 +40,7 @@
 // - `stillfail-station channel` reaches this process as the launcher's `{"op":"hup"}` (it holds SIGHUP for it):
 //   `answerChannelAsk`.
 
-import { CLOUD_ORIGIN, CloudTransport, cloudEntry } from "../cloud/transport.ts";
+import { CANONICAL_CLOUD_ORIGINS, CloudTransport, cloudEntry } from "../cloud/transport.ts";
 import { createHash, randomBytes } from "node:crypto";
 import { access, mkdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { type FSWatcher, createReadStream, createWriteStream, realpathSync, watch } from "node:fs";
@@ -302,7 +302,10 @@ export class Updates {
   readonly data: string;
   private config: ConfigFile;
   private cloudTransport: CloudTransport;
-  private cloudRequest = (url: string, init?: RequestInit): Promise<Response> => this.origin() === CLOUD_ORIGIN ? this.cloudTransport.fetch(url, init) : fetch(url, init);
+  private cloudRequest = (url: string, init?: RequestInit): Promise<Response> => {
+    const origin = this.origin();
+    return typeof origin === "string" && CANONICAL_CLOUD_ORIGINS.has(origin) ? this.cloudTransport.fetch(url, init) : fetch(url, init);
+  };
   private origin: () => string | null | undefined;
   private env: Env;
   private registry: string;

@@ -1772,35 +1772,6 @@ pub struct AccountsStorePort {
   pub read_pace_rows : (Int64, Int64) -> (Array[(String, Int64, Int64, base_codec::Json)], Array[PaceSpendRow], Array[PaceSpeedRow])
 }
 
-pub fn AccountsStorePort::in_memory() -> AccountsStorePort {
-  let quotas : Map[String, base_codec::Json] = Map::new()
-  let hours : Map[String, (String, Int64, Int64, base_codec::Json)] = Map::new()
-  AccountsStorePort::{
-    save_quota: fn(pid : String, q : base_codec::Json, now_ms : Int64) -> Result[Unit, String] {
-      quotas.set(pid, q)
-      let hw = extract_hour_windows(q)
-      if hw.length() > 0 {
-        let hr = now_ms / ACCOUNTS_HOUR_MS
-        hours.set(pid + ":" + hr.to_string(), (pid, hr, now_ms, base_codec::json_arr(hw)))
-      }
-      Ok(())
-    },
-    load_quota: fn(pid : String) -> Option[base_codec::Json] { quotas.get(pid) },
-    load_all_quotas: fn() -> Map[String, base_codec::Json] { quotas },
-    read_pace_rows: fn(from_hour : Int64, _from_speed_quarter : Int64) -> (Array[(String, Int64, Int64, base_codec::Json)], Array[PaceSpendRow], Array[PaceSpeedRow]) {
-      let qout : Array[(String, Int64, Int64, base_codec::Json)] = []
-      let ks = hours.keys()
-      for i in 0..<ks.length() {
-        match hours.get(ks[i]) {
-          Some((pid, hr, at_v, wj)) if hr >= from_hour => qout.push((pid, hr, at_v, wj))
-          _ => ()
-        }
-      }
-      (qout, [], [])
-    },
-  }
-}
-
 pub fn AccountsStorePort::production(store : WholeStore) -> AccountsStorePort {
   AccountsStorePort::{
     save_quota: fn(pid : String, q : base_codec::Json, now_ms : Int64) -> Result[Unit, String] {
@@ -2613,8 +2584,127 @@ fn login_extract_urls(output : String) -> Array[String] {
   out
 }
 
+/// How a Kiro sign-in noted in `<home>/kiro/account.json` signs in again (`agents/kiro.ts` `kiroMethodNoted`):
+/// `google`, `github` or `builder-id`; AWS Builder ID where none is noted (what `kiro-cli login` chose by itself
+/// before the way could be chosen).
+pub fn kiro_noted_method(text : String) -> String {
+  match base_codec::json_parse(text) {
+    base_codec::JsonParseResult::Ok(j) => match json_field_str(j, "method") {
+      Some(m) if m == "google" || m == "github" || m == "builder-id" => m
+      _ => "builder-id"
+    }
+    base_codec::JsonParseResult::Err(_) => "builder-id"
+  }
+}
+
+/// How `kiro-cli login` and its link name each way a Kiro account is signed in to (`login.ts` `KIRO_NAMES`).
+pub fn kiro_method_name(method : String) -> String {
+  if method == "google" {
+    "Google"
+  } else if method == "github" {
+    "GitHub"
+  } else if method == "builder-id" {
+    "AWS Builder ID"
+  } else {
+    "?"
+  }
+}
+
+/// How far down `kiro-cli login`'s menu each way is: Builder ID, Google, GitHub (`login.ts` `KIRO_DOWN`).
+fn kiro_menu_down(method : String) -> Int {
+  if method == "google" {
+    1
+  } else if method == "github" {
+    2
+  } else {
+    0
+  }
+}
+
+/// Whether `url` is where `kiro-cli login` sends a sign-in of this way: AWS's device page for Builder ID, Kiro's
+/// with the provider named for Google and GitHub (`login.ts` `kiroLink`).
+fn kiro_link(method : String, url : String) -> Bool {
+  if !url.contains("device") {
+    return false
+  }
+  if method == "builder-id" {
+    return url.contains("awsapps.com/")
+  }
+  if !url.contains("kiro.dev/") {
+    return false
+  }
+  match login_url_query_param(url, "login_provider") {
+    Some(p) => admin_ascii_lower(p) == method
+    None => false
+  }
+}
+
+fn login_is_space(c : Int) -> Bool {
+  c == 32 || c == 9 || c == 10 || c == 13
+}
+
+/// Which way `kiro-cli login` says it took (`Select login method · Use with Google`, the line whole): `"other"`
+/// for one not offered here, `None` while it has not said (`login.ts` `kiroChose`).
+pub fn kiro_chose(output : String) -> Option[String] {
+  let parts = output.split("Select login method")
+  let mut took : Option[String] = None
+  for i in 1..<parts.length() {
+    let part = parts[i]
+    let at = part.index_of("Use with ")
+    if at < 0 || part.slice(0, at).trim() != "\u{b7}" {
+      continue
+    }
+    let rest = part.slice(at + 9, part.length())
+    let mut end = -1
+    for j in 0..<rest.length() {
+      let c = rest.code_unit_at(j)
+      if c == 10 || c == 13 {
+        end = j
+        break
+      }
+    }
+    if end < 0 {
+      continue
+    }
+    let said = admin_ascii_lower(rest.slice(0, end))
+    took = Some(if said.contains("google") {
+      "google"
+    } else if said.contains("github") {
+      "github"
+    } else if said.contains("builder id") {
+      "builder-id"
+    } else {
+      "other"
+    })
+  }
+  took
+}
+
+/// Which way the sign-in link `kiro-cli login` gave is for (a link read whole: something follows it); `None`
+/// with none (`login.ts` `kiroLinked`).
+pub fn kiro_linked(output : String) -> Option[String] {
+  let mut whole = output.length()
+  while whole > 0 && !login_is_space(output.code_unit_at(whole - 1)) {
+    whole = whole - 1
+  }
+  let urls = login_extract_urls(output.slice(0, whole))
+  for i in 0..<urls.length() {
+    let u = urls[i]
+    if (u.contains("awsapps.com/") || u.contains("kiro.dev/")) && u.contains("device") {
+      for m in ["builder-id", "google", "github"] {
+        if kiro_link(m, u) {
+          return Some(m)
+        }
+      }
+      return Some("other")
+    }
+  }
+  None
+}
+
 /// Parse CLI login output to transition `starting` -> `needs_code` / `needs_approval` (`login.ts:1020`).
-pub fn parse_login_output(job : ProfileLoginJob, output : String) -> Bool {
+/// `kiro`: the way a Kiro sign-in was asked to sign in (a link of another way is not taken).
+pub fn parse_login_output(job : ProfileLoginJob, output : String, kiro : String = "builder-id") -> Bool {
   if job.state != "starting" {
     return false
   }
@@ -2658,7 +2748,7 @@ pub fn parse_login_output(job : ProfileLoginJob, output : String) -> Bool {
       let mut found_url : Option[String] = None
       for i in 0..<urls.length() {
         let u = urls[i]
-        if (u.contains("awsapps.com/") || u.contains("kiro.dev/")) && u.contains("device") {
+        if kiro_link(kiro, u) {
           found_url = Some(u)
           break
         }
@@ -2813,6 +2903,16 @@ pub struct LoginProcBackend {
   pub write_file_mode : (String, Bytes, Int) -> Bool
   /// Returns a SHA-256 fingerprint of the profile's valid persisted credentials (`None` if absent/invalid).
   pub cred_fingerprint : (String, String, String) -> Option[String]
+  /// A command in a pseudo-terminal of its own (Kiro's: only there does it ask how to sign in): event id, program,
+  /// arguments, environment, working directory.
+  pub spawn_pty : (Int64, String, Array[String], Array[String], String) -> Result[station_sys::PtyHandle, String]
+  pub pty_write : (station_sys::PtyHandle, Bytes) -> Bool
+  pub pty_kill : (station_sys::PtyHandle, Int) -> Bool
+  pub pty_close : (station_sys::PtyHandle) -> Bool
+  /// A Kiro sign-in's files set aside and put back: rename, remove, whether one is there.
+  pub rename : (String, String) -> Bool
+  pub unlink : (String) -> Bool
+  pub exists : (String) -> Bool
 }
 
 fn profile_credentials_fingerprint_fs(runtime : String, home_dir : String, sep : String) -> Option[String] {
@@ -2905,6 +3005,83 @@ pub fn LoginProcBackend::production() -> LoginProcBackend {
     cred_fingerprint: fn(runtime : String, home_dir : String, sep : String) -> Option[String] {
       profile_credentials_fingerprint_fs(runtime, home_dir, sep)
     },
+    spawn_pty: fn(ev_id : Int64, program : String, args : Array[String], env : Array[String], cwd : String) -> Result[station_sys::PtyHandle, String] {
+      station_sys::pty_spawn(ev_id, program, args, Some(env), cwd, ACCOUNTS_LOGIN_PTY_COLS, ACCOUNTS_LOGIN_PTY_ROWS, strip_malloc_space_efficient=false)
+    },
+    pty_write: fn(p : station_sys::PtyHandle, data : Bytes) -> Bool {
+      p.write(data)
+    },
+    pty_kill: fn(p : station_sys::PtyHandle, sig : Int) -> Bool {
+      p.kill(sig)
+    },
+    pty_close: fn(p : station_sys::PtyHandle) -> Bool {
+      p.close()
+    },
+    rename: fn(from : String, to : String) -> Bool {
+      station_sys::rename(from, to)
+    },
+    unlink: fn(path : String) -> Bool {
+      station_sys::unlink(path)
+    },
+    exists: fn(path : String) -> Bool {
+      station_sys::stat_raw(path).is_some()
+    },
+  }
+}
+
+/// The terminal a Kiro sign-in runs in: wide, so that its link is printed on one line (`login.ts` `DEVIN_COLS`).
+let ACCOUNTS_LOGIN_PTY_COLS : Int = 1000
+let ACCOUNTS_LOGIN_PTY_ROWS : Int = 40
+/// Between the keys typed into `kiro-cli login`'s menu: it reads an arrow and Enter apart (`login.ts`
+/// `AGY_KEY_GAP_MS`).
+let ACCOUNTS_LOGIN_KEY_GAP_MS : Int64 = 50L
+
+/// A Kiro sign-in in its data directory (`<XDG_DATA_HOME>/kiro-cli`): the database and what SQLite keeps beside it
+/// (`login.ts` `KIRO_SIGN_IN`).
+fn kiro_sign_in_files() -> Array[String] {
+  ["data.sqlite3", "data.sqlite3-wal", "data.sqlite3-shm"]
+}
+
+fn kiro_aside_name(name : String) -> String {
+  name + ".before-sign-in"
+}
+
+fn kiro_data_dir(home_dir : String, sep : String) -> String {
+  nodepath::join(sep, [home_dir, "kiro", "data", "kiro-cli"])
+}
+
+/// Puts the Kiro sign-in set aside back where it was, in place of whatever the sign-in given up left there (all of
+/// it: a log left beside another database would be read into it). Nothing set aside: what is there stays
+/// (`login.ts` `kiroPutBack`).
+pub fn kiro_put_back(backend : LoginProcBackend, data : String, sep : String) -> Unit {
+  let names = kiro_sign_in_files()
+  if !(backend.exists)(nodepath::join(sep, [data, kiro_aside_name(names[0])])) {
+    return
+  }
+  for i in 0..<names.length() {
+    let _ = (backend.unlink)(nodepath::join(sep, [data, names[i]]))
+  }
+  for i in 0..<names.length() {
+    let _ = (backend.rename)(nodepath::join(sep, [data, kiro_aside_name(names[i])]), nodepath::join(sep, [data, names[i]]))
+  }
+}
+
+/// Sets the Kiro sign-in in `data` aside: with it in place `kiro-cli login` only says it is signed in already. One
+/// still set aside (the station ended under a sign-in) is put back first: that sign-in never came to be done
+/// (`login.ts` `kiroSetAside`).
+pub fn kiro_set_aside(backend : LoginProcBackend, data : String, sep : String) -> Unit {
+  kiro_put_back(backend, data, sep)
+  let names = kiro_sign_in_files()
+  for i in 0..<names.length() {
+    let _ = (backend.rename)(nodepath::join(sep, [data, names[i]]), nodepath::join(sep, [data, kiro_aside_name(names[i])]))
+  }
+}
+
+/// Removes the Kiro sign-in set aside: another took its place (`login.ts` `kiroDropAside`).
+pub fn kiro_drop_aside(backend : LoginProcBackend, data : String, sep : String) -> Unit {
+  let names = kiro_sign_in_files()
+  for i in 0..<names.length() {
+    let _ = (backend.unlink)(nodepath::join(sep, [data, kiro_aside_name(names[i])]))
   }
 }
 
@@ -2924,6 +3101,16 @@ struct RunningProfileLogin {
   lang : station_ops::Lang
   expires_mono_ms : Int64
   mut verify_deadline_ms : Option[Int64]
+  /// The terminal its command runs in, where it runs in one (Kiro's): `child` is then only its pid.
+  pty : Option[station_sys::PtyHandle]
+  /// A Kiro sign-in: the way asked for, and where its sign-in is kept (set aside as it started).
+  kiro : Option[String]
+  kiro_data : String
+  /// Its menu answered (once), the keys still to type into it, and when the next is due.
+  mut chose : Bool
+  keys : Array[String]
+  mut key_at : Int
+  mut key_due_ms : Int64
 }
 
 /// Append bytes to a bounded buffer (cap `max_bytes`), preserving valid UTF-8 start boundary when trimmed.
@@ -3008,6 +3195,54 @@ pub fn AccountsLoginManager::draining_count(self : AccountsLoginManager) -> Int 
   self.draining.length()
 }
 
+/// Whether a Kiro sign-in for `data` is currently under way (`login.ts` `kiroSigningIn`).
+fn AccountsLoginManager::kiro_signing_in(self : AccountsLoginManager, data : String) -> Bool {
+  let ks = self.active.keys()
+  for i in 0..<ks.length() {
+    match self.active.get(ks[i]) {
+      Some(r) if r.kiro.is_some() && r.kiro_data == data => return true
+      _ => ()
+    }
+  }
+  false
+}
+
+/// Puts a Kiro sign-in left set aside by a station that ended mid-sign-in back where it was; skipped while a
+/// sign-in of that data directory is under way (`login.ts` `restoreKiro`).
+pub fn AccountsLoginManager::restore_kiro(
+  self : AccountsLoginManager,
+  home_dir : String,
+  sep : String,
+) -> Unit {
+  let data = kiro_data_dir(home_dir, sep)
+  if self.kiro_signing_in(data) {
+    return
+  }
+  kiro_put_back(self.backend, data, sep)
+}
+
+/// Puts back any Kiro sign-in left set aside across local subscription profiles in `cfg_raw` (called on station
+/// startup once the predecessor is gone). Skips borrowed profiles and any profile whose sign-in is under way.
+pub fn AccountsLoginManager::restore_kiro_profiles(
+  self : AccountsLoginManager,
+  cfg_raw : base_codec::Json,
+  data_dir : String,
+  sep : String,
+) -> Unit {
+  let profiles = parse_profiles_from_config(cfg_raw, data_dir, sep)
+  for i in 0..<profiles.length() {
+    let p = profiles[i]
+    if p.borrowed || p.home.length() == 0 {
+      continue
+    }
+    match (p.runtime, p.access_kind) {
+      (Some(station_drivers::RuntimeKind::Kiro), station_drivers::AccessKind::Subscription) =>
+      self.restore_kiro(p.home, sep)
+      _ => ()
+    }
+  }
+}
+
 /// Drain profile IDs whose interactive login just reached `"done"` (for `afterSignIn` quota refresh).
 pub fn AccountsLoginManager::take_completed_profiles(self : AccountsLoginManager) -> Array[String] {
   let out : Array[String] = []
@@ -3035,6 +3270,46 @@ fn AccountsLoginManager::terminate_running(
 ) -> ProfileLoginJob {
   self.active.remove(running.profile)
   self.by_event.remove(running.event_id)
+  running.key_at = running.keys.length()
+  match running.pty {
+    Some(p) => {
+      // A terminal's command is ended outright, its group with it: what it leaves half-written is put back below,
+      // and one closing its database in its own time would remove the log put back beside it.
+      if !running.exited {
+        running.exited = true
+        let _ = (self.backend.pty_kill)(p, station_sys::SIG_TERM)
+        let _ = (self.backend.pty_kill)(p, station_sys::SIG_KILL)
+      }
+      let _ = (self.backend.pty_close)(p)
+    }
+    None => self.end_child(running, force_kill, grace_deadline_ms)
+  }
+  // Kiro's sign-in set aside as it started: removed once another took its place, put back on any other end.
+  match running.kiro {
+    Some(_) => {
+      let db = nodepath::join(running.sep, [running.kiro_data, kiro_sign_in_files()[0]])
+      if state == "done" && (self.backend.exists)(db) {
+        kiro_drop_aside(self.backend, running.kiro_data, running.sep)
+      } else {
+        kiro_put_back(self.backend, running.kiro_data, running.sep)
+      }
+    }
+    None => ()
+  }
+  let done = running.job.clone()
+  done.state = state
+  done.error = error
+  self.finished.set(running.profile, done)
+  done
+}
+
+/// Ends a sign-in's piped command (`terminate_running`): its group told to end, reaped at once or after its grace.
+fn AccountsLoginManager::end_child(
+  self : AccountsLoginManager,
+  running : RunningProfileLogin,
+  force_kill : Bool,
+  grace_deadline_ms : Option[Int64],
+) -> Unit {
   if running.exited {
     // Leader already exited: clean up any lingering descendant in the process group while `waitid(WNOWAIT)`
     // holds the PGID locked (zero PID reuse), then close the handle to reap.
@@ -3057,11 +3332,6 @@ fn AccountsLoginManager::terminate_running(
       }
     }
   }
-  let done = running.job.clone()
-  done.state = state
-  done.error = error
-  self.finished.set(running.profile, done)
-  done
 }
 
 pub fn AccountsLoginManager::get(self : AccountsLoginManager, profile : String) -> Option[ProfileLoginJob] {
@@ -3241,6 +3511,12 @@ pub fn login_build_env(
 }
 
 /// Start an interactive CLI login for a subscription profile, replacing any existing active login.
+///
+/// Kiro's (`kiro`: the way its account is signed in to, AWS Builder ID with none) runs in a terminal of its own, as
+/// `login.ts` has it: only there does `kiro-cli login --use-device-flow` ask how to sign in (with none it asks
+/// nothing and signs in to AWS Builder ID, another account than the same email's Google or GitHub one). The
+/// sign-in there already (`<home>/kiro/data/kiro-cli/data.sqlite3`) is set aside first, since with it in place
+/// the command only says it is signed in; it is put back unless the sign-in is done (`terminate_running`).
 pub fn AccountsLoginManager::start(
   self : AccountsLoginManager,
   profile_id : String,
@@ -3251,6 +3527,7 @@ pub fn AccountsLoginManager::start(
   now_mono_ms : Int64,
   now_wall_ms : Int64,
   lang : station_ops::Lang,
+  kiro : Option[String] = None,
 ) -> ProfileLoginJob {
   let _ = self.cancel(profile_id, now_mono_ms=now_mono_ms)
   self.finished.remove(profile_id)
@@ -3261,22 +3538,22 @@ pub fn AccountsLoginManager::start(
     let khome = nodepath::join(sep, [home_dir, "kiro"])
     let _ = (self.backend.mkdir_p)(khome)
     let _ = (self.backend.mkdir_p)(nodepath::join(sep, [khome, "data"]))
+    let _ = (self.backend.mkdir_p)(nodepath::join(sep, [khome, "data", "kiro-cli"]))
   }
   let before_fp = (self.backend.cred_fingerprint)(runtime, home_dir, sep)
   self.run_seq = self.run_seq + 1L
   let (cmd, args) = login_command_for_runtime(runtime, email_opt, self.backend.env_get)
   let ev_id = self.alloc_event_id()
-  let opts = station_sys::SpawnOptions::{
-    program: cmd,
-    args: args,
-    cwd: home_dir,
-    env: Some(login_build_env(runtime, profile_id, self.run_seq, home_dir, self.no_browser_dir, sep, self.backend, file_creds_stub_dir=self.file_creds_stub_dir)),
-    new_pgid: true,
-    strip_malloc_space_efficient: false,
-    pipe_stdin: true,
-    pipe_stdout: true,
-    pipe_stderr: true,
+  let env = login_build_env(runtime, profile_id, self.run_seq, home_dir, self.no_browser_dir, sep, self.backend, file_creds_stub_dir=self.file_creds_stub_dir)
+  let kiro_method : Option[String] = if runtime == "kiro" {
+    match kiro {
+      Some(m) if m == "google" || m == "github" => Some(m)
+      _ => Some("builder-id")
+    }
+  } else {
+    None
   }
+  let kiro_data = kiro_data_dir(home_dir, sep)
   let job = ProfileLoginJob::{
     profile: profile_id,
     runtime: Some(runtime),
@@ -3288,14 +3565,41 @@ pub fn AccountsLoginManager::start(
     started_at: now_wall_ms,
     expires_at: now_wall_ms + self.timeout_ms,
   }
-  match (self.backend.spawn_proc)(ev_id, opts) {
+  // Its command: Kiro's in a terminal, its sign-in set aside first; any other's on pipes.
+  let spawned : Result[(station_sys::ChildProcess, Option[station_sys::PtyHandle]), String] = if kiro_method.is_some() {
+    kiro_set_aside(self.backend, kiro_data, sep)
+    match (self.backend.spawn_pty)(ev_id, cmd, args, env, home_dir) {
+      Ok(p) => Ok((station_sys::ChildProcess::{ handle: 0L, pid: p.pid }, Some(p)))
+      Err(e) => {
+        kiro_put_back(self.backend, kiro_data, sep)
+        Err(e)
+      }
+    }
+  } else {
+    let opts = station_sys::SpawnOptions::{
+      program: cmd,
+      args: args,
+      cwd: home_dir,
+      env: Some(env),
+      new_pgid: true,
+      strip_malloc_space_efficient: false,
+      pipe_stdin: true,
+      pipe_stdout: true,
+      pipe_stderr: true,
+    }
+    match (self.backend.spawn_proc)(ev_id, opts) {
+      Ok(c) => Ok((c, None))
+      Err(e) => Err(e)
+    }
+  }
+  match spawned {
     Err(err_msg) => {
       job.state = "failed"
       job.error = Some(station_ops::tr(lang, "station.login.cannotRun", [("error", err_msg)]))
       self.finished.set(profile_id, job)
       job.clone()
     }
-    Ok(child) => {
+    Ok((child, pty)) => {
       let running = RunningProfileLogin::{
         profile: profile_id,
         runtime: runtime,
@@ -3312,6 +3616,13 @@ pub fn AccountsLoginManager::start(
         lang: lang,
         expires_mono_ms: now_mono_ms + self.timeout_ms,
         verify_deadline_ms: None,
+        pty: pty,
+        kiro: kiro_method,
+        kiro_data: kiro_data,
+        chose: false,
+        keys: [],
+        key_at: 0,
+        key_due_ms: 0L,
       }
       self.active.set(profile_id, running)
       self.by_event.set(ev_id, profile_id)
@@ -3355,12 +3666,70 @@ pub fn AccountsLoginManager::submit_code(
     running.verify_deadline_ms = Some(now_mono_ms + self.verify_wait_ms)
   }
   let payload = (clean + "\n").to_bytes()
-  if !(self.backend.write_stdin)(running.child, payload) {
+  if !self.type_in(running, payload) {
     let err_msg = station_ops::tr(lang, "station.login.cannotRun", [("error", "stdin closed")])
     let _ = self.terminate_running(running, "failed", Some(err_msg), false, Some(now_mono_ms + 2000L))
     return Err(station_api::ApiError::new(400, err_msg))
   }
   Ok(running.job.clone())
+}
+
+/// Types into a sign-in's command: its terminal where it runs in one, else its stdin.
+fn AccountsLoginManager::type_in(self : AccountsLoginManager, running : RunningProfileLogin, data : Bytes) -> Bool {
+  match running.pty {
+    Some(p) => (self.backend.pty_write)(p, data)
+    None => (self.backend.write_stdin)(running.child, data)
+  }
+}
+
+/// What `kiro-cli login` asks, answered (`login.ts` `kiroAnswer`): how to sign in, once, with the way asked for
+/// (arrows down to it, then Enter, a moment apart: `tick` types those after the first); what it then says it took,
+/// or the link it gives, being another way's ends the sign-in (it would sign in to another account), as does its
+/// saying it is signed in already. Whether the sign-in ended.
+fn AccountsLoginManager::kiro_answer(self : AccountsLoginManager, running : RunningProfileLogin, now_mono_ms : Int64) -> Bool {
+  let method = match running.kiro {
+    Some(m) => m
+    None => return false
+  }
+  if running.job.state != "starting" {
+    return false
+  }
+  if running.output.contains("Already logged in") {
+    let _ = self.terminate_running(running, "failed", Some(station_ops::tr(running.lang, "station.login.kiroAlreadySignedIn")), false, None)
+    return true
+  }
+  let took = match kiro_chose(running.output) {
+    Some(t) => Some(t)
+    None => kiro_linked(running.output)
+  }
+  match took {
+    Some(t) if t != method => {
+      let msg = station_ops::tr(running.lang, "station.login.kiroWrongMethod", [("asked", kiro_method_name(method)), ("took", kiro_method_name(t))])
+      let _ = self.terminate_running(running, "failed", Some(msg), false, None)
+      return true
+    }
+    _ => ()
+  }
+  if !running.chose && running.output.contains("Select login method") {
+    running.chose = true
+    for _i in 0..<kiro_menu_down(method) {
+      running.keys.push("\u{1b}[B")
+    }
+    running.keys.push("\r")
+    self.type_next_key(running, now_mono_ms)
+  }
+  false
+}
+
+/// Types the next key waiting for a sign-in's menu, the one after it due a moment later.
+fn AccountsLoginManager::type_next_key(self : AccountsLoginManager, running : RunningProfileLogin, now_mono_ms : Int64) -> Unit {
+  if running.key_at >= running.keys.length() {
+    return
+  }
+  let key = running.keys[running.key_at]
+  running.key_at = running.key_at + 1
+  let _ = self.type_in(running, key.to_bytes())
+  running.key_due_ms = now_mono_ms + ACCOUNTS_LOGIN_KEY_GAP_MS
 }
 
 /// Cancel an active login job (sending `SIG_TERM` to its process group, holding the handle unreaped
@@ -3394,6 +3763,7 @@ pub fn AccountsLoginManager::handle_sys_event(
   self : AccountsLoginManager,
   ev_id : Int64,
   sev : station_sys::SysEvent,
+  now_mono_ms : Int64 = 0L,
 ) -> (Bool, Bool) {
   if !is_accounts_live_event_id(ev_id) {
     return (false, false)
@@ -3410,9 +3780,12 @@ pub fn AccountsLoginManager::handle_sys_event(
     }
   }
   match sev {
-    station_sys::SysEvent::ProcStdout(data) | station_sys::SysEvent::ProcStderr(data) => {
+    station_sys::SysEvent::ProcStdout(data) | station_sys::SysEvent::ProcStderr(data) | station_sys::SysEvent::PtyData(data) => {
       let raw_text = login_append_utf8_bytes(running.raw_bytes, data, 32768)
       running.output = login_strip_ansi(raw_text)
+      if self.kiro_answer(running, now_mono_ms) {
+        return (true, true)
+      }
       if running.job.state == "verifying" {
         match running.said_after_code {
           Some(prev_buf) => {
@@ -3425,10 +3798,10 @@ pub fn AccountsLoginManager::handle_sys_event(
           None => ()
         }
       }
-      let changed = parse_login_output(running.job, running.output)
+      let changed = parse_login_output(running.job, running.output, kiro=match running.kiro { Some(m) => m, None => "builder-id" })
       (true, changed)
     }
-    station_sys::SysEvent::ProcExit(exit_st) => {
+    station_sys::SysEvent::ProcExit(exit_st) | station_sys::SysEvent::PtyExit(exit_st) => {
       running.exited = true
       if exit_st.code == 0 && exit_st.signal == 0 {
         let after_fp = (self.backend.cred_fingerprint)(running.runtime, running.home_dir, running.sep)
@@ -3497,6 +3870,10 @@ pub fn AccountsLoginManager::tick(self : AccountsLoginManager, now_mono_ms : Int
   for i in 0..<ks.length() {
     match self.active.get(ks[i]) {
       Some(running) => {
+        // timer: the gap between the keys typed into a sign-in's menu (it reads an arrow and Enter apart)
+        if running.key_at < running.keys.length() && now_mono_ms >= running.key_due_ms {
+          self.type_next_key(running, now_mono_ms)
+        }
         if now_mono_ms >= running.expires_mono_ms {
           let _ = self.terminate_running(running, "failed", Some(station_ops::tr(running.lang, "station.login.timedOut")), true, None)
           changed = true

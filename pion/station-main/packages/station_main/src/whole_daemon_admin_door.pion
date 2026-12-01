@@ -814,6 +814,7 @@ fn WholeDaemonRuntime::process_admin_request_stream_rx(self : WholeDaemonRuntime
             remote_id: pv_remote,
             is_front: pv_front,
             ws: Some(caller_ws),
+            device_scope: None,
             mode: pmode,
             rx_buf: Bytes::new(0),
             local_sock: -1L,
@@ -983,7 +984,7 @@ fn WholeDaemonRuntime::replay_early_admin_streams(self : WholeDaemonRuntime, ctx
   }
   let now_w = host_shim::wall_ms()
   let now_s = (now_w / 1000L).to_double()
-  let roster = build_cloud_roster(ctx.cloud, now_s, ctx.cloud.peers_current)
+  let roster = build_cloud_roster(ctx.cloud, now_s, ctx.cloud.peers_current, rig_adds=Some(ctx.rig_adds))
   let mut conn_closed = false
   for i in 0..<entries.length() {
     let entry = entries[i]
@@ -1055,6 +1056,7 @@ fn WholeDaemonRuntime::process_admin_control_bytes(self : WholeDaemonRuntime, ct
           now_s,
           device_keys=Some(st.device_keys),
           on_device_keys_cleared=Some(save_dk),
+          seen_devices=Some(st.seen_devices),
         ) {
           Ok(vm) => {
             aconn.iat = vm.iat
@@ -1102,6 +1104,7 @@ fn WholeDaemonRuntime::process_admin_control_bytes(self : WholeDaemonRuntime, ct
           prior_lock=prior_lock,
           device_keys=Some(st.device_keys),
           on_device_keys_cleared=Some(save_dk),
+          seen_devices=Some(st.seen_devices),
         ) {
           Ok(vm) => {
             aconn.iat = vm.iat

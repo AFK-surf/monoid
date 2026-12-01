@@ -46,6 +46,7 @@ import { FeaturesLive } from "./features.ts";
 import { FeedbackLive } from "./feedback/module.ts";
 import { AgentHomeLive } from "./agenthome/module.ts";
 import { LoginsLive } from "./logins/module.ts";
+import { GitIdentityLive } from "./git-identity/module.ts";
 import { DriveTransfersLive } from "./drive/module.ts";
 import { UsageLive } from "./usage/module.ts";
 import { ElevationLive } from "./elevation/module.ts";
@@ -113,7 +114,7 @@ const command =
     ? "worktree"
     : args.find((a, i) => !a.startsWith("--") && !(i > 0 && args[i - 1].startsWith("--") && args[i - 1] !== "--with-parent"));
 /// Flags that take a value: what follows them is no command's argument.
-const VALUED = ["--data", "--provider", "--lock", "--rig", "--workspace"];
+const VALUED = ["--data", "--provider", "--lock", "--rig", "--workspace", "--person"];
 /// How often the main thread's longest hold is looked at, and from how long a hold is said.
 const HELD_EVERY_MS = 10_000;
 const HELD_MS = 1_000;
@@ -125,7 +126,7 @@ try {
 } catch {}
 
 function usage(): never {
-  console.error("usage: stillfail-station run --app DIR [--port N] [--data DIR] | enroll <cloud> <token> [--provider stillfail|comma] [--lock HASH] [--rig HASH] [--join | --stay] | status | id | channel [stable|beta] | update [--beta|--stable] --app DIR | lock status | lock reset [--workspace ID] | heap");
+  console.error("usage: stillfail-station run --app DIR [--port N] [--data DIR] | enroll <cloud> <token> [--provider stillfail|comma] [--lock HASH] [--rig HASH] [--join | --stay] | status | id | channel [stable|beta] | update [--beta|--stable] --app DIR | lock status | lock reset [--workspace ID | --person ACCOUNT] | heap");
   process.exit(2);
 }
 
@@ -274,7 +275,7 @@ function run() {
   );
   const station = Layer.mergeAll(MeshLive, Loopback(control), StatusLive, AwakeLive, CheckpointsLive, BecameRig).pipe(
     // The station's parts in its own process (parts.ts), made before the mesh answers anyone: each says what it adds.
-    Layer.provideMerge(Layer.mergeAll(VaultLive, PasswordsLive, AdbLive, BrowserLive, LinksLive, FeedbackLive, AgentHomeLive, LoginsLive, DriveTransfersLive, UsageLive, ElevationLive, ScreenServiceLive, ResourcesLive, SearchLive, SlackLive, FeishuLive, CommaLive, GroupLive, WorkspaceConnectsLive, ModelsLive, RigsLive, MixedRigLive, DevicesLive, CopiesLive, MovesLive, TerminalsLive, FeaturesLive)),
+    Layer.provideMerge(Layer.mergeAll(VaultLive, PasswordsLive, AdbLive, BrowserLive, LinksLive, FeedbackLive, AgentHomeLive, LoginsLive, GitIdentityLive, DriveTransfersLive, UsageLive, ElevationLive, ScreenServiceLive, ResourcesLive, SearchLive, SlackLive, FeishuLive, CommaLive, GroupLive, WorkspaceConnectsLive, ModelsLive, RigsLive, MixedRigLive, DevicesLive, CopiesLive, MovesLive, TerminalsLive, FeaturesLive)),
     Layer.provideMerge(AdminApi.layer),
     Layer.provideMerge(AgentsLive(control)),
     Layer.provideMerge(RigSide.layer),
@@ -651,8 +652,12 @@ switch (command) {
   case "lock": {
     const [, what] = positionals(args, VALUED);
     const workspace = flag(args, "--workspace");
-    if ((what !== "status" && what !== "reset") || (workspace !== undefined && what !== "reset")) usage();
-    console.log(lockCommand(data, what, workspace));
+    const person = flag(args, "--person");
+    // (a flag named with no value is no request for the whole lock reset)
+    const none = (v: string | undefined) => !v || v.startsWith("--");
+    if ((args.includes("--person") && none(person)) || (args.includes("--workspace") && none(workspace))) usage();
+    if ((what !== "status" && what !== "reset") || ((workspace !== undefined || person !== undefined) && what !== "reset") || (workspace !== undefined && person !== undefined)) usage();
+    console.log(lockCommand(data, what, workspace, person));
     break;
   }
   case "status":

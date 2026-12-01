@@ -80,6 +80,8 @@ function stations(answeredAtFirst = true) {
           return Effect.succeed(1);
         }),
       answered: (_sub: string) => answered.value,
+      // (its word: what it keeps, as a read of it answers, views/lock.ts `personalStations` `words`)
+      words: (_sub: string) => ({ required: ["st"], said: new Map([["st", [...kept.values()]]]) }),
     },
   };
 }

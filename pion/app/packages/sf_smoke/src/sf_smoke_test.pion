@@ -25,11 +25,17 @@ import "signals"
 import "ui"
 import "view"
 
+fn check_smoke(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic(msg)
+  }
+}
+
 test "cross_workspace_sf_probe_zero_invar_conflict_4fps" {
   sfapp_assets_native::register_all()
-  debug_assert(sfbase::has_inter_face(), "sfbase registered Inter font")
-  debug_assert(sfbase::share_file_count() == 2, "sfbase registered 2 share fonts")
-  debug_assert(core::served() == 0, "core starts unserved")
+  check_smoke(sfbase::has_inter_face(), "sfbase registered Inter font")
+  check_smoke(sfbase::share_file_count() == 2, "sfbase registered 2 share fonts")
+  check_smoke(core::served() == 0, "core starts unserved")
   let _ = sfbase::share_face
   let _ = settings::Route::Home
   let _ = gallery::thumbhash_image
@@ -48,8 +54,8 @@ test "cross_workspace_sf_probe_zero_invar_conflict_4fps" {
     let fps = fps_tiers[i]
     let period = 1000.0 / fps
     let demos = app_state::default_demo_chats()
-    debug_assert(demos.length() >= 1, "app_state demo chats available")
-    debug_assert(sf::sf_version_tag() == "sf-m1.1-prep", "sf cross-workspace tag")
+    check_smoke(demos.length() >= 1, "app_state demo chats available")
+    check_smoke(sf::sf_version_tag() == "sf-m1.1-prep", "sf cross-workspace tag")
     let title_sig = signals::signal(demos[0].title)
     let t = ui::Tester::tree(
       fn(root : view::View) {
@@ -62,11 +68,11 @@ test "cross_workspace_sf_probe_zero_invar_conflict_4fps" {
     let t0 = t.time()
     t.run_shown(period * 2.0)
     let dt = t.time() - t0
-    debug_assert(dt >= period * 1.5, "Tester stepped on configured frame period")
-    debug_assert(t.find("Invar Vertical Slice").is_some(), "sf_probe_badge rendered app_state title signal")
+    check_smoke(dt >= period * 1.5, "Tester stepped on configured frame period")
+    check_smoke(t.find("Invar Vertical Slice").is_some(), "sf_probe_badge rendered app_state title signal")
     title_sig.set("Updated Cross-Workspace Signal")
     t.run_shown(period * 2.0)
-    debug_assert(t.find("Updated Cross-Workspace Signal").is_some(), "reactive update propagated across workspaces")
+    check_smoke(t.find("Updated Cross-Workspace Signal").is_some(), "reactive update propagated across workspaces")
     t.dispose()
   }
 }

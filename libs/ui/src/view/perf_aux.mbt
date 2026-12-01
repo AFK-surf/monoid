@@ -24,6 +24,8 @@ priv struct PerfAux {
   ox_unplaced_val : Array[Double]
   ox_placed_epoch : Array[Int]
   ox_placed_val : Array[Double]
+  soft_min_seen : Array[Int]
+  soft_min_due : Array[Int]
 }
 
 ///|
@@ -83,6 +85,8 @@ fn Tree::perf_aux(self : Tree) -> PerfAux {
         ox_unplaced_val: [],
         ox_placed_epoch: [],
         ox_placed_val: [],
+        soft_min_seen: [],
+        soft_min_due: [],
       }
       let pair = (self, aux)
       tree_perf_auxs.val.push(pair)
@@ -115,6 +119,8 @@ fn Tree::perf_aux_clear(self : Tree) -> Unit {
     aux.ox_unplaced_val.clear()
     aux.ox_placed_epoch.clear()
     aux.ox_placed_val.clear()
+    aux.soft_min_seen.clear()
+    aux.soft_min_due.clear()
     tree_perf_auxs.val = if arr.is_empty() { [] } else { arr.copy() }
   }
 }
@@ -146,6 +152,7 @@ fn Tree::ox_invalidate(self : Tree) -> Unit {
 /// Run `@flex.measured_height` and invalidate `layout_mark_epoch` because `size_node -> touch`
 /// clears `dirty = false` outside `@flex.compute` without advancing `@flex.computes()`.
 fn Tree::measured_height_of(self : Tree, node : @flex.Node, width : Double) -> Double {
+  self.flush_soft_min()
   let h = @flex.measured_height(node, width)
   self.layout_marks_invalidate()
   h
@@ -154,9 +161,49 @@ fn Tree::measured_height_of(self : Tree, node : @flex.Node, width : Double) -> D
 ///|
 /// Run `@flex.measured_width` and invalidate `layout_mark_epoch` for the same reason as `measured_height_of`.
 fn Tree::measured_width_of(self : Tree, node : @flex.Node, height : Double) -> Double {
+  self.flush_soft_min()
   let w = @flex.measured_width(node, height)
   self.layout_marks_invalidate()
   w
+}
+
+///|
+/// Queue node `at` for deferred `soft_min_applied_now` before the next flex compute/measure,
+/// deduplicating repeated setter calls on the same dirty node in O(1).
+fn Tree::soft_min_queue(self : Tree, at : Int) -> Unit {
+  let aux = self.perf_aux()
+  ensure_int_slot(aux.soft_min_seen, at)
+  if aux.soft_min_seen.unsafe_get(at) == 0 {
+    aux.soft_min_seen.unsafe_set(at, 1)
+    aux.soft_min_due.push(at)
+  }
+}
+
+///|
+/// Recompute queued `soft_min` values once per dirty node right before flex layout or measurement.
+/// Pops entries and clears `soft_min_seen` before running `soft_min_applied_now` so reentrant
+/// `flush_soft_min` calls (e.g. a synchronous frame inside `on_due`) cannot read past `due` or drop
+/// newly queued slots.
+fn Tree::flush_soft_min(self : Tree) -> Unit {
+  match self.perf_aux_opt() {
+    Some(aux) => {
+      let due = aux.soft_min_due
+      if due.is_empty() {
+        return
+      }
+      let seen = aux.soft_min_seen
+      while !due.is_empty() {
+        let at = due.unsafe_pop()
+        if at >= 0 && at < seen.length() {
+          seen.unsafe_set(at, 0)
+        }
+        if at >= 0 && at < self.nodes.length() && self.nodes.unsafe_get(at).live {
+          self.soft_min_applied_now(at)
+        }
+      }
+    }
+    None => ()
+  }
 }
 
 ///|
@@ -244,6 +291,9 @@ fn Tree::perf_slot_recycled(self : Tree, at : Int) -> Unit {
       }
       if at < aux.kids_seek_seen.length() {
         aux.kids_seek_seen.unsafe_set(at, 0)
+      }
+      if at < aux.soft_min_seen.length() {
+        aux.soft_min_seen.unsafe_set(at, 0)
       }
       aux.ox_rev = aux.ox_rev + 1
     }
@@ -454,4 +504,38 @@ fn Tree::estimate_origin_x_with_aux(self : Tree, aux : PerfAux, at : Int) -> Dou
     aux.ox_cache_flex_gen = flex_gen
   }
   self.ox_eval(aux, aux.ox_cache_epoch, at)
+}
+
+///|
+/// Revision of the tree's draw order when up to date and non-empty, or -1 when `order_due` or empty.
+pub fn Tree::order_rev(self : Tree) -> Int {
+  if self.order_due || self.order.is_empty() {
+    -1
+  } else {
+    self.work.orders
+  }
+}
+
+///|
+/// Position of live node `id` in the current draw order (`>= 0`), or -1 when `order_due`, dead, or not in `order`.
+pub fn Tree::order_pos_of(self : Tree, id : NodeId) -> Int {
+  if self.order_due || id.at < 0 || id.at >= self.nodes.length() || id.at >= self.order_of.length() {
+    return -1
+  }
+  let n = self.nodes.unsafe_get(id.at)
+  if !n.live || n.gen != id.gen {
+    return -1
+  }
+  self.order_of.unsafe_get(id.at)
+}
+
+///|
+/// Exclusive end index in `order` of the subtree rooted at draw-order position `ord`, or -1 when `order_due` or out of
+/// range.
+pub fn Tree::order_end_at(self : Tree, ord : Int) -> Int {
+  if self.order_due || ord < 0 || ord >= self.order_end.length() {
+    -1
+  } else {
+    self.order_end.unsafe_get(ord)
+  }
 }

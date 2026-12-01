@@ -108,7 +108,7 @@ test "w17e2a_r2 wire payloads: task.start spec, task.collected release, login.ca
 
 test "w17e2a_r2 McpServer indirect station_tool routing, UNBOUND_REFUSAL, and unprotected peer guard" {
   let cap = station_whole::DeferredMcpCapture::new()
-  let fs = station_whole::mem_job_fs_port(fn() -> Int64 { 1000L })
+  let fs = mem_job_fs_port(fn() -> Int64 { 1000L })
   let store_port = station_whole::McpSessionStorePort::{
     session_exists: fn(_s : String) -> Bool { true },
     session_workspace: fn(_s : String) -> String { "/tmp/ws1" },
@@ -334,7 +334,7 @@ test "w17e2a_r4 virtual-clock chunk idle renewal: >120s total succeeds; >120s mi
 }
 
 test "w17e2a_r4 remote task push ref, task.changed notice, session.close on archive, and dual-path task.prepare" {
-  let fs = station_whole::mem_job_fs_port(fn() -> Int64 { 1000L })
+  let fs = mem_job_fs_port(fn() -> Int64 { 1000L })
   let outbox = station_whole::RemoteTaskOutbox::new("/tmp/r4-outbox", fs)
   let push_ref = station_whole::remote_outgoing_ref("ws-1", "sess-r4", "rig-1", "build-job")
   r2_assert(push_ref.length() == 64, "remote_outgoing_ref must be 64-hex sha256")

@@ -67,6 +67,12 @@ fn smoke_auth_scheme() -> String {
   s
 }
 
+fn check_bridge(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic(msg)
+  }
+}
+
 fn test_last_posted_str() -> String {
   let p = c_test_last_posted()
   let s = cstr_to_str(p)
@@ -78,32 +84,32 @@ test "core native bridge defaults cleanly without engine" {
   c_test_uninstall()
   let d = "/tmp/unused"
   let o = "https://app.still.fail"
-  debug_assert(
+  check_bridge(
     c_smoke_mbc_start(str_data_ptr(d), d.length().to_int64(), str_data_ptr(o), o.length().to_int64(), 0L) == 0L,
     "no engine returns 0",
   )
-  debug_assert(c_smoke_mbc_has_web_auth() == 0L, "no web auth without engine")
-  debug_assert(smoke_auth_scheme() == "stillfail", "default auth scheme")
-  debug_assert(c_smoke_mbc_now_ms() >= 0.0, "monotonic clock non-negative")
-  debug_assert(c_smoke_mbc_wall_ms() > 1700000000000.0, "wall clock valid epoch ms")
+  check_bridge(c_smoke_mbc_has_web_auth() == 0L, "no web auth without engine")
+  check_bridge(smoke_auth_scheme() == "stillfail", "default auth scheme")
+  check_bridge(c_smoke_mbc_now_ms() >= 0.0, "monotonic clock non-negative")
+  check_bridge(c_smoke_mbc_wall_ms() > 1700000000000.0, "wall clock valid epoch ms")
 }
 
 test "core native bridge loopback start, send, send_bytes, screen, stop" {
   c_test_install_loopback()
-  debug_assert(smoke_auth_scheme() == "stillfail-test", "custom auth scheme from engine")
+  check_bridge(smoke_auth_scheme() == "stillfail-test", "custom auth scheme from engine")
   let d = "/tmp/pion-core-test"
   let o = "https://app.still.fail"
-  debug_assert(
+  check_bridge(
     c_smoke_mbc_start(str_data_ptr(d), d.length().to_int64(), str_data_ptr(o), o.length().to_int64(), 1L) == 1L,
     "start returns 1",
   )
-  debug_assert(c_test_starts() == 1L, "engine start invoked once")
+  check_bridge(c_test_starts() == 1L, "engine start invoked once")
 
   let msg1 = "{\"id\":1,\"call\":\"accounts.list\"}"
   c_smoke_mbc_send(str_data_ptr(msg1), msg1.length().to_int64())
-  debug_assert(c_test_sends() == 1L, "send count 1")
-  debug_assert(c_test_last_blen() == 0L, "plain send blen 0")
-  debug_assert(test_last_posted_str() == msg1, "loopback echoed JSON via post")
+  check_bridge(c_test_sends() == 1L, "send count 1")
+  check_bridge(c_test_last_blen() == 0L, "plain send blen 0")
+  check_bridge(test_last_posted_str() == msg1, "loopback echoed JSON via post")
 
   let msg2 = "{\"id\":2,\"call\":\"upload\"}"
   let payload = "hello-bytes".to_bytes()
@@ -113,41 +119,41 @@ test "core native bridge loopback start, send, send_bytes, screen, stop" {
     bytes_data_ptr(payload),
     payload.length().to_int64(),
   )
-  debug_assert(c_test_sends() == 2L, "send count 2")
-  debug_assert(c_test_last_blen() == 11L, "send_bytes passed exact byte length")
-  debug_assert(test_last_posted_str() == msg2, "loopback echoed send_bytes JSON")
+  check_bridge(c_test_sends() == 2L, "send count 2")
+  check_bridge(c_test_last_blen() == 11L, "send_bytes passed exact byte length")
+  check_bridge(test_last_posted_str() == msg2, "loopback echoed send_bytes JSON")
 
-  debug_assert(c_smoke_mbc_screen_ack(1.0, 42.0) == 1L, "screen_ack positive call")
-  debug_assert(c_smoke_mbc_screen_ack(0.0, 42.0) == 0L, "screen_ack zero call")
+  check_bridge(c_smoke_mbc_screen_ack(1.0, 42.0) == 1L, "screen_ack positive call")
+  check_bridge(c_smoke_mbc_screen_ack(0.0, 42.0) == 0L, "screen_ack zero call")
   let inp = "{\"type\":\"key\"}"
-  debug_assert(c_smoke_mbc_screen_input(1.0, str_data_ptr(inp), inp.length().to_int64()) == 1L, "screen_input positive call")
-  debug_assert(c_smoke_mbc_screen_input(0.0, str_data_ptr(inp), inp.length().to_int64()) == 0L, "screen_input zero call")
+  check_bridge(c_smoke_mbc_screen_input(1.0, str_data_ptr(inp), inp.length().to_int64()) == 1L, "screen_input positive call")
+  check_bridge(c_smoke_mbc_screen_input(0.0, str_data_ptr(inp), inp.length().to_int64()) == 0L, "screen_input zero call")
 
   c_smoke_mbc_stop()
-  debug_assert(c_test_stops() == 1L, "engine stop invoked once")
-  debug_assert(c_test_drops() == 1L, "post_drop invoked on stop")
+  check_bridge(c_test_stops() == 1L, "engine stop invoked once")
+  check_bridge(c_test_drops() == 1L, "post_drop invoked on stop")
   c_test_uninstall()
 }
 
 test "core native bridge web_auth escapes JSON for url and error callbacks" {
   c_test_install_loopback()
-  debug_assert(c_smoke_mbc_has_web_auth() == 1L, "loopback exposes web_auth")
+  check_bridge(c_smoke_mbc_has_web_auth() == 1L, "loopback exposes web_auth")
   let u = "stillfail-test://cb?q=\"a\\b\"\n"
   let sc = "stillfail-test"
-  debug_assert(
+  check_bridge(
     c_smoke_mbc_web_auth(7L, str_data_ptr(u), u.length().to_int64(), str_data_ptr(sc), sc.length().to_int64()) == 1L,
     "web_auth url callback invoked",
   )
-  debug_assert(
+  check_bridge(
     test_last_posted_str() == "{\"mbui_auth\":7,\"url\":\"stillfail-test://cb?q=\\\"a\\\\b\\\"\\u000a\"}",
     "web_auth url escaped quotes, backslashes, and control chars",
   )
   let e = "err:bad \"token\"\t!"
-  debug_assert(
+  check_bridge(
     c_smoke_mbc_web_auth(9L, str_data_ptr(e), e.length().to_int64(), str_data_ptr(sc), sc.length().to_int64()) == 1L,
     "web_auth error callback invoked",
   )
-  debug_assert(
+  check_bridge(
     test_last_posted_str() == "{\"mbui_auth\":9,\"error\":\"bad \\\"token\\\"\\u0009!\"}",
     "web_auth error escaped JSON",
   )
@@ -158,12 +164,12 @@ test "core native bridge empty data_dir emits fatal" {
   c_test_install_loopback()
   let d = ""
   let o = "https://app.still.fail"
-  debug_assert(
+  check_bridge(
     c_smoke_mbc_start(str_data_ptr(d), 0L, str_data_ptr(o), o.length().to_int64(), 0L) == 1L,
     "start with empty dir returns 1",
   )
-  debug_assert(c_test_starts() == 0L, "engine start skipped without dir")
-  debug_assert(
+  check_bridge(c_test_starts() == 0L, "engine start skipped without dir")
+  check_bridge(
     test_last_posted_str() == "{\"fatal\":\"no place for the core's files\"}",
     "empty dir emits fatal JSON",
   )

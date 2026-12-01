@@ -79,7 +79,9 @@ type LocalChange =
   | { kind: "changing"; station: string }
   | { kind: "letGo"; station: string; thread: number }
   /// A vault request decided here (`request`): update its card in the chat and the pending list.
-  | { kind: "vault"; request: string };
+  | { kind: "vault"; request: string }
+  /// A chat's migration failure dismissed locally on `station`.
+  | { kind: "moveFailed"; station: string };
 
 /// How a vault request decided here went, as its station restates its card (station/src/vault/secrets.ts #settle).
 export type VaultOutcome = { status: "granted" | "denied"; scope?: "once" | "hour" | "chat"; timeout?: { kind: "idle" | "fixed"; seconds: number }; browse?: { workspaces: number; items: number } };
@@ -90,6 +92,8 @@ const OUTBOX = "outbox";
 const PENDING = "pending";
 const FIRST = "first";
 const CHANGING = "changing";
+const MOVE_FAILED_DISMISSED_META = "moveFailedDismissed";
+const MOVE_FAILED_DISMISSED_LIMIT = 200;
 
 export class Local {
   readonly #data: Data;
@@ -117,10 +121,14 @@ export class Local {
   readonly #lettingGo: { station: string; thread: number; seq: number; done?: number }[] = [];
   /// Vault requests decided here (their cards' `vault`) and how: the latest few.
   readonly #vaultDecided: { request: string; outcome: VaultOutcome }[] = [];
+  /// Dismissed chat migration failures by `station` -> (`session` -> dismissed `at`).
+  readonly #moveFailedDismissed = new Map<string, Map<string, number>>();
+  /// Stations whose dismissed chat migration failures belong to each opened `AccountDb`.
+  readonly #moveFailedDbStations = new WeakMap<AccountDb, Set<string>>();
   /// What reads each kind of it, by what it is of (reactive.ts Marks): made again as that changes. A chat's outbox and
   /// what is let go of in it by `station thread`; a chat asked for by its key; an agent's first messages by `station key`;
   /// a vault request by its id; the changes of a station by the station.
-  readonly #seen = { outbox: new Marks(), pending: new Marks(), first: new Marks(), letGo: new Marks(), vault: new Marks(), changing: new Marks() };
+  readonly #seen = { outbox: new Marks(), pending: new Marks(), first: new Marks(), letGo: new Marks(), vault: new Marks(), changing: new Marks(), moveFailed: new Marks() };
   /// Single-pass per-DB snapshot captured during `opened(db)` so `resumeFor(db)` avoids re-reading and re-parsing
   /// `outbox`/`first`/`changing` tables a second time on startup and never collides across DBs.
   readonly #openedRows = new WeakMap<AccountDb, { changing: [string, number][]; firsts: [string, string][]; outboxes: [string, number, J[]][] }>();
@@ -164,6 +172,35 @@ export class Local {
       if (!this.#changing.some((x) => x.station === c.station && x.id === c.id)) this.#changing.push(c);
     }
     for (const c of this.#changing) this.#changes = Math.max(this.#changes, c.id);
+    const prevMoveStations = this.#moveFailedDbStations.get(db);
+    if (prevMoveStations !== undefined) {
+      for (const st of prevMoveStations) this.#moveFailedDismissed.delete(st);
+      prevMoveStations.clear();
+    }
+    const rawMoveDismissed = db.meta(MOVE_FAILED_DISMISSED_META);
+    if (rawMoveDismissed !== null) {
+      try {
+        const parsed = JSON.parse(rawMoveDismissed) as unknown;
+        if (Array.isArray(parsed)) {
+          const stations = prevMoveStations ?? new Set<string>();
+          this.#moveFailedDbStations.set(db, stations);
+          for (const item of parsed) {
+            if (!Array.isArray(item) || item.length < 3) continue;
+            const [st, sess, ts] = item;
+            if (typeof st !== "string" || typeof sess !== "string" || typeof ts !== "number" || !Number.isFinite(ts) || ts <= 0) continue;
+            let bySession = this.#moveFailedDismissed.get(st);
+            if (bySession === undefined) {
+              bySession = new Map();
+              this.#moveFailedDismissed.set(st, bySession);
+            }
+            if (ts > (bySession.get(sess) ?? 0)) bySession.set(sess, ts);
+            stations.add(st);
+          }
+        }
+      } catch {
+        // Ignore malformed persisted dismissals.
+      }
+    }
     this.#openedRows.set(db, { changing, firsts, outboxes });
   }
 
@@ -181,6 +218,7 @@ export class Local {
       case "letGo": return seen.letGo.touch(`${change.station} ${change.thread}`);
       case "vault": return seen.vault.touch(change.request);
       case "changing": return seen.changing.touch(change.station);
+      case "moveFailed": return seen.moveFailed.touch(change.station);
     }
   }
 
@@ -1072,7 +1110,61 @@ export class Local {
   outgoing(station: string, thread: number, seq: number): string | undefined {
     return this.delivered.get(join([station, thread, seq]));
   }
+
+  /// Dismisses a chat's failed migration notice locally (persisted in `AccountDb` meta until a newer `at` arrives).
+  dismissMoveFailed(station: string, session: string, at: number): void {
+    let bySession = this.#moveFailedDismissed.get(station);
+    if (bySession === undefined) {
+      bySession = new Map();
+      this.#moveFailedDismissed.set(station, bySession);
+    }
+    const prev = bySession.get(session) ?? 0;
+    if (at <= prev) return;
+    bySession.set(session, at);
+    const db = this.#data.of(station);
+    if (db !== undefined) {
+      let stations = this.#moveFailedDbStations.get(db);
+      if (stations === undefined) {
+        stations = new Set();
+        this.#moveFailedDbStations.set(db, stations);
+      }
+      stations.add(station);
+      if (!db.readOnly) {
+        const entries: [string, string, number][] = [];
+        for (const st of stations) {
+          const map = this.#moveFailedDismissed.get(st);
+          if (map === undefined) continue;
+          for (const [sess, ts] of map) entries.push([st, sess, ts]);
+        }
+        entries.sort((a, b) => b[2] - a[2]);
+        const kept = entries.slice(0, MOVE_FAILED_DISMISSED_LIMIT);
+        if (kept.length < entries.length) {
+          for (const st of stations) this.#moveFailedDismissed.delete(st);
+          stations.clear();
+          for (const [st, sess, ts] of kept) {
+            let m = this.#moveFailedDismissed.get(st);
+            if (m === undefined) {
+              m = new Map();
+              this.#moveFailedDismissed.set(st, m);
+            }
+            m.set(sess, ts);
+            stations.add(st);
+          }
+        }
+        db.setMeta(MOVE_FAILED_DISMISSED_META, JSON.stringify(kept));
+      }
+    }
+    this.#changed({ kind: "moveFailed", station });
+  }
+
+  /// Locally dismissed migration failure timestamps for `station`, keyed by session.
+  moveFailedDismissed(station: string): ReadonlyMap<string, number> {
+    this.#seen.moveFailed.read(station);
+    return this.#moveFailedDismissed.get(station) ?? EMPTY_NUM_MAP;
+  }
 }
+
+const EMPTY_NUM_MAP: ReadonlyMap<string, number> = new Map();
 
 /// What an outbox entry sends to its station: its words, files and quotes, and the app it was sent from if said.
 export function sentAs(entry: J): J {

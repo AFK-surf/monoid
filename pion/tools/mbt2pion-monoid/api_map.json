@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "monoid_source_commit": "6ef00a71b63a0221bab1d9b77220477597aca57e",
-  "invar_target_commit": "c0a819c7ca8009a7e0dcf836a0aea3032c9573ef",
+  "monoid_source_commit": "7c9b07d46e09b4bc722dfffe1f4566a9dc88888b",
+  "invar_target_commit": "ba17b288698895078d1a2c8c9a8603be0298c07f",
   "scope": "libs/ui/src/controls (260 production files)",
   "pkg_aliases": {
     "glass": "lg",
@@ -22,9 +22,9 @@
   },
   "denominators": {
     "production_files": 260,
-    "production_loc": 74720,
+    "production_loc": 74762,
     "source_reachable_symbols": 537,
-    "source_reachable_calls": 7542,
+    "source_reachable_calls": 7550,
     "target_signature_exact_matched": 334,
     "target_signature_diff": 152,
     "target_missing_source_sig": 6,
@@ -2456,8 +2456,9 @@
         "param_labels: mbui=[radius?, solid?, merge?, active?, shadow?, solid_edge?, clips?] vs invar=[radius?, solid?, merge?, active~, shadow~, solid_edge~, clips~]"
       ],
       "ordered_map_boundary": false,
-      "call_count": 3,
+      "call_count": 4,
       "sample_locations": [
+        "libs/ui/src/controls/ask_card_node.mbt:40",
         "libs/ui/src/controls/glass.mbt:217",
         "libs/ui/src/controls/offers_node.mbt:325",
         "libs/ui/src/controls/small_panel_node.mbt:13"
@@ -12655,7 +12656,7 @@
       "sample_locations": [
         "libs/ui/src/controls/sheet_node.mbt:596",
         "libs/ui/src/controls/sheet_node.mbt:611",
-        "libs/ui/src/controls/sheet_node.mbt:1634"
+        "libs/ui/src/controls/sheet_node.mbt:1636"
       ]
     },
     {
@@ -13010,12 +13011,12 @@
       "external_tilde_default": false,
       "source": "@paint.Glass",
       "source_pkg": "ui/paint",
-      "source_sig": "pub(all) struct Glass { blur : Double tint : Int64 saturation : Double solid : Int64 rim_edge : Double rim_lit : Double rim_back : Double liquid : Bool rim : Double bezel : Double refraction : Double chroma : Double merge : Double adaptive : Bool shares_capture : Bool contained : Bool spot : (Double, Double)? zoom : Double strength : Double progressive : Bool layer : Int32 break_gap : Double droplet_role : Int32 tail : Int32 }",
+      "source_sig": "pub(all) struct Glass { blur : Double tint : Int64 saturation : Double solid : Int64 rim_edge : Double rim_lit : Double rim_back : Double liquid : Bool rim : Double bezel : Double refraction : Double chroma : Double merge : Double adaptive : Bool shares_capture : Bool contained : Bool spot : (Double, Double)? zoom : Double strength : Double progressive : Bool layer : Int32 break_gap : Double droplet_role : Int32 tail : Int32 ground_only : Bool }",
       "target": "paint::Glass",
-      "target_sig": "#derive(Eq) struct Glass { blur: Double; tint: Int64; saturation: Double; solid: Int64; rim_edge: Double; rim_lit: Double; rim_back: Double; liquid: Bool; rim: Double; bezel: Double; refraction: Double; chroma: Double; merge: Double; adaptive: Bool; shares_capture: Bool; contained: Bool; spot: Option[(Double, Double)]; zoom: Double; strength: Double; progressive: Bool; layer: Int; break_gap: Double; droplet_role: Int; tail: Int }",
+      "target_sig": "#derive(Eq) struct Glass { blur: Double; tint: Int64; saturation: Double; solid: Int64; rim_edge: Double; rim_lit: Double; rim_back: Double; liquid: Bool; rim: Double; bezel: Double; refraction: Double; chroma: Double; merge: Double; adaptive: Bool; shares_capture: Bool; contained: Bool; spot: Option[(Double, Double)]; zoom: Double; strength: Double; progressive: Bool; layer: Int; break_gap: Double; droplet_role: Int; tail: Int; ground_only: Bool }",
       "status": "signature_diff",
       "diffs": [
-        "struct_fields: mbui=[blur:Double, tint:Int64, saturation:Double, solid:Int64, rim_edge:Double, rim_lit:Double, rim_back:Double, liquid:Bool, rim:Double, bezel:Double, refraction:Double, chroma:Double, merge:Double, adaptive:Bool, shares_capture:Bool, contained:Bool, spot:Option[(Double,Double)], zoom:Double, strength:Double, progressive:Bool, layer:Int32, break_gap:Double, droplet_role:Int32, tail:Int32] vs invar=[blur:Double, tint:Int64, saturation:Double, solid:Int64, rim_edge:Double, rim_lit:Double, rim_back:Double, liquid:Bool, rim:Double, bezel:Double, refraction:Double, chroma:Double, merge:Double, adaptive:Bool, shares_capture:Bool, contained:Bool, spot:Option[(Double,Double)], zoom:Double, strength:Double, progressive:Bool, layer:Int, break_gap:Double, droplet_role:Int, tail:Int]"
+        "struct_fields: mbui=[blur:Double, tint:Int64, saturation:Double, solid:Int64, rim_edge:Double, rim_lit:Double, rim_back:Double, liquid:Bool, rim:Double, bezel:Double, refraction:Double, chroma:Double, merge:Double, adaptive:Bool, shares_capture:Bool, contained:Bool, spot:Option[(Double,Double)], zoom:Double, strength:Double, progressive:Bool, layer:Int32, break_gap:Double, droplet_role:Int32, tail:Int32, ground_only:Bool] vs invar=[blur:Double, tint:Int64, saturation:Double, solid:Int64, rim_edge:Double, rim_lit:Double, rim_back:Double, liquid:Bool, rim:Double, bezel:Double, refraction:Double, chroma:Double, merge:Double, adaptive:Bool, shares_capture:Bool, contained:Bool, spot:Option[(Double,Double)], zoom:Double, strength:Double, progressive:Bool, layer:Int, break_gap:Double, droplet_role:Int, tail:Int, ground_only:Bool]"
       ],
       "ordered_map_boundary": false,
       "call_count": 1,
@@ -14473,7 +14474,7 @@
       "call_count": 2,
       "sample_locations": [
         "libs/ui/src/controls/sheet_node.mbt:565",
-        "libs/ui/src/controls/sheet_node.mbt:1780"
+        "libs/ui/src/controls/sheet_node.mbt:1782"
       ]
     },
     {
@@ -14978,7 +14979,7 @@
       "ordered_map_boundary": false,
       "call_count": 1,
       "sample_locations": [
-        "libs/ui/src/controls/sheet_node.mbt:1996"
+        "libs/ui/src/controls/sheet_node.mbt:1998"
       ]
     },
     {
@@ -15004,7 +15005,7 @@
       "ordered_map_boundary": false,
       "call_count": 1,
       "sample_locations": [
-        "libs/ui/src/controls/sheet_node.mbt:1994"
+        "libs/ui/src/controls/sheet_node.mbt:1996"
       ]
     },
     {
@@ -15090,7 +15091,7 @@
       "ordered_map_boundary": null,
       "call_count": 1,
       "sample_locations": [
-        "libs/ui/src/controls/sheet_node.mbt:1704"
+        "libs/ui/src/controls/sheet_node.mbt:1706"
       ]
     },
     {
@@ -15198,11 +15199,11 @@
       "ordered_map_boundary": null,
       "call_count": 11,
       "sample_locations": [
-        "libs/ui/src/controls/tokens.mbt:2459",
-        "libs/ui/src/controls/tokens.mbt:2476",
-        "libs/ui/src/controls/tokens.mbt:2501",
-        "libs/ui/src/controls/tokens.mbt:2515",
-        "libs/ui/src/controls/tokens.mbt:2521"
+        "libs/ui/src/controls/tokens.mbt:2464",
+        "libs/ui/src/controls/tokens.mbt:2481",
+        "libs/ui/src/controls/tokens.mbt:2506",
+        "libs/ui/src/controls/tokens.mbt:2520",
+        "libs/ui/src/controls/tokens.mbt:2526"
       ]
     },
     {
@@ -16778,7 +16779,7 @@
       "ordered_map_boundary": null,
       "call_count": 2,
       "sample_locations": [
-        "libs/ui/src/controls/marks_node.mbt:215",
+        "libs/ui/src/controls/marks_node.mbt:216",
         "libs/ui/src/controls/side_rows_node.mbt:280"
       ]
     },
@@ -17619,7 +17620,7 @@
       "status": "matched",
       "diffs": [],
       "ordered_map_boundary": false,
-      "call_count": 657,
+      "call_count": 659,
       "sample_locations": [
         "libs/ui/src/controls/accordion_node.mbt:105",
         "libs/ui/src/controls/accordion_node.mbt:112",
@@ -17769,7 +17770,7 @@
         "libs/ui/src/controls/tokens.mbt:1860",
         "libs/ui/src/controls/tokens.mbt:1876",
         "libs/ui/src/controls/tokens.mbt:1879",
-        "libs/ui/src/controls/tokens.mbt:3147"
+        "libs/ui/src/controls/tokens.mbt:3152"
       ]
     },
     {
@@ -18214,7 +18215,7 @@
       "sample_locations": [
         "libs/ui/src/controls/drawer_node.mbt:104",
         "libs/ui/src/controls/sheet_node.mbt:819",
-        "libs/ui/src/controls/sheet_node.mbt:1581"
+        "libs/ui/src/controls/sheet_node.mbt:1583"
       ]
     },
     {
@@ -18288,7 +18289,7 @@
       "sample_locations": [
         "libs/ui/src/controls/float_button_node.mbt:168",
         "libs/ui/src/controls/float_button_node.mbt:169",
-        "libs/ui/src/controls/marks_node.mbt:226",
+        "libs/ui/src/controls/marks_node.mbt:227",
         "libs/ui/src/controls/media_badge_node.mbt:85",
         "libs/ui/src/controls/parts.mbt:1270"
       ],
@@ -18620,7 +18621,7 @@
       "ordered_map_boundary": false,
       "call_count": 1,
       "sample_locations": [
-        "libs/ui/src/controls/sheet_node.mbt:1770"
+        "libs/ui/src/controls/sheet_node.mbt:1772"
       ]
     },
     {
@@ -18704,8 +18705,8 @@
         "libs/ui/src/controls/panel_steps_node.mbt:72",
         "libs/ui/src/controls/sheet_node.mbt:232",
         "libs/ui/src/controls/sheet_node.mbt:669",
-        "libs/ui/src/controls/sheet_node.mbt:1721",
-        "libs/ui/src/controls/sheet_node.mbt:1726"
+        "libs/ui/src/controls/sheet_node.mbt:1723",
+        "libs/ui/src/controls/sheet_node.mbt:1728"
       ]
     },
     {
@@ -18771,7 +18772,7 @@
         "libs/ui/src/controls/panel_steps_node.mbt:116",
         "libs/ui/src/controls/sheet_node.mbt:241",
         "libs/ui/src/controls/sheet_node.mbt:748",
-        "libs/ui/src/controls/sheet_node.mbt:1829"
+        "libs/ui/src/controls/sheet_node.mbt:1831"
       ]
     },
     {
@@ -18986,10 +18987,10 @@
       "call_count": 11,
       "sample_locations": [
         "libs/ui/src/controls/tokens.mbt:363",
-        "libs/ui/src/controls/tokens.mbt:2501",
-        "libs/ui/src/controls/tokens.mbt:2515",
-        "libs/ui/src/controls/tokens.mbt:2534",
-        "libs/ui/src/controls/tokens.mbt:2550"
+        "libs/ui/src/controls/tokens.mbt:2506",
+        "libs/ui/src/controls/tokens.mbt:2520",
+        "libs/ui/src/controls/tokens.mbt:2539",
+        "libs/ui/src/controls/tokens.mbt:2555"
       ]
     },
     {
@@ -19023,7 +19024,7 @@
       "status": "matched",
       "diffs": [],
       "ordered_map_boundary": false,
-      "call_count": 449,
+      "call_count": 450,
       "sample_locations": [
         "libs/ui/src/controls/accordion_node.mbt:105",
         "libs/ui/src/controls/accordion_node.mbt:118",
@@ -20630,7 +20631,7 @@
         "libs/ui/src/controls/float_button_node.mbt:197",
         "libs/ui/src/controls/marked_node.mbt:123",
         "libs/ui/src/controls/marks_node.mbt:43",
-        "libs/ui/src/controls/marks_node.mbt:217"
+        "libs/ui/src/controls/marks_node.mbt:218"
       ],
       "note": "Moved from @ui to paint::line in invar"
     },
@@ -21018,7 +21019,7 @@
         "libs/ui/src/controls/panel_steps_node.mbt:75",
         "libs/ui/src/controls/sheet_node.mbt:236",
         "libs/ui/src/controls/sheet_node.mbt:672",
-        "libs/ui/src/controls/sheet_node.mbt:1816"
+        "libs/ui/src/controls/sheet_node.mbt:1818"
       ]
     },
     {
@@ -22270,7 +22271,7 @@
       "ordered_map_boundary": false,
       "call_count": 1,
       "sample_locations": [
-        "libs/ui/src/controls/tokens.mbt:2908"
+        "libs/ui/src/controls/tokens.mbt:2913"
       ]
     },
     {
@@ -22544,7 +22545,7 @@
       "ordered_map_boundary": false,
       "call_count": 47,
       "sample_locations": [
-        "libs/ui/src/controls/ask_card_node.mbt:43",
+        "libs/ui/src/controls/ask_card_node.mbt:68",
         "libs/ui/src/controls/change_node.mbt:154",
         "libs/ui/src/controls/chat_notice_pill_node.mbt:228",
         "libs/ui/src/controls/code_display_node.mbt:54",
@@ -22980,7 +22981,7 @@
       "status": "matched",
       "diffs": [],
       "ordered_map_boundary": false,
-      "call_count": 315,
+      "call_count": 316,
       "sample_locations": [
         "libs/ui/src/controls/accordion_node.mbt:106",
         "libs/ui/src/controls/address_bar_node.mbt:210",
@@ -23094,7 +23095,7 @@
       "ordered_map_boundary": false,
       "call_count": 21,
       "sample_locations": [
-        "libs/ui/src/controls/ask_card_node.mbt:45",
+        "libs/ui/src/controls/ask_card_node.mbt:70",
         "libs/ui/src/controls/ask_line_node.mbt:132",
         "libs/ui/src/controls/ask_outcome_node.mbt:53",
         "libs/ui/src/controls/ask_outcome_node.mbt:99",
@@ -23172,7 +23173,7 @@
       "ordered_map_boundary": false,
       "call_count": 36,
       "sample_locations": [
-        "libs/ui/src/controls/ask_card_node.mbt:44",
+        "libs/ui/src/controls/ask_card_node.mbt:69",
         "libs/ui/src/controls/ask_line_node.mbt:89",
         "libs/ui/src/controls/ask_line_node.mbt:131",
         "libs/ui/src/controls/ask_outcome_node.mbt:52",
@@ -23208,7 +23209,7 @@
         "libs/ui/src/controls/sheet_node.mbt:953",
         "libs/ui/src/controls/sheet_node.mbt:1289",
         "libs/ui/src/controls/sheet_node.mbt:1305",
-        "libs/ui/src/controls/sheet_node.mbt:1568"
+        "libs/ui/src/controls/sheet_node.mbt:1570"
       ]
     },
     {
@@ -24418,8 +24419,8 @@
         "libs/ui/src/controls/page_node.mbt:929",
         "libs/ui/src/controls/page_wide_node.mbt:308",
         "libs/ui/src/controls/panel_centred_node.mbt:41",
-        "libs/ui/src/controls/tokens.mbt:2465",
-        "libs/ui/src/controls/tokens.mbt:2503"
+        "libs/ui/src/controls/tokens.mbt:2470",
+        "libs/ui/src/controls/tokens.mbt:2508"
       ]
     },
     {
@@ -27189,7 +27190,7 @@
         "struct_fields: mbui=[tree:Tree, at:Int32, gen:Int32] vs invar=[tree:Tree, at:Int, gen:Int]"
       ],
       "ordered_map_boundary": false,
-      "call_count": 1727,
+      "call_count": 1730,
       "sample_locations": [
         "libs/ui/src/controls/about_mark_node.mbt:10",
         "libs/ui/src/controls/about_mark_node.mbt:15",

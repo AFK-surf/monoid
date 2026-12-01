@@ -87,11 +87,12 @@ pub fn live_cloud_peer_admitted(
   peer : String,
   method : String,
   now_secs : Double,
+  rig_adds : Option[station_rig::RigAdds] = None,
 ) -> Bool {
   if cloud.removed() || ws.length() == 0 || peer.length() == 0 {
     return false
   }
-  let roster = build_cloud_roster(cloud, now_secs, cloud.peers_current)
+  let roster = build_cloud_roster(cloud, now_secs, cloud.peers_current, rig_adds=rig_adds)
   let env = station_mesh::PeerRequestEnvelope::{
     workspace: ws,
     request: base_codec::json_obj([("method", base_codec::json_str(method))]),
@@ -560,7 +561,7 @@ pub fn wire_whole_remote_callbacks(ctx : DaemonCtx, core : station_whole::WholeC
   core.remote.can_start = Some(fn(ws : String, peer : String, session : String) -> Bool {
     let now_secs = (host_shim::wall_ms() / 1000L).to_double()
     let live_role = Some(fn(w : String) -> Int { live_cloud_ws_role(ctx.cloud, w, now_secs) })
-    let peer_ok = Some(fn(w : String, p : String) -> Bool { live_cloud_peer_admitted(ctx.cloud, w, p, "task.start", now_secs) })
+    let peer_ok = Some(fn(w : String, p : String) -> Bool { live_cloud_peer_admitted(ctx.cloud, w, p, "task.start", now_secs, rig_adds=Some(ctx.rig_adds)) })
     can_start_whole_remote_task(core, ws, peer, session, live_role_fn=live_role, peer_admitted_fn=peer_ok)
   })
 }
@@ -1173,7 +1174,7 @@ pub fn finalize_whole_streaming_put(
 ) -> Unit {
   let now_secs = (host_shim::wall_ms() / 1000L).to_double()
   let live_role = Some(fn(w : String) -> Int { live_cloud_ws_role(ctx.cloud, w, now_secs) })
-  let peer_ok = Some(fn(w : String, p : String) -> Bool { live_cloud_peer_admitted(ctx.cloud, w, p, "file.put", now_secs) })
+  let peer_ok = Some(fn(w : String, p : String) -> Bool { live_cloud_peer_admitted(ctx.cloud, w, p, "file.put", now_secs, rig_adds=Some(ctx.rig_adds)) })
   let hooks = whole_peer_os_dispatch_hooks()
   match commit_whole_streaming_put_core(core, st, target_rel, hooks, live_role_fn=live_role, peer_admitted_fn=peer_ok) {
     Ok(rep_j) => ctx.reply_peer_rpc(sid, station_mesh::encode_peer_answer_ok(rep_j, false, v2_bytes), None, v2_bytes, is_front)
@@ -2645,7 +2646,7 @@ pub fn handle_whole_peer_task_rpc_request(
             let now_w = host_shim::wall_ms()
             let now_s2 = (now_w / 1000L).to_double()
             let live_r2 = Some(fn(w : String) -> Int { live_cloud_ws_role(ctx.cloud, w, now_s2) })
-            let peer_ok2 = Some(fn(w : String, p : String) -> Bool { live_cloud_peer_admitted(ctx.cloud, w, p, method, now_s2) })
+            let peer_ok2 = Some(fn(w : String, p : String) -> Bool { live_cloud_peer_admitted(ctx.cloud, w, p, method, now_s2, rig_adds=Some(ctx.rig_adds)) })
             send_reply(
               dispatch_whole_peer_task_rpc(
                 core,
@@ -2671,7 +2672,7 @@ pub fn handle_whole_peer_task_rpc_request(
     }
     None => {
       let now_w = host_shim::wall_ms()
-      let peer_ok = Some(fn(w : String, p : String) -> Bool { live_cloud_peer_admitted(ctx.cloud, w, p, method, now_secs) })
+      let peer_ok = Some(fn(w : String, p : String) -> Bool { live_cloud_peer_admitted(ctx.cloud, w, p, method, now_secs, rig_adds=Some(ctx.rig_adds)) })
       send_reply(
         dispatch_whole_peer_task_rpc(
           core,

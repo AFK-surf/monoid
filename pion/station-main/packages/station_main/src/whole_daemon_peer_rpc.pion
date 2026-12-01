@@ -27,7 +27,7 @@ fn WholeDaemonRuntime::on_peer_rpc(self : WholeDaemonRuntime, ctx : DaemonCtx, s
       }
       if is_outside {
         if method == "describe" || method.starts_with("xshare.") {
-          match w17e4d_handle_xshare_peer_rpc(ctx, st, auth.remote_id, ws, req, true) {
+          match xshare_handle_peer_rpc(ctx, st, auth.remote_id, ws, req, true) {
             XsharePeerRpcOutcome::Reply(res_j) => {
               let reply_b = station_mesh::encode_peer_answer_ok(res_j, false, v2_bytes)
               ctx.reply_peer_rpc(sid, reply_b, None, v2_bytes, is_front)
@@ -52,7 +52,7 @@ fn WholeDaemonRuntime::on_peer_rpc(self : WholeDaemonRuntime, ctx : DaemonCtx, s
         return
       }
       if method.starts_with("xshare.") {
-        match w17e4d_handle_xshare_peer_rpc(ctx, st, auth.remote_id, ws, req, false) {
+        match xshare_handle_peer_rpc(ctx, st, auth.remote_id, ws, req, false) {
           XsharePeerRpcOutcome::Reply(res_j) => {
             let reply_b = station_mesh::encode_peer_answer_ok(res_j, false, v2_bytes)
             ctx.reply_peer_rpc(sid, reply_b, None, v2_bytes, is_front)
@@ -175,6 +175,20 @@ fn WholeDaemonRuntime::on_peer_rpc(self : WholeDaemonRuntime, ctx : DaemonCtx, s
       }
       if method == "share.copilotLease" {
         copilot_host_lease(ctx, st, auth, sid, v2_bytes, is_front)
+        return
+      }
+      if method == "rig.add" {
+        match handle_rig_add_peer_rpc_with(ctx.cloud, ctx.rig_adds, Some(st.rig_meet_tracker), ws, req, now_secs_sync) {
+          Ok(res_j) => {
+            rig_meet_look(st.rig_meet_tracker, ctx, now_secs_sync)
+            let reply_b = station_mesh::encode_peer_answer_ok(res_j, false, v2_bytes)
+            ctx.reply_peer_rpc(sid, reply_b, None, v2_bytes, is_front)
+          }
+          Err(msg) => {
+            let err_b = station_mesh::encode_peer_answer_err(msg, v2_bytes)
+            ctx.reply_peer_rpc(sid, err_b, None, v2_bytes, is_front)
+          }
+        }
         return
       }
       if method == "share.lend" {
@@ -607,6 +621,9 @@ fn WholeDaemonRuntime::on_peer_rpc(self : WholeDaemonRuntime, ctx : DaemonCtx, s
       let params_form = station_rules_bridge::base_to_form(req)
       match st.core.handle_peer_rpc(auth.remote_id, ws, method, params_form, now_w) {
         Ok(res_form) => {
+          if method.starts_with("rig.") {
+            self.recheck_live_proxy_streams(ctx, st, (now_w / 1000L).to_double(), false)
+          }
           let res_base = station_rules_bridge::form_to_base(res_form)
           let reply_b = station_mesh::encode_peer_answer_ok(res_base, false, v2_bytes)
           ctx.reply_peer_rpc(sid, reply_b, None, v2_bytes, is_front)

@@ -167,3 +167,20 @@ test "kiro_update names the station's tools as the station does" {
   assert_eq(title_of(@acp.kiro_update(Some(titled("Running: ls -la")))), "Running: ls -la")
   assert_eq(title_of(@acp.kiro_update(Some(titled("Running: @other/tool")))), "Running: @other/tool")
 }
+
+///|
+/// Kiro CLI's config options changed are Node's to read; its steps and other notices are not.
+test "kiro_tunes: a Kiro session's config options changed are Node's to read" {
+  let options = "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"s\",\"update\":{\"sessionUpdate\":\"config_option_update\",\"configOptions\":[]}}}"
+  let chunk = "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"s\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\"}}}"
+  let metadata = "{\"jsonrpc\":\"2.0\",\"method\":\"_kiro.dev/metadata\",\"params\":{\"sessionId\":\"s\"}}"
+  assert_true(@acp.kiro_tunes(Some(@jsjson.parse(options))))
+  assert_false(@acp.kiro_tunes(Some(@jsjson.parse(chunk))))
+  assert_false(@acp.kiro_tunes(Some(@jsjson.parse(metadata))))
+  let kiro = @acp.Session::new("kiro", kept=true)
+  assert_true(kiro.line(@jsjson.parse(options), () => 0.0).node)
+  assert_false(kiro.line(@jsjson.parse(chunk), () => 0.0).node)
+  assert_false(kiro.line(@jsjson.parse(metadata), () => 0.0).node)
+  let other = @acp.Session::new("agy", kept=true)
+  assert_false(other.line(@jsjson.parse(options), () => 0.0).node)
+}

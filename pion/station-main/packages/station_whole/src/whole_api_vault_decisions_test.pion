@@ -1151,7 +1151,7 @@ test "w17d1 R4: Running Vault notice never HoL-blocks human Steer, browser mode 
     _ => panic("human Steer must be at queue[0] with zero HoL blocking!")
   }
   // Runner pops human Steer during active turn
-  let _ = actor.pop_next()
+  let _ = actor.pop_next_with_meta()
   // Active turn ends -> pump_next_prompt starts the queued Vault internal notice as next turn (`is_internal = true`)!
   actor.phase = station_sessions::ActorPhase::Idle
   actor.pump_next_prompt()

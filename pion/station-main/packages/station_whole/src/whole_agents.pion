@@ -64,160 +64,6 @@ pub fn ct_eq_str(a : String, b : String) -> Bool {
   diff == 0
 }
 
-/// Pure in-memory `station_jobs::FsPort` for deterministic unit tests without disk side effects.
-pub fn mem_job_fs_port(now_ms : () -> Int64) -> station_jobs::FsPort {
-  let files : Map[String, Bytes] = Map::new()
-  station_jobs::FsPort::{
-    sep: "/",
-    lstat: fn(p : String) -> Option[station_jobs::FsStat] {
-      match files.get(p) {
-        Some(b) => Some(station_jobs::FsStat::{
-          kind: "file",
-          size: b.length().to_int64(),
-          mtime_ms: now_ms(),
-          mode: 384,
-          executable: false,
-          dev: 0L,
-          ino: 0L,
-        })
-        None => None
-      }
-    },
-    lstat_err: None,
-    stat: fn(p : String) -> Option[station_jobs::FsStat] {
-      match files.get(p) {
-        Some(b) => Some(station_jobs::FsStat::{
-          kind: "file",
-          size: b.length().to_int64(),
-          mtime_ms: now_ms(),
-          mode: 384,
-          executable: false,
-          dev: 0L,
-          ino: 0L,
-        })
-        None => None
-      }
-    },
-    read_dir: fn(dir : String) -> Option[Array[String]] {
-      let prefix = if dir.ends_with("/") { dir } else { dir + "/" }
-      let plen = prefix.to_bytes().length()
-      let out : Array[String] = []
-      let seen : Map[String, Bool] = Map::new()
-      let ks = files.keys()
-      for i in 0..<ks.length() {
-        let k = ks[i]
-        if k.starts_with(prefix) {
-          let kb = k.to_bytes()
-          let mut end = kb.length()
-          for j in plen..<kb.length() {
-            if kb[j] == 47.to_byte() {
-              end = j
-              break
-            }
-          }
-          if end > plen {
-            let name_b = Bytes::new(end - plen)
-            for j in plen..<end {
-              name_b[j - plen] = kb[j]
-            }
-            let name = name_b.to_string()
-            if !seen.contains(name) {
-              seen.set(name, true)
-              out.push(name)
-            }
-          }
-        }
-      }
-      Some(out)
-    },
-    read_file: fn(p : String) -> Option[String] {
-      match files.get(p) {
-        Some(b) => Some(b.to_string())
-        None => None
-      }
-    },
-    read_bytes: fn(p : String) -> Option[Bytes] { files.get(p) },
-    read_range: fn(p : String, off : Int64, len : Int64) -> Option[Bytes] {
-      match files.get(p) {
-        Some(b) => {
-          let start = if off < 0L { 0 } else if off.to_int() > b.length() { b.length() } else { off.to_int() }
-          let avail = b.length() - start
-          let take = if len.to_int() < avail { len.to_int() } else { avail }
-          let out = Bytes::new(take)
-          for i in 0..<take {
-            out[i] = b[start + i]
-          }
-          Some(out)
-        }
-        None => None
-      }
-    },
-    write_file: fn(p : String, s : String) -> Bool {
-      files.set(p, s.to_bytes())
-      true
-    },
-    write_bytes: fn(p : String, b : Bytes) -> Bool {
-      files.set(p, b)
-      true
-    },
-    write_file_mode: fn(p : String, b : Bytes, _m : Int, append : Bool) -> Bool {
-      if append {
-        match files.get(p) {
-          Some(prev) => {
-            let merged = Bytes::new(prev.length() + b.length())
-            for i in 0..<prev.length() {
-              merged[i] = prev[i]
-            }
-            for i in 0..<b.length() {
-              merged[prev.length() + i] = b[i]
-            }
-            files.set(p, merged)
-          }
-          None => files.set(p, b)
-        }
-      } else {
-        files.set(p, b)
-      }
-      true
-    },
-    append_file: fn(p : String, s : String) -> Bool {
-      let prev = match files.get(p) {
-        Some(b) => b.to_string()
-        None => ""
-      }
-      files.set(p, (prev + s).to_bytes())
-      true
-    },
-    truncate_in_place: fn(p : String) -> Bool {
-      files.set(p, Bytes::new(0))
-      true
-    },
-    rename: fn(a : String, b : String) -> Bool {
-      match files.get(a) {
-        Some(v) => {
-          files.set(b, v)
-          let _ = files.remove(a)
-          true
-        }
-        None => false
-      }
-    },
-    remove_file: fn(p : String) -> Bool {
-      let _ = files.remove(p)
-      true
-    },
-    rmdir: fn(_p : String) -> Bool { true },
-    remove_dir_all: fn(_p : String) -> Bool { true },
-    mkdir_p: fn(_p : String) -> Bool { true },
-    readlink: fn(_p : String) -> Option[String] { None },
-    realpath: fn(p : String) -> Option[String] { Some(p) },
-    chmod: fn(_p : String, _m : Int) -> Bool { true },
-    clone_file: None,
-    exists: fn(p : String) -> Bool { files.get(p).is_some() },
-    now_ms: now_ms,
-  }
-}
-
 /// Exact list of MCP station tools genuinely wired to live SQLite / SessionHub / JobManager / Remote / System / DSB.
 pub fn wired_mcp_tool_names() -> Array[String] {
   [
@@ -1780,115 +1626,6 @@ pub fn WholeAgents::delete_session(
     }
   }
   Ok(deleted)
-}
-
-/// Real SQLite integration selftest for `WholeAgents::delete_session`:
-/// verifies `sessions.ws` (NOT `sessions.workspace` path) and `thread_sessions.thread`
-/// emit exact `(key, ws_opt)` and `(tid, ws_opt)` for both non-null `ws` and home (`NULL`) `ws`.
-pub fn run_replica_delete_sqlite_selftest() -> Result[Unit, String] {
-  let root_tmp = station_sys::tmpdir() + "/replica-del-sqlite-" + host_shim::wall_ms().to_string()
-  let tmp = root_tmp + "/data"
-  let _ = station_sys::mkdir_p(tmp)
-  let store = WholeStore::new_pre_handover_with_sep(tmp, "/")
-  match store.open_primary_after_predecessor_gone(true, fn(_d : String) -> Result[Unit, String] { Ok(()) }) {
-    Ok(_) => ()
-    Err(e) => return Err("open_primary failed: " + e)
-  }
-  let st = match store.require_open() {
-    Ok(s) => s
-    Err(e) => return Err("require_open failed: " + e)
-  }
-  let now = 1700000000000L
-  match st.db.run(
-    "INSERT INTO sessions (key, connect, scope, workspace, token, runtime, profile, running, created_at, last_active_at, ws) VALUES ('chat:s-ws', 'chat', 'chat', '/tmp/work-dir-not-ws-id', 'tok-ws', 'claude', 'default', 0, ?1, ?1, 'ws_other_02')",
-    [sql_db::int64_to_json(now)],
-  ) {
-    Ok(_) => ()
-    Err(e) => return Err("insert s-ws failed: " + e.message)
-  }
-  match st.db.run(
-    "INSERT INTO sessions (key, connect, scope, workspace, token, runtime, profile, running, created_at, last_active_at, ws) VALUES ('chat:s-home', 'chat', 'chat', '/tmp/home-dir-not-ws-id', 'tok-home', 'claude', 'default', 0, ?1, ?1, NULL)",
-    [sql_db::int64_to_json(now)],
-  ) {
-    Ok(_) => ()
-    Err(e) => return Err("insert s-home failed: " + e.message)
-  }
-  match st.db.run(
-    "INSERT INTO threads (id, surface, channel, thread_ts, created_at) VALUES (101, 'chat', 'CHAT', '1700000000.001', ?1)",
-    [sql_db::int64_to_json(now)],
-  ) {
-    Ok(_) => ()
-    Err(e) => return Err("insert thread 101 failed: " + e.message)
-  }
-  match st.db.run(
-    "INSERT INTO threads (id, surface, channel, thread_ts, created_at) VALUES (102, 'chat', 'CHAT', '1700000000.002', ?1)",
-    [sql_db::int64_to_json(now)],
-  ) {
-    Ok(_) => ()
-    Err(e) => return Err("insert thread 102 failed: " + e.message)
-  }
-  match st.db.run(
-    "INSERT INTO thread_sessions (thread, session, connect, joined_at) VALUES (101, 'chat:s-ws', 'chat', ?1)",
-    [sql_db::int64_to_json(now)],
-  ) {
-    Ok(_) => ()
-    Err(e) => return Err("insert thread_sessions 101 failed: " + e.message)
-  }
-  match st.db.run(
-    "INSERT INTO thread_sessions (thread, session, connect, joined_at) VALUES (102, 'chat:s-home', 'chat', ?1)",
-    [sql_db::int64_to_json(now)],
-  ) {
-    Ok(_) => ()
-    Err(e) => return Err("insert thread_sessions 102 failed: " + e.message)
-  }
-  let tid_ws = 101L
-  let tid_home = 102L
-  let agents_cfg = WholeAgentsConfig::{
-    data_dir: tmp,
-    assets_dir: tmp + "/assets",
-    runner_bin: "/usr/bin/true",
-    mcp_port: 0,
-    home_ws: "ws_home_01",
-  }
-  let agents = WholeAgents::new(agents_cfg)
-  let del_sessions : Array[(String, Option[String])] = []
-  let del_threads : Array[(Int64, Option[String])] = []
-  agents.on_session_deleted = Some(fn(k : String, w : Option[String]) -> Unit {
-    del_sessions.push((k, w))
-  })
-  agents.on_thread_deleted = Some(fn(tid : Int64, w : Option[String]) -> Unit {
-    del_threads.push((tid, w))
-  })
-  match agents.delete_session(store, "chat:s-ws") {
-    Ok(true) => ()
-    Ok(false) => return Err("delete_session(chat:s-ws) returned false")
-    Err(e) => return Err("delete_session(chat:s-ws) err: " + e)
-  }
-  match agents.delete_session(store, "chat:s-home") {
-    Ok(true) => ()
-    Ok(false) => return Err("delete_session(chat:s-home) returned false")
-    Err(e) => return Err("delete_session(chat:s-home) err: " + e)
-  }
-  store.close()
-  if del_sessions.length() != 2 {
-    return Err("expected 2 deleted sessions, got " + del_sessions.length().to_string())
-  }
-  if del_sessions[0].0 != "chat:s-ws" || del_sessions[0].1 != Some("ws_other_02") {
-    return Err("s-ws deleted callback had wrong ws")
-  }
-  if del_sessions[1].0 != "chat:s-home" || !(del_sessions[1].1 is None) {
-    return Err("s-home deleted callback must have None ws")
-  }
-  if del_threads.length() != 2 {
-    return Err("expected 2 deleted orphan threads, got " + del_threads.length().to_string())
-  }
-  if del_threads[0].0 != tid_ws || del_threads[0].1 != Some("ws_other_02") {
-    return Err("tid_ws deleted callback had wrong id or ws")
-  }
-  if del_threads[1].0 != tid_home || !(del_threads[1].1 is None) {
-    return Err("tid_home deleted callback must have None ws")
-  }
-  Ok(())
 }
 
 /// Idempotently adopt all active (non-archived, non-revoked) session tokens from SQLite using
@@ -3539,6 +3276,35 @@ fn resolve_scoped_thread_id(
   }
 }
 
+/// Strictly resolve a thread ID that MUST belong to `session_key` (1:1 with Node `conversations.ts:215-227`
+/// `target(hub, key, to)` -> `hub.store.sessionThread(key, ch, ts)`). Used by `chat_post`, `chat_state`,
+/// and `chat_history` so one session can never post to, title, withdraw cards on, or mutate state of
+/// another session's conversation in the same workspace. (`chat_read` uses `resolve_scoped_thread_id`
+/// for same-workspace read-only access.)
+fn resolve_owned_thread_id(
+  st : station_store::Store,
+  session_key : String,
+  explicit_target : Option[String],
+  caller_ws : String,
+  home_ws : String,
+) -> Result[Int64, String] {
+  let tid = match resolve_scoped_thread_id(st, session_key, explicit_target, caller_ws, home_ws) {
+    Ok(id) => id
+    Err(e) => return Err(e)
+  }
+  match st.is_session_in_thread(tid, session_key) {
+    Ok(true) => Ok(tid)
+    Ok(false) => {
+      let label = match explicit_target {
+        Some(raw) if raw.trim().length() > 0 => raw.trim()
+        _ => tid.to_string()
+      }
+      Err(label + " is not a conversation of this session")
+    }
+    Err(e) => Err("is_session_in_thread failed: " + e.message)
+  }
+}
+
 fn thread_row_to_json(t : station_store::ThreadRow) -> base_codec::Json {
   base_codec::json_obj([
     ("id", base_codec::json_int64(t.id)),
@@ -3576,7 +3342,7 @@ fn WholeAgents::resolve_caller_ws(
   }
 }
 
-fn WholeAgents::build_domain_handlers(
+pub fn WholeAgents::build_domain_handlers(
   self : WholeAgents,
   whole_store : WholeStore,
   now_ms : Int64,
@@ -3620,7 +3386,7 @@ fn WholeAgents::build_domain_handlers(
           if w_ts.length() == 0 {
             return station_tools::error_reply("withdraw must be your question's message ts")
           }
-          let tid = match resolve_scoped_thread_id(st, session, mcp_arg_str(args, "to"), caller_ws, home_ws) {
+          let tid = match resolve_owned_thread_id(st, session, mcp_arg_str(args, "to"), caller_ws, home_ws) {
             Ok(id) => id
             Err(e) => return station_tools::error_reply(e)
           }
@@ -3711,7 +3477,7 @@ fn WholeAgents::build_domain_handlers(
         if cleaned.length() == 0 {
           return station_tools::error_reply("title is empty")
         }
-        let tid = match resolve_scoped_thread_id(st, session, mcp_arg_str(eff_args, "to"), caller_ws, home_ws) {
+        let tid = match resolve_owned_thread_id(st, session, mcp_arg_str(eff_args, "to"), caller_ws, home_ws) {
           Ok(id) => id
           Err(e) => return station_tools::error_reply(e)
         }
@@ -3792,7 +3558,7 @@ fn WholeAgents::build_domain_handlers(
         Some(c) => Some(base_codec::json_stringify(c))
         None => None
       }
-      let tid = match resolve_scoped_thread_id(st, session, mcp_arg_str(eff_args, "to"), caller_ws, home_ws) {
+      let tid = match resolve_owned_thread_id(st, session, mcp_arg_str(eff_args, "to"), caller_ws, home_ws) {
         Ok(id) => id
         Err(e) => return station_tools::error_reply(e)
       }
@@ -4159,9 +3925,19 @@ fn WholeAgents::build_domain_handlers(
         Ok(d) => d
         Err(e) => return station_tools::error_reply(e)
       }
-      let state_tid = match resolve_scoped_thread_id(st, session, mcp_arg_str(args, "to"), caller_ws, home_ws) {
+      let explicit_to = mcp_arg_str(args, "to")
+      let has_explicit_to = match explicit_to {
+        Some(s) if s.trim().length() > 0 => true
+        _ => false
+      }
+      let state_tid = match resolve_owned_thread_id(st, session, explicit_to, caller_ws, home_ws) {
         Ok(id) => id
-        Err(_) => 0L
+        Err(e) => {
+          if has_explicit_to {
+            return station_tools::error_reply(e)
+          }
+          0L
+        }
       }
       // For `need_human`, require either `about` pointing to this session's own visible asking message
       // (not a human message, other agent's message, proposal, or closed/withdrawn card) or a pending answer card.
@@ -4289,9 +4065,16 @@ fn WholeAgents::build_domain_handlers(
       if tool == "chat_read" && target_opt.is_none() {
         return station_tools::error_reply("chat is required for chat_read")
       }
-      let tid = match resolve_scoped_thread_id(st, session, target_opt, caller_ws, home_ws) {
-        Ok(id) => id
-        Err(e) => return station_tools::error_reply(e)
+      let tid = if tool == "chat_history" {
+        match resolve_owned_thread_id(st, session, target_opt, caller_ws, home_ws) {
+          Ok(id) => id
+          Err(e) => return station_tools::error_reply(e)
+        }
+      } else {
+        match resolve_scoped_thread_id(st, session, target_opt, caller_ws, home_ws) {
+          Ok(id) => id
+          Err(e) => return station_tools::error_reply(e)
+        }
       }
       let fetch_ids = if tool == "chat_history" { parse_str_array_field(args, "fetch") } else { [] }
       let fetched_json : Array[base_codec::Json] = []
@@ -5771,30 +5554,53 @@ fn WholeAgents::build_domain_handlers(
                 let skills_dir = nodepath::join(sep, [ws_home, "skills"])
                 match station_sys::read_dir(skills_dir) {
                   Some(names) => {
-                    let hits : Array[base_codec::Json] = []
-                    let mut more = false
+                    let sub_tokens = station_api::skill_sub_tokens(words)
+                    let ex_words = station_api::skill_excerpt_words(words, sub_tokens)
+                    let scored : Array[(Int, String, String)] = []
                     for i in 0..<names.length() {
                       let sname = names[i]
                       if !is_safe_skill_component(sname) { continue }
                       match read_skill_from_root_nofollow(agent_home, ws_rel, sname, "SKILL.md", sep) {
                         Some((text, _)) => {
-                          if station_api::has_all_terms(sname + " " + text, words) {
-                            if hits.length() >= limit {
-                              more = true
-                              break
-                            }
-                            let hj = base_codec::json_obj([
-                              ("kind", base_codec::json_str("skill")),
-                              ("title", base_codec::json_str(sname)),
-                              ("skill", base_codec::json_str(sname)),
-                              ("text", base_codec::json_str(station_api::make_excerpt(text, words))),
-                            ])
-                            hits.push(hj)
-                            flat_hits.push(hj)
+                          let desc = station_api::skill_front_description(text)
+                          let sc = station_api::skill_match_score(sname, desc, text, words, sub_tokens)
+                          if sc > 0 {
+                            scored.push((sc, sname, text))
                           }
                         }
                         None => ()
                       }
+                    }
+                    // Sort scored skills by score DESC, then skill name ASC.
+                    let mut si = 1
+                    while si < scored.length() {
+                      let cur = scored[si]
+                      let mut pos = si
+                      while pos > 0 {
+                        let prev = scored[pos - 1]
+                        if cur.0 > prev.0 || (cur.0 == prev.0 && cur.1 < prev.1) {
+                          scored[pos] = prev
+                          pos = pos - 1
+                        } else {
+                          break
+                        }
+                      }
+                      scored[pos] = cur
+                      si = si + 1
+                    }
+                    let hits : Array[base_codec::Json] = []
+                    let more = scored.length() > limit
+                    let take = if more { limit } else { scored.length() }
+                    for i in 0..<take {
+                      let (_, sname, text) = scored[i]
+                      let hj = base_codec::json_obj([
+                        ("kind", base_codec::json_str("skill")),
+                        ("title", base_codec::json_str(sname)),
+                        ("skill", base_codec::json_str(sname)),
+                        ("text", base_codec::json_str(station_api::make_excerpt(text, ex_words))),
+                      ])
+                      hits.push(hj)
+                      flat_hits.push(hj)
                     }
                     if hits.length() > 0 {
                       groups.push(base_codec::json_obj([("kind", base_codec::json_str("skill")), ("hits", base_codec::json_arr(hits)), ("more", base_codec::json_bool(more))]))
@@ -5864,11 +5670,21 @@ fn WholeAgents::build_domain_handlers(
       }
     }
 
-    // If `station` was omitted and remote workspace peers are wired, fan out asynchronously across all stations.
+    // If `station` was omitted and remote workspace peers are wired, fan out asynchronously across all stations
+    // for non-synced kinds (skills and memory are workspace-synced across stations).
     if search_station_arg.is_none() {
-      match mcp_handle_search_cross(self, session, caller_ws, q, kinds, limit, None, fn() { groups }) {
-        Some(r) => return r
-        None => ()
+      let remote_kinds : Array[String] = []
+      for ki in 0..<kinds.length() {
+        let k = kinds[ki]
+        if k != "skill" && k != "memory" {
+          remote_kinds.push(k)
+        }
+      }
+      if remote_kinds.length() > 0 {
+        match mcp_handle_search_cross(self, session, caller_ws, q, remote_kinds, limit, None, fn() { groups }) {
+          Some(r) => return r
+          None => ()
+        }
       }
     }
 
@@ -7365,9 +7181,19 @@ pub fn WholeAgents::validate_and_persist_turn_state(
     Ok(d) => d
     Err(e) => return Err((false, e))
   }
-  let state_tid = match resolve_scoped_thread_id(st, session, mcp_arg_str(args, "to"), caller_ws, home_ws) {
+  let explicit_to = mcp_arg_str(args, "to")
+  let has_explicit_to = match explicit_to {
+    Some(s) if s.trim().length() > 0 => true
+    _ => false
+  }
+  let state_tid = match resolve_owned_thread_id(st, session, explicit_to, caller_ws, home_ws) {
     Ok(id) => id
-    Err(_) => 0L
+    Err(e) => {
+      if has_explicit_to {
+        return Err((false, e))
+      }
+      0L
+    }
   }
   let about_ts_opt : Option[String] = match mcp_arg_str(args, "about") {
     Some(s) => {

@@ -455,16 +455,22 @@ async function handle(request: Request, env: Env, ctx: ExecutionContext): Promis
 
 /**
  * Android App Links: the app, signed with this certificate, opens https://<its host>/o/… itself, on every host: its
- * manifest says which hosts it opens. Another product's cloud its own apps' (monoid's: build.monoid.android and .beta).
+ * manifest says which hosts it opens. Both still.fail and monoid clouds authorize all four release/beta packages so
+ * links work seamlessly across brands during and after switching to monoid.
  */
-const assetLinks = () => (cloudProduct().id === "stillfail" ? ["fail.still.android", "fail.still.android.beta"] : [`${cloudProduct().reverse}.android`, `${cloudProduct().reverse}.android.beta`]).map((package_name) => ({
-  relation: ["delegate_permission/common.handle_all_urls"],
-  target: {
-    namespace: "android_app",
-    package_name,
-    sha256_cert_fingerprints: ["A0:1A:48:B5:E1:A6:D2:AB:FB:EA:34:57:B6:C7:1D:12:57:BC:42:97:93:BD:8B:3E:BE:F6:BE:8E:E1:55:B5:6A"],
-  },
-}));
+const assetLinks = () => {
+  const packages = cloudProduct().id === "stillfail" || cloudProduct().id === "monoid"
+    ? ["fail.still.android", "fail.still.android.beta", "build.monoid.android", "build.monoid.android.beta"]
+    : [`${cloudProduct().reverse}.android`, `${cloudProduct().reverse}.android.beta`];
+  return packages.map((package_name) => ({
+    relation: ["delegate_permission/common.handle_all_urls"],
+    target: {
+      namespace: "android_app",
+      package_name,
+      sha256_cert_fingerprints: ["A0:1A:48:B5:E1:A6:D2:AB:FB:EA:34:57:B6:C7:1D:12:57:BC:42:97:93:BD:8B:3E:BE:F6:BE:8E:E1:55:B5:6A"],
+    },
+  }));
+};
 
 /** Reconcile auto-quarantine of long-term disconnected official relays from load-sample freshness and latest probes. */
 export async function reconcileRelayQuarantine(env: Env): Promise<QuarantineChange[]> {

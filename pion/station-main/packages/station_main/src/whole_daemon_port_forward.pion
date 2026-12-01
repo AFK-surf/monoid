@@ -356,7 +356,7 @@ fn WholeDaemonRuntime::process_proxy_stream_rx(self : WholeDaemonRuntime, ctx : 
         }
       }
       let now_s = (host_shim::wall_ms() / 1000L).to_double()
-      let roster = build_cloud_roster(ctx.cloud, now_s, ctx.cloud.peers_current)
+      let roster = build_cloud_roster(ctx.cloud, now_s, ctx.cloud.peers_current, rig_adds=Some(ctx.rig_adds))
       let own_ports : Map[Int, Bool] = Map::new()
       let lb_port = ctx.loopback_port()
       if lb_port > 0 {
@@ -377,10 +377,16 @@ fn WholeDaemonRuntime::process_proxy_stream_rx(self : WholeDaemonRuntime, ctx : 
         }
         None => ()
       }
+      let req_ws = match base_codec::json_get(head_j, "workspace") {
+        Some(base_codec::Json::Str(w)) => w
+        _ => ""
+      }
       let policy = station_mesh::HttpLocalPolicy::new(
         own_ports,
         fn(_p : Int) -> Bool { false },
-        fn(_peer : String, _ws : String) -> Option[String] { None },
+        fn(peer : String, ws : String) -> Option[String] {
+          whole_peer_http_allowed(ctx.cloud, st.core.config.rig_workspaces, Some(st.core.rig), peer, ws)
+        },
         true,
       )
       match station_mesh::authorize_peer_http(roster, pstream.remote_id, head_j, policy) {
@@ -406,6 +412,7 @@ fn WholeDaemonRuntime::process_proxy_stream_rx(self : WholeDaemonRuntime, ctx : 
             pstream.mode = ProxyStreamMode::Done
             return Ok(())
           }
+          pstream.ws = Some(req_ws)
           pstream.mode = ProxyStreamMode::OpeningTcp(port, carry, pstream.peer_ended)
           let _ = ctx.mux_role.call_async_raw(
             builders_core::MuxToken::Tagged(0, PROXY_TOK_TCP_OPEN, pstream.sid),
@@ -421,6 +428,7 @@ fn WholeDaemonRuntime::process_proxy_stream_rx(self : WholeDaemonRuntime, ctx : 
             pstream.mode = ProxyStreamMode::Done
             return Ok(())
           }
+          pstream.ws = Some(req_ws)
           pstream.mode = ProxyStreamMode::OpeningHttp(port, method, path, headers, has_body, carry, pstream.peer_ended)
           let _ = ctx.mux_role.call_async_raw(
             builders_core::MuxToken::Tagged(0, PROXY_TOK_TCP_OPEN, pstream.sid),
@@ -436,6 +444,7 @@ fn WholeDaemonRuntime::process_proxy_stream_rx(self : WholeDaemonRuntime, ctx : 
             pstream.mode = ProxyStreamMode::Done
             return Ok(())
           }
+          pstream.ws = Some(req_ws)
           pstream.mode = ProxyStreamMode::OpeningWsTcp(port, path, headers, carry)
           let _ = ctx.mux_role.call_async_raw(
             builders_core::MuxToken::Tagged(0, PROXY_TOK_TCP_OPEN, pstream.sid),
@@ -677,7 +686,7 @@ fn WholeDaemonRuntime::on_peer_http_open(self : WholeDaemonRuntime, ctx : Daemon
         // Door is no longer `AwaitingHello`: accept request stream immediately (guarded by real `MemberCheckHooks`).
         let now_w = host_shim::wall_ms()
         let now_s = (now_w / 1000L).to_double()
-        let roster = build_cloud_roster(ctx.cloud, now_s, ctx.cloud.peers_current)
+        let roster = build_cloud_roster(ctx.cloud, now_s, ctx.cloud.peers_current, rig_adds=Some(ctx.rig_adds))
         let check_hooks = self.build_member_check_hooks(ctx, aconn, now_s)
         let acts = st.serve.accept_member_stream(conn_id, sid, roster, now_w, check_hooks)
         let mut rejected = false
@@ -714,6 +723,7 @@ fn WholeDaemonRuntime::on_peer_http_open(self : WholeDaemonRuntime, ctx : Daemon
           remote_id: remote_id,
           is_front: is_front,
           ws: None,
+          device_scope: None,
           mode: ProxyStreamMode::ReadingHeadLine,
           rx_buf: Bytes::new(0),
           local_sock: -1L,

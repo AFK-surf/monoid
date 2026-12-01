@@ -21,5 +21,8 @@ git ls-files -s -z apps/mbui libs/ui | perl -0ne '
 # (git's index told the mtimes just given, its own file written alone, no file's content or mtime: without it each
 # `git ls-files -m` or `git status` after this read and hashed all of both again, scripts/native.ts's two 16 s and 14 s
 # beside moonc, 45386683892. No paths: update-index refuses a directory, dies and writes nothing. Only a cache of
-# stats: where it is not written, git hashes as it did)
-git update-index -q --refresh || echo "moon-mtimes: git's index not refreshed"
+# stats: where it is not written, git hashes as it did. Callers that never run unfiltered git status or native.ts
+# afterward can set MOON_MTIMES_NO_REFRESH=1 to avoid delaying moon build by 3-8 s on macOS.)
+if [ "${MOON_MTIMES_NO_REFRESH:-0}" != 1 ]; then
+  git update-index -q --refresh || echo "moon-mtimes: git's index not refreshed"
+fi

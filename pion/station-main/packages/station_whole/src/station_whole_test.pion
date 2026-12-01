@@ -1,7 +1,7 @@
 // Comprehensive unit tests for `packages/station_whole` production OS adapters
 // (`drive_fs_os`, `drivers_os`, `thumb_os`), runnable standalone via
 // `pionc test --json --package station_whole`.
-// Real-disk FFI probes (`run_drive_fs_os_probe_selftest`, `station_sys_test.c` FIFO/EACCES/4GiB)
+// Real-disk FFI probes (`pion/station-test-harness/` `drive_fs_probe.pion`, `station_sys_test.c` FIFO/EACCES/4GiB)
 // are additionally verified natively against `station_sys.o` and `libstillfail_shell.a`.
 
 import "base_codec"

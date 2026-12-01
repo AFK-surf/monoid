@@ -38,7 +38,7 @@ export function chatNamed(surface: string, title: string, link: string | null): 
 /// Who a message comes from, as its header shows it: the sender's chat by its title, linked when it has a link. The
 /// first message of a chat an agent opened (chat_create) says it opened it, and how (`led`: it leads it; false: opened
 /// for its person; null: from before that was said).
-function header(surface: string, title: string, link: string | null, opened = false, led: boolean | null = null): string {
+export function header(surface: string, title: string, link: string | null, opened = false, led: boolean | null = null): string {
   const key = !opened ? "station.session.from" : led === true ? "station.session.ledBy" : led === false ? "station.session.openedForYou" : "station.session.openedBy";
   return tr(stationLang(), key, { from: chatNamed(surface, title, link) });
 }
@@ -80,7 +80,7 @@ export function sender(hub: Hub, key: string): [string, string | null] {
 
 /// A chat as a letter to it is kept (keptOut): as its session's messages are headed (sender), or by `named` when that
 /// session is gone.
-function chatOf(hub: Hub, key: string, named: string): [string, string | null] {
+export function chatOf(hub: Hub, key: string, named: string): [string, string | null] {
   try {
     return sender(hub, key);
   } catch {
@@ -224,7 +224,7 @@ export async function postFrom(hub: Hub, thread: SessionThread, author: string, 
 
 /// What session `key` wrote another chat (named `title`, at `link`), kept in its own chat as a letter going out
 /// (rows.ts Letter): apart from what is said there, delivered to no one. A session without a chat keeps none.
-function keptOut(hub: Hub, key: string, title: string, link: string | null, text: string): void {
+export function keptOut(hub: Hub, key: string, title: string, link: string | null, text: string): void {
   let own: SessionThread;
   try {
     own = sessionThreadOf(hub, key);

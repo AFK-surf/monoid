@@ -361,7 +361,12 @@ static NSString *local_uninstall(NSString *data) {
   NSFileManager *fm = NSFileManager.defaultManager;
   NSString *domain = [NSString stringWithFormat:@"gui/%d", getuid()];
   NSString *own = local_env("MBUI_STATION_LABEL", @"fail.still.station");
-  NSArray *labels = [own isEqualToString:@"fail.still.station"] ? @[ own, @"org.3720.ember.station" ] : @[ own ];
+  NSString *rescue = [own hasSuffix:@".station"]
+      ? [[own substringToIndex:own.length - 8] stringByAppendingString:@".rescue"]
+      : [own stringByAppendingString:@".rescue"];
+  NSArray *labels = [own isEqualToString:@"fail.still.station"]
+      ? @[ own, @"org.3720.ember.station", rescue ]
+      : @[ own, rescue ];
   for (NSString *label in labels) {
     NSString *plist = [NSString stringWithFormat:@"%@/Library/LaunchAgents/%@.plist", NSHomeDirectory(), label];
     if (![fm fileExistsAtPath:plist]) continue;

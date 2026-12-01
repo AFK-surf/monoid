@@ -363,6 +363,7 @@ fn station_view_node(
       "copies" => station_copies_node(b, core, address, station_overview_of(s, "copies"))
       "moving" => station_moving_node(b, core, here, station_narrowed(s, ["copies"]), manager)
       "move" => station_move_section(b, core, address)
+      "cloudOrigin" => station_cloud_origin_node(b, core, address, top)
       "software" =>
         station_software_node(b, core, station_narrowed(s, ["updates", "disabledRuntimes"]), manager, fn() { flag(top(), "online") }, tips)
       _ => ()
@@ -511,7 +512,11 @@ fn station_overview_keys_by(s : Json?, screens : Json?, terminals? : Bool = fals
 fn station_settings_keys(s : Json?, manager : Bool, workspaces_on : Bool) -> Array[String] {
   let o = field(s, "overview")
   let online = flag(s, "online")
-  let out = if online { ["software"] } else { ["offline", "software"] }
+  let out = if online {
+    if manager && text(s, "legacyOrigin") != "" { ["cloudOrigin", "software"] } else { ["software"] }
+  } else {
+    ["offline", "software"]
+  }
   if field(o, "permissions") is Some(Object(_)) {
     out.push("permissions")
   }
@@ -2336,6 +2341,72 @@ fn station_workspaces_node(b : @view.View, core : Core, address : String) -> Uni
       })
     })
   })
+}
+
+///|
+/// Offered to managers of an online station still connected to a legacy still.fail cloud domain:
+/// a card row showing the legacy domain with a concentric corner button opening an iOS 27 confirmation dialog (`station.switchToMonoid`).
+fn station_cloud_origin_node(b : @view.View, core : Core, address : String, s : () -> Json?) -> Unit {
+  let busy = fn() { is_doing(core, ["station.switchToMonoid"], [("station", address)]) }
+  let origin = fn() { host_of_origin(text(s(), "legacyOrigin")) }
+  let press = fn() {
+    if !@signals.untracked(busy) {
+      let cur = @signals.untracked(s)
+      let name = match text(cur, "name") {
+        "" => address
+        n => n
+      }
+      switch_station_monoid_dialog(core, address, name, host_of_origin(text(cur, "legacyOrigin")))
+    }
+  }
+  st_section_node(b, fn() { @sf.t("web-pages.stations.switchMonoidSection") }, fn(sec) {
+    @sf.page_card_node(sec, fn(k) {
+      @sf.words_node(k, origin, fn() { sec_state_lines }) |> ignore
+      @sf.words_node(
+        k,
+        fn() { @sf.t("web-pages.stations.switchMonoidLead", args=[("origin", origin())]) },
+        fn() { sec_said },
+      )
+      |> ignore
+      k.box(fn(a) {
+        @sf.style_node(a, fn() { sec_actions.then(@sf.foot_reach(@sf.button_height())) })
+        @sf.button_node(
+          a,
+          fn() { @sf.t("web-pages.stations.switchMonoidAction") },
+          press,
+          tone=Primary,
+          busy~,
+          card_words=true,
+        )
+        |> ignore
+      })
+      |> ignore
+    })
+  })
+}
+
+///|
+/// Confirmation dialog for switching a station's cloud origin to monoid (iOS 27 fixed short title + body facts card).
+pub fn switch_station_monoid_dialog(core : Core, address : String, station_name : String, from_origin : String) -> Unit {
+  @sf.confirm(
+    @sf.t("web-pages.stations.switchMonoidTitle"),
+    @sf.t("web-pages.stations.switchMonoidConfirmBody"),
+    @sf.t("web-pages.stations.switchMonoidAction"),
+    facts=[
+      (@sf.t("common.confirmFact.station"), station_name),
+      (@sf.t("common.confirmFact.fromOrigin"), from_origin),
+      (@sf.t("common.confirmFact.toOrigin"), "app.monoid.build"),
+    ],
+    fn() {
+      @settings.act(
+        core,
+        @sf.t("web-pages.stations.switchMonoidAction"),
+        "station.switchToMonoid",
+        obj([("station", str(address))]),
+        done=@sf.t("web-pages.stations.switchMonoidDone"),
+      )
+    },
+  )
 }
 
 // ── Machine ─────────────────────────────────────────────────────────────

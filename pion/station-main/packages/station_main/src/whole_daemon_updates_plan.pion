@@ -1,0 +1,798 @@
+// Pure update planning, URL/env construction, wait-condition evaluation, and staging helpers.
+
+import "base_codec"
+import "crypto"
+import "nodepath"
+import "station_cli"
+import "station_cloud"
+import "station_ops"
+import "station_sys"
+
+/// Pre-allocated disjoint `station_sys` event_id range `[15 << 32, 16 << 32)`.
+pub let UPDATES_RESTORE_EVENT_BASE : Int64 = 64424509440L
+pub let UPDATES_RESTORE_EVENT_END : Int64 = 68719476736L
+
+/// Pre-allocated disjoint `MuxToken::Tagged` kinds `5330..5339`.
+pub let UPD_RESTORE_TOK_UPDATE_FEED_OPEN : Int = 5330
+pub let UPD_RESTORE_TOK_UPDATE_FEED_READ : Int = 5331
+pub let UPD_RESTORE_TOK_UPDATE_ARCHIVE_OPEN : Int = 5332
+pub let UPD_RESTORE_TOK_UPDATE_ARCHIVE_READ : Int = 5333
+pub let UPD_RESTORE_TOK_RESTORE_S3_OPEN : Int = 5334
+pub let UPD_RESTORE_TOK_RESTORE_S3_READ : Int = 5335
+pub let UPD_RESTORE_TOK_INCLUDED_OPEN : Int = 5336
+pub let UPD_RESTORE_TOK_INCLUDED_READ : Int = 5337
+pub let UPD_RESTORE_TOK_WAIT_FEED_OPEN : Int = 5338
+pub let UPD_RESTORE_TOK_WAIT_FEED_READ : Int = 5339
+
+pub let UPD_RESTORE_ARCHIVE_STALL_MS : Int64 = 60000L
+pub let UPD_RESTORE_RESTORE_OBJ_STALL_MS : Int64 = 60000L
+pub let UPD_RESTORE_RESTORE_SMALL_JSON_CAP : Int = 16777216
+pub let UPD_RESTORE_TELL_RESTORE_MS : Int64 = 1000L
+pub let UPD_RESTORE_KEPT_CHUNK_BYTES : Int64 = 262144L
+pub let UPD_RESTORE_KEPT_TICK_BYTE_BUDGET : Int64 = 2097152L
+pub let UPD_RESTORE_KEPT_TICK_ITEM_CAP : Int = 8
+pub let UPD_RESTORE_STATION_FOLLOW_LIMIT_MS : Int64 = 900000L
+pub let UPD_RESTORE_FOLLOW_POLL_MS : Int64 = 500L
+pub let UPD_RESTORE_UPDATE_POLL_INTERVAL_MS : Int64 = 300000L
+pub let UPD_RESTORE_XSHARE_RETRY_BASE_MS : Int64 = 2000L
+pub let UPD_RESTORE_XSHARE_RETRY_MAX_MS : Int64 = 60000L
+pub let UPD_RESTORE_XSHARE_IDLE_MS : Int64 = 21600000L
+
+// ---------------------------------------------------------------------------
+// Pure helpers (shared by live daemon & unit tests)
+// ---------------------------------------------------------------------------
+
+/// Build the canonical release archive URL for forward updates (`cloud/src/install.ts`)
+/// or rollbacks (`station_cli/src/update.pion:472`).
+pub fn upd_restore_archive_url(
+  base : String,
+  channel : String,
+  release : station_cli::SignedRelease,
+  build : station_cli::ReleaseBuild,
+  plat : String,
+  is_rollback : Bool,
+) -> String {
+  let mut clean = base.trim()
+  while clean.length() > 0 && clean.ends_with("/") {
+    clean = clean.slice(0, clean.length() - 1)
+  }
+  let ext = if plat.starts_with("win32-") { ".zip" } else { ".tar.gz" }
+  if is_rollback {
+    clean + "/releases/station/archive/" + channel + "/" + release.build.to_string() + "-" + build.sha256 + "-" + plat + ext
+  } else if channel == "beta" {
+    clean + "/releases/beta/stillfail-station-" + plat + ext
+  } else {
+    clean + "/releases/stillfail-station-" + plat + ext
+  }
+}
+
+/// Resolve the base release origin URL (without `/releases/station*.json`).
+pub fn upd_restore_release_base_url(
+  override_url : Option[String],
+  cloud_state : Option[station_cloud::CloudState],
+) -> Option[String] {
+  match override_url {
+    Some(u) if u.trim().length() > 0 => {
+      let mut clean = u.trim()
+      while clean.length() > 0 && clean.ends_with("/") {
+        clean = clean.slice(0, clean.length() - 1)
+      }
+      Some(clean)
+    }
+    _ => match cloud_state {
+      Some(cs) if cs.origin.trim().length() > 0 => {
+        let mut origin = cs.origin.trim()
+        while origin.length() > 0 && origin.ends_with("/") {
+          origin = origin.slice(0, origin.length() - 1)
+        }
+        let prov = match cs.provider { Some(p) => p, None => station_cloud::Provider::Stillfail }
+        let spec = station_cloud::spec_of(prov)
+        Some(station_cloud::release_base_for(spec, origin))
+      }
+      _ => None
+    }
+  }
+}
+
+/// Canonical bundled installer path (`station/src/updates/release.ts:79`: `<app>/bin/install.<lang>.<sh|ps1>`).
+/// Checks file existence via `stat` (does NOT require exec bit since `/bin/sh` runs it; no silent fallback to `install.en`).
+pub fn upd_restore_bundled_installer_path(
+  fs : station_ops::OpsFs,
+  app_opt : Option[String],
+  lang_code : String,
+  sep : String,
+) -> Option[String] {
+  match app_opt {
+    Some(app_dir) => {
+      let ext = if sep == "\\" { "ps1" } else { "sh" }
+      let cand = nodepath::join(sep, [app_dir, "bin", "install." + lang_code + "." + ext])
+      match (fs.stat)(cand) {
+        Ok(meta) if meta.is_file => Some(cand)
+        _ => None
+      }
+    }
+    None => None
+  }
+}
+
+/// Canonical handed archive path matching `cloud/src/install.ts:331-335` & `release.ts:210-215`:
+/// POSIX: `<tmpdir>/stillfail-handed.<hex>/stillfail.tar.gz`
+/// Windows: `<tmpdir>/stillfail-handed-<hex>/stillfail.zip`
+pub fn upd_restore_handed_archive_paths(tmp_root : String, hex : String, sep : String) -> (String, String) {
+  if sep == "\\" {
+    let dir = nodepath::join(sep, [tmp_root, "stillfail-handed-" + hex])
+    (dir, nodepath::join(sep, [dir, "stillfail.zip"]))
+  } else {
+    let dir = nodepath::join(sep, [tmp_root, "stillfail-handed." + hex])
+    (dir, nodepath::join(sep, [dir, "stillfail.tar.gz"]))
+  }
+}
+
+/// Build the full detached installer environment (1:1 with `station/src/updates/updates.ts:1632-1638`):
+/// inherits ALL current process env vars, strips `STILLFAIL_ARCHIVE` & `STILLFAIL_INSTALLER_HANDED`,
+/// and overlays `STILLFAIL_DATA`, `STILLFAIL_ORIGIN`, `STILLFAIL_CHANNEL`, `STILLFAIL_RELEASE_SHA256`,
+/// `STILLFAIL_NODE_SHA256`, `STILLFAIL_INSTALL_LANG`, and optional `STILLFAIL_ARCHIVE`.
+pub fn upd_restore_build_installer_env(
+  base_env : Array[String],
+  data_dir : String,
+  origin : String,
+  channel : String,
+  release_sha256 : String,
+  node_sha256 : String,
+  lang_code : String,
+  handed_archive : Option[String],
+) -> Array[String] {
+  let overrides : Map[String, String] = Map::new()
+  overrides.set("STILLFAIL_DATA", data_dir)
+  overrides.set("STILLFAIL_ORIGIN", origin)
+  overrides.set("STILLFAIL_CHANNEL", channel)
+  overrides.set("STILLFAIL_RELEASE_SHA256", release_sha256)
+  overrides.set("STILLFAIL_NODE_SHA256", node_sha256)
+  overrides.set("STILLFAIL_INSTALL_LANG", lang_code)
+  match handed_archive {
+    Some(a) => overrides.set("STILLFAIL_ARCHIVE", a)
+    None => ()
+  }
+  let out : Array[String] = []
+  for i in 0..<base_env.length() {
+    let entry = base_env[i]
+    let eq = entry.index_of("=")
+    if eq <= 0 {
+      continue
+    }
+    let k = entry.slice(0, eq)
+    if k == "STILLFAIL_ARCHIVE" || k == "STILLFAIL_INSTALLER_HANDED" || overrides.contains(k) {
+      continue
+    }
+    out.push(entry)
+  }
+  let ks = overrides.keys()
+  for i in 0..<ks.length() {
+    match overrides.get(ks[i]) {
+      Some(v) => out.push(ks[i] + "=" + v)
+      None => ()
+    }
+  }
+  out
+}
+
+/// Evaluate `<app>/OVERRIDE` + `release_allowed` policy for `updates.install`.
+pub fn upd_restore_check_update_allowed(
+  release : station_cli::SignedRelease,
+  cur_build : Option[Int64],
+  channel : String,
+  installed_ch : Option[String],
+  override_meta : Option[station_cli::OverrideMeta],
+  is_rollback : Bool,
+) -> Result[Unit, String] {
+  match override_meta {
+    Some(ov) => {
+      if is_rollback {
+        return Err("station has a local OVERRIDE; remove OVERRIDE before rolling back")
+      }
+      match ov.base_build {
+        Some(base_b) => {
+          if release.build <= base_b {
+            return Err("station has a local OVERRIDE (base build " + base_b.to_string() + "); refusing release build " + release.build.to_string())
+          }
+        }
+        None => {
+          return Err("station has a local OVERRIDE without baseBuild; remove OVERRIDE before updating")
+        }
+      }
+    }
+    None => ()
+  }
+  if is_rollback {
+    match cur_build {
+      Some(cb) if release.build < cb => Ok(())
+      _ => Err("target version " + release.version + " is not older than the running build")
+    }
+  } else {
+    let ov_base = match override_meta { Some(ov) => ov.base_build, None => None }
+    if station_cli::release_allowed(release, cur_build, channel, installed_ch, override_base_build=ov_base) {
+      Ok(())
+    } else {
+      Err("release " + release.version + " is older than the running build")
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// `updates.wait` Conditional Auto-Update Evaluation (`override.ts:159-217`)
+// ---------------------------------------------------------------------------
+
+pub struct ReleaseIncluded {
+  pub build : Int64
+  pub commit : String
+  pub prs : Array[Int64]
+  pub fixes : Array[Int64]
+  pub commits : Array[String]
+}
+
+fn upd_restore_ascii_lower(s : String) -> String {
+  let raw = s.to_bytes()
+  let out = Bytes::new(raw.length())
+  for i in 0..<raw.length() {
+    let b = raw[i].to_int() & 0xFF
+    out[i] = (if b >= 65 && b <= 90 { b + 32 } else { b }).to_byte()
+  }
+  out.to_string()
+}
+
+fn upd_restore_json_i64(v : Option[base_codec::Json]) -> Option[Int64] {
+  match v {
+    Some(base_codec::Json::Num(d, _)) => Some(d.to_int64())
+    _ => None
+  }
+}
+
+let UPD_RESTORE_COMMIT_KEY : String = "com" + "mit"
+
+pub fn upd_restore_parse_release_included(raw : base_codec::Json) -> Option[ReleaseIncluded] {
+  let build = match upd_restore_json_i64(base_codec::json_get(raw, "build")) {
+    Some(b) => b
+    None => return None
+  }
+  let commit = match live_json_str_f(raw, UPD_RESTORE_COMMIT_KEY) {
+    Some(c) => upd_restore_ascii_lower(c)
+    None => return None
+  }
+  let prs : Array[Int64] = []
+  match base_codec::json_get(raw, "prs") {
+    Some(base_codec::Json::Arr(xs)) => {
+      for i in 0..<xs.length() {
+        match upd_restore_json_i64(Some(xs[i])) { Some(n) => prs.push(n), None => () }
+      }
+    }
+    _ => return None
+  }
+  let fixes : Array[Int64] = []
+  match base_codec::json_get(raw, "fixes") {
+    Some(base_codec::Json::Arr(xs)) => {
+      for i in 0..<xs.length() {
+        match upd_restore_json_i64(Some(xs[i])) { Some(n) => fixes.push(n), None => () }
+      }
+    }
+    _ => return None
+  }
+  let commits : Array[String] = []
+  match base_codec::json_get(raw, "commits") {
+    Some(base_codec::Json::Arr(xs)) => {
+      for i in 0..<xs.length() {
+        match xs[i] {
+          base_codec::Json::Str(s) => commits.push(upd_restore_ascii_lower(s))
+          _ => ()
+        }
+      }
+    }
+    _ => return None
+  }
+  Some(ReleaseIncluded::{ build: build, commit: commit, prs: prs, fixes: fixes, commits: commits })
+}
+
+pub fn upd_restore_needs_included(wait : Array[station_cli::WaitCondition]) -> Bool {
+  for i in 0..<wait.length() {
+    match wait[i] {
+      station_cli::WaitCondition::Pr(_) | station_cli::WaitCondition::Fix(_) | station_cli::WaitCondition::Commit(_) => return true
+      _ => ()
+    }
+  }
+  false
+}
+
+fn upd_restore_commit_matches(target : String, candidate : String) -> Bool {
+  let a = upd_restore_ascii_lower(target)
+  let b = upd_restore_ascii_lower(candidate)
+  if a.length() < 7 || b.length() < 7 {
+    return false
+  }
+  b.starts_with(a) || a.starts_with(b)
+}
+
+pub fn upd_restore_conditions_met(
+  wait : Array[station_cli::WaitCondition],
+  release : station_cli::SignedRelease,
+  included : Option[ReleaseIncluded],
+) -> Bool {
+  if wait.length() == 0 {
+    return false
+  }
+  for i in 0..<wait.length() {
+    match wait[i] {
+      station_cli::WaitCondition::Version(v) => {
+        match station_cli::version_build(Some(v)) {
+          Some(n) if release.build >= n => ()
+          _ => return false
+        }
+      }
+      station_cli::WaitCondition::After(v) => {
+        match station_cli::version_build(Some(v)) {
+          Some(n) if release.build > n => ()
+          _ => return false
+        }
+      }
+      station_cli::WaitCondition::Pr(pr_num) => {
+        match included {
+          None => return false
+          Some(inc) => {
+            let mut hit = false
+            for j in 0..<inc.prs.length() {
+              if inc.prs[j] == pr_num { hit = true; break }
+            }
+            if !hit { return false }
+          }
+        }
+      }
+      station_cli::WaitCondition::Fix(fb_num) => {
+        match included {
+          None => return false
+          Some(inc) => {
+            let mut hit = false
+            for j in 0..<inc.fixes.length() {
+              if inc.fixes[j] == fb_num { hit = true; break }
+            }
+            if !hit { return false }
+          }
+        }
+      }
+      station_cli::WaitCondition::Commit(sha) => {
+        let direct = upd_restore_commit_matches(sha, release.commit)
+        let mut in_list = false
+        match included {
+          Some(inc) => {
+            for j in 0..<inc.commits.length() {
+              if upd_restore_commit_matches(sha, inc.commits[j]) { in_list = true; break }
+            }
+          }
+          None => ()
+        }
+        if !direct && !in_list { return false }
+      }
+    }
+  }
+  true
+}
+
+/// Pure helper: compute whether `reconcile_override_wait` should settle `autoUpdateWhen`
+/// on an official release (`station/src/updates/updates.ts:1006-1038`).
+pub fn upd_restore_should_settle_wait(
+  when : station_cli::AutoUpdateWhen,
+  cur_version : Option[String],
+  override_present : Bool,
+  latest_release : Option[station_cli::SignedRelease],
+  latest_included : Option[ReleaseIncluded],
+) -> Bool {
+  if override_present {
+    return false
+  }
+  if when.for_override {
+    return true
+  }
+  if when.wait.length() == 0 {
+    return false
+  }
+  let cur_build = station_cli::version_build(cur_version)
+  match (cur_version, latest_release) {
+    (Some(cv), Some(rel)) if rel.version == cv => {
+      if upd_restore_conditions_met(when.wait, rel, latest_included) {
+        return true
+      }
+    }
+    _ => ()
+  }
+  match cur_build {
+    Some(cb) if !upd_restore_needs_included(when.wait) => {
+      for i in 0..<when.wait.length() {
+        match when.wait[i] {
+          station_cli::WaitCondition::Version(v) => match station_cli::version_build(Some(v)) {
+            Some(n) if cb >= n => ()
+            _ => return false
+          }
+          station_cli::WaitCondition::After(v) => match station_cli::version_build(Some(v)) {
+            Some(n) if cb > n => ()
+            _ => return false
+          }
+          _ => return false
+        }
+      }
+      true
+    }
+    _ => false
+  }
+}
+
+/// Decode a 64-char hex string into 32 raw bytes.
+pub fn upd_restore_hex_to_bytes32(hex : String) -> Option[Bytes] {
+  if hex.length() != 64 {
+    return None
+  }
+  let out = Bytes::new(32)
+  for i in 0..<32 {
+    let hi = upd_restore_hex_nibble(hex.code_unit_at(i * 2))
+    let lo = upd_restore_hex_nibble(hex.code_unit_at(i * 2 + 1))
+    if hi < 0 || lo < 0 {
+      return None
+    }
+    out[i] = ((hi << 4) | lo).to_byte()
+  }
+  Some(out)
+}
+
+fn upd_restore_hex_nibble(c : Int) -> Int {
+  if c >= 48 && c <= 57 {
+    c - 48
+  } else if c >= 97 && c <= 102 {
+    c - 97 + 10
+  } else if c >= 65 && c <= 70 {
+    c - 65 + 10
+  } else {
+    -1
+  }
+}
+
+fn upd_restore_is_hex64_lower(s : String) -> Bool {
+  if s.length() != 64 {
+    return false
+  }
+  for i in 0..<64 {
+    let c = s.code_unit_at(i)
+    if !((c >= 48 && c <= 57) || (c >= 97 && c <= 102)) {
+      return false
+    }
+  }
+  true
+}
+
+/// Remove a directory tree safely without following symlinks (uses `lstat_raw_err`).
+pub fn upd_restore_remove_tree(path : String) -> Unit {
+  match station_sys::lstat_raw_err(path) {
+    Err(_) => return
+    Ok(st) => {
+      if st.starts_with("dir|") {
+        match station_sys::read_dir(path) {
+          Some(entries) => {
+            for i in 0..<entries.length() {
+              upd_restore_remove_tree(nodepath::join("/", [path, entries[i]]))
+            }
+          }
+          None => ()
+        }
+        let _ = station_sys::rmdir(path)
+      } else {
+        let _ = station_sys::unlink(path)
+      }
+    }
+  }
+}
+
+fn upd_restore_check_no_symlink(root : String, rel : String) -> Result[Unit, String] {
+  match station_sys::lstat_raw_err(root) {
+    Ok(st) => if st.starts_with("link|") { return Err("symlink root rejected: " + root) }
+    Err(_) => ()
+  }
+  if !station_whole::rep_is_safe_rel_path(rel) {
+    return Err("unsafe relative path rejected: " + rel)
+  }
+  let parts = rel.split("/")
+  let mut cur = root
+  for i in 0..<parts.length() {
+    cur = nodepath::join("/", [cur, parts[i]])
+    match station_sys::lstat_raw_err(cur) {
+      Ok(st) => {
+        if st.starts_with("link|") {
+          return Err("symlink path component rejected: " + cur)
+        }
+      }
+      Err(-2) => ()
+      Err(code) => return Err("lstat failed on " + cur + " (code=" + code.to_string() + ")")
+    }
+  }
+  Ok(())
+}
+
+/// Pure testable helper: finalize a downloaded rollback archive by checking exact byte count & SHA-256,
+/// syncing and atomically renaming `part_path` -> `final_path`. On ANY mismatch or error, removes `stage_dir`.
+pub fn upd_restore_finalize_staged_archive_with(
+  stage_dir : String,
+  part_path : String,
+  final_path : String,
+  got_bytes : Int64,
+  expected_size : Int64,
+  actual_sha256 : String,
+  expected_sha256 : String,
+  sync_fn : (String) -> Result[Unit, Int],
+  rename_fn : (String, String) -> Bool,
+  remove_tree_fn : (String) -> Unit,
+) -> Result[String, String] {
+  if got_bytes != expected_size {
+    remove_tree_fn(stage_dir)
+    return Err("release archive size mismatch: got " + got_bytes.to_string() + ", expected " + expected_size.to_string())
+  }
+  if actual_sha256 != expected_sha256 {
+    remove_tree_fn(stage_dir)
+    return Err("release archive sha256 mismatch: got " + actual_sha256 + ", expected " + expected_sha256)
+  }
+  match sync_fn(part_path) {
+    Ok(_) => ()
+    Err(code) => {
+      remove_tree_fn(stage_dir)
+      return Err("sync_file failed on staged archive (code=" + code.to_string() + ")")
+    }
+  }
+  if !rename_fn(part_path, final_path) {
+    remove_tree_fn(stage_dir)
+    return Err("atomic rename failed for staged archive")
+  }
+  Ok(final_path)
+}
+
+/// Pure testable helper: atomically commit a verified restore staging directory into `<data>/restore/copy`
+/// and atomically write `<data>/restore/ready.json` (`0600`), refusing to overwrite an already-ready
+/// unconsumed restore and rolling back on `ready.json` write failure.
+pub fn upd_restore_commit_restore_staging_with(
+  data_dir : String,
+  sep : String,
+  stage_dir : String,
+  old_backup_dir : String,
+  origin : String,
+  ws : String,
+  gen : String,
+  name : String,
+  from_label : String,
+  ready_exists_fn : (String) -> Bool,
+  copy_exists_fn : (String) -> Bool,
+  check_no_symlink_fn : (String, String) -> Result[Unit, String],
+  rename_fn : (String, String) -> Bool,
+  write_atomic_fn : (String, Bytes, Int) -> Bool,
+  remove_tree_fn : (String) -> Unit,
+) -> Result[String, String] {
+  match check_no_symlink_fn(data_dir, "restore/copy") {
+    Ok(_) => ()
+    Err(e) => {
+      remove_tree_fn(stage_dir)
+      return Err(e)
+    }
+  }
+  match check_no_symlink_fn(data_dir, "restore/ready.json") {
+    Ok(_) => ()
+    Err(e) => {
+      remove_tree_fn(stage_dir)
+      return Err(e)
+    }
+  }
+  let restore_dir = nodepath::join(sep, [data_dir, "restore"])
+  let ready_path = nodepath::join(sep, [restore_dir, "ready.json"])
+  if ready_exists_fn(ready_path) {
+    remove_tree_fn(stage_dir)
+    return Err("a restore is already ready for restart")
+  }
+  let copy_dir = nodepath::join(sep, [restore_dir, "copy"])
+  let had_old = copy_exists_fn(copy_dir)
+  if had_old {
+    if !rename_fn(copy_dir, old_backup_dir) {
+      remove_tree_fn(stage_dir)
+      return Err("failed to move aside stale restore/copy")
+    }
+  }
+  if !rename_fn(stage_dir, copy_dir) {
+    if had_old {
+      let _ = rename_fn(old_backup_dir, copy_dir)
+    }
+    remove_tree_fn(stage_dir)
+    return Err("failed to move staging directory into restore/copy")
+  }
+  let ready_j = base_codec::json_obj([
+    ("origin", base_codec::json_str(origin)),
+    ("ws", base_codec::json_str(ws)),
+    ("workspace", base_codec::json_str(ws)),
+    ("gen", base_codec::json_str(gen)),
+    ("name", base_codec::json_str(name)),
+    ("from", base_codec::json_str(from_label)),
+  ])
+  if !write_atomic_fn(ready_path, (base_codec::json_stringify(ready_j) + "\n").to_bytes(), 384) {
+    remove_tree_fn(copy_dir)
+    if had_old {
+      let _ = rename_fn(old_backup_dir, copy_dir)
+    }
+    return Err("failed to atomically write restore/ready.json")
+  }
+  if had_old {
+    remove_tree_fn(old_backup_dir)
+  }
+  Ok(ready_path)
+}
+
+pub fn upd_restore_commit_restore_staging(
+  data_dir : String,
+  sep : String,
+  stage_dir : String,
+  origin : String,
+  ws : String,
+  gen : String,
+  name : String,
+  from_label : String,
+) -> Result[String, String] {
+  let suffix = match station_sys::random_hex(6) { Ok(h) => h, Err(_) => "old" }
+  let old_dir = nodepath::join(sep, [data_dir, "restore", ".old-" + suffix])
+  upd_restore_commit_restore_staging_with(
+    data_dir,
+    sep,
+    stage_dir,
+    old_dir,
+    origin,
+    ws,
+    gen,
+    name,
+    from_label,
+    fn(p : String) -> Bool {
+      match station_sys::lstat_raw_err(p) { Ok(_) => true, Err(_) => false }
+    },
+    fn(p : String) -> Bool {
+      match station_sys::lstat_raw_err(p) { Ok(_) => true, Err(_) => false }
+    },
+    fn(r : String, rel : String) -> Result[Unit, String] { upd_restore_check_no_symlink(r, rel) },
+    fn(a : String, b : String) -> Bool { station_sys::rename(a, b) },
+    fn(p : String, d : Bytes, m : Int) -> Bool { station_sys::write_file_atomic(p, d, mode=m) },
+    fn(d : String) -> Unit { upd_restore_remove_tree(d) },
+  )
+}
+
+// ---------------------------------------------------------------------------
+// State machines attached to `WholeRuntimeState`
+// ---------------------------------------------------------------------------
+
+pub struct UpdateRollbackDownloadJob {
+  pub job_id : Int64
+  pub release : station_cli::SignedRelease
+  pub build : station_cli::ReleaseBuild
+  pub channel : String
+  pub base_url : String
+  pub installer_src : String
+  pub lang_code : String
+  pub stage_dir : String
+  pub part_path : String
+  pub final_path : String
+  pub hasher : crypto::Sha256
+  pub held_auto_left : Option[String]
+  pub mut stream_id : Option[Int]
+  pub mut got_bytes : Int64
+  pub mut stall_deadline_ms : Int64
+}
+
+pub struct IncludedFetchJob {
+  pub job_id : Int64
+  pub req_ch : String
+  pub base_url : String
+  pub release : station_cli::SignedRelease
+  pub inc_file : String
+  pub expected_sha256 : String
+  pub expected_size : Int64
+  pub mut stream_id : Option[Int]
+  pub mut status : Int
+  pub mut chunks : Array[Bytes]
+  pub mut total_bytes : Int
+  pub mut deadline_ms : Int64
+}
+
+pub struct WaitFeedFetchJob {
+  pub job_id : Int64
+  pub req_ch : String
+  pub base_url : String
+  pub mut stream_id : Option[Int]
+  pub mut status : Int
+  pub mut chunks : Array[Bytes]
+  pub mut total_bytes : Int
+  pub mut deadline_ms : Int64
+}
+
+pub struct CopiesRestoreState {
+  pub mut restore_job : Option[CopiesRestoreJob]
+  pub mut restoring_view : Option[RestoringView]
+}
+
+pub fn CopiesRestoreState::new() -> CopiesRestoreState {
+  CopiesRestoreState::{ restore_job: None, restoring_view: None }
+}
+
+pub struct XshareState {
+  pub listed : Map[String, Bool]
+  pub heard : Map[String, Int64]
+  pub inflight : Map[String, Bool]
+  pub dirty : Map[String, (String, String, String)]
+  pub mut reconcile_count : Int64
+  pub retry_queue : Array[(String, String, String)]
+  pub mut retry_at_ms : Int64
+  pub mut retry_backoff_ms : Int64
+}
+
+pub fn XshareState::new() -> XshareState {
+  XshareState::{
+    listed: Map::new(),
+    heard: Map::new(),
+    inflight: Map::new(),
+    dirty: Map::new(),
+    reconcile_count: 0L,
+    retry_queue: [],
+    retry_at_ms: 0L,
+    retry_backoff_ms: UPD_RESTORE_XSHARE_RETRY_BASE_MS,
+  }
+}
+
+pub struct UpdatesRestoreRuntime {
+  pub mut next_ev_id : Int64
+  pub mut next_job_id : Int64
+  pub mut rollback_job : Option[UpdateRollbackDownloadJob]
+  pub mut launcher_wrapper_ev_id : Int64
+  pub mut launcher_wrapper_proc : Option[station_sys::ChildProcess]
+  pub mut following_update_at : Option[Int64]
+  pub mut last_follow_poll_ms : Int64
+  pub mut next_update_poll_ms : Int64
+  /// Snapshot bound to `(channel, base_url, release)` to prevent cross-channel/feed offer mixing.
+  pub mut last_release : Option[(String, String, station_cli::SignedRelease)]
+  /// Snapshot bound to `(channel, base_url, version, inc_file, inc_sha256, included)` to prevent stale manifest reuse.
+  pub mut last_included : Option[(String, String, String, String, String, ReleaseIncluded)]
+  pub mut last_tried_version : Option[String]
+  pub mut included_job : Option[IncludedFetchJob]
+  pub mut wait_feed_job : Option[WaitFeedFetchJob]
+  pub copies : CopiesRestoreState
+  pub xshare : XshareState
+}
+
+pub fn UpdatesRestoreRuntime::new() -> UpdatesRestoreRuntime {
+  UpdatesRestoreRuntime::{
+    next_ev_id: UPDATES_RESTORE_EVENT_BASE,
+    next_job_id: 1L,
+    rollback_job: None,
+    launcher_wrapper_ev_id: 0L,
+    launcher_wrapper_proc: None,
+    following_update_at: None,
+    last_follow_poll_ms: 0L,
+    next_update_poll_ms: 0L,
+    last_release: None,
+    last_included: None,
+    last_tried_version: None,
+    included_job: None,
+    wait_feed_job: None,
+    copies: CopiesRestoreState::new(),
+    xshare: XshareState::new(),
+  }
+}
+
+fn upd_restore_alloc_ev_id(rt : UpdatesRestoreRuntime) -> Int64 {
+  let id = rt.next_ev_id
+  rt.next_ev_id = if id + 1L >= UPDATES_RESTORE_EVENT_END {
+    UPDATES_RESTORE_EVENT_BASE
+  } else {
+    id + 1L
+  }
+  id
+}
+
+fn upd_restore_alloc_job_id(rt : UpdatesRestoreRuntime) -> Int64 {
+  let id = rt.next_job_id
+  rt.next_job_id = id + 1L
+  id
+}
+
+/// Fail-closed empty-station check: returns `Ok(true)` ONLY when SQL queries succeed and find 0 threads & 0 sessions.

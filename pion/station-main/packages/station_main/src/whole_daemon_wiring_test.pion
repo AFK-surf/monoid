@@ -412,7 +412,7 @@ test "wave17c2 R4: dual-workspace personal vault lock preserves owner/admin role
   cloud.set_person_chains([c_owner, c_admin, c_departed, c_other])
 
   // Real VaultStore containing a historical vault owned by departed member `u-departed`
-  let vs = station_vault::VaultStore::in_memory()
+  let vs = stub_vault_store()
   let departed_vault = form::Json::Obj([
     ("id", form::Json::Str("v-hist")),
     ("ws", form::Json::Str("ws-A")),
@@ -634,11 +634,18 @@ test "wave17c3b R2: hot handover restart rejects Windows (501) and non-launcher 
   let data_dir = "/tmp/w17c3b-daemon-test"
   let _ = mem_fs.put_text(data_dir + "/run/station.json", "{\"handoff\":1,\"pid\":4242}", 384)
 
-  // 1. Windows MUST return 501 and NEVER call send_usr2 (which calls TerminateProcess on Windows!)
-  let mut win_killed = false
-  match trigger_hot_handover_restart("win32", ops_fs, data_dir, "\\", fn(_p) { true }, fn(_p) { win_killed = true; 0 }) {
-    Err(e) => if e.status != 501 || win_killed { panic("Windows restart must return 501 without signaling") }
-    Ok(_) => panic("Windows restart must return 501")
+  // 1. Windows uses the launcher control pipe callback for verified launcher PIDs (and rejects unverified PIDs with 409).
+  let mut win_pid = 0
+  let win_data_dir = "C:\\tmp\\w17c3b-daemon-test"
+  let _ = mem_fs.put_text(win_data_dir + "\\run\\station.json", "{\"handoff\":1,\"pid\":4242}", 384)
+  match trigger_hot_handover_restart("win32", ops_fs, win_data_dir, "\\", fn(p) { p == 4242 }, fn(p) { win_pid = p; 0 }) {
+    Ok(_) => if win_pid != 4242 { panic("Windows restart must signal verified launcher PID 4242") }
+    Err(e) => panic("Windows restart must succeed via launcher pipe, got: " + e.message)
+  }
+  let mut win_wrong = false
+  match trigger_hot_handover_restart("win32", ops_fs, win_data_dir, "\\", fn(_p) { false }, fn(_p) { win_wrong = true; 0 }) {
+    Err(e) => if e.status != 409 || win_wrong { panic("Windows non-launcher PID must return 409 without signaling") }
+    Ok(_) => panic("Windows non-launcher PID must be rejected")
   }
 
   // 2. Unix non-launcher PID (PID reuse!) MUST return 409 and NEVER send SIGUSR2!

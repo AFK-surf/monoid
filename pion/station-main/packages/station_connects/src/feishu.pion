@@ -1165,6 +1165,83 @@ pub fn feishu_parse_card_answer(
   )
 }
 
+pub fn feishu_is_direct_target(input : String) -> Bool {
+  let raw = input.to_bytes()
+  let mut start = 0
+  let mut end = raw.length()
+  while start < end && is_ascii_ws(raw[start].to_int() & 0xFF) {
+    start = start + 1
+  }
+  while end > start && is_ascii_ws(raw[end - 1].to_int() & 0xFF) {
+    end = end - 1
+  }
+  let n = end - start
+  if n == 0 {
+    return false
+  }
+  if n > 3 {
+    let b0 = raw[start].to_int() & 0xFF
+    let b1 = raw[start + 1].to_int() & 0xFF
+    let b2 = raw[start + 2].to_int() & 0xFF
+    if b0 == 111 && b1 == 117 && b2 == 95 {
+      for i in (start + 3)..<end {
+        let b = raw[i].to_int() & 0xFF
+        let alnum = (b >= 97 && b <= 122) || (b >= 65 && b <= 90) || (b >= 48 && b <= 57)
+        if !alnum {
+          return false
+        }
+      }
+      return true
+    }
+  }
+  let mut at_idx = -1
+  let mut has_dot_after = false
+  for i in start..<end {
+    let b = raw[i].to_int() & 0xFF
+    if is_ascii_ws(b) || b == 47 {
+      return false
+    }
+    if b == 64 {
+      if at_idx >= 0 || i == start || i + 1 >= end {
+        return false
+      }
+      at_idx = i
+    } else if at_idx >= 0 && b == 46 {
+      if i > at_idx + 1 && i + 1 < end {
+        has_dot_after = true
+      }
+    }
+  }
+  at_idx > start && has_dot_after
+}
+
+pub fn feishu_send_direct_message_request(
+  base_url : String,
+  token : String,
+  open_id : String,
+  msg_type : String,
+  content_json : String,
+) -> HttpRequest {
+  let headers : Array[(String, String)] = [
+    ("authorization", "Bearer " + token),
+    ("content-type", "application/json; charset=utf-8"),
+  ]
+  let body = base_codec::json_stringify(
+    base_codec::json_obj([
+      ("receive_id", base_codec::json_str(open_id)),
+      ("msg_type", base_codec::json_str(msg_type)),
+      ("content", base_codec::json_str(content_json)),
+    ]),
+  )
+  HttpRequest::new(
+    "POST",
+    base_url + "/open-apis/im/v1/messages?receive_id_type=open_id",
+    headers,
+    Some(body.to_bytes()),
+    30000.to_int64(),
+  )
+}
+
 pub fn feishu_send_message_request(
   base_url : String,
   token : String,

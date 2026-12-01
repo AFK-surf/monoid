@@ -330,7 +330,14 @@ pub fn core_schema_ddl() -> String {
   ");" +
   "CREATE TABLE IF NOT EXISTS handover_in (" +
   "  id TEXT PRIMARY KEY, ctx TEXT NOT NULL" +
-  ");"
+  ");" +
+  "CREATE TABLE IF NOT EXISTS rig_adds (" +
+  "  ws TEXT NOT NULL, rig TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY (ws, rig)" +
+  ");" +
+  "CREATE TABLE IF NOT EXISTS rig_outbox (" +
+  "  n INTEGER PRIMARY KEY AUTOINCREMENT, ws TEXT NOT NULL, rig TEXT NOT NULL, kind TEXT NOT NULL, body TEXT NOT NULL" +
+  ");" +
+  "CREATE INDEX IF NOT EXISTS rig_outbox_by_rig ON rig_outbox (ws, rig, n);"
 }
 
 pub let MERGED_VIEW_SQL : String = "CREATE VIEW merged AS SELECT m.thread, m.n, m.ts, m.author_kind, m.author, CASE WHEN e.n IS NULL THEN m.text ELSE e.text END AS text, CASE WHEN e.n IS NULL THEN m.attachments ELSE e.attachments END AS attachments, CASE WHEN e.n IS NULL THEN m.quotes ELSE e.quotes END AS quotes, m.declared, m.client, m.agent_identity, m.at AS created_at, e.at AS edited_at, m.letter FROM entries m LEFT JOIN entries e ON e.thread = m.thread AND e.n = (SELECT MAX(x.n) FROM entries x WHERE x.thread = m.thread AND x.target = m.n) WHERE m.kind = 'message';"

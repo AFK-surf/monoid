@@ -3052,6 +3052,8 @@ test("R8 unified state-machine invariants: cloud-cached chain cannot supply stat
   const makeDev = async (label: string, meshDev: ReturnType<typeof makeMesh>) => {
     const s = await started(base(), 0, undefined, (x) => {
       x.cloud.role = "owner";
+      // (its station seen lately in the cloud's view: only such a station's word can make a pinned device `replaced`)
+      x.cloud.also = { stations: [{ id: "st", name: "studio", online: true, last_seen: Math.floor(x.host.nowMs() / 1000) }] };
       x.host.appKeys = true;
       stationReplies(x.host, handler(() => Math.floor(x.host.nowMs() / 1000)));
     });
@@ -3155,12 +3157,18 @@ test("R8 unified state-machine invariants: cloud-cached chain cannot supply stat
     assert.equal(postPersonCount, 0);
     assert.equal(putVaultCount, 0);
 
-    // 2b. Codex R8 P1 #1b: Same station read returning BOTH pinned old root AND competing root preserves `replaced`!
+    // 2b. A station keeping the pinned root beside the competing one: not `replaced` (anyone can sign a genesis and a
+    // station can serve any; only all the stations keeping the other alone say the lock was begun anew), and the
+    // retired WAL stays retired. Every station keeping the competing root alone again: `replaced` again.
     personChains.clear();
     personChains.set(oldRoot2, oldChain2);
     personChains.set(competingRoot, [competingGenesis]);
     await sA.core.inner.runner.run(sA.core.inner.adb.personal().refresh("s1"));
-    assert.equal(sA.core.inner.adb.personal().standing("s1"), "replaced", "same-read old + competing root must keep replaced standing");
+    assert.equal(sA.core.inner.adb.personal().standing("s1"), "member", "a station keeping the pinned root says it was not begun anew");
+    assert.equal(sA.core.inner.adb.personal().tofuWal("s1"), null, "the retired WAL is not resurrected");
+    personChains.delete(oldRoot2);
+    await sA.core.inner.runner.run(sA.core.inner.adb.personal().refresh("s1"));
+    assert.equal(sA.core.inner.adb.personal().standing("s1"), "replaced");
 
     // Calling forget() on replaced root also preserves unconfirmed recovery words (never silently destroys them before user confirms)!
     await sA.core.inner.runner.run(sA.core.inner.adb.personal().forget("s1", "forget-replaced"));

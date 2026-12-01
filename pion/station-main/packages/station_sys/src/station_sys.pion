@@ -151,6 +151,7 @@ extern "C" fn sts_clone_file_only(src : Ptr, dst : Ptr, excl : Int) -> Int
 extern "C" fn sts_clone_tree(src_dir : Ptr, dst_dir : Ptr) -> Int
 extern "C" fn sts_runner_sock_send_verified(sock_path : Ptr, expected_pid : Int, data : Ptr, len : Int64, timeout_ms : Int) -> Int
 extern "C" fn sts_selftest_verified_send_cancel() -> Int
+extern "C" fn sts_win_ask_launcher(pid : Int, op : Ptr) -> Int
 
 extern "C" fn sts_peer_process(fd : Int, out_len : Ptr) -> Ptr
 extern "C" fn sts_process_usage(pids : Ptr, count : Int, out_len : Ptr) -> Ptr
@@ -246,7 +247,6 @@ extern "C" fn sts_file_fsync_publish_noreplace_async(
 extern "C" fn sts_fsync_cancel(event_id : Int64) -> Int
 extern "C" fn sts_fsync_slot_active(event_id : Int64) -> Int
 extern "C" fn sts_exec_replace(program : Ptr, argv_nul : Ptr, argv_len : Int64) -> Int
-extern "C" fn sts_utimes_now(path : Ptr) -> Int
 extern "C" fn sts_utimes_dir_children_now(dir_path : Ptr) -> Int
 extern "C" fn sts_cleanup_stale_tar_extracts_dir(tmp_dir : Ptr, now_ms : Int64, min_age_ms : Int64) -> Int
 extern "C" fn sts_free(ptr : Ptr) -> Unit
@@ -2146,13 +2146,6 @@ pub fn resolve_host_all_async(event_id : Int64, host : String) -> Bool {
   ok != 0
 }
 
-/// Update a file or directory's atime/mtime to current wall time (`utimes(path, NULL)` / `SetFileTime`).
-pub fn utimes_now(path : String) -> Bool {
-  let rc = sts_utimes_now(path.as_cstr())
-  let _ = path.length()
-  rc == 1
-}
-
 /// Open `dir_path` with O_DIRECTORY|O_NOFOLLOW and refresh mtime of each non-symlink
 /// child and the directory itself via dirfd-relative `utimensat`/`futimens`.
 pub fn utimes_dir_children_now(dir_path : String) -> Bool {
@@ -2279,4 +2272,12 @@ pub fn runner_sock_send_verified(sock_path : String, expected_pid : Int, payload
 /// selftest (4 deterministic interleavings). Returns `0` on pass.
 pub fn selftest_verified_send_cancel() -> Int {
   sts_selftest_verified_send_cancel()
+}
+
+/// Windows: send `{"op":"<op>"}\n` to `\\.\pipe\stillfail-launcher-<pid>` after verifying peer PID.
+/// Returns 0 on success, -1 on failure (or on Unix).
+pub fn win_ask_launcher(pid : Int, op : String) -> Int {
+  let rc = sts_win_ask_launcher(pid, op.as_cstr())
+  let _ = op.length()
+  rc
 }

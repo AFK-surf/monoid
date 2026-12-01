@@ -1374,13 +1374,107 @@ let shape_flag_cjk : Int = 2
 let shape_flag_ambig : Int = 4
 
 ///|
+let shape_flag_bidi : Int = 8
+
+///|
+let shape_flag_joining : Int = 16
+
+///|
+/// Whether UTF-16 code unit `c` is a standalone non-joining LTR UAX #29 cluster unit (matching `scan_shape_flags`,
+/// Apple `apple_text.m`, and Android `MBText.isUnitChar`). Any adjacent pair `(a, b)` where both satisfy
+/// `is_unit_char` is unconditionally a UAX #29 extended grapheme cluster boundary independent of surrounding context.
+fn is_unit_char(c : Int) -> Bool {
+  if c >= 0x20 && c <= 0x7E {
+    return true
+  }
+  if c < 0x3000 {
+    return c == 10 ||
+      c == 9 ||
+      c == 0x00A5 ||
+      c == 0x00A7 ||
+      c == 0x00AB ||
+      (c >= 0x00B0 && c <= 0x00B3) ||
+      c == 0x00B7 ||
+      c == 0x00B9 ||
+      (c >= 0x00BB && c <= 0x00FF) ||
+      c == 0x2013 ||
+      c == 0x2014 ||
+      (c >= 0x2018 && c <= 0x201D) ||
+      c == 0x2022 ||
+      c == 0x2026 ||
+      c == 0x2030 ||
+      c == 0x2032 ||
+      c == 0x2033 ||
+      c == 0x20AC ||
+      c == 0x2103 ||
+      (c >= 0x2190 && c <= 0x2193) ||
+      c == 0x2212 ||
+      c == 0x221E ||
+      c == 0x2248 ||
+      c == 0x2260 ||
+      c == 0x2264 ||
+      c == 0x2265 ||
+      (c >= 0x2500 && c <= 0x257F) ||
+      c == 0x2713 ||
+      c == 0x2717
+  }
+  c <= 0x3029 ||
+  (c >= 0x3041 && c <= 0x3096) ||
+  (c >= 0x30A1 && c <= 0x30FF) ||
+  (c >= 0x3400 && c <= 0x9FFF) ||
+  (c >= 0xAC00 && c <= 0xD7A3) ||
+  (c >= 0xFF01 && c <= 0xFF60)
+}
+
+///|
+/// Whether UTF-16 code unit `c` may trigger `@text.bidi_mixed` (matches `bidi.mbt`'s `may_be_bidi`).
+fn may_be_bidi_cu(c : Int) -> Bool {
+  if c < 0x0590 {
+    return false
+  }
+  (c <= 0x08FF) ||
+  c == 0x200F ||
+  (c >= 0x202A && c <= 0x202E) ||
+  (c >= 0x2066 && c <= 0x2068) ||
+  c == 0xD802 ||
+  c == 0xD803 ||
+  c == 0xD83A ||
+  c == 0xD83B ||
+  (c >= 0xFB1D && c <= 0xFDFF) ||
+  (c >= 0xFE70 && c <= 0xFEFF)
+}
+
+///|
+/// Whether UTF-16 code unit `c` may satisfy `joining(text, i)` (superset covering BMP joining scripts plus
+/// SMP high surrogates 0xD803 for U+10D00..U+10D3F and 0xD804 for U+11000..U+111FF).
+fn may_be_joining_cu(c : Int) -> Bool {
+  if c < 0x0600 {
+    return false
+  }
+  (c <= 0x0DFF) ||
+  (c >= 0x0F00 && c <= 0x109F) ||
+  (c >= 0x1780 && c <= 0x18AF) ||
+  c == 0x200C ||
+  c == 0x200D ||
+  (c >= 0xA8E0 && c <= 0xA8FF) ||
+  (c >= 0xA9E0 && c <= 0xA9FF) ||
+  (c >= 0xAA60 && c <= 0xAA7F) ||
+  c == 0xD803 ||
+  c == 0xD804 ||
+  (c >= 0xFB50 && c <= 0xFDFF) ||
+  (c >= 0xFE70 && c <= 0xFEFE)
+}
+
+///|
 /// Single-pass UTF-16 scan fusing `unit_clusters`, `is_cjk` (including supplementary high surrogates 0xD840..0xD8BF),
-/// and `is_ambiguous_cjk_punct` (superset of `@text.width_mark`).
+/// `is_ambiguous_cjk_punct` (superset of `@text.width_mark`), `may_be_bidi_cu`, and `may_be_joining_cu`.
 fn scan_shape_flags(text : String) -> Int {
   let n = text.length()
   let mut simple = true
   let mut has_cjk = false
   let mut has_ambig = false
+  let mut has_bidi = false
+  let mut has_joining = false
   for k in 0..<n {
     let c = text.unsafe_get(k).to_int()
     if c >= 0x20 && c <= 0x7E {
@@ -1436,6 +1530,12 @@ fn scan_shape_flags(text : String) -> Int {
       if (c >= 0x1100 && c <= 0x11FF) || (c >= 0x2E80 && c <= 0x2FFF) {
         has_cjk = true
       }
+      if !has_bidi && may_be_bidi_cu(c) {
+        has_bidi = true
+      }
+      if !has_joining && may_be_joining_cu(c) {
+        has_joining = true
+      }
       continue
     }
     if c <= 0x3029 ||
@@ -1451,10 +1551,18 @@ fn scan_shape_flags(text : String) -> Int {
     if is_cjk(c) {
       has_cjk = true
     }
+    if !has_bidi && may_be_bidi_cu(c) {
+      has_bidi = true
+    }
+    if !has_joining && may_be_joining_cu(c) {
+      has_joining = true
+    }
   }
   (if simple { shape_flag_simple } else { 0 }) |
   (if has_cjk { shape_flag_cjk } else { 0 }) |
-  (if has_ambig { shape_flag_ambig } else { 0 })
+  (if has_ambig { shape_flag_ambig } else { 0 }) |
+  (if has_bidi { shape_flag_bidi } else { 0 }) |
+  (if has_joining { shape_flag_joining } else { 0 })
 }
 
 ///|
@@ -1484,6 +1592,231 @@ fn Shaped::breaks(self : Shaped, text : String) -> Array[Int] {
   }
   self.brk = brk
   brk
+}
+
+///|
+/// Whether offset `pos` in `text` is unconditionally a UAX #29 extended grapheme cluster boundary independent of
+/// surrounding context (start/end of string or an adjacent `(is_unit_char, is_unit_char)` pair).
+fn is_unconditional_gb(text : String, pos : Int) -> Bool {
+  let n = text.length()
+  if pos <= 0 || pos >= n {
+    pos == 0 || pos == n
+  } else {
+    is_unit_char(text.unsafe_get(pos - 1).to_int()) &&
+    is_unit_char(text.unsafe_get(pos).to_int())
+  }
+}
+
+///|
+/// Append host cluster slice `out[ci..cj)` as a single shaped cluster, compacting `shift`/`trail`/`lead` and
+/// re-interning multi-piece clusters through `key_for`.
+fn emit_merged_cluster(
+  text : String,
+  out : FixedArray[Double],
+  ci : Int,
+  cj : Int,
+  all_cjk : Bool,
+  has_cjk_flags : Bool,
+  out_cjk : Array[Bool],
+  shift : Array[Double],
+  trail : Array[Double],
+  lead : Array[Double],
+  starts : Array[Int],
+  lens : Array[Int],
+  adv : Array[Double],
+  keys : Array[Int],
+  cu : Array[Int],
+  cjk_flags : Array[Bool],
+  key_for : (String, Bool) -> Int,
+) -> Unit {
+  let text_len = text.length()
+  let cst = out[ci * 4].to_int()
+  let is_c = all_cjk || (has_cjk_flags && out_cjk[ci])
+  let dst = starts.length()
+  if !shift.is_empty() {
+    shift[dst] = shift[ci]
+  }
+  if dst < trail.length() {
+    trail[dst] = sparse_at(trail, cj - 1)
+  }
+  if dst < lead.length() {
+    lead[dst] = sparse_at(lead, ci)
+  }
+  let k0 = out[ci * 4 + 3].to_int()
+  if cj - ci >= 2 {
+    let cend = out[(cj - 1) * 4].to_int() + out[(cj - 1) * 4 + 1].to_int()
+    let mut a = 0.0
+    let mut drawn = false
+    for k in ci..<cj {
+      a = a + out[k * 4 + 2]
+      drawn = drawn || out[k * 4 + 3] != -1.0
+    }
+    starts.push(cst)
+    lens.push(cend - cst)
+    adv.push(a)
+    keys.push(
+      if k0 == -2 {
+        -2
+      } else if drawn && !is_nl(text.at(cst).to_int()) {
+        key_for(text.unsafe_substring(start=cst, end=cend), is_c)
+      } else {
+        k0
+      },
+    )
+  } else {
+    starts.push(cst)
+    lens.push(out[ci * 4 + 1].to_int())
+    adv.push(out[ci * 4 + 2])
+    keys.push(k0)
+  }
+  cu.push(if cst < text_len { text.at(cst).to_int() } else { 0 })
+  if has_cjk_flags {
+    cjk_flags.push(is_c)
+  }
+}
+
+///|
+/// Merge host clusters in `out[0..m)` to UAX #29 extended grapheme boundaries when `text` has no joining scripts
+/// (`!simple && !has_joining`). Emits isolated standalone clusters in O(1), runs `@text.graphemes` only on minimal
+/// contiguous non-unit spans bounded on both sides by unconditional UAX #29 boundaries (avoiding whole-string
+/// `FixedArray` allocation and per-cluster `joining()` calls), and caches a single lazy full-text boundary table if
+/// host output has gaps, overlaps, or an unverified non-zero start.
+fn merge_non_joining_clusters(
+  text : String,
+  out : FixedArray[Double],
+  m : Int,
+  all_cjk : Bool,
+  has_cjk_flags : Bool,
+  out_cjk : Array[Bool],
+  shift : Array[Double],
+  trail : Array[Double],
+  lead : Array[Double],
+  starts : Array[Int],
+  lens : Array[Int],
+  adv : Array[Double],
+  keys : Array[Int],
+  cu : Array[Int],
+  cjk_flags : Array[Bool],
+  key_for : (String, Bool) -> Int,
+) -> Unit {
+  let text_len = text.length()
+  let mut full_boundary : FixedArray[Bool]? = None
+  let get_full_boundary = fn() -> FixedArray[Bool] {
+    match full_boundary {
+      Some(b) => b
+      None => {
+        let gb = if m > 1 { Some(@text.graphemes(text)) } else { None }
+        let b = FixedArray::make(text_len + 1, m <= 1)
+        match gb {
+          Some(g) =>
+            for pos in g {
+              b[pos] = true
+            }
+          None => ()
+        }
+        full_boundary = Some(b)
+        b
+      }
+    }
+  }
+  let mut i = 0
+  while i < m {
+    let st = out[i * 4].to_int()
+    let ln = out[i * 4 + 1].to_int()
+    let end = st + ln
+    let isolated_after = if i + 1 == m {
+      true
+    } else {
+      let next_st = out[(i + 1) * 4].to_int()
+      next_st == end &&
+      next_st > 0 &&
+      next_st < text_len &&
+      is_unit_char(text.unsafe_get(next_st - 1).to_int()) &&
+      is_unit_char(text.unsafe_get(next_st).to_int())
+    }
+    if isolated_after {
+      emit_merged_cluster(
+        text, out, i, i + 1, all_cjk, has_cjk_flags, out_cjk, shift, trail, lead,
+        starts, lens, adv, keys, cu, cjk_flags, key_for,
+      )
+      i = i + 1
+      continue
+    }
+    // Find minimal span [i..span_end_c) ending at m or a verified (is_unit_char, is_unit_char) boundary.
+    let mut span_end_c = i + 1
+    let mut prev_end = end
+    let mut mono_span = st >= 0 && ln >= 0 && end <= text_len && is_unconditional_gb(text, st)
+    while span_end_c < m {
+      let cur_st = out[span_end_c * 4].to_int()
+      let cur_ln = out[span_end_c * 4 + 1].to_int()
+      if cur_st == prev_end &&
+        cur_st > 0 &&
+        cur_st < text_len &&
+        is_unit_char(text.unsafe_get(cur_st - 1).to_int()) &&
+        is_unit_char(text.unsafe_get(cur_st).to_int()) {
+        break
+      }
+      if cur_st != prev_end || cur_ln < 0 || cur_st + cur_ln > text_len {
+        mono_span = false
+      }
+      prev_end = cur_st + cur_ln
+      span_end_c = span_end_c + 1
+    }
+    let span_a = st
+    let span_b = prev_end
+    if mono_span && span_a < span_b && is_unconditional_gb(text, span_b) {
+      let sub = if span_a == 0 && span_b == text_len {
+        text
+      } else {
+        text.unsafe_substring(start=span_a, end=span_b)
+      }
+      let gbs = @text.graphemes(sub)
+      let mut gp = 0
+      let mut ci = i
+      while ci < span_end_c {
+        let mut cj = ci + 1
+        while cj < span_end_c {
+          let sj = out[cj * 4].to_int()
+          while gp < gbs.length() && span_a + gbs[gp] < sj {
+            gp = gp + 1
+          }
+          if gp < gbs.length() && span_a + gbs[gp] == sj {
+            break
+          }
+          cj = cj + 1
+        }
+        emit_merged_cluster(
+          text, out, ci, cj, all_cjk, has_cjk_flags, out_cjk, shift, trail, lead,
+          starts, lens, adv, keys, cu, cjk_flags, key_for,
+        )
+        ci = cj
+      }
+    } else {
+      let boundary = get_full_boundary()
+      let mut ci = i
+      while ci < span_end_c {
+        let mut cj = ci + 1
+        while cj < span_end_c && !boundary[out[cj * 4].to_int()] {
+          cj = cj + 1
+        }
+        emit_merged_cluster(
+          text, out, ci, cj, all_cjk, has_cjk_flags, out_cjk, shift, trail, lead,
+          starts, lens, adv, keys, cu, cjk_flags, key_for,
+        )
+        ci = cj
+      }
+    }
+    i = span_end_c
+  }
+  if !shift.is_empty() {
+    shift.truncate(starts.length())
+  }
+  if trail.length() > starts.length() {
+    trail.truncate(starts.length())
+  }
+  if lead.length() > starts.length() {
+    lead.truncate(starts.length())
+  }
 }
 
 ///|
@@ -1537,6 +1870,8 @@ fn shape(
       let simple = (flags & shape_flag_simple) != 0
       let has_cjk = (flags & shape_flag_cjk) != 0
       let has_ambig = (flags & shape_flag_ambig) != 0
+      let has_bidi = (flags & shape_flag_bidi) != 0
+      let has_joining = (flags & shape_flag_joining) != 0
       let out_cjk : Array[Bool] = []
       let mut all_cjk = false
       let mut seg_count = 1
@@ -1794,6 +2129,11 @@ fn shape(
             cjk_flags.push(out_cjk[i])
           }
         }
+      } else if !has_joining {
+        merge_non_joining_clusters(
+          text, out, m, all_cjk, has_cjk_flags, out_cjk, shift, trail, lead,
+          starts, lens, adv, keys, cu, cjk_flags, key_for,
+        )
       } else {
         let gb = if m > 1 { Some(@text.graphemes(text)) } else { None }
         let boundary = FixedArray::make(text.length() + 1, m <= 1)
@@ -1807,7 +2147,6 @@ fn shape(
         let mut i = 0
         while i < m {
           let st = out[i * 4].to_int()
-          let is_c = all_cjk || (has_cjk_flags && out_cjk[i])
           // what joins it: the rest of its grapheme cluster, and the rest of a word in a joining script (which ends
           // where a line may break)
           let word = joining(text, st) && out[i * 4 + 3] != -1.0
@@ -1834,47 +2173,10 @@ fn shape(
             }
             j = j + 1
           }
-          if !shift.is_empty() {
-            shift[starts.length()] = shift[i]
-          }
-          // (what a line's edge leaves out of the whole cluster: of its last piece after it, its first before it)
-          if starts.length() < trail.length() {
-            trail[starts.length()] = sparse_at(trail, j - 1)
-          }
-          if starts.length() < lead.length() {
-            lead[starts.length()] = sparse_at(lead, i)
-          }
-          let k0 = out[i * 4 + 3].to_int()
-          if j - i >= 2 {
-            let end = out[(j - 1) * 4].to_int() + out[(j - 1) * 4 + 1].to_int()
-            let mut a = 0.0
-            let mut drawn = false
-            for k in i..<j {
-              a = a + out[k * 4 + 2]
-              drawn = drawn || out[k * 4 + 3] != -1.0
-            }
-            starts.push(st)
-            lens.push(end - st)
-            adv.push(a)
-            keys.push(
-              if k0 == -2 {
-                -2
-              } else if drawn && !is_nl(text.at(st).to_int()) {
-                key_for(text.unsafe_substring(start=st, end~), is_c)
-              } else {
-                k0
-              },
-            )
-          } else {
-            starts.push(st)
-            lens.push(out[i * 4 + 1].to_int())
-            adv.push(out[i * 4 + 2])
-            keys.push(k0)
-          }
-          cu.push(if st < text.length() { text.at(st).to_int() } else { 0 })
-          if has_cjk_flags {
-            cjk_flags.push(is_c)
-          }
+          emit_merged_cluster(
+            text, out, i, j, all_cjk, has_cjk_flags, out_cjk, shift, trail, lead,
+            starts, lens, adv, keys, cu, cjk_flags, key_for,
+          )
           i = j
         }
         if !shift.is_empty() {
@@ -1941,7 +2243,7 @@ fn shape(
         }
         None => []
       }
-      let bd = if simple { None } else { @text.bidi_mixed(text) }
+      let bd = if !has_bidi { None } else { @text.bidi_mixed(text) }
       // L4: a bracket (or another mirrored character) reading right to left is drawn as its mirror image, ")" for
       // "(" (each cluster is drawn on its own, out of the line the shaper would have mirrored it in)
       match bd {

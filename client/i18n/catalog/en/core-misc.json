@@ -375,11 +375,14 @@
   "core-misc.vault.removeOffline": "The workspace vault's primary station is offline, so members cannot be removed right now",
   "core-misc.vault.browseEmpty": "No personal secrets from other workspaces can be shared",
   "core-misc.reader.gone": "That book is no longer open; open it again",
+  "core-misc.personal.begunMeanwhile": "Your trusted devices just changed: check how they stand now, and do it again if it's still needed",
   "core-misc.personal.noKey": "This device can't keep a device key. Use the desktop or Android app",
   "core-misc.personal.outside": "This device isn't approved yet: send an approval request on this device, and enter the code your trusted device shows",
   "core-misc.personal.outsideSafe": "This device hasn't finished approval yet: send an approval request in Settings › Security on this device, and enter the code your trusted device shows",
   "core-misc.personal.replaced": "Your trusted devices were set up again: confirm it in Settings › Security on this device first",
   "core-misc.personal.unknown": "Couldn't confirm whether you already have trusted devices: try again once your stations are online",
+  "core-misc.personal.full": "Station “{station}” has no room left for your trusted devices' records: ask its owner to run `stillfail lock reset --person {account}` on that machine (and the owners of the workspace's other stations that keep your trusted devices' records), then try again",
+  "core-misc.personal.unreached": "Couldn't confirm whether you already have trusted devices: {workspaces} isn't shown right now, so this device didn't ask its stations. Turn on “Sync all workspaces” in Settings, then try again",
   "core-misc.rig.appOnly": "The web app can't do this: use the app on your phone or computer",
   "core-misc.rig.notOwner": "Only this station's owner can do that",
   "core-misc.rig.noStation": "No station of this workspace can be reached right now; try again shortly",
@@ -421,5 +424,7 @@
   "core-misc.connect.title.groupForm": "Join a Group server",
   "core-misc.connect.group.badServer": "The server ID is 64 hex characters",
   "core-misc.connect.group.badRelay": "Each relay address starts with https:// or http://",
-  "core-misc.connect.group.badCode": "A join code is 16 characters, like XXXX-XXXX-XXXX-XXXX"
+  "core-misc.connect.group.badCode": "A join code is 16 characters, like XXXX-XXXX-XXXX-XXXX",
+  "core-misc.lock.reason.switchToMonoid": "Switch workspace to monoid",
+  "core-misc.lock.pending.act.switchToMonoid": "Switch workspace to monoid"
 }

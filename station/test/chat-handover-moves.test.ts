@@ -1147,3 +1147,35 @@ test("a chat whose room is this station's by another name of its data directory 
     rmSync(alias, { force: true });
   }
 });
+
+test("Moves.failedChats reports failed/refused chat moves with sessions and toName, ignores all:true batch moves, and clears once moved", async () => {
+  const w = world();
+  const a = w.get(A);
+  const { key } = await stillfailChat(a);
+  const { key: key2 } = await stillfailChat(a);
+  assert.deepEqual(a.moves.failedChats(WS), []);
+  // Batch move (all: true) refusal does not populate per-chat failedChats.
+  const b = w.get(B);
+  b.on = false;
+  await assert.rejects(() => a.moves.scheduler.move(WS, B, { all: true }));
+  assert.deepEqual(a.moves.failedChats(WS), []);
+  // Single-chat move refusal populates failedChats for that chat.
+  await assert.rejects(() => a.moves.scheduler.move(WS, B, { module: "chats", item: key, withNeeds: true }));
+  const failed = a.moves.failedChats(WS);
+  assert.equal(failed.length, 1);
+  assert.deepEqual(failed[0]!.sessions, [key]);
+  assert.equal(failed[0]!.to, B);
+  assert.ok(failed[0]!.error.length > 0);
+  // Moving another chat succeeds without erasing the first chat's failure.
+  b.on = true;
+  const out2 = await a.moves.scheduler.move(WS, B, { module: "chats", item: key2, withNeeds: true });
+  await w.quiet();
+  assert.equal(out2.failed, null, JSON.stringify(out2.failed));
+  assert.equal(a.moves.failedChats(WS).length, 1);
+  assert.deepEqual(a.moves.failedChats(WS)[0]!.sessions, [key]);
+  // Once the first chat moves, failedChats clears for it.
+  const out = await a.moves.scheduler.move(WS, B, { module: "chats", item: key, withNeeds: true });
+  await w.quiet();
+  assert.equal(out.failed, null, JSON.stringify(out.failed));
+  assert.deepEqual(a.moves.failedChats(WS), []);
+});

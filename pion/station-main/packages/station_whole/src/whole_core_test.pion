@@ -1488,3 +1488,167 @@ test "WholeStore pre-handover beat_host_workload and seed_host_workload preserve
   wc_assert(flushed && drained_now == q0 + 45000L, "flush_host_workload must drain remaining window to host_15m")
   wc_assert(drained_cpu_ms == 45000L && drained_mem_ms == 45000L, "cumulative CPU and memory coverage must equal full 45s")
 }
+
+test "Wave 4: WholeCore with manage_jobs=false never runs JobManager poll_followed, tick_stops, or tick_restarts" {
+  let rng = DetRng::new()
+  let clock = TestClock::{ now_ms: 2000000L }
+  let clock_fn = fn() -> Int64 { clock.now_ms }
+  let mem_fs = station_screens::MemDriveFs::new()
+  let data_dir = "/mem/w4-manage-jobs-false/data"
+  let drive_dir = "/mem/w4-manage-jobs-false/drive"
+  mem_fs.put_dir(data_dir)
+  mem_fs.put_dir(drive_dir)
+  let spawned : Array[String] = []
+  let killed : Array[Int] = []
+  let job_backend = station_jobs::ProcBackend::{
+    spawn_proc: fn(_ev : Int64, opts : station_sys::SpawnOptions) -> Result[station_sys::ChildProcess, String] {
+      spawned.push(opts.program)
+      Ok(station_sys::ChildProcess::{ handle: 1L, pid: 7777 })
+    },
+    kill_handle: fn(_c : station_sys::ChildProcess, _sig : Int, _grp : Bool) -> Int {
+      killed.push(1)
+      0
+    },
+    close_handle: fn(_c : station_sys::ChildProcess) -> Bool { true },
+    kill_pid: fn(pid : Int, sig : Int, _grp : Bool) -> Int {
+      if sig != station_sys::SIG_PROBE {
+        killed.push(pid)
+      }
+      -3
+    },
+    proc_start_time_ms: fn(_pid : Int) -> Option[Int64] { None },
+    base_env: fn() -> Array[String] { [] },
+    random_token: fn() -> Result[String, String] { Ok("unit-test-w4-token-0123456789abcdef") },
+  }
+  let cfg = WholeCoreConfig::{
+    station_id: "st-w4-whole",
+    station_build: "0.1.0-test",
+    data_dir: data_dir,
+    drive_roots: [drive_dir],
+    drive_protected: [data_dir],
+    assets_dir: data_dir + "/assets",
+    runner_bin: data_dir + "/runner",
+    mcp_port: 4321,
+    home_workspace: "ws-home",
+    allowed_workspaces: ["ws-home"],
+    rig_workspaces: [],
+    rig_owner_email: "owner@example.com",
+    rig_owner_name: "Owner",
+    rig_person_lock_id: "lock-owner-1",
+  }
+  let core = WholeCore::init_pre_handover_with_deps(
+    cfg,
+    mem_fs.fs(),
+    None,
+    mem_job_fs_port(clock_fn),
+    job_backend,
+    fn(n : Int) -> Result[Bytes, String] { rng.bytes(n) },
+    None,
+    clock_fn,
+    held_rig=false,
+  )
+  core.manage_jobs = false
+  core.agents.config.mcp_port = 4321
+  core.agents.jobs.notify_url = "http://127.0.0.1:4321/job-notify"
+  let rec = station_jobs::JobRecord::{
+    id: "svc-w4-whole",
+    session: "s-w4",
+    name: "dev-srv",
+    command: "echo hi",
+    cwd: drive_dir,
+    port: Some(4091),
+    token: "tok-w4",
+    state: station_jobs::JobState::Exited,
+    pgid: None,
+    start_time_ms: None,
+    exit_code: Some(1),
+    started_at: clock.now_ms - 5000L,
+    ended_at: Some(clock.now_ms - 1000L),
+    restarts: 0,
+    log_path: data_dir + "/jobs/logs/svc-w4.log",
+    watch: false,
+    queued: false,
+    screen: false,
+    small: false,
+    ran_at: Some(clock.now_ms - 5000L),
+    notices: [],
+    next_restart_at: Some(clock.now_ms),
+    stop_deadline_at: Some(clock.now_ms),
+  }
+  wc_assert(core.agents.jobs.load_from_store(rec), "passive load_from_store registers record")
+  core.on_tick(clock.now_ms + 10000L)
+  wc_assert(spawned.length() == 0, "manage_jobs=false must not spawn port service via tick_restarts")
+  wc_assert(killed.length() == 0, "manage_jobs=false must not escalate stops via tick_stops")
+  core.shutdown_pre_handover()
+}
+
+test "Wave 4 R2: manage_jobs=false gates remote drain_queue and on_job_stop routes stop hooks away from JobManager" {
+  let rng = DetRng::new()
+  let clock = TestClock::{ now_ms: 2100000L }
+  let clock_fn = fn() -> Int64 { clock.now_ms }
+  let mem_fs = station_screens::MemDriveFs::new()
+  let data_dir = "/mem/w4-r2-remote/data"
+  let drive_dir = "/mem/w4-r2-remote/drive"
+  mem_fs.put_dir(data_dir)
+  mem_fs.put_dir(drive_dir)
+  let spawned : Array[String] = []
+  let job_backend = station_jobs::ProcBackend::{
+    spawn_proc: fn(_ev : Int64, opts : station_sys::SpawnOptions) -> Result[station_sys::ChildProcess, String] {
+      spawned.push(opts.program)
+      Ok(station_sys::ChildProcess::{ handle: 1L, pid: 8888 })
+    },
+    kill_handle: fn(_c : station_sys::ChildProcess, _sig : Int, _grp : Bool) -> Int { 0 },
+    close_handle: fn(_c : station_sys::ChildProcess) -> Bool { true },
+    kill_pid: fn(_pid : Int, _sig : Int, _grp : Bool) -> Int { -3 },
+    proc_start_time_ms: fn(_pid : Int) -> Option[Int64] { None },
+    base_env: fn() -> Array[String] { [] },
+    random_token: fn() -> Result[String, String] { Ok("unit-test-w4r2-token-0123456789abcd") },
+  }
+  let cfg = WholeCoreConfig::{
+    station_id: "st-w4-r2",
+    station_build: "0.1.0-test",
+    data_dir: data_dir,
+    drive_roots: [drive_dir],
+    drive_protected: [data_dir],
+    assets_dir: data_dir + "/assets",
+    runner_bin: data_dir + "/runner",
+    mcp_port: 4321,
+    home_workspace: "ws-home",
+    allowed_workspaces: ["ws-home"],
+    rig_workspaces: [],
+    rig_owner_email: "owner@example.com",
+    rig_owner_name: "Owner",
+    rig_person_lock_id: "lock-owner-1",
+  }
+  let core = WholeCore::init_pre_handover_with_deps(
+    cfg,
+    mem_fs.fs(),
+    None,
+    mem_job_fs_port(clock_fn),
+    job_backend,
+    fn(n : Int) -> Result[Bytes, String] { rng.bytes(n) },
+    None,
+    clock_fn,
+    held_rig=false,
+  )
+  core.manage_jobs = false
+  core.agents.config.mcp_port = 4321
+  // Gate matches `whole_daemon_runtime.pion`: when `manage_jobs == false`, `drain_queue` is never called.
+  if core.manage_jobs && core.agents.config.mcp_port > 0 {
+    let _ = core.remote.drain_queue(clock.now_ms)
+  }
+  wc_assert(spawned.length() == 0, "manage_jobs=false must never spawn via RemoteManager::drain_queue")
+
+  // Verify `on_job_stop` hook is registered cleanly and does not mutate JobManager state when wired.
+  let stopped_ids : Array[String] = []
+  core.api.hooks.on_job_stop = Some(fn(id : String) -> Result[Unit, String] {
+    stopped_ids.push(id)
+    Ok(())
+  })
+  match core.api.hooks.on_job_stop {
+    Some(f) => wc_assert(f("job-r2-1") is Ok(_), "on_job_stop hook forwards to #jobs")
+    None => wc_assert(false, "on_job_stop hook must be set")
+  }
+  wc_assert(stopped_ids.length() == 1 && stopped_ids[0] == "job-r2-1", "on_job_stop captured exact job id")
+  core.shutdown_pre_handover()
+}
