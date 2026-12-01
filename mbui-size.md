@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [32eb58611](https://github.com/AFK-surf/monoid/commit/32eb586110b3846c993a7b4303f5b4b55c57c790) refactor(pion-station): move test-only helpers to  | 3.04 | 4.16 | 17.7 | 40.18 | 62.88 | 35.31 | 72.09 | 121.95 | 140.78 |
 | [f1b1b58e8](https://github.com/AFK-surf/monoid/commit/f1b1b58e8a1d8c03a2844519844c9c64fcaca16f) refactor(pion-station): remove confirmed dead code | 3.04 | 4.16 | 17.7 | 40.18 | 62.88 | 35.31 | 72.09 | 121.95 | 140.78 |
 | [f805e6ede](https://github.com/AFK-surf/monoid/commit/f805e6eded5e2ccdda98f11e20513dc743409539) feat(core,mbui): surface safe-mode unprotected sta | 3.04 | 4.16 | 17.7 | 40.18 | 62.88 | 35.31 | 72.09 | 121.95 | 140.78 |
 | [823c237d0](https://github.com/AFK-surf/monoid/commit/823c237d016c11331946d35d92d27f804ecfa034) fix(kiro): isolate per-profile HOME on macOS for m | 3.03 | 4.15 | 17.67 | 40.16 | 62.82 | 35.28 | 72.04 | 121.93 | 134.22 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [cefd2a7d6](https://github.com/AFK-surf/monoid/commit/cefd2a7d6d8a1fc0233b3758f30f9e857fd9a553) ci: split shared Pion git cache, deduplicate Zig c | 3.03 | 4.15 | 17.66 | 40.12 | 62.76 | 35.24 | 71.99 | 121.54 | 138.93 |
 | [d34c45a2a](https://github.com/AFK-surf/monoid/commit/d34c45a2ac3f61924f79ae8f4725025151a88ece) refactor(station-pion): prune dead code and adopt  | 3.03 | 4.15 | 17.66 | 40.12 | 62.76 | 35.24 | 71.99 | 121.54 | 138.93 |
 | [cb22bfb9b](https://github.com/AFK-surf/monoid/commit/cb22bfb9bbd0f298efda9eab41d266c4314ef190) fix(station): discover detached workspace orphans  | 3.03 | 4.15 | 17.66 | 40.12 | 62.76 | 35.24 | 71.99 | 121.54 | 138.93 |
-| [def4269f1](https://github.com/AFK-surf/monoid/commit/def4269f116600ad43070958fe3a2b4cbd80c0b0) feat(comma): layer Comma memory over read-only hos | 3.03 | 4.15 | 17.66 | 40.12 | 62.76 | 35.24 | 71.99 | 121.54 | 138.93 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [32eb58611](https://github.com/AFK-surf/monoid/commit/32eb586110b3846c993a7b4303f5b4b55c57c790) refactor(pion-station): move test-only helpers to  | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.29 | 6.44 | 59.16 |
 | [f1b1b58e8](https://github.com/AFK-surf/monoid/commit/f1b1b58e8a1d8c03a2844519844c9c64fcaca16f) refactor(pion-station): remove confirmed dead code | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.29 | 6.44 | 58.92 |
 | [f805e6ede](https://github.com/AFK-surf/monoid/commit/f805e6eded5e2ccdda98f11e20513dc743409539) feat(core,mbui): surface safe-mode unprotected sta | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.29 | 6.44 | 59.31 |
 | [823c237d0](https://github.com/AFK-surf/monoid/commit/823c237d016c11331946d35d92d27f804ecfa034) fix(kiro): isolate per-profile HOME on macOS for m | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.29 | 6.44 | 59.05 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [cefd2a7d6](https://github.com/AFK-surf/monoid/commit/cefd2a7d6d8a1fc0233b3758f30f9e857fd9a553) ci: split shared Pion git cache, deduplicate Zig c | 0.61 | 0.8 | 3.1 | 4.13 | 7.68 | 2.28 | 6.44 | 59.15 |
 | [d34c45a2a](https://github.com/AFK-surf/monoid/commit/d34c45a2ac3f61924f79ae8f4725025151a88ece) refactor(station-pion): prune dead code and adopt  | 0.61 | 0.8 | 3.1 | 4.13 | 7.68 | 2.28 | 6.44 | 59.02 |
 | [cb22bfb9b](https://github.com/AFK-surf/monoid/commit/cb22bfb9bbd0f298efda9eab41d266c4314ef190) fix(station): discover detached workspace orphans  | 0.61 | 0.8 | 3.1 | 4.13 | 7.68 | 2.28 | 6.44 | 58.79 |
-| [def4269f1](https://github.com/AFK-surf/monoid/commit/def4269f116600ad43070958fe3a2b4cbd80c0b0) feat(comma): layer Comma memory over read-only hos | 0.61 | 0.8 | 3.1 | 4.13 | 7.68 | 2.28 | 6.44 | 58.97 |
