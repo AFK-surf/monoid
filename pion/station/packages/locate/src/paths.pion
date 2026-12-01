@@ -4,6 +4,7 @@
 
 import "base_codec"
 import "builders_core"
+import "host_shim"
 import "js_json"
 import "nodepath"
 
@@ -399,18 +400,6 @@ pub fn claude_project(cwd : String) -> Option[String] {
   Some(out.to_string())
 }
 
-fn slice_str_bytes(s : String, start : Int, end : Int) -> String {
-  if start >= end {
-    return ""
-  }
-  let raw = s.to_bytes()
-  let sb = StringBuilder::new()
-  for i in start..<end {
-    sb.write_byte(raw[i])
-  }
-  sb.to_string()
-}
-
 fn Finder::placed_in(
   self : Finder,
   runtime : String,
@@ -553,7 +542,7 @@ fn Finder::rollout(self : Finder, dir : String, id : String) -> Option[String] {
     } else if name.starts_with("rollout-") && name.ends_with(jsonl_suf) {
       return Some(path)
     } else if name.starts_with("rollout-") && name.ends_with(zst_suf) {
-      return Some(slice_str_bytes(path, 0, path.length() - 4))
+      return Some(host_shim::str_slice_bytes(path, 0, path.length() - 4))
     }
   }
   None
@@ -888,25 +877,17 @@ fn Finder::transcript_in(
   found
 }
 
-fn opt_str_eq(a : Option[String], b : Option[String]) -> Bool {
-  match (a, b) {
-    (Some(x), Some(y)) => x == y
-    (None, None) => true
-    _ => false
-  }
-}
-
 fn homes_first(profiles : Array[(String, String)], first : Option[String]) -> Array[String] {
   let out : Array[String] = []
   for i in 0..<profiles.length() {
     let (pid, home) = profiles[i]
-    if opt_str_eq(Some(pid), first) {
+    if host_shim::opt_str_eq(Some(pid), first) {
       out.push(home)
     }
   }
   for i in 0..<profiles.length() {
     let (pid, home) = profiles[i]
-    if !opt_str_eq(Some(pid), first) {
+    if !host_shim::opt_str_eq(Some(pid), first) {
       out.push(home)
     }
   }

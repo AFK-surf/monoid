@@ -129,24 +129,6 @@ fn JsonErrScanner::skip_ws(self : JsonErrScanner) -> Unit {
   }
 }
 
-fn write_cp_utf8(sb : StringBuilder, cp : Int) -> Unit {
-  if cp < 0x80 {
-    sb.write_byte(cp as Byte)
-  } else if cp < 0x800 {
-    sb.write_byte((0xC0 | (cp >> 6)) as Byte)
-    sb.write_byte((0x80 | (cp & 0x3F)) as Byte)
-  } else if cp < 0x10000 {
-    sb.write_byte((0xE0 | (cp >> 12)) as Byte)
-    sb.write_byte((0x80 | ((cp >> 6) & 0x3F)) as Byte)
-    sb.write_byte((0x80 | (cp & 0x3F)) as Byte)
-  } else {
-    sb.write_byte((0xF0 | (cp >> 18)) as Byte)
-    sb.write_byte((0x80 | ((cp >> 12) & 0x3F)) as Byte)
-    sb.write_byte((0x80 | ((cp >> 6) & 0x3F)) as Byte)
-    sb.write_byte((0x80 | (cp & 0x3F)) as Byte)
-  }
-}
-
 fn hex_char_lower(v : Int) -> Byte {
   if v < 10 { (48 + v) as Byte } else { (87 + v) as Byte }
 }
@@ -217,7 +199,7 @@ fn JsonErrScanner::invalid_here(self : JsonErrScanner) -> String {
   } else if !is_mb_printable(cp) {
     write_mb_unicode_escape(sb, cp)
   } else {
-    write_cp_utf8(sb, cp)
+    js_json::write_utf8_cp(sb, cp)
   }
   sb.write_string("' at line ")
   sb.write_string(self.line.to_string())
@@ -673,7 +655,7 @@ pub fn ShellClient::next_line(self : ShellClient) -> Option[String] {
 
 /// Write a single JSON line to stdout with U+2028/U+2029 escaped.
 pub fn ShellClient::say_line(self : ShellClient, line : String) -> Bool {
-  host_shim::write_stdout_line(escape_line_separators(line))
+  host_shim::write_stdout_line(host_shim::escape_line_separators(line))
 }
 
 /// Sibling path in the same directory as `path`, 1:1 aligned with `main.mbt:544-553` `beside`.
@@ -713,32 +695,10 @@ pub fn ShellClient::unique_tmp(self : ShellClient, path : String) -> String {
   self.tmp_beside(path, host_shim::pid())
 }
 
-fn decode_hex_bytes(hex : String) -> Option[Bytes] {
-  let n = hex.length()
-  if (n % 2) != 0 {
-    return None
-  }
-  let out = Bytes::new(n / 2)
-  let mut i = 0
-  while i < n {
-    let hi = match base_codec::hex_digit(hex.code_unit_at(i)) {
-      Some(v) => v
-      None => return None
-    }
-    let lo = match base_codec::hex_digit(hex.code_unit_at(i + 1)) {
-      Some(v) => v
-      None => return None
-    }
-    out[i / 2] = ((hi << 4) | lo) as Byte
-    i = i + 2
-  }
-  Some(out)
-}
-
 fn bytes_answered(path : String, said : base_codec::Json) -> Result[Option[Bytes], ShellError] {
   match said {
     base_codec::Json::Str(hex) => {
-      match decode_hex_bytes(hex) {
+      match base_codec::hex_decode(hex) {
         Some(b) => Ok(Some(b))
         None => Err(shell_error("the shell's bytes of " + path + " are not hex"))
       }

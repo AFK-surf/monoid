@@ -129,7 +129,7 @@ fn put_task(
   let out = ordered(entries)
   for i in 0..<out.length() {
     let (k, _) = out[i]
-    if live_wire::u16_eq(k, id) {
+    if js_json::units_eq(k, id) {
       out[i] = (id, task)
       return out
     }
@@ -303,7 +303,7 @@ fn frame_does(
         let mut found : Option[Task] = None
         for i in 0..<tasks.length() {
           let (k, t) = tasks[i]
-          if live_wire::u16_eq(k, id) {
+          if js_json::units_eq(k, id) {
             found = Some(t)
             break
           }
@@ -320,7 +320,7 @@ fn frame_does(
             let rest : Array[(Array[Int], Task)] = []
             for i in 0..<ord.length() {
               let (k, t) = ord[i]
-              if !live_wire::u16_eq(k, id) {
+              if !js_json::units_eq(k, id) {
                 rest.push((k, t))
               }
             }
