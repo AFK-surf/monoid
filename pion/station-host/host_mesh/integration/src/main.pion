@@ -1,0 +1,608 @@
+import "base_codec"
+import "host_mesh"
+import "host_runtime"
+
+extern "C" fn mesh_write_fin(fd : Int) -> Int
+extern "C" fn mesh_set_small_buf(fd : Int, bytes : Int) -> Int
+extern "C" fn getpid() -> Int
+
+fn hex64(ch : String) -> String {
+  let sb = StringBuilder()
+  for _ in 0..<64 {
+    sb.write_string(ch)
+  }
+  sb.to_string()
+}
+
+fn make_entry(seq : Int64, hash : String, prev : Option[String], genesis : String) -> host_mesh::LockEntry {
+  host_mesh::LockEntry::{
+    seq: seq,
+    hash: hash,
+    prev: prev,
+    genesis: genesis,
+    kind: if seq == 0L { "genesis" } else { "member" },
+    payload: "{\"seq\":" + seq.to_string() + "}",
+  }
+}
+
+fn write_all(w : World, fd : Int, data : String) -> Bool {
+  let mut off = 0
+  let total = data.length()
+  while off < total {
+    let end = if off + 32768 < total { off + 32768 } else { total }
+    let n = tcp_write(w, fd, data.slice(off, end))
+    if n <= 0 {
+      return false
+    }
+    off = off + n
+  }
+  true
+}
+
+fn read_all(w : World, fd : Int, chunk_sz : Int) -> String {
+  let sb = StringBuilder()
+  while true {
+    let part = tcp_read(w, fd, chunk_sz)
+    if part.length() == 0 {
+      break
+    }
+    sb.write_string(part)
+  }
+  sb.to_string()
+}
+
+// Test 1: 16 rounds of concurrent station.join + enroll_join + joined-lock sync
+// across 2 live MeshActor OS threads and 4 concurrent worker threads per round.
+fn test_concurrent_joined_lock_16_rounds(w : World, tmp_dir : String) -> Unit {
+  for round in 0..<16 {
+    let tok_a = host_runtime::CancelToken::new()
+    let tok_b = host_runtime::CancelToken::new()
+    let cfg_a = host_mesh::MeshConfig::default("st-a", tmp_dir + "/a")
+    let cfg_b = host_mesh::MeshConfig::default("st-b", tmp_dir + "/b")
+    let h_a = match host_mesh::open_mesh_handle(cfg_a, tok_a) {
+      Ok(h) => h
+      Err(e) => { debug_assert(false, e); return }
+    }
+    let h_b = match host_mesh::open_mesh_handle(cfg_b, tok_b) {
+      Ok(h) => h
+      Err(e) => { debug_assert(false, e); return }
+    }
+    let ready_a : Channel[Bool] = Channel::new(1)
+    let ready_b : Channel[Bool] = Channel::new(1)
+    scope(w, fn(s : Scope) -> Unit {
+      spawn(s, fn() -> Unit {
+        let _ = host_mesh::run_mesh_actor(w, cfg_a, h_a, ready_a)
+      })
+      spawn(s, fn() -> Unit {
+        let _ = host_mesh::run_mesh_actor(w, cfg_b, h_b, ready_b)
+      })
+      debug_assert(ready_a.recv() == Some(true), "actor a ready")
+      debug_assert(ready_b.recv() == Some(true), "actor b ready")
+
+      let g_alpha = make_entry(0L, "ha0", None, "ga")
+      let g_beta = make_entry(0L, "hb0", None, "gb")
+      let roster_a_alpha = host_mesh::WorkspaceRoster::{
+        workspace: "ws-alpha",
+        is_home: true,
+        peers: [host_mesh::PeerInfo::{ id: "st-b", name: "Beta", is_rig: false }],
+      }
+      let roster_b_alpha = host_mesh::WorkspaceRoster::{
+        workspace: "ws-alpha",
+        is_home: true,
+        peers: [host_mesh::PeerInfo::{ id: "st-a", name: "Alpha", is_rig: false }],
+      }
+      let roster_a_beta = host_mesh::WorkspaceRoster::{
+        workspace: "ws-beta",
+        is_home: false,
+        peers: [host_mesh::PeerInfo::{ id: "st-only-beta", name: "OnlyBeta", is_rig: true }],
+      }
+      debug_assert(h_a.join_workspace(roster_a_alpha, [g_alpha]).is_ok(), "a join alpha")
+      debug_assert(h_b.join_workspace(roster_b_alpha, [g_alpha]).is_ok(), "b join alpha")
+      debug_assert(h_a.join_workspace(roster_a_beta, [g_beta]).is_ok(), "a join beta")
+
+      let done : Channel[Bool] = Channel::new(4)
+      // Thread 1: offers seq 1, 2, 3 to actor A.
+      spawn(s, fn() -> Unit {
+        let e1 = make_entry(1L, "ha1", Some("ha0"), "ga")
+        let e2 = make_entry(2L, "ha2", Some("ha1"), "ga")
+        let e3 = make_entry(3L, "ha3", Some("ha2"), "ga")
+        let ok = h_a.lock_offer("st-b", "ws-alpha", [e1, e2, e3]).is_ok()
+        let _ = done.send(ok)
+      })
+      // Thread 2: offers seq 4, 5, 6 (out-of-order relative to thread 1!) to actor B.
+      spawn(s, fn() -> Unit {
+        let e4 = make_entry(4L, "ha4", Some("ha3"), "ga")
+        let e5 = make_entry(5L, "ha5", Some("ha4"), "ga")
+        let e6 = make_entry(6L, "ha6", Some("ha5"), "ga")
+        let ok = h_b.lock_offer("st-a", "ws-alpha", [e6, e4, e5]).is_ok()
+        let _ = done.send(ok)
+      })
+      // Thread 3: concurrent enroll_join on ws-gamma (with required 64-hex lock hash).
+      spawn(s, fn() -> Unit {
+        let req = host_mesh::EnrollJoinRequest::{
+          workspace: "ws-gamma-" + round.to_string(),
+          workspace_name: "Gamma",
+          station_name: "st-a",
+          lock_hash: Some(hex64("d")),
+          expected_workspace: None,
+          new_home: None,
+          rig_person_hash: None,
+          rig_owner: None,
+          rig_owner_email: None,
+          initial_peers: [],
+          initial_lock_entries: [make_entry(0L, "hg0", None, "gg")],
+        }
+        let ok = h_a.enroll_join(req).is_ok()
+        let _ = done.send(ok)
+      })
+      // Thread 4: adversarial cross-workspace offer (st-only-beta into ws-alpha) must fail 403.
+      spawn(s, fn() -> Unit {
+        let forged = make_entry(1L, "hforged", Some("ha0"), "ga")
+        let rejected = match h_a.lock_offer("st-only-beta", "ws-alpha", [forged]) {
+          Err((code, _)) => code == 403
+          Ok(_) => false
+        }
+        let _ = done.send(rejected)
+      })
+
+      for _ in 0..<4 {
+        debug_assert(done.recv() == Some(true), "concurrent worker round " + round.to_string())
+      }
+      // Bidirectional lock sync between A and B must converge both to seq=6, head=ha6.
+      debug_assert(host_mesh::sync_locks_between(h_a, "st-a", h_b, "st-b", "ws-alpha").is_ok(), "sync 1")
+      debug_assert(host_mesh::sync_locks_between(h_b, "st-b", h_a, "st-a", "ws-alpha").is_ok(), "sync 2")
+      let ka = match h_a.lock_kept("ws-alpha") {
+        Ok(v) => v
+        Err((_, e)) => { debug_assert(false, e); return }
+      }
+      let kb = match h_b.lock_kept("ws-alpha") {
+        Ok(v) => v
+        Err((_, e)) => { debug_assert(false, e); return }
+      }
+      debug_assert(ka.seq == 6L && ka.head == Some("ha6"), "actor A converged seq=6")
+      debug_assert(kb.seq == 6L && kb.head == Some("ha6"), "actor B converged seq=6")
+
+      host_runtime::cancel(tok_a)
+      host_runtime::cancel(tok_b)
+      h_a.stop()
+      h_b.stop()
+    })
+    h_a.release(w)
+    h_b.release(w)
+  }
+}
+
+// Test 2: Unified peer_forward TCP forwarder with 2 MiB slow-reader backpressure,
+// byte-for-byte fidelity, and bidirectional FIN half-close.
+fn test_peer_forward_2mb_backpressure_and_fin(w : World, tmp_dir : String) -> Unit {
+  let actor_tok = host_runtime::CancelToken::new()
+  let fwd_tok = host_runtime::CancelToken::new()
+  let cfg = host_mesh::MeshConfig::default("st-self", tmp_dir + "/fwd")
+  let mesh = match host_mesh::open_mesh_handle(cfg, actor_tok) {
+    Ok(h) => h
+    Err(e) => { debug_assert(false, e); return }
+  }
+  let actor_ready : Channel[Bool] = Channel::new(1)
+  let up_listen = tcp_listen(w, "127.0.0.1", 0)
+  debug_assert(up_listen >= 0, "upstream listen")
+  let up_port = tcp_local_port(w, up_listen)
+
+  // Build deterministic 2 MiB payload (131072 * 16 = 2,097,152 bytes).
+  let sb = StringBuilder()
+  for _ in 0..<131072 {
+    sb.write_string("0123456789abcdef")
+  }
+  let payload = sb.to_string()
+  debug_assert(payload.length() == 2097152, "2 MiB payload")
+
+  let fwd_port_ch : Channel[Int] = Channel::new(1)
+  let up_ok : Channel[Bool] = Channel::new(1)
+
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let _ = host_mesh::run_mesh_actor(w, cfg, mesh, actor_ready)
+    })
+    debug_assert(actor_ready.recv() == Some(true), "actor ready")
+    let roster = host_mesh::WorkspaceRoster::{
+      workspace: "ws-main",
+      is_home: true,
+      peers: [host_mesh::PeerInfo::{ id: "st-peer", name: "Peer", is_rig: false }],
+    }
+    debug_assert(mesh.join_workspace(roster, []).is_ok(), "join ws-main")
+
+    // Upstream slow-reader server: reads 1024 B at a time with small socket buffers,
+    // verifies all 2 MiB bytes after client FIN, then replies over reverse direction.
+    spawn(s, fn() -> Unit {
+      let fd = tcp_accept(w, up_listen)
+      debug_assert(fd >= 0, "upstream accept")
+      let sb_up = StringBuilder()
+      let mut total_up = 0
+      while true {
+        let part = tcp_read(w, fd, 1024)
+        if part.length() == 0 {
+          break
+        }
+        sb_up.write_string(part)
+        total_up = total_up + part.length()
+      }
+      let got = sb_up.to_string()
+      let exact = got.length() == payload.length() && got == payload
+      let wrote = write_all(w, fd, "REVERSE_OK_AFTER_FIN")
+      let _ = mesh_write_fin(fd)
+      tcp_close(w, fd)
+      let _ = up_ok.send(exact && wrote)
+    })
+
+    // peer_forward listener.
+    spawn(s, fn() -> Unit {
+      let _ = host_mesh::serve_peer_forward(
+        w,
+        mesh,
+        "fwd-1",
+        "ws-main",
+        "st-peer",
+        up_port,
+        fwd_tok,
+        10000,
+        fwd_port_ch,
+      )
+    })
+
+    let fwd_port = fwd_port_ch.recv().unwrap_or(-1)
+    debug_assert(fwd_port > 0, "fwd_port bound")
+    debug_assert(mesh.forward_count().unwrap_or(0) == 1, "forward registered")
+
+    let cli = tcp_connect(w, "127.0.0.1", fwd_port)
+    debug_assert(cli >= 0, "client connect to forwarder")
+    let _ = mesh_set_small_buf(cli, 4096)
+    debug_assert(write_all(w, cli, payload), "client wrote 2 MiB")
+    debug_assert(mesh_write_fin(cli) == 0, "client half-close FIN")
+    let reply = read_all(w, cli, 256)
+    debug_assert(reply == "REVERSE_OK_AFTER_FIN", "reverse direction survived FIN")
+    tcp_close(w, cli)
+
+    debug_assert(up_ok.recv() == Some(true), "upstream verified 2 MiB byte-for-byte")
+    host_runtime::cancel(fwd_tok)
+    // Wait briefly until forwarder unregisters by shutting down actor after scope.
+    host_runtime::cancel(actor_tok)
+    mesh.stop()
+  })
+  tcp_close(w, up_listen)
+  mesh.release(w)
+}
+
+// Test 3: Immediate bidirectional teardown when CancelToken cancels mid-stream.
+fn test_cancel_teardown_immediate(w : World, tmp_dir : String) -> Unit {
+  let actor_tok = host_runtime::CancelToken::new()
+  let fwd_tok = host_runtime::CancelToken::new()
+  let cfg = host_mesh::MeshConfig::default("st-self", tmp_dir + "/cancel")
+  let mesh = match host_mesh::open_mesh_handle(cfg, actor_tok) {
+    Ok(h) => h
+    Err(e) => { debug_assert(false, e); return }
+  }
+  let actor_ready : Channel[Bool] = Channel::new(1)
+  let up_listen = tcp_listen(w, "127.0.0.1", 0)
+  let up_port = tcp_local_port(w, up_listen)
+  let fwd_port_ch : Channel[Int] = Channel::new(1)
+  let up_saw_hello : Channel[Bool] = Channel::new(1)
+  let up_closed : Channel[Bool] = Channel::new(1)
+
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let _ = host_mesh::run_mesh_actor(w, cfg, mesh, actor_ready)
+    })
+    debug_assert(actor_ready.recv() == Some(true), "actor ready")
+    let roster = host_mesh::WorkspaceRoster::{
+      workspace: "ws-main",
+      is_home: true,
+      peers: [host_mesh::PeerInfo::{ id: "st-peer", name: "Peer", is_rig: false }],
+    }
+    debug_assert(mesh.join_workspace(roster, []).is_ok(), "join")
+
+    spawn(s, fn() -> Unit {
+      let fd = tcp_accept(w, up_listen)
+      let first = tcp_read(w, fd, 16)
+      let _ = up_saw_hello.send(first == "hello")
+      // Block waiting for teardown from cancelled forwarder.
+      let tail = tcp_read(w, fd, 16)
+      tcp_close(w, fd)
+      let _ = up_closed.send(tail.length() == 0)
+    })
+    spawn(s, fn() -> Unit {
+      let _ = host_mesh::serve_peer_forward(
+        w,
+        mesh,
+        "fwd-cancel",
+        "ws-main",
+        "st-peer",
+        up_port,
+        fwd_tok,
+        30000,
+        fwd_port_ch,
+      )
+    })
+
+    let fwd_port = fwd_port_ch.recv().unwrap_or(-1)
+    debug_assert(fwd_port > 0, "fwd_port")
+    let cli = tcp_connect(w, "127.0.0.1", fwd_port)
+    debug_assert(write_all(w, cli, "hello"), "send hello")
+    debug_assert(up_saw_hello.recv() == Some(true), "upstream received hello")
+
+    // Cancel mid-stream: both sides must observe immediate closure.
+    host_runtime::cancel(fwd_tok)
+    let after = tcp_read(w, cli, 16)
+    debug_assert(after.length() == 0, "client disconnected immediately on cancel")
+    tcp_close(w, cli)
+    debug_assert(up_closed.recv() == Some(true), "upstream disconnected immediately on cancel")
+
+    host_runtime::cancel(actor_tok)
+    mesh.stop()
+  })
+  tcp_close(w, up_listen)
+  mesh.release(w)
+}
+
+// Test 4: /peer/<station>/<port>/<path> streaming HTTP proxy (1.5 MiB body, zero 413 limit,
+// unauthorized/origin/stale-roster/self rejection).
+fn test_peer_http_proxy_large_stream_and_auth(w : World, tmp_dir : String) -> Unit {
+  let actor_tok = host_runtime::CancelToken::new()
+  let proxy_tok = host_runtime::CancelToken::new()
+  let cfg = host_mesh::MeshConfig::default("st-self", tmp_dir + "/proxy")
+  let mesh = match host_mesh::open_mesh_handle(cfg, actor_tok) {
+    Ok(h) => h
+    Err(e) => { debug_assert(false, e); return }
+  }
+  let actor_ready : Channel[Bool] = Channel::new(1)
+  let proxy_port_ch : Channel[Int] = Channel::new(1)
+  let up_listen = tcp_listen(w, "127.0.0.1", 0)
+  let up_port = tcp_local_port(w, up_listen)
+
+  // 1.5 MiB request body (98304 * 16 = 1,572,864 bytes).
+  let body_sb = StringBuilder()
+  for _ in 0..<98304 {
+    body_sb.write_string("LARGE_STREAM_OK!")
+  }
+  let big_body = body_sb.to_string()
+  debug_assert(big_body.length() == 1572864, "1.5 MiB body")
+  let up_verified : Channel[Bool] = Channel::new(1)
+
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let _ = host_mesh::run_mesh_actor(w, cfg, mesh, actor_ready)
+    })
+    debug_assert(actor_ready.recv() == Some(true), "actor ready")
+    let roster = host_mesh::WorkspaceRoster::{
+      workspace: "ws-main",
+      is_home: true,
+      peers: [host_mesh::PeerInfo::{ id: "st-alpha", name: "Alpha", is_rig: false }],
+    }
+    debug_assert(mesh.join_workspace(roster, []).is_ok(), "join")
+
+    spawn(s, fn() -> Unit {
+      let _ = host_mesh::serve_peer_proxy(w, mesh, proxy_tok, Some("ws-main"), 30000, proxy_port_ch)
+    })
+    let proxy_port = proxy_port_ch.recv().unwrap_or(-1)
+    debug_assert(proxy_port > 0, "proxy bound")
+
+    // Upstream HTTP server for the single authorized 1.5 MiB POST.
+    spawn(s, fn() -> Unit {
+      let fd = tcp_accept(w, up_listen)
+      let full = read_all(w, fd, 4096)
+      let head_ok = full.starts_with("POST /upload HTTP/1.1\r\nHost: 127.0.0.1:" + up_port.to_string() + "\r\n")
+      let sep = "\r\n\r\n"
+      let mut body_start = -1
+      for i in 0..<(full.length() - 3) {
+        if full.slice(i, i + 4) == sep {
+          body_start = i + 4
+          break
+        }
+      }
+      let got_body = if body_start >= 0 { full.slice(body_start, full.length()) } else { "" }
+      let exact = head_ok && got_body.length() == big_body.length() && got_body == big_body
+      let resp_body = "BYTES=" + got_body.length().to_string()
+      let resp = "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: " + resp_body.length().to_string() + "\r\n\r\n" + resp_body
+      let _ = write_all(w, fd, resp)
+      let _ = mesh_write_fin(fd)
+      tcp_close(w, fd)
+      let _ = up_verified.send(exact)
+    })
+
+    // 1) Authorized 1.5 MiB streaming POST -> 200 OK.
+    let c1 = tcp_connect(w, "127.0.0.1", proxy_port)
+    let req1 = "POST /peer/Alpha/" + up_port.to_string() + "/upload HTTP/1.1\r\nHost: 127.0.0.1:" + proxy_port.to_string() + "\r\nContent-Length: " + big_body.length().to_string() + "\r\n\r\n"
+    debug_assert(write_all(w, c1, req1) && write_all(w, c1, big_body), "write 1.5 MiB POST")
+    debug_assert(mesh_write_fin(c1) == 0, "fin POST")
+    let resp1 = read_all(w, c1, 1024)
+    tcp_close(w, c1)
+    debug_assert(resp1.starts_with("HTTP/1.1 200 OK") && resp1.contains("BYTES=1572864"), "1.5 MiB proxied")
+    debug_assert(up_verified.recv() == Some(true), "upstream verified 1.5 MiB")
+
+    // 2) Unknown peer -> 404.
+    let c2 = tcp_connect(w, "127.0.0.1", proxy_port)
+    let _ = write_all(w, c2, "GET /peer/ghost/" + up_port.to_string() + "/x HTTP/1.1\r\nHost: 127.0.0.1:" + proxy_port.to_string() + "\r\n\r\n")
+    let resp2 = read_all(w, c2, 1024)
+    tcp_close(w, c2)
+    debug_assert(resp2.starts_with("HTTP/1.1 404"), "unknown peer 404")
+
+    // 3) Cross-origin Origin header -> 403.
+    let c3 = tcp_connect(w, "127.0.0.1", proxy_port)
+    let _ = write_all(w, c3, "GET /peer/Alpha/" + up_port.to_string() + "/x HTTP/1.1\r\nHost: 127.0.0.1:" + proxy_port.to_string() + "\r\nOrigin: https://evil.example\r\n\r\n")
+    let resp3 = read_all(w, c3, 1024)
+    tcp_close(w, c3)
+    debug_assert(resp3.starts_with("HTTP/1.1 403"), "Origin refused 403")
+
+    // 4) Stale roster fail-closed -> 503.
+    debug_assert(mesh.set_peers_current(false).is_ok(), "mark stale")
+    let c4 = tcp_connect(w, "127.0.0.1", proxy_port)
+    let _ = write_all(w, c4, "GET /peer/Alpha/" + up_port.to_string() + "/x HTTP/1.1\r\nHost: 127.0.0.1:" + proxy_port.to_string() + "\r\n\r\n")
+    let resp4 = read_all(w, c4, 1024)
+    tcp_close(w, c4)
+    debug_assert(resp4.starts_with("HTTP/1.1 503"), "stale roster 503")
+
+    host_runtime::cancel(proxy_tok)
+    host_runtime::cancel(actor_tok)
+    mesh.stop()
+  })
+  tcp_close(w, up_listen)
+  mesh.release(w)
+}
+
+// Test 5: Real filesystem stationFile chunked upload/download + live xshare.session
+// ReadOnly/ReadWrite/revocation over MeshActor.
+fn test_station_file_and_xshare_actor(w : World, tmp_dir : String) -> Unit {
+  let actor_tok = host_runtime::CancelToken::new()
+  let files_root = tmp_dir + "/files"
+  let _ = fs_mkdir_p(w, files_root)
+  let cfg = host_mesh::MeshConfig::{
+    self_id: "st-self",
+    files_root: files_root,
+    max_file_bytes: 131072L,
+    mailbox_capacity: 64,
+  }
+  let mesh = match host_mesh::open_mesh_handle(cfg, actor_tok) {
+    Ok(h) => h
+    Err(e) => { debug_assert(false, e); return }
+  }
+  let ready : Channel[Bool] = Channel::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let _ = host_mesh::run_mesh_actor(w, cfg, mesh, ready)
+    })
+    debug_assert(ready.recv() == Some(true), "actor ready")
+    let roster = host_mesh::WorkspaceRoster::{
+      workspace: "ws-main",
+      is_home: true,
+      peers: [host_mesh::PeerInfo::{ id: "st-peer", name: "Peer", is_rig: false }],
+    }
+    debug_assert(mesh.join_workspace(roster, []).is_ok(), "join")
+
+    // Multi-chunk upload (4 x 16 KiB = 64 KiB) -> atomic commit -> multi-chunk download.
+    let chunk_sb = StringBuilder()
+    for _ in 0..<1024 {
+      chunk_sb.write_string("CHUNK_DATA_16B!!")
+    }
+    let chunk_str = chunk_sb.to_string()
+    let chunk_b64 = base_codec::base64_encode(chunk_str.to_bytes())
+    let total : Int64 = 65536L
+    for i in 0..<4 {
+      let msg = host_mesh::FileChunkMsg::{
+        workspace: "ws-main",
+        peer_id: "st-peer",
+        path: "artifacts/build.bin",
+        offset: (i * 16384).to_int64(),
+        total_size: total,
+        data_b64: chunk_b64,
+        final_chunk: i == 3,
+      }
+      let (rec, done) = match mesh.file_put_chunk(msg) {
+        Ok(v) => v
+        Err((_, e)) => { debug_assert(false, e); return }
+      }
+      debug_assert(rec == ((i + 1) * 16384).to_int64() && done == (i == 3), "put chunk " + i.to_string())
+    }
+    // Download back in 16 KiB chunks and verify exact match.
+    let dl_sb = StringBuilder()
+    let mut off = 0L
+    while true {
+      let got = match mesh.file_get_chunk("ws-main", "st-peer", "artifacts/build.bin", off, 16384) {
+        Ok(v) => v
+        Err((_, e)) => { debug_assert(false, e); return }
+      }
+      let raw = match base_codec::base64_decode_strict(got.data_b64) {
+        Some(b) => b
+        None => { debug_assert(false, "b64 decode"); return }
+      }
+      dl_sb.write_string(raw.to_string())
+      off = off + raw.length().to_int64()
+      if got.final_chunk {
+        break
+      }
+    }
+    debug_assert(off == total && dl_sb.to_string().length() == 65536, "downloaded 64 KiB exact")
+
+    // Adversarial file checks: unauthorized peer (403), traversal (400), oversize (413).
+    let unauth = host_mesh::FileChunkMsg::{
+      workspace: "ws-main",
+      peer_id: "st-rogue",
+      path: "ok.txt",
+      offset: 0L,
+      total_size: 2L,
+      data_b64: base_codec::base64_encode("hi".to_bytes()),
+      final_chunk: true,
+    }
+    match mesh.file_put_chunk(unauth) {
+      Err((code, _)) => debug_assert(code == 403, "unauth file 403")
+      Ok(_) => debug_assert(false, "unauth must fail")
+    }
+    let trav = host_mesh::FileChunkMsg::{
+      workspace: "ws-main",
+      peer_id: "st-peer",
+      path: "../escape.txt",
+      offset: 0L,
+      total_size: 2L,
+      data_b64: base_codec::base64_encode("hi".to_bytes()),
+      final_chunk: true,
+    }
+    match mesh.file_put_chunk(trav) {
+      Err((code, _)) => debug_assert(code == 400, "traversal 400")
+      Ok(_) => debug_assert(false, "traversal must fail")
+    }
+    let big = host_mesh::FileChunkMsg::{
+      workspace: "ws-main",
+      peer_id: "st-peer",
+      path: "huge.bin",
+      offset: 0L,
+      total_size: 999999L,
+      data_b64: "",
+      final_chunk: false,
+    }
+    match mesh.file_put_chunk(big) {
+      Err((code, _)) => debug_assert(code == 413, "oversize 413")
+      Ok(_) => debug_assert(false, "oversize must fail")
+    }
+
+    // Live xshare.session ReadOnly / ReadWrite / immediate revocation over MeshActor.
+    let now = 2000000L
+    debug_assert(
+      mesh.xshare_grant("ws-main", "c-9", "ws-partner", ["st-p1"], host_mesh::XShareMode::ReadOnly, "Chat", "link", now).is_ok(),
+      "grant RO",
+    )
+    debug_assert(mesh.xshare_authorize("st-p1", "ws-partner", "ws-main", "c-9", false, now + 1L).is_ok(), "RO read ok")
+    match mesh.xshare_authorize("st-p1", "ws-partner", "ws-main", "c-9", true, now + 1L) {
+      Err((code, msg)) => debug_assert(code == 403 && msg == "xshare_read_only", "RO write blocked")
+      Ok(_) => debug_assert(false, "RO write must fail")
+    }
+    debug_assert(
+      mesh.xshare_grant("ws-main", "c-9", "ws-partner", ["st-p1"], host_mesh::XShareMode::ReadWrite, "Chat", "link", now + 2L).is_ok(),
+      "grant RW",
+    )
+    debug_assert(mesh.xshare_authorize("st-p1", "ws-partner", "ws-main", "c-9", true, now + 3L).is_ok(), "RW write ok")
+    debug_assert(mesh.xshare_revoke("ws-main", "c-9", "ws-partner") == Ok(true), "revoke ok")
+    match mesh.xshare_authorize("st-p1", "ws-partner", "ws-main", "c-9", false, now + 4L) {
+      Err((code, msg)) => debug_assert(code == 403 && msg == "xshare_revoked", "revoked blocked")
+      Ok(_) => debug_assert(false, "revoked must fail")
+    }
+
+    host_runtime::cancel(actor_tok)
+    mesh.stop()
+  })
+  let _ = fs_remove(w, files_root + "/artifacts/build.bin")
+  mesh.release(w)
+}
+
+pub fn main(w : World) -> Int {
+  let tmp_dir = "/tmp/host_mesh_it_" + getpid().to_string()
+  let _ = fs_mkdir_p(w, tmp_dir)
+  test_concurrent_joined_lock_16_rounds(w, tmp_dir)
+  io_println(w, "  [pass] 1/5 concurrent joined-lock 16 rounds")
+  test_peer_forward_2mb_backpressure_and_fin(w, tmp_dir)
+  io_println(w, "  [pass] 2/5 peer_forward 2 MiB slow-reader backpressure + FIN half-close")
+  test_cancel_teardown_immediate(w, tmp_dir)
+  io_println(w, "  [pass] 3/5 immediate bidirectional teardown on CancelToken")
+  test_peer_http_proxy_large_stream_and_auth(w, tmp_dir)
+  io_println(w, "  [pass] 4/5 /peer/ 1.5 MiB large-stream proxy + auth/origin/stale checks")
+  test_station_file_and_xshare_actor(w, tmp_dir)
+  io_println(w, "  [pass] 5/5 stationFile chunked I/O + xshare ReadOnly/ReadWrite/revoke")
+  io_println(w, "host_mesh_integration: all 5 suites passed")
+  0
+}

@@ -1,0 +1,185 @@
+import "base_codec"
+
+pub let MAX_STATION_FILE_BYTES : Int64 = 1073741824L
+pub let DEFAULT_FILE_CHUNK_BYTES : Int = 262144
+
+// Validate a relative path within a session workspace: reject absolute paths,
+// backslashes, NUL bytes, empty segments, and "." / ".." traversal.
+pub fn safe_rel_path(rel : String) -> Result[String, String] {
+  if rel.length() == 0 {
+    return Err("empty file path")
+  }
+  if rel.code_unit_at(0) == 47 || rel.code_unit_at(0) == 92 {
+    return Err("file path must be relative")
+  }
+  for i in 0..<rel.length() {
+    let c = rel.code_unit_at(i)
+    if c == 0 || c == 92 {
+      return Err("invalid character in file path")
+    }
+  }
+  let parts = rel.split("/")
+  for part in parts {
+    if part.length() == 0 || part == "." || part == ".." {
+      return Err("path traversal is not allowed")
+    }
+  }
+  Ok(rel)
+}
+
+fn parent_dir(path : String) -> Option[String] {
+  let mut idx = path.length() - 1
+  while idx >= 0 && path.code_unit_at(idx) != 47 {
+    idx = idx - 1
+  }
+  if idx <= 0 {
+    None
+  } else {
+    Some(path.slice(0, idx))
+  }
+}
+
+struct PendingUpload {
+  total_size : Int64
+  mut received : Int64
+  chunks : Array[Bytes]
+}
+
+fn upload_key(workspace : String, peer_id : String, rel_path : String) -> String {
+  workspace + "|" + peer_id + "|" + rel_path
+}
+
+fn concat_bytes(chunks : Array[Bytes]) -> Bytes {
+  let sb = StringBuilder()
+  for chunk in chunks {
+    for i in 0..<chunk.length() {
+      sb.write_byte(chunk[i])
+    }
+  }
+  sb.to_string().to_bytes()
+}
+
+pub struct FileTransferState {
+  root_dir : String
+  max_file_bytes : Int64
+  uploads : Map[String, PendingUpload]
+}
+
+pub fn FileTransferState::new(root_dir : String, max_file_bytes : Int64) -> FileTransferState {
+  FileTransferState::{
+    root_dir: root_dir,
+    max_file_bytes: max_file_bytes,
+    uploads: Map::new(),
+  }
+}
+
+pub fn FileTransferState::put_chunk(
+  self : FileTransferState,
+  w : World,
+  msg : FileChunkMsg,
+) -> Result[(Int64, Bool), (Int, String)] {
+  let rel = match safe_rel_path(msg.path) {
+    Ok(p) => p
+    Err(e) => return Err((400, e))
+  }
+  if msg.total_size < 0L || msg.total_size > self.max_file_bytes {
+    return Err((413, "file exceeds maximum allowed size"))
+  }
+  if msg.offset < 0L || msg.offset > msg.total_size {
+    return Err((400, "invalid chunk offset"))
+  }
+  let raw = match base_codec::base64_decode_strict(msg.data_b64) {
+    Some(b) => b
+    None => return Err((400, "invalid base64 chunk payload"))
+  }
+  let key = upload_key(msg.workspace, msg.peer_id, rel)
+  let pending = if msg.offset == 0L {
+    let p = PendingUpload::{ total_size: msg.total_size, received: 0L, chunks: [] }
+    self.uploads.set(key, p)
+    p
+  } else {
+    match self.uploads.get(key) {
+      Some(p) => p
+      None => return Err((400, "missing initial chunk at offset 0"))
+    }
+  }
+  if pending.total_size != msg.total_size {
+    let _ = self.uploads.remove(key)
+    return Err((400, "total_size changed mid-upload"))
+  }
+  if msg.offset != pending.received {
+    return Err((409, "out-of-order chunk offset"))
+  }
+  let next_received = pending.received + raw.length().to_int64()
+  if next_received > pending.total_size || next_received > self.max_file_bytes {
+    let _ = self.uploads.remove(key)
+    return Err((413, "chunk exceeds declared file size"))
+  }
+  if raw.length() > 0 {
+    pending.chunks.push(raw)
+  }
+  pending.received = next_received
+  if !msg.final_chunk {
+    return Ok((pending.received, false))
+  }
+  if pending.received != pending.total_size {
+    let _ = self.uploads.remove(key)
+    return Err((400, "final chunk ended before declared total_size"))
+  }
+  let full_path = self.root_dir + "/" + rel
+  match parent_dir(full_path) {
+    Some(dir) => {
+      let _ = fs_mkdir_p(w, dir)
+    }
+    None => ()
+  }
+  let merged = concat_bytes(pending.chunks)
+  let _ = self.uploads.remove(key)
+  match fs_write_atomic_bytes(full_path, merged) {
+    Ok(_) => Ok((pending.received, true))
+    Err(e) => Err((500, "file write failed: " + e))
+  }
+}
+
+pub fn FileTransferState::get_chunk(
+  self : FileTransferState,
+  w : World,
+  workspace : String,
+  peer_id : String,
+  rel_path : String,
+  offset : Int64,
+  max_chunk : Int,
+) -> Result[FileChunkMsg, (Int, String)] {
+  let rel = match safe_rel_path(rel_path) {
+    Ok(p) => p
+    Err(e) => return Err((400, e))
+  }
+  let chunk_cap = if max_chunk <= 0 { DEFAULT_FILE_CHUNK_BYTES } else { max_chunk }
+  let full_path = self.root_dir + "/" + rel
+  let bytes = match fs_read_bytes(w, full_path) {
+    Ok(b) => b
+    Err(_) => return Err((404, "file not found: " + rel))
+  }
+  let total = bytes.length().to_int64()
+  if offset < 0L || offset > total {
+    return Err((400, "chunk offset out of range"))
+  }
+  let start = offset.to_int()
+  let rem = bytes.length() - start
+  let take = if rem < chunk_cap { rem } else { chunk_cap }
+  let slice_sb = StringBuilder()
+  for i in 0..<take {
+    slice_sb.write_byte(bytes[start + i])
+  }
+  let slice = slice_sb.to_string().to_bytes()
+  let is_final = start + take >= bytes.length()
+  Ok(FileChunkMsg::{
+    workspace: workspace,
+    peer_id: peer_id,
+    path: rel,
+    offset: offset,
+    total_size: total,
+    data_b64: base_codec::base64_encode(slice),
+    final_chunk: is_final,
+  })
+}

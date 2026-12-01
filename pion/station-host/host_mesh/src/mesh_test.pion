@@ -1,0 +1,294 @@
+import "base_codec"
+
+fn hex64(ch : String) -> String {
+  let sb = StringBuilder()
+  for _ in 0..<64 {
+    sb.write_string(ch)
+  }
+  sb.to_string()
+}
+
+fn sample_entry(seq : Int64, hash : String, prev : Option[String], genesis : String, kind : String) -> LockEntry {
+  LockEntry::{
+    seq: seq,
+    hash: hash,
+    prev: prev,
+    genesis: genesis,
+    kind: kind,
+    payload: "{\"seq\":" + seq.to_string() + "}",
+  }
+}
+
+test "codecgen roundtrip and field-path validation for all 7 protocol types" {
+  let p = PeerInfo::{ id: "st-a", name: "Alpha", is_rig: false }
+  let p_json = p.to_json()
+  debug_assert(p_json.contains("\"isRig\":false"), "camelCase isRig")
+  let p2 = match PeerInfo::from_json(p_json) {
+    Ok(v) => v
+    Err(e) => { debug_assert(false, e); return }
+  }
+  debug_assert(p2.id == "st-a" && p2.name == "Alpha" && !p2.is_rig, "PeerInfo roundtrip")
+
+  let roster = WorkspaceRoster::{ workspace: "ws-1", is_home: true, peers: [p] }
+  let r2 = match WorkspaceRoster::from_json(roster.to_json()) {
+    Ok(v) => v
+    Err(e) => { debug_assert(false, e); return }
+  }
+  debug_assert(r2.workspace == "ws-1" && r2.is_home && r2.peers.length() == 1, "WorkspaceRoster roundtrip")
+
+  let e0 = sample_entry(0L, "h0", None, "g0", "genesis")
+  let e0_json = e0.to_json()
+  debug_assert(!e0_json.contains("\"prev\""), "omit_none prev")
+  let e0_rt = match LockEntry::from_json(e0_json) {
+    Ok(v) => v
+    Err(e) => { debug_assert(false, e); return }
+  }
+  debug_assert(e0_rt.seq == 0L && e0_rt.prev == None && e0_rt.hash == "h0", "LockEntry roundtrip")
+
+  let reply = LockStateReply::{
+    workspace: "ws-1",
+    taken: 1,
+    seq: 0L,
+    head: Some("h0"),
+    genesis: Some("g0"),
+    hashes: ["h0"],
+    entries: [e0],
+  }
+  let rep_rt = match LockStateReply::from_json(reply.to_json()) {
+    Ok(v) => v
+    Err(e) => { debug_assert(false, e); return }
+  }
+  debug_assert(rep_rt.taken == 1 && rep_rt.head == Some("h0") && rep_rt.entries.length() == 1, "LockStateReply roundtrip")
+
+  let grant = XShareGrant::{
+    host_workspace: "ws-1",
+    chat_id: "chat-42",
+    target_workspace: "ws-2",
+    allowed_stations: ["st-b"],
+    mode: XShareMode::ReadWrite,
+    version: 3L,
+    title: "Release sync",
+    link: "https://example.test/o/ws-1/st-self/chat-42",
+    last_used_ms: 1700000000000L,
+  }
+  let g_json = grant.to_json()
+  debug_assert(g_json.contains("\"read_write\""), "snake_case XShareMode")
+  let g_rt = match XShareGrant::from_json(g_json) {
+    Ok(v) => v
+    Err(e) => { debug_assert(false, e); return }
+  }
+  debug_assert(g_rt.version == 3L && g_rt.chat_id == "chat-42", "XShareGrant roundtrip")
+
+  let chunk = FileChunkMsg::{
+    workspace: "ws-1",
+    peer_id: "st-a",
+    path: "dir/file.bin",
+    offset: 0L,
+    total_size: 4L,
+    data_b64: base_codec::base64_encode("test".to_bytes()),
+    final_chunk: true,
+  }
+  let c_rt = match FileChunkMsg::from_json(chunk.to_json()) {
+    Ok(v) => v
+    Err(e) => { debug_assert(false, e); return }
+  }
+  debug_assert(c_rt.path == "dir/file.bin" && c_rt.final_chunk, "FileChunkMsg roundtrip")
+
+  // Malformed JSON validation includes field path.
+  match PeerInfo::from_json("{\"id\":\"x\",\"name\":123,\"isRig\":false}") {
+    Err(msg) => debug_assert(msg.contains("name"), "field path in codec error")
+    Ok(_) => debug_assert(false, "expected malformed PeerInfo error")
+  }
+}
+
+test "peer auth enforces workspace isolation, stale roster fail-closed, and lock folding" {
+  let st = PeerAuthState::new("st-self")
+  let ws_a = WorkspaceRoster::{
+    workspace: "ws-a",
+    is_home: true,
+    peers: [PeerInfo::{ id: "st-a1", name: "Builder", is_rig: false }],
+  }
+  let ws_b = WorkspaceRoster::{
+    workspace: "ws-b",
+    is_home: false,
+    peers: [PeerInfo::{ id: "st-b1", name: "Builder", is_rig: true }],
+  }
+  let g_a = sample_entry(0L, "ha0", None, "ga", "genesis")
+  debug_assert(st.join_workspace(ws_a, [g_a]).is_ok(), "join ws-a")
+  debug_assert(st.join_workspace(ws_b, []).is_ok(), "join ws-b")
+
+  // Cross-workspace isolation: st-a1 is authorized in ws-a, refused in ws-b.
+  debug_assert(st.authorize_peer("st-a1", "ws-a").is_ok(), "st-a1 in ws-a")
+  match st.authorize_peer("st-a1", "ws-b") {
+    Err((code, _)) => debug_assert(code == 403, "cross-workspace rejected 403")
+    Ok(_) => debug_assert(false, "cross-workspace must fail")
+  }
+  match st.authorize_peer("st-self", "ws-a") {
+    Err((code, _)) => debug_assert(code == 400, "self rejected 400")
+    Ok(_) => debug_assert(false, "self must fail")
+  }
+  // Ambiguous name across workspaces without preferred_ws -> 409, with preferred_ws -> Ok.
+  match st.resolve_peer("builder", None) {
+    Err((code, _)) => debug_assert(code == 409, "ambiguous 409")
+    Ok(_) => debug_assert(false, "ambiguous must fail")
+  }
+  match st.resolve_peer("builder", Some("ws-b")) {
+    Ok((pid, ws)) => debug_assert(pid == "st-b1" && ws == "ws-b", "preferred ws disambiguates")
+    Err((_, e)) => debug_assert(false, e)
+  }
+  // Fail-closed when peers_current == false.
+  st.set_peers_current(false)
+  match st.authorize_peer("st-a1", "ws-a") {
+    Err((code, _)) => debug_assert(code == 503, "stale roster 503")
+    Ok(_) => debug_assert(false, "stale roster must fail")
+  }
+  st.set_peers_current(true)
+
+  // Out-of-order lock entry kept aside, then folded once missing predecessor arrives.
+  let e2 = sample_entry(2L, "ha2", Some("ha1"), "ga", "add")
+  let e1 = sample_entry(1L, "ha1", Some("ha0"), "ga", "add")
+  let r1 = match st.lock_offer("st-a1", "ws-a", [e2]) {
+    Ok(r) => r
+    Err((_, e)) => { debug_assert(false, e); return }
+  }
+  debug_assert(r1.seq == 0L && r1.taken == 1, "e2 parked aside")
+  let r2 = match st.lock_offer("st-a1", "ws-a", [e1]) {
+    Ok(r) => r
+    Err((_, e)) => { debug_assert(false, e); return }
+  }
+  debug_assert(r2.seq == 2L && r2.head == Some("ha2"), "e1 folds e2 onto main chain")
+
+  // Genesis mismatch rejected.
+  let bad = sample_entry(3L, "hbad", Some("ha2"), "wrong-genesis", "add")
+  match st.lock_offer("st-a1", "ws-a", [bad]) {
+    Err((code, _)) => debug_assert(code == 400, "genesis mismatch 400")
+    Ok(_) => debug_assert(false, "genesis mismatch must fail")
+  }
+}
+
+test "enroll_join enforces lock invariant, rig checks, and home promotion" {
+  let st = PeerAuthState::new("st-self")
+  // Must be enrolled first.
+  let base_req = EnrollJoinRequest::{
+    workspace: "ws-2",
+    workspace_name: "Team Two",
+    station_name: "box-1",
+    lock_hash: None,
+    expected_workspace: None,
+    new_home: None,
+    rig_person_hash: None,
+    rig_owner: None,
+    rig_owner_email: None,
+    initial_peers: [],
+    initial_lock_entries: [],
+  }
+  match enroll_join(st, base_req) {
+    Err((code, _)) => debug_assert(code == 400, "must enroll first")
+    Ok(_) => debug_assert(false, "unenrolled join must fail")
+  }
+
+  // Enroll in locked rig workspace ws-1.
+  let g1 = sample_entry(0L, "h1", None, "g1", "genesis")
+  debug_assert(
+    st.join_workspace(WorkspaceRoster::{ workspace: "ws-1", is_home: true, peers: [] }, [g1]).is_ok(),
+    "seed home ws-1",
+  )
+  st.set_rig_owner("ws-1", "alice@example.com")
+  debug_assert(st.is_rig_only(), "rig-only before full join")
+
+  // Locked home rejects joining an unlocked workspace.
+  match enroll_join(st, base_req) {
+    Err((code, msg)) => debug_assert(code == 403 && msg.contains("locked"), "locked invariant 403")
+    Ok(_) => debug_assert(false, "unlocked join from locked station must fail")
+  }
+
+  // Rig join without owner is rejected.
+  let bad_rig = EnrollJoinRequest::{
+    workspace: "ws-2",
+    workspace_name: "Team Two",
+    station_name: "box-1",
+    lock_hash: Some(hex64("a")),
+    expected_workspace: Some("ws-2"),
+    new_home: None,
+    rig_person_hash: Some(hex64("b")),
+    rig_owner: None,
+    rig_owner_email: None,
+    initial_peers: [],
+    initial_lock_entries: [],
+  }
+  match enroll_join(st, bad_rig) {
+    Err((code, _)) => debug_assert(code == 400, "rig missing owner rejected")
+    Ok(_) => debug_assert(false, "rig without owner must fail")
+  }
+
+  // Rig-only station joining a full locked workspace promotes it to home.
+  let promote_req = EnrollJoinRequest::{
+    workspace: "ws-2",
+    workspace_name: "Team Two",
+    station_name: "box-1",
+    lock_hash: Some(hex64("c")),
+    expected_workspace: Some("ws-2"),
+    new_home: Some("ws-2"),
+    rig_person_hash: None,
+    rig_owner: None,
+    rig_owner_email: None,
+    initial_peers: [PeerInfo::{ id: "st-p2", name: "Peer2", is_rig: false }],
+    initial_lock_entries: [sample_entry(0L, "h2", None, "g2", "genesis")],
+  }
+  let res = match enroll_join(st, promote_req) {
+    Ok(r) => r
+    Err((_, e)) => { debug_assert(false, e); return }
+  }
+  debug_assert(res.promoted_to_home && res.previous_home == Some("ws-1"), "home promoted")
+  debug_assert(st.home() == Some("ws-2") && !st.is_rig_only(), "now full home ws-2")
+  debug_assert(st.pending_pin("ws-2") == Some(hex64("c")), "pending pin recorded")
+}
+
+test "xshare enforces read-only, read-write, immediate revocation, and idle lapse" {
+  let xs = XShareState::new()
+  let now = 1000000L
+  let g = match xs.share_chat("ws-host", "chat-1", "ws-guest", ["st-g1"], XShareMode::ReadOnly, "T", "L", now) {
+    Ok(v) => v
+    Err((_, e)) => { debug_assert(false, e); return }
+  }
+  debug_assert(g.version == 1L, "initial version 1")
+  // Read allowed, write refused on ReadOnly.
+  debug_assert(xs.authorize_session("st-g1", "ws-guest", "ws-host", "chat-1", false, now + 10L).is_ok(), "RO read ok")
+  match xs.authorize_session("st-g1", "ws-guest", "ws-host", "chat-1", true, now + 10L) {
+    Err((code, msg)) => debug_assert(code == 403 && msg == "xshare_read_only", "RO write blocked")
+    Ok(_) => debug_assert(false, "RO write must fail")
+  }
+  // Unauthorized station in guest workspace refused.
+  match xs.authorize_session("st-rogue", "ws-guest", "ws-host", "chat-1", false, now + 10L) {
+    Err((code, msg)) => debug_assert(code == 403 && msg == "xshare_station_unauthorized", "rogue station blocked")
+    Ok(_) => debug_assert(false, "rogue station must fail")
+  }
+  // Upgrade to ReadWrite -> write succeeds, then revoke -> immediately blocked.
+  debug_assert(xs.share_chat("ws-host", "chat-1", "ws-guest", ["st-g1"], XShareMode::ReadWrite, "T", "L", now + 20L).is_ok(), "RW grant")
+  debug_assert(xs.authorize_session("st-g1", "ws-guest", "ws-host", "chat-1", true, now + 30L).is_ok(), "RW write ok")
+  debug_assert(xs.revoke_chat("ws-host", "chat-1", "ws-guest"), "revoke")
+  match xs.authorize_session("st-g1", "ws-guest", "ws-host", "chat-1", false, now + 40L) {
+    Err((code, msg)) => debug_assert(code == 403 && msg == "xshare_revoked", "revoked immediately blocked")
+    Ok(_) => debug_assert(false, "revoked must fail")
+  }
+  // Re-grant and verify 6-hour idle lapse.
+  debug_assert(xs.share_chat("ws-host", "chat-1", "ws-guest", ["st-g1"], XShareMode::ReadOnly, "T", "L", now + 50L).is_ok(), "re-grant")
+  match xs.authorize_session("st-g1", "ws-guest", "ws-host", "chat-1", false, now + 50L + XSHARE_IDLE_MS + 1L) {
+    Err((code, msg)) => debug_assert(code == 403 && msg == "xshare_lapsed", "idle lapse blocked")
+    Ok(_) => debug_assert(false, "lapsed grant must fail")
+  }
+}
+
+test "path containment and /peer/ URL parser reject traversal and malformed inputs" {
+  debug_assert(safe_rel_path("out/report.json").is_ok(), "valid rel path")
+  for bad in ["", "/etc/passwd", "../secret", "a/../b", "a/./b", "a\\b", "a//b"] {
+    debug_assert(safe_rel_path(bad).is_err(), "reject " + bad)
+  }
+  match parse_peer_path("/peer/tokyo-0/8080/api/v1?x=1") {
+    Ok(t) => debug_assert(t.station == "tokyo-0" && t.port == 8080 && t.forward_path == "/api/v1?x=1", "parsed /peer/")
+    Err((_, e)) => debug_assert(false, e)
+  }
+  for bad_url in ["/other/a/80/", "/peer/", "/peer/onlystation", "/peer/a/0/", "/peer/a/99999/"] {
+    debug_assert(parse_peer_path(bad_url).is_err(), "reject " + bad_url)
+  }
+}

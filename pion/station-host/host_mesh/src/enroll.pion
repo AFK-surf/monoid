@@ -1,0 +1,131 @@
+// enroll --join validation and state transition (parity with station/src/cli.ts:89):
+// enforces locked-workspace invariant, 64-hex lock/rig hash checks, expected workspace
+// matching, rig owner presence, and rig-only -> full home workspace promotion.
+
+pub struct EnrollJoinRequest {
+  pub workspace : String
+  pub workspace_name : String
+  pub station_name : String
+  pub lock_hash : Option[String]
+  pub expected_workspace : Option[String]
+  pub new_home : Option[String]
+  pub rig_person_hash : Option[String]
+  pub rig_owner : Option[String]
+  pub rig_owner_email : Option[String]
+  pub initial_peers : Array[PeerInfo]
+  pub initial_lock_entries : Array[LockEntry]
+}
+
+pub struct EnrollJoinResult {
+  pub workspace : String
+  pub workspace_name : String
+  pub station_name : String
+  pub promoted_to_home : Bool
+  pub previous_home : Option[String]
+  pub pending_pin : Option[String]
+  pub rig_owner : Option[String]
+}
+
+pub fn is_hex64(s : String) -> Bool {
+  if s.length() != 64 {
+    return false
+  }
+  for i in 0..<64 {
+    let c = s.code_unit_at(i)
+    let ok = (c >= 48 && c <= 57) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102)
+    if !ok {
+      return false
+    }
+  }
+  true
+}
+
+pub fn enroll_join(state : PeerAuthState, req : EnrollJoinRequest) -> Result[EnrollJoinResult, (Int, String)] {
+  let current_home = match state.home() {
+    Some(h) => {
+      if state.is_removed() || h.length() == 0 {
+        return Err((400, "this station is in no workspace: enroll it first"))
+      }
+      h
+    }
+    None => return Err((400, "this station is in no workspace: enroll it first"))
+  }
+  if req.workspace.length() == 0 {
+    return Err((400, "control plane did not say which workspace was joined"))
+  }
+  match req.expected_workspace {
+    Some(exp) => {
+      if req.workspace != exp {
+        return Err((400, "enrollment token is for workspace " + req.workspace + ", not " + exp))
+      }
+    }
+    None => ()
+  }
+  // A station with any active locked workspace may join locked workspaces only.
+  if state.any_lock_active() && req.lock_hash == None {
+    return Err((403, "this station's workspace is locked: it joins only a workspace with a lock of its own"))
+  }
+  match req.lock_hash {
+    Some(h) => {
+      if !is_hex64(h) {
+        return Err((400, "lock hash must be 64 hex characters"))
+      }
+    }
+    None => ()
+  }
+  // Rig validation: joining as a rig requires a valid 64-hex person lock hash and owner id.
+  let effective_rig_owner : Option[String] = match req.rig_person_hash {
+    Some(person_hash) => {
+      if !is_hex64(person_hash) {
+        return Err((400, "rig person lock hash must be 64 hex characters"))
+      }
+      match req.rig_owner {
+        Some(owner) => {
+          if owner.length() == 0 {
+            return Err((400, "control plane did not say whose rig this is"))
+          }
+          match req.rig_owner_email {
+            Some(email) => if email.length() > 0 { Some(email) } else { Some(owner) }
+            None => Some(owner)
+          }
+        }
+        None => return Err((400, "control plane did not say whose rig this is"))
+      }
+    }
+    None => None
+  }
+  let becomes_home = match req.new_home {
+    Some(nh) => nh.length() > 0 && nh == req.workspace && req.workspace != current_home
+    None => false
+  }
+  let prev_home : Option[String] = if becomes_home { Some(current_home) } else { None }
+  if becomes_home {
+    state.promote_home(req.workspace)
+  }
+  let roster = WorkspaceRoster::{
+    workspace: req.workspace,
+    is_home: becomes_home || req.workspace == current_home,
+    peers: req.initial_peers,
+  }
+  match state.join_workspace(roster, req.initial_lock_entries) {
+    Ok(_) => ()
+    Err(e) => return Err((400, e))
+  }
+  match req.lock_hash {
+    Some(h) => state.set_pending_pin(req.workspace, h)
+    None => state.clear_pending_pin(req.workspace)
+  }
+  match effective_rig_owner {
+    Some(owner) => state.set_rig_owner(req.workspace, owner)
+    None => state.clear_rig_owner(req.workspace)
+  }
+  Ok(EnrollJoinResult::{
+    workspace: req.workspace,
+    workspace_name: req.workspace_name,
+    station_name: req.station_name,
+    promoted_to_home: becomes_home,
+    previous_home: prev_home,
+    pending_pin: req.lock_hash,
+    rig_owner: effective_rig_owner,
+  })
+}

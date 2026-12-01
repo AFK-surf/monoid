@@ -1,0 +1,382 @@
+import "host_runtime"
+import "http"
+import "http1"
+import "net"
+
+extern "C" fn mesh_write_fin(fd : Int) -> Int
+extern "C" fn mesh_abort_rst(fd : Int) -> Int
+
+let MAX_PEER_HEAD_BYTES : Int = 262144
+
+pub struct PeerTargetPath {
+  pub station : String
+  pub port : Int
+  pub forward_path : String
+}
+
+fn parse_port(s : String) -> Option[Int] {
+  if s.length() == 0 || s.length() > 5 {
+    return None
+  }
+  let mut n = 0
+  for i in 0..<s.length() {
+    let d = s.code_unit_at(i) - 48
+    if d < 0 || d > 9 {
+      return None
+    }
+    n = n * 10 + d
+  }
+  if n < 1 || n > 65535 {
+    None
+  } else {
+    Some(n)
+  }
+}
+
+// Parse `/peer/<station>/<port>/<path>` into structured target components.
+pub fn parse_peer_path(raw_path : String) -> Result[PeerTargetPath, (Int, String)] {
+  if raw_path.length() < 7 || raw_path.slice(0, 6) != "/peer/" {
+    return Err((404, "path does not start with /peer/"))
+  }
+  let rest = raw_path.slice(6, raw_path.length())
+  let mut slash1 = -1
+  for i in 0..<rest.length() {
+    if rest.code_unit_at(i) == 47 {
+      slash1 = i
+      break
+    }
+  }
+  if slash1 <= 0 {
+    return Err((400, "missing station or port in /peer/ path"))
+  }
+  let station = rest.slice(0, slash1)
+  let after_station = rest.slice(slash1 + 1, rest.length())
+  let mut slash2 = -1
+  for i in 0..<after_station.length() {
+    if after_station.code_unit_at(i) == 47 {
+      slash2 = i
+      break
+    }
+  }
+  let (port_str, fwd_path) = if slash2 < 0 {
+    (after_station, "/")
+  } else {
+    (after_station.slice(0, slash2), after_station.slice(slash2, after_station.length()))
+  }
+  let port = match parse_port(port_str) {
+    Some(p) => p
+    None => return Err((400, "invalid target port in /peer/ path"))
+  }
+  Ok(PeerTargetPath::{ station: station, port: port, forward_path: fwd_path })
+}
+
+fn is_hop_header(lower_name : String) -> Bool {
+  lower_name == "connection" ||
+  lower_name == "keep-alive" ||
+  lower_name == "proxy-connection" ||
+  lower_name == "upgrade" ||
+  lower_name == "te" ||
+  lower_name == "trailer" ||
+  lower_name == "host" ||
+  lower_name == "expect"
+}
+
+fn write_all(w : World, fd : Int, data : String) -> Bool {
+  let mut sent = 0
+  while sent < data.length() {
+    let n = tcp_write(w, fd, data.slice(sent, data.length()))
+    if n <= 0 {
+      return false
+    }
+    sent = sent + n
+  }
+  true
+}
+
+fn send_http_error(w : World, fd : Int, status : Int, msg : String) -> Unit {
+  let reason = if status == 400 {
+    "Bad Request"
+  } else if status == 403 {
+    "Forbidden"
+  } else if status == 404 {
+    "Not Found"
+  } else if status == 409 {
+    "Conflict"
+  } else if status == 502 {
+    "Bad Gateway"
+  } else if status == 503 {
+    "Service Unavailable"
+  } else {
+    "Error"
+  }
+  let body = msg + "\n"
+  let resp = "HTTP/1.1 " + status.to_string() + " " + reason + "\r\nConnection: close\r\nContent-Length: " + body.length().to_string() + "\r\n\r\n" + body
+  let _ = write_all(w, fd, resp)
+}
+
+fn find_header_end(buf : String) -> Int {
+  let n = buf.length()
+  if n < 4 {
+    return -1
+  }
+  for i in 0..<(n - 3) {
+    if buf.code_unit_at(i) == 13 &&
+    buf.code_unit_at(i + 1) == 10 &&
+    buf.code_unit_at(i + 2) == 13 &&
+    buf.code_unit_at(i + 3) == 10 {
+      return i + 4
+    }
+  }
+  -1
+}
+
+// Stream a single `/peer/<station>/<port>/<path>` HTTP/1.1 connection over
+// host_runtime::Stream + io_copy_duplex + CancelToken with zero body buffering limit.
+pub fn proxy_peer_http_conn(
+  w : World,
+  mesh : MeshHandle,
+  token : host_runtime::CancelToken,
+  client_fd : Int,
+  preferred_ws : Option[String],
+  timeout_ms : Int,
+) -> Result[Unit, String] {
+  let _ = tcp_set_nonblock(w, client_fd, false)
+  let head_buf = StringBuilder()
+  let mut head_end = -1
+  while head_end < 0 {
+    if host_runtime::cancelled(token) {
+      let _ = mesh_abort_rst(client_fd)
+      return Err("proxy cancelled")
+    }
+    let chunk = tcp_read(w, client_fd, 4096)
+    if chunk.length() == 0 {
+      tcp_close(w, client_fd)
+      return Err("client closed before request head")
+    }
+    head_buf.write_string(chunk)
+    let cur = head_buf.to_string()
+    if cur.length() > MAX_PEER_HEAD_BYTES {
+      send_http_error(w, client_fd, 400, "request head exceeds limit")
+      tcp_close(w, client_fd)
+      return Err("oversized request head")
+    }
+    head_end = find_header_end(cur)
+  }
+  let raw = head_buf.to_string()
+  let head_part = raw.slice(0, head_end)
+  let carry = raw.slice(head_end, raw.length())
+  let req = match http1::parse_request(head_part.to_bytes()) {
+    Ok(http1::ParseStatus::Complete(parsed, _)) => parsed
+    _ => {
+      send_http_error(w, client_fd, 400, "malformed HTTP request")
+      tcp_close(w, client_fd)
+      return Err("malformed HTTP request")
+    }
+  }
+  if req.header("origin") != None {
+    send_http_error(w, client_fd, 403, "cross-origin peer request refused")
+    tcp_close(w, client_fd)
+    return Err("origin refused")
+  }
+  let target = match parse_peer_path(req.path) {
+    Ok(t) => t
+    Err((code, msg)) => {
+      send_http_error(w, client_fd, code, msg)
+      tcp_close(w, client_fd)
+      return Err(msg)
+    }
+  }
+  let (peer_id, resolved_ws) = match mesh.resolve_peer(target.station, preferred_ws) {
+    Ok(pair) => pair
+    Err((code, msg)) => {
+      send_http_error(w, client_fd, code, msg)
+      tcp_close(w, client_fd)
+      return Err(msg)
+    }
+  }
+  match mesh.authorize_peer(peer_id, resolved_ws) {
+    Ok(_) => ()
+    Err((code, msg)) => {
+      send_http_error(w, client_fd, code, msg)
+      tcp_close(w, client_fd)
+      return Err(msg)
+    }
+  }
+  let upstream_fd = tcp_connect(w, "127.0.0.1", target.port)
+  if upstream_fd < 0 {
+    send_http_error(w, client_fd, 502, "target peer service unreachable")
+    tcp_close(w, client_fd)
+    return Err("upstream connect failed")
+  }
+  let out_head = StringBuilder()
+  out_head.write_string(req.method)
+  out_head.write_string(" ")
+  out_head.write_string(target.forward_path)
+  out_head.write_string(" HTTP/1.1\r\nHost: 127.0.0.1:")
+  out_head.write_string(target.port.to_string())
+  out_head.write_string("\r\nConnection: close\r\n")
+  for h in req.headers {
+    let lower = http::ascii_lower(h.name)
+    if !is_hop_header(lower) {
+      out_head.write_string(h.name)
+      out_head.write_string(": ")
+      out_head.write_string(h.value)
+      out_head.write_string("\r\n")
+    }
+  }
+  out_head.write_string("\r\n")
+  if !write_all(w, upstream_fd, out_head.to_string()) || (carry.length() > 0 && !write_all(w, upstream_fd, carry)) {
+    let _ = mesh_abort_rst(upstream_fd)
+    send_http_error(w, client_fd, 502, "failed writing upstream head")
+    tcp_close(w, client_fd)
+    return Err("upstream head write failed")
+  }
+  let copy_res = host_runtime::io_copy_duplex(
+    w,
+    token,
+    host_runtime::Stream::new(client_fd),
+    host_runtime::Stream::new(upstream_fd),
+    timeout_ms,
+  )
+  match copy_res {
+    Ok(_) => {
+      tcp_close(w, client_fd)
+      tcp_close(w, upstream_fd)
+      Ok(())
+    }
+    Err(e) => {
+      let _ = mesh_abort_rst(client_fd)
+      let _ = mesh_abort_rst(upstream_fd)
+      Err(e)
+    }
+  }
+}
+
+enum ForwardSource {
+  Listen
+}
+
+// Unified streaming `peer_forward` TCP forwarder: binds strictly on 127.0.0.1,
+// verifies peer authorization on every accepted connection, and pumps bytes
+// bidirectionally via host_runtime::Stream + io_copy_duplex + CancelToken.
+pub fn serve_peer_forward(
+  w : World,
+  mesh : MeshHandle,
+  forward_id : String,
+  workspace : String,
+  peer_id : String,
+  upstream_port : Int,
+  token : host_runtime::CancelToken,
+  timeout_ms : Int,
+  ready_port : Channel[Int],
+) -> Result[Unit, String] {
+  match mesh.authorize_peer(peer_id, workspace) {
+    Ok(_) => ()
+    Err((_, msg)) => {
+      let _ = ready_port.send(-1)
+      return Err(msg)
+    }
+  }
+  let listen_fd = tcp_listen(w, "127.0.0.1", 0)
+  if listen_fd < 0 {
+    let _ = ready_port.send(-1)
+    return Err("cannot bind local peer_forward listener")
+  }
+  let local_port = tcp_local_port(w, listen_fd)
+  let spec = PeerForwardSpec::{
+    id: forward_id,
+    workspace: workspace,
+    peer_id: peer_id,
+    local_port: local_port,
+    remote_port: upstream_port,
+    active: true,
+  }
+  match mesh.register_forward(spec) {
+    Ok(_) => ()
+    Err((_, msg)) => {
+      tcp_close(w, listen_fd)
+      let _ = ready_port.send(-1)
+      return Err(msg)
+    }
+  }
+  let reactor : host_runtime::Reactor[ForwardSource] = match host_runtime::Reactor::open(w, token) {
+    Ok(r) => r
+    Err(e) => {
+      let _ = mesh.unregister_forward(forward_id)
+      tcp_close(w, listen_fd)
+      let _ = ready_port.send(-1)
+      return Err(e)
+    }
+  }
+  if !tcp_set_nonblock(w, listen_fd, true) || !reactor.add(w, listen_fd, ForwardSource::Listen, net::EV_READ) {
+    reactor.close(w)
+    let _ = mesh.unregister_forward(forward_id)
+    tcp_close(w, listen_fd)
+    let _ = ready_port.send(-1)
+    return Err("cannot watch peer_forward listener")
+  }
+  let _ = ready_port.send(local_port)
+  scope(w, fn(s : Scope) -> Unit {
+    let mut running = true
+    while running {
+      let batch = match reactor.wait(w, 2000) {
+        Ok(b) => b
+        Err(_) => break
+      }
+      for ev in batch {
+        match ev {
+          host_runtime::Ready::Cancelled => {
+            running = false
+            break
+          }
+          host_runtime::Ready::Timeout => ()
+          host_runtime::Ready::Source(ForwardSource::Listen, _) => {
+            while true {
+              let client_fd = tcp_accept_nb(w, listen_fd)
+              if client_fd < 0 {
+                break
+              }
+              spawn(s, fn() -> Unit {
+                match mesh.authorize_peer(peer_id, workspace) {
+                  Err(_) => {
+                    let _ = mesh_abort_rst(client_fd)
+                    return
+                  }
+                  Ok(_) => ()
+                }
+                let up_fd = tcp_connect(w, "127.0.0.1", upstream_port)
+                if up_fd < 0 {
+                  let _ = mesh_abort_rst(client_fd)
+                  return
+                }
+                let res = host_runtime::io_copy_duplex(
+                  w,
+                  token,
+                  host_runtime::Stream::new(client_fd),
+                  host_runtime::Stream::new(up_fd),
+                  timeout_ms,
+                )
+                match res {
+                  Ok(_) => {
+                    tcp_close(w, client_fd)
+                    tcp_close(w, up_fd)
+                  }
+                  Err(_) => {
+                    let _ = mesh_abort_rst(client_fd)
+                    let _ = mesh_abort_rst(up_fd)
+                  }
+                }
+              })
+            }
+          }
+        }
+      }
+    }
+  })
+  reactor.close(w)
+  if !host_runtime::cancelled(mesh.token) {
+    let _ = mesh.unregister_forward(forward_id)
+  }
+  tcp_close(w, listen_fd)
+  Ok(())
+}

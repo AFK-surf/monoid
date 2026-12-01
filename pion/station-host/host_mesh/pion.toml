@@ -1,0 +1,13 @@
+[package]
+name = "host_mesh"
+version = "0.1.0"
+
+[dependencies]
+host_runtime = { path = "../host_runtime" }
+base_codec = { path = "../../base/packages/base_codec" }
+net = { git = "https://github.com/AFK-surf/pion.git", rev = "eb21eeb966c894a3ee89db022247bab3566dd626", subdir = "std/net" }
+http1 = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "http1-v0.1.0", subdir = "packages/http1" }
+http = { git = "https://github.com/AFK-surf/pion.git", rev = "eb21eeb966c894a3ee89db022247bab3566dd626", subdir = "std/http" }
+
+[link.linux]
+c_sources = ["native/mesh_sock.c"]
