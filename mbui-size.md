@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [b2ed5c9e0](https://github.com/AFK-surf/monoid/commit/b2ed5c9e0ce07523e03fe97901ce91bc35db82bb) perf(ui,mbui): eliminate hot-path allocations in N | 3.04 | 4.16 | 17.7 | 40.18 | 62.88 | 35.31 | 72.09 | 121.95 | 140.78 |
 | [32eb58611](https://github.com/AFK-surf/monoid/commit/32eb586110b3846c993a7b4303f5b4b55c57c790) refactor(pion-station): move test-only helpers to  | 3.04 | 4.16 | 17.7 | 40.18 | 62.88 | 35.31 | 72.09 | 121.95 | 140.78 |
 | [f1b1b58e8](https://github.com/AFK-surf/monoid/commit/f1b1b58e8a1d8c03a2844519844c9c64fcaca16f) refactor(pion-station): remove confirmed dead code | 3.04 | 4.16 | 17.7 | 40.18 | 62.88 | 35.31 | 72.09 | 121.95 | 140.78 |
 | [f805e6ede](https://github.com/AFK-surf/monoid/commit/f805e6eded5e2ccdda98f11e20513dc743409539) feat(core,mbui): surface safe-mode unprotected sta | 3.04 | 4.16 | 17.7 | 40.18 | 62.88 | 35.31 | 72.09 | 121.95 | 140.78 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [ef70a1a96](https://github.com/AFK-surf/monoid/commit/ef70a1a9653605284f90b743eeead2ab0cb60b4d) refactor(pion-station): Stage 1 collapse --session | 3.03 | 4.15 | 17.66 | 40.12 | 62.76 | 35.24 | 71.99 | 121.54 | 138.93 |
 | [cefd2a7d6](https://github.com/AFK-surf/monoid/commit/cefd2a7d6d8a1fc0233b3758f30f9e857fd9a553) ci: split shared Pion git cache, deduplicate Zig c | 3.03 | 4.15 | 17.66 | 40.12 | 62.76 | 35.24 | 71.99 | 121.54 | 138.93 |
 | [d34c45a2a](https://github.com/AFK-surf/monoid/commit/d34c45a2ac3f61924f79ae8f4725025151a88ece) refactor(station-pion): prune dead code and adopt  | 3.03 | 4.15 | 17.66 | 40.12 | 62.76 | 35.24 | 71.99 | 121.54 | 138.93 |
-| [cb22bfb9b](https://github.com/AFK-surf/monoid/commit/cb22bfb9bbd0f298efda9eab41d266c4314ef190) fix(station): discover detached workspace orphans  | 3.03 | 4.15 | 17.66 | 40.12 | 62.76 | 35.24 | 71.99 | 121.54 | 138.93 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [b2ed5c9e0](https://github.com/AFK-surf/monoid/commit/b2ed5c9e0ce07523e03fe97901ce91bc35db82bb) perf(ui,mbui): eliminate hot-path allocations in N | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.29 | 6.44 | 59.03 |
 | [32eb58611](https://github.com/AFK-surf/monoid/commit/32eb586110b3846c993a7b4303f5b4b55c57c790) refactor(pion-station): move test-only helpers to  | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.29 | 6.44 | 59.16 |
 | [f1b1b58e8](https://github.com/AFK-surf/monoid/commit/f1b1b58e8a1d8c03a2844519844c9c64fcaca16f) refactor(pion-station): remove confirmed dead code | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.29 | 6.44 | 58.92 |
 | [f805e6ede](https://github.com/AFK-surf/monoid/commit/f805e6eded5e2ccdda98f11e20513dc743409539) feat(core,mbui): surface safe-mode unprotected sta | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.29 | 6.44 | 59.31 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [ef70a1a96](https://github.com/AFK-surf/monoid/commit/ef70a1a9653605284f90b743eeead2ab0cb60b4d) refactor(pion-station): Stage 1 collapse --session | 0.61 | 0.8 | 3.1 | 4.13 | 7.68 | 2.28 | 6.44 | 58.98 |
 | [cefd2a7d6](https://github.com/AFK-surf/monoid/commit/cefd2a7d6d8a1fc0233b3758f30f9e857fd9a553) ci: split shared Pion git cache, deduplicate Zig c | 0.61 | 0.8 | 3.1 | 4.13 | 7.68 | 2.28 | 6.44 | 59.15 |
 | [d34c45a2a](https://github.com/AFK-surf/monoid/commit/d34c45a2ac3f61924f79ae8f4725025151a88ece) refactor(station-pion): prune dead code and adopt  | 0.61 | 0.8 | 3.1 | 4.13 | 7.68 | 2.28 | 6.44 | 59.02 |
-| [cb22bfb9b](https://github.com/AFK-surf/monoid/commit/cb22bfb9bbd0f298efda9eab41d266c4314ef190) fix(station): discover detached workspace orphans  | 0.61 | 0.8 | 3.1 | 4.13 | 7.68 | 2.28 | 6.44 | 58.79 |
