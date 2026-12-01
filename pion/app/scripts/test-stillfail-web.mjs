@@ -244,6 +244,8 @@ check(
   `inter.woff2 (${woff2.length} B) through sfbase to face 1 byte-identical (faces: ${JSON.stringify(host.faces.map((f) => [f.face, f.bytes?.length ?? null]))})`,
 );
 
+check(host.faces.filter((f) => f.face === 3).length === 1, "the code face given once (Inter's arrival gives no other face again)");
+
 // ---- 6. app -> core bytes: mb_core_web_send_bytes reads JSON and bytes out of the module's memory ----
 {
   const { rt } = lastBoot;

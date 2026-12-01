@@ -148,7 +148,7 @@ case "$PLATFORM" in
       -o "$OUT/stillfail_web.wasm"
     if [ -z "${INVAR_WEB_DIR:-}" ]; then
       INVAR_REV="$(awk '/^name = "host_web"$/ {f=1} f && /^rev = / {gsub(/"/, "", $3); print $3; exit}' "$APP_DIR/pion.lock")"
-      INVAR_WEB_DIR="$HOME/.cache/pion/git/checkouts/$INVAR_REV/web"
+      INVAR_WEB_DIR="${PION_CACHE_DIR:-$HOME/.cache/pion}/git/checkouts/$INVAR_REV/web"
     fi
     for f in host.js pion_host_bridge.mjs pion_wasm_rt_web.mjs; do
       if [ ! -f "$INVAR_WEB_DIR/$f" ]; then

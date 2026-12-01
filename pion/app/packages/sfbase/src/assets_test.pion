@@ -98,3 +98,40 @@ test "sfbase share_files caches non-empty payloads, invalidates on register, and
   register_inter_face(fn() { "wOF2-not-gzip".to_bytes() })
   check_sfbase_assets(!has_inter_face(), "a gzip provider after a raw one gunzips again")
 }
+
+fn share_test_gz() -> Bytes {
+  // gzip of 16 bytes (`sf_assets_web`'s sample)
+  let xs = [
+    0x1F, 0x8B, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0xFF, 0x63, 0x64, 0x60, 0x60, 0x60, 0x64,
+    0x40, 0x00, 0x00, 0xAB, 0x96, 0x76, 0xD9, 0x10, 0x00, 0x00, 0x00,
+  ]
+  let out = Bytes::new(xs.length())
+  for i in 0..<xs.length() {
+    out[i] = xs[i] as Byte
+  }
+  out
+}
+
+test "sfbase share face: a browser's files arriving after the first ask are still given" {
+  let tt = ui::Tester::new(fn(_) { () }, w=320.0, h=200.0)
+  faces_reset()
+  // as `stillfail_web` lists them: both weights, empty until the page has each
+  let regular = signals::ref_new("".to_bytes())
+  let semibold = signals::ref_new("".to_bytes())
+  let carried = fn() { [(regular.v, 400), (semibold.v, 600)] }
+  register_share_files(carried)
+  ignore(share_face_given())
+  check_sfbase_assets(!ui::face_given(share_face), "no share face before its files come")
+  regular.v = share_test_gz()
+  register_share_files(carried)
+  ignore(share_face_given())
+  check_sfbase_assets(!ui::face_given(share_face), "no share face with one weight still missing")
+  semibold.v = share_test_gz()
+  register_share_files(carried)
+  ignore(share_face_given())
+  check_sfbase_assets(ui::face_given(share_face), "share face given once both weights came")
+  check_sfbase_assets(share_file_count() == 2, "both weights listed")
+  register_share_files(fn() { [] })
+  faces_reset()
+  ignore(tt)
+}
