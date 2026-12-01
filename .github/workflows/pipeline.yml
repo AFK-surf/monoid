@@ -26,6 +26,7 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 permissions:
   contents: read
+  actions: read # scripts/download-artifact.sh in .github/actions/natives lists and downloads branch receipt artifacts
 env:
   # The parts a branch consumes, split between GitHub Linux and the Apple runners.
   BRANCH_NATIVES: archive-rs:linux-x64 shell-station:linux-x64 reader:linux-x64 iroh-wasm:wasm32 shell:android-arm64 engine:android-arm64 mesh:linux-x64 runner:linux-x64 launcher:linux-x64 rescue:linux-x64 mesh:win32-x64 launcher:win32-x64 runner:win32-x64 rescue:win32-x64 screen:win32-x64 agent-desktop:win32-x64
@@ -78,6 +79,7 @@ jobs:
       missing_mac_main_list: ${{ steps.natives.outputs.missing_mac_main_list }}
       missing_win_list: ${{ steps.natives.outputs.missing_win_list }}
       missing_harness_list: ${{ steps.natives.outputs.missing_harness_list }}
+      branch_manifests: ${{ steps.natives.outputs.branch_manifests }}
       windows_natives: ${{ steps.plan.outputs.windows_natives }}
       launcher_windows: ${{ steps.plan.outputs.launcher_windows }}
       kit: ${{ steps.plan.outputs.kit }}
@@ -257,6 +259,21 @@ jobs:
             echo "missing ($kind): ${list:-none}"
             echo "natives_$kind=$([ -n "$list" ] && echo needed || echo ready)" >> "$GITHUB_OUTPUT"
           done
+          branch_manifests=()
+          if [ "$GITHUB_REF" != refs/heads/main ]; then
+            while IFS= read -r m; do [ -n "$m" ] && branch_manifests+=("$m"); done < <(
+              printf '%s' "$matrix" | jq -r '.include[] | if .slot == "default" then "natives-\(.target)" else "natives-\(.target)-\(.slot)" end'
+              printf '%s' "$readers_matrix" | jq -r '.include[] | "natives-\(.target)-readers"'
+            )
+            [ -n "${missing_win:-}" ] && branch_manifests+=(natives-win-reader)
+            [ -n "${missing_harness:-}" ] && branch_manifests+=(natives-harness)
+            [ -n "${missing_mac:-}" ] && branch_manifests+=(natives-mac)
+            [ -n "${missing_mac_reader:-}" ] && branch_manifests+=(natives-mac-reader)
+            [ -n "${missing_mac_shell_station:-}" ] && branch_manifests+=(natives-mac-shell-station)
+            [ -n "${missing_mac_station_pion:-}" ] && branch_manifests+=(natives-mac-station-pion)
+          fi
+          echo "branch_manifests=${branch_manifests[*]:-}" >> "$GITHUB_OUTPUT"
+          echo "branch manifests: ${branch_manifests[*]:-none}"
           # Where natives-mac and natives-mac-reader build (their runs-on, as JSON): Mini1's quick runner for main, for a
           # branch's reader, and for a branch missing mesh or shell-apple (cold builds of the first two there took 228 and 323 s before packing; with
           # station/mb at 71 thousand functions the reader's cold build on macos-26, 8 MB units at -O0, came to
@@ -511,6 +528,7 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: write # the release native-artifacts' assets, on main only
+      actions: read
       id-token: write
     strategy:
       fail-fast: false
@@ -552,7 +570,7 @@ jobs:
           key: native-reader-mbc-v2-${{ env.READER_CACHE }}-${{ github.ref == 'refs/heads/main' && 'main' || 'branch' }}-${{ github.sha }}
           restore-keys: native-reader-mbc-v2-${{ env.READER_CACHE }}-${{ github.ref == 'refs/heads/main' && 'main' || 'branch' }}-
       - uses: ./.github/actions/natives
-        with: { targets: "${{ env.TARGET }}" }
+        with: { targets: "${{ env.TARGET }}", manifests: "${{ needs.natives-build.result == 'success' && needs.plan.outputs.branch_manifests || '' }}" }
       - id: build
         name: Build reader programs
         env:
@@ -632,6 +650,7 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: read
+      actions: read
       id-token: write
     env:
       PARTS: ${{ needs.plan.outputs.missing_win_list }}
@@ -665,6 +684,7 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: write # the release native-artifacts' assets, on main only
+      actions: read
       id-token: write
     env:
       PARTS: ${{ needs.plan.outputs.missing_harness_list }}
@@ -962,6 +982,7 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: write # the release native-artifacts' assets, on main only
+      actions: read
       id-token: write # the branch job can stage its native archives in R2
     steps:
       - run: |
@@ -986,6 +1007,7 @@ jobs:
         with:
           targets: darwin-arm64
           pattern: natives-mac-shell-station-${{ github.sha }}
+          manifests: ${{ needs.natives-mac-shell-station.result == 'success' && 'natives-mac-shell-station' || '' }}
       - name: Get or build the Mac's Pion station (station-pion)
         env:
           GH_TOKEN: ${{ github.token }}
@@ -1135,6 +1157,7 @@ jobs:
       - uses: actions/checkout@v5
       - uses: ./.github/actions/setup
       - uses: ./.github/actions/natives
+        with: { manifests: "${{ needs.plan.outputs.branch_manifests }}" }
       # The station's reader in MoonBit as Windows stations run it (built on a Mac: station/mb/build.sh).
       - name: The MoonBit reader on Windows
         run: node station/mb/test/smoke.mjs "$(node scripts/native.ts file reader win32-x64)"
@@ -1230,6 +1253,7 @@ jobs:
       - uses: ./.github/actions/mbui-moonbit
       # Use the reader built by natives so this test job does not repeat its cold build.
       - uses: ./.github/actions/natives
+        with: { manifests: "${{ needs.plan.outputs.branch_manifests }}" }
       # (what passed before at the same inputs, scripts/check.sh's `remembered`: a self-hosted runner keeps its own)
       - if: runner.environment != 'self-hosted'
         uses: actions/cache@v4
@@ -1368,6 +1392,7 @@ jobs:
           key: check-mac-cargo-${{ hashFiles('station/native/launcher/Cargo.lock') }}
           restore-keys: check-mac-cargo-
       - uses: ./.github/actions/natives
+        with: { manifests: "${{ format('{0} {1}', needs.natives-mac.result == 'success' && 'natives-mac' || '', needs.natives-mac-reader.result == 'success' && 'natives-mac-reader' || '') }}" }
       - name: Mac-only checks (helper, iOS crash reports, Mac release prebuild, the launcher on macOS)
         run: |
           range='${{ needs.plan.outputs.range }}'
@@ -1417,6 +1442,7 @@ jobs:
       # (MoonBit for the icons' tool, apps/mbui/tools/icons, when design/icons or what it writes changed)
       - uses: ./.github/actions/mbui-moonbit
       - uses: ./.github/actions/natives
+        with: { manifests: "${{ needs.plan.outputs.branch_manifests }}" }
       - uses: actions/cache@v4
         with:
           path: ~/.cache/stillfail-check
@@ -1465,7 +1491,7 @@ jobs:
         with: { fetch-depth: 0, filter: "blob:none" }
       - uses: ./.github/actions/setup
       - uses: ./.github/actions/natives
-        with: { harness: 'true' }
+        with: { harness: 'true', manifests: "${{ needs.plan.outputs.branch_manifests }}" }
       # (the footprint tests mount a tmpfs in a user namespace, which Ubuntu 24.04's AppArmor keeps from a user's)
       - run: sudo -n sysctl -qw kernel.apparmor_restrict_unprivileged_userns=0 || true
       - name: The station's tests, slice ${{ matrix.shard }} of 6
@@ -1500,7 +1526,7 @@ jobs:
         with: { fetch-depth: 0, filter: "blob:none" }
       - uses: ./.github/actions/setup
       - uses: ./.github/actions/natives
-        with: { harness: 'true' }
+        with: { harness: 'true', manifests: "${{ needs.plan.outputs.branch_manifests }}" }
       - name: The core's tests, slice ${{ matrix.shard }} of 3
         run: |
           range='${{ needs.plan.outputs.range }}'
@@ -1636,6 +1662,7 @@ jobs:
       - uses: actions/checkout@v5
       - uses: ./.github/actions/setup
       - uses: ./.github/actions/natives
+        with: { manifests: "${{ needs.plan.outputs.branch_manifests }}" }
       # (the browser's iroh from the native cache, as a run before fetched it: the release's download answered 504
       # twice on 2026-11-08, failing #4761's and #4765's bundle; a part of a key is the same bytes, kept once fetched)
       - name: The browser's iroh's key
@@ -1664,6 +1691,7 @@ jobs:
         with: { fetch-depth: 0, filter: "blob:none" }
       - uses: ./.github/actions/setup
       - uses: ./.github/actions/natives
+        with: { manifests: "${{ needs.plan.outputs.branch_manifests }}" }
       - name: The TypeScript station's bundle (darwin-arm64)
         env:
           GH_TOKEN: ${{ github.token }} # read-only API fallback if the public release download fails
@@ -1714,7 +1742,7 @@ jobs:
       - uses: ./.github/actions/setup
       - uses: ./.github/actions/mbui-moonbit
       - uses: ./.github/actions/natives
-        with: { harness: 'true' }
+        with: { harness: 'true', manifests: "${{ needs.plan.outputs.branch_manifests }}" }
       - name: side (${{ matrix.part }})
         run: sh scripts/side.sh ${{ matrix.part }}
       - if: failure()
@@ -2282,7 +2310,7 @@ jobs:
       - uses: ./.github/actions/setup
         with: { pnpm: 'false' }
       - uses: ./.github/actions/natives
-        with: { exclude-parts: 'reader,pion-reader,shell-apple-station,station-pion' }
+        with: { exclude-parts: 'reader,pion-reader,shell-apple-station,station-pion', manifests: "${{ needs.natives-mac.result == 'success' && 'natives-mac' || '' }}" }
       - name: The macOS shell and core native keys
         id: native-keys
         run: |
