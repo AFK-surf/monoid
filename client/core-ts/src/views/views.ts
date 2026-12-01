@@ -369,7 +369,7 @@ export function profileRowKey(): string {
 /// What the list's merge (profiles.ts workspaceProfiles) and an account's row (ProfileRow, RowProfile) read of a
 /// station's decorated profile: what a station's rows keep of each (#profileRowsMade).
 const PROFILE_ROW_FIELDS = [
-  "id", "name", "email", "runtime", "access", "enabled", "share", "trouble", "checkText", "checkTone", "usedBy", "serves", "workspaces", "withheld", "machine",
+  "id", "name", "email", "runtime", "access", "enabled", "share", "trouble", "checkText", "checkTone", "usedBy", "serves", "workspaces", "machine",
   "providerMark", "usesText", "kindText", "planText", "priority", "quota", "shareable",
 ] as const;
 /// Of an allowance, what a row draws (RowQuota), its windows' `resetsAt` beside (what its refills are said of at read).
@@ -388,7 +388,6 @@ function profileRowsOf(shown: J): J {
   const profiles = arr(get(shown, "profiles")).map((p) => {
     const row = picked(p, PROFILE_ROW_FIELDS);
     if (Array.isArray(row.workspaces) && row.workspaces.length === 0) delete row.workspaces;
-    if (Array.isArray(row.withheld) && row.withheld.length === 0) delete row.withheld;
     if (isObject(row.trouble)) row.trouble = picked(row.trouble, ["title", "action"]);
     if (isObject(row.quota)) {
       const q = picked(row.quota, ROW_QUOTA_FIELDS);

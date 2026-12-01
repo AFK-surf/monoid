@@ -352,7 +352,7 @@ fn profile_block_node(
     "trouble" => profile_trouble_node(b, core, address, id, s, p, open)
     "protection" => profile_protection_node(b, core, address, id, p)
     "quota" => profile_quota_node(b, core, address, id, o, p, tips)
-    "station" => profile_station_node(b, core, address, id, s, o, p, entry, stint)
+    "station" => profile_station_node(b, core, address, id, s, o, p, entry)
     "settings" => profile_settings_node(b, core, here, address, id, s, o, p, entry, open, stint, tips)
     _ => ()
   }
@@ -1893,7 +1893,6 @@ fn profile_station_node(
   o : () -> Json?,
   p : () -> Json?,
   entry : () -> Json?,
-  stint : () -> Int,
 ) -> Unit {
   let has_sharing = fn() { has(o(), "sharing") && !(field(o(), "sharing") is Some(Null)) }
   b.show(at_once=true, has_sharing, fn(s_view) {
@@ -1903,7 +1902,6 @@ fn profile_station_node(
       })
     })
   })
-  profile_workspaces_section_node(b, core, address, id, o, p, stint)
 }
 
 ///|

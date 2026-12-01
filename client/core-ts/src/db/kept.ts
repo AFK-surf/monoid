@@ -113,7 +113,7 @@ export const KEPT = {
     source: { table: "station_part_profiles", owner: ["address"], by: "profiled" },
     policy: "read",
     each: "owner",
-    making: 7,
+    making: 8,
     told: "$overview-profiled",
     overlaid: true,
     put: (v) => [JSON.stringify(v)],
