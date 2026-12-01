@@ -770,3 +770,34 @@ test "P1-3 & P1-4: merge_login_history_json preserves prior Node entries and com
     panic("removed station compute_allowed_workspaces must fail closed with []")
   }
 }
+
+test "kiro quota live: live_read_kiro_auth_with distinguishes valid rows, empty/missing auth_kv (SignedOut), and busy/corrupt SQLite (Error)" {
+  let ok_port = KiroSqlitePort::{
+    query_auth: fn(_p : String) -> Result[(Array[(String, String)], Option[String]), (Bool, String)] {
+      Ok(([("kirocli:social:token", "{\"access_token\":\"tok-live\",\"expires_at\":\"2099-01-01T00:00:00Z\",\"profile_arn\":\"arn:aws:codewhisperer:eu-central-1:123:profile/P1\"}")], None))
+    },
+  }
+  match live_read_kiro_auth_with(ok_port, "/k/data.sqlite3") {
+    KiroDbRead::Ok(tok, region, arn, exp) => {
+      if tok != "tok-live" || region != "eu-central-1" || arn != Some("arn:aws:codewhisperer:eu-central-1:123:profile/P1") || exp.is_none() {
+        panic("unexpected live_read_kiro_auth_with result: " + tok + " / " + region)
+      }
+    }
+    _ => panic("expected KiroDbRead::Ok")
+  }
+  let empty_port = KiroSqlitePort::{ query_auth: fn(_p : String) -> Result[(Array[(String, String)], Option[String]), (Bool, String)] { Ok(([], None)) } }
+  match live_read_kiro_auth_with(empty_port, "/k/empty.sqlite3") {
+    KiroDbRead::SignedOut => ()
+    _ => panic("empty auth_kv must report SignedOut")
+  }
+  let notbl_port = KiroSqlitePort::{ query_auth: fn(_p : String) -> Result[(Array[(String, String)], Option[String]), (Bool, String)] { Err((true, "no such table: auth_kv")) } }
+  match live_read_kiro_auth_with(notbl_port, "/k/notbl.sqlite3") {
+    KiroDbRead::SignedOut => ()
+    _ => panic("missing auth_kv table must report SignedOut")
+  }
+  let busy_port = KiroSqlitePort::{ query_auth: fn(_p : String) -> Result[(Array[(String, String)], Option[String]), (Bool, String)] { Err((false, "database is locked")) } }
+  match live_read_kiro_auth_with(busy_port, "/k/busy.sqlite3") {
+    KiroDbRead::Error(msg) if msg == "database is locked" => ()
+    _ => panic("SQLITE_BUSY / I/O error must report Error, never SignedOut")
+  }
+}

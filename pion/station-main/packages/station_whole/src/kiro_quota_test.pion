@@ -1,0 +1,289 @@
+// Unit tests for Kiro subscription credit allowance extraction, URL construction, and response parsing.
+
+import "base_codec"
+import "station_common"
+import "station_ops"
+import "station_sys"
+
+test "kiro quota: auth_kv extraction handles social, OIDC, state profile ARN, and registration region" {
+  // Social token with explicit profile_arn and expires_at.
+  let social_rows = [
+    (
+      "kirocli:social:token",
+      "{\"access_token\":\"tok-social\",\"expires_at\":\"2026-12-01T07:19:14Z\",\"profile_arn\":\"arn:aws:codewhisperer:us-east-1:699475941385:profile/EHGA3GRVQMUK\"}",
+    ),
+  ]
+  match kiro_auth_from_kv(social_rows) {
+    Some((tok, region, arn, exp)) => {
+      if tok != "tok-social" || region != "us-east-1" || arn != Some("arn:aws:codewhisperer:us-east-1:699475941385:profile/EHGA3GRVQMUK") || exp.is_none() {
+        panic("unexpected social auth extraction")
+      }
+    }
+    None => panic("expected social auth")
+  }
+
+  // Social token without profile_arn falls back to default social ARN & us-east-1.
+  match kiro_auth_from_kv([("kirocli:social:token", "{\"access_token\":\"tok-2\"}")]) {
+    Some((tok, region, arn, _)) => {
+      if tok != "tok-2" || region != "us-east-1" || arn != Some(KIRO_DEFAULT_SOCIAL_ARN) {
+        panic("expected default social ARN fallback")
+      }
+    }
+    None => panic("expected fallback social auth")
+  }
+
+  // OIDC token pulls profile ARN from state and region from ARN / device-registration.
+  let oidc_rows = [
+    ("kirocli:odic:token", "{\"access_token\":\"tok-oidc\"}"),
+    ("kirocli:odic:device-registration", "{\"region\":\"eu-central-1\"}"),
+  ]
+  match kiro_auth_from_kv(oidc_rows, state_profile_json=Some("{\"arn\":\"arn:aws:codewhisperer:eu-central-1:111122223333:profile/ABC\"}")) {
+    Some((tok, region, arn, _)) => {
+      if tok != "tok-oidc" || region != "eu-central-1" || arn != Some("arn:aws:codewhisperer:eu-central-1:111122223333:profile/ABC") {
+        panic("unexpected OIDC auth extraction")
+      }
+    }
+    None => panic("expected OIDC auth")
+  }
+
+  // Missing / malformed tokens return None.
+  if kiro_auth_from_kv([("kirocli:social:token", "{bad json")]).is_some() {
+    panic("malformed token JSON must return None")
+  }
+}
+
+test "kiro quota: URL builder, credit formatter, and plan title normalizer" {
+  let u1 = kiro_quota_url("us-east-1", Some("arn:aws:codewhisperer:us-east-1:699475941385:profile/EHGA3GRVQMUK"))
+  if u1 != "https://q.us-east-1.amazonaws.com/getUsageLimits?origin=AI_EDITOR&resourceType=CREDIT&isEmailRequired=true&profileArn=arn%3Aaws%3Acodewhisperer%3Aus-east-1%3A699475941385%3Aprofile%2FEHGA3GRVQMUK" {
+    panic("unexpected kiro_quota_url: " + u1)
+  }
+  let u2 = kiro_quota_url("bad region!", None, base_override=Some("http://127.0.0.1:9999/"))
+  if u2 != "http://127.0.0.1:9999/getUsageLimits?origin=AI_EDITOR&resourceType=CREDIT&isEmailRequired=true" {
+    panic("unexpected override kiro_quota_url: " + u2)
+  }
+  if format_kiro_credit(1000.0) != "1000"
+  || format_kiro_credit(966.46) != "966.46"
+  || format_kiro_credit(12.5) != "12.5"
+  || format_kiro_credit(12.05) != "12.05"
+  || format_kiro_credit(-3.0) != "0" {
+    panic("unexpected format_kiro_credit result")
+  }
+  if kiro_plan_title("KIRO STUDENT") != Some("Kiro Student")
+  || kiro_plan_title("KIRO PRO+") != Some("Kiro Pro+")
+  || kiro_plan_title("Custom Tier") != Some("Custom Tier")
+  || kiro_plan_title("   ") != None {
+    panic("unexpected kiro_plan_title result")
+  }
+}
+
+test "kiro quota: parse_kiro_quota parses live KIRO STUDENT response, free trial, bonuses, and overage" {
+  let live_raw = "{\"daysUntilReset\":0,\"limits\":[],\"nextDateReset\":1798761600.0,\"overageConfiguration\":{\"overageLimit\":null,\"overageStatus\":\"DISABLED\"},\"subscriptionInfo\":{\"subscriptionTitle\":\"KIRO STUDENT\",\"type\":\"Q_DEVELOPER_STANDALONE_STUDENT\"},\"usageBreakdownList\":[{\"bonuses\":[],\"currentUsage\":33,\"currentUsageWithPrecision\":33.54,\"freeTrialInfo\":null,\"nextDateReset\":1798761600.0,\"resourceType\":\"CREDIT\",\"usageLimit\":1000,\"usageLimitWithPrecision\":1000.0}]}"
+  let live_json = match base_codec::json_parse(live_raw) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic("bad fixture: " + e)
+  }
+  let q = parse_kiro_quota(live_json, 1796100000000L, station_ops::Lang::En)
+  if station_common::json_str_field(q, "state") != Some("ok")
+  || station_common::json_str_field(q, "plan") != Some("Kiro Student") {
+    panic("expected ok state and Kiro Student plan")
+  }
+  let wins = jarr_field(q, "windows")
+  if wins.length() != 1
+  || station_common::json_str_field(wins[0], "label") != Some("每月")
+  || station_common::json_int_field(wins[0], "usedPercent") != Some(3)
+  || station_common::json_int64_field(wins[0], "resetsAt") != Some(1798761600000L)
+  || station_common::json_int_field(wins[0], "minutes") != Some(43200) {
+    panic("unexpected live window: " + base_codec::json_stringify(q))
+  }
+  match base_codec::json_get(q, "credits") {
+    Some(c) => {
+      if station_common::json_bool_field(c, "hasCredits") != Some(true)
+      || station_common::json_bool_field(c, "unlimited") != Some(false)
+      || station_common::json_str_field(c, "balance") != Some("966.46 / 1000") {
+        panic("unexpected live credits: " + base_codec::json_stringify(c))
+      }
+    }
+    None => panic("missing credits object")
+  }
+
+  // Free tier with active free trial + active bonus + overage enabled when depleted.
+  let trial_raw = "{\"overageConfiguration\":{\"overageStatus\":\"ENABLED\"},\"subscriptionInfo\":{\"subscriptionTitle\":\"KIRO FREE\"},\"usageBreakdownList\":[{\"resourceType\":\"CREDIT\",\"usageLimit\":0,\"currentUsage\":0,\"freeTrialInfo\":{\"freeTrialStatus\":\"ACTIVE\",\"usageLimitWithPrecision\":500.0,\"currentUsageWithPrecision\":500.0,\"freeTrialExpiry\":1799999999.0},\"bonuses\":[{\"status\":\"ACTIVE\",\"usageLimit\":100,\"currentUsage\":100},{\"status\":\"EXPIRED\",\"usageLimit\":999,\"currentUsage\":0}]}]}"
+  let trial_json = match base_codec::json_parse(trial_raw) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic("bad trial fixture: " + e)
+  }
+  let q2 = parse_kiro_quota(trial_json, 1796100000000L, station_ops::Lang::En)
+  let w2 = jarr_field(q2, "windows")
+  if w2.length() != 1
+  || station_common::json_str_field(w2[0], "label") != Some("试用")
+  || station_common::json_int_field(w2[0], "usedPercent") != Some(100)
+  || station_common::json_int64_field(w2[0], "resetsAt") != Some(1799999999000L) {
+    panic("unexpected trial window: " + base_codec::json_stringify(q2))
+  }
+  match base_codec::json_get(q2, "credits") {
+    Some(c) => {
+      if station_common::json_bool_field(c, "hasCredits") != Some(true)
+      || station_common::json_str_field(c, "balance") != Some("0 / 600") {
+        panic("unexpected trial/bonus credits: " + base_codec::json_stringify(c))
+      }
+    }
+    None => panic("missing credits")
+  }
+
+  // Empty response -> unavailable.
+  let q3 = parse_kiro_quota(base_codec::json_obj([]), 1796100000000L, station_ops::Lang::En)
+  if station_common::json_str_field(q3, "state") != Some("unavailable") {
+    panic("empty response must be unavailable")
+  }
+
+  // Active bonuses with baseLimit == 0 and no active trial return ok with bonus window (never unavailable).
+  let bonus_raw = "{\"subscriptionInfo\":{\"subscriptionTitle\":\"KIRO FREE\"},\"usageBreakdownList\":[{\"resourceType\":\"CREDIT\",\"usageLimit\":0,\"currentUsage\":0,\"bonuses\":[{\"status\":\"ACTIVE\",\"usageLimit\":100,\"currentUsage\":25,\"expiresAt\":1799999999.0},{\"status\":\"EXPIRED\",\"usageLimit\":500,\"currentUsage\":0}]}]}"
+  let bonus_json = match base_codec::json_parse(bonus_raw) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic("bad bonus fixture: " + e)
+  }
+  let q4 = parse_kiro_quota(bonus_json, 1796100000000L, station_ops::Lang::En)
+  let w4 = jarr_field(q4, "windows")
+  if station_common::json_str_field(q4, "state") != Some("ok")
+  || w4.length() != 1
+  || station_common::json_str_field(w4[0], "label") != Some("赠送")
+  || station_common::json_int_field(w4[0], "usedPercent") != Some(25)
+  || station_common::json_int64_field(w4[0], "resetsAt") != Some(1799999999000L) {
+    panic("unexpected bonus-only window: " + base_codec::json_stringify(q4))
+  }
+  match base_codec::json_get(q4, "credits") {
+    Some(c) => if station_common::json_str_field(c, "balance") != Some("75 / 100") { panic("unexpected bonus credits: " + base_codec::json_stringify(c)) }
+    None => panic("missing bonus credits")
+  }
+}
+
+test "kiro quota: kiro_is_token_rejected, KiroRefreshRunner, and kiro_decide_after_refresh" {
+  // Token-rejected 401 and 403 are distinguished from blocked accounts and generic 403s.
+  if !kiro_is_token_rejected(401, "{\"message\":\"Unauthorized\"}")
+  || !kiro_is_token_rejected(403, "{\"message\":\"Bearer token expired\"}")
+  || !kiro_is_token_rejected(403, "{\"message\":\"Invalid access token\"}")
+  || kiro_is_token_rejected(403, "{\"message\":\"Your account has been suspended\"}")
+  || kiro_is_token_rejected(401, "{\"message\":\"Your account has been suspended\"}")
+  || kiro_is_token_rejected(403, "{\"message\":\"Access denied to feature\"}")
+  || kiro_is_token_rejected(429, "Too many requests") {
+    panic("unexpected kiro_is_token_rejected classification")
+  }
+
+  // Env scrubbing + macOS mac-home isolation + explicit HOME preservation.
+  let env_mac = kiro_refresh_env(
+    ["PATH=/usr/bin", "HOME=/Users/a", "KIRO_HOME=/old", "XDG_DATA_HOME=/old"],
+    "/data/homes/k1", true, "darwin", "/", true,
+  )
+  if !station_common::str_array_contains(env_mac, "HOME=/data/homes/k1/kiro/mac-home")
+  || !station_common::str_array_contains(env_mac, "KIRO_DATA_DIR=/data/homes/k1/kiro/data/kiro-cli")
+  || station_common::str_array_contains(env_mac, "HOME=/Users/a") {
+    panic("unexpected macOS kiro_refresh_env")
+  }
+  let env_exp = kiro_refresh_env(["HOME=/Users/a"], "/data/homes/k1", true, "darwin", "/", true, explicit_home=Some("/custom/home"))
+  if !station_common::str_array_contains(env_exp, "HOME=/custom/home") {
+    panic("explicit HOME must override mac-home in kiro_refresh_env")
+  }
+
+  // KiroRefreshRunner: dedup, exit 0, signed-out output, transient error, timeout, spawn failure.
+  let spawned : Array[(Int64, station_sys::SpawnOptions)] = []
+  let killed : Array[Int] = []
+  let mut fail_spawn = false
+  let backend = KiroRefreshBackend::{
+    spawn_proc: fn(ev_id : Int64, opts : station_sys::SpawnOptions) -> Result[station_sys::ChildProcess, String] {
+      if fail_spawn { return Err("enoent") }
+      spawned.push((ev_id, opts))
+      Ok(station_sys::ChildProcess::{ handle: ev_id, pid: spawned.length() })
+    },
+    close_stdin: fn(_c : station_sys::ChildProcess) -> Bool { true },
+    kill: fn(c : station_sys::ChildProcess, _sig : Int, _grp : Bool) -> Int { killed.push(c.pid); 0 },
+    close: fn(_c : station_sys::ChildProcess) -> Bool { true },
+    env_all: fn() -> Array[String] { ["PATH=/usr/bin", "HOME=/home/u"] },
+    os_name: fn() -> String { "linux" },
+    stat_exists: fn(_p : String) -> Bool { true },
+  }
+  let runner = KiroRefreshRunner::new(backend, timeout_ms=5000L)
+  if !runner.start("p1", "/h/p1", true, "/", 1000L) || !runner.start("p1", "/h/p1", true, "/", 1010L) {
+    panic("start and dedup start must return true")
+  }
+  if spawned.length() != 1 { panic("duplicate refresh for same profile must not spawn twice") }
+  let ev1 = spawned[0].0
+  let _ = runner.handle_sys_event(ev1, station_sys::SysEvent::ProcStdout("{\"email\":\"u@example.com\"}\n".to_bytes()))
+  let _ = runner.handle_sys_event(ev1, station_sys::SysEvent::ProcStdoutEof)
+  let _ = runner.handle_sys_event(ev1, station_sys::SysEvent::ProcStderrEof)
+  let _ = runner.handle_sys_event(ev1, station_sys::SysEvent::ProcExit(station_sys::ExitStatus::{ code: 0, signal: 0, signal_name: "" }))
+  let done1 = runner.take_completed()
+  if done1.length() != 1 || done1[0].0 != "p1" || !(match done1[0].1 { KiroRefreshOutcome::Ok => true, _ => false }) {
+    panic("expected KiroRefreshOutcome::Ok for clean whoami exit")
+  }
+
+  // Signed-out whoami output -> SignedOut.
+  if !runner.start("p2", "/h/p2", true, "/", 2000L) { panic("p2 start failed") }
+  let ev2 = spawned[1].0
+  let _ = runner.handle_sys_event(ev2, station_sys::SysEvent::ProcStderr("Not logged in\n".to_bytes()))
+  let _ = runner.handle_sys_event(ev2, station_sys::SysEvent::ProcStdoutEof)
+  let _ = runner.handle_sys_event(ev2, station_sys::SysEvent::ProcStderrEof)
+  let _ = runner.handle_sys_event(ev2, station_sys::SysEvent::ProcExit(station_sys::ExitStatus::{ code: 1, signal: 0, signal_name: "" }))
+  let done2 = runner.take_completed()
+  if done2.length() != 1 || !(match done2[0].1 { KiroRefreshOutcome::SignedOut => true, _ => false }) {
+    panic("expected KiroRefreshOutcome::SignedOut for 'Not logged in'")
+  }
+
+  // Signed-out stdout JSON with trailing stderr warning must still be detected as SignedOut.
+  if !runner.start("p2b", "/h/p2b", true, "/", 2500L) { panic("p2b start failed") }
+  let ev2b = spawned[2].0
+  let _ = runner.handle_sys_event(ev2b, station_sys::SysEvent::ProcStdout("{\"account\":null}\n".to_bytes()))
+  let _ = runner.handle_sys_event(ev2b, station_sys::SysEvent::ProcStderr("WARN: telemetry disabled\n".to_bytes()))
+  let _ = runner.handle_sys_event(ev2b, station_sys::SysEvent::ProcStdoutEof)
+  let _ = runner.handle_sys_event(ev2b, station_sys::SysEvent::ProcStderrEof)
+  let _ = runner.handle_sys_event(ev2b, station_sys::SysEvent::ProcExit(station_sys::ExitStatus::{ code: 0, signal: 0, signal_name: "" }))
+  let done2b = runner.take_completed()
+  if done2b.length() != 1 || !(match done2b[0].1 { KiroRefreshOutcome::SignedOut => true, _ => false }) {
+    panic("expected KiroRefreshOutcome::SignedOut when stdout is {\"account\":null} and stderr has a warning")
+  }
+
+  // Timeout -> kills child and returns Failed.
+  if !runner.start("p3", "/h/p3", true, "/", 3000L) { panic("p3 start failed") }
+  if runner.tick(7999L) || !runner.tick(8000L) { panic("expected timeout at deadline 8000") }
+  let done3 = runner.take_completed()
+  if done3.length() != 1 || !(match done3[0].1 { KiroRefreshOutcome::Failed => true, _ => false }) || killed.length() < 4 {
+    panic("expected timeout to kill child and report Failed")
+  }
+
+  // macOS explicit profile.env.HOME reads `<explicit>/Library/Application Support/kiro-cli/data.sqlite3` and never falls back to profile isolated DB.
+  let explicit_db = "/custom/home/Library/Application Support/kiro-cli/data.sqlite3"
+  let iso_db = "/data/homes/k1/kiro/data/kiro-cli/data.sqlite3"
+  match kiro_resolve_db_path("/data/homes/k1", Some("/Users/u"), Some("/custom/home"), "macos", "/", fn(p : String) -> Bool { p == explicit_db || p == iso_db }) {
+    Some((p, iso)) if p == explicit_db && !iso => ()
+    _ => panic("macOS explicit profile.env.HOME must resolve to explicit Library path")
+  }
+  match kiro_resolve_db_path("/data/homes/k1", Some("/Users/u"), Some("/empty/home"), "macos", "/", fn(p : String) -> Bool { p == iso_db }) {
+    None => ()
+    _ => panic("macOS explicit profile.env.HOME without DB must not fall back to isolated DB")
+  }
+
+  // Spawn failure returns false.
+  fail_spawn = true
+  if runner.start("p4", "/h/p4", true, "/", 9000L) { panic("spawn failure must return false") }
+
+  // Decision table covering pre-refresh, reactive retry, timeout/failure, unrotated, and DB error.
+  match kiro_decide_after_refresh(KiroRefreshOutcome::Ok, false, "old", Some(("new", "us-east-1", None)), false) {
+    KiroRefreshNext::Fetch(t, _, _) if t == "new" => ()
+    _ => panic("rotated token must Fetch")
+  }
+  match kiro_decide_after_refresh(KiroRefreshOutcome::Failed, false, "old", Some(("old", "us-east-1", None)), false) {
+    KiroRefreshNext::Unanswered => ()
+    _ => panic("timed out / failed refresh without rotation must be Unanswered")
+  }
+  match kiro_decide_after_refresh(KiroRefreshOutcome::Ok, false, "old", Some(("old", "us-east-1", None)), false) {
+    KiroRefreshNext::SignedOut => ()
+    _ => panic("clean reactive refresh without rotation must be SignedOut")
+  }
+  match kiro_decide_after_refresh(KiroRefreshOutcome::Ok, true, "old", Some(("old", "us-east-1", None)), false) {
+    KiroRefreshNext::Fetch(t, _, _) if t == "old" => ()
+    _ => panic("clean pre-refresh without rotation still tries Fetch once")
+  }
+  match kiro_decide_after_refresh(KiroRefreshOutcome::Ok, false, "old", None, true) {
+    KiroRefreshNext::Unanswered => ()
+    _ => panic("SQLite error on re-read must be Unanswered")
+  }
+}
