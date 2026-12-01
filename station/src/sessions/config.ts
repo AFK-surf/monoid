@@ -21,11 +21,14 @@ export type Profile = RuntimeProfile & {
   runtimes: Runtime[];
   /// The service id for a non-agent service profile (`access.kind === "service"`).
   service?: string;
-  /// Models it runs: those named by hand (`named`), then the rest its check found (each once, in either spelling).
+  /// Models it runs: those named by hand (`named`), then the rest its check found (each once, in either spelling),
+  /// excluding any explicitly disabled on this profile (`disabledModels`).
   models: string[];
   /// Models named in config.json (trimmed, each once): by hand where its provider lists none, or ticked on before every
   /// model its check found ran.
   named: string[];
+  /// Models explicitly disabled for this profile (omitted when none).
+  disabledModels?: string[];
   model?: string;
   /// A message that reaches a running Claude Code turn first moves what it waits on to the background (absent: on).
   backgroundOnMessage: boolean;
@@ -138,6 +141,7 @@ export function hubConfig(
     const base: RuntimeProfile = { ...p, home: under(dataDir, String(p.home ?? "")) };
     delete (base as any).maxConcurrentSessions;
     delete (base as any).priority;
+    delete (base as any).disabledModels;
     const maxConcurrentSessions =
       typeof p.maxConcurrentSessions === "number" && Number.isInteger(p.maxConcurrentSessions) && p.maxConcurrentSessions > 0
         ? p.maxConcurrentSessions
@@ -156,20 +160,91 @@ export function hubConfig(
     // fails. Only a check that listed models says so: an API key's or gateway's list, or none yet (not checked, or the
     // check failed), says nothing of what it leaves out, so those still run every model named.
     const subscription = p.access !== null && typeof p.access === "object" && p.access.kind === "subscription";
+    const allowedList = allowed(String(p.id));
     const offered =
-      subscription && listed !== null && listed.length > 0 ? new Set((allowed(String(p.id)) ?? listed).map(baseModelKey)) : null;
+      subscription && listed !== null && listed.length > 0 ? new Set((allowedList ?? listed).map(baseModelKey)) : null;
     const named = offered === null ? models : models.filter((m) => offered.has(baseModelKey(m)));
-    // Its own default too: a session started without a model would otherwise ask the tier for it.
-    const model = nonEmpty(p.model);
-    const ownModel = model !== undefined && offered !== null && !offered.has(baseModelKey(model)) ? undefined : model;
-    const runs = [...named];
+    const allOffered = new Map<string, string>();
+    for (const m of named) {
+      const k = modelKey(m);
+      if (m !== "" && !allOffered.has(k)) allOffered.set(k, m);
+    }
     if (allRuntimes.length > 0) {
-      const has = new Set(named.map(modelKey));
       for (const m of listed ?? []) {
-        if (m === "" || has.has(modelKey(m))) continue;
-        has.add(modelKey(m));
-        runs.push(m);
+        const k = modelKey(m);
+        if (m !== "" && !allOffered.has(k)) allOffered.set(k, m);
       }
+    }
+    // Everything this profile can offer (including allowedModels such as Devin Fusion pairs, plus agy base variants)
+    // so disabling a Fusion combination or agy tier variant not listed in check.models is kept rather than dropped.
+    const disableable = new Map<string, string>(allOffered);
+    if (allRuntimes.length > 0) {
+      for (const m of allowedList ?? []) {
+        const k = modelKey(m);
+        if (m !== "" && !disableable.has(k)) disableable.set(k, m);
+      }
+    }
+    const disableableBases = new Set<string>();
+    const disableableAgyBases = new Set<string>();
+    const isAgy = allRuntimes.includes("agy");
+    const isDevin = allRuntimes.includes("devin");
+    for (const m of disableable.values()) {
+      disableableBases.add(baseModelKey(m));
+      if (isAgy) disableableAgyBases.add(baseModelKey(agyBaseModel(m).model));
+    }
+    const resolveDisabled = (m: string): string | null => {
+      if (disableable.size === 0) return m;
+      const k = modelKey(m);
+      const exact = disableable.get(k);
+      if (exact !== undefined) return exact;
+      if (k.includes("[") && disableableBases.has(baseModelKey(m))) return m;
+      if (isDevin) {
+        const split = splitDevinFusion(m);
+        if (split !== null) {
+          const base = `fusion-${split.lead}-sidekick-${split.side}`;
+          const baseHit = disableable.get(modelKey(base));
+          if (baseHit !== undefined) return split.effort !== undefined ? m : baseHit;
+          if (disableable.has(modelKey(split.lead))) return m;
+        }
+      }
+      if (isAgy) {
+        const agy = agyBaseModel(m);
+        if (disableableAgyBases.has(baseModelKey(agy.model))) return m;
+      }
+      return null;
+    };
+    const disabledSeen = new Set<string>();
+    const disabledModels: string[] = [];
+    for (const rawEntry of Array.isArray(p.disabledModels) ? p.disabledModels : []) {
+      const m = String(rawEntry).trim();
+      if (m === "") continue;
+      const resolved = resolveDisabled(m);
+      if (resolved === null) continue;
+      const k = modelKey(resolved);
+      if (!disabledSeen.has(k)) {
+        disabledSeen.add(k);
+        disabledModels.push(resolved);
+      }
+    }
+    const isDisabledEntry = (m: string): boolean => {
+      const k = modelKey(m);
+      if (disabledSeen.has(k)) return true;
+      if (k.includes("[") && disabledSeen.has(baseModelKey(m))) return true;
+      if (isAgy) {
+        const agy = agyBaseModel(m);
+        if (agy.effort !== undefined && disabledSeen.has(modelKey(agy.model))) return true;
+      }
+      return false;
+    };
+    // Its own default too: a session started without a model would otherwise ask the tier or a disabled model for it.
+    const model = nonEmpty(p.model);
+    const ownModel =
+      model !== undefined && ((offered !== null && !offered.has(baseModelKey(model))) || isDisabledEntry(model))
+        ? undefined
+        : model;
+    const runs: string[] = [];
+    for (const [, m] of allOffered) {
+      if (!isDisabledEntry(m)) runs.push(m);
     }
     return {
       ...base,
@@ -180,6 +255,7 @@ export function hubConfig(
       runtimes,
       models: runs,
       named,
+      ...(disabledModels.length > 0 ? { disabledModels } : {}),
       model: ownModel,
       backgroundOnMessage: p.backgroundOnMessage !== false,
       enabled: p.enabled !== false,
@@ -236,9 +312,46 @@ export function hubConfig(
   };
 }
 
+/// Whether `profile` has explicitly disabled every model it can run (so even a no-model default cannot run on it).
+export const allModelsDisabled = (profile: Profile): boolean =>
+  profile.models.length === 0 && profile.model === undefined && (profile.disabledModels?.length ?? 0) > 0;
+
+/// Whether `model` is explicitly disabled on `profile` (in any spelling, including context variants of a disabled base
+/// and Antigravity effort variants of a disabled base model).
+export function modelDisabled(profile: Profile, model: string): boolean {
+  const disabled = profile.disabledModels;
+  if (!disabled || disabled.length === 0) return false;
+  if (disabled.some((d) => sameModel(d, model))) return true;
+  const k = modelKey(model);
+  if (k.includes("[")) {
+    const base = baseModelKey(model);
+    if (disabled.some((d) => sameModel(d, base))) return true;
+  }
+  if (profile.runtimes.includes("agy")) {
+    const agy = agyBaseModel(model);
+    if (agy.effort !== undefined && disabled.some((d) => sameModel(d, agy.model))) return true;
+  }
+  if (profile.runtimes.includes("devin")) {
+    const split = splitDevinFusion(model);
+    if (split !== null) {
+      const base = `fusion-${split.lead}-sidekick-${split.side}`;
+      if (disabled.some((d) => sameModel(d, base) || sameModel(devinFusionBase(d).model, base))) return true;
+    }
+  }
+  return false;
+}
+
+/// Whether `profile` explicitly refuses `model` via `disabledModels` (either `model` itself is disabled, or no model
+/// was chosen and every model on `profile` is disabled).
+export function refusesModel(profile: Profile, model: string | null | undefined): boolean {
+  if (model === null || model === undefined || model === "") return allModelsDisabled(profile);
+  return modelDisabled(profile, model);
+}
+
 /// Its own spelling of a model it runs, however the model is spelled (gpt-6-astra here may be
 /// openai/gpt-6-astra there).
 export function spelling(profile: Profile, model: string): string | null {
+  if (modelDisabled(profile, model)) return null;
   const direct = profile.models.find((m) => m === model) ?? profile.models.find((m) => sameModel(m, model));
   if (direct !== undefined) return direct;
   if (profile.runtimes.includes("agy")) {

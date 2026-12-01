@@ -3476,6 +3476,13 @@ export function vaultsView(inner: Inner, ws: string): J {
   const thisLockCode = !safe && sub !== null && typeof personalLock.lockRootCode === "function" && personalLock.standing(sub) === "member"
     ? personalLock.lockRootCode(sub)
     : null;
+  // (on its person's own lock, their stations keeping another beside it: told, nothing changed, personal-lock.ts
+  // `elsewhere`; joined by `adb.personalJoin` and the code a device on it shows)
+  // (the geneses it tells of, by hash, at most CANDIDATE_ROOTS_MAX: what 这不是我的 on the card turns down, `adb.personalNotMine`)
+  const elsewhereRoots = !safe && sub !== null && typeof personalLock.elsewhereRoots === "function" && personalLock.standing(sub) === "member" ? personalLock.elsewhereRoots(sub) : [];
+  // (the last 这不是我的 to be undone here, by the press its card shows)
+  const undoBatch = !safe && sub !== null && typeof personalLock.elsewhereUndoable === "function" ? personalLock.elsewhereUndoable(sub) : null;
+  const elsewhereText = elsewhereRoots.length > 0 ? t("core-misc.personal.elsewhere") : null;
   const preMeta = !safe && sub !== null && typeof personalLock.preRegMeta === "function" && personalLock.standing(sub) === "none"
     ? personalLock.preRegMeta(sub)
     : null;
@@ -3515,6 +3522,13 @@ export function vaultsView(inner: Inner, ws: string): J {
     thisDeviceText,
     ...(thisDeviceTofuCode ? { thisDeviceTofuCode } : {}),
     ...(thisLockCode ? { thisLockCode } : {}),
+    ...(elsewhereText !== null ? { elsewhereText, elsewhereNoteText: t("core-misc.personal.elsewhereNotMineNote"), elsewhereRoots } : {}),
+    // (told of more after some were said not to be theirs: 开启 offered beside the notice, never held back by a station
+    // saying ever new geneses of its own)
+    // (the last 这不是我的 to be undone here, where it was a mistake)
+    // (on whatever page the vault shows, `replaced` too: the way back is never hidden where it may be needed most)
+    ...(undoBatch !== null ? { elsewhereUndoText: t("core-misc.personal.elsewhereUndoText"), elsewhereUndoBatch: undoBatch } : {}),
+    ...(elsewhereText !== null && typeof personalLock.dismissedElsewhere === "function" && personalLock.dismissedElsewhere(sub!) ? { elsewhereSetup: true } : {}),
     ...(setupPending !== undefined ? { setupPending } : {}),
     ...(tofuCand !== null ? {
       tofuCandidate: {

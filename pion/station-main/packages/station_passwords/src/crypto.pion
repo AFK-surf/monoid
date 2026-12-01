@@ -73,11 +73,18 @@ fn box_bytes(pub_key : String) -> Result[Bytes, String] {
 }
 
 fn concat_bytes(a : Bytes, b : Bytes) -> Bytes {
-  station_common::bytes_concat_all([a, b])
+  let out = Bytes::new(a.length() + b.length())
+  for i in 0..<a.length() {
+    out[i] = a[i]
+  }
+  for i in 0..<b.length() {
+    out[a.length() + i] = b[i]
+  }
+  out
 }
 
 fn slice_bytes(b : Bytes, start : Int, end : Int) -> Bytes {
-  station_common::bytes_slice(b, start, end)
+  b.slice(start, end)
 }
 
 fn password_seal_key(shared : Bytes, eph_pub : Bytes, to_pub : Bytes) -> Result[Bytes, String] {

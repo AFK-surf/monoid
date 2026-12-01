@@ -16,7 +16,7 @@ import { type Entry, WEB_DEVICE_SECS, canonical, entryHash, signedBytes } from "
 import { AGAIN_MOST, type LogRules, againOf, hashOf, keep } from "./lock-keep.ts";
 import { type Kind as RigKind, type Signed as RigSigned, signedBytes as rigBytes } from "./rig-form.ts";
 import type { Runner } from "./runtime.ts";
-import { fromUtf8, hex, parseJson, sha256, utf8 } from "./util.ts";
+import { fromUtf8, hex, isObject, parseJson, sha256, utf8 } from "./util.ts";
 import { signTofuKeyPop, tofuGenesisBaseBytes, tofuLockCode, tofuLockCodeDigest, verifyTofuGenesisBaseSig } from "./tofu.ts";
 import { ed25519Ok } from "./vault/verified.ts";
 import type { Asked } from "./views/lock.ts";
@@ -86,6 +86,14 @@ const tofuRecoveryKeepAs = (sub: string) => `personal-tofu-rec-keep-${hex(utf8(s
 const tofuRecoveryAs = (sub: string) => `personal-tofu-rec-${hex(utf8(sub))}`;
 const tofuRecoverySlotAs = (sub: string, pub: string) => `personal-tofu-rec-${hex(utf8(sub))}-${pub.slice(-16)}`;
 const REJECTED_TOFU_MAX = 32;
+/// The geneses told of beside the one pinned (`elsewhere`) the person said are not theirs (这不是我的), kept apart from
+/// those turned down at a first vault's setup (`rejectTofu`), so one never pushes out the other.
+/// Kept as one record, written whole (`#putNotMine`): the list, the last press's batch (`NotMineBatch`) and the number of
+/// the last press ever made (`seq`), so none is ever written without the others.
+const notMineAs = (sub: string) => `personal-elsewhere-not-mine-${hex(utf8(sub))}`;
+/// How many of those are kept, the oldest let go past it: many times what one read tells (CANDIDATE_ROOTS_MAX), so
+/// that a station saying ever new geneses of its own wears out none dismissed within a thousand.
+const NOT_MINE_MAX = 1024;
 const CANDIDATE_ROOTS_MAX = 32;
 const CANDIDATE_CACHE_MAX = 64;
 
@@ -295,7 +303,7 @@ export class EarlyReads {
   readonly #reads = new Map<string, Effect.Effect<Uint8Array | null>>();
 
   constructor(host: Host, runner: Runner, subs: readonly string[]) {
-    const keys = subs.length === 0 ? [] : [KEY_ID, ...subs.flatMap((sub) => [keptAs(sub), asideAs(sub), leftAs(sub), pendingAs(sub), statedAs(sub), preregMetaAs(sub), rejectedTofuAs(sub), tofuWalAs(sub), tofuRecoveryKeepAs(sub)])];
+    const keys = subs.length === 0 ? [] : [KEY_ID, ...subs.flatMap((sub) => [keptAs(sub), asideAs(sub), leftAs(sub), pendingAs(sub), statedAs(sub), preregMetaAs(sub), rejectedTofuAs(sub), notMineAs(sub), tofuWalAs(sub), tofuRecoveryKeepAs(sub)])];
     for (const key of keys) this.#reads.set(key, Fiber.join(runner.fork(Effect.orElseSucceed(host.storageGet(key), () => null))));
   }
 
@@ -391,7 +399,9 @@ export type PersonalEnv = {
     /// that may keep it (`required`: those of every workspace of theirs seen lately, asked now or not), beside which
     /// `#seenBeside` asks those heard keeping the lock pinned (`keepersAs`).
     /// `at`: when each station said it (seconds), what a station heard keeping the lock pinned is noted with.
-    words?: (sub: string) => { required: readonly string[]; said: ReadonlyMap<string, readonly Entry[][]>; at?: ReadonlyMap<string, number> };
+    /// `listed`: the stations on the person's workspaces' lists now (what a read asks): a word of one taken off them, or
+    /// of a workspace left, tells of no lock elsewhere (`#othersIn`).
+    words?: (sub: string) => { required: readonly string[]; said: ReadonlyMap<string, readonly Entry[][]>; at?: ReadonlyMap<string, number>; listed?: readonly string[] };
   };
   /// A wait of ASKED_MS for a call a person waits on (views/lock.ts `asked`); none, the calls wait as long as the
   /// stations and the cloud take.
@@ -422,8 +432,9 @@ const LATE = Symbol("late");
 /// or not, but those this device left (`roots`).
 /// `unasked`: where it was not fresh only as stations of workspaces this device does not reach now were not asked
 /// (`otherWorkspaces` off, views/lock.ts `personStations`), every station asked answering: those workspaces' names;
-/// `unreached`, the same where every station asked kept none (what alone held a begin back).
-export type LockRead = { readonly no: number; readonly heardNone: boolean; readonly keptNone: boolean; readonly fresh: boolean; readonly roots: readonly string[]; readonly unasked: readonly string[]; readonly unreached: readonly string[] };
+/// `unreached`, the same where every station asked kept none (what alone held a begin back). `elsewhere`: the locks of
+/// other geneses they keep beside the one pinned here (`#othersIn`), each folded by fork choice, which are only told.
+export type LockRead = { readonly no: number; readonly heardNone: boolean; readonly keptNone: boolean; readonly fresh: boolean; readonly roots: readonly string[]; readonly unasked: readonly string[]; readonly unreached: readonly string[]; readonly elsewhere: readonly (readonly Entry[])[] };
 
 /// The root of a chain a station or the cloud keeps: the hash of its first entry, or of none that is one ("": a chain
 /// that is no lock of anyone's, still kept).
@@ -434,6 +445,20 @@ function rootOf(c: readonly Entry[]): string {
     return "";
   }
 }
+
+/// A press of 这不是我的 (`rejectElsewhere`): its number (`n`, the card's 撤销 says which it undoes), the roots it
+/// added, and those it let go past NOT_MINE_MAX.
+type NotMineBatch = { readonly n: number; readonly added: readonly string[]; readonly evicted: readonly string[] };
+
+/// The head of a chain (its length and last entry's hash): one chain to its end, as each entry commits to those before.
+const headOf = (c: readonly Entry[]) => {
+  try {
+    return `${c.length}:${entryHash(c[c.length - 1]!)}`;
+  } catch {
+    // (no entry: no lock of anyone's, never one that holds)
+    return `${c.length}:?`;
+  }
+};
 
 /// What an entry of a person's own lock is about, for one that lost its place (src/lock-keep.ts `againOf`): the device
 /// (its key) of `device` and `device.remove`, the web page (its id) of `web` and `web.remove`; a genesis has none, and
@@ -496,6 +521,15 @@ export class PersonalLock {
   readonly #preregLocks = new Map<string, ReturnType<typeof Semaphore.makeUnsafe>>();
   /// Rejected TOFU candidate genesis hashes per account.
   readonly #rejectedTofu = new Map<string, Set<string>>();
+  /// Of each person, the geneses told of the person said are not theirs (`rejectElsewhere`, `notMineAs`).
+  readonly #notMine = new Map<string, Set<string>>();
+  /// Of each person, the last press of 这不是我的 (`NotMineBatch`): what its undo takes back. Kept with the list (`notMineAs`).
+  readonly #notMineLast = new Map<string, NotMineBatch>();
+  /// Of each person, one change of the list at a time (a press, an undo), each written whole before the next.
+  readonly #notMineTurns = new Map<string, ReturnType<typeof Semaphore.makeUnsafe>>();
+  /// Of each person, the number of the last press of 这不是我的 ever made here, undone or not: one never given twice,
+  /// so an old card's 撤销 never matches a later press (`undoElsewhere`). Kept in the same record.
+  readonly #notMineSeq = new Map<string, number>();
   /// Active in-flight TOFU batch-setup WAL per account (never holds committed or retired roots).
   readonly #tofuWal = new Map<string, TofuWal>();
   /// Unconfirmed local recovery-word keep records per account, decoupled from lock roots & WALs.
@@ -513,6 +547,9 @@ export class PersonalLock {
   /// and the number of the last such read begun.
   readonly #lastRead = new Map<string, LockRead>();
   readonly #readNo = new Map<string, number>();
+  /// Of each person, each other genesis `#othersIn` last folded: the heads of the chains it was folded of (`key`) and
+  /// what came of them, so that the same chains read again call no rules (test/lock-topic-work.test.ts).
+  readonly #othersFolded = new Map<string, Map<string, { key: string; chain: Entry[] | null }>>();
   /// Of each person, every read of their lock (of all their stations, of one, a refusal told) numbered as it begins,
   /// and the number of the read or act after which `#seen` was last put: a read begun before it puts nothing there
   /// (`#putSeen`), so one that lands late, or yields while a newer one lands, never undoes what the newer said.
@@ -582,8 +619,8 @@ export class PersonalLock {
         // (read together, not one after another: at a start each waits its turn on the host's disk behind whatever else is
         // read or written then, and the vaults' pages and cards wait on all of them; core.start `own_lock_ms`)
         const read = (key: string) => this.#read(key);
-        const [kept, asideKept, left, pendingKept, statedKept, id, preregKept, rejectedKept, walKept, recKeepKept] = yield* Effect.all(
-          [read(keptAs(sub)), read(asideAs(sub)), this.#leftKept(sub), read(pendingAs(sub)), read(statedAs(sub)), read(KEY_ID), read(preregMetaAs(sub)), read(rejectedTofuAs(sub)), read(tofuWalAs(sub)), read(tofuRecoveryKeepAs(sub))],
+        const [kept, asideKept, left, pendingKept, statedKept, id, preregKept, rejectedKept, walKept, recKeepKept, notMineKept] = yield* Effect.all(
+          [read(keptAs(sub)), read(asideAs(sub)), this.#leftKept(sub), read(pendingAs(sub)), read(statedAs(sub)), read(KEY_ID), read(preregMetaAs(sub)), read(rejectedTofuAs(sub)), read(tofuWalAs(sub)), read(tofuRecoveryKeepAs(sub)), read(notMineAs(sub))],
           { concurrency: "unbounded" },
         );
         // (another refresh of this person read and took them meanwhile, and may have taken newer since: what was read here
@@ -649,6 +686,14 @@ export class PersonalLock {
           if (Array.isArray(rej)) {
             const keptRej = rej.filter((r): r is string => typeof r === "string").slice(-REJECTED_TOFU_MAX);
             this.#rejectedTofu.set(sub, new Set(keptRej));
+          }
+          const notMine = parseJson(notMineKept) as unknown;
+          const strings = (x: unknown): string[] => (Array.isArray(x) ? x.filter((r): r is string => typeof r === "string") : []);
+          if (isObject(notMine)) {
+            this.#notMine.set(sub, new Set(strings(notMine.roots).slice(-NOT_MINE_MAX)));
+            const last = notMine.last as J;
+            if (isObject(last) && typeof last.n === "number") this.#notMineLast.set(sub, { n: last.n, added: strings(last.added).slice(0, CANDIDATE_ROOTS_MAX), evicted: strings(last.evicted).slice(0, CANDIDATE_ROOTS_MAX) });
+            if (typeof notMine.seq === "number") this.#notMineSeq.set(sub, notMine.seq);
           }
           const recKeepRaw = parseJson(recKeepKept) as unknown;
           const loadedKeeps: TofuRecoveryKeep[] = (Array.isArray(recKeepRaw) ? recKeepRaw : recKeepRaw ? [recKeepRaw] : [])
@@ -745,7 +790,7 @@ export class PersonalLock {
           const { chain, more } = this.#best(sub, chains);
           yield* this.#heard(sub, chain, more, { chains, n, no });
           stations.carry?.(sub, this.#pinned.get(sub) ?? []);
-          if (no !== null) made = this.#heardOf(sub, no, chains, this.#freshAnswered.get(sub) === true, stations.reachedAnswered?.(sub) ?? false);
+          if (no !== null) made = this.#heardOf(sub, no, chains, this.#freshAnswered.get(sub) === true, stations.reachedAnswered?.(sub) ?? false, this.#othersIn(sub, chains));
         }
         return chains !== null;
       }));
@@ -757,7 +802,8 @@ export class PersonalLock {
         yield* this.#heard(sub, entries, [], { chains: null, n, no });
         // (none of them answered, or there are none: older stations only, the cloud's word as before; never where a
         // station that may keep it was not asked, a workspace this device does not reach now: not asked is not none)
-        if (no !== null) made = this.#heardOf(sub, no, [entries], (stations?.unasked?.(sub) ?? []).length === 0, stations?.reachedAnswered?.(sub) ?? true);
+        // (the cloud tells of no lock elsewhere: only the stations do, whose vaults go by what they keep)
+        if (no !== null) made = this.#heardOf(sub, no, [entries], (stations?.unasked?.(sub) ?? []).length === 0, stations?.reachedAnswered?.(sub) ?? true, []);
       }));
       return made;
     });
@@ -769,13 +815,206 @@ export class PersonalLock {
   /// keeping the lock its person's desktop had begun was offline, took it for none, and began a second one as its vault
   /// was turned on, which the stations then never went by).
   /// `reached`: every station asked that may keep it answered (those of workspaces not reached now aside).
-  #heardOf(sub: string, no: number, chains: readonly Entry[][], fresh: boolean, reached: boolean): LockRead {
+  /// `elsewhere`: the locks of other geneses they keep beside the one pinned (`#othersIn`). A change in them is told
+  /// (`changed`): nothing else would show it, as the standing here stays the same.
+  #heardOf(sub: string, no: number, chains: readonly Entry[][], fresh: boolean, reached: boolean, elsewhere: readonly (readonly Entry[])[]): LockRead {
     const roots = [...new Set(chains.flatMap((c) => (c.length === 0 || this.#isLeft(sub, c) ? [] : [rootOf(c)])))];
     const none = (this.#pinned.get(sub)?.length ?? 0) === 0 && roots.length === 0;
     const unasked = !fresh && reached ? (this.#env.stations?.unasked?.(sub) ?? []) : [];
-    const read: LockRead = { no, heardNone: none && fresh, keptNone: none, fresh, roots, unasked, unreached: none ? unasked : [] };
-    if (this.#readNo.get(sub) === no) this.#lastRead.set(sub, read);
+    const read: LockRead = { no, heardNone: none && fresh, keptNone: none, fresh, roots, unasked, unreached: none ? unasked : [], elsewhere };
+    if (this.#readNo.get(sub) === no) {
+      const was = this.#lastRead.get(sub)?.elsewhere ?? [];
+      this.#lastRead.set(sub, read);
+      if (was.map(headOf).join("|") !== elsewhere.map(headOf).join("|")) this.#env.changed();
+    }
     return read;
+  }
+
+  /// The locks of other geneses the stations keep beside the one pinned here, as each station's own latest word says
+  /// (`stations.words`: what each address of it said last, by its number, all its workspaces' together; a read's
+  /// `chains` only where no station keeps words): each of their chains that holds folded by fork choice (as
+  /// `#collectTofuCandidates` does), so a station behind on one (from before a device was taken off it) does not bring
+  /// that device back. None this device left behind (`#left`) or turned down (`rejectTofu`, `#notMine`). At most
+  /// CANDIDATE_ROOTS_MAX: those that more stations keep first, then each station's in turn, so one station's many
+  /// self-signed geneses do not push out the one another station keeps. Each station counts a genesis once, however many chains of it it says, and the length
+  /// of a chain (anyone's to make) ranks nothing. The same chains of a genesis as the last read folded are not checked
+  /// or folded again (`#othersFolded`). What it finds is only told (`elsewhere`).
+  #othersIn(sub: string, chains: readonly Entry[][]): readonly (readonly Entry[])[] {
+    const pinned = this.#pinned.get(sub) ?? [];
+    if (pinned.length === 0) {
+      this.#othersFolded.delete(sub);
+      return [];
+    }
+    const root = entryHash(pinned[0]!);
+    const rejected = this.#rejectedTofu.get(sub);
+    // (by station: an answer landing after a newer word of the same address says nothing, views/lock.ts `said`)
+    const words = this.#env.stations?.words?.(sub);
+    // (only of stations on the lists now: one taken off, or of a workspace left, says nothing here any more)
+    const listed = words?.listed === undefined ? null : new Set(words.listed);
+    const told: (readonly [string, readonly Entry[][]])[] = words !== undefined ? [...words.said].filter(([id]) => listed === null || listed.has(id)) : [["", chains]];
+    const byRoot = new Map<string, Entry[][]>();
+    const kept = new Map<string, { roots: string[]; has: Set<string> }>();
+    for (const [k, cs] of told) for (const c of cs) {
+      if (c.length === 0 || this.#isLeft(sub, c)) continue;
+      const g = rootOf(c);
+      if (g === "" || g === root || (rejected?.has(g) ?? false) || (this.#notMine.get(sub)?.has(g) ?? false)) continue;
+      let by = kept.get(k);
+      if (by === undefined) kept.set(k, (by = { roots: [], has: new Set() }));
+      if (!by.has.has(g)) {
+        by.has.add(g);
+        by.roots.push(g);
+      }
+      const of = byRoot.get(g);
+      if (of === undefined) byRoot.set(g, [c]);
+      else of.push(c);
+    }
+    const count = new Map<string, number>();
+    const turn = new Map<string, number>();
+    for (const { roots } of kept.values()) {
+      roots.forEach((g, i) => {
+        count.set(g, (count.get(g) ?? 0) + 1);
+        turn.set(g, Math.min(turn.get(g) ?? i, i));
+      });
+    }
+    const ranked = [...byRoot.keys()].sort((a, b) => count.get(b)! - count.get(a)! || turn.get(a)! - turn.get(b)! || (a < b ? -1 : a > b ? 1 : 0)).slice(0, CANDIDATE_ROOTS_MAX);
+    const had = this.#othersFolded.get(sub);
+    const now = new Map<string, { key: string; chain: Entry[] | null }>();
+    const out: Entry[][] = [];
+    for (const g of ranked) {
+      const cs = byRoot.get(g)!;
+      const key = [...new Set(cs.map(headOf))].sort().join(",");
+      const known = had?.get(g);
+      let chain: Entry[] | null = null;
+      if (known !== undefined && known.key === key) chain = known.chain;
+      else {
+        const seen = new Set<string>();
+        for (const c of cs) {
+          const h = headOf(c);
+          if (seen.has(h)) continue;
+          seen.add(h);
+          if (checkChain(c, sub) === null) continue;
+          chain = chain === null ? c : this.#mergeSameRoot(sub, g, chain, c);
+        }
+      }
+      now.set(g, { key, chain });
+      if (chain !== null) out.push(chain);
+    }
+    this.#othersFolded.set(sub, now);
+    return out;
+  }
+
+  /// The locks of other geneses `sub`'s stations keep beside the one pinned here, as a read of them all heard (`read`, a
+  /// caller's own; none given, the latest). Null where there is none such, or nothing is pinned. Only told (the vaults'
+  /// `elsewhereText`): a chain no device on the pinned lock signed changes nothing here (`#seenBeside` alone says `replaced`),
+  /// and none of its devices is one this device takes a lock from (`approvers` stays on the pinned chain). The person
+  /// joins one by the code a device on it shows (views/pair.ts `personalBegin`'s `elsewhere`, `joined`'s `by`).
+  elsewhere(sub: string, read?: LockRead | null): readonly (readonly Entry[])[] | null {
+    const r = read === undefined ? this.#lastRead.get(sub) : read;
+    const root = this.root(sub);
+    if (r === undefined || r === null || root === null) return null;
+    const rejected = this.#rejectedTofu.get(sub);
+    const notMine = this.#notMine.get(sub);
+    const all = r.elsewhere.filter((c) => {
+      const g = entryHash(c[0]!);
+      return g !== root && !this.#isLeft(sub, c) && !(rejected?.has(g) ?? false) && !(notMine?.has(g) ?? false);
+    });
+    return all.length > 0 ? all : null;
+  }
+
+  /// The person says the devices told of are not theirs (这不是我的), of the geneses the card they pressed it on showed
+  /// (`roots`, the vaults' `elsewhereRoots`): those of them told now (`elsewhere`) are kept apart as not theirs on this
+  /// device (`notMineAs`) and never told again; one told since, not on that card, is not. Only a device on its person's
+  /// own lock says so. Nothing else changes, and nobody is asked: it only stops a notice.
+  rejectElsewhere(sub: string, roots: readonly string[]): Effect.Effect<void, CoreError> {
+    return this.#notMineTurn(sub).withPermits(1)(Effect.gen({ self: this }, function* () {
+      if (this.standing(sub) !== "member") return yield* Effect.fail(CoreError.invalid("this device is not on its person's own lock"));
+      const told = new Set((this.elsewhere(sub) ?? []).map((c) => entryHash(c[0]!)));
+      const take = roots.filter((r) => told.has(r));
+      if (take.length === 0) return;
+      const kept = new Set(this.#notMine.get(sub) ?? []);
+      for (const r of take) {
+        kept.delete(r);
+        kept.add(r);
+      }
+      // (past the cap the oldest go: noted with the press, so its undo puts them back)
+      const evicted: string[] = [];
+      while (kept.size > NOT_MINE_MAX) {
+        const oldest = kept.values().next().value!;
+        kept.delete(oldest);
+        evicted.push(oldest);
+      }
+      // (what this press added, its undo's: each told now, so none was on the list before)
+      const batch: NotMineBatch = { n: Math.max(this.#notMineSeq.get(sub) ?? 0, this.#notMineLast.get(sub)?.n ?? 0) + 1, added: take, evicted };
+      yield* this.#putNotMine(sub, kept, batch);
+      this.#env.changed();
+    }));
+  }
+
+  /// The list of geneses not the person's and the last press's batch, kept as one record written whole, then taken here.
+  #putNotMine(sub: string, kept: Set<string>, batch: NotMineBatch | null): Effect.Effect<void, CoreError> {
+    return Effect.gen({ self: this }, function* () {
+      const seq = Math.max(this.#notMineSeq.get(sub) ?? 0, batch?.n ?? 0);
+      yield* Effect.mapError(this.#write(notMineAs(sub), utf8(JSON.stringify({ roots: [...kept], last: batch, seq }))), asCoreError);
+      this.#notMineSeq.set(sub, seq);
+      this.#notMine.set(sub, kept);
+      if (batch === null) this.#notMineLast.delete(sub);
+      else this.#notMineLast.set(sub, batch);
+    });
+  }
+
+  #notMineTurn(sub: string): ReturnType<typeof Semaphore.makeUnsafe> {
+    let turn = this.#notMineTurns.get(sub);
+    if (turn === undefined) this.#notMineTurns.set(sub, (turn = Semaphore.makeUnsafe(1)));
+    return turn;
+  }
+
+  /// The number of the last press of 这不是我的 that can be undone (`undoElsewhere`), null where none can: the way back
+  /// on this device where it was a mistake (the vaults' `elsewhereUndoText`, `elsewhereUndoBatch`), on whatever page
+  /// the vault shows, `replaced` too.
+  elsewhereUndoable(sub: string): number | null {
+    const last = this.#notMineLast.get(sub);
+    return last === undefined || last.added.length === 0 ? null : last.n;
+  }
+
+  /// 撤销 of the press numbered `n` of 这不是我的, the one the card pressed showed: exactly the roots that press added are
+  /// taken off the list (`#notMine`) and any it let go past the cap put back, so the notice and its 发送批准请求 work
+  /// again for them; any dismissed before it stay so. A press made since (another batch) is not undone by an old card:
+  /// refused, to look again. Their stations are read again at once, as the last read left those roots out (`#othersIn`).
+  /// Nothing else changes, and nobody is asked.
+  undoElsewhere(sub: string, n: number): Effect.Effect<void, CoreError> {
+    return this.#notMineTurn(sub).withPermits(1)(Effect.gen({ self: this }, function* () {
+      const last = this.#notMineLast.get(sub);
+      if (last === undefined || last.n !== n) return yield* Effect.fail(new CoreError("personal_elsewhere_changed", t("core-misc.personal.elsewhereChanged")));
+      const kept = new Set([...last.evicted, ...(this.#notMine.get(sub) ?? [])]);
+      for (const r of last.added) kept.delete(r);
+      yield* this.#putNotMine(sub, kept, null);
+      this.#env.changed();
+      this.#env.runner.fork(Effect.ignore(this.refresh(sub), { log: "Unhandled", message: "personal lock read after an undo" }));
+    }));
+  }
+
+  /// Whether this device turned down any genesis told of as not its person's (这不是我的, `rejectElsewhere`): then one told
+  /// of since may be one more of a station's own, and a first vault is offered beside the notice (the vaults'
+  /// `elsewhereSetup`), so such a station never holds it back.
+  dismissedElsewhere(sub: string): boolean {
+    return (this.#notMine.get(sub)?.size ?? 0) > 0;
+  }
+
+  /// The geneses `elsewhere` tells of now, by hash: what the vaults' card shows, and what 这不是我的 on it turns down.
+  elsewhereRoots(sub: string): string[] {
+    return (this.elsewhere(sub) ?? []).map((c) => entryHash(c[0]!));
+  }
+
+  /// Whom this device dials to join one of the locks its stations keep beside the one pinned (`elsewhere`): the devices
+  /// on them, this device's key aside, once each by id. Only whom to dial: a join of them pins the chain that the device
+  /// whose code the person typed brought, with that device on it (`joined`'s `by`), never one of these chains.
+  elsewhereDevices(sub: string, read?: LockRead | null): Device[] {
+    const myKey = this.#keyOf(sub);
+    const out = new Map<string, Device>();
+    for (const c of this.elsewhere(sub, read) ?? []) {
+      for (const d of checkChain(c, sub)?.devices.values() ?? []) if (d.key !== myKey && !out.has(d.id)) out.set(d.id, d);
+    }
+    return [...out.values()];
   }
 
   /// Whether the latest read of all of `sub`'s stations, the last begun, heard they have no lock: every station of
@@ -2725,17 +2964,32 @@ export class PersonalLock {
     });
   }
 
-  /// The lock a device that let this one in brought (the connection proved by the code shown there): pinned.
-  joined(sub: string, entries: Entry[]): Effect.Effect<void, CoreError> {
+  /// The lock a device that let this one in brought (the connection proved by the code shown there): pinned, and its
+  /// genesis no longer one this device left behind (`#left`).
+  /// `by`: a join the person began of a lock their stations keep beside the one pinned (views/pair.ts `personalBegin`'s
+  /// `elsewhere`), the devices whose code was typed (one, or those that ended after it checked, `recoverJoined`). The
+  /// code is what vouches for that lock: it is taken only with one of those devices on it, and then the lock pinned
+  /// before is left in the same step (`#leave`), so it is not told of as one kept elsewhere again.
+  /// Without `by`, a lock of another genesis than the one this device is on (`member`) is not taken: an approval that
+  /// brings one this device did not ask to join (a workspace's approver adding `person:<sub>`) leaves it as it is.
+  joined(sub: string, entries: Entry[], by?: ReadonlySet<string>): Effect.Effect<void, CoreError> {
     return Effect.gen({ self: this }, function* () {
       const chain = checkChain(entries, sub);
       const slot = this.#prereg.get(sub);
       const claimedKey = slot?.claimed === true ? slot.key : null;
       const hasMine = chain !== null && ((this.#myKey !== null && chain.devices.has(this.#myKey)) || (claimedKey !== null && chain.devices.has(claimedKey)));
       if (!hasMine) return yield* Effect.fail(new CoreError("personal_outside", t("core-misc.personal.outside")));
+      const before = this.root(sub);
+      const other = before !== null && before !== entryHash(entries[0]!);
+      if (by !== undefined) {
+        // (the device whose code was typed on it: that device's own lock, as it vouched for it)
+        if (![...chain.devices.values()].some((d) => by.has(d.id))) return yield* Effect.fail(new CoreError("personal_outside", t("core-misc.personal.outside")));
+      } else if (other && this.standing(sub) === "member") return;
       yield* this.#pin(sub, entries);
       this.#putSeen(sub, null);
       this.#candidates.delete(sub);
+      // (`#leave` never keeps the root pinned now as left: the one joined is taken out where it was)
+      yield* this.#leave(sub, by !== undefined && other ? [before!] : []);
       this.#env.changed();
     });
   }
@@ -2748,7 +3002,10 @@ export class PersonalLock {
   /// shows what it refused before), of the cloud too, which forges none of it, the root pinned by that device's word.
   /// One heard of the stations is not taken by itself where no workspace's lock vouches for this device (`#putOnBy`):
   /// a new device's never does. `within`: a call's wait.
-  recoverJoined(sub: string, trustedRoots: ReadonlySet<string>, within?: Asked): Effect.Effect<Entry[] | null, CoreError> {
+  /// `by`: a join the person began of a lock kept elsewhere (`joined`'s `by`): the devices that ended after the code
+  /// checked there, one of which is to be on the chain found. It is looked for in what this read heard kept elsewhere
+  /// too (`elsewhere`), as the one pinned is another lock. Null where `joined` did not pin it.
+  recoverJoined(sub: string, trustedRoots: ReadonlySet<string>, within?: Asked, by?: ReadonlySet<string>): Effect.Effect<Entry[] | null, CoreError> {
     const env = this.#env;
     return Effect.gen({ self: this }, function* () {
       const slot = this.#prereg.get(sub);
@@ -2761,18 +3018,21 @@ export class PersonalLock {
         if (c === null) return null;
         const okMain = this.#myKey !== null && c.devices.get(this.#myKey)?.id === id;
         const okClaimed = claimedKey !== null && c.devices.get(claimedKey)?.id === id;
-        return okMain || okClaimed ? [...entries] : null;
+        const okBy = by === undefined || [...c.devices.values()].some((d) => by.has(d.id));
+        return (okMain || okClaimed) && okBy ? [...entries] : null;
       };
       const bounded = <A>(work: Effect.Effect<A>): Effect.Effect<A | undefined> => (within === undefined ? work : within.wait(work));
-      yield* bounded(Effect.ignore(this.refresh(sub, undefined, within), { log: "Unhandled", message: "pairing personal lock read" }));
+      const read = yield* bounded(Effect.orElseSucceed(this.refresh(sub, undefined, within), () => null));
       let found = verified(this.#pinned.get(sub)) ?? verified(this.#seen.get(sub));
+      // (the lock joined is one the stations keep beside the one pinned: what this read heard of it)
+      if (found === null && by !== undefined) found = (this.elsewhere(sub, read ?? undefined) ?? []).map((c) => verified(c)).find((c) => c !== null) ?? null;
       if (found === null) {
         const said = (yield* bounded(Effect.orElseSucceed(env.cloud(sub, "GET", PATH, null), () => null))) as { entries?: unknown } | null | undefined;
         found = verified(Array.isArray(said?.entries) ? (said.entries as Entry[]) : undefined);
       }
       if (found === null) return null;
-      yield* this.joined(sub, found);
-      return found;
+      yield* this.joined(sub, found, by);
+      return this.root(sub) === entryHash(found[0]!) ? found : null;
     });
   }
 
@@ -2823,8 +3083,12 @@ export class PersonalLock {
   }
 
   /// Who may let this device in: the devices on the lock the cloud has, as it says.
+  /// A chain seen whose genesis the person said is not theirs (这不是我的, `#notMine`) stays what the stations were heard
+  /// to keep (`#seenBeside`), but none of its devices is dialled: the lock pinned is gone by instead.
   approvers(sub: string): Device[] {
-    const entries = this.#seen.get(sub) ?? this.#pinned.get(sub) ?? [];
+    const seen = this.#seen.get(sub);
+    const mine = seen !== undefined && seen.length > 0 && !(this.#notMine.get(sub)?.has(rootOf(seen)) ?? false) ? seen : undefined;
+    const entries = mine ?? this.#pinned.get(sub) ?? [];
     const myKey = this.#keyOf(sub);
     return [...(checkChain(entries, sub)?.devices.values() ?? [])].filter((d) => d.key !== myKey);
   }

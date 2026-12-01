@@ -225,6 +225,7 @@ struct WholeRuntimeState {
   status_cb : station_http::ServerCallbacks
   status_watch : StatusWatchState
   device_builds : DeviceBuildsCache
+  local_previews : LocalPreviewState
   mcp_pending : station_whole::McpPendingTable
   remote_outbox : station_whole::RemoteTaskOutbox
   serve : station_mesh::ServeEndpoint

@@ -325,11 +325,7 @@ pub enum SysEvent {
 // ---------------------------------------------------------------------------
 
 fn bytes_to_str(b : Bytes) -> String {
-  let sb = StringBuilder::new()
-  for i in 0..<b.length() {
-    sb.write_byte(b[i])
-  }
-  sb.to_string()
+  b.to_string()
 }
 
 fn slice_bytes(b : Bytes, start : Int, len : Int) -> Bytes {
@@ -337,12 +333,7 @@ fn slice_bytes(b : Bytes, start : Int, len : Int) -> Bytes {
     return Bytes::new(0)
   }
   let end = if start + len > b.length() { b.length() } else { start + len }
-  let actual = end - start
-  let out = Bytes::new(actual)
-  for i in 0..<actual {
-    out[i] = b[start + i]
-  }
-  out
+  b.slice(start, end)
 }
 
 fn read_u16_le(b : Bytes, off : Int) -> Int {

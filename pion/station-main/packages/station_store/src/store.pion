@@ -5,7 +5,6 @@
 // - Core session, thread, entry, delivery, turn, metadata, and `chat_list` operations.
 
 import "base_codec"
-import "station_common"
 import "host_shim"
 import "jscase"
 import "sql_db"
@@ -1609,7 +1608,7 @@ pub fn Store::has_pending(self : Store, session : String) -> Result[Bool, sql_db
 // ── Viewer Marks (`reads`, `hidden_chats`, `muted_chats`, `kept_chats`, `dismissed`, `pins`) ──
 
 fn store_ascii_lower(s : String) -> String {
-  station_common::ascii_lower(s)
+  ascii_lower(s)
 }
 
 /// Moves a viewer's read position forward (never back) and returns the current value (1:1 with `store.ts` `setRead`).

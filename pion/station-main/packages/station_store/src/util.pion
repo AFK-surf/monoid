@@ -3,8 +3,8 @@
 
 import "base_codec"
 import "js_json"
-import "sql_db"
 import "station_common"
+import "sql_db"
 
 pub let STILLFAIL_SURFACE : String = "chat"
 pub let STILLFAIL_CONNECT : String = "chat"
@@ -28,11 +28,32 @@ pub fn coming_ws(ws : String) -> String {
 }
 
 fn str_has_prefix(s : String, prefix : String) -> Bool {
-  station_common::str_has_prefix(s, prefix)
+  let sb = s.to_bytes()
+  let pb = prefix.to_bytes()
+  if pb.length() > sb.length() {
+    return false
+  }
+  for i in 0..<pb.length() {
+    if sb[i] != pb[i] {
+      return false
+    }
+  }
+  true
 }
 
 fn str_has_suffix(s : String, suffix : String) -> Bool {
-  station_common::str_has_suffix(s, suffix)
+  let sb = s.to_bytes()
+  let pb = suffix.to_bytes()
+  if pb.length() > sb.length() {
+    return false
+  }
+  let off = sb.length() - pb.length()
+  for i in 0..<pb.length() {
+    if sb[off + i] != pb[i] {
+      return false
+    }
+  }
+  true
 }
 
 fn str_contains(haystack : String, needle : String) -> Bool {
@@ -54,10 +75,11 @@ fn slice_bytes(b : Bytes, start : Int, end : Int) -> String {
 }
 
 fn str_slice_bytes(s : String, start : Int, end : Int) -> String {
-  let b = s.to_bytes()
-  let lo = if start < 0 { 0 } else if start > b.length() { b.length() } else { start }
-  let hi = if end < lo { lo } else if end > b.length() { b.length() } else { end }
-  station_common::slice_bytes_str(b, lo, hi)
+  station_common::slice_bytes_str(s.to_bytes(), start, end)
+}
+
+fn ascii_lower(s : String) -> String {
+  station_common::ascii_lower(s)
 }
 
 fn trim_ascii(s : String) -> String {
@@ -176,7 +198,11 @@ fn row_bool(row : Map[String, base_codec::Json], name : String) -> Bool {
 }
 
 fn opt_str_eq(a : Option[String], b : Option[String]) -> Bool {
-  station_common::opt_str_eq(a, b)
+  match (a, b) {
+    (Some(x), Some(y)) => x == y
+    (None, None) => true
+    _ => false
+  }
 }
 
 /// Run `f` inside `BEGIN IMMEDIATE ... COMMIT` when outside a transaction,

@@ -37,12 +37,7 @@ fn sync_is_lower_hex64(s : String) -> Bool {
 }
 
 fn sync_str_in(xs : Array[String], target : String) -> Bool {
-  for i in 0..<xs.length() {
-    if xs[i] == target {
-      return true
-    }
-  }
-  false
+  station_common::str_array_contains(xs, target)
 }
 
 fn sync_membership_station_ids(

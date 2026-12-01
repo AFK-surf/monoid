@@ -260,6 +260,10 @@ test "密钥 with no safe mode: 开启, what is left to encrypt, this device app
     ("settings-vault-own-finding", ["此设备尚未获批", "正在找你的其它设备，请打开其中一台的 still.fail app", "Pixel 9 · youdid.wtf Android", "林的 MacBook Pro · monoid 桌面版"], ["去安全设置", "发送批准请求"]),
     ("settings-vault-own-code", ["此设备尚未获批"], ["去安全设置", "发送批准请求", "Pixel 9 · youdid.wtf Android", "林的 MacBook Pro · monoid 桌面版"]),
     ("settings-vault-own-replaced", ["你的受信任设备被重新设置过", "是我做的，继续"], ["去安全设置"]),
+    // (on their own lock, their stations keeping other trusted devices of theirs: told so over 开启, 发送批准请求 there;
+    // asked, the code one of those shows, typed in on the card)
+    ("settings-vault-own-told", [vault_told_words, "发送批准请求", "这不是我的", "选错了也没关系：之后可以在这一页选「撤销」，这些设备会重新出现在这里"], ["去安全设置", "密钥库未开启", "开启密钥库"]),
+    ("settings-vault-own-told-code", [vault_told_words, "看「林的 MacBook Pro · still.fail 桌面版」上显示的安全码", vault_unverified_words, "14:05 前有效"], ["去安全设置", "开启密钥库"]),
   ]
   for size in sizes {
     let (w, h, platform, scale) = size
@@ -731,6 +735,135 @@ test "personal lock approval screen shows approver device names on initial/findi
     let faults = t.audit()
     assert_true(faults.is_empty(), msg="\{label} 320x640 @1.3: " + faults.join(" | "))
   }
+}
+
+///|
+/// The core's words for trusted devices of the person's their stations keep beside this device's (the fixture's
+/// `elsewhereText`, core-misc.personal.elsewhere).
+let vault_told_words : String = "你的 station 上有另一组设备自称是你的受信任设备：如果是你的，在这台设备上发送批准请求，输入其中一台显示的安全码，之后改用它们；如果不是，选「这不是我的」"
+
+///|
+/// The core's words for those devices' names, the stations' word alone (core-misc.personal.elsewhereUnverified).
+let vault_unverified_words : String = "这些设备名称来自 station，尚未核实：只输入你面前那台设备上显示的安全码"
+
+///|
+test "told of other trusted devices of theirs: 发送批准请求 asks them, the code one shows typed on the card, joined the card goes" {
+  let t = setting_tester(Vault, 390.0, platform=2, mode="settings-vault-own-told")
+  t.run_for(@ui.move_most_ms)
+  assert_true(t.find(vault_told_words) is Some(_))
+  // (开启 not offered meanwhile: a vault made here would be one the stations do not go by)
+  assert_true(t.find("开启密钥库") is None)
+  assert_true(t.query(Button, label="发送批准请求") is Some(_))
+  t.click(Button, label="发送批准请求")
+  t.run_for(@ui.move_most_ms)
+  assert_true(t.find("看「林的 MacBook Pro · still.fail 桌面版」上显示的安全码") is Some(_))
+  // (its button gone while the code is typed: the core's words say its name too)
+  assert_true(t.query(Button, label="发送批准请求") is None)
+  // (the code typed: approved, this device on those, told of none any more; its vault still to turn on)
+  t.type_text("135791")
+  t.run_for(@ui.move_most_ms)
+  assert_true(t.find(vault_told_words) is None)
+  assert_true(t.find("开启密钥库") is Some(_))
+  let faults = t.audit()
+  assert_true(faults.is_empty(), msg=faults.join(" | "))
+}
+
+///|
+test "told of devices that are not theirs: 这不是我的 and the card goes, 开启 back, nothing asked" {
+  let t = setting_tester(Vault, 390.0, platform=2, mode="settings-vault-own-told")
+  t.run_for(@ui.move_most_ms)
+  assert_true(t.query(Button, label="这不是我的") is Some(_))
+  t.click(Button, label="这不是我的")
+  t.run_for(@ui.move_most_ms)
+  assert_true(t.find(vault_told_words) is None)
+  assert_true(t.find("开启密钥库") is Some(_))
+  let faults = t.audit()
+  assert_true(faults.is_empty(), msg=faults.join(" | "))
+}
+
+///|
+test "told again after 这不是我的 (a station saying a new genesis each time): 开启 offered under the card, so a first vault is never held back" {
+  let t = setting_tester(Vault, 390.0, platform=2, mode="settings-vault-own-told-again")
+  t.run_for(@ui.move_most_ms)
+  assert_true(t.find("开启密钥库") is None)
+  t.click(Button, label="这不是我的")
+  t.run_for(@ui.move_most_ms)
+  assert_true(t.find(vault_told_words) is Some(_), msg="told again")
+  assert_true(t.find("开启密钥库") is Some(_), msg="开启 beside it")
+  assert_true(t.query(Button, label="发送批准请求") is Some(_))
+  let faults = t.audit()
+  assert_true(faults.is_empty(), msg=faults.join(" | "))
+}
+
+///|
+/// Told again after 这不是我的 (settings-vault-own-told-again), at Small and Large: the note under it on the card it is
+/// of, above its buttons, and 开启's card a card's gap below that card, never set against the note; nothing the audit
+/// finds but the `apart` faults main has of edge_node.mbt:37.
+test "told again after 这不是我的: the note on its own card, 开启's card a card's gap under it" {
+  for size in [(1280.0, 800.0, 0), (390.0, 844.0, 2)] {
+    let (w, h, platform) = size
+    let t = setting_tester(Vault, w, platform~, mode="settings-vault-own-told-again", h~)
+    t.run_for(@ui.move_most_ms)
+    t.click(Button, label="这不是我的")
+    t.run_for(@ui.move_most_ms)
+    let at = "\{w}x\{h}"
+    let line = fn(prefix : String) { t.words().filter(fn(x) { x.0.has_prefix(prefix) }).get(0).unwrap() }
+    let note = line("选错了也没关系")
+    let off = line("密钥库未开启")
+    let (_, by, _, bh) = t.query(Button, label="这不是我的").unwrap().rect
+    assert_true(note.2 + note.4 <= by, msg="\{at}: the note above its card's buttons, \{note.2 + note.4} over \{by}")
+    let gap = off.2 - (by + bh)
+    assert_true(gap >= 32.0, msg="\{at}: 开启's card a card's gap below the told card's foot, \{gap}")
+    let faults = t.audit().filter(fn(f) { !f.contains("edge_node.mbt:37") })
+    assert_true(faults.is_empty(), msg=at + ": " + faults.join(" | "))
+  }
+}
+
+///|
+/// 这不是我的 pressed by mistake: its card says so with 撤销, and 撤销 brings the notice and its 发送批准请求 back on this
+/// device; nothing the audit finds but the `apart` faults main has of edge_node.mbt:37.
+test "这不是我的 by mistake: 撤销 on its card brings the notice and its request back" {
+  let t = setting_tester(Vault, 390.0, platform=2, mode="settings-vault-own-told")
+  t.run_for(@ui.move_most_ms)
+  t.click(Button, label="这不是我的")
+  t.run_for(@ui.move_most_ms)
+  assert_true(t.find(vault_told_words) is None)
+  assert_true(t.find("你已将另一组设备标为不是你的") is Some(_))
+  t.click(Button, label="撤销")
+  t.run_for(@ui.move_most_ms)
+  assert_true(t.find(vault_told_words) is Some(_), msg="told again")
+  assert_true(t.query(Button, label="发送批准请求") is Some(_))
+  assert_true(t.find("你已将另一组设备标为不是你的") is None)
+  let faults = t.audit().filter(fn(f) { !f.contains("edge_node.mbt:37") })
+  assert_true(faults.is_empty(), msg=faults.join(" | "))
+}
+
+///|
+/// Dismissed by mistake and the stations went by those devices (`replaced`): the page that says 是我做的，继续 offers
+/// 撤销 too, at Small and Large, and 撤销 there takes its card away; nothing the audit finds but the `apart` faults
+/// main has of edge_node.mbt:37. After 这不是我的 and 撤销 in settings-vault-own-told, none dismissed: no 开启 beside.
+test "撤销 on the page of trusted devices set up again, and none dismissed after undoing the only press" {
+  for size in [(1280.0, 800.0, 0), (390.0, 844.0, 2)] {
+    let (w, h, platform) = size
+    let t = setting_tester(Vault, w, platform~, mode="settings-vault-own-replaced-undo", h~)
+    t.run_for(@ui.move_most_ms)
+    let at = "{w}x{h}"
+    assert_true(t.find("是我做的，继续") is Some(_), msg=at)
+    assert_true(t.find("你已将另一组设备标为不是你的") is Some(_), msg=at)
+    let faults = t.audit().filter(fn(f) { !f.contains("edge_node.mbt:37") })
+    assert_true(faults.is_empty(), msg=at + ": " + faults.join(" | "))
+    t.click(Button, label="撤销")
+    t.run_for(@ui.move_most_ms)
+    assert_true(t.find("你已将另一组设备标为不是你的") is None, msg=at)
+  }
+  let t = setting_tester(Vault, 390.0, platform=2, mode="settings-vault-own-told")
+  t.run_for(@ui.move_most_ms)
+  t.click(Button, label="这不是我的")
+  t.run_for(@ui.move_most_ms)
+  t.click(Button, label="撤销")
+  t.run_for(@ui.move_most_ms)
+  assert_true(t.find(vault_told_words) is Some(_))
+  assert_true(t.find("开启密钥库") is None, msg="none dismissed: 开启 not beside the notice")
 }
 
 ///|

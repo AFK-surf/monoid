@@ -648,7 +648,7 @@ export class ViewCalls {
       return Effect.gen(function* () {
         if (!("station" in c.op.target)) return yield* Effect.fail(CoreError.invalid(t("core-misc.params.missing_station")));
         const station = c.op.target.station;
-        if (!inner.data.beginModels(station, c.id, c.models)) return yield* Effect.fail(CoreError.invalid(t("core-misc.call.models_saving")));
+        if (!inner.data.beginModels(station, c.id, c.models, c.disabledModels)) return yield* Effect.fail(CoreError.invalid(t("core-misc.call.models_saving")));
         const result = yield* Effect.result(handlers.op!(inner, { kind: "op", op: c.op }, progress, at, ctx));
         inner.data.endModels(station, c.id);
         return yield* settle(result);

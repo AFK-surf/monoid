@@ -678,16 +678,7 @@ pub fn agy_levels() -> Array[String] {
 }
 
 pub fn agy_base_model(id : String) -> (String, Option[String]) {
-  let trimmed = str_trim(id)
-  let levels = agy_levels()
-  for i in 0..<levels.length() {
-    let l = levels[i]
-    let suffix = "-" + l
-    if str_ends_with(trimmed, suffix) && trimmed.to_bytes().length() > suffix.to_bytes().length() {
-      return (str_slice_bytes(trimmed, 0, trimmed.to_bytes().length() - suffix.to_bytes().length()), Some(l))
-    }
-  }
-  (trimmed, None)
+  station_sessions::agy_base_model(id)
 }
 
 pub fn agy_variant(model : String, effort : Option[String], available : Array[String]) -> Option[String] {

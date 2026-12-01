@@ -5,6 +5,7 @@
 import "base64"
 import "base_codec"
 import "crypto"
+import "station_common"
 import "form"
 import "lock"
 import "vault"
@@ -66,13 +67,7 @@ fn bytes_prefix_eq(buf : Bytes, expected : Bytes) -> Bool {
 }
 
 fn bytes_to_string_raw(b : Bytes) -> String {
-  let sb = StringBuilder::new()
-  let mut i = 0
-  while i < b.length() {
-    sb.write_byte(b[i])
-    i = i + 1
-  }
-  sb.to_string()
+  b.to_string()
 }
 
 pub fn sha256_bytes(data : Bytes) -> Bytes {
@@ -249,14 +244,7 @@ pub fn tagged_bytes(tag : String, digest_hex : String) -> Option[Bytes] {
 }
 
 fn str_in(xs : Array[String], target : String) -> Bool {
-  let mut i = 0
-  while i < xs.length() {
-    if xs[i] == target {
-      return true
-    }
-    i = i + 1
-  }
-  false
+  station_common::str_array_contains(xs, target)
 }
 
 /// Whether `sig` is the key's valid signature over entry `hash`; a passkey's also checks WebAuthn
