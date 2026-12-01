@@ -2925,10 +2925,10 @@ export function roleText(role: string): string {
   return key ? t(key) : role;
 }
 
-/// The `lock` topic.
 /// A lock's state naming nobody: what is shown while its stations wait for its settings.
 const NOBODY = fold([]);
 
+/// The `lock` topic.
 export function lockView(inner: Inner, ws: string): J {
   const p = part(inner, ws);
   // This device's base key: known in another workspace already, the same here.
