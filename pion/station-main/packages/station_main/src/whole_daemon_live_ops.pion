@@ -60,8 +60,8 @@ pub enum AsyncAdminOpKind {
   /// `(profile_id, runtime, base_url, token, idem_key, reset_kind, step, carried, req_seq, cred_path_opt, refresh_token_opt, retried_refresh, resume_step)`
   /// step 0: Claude GET usage -> claim; step 1: Claude GET profile -> org; step 2: POST reset; step 3: GET usage refresh; step 99: OAuth refresh -> resume_step
   ProfileResetQuota(String, String, String, String, String, Option[String], Int, Option[String], Int64, Option[String], Option[String], Bool, Int)
-  /// `POST /profiles/:id/check`: `(profile_id, access_kind, runtime, is_login)`
-  ProfileCheck(String, String, String, Bool)
+  /// `POST /profiles/:id/check`: non-blocking profile check & optional OAuth refresh / 2-step opencode-go.
+  ProfileCheck(ProfileCheckOp)
   /// `POST /profiles/claude-token`: `(token)` checked with Anthropic's `/v1/models`, then a new profile is made.
   ClaudeTokenNew(String)
   /// `POST /profiles/:id/login-token`: `(profile_id, token)` checked, then the profile's login is replaced.
@@ -163,36 +163,21 @@ fn live_json_bool_f(obj : base_codec::Json, key : String) -> Option[Bool] {
 }
 
 fn live_concat_chunks(chunks : Array[Bytes], total : Int) -> Bytes {
-  if total == 0 || chunks.length() == 0 {
-    return Bytes::new(0)
-  }
-  if chunks.length() == 1 {
-    return chunks[0]
-  }
+  if total == 0 || chunks.length() == 0 { return Bytes::new(0) }
+  if chunks.length() == 1 { return chunks[0] }
   let out = Bytes::new(total)
   let mut off = 0
   for i in 0..<chunks.length() {
     let c = chunks[i]
-    for j in 0..<c.length() {
-      out[off] = c[j]
-      off = off + 1
-    }
+    for j in 0..<c.length() { out[off] = c[j]; off = off + 1 }
   }
   out
 }
 
-fn live_build_stream_open_args(
-  method_name : String,
-  url : String,
-  headers : Array[(String, String)],
-  timeout_ms : Int64,
-) -> String {
+fn live_build_stream_open_args(method_name : String, url : String, headers : Array[(String, String)], timeout_ms : Int64) -> String {
   let hdr_arr : Array[base_codec::Json] = []
   for i in 0..<headers.length() {
-    hdr_arr.push(base_codec::json_arr([
-      base_codec::json_str(headers[i].0),
-      base_codec::json_str(headers[i].1),
-    ]))
+    hdr_arr.push(base_codec::json_arr([base_codec::json_str(headers[i].0), base_codec::json_str(headers[i].1)]))
   }
   base_codec::json_stringify(base_codec::json_obj([
     ("method", base_codec::json_str(method_name)),
@@ -1100,33 +1085,31 @@ fn live_finish_claude_refresh_lock(
                 )
               }
             }
+            AsyncAdminOpKind::ProfileCheck(pc) => {
+              continue_async_http_step(
+                ctx, wstate,
+                AsyncAdminOpKind::ProfileCheck(ProfileCheckOp::{ ..pc, step: 0, retried_refresh: true }),
+                "GET", base + "/v1/models?limit=100", live_claude_token_check_headers(new_tok, ver), None,
+              )
+            }
             _ => ()
           }
-          Some(Err(detail)) => {
+          Some(Err(_)) | None => {
+            let err_msg = match outcome_opt { Some(Err(d)) => d, _ => "OAuth refresh cancelled" }
             astream.mode = AdminStreamMode::Done
-            let resp = finish_idem_claim(st, wstate, station_api::json_error(502, detail))
-            if wsid < 0L {
-              st.admin_streams.remove(wsid)
-            } else {
-              let head_b = encode_admin_head_line(resp.status, resp.headers, Some(resp.body.length().to_int64()))
-              ctx.write_peer_http_chunk(wsid, head_b)
-              if resp.body.length() > 0 {
-                ctx.write_peer_http_chunk(wsid, resp.body)
-              }
-              ctx.finish_peer_http(wsid)
+            let base_resp = match wstate.op {
+              AsyncAdminOpKind::ProfileCheck(pc) => live_save_check_and_answer(
+                st, pc.id, station_whole::make_profile_check_json("login", err_msg, None, host_shim::wall_ms()), host_shim::wall_ms(),
+              )
+              _ => station_api::json_error(502, err_msg)
             }
-          }
-          None => {
-            astream.mode = AdminStreamMode::Done
-            let resp = finish_idem_claim(st, wstate, station_api::json_error(502, "OAuth refresh cancelled"))
+            let resp = finish_idem_claim(st, wstate, base_resp)
             if wsid < 0L {
               st.admin_streams.remove(wsid)
             } else {
               let head_b = encode_admin_head_line(resp.status, resp.headers, Some(resp.body.length().to_int64()))
               ctx.write_peer_http_chunk(wsid, head_b)
-              if resp.body.length() > 0 {
-                ctx.write_peer_http_chunk(wsid, resp.body)
-              }
+              if resp.body.length() > 0 { ctx.write_peer_http_chunk(wsid, resp.body) }
               ctx.finish_peer_http(wsid)
             }
           }
@@ -1941,6 +1924,9 @@ pub fn cancel_async_admin_op(ctx : DaemonCtx, st : WholeRuntimeState, state : As
     }
     AsyncAdminOpKind::ProfileResetQuota(_, _, _, _, _, _, 99, _, _, cred_path_opt, _, _, _) => {
       live_finish_claude_refresh_lock(ctx, st, cred_path_opt, state.sid, None)
+    }
+    AsyncAdminOpKind::ProfileCheck(pc) if pc.step == 99 => {
+      live_finish_claude_refresh_lock(ctx, st, pc.cred_path_opt, state.sid, None)
     }
     _ => ()
   }
@@ -2860,8 +2846,11 @@ fn complete_async_admin_op(
       }
     }
 
-    AsyncAdminOpKind::ProfileCheck(pid, acc_kind, rt, is_login) => {
-      live_complete_profile_check(ctx, st, pid, acc_kind, rt, is_login, fetch_res, ops_lang)
+    AsyncAdminOpKind::ProfileCheck(pc) => {
+      match live_complete_profile_check(ctx, st, state, pc, fetch_res, ops_lang) {
+        Some(r) => r
+        None => return None
+      }
     }
 
     AsyncAdminOpKind::ClaudeTokenNew(token) => {

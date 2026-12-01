@@ -1,0 +1,86 @@
+// Unit tests for `plan_profile_check_non_claude` covering P1 semantics:
+// - env -> unknown (envUnchecked), never fake ok
+// - unported subscriptions/services & borrowed profiles -> honest 501 (Unsupported)
+// - anthropic-api -> limit=100; empty key -> failed
+// - opencode-go -> /v1/usage first; empty key + login -> login (consoleSignedOut)
+// - api-provider -> unknown provider / missing endpoint / empty key -> failed; kimi login empty key -> login; vertex -> validated
+
+import "base_codec"
+import "station_ops"
+
+test "profile.check plan: never fabricates ok; enforces limit=100, opencode-go, kimi, vertex, env, and honest 501" {
+  let lang = station_ops::Lang::En
+  let now = 1700000000000L
+  let ant = "https://api.anthropic.com"
+  let empty_obj = base_codec::json_obj([])
+
+  // 1. env -> unknown (envUnchecked)
+  match plan_profile_check_non_claude("p-env", empty_obj, "env", "", "", "claude", ant, lang, now) {
+    ProfileCheckPlan::Sync(j) => {
+      let s = base_codec::json_stringify(j)
+      if !s.contains("\"state\":\"unknown\"") { panic("env must be unknown, got: " + s) }
+    }
+    _ => panic("env expected Sync(unknown)")
+  }
+
+  // 2. Unported subscriptions & services -> Unsupported (501), never fake ok
+  for rt in ["codex", "grok", "cursor", "devin", "agy", "kiro", "copilot", "hermes"] {
+    match plan_profile_check_non_claude("p-" + rt, empty_obj, "subscription", "", "", rt, ant, lang, now) {
+      ProfileCheckPlan::Unsupported(_) => ()
+      _ => panic("unported subscription " + rt + " must return Unsupported (501)")
+    }
+  }
+  let borrowed_entry = base_codec::json_obj([("share", base_codec::json_obj([("borrowed", base_codec::json_bool(true))]))])
+  match plan_profile_check_non_claude("p-bor", borrowed_entry, "subscription", "", "", "claude", ant, lang, now) {
+    ProfileCheckPlan::Unsupported(_) => ()
+    _ => panic("borrowed profile must return Unsupported (501)")
+  }
+
+  // 3. anthropic-api: empty key -> failed; valid key -> GET .../v1/models?limit=100
+  match plan_profile_check_non_claude("p-ant", empty_obj, "anthropic-api", "", "", "claude", ant, lang, now) {
+    ProfileCheckPlan::Sync(j) => if !base_codec::json_stringify(j).contains("\"state\":\"failed\"") { panic("empty anthropic-api key must fail") }
+    _ => panic("empty anthropic-api key expected Sync(failed)")
+  }
+  match plan_profile_check_non_claude("p-ant", empty_obj, "anthropic-api", "sk-ant-test", "", "claude", ant, lang, now) {
+    ProfileCheckPlan::Http(url, _, op) => {
+      if !url.ends_with("/v1/models?limit=100") || op.provider_label != "Anthropic" {
+        panic("anthropic-api must use limit=100, got: " + url)
+      }
+    }
+    _ => panic("anthropic-api expected Http")
+  }
+
+  // 4. opencode-go: login empty key -> login; valid key -> /v1/usage step 0
+  let login_entry = base_codec::json_obj([("access", base_codec::json_obj([("login", base_codec::json_bool(true))]))])
+  match plan_profile_check_non_claude("p-ogo", login_entry, "opencode-go", "", "", "claude", ant, lang, now) {
+    ProfileCheckPlan::Sync(j) => if !base_codec::json_stringify(j).contains("\"state\":\"login\"") { panic("empty login opencode-go must be login") }
+    _ => panic("empty login opencode-go expected Sync(login)")
+  }
+  match plan_profile_check_non_claude("p-ogo", login_entry, "opencode-go", "ogo-key", "", "claude", ant, lang, now) {
+    ProfileCheckPlan::Http(url, _, op) => {
+      if url != "https://opencode.ai/zen/go/v1/usage" || op.step != 0 || !op.is_login {
+        panic("opencode-go must start at /v1/usage step 0, got: " + url)
+      }
+    }
+    _ => panic("opencode-go expected Http")
+  }
+
+  // 5. api-provider: unknown provider -> failed; kimi login empty -> login; vertex bad -> failed, good -> unknown
+  match plan_profile_check_non_claude("p-unk", empty_obj, "api-provider", "k", "no-such-prov", "claude", ant, lang, now) {
+    ProfileCheckPlan::Sync(j) => if !base_codec::json_stringify(j).contains("\"state\":\"failed\"") { panic("unknown provider must fail") }
+    _ => panic("unknown provider expected Sync(failed)")
+  }
+  match plan_profile_check_non_claude("p-kimi", login_entry, "api-provider", "", "kimi-code", "claude", ant, lang, now) {
+    ProfileCheckPlan::Sync(j) => if !base_codec::json_stringify(j).contains("\"state\":\"login\"") { panic("kimi login empty key must be login") }
+    _ => panic("kimi login empty key expected Sync(login)")
+  }
+  match plan_profile_check_non_claude("p-vtx", empty_obj, "api-provider", "not-json", "google-vertex", "claude", ant, lang, now) {
+    ProfileCheckPlan::Sync(j) => if !base_codec::json_stringify(j).contains("\"state\":\"failed\"") { panic("invalid vertex key must fail") }
+    _ => panic("invalid vertex key expected Sync(failed)")
+  }
+  let good_vtx = "{\"type\":\"service_account\",\"project_id\":\"proj-1\",\"client_email\":\"a@b.iam.gserviceaccount.com\",\"private_key\":\"-----BEGIN PRIVATE KEY-----\\nabc\\n-----END PRIVATE KEY-----\"}"
+  match plan_profile_check_non_claude("p-vtx", empty_obj, "api-provider", good_vtx, "google-vertex", "claude", ant, lang, now) {
+    ProfileCheckPlan::Sync(j) => if !base_codec::json_stringify(j).contains("\"state\":\"unknown\"") { panic("valid vertex key must be unknown") }
+    _ => panic("valid vertex key expected Sync(unknown)")
+  }
+}

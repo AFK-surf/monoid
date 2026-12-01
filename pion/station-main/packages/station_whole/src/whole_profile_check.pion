@@ -1,5 +1,5 @@
 // Profile check SQLite persistence and JSON helpers (`profile_status.check_json`),
-// 1:1 with Node `station/src/accounts/profiles.ts` & `station/src/accounts/index.ts`.
+// preserving previously discovered models/capabilities on failed or model-less checks.
 
 import "base_codec"
 import "station_common"
@@ -26,6 +26,51 @@ pub fn make_profile_check_json(
   ])
 }
 
+/// Preserve previously discovered `models` and capability metadata when `next` has `models: null`
+/// (1:1 with Node `station/src/accounts/index.ts:2055-2062`).
+pub fn merge_profile_check_preserving_models(
+  prev_opt : Option[base_codec::Json],
+  next : base_codec::Json,
+) -> base_codec::Json {
+  let prev = match prev_opt { Some(p) => p, None => return next }
+  let next_has_models = match base_codec::json_get(next, "models") {
+    Some(base_codec::Json::Arr(_)) => true
+    _ => false
+  }
+  if next_has_models { return next }
+  let prev_models = match base_codec::json_get(prev, "models") {
+    Some(base_codec::Json::Arr(xs)) => base_codec::Json::Arr(xs)
+    _ => return next
+  }
+  let mut out = json_obj_set(next, "models", Some(prev_models))
+  for k in ["modelEfforts", "modelEffortDefaults", "codexUltrafastModels", "fusion", "modelsPlan"] {
+    if base_codec::json_get(out, k).is_none() {
+      match base_codec::json_get(prev, k) {
+        Some(v) => out = json_obj_set(out, k, Some(v))
+        None => ()
+      }
+    }
+  }
+  out
+}
+
+pub fn sort_strings_ascii(xs : Array[String]) -> Array[String] {
+  let out : Array[String] = []
+  for i in 0..<xs.length() { out.push(xs[i]) }
+  let mut i = 1
+  while i < out.length() {
+    let cur = out[i]
+    let mut j = i
+    while j > 0 && out[j - 1] > cur {
+      out[j] = out[j - 1]
+      j = j - 1
+    }
+    out[j] = cur
+    i = i + 1
+  }
+  out
+}
+
 pub fn parse_model_ids_json(body_b : Bytes) -> Array[String] {
   let out : Array[String] = []
   match base_codec::json_parse(body_b.to_string()) {
@@ -49,13 +94,32 @@ pub fn parse_model_ids_json(body_b : Bytes) -> Array[String] {
   out
 }
 
-pub fn save_profile_check_sql(store : WholeStore, profile_id : String, check : base_codec::Json, now_ms : Int64) -> Result[Unit, String] {
+pub fn save_profile_check_sql(
+  store : WholeStore,
+  profile_id : String,
+  check : base_codec::Json,
+  now_ms : Int64,
+) -> Result[base_codec::Json, String] {
   let st = match store.require_open() { Ok(s) => s, Err(e) => return Err(e) }
+  let prev_opt : Option[base_codec::Json] = match st.db.first(
+    "SELECT check_json FROM profile_status WHERE profile = ?1 LIMIT 1",
+    [base_codec::json_str(profile_id)],
+  ) {
+    Ok(Some(row)) => match row.get("check_json") {
+      Some(base_codec::Json::Str(s)) if s.length() > 0 => match base_codec::json_parse(s) {
+        base_codec::JsonParseResult::Ok(j) => Some(j)
+        _ => None
+      }
+      _ => None
+    }
+    _ => None
+  }
+  let merged = merge_profile_check_preserving_models(prev_opt, check)
   match st.db.run(
     "INSERT INTO profile_status (profile, check_json, checked_at) VALUES (?1, ?2, ?3) ON CONFLICT(profile) DO UPDATE SET check_json = excluded.check_json, checked_at = excluded.checked_at",
-    [base_codec::json_str(profile_id), base_codec::json_str(base_codec::json_stringify(check)), base_codec::json_int64(now_ms)],
+    [base_codec::json_str(profile_id), base_codec::json_str(base_codec::json_stringify(merged)), base_codec::json_int64(now_ms)],
   ) {
-    Ok(_) => Ok(())
+    Ok(_) => Ok(merged)
     Err(e) => Err("save_profile_check failed: " + e.message)
   }
 }
