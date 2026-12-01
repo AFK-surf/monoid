@@ -1,6 +1,7 @@
-// Per-member Git commit identity as a part of the station (parts.ts):
-// exposes the `git_identity` MCP tool for agents and `/git-identities` admin API routes for clients,
-// refreshing live sessions when a member's binding changes.
+// Per-workspace, per-member Git commit identity as a part of the station (parts.ts):
+// exposes the `git_identity` MCP tool for agents (scoped to the chat's workspace) and `/git-identities`
+// admin API routes for clients (scoped to `r.viewer.workspace`), refreshing live sessions in that workspace
+// when a member's binding changes.
 import { Effect, Layer } from "effect";
 import type { Route } from "../api/admin.ts";
 import { error, input, ok, param, type Answer, type Request } from "../api/request.ts";
@@ -10,6 +11,7 @@ import {
   listGitIdentities,
   memberGitStatus,
   normalizeMemberEmail,
+  normalizeWorkspace,
   resolveSessionGitIdentity,
   setGitIdentity,
 } from "../ops/git-identity.ts";
@@ -20,19 +22,20 @@ import type { Tool } from "../tools/mcp.ts";
 export type GitIdentityDeps = {
   data: string;
   sessionMember: (session: string) => string | null;
-  onChanged: (email: string) => void;
+  sessionWorkspace: (session: string) => string | null;
+  onChanged: (email: string, workspace: string) => void;
 };
 
 export const GIT_IDENTITY = {
   name: "git_identity",
   description:
-    "Manage per-member Git commit user.name/user.email on this station (status/set/clear). For GitHub pushes, sign in one dedicated bot/machine GitHub account on the station instead of personal tokens.",
+    "Manage per-workspace, per-member Git commit user.name/user.email on this station (status/set/clear for the current chat's workspace). For GitHub pushes, sign in one dedicated bot/machine GitHub account on the station instead of personal tokens.",
   inputSchema: {
     type: "object",
     properties: {
       action: { type: "string", enum: ["status", "set", "clear"], description: "Default: status." },
       email: { type: "string", description: "Member email (default: chat starter)." },
-      all: { type: "boolean", description: "status: list all." },
+      all: { type: "boolean", description: "status: list all members in this workspace." },
       gitName: { type: "string", description: "set: user.name." },
       gitEmail: { type: "string", description: "set: user.email." },
     },
@@ -54,26 +57,36 @@ export function gitIdentityTools(deps: GitIdentityDeps): Tool[] {
     return resolved;
   };
 
+  const targetWorkspace = (session: string): string => {
+    const ws = normalizeWorkspace(deps.sessionWorkspace(session));
+    if (ws === null) {
+      throw new Error("this chat does not belong to a workspace");
+    }
+    return ws;
+  };
+
   return [
     {
       ...GIT_IDENTITY,
       run: async (session: string, args: Record<string, unknown>) => {
         const action = typeof args.action === "string" ? args.action : "status";
+        const workspace = targetWorkspace(session);
         if (action === "status") {
           if (args.all === true) {
-            return JSON.stringify({ members: await listGitIdentities(deps.data) }, null, 2);
+            return JSON.stringify({ workspace, members: await listGitIdentities(deps.data, workspace) }, null, 2);
           }
           const email = targetEmail(session, args.email);
-          const status = await memberGitStatus(deps.data, email);
-          const active = await resolveSessionGitIdentity(deps.data, email);
+          const status = await memberGitStatus(deps.data, workspace, email);
+          const active = await resolveSessionGitIdentity(deps.data, workspace, email);
           return JSON.stringify(
             {
+              workspace,
               ...status,
               active: active !== null,
               note:
                 active === null
-                  ? "No per-member Git commit identity configured yet; sessions fall back to the station's default git config. Use git_identity {action: \"set\", gitName, gitEmail} to set this member's commit author."
-                  : "Active: sessions and local jobs for this member automatically inject their Git user.name/user.email via GIT_CONFIG_*.",
+                  ? "No Git commit identity configured yet for this workspace; sessions fall back to the station's default git config. Use git_identity {action: \"set\", gitName, gitEmail} to set this member's commit author for this workspace."
+                  : "Active: sessions and local jobs for this member in this workspace automatically inject their Git user.name/user.email via GIT_CONFIG_*.",
             },
             null,
             2,
@@ -82,18 +95,19 @@ export function gitIdentityTools(deps: GitIdentityDeps): Tool[] {
         if (action === "set") {
           const email = targetEmail(session, args.email);
           const saved = await setGitIdentity(deps.data, {
+            workspace,
             email,
             ...(typeof args.gitName === "string" ? { gitName: args.gitName } : {}),
             ...(typeof args.gitEmail === "string" ? { gitEmail: args.gitEmail } : {}),
           });
-          deps.onChanged(email);
-          return JSON.stringify({ updated: await memberGitStatus(deps.data, saved.email, saved) }, null, 2);
+          deps.onChanged(email, workspace);
+          return JSON.stringify({ workspace, updated: await memberGitStatus(deps.data, workspace, saved.email, saved) }, null, 2);
         }
         if (action === "clear") {
           const email = targetEmail(session, args.email);
-          const removed = await deleteGitIdentity(deps.data, email);
-          if (removed) deps.onChanged(email);
-          return JSON.stringify({ email, removed }, null, 2);
+          const removed = await deleteGitIdentity(deps.data, workspace, email);
+          if (removed) deps.onChanged(email, workspace);
+          return JSON.stringify({ workspace, email, removed }, null, 2);
         }
         throw new Error(`unknown action: ${action}`);
       },
@@ -101,14 +115,22 @@ export function gitIdentityTools(deps: GitIdentityDeps): Tool[] {
   ];
 }
 
-export function gitIdentityRoutes(data: string, onChanged: (email: string) => void): Route[] {
-  const resolveTarget = (r: Request, given: unknown): string | Answer => {
+export function gitIdentityRoutes(
+  data: string,
+  onChanged: (email: string, workspace: string) => void,
+  defaultWorkspace?: () => string | null,
+): Route[] {
+  const wsOf = (r: Request): string | null => normalizeWorkspace(r.viewer.workspace) ?? normalizeWorkspace(defaultWorkspace?.());
+
+  const resolveTarget = (r: Request, given: unknown): { workspace: string; email: string } | Answer => {
     if (readOnly(r.viewer)) return error(403, "read-only");
+    const workspace = wsOf(r);
+    if (workspace === null) return error(400, "workspace is required");
     const viewerEmail = normalizeMemberEmail(r.viewer.email);
     const requested = typeof given === "string" && given.trim() !== "" ? normalizeMemberEmail(given) : viewerEmail;
     if (requested === null) return error(400, "invalid member email");
     if (requested !== viewerEmail && !managesStation(r.viewer)) return error(403, "only a station admin may change another member's Git identity");
-    return requested;
+    return { workspace, email: requested };
   };
 
   return [
@@ -116,10 +138,18 @@ export function gitIdentityRoutes(data: string, onChanged: (email: string) => vo
       method: "GET",
       pattern: /^\/git-identities\/*$/,
       handle: async (r) => {
+        const workspace = wsOf(r);
         const viewerEmail = normalizeMemberEmail(r.viewer.email);
+        if (workspace === null) {
+          return ok({
+            members: [],
+            ...(viewerEmail ? { me: { email: viewerEmail, gitName: null, gitEmail: null, updatedAt: null } } : {}),
+          });
+        }
         return ok({
-          members: await listGitIdentities(data),
-          ...(viewerEmail ? { me: await memberGitStatus(data, viewerEmail) } : {}),
+          workspace,
+          members: await listGitIdentities(data, workspace),
+          ...(viewerEmail ? { me: await memberGitStatus(data, workspace, viewerEmail) } : {}),
         });
       },
     },
@@ -129,15 +159,16 @@ export function gitIdentityRoutes(data: string, onChanged: (email: string) => vo
       handle: async (r) => {
         const body = input(r);
         const target = resolveTarget(r, body.email);
-        if (typeof target !== "string") return target;
+        if (!("email" in target)) return target;
         try {
           const saved = await setGitIdentity(data, {
-            email: target,
+            workspace: target.workspace,
+            email: target.email,
             ...(body.gitName !== undefined ? { gitName: typeof body.gitName === "string" ? body.gitName : null } : {}),
             ...(body.gitEmail !== undefined ? { gitEmail: typeof body.gitEmail === "string" ? body.gitEmail : null } : {}),
           });
-          onChanged(target);
-          return ok({ member: await memberGitStatus(data, target, saved) });
+          onChanged(target.email, target.workspace);
+          return ok({ workspace: target.workspace, member: await memberGitStatus(data, target.workspace, target.email, saved) });
         } catch (e) {
           return error(400, (e as Error).message);
         }
@@ -148,10 +179,10 @@ export function gitIdentityRoutes(data: string, onChanged: (email: string) => vo
       pattern: /^\/git-identities\/*$/,
       handle: async (r) => {
         const target = resolveTarget(r, param(r, "email"));
-        if (typeof target !== "string") return target;
-        const removed = await deleteGitIdentity(data, target);
-        if (removed) onChanged(target);
-        return ok({ email: target, removed });
+        if (!("email" in target)) return target;
+        const removed = await deleteGitIdentity(data, target.workspace, target.email);
+        if (removed) onChanged(target.email, target.workspace);
+        return ok({ workspace: target.workspace, email: target.email, removed });
       },
     },
   ];
@@ -162,12 +193,13 @@ export const GitIdentityLive = Layer.effectDiscard(
     const { data } = yield* Paths;
     const parts = yield* Parts;
     const { hub } = yield* Agents;
-    const onChanged = (email: string) => hub.refreshMemberGitIdentity(email);
-    parts.routes(gitIdentityRoutes(data, onChanged));
+    const onChanged = (email: string, workspace: string) => hub.refreshMemberGitIdentity(email, workspace);
+    parts.routes(gitIdentityRoutes(data, onChanged, () => hub.wsOf(null)));
     parts.tools(
       gitIdentityTools({
         data,
         sessionMember: (session) => hub.memberEmailOf(session),
+        sessionWorkspace: (session) => hub.wsOf(session),
         onChanged,
       }),
     );
