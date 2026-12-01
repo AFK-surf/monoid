@@ -177,6 +177,12 @@ test "4. P0 real Node personFold chain (person:sub, device, device.remove), mono
     Ok(g) => g
     Err(e) => { debug_assert(false, e); return }
   }
+  let db_rig = test_db_path("rig_p0")
+  let store = match DevicesStore::open(db_rig, "ws-rig") {
+    Ok(s) => s
+    Err(e) => { debug_assert(false, e); return }
+  }
+  debug_assert(store.db.exec("DELETE FROM rig_person_chains;").is_ok(), "clean chains")
   let rig = RigState::new(
     "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
     "ws-rig",
@@ -186,17 +192,29 @@ test "4. P0 real Node personFold chain (person:sub, device, device.remove), mono
     false,
   )
   rig.attach_device(rig_proto::RigDeviceSpec::{ id: "0123456789abcdef", name: "dev", kind: "tcp", target: "127.0.0.1:9999", open: false, settings: 0L })
-  // 1. Accept chain2 + grant_b at t=1700000350:
-  debug_assert(rig.apply_signed_grant("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", sg, Some(chain2), 1700000350L).is_ok(), "grant_b valid under chain2")
+  // 1. Advance authoritative genesis-keyed chain to chain2 & accept grant_b at t=1700000350:
+  let vc2 = match store.advance_person_chain(genesis, "user-lin", chain2, 1700000350L) {
+    Ok(v) => v
+    Err(e) => { debug_assert(false, e); return }
+  }
+  debug_assert(rig.apply_signed_grant("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", sg, vc2.keys, 1700000350L).is_ok(), "grant_b valid under chain2")
   // 2. Rig idle grant: active at t+2400 (touches lastUsedAt), still valid at t+4800 (>1h from start), expired after >1h silence!
   debug_assert(rig_check_device_access(rig, "ws-rig", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "sess-1", "0123456789abcdef", 1700002750L, true).is_ok(), "rig idle active at t+40m")
   debug_assert(rig_check_device_access(rig, "ws-rig", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "sess-1", "0123456789abcdef", 1700005150L, true).is_ok(), "rig idle stays active >1h on continuous use")
   debug_assert(rig_check_device_access(rig, "ws-rig", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "sess-1", "0123456789abcdef", 1700009000L, false).is_err(), "rig idle expires after >1h silence")
-  // 3. Advance to chain3 (device.remove B) and replay stale chain2: B must remain rejected!
+  // 3. Advance authoritative store to chain3 (device.remove B) and replay stale chain2: B must remain rejected!
   let _ = rig.verified_grants.remove("rigreq-1")
-  debug_assert(rig.take_person_chain(chain3).is_ok(), "advance to chain3")
-  debug_assert(rig.take_person_chain(chain2).is_ok(), "stale prefix is no-op")
-  debug_assert(rig.apply_signed_grant("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", sg, None, 1700000350L).is_err(), "removed device B cannot be restored by stale chain2")
+  let vc3 = match store.advance_person_chain(genesis, "user-lin", chain3, 1700000360L) {
+    Ok(v) => v
+    Err(e) => { debug_assert(false, e); return }
+  }
+  let vc_after_stale = match store.advance_person_chain(genesis, "user-lin", chain2, 1700000370L) {
+    Ok(v) => v
+    Err(e) => { debug_assert(false, e); return }
+  }
+  debug_assert(vc_after_stale.entries.length() == vc3.entries.length(), "stale chain2 must not roll back chain3")
+  debug_assert(rig.apply_signed_grant("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", sg, vc_after_stale.keys, 1700000350L).is_err(), "removed device B cannot be restored by stale chain2")
+  store.close()
   // 4. P1 rig-form.ts wellFormed("grant") bounds & whole-minute checks:
   let keys_ok = ["ed25519:a09aa5f47a6759802ff955f8dc2d2a14a5c99d23be97f864127ff9383455a4f0"]
   let bad_non_minute = rig_signed_proto::SignedRigGrant::{

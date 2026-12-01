@@ -23,25 +23,15 @@ fn handle_reload_rig_grants(
     None => { let _ = reply.send(Err("unknown rig: " + rig_id)); return }
     Some(r) => r
   }
-  // 1. P0: FIRST load and verify the independently persisted latest personal lock chain (`rig_person_chains`),
-  //    so a `device.remove` delivered via `SetRigPersonChain` survives restarts and cannot be rolled back by old grant rows!
-  match store.load_rig_person_chain(rig.owner) {
+  // 1. P0: Load authoritative latest personal lock chain keyed by `rig.person` (genesis).
+  let mut auth_keys : Array[String] = match store.load_verified_person_chain(rig.person, rig.owner) {
     Err(e) => {
       rig.held = true
-      let _ = reply.send(Err(e))
+      let _ = reply.send(Err("persisted personal lock chain failed verification: " + e))
       return
     }
-    Ok(Some(persisted_chain)) => {
-      match rig.take_person_chain(persisted_chain) {
-        Err(e) => {
-          rig.held = true
-          let _ = reply.send(Err("persisted personal lock chain failed verification: " + e))
-          return
-        }
-        Ok(_) => ()
-      }
-    }
-    Ok(None) => ()
+    Ok(Some(vc)) => vc.keys
+    Ok(None) => []
   }
   let rows = match store.load_live_rig_grants(rig.workspace, now_secs) {
     Err(e) => {
@@ -51,7 +41,7 @@ fn handle_reload_rig_grants(
     }
     Ok(rs) => rs
   }
-  // 2. Re-verify persisted owner-signed grants using the latest personal lock chain AND persisted `last_used_at_secs`.
+  // 2. Re-verify persisted owner-signed grants using the authoritative genesis-keyed chain AND persisted `last_used_at_secs`.
   //    On corrupt/forged/forked data, keep `rig.held = true` without dropping already-verified valid grants.
   //    Grants whose signer was removed (`device.remove`) or that idle-expired are excluded before unholding.
   let mut verify_err = ""
@@ -76,8 +66,8 @@ fn handle_reload_rig_grants(
     match r.chain {
       Some(c_json) => {
         let cj = base_codec::json_stringify(c_json)
-        match rig.take_person_chain(cj) {
-          Ok(_) => ()
+        match store.advance_person_chain(rig.person, rig.owner, cj, now_secs) {
+          Ok(vc) => auth_keys = vc.keys
           Err(e) => {
             if verify_err.length() == 0 { verify_err = "stored chain verify failed for " + r.id + ": " + e }
             continue
@@ -95,7 +85,7 @@ fn handle_reload_rig_grants(
       }
     }
     let st = r.station.unwrap_or(sg.body.station)
-    match rig.apply_signed_grant_with_usage(st, sg, None, last_used_secs, now_secs) {
+    match rig.apply_signed_grant_with_keys(st, sg, auth_keys, last_used_secs, now_secs) {
       Ok(_) => ()
       Err(e) => {
         if !is_skippable_reload_grant_err(e) && verify_err.length() == 0 {
@@ -209,32 +199,30 @@ fn handle_decide_station_use(
       Some(r) => r
       None => { let _ = reply.send(Err("unknown rig: " + existing.rig)); return }
     }
-    match dec.chain_json {
+    // P0: Advance authoritative genesis-keyed chain FIRST (durably persisted even if grant verify fails!).
+    let auth_keys : Array[String] = match dec.chain_json {
       Some(cj) => {
         match base_codec::json_parse(cj) {
           base_codec::JsonParseResult::Ok(cv) => chain_val = Some(cv)
           base_codec::JsonParseResult::Err(e) => { let _ = reply.send(Err("invalid chain_json: " + e)); return }
         }
-      }
-      None => ()
-    }
-    let peer_station = existing.station.unwrap_or(sg.body.station)
-    match rig.apply_signed_grant(peer_station, sg, dec.chain_json, now_secs) {
-      Err(e) => { let _ = reply.send(Err(e)); return }
-      Ok(_) => ()
-    }
-    match rig.owner_chain {
-      Some(c) => {
-        match store.save_rig_person_chain(rig.owner, c.to_json_array(), now_secs) {
-          Err(e) => {
-            let _ = rig.verified_grants.remove(existing.id)
-            let _ = reply.send(Err(e))
-            return
-          }
-          Ok(_) => ()
+        match store.advance_person_chain(rig.person, rig.owner, cj, now_secs) {
+          Ok(vc) => vc.keys
+          Err(e) => { let _ = reply.send(Err(e)); return }
         }
       }
-      None => ()
+      None => {
+        match store.load_verified_person_chain(rig.person, rig.owner) {
+          Ok(Some(vc)) => vc.keys
+          Ok(None) => []
+          Err(e) => { let _ = reply.send(Err(e)); return }
+        }
+      }
+    }
+    let peer_station = existing.station.unwrap_or(sg.body.station)
+    match rig.apply_signed_grant(peer_station, sg, auth_keys, now_secs) {
+      Err(e) => { let _ = reply.send(Err(e)); return }
+      Ok(_) => ()
     }
     match store.save_rig_grant_last_used(existing.id, now_secs) {
       Err(e) => {

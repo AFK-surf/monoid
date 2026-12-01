@@ -1,39 +1,15 @@
-// SQLite persistence for Rig owner personal lock chains (`rig_person_chains`) and
-// Rig grant idle-usage timestamps (`rig_grant_usage`), preventing restart resurrection of
-// removed devices or idle-expired grants (`station/src/rig/grants.ts:265,620`).
+// Single authoritative SQLite store for Rig owner personal lock chains keyed by `genesis`
+// (`rig_person_chains`) and Rig grant idle-usage timestamps (`rig_grant_usage`).
+// No per-Rig in-memory chain copy exists: every chain update, grant approval, and cold-start
+// reload goes through `advance_person_chain` / `load_verified_person_chain` (`station/src/rig/grants.ts:243-267`).
 import "sqlite_ffi"
 
-pub fn DevicesStore::save_rig_person_chain(
-  self : DevicesStore,
-  owner : String,
-  chain_json : String,
-  updated_at : Int64,
-) -> Result[Unit, String] {
-  self.with_immediate_tx(fn() -> Result[Unit, String] {
-    let stmt = match self.db.prepare(
-      "INSERT INTO rig_person_chains (owner, chain_json, updated_at) VALUES (?1, ?2, ?3) ON CONFLICT(owner) DO UPDATE SET chain_json = excluded.chain_json, updated_at = excluded.updated_at",
-    ) {
-      Ok(s) => s
-      Err(e) => return Err(sql_err(e))
-    }
-    let _ = stmt.bind_text(1, owner)
-    let _ = stmt.bind_text(2, chain_json)
-    let _ = stmt.bind_int64(3, updated_at)
-    let rc = stmt.step()
-    let _ = stmt.finalize()
-    if rc != sqlite_ffi::SQLITE_DONE {
-      return Err("save_rig_person_chain failed: " + self.db.errmsg())
-    }
-    Ok(())
-  })
-}
-
-pub fn DevicesStore::load_rig_person_chain(self : DevicesStore, owner : String) -> Result[Option[String], String] {
-  let stmt = match self.db.prepare("SELECT chain_json FROM rig_person_chains WHERE owner = ?1") {
+fn query_person_chain_raw(db : sqlite_ffi::Db, genesis : String) -> Result[Option[String], String] {
+  let stmt = match db.prepare("SELECT chain_json FROM rig_person_chains WHERE genesis = ?1") {
     Ok(s) => s
     Err(e) => return Err(sql_err(e))
   }
-  let _ = stmt.bind_text(1, owner)
+  let _ = stmt.bind_text(1, genesis)
   let rc = stmt.step()
   if rc == sqlite_ffi::SQLITE_ROW {
     let v = stmt.column_text(0)
@@ -44,8 +20,68 @@ pub fn DevicesStore::load_rig_person_chain(self : DevicesStore, owner : String) 
     Ok(None)
   } else {
     let _ = stmt.finalize()
-    Err("load_rig_person_chain failed: " + self.db.errmsg())
+    Err("load rig_person_chains failed: " + db.errmsg())
   }
+}
+
+pub fn DevicesStore::load_verified_person_chain(
+  self : DevicesStore,
+  genesis : String,
+  owner_sub : String,
+) -> Result[Option[VerifiedPersonChain], String] {
+  match query_person_chain_raw(self.db, genesis)? {
+    None => Ok(None)
+    Some(cj) => {
+      let vc = merge_person_lock_chain(None, cj, owner_sub, genesis)?
+      Ok(Some(vc))
+    }
+  }
+}
+
+// Single authoritative monotonic entry point keyed by `genesis`:
+// In one `BEGIN IMMEDIATE` transaction, loads the currently persisted chain for `genesis`,
+// verifies `brought_json` is a valid monotonic prefix/extension (rejecting forks or wrong genesis),
+// persists ONLY when strictly advancing (never overwriting with an older chain), and returns the
+// authoritative latest `VerifiedPersonChain`.
+pub fn DevicesStore::advance_person_chain(
+  self : DevicesStore,
+  genesis : String,
+  owner_sub : String,
+  brought_json : String,
+  updated_at : Int64,
+) -> Result[VerifiedPersonChain, String] {
+  let out : Array[VerifiedPersonChain] = []
+  self.with_immediate_tx(fn() -> Result[Unit, String] {
+    let kept : Option[VerifiedPersonChain] = match query_person_chain_raw(self.db, genesis)? {
+      None => None
+      Some(prev_json) => Some(merge_person_lock_chain(None, prev_json, owner_sub, genesis)?)
+    }
+    let prev_len = match kept {
+      Some(p) => p.entries.length()
+      None => 0
+    }
+    let merged = merge_person_lock_chain(kept, brought_json, owner_sub, genesis)?
+    if merged.entries.length() > prev_len {
+      let stmt = match self.db.prepare(
+        "INSERT INTO rig_person_chains (genesis, owner, chain_json, updated_at) VALUES (?1, ?2, ?3, ?4) ON CONFLICT(genesis) DO UPDATE SET owner = excluded.owner, chain_json = excluded.chain_json, updated_at = excluded.updated_at",
+      ) {
+        Ok(s) => s
+        Err(e) => return Err(sql_err(e))
+      }
+      let _ = stmt.bind_text(1, genesis)
+      let _ = stmt.bind_text(2, owner_sub)
+      let _ = stmt.bind_text(3, merged.to_json_array())
+      let _ = stmt.bind_int64(4, updated_at)
+      let rc = stmt.step()
+      let _ = stmt.finalize()
+      if rc != sqlite_ffi::SQLITE_DONE {
+        return Err("advance_person_chain save failed: " + self.db.errmsg())
+      }
+    }
+    out.push(merged)
+    Ok(())
+  })?
+  Ok(out[0])
 }
 
 pub fn DevicesStore::save_rig_grant_last_used(

@@ -122,7 +122,7 @@ fn DevicesStore::init_schema(self : DevicesStore) -> Result[Unit, String] {
   "CREATE TABLE IF NOT EXISTS closed_cards (thread INTEGER NOT NULL, n INTEGER NOT NULL, viewer TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (thread, n));" +
   "CREATE TABLE IF NOT EXISTS sessions (key TEXT PRIMARY KEY, workspace TEXT NOT NULL, ws TEXT, archived_at INTEGER);" +
   "CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY, session_key TEXT NOT NULL, state TEXT NOT NULL, pgid INTEGER);" +
-  "CREATE TABLE IF NOT EXISTS rig_person_chains (owner TEXT PRIMARY KEY, chain_json TEXT NOT NULL, updated_at INTEGER NOT NULL);" +
+  "CREATE TABLE IF NOT EXISTS rig_person_chains (genesis TEXT PRIMARY KEY, owner TEXT NOT NULL, chain_json TEXT NOT NULL, updated_at INTEGER NOT NULL);" +
   "CREATE TABLE IF NOT EXISTS rig_grant_usage (request_id TEXT PRIMARY KEY, last_used_at INTEGER NOT NULL);"
   match self.db.exec(ddl) {
     Ok(_) => Ok(())

@@ -212,7 +212,7 @@ enum ShareWatch {
 //   (1) explicit `token` cancel (unshare, revoke, shutdown, or transport-layer close / app code 0 wakeup),
 //   (2) peer socket `EV_ERR`/`POLLHUP` or write failure (`EPIPE`/`ECONNRESET`).
 // Never sniffs application payload strings for "close".
-pub fn run_phone_share_connection(
+fn run_phone_share_body(
   w : World,
   conn_fd : Int,
   is_share_op : Bool,
@@ -222,29 +222,19 @@ pub fn run_phone_share_connection(
   state_queue : Mutex[Array[String]],
   token : host_runtime::CancelToken,
   online_ch : Channel[Bool],
-  alive : AtomicInt,
-  actor_mailbox : host_runtime::Mailbox[DeviceCommand],
-  phone_key : String,
-  offer_id : Int64,
 ) -> Unit {
   if !is_share_op {
     let _ = write_all_nosig(w, conn_fd, "{\"status\":400,\"message\":\"expected op share\"}\n", token, 2000)
-    tcp_close(w, conn_fd)
-    alive.store(0)
     let _ = online_ch.send(false)
     return
   }
   let head_reply = "{\"status\":200,\"headers\":{\"content-type\":\"application/x-ndjson\"}}\n"
   if write_all_nosig(w, conn_fd, head_reply, token, 5000).is_err() {
-    tcp_close(w, conn_fd)
-    alive.store(0)
     let _ = online_ch.send(false)
     return
   }
   let first_line = initial_state_json + "\n"
   if write_all_nosig(w, conn_fd, first_line, token, 5000).is_err() {
-    tcp_close(w, conn_fd)
-    alive.store(0)
     let _ = online_ch.send(false)
     return
   }
@@ -253,11 +243,7 @@ pub fn run_phone_share_connection(
   let opened : Result[host_runtime::Reactor[ShareWatch], String] = host_runtime::Reactor::open(w, token)
   let reactor = match opened {
     Ok(r) => r
-    Err(_) => {
-      tcp_close(w, conn_fd)
-      alive.store(0)
-      return
-    }
+    Err(_) => return
   }
   let _ = reactor.add(w, state_wake.fd, ShareWatch::StateMail, net::EV_READ)
   let mut client_fin = saw_initial_fin
@@ -316,12 +302,30 @@ pub fn run_phone_share_connection(
 
   sqlite_ffi::free_ptr(read_buf)
   reactor.close(w)
-  // Cancel share_token when status stream exits on its own so the independent listener exits too.
+}
+
+// Single exit wrapper: unconditionally cancels `token`, shuts down/closes `conn_fd`, marks `alive = 0`,
+// and notifies `DevicesActor` via `ReclaimRetiredPhone` so early handshake failures can NEVER leak Mailbox FDs.
+pub fn run_phone_share_connection(
+  w : World,
+  conn_fd : Int,
+  is_share_op : Bool,
+  saw_initial_fin : Bool,
+  initial_state_json : String,
+  state_wake : host_runtime::Mailbox[Int],
+  state_queue : Mutex[Array[String]],
+  token : host_runtime::CancelToken,
+  online_ch : Channel[Bool],
+  alive : AtomicInt,
+  actor_mailbox : host_runtime::Mailbox[DeviceCommand],
+  phone_key : String,
+  offer_id : Int64,
+) -> Unit {
+  run_phone_share_body(w, conn_fd, is_share_op, saw_initial_fin, initial_state_json, state_wake, state_queue, token, online_ch)
   host_runtime::cancel(token)
   let _ = hd_shutdown_wr(conn_fd)
   tcp_close(w, conn_fd)
   alive.store(0)
-  // Notify actor to immediately release this offer's `state_wake` Mailbox FD (zero FD leak across reconnects).
   let _ = actor_mailbox.send(DeviceCommand::ReclaimRetiredPhone(phone_key, offer_id))
 }
 

@@ -29,9 +29,8 @@ pub struct RigState {
   pub devices : Map[String, rig_proto::RigDeviceSpec]
   // Monotonic per-device spec version incremented on every `attach_device` (`spec.target` updates).
   pub device_versions : Map[String, Int64]
-  // Monotonically-verified personal lock chain (`rig.person`), never rolled back to an older head.
-  pub mut owner_chain : Option[VerifiedPersonChain]
   // Authoritative cryptographically-verified signed grants (`request_id -> VerifiedRigGrant`).
+  // Personal lock chains are NEVER cached per-Rig; `DevicesStore::advance_person_chain(genesis, ...)` is the sole authority.
   pub verified_grants : Map[String, VerifiedRigGrant]
   // Revoked grant request IDs (`request_id -> exp`), preventing replay.
   pub revoked_grants : Map[String, Int64]
@@ -56,7 +55,6 @@ pub fn RigState::new(
     rev: 1L,
     devices: Map::new(),
     device_versions: Map::new(),
-    owner_chain: None,
     verified_grants: Map::new(),
     revoked_grants: Map::new(),
   }
@@ -73,35 +71,17 @@ pub fn RigState::device_version(self : RigState, device_id : String) -> Int64 {
   self.device_versions.get(device_id).unwrap_or(0L)
 }
 
-pub fn RigState::owner_keys(self : RigState) -> Array[String] {
-  match self.owner_chain {
-    Some(c) => c.keys
-    None => []
-  }
-}
-
-// Monotonically merges and verifies the owner's personal lock chain against `self.person` and `self.owner`.
-pub fn RigState::take_person_chain(self : RigState, chain_json : String) -> Result[Unit, String] {
-  let merged = merge_person_lock_chain(self.owner_chain, chain_json, self.owner, self.person)?
-  self.owner_chain = Some(merged)
-  Ok(())
-}
-
-// Verifies and installs an owner-signed rig grant (`station/src/rig/grants.ts:291`) with explicit `last_used_at_secs`.
-pub fn RigState::apply_signed_grant_with_usage(
+// Verifies and installs an owner-signed rig grant (`station/src/rig/grants.ts:291`) against the
+// authoritative active owner keys from `DevicesStore` and explicit `last_used_at_secs`.
+pub fn RigState::apply_signed_grant_with_keys(
   self : RigState,
   peer_station : String,
   signed : rig_signed_proto::SignedRigGrant,
-  chain_json_opt : Option[String],
+  owner_keys : Array[String],
   last_used_at_secs : Int64,
   now_secs : Int64,
 ) -> Result[Unit, String] {
-  match chain_json_opt {
-    Some(cj) => self.take_person_chain(cj)?
-    None => ()
-  }
-  let keys = self.owner_keys()
-  if keys.length() == 0 {
+  if owner_keys.length() == 0 {
     return Err("rig has no verified personal lock chain for owner")
   }
   match self.revoked_grants.get(signed.body.request) {
@@ -117,7 +97,7 @@ pub fn RigState::apply_signed_grant_with_usage(
     }
     None => ()
   }
-  verify_signed_rig_grant(signed, self.workspace, self.rig_id, self.owner, keys, peer_station, now_secs)?
+  verify_signed_rig_grant(signed, self.workspace, self.rig_id, self.owner, owner_keys, peer_station, now_secs)?
   let candidate = VerifiedRigGrant::{ signed: signed, last_used_at_secs: last_used_at_secs }
   if rig_grant_until_secs(candidate) <= now_secs {
     return Err("the grant has idle-expired")
@@ -127,19 +107,18 @@ pub fn RigState::apply_signed_grant_with_usage(
   Ok(())
 }
 
-// Verifies and installs an owner-signed rig grant (`station/src/rig/grants.ts:291`).
 pub fn RigState::apply_signed_grant(
   self : RigState,
   peer_station : String,
   signed : rig_signed_proto::SignedRigGrant,
-  chain_json_opt : Option[String],
+  owner_keys : Array[String],
   now_secs : Int64,
 ) -> Result[Unit, String] {
   let used_at = match self.verified_grants.get(signed.body.request) {
     Some(prev) => prev.last_used_at_secs
     None => now_secs
   }
-  self.apply_signed_grant_with_usage(peer_station, signed, chain_json_opt, used_at, now_secs)
+  self.apply_signed_grant_with_keys(peer_station, signed, owner_keys, used_at, now_secs)
 }
 
 pub fn RigState::revoke_grant_id(self : RigState, request_id : String, exp : Int64) -> Unit {

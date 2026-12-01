@@ -177,18 +177,12 @@ fn handle_command(
       match rigs.get(rig_id) {
         None => { let _ = reply.send(Err("unknown rig: " + rig_id)) }
         Some(rig) => {
-          // P0: Verify monotonically AND persist to `rig_person_chains` BEFORE updating memory!
-          match merge_person_lock_chain(rig.owner_chain, chain_json, rig.owner, rig.person) {
+          // P0: Single authoritative monotonic store keyed by `rig.person` (genesis).
+          match store.advance_person_chain(rig.person, rig.owner, chain_json, now_secs) {
             Err(e) => { let _ = reply.send(Err(e)) }
-            Ok(merged) => {
-              match store.save_rig_person_chain(rig.owner, merged.to_json_array(), now_secs) {
-                Err(e) => { let _ = reply.send(Err(e)) }
-                Ok(_) => {
-                  rig.owner_chain = Some(merged)
-                  rig.rev = rig.rev + 1L
-                  let _ = reply.send(Ok(()))
-                }
-              }
+            Ok(_) => {
+              rig.rev = rig.rev + 1L
+              let _ = reply.send(Ok(()))
             }
           }
         }

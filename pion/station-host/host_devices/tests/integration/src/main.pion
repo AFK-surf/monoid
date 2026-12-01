@@ -322,6 +322,30 @@ fn test_half_close_tunnel_handshake_and_offer_isolation(w : World) -> Unit {
       debug_assert(fds_after - fds_before <= 2, "FD leak across 20 reconnects: before=" + fds_before.to_string() + " after=" + fds_after.to_string())
     }
 
+    // Item 3 (R4): 20x early handshake failures (non-share op / immediate disconnect) -> zero FD leak!
+    let fds_early_before = host_devices::os_count_open_fds()
+    let non_share_line = "{\"adb\":{\"op\":\"pair\"}}\n"
+    for _ in 0..<20 {
+      let (ec, es) = loopback_pair(w)
+      let _ = tcp_write(w, ec, non_share_line)
+      let _ = hd_shutdown_wr(ec)
+      let _ = svc.share_phone(es, "phone-early", "lin@example.com", "Lin", "ws-1", "127.0.0.1", phone_transport_port)
+      tcp_close(w, ec)
+    }
+    let mut fds_early_after = host_devices::os_count_open_fds()
+    for _ in 0..<25 {
+      let _ = svc.list_phones_json()
+      fds_early_after = host_devices::os_count_open_fds()
+      if fds_early_before < 0 || fds_early_after <= fds_early_before + 2 { break }
+      sleep_ms(w, 20)
+    }
+    if fds_early_before >= 0 && fds_early_after >= 0 {
+      debug_assert(
+        fds_early_after - fds_early_before <= 2,
+        "FD leak across 20 early handshake failures: before=" + fds_early_before.to_string() + " after=" + fds_early_after.to_string(),
+      )
+    }
+
     svc.stop()
   })
   cleanup_db(w, db)
@@ -413,7 +437,19 @@ fn test_fail_closed_and_4tuple_gating(w : World) -> Unit {
     debug_assert(tcp_read(w, c2, 512).starts_with("FAIL"), "wrong session pgid rejected")
     tcp_close(w, c2)
 
+    // Item 2 (R4): Shutdown race test — fire concurrent door connections while stopping actor; scope must join in <1s!
+    let stop_start = clock_now_ms(w)
+    for _ in 0..<8 {
+      spawn(s, fn() -> Unit {
+        let rc = tcp_connect(w, "127.0.0.1", door_ok)
+        if rc >= 0 {
+          let _ = tcp_read(w, rc, 64)
+          tcp_close(w, rc)
+        }
+      })
+    }
     svc.stop()
+    debug_assert(clock_now_ms(w) - stop_start < 1000L, "shutdown during concurrent admission must not deadlock")
   })
   store.close()
   cleanup_db(w, db)

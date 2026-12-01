@@ -412,6 +412,46 @@ pub fn DevicesService::post_mode(self : DevicesService, req : rig_proto::ModeSwi
   reply.recv().unwrap_or(Err("devices actor stopped"))
 }
 
+fn reject_command(w : World, cmd : DeviceCommand, reason : String) -> Unit {
+  match cmd {
+    DeviceCommand::SharePhone(conn_fd, _, _, _, _, _, _, reply) => {
+      tcp_close(w, conn_fd)
+      let _ = reply.send(Err(reason))
+    }
+    DeviceCommand::PushPhoneState(_, _, _, reply) => { let _ = reply.send(Err(reason)) }
+    DeviceCommand::UnsharePhone(_, reply) => { let _ = reply.send(Err(reason)) }
+    DeviceCommand::NotifyPhoneTransportClosed(_, _, _, reply) => { let _ = reply.send(Err(reason)) }
+    DeviceCommand::ReclaimRetiredPhone(_, _) => ()
+    DeviceCommand::AdmitPhoneListenerConn(_, _, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
+    DeviceCommand::ListPhonesJson(reply) => { let _ = reply.send("[]") }
+    DeviceCommand::AskPhoneGrant(_, reply) => { let _ = reply.send(Err(reason)) }
+    DeviceCommand::DecidePhoneGrant(_, reply) => { let _ = reply.send(Err(reason)) }
+    DeviceCommand::RevokePhoneGrant(_, _, _, reply) => { let _ = reply.send(Err(reason)) }
+    DeviceCommand::RegisterGrantServerPid(_, _, reply) => { let _ = reply.send(Err(reason)) }
+    DeviceCommand::OpenGrantDoor(_, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
+    DeviceCommand::AdmitGrantDoorConn(_, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
+    DeviceCommand::StartPhoneSend(_, reply) => { let _ = reply.send(Err(reason)) }
+    DeviceCommand::CancelPhoneSend(_, reply) => { let _ = reply.send(Err(reason)) }
+    DeviceCommand::RegisterRig(_, _, _, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
+    DeviceCommand::SetRigPersonChain(_, _, reply) => { let _ = reply.send(Err(reason)) }
+    DeviceCommand::AttachRigDevice(_, _, reply) => { let _ = reply.send(Err(reason)) }
+    DeviceCommand::SetRigHeld(_, _, reply) => { let _ = reply.send(Err(reason)) }
+    DeviceCommand::ReloadRigGrants(_, reply) => { let _ = reply.send(Err(reason)) }
+    DeviceCommand::GetRigs(_, reply) => { let _ = reply.send(Err(reason)) }
+    DeviceCommand::AskStationUse(_, _, reply) => { let _ = reply.send(Err(reason)) }
+    DeviceCommand::DecideStationUse(_, _, reply) => { let _ = reply.send(Err(reason)) }
+    DeviceCommand::RevokeStationUse(_, _, _, reply) => { let _ = reply.send(Err(reason)) }
+    DeviceCommand::PrepareRigTunnel(_, _, _, _, _, reply) => {
+      let _ = reply.send(Err(RigTunnelError::{ status: 503, message: reason }))
+    }
+    DeviceCommand::AttachRigTunnel(_, _, _, _, _, _, _, _, client_fd, _, _, reply) => {
+      tcp_close(w, client_fd)
+      let _ = reply.send(Err(RigTunnelError::{ status: 503, message: reason }))
+    }
+    DeviceCommand::PostMode(_, reply) => { let _ = reply.send(Err(reason)) }
+  }
+}
+
 fn run_devices_actor(
   w : World,
   cfg : DevicesConfig,
@@ -479,6 +519,15 @@ fn run_devices_actor(
         if stop { break }
       }
       if stop { break }
+    }
+    // Close mailbox & drain all queued requests with Err("shutting down") BEFORE joining workers,
+    // preventing listener/door workers from deadlocking on `reply.recv()` during shutdown.
+    mailbox.stop()
+    while true {
+      match mailbox.receive() {
+        None => break
+        Some(cmd) => reject_command(w, cmd, "devices actor shutting down")
+      }
     }
     for k in phones.keys() {
       match phones.get(k) {

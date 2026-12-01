@@ -40,6 +40,7 @@ function signGrant(body, signer) {
 const sub = "user-lin";
 const ws = "ws-interop";
 const rig = "a".repeat(64);
+const rig2 = "c".repeat(64);
 const station = "b".repeat(64);
 const device = "0123456789abcdef";
 const nowSecs = Math.floor(Date.now() / 1000);
@@ -156,15 +157,59 @@ const grantB = signGrant(
   devB,
 );
 
+// Matching request ID for post-restart retry test (proves rejection happens at lock-chain key check, NOT request ID mismatch!).
+const grantBRetry = signGrant(
+  {
+    v: 1,
+    sub,
+    ws,
+    rig,
+    station,
+    session: "sess-b",
+    chat: "CHAT/2",
+    request: "req-interop-b-retry",
+    title: "Device B retry",
+    by: "lin@example.com",
+    timeout: { kind: "fixed", seconds: 3600 },
+    at: nowSecs - 10,
+    exp: nowSecs + 3600,
+    device,
+  },
+  devB,
+);
+
+// Matching request ID for second rig (`rig2`) owned by same person: stale chain2 must NOT roll back rig1's chain3!
+const grantBRig2 = signGrant(
+  {
+    v: 1,
+    sub,
+    ws,
+    rig: rig2,
+    station,
+    session: "sess-b2",
+    chat: "CHAT/3",
+    request: "req-interop-b-rig2",
+    title: "Device B on Rig 2",
+    by: "lin@example.com",
+    timeout: { kind: "fixed", seconds: 3600 },
+    at: nowSecs - 10,
+    exp: nowSecs + 3600,
+    device,
+  },
+  devB,
+);
+
 // 2. Build and run the Pion verifier against the EXACT same Node-produced JSON:
 const dir = mkdtempSync(join(tmpdir(), "host-devices-interop-"));
 try {
-  writeFileSync(join(dir, "meta.json"), JSON.stringify({ ws, rig, station, sub, genesis: h0, device }));
+  writeFileSync(join(dir, "meta.json"), JSON.stringify({ ws, rig, rig2, station, sub, genesis: h0, device }));
   writeFileSync(join(dir, "chain2.json"), JSON.stringify(chain2));
   writeFileSync(join(dir, "chain3.json"), JSON.stringify(chain3));
   writeFileSync(join(dir, "fork_chain.json"), JSON.stringify(forkChain));
   writeFileSync(join(dir, "grant_a.json"), JSON.stringify(grantA));
   writeFileSync(join(dir, "grant_b.json"), JSON.stringify(grantB));
+  writeFileSync(join(dir, "grant_b_retry.json"), JSON.stringify(grantBRetry));
+  writeFileSync(join(dir, "grant_b_rig2.json"), JSON.stringify(grantBRig2));
 
   const binPath = join(dir, "rig_interop_check");
   execFileSync(pionc, ["build", join(repoRoot, "pion/station-host/host_devices/tests/rig_interop_check"), "-o", binPath], {

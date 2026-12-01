@@ -39,6 +39,7 @@ fn main(w : World) -> Unit {
   }
   let ws = get_s("ws")
   let rig_id = get_s("rig")
+  let rig2_id = get_s("rig2")
   let station_id = get_s("station")
   let owner_sub = get_s("sub")
   let genesis = get_s("genesis")
@@ -50,6 +51,8 @@ fn main(w : World) -> Unit {
   let fork_chain = read_text(w, dir + "/fork_chain.json")
   let grant_a_str = read_text(w, dir + "/grant_a.json")
   let grant_b_str = read_text(w, dir + "/grant_b.json")
+  let grant_b_retry_str = read_text(w, dir + "/grant_b_retry.json")
+  let grant_b_rig2_str = read_text(w, dir + "/grant_b_rig2.json")
 
   let grant_a = match rig_signed_proto::SignedRigGrant::from_json(grant_a_str) {
     Ok(g) => g
@@ -59,46 +62,47 @@ fn main(w : World) -> Unit {
     Ok(g) => g
     Err(e) => { debug_assert(false, "grant_b decode: " + e); return }
   }
+  let grant_b_retry = match rig_signed_proto::SignedRigGrant::from_json(grant_b_retry_str) {
+    Ok(g) => g
+    Err(e) => { debug_assert(false, "grant_b_retry decode: " + e); return }
+  }
+  let grant_b_rig2 = match rig_signed_proto::SignedRigGrant::from_json(grant_b_rig2_str) {
+    Ok(g) => g
+    Err(e) => { debug_assert(false, "grant_b_rig2 decode: " + e); return }
+  }
 
+  // 1-4. Authoritative genesis-keyed store: chain2 -> grant_b ok -> chain3 removes B -> stale chain2 no-op -> fork rejected!
+  let store0 = match host_devices::DevicesStore::open(dir + "/auth0.db", ws) {
+    Ok(s) => s
+    Err(e) => { debug_assert(false, "open auth0: " + e); return }
+  }
   let rig = host_devices::RigState::new(rig_id, ws, owner_sub, genesis, rig_proto::StationMode::Tasks, false)
   rig.attach_device(rig_proto::RigDeviceSpec::{ id: dev_id, name: "dev", kind: "tcp", target: "127.0.0.1:9999", open: false, settings: 0L })
 
-  // 1. Accept production chain2 (genesis A + device B) and verify grant signed by B.
-  match rig.take_person_chain(chain2) {
-    Ok(_) => ()
+  let vc2 = match store0.advance_person_chain(genesis, owner_sub, chain2, now_secs) {
+    Ok(v) => v
     Err(e) => { debug_assert(false, "chain2 rejected: " + e); return }
   }
-  match rig.apply_signed_grant(station_id, grant_b, None, now_secs) {
-    Ok(_) => ()
-    Err(e) => { debug_assert(false, "grant_b rejected under chain2: " + e); return }
-  }
+  debug_assert(rig.apply_signed_grant(station_id, grant_b, vc2.keys, now_secs).is_ok(), "grant_b valid under chain2")
 
-  // 2. Advance to chain3 (device.remove B): B's grant must now be rejected!
   let _ = rig.verified_grants.remove(grant_b.body.request)
-  match rig.take_person_chain(chain3) {
-    Ok(_) => ()
+  let vc3 = match store0.advance_person_chain(genesis, owner_sub, chain3, now_secs) {
+    Ok(v) => v
     Err(e) => { debug_assert(false, "chain3 rejected: " + e); return }
   }
-  match rig.apply_signed_grant(station_id, grant_b, None, now_secs) {
-    Ok(_) => { debug_assert(false, "grant_b MUST be rejected after device.remove"); return }
-    Err(_) => ()
-  }
+  debug_assert(rig.apply_signed_grant(station_id, grant_b, vc3.keys, now_secs).is_err(), "grant_b rejected after device.remove")
 
-  // 3. Monotonicity: replaying stale shorter chain2 must NOT roll back chain3 or restore B!
-  match rig.take_person_chain(chain2) {
-    Ok(_) => ()
-    Err(e) => { debug_assert(false, "valid prefix chain2 should be accepted as no-op: " + e); return }
+  let vc_stale = match store0.advance_person_chain(genesis, owner_sub, chain2, now_secs) {
+    Ok(v) => v
+    Err(e) => { debug_assert(false, "stale prefix chain2 should be no-op: " + e); return }
   }
-  match rig.apply_signed_grant(station_id, grant_b, None, now_secs) {
-    Ok(_) => { debug_assert(false, "stale chain2 MUST NOT restore removed device B"); return }
-    Err(_) => ()
-  }
+  debug_assert(rig.apply_signed_grant(station_id, grant_b, vc_stale.keys, now_secs).is_err(), "stale chain2 must not restore B")
 
-  // 4. Forked chain (different entry at seq 1) MUST be rejected with "at odds"!
-  match rig.take_person_chain(fork_chain) {
+  match store0.advance_person_chain(genesis, owner_sub, fork_chain, now_secs) {
     Ok(_) => { debug_assert(false, "forked chain MUST be rejected"); return }
-    Err(e) => debug_assert(e.contains("at odds"), "expected 'at odds' error, got: " + e)
+    Err(e) => debug_assert(e.contains("at odds"), "expected 'at odds', got: " + e)
   }
+  store0.close()
 
   // 5. Cold-start SQLite reload with Node-persisted `chain` + `signed` (grant_a signed by A)!
   let db_path = dir + "/cold_reload.db"
@@ -129,21 +133,21 @@ fn main(w : World) -> Unit {
     }
     debug_assert(svc.register_rig(rig_id, ws, owner_sub, genesis, rig_proto::StationMode::Tasks, true).is_ok(), "register rig held")
     debug_assert(svc.attach_rig_device(rig_id, rig_proto::RigDeviceSpec::{ id: dev_id, name: "dev", kind: "tcp", target: "127.0.0.1:9999", open: false, settings: 0L }).is_ok(), "attach dev")
-    match svc.reload_rig_grants(rig_id) {
-      Ok(_) => ()
-      Err(e) => { debug_assert(false, "cold reload_rig_grants failed: " + e); return }
-    }
+    debug_assert(svc.reload_rig_grants(rig_id).is_ok(), "cold reload")
     let rigs_json = match svc.get_rigs(ws) {
       Ok(j) => j
       Err(e) => { debug_assert(false, "get_rigs: " + e); return }
     }
-    debug_assert(rigs_json.contains("\"held\":false") && rigs_json.contains(grant_a.body.request), "cold reload must unhold and expose verified grant_a")
+    debug_assert(rigs_json.contains("\"held\":false") && rigs_json.contains(grant_a.body.request), "cold reload exposes verified grant_a")
     svc.stop()
   })
 
-  // 6. P0 Restart regression: approve device B's grant under chain2 -> separately call SetRigPersonChain(chain3)
-  //    (removing device B WITHOUT modifying B's grant row) -> restart cold reload -> B's old grant AND new grant are REJECTED!
-  let db_p0 = dir + "/p0_restart.db"
+  // 6. P0 Restart + Two-Rig Same-Owner regression:
+  //    - Rig-1 approves device B under chain2, then advances genesis chain to chain3 (`device.remove` B).
+  //    - Rig-2 (same owner & genesis!) receives `DecideStationUse` with stale chain2 + matching-ID `grant_b_rig2`:
+  //      MUST reject at lock-chain key check (NOT overwrite chain3 with chain2!).
+  //    - Cold-start restart: neither Rig-1's old grant_b NOR a matching-ID retry `grant_b_retry` is accepted!
+  let db_p0 = dir + "/p0_two_rigs.db"
   let tok1 = host_runtime::CancelToken::new()
   scope(w, fn(s : Scope) -> Unit {
     let svc1 = match host_devices::DevicesService::start(
@@ -155,39 +159,42 @@ fn main(w : World) -> Unit {
       Ok(sv) => sv
       Err(e) => { debug_assert(false, "start svc1: " + e); return }
     }
-    debug_assert(svc1.register_rig(rig_id, ws, owner_sub, genesis, rig_proto::StationMode::Tasks, false).is_ok(), "reg svc1")
-    debug_assert(svc1.attach_rig_device(rig_id, rig_proto::RigDeviceSpec::{ id: dev_id, name: "dev", kind: "tcp", target: "127.0.0.1:9999", open: false, settings: 0L }).is_ok(), "attach svc1")
-    // Insert pending row matching grant_b's request id so decide_station_use approves it with chain2.
+    debug_assert(svc1.register_rig(rig_id, ws, owner_sub, genesis, rig_proto::StationMode::Tasks, false).is_ok(), "reg rig1")
+    debug_assert(svc1.register_rig(rig2_id, ws, owner_sub, genesis, rig_proto::StationMode::Tasks, false).is_ok(), "reg rig2")
+    debug_assert(svc1.attach_rig_device(rig_id, rig_proto::RigDeviceSpec::{ id: dev_id, name: "dev", kind: "tcp", target: "127.0.0.1:9999", open: false, settings: 0L }).is_ok(), "attach rig1")
+    debug_assert(svc1.attach_rig_device(rig2_id, rig_proto::RigDeviceSpec::{ id: dev_id, name: "dev", kind: "tcp", target: "127.0.0.1:9999", open: false, settings: 0L }).is_ok(), "attach rig2")
     let raw1 = match sqlite_ffi::Db::open(db_p0, sqlite_ffi::default_rw_flags(), 5000) {
       Ok(d) => d
       Err(_) => { debug_assert(false, "open raw1"); return }
     }
     let pend_b = "{\"id\":\"" + grant_b.body.request + "\",\"ws\":\"" + ws + "\",\"session\":\"sess-b\",\"chat\":\"CHAT/2\",\"station\":\"" + station_id + "\",\"rig\":\"" + rig_id + "\",\"owner\":\"" + owner_sub + "\",\"reason\":\"b\",\"status\":\"pending\",\"at\":" + (now_secs - 10L).to_string() + ",\"device\":\"" + dev_id + "\"}"
+    let pend_b2 = "{\"id\":\"" + grant_b_rig2.body.request + "\",\"ws\":\"" + ws + "\",\"session\":\"sess-b2\",\"chat\":\"CHAT/3\",\"station\":\"" + station_id + "\",\"rig\":\"" + rig2_id + "\",\"owner\":\"" + owner_sub + "\",\"reason\":\"b2\",\"status\":\"pending\",\"at\":" + (now_secs - 10L).to_string() + ",\"device\":\"" + dev_id + "\"}"
     debug_assert(raw1.exec("INSERT INTO rig_requests (id, ws, session, rig, owner, status, body) VALUES ('" + grant_b.body.request + "','" + ws + "','sess-b','" + rig_id + "','" + owner_sub + "','pending','" + pend_b + "');").is_ok(), "ins pend_b")
+    debug_assert(raw1.exec("INSERT INTO rig_requests (id, ws, session, rig, owner, status, body) VALUES ('" + grant_b_rig2.body.request + "','" + ws + "','sess-b2','" + rig2_id + "','" + owner_sub + "','pending','" + pend_b2 + "');").is_ok(), "ins pend_b2")
     let _ = raw1.close()
+
     debug_assert(
       svc1.decide_station_use(
-        rig_use_proto::StationUseDecision::{
-          request_id: grant_b.body.request,
-          workspace: ws,
-          approve: true,
-          exp: None,
-          thread: None,
-          card_n: None,
-          viewer: "lin@example.com",
-          signed_grant: Some(grant_b.to_json_value()),
-          chain_json: Some(chain2),
-        },
+        rig_use_proto::StationUseDecision::{ request_id: grant_b.body.request, workspace: ws, approve: true, exp: None, thread: None, card_n: None, viewer: "lin@example.com", signed_grant: Some(grant_b.to_json_value()), chain_json: Some(chain2) },
         owner_sub,
       ).is_ok(),
-      "approve grant_b under chain2",
+      "approve grant_b on rig1 under chain2",
     )
-    // Separately deliver device.remove via SetRigPersonChain(chain3) without touching grant_b row!
-    debug_assert(svc1.set_rig_person_chain(rig_id, chain3).is_ok(), "SetRigPersonChain(chain3) persists independently")
+    // Rig-1 advances authoritative genesis chain to chain3 (`device.remove` B).
+    debug_assert(svc1.set_rig_person_chain(rig_id, chain3).is_ok(), "rig1 advances to chain3")
+
+    // Rig-2 receives stale chain2 + matching-ID grant_b_rig2 -> MUST fail at lock-chain key check (NOT overwrite chain3)!
+    match svc1.decide_station_use(
+      rig_use_proto::StationUseDecision::{ request_id: grant_b_rig2.body.request, workspace: ws, approve: true, exp: None, thread: None, card_n: None, viewer: "lin@example.com", signed_grant: Some(grant_b_rig2.to_json_value()), chain_json: Some(chain2) },
+      owner_sub,
+    ) {
+      Ok(_) => debug_assert(false, "rig2 MUST reject removed device B even when brought with stale chain2")
+      Err(e) => debug_assert(e.contains("not on this rig's person's own lock"), "expected lock-chain key refusal on rig2, got: " + e)
+    }
     svc1.stop()
   })
 
-  // Cold-start svc2 on same DB:
+  // Cold-start svc2 on same DB: verify neither rig1 nor rig2 accepts B, AND matching-ID `grant_b_retry` fails at lock-chain key check!
   let tok2 = host_runtime::CancelToken::new()
   scope(w, fn(s : Scope) -> Unit {
     let svc2 = match host_devices::DevicesService::start(
@@ -199,51 +206,40 @@ fn main(w : World) -> Unit {
       Ok(sv) => sv
       Err(e) => { debug_assert(false, "start svc2: " + e); return }
     }
-    debug_assert(svc2.register_rig(rig_id, ws, owner_sub, genesis, rig_proto::StationMode::Tasks, true).is_ok(), "reg svc2 held")
-    debug_assert(svc2.attach_rig_device(rig_id, rig_proto::RigDeviceSpec::{ id: dev_id, name: "dev", kind: "tcp", target: "127.0.0.1:9999", open: false, settings: 0L }).is_ok(), "attach svc2")
-    match svc2.reload_rig_grants(rig_id) {
-      Ok(_) => ()
-      Err(e) => { debug_assert(false, "svc2 reload_rig_grants failed: " + e); return }
-    }
-    // B's old grant MUST NOT be active after restart!
+    debug_assert(svc2.register_rig(rig_id, ws, owner_sub, genesis, rig_proto::StationMode::Tasks, true).is_ok(), "reg rig1 held")
+    debug_assert(svc2.register_rig(rig2_id, ws, owner_sub, genesis, rig_proto::StationMode::Tasks, true).is_ok(), "reg rig2 held")
+    debug_assert(svc2.attach_rig_device(rig_id, rig_proto::RigDeviceSpec::{ id: dev_id, name: "dev", kind: "tcp", target: "127.0.0.1:9999", open: false, settings: 0L }).is_ok(), "attach rig1")
+    debug_assert(svc2.attach_rig_device(rig2_id, rig_proto::RigDeviceSpec::{ id: dev_id, name: "dev", kind: "tcp", target: "127.0.0.1:9999", open: false, settings: 0L }).is_ok(), "attach rig2")
+    debug_assert(svc2.reload_rig_grants(rig_id).is_ok(), "reload rig1")
+    debug_assert(svc2.reload_rig_grants(rig2_id).is_ok(), "reload rig2")
     let rj2 = match svc2.get_rigs(ws) {
       Ok(j) => j
       Err(e) => { debug_assert(false, "get_rigs2: " + e); return }
     }
-    debug_assert(rj2.contains("\"held\":false") && !rj2.contains(grant_b.body.request), "removed device B's old grant must NOT survive restart")
+    debug_assert(!rj2.contains(grant_b.body.request) && !rj2.contains(grant_b_rig2.body.request), "removed device B grants absent after restart")
     match svc2.prepare_rig_tunnel(ws, rig_id, station_id, "sess-b", dev_id) {
-      Err(e) => debug_assert(e.status == 403, "removed device B must get 403 after restart")
-      Ok(_) => debug_assert(false, "removed device B MUST NOT be authorized after restart")
+      Err(e) => debug_assert(e.status == 403, "removed device B gets 403 on rig1")
+      Ok(_) => debug_assert(false, "removed device B must be denied on rig1")
     }
-    // New grant signed by B MUST ALSO be rejected after restart!
-    let ask_new = match svc2.ask_station_use(
-      rig_use_proto::StationUseRequest::{ workspace: ws, station: station_id, session: "sess-b", rig_id: rig_id, device_id: Some(dev_id), reason: "retry", timeout_secs: 3600L },
+    // Insert pending row with EXACT matching ID `req-interop-b-retry` so refusal proves lock-chain key check!
+    let raw2 = match sqlite_ffi::Db::open(db_p0, sqlite_ffi::default_rw_flags(), 5000) {
+      Ok(d) => d
+      Err(_) => { debug_assert(false, "open raw2"); return }
+    }
+    let pend_retry = "{\"id\":\"" + grant_b_retry.body.request + "\",\"ws\":\"" + ws + "\",\"session\":\"sess-b\",\"chat\":\"CHAT/2\",\"station\":\"" + station_id + "\",\"rig\":\"" + rig_id + "\",\"owner\":\"" + owner_sub + "\",\"reason\":\"retry\",\"status\":\"pending\",\"at\":" + (now_secs - 10L).to_string() + ",\"device\":\"" + dev_id + "\"}"
+    debug_assert(raw2.exec("INSERT INTO rig_requests (id, ws, session, rig, owner, status, body) VALUES ('" + grant_b_retry.body.request + "','" + ws + "','sess-b','" + rig_id + "','" + owner_sub + "','pending','" + pend_retry + "');").is_ok(), "ins pend_retry")
+    let _ = raw2.close()
+    match svc2.decide_station_use(
+      rig_use_proto::StationUseDecision::{ request_id: grant_b_retry.body.request, workspace: ws, approve: true, exp: None, thread: None, card_n: None, viewer: "lin@example.com", signed_grant: Some(grant_b_retry.to_json_value()), chain_json: Some(chain2) },
       owner_sub,
     ) {
-      Ok(r) => r
-      Err(e) => { debug_assert(false, e); return }
+      Ok(_) => debug_assert(false, "matching-ID grant_b_retry MUST be rejected after restart")
+      Err(e) => debug_assert(e.contains("not on this rig's person's own lock"), "expected lock-chain key refusal on retry, got: " + e)
     }
-    debug_assert(
-      svc2.decide_station_use(
-        rig_use_proto::StationUseDecision::{
-          request_id: ask_new.id,
-          workspace: ws,
-          approve: true,
-          exp: None,
-          thread: None,
-          card_n: None,
-          viewer: "lin@example.com",
-          signed_grant: Some(grant_b.to_json_value()),
-          chain_json: Some(chain2),
-        },
-        owner_sub,
-      ).is_err(),
-      "new grant from removed device B with stale chain2 must be rejected after restart",
-    )
     svc2.stop()
   })
 
-  // 7. P1 Cold-start Rig idle-expiry regression: persisted last_used_at = now - 7200s (2h ago) MUST NOT resurrect on restart!
+  // 7. P1 Cold-start Rig idle-expiry regression: persisted last_used_at = now - 7200s MUST NOT resurrect on restart!
   let db_idle = dir + "/idle_reload.db"
   let st_idle = match host_devices::DevicesStore::open(db_idle, ws) {
     Ok(s) => s
