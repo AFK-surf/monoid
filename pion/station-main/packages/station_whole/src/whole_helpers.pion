@@ -102,6 +102,13 @@ fn mcp_json_reply(j : base_codec::Json) -> station_tools::ToolReply {
   station_tools::text_reply(base_codec::json_stringify(j))
 }
 
+fn mcp_result_reply(r : Result[base_codec::Json, String]) -> station_tools::ToolReply {
+  match r {
+    Ok(res) => mcp_json_reply(res)
+    Err(e) => station_tools::error_reply(e)
+  }
+}
+
 fn sql_row_str(row : Map[String, base_codec::Json], col : String, def : String = "") -> String {
   match row.get(col) {
     Some(base_codec::Json::Str(s)) => s
@@ -184,6 +191,78 @@ fn new_message(
   }
 }
 
+/// 1:1 with Node `ensureConversationChat` (`station/src/sessions/lifecycle.ts:119`):
+/// look up the session's own still.fail chat by `home = COALESCE(conv, key)` (never
+/// falling back to arbitrary Slack/Feishu threads in `thread_sessions`), creating it via
+/// `Store::ensure_thread` + `active_conversation_members` + `Store::join_thread` if absent.
+/// Returns `(thread_id, created)`.
+pub fn ensure_conversation_chat_thread(
+  st : station_store::Store,
+  skey : String,
+  viewer : station_api::Viewer,
+  title_opt : Option[String],
+  now_ms : Int64,
+) -> Result[(Int64, Bool), station_api::ApiError] {
+  let srow = match st.get_session(skey) {
+    Ok(Some(r)) => r
+    Ok(None) => return Err(api_not_found("unknown session " + skey))
+    Err(e) => return Err(api_internal(e.message))
+  }
+  if !station_api::sees_workspace(viewer, srow.ws) {
+    return Err(api_not_found("unknown session " + skey))
+  }
+  let anchor = match station_store::conversation_of(st.db, skey) {
+    Ok(a) if a.length() > 0 => a
+    _ => skey
+  }
+  match st.db.first(
+    "SELECT id FROM threads WHERE surface = 'chat' AND channel = 'CHAT' AND (home = ?1 OR home = ?2) ORDER BY id ASC LIMIT 1",
+    [base_codec::json_str(anchor), base_codec::json_str(skey)],
+  ) {
+    Ok(Some(r)) => match sql_row_opt_i64(r, "id") {
+      Some(id) => return Ok((id, false))
+      None => ()
+    }
+    _ => ()
+  }
+  let req_title = match title_opt {
+    Some(t) if t.trim().length() > 0 => Some(station_common::truncate_utf16(t.trim(), 80))
+    _ => match st.get_session(anchor) {
+      Ok(Some(ar)) => ar.title
+      _ => srow.title
+    }
+  }
+  let mut seq : Int64 = 1L
+  let mut thread_ts = station_store::format_message_ts(now_ms, seq)
+  while seq < 1000L {
+    match st.db.first(
+      "SELECT 1 FROM threads WHERE surface = 'chat' AND channel = 'CHAT' AND thread_ts = ?1 LIMIT 1",
+      [base_codec::json_str(thread_ts)],
+    ) {
+      Ok(Some(_)) => {
+        seq = seq + 1L
+        thread_ts = station_store::format_message_ts(now_ms, seq)
+      }
+      _ => break
+    }
+  }
+  let tid = match st.ensure_thread("chat", "CHAT", thread_ts, req_title, Some(viewer.email), now_ms, home=Some(anchor)) {
+    Ok(id) => id
+    Err(e) => return Err(api_internal(e.message))
+  }
+  let members = match station_store::active_conversation_members(st.db, anchor, skey) {
+    Ok(ms) if ms.length() > 0 => ms
+    _ => [skey]
+  }
+  for mi in 0..<members.length() {
+    match st.join_thread(tid, members[mi], "chat", now_ms) {
+      Ok(_) => ()
+      Err(e) => return Err(api_internal(e.message))
+    }
+  }
+  Ok((tid, true))
+}
+
 /// Constant-time lookup of `candidate` token, falling back to a single indexed SQLite
 /// `sessions` lookup on memory miss (1:1 with Node `store.ts` `sessionKeyByToken`).
 pub fn WholeAgents::resolve_token_ct_in_store(
@@ -209,18 +288,9 @@ pub fn WholeAgents::resolve_token_ct_in_store(
     Ok(Some(r)) => r
     _ => return None
   }
-  let key = match row.get("key") {
-    Some(base_codec::Json::Str(s)) => s
-    _ => ""
-  }
-  let rt = match row.get("runtime") {
-    Some(base_codec::Json::Str(s)) => s
-    _ => "claude"
-  }
-  let tok = match row.get("token") {
-    Some(base_codec::Json::Str(s)) => s
-    _ => ""
-  }
+  let key = sql_row_str(row, "key")
+  let rt = sql_row_str(row, "runtime", def="claude")
+  let tok = sql_row_str(row, "token")
   if key.length() == 0 || tok.length() == 0 || tok.starts_with("revoked:") || !ct_eq_str(tok, candidate) {
     return None
   }
