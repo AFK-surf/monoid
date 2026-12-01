@@ -369,7 +369,7 @@ test("/v1/events personal_lock push: skips already-pinned head, advances monoton
 test("workspace lock open() on 409 lock_exists with winning genesis: fails closed, never holds unconfirmed Cloud chain, and never sends DELETE /lock", async () => {
   const g = grant();
   const winnerSigner = elsewhere();
-  const r = await rig(() => ({}));
+  const r = await rig(() => ({}), undefined, undefined, [], undefined, [], { members: [{ sub: "s1", email: "a@x.com", role: "owner" }] });
   const inner = r.core.inner;
   const e = next("ws", null, r.host.nowMs() / 1000, "genesis", {
     owner: "s1", origins: ["https://stillfail.test"], rp_id: "stillfail.test", cloud_keys: g.keys,
@@ -670,30 +670,35 @@ test("personal lock cloudNotified and #syncFromCloud handle shorter same-root wi
   }
 });
 
-test("concurrent workspace lock open(): pausing first device's station delivery across >5m never lets either device DELETE the winning genesis, and carry() resumes delivery so both devices, station, and Cloud converge on A's root (Astra P1 #1)", async () => {
+test("workspace lock open() reset & pause safety: >5m paused delivery never deletes Cloud root, lost-ACK then reset never re-installs old root, and offline owner open() after reset fails closed with 0 station POSTs (Opus P1 & Astra P1 #1)", async () => {
   const ST = "aa".repeat(32);
-  let stationDeliveryPaused = true;
   let stationChain: Entry[] = [];
+  let stationPosts = 0;
+  let loseStationAck = false;
   let deletes = 0;
   const ownerView = { members: [{ sub: "s1", email: "a@x.com", role: "owner" }] };
-  // Shared workspace Cloud between Device A and Device B.
   const rA = await rig(() => ({}), undefined, ST, [], undefined, [], ownerView);
   const innerA = rA.core.inner;
   const rB = await rig(() => ({}), undefined, ST, [], undefined, [], ownerView);
   const innerB = rB.core.inner;
   rA.cloud.devices.set("ws", [{ device: ME, base: ME, sub: "s1", kind: "app", label: "Mac A", last_seen: 1000 }]);
-  // Share one Cloud lock store (`rA.cloud`) across both Device A and Device B.
+  let stationDown = false;
   const wireStation = (inner: typeof innerA) => {
     inner.stations.requests.call = (addr, method, path, body) => {
       if (addr.station === ST && path.startsWith("/lock")) {
+        if (stationDown) return Effect.fail(new CoreError("offline", "station down"));
         if (method === "GET") {
           const h = stationChain.length === 0 ? null : { seq: stationChain.length - 1, hash: entryHash(stationChain.at(-1)!), genesis: entryHash(stationChain[0]!) };
           return Effect.succeed({ head: h, entries: [...stationChain], serves: ["told", "forks"] });
         }
         if (method === "POST" && path === "/lock" && body && typeof body === "object" && Array.isArray((body as { entries?: Entry[] }).entries)) {
-          if (stationDeliveryPaused) return Effect.fail(new CoreError("offline", "station delivery paused"));
+          stationPosts++;
           const es = (body as { entries: Entry[] }).entries;
           if (stationChain.length === 0) stationChain = [...es];
+          if (loseStationAck) {
+            stationDown = true;
+            return Effect.fail(new CoreError("network", "ack lost after station persisted"));
+          }
           const h = { seq: stationChain.length - 1, hash: entryHash(stationChain.at(-1)!), genesis: entryHash(stationChain[0]!) };
           return Effect.succeed({ taken: es.length, head: h });
         }
@@ -718,76 +723,64 @@ test("concurrent workspace lock open(): pausing first device's station delivery 
   wireCloud(rA);
   wireCloud(rB);
 
-  // 1. Device A wins Cloud CAS with genesisA, while station delivery to ST is paused (ST still returns head: null).
+  // 1. Device A calls open(): Cloud CAS commits genesisA, ST persists it, then ST drops before returning the ACK!
+  loseStationAck = true;
   const openedA = (await rA.ask("lock.open", { workspace: "ws" })) as { head: Head };
   const genesisAHash = openedA.head.genesis;
-  assert.equal(stationChain.length, 0, "station ST has not yet received genesisA");
-  assert.equal(held(innerA, "ws")?.head?.genesis, genesisAHash, "Device A holds its Cloud-committed genesisA");
+  assert.equal(stationChain.length, 1, "station ST persisted genesisA before ACK was lost");
+  assert.ok(held(innerA, "ws")?.head == null || held(innerA, "ws")?.cloudOnly === true, "Device A never got station confirmation");
 
-  // 2. Advance clock PAST 5 minutes (360s) while station delivery is STILL paused!
-  await rA.host.time.pass(360_000);
+  // 2. While ST is offline, Device B falls back to Cloud (`readOnce` -> `cloudOnly: true`), then >5m passes.
+  await innerB.runner.run(read(innerB, "ws"));
   await rB.host.time.pass(360_000);
+  await rA.host.time.pass(360_000);
+  stationDown = false;
 
-  // 3. Device A refreshes across >5m pause -> MUST retain genesisA and send 0 DELETEs!
+  // 3. Admin runs `stillfail lock reset` on ST (wiping ST's disk), while Cloud still retains genesisA!
+  stationChain = [];
+  loseStationAck = false;
+  stationPosts = 0;
+
+  // 4. Device A (which never received the open() ACK) refreshes -> MUST send 0 station POSTs & NEVER re-install genesisA!
   await innerA.runner.run(read(innerA, "ws"));
   await rA.host.time.pass(200);
-  assert.equal(deletes, 0, "Device A refresh >5m into paused delivery sends 0 DELETEs");
-  assert.equal(held(innerA, "ws")?.head?.genesis, genesisAHash, "Device A keeps unconfirmed genesisA");
+  assert.equal(stationPosts, 0, "refresh after lost-ACK + station reset MUST send 0 station POSTs");
+  assert.equal(stationChain.length, 0, "old genesis MUST NOT be re-installed onto reset station");
+  assert.equal(deletes, 0, "unconfirmed opener sends 0 DELETEs");
 
-  // 4. Device B races open() and refreshes >5m into paused delivery -> 409 lock_exists, 0 DELETEs, Cloud keeps genesisA!
+  // 5. Device B (which only saw genesisA via Cloud fallback `cloudOnly: true`) refreshes -> releases local view with 0 DELETEs!
+  await innerB.runner.run(read(innerB, "ws"));
+  await rB.host.time.pass(200);
+  assert.equal(held(innerB, "ws")?.head ?? null, null, "cloudOnly view released cleanly when station is empty");
+  assert.equal(deletes, 0, "cloudOnly reader MUST NOT delete Cloud root");
+
+  // 6. Offline owner B (who missed reset, while Cloud still keeps genesisA with B admitted) calls open() ->
+  // MUST fail closed with 409 lock_exists, 0 station POSTs, 0 DELETEs, NEVER re-installing old genesisA!
   await assert.rejects(
     rB.ask("lock.open", { workspace: "ws" }),
     (e: unknown) => (e as { code?: string })?.code === "lock_exists",
   );
-  assert.equal(deletes, 0, "Device B open() >5m into paused delivery sends 0 DELETEs");
-  assert.equal(held(innerB, "ws")?.head ?? null, null, "Device B must not hold Cloud's unconfirmed chain on lock_exists");
-  await innerB.runner.run(read(innerB, "ws"));
-  await rB.host.time.pass(200);
-  assert.equal(deletes, 0, "Device B refresh >5m into paused delivery sends 0 DELETEs");
-  assert.equal(entryHash(rA.cloud.chains.get("ws")![0]!), genesisAHash, "Cloud STILL retains A's winning root");
-
-  // 5. Pause lifts: Device A's refresh triggers carry() to deliver genesisA to ST, then Device B refreshes -> ALL converge on genesisA!
-  stationDeliveryPaused = false;
-  await innerA.runner.run(read(innerA, "ws"));
-  await rA.host.time.pass(200);
-  assert.equal(stationChain.length, 1, "carry() resumed and delivered genesisA to station ST");
-  assert.equal(entryHash(stationChain[0]!), genesisAHash, "station ST pins A's exact winning root");
-  await innerB.runner.run(read(innerB, "ws"));
-  await rB.host.time.pass(200);
-  assert.equal(deletes, 0, "entire recovery sends 0 DELETEs");
-  assert.equal(held(innerA, "ws")?.head?.genesis, genesisAHash, "Device A holds A's root");
-  assert.equal(held(innerB, "ws")?.head?.genesis, genesisAHash, "Device B converges to A's root");
-  assert.equal(entryHash(rA.cloud.chains.get("ws")![0]!), genesisAHash, "Cloud holds A's root");
-
-  // 6. Astra P1 #3: carry() parsed production `{ taken, head }` and confirmed ST; if ST is reset right after carry()'s
-  // POST before any subsequent GET, the next refresh detects the reset cleanly and does NOT re-install genesisA!
-  stationChain = [];
-  let postAfterReset = 0;
-  const prevCallA = innerA.stations.requests.call;
-  innerA.stations.requests.call = (addr, method, path, body, opts) => {
-    if (addr.station === ST && method === "POST" && path === "/lock") postAfterReset++;
-    return prevCallA(addr, method, path, body, opts);
-  };
-  await innerA.runner.run(read(innerA, "ws"));
-  await rA.host.time.pass(200);
-  assert.equal(postAfterReset, 0, "refresh after post-carry reset MUST NOT re-install the cleared genesis");
-  assert.equal(held(innerA, "ws")?.head ?? null, null, "reset detected cleanly after carry() confirmation");
+  assert.equal(stationPosts, 0, "409 lock_exists MUST send 0 station POSTs (never re-install reset genesis)");
+  assert.equal(stationChain.length, 0, "reset station remains empty");
+  assert.equal(deletes, 0, "open() on 409 lock_exists sends 0 DELETEs");
+  assert.equal(entryHash(rA.cloud.chains.get("ws")![0]!), genesisAHash, "Cloud copy untouched without verified reset");
 });
 
-test("interleaved parallel readLockOnce: stale pre-confirmation head:null never deletes a newly confirmed workspace root (Astra P1 #2)", async () => {
+test("interleaved parallel readLockOnce: stale pre-confirmation head:null never deletes a newly confirmed workspace root (Astra R5 P1 #2)", async () => {
   const ST = "aa".repeat(32);
   const g = grant();
   const r = await rig(() => ({}), undefined, ST, [], undefined, [], { members: [{ sub: "s1", email: "a@x.com", role: "owner" }] });
   const inner = r.core.inner;
   r.cloud.devices.set("ws", [{ device: ME, base: ME, sub: "s1", kind: "app", label: "Mac A", last_seen: 1000 }]);
   let stationChain: Entry[] = [];
-  let pausePost = true;
   let deletes = 0;
   const devicesStarted = Deferred.makeUnsafe<void>();
   const devicesRelease = Deferred.makeUnsafe<void>();
   let holdFirstDevices = false;
+  let stationDown = false;
   inner.stations.requests.call = (addr, method, path, body) => {
     if (addr.station === ST) {
+      if (stationDown) return Effect.fail(new CoreError("offline", "down"));
       if (method === "GET" && path.startsWith("/lock/devices")) {
         if (holdFirstDevices) {
           holdFirstDevices = false;
@@ -804,9 +797,7 @@ test("interleaved parallel readLockOnce: stale pre-confirmation head:null never 
         return Effect.succeed({ head: h, entries: [...stationChain], serves: ["told", "forks", "devices"] });
       }
       if (method === "POST" && path === "/lock" && body && typeof body === "object" && Array.isArray((body as { entries?: Entry[] }).entries)) {
-        if (pausePost) return Effect.fail(new CoreError("offline", "paused"));
-        stationChain = [...(body as { entries: Entry[] }).entries];
-        return Effect.succeed({ taken: stationChain.length, head: { seq: 0, hash: entryHash(stationChain[0]!), genesis: entryHash(stationChain[0]!) } });
+        return Effect.fail(new CoreError("offline", "paused"));
       }
     }
     return Effect.fail(new CoreError("offline", "offline"));
@@ -822,110 +813,108 @@ test("interleaved parallel readLockOnce: stale pre-confirmation head:null never 
   });
   const opened = (await r.ask("lock.open", { workspace: "ws" })) as { head: Head };
   const gen = opened.head.genesis;
-  assert.equal(stationChain.length, 0);
+  // Fall back to Cloud (`cloudOnly: true`) while ST is temporarily down so readLockOnce can run in parallel.
+  stationDown = true;
+  await inner.runner.run(read(inner, "ws"));
+  assert.equal(held(inner, "ws")?.head?.genesis, gen);
+  assert.equal(held(inner, "ws")?.cloudOnly, true);
+  stationDown = false;
   // Start Read A while station still returns head: null; hold Read A on /lock/devices.
   holdFirstDevices = true;
   const readA = inner.runner.fork(read(inner, "ws"));
   await inner.runner.run(Deferred.await(devicesStarted));
-  // Meanwhile delivery succeeds and Read B observes ST holding gen (clearing opening + recording keepPinned)!
-  pausePost = false;
+  // Meanwhile station receives genesis and Read B observes ST holding gen (clearing cloudOnly)!
   stationChain = [...r.cloud.chains.get("ws")!];
   await inner.runner.run(read(inner, "ws"));
   assert.equal(held(inner, "ws")?.head?.genesis, gen);
-  // Release stale Read A -> MUST NOT release gen or send DELETE!
+  assert.equal(held(inner, "ws")?.cloudOnly, undefined, "station confirmation cleared cloudOnly");
+  // Release stale Read A -> MUST NOT clear gen or send DELETE!
   await inner.runner.run(Deferred.succeed(devicesRelease, undefined));
   await r.host.time.pass(200);
   void readA;
   assert.equal(deletes, 0, "stale pre-confirmation Read A MUST send 0 DELETEs");
-  assert.equal(held(inner, "ws")?.head?.genesis, gen, "local root stays held");
+  assert.equal(held(inner, "ws")?.head?.genesis, gen, "confirmed root stays held");
   assert.equal(entryHash(r.cloud.chains.get("ws")![0]!), gen, "Cloud root stays intact");
 });
 
-test("multi-station open() tracks per-station pending delivery so S2 still receives genesis after S1 confirms (Astra P2 #4), and Paxos recovery unblocks a crashed opener (Opus P1-a)", async () => {
-  const S1 = "aa".repeat(32);
-  const S2 = "bb".repeat(32);
+test("pre-Wave-2 upgraded device holding an unmoved lock recovers cleanly when all stations reset while offline, and open() rejects invalid local genesis with 0 Cloud/station POSTs (Astra R6 P1 #2 & P2 #3)", async () => {
+  const ST = "aa".repeat(32);
   const g = grant();
-  const r = await rig(() => ({}), undefined, [S1, S2], [], undefined, [], { members: [{ sub: "s1", email: "a@x.com", role: "owner" }] });
+  const r = await rig((signer) => ({
+    ws: wsGenesis("ws", signer, true, [{ key: ST, name: "studio" }], g.keys, ME, []),
+  }), undefined, ST, [], undefined, [], { members: [{ sub: "s1", email: "a@x.com", role: "owner" }] });
   const inner = r.core.inner;
-  r.cloud.devices.set("ws", [{ device: ME, base: ME, sub: "s1", kind: "app", label: "Mac A", last_seen: 1000 }]);
-  const chains = new Map<string, Entry[]>([[S1, []], [S2, []]]);
-  let s2Down = true;
-  inner.stations.requests.call = (addr, method, path, body) => {
-    if ((addr.station === S1 || addr.station === S2) && path.startsWith("/lock")) {
-      const cur = chains.get(addr.station)!;
-      if (method === "GET") {
-        const h = cur.length === 0 ? null : { seq: cur.length - 1, hash: entryHash(cur.at(-1)!), genesis: entryHash(cur[0]!) };
-        return Effect.succeed({ head: h, entries: [...cur], serves: ["told", "forks"] });
-      }
-      if (method === "POST" && path === "/lock" && body && typeof body === "object" && Array.isArray((body as { entries?: Entry[] }).entries)) {
-        if (addr.station === S2 && s2Down) return Effect.fail(new CoreError("offline", "s2 down"));
-        const es = (body as { entries: Entry[] }).entries;
-        if (cur.length === 0) chains.set(addr.station, [...es]);
-        const nowCur = chains.get(addr.station)!;
-        return Effect.succeed({ taken: es.length, head: { seq: nowCur.length - 1, hash: entryHash(nowCur.at(-1)!), genesis: entryHash(nowCur[0]!) } });
-      }
-    }
-    return Effect.fail(new CoreError("offline", "offline"));
-  };
-  stationReplies(r.host, (req) => (req.url.endsWith("/.well-known/stillfail-grant-keys") ? g.keys : r.cloud.reply(req)));
-  const opened = (await r.ask("lock.open", { workspace: "ws" })) as { head: Head };
-  assert.equal(chains.get(S1)!.length, 1, "S1 confirmed during open()");
-  assert.equal(chains.get(S2)!.length, 0, "S2 missed initial POST");
-  // Now S2 recovers and answers head: null -> carry() delivers genesis to S2 even though S1 already confirmed!
-  s2Down = false;
-  await inner.runner.run(read(inner, "ws"));
-  await r.host.time.pass(200);
-  assert.equal(chains.get(S2)!.length, 1, "carry() resumed per-station initial delivery to S2");
-  assert.equal(entryHash(chains.get(S2)![0]!), opened.head.genesis);
+  const oldGen = r.cloud.chains.get("ws")![0]!;
+  const oldHead: Head = { seq: 0, hash: entryHash(oldGen), genesis: entryHash(oldGen) };
+  // Simulate pre-Wave-2 persisted database: local `lock` has `{ head, entries }`, NO `pinnedHeld`, NO `cloudOnly`.
+  inner.data.put("lock", "ws", { head: oldHead, entries: [oldGen] });
+  assert.equal(inner.data.record("lockServes", "ws"), undefined, "pre-Wave-2 DB has no lockServes/pinnedHeld");
 
-  // Opus P1-a: Crash-before-delivery orphan recovery — opener A crashed after Cloud CAS before station delivery,
-  // another admitted owner B calls open() -> completes A's exact genesis on ST with 0 DELETEs and 0 forks!
-  const ST = "cc".repeat(32);
-  const rB = await rig(() => ({}), undefined, ST, [], undefined, [], { members: [{ sub: "s1", email: "a@x.com", role: "owner" }] });
-  const innerB = rB.core.inner;
-  const openerA = elsewhere();
-  const orphanGen: Entry = (() => {
-    const e = next("ws", null, rB.host.nowMs() / 1000, "genesis", {
-      owner: "s1", origins: ["https://stillfail.test"], rp_id: "stillfail.test", cloud_keys: g.keys,
-      members: [{ sub: "s1", email: "a@x.com", role: "owner" }],
-      devices: [
-        { id: "ef".repeat(32), sub: "s1", kind: "app", label: "Crashed A", sign_key: openerA.id },
-        { id: ME, sub: "s1", kind: "app", label: "Owner B" },
-      ],
-      passkeys: [], stations: [{ key: ST, name: "studio" }], gateways: [],
-    });
-    return { ...e, sig: { key: openerA.id, alg: "Ed25519", sig: openerA.signBytes(signedBytes(entryHash(e))) } };
-  })();
-  const orphanHash = entryHash(orphanGen);
-  let stChain: Entry[] = [];
-  let deletes = 0;
-  innerB.stations.requests.call = (addr, method, path, body) => {
+  // Station ST was reset on disk (`head: null`) while this device was offline/upgrading; Cloud still holds oldGen.
+  let stationChain: Entry[] = [];
+  let stationPosts = 0;
+  let deletes: string[] = [];
+  inner.stations.requests.call = (addr, method, path, body) => {
     if (addr.station === ST && path.startsWith("/lock")) {
       if (method === "GET") {
-        const h = stChain.length === 0 ? null : { seq: 0, hash: entryHash(stChain[0]!), genesis: entryHash(stChain[0]!) };
-        return Effect.succeed({ head: h, entries: [...stChain], serves: ["told", "forks"] });
+        const h = stationChain.length === 0 ? null : { seq: stationChain.length - 1, hash: entryHash(stationChain.at(-1)!), genesis: entryHash(stationChain[0]!) };
+        return Effect.succeed({ head: h, entries: [...stationChain], serves: ["told", "forks"] });
       }
       if (method === "POST" && path === "/lock" && body && typeof body === "object" && Array.isArray((body as { entries?: Entry[] }).entries)) {
-        stChain = [...(body as { entries: Entry[] }).entries];
-        return Effect.succeed({ taken: stChain.length, head: { seq: 0, hash: entryHash(stChain[0]!), genesis: entryHash(stChain[0]!) } });
+        stationPosts++;
+        stationChain = [...(body as { entries: Entry[] }).entries];
+        const h = { seq: stationChain.length - 1, hash: entryHash(stationChain.at(-1)!), genesis: entryHash(stationChain[0]!) };
+        return Effect.succeed({ taken: stationChain.length, head: h });
       }
     }
     return Effect.fail(new CoreError("offline", "offline"));
   };
-  rB.cloud.chains.set("ws", [orphanGen]);
-  stationReplies(rB.host, (req) => {
+  stationReplies(r.host, (req) => {
     if (req.url.endsWith("/.well-known/stillfail-grant-keys")) return g.keys;
     if (/\/v1\/workspaces\/ws\/lock(\?.*)?$/.test(req.url) && req.method === "DELETE") {
-      deletes++;
+      deletes.push(new URL(req.url).searchParams.get("genesis") ?? "");
+      r.cloud.chains.delete("ws");
       return { ok: true };
     }
-    return rB.cloud.reply(req);
+    return r.cloud.reply(req);
   });
-  const recovered = (await rB.ask("lock.open", { workspace: "ws" })) as { head: Head };
-  assert.equal(deletes, 0, "Paxos orphan recovery sends 0 DELETEs");
-  assert.equal(recovered.head.genesis, orphanHash, "recovered opener A's exact winning genesis");
-  assert.equal(entryHash(stChain[0]!), orphanHash, "station pinned opener A's exact winning genesis");
-  assert.equal(held(innerB, "ws")?.head?.genesis, orphanHash, "Device B holds the recovered genesis");
+
+  // 1. Single device refreshes with NO other device involved -> detects reset, clears local lock & Cloud copy!
+  await inner.runner.run(read(inner, "ws"));
+  await r.host.time.pass(200);
+  assert.equal(stationPosts, 0, "refresh MUST NOT re-install old lock onto reset station");
+  assert.equal(held(inner, "ws")?.head ?? null, null, "pre-Wave-2 upgraded device clears local lock on reset");
+  assert.deepEqual(deletes, [oldHead.genesis], "conditional DELETE clears exact old genesis on Cloud");
+  assert.equal(r.cloud.chains.has("ws"), false, "Cloud old root cleared");
+
+  // 2. Owner immediately turns safe mode back on with a fresh genesis -> pins cleanly on Cloud and station!
+  const reopened = (await r.ask("lock.open", { workspace: "ws" })) as { head: Head };
+  assert.notEqual(reopened.head.genesis, oldHead.genesis, "fresh genesis created after reset");
+  assert.equal(entryHash(stationChain[0]!), reopened.head.genesis, "station pins new genesis");
+  assert.equal(entryHash(r.cloud.chains.get("ws")![0]!), reopened.head.genesis, "Cloud pins new genesis");
+  await inner.runner.run(read(inner, "ws"));
+  assert.equal(held(inner, "ws")?.head?.genesis, reopened.head.genesis, "device holds new confirmed genesis");
+
+  // 3. Astra P2 #3: local genesis verification fails BEFORE any network I/O -> 0 Cloud POSTs, 0 station POSTs!
+  const rBad = await rig(() => ({}), undefined, ST); // intentionally omits `members` -> invalid genesis!
+  let badCloudPosts = 0;
+  let badStationPosts = 0;
+  rBad.core.inner.stations.requests.call = (addr, method, path) => {
+    if (addr.station === ST && method === "GET" && path.startsWith("/lock")) return Effect.succeed({ head: null, entries: [], serves: ["told", "forks"] });
+    if (method === "POST") badStationPosts++;
+    return Effect.fail(new CoreError("offline", "unexpected"));
+  };
+  stationReplies(rBad.host, (req) => {
+    if (req.url.endsWith("/.well-known/stillfail-grant-keys")) return g.keys;
+    if (/\/v1\/workspaces\/ws\/lock/.test(req.url) && req.method === "POST") badCloudPosts++;
+    return rBad.cloud.reply(req);
+  });
+  await assert.rejects(
+    rBad.ask("lock.open", { workspace: "ws" }),
+    (e: unknown) => (e as { code?: string })?.code === "lock_invalid",
+  );
+  assert.equal(badCloudPosts, 0, "invalid local genesis MUST send 0 Cloud POSTs");
+  assert.equal(badStationPosts, 0, "invalid local genesis MUST send 0 station POSTs");
 });
 
 test("moved-workspace statement body persistence fails closed on SQLite disk-full rollback with 0 Cloud POSTs (Astra P1 #2)", async () => {

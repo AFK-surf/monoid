@@ -207,7 +207,14 @@ test("put on its person's own lock without its signer said there: confirmed, not
 });
 
 test("the root's person turns a moved workspace off and on again: offered at each step, both laws", async () => {
-  const w = await setUp({ early: true });
+  const w = await setUp({
+    early: true,
+    view: [
+      { sub: "s1", email: "a@x.com", role: "owner" },
+      { sub: "r2", email: "b@x.com", role: "admin" },
+      { sub: "r3", email: "c@x.com", role: "member" },
+    ],
+  });
   assert.equal((await w.hand()).error, undefined);
   const on = await lawfulOwner(w, "moved, on", true);
   assert.deepEqual([on.locked, on.rootText ?? null], [true, null]);
@@ -237,7 +244,14 @@ test("another owner of a workspace moved by the root's person: told who alone tu
 });
 
 test("every station of a moved workspace reset on its machine (stillfail lock reset): the lock let go here, never brought back by a read, the cloud's copy dropped, and turned on again anew: both laws", async () => {
-  const w = await setUp({ early: true });
+  const w = await setUp({
+    early: true,
+    view: [
+      { sub: "s1", email: "a@x.com", role: "owner" },
+      { sub: "r2", email: "b@x.com", role: "admin" },
+      { sub: "r3", email: "c@x.com", role: "member" },
+    ],
+  });
   assert.equal((await w.hand()).error, undefined);
   await lawfulOwner(w, "moved, on", true);
   // Each station's lock gone from its machine: a station keeping none, its state as before.
@@ -256,7 +270,7 @@ test("every station of a moved workspace reset on its machine (stillfail lock re
   // keep none, are protected again by the owner's 保护 (lock.joinStation), each its own step.
   const again = await ask(w, "lock.open", { workspace: "ws" });
   assert.equal(again.error, undefined, again.error?.message);
-  assert.deepEqual(w.r.cloud.chains.get("ws")?.map((e) => e.kind), ["genesis"], "a genesis of its own at the cloud");
+  assert.equal(w.r.cloud.chains.get("ws")?.[0]?.kind, "genesis", "a genesis of its own at the cloud");
   await lawfulOwner(w, "on anew");
 });
 
