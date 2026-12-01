@@ -96,6 +96,7 @@ pub fn decode_terminal_frame(buf : String) -> Result[Option[(Int, String, String
 
 pub struct TerminalRecord {
   pub id : String
+  pub workspace : String
   pub by : String
   pub cwd : String
   pub mut cols : Int
@@ -126,11 +127,16 @@ pub fn TerminalsManager::alloc_id(self : TerminalsManager) -> Result[String, Str
   Ok(id)
 }
 
-pub fn TerminalsManager::list(self : TerminalsManager) -> terminals_proto::TerminalsListResponse {
+// Lists only terminals belonging to the caller's trusted workspace
+// (aligned with station/src/terminals/terminals.ts:128).
+pub fn TerminalsManager::list(self : TerminalsManager, workspace : String) -> terminals_proto::TerminalsListResponse {
   let out : Array[terminals_proto::TerminalShown] = []
+  if workspace == "" {
+    return terminals_proto::TerminalsListResponse::{ terminals: out }
+  }
   for k in self.records.keys() {
     match self.records.get(k) {
-      Some(r) => out.push(terminals_proto::TerminalShown::{
+      Some(r) if r.workspace == workspace => out.push(terminals_proto::TerminalShown::{
         id: r.id,
         by: r.by,
         cwd: r.cwd,
@@ -138,7 +144,7 @@ pub fn TerminalsManager::list(self : TerminalsManager) -> terminals_proto::Termi
         rows: r.rows,
         active: r.active,
       })
-      None => ()
+      _ => ()
     }
   }
   terminals_proto::TerminalsListResponse::{ terminals: out }
@@ -327,6 +333,8 @@ pub fn serve_terminal_duplex(
 
   let mut in_buf = carry
   let mut pty_tx = ""
+  let mut client_overflow = ""
+  let mut pty_eof = false
   let mut running = true
   let mut pty_reaped = false
   let code_p = ptr_alloc(4L)
@@ -353,7 +361,12 @@ pub fn serve_terminal_duplex(
                   inband: true,
                   ended: None,
                 }
-                let _ = client.enqueue(encode_terminal_frame(TERM_KIND_STATE, st.to_json()))
+                let frame = encode_terminal_frame(TERM_KIND_STATE, st.to_json())
+                if client_overflow.length() == 0 && client.enqueue(frame) {
+                  ()
+                } else {
+                  client_overflow = client_overflow + frame
+                }
               }
               _ => ()
             }
@@ -364,13 +377,27 @@ pub fn serve_terminal_duplex(
       }
     }
     if !running { break }
-    let _ = client.drain(w)
-    if pty_tx.length() > 0 {
+    // Flush queued client output and advance overflow without ever dropping bytes.
+    if !client.drain(w) { break }
+    if client_overflow.length() > 0 {
+      let pushed = client.enqueue_from(client_overflow, 0)
+      if pushed > 0 {
+        client_overflow = client_overflow.slice(pushed, client_overflow.length())
+        if !client.drain(w) { break }
+      }
+    }
+    if pty_eof && client.pending() == 0 && client_overflow.length() == 0 {
+      break
+    }
+    if pty_tx.length() > 0 && !pty_eof {
       let wn = hc_fd_write_nb(pty.fd, pty_tx.as_cstr(), pty_tx.length())
       if wn > 0 { pty_tx = pty_tx.slice(wn, pty_tx.length()) }
     }
-    let _ = reactor.interest(w, client.fd, true, client.pending() > 0)
-    let _ = reactor.interest(w, pty.fd, true, pty_tx.length() > 0)
+    // Strict backpressure: pause PTY EV_READ whenever client write buffer or overflow is non-empty!
+    let client_want_write = client.pending() > 0 || client_overflow.length() > 0
+    let pty_want_read = !pty_eof && !client_want_write
+    let _ = reactor.interest(w, client.fd, true, client_want_write)
+    let _ = reactor.interest(w, pty.fd, pty_want_read, !pty_eof && pty_tx.length() > 0)
     let batch = match reactor.wait(w, 200) {
       Ok(xs) => xs
       Err(_) => break
@@ -391,9 +418,13 @@ pub fn serve_terminal_duplex(
               inband: true,
               ended: Some(exit_code),
             }
-            let _ = client.enqueue(encode_terminal_frame(TERM_KIND_STATE, st.to_json()))
-            let _ = client.drain(w)
-            running = false
+            let frame = encode_terminal_frame(TERM_KIND_STATE, st.to_json())
+            if client_overflow.length() == 0 && client.enqueue(frame) {
+              ()
+            } else {
+              client_overflow = client_overflow + frame
+            }
+            pty_eof = true
           }
         }
         Source(Client, mask) => {
@@ -406,29 +437,46 @@ pub fn serve_terminal_duplex(
               in_buf = in_buf + sb.to_string()
             }
           }
-          let _ = client.drain(w)
+          if !client.drain(w) { running = false }
+          if running && client_overflow.length() > 0 {
+            let pushed = client.enqueue_from(client_overflow, 0)
+            if pushed > 0 {
+              client_overflow = client_overflow.slice(pushed, client_overflow.length())
+              if !client.drain(w) { running = false }
+            }
+          }
         }
         Source(Pty, mask) => {
-          if (mask & (net::EV_READ | net::EV_ERR)) != 0 {
+          if !pty_eof && client.pending() == 0 && client_overflow.length() == 0 && (mask & (net::EV_READ | net::EV_ERR)) != 0 {
             let p = hc_fd_read_nb(pty.fd, 16384, rlen_p)
             let n = ptr_read_i32(rlen_p, 0L)
             if !ptr_is_null(p) {
               if n > 0 {
                 let chunk = bytes_from_ptr(p, n).to_string()
-                let _ = client.enqueue(encode_terminal_frame(TERM_KIND_OUT, chunk))
+                let frame = encode_terminal_frame(TERM_KIND_OUT, chunk)
+                if !client.enqueue(frame) {
+                  client_overflow = client_overflow + frame
+                }
               } else if n == 0 {
-                running = false
+                pty_eof = true
               }
               ptr_free(p)
             } else if n != -11 {
-              running = false
+              pty_eof = true
             }
           }
-          if pty_tx.length() > 0 {
+          if !pty_eof && pty_tx.length() > 0 {
             let wn = hc_fd_write_nb(pty.fd, pty_tx.as_cstr(), pty_tx.length())
             if wn > 0 { pty_tx = pty_tx.slice(wn, pty_tx.length()) }
           }
-          let _ = client.drain(w)
+          if !client.drain(w) { running = false }
+          if running && client_overflow.length() > 0 {
+            let pushed = client.enqueue_from(client_overflow, 0)
+            if pushed > 0 {
+              client_overflow = client_overflow.slice(pushed, client_overflow.length())
+              if !client.drain(w) { running = false }
+            }
+          }
         }
       }
     }

@@ -120,8 +120,22 @@ test "slack download normalizes url and blocks backslash, userinfo, non-https, a
 // ── 3. Group (v=2, enc=0, monotonic dseq, hlc=[ms,n]) & Comma ({op,id,context,args} -> {ok,result|error}) ──
 
 test "group signs Node-compatible events with monotonic dseq and comma enforces workspace + args/result" {
-  let g_ch = ChannelRecord::new("grp-out", connects_proto::ConnectKind::Group, true, "group-secret-token", "")
-  g_ch.mark_connected("m-bot")
+  let g_ch = ChannelRecord::new("grp-out", connects_proto::ConnectKind::Group, true, "", "")
+  // Unconfigured Group device signing key MUST be rejected (never hash bot_token).
+  debug_assert(build_outbound_request(g_ch, connects_proto::ConnectOutboundReq::{
+    connect_id: "grp-out",
+    kind: connects_proto::ConnectKind::Group,
+    action: connects_proto::ConnectActionKind::Post,
+    channel: "s_0123456789abcdef01234567",
+    thread_ts: "lobby",
+    message_ts: None,
+    text: Some("nope"),
+    card_end_reason: None,
+    file_id: None,
+    file_url: None,
+  }).is_err(), "unconfigured group device key rejected")
+  let dev_seed = crypto::sha256("real-configured-device-key".to_bytes())
+  debug_assert(g_ch.set_group_device_seed(dev_seed, "m-bot").is_ok(), "set 32B device seed")
   let b1 = match build_outbound_request(g_ch, connects_proto::ConnectOutboundReq::{
     connect_id: "grp-out",
     kind: connects_proto::ConnectKind::Group,
@@ -140,11 +154,11 @@ test "group signs Node-compatible events with monotonic dseq and comma enforces 
   let b2 = match build_outbound_request(g_ch, connects_proto::ConnectOutboundReq::{
     connect_id: "grp-out",
     kind: connects_proto::ConnectKind::Group,
-    action: connects_proto::ConnectActionKind::Post,
+    action: connects_proto::ConnectActionKind::Edit,
     channel: "s_0123456789abcdef01234567",
     thread_ts: "lobby",
-    message_ts: None,
-    text: Some("second"),
+    message_ts: Some("evt-target-1"),
+    text: Some("edited"),
     card_end_reason: None,
     file_id: None,
     file_url: None,
@@ -152,6 +166,18 @@ test "group signs Node-compatible events with monotonic dseq and comma enforces 
     Ok(v) => v
     Err(e) => { debug_assert(false, e); return }
   }
+  debug_assert(build_outbound_request(g_ch, connects_proto::ConnectOutboundReq::{
+    connect_id: "grp-out",
+    kind: connects_proto::ConnectKind::Group,
+    action: connects_proto::ConnectActionKind::Edit,
+    channel: "s_0123456789abcdef01234567",
+    thread_ts: "lobby",
+    message_ts: None,
+    text: Some("missing target"),
+    card_end_reason: None,
+    file_id: None,
+    file_url: None,
+  }).is_err(), "msg.edit without target rejected")
   let b_other_space = match build_outbound_request(g_ch, connects_proto::ConnectOutboundReq::{
     connect_id: "grp-out",
     kind: connects_proto::ConnectKind::Group,
@@ -168,7 +194,7 @@ test "group signs Node-compatible events with monotonic dseq and comma enforces 
     Err(e) => { debug_assert(false, e); return }
   }
   debug_assert(b1.url == "/events" && b1.body.contains("\"v\":2") && b1.body.contains("\"enc\":0") && b1.body.contains("\"kind\":\"msg.post\"") && b1.body.contains("\"dseq\":1"), "group msg.post dseq 1")
-  debug_assert(b2.body.contains("\"dseq\":2"), "group monotonic dseq 2 in space A")
+  debug_assert(b2.body.contains("\"kind\":\"msg.edit\"") && b2.body.contains("\"target\":\"evt-target-1\"") && b2.body.contains("\"dseq\":2"), "group msg.edit target & dseq 2")
   debug_assert(b_other_space.body.contains("\"dseq\":1") && b_other_space.body.contains("\"prev\":\"\""), "group independent per-space dseq/prev")
 
   // Inbound Group Ed25519 signature verification (valid accepted, tampered rejected)
@@ -208,7 +234,14 @@ test "group signs Node-compatible events with monotonic dseq and comma enforces 
       store.set(p, next)
       Ok(next.length().to_int64())
     },
-    fs_list: fn(_p : String) -> Result[Array[String], String] { Ok(store.keys()) },
+    fs_list: fn(_p : String) -> Result[Array[CommaFsListEntry], String] {
+      let out : Array[CommaFsListEntry] = []
+      for name in store.keys() {
+        let sz = store.get(name).unwrap_or("").length().to_int64()
+        out.push(CommaFsListEntry::{ name: name, entry_type: "file", size: sz, mtime_ms: 1796140000000L })
+      }
+      Ok(out)
+    },
     exec_cmd: fn(c : String) -> Result[String, String] { Ok("ran:" + c) },
   }
   let bad_ws = cm.handle_tool_request(comma_proto::CommaToolRequest::{
@@ -255,6 +288,21 @@ test "group signs Node-compatible events with monotonic dseq and comma enforces 
   }, exec)
   let rd_json = rd.to_json()
   debug_assert(rd.ok && rd_json.contains(base64::encode("real-data".to_bytes())) && rd_json.contains("\"size\":9") && rd_json.contains("\"eof\":true"), "comma fs.read content_base64/size/eof")
+  let rd0 = cm.handle_tool_request(comma_proto::CommaToolRequest::{
+    op: "fs.read",
+    id: Some("r0"),
+    context: comma_proto::CommaToolContext::{ workspace: Some("ws-prod"), user_id: None, user_email: None, agent: None, conversation: None },
+    args: base_codec::json_obj([("path", base_codec::json_str("notes.txt")), ("length", base_codec::json_int(0))]),
+  }, exec)
+  debug_assert(rd0.ok && rd0.to_json().contains("\"content_base64\":\"\"") && rd0.to_json().contains("\"eof\":false"), "comma fs.read length=0 returns empty content")
+  let ls = cm.handle_tool_request(comma_proto::CommaToolRequest::{
+    op: "fs.list",
+    id: Some("l1"),
+    context: comma_proto::CommaToolContext::{ workspace: Some("ws-prod"), user_id: None, user_email: None, agent: None, conversation: None },
+    args: base_codec::json_obj([("path", base_codec::json_str("."))]),
+  }, exec)
+  let ls_json = ls.to_json()
+  debug_assert(ls.ok && ls_json.contains("\"name\":\"notes.txt\"") && ls_json.contains("\"type\":\"file\"") && ls_json.contains("\"mtime_ms\":1796140000000"), "comma fs.list entry objects")
 }
 
 // ── 4. Browser / sign_in refuses unconfigured sink & invokes real callbacks when injected ──
@@ -463,4 +511,14 @@ test "screens registry enumerates desktop screens and terminal frame codec round
     Ok(Some((k1, p1, rest1))) => debug_assert(k1 == TERM_KIND_INPUT && p1 == "echo hi\n" && rest1 == "", "frame 1")
     _ => debug_assert(false, "decode frame 1")
   }
+  // Workspace-isolated terminal listing
+  let tm = TerminalsManager::new()
+  tm.records.set("term-a", TerminalRecord::{ id: "term-a", workspace: "ws-A", by: "alice", cwd: "/tmp/a", cols: 80, rows: 24, active: true })
+  tm.records.set("term-b", TerminalRecord::{ id: "term-b", workspace: "ws-B", by: "bob", cwd: "/tmp/b", cols: 80, rows: 24, active: true })
+  let la = tm.list("ws-A")
+  let lb = tm.list("ws-B")
+  let le = tm.list("")
+  debug_assert(la.terminals.length() == 1 && la.terminals[0].id == "term-a", "ws-A sees only term-a")
+  debug_assert(lb.terminals.length() == 1 && lb.terminals[0].id == "term-b", "ws-B sees only term-b")
+  debug_assert(le.terminals.length() == 0, "empty workspace sees zero terminals")
 }

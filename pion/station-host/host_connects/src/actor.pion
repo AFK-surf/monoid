@@ -1,4 +1,5 @@
 import "connects_proto"
+import "crypto"
 import "drive_io_proto"
 import "drive_transfer_proto"
 import "host_http"
@@ -14,13 +15,14 @@ import "terminals_proto"
 enum ConnectsCmd {
   ListOverviews(Channel[String])
   RegisterChannel(String, connects_proto::ConnectKind, Bool, String, String, Channel[Unit])
+  RegisterGroupChannel(String, Bool, String, String, Channel[Result[Unit, String]])
   ApplySocketEvent(String, SocketEvent, Channel[Bool])
   BuildOutbound(String, Channel[Result[String, String]])
   RegisterDriveRoot(String, String, Bool, Channel[Result[Unit, String]])
   ListScreens(Channel[String])
   RegisterScreen(String, Channel[Unit])
-  ListTerminals(Channel[String])
-  RegisterTerminalRecord(String, String, String, Int, Int, Channel[Unit])
+  ListTerminals(String, Channel[String])
+  RegisterTerminalRecord(String, String, String, String, Int, Int, Channel[Unit])
   CloseTerminalRecord(String, Channel[Unit])
   HandleSignIn(String, Channel[Result[String, String]])
   DriveWalk(String, DriveCaller, Channel[Result[String, String]])
@@ -68,8 +70,15 @@ pub fn ConnectsRoutes::register(self : ConnectsRoutes, routes : host_http::Route
   routes.get("/admin/api/screens", host_http::Route::Handle(fn(_req : host_http::Request) -> host_http::Handler {
     host_http::Handler::Respond(host_http::Reply::{ status: 200, body: h.list_screens_json() })
   }))
-  routes.get("/admin/api/terminals", host_http::Route::Handle(fn(_req : host_http::Request) -> host_http::Handler {
-    host_http::Handler::Respond(host_http::Reply::{ status: 200, body: h.list_terminals_json() })
+  routes.get("/admin/api/terminals", host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
+    let viewer = viewer_of(req)
+    if viewer.workspace == "" {
+      return host_http::Handler::Respond(host_http::Reply::{
+        status: 403,
+        body: "{\"error\":\"authenticated workspace is required\"}",
+      })
+    }
+    host_http::Handler::Respond(host_http::Reply::{ status: 200, body: h.list_terminals_json(viewer.workspace) })
   }))
   routes.add("POST", "/admin/api/drive/walk", host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
     let caller = caller_for_viewer(viewer_of(req))
@@ -151,7 +160,7 @@ pub fn ConnectsHandle::serve_terminal_duplex(
     token,
     idle_timeout_ms,
     fn(id : String, cwd : String, cols : Int, rows : Int) -> Unit {
-      self.register_terminal_record(id, viewer.name, cwd, cols, rows)
+      self.register_terminal_record(id, viewer.workspace, viewer.name, cwd, cols, rows)
     },
     fn(id : String) -> Unit {
       self.close_terminal_record(id)
@@ -175,6 +184,23 @@ pub fn ConnectsHandle::register_channel(
 ) -> Unit {
   let ch : Channel[Unit] = Channel::new(1)
   if self.box.send(ConnectsCmd::RegisterChannel(id, kind, enabled, bot_token, base_url, ch)) { let _ = ch.recv() }
+}
+
+pub fn ConnectsHandle::register_group_channel(
+  self : ConnectsHandle,
+  id : String,
+  enabled : Bool,
+  member : String,
+  device_seed : Bytes,
+) -> Result[Unit, String] {
+  if device_seed.length() != 32 {
+    return Err("group device signing key must be 32 bytes")
+  }
+  let ch : Channel[Result[Unit, String]] = Channel::new(1)
+  if !self.box.send(ConnectsCmd::RegisterGroupChannel(id, enabled, member, crypto::bytes_to_hex(device_seed), ch)) {
+    return Err("connects actor stopped")
+  }
+  ch.recv().unwrap_or(Err("connects actor stopped"))
 }
 
 pub fn ConnectsHandle::apply_socket_event(self : ConnectsHandle, id : String, ev : SocketEvent) -> Bool {
@@ -222,14 +248,14 @@ pub fn ConnectsHandle::register_screen(self : ConnectsHandle, info : screens_pro
   if self.box.send(ConnectsCmd::RegisterScreen(info.to_json(), ch)) { let _ = ch.recv() }
 }
 
-pub fn ConnectsHandle::list_terminals_json(self : ConnectsHandle) -> String {
+pub fn ConnectsHandle::list_terminals_json(self : ConnectsHandle, workspace : String) -> String {
   let ch : Channel[String] = Channel::new(1)
-  if !self.box.send(ConnectsCmd::ListTerminals(ch)) { return "{\"terminals\":[]}" }
+  if !self.box.send(ConnectsCmd::ListTerminals(workspace, ch)) { return "{\"terminals\":[]}" }
   ch.recv().unwrap_or("{\"terminals\":[]}")
 }
 
-pub fn ConnectsHandle::list_terminals(self : ConnectsHandle) -> terminals_proto::TerminalsListResponse {
-  match terminals_proto::TerminalsListResponse::from_json(self.list_terminals_json()) {
+pub fn ConnectsHandle::list_terminals(self : ConnectsHandle, workspace : String) -> terminals_proto::TerminalsListResponse {
+  match terminals_proto::TerminalsListResponse::from_json(self.list_terminals_json(workspace)) {
     Ok(r) => r
     Err(_) => terminals_proto::TerminalsListResponse::{ terminals: [] }
   }
@@ -238,13 +264,14 @@ pub fn ConnectsHandle::list_terminals(self : ConnectsHandle) -> terminals_proto:
 pub fn ConnectsHandle::register_terminal_record(
   self : ConnectsHandle,
   id : String,
+  workspace : String,
   by : String,
   cwd : String,
   cols : Int,
   rows : Int,
 ) -> Unit {
   let ch : Channel[Unit] = Channel::new(1)
-  if self.box.send(ConnectsCmd::RegisterTerminalRecord(id, by, cwd, cols, rows, ch)) { let _ = ch.recv() }
+  if self.box.send(ConnectsCmd::RegisterTerminalRecord(id, workspace, by, cwd, cols, rows, ch)) { let _ = ch.recv() }
 }
 
 pub fn ConnectsHandle::close_terminal_record(self : ConnectsHandle, id : String) -> Unit {
@@ -391,6 +418,15 @@ fn dispatch_cmd(
       channels.set(id, ChannelRecord::new(id, kind, enabled, bot_token, base_url))
       let _ = reply.send(())
     }
+    RegisterGroupChannel(id, enabled, member, seed_hex, reply) => {
+      let rec = ChannelRecord::new(id, connects_proto::ConnectKind::Group, enabled, "", "")
+      let res = match decode_hex_bytes(seed_hex) {
+        Ok(seed) => rec.set_group_device_seed(seed, member)
+        Err(e) => Err(e)
+      }
+      if res.is_ok() { channels.set(id, rec) }
+      let _ = reply.send(res)
+    }
     ApplySocketEvent(id, ev, reply) => {
       let ok = match channels.get(id) {
         Some(ch) => ch.on_socket_event(ev, fn() -> Unit { () })
@@ -424,11 +460,11 @@ fn dispatch_cmd(
       }
       let _ = reply.send(())
     }
-    ListTerminals(reply) => {
-      let _ = reply.send(terminals.list().to_json())
+    ListTerminals(workspace, reply) => {
+      let _ = reply.send(terminals.list(workspace).to_json())
     }
-    RegisterTerminalRecord(id, by, cwd, cols, rows, reply) => {
-      terminals.records.set(id, TerminalRecord::{ id: id, by: by, cwd: cwd, cols: cols, rows: rows, active: true })
+    RegisterTerminalRecord(id, workspace, by, cwd, cols, rows, reply) => {
+      terminals.records.set(id, TerminalRecord::{ id: id, workspace: workspace, by: by, cwd: cwd, cols: cols, rows: rows, active: true })
       let _ = reply.send(())
     }
     CloseTerminalRecord(id, reply) => {

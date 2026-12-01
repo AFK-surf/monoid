@@ -319,28 +319,260 @@ fn test_drive_inotify_watch(w : World, base : String) -> Result[Unit, String] {
   if got_event { Ok(()) } else { Err("inotify did not fire") }
 }
 
-// ── 5. Node Bidirectional Interop CLI Mode ──
+// ── 4b. Terminal Dual-Workspace Isolation + 512 KiB Slow-Reader Backpressure Zero-Drop ──
+
+fn count_char_x(s : String) -> Int {
+  let mut n = 0
+  for i in 0..<s.length() {
+    if s.code_unit_at(i) == 88 { n = n + 1 }
+  }
+  n
+}
+
+fn test_terminal_workspace_isolation_and_backpressure_512k(w : World, base : String) -> Result[Unit, String] {
+  let mut err_msg : Option[String] = None
+  let _ = host_connects::with_connects(w, base + "/bp_actor", "", fn(h : host_connects::ConnectsHandle) -> Unit {
+    let listener = tcp_listen(w, "127.0.0.1", 0)
+    if listener < 0 { err_msg = Some("tcp_listen failed"); return }
+    let port = tcp_local_port(w, listener)
+
+    let tok_a = host_runtime::CancelToken::new()
+    let tok_b = host_runtime::CancelToken::new()
+    let head = terminals_proto::TerminalHead::{
+      terminal: terminals_proto::TerminalHeadInner::{
+        cols: 80, rows: 24, control: Some(true), taken: Some(true), cwd: Some("/tmp"), chat: None,
+      },
+    }
+    scope(w, fn(s : Scope) -> Unit {
+      let ha = h.clone()
+      let hb = h.clone()
+      spawn(s, fn() -> Unit {
+        let fd_a = tcp_accept(w, listener)
+        if fd_a >= 0 {
+          let va = host_connects::TerminalViewer::{ name: "alice-a", email: "a@example.com", workspace: "ws-A", read_only: false }
+          let _ = (move ha).serve_terminal_duplex(w, fd_a, va, "/bin/sh", tok_a, 5000)
+          tcp_close(w, fd_a)
+        }
+      })
+      let cli_a = tcp_connect(w, "127.0.0.1", port)
+      if cli_a < 0 { err_msg = Some("connect A failed"); host_runtime::cancel(tok_a); return }
+      let _ = tcp_write(w, cli_a, head.to_json() + "\n")
+      let _ = tcp_set_nonblock(w, cli_a, true)
+
+      spawn(s, fn() -> Unit {
+        let fd_b = tcp_accept(w, listener)
+        if fd_b >= 0 {
+          let vb = host_connects::TerminalViewer::{ name: "bob-b", email: "b@example.com", workspace: "ws-B", read_only: false }
+          let _ = (move hb).serve_terminal_duplex(w, fd_b, vb, "/bin/sh", tok_b, 5000)
+          tcp_close(w, fd_b)
+        }
+      })
+      let cli_b = tcp_connect(w, "127.0.0.1", port)
+      if cli_b < 0 { err_msg = Some("connect B failed"); tcp_close(w, cli_a); host_runtime::cancel(tok_a); host_runtime::cancel(tok_b); return }
+      let _ = tcp_write(w, cli_b, head.to_json() + "\n")
+      let _ = tcp_set_nonblock(w, cli_b, true)
+
+      let cli_tok = host_runtime::CancelToken::new()
+      let cli_opened : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, cli_tok)
+      let cli_reactor = match cli_opened {
+        Ok(r) => r
+        Err(_) => { tcp_close(w, cli_a); tcp_close(w, cli_b); host_runtime::cancel(tok_a); host_runtime::cancel(tok_b); return }
+      }
+      let _ = cli_reactor.add(w, cli_a, 1, net::EV_READ)
+      let _ = cli_reactor.add(w, cli_b, 2, net::EV_READ)
+      let mut rx_a = ""
+      let mut rx_b = ""
+      let mut ready_a = false
+      let mut ready_b = false
+      let mut boot_rounds = 0
+      while boot_rounds < 30 && (!ready_a || !ready_b) {
+        boot_rounds = boot_rounds + 1
+        match cli_reactor.wait(w, 100) {
+          Ok(xs) => {
+            for ev in xs {
+              match ev {
+                host_runtime::Ready::Source(1, _) => {
+                  let sb = StringBuilder()
+                  if tcp_read_nb(w, cli_a, sb, 16384) > 0 { rx_a = rx_a + sb.to_string() }
+                }
+                host_runtime::Ready::Source(2, _) => {
+                  let sb = StringBuilder()
+                  if tcp_read_nb(w, cli_b, sb, 16384) > 0 { rx_b = rx_b + sb.to_string() }
+                }
+                _ => ()
+              }
+            }
+          }
+          Err(_) => break
+        }
+        if !ready_a && rx_a.contains("\"cols\":80") { ready_a = true }
+        if !ready_b && rx_b.contains("\"cols\":80") { ready_b = true }
+      }
+
+      // (A) Verify strict dual-workspace terminal isolation
+      let la = h.list_terminals("ws-A")
+      let lb = h.list_terminals("ws-B")
+      let le = h.list_terminals("")
+      if la.terminals.length() != 1 || la.terminals[0].by != "alice-a" ||
+      lb.terminals.length() != 1 || lb.terminals[0].by != "bob-b" ||
+      le.terminals.length() != 0 {
+        err_msg = Some("workspace isolation failed: a=" + la.terminals.length().to_string() + " b=" + lb.terminals.length().to_string() + " empty=" + le.terminals.length().to_string())
+      }
+
+      // (B) 512 KiB slow-reader backpressure: send command, pause reading 350ms, then verify 524,288 'X' bytes (100%)!
+      if err_msg.is_none() {
+        let nl = rx_a.index_of("\n")
+        if nl >= 0 { rx_a = rx_a.slice(nl + 1, rx_a.length()) }
+        let mut x_count = 0
+        let mut saw_done = false
+        while true {
+          match host_connects::decode_terminal_frame(rx_a) {
+            Ok(Some((_, _, rest))) => { rx_a = rest }
+            _ => break
+          }
+        }
+        let cmd = "dd if=/dev/zero bs=1024 count=512 2>/dev/null | tr '\\0' 'X'; printf '\\n%s%s\\n' BP_ DONE\n"
+        let _ = tcp_write(w, cli_a, host_connects::encode_terminal_frame(host_connects::TERM_KIND_INPUT, cmd))
+        // Intentionally pause client reads for 350ms while PTY produces 512 KiB!
+        let pause_tok = host_runtime::CancelToken::new()
+        let pause_r : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, pause_tok)
+        match pause_r {
+          Ok(pr) => { let _ = pr.wait(w, 350); pr.close(w) }
+          Err(_) => ()
+        }
+        let mut bp_rounds = 0
+        while bp_rounds < 200 && !saw_done {
+          bp_rounds = bp_rounds + 1
+          match cli_reactor.wait(w, 100) {
+            Ok(xs) => {
+              for ev in xs {
+                match ev {
+                  host_runtime::Ready::Source(1, _) => {
+                    let sb = StringBuilder()
+                    let n = tcp_read_nb(w, cli_a, sb, 8192)
+                    if n > 0 { rx_a = rx_a + sb.to_string() }
+                  }
+                  _ => ()
+                }
+              }
+            }
+            Err(_) => break
+          }
+          while true {
+            match host_connects::decode_terminal_frame(rx_a) {
+              Ok(Some((kind, payload, rest))) => {
+                rx_a = rest
+                if kind == host_connects::TERM_KIND_OUT {
+                  x_count = x_count + count_char_x(payload)
+                  if payload.contains("BP_DONE") { saw_done = true }
+                }
+              }
+              _ => break
+            }
+          }
+        }
+        // Subtract the single 'X' echoed in the command line `tr '\0' 'X'` if shell echoed it (524288 or 524289)
+        if !saw_done || x_count < 524288 {
+          err_msg = Some("512KiB backpressure dropped bytes: x_count=" + x_count.to_string() + " saw_done=" + saw_done.to_string())
+        }
+      }
+
+      cli_reactor.close(w)
+      tcp_close(w, cli_a)
+      tcp_close(w, cli_b)
+      host_runtime::cancel(tok_a)
+      host_runtime::cancel(tok_b)
+    })
+    tcp_close(w, listener)
+  })
+  match err_msg { Some(m) => Err(m); None => Ok(()) }
+}
+
+// ── 5. Node Bidirectional Interop CLI Mode (via Formal ConnectsActor Outbound Path) ──
+
+fn extract_first_event_json(body : String) -> Result[String, String] {
+  let prefix = "{\"events\":["
+  if !body.starts_with(prefix) || !body.ends_with("]}") {
+    return Err("unexpected events wrapper: " + body)
+  }
+  Ok(body.slice(prefix.length(), body.length() - 2))
+}
 
 fn run_interop_emit(w : World) -> Int {
-  let seed = crypto::sha256("interop-group-seed-v2".to_bytes())
-  let g = host_connects::GroupChannel::new("dev-1", seed)
-  g.member = "m_interop"
-  let built = match g.build_signed_post_events(
-    "s_0123456789abcdef01234567",
-    "lobby",
-    "msg.post",
-    base_codec::json_obj([("text", base_codec::json_str("hello from pion\nline2"))]),
-    1796140000000L,
-    1L,
-  ) {
-    Ok(v) => v
-    Err(e) => return fail(w, e)
+  let base = "/tmp/host_connects_interop_" + getpid().to_string() + "_" + clock_monotonic_us().to_string()
+  let _ = fs_mkdir_p(w, base)
+  let mut err_msg : Option[String] = None
+  let mut post_ev_json = ""
+  let mut post_ev_id = ""
+  let mut edit_ev_json = ""
+  let mut edit_ev_id = ""
+  let mut post_url = ""
+  let _ = host_connects::with_connects(w, base, "", fn(h : host_connects::ConnectsHandle) -> Unit {
+    let seed = crypto::sha256("interop-group-seed-v2".to_bytes())
+    match h.register_group_channel("grp-interop", true, "m_interop", seed) {
+      Ok(_) => ()
+      Err(e) => { err_msg = Some(e); return }
+    }
+    let b1 = match h.build_outbound(connects_proto::ConnectOutboundReq::{
+      connect_id: "grp-interop",
+      kind: connects_proto::ConnectKind::Group,
+      action: connects_proto::ConnectActionKind::Post,
+      channel: "s_0123456789abcdef01234567",
+      thread_ts: "lobby",
+      message_ts: None,
+      text: Some("hello from pion\nline2"),
+      card_end_reason: None,
+      file_id: None,
+      file_url: None,
+    }) {
+      Ok(v) => v
+      Err(e) => { err_msg = Some(e); return }
+    }
+    post_url = b1.url
+    post_ev_json = match extract_first_event_json(b1.body) {
+      Ok(s) => s
+      Err(e) => { err_msg = Some(e); return }
+    }
+    let post_frame = match group_proto::GroupEventFrame::from_json(post_ev_json) {
+      Ok(f) => f
+      Err(e) => { err_msg = Some(e); return }
+    }
+    post_ev_id = host_connects::group_event_id(post_frame)
+
+    let b2 = match h.build_outbound(connects_proto::ConnectOutboundReq::{
+      connect_id: "grp-interop",
+      kind: connects_proto::ConnectKind::Group,
+      action: connects_proto::ConnectActionKind::Edit,
+      channel: "s_0123456789abcdef01234567",
+      thread_ts: "lobby",
+      message_ts: Some(post_ev_id),
+      text: Some("edited from pion"),
+      card_end_reason: None,
+      file_id: None,
+      file_url: None,
+    }) {
+      Ok(v) => v
+      Err(e) => { err_msg = Some(e); return }
+    }
+    edit_ev_json = match extract_first_event_json(b2.body) {
+      Ok(s) => s
+      Err(e) => { err_msg = Some(e); return }
+    }
+    let edit_frame = match group_proto::GroupEventFrame::from_json(edit_ev_json) {
+      Ok(f) => f
+      Err(e) => { err_msg = Some(e); return }
+    }
+    edit_ev_id = host_connects::group_event_id(edit_frame)
+  })
+  match err_msg {
+    Some(e) => return fail(w, e)
+    None => ()
   }
-  let ev = g.outbox[0]
-  let ev_id = host_connects::group_event_id(ev)
-  io_println(w, "GROUP_EVENT=" + ev.to_json())
-  io_println(w, "GROUP_EVENT_ID=" + ev_id)
-  io_println(w, "GROUP_POST_URL=" + built.url)
+  io_println(w, "GROUP_EVENT=" + post_ev_json)
+  io_println(w, "GROUP_EVENT_ID=" + post_ev_id)
+  io_println(w, "GROUP_EDIT_EVENT=" + edit_ev_json)
+  io_println(w, "GROUP_EDIT_ID=" + edit_ev_id)
+  io_println(w, "GROUP_POST_URL=" + post_url)
   0
 }
 
@@ -372,7 +604,14 @@ fn run_interop_verify(w : World, group_json : String, comma_reqs : Array[String]
       store.set(p, next)
       Ok(next.length().to_int64())
     },
-    fs_list: fn(_p : String) -> Result[Array[String], String] { Ok(store.keys()) },
+    fs_list: fn(_p : String) -> Result[Array[host_connects::CommaFsListEntry], String] {
+      let out : Array[host_connects::CommaFsListEntry] = []
+      for name in store.keys() {
+        let sz = store.get(name).unwrap_or("").length().to_int64()
+        out.push(host_connects::CommaFsListEntry::{ name: name, entry_type: "file", size: sz, mtime_ms: 1796140000000L })
+      }
+      Ok(out)
+    },
     exec_cmd: fn(_c : String) -> Result[String, String] { Ok("") },
   }
   io_println(w, "VERIFIED_GROUP_ID=" + ev_id)
@@ -403,6 +642,10 @@ pub fn main(w : World) -> Int {
   if !fs_mkdir_p(w, base) { return fail(w, "mkdir base") }
   match test_terminal_duplex_async_and_cancel(w, base) {
     Ok(_) => io_println(w, "PASS: terminal_duplex_async_and_cancel")
+    Err(e) => return fail(w, e)
+  }
+  match test_terminal_workspace_isolation_and_backpressure_512k(w, base) {
+    Ok(_) => io_println(w, "PASS: terminal_workspace_isolation_and_backpressure_512k")
     Err(e) => return fail(w, e)
   }
   match test_farview_env_fv_state_dir(w, base) {

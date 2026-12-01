@@ -166,7 +166,7 @@ pub struct ChannelRecord {
   pub id : String
   pub kind : connects_proto::ConnectKind
   pub enabled : Bool
-  pub has_tokens : Bool
+  pub mut has_tokens : Bool
   pub bot_token : String
   pub base_url : String
   pub mut connected : Bool
@@ -177,8 +177,7 @@ pub struct ChannelRecord {
   pub mut reconnect_attempts : Int
   pub mut next_backoff_ms : Option[Int64]
   pub mut stop_callback_fired : Bool
-  pub group_space_dseq : Map[String, Int64]
-  pub group_space_prev : Map[String, String]
+  pub mut group_channel : Option[GroupChannel]
 }
 
 pub fn ChannelRecord::new(
@@ -211,9 +210,24 @@ pub fn ChannelRecord::new(
     reconnect_attempts: 0,
     next_backoff_ms: None,
     stop_callback_fired: false,
-    group_space_dseq: Map::new(),
-    group_space_prev: Map::new(),
+    group_channel: None,
   }
+}
+
+pub fn ChannelRecord::set_group_device_seed(
+  self : ChannelRecord,
+  seed : Bytes,
+  member : String,
+) -> Result[Unit, String] {
+  if seed.length() != 32 {
+    return Err("group device signing key must be 32 bytes")
+  }
+  let gc = GroupChannel::new(self.id, seed)
+  gc.member = member
+  self.bot_user_id = member
+  self.has_tokens = true
+  self.group_channel = Some(gc)
+  Ok(())
 }
 
 pub fn ChannelRecord::mark_connected(self : ChannelRecord, bot_user_id : String) -> Unit {
@@ -496,46 +510,46 @@ fn build_feishu_outbound(
   }
 }
 
-// Aligned with station/src/group/surface.ts:582,791,888 & event.ts: signed GroupEvent
-// (v=2, enc=0, kind="msg.post", per-space monotonic dseq/prev, hlc=[ms,n], device=64-hex Ed25519 pubkey).
+// Aligned with station/src/group/surface.ts:299,582,599,791,888 & event.ts:
+// single signing implementation via configured 32-byte Ed25519 device key in `GroupChannel`.
 fn build_group_outbound(
   ch : ChannelRecord,
   req : connects_proto::ConnectOutboundReq,
 ) -> Result[connects_proto::ConnectOutboundBuilt, String] {
-  let kind = match req.action {
-    Post => "msg.post"
-    Edit => "msg.edit"
-    CardEnded => "card_ended"
-    Download => "download"
+  let gc = match ch.group_channel {
+    Some(g) => g
+    None => return Err("group device signing key is not configured")
   }
-  let seed = crypto::sha256(ch.bot_token.to_bytes())
-  let space = req.channel
-  let dseq = ch.group_space_dseq.get(space).unwrap_or(0L) + 1L
-  let prev = ch.group_space_prev.get(space).unwrap_or("")
-  let unsigned = group_proto::GroupEventFrame::{
-    v: 2,
-    space: space,
-    author: ch.bot_user_id,
-    device: "",
-    dseq: dseq,
-    hlc: [dseq * 1000L, 0L],
-    prev: prev,
-    topic: req.thread_ts,
-    kind: kind,
-    enc: 0,
-    body: base_codec::json_obj([("text", base_codec::json_str(req.text.unwrap_or("")))]),
-    sig: None,
+  if gc.member == "" && ch.bot_user_id != "" {
+    gc.member = ch.bot_user_id
   }
-  let signed = sign_group_event(seed, unsigned)?
-  ch.group_space_dseq.set(space, dseq)
-  ch.group_space_prev.set(space, group_event_id(signed))
-  let body = "{\"events\":[" + signed.to_json() + "]}"
+  let text = req.text.unwrap_or("")
+  let (kind, body) = match req.action {
+    Post => ("msg.post", base_codec::json_obj([("text", base_codec::json_str(text))]))
+    Edit => {
+      let target = match req.message_ts {
+        Some(t) if t != "" => t
+        _ => return Err("group msg.edit requires target event id in messageTs")
+      }
+      (
+        "msg.edit",
+        base_codec::json_obj([
+          ("target", base_codec::json_str(target)),
+          ("text", base_codec::json_str(text)),
+        ]),
+      )
+    }
+    CardEnded => ("card_ended", base_codec::json_obj([("text", base_codec::json_str(text))]))
+    Download => ("download", base_codec::json_obj([("text", base_codec::json_str(text))]))
+  }
+  let next_seq = gc.space_dseq.get(req.channel).unwrap_or(0L) + 1L
+  let built = gc.build_signed_post_events(req.channel, req.thread_ts, kind, body, next_seq * 1000L, 0L)?
   Ok(connects_proto::ConnectOutboundBuilt::{
-    method: "POST",
-    url: "/events",
-    auth_header: "Bearer " + ch.bot_token,
-    content_type: "application/json",
-    body: body,
+    method: built.method,
+    url: built.url,
+    auth_header: if ch.bot_token != "" { "Bearer " + ch.bot_token } else { "" },
+    content_type: built.content_type,
+    body: built.body,
   })
 }
 

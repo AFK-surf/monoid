@@ -127,12 +127,19 @@ pub fn GroupChannel::build_signed_post_events(
   })
 }
 
-// ── Comma WS Channel (station/src/comma/surface.ts + station/src/device/tools.ts:286,298,303) ──
+// ── Comma WS Channel (station/src/comma/surface.ts + station/src/device/tools.ts:286,298,303,320) ──
+
+pub struct CommaFsListEntry {
+  pub name : String
+  pub entry_type : String
+  pub size : Int64
+  pub mtime_ms : Int64
+}
 
 pub struct CommaToolExecutor {
   pub fs_read : (String, Int64, Int) -> Result[(Bytes, Int64, Bool), String]
   pub fs_write : (String, Bytes, Bool) -> Result[Int64, String]
-  pub fs_list : (String) -> Result[Array[String], String]
+  pub fs_list : (String) -> Result[Array[CommaFsListEntry], String]
   pub exec_cmd : (String) -> Result[String, String]
 }
 
@@ -299,7 +306,7 @@ pub fn CommaChannel::handle_tool_request(
     }
     let offset = json_int64_field(req.args, "offset").unwrap_or(0L)
     let raw_len = json_int64_field(req.args, "length").unwrap_or(65536L).to_int()
-    let length = if raw_len <= 0 || raw_len > 65536 { 65536 } else { raw_len }
+    let length = if raw_len < 0 { 0 } else if raw_len > 65536 { 65536 } else { raw_len }
     return match (exec.fs_read)(path, offset, length) {
       Ok((chunk, size, eof)) => comma_tool_ok(base_codec::json_obj([
         ("content_base64", base_codec::json_str(base64::encode(chunk))),
@@ -333,7 +340,14 @@ pub fn CommaChannel::handle_tool_request(
     return match (exec.fs_list)(path) {
       Ok(entries) => {
         let arr : Array[base_codec::Json] = []
-        for name in entries { arr.push(base_codec::json_str(name)) }
+        for entry in entries {
+          arr.push(base_codec::json_obj([
+            ("name", base_codec::json_str(entry.name)),
+            ("type", base_codec::json_str(entry.entry_type)),
+            ("size", base_codec::json_int64(entry.size)),
+            ("mtime_ms", base_codec::json_int64(entry.mtime_ms)),
+          ]))
+        }
         comma_tool_ok(base_codec::json_obj([("entries", base_codec::json_arr(arr))]))
       }
       Err(e) => comma_tool_err("failed", e)
