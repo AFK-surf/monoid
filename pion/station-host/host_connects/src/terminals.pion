@@ -59,6 +59,8 @@ pub let TERM_KIND_INPUT : Int = 16
 pub let TERM_KIND_RESIZE : Int = 17
 pub let TERM_KIND_CONTROL : Int = 18
 pub let TERM_MAX_IN : Int = 65536
+pub let TERM_MAX_HEAD : Int = 16384
+pub let TERM_MAX_PTY_TX : Int = 65536
 pub let TERM_MOST : Int = 16
 
 pub fn valid_terminal_size(cols : Int, rows : Int) -> Bool {
@@ -246,8 +248,19 @@ pub fn serve_terminal_duplex(
   let mut head_parsed : Option[terminals_proto::TerminalHead] = None
   let mut carry = ""
   if head_buf.length() > 0 {
+    if head_buf.length() > TERM_MAX_HEAD {
+      let nl_check = head_buf.index_of("\n")
+      if nl_check < 0 || nl_check > TERM_MAX_HEAD {
+        reactor.close(w)
+        return Err("terminal head exceeds max size")
+      }
+    }
     let nl = head_buf.index_of("\n")
     if nl >= 0 {
+      if nl > TERM_MAX_HEAD {
+        reactor.close(w)
+        return Err("terminal head exceeds max size")
+      }
       let line = head_buf.slice(0, nl).trim()
       carry = head_buf.slice(nl + 1, head_buf.length())
       match terminals_proto::TerminalHead::from_json(line) {
@@ -257,9 +270,6 @@ pub fn serve_terminal_duplex(
           return Err("invalid terminal head: " + e)
         }
       }
-    } else if head_buf.length() > TERM_MAX_IN {
-      reactor.close(w)
-      return Err("terminal head exceeds max size")
     }
   }
   while head_parsed.is_none() && !host_runtime::cancelled(token) {
@@ -282,12 +292,18 @@ pub fn serve_terminal_duplex(
             head_buf = head_buf + sb.to_string()
             let nl = head_buf.index_of("\n")
             if nl >= 0 {
-              let line = head_buf.slice(0, nl).trim()
-              carry = head_buf.slice(nl + 1, head_buf.length())
-              match terminals_proto::TerminalHead::from_json(line) {
-                Ok(h) => head_parsed = Some(h)
-                Err(e) => { abort_err = Some("invalid terminal head: " + e) }
+              if nl > TERM_MAX_HEAD {
+                abort_err = Some("terminal head exceeds max size")
+              } else {
+                let line = head_buf.slice(0, nl).trim()
+                carry = head_buf.slice(nl + 1, head_buf.length())
+                match terminals_proto::TerminalHead::from_json(line) {
+                  Ok(h) => head_parsed = Some(h)
+                  Err(e) => { abort_err = Some("invalid terminal head: " + e) }
+                }
               }
+            } else if head_buf.length() > TERM_MAX_HEAD {
+              abort_err = Some("terminal head exceeds max size")
             }
           }
         }
@@ -442,10 +458,13 @@ pub fn serve_terminal_duplex(
       let wn = hc_fd_write_nb(pty.fd, pty_tx.as_cstr(), pty_tx.length())
       if wn > 0 { pty_tx = pty_tx.slice(wn, pty_tx.length()) }
     }
-    // Strict backpressure: pause PTY EV_READ whenever client write buffer or overflow is non-empty!
+    // Strict bidirectional backpressure:
+    // - Pause PTY EV_READ whenever client write buffer or overflow is non-empty.
+    // - Pause Client EV_READ whenever pending PTY stdin buffer reaches TERM_MAX_PTY_TX (64 KiB).
     let client_want_write = client.pending() > 0 || client_overflow.length() > 0
+    let client_want_read = pty_tx.length() < TERM_MAX_PTY_TX && in_buf.length() < TERM_MAX_PTY_TX
     let pty_want_read = !pty_eof && !client_want_write
-    let _ = reactor.interest(w, client.fd, true, client_want_write)
+    let _ = reactor.interest(w, client.fd, client_want_read, client_want_write)
     if !pty_removed {
       let _ = reactor.interest(w, pty.fd, pty_want_read, !pty_eof && pty_tx.length() > 0)
     }

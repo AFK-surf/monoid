@@ -5,6 +5,7 @@ import "host_devices"
 import "host_connects"
 import "base_codec"
 import "host_http"
+import "host_runtime"
 import "sql_db"
 import "station_tools"
 
@@ -20,7 +21,7 @@ fn text_result(text : String, error : Bool) -> base_codec::Json {
   ToolResult::{content:[TextContent::{kind:"text",text:text}],is_error:if error { Some(true) } else { None }}.to_json_value()
 }
 
-fn mcp(w : World, workers : Scope, db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, auth : String, raw : String, plane : Option[host_mesh::PlaneInbox], upkeep : Option[host_upkeep::UpkeepHandle], devices : Option[host_devices::DevicesService], connects : Option[host_connects::ConnectsHandle], done : Channel[host_http::Reply]) -> Option[host_http::Reply] {
+fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, auth : String, raw : String, plane : Option[host_mesh::PlaneInbox], upkeep : Option[host_upkeep::UpkeepHandle], devices : Option[host_devices::DevicesService], connects : Option[host_connects::ConnectsHandle], done : Channel[host_http::Reply]) -> Option[host_http::Reply] {
   let token = station_tools::extract_bearer_token(Some(auth))
   let unauthorized = reply(401,"{\"error\":\"unknown session token\"}")
   if token == "" || token.starts_with("revoked:") { return Some(unauthorized) }
@@ -126,8 +127,9 @@ fn mcp(w : World, workers : Scope, db : sql_db::Db, jobs : station_jobs::JobMana
               Err(e) => text_result(e,true)
               Ok(letter) => send_letter(w,db,session,letter)
             }
-            _ => match call_devices_or_connects_tool(w,db,owner.data,session,workspace,c.name,c.arguments.unwrap_or(base_codec::json_null()),devices,connects) {
-              Some(res) => res
+            _ => match call_devices_or_connects_tool(w,workers,stop,db,owner.data,session,workspace,id,c.name,c.arguments.unwrap_or(base_codec::json_null()),devices,connects,done) {
+              Some(Some(res)) => res
+              Some(None) => return None
               None => text_result("unknown tool: " + c.name,true)
             }
           }

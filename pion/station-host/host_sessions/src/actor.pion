@@ -38,7 +38,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           Some(Http(command,done)) => {
             owner.inbox_changed = match command { Message(_,_) | JobNotify(_,_) => true; _ => false }
             let r = match command {
-              Mcp(auth,body) => match mcp(w,s,db,jobs,owner,auth,body,plane,upkeep,devices,connects,done) { Some(r) => r; None => continue }
+              Mcp(auth,body) => match mcp(w,s,stop,db,jobs,owner,auth,body,plane,upkeep,devices,connects,done) { Some(r) => r; None => continue }
               JobUpkeep => {
                 let result = jobs.upkeep(clock_now_ms(w))
                 reply(200,base_codec::json_stringify(base_codec::json_obj([("capped",base_codec::json_int(result.capped))])))

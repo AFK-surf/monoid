@@ -46,6 +46,8 @@ fn test_http_hijack_terminal_e2e(w : World, base : String) -> Result[Unit, Strin
       },
     }.to_json()
 
+    let idle_fd_out = AtomicInt::new(-1)
+    let mut cancel_t0 = 0L
     scope(w, fn(s : Scope) -> Unit {
       spawn(s, fn() -> Unit {
         let _ = host_http::serve_routes(
@@ -263,26 +265,45 @@ fn test_http_hijack_terminal_e2e(w : World, base : String) -> Result[Unit, Strin
         return
       }
 
-      // (4) Idle hijacked connection (HTTP head sent, ZERO body bytes) -> cancel(http_tok) exits immediately!
+      // (3b) Adversarial oversized terminal head (>16 KiB without newline) MUST be rejected and closed!
+      let fd_big = tcp_connect(w, "127.0.0.1", port)
+      if fd_big < 0 { err_msg = Some("connect big head failed"); host_runtime::cancel(http_tok); return }
+      let big_sb = StringBuilder()
+      big_sb.write_string("POST /admin/api/terminals/new/view HTTP/1.1\r\nHost: 127.0.0.1:" + port.to_string() + "\r\nX-Test-Role: rw\r\n\r\n")
+      for _i in 0..<20000 { big_sb.write_string("a") }
+      let _ = tcp_write(w, fd_big, big_sb.to_string())
+      let big_resp = tcp_read(w, fd_big, 4096)
+      tcp_close(w, fd_big)
+      if big_resp.contains("\"status\":200") {
+        err_msg = Some("oversized terminal head was unexpectedly accepted: " + big_resp)
+        host_runtime::cancel(http_tok)
+        return
+      }
+
+      // (4) Idle hijacked connection (HTTP head sent, ZERO body bytes):
+      //     Keep fd_idle OPEN while cancelling http_tok; measure join time OUTSIDE scope!
       let fd_idle = tcp_connect(w, "127.0.0.1", port)
       if fd_idle < 0 { err_msg = Some("connect idle hijack failed"); host_runtime::cancel(http_tok); return }
+      idle_fd_out.store(fd_idle)
       let idle_req = "POST /admin/api/terminals/new/view HTTP/1.1\r\nHost: 127.0.0.1:" + port.to_string() + "\r\nX-Test-Role: rw\r\n\r\n"
       let _ = tcp_write(w, fd_idle, idle_req)
-      let t0 = clock_monotonic_us()
-      // Give host_http a brief moment to accept & hijack, then cancel immediately.
       let wait_tok = host_runtime::CancelToken::new()
       let wait_opened : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, wait_tok)
       match wait_opened {
         Ok(wr) => { let _ = wr.wait(w, 50); wr.close(w) }
         Err(_) => ()
       }
+      cancel_t0 = clock_monotonic_us()
       host_runtime::cancel(http_tok)
-      tcp_close(w, fd_idle)
-      let elapsed_ms = (clock_monotonic_us() - t0) / 1000L
-      if elapsed_ms > 2000L {
-        err_msg = Some("idle hijack cancel took too long: " + elapsed_ms.to_string() + "ms")
-      }
     })
+    let held_idle = idle_fd_out.load()
+    if held_idle >= 0 {
+      let join_ms = (clock_monotonic_us() - cancel_t0) / 1000L
+      tcp_close(w, held_idle)
+      if join_ms > 1000L {
+        err_msg = Some("idle hijack cancel+join took too long: " + join_ms.to_string() + "ms")
+      }
+    }
     inbox.release(w)
     tcp_close(w, listener)
   })

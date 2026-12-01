@@ -529,3 +529,15 @@ test "screens registry enumerates desktop screens and terminal frame codec round
   debug_assert(lb.terminals.length() == 1 && lb.terminals[0].id == "term-b", "ws-B sees only term-b")
   debug_assert(le.terminals.length() == 0, "empty workspace sees zero terminals")
 }
+
+test "mcp_api_call never echoes Authorization Bearer or bot token" {
+  let channels : Map[String, ChannelRecord] = Map::new()
+  channels.set("sl-sec", ChannelRecord::new("sl-sec", connects_proto::ConnectKind::Slack, true, "xoxb-secret-token-never-echo", ""))
+  channels.set("fs-sec", ChannelRecord::new("fs-sec", connects_proto::ConnectKind::Feishu, true, "t-feishu-secret-never-echo", ""))
+  let r_sl = mcp_api_call_for_channels(channels, "slack")
+  let r_fs = mcp_api_call_for_channels(channels, "feishu")
+  let s_sl = match r_sl { Ok(v) => v; Err(e) => e }
+  let s_fs = match r_fs { Ok(v) => v; Err(e) => e }
+  debug_assert(!s_sl.contains("Bearer") && !s_sl.contains("xoxb-secret-token-never-echo") && !s_sl.contains("Authorization"), "slack mcp_api_call leaked token: " + s_sl)
+  debug_assert(!s_fs.contains("Bearer") && !s_fs.contains("t-feishu-secret-never-echo") && !s_fs.contains("Authorization"), "feishu mcp_api_call leaked token: " + s_fs)
+}

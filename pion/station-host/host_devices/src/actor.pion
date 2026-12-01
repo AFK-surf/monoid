@@ -19,6 +19,7 @@ pub struct SharePhoneResult {
 struct ActivePhone {
   key : String
   offer_id : Int64
+  workspace : String
   owner_email : String
   owner_name : String
   device_name : String
@@ -55,7 +56,7 @@ enum DeviceCommand {
   NotifyPhoneTransportClosed(String, Int64, Int, Channel[Result[Unit, String]])
   ReclaimRetiredPhone(String, Int64)
   AdmitPhoneListenerConn(String, Int64, String, String, Int, Channel[Result[(String, host_runtime::CancelToken), String]])
-  ListPhonesJson(Channel[String])
+  ListPhonesJson(Option[String], Channel[String])
 
   // Phone grants, grant server PIDs & doors
   AskPhoneGrant(grant_proto::PhoneRequestRecord, Channel[Result[grant_proto::PhoneRequestRecord, String]])
@@ -183,7 +184,14 @@ pub fn DevicesService::notify_phone_transport_closed(
 
 pub fn DevicesService::list_phones_json(self : DevicesService) -> String {
   let reply : Channel[String] = Channel::new(1)
-  if !self.mailbox.send(DeviceCommand::ListPhonesJson(reply)) { return "[]" }
+  if !self.mailbox.send(DeviceCommand::ListPhonesJson(None, reply)) { return "[]" }
+  reply.recv().unwrap_or("[]")
+}
+
+pub fn DevicesService::list_phones_for_workspace_json(self : DevicesService, workspace : String) -> String {
+  if workspace == "" { return "[]" }
+  let reply : Channel[String] = Channel::new(1)
+  if !self.mailbox.send(DeviceCommand::ListPhonesJson(Some(workspace), reply)) { return "[]" }
   reply.recv().unwrap_or("[]")
 }
 
@@ -452,7 +460,7 @@ fn reject_command(w : World, cmd : DeviceCommand, reason : String) -> Unit {
     DeviceCommand::NotifyPhoneTransportClosed(_, _, _, reply) => { let _ = reply.send(Err(reason)) }
     DeviceCommand::ReclaimRetiredPhone(_, _) => ()
     DeviceCommand::AdmitPhoneListenerConn(_, _, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
-    DeviceCommand::ListPhonesJson(reply) => { let _ = reply.send("[]") }
+    DeviceCommand::ListPhonesJson(_, reply) => { let _ = reply.send("[]") }
     DeviceCommand::AskPhoneGrant(_, reply) => { let _ = reply.send(Err(reason)) }
     DeviceCommand::DecidePhoneGrant(_, reply) => { let _ = reply.send(Err(reason)) }
     DeviceCommand::RevokePhoneGrant(_, _, _, reply) => { let _ = reply.send(Err(reason)) }

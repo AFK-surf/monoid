@@ -82,7 +82,7 @@ fn handle_command(
     DeviceCommand::AdmitPhoneListenerConn(phone_key, offer_id, owner_email, expected_workspace, accepted_fd, reply) => {
       handle_admit_phone_listener_conn(store, phones, grant_server_pids, now_ms, phone_key, offer_id, owner_email, expected_workspace, accepted_fd, reply)
     }
-    DeviceCommand::ListPhonesJson(reply) => {
+    DeviceCommand::ListPhonesJson(ws_filter, reply) => {
       let sb = StringBuilder()
       sb.write_string("[")
       let mut idx = 0
@@ -95,6 +95,10 @@ fn handle_command(
               retired_phones.set(ph.offer_id, ph)
               dead.push(k)
               continue
+            }
+            match ws_filter {
+              Some(ws) if ph.workspace != ws => continue
+              _ => ()
             }
             if idx > 0 { sb.write_string(",") }
             let item = adb_proto::AdbListedPhone::{
@@ -311,6 +315,7 @@ fn handle_share_phone(
   let entry = ActivePhone::{
     key: phone_key,
     offer_id: offer_id,
+    workspace: workspace,
     owner_email: owner_email,
     owner_name: owner_name,
     device_name: ask.device.unwrap_or("android"),

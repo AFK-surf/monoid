@@ -39,14 +39,22 @@ fn with_actors(w : World, data : String, id : String, use : (Actors) -> Unit) ->
             }
             Ok(devices) => {
               dev_handle = Some(devices)
+              let mut vault_err : Option[String] = None
               let served = host_connects::with_connects(w, data, farview, fn(connects : host_connects::ConnectsHandle) -> Unit {
-                let _ = host_vault::with_vault(w,path,fn(v : host_vault::VaultActor) -> Unit {
+                match host_vault::with_vault(w,path,fn(v : host_vault::VaultActor) -> Unit {
                   use(Actors::{mesh:mesh,vault:v,upkeep:h,devices:devices,connects:connects})
-                })
+                }) {
+                  Ok(_) => ()
+                  Err(e) => { vault_err = Some(e) }
+                }
               })
               devices.stop()
               h.stop()
-              served
+              match (served, vault_err) {
+                (Err(e), _) => Err(e)
+                (Ok(_), Some(e)) => Err(e)
+                (Ok(_), None) => Ok(())
+              }
             }
           }
         }

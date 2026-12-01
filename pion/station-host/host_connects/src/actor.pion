@@ -19,6 +19,7 @@ enum ConnectsCmd {
   RegisterGroupChannel(String, Bool, String, String, Channel[Result[Unit, String]])
   ApplySocketEvent(String, SocketEvent, Channel[Bool])
   BuildOutbound(String, Channel[Result[String, String]])
+  McpApiCall(String, String, Channel[Result[String, String]])
   RegisterDriveRoot(String, String, Bool, Channel[Result[Unit, String]])
   ListScreens(Channel[String])
   RegisterScreen(String, Channel[Unit])
@@ -353,9 +354,11 @@ pub fn ConnectsHandle::handle_browser(
   browser_proto::BrowserToolResponse::from_json(raw)
 }
 
-pub fn ConnectsHandle::build_outbound_json(self : ConnectsHandle, raw : String) -> Result[String, String] {
+// Safe MCP-facing Slack/Feishu API entry: never returns internal OutboundHttpRequest
+// headers, Authorization, or bot_token to MCP callers.
+pub fn ConnectsHandle::mcp_api_call(self : ConnectsHandle, kind_name : String, raw_args : String) -> Result[String, String] {
   let ch : Channel[Result[String, String]] = Channel::new(1)
-  if !self.box.send(ConnectsCmd::BuildOutbound(raw, ch)) { return Err("connects actor stopped") }
+  if !self.box.send(ConnectsCmd::McpApiCall(kind_name, raw_args, ch)) { return Err("connects actor stopped") }
   ch.recv().unwrap_or(Err("connects actor stopped"))
 }
 
@@ -482,6 +485,33 @@ fn connects_actor_loop(
   reactor.close(w)
 }
 
+fn mcp_api_call_for_channels(channels : Map[String, ChannelRecord], kind_name : String) -> Result[String, String] {
+  let want_slack = kind_name == "slack"
+  let want_feishu = kind_name == "feishu"
+  let mut matched_id = ""
+  for k in channels.keys() {
+    match channels.get(k) {
+      Some(ch) if ch.enabled => {
+        let ok = match ch.kind {
+          connects_proto::ConnectKind::Slack => want_slack
+          connects_proto::ConnectKind::Feishu => want_feishu
+          _ => false
+        }
+        if ok {
+          matched_id = ch.id
+          break
+        }
+      }
+      _ => ()
+    }
+  }
+  if matched_id == "" {
+    Err("no enabled " + kind_name + " connect configured")
+  } else {
+    Err(kind_name + " outbound transport unavailable for connect " + matched_id)
+  }
+}
+
 fn dispatch_cmd(
   w : World,
   browser_scope : Scope,
@@ -542,6 +572,9 @@ fn dispatch_cmd(
         Err(e) => Err(e)
       }
       let _ = reply.send(res)
+    }
+    McpApiCall(kind_name, _raw_args, reply) => {
+      let _ = reply.send(mcp_api_call_for_channels(channels, kind_name))
     }
     RegisterDriveRoot(id, abs_path, writable, reply) => {
       let _ = reply.send(drive_roots.register_root(id, abs_path, writable))

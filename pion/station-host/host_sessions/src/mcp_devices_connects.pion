@@ -1,6 +1,8 @@
 import "base_codec"
 import "host_connects"
 import "host_devices"
+import "host_http"
+import "host_runtime"
 import "sql_db"
 
 fn is_devices_tool(name : String) -> Bool {
@@ -11,23 +13,19 @@ fn is_connects_tool(name : String) -> Bool {
   name == "feishu_api" || name == "slack_api" || name == "browser" || name == "sign_in"
 }
 
-fn with_session_field(args : base_codec::Json, session : String) -> String {
+// Always force-overwrite `session` from the verified MCP bearer token;
+// never trust a caller-supplied `session` parameter across chats/workspaces.
+fn force_session_field(args : base_codec::Json, session : String) -> String {
+  let next : Array[(String, base_codec::Json)] = [("session", base_codec::json_str(session))]
   match args {
     Obj(entries) => {
-      let mut has_session = false
       for pair in entries {
-        if pair.0 == "session" { has_session = true }
-      }
-      if has_session {
-        base_codec::json_stringify(args)
-      } else {
-        let next : Array[(String, base_codec::Json)] = [("session", base_codec::json_str(session))]
-        for pair in entries { next.push(pair) }
-        base_codec::json_stringify(base_codec::json_obj(next))
+        if pair.0 != "session" { next.push(pair) }
       }
     }
-    _ => base_codec::json_stringify(base_codec::json_obj([("session", base_codec::json_str(session))]))
+    _ => ()
   }
+  base_codec::json_stringify(base_codec::json_obj(next))
 }
 
 fn session_workspace_dir(db : sql_db::Db, session : String) -> String {
@@ -37,70 +35,144 @@ fn session_workspace_dir(db : sql_db::Db, session : String) -> String {
   }
 }
 
+fn mcp_phone_use_json(w : World, session : String, ws : String, args : base_codec::Json) -> Result[String, String] {
+  if ws == "" { return Err("workspace required") }
+  let reason = field(args, "reason").trim()
+  if reason == "" { return Err("reason is required") }
+  let owner = field(args, "owner").trim()
+  let device = field(args, "device").trim()
+  let now = clock_now_ms(w)
+  let req = base_codec::json_obj([
+    ("id", base_codec::json_str("req-" + session + "-" + now.to_string())),
+    ("session", base_codec::json_str(session)),
+    ("chat", base_codec::json_str(session)),
+    ("owner", base_codec::json_str(owner)),
+    ("reason", base_codec::json_str(reason)),
+    ("at", base_codec::json_int64(now)),
+    ("status", base_codec::json_str("pending")),
+    ("workspace", base_codec::json_str(ws)),
+    ("device", base_codec::json_str(device)),
+  ])
+  Ok(base_codec::json_stringify(req))
+}
+
+fn mcp_station_use_json(session : String, ws : String, args : base_codec::Json) -> Result[String, String] {
+  if ws == "" { return Err("workspace required") }
+  let station = field(args, "station").trim()
+  let reason = field(args, "reason").trim()
+  if station == "" || reason == "" { return Err("station and reason are required") }
+  let req = base_codec::json_obj([
+    ("station", base_codec::json_str(station)),
+    ("session", base_codec::json_str(session)),
+    ("workspace", base_codec::json_str(ws)),
+    ("reason", base_codec::json_str(reason)),
+  ])
+  Ok(base_codec::json_stringify(req))
+}
+
+// Returns Some(Some(result_json)) for synchronous completion, Some(None) when
+// handled asynchronously on `workers` (reply sent to `done`), or None if not a
+// devices/connects tool.
 fn call_devices_or_connects_tool(
   w : World,
+  workers : Scope,
+  stop : host_runtime::CancelToken,
   db : sql_db::Db,
   data : String,
   session : String,
   workspace : Option[String],
+  id : base_codec::Json,
   name : String,
   args : base_codec::Json,
   devices : Option[host_devices::DevicesService],
   connects : Option[host_connects::ConnectsHandle],
-) -> Option[base_codec::Json] {
+  done : Channel[host_http::Reply],
+) -> Option[Option[base_codec::Json]] {
   if is_devices_tool(name) {
     let svc = match devices {
       Some(s) => s
-      None => return Some(text_result(name + " unavailable", true))
+      None => return Some(Some(text_result(name + " unavailable", true)))
     }
     let ws = workspace.unwrap_or(home_workspace(w, data).unwrap_or(""))
-    return Some(match name {
+    if ws == "" || ws == "*" {
+      return Some(Some(text_result("workspace required", true)))
+    }
+    if name == "phone_send" {
+      let req = host_devices::PhoneSendRequest::{
+        session_key: session,
+        owner: field(args, "owner"),
+        workspace_dir: session_workspace_dir(db, session),
+        file_path: field(args, "path"),
+        file_name: field(args, "name"),
+        chunk_size: 65536,
+      }
+      let rid = base_codec::json_stringify(id)
+      let svc_async = svc.clone()
+      spawn(workers, fn() -> Unit {
+        let body = if host_runtime::cancelled(stop) {
+          text_result("station stopping", true)
+        } else {
+          match (move svc_async).start_phone_send(req) {
+            Ok(handle) => {
+              let transfer_id = handle.transfer_id
+              if host_runtime::cancelled(stop) {
+                host_runtime::cancel(handle.cancel_token)
+                text_result("station stopping", true)
+              } else {
+                match handle.result_chan.recv() {
+                  Some(Ok(out)) => text_result(
+                    "{\"transferId\":" + base_codec::json_stringify(base_codec::json_str(transfer_id)) +
+                    ",\"savedPath\":" + base_codec::json_stringify(base_codec::json_str(out.saved_path)) +
+                    ",\"size\":" + out.size.to_string() + "}",
+                    false,
+                  )
+                  Some(Err(e)) => text_result(e, true)
+                  None => text_result("phone_send stopped", true)
+                }
+              }
+            }
+            Err(e) => text_result(e, true)
+          }
+        }
+        let rpc = RpcResult::{
+          jsonrpc: "2.0",
+          id: match base_codec::json_parse(rid) { Ok(v) => v; Err(_) => base_codec::json_null() },
+          result: body,
+        }
+        let _ = done.send(reply(200, rpc.to_json()))
+      })
+      return Some(None)
+    }
+    return Some(Some(match name {
       "device_list" => {
-        let phones = svc.list_phones_json()
-        let rigs = if ws != "" { svc.get_rigs(ws).unwrap_or("{\"rigs\":[]}") } else { "{\"rigs\":[]}" }
+        let phones = svc.list_phones_for_workspace_json(ws)
+        let rigs = svc.get_rigs(ws).unwrap_or("{\"rigs\":[]}")
         text_result("{\"phones\":" + phones + ",\"rigs\":" + rigs + "}", false)
       }
-      "device_use" => match svc.ask_phone_grant_json(base_codec::json_stringify(args)) {
-        Ok(v) => text_result(v, false)
+      "device_use" => match mcp_phone_use_json(w, session, ws, args) {
         Err(e) => text_result(e, true)
-      }
-      "station_use" => match svc.ask_station_use_json(base_codec::json_stringify(args), field(args, "owner")) {
-        Ok(v) => text_result(v, false)
-        Err(e) => text_result(e, true)
-      }
-      "phone_send" => {
-        let req = host_devices::PhoneSendRequest::{
-          session_key: session,
-          owner: field(args, "owner"),
-          workspace_dir: session_workspace_dir(db, session),
-          file_path: field(args, "path"),
-          file_name: field(args, "name"),
-          chunk_size: 65536,
+        Ok(raw) => match svc.ask_phone_grant_json(raw) {
+          Ok(v) => text_result(v, false)
+          Err(e) => text_result(e, true)
         }
-        match svc.start_phone_send(req) {
-          Ok(handle) => match handle.result_chan.recv() {
-            Some(Ok(out)) => text_result(
-              "{\"transferId\":" + base_codec::json_stringify(base_codec::json_str(handle.transfer_id)) +
-              ",\"savedPath\":" + base_codec::json_stringify(base_codec::json_str(out.saved_path)) +
-              ",\"size\":" + out.size.to_string() + "}",
-              false,
-            )
-            Some(Err(e)) => text_result(e, true)
-            None => text_result("phone_send stopped", true)
-          }
+      }
+      "station_use" => match mcp_station_use_json(session, ws, args) {
+        Err(e) => text_result(e, true)
+        Ok(raw) => match svc.ask_station_use_json(raw, "") {
+          Ok(v) => text_result(v, false)
           Err(e) => text_result(e, true)
         }
       }
       _ => text_result("unknown device tool: " + name, true)
-    })
+    }))
   }
   if is_connects_tool(name) {
     let svc = match connects {
       Some(s) => s
-      None => return Some(text_result(name + " unavailable", true))
+      None => return Some(Some(text_result(name + " unavailable", true)))
     }
-    return Some(match name {
-      "browser" => match svc.handle_browser_json(with_session_field(args, session)) {
+    return Some(Some(match name {
+      "browser" => match svc.handle_browser_json(force_session_field(args, session)) {
         Ok(v) => {
           let msg = match base_codec::json_parse(v) {
             Ok(parsed) => {
@@ -113,16 +185,20 @@ fn call_devices_or_connects_tool(
         }
         Err(e) => text_result(e, true)
       }
-      "sign_in" => match svc.handle_sign_in_json(with_session_field(args, session)) {
+      "sign_in" => match svc.handle_sign_in_json(force_session_field(args, session)) {
         Ok(v) => text_result(v, false)
         Err(e) => text_result(e, true)
       }
-      "feishu_api" | "slack_api" => match svc.build_outbound_json(base_codec::json_stringify(args)) {
+      "slack_api" => match svc.mcp_api_call("slack", base_codec::json_stringify(args)) {
+        Ok(v) => text_result(v, false)
+        Err(e) => text_result(e, true)
+      }
+      "feishu_api" => match svc.mcp_api_call("feishu", base_codec::json_stringify(args)) {
         Ok(v) => text_result(v, false)
         Err(e) => text_result(e, true)
       }
       _ => text_result("unknown connects tool: " + name, true)
-    })
+    }))
   }
   None
 }
