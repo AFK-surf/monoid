@@ -669,7 +669,7 @@ pub fn classify_unlink_result(unlinked : Bool, lstat_res : Result[String, Int], 
 }
 
 /// Run a station daemon role using the shared transport and lifecycle core.
-pub fn make_daemon_cloud_fs(sep : String) -> station_cloud::CloudFs {
+fn make_daemon_cloud_fs(sep : String) -> station_cloud::CloudFs {
   station_cloud::CloudFs::{
     read_text: fn(p : String) -> Result[Option[String], String] {
       match station_sys::read_file_strict(p) {

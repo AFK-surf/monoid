@@ -1,6 +1,5 @@
-// Fast regression test for `--builder harness-leaf` (`station/mb/src/reader_harness/mesh_leaf.mbt` +
-// `client/core-ts/side/mb-leaf-harness.ts`): verifies real MoonBit `@mesh_scopes.workspace_scope`,
-// `@cloud_lock` + `@gate.serve` member JWT admission, `GET`/`POST /admin/api/mesh/leaf`,
+// Fast regression test for the leaf stand-in station (`client/core-ts/side/leaf-harness.ts`, the station's own Node
+// code): `workspaceScope`, `serve`'s member JWT admission, `GET`/`POST /admin/api/mesh/leaf`,
 // `GET /admin/api/mesh/leaf/events` live updates on `updateRecords`, watched headers, and custom streams.
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -10,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadAddon } from "../src/hosts/node-iroh.ts";
 import { GrantKey } from "../../../station/test/fake-control-plane.ts";
-import { startLeafHarness, writeLine } from "../side/mb-leaf-harness.ts";
+import { startLeafHarness, writeLine } from "../side/leaf-harness.ts";
 
 class MemStream {
   private readonly inChunks: (Buffer | null)[] = [];
@@ -66,7 +65,7 @@ class MemStream {
     return { head: JSON.parse(text.slice(0, at)), body: text.slice(at + 1) };
   }
 
-  // Server side (consumed by mb-leaf-harness)
+  // Server side (consumed by the station's serve)
   async read(): Promise<Buffer | null> {
     if (this.inChunks.length > 0) return this.inChunks.shift()!;
     return new Promise((r) => this.inWaiters.push(r));
@@ -133,7 +132,7 @@ class MemConn {
 test("harness-leaf: workspaceScope, JWT auth, GET/POST /admin/api/mesh/leaf, events push, watched headers and custom streams", async (t) => {
   const addon = loadAddon();
   assert.ok(addon, "mesh native addon is required");
-  const temp = await mkdtemp(join(tmpdir(), "mb-leaf-harness-test-"));
+  const temp = await mkdtemp(join(tmpdir(), "leaf-harness-test-"));
   const harness = startLeafHarness();
   const nodes: any[] = [];
   t.after(async () => {
@@ -246,7 +245,7 @@ test("harness-leaf: workspaceScope, JWT auth, GET/POST /admin/api/mesh/leaf, eve
   assert.equal(viewBody.peers.length, 2);
   assert.equal(viewCount, 1);
 
-  // 6. POST /admin/api/mesh/leaf attaches real device descriptor via MoonBit Leaves::attach + Rust meshAttachLeaf
+  // 6. POST /admin/api/mesh/leaf attaches real device descriptor via LeafAttachments.attach + Rust meshAttachLeaf
   const postStream = conn.openBi();
   postStream.clientWrite(Buffer.from(
     `${JSON.stringify({ method: "POST", path: "/admin/api/mesh/leaf", headers: { "stillfail-build": "0.1.0" } })}\n${JSON.stringify({ target: nodes[1].id(), descriptor: deviceDesc })}`,

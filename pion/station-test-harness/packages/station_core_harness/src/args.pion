@@ -12,24 +12,10 @@ fn at(ask : form::Json, k : String) -> form::Json {
   }
 }
 
-fn has(ask : form::Json, k : String) -> Bool {
-  match ask {
-    form::Json::Obj(fs) => form::json_obj_get(fs, k) is Some(_)
-    _ => false
-  }
-}
-
 fn text(ask : form::Json, k : String) -> String {
   match at(ask, k) {
     form::Json::Str(s) => s
     _ => ""
-  }
-}
-
-fn text_opt(ask : form::Json, k : String) -> Option[String] {
-  match at(ask, k) {
-    form::Json::Str(s) => Some(s)
-    _ => None
   }
 }
 
@@ -44,13 +30,6 @@ fn int_of(ask : form::Json, k : String, fallback : Int) -> Int {
   match at(ask, k) {
     form::Json::Num(n) => n.to_int()
     _ => fallback
-  }
-}
-
-fn items(ask : form::Json, k : String) -> Array[form::Json] {
-  match at(ask, k) {
-    form::Json::Arr(xs) => xs
-    _ => []
   }
 }
 

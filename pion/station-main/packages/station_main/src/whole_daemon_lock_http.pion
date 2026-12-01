@@ -17,7 +17,7 @@ import "station_vault"
 
 let LOCK_HTTP_BODIES_MOST : Int = 1024
 
-pub fn lock_http_joined_ws(cloud : station_cloud::CloudStore, ws : String) -> Option[String] {
+fn lock_http_joined_ws(cloud : station_cloud::CloudStore, ws : String) -> Option[String] {
   if ws.length() == 0 || cloud.is_home(Some(ws)) {
     None
   } else {
@@ -65,7 +65,7 @@ fn lock_http_off_chain_json(o : station_cloud::OffChain) -> form::Json {
   form::Json::Obj(fields)
 }
 
-pub fn lock_http_off_array_json(off : Array[station_cloud::OffChain]) -> form::Json {
+fn lock_http_off_array_json(off : Array[station_cloud::OffChain]) -> form::Json {
   let arr : Array[form::Json] = []
   for i in 0..<off.length() {
     arr.push(lock_http_off_chain_json(off[i]))
@@ -241,7 +241,7 @@ fn lock_http_own_chains(
   out
 }
 
-pub fn lock_http_bodies_taken(
+fn lock_http_bodies_taken(
   cloud : station_cloud::CloudStore,
   ws_opt : Option[String],
   bodies : Array[form::Json],
@@ -272,7 +272,7 @@ pub fn lock_http_bodies_taken(
   }
 }
 
-pub fn lock_http_refused_bodies_json(refused : Array[station_cloud::BodyRefused]) -> form::Json {
+fn lock_http_refused_bodies_json(refused : Array[station_cloud::BodyRefused]) -> form::Json {
   let arr : Array[form::Json] = []
   for i in 0..<refused.length() {
     let h_j = match refused[i].hash {

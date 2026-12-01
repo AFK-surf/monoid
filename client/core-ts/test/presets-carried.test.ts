@@ -85,7 +85,7 @@ function served(handlePromise: Promise<number>, told: string[] | null, viewer: V
 }
 
 /// A station of today, on its own code: its presets in a folder of its own, its stars in memory,
-/// and its per-user `/preset-projects` (served by Node Station; frozen `reader-harness` predates it).
+/// and its per-user `/preset-projects` (played here: the stand-in station answers no route of it).
 function station(id: string): Rig {
   const home = mkdtempSync(join(tmpdir(), "prc-home-"));
   const repos = mkdtempSync(join(tmpdir(), "prc-repos-"));
