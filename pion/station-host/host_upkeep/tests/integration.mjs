@@ -1,0 +1,290 @@
+// Run with a debug build of tests/contract. All repositories and releases
+// live under the temporary root, including the installer's TMPDIR.
+import assert from "node:assert/strict";
+import { createHash, generateKeyPairSync, sign } from "node:crypto";
+import { execFile } from "node:child_process";
+import { watch } from "node:fs";
+import { access, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import { createServer as tcpServer } from "node:net";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { promisify } from "node:util";
+import test from "node:test";
+
+const exec = promisify(execFile);
+const binary = resolve(process.argv[2]);
+async function sandbox(t) {
+  const root = await mkdtemp(join(tmpdir(), "host-upkeep-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  return root;
+}
+const exists = (path) => access(path).then(() => true, () => false);
+const run = (root, ...args) => exec(binary, args, { env: { ...process.env, TMPDIR: root }, timeout: 20000 });
+
+test("delivery journal, pressure gate and cancellable retry", async (t) => {
+  const root = await sandbox(t);
+  await run(root, root);
+});
+
+test("verified stale bundle and station-owned worktree cleanup", async (t) => {
+  const data = await sandbox(t);
+  const repo = join(data, "repos", "org", "project");
+  const git = (...args) => exec("git", ["-C", repo, "-c", "user.name=Test", "-c", "user.email=test@example.com", ...args]);
+  await mkdir(repo, { recursive: true });
+  await git("init", "-q", "-b", "main");
+  await git("commit", "--allow-empty", "-qm", "base");
+  await git("update-ref", "refs/remotes/origin/main", "HEAD");
+  await git("branch", "merged");
+  await git("switch", "-qc", "unpushed");
+  await writeFile(join(repo, "source"), "only in the bundle");
+  await git("add", "source");
+  await git("commit", "-qm", "work to preserve");
+  const tip = (await git("rev-parse", "HEAD")).stdout.trim();
+  await git("switch", "-q", "main");
+  const live = join(data, "sessions", "live");
+  const foreign = join(data, "foreign");
+  await git("worktree", "add", "-qb", "checked-out", live);
+  await git("worktree", "add", "-q", "--detach", foreign);
+  await git("worktree", "lock", "--reason", "still.fail archived workspace: " + foreign, foreign);
+  await rename(foreign, foreign + "-kept");
+  assert.equal((await run(data, "repos", data)).stdout.trim(), "3");
+  assert.deepEqual((await git("for-each-ref", "--format=%(refname:short)", "refs/heads")).stdout.trim().split("\n"), ["checked-out", "main"]);
+  assert.ok(!(await git("worktree", "list", "--porcelain")).stdout.includes("worktree " + foreign));
+  const [folder] = await readdir(join(data, "repo-bundles"));
+  const dir = join(data, "repo-bundles", folder);
+  const bundle = join(dir, (await readdir(dir)).find((p) => p.endsWith(".bundle")));
+  await git("fetch", bundle, "refs/heads/unpushed:refs/heads/restored");
+  assert.equal((await git("rev-parse", "restored")).stdout.trim(), tip);
+});
+
+function waitFile(directory, name) {
+  let stop;
+  const result = new Promise((resolve, reject) => {
+    const watcher = watch(directory, async () => {
+      if (await exists(join(directory, name))) resolve();
+    });
+    const timer = setTimeout(() => reject(Error("installer did not exit")), 10000);
+    stop = () => { watcher.close(); clearTimeout(timer); };
+  });
+  return { result, stop };
+}
+
+test("only the selected signed older archive reaches the installer", async (t) => {
+  const root = await sandbox(t);
+  const app = join(root, "app");
+  const runDir = join(root, "run");
+  await mkdir(join(app,"bin"), { recursive:true });
+  await mkdir(runDir);
+  await writeFile(join(root,"config.json"),JSON.stringify({autoUpdate:true,other:"kept"}));
+  await writeFile(join(app,"BUILD"), "3\n");
+  await writeFile(join(app,"bin/install.en.sh"), 'set -eu\ntar -xzf "$STILLFAIL_ARCHIVE" -C "$STILLFAIL_DATA/app"\nrm "$STILLFAIL_ARCHIVE"\nrmdir "$(dirname "$STILLFAIL_ARCHIVE")"\n');
+  await mkdir(join(root,"older"));
+  await writeFile(join(root,"older/BUILD"), "2\n");
+  await exec("tar", ["-czf",join(root,"older.tar.gz"),"-C",join(root,"older"),"BUILD"]);
+  const archive = await readFile(join(root,"older.tar.gz"));
+  const sha = createHash("sha256").update(archive).digest("hex");
+  const keys = generateKeyPairSync("ed25519");
+  const key = keys.publicKey.export({ type:"spki",format:"der" }).subarray(-32).toString("base64");
+  const envelope = (build) => {
+    const words = Buffer.from(JSON.stringify({ kind:"stillfail-station-release",build,version:"0.1."+build,builds:{ "linux-x64":{ size:archive.length,sha256:sha } } }));
+    return { release:words.toString("base64"),signature:sign(null,words,keys.privateKey).toString("base64"),key:"test" };
+  };
+  const feed = { ...envelope(4), earlier:[envelope(2)] };
+  let data = Buffer.from(archive);
+  const requests = [];
+  const server = createServer((req,res) => {
+    requests.push(req.url);
+    if (req.url === "/releases/station.json") res.end(JSON.stringify(feed));
+    else if (req.url === "/releases/station/archive/stable/2-"+sha+"-linux-x64.tar.gz") res.end(data);
+    else { res.statusCode=404; res.end(); }
+  });
+  await new Promise((resolve) => server.listen(0,"127.0.0.1",resolve));
+  t.after(() => server.close());
+  const origin = "http://127.0.0.1:" + server.address().port;
+  const rollback = (version) => run(root,"release",root,origin,key,version);
+  await assert.rejects(rollback("0.1.4"));
+  assert.ok(requests.every((u) => u === "/releases/station.json"));
+  data[0] ^= 1;
+  await assert.rejects(rollback("0.1.2"));
+  assert.equal(await readFile(join(app,"BUILD"),"utf8"),"3\n");
+  assert.equal(await exists(join(runDir,"install.sh")),false);
+  data = archive;
+  const wait = waitFile(runDir,"update.exit");
+  try { await rollback("0.1.2"); await wait.result; } finally { wait.stop(); }
+  assert.equal((await readFile(join(runDir,"update.exit"),"utf8")).trim(),"0");
+  assert.equal(await readFile(join(app,"BUILD"),"utf8"),"2\n");
+  assert.equal(JSON.parse(await readFile(join(runDir,"update.started"))).from,"0.1.3");
+  assert.deepEqual(JSON.parse(await readFile(join(root,"config.json"))),{autoUpdate:false,autoUpdateAfter:"0.1.3",other:"kept"});
+});
+
+test("archive can be restored and idle cleanup preserves the checkout", async (t) => {
+  const data = await sandbox(t);
+  const room = join(data,"sessions","chat","one");
+  const ws = join(room,"workspace");
+  await mkdir(join(ws,"node_modules","pkg"), {recursive:true});
+  await writeFile(join(ws,"package.json"),"{}");
+  await writeFile(join(ws,"node_modules","pkg","built"),"rebuildable");
+  await writeFile(join(ws,"source.txt"),"original\n");
+  assert.equal((await run(data,"reclaim",data,ws)).stdout.trim(),"1");
+  assert.equal(await exists(join(ws,"node_modules")),false);
+  await run(data,"pack",data,ws);
+  assert.equal(await exists(join(ws,"source.txt")),false);
+  const dest = join(data,"restored");
+  await mkdir(dest);
+  await exec("tar",["--zstd","-xf",join(room,"workspace.tar.zst"),"-C",dest]);
+  assert.equal(await readFile(join(dest,"source.txt"),"utf8"),"original\n");
+  assert.equal(await readFile(join(dest,"package.json"),"utf8"),"{}");
+  await assert.rejects(run(data,"pack",data,dest));
+});
+
+test("sixteen concurrent handoffs change one row and restart recovers it", async (t) => {
+  const data = await sandbox(t);
+  await run(data,"actors",data);
+});
+
+test("disk quota reminders persist and recovery keeps remote station limits", async (t) => {
+  const data = await sandbox(t);
+  const ws = join(data,"workspace");
+  const limits = join(data,"workspace-limits");
+  await mkdir(ws);
+  await mkdir(limits);
+  const file = join(limits,createHash("sha256").update("q").digest("hex")+".json");
+  const remote = {other:{bytes:8000,over:false}};
+  await writeFile(file,JSON.stringify({local:{bytes:8192,over:false},...remote}));
+  await writeFile(join(ws,"payload"),Buffer.alloc(32768,2));
+  await run(data,"quota",data,ws);
+  assert.equal(await readFile(join(data,"warned"),"utf8"),"q\nq\n");
+  assert.equal(JSON.parse(await readFile(file)).local.over,true);
+  await rm(join(ws,"payload"));
+  await run(data,"quota",data,ws);
+  const current=JSON.parse(await readFile(file));
+  assert.equal(current.local.over,false);
+  assert.deepEqual(current.other,remote.other);
+});
+
+test("a lost last witness is recorded on disk before telling its host", async (t) => {
+  const root=await sandbox(t);
+  const sql=(stmt)=>exec("sqlite3",[join(root,"stillfail.db"),stmt]);
+  await sql("CREATE TABLE sessions(key TEXT, archived_at INTEGER, profile TEXT); CREATE INDEX sessions_live_profile ON sessions(profile) WHERE archived_at IS NULL; CREATE TABLE handed_over(session TEXT); INSERT INTO sessions VALUES('s',NULL,'p')");
+  await run(root,"profile",root);
+  const file=join(root,"move","unused-owed.json");
+  assert.equal(await exists(file),false);
+  await sql("INSERT INTO handed_over VALUES('s')");
+  await assert.rejects(run(root,"profile",root));
+  assert.deepEqual(JSON.parse(await readFile(file)),["share\npeer"]);
+  await mkdir(join(root,"peer-inbox"));
+  await run(root,"profile",root);
+  assert.equal(await readFile(join(root,"peer-inbox","peer"),"utf8"),"share");
+  assert.deepEqual(JSON.parse(await readFile(file)),[]);
+});
+
+test("Colab reservations count across GPU types and reap abandoned starts", async (t) => {
+  const root=await sandbox(t);
+  const reserve=async (i)=> (await run(root,"reserve",root,"vm-"+i,i%2?"G4":"L4",String(process.pid))).stdout.trim();
+  const results=await Promise.all(Array.from({length:12},(_,i)=>reserve(i)));
+  const count=results.filter(s=>s==="reserved").length;
+  assert.ok(count>0 && count<=3);
+  for(let i=count;i<3;i++) assert.equal(await reserve(20+i),"reserved");
+  assert.equal(await reserve(30),"full");
+  const file=join(root,"colab","state.json");
+  const state=JSON.parse(await readFile(file));
+  assert.equal(Object.keys(state.vms).length,3);
+  // A dead starter has no provider VM file. Leave a live holder beside it.
+  const records=Object.values(state.vms);
+  records[0].holder=2147483647;
+  await writeFile(file,JSON.stringify(state));
+  await run(root,"reap",root,resolve("station/assets/agents/colab-sandbox.mjs"));
+  const after=JSON.parse(await readFile(file)).vms;
+  assert.equal(Object.keys(after).length,2);
+  assert.ok(Object.values(after).every(v=>v.holder===process.pid));
+});
+
+test("lock follower reconnects after a real peer closes the socket", async (t) => {
+  const root=await sandbox(t);
+  let connections=0;
+  const server=tcpServer(socket=>socket.end(++connections===1?"":"current"));
+  await new Promise(resolve=>server.listen(0,"127.0.0.1",resolve));
+  t.after(()=>server.close());
+  await run(root,"follow",String(server.address().port));
+  assert.equal(connections,2);
+});
+
+test("native builder searches durable jobs only in the admitted workspace", async (t) => {
+  const data=await sandbox(t);
+  await run(data,"init",data);
+  const room=join(data,"sessions","chat","local","workspace");
+  await mkdir(room,{recursive:true});
+  const sql=(stmt)=>exec("sqlite3",[join(data,"stillfail.db"),stmt]);
+  for(const [key,ws,path,archived] of [["first","home",room,"NULL"],["second","other","/external", "NULL"],["third","home","/external","10"]]) {
+    await sql(`INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws,archived_at) VALUES ('${key}','chat','chat','codex','profile','${path}','${key}',1,1,'${ws}',${archived}); INSERT INTO jobs(id,session_key,name,command,cwd,token,state,started_at,log) VALUES ('job-${key}','${key}','sample task ${key}','true','${path}','job-${key}','exited',1,'')`);
+  }
+  const preview=JSON.parse((await run(data,"retire",data,"home")).stdout);
+  assert.deepEqual([preview.chats,preview.archived,preview.outside],[1,1,1]);
+  const parts=await exec("node",["scripts/native.ts","path","shell","linux-x64"]);
+  const lib=join(parts.stdout.trim().split("\n").at(-1),"libstillfail_shell.so");
+  const read=async(ws)=>JSON.parse((await run(data,"search",data,lib,ws,"sample")).stdout);
+  const group=(await read("home")).groups.find(g=>g.kind==="job");
+  assert.deepEqual(group.hits.map(h=>h.job),["job-first","job-third"]);
+  assert.equal(group.hits[0].link,"https://example.com/chat/first");
+  assert.deepEqual((await read("other")).groups.find(g=>g.kind==="job").hits.map(h=>h.job),["job-second"]);
+});
+
+test("login creation reserves a private home before contacting the registered issuer", async (t) => {
+  const data=await sandbox(t);
+  const requests=[];
+  const issuer=createServer(async(req,res)=>{
+    let body="";
+    for await(const part of req) body+=part;
+    requests.push([req.method,req.url,body]);
+    res.end(JSON.stringify({verification_uri:"https://example.com/verify",device_code:"local-test"}));
+  });
+  await new Promise(resolve=>issuer.listen(0,"127.0.0.1",resolve));
+  t.after(()=>issuer.close());
+  await writeFile(join(data,"issuer"),"http://127.0.0.1:"+issuer.address().port+"/device");
+  await assert.rejects(run(data,"login",data,"unregistered"));
+  const reply=JSON.parse((await run(data,"login",data,"local")).stdout);
+  assert.match(reply.id,/^login-[0-9a-f]{8}$/);
+  assert.deepEqual(reply.job,{id:reply.id,url:"https://example.com/verify"});
+  const home=join(data,"homes",reply.id);
+  assert.equal((await stat(home)).mode & 0o777,0o700);
+  assert.equal(JSON.parse(await readFile(join(home,"response"))).device_code,"local-test");
+  assert.deepEqual(requests,[["POST","/device","client_id=integration"]]);
+});
+
+test("archive cadence survives restart and orphan reclaim honors incoming transfers and jobs", async (t)=>{
+  const data=await sandbox(t);
+  await run(data,"init",data);
+  const sql=stmt=>exec("sqlite3",[join(data,"stillfail.db"),stmt]);
+  const work=key=>join(data,"sessions","chat",key,"workspace");
+  for(const key of ["archived","running","idle","orphan","active-job"]) {
+    await mkdir(join(work(key),"node_modules","pkg"),{recursive:true});
+    await writeFile(join(work(key),"package.json"),"{}");
+    await writeFile(join(work(key),"node_modules","pkg","cache"),"build output");
+    await writeFile(join(work(key),"source"),key);
+  }
+  for(const [key,at,running] of [["archived","1",0],["running","1",1],["idle","NULL",0]]) {
+    await sql(`INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,archived_at,running) VALUES('${key}','chat','chat','codex','p','${work(key)}','${key}',1,1,${at},${running})`);
+  }
+  await sql(`INSERT INTO jobs(id,session_key,name,command,cwd,token,state,port,started_at,log) VALUES('svc','running','service','true','${work("active-job")}','token','exited',1234,1,'')`);
+  await writeFile(join(data,"upkeep-state.json"),'{"other":"kept"}');
+  assert.equal((await run(data,"round",data,"5000")).stdout.trim(),"0");
+  const now=Date.now()+2*86400000;
+  assert.equal((await run(data,"round",data,String(now))).stdout.trim(),"2");
+  assert.equal(await exists(join(work("archived"),"..","cold")),true);
+  assert.equal(await exists(join(work("running"),"..","cold")),false);
+  assert.equal(await exists(join(work("idle"),"node_modules")),false);
+  const before=await readFile(join(data,"upkeep-state.json"),"utf8");
+  assert.equal(JSON.parse(before).other,"kept");
+  assert.equal((await run(data,"round",data,String(now+1))).stdout.trim(),"0");
+  assert.equal(await readFile(join(data,"upkeep-state.json"),"utf8"),before);
+  const incoming=join(data,"replica","handover","in");
+  await mkdir(incoming,{recursive:true});
+  await writeFile(join(incoming,"arrival.json"),'{"step":"coming"}');
+  assert.equal((await run(data,"orphans",data,String(now))).stdout.trim(),"0");
+  await rm(join(incoming,"arrival.json"));
+  assert.equal((await run(data,"orphans",data,String(now))).stdout.trim(),"1");
+  assert.equal(await exists(join(work("orphan"),"node_modules")),false);
+  assert.equal(await readFile(join(work("orphan"),"source"),"utf8"),"orphan");
+  assert.equal(await exists(join(work("active-job"),"node_modules")),true);
+});

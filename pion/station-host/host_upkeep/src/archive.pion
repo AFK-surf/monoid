@@ -1,0 +1,80 @@
+import "host_runtime"
+import "base_codec"
+import "station_common"
+import "footprint"
+
+extern "C" fn upkeep_sync(path : Ptr) -> Int
+extern "C" fn upkeep_lock_marker(path : Ptr, marker : Ptr) -> Int
+extern "C" fn link(old : Ptr,new : Ptr) -> Int
+extern "C" fn rename(old : Ptr,new : Ptr) -> Int
+
+// The session owner holds its archive lease for the entire call. Recheck the
+// lease after slow disk operations. Only canonical station rooms qualify.
+pub fn pack_workspace(w : World,t : host_runtime::CancelToken,data : String,workspace : String,ready : () -> Bool) -> Result[Unit,String] {
+  let room = match room_for(data,workspace) { Some(r) => r; None => return Err("workspace has no station room") }
+  if workspace != room + "/workspace" || real(workspace) != Some(workspace) { return Err("workspace path changed") }
+  if !ready() || host_runtime::cancelled(t) { return Err("archive cancelled") }
+  let archive = room + "/workspace.tar.zst"
+  let retiring = room + "/workspace.retiring"
+  if stat(archive).kind != 0 || stat(retiring).kind != 0 { return Err("inspect the existing workspace archive before packing") }
+  let ask = FootprintAsk::{path:workspace,stop_after:2147483648L,max_entries:1000000,max_duration_ms:60000}
+  let measure = footprint::answer(ask.to_json(),"/")
+  if !station_common::json_bool_field(measure,"complete").unwrap_or(false) || station_common::json_int64_field(measure,"size").unwrap_or(2147483649L) > 2147483648L { return Err("workspace exceeds the archive budget") }
+  let locks : Array[String] = []
+  let temp = room + "/workspace.tar.zst.writing"
+  if stat(temp).kind != 0 { return Err("unfinished archive staging file exists") }
+  let result = write_archive(w,t,data,workspace,room,temp,archive,retiring,ready,locks)
+  let _ = fs_remove(w,temp)
+  if result.is_err() && stat(archive).kind == 0 {
+    for path in locks {
+      if fs_read(w,path).unwrap_or("") == "still.fail archived workspace: " + room + "\n" { let _ = fs_remove(w,path) }
+    }
+  }
+  result
+}
+
+fn write_archive(w : World,t : host_runtime::CancelToken,data : String,ws : String,room : String,temp : String,archive : String,retiring : String,ready : () -> Bool,locks : Array[String]) -> Result[Unit,String] {
+  // find walks links as links. Refuse special files and mount crossings. The
+  // NUL-delimited manifest also catches entries added while tar was reading.
+  let walk = ["find",ws,"-xdev","-printf","%D:%i:%s:%T@:%m:%y:%p\\0"]
+  check_mounts(w,t,ws)?
+  let before = command(w,t,walk,60000)?
+  let device = stat(ws).dev.to_string() + ":"
+  for entry in before.split("\x00") {
+    if entry == "" { continue }
+    let fields = entry.split(":")
+    if !entry.starts_with(device) || fields.length() < 7 || !["d","f","l"].contains(fields[5]) { return Err("workspace contains a mount or special file") }
+  }
+  let dots = command(w,t,["find",ws,"-xdev","-type","f","-name",".git","-print0"],60000)?
+  let marker = "still.fail archived workspace: " + room + "\n"
+  for path in dots.split("\x00") {
+    if path == "" { continue }
+    let text = fs_read(w,path)?.trim()
+    if !text.starts_with("gitdir: ") { continue }
+    let given = text.slice(8,text.length())
+    let base = path.slice(0,path.length()-4)
+    let admin = match real(if given.starts_with("/") { given } else { base + given }) { Some(a) => a; None => continue }
+    if !within(admin,data + "/repos") || !admin.contains("/.git/worktrees/") || fs_read(w,admin + "/gitdir")?.trim() != path { return Err("worktree registration does not belong to this checkout") }
+    let locked = admin + "/locked"
+    let code = upkeep_lock_marker(locked.as_cstr(),marker.as_cstr())
+    if code < 0 { return Err("cannot protect archived worktree") }
+    if code == 1 || fs_read(w,locked).unwrap_or("") == marker { locks.push(locked) }
+  }
+  let encoded : Array[base_codec::Json] = []
+  for path in locks { encoded.push(base_codec::json_str(path)) }
+  fs_write_atomic_bytes(room + "/workspace-locks.json",base_codec::json_stringify(base_codec::json_arr(encoded)).to_bytes())?
+  if stat(temp).kind != 0 { return Err("workspace archive staging file already exists") }
+  let tar = ["env","-u","TAR_OPTIONS","tar","--zstd","--format=gnu","--one-file-system","-C",ws,"-cf",temp,"."]
+  let _ = command(w,t,tar,600000)?
+  let _ = command(w,t,["zstd","-q","-t","--",temp],600000)?
+  let _ = command(w,t,["env","-u","TAR_OPTIONS","tar","--zstd","-C",ws,"-df",temp],600000)?
+  if before != command(w,t,walk,60000)? || !ready() || host_runtime::cancelled(t) { return Err("workspace changed during archive") }
+  if upkeep_sync(temp.as_cstr()) != 0 || link(temp.as_cstr(),archive.as_cstr()) != 0 { return Err("cannot publish verified workspace archive") }
+  if upkeep_sync(room.as_cstr()) != 0 { return Err("cannot sync workspace archive") }
+  if rename(ws.as_cstr(),retiring.as_cstr()) != 0 { let _ = fs_remove(w,archive); return Err("cannot retire the workspace") }
+  if !fs_mkdir_p(w,ws) { return Err("restore the workspace from workspace.retiring") }
+  let _ = command(w,t,["chmod","--reference=" + retiring,"--",ws],15000)?
+  if upkeep_sync(room.as_cstr()) != 0 { return Err("cannot sync the new workspace") }
+  let _ = command(w,t,["rm","-rf","--one-file-system","--",retiring],600000)?
+  Ok(())
+}
