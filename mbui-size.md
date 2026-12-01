@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [b52f7695e](https://github.com/AFK-surf/monoid/commit/b52f7695e11d5a058a0b66a39eb29e6d14e59843) fix(screens): keep a reopened view's frames going  | 3.05 | 4.18 | 17.76 | 40.37 | 62.99 | 35.49 | 72.24 | 119.57 | 139.8 |
 | [ffcdde224](https://github.com/AFK-surf/monoid/commit/ffcdde224122e7be4445d1716250122e8a07a094) feat(pion,ci): Wave 5A — bump invar@d41bb4d7 & pio | 3.05 | 4.18 | 17.76 | 40.37 | 62.99 | 35.49 | 72.24 | 119.57 | 139.8 |
 | [85e4dcae3](https://github.com/AFK-surf/monoid/commit/85e4dcae339d4ca429b0f8bf912524b974e3b4da) fix(station): keep borrowed accounts usable on slo | 3.05 | 4.18 | 17.76 | 40.37 | 62.99 | 35.49 | 72.24 | 119.57 | 139.8 |
 | [930db4b8c](https://github.com/AFK-surf/monoid/commit/930db4b8c0f4ef4b6567638c3b038cc26bf24404) fix(mbui): show drives at the Windows station home | 3.05 | 4.18 | 17.76 | 40.37 | 62.99 | 35.49 | 72.24 | 119.57 | 139.8 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [c1b5ee041](https://github.com/AFK-surf/monoid/commit/c1b5ee04158d31ab780c4a8891d2a1ed8733ba8a) perf(ui,mbui): eliminate exp/bar/ByNode allocation | 3.04 | 4.16 | 17.71 | 40.21 | 62.87 | 35.33 | 72.14 | 117.7 | 118.41 |
 | [246190508](https://github.com/AFK-surf/monoid/commit/2461905084f315ab1330e11fc0865a110287f2b0) fix(mbui): release popped-out remote screens from  | 3.04 | 4.16 | 17.71 | 40.21 | 62.87 | 35.33 | 72.14 | 117.7 | 118.41 |
 | [77b1e86a0](https://github.com/AFK-surf/monoid/commit/77b1e86a0db1596b5acce5c0407434c294ee1f00) fix(mbui): keep wide new-chat composer footer cont | 3.04 | 4.16 | 17.71 | 40.21 | 62.86 | 35.33 | 72.14 | 121.69 | 135.09 |
-| [dab4cd606](https://github.com/AFK-surf/monoid/commit/dab4cd60600131bb06356f668503d33b4e7bfb28) fix(mbui): show the quota period on agent cards (# | 3.04 | 4.16 | 17.71 | 40.21 | 62.86 | 35.33 | 72.14 | 121.69 | 135.09 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [b52f7695e](https://github.com/AFK-surf/monoid/commit/b52f7695e11d5a058a0b66a39eb29e6d14e59843) fix(screens): keep a reopened view's frames going  | 0.61 | 0.8 | 3.11 | 4.14 | 7.69 | 2.3 | 6.47 | 58.95 |
 | [ffcdde224](https://github.com/AFK-surf/monoid/commit/ffcdde224122e7be4445d1716250122e8a07a094) feat(pion,ci): Wave 5A — bump invar@d41bb4d7 & pio | 0.61 | 0.8 | 3.11 | 4.14 | 7.69 | 2.3 | 6.47 | 58.98 |
 | [85e4dcae3](https://github.com/AFK-surf/monoid/commit/85e4dcae339d4ca429b0f8bf912524b974e3b4da) fix(station): keep borrowed accounts usable on slo | 0.61 | 0.8 | 3.11 | 4.14 | 7.69 | 2.3 | 6.47 | 58.9 |
 | [930db4b8c](https://github.com/AFK-surf/monoid/commit/930db4b8c0f4ef4b6567638c3b038cc26bf24404) fix(mbui): show drives at the Windows station home | 0.61 | 0.8 | 3.11 | 4.14 | 7.69 | 2.3 | 6.47 | 59.1 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [c1b5ee041](https://github.com/AFK-surf/monoid/commit/c1b5ee04158d31ab780c4a8891d2a1ed8733ba8a) perf(ui,mbui): eliminate exp/bar/ByNode allocation | 0.61 | 0.8 | 3.11 | 4.13 | 7.69 | 2.3 | 6.46 | 59.15 |
 | [246190508](https://github.com/AFK-surf/monoid/commit/2461905084f315ab1330e11fc0865a110287f2b0) fix(mbui): release popped-out remote screens from  | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.3 | 6.46 | 59.41 |
 | [77b1e86a0](https://github.com/AFK-surf/monoid/commit/77b1e86a0db1596b5acce5c0407434c294ee1f00) fix(mbui): keep wide new-chat composer footer cont | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.3 | 6.46 | 59.13 |
-| [dab4cd606](https://github.com/AFK-surf/monoid/commit/dab4cd60600131bb06356f668503d33b4e7bfb28) fix(mbui): show the quota period on agent cards (# | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.3 | 6.46 | 59.25 |
