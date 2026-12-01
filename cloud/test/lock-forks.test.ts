@@ -177,7 +177,7 @@ function personal(sub: string, by: ReturnType<typeof key>, seq: number, prev: st
 }
 const ph = (e: PersonalEntry) => stationHash(e as unknown as Entry);
 
-test("a person's own lock: a branch brought with `keep` is kept by the rules' fork choice (the one that lost does not replace the chain); without it, as before", async () => {
+test("a person's own lock: linear CAS rejects forks with 409; legacy `keep` merges forks by the rules' fork choice", async () => {
   const h = await harness();
   try {
     const alice = h.as(await h.login("alice"));
@@ -190,14 +190,18 @@ test("a person's own lock: a branch brought with `keep` is kept by the rules' fo
     const won = personChain([first, added, x, y], ph(first)).hashes[2];
     const [win, lose] = won === ph(x) ? [x, y] : [y, x];
     const chain = async () => ((await (await alice("GET", "/v1/me/personal-lock")).json()) as any).entries.map(ph);
-    assert.equal((await alice("POST", "/v1/me/personal-lock", { entries: [first, added, win] })).status, 200);
-    // What a station took of the branch that lost: kept aside, the chain the one that won.
-    assert.equal((await alice("POST", "/v1/me/personal-lock", { entries: [first, added, lose], keep: true })).status, 200);
-    assert.deepEqual(await chain(), [first, added, win].map(ph), "the chain the rules choose");
-    // ...and a station's of the one that won, once the other is the chain (as a device from before brought it): back.
-    assert.equal((await alice("POST", "/v1/me/personal-lock", { entries: [first, added, lose] })).status, 200, "without keep, as before");
-    assert.deepEqual(await chain(), [first, added, lose].map(ph));
+    assert.equal((await alice("POST", "/v1/me/personal-lock", { entries: [first, added, lose] })).status, 200);
+    // Without `keep`, a conflicting fork is refused by strict linear CAS (409 lock_conflict) with the current chain.
+    const conflict = await alice("POST", "/v1/me/personal-lock", { entries: [first, added, win] });
+    assert.equal(conflict.status, 409, "strict CAS refuses conflicting branch without keep");
+    const conflictBody = (await conflict.json()) as any;
+    assert.equal(conflictBody.error, "lock_conflict");
+    assert.deepEqual(conflictBody.entries.map(ph), [first, added, lose].map(ph));
+    // Legacy `keep: true` compat from older stations moves the chain to the rules' winner and keeps the loser aside.
     assert.equal((await alice("POST", "/v1/me/personal-lock", { entries: [first, added, win], keep: true })).status, 200);
+    assert.deepEqual(await chain(), [first, added, win].map(ph), "the chain the rules choose");
+    // A losing branch brought with `keep: true` does not displace the winning chain.
+    assert.equal((await alice("POST", "/v1/me/personal-lock", { entries: [first, added, lose], keep: true })).status, 200);
     assert.deepEqual(await chain(), [first, added, win].map(ph));
   } finally {
     await h.close();

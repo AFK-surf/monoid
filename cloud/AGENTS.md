@@ -35,13 +35,18 @@
   objects. Whether a station is up is not the cloud's to say: devices find out over the mesh.
 - A member's credential is a JWT the cloud signs (Ed25519, 30 days, bound to the device's key); stations check it
   offline with the key the presence socket's `state` frame gives, so a signed-in device works with the cloud down.
-  A workspace in safe mode (the lock, `src/lock.ts` over `shared/lock.ts` and `rules/`, kept as a station
-  keeps it by `shared/log-keep.ts`) is decided by
-  what its owners signed, not by the cloud: the cloud cannot add people or stations to it. It and the personal lock
-  are kept here only for the stations and devices from before the stations carried them (the root AGENTS.md, The
-  cloud is the account system): nothing new that is not the account system comes here. Once a chain moved (`moved`
-  its last entry) whether it is on is said in its root's log, never here: its `locked` stays true for those from before,
-  and nothing here refuses by it as if it knew (`enroll`; the stations and the core go by the lock they hold).
+  All forkable locks and safe-mode changes are coordinated here via strict linear CAS so chains do not fork, while
+  still never trusting the cloud: every entry and statement body is verified by `rules/` (`shared/lock.ts`), devices
+  and stations verify signatures locally and pin monotonically. Specifically: personal locks live on the account's
+  Durable Object (`src/personal-lock.ts`, `src/account.ts`, `/v1/me/personal-lock`, rejecting conflicting `seq=0`
+  unless explicit `replace` matches current genesis, pushing `personal_lock` on `/v1/events` and `person_lock` to
+  member workspaces' stations via `Directory`); workspace locks and hash-committed moved statement bodies live on
+  `Directory` (`src/lock.ts`, `src/directory/locks.ts`, `/v1/workspaces/:id/lock`, `/v1/workspaces/:id/lock/bodies`,
+  returning `{ head, entries }` on 409 conflicts and pushing updates over existing sockets). Legacy `keep=true` /
+  `aside` fork-choice compat (`extendPersonalKept`, `keepLockAt`, `lock_aside`, `personal-lock-aside`) is quarantined
+  for older clients/stations and removed after `OLDEST_CORE`/`OLDEST_STATION` advance. Once a chain moved (`moved`
+  its last entry) whether it is on is said in its root's log, never here: its `locked` stays true for those from
+  before, and nothing here refuses by it as if it knew (`enroll`; the stations and the core go by the lock they hold).
 - One cloud answers as the other product too (`src/guests.ts`; the user, 2026-11-12: still.fail's accounts move into
   monoid's cloud, both apps staying, each its own name): still.fail's hosts stay in still.fail's account, its API
   Worker forwarding there (`FORWARD_TO`), monoid's answering a forwarded request as still.fail's (`GUESTS`, under

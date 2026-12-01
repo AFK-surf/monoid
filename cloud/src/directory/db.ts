@@ -113,6 +113,8 @@ export interface DirectoryHost {
   tellEphemeral(subs: Iterable<string>, ...events: AccountEvent[]): void;
   tellAll(event: AccountEvent, station: StationEvent | null, how?: { ephemeral?: boolean }): void;
   tellStations(event: StationEvent): void;
+  tellWorkspaceStations(workspace: string, event: StationEvent): void;
+  sendPrimaryAccount(sub: string, event: AccountEvent): void;
   deliver(kind: "account" | "station", key: string, body: Delivery, how?: { urgent?: boolean; always?: boolean }): void;
   delivered(): Promise<void>;
   send(kind: "account" | "station", key: string, body: Delivery): Promise<{ live: boolean }>;
@@ -151,6 +153,9 @@ export interface DirectoryHost {
   lockTurnedOff(workspace: string, genesis: string, after: number): unknown[];
   lockAfter(workspace: string, after: number): unknown[];
   appendLockInternal(workspace: string, raw: unknown, fork?: boolean): Promise<LockHead | null>;
+  lockBodiesForWorkspace(workspace: string, hashes?: string[]): unknown[];
+  personLockHeads(workspace: string): { heads: Record<string, LockHead>; missing: string[] };
+  stationSeesSub(station: string, sub: string, workspace?: string): boolean;
   resetFixesMarked(): void;
   resetDevicesSeen(of?: { workspace: string } | { sub: string }): void;
   flushDevices(force?: boolean): void;

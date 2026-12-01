@@ -1,9 +1,23 @@
+import { bodyHash, bodyRefusal, canonical } from "../../../shared/lock.ts";
 import { nowSeconds } from "../auth";
 import { apply, asEntry, entryHash, genesis, keepLockAt, LockAppendRefused, shortCode, type Entry, type LockEntry, type LockState } from "../lock";
+import type { PersonalEntry } from "../personal-lock";
 import { relays } from "../relays";
 import type { DeviceView, LockHead, LockRequestView, Role } from "../types";
 import type { DirectoryDb, DirectoryHost } from "./db";
-import { LOCK_REQUEST_TTL_SEC, MANAGERS, fail } from "./types";
+import { LOCK_REQUEST_TTL_SEC, MANAGERS, fail, sockets } from "./types";
+
+/** Maximum canonical UTF-8 byte length of a single moved-workspace statement body (matches station/src/cloud/lock-bodies.ts). */
+const BODY_MOST = 16 * 1024;
+/** Maximum bodies accepted in a single POST /lock/bodies request. */
+const BODIES_BATCH_MAX = 64;
+/** Maximum hashes requested in a single GET /lock/bodies or presence lock_bodies.get. */
+const BODIES_QUERY_MAX = 256;
+/** Maximum stored statement bodies per workspace. */
+const BODIES_PER_WORKSPACE_MAX = 4096;
+const HEX64 = /^[0-9a-f]{64}$/;
+const CONFLICT_CODES = new Set(["lock_exists", "lock_fork", "lock_does_not_follow"]);
+const UTF8 = new TextEncoder();
 
 /** How long a device's `last_seen` may lag behind its last credential (`recordDevice`), in seconds. */
 const DEVICE_SEEN_WINDOW = 3600;
@@ -193,10 +207,229 @@ export class DirectoryLocks {
     return this.lockHead(workspace);
   }
 
-  /** A member's device brings entries (its own signer's, or what a station had more: `keep`, what a station took). */
-  async appendLock(sub: string, workspace: string, entries: unknown, keep = false): Promise<{ head: LockHead | null }> {
+  /**
+   * A member's device coordinates workspace lock entries via linear CAS (`keep=false` default; `keep=true` legacy compat).
+   * On 409 CAS conflicts (`lock_exists`, `lock_fork`, `lock_does_not_follow`), returns `{ refused, status, head, entries }`
+   * so callers can verify locally and re-sign on top of the latest head in one round-trip.
+   */
+  async appendLock(
+    sub: string,
+    workspace: string,
+    entries: unknown,
+    keep = false,
+  ): Promise<{ head: LockHead | null } | { refused: string; status: number; head: LockHead | null; entries: any[] }> {
     this.#db.role(sub, workspace);
-    return { head: await this.appendLockInternal(workspace, entries, keep) };
+    try {
+      return { head: await this.appendLockInternal(workspace, entries, keep) };
+    } catch (error) {
+      const code = error instanceof Error ? error.message : "";
+      if (CONFLICT_CODES.has(code)) {
+        return { refused: code, status: 409, head: this.lockHead(workspace), entries: this.lockAfter(workspace, -1) };
+      }
+      throw error;
+    }
+  }
+
+  /** Hash-committed moved-workspace statement bodies stored for `workspace` (optionally filtered by `hashes`). */
+  lockBodiesForWorkspace(workspace: string, hashes?: string[]): unknown[] {
+    if (hashes !== undefined) {
+      const clean = [...new Set(hashes.filter((h) => HEX64.test(h)))].slice(0, BODIES_QUERY_MAX);
+      if (clean.length === 0) return [];
+      const placeholders = clean.map(() => "?").join(", ");
+      return this.#db
+        .rows(`SELECT body FROM lock_bodies WHERE workspace = ? AND hash IN (${placeholders}) ORDER BY rowid`, workspace, ...clean)
+        .map((r) => JSON.parse(r.body as string));
+    }
+    return this.#db
+      .rows("SELECT body FROM lock_bodies WHERE workspace = ? ORDER BY rowid", workspace)
+      .map((r) => JSON.parse(r.body as string));
+  }
+
+  /** Reads committed statement bodies for a workspace member. */
+  lockBodies(sub: string, workspace: string, hashes?: string[]): { bodies: unknown[] } {
+    this.#db.role(sub, workspace);
+    return { bodies: this.lockBodiesForWorkspace(workspace, hashes) };
+  }
+
+  /** Returns up to 8 valid member subs of `workspace` (always including `sub`) whose personal chains may commit bodies. */
+  workspaceMemberSubs(sub: string, workspace: string, requested?: unknown): string[] {
+    this.#db.role(sub, workspace);
+    const out = [sub];
+    if (!Array.isArray(requested)) return out;
+    const members = new Set(this.#db.members(workspace));
+    for (const candidate of requested) {
+      if (typeof candidate !== "string" || candidate === sub || !members.has(candidate) || out.includes(candidate)) continue;
+      out.push(candidate);
+      if (out.length >= 8) break;
+    }
+    return out;
+  }
+
+  /**
+   * Stores hash-committed moved-workspace statement bodies verified via `rules` (`bodyRefusal`) against member personal
+   * chains fetched from `Account` DOs. Bodies are strictly scoped to `workspace` and pushed to workspace members and
+   * stations once persisted.
+   */
+  putLockBodies(
+    sub: string,
+    workspace: string,
+    rawBodies: unknown,
+    chains: { sub: string; entries: PersonalEntry[] }[],
+  ): { taken: number; hashes: string[]; refused: { hash: string | null; why: string }[] } {
+    this.#db.role(sub, workspace);
+    const list = Array.isArray(rawBodies) ? rawBodies : null;
+    if (list === null || list.length === 0 || list.length > BODIES_BATCH_MAX) {
+      fail(400, "invalid_lock_body");
+    }
+    const bodies = list!;
+    const members = new Set(this.#db.members(workspace));
+    const commitsByHash = new Map<string, { sub: string; genesis: string; chain: Entry[] }[]>();
+    for (const item of chains) {
+      if (!members.has(item.sub) || !Array.isArray(item.entries) || item.entries.length === 0) continue;
+      let genesisHash: string;
+      try {
+        genesisHash = entryHash(item.entries[0] as unknown as LockEntry);
+      } catch {
+        continue;
+      }
+      const typed = item.entries as unknown as Entry[];
+      for (const e of typed) {
+        if (e.kind !== "ws" || typeof e.body?.h !== "string") continue;
+        const list = commitsByHash.get(e.body.h) ?? [];
+        list.push({ sub: item.sub, genesis: genesisHash, chain: typed });
+        commitsByHash.set(e.body.h, list);
+      }
+    }
+
+    const existing = new Set(
+      this.#db.rows("SELECT hash FROM lock_bodies WHERE workspace = ?", workspace).map((r) => r.hash as string),
+    );
+    const refused: { hash: string | null; why: string }[] = [];
+    const toInsert: { hash: string; sub: string; text: string }[] = [];
+    const seenInBatch = new Set<string>();
+
+    for (const b of bodies) {
+      let text: string;
+      try {
+        text = canonical(b);
+      } catch {
+        refused.push({ hash: null, why: "a body is {ws, kind, …, salt}" });
+        continue;
+      }
+      if (UTF8.encode(text).byteLength > BODY_MOST) {
+        refused.push({ hash: null, why: "a body this long is no statement" });
+        continue;
+      }
+      const h = bodyHash(b);
+      if (h === null) {
+        refused.push({ hash: null, why: "a body is {ws, kind, …, salt}" });
+        continue;
+      }
+      if (existing.has(h) || seenInBatch.has(h)) continue;
+      const commits = commitsByHash.get(h) ?? [];
+      const why = bodyRefusal(workspace, b, commits.map((c) => ({ genesis: c.genesis, chain: c.chain })));
+      if (why !== null) {
+        refused.push({ hash: h, why });
+        continue;
+      }
+      if (existing.size + toInsert.length >= BODIES_PER_WORKSPACE_MAX) {
+        refused.push({ hash: h, why: "too many bodies kept for this workspace" });
+        continue;
+      }
+      seenInBatch.add(h);
+      toInsert.push({ hash: h, sub: commits[0]!.sub, text });
+    }
+
+    if (toInsert.length > 0) {
+      this.#db.ctx.storage.transactionSync(() => {
+        for (const item of toInsert) {
+          this.#db.run(
+            "INSERT OR IGNORE INTO lock_bodies (workspace, hash, sub, body) VALUES (?, ?, ?, ?)",
+            workspace,
+            item.hash,
+            item.sub,
+            item.text,
+          );
+        }
+      });
+      const hashes = toInsert.map((i) => i.hash);
+      this.#host.tell(this.#db.members(workspace), { type: "lock_bodies", workspace, hashes });
+      this.#host.tellWorkspaceStations(workspace, { type: "lock_bodies", workspace, hashes });
+    }
+    return { taken: toInsert.length, hashes: toInsert.map((i) => i.hash), refused };
+  }
+
+  /**
+   * Records a personal lock head update for `sub` and notifies every station in every workspace `sub` belongs to
+   * (plus any primary-mode `/v1/events` sockets for `sub`).
+   */
+  personalLockChanged(sub: string, head: LockHead | null): void {
+    if (head === null) {
+      this.#db.run("DELETE FROM person_lock_heads WHERE sub = ?", sub);
+    } else {
+      this.#db.run(
+        "INSERT INTO person_lock_heads (sub, genesis, seq, hash) VALUES (?, ?, ?, ?) ON CONFLICT (sub) DO UPDATE SET genesis = excluded.genesis, seq = excluded.seq, hash = excluded.hash",
+        sub,
+        head.genesis,
+        head.seq,
+        head.hash,
+      );
+    }
+    if (sockets.where(this.#db.env) === "primary") {
+      this.#host.sendPrimaryAccount(sub, { type: "personal_lock", head });
+    }
+    const stations = this.#db
+      .rows(
+        "SELECT DISTINCT s.station FROM station_members s JOIN members m ON m.workspace = s.workspace WHERE m.sub = ?",
+        sub,
+      )
+      .map((r) => r.station as string);
+    if (stations.length === 0) return;
+    const frame = JSON.stringify({ type: "person_lock", sub, head });
+    for (const station of stations) {
+      this.#host.deliver("station", station, { frames: [frame] });
+      for (const ws of this.#host.presence(station)) {
+        try {
+          ws.send(frame);
+        } catch {
+          // Closing already; station syncs on reconnect.
+        }
+      }
+    }
+  }
+
+  /** Indexed personal lock heads for members of `workspace`, plus members with no indexed row yet (pre-Wave-1 fallback). */
+  personLockHeads(workspace: string): { heads: Record<string, LockHead>; missing: string[] } {
+    const members = this.#db.members(workspace);
+    const heads: Record<string, LockHead> = {};
+    const indexed = new Set<string>();
+    for (const r of this.#db.rows(
+      "SELECT p.sub, p.genesis, p.seq, p.hash FROM person_lock_heads p JOIN members m ON m.sub = p.sub WHERE m.workspace = ?",
+      workspace,
+    )) {
+      const sub = r.sub as string;
+      indexed.add(sub);
+      heads[sub] = { genesis: r.genesis as string, seq: r.seq as number, hash: r.hash as string };
+    }
+    const missing = members.filter((m) => !indexed.has(m));
+    return { heads, missing };
+  }
+
+  /** Whether `station` is enrolled in a workspace (or specifically `workspace`) where `sub` is a member. */
+  stationSeesSub(station: string, sub: string, workspace?: string): boolean {
+    if (workspace !== undefined) {
+      return !!this.#db.one(
+        "SELECT 1 AS x FROM station_members s JOIN members m ON m.workspace = s.workspace WHERE s.station = ? AND s.workspace = ? AND m.sub = ?",
+        station,
+        workspace,
+        sub,
+      );
+    }
+    return !!this.#db.one(
+      "SELECT 1 AS x FROM station_members s JOIN members m ON m.workspace = s.workspace WHERE s.station = ? AND m.sub = ?",
+      station,
+      sub,
+    );
   }
 
   /** The owner lets the kept lock go (its signers lost: each station is reset on its own machine). */

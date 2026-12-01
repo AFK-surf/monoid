@@ -1,12 +1,11 @@
-// A person's own lock as the cloud keeps it (src/personal-lock.ts): each entry following the last
-// and signed by a device on it; a chain begun anew is taken (all of a person's devices lost), and devices decide whether
-// to follow it. Hashes and signatures are the stations' and the core's.
+// A person's own lock as the cloud coordinates it (src/personal-lock.ts): strict linear CAS per account so chains do
+// not fork and a second genesis never silently overwrites an existing lock (only explicit `replace` matching the
+// current genesis may replace it), while still validating every entry with `personFold`.
 import assert from "node:assert/strict";
 import { generateKeyPairSync, sign } from "node:crypto";
 import test from "node:test";
-import { entryHash, signedBytes, type Entry } from "../../shared/lock.ts";
-import { personFold } from "../../shared/lock.ts";
-import { extendPersonal, extendPersonalKept, type PersonalEntry } from "../src/personal-lock.ts";
+import { entryHash, personFold, signedBytes, type Entry } from "../../shared/lock.ts";
+import { extendPersonal, extendPersonalKept, personalHead, PersonalLockRefused, type PersonalEntry } from "../src/personal-lock.ts";
 
 const SUB = "s1";
 
@@ -24,18 +23,42 @@ function entry(by: ReturnType<typeof key>, seq: number, prev: string | null, kin
 const hashOf = (e: PersonalEntry) => entryHash(e as unknown as Entry);
 const device = (k: ReturnType<typeof key>) => ({ key: k.id, id: "ab".repeat(32), label: "x" });
 
-test("a lock begins with its device's own genesis, and grows only by a device on it", () => {
+test("a lock begins with its device's own genesis, and grows only by linear CAS from a device on it", () => {
   const a = key(), b = key(), stranger = key();
   const first = entry(a, 0, null, "genesis", { sub: SUB, device: device(a) });
-  const kept = extendPersonal(SUB, [], [first]);
+  const r1 = extendPersonal(SUB, [], [first]);
+  assert.equal(r1.changed, true);
+  assert.equal(r1.replaced, false);
+  const kept = r1.entries;
+  assert.deepEqual(personalHead(kept), { seq: 0, hash: hashOf(first), genesis: hashOf(first) });
+
+  // Re-sending the same genesis is idempotent.
+  const idem = extendPersonal(SUB, kept, [first]);
+  assert.equal(idem.changed, false);
+  assert.equal(idem.entries.length, 1);
+
   const added = entry(a, 1, hashOf(first), "device", device(b));
-  const two = extendPersonal(SUB, kept, [added]);
+  const r2 = extendPersonal(SUB, kept, [added]);
+  assert.equal(r2.changed, true);
+  const two = r2.entries;
   assert.equal(two.length, 2);
   assert.deepEqual(personFold(two, SUB).devices.map((d) => d.key).sort(), [a.id, b.id].sort());
+
   // A device not on it, a stolen login's.
   assert.throws(() => extendPersonal(SUB, two, [entry(stranger, 2, hashOf(added), "device", device(stranger))]), /lock_refused/);
-  // Not following what is kept.
-  assert.throws(() => extendPersonal(SUB, two, [entry(a, 2, "00", "device", device(stranger))]), /lock_refused/);
+  // Not following the current head (stale prev / fork / gap) returns lock_conflict (conflict=true).
+  assert.throws(
+    () => extendPersonal(SUB, two, [entry(a, 2, "00", "device", device(stranger))]),
+    (err: unknown) => err instanceof PersonalLockRefused && err.code === "lock_conflict" && err.conflict === true,
+  );
+  assert.throws(
+    () => extendPersonal(SUB, two, [entry(a, 1, hashOf(first), "device", device(stranger))]),
+    (err: unknown) => err instanceof PersonalLockRefused && err.code === "lock_conflict" && err.conflict === true,
+  );
+  assert.throws(
+    () => extendPersonal(SUB, two, [entry(a, 3, hashOf(added), "device", device(stranger))]),
+    (err: unknown) => err instanceof PersonalLockRefused && err.code === "lock_conflict" && err.conflict === true,
+  );
   // Another person's.
   assert.throws(() => extendPersonal("s2", [], [first]), /lock_refused/);
   // A genesis signed by another than the device it names.
@@ -45,16 +68,37 @@ test("a lock begins with its device's own genesis, and grows only by a device on
   assert.throws(() => extendPersonal(SUB, kept, [forged]), /lock_refused/);
 });
 
-test("the last device is not removed; one taken off signs no more; a lock may begin anew", () => {
+test("the last device is not removed; one taken off signs no more; replacing genesis requires explicit matching replace", () => {
   const a = key(), b = key(), c = key();
   const first = entry(a, 0, null, "genesis", { sub: SUB, device: device(a) });
   assert.throws(() => extendPersonal(SUB, [first], [entry(a, 1, hashOf(first), "device.remove", { key: a.id })]), /lock_refused/);
   const added = entry(a, 1, hashOf(first), "device", device(b));
   const gone = entry(b, 2, hashOf(added), "device.remove", { key: a.id });
-  const kept = extendPersonal(SUB, [first, added], [gone]);
+  const kept = extendPersonal(SUB, [first, added], [gone]).entries;
   assert.throws(() => extendPersonal(SUB, kept, [entry(a, 3, hashOf(gone), "device", device(c))]), /lock_refused/);
-  const anew = extendPersonal(SUB, kept, [entry(c, 0, null, "genesis", { sub: SUB, device: device(c) })]);
-  assert.equal(anew.length, 1);
+
+  const secondGenesis = entry(c, 0, null, "genesis", { sub: SUB, device: device(c) });
+  // Without explicit replace, a second genesis is refused with lock_exists (conflict=true).
+  assert.throws(
+    () => extendPersonal(SUB, kept, [secondGenesis]),
+    (err: unknown) => err instanceof PersonalLockRefused && err.code === "lock_exists" && err.conflict === true,
+  );
+  // Wrong replace hash is also refused with lock_exists.
+  assert.throws(
+    () => extendPersonal(SUB, kept, [secondGenesis], "00".repeat(32)),
+    (err: unknown) => err instanceof PersonalLockRefused && err.code === "lock_exists" && err.conflict === true,
+  );
+  // Legacy keep=true mirror also refuses silently overwriting an existing genesis.
+  assert.throws(
+    () => extendPersonalKept(SUB, { entries: kept, aside: [] }, [secondGenesis]),
+    (err: unknown) => err instanceof PersonalLockRefused && err.code === "lock_exists" && err.conflict === true,
+  );
+  // Explicit replace matching the current genesis replaces cleanly.
+  const anew = extendPersonal(SUB, kept, [secondGenesis], hashOf(first));
+  assert.equal(anew.changed, true);
+  assert.equal(anew.replaced, true);
+  assert.equal(anew.entries.length, 1);
+  assert.equal(hashOf(anew.entries[0]!), hashOf(secondGenesis));
 });
 
 test("what is not an entry is refused", () => {
@@ -65,16 +109,14 @@ test("what is not an entry is refused", () => {
 });
 
 test("a chain with web devices and a workspace's commitments is kept as it is; one of today as before", () => {
-  // (rules/src/lock/person.mbt: `web {id, label, exp}`, `web.remove {id}`, `ws {t, h}`, signed by a device on the log;
-  // nothing signs them yet, every part takes them from the rules' build on)
   const a = key();
   const first = entry(a, 0, null, "genesis", { sub: SUB, device: device(a) });
-  const today = extendPersonal(SUB, [], [first]);
+  const today = extendPersonal(SUB, [], [first]).entries;
   assert.deepEqual(personFold(today, SUB).devices.map((d) => d.key), [a.id]);
   const web = entry(a, 1, hashOf(first), "web", { id: "bb".repeat(32), label: "a browser", exp: 1 + 31 * 86400 });
   const ws = entry(a, 2, hashOf(web), "ws", { t: "cc".repeat(32), h: "dd".repeat(32) });
   const gone = entry(a, 3, hashOf(ws), "web.remove", { id: "bb".repeat(32) });
-  const kept = extendPersonal(SUB, today, [web, ws, gone]);
+  const kept = extendPersonal(SUB, today, [web, ws, gone]).entries;
   assert.equal(kept.length, 4);
   assert.deepEqual(personFold(kept, SUB).devices.map((d) => d.key), [a.id], "its devices as they were");
   // As another keeper's, by the fork choice, too.

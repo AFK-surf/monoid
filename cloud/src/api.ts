@@ -43,7 +43,7 @@ const STATUS: Record<string, number> = {
   feedback_not_found: 404, unauthorized: 401,
   invalid_signature: 401, wrong_relay_kind: 403, too_many_mesh_relays: 409, mesh_registry_capacity: 409, mesh_generation_exhausted: 409, mesh_relay_not_registered: 403, stale_mesh_address: 409, invalid_node: 400, mesh_relay_not_found: 404,
   invalid_target: 400, too_many_relays: 429, relay_not_found: 404, invalid_token: 403, wrong_relay: 403, unknown_relay: 400, invalid_secret: 403, not_from_relay: 403, invalid_request: 400,
-  invalid_lock_entries: 400, lock_exists: 409, lock_fork: 409, lock_does_not_follow: 409, lock_refused: 409, invalid_device: 400, invalid_kind: 400,
+  invalid_lock_entries: 400, lock_exists: 409, lock_conflict: 409, lock_fork: 409, lock_does_not_follow: 409, lock_refused: 409, invalid_lock_body: 400, invalid_device: 400, invalid_kind: 400,
 };
 
 /** A provisioning key as directory/stations.ts makes it: `sfpk_` and 32 bytes, base64url. */
@@ -89,6 +89,7 @@ async function mailAdded(env: Env, lang: Lang, workspace: string, mail: AddedMai
 export async function directory<T>(run: () => Promise<T> | T, status = 200): Promise<Response> {
   try {
     const value = await run();
+    if (value instanceof Response) return value;
     return reply(value ?? { ok: true }, status);
   } catch (error) {
     if (error instanceof Unavailable) return unavailable(error.file, error.cause);
@@ -188,6 +189,8 @@ async function jsonBody(request: Request, maximum?: number): Promise<Record<stri
 /** How large a change to a workspace or a station, or an account's own picture, may be: it can carry a picture put up
  * (icons.ts). */
 const MARK_BODY = ICON_URL_CHARS + 8192;
+/** Maximum JSON body size for lock coordination writes (chains, TOFU batches, moved statement bodies). */
+const LOCK_BODY = 256 * 1024;
 
 export async function api(request: Request, env: Env, url: URL, ctx?: Pick<ExecutionContext, "waitUntil">): Promise<Response | null> {
   const path = url.pathname;
@@ -380,7 +383,13 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
   if (claims instanceof Response) return claims;
   let input: Record<string, unknown>;
   try {
-    input = await body(request, (method === "PATCH" && path.startsWith("/v1/workspaces/")) || path === "/v1/me/picture" ? MARK_BODY : undefined);
+    const maxBody =
+      (method === "PATCH" && path.startsWith("/v1/workspaces/")) || path === "/v1/me/picture"
+        ? MARK_BODY
+        : method === "POST" && LOCK_ROUTE.test(path)
+          ? LOCK_BODY
+          : undefined;
+    input = await body(request, maxBody);
   } catch {
     return reply({ error: "invalid_request" }, 400);
   }
@@ -402,13 +411,20 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
       return { ...me, invitations, operator, ...(onConsole ? { console: true as const } : {}) };
     });
   }
-  // The person's own lock, which the cloud keeps and carries but does not decide (personal-lock.ts).
+  // The person's own lock, coordinated via strict linear CAS on the account's DO (personal-lock.ts).
   if (path === "/v1/me/personal-lock") {
     const lock = env.ACCOUNTS.getByName(sub);
-    if (method === "GET") return reply({ entries: await lock.personalLock() });
+    if (method === "GET") return reply(await lock.personalLockState());
     if (method === "POST") {
-      const said = await lock.appendPersonalLock(sub, input.entries, input.keep === true);
-      return "refused" in said ? reply({ error: said.refused }, STATUS[said.refused] ?? 409) : reply(said);
+      const replace = typeof input.replace === "string" ? input.replace : undefined;
+      const said = await lock.appendPersonalLock(sub, input.entries, input.keep === true, replace);
+      if ("refused" in said) {
+        return said.current
+          ? reply({ error: said.refused, head: said.current.head, entries: said.current.entries }, said.status)
+          : reply({ error: said.refused }, said.status);
+      }
+      if (said.changed) await dir.personalLockChanged(sub, said.head);
+      return reply({ head: said.head, entries: said.entries });
     }
   }
   // The picture the account puts up for itself, sent as a data URL and kept in the bucket as icons are (icons.ts), or
@@ -529,12 +545,36 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
       return { ...signed, ...told };
     });
   }
-  // The workspace lock, which the cloud keeps and carries but does not decide (directory.ts, lock.ts).
+  // The workspace lock, coordinated via linear CAS on Directory (directory.ts, lock.ts).
   if (kind === "lock" && !target) {
     const after = url.searchParams.has("after") ? Number(url.searchParams.get("after")) : -1;
     if (method === "GET") return directory(() => dir.lock(sub, ws, Number.isSafeInteger(after) ? after : -1));
-    if (method === "POST") return directory(() => dir.appendLock(sub, ws, input.entries, input.keep === true));
+    if (method === "POST") {
+      return directory(async () => {
+        const said = await dir.appendLock(sub, ws, input.entries, input.keep === true);
+        if ("refused" in said) {
+          return reply({ error: said.refused, head: said.head, entries: said.entries }, said.status);
+        }
+        return said;
+      });
+    }
     if (method === "DELETE") return directory(() => dir.clearLock(sub, ws));
+  }
+  if (kind === "lock" && target === "bodies" && !action) {
+    if (method === "GET") {
+      const param = url.searchParams.get("hashes");
+      const hashes = param === null ? undefined : param.split(",").filter(Boolean);
+      return directory(() => dir.lockBodies(sub, ws, hashes));
+    }
+    if (method === "POST") {
+      return directory(async () => {
+        const subs = (await dir.workspaceMemberSubs(sub, ws, input.subs)) as unknown as string[];
+        const chains = await Promise.all(
+          subs.map(async (s) => ({ sub: s, entries: (await env.ACCOUNTS.getByName(s).personalLock()) as unknown as any[] })),
+        );
+        return dir.putLockBodies(sub, ws, input.bodies, chains);
+      });
+    }
   }
   if (kind === "lock" && target === "requests") {
     if (!action && method === "GET") return directory(() => dir.lockRequests(sub, ws));
