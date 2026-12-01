@@ -1,0 +1,161 @@
+import "http1"
+import "host_runtime"
+import "net"
+
+pub struct Publication { pub name : String; pub data : String }
+pub enum Door { Admin; Agents; LocalStatus }
+enum Source { Listen; Client(Int); Inbox }
+
+struct Client {
+  buf : StringBuilder
+  out : host_runtime::Stream
+  mut cursor : Int64
+  deadline : Int64
+  mut streaming : Bool
+  mut answered : Bool
+}
+
+fn reply(c : Client, status : String, body : String) -> Unit {
+  c.answered = true
+  let _ = c.out.enqueue( "HTTP/1.1 " + status + "\r\nConnection: close\r\nContent-Length: " + body.length().to_string() + "\r\n\r\n" + body)
+}
+
+fn answer(c : Client, req : http1::Request, port : Int, routes : Routes, h : History, status : () -> String) -> Unit {
+  if port > 0 && !allowed(req, port) { reply(c, "403 Forbidden", "local requests only\n"); return }
+  if req.method != "GET" { reply(c, "405 Method Not Allowed", "GET required\n"); return }
+  match routes.paths.get(req.path) {
+    None => reply(c, "404 Not Found", "unknown path\n")
+    Some(Health) => reply(c, "200 OK", "ok\n")
+    Some(Status) => reply(c, "200 OK", status())
+    Some(Events) => {
+      c.answered = true
+      c.streaming = true
+      c.cursor = h.cursor(req.header("last-event-id"))
+      let _ = c.out.enqueue( "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n: connected\n\n")
+    }
+  }
+}
+
+struct Server {
+  reactor : host_runtime::Reactor[Source]
+  clients : Map[Int, Client]
+  routes : Routes
+  history : History
+  port : Int
+}
+
+fn Server::drop_client(self : Server, w : World, fd : Int) -> Unit {
+  self.reactor.remove(w, fd)
+  let _ = self.clients.remove(fd)
+  tcp_close(w, fd)
+}
+
+fn Server::update(self : Server, w : World, fd : Int, c : Client) -> Unit {
+  if c.streaming {
+    while true {
+      match self.history.next(c.cursor) {
+        None => break
+        Some(e) => {
+          if !c.out.enqueue(frame(e).unwrap_or("")) { break }
+          c.cursor = e.seq
+        }
+      }
+    }
+  }
+  if !c.out.drain(w) || (c.answered && !c.streaming && c.out.pending() == 0) ||
+  !self.reactor.interest(w, fd, true, c.out.pending() > 0 || (c.streaming && c.cursor != self.history.last)) { self.drop_client(w, fd) }
+}
+
+fn Server::client_ready(self : Server, w : World, fd : Int, mask : Int, status : () -> String) -> Unit {
+  let c = match self.clients.get(fd) { Some(c) => c; None => return }
+  if (mask & (net::EV_READ | net::EV_ERR)) != 0 {
+    let n = tcp_read_nb(w, fd, c.buf, 4096)
+    if n == 0 || (n < 0 && n != net::IO_AGAIN) || (c.answered && n > 0) { self.drop_client(w, fd); return }
+    if n > 0 {
+      let raw = c.buf.to_string()
+      if raw.length() > 16384 { reply(c, "431 Request Header Fields Too Large", "") } else {
+        match http1::parse_request(raw.to_bytes()) {
+          Ok(Complete(req, _)) => answer(c, req, self.port, self.routes, self.history, status)
+          Ok(Partial) => ()
+          Err(_) => reply(c, "400 Bad Request", "")
+        }
+      }
+    }
+  }
+  self.update(w, fd, c)
+}
+
+fn Server::accept(self : Server, w : World, listener : Int) -> Unit {
+  let fd = tcp_accept_nb(w, listener)
+  if fd < 0 { return }
+  if self.clients.length() >= 128 || !self.reactor.add(w, fd, Client(fd), net::EV_READ) {
+    tcp_close(w, fd)
+    return
+  }
+  self.clients.set(fd, Client::{buf: StringBuilder(), out: host_runtime::Stream::new(fd), cursor: 0L, deadline: clock_monotonic_us() + 15000000L, answered: false, streaming: false})
+}
+
+fn Server::run(self : Server, w : World, listener : Int, inbox : host_runtime::Mailbox[Publication], status : () -> String, ready : Channel[Bool]) -> Result[Unit, String] {
+  if !tcp_set_nonblock(w, listener, true) || !self.reactor.add(w, listener, Listen, net::EV_READ) || !self.reactor.add(w, inbox.fd, Inbox, net::EV_READ) { let _ = ready.send(false); return Err("cannot start HTTP actor") }
+  let _ = ready.send(true)
+  while true {
+    let mut timeout = -1
+    for fd in self.clients.keys() {
+      let c = self.clients[fd]
+      if !c.streaming {
+        let left = ((c.deadline - clock_monotonic_us()) / 1000L).to_int()
+        if left <= 0 { self.drop_client(w, fd) } else if timeout < 0 || left < timeout { timeout = left }
+      }
+    }
+    for event in self.reactor.wait(w, timeout)? {
+      match event {
+        Cancelled => return Ok(())
+        Timeout => ()
+        Source(Listen, _) => self.accept(w, listener)
+        Source(Client(fd), mask) => self.client_ready(w, fd, mask, status)
+        Source(Inbox, _) => match inbox.receive() {
+          None => return Ok(())
+          Some(p) => {
+            let _ = self.history.publish(p.name, p.data)?
+            for fd in self.clients.keys() {
+              let c = self.clients[fd]
+              if c.streaming {
+                self.update(w, fd, c)
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  Ok(())
+}
+
+pub fn serve(w : World, carry : Option[String], token : host_runtime::CancelToken, listener : Int, door : Door, inbox : host_runtime::Mailbox[Publication], status : () -> String, ready : Channel[Bool]) -> Result[Unit, String] {
+  let history = match carry {
+    Some(path) => if fs_exists(w,path) {
+      let loaded = match fs_read(w,path) { Ok(text) => from_snapshot(text); Err(_) => Err("cannot read event snapshot") }
+      match loaded { Ok(h) => h; Err(e) => { let _ = ready.send(false); return Err(e) } }
+    } else { History::new() }
+    None => History::new()
+  }
+  let routes = Routes::new()
+  routes.get("/health", Health)
+  routes.get("/healthz", Health)
+  match door {
+    Admin => routes.get("/admin-api/events", Events)
+    LocalStatus => routes.get("/v1/status", Status)
+    Agents => ()
+  }
+  let port = match door { LocalStatus => 0; _ => tcp_local_port(w, listener) }
+  let opened : Result[host_runtime::Reactor[Source], String] = host_runtime::Reactor::open(w, token)
+  let reactor = match opened { Ok(r) => r; Err(e) => { let _ = ready.send(false); return Err(e) } }
+  let s = Server::{ reactor: reactor, clients: Map::new(), routes: routes, history: history, port: port }
+  let result = s.run(w, listener, inbox, status, ready)
+  for fd in s.clients.keys() { s.drop_client(w, fd) }
+  reactor.close(w)
+  match (result, carry) {
+    (Ok(_), Some(path)) => fs_write_atomic_bytes(path, history.snapshot().to_bytes())
+    _ => result
+  }
+}
