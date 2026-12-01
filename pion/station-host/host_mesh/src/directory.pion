@@ -2,19 +2,27 @@ import "base_codec"
 import "station_common"
 import "station_cloud"
 
+fn waiting_for_lock(store : station_cloud::CloudStore,ws : String,secs : Int64) -> Bool {
+  let home=store.is_home(Some(ws))
+  let pending=if home { station_cloud::pending_lock_path(store.data) } else { station_cloud::joined_pending_path(store.data,ws) }
+  if (store.fs.exists)(pending) { return true }
+  let lock=station_cloud::read_lock(store.data,store.fs,ws=if home { None } else { Some(ws) })
+  let disk_head=match lock { Some(l) => match l.state { Some(st) => Some(st.head); None => return true }; None => None }
+  let loaded=match store.lock_of(Some(ws)) { Some(l) => match l.state { Some(st) => Some(st.head); None => return true }; None => None }
+  if disk_head!=loaded { return true }
+  match store.locked(secs.to_double(),ws=Some(ws)) { Some(l) => l.waiting || l.state.is_none(); None => false }
+}
+
 // Only project public station identities from the effective membership. Roster
 // membership alone says nothing about reachability or permission to run tasks.
 fn directory(store : station_cloud::CloudStore,id : String,wanted : Option[String],name : String,secs : Int64) -> Result[String,String] {
+  match store.state { Some(state) if state.station==id => (); _ => return Err("station directory has no matching enrollment") }
   let ws=wanted.unwrap_or(store.home().unwrap_or(""))
   let stations : Array[base_codec::Json]=[]
   let query=station_common::ascii_lower(name.trim())
   for m in store.full_memberships(secs.to_double()) {
     if m.workspace!=ws { continue }
-    if store.pending_lock(ws=Some(ws)).is_some() { return Err("workspace lock pending") }
-    match store.locked(secs.to_double(),ws=Some(ws)) {
-      Some(lock) if lock.waiting || lock.state.is_none() => return Err("workspace lock pending")
-      _ => ()
-    }
+    if waiting_for_lock(store,ws,secs) || (m.locked && store.chain(ws=Some(ws)).is_none()) { return Err("workspace lock pending") }
     for peer in m.peers {
       let peer_id=station_common::json_str_field(peer,"id").unwrap_or("")
       let label=station_common::json_str_field(peer,"name").unwrap_or("")

@@ -2,12 +2,13 @@ import "base_codec"
 import "station_cloud"
 import "station_http"
 import "host_shim"
+import "mesh_door"
 
 // The station shell has one completion consumer. Sessions forwards negative
 // request ids here. A fresh id per operation keeps a closed socket's pending
 // read from ever being applied to the next connection.
 pub enum PlaneMessage {
-  Completion(Int64,String,String)
+  Completion(Int64,String,String,Option[String])
   List(Option[String],String,Channel[Result[String,String]])
 }
 
@@ -17,14 +18,17 @@ pub fn PlaneInbox::new() -> PlaneInbox { PlaneInbox::{input:Channel::new(64)} }
 
 pub fn PlaneInbox::list(self : PlaneInbox, ws : Option[String], name : String) -> Result[String,String] {
   let reply : Channel[Result[String,String]] = Channel::new(1)
-  if !self.input.send(List(ws,name,reply)) { return Err("station directory stopped") }
-  reply.recv().unwrap_or(Err("station directory stopped"))
+  let message=PlaneMessage::List(ws,name,reply)
+  if !self.input.send(move message) { return Err("station directory stopped") }
+  match reply.recv_timeout(6000L) { Ok(Some(result)) => result; Ok(None) => Err("station directory stopped"); Err(_) => Err("peer describe timed out") }
 }
 
 struct Plane {
+  net : PeerTransport
   client : station_cloud::PresenceClient
   version : String
   mut serial : Int64
+  mut stale_open : Bool
   mut opening : Int64
   mut reading : Int64
   mut sending : Int64
@@ -69,6 +73,10 @@ fn Plane::tick(self : Plane,now : Int64,secs : Int64) -> Unit {
   if now<self.next || self.opening!=0L { return }
   match self.client.ws_handle {
     None => {
+      match self.client.store.state {
+        Some(state) if state.station==self.client.key.id => ()
+        _ => { self.next=now+station_cloud::BACKOFF_MAX_MS; return }
+      }
       match self.client.prepare_connect(self.version,secs,now) {
         Err(_) => { self.next=now+station_cloud::BACKOFF_MAX_MS }
         Ok((url,headers,_)) => {
@@ -90,6 +98,13 @@ fn Plane::tick(self : Plane,now : Int64,secs : Int64) -> Unit {
 }
 
 fn Plane::completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs : Int64) -> Unit {
+  if d.id==self.opening && self.stale_open {
+    match station_http::decode_ws_open_done(d) { Ok(handle) => { let _=self.call("ws.close",socket_arg(handle)) }; Err(_) => () }
+    self.stale_open=false
+    self.opening=0L
+    self.next=now
+    return
+  }
   if d.id==self.opening {
     match station_http::decode_ws_open_done(d) {
       Err(e) => self.disconnect(None,e.message,now,secs)
@@ -125,25 +140,42 @@ fn Plane::completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs : Int
 
 pub fn run_presence(w : World,data : String,version : String,fs : station_cloud::CloudFs,key : station_cloud::StationKey,inbox : PlaneInbox) -> Unit {
   let store=station_cloud::CloudStore::open(data,fs)
-  let p=Plane::{client:station_cloud::PresenceClient::new(store,key),version:version,serial:0L,opening:0L,reading:0L,sending:0L,queued:[],next:0L,last:""}
+  let p=Plane::{net:PeerTransport::new(),client:station_cloud::PresenceClient::new(store,key),version:version,serial:0L,stale_open:false,opening:0L,reading:0L,sending:0L,queued:[],next:0L,last:""}
   let path=station_cloud::presence_status_path(data)
   let _=(fs.remove_file)(path)
   while true {
     let now=clock_monotonic_us()/1000L
     let secs=clock_now_ms(w)/1000L
+    if store.reload_state_if_changed() {
+      if p.opening!=0L { p.stale_open=true }
+      if p.client.ws_handle.is_some() { p.disconnect(None,"membership changed",now,secs) }
+      store.reached=false
+      store.peers_current=false
+      p.next=now
+    }
+    let _=store.reload_lock_if_changed(secs.to_double())
+    p.mesh_tick(w,now)
     p.tick(now,secs)
     let status=p.client.last_presence_json
     if status!="" && status!=p.last {
       match (fs.write_private_text)(path,status) { Ok(_) => p.last=status; Err(e) => io_eprintln(w,e) }
     }
     let delay=if p.opening!=0L { station_cloud::CONNECT_TIMEOUT_MS.to_int64() } else { p.next-now }
-    match inbox.input.recv_timeout(if delay>0L { delay } else { 1L }) {
+    match inbox.input.recv_timeout(if delay<=0L { 1L } else if p.net.active.length()>0 && delay>250L { 250L } else if delay>1000L { 1000L } else { delay }) {
       Ok(None) => break
       Err(_) => ()
-      Ok(Some(Completion(id,error,json))) => p.completed(host_shim::ShellDone::{id:id,error:error,json:json,bytes:None},clock_monotonic_us()/1000L,clock_now_ms(w)/1000L)
-      Ok(Some(List(ws,name,reply))) => { let _=reply.send(directory(store,key.id,ws,name,clock_now_ms(w)/1000L)) }
+      Ok(Some(Completion(id,error,json,blob))) => {
+        let bytes=match blob { Some(text) => Some(text.to_bytes()); None => None }
+        let d=host_shim::ShellDone::{id:id,error:error,json:json,bytes:bytes}
+        let at=clock_monotonic_us()/1000L
+        let wall=clock_now_ms(w)/1000L
+        if !p.mesh_completed(d,at,wall) { p.completed(d,at,wall) }
+      }
+      Ok(Some(List(ws,name,reply))) => p.lookup(ws,name,reply,clock_monotonic_us()/1000L,clock_now_ms(w)/1000L)
     }
   }
+  for id in p.net.active.keys() { p.end_describe(p.net.active[id],Err("station stopping")) }
+  if p.net.endpoint>=0L { let _=p.issue(mesh_door::direct_iroh_close(p.net.endpoint)) }
   match p.client.ws_handle { Some(id) => { let _=p.call("ws.close",socket_arg(id)) }; None => () }
   let _=(fs.remove_file)(path)
 }

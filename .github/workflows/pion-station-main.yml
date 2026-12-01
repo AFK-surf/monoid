@@ -110,6 +110,10 @@ jobs:
           fi
           export PATH="$(dirname "$compiler"):$PATH"
           PIONC="$compiler" python3 pion/station-host/host_sessions/codecs.py check
+          export CODECGEN="$RUNNER_TEMP/host-codecgen"
+          pionc build pion/tools/codecgen -o "$CODECGEN"
+          "$CODECGEN" check --pionc "$compiler" --pkg pion/station-host/host_mesh --out pion/station-host/host_mesh/src/protocol_codec_gen.pion
+          sh pion/station-host/host_upkeep/codecs.sh check
           pionc fmt --check pion/station-host
           pionc check --json pion/station-host
           pionc test --json pion/station-host
@@ -149,6 +153,7 @@ jobs:
           PY
           } > "$exporter"
           chmod +x "$exporter"
+          STILLFAIL_MB_READER="$exporter" node pion/station-host/tests/peers.mjs "$STILLFAIL_MB_STATION_BIN"
           # Run all host CLI/lifecycle tests that exercise STILLFAIL_MB_STATION_BIN directly
           # (the combined lifecycle case needs additional MCP tools; the 7 frozen
           # MoonBit reader-harness cases skip via harnessSkip when STILLFAIL_MB_HARNESS is unset).

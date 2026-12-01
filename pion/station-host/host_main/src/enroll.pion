@@ -95,7 +95,12 @@ fn initial_enroll(data : String,fs : station_cloud::CloudFs,key : station_cloud:
   }
   if string_field(answer,"workspace")=="" { return Err("enrollment service did not return a workspace") }
   let fields = [json::field("origin",json::JsonValue::JStr(origin)),json::field("station",json::JsonValue::JStr(key.id))]
-  for k in ["workspace","workspace_name","name","relay_url","relay_urls","relay_entries","relay_entry_targets","grant_keys"] { fields.push(json::field(k,field_value(answer,k))) }
+  for k in ["workspace","workspace_name","name","relay_urls","relay_entries","relay_entry_targets","grant_keys"] { fields.push(json::field(k,field_value(answer,k))) }
+  let mut relay=string_field(answer,"relay_url")
+  if relay=="" && provider=="comma" {
+    match field_value(answer,"relay_urls") { JArr(urls) if urls.length()>0 => match urls[0] { JStr(url) => relay=url; _ => () }; _ => () }
+  }
+  fields.push(json::field("relay_url",json::JsonValue::JStr(relay)))
   if provider=="comma" {
     fields.push(json::field("provider",json::JsonValue::JStr(provider)))
     fields.push(json::field("gateway_keys",field_value(answer,"gateway_keys")))

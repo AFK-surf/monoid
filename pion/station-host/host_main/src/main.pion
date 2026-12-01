@@ -28,6 +28,10 @@ fn error(w : World, msg : String) -> Int { io_eprintln(w, msg); 1 }
 pub fn main(w : World) -> Int {
   let _ = host_local_mode()
   let args = world_args(w)
+  if args.length()==2 && args[1]=="--version" {
+    io_println(w,"stillfail-station-pion "+version(w,args)+" roles:whole commands:admin,channel,enroll,heap,id,status")
+    return 0
+  }
   if args.length() >= 2 && args[1] == "admin" { return admin(w, args) }
   if args.length() < 2 { return error(w,"Usage: stillfail-station-host COMMAND --data DIR") }
   let data = opt(args,"--data-dir").unwrap_or(opt(args,"--data").unwrap_or(""))
@@ -145,7 +149,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
   let session_events = boxes[0]
   scope(w, fn(owners : Scope) -> Unit {
     spawn(owners, fn() -> Unit {
-      match host_sessions::run(w,data,assets,tcp_local_port(w,mcp),admin_events,session_events,sessions,session_ready,session_stop,plane=Some(plane)) {
+      match host_sessions::run(w,data,assets,tcp_local_port(w,mcp),admin_events,session_events,sessions,session_ready,session_stop,plane=Some(plane),upkeep=Some(actors.upkeep)) {
         Err(e) => { io_eprintln(w,e); failed.store(1); host_runtime::cancel(token) }
         Ok(_) => ()
       }
