@@ -869,63 +869,50 @@ pub fn archived_of(x : Map[String, base_codec::Json]) -> base_codec::Json {
   base_codec::json_obj([("at", at), ("by", by), ("alone", base_codec::json_bool(false))])
 }
 
-/// `views.ts` `sharedChats(station, false, scope)`.
-fn append_personal_comma_owners(
-  known : readops_core::Known,
-  connects : Array[String],
-  mine_of : Array[base_codec::Json],
-) -> Result[Unit, readops_core::ReadError] {
-  let seen_connects : Map[String, Bool] = Map::new()
-  let seen_owners : Map[String, Bool] = Map::new()
-  for i in 0..<connects.length() {
-    let c = connects[i]
-    if c == "" || c == "chat" || seen_connects.contains(c) {
-      continue
-    }
-    seen_connects.set(c, true)
-    let owner = match known.personal_comma_owner(c) {
-      Ok(o) => o
-      Err(e) => return Err(e)
-    }
-    if owner == "" || seen_owners.contains(owner) {
-      continue
-    }
-    seen_owners.set(owner, true)
-    let p = match known.creator(base_codec::json_str(owner)) {
-      Ok(v) => v
-      Err(e) => return Err(e)
-    }
-    match p {
-      base_codec::Json::Null => ()
-      _ => mine_of.push(p)
-    }
-  }
-  Ok(())
-}
-
-fn collect_thread_connects(
-  thread : Map[String, base_codec::Json],
-  sessions : Array[Map[String, base_codec::Json]],
-  out : Array[String],
-) -> Unit {
-  for i in 0..<sessions.length() {
-    match readops_core::field(sessions[i], "connect") {
-      base_codec::Json::Str(c) => {
-        if c != "" && c != "chat" {
-          out.push(c)
-        }
+fn has_comma_agent_sender(connect : String, mine_of : Array[base_codec::Json]) -> Bool {
+  let prefix = "slack:" + connect + ":agent:"
+  for i in 0..<mine_of.length() {
+    match mine_of[i] {
+      base_codec::Json::Obj(fields) =>
+      match (obj_get(fields, "email"), obj_get(fields, "id")) {
+        (Some(base_codec::Json::Str(e)), _) if e != "" => ()
+        (_, Some(base_codec::Json::Str(id))) if id.starts_with(prefix) => return true
+        _ => ()
       }
       _ => ()
     }
   }
+  false
+}
+
+/// `views.ts` `sharedChats(station, false, scope)`.
+fn append_personal_comma_owners(known : readops_core::Known, connects : Array[String], mine_of : Array[base_codec::Json]) -> Result[Unit, readops_core::ReadError] {
+  let seen_connects : Map[String, Bool] = Map::new()
+  let seen_owners : Map[String, Bool] = Map::new()
+  for i in 0..<connects.length() {
+    let c = connects[i]
+    if c == "" || c == "chat" || seen_connects.contains(c) { continue }
+    seen_connects.set(c, true)
+    let owner = match known.personal_comma_owner(c) { Ok(o) => o; Err(e) => return Err(e) }
+    if owner == "" || seen_owners.contains(owner) || !has_comma_agent_sender(c, mine_of) { continue }
+    seen_owners.set(owner, true)
+    let p = match known.creator(base_codec::json_str(owner)) { Ok(v) => v; Err(e) => return Err(e) }
+    match p { base_codec::Json::Null => (); _ => mine_of.push(p) }
+  }
+  Ok(())
+}
+
+fn collect_thread_connects(thread : Map[String, base_codec::Json], sessions : Array[Map[String, base_codec::Json]], out : Array[String]) -> Unit {
+  for i in 0..<sessions.length() {
+    match readops_core::field(sessions[i], "connect") {
+      base_codec::Json::Str(c) if c != "" && c != "chat" => out.push(c)
+      _ => ()
+    }
+  }
   match readops_core::field(thread, "surface") {
-    base_codec::Json::Str(s) => {
-      if s.starts_with("comma:") {
-        let c = host_shim::str_slice_bytes(s, 6, s.to_bytes().length())
-        if c != "" {
-          out.push(c)
-        }
-      }
+    base_codec::Json::Str(s) if s.starts_with("comma:") => {
+      let c = host_shim::str_slice_bytes(s, 6, s.to_bytes().length())
+      if c != "" { out.push(c) }
     }
     _ => ()
   }
