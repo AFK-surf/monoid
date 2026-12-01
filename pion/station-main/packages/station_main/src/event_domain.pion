@@ -29,6 +29,8 @@
 //   - Slot 24 (`[24<<32, 25<<32)`): `SessionsWorker` (`sessions_host_*` hosted `stillfail-runner` spawns)
 //   - Slot 25 (`[25<<32, 26<<32)`): `SessionsLiveWatch` (`sessions_host_*` `#live` fs watches)
 //   - Slot 26 (`[26<<32, 27<<32)`): `SessionsJobs` (`sessions_host_*` `#jobs` child processes)
+//   - Slot 27 (`[27<<32, 28<<32)`): `DeviceTools` (`station_devices` device tools)
+//   - Slot 28 (`[28<<32, 29<<32)`): `KiroRefresh` (`kiro_quota` non-blocking `kiro-cli whoami` token refresh)
 //
 // `encode_event_id` explicitly rejects negative or `> EVENT_LOCAL_ID_MAX` local IDs so a
 // local counter can never silently overflow into an adjacent domain.
@@ -73,40 +75,7 @@ pub enum EventDomain {
   SessionsLiveWatch
   SessionsJobs
   DeviceTools
-}
-
-/// Complete ordered list of every `EventDomain` variant (in ascending slot order).
-pub fn all_event_domains() -> Array[EventDomain] {
-  [
-    EventDomain::CoreControl,
-    EventDomain::Jobs,
-    EventDomain::Browser,
-    EventDomain::Terminals,
-    EventDomain::Logins,
-    EventDomain::Adb,
-    EventDomain::ReplicaRestore,
-    EventDomain::DnsResolve,
-    EventDomain::LiveRunner,
-    EventDomain::Upkeep,
-    EventDomain::Mdns,
-    EventDomain::SecretRun,
-    EventDomain::McpFsync,
-    EventDomain::ProjectsWs,
-    EventDomain::AccountsLive,
-    EventDomain::UpdatesRestore,
-    EventDomain::ManagedMcp,
-    EventDomain::ReplicaRunner,
-    EventDomain::PeerVault,
-    EventDomain::MemoryWatch,
-    EventDomain::Pool,
-    EventDomain::DirsyncGit,
-    EventDomain::DirsyncFsync,
-    EventDomain::ClaudeProbe,
-    EventDomain::SessionsWorker,
-    EventDomain::SessionsLiveWatch,
-    EventDomain::SessionsJobs,
-    EventDomain::DeviceTools,
-  ]
+  KiroRefresh
 }
 
 /// Unique high-32-bit slot index for `domain`.
@@ -140,6 +109,7 @@ pub fn event_domain_slot(domain : EventDomain) -> Int64 {
     EventDomain::SessionsLiveWatch => 25L
     EventDomain::SessionsJobs => 26L
     EventDomain::DeviceTools => 27L
+    EventDomain::KiroRefresh => 28L
   }
 }
 
@@ -174,6 +144,7 @@ pub fn event_domain_name(domain : EventDomain) -> String {
     EventDomain::SessionsLiveWatch => "sessions_live_watch"
     EventDomain::SessionsJobs => "sessions_jobs"
     EventDomain::DeviceTools => "device_tools"
+    EventDomain::KiroRefresh => "kiro_refresh"
   }
 }
 
@@ -274,6 +245,8 @@ fn event_domain_from_slot(slot : Int64) -> Option[EventDomain] {
     Some(EventDomain::SessionsJobs)
   } else if slot == 27L {
     Some(EventDomain::DeviceTools)
+  } else if slot == 28L {
+    Some(EventDomain::KiroRefresh)
   } else {
     None
   }
@@ -291,31 +264,4 @@ pub fn decode_event_id(raw_id : Int64) -> Result[(EventDomain, Int64), String] {
     Some(dom) => Ok((dom, local_id))
     None => Err("unknown event_id domain slot: " + slot.to_string())
   }
-}
-
-/// Verify that all registered `EventDomain` intervals are well-formed and pairwise disjoint.
-pub fn verify_event_domains_disjoint() -> Result[Unit, String] {
-  let domains = all_event_domains()
-  for i in 0..<domains.length() {
-    let di = domains[i]
-    let bi = event_domain_base(di)
-    let ei = event_domain_end(di)
-    if bi < 0L || ei <= bi || ei - bi != EVENT_DOMAIN_STRIDE {
-      return Err("invalid event domain interval for " + event_domain_name(di))
-    }
-    for j in (i + 1)..<domains.length() {
-      let dj = domains[j]
-      let bj = event_domain_base(dj)
-      let ej = event_domain_end(dj)
-      if !(ei <= bj || ej <= bi) {
-        return Err(
-          "overlapping event domains: " +
-          event_domain_name(di) +
-          " and " +
-          event_domain_name(dj),
-        )
-      }
-    }
-  }
-  Ok(())
 }

@@ -256,7 +256,7 @@ fn propagate(start : Link, inner_write : Bool) -> Unit {
       let i = propagate_frames.length() - 1
       let l = propagate_frames[i].unwrap()
       propagate_frames[i] = None
-      propagate_frames.pop() |> ignore
+      propagate_frames.unsafe_pop() |> ignore
       link = l
       next = l.next_sub
       continue
@@ -267,7 +267,7 @@ fn propagate(start : Link, inner_write : Bool) -> Unit {
     let i = inner_recursed.length() - 1
     let n = inner_recursed[i].unwrap()
     inner_recursed[i] = None
-    inner_recursed.pop() |> ignore
+    inner_recursed.unsafe_pop() |> ignore
     if (n.flags & (PENDING | DIRTY)) != 0 {
       n.flags = n.flags | RECURSED
     }
@@ -337,7 +337,7 @@ fn check_dirty(start : Link, start_sub : ReactiveNode) -> CheckDirty {
       let i = check_frames.length() - 1
       link = check_frames[i].unwrap()
       check_frames[i] = None
-      check_frames.pop() |> ignore
+      check_frames.unsafe_pop() |> ignore
       if dirty {
         let subs = sub.subs
         // The update below may have disconnected this entire computed chain. Do not run a computed that no longer

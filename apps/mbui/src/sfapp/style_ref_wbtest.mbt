@@ -184,16 +184,16 @@ test "styles: screens with kit's components (switches, a sheet), drawn as before
   // The person's account page (`me_node`) has one more card, Git 提交署名.
   inspect(out.to_string(), content=(
     #|settings narrow 134505:1ba4883f
-    #|station narrow 97537:f5db366e
+    #|station narrow 97535:3e5f85b2
     #|me-reading narrow 37328:36dc0994
     #|settings wide 234985:8ddd289f
-    #|station wide 303174:121b12a3
+    #|station wide 303173:a1a417b
     #|me-reading wide 229704:3cbc4ed6
     #|settings-dark narrow 134736:c8aefe28
-    #|station-dark narrow 97348:b7570077
+    #|station-dark narrow 97346:3d9a8e07
     #|me-reading-dark narrow 37483:8b32119e
     #|settings-dark wide 234911:addfad1
-    #|station-dark wide 302820:a5d1273f
+    #|station-dark wide 302819:6fb7f069
     #|me-reading-dark wide 229696:8588b7b3
     #|
 

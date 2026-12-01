@@ -631,6 +631,7 @@ pub fn RigGrants::device_refusal_detail(
   id : String,
   use_grant : Bool,
 ) -> Option[Refusal] {
+  if self.held_flag { return Some(refusal_err(RefusalCode::Held, "the rig is stopping")) }
   if self.load_failed { return Some(refusal_err(RefusalCode::IoError, LOAD_FAILED_MSG)) }
   if (self.deps.self_for)(workspace) is None {
     return Some(refusal_err(RefusalCode::WrongWorkspace, "this rig is of another workspace"))

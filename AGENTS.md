@@ -69,15 +69,10 @@ still.fail has no public entrance. A station is reached only over the mesh (`sta
 
 `cloud/` stores no chats and proxies no station requests. Stations serve workspace-wide operations over the mesh. `scripts/check.sh` rejects non-local station listeners and tunnel names in `station/` or `cloud/`.
 
-## The cloud is the account system and nothing else
+## The cloud is the account system and untrusted lock coordinator
 
-Only accounts, sign-in, workspaces, members, roles, invitations, station lists, and member credentials depend on `cloud/`. Everything else flows over the mesh and works with the cloud down, slow, or withholding data. Relays carry only end-to-end encrypted packets. Push notifications (`cloud/src/push.ts`) are the sole exception.
+Only accounts, sign-in, workspaces, members, roles, invitations, station lists, credentials, and personal-lock genesis/CAS coordination depend on `cloud/`. Chats and vaults flow over the mesh and work with the cloud down. Relays carry only end-to-end encrypted packets. Push notifications (`cloud/src/push.ts`) are the sole exception.
 
-Cloud-signed data is not enough because the cloud can still delay or withhold it. Put no new feature state in `cloud/`.
+Put no chat, vault, or moved-statement body data in `cloud/`. `cloud/` coordinates personal locks (`Account` DO `/v1/me/personal-lock`, `cas: true` linear CAS with explicit `replace` and `409` `{ head, entries }`) and returns `409` `{ head, entries }` on workspace lock conflicts (`cloud/AGENTS.md`). Locks and pending appends still also live on stations (`station/src/cloud/AGENTS.md`, `client/core-ts/src/views/AGENTS.md`, `rules/AGENTS.md`) while full client/station migration rolls out. Safety never trusts the cloud: only device signatures decide, verified and pinned monotonically by devices and stations.
 
-Locks live on stations (`station/src/cloud/AGENTS.md`, `client/core-ts/src/views/AGENTS.md`, `rules/AGENTS.md`). Devices read and submit locks to stations, stations sync via fork choice, and unaccepted entries stay pending on the signing device (`client/core-ts/src/lock-pending.ts`) unless the lock names no stations. Cloud fallback and mirroring exist only for older parts and go 7 days after new stations ship.
-
-Lock threat model (`rules/protocol/lock.spthy`):
-
-- The adversary is the cloud and every station except the one queried. Only signatures of devices on a lock decide. Neither cloud nor station arbitrates order.
-- Settle forks by fork choice and re-signing. Hand unresolvable conflicts (mutual removal, full takeover, all signers lost) to the person with a way out.
+Lock threat model (`rules/protocol/lock.spthy`): adversary is cloud and other stations; only device signatures decide. Cloud gives anti-fork coordination only, never trust. Hand unresolvable conflicts to the person with a way out.

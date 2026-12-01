@@ -487,3 +487,46 @@ test "rescue native direct connect verifies conn.remoteId via sync shell dispatc
   )
   rd_assert(!d_stale.contains("rescueBindV2Sig") && d_stale.contains("rescueBindSig"), "stale direct_addrs.json must fall back to v1")
 }
+
+// Test-only rescue dial helpers moved out of `daemon_rescue_dial.pion`.
+
+fn RescueDialManager::count(self : RescueDialManager) -> Int {
+  self.active.length()
+}
+
+fn build_front_rescue_connect_args(
+  rescue_node_id : String,
+  relays : Array[String],
+  disabled_relays : Array[String],
+  direct_addrs : Array[String] = [],
+) -> Array[(String, base_codec::Json)] {
+  let relays_j : Array[base_codec::Json] = []
+  for i in 0..<relays.length() {
+    relays_j.push(base_codec::json_str(relays[i]))
+  }
+  let validated = validate_direct_dial_candidates(
+    direct_addrs,
+    station_cloud::DirectDialPolicy::{ allow_loopback: false },
+  )
+  let ips_j : Array[base_codec::Json] = []
+  for i in 0..<validated.accepted.length() {
+    ips_j.push(base_codec::json_str(validated.accepted[i]))
+  }
+  let addr_fields : Array[(String, base_codec::Json)] = [
+    ("id", base_codec::json_str(rescue_node_id)),
+    ("relays", base_codec::json_arr(relays_j)),
+    ("ips", base_codec::json_arr(ips_j)),
+  ]
+  if disabled_relays.length() > 0 {
+    let dis_j : Array[base_codec::Json] = []
+    for i in 0..<disabled_relays.length() {
+      dis_j.push(base_codec::json_str(disabled_relays[i]))
+    }
+    addr_fields.push(("disabledRelays", base_codec::json_arr(dis_j)))
+  }
+  [
+    ("addr", base_codec::json_obj(addr_fields)),
+    ("alpn", base_codec::json_str(station_cloud::RESCUE_ALPN_HEX)),
+    ("additional", base_codec::json_arr([])),
+  ]
+}

@@ -16,6 +16,8 @@ import { Store } from "../src/store.ts";
 import { FakeHost } from "../src/testing.ts";
 import { forgetVerifiedHere, keepVerified, verifies } from "../src/vault/verified.ts";
 import { personalStub } from "./adb-personal-stub.ts";
+import { personalStations } from "../src/views/lock.ts";
+import { base, started } from "./station-fixture.ts";
 import { t } from "../src/i18n.ts";
 
 const SUB = "s1";
@@ -188,13 +190,16 @@ test("a person's devices read and bring their lock at their stations, the cloud 
   const a = device(c, "a", st);
   const b = device(c, "b", st);
   try {
-    // Begun at the stations (the cloud told too, for the devices from before, and not waited on: it is down).
+    // Genesis requires Cloud linear CAS first (with cloud down, no genesis is created on any station); once begun via
+    // cloud, offline reads, grants, and station appends keep working while the cloud is down.
     c.say.down = true;
+    assert.ok(await failed(a, a.lock.signGrant(SUB, body(), "why")));
+    assert.equal(st.kept.size, 0, "no station receives a genesis while cloud is down");
+    c.say.down = false;
     await a.runner.run(a.lock.signGrant(SUB, body(), "why"));
     assert.equal(a.lock.standing(SUB), "member");
     assert.deepEqual([...st.kept.values()].map((ch) => ch.length), [1]);
-    // Begun only once all of them were read keeping none (personal-lock.ts `heardNone`: one keeping none is no lock).
-    assert.deepEqual(st.say.at, [STATION, undefined]);
+    c.say.down = true;
     // A grant is signed on what its own station keeps: the person's other stations are not read first (one offline held
     // a read of them all, and the fingerprint asked after it, until it timed out).
     st.say.at = [];
@@ -737,8 +742,8 @@ for (const lost of [true, false])
     const b = device(c, "b", st2);
     const other = (n: string) => ({ key: `ed25519:${n.repeat(32)}`, id: n.repeat(32), label: n });
     try {
-      c.say.down = true;
       await a.runner.run(a.lock.signGrant(SUB, body(), "why"));
+      c.say.down = true;
       await a.runner.run(a.lock.addDevice(SUB, other("22"), "why"));
       const bKey = await b.runner.run(b.lock.makeKey());
       const whole = await a.runner.run(a.lock.addDevice(SUB, { key: bKey, id: b.id, label: "b" }, "why"));
@@ -1426,17 +1431,17 @@ test("a vault's setup resumed with a genesis no station took yet: published only
   try {
     assert.ok(await failed(p, p.lock.beginBatch(SUB, opts)));
     assert.equal(p.lock.tofuWal(SUB)?.stage, "publishing");
-    assert.equal(brought.length, 1);
+    assert.equal(brought.length, 0, "cloud down blocks genesis before any station sees it");
     // The desktop's lock at X, which goes offline; Y answers keeping none.
     kept.x = [await beganBy("a")];
     up.x = false;
     assert.deepEqual(await failed(p, p.lock.beginBatch(SUB, opts)), UNKNOWN());
-    assert.equal(brought.length, 1, "its genesis not published again");
+    assert.equal(brought.length, 0, "its genesis not published again");
     assert.equal(p.lock.tofuWal(SUB)?.stage, "publishing", "kept, to resume");
     // X back: the lock it keeps is found, and the setup gives way to it.
     up.x = true;
     assert.equal((await failed(p, p.lock.beginBatch(SUB, opts)))?.code, "tofu_already_pinned");
-    assert.equal(brought.length, 1);
+    assert.equal(brought.length, 0);
     assert.equal(p.lock.tofuWal(SUB), null);
   } finally {
     p.runner.shutdown();
@@ -1518,7 +1523,8 @@ test("a genesis not known taken (the cloud silent past its wait): another begin 
   const st = stations();
   const brought: Entry[][] = [];
   const at = { env: { ...st.env, bring: (_sub: string, chain: Entry[]) => Effect.sync(() => (brought.push(chain), 0)) } } as unknown as ReturnType<typeof stations>;
-  const call = (sub: string, method: string, path: string, b: unknown) => (method === "POST" ? Effect.never : c.call(sub, method, path, b));
+  let cloudPosts = 0;
+  const call = (sub: string, method: string, path: string, b: unknown) => (method === "POST" ? Effect.suspend(() => (cloudPosts++, Effect.never)) : c.call(sub, method, path, b));
   const p = device({ ...c, call } as ReturnType<typeof cloud>, "p", at);
   try {
     const out: string[] = [];
@@ -1526,7 +1532,8 @@ test("a genesis not known taken (the cloud silent past its wait): another begin 
     await p.host.time.pass(10);
     p.runner.fork(Effect.map(Effect.result(p.lock.open(SUB, "why")), (r) => void out.push(r._tag === "Failure" ? r.failure.code : "ok")));
     await p.host.time.pass(CLOUD_WRITE_MS + 1_000);
-    assert.equal(geneses(brought), 1, "one genesis signed");
+    assert.equal(cloudPosts, 1, "one genesis signed and sent to cloud");
+    assert.equal(geneses(brought), 0, "no genesis leaks to stations while cloud is silent");
     assert.equal(out.length, 2, JSON.stringify(out));
     assert.ok(out.includes("personal_unknown"), `the one waiting is told to try again: ${JSON.stringify(out)}`);
     assert.equal(p.lock.standing(SUB), "none");
@@ -1731,5 +1738,906 @@ test("the person's restart, a device outside, goes on whichever lock a station t
     assert.equal(p.lock.standing(SUB), "member");
   } finally {
     p.runner.shutdown();
+  }
+});
+
+test("strict CAS cloud: explicit restart sends replace (retrying once via GET when unseen), normal begin maps lock_exists to personal_begun", async () => {
+  const existing = await beganBy("old");
+  const existingRoot = entryHash(existing[0]!);
+  let stored: Entry[] = [...existing];
+  const posts: { cas?: boolean; replace?: string; seq: number }[] = [];
+  const c = {
+    ...cloud(),
+    call: (_sub: string, method: string, _path: string, b: unknown) => {
+      if (method === "GET") {
+        const head = stored.length > 0 ? { seq: stored.length - 1, hash: entryHash(stored[stored.length - 1]!), genesis: entryHash(stored[0]!) } : null;
+        return Effect.succeed({ head, entries: stored });
+      }
+      const req = b as { entries: Entry[]; cas?: boolean; replace?: string };
+      posts.push({ cas: req.cas, replace: req.replace, seq: req.entries[0]!.seq });
+      if (req.entries[0]!.seq === 0 && stored.length > 0 && entryHash(stored[0]!) !== entryHash(req.entries[0]!)) {
+        if (req.replace === entryHash(stored[0]!)) {
+          stored = [...req.entries];
+          return Effect.succeed({ head: { seq: 0, hash: entryHash(stored[0]!), genesis: entryHash(stored[0]!) }, entries: stored });
+        }
+        return Effect.fail(new CoreError("lock_exists", "personal lock already exists", 409));
+      }
+      stored = [...req.entries];
+      return Effect.succeed({ head: { seq: stored.length - 1, hash: entryHash(stored[stored.length - 1]!), genesis: entryHash(stored[0]!) }, entries: stored });
+    },
+  };
+
+  // Normal begin without having read the existing lock gets 409 lock_exists -> mapped to personal_begun (no replace!).
+  const a = device(c, "a");
+  try {
+    assert.equal((await failed(a, a.lock.begin(SUB, "why")))?.code, "personal_begun");
+    assert.equal(posts.length, 1);
+    assert.equal(posts[0]!.cas, true);
+    assert.equal(posts[0]!.replace, undefined);
+    assert.equal(entryHash(stored[0]!), existingRoot, "existing cloud lock untouched");
+  } finally {
+    a.runner.shutdown();
+  }
+
+  // Explicit restart on a fresh device that has NOT seen or pinned the old root:
+  // first POST hits 409 lock_exists -> fetches GET /v1/me/personal-lock -> retries once with replace: existingRoot.
+  posts.length = 0;
+  const z = device(c, "z");
+  try {
+    await z.runner.run(z.lock.restart(SUB, "why"));
+    assert.equal(z.lock.standing(SUB), "member");
+    assert.equal(posts.length, 2);
+    assert.deepEqual(posts[0], { cas: true, replace: undefined, seq: 0 });
+    assert.deepEqual(posts[1], { cas: true, replace: existingRoot, seq: 0 });
+    assert.notEqual(entryHash(stored[0]!), existingRoot, "cloud lock replaced by explicit restart");
+  } finally {
+    z.runner.shutdown();
+  }
+});
+
+test("cloud-first genesis CAS blocks both begin() and beginBatch() on lock_exists, surfaces Cloud's verified chain so B enters outside and can join A or restart", async () => {
+  const existing = await beganBy("a");
+  const existingRoot = entryHash(existing[0]!);
+  let stored: Entry[] = [...existing];
+  const st = stations();
+  const c = {
+    ...cloud(),
+    call: (_sub: string, method: string, _path: string, b: unknown) => {
+      if (method === "GET") return Effect.succeed({ head: { seq: stored.length - 1, hash: entryHash(stored[stored.length - 1]!), genesis: entryHash(stored[0]!) }, entries: stored });
+      const req = b as { entries: Entry[]; replace?: string };
+      if (req.entries[0]!.seq === 0 && entryHash(stored[0]!) !== entryHash(req.entries[0]!)) {
+        if (req.replace === entryHash(stored[0]!)) {
+          stored = [...req.entries];
+          return Effect.succeed({ head: { seq: 0, hash: entryHash(stored[0]!), genesis: entryHash(stored[0]!) }, entries: stored });
+        }
+        return Effect.fail(new CoreError("lock_exists", "personal lock already exists", 409));
+      }
+      return Effect.succeed({ head: { seq: stored.length - 1, hash: entryHash(stored[stored.length - 1]!), genesis: entryHash(stored[0]!) }, entries: stored });
+    },
+  };
+  // 1. begin() hits Cloud 409 lock_exists while B's station is online and empty -> no competing root leaks to station,
+  //    AND B immediately transitions to `outside` showing A's device (ready to join or restart, never stuck in `none`).
+  const b = device(c, "b", st);
+  b.signs.key = `ed25519:${"ab".repeat(32)}`;
+  try {
+    assert.equal((await failed(b, b.lock.begin(SUB, "why")))?.code, "personal_begun");
+    assert.equal(st.kept.size, 0, "online station MUST NOT receive competing genesis from begin()");
+    assert.equal(b.lock.standing(SUB), "outside", "409 lock_exists surfaces Cloud's verified chain so B enters outside");
+    assert.deepEqual(b.lock.approvers(SUB).map((d) => d.label), ["a"], "B sees A as approver and can join A");
+    // Empty station + stale Cloud lock: user now has an explicit way out via restart() using the surfaced root!
+    await b.runner.run(b.lock.restart(SUB, "why"));
+    assert.equal(b.lock.standing(SUB), "member");
+    assert.notEqual(entryHash(stored[0]!), existingRoot);
+  } finally {
+    b.runner.shutdown();
+  }
+
+  // 2. beginBatch() hitting Cloud 409 lock_exists also leaks nothing to stations, clears WAL, and enters `outside`.
+  stored = [...existing];
+  st.kept.clear();
+  const b2 = device(c, "b", st);
+  b2.signs.key = `ed25519:${"ab".repeat(32)}`;
+  try {
+    assert.equal((await failed(b2, b2.lock.beginBatch(SUB, { ws: "ws", devices: [], certs: {}, reason: "why" })))?.code, "personal_begun");
+    assert.equal(b2.lock.tofuWal(SUB), null, "beginBatch() clears WAL on cloud lock_exists");
+    assert.equal(st.kept.size, 0, "online station MUST NOT receive competing genesis from beginBatch()");
+    assert.equal(b2.lock.standing(SUB), "outside", "beginBatch 409 lock_exists surfaces Cloud lock so device can join");
+    assert.deepEqual(b2.lock.approvers(SUB).map((d) => d.label), ["a"]);
+  } finally {
+    b2.runner.shutdown();
+  }
+});
+
+test("explicit restart with a known target root refuses instead of silently overwriting a newer root, surfaces the newer root, and succeeds on explicit confirmation", async () => {
+  const rootA = await beganBy("a");
+  const rootB = await beganBy("b");
+  const hashA = entryHash(rootA[0]!);
+  const hashB = entryHash(rootB[0]!);
+  let stored: Entry[] = [...rootB];
+  const posts: { replace?: string }[] = [];
+  const c = {
+    ...cloud(),
+    call: (_sub: string, method: string, _path: string, b: unknown) => {
+      if (method === "GET") {
+        return Effect.succeed({ head: { seq: 0, hash: entryHash(stored[0]!), genesis: entryHash(stored[0]!) }, entries: stored });
+      }
+      const req = b as { entries: Entry[]; replace?: string };
+      posts.push({ replace: req.replace });
+      if (req.replace === entryHash(stored[0]!)) {
+        stored = [...req.entries];
+        return Effect.succeed({ head: { seq: 0, hash: entryHash(stored[0]!), genesis: entryHash(stored[0]!) }, entries: stored });
+      }
+      return Effect.fail(new CoreError("lock_exists", "personal lock already exists", 409));
+    },
+  };
+  const st = stations();
+  st.kept.set(JSON.stringify(rootA[0]), rootA);
+  const d = device(c, "d", st);
+  try {
+    // Device saw rootA (standing = "outside", replaceTarget = hashA), while Cloud has rootB (split-brain or concurrent recovery).
+    await d.runner.run(d.lock.refresh(SUB));
+    assert.equal(d.lock.standing(SUB), "outside");
+    st.kept.clear();
+    assert.equal((await failed(d, d.lock.restart(SUB, "why")))?.code, "personal_begun");
+    assert.deepEqual(posts, [{ replace: hashA }], "must attempt replace ONLY for the known rootA");
+    assert.equal(entryHash(stored[0]!), hashB, "cloud stays on rootB (not silently overwritten)");
+    assert.equal(st.kept.size, 0, "no station received the rejected restart genesis");
+    assert.deepEqual(d.lock.approvers(SUB).map((x) => x.label), ["b"], "Cloud's rootB is now surfaced to the person");
+
+    // After inspecting rootB, the person explicitly confirms restart again -> sends replace: hashB and unsticks the account!
+    await d.runner.run(d.lock.restart(SUB, "why"));
+    assert.deepEqual(posts, [{ replace: hashA }, { replace: hashB }]);
+    assert.equal(d.lock.standing(SUB), "member");
+    assert.notEqual(entryHash(stored[0]!), hashB);
+  } finally {
+    d.runner.shutdown();
+  }
+});
+
+test("after Cloud CAS commits genesis, station refusal (lock_refused / person_full) preserves recovery state so retry completes the exact same root", async () => {
+  // 1. open(): Cloud commits genesis, station refuses with lock_refused, then station recovers -> retry completes exact same root.
+  {
+    let stored: Entry[] = [];
+    const c = {
+      ...cloud(),
+      call: (_sub: string, method: string, _path: string, b: unknown) => {
+        if (method === "GET") return Effect.succeed({ entries: stored });
+        const req = b as { entries: Entry[] };
+        if (stored.length > 0 && entryHash(stored[0]!) !== entryHash(req.entries[0]!)) {
+          return Effect.fail(new CoreError("lock_exists", "personal lock already exists", 409));
+        }
+        stored = [...req.entries];
+        return Effect.succeed({ head: { seq: 0, hash: entryHash(stored[0]!), genesis: entryHash(stored[0]!) }, entries: stored });
+      },
+    };
+    const st = stations();
+    let refuse = true;
+    const at = {
+      env: {
+        ...st.env,
+        bring: (sub: string, chain: Entry[]) => (refuse ? Effect.fail(new CoreError("lock_refused", "busy", 409)) : st.env.bring(sub, chain)),
+      },
+    } as unknown as ReturnType<typeof stations>;
+    const p = device(c, "p", at);
+    try {
+      assert.equal((await failed(p, p.lock.open(SUB, "why")))?.code, "lock_refused");
+      assert.equal(stored.length, 1, "Cloud committed the genesis");
+      const cloudRoot = entryHash(stored[0]!);
+      assert.equal(st.kept.size, 0, "station rejected the first delivery");
+
+      // Station recovers and clock advances: retrying open() delivers the EXACT same root (no lock_exists orphan!).
+      refuse = false;
+      await p.host.time.pass(5_000);
+      await p.runner.run(p.lock.open(SUB, "why"));
+      assert.equal(p.lock.standing(SUB), "member");
+      assert.equal(p.lock.root(SUB), cloudRoot, "completed exact same Cloud-committed root");
+      assert.equal(st.kept.size, 1, "station now holds the exact same root");
+      assert.equal(entryHash([...st.kept.values()][0]![0]!), cloudRoot);
+    } finally {
+      p.runner.shutdown();
+    }
+  }
+
+  // 2. beginBatch(): Cloud commits WAL chain, station returns person_full -> WAL stays publishing -> retry completes exact same root.
+  {
+    let stored: Entry[] = [];
+    const c = {
+      ...cloud(),
+      call: (_sub: string, method: string, _path: string, b: unknown) => {
+        if (method === "GET") return Effect.succeed({ entries: stored });
+        const req = b as { entries: Entry[] };
+        if (stored.length > 0 && entryHash(stored[0]!) !== entryHash(req.entries[0]!)) {
+          return Effect.fail(new CoreError("lock_exists", "personal lock already exists", 409));
+        }
+        stored = [...req.entries];
+        return Effect.succeed({ head: { seq: stored.length - 1, hash: entryHash(stored[stored.length - 1]!), genesis: entryHash(stored[0]!) }, entries: stored });
+      },
+    };
+    const st = stations();
+    let full = true;
+    const at = {
+      env: {
+        ...st.env,
+        bringBatch: (_sub: string, chain: Entry[]) => Effect.sync(() => {
+          if (full) return { took: [] as string[], asked: 1, refused: new CoreError("person_full", "too many logs", 409) };
+          st.kept.set(entryHash(chain[0]!), chain);
+          return { took: ["ws/st"], asked: 1, refused: null };
+        }),
+      },
+    } as unknown as ReturnType<typeof stations>;
+    const p = device(c, "p", at);
+    p.signs.key = `ed25519:${"ab".repeat(32)}`;
+    const opts = { ws: "ws", devices: [], certs: {}, reason: "why" };
+    try {
+      assert.equal((await failed(p, p.lock.beginBatch(SUB, opts)))?.code, "person_full");
+      assert.equal(stored.length, 1, "Cloud committed WAL root");
+      const cloudRoot = entryHash(stored[0]!);
+      assert.equal(p.lock.tofuWal(SUB)?.stage, "publishing", "WAL MUST be retained after Cloud commit on station refusal");
+
+      full = false;
+      const done = await p.runner.run(p.lock.beginBatch(SUB, opts));
+      assert.equal(done.root, cloudRoot, "WAL retry completes exact same Cloud-committed root");
+      assert.equal(p.lock.standing(SUB), "member");
+      assert.equal(st.kept.size, 1);
+    } finally {
+      p.runner.shutdown();
+    }
+  }
+
+  // 3. beginQuietly(): Cloud commits genesis, station returns person_full -> key MUST NOT be wiped or overwritten
+  //    (verified with fresh random bytes per call); after station recovers, retry completes the EXACT same root!
+  {
+    let stored: Entry[] = [];
+    const c = {
+      ...cloud(),
+      call: (_sub: string, method: string, _path: string, b: unknown) => {
+        if (method === "GET") return Effect.succeed({ entries: stored });
+        const req = b as { entries: Entry[] };
+        if (stored.length > 0 && entryHash(stored[0]!) !== entryHash(req.entries[0]!)) {
+          return Effect.fail(new CoreError("lock_exists", "personal lock already exists", 409));
+        }
+        stored = [...req.entries];
+        return Effect.succeed({ head: { seq: 0, hash: entryHash(stored[0]!), genesis: entryHash(stored[0]!) }, entries: stored });
+      },
+    };
+    const st = stations();
+    let full = true;
+    const at = {
+      env: {
+        ...st.env,
+        bring: (sub: string, chain: Entry[]) => (full ? Effect.fail(new CoreError("person_full", "too many logs", 409)) : st.env.bring(sub, chain)),
+      },
+    } as unknown as ReturnType<typeof stations>;
+    const p = device(c, "q", at);
+    let keyGen = 10;
+    p.host.randomBytes = (b: Uint8Array) => void b.fill(++keyGen);
+    try {
+      const read1 = await p.runner.run(p.lock.refresh(SUB));
+      assert.equal((await failed(p, p.lock.beginQuietly(SUB, false, read1)))?.code, "person_full");
+      assert.equal(stored.length, 1, "Cloud committed beginQuietly genesis");
+      const cloudRoot = entryHash(stored[0]!);
+      const committedKey = p.lock.keyId();
+      assert.ok(committedKey !== null, "signing key MUST NOT be wiped after Cloud committed genesis");
+      assert.equal(st.kept.size, 0);
+
+      // Station recovers: full refresh & retry beginQuietly delivers the EXACT same root without generating a new key.
+      full = false;
+      await p.host.time.pass(2_000);
+      const read2 = await p.runner.run(p.lock.refresh(SUB));
+      assert.equal(p.lock.mayBeginQuietly(SUB), true, "mayBeginQuietly stays true for Cloud-committed retry");
+      assert.equal(await p.runner.run(p.lock.beginQuietly(SUB, false, read2)), true);
+      assert.equal(p.lock.standing(SUB), "member");
+      assert.equal(p.lock.root(SUB), cloudRoot, "beginQuietly retry completes exact same Cloud-committed root");
+      assert.equal(p.lock.keyId(), committedKey, "signing key stayed intact and was never overwritten");
+      assert.equal(st.kept.size, 1);
+    } finally {
+      p.runner.shutdown();
+    }
+  }
+});
+
+test("competing device B keeps Cloud-surfaced approver A across full refresh() (adb.personalJoin) and snapshot target prevents silent overwrite during biometric prompt", async () => {
+  // 1. Device A creates lock A on Cloud; Device B's station is empty. B hits 409 -> outside / [A] -> full refresh()
+  //    (as adb.personalJoin runs before dialing) MUST keep outside / [A] so pairing dials A!
+  const existingA = await beganBy("a");
+  const hashA = entryHash(existingA[0]!);
+  const existingC = await beganBy("c");
+  const hashC = entryHash(existingC[0]!);
+  let stored: Entry[] = [...existingA];
+  const posts: { replace?: string }[] = [];
+  const c = {
+    ...cloud(),
+    call: (_sub: string, method: string, _path: string, b: unknown) => {
+      if (method === "GET") {
+        return Effect.succeed({ head: { seq: 0, hash: entryHash(stored[0]!), genesis: entryHash(stored[0]!) }, entries: stored });
+      }
+      const req = b as { entries: Entry[]; replace?: string };
+      posts.push({ replace: req.replace });
+      if (req.entries[0]!.seq === 0 && entryHash(stored[0]!) !== entryHash(req.entries[0]!)) {
+        if (req.replace === entryHash(stored[0]!)) {
+          stored = [...req.entries];
+          return Effect.succeed({ head: { seq: 0, hash: entryHash(stored[0]!), genesis: entryHash(stored[0]!) }, entries: stored });
+        }
+        return Effect.fail(new CoreError("lock_exists", "personal lock already exists", 409));
+      }
+      stored = [...req.entries];
+      return Effect.succeed({ head: { seq: 0, hash: entryHash(stored[0]!), genesis: entryHash(stored[0]!) }, entries: stored });
+    },
+  };
+  const stB = stations();
+  const b = device(c, "b", stB);
+  try {
+    assert.equal((await failed(b, b.lock.begin(SUB, "why")))?.code, "personal_begun");
+    assert.equal(b.lock.standing(SUB), "outside");
+    assert.deepEqual(b.lock.approvers(SUB).map((d) => d.label), ["a"]);
+    // Exercise the actual `adb.personalJoin` entrypoint (which runs full `refresh()` on all accounts before calling
+    // `pair.begin`), and verify that `pair.begin` receives `[SUB]` and `b.lock.approvers(SUB)` STILL lists A to dial!
+    const dialled: { subs: string[]; approvers: string[] }[] = [];
+    const pB = phone({
+      personal: b.lock,
+      subOf: () => SUB,
+      subs: () => [{ sub: SUB, email: "alice@example.com" }],
+      pair: {
+        begin: (subs) => Effect.sync(() => {
+          dialled.push({ subs: [...subs], approvers: b.lock.approvers(SUB).map((d) => d.id) });
+          return null;
+        }),
+        code: () => Effect.succeed(null),
+        cancel: () => {},
+        state: () => null,
+      },
+    });
+    try {
+      await pB.runner.run(pB.adb.run({ kind: "personalJoin", sub: SUB }));
+    } finally {
+      pB.runner.shutdown();
+    }
+    assert.equal(b.lock.standing(SUB), "outside", "adb.personalJoin refresh() with empty station preserves Cloud lock");
+    assert.deepEqual(b.lock.approvers(SUB).map((d) => d.label), ["a"], "approvers list keeps A for pairing dial");
+    assert.equal(dialled.length, 1);
+    assert.deepEqual(dialled[0]!.subs, [SUB]);
+    assert.deepEqual(dialled[0]!.approvers, ["a".charCodeAt(0).toString(16).repeat(32)], "pair.begin dials A's device ID");
+
+    // 2. User sees A and starts restart(); during biometric prompt, another device C moves Cloud to C AND C arrives in
+    //    `#seen`. First POST MUST carry the snapshotted replace=hashA (NOT hashC), trigger 409, and leave Cloud on C!
+    posts.length = 0;
+    stored = [...existingC];
+    const origGet = b.host.secureGet!;
+    b.host.secureGet = (k: string, opts?: unknown) =>
+      Effect.andThen(Effect.ignore(b.lock.heardFrom(SUB, [existingC])), origGet(k, opts as never));
+    assert.equal((await failed(b, b.lock.restart(SUB, "why")))?.code, "personal_begun");
+    assert.deepEqual(posts, [{ replace: hashA }], "must send snapshotted replace=hashA, NOT mutable hashC");
+    assert.equal(entryHash(stored[0]!), hashC, "Cloud stays on C without silent overwrite");
+    assert.deepEqual(b.lock.approvers(SUB).map((d) => d.label), ["c"], "C is now surfaced for explicit confirmation");
+  } finally {
+    b.runner.shutdown();
+  }
+});
+
+test("persist-before-publish genesis survives lost Cloud response, app restart after person_full, and completes #addApproved on beginQuietly retry without prompting", async () => {
+  const peerKey = `ed25519:${"aa".repeat(32)}`;
+  const peerDevice = { key: peerKey, id: "bb".repeat(32), label: "peer-laptop" };
+
+  // 1. Lost Cloud HTTP 200 response on beginQuietly(): Cloud commits genesis, then network drops before response
+  //    reaches client. KEY_ID MUST NOT be wiped or overwritten (fresh randomBytes per call), and retry completes the
+  //    exact same root AND runs #addApproved for peerDevice with 0 biometric prompts!
+  {
+    let stored: Entry[] = [];
+    let dropResponse = true;
+    const c = {
+      ...cloud(),
+      call: (_sub: string, method: string, _path: string, b: unknown) => {
+        if (method === "GET") {
+          return Effect.succeed({ head: stored[0] ? { seq: stored.length - 1, hash: entryHash(stored[stored.length - 1]!), genesis: entryHash(stored[0]!) } : null, entries: stored });
+        }
+        const req = b as { entries: Entry[] };
+        if (req.entries[0]!.seq === 0) {
+          if (stored.length > 0 && entryHash(stored[0]!) !== entryHash(req.entries[0]!)) {
+            return Effect.fail(new CoreError("lock_exists", "personal lock already exists", 409));
+          }
+          if (stored.length === 0) stored = [...req.entries];
+          if (dropResponse) {
+            dropResponse = false;
+            return Effect.fail(new CoreError("network", "response lost after Cloud commit"));
+          }
+          return Effect.succeed({ head: { seq: 0, hash: entryHash(stored[0]!), genesis: entryHash(stored[0]!) }, entries: stored });
+        }
+        stored = [...stored.slice(0, req.entries[0]!.seq), ...req.entries];
+        return Effect.succeed({ head: { seq: stored.length - 1, hash: entryHash(stored[stored.length - 1]!), genesis: entryHash(stored[0]!) }, entries: stored });
+      },
+    };
+    const st = stations();
+    let approvedCalls = 0;
+    const p = device(c, "q", st, {
+      approved: (_sub, chain) => (approvedCalls++, chain.ever.keys.has(peerKey) ? [] : [peerDevice]),
+    });
+    let keyGen = 30;
+    p.host.randomBytes = (b: Uint8Array) => void b.fill(++keyGen);
+    try {
+      const read1 = await p.runner.run(p.lock.refresh(SUB));
+      assert.equal((await failed(p, p.lock.beginQuietly(SUB, false, read1)))?.code, "network");
+      assert.equal(stored.length, 1, "Cloud committed genesis before response dropped");
+      const cloudRoot = entryHash(stored[0]!);
+      const committedKey = p.lock.keyId();
+      assert.ok(committedKey !== null, "KEY_ID preserved despite lost Cloud response");
+      assert.equal(st.kept.size, 0);
+
+      await p.host.time.pass(2_000);
+      const read2 = await p.runner.run(p.lock.refresh(SUB));
+      assert.equal(p.lock.mayBeginQuietly(SUB), true, "mayBeginQuietly allows retry of persisted genesis");
+      assert.equal(await p.runner.run(p.lock.beginQuietly(SUB, false, read2)), true);
+      assert.equal(p.asks.n, 0, "retry completed quietly with zero biometric prompts");
+      assert.equal(p.lock.standing(SUB), "member");
+      assert.equal(p.lock.root(SUB), cloudRoot, "reused exact Cloud-committed genesis");
+      assert.equal(p.lock.keyId(), committedKey, "signing key never overwritten");
+      assert.ok(approvedCalls >= 1, "#addApproved ran on beginQuietly retry");
+      assert.equal(p.lock.chain(SUB)!.devices.size, 2, "both self and approved workspace peer are on personal lock");
+      assert.equal(p.lock.chain(SUB)!.devices.has(peerKey), true);
+      assert.equal(st.kept.size, 1);
+    } finally {
+      p.runner.shutdown();
+    }
+  }
+
+  // 2. App restart after Cloud commits genesis and station refuses person_full: fresh PersonalLock instance with the
+  //    SAME persistent host storage and sealed keys MUST deliver the exact same root on the first open() (NOT outside),
+  //    pin it, and populate station! Also verify fallback when genesis storage key is absent: #surfaceCloudLock MUST NOT
+  //    mark our own active Cloud root as outside.
+  {
+    let stored: Entry[] = [];
+    const c = {
+      ...cloud(),
+      call: (_sub: string, method: string, _path: string, b: unknown) => {
+        if (method === "GET") {
+          return Effect.succeed({ head: stored[0] ? { seq: 0, hash: entryHash(stored[0]!), genesis: entryHash(stored[0]!) } : null, entries: stored });
+        }
+        const req = b as { entries: Entry[] };
+        if (stored.length > 0 && req.entries[0]!.seq === 0 && entryHash(stored[0]!) !== entryHash(req.entries[0]!)) {
+          return Effect.fail(new CoreError("lock_exists", "personal lock already exists", 409));
+        }
+        stored = [...req.entries];
+        return Effect.succeed({ head: { seq: 0, hash: entryHash(stored[0]!), genesis: entryHash(stored[0]!) }, entries: stored });
+      },
+    };
+    const st = stations();
+    let full = true;
+    const at = {
+      env: {
+        ...st.env,
+        bring: (sub: string, chain: Entry[]) => (full ? Effect.fail(new CoreError("person_full", "too many logs", 409)) : st.env.bring(sub, chain)),
+      },
+    } as unknown as ReturnType<typeof stations>;
+    const p1 = device(c, "r", at);
+    let keyGen = 60;
+    p1.host.randomBytes = (b: Uint8Array) => void b.fill(++keyGen);
+    let cloudRoot = "";
+    let committedKey = "";
+    try {
+      assert.equal((await failed(p1, p1.lock.open(SUB, "why")))?.code, "person_full");
+      assert.equal(stored.length, 1);
+      cloudRoot = entryHash(stored[0]!);
+      committedKey = p1.lock.keyId()!;
+      assert.ok(committedKey !== null);
+      assert.equal(st.kept.size, 0);
+    } finally {
+      p1.runner.shutdown();
+    }
+
+    // Restart with the SAME host (persistent storage + sealed keys) and recovered station after clock advances:
+    full = false;
+    await p1.host.time.pass(2_000);
+    const runner2 = new Runner(p1.host.time.clock);
+    const lock2 = new PersonalLock({
+      host: p1.host,
+      runner: runner2,
+      cloud: c.call,
+      device: () => Effect.succeed(p1.id),
+      label: () => "r",
+      changed: () => {},
+      signKey: () => null,
+      stations: at.env,
+    });
+    try {
+      await runner2.run(lock2.open(SUB, "why"));
+      assert.equal(lock2.standing(SUB), "member", "restarted app pins its own Cloud-committed root on first open()");
+      assert.equal(lock2.root(SUB), cloudRoot, "restarted app delivers exact same Cloud root");
+      assert.equal(lock2.keyId(), committedKey);
+      assert.equal(st.kept.size, 1, "station now holds the committed root");
+    } finally {
+      runner2.shutdown();
+    }
+
+    // Fallback check: even if persisted genesis record was absent while KEY_ID stays and Cloud holds our own root,
+    // advancing the clock so a freshly signed genesis has a different hash hits 409; #surfaceCloudLock MUST recognize
+    // our own active root instead of marking us `outside`, so the next open() delivers the exact Cloud root and pins!
+    st.kept.clear();
+    await p1.host.time.pass(2_000);
+    const runner3 = new Runner(p1.host.time.clock);
+    // Clear pinned chain & genesis record from host storage, keeping KEY_ID and sealed KEY.
+    for (const k of [...p1.host.storage.keys()]) {
+      if (k.startsWith("personal-lock-")) p1.host.storage.delete(k);
+    }
+    const lock3 = new PersonalLock({
+      host: p1.host,
+      runner: runner3,
+      cloud: c.call,
+      device: () => Effect.succeed(p1.id),
+      label: () => "r",
+      changed: () => {},
+      signKey: () => null,
+      stations: at.env,
+    });
+    try {
+      const err = await runner3.run(Effect.flip(lock3.open(SUB, "why")));
+      assert.equal(err.code, "personal_begun");
+      assert.equal(lock3.standing(SUB), "none", "MUST NOT mark own active Cloud root as outside");
+      await runner3.run(lock3.open(SUB, "why"));
+      assert.equal(lock3.standing(SUB), "member", "subsequent open() delivers own Cloud root to station and pins");
+      assert.equal(lock3.root(SUB), cloudRoot);
+      assert.equal(st.kept.size, 1);
+    } finally {
+      runner3.shutdown();
+    }
+  }
+
+  // 3. beginQuietly() retry after transient station person_full also runs #addApproved with 0 biometric prompts.
+  {
+    let stored: Entry[] = [];
+    const c = {
+      ...cloud(),
+      call: (_sub: string, method: string, _path: string, b: unknown) => {
+        if (method === "GET") {
+          return Effect.succeed({ head: stored[0] ? { seq: stored.length - 1, hash: entryHash(stored[stored.length - 1]!), genesis: entryHash(stored[0]!) } : null, entries: stored });
+        }
+        const req = b as { entries: Entry[] };
+        if (req.entries[0]!.seq === 0) {
+          if (stored.length > 0 && entryHash(stored[0]!) !== entryHash(req.entries[0]!)) {
+            return Effect.fail(new CoreError("lock_exists", "personal lock already exists", 409));
+          }
+          if (stored.length === 0) stored = [...req.entries];
+          return Effect.succeed({ head: { seq: 0, hash: entryHash(stored[0]!), genesis: entryHash(stored[0]!) }, entries: stored });
+        }
+        stored = [...stored.slice(0, req.entries[0]!.seq), ...req.entries];
+        return Effect.succeed({ head: { seq: stored.length - 1, hash: entryHash(stored[stored.length - 1]!), genesis: entryHash(stored[0]!) }, entries: stored });
+      },
+    };
+    const st = stations();
+    let full = true;
+    const at = {
+      env: {
+        ...st.env,
+        bring: (sub: string, chain: Entry[]) => (full ? Effect.fail(new CoreError("person_full", "too many logs", 409)) : st.env.bring(sub, chain)),
+      },
+    } as unknown as ReturnType<typeof stations>;
+    const p = device(c, "s", at, {
+      approved: (_sub, chain) => (chain.ever.keys.has(peerKey) ? [] : [peerDevice]),
+    });
+    let keyGen = 90;
+    p.host.randomBytes = (b: Uint8Array) => void b.fill(++keyGen);
+    try {
+      const read1 = await p.runner.run(p.lock.refresh(SUB));
+      assert.equal((await failed(p, p.lock.beginQuietly(SUB, false, read1)))?.code, "person_full");
+      full = false;
+      await p.host.time.pass(2_000);
+      const read2 = await p.runner.run(p.lock.refresh(SUB));
+      assert.equal(await p.runner.run(p.lock.beginQuietly(SUB, false, read2)), true);
+      assert.equal(p.asks.n, 0, "no biometric prompt on retry");
+      assert.equal(p.lock.chain(SUB)!.devices.size, 2, "retry adds approved workspace peer just like first-try path");
+      assert.equal(p.lock.chain(SUB)!.devices.has(peerKey), true);
+    } finally {
+      p.runner.shutdown();
+    }
+  }
+});
+
+test("persist-before-publish durability: genesis write failure blocks Cloud POST, pin write failure preserves pending genesis, and restart() survives app reboot while old root A is still pinned", async () => {
+  // 1. Storage write failure on `personal-lock-genesis-*` MUST abort before issuing any Cloud POST!
+  {
+    let cloudPosts = 0;
+    const c = {
+      ...cloud(),
+      call: (sub: string, method: string, path: string, b: unknown) => {
+        if (method === "POST") cloudPosts++;
+        return cloud().call(sub, method, path, b);
+      },
+    };
+    const st = stations();
+    const p = device(c, "t", st);
+    const origSet = p.host.storageSet.bind(p.host);
+    p.host.storageSet = (k: string, v: Uint8Array) =>
+      k.startsWith("personal-lock-genesis-") ? Effect.fail(new HostError("EIO: genesis")) : origSet(k, v);
+    try {
+      const err = await failed(p, p.lock.open(SUB, "why"));
+      assert.ok(err !== null, "open() fails when pending genesis cannot be persisted");
+      assert.equal(cloudPosts, 0, "MUST NOT POST to Cloud when persist-before-publish fails");
+      assert.equal(st.kept.size, 0);
+    } finally {
+      p.runner.shutdown();
+    }
+  }
+
+  // 2. Storage write failure on `keptAs` (`personal-lock-<hex>`) MUST NOT delete `personal-lock-genesis-*` on disk,
+  //    MUST roll back in-memory pin, AND after disk recovers (with station already holding the exact root) BOTH the
+  //    same process AND a rebooted client MUST durably write `keptAs`, clear `genesisAs`, become `member`, and sign a
+  //    grant with the original key (never stuck `outside`)!
+  {
+    let stored: Entry[] = [];
+    const c = {
+      ...cloud(),
+      call: (_sub: string, method: string, _path: string, b: unknown) => {
+        if (method === "GET") return Effect.succeed({ entries: stored });
+        const req = b as { entries: Entry[] };
+        stored = [...req.entries];
+        return Effect.succeed({ entries: stored });
+      },
+    };
+    const st = stations();
+    const p = device(c, "u", st);
+    const origSet = p.host.storageSet.bind(p.host);
+    let failPin = true;
+    p.host.storageSet = (k: string, v: Uint8Array) =>
+      failPin && /^personal-lock-[0-9a-f]+$/.test(k) ? Effect.fail(new HostError("EIO: pin")) : origSet(k, v);
+    try {
+      const err = await failed(p, p.lock.open(SUB, "why"));
+      assert.ok(err !== null, "open() fails when keptAs write fails");
+      const cloudRoot = entryHash(stored[0]!);
+      const committedKey = p.lock.keyId()!;
+      assert.equal(p.lock.standing(SUB), "none", "failed #pin rolls back in-memory pin");
+      assert.equal(st.kept.size, 1, "station already holds the committed root");
+      const hasPendingGen = [...p.host.storage.keys()].some((k) => k.startsWith("personal-lock-genesis-"));
+      assert.equal(hasPendingGen, true, "pending genesis MUST remain on disk when keptAs write fails");
+      const hasKept = [...p.host.storage.keys()].some((k) => /^personal-lock-[0-9a-f]+$/.test(k));
+      assert.equal(hasKept, false);
+
+      // Snapshot disk right after crash/EIO (station holds root, disk has genesisAs + KEY_ID, no keptAs) for reboot check.
+      const crashSnapshot = new Map([...p.host.storage.entries()].map(([k, v]) => [k, v.slice()]));
+
+      // (a) Same-process retry after disk recovers:
+      failPin = false;
+      await p.runner.run(p.lock.open(SUB, "why"));
+      assert.equal(p.lock.standing(SUB), "member", "same-process retry pins station-confirmed root");
+      assert.equal(p.lock.root(SUB), cloudRoot);
+      assert.equal([...p.host.storage.keys()].some((k) => /^personal-lock-[0-9a-f]+$/.test(k)), true, "keptAs durably written");
+      assert.equal([...p.host.storage.keys()].some((k) => k.startsWith("personal-lock-genesis-")), false, "genesisAs cleared");
+      const grant1 = await p.runner.run(p.lock.signGrant(SUB, body(), "why"));
+      assert.equal(grant1.sig.key, committedKey, "same-process retry signs grant with original key");
+
+      // (b) Rebooted client starting from the exact crash snapshot (station still holds root):
+      p.host.storage.clear();
+      for (const [k, v] of crashSnapshot.entries()) p.host.storage.set(k, v.slice());
+      const runner2 = new Runner(p.host.time.clock);
+      const lock2 = new PersonalLock({
+        host: p.host,
+        runner: runner2,
+        cloud: c.call,
+        device: () => Effect.succeed(p.id),
+        label: () => "u",
+        changed: () => {},
+        signKey: () => null,
+        stations: st.env,
+      });
+      try {
+        await runner2.run(lock2.open(SUB, "why"));
+        assert.equal(lock2.standing(SUB), "member", "rebooted client recovers own station-held root as member (NOT outside)");
+        assert.equal(lock2.root(SUB), cloudRoot);
+        assert.equal([...p.host.storage.keys()].some((k) => /^personal-lock-[0-9a-f]+$/.test(k)), true, "rebooted keptAs written");
+        assert.equal([...p.host.storage.keys()].some((k) => k.startsWith("personal-lock-genesis-")), false, "rebooted genesisAs cleared");
+        const grant2 = await runner2.run(lock2.signGrant(SUB, body(), "why"));
+        assert.equal(grant2.sig.key, committedKey, "rebooted client signs grant with original key");
+      } finally {
+        runner2.shutdown();
+      }
+    } finally {
+      failPin = false;
+      p.runner.shutdown();
+    }
+  }
+
+  // 3. Pinned root A -> user runs restart() -> Cloud accepts B, station returns person_full -> app restarts (disk has
+  //    keptAs=A AND genesisAs={replace:A, entry:B}) -> after station recovers, restart() reuses B verbatim, delivers B
+  //    to station, pins B, and deletes genesisAs!
+  {
+    let stored: Entry[] = [];
+    const c = {
+      ...cloud(),
+      call: (_sub: string, method: string, _path: string, b: unknown) => {
+        if (method === "GET") {
+          return Effect.succeed({ head: stored[0] ? { seq: 0, hash: entryHash(stored[0]!), genesis: entryHash(stored[0]!) } : null, entries: stored });
+        }
+        const req = b as { entries: Entry[]; replace?: string };
+        if (stored.length > 0 && req.entries[0]!.seq === 0 && entryHash(stored[0]!) !== entryHash(req.entries[0]!)) {
+          if (req.replace === entryHash(stored[0]!)) {
+            stored = [...req.entries];
+            return Effect.succeed({ head: { seq: 0, hash: entryHash(stored[0]!), genesis: entryHash(stored[0]!) }, entries: stored });
+          }
+          return Effect.fail(new CoreError("lock_exists", "personal lock already exists", 409));
+        }
+        stored = [...req.entries];
+        return Effect.succeed({ head: { seq: 0, hash: entryHash(stored[0]!), genesis: entryHash(stored[0]!) }, entries: stored });
+      },
+    };
+    const st = stations();
+    let full = false;
+    const at = {
+      env: {
+        ...st.env,
+        bring: (sub: string, chain: Entry[]) => (full ? Effect.fail(new CoreError("person_full", "too many logs", 409)) : st.env.bring(sub, chain)),
+      },
+    } as unknown as ReturnType<typeof stations>;
+    const p1 = device(c, "v", at);
+    let rootA = "";
+    let rootB = "";
+    try {
+      await p1.runner.run(p1.lock.open(SUB, "why"));
+      rootA = p1.lock.root(SUB)!;
+      assert.equal(p1.lock.standing(SUB), "member");
+      // Advance clock so restart() produces a distinct genesis B; station refuses person_full after Cloud commits B.
+      await p1.host.time.pass(2_000);
+      full = true;
+      assert.equal((await failed(p1, p1.lock.restart(SUB, "why")))?.code, "person_full");
+      rootB = entryHash(stored[0]!);
+      assert.notEqual(rootB, rootA, "Cloud moved to new root B");
+      assert.equal(p1.lock.root(SUB), rootA, "local pin still on A");
+    } finally {
+      p1.runner.shutdown();
+    }
+
+    // Reboot app with same host storage (keptAs=A, genesisAs={replace:A, entry:B}) and recovered station:
+    full = false;
+    await p1.host.time.pass(2_000);
+    const runner2 = new Runner(p1.host.time.clock);
+    const lock2 = new PersonalLock({
+      host: p1.host,
+      runner: runner2,
+      cloud: c.call,
+      device: () => Effect.succeed(p1.id),
+      label: () => "v",
+      changed: () => {},
+      signKey: () => null,
+      stations: at.env,
+    });
+    try {
+      await runner2.run(lock2.refresh(SUB));
+      assert.equal(lock2.root(SUB), rootA, "loaded old pinned root A");
+      await runner2.run(lock2.restart(SUB, "why"));
+      assert.equal(lock2.standing(SUB), "member");
+      assert.equal(lock2.root(SUB), rootB, "rebooted restart() completed exact Cloud-committed root B");
+      assert.equal([...st.kept.values()].some((ch) => entryHash(ch[0]!) === rootB), true, "station received B");
+      const hasPendingGen = [...p1.host.storage.keys()].some((k) => k.startsWith("personal-lock-genesis-"));
+      assert.equal(hasPendingGen, false, "pending genesis cleared after B was durably pinned");
+    } finally {
+      runner2.shutdown();
+    }
+  }
+
+  // 4. Disk write failure on an already-pinned chain extension (e.g. device removal) MUST NEVER roll back `#pinned`
+  //    to an older member list (revoked device stays `outside` and cannot sign grants).
+  {
+    const c = cloud();
+    const st = stations();
+    const a = device(c, "a", st);
+    const b = device(c, "b", st);
+    try {
+      await a.runner.run(a.lock.open(SUB, "why"));
+      const bKey = await b.runner.run(b.lock.makeKey());
+      const whole = await a.runner.run(a.lock.addDevice(SUB, { key: bKey, id: b.id, label: "b" }, "why"));
+      await b.runner.run(b.lock.joined(SUB, whole));
+      assert.equal(b.lock.standing(SUB), "member");
+      // A removes B:
+      await a.runner.run(a.lock.removeDevice(SUB, bKey, "why"));
+      // B's disk fails when persisting the removal chain:
+      const origSet = b.host.storageSet.bind(b.host);
+      b.host.storageSet = (k: string, v: Uint8Array) =>
+        /^personal-lock-[0-9a-f]+$/.test(k) ? Effect.fail(new HostError("EIO: pin")) : origSet(k, v);
+      assert.ok((await failed(b, b.lock.refresh(SUB))) !== null);
+      assert.equal(b.lock.standing(SUB), "outside", "disk write failure MUST NOT roll back observed revocation");
+      assert.equal((await failed(b, b.lock.signGrant(SUB, body(), "why")))?.code, "personal_outside");
+    } finally {
+      a.runner.shutdown();
+      b.runner.shutdown();
+    }
+  }
+
+  // 5. Production `personalStations(inner)` adapter with 0 stations configured: Cloud commits genesis, HTTP response
+  //    drops -> next open() recovers our own persisted genesis as `member` (NOT `personal_unknown` or `outside`),
+  //    clears `genesisAs`, and signs grants with original key!
+  {
+    const s = await started({ ...base(), "GET /v1/me/personal-lock": { entries: [] } }, 0, undefined, (x) => {
+      x.cloud.also = { stations: [] };
+    });
+    let stored: Entry[] = [];
+    let dropResponse = true;
+    const c = {
+      ...cloud(),
+      call: (_sub: string, method: string, _path: string, b: unknown) => {
+        if (method === "GET") return Effect.succeed({ entries: stored });
+        const req = b as { entries: Entry[] };
+        if (stored.length > 0 && req.entries[0]!.seq === 0 && entryHash(stored[0]!) !== entryHash(req.entries[0]!)) {
+          return Effect.fail(new CoreError("lock_exists", "personal lock already exists", 409));
+        }
+        if (stored.length === 0) stored = [...req.entries];
+        if (dropResponse) {
+          dropResponse = false;
+          return Effect.fail(new CoreError("network", "response lost after Cloud commit"));
+        }
+        return Effect.succeed({ entries: stored });
+      },
+    };
+    const sub = s.core.inner.workspaces.owner("ws") ?? SUB;
+    const prodStations = personalStations(s.core.inner);
+    const p = device(c, "w", { env: prodStations } as unknown as ReturnType<typeof stations>);
+    try {
+      assert.equal((await failed(p, p.lock.open(sub, "why")))?.code, "network");
+      assert.equal(stored.length, 1);
+      const cloudRoot = entryHash(stored[0]!);
+      const committedKey = p.lock.keyId()!;
+      await p.host.time.pass(2_000);
+      await p.runner.run(p.lock.open(sub, "why"));
+      assert.equal(p.lock.standing(sub), "member", "0-station production adapter recovers own persisted genesis as member");
+      assert.equal(p.lock.root(sub), cloudRoot);
+      assert.equal([...p.host.storage.keys()].some((k) => k.startsWith("personal-lock-genesis-")), false);
+      const grant = await p.runner.run(p.lock.signGrant(sub, body(), "why"));
+      assert.equal(grant.sig.key, committedKey);
+    } finally {
+      p.runner.shutdown();
+      s.core.close();
+    }
+  }
+
+  // 6. Explicit restart() A -> B where Cloud & station accept B but `keptAs` write fails: in-memory pin rolls back
+  //    to A (matching disk), keeping pending genesis A->B; after disk recovers + clock advances, same-process restart()
+  //    completes B verbatim without creating a third root C on Cloud or station!
+  {
+    let stored: Entry[] = [];
+    const c = {
+      ...cloud(),
+      call: (_sub: string, method: string, _path: string, b: unknown) => {
+        if (method === "GET") {
+          return Effect.succeed({ head: stored[0] ? { seq: 0, hash: entryHash(stored[0]!), genesis: entryHash(stored[0]!) } : null, entries: stored });
+        }
+        const req = b as { entries: Entry[]; replace?: string };
+        if (stored.length > 0 && req.entries[0]!.seq === 0 && entryHash(stored[0]!) !== entryHash(req.entries[0]!)) {
+          if (req.replace === entryHash(stored[0]!)) {
+            stored = [...req.entries];
+            return Effect.succeed({ head: { seq: 0, hash: entryHash(stored[0]!), genesis: entryHash(stored[0]!) }, entries: stored });
+          }
+          return Effect.fail(new CoreError("lock_exists", "personal lock already exists", 409));
+        }
+        stored = [...req.entries];
+        return Effect.succeed({ head: { seq: 0, hash: entryHash(stored[0]!), genesis: entryHash(stored[0]!) }, entries: stored });
+      },
+    };
+    const st = stations();
+    const p = device(c, "x", st);
+    const origSet = p.host.storageSet.bind(p.host);
+    let failPin = false;
+    p.host.storageSet = (k: string, v: Uint8Array) =>
+      failPin && /^personal-lock-[0-9a-f]+$/.test(k) ? Effect.fail(new HostError("EIO: pin")) : origSet(k, v);
+    try {
+      await p.runner.run(p.lock.open(SUB, "why"));
+      const rootA = p.lock.root(SUB)!;
+      assert.equal(st.kept.size, 1);
+
+      await p.host.time.pass(2_000);
+      failPin = true;
+      assert.ok((await failed(p, p.lock.restart(SUB, "why"))) !== null, "restart() fails when keptAs write fails");
+      const rootB = entryHash(stored[0]!);
+      assert.notEqual(rootB, rootA, "Cloud committed B");
+      assert.equal(st.kept.size, 2, "station holds A and B");
+      assert.equal(p.lock.root(SUB), rootA, "failed restart #pin rolled back in-memory root to A matching disk");
+
+      // Disk recovers and clock advances: retrying restart() MUST reuse B verbatim (NO third genesis C!).
+      failPin = false;
+      await p.host.time.pass(2_000);
+      await p.runner.run(p.lock.restart(SUB, "why"));
+      assert.equal(p.lock.standing(SUB), "member");
+      assert.equal(p.lock.root(SUB), rootB, "local pin is B");
+      assert.equal(entryHash(stored[0]!), rootB, "Cloud stayed on B (no third genesis C)");
+      assert.equal(st.kept.size, 2, "station still has ONLY A and B (no third genesis C)");
+      assert.equal([...p.host.storage.keys()].some((k) => k.startsWith("personal-lock-genesis-")), false);
+    } finally {
+      failPin = false;
+      p.runner.shutdown();
+    }
   }
 });

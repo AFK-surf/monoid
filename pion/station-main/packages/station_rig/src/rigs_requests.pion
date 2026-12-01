@@ -173,6 +173,18 @@ pub fn RigRequests::of(
   out
 }
 
+pub fn RigRequests::granted_for_rig(self : RigRequests, rig : String, ws : String) -> Array[RigRequest] {
+  let out : Array[RigRequest] = []
+  let vals = self.records.values()
+  for i in 0..<vals.length() {
+    let r = vals[i]
+    if r.rig == rig && r.ws == ws && r.status is RequestStatus::Granted && self.live(r) {
+      out.push(r)
+    }
+  }
+  out
+}
+
 ///| Create or return an existing open request for a rig (or device on it).
 pub fn RigRequests::ask(
   self : RigRequests,

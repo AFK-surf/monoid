@@ -194,6 +194,16 @@ pub fn TransfersManager::get(self : TransfersManager, id : String) -> Option[Tra
   None
 }
 
+pub fn TransfersManager::list(self : TransfersManager, by : String) -> Array[Transfer] {
+  let out : Array[Transfer] = []
+  let mut i = self.transfers.length() - 1
+  while i >= 0 {
+    if self.transfers[i].by == by { out.push(self.transfers[i]) }
+    i = i - 1
+  }
+  out
+}
+
 pub fn TransfersManager::cancel(self : TransfersManager, by : String, id : String, now : Int64) -> Result[Transfer, DriveError] {
   let t = match self.get(id) {
     Some(x) => if x.by == by { x } else { return Err(DriveError::new(DriveCode::NotFound, "no such transfer")) }

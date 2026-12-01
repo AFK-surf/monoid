@@ -4,16 +4,251 @@
 // same nodes, and finds the same. Of a node's making, not followed: what changes is a signal's, read through it.
 
 ///|
+/// Non-generic storage & flat open-addressed `node.at -> index` lookup table for `Lent[T]`, keeping `View::lends` and
+/// `View::lent` as thin generic shells over non-generic bodies so MoonBit C builds do not monomorphize the ancestor
+/// walk and hash table per `T`.
+priv struct LentIndex {
+  views : Array[View]
+  mut idx_keys : FixedArray[Int]
+  mut idx_vals : FixedArray[Int]
+  mut idx_dirty : Bool
+}
+
+///|
 /// A kind of value nodes lend what they hold (View::lends), each lender's kept by it till it is let go.
 pub struct Lent[T] {
-  /// the lenders, each by the node that lends (its tree, its index and its making)
-  priv lenders : Array[(View, T)]
+  priv index : LentIndex
+  priv values : Array[T]
 }
 
 ///|
 /// A kind of value lent, none lent yet.
 pub fn[T] Lent::new() -> Lent[T] {
-  { lenders: [] }
+  { index: { views: [], idx_keys: [], idx_vals: [], idx_dirty: false }, values: [] }
+}
+
+///|
+fn lent_insert_slot(keys : FixedArray[Int], vals : FixedArray[Int], at : Int, j : Int) -> Unit {
+  let mask = keys.length() - 1
+  let mut slot = (at * 0x9e3779b1) & mask
+  while true {
+    let k = keys.unsafe_get(slot)
+    if k < 0 {
+      keys.unsafe_set(slot, at)
+      vals.unsafe_set(slot, j)
+      return
+    }
+    if k == at {
+      vals.unsafe_set(slot, -2)
+      return
+    }
+    slot = (slot + 1) & mask
+  }
+}
+
+///|
+fn lent_rebuild_index(idx : LentIndex) -> Unit {
+  let n = idx.views.length()
+  let need = n * 2 + 4
+  let (keys, vals) = if idx.idx_keys.length() >= need {
+    idx.idx_keys.fill(-1)
+    idx.idx_vals.fill(-1)
+    (idx.idx_keys, idx.idx_vals)
+  } else {
+    let mut cap = 16
+    while cap < need {
+      cap = cap << 1
+    }
+    let k = FixedArray::make(cap, -1)
+    let v = FixedArray::make(cap, -1)
+    idx.idx_keys = k
+    idx.idx_vals = v
+    (k, v)
+  }
+  for j = 0; j < n; j = j + 1 {
+    lent_insert_slot(keys, vals, idx.views.unsafe_get(j).at, j)
+  }
+  idx.idx_dirty = false
+}
+
+///|
+fn lent_index_get(keys : FixedArray[Int], vals : FixedArray[Int], at : Int) -> Int {
+  if at < 0 {
+    return -1
+  }
+  let mask = keys.length() - 1
+  let mut slot = (at * 0x9e3779b1) & mask
+  while true {
+    let k = keys.unsafe_get(slot)
+    if k == at {
+      return vals.unsafe_get(slot)
+    }
+    if k < 0 {
+      return -1
+    }
+    slot = (slot + 1) & mask
+  }
+  -1
+}
+
+///|
+fn lent_search(idx : LentIndex, target : View) -> Int {
+  let views = idx.views
+  let n = views.length()
+  if n > 4 && !idx.idx_dirty && idx.idx_keys.length() > 0 {
+    let h = lent_index_get(idx.idx_keys, idx.idx_vals, target.at)
+    if h >= 0 {
+      return if views.unsafe_get(h).same(target) { h } else { -1 }
+    }
+    if h == -1 {
+      return -1
+    }
+  }
+  for i = 0; i < n; i = i + 1 {
+    if views.unsafe_get(i).same(target) {
+      return i
+    }
+  }
+  -1
+}
+
+///|
+fn lent_push_view(idx : LentIndex, v : View) -> Unit {
+  let j = idx.views.length()
+  idx.views.push(v)
+  let n = j + 1
+  if !idx.idx_dirty && idx.idx_keys.length() >= n * 2 + 4 {
+    lent_insert_slot(idx.idx_keys, idx.idx_vals, v.at, j)
+  } else {
+    idx.idx_dirty = true
+  }
+}
+
+///|
+/// Swap-removes `target` from `idx.views`, returning `(removed_index, last_index)` so the caller can mirror the swap
+/// on `values`, or `(-1, -1)` if `target` was already absent.
+fn lent_remove_view(idx : LentIndex, target : View) -> (Int, Int) {
+  let i = lent_search(idx, target)
+  if i < 0 {
+    return (-1, -1)
+  }
+  let last = idx.views.length() - 1
+  if i != last {
+    idx.views[i] = idx.views.unsafe_get(last)
+  }
+  idx.views.unsafe_pop() |> ignore
+  if last == 0 {
+    idx.views.shrink_to_fit()
+    idx.idx_keys = []
+    idx.idx_vals = []
+    idx.idx_dirty = false
+  } else {
+    idx.views.release_unused(placeholder=target.tree.none())
+    idx.idx_dirty = true
+  }
+  (i, last)
+}
+
+///|
+/// Non-generic self + ancestor lookup returning the matching lender index in `idx.views`, or `-1` if none.
+fn lent_find(idx : LentIndex, self : View) -> Int {
+  let views = idx.views
+  let n_lenders = views.length()
+  guard n_lenders > 0 else { return -1 }
+  let tree = self.tree
+  let nodes = tree.nodes
+  let nlen = nodes.length()
+  if n_lenders == 1 {
+    let lender = views.unsafe_get(0)
+    guard physical_equal(lender.tree, tree) else { return -1 }
+    let lat = lender.at
+    let lgen = lender.gen
+    if self.at == lat && self.gen == lgen {
+      return 0
+    }
+    guard self.live() is Some(first_n) else { return -1 }
+    let mut cur = first_n.parent
+    while cur >= 0 && cur < nlen {
+      let n = nodes.unsafe_get(cur)
+      if !n.live {
+        return -1
+      }
+      if cur == lat && n.gen == lgen {
+        return 0
+      }
+      cur = n.parent
+    }
+    return -1
+  }
+  if n_lenders > 4 {
+    if idx.idx_dirty || idx.idx_keys.length() < n_lenders * 2 + 4 {
+      lent_rebuild_index(idx)
+    }
+    let keys = idx.idx_keys
+    let vals = idx.idx_vals
+    let h0 = lent_index_get(keys, vals, self.at)
+    if h0 >= 0 {
+      let lender = views.unsafe_get(h0)
+      if lender.gen == self.gen && physical_equal(lender.tree, tree) {
+        return h0
+      }
+    } else if h0 == -2 {
+      for j = 0; j < n_lenders; j = j + 1 {
+        let lender = views.unsafe_get(j)
+        if lender.at == self.at && lender.gen == self.gen && physical_equal(lender.tree, tree) {
+          return j
+        }
+      }
+    }
+    guard self.live() is Some(first_n) else { return -1 }
+    let mut cur = first_n.parent
+    while cur >= 0 && cur < nlen {
+      let n = nodes.unsafe_get(cur)
+      if !n.live {
+        return -1
+      }
+      let h = lent_index_get(keys, vals, cur)
+      if h >= 0 {
+        let lender = views.unsafe_get(h)
+        if lender.gen == n.gen && physical_equal(lender.tree, tree) {
+          return h
+        }
+      } else if h == -2 {
+        let gen = n.gen
+        for j = 0; j < n_lenders; j = j + 1 {
+          let lender = views.unsafe_get(j)
+          if lender.at == cur && lender.gen == gen && physical_equal(lender.tree, tree) {
+            return j
+          }
+        }
+      }
+      cur = n.parent
+    }
+    return -1
+  }
+  for j = 0; j < n_lenders; j = j + 1 {
+    let lender = views.unsafe_get(j)
+    if lender.at == self.at && lender.gen == self.gen && physical_equal(lender.tree, tree) {
+      return j
+    }
+  }
+  guard self.live() is Some(first_n) else { return -1 }
+  let mut cur = first_n.parent
+  while cur >= 0 && cur < nlen {
+    let n = nodes.unsafe_get(cur)
+    if !n.live {
+      return -1
+    }
+    let gen = n.gen
+    for j = 0; j < n_lenders; j = j + 1 {
+      let lender = views.unsafe_get(j)
+      if lender.at == cur && lender.gen == gen && physical_equal(lender.tree, tree) {
+        return j
+      }
+    }
+    cur = n.parent
+  }
+  -1
 }
 
 ///|
@@ -23,75 +258,41 @@ pub fn[T] Lent::new() -> Lent[T] {
 /// it again.
 pub fn[T] View::lends(self : View, key : Lent[T], value : T) -> View {
   guard self.alive() else { return self }
-  match key.lenders.search_by(fn(e) { e.0.same(self) }) {
-    Some(i) => key.lenders[i] = (self, value)
-    None => {
-      key.lenders.push((self, value))
-      self.owns(fn() {
-        match key.lenders.search_by(fn(e) { e.0.same(self) }) {
-          Some(i) => key.lenders.remove(i) |> ignore
-          None => ()
-        }
-      })
-      |> ignore
-    }
+  let existing = lent_search(key.index, self)
+  if existing >= 0 {
+    key.values[existing] = value
+    return self
   }
+  lent_push_view(key.index, self)
+  key.values.push(value)
+  self.owns(fn() {
+    let (i, last) = lent_remove_view(key.index, self)
+    if i >= 0 {
+      if i != last {
+        key.values[i] = key.values.unsafe_get(last)
+      }
+      key.values.unsafe_pop() |> ignore
+      if last == 0 {
+        key.values.shrink_to_fit()
+      } else {
+        // Release the disposed slot immediately without retaining any dead reference (element 0 is live).
+        key.values.release_unused(placeholder=key.values.unsafe_get(0))
+      }
+    }
+  })
+  |> ignore
   self
 }
 
 ///|
 /// What of kind `key` is lent to it: its own, else the nearest of what holds it that lends one; None where none does.
 pub fn[T] View::lent(self : View, key : Lent[T]) -> T? {
-  let n_lenders = key.lenders.length()
-  guard n_lenders > 0 else { return None }
-  let tree = self.tree
-  let nodes = tree.nodes
-  let nlen = nodes.length()
-  if n_lenders == 1 {
-    let (lender, val) = key.lenders.unsafe_get(0)
-    guard physical_equal(lender.tree, tree) else { return None }
-    let lat = lender.at
-    let lgen = lender.gen
-    if self.at == lat && self.gen == lgen {
-      return Some(val)
-    }
-    guard self.live() is Some(first_n) else { return None }
-    let mut idx = first_n.parent
-    while idx >= 0 && idx < nlen {
-      let n = nodes.unsafe_get(idx)
-      if !n.live {
-        return None
-      }
-      if idx == lat && n.gen == lgen {
-        return Some(val)
-      }
-      idx = n.parent
-    }
-    return None
+  let i = lent_find(key.index, self)
+  if i >= 0 {
+    Some(key.values.unsafe_get(i))
+  } else {
+    None
   }
-  for j = 0; j < n_lenders; j = j + 1 {
-    let (lender, val) = key.lenders.unsafe_get(j)
-    if lender.at == self.at && lender.gen == self.gen && physical_equal(lender.tree, tree) {
-      return Some(val)
-    }
-  }
-  guard self.live() is Some(first_n) else { return None }
-  let mut idx = first_n.parent
-  while idx >= 0 && idx < nlen {
-    let n = nodes.unsafe_get(idx)
-    if !n.live {
-      return None
-    }
-    let gen = n.gen
-    for j = 0; j < n_lenders; j = j + 1 {
-      let (lender, val) = key.lenders.unsafe_get(j)
-      if lender.at == idx && lender.gen == gen && physical_equal(lender.tree, tree) {
-        return Some(val)
-      }
-    }
-    idx = n.parent
-  }
-  None
 }
 
 ///|

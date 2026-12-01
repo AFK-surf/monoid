@@ -47,7 +47,7 @@ fn DetRng::bytes(self : DetRng, n : Int) -> Result[Bytes, String] {
 
 test "drive_fs_os_opus_three_probe_gates_and_safe_ino_parsing" {
   let root = "/drive-root"
-  let mem = station_screens::MemDriveFs::new()
+  let mem = MemDriveFs::new()
   mem.put_dir(root)
 
   let stats = DriveProbeStats::new()
