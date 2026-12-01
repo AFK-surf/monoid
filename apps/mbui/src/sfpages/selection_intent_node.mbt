@@ -5,18 +5,19 @@
 fn open_selection_intent(
   src : Source,
   r : ChatRef,
+  here : MessageNodeHere,
+  origin : Message,
   thread : Double,
   draft : String,
   selection : String,
-  message_ts : String,
   author : String,
   role : String,
   from~ : @sf.Anchor,
 ) -> Unit {
-  @sfbase.selection_intent_ask(src, r.station, thread, draft, selection, message_ts, author, role)
+  @sfbase.selection_intent_ask(src, r.station, thread, draft, selection, origin.ts, author, role)
   @sf.panel_nodes(
     "",
-    fn(v, close) { selection_intent_body(v, src, close) },
+    fn(v, close) { selection_intent_body(v, src, here, origin, close) },
     from~,
     heads_itself=true,
     // (read beside the chat: the chat under it still scrolls by the wheel while it stays where it opened)
@@ -34,7 +35,7 @@ priv enum IntentViewKind {
 }
 
 ///|
-fn selection_intent_body(v : @view.View, src : Source, close : () -> Unit) -> Unit {
+fn selection_intent_body(v : @view.View, src : Source, here : MessageNodeHere, origin : Message, close : () -> Unit) -> Unit {
   let s = @sfbase.selection_intent
   // (its words text_in in from where the panel's grounds stand, as a small panel's words are)
   let column = intent_column.then(@ui.style(px=@sf.room_of(@sf.text_in)))
@@ -50,7 +51,7 @@ fn selection_intent_body(v : @view.View, src : Source, close : () -> Unit) -> Un
       @sf.words_node(t, fn() { @sf.t("web-main.chat.inferIntent.title") }, fn() { intent_title_words }) |> ignore
     })
     |> ignore
-    selection_intent_keys(head, src, close)
+    selection_intent_keys(head, src, origin, close)
   })
   |> ignore
   v.pick(
@@ -105,7 +106,7 @@ fn selection_intent_body(v : @view.View, src : Source, close : () -> Unit) -> Un
             |> ignore
           })
           |> ignore
-        Ready => @sf.words_node(area, fn() { s.reply.get() }, fn() { intent_reply_words }) |> ignore
+        Ready => intent_reply_node(area, src, here, fn() { origin }, fn() { s.reply.get() })
       }
     },
   )
@@ -121,7 +122,7 @@ fn intent_outdated() -> Bool {
 ///|
 /// What can be done with the answer, as quiet round keys at the end of the popover's head: 复制 and 固定 while there is
 /// one to have; 重试 in their place once it failed, none where the station must be updated (trying again cannot help).
-fn selection_intent_keys(head : @view.View, src : Source, close : () -> Unit) -> Unit {
+fn selection_intent_keys(head : @view.View, src : Source, origin : Message, close : () -> Unit) -> Unit {
   let s = @sfbase.selection_intent
   let failed = fn() { !s.loading.get() && s.error.get() != "" }
   let none = fn() { s.loading.get() || s.reply.get() == "" }
@@ -148,7 +149,7 @@ fn selection_intent_keys(head : @view.View, src : Source, close : () -> Unit) ->
       "pin",
       fn() { @sf.t("web-main.chat.inferIntent.pin") },
       fn() {
-        if @sfbase.selection_intent_pin() {
+        if @sfbase.selection_intent_pin(origin) {
           @sfbase.toast_later(@sf.t("web-main.chat.inferIntent.pinned"))
           close()
         }
@@ -174,7 +175,7 @@ fn selection_intent_keys(head : @view.View, src : Source, close : () -> Unit) ->
 
 ///|
 /// Floating stack of pinned selection-intent reply cards in chat `draft`.
-fn pinned_intents_node(v : @view.View, _src : Source, draft : String) -> Unit {
+fn pinned_intents_node(v : @view.View, src : Source, here : MessageNodeHere, draft : String) -> Unit {
   v.show(
     fn() { @sfbase.selection_intent_feature.get() && @sfbase.pinned_intents_for(draft).length() > 0 },
     at_once=true,
@@ -184,7 +185,7 @@ fn pinned_intents_node(v : @view.View, _src : Source, draft : String) -> Unit {
       layer.pick(fn() { @sfbase.pinned_intents_for(draft) }, fn(stack, list) {
         @sf.style_node(stack, fn() { intent_pins_stack })
         for p in list {
-          pinned_intent_card(stack, p)
+          pinned_intent_card(stack, src, here, p)
         }
       })
     },
@@ -192,7 +193,7 @@ fn pinned_intents_node(v : @view.View, _src : Source, draft : String) -> Unit {
 }
 
 ///|
-fn pinned_intent_card(parent : @view.View, p : @sfbase.PinnedIntent) -> Unit {
+fn pinned_intent_card(parent : @view.View, src : Source, here : MessageNodeHere, p : @sfbase.PinnedIntent) -> Unit {
   let id = p.id
   parent.box(fn(card) {
     @sf.style_node(card, fn() { intent_pin_card })
@@ -207,7 +208,7 @@ fn pinned_intent_card(parent : @view.View, p : @sfbase.PinnedIntent) -> Unit {
       head.box(fn(t) {
         @sf.style_node(t, fn() { intent_pin_title_wrap }, in_row=true)
         if p.collapsed {
-          @sf.words_node(t, fn() { p.reply }, fn() { intent_pin_preview }) |> ignore
+          intent_reply_node(t, src, here, fn() { p.origin }, fn() { p.reply }, preview=true)
         }
       })
       |> ignore
@@ -241,7 +242,7 @@ fn pinned_intent_card(parent : @view.View, p : @sfbase.PinnedIntent) -> Unit {
     })
     |> ignore
     if !p.collapsed {
-      @sf.words_node(card, fn() { p.reply }, fn() { intent_reply_words }) |> ignore
+      intent_reply_node(card, src, here, fn() { p.origin }, fn() { p.reply })
     }
   })
   |> ignore
@@ -274,10 +275,6 @@ let intent_failed_column : @ui.Style = @ui.css("w=Full gap=S1 py=S1")
 
 ///|
 // kept across runs: a value (no field of it changes)
-let intent_reply_words : @ui.TextStyle = @ui.text_style(size=Meta, color=Fg, leading=L4_75, w=Full)
-
-///|
-// kept across runs: a value (no field of it changes)
 let intent_meta_words : @ui.TextStyle = @ui.text_style(size=Caption, color=Muted, w=Full)
 
 ///|
@@ -307,10 +304,6 @@ let intent_pin_head : @ui.Style = @ui.css("row w=Full gap=S1 align=ACenter")
 ///|
 // kept across runs: a value (no field of it changes)
 let intent_pin_title_wrap : @ui.Style = @ui.style(w=@sf.grow)
-
-///|
-// kept across runs: a value (no field of it changes)
-let intent_pin_preview : @ui.TextStyle = @ui.text_style(size=Meta, color=Muted, wrap=false, w=Full)
 
 ///|
 let intent_pin_btn : Double = 26.0
@@ -372,6 +365,8 @@ fn intent_note_lits(draft : String, row : String) -> Array[(String, Int64, Strin
 fn intent_notes_node(
   p : @view.View,
   src : Source,
+  here : MessageNodeHere,
+  origin : () -> Message,
   draft : String,
   row : () -> String,
   room : () -> Double,
@@ -384,14 +379,14 @@ fn intent_notes_node(
       o.sticky(By(fn() { Some(at()) })) |> ignore
     }
     @sf.style_node(o, fn() { intent_notes_column })
-    o.each(fn() { @sfbase.intent_notes_on(draft, row()) }, fn(n) { n.id }, fn(cell, n) { intent_note_card(cell, src, fn() { n.get() }) })
+    o.each(fn() { @sfbase.intent_notes_on(draft, row()) }, fn(n) { n.id }, fn(cell, n) { intent_note_card(cell, src, here, origin, fn() { n.get() }) })
   })
 }
 
 ///|
 /// A 戳一下's note: its head (戳一下, and what can be done with it: 复制 once it has its answer, 重试 where it failed, and
 /// 关闭, which takes it off its words), then its answer, or that it is being worked out, or why it failed.
-fn intent_note_card(parent : @view.View, src : Source, n : () -> @sfbase.IntentNote) -> Unit {
+fn intent_note_card(parent : @view.View, src : Source, here : MessageNodeHere, origin : () -> Message, n : () -> @sfbase.IntentNote) -> Unit {
   parent.box(fn(card) {
     // (the pointer on it: its words lit deeper, which of the message's words it is of; let go as it leaves or goes)
     let id = @signals.untracked(n).id
@@ -490,7 +485,7 @@ fn intent_note_card(parent : @view.View, src : Source, n : () -> @sfbase.IntentN
             )
             |> ignore
           }
-          Ready => @sf.words_node(area, fn() { n().reply }, fn() { intent_reply_words }) |> ignore
+          Ready => intent_reply_node(area, src, here, origin, fn() { n().reply })
         }
       },
     )
@@ -509,3 +504,19 @@ let intent_note_card_style : @ui.Style = @ui.css("w=Full gap=S2 radius=Xl")
 ///|
 // kept across runs: a value (no field of it changes)
 let intent_note_body : @ui.Style = @ui.css("w=Full gap=S1")
+
+///|
+/// Draw the reply in the selected message's context. Its text has its own Markdown tree.
+fn intent_reply_node(
+  v : @view.View,
+  src : Source,
+  here : MessageNodeHere,
+  origin : () -> Message,
+  reply : () -> String,
+  preview? : Bool = false,
+) -> Unit {
+  let message = fn() { { ..origin(), text: reply(), md: None } }
+  v.lends(@sf.md_lits, fn() { [] }) |> ignore
+  agent_prose_node(v, src, here, message, code=fn(lang) { chat_code_block(src, here, lang) },
+    screens=agent_screens(src, here, message), files_too=false, in_poke=true, preview~)
+}
