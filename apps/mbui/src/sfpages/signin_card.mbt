@@ -48,6 +48,10 @@ let signin_notes : @sf.LiveMap[String, String] = @sf.LiveMap::new()
 let signin_bitwarden_to : @sf.LiveMap[String, String] = @sf.LiveMap::new()
 
 ///|
+/// Whether the current sign-in card filled via Bitwarden (so a follow-up code prompt names its exact `origin`).
+let signin_bitwarden_used : @sf.LiveMap[String, Bool] = @sf.LiveMap::new()
+
+///|
 /// Whether each card's sign-in is to be kept in the vault (its menu's choice; kept unless said otherwise).
 let signin_keep : @sf.LiveMap[String, Bool] = @sf.LiveMap::new()
 
@@ -69,6 +73,7 @@ fn signin_reset() -> Unit {
   signin_steps.clear()
   signin_notes.clear()
   signin_bitwarden_to.clear()
+  signin_bitwarden_used.clear()
   signin_keep.clear()
   signin_menu.val = ""
   signin_saving.clear()
@@ -127,6 +132,7 @@ fn signin_manager() -> Bool {
 /// 用 1Password 登录 pressed: the password manager asked for the site's logins.
 fn signin_start(core : @settings.Core, station : String, ask : SignInAsk) -> Unit {
   signin_stop(ask.id)
+  signin_bitwarden_used.remove(ask.id)
   if !@hostapi.passwords() && @hostapi.autofill_ask(ask.site) {
     signin_steps[ask.id] = "auto"
     return
@@ -170,9 +176,9 @@ fn signin_pick(core : @settings.Core, station : String, ask : SignInAsk, l : @ho
 }
 
 ///|
-/// Whether `s` is a canonical ASCII origin (`http://` or `https://` + lower-case LDH labels or canonical IPv4 +
-/// optional non-default port 1..65535): anything else (Unicode/IDNA, percent-encoding, IPv6, bare host, path) is not
-/// offered Bitwarden on the card.
+/// Whether `s` is a canonical secure ASCII origin (`https://`, or loopback `http://localhost` / `http://127.0.0.1`,
+/// with lower-case LDH labels or canonical IPv4 and optional non-default port 1..65535): anything else (non-loopback
+/// `http:`, Unicode/IDNA, percent-encoding, IPv6, bare host, path) is not offered Bitwarden on the card.
 fn is_canonical_ascii_origin(s : String) -> Bool {
   let (scheme, rest) = if s.has_prefix("https://") {
     ("https", s.exact_view(start=8).to_owned())
@@ -187,6 +193,9 @@ fn is_canonical_ascii_origin(s : String) -> Bool {
   let (host, port) = match rest.find(":") {
     Some(i) => (rest.exact_view(end=i).to_owned(), rest.exact_view(start=i + 1).to_owned())
     None => (rest, "")
+  }
+  if scheme == "http" && host != "localhost" && host != "127.0.0.1" {
+    return false
   }
   if port != "" {
     if port.length() > 5 {
@@ -318,6 +327,9 @@ fn signin_bitwarden(
           ({ id: @settings.text(Some(c), "id"), title: @settings.text(Some(c), "name"), username: @settings.text(Some(c), "username"), vault: "" } : @hostapi.PasswordLogin)
         })
         if found.is_empty() {
+          if item != "" {
+            signin_bitwarden_used[ask.id] = true
+          }
           signin_steps.remove(ask.id)
         } else {
           let run = signin_run(ask.id)
@@ -443,6 +455,7 @@ fn signin_deny(core : @settings.Core, station : String, ask : SignInAsk) -> Unit
     return
   }
   signin_stop(ask.id)
+  signin_bitwarden_used.remove(ask.id)
   signin_steps[ask.id] = "denying"
   (core.call)("signin.deny", { "station": Json::string(station), "id": Json::string(ask.id) }, fn(r) {
     match r {

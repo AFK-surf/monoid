@@ -1240,6 +1240,8 @@ test("Bitwarden URI match detection for a site's sign-in card: canonical ASCII o
     "example.com",
     "https://Example.com",
     "https://example.com:443",
+    "http://example.com",
+    "http://example.com:8080",
     "http://example.com:80",
     "https://example.com/",
     "https://münchen.de",
@@ -1385,8 +1387,8 @@ test("Bitwarden answers a site's sign-in card: choices without secrets, single m
   const ui = core.connect();
   const ask = (id: number, params: Record<string, unknown>) => askCall(host, core, ui, id, "password.signinFill", { workspace: "ws", station: "ws/st", id: "si-1", ...params });
 
-  // Non-canonical targets (bare host, IPv6, Unicode, percent-encoding) are rejected up front
-  for (const bad of ["example.com", "http://[::1]:8080", "https://münchen.de", "https://ex%61mple.com"]) {
+  // Non-canonical or insecure targets (bare host, non-loopback http:, IPv6, Unicode, percent-encoding) are rejected up front
+  for (const bad of ["example.com", "http://example.com", "http://example.com:8080", "http://[::1]:8080", "https://münchen.de", "https://ex%61mple.com"]) {
     assert.equal((await ask(89, { site: bad })).error?.code, "password_invalid");
   }
   // The plugin off: refused as the card's other answers are (the card offers Bitwarden only where it is on)

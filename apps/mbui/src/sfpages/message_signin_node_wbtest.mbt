@@ -585,7 +585,8 @@ test "a sign-in from Bitwarden, made once as nodes: offered only where the plugi
     )
     t.run_for(@ui.move_most_ms)
     assert_true(t.find("用 Bitwarden 登录") is Some(_), msg="at \{w}")
-    assert_true(card_has(t, "登录 https://github.com"), msg="title uses origin at \{w}")
+    // Card title stays bare site (as on main) so 1Password / system autofill and Bitwarden never clash
+    assert_true(card_has(t, "登录 github.com"), msg="title stays bare site at \{w}")
     card_audit(t, "Bitwarden at \{w}", 0)
     signin_press(t, "用 Bitwarden 登录")
     // (the logins to pick, saying where the one picked goes: picking one is the person's deliberate step)
@@ -637,8 +638,8 @@ test "a sign-in from Bitwarden, made once as nodes: offered only where the plugi
     assert_true(fv.find("用 Bitwarden 登录") is None)
     assert_true(card_has(fv, "登录 github.com"))
   }
-  // Non-canonical origins (bare host, Unicode, percent-encoding, IPv6, default port): hide Bitwarden button
-  for bad_origin in ["github.com", "https://münchen.de", "https://ex%61mple.com", "http://[::1]:8080", "https://github.com:443"] {
+  // Non-canonical or non-loopback http: origins: hide Bitwarden button
+  for bad_origin in ["github.com", "http://github.com", "http://example.com:8080", "https://münchen.de", "https://ex%61mple.com", "http://[::1]:8080", "https://github.com:443"] {
     let bad_calls : Array[(String, Json)] = []
     let bc = card_new(
       760.0,
@@ -650,20 +651,49 @@ test "a sign-in from Bitwarden, made once as nodes: offered only where the plugi
     assert_true(bc.find("用 Bitwarden 登录") is None, msg="hide for \{bad_origin}")
     assert_true(card_has(bc, "登录 github.com"), msg="bare site title for \{bad_origin}")
   }
-  // Exact origin with www. and custom port is displayed in the title and forwarded verbatim to password.signinFill
+  // Loopback http: origins still offer Bitwarden
+  for loopback in ["http://localhost:8080", "http://127.0.0.1:8080"] {
+    let lb_calls : Array[(String, Json)] = []
+    let lb = card_new(
+      760.0,
+      signin_bitwarden_src(lb_calls, fn(_) { Ok({ "filled": true }) }),
+      fn() { signin_post_with(more={ "origin": Json::string(loopback), "farview": Json::boolean(false) }) },
+      begun=signin_host(NoManager),
+    )
+    lb.run_for(@ui.move_most_ms)
+    assert_true(lb.find("用 Bitwarden 登录") is Some(_), msg="offer for \{loopback}")
+  }
+  // Exact origin with www. and custom port is forwarded verbatim to password.signinFill and shown in Bitwarden's
+  // picker and follow-up verification code prompt, while the card title stays bare site
   let host_calls : Array[(String, Json)] = []
+  let host_msg = @signals.signal(signin_post_with(more={ "origin": Json::string("https://www.github.com:8443"), "farview": Json::boolean(false) }))
   let hc = card_new(
     760.0,
-    signin_bitwarden_src(host_calls, fn(_) { Ok({ "station": "Willow", "stationAddress": "ws1/st1", "choices": [] }) }),
-    fn() { signin_post_with(more={ "origin": Json::string("https://www.github.com:8443"), "farview": Json::boolean(false) }) },
+    signin_bitwarden_src(host_calls, fn(p) {
+      if @settings.text(Some(p), "itemId") == "" {
+        Ok({
+          "station": "Willow",
+          "stationAddress": "ws1/st1",
+          "choices": [{ "id": "b1", "name": "GitHub", "username": "lin" }],
+        })
+      } else {
+        Ok({ "filled": true, "name": "GitHub" })
+      }
+    }),
+    fn() { host_msg.get() },
     begun=signin_host(NoManager),
   )
   hc.run_for(@ui.move_most_ms)
-  assert_true(card_has(hc, "登录 https://www.github.com:8443"))
+  assert_true(card_has(hc, "登录 github.com"))
   signin_press(hc, "用 Bitwarden 登录")
+  assert_true(card_has(hc, "选择用哪个 Bitwarden 账号登录 https://www.github.com:8443，选定后会填入 Willow 上的浏览器"))
   let asked_host = host_calls.filter(fn(c) { c.0 == "password.signinFill" })
   assert_eq(asked_host.length(), 1)
   assert_eq(@settings.text(Some(asked_host[0].1), "site"), "https://www.github.com:8443")
+  signin_press(hc, "GitHub · lin")
+  host_msg.set(signin_post_with(more={ "origin": Json::string("https://www.github.com:8443"), "farview": Json::boolean(false), "status": Json::string("code") }))
+  hc.run_for(@ui.move_most_ms)
+  assert_true(card_has(hc, "https://www.github.com:8443 要求输入验证码"))
 }
 
 ///|

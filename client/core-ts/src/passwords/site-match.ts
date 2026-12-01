@@ -47,9 +47,10 @@ export function isCanonicalAsciiHost(host: string): boolean {
   return labels.every((label) => LDH_LABEL.test(label));
 }
 
-/// Parse a card's exact target origin (`scheme://host[:port]`): only `http` or `https`, canonical ASCII host
-/// (lower-case LDH labels or IPv4 literal), and optional non-default port `1..65535` (no path, query, fragment,
-/// userinfo, Unicode, percent-encoding, or IPv6). Returns `null` for anything else.
+/// Parse a card's exact secure target origin (`scheme://host[:port]`): only `https` or loopback `http`
+/// (`localhost` / `127.0.0.1`), canonical ASCII host (lower-case LDH labels or IPv4 literal), and optional
+/// non-default port `1..65535` (no path, query, fragment, userinfo, Unicode, percent-encoding, or IPv6). Returns
+/// `null` for anything else.
 export function parseCanonicalOrigin(raw: string): { scheme: "http" | "https"; hostname: string; port: string; hostPort: string; origin: string } | null {
   const m = /^(https?):\/\/([^/:?#\\]+)(?::([1-9]\d{0,4}))?$/.exec(raw);
   if (!m) return null;
@@ -57,6 +58,7 @@ export function parseCanonicalOrigin(raw: string): { scheme: "http" | "https"; h
   const hostname = m[2]!;
   const port = m[3] ?? "";
   if (!isCanonicalAsciiHost(hostname)) return null;
+  if (scheme === "http" && hostname !== "localhost" && hostname !== "127.0.0.1") return null;
   if (port !== "") {
     const n = Number(port);
     if (n < 1 || n > 65535) return null;

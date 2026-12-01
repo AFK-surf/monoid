@@ -36,18 +36,6 @@ let signin_ask_none : SignInAsk = {
 }
 
 ///|
-/// Target shown in the sign-in card's title: the exact `origin` when Bitwarden is offered or being picked, else `site`.
-fn signin_title_site(core : @settings.Core?, station : String, ask : SignInAsk) -> String {
-  if ask.origin != "" && signin_bitwarden_to.get(ask.id) is Some(_) {
-    return ask.origin
-  }
-  match core {
-    Some(c) if signin_bitwarden_on(c, station, ask) => ask.origin
-    _ => ask.site
-  }
-}
-
-///|
 /// Post `m`'s ask to sign in in place of its words (signin_ask_card's, as nodes) in `v`: its card while it is answered
 /// (signin_card_node), then a line saying how it went (signin_outcome's), pressed for what was asked; ended and what
 /// keeps it decided (signin_over), the line in the card's place.
@@ -58,7 +46,7 @@ fn signin_ask_node(v : @view.View, here : MessageNodeHere, core : @settings.Core
       _ => signin_ask_none
     }
   }
-  let title = fn() { @sf.t("android-misc.signin.title", args=[("site", signin_title_site(core, here.station, ask()))]) }
+  let title = fn() { @sf.t("android-misc.signin.title", args=[("site", ask().site)]) }
   // (ended, the card fades where it stands as its room gives way to how it went, as a rig's: ask_in_place_node; what
   // it asked held as it was while it was answered, nothing of it answered again once it has ended)
   ask_in_place_node(
@@ -105,7 +93,7 @@ fn signin_card_node(
           t
           .words_runs(
             By(fn() {
-              [@ui.span(@sf.t("android-misc.signin.title", args=[("site", signin_title_site(core, here.station, ask()))]), weight=600, color=@sf.theme().p.text)]
+              [@ui.span(@sf.t("android-misc.signin.title", args=[("site", ask().site)]), weight=600, color=@sf.theme().p.text)]
             }),
           )
           .words_look(By(fn() { @ui.style_words(@sf.ask_title) }))
@@ -234,7 +222,10 @@ fn signin_foot_node(v : @view.View, core : @settings.Core, station : String, ses
         @sf.t(if signin_saving.get(a.save) == Some("failed") { "android-misc.signin.saveFailedShort" } else { "android-misc.signin.saving" })
       "left" => @sf.t("android-misc.signin.left")
       "filling" => ""
-      "code" => @sf.t("android-misc.signin.code", args=[("site", a.site)])
+      "code" => {
+        let target = if a.origin != "" && signin_bitwarden_used.get(a.id) == Some(true) { a.origin } else { a.site }
+        @sf.t("android-misc.signin.code", args=[("site", target)])
+      }
       "person" => signin_person_words(a)
       _ =>
         match step() {
