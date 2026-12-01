@@ -1,4 +1,5 @@
 import "station_jobs"
+import "host_mesh"
 import "base_codec"
 import "host_http"
 import "sql_db"
@@ -16,7 +17,7 @@ fn text_result(text : String, error : Bool) -> base_codec::Json {
   ToolResult::{content:[TextContent::{kind:"text",text:text}],is_error:if error { Some(true) } else { None }}.to_json_value()
 }
 
-fn mcp(w : World, db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, auth : String, raw : String) -> host_http::Reply {
+fn mcp(w : World, db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, auth : String, raw : String, plane : Option[host_mesh::PlaneInbox]) -> host_http::Reply {
   let token = station_tools::extract_bearer_token(Some(auth))
   let unauthorized = reply(401,"{\"error\":\"unknown session token\"}")
   if token == "" || token.starts_with("revoked:") { return unauthorized }
@@ -44,7 +45,7 @@ fn mcp(w : World, db : sql_db::Db, jobs : station_jobs::JobManager, owner : Turn
     "tools/list" => {
       let tools : Array[base_codec::Json] = []
       for decl in station_tools::station_tools() {
-        if decl.name == "chat_read" || decl.name == "chat_history" || decl.name == "chat_list" || decl.name == "chat_archive" || decl.name == "chat_create" || decl.name == "job_start" || decl.name == "job_log" || decl.name == "job_list" || decl.name == "job_stop" || decl.name == "session_send" || decl.name == "chat_post" || decl.name == "chat_state" || decl.name == "chat_configure" { tools.push(station_tools::declared_json(decl,None)) }
+        if (decl.name == "station_list" && plane.is_some()) || decl.name == "chat_read" || decl.name == "chat_history" || decl.name == "chat_list" || decl.name == "chat_archive" || decl.name == "chat_create" || decl.name == "job_start" || decl.name == "job_log" || decl.name == "job_list" || decl.name == "job_stop" || decl.name == "session_send" || decl.name == "chat_post" || decl.name == "chat_state" || decl.name == "chat_configure" { tools.push(station_tools::declared_json(decl,None)) }
       }
       base_codec::json_obj([("tools",base_codec::json_arr(tools))])
     }
@@ -66,6 +67,12 @@ fn mcp(w : World, db : sql_db::Db, jobs : station_jobs::JobManager, owner : Turn
               match result { Ok(s) => text_result(s,false); Err(e) => text_result(e.message,true) }
             }
             "job_start" | "job_list" | "job_log" | "job_stop" => job_tool(w,db,jobs,session,c.name,c.arguments.unwrap_or(base_codec::json_null()))
+            "station_list" => match plane {
+              None => text_result("station directory unavailable",true)
+              Some(p) => match p.list(workspace,field(c.arguments.unwrap_or(base_codec::json_null()),"station")) {
+                Ok(v) => text_result(v,false); Err(e) => text_result(e,true)
+              }
+            }
             "chat_configure" => {
               let args = c.arguments.unwrap_or(base_codec::json_null())
               match configure(w,db,optional(field(args,"chat")).unwrap_or(session),Some(session),args) {

@@ -1,5 +1,7 @@
 import "net"
 import "host_http"
+import "host_mesh"
+import "station_cloud"
 import "host_sessions"
 import "host_runtime"
 import "sqlite_ffi"
@@ -118,6 +120,8 @@ fn serve_station(w : World, data : String, dir : String, ver : String, mcp : Int
 }
 
 fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, api : Int, status : Int, control : Launcher, signals : Int, watch : Int, reader : String, assets : String, actors : Actors) -> Result[Unit, String] {
+  let key = station_cloud::StationKey::from_seed(seed(w,data+"/mesh")?)?
+  let plane = host_mesh::PlaneInbox::new()
   let db = match sqlite_ffi::Db::open(data + "/stillfail.db", sqlite_ffi::default_rw_flags()) {
     Ok(db) => db
     Err(err) => return Err(err.message)
@@ -141,13 +145,14 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
   let session_events = boxes[0]
   scope(w, fn(owners : Scope) -> Unit {
     spawn(owners, fn() -> Unit {
-      match host_sessions::run(w,data,assets,tcp_local_port(w,mcp),admin_events,session_events,sessions,session_ready,session_stop) {
+      match host_sessions::run(w,data,assets,tcp_local_port(w,mcp),admin_events,session_events,sessions,session_ready,session_stop,plane=Some(plane)) {
         Err(e) => { io_eprintln(w,e); failed.store(1); host_runtime::cancel(token) }
         Ok(_) => ()
       }
       sessions.stop()
     })
     if session_ready.recv() == Some(true) {
+      spawn(owners,fn() -> Unit { host_mesh::run_presence(w,data,ver,cloud_files(w),move key,plane) })
       scope(w, fn(s : Scope) -> Unit {
         for i in 0..<3 {
           let (fd, door) = if i == 0 { (mcp, host_http::Door::Agents) } else if i == 1 { (api, host_http::Door::Admin) } else { (status, host_http::Door::LocalStatus) }
@@ -183,6 +188,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
         host_runtime::cancel(token)
       })
     } else { failed.store(1) }
+    plane.input.close()
     host_runtime::cancel(session_stop)
     host_sessions::wake()
   })

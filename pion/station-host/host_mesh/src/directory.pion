@@ -1,0 +1,30 @@
+import "base_codec"
+import "station_common"
+import "station_cloud"
+
+// Only project public station identities from the effective membership. Roster
+// membership alone says nothing about reachability or permission to run tasks.
+fn directory(store : station_cloud::CloudStore,id : String,wanted : Option[String],name : String,secs : Int64) -> Result[String,String] {
+  let ws=wanted.unwrap_or(store.home().unwrap_or(""))
+  let stations : Array[base_codec::Json]=[]
+  let query=station_common::ascii_lower(name.trim())
+  for m in store.full_memberships(secs.to_double()) {
+    if m.workspace!=ws { continue }
+    if store.pending_lock(ws=Some(ws)).is_some() { return Err("workspace lock pending") }
+    match store.locked(secs.to_double(),ws=Some(ws)) {
+      Some(lock) if lock.waiting || lock.state.is_none() => return Err("workspace lock pending")
+      _ => ()
+    }
+    for peer in m.peers {
+      let peer_id=station_common::json_str_field(peer,"id").unwrap_or("")
+      let label=station_common::json_str_field(peer,"name").unwrap_or("")
+      if !is_lower_hex64(peer_id) { continue }
+      let fields=[("id",base_codec::json_str(peer_id)),("name",base_codec::json_str(label)),("self",base_codec::json_bool(peer_id==id)),("here",base_codec::json_bool(peer_id==id))]
+      let row=base_codec::json_obj(fields)
+      if query!="" && (query==peer_id || query==station_common::ascii_lower(label)) { return Ok(base_codec::json_stringify(row)) }
+      stations.push(row)
+    }
+  }
+  if query!="" { return Err("no station "+name+" in this chat's workspace") }
+  Ok(base_codec::json_stringify(base_codec::json_obj([("stations",base_codec::json_arr(stations))])))
+}

@@ -38,7 +38,11 @@ fn sample_memory(meminfo : String, psi : String) -> MemoryPressure {
 // last known level if a probe transiently fails, and clear it on shutdown.
 pub struct MemoryWatch { level : AtomicInt }
 
-pub fn MemoryWatch::new() -> MemoryWatch { MemoryWatch::{ level:AtomicInt::new(0) } }
+pub fn MemoryWatch::new() -> MemoryWatch { MemoryWatch::{ level:AtomicInt::new(-1) } }
+
+pub fn MemoryWatch::pressure(self : MemoryWatch) -> String {
+  match self.level.load() { 0 => "normal"; 1 => "high"; 2 => "critical"; _ => "unknown" }
+}
 
 pub fn MemoryWatch::paused(self : MemoryWatch) -> Bool { self.level.load() > 0 }
 
