@@ -29,7 +29,12 @@ fn menu_places() -> Array[String] {
 ///|
 /// Whether the menu's rows are read out now (each a menu's item called by its place's name).
 fn menu_read(t : @ui.Tester, places : Array[String]) -> Bool {
-  places.iter().all(fn(p) { t.query(MenuItem, label=place_label(p)) is Some(_) })
+  for p in places {
+    if !(t.query(MenuItem, label=place_label(p)) is Some(_)) {
+      return false
+    }
+  }
+  true
 }
 
 ///|

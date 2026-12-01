@@ -295,10 +295,14 @@ test "a table's cells in pieces as nodes (muted emphasis, code, struck through, 
   // (none of it an old view's: no old view in the window)
   let head_emph = @ui.view_tree().unwrap().drawn().filter(fn(d) { d.words == "样式" })
   assert_eq(head_emph.length(), 1)
-  assert_true(head_emph[0].runs.iter().all(fn(r) { !r.italic && r.emph && r.color == theme().p.text }))
+  for r in head_emph[0].runs {
+    assert_true(!r.italic && r.emph && r.color == theme().p.text)
+  }
   let emph_cells = @ui.view_tree().unwrap().drawn().filter(fn(d) { d.words == "斜体" })
   assert_eq(emph_cells.length(), 1)
-  assert_true(emph_cells[0].runs.iter().all(fn(r) { !r.italic && r.emph && r.color == theme().p.muted }))
+  for r in emph_cells[0].runs {
+    assert_true(!r.italic && r.emph && r.color == theme().p.muted)
+  }
   assert_eq(@ui.view_tree().unwrap().drawn().filter(fn(d) { d.words == "code" }).length(), 1)
   assert_eq(@ui.view_tree().unwrap().drawn().filter(fn(d) { d.words == "删去" }).length(), 1)
   assert_eq(@ui.view_tree().unwrap().drawn().filter(fn(d) { d.words == "链接" }).length(), 1)

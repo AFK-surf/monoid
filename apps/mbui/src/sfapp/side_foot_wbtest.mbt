@@ -119,17 +119,18 @@ test "wide: with no bell in the rail the sidebar's foot says what is wrong with 
   let stop_mid = stop.rect.1 + stop.rect.3 / 2.0
   assert_true((stop_mid - name_mid).abs() <= 1.0, msg="the stop's middle at \{stop_mid}, its name's line's at \{name_mid}")
   guard t.rect_of("开了很久的网页服务 · 1") is Some((hx, _, _, _)) else { fail("no heading") }
-  let dot = t
-    .boxes_held()
-    .iter()
-    .find_first(fn(b) {
-      // (its dot: up, the theme's Positive (jobs_pop_node's job_dot_up), 8 across)
-      b.kind != "text" &&
-      b.bg == @ui.tree_theme().color(@ui.Color::Positive) &&
-      b.w == 8.0 &&
-      b.h == 8.0 &&
-      (b.y + b.h / 2.0 - name_mid).abs() <= 1.0
-    })
+  let mut dot : @ui.Laid? = None
+  for b in t.boxes_held() {
+    // (its dot: up, the theme's Positive (jobs_pop_node's job_dot_up), 8 across)
+    if b.kind != "text" &&
+    b.bg == @ui.tree_theme().color(@ui.Color::Positive) &&
+    b.w == 8.0 &&
+    b.h == 8.0 &&
+    (b.y + b.h / 2.0 - name_mid).abs() <= 1.0 {
+      dot = Some(b)
+      break
+    }
+  }
   guard dot is Some(dot) else { fail("no dot on the name's line") }
   assert_true((dot.x - hx).abs() <= 1.0, msg="the dot's left at \{dot.x}, the heading's words at \{hx}")
   // pressed again: closed
@@ -170,10 +171,24 @@ test "wide: what is left up long past the panel's room scrolls in the 运行中 
   t.tap(bx + bw / 2.0, by + bh / 2.0)
   t.run_for(@ui.move_most_ms)
   // its first group opened to all of it: more than the panel's room
-  guard t.words().iter().find_first(fn(w) { w.0.has_prefix("还有") }) is Some(m) else { fail("no 还有 N 个") }
+  let mut more_opt : (String, Double, Double, Double, Double, Double)? = None
+  for w in t.words() {
+    if w.0.has_prefix("还有") {
+      more_opt = Some(w)
+      break
+    }
+  }
+  guard more_opt is Some(m) else { fail("no 还有 N 个") }
   t.tap(m.1 + m.3 / 2.0, m.2 + m.4 / 2.0)
   t.run_for(@ui.move_most_ms)
-  let at = fn(name : String) { t.words().iter().find_first(fn(w) { w.0 == name }).map(fn(w) { (w.1, w.2) }) }
+  let at = fn(name : String) -> (Double, Double)? {
+    for w in t.words() {
+      if w.0 == name {
+        return Some((w.1, w.2))
+      }
+    }
+    None
+  }
   guard at("服务 1") is Some((x, y0)) else { fail("no 服务 1") }
   // (as tall as its most at most: the next group's 服务 11 under it, out of view)
   guard at("服务 11") is Some((_, last0)) else {
