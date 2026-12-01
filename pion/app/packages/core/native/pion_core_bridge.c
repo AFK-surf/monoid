@@ -23,9 +23,48 @@
 #include "pion_core_bridge.h"
 
 static const pion_mbc_engine *g_engine = NULL;
+static int64_t g_process_env_enabled = 0;
 
 void pion_mbc_use(const pion_mbc_engine *e) {
     g_engine = e;
+}
+
+void pion_mbc_enable_process_env(void) {
+    g_process_env_enabled = 1;
+}
+
+int64_t pion_mbc_process_env_enabled(void) {
+    return g_process_env_enabled;
+}
+
+void *pion_mbc_getenv(const void *name, int64_t name_len) {
+    if (name == NULL || name_len <= 0) {
+        char *empty = (char *)malloc(1);
+        if (!empty) {
+            abort();
+        }
+        empty[0] = '\0';
+        return empty;
+    }
+    size_t n = (size_t)name_len;
+    char *key = (char *)malloc(n + 1);
+    if (!key) {
+        abort();
+    }
+    memcpy(key, name, n);
+    key[n] = '\0';
+    const char *val = getenv(key);
+    free(key);
+    if (!val) {
+        val = "";
+    }
+    size_t vlen = strlen(val);
+    char *out = (char *)malloc(vlen + 1);
+    if (!out) {
+        abort();
+    }
+    memcpy(out, val, vlen + 1);
+    return out;
 }
 
 static char *dup_slice(const void *p, int64_t len) {

@@ -23,21 +23,54 @@ import { t } from "../src/i18n.ts";
 const SUB = "s1";
 const STATION = "ws/st";
 
-/// A cloud that keeps one chain, as cloud/src/personal-lock.ts does.
+/// A cloud linear CAS coordinator, as cloud/src/personal-lock.ts does.
 function cloud() {
   const kept = { entries: [] as Entry[] };
   // (`limited`: how many writes it answers "too many requests" first; `down`: none answered; `asked`: how many asks)
   const say = { limited: 0, down: false, asked: 0 };
+  const headOf = (es: Entry[]) => (es.length === 0 ? null : { seq: es.length - 1, hash: entryHash(es.at(-1)!), genesis: entryHash(es[0]!) });
   return {
     kept,
     say,
     call: (_sub: string, method: string, _path: string, body: unknown) =>
-      Effect.suspend(() => (say.asked++, say.down) ? Effect.fail(new CoreError("network", "the cloud is down")) : method === "POST" && say.limited-- > 0 ? Effect.fail(new CoreError("rate_limited", "too many", 429)) : Effect.sync(() => {
-        if (method === "GET") return { entries: kept.entries };
-        const adding = (body as { entries: Entry[] }).entries;
-        kept.entries = adding[0]!.seq === 0 ? adding : [...kept.entries.slice(0, adding[0]!.seq), ...adding];
-        return { entries: kept.entries };
-      })) as Effect.Effect<unknown, CoreError>,
+      Effect.suspend(() => {
+        say.asked++;
+        if (say.down) return Effect.fail(new CoreError("network", "the cloud is down"));
+        if (method === "POST" && say.limited-- > 0) return Effect.fail(new CoreError("rate_limited", "too many", 429));
+        if (method === "GET") return Effect.succeed({ head: headOf(kept.entries), entries: [...kept.entries] });
+        const b = body as { entries: Entry[]; replace?: string };
+        const adding = b.entries;
+        if (adding.length === 0) return Effect.succeed({ head: headOf(kept.entries), entries: [...kept.entries] });
+        if (adding[0]!.seq === 0) {
+          if (kept.entries.length > 0 && entryHash(kept.entries[0]!) !== entryHash(adding[0]!)) {
+            if (b.replace !== undefined && b.replace !== entryHash(kept.entries[0]!)) {
+              const err = new CoreError("lock_exists", "personal lock exists", 409);
+              err.data = { head: headOf(kept.entries), entries: [...kept.entries] };
+              return Effect.fail(err);
+            }
+          }
+          kept.entries = [...adding];
+          return Effect.succeed({ head: headOf(kept.entries), entries: [...kept.entries] });
+        }
+        const next = [...kept.entries];
+        for (const e of adding) {
+          if (e.seq < next.length) {
+            if (entryHash(next[e.seq]!) !== entryHash(e)) {
+              const err = new CoreError("lock_conflict", "personal lock conflict", 409);
+              err.data = { head: headOf(kept.entries), entries: [...kept.entries] };
+              return Effect.fail(err);
+            }
+          } else if (e.seq === next.length && e.prev === (next.length > 0 ? entryHash(next.at(-1)!) : null)) {
+            next.push(e);
+          } else {
+            const err = new CoreError("lock_conflict", "personal lock conflict", 409);
+            err.data = { head: headOf(kept.entries), entries: [...kept.entries] };
+            return Effect.fail(err);
+          }
+        }
+        kept.entries = next;
+        return Effect.succeed({ head: headOf(kept.entries), entries: [...kept.entries] });
+      }) as Effect.Effect<unknown, CoreError>,
   };
 }
 
@@ -174,24 +207,24 @@ test("an entry the person signs waits out the cloud's too many requests, and is 
     // The account's budget used up: the next two writes answered 429, then taken.
     c.say.limited = 2;
     const out: unknown[] = [];
-    a.runner.fork(Effect.map(Effect.result(a.lock.removeDevice(SUB, "ed25519:" + "22".repeat(32), "why")), (r) => out.push(r)));
+    a.runner.fork(Effect.map(Effect.result(a.lock.addDevice(SUB, { key: "ed25519:" + "22".repeat(32), id: "22".repeat(32), label: "22" }, "why")), (r) => out.push(r)));
     for (let i = 0; i < 40 && out.length === 0; i++) await a.host.time.pass(1000, 100);
     assert.equal((out[0] as { _tag: string })?._tag, "Success", JSON.stringify(out));
     assert.equal(c.say.limited, -1, "tried again until the cloud took it");
-    assert.equal(c.kept.entries.at(-1)?.kind, "device.remove");
+    assert.equal(c.kept.entries.at(-1)?.kind, "device");
   } finally {
     a.runner.shutdown();
   }
 });
 
-test("a person's devices read and bring their lock at their stations, the cloud not waited on", async () => {
+test("a person's devices coordinate mutations via cloud CAS, while offline reads and grants still work on stations", async () => {
   const c = cloud();
   const st = stations();
   const a = device(c, "a", st);
   const b = device(c, "b", st);
   try {
     // Genesis requires Cloud linear CAS first (with cloud down, no genesis is created on any station); once begun via
-    // cloud, offline reads, grants, and station appends keep working while the cloud is down.
+    // cloud, offline reads and grants keep working while mutations fail closed when cloud is down.
     c.say.down = true;
     assert.ok(await failed(a, a.lock.signGrant(SUB, body(), "why")));
     assert.equal(st.kept.size, 0, "no station receives a genesis while cloud is down");
@@ -200,13 +233,17 @@ test("a person's devices read and bring their lock at their stations, the cloud 
     assert.equal(a.lock.standing(SUB), "member");
     assert.deepEqual([...st.kept.values()].map((ch) => ch.length), [1]);
     c.say.down = true;
-    // A grant is signed on what its own station keeps: the person's other stations are not read first (one offline held
-    // a read of them all, and the fingerprint asked after it, until it timed out).
+    // A grant is signed on what its own station keeps: offline grants keep working with Cloud down!
     st.say.at = [];
     await a.runner.run(a.lock.signGrant(SUB, body(), "why"));
     assert.deepEqual(st.say.at, [STATION]);
-    // A device let in, the cloud still down: brought to the stations, and b reads it there.
+    // Mutations while Cloud is down fail closed (zero pending, stations untouched).
     const bKey = await b.runner.run(b.lock.makeKey());
+    assert.ok(await failed(a, a.lock.addDevice(SUB, { key: bKey, id: b.id, label: "b" }, "why")));
+    assert.equal(a.lock.pending(SUB).length, 0);
+    assert.deepEqual([...st.kept.values()].map((ch) => ch.length), [1]);
+    // Cloud back online: a lets b in via Cloud CAS and fast-path forwards to stations.
+    c.say.down = false;
     const whole = await a.runner.run(a.lock.addDevice(SUB, { key: bKey, id: b.id, label: "b" }, "why"));
     assert.deepEqual([...st.kept.values()].map((ch) => ch.length), [2]);
     await b.runner.run(b.lock.refresh(SUB));
@@ -218,14 +255,13 @@ test("a person's devices read and bring their lock at their stations, the cloud 
     await b.runner.run(b.lock.addDevice(SUB, other("22"), "why"));
     await a.runner.run(a.lock.refresh(SUB));
     assert.equal(a.lock.entries(SUB).length, 3);
-    // a, behind (it did not read since), signs at odds with what the stations keep: refused there, its entry lost its
-    // place; the stations read, it is signed again after b's, its seed in hand (personal-lock-signs-again.test.ts).
+    // a, behind (it did not read since), signs at odds with Cloud CAS: 409 conflict carries b's chain, a verifies it,
+    // pins it, and re-signs after b's with its seed in hand.
     await b.runner.run(b.lock.addDevice(SUB, other("33"), "why"));
     const out = await a.runner.run(Effect.result(a.lock.addDevice(SUB, other("44"), "why")));
     assert.equal(out._tag, "Success", JSON.stringify(out));
     assert.deepEqual(a.lock.entries(SUB).slice(3).map((e) => (e.body as { key: string }).key), [other("33").key, other("44").key], "after b's");
     // None of the stations reached: the cloud is what it is read of and brought to, as before.
-    c.say.down = false;
     st.say.up = false;
     const asked = c.say.asked;
     await a.runner.run(a.lock.refresh(SUB));
@@ -289,8 +325,10 @@ test("a new device refused by every station finds who may let it in of what thei
     await n.runner.run(n.lock.heardFrom(SUB, [...st.kept.values()]));
     assert.equal(n.told.n, told);
     // What grew is.
+    c.say.down = false;
     st.say.up = true;
     await a.runner.run(a.lock.addDevice(SUB, { key: `ed25519:${"22".repeat(32)}`, id: "22".repeat(32), label: "22" }, "why"));
+    c.say.down = true;
     await n.runner.run(n.lock.heardFrom(SUB, [...st.kept.values()]));
     assert.equal(n.told.n, told + 1);
   } finally {
@@ -729,50 +767,38 @@ test("an entry a station took, read of it again before its answer came, is on th
   }
 });
 
-// Which of the two entries keeps the place is the rules' fork choice (src/lock-keep.ts), the stations' too: here by its
-// second step, a removal winning at equal weight (2026-11-12; before, any other entry at the place refused this one,
-// and the case was built of two device entries, whose order is the two signers' tie values).
-for (const lost of [true, false])
-  test(`an entry a station took, another device's entry heard at its place before its answer came: ${lost ? "refused as a station's 409 is where it loses, the lock pinned holding" : "pinned where it wins by the rules, the other kept aside"}`, async () => {
-    const c = cloud();
-    const st = stations();
-    // (b's stations: another of the person's, that took b's entry where a's station took a's)
-    const st2 = stations();
-    const a = device(c, "a", st);
-    const b = device(c, "b", st2);
-    const other = (n: string) => ({ key: `ed25519:${n.repeat(32)}`, id: n.repeat(32), label: n });
-    try {
-      await a.runner.run(a.lock.signGrant(SUB, body(), "why"));
-      c.say.down = true;
-      await a.runner.run(a.lock.addDevice(SUB, other("22"), "why"));
-      const bKey = await b.runner.run(b.lock.makeKey());
-      const whole = await a.runner.run(a.lock.addDevice(SUB, { key: bKey, id: b.id, label: "b" }, "why"));
-      for (const [k, ch] of st.kept) st2.kept.set(k, ch);
-      await b.runner.run(b.lock.joined(SUB, whole));
-      // b's entry: the removal of 22 (it wins) where a's is a device put on; else the other way round.
-      if (lost) await b.runner.run(b.lock.removeDevice(SUB, other("22").key, "why"));
-      else await b.runner.run(b.lock.addDevice(SUB, other("33"), "why"));
-      const theirs = [...st2.kept.values()][0]!;
-      st.say.taking = () => a.lock.heardFrom(SUB, [theirs]);
-      const out = await a.runner.run(Effect.result(lost ? Effect.asVoid(a.lock.addDevice(SUB, other("44"), "why")) : Effect.asVoid(a.lock.removeDevice(SUB, other("22").key, "why"))));
-      assert.equal(st.say.taking, null, "the other chain was heard while the entry was being brought");
-      const pinned = a.lock.entries(SUB);
-      assert.notEqual(checkChain(pinned, SUB), null, `the lock pinned holds: ${kinds(pinned)}`);
-      if (lost) {
-        assert.deepEqual(pinned, theirs, "the chain heard is the one pinned, the entry that lost its place not on it");
-        assert.equal(out._tag === "Failure" && out.failure.code, "lock_refused", JSON.stringify(out));
-      } else {
-        assert.equal(out._tag, "Success", JSON.stringify(out));
-        assert.deepEqual(pinned.slice(0, 3), theirs.slice(0, 3));
-        assert.equal(pinned.length, 4, `the entry once: ${kinds(pinned)}`);
-        assert.equal(pinned[3]!.kind, "device.remove");
-        assert.notEqual(entryHash(pinned[3]!), entryHash(theirs[3]!));
-      }
-    } finally {
-      a.runner.shutdown();
-      b.runner.shutdown();
-    }
-  });
+// Under Cloud linear CAS, two devices racing at the same seq can never fork: whichever commits to Cloud first wins
+// seq 3, and the second receives 409 conflict with Cloud's verified chain, pins it, and re-signs cleanly at seq 4.
+test("two devices racing at the same seq: cloud linear CAS prevents forks, second device verifies 409 chain and re-signs linearly", async () => {
+  const c = cloud();
+  const st = stations();
+  const st2 = stations();
+  const a = device(c, "a", st);
+  const b = device(c, "b", st2);
+  const other = (n: string) => ({ key: `ed25519:${n.repeat(32)}`, id: n.repeat(32), label: n });
+  try {
+    await a.runner.run(a.lock.signGrant(SUB, body(), "why"));
+    await a.runner.run(a.lock.addDevice(SUB, other("22"), "why"));
+    const bKey = await b.runner.run(b.lock.makeKey());
+    const whole = await a.runner.run(a.lock.addDevice(SUB, { key: bKey, id: b.id, label: "b" }, "why"));
+    for (const [k, ch] of st.kept) st2.kept.set(k, ch);
+    await b.runner.run(b.lock.joined(SUB, whole));
+    // b commits removal of 22 at seq 3 via Cloud CAS; a (still pinned at seq 2) attempts to add 44 at seq 3.
+    await b.runner.run(b.lock.removeDevice(SUB, other("22").key, "why"));
+    const out = await a.runner.run(Effect.result(Effect.asVoid(a.lock.addDevice(SUB, other("44"), "why"))));
+    assert.equal(out._tag, "Success", JSON.stringify(out));
+    const pinned = a.lock.entries(SUB);
+    assert.notEqual(checkChain(pinned, SUB), null, `the lock pinned holds: ${kinds(pinned)}`);
+    assert.equal(pinned.length, 5, "linearized without fork: genesis, add 22, add b, remove 22, add 44");
+    assert.equal(pinned[3]!.kind, "device.remove");
+    assert.equal(pinned[4]!.kind, "device");
+    assert.equal((pinned[4]!.body as { key: string }).key, other("44").key);
+    assert.deepEqual(c.kept.entries.map(entryHash), pinned.map(entryHash), "cloud and device agree on exact linear chain");
+  } finally {
+    a.runner.shutdown();
+    b.runner.shutdown();
+  }
+});
 
 test("a start reads the lock it pinned from the device in one wait, not one wait for each thing it kept", async () => {
   const c = cloud();
