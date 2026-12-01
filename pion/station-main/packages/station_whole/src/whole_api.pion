@@ -2724,6 +2724,7 @@ pub fn WholeApi::handle_authenticated_api_with_status(
   self.read_offload.set_waiting(later_to.is_some() && norm_path != "/batch")
   let action = self.admin.handle_http(admin_req, viewer, now_ms, later_to=later_to)
   self.read_offload.set_waiting(false)
+  self.read_offload.set_request_wanted(None)
   action
 }
 

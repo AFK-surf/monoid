@@ -1342,16 +1342,23 @@ pub fn run_vault_uses_upgrade_and_triggers_sqlite_selftest() -> Result[Unit, Str
       None => Err("R4 P1-2: read_later returned None for " + target_ws)
     }
   }
+  let gone_alive : Array[Bool] = [true]
   let res_ok = match start_refused_req(ws_ref_ok, "v-ref-ok") { Ok(x) => x, Err(e) => { core.shutdown(); return Err(e) } }
+  // Bind a per-request liveness predicate for a third request that disconnects before convergence.
+  core.api.read_offload.set_request_wanted(Some(fn() -> Bool { gone_alive[0] }))
+  let res_gone = match start_refused_req(ws_ref_ok, "v-ref-ok") { Ok(x) => x, Err(e) => { core.shutdown(); return Err(e) } }
+  core.api.read_offload.set_request_wanted(None)
+  // Mark `res_gone` disconnected BEFORE enqueuing `res_rev` -> enqueue pruning must drop the gone waiter while keeping `res_ok`!
+  gone_alive[0] = false
   let res_rev = match start_refused_req(ws_ref_rev, "v-ref-rev") { Ok(x) => x, Err(e) => { core.shutdown(); return Err(e) } }
   core.api.read_offload.set_waiting(false)
-  if res_ok.length() != 0 || res_rev.length() != 0 {
+  if res_ok.length() != 0 || res_gone.length() != 0 || res_rev.length() != 0 {
     core.shutdown()
     return Err("R4 P1-2: REFUSED start must NOT synchronously backfill or fire callback on main loop")
   }
   if core.store.vault_uses_waiters.length() != 2 {
     core.shutdown()
-    return Err("R4 P1-2: expected 2 queued waiters after REFUSED, got " + core.store.vault_uses_waiters.length().to_string())
+    return Err("R4 P1-2: expected 2 live waiters after pruning disconnected request, got " + core.store.vault_uses_waiters.length().to_string())
   }
   // Drive one tick, then revoke lock on `ws_ref_rev` mid-flight before convergence.
   core.on_tick(now_ms + 90000L)
@@ -1372,6 +1379,10 @@ pub fn run_vault_uses_upgrade_and_triggers_sqlite_selftest() -> Result[Unit, Str
   if core.store.vault_uses_waiters.length() != 0 {
     core.shutdown()
     return Err("R4 P1-2: waiters queue must be empty after convergence")
+  }
+  if res_gone.length() != 0 {
+    core.shutdown()
+    return Err("R5 P2: disconnected waiter must never receive a response")
   }
   if res_ok.length() != 1 || res_ok[0].response.status != 200 {
     core.shutdown()

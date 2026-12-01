@@ -714,7 +714,7 @@ pub fn vault_uses_read_later(
   offload.submit.is_some() &&
   whole_store.db_path.length() > 0 &&
   whole_store.db_path != ":memory:"
-  let wanted = offload.wanted
+  let wanted = offload.capture_wanted()
 
   if op == "vault.cross-uses.get" {
     let ws_j = base_codec::json_str(ws)

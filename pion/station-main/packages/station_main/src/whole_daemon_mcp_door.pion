@@ -384,6 +384,9 @@ fn WholeDaemonRuntime::handle_local_admin_http(
         let cid = req.conn_id
         local_admin_defer_guard(
           fn(on_later : (station_http::HttpResponse) -> Unit) -> station_http::HandlerAction {
+            core.api.read_offload.set_request_wanted(Some(fn() -> Bool {
+              st.mcp_srv.connection_generation(cid) == Some(gen)
+            }))
             core.handle_peer_http(
               local_id,
               req.method,

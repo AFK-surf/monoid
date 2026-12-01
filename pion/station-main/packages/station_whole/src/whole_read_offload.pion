@@ -39,6 +39,8 @@ pub struct ReadOffload {
   mut submit : Option[(String, String, (String) -> Unit) -> Int]
   /// Whether the request whose answer is being handled is still waited for (the daemon knows its stream).
   mut wanted : () -> Bool
+  /// Optional per-request liveness predicate bound by value to the originating stream/connection/RPC.
+  mut req_wanted : Option[() -> Bool]
   /// Whether the request being handled can be answered later (an admin stream that waits; not `/batch`).
   mut waiting : Bool
   mut armed : Bool
@@ -47,7 +49,7 @@ pub struct ReadOffload {
 }
 
 pub fn ReadOffload::off() -> ReadOffload {
-  ReadOffload::{ submit: None, wanted: fn() -> Bool { true }, waiting: false, armed: false, job: None, spoiled: false }
+  ReadOffload::{ submit: None, wanted: fn() -> Bool { true }, req_wanted: None, waiting: false, armed: false, job: None, spoiled: false }
 }
 
 pub fn ReadOffload::set_submit(
@@ -67,6 +69,18 @@ pub fn ReadOffload::clear_submit(self : ReadOffload) -> Unit {
 /// Whether the request about to be handled can be answered later.
 pub fn ReadOffload::set_waiting(self : ReadOffload, waiting : Bool) -> Unit {
   self.waiting = waiting
+}
+
+/// Bind a per-request liveness predicate captured by value for the current request.
+pub fn ReadOffload::set_request_wanted(self : ReadOffload, wanted : Option[() -> Bool]) -> Unit {
+  self.req_wanted = wanted
+}
+
+fn ReadOffload::capture_wanted(self : ReadOffload) -> () -> Bool {
+  match self.req_wanted {
+    Some(f) => f
+    None => self.wanted
+  }
 }
 
 fn ReadOffload::arm(self : ReadOffload) -> Unit {
