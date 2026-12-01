@@ -246,45 +246,21 @@ pub struct CloudFs {
 // ── JSON parsing & serialization for CloudState ──
 
 fn json_str_or(j : Option[base_codec::Json], fallback : String) -> String {
-  match j {
-    Some(base_codec::Json::Str(s)) => s
-    _ => fallback
-  }
+  match j { Some(base_codec::Json::Str(s)) => s, _ => fallback }
 }
 
 fn json_nonempty_str(j : Option[base_codec::Json]) -> Option[String] {
-  match j {
-    Some(base_codec::Json::Str(s)) => if s != "" { Some(s) } else { None }
-    _ => None
-  }
+  match j { Some(base_codec::Json::Str(s)) if s != "" => Some(s), _ => None }
 }
 
 fn json_int64_opt(j : Option[base_codec::Json]) -> Option[Int64] {
-  match j {
-    Some(base_codec::Json::Num(n, _)) => {
-      if js_json::is_safe_integer(n) {
-        Some(n.to_int64())
-      } else {
-        None
-      }
-    }
-    _ => None
-  }
+  match j { Some(base_codec::Json::Num(n, _)) if js_json::is_safe_integer(n) => Some(n.to_int64()), _ => None }
 }
 
 fn json_str_array(j : Option[base_codec::Json]) -> Array[String] {
   let out : Array[String] = []
   match j {
-    Some(base_codec::Json::Arr(xs)) => {
-      let mut i = 0
-      while i < xs.length() {
-        match xs[i] {
-          base_codec::Json::Str(s) => out.push(s)
-          _ => ()
-        }
-        i = i + 1
-      }
-    }
+    Some(base_codec::Json::Arr(xs)) => { for i in 0..<xs.length() { match xs[i] { base_codec::Json::Str(s) => out.push(s), _ => () } } }
     _ => ()
   }
   out
@@ -672,13 +648,7 @@ pub fn parse_cloud_state(text : String) -> Result[CloudState, String] {
 }
 
 fn str_arr_to_json(xs : Array[String]) -> base_codec::Json {
-  let out : Array[base_codec::Json] = []
-  let mut i = 0
-  while i < xs.length() {
-    out.push(base_codec::json_str(xs[i]))
-    i = i + 1
-  }
-  base_codec::json_arr(out)
+  station_common::json_str_arr(xs)
 }
 
 fn revocations_to_json(xs : Array[Revocation]) -> base_codec::Json {

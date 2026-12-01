@@ -124,6 +124,8 @@ export type Urls = {
   agyQuotaProduction?: string;
   /// Command Code's API (its key tried at chat completions: checkApi); its real one when not given.
   commandCode?: string;
+  /// Kiro / CodeWhisperer quota endpoint override for tests (`https://q.<region>.amazonaws.com` when not given).
+  kiroApi?: string;
 };
 
 export const URLS: Urls = {

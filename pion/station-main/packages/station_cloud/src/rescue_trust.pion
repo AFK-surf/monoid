@@ -917,17 +917,7 @@ fn rescue_json_str_array(j : base_codec::Json, key : String) -> Array[String] {
   out
 }
 
-fn rescue_str_array_eq(a : Array[String], b : Array[String]) -> Bool {
-  if a.length() != b.length() {
-    return false
-  }
-  for i in 0..<a.length() {
-    if a[i] != b[i] {
-      return false
-    }
-  }
-  true
-}
+fn rescue_str_array_eq(a : Array[String], b : Array[String]) -> Bool { a == b }
 
 /// Record a peer's `{ rescueId, rescueBindSig }` from `describe`, ONLY if the Ed25519 signature verifies
 /// against `station_id`. Returns `true` when the cache entry was newly added or changed.

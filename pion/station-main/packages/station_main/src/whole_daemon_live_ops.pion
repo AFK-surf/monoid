@@ -162,17 +162,7 @@ fn live_json_bool_f(obj : base_codec::Json, key : String) -> Option[Bool] {
   station_common::json_bool_field(obj, key)
 }
 
-fn live_concat_chunks(chunks : Array[Bytes], total : Int) -> Bytes {
-  if total == 0 || chunks.length() == 0 { return Bytes::new(0) }
-  if chunks.length() == 1 { return chunks[0] }
-  let out = Bytes::new(total)
-  let mut off = 0
-  for i in 0..<chunks.length() {
-    let c = chunks[i]
-    for j in 0..<c.length() { out[off] = c[j]; off = off + 1 }
-  }
-  out
-}
+fn live_concat_chunks(chunks : Array[Bytes], _total : Int) -> Bytes { station_common::bytes_concat_all(chunks) }
 
 fn live_build_stream_open_args(method_name : String, url : String, headers : Array[(String, String)], timeout_ms : Int64) -> String {
   let hdr_arr : Array[base_codec::Json] = []
@@ -1686,6 +1676,9 @@ pub fn try_intercept_async_accounts_op(
       )
       return Some(Ok(state))
     }
+    if acc_kind == "subscription" && rt == "kiro" {
+      return Some(live_start_kiro_quota(ctx, st, sid, conn_id, method_name, norm_path, entry, id, cur_gen, req_seq, now_w, viewer, lang, ops_lang, idem_claim))
+    }
     if acc_kind == "subscription" && rt == "agy" {
       // 1:1 with Node `agy-quota.ts:380-441`: NEVER bypass `directQuota`!
       // Only contact Google Cloud Code API when `directQuota: true` is explicitly configured on the profile.
@@ -3075,6 +3068,8 @@ fn complete_async_admin_op(
                 "ChatGPT "
               } else if provider_kind == "kimi-code" {
                 "Kimi Code "
+              } else if provider_kind == "kiro" {
+                "Kiro "
               } else {
                 "OpenCode Go "
               }
@@ -3102,6 +3097,8 @@ fn complete_async_admin_op(
                     station_whole::parse_codex_quota(j, now_w, ops_lang)
                   } else if provider_kind == "kimi-code" {
                     station_whole::parse_kimi_quota(j, now_w, ops_lang)
+                  } else if provider_kind == "kiro" {
+                    station_whole::parse_kiro_quota(j, now_w, ops_lang)
                   } else {
                     station_whole::make_quota_json("unsupported", [], None, now_w)
                   }

@@ -1,0 +1,239 @@
+// Kiro subscription credit allowance parser and auth-store extractor (`station/src/accounts/kiro-quota.ts`).
+// Pure Pion (no C FFI): reads `auth_kv` / `state` rows extracted from `data.sqlite3`, builds the CodeWhisperer
+// `GET /getUsageLimits` URL, and parses the credit breakdown into the canonical `ProfileQuota` JSON shape.
+
+import "base_codec"
+import "station_common"
+import "station_ops"
+
+let KIRO_MONTH_MINUTES : Int = 30 * 24 * 60
+let KIRO_DEFAULT_REGION : String = "us-east-1"
+let KIRO_DEFAULT_SOCIAL_ARN : String = "arn:aws:codewhisperer:us-east-1:699475941385:profile/EHGA3GRVQMUK"
+
+fn kiro_valid_region(s : String) -> Bool {
+  if s.length() == 0 { return false }
+  let raw = s.to_bytes()
+  for i in 0..<raw.length() {
+    let b = raw[i].to_int() & 0xFF
+    if !((b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 45) { return false }
+  }
+  true
+}
+
+/// Extracts AWS region from an ARN (`arn:aws:codewhisperer:<region>:...`), or `None`.
+pub fn kiro_region_from_arn(arn : String) -> Option[String] {
+  let parts = station_common::split_by_byte(arn, 58)
+  if parts.length() < 4 { return None }
+  let r = station_common::trim_ascii(parts[3])
+  if kiro_valid_region(r) { Some(r) } else { None }
+}
+
+fn kiro_nonempty_str(obj : base_codec::Json, key : String) -> Option[String] {
+  match station_common::json_str_field(obj, key) {
+    Some(s) if s.trim().length() > 0 => Some(s.trim())
+    _ => None
+  }
+}
+
+fn kiro_parse_json_opt(raw : Option[String]) -> Option[base_codec::Json] {
+  match raw {
+    Some(s) if s.trim().length() > 0 => match base_codec::json_parse(s) {
+      base_codec::JsonParseResult::Ok(j) => Some(j)
+      base_codec::JsonParseResult::Err(_) => None
+    }
+    _ => None
+  }
+}
+
+/// Extracts `(access_token, region, profile_arn, expires_at_ms)` from Kiro SQLite `auth_kv` rows
+/// and optional `state['api.codewhisperer.profile']` JSON.
+pub fn kiro_auth_from_kv(
+  rows : Array[(String, String)],
+  state_profile_json : Option[String] = None,
+) -> Option[(String, String, Option[String], Option[Int64])] {
+  let kv : Map[String, String] = Map::new()
+  for i in 0..<rows.length() { kv.set(rows[i].0, rows[i].1) }
+  let keys = ["kirocli:social:token", "kirocli:odic:token", "codewhisperer:social:token", "codewhisperer:odic:token"]
+  let mut chosen : Option[(String, base_codec::Json, String)] = None
+  for i in 0..<keys.length() {
+    match kiro_parse_json_opt(kv.get(keys[i])) {
+      Some(j) => match kiro_nonempty_str(j, "access_token") {
+        Some(tok) => { chosen = Some((keys[i], j, tok)); break }
+        None => ()
+      }
+      None => ()
+    }
+  }
+  let (key_used, tok_obj, access_token) = match chosen { Some(x) => x, None => return None }
+  let state_arn = match kiro_parse_json_opt(state_profile_json) { Some(sp) => kiro_nonempty_str(sp, "arn"), None => None }
+  let reg_raw = match kv.get("kirocli:odic:device-registration") { Some(v) => Some(v), None => kv.get("codewhisperer:odic:device-registration") }
+  let reg_region = match kiro_parse_json_opt(reg_raw) {
+    Some(reg) => match kiro_nonempty_str(reg, "region") { Some(r) if kiro_valid_region(r) => Some(r), _ => None }
+    None => None
+  }
+  let profile_arn : Option[String] = match kiro_nonempty_str(tok_obj, "profile_arn") {
+    Some(a) => Some(a)
+    None => match state_arn {
+      Some(a) => Some(a)
+      None => if key_used.contains(":social:") { Some(KIRO_DEFAULT_SOCIAL_ARN) } else { None }
+    }
+  }
+  let arn_region = match profile_arn { Some(a) => kiro_region_from_arn(a), None => None }
+  let tok_region = match kiro_nonempty_str(tok_obj, "region") { Some(r) if kiro_valid_region(r) => Some(r), _ => None }
+  let region = arn_region.unwrap_or(tok_region.unwrap_or(reg_region.unwrap_or(KIRO_DEFAULT_REGION)))
+  let expires_at = match base_codec::json_get(tok_obj, "expires_at") { Some(v) => accounts_parse_time_at(v), None => None }
+  Some((access_token, region, profile_arn, expires_at))
+}
+
+/// Builds the `GET /getUsageLimits` URL for Kiro's CodeWhisperer quota endpoint.
+pub fn kiro_quota_url(region : String, profile_arn : Option[String], base_override : Option[String] = None) -> String {
+  let safe_region = if kiro_valid_region(region) { region } else { KIRO_DEFAULT_REGION }
+  let raw_base = match base_override { Some(b) if b.trim().length() > 0 => b.trim(), _ => "https://q." + safe_region + ".amazonaws.com" }
+  let url = station_common::trim_trailing_slashes(raw_base) + "/getUsageLimits?origin=AI_EDITOR&resourceType=CREDIT&isEmailRequired=true"
+  match profile_arn {
+    Some(arn) if arn.trim().length() > 0 => url + "&profileArn=" + station_common::encode_uri_component(arn.trim())
+    _ => url
+  }
+}
+
+/// Formats a credit quantity with up to 2 decimals, trimming trailing zeros (`1000.0 -> "1000"`, `966.46 -> "966.46"`).
+pub fn format_kiro_credit(value : Double) -> String {
+  if !value.is_finite() || value <= 0.0 { return "0" }
+  let cents = (value * 100.0 + 0.5).to_int64()
+  let whole = cents / 100L
+  let frac = (cents % 100L).to_int()
+  if frac == 0 { whole.to_string() }
+  else if frac % 10 == 0 { whole.to_string() + "." + (frac / 10).to_string() }
+  else if frac < 10 { whole.to_string() + ".0" + frac.to_string() }
+  else { whole.to_string() + "." + frac.to_string() }
+}
+
+/// Normalizes an all-caps Kiro subscription title (`"KIRO STUDENT"` -> `"Kiro Student"`).
+pub fn kiro_plan_title(raw : String) -> Option[String] {
+  let trimmed = station_common::trim_ascii(raw)
+  if trimmed.length() == 0 { return None }
+  let bytes = trimmed.to_bytes()
+  let mut has_upper = false
+  let mut has_lower = false
+  for i in 0..<bytes.length() {
+    let b = bytes[i].to_int() & 0xFF
+    if b >= 65 && b <= 90 { has_upper = true }
+    if b >= 97 && b <= 122 { has_lower = true }
+  }
+  if !has_upper || has_lower { return Some(trimmed) }
+  let sb = StringBuilder::with_capacity(bytes.length())
+  let mut at_word = true
+  for i in 0..<bytes.length() {
+    let b = bytes[i].to_int() & 0xFF
+    if b >= 65 && b <= 90 {
+      sb.write_byte(if at_word { b.to_byte() } else { (b + 32).to_byte() })
+      at_word = false
+    } else {
+      sb.write_byte(bytes[i])
+      at_word = b == 32 || b == 9 || b == 45 || b == 95 || b == 47
+    }
+  }
+  Some(sb.to_string())
+}
+
+fn kiro_json_num(obj : base_codec::Json, primary : String, fallback : String) -> Option[Double] {
+  match base_codec::json_get(obj, primary) {
+    Some(v) => match acc_json_num(v) { Some(d) => Some(d), None => match base_codec::json_get(obj, fallback) { Some(v2) => acc_json_num(v2), None => None } }
+    None => match base_codec::json_get(obj, fallback) { Some(v2) => acc_json_num(v2), None => None }
+  }
+}
+
+/// Parses a Kiro `GetUsageLimits` JSON response into a canonical `ProfileQuota` (never relies on `daysUntilReset`,
+/// which Kiro may report as `0` even with weeks remaining; reset timestamps come from `nextDateReset` epoch seconds).
+pub fn parse_kiro_quota(body : base_codec::Json, now_ms : Int64, lang : station_ops::Lang) -> base_codec::Json {
+  let unavailable = fn() -> base_codec::Json { make_quota_json("unavailable", [], Some(station_ops::tr(lang, "station.quota.planUnavailable")), now_ms) }
+  let list = jarr_field(body, "usageBreakdownList")
+  let mut item_opt : Option[base_codec::Json] = None
+  for i in 0..<list.length() {
+    match list[i] {
+      base_codec::Json::Obj(_) => {
+        if item_opt.is_none() { item_opt = Some(list[i]) }
+        match station_common::json_str_field(list[i], "resourceType") {
+          Some(rt) if station_common::ascii_lower(rt) == "credit" => { item_opt = Some(list[i]); break }
+          _ => ()
+        }
+      }
+      _ => ()
+    }
+  }
+  if item_opt.is_none() {
+    match base_codec::json_get(body, "usageBreakdown") {
+      Some(ub) => match ub { base_codec::Json::Obj(_) => item_opt = Some(ub), _ => () }
+      None => ()
+    }
+  }
+  let item = match item_opt { Some(it) => it, None => return unavailable() }
+  let base_limit_opt = kiro_json_num(item, "usageLimitWithPrecision", "usageLimit")
+  let base_used = kiro_json_num(item, "currentUsageWithPrecision", "currentUsage").unwrap_or(0.0)
+  let resets_at = match base_codec::json_get(item, "nextDateReset") {
+    Some(v) => match accounts_parse_time_at(v) { Some(t) => Some(t), None => match base_codec::json_get(body, "nextDateReset") { Some(v2) => accounts_parse_time_at(v2), None => None } }
+    None => match base_codec::json_get(body, "nextDateReset") { Some(v2) => accounts_parse_time_at(v2), None => None }
+  }
+  let mut trial_limit = 0.0
+  let mut trial_used = 0.0
+  let mut trial_resets : Option[Int64] = None
+  match base_codec::json_get(item, "freeTrialInfo") {
+    Some(ft) => match station_common::json_str_field(ft, "freeTrialStatus") {
+      Some(st) if station_common::ascii_lower(st) == "active" => {
+        trial_limit = kiro_json_num(ft, "usageLimitWithPrecision", "usageLimit").unwrap_or(0.0)
+        trial_used = kiro_json_num(ft, "currentUsageWithPrecision", "currentUsage").unwrap_or(0.0)
+        trial_resets = match base_codec::json_get(ft, "freeTrialExpiry") { Some(v) => accounts_parse_time_at(v), None => None }
+      }
+      _ => ()
+    }
+    None => ()
+  }
+  let mut bonus_limit = 0.0
+  let mut bonus_used = 0.0
+  let bonuses = jarr_field(item, "bonuses")
+  for i in 0..<bonuses.length() {
+    match station_common::json_str_field(bonuses[i], "status") {
+      Some(st) if station_common::ascii_lower(st) == "active" => {
+        let bl = match base_codec::json_get(bonuses[i], "usageLimit") { Some(v) => acc_json_num(v).unwrap_or(0.0), None => 0.0 }
+        let bu = match base_codec::json_get(bonuses[i], "currentUsage") { Some(v) => acc_json_num(v).unwrap_or(0.0), None => 0.0 }
+        if bl > 0.0 { bonus_limit = bonus_limit + bl; bonus_used = bonus_used + (if bu > 0.0 { bu } else { 0.0 }) }
+      }
+      _ => ()
+    }
+  }
+  let windows : Array[base_codec::Json] = []
+  let base_limit = match base_limit_opt { Some(l) if l > 0.0 => l, _ => 0.0 }
+  if base_limit > 0.0 {
+    windows.push(make_quota_window_json("每月", accounts_clamp_percent(base_codec::json_num((base_used / base_limit) * 100.0)), resets_at, Some(KIRO_MONTH_MINUTES), None))
+  }
+  if trial_limit > 0.0 {
+    windows.push(make_quota_window_json("试用", accounts_clamp_percent(base_codec::json_num((trial_used / trial_limit) * 100.0)), trial_resets, None, None))
+  }
+  if windows.length() == 0 { return unavailable() }
+  let total_limit = base_limit + trial_limit + bonus_limit
+  let total_used = (if base_limit > 0.0 { base_used } else { 0.0 }) + trial_used + bonus_used
+  let remaining = if total_limit > total_used { total_limit - total_used } else { 0.0 }
+  let overage_enabled = match base_codec::json_get(body, "overageConfiguration") {
+    Some(oc) => match station_common::json_str_field(oc, "overageStatus") { Some(st) => station_common::ascii_lower(st) == "enabled", None => false }
+    None => false
+  }
+  let fs : Array[(String, base_codec::Json)] = [
+    ("state", base_codec::json_str("ok")),
+    ("windows", base_codec::json_arr(windows)),
+    ("detail", base_codec::json_null()),
+    ("checkedAt", base_codec::json_int64(now_ms)),
+    ("credits", base_codec::json_obj([
+      ("hasCredits", base_codec::json_bool(remaining > 0.0 || overage_enabled)),
+      ("unlimited", base_codec::json_bool(false)),
+      ("balance", base_codec::json_str(format_kiro_credit(remaining) + " / " + format_kiro_credit(total_limit))),
+    ])),
+  ]
+  match base_codec::json_get(body, "subscriptionInfo") {
+    Some(si) => match station_common::json_str_field(si, "subscriptionTitle") {
+      Some(title) => match kiro_plan_title(title) { Some(p) => fs.push(("plan", base_codec::json_str(p))), None => () }
+      None => ()
+    }
+    None => ()
+  }
+  base_codec::json_obj(fs)
+}

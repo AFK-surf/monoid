@@ -3,6 +3,7 @@
 import "base_codec"
 import "http1"
 import "mime"
+import "station_common"
 import "url"
 
 /// Listener source for `HttpServer`.
@@ -98,54 +99,12 @@ pub fn status_reason(status : Int) -> String {
 
 /// Case-insensitive ASCII prefix helper.
 pub fn ascii_starts_with_ci(s : String, prefix : String) -> Bool {
-  let sb = s.to_bytes()
-  let pb = prefix.to_bytes()
-  let n = pb.length()
-  if sb.length() < n {
-    return false
-  }
-  let mut i = 0
-  while i < n {
-    let mut ca = sb[i].to_int() & 0xFF
-    let mut cb = pb[i].to_int() & 0xFF
-    if ca >= 65 && ca <= 90 {
-      ca = ca + 32
-    }
-    if cb >= 65 && cb <= 90 {
-      cb = cb + 32
-    }
-    if ca != cb {
-      return false
-    }
-    i = i + 1
-  }
-  true
+  station_common::str_has_prefix(station_common::ascii_lower(s), station_common::ascii_lower(prefix))
 }
 
 /// Case-insensitive ASCII equality helper.
 pub fn ascii_eq_ci(a : String, b : String) -> Bool {
-  let ab = a.to_bytes()
-  let bb = b.to_bytes()
-  let n = ab.length()
-  if n != bb.length() {
-    return false
-  }
-  let mut i = 0
-  while i < n {
-    let mut ca = ab[i].to_int() & 0xFF
-    let mut cb = bb[i].to_int() & 0xFF
-    if ca >= 65 && ca <= 90 {
-      ca = ca + 32
-    }
-    if cb >= 65 && cb <= 90 {
-      cb = cb + 32
-    }
-    if ca != cb {
-      return false
-    }
-    i = i + 1
-  }
-  true
+  station_common::ascii_lower(a) == station_common::ascii_lower(b)
 }
 
 /// Check if a comma-separated header value contains `token` (case-insensitive).

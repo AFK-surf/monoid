@@ -208,34 +208,13 @@ pub fn build_loopback_place(cloud : station_cloud::CloudStore) -> Option[station
   }
 }
 
-fn json_str_field(v : base_codec::Json, key : String, fallback : String = "") -> String {
-  station_common::json_str_field(v, key).unwrap_or(fallback)
-}
-
+fn json_str_field(v : base_codec::Json, key : String, fallback : String = "") -> String { station_common::json_str_field(v, key).unwrap_or(fallback) }
 fn json_opt_str_field(v : base_codec::Json, key : String) -> Option[String] {
-  match station_common::json_str_field(v, key) {
-    Some(s) if s.length() > 0 => Some(s)
-    _ => None
-  }
+  match station_common::json_str_field(v, key) { Some(s) if s.length() > 0 => Some(s), _ => None }
 }
-
-fn json_bool_field(v : base_codec::Json, key : String, fallback : Bool = false) -> Bool {
-  station_common::json_bool_field(v, key).unwrap_or(fallback)
-}
-
-fn json_int_field(v : base_codec::Json, key : String, fallback : Int = 0) -> Int {
-  match base_codec::json_get(v, key) {
-    Some(base_codec::Json::Num(d, _)) => d.to_int()
-    _ => fallback
-  }
-}
-
-fn json_int64_field(v : base_codec::Json, key : String, fallback : Int64 = 0L) -> Int64 {
-  match base_codec::json_get(v, key) {
-    Some(base_codec::Json::Num(d, _)) => d.to_int64()
-    _ => fallback
-  }
-}
+fn json_bool_field(v : base_codec::Json, key : String, fallback : Bool = false) -> Bool { station_common::json_bool_field(v, key).unwrap_or(fallback) }
+fn json_int_field(v : base_codec::Json, key : String, fallback : Int = 0) -> Int { station_common::json_int_field(v, key).unwrap_or(fallback) }
+fn json_int64_field(v : base_codec::Json, key : String, fallback : Int64 = 0L) -> Int64 { station_common::json_int64_field(v, key).unwrap_or(fallback) }
 
 fn json_str_array_field(v : base_codec::Json, key : String) -> Array[String] {
   let out : Array[String] = []

@@ -576,21 +576,10 @@ pub struct DrivePlace {
 }
 
 fn split_rel_slash(path : String) -> Array[String] {
+  let parts = station_common::split_by_byte(path, 47)
   let out : Array[String] = []
-  let n = path.length()
-  let mut start = 0
-  for i in 0..<n {
-    if (path.code_unit_at(i) & 0xFF) == 47 {
-      if i > start {
-        let seg = station_ops::ops_slice_str(path, start, i)
-        if seg != "." { out.push(seg) }
-      }
-      start = i + 1
-    }
-  }
-  if start < n {
-    let seg = station_ops::ops_slice_str(path, start, n)
-    if seg != "." { out.push(seg) }
+  for i in 0..<parts.length() {
+    if parts[i].length() > 0 && parts[i] != "." { out.push(parts[i]) }
   }
   out
 }

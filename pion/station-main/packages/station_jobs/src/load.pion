@@ -453,19 +453,11 @@ fn plural_word(n : Int, one : String, many : String) -> String {
 }
 
 fn join_non_empty(parts : Array[String], sep : String) -> String {
-  let sb = StringBuilder::new()
-  let mut count = 0
+  let kept : Array[String] = []
   for i in 0..<parts.length() {
-    if parts[i].length() == 0 {
-      continue
-    }
-    if count > 0 {
-      sb.write_string(sep)
-    }
-    sb.write_string(parts[i])
-    count = count + 1
+    if parts[i].length() > 0 { kept.push(parts[i]) }
   }
-  sb.to_string()
+  station_common::join_strings(kept, sep)
 }
 
 /// Formats a one-line load summary matching `station/src/jobs/load.ts` `summary`.

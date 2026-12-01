@@ -1,0 +1,89 @@
+// Live Kiro subscription quota reader (`station_main`): opens `<home>/kiro/data/kiro-cli/data.sqlite3`
+// (or the shared macOS database for pre-isolation profiles) strictly read-only via `sqlite_ffi` and starts
+// the non-blocking `GET https://q.<region>.amazonaws.com/getUsageLimits` request on `ctx.mux_role`.
+
+import "base_codec"
+import "nodepath"
+import "sqlite_ffi"
+import "station_api"
+import "station_http"
+import "station_ops"
+import "station_sys"
+import "station_whole"
+
+fn live_kiro_db_path(ctx : DaemonCtx, entry : base_codec::Json, id : String) -> Option[String] {
+  let home = live_profile_home_path(ctx, entry, id)
+  let isolated = nodepath::join(ctx.sep, [home, "kiro", "data", "kiro-cli", "data.sqlite3"])
+  if station_sys::stat_raw(isolated).is_some() { return Some(isolated) }
+  let os = station_sys::os_name()
+  if os == "darwin" || os == "macos" {
+    match station_sys::env_get("HOME") {
+      Some(real_home) if real_home.starts_with("/") => {
+        let has_mac = station_sys::stat_raw(nodepath::join(ctx.sep, [home, "kiro", "mac-home"])).is_some()
+        let has_acc = station_sys::stat_raw(nodepath::join(ctx.sep, [home, "kiro", "account.json"])).is_some()
+        let has_ses = station_sys::stat_raw(nodepath::join(ctx.sep, [home, "kiro", "sessions"])).is_some()
+        if !has_mac && (has_acc || has_ses) {
+          let shared = nodepath::join(ctx.sep, [real_home, "Library", "Application Support", "kiro-cli", "data.sqlite3"])
+          if station_sys::stat_raw(shared).is_some() { return Some(shared) }
+        }
+      }
+      _ => ()
+    }
+  }
+  None
+}
+
+fn live_read_kiro_auth(db_path : String) -> Option[(String, String, Option[String], Option[Int64])] {
+  let db = match sqlite_ffi::Db::open(db_path, sqlite_ffi::OPEN_READONLY | sqlite_ffi::OPEN_FULLMUTEX, busy_timeout_ms=250) {
+    Ok(d) => d
+    Err(_) => return None
+  }
+  let rows : Array[(String, String)] = []
+  let auth_sql = "SELECT key, value FROM auth_kv WHERE key IN ('kirocli:social:token','kirocli:odic:token','codewhisperer:social:token','codewhisperer:odic:token','kirocli:odic:device-registration','codewhisperer:odic:device-registration')"
+  match db.prepare(auth_sql) {
+    Ok(stmt) => {
+      while stmt.step() == sqlite_ffi::SQLITE_ROW { rows.push((stmt.column_text(0), stmt.column_text(1))) }
+      let _ = stmt.finalize()
+    }
+    Err(_) => { let _ = db.close(); return None }
+  }
+  let mut state_profile : Option[String] = None
+  match db.prepare("SELECT value FROM state WHERE key = 'api.codewhisperer.profile' LIMIT 1") {
+    Ok(stmt) => {
+      if stmt.step() == sqlite_ffi::SQLITE_ROW {
+        let raw = stmt.column_text(0)
+        if raw.length() > 0 { state_profile = Some(raw) }
+      }
+      let _ = stmt.finalize()
+    }
+    Err(_) => ()
+  }
+  let _ = db.close()
+  station_whole::kiro_auth_from_kv(rows, state_profile)
+}
+
+fn live_start_kiro_quota(
+  ctx : DaemonCtx, st : WholeRuntimeState, sid : Int64, conn_id : Int64,
+  method_name : String, norm_path : String, entry : base_codec::Json, id : String,
+  cur_gen : Int64, req_seq : Int64, now_w : Int64,
+  viewer : station_api::Viewer, lang : station_api::Lang, ops_lang : station_ops::Lang,
+  idem_claim : Option[(String, String)],
+) -> Result[AsyncAdminHttpState, station_http::HttpResponse] {
+  let auth_opt = match live_kiro_db_path(ctx, entry, id) { Some(p) => live_read_kiro_auth(p), None => None }
+  let (tok, region, profile_arn, _exp) = match auth_opt {
+    Some(a) => a
+    None => {
+      let q = station_whole::make_quota_json("unavailable", [], Some(station_ops::tr(ops_lang, "station.quota.signInExpired")), now_w)
+      return match live_save_quota_or_err(st, id, q, now_w, req_seq) { Ok(_) => Err(station_api::json_ok(q)), Err(db_resp) => Err(db_resp) }
+    }
+  }
+  let url = station_whole::kiro_quota_url(region, profile_arn, base_override=station_sys::env_get("STILLFAIL_KIRO_API_URL"))
+  Ok(start_async_http_stream(
+    ctx, sid, conn_id, method_name, norm_path,
+    AsyncAdminOpKind::ProfileQuota(id, "kiro", false, cur_gen, req_seq, false, None, None, false),
+    viewer, lang,
+    "GET", url, [("authorization", "Bearer " + tok), ("accept", "application/json")], None,
+    65536, 15000L, idem_claim,
+    tok_open=ACCOUNTS_TOK_HTTP_OPEN, tok_read=ACCOUNTS_TOK_HTTP_READ,
+  ))
+}

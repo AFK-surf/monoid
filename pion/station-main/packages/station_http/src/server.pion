@@ -166,24 +166,15 @@ fn concat_chunks(chunks : Array[Bytes], total_len : Int) -> Bytes {
 }
 
 fn json_int_field(o : base_codec::Json, k : String, fallback : Int) -> Int {
-  match builders_core::json_get_last(o, k) {
-    Some(base_codec::Json::Num(n, _)) => n.to_int()
-    _ => fallback
-  }
+  match builders_core::json_get_last(o, k) { Some(base_codec::Json::Num(n, _)) => n.to_int(), _ => fallback }
 }
 
 fn json_str_field(o : base_codec::Json, k : String, fallback : String) -> String {
-  match builders_core::json_get_last(o, k) {
-    Some(base_codec::Json::Str(s)) => s
-    _ => fallback
-  }
+  match builders_core::json_get_last(o, k) { Some(base_codec::Json::Str(s)) => s, _ => fallback }
 }
 
 fn json_bool_field(o : base_codec::Json, k : String, fallback : Bool) -> Bool {
-  match builders_core::json_get_last(o, k) {
-    Some(base_codec::Json::Bool(b)) => b
-    _ => fallback
-  }
+  match builders_core::json_get_last(o, k) { Some(base_codec::Json::Bool(b)) => b, _ => fallback }
 }
 
 /// Asynchronous HTTP/1.1 + SSE + WebSocket server.

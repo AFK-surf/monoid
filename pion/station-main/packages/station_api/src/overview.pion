@@ -3,6 +3,7 @@
 // agentEnv secrets, or account/profile API keys or refresh tokens in `/overview` responses!
 
 import "base_codec"
+import "station_common"
 import "station_http"
 
 /// Mask a secret value matching TS `maskValue` (`station/src/ops/agent-env.ts`):
@@ -95,41 +96,7 @@ pub fn is_secret_key_or_value(key : String, value : String) -> Bool {
 }
 
 fn contains_ci(haystack : String, needle : String) -> Bool {
-  let hb = haystack.to_bytes()
-  let nb = needle.to_bytes()
-  let hn = hb.length()
-  let nn = nb.length()
-  if nn == 0 {
-    return true
-  }
-  if hn < nn {
-    return false
-  }
-  let mut i = 0
-  while i + nn <= hn {
-    let mut matched = true
-    let mut j = 0
-    while j < nn {
-      let mut ca = hb[i + j].to_int() & 0xFF
-      let mut cb = nb[j].to_int() & 0xFF
-      if ca >= 65 && ca <= 90 {
-        ca = ca + 32
-      }
-      if cb >= 65 && cb <= 90 {
-        cb = cb + 32
-      }
-      if ca != cb {
-        matched = false
-        break
-      }
-      j = j + 1
-    }
-    if matched {
-      return true
-    }
-    i = i + 1
-  }
-  false
+  station_common::str_contains(station_common::ascii_lower(haystack), station_common::ascii_lower(needle))
 }
 
 /// Render `agentEnv` sorted by key with secrets masked.

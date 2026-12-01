@@ -1,0 +1,137 @@
+// Unit tests for Kiro subscription credit allowance extraction, URL construction, and response parsing.
+
+import "base_codec"
+import "station_common"
+import "station_ops"
+
+test "kiro quota: auth_kv extraction handles social, OIDC, state profile ARN, and registration region" {
+  // Social token with explicit profile_arn and expires_at.
+  let social_rows = [
+    (
+      "kirocli:social:token",
+      "{\"access_token\":\"tok-social\",\"expires_at\":\"2026-12-01T07:19:14Z\",\"profile_arn\":\"arn:aws:codewhisperer:us-east-1:699475941385:profile/EHGA3GRVQMUK\"}",
+    ),
+  ]
+  match kiro_auth_from_kv(social_rows) {
+    Some((tok, region, arn, exp)) => {
+      if tok != "tok-social" || region != "us-east-1" || arn != Some("arn:aws:codewhisperer:us-east-1:699475941385:profile/EHGA3GRVQMUK") || exp.is_none() {
+        panic("unexpected social auth extraction")
+      }
+    }
+    None => panic("expected social auth")
+  }
+
+  // Social token without profile_arn falls back to default social ARN & us-east-1.
+  match kiro_auth_from_kv([("kirocli:social:token", "{\"access_token\":\"tok-2\"}")]) {
+    Some((tok, region, arn, _)) => {
+      if tok != "tok-2" || region != "us-east-1" || arn != Some(KIRO_DEFAULT_SOCIAL_ARN) {
+        panic("expected default social ARN fallback")
+      }
+    }
+    None => panic("expected fallback social auth")
+  }
+
+  // OIDC token pulls profile ARN from state and region from ARN / device-registration.
+  let oidc_rows = [
+    ("kirocli:odic:token", "{\"access_token\":\"tok-oidc\"}"),
+    ("kirocli:odic:device-registration", "{\"region\":\"eu-central-1\"}"),
+  ]
+  match kiro_auth_from_kv(oidc_rows, state_profile_json=Some("{\"arn\":\"arn:aws:codewhisperer:eu-central-1:111122223333:profile/ABC\"}")) {
+    Some((tok, region, arn, _)) => {
+      if tok != "tok-oidc" || region != "eu-central-1" || arn != Some("arn:aws:codewhisperer:eu-central-1:111122223333:profile/ABC") {
+        panic("unexpected OIDC auth extraction")
+      }
+    }
+    None => panic("expected OIDC auth")
+  }
+
+  // Missing / malformed tokens return None.
+  if kiro_auth_from_kv([("kirocli:social:token", "{bad json")]).is_some() {
+    panic("malformed token JSON must return None")
+  }
+}
+
+test "kiro quota: URL builder, credit formatter, and plan title normalizer" {
+  let u1 = kiro_quota_url("us-east-1", Some("arn:aws:codewhisperer:us-east-1:699475941385:profile/EHGA3GRVQMUK"))
+  if u1 != "https://q.us-east-1.amazonaws.com/getUsageLimits?origin=AI_EDITOR&resourceType=CREDIT&isEmailRequired=true&profileArn=arn%3Aaws%3Acodewhisperer%3Aus-east-1%3A699475941385%3Aprofile%2FEHGA3GRVQMUK" {
+    panic("unexpected kiro_quota_url: " + u1)
+  }
+  let u2 = kiro_quota_url("bad region!", None, base_override=Some("http://127.0.0.1:9999/"))
+  if u2 != "http://127.0.0.1:9999/getUsageLimits?origin=AI_EDITOR&resourceType=CREDIT&isEmailRequired=true" {
+    panic("unexpected override kiro_quota_url: " + u2)
+  }
+  if format_kiro_credit(1000.0) != "1000"
+  || format_kiro_credit(966.46) != "966.46"
+  || format_kiro_credit(12.5) != "12.5"
+  || format_kiro_credit(12.05) != "12.05"
+  || format_kiro_credit(-3.0) != "0" {
+    panic("unexpected format_kiro_credit result")
+  }
+  if kiro_plan_title("KIRO STUDENT") != Some("Kiro Student")
+  || kiro_plan_title("KIRO PRO+") != Some("Kiro Pro+")
+  || kiro_plan_title("Custom Tier") != Some("Custom Tier")
+  || kiro_plan_title("   ") != None {
+    panic("unexpected kiro_plan_title result")
+  }
+}
+
+test "kiro quota: parse_kiro_quota parses live KIRO STUDENT response, free trial, bonuses, and overage" {
+  let live_raw = "{\"daysUntilReset\":0,\"limits\":[],\"nextDateReset\":1798761600.0,\"overageConfiguration\":{\"overageLimit\":null,\"overageStatus\":\"DISABLED\"},\"subscriptionInfo\":{\"subscriptionTitle\":\"KIRO STUDENT\",\"type\":\"Q_DEVELOPER_STANDALONE_STUDENT\"},\"usageBreakdownList\":[{\"bonuses\":[],\"currentUsage\":33,\"currentUsageWithPrecision\":33.54,\"freeTrialInfo\":null,\"nextDateReset\":1798761600.0,\"resourceType\":\"CREDIT\",\"usageLimit\":1000,\"usageLimitWithPrecision\":1000.0}]}"
+  let live_json = match base_codec::json_parse(live_raw) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic("bad fixture: " + e)
+  }
+  let q = parse_kiro_quota(live_json, 1796100000000L, station_ops::Lang::En)
+  if station_common::json_str_field(q, "state") != Some("ok")
+  || station_common::json_str_field(q, "plan") != Some("Kiro Student") {
+    panic("expected ok state and Kiro Student plan")
+  }
+  let wins = jarr_field(q, "windows")
+  if wins.length() != 1
+  || station_common::json_str_field(wins[0], "label") != Some("每月")
+  || station_common::json_int_field(wins[0], "usedPercent") != Some(3)
+  || station_common::json_int64_field(wins[0], "resetsAt") != Some(1798761600000L)
+  || station_common::json_int_field(wins[0], "minutes") != Some(43200) {
+    panic("unexpected live window: " + base_codec::json_stringify(q))
+  }
+  match base_codec::json_get(q, "credits") {
+    Some(c) => {
+      if station_common::json_bool_field(c, "hasCredits") != Some(true)
+      || station_common::json_bool_field(c, "unlimited") != Some(false)
+      || station_common::json_str_field(c, "balance") != Some("966.46 / 1000") {
+        panic("unexpected live credits: " + base_codec::json_stringify(c))
+      }
+    }
+    None => panic("missing credits object")
+  }
+
+  // Free tier with active free trial + active bonus + overage enabled when depleted.
+  let trial_raw = "{\"overageConfiguration\":{\"overageStatus\":\"ENABLED\"},\"subscriptionInfo\":{\"subscriptionTitle\":\"KIRO FREE\"},\"usageBreakdownList\":[{\"resourceType\":\"CREDIT\",\"usageLimit\":0,\"currentUsage\":0,\"freeTrialInfo\":{\"freeTrialStatus\":\"ACTIVE\",\"usageLimitWithPrecision\":500.0,\"currentUsageWithPrecision\":500.0,\"freeTrialExpiry\":1799999999.0},\"bonuses\":[{\"status\":\"ACTIVE\",\"usageLimit\":100,\"currentUsage\":100},{\"status\":\"EXPIRED\",\"usageLimit\":999,\"currentUsage\":0}]}]}"
+  let trial_json = match base_codec::json_parse(trial_raw) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic("bad trial fixture: " + e)
+  }
+  let q2 = parse_kiro_quota(trial_json, 1796100000000L, station_ops::Lang::En)
+  let w2 = jarr_field(q2, "windows")
+  if w2.length() != 1
+  || station_common::json_str_field(w2[0], "label") != Some("试用")
+  || station_common::json_int_field(w2[0], "usedPercent") != Some(100)
+  || station_common::json_int64_field(w2[0], "resetsAt") != Some(1799999999000L) {
+    panic("unexpected trial window: " + base_codec::json_stringify(q2))
+  }
+  match base_codec::json_get(q2, "credits") {
+    Some(c) => {
+      if station_common::json_bool_field(c, "hasCredits") != Some(true)
+      || station_common::json_str_field(c, "balance") != Some("0 / 600") {
+        panic("unexpected trial/bonus credits: " + base_codec::json_stringify(c))
+      }
+    }
+    None => panic("missing credits")
+  }
+
+  // Empty response -> unavailable.
+  let q3 = parse_kiro_quota(base_codec::json_obj([]), 1796100000000L, station_ops::Lang::En)
+  if station_common::json_str_field(q3, "state") != Some("unavailable") {
+    panic("empty response must be unavailable")
+  }
+}

@@ -4,13 +4,16 @@ import { describe, test } from "node:test";
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmdirSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { devNull } from "node:os";
 import { delimiter, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { agyAllowance, agyModelWindows, agyScopeForModel, agyVerify, clipKeepingLinks } from "../src/accounts/agy-quota.ts";
+import { kiroAuthFromKv, kiroQuota, parseKiroQuota } from "../src/accounts/kiro-quota.ts";
 import { claudeOAuthToken, RefreshLock } from "../src/accounts/oauth.ts";
 import { readClaudeCredentials } from "../src/agents/machine-logins.ts";
 import { URLS } from "../src/accounts/profiles.ts";
 import { at, checkQuota, claudeUsage, claudeWithRefresh, codexQuota, codexUsage, codexWindows, machineUsage, windowLabel } from "../src/accounts/quota.ts";
 import { AGY_FILE_TOKENS, SESSIONS, agyAccountFile, agyConversations, agyHome, agyKeychain, agyToken, geminiDir } from "../src/agents/agy.ts";
+import { kiroAccountFile, kiroData } from "../src/agents/kiro.ts";
 import { tr } from "../src/ops/i18n.ts";
 import { platform } from "../src/platform/index.ts";
 import { hubConfig } from "../src/sessions/config.ts";
@@ -1094,5 +1097,164 @@ fi
     } finally {
       await p.close();
     }
+  });
+
+  test("Kiro subscription quota parses live GetUsageLimits response, free trial, bonuses, and auth_kv", () => {
+    const live = parseKiroQuota(
+      {
+        daysUntilReset: 0,
+        limits: [],
+        nextDateReset: 1798761600.0,
+        overageConfiguration: { overageLimit: null, overageStatus: "DISABLED" },
+        subscriptionInfo: { subscriptionTitle: "KIRO STUDENT", type: "Q_DEVELOPER_STANDALONE_STUDENT" },
+        usageBreakdownList: [
+          {
+            bonuses: [],
+            currentUsage: 33,
+            currentUsageWithPrecision: 33.54,
+            freeTrialInfo: null,
+            nextDateReset: 1798761600.0,
+            resourceType: "CREDIT",
+            usageLimit: 1000,
+            usageLimitWithPrecision: 1000.0,
+          },
+        ],
+      },
+      "en",
+    );
+    assert.equal(live.state, "ok");
+    assert.equal(live.plan, "Kiro Student");
+    assert.deepEqual(live.windows, [{ label: "每月", usedPercent: 3, resetsAt: 1798761600000, minutes: 30 * 24 * 60 }]);
+    assert.deepEqual(live.credits, { hasCredits: true, unlimited: false, balance: "966.46 / 1000" });
+
+    // Free tier with active free trial + active bonus + overage enabled when credits exhausted.
+    const trial = parseKiroQuota(
+      {
+        overageConfiguration: { overageStatus: "ENABLED" },
+        subscriptionInfo: { subscriptionTitle: "KIRO FREE" },
+        usageBreakdownList: [
+          {
+            resourceType: "CREDIT",
+            usageLimit: 0,
+            currentUsage: 0,
+            freeTrialInfo: {
+              freeTrialStatus: "ACTIVE",
+              usageLimitWithPrecision: 500.0,
+              currentUsageWithPrecision: 500.0,
+              freeTrialExpiry: 1799999999.0,
+            },
+            bonuses: [
+              { status: "ACTIVE", usageLimit: 100, currentUsage: 100 },
+              { status: "EXPIRED", usageLimit: 999, currentUsage: 0 },
+            ],
+          },
+        ],
+      },
+      "en",
+    );
+    assert.equal(trial.state, "ok");
+    assert.equal(trial.plan, "Kiro Free");
+    assert.deepEqual(trial.windows, [{ label: "试用", usedPercent: 100, resetsAt: 1799999999000 }]);
+    assert.deepEqual(trial.credits, { hasCredits: true, unlimited: false, balance: "0 / 600" });
+
+    // OIDC token pulls profile ARN from state['api.codewhisperer.profile'] and region from ARN/device-registration.
+    const oidc = kiroAuthFromKv(
+      [
+        ["kirocli:odic:token", JSON.stringify({ access_token: "oidc-tok" })],
+        ["kirocli:odic:device-registration", JSON.stringify({ region: "eu-central-1" })],
+      ],
+      JSON.stringify({ arn: "arn:aws:codewhisperer:eu-central-1:111122223333:profile/TEST" }),
+    );
+    assert.deepEqual(oidc, {
+      accessToken: "oidc-tok",
+      expiresAt: null,
+      region: "eu-central-1",
+      profileArn: "arn:aws:codewhisperer:eu-central-1:111122223333:profile/TEST",
+    });
+    assert.equal(kiroAuthFromKv([["kirocli:social:token", "{broken"]]), null);
+  });
+
+  test("Kiro subscription checkQuota reads SQLite read-only, refreshes via kiro-cli on 401/expiry, handles refusals, and respects legacy macOS fallback", async (t) => {
+    const dir = temp("kiro-quota");
+    const makeKiroDb = (dbPath: string, token: string, expiresAt: string, profileArn = "arn:aws:codewhisperer:us-east-1:699475941385:profile/EHGA3GRVQMUK") => {
+      mkdirSync(join(dbPath, ".."), { recursive: true });
+      const db = new DatabaseSync(dbPath);
+      db.exec("CREATE TABLE IF NOT EXISTS auth_kv (key TEXT PRIMARY KEY, value TEXT); CREATE TABLE IF NOT EXISTS state (key TEXT PRIMARY KEY, value BLOB);");
+      db.prepare("INSERT OR REPLACE INTO auth_kv (key, value) VALUES (?, ?)").run(
+        "kirocli:social:token",
+        JSON.stringify({ access_token: token, expires_at: expiresAt, profile_arn: profileArn }),
+      );
+      db.prepare("INSERT OR REPLACE INTO state (key, value) VALUES (?, ?)").run(
+        "api.codewhisperer.profile",
+        Buffer.from(JSON.stringify({ arn: profileArn }), "utf8"),
+      );
+      db.close();
+    };
+
+    const okBody = {
+      daysUntilReset: 0,
+      nextDateReset: 1798761600.0,
+      overageConfiguration: { overageStatus: "DISABLED" },
+      subscriptionInfo: { subscriptionTitle: "KIRO STUDENT" },
+      usageBreakdownList: [
+        { resourceType: "CREDIT", usageLimitWithPrecision: 1000.0, currentUsageWithPrecision: 33.54, nextDateReset: 1798761600.0, bonuses: [] },
+      ],
+    };
+    let handler: (auth: string | undefined) => { status: number; body: unknown } = () => ({ status: 200, body: okBody });
+    const p = await provider((req) => handler(req.headers.authorization as string | undefined));
+    t.after(p.close);
+    const urls = { ...URLS, kiroApi: p.base };
+
+    // 1. Happy path through checkQuota() with isolated profile DB.
+    const home = join(dir, "homes", "k1");
+    const dbPath = join(kiroData(home), "kiro-cli", "data.sqlite3");
+    const farFuture = "2099-01-01T00:00:00Z";
+    makeKiroDb(dbPath, "tok-valid", farFuture);
+    const profile = hubConfig({ profiles: [{ id: "k1", runtime: "kiro", home, access: { kind: "subscription" } }] }, dir).profiles[0]!;
+    const ok = await checkQuota(profile, { HOME: join(dir, "real-home") }, undefined, urls, "en");
+    assert.equal(ok.state, "ok");
+    assert.equal(ok.plan, "Kiro Student");
+    assert.equal(ok.credits?.balance, "966.46 / 1000");
+    assert.equal(p.asked.at(-1)!.method, "GET");
+    assert.equal(p.asked.at(-1)!.headers.authorization, "Bearer tok-valid");
+    assert.ok(p.asked.at(-1)!.url.startsWith("/getUsageLimits?origin=AI_EDITOR&resourceType=CREDIT&isEmailRequired=true&profileArn="));
+
+    // 2. HTTP 401 triggers one refresh via `kiro-cli whoami --format json`, re-reads SQLite, and succeeds.
+    const fakeCli = join(dir, "fake-kiro-cli");
+    script(
+      fakeCli,
+      `#!/usr/bin/env node\nconst { DatabaseSync } = require("node:sqlite");\nconst path = require("node:path");\nconst dbPath = path.join(process.env.KIRO_DATA_DIR, "data.sqlite3");\nconst db = new DatabaseSync(dbPath);\ndb.prepare("UPDATE auth_kv SET value = ? WHERE key = 'kirocli:social:token'").run(JSON.stringify({ access_token: "tok-refreshed", expires_at: ${JSON.stringify(farFuture)}, profile_arn: "arn:aws:codewhisperer:us-east-1:699475941385:profile/EHGA3GRVQMUK" }));\ndb.close();\nprocess.stdout.write(JSON.stringify({ email: "user@example.com" }) + "\\n");\n`,
+    );
+    makeKiroDb(dbPath, "tok-stale", farFuture);
+    p.asked.length = 0;
+    handler = (auth) => (auth === "Bearer tok-refreshed" ? { status: 200, body: okBody } : { status: 401, body: { message: "Token expired" } });
+    const refreshed = await kiroQuota(profile, { HOME: join(dir, "real-home"), PATH: process.env.PATH ?? "" }, urls, "en", { command: fakeCli, os: "linux" });
+    assert.equal(refreshed.state, "ok");
+    assert.deepEqual(p.asked.map((r) => r.headers.authorization), ["Bearer tok-stale", "Bearer tok-refreshed"]);
+
+    // 3. Refused (403 suspended) -> blocked; 429 -> unanswered; missing DB -> signedOut.
+    handler = () => ({ status: 403, body: { message: "Your account has been suspended" } });
+    assert.equal((await kiroQuota(profile, { HOME: join(dir, "real-home") }, urls, "en", { command: fakeCli, os: "linux" })).state, "blocked");
+    handler = () => ({ status: 429, body: { message: "Too many requests" } });
+    const throttled = await kiroQuota(profile, { HOME: join(dir, "real-home") }, urls, "en", { command: fakeCli, os: "linux" });
+    assert.equal(throttled.state, "unavailable");
+    assert.equal(throttled.unanswered, true);
+    const missingProfile = hubConfig({ profiles: [{ id: "empty", runtime: "kiro", home: join(dir, "homes", "empty"), access: { kind: "subscription" } }] }, dir).profiles[0]!;
+    const signedOut = await kiroQuota(missingProfile, { HOME: join(dir, "real-home") }, urls, "en", { command: fakeCli, os: "linux" });
+    assert.equal(signedOut.state, "unavailable");
+    assert.equal(signedOut.signedOut, true);
+
+    // 4. Legacy macOS profile (has account.json, no mac-home, no isolated DB) reads shared macOS DB; empty macOS profile does not leak it.
+    const realHome = join(dir, "mac-user-home");
+    makeKiroDb(join(realHome, "Library", "Application Support", "kiro-cli", "data.sqlite3"), "tok-mac-shared", farFuture);
+    const legacyHome = join(dir, "homes", "mac-legacy");
+    mkdirSync(join(legacyHome, "kiro"), { recursive: true });
+    writeFileSync(kiroAccountFile(legacyHome), JSON.stringify({ email: "legacy@gmail.com", method: "google" }));
+    const legacyProfile = hubConfig({ profiles: [{ id: "mac-legacy", runtime: "kiro", home: legacyHome, access: { kind: "subscription" } }] }, dir).profiles[0]!;
+    handler = (auth) => (auth === "Bearer tok-mac-shared" ? { status: 200, body: okBody } : { status: 401, body: {} });
+    const macLegacyRes = await kiroQuota(legacyProfile, { HOME: realHome }, urls, "en", { os: "macos", command: fakeCli });
+    assert.equal(macLegacyRes.state, "ok");
+    const macEmptyRes = await kiroQuota(missingProfile, { HOME: realHome }, urls, "en", { os: "macos", command: fakeCli });
+    assert.equal(macEmptyRes.signedOut, true);
   });
 });
