@@ -921,6 +921,16 @@ pub fn Files::is_sep_byte(self : Files, c : Int) -> Bool {
   c == 47 || (self.win() && c == 92)
 }
 
+pub fn is_win_abs_path(p : String) -> Bool {
+  let b = p.to_bytes()
+  if b.length() < 3 {
+    return false
+  }
+  let c = b[0].to_int() & 0xFF
+  let c2 = b[2].to_int() & 0xFF
+  ((c >= 65 && c <= 90) || (c >= 97 && c <= 122)) && (b[1].to_int() & 0xFF) == 58 && (c2 == 47 || c2 == 92)
+}
+
 pub fn Files::absolute(self : Files, p : String) -> Bool {
   let b = p.to_bytes()
   if b.length() == 0 {
@@ -929,12 +939,7 @@ pub fn Files::absolute(self : Files, p : String) -> Bool {
   if self.is_sep_byte(b[0].to_int() & 0xFF) {
     return true
   }
-  if !self.win() || b.length() < 3 {
-    return false
-  }
-  let c = b[0].to_int() & 0xFF
-  let is_alpha = (c >= 97 && c <= 122) || (c >= 65 && c <= 90)
-  is_alpha && (b[1].to_int() & 0xFF) == 58 && self.is_sep_byte(b[2].to_int() & 0xFF)
+  self.win() && is_win_abs_path(p)
 }
 
 pub fn Files::root_of(self : Files, p : String) -> String {
@@ -1333,51 +1338,45 @@ pub fn Files::each_line(self : Files, path : String, f : (String) -> Result[Unit
   }
 }
 
+fn strip_trailing_sep(s : String) -> String {
+  let b = s.to_bytes()
+  let n = b.length()
+  if n > 0 && ((b[n - 1].to_int() & 0xFF) == 47 || (b[n - 1].to_int() & 0xFF) == 92) { slice_bytes(b, 0, n - 1) } else { s }
+}
+
+fn replace_backslash(s : String) -> String {
+  let b = s.to_bytes()
+  let sb = StringBuilder::new()
+  for i in 0..<b.length() {
+    sb.write_byte(if (b[i].to_int() & 0xFF) == 92 { 47 as Byte } else { b[i] })
+  }
+  sb.to_string()
+}
+
 pub fn moved(files : Files, path : String, from : String, to : String) -> String {
-  if from == "" || from == to {
-    return path
-  }
-  let f = if str_has_suffix(from, files.sep) {
-    str_slice(from, 0, from.to_bytes().length() - files.sep.to_bytes().length())
-  } else {
-    from
-  }
-  if path == f {
-    return to
-  }
-  if str_has_prefix(path, f + files.sep) || str_has_prefix(path, f + "/") {
-    let pb = path.to_bytes()
-    files.join([to, slice_bytes(pb, f.to_bytes().length() + 1, pb.length())])
-  } else {
-    path
-  }
+  if from == "" || from == to { return path }
+  let f = strip_trailing_sep(from)
+  if path == f { return to }
+  let back = str_has_prefix(path, f + "\\")
+  if !back && !str_has_prefix(path, f + "/") { return path }
+  let pb = path.to_bytes()
+  let raw = slice_bytes(pb, f.to_bytes().length() + 1, pb.length())
+  let win_from = back || match str_find_byte(from, 92, 0) { Some(_) => true, None => false }
+  files.join([to, if win_from { replace_backslash(raw) } else { raw }])
 }
 
 pub fn carried_to(files : Files, path : String, from : String, to : String, room : Option[String]) -> String {
   let at = moved(files, path, from, to)
-  let project = match room {
-    Some(r) => locate::claude_project(r)
-    None => None
-  }
-  let p = match project {
-    Some(v) => v
+  let p = match room {
+    Some(r) => match locate::claude_project(r) { Some(v) => v, None => return at }
     None => return at
   }
-  if from == "" || at == path {
-    return at
-  }
-  let t = if str_has_suffix(to, files.sep) {
-    str_slice(to, 0, to.to_bytes().length() - files.sep.to_bytes().length())
-  } else {
-    to
-  }
+  if from == "" || at == path { return at }
+  let t = strip_trailing_sep(to)
   let atb = at.to_bytes()
   let tb = t.to_bytes()
-  if atb.length() <= tb.length() + 1 {
-    return at
-  }
-  let rest = slice_bytes(atb, tb.length() + 1, atb.length())
-  let rb = rest.to_bytes()
+  if atb.length() <= tb.length() + 1 { return at }
+  let rb = slice_bytes(atb, tb.length() + 1, atb.length()).to_bytes()
   let parts : Array[String] = []
   let mut start = 0
   for i in 0..<rb.length() {
@@ -1388,14 +1387,10 @@ pub fn carried_to(files : Files, path : String, from : String, to : String, room
     }
   }
   parts.push(slice_bytes(rb, start, rb.length()))
-  if parts.length() < 4 || !str_has_prefix(parts[0], "transcripts") || parts[1] != "claude" {
-    return at
-  }
+  if parts.length() < 4 || !str_has_prefix(parts[0], "transcripts") || parts[1] != "claude" { return at }
   parts[2] = p
   let all : Array[String] = [t]
-  for i in 0..<parts.length() {
-    all.push(parts[i])
-  }
+  for i in 0..<parts.length() { all.push(parts[i]) }
   files.join(all)
 }
 

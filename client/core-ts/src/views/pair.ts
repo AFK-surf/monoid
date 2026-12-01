@@ -920,7 +920,10 @@ export type Met = { id: string; d: Duplex; workspaces: string[]; until?: number;
 /// person on its own screen (`tryOne`'s `asking`), which the page says (`checkingText`). `elsewhere`: the person whose
 /// lock kept by their stations beside the one pinned here this try joins (`personalBegin`'s `elsewhere`), its only one;
 /// `told`, the devices it dials for it; `later`, what it says of itself only with the confirmation (`tryOne`).
-export type Trying = { elsewhere?: string; told?: readonly Device[]; later?: J; state: "finding" | "code" | "checking" | "wrong" | "none" | "failed" | "done"; asking?: boolean; left?: number; error?: string; lost?: boolean; approvedIn?: string[]; workspaces: string[]; met: Map<string, Met>; run: number; approvers?: Map<string, string[]>; credentialErrors?: Map<string, string>; lockMoved?: (ws: string) => void; lockSigned?: (ws: string) => void; lockReading?: (ws: string) => void; searching?: boolean; lastEnds?: CoreError[]; offReread?: boolean; answering?: Map<string, Deferred.Deferred<void>> };
+/// `unverified`: the people whose devices it dials are several geneses' the stations keep, none pinned here, as the read
+/// before it began said (personal-lock.ts `approversUnverified`), those devices kept: what the try goes by to its end,
+/// whatever a later read says (`approvedNow`, `signedAnyway`, `personalPairState`, views/lock.ts lockView's `pair`).
+export type Trying = { elsewhere?: string; told?: readonly Device[]; unverified?: Map<string, readonly Device[]>; later?: J; state: "finding" | "code" | "checking" | "wrong" | "none" | "failed" | "done"; asking?: boolean; left?: number; error?: string; lost?: boolean; approvedIn?: string[]; workspaces: string[]; met: Map<string, Met>; run: number; approvers?: Map<string, string[]>; credentialErrors?: Map<string, string>; lockMoved?: (ws: string) => void; lockSigned?: (ws: string) => void; lockReading?: (ws: string) => void; searching?: boolean; lastEnds?: CoreError[]; offReread?: boolean; answering?: Map<string, Deferred.Deferred<void>> };
 
 const tryings = new WeakMap<Inner, Trying>();
 let runs = 0;
@@ -1010,7 +1013,7 @@ function drop(y: Trying): void {
 /// the devices that may approve it in them: its person's own that sign, and the owners' and admins' while the person
 /// has none that signs (their first; as the checked lock says, where it checks out: views/pair.ts `placesFor`).
 /// `approvers`: those of each workspace.
-function waitingIn(inner: Inner, base: string): { workspaces: string[]; approvers: Map<string, string[]>; needsApp: string[] } {
+export function waitingIn(inner: Inner, base: string): { workspaces: string[]; approvers: Map<string, string[]>; needsApp: string[] } {
   const workspaces: string[] = [];
   const needsApp: string[] = [];
   const approvers = new Map<string, string[]>();
@@ -1059,7 +1062,11 @@ function waitingIn(inner: Inner, base: string): { workspaces: string[]; approver
       // own devices approve it, `carriedUnbound`)
       const first = inner.host.appKeys === true && (!known.members.has(sub) || (force.said === "on" && known.persons.get(sub) !== personal.root(sub))) && !carriedUnbound(inner, ws, sub);
       const here = [...known.devices.values()].filter((d) => d.id !== base && d.kind === "app" && typeof d.sign_key === "string" && (d.sub === sub || (first && ["owner", "admin"].includes(known.members.get(d.sub)?.role ?? ""))));
-      const ids = new Set([...here.map((d) => d.id as string), ...(inner.host.appKeys === true ? [] : personal.approvers(sub).map((d) => d.id))]);
+      // (a web page's own person's devices too, those of the lock it heard; never where they are several geneses' with
+      // none pinned, the stations' word alone, `approversUnverified`: a web page has no key to ask them with the
+      // confirmation, and the workspace's credential would go to them before any code)
+      const theirs = inner.host.appKeys === true || personal.approversUnverified?.(sub) === true ? [] : personal.approvers(sub).map((d) => d.id);
+      const ids = new Set([...here.map((d) => d.id as string), ...theirs]);
       ids.delete(base);
       approvers.set(ws, [...ids]);
       continue;
@@ -1349,6 +1356,9 @@ function begin(inner: Inner): Effect.Effect<unknown, CoreError> {
     const personal = inner.adb.personal();
     // (whom it dials for each of their own locks, by person: the page that waits names them, `personalBegin`)
     const personalApprovers = new Map(ownLocked.filter((sub) => personalSubs.includes(sub)).map((sub) => [personOf(sub), [...new Set(personal.approvers(sub).map((d) => d.id))].filter((id) => id !== base)] as const));
+    // (several geneses' devices and none pinned: the stations' word alone, kept with the try, `Trying`'s `unverified`)
+    const several = personalSubs.filter((sub) => personalApprovers.has(personOf(sub)) && personal.approversUnverified?.(sub) === true);
+    if (several.length > 0) y.unverified = new Map(several.map((sub) => [sub, personal.approvers(sub)]));
     // (none of their own where this device brings a log of its own to a moved workspace: `admitOf` there, as before)
     y.workspaces = [...workspaces, ...personalApprovers.keys()];
     y.approvers = new Map([...approvers, ...personalApprovers]);
@@ -1407,7 +1417,16 @@ function begin(inner: Inner): Effect.Effect<unknown, CoreError> {
               ? Object.hasOwn(fullHello.logs, sub)
               : Object.keys(logs).length === 1 && fullHello.log !== undefined
           )));
+        // (a device named only as one of several geneses' the stations keep, none pinned here, `approversUnverified`:
+        // told nothing of this one but whom it asks for, neither a workspace's credential nor its keys, its name or its
+        // box certificates, which go with the confirmation to the one whose code the person typed, `personalBegin`)
+        const unverifiedSubs = several;
+        if (unverifiedSubs.length > 0 && personalKey !== null) y.later = { label: baseHello.label, sign_key: baseHello.sign_key, personal: { subs: personalSubs, key: personalKey }, ...(boxed !== null ? { box: boxed.box, boxCerts: boxed.certs } : {}) };
+        const unverifiedOnly = (id: string): boolean =>
+          unverifiedSubs.some((sub) => (personalApprovers.get(personOf(sub)) ?? []).includes(id))
+          && ![...(y.approvers ?? new Map<string, string[]>())].some(([ws, ids]) => ids.includes(id) && (!isPerson(ws) || !unverifiedSubs.some((sub) => personOf(sub) === ws)));
         const helloFor = (id: string): J | null => {
+          if (y.later !== undefined && unverifiedOnly(id)) return laterHello(personalSubs);
           if (fullFits) return fullHello;
           const wsForId = new Set(y.workspaces.filter((ws) => (y.approvers?.get(ws) ?? []).includes(id)));
           return buildPairHelloForPeer(baseHello, credentials, logs, log, wsForId, (ws) => inner.workspaces.owner(ws));
@@ -1520,7 +1539,7 @@ function dial(inner: Inner, y: Trying, id: string, relays: string[], hello: J): 
         if (answer === null || answer._tag === "None" || !looking(inner, y) || !isObject(answer.value) || answer.value.t !== "code") {
           // A device from before hellos whose personal part comes with the confirmation (`personalBegin`'s `elsewhere`)
           // reads such a hello as asking it nothing: it says so without `later`, and its person is to update it there.
-          if (answer !== null && answer._tag === "Some" && isObject(answer.value) && answer.value.t === "no" && answer.value.error === "not_here" && answer.value.later !== true && y.later !== undefined && looking(inner, y)) {
+          if (answer !== null && answer._tag === "Some" && isObject(answer.value) && answer.value.t === "no" && answer.value.error === "not_here" && answer.value.later !== true && get(get(hello, "personal"), "later") === true && looking(inner, y)) {
             if (!(y.lastEnds ??= []).some((e) => e.code === "pair_old_app")) y.lastEnds.push(new CoreError("pair_old_app", "the trusted device's app is too old for this request"));
           }
           if (answer !== null && answer._tag === "Some" && isObject(answer.value) && answer.value.t === "no" && answer.value.error === "retry" && looking(inner, y)) {
@@ -1783,7 +1802,7 @@ function signedAnyway(inner: Inner, y: Trying, base: string, results: readonly T
     const look = Effect.gen(function* () {
       const within = asked(inner);
       const joins = (unheard ? [...roots] : []).filter(([sub]) => chains[sub] === undefined).map(([sub, of]) =>
-        Effect.map(Effect.orElseSucceed(personal.recoverJoined(sub, of, within, y.elsewhere === sub ? new Set(gone.filter((m) => m.roots?.[sub] !== undefined).map((m) => m.id)) : undefined), () => null), (chain) => {
+        Effect.map(Effect.orElseSucceed(personal.recoverJoined(sub, of, within, unverifiedIn(inner, sub, y) ? new Set(gone.filter((m) => m.roots?.[sub] !== undefined).map((m) => m.id)) : undefined), () => null), (chain) => {
           if (chain === null) return;
           chains[sub] = chain;
           for (const [ws, o] of inner.workspaces.owned()) if (o === sub && held(inner, ws)?.head != null) approvedHere(inner, ws);
@@ -1836,7 +1855,9 @@ function approvedNow(inner: Inner, y: Trying, by: string | null, approvedIn: rea
     for (const sub of subs) {
       const chain = arr(get(chains, sub)) as Entry[];
       if (chain.length === 0) continue;
-      if (y.elsewhere !== sub) yield* personal.joined(sub, chain);
+      // (nothing pinned and the stations keeping several geneses: none chosen by itself, the one of the device whose code
+      // was typed taken, and only with that device on it, personal-lock.ts `approvers`)
+      if (!unverifiedIn(inner, sub, y)) yield* personal.joined(sub, chain);
       else if (by !== null) yield* personal.joined(sub, chain, new Set([by]));
     }
     const theirs = [...inner.workspaces.owned()].filter(([ws, o]) => subs.has(o) && held(inner, ws)?.head != null).map(([ws]) => ws);
@@ -1936,7 +1957,20 @@ function rootsSaid(raw: unknown): Record<string, string> | null {
 /// locks as the read that decided it told them (`y.told`, personal-lock.ts `elsewhereDevices`: whom to dial and name,
 /// never whom a lock is taken from); else those of the lock it would join (`approvers`).
 function dialledFor(inner: Inner, sub: string, y: Trying | undefined): readonly Device[] {
-  return y !== undefined && y.elsewhere === sub ? (y.told ?? []) : inner.adb.personal().approvers(sub);
+  return y !== undefined && y.elsewhere === sub ? (y.told ?? []) : (y?.unverified?.get(sub) ?? inner.adb.personal().approvers(sub));
+}
+
+/// Whether whom try `y` dials for `sub` is the stations' word alone (`Trying`'s `elsewhere`, `unverified`); with no
+/// try of their lock, whether the devices that would be dialled are (personal-lock.ts `approversUnverified`).
+export function unverifiedIn(inner: Inner, sub: string, y: Trying | undefined): boolean {
+  if (y !== undefined && (y.elsewhere === sub || (y.unverified?.has(sub) ?? false))) return true;
+  if (y !== undefined && y.workspaces.includes(personOf(sub))) return false;
+  return inner.adb.personal().approversUnverified?.(sub) === true;
+}
+
+/// The hello of a new device whose personal part comes with the confirmation (`later`): whom it asks for alone.
+function laterHello(subs: readonly string[]): J {
+  return { t: "hello", v: 1, workspaces: [], kind: "app", build: ownBuild() || "0.1.0", label: "", sign_key: null, personal: { subs: [...subs], later: true } };
 }
 
 /// `adb.personalJoin`: this device asks the devices on its person's own locks to show one code, for all of `subs`.
@@ -1945,7 +1979,8 @@ function dialledFor(inner: Inner, sub: string, y: Trying | undefined): readonly 
 /// The code typed decides which lock is joined, and joining it leaves the one pinned here (`approvedNow`). Those devices
 /// are named by the stations alone: the hello says nothing of this one but whom it asks for, and what lets them put it on
 /// a lock (its keys, its name, its box certificates) goes only to the one whose code the person typed, with the
-/// confirmation (`tryOne`'s `later`; `serveTrusted`'s `laterOf`).
+/// confirmation (`tryOne`'s `later`; `serveTrusted`'s `laterOf`). So it asks too where nothing is pinned here and
+/// their stations keep several geneses (personal-lock.ts `approversUnverified`): whom it dials is their word alone.
 export function personalBegin(inner: Inner, subs: string[], elsewhere?: readonly Device[]): Effect.Effect<unknown, CoreError> {
   return Effect.gen(function* () {
     const personal = inner.adb.personal();
@@ -1964,6 +1999,8 @@ export function personalBegin(inner: Inner, subs: string[], elsewhere?: readonly
       y.elsewhere = asks[0]!;
       y.told = elsewhere;
     }
+    const several = elsewhere !== undefined ? [] : asks.filter((sub) => personal.approversUnverified?.(sub) === true);
+    if (several.length > 0) y.unverified = new Map(several.map((sub) => [sub, personal.approvers(sub)]));
     // (whom it dials, by person: the page that waits names them, views/lock.ts lockView's `pair`; 2026-11-17, a new app
     // whose other devices were all lost listed none, nothing on it saying which it had asked)
     y.approvers = new Map(asks.map((sub) => [personOf(sub), [...new Set(dialledFor(inner, sub, y).map((d) => d.id))]]));
@@ -1973,10 +2010,11 @@ export function personalBegin(inner: Inner, subs: string[], elsewhere?: readonly
     const relays = [...new Set([...(inner.cloudSync.relays ?? []), ...wsRelays])];
     // (the key it signs the workspaces' locks with: a device on the person's lock puts it in those where they bound it)
     const about = { label: prefs.deviceName(inner.data) ?? "", sign_key: signer.id, personal: { subs: asks, key }, ...(boxed !== null ? { box: boxed.box, boxCerts: boxed.certs } : {}) };
-    const hello = elsewhere === undefined
-      ? { t: "hello", v: 1, workspaces: [], kind: "app", build: ownBuild() || "0.1.0", ...about }
-      : { t: "hello", v: 1, workspaces: [], kind: "app", build: ownBuild() || "0.1.0", label: "", sign_key: null, personal: { subs: asks, later: true } };
-    if (elsewhere !== undefined) y.later = about;
+    const unverified = elsewhere !== undefined || several.length > 0;
+    const hello = unverified
+      ? laterHello(asks)
+      : { t: "hello", v: 1, workspaces: [], kind: "app", build: ownBuild() || "0.1.0", ...about };
+    if (unverified) y.later = about;
     y.searching = true;
     inner.runner.fork(
       Effect.gen(function* () {
@@ -1992,6 +2030,11 @@ export function personalBegin(inner: Inner, subs: string[], elsewhere?: readonly
 }
 
 export const personalProve = (inner: Inner, typed: string): Effect.Effect<unknown, CoreError> => prove(inner, typed);
+/// Whom this device dials, or would, to join `sub`'s own lock (`dialledFor`, the try's own where one is under way),
+/// and whether they are named by the stations alone (`unverifiedIn`): the lists before it asks and while it looks
+/// (`adbShare`'s `personal[].approvers`) say what the code step says.
+export const personalDialled = (inner: Inner, sub: string): readonly Device[] => dialledFor(inner, sub, tryings.get(inner));
+export const personalUnverified = (inner: Inner, sub: string): boolean => unverifiedIn(inner, sub, tryings.get(inner));
 export const personalCancel = (inner: Inner): void => cancel(inner);
 /// How far this device's try to join the person's own lock got (`adbShare`'s `personal.pair`). In a try of a lock kept
 /// elsewhere, the names of the devices showing a code are the stations' word alone, said so (`unverifiedText`).
@@ -2006,7 +2049,9 @@ export const personalPairState = (inner: Inner, sub: string): J => {
   const known = new Map(dialledFor(inner, sub, y).map((d) => [d.id, deviceText({ kind: "app", label: d.label })]));
   const person = personOf(sub);
   const showing = [...(y?.met.values() ?? [])].filter((m) => m.workspaces.includes(person)).map((m) => known.get(m.id) ?? "").filter((n) => n !== "");
-  return { ...at, showing, ...(y?.elsewhere === sub && showing.length > 0 ? { unverifiedText: t("core-misc.personal.elsewhereUnverified") } : {}) };
+  // (named by the stations alone: a lock kept elsewhere, or several geneses where nothing is pinned here)
+  const unverified = unverifiedIn(inner, sub, y);
+  return { ...at, showing, ...(unverified && showing.length > 0 ? { unverifiedText: t("core-misc.personal.elsewhereUnverified") } : {}) };
 };
 
 function cancel(inner: Inner): void {
@@ -2029,6 +2074,8 @@ export function install(_inner: Inner): void {
     y?.lockSigned?.(ws);
   };
   pairs.reading = (inner, ws) => tryings.get(inner)?.lockReading?.(ws);
+  pairs.dialled = personalDialled;
+  pairs.unverified = personalUnverified;
   pairs.waiting = (inner) => {
     const base = inner.meshNow()?.deviceId() ?? baseOf(inner);
     return base != null && waitingIn(inner, base).workspaces.length > 0;

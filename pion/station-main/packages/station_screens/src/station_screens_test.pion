@@ -354,3 +354,40 @@ test "adversarial P1-1 & P1-2 & P2-6: range-only read (3 MiB -> <=16B), zero-rea
     Err(_) => assert_true(false)
   }
 }
+
+test "screen_hub: canonical_screen_device keeps same device driving across path switches and preserves watchOnly hold" {
+  assert_eq(canonical_screen_device(Some("base-device-1"), "endpoint-relay-a"), "base-device-1")
+  assert_eq(canonical_screen_device(Some("base-device-1"), "endpoint-relay-b"), "base-device-1")
+  assert_eq(canonical_screen_device(Some(""), "endpoint-relay-a"), "endpoint-relay-a")
+  assert_eq(canonical_screen_device(None, "endpoint-relay-a"), "endpoint-relay-a")
+
+  let hub = ScreenHub::new()
+  hub.add(RegisteredSource::desktop("desktop", "Shared Host", 1920, 1080))
+  let dev1_a = canonical_screen_device(Some("base-device-1"), "endpoint-relay-a")
+  let dev1_b = canonical_screen_device(Some("base-device-1"), "endpoint-relay-b")
+  let dev2 = canonical_screen_device(Some("base-device-2"), "endpoint-phone")
+
+  let d1 = hub.drive("desktop", dev1_a, false, "Pat", 1000L)
+  assert_true(d1.control)
+  let v1 = hub.join("desktop", JoinParams::human("Pat", true, dev1_a, false), 1000L)
+
+  // Seamless link replacement on another relay endpoint keeps control without taken=true.
+  let d2 = hub.drive("desktop", dev1_b, false, "Pat", 1010L)
+  assert_true(d2.control)
+  assert_eq(d2.took.length(), 0)
+  let _ = hub.join("desktop", JoinParams::human("Pat", true, dev1_b, false), 1010L)
+
+  // Another physical device cannot steal control without taken=true.
+  let d_other = hub.drive("desktop", dev2, false, "Pat", 1020L)
+  assert_true(!d_other.control)
+
+  // watch_only sets a 90s hold keyed by canonical device id, so switching endpoints cannot bypass it.
+  let _ = hub.watch_only("desktop", v1, 2000L)
+  let d_held = hub.drive("desktop", dev1_b, false, "Pat", 2500L)
+  assert_true(!d_held.control)
+
+  // Explicit takeover with taken=true clears the hold and claims control.
+  let d_take = hub.drive("desktop", dev1_b, true, "Pat", 2600L)
+  assert_true(d_take.control)
+  hub.release_taking(d_take.taken_token)
+}

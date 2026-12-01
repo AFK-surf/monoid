@@ -1,0 +1,147 @@
+import "host_runtime"
+import "net"
+import "station_vault"
+
+extern "C" fn vault_entropy(buf : Ptr, n : Int) -> Int
+extern "C" fn vault_tls_server(fd : Int, cert : Ptr, key : Ptr) -> Ptr
+extern "C" fn vault_tls_client(fd : Int, host : Ptr, ca : Ptr) -> Ptr
+extern "C" fn vault_handshake(ssl : Ptr) -> Int
+extern "C" fn vault_tls_read(ssl : Ptr, buf : Ptr, n : Int) -> Int
+extern "C" fn vault_tls_write(ssl : Ptr, buf : Ptr, n : Int) -> Int
+extern "C" fn vault_tls_close(ssl : Ptr) -> Unit
+extern "C" fn vault_dial(url : Ptr, wake : Int, timeout : Int) -> Ptr
+extern "C" fn vault_dial_fd(curl : Ptr) -> Int
+extern "C" fn vault_dial_close(curl : Ptr) -> Unit
+
+fn entropy(n : Int) -> Result[Bytes, String] {
+  let p = ptr_alloc(n.to_int64())
+  let ok = vault_entropy(p, n)
+  let bytes = if ok == 1 { bytes_from_ptr(p, n) } else { Bytes::new(0) }
+  ptr_free(p)
+  if ok == 1 { Ok(bytes) } else { Err("cannot get random bytes") }
+}
+
+struct Connection {
+  fd : Int
+  reactor : host_runtime::Reactor[Int]
+  stream : host_runtime::Stream
+  stop : host_runtime::CancelToken
+  end_us : Int64
+  mut tls : Option[Ptr]
+}
+
+fn remaining(end_us : Int64) -> Int {
+  let us = end_us - clock_monotonic_us()
+  if us <= 0L { 0 } else { ((us + 999L) / 1000L).to_int() }
+}
+
+fn Connection::open(w : World, fd : Int, stop : host_runtime::CancelToken, end_us : Int64) -> Result[Connection, String] {
+  let r : host_runtime::Reactor[Int] = host_runtime::Reactor::open(w, stop)?
+  if !tcp_set_nonblock(w, fd, true) || !r.add(w, fd, fd, net::EV_READ) {
+    r.close(w)
+    return Err("cannot watch socket")
+  }
+  Ok(Connection::{ fd: fd, reactor: r, stream: host_runtime::Stream::new(fd), stop: stop, end_us: end_us, tls: None })
+}
+
+fn Connection::close(self : Connection, w : World) -> Unit {
+  match self.tls {
+    Some(s) => vault_tls_close(s)
+    None => ()
+  }
+  self.reactor.close(w)
+}
+
+fn Connection::check(self : Connection) -> Result[Unit, String] {
+  if host_runtime::cancelled(self.stop) { return Err("vault connection cancelled") }
+  if remaining(self.end_us) == 0 { return Err("vault connection timed out") }
+  Ok(())
+}
+
+fn Connection::wait_io(self : Connection, w : World, rc : Int) -> Result[Unit, String] {
+  self.check()?
+  if rc != -2 && rc != -3 { return Err("vault socket closed") }
+  if !self.reactor.interest(w, self.fd, rc == -2, rc == -3) { return Err("cannot watch vault socket") }
+  let events = self.reactor.wait(w, remaining(self.end_us))?
+  for event in events {
+    match event {
+      Source(_, _) => return Ok(())
+      _ => ()
+    }
+  }
+  Err("vault connection stopped")
+}
+
+fn Connection::handshake(self : Connection, w : World, ssl : Ptr) -> Result[Unit, String] {
+  if ptr_is_null(ssl) { return Err("cannot create TLS session") }
+  self.tls = Some(ssl)
+  while true {
+    self.check()?
+    let rc = vault_handshake(ssl)
+    if rc > 0 { return Ok(()) }
+    self.wait_io(w, rc)?
+  }
+  Err("TLS handshake failed")
+}
+
+fn Connection::read(self : Connection, w : World, n : Int) -> Result[String, String] {
+  while true {
+    self.check()?
+    match self.tls {
+      Some(s) => {
+        let p = ptr_alloc(n.to_int64())
+        let rc = vault_tls_read(s, p, n)
+        let got = if rc > 0 { bytes_from_ptr(p, rc).to_string() } else { "" }
+        ptr_free(p)
+        if rc >= 0 { return Ok(got) }
+        self.wait_io(w, rc)?
+      }
+      None => {
+        let buf = StringBuilder()
+        let rc = tcp_read_nb(w, self.fd, buf, n)
+        if rc >= 0 { return Ok(buf.to_string()) }
+        self.wait_io(w, rc)?
+      }
+    }
+  }
+  Err("vault read failed")
+}
+
+fn Connection::write(self : Connection, w : World, data : String) -> Result[Unit, String] {
+  let mut off = 0
+  while off < data.length() || self.stream.pending() > 0 {
+    self.check()?
+    match self.tls {
+      Some(s) => {
+        let part = data.slice(off, data.length())
+        let rc = vault_tls_write(s, part.as_cstr(), part.length())
+        if rc > 0 { off = off + rc } else { self.wait_io(w, rc)? }
+      }
+      None => {
+        off = off + self.stream.enqueue_from(data, off)
+        if !self.stream.drain(w) { return Err("vault write failed") }
+        if self.stream.pending() > 0 { self.wait_io(w, -3)? }
+      }
+    }
+  }
+  Ok(())
+}
+
+fn Connection::head(self : Connection, w : World, connect : Bool) -> Result[station_vault::ParsedHttpRequest, String] {
+  let buf = StringBuilder()
+  while true {
+    // Avoid consuming the TLS ClientHello following CONNECT. Inner HTTP can
+    // read in chunks because its parser preserves the prefix of the body.
+    let part = self.read(w, if connect { 1 } else { 8192 })?
+    if part == "" { return Err("incomplete HTTP header") }
+    buf.write_string(part)
+    if !connect || part == "\n" {
+      match station_vault::parse_http_head(buf.to_string().to_bytes())? {
+        Some(req) => return Ok(req)
+        None => ()
+      }
+    }
+    if buf.length() > 32768 { return Err("HTTP headers too large") }
+  }
+  Err("incomplete HTTP header")
+}

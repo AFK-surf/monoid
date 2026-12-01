@@ -18,6 +18,7 @@ static size_t append(char *p, size_t size, size_t count, void *opaque) {
     r->data = grown;
     r->capacity = cap;
   }
+  if (!n) return 0;
   memcpy(r->data + r->used, p, n);
   r->used += n;
   return n;
@@ -48,7 +49,10 @@ void *host_admin_http(const char *url, const char *bearer, const char *body, int
   curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &status);
   if (rc != CURLE_OK || status < 200 || status >= 300) {
     free(r.data); r.data = NULL;
-  } else *len = (int32_t)r.used;
+  } else {
+    if (!r.used && !r.data) r.data = malloc(1);
+    *len = (int32_t)r.used;
+  }
 done:
   curl_slist_free_all(h);
   curl_easy_cleanup(c);

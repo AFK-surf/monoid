@@ -76,7 +76,13 @@ test "a message's Markdown dragged over and copied: beside its words, HTML keepi
     @ui.words_picked(col)
     @controls.markdown_node(col, fn() { sample }) |> ignore
   })
-  let at = fn(s : String) { t.words().iter().find_first(fn(w) { w.0.contains(s) }) }
+  let at = fn(s : String) {
+    let words = t.words()
+    match words.search_by(fn(w) { w.0.contains(s) }) {
+      Some(i) => Some(words[i])
+      None => None
+    }
+  }
   guard at("今天的进度") is Some(first) && at("moon test") is Some(last) else {
     fail("not drawn: \{Repr(t.words())}")
   }
@@ -129,7 +135,7 @@ test "a paragraph of only the message's images: side by side as one row's height
   let text = @signals.signal("左边是新做法，右边是现在的：\n\n![](a.png) ![](b.png)\n")
   let widths : Map[String, Double] = Map([])
   let t = md_node_tester(390.0, 844.0, fn(col) {
-    @controls.markdown_node(col, fn() { text.get() }, files=fn(name) {
+    @controls.markdown_node(col, fn() { text.get() }, files=fn(name : String) {
       // a.png and b.png a little taller than wide, the wide ones twice as wide as high
       let r = if name.has_prefix("wide") { 2.0 } else { 0.64 }
       Some({

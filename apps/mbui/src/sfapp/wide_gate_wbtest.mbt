@@ -348,34 +348,49 @@ test "wide: while the device looks for its trusted devices, 没收到？重新�
 
 ///|
 test "a waiting device's code approved, no station having taken it yet: the code put away, its sentence said, not the done words" {
-  new_run()
-  let said = "批准设备 Pixel 9：已记下，等 Willow 上线后生效"
-  let answers : Array[(Result[Json, Json]) -> Unit] = []
-  let base = fixture("lock-code")
-  let src : Source = {
-    ..base,
-    call: fn(name, params, done) {
-      if name == "lock.pairCode" {
-        answers.push(done)
-      } else {
-        (base.call)(name, params, done)
-      }
-    },
+  for (lang, title, expected) in [
+    ("zh", "已批准", "等 Willow、Maple 或 Cedar 上线后，你就能进入这个 workspace。"),
+    ("en", "Approved", "You can open the workspace when Willow, Maple or Cedar comes online."),
+  ] {
+    new_run()
+    let said = if lang == "zh" { "Approval recorded on Pixel 9" } else { "批准设备 Pixel 9：已记下" }
+    let answers : Array[(Result[Json, Json]) -> Unit] = []
+    let base = fixture("lock-code")
+    let src : Source = {
+      ..base,
+      topic_read: fn(name, params) {
+        let topic = base.topic(name, params).get().snapshot()
+        if name == "prefs" {
+          { ..topic, value: Some({ "lang": Json::string(lang) }) }
+        } else {
+          topic
+        }
+      },
+      call: fn(name, params, done) {
+        if name == "lock.pairCode" {
+          answers.push(done)
+        } else {
+          (base.call)(name, params, done)
+        }
+      },
+    }
+    let t = @ui.Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2)
+    assert_true(t.ime().0)
+    t.type_text("123456")
+    assert_eq(answers.length(), 1)
+    answers[0](
+      Ok({
+        "t": "approved",
+        "workspaces": ["ws1"],
+        "failed": [],
+        "pending": { "id": "p9", "text": said, "state": "waiting", "stations": ["Willow", "Maple", "Cedar"] },
+      }),
+    )
+    t.run_for(@ui.move_most_ms)
+    assert_eq(@sfbase.toast_words(), expected)
+    assert_false(t.ime().0)
+    assert_true(t.find(expected) is Some(_))
+    assert_true(t.find(title) is Some(_))
+    assert_false(t.find(said) is Some(_))
   }
-  let t = @ui.Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2)
-  assert_true(t.ime().0)
-  t.type_text("123456")
-  assert_eq(answers.length(), 1)
-  answers[0](
-    Ok({
-      "t": "approved",
-      "workspaces": ["ws1"],
-      "failed": [],
-      "pending": { "id": "p9", "text": said, "state": "waiting", "stations": ["Willow"] },
-    }),
-  )
-  t.run_for(@ui.move_most_ms)
-  assert_eq(@sfbase.toast_words(), said)
-  assert_false(t.ime().0)
-  assert_true(t.find(said) is Some(_))
 }

@@ -1322,6 +1322,8 @@ pub struct Tree {
   mut gone : Bool
   /// the nodes said to go beside another (View::beside), as said (each let go is passed over, and dropped as placed)
   besides_at : Array[Int]
+  /// Floating margin items grouped by the view that owns the column.
+  priv margin_items : Map[NodeId, MarginItem]
   /// how wide each of them that is as wide as its anchor was made, by its index (View::beside's `Anchor`:
   /// Tree::beside_widened): the layout's own, never read by a binding; only those so in it
   beside_widths : Map[Int, Double]
@@ -1970,6 +1972,7 @@ pub fn Tree::new(
     point_stop: None,
     gone: false,
     besides_at: [],
+    margin_items: {},
     beside_widths: {},
     withins_at: [],
     withins_passing: false,
@@ -15990,6 +15993,9 @@ fn Tree::laid_out_inner(self : Tree, upto : Double) -> Unit {
       }
     }
     self.besides_placed()
+    if !self.margin_items.is_empty() {
+      self.margins_placed()
+    }
   }
   // (what changed of its look alone: its content, nothing else)
   for at in self.looks_due {

@@ -1,0 +1,193 @@
+// Cross-workspace chat sharing (xshare.session) with read-only / read-write scopes,
+// immediate revocation, and 6-hour idle lapse.
+
+pub let XSHARE_IDLE_MS : Int64 = 21600000L
+let MAX_STATIONS_PER_GRANT : Int = 64
+
+fn grant_key(host_ws : String, chat_id : String, target_ws : String) -> String {
+  host_ws + "|" + chat_id + "|" + target_ws
+}
+
+fn reply_key(session_key : String, peer_station : String) -> String {
+  session_key + "|" + peer_station
+}
+
+pub struct XShareState {
+  grants : Map[String, XShareGrant]
+  versions : Map[String, Int64]
+  revoked : Map[String, Bool]
+  replies : Map[String, Int64]
+}
+
+pub fn XShareState::new() -> XShareState {
+  XShareState::{
+    grants: Map::new(),
+    versions: Map::new(),
+    revoked: Map::new(),
+    replies: Map::new(),
+  }
+}
+
+pub fn XShareState::share_chat(
+  self : XShareState,
+  host_ws : String,
+  chat_id : String,
+  target_ws : String,
+  allowed_stations : Array[String],
+  mode : XShareMode,
+  title : String,
+  link : String,
+  now_ms : Int64,
+) -> Result[XShareGrant, (Int, String)] {
+  if host_ws.length() == 0 || chat_id.length() == 0 || target_ws.length() == 0 {
+    return Err((400, "xshare requires host_ws, chat_id, and target_ws"))
+  }
+  if host_ws == target_ws {
+    return Err((400, "cannot xshare a chat with its own workspace"))
+  }
+  if allowed_stations.length() == 0 || allowed_stations.length() > MAX_STATIONS_PER_GRANT {
+    return Err((400, "allowed_stations must have 1 to 64 entries"))
+  }
+  let key = grant_key(host_ws, chat_id, target_ws)
+  let next_ver = self.versions.get(key).unwrap_or(0L) + 1L
+  self.versions.set(key, next_ver)
+  let _ = self.revoked.remove(key)
+  let copy_stations : Array[String] = []
+  for s in allowed_stations {
+    copy_stations.push(s)
+  }
+  let grant = XShareGrant::{
+    host_workspace: host_ws,
+    chat_id: chat_id,
+    target_workspace: target_ws,
+    allowed_stations: copy_stations,
+    mode: mode,
+    version: next_ver,
+    title: title,
+    link: link,
+    last_used_ms: now_ms,
+  }
+  self.grants.set(key, grant)
+  Ok(grant)
+}
+
+pub fn XShareState::revoke_chat(
+  self : XShareState,
+  host_ws : String,
+  chat_id : String,
+  target_ws : String,
+) -> Bool {
+  let key = grant_key(host_ws, chat_id, target_ws)
+  if !self.grants.contains(key) {
+    return false
+  }
+  let _ = self.grants.remove(key)
+  let next_ver = self.versions.get(key).unwrap_or(0L) + 1L
+  self.versions.set(key, next_ver)
+  self.revoked.set(key, true)
+  true
+}
+
+pub fn XShareState::authorize_session(
+  self : XShareState,
+  peer_id : String,
+  peer_ws : String,
+  host_ws : String,
+  chat_id : String,
+  is_write : Bool,
+  now_ms : Int64,
+) -> Result[XShareGrant, (Int, String)] {
+  let key = grant_key(host_ws, chat_id, peer_ws)
+  let grant = match self.grants.get(key) {
+    Some(g) => g
+    None => {
+      if self.revoked.contains(key) {
+        return Err((403, "xshare_revoked"))
+      }
+      return Err((403, "xshare_not_shared"))
+    }
+  }
+  if now_ms - grant.last_used_ms > XSHARE_IDLE_MS {
+    let _ = self.grants.remove(key)
+    self.revoked.set(key, true)
+    return Err((403, "xshare_lapsed"))
+  }
+  let mut station_ok = false
+  for s in grant.allowed_stations {
+    if s == peer_id {
+      station_ok = true
+      break
+    }
+  }
+  if !station_ok {
+    return Err((403, "xshare_station_unauthorized"))
+  }
+  if is_write {
+    match grant.mode {
+      XShareMode::ReadOnly => return Err((403, "xshare_read_only"))
+      XShareMode::ReadWrite => ()
+    }
+  }
+  let refreshed = XShareGrant::{
+    host_workspace: grant.host_workspace,
+    chat_id: grant.chat_id,
+    target_workspace: grant.target_workspace,
+    allowed_stations: grant.allowed_stations,
+    mode: grant.mode,
+    version: grant.version,
+    title: grant.title,
+    link: grant.link,
+    last_used_ms: now_ms,
+  }
+  self.grants.set(key, refreshed)
+  Ok(refreshed)
+}
+
+pub fn XShareState::record_reply(self : XShareState, session_key : String, peer_station : String, now_ms : Int64) -> Unit {
+  self.replies.set(reply_key(session_key, peer_station), now_ms)
+}
+
+pub fn XShareState::can_reply(self : XShareState, session_key : String, peer_station : String, now_ms : Int64) -> Bool {
+  let key = reply_key(session_key, peer_station)
+  match self.replies.get(key) {
+    None => false
+    Some(last_ms) => {
+      if now_ms - last_ms > XSHARE_IDLE_MS {
+        let _ = self.replies.remove(key)
+        false
+      } else {
+        self.replies.set(key, now_ms)
+        true
+      }
+    }
+  }
+}
+
+pub fn XShareState::revoke_reply(self : XShareState, session_key : String, peer_station : String) -> Bool {
+  let key = reply_key(session_key, peer_station)
+  if !self.replies.contains(key) {
+    return false
+  }
+  let _ = self.replies.remove(key)
+  true
+}
+
+pub fn XShareState::list_grants(self : XShareState, host_ws : Option[String]) -> Array[XShareGrant] {
+  let out : Array[XShareGrant] = []
+  for key in self.grants.keys() {
+    match self.grants.get(key) {
+      Some(g) => {
+        match host_ws {
+          Some(ws) => {
+            if g.host_workspace == ws {
+              out.push(g)
+            }
+          }
+          None => out.push(g)
+        }
+      }
+      None => ()
+    }
+  }
+  out
+}

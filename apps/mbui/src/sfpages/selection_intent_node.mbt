@@ -22,6 +22,7 @@ fn open_selection_intent(
     heads_itself=true,
     // (read beside the chat: the chat under it still scrolls by the wheel while it stays where it opened)
     scrolls_under=true,
+    solid_panel=true,
     gone=fn() { @sfbase.selection_intent_reset() },
   )
 }
@@ -197,7 +198,7 @@ fn pinned_intent_card(parent : @view.View, src : Source, here : MessageNodeHere,
   let id = p.id
   parent.box(fn(card) {
     @sf.style_node(card, fn() { intent_pin_card })
-    @sf.glass_capsule_node(card, radius=Some(@sf.card_corner), panel=true) |> ignore
+    intent_card_surface(card)
     // (its head's last key in its top right corner, concentric with the card's: as far in from the top and the right
     // as the card's corner is round past the key's)
     let corner_in = @sf.card_corner - intent_pin_btn / 2.0
@@ -362,9 +363,13 @@ fn intent_note_lits(draft : String, row : String) -> Array[(String, Int64, Strin
 let intent_note_row : @view.Lent[(@view.View, () -> Int)] = @view.Lent::new()
 
 ///|
+// kept across runs: a lending key. Each chat list owns its margin.
+let intent_note_margin : @view.Lent[@view.View] = @view.Lent::new()
+
+///|
 /// Keep the paragraph's path within its slice. Opening the margin rebuilds the row.
 fn intent_note_anchor(p : @ui.WordsPicked) -> (Int, Array[Int], Int) {
-  guard @ui.view_tree() is Some(tree) && tree.view_of(p.ends_in) is Some(words) &&
+  guard @ui.view_tree() is Some(tree) && p.first_in is Some(first) && tree.view_of(first) is Some(words) &&
     words.lent(intent_note_row) is Some((row, slice)) else { return (0, [], 0) }
   let path : Array[Int] = []
   let mut child = words
@@ -374,23 +379,20 @@ fn intent_note_anchor(p : @ui.WordsPicked) -> (Int, Array[Int], Int) {
     path.push(i)
     child = parent
   }
-  (slice(), path.rev(), if p.ends_at_start { p.first_at } else { (p.last_at - 1).max(0) })
+  (slice(), path.rev(), p.first_at)
 }
 
 ///|
-/// Distance from the card's normal stack position to the selected line after text reflow.
-fn intent_note_shift(row : @view.View, cell : @view.View, note : @sfbase.IntentNote) -> Double {
+/// Find the first character again after opening the gutter rebuilds the row.
+fn intent_note_piece(row : @view.View, note : @sfbase.IntentNote) -> (@view.View, (Double, Double) -> (Double, Double, Double, Double)?)? {
   let (_, path, at) = note.anchor
-  guard !path.is_empty() else { return 0.0 }
+  guard !path.is_empty() else { return None }
   let mut words = row
   for i in path {
-    guard words.kids().get(i) is Some(child) else { return 0.0 }
+    guard words.kids().get(i) is Some(child) else { return None }
     words = child
   }
-  match words.piece_offset_from(cell, @ui.runs_piece(words, at, at + 1)) {
-    Some((_, y)) => y
-    None => 0.0
-  }
+  Some((words, @ui.runs_piece(words, at, at + 1)))
 }
 
 ///|
@@ -408,22 +410,9 @@ fn intent_notes_node(
   p.show(fn() { !notes().is_empty() }, at_once=true, fn(o) {
     o.over_at(By(fn() { (None, Some(top()), Some(intent_note_edge), None) })) |> ignore
     @sf.style_node(o, fn() { intent_notes_column })
-    let cells : Map[Int, @view.View] = Map([])
+    guard p.lent(intent_note_margin) is Some(margin) else { return }
     o.each(notes, fn(n) { n.id }, fn(cell, n) {
-      let id = n.get().id
-      cells[id] = cell
-      cell.owns(fn() { cells.remove(id) }) |> ignore
-      cell.moved_by(fn(_, _, _) {
-        // Each later card keeps at least the natural stack gap below the preceding card.
-        let mut dy = 0.0
-        for note in notes() {
-          if cells.get(note.id) is Some(c) {
-            dy = @sf.dmax(dy, intent_note_shift(p, c, note))
-          }
-          if note.id == id { break }
-        }
-        (0.0, dy)
-      }, fn(_, _) { 0.0 }) |> ignore
+      cell.in_margin(margin, gap=@ui.Space::S2.px(), fn() { intent_note_piece(p, n.get()) }) |> ignore
       intent_note_card(cell, src, here, origin, fn() { n.get() })
     })
   })
@@ -450,7 +439,7 @@ fn intent_note_card(parent : @view.View, src : Source, here : MessageNodeHere, o
     })
     |> ignore
     @sf.style_node(card, fn() { intent_note_card_style })
-    @sf.glass_capsule_node(card, radius=Some(@sf.card_corner), panel=true) |> ignore
+    intent_card_surface(card)
     let corner_in = @sf.card_corner - intent_pin_btn / 2.0
     card.padding(Is((intent_pin_side_in, corner_in, corner_in, intent_pin_side_in))) |> ignore
     card.box(fn(head) {

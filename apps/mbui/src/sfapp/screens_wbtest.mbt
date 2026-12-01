@@ -34,15 +34,20 @@ fn text_mac(mode : String) -> (String, String)? {
   let lines = []
   let mut hash = ""
   let mut inside = false
-  for v in @sfscreens.text_mac().split("\n") {
+  for sv in @sfscreens.text_mac().split("\n") {
+    let v = sv.to_owned()
     if v.has_prefix("# ") {
       inside = v.has_prefix(head)
       if inside {
         // # MODE FRAME TIME WIDTH HEIGHT SCALE HASH STABLE
-        hash = v.split(" ").map(fn(p) { p.to_owned() }).to_array().get(7).unwrap_or("")
+        let parts : Array[String] = []
+        for p in v.split(" ") {
+          parts.push(p.to_owned())
+        }
+        hash = parts.get(7).unwrap_or("")
       }
     } else if inside {
-      lines.push(v.to_owned())
+      lines.push(v)
     }
   }
   if lines.length() == 0 {
@@ -56,9 +61,13 @@ fn text_mac(mode : String) -> (String, String)? {
 /// The times of the frames the Mac drew for a screen (its section's DRAWHASH lines), oldest first.
 fn mac_frame_times(section : String) -> Array[Double] {
   let out = []
-  for v in section.split("\n") {
+  for sv in section.split("\n") {
+    let v = sv.to_owned()
     guard v.has_prefix("DRAWHASH ") else { continue }
-    let parts = v.split(" ").map(fn(p) { p.to_owned() }).to_array()
+    let parts : Array[String] = []
+    for p in v.split(" ") {
+      parts.push(p.to_owned())
+    }
     match (try Some(@json.parse(parts.get(2).unwrap_or(""))) catch { _ => None }) {
       Some(Number(d, ..)) => out.push(d)
       _ => ()

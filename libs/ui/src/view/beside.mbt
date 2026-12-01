@@ -1273,16 +1273,57 @@ pub fn[T : Eq] View::keeps_width(
 }
 
 ///|
-/// The origin of a piece relative to another view during placement or drawing.
-/// Both views must already have a layout in the same tree.
-pub fn View::piece_offset_from(
+priv struct MarginItem {
+  group : NodeId
+  gap : Double
+  anchor : () -> (View, (Double, Double) -> (Double, Double, Double, Double)?)?
+}
+
+///|
+/// Keep the item's horizontal layout and align its top with a piece of another view.
+/// Items in the same margin follow their anchors in reading order, with at least `gap` between them.
+pub fn View::in_margin(
   self : View,
-  other : View,
-  piece : (Double, Double) -> (Double, Double, Double, Double)?,
-) -> (Double, Double)? {
-  guard physical_equal(self.tree, other.tree) && self.live() is Some(anchor) &&
-    self.tree.laid_origin(self.id()) is Some((x, y)) &&
-    self.tree.laid_origin(other.id()) is Some((ox, oy)) else { return None }
-  // Placement uses this pass's geometry. Asking for a new measurement here can re-enter layout.
-  piece(anchor.flex.width, anchor.flex.height).map(fn(r) { (x + r.0 - ox, y + r.1 - oy) })
+  group : View,
+  gap~ : Double,
+  anchor : () -> (View, (Double, Double) -> (Double, Double, Double, Double)?)?,
+) -> View {
+  let id = self.id()
+  self.tree.margin_items[id] = { group: group.id(), gap, anchor }
+  self.owns(fn() { self.tree.margin_items.remove(id) })
+}
+
+///|
+/// Place the whole margin after layout and scrolling have placed its paragraphs. Each item keeps its own hit box.
+fn Tree::margins_placed(self : Tree) -> Unit {
+  let groups : Map[NodeId, Array[(Double, Double, View, Double)]] = Map([])
+  for id, item in self.margin_items {
+    guard self.view_of(id) is Some(cell) && self.held_from_root(id.at) &&
+      !self.laid_out_nowhere(id) && self.window_place(id.at) is Some((cx, cy, cs)) && cs > 0.0 else { continue }
+    let (x, y) = match (item.anchor)() {
+      Some((words, piece)) if words.live() is Some(n) &&
+        self.window_place(words.at) is Some((wx, wy, ws)) && piece(n.lw, n.lh) is Some(rect) =>
+        (wx + ws * rect.0, wy + ws * rect.1)
+      _ => (cx, cy - cs * self.nodes[id.at].look.dy)
+    }
+    let group = groups.get_or_init(item.group, fn() { [] })
+    group.push((y, x, cell, item.gap))
+  }
+  for _, group in groups {
+    group.sort_by(fn(a, b) {
+      if a.0 != b.0 { a.0.compare(b.0) } else if a.1 != b.1 { a.1.compare(b.1) } else { a.2.at.compare(b.2.at) }
+    })
+    let mut foot = -@double.infinity
+    for (top, _, cell, gap) in group {
+      let n = self.nodes[cell.at]
+      guard self.window_place(cell.at) is Some((_, cy, scale)) && scale > 0.0 else { continue }
+      let y = dmax(top, foot + scale * gap)
+      let delta = (y - cy) / scale
+      if delta.abs() > 0.001 {
+        n.look.dy = n.look.dy + delta
+        self.place(cell.at)
+      }
+      foot = y + scale * n.lh
+    }
+  }
 }

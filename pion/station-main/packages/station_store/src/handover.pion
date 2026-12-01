@@ -101,24 +101,22 @@ pub fn bump_ts(ts : String) -> String {
 
 /// Rewrite a path prefix from `from_data` to `to_data` (`handover.ts` `moved`).
 pub fn moved_path(path : String, from_data : String, to_data : String) -> String {
-  if from_data.length() == 0 || from_data == to_data {
-    return path
-  }
-  let f = if station_common::str_has_suffix(from_data, "/") {
-    str_slice_bytes(from_data, 0, from_data.to_bytes().length() - 1)
+  if from_data.length() == 0 || from_data == to_data { return path }
+  let f = strip_trailing_sep(from_data)
+  if path == f { return to_data }
+  let back = path.starts_with(f + "\\")
+  if !back && !path.starts_with(f + "/") { return path }
+  let raw = str_slice_bytes(path, f.to_bytes().length() + 1, path.to_bytes().length())
+  let to_win = station_common::str_contains(to_data, "\\")
+  let rest = if to_win {
+    replace_sep_byte(raw, 47, 92)
+  } else if back || station_common::str_contains(from_data, "\\") {
+    replace_sep_byte(raw, 92, 47)
   } else {
-    from_data
+    raw
   }
-  if path == f {
-    return to_data
-  }
-  let f_slash = f + "/"
-  if path.starts_with(f_slash) {
-    let rest = str_slice_bytes(path, f_slash.to_bytes().length(), path.to_bytes().length())
-    let base = if station_common::str_has_suffix(to_data, "/") { to_data } else { to_data + "/" }
-    return base + rest
-  }
-  path
+  let base = strip_trailing_sep(to_data)
+  if rest.length() == 0 { to_data } else { base + (if to_win { "\\" } else { "/" }) + rest }
 }
 
 pub struct HandedRecord {
@@ -382,11 +380,7 @@ pub fn chat_page(
     )
   }
   if table == "usage_files" {
-    let after_path = cursor_str(after_cursor)
-    return db.all(
-      "SELECT * FROM usage_files WHERE session = ?1 AND path > ?2 ORDER BY path LIMIT ?3",
-      [target_id, base_codec::json_str(after_path), base_codec::json_int(limit)],
-    )
+    return chat_page_usage_files(db, target_id, cursor_str(after_cursor), limit)
   }
   if table == "session_usage" {
     return db.all("SELECT * FROM session_usage WHERE session = ?1", [target_id])

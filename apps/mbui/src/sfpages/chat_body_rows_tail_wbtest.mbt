@@ -50,7 +50,13 @@ test "a chat's rows made again from what came at its end are the rows made anew"
   let at = rows_tail_end(read0)
   guard at > 0 && read0[at - 1] is Said(last) else { fail("the chat has no message") }
   // (one in pieces, as an agent's long answer is, where the chat has one: made again as such)
-  let long = read0.iter().find_first(fn(e) { chat_body_pieces(e).map(fn(ps) { ps.length() > 1 }).unwrap_or(false) })
+  let mut long : Entry? = None
+  for e in read0 {
+    if chat_body_pieces(e).map(fn(ps) { ps.length() > 1 }).unwrap_or(false) {
+      long = Some(e)
+      break
+    }
+  }
   let faults : Array[String] = []
   let come = fn(m : Message, k : Int) -> Message {
     { ..m, seq: m.seq + 1000.0 + k.to_double(), ts: m.ts + ".9\{k}" }

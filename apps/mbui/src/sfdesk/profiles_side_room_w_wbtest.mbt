@@ -768,12 +768,22 @@ test "stations_side_node: reconnecting, incompatible, no-meters fallback, touch 
     initial_route == Some(Route::Station("ws1/st1")),
     msg="default station route should follow core order",
   )
+  let mut has_st1 = false
+  let mut has_st3 = false
+  for a in follow_asks {
+    if a.1.get("station") == Some(Json::string("ws1/st1")) {
+      has_st1 = true
+    }
+    if a.1.get("station") == Some(Json::string("ws1/st3")) {
+      has_st3 = true
+    }
+  }
   assert_true(
-    follow_asks.iter().any(fn(a) { a.1.get("station") == Some(Json::string("ws1/st1")) }),
+    has_st1,
     msg="place_reads must pre-read the exact station opened by place_route (ws1/st1)",
   )
   assert_false(
-    follow_asks.iter().any(fn(a) { a.1.get("station") == Some(Json::string("ws1/st3")) }),
+    has_st3,
     msg="place_reads must not pre-read a different station than place_route",
   )
   @settings.local_station_heard("")

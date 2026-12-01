@@ -692,7 +692,7 @@ function placeAll(index: CarryIndex, dataDir: string, from: string, fresh: (path
         there = lstatSync(path);
       } catch {}
       if ("link" in f) {
-        const target = isAbsolute(f.link) ? moved(f.link, index.dataDir, dataDir) : f.link;
+        const target = isAbsolute(f.link) || /^[A-Za-z]:[\\/]/.test(f.link) ? moved(f.link, index.dataDir, dataDir) : f.link;
         if (there !== null) {
           if (there.isSymbolicLink() && readlinkSync(path) === target) {
             kept++;
