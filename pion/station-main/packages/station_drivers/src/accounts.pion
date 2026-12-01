@@ -1,7 +1,4 @@
 // Accounts, model catalog, multi-vendor quota & reset parsing (`claude`, `codex`,
-// `agy`, `opencode`, `kimi`, `colab`, `cursor`, `copilot`), pace weights, cooldowns,
-// and profile selection / failover with local + cross-station `maxConcurrentSessions`
-// slot coordination.
 
 import "base_codec"
 import "crypto"
@@ -15,8 +12,6 @@ pub let MIN_WEIGHT : Double = 0.01
 pub let CAPPED_ACCOUNT_MAX_PACE : Double = 1.0
 pub let DEFAULT_NEW_SUBSCRIPTION_MAX_CONCURRENT_SESSIONS : Int = 8
 
-// ---------------------------------------------------------------------------
-// Model Catalog (`station/src/accounts/catalog.ts`)
 // ---------------------------------------------------------------------------
 
 pub struct ModelCost {
@@ -102,8 +97,6 @@ pub fn ModelCatalogStore::facts(self : ModelCatalogStore, model : String) -> Opt
   None
 }
 
-// ---------------------------------------------------------------------------
-// Multi-vendor Quota, Resets, and Pace
 // ---------------------------------------------------------------------------
 
 pub struct QuotaWindow {
@@ -229,28 +222,7 @@ pub fn window_label(minutes : Option[Int], fallback : String) -> String {
   }
 }
 
-pub fn is_account_blocked(text : String) -> Bool {
-  let lower = ascii_lower(text)
-  any_contains(
-    lower,
-    [
-      "on hold",
-      "restricted",
-      "suspend",
-      "disabled",
-      "deactivat",
-      "banned",
-      "terminated",
-      "violat",
-      "can't receive replies",
-      "cannot receive replies",
-      "verification portal",
-    ],
-  )
-}
-
 /// Parse Claude OAuth usage response (5-hour, weekly, scoped Fable, extra_usage,
-/// and `juniper_tide` / `cedar_ember` limit resets).
 pub fn parse_claude_usage(body : base_codec::Json) -> ProfileQuota {
   let windows : Array[QuotaWindow] = []
   let keys : Array[(String, String, Int)] = [
@@ -437,40 +409,6 @@ pub fn parse_codex_credits(result : base_codec::Json) -> Option[QuotaCredits] {
   }
 }
 
-/// Parse Codex `account/rateLimits/read` windows (`primary`, `secondary`).
-pub fn parse_codex_windows(result : base_codec::Json) -> Array[QuotaWindow] {
-  let limits = match json_get_field(result, "rateLimits") {
-    Some(rl) => rl
-    None => result
-  }
-  let out : Array[QuotaWindow] = []
-  let pairs : Array[(String, String, Int)] = [("primary", "5 小时", 300), ("secondary", "每周", WEEK_MINUTES)]
-  for i in 0..<pairs.length() {
-    let (k, fallback, def_mins) = pairs[i]
-    match json_get_field(limits, k) {
-      Some(w) => {
-        let mins = match json_get_num(w, "windowDurationMins") {
-          Some(n) => if n > 0.0 { n.to_int() } else { def_mins }
-          None => def_mins
-        }
-        let used = match json_get_num(w, "usedPercent") {
-          Some(u) => percent_clamped(u)
-          None => 0
-        }
-        out.push(QuotaWindow::{
-          label: window_label(Some(mins), fallback),
-          used_percent: used,
-          resets_at: parse_epoch_ms(json_get_field(w, "resetsAt")),
-          minutes: Some(mins),
-          model_scope: None,
-        })
-      }
-      None => ()
-    }
-  }
-  out
-}
-
 pub fn agy_scope_for_model(model : String) -> String {
   let bare = normalize_model_key(model)
   if bare == "" || str_starts_with(bare, "gemini") || str_starts_with(bare, "gemma") {
@@ -526,25 +464,6 @@ fn parse_epoch_ms(item : Option[base_codec::Json]) -> Option[Int64] {
   }
 }
 
-pub fn spend_scopes(runtime : String, model : String) -> Array[String] {
-  let bare = normalize_model_key(model)
-  if runtime == "claude" && (str_contains(bare, "fable") || str_contains(bare, "mythos")) {
-    return ["Fable", ""]
-  }
-  if runtime == "agy" {
-    if bare == "" || str_starts_with(bare, "gemini") || str_starts_with(bare, "gemma") {
-      if str_contains(bare, "argon") {
-        return ["gemini", "Argon"]
-      }
-      return ["gemini"]
-    }
-    return ["3p"]
-  }
-  [""]
-}
-
-// ---------------------------------------------------------------------------
-// Cooldowns, Pool Signals, Concurrency Slots & Profile Selection / Failover
 // ---------------------------------------------------------------------------
 
 pub struct AccountCooldown {
@@ -581,7 +500,6 @@ pub fn AccountCooldowns::is_cooling(self : AccountCooldowns, profile_id : String
 }
 
 /// Injectable signals for profile selection, including local + cross-station
-/// active session slots (`local_active + remote_active`) for `maxConcurrentSessions`.
 pub struct PoolSignals {
   pub now_ms : Int64
   pub health_fn : (String) -> ProfileHealth
@@ -735,19 +653,16 @@ pub fn quota_within_windows(quota : Option[ProfileQuota], now_ms : Int64) -> Boo
 }
 
 /// Whether a profile's quota has meaningful headroom below the near-exhausted cliff
-/// (`station/src/sessions/pool.ts` `hasHeadroom` 1:1).
 pub fn quota_has_headroom(quota : Option[ProfileQuota], now_ms : Int64) -> Bool {
   quota_used_max(quota, now_ms) < NEAR_EXHAUSTED_PERCENT
 }
 
 /// Whether a subscription's quota is healthy enough to pull a session back off a
-/// billed-per-use fallback (`station/src/sessions/pool.ts` `canReturnToPaid` 1:1).
 pub fn quota_can_return_to_paid(quota : Option[ProfileQuota], now_ms : Int64) -> Bool {
   quota_has_headroom(quota, now_ms) || quota_overage_credits(quota)
 }
 
 /// Whether a post-rate-limit cooldown recorded at `spent_at_ms` is cleared by `quota`
-/// or by `spent_for_ms` elapsing (`station/src/sessions/accounts.ts` `healthOf`/`scopeSpentAt` 1:1).
 pub fn spent_cleared_by_quota(
   spent_at_ms : Int64,
   quota : Option[ProfileQuota],
@@ -828,7 +743,6 @@ pub fn profile_usable(h : ProfileHealth, now_ms : Int64) -> Bool {
 }
 
 /// Formats a numeric balance string with comma thousands separators and up to 2 fractional digits
-/// stripped of trailing zeros (`client/core-ts/src/format.ts` `decimal` 1:1).
 pub fn format_credits_decimal(text : String) -> String {
   let s = str_trim(text)
   let bs = s.to_bytes()
@@ -1075,8 +989,6 @@ pub fn overage_window_since_ms(quota : Option[ProfileQuota], now_ms : Int64) -> 
 }
 
 /// Pick the best profile matching `station/src/sessions/pool.ts` `pickProfile`,
-/// respecting paid-first tiers, healthy quota preference, local+cross-station
-/// `maxConcurrentSessions` caps, urgency weights, and least-recently-picked tie-breaking.
 pub fn pick_profile(
   candidates : Array[Profile],
   model : Option[String],
@@ -1300,7 +1212,6 @@ pub fn failover_profile(
 }
 
 /// 1:1 aligned with `station/src/sessions/config.ts` `profilesFor`:
-/// filters enabled profiles supporting `runtime` and allowed in `workspace` (given `home_workspace`).
 pub fn profiles_for(
   profiles : Array[Profile],
   runtime : RuntimeKind,
@@ -1318,7 +1229,6 @@ pub fn profiles_for(
 }
 
 /// Workspace-scoped profile selection: enforces `profiles_for` (enabled + runtime + `allowed_in`)
-/// before ranking candidates via `pick_profile`.
 pub fn pick_profile_for_workspace(
   profiles : Array[Profile],
   runtime : RuntimeKind,
@@ -1333,7 +1243,6 @@ pub fn pick_profile_for_workspace(
 }
 
 /// Workspace-scoped profile selection enforcing station-level `disabledRuntimes` (`56d3d84e5b` #8793):
-/// refuses immediately when `runtime` is disabled on this station.
 pub fn pick_profile_for_workspace_checked(
   profiles : Array[Profile],
   runtime : RuntimeKind,
@@ -1352,8 +1261,6 @@ pub fn pick_profile_for_workspace_checked(
 }
 
 // ---------------------------------------------------------------------------
-// Antigravity CLI `directQuota` policy (`f5bbb1cbf3` #8859)
-// ---------------------------------------------------------------------------
 
 /// Default for `agyQuota(..., direct)`: `false` unless explicitly turned on (`Some(true)`).
 pub fn agy_quota_uses_direct(direct : Option[Bool]) -> Bool {
@@ -1364,7 +1271,6 @@ pub fn agy_quota_uses_direct(direct : Option[Bool]) -> Bool {
 }
 
 /// Whether `profile` should use direct Google Cloud Code API quota fallback beside `agy -p /usage`.
-/// Only true for Antigravity CLI subscription profiles with `direct_quota == true`.
 pub fn agy_direct_quota_enabled(p : Profile) -> Bool {
   let is_agy = match p.runtime {
     Some(r) => runtime_kind_eq(r, RuntimeKind::Agy)
@@ -1374,8 +1280,6 @@ pub fn agy_direct_quota_enabled(p : Profile) -> Bool {
 }
 
 /// Resolve `directQuota` on profile save (`station/src/accounts/index.ts`):
-/// returns `Some(true)` only when explicitly turned on (or preserved `true`); returns `None`
-/// when `false` or omitted so only the default's opposite (`true`) is written to `config.json`.
 pub fn agy_direct_quota_for_save(given : Option[Bool], existing : Option[Bool]) -> Option[Bool] {
   let resolved = match given {
     Some(b) => b
@@ -1388,7 +1292,6 @@ pub fn agy_direct_quota_for_save(given : Option[Bool], existing : Option[Bool]) 
 }
 
 /// Overview view value for `directQuota`: `Some(p.direct_quota)` only for Antigravity CLI
-/// subscription profiles, `None` (omitted) for all other profiles.
 pub fn agy_direct_quota_view(p : Profile) -> Option[Bool] {
   let is_agy = match p.runtime {
     Some(r) => runtime_kind_eq(r, RuntimeKind::Agy)

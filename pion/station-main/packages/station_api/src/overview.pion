@@ -1,12 +1,9 @@
 // `GET /overview` aggregation with strict secret masking (`station/src/api/overview.ts`).
-// Invariant: NEVER leak plaintext backup S3 keys, MCP env/header secrets, Slack/Feishu/connect tokens,
-// agentEnv secrets, or account/profile API keys or refresh tokens in `/overview` responses!
 
 import "base_codec"
 import "station_http"
 
 /// Mask a secret value matching TS `maskValue` (`station/src/ops/agent-env.ts`):
-/// empty -> `""`, `<= 8` codepoints -> `"••••"`, else first 5 codepoints + `"…"` + last 4 codepoints.
 pub fn mask_secret(value : String) -> String {
   if value.length() == 0 {
     return ""
@@ -179,7 +176,6 @@ pub struct McpServerOverviewInput {
 }
 
 /// Sanitize managed MCP servers (`station/src/tools/managed-mcp-config.ts` `maskMap`):
-/// masks EVERY env value and EVERY header value (sorted by key) so no credential ever leaks.
 pub fn sanitize_mcp_servers(servers : Array[McpServerOverviewInput]) -> base_codec::Json {
   let out : Array[base_codec::Json] = []
   let mut i = 0
@@ -284,8 +280,6 @@ pub struct ProfileOverviewInput {
 }
 
 /// Redact a `LoginJob` JSON object for non-manager / read-only viewers:
-/// managers see full interactive sign-in fields (`url`, `userCode`, `error`); non-managers NEVER see
-/// authorize URLs, one-time device codes, OAuth tokens, or raw CLI stdout/stderr error tails.
 pub fn redact_login_job_json(job : base_codec::Json, manages : Bool, lang : Lang = Lang::En) -> base_codec::Json {
   if manages {
     return job
@@ -322,7 +316,6 @@ pub fn redact_login_job_json(job : base_codec::Json, manages : Bool, lang : Lang
 }
 
 /// Sanitize account profiles for a specific viewer role: expose only `hasKey` / masked hint,
-/// NEVER raw `apiKey` or `refreshToken`, and redact `login.url`/`login.userCode` for non-managers.
 pub fn sanitize_profiles_for_viewer(profiles : Array[ProfileOverviewInput], manages : Bool, lang : Lang = Lang::En) -> base_codec::Json {
   let out : Array[base_codec::Json] = []
   let mut i = 0
@@ -574,7 +567,6 @@ pub fn OverviewInput::minimal() -> OverviewInput {
 }
 
 /// Per-broadcast scratch cache shared across all viewers of one overview flush round (`#9013`),
-/// avoiding rebuilding identical station-wide and workspace-scoped subtrees once per device.
 pub struct OverviewRound {
   pub cache : Map[String, base_codec::Json]
 }
@@ -602,7 +594,6 @@ pub fn round_cached(
 }
 
 /// Build the viewer-scoped `/overview` JSON payload with all secrets masked, optionally sharing
-/// station-wide and workspace-scoped subtrees across viewers within one `OverviewRound` (`#9013`).
 pub fn build_overview_in_round(
   input : OverviewInput,
   viewer : Viewer,

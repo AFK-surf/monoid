@@ -1,6 +1,4 @@
 // Cloud state persistence (`cloud.json`), lock/pending/joined lock files, fork choice,
-// membership/rig/lock queries, and `join_workspace` (for Wave 12 `station_rig`).
-// 1:1 with `station/src/cloud/state.ts` and `station/src/cli.ts` (`joinWorkspace`, `nameJoinedLock`).
 
 import "base_codec"
 import "station_common"
@@ -119,9 +117,6 @@ pub struct KeptLock {
 }
 
 /// Effective lock state in force for a workspace (1:1 with `Cloud.locked` in `station/src/cloud/state.ts`).
-/// For moved workspaces (`moved {root}`), `waiting == true` while the root log or bodies have not yet arrived.
-/// `word` is the canonical state word for cache invalidation (`Some(head)` for non-moved locks, SHA-256 of
-/// canonical effective state for moved locks, `None` if broken or canonicalization fails).
 pub struct EffectiveLock {
   pub state : Option[lock::LockState]
   pub waiting : Bool
@@ -958,7 +953,6 @@ fn parse_entry_array(v : Option[form::Json], strict : Bool) -> Result[Array[form
 }
 
 /// Read pinned lock from `lock.json` or `locks/<ws>.json`.
-/// Returns `None` if file absent; `Some(KeptLock { entries: [], aside: [], state: None })` if broken or unreadable!
 pub fn read_lock(
   data : String,
   fs : CloudFs,
@@ -1015,7 +1009,6 @@ pub fn read_lock(
 }
 
 /// Persisted `person-chains.json` document preserving `chains`, `heard`, and `aside` losslessly
-/// (1:1 with `station/src/mesh/person-chains.ts`).
 pub struct PersonChainsDoc {
   pub chains : Array[(String, Array[form::Json])]
   pub heard : Option[form::Json]
@@ -1027,7 +1020,6 @@ pub struct PersonChainsDoc {
 }
 
 /// Read persisted personal lock chains + `heard` + `aside` from `<data>/mesh/person-chains.json`.
-/// Supports both `{ "chains": { "<genesis>": [...] }, "heard": {...}, "aside": {...} }` and legacy `{ "<genesis>": [...] }`.
 pub fn read_person_chains_doc(
   data : String,
   fs : CloudFs,
@@ -1362,7 +1354,6 @@ pub fn CloudStore::open(
 }
 
 /// Reload ONLY `cloud.json` from disk if its raw content changed since the last load or `save_state`.
-/// Returns `false` when unchanged (avoids redundant parsing and never re-verifies `lock.json`).
 pub fn CloudStore::reload_state_if_changed(self : CloudStore) -> Bool {
   let sp = state_path(self.data, sep=self.sep)
   let raw_opt = match (self.fs.read_text)(sp) {
@@ -1407,7 +1398,6 @@ pub fn CloudStore::reload_state_if_changed(self : CloudStore) -> Bool {
 }
 
 /// Reload ONLY `lock.json` from disk if its raw content changed since the last load or `keep_lock`,
-/// then re-filter the roster with `refilter(now_secs)`. Returns `false` when unchanged.
 pub fn CloudStore::reload_lock_if_changed(self : CloudStore, now_secs : Double) -> Bool {
   let lp = lock_path(self.data, sep=self.sep)
   let raw_opt = match (self.fs.read_text)(lp) {
@@ -1425,7 +1415,6 @@ pub fn CloudStore::reload_lock_if_changed(self : CloudStore, now_secs : Double) 
 }
 
 /// Reload `cloud.json` and pinned lock caches from disk after an external or join update
-/// (1:1 with Node `Cloud.reload(true)`).
 pub fn CloudStore::reload(self : CloudStore) -> Bool {
   let prev_ws : Option[String] = match self.state {
     Some(s) => if s.workspace.length() > 0 { Some(s.workspace) } else { None }
@@ -1534,7 +1523,6 @@ pub fn CloudStore::chain(self : CloudStore, ws : Option[String] = None) -> Optio
 }
 
 /// The most recent turned-off workspace lock log kept on disk (`<lock>.off`), when no active
-/// lock is pinned for `ws` (1:1 with `Cloud.lockOff` in `station/src/cloud/state.ts`).
 pub fn CloudStore::lock_off(self : CloudStore, ws : Option[String] = None) -> Option[Kept] {
   if self.lock_of(ws) is Some(_) {
     return None
@@ -1574,7 +1562,6 @@ pub fn CloudStore::set_person_chains(self : CloudStore, chains : Array[(String, 
 }
 
 /// Where `stillfail lock reset --person` asks the station to set persons' chains aside (`{"subs": [...]}`), beside
-/// `person-chains.json` (1:1 with `person-chains.ts` `resetsPath`).
 pub fn person_resets_path(data : String, sep : String = "/") -> String {
   nodepath::join(sep, [mesh_dir(data, sep=sep), "person-reset.json"])
 }
@@ -1698,9 +1685,6 @@ pub fn CloudStore::set_person_room(self : CloudStore, sub : String, n : Int) -> 
 }
 
 /// The room `stillfail lock reset --person` asked for at the machine, granted (1:1 with `person-chains.ts`
-/// `applyResets`): the request taken by rename, so none is taken twice nor one written meanwhile lost; the room kept
-/// with the chains, written by this process alone. Run by the daemon (at its start and as the mesh directory's watch
-/// tells it was written), never by a command at the machine. How much room it granted.
 pub fn CloudStore::apply_person_resets(self : CloudStore) -> Int {
   let at = person_resets_path(self.data, sep=self.sep)
   let taking = at + ".taking"
@@ -1749,9 +1733,6 @@ pub fn CloudStore::apply_person_resets(self : CloudStore) -> Int {
 }
 
 /// Compute the canonical SHA-256 state word for a moved workspace's effective `LockState`
-/// (1:1 with Node `station/src/cloud/state.ts:993-998`). Includes `on`, `origins`, `rp_id`,
-/// `cloud_keys`, `members`, `persons`, `devices` (including `dev.sign_key`!), and `stations`.
-/// Returns `None` if canonical serialization fails (never falls back to `st.head`).
 pub fn compute_moved_state_word(on : String, st : lock::LockState) -> Option[String] {
   let m_keys = sort_str_array(st.members.keys())
   let m_arr : Array[form::Json] = []
@@ -1971,11 +1952,6 @@ pub fn CloudStore::take_bodies(
 }
 
 /// Effective lock state in force for `ws` (1:1 with `Cloud.locked` in `station/src/cloud/state.ts`).
-/// `now_secs` is required (never defaults to 0.0) so web-device `exp` and `web_skew_secs` are always enforced.
-/// When the pinned chain ends in `moved {root}`, computes effective state via `state4_moved`:
-/// - `"off"` -> `None` (unlocked)
-/// - `"on"` -> `Some(EffectiveLock { state: Some(s4.lock), waiting: false })`
-/// - `"not on"` / `"no root"` -> `Some(EffectiveLock { state: Some(state4(...).lock), waiting: true })`
 pub fn CloudStore::locked(
   self : CloudStore,
   now_secs : Double,
@@ -2042,8 +2018,6 @@ pub fn CloudStore::locked(
 }
 
 /// What `ws`'s signed list says, on or off (1:1 with `Cloud.list` in `station/src/cloud/state.ts`):
-/// where its chain moved, returns the state made of the bodies for BOTH `"on"` and `"off"`
-/// (or `waiting: true` where there is none yet), else its chain's state.
 pub fn CloudStore::list(
   self : CloudStore,
   now_secs : Double,
@@ -2080,9 +2054,6 @@ pub fn CloudStore::list(
 }
 
 /// The person logs `ws`'s state is made of where its chain moved (1:1 with `Cloud.needs` in
-/// `station/src/cloud/state.ts`): empty when no lock is pinned, disabled, or unmoved; otherwise
-/// contains `root`, every person log bound in the effective `state4_moved` state, and every kept
-/// personal log carrying a `kind == "ws"` statement tagged for `(ws_id, genesis)`.
 pub fn CloudStore::needs(
   self : CloudStore,
   now_secs : Double,
@@ -2153,7 +2124,6 @@ pub fn CloudStore::needs(
 }
 
 /// Effective roster state for `ws`: while a moved workspace is `waiting`, falls back to the pinned
-/// pre-move chain's roster so stations can still sync logs and bodies (`Cloud.rosterOf`).
 pub fn CloudStore::roster_of(
   self : CloudStore,
   now_secs : Double,
@@ -2222,12 +2192,6 @@ pub fn CloudStore::lock_kept(self : CloudStore, ws : Option[String] = None) -> A
 }
 
 /// Single atomic commit entry point for a home workspace's control-plane roster snapshot
-/// (`workspace`, `peers`, `gateways`, `peers_current`, `reached`, `rosters_said`).
-/// Ensures `home_plane` is ALWAYS bound to `st.workspace` AFTER home resolution:
-/// - When `wrong_home == true` (locked station refused a foreign workspace in the `state` frame),
-///   never installs the foreign workspace's peers/gateways into `home_plane` or `st.peers`.
-/// - Otherwise binds `home_plane` to `(st.workspace, peers, gateways)` and writes the
-///   lock-filtered result into `st.peers` / `st.gateway_keys`.
 pub fn CloudStore::commit_home_roster(
   self : CloudStore,
   frame_ws : Option[String],
@@ -2254,7 +2218,6 @@ pub fn CloudStore::commit_home_roster(
   }
   if !ws_ok {
     // Foreign workspace frame while locked station retains `cur_ws`: preserve existing `cur_ws`
-    // snapshot (discarding any stale snapshot from another workspace) and re-filter `cur_ws`.
     match self.home_plane {
       Some(hp) => {
         if hp.workspace != cur_ws {
@@ -2350,8 +2313,6 @@ pub fn CloudStore::filtered(
 }
 
 /// The stations the control plane lists in `ws` (the home one when `ws` is `None`) that the lock
-/// in force there leaves out (1:1 with `Cloud.unprotected` in `station/src/cloud/state.ts:1123-1128`).
-/// Empty without a lock, with a broken lock, and for home until the control plane's first roster.
 pub fn CloudStore::unprotected(
   self : CloudStore,
   now_secs : Double,
@@ -2486,9 +2447,6 @@ pub fn CloudStore::left_out(self : CloudStore, ws : String, now_secs : Double) -
 }
 
 /// Re-filter home `state.peers` and `state.gateway_keys` in place against the active home lock
-/// (1:1 with `Cloud.refilter` in `station/src/cloud/state.ts`). Snapshots unfiltered plane lists
-/// bound to `s.workspace` first when not already set for this workspace so a subsequent fork or
-/// lock disable can restore previously filtered peers without bleeding across a home switch.
 pub fn CloudStore::refilter(self : CloudStore, now_secs : Double) -> Unit {
   match self.state {
     Some(s) => {
@@ -2683,8 +2641,6 @@ pub fn is_legacy_stillfail_origin(origin : String) -> Bool {
 }
 
 /// Switch a legacy still.fail station's cloud origin to monoid (`https://app.monoid.build`),
-/// persisting `cloud.json`. Returns `Ok(true)` if updated, `Ok(false)` if already on monoid,
-/// or `Err((status, msg))` on validation / eligibility / IO errors.
 pub fn CloudStore::switch_to_monoid_origin(
   self : CloudStore,
   target : String,
@@ -2743,10 +2699,6 @@ pub fn CloudStore::save_state(self : CloudStore) -> Result[Unit, String] {
 }
 
 /// The lock's state after entry `h`, built from the nearest cached state in `states` along its parents.
-/// 1:1 with `stateAt` in `station/src/cloud/state.ts`.
-/// The lock's state after entry `h`, built from the nearest cached state in `states` along its parents.
-/// Fails closed with `Err(reason)` on missing parent, cycle, or invalid ancestor (never returns `None`
-/// to silently bypass clock/signature checks on long chains).
 fn state_at(
   h : String,
   find : (String) -> Option[form::Json],
@@ -2830,7 +2782,6 @@ enum OnAgainResult {
 }
 
 /// A lock turned off here (`off`, its genesis `g`) with `brought` taken into what was kept of it:
-/// if fork choice now picks a branch that is not disabled, re-enable it (1:1 with `onAgain` in `state.ts`).
 fn on_again(
   off : OffRecord,
   g : String,
@@ -2929,8 +2880,6 @@ fn refusal_of(
 }
 
 /// Pin a workspace lock or take additional entries (1:1 with `Cloud.keepLock`).
-/// `now_secs` is explicit (never silently defaulted to `None`): pass `Some(now)` for live
-/// network/device validation so expired web device signatures are rejected on both sequential and fork paths.
 pub fn CloudStore::keep_lock(
   self : CloudStore,
   entries : Array[form::Json],
@@ -3262,7 +3211,6 @@ pub fn CloudStore::take_lock(
 }
 
 /// Promote a joined workspace `ws` to home, optionally demoting the old home to joined.
-/// Propagates every directory-creation and atomic-rename error (never swallows persistence failures).
 pub fn CloudStore::succeed(self : CloudStore, ws : String, demote_old_home : Bool = false) -> Result[Bool, String] {
   match (self.chain(ws=None), self.chain(ws=Some(ws))) {
     (Some(_), None) => return Ok(false)
@@ -3339,7 +3287,6 @@ pub fn reset_lock(data : String, fs : CloudFs, now_secs : Int64, sep : String = 
 }
 
 /// 1:1 with `station/src/cli.ts` `nameJoinedLock`.
-/// Returns `Ok("pending" | "kept" | "set aside" | "kept another")`, propagating persistence errors.
 pub fn name_joined_lock(
   data : String,
   fs : CloudFs,
@@ -3392,10 +3339,6 @@ pub fn name_joined_lock(
 }
 
 /// Prepared two-phase join request returned by `prepare_join_workspace`.
-/// Separating pre-checks + request construction from response application lets non-blocking
-/// HTTP callers (e.g. `whole_daemon_live_ops`) enforce every local invariant BEFORE network I/O
-/// and reuse the exact `/v1/stations/join` URL, signed body (`"locks": true`), and workspace-preserving
-/// state update logic without duplicating a single line.
 pub struct PreparedJoinRequest {
   pub state : CloudState
   pub provider : Provider
@@ -3407,8 +3350,6 @@ pub struct PreparedJoinRequest {
 }
 
 /// Phase 1 of `join_workspace`: run all local pre-checks (enrolled, not removed, locked-workspace
-/// requirement) and build the `/v1/stations/join` URL and signed JSON request bodies (one per
-/// `plane.enroll_prefixes`, always including `"locks": true`).
 pub fn prepare_join_workspace(
   data : String,
   fs : CloudFs,
@@ -3442,7 +3383,6 @@ pub fn prepare_join_workspace(
     return Err("this station is in no workspace: enroll it first")
   }
   // A station with any locked workspace joins locked workspaces only (always uses effective state,
-  // including moved workspaces backed by persisted person-chains.json & bodies).
   let now_f = now_secs.to_double()
   let cs = match store {
     Some(s) => s
@@ -3516,7 +3456,6 @@ pub fn prepare_join_workspace(
 }
 
 /// Phase 2 of `join_workspace`: validate the HTTP response from `/v1/stations/join` and atomically
-/// update `state.json` + lock files while preserving all existing workspace memberships.
 pub fn apply_join_workspace_response(
   data : String,
   fs : CloudFs,
@@ -3605,7 +3544,6 @@ pub fn apply_join_workspace_response(
         (pending_lock_path(data, sep=sep), joined_pending_path(data, old_home, sep=sep)),
       ]
       // Stage copies of old home lock files under `joined/<old_home>/` BEFORE mutating `cloud.json`
-      // so an abrupt crash before `write_state` NEVER leaves old `cloud.json` with missing home locks.
       let staged_dests : Array[String] = []
       let remove_after_commit : Array[String] = []
       let rollback_staged = fn() -> Unit {
@@ -3817,9 +3755,6 @@ pub fn apply_join_workspace_response(
 }
 
 /// Join one more workspace using its one-time token (1:1 with `station/src/cli.ts` `joinWorkspace`).
-/// Consumed directly by Wave 12 `station_rig`.
-/// `post_redeem`: `(url, body_json) -> Result[(status_code, response_text), String]`.
-/// Pass `store = Some(cs)` so moved workspaces (`moved {root}`) are checked by effective state (`locked`).
 fn norm_relay_entry_url(url : String) -> String {
   let b = url.to_bytes()
   let mut end = b.length()

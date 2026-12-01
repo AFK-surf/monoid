@@ -6,7 +6,6 @@ import "mime"
 import "url"
 
 /// Listener source for `HttpServer`.
-/// All listeners are strictly local (loopback 127.0.0.1, Unix launcher inherited fd, or Unix socket).
 pub enum ListenSource {
   Loopback(Int)
   InheritedFd(Int)
@@ -162,7 +161,6 @@ pub fn header_contains_token_ci(value : String, token : String) -> Bool {
 }
 
 /// Parsed HTTP/1.1 request delivered to server handlers.
-/// Note: `path` is the raw request target path (not percent-decoded).
 pub struct HttpRequest {
   pub conn_id : Int
   pub method : String
@@ -178,7 +176,6 @@ pub struct HttpRequest {
 }
 
 /// Parse request target (`origin-form`, `asterisk-form`, or `absolute-form`) using `pion-packages/url`.
-/// Preserves exact path for origin-form (e.g. `//evil.com/foo`) and `OPTIONS *` without base-URL normalization.
 pub fn parse_request_target(target : String) -> (String, String, url::QueryParams) {
   if ascii_starts_with_ci(target, "http://") || ascii_starts_with_ci(target, "https://") {
     match url::Url::parse(target) {
@@ -357,7 +354,6 @@ pub fn HttpResponse::error(status : Int, message : String) -> HttpResponse {
 }
 
 /// Infer MIME type from file path extension (via `mime::mime_from_extension`)
-/// with magic-byte sniffing fallback (`mime::sniff_mime`).
 pub fn infer_content_type(path : String, data : Bytes) -> String {
   let pb = path.to_bytes()
   let mut slash = -1
@@ -383,10 +379,6 @@ pub fn infer_content_type(path : String, data : Bytes) -> String {
     return mime::sniff_mime(data)
   }
   "application/octet-stream"
-}
-
-pub fn HttpResponse::static_file(path : String, data : Bytes) -> HttpResponse {
-  HttpResponse::bytes(200, infer_content_type(path, data), data)
 }
 
 pub fn HttpResponse::with_header(self : HttpResponse, name : String, value : String) -> HttpResponse {

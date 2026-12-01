@@ -1,6 +1,4 @@
 // Process stop-grace & ACP silent-turn stall guards (`4c40d123d8` #9057) and
-// Antigravity CLI background-work eviction guard + `stateDir` removal race barrier
-// (`073a8026e8` #9058, `0ef14d1188` #9120).
 
 import "base_codec"
 import "nodepath"
@@ -12,11 +10,8 @@ pub let STOP_GRACE_MS : Int64 = 30000L
 pub let KILL_GRACE_MS : Int64 = 5000L
 
 /// How long a running ACP turn may hear nothing with no open tool call or background task
-/// before its process is ended (`acp.ts`).
 pub let ACP_STALL_MS : Int64 = 900000L
 
-// ---------------------------------------------------------------------------
-// 1. OwnProcessSession stop-grace state machine (`4c40d123d8` #9057)
 // ---------------------------------------------------------------------------
 
 pub enum AbortAction {
@@ -61,8 +56,6 @@ pub fn OwnProcessStopGuard::stop_over(self : OwnProcessStopGuard) -> Unit {
 }
 
 /// Request abort:
-/// - First stop while busy: sets `stop_asked` + `aborting`, returns `SendCancelAndArm(now_ms + STOP_GRACE_MS)`.
-/// - Second stop while `stop_asked`: immediately requests kill (`KillImmediately("asked to stop again")`).
 pub fn OwnProcessStopGuard::abort(self : OwnProcessStopGuard, now_ms : Int64) -> AbortAction {
   if self.closed || !self.busy {
     return AbortAction::NoOp
@@ -141,8 +134,6 @@ pub fn OwnProcessStopGuard::on_handover_or_dispose(self : OwnProcessStopGuard) -
 }
 
 // ---------------------------------------------------------------------------
-// 2. AcpSession silent-turn stall guard (`4c40d123d8` #9057)
-// ---------------------------------------------------------------------------
 
 pub struct AcpTurnGuard {
   pub stop : OwnProcessStopGuard
@@ -206,24 +197,11 @@ pub fn AcpTurnGuard::on_prompt(self : AcpTurnGuard, now_ms : Int64) -> Option[In
   self.arm_stall(now_ms)
 }
 
-pub fn AcpTurnGuard::on_turn_started(self : AcpTurnGuard) -> Unit {
-  self.stop.busy = true
-  self.stalled = false
-  acp_clear_calls(self.open_calls)
-  self.background_count = 0
-}
-
 pub fn AcpTurnGuard::on_turn_ended(self : AcpTurnGuard) -> Unit {
   acp_clear_calls(self.open_calls)
   self.background_count = 0
   self.stop_stall()
   self.stop.on_turn_ended()
-}
-
-pub fn AcpTurnGuard::on_live_tool_start(self : AcpTurnGuard, id : String) -> Unit {
-  if id != "" && !arr_contains_str(self.open_calls, id) {
-    self.open_calls.push(id)
-  }
 }
 
 pub fn AcpTurnGuard::on_live_tool_end(self : AcpTurnGuard, id : String) -> Unit {
@@ -240,7 +218,6 @@ pub fn AcpTurnGuard::on_output_heard(self : AcpTurnGuard, now_ms : Int64) -> Opt
 }
 
 /// Seed open tool calls from a handover snapshot or crash-replay `liveState` JSON (`acp.ts` `#seed`).
-/// Seeds `call:*` from `state.live.open` and `sub:<child>:<id>` from `state.children[*][1].live.open`.
 pub fn AcpTurnGuard::seed_from_state(self : AcpTurnGuard, state : base_codec::Json) -> Unit {
   acp_clear_calls(self.open_calls)
   self.background_count = 0
@@ -319,7 +296,6 @@ pub fn AcpTurnGuard::adopted(self : AcpTurnGuard, now_ms : Int64) -> Unit {
 }
 
 /// Advance virtual clock for both stop-grace and ACP stall deadlines.
-/// Returns `Some(reason)` when the process must be killed.
 pub fn AcpTurnGuard::tick(self : AcpTurnGuard, now_ms : Int64) -> Option[String] {
   match self.stop.tick(now_ms) {
     Some(why) => {
@@ -348,9 +324,6 @@ pub fn AcpTurnGuard::tick(self : AcpTurnGuard, now_ms : Int64) -> Option[String]
 }
 
 /// Compute exit outcome (`AcpSession.exitOutcome`):
-/// - `Aborted` if stop was asked;
-/// - `Failed(Network, ...)` if killed for ACP stall (so actor offers retry);
-/// - `Failed(Exited, ...)` otherwise.
 pub fn AcpTurnGuard::on_exited(self : AcpTurnGuard, said : String, why : String) -> Option[TurnOutcome] {
   self.stop_stall()
   let was_stalled = self.stalled
@@ -376,9 +349,6 @@ pub fn AcpTurnGuard::on_handover_or_dispose(self : AcpTurnGuard) -> Unit {
   self.stop.on_handover_or_dispose()
 }
 
-// ---------------------------------------------------------------------------
-// 3. Antigravity CLI Stop Hook & Background-Work Eviction Guard + stateDir
-//    Removal Race Barrier (`073a8026e8` #9058 & `0ef14d1188` #9120)
 // ---------------------------------------------------------------------------
 
 pub struct AgyBackgroundTask {
@@ -451,7 +421,6 @@ pub fn agy_state_dir(data : String, key : String, run_id : String, sep : String)
 }
 
 /// Find the newest per-process state directory under `<data>/run/agy-state/<runner>`
-/// holding `<sessionId>.json` (`findAgyStateDir` in `station/src/agents/agy.ts`).
 pub fn find_agy_state_dir(
   data : String,
   runner : String,
@@ -490,7 +459,6 @@ pub enum StateDirRemoval {
 }
 
 /// Deterministic state machine for `AgySession`'s background-work eviction guard (#9058)
-/// and shared in-flight `stateDir` removal barrier (#9120).
 pub struct AgyStateTracker {
   pub mut session_id : String
   pub mut state_dir : Option[String]
@@ -560,8 +528,6 @@ pub fn AgyStateTracker::has_pending_settle(self : AgyStateTracker) -> Bool {
 }
 
 /// Begin or join the single shared in-flight `stateDir` removal (`#removeStateDir` in #9120).
-/// Returns `Some((removal_id, dir))` if an async removal is in flight (either newly started or already running),
-/// or `None` if there is no `stateDir` to remove.
 pub fn AgyStateTracker::begin_remove_state_dir(self : AgyStateTracker) -> Option[(Int, String)] {
   match self.removal {
     StateDirRemoval::InFlight(rid, dir) => return Some((rid, dir))
@@ -597,7 +563,6 @@ pub fn AgyStateTracker::complete_remove_state_dir(self : AgyStateTracker, rid : 
 }
 
 /// Crash-recovery `setStateDir(dir)`: if the process already exited while `findAgyStateDir` was scanning,
-/// immediately starts removing `dir` (without affecting handover/detach where `exited == false`).
 pub fn AgyStateTracker::set_state_dir(self : AgyStateTracker, dir : String) -> Option[(Int, String)] {
   self.state_dir = Some(dir)
   if self.exited {
@@ -608,12 +573,6 @@ pub fn AgyStateTracker::set_state_dir(self : AgyStateTracker, dir : String) -> O
 }
 
 /// Synchronize `holding` from `<stateDir>/<sessionId>.json`:
-/// - Reads state via `read_file`.
-/// - When `fullyIdle == false`, opens the non-recursive watcher (`watching = true`) and performs one
-///   re-read immediately after attaching so a `fullyIdle: true` written between the first read and
-///   watcher start is never missed.
-/// - Returns `true` if `holding` changed and `emit && !closed` (caller should emit `tasks` live event
-///   and notify idle eviction when `holding` became `false`).
 pub fn AgyStateTracker::sync_holding(
   self : AgyStateTracker,
   sep : String,
@@ -675,7 +634,6 @@ pub fn AgyStateTracker::on_handover_or_detach(self : AgyStateTracker) -> Unit {
 }
 
 /// Process exit: keeps `holding` intact so the actor sees what background work died with the process,
-/// marks `closed = true` and `exited = true`, stops watcher, and starts shared `stateDir` removal.
 pub fn AgyStateTracker::on_exited(self : AgyStateTracker) -> Option[(Int, String)] {
   self.closed = true
   self.exited = true

@@ -1,13 +1,4 @@
 // Core `devices` & `device` subdomains (`station/src/devices/{registry,credentials,connect,tool}.ts`
-// and `station/src/device/tools.ts`):
-// - Unified `DeviceRegistry` (whole-station open vs rig/phone approval-required permission model,
-//   strict `device_refusal` validation matching `client/core-ts/src/rig-form.ts`, max 200 per ws).
-// - `DeviceCredentialStore` AES-256-GCM + HKDF-SHA256 encrypted credential envelope codec
-//   (`info = "stillfail-device-credentials/v1"`, AAD = `<ws>\0<deviceId>`).
-// - `connect`: `host_port`, 4-byte transparent `android_tv` ADB vs HTTP demuxer (`^[0-9a-f]{4}$`).
-// - `tool`: `reached_at` & `device_list`/`device_use`/`device_control` tool contracts.
-// - `device/tools`: `DeviceToolAccess` (`Off`/`Read`/`Full`), `permitted`, protected-path guard,
-//   bounded process registry (`MAX_PROCESSES = 32`, `PROCESS_KEEP = 4 MiB`).
 
 import "base_codec"
 import "station_common"
@@ -452,7 +443,6 @@ pub fn DeviceRegistry::remove(self : DeviceRegistry, ws : String, id : String) -
 }
 
 // ── DeviceCredentialStore (`station/src/devices/credentials.ts`) ──
-// AES-256-GCM + HKDF-SHA256 (`info = "stillfail-device-credentials/v1"`, AAD = `<ws>\0<deviceId>`).
 
 pub let CREDENTIAL_HKDF_INFO : String = "stillfail-device-credentials/v1"
 
@@ -756,8 +746,6 @@ pub fn validate_device_control_request(
 // ── Streaming 4-byte Android TV Demuxer (`station/src/devices/connect.ts:92-219`) ──
 
 /// Incremental 4-byte transparent stream demuxer for `android_tv` tunnels:
-/// buffers up to 4 initial bytes, classifies `AdbRaw` (`^[0-9a-f]{4}$` when `has_adb`) vs
-/// `HttpControl`, and flushes all buffered bytes on decision or EOF.
 pub struct AndroidTvDemuxer {
   has_adb : Bool
   mut decided : Option[AndroidTvRoute]
@@ -921,9 +909,6 @@ pub enum HttpAccumStep {
 }
 
 /// Incremental single-request HTTP/1.1 accumulator (`Connection: close`):
-/// - Buffers chunks until `\r\n\r\n` + full `Content-Length` body bytes arrive
-/// - Rejects headers or `Content-Length` / body exceeding `max_body_bytes` immediately with `TooLarge` (413)
-/// - Emits `Ready` at most once, then discards all trailing bytes (`AlreadyResponded`)
 pub struct AndroidTvHttpBuffer {
   max_body_bytes : Int
   mut buf : Bytes

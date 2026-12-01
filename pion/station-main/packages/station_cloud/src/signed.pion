@@ -1,5 +1,4 @@
 // Signed HTTP/WebSocket request helpers for control-plane calls (`signedPost`, connect, enroll, telemetry).
-// 1:1 with `station/src/cloud/signed.ts`, `plane.ts`, `presence.ts`, and `cli.ts` `redeem`.
 
 /// Signature for a signed POST body: `"<tag>:<origin>:<station>:<ts>:<sha256(body)>"`.
 pub fn signed_post_signature(

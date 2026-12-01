@@ -682,6 +682,8 @@ fn WholeSessionsHostBridge::finalize_handover_after_worker_exit(
   st.core.store.vault_unsaved.keys().length() > 0 {
     let vj = st.core.store.export_vault_carried_json()
     ctx.carry(base_codec::json_obj([("vault", vj)]))
+  } else {
+    ctx.carry(base_codec::json_obj([]))
   }
   st.connects.stop()
   if st.replica.kept_log.entries.length() > 0 {

@@ -1,6 +1,4 @@
 // Agent instructions, four-layer memory injection (`read_memory`), UTF-8 safe
-// truncation, `overgrown` calculation, station/person tag sanitization, and
-// thread address formatting — 1:1 aligned with `station/src/agents/instructions.ts`.
 
 import "crypto"
 import "jscase"
@@ -80,8 +78,6 @@ pub fn utf8_complete_prefix_len(buf : Bytes) -> Int {
 }
 
 /// Truncate `text` to at most `max_bytes` UTF-8 bytes, preferring a `\n` line boundary
-/// when it is within `LINE_MOST` bytes of `max_bytes`, and otherwise cutting at a
-/// complete UTF-8 code point boundary (never splitting a multi-byte UTF-8 character).
 pub fn truncate_utf8(text : String, max_bytes : Int) -> String {
   let raw = text.to_bytes()
   if raw.length() <= max_bytes {
@@ -129,10 +125,6 @@ pub fn truncate_utf8(text : String, max_bytes : Int) -> String {
 }
 
 /// Safely read a bounded memory file entry:
-/// - skip non-regular files and symlinks (`!is_regular || is_symlink || !opened_nofollow`)
-/// - skip owner-only (`0600`) private files (`(mode & 0o077) == 0`)
-/// - skip empty files (`total_bytes <= 0`)
-/// - cap at `cap` bytes on a complete UTF-8 code point boundary
 pub fn read_bounded_memory(entry : MemoryFileEntry, cap : Int) -> Option[(String, Int, Bool)] {
   if !entry.is_regular || entry.is_symlink || !entry.opened_nofollow {
     return None
@@ -282,7 +274,6 @@ fn is_portable_reserved(s : String) -> Bool {
 }
 
 /// Safe filename stem for a station name: Unicode letters/digits (`\p{L}\p{N}`), `_` and `-` alone,
-/// truncated at 40 complete Unicode code points, trailing `-` stripped, Windows reserved names guarded.
 pub fn station_tag(station : String) -> String {
   let cps = decode_utf8_points(station)
   let sb = StringBuilder::new()
@@ -361,7 +352,6 @@ fn take_utf8_codepoints(s : String, max_cp : Int) -> String {
 let PERSON_TAG_MOST : Int = 80
 
 /// Safe filename stem for a person's email in `skills/people/<tag>.md`.
-/// Uses V8 Unicode `jscase::lower` and `jscase::trim`/`jscase::is_space` to match TS 1:1.
 pub fn person_tag(person : String) -> String {
   let email = jscase::lower(jscase::trim(person))
   if email == "" || email == "local" || str_starts_with(email, "slack:") {
@@ -447,7 +437,6 @@ pub fn person_tag(person : String) -> String {
 }
 
 /// Compute overgrown warning note on untruncated `[rel_path, text]` pairs:
-/// `MEMORY.md` > 8 KB, `skills/*/SKILL.md` > 24 KB, or any line > 1500 bytes.
 pub fn overgrown(files : Array[(String, String)]) -> String {
   let said : Array[String] = []
   for i in 0..<files.length() {
@@ -482,10 +471,6 @@ pub fn overgrown(files : Array[(String, String)]) -> String {
 }
 
 /// Pure 1:1 implementation of `readMemory()` with injectable file entries:
-/// - computes `overgrown` on untruncated `raw_memory` + `skills`
-/// - hard-caps `MEMORY.md` at `MEMORY_INJECT_HARD_MAX` (16 KB, UTF-8 safe)
-/// - injects `<station-memory>` (4 KB cap, skipping symlinks & `0600`)
-/// - injects `<person-memory>` (4 KB cap, skipping symlinks & `0600`)
 pub fn read_memory(
   memory_path : String,
   raw_memory_in : String,
@@ -699,45 +684,6 @@ pub fn session_instructions(
       }
     }
     None => with_host
-  }
-}
-
-pub fn thread_address(channel : String, thread_ts : String) -> String {
-  channel + "/" + thread_ts
-}
-
-pub fn parse_thread_address(value : String) -> Option[(String, String)] {
-  let v = str_trim(value)
-  let at = str_index_of(v, "/", 0)
-  if at <= 0 {
-    return None
-  }
-  let channel = str_slice_bytes(v, 0, at)
-  let ts = str_slice_bytes(v, at + 1, v.to_bytes().length())
-  if channel == "" || ts == "" {
-    return None
-  }
-  // Feishu: oc_<alnum> / om[t]_<alnum>
-  if str_starts_with(channel, "oc_") && (str_starts_with(ts, "om_") || str_starts_with(ts, "omt_")) {
-    return Some((channel, ts))
-  }
-  // Group: d_<24hex> or s_<24hex>
-  if (str_starts_with(channel, "d_") || str_starts_with(channel, "s_")) && channel.to_bytes().length() == 26 {
-    if ts == channel || (str_starts_with(ts, "t_") && ts.to_bytes().length() == 18) {
-      return Some((channel, ts))
-    }
-  }
-  // Slack / still.fail chat: [A-Z0-9]+ / <digits>.<digits>
-  let dot = str_index_of(ts, ".", 0)
-  if dot <= 0 {
-    return None
-  }
-  let secs = str_slice_bytes(ts, 0, dot)
-  let micros = str_slice_bytes(ts, dot + 1, ts.to_bytes().length())
-  if is_upper_alnum(channel) && is_digits(secs) && is_digits(micros) {
-    Some((channel, ts))
-  } else {
-    None
   }
 }
 

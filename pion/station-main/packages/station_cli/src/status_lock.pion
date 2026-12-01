@@ -1,5 +1,4 @@
 // `status` and `lock` subcommands.
-// 1:1 with `station/src/cli.ts` (`status`, `lockCommand`, `unpinned`, `resetJoinedLock`).
 
 import "base_codec"
 import "station_common"
@@ -52,9 +51,6 @@ fn effective_lock_state(
 }
 
 /// Reset a joined workspace's lock (rename to `<file>.reset-<now_secs>`) and remove its pending file.
-/// Returns `true` if either file existed.
-/// Reset a joined workspace's lock (rename to `<file>.reset-<now_secs>`) and remove its pending file.
-/// Verifies both files are gone after mutation; returns `Err(...)` if rename/remove failed.
 pub fn reset_joined_lock_checked(
   data : String,
   ws : String,
@@ -87,7 +83,6 @@ pub fn reset_joined_lock_checked(
 }
 
 /// Reset a joined workspace's lock (rename to `<file>.reset-<now_secs>`) and remove its pending file.
-/// Returns `true` if either file existed and was cleared.
 pub fn reset_joined_lock(
   data : String,
   ws : String,
@@ -120,9 +115,6 @@ fn reset_home_lock_checked(
 }
 
 /// Room for one more chain of person `sub`'s own lock past `PERSON_CHAINS_A_PERSON` on this station (1:1 with
-/// `station/src/cli.ts` `resetPersonChains`): asked of the station's own process, the chains' one writer
-/// (`station_cloud::person_resets_path`, `CloudStore::apply_person_resets`, as it runs or as it next starts). How many of
-/// theirs it keeps (none: nothing asked); -1 where the request could not be written.
 pub fn reset_person_chains(data : String, sub : String, ports : CliPorts) -> Int {
   let doc = station_cloud::read_person_chains_doc(data, ports.cloud_fs, sep=ports.sep)
   let mut n = 0

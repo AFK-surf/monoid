@@ -1,6 +1,4 @@
 // Repository rules hook commands (`repo-rules-hook.mjs`), Node resolution beside
-// a release, and Claude TUI runner argv recognition — 1:1 aligned with
-// `station/src/agents/repo-rules.ts` and `station/src/agents/claude.ts`.
 
 import "nodepath"
 
@@ -13,7 +11,6 @@ pub fn cmd_quote(s : String) -> String {
 }
 
 /// Resolve the release's own Node binary beside a hook file (`<app>/node/bin/node`
-/// or `<app>/node/node.exe`), falling back to `fallback_exec`.
 pub fn hook_node(file : String, has_path : (String) -> Bool, fallback_exec : String, sep : String) -> String {
   let node_dir = nodepath::join(sep, [nodepath::dirname(sep, nodepath::dirname(sep, file)), "node"])
   let unix_node = nodepath::join(sep, [node_dir, "bin", "node"])
@@ -37,7 +34,6 @@ pub fn hook_command(node : String, file : String, args : Array[String]) -> Strin
 }
 
 /// Hook command as Antigravity CLI runs it (`sh -c` on Unix, `cmd /c` on Windows),
-/// emitting `{}` on stdout when the station's files are missing.
 pub fn agy_hook_command(node : String, file : String, os_name : String) -> String {
   if os_name == "windows" {
     "call " + cmd_quote(node) + " " + cmd_quote(file) + " 2>nul || echo {}"

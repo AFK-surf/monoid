@@ -1,14 +1,4 @@
 // Background job lifecycle manager (`station/src/jobs/jobs.ts` & `station/src/jobs/preview.ts`)
-// built directly over `station_sys::ChildProcess`, `station_sys::random_hex`, and `admit`.
-//
-// Persistent process model (`startLasting` default, `pipe_stdio = false`):
-// - Jobs run in their own process group (`new_pgid = true`) with `stdio: ignore` via `JOB_WRAPPER`
-//   (`exec >>"$log" 2>&1; /bin/sh -c "$1"; code=$?; printf '%s' "$code" > "$2.tmp" && mv -f "$2.tmp" "$2"; exit "$code"`),
-//   so station restarts/handovers never break pipes or send SIGPIPE to jobs.
-// - Job metadata persists atomically (`0600`) to `<data>/jobs/state/<id>.json` so `relaunch()`
-//   adopts live jobs, reads `.exit` files for jobs that exited during restart, and relaunches gone ones.
-// - Optional piped mode (`pipe_stdio = true`) waits for `ProcExit` + `ProcStdoutEof` + `ProcStderrEof`
-//   before closing the child handle so trailing output is never dropped.
 
 import "admit"
 import "base_codec"
@@ -127,10 +117,6 @@ pub fn job_state_is_up(s : JobState) -> Bool {
 }
 
 /// Maps Pion's rich in-memory `JobState` onto the shared SQLite `jobs.state` contract
-/// (`station/src/store/rows.ts:841` `JOBS_UP`):
-/// - `Stopping` persists as `"running"` (process is still live until confirmed stopped).
-/// - `Queued` with a `port` persists as `"exited"` (Node's service restart backoff state),
-///   and `"running"` without a `port`.
 pub fn job_state_to_store_str(s : JobState, has_port : Bool) -> String {
   match s {
     JobState::Stopping => "running"
@@ -264,7 +250,6 @@ pub fn real_proc_backend() -> ProcBackend {
       for i in 0..<raw.length() {
         let entry = raw[i]
         // Strip internal launcher front socket var so child jobs never steal the station's mesh endpoint
-        // (`station/src/ops/agent-env.ts:98`).
         if !station_common::str_has_prefix(entry, "STILLFAIL_MESH_FRONT=") {
           out.push(entry)
         }
@@ -289,7 +274,6 @@ pub struct JobStartRequest {
   pub screen : Bool
   pub small : Bool
   /// Default `false` (`startLasting` persistent wrapper with `stdio: ignore` + `.exit` file).
-  /// Set `true` only when the caller explicitly wants stdout/stderr piped through `host_shim`.
   pub pipe_stdio : Bool
 }
 
@@ -418,7 +402,6 @@ fn JobManager::persist_job(self : JobManager, job : JobRecord, notify : Bool = t
 }
 
 /// Builds the full child environment by inheriting `backend.base_env()`, prepending `<data>/jobs/bin`
-/// to `PATH`, and overlaying `STILLFAIL_JOB_*` / `STILLFAIL_PEER_HTTP` / `PORT`.
 pub fn JobManager::build_env(self : JobManager, job : JobRecord) -> Array[String] {
   let bin_dir = nodepath::join(self.fs.sep, [self.jobs_dir, "bin"])
   let path_sep = if self.fs.sep == "\\" { ";" } else { ":" }
@@ -485,15 +468,11 @@ pub fn JobManager::build_env(self : JobManager, job : JobRecord) -> Array[String
 }
 
 /// `/bin/sh` arguments of a lasting job (`station/src/jobs/jobs.ts` `spawn`): the shell appends the
-/// command's stdout and stderr to `log_path` itself and writes its exit code atomically to `exit_path`,
-/// so every byte the command wrote is in the log before its leader's exit is reported, and the job
-/// outlives the station (no pipe to break on a restart or handover).
 pub fn lasting_job_args(command : String, exit_path : String, log_path : String) -> Array[String] {
   ["-c", "exec >>\"$3\" 2>&1; " + JOB_WRAPPER, JOB_COMMAND_NAME, command, exit_path, log_path]
 }
 
 /// Readies a job's files before a (re)spawn (`station/src/jobs/jobs.ts` `spawn`): its log exists
-/// (`0600`) and a previous run's exit, `.tmp` and `.lost` files are gone. Returns its exit file.
 pub fn JobManager::prepare_job_files(self : JobManager, job : JobRecord) -> String {
   let _ = (self.fs.mkdir_p)(nodepath::dirname(self.fs.sep, job.log_path))
   if !(self.fs.exists)(job.log_path) {
@@ -552,7 +531,6 @@ fn JobManager::spawn_job_record(
       }
       job.started_at = now_ms
       // Always refresh `ran_at` on every spawn/respawn so handover `still_ours` compares against the
-      // current process start time even when `restarts == 0`.
       job.ran_at = Some(now_ms)
       job.ended_at = None
       job.exit_code = None
@@ -776,7 +754,6 @@ fn JobManager::maybe_complete_active(
 }
 
 /// Processes a `station_sys::SysEvent` delivered by the host event loop for `event_id`.
-/// Returns `true` if the event belonged to a tracked job.
 pub fn JobManager::handle_sys_event(
   self : JobManager,
   event_id : Int64,
@@ -828,8 +805,6 @@ pub fn JobManager::handle_sys_event(
 }
 
 /// Checks whether a persisted `pgid` still belongs to `job` (`station/src/ops/group.ts` `stillOurs`):
-/// verifies the process start time matches within `STILL_OURS_TOLERANCE_MS` (5 seconds) so a reused
-/// PID is never adopted or signalled.
 pub fn JobManager::still_ours(self : JobManager, job : JobRecord, pgid : Int) -> Bool {
   if pgid <= 0 {
     return false
@@ -904,7 +879,6 @@ fn count_newlines(b : Bytes) -> Int {
 }
 
 /// Reads only from the tail of a validated non-symlink log file via `fs.read_range`, avoiding
-/// full-file loads on multi-GB logs.
 pub fn JobManager::read_log_file(
   self : JobManager,
   log_path : String,
@@ -946,7 +920,6 @@ pub fn JobManager::read_log_file(
 }
 
 /// Reads only from the tail of the job's log file via `fs.read_range`, avoiding full-file loads
-/// on multi-GB logs.
 pub fn JobManager::log(
   self : JobManager,
   id : String,
@@ -960,10 +933,6 @@ pub fn JobManager::log(
 }
 
 /// Stops a job safely:
-/// - For `Queued` (in service backoff, no live process): cancels restart and marks `Stopped`
-///   WITHOUT calling `kill_pid` on a stale/reused `pgid`.
-/// - For live processes (`active_by_job` or `followed_jobs`): marks `Stopping`, sends `SIG_TERM`
-///   (or `SIG_KILL` if `force_kill`), and arms `stop_deadline_at = now_ms + JOB_STOP_GRACE_MS`.
 pub fn JobManager::stop(
   self : JobManager,
   id : String,

@@ -1,7 +1,4 @@
 // Runtime uninstall planning & updates state machine (`09aa2b9d5e` #8861) and
-// station-level `disabledRuntimes` policy (`56d3d84e5b` #8793), 1:1 aligned with
-// `station/src/updates/runtimes.ts`, `station/src/updates/updates.ts`,
-// `station/src/accounts/index.ts`, and `station/src/sessions/config.ts`.
 
 import "base_codec"
 import "nodepath"
@@ -76,7 +73,6 @@ fn exe_name(os_name : String, name : String) -> String {
 }
 
 /// The global prefix npm installed `found` in (`.../lib/node_modules/...` -> `...`),
-/// preserving the host path separators (`real_path` has the same byte length).
 pub fn npm_prefix_of(found : FoundCommand, real_path : String) -> Option[String] {
   let at = str_index_of(real_path, "/lib/node_modules/", 0)
   if at < 0 {
@@ -143,7 +139,6 @@ fn is_valid_brew_pkg(name : String) -> Bool {
 }
 
 /// Extract a Homebrew cask or formula package name from `real_path` after `marker`
-/// (`/Caskroom/` or `/Cellar/`), validating `^(claude-code|codex)(@[\w.-]+)?$`, else `fallback`.
 pub fn brew_package_in(real_path : String, marker : String, fallback : String) -> String {
   let at = str_index_of(real_path, marker, 0)
   if at < 0 {
@@ -156,7 +151,6 @@ pub fn brew_package_in(real_path : String, marker : String, fallback : String) -
 }
 
 /// Extract a winget package ID from a Windows winget installation realpath
-/// (`.../Microsoft/WinGet/Packages/<PackageId>_.../...`).
 pub fn winget_package_in(real_path : String) -> Option[String] {
   let lower = ascii_lower(real_path)
   let marker = "/microsoft/winget/packages/"
@@ -239,7 +233,6 @@ pub fn shim_uninstall(found : FoundCommand, pkg : String, host : UninstallHost) 
 }
 
 /// Claude Code native installer uninstall: removes `~/.local/share/claude/versions` and ONLY
-/// symlinks pointing into it (never removes a user's non-symlink launcher).
 pub fn claude_native_uninstall(found : FoundCommand, real_path : String, host : UninstallHost) -> UninstallHow {
   let at = str_index_of(real_path, CLAUDE_VERSIONS_MARKER, 0)
   let versions = str_slice_bytes(found.real, 0, at + CLAUDE_VERSIONS_MARKER.to_bytes().length() - 1)
@@ -425,8 +418,6 @@ pub fn sdk_uninstall_plan(
 }
 
 // ---------------------------------------------------------------------------
-// Updates Manager Uninstall State Machine (`station/src/updates/updates.ts`)
-// ---------------------------------------------------------------------------
 
 pub struct RuntimeSoftwareItem {
   pub id : String
@@ -519,8 +510,6 @@ pub fn RuntimeUpdatesManager::find_runtime(self : RuntimeUpdatesManager, id : St
 }
 
 /// Begin uninstalling runtime `id` (`Updates.uninstall` in `station/src/updates/updates.ts`).
-/// Enforces all 7 guards: closed, valid runtime id, item not busy, station not busy,
-/// installed, uninstallable, and zero active turns on `kind` (`running_on`).
 pub fn RuntimeUpdatesManager::begin_uninstall(
   self : RuntimeUpdatesManager,
   id : String,
@@ -573,8 +562,6 @@ pub fn RuntimeUpdatesManager::begin_uninstall(
 }
 
 /// Complete uninstall after running the uninstall command and re-reading the runtime (`uninstallRuntime`).
-/// If the command succeeded (`exec_ok == true`) yet the runtime is still found on PATH, marks
-/// `failed_key = Some("station.updates.stillInstalled")`.
 pub fn RuntimeUpdatesManager::finish_uninstall(
   self : RuntimeUpdatesManager,
   id : String,
@@ -612,11 +599,8 @@ pub fn RuntimeUpdatesManager::finish_uninstall(
 }
 
 // ---------------------------------------------------------------------------
-// Station-level `disabledRuntimes` policy (`56d3d84e5b` #8793)
-// ---------------------------------------------------------------------------
 
 /// Normalize a list of raw runtime names into canonical `runtime_kinds()` order,
-/// deduplicating and dropping unknown runtime strings.
 pub fn normalize_disabled_runtimes(raw : Array[String]) -> Array[RuntimeKind] {
   let all = runtime_kinds()
   let out : Array[RuntimeKind] = []
@@ -640,7 +624,6 @@ pub fn normalize_disabled_runtime_names(raw : Array[String]) -> Array[String] {
 }
 
 /// Apply `PUT /runtimes { runtime, enabled }` to the current `disabledRuntimes` list,
-/// returning the canonical ordered list (empty means omit `disabledRuntimes` from `config.json`).
 pub fn apply_disabled_runtime_toggle(
   current : Array[String],
   runtime_str : String,
@@ -676,7 +659,6 @@ pub fn check_runtime_enabled(runtime : RuntimeKind, disabled : Array[String]) ->
 }
 
 /// Compute effective enabled runtimes for a profile while keeping `profile.runtime` metadata intact
-/// (`station/src/sessions/config.ts` `hubConfig`).
 pub fn effective_profile_runtimes(p : Profile, disabled : Array[String]) -> Array[RuntimeKind] {
   let all = profile_runtimes(p)
   let out : Array[RuntimeKind] = []

@@ -1,5 +1,4 @@
 // Resumable bounded SSE event log with `of` deduplication and handover serialization
-// (`station/src/api/event-log.ts`).
 
 import "base_codec"
 import "station_common"
@@ -222,7 +221,6 @@ pub fn EventLog::append_serialized(
 }
 
 /// Advances the log sequence for an event kept outside `kept` (such as per-device overviews rebuilt on resume),
-/// keeping event ids strictly monotonic without pinning megabytes of snapshots against `KEPT_BYTES` (`#9013`).
 pub fn EventLog::next_seq(self : EventLog) -> Int64 {
   self.seq = self.seq + 1L
   self.seq

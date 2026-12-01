@@ -655,7 +655,7 @@ fn RigPeerHttpProxy::on_data_with_io(
         fn(peer : String, ws : String) -> Option[String] {
           rig_peer_http_allowed(cloud, Some(rig), peer, ws)
         },
-        false,
+        rig.devices_enabled,
       )
       match station_mesh::authorize_peer_http(roster, pstream.remote_id, head_j, policy) {
         Err(mesh_wire::WireError::HttpRefusal(status, msg, _)) => {
@@ -722,9 +722,8 @@ fn RigPeerHttpProxy::on_data_with_io(
           )
           Ok(())
         }
-        Ok(station_mesh::PeerHttpAction::DeviceTunnel(_, _, _, _)) => {
-          rig_proxy_send_refusal_io(io, sid, 404, "device tunneling is not available on this rig")
-          pstream.mode = ProxyStreamMode::Done
+        Ok(station_mesh::PeerHttpAction::DeviceTunnel(ws, session, dev_id, is_probe)) => {
+          rig_handle_device_tunnel(io, rig, own_ports, pstream, ws, session, dev_id, is_probe, carry)
           Ok(())
         }
       }

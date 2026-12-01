@@ -1,6 +1,4 @@
 // Integrations, drive, transfers, vault, vault-requests, machine-logins, and browser sign-ins routes
-// (`connects`, `slack`, `feishu`, `comma`, `group`, `drive`, `transfers`, `vault`, `vault-requests`,
-// `logins`, `signins`).
 
 /// Dispatch integration, drive, vault, and sign-in routes.
 pub fn dispatch_integration_route(
@@ -165,7 +163,6 @@ pub fn dispatch_integration_route(
     let ask_id = segment_decode(segs[2])
     if segs[3] == "fill" {
       // Preflight BEFORE reading/parsing any plaintext credential body so an unwired
-      // station returns honest 501 without ever calling `json_input` on passwords/codes.
       match (host.call)("signins.fill.preflight", r, [ask_id], base_codec::json_null()) {
         Err(e) => return Some(RouteResult::err(e))
         Ok(_) => ()

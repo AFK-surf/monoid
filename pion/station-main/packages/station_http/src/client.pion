@@ -1,6 +1,4 @@
 // Asynchronous HTTP (`fetch`, `stream.*`) and WebSocket (`ws.*`) client wrappers
-// over `builders_core::ShellMux` and `client/shell`.
-// Zero RC cycles: all in-flight operations use integer `MuxToken::Tagged` tokens.
 
 import "base_codec"
 import "builders_core"
@@ -433,8 +431,6 @@ pub fn decode_ws_open_done(done : host_shim::ShellDone) -> Result[Int, HttpClien
 }
 
 /// Receive next WebSocket frame via `client/shell` `ws.next`.
-/// Lifecycle contract: an in-flight `ws.next` wait terminates when the next frame arrives or when
-/// the WebSocket connection closes (either peer close or calling `WsClient::close_async`).
 pub fn WsClient::recv_async(self : WsClient, ws_id : Int) -> Int64 {
   self.mux.call_async_raw(
     builders_core::MuxToken::Tagged(ws_id, CLIENT_TOK_WS_NEXT, 0L),

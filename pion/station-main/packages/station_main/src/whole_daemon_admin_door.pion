@@ -1,6 +1,5 @@
 import "station_common"
 // `WholeDaemonRuntime` member admin door (`stillfail/admin/1`, `whole_daemon_runtime.pion`): member checks, stream
-// framing and early streams, Drive downloads and uploads, response writing and admin connection lifecycle.
 
 import "base_codec"
 import "builders_core"
@@ -290,7 +289,6 @@ fn WholeDaemonRuntime::pump_drive_download_chunk(self : WholeDaemonRuntime, ctx 
 }
 
 // Pump AT MOST 1 x 64 KiB chunk per call for `GET /sessions/:key/(files|parts|open?raw=1)`
-// (200 OK full Content-Length streaming with constant ~64 KiB memory, zero OOM, never 206).
 
 fn WholeDaemonRuntime::pump_session_file_download_chunk(self : WholeDaemonRuntime, ctx : DaemonCtx, st : WholeRuntimeState, astream : AdminStreamState, dl : SessionFileDownloadState) -> Unit {
   if dl.remaining <= 0L {
@@ -443,8 +441,6 @@ fn WholeDaemonRuntime::begin_admin_drive_upload(self : WholeDaemonRuntime, st : 
 }
 
 // Feed a streaming Drive upload chunk while NEVER triggering atomic rename commit until
-// `on_peer_http_end` confirms no trailing overflow bytes and exact `Content-Length` parity
-// (applies uniformly to BOTH fixed Content-Length and chunked/streamed uploads!).
 
 fn WholeDaemonRuntime::feed_drive_upload_chunk(self : WholeDaemonRuntime, st : WholeRuntimeState, up : DriveUploadStreamState, chunk : Bytes) -> Unit {
   if up.failed is Some(_) || chunk.length() == 0 {
@@ -482,8 +478,6 @@ fn WholeDaemonRuntime::feed_drive_upload_chunk(self : WholeDaemonRuntime, st : W
   let ws_drive = st.core.api.drive_for_workspace(up.workspace)
 
   // Whenever this chunk reaches `up.total` (for BOTH fixed Content-Length and streamed uploads),
-  // hold ONLY the final committing byte(s) in `pending_commit_chunk` until stream EOF confirms
-  // zero overflow bytes and exact `Content-Length`!
   let reaches_total = up.cur_offset + pending_len + chunk.length().to_int64() == up.total
   if reaches_total {
     let combined = match up.pending_commit_chunk {
@@ -687,6 +681,10 @@ fn WholeDaemonRuntime::process_admin_request_stream_rx(self : WholeDaemonRuntime
         return Ok(())
       }
       let headers = parse_admin_headers(base_codec::json_get(head_j, "headers"))
+      match base_codec::json_get(head_j, "adb") {
+        Some(base_codec::Json::Obj(fs)) => { adb_handle_admin_head(self, ctx, st, astream, base_codec::json_obj(fs)); return Ok(()) }
+        _ => ()
+      }
       let is_socket = station_common::json_bool_field(head_j, "socket").unwrap_or(false)
       let expected_cl : Option[Int64] = match req_header_ci(headers, "content-length") {
         Some(cls) => match base_codec::parse_int64_str(cls.trim()) {
@@ -710,7 +708,6 @@ fn WholeDaemonRuntime::process_admin_request_stream_rx(self : WholeDaemonRuntime
       let preview_query = if preview_q_idx >= 0 { norm_raw.slice(preview_q_idx, norm_raw.length()) } else { "" }
 
       // `/preview/<port>/<path>` HTTP and WebSocket (`head.socket == true`) proxy to `127.0.0.1:<port>`
-      // (1:1 with `station/src/jobs/preview.ts` and `station/src/mesh/serve.ts:1238-1260`).
       let preview_opt = station_jobs::preview_target(norm_path)
       if is_socket || preview_opt.is_some() {
         let (pv_port, pv_target) = match preview_opt {
@@ -1157,6 +1154,7 @@ fn WholeDaemonRuntime::process_admin_stream_rx(self : WholeDaemonRuntime, ctx : 
     | AdminStreamMode::WaitingLinkPreview(_)
     | AdminStreamMode::WaitingFeedbackReport(_)
     | AdminStreamMode::WaitingRead
+    | AdminStreamMode::AdbShare(_)
     | AdminStreamMode::SendingBody(_) => {
       astream.rx_buf = Bytes::new(0)
       return Ok(())
@@ -1227,7 +1225,6 @@ fn WholeDaemonRuntime::process_admin_stream_rx(self : WholeDaemonRuntime, ctx : 
             }
             EarlyClassifyResult::RejectSingleStream(_) => {
               // Only reset this single invalid/oversized/over-cap stream; never kill the connection
-              // or block a legitimate hello stream arriving on the same connection.
               astream.rx_buf = Bytes::new(0)
               astream.mode = AdminStreamMode::Done
               st.admin_streams.remove(astream.sid)
@@ -1301,6 +1298,7 @@ fn WholeDaemonRuntime::on_admin_conn_close(self : WholeDaemonRuntime, ctx : Daem
         fn(astream : AdminStreamState) -> Unit {
           match astream.mode {
             AdminStreamMode::WaitingRead => self.read_forget_sid(astream.sid)
+            AdminStreamMode::AdbShare(skey) => adb_cleanup_share_stream(ctx, st, skey, astream.sid)
             AdminStreamMode::SseStreaming(cid) => {
               let _ = st.core.api.events.disconnect(cid)
             }

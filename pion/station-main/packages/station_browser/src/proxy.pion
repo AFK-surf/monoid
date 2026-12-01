@@ -1,5 +1,4 @@
 // Per-chat DevTools WebSocket proxy over `station_http` (`station/src/browser/proxy.ts`).
-// Strictly local loopback (`127.0.0.1`): never binds public interfaces.
 
 import "base_codec"
 import "station_http"
@@ -211,7 +210,6 @@ pub fn BrowserProxy::route_request(
 }
 
 /// Convert a `station_http::HttpRequest` directly into a `station_http::HandlerAction`
-/// for mounting on a local loopback `station_http::HttpServer` / `Router` (no handshake deadline).
 pub fn BrowserProxy::handle_http(
   self : BrowserProxy,
   req : station_http::HttpRequest,

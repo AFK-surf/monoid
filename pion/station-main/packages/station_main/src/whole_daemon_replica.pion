@@ -1,21 +1,4 @@
 // Wave B3a (P0-G8): Non-blocking Replica Backup Runner & Inbound `replica.*`/`retire.*` Daemon Wiring.
-// 1:1 aligned with `station/src/replica/{module,runner,copies,peers,retire,pace,s3,crypto}.ts`:
-// - Disjoint `event_id` segment `[17L << 32, 18L << 32)` (`REPLICA_RUNNER_EVENT_BASE..END`).
-// - Disjoint `MuxToken::Tagged` segment `5400..5409` (`REPLICA_TOK_S3_*`).
-// - Export passes run off-main-thread in `--internal-replica-export` (`builders_replica::run_replica_export`)
-//   via `station_sys::proc_spawn`, with incremental `ReplicaTold` coalescing + failure merge-back,
-//   strict request `id` matching, `more: true` immediate continuation, and monotonic timeout recovery.
-// - Source resolution uses `{"type":"sources"}` IPC against the export worker + `<gen>/log/<batch>`
-//   layout (1:1 with `builders_replica/export.pion` and Node `FolderPlace`).
-// - S3 uploads reuse `station_replica` SFB1 (`sfb1_seal`) with `s3_origin_tag` AAD for heads (`s3.ts:780`)
-//   and raw `origin` AAD for batches/files (`s3.ts:1043`), `sign_s3_request`, compact-head manifest
-//   expansion, `include_transcripts=false` stripping, and shared `Pace` rate limiting over `ctx.mux_role`.
-// - Peer keeper uploads stream over `PEER_BYTES_ALPN` (`stillfail/station/2`) in 64 KiB paced slices
-//   via `ctx.ask_peer_rpc_v2_bytes` with explicit timeout and rendezvous fallback to next keeper.
-// - Inbound `replica.*` & `retire.*` peer RPCs authenticate against `CloudStore::full_memberships(now)`.
-// - An S3/R2 target's holdings (`places.ts` `Known`) are listed (`list-type=2`, paged by `continuation-token`,
-//   `station_replica::S3KnownListing`) at start, after a failure and when the target changes, so a restarted
-//   station sends only the batches and files the bucket lacks; a listing that fails sends everything (fail-safe).
 
 import "station_common"
 import "base_codec"
@@ -60,7 +43,6 @@ pub let REPLICA_STEP_SKIP_CAP : Int = 8
 pub let REPLICA_SOURCES_MAX_TIMEOUTS : Int = 3
 
 /// Strictly verify that this station has a live full membership in `ws` AND `peer` is a current
-/// member station in `ws`'s roster (`CloudStore::full_memberships(now_secs)`).
 pub fn replica_peer_in_workspace(
   cloud : station_cloud::CloudStore,
   peer : String,
@@ -124,8 +106,6 @@ pub fn replica_retry_backoff_ms(tries : Int) -> Int64 {
   delay
 }
 
-// ---------------------------------------------------------------------------
-// Incremental `ReplicaTold` (`station/src/replica/export.ts` `Told`)
 // ---------------------------------------------------------------------------
 
 pub struct ReplicaTold {
@@ -228,8 +208,6 @@ pub fn ReplicaTold::to_json(self : ReplicaTold) -> base_codec::Json {
 }
 
 // ---------------------------------------------------------------------------
-// Upload Items, Compact-Head Manifest Expansion, & S3 SFB1 AAD Alignment
-// ---------------------------------------------------------------------------
 
 pub enum ReplicaUploadItem {
   FileObj(String) // content sha256 hash (attachment, transcript chunk, or manifest obj)
@@ -252,7 +230,6 @@ pub fn replica_head_identity_key(head : station_replica::Head) -> String {
 }
 
 /// Produce the wire `Head` for a target: strips `transcriptFiles` and `transcriptManifest` when
-/// `include_transcripts == false` (matching `station/src/replica/s3.ts` / `places.ts`).
 pub fn replica_wire_head_for_target(
   head : station_replica::Head,
   include_transcripts : Bool,
@@ -313,8 +290,6 @@ fn replica_plan_is_cancelled(is_cancelled : Option[() -> Bool]) -> Bool {
 }
 
 /// Whether the target holds file `h`: sent by this station (`file:<h>`), or listed there (`ftag:<fileTag>`, an S3
-/// target's `Known`; `file_tag` maps a hash to its tag). A listed one is kept as `file:<h>` so the partial head names
-/// it and the next plan needs no tag.
 pub fn replica_file_held(
   uploaded_objects : Map[String, Bool],
   h : String,
@@ -335,11 +310,6 @@ pub fn replica_file_held(
 }
 
 /// Build the ordered list of objects to upload for `head`:
-/// 1. Chat attachment files (`head.files`) + batches (`<gen>/log/<b>`)
-/// 2. If `include_transcripts == true` and there are pending transcript chunks (from inline
-///    `transcriptFiles` OR expanded from compact `transcriptManifest`), emit `PartialHeadObj` first,
-///    then all pending transcript chunks (+ manifest leaves/root if present)
-/// 3. Final `HeadObj` last!
 pub fn replica_plan_upload_items_with_manifest(
   head : station_replica::Head,
   uploaded_objects : Map[String, Bool],
@@ -435,8 +405,6 @@ pub fn replica_plan_upload_items(
 }
 
 /// Compute S3 relative key, SFB1 logical path, and SFB1 AAD `origin` 1:1 with `station/src/replica/s3.ts`:
-/// - `head/<gen>.enc`: AAD `origin` MUST be `s3_origin_tag(enc_key, origin)` (`s3.ts:602,780,1039`)!
-/// - `log/<gen>/<batch>.enc` & `files/<fileTag>.enc`: AAD `origin` is raw `origin` (`s3.ts:1043`).
 pub fn replica_s3_key_and_aad(
   enc_key : Bytes,
   ws : String,
@@ -493,7 +461,6 @@ pub fn replica_open_s3_object(
 }
 
 /// Split complete `\n`-delimited lines from a raw byte buffer without corrupting multi-byte UTF-8
-/// split across chunk boundaries (P2-3).
 pub fn replica_drain_byte_lines(buf : Bytes, max_line_bytes : Int) -> (Array[String], Bytes, Bool) {
   let lines : Array[String] = []
   let n = buf.length()
@@ -563,8 +530,6 @@ pub struct ReplicaTargetSyncState {
   pub mut planning_head_key : String
   pub mut planning_deadline_ms : Int64
   /// `places.ts` `Known` for an S3 target: the target it was listed for (`s3_known_fingerprint`), whether its
-  /// listing is in `uploaded_objects` (`ftag:<fileTag>` for files, `batch:<gen>/<batch>` for batches), how many file
-  /// tags it put there, and the retry state of a failed listing. `known_epoch` drops a listing begun before a reset.
   pub mut known_fp : String
   pub mut known_listed : Bool
   pub mut known_tags : Int
@@ -602,8 +567,6 @@ pub fn ReplicaTargetSyncState::new(target_key : String) -> ReplicaTargetSyncStat
 }
 
 // ---------------------------------------------------------------------------
-// Bulk-Worker Pre-Resolved Upload Queue (`ReplicaPlannedQueue` & `ReplicaBulkWorker`)
-// ---------------------------------------------------------------------------
 
 pub struct ReplicaPlannedItem {
   pub item : ReplicaUploadItem
@@ -612,8 +575,6 @@ pub struct ReplicaPlannedItem {
 }
 
 /// O(1)-stepped upload plan produced by the `station_pool` bulk worker.
-/// All manifest reads, 20k sorting, `lstat` path resolution, and head JSON serialization happen on
-/// the bulk worker thread; the main loop parses the header in O(1) and advances one line per item.
 pub struct ReplicaPlannedQueue {
   pub total_items : Int
   pub partial_head_bytes : Option[Bytes]
@@ -990,9 +951,6 @@ fn replica_resolve_and_stat_item(
 }
 
 /// Worker-thread-owned state for `station_pool` bulk replica planning jobs.
-/// Lives exclusively inside the bulk worker `spawn`; only `station_pool::Job`/`Done` cross threads.
-/// Each job carries the self-contained `sources` subset for `head.files`, so cancelled/timed-out
-/// jobs or inline fallbacks can never drop attachment paths.
 pub struct ReplicaBulkWorker {
   data_dir : String
   sep : String
@@ -1188,7 +1146,6 @@ struct ActiveS3UploadJob {
 }
 
 /// One S3 target's `ListObjectsV2` walk (`places.ts` `Known` at start / after failure), a page at a time over
-/// `stream.open`, the target held busy meanwhile.
 struct ActiveS3ListJob {
   job_id : Int64
   ws : String
@@ -1340,7 +1297,6 @@ pub fn ReplicaDaemonRunner::set_bulk_submit(
 }
 
 /// Cancel all in-flight bulk planning jobs, bump target epochs so any late callbacks are dropped,
-/// and detach the bulk pool callbacks.
 pub fn ReplicaDaemonRunner::clear_bulk_submit(self : ReplicaDaemonRunner) -> Unit {
   let tkeys = self.targets.keys()
   for i in 0..<tkeys.length() {
@@ -1382,9 +1338,6 @@ pub fn ReplicaDaemonRunner::record_uploaded_object(
 }
 
 /// Make `(ws, target_key)`'s `Known` stand for the target `fp` (`station_replica::s3_known_fingerprint`). Another
-/// target under the same id (endpoint, bucket, prefix, region, style, access key or encryption key changed) holds
-/// none of what this one was sent: forget it all and level it anew. Left as is while a level is under way (its
-/// uploads were for the old target): the next free tick resets it.
 pub fn ReplicaDaemonRunner::s3_known_prepare(
   self : ReplicaDaemonRunner,
   ws : String,
@@ -1419,7 +1372,6 @@ pub fn ReplicaDaemonRunner::s3_known_prepare(
 }
 
 /// Whether a claimed S3 target is to be listed before it is levelled: not listed since start, a failure or a
-/// change of target, and no failed listing waiting out its backoff.
 pub fn ReplicaDaemonRunner::s3_known_wants_list(
   self : ReplicaDaemonRunner,
   ws : String,
@@ -1444,7 +1396,6 @@ pub fn ReplicaDaemonRunner::s3_known_epoch(self : ReplicaDaemonRunner, ws : Stri
 }
 
 /// Take a whole listing into `Known`: each listed file as `ftag:<fileTag>`, each batch as `batch:<gen>/<batch>`,
-/// added to what this station already sent (and to the worker's delta). `false` when the listing is stale.
 pub fn ReplicaDaemonRunner::s3_known_apply(
   self : ReplicaDaemonRunner,
   ws : String,
@@ -1460,8 +1411,6 @@ pub fn ReplicaDaemonRunner::s3_known_apply(
     return false
   }
   // A whole listing is what the bucket holds now (`places.ts` builds `Known` anew from `held`): what this station
-  // remembers sending, but the bucket no longer has (removed from outside), is sent again. A capped listing saw only
-  // part of the bucket, so it only adds to what is known.
   if !listing.capped {
     ts.uploaded_objects.clear()
     ts.uploaded_delta.clear()
@@ -1491,7 +1440,6 @@ pub fn ReplicaDaemonRunner::s3_known_apply(
 }
 
 /// A listing that failed (refused, cut off, timed out, not a `ListBucketResult`) gives nothing held: the level goes
-/// on sending what this station has not itself sent, and the listing is asked again after its backoff.
 pub fn ReplicaDaemonRunner::s3_known_list_failed(
   self : ReplicaDaemonRunner,
   ws : String,
@@ -1511,8 +1459,6 @@ pub fn ReplicaDaemonRunner::s3_known_list_failed(
 }
 
 /// Let `(ws, target_key)` go without a level and without an error or backoff: a handover (`read_only_handover`,
-/// `becoming_rig`) began while it was listed or planned. Its listing, if under way, is asked again by the station
-/// that levels it next.
 pub fn ReplicaDaemonRunner::release_target_for_handover(
   self : ReplicaDaemonRunner,
   ws : String,
@@ -1531,8 +1477,6 @@ pub fn ReplicaDaemonRunner::release_target_for_handover(
 }
 
 /// An S3 request of a level failed: the bucket is asked what it holds again before the next level (`places.ts`
-/// `Known`: listed at start, after a failure, on a handover), so a PUT that landed while its answer was lost is not
-/// sent twice.
 pub fn ReplicaDaemonRunner::s3_known_after_failure(self : ReplicaDaemonRunner, ws : String, target_key : String) -> Unit {
   match self.targets.get(ws + "\u{0000}" + target_key) {
     Some(ts) => ts.known_listed = false
@@ -1554,7 +1498,6 @@ pub fn ReplicaDaemonRunner::s3_known_file_tag_key(
 }
 
 /// Return the cached serialized JSON for `(ws, head_key)`, serializing at most once per head
-/// instead of re-stringifying for every target or retry.
 pub fn ReplicaDaemonRunner::head_json_str_for(
   self : ReplicaDaemonRunner,
   ws : String,
@@ -1571,9 +1514,6 @@ pub fn ReplicaDaemonRunner::head_json_str_for(
 }
 
 /// Build the JSON request args for `plan_upload` on the bulk worker.
-/// Carries the self-contained `sources` subset for `head.files` (zero shared mutable state across
-/// jobs/targets, immune to cancellation/timeouts/inline fallbacks) and embeds pre-serialized
-/// `head_json_raw` directly without re-stringifying.
 pub fn ReplicaDaemonRunner::build_plan_upload_args(
   self : ReplicaDaemonRunner,
   ws : String,
@@ -1641,8 +1581,6 @@ pub fn ReplicaDaemonRunner::build_plan_upload_args(
 }
 
 /// Submit an async bulk upload-plan job for an already-claimed target `(ws, target_key)` with
-/// strict generation/epoch validation: late callbacks whose epoch no longer matches `ts.plan_epoch`
-/// are safely dropped without mutating upload queues.
 pub fn ReplicaDaemonRunner::submit_target_plan(
   self : ReplicaDaemonRunner,
   ws : String,
@@ -1895,7 +1833,6 @@ pub fn ReplicaDaemonRunner::should_start_export(
 }
 
 /// Transition into single-flight export state, moving `pending_told` into `in_flight_told` and setting
-/// `export_deadline_ms` (`REPLICA_EXPORT_TIMEOUT_MS`). Returns `false` if already running.
 pub fn ReplicaDaemonRunner::begin_export(self : ReplicaDaemonRunner, now_ms : Int64) -> Bool {
   if self.export_busy {
     return false
@@ -2075,7 +2012,6 @@ fn replica_parse_uint(s : String) -> Option[Int] {
 }
 
 /// Classify whether a peer upload error means the keeper is unreachable/timed out (should trigger
-/// rendezvous fallback), vs an explicit semantic refusal / head conflict (must NOT mark offline).
 pub fn replica_is_peer_offline_error(err : String) -> Bool {
   let lo = station_common::ascii_lower(err)
   if lo.contains("refused") || lo.contains("conflict") || lo.contains("invalid") || lo.contains("not here yet") || lo.contains("mismatch") {
@@ -2094,7 +2030,6 @@ pub fn replica_is_peer_offline_error(err : String) -> Bool {
 }
 
 /// Collect attachment hashes in `head.files` that have neither been resolved nor previously
-/// reported missing for `head_key` (P0-1: prevents infinite `sources` IPC loop).
 pub fn ReplicaDaemonRunner::collect_unqueried_source_hashes(
   self : ReplicaDaemonRunner,
   head_key : String,
@@ -2116,8 +2051,6 @@ pub fn ReplicaDaemonRunner::collect_unqueried_source_hashes(
 }
 
 /// Record the result of an in-flight `{"type":"sources"}` reply: store every found hash in
-/// `resolved_sources`, and mark every requested hash absent from `found` in `sources_missing`
-/// for `sources_requested_head` so it is never re-queried for the same head (P0-1).
 pub fn ReplicaDaemonRunner::finish_sources_reply(
   self : ReplicaDaemonRunner,
   found : Map[String, String],
@@ -2147,7 +2080,6 @@ pub fn ReplicaDaemonRunner::finish_sources_reply(
 }
 
 /// Record a `sources` IPC timeout. After `REPLICA_SOURCES_MAX_TIMEOUTS` consecutive timeouts on
-/// the same head, marks the unreturned hashes missing so workspace uploads are never wedged.
 pub fn ReplicaDaemonRunner::record_sources_timeout(self : ReplicaDaemonRunner) -> Bool {
   let hk = self.sources_requested_head
   if hk.length() == 0 {
@@ -2190,7 +2122,6 @@ pub fn ReplicaDaemonRunner::complete_target_err(
     None => ()
   }
   // P1-4 / P2: Mark unreachable/timed-out keeper peer offline so rendezvous falls back to next keeper;
-  // do NOT mark offline on explicit semantic `Refused` or head conflict!
   if target_key.starts_with("peer:") && replica_is_peer_offline_error(err) {
     let pid = target_key.slice(5, target_key.length())
     self.peer_offline.set(ws + "\u{0000}" + pid, true)
@@ -2198,7 +2129,6 @@ pub fn ReplicaDaemonRunner::complete_target_err(
 }
 
 /// Select keeper peers for `(ws, self_id)` respecting `peer_accept_copies` AND `peer_offline`
-/// fallback to the next rendezvous keeper (P1-4).
 pub fn ReplicaDaemonRunner::select_keepers_for_ws(
   self : ReplicaDaemonRunner,
   ws : String,
@@ -2251,8 +2181,6 @@ pub fn ReplicaDaemonRunner::pace_wait_ms(
   }
 }
 
-// ---------------------------------------------------------------------------
-// Daemon Inbound `replica.*` / `retire.*` Peer RPC Wiring
 // ---------------------------------------------------------------------------
 
 fn replica_current_backup_cfg(ctx : DaemonCtx, st : WholeRuntimeState) -> station_replica::NormalizedBackupConfig {
@@ -2430,8 +2358,6 @@ pub fn replica_daemon_on_stream_abort(st : WholeRuntimeState, sid : Int64) -> Un
 }
 
 // ---------------------------------------------------------------------------
-// Non-blocking `replica.chat` Child-Process Queue (`--internal-replica-chat`)
-// ---------------------------------------------------------------------------
 
 fn enqueue_replica_chat_read(
   ctx : DaemonCtx,
@@ -2526,8 +2452,6 @@ fn pump_replica_chat_reads(ctx : DaemonCtx, st : WholeRuntimeState) -> Unit {
   }
 }
 
-// ---------------------------------------------------------------------------
-// Non-blocking Export Worker (`--internal-replica-export`) + Sources IPC + S3/Peer Uploaders
 // ---------------------------------------------------------------------------
 
 fn kill_replica_export_worker(st : WholeRuntimeState) -> Unit {
@@ -2709,7 +2633,6 @@ fn request_missing_replica_sources(
 }
 
 /// Resolve the true local file path for a batch (`own/<ws>/<gen>/log/<b>`), transcript chunk
-/// (`replica/chunks/<h>`), manifest (`replica/manifests/<h>`), or chat attachment (`resolved_sources[h]`) (P0-2).
 pub fn resolve_local_replica_item_path_with(
   data_dir : String,
   sep : String,
@@ -2810,7 +2733,6 @@ pub fn parse_s3_put_url_target(url : String) -> Result[(Bool, String, Int, Strin
 }
 
 /// The authority (`host[:port]`) of an `http(s)://` URL, exactly as written: the `Host` that SigV4 signed
-/// (`station_replica::sign_s3_request` signs `host` but, like `fetch`, leaves it out of the headers it returns).
 pub fn s3_url_authority(url : String) -> String {
   let rest = if url.starts_with("https://") {
     url.slice(8, url.length())
@@ -2829,8 +2751,6 @@ pub fn s3_url_authority(url : String) -> String {
 }
 
 /// Build an HTTP/1.1 PUT request head for streaming S3 uploads with deterministic `Content-Length`.
-/// `host` is the signed authority (`s3_url_authority(signed.url)`): HTTP/1.1 requires `Host`, and SigV4 lists it
-/// in `SignedHeaders`, so a request without it is refused (`400`) by every S3 endpoint and Node's own server.
 pub fn build_s3_put_http1_head(
   path_q : String,
   host : String,
@@ -2930,7 +2850,6 @@ fn fail_active_s3_upload_job(ctx : DaemonCtx, st : WholeRuntimeState, job : Acti
 }
 
 /// Read at most one 64 KiB plaintext slice, seal one SFB1 frame via `Sfb1StreamSealer`, and send
-/// it over `tcp.write` respecting `Pace` (`backup.uploadMbps`) (P1-2).
 fn pump_active_s3_upload_frame(ctx : DaemonCtx, st : WholeRuntimeState, job : ActiveS3UploadJob, now_ms : Int64) -> Unit {
   let sk = match job.sock_id {
     Some(id) => id
@@ -3218,8 +3137,6 @@ fn step_active_s3_upload_job(ctx : DaemonCtx, st : WholeRuntimeState, job : Acti
 }
 
 /// Stream peer `replica.put` over `PEER_BYTES_ALPN` (`stillfail/station/2`) in 64 KiB paced slices
-/// with explicit timeout (P0-3, P1-4, P1-5). All paths, sizes, and head bytes are pre-resolved on
-/// the `station_pool` bulk worker (zero main-thread `lstat` or `build_upload_head_bytes`).
 fn step_active_peer_upload_job(ctx : DaemonCtx, st : WholeRuntimeState, job_key : String) -> Unit {
   let job = match st.replica_runner.active_peer_jobs.get(job_key) {
     Some(j) => j
@@ -3363,12 +3280,8 @@ fn step_active_peer_upload_job(ctx : DaemonCtx, st : WholeRuntimeState, job_key 
 }
 
 // ---------------------------------------------------------------------------
-// S3 `Known`: `ListObjectsV2` of a target's holdings (`s3.ts` `listPrefix` / `held`)
-// ---------------------------------------------------------------------------
 
 /// The signed `GET /?list-type=2&prefix=<base>[&continuation-token=<t>]` of one page (`s3.ts` `#fetch("GET", "",
-/// query)`): its URL and headers, `host` first, as signed (path-style or virtual-hosted, a custom port kept), since
-/// SigV4 lists `host` in `SignedHeaders` and the shell's client would otherwise drop a default port from it.
 pub fn replica_s3_list_request(
   target : station_replica::NormalizedS3Target,
   base : String,
@@ -3475,7 +3388,6 @@ pub enum ReplicaS3ListNext {
 }
 
 /// The next step of a listing. A handover (`read_only_handover`, `becoming_rig`) stops it before anything else:
-/// no next page and no level, so no new S3 request starts while the next station may write the same bucket.
 pub fn replica_s3_list_next(read_only : Bool, page : Result[Option[String], String]) -> ReplicaS3ListNext {
   if read_only {
     return ReplicaS3ListNext::Halt
@@ -3613,7 +3525,6 @@ fn replica_concat_list_body(parts : Array[Bytes], total : Int) -> Bytes {
 }
 
 /// Plan and send `ws`'s newest head to a claimed S3 target (the planning on the bulk worker, with the target's
-/// listed files when it has any).
 fn submit_s3_target_plan(
   ctx : DaemonCtx,
   st : WholeRuntimeState,
@@ -3720,8 +3631,6 @@ fn schedule_replica_target_uploads(ctx : DaemonCtx, st : WholeRuntimeState, now_
     let head_key = replica_head_identity_key(head)
 
     // Pre-request missing attachment source paths from exporter (`{"type":"sources"}`),
-    // querying each missing hash at most once per head (P0-1) and caching the checked head_key
-    // so steady-state ticks are strictly O(1).
     let already_checked = match st.replica_runner.sources_checked_head.get(ws) {
       Some(hk) => hk == head_key
       None => false
@@ -4198,7 +4107,6 @@ pub fn replica_daemon_on_cloud_changed(st : WholeRuntimeState, now_ms : Int64) -
 }
 
 /// Map a live `WholeEvents` emission onto `ReplicaDaemonRunner` incremental `told` tracking
-/// (P0-5: 1:1 with TS `StoreChange` -> `runner.tell(...)`).
 pub fn replica_daemon_record_sse_event(
   runner : ReplicaDaemonRunner,
   ev : String,
@@ -4334,8 +4242,6 @@ pub fn replica_daemon_record_sse_event(
 }
 
 /// Wire live `StoreChange` hooks onto `st.core` (chaining existing callbacks) for sessions,
-/// threads, exact `copies.ts` marks tables, and session/thread deletions (P0-2, P0-5).
-/// Stale `chat-*.db*` cleanup runs only after role-ready in `replica_daemon_tick` (P2).
 pub fn replica_daemon_wire_hooks(ctx : DaemonCtx, st : WholeRuntimeState) -> Unit {
   let _ = ctx
   let prev_session = st.core.api.hooks.on_session_changed
@@ -4405,9 +4311,6 @@ let REPLICA_PROC_KILL_WAIT_MS : Int64 = 500L
 let REPLICA_PROC_POLL_STEP_MS : Int64 = 10L
 
 /// Bounded wait for a spawned child process to exit, escalating to `SIGKILL` after `grace_ms`
-/// when `grace_ms > 0`, before closing its handle so SQLite/export file handles are released.
-/// Shutdown-only bounded wait (monotonic clock + `ctx.edge_hub.pump_one`, matching
-/// `managed_mcp.drain_kills_with_hub`: no busy-spin, bounded re-entrancy into `deferred_sys`).
 pub fn reap_child_proc_with(
   is_alive : () -> Bool,
   kill_hard : () -> Unit,

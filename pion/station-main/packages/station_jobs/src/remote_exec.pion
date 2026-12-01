@@ -127,7 +127,6 @@ fn RemoteManager::persist_incoming_task(self : RemoteManager, task : RemoteTaskR
   }
   let path = nodepath::join(self.fs.sep, [dir, "task.json"])
   // Preserve unknown top-level fields from an existing on-disk `task.json` (e.g. Node's `safe`,
-  // `sandbox`, `pushed`) so rollback/cutover never drops foreign metadata.
   match (self.fs.read_file)(path) {
     Some(existing_raw) => match base_codec::json_parse(existing_raw) {
       base_codec::JsonParseResult::Ok(base_codec::Json::Obj(old_fields)) => {
@@ -354,8 +353,6 @@ pub fn RemoteManager::mirror_sync_dir(
 }
 
 /// Unified mirror sync invalidation: resets any non-terminal `Syncing` owner task back to
-/// `Prepared`, clears `mirror.active_task` / sets `MirrorState::Idle`, and removes the entire
-/// `sync/<m>` directory so every prior `sync_id` is invalidated immediately across all RPCs.
 pub fn RemoteManager::invalidate_mirror_sync(
   self : RemoteManager,
   room_id : String,
@@ -393,8 +390,6 @@ pub fn RemoteManager::invalidate_mirror_sync(
 }
 
 /// Returns `true` iff `mname` currently has an active, consistent sync generation:
-/// `mirror.state == Syncing`, `active_task` exists with `state == Syncing` & `job_id is None`,
-/// and `sync/<m>/state.json` exists with non-empty `id` and `key == active_task.key`.
 pub fn RemoteManager::has_live_sync(
   self : RemoteManager,
   room_id : String,
@@ -444,69 +439,7 @@ pub fn RemoteManager::has_live_sync(
   }
 }
 
-/// Unified sync-generation owner check for `sync.manifest`, `sync.base`, `sync.put`, and `sync.commit`.
-/// Returns `Ok(prev_version)` iff `task.state == Syncing`, `task.job_id is None`, mirror is `Syncing`
-/// owned by `task.task_id`, and `sync/<m>/state.json` matches `(req_sid, task.key)`.
-pub fn RemoteManager::verify_sync_owner(
-  self : RemoteManager,
-  task : RemoteTaskRecord,
-  req_sid : String,
-) -> Result[Int, String] {
-  if req_sid.length() == 0 {
-    return Err("sync session id is required")
-  }
-  let mname = match task.mirror_name {
-    Some(m) => m
-    None => return Err("this task has no directory to sync")
-  }
-  if task.job_id is Some(_) {
-    return Err("sync session is no longer active for this task")
-  }
-  match task.state {
-    RemoteTaskState::Syncing => ()
-    _ => return Err("sync session is no longer active for this task")
-  }
-  let mk = mirror_compound_key(task.room_id, mname)
-  match self.mirrors_map.get(mk) {
-    Some(m) => {
-      let ok_state = match m.state { MirrorState::Syncing => true; _ => false }
-      let ok_owner = match m.active_task { Some(at) => at == task.task_id; None => false }
-      if !ok_state || !ok_owner {
-        return Err("sync session mismatch or superseded")
-      }
-    }
-    None => return Err("mirror missing: " + mname)
-  }
-  let state_path = nodepath::join(self.fs.sep, [self.mirror_sync_dir(task.room_id, mname), "state.json"])
-  let st_obj = match (self.fs.read_file)(state_path) {
-    Some(sraw) => match base_codec::json_parse(sraw) {
-      base_codec::JsonParseResult::Ok(j) => j
-      _ => return Err("corrupt sync state")
-    }
-    None => return Err("no active sync session for this mirror")
-  }
-  let active_sid = match base_codec::json_get(st_obj, "id") {
-    Some(base_codec::Json::Str(s)) => s
-    _ => ""
-  }
-  let active_key = match base_codec::json_get(st_obj, "key") {
-    Some(base_codec::Json::Str(s)) => s
-    _ => ""
-  }
-  let prev_ver = match base_codec::json_get(st_obj, "version") {
-    Some(base_codec::Json::Num(d, _)) => d.to_int()
-    _ => 0
-  }
-  if req_sid != active_sid || active_key != task.key {
-    return Err("sync session mismatch or superseded")
-  }
-  Ok(prev_ver)
-}
-
 /// Claims `Syncing` ownership of `task`'s mirror for `sync.begin`.
-/// Pre-checks `task.state` (`Prepared` or `Syncing` with `job_id is None` ONLY — terminal/queued/running
-/// tasks are rejected without touching mirror state). If another unstarted/abandoned/terminal/orphaned
-/// task held `Syncing`, calls `invalidate_mirror_sync` to cleanly take over (preserving Opus M1).
 pub fn RemoteManager::begin_mirror_sync(
   self : RemoteManager,
   task : RemoteTaskRecord,
@@ -571,44 +504,6 @@ pub fn RemoteManager::begin_mirror_sync(
     _ => ()
   }
   Ok(())
-}
-
-/// Releases `Syncing` ownership of `task`'s mirror after `sync.commit` finishes or sync fails.
-/// Only releases the mirror if `m.active_task == Some(task.task_id)`.
-pub fn RemoteManager::end_mirror_sync(
-  self : RemoteManager,
-  task : RemoteTaskRecord,
-  now_ms : Int64,
-) -> Unit {
-  match task.mirror_name {
-    Some(mname) => {
-      self.evict_sync_entries_cache(self.mirror_sync_dir(task.room_id, mname))
-      let mk = mirror_compound_key(task.room_id, mname)
-      match self.mirrors_map.get(mk) {
-        Some(m) => {
-          if match m.active_task { Some(at) => at == task.task_id; None => false } {
-            match m.state {
-              MirrorState::Syncing => {
-                m.state = MirrorState::Idle
-                m.active_task = None
-                m.last_used_at = now_ms
-              }
-              _ => ()
-            }
-          }
-        }
-        None => ()
-      }
-    }
-    None => ()
-  }
-  match task.state {
-    RemoteTaskState::Syncing => {
-      task.state = RemoteTaskState::Prepared
-      let _ = self.persist_incoming_task(task)
-    }
-    _ => ()
-  }
 }
 
 /// Admits queued remote tasks using `admit::pick`. Returns task keys started in this drain.
@@ -747,7 +642,6 @@ pub fn RemoteManager::drain_queue(
 }
 
 /// Computes Node/MB-compatible queue position, blocking reason (`why`), optional screen holder,
-/// and user-facing `note` for a currently `Queued` remote task (read-only; never mutates state).
 pub fn RemoteManager::queue_info(
   self : RemoteManager,
   task_id : String,
@@ -882,7 +776,6 @@ pub fn RemoteManager::queue_info(
 }
 
 /// Synchronizes a `JobRecord` terminal state back into its `RemoteTaskRecord` and mirror.
-/// Mirror is released to `Idle` only once the underlying child process has actually exited.
 pub fn RemoteManager::on_job_event(
   self : RemoteManager,
   job : JobRecord,
@@ -986,5 +879,3 @@ pub fn json_deep_eq(a : base_codec::Json, b : base_codec::Json) -> Bool {
 }
 
 /// Derives a safe mirror directory name from a caller-provided source `dir` path
-/// (`remote_target.mbt:667` `mirror_name`), capping at 100 UTF-16 code units and
-/// disambiguating collisions with `-2`, `-3`, ...

@@ -1,5 +1,4 @@
 // Browser URL normalization/policy (`station/src/browser/url.ts`) and per-chat
-// CDP DevTools Gate (`station/src/browser/gate.ts`).
 
 import "base_codec"
 import "station_common"
@@ -178,8 +177,6 @@ pub fn extract_first_http_url(raw : String) -> Option[String] {
 }
 
 /// A web address normalized to `http(s)://...`: accepts a full URL, text containing an `http(s)://` link,
-/// or a bare host (`mail.proton.me`, `localhost:3000/app`); `None` for empty strings, non-HTTP schemes,
-/// or email addresses.
 pub fn normalize_browser_url(raw : String) -> Option[String] {
   let trimmed = station_common::trim_ascii(raw)
   if trimmed.length() == 0 || trimmed.length() > MAX_URL_LENGTH {
@@ -254,7 +251,6 @@ pub fn normalize_browser_url(raw : String) -> Option[String] {
 }
 
 /// Where an address bar's words go: a web address as `normalize_browser_url` reads one,
-/// else a Google search URL; `None` for empty/overlong input.
 pub fn address_or_search(raw : String) -> Option[String] {
   let trimmed = station_common::trim_ascii(raw)
   if trimmed.length() == 0 || trimmed.length() > MAX_URL_LENGTH {

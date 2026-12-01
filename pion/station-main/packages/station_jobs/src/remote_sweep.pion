@@ -38,8 +38,6 @@ fn RemoteManager::log(
 }
 
 /// Stops a remote task. If an underlying job process is still alive (`JobState::Stopping`),
-/// transitions task to `Stopping` and keeps its mirror locked (`InUse`) until `on_job_event`
-/// confirms actual process exit so no concurrent task can corrupt the mirror.
 fn RemoteManager::stop(
   self : RemoteManager,
   key : String,
@@ -299,9 +297,6 @@ fn is_ascii_digits_slice(bytes : Bytes, start : Int, end : Int) -> Bool {
 }
 
 /// Returns true for legacy tombstone directory names in `remote/sessions/` or `mirrors/`:
-/// - `<64hex>(.gone-<8hex>)+` (Node/MB/Pion reader `closeRoom` format), or
-/// - `.gone-<prefix>-<ts_digits>-<seq_digits>` / `.gone-<ts_digits>-<seq_digits>` (legacy sibling `tombstone_dir` format).
-/// Never matches `<name>.json` manifests or arbitrary dot-prefixed names like `.gone-project`.
 fn is_stray_tombstone_name(name : String) -> Bool {
   let bytes = name.to_bytes()
   let len = bytes.length()
@@ -359,7 +354,6 @@ fn is_stray_tombstone_name(name : String) -> Bool {
 }
 
 /// Resumable cooperative cursor for `RemoteManager::step_sweep` so directory traversal and
-/// recursive deletion yield back to the single-threaded event loop every `budget` entries (default 256).
 pub struct RemoteSweepCursor {
   now_ms : Int64
   low_disk : Bool
@@ -413,7 +407,6 @@ pub fn RemoteManager::begin_sweep(
 }
 
 /// Advances a remote sweep by at most `budget` filesystem entries (default `WALK_YIELD_EVERY = 256`)
-/// before returning `SweepStep::Yielded` so the main event loop is never blocked.
 pub fn RemoteManager::step_sweep(
   self : RemoteManager,
   cur : RemoteSweepCursor,
@@ -432,7 +425,6 @@ pub fn RemoteManager::step_sweep(
     }
     if cur.phase == 0 {
       // Phase 0: atomically tombstone idle mirrors past mirror_age, mark Cleaned immediately,
-      // then cooperatively delete the tombstone via RemoveTreeCursor.
       match cur.rm_cursor {
         Some(rmc) => {
           let before = rmc.visited
@@ -503,7 +495,6 @@ pub fn RemoteManager::step_sweep(
       }
     } else if cur.phase == 1 {
       // Phase 1: atomically tombstone expired idle rooms past REMOTE_IDLE_MS, mark closed immediately,
-      // then cooperatively delete the tombstone via RemoveTreeCursor.
       match cur.rm_cursor {
         Some(rmc) => {
           let before = rmc.visited
@@ -658,7 +649,6 @@ pub fn RemoteManager::step_sweep(
       }
     } else if cur.phase == 3 {
       // Phase 3: atomically tombstone oldest idle rooms exceeding remote_budget(disk_total),
-      // mark closed immediately, then cooperatively delete the tombstone via RemoveTreeCursor.
       match cur.rm_cursor {
         Some(rmc) => {
           let before = rmc.visited
@@ -832,7 +822,6 @@ pub fn RemoteManager::step_sweep(
 }
 
 /// Convenience wrapper driving `begin_sweep` + `step_sweep` to completion.
-/// Main event-loop callers should drive `step_sweep(cursor, WALK_YIELD_EVERY)` per tick.
 pub fn RemoteManager::sweep(
   self : RemoteManager,
   now_ms : Int64,

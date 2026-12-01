@@ -1,10 +1,4 @@
 // Group IM (`im/2`) connector: UTF-16 MoonBit-order canonical JSON with JS
-// IEEE-754 number formatting, SHA-256 event IDs, RFC 8032 Ed25519 signing and
-// inbound `stampedOf` verification, direct-space IDs, Hybrid Logical Clock
-// (`Hlc`), incremental `SseLines` parser, `@name` mention matching, `msg.edit`
-// aseq mapping & author/deleted guards, `decision.resolve` ownership filtering,
-// `POST /events` + `why=="dseq"` sync retry, and `POST /spaces/<id>/files`
-// chunked upload contract.
 
 import "base_codec"
 import "station_common"
@@ -18,8 +12,6 @@ pub let GROUP_FILES_MAX : Int = 10
 pub let GROUP_PIECE_BYTES : Int = 1048576
 pub let GROUP_TAIL_MOST : Int = 200
 
-// ---------------------------------------------------------------------------
-// Thread / Stream Addressing & Mention / Title Helpers
 // ---------------------------------------------------------------------------
 
 pub fn group_thread_of(space : String, topic : String) -> ThreadRef {
@@ -70,8 +62,6 @@ pub fn group_mentions(text : String, name : String) -> Bool {
 }
 
 // ---------------------------------------------------------------------------
-// Canonical JSON (UTF-16 MoonBit key order + JS IEEE-754 number formatting)
-// ---------------------------------------------------------------------------
 
 /// Pure-Pion UTF-8 -> UTF-16 code units decoder (exact match with JS `String`).
 fn utf16_units_of(s : String) -> Array[Int] {
@@ -111,8 +101,6 @@ fn utf16_units_of(s : String) -> Array[Int] {
 }
 
 /// MoonBit `String::compare` order (1:1 with `station/src/group/event.ts`
-/// `moonOrder`): shorter UTF-16 code-unit length first, then UTF-16 code unit
-/// by code unit (`["", "é", "ab", "😀"]`).
 pub fn moon_order(a : String, b : String) -> Int {
   let au = utf16_units_of(a)
   let bu = utf16_units_of(b)
@@ -312,7 +300,6 @@ pub fn group_event_id(unsigned_event : base_codec::Json) -> String {
 }
 
 /// Signs an `im/2` event with a 32-byte Ed25519 seed (hex) and returns
-/// `(event_id, signed_event_json)`.
 pub fn group_sign_event(
   seed_hex : String,
   space : String,
@@ -396,8 +383,6 @@ pub struct VerifiedStamped {
 }
 
 /// 1:1 with `station/src/group/event.ts` `stampedOf`: recomputes `id` from
-/// canonical unsigned JSON and verifies the Ed25519 signature. Returns `None`
-/// if `id` does not match or signature fails.
 pub fn group_stamped_of(j : base_codec::Json) -> Option[VerifiedStamped] {
   let ev = match base_codec::json_get(j, "event") {
     Some(e) => e
@@ -448,8 +433,6 @@ pub fn Hlc::saw(self : Hlc, ms : Int64, n : Int64) -> Unit {
   }
 }
 
-// ---------------------------------------------------------------------------
-// Incremental SSE Parser (`SseLines`, aligned with `station/src/group/link.ts`)
 // ---------------------------------------------------------------------------
 
 pub struct SseEvent {
@@ -528,8 +511,6 @@ pub fn SseLines::feed(self : SseLines, chunk : String) -> Array[SseEvent] {
 }
 
 // ---------------------------------------------------------------------------
-// Group IM Connector (Ed25519 verified inbound + `im/2` outbound)
-// ---------------------------------------------------------------------------
 
 pub struct GroupSpace {
   pub id : String
@@ -553,9 +534,6 @@ struct SpaceDeviceState {
 }
 
 /// Group IM (`im/2`) connector.
-/// Transport contract: `ConnectTransport::fetch` adapts `{method, url, headers, body}`
-/// onto the `im/2` iroh link stream `{method, path, headers}` authenticated by
-/// this device's Ed25519 endpoint identity (no HTTP Bearer token is used on the wire).
 pub struct GroupPendingCommit {
   pub space : String
   pub aseq : Int64
@@ -718,11 +696,6 @@ pub enum GroupStep {
 }
 
 /// Processes one decoded SSE event from the Group anchor:
-/// - Verifies event id + Ed25519 signature via `group_stamped_of`
-/// - Enforces per-space monotonic `aseq` (emitting `NeedSync` on gaps)
-/// - Maps `msg.edit` back to original `m.aseq` with `m.author == e.author && !m.deleted`
-/// - Filters `decision.resolve` for closed or non-bot decisions
-/// - Enforces `chat_leave` until re-mentioned.
 pub fn GroupConnector::take_sse(
   self : GroupConnector,
   sse_ev : SseEvent,
@@ -1026,7 +999,6 @@ pub fn GroupConnector::take_sse(
       None => false
     }
     // Pre-restart decision (neither in `own_asks` nor `by_id`): still deliver,
-    // addressed in direct spaces (1:1 with `station/src/group/surface.ts:666-671`).
     let is_direct = match self.spaces.get(space) {
       Some(sp) => sp.direct
       None => station_common::str_has_prefix(space, "d_")
@@ -1064,8 +1036,6 @@ pub fn GroupConnector::take_sse(
 }
 
 /// Uploads a single file to the Group anchor via `im/2` contract:
-/// `POST /spaces/<space>/files?name=<n>&mime=<m>` (<= 1 MiB) or chunked
-/// `GET /spaces/<space>/uploads/<sha>` + `POST /spaces/<space>/files?...&sha256=<sha>&size=<sz>&from=<at>`.
 fn group_upload_file(
   self : GroupConnector,
   transport : ConnectTransport,
@@ -1175,9 +1145,6 @@ fn group_upload_file(
 }
 
 /// Syncs `dseq` from the anchor via `POST /sync` (used on `why == "dseq"` retry).
-/// Matches TS `threads.said(connect, space, n, "")`: ignores smaller `dseq`, and
-/// when `dseq` advances clears `prev` to `""` so stale `prev` hashes never cause
-/// the anchor to reject subsequent events.
 fn group_sync_dseq(
   self : GroupConnector,
   transport : ConnectTransport,
@@ -1226,9 +1193,6 @@ fn group_sync_dseq(
 }
 
 /// Signs and posts an `im/2` `msg.post` event via `POST /events` with
-/// `{"events":[signedEvent]}` (matching `station/src/group/surface.ts:787-806`).
-/// Returns `results[0].aseq` (NEVER fabricates ts from HLC); retries once via
-/// `POST /sync` if the anchor answers `why == "dseq"`.
 pub fn GroupConnector::post_message(
   self : GroupConnector,
   transport : ConnectTransport,

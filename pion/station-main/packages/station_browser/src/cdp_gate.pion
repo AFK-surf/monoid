@@ -4,8 +4,6 @@ import "base_codec"
 import "station_common"
 
 // ============================================================================
-// Per-chat CDP Gate (`station/src/browser/gate.ts`)
-// ============================================================================
 
 pub enum BrowserMethodPolicy {
   Pass
@@ -579,7 +577,6 @@ fn extract_tail_session_id(tail : String) -> Option[String] {
     return None
   }
   // Scan from the end to find the LAST `"sessionId":"` so nested `result.sessionId`
-  // never shadows the trailing top-level `sessionId` (aligns /"sessionId":"([^"]+)"\s*\}$/).
   let mut idx = tb.length() - nlen
   while idx >= 0 {
     let mut matched = true
@@ -651,7 +648,6 @@ fn extract_head_id(head : String) -> Option[(String, Bool, Int)] {
 }
 
 /// O(1) pre-filter for messages from Chrome: large unrelated payloads (e.g. screenshots)
-/// bypass JSON parsing when no pending `#asked`/`#own`/`#foreign` matches.
 pub fn Gate::wants(self : Gate, text : String) -> Bool {
   if text.starts_with("{\"method\":\"Target.") {
     return true

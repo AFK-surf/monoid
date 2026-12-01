@@ -123,6 +123,7 @@ enum AdminStreamMode {
   WaitingFeedbackReport(Int64)
   /// A read handed to the read workers; their answer comes through the pool's doorbell.
   WaitingRead
+  AdbShare(String)
   SendingBody(AdminBodySendingState)
   SseStreaming(Int)
   Done

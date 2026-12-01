@@ -546,12 +546,3 @@ pub fn rig_verify_signed(kind : RigKind, signed : form::Json) -> Bool {
   }
   signature_ok(key_id, sig_bytes, msg, der=false)
 }
-
-/// Until when a rig grant signed at `at` holds at the latest: fixed its length, idle 30 days.
-pub fn rig_latest(at : Int64, timeout_kind : String, seconds : Int64) -> Int64 {
-  if timeout_kind == "fixed" {
-    at + seconds
-  } else {
-    at + RIG_TIMEOUT_MAX
-  }
-}

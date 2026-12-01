@@ -1,13 +1,4 @@
 // Wave 17D-2 R3 non-blocking async HTTP state machine for `whole_daemon`:
-// - ZERO `await_call` / ZERO `host_shim::wait` on any HTTP request path!
-// - Uses `ctx.mux_role.call_async_raw` (`stream.open` / `stream.read` / `stream.close`) +
-//   `AdminStreamMode::WaitingAsyncOp(AsyncAdminHttpState)` so slow external HTTP calls never stall
-//   the single-threaded event loop or block concurrent Admin/Mesh/MCP requests.
-// - Enforces unified read-only handover write barrier, `AdminApi` idempotency claim/complete/abort,
-//   active manager role re-verification before committing side effects, and orphaned `stream.open`
-//   handle closure (`close_orphaned_async_stream_open`) on disconnect/timeout/shutdown.
-// - `updates.install`, `updates.wait`, `workspaces.join`, and `accounts.profiles.login*` remain
-//   honest 501 until their dedicated Wave 17E runtimes land.
 
 import "base_codec"
 import "builders_core"
@@ -44,8 +35,6 @@ pub fn live_current_platform(os_name : String, arch_name : String) -> String {
 }
 
 // ---------------------------------------------------------------------------
-// 1. Non-blocking Async Admin HTTP Op State Machine (`AdminStreamMode::WaitingAsyncOp`)
-// ---------------------------------------------------------------------------
 
 pub enum AsyncAdminOpKind {
   UpdatesCheck(String)
@@ -55,10 +44,8 @@ pub enum AsyncAdminOpKind {
   /// `(profile_id, provider_kind, include_resets, generation, req_seq, retried_refresh, cred_path_opt, refresh_token_opt, is_refresh_step)`
   ProfileQuota(String, String, Bool, Int64, Int64, Bool, Option[String], Option[String], Bool)
   /// `(profile_id, base_url, token, generation, req_seq, step, payload_str, tier_plan_opt, summary_json_opt)`
-  /// step 0: POST loadCodeAssist; step 1: POST retrieveUserQuotaSummary; step 2: POST fetchAvailableModels
   ProfileAgyQuota(String, String, String, Int64, Int64, Int, String, Option[String], Option[String])
   /// `(profile_id, runtime, base_url, token, idem_key, reset_kind, step, carried, req_seq, cred_path_opt, refresh_token_opt, retried_refresh, resume_step)`
-  /// step 0: Claude GET usage -> claim; step 1: Claude GET profile -> org; step 2: POST reset; step 3: GET usage refresh; step 99: OAuth refresh -> resume_step
   ProfileResetQuota(String, String, String, String, String, Option[String], Int, Option[String], Int64, Option[String], Option[String], Bool, Int)
   /// `POST /profiles/:id/check`: non-blocking profile check & optional OAuth refresh / 2-step opencode-go.
   ProfileCheck(ProfileCheckOp)
@@ -67,7 +54,6 @@ pub enum AsyncAdminOpKind {
   /// `POST /profiles/:id/login-token`: `(profile_id, token)` checked, then the profile's login is replaced.
   ClaudeTokenGive(String, String)
   /// `POST /profiles/:id/quota` of a `claude setup-token` login waiting on its probe: `(profile_id)`, answered when it
-  /// ends (`live_claude_probes_ended`), with no HTTP of its own.
   ClaudeTokenProbe(String)
   WorkspaceJoin(Int64)
   ProjectRenameMerge(Int64)
@@ -94,7 +80,6 @@ pub struct AsyncAdminHttpState {
 }
 
 /// Resolve the active Station update channel 1:1 with `station/src/updates/versions.ts:48-69`:
-/// `config.updateChannel` -> `<app>/CHANNEL` (`station_ops::station_channel`) -> `"stable"`.
 pub fn resolve_station_update_channel(
   raw_cfg : base_codec::Json,
   fs : station_ops::OpsFs,
@@ -116,8 +101,6 @@ pub fn resolve_station_update_channel(
 }
 
 /// Numeric version comparison 1:1 with Node `station/src/updates/versions.ts:76` (`newer(current, latest)`):
-/// returns `false` when either string is empty, splits on non-digits, compares numeric parts,
-/// and considers a longer version with the same prefix newer.
 fn live_version_parts(v : String) -> Array[Int64] {
   let out : Array[Int64] = []
   let mut cur = 0L
@@ -197,7 +180,6 @@ fn live_trusted_release_keys() -> Map[String, String] {
 }
 
 /// Build the canonical release feed URL using `station_cloud::release_base_for` + `station_cli::feed_url`
-/// (`/releases/station.json` for stable, `/releases/station-beta.json` for beta).
 pub fn live_release_feed_url_for(
   override_url : Option[String],
   cloud_state : Option[station_cloud::CloudState],
@@ -252,7 +234,6 @@ fn live_find_in_path(fs : station_ops::OpsFs, bin : String, sep : String) -> Opt
 }
 
 /// Probe locally installed runtime binaries on PATH (non-blocking filesystem stat only).
-/// Honestly leaves `rt.version` / `rt.updatable` untouched rather than faking a check.
 pub fn refresh_runtime_install_paths(
   updates : station_drivers::RuntimeUpdatesManager,
   fs : station_ops::OpsFs,
@@ -321,7 +302,6 @@ pub fn controlled_join_error_message(status : Int) -> String {
 }
 
 /// Build the provider key validation HTTP request `(url, headers)` for `accounts.profiles.createKeyed`.
-/// Returns `None` for providers without a model-list endpoint (e.g. `env`, `google-vertex`, optional-key).
 fn live_key_check_http_spec(
   kind : String,
   provider_opt : Option[String],
@@ -478,8 +458,6 @@ fn live_claude_token_url() -> String {
 }
 
 /// Immediately re-project every active SSE stream on `aconn` when its effective role changes
-/// (Wave 17E-4C R3 P1-1): clears stale privileged outbox frames so a downgraded manager NEVER
-/// receives login URLs or one-time codes on an already-open `/events` stream.
 pub fn sync_conn_sse_role(
   st : WholeRuntimeState,
   aconn : AdminConnState,
@@ -629,8 +607,6 @@ pub fn trigger_post_login_profile_quota(ctx : DaemonCtx, st : WholeRuntimeState,
 }
 
 /// Installed Claude Code CLI version using `st.core.updates.find_runtime("claude")` (1:1 with Node
-/// `sessions/agents.ts:746`), falling back to `<data>/updates.json` when `updates.runtimes` is not yet populated.
-/// Returns `None` if unknown (disables resets -> quota uses `/api/oauth/usage`, reset returns 503).
 fn live_claude_version(ctx : DaemonCtx, st : WholeRuntimeState) -> Option[String] {
   match station_sys::env_get("STILLFAIL_CLAUDE_VERSION") {
     Some(v) if v.trim().length() > 0 => return Some(v.trim())
@@ -691,7 +667,6 @@ fn live_profile_home_path(ctx : DaemonCtx, entry : base_codec::Json, id : String
 }
 
 /// Read a small regular credential file safely via C-level `sts_read_file_strict_capped` (O_NONBLOCK
-/// regular-file-only + hard 256 KiB cap enforced BEFORE allocation and inside the read loop).
 fn live_read_cred_file_capped(path : String) -> Option[String] {
   match station_sys::read_file_strict_capped(path, MAX_CRED_FILE_BYTES.to_int64()) {
     Ok(b) if b.length() > 0 => Some(b.to_string())
@@ -700,8 +675,6 @@ fn live_read_cred_file_capped(path : String) -> Option[String] {
 }
 
 /// Resolve Kimi Code access token 1:1 with Node `station/src/accounts/quota.ts:299` & `profiles.ts:36`:
-/// - `kimiSignedIn(profile)` (`access.login === true`): read ONLY `<home>/kimi-code.json` (`access`) or `<home>/kimi-code.token` (never fall back to `access.key`).
-/// - Otherwise (API key profile): use ONLY `access.key` (never read disk token files).
 fn live_read_kimi_token(ctx : DaemonCtx, entry : base_codec::Json, id : String, fallback_key : String) -> String {
   let signed_in = match base_codec::json_get(entry, "access") {
     Some(acc) => live_json_bool_f(acc, "login") == Some(true)
@@ -731,7 +704,6 @@ fn live_read_kimi_token(ctx : DaemonCtx, entry : base_codec::Json, id : String, 
 }
 
 /// Read Claude OAuth credentials (`accessToken`, `refreshToken`, `expiresAt`, `credPath`), respecting
-/// `CLAUDE_CONFIG_DIR` for machine profiles and enforcing a 256 KiB regular-file read cap.
 fn live_read_claude_creds(
   ctx : DaemonCtx,
   entry : base_codec::Json,
@@ -831,8 +803,6 @@ fn live_build_claude_refresh_body(cred_path_opt : Option[String], refresh_token 
 }
 
 /// Atomically persist refreshed Claude OAuth credentials with CAS verification on `expected_refresh_token`
-/// (1:1 with Node `oauth.ts:297-315`): if another CLI/process already rotated or re-logged in, never
-/// clobber disk; if atomic write fails, return an explicit error instead of swallowing it.
 fn live_save_refreshed_claude_creds(
   cred_path_opt : Option[String],
   expected_refresh_token : String,
@@ -964,10 +934,6 @@ fn live_claude_refresh_lock_dir(cred_path : String) -> String {
 }
 
 /// Single-flight + Claude Code `.oauth_refresh.lock` mkdir-lock helper (Node `oauth.ts:245-370`).
-/// Returns:
-/// - `1`: acquired lock as owner (`owners[0] == sid`) — caller should send the OAuth refresh POST.
-/// - `0`: another in-flight station request already owns the refresh for `cred_path` — `sid` was queued as a waiter and will be resumed with the shared refresh result!
-/// - `-1`: external CLI holds `.oauth_refresh.lock` (fresh < 60s) — cannot refresh right now.
 fn live_try_lock_claude_refresh(st : WholeRuntimeState, cred_path_opt : Option[String], sid : Int64) -> Int {
   match cred_path_opt {
     Some(p) if p.length() > 0 => {
@@ -1017,7 +983,6 @@ fn live_try_lock_claude_refresh(st : WholeRuntimeState, cred_path_opt : Option[S
 }
 
 /// Release Claude OAuth refresh lock AFTER atomic disk write completes, and wake any single-flight
-/// queued waiters (`owners[1..]`) with the shared refresh result (`Ok(new_tok)` or `Err(detail)`).
 fn live_finish_claude_refresh_lock(
   ctx : DaemonCtx,
   st : WholeRuntimeState,
@@ -1123,12 +1088,6 @@ fn live_finish_claude_refresh_lock(
 }
 
 /// Spawn a detached background (`bg_sid < 0L`) Claude OAuth refresh flight for `cred_path` and queue
-/// `waiter_sid` in `st.claude_refresh_inflight[cred_path]` (R5 P1-4):
-/// - Initiator disconnect or generation change NEVER cancels the in-flight OAuth refresh or CAS write-back.
-/// - On completion, `bg_sid` writes credentials atomically under `.oauth_refresh.lock`, releases the lock,
-///   and wakes every remaining waiter (each waiter independently enforces its own `gen`/`req_seq`/role).
-/// Returns: `true` if `waiter_sid` is now parked awaiting either this new flight or an existing in-flight one;
-/// `false` only if an external CLI holds a fresh `.oauth_refresh.lock`.
 fn live_attach_or_start_claude_refresh(
   ctx : DaemonCtx,
   st : WholeRuntimeState,
@@ -1366,8 +1325,6 @@ fn live_claude_token_login_of(ctx : DaemonCtx, entry : base_codec::Json, id : St
 }
 
 /// `afterSignIn` of a profile whose login just changed: stale quota reads are outdated, what was read of the login
-/// before is cleared (`not_told`: a token pasted over a login, said not told at once, so nothing of the login before
-/// survives a restart), and the allowance is asked anew (a token login's probed at once).
 pub fn live_after_sign_in(
   ctx : DaemonCtx,
   st : WholeRuntimeState,
@@ -1397,7 +1354,6 @@ pub fn live_after_sign_in(
 }
 
 /// What stands of a `claude setup-token` login's allowance where no probe asks it now (Node `#reading ?? #notTold`):
-/// the reading of its login now, else not told (`unsupported`, kept so once; a restriction stands).
 fn live_claude_token_standing(
   st : WholeRuntimeState,
   pid : String,
@@ -1420,9 +1376,6 @@ fn live_claude_token_standing(
 }
 
 /// The allowance of a local `claude setup-token` login, which cannot ask /api/oauth/usage (Node `#tokenQuota`): what was
-/// told of this login stands, and Claude Code is asked to tell it again by a probe (`station_whole::ClaudeProbeRunner`)
-/// only where one is due (`ClaudeTokenQuotas::probe_due`; `manual`: a person asks). `Ok(Some(q))`: answered now;
-/// `Ok(None)`: a probe is on its way (`live_claude_probes_ended` answers). Never a question unanswered.
 fn live_claude_token_quota(
   ctx : DaemonCtx,
   st : WholeRuntimeState,
@@ -1599,7 +1552,6 @@ fn live_valid_org_uuid(s : String) -> Bool {
 }
 
 /// Non-blocking interceptor for `POST /profiles/:id/quota` and `POST /profiles/:id/reset-quota`.
-/// Uses `ACCOUNTS_TOK_HTTP_OPEN` (`5320`) / `ACCOUNTS_TOK_HTTP_READ` (`5321`) on `ctx.mux_role`.
 pub fn try_intercept_async_accounts_op(
   ctx : DaemonCtx,
   st : WholeRuntimeState,
@@ -1688,7 +1640,6 @@ pub fn try_intercept_async_accounts_op(
     }
     if acc_kind == "subscription" && rt == "agy" {
       // 1:1 with Node `agy-quota.ts:380-441`: NEVER bypass `directQuota`!
-      // Only contact Google Cloud Code API when `directQuota: true` is explicitly configured on the profile.
       if live_json_bool_f(entry, "directQuota") != Some(true) {
         return Some(Err(station_api::json_error(501, station_ops::tr(ops_lang, "station.quota.agyUnsupported"))))
       }
@@ -1731,7 +1682,6 @@ pub fn try_intercept_async_accounts_op(
         }
       }
       // A token `claude setup-token` made may not read the account's allowance (its quota read answers `unsupported`
-      // with no question asked): Claude Code tells it, where a probe is due.
       if live_claude_token_login_of(ctx, entry, id) {
         match live_claude_token_quota(ctx, st, entry, id, true, ops_lang) {
           Ok(Some(q)) => return Some(Err(station_api::json_ok(q)))
@@ -1896,11 +1846,8 @@ pub fn try_intercept_async_accounts_op(
 }
 
 /// Close any open `stream.open` handle, cancel any in-flight `mux_role` call (Wave 17E-4C R3 P2-1),
-/// release any Claude OAuth refresh lock, and abort any in-flight idempotency claim when an admin
-/// stream disconnects, times out, or shuts down.
 pub fn cancel_async_admin_op(ctx : DaemonCtx, st : WholeRuntimeState, state : AsyncAdminHttpState) -> Unit {
   // Durable transactions (`WorkspaceJoin` / `ProjectRenameMerge`) are owned by `WholeRuntimeState`
-  // and MUST continue running to completion even if the HTTP client disconnects or times out!
   match state.op {
     AsyncAdminOpKind::WorkspaceJoin(join_id) => {
       detach_durable_join_waiter(st, join_id)
@@ -1954,8 +1901,6 @@ pub fn cancel_async_admin_op(ctx : DaemonCtx, st : WholeRuntimeState, state : As
 }
 
 /// Pure testable helper: when a late `LIVE_OP_TOK_HTTP_OPEN` arrives after the admin stream already
-/// disconnected, timed out, or transitioned to `Done`, decode `head.id` and immediately close it
-/// so the Rust response handle NEVER leaks!
 pub fn close_orphaned_async_stream_open_with(
   d : host_shim::ShellDone,
   close_fn : (Int) -> Unit,
@@ -1976,7 +1921,6 @@ pub fn close_orphaned_async_stream_open(ctx : DaemonCtx, d : host_shim::ShellDon
 }
 
 /// Re-verify that the originating admin connection still holds an active manager role (`owner` or `admin`)
-/// before committing any persistent side effects after an async external HTTP roundtrip.
 fn live_viewer_still_manager(st : WholeRuntimeState, state : AsyncAdminHttpState) -> Bool {
   match st.admin_conns.get(state.conn_id) {
     Some(aconn) => aconn.effective_role == "owner" || aconn.effective_role == "admin"
@@ -2008,12 +1952,6 @@ fn finish_idem_claim(
 }
 
 /// Intercept the 3 network-bound live ops BEFORE synchronous `handle_peer_http` so the
-/// main event loop NEVER blocks on external HTTP:
-/// - `POST /updates/check`
-/// - `POST /copies/s3/test`
-/// - `POST /profiles` (for keyed profiles requiring HTTP validation)
-/// Unified read-only handover write barrier & `Idempotency-Key` claim are enforced by the caller
-/// (`whole_daemon.pion`) before invoking this function.
 pub fn try_intercept_async_admin_op(
   ctx : DaemonCtx,
   st : WholeRuntimeState,
@@ -2334,10 +2272,6 @@ pub fn try_intercept_async_admin_op(
 }
 
 /// Pure testable helper for applying an `updates.check` fetch result to `RuntimeUpdatesManager`:
-/// - Drops stale cross-channel completions (`req_channel != current_channel`) without mutating
-///   `updates.station` (prevents an old-channel check from overwriting the active channel's state).
-/// - Clears stale `latest`/`updatable` on fetch/HTTP/parse/signature failure.
-/// - Returns `true` if `updates.station` was updated, `false` if discarded as stale.
 pub fn apply_updates_check_result(
   updates : station_drivers::RuntimeUpdatesManager,
   req_channel : String,
@@ -2436,7 +2370,6 @@ fn live_claude_token_overview(st : WholeRuntimeState, state : AsyncAdminHttpStat
 }
 
 /// `POST /profiles/claude-token` once Anthropic has answered the model list: a trial home gets the login, is renamed to
-/// the new profile's home, and the profile is saved (1:1 with Node `newClaudeTokenProfile`). Nothing is left on a refusal.
 fn live_complete_claude_token_new(
   ctx : DaemonCtx,
   st : WholeRuntimeState,
@@ -2537,7 +2470,6 @@ fn live_complete_claude_token_new(
 }
 
 /// `POST /profiles/:id/login-token` once Anthropic has answered the model list: a sign-in under way is stopped, the
-/// login is replaced, and what was found of the login before is cleared (Node `giveClaudeTokenTo`).
 fn live_complete_claude_token_give(
   ctx : DaemonCtx,
   st : WholeRuntimeState,
@@ -2575,7 +2507,6 @@ fn live_complete_claude_token_give(
 }
 
 /// Complete an async admin HTTP op once the response body (or error) has arrived.
-/// Returns `None` when a multi-step op (`ProfileResetQuota`) launched its next non-blocking HTTP step.
 fn complete_async_admin_op(
   ctx : DaemonCtx,
   st : WholeRuntimeState,
@@ -2864,9 +2795,6 @@ fn complete_async_admin_op(
 
     AsyncAdminOpKind::ProfileQuota(profile_id, provider_kind, include_resets, gen, req_seq, retried_refresh, cred_path_opt, refresh_tok_opt, is_refresh_step) => {
       // Per-profile generation & monotonic seq guard: a newer login/reset/quota invalidates stale writes!
-      // NOTE (R5 P1-4): When `is_refresh_step == true`, NEVER abort before completing CAS credential write-back
-      // and unlocking/waking single-flight waiters! Instead let the refresh finish its disk CAS write and wake
-      // all waiters, and only gate quota publication on `cur_gen == gen && live_can_apply_quota_seq(...)`.
       let cur_gen = match st.quota_generations.get(profile_id) { Some(g) => g, None => 0L }
       let caller_stale = cur_gen != gen || !live_can_apply_quota_seq(st, profile_id, req_seq)
       if !is_refresh_step && caller_stale {
@@ -2900,7 +2828,6 @@ fn complete_async_admin_op(
 
       if is_refresh_step {
         // Detached background OAuth refresh (`state.sid < 0L` when spawned by `live_attach_or_start_claude_refresh`):
-        // Hold `.oauth_refresh.lock` THROUGH disk re-read, CAS check, and atomic save; release & wake waiters ONLY AFTER!
         let is_bg_flight = state.sid < 0L
         match fetch_res {
           Err(_) => {
@@ -3036,7 +2963,6 @@ fn complete_async_admin_op(
             let text = body_b.to_string()
             if status < 200 || status >= 300 {
               // A token with no leave to read the account (`claude setup-token`'s, asked of before it was known for one):
-              // not refused, its allowance is only not told.
               if provider_kind == "claude" && station_whole::claude_usage_scope_insufficient(status, text) {
                 match live_find_profile_by_id(ctx.config_file.raw(), profile_id) {
                   Some(entry) => match live_claude_token_quota(ctx, st, entry, profile_id, state.sid >= 0L, ops_lang) {
@@ -3394,8 +3320,6 @@ fn complete_async_admin_op(
         }
         let outcome = match carried { Some(o) => o, None => "reset" }
         // 1:1 with Node `hub.ts:1969` & `actor_run.mbt:217-221`: wake sessions bound to this profile ONLY when
-        // `outcome == "reset"` or `outcome == "alreadyRedeemed" && quota.state == "ok" && ALL windows < 100%`,
-        // ONLY when their latest turn failed with `rate_limit:` / `spent:`, and skip any actor that is currently busy!
         if outcome == "reset" || (outcome == "alreadyRedeemed" && quota_ok_and_all_under_100) {
           let blocked = station_whole::find_quota_blocked_sessions_sql(st.core.store, profile_id)
           for bi in 0..<blocked.length() {
@@ -3543,7 +3467,6 @@ fn complete_async_admin_op(
 }
 
 /// Drive one non-blocking `LIVE_OP_TOK_HTTP_OPEN`/`READ` or `ACCOUNTS_TOK_HTTP_OPEN`/`READ` completion on `ctx.mux_role`.
-/// Returns `Some(resp)` when the op has finished and the response should be sent on `state.sid`.
 pub fn step_async_admin_http_done(
   ctx : DaemonCtx,
   st : WholeRuntimeState,

@@ -121,11 +121,6 @@ pub fn JobManager::detach_all_for_handover(self : JobManager) -> Unit {
 }
 
 /// Station restart/handover adoption (`jobs.ts` `relaunch`):
-/// loads persisted job records from `<data>/jobs/state/*.json`, checks `.exit` files and
-/// `still_ours(job, pgid)` (start-time check within 5s, preventing PID-reuse hijacking),
-/// adopts still-running jobs into `followed_jobs`, finalizes jobs that ended while the station
-/// was down, marks lost `remote_*` jobs as `Failed` (never re-spawning remote tasks), and
-/// relaunches non-remote jobs whose process died without an exit file (e.g. machine reboot).
 pub fn JobManager::relaunch(
   self : JobManager,
   now_ms : Int64,
@@ -172,8 +167,6 @@ pub fn JobManager::relaunch(
       None => false
     }
     // When the process is no longer ours, check authoritative SQLite terminal state BEFORE
-    // exit files or `remote_` Failed fallback so we never overwrite a persisted `exited`/`stopped`
-    // row in SQLite with `failed` or leave stale `Failed` in memory.
     if !ours {
       let mut adopted_from_db = false
       match lookup_job {
@@ -264,9 +257,6 @@ pub fn JobManager::relaunch(
 }
 
 /// Loads a persisted `JobRecord` into the in-memory catalog without adopting its process
-/// lifecycle (no `followed_jobs`, no `.exit` reconciliation, no `finalize_job_exit`, no
-/// signals, and no restart or stop timers). Used in whole mode where `#jobs` is the sole
-/// job lifecycle owner and reads/updates job records through the host bridge.
 pub fn JobManager::load_from_store(
   self : JobManager,
   rec : JobRecord,
@@ -283,8 +273,6 @@ pub fn JobManager::load_from_store(
 }
 
 /// Adopts a `JobRecord` hydrated from `stillfail.db` (e.g. a live job started by Node `RigLive`
-/// prior to handover that does not have a Pion `<data>/jobs/state/<id>.json` file).
-/// Follows live process groups via `followed_jobs` or reconciles `.exit` files / dead processes.
 pub fn JobManager::adopt_from_store(
   self : JobManager,
   rec : JobRecord,
@@ -300,7 +288,6 @@ pub fn JobManager::adopt_from_store(
   }
   let is_remote = station_common::str_has_prefix(rec.session, "remote:") || station_common::str_has_prefix(rec.id, "remote_")
   // Node's `JOBS_UP` contract stores a web service waiting for restart backoff as
-  // `state = 'exited' AND port IS NOT NULL`. Adopt it as `Queued` and schedule restart.
   match rec.state {
     JobState::Exited => {
       if rec.port is Some(_) && !is_remote {
@@ -344,7 +331,6 @@ pub fn JobManager::adopt_from_store(
       return true
     }
     // `Queued` service in restart backoff: check BEFORE `.exit` file so a leftover `.exit` from
-    // the previous run never demotes a restarting service into terminal `Exited`/`Failed`.
     match rec.state {
       JobState::Queued => {
         if rec.port is Some(_) && !is_remote {
@@ -390,8 +376,6 @@ pub fn JobManager::adopt_from_store(
 }
 
 /// Stops following an adopted job here, as another owner (the whole station's `#jobs`) follows it to
-/// its end: two followers would both end it, with different states and notices. Answers whether it
-/// was followed.
 pub fn JobManager::unfollow(self : JobManager, id : String) -> Bool {
   if !self.followed_jobs.contains(id) {
     return false
@@ -437,7 +421,6 @@ pub fn JobManager::poll_followed(self : JobManager, now_ms : Int64) -> Array[Str
       continue
     }
     // Guard against PID reuse: if leader PID's start time no longer matches ours, the original
-    // leader is gone — clear `pgid` before finalizing so `endGroup` never signals an unrelated process.
     let expected = match job.start_time_ms {
       Some(t) => t
       None => job.started_at
@@ -460,7 +443,6 @@ pub fn JobManager::poll_followed(self : JobManager, now_ms : Int64) -> Array[Str
 }
 
 /// Restarts any web-service jobs whose backoff pause has elapsed.
-/// On spawn failure, `next_restart_at` is cleared so it never spin-loops.
 pub fn JobManager::tick_restarts(self : JobManager, now_ms : Int64) -> Array[String] {
   let restarted : Array[String] = []
   for i in 0..<self.job_ids.length() {
@@ -486,7 +468,6 @@ pub fn JobManager::tick_restarts(self : JobManager, now_ms : Int64) -> Array[Str
 }
 
 /// Escalates stopping jobs and lingering exited process groups (`endGroup`) past `JOB_STOP_GRACE_MS`
-/// from `SIG_TERM` to `SIG_KILL` on the process group.
 pub fn JobManager::tick_stops(self : JobManager, now_ms : Int64) -> Array[String] {
   let escalated : Array[String] = []
   for i in 0..<self.job_ids.length() {
@@ -514,7 +495,6 @@ pub fn JobManager::tick_stops(self : JobManager, now_ms : Int64) -> Array[String
               escalated.push(id)
             } else {
               // Second grace window expired after SIGKILL: force-finalize so an unkillable/unreaped
-              // handle never leaves the job stuck in `stopping` forever.
               let _ = (self.backend.close_handle)(active.child)
               self.active_by_job.remove(id)
               self.event_to_job.remove(active.event_id)
@@ -533,7 +513,6 @@ pub fn JobManager::tick_stops(self : JobManager, now_ms : Int64) -> Array[String
                   escalated.push(id)
                 } else {
                   // Either process is gone, PID was reused, or 2nd grace expired after SIGKILL
-                  // (e.g. unreaped zombie under another parent): force-finalize to `Stopped`.
                   self.followed_jobs.remove(id)
                   job.pgid = None
                   let was_stopping = match job.state {
@@ -615,8 +594,6 @@ fn state_file_job_id(name : String) -> Option[String] {
 }
 
 /// Rotates running job logs in place (`JOB_LOG_CAP`) and collects expired/orphan files in
-/// `jobs/logs/` (`.log`, `.log.1`, `.log.1.tmp`), `jobs/exit/` (`<id>`, `<id>.tmp`, `<id>.lost`),
-/// and `jobs/state/` (`<id>.json`, `<id>.json.tmp`).
 pub fn JobManager::upkeep(self : JobManager, now_ms : Int64) -> JobUpkeepResult {
   let mut capped = 0
   for i in 0..<self.job_ids.length() {
@@ -686,6 +663,4 @@ pub fn JobManager::upkeep(self : JobManager, now_ms : Int64) -> JobUpkeepResult 
   JobUpkeepResult::{ capped: capped, collected: collected }
 }
 
-// ---------------------------------------------------------------------------
-// Preview target & WebSocket frame codec (`station/src/jobs/preview.ts`)
 // ---------------------------------------------------------------------------

@@ -3,7 +3,6 @@
 import "crypto"
 
 /// SHA-256 fingerprint of a connect's primary secret (`<kind>\n<secret>`),
-/// matching `station/src/connects/workspace.ts` `fingerprint`.
 pub fn connect_fingerprint(kind : String, secret : String) -> Option[String] {
   if secret == "" {
     return None
@@ -31,8 +30,6 @@ pub enum ConnectStatus {
 }
 
 /// Manages per-connect thread routing (`connect/channel/threadTs -> station`),
-/// `chat_leave` state, and deterministic least-busy + round-robin station
-/// selection for new conversations.
 pub struct ConnectWorkspace {
   pub here_station : String
   mut routes : Map[String, String]
@@ -54,8 +51,6 @@ fn route_key(connect_id : String, channel : String, thread_ts : String) -> Strin
 }
 
 /// Evaluates whether an inbound message should be delivered to a thread that
-/// may have been left via `chat_leave`. If `addressed == true`, automatically
-/// rejoins and returns `true`; otherwise returns `false` when left.
 pub fn ConnectWorkspace::should_deliver_thread(
   self : ConnectWorkspace,
   connect_id : String,
@@ -77,6 +72,4 @@ pub fn ConnectWorkspace::should_deliver_thread(
   }
 }
 
-// ---------------------------------------------------------------------------
-// Deterministic Name Cache (aligned with `connects/names.ts`)
 // ---------------------------------------------------------------------------

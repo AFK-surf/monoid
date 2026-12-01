@@ -1,6 +1,4 @@
 // The station's Ed25519 key: `<data>/mesh/secret.key`, 32 raw bytes (Ed25519 seed, mode 0600),
-// created on first use. Its public half (64 lowercase hex) is the station's id.
-// 1:1 with `station/src/cloud/key.ts`.
 
 import "base_codec"
 import "builders_core"
@@ -72,14 +70,6 @@ fn readdir_has_name(items : Array[base_codec::Json], target : String) -> Bool {
 }
 
 /// Classify a `None` result from `client/shell` `fs.bytes` by walking `fs.lstat` and `fs.readdir`
-/// up the ancestor chain:
-/// - If `fs.lstat(path)` is non-null -> file exists -> fail closed (`Err`).
-/// - If both `fs.bytes(path)` and `fs.lstat(path)` are null, walk up to the nearest existing ancestor
-///   directory (`lstat(dir) != null`):
-///   - If `fs.readdir(dir)` is null/error (e.g. `chmod 0000` untraversable parent) or lists the next
-///     path component -> fail closed (`Err("cannot read existing file or directory: ...")`).
-///   - Only when the nearest existing ancestor is readable via `fs.readdir` and confirms the next
-///     component is absent -> return `Ok(None)` (genuine NotFound).
 pub fn classify_read_none_with_ancestors(
   path : String,
   sep : String,

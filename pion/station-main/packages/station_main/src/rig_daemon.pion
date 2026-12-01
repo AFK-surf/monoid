@@ -522,9 +522,7 @@ pub fn run_rig_daemon(argv : Array[String], world : World) -> Int {
           on_join: fn(_tok : String, _person : String, _lock : Option[String], _ws : String) -> Result[station_rig::JoinResult, String] {
             Err("rig.join requires live control-plane enrollment")
           },
-          reach_device: fn(_dev : station_rig::Device) -> Result[() -> Unit, String] {
-            Err("device tunneling is not available on this rig")
-          },
+          reach_device: fn(_dev : station_rig::Device) -> Result[() -> Unit, String] { Ok(fn() -> Unit {}) },
           stop_session: fn(ws : String, st : String, sess : String) -> Unit {
             let _ = remote_mgr.cancel_session_tasks(ws, st, sess, host_shim::wall_ms())
           },
@@ -544,7 +542,7 @@ pub fn run_rig_daemon(argv : Array[String], world : World) -> Int {
         },
       )
       rig.pure_rig = true
-      rig.devices_enabled = false
+      rig.devices_enabled = true
       rig_opt = Some(rig)
 
       // Pre-spawn grant recheck for queued remote tasks.

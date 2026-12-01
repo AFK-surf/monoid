@@ -1,7 +1,4 @@
 // `heap` subcommand: Pion-native diagnostic snapshot request/answer protocol.
-// Aligns with `station/src/ops/heap.ts` external CLI contract (`heap.request` / `heap.answer`),
-// writing a Pion runtime diagnostic JSON report (`.pion-heap.json`, mode 0600 — not a V8 DevTools
-// `.heapsnapshot`) containing RSS, open FDs, CPU time, uptime, and object counts.
 
 import "base_codec"
 import "nodepath"
@@ -47,8 +44,6 @@ fn is_heap_snapshot_name(name : String) -> Bool {
 }
 
 /// Station-side handler: claim `<data>/run/heap.request`, remove previous snapshots,
-/// write a Pion-native diagnostic JSON snapshot (`heap-<iso-ms>.pion-heap.json`, mode 0600),
-/// and write `<data>/run/heap.answer`.
 pub fn answer_heap_request(data : String, ports : CliPorts) -> Bool {
   let run_dir = nodepath::join(ports.sep, [data, "run"])
   let req_path = nodepath::join(ports.sep, [run_dir, HEAP_REQUEST])

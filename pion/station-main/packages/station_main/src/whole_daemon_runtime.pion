@@ -509,10 +509,10 @@ fn WholeDaemonRuntime::on_extra_host_event(self : WholeDaemonRuntime, ctx : Daem
         DaemonExtraEvent::SysEvent(_, _) => ()
         DaemonExtraEvent::DoorDone(tok, d) => {
           let _ = st.mcp_srv.handle_done(tok, d, st.mcp_cb)
-          flush_deferred_mcp_starts(ctx, st.core, st.core.agents.jobs.fs, st.mcp_srv, st.mcp_cb, st.mcp_pending, st.remote_outbox, st.peer_inbound)
+          flush_deferred_mcp_starts(ctx, st.core, st.core.agents.jobs.fs, st.mcp_srv, st.mcp_cb, st.mcp_pending, st.remote_outbox, st.peer_inbound, st_opt=Some(st))
         }
         DaemonExtraEvent::RoleDone(tok, d) => {
-          if !local_preview_stream_done(ctx, st, tok, d) && !copilot_stream_done(ctx, st, tok, d) {
+          if !local_preview_stream_done(ctx, st, tok, d) && !adb_handle_role_done(ctx, st, tok, d) && !copilot_stream_done(ctx, st, tok, d) {
             self.handle_proxy_role_done(ctx, st, tok, d)
           }
         }
@@ -681,7 +681,8 @@ fn WholeDaemonRuntime::on_tick(self : WholeDaemonRuntime, ctx : DaemonCtx, now :
       }
       tick_peer_inbound(ctx, st, wall)
       st.memory_sync.tick(st.core, ctx.cloud, MemoryRpcTransport::from_daemon(ctx), now, wall)
-      flush_deferred_mcp_starts(ctx, st.core, st.core.agents.jobs.fs, st.mcp_srv, st.mcp_cb, st.mcp_pending, st.remote_outbox, st.peer_inbound)
+      flush_deferred_mcp_starts(ctx, st.core, st.core.agents.jobs.fs, st.mcp_srv, st.mcp_cb, st.mcp_pending, st.remote_outbox, st.peer_inbound, st_opt=Some(st))
+      adb_tick(st, now)
       sweep_expired_mcp_pending(ctx, st.core.agents.jobs.fs, st.mcp_srv, st.mcp_cb, st.mcp_pending, now)
       dispatch_pending_session_closes(ctx, st.remote_outbox, now, wall)
       dispatch_due_task_get_retries(ctx, st.core, st.remote_outbox, now)
@@ -934,6 +935,7 @@ fn WholeDaemonRuntime::on_cloud_changed(self : WholeDaemonRuntime, ctx : DaemonC
       }
       st.memory_sync.on_cloud_changed(st.core, ctx.cloud, MemoryRpcTransport::from_daemon(ctx), host_shim::now_ms(), w_ms, true)
       run_pending_project_rename_continuations(ctx, st)
+      commit_rig_due(ctx, st)
       if ctx.cloud.is_rig_only(now_s) && !st.becoming_rig {
         st.becoming_rig = true
         ctx.log("station became rig-only: triggering handover to rig process")
@@ -981,6 +983,7 @@ fn WholeDaemonRuntime::on_handover_start(self : WholeDaemonRuntime, ctx : Daemon
         return Ok(())
       }
       st.memory_sync.suspend(MemoryRpcTransport::from_daemon(ctx))
+      adb_close_all_shares(ctx, st, "handover")
       st.sessions_host.begin_async_handover(ctx, st)
     }
     None => Ok(())
@@ -991,6 +994,7 @@ fn WholeDaemonRuntime::on_shutdown(self : WholeDaemonRuntime, ctx : DaemonCtx) -
   match self.state_opt {
     Some(st) => {
       st.secret_runs.shutdown(ctx.mux_role)
+      adb_close_all_shares(ctx, st, "shutdown")
       st.memory_sync.shutdown(MemoryRpcTransport::from_daemon(ctx))
       st.peer_inbound.shutdown()
       let as_keys = st.admin_streams.keys()

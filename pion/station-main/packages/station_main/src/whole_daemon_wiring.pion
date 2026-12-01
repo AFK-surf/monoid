@@ -85,7 +85,6 @@ fn device_spec_changed(a : station_devices::DeviceSpec, b : station_devices::Dev
 }
 
 /// Sync `spec` into `devices.registry` (refreshing if changed in SQLite) and resolve via
-/// `DevicesOsRuntime::reach_device_os`.
 pub fn resolve_device_tunnel_via_os(
   devices : station_whole::DevicesOsRuntime,
   spec : station_devices::KeptDevice,
@@ -124,7 +123,6 @@ pub fn resolve_device_tunnel_via_os(
 }
 
 /// Parse an HTTP/1.1 request carried on a `device:` tunnel into `(method, path, headers, body)`.
-/// Returns `None` if `carry` does not begin with a valid HTTP request line (e.g. Android TV ADB wire stream).
 pub fn parse_device_tunnel_http_req(carry : Bytes) -> Option[(String, String, Array[(String, String)], Bytes)] {
   let n = carry.length()
   if n < 14 {
@@ -200,8 +198,6 @@ pub struct SeenMember {
 }
 
 /// Always key per Mesh connection (`conn:<conn_id>`, aligned 1:1 with `station_mesh/src/serve.pion:182`)
-/// so kicking an older connection never deletes a newer connection sharing the same `sid_claim`;
-/// `SeenMember.sid_claim` is still retained for cloud `sid` revocation filtering.
 pub fn seen_member_session_key(_sid_claim : String, conn_id : Int64) -> String {
   "conn:" + conn_id.to_string()
 }
@@ -250,7 +246,6 @@ pub fn record_seen_member(
 }
 
 /// Remove only the specific revoked/kicked session (`sid` or `conn_id`) for `(ws, sub)`,
-/// preserving any other active device sessions held by the same member.
 pub fn revoke_seen_member_session(
   seen_members : Map[String, Map[String, Map[String, SeenMember]]],
   ws : String,
@@ -272,7 +267,6 @@ pub fn revoke_seen_member_session(
 }
 
 /// Periodically evict expired `SeenMember` entries (`exp_unix > 0 && now_secs >= exp_unix`)
-/// and prune empty sub/ws maps so long-running stations never accumulate stale sessions.
 pub fn prune_expired_seen_members(
   seen_members : Map[String, Map[String, Map[String, SeenMember]]],
   now_secs : Double,
@@ -319,8 +313,6 @@ pub fn prune_expired_seen_members(
 }
 
 /// Filter `seen_members` for `ws` against live `full_memberships(now_secs)`, exact Mesh credential
-/// expiry (`now_secs >= exp_unix`), and cloud revocations (`sub`/`sid` with `iat <= r.at`),
-/// aggregating all remaining valid sessions per `(ws, sub)`.
 pub fn active_seen_members_for_ws(
   seen_members : Map[String, Map[String, Map[String, SeenMember]]],
   cloud : station_cloud::CloudStore,
@@ -533,12 +525,6 @@ fn build_personal_lock_sources(
 }
 
 /// Resolve the effective Vault `LockState` for `ws`, sharing the exact live lock state as Mesh
-/// admission (`cloud.locked(now_secs, ws=joined_ws)`):
-/// - If `ws` is not a full membership of this station: `None`.
-/// - If workspace security mode is active (`Some(eff)`): returns `eff.state` when `!eff.waiting`,
-///   and `None` when `eff.waiting` or broken (`eff.state == None`), NEVER falling back to personal lock.
-/// - Only when security mode is explicitly off (`None`): builds `personal_vault_lock` scoped strictly
-///   to `ws`'s active non-expired non-revoked members, roles, and person chains.
 pub fn resolve_vault_lock_for_ws(
   cloud : station_cloud::CloudStore,
   vault_store : Option[station_vault::VaultStore],
@@ -580,8 +566,6 @@ pub fn resolve_vault_lock_for_ws(
 }
 
 /// Resolve the selected personal chains for `GET /vault/boxes` in `ws`:
-/// returns `{}` whenever `ws` is not a full membership or security mode is not explicitly off,
-/// and otherwise returns strictly the chains belonging to `ws`'s active non-expired non-revoked members.
 pub fn resolve_vault_chains_for_ws(
   cloud : station_cloud::CloudStore,
   vault_store : Option[station_vault::VaultStore],
@@ -617,8 +601,6 @@ pub fn resolve_vault_chains_for_ws(
 }
 
 /// Trigger a real hot handover restart via launcher discovery (`station_ops::plan_page_restart`).
-/// - Unix: verifies launcher PID identity via `is_launcher` (`stillfail-station` parent check) and sends `SIGUSR2`.
-/// - Windows: verifies launcher PID identity via `is_launcher` and sends `{"op":"handover"}` on `\\.\pipe\stillfail-launcher-<pid>`.
 pub fn trigger_hot_handover_restart(
   os_name : String,
   ops_fs : station_ops::OpsFs,
@@ -1293,7 +1275,6 @@ pub fn DaemonRelayRanker::new(now_ms : Int64) -> DaemonRelayRanker {
 }
 
 /// Run one non-blocking / bounded relay ranking tick when due (`now_ms >= next_check_ms`).
-/// Returns `Some(outcome)` when a check ran, `None` when not yet due or no relays configured.
 pub fn DaemonRelayRanker::tick(
   self : DaemonRelayRanker,
   now_ms : Int64,
@@ -1385,7 +1366,6 @@ pub fn AsyncUpkeepRunner::new(
 }
 
 /// Checks whether a fresh `<data>/repos/.cloning-*` directory (modified within 35 minutes;
-/// clone deadline is 30m) exists on disk, so stale crashed `.cloning-*` directories never starve GC.
 pub fn has_active_cloning_dir(fs : station_jobs::FsPort, data_dir : String, wall_ms : Int64) -> Bool {
   let repos_dir = nodepath::join(fs.sep, [data_dir, "repos"])
   match (fs.read_dir)(repos_dir) {
@@ -1452,7 +1432,6 @@ fn repo_config_has_shared_maintenance_off(fs : station_jobs::FsPort, repo_path :
 }
 
 /// Discover shared clone repos under `<data>/repos` (up to depth 4), enforce `SHARED_REPO_CONFIG`,
-/// prune stale temporary packs on daily rounds, and enqueue eligible clones for non-blocking `git gc --auto`.
 pub fn AsyncUpkeepRunner::discover_repos(self : AsyncUpkeepRunner, daily : Bool) -> Int {
   let clones = station_jobs::discover_shared_clones(self.fs, self.data_dir)
   let wall_now = (self.fs.now_ms)()
@@ -1562,9 +1541,6 @@ pub fn AsyncUpkeepRunner::handle_sys_event(
 }
 
 /// Advance async upkeep non-blockingly on each daemon tick:
-/// - Sends SIGTERM then SIGKILL after 10s grace when a child exceeds `deadline_ms` (never blocks main loop!)
-/// - Enqueues a new pass when `now_ms >= next_pass_ms` (daily every 24h, pack-threshold every 1h)
-/// - Spawns at most one non-blocking `git` child via `station_sys::proc_spawn`.
 pub fn AsyncUpkeepRunner::tick(
   self : AsyncUpkeepRunner,
   now_ms : Int64,

@@ -1,9 +1,4 @@
 // AirPlay subdomain (`station/src/devices/airplay/{types,credentials,pairing,server}.ts`):
-// - Types, control actions, HTTP error-status mapping.
-// - Multi-protocol step-by-step `AirPlayPairingManager` with TTL expiry, skip, cancel,
-//   peek/consume credentials, and `commit_airplay_rebind` target-match validation.
-// - `parse_airplay_tunnel_reply` & HTTP control route validation (`GET /status`,
-//   `POST /action`, `POST /stream-audio` with safe extension check).
 
 import "base_codec"
 import "station_common"
@@ -389,7 +384,6 @@ fn airplay_http_err(err : AirPlayError) -> DeviceHttpResponse {
 }
 
 /// Dispatch an HTTP control request (`GET /status`, `POST /action`, `POST /stream-audio`)
-/// against a pure control callback (1:1 with `station/src/devices/airplay/server.ts`).
 pub fn dispatch_airplay_http_route(
   method : String,
   path : String,

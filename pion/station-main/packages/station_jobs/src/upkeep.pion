@@ -1,13 +1,4 @@
 // Station storage manifest, streaming 1 MiB chunked 2-pass in-place log rotation,
-// upkeep-state persistence, safe worktree & repo-bundle pruning, and bounded Upkeep governance
-// (`station/src/ops/storage.ts`, `station/src/ops/upkeep-state.ts`, `station/src/ops/repo-branches.ts`).
-//
-// Invariants (`station/src/ops/AGENTS.md`):
-// - Never rename or unlink a log held open with O_APPEND; copy in 1 MiB chunks (2-pass) to
-//   `<path>.1.tmp` (mode 0600), rename to `<path>.1`, and truncate in place (`rotate_in_place`).
-// - Worktree pruning strictly respects `realpath`-normalized `<data>/sessions` boundaries and
-//   exact `ARCHIVE_WORKTREE_LOCK_PREFIX = "still.fail archived workspace: "`.
-// - `prune_expired_repo_bundles` refuses symlinks and only deletes expired `.bundle`/`.txt` files.
 
 import "base_codec"
 import "station_common"
@@ -298,8 +289,6 @@ pub fn patch_upkeep_state(
 }
 
 // ---------------------------------------------------------------------------
-// `Upkeep` coordinator
-// ---------------------------------------------------------------------------
 
 pub struct UpkeepHooks {
   pub on_runners : Option[(Int64) -> Unit]
@@ -336,8 +325,6 @@ pub fn empty_upkeep_hooks() -> UpkeepHooks {
 }
 
 /// Removes stale or orphaned `<data>/jobs/state/*.json` and `*.json.tmp` files whose job is
-/// no longer active and past retention (`JOB_LOGS_KEPT_MS` for terminal records, `JOB_FILES_ORPHAN_MS`
-/// for `.tmp` or unreadable files).
 pub fn prune_stale_job_states(
   fs : FsPort,
   data_dir : String,
@@ -426,7 +413,6 @@ pub enum UpkeepStep {
 }
 
 /// Resumable cooperative cursor for `Upkeep::step_upkeep`, slicing directory scans & deletions
-/// into chunks of at most `budget` entries (default `WALK_YIELD_EVERY = 256`) per event-loop turn.
 pub struct UpkeepCursor {
   now_ms : Int64
   hooks : UpkeepHooks
@@ -512,7 +498,6 @@ pub fn Upkeep::arm_dedicated_caches(
 }
 
 /// Steps any in-flight `DedicatedMbcCursor` cooperatively (at most `max_buckets` / `max_units` per tick).
-/// Immediately cancels `$HOME` scanning if `is_dedicated` switched to `false`.
 pub fn Upkeep::step_dedicated_caches(
   self : Upkeep,
   is_dedicated : Bool,
@@ -656,7 +641,6 @@ pub fn Upkeep::begin_round(self : Upkeep, now_ms : Int64, hooks : UpkeepHooks) -
 }
 
 /// Advances one upkeep round by at most `budget` entries (default `WALK_YIELD_EVERY = 256`) before
-/// returning `UpkeepStep::Yielded` so the main event loop stays responsive.
 pub fn Upkeep::step_upkeep(
   self : Upkeep,
   cur : UpkeepCursor,
@@ -957,4 +941,3 @@ pub fn Upkeep::step_upkeep(
 }
 
 /// Runs one full upkeep round, enforcing every bounded-ephemeral cap and daily cadence.
-/// Convenience wrapper over `begin_round` + `step_upkeep`; main-loop callers should step per tick.

@@ -272,6 +272,10 @@ fn WholeDaemonRuntime::dispatch_admin_request(self : WholeDaemonRuntime, ctx : D
     None => ()
   }
 
+  if dispatch_rig_admin_routes(self, ctx, st, astream, head, norm_path, norm_query, peer_id, body, now_w) {
+    return
+  }
+
   // P1-4: Direct authenticated `POST /sessions/<key>/stop` interception (avoids whole_api.pion 501).
   match extract_session_stop_key(head.method, norm_path) {
     Some(stop_skey) => {

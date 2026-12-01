@@ -1,18 +1,4 @@
 // Wave 17E-2A (R2): Production MCP handlers for `DomainHandlers.remote` (6 tools) and
-// `DomainHandlers.system` (8 tools), plus unified non-blocking async deferred MCP state machine.
-//
-// Security & architecture invariants:
-// - Every `/mcp` request passes through `McpServer::handle` FIRST (method/path, local-origin,
-//   Bearer auth, JSON-RPC `id`/notification gate, `bump_heard`, `station_tool` unwrapping,
-//   `typed_args`, and `UNBOUND_REFUSAL` outward guard) before any remote/system handler runs.
-// - Strictly workspace-isolated: every station lookup, unprotected-peer check, rig grant, forward,
-//   relay, login, and archive policy is scoped to `caller_ws` resolved from SQLite.
-// - Zero event-loop blocking: never calls `host_shim::wait` / `await_call` / `fetch_bounded_stream`.
-// - Path safety: `station_file` rejects `..`, absolute escapes, symlinks, non-regular uploads, >1 GiB
-//   files, and refuses to overwrite existing local files on download.
-// - Zero fake success: unimplemented sub-actions (`station_use`, `station_version update/back/wait`,
-//   `workspace_limit` without watcher, `relays add/enroll/revoke`, `station_move move/back`,
-//   `station_retire`, `peer_forward` outbound) return explicit, actionable errors.
 
 import "base_codec"
 import "crypto"
@@ -41,8 +27,6 @@ pub let MCP_FSYNC_EVENT_BASE : Int64 = 12L << 32
 /// Cap JSON-RPC tool reply text at 3 MiB so HTTP responses stay well under the 4 MiB frame limit.
 pub let MCP_MAX_REPLY_BYTES : Int = 3145728
 
-// ---------------------------------------------------------------------------
-// 1. Port types & Prepared Task Spec
 // ---------------------------------------------------------------------------
 
 pub struct McpStationPeer {
@@ -373,9 +357,6 @@ pub fn default_mcp_remote_system_port(
   }
 }
 
-// ---------------------------------------------------------------------------
-// 2. Non-blocking Async Deferred MCP Pending Table (monotonic deadlines,
-//    mesh ask_id cancellation, .part temp file cleanup, ready-start queue)
 // ---------------------------------------------------------------------------
 
 pub struct PendingFsyncEntry {
@@ -808,8 +789,6 @@ pub fn encode_mcp_tool_jsonrpc(rpc_id : base_codec::Json, reply : station_tools:
 }
 
 // ---------------------------------------------------------------------------
-// 3. Shared Argument, Station Resolution & Path Security Helpers
-// ---------------------------------------------------------------------------
 
 fn rs_arg_int(args : base_codec::Json, key : String) -> Result[Option[Int], String] {
   match base_codec::json_get(args, key) {
@@ -1074,9 +1053,8 @@ fn format_station_peer_json(
   detailed : Bool,
 ) -> base_codec::Json {
   let fields : Array[(String, base_codec::Json)] = [
-    ("id", base_codec::json_str(p.id)),
-    ("name", base_codec::json_str(p.name)),
-    ("self", base_codec::json_bool(p.is_self)),
+    ("id", base_codec::json_str(p.id)), ("name", base_codec::json_str(p.name)),
+    ("self", base_codec::json_bool(p.is_self)), ("here", base_codec::json_bool(p.is_self)),
     ("mode", base_codec::json_str(p.mode)),
   ]
   jpush_opt_str(fields, "version", p.version)
@@ -1110,6 +1088,7 @@ fn format_station_peer_json(
     fields.push(("owner", base_codec::json_str(owner_label)))
     fields.push(("access", base_codec::json_str(if p.rig_open { "open" } else { "approval" })))
     fields.push(("thisChat", base_codec::json_str(rig_this_chat_status(port, p, session, caller_ws))))
+    fields.push(("hasAccess", if p.rig_open { base_codec::json_str("every chat of the workspace") } else { base_codec::json_arr([]) }))
   }
   if detailed {
     fields.push(("acceptsTasks", base_codec::json_bool(p.unprotected_why is None)))
@@ -1170,7 +1149,6 @@ pub fn McpSessionStorePort::from_sqlite(st : station_store::Store) -> McpSession
       }
     },
     // Align 1:1 with Node `policyWs` & `whole_api_admin_ops.pion:840`:
-    // home workspace stores & reads `ws IS NULL`; non-home workspaces store & read `ws = ?1`.
     read_archive_policy_raw: fn(caller_ws : String, home_ws : String) -> Option[String] {
       let row_opt = if caller_ws == home_ws {
         st.db.first(
@@ -1220,8 +1198,6 @@ pub fn McpSessionStorePort::from_sqlite(st : station_store::Store) -> McpSession
   }
 }
 
-// ---------------------------------------------------------------------------
-// 4. `DomainHandlers.remote` (6 tools)
 // ---------------------------------------------------------------------------
 
 fn try_capture_deferred_intent(
@@ -1334,7 +1310,28 @@ pub fn handle_remote_domain_tool(
     if sb_arr.length() > 0 {
       out_fields.push(("sandboxes", base_codec::json_arr(sb_arr)))
     }
-    return mcp_json_reply(base_codec::json_obj(out_fields))
+    let out_json = base_codec::json_obj(out_fields)
+    let mut has_remote_full = false
+    for i in 0..<stations.length() {
+      let p = stations[i]
+      if p.workspace == caller_ws && !p.is_self && p.mode != "tasks" && p.unprotected_why is None {
+        has_remote_full = true
+        break
+      }
+    }
+    if has_remote_full {
+      match port.defer_capture {
+        Some(cap) => match cap.cur_rpc_id {
+          Some(rid) => {
+            cap.pending = Some(DeferredMcpIntent::{ conn_id: cap.cur_conn_id, rpc_id: rid, caller_ws: caller_ws, session: session, tool: "station_list_all", peer_id: "", peer_name: "", action: "describe", args: out_json, ws_root: "", local_rel: "", local_path: "", file_size: 0L, remote_path: "", task_key: "", starter_email: "", starter_name: "", chat_title: None, prepared_spec: None })
+            return station_tools::text_reply("deferred")
+          }
+          None => ()
+        }
+        None => ()
+      }
+    }
+    return mcp_json_reply(out_json)
   }
 
   if tool == "station_task" {
@@ -1886,8 +1883,6 @@ fn read_or_update_workspace_limit(
   }
 }
 
-// ---------------------------------------------------------------------------
-// 5. `DomainHandlers.system` (8 tools)
 // ---------------------------------------------------------------------------
 
 pub fn handle_system_domain_tool(
@@ -2792,8 +2787,6 @@ fn handle_feedback_tool(
 }
 
 // ---------------------------------------------------------------------------
-// 6. Remote Task Outgoing Tracking (`push` ref + `task.changed` + `record_use` -> `session.close`)
-// ---------------------------------------------------------------------------
 
 pub struct RemoteOutgoingTask {
   pub push_ref : String
@@ -3070,7 +3063,6 @@ pub fn RemoteTaskOutbox::record_outgoing(
   if self.data_dir.length() > 0 {
     let final_path = outbox_outgoing_path(self, rec.push_ref)
     // Match Node `remote_source.mbt:708-709`: preserve an existing non-refused outgoing record
-    // (including `dir`/`back`/`small`/`screen`/`prefix` fields) when retrying `task.start` for the same key.
     match (self.fs.read_bytes)(final_path) {
       Some(existing_raw) => {
         match base_codec::json_parse(existing_raw.to_string()) {

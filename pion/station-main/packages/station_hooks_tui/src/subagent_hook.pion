@@ -1,9 +1,4 @@
 // Pure Pion implementation of `station/assets/agents/subagent-hook.mjs`.
-//
-// PreToolUse hook for Claude Code: refuses a subagent's call to a tool by which a session
-// speaks or acts in chats as itself (and slack_api calls whose method starts with one of the
-// comma-separated write prefixes in `argv[2]`). The session's own agent (no `agent_id`) and
-// any malformed input are silently let through (empty stdout, exit code 0).
 
 import "base_codec"
 import "js_json"
@@ -112,7 +107,6 @@ fn split_csv_non_empty(csv : String) -> Array[String] {
 }
 
 /// Evaluate `subagent-hook.mjs` against raw stdin text and optional comma-separated Slack write prefixes.
-/// Returns `""` when the call is allowed through, or the exact PreToolUse deny JSON string.
 pub fn eval_subagent_hook(input : String, writes_csv : Option[String]) -> String {
   let parsed = match base_codec::json_parse(input) {
     base_codec::JsonParseResult::Ok(v) => v
@@ -178,7 +172,6 @@ pub fn eval_subagent_hook(input : String, writes_csv : Option[String]) -> String
 }
 
 /// CLI entrypoint for `subagent-hook.mjs`. Reads stdin, evaluates with optional `argv[2]` Slack
-/// write prefixes, writes non-empty JSON decision to stdout, and always returns exit code 0.
 pub fn run_subagent_hook(io : SubagentHookIo, argv : Array[String]) -> Int {
   let input = (io.read_stdin)()
   let writes = if argv.length() > 2 { Some(argv[2]) } else { None }

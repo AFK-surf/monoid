@@ -1,5 +1,4 @@
 // Shared workspace project metadata (`PROJECTS.jsonl`) parsing, two-pass tombstone/clear merging,
-// validation, canonical serialization, and HTTP sanitization (`station/src/projects/info.ts`).
 
 import "base_codec"
 import "station_common"
@@ -49,7 +48,6 @@ pub let MAX_PROJECT_NAME : Int = 80
 pub let MAX_APPLIED_OP_IDS : Int = 64
 
 /// Normalize a project name (`station/src/store/rows.ts` `normalizeProject`):
-/// trims whitespace, rejects >80 UTF-16 chars, ASCII control chars (`0x00..0x1f`, `0x7f`), and commas.
 pub fn normalize_project_name(raw : String) -> Result[String, String] {
   let s = raw.trim()
   if utf16_len(s) > MAX_PROJECT_NAME {
@@ -981,8 +979,6 @@ pub fn serialize_projects_jsonl_with_keep(
 }
 
 // ---------------------------------------------------------------------------
-// Causal rename chain (`forward_resolve_target`) & `PROJECTS.jsonl` rename/register/prune
-// ---------------------------------------------------------------------------
 
 pub struct ProjectRenameEventMeta {
   pub seq : Int64
@@ -1004,7 +1000,6 @@ pub struct ForwardResolveResult {
 }
 
 /// Forward-resolves `start_name` through causal rename events `(renamed_at, origin_seq, seq)`
-/// 1:1 with `station/src/sessions/projects.ts` `forwardResolveTarget`.
 pub fn forward_resolve_target(
   events : Array[ProjectRenameEventMeta],
   start_name : String,
@@ -1128,8 +1123,6 @@ pub struct RenameProjectInfoResult {
 }
 
 /// Pure 1:1 port of `renameProjectInfo` (`station/src/projects/info.ts:927-1043`):
-/// atomically renames/merges `from_raw` -> `to_raw`, checks & records `op_id` receipts,
-/// writes deletion tombstone for `from`, and pins `keep_op_ids`.
 pub fn rename_project_info_doc(
   parsed : ParsedProjectsJsonl,
   from_raw : String,

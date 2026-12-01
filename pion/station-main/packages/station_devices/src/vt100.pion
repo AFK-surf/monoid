@@ -1,8 +1,4 @@
 // Pure-Pion VT100/ANSI headless terminal screen buffer replacing `@xterm/headless`.
-// Supports configurable cols x rows (default 1000 x 40) + scrollback, incremental UTF-8
-// decoding with East Asian / emoji wide-character handling, CSI cursor/erase/scroll/edit
-// sequences, SGR & private mode handling, OSC 10/11 color query replies, DSR cursor
-// position reports, and safe swallowing of OSC titles and OSC 8 hyperlinks.
 
 pub let VT_DEFAULT_COLS : Int = 1000
 pub let VT_DEFAULT_ROWS : Int = 40

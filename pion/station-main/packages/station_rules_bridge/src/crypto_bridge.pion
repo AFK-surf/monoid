@@ -88,10 +88,6 @@ pub fn sha256_bytes(data : Bytes) -> Bytes {
   crypto::sha256(data)
 }
 
-pub fn sha256_hex_bytes(data : Bytes) -> String {
-  crypto::sha256_hex(data)
-}
-
 pub fn sha256_hex_str(s : String) -> String {
   crypto::sha256_hex(s.to_bytes())
 }
@@ -517,10 +513,6 @@ pub fn vault_crypto_with(
       record_sig_valid_with(sig, tag, text, verify_fn)
     },
   }
-}
-
-pub fn vault_crypto() -> vault::Crypto {
-  vault_crypto_with(None)
 }
 
 // ── High-level lock & form wrappers (1:1 with `shared/lock.ts` and `lock-form.ts`) ──

@@ -1,7 +1,4 @@
 // Public Suffix List (PSL) and secure-origin checks for browser sign-ins,
-// autofill, and WebAuthn relying parties (aligns `station/src/browser/psl.ts`
-// backed by full `tldts@7.5.4` Mozilla PSL + implicit `*` rule, O(1) HashMap
-// lookup, and `hostOf`/`rpFor` in `view.ts`).
 
 import "base_codec"
 import "station_common"
@@ -179,8 +176,6 @@ fn is_ip_host(h : String) -> Bool {
 }
 
 /// Validate hostname labels (aligns `tldts-core::isValidHostname`):
-/// rejects empty labels (`a..b.com`), labels starting or ending with `-` (`-a-.com`, `xn--.com`),
-/// labels > 63 bytes, hostnames > 255 bytes, and invalid characters.
 pub fn is_valid_hostname(h : String) -> Bool {
   let b = h.to_bytes()
   if b.length() == 0 || b.length() > 255 {
@@ -271,7 +266,6 @@ fn is_whatwg_number_label(label : String) -> Bool {
 }
 
 /// WHATWG URL "ends in a number" check: true if the last non-empty `.`-separated label
-/// is all decimal digits or `0x` + 0+ hex digits.
 fn ends_in_number(h : String) -> Bool {
   let labels = split_dots(h)
   let mut i = labels.length() - 1
@@ -285,8 +279,6 @@ fn ends_in_number(h : String) -> Bool {
 }
 
 /// Normalizes a hostname (or cookie domain with leading dot, trailing dot, or IDN labels)
-/// into lowercase ASCII form. Rejects strings containing URL delimiters, credentials,
-/// whitespace, or non-IPv6 colons. Returns `""` when invalid.
 pub fn normalize_host(host : String) -> String {
   let stripped = strip_trailing_dots(strip_leading_dots(station_common::ascii_lower(station_common::trim_ascii(host))))
   if stripped.length() == 0 || has_forbidden_host_char(stripped) {
@@ -311,8 +303,6 @@ pub fn normalize_host(host : String) -> String {
     Ok(u) => strip_trailing_dots(u.hostname())
     Err(_) => {
       // Align with V8/Node `new URL("http://" + stripped).hostname` (UTS #46 non-strict):
-      // only pass through ASCII hostnames that contain an `xn--` label (which strict IDNA rejects)
-      // and do NOT end in a WHATWG number (which WHATWG IPv4 parsing rejects).
       if is_pure_ascii_host_chars(stripped) &&
       has_xn_label(stripped) &&
       !ends_in_number(stripped) {
@@ -380,7 +370,6 @@ fn load_standard_psl() -> PslEngine {
 }
 
 /// Global cached Mozilla Public Suffix List engine (`tldts@7.5.4` full ICANN + Private table).
-/// Decompressed and indexed into O(1) HashMaps once on first call.
 pub fn PslEngine::standard() -> PslEngine {
   match STD_PSL_CACHE.engine {
     Some(e) => e

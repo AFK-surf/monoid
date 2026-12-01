@@ -1,7 +1,4 @@
 // Local status Unix socket API (`station/src/api/status.ts`):
-//   GET /v1/status          -> LocalStatus JSON
-//   GET /v1/status?watch=1  -> NDJSON stream
-//   GET /healthz            -> 200 "ok\n"
 
 import "base_codec"
 import "station_common"
@@ -319,9 +316,6 @@ pub struct WaitingStorePort {
 }
 
 /// Incremental cache of `waitingForPeople(since, limit)` for the local status socket (`#9038`):
-/// seeds once on first read, then updates only changed sessions via O(1) `waiting_for_person_of(key, since)`
-/// PK seeks. Re-seeds only if the top-`limit` set was truncated and shrinks below `limit` or loses more
-/// slots than gained strictly above `floor_ended_at`, or if > `WAITING_DIRTY_CAP` distinct keys accumulated.
 pub struct WaitingTracker {
   store : WaitingStorePort
   mut known_keys : Option[Array[String]]

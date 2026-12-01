@@ -1,15 +1,10 @@
 // Chrome & Farview lifecycle, argv/profile isolation, release resolution,
-// binary/frame protocols, and browser domain state machines (`chrome.ts`,
-// `browser.ts`, `browsers.ts`, `farview*.ts`, `agent-hold.ts`, `owners.ts`,
-// `tabs.ts`, `user-tabs.ts`, `view.ts`, `mic.ts`, `passkeys.ts`, `video-encode.ts`).
 
 import "base_codec"
 import "station_common"
 import "crypto"
 import "nodepath"
 
-// ============================================================================
-// Chrome argv, DevToolsActivePort, State & Lifecycle (`chrome.ts`, `browser.ts`)
 // ============================================================================
 
 pub let BROWSER_IDLE_MS : Int64 = 3600000L
@@ -47,8 +42,6 @@ pub fn BrowserStatus::stopped() -> BrowserStatus {
 }
 
 // ============================================================================
-// Farview Config, Release, Agent Wire & Frame Protocol (`farview*.ts`)
-// ============================================================================
 
 pub enum BrowserEngine {
   Chrome
@@ -77,11 +70,7 @@ pub fn chat_dir(session : String) -> String {
 }
 
 // ============================================================================
-// Farview Binary Agent Wire Codec (`farview-agent.ts`)
-// ============================================================================
 
-// ============================================================================
-// BrowserAgentHold (`agent-hold.ts`)
 // ============================================================================
 
 pub let AGENT_HOLD_IDLE_MS : Int64 = 15000L
@@ -274,8 +263,6 @@ fn BrowserAgentHold::release_key(self : BrowserAgentHold, key : String) -> Unit 
 }
 
 // ============================================================================
-// TabOwners (`owners.ts`)
-// ============================================================================
 
 pub struct TabOwners {
   owners : Map[String, String]
@@ -317,8 +304,6 @@ pub fn TabOwners::to_json(self : TabOwners) -> String {
   base_codec::json_stringify(base_codec::json_obj(fields))
 }
 
-// ============================================================================
-// TabsState & UserTabsState (`tabs.ts`, `user-tabs.ts`)
 // ============================================================================
 
 pub struct TabInfo {
@@ -457,8 +442,6 @@ pub fn TabsState::of_session(self : TabsState, session : String) -> Array[TabInf
 }
 
 // ============================================================================
-// UserTabsState (`user-tabs.ts`)
-// ============================================================================
 
 pub struct UserTabRecord {
   pub key : String
@@ -571,8 +554,6 @@ pub fn UserTabsState::tick_idle(self : UserTabsState, now_ms : Int64) -> Array[S
 }
 
 // ============================================================================
-// View, Mic, Passkeys & Video-Encode Pure Helpers (`view.ts`, `mic.ts`, `passkeys.ts`, `video-encode.ts`)
-// ============================================================================
 
 /// Per-context virtual authenticator credential store (`passkeys.ts`).
 pub struct AuthenticatorsState {
@@ -663,6 +644,4 @@ pub fn AuthenticatorsState::forget(self : AuthenticatorsState, ctx : String) -> 
   self.by_ctx.remove(ctx)
 }
 
-// ============================================================================
-// Single-join streamed frame readers (`farview-screen.ts` & `video-encode.ts`, `#9070`)
 // ============================================================================

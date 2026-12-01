@@ -1,13 +1,4 @@
 // Complete Android TV subdomain (`station/src/devices/android-tv/{proto,cert,discovery,adb-client,pairing,adapter,server}.ts`):
-// - Zero-dependency wire-format Protobuf codec (`encode_varint`, `decode_varint`, `pb_varint`,
-//   `pb_bytes`, `pb_string`, `pb_message`, `decode_fields`, `frame_message`, `AtvFrameReader`).
-// - Google Android TV Remote Protocol v2 Pairing (:6467) & Remote (:6466) codecs + `ANDROID_KEY_CODES`.
-// - RFC 5280 `der_x509_time`, ASN.1 DER primitives, `strip_leading_zeros`, and
-//   `compute_pairing_secret_hash` (SHA-256 over client/server RSA modulus+exponent + pin suffix).
-// - LAN mDNS DNS-SD query builder, compressed DNS packet parser, and record merger (`merge_mdns_records`).
-// - ADB helpers: `parse_png_dimensions`, `quote_android_shell_arg`, `escape_adb_input_text`.
-// - `AndroidTvPairingManager` (retains `pair_token` on retryable `invalid_pin`/`adb_unauthorized`),
-//   protocol selection router, and HTTP control route validation.
 
 import "base_codec"
 import "station_common"
@@ -694,7 +685,6 @@ struct MergedMdnsHost {
 }
 
 /// Merge accumulated mDNS DNS-SD packets across `_androidtvremote2`, `_adb-tls-connect`,
-/// and `_adb-tls-pairing` into unified per-IP `AndroidTvCandidate` entries (`discovery.ts:157-238`).
 pub fn merge_mdns_records(packets : Array[ParsedMdnsRecords]) -> Array[AndroidTvCandidate] {
   let ptr_map : Map[String, String] = Map::new()
   let srv_map : Map[String, (String, Int)] = Map::new()
@@ -947,7 +937,6 @@ fn atv_http_err(err : AndroidTvError) -> DeviceHttpResponse {
 }
 
 /// Dispatch an Android TV HTTP control request (`GET /status`, `POST /action`, `POST /screenshot`)
-/// (1:1 with `station/src/devices/android-tv/server.ts`).
 pub fn dispatch_android_tv_http_route(
   method : String,
   path : String,
