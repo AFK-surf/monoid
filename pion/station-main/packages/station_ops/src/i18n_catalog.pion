@@ -50,7 +50,7 @@ pub fn branded_products() -> Array[ProductZones] {
   ]
 }
 
-pub let CATALOG_COUNT : Int = 1130
+pub let CATALOG_COUNT : Int = 1129
 
 pub fn catalog_entries(key : String) -> Option[LangEntries] {
   match key {
@@ -453,7 +453,6 @@ pub fn catalog_entries(key : String) -> Option[LangEntries] {
     "station.intent.timeout" => Some(LangEntries::{ zh: CatalogEntry::Plain("生成回复超时，请重试"), zh_tw: CatalogEntry::Plain("產生回覆逾時，請重試"), en: CatalogEntry::Plain("Generating a reply timed out; try again"), ja: CatalogEntry::Plain("返信の生成がタイムアウトしました。再試行してください"), ko: CatalogEntry::Plain("답변 생성 시간이 초과되었습니다. 다시 시도하세요") })
     "station.intent.unsupported" => Some(LangEntries::{ zh: CatalogEntry::Plain("当前机器没有可用的轻量模型"), zh_tw: CatalogEntry::Plain("目前機器沒有可用的輕量模型"), en: CatalogEntry::Plain("No lightweight model is available on this station"), ja: CatalogEntry::Plain("この station では利用可能な軽量モデルがありません"), ko: CatalogEntry::Plain("이 station에 사용할 수 있는 경량 모델이 없습니다") })
     "station.list.comma" => Some(LangEntries::{ zh: CatalogEntry::Plain("，"), zh_tw: CatalogEntry::Plain("，"), en: CatalogEntry::Plain(", "), ja: CatalogEntry::Plain("、"), ko: CatalogEntry::Plain(", ") })
-    "station.list.join" => Some(LangEntries::{ zh: CatalogEntry::Plain("、"), zh_tw: CatalogEntry::Plain("、"), en: CatalogEntry::Plain(", "), ja: CatalogEntry::Plain("、"), ko: CatalogEntry::Plain(", ") })
     "station.list.labeled" => Some(LangEntries::{ zh: CatalogEntry::Plain("{name}：{note}"), zh_tw: CatalogEntry::Plain("{name}：{note}"), en: CatalogEntry::Plain("{name}: {note}"), ja: CatalogEntry::Plain("{name}：{note}"), ko: CatalogEntry::Plain("{name}: {note}") })
     "station.list.semicolon" => Some(LangEntries::{ zh: CatalogEntry::Plain("；"), zh_tw: CatalogEntry::Plain("；"), en: CatalogEntry::Plain("; "), ja: CatalogEntry::Plain("；"), ko: CatalogEntry::Plain("; ") })
     "station.list.separator" => Some(LangEntries::{ zh: CatalogEntry::Plain("、"), zh_tw: CatalogEntry::Plain("、"), en: CatalogEntry::Plain(", "), ja: CatalogEntry::Plain("、"), ko: CatalogEntry::Plain(", ") })

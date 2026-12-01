@@ -102,15 +102,35 @@ test("literalsOf catches Unicode escapes, non-BMP CJK, compat, Jamo, Bopomofo, h
   assert.equal(decodeUnicodeEscapes("\\u{20BB7}"), "𠮷");
 });
 
-test("literalsOf honors // non-ui: <reason> escape hatch and rejects empty reason", () => {
+test("literalsOf honors real // non-ui: <reason> comments without self-exemption, sibling bleed, or template drift", () => {
   const src = `
     const ok1 = "待处理"; // non-ui: agent prompt naming UI button
     // non-ui: input matcher for Chinese command
     const ok2 = /^新对话$/;
     const bad1 = "未标记";
     const bad2 = "空理由"; // non-ui:
+    const bad3 = "字符串自豁免 // non-ui: fake";
+    const bad4 = "同行前字面量", ok3 = "同行后字面量"; // non-ui: only ok3
+    const tpl = \`line1
+\${
+  // non-ui: inner ok
+  "内嵌已标"
+}
+外层未标\`;
+    const tpl2 = \`line1
+\${
+  "内嵌未标"
+}
+外层已标\`; // non-ui: outer tpl2 only
   `;
-  assert.deepEqual(literalsOf(src), ["未标记", "空理由"]);
+  assert.deepEqual(literalsOf(src), [
+    "未标记",
+    "空理由",
+    "字符串自豁免 // non-ui: fake",
+    "同行前字面量",
+    "外层未标",
+    "内嵌未标",
+  ]);
 });
 
 test("literalsOf handles CRLF line continuations, nested templates, and CRLF allowlist", () => {

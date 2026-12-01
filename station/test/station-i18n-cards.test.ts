@@ -40,18 +40,19 @@ test("non-Chinese station language renders cards, archive policy, quotes, model 
     assert.match(proposal, /\[#p1\]/);
     assert.ok(!HAN.test(proposal), `unexpected Han in proposal: ${proposal}`);
 
-    // All six approval card families + list joiner render in English and apply monoid branding.
+    // All six approval card families + list separator render in English with no unresolved placeholders and apply monoid branding.
     const cardSamples = [
       tr("en", "station.vault.card.hintApprove"),
-      tr("en", "station.signin.card.title", { site: "github.com" }),
-      tr("en", "station.adb.card.title", { owner: "alice@example.com" }),
-      tr("en", "station.rig.card.titleDevice", { name: "pixel" }),
+      tr("en", "station.signin.card.title", { site: "github.com", reason: "Check CI" }),
+      tr("en", "station.adb.card.title", { whose: "Alice's phone", reason: "Run tests" }),
+      tr("en", "station.rig.card.titleDevice", { device: "pixel", rig: "lab-mac", reason: "Verify UI" }),
       tr("en", "station.mcp.card.confirm"),
       tr("en", "station.password.card.title", { label: "GitHub", reason: "Run CI" }),
-      tr("en", "station.list.join"),
+      tr("en", "station.list.separator"),
     ];
     for (const s of cardSamples) {
       assert.ok(!HAN.test(s), `unexpected Han in English card string: ${s}`);
+      assert.ok(!/\{[a-zA-Z0-9_]+\}/.test(s), `unresolved placeholder left in English card string: ${s}`);
     }
     assert.match(cardSamples[0]!, /monoid/);
     assert.ok(!cardSamples[0]!.includes("still.fail"));

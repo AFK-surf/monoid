@@ -2,7 +2,8 @@
 // come from `tr(lang, "station.…")` and the catalog, not from a Chinese string in the code. This reads each file of
 // station/src (but tests) and finds the string literals (each CJK-bearing line of a template literal, and regular
 // expressions too) that contain a Chinese, Japanese or Korean character (including Unicode escapes), comments left out.
-// Each must either sit on a line marked `// non-ui: <reason>` (or preceded by one, for agent instructions, tool
+// Each must either be marked with a real `// non-ui: <reason>` comment (trailing on its closing line, exempting only
+// the immediately preceding literal, or standalone on the line before its opening line, for agent instructions, tool
 // schemas, input matchers, or persisted data keys that people never read) or stand in scripts/station-words.allow.
 // That allowlist only falls: a literal gone from the code is taken out of it (`--update`), and none is added.
 // It reads the files' text, not the program: a string put together as it runs passes. It is held against a slip.
@@ -42,10 +43,21 @@ const REGEX_KEYWORDS = new Set([
 
 const STMT_PAREN_KEYWORDS = new Set(["if", "while", "for", "for-await", "with"]);
 
-// A `// non-ui: <reason>` marker (with a non-empty reason) exempts a non-user-facing CJK literal
-// (agent instructions, tool schemas, input parsers, persisted keys) on the same line or the next line.
-const NON_UI_INLINE = /\/\/[^\r\n]*\bnon-ui:\s*\S/;
-const NON_UI_COMMENT_LINE = /^\s*\/\/[^\r\n]*\bnon-ui:\s*\S/;
+// Real `// non-ui: <reason>` comment token (non-empty reason) exempting a non-user-facing CJK literal.
+const NON_UI_COMMENT = /^\/\/[^\r\n]*\bnon-ui:\s*\S/;
+
+type ScannedLiteral = {
+  startLine: number;
+  endLine: number;
+  endOffset: number;
+  entries: { text: string; line: number }[];
+};
+
+type NonUiComment = {
+  line: number;
+  startOffset: number;
+  standalone: boolean;
+};
 
 function walk(dir: string, out: string[]): string[] {
   for (const e of readdirSync(dir, { withFileTypes: true })) {
@@ -96,29 +108,34 @@ function lineIndexAt(starts: number[], offset: number): number {
 }
 
 /// The string/regex literal lines of `source` containing a CJK character (or Unicode escape for one),
-/// excluding literals marked with `// non-ui: <reason>` on the same line or preceding comment line.
-/// Multiline template literals are split by line so unrelated English edits in the same template do not
-/// churn scripts/station-words.allow. A template's `${…}` expressions are scanned as code of their own.
+/// excluding literals marked with a real `// non-ui: <reason>` comment token (standalone on the preceding
+/// line, or trailing on the literal's closing line where it exempts only the immediately preceding literal).
+/// Multiline template literals are split by line using real source offsets so unrelated English edits or
+/// multiline `${…}` interpolations never drift line mapping.
 export function literalsOf(source: string): string[] {
-  const found: string[] = [];
+  const literals: ScannedLiteral[] = [];
+  const nonUiComments: NonUiComment[] = [];
   const n = source.length;
-  const sourceLines = source.split(/\r\n|\n|\r/);
   const lineStarts = buildLineStarts(source);
-  const isMarked = (lineIdx: number): boolean => {
-    const cur = sourceLines[lineIdx];
-    if (cur !== undefined && NON_UI_INLINE.test(cur)) return true;
-    const prev = lineIdx > 0 ? sourceLines[lineIdx - 1] : undefined;
-    return prev !== undefined && NON_UI_COMMENT_LINE.test(prev);
-  };
-  const pushMatchingLines = (raw: string, startOffset: number): void => {
-    const startLine = lineIndexAt(lineStarts, startOffset);
-    if (isMarked(startLine)) return;
-    const parts = raw.split(/\r\n|\n|\r/);
-    for (let i = 0; i < parts.length; i++) {
-      if (isMarked(startLine + i)) continue;
-      const line = parts[i]!;
-      if (CJK.test(decodeUnicodeEscapes(line))) found.push(line);
+
+  const splitLiteralEntries = (startOffset: number, endOffset: number): { text: string; line: number }[] => {
+    const entries: { text: string; line: number }[] = [];
+    let segStart = startOffset;
+    let i = startOffset;
+    while (i < endOffset) {
+      const c = source[i];
+      if (c === "\r" || c === "\n") {
+        const lineText = source.slice(segStart, i);
+        if (CJK.test(decodeUnicodeEscapes(lineText))) entries.push({ text: lineText, line: lineIndexAt(lineStarts, segStart) });
+        i += c === "\r" && source[i + 1] === "\n" ? 2 : 1;
+        segStart = i;
+      } else {
+        i++;
+      }
     }
+    const tail = source.slice(segStart, endOffset);
+    if (CJK.test(decodeUnicodeEscapes(tail))) entries.push({ text: tail, line: lineIndexAt(lineStarts, segStart) });
+    return entries;
   };
 
   const regexAfter = (tok: string) =>
@@ -135,6 +152,12 @@ export function literalsOf(source: string): string[] {
       if (two === "//") {
         let end = at + 2;
         while (end < n && source[end] !== "\n" && source[end] !== "\r") end++;
+        const commentText = source.slice(at, end);
+        if (NON_UI_COMMENT.test(commentText)) {
+          const line = lineIndexAt(lineStarts, at);
+          const standalone = source.slice(lineStarts[line]!, at).trim() === "";
+          nonUiComments.push({ line, startOffset: at, standalone });
+        }
         at = end;
       } else if (two === "/*") {
         const close = source.indexOf("*/", at + 2);
@@ -148,7 +171,13 @@ export function literalsOf(source: string): string[] {
             end++;
           }
         }
-        pushMatchingLines(source.slice(at + 1, end), at);
+        const closePos = end < n ? end : n - 1;
+        literals.push({
+          startLine: lineIndexAt(lineStarts, at),
+          endLine: lineIndexAt(lineStarts, closePos),
+          endOffset: end < n ? end + 1 : n,
+          entries: splitLiteralEntries(at + 1, end),
+        });
         at = end < n ? end + 1 : n;
         lastToken = "lit";
       } else if (c === "`") {
@@ -165,7 +194,9 @@ export function literalsOf(source: string): string[] {
         }
         if (source[end] === "/") {
           const raw = source.slice(at, end + 1);
-          if (!isMarked(lineIndexAt(lineStarts, at)) && CJK.test(decodeUnicodeEscapes(raw.slice(1, -1)))) found.push(raw);
+          const line = lineIndexAt(lineStarts, at);
+          const entries = CJK.test(decodeUnicodeEscapes(raw.slice(1, -1))) ? [{ text: raw, line }] : [];
+          literals.push({ startLine: line, endLine: line, endOffset: end + 1, entries });
           at = end + 1;
           lastToken = "lit";
         } else {
@@ -211,24 +242,85 @@ export function literalsOf(source: string): string[] {
     return at;
   };
 
-  /// Past the template whose text starts at `from`, its CJK lines collected and its `${…}` read as code.
+  /// Past the template whose text starts at `from`, its CJK lines collected with real source line numbers
+  /// and its `${…}` read as code.
   const template = (from: number, openAt: number): number => {
     let at = from;
-    let text = "";
+    const entries: { text: string; line: number }[] = [];
+    let cur = "";
+    let curLine = lineIndexAt(lineStarts, openAt);
+    const flush = () => {
+      if (CJK.test(decodeUnicodeEscapes(cur))) entries.push({ text: cur, line: curLine });
+      cur = "";
+    };
     while (at < n && source[at] !== "`") {
       if (source[at] === "\\") {
-        const step = source[at + 1] === "\r" && source[at + 2] === "\n" ? 3 : 2;
-        text += source.slice(at, at + step);
-        at += step;
+        if (source[at + 1] === "\r" && source[at + 2] === "\n") {
+          cur += "\\";
+          flush();
+          at += 3;
+          curLine = lineIndexAt(lineStarts, at);
+        } else if (source[at + 1] === "\n" || source[at + 1] === "\r") {
+          cur += "\\";
+          flush();
+          at += 2;
+          curLine = lineIndexAt(lineStarts, at);
+        } else {
+          cur += source.slice(at, at + 2);
+          at += 2;
+        }
+      } else if (source[at] === "\r" || source[at] === "\n") {
+        flush();
+        at += source[at] === "\r" && source[at + 1] === "\n" ? 2 : 1;
+        curLine = lineIndexAt(lineStarts, at);
       } else if (source[at] === "$" && source[at + 1] === "{") {
-        text += "${}";
+        cur += "${}";
         at = code(at + 2, true);
-      } else text += source[at++];
+      } else {
+        cur += source[at++];
+      }
     }
-    pushMatchingLines(text, openAt);
+    flush();
+    const closePos = at < n ? at : n - 1;
+    literals.push({
+      startLine: lineIndexAt(lineStarts, openAt),
+      endLine: lineIndexAt(lineStarts, closePos),
+      endOffset: at < n ? at + 1 : n,
+      entries,
+    });
     return at < n ? at + 1 : n;
   };
+
   code(0, false);
+
+  const exempt = new Set<number>();
+  const standaloneLines = new Set<number>();
+  for (const c of nonUiComments) {
+    if (c.standalone) {
+      standaloneLines.add(c.line);
+    } else {
+      // Trailing `// non-ui: <reason>` exempts ONLY the single literal immediately preceding it on the same line.
+      let bestIdx = -1;
+      let bestEnd = -1;
+      for (let i = 0; i < literals.length; i++) {
+        const lit = literals[i]!;
+        if (lit.endLine === c.line && lit.endOffset <= c.startOffset && lit.endOffset > bestEnd) {
+          bestEnd = lit.endOffset;
+          bestIdx = i;
+        }
+      }
+      if (bestIdx >= 0) exempt.add(bestIdx);
+    }
+  }
+  for (let i = 0; i < literals.length; i++) {
+    if (standaloneLines.has(literals[i]!.startLine - 1)) exempt.add(i);
+  }
+
+  const found: string[] = [];
+  for (let i = 0; i < literals.length; i++) {
+    if (exempt.has(i)) continue;
+    for (const e of literals[i]!.entries) found.push(e.text);
+  }
   return found;
 }
 
