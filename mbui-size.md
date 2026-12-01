@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [29a7f37a3](https://github.com/AFK-surf/monoid/commit/29a7f37a33ee4164a798ab3724547bcdb54a8e6d) ci(pion-station): self-build missing Linux gate na | 3.03 | 4.15 | 17.67 | 40.16 | 62.81 | 35.28 | 72.04 | 121.87 | 142.64 |
 | [08a43113c](https://github.com/AFK-surf/monoid/commit/08a43113c852b481a4501168778013dfa6170ca8) fix(pion-station): wire local admin/preview/parts/ | 3.03 | 4.15 | 17.67 | 40.16 | 62.8 | 35.27 | 72.02 | 121.83 | 126.82 |
 | [22039ddb5](https://github.com/AFK-surf/monoid/commit/22039ddb50b552bd84dda685c2f43d7ab337a8c8) feat(profiles): allow enabling and disabling model | 3.03 | 4.15 | 17.66 | 40.13 | 62.78 | 35.25 | 72.01 | 121.57 | 138.72 |
 | [d7e4356de](https://github.com/AFK-surf/monoid/commit/d7e4356de36a56d8ef3b5c33e2688f9edb09dab1) fix(client): tell an unapproved device how to appr | 3.03 | 4.15 | 17.66 | 40.13 | 62.78 | 35.25 | 72.01 | 121.57 | 138.72 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [ee0437228](https://github.com/AFK-surf/monoid/commit/ee043722818f4459559e1117c5ca1073da524e1b) feat(station,pion,core,mbui): support local Antigr | 3.03 | 4.15 | 17.65 | 40.12 | 62.75 | 35.24 | 71.99 | 121.49 | 142.61 |
 | [af1e8190b](https://github.com/AFK-surf/monoid/commit/af1e8190b56b8626a5a01f4d0896ee47a0efcbe7) fix(move): show chat migration failures with toast | 3.03 | 4.15 | 17.65 | 40.11 | 62.75 | 35.23 | 71.96 | 121.65 | 139.34 |
 | [9fbf5248b](https://github.com/AFK-surf/monoid/commit/9fbf5248b6cccc02cf3fb099d65c036ecde8a728) fix(station,launcher,rescue,cloud): harden Windows | 3.03 | 4.14 | 17.64 | 40.1 | 62.71 | 35.23 | 71.96 | 121.65 | 142.95 |
-| [334d5cd75](https://github.com/AFK-surf/monoid/commit/334d5cd75b5107d2981f8e04f098cd5897436c27) fix(station): never let a person's lock kept go fo | 3.03 | 4.14 | 17.64 | 40.1 | 62.71 | 35.23 | 71.96 | 121.65 | 142.95 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [29a7f37a3](https://github.com/AFK-surf/monoid/commit/29a7f37a33ee4164a798ab3724547bcdb54a8e6d) ci(pion-station): self-build missing Linux gate na | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.29 | 6.44 | 58.8 |
 | [08a43113c](https://github.com/AFK-surf/monoid/commit/08a43113c852b481a4501168778013dfa6170ca8) fix(pion-station): wire local admin/preview/parts/ | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.29 | 6.44 | 58.98 |
 | [22039ddb5](https://github.com/AFK-surf/monoid/commit/22039ddb50b552bd84dda685c2f43d7ab337a8c8) feat(profiles): allow enabling and disabling model | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.29 | 6.44 | 59.16 |
 | [d7e4356de](https://github.com/AFK-surf/monoid/commit/d7e4356de36a56d8ef3b5c33e2688f9edb09dab1) fix(client): tell an unapproved device how to appr | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.29 | 6.44 | 58.92 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [ee0437228](https://github.com/AFK-surf/monoid/commit/ee043722818f4459559e1117c5ca1073da524e1b) feat(station,pion,core,mbui): support local Antigr | 0.61 | 0.79 | 3.09 | 4.13 | 7.66 | 2.28 | 6.42 | 59.21 |
 | [af1e8190b](https://github.com/AFK-surf/monoid/commit/af1e8190b56b8626a5a01f4d0896ee47a0efcbe7) fix(move): show chat migration failures with toast | 0.61 | 0.79 | 3.09 | 4.13 | 7.66 | 2.28 | 6.42 | 58.89 |
 | [9fbf5248b](https://github.com/AFK-surf/monoid/commit/9fbf5248b6cccc02cf3fb099d65c036ecde8a728) fix(station,launcher,rescue,cloud): harden Windows | 0.61 | 0.79 | 3.09 | 4.13 | 7.66 | 2.28 | 6.42 | 59.36 |
-| [334d5cd75](https://github.com/AFK-surf/monoid/commit/334d5cd75b5107d2981f8e04f098cd5897436c27) fix(station): never let a person's lock kept go fo | 0.61 | 0.79 | 3.09 | 4.13 | 7.66 | 2.28 | 6.42 | 59.21 |
