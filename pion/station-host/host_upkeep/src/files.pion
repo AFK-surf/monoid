@@ -2,6 +2,17 @@ import "host_runtime"
 
 extern "C" fn upkeep_stat(path : Ptr, dev : Ptr, mtime : Ptr) -> Int
 extern "C" fn upkeep_real(path : Ptr, length : Ptr) -> Ptr
+extern "C" fn upkeep_disk_space(path : Ptr, free_out : Ptr, total_out : Ptr) -> Int
+
+pub fn disk_space(path : String) -> Option[(Int64, Int64)] {
+  let f = ptr_alloc(8L)
+  let t = ptr_alloc(8L)
+  let rc = upkeep_disk_space(path.as_cstr(), f, t)
+  let out = if rc == 0 { Some((ptr_read_i64(f, 0L), ptr_read_i64(t, 0L))) } else { None }
+  ptr_free(f)
+  ptr_free(t)
+  out
+}
 
 struct Stat { kind : Int; dev : Int64; mtime : Int64 }
 
@@ -85,12 +96,12 @@ fn resolved_parent(path : String) -> Option[String] {
   Some(current)
 }
 
-fn prune_worktrees(w : World,t : host_runtime::CancelToken,root : String,repo : String) -> Result[Int,String] {
+fn prune_worktrees_named(w : World,t : host_runtime::CancelToken,root : String,repo : String,repo_name : String) -> Result[Array[String],String] {
   let dirs = repo + "/.git/worktrees"
-  if stat(dirs).kind != 1 || real(dirs) != Some(dirs) { return Ok(0) }
+  let removed : Array[String] = []
+  if stat(dirs).kind != 1 || real(dirs) != Some(dirs) { return Ok(removed) }
   let sessions = root + "/sessions"
   let real_sessions = resolved_parent(sessions).unwrap_or(sessions)
-  let mut removed = 0
   for name in fs_list_dir(w,dirs) {
     if host_runtime::cancelled(t) { return Err("upkeep cancelled") }
     let admin = dirs + "/" + name
@@ -112,9 +123,13 @@ fn prune_worktrees(w : World,t : host_runtime::CancelToken,root : String,repo : 
       _ => continue
     }
     let _ = command(w,t,["rm","-rf","--one-file-system","--",admin],15000)?
-    removed += 1
+    removed.push(repo_name + "/" + name)
   }
   Ok(removed)
+}
+
+fn prune_worktrees(w : World,t : host_runtime::CancelToken,root : String,repo : String) -> Result[Int,String] {
+  Ok(prune_worktrees_named(w,t,root,repo,"")?.length())
 }
 
 // Device IDs alone do not distinguish a bind mount on the same filesystem.

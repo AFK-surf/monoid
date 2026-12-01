@@ -4,6 +4,7 @@ import "host_mesh"
 import "host_shim"
 import "host_vault"
 import "sql_db"
+import "station_store"
 import "station_sys"
 
 // secret_list and secret_run (vault/tool.ts), run by the grants' pool; and the commands with a grant this station
@@ -308,6 +309,100 @@ fn valid_command_id(id : String) -> Bool {
   true
 }
 
+fn post_system_card(w : World, db : sql_db::Db, session : String, text : String, card_json : String) -> Result[String, String] {
+  let now = clock_now_ms(w)
+  let res = db.tx(fn(t : sql_db::Db) -> Result[String, sql_db::SqlError] {
+    let th = match t.first(
+      "SELECT t.id FROM thread_sessions m JOIN threads t ON t.id=m.thread WHERE m.session=?1 AND m.left_at IS NULL ORDER BY t.id DESC LIMIT 1",
+      [base_codec::json_str(session)],
+    )? {
+      Some(r) => r
+      None => return Err(reject("unknown chat"))
+    }
+    let tid = row_id(th, "id")?
+    let msg = station_store::NewMessage::{
+      thread: tid,
+      ts: None,
+      author_kind: "agent",
+      author: session,
+      agent_identity: None,
+      text: Some(text),
+      attachments: None,
+      quotes: None,
+      declared: None,
+      client: None,
+      card: Some(card_json),
+      options: None,
+      proposal: None,
+      at: now,
+    }
+    let (n, _) = station_store::insert_message_in_tx(t, msg)?
+    Ok(station_store::format_message_ts(now, n))
+  })
+  match res { Ok(ts) => Ok(ts); Err(e) => Err(e.message) }
+}
+
+fn vault_card_tool(w : World, name : String, db : sql_db::Db, session : String, args : base_codec::Json) -> Result[String, String] {
+  let assignee = session_created_by(db, session)
+  let req_id = match station_sys::random_hex(12) { Ok(s) => "vr_" + s; Err(e) => return Err(e) }
+  if name == "secret_save" {
+    let kind = field(args, "kind").trim()
+    let item_name = field(args, "name").trim()
+    let about = field(args, "about").trim()
+    let reason = field(args, "reason").trim()
+    if kind == "" || item_name == "" { return Err("kind and name are required") }
+    let vault_obj = base_codec::json_obj([
+      ("id", base_codec::json_str(req_id)),
+      ("op", base_codec::json_str("save")),
+      ("kind", base_codec::json_str(kind)),
+      ("name", base_codec::json_str(item_name)),
+      ("about", base_codec::json_str(about)),
+      ("reason", base_codec::json_str(reason)),
+      ("status", base_codec::json_str("pending")),
+    ])
+    let card = base_codec::json_obj([
+      ("type", base_codec::json_str("vault")),
+      ("vault", vault_obj),
+      ("assignee", base_codec::json_str(assignee)),
+    ])
+    let _ = post_system_card(w, db, session, if reason != "" { reason } else { "Save secret: " + item_name }, base_codec::json_stringify(card))?
+    return Ok(base_codec::json_stringify(base_codec::json_obj([
+      ("id", base_codec::json_str(req_id)),
+      ("status", base_codec::json_str("pending")),
+    ])))
+  }
+  if name == "secret_cancel" {
+    let id = field(args, "id").trim()
+    if id == "" { return Err("id is required") }
+    let _ = db.run("UPDATE vault_requests SET status='withdrawn' WHERE id=?1 AND session=?2 AND status='pending'", [base_codec::json_str(id), base_codec::json_str(session)])
+    return Ok("Request " + id + " withdrawn.")
+  }
+  if name == "secret_describe" || name == "secret_delete" {
+    let item = field(args, "item").trim()
+    if item == "" { return Err("item is required") }
+    let op = if name == "secret_describe" { "describe" } else { "delete" }
+    let reason = field(args, "reason").trim()
+    let vault_obj = base_codec::json_obj([
+      ("id", base_codec::json_str(req_id)),
+      ("op", base_codec::json_str(op)),
+      ("item", base_codec::json_str(item)),
+      ("reason", base_codec::json_str(reason)),
+      ("status", base_codec::json_str("pending")),
+    ])
+    let card = base_codec::json_obj([
+      ("type", base_codec::json_str("vault")),
+      ("vault", vault_obj),
+      ("assignee", base_codec::json_str(assignee)),
+    ])
+    let _ = post_system_card(w, db, session, if reason != "" { reason } else { op + " secret: " + item }, base_codec::json_stringify(card))?
+    return Ok(base_codec::json_stringify(base_codec::json_obj([
+      ("id", base_codec::json_str(req_id)),
+      ("status", base_codec::json_str("pending")),
+    ])))
+  }
+  Err("unsupported vault tool: " + name)
+}
+
 // secret_list, secret_use, secret_run (vault/tool.ts): checked here; the short ones run by the waits' pool, a
 // command (which may run an hour) by the grants'.
 fn vault_command(w : World,waits : WaitPool,pool : WaitPool,rooms : RoomUses,name : String,db : sql_db::Db,data : String,session : String,token : String,workspace : Option[String],args : base_codec::Json,id : base_codec::Json,done : host_http::Pending) -> Result[Unit,String] {
@@ -315,6 +410,10 @@ fn vault_command(w : World,waits : WaitPool,pool : WaitPool,rooms : RoomUses,nam
   let ws = workspace.unwrap_or(home)
   let rid = base_codec::json_stringify(id)
   let caller = host_vault::Caller::{token:token,workspace:ws}
+  if name == "secret_save" || name == "secret_describe" || name == "secret_delete" || name == "secret_cancel" {
+    answer(rid, vault_card_tool(w, name, db, session, args), done)
+    return Ok(())
+  }
   if name == "secret_use" {
     if !waits.submit(Grant(Ask(caller,home,base_codec::json_stringify(args),rid,done))) { return Err("the station is busy with grant commands; ask again shortly") }
     return Ok(())

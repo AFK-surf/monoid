@@ -22,12 +22,37 @@ fn text_result(text : String, error : Bool) -> base_codec::Json {
   ToolResult::{content:[TextContent::{kind:"text",text:text}],is_error:if error { Some(true) } else { None }}.to_json_value()
 }
 
+fn mcp_visible_decls(upkeep : Option[host_upkeep::UpkeepHandle], vault : Option[host_vault::VaultDoor], plane : Option[host_mesh::PlaneInbox], devices : Option[host_devices::DevicesService], connects : Option[host_connects::ConnectsHandle]) -> Array[station_tools::ToolDecl] {
+  let decls : Array[station_tools::ToolDecl] = []
+  for decl in station_tools::station_tools() {
+    if station_tools::is_hidden(decl.name) { continue }
+    if decl.name == "search" && upkeep.is_some() {
+      decls.push(station_tools::ToolDecl::{ ..decl, description: "Search this workspace on this station for chats, messages, agent history, jobs, skills, memory and profiles." })
+      continue
+    }
+    let is_vault = decl.name == "secret_run" || decl.name == "secret_list" || decl.name == "secret_use" || decl.name == "secret_save" || decl.name == "secret_describe" || decl.name == "secret_delete" || decl.name == "secret_cancel"
+    let is_plane = decl.name == "station_list" || decl.name == "station_task" || decl.name == "station_file" || decl.name == "peer_forward" || decl.name == "relays"
+    let is_core = decl.name == "skill_read" || decl.name == "chat_read" || decl.name == "chat_history" || decl.name == "chat_list" || decl.name == "chat_archive" || decl.name == "chat_create" || decl.name == "chat_leave" || decl.name == "session_history" || decl.name == "job_start" || decl.name == "job_log" || decl.name == "job_list" || decl.name == "job_stop" || decl.name == "session_send" || decl.name == "chat_post" || decl.name == "chat_state" || decl.name == "chat_configure" || decl.name == "archive_policy" || decl.name == "project_manage" || decl.name == "feishu_api" || decl.name == "slack_api" || decl.name == "login" || decl.name == "screen" || decl.name == "computer"
+    if (is_vault && vault.is_some()) || (decl.name == "workspace_limit" && upkeep.is_some()) || (is_plane && plane.is_some()) || (is_devices_tool(decl.name) && devices.is_some()) || (is_connects_tool(decl.name) && connects.is_some()) || is_core {
+      decls.push(decl)
+    }
+  }
+  decls
+}
+
+fn find_tool_decl(name : String) -> Option[station_tools::ToolDecl] {
+  for decl in station_tools::station_tools() {
+    if decl.name == name { return Some(decl) }
+  }
+  None
+}
+
 fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, auth : String, raw : String, plane : Option[host_mesh::PlaneInbox], upkeep : Option[host_upkeep::UpkeepHandle], vault : Option[host_vault::VaultDoor], remoting : Remoting, waits : WaitPool, grants : WaitPool, devices : Option[host_devices::DevicesService], connects : Option[host_connects::ConnectsHandle], done : host_http::Pending) -> Option[host_http::Reply] {
   let token = station_tools::extract_bearer_token(Some(auth))
   let unauthorized = reply(401,"{\"error\":\"unknown session token\"}")
   if token == "" || token.starts_with("revoked:") { return Some(unauthorized) }
-  let (session,workspace) = match db.first("SELECT key,ws FROM sessions WHERE token=?1 AND archived_at IS NULL LIMIT 1",[base_codec::json_str(token)]) {
-    Ok(Some(row)) => match sql_db::row_val(row,"key") { Str(s) => (s,optional(text_column(row,"ws"))); _ => return Some(unauthorized) }
+  let (session,workspace,runtime) = match db.first("SELECT key,ws,runtime FROM sessions WHERE token=?1 AND archived_at IS NULL LIMIT 1",[base_codec::json_str(token)]) {
+    Ok(Some(row)) => match sql_db::row_val(row,"key") { Str(s) => (s,optional(text_column(row,"ws")),text_column(row,"runtime")); _ => return Some(unauthorized) }
     Ok(None) => return Some(unauthorized)
     Err(e) => return Some(reply(500,e.message))
   }
@@ -48,69 +73,101 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
       ])
     }
     "tools/list" => {
-      let tools : Array[base_codec::Json] = []
-      for decl in station_tools::station_tools() {
-        if decl.name=="search" && upkeep.is_some() {
-          tools.push(station_tools::declared_json(station_tools::ToolDecl::{..decl,description:"Search this workspace on this station for chats, messages, agent history, jobs, skills, memory and profiles."},None))
-          continue
+      let visible = mcp_visible_decls(upkeep, vault, plane, devices, connects)
+      let loaded_meta : Option[base_codec::Json] = if runtime == "claude" {
+        Some(base_codec::json_obj([("anthropic/alwaysLoad", base_codec::json_bool(true))]))
+      } else { None }
+      let say = fn(d : station_tools::ToolDecl) -> base_codec::Json {
+        if loaded_meta.is_some() && station_tools::is_every_turn(d.name) {
+          station_tools::declared_json(d, loaded_meta)
+        } else {
+          station_tools::declared_json(d, None)
         }
-        if ((decl.name == "secret_run" || decl.name == "secret_list" || decl.name == "secret_use") && vault.is_some()) || decl.name == "skill_read" || (decl.name == "workspace_limit" && upkeep.is_some()) || ((decl.name == "station_list" || decl.name == "station_task" || decl.name == "station_file" || decl.name == "peer_forward") && plane.is_some()) || (is_devices_tool(decl.name) && devices.is_some()) || (is_connects_tool(decl.name) && connects.is_some()) || decl.name == "chat_read" || decl.name == "chat_history" || decl.name == "chat_list" || decl.name == "chat_archive" || decl.name == "chat_create" || decl.name == "job_start" || decl.name == "job_log" || decl.name == "job_list" || decl.name == "job_stop" || decl.name == "session_send" || decl.name == "chat_post" || decl.name == "chat_state" || decl.name == "chat_configure" { tools.push(station_tools::declared_json(decl,None)) }
+      }
+      let tools : Array[base_codec::Json] = []
+      if runtime == "agy" {
+        let fit = station_tools::fitted(visible, station_tools::AGY_TOOL_BUDGET)
+        for d in fit.declared { tools.push(say(d)) }
+        if fit.indirect.length() > 0 { tools.push(say(station_tools::indirect_tool(fit.indirect))) }
+      } else {
+        for d in visible { tools.push(say(d)) }
       }
       base_codec::json_obj([("tools",base_codec::json_arr(tools))])
     }
     "tools/call" => match ToolCall::from_json_value(params) {
       Err(e) => return Some(failure(id,-32602,e))
-      Ok(c) => {
-        if c.name=="session_send" || c.name=="chat_create" { owner.inbox_changed=true }
+      Ok(raw_call) => {
+        let mut call_name = raw_call.name
+        let mut call_args = raw_call.arguments.unwrap_or(base_codec::json_obj([]))
+        if call_name == "station_tool" {
+          let target = field(call_args, "name").trim()
+          if target == "" { return Some(failure(id, -32602, "station_tool requires name")) }
+          let decl = match find_tool_decl(target) {
+            Some(d) => d
+            None => return Some(failure(id, -32602, "unknown tool: " + target))
+          }
+          match base_codec::json_get(call_args, "arguments") {
+            None | Some(Null) => {
+              return Some(reply(200, RpcResult::{ jsonrpc: "2.0", id: id, result: text_result(base_codec::json_stringify(station_tools::declared_json(decl, None)), false) }.to_json()))
+            }
+            Some(sub_args) => {
+              call_name = target
+              call_args = sub_args
+            }
+          }
+        }
+        let decl = match find_tool_decl(call_name) {
+          Some(d) => d
+          None => return Some(failure(id, -32602, "unknown tool: " + call_name))
+        }
+        let coerced = station_tools::typed_args(call_args, decl.input_schema)
+        if call_name=="session_send" || call_name=="chat_create" { owner.inbox_changed=true }
         let ctx = station_tools::CallContext::{session:session,unbound_reason:if !session_member(w,owner.data,workspace) { Some(station_tools::UNBOUND_REFUSAL) } else { None }}
-        match station_tools::check_call_guard(ctx,c.name,false,c.arguments.unwrap_or(base_codec::json_null())) {
+        match station_tools::check_call_guard(ctx,call_name,false,coerced) {
           Some(why) => text_result(why,true)
-          None => match c.name {
-            "chat_create" | "chat_read" | "chat_history" | "chat_list" | "chat_archive" => {
-              let args = c.arguments.unwrap_or(base_codec::json_null())
-              let result = match c.name {
-                "chat_create" => create_chat(w,db,owner.data,session,args)
-                "chat_archive" => archive_chat(w,db,jobs,owner,Some(session),field(args,"chat"))
-                _ => chat_query(db,session,c.name,args)
+          None => match call_name {
+            "chat_create" | "chat_read" | "chat_history" | "chat_list" | "chat_archive" | "chat_leave" => {
+              let result = match call_name {
+                "chat_create" => create_chat(w,db,owner.data,session,coerced)
+                "chat_archive" => archive_chat(w,db,jobs,owner,Some(session),field(coerced,"chat"))
+                "chat_leave" => leave_chat(w,db,session,coerced)
+                _ => chat_query(db,session,call_name,coerced)
               }
               match result { Ok(s) => text_result(s,false); Err(e) => text_result(e.message,true) }
             }
             "job_start" if owner.rooms.held(session) => text_result("workspace maintenance in progress",true)
-            "job_start" | "job_list" | "job_log" | "job_stop" => job_tool(w,db,jobs,session,c.name,c.arguments.unwrap_or(base_codec::json_null()))
+            "job_start" | "job_list" | "job_log" | "job_stop" => job_tool(w,db,jobs,session,call_name,coerced)
             "search" => {
               let service=match upkeep { Some(h) => h; None => return Some(failure(id,-32601,"search unavailable")) }
-              let args=c.arguments.unwrap_or(base_codec::json_null())
               let home=home_workspace(w,owner.data)
               let ws=workspace.unwrap_or(home.unwrap_or(""))
               if ws=="" || ws=="*" { return Some(failure(id,-32602,"workspace required")) }
               let cloud=match disk_json(w,owner.data+"/mesh/cloud.json") { Ok(v) => v; Err(_) => return Some(failure(id,-32602,"station enrollment unavailable")) }
-              let named=field(args,"station").trim()
+              let named=field(coerced,"station").trim()
               if named!="" && named!=field(cloud,"name") && named!=field(cloud,"station") { return Some(failure(id,-32602,"only local search is available")) }
-              if string_items(prop(args,"kinds")).contains("file") { return Some(failure(id,-32602,"file search unavailable")) }
               let viewer=host_upkeep::UpkeepViewer::{workspace:ws,home:home==Some(ws),scopes:["write"],email:"",lang:"",manage:false}
-              let result=service.request(host_upkeep::UpkeepRequest::Search(viewer,base_codec::json_stringify(args)))
+              let result=service.request(host_upkeep::UpkeepRequest::Search(viewer,base_codec::json_stringify(coerced)))
               match result {
                 Err(e) => text_result(e,true)
                 Ok(pending) => {
-                  if !waits.submit(Waited(Wait::{pending:pending,id:base_codec::json_stringify(id),done:done})) { text_result("the station is busy searching; ask again shortly",true) } else { return None }
+                  if !waits.submit(Waited(Wait::{pending:pending,id:base_codec::json_stringify(id),query:field(coerced,"query"),done:done})) { text_result("the station is busy searching; ask again shortly",true) } else { return None }
                 }
               }
             }
-            "secret_list" | "secret_use" | "secret_run" => {
+            "secret_list" | "secret_use" | "secret_run" | "secret_save" | "secret_describe" | "secret_delete" | "secret_cancel" => {
               if vault.is_none() { return Some(failure(id,-32601,"vault unavailable")) }
-              let args = c.arguments.unwrap_or(base_codec::json_null())
-              let result = vault_command(w,waits,grants,owner.rooms,c.name,db,owner.data,session,token,workspace,args,id,done)
+              let result = vault_command(w,waits,grants,owner.rooms,call_name,db,owner.data,session,token,workspace,coerced,id,done)
               match result { Ok(_) => return None; Err(e) => text_result(e,true) }
             }
             "workspace_limit" | "skill_read" => {
-              let call = StationTool::{name:c.name,data:owner.data,assets:owner.assets,session:session,workspace:workspace,plane:plane,upkeep:upkeep,id:base_codec::json_stringify(id),args:base_codec::json_stringify(c.arguments.unwrap_or(base_codec::json_null())),done:done}
+              let call = StationTool::{name:call_name,data:owner.data,assets:owner.assets,session:session,workspace:workspace,plane:plane,upkeep:upkeep,id:base_codec::json_stringify(id),args:base_codec::json_stringify(coerced),done:done}
               if waits.submit(Tool(call)) { return None }
               text_result("the station is busy; ask again shortly",true)
             }
             "station_list" => match plane {
               None => text_result("station directory unavailable",true)
               Some(p) => {
-                let name=field(c.arguments.unwrap_or(base_codec::json_null()),"station")
+                let name=field(coerced,"station")
                 let rid=base_codec::json_stringify(id)
                 let _=p.list_to(workspace,name,remoting.pending(fn(r : Result[host_mesh::PeerAnswer,String]) -> Unit {
                   let body=match r { Ok(a) => text_result(a.result,false); Err(e) => text_result(e,true) }
@@ -122,7 +179,7 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
             }
             "peer_forward" => {
               let rid=base_codec::json_stringify(id)
-              remoting.forward(session,workspace,c.arguments.unwrap_or(base_codec::json_obj([])),fn(r : Result[String,String]) -> Unit {
+              remoting.forward(session,workspace,coerced,fn(r : Result[String,String]) -> Unit {
                 let body=match r { Ok(v) => text_result(v,false); Err(e) => text_result(e,true) }
                 let rpc=RpcResult::{jsonrpc:"2.0",id:match base_codec::json_parse(rid) { Ok(v) => v; Err(_) => base_codec::json_null() },result:body}
                 let _=done.send(reply(200,rpc.to_json()))
@@ -131,7 +188,7 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
             }
             "station_task" | "station_file" => {
               let rid=base_codec::json_stringify(id)
-              remoting.tool(c.name,session,c.arguments.unwrap_or(base_codec::json_obj([])),fn(r : Result[base_codec::Json,String]) -> Unit {
+              remoting.tool(call_name,session,coerced,fn(r : Result[base_codec::Json,String]) -> Unit {
                 let body=match r { Ok(v) => text_result(base_codec::json_stringify(v),false); Err(e) => text_result(e,true) }
                 let rpc=RpcResult::{jsonrpc:"2.0",id:match base_codec::json_parse(rid) { Ok(v) => v; Err(_) => base_codec::json_null() },result:body}
                 let _=done.send(reply(200,rpc.to_json()))
@@ -139,22 +196,23 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
               return None
             }
             "chat_configure" => {
-              let args = c.arguments.unwrap_or(base_codec::json_null())
-              match configure(w,db,optional(field(args,"chat")).unwrap_or(session),Some(session),args) {
+              match configure(w,db,optional(field(coerced,"chat")).unwrap_or(session),Some(session),coerced) {
                 Ok(j) => text_result(base_codec::json_stringify(j),false)
                 Err(e) => text_result(e.message,true)
               }
             }
-            "chat_post" => guarded_post(w,db,owner,session,c.arguments.unwrap_or(base_codec::json_null()))
-            "chat_state" => post_state(w,db,owner,session,c.arguments.unwrap_or(base_codec::json_null()),false)
-            "session_send" => match Letter::from_json_value(c.arguments.unwrap_or(base_codec::json_null())) {
+            "chat_post" => guarded_post(w,db,owner,session,coerced)
+            "chat_state" => post_state(w,db,owner,session,coerced,false)
+            "session_send" => match Letter::from_json_value(coerced) {
               Err(e) => text_result(e,true)
               Ok(letter) => send_letter(w,db,session,letter)
             }
-            _ => match call_devices_or_connects_tool(w,workers,stop,db,owner.data,session,workspace,id,c.name,c.arguments.unwrap_or(base_codec::json_null()),devices,connects,done) {
+            "feishu_api" | "slack_api" => text_result("no matching " + call_name + " connect configured on this station", true)
+            "archive_policy" => mcp_archive_policy(w, owner.data, coerced)
+            _ => match call_devices_or_connects_tool(w,workers,stop,db,owner.data,session,workspace,id,call_name,coerced,devices,connects,done) {
               Some(Some(res)) => res
               Some(None) => return None
-              None => text_result("unknown tool: " + c.name,true)
+              None => return Some(failure(id, -32602, "unknown tool: " + call_name))
             }
           }
         }

@@ -73,6 +73,16 @@ int upkeep_pool_lock(const char *path) {
 }
 
 #include <signal.h>
+#include <sys/statvfs.h>
 int upkeep_pid_gone(int pid) {
     return pid > 0 && kill(pid,0) < 0 && errno == ESRCH;
+}
+
+int upkeep_disk_space(const char *path, int64_t *free_out, int64_t *total_out) {
+    struct statvfs st;
+    if (statvfs(path, &st) != 0) return -1;
+    uint64_t unit = st.f_frsize ? (uint64_t)st.f_frsize : (uint64_t)st.f_bsize;
+    *free_out = (int64_t)((uint64_t)st.f_bavail * unit);
+    *total_out = (int64_t)((uint64_t)st.f_blocks * unit);
+    return 0;
 }
