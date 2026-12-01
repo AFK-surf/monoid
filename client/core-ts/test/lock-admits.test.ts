@@ -741,11 +741,10 @@ test("the new device asking into its person's log where several geneses are kept
   assert.equal(row.approversUnverifiedText, t("core-misc.personal.elsewhereUnverified"));
 });
 
-// A web page where the chain moved dials its own person's devices too, those of their own lock as it heard it
-// (views/pair.ts `waitingIn`), the workspace's credential in its hello: never where those are several geneses'
-// devices with none pinned, the stations' word alone (`approversUnverified`), as it has no key to ask them with the
-// confirmation alone.
-test("a web page where the chain moved: its person's devices named by the stations alone are not dialled with the workspace's credential", async () => {
+// A web page where the chain moved dials only the devices the workspace's chain held here names (views/pair.ts
+// `waitingIn`), the workspace's credential in its hello: never its person's own lock as heard, the stations' word alone
+// whether they keep one genesis of it or several, as it has no key to ask them with the confirmation alone.
+test("a web page where the chain moved: its person's devices named by the stations alone are not dialled with the workspace's credential, one genesis or several", async () => {
   const w = await setUp({ root: "alice", mine: "none", own: "on" });
   (w.inner.host as { appKeys?: boolean }).appKeys = false;
   const personal = w.inner.adb.personal() as unknown as { approvers: (sub: string) => { id: string; key: string; label: string }[]; approversUnverified: (sub: string) => boolean };
@@ -754,7 +753,7 @@ test("a web page where the chain moved: its person's devices named by the statio
   for (const unverified of [false, true]) {
     personal.approversUnverified = () => unverified;
     const ids = waitingIn(w.inner, ME).approvers.get("ws") ?? [];
-    assert.equal(ids.includes(told), !unverified, `${unverified ? "unverified" : "verified"}: ${ids.join(", ")}`);
+    assert.equal(ids.includes(told), false, `${unverified ? "several geneses" : "one genesis"}: ${ids.join(", ")}`);
   }
 });
 

@@ -1065,11 +1065,10 @@ export function waitingIn(inner: Inner, base: string): { workspaces: string[]; a
       // own devices approve it, `carriedUnbound`)
       const first = inner.host.appKeys === true && (!known.members.has(sub) || (force.said === "on" && known.persons.get(sub) !== personal.root(sub))) && !carriedUnbound(inner, ws, sub);
       const here = [...known.devices.values()].filter((d) => d.id !== base && d.kind === "app" && typeof d.sign_key === "string" && (d.sub === sub || (first && ["owner", "admin"].includes(known.members.get(d.sub)?.role ?? ""))));
-      // (a web page's own person's devices too, those of the lock it heard; never where they are several geneses' with
-      // none pinned, the stations' word alone, `approversUnverified`: a web page has no key to ask them with the
-      // confirmation, and the workspace's credential would go to them before any code)
-      const theirs = inner.host.appKeys === true || personal.approversUnverified?.(sub) === true ? [] : personal.approvers(sub).map((d) => d.id);
-      const ids = new Set([...here.map((d) => d.id as string), ...theirs]);
+      // (only those the workspace's chain held here names, checked by its signatures: never its person's own lock as
+      // heard, which a web page cannot pin and the stations alone name, one genesis or several; a web page has no key
+      // to keep the workspace's credential back till the code)
+      const ids = new Set(here.map((d) => d.id as string));
       ids.delete(base);
       approvers.set(ws, [...ids]);
       continue;
