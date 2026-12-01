@@ -105,13 +105,19 @@ pub fn workspace_pull_node(button : @view.View, src : Source) -> Unit {
         workspace_panel(src, @sf.Anchor::Node(button), false, End, Some(drag))
       }
       Moved => if active.val is Some(drag) { drag.over.set(drag.row_at(d.wx, d.wy)) }
+      // (let go over a row of the list still open: that row's; anywhere else: the list closed. Called off (another
+      // finger, something presented over it, the system's cancel) or let go once the list was closed meanwhile: nothing
+      // done, what is open left as it is, never closing what was presented over it)
       Up | Off => if active.val is Some(drag) {
         active.val = None
         drag.over.set(None)
-        if d.kind == Up && drag.row_at(d.wx, d.wy) is Some(id) && drag.rows.get(id) is Some((_, pick)) {
-          pick()
-        } else if @sf.presented_from(@sf.Anchor::Node(button)) {
-          @sf.close_presented()
+        let picked = if d.kind == Up && drag.row_at(d.wx, d.wy) is Some(id) { drag.rows.get(id) } else { None }
+        drag.rows.clear()
+        if d.kind == Up && @sf.presented_from(@sf.Anchor::Node(button)) {
+          match picked {
+            Some((_, pick)) => pick()
+            None => @sf.close_presented()
+          }
         }
       }
     }
@@ -226,7 +232,8 @@ fn workspaces_list(v : @view.View, src : Source, close : () -> Unit, compact~ : 
     }
     if drag is Some(d) {
       d.rows[id] = (b, pick)
-      b.owns(fn() { d.rows.remove(id) }) |> ignore
+      // (a row of the same workspace made again while this one leaves keeps its place)
+      b.owns(fn() { if d.rows.get(id) is Some((row, _)) && row.id() == b.id() { d.rows.remove(id) } }) |> ignore
     }
     let lit = fn() { drag is Some(d) && d.over.get() == Some(id) }
     @sfbase.workspace_row_node(
