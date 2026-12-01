@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [ad2d0833b](https://github.com/AFK-surf/monoid/commit/ad2d0833ba17df4486868bf7f60f0c8a2cfa1d02) fix(station): disable repack reachability bitmaps  | 3.03 | 4.15 | 17.66 | 40.12 | 62.76 | 35.24 | 71.99 | 122.01 | 133.06 |
 | [e17233247](https://github.com/AFK-surf/monoid/commit/e172332473da10a5f609627b8ce7cdebd5b479bf) fix(core): stop calling an up host offline for bor | 3.03 | 4.15 | 17.66 | 40.12 | 62.76 | 35.24 | 71.99 | 121.9 | 113.52 |
 | [14d456a65](https://github.com/AFK-surf/monoid/commit/14d456a65bbac276c0a2873ff780b461a67ff6b5) fix(ci): eliminate GITHUB_TOKEN REST rate-limit ex | 3.03 | 4.15 | 17.66 | 40.12 | 62.76 | 35.24 | 71.99 | 121.9 | 113.52 |
 | [a807ede99](https://github.com/AFK-surf/monoid/commit/a807ede996019b87218e58428cf0bcc49dbf1dc0) refactor(pion-station): remove in-process WireSink | 3.03 | 4.15 | 17.66 | 40.12 | 62.76 | 35.24 | 71.99 | 121.9 | 113.52 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [83703252f](https://github.com/AFK-surf/monoid/commit/83703252ff109e6f7f3470359333d6551e8d197c) feat(station,pion,core): add per-member Git commit | 3.02 | 4.14 | 17.62 | 40.06 | 62.67 | 35.19 | 71.92 | 121.49 | 141.21 |
 | [daaeef5e8](https://github.com/AFK-surf/monoid/commit/daaeef5e8952d6f9d3df6050d83ba5deb600b261) ci: eliminate 5m timeouts in branch natives-mac-st | 3.02 | 4.14 | 17.62 | 40.06 | 62.67 | 35.19 | 71.92 | 121.23 | 136.34 |
 | [f8daa156e](https://github.com/AFK-surf/monoid/commit/f8daa156ebc4ebc7029bf23670ec1a1d9f1085a0) fix(core): keep a pinned personal lock against one | 3.02 | 4.14 | 17.62 | 40.06 | 62.67 | 35.19 | 71.92 | 121.23 | 136.34 |
-| [bdbda8499](https://github.com/AFK-surf/monoid/commit/bdbda8499cad1fcc3a8f0235378f1f58a455f399) docs(releases): renumber tonight's stable notes to | 3.02 | 4.14 | 17.62 | 40.06 | 62.67 | 35.19 | 71.92 | 121.23 | 136.34 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [ad2d0833b](https://github.com/AFK-surf/monoid/commit/ad2d0833ba17df4486868bf7f60f0c8a2cfa1d02) fix(station): disable repack reachability bitmaps  | 0.61 | 0.8 | 3.1 | 4.13 | 7.68 | 2.28 | 6.44 | 59.03 |
 | [e17233247](https://github.com/AFK-surf/monoid/commit/e172332473da10a5f609627b8ce7cdebd5b479bf) fix(core): stop calling an up host offline for bor | 0.61 | 0.8 | 3.1 | 4.13 | 7.68 | 2.28 | 6.44 | 59.21 |
 | [14d456a65](https://github.com/AFK-surf/monoid/commit/14d456a65bbac276c0a2873ff780b461a67ff6b5) fix(ci): eliminate GITHUB_TOKEN REST rate-limit ex | 0.61 | 0.8 | 3.1 | 4.13 | 7.68 | 2.28 | 6.44 | 59.03 |
 | [a807ede99](https://github.com/AFK-surf/monoid/commit/a807ede996019b87218e58428cf0bcc49dbf1dc0) refactor(pion-station): remove in-process WireSink | 0.61 | 0.8 | 3.1 | 4.13 | 7.68 | 2.28 | 6.44 | 59.33 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [83703252f](https://github.com/AFK-surf/monoid/commit/83703252ff109e6f7f3470359333d6551e8d197c) feat(station,pion,core): add per-member Git commit | 0.61 | 0.79 | 3.09 | 4.13 | 7.66 | 2.28 | 6.42 | 58.97 |
 | [daaeef5e8](https://github.com/AFK-surf/monoid/commit/daaeef5e8952d6f9d3df6050d83ba5deb600b261) ci: eliminate 5m timeouts in branch natives-mac-st | 0.61 | 0.79 | 3.09 | 4.13 | 7.66 | 2.28 | 6.42 | 59.21 |
 | [f8daa156e](https://github.com/AFK-surf/monoid/commit/f8daa156ebc4ebc7029bf23670ec1a1d9f1085a0) fix(core): keep a pinned personal lock against one | 0.61 | 0.79 | 3.09 | 4.13 | 7.66 | 2.28 | 6.42 | 59 |
-| [bdbda8499](https://github.com/AFK-surf/monoid/commit/bdbda8499cad1fcc3a8f0235378f1f58a455f399) docs(releases): renumber tonight's stable notes to | 0.61 | 0.79 | 3.09 | 4.13 | 7.66 | 2.28 | 6.42 | 58.98 |
