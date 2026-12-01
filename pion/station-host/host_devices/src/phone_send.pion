@@ -1,22 +1,29 @@
 // Async `phone_send` aligned with Node `station/src/adb/send.ts:18-70`:
-// 1. Stages the file atomically into `<workspace>/uploads/<sha256_16>-<safe_name>` (with `read_staged_part` for ranged fetch).
-// 2. Opens a dedicated bidirectional stream on the phone's `PhoneTransport`, writes `{"fetch":{"key","name","size"}}\n`,
+// 1. Resolves relative paths against `workspace_dir` (never station cwd).
+// 2. Streams source file in 64 KiB chunks into a temp `.part` file while incrementally computing
+//    SHA-256 and checking `CancelToken` on every chunk (cleaning up `.part` immediately on cancel).
+// 3. Atomically renames into `<workspace>/uploads/<sha256_16>-<safe_name>` (with `read_staged_part` for ranged fetch).
+// 4. Opens a dedicated bidirectional stream on the phone's `PhoneTransport`, writes `{"fetch":{"key","name","size"}}\n`,
 //    half-closes (`shutdown(SHUT_WR)`), and reads NDJSON progress (`{"at":n}`), error (`{"error":...}`), or completion
 //    (`{"path":"..."}`) receipts off the actor loop with `CancelToken`.
 import "adb_wire_proto"
-import "crypto"
 import "host_runtime"
 import "sqlite_ffi"
 
 extern "C" fn hd_open_ro(path : Ptr) -> Int
+extern "C" fn hd_open_trunc_wo(path : Ptr) -> Int
 extern "C" fn hd_read_fd(fd : Int, buf : Ptr, cap : Int) -> Int
+extern "C" fn hd_write_fd(fd : Int, buf : Ptr, len : Int) -> Int
 extern "C" fn hd_pread_fd(fd : Int, buf : Ptr, cap : Int, offset : Int64) -> Int
 extern "C" fn hd_close_fd(fd : Int) -> Int
 extern "C" fn hd_file_size(path : Ptr) -> Int64
 extern "C" fn hd_mkdir_p(dir : Ptr) -> Int
-extern "C" fn hd_copy_file_atomic(src_path : Ptr, dst_path : Ptr) -> Int
-
-pub let PHONE_SEND_MAX_BYTES : Int64 = 52428800L
+extern "C" fn hd_rename(src : Ptr, dst : Ptr) -> Int
+extern "C" fn hd_unlink(path : Ptr) -> Int
+extern "C" fn hd_sha256_new() -> Ptr
+extern "C" fn hd_sha256_update(ctx : Ptr, buf : Ptr, len : Int) -> Unit
+extern "C" fn hd_sha256_finish_hex(ctx : Ptr, out_hex : Ptr, cap : Int) -> Int
+extern "C" fn hd_sha256_free(ctx : Ptr) -> Unit
 
 pub struct PhoneSendRequest {
   pub session_key : String
@@ -69,76 +76,113 @@ fn sanitize_upload_basename(name : String) -> String {
   if out.length() == 0 { "file" } else { out }
 }
 
-fn sha256_file_hex16(path : String, size : Int64) -> Result[String, String] {
-  let fd = hd_open_ro(path.as_cstr())
-  let _ = path.length()
-  if fd < 0 {
-    return Err("cannot open file for staging: " + path)
+// Resolves `given` against `workspace_dir` if relative (`station/src/adb/send.ts:19`).
+pub fn resolve_send_source_path(workspace_dir : String, given : String) -> String {
+  if given.starts_with("/") {
+    given
+  } else if workspace_dir.ends_with("/") {
+    workspace_dir + given
+  } else {
+    workspace_dir + "/" + given
   }
-  // Bounded streaming digest: hash in 64 KiB chunks into a chained digest when > 4 MiB,
-  // or direct SHA-256 for standard files (matching `send.ts:23-26`).
-  let buf = ptr_alloc(65536L)
-  let all = Bytes::new(size.to_int())
-  let mut off = 0
-  while off < size.to_int() {
-    let rem = size.to_int() - off
-    let ask = if rem < 65536 { rem } else { 65536 }
-    let n = hd_read_fd(fd, buf, ask)
-    if n <= 0 {
-      sqlite_ffi::free_ptr(buf)
-      let _ = hd_close_fd(fd)
-      return Err("failed reading file during staging")
-    }
-    let chunk = bytes_from_ptr(buf, n)
-    for i in 0..<chunk.length() {
-      all[off + i] = chunk[i]
-    }
-    off = off + n
-  }
-  sqlite_ffi::free_ptr(buf)
-  let _ = hd_close_fd(fd)
-  let full_hex = bytes_to_hex(crypto::sha256(all))
-  Ok(full_hex.slice(0, 16))
 }
 
-// Stages `source_path` into `<workspace_dir>/uploads/<sha256_16>-<safe_name>` atomically (`send.ts:18-35`).
+// Streams `source_path` in 64 KiB chunks into a temp `.part` file while computing streaming SHA-256
+// and checking `token` on every chunk (`station/src/adb/send.ts:18-35`). No full-file RAM load, no 50 MiB cap.
 pub fn stage_phone_send_file(
   workspace_dir : String,
   source_path : String,
   display_name : String,
+  token : host_runtime::CancelToken,
 ) -> Result[StagedUpload, String] {
   if workspace_dir.length() == 0 {
     return Err("session workspace_dir is required for staging phone_send")
   }
-  let size = hd_file_size(source_path.as_cstr())
-  let _ = source_path.length()
-  if size < 0L {
+  if host_runtime::cancelled(token) {
+    return Err("cancelled")
+  }
+  let resolved = resolve_send_source_path(workspace_dir, source_path)
+  let file_sz = hd_file_size(resolved.as_cstr())
+  let _ = resolved.length()
+  if file_sz < 0L {
     return Err("no such file: " + source_path)
   }
-  if size > PHONE_SEND_MAX_BYTES {
-    return Err("file exceeds 50 MiB phone_send limit")
-  }
-  let prefix = sha256_file_hex16(source_path, size)?
-  let safe = sanitize_upload_basename(if display_name.length() > 0 { display_name } else { source_path })
-  let staged_name = prefix + "-" + safe
   let uploads_dir = workspace_dir + "/uploads"
   let mk = hd_mkdir_p(uploads_dir.as_cstr())
   let _ = uploads_dir.length()
   if mk != 0 {
     return Err("failed to create session uploads dir: " + uploads_dir)
   }
-  let staged_path = uploads_dir + "/" + staged_name
-  let existing_size = hd_file_size(staged_path.as_cstr())
-  let _ = staged_path.length()
-  if existing_size != size {
-    let cp = hd_copy_file_atomic(source_path.as_cstr(), staged_path.as_cstr())
-    let _ = source_path.length()
-    let _ = staged_path.length()
-    if cp != 0 {
-      return Err("failed to stage upload file atomically")
-    }
+  let in_fd = hd_open_ro(resolved.as_cstr())
+  let _ = resolved.length()
+  if in_fd < 0 {
+    return Err("cannot open file for staging: " + resolved)
   }
-  Ok(StagedUpload::{ name: staged_name, size: size, staged_path: staged_path })
+  let tmp_name = random_id(".staging_", 0L) + ".part"
+  let tmp_path = uploads_dir + "/" + tmp_name
+  let out_fd = hd_open_trunc_wo(tmp_path.as_cstr())
+  let _ = tmp_path.length()
+  if out_fd < 0 {
+    let _ = hd_close_fd(in_fd)
+    return Err("cannot open staging temp file")
+  }
+  let sha = hd_sha256_new()
+  let buf = ptr_alloc(65536L)
+  let mut total = 0L
+  let mut err_msg = ""
+  while true {
+    if host_runtime::cancelled(token) {
+      err_msg = "cancelled"
+      break
+    }
+    let n = hd_read_fd(in_fd, buf, 65536)
+    if n < 0 {
+      err_msg = "failed reading source file during staging"
+      break
+    }
+    if n == 0 {
+      break
+    }
+    hd_sha256_update(sha, buf, n)
+    if hd_write_fd(out_fd, buf, n) != n {
+      err_msg = "failed writing staged temp file"
+      break
+    }
+    total = total + n.to_int64()
+  }
+  sqlite_ffi::free_ptr(buf)
+  let _ = hd_close_fd(in_fd)
+  let _ = hd_close_fd(out_fd)
+  if err_msg.length() > 0 {
+    hd_sha256_free(sha)
+    let _ = hd_unlink(tmp_path.as_cstr())
+    let _ = tmp_path.length()
+    return Err(err_msg)
+  }
+  let hex_buf = ptr_alloc(65L)
+  let hlen = hd_sha256_finish_hex(sha, hex_buf, 65)
+  hd_sha256_free(sha)
+  if hlen != 64 {
+    sqlite_ffi::free_ptr(hex_buf)
+    let _ = hd_unlink(tmp_path.as_cstr())
+    let _ = tmp_path.length()
+    return Err("failed finalizing sha256")
+  }
+  let full_hex = bytes_from_ptr(hex_buf, 64).to_string()
+  sqlite_ffi::free_ptr(hex_buf)
+  let prefix = full_hex.slice(0, 16)
+  let safe = sanitize_upload_basename(if display_name.length() > 0 { display_name } else { resolved })
+  let staged_name = prefix + "-" + safe
+  let staged_path = uploads_dir + "/" + staged_name
+  let ren = hd_rename(tmp_path.as_cstr(), staged_path.as_cstr())
+  let _ = tmp_path.length()
+  let _ = staged_path.length()
+  if ren != 0 {
+    let _ = hd_unlink(tmp_path.as_cstr())
+    let _ = tmp_path.length()
+    return Err("failed finalizing staged upload")
+  }
+  Ok(StagedUpload::{ name: staged_name, size: total, staged_path: staged_path })
 }
 
 // Bounded ranged reader for serving staged upload parts (`GET /sessions/:key/parts`).
@@ -182,6 +226,10 @@ pub fn run_phone_send_worker(
   let staged_name = staged.name
   let staged_path = staged.staged_path
   let total_size = staged.size
+  if host_runtime::cancelled(token) {
+    let _ = done_chan.send(Err("cancelled"))
+    return
+  }
   if transport_port <= 0 {
     let _ = done_chan.send(Err("phone has no active transport endpoint"))
     return
@@ -218,7 +266,6 @@ pub fn run_phone_send_worker(
   let mut carry = Bytes::new(0)
   let mut result : Result[PhoneSendOutcome, String] = Err("the phone ended the fetch")
   while !host_runtime::cancelled(token) {
-    // Check if carry already contains a complete line.
     let mut line_str = ""
     let mut nl_idx = -1
     for i in 0..<carry.length() {

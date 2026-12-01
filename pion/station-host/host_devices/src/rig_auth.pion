@@ -7,10 +7,24 @@ import "lock"
 import "base_codec"
 import "rig_signed_proto"
 
+pub let RIG_TIMEOUT_MIN : Int64 = 60L
+pub let RIG_TIMEOUT_MAX : Int64 = 2592000L
+
 pub struct VerifiedPersonChain {
   pub genesis : String
   pub entries : Array[String]
   pub keys : Array[String]
+}
+
+pub fn VerifiedPersonChain::to_json_array(self : VerifiedPersonChain) -> String {
+  let sb = StringBuilder::new()
+  sb.write_string("[")
+  for i in 0..<self.entries.length() {
+    if i > 0 { sb.write_string(",") }
+    sb.write_string(self.entries[i])
+  }
+  sb.write_string("]")
+  sb.to_string()
 }
 
 fn ra_hex_nibble(c : Int) -> Int {
@@ -275,6 +289,28 @@ pub fn verify_signed_rig_grant(
   if b.v != 1 {
     return Err("not a rig's grant: unsupported version")
   }
+  if !is_hex_lower(b.rig, 64) || !is_hex_lower(b.station, 64) {
+    return Err("not a rig's grant: invalid rig or station id")
+  }
+  if b.session.length() == 0 || b.session.length() > 256 || b.request.length() == 0 || b.request.length() > 128 {
+    return Err("not a rig's grant: invalid session or request id")
+  }
+  match b.device {
+    Some(did) => if !is_hex_lower(did, 16) { return Err("not a rig's grant: invalid device id") }
+    None => ()
+  }
+  if b.at < 0L || b.exp <= b.at {
+    return Err("not a rig's grant: exp must be greater than at")
+  }
+  if b.exp - b.at > RIG_TIMEOUT_MAX {
+    return Err("not a rig's grant: duration exceeds 30-day maximum")
+  }
+  if b.timeout.kind != "idle" && b.timeout.kind != "fixed" {
+    return Err("timeout must be idle or fixed, in whole minutes from 1 minute to 30 days")
+  }
+  if b.timeout.seconds < RIG_TIMEOUT_MIN || b.timeout.seconds > RIG_TIMEOUT_MAX || (b.timeout.seconds % 60L) != 0L {
+    return Err("timeout must be idle or fixed, in whole minutes from 1 minute to 30 days")
+  }
   if b.ws != expected_ws || b.rig != expected_rig {
     return Err("signed for another rig or workspace")
   }
@@ -286,12 +322,6 @@ pub fn verify_signed_rig_grant(
   }
   if b.exp <= now_secs {
     return Err("the grant has expired")
-  }
-  if b.timeout.kind != "idle" && b.timeout.kind != "fixed" {
-    return Err("invalid rig grant timeout kind")
-  }
-  if b.timeout.seconds <= 0L {
-    return Err("invalid rig grant timeout seconds")
   }
   if !str_array_contains(owner_keys, signed.sig.key) {
     return Err("signed by a key that is not on this rig's person's own lock")

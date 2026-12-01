@@ -1,0 +1,92 @@
+// SQLite persistence for Rig owner personal lock chains (`rig_person_chains`) and
+// Rig grant idle-usage timestamps (`rig_grant_usage`), preventing restart resurrection of
+// removed devices or idle-expired grants (`station/src/rig/grants.ts:265,620`).
+import "sqlite_ffi"
+
+pub fn DevicesStore::save_rig_person_chain(
+  self : DevicesStore,
+  owner : String,
+  chain_json : String,
+  updated_at : Int64,
+) -> Result[Unit, String] {
+  self.with_immediate_tx(fn() -> Result[Unit, String] {
+    let stmt = match self.db.prepare(
+      "INSERT INTO rig_person_chains (owner, chain_json, updated_at) VALUES (?1, ?2, ?3) ON CONFLICT(owner) DO UPDATE SET chain_json = excluded.chain_json, updated_at = excluded.updated_at",
+    ) {
+      Ok(s) => s
+      Err(e) => return Err(sql_err(e))
+    }
+    let _ = stmt.bind_text(1, owner)
+    let _ = stmt.bind_text(2, chain_json)
+    let _ = stmt.bind_int64(3, updated_at)
+    let rc = stmt.step()
+    let _ = stmt.finalize()
+    if rc != sqlite_ffi::SQLITE_DONE {
+      return Err("save_rig_person_chain failed: " + self.db.errmsg())
+    }
+    Ok(())
+  })
+}
+
+pub fn DevicesStore::load_rig_person_chain(self : DevicesStore, owner : String) -> Result[Option[String], String] {
+  let stmt = match self.db.prepare("SELECT chain_json FROM rig_person_chains WHERE owner = ?1") {
+    Ok(s) => s
+    Err(e) => return Err(sql_err(e))
+  }
+  let _ = stmt.bind_text(1, owner)
+  let rc = stmt.step()
+  if rc == sqlite_ffi::SQLITE_ROW {
+    let v = stmt.column_text(0)
+    let _ = stmt.finalize()
+    Ok(Some(v))
+  } else if rc == sqlite_ffi::SQLITE_DONE {
+    let _ = stmt.finalize()
+    Ok(None)
+  } else {
+    let _ = stmt.finalize()
+    Err("load_rig_person_chain failed: " + self.db.errmsg())
+  }
+}
+
+pub fn DevicesStore::save_rig_grant_last_used(
+  self : DevicesStore,
+  request_id : String,
+  last_used_at_secs : Int64,
+) -> Result[Unit, String] {
+  self.with_immediate_tx(fn() -> Result[Unit, String] {
+    let stmt = match self.db.prepare(
+      "INSERT INTO rig_grant_usage (request_id, last_used_at) VALUES (?1, ?2) ON CONFLICT(request_id) DO UPDATE SET last_used_at = excluded.last_used_at",
+    ) {
+      Ok(s) => s
+      Err(e) => return Err(sql_err(e))
+    }
+    let _ = stmt.bind_text(1, request_id)
+    let _ = stmt.bind_int64(2, last_used_at_secs)
+    let rc = stmt.step()
+    let _ = stmt.finalize()
+    if rc != sqlite_ffi::SQLITE_DONE {
+      return Err("save_rig_grant_last_used failed: " + self.db.errmsg())
+    }
+    Ok(())
+  })
+}
+
+pub fn DevicesStore::load_rig_grant_last_used(self : DevicesStore, request_id : String) -> Result[Option[Int64], String] {
+  let stmt = match self.db.prepare("SELECT last_used_at FROM rig_grant_usage WHERE request_id = ?1") {
+    Ok(s) => s
+    Err(e) => return Err(sql_err(e))
+  }
+  let _ = stmt.bind_text(1, request_id)
+  let rc = stmt.step()
+  if rc == sqlite_ffi::SQLITE_ROW {
+    let v = stmt.column_int64(0)
+    let _ = stmt.finalize()
+    Ok(Some(v))
+  } else if rc == sqlite_ffi::SQLITE_DONE {
+    let _ = stmt.finalize()
+    Ok(None)
+  } else {
+    let _ = stmt.finalize()
+    Err("load_rig_grant_last_used failed: " + self.db.errmsg())
+  }
+}

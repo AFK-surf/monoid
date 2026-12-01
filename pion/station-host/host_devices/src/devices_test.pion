@@ -197,6 +197,38 @@ test "4. P0 real Node personFold chain (person:sub, device, device.remove), mono
   debug_assert(rig.take_person_chain(chain3).is_ok(), "advance to chain3")
   debug_assert(rig.take_person_chain(chain2).is_ok(), "stale prefix is no-op")
   debug_assert(rig.apply_signed_grant("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", sg, None, 1700000350L).is_err(), "removed device B cannot be restored by stale chain2")
+  // 4. P1 rig-form.ts wellFormed("grant") bounds & whole-minute checks:
+  let keys_ok = ["ed25519:a09aa5f47a6759802ff955f8dc2d2a14a5c99d23be97f864127ff9383455a4f0"]
+  let bad_non_minute = rig_signed_proto::SignedRigGrant::{
+    body: rig_signed_proto::SignedRigGrantBody::{
+      v: 1, sub: "user-lin", ws: "ws-rig", rig: sg.body.rig, station: sg.body.station, session: "sess-1", chat: "CHAT/1",
+      request: "req-bad1", title: "t", by: "lin@example.com",
+      timeout: rig_signed_proto::RigTimeout::{ kind: "idle", seconds: 90L },
+      at: 1700000300L, exp: 1700003900L, device: sg.body.device,
+    },
+    sig: sg.sig,
+  }
+  debug_assert(verify_signed_rig_grant(bad_non_minute, "ws-rig", sg.body.rig, "user-lin", keys_ok, sg.body.station, 1700000350L).is_err(), "non-whole-minute timeout rejected")
+  let bad_too_long = rig_signed_proto::SignedRigGrant::{
+    body: rig_signed_proto::SignedRigGrantBody::{
+      v: 1, sub: "user-lin", ws: "ws-rig", rig: sg.body.rig, station: sg.body.station, session: "sess-1", chat: "CHAT/1",
+      request: "req-bad2", title: "t", by: "lin@example.com",
+      timeout: rig_signed_proto::RigTimeout::{ kind: "fixed", seconds: 3600L },
+      at: 1700000300L, exp: 1700000300L + RIG_TIMEOUT_MAX + 60L, device: sg.body.device,
+    },
+    sig: sg.sig,
+  }
+  debug_assert(verify_signed_rig_grant(bad_too_long, "ws-rig", sg.body.rig, "user-lin", keys_ok, sg.body.station, 1700000350L).is_err(), ">30d exp rejected")
+  let bad_exp_le_at = rig_signed_proto::SignedRigGrant::{
+    body: rig_signed_proto::SignedRigGrantBody::{
+      v: 1, sub: "user-lin", ws: "ws-rig", rig: sg.body.rig, station: sg.body.station, session: "sess-1", chat: "CHAT/1",
+      request: "req-bad3", title: "t", by: "lin@example.com",
+      timeout: rig_signed_proto::RigTimeout::{ kind: "fixed", seconds: 3600L },
+      at: 1700000300L, exp: 1700000300L, device: sg.body.device,
+    },
+    sig: sg.sig,
+  }
+  debug_assert(verify_signed_rig_grant(bad_exp_le_at, "ws-rig", sg.body.rig, "user-lin", keys_ok, sg.body.station, 1700000200L).is_err(), "exp <= at rejected")
 }
 
 test "5. Node rig_requests DB JSON with chain, RigDialer target parsing, and adb_wire_proto codecs" {

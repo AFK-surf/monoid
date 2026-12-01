@@ -141,5 +141,147 @@ fn main(w : World) -> Unit {
     svc.stop()
   })
 
+  // 6. P0 Restart regression: approve device B's grant under chain2 -> separately call SetRigPersonChain(chain3)
+  //    (removing device B WITHOUT modifying B's grant row) -> restart cold reload -> B's old grant AND new grant are REJECTED!
+  let db_p0 = dir + "/p0_restart.db"
+  let tok1 = host_runtime::CancelToken::new()
+  scope(w, fn(s : Scope) -> Unit {
+    let svc1 = match host_devices::DevicesService::start(
+      w,
+      s,
+      host_devices::DevicesConfig::{ db_path: db_p0, home_workspace: ws, self_pid: host_devices::os_self_pid() },
+      tok1,
+    ) {
+      Ok(sv) => sv
+      Err(e) => { debug_assert(false, "start svc1: " + e); return }
+    }
+    debug_assert(svc1.register_rig(rig_id, ws, owner_sub, genesis, rig_proto::StationMode::Tasks, false).is_ok(), "reg svc1")
+    debug_assert(svc1.attach_rig_device(rig_id, rig_proto::RigDeviceSpec::{ id: dev_id, name: "dev", kind: "tcp", target: "127.0.0.1:9999", open: false, settings: 0L }).is_ok(), "attach svc1")
+    // Insert pending row matching grant_b's request id so decide_station_use approves it with chain2.
+    let raw1 = match sqlite_ffi::Db::open(db_p0, sqlite_ffi::default_rw_flags(), 5000) {
+      Ok(d) => d
+      Err(_) => { debug_assert(false, "open raw1"); return }
+    }
+    let pend_b = "{\"id\":\"" + grant_b.body.request + "\",\"ws\":\"" + ws + "\",\"session\":\"sess-b\",\"chat\":\"CHAT/2\",\"station\":\"" + station_id + "\",\"rig\":\"" + rig_id + "\",\"owner\":\"" + owner_sub + "\",\"reason\":\"b\",\"status\":\"pending\",\"at\":" + (now_secs - 10L).to_string() + ",\"device\":\"" + dev_id + "\"}"
+    debug_assert(raw1.exec("INSERT INTO rig_requests (id, ws, session, rig, owner, status, body) VALUES ('" + grant_b.body.request + "','" + ws + "','sess-b','" + rig_id + "','" + owner_sub + "','pending','" + pend_b + "');").is_ok(), "ins pend_b")
+    let _ = raw1.close()
+    debug_assert(
+      svc1.decide_station_use(
+        rig_use_proto::StationUseDecision::{
+          request_id: grant_b.body.request,
+          workspace: ws,
+          approve: true,
+          exp: None,
+          thread: None,
+          card_n: None,
+          viewer: "lin@example.com",
+          signed_grant: Some(grant_b.to_json_value()),
+          chain_json: Some(chain2),
+        },
+        owner_sub,
+      ).is_ok(),
+      "approve grant_b under chain2",
+    )
+    // Separately deliver device.remove via SetRigPersonChain(chain3) without touching grant_b row!
+    debug_assert(svc1.set_rig_person_chain(rig_id, chain3).is_ok(), "SetRigPersonChain(chain3) persists independently")
+    svc1.stop()
+  })
+
+  // Cold-start svc2 on same DB:
+  let tok2 = host_runtime::CancelToken::new()
+  scope(w, fn(s : Scope) -> Unit {
+    let svc2 = match host_devices::DevicesService::start(
+      w,
+      s,
+      host_devices::DevicesConfig::{ db_path: db_p0, home_workspace: ws, self_pid: host_devices::os_self_pid() },
+      tok2,
+    ) {
+      Ok(sv) => sv
+      Err(e) => { debug_assert(false, "start svc2: " + e); return }
+    }
+    debug_assert(svc2.register_rig(rig_id, ws, owner_sub, genesis, rig_proto::StationMode::Tasks, true).is_ok(), "reg svc2 held")
+    debug_assert(svc2.attach_rig_device(rig_id, rig_proto::RigDeviceSpec::{ id: dev_id, name: "dev", kind: "tcp", target: "127.0.0.1:9999", open: false, settings: 0L }).is_ok(), "attach svc2")
+    match svc2.reload_rig_grants(rig_id) {
+      Ok(_) => ()
+      Err(e) => { debug_assert(false, "svc2 reload_rig_grants failed: " + e); return }
+    }
+    // B's old grant MUST NOT be active after restart!
+    let rj2 = match svc2.get_rigs(ws) {
+      Ok(j) => j
+      Err(e) => { debug_assert(false, "get_rigs2: " + e); return }
+    }
+    debug_assert(rj2.contains("\"held\":false") && !rj2.contains(grant_b.body.request), "removed device B's old grant must NOT survive restart")
+    match svc2.prepare_rig_tunnel(ws, rig_id, station_id, "sess-b", dev_id) {
+      Err(e) => debug_assert(e.status == 403, "removed device B must get 403 after restart")
+      Ok(_) => debug_assert(false, "removed device B MUST NOT be authorized after restart")
+    }
+    // New grant signed by B MUST ALSO be rejected after restart!
+    let ask_new = match svc2.ask_station_use(
+      rig_use_proto::StationUseRequest::{ workspace: ws, station: station_id, session: "sess-b", rig_id: rig_id, device_id: Some(dev_id), reason: "retry", timeout_secs: 3600L },
+      owner_sub,
+    ) {
+      Ok(r) => r
+      Err(e) => { debug_assert(false, e); return }
+    }
+    debug_assert(
+      svc2.decide_station_use(
+        rig_use_proto::StationUseDecision::{
+          request_id: ask_new.id,
+          workspace: ws,
+          approve: true,
+          exp: None,
+          thread: None,
+          card_n: None,
+          viewer: "lin@example.com",
+          signed_grant: Some(grant_b.to_json_value()),
+          chain_json: Some(chain2),
+        },
+        owner_sub,
+      ).is_err(),
+      "new grant from removed device B with stale chain2 must be rejected after restart",
+    )
+    svc2.stop()
+  })
+
+  // 7. P1 Cold-start Rig idle-expiry regression: persisted last_used_at = now - 7200s (2h ago) MUST NOT resurrect on restart!
+  let db_idle = dir + "/idle_reload.db"
+  let st_idle = match host_devices::DevicesStore::open(db_idle, ws) {
+    Ok(s) => s
+    Err(e) => { debug_assert(false, e); return }
+  }
+  debug_assert(st_idle.save_rig_grant_last_used(grant_a.body.request, now_secs - 7200L).is_ok(), "save old last_used_at")
+  st_idle.close()
+  let raw_idle = match sqlite_ffi::Db::open(db_idle, sqlite_ffi::default_rw_flags(), 5000) {
+    Ok(d) => d
+    Err(_) => { debug_assert(false, "open raw_idle"); return }
+  }
+  debug_assert(raw_idle.exec(ins).is_ok(), "insert idle grant_a row")
+  let _ = raw_idle.close()
+  let tok3 = host_runtime::CancelToken::new()
+  scope(w, fn(s : Scope) -> Unit {
+    let svc3 = match host_devices::DevicesService::start(
+      w,
+      s,
+      host_devices::DevicesConfig::{ db_path: db_idle, home_workspace: ws, self_pid: host_devices::os_self_pid() },
+      tok3,
+    ) {
+      Ok(sv) => sv
+      Err(e) => { debug_assert(false, "start svc3: " + e); return }
+    }
+    debug_assert(svc3.register_rig(rig_id, ws, owner_sub, genesis, rig_proto::StationMode::Tasks, true).is_ok(), "reg svc3")
+    debug_assert(svc3.attach_rig_device(rig_id, rig_proto::RigDeviceSpec::{ id: dev_id, name: "dev", kind: "tcp", target: "127.0.0.1:9999", open: false, settings: 0L }).is_ok(), "attach svc3")
+    debug_assert(svc3.reload_rig_grants(rig_id).is_ok(), "reload svc3")
+    let rj3 = match svc3.get_rigs(ws) {
+      Ok(j) => j
+      Err(e) => { debug_assert(false, e); return }
+    }
+    debug_assert(rj3.contains("\"held\":false") && !rj3.contains(grant_a.body.request), "idle-expired grant must NOT resurrect on cold start")
+    match svc3.prepare_rig_tunnel(ws, rig_id, station_id, "sess-cold", dev_id) {
+      Err(e) => debug_assert(e.status == 403, "idle-expired grant gets 403 after restart")
+      Ok(_) => debug_assert(false, "idle-expired grant MUST NOT be authorized after restart")
+    }
+    svc3.stop()
+  })
+
   io_println(w, "PASS: Node<->Pion real lock chain & SignedRigGrant interop")
 }

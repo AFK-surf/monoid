@@ -5,6 +5,13 @@ import "rig_proto"
 import "rig_signed_proto"
 import "rig_use_proto"
 
+fn is_skippable_reload_grant_err(e : String) -> Bool {
+  e.contains("not on this rig's person's own lock") ||
+  e.contains("has expired") ||
+  e.contains("has idle-expired") ||
+  e.contains("taken back")
+}
+
 fn handle_reload_rig_grants(
   store : DevicesStore,
   rigs : Map[String, RigState],
@@ -16,6 +23,26 @@ fn handle_reload_rig_grants(
     None => { let _ = reply.send(Err("unknown rig: " + rig_id)); return }
     Some(r) => r
   }
+  // 1. P0: FIRST load and verify the independently persisted latest personal lock chain (`rig_person_chains`),
+  //    so a `device.remove` delivered via `SetRigPersonChain` survives restarts and cannot be rolled back by old grant rows!
+  match store.load_rig_person_chain(rig.owner) {
+    Err(e) => {
+      rig.held = true
+      let _ = reply.send(Err(e))
+      return
+    }
+    Ok(Some(persisted_chain)) => {
+      match rig.take_person_chain(persisted_chain) {
+        Err(e) => {
+          rig.held = true
+          let _ = reply.send(Err("persisted personal lock chain failed verification: " + e))
+          return
+        }
+        Ok(_) => ()
+      }
+    }
+    Ok(None) => ()
+  }
   let rows = match store.load_live_rig_grants(rig.workspace, now_secs) {
     Err(e) => {
       rig.held = true
@@ -24,8 +51,9 @@ fn handle_reload_rig_grants(
     }
     Ok(rs) => rs
   }
-  // Re-verify persisted owner-signed grants WITH their persisted personal lock `chain` (`rigs/requests.ts:30`).
-  // On any verification error, keep `rig.held = true` without dropping already-verified valid grants.
+  // 2. Re-verify persisted owner-signed grants using the latest personal lock chain AND persisted `last_used_at_secs`.
+  //    On corrupt/forged/forked data, keep `rig.held = true` without dropping already-verified valid grants.
+  //    Grants whose signer was removed (`device.remove`) or that idle-expired are excluded before unholding.
   let mut verify_err = ""
   for r in rows {
     if r.rig != rig.rig_id {
@@ -45,15 +73,34 @@ fn handle_reload_rig_grants(
         continue
       }
     }
-    let chain_opt : Option[String] = match r.chain {
-      Some(c_json) => Some(base_codec::json_stringify(c_json))
-      None => None
+    match r.chain {
+      Some(c_json) => {
+        let cj = base_codec::json_stringify(c_json)
+        match rig.take_person_chain(cj) {
+          Ok(_) => ()
+          Err(e) => {
+            if verify_err.length() == 0 { verify_err = "stored chain verify failed for " + r.id + ": " + e }
+            continue
+          }
+        }
+      }
+      None => ()
+    }
+    let last_used_secs = match store.load_rig_grant_last_used(r.id) {
+      Ok(Some(ts)) => ts
+      Ok(None) => r.at
+      Err(e) => {
+        if verify_err.length() == 0 { verify_err = "failed reading rig grant usage for " + r.id + ": " + e }
+        continue
+      }
     }
     let st = r.station.unwrap_or(sg.body.station)
-    match rig.apply_signed_grant(st, sg, chain_opt, now_secs) {
+    match rig.apply_signed_grant_with_usage(st, sg, None, last_used_secs, now_secs) {
       Ok(_) => ()
       Err(e) => {
-        if verify_err.length() == 0 { verify_err = "stored grant verify failed for " + r.id + ": " + e }
+        if !is_skippable_reload_grant_err(e) && verify_err.length() == 0 {
+          verify_err = "stored grant verify failed for " + r.id + ": " + e
+        }
       }
     }
   }
@@ -174,6 +221,27 @@ fn handle_decide_station_use(
     let peer_station = existing.station.unwrap_or(sg.body.station)
     match rig.apply_signed_grant(peer_station, sg, dec.chain_json, now_secs) {
       Err(e) => { let _ = reply.send(Err(e)); return }
+      Ok(_) => ()
+    }
+    match rig.owner_chain {
+      Some(c) => {
+        match store.save_rig_person_chain(rig.owner, c.to_json_array(), now_secs) {
+          Err(e) => {
+            let _ = rig.verified_grants.remove(existing.id)
+            let _ = reply.send(Err(e))
+            return
+          }
+          Ok(_) => ()
+        }
+      }
+      None => ()
+    }
+    match store.save_rig_grant_last_used(existing.id, now_secs) {
+      Err(e) => {
+        let _ = rig.verified_grants.remove(existing.id)
+        let _ = reply.send(Err(e))
+        return
+      }
       Ok(_) => ()
     }
   }
@@ -299,6 +367,7 @@ fn handle_revoke_station_use(
 }
 
 fn handle_prepare_rig_tunnel(
+  store : DevicesStore,
   rigs : Map[String, RigState],
   now_secs : Int64,
   workspace : String,
@@ -306,7 +375,7 @@ fn handle_prepare_rig_tunnel(
   station : String,
   session : String,
   device_id : String,
-  reply : Channel[Result[(String, Int), RigTunnelError]],
+  reply : Channel[Result[(String, Int, Int64), RigTunnelError]],
 ) -> Unit {
   let rig = match rigs.get(rig_id) {
     Some(r) => r
@@ -315,13 +384,30 @@ fn handle_prepare_rig_tunnel(
       return
     }
   }
-  let res = rig_check_device_access(rig, workspace, station, session, device_id, now_secs, true)
-  let _ = reply.send(res)
+  match rig_check_device_access(rig, workspace, station, session, device_id, now_secs, true) {
+    Err(e) => { let _ = reply.send(Err(e)) }
+    Ok((host, port, ver, req_opt)) => {
+      match req_opt {
+        Some(rid) => {
+          match store.save_rig_grant_last_used(rid, now_secs) {
+            Err(e) => {
+              let _ = reply.send(Err(RigTunnelError::{ status: 500, message: e }))
+              return
+            }
+            Ok(_) => ()
+          }
+        }
+        None => ()
+      }
+      let _ = reply.send(Ok((host, port, ver)))
+    }
+  }
 }
 
 fn handle_attach_rig_tunnel(
   w : World,
   s : Scope,
+  store : DevicesStore,
   rigs : Map[String, RigState],
   rig_tunnels : Map[Int64, ActiveRigTunnel],
   seq : Int64,
@@ -331,6 +417,9 @@ fn handle_attach_rig_tunnel(
   station : String,
   session : String,
   device_id : String,
+  expected_host : String,
+  expected_port : Int,
+  expected_version : Int64,
   client_fd : Int,
   target_fd : Int,
   timeout_ms : Int,
@@ -344,13 +433,32 @@ fn handle_attach_rig_tunnel(
       return
     }
   }
-  match rig_check_device_access(rig, workspace, station, session, device_id, now_secs, true) {
+  let (cur_host, cur_port, cur_ver, req_opt) = match rig_check_device_access(rig, workspace, station, session, device_id, now_secs, true) {
     Err(e) => {
       tcp_close(w, client_fd)
       let _ = reply.send(Err(e))
       return
     }
-    Ok(_) => ()
+    Ok(quad) => quad
+  }
+  // Verify target AND spec_version did not change while dialing off-actor!
+  if cur_host != expected_host || cur_port != expected_port || cur_ver != expected_version {
+    tcp_close(w, client_fd)
+    let _ = reply.send(Err(RigTunnelError::{ status: 409, message: "device target changed during dial" }))
+    return
+  }
+  match req_opt {
+    Some(rid) => {
+      match store.save_rig_grant_last_used(rid, now_secs) {
+        Err(e) => {
+          tcp_close(w, client_fd)
+          let _ = reply.send(Err(RigTunnelError::{ status: 500, message: e }))
+          return
+        }
+        Ok(_) => ()
+      }
+    }
+    None => ()
   }
   let tun_token = host_runtime::CancelToken::new()
   let alive = AtomicInt::new(1)

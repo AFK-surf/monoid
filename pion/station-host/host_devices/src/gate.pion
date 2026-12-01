@@ -9,11 +9,13 @@ extern "C" fn hd_proc_ppid(pid : Int) -> Int
 extern "C" fn hd_proc_pgid(pid : Int) -> Int
 extern "C" fn hd_proc_cwd(pid : Int, out_buf : Ptr, cap : Int) -> Int
 extern "C" fn hd_realpath(path : Ptr, out_buf : Ptr, cap : Int) -> Int
+extern "C" fn hd_count_open_fds() -> Int
 
 pub fn os_self_pid() -> Int { hd_self_pid() }
 pub fn os_self_pgid() -> Int { hd_self_pgid() }
 pub fn os_local_port(fd : Int) -> Int { hd_local_port(fd) }
 pub fn os_peer_port(fd : Int) -> Int { hd_peer_port(fd) }
+pub fn os_count_open_fds() -> Int { hd_count_open_fds() }
 
 // Fail-closed exact-family 4-tuple process lookup via getsockname/getpeername on `accepted_fd`:
 // scans ONLY `/proc/net/tcp` (AF_INET) or `/proc/net/tcp6` (AF_INET6) matching full local & peer address bytes;
@@ -169,7 +171,7 @@ pub fn gate_check(
       }
     }
     if ppid == ctx.self_pid && !in_any_job {
-      let _ = store.touch_phone_grant(grant_id, now_ms)
+      store.touch_phone_grant(grant_id, now_ms)?
       return Ok(())
     }
     let mut cur_pid = pid
@@ -178,12 +180,12 @@ pub fn gate_check(
     let mut step = 0
     while cur_pid > 0 && step < 256 {
       if array_contains_int(runners, cur_pid) {
-        let _ = store.touch_phone_grant(grant_id, now_ms)
+        store.touch_phone_grant(grant_id, now_ms)?
         return Ok(())
       }
       for j in jobs {
         if j.pgid == cur_pgid && j.session_key == grant.session {
-          let _ = store.touch_phone_grant(grant_id, now_ms)
+          store.touch_phone_grant(grant_id, now_ms)?
           return Ok(())
         }
       }
@@ -214,7 +216,7 @@ pub fn gate_check(
   for pid in holders {
     match os_proc_cwd(pid) {
       Ok(cwd) => if dir_inside(cwd, own) {
-        let _ = store.touch_phone_grant(grant_id, now_ms)
+        store.touch_phone_grant(grant_id, now_ms)?
         return Ok(())
       }
       Err(_) => ()
@@ -252,7 +254,7 @@ pub fn phone_port_owner(
     match grant_server_pids.get(g.id) {
       Some(spid) => {
         if array_contains_int(holders, spid) {
-          let _ = store.touch_phone_grant(g.id, now_ms)
+          store.touch_phone_grant(g.id, now_ms)?
           return Ok(Some(g.id))
         }
       }

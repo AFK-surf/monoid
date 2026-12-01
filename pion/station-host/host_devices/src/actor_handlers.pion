@@ -9,9 +9,10 @@ fn handle_command(
   s : Scope,
   cfg : DevicesConfig,
   store : DevicesStore,
+  actor_mailbox : host_runtime::Mailbox[DeviceCommand],
   actor_token : host_runtime::CancelToken,
   phones : Map[String, ActivePhone],
-  retired_phones : Array[ActivePhone],
+  retired_phones : Map[Int64, ActivePhone],
   doors : Map[String, ActiveDoor],
   grant_server_pids : Mutex[Map[String, Int]],
   sends : Map[String, ActiveSend],
@@ -24,7 +25,7 @@ fn handle_command(
   let now_secs = now_ms / 1000L
   match cmd {
     DeviceCommand::SharePhone(conn_fd, phone_key, owner_email, owner_name, workspace, transport_host, transport_port, reply) => {
-      handle_share_phone(w, s, cfg, actor_token, phones, retired_phones, grant_server_pids, seq, conn_fd, phone_key, owner_email, owner_name, workspace, transport_host, transport_port, reply)
+      handle_share_phone(w, s, actor_mailbox, actor_token, phones, retired_phones, seq, conn_fd, phone_key, owner_email, owner_name, workspace, transport_host, transport_port, reply)
     }
     DeviceCommand::PushPhoneState(phone_key, adb_state, message, reply) => {
       match phones.get(phone_key) {
@@ -32,7 +33,7 @@ fn handle_command(
         Some(ph) => {
           if ph.alive.load() == 0 {
             host_runtime::cancel(ph.token)
-            retired_phones.push(ph)
+            retired_phones.set(ph.offer_id, ph)
             let _ = phones.remove(phone_key)
             let _ = reply.send(Err("phone not online: " + phone_key))
             return
@@ -56,6 +57,31 @@ fn handle_command(
     DeviceCommand::NotifyPhoneTransportClosed(phone_key, offer_id, _app_code, reply) => {
       retire_phone_entry(phones, retired_phones, phone_key, Some(offer_id), reply)
     }
+    DeviceCommand::ReclaimRetiredPhone(phone_key, offer_id) => {
+      match retired_phones.get(offer_id) {
+        Some(ph) => {
+          ph.state_wake.release(w)
+          let _ = retired_phones.remove(offer_id)
+        }
+        None => {
+          match phones.get(phone_key) {
+            Some(ph) => {
+              if ph.offer_id == offer_id {
+                ph.alive.store(0)
+                host_runtime::cancel(ph.token)
+                ph.state_wake.stop()
+                ph.state_wake.release(w)
+                let _ = phones.remove(phone_key)
+              }
+            }
+            None => ()
+          }
+        }
+      }
+    }
+    DeviceCommand::AdmitPhoneListenerConn(phone_key, offer_id, owner_email, expected_workspace, accepted_fd, reply) => {
+      handle_admit_phone_listener_conn(store, phones, grant_server_pids, now_ms, phone_key, offer_id, owner_email, expected_workspace, accepted_fd, reply)
+    }
     DeviceCommand::ListPhonesJson(reply) => {
       let sb = StringBuilder()
       sb.write_string("[")
@@ -66,7 +92,7 @@ fn handle_command(
           Some(ph) => {
             if ph.alive.load() == 0 {
               host_runtime::cancel(ph.token)
-              retired_phones.push(ph)
+              retired_phones.set(ph.offer_id, ph)
               dead.push(k)
               continue
             }
@@ -125,7 +151,10 @@ fn handle_command(
       let _ = reply.send(Ok(()))
     }
     DeviceCommand::OpenGrantDoor(grant_id, expected_workspace, backend_port, runners_csv, reply) => {
-      handle_open_grant_door(w, s, cfg, doors, grant_id, expected_workspace, backend_port, runners_csv, reply)
+      handle_open_grant_door(w, s, actor_mailbox, doors, grant_id, expected_workspace, backend_port, runners_csv, reply)
+    }
+    DeviceCommand::AdmitGrantDoorConn(grant_id, expected_workspace, runners_csv, accepted_fd, reply) => {
+      handle_admit_grant_door_conn(cfg, store, doors, now_ms, grant_id, expected_workspace, runners_csv, accepted_fd, reply)
     }
     DeviceCommand::StartPhoneSend(req, reply) => {
       handle_start_phone_send(w, s, store, phones, sends, seq, now_ms, req, reply)
@@ -147,7 +176,22 @@ fn handle_command(
     DeviceCommand::SetRigPersonChain(rig_id, chain_json, reply) => {
       match rigs.get(rig_id) {
         None => { let _ = reply.send(Err("unknown rig: " + rig_id)) }
-        Some(rig) => { let _ = reply.send(rig.take_person_chain(chain_json)) }
+        Some(rig) => {
+          // P0: Verify monotonically AND persist to `rig_person_chains` BEFORE updating memory!
+          match merge_person_lock_chain(rig.owner_chain, chain_json, rig.owner, rig.person) {
+            Err(e) => { let _ = reply.send(Err(e)) }
+            Ok(merged) => {
+              match store.save_rig_person_chain(rig.owner, merged.to_json_array(), now_secs) {
+                Err(e) => { let _ = reply.send(Err(e)) }
+                Ok(_) => {
+                  rig.owner_chain = Some(merged)
+                  rig.rev = rig.rev + 1L
+                  let _ = reply.send(Ok(()))
+                }
+              }
+            }
+          }
+        }
       }
     }
     DeviceCommand::AttachRigDevice(rig_id, spec, reply) => {
@@ -188,10 +232,10 @@ fn handle_command(
       handle_revoke_station_use(store, rigs, rig_tunnels, now_secs, request_id, workspace, owner, reply)
     }
     DeviceCommand::PrepareRigTunnel(workspace, rig_id, station, session, device_id, reply) => {
-      handle_prepare_rig_tunnel(rigs, now_secs, workspace, rig_id, station, session, device_id, reply)
+      handle_prepare_rig_tunnel(store, rigs, now_secs, workspace, rig_id, station, session, device_id, reply)
     }
-    DeviceCommand::AttachRigTunnel(workspace, rig_id, station, session, device_id, client_fd, target_fd, timeout_ms, reply) => {
-      handle_attach_rig_tunnel(w, s, rigs, rig_tunnels, seq, now_secs, workspace, rig_id, station, session, device_id, client_fd, target_fd, timeout_ms, reply)
+    DeviceCommand::AttachRigTunnel(workspace, rig_id, station, session, device_id, exp_host, exp_port, exp_ver, client_fd, target_fd, timeout_ms, reply) => {
+      handle_attach_rig_tunnel(w, s, store, rigs, rig_tunnels, seq, now_secs, workspace, rig_id, station, session, device_id, exp_host, exp_port, exp_ver, client_fd, target_fd, timeout_ms, reply)
     }
     DeviceCommand::PostMode(req, reply) => {
       handle_post_mode(rigs, rig_tunnels, req, reply)
@@ -202,11 +246,10 @@ fn handle_command(
 fn handle_share_phone(
   w : World,
   s : Scope,
-  cfg : DevicesConfig,
+  actor_mailbox : host_runtime::Mailbox[DeviceCommand],
   actor_token : host_runtime::CancelToken,
   phones : Map[String, ActivePhone],
-  retired_phones : Array[ActivePhone],
-  grant_server_pids : Mutex[Map[String, Int]],
+  retired_phones : Map[Int64, ActivePhone],
   offer_id : Int64,
   conn_fd : Int,
   phone_key : String,
@@ -243,7 +286,7 @@ fn handle_share_phone(
       old.alive.store(0)
       host_runtime::cancel(old.token)
       old.state_wake.stop()
-      retired_phones.push(old)
+      retired_phones.set(old.offer_id, old)
     }
     None => ()
   }
@@ -291,23 +334,23 @@ fn handle_share_phone(
   }
   phones.set(phone_key, entry)
   let spawn_init_json = own_str(initial_json)
+  let spawn_key = own_str(phone_key)
   let online_ch : Channel[Bool] = Channel::new(1)
   spawn(s, fn() -> Unit {
-    run_phone_share_connection(w, conn_fd, is_share, saw_fin, spawn_init_json, state_wake, state_queue, share_token, online_ch, alive)
+    run_phone_share_connection(w, conn_fd, is_share, saw_fin, spawn_init_json, state_wake, state_queue, share_token, online_ch, alive, actor_mailbox, spawn_key, offer_id)
   })
   if online_ch.recv() == Some(true) {
+    let l_key = own_str(phone_key)
     let l_owner = own_str(owner_email)
     let l_ws = own_str(workspace)
     let l_host = own_str(transport_host)
-    let l_db = own_str(cfg.db_path)
-    let l_home = own_str(cfg.home_workspace)
     spawn(s, fn() -> Unit {
-      run_phone_listener_loop(w, listen_fd, l_owner, l_ws, l_host, transport_port, l_db, l_home, grant_server_pids, share_token, tunnel_tokens)
+      run_phone_listener_loop(w, listen_fd, l_key, offer_id, l_owner, l_ws, l_host, transport_port, actor_mailbox, share_token)
     })
     let _ = reply.send(Ok(SharePhoneResult::{ serial: own_str(serial), offer_id: offer_id }))
   } else {
     tcp_close(w, listen_fd)
-    retired_phones.push(entry)
+    retired_phones.set(offer_id, entry)
     let _ = phones.remove(phone_key)
     let _ = reply.send(Err("phone share closed before coming online"))
   }
@@ -315,7 +358,7 @@ fn handle_share_phone(
 
 fn retire_phone_entry(
   phones : Map[String, ActivePhone],
-  retired_phones : Array[ActivePhone],
+  retired_phones : Map[Int64, ActivePhone],
   phone_key : String,
   expected_offer_id : Option[Int64],
   reply : Channel[Result[Unit, String]],
@@ -326,7 +369,6 @@ fn retire_phone_entry(
       match expected_offer_id {
         Some(want_id) => {
           if ph.offer_id != want_id {
-            // Stale transport-close callback for an older offer generation: ignore without retiring the new offer!
             let _ = reply.send(Ok(()))
             return
           }
@@ -336,17 +378,107 @@ fn retire_phone_entry(
       ph.alive.store(0)
       host_runtime::cancel(ph.token)
       ph.state_wake.stop()
-      retired_phones.push(ph)
+      retired_phones.set(ph.offer_id, ph)
       let _ = phones.remove(phone_key)
       let _ = reply.send(Ok(()))
     }
   }
 }
 
+// Serialized on `DevicesActor`: checks `phone_port_owner` (strict `touch_phone_grant` changes()==1)
+// AND registers the active tunnel token in the same actor turn, eliminating races with `RevokePhoneGrant`.
+fn handle_admit_phone_listener_conn(
+  store : DevicesStore,
+  phones : Map[String, ActivePhone],
+  grant_server_pids : Mutex[Map[String, Int]],
+  now_ms : Int64,
+  phone_key : String,
+  offer_id : Int64,
+  owner_email : String,
+  expected_workspace : String,
+  accepted_fd : Int,
+  reply : Channel[Result[(String, host_runtime::CancelToken), String]],
+) -> Unit {
+  let ph = match phones.get(phone_key) {
+    Some(p) => {
+      if p.offer_id != offer_id || p.alive.load() == 0 {
+        let _ = reply.send(Err("phone offer is no longer active"))
+        return
+      }
+      p
+    }
+    None => {
+      let _ = reply.send(Err("phone is no longer online"))
+      return
+    }
+  }
+  let snap_pids : Map[String, Int] = Map::new()
+  let locked = grant_server_pids.lock()
+  for k in locked.keys() {
+    match locked.get(k) {
+      Some(v) => snap_pids.set(k, v)
+      None => ()
+    }
+  }
+  grant_server_pids.unlock()
+  let matched_grant = match phone_port_owner(store, owner_email, expected_workspace, snap_pids, accepted_fd, now_ms) {
+    Err(e) => {
+      let _ = reply.send(Err(e))
+      return
+    }
+    Ok(Some(gid)) => gid
+    Ok(None) => ""
+  }
+  let child_tok = host_runtime::CancelToken::new()
+  let tlist = ph.tunnel_tokens.lock()
+  tlist.push((own_str(matched_grant), child_tok))
+  ph.tunnel_tokens.unlock()
+  let _ = reply.send(Ok((own_str(matched_grant), child_tok)))
+}
+
+// Serialized on `DevicesActor`: checks `gate_check` (strict `touch_phone_grant` changes()==1)
+// AND registers the active door tunnel token in the same actor turn, eliminating races with `RevokePhoneGrant`.
+fn handle_admit_grant_door_conn(
+  cfg : DevicesConfig,
+  store : DevicesStore,
+  doors : Map[String, ActiveDoor],
+  now_ms : Int64,
+  grant_id : String,
+  expected_workspace : String,
+  runners_csv : String,
+  accepted_fd : Int,
+  reply : Channel[Result[host_runtime::CancelToken, String]],
+) -> Unit {
+  let door = match doors.get(grant_id) {
+    Some(d) => d
+    None => {
+      let _ = reply.send(Err("this grant door is closed"))
+      return
+    }
+  }
+  let holders = match os_tcp_fd_pids(accepted_fd) {
+    Ok(h) => h
+    Err(e) => { let _ = reply.send(Err(e)); return }
+  }
+  let ctx = GateContext::new(cfg.self_pid)
+  match store.get_phone_request(grant_id) {
+    Ok(Some(g)) => ctx.set_runners(g.session, parse_pid_csv(runners_csv))
+    Ok(None) => { let _ = reply.send(Err("unknown grant")); return }
+    Err(e) => { let _ = reply.send(Err(e)); return }
+  }
+  match gate_check(store, ctx, grant_id, expected_workspace, holders, now_ms) {
+    Err(e) => { let _ = reply.send(Err(e)); return }
+    Ok(_) => ()
+  }
+  let child_tok = host_runtime::CancelToken::new()
+  door.tunnel_tokens.push(child_tok)
+  let _ = reply.send(Ok(child_tok))
+}
+
 fn handle_open_grant_door(
   w : World,
   s : Scope,
-  cfg : DevicesConfig,
+  actor_mailbox : host_runtime::Mailbox[DeviceCommand],
   doors : Map[String, ActiveDoor],
   grant_id : String,
   expected_workspace : String,
@@ -368,15 +500,12 @@ fn handle_open_grant_door(
   }
   let port = tcp_local_port(w, listen_fd)
   let door_token = host_runtime::CancelToken::new()
-  doors.set(grant_id, ActiveDoor::{ grant_id: grant_id, port: port, token: door_token })
-  let db_path = own_str(cfg.db_path)
-  let home_ws = own_str(cfg.home_workspace)
-  let self_pid = cfg.self_pid
+  doors.set(grant_id, ActiveDoor::{ grant_id: grant_id, port: port, token: door_token, tunnel_tokens: [] })
   let spawn_grant_id = own_str(grant_id)
   let spawn_ws = own_str(expected_workspace)
   let spawn_runners = own_str(runners_csv)
   spawn(s, fn() -> Unit {
-    run_grant_door_loop(w, listen_fd, spawn_grant_id, spawn_ws, backend_port, db_path, home_ws, self_pid, spawn_runners, door_token)
+    run_grant_door_loop(w, listen_fd, spawn_grant_id, spawn_ws, backend_port, spawn_runners, actor_mailbox, door_token)
   })
   let _ = reply.send(Ok(port))
 }
@@ -430,7 +559,10 @@ fn handle_start_phone_send(
     let _ = reply.send(Err(req.owner + "'s phone is not online"))
     return
   }
-  let _ = store.touch_phone_grant(matched_grant_id, now_ms)
+  match store.touch_phone_grant(matched_grant_id, now_ms) {
+    Err(e) => { let _ = reply.send(Err(e)); return }
+    Ok(_) => ()
+  }
   let tid = random_id("send_", seq)
   let send_tok = host_runtime::CancelToken::new()
   let alive = AtomicInt::new(1)
@@ -443,7 +575,7 @@ fn handle_start_phone_send(
   let spawn_path = own_str(req.file_path)
   let spawn_name = own_str(req.file_name)
   spawn(s, fn() -> Unit {
-    match stage_phone_send_file(spawn_ws_dir, spawn_path, spawn_name) {
+    match stage_phone_send_file(spawn_ws_dir, spawn_path, spawn_name, send_tok) {
       Err(e) => {
         alive.store(0)
         let _ = done.send(Err(e))
@@ -587,6 +719,7 @@ fn handle_revoke_phone_grant(
       match doors.get(id) {
         Some(door) => {
           host_runtime::cancel(door.token)
+          for ct in door.tunnel_tokens { host_runtime::cancel(ct) }
           let _ = doors.remove(id)
         }
         None => ()

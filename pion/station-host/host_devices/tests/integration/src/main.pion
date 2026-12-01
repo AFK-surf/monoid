@@ -11,6 +11,7 @@ import "rig_use_proto"
 
 extern "C" fn hd_set_sockbuf(fd : Int, bytes : Int) -> Int
 extern "C" fn hd_shutdown_wr(fd : Int) -> Int
+extern "C" fn hd_mkdir_p(dir : Ptr) -> Int
 
 fn temp_db_path(w : World, tag : String) -> String {
   "/tmp/host_devices_int_" + host_devices::os_self_pid().to_string() + "_" + tag + "_" + clock_now_ms(w).to_string() + ".db"
@@ -168,9 +169,13 @@ fn start_mock_phone_transport(
                       Err(_) => { tcp_close(w, c); return }
                     }
                     if stall_fetch.load() != 0 {
-                      while !host_runtime::cancelled(token) {
-                        let data = tcp_read(w, c, 64)
-                        if data.length() == 0 { break }
+                      let sr_res : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, token)
+                      match sr_res {
+                        Ok(sr) => {
+                          let _ = sr.wait(w, 5000)
+                          sr.close(w)
+                        }
+                        Err(_) => ()
                       }
                       tcp_close(w, c)
                       return
@@ -289,6 +294,34 @@ fn test_half_close_tunnel_handshake_and_offer_isolation(w : World) -> Unit {
     debug_assert(tcp_read(w, cfd2, 64) == "", "peer sees EOF on transport close")
     tcp_close(w, cfd2)
 
+    // Item 7: Reconnect the same phone 20 times in a row -> retired Mailbox FDs MUST be reclaimed (no FD leak)!
+    let fds_before = host_devices::os_count_open_fds()
+    for _ in 0..<20 {
+      let (rc, rs) = loopback_pair(w)
+      debug_assert(tcp_write(w, rc, req_line) == req_line.length(), "write reconnect")
+      debug_assert(hd_shutdown_wr(rc) == 0, "reconnect SHUT_WR")
+      let rr = match svc.share_phone(rs, "phone-1", "lin@example.com", "Lin", "ws-1", "127.0.0.1", phone_transport_port) {
+        Ok(v) => v
+        Err(e) => { debug_assert(false, "reconnect share_phone failed: " + e); return }
+      }
+      let _ = read_line_blocking(w, rc)
+      let _ = read_line_blocking(w, rc)
+      debug_assert(svc.notify_phone_transport_closed("phone-1", rr.offer_id, 0).is_ok(), "retire reconnect")
+      let _ = tcp_read(w, rc, 64)
+      tcp_close(w, rc)
+    }
+    // Wait briefly for the final retired worker threads to finish closing their reactors & send ReclaimRetiredPhone.
+    let mut fds_after = host_devices::os_count_open_fds()
+    for _ in 0..<25 {
+      let _ = svc.list_phones_json()
+      fds_after = host_devices::os_count_open_fds()
+      if fds_before < 0 || fds_after <= fds_before + 2 { break }
+      sleep_ms(w, 20)
+    }
+    if fds_before >= 0 && fds_after >= 0 {
+      debug_assert(fds_after - fds_before <= 2, "FD leak across 20 reconnects: before=" + fds_before.to_string() + " after=" + fds_after.to_string())
+    }
+
     svc.stop()
   })
   cleanup_db(w, db)
@@ -390,9 +423,16 @@ fn test_fail_closed_and_4tuple_gating(w : World) -> Unit {
 fn test_revoke_and_phone_send_fetch_protocol(w : World) -> Unit {
   let db = temp_db_path(w, "revoke_send")
   let ws_dir = "/tmp/host_devices_ws_" + host_devices::os_self_pid().to_string() + "_" + clock_now_ms(w).to_string()
-  let file_path = "/tmp/host_devices_send_" + host_devices::os_self_pid().to_string() + "_" + clock_now_ms(w).to_string() + ".bin"
+  let _ = hd_mkdir_p(ws_dir.as_cstr())
+  let _ = ws_dir.length()
+  let rel_name = "rel_payload.bin"
+  let file_path = ws_dir + "/" + rel_name
   let payload = "0123456789abcdef0123456789abcdef"
-  debug_assert(fs_write(w, file_path, payload).is_ok(), "write test file")
+  debug_assert(fs_write(w, file_path, payload).is_ok(), "write test file inside session workspace")
+  // Verify staging respects pre-cancelled CancelToken immediately without leaving .part files!
+  let pre_cancel = host_runtime::CancelToken::new()
+  host_runtime::cancel(pre_cancel)
+  debug_assert(host_devices::stage_phone_send_file(ws_dir, rel_name, "payload.bin", pre_cancel).is_err(), "cancelled staging fails")
 
   let store = match host_devices::DevicesStore::open(db, "ws-1") {
     Ok(s) => s
@@ -421,7 +461,7 @@ fn test_revoke_and_phone_send_fetch_protocol(w : World) -> Unit {
       session_key: "sess-1",
       owner: "lin@example.com",
       workspace_dir: ws_dir,
-      file_path: file_path,
+      file_path: rel_name,
       file_name: "payload.bin",
       chunk_size: 16384,
     }
@@ -644,6 +684,22 @@ fn test_rig_signed_grants_off_actor_dial_reauth_and_mode(w : World) -> Unit {
     }
     tcp_close(w, c_down)
     tcp_close(w, s_down)
+
+    // 4d2: Two-phase dial rejects attaching old target_fd if spec.target / spec_version changed during dial (409)!
+    let (phost, pport, pver) = match svc.prepare_rig_tunnel("ws-rig", rig_id, station_id, "sess-1", dev_id) {
+      Ok(t) => t
+      Err(e) => { debug_assert(false, e.message); return }
+    }
+    let updated_dev = rig_proto::RigDeviceSpec::{ id: dev_id, name: "Lab Pixel", kind: "tcp", target: "127.0.0.1:" + dev_port.to_string(), open: false, settings: 2L }
+    debug_assert(svc.attach_rig_device(rig_id, updated_dev).is_ok(), "bump spec_version during dial")
+    let (c_stale, s_stale) = loopback_pair(w)
+    let dialed_stale = tcp_connect(w, phost, pport)
+    debug_assert(dialed_stale >= 0, "dial old target")
+    match svc.attach_rig_tunnel(w, "ws-rig", rig_id, station_id, "sess-1", dev_id, phost, pport, pver, s_stale, dialed_stale, 5000) {
+      Err(e) => debug_assert(e.status == 409, "stale spec_version rejected with 409")
+      Ok(_) => debug_assert(false, "stale spec_version MUST be rejected")
+    }
+    tcp_close(w, c_stale)
 
     // 4e: Open real loopback tunnel, revoke ask1 -> tunnel MUST SURVIVE because ask2 (whole-rig grant) is still valid!
     let (c_tun, s_tun) = loopback_pair(w)

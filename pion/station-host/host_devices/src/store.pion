@@ -121,7 +121,9 @@ fn DevicesStore::init_schema(self : DevicesStore) -> Result[Unit, String] {
   "CREATE INDEX IF NOT EXISTS rig_requests_by_rig ON rig_requests (rig, status);" +
   "CREATE TABLE IF NOT EXISTS closed_cards (thread INTEGER NOT NULL, n INTEGER NOT NULL, viewer TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (thread, n));" +
   "CREATE TABLE IF NOT EXISTS sessions (key TEXT PRIMARY KEY, workspace TEXT NOT NULL, ws TEXT, archived_at INTEGER);" +
-  "CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY, session_key TEXT NOT NULL, state TEXT NOT NULL, pgid INTEGER);"
+  "CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY, session_key TEXT NOT NULL, state TEXT NOT NULL, pgid INTEGER);" +
+  "CREATE TABLE IF NOT EXISTS rig_person_chains (owner TEXT PRIMARY KEY, chain_json TEXT NOT NULL, updated_at INTEGER NOT NULL);" +
+  "CREATE TABLE IF NOT EXISTS rig_grant_usage (request_id TEXT PRIMARY KEY, last_used_at INTEGER NOT NULL);"
   match self.db.exec(ddl) {
     Ok(_) => Ok(())
     Err(e) => Err(sql_err(e))
@@ -375,17 +377,16 @@ pub fn DevicesStore::create_phone_request(self : DevicesStore, req : grant_proto
   self.with_immediate_tx(fn() -> Result[Unit, String] { insert_pending_phone_in_tx(self.db, req) })
 }
 
-// Refreshes `lastUsedAt` on an active `granted` phone grant (`station/src/adb/grants.ts:220`).
+// Atomically verifies the grant is still live and refreshes `lastUsedAt` (`station/src/adb/grants.ts:220`).
+// Strictly fails closed (`Err`) if the row is missing, revoked/expired, or `changes() != 1`.
 pub fn DevicesStore::touch_phone_grant(self : DevicesStore, id : String, now_ms : Int64) -> Result[Unit, String] {
   self.with_immediate_tx(fn() -> Result[Unit, String] {
-    let rec_opt = self.get_phone_request(id)?
-    let rec = match rec_opt {
+    let rec = match self.get_phone_request(id)? {
       Some(r) => r
-      None => return Ok(())
+      None => return Err("phone grant no longer exists: " + id)
     }
-    match rec.status {
-      grant_proto::GrantStatus::Granted => ()
-      _ => return Ok(())
+    if !is_phone_grant_live(rec, now_ms) {
+      return Err("phone grant is no longer live: " + id)
     }
     let updated = grant_proto::PhoneRequestRecord::{
       id: rec.id,
@@ -415,6 +416,9 @@ pub fn DevicesStore::touch_phone_grant(self : DevicesStore, id : String, now_ms 
     let _ = stmt.finalize()
     if rc != sqlite_ffi::SQLITE_DONE {
       return Err("touch_phone_grant failed: " + self.db.errmsg())
+    }
+    if self.db.changes() != 1 {
+      return Err("phone grant was revoked or modified concurrently: " + id)
     }
     Ok(())
   })

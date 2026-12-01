@@ -223,6 +223,9 @@ pub fn run_phone_share_connection(
   token : host_runtime::CancelToken,
   online_ch : Channel[Bool],
   alive : AtomicInt,
+  actor_mailbox : host_runtime::Mailbox[DeviceCommand],
+  phone_key : String,
+  offer_id : Int64,
 ) -> Unit {
   if !is_share_op {
     let _ = write_all_nosig(w, conn_fd, "{\"status\":400,\"message\":\"expected op share\"}\n", token, 2000)
@@ -318,6 +321,8 @@ pub fn run_phone_share_connection(
   let _ = hd_shutdown_wr(conn_fd)
   tcp_close(w, conn_fd)
   alive.store(0)
+  // Notify actor to immediately release this offer's `state_wake` Mailbox FD (zero FD leak across reconnects).
+  let _ = actor_mailbox.send(DeviceCommand::ReclaimRetiredPhone(phone_key, offer_id))
 }
 
 // Reads one `\n`-terminated NDJSON line from `fd` with `CancelToken` and returns `(line, carry_bytes)`.
@@ -488,20 +493,19 @@ fn run_phone_tunnel_handshake_and_bridge(
 }
 
 // Production listener for a shared phone's local loopback port (`station/src/adb/link.ts:480`):
-// Every accepted connection passes `phone_port_owner` (strict fail-closed + 4-tuple PID lookup)
-// before dialing `PhoneTransport` and bridging via `host_runtime::io_copy_duplex`.
+// Every accepted connection is admitted and registered serially on `DevicesActor` (`AdmitPhoneListenerConn`),
+// eliminating races between grant admission/`touch_phone_grant` and `RevokePhoneGrant`.
 pub fn run_phone_listener_loop(
   w : World,
   listen_fd : Int,
+  phone_key : String,
+  offer_id : Int64,
   owner_email : String,
   expected_workspace : String,
   transport_host : String,
   transport_port : Int,
-  db_path : String,
-  home_workspace : String,
-  grant_server_pids : Mutex[Map[String, Int]],
+  actor_mailbox : host_runtime::Mailbox[DeviceCommand],
   share_token : host_runtime::CancelToken,
-  tunnel_tokens : Mutex[Array[(String, host_runtime::CancelToken)]],
 ) -> Unit {
   if !tcp_set_nonblock(w, listen_fd, true) {
     tcp_close(w, listen_fd)
@@ -532,49 +536,34 @@ pub fn run_phone_listener_loop(
             while !host_runtime::cancelled(share_token) {
               let client_fd = tcp_accept(w, listen_fd)
               if client_fd < 0 { break }
-              let now_ms = clock_now_ms(w)
-              let snap_pids : Map[String, Int] = Map::new()
-              let locked = grant_server_pids.lock()
-              for k in locked.keys() {
-                match locked.get(k) {
-                  Some(v) => snap_pids.set(k, v)
-                  None => ()
-                }
-              }
-              grant_server_pids.unlock()
-              let store = match DevicesStore::open(db_path, home_workspace) {
-                Ok(st) => st
-                Err(_) => {
-                  tcp_close(w, client_fd)
-                  continue
-                }
-              }
-              let owner_res = phone_port_owner(
-                store,
-                owner_email,
-                expected_workspace,
-                snap_pids,
-                client_fd,
-                now_ms,
-              )
-              store.close()
-              let matched_grant = match owner_res {
-                Err(_) => {
-                  tcp_close(w, client_fd)
-                  continue
-                }
-                Ok(Some(gid)) => gid
-                Ok(None) => ""
-              }
               if transport_port <= 0 {
                 tcp_close(w, client_fd)
                 continue
               }
-              let child_tok = host_runtime::CancelToken::new()
+              let reply : Channel[Result[(String, host_runtime::CancelToken), String]] = Channel::new(1)
+              let sent = actor_mailbox.send(
+                DeviceCommand::AdmitPhoneListenerConn(
+                  phone_key.slice(0, phone_key.length()),
+                  offer_id,
+                  owner_email.slice(0, owner_email.length()),
+                  expected_workspace.slice(0, expected_workspace.length()),
+                  client_fd,
+                  reply,
+                ),
+              )
+              if !sent {
+                tcp_close(w, client_fd)
+                stop = true
+                break
+              }
+              let child_tok = match reply.recv() {
+                Some(Ok((_, tok))) => tok
+                _ => {
+                  tcp_close(w, client_fd)
+                  continue
+                }
+              }
               local_children.push(child_tok)
-              let tlist = tunnel_tokens.lock()
-              tlist.push((matched_grant, child_tok))
-              tunnel_tokens.unlock()
               let thost = transport_host.slice(0, transport_host.length())
               spawn(s, fn() -> Unit {
                 run_phone_tunnel_handshake_and_bridge(w, client_fd, thost, transport_port, child_tok)
@@ -628,13 +617,10 @@ pub fn run_grant_door_loop(
   grant_id : String,
   expected_workspace : String,
   backend_port : Int,
-  db_path : String,
-  home_workspace : String,
-  self_pid : Int,
   runners_csv : String,
+  actor_mailbox : host_runtime::Mailbox[DeviceCommand],
   grant_token : host_runtime::CancelToken,
 ) -> Unit {
-  let runners = parse_pid_csv(runners_csv)
   if !tcp_set_nonblock(w, listen_fd, true) {
     tcp_close(w, listen_fd)
     return
@@ -664,25 +650,23 @@ pub fn run_grant_door_loop(
             while !host_runtime::cancelled(grant_token) {
               let client_fd = tcp_accept(w, listen_fd)
               if client_fd < 0 { break }
-              let now_ms = clock_now_ms(w)
-              let admit_res = admit_door_connection(
-                db_path,
-                home_workspace,
-                grant_id,
-                expected_workspace,
-                self_pid,
-                runners,
-                client_fd,
-                now_ms,
+              let reply : Channel[Result[host_runtime::CancelToken, String]] = Channel::new(1)
+              let sent = actor_mailbox.send(
+                DeviceCommand::AdmitGrantDoorConn(
+                  grant_id.slice(0, grant_id.length()),
+                  expected_workspace.slice(0, expected_workspace.length()),
+                  runners_csv.slice(0, runners_csv.length()),
+                  client_fd,
+                  reply,
+                ),
               )
-              match admit_res {
-                Err(why) => {
-                  let frame = adb_failure_frame(why)
-                  let _ = write_all_nosig(w, client_fd, frame, grant_token, 2000)
-                  tcp_close(w, client_fd)
-                }
-                Ok(_) => {
-                  let child_tok = host_runtime::CancelToken::new()
+              if !sent {
+                tcp_close(w, client_fd)
+                stop = true
+                break
+              }
+              match reply.recv() {
+                Some(Ok(child_tok)) => {
                   child_tokens.push(child_tok)
                   spawn(s, fn() -> Unit {
                     let backend_fd = tcp_connect(w, "127.0.0.1", backend_port)
@@ -703,6 +687,16 @@ pub fn run_grant_door_loop(
                     tcp_close(w, backend_fd)
                   })
                 }
+                Some(Err(why)) => {
+                  let frame = adb_failure_frame(why)
+                  let _ = write_all_nosig(w, client_fd, frame, grant_token, 2000)
+                  tcp_close(w, client_fd)
+                }
+                None => {
+                  tcp_close(w, client_fd)
+                  stop = true
+                  break
+                }
               }
             }
           }
@@ -717,33 +711,4 @@ pub fn run_grant_door_loop(
   })
   reactor.close(w)
   tcp_close(w, listen_fd)
-}
-
-fn admit_door_connection(
-  db_path : String,
-  home_workspace : String,
-  grant_id : String,
-  expected_workspace : String,
-  self_pid : Int,
-  runners : Array[Int],
-  accepted_fd : Int,
-  now_ms : Int64,
-) -> Result[Unit, String] {
-  let holders = os_tcp_fd_pids(accepted_fd)?
-  let store = DevicesStore::open(db_path, home_workspace)?
-  let ctx = GateContext::new(self_pid)
-  let grant_opt = match store.get_phone_request(grant_id) {
-    Ok(v) => v
-    Err(e) => {
-      store.close()
-      return Err(e)
-    }
-  }
-  match grant_opt {
-    Some(g) => ctx.set_runners(g.session, runners)
-    None => ()
-  }
-  let res = gate_check(store, ctx, grant_id, expected_workspace, holders, now_ms)
-  store.close()
-  res
 }

@@ -27,6 +27,8 @@ pub struct RigState {
   pub mut mode : rig_proto::StationMode
   pub mut rev : Int64
   pub devices : Map[String, rig_proto::RigDeviceSpec]
+  // Monotonic per-device spec version incremented on every `attach_device` (`spec.target` updates).
+  pub device_versions : Map[String, Int64]
   // Monotonically-verified personal lock chain (`rig.person`), never rolled back to an older head.
   pub mut owner_chain : Option[VerifiedPersonChain]
   // Authoritative cryptographically-verified signed grants (`request_id -> VerifiedRigGrant`).
@@ -53,6 +55,7 @@ pub fn RigState::new(
     mode: mode,
     rev: 1L,
     devices: Map::new(),
+    device_versions: Map::new(),
     owner_chain: None,
     verified_grants: Map::new(),
     revoked_grants: Map::new(),
@@ -60,8 +63,14 @@ pub fn RigState::new(
 }
 
 pub fn RigState::attach_device(self : RigState, spec : rig_proto::RigDeviceSpec) -> Unit {
+  let prev_v = self.device_versions.get(spec.id).unwrap_or(0L)
+  self.device_versions.set(spec.id, prev_v + 1L)
   self.devices.set(spec.id, spec)
   self.rev = self.rev + 1L
+}
+
+pub fn RigState::device_version(self : RigState, device_id : String) -> Int64 {
+  self.device_versions.get(device_id).unwrap_or(0L)
 }
 
 pub fn RigState::owner_keys(self : RigState) -> Array[String] {
@@ -78,12 +87,13 @@ pub fn RigState::take_person_chain(self : RigState, chain_json : String) -> Resu
   Ok(())
 }
 
-// Verifies and installs an owner-signed rig grant (`station/src/rig/grants.ts:291`).
-pub fn RigState::apply_signed_grant(
+// Verifies and installs an owner-signed rig grant (`station/src/rig/grants.ts:291`) with explicit `last_used_at_secs`.
+pub fn RigState::apply_signed_grant_with_usage(
   self : RigState,
   peer_station : String,
   signed : rig_signed_proto::SignedRigGrant,
   chain_json_opt : Option[String],
+  last_used_at_secs : Int64,
   now_secs : Int64,
 ) -> Result[Unit, String] {
   match chain_json_opt {
@@ -108,13 +118,28 @@ pub fn RigState::apply_signed_grant(
     None => ()
   }
   verify_signed_rig_grant(signed, self.workspace, self.rig_id, self.owner, keys, peer_station, now_secs)?
+  let candidate = VerifiedRigGrant::{ signed: signed, last_used_at_secs: last_used_at_secs }
+  if rig_grant_until_secs(candidate) <= now_secs {
+    return Err("the grant has idle-expired")
+  }
+  self.verified_grants.set(signed.body.request, candidate)
+  self.rev = self.rev + 1L
+  Ok(())
+}
+
+// Verifies and installs an owner-signed rig grant (`station/src/rig/grants.ts:291`).
+pub fn RigState::apply_signed_grant(
+  self : RigState,
+  peer_station : String,
+  signed : rig_signed_proto::SignedRigGrant,
+  chain_json_opt : Option[String],
+  now_secs : Int64,
+) -> Result[Unit, String] {
   let used_at = match self.verified_grants.get(signed.body.request) {
     Some(prev) => prev.last_used_at_secs
     None => now_secs
   }
-  self.verified_grants.set(signed.body.request, VerifiedRigGrant::{ signed: signed, last_used_at_secs: used_at })
-  self.rev = self.rev + 1L
-  Ok(())
+  self.apply_signed_grant_with_usage(peer_station, signed, chain_json_opt, used_at, now_secs)
 }
 
 pub fn RigState::revoke_grant_id(self : RigState, request_id : String, exp : Int64) -> Unit {
@@ -187,7 +212,7 @@ pub fn rig_check_device_access(
   device_id : String,
   now_secs : Int64,
   touch : Bool,
-) -> Result[(String, Int), RigTunnelError] {
+) -> Result[(String, Int, Int64, Option[String]), RigTunnelError] {
   if rig.held {
     return Err(RigTunnelError::{ status: 503, message: "the rig is starting" })
   }
@@ -202,12 +227,13 @@ pub fn rig_check_device_access(
     Some(d) => d
     None => return Err(RigTunnelError::{ status: 404, message: "no such device on this rig" })
   }
-  let dialed = match parse_rig_target(dev.kind, dev.target) {
+  let (dhost, dport) = match parse_rig_target(dev.kind, dev.target) {
     Ok(pair) => pair
     Err(e) => return Err(RigTunnelError::{ status: 400, message: e })
   }
+  let dver = rig.device_version(device_id)
   if rig.open || dev.open {
-    return Ok(dialed)
+    return Ok((dhost, dport, dver, None))
   }
   for req_id in rig.verified_grants.keys() {
     match rig.verified_grants.get(req_id) {
@@ -224,7 +250,7 @@ pub fn rig_check_device_access(
               vg.last_used_at_secs = now_secs
               rig.verified_grants.set(req_id, vg)
             }
-            return Ok(dialed)
+            return Ok((dhost, dport, dver, Some(req_id)))
           }
         }
       }
