@@ -48,6 +48,12 @@ pub fn mem_rec_history(r : MemDecideRec) -> Array[String] {
   out
 }
 
+/// Whether `a` came after `b` itself, not only after a version of the same content before it (memory.ts `descends`).
+pub fn mem_rec_descends(a : MemDecideRec, b : MemDecideRec) -> Bool {
+  let head = if b.hash != "" { b.hash } else if b.prev.length() > 0 { b.prev[0] } else { "" }
+  a.at > b.at && head != "" && station_common::str_array_contains(a.prev, head)
+}
+
 fn md_make_merged_rec(
   w : MemDecideRec,
   l : MemDecideRec,
@@ -981,10 +987,10 @@ pub fn decide_records_pure(
   if mine.hash == theirs.hash {
     return Ok(if mem_rec_newer(theirs, mine) { MemDecideOutcome::Take } else { MemDecideOutcome::Keep })
   }
-  if mine.hash != "" && station_common::str_array_contains(theirs.prev, mine.hash) {
+  if mem_rec_descends(theirs, mine) {
     return Ok(MemDecideOutcome::Take)
   }
-  if theirs.hash != "" && station_common::str_array_contains(mine.prev, theirs.hash) {
+  if mem_rec_descends(mine, theirs) {
     return Ok(MemDecideOutcome::Keep)
   }
   if theirs.hash == "" && mine.hash == "" {
