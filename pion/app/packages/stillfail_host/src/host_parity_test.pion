@@ -49,6 +49,7 @@ test "stillfail_host attaches core_linked, local_station bridge, and Apple repor
       panic("expected apple_reports.m theme_pref in 0..2, got: " + tp.to_string())
     }
   } else if plat == 5 {
+    // Locks Linux parity with `apps/mbui/src/stillfail/linux_engine.c` (`mb_stillfail_tell` no-op returning 0).
     let rep = stillfail::host_tell_call("reporting", "", "", 0, 0)
     if rep != 0 {
       panic("expected Linux host_tell reporting == 0, got: " + rep.to_string())

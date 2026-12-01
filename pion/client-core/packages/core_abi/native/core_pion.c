@@ -144,6 +144,8 @@ static core_msg_node_t *g_head = NULL;
 static core_msg_node_t *g_tail = NULL;
 
 static mb_core_driver_t g_driver = {NULL, NULL, NULL, NULL, NULL, NULL};
+static mb_core_driver_screen_ack_wait_fn g_screen_ack_wait = NULL;
+static void *g_screen_ack_wait_ctx = NULL;
 static mb_core_media_fn g_media_fn = NULL;
 
 static mb_core_driver_wake_fn g_wake_fn = NULL;
@@ -258,6 +260,8 @@ void mb_core_register_driver(const mb_core_driver_t *driver) {
         g_driver = *driver;
     } else {
         memset(&g_driver, 0, sizeof(g_driver));
+        g_screen_ack_wait = NULL;
+        g_screen_ack_wait_ctx = NULL;
     }
     pthread_mutex_unlock(&g_lock);
 }
@@ -606,15 +610,12 @@ int mb_core_screen_ack(double call, double ts) {
     return fn(call, ts, ctx);
 }
 
-static mb_core_driver_screen_ack_wait_fn g_screen_ack_wait = NULL;
-static void *g_screen_ack_wait_ctx = NULL;
-
 void mb_core_register_screen_ack_wait(
     mb_core_driver_screen_ack_wait_fn on_screen_ack_wait,
     void *user_ctx) {
     pthread_mutex_lock(&g_lock);
     g_screen_ack_wait = on_screen_ack_wait;
-    g_screen_ack_wait_ctx = user_ctx;
+    g_screen_ack_wait_ctx = on_screen_ack_wait != NULL ? user_ctx : NULL;
     pthread_mutex_unlock(&g_lock);
 }
 

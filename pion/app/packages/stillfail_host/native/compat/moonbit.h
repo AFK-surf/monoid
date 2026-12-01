@@ -1,4 +1,5 @@
-// Drop-in MoonBit C ABI compatibility shim matching `invar/packages/host/compat/moonbit.h`.
+// Drop-in MoonBit C ABI compatibility shim matching `AFK-surf/invar@6f031dd454` `packages/host/compat/moonbit.h`.
+// Keep ABI-identical with pinned `invar/packages/host/compat/moonbit.h` on single-pin upgrades.
 // Lets upstream `apps/mbui/src/host/{mac_station.m,linux_station.c,win_station.c,station_calls.h,apple_reports.m}`
 // compile and link directly against `invar/packages/host/compat/pion_mb_compat.c` with zero MoonBit runtime.
 #pragma once

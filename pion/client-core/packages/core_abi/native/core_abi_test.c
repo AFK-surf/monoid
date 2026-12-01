@@ -1058,7 +1058,10 @@ int main(void) {
     mb_core_register_screen_ack_wait(drv_screen_ack_wait, &g_st);
     assert(mb_core_screen_ack_wait(44.0, 9003.0, 5678u) == 1);
     assert(g_st.last_ack_wait_call == 44.0 && g_st.last_ack_wait_ts == 9003.0 && g_st.last_ack_wait_us == 5678u);
-    mb_core_register_screen_ack_wait(NULL, NULL);
+    // Clearing driver symmetrically clears g_screen_ack_wait too
+    mb_core_register_driver(NULL);
+    assert(mb_core_screen_ack_wait(45.0, 9004.0, 9999u) == 0);
+    mb_core_register_driver(&drv);
 
     static const uint8_t inp[] = "{\"type\":\"key\",\"code\":\"Enter\"}";
     assert(mb_core_screen_input(42.0, inp, sizeof(inp) - 1) == 1);
