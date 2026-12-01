@@ -69,6 +69,7 @@ pub enum AsyncAdminOpKind {
   /// `POST /profiles/:id/quota` of a `claude setup-token` login waiting on its probe: `(profile_id)`, answered when it
   /// ends (`live_claude_probes_ended`), with no HTTP of its own.
   ClaudeTokenProbe(String)
+  BorrowedStatus(Array[station_http::HttpResponse])
   /// `POST /profiles/:id/quota` of a Kiro subscription waiting on `kiro-cli whoami --format json` refresh:
   /// `(profile_id, generation, req_seq, db_path, isolated, prev_token, is_pre_refresh)`.
   ProfileKiroRefresh(String, Int64, Int64, String, Bool, String, Bool)
@@ -1591,18 +1592,13 @@ pub fn try_intercept_async_accounts_op(
     Some(e) if live_profile_visible_ws(e, viewer) => e
     _ => return Some(Err(station_api::json_error(404, "unknown profile " + id)))
   }
-  let acc_kind = match base_codec::json_get(entry, "access") {
-    Some(acc) => match live_json_str_f(acc, "kind") { Some(k) => k, None => "" }
-    None => ""
+  if (sub == "check" || sub == "quota") && station_whole::is_profile_borrowed(entry) {
+    return Some(start_borrowed_status(ctx, st, sid, conn_id, norm_path, id, sub, entry, viewer, lang, idem_claim))
   }
-  let acc_key = match base_codec::json_get(entry, "access") {
-    Some(acc) => match live_json_str_f(acc, "key") { Some(k) => k.trim(), None => "" }
-    None => ""
-  }
-  let acc_prov = match base_codec::json_get(entry, "access") {
-    Some(acc) => match live_json_str_f(acc, "provider") { Some(p) => p.trim(), None => "" }
-    None => ""
-  }
+  let access = base_codec::json_get(entry, "access").unwrap_or(base_codec::json_null())
+  let acc_kind = live_json_str_f(access, "kind").unwrap_or("")
+  let acc_key = live_json_str_f(access, "key").unwrap_or("").trim()
+  let acc_prov = live_json_str_f(access, "provider").unwrap_or("").trim()
   let rt = match live_json_str_f(entry, "runtime") { Some(r) => r, None => "" }
   let now_w = host_shim::wall_ms()
   let cur_gen = match st.quota_generations.get(id) { Some(g) => g, None => 0L }
@@ -3495,7 +3491,7 @@ fn complete_async_admin_op(
       }
     }
 
-    AsyncAdminOpKind::WorkspaceJoin(_) | AsyncAdminOpKind::ProjectRenameMerge(_) | AsyncAdminOpKind::ClaudeTokenProbe(_) | AsyncAdminOpKind::ProfileKiroRefresh(_, _, _, _, _, _, _) => {
+    AsyncAdminOpKind::BorrowedStatus(_) | AsyncAdminOpKind::WorkspaceJoin(_) | AsyncAdminOpKind::ProjectRenameMerge(_) | AsyncAdminOpKind::ClaudeTokenProbe(_) | AsyncAdminOpKind::ProfileKiroRefresh(_, _, _, _, _, _, _) => {
       station_api::json_error(500, "unexpected durable op completion on generic HTTP stream")
     }
   }

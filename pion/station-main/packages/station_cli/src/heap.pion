@@ -195,7 +195,7 @@ pub fn run_heap_command(
         CliResult::ok(base_codec::json_stringify(obj) + "\n")
       } else {
         let mb = (bytes + 524288L) / 1048576L
-        CliResult::ok(path + " (" + mb.to_string() + " MB, " + ms.to_string() + " ms)\n")
+        CliResult::{ exit_code: 0, stdout: path + "\n", stderr: mb.to_string() + " MB, " + ms.to_string() + " ms\n" }
       }
     }
     None => CliResult::err(1, "the station returned an invalid heap snapshot answer\n")

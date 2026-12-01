@@ -52,7 +52,8 @@ pub struct WholeApiRuntimePort {
   pub create_thread_session : (String, Option[String], String, Option[String], String, String, Int64) -> Result[Int64, String]
   pub archive_session : (String, String, Int64) -> Result[Unit, String]
   pub unarchive_session : (String) -> Result[Unit, station_api::ApiError]
-  pub update_session_field : (String, String, String) -> Result[Unit, station_api::ApiError]
+  pub rename_session : (String, String) -> Result[Unit, station_api::ApiError]
+  pub update_runner_settings : (String, base_codec::Json) -> Result[Bool, station_api::ApiError]
   pub archive_thread : (Int64, Bool, Int64) -> Result[Unit, station_api::ApiError]
   pub set_thread_title : (Int64, String) -> Result[Bool, station_api::ApiError]
   pub read_adopted_output : (String) -> Array[String]
@@ -248,13 +249,10 @@ pub fn WholeApiRuntimePort::production(
     unarchive_session: fn(key : String) -> Result[Unit, station_api::ApiError] {
       restore_archived_session(whole_store, key)
     },
-    update_session_field: fn(key : String, col : String, value : String) -> Result[Unit, station_api::ApiError] {
-      let sql = if col == "title" { "UPDATE sessions SET title = ?1 WHERE key = ?2" }
-      else if col == "model" { "UPDATE sessions SET model = ?1 WHERE key = ?2" }
-      else if col == "runtime" { "UPDATE sessions SET runtime = ?1 WHERE key = ?2" }
-      else { return Err(api_bad("invalid session field")) }
-      port_run_sql(whole_store, sql, [base_codec::json_str(value), base_codec::json_str(key)])
+    rename_session: fn(key, title) {
+      port_run_sql(whole_store, "UPDATE sessions SET title = ?1 WHERE key = ?2", [base_codec::json_str(title), base_codec::json_str(key)])
     },
+    update_runner_settings: fn(key, body) { update_api_runner_settings(whole_store, agents, key, body) },
     archive_thread: fn(tid : Int64, archiving : Bool, now_ms : Int64) -> Result[Unit, station_api::ApiError] {
       if archiving {
         port_run_sql(whole_store, "UPDATE threads SET archived_at = ?1 WHERE id = ?2", [sql_db::int64_to_json(now_ms), sql_db::int64_to_json(tid)])
@@ -1539,10 +1537,9 @@ pub fn dispatch_extra_call_op(
       }
       None => ()
     }
-    let st = match whole_store.require_open() { Ok(s) => s, Err(e) => return Some(Err(api_unavail(e))) }
-    match apply_runner_settings(agents, st, key, body) {
+    match (port.update_runner_settings)(key, body) {
       Ok(_) => ()
-      Err(e) => return Some(Err(api_internal(e.message)))
+      Err(e) => return Some(Err(e))
     }
     hooks_notify_session(hooks, key)
     return Some(Ok(base_codec::json_obj([
@@ -1792,7 +1789,7 @@ pub fn dispatch_extra_call_op(
       return Some(Err(api_not_found("unknown session " + key)))
     }
     let title = station_common::json_str_field(body, "title").unwrap_or("")
-    match (port.update_session_field)(key, "title", title) {
+    match (port.rename_session)(key, title) {
       Ok(_) => {
         hooks_notify_session(hooks, key)
         return Some(Ok(base_codec::json_obj([("key", base_codec::json_str(key)), ("title", base_codec::json_str(title))])))

@@ -151,24 +151,14 @@ pub fn open_options_with_deps(
     None => resolve_stub_dir(tmpdir, sep, os, uid)
   }
   station_drivers::OpenOptions::{
-    key: base.key,
-    profile: base.profile,
-    cwd: base.cwd,
+    ..base,
     resume: resume,
     model: model,
     effort: effort,
     speed: speed,
-    context: base.context,
     fast: fast,
-    tui: base.tui,
     instructions: instructions,
     skills: skills,
-    tmp_dir: base.tmp_dir,
-    mcp_token: base.mcp_token,
-    mcp_url: base.mcp_url,
-    route: base.route,
-    text_only: base.text_only,
-    probe: base.probe,
     is_root: is_root,
     has_keychain: os == "darwin",
     os_name: os,
@@ -184,13 +174,8 @@ pub fn open_options_with_deps(
     external_token: external_token,
     copilot_token: copilot_token,
     cursor_key: cursor_key,
-    home_dir: base.home_dir,
-    has_path: base.has_path,
-    next_uuid: base.next_uuid,
-    hermes_header_line: base.hermes_header_line,
     model_context: model_context,
     model_output: model_output,
-    git_identity: base.git_identity,
   }
 }
 

@@ -611,17 +611,23 @@ fn WholeSessionsHostBridge::check_handover_snapshots_ready(
     None => ()
   }
   // Close the in-process `SessionsApp` synchronously so its SQLite handle is released before writing `handover.json`.
-  match self.transport {
-    Some(t) => t.close()
-    None => ()
+  let live = match self.transport {
+    Some(t) => {
+      let live = t.app.live_ctx()
+      let cursors = (live.carried_plans(), live.carried_tails())
+      t.close()
+      cursors
+    }
+    None => (base_codec::json_arr([]), base_codec::json_arr([]))
   }
-  self.finalize_handover_after_worker_exit(ctx, st)
+  self.finalize_handover_after_worker_exit(ctx, st, live)
 }
 
 fn WholeSessionsHostBridge::finalize_handover_after_worker_exit(
   self : WholeSessionsHostBridge,
   ctx : DaemonCtx,
   st : WholeRuntimeState,
+  live : (base_codec::Json, base_codec::Json),
 ) -> Unit {
   // The runners are handed to the next station whatever this ends in: no stop of this one may end them.
   self.pending_stop_kills.clear()
@@ -677,14 +683,12 @@ fn WholeSessionsHostBridge::finalize_handover_after_worker_exit(
     Ok(_) => ()
   }
   self.handover_written = true
-  if st.core.store.vault_boxes.keys().length() > 0 ||
-  st.core.store.vault_grants.len() > 0 ||
-  st.core.store.vault_unsaved.keys().length() > 0 {
-    let vj = st.core.store.export_vault_carried_json()
-    ctx.carry(base_codec::json_obj([("vault", vj)]))
-  } else {
-    ctx.carry(base_codec::json_obj([]))
-  }
+  let (plans, tails) = live
+  ctx.carry(base_codec::json_obj([
+    ("live.plans", plans),
+    ("live.tails", tails),
+    ("vault", st.core.store.export_vault_carried_json()),
+  ]))
   st.connects.stop()
   if st.replica.kept_log.entries.length() > 0 {
     let _ = st.replica.persist_kept_log()

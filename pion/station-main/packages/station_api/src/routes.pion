@@ -222,6 +222,7 @@ pub fn handle_events_route(
         None
       }
       let opened = hub.open_stream(r.viewer, r.lang, opts, initial_host=initial_host)
+      hub.follow_requested_sessions(opened.client_id, r, host, seen_store, opts.brief)
       station_http::HandlerAction::UpgradeSse(opened.headers)
     }
   }

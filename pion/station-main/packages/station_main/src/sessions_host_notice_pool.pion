@@ -22,31 +22,16 @@ pub fn query_active_notice_target(
     [base_codec::json_str(session_key)],
   ) {
     Ok(Some(r)) => {
-      let tid = match r.get("id") {
-        Some(base_codec::Json::Num(v, _)) => v.to_int64()
-        _ => 0L
-      }
+      let tid = row_i64_col(r, "id")
       if tid > 0L {
         Ok(
           Some(
             NoticeTarget::{
               tid: tid,
-              surface: match r.get("surface") {
-                Some(base_codec::Json::Str(s)) => s
-                _ => "stillfail"
-              },
-              channel: match r.get("channel") {
-                Some(base_codec::Json::Str(s)) => s
-                _ => ""
-              },
-              thread_ts: match r.get("thread_ts") {
-                Some(base_codec::Json::Str(s)) => s
-                _ => ""
-              },
-              connect_id: match r.get("connect") {
-                Some(base_codec::Json::Str(s)) => s
-                _ => ""
-              },
+              surface: row_str_col(r, "surface", fallback="stillfail"),
+              channel: row_str_col(r, "channel"),
+              thread_ts: row_str_col(r, "thread_ts"),
+              connect_id: row_str_col(r, "connect"),
             },
           ),
         )

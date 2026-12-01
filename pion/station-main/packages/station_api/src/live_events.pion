@@ -1,0 +1,42 @@
+import "base_codec"
+
+fn SseClient::stop_live(self : SseClient) -> Unit {
+  for i in 0..<self.live_stops.length() { (self.live_stops[i])() }
+  self.live_stops.clear()
+}
+
+fn live_offset(values : Array[String], index : Int) -> Int64 {
+  if index >= values.length() { return 0L }
+  match base_codec::parse_int64_str(values[index].trim()) {
+    Some(n) if n > 0L => n
+    _ => 0L
+  }
+}
+
+fn EventsHub::follow_requested_sessions(
+  self : EventsHub, id : Int, req : ApiRequest, host : ApiHost, seen : SeenStore, brief : Bool,
+) -> Unit {
+  let watch = match self.watch_live { Some(w) => w, None => return }
+  let client = match self.get_client(id) { Some(c) => c, None => return }
+  let keys = req.params_all("live")
+  let froms = req.params_all("from")
+  let lasts = req.params_all("last")
+  for i in 0..<keys.length() {
+    let key = keys[i]
+    if !(host.session_exists)(key) || !session_seen(seen, client.viewer, key) { continue }
+    let n = live_offset(lasts, i)
+    let last = if n > 2147483647L { Some(2147483647) } else if n > 0L { Some(n.to_int()) } else { None }
+    let stop = watch(key, live_offset(froms, i), last, brief, fn(msg : base_codec::Json) -> Unit {
+      if client.closed || !session_seen(seen, client.viewer, key) { return }
+      match msg {
+        base_codec::Json::Obj(fields) => {
+          let data = fields.copy()
+          base_codec::json_obj_set(data, "key", base_codec::json_str(key))
+          client.push_event("live", base_codec::json_obj(data))
+        }
+        _ => ()
+      }
+    })
+    client.live_stops.push(stop)
+  }
+}

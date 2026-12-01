@@ -727,13 +727,12 @@ fn WholeDaemonRuntime::on_tick(self : WholeDaemonRuntime, ctx : DaemonCtx, now :
         match st.admin_streams.get(asid) {
           Some(astream) => match astream.mode {
             AdminStreamMode::WaitingAsyncOp(async_st) => {
-              if now >= async_st.deadline_ms {
-                cancel_async_admin_op(ctx, st, async_st)
+              if admin_op_result(ctx, st, async_st, now) is Some(resp) {
                 astream.mode = AdminStreamMode::Done
                 if asid < 0L {
-                  finish_detached_admin(st, asid, station_api::json_error(504, "admin request timed out"))
+                  finish_detached_admin(st, asid, resp)
                 } else {
-                  self.send_admin_resp_and_finish(ctx, asid, station_api::json_error(504, "request timed out"))
+                  self.send_admin_resp_and_finish(ctx, asid, resp)
                 }
               }
             }
@@ -1072,6 +1071,7 @@ fn WholeDaemonRuntime::on_cloud_changed(self : WholeDaemonRuntime, ctx : DaemonC
 fn WholeDaemonRuntime::on_carried(self : WholeDaemonRuntime, ctx : DaemonCtx, carried : base_codec::Json) -> Unit {
   match self.state_opt {
     Some(st) => {
+      st.sessions_host.take_live_cursors(carried)
       match base_codec::json_get(carried, "vault") {
         Some(vj) => st.core.store.import_vault_carried_json(vj, host_shim::wall_ms() / 1000L)
         None => ()
@@ -1183,6 +1183,7 @@ fn WholeDaemonRuntime::on_shutdown(self : WholeDaemonRuntime, ctx : DaemonCtx) -
       replica_daemon_shutdown(ctx, st)
       st.core.agents.jobs.detach_all_for_handover()
       st.core.api.events.shared_read = None
+      st.core.api.events.watch_live = None
       st.core.api.hooks.machine_logins = None
       st.core.api.hooks.rigs_for = None
       st.core.shutdown()

@@ -1,0 +1,56 @@
+// A subscription lend goes to its owning station in the workspace of this session.
+fn WholeSessionsHostBridge::borrow_for_open(
+  self : WholeSessionsHostBridge,
+  ctx : DaemonCtx,
+  st : WholeRuntimeState,
+  key : String,
+  call_id : Int,
+  rt : station_drivers::RuntimeKind,
+  profile : station_drivers::Profile,
+  ws : String,
+  complete : (Result[Option[String], String]) -> Unit,
+) -> Unit {
+  let (host, id) = match (profile.share_host, profile.share_id) {
+    (Some(h), Some(i)) if h != "" && i != "" => (h, i)
+    _ => { complete(Err("borrowed profile has no host or share")); return }
+  }
+  if call_id <= 0 || !ctx.cloud.peers_current {
+    complete(Err("cannot borrow until the session and workspace roster are ready"))
+    return
+  }
+  let gen = st.copilot.borrowed_gens.get(host + "\x00" + id).unwrap_or(0L)
+  self.pending_lends.set(key, call_id)
+  let request = base_codec::json_obj([("method", base_codec::json_str("share.lend")), ("id", base_codec::json_str(id))])
+  ctx.ask_peer_rpc(host, ws, request, fn(answer) {
+    if self.pending_lends.get(key) != Some(call_id) {
+      complete(Err("open cancelled"))
+      return
+    }
+    self.pending_lends.remove(key)
+    if self.open_refused().is_some() || !ctx.cloud.peers_current ||
+    !pshare_gen_matches(st.copilot.borrowed_gens, host, id, gen) {
+      complete(Err("subscription or station changed while borrowing"))
+      return
+    }
+    let store = match st.core.store.require_open() {
+      Ok(db) => db
+      Err(e) => { complete(Err(e)); return }
+    }
+    let row = match store.get_session(key) {
+      Ok(Some(r)) if r.archived_at.is_none() && r.ws.unwrap_or(st.core.config.home_workspace) == ws &&
+      r.runtime == station_drivers::runtime_kind_to_str(rt) => r
+      _ => { complete(Err("session changed while borrowing")); return }
+    }
+    match resolve_launch_policy_for_session(store, ctx.ops_fs, ctx.config_file.raw(), row, rt,
+      st.core.config.home_workspace, self.data_dir, self.sep, host_workspaces=pshare_current_host_workspaces(ctx),
+      revoked_borrowed=Some(st.copilot.revoked_borrowed)) {
+      Ok(policy) if policy.profile.borrowed && policy.profile.id == profile.id &&
+      policy.profile.home == profile.home && policy.profile.share_host == Some(host) &&
+      policy.profile.share_id == Some(id) && policy.profile.access_kind is station_drivers::AccessKind::Subscription => ()
+      _ => { complete(Err("subscription is no longer available to this session")); return }
+    }
+    complete(apply_share_lend_reply(profile, rt, id, answer, Map::new(), live_read_cred_file_capped,
+      station_sys::mkdir_p, fn(path, data) { station_sys::write_file_atomic(path, data, 384) },
+      station_sys::unlink, self.sep, host_shim::wall_ms(), host=host))
+  })
+}

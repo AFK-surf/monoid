@@ -192,9 +192,13 @@ fn WholeSessionsHostBridge::launch_sessions_worker(
   self.transport = Some(transport)
   self.live_watch_hub = Some(live_hub)
   self.bundle = Some(bundle)
+  st.core.api.events.watch_live = Some(fn(key, from, last, brief, listener) {
+    bundle.live.subscribe(key, from, last, brief, listener)
+  })
 
   self.started = true
   transport.start()
+  match self.live_cursors { Some(carry) => self.take_live_cursors(carry), None => () }
   self.on_worker_ready_now(ctx, st)
   Ok(())
 }
@@ -215,6 +219,21 @@ fn WholeSessionsHostBridge::on_worker_ready_now(
     None => return
   }
   st.core.agents.on_session_message = Some(fn(key, runtime) { self.notify_session_message(ctx, st, key, runtime) })
+  st.core.agents.on_archive_actor = Some(fn(key) {
+    if st.core.store.require_open() is Ok(store) && store.get_session(key) is Ok(Some(row)) &&
+    self.ensure_actor(ctx, st, key, row.runtime) is Some(actor) {
+      let _ = b.actors.actor_put_away(actor, fn(away) {
+        match away {
+          Err(e) => ctx.log("[sessions-host] archive " + key + ": " + e)
+          Ok(_) => {
+            let _ = b.actors.actor_evict(actor, true, fn(result) {
+              if result is Err(e) { ctx.log("[sessions-host] evict " + key + ": " + e) }
+            })
+          }
+        }
+      })
+    }
+  })
   st.core.agents.on_runner_settings = Some(fn(key, restart) {
     match self.actors_by_key.get(key) {
       Some(actor) => {
@@ -874,47 +893,20 @@ fn WholeSessionsHostBridge::begin_takeover_after_remote_start(
 /// Stable-key cursor-paginated query of ALL sessions with an unended turn (`ended_at IS NULL`).
 /// Eliminates the 512-row truncation ceiling by looping `WHERE session_key > ?1 ORDER BY session_key ASC LIMIT 512`.
 pub fn query_all_open_turn_sessions(db : sql_db::Db) -> Result[Array[String], String] {
-  let out : Array[String] = []
-  let mut cursor = ""
-  while true {
-    let rows = match db.all(
-      "SELECT DISTINCT session_key FROM turns WHERE ended_at IS NULL AND session_key > ?1 ORDER BY session_key ASC LIMIT 512",
-      [base_codec::json_str(cursor)],
-    ) {
-      Ok(r) => r
-      Err(e) => return Err(e.message)
-    }
-    if rows.length() == 0 {
-      break
-    }
-    let mut last_key = cursor
-    for i in 0..<rows.length() {
-      match rows[i].get("session_key") {
-        Some(base_codec::Json::Str(skey)) if skey.length() > 0 => {
-          out.push(skey)
-          last_key = skey
-        }
-        _ => ()
-      }
-    }
-    if rows.length() < 512 || last_key == cursor {
-      break
-    }
-    cursor = last_key
-  }
-  Ok(out)
+  query_session_keys(db, "SELECT DISTINCT session_key AS key FROM turns WHERE ended_at IS NULL AND session_key > ?1 ORDER BY session_key LIMIT 512")
 }
 
 /// Stable-key cursor-paginated query of ALL sessions marked `running = 1`.
 /// Eliminates the 512-row truncation ceiling by looping `WHERE key > ?1 ORDER BY key ASC LIMIT 512`.
 pub fn query_all_running_sessions(db : sql_db::Db) -> Result[Array[String], String] {
+  query_session_keys(db, "SELECT key FROM sessions WHERE running = 1 AND key > ?1 ORDER BY key LIMIT 512")
+}
+
+fn query_session_keys(db : sql_db::Db, query : String) -> Result[Array[String], String] {
   let out : Array[String] = []
   let mut cursor = ""
   while true {
-    let rows = match db.all(
-      "SELECT key FROM sessions WHERE running = 1 AND key > ?1 ORDER BY key ASC LIMIT 512",
-      [base_codec::json_str(cursor)],
-    ) {
+    let rows = match db.all(query, [base_codec::json_str(cursor)]) {
       Ok(r) => r
       Err(e) => return Err(e.message)
     }
@@ -955,5 +947,20 @@ fn codex_host_runner_info(h : CodexSharedHost) -> station_drivers::RunnerInfo {
     keeps: true,
     pty: false,
     cwd: None,
+  }
+}
+
+fn WholeSessionsHostBridge::take_live_cursors(self : WholeSessionsHostBridge, carried : base_codec::Json) -> Unit {
+  match self.transport {
+    Some(t) => {
+      let live = t.app.live_ctx()
+      match base_codec::json_get(carried, "live.plans") { Some(v) => live.take_plans(v), None => () }
+      match base_codec::json_get(carried, "live.tails") { Some(v) => live.take_tails(v), None => () }
+      self.live_cursors = None
+    }
+    None => self.live_cursors = Some(base_codec::json_obj([
+      ("live.plans", base_codec::json_get(carried, "live.plans").unwrap_or(base_codec::json_arr([]))),
+      ("live.tails", base_codec::json_get(carried, "live.tails").unwrap_or(base_codec::json_arr([]))),
+    ]))
   }
 }

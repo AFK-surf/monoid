@@ -470,6 +470,7 @@ pub struct WholeSessionsHostBridge {
   /// Set just before the first `actor_snapshot` of a handover: taking a snapshot closes that actor in the worker,
   /// so from then on no abort can thaw back into serving (`classify_handover_abort` retires instead).
   pub mut ho_actors_closed : Bool
+  mut live_cursors : Option[base_codec::Json]
   mut ho_encoded_json : Option[String]
   mut ho_failed_err : Option[String]
   mut ho_deadline_ms : Int64
@@ -484,6 +485,7 @@ pub struct WholeSessionsHostBridge {
   pending_job_exits : Array[PendingJobExit]
   mut followed_looked_ms : Int64
   mut next_job_ev_local : Int64
+  pending_lends : Map[String, Int]
   pending_runner_spawns : Map[Int64, PendingHostedRunnerSpawn]
   pending_handshakes : Map[Int, PendingHandshake]
   pending_handshake_cancels : Map[Int, (String, Int, (String) -> Unit)]
@@ -582,6 +584,7 @@ pub fn WholeSessionsHostBridge::new(
     ho_frozen_procs: [],
     ho_retiring: true,
     ho_actors_closed: false,
+    live_cursors: None,
     ho_encoded_json: None,
     ho_failed_err: None,
     ho_deadline_ms: 0L,
@@ -593,6 +596,7 @@ pub fn WholeSessionsHostBridge::new(
     pending_job_exits: [],
     followed_looked_ms: 0L,
     next_job_ev_local: 1L,
+    pending_lends: Map::new(),
     pending_runner_spawns: Map::new(),
     pending_handshakes: Map::new(),
     pending_handshake_cancels: Map::new(),

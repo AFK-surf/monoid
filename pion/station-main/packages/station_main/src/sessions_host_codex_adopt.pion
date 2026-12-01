@@ -634,7 +634,7 @@ pub fn WholeSessionsHostBridge::adopt_or_create_codex_shared_host_with(
                       match err_opt {
                         Some(emsg) => fail_host_init(emsg)
                         None => {
-                          let _ = b.agents.post_write(h.proc_n, "{\"jsonrpc\":\"2.0\",\"method\":\"initialized\"}\n")
+                          let _ = b.agents.post_write(h.proc_n, "{\"method\":\"initialized\",\"params\":{}}\n")
                           h.ready = true
                           h.init_state = HandshakeState::Ready
                           let ws = h.init_waiters.copy()

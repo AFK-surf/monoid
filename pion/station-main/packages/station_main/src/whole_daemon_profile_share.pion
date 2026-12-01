@@ -505,6 +505,12 @@ pub fn profile_share_handle_host_rpc(
     }
     Ok(_) => ()
   }
+  if method == "share.status" {
+    let pid = station_common::json_str_field(p, "id").unwrap_or("")
+    let status = profile_share_status(st, pid)
+    ctx.reply_peer_rpc(sid, station_mesh::encode_peer_answer_ok(status, false, v2_bytes), None, v2_bytes, is_front)
+    return
+  }
   let ver = pshare_profile_version(p)
   let epoch = pshare_slot_epoch(st)
   if method == "share.version" {
@@ -714,6 +720,9 @@ fn profile_share_place_borrowed(
       st.copilot.revoked_borrowed.remove(pshare_revoked_key(host_peer, share_id))
       let abs_home = nodepath::join(ctx.sep, [ctx.data, home_rel])
       let _ = station_sys::mkdir_p(abs_home)
+      if find_borrowed_copy(ctx, host_peer, share_id) is Some(local_id) {
+        fetch_borrowed_status(ctx, st, local_id, host_peer, share_id, fallback_ws, false, fn(_) { () })
+      }
       st.core.api.events.overview_changed("profiles")
     }
     _ => ()

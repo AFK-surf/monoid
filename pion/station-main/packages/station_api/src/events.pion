@@ -866,6 +866,7 @@ pub struct SseClient {
   /// Buffered live events per session key while initial `heldNow` snapshot is in flight.
   pub held_waits_keys : Array[String]
   pub held_waits_msgs : Array[Array[base_codec::Json]]
+  pub live_stops : Array[() -> Unit]
   pub outbox : Array[String]
   pub mut closed : Bool
 }
@@ -881,12 +882,7 @@ pub fn SseClient::push_event(self : SseClient, event : String, data : base_codec
 }
 
 pub fn SseClient::drain_outbox(self : SseClient) -> Array[String] {
-  let out : Array[String] = []
-  let mut i = 0
-  while i < self.outbox.length() {
-    out.push(self.outbox[i])
-    i = i + 1
-  }
+  let out = self.outbox.copy()
   self.outbox.clear()
   out
 }
@@ -952,6 +948,7 @@ pub struct EventsHub {
   mut host_told_at : Int64
   mut last_host_key : String
   mut shared_rows : Option[Map[String, String]]
+  pub mut watch_live : Option[(String, Int64, Option[Int], Bool, (base_codec::Json) -> Unit) -> (() -> Unit)]
   pub mut shared_read : Option[() -> Option[base_codec::Json]]
   mut shared_initialized : Bool
   mut handed : Bool
@@ -1682,6 +1679,7 @@ pub fn EventsHub::open_stream(
     overview_patch: opts.overview_patch,
     held_waits_keys: waits_keys,
     held_waits_msgs: waits_msgs,
+    live_stops: [],
     outbox: [],
     closed: false,
   }
@@ -1838,6 +1836,7 @@ pub fn EventsHub::disconnect(self : EventsHub, client_id : Int) -> Bool {
     if self.clients[i].id == client_id {
       let ok = overview_key(self.clients[i].viewer, self.clients[i].lang)
       self.clients[i].closed = true
+      self.clients[i].stop_live()
       self.clients[i].held_waits_keys.clear()
       self.clients[i].held_waits_msgs.clear()
       let last = self.clients.length() - 1

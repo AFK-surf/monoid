@@ -809,13 +809,10 @@ fn DaemonLoop::loop_handover_barrier(self : DaemonLoop, now : Int64) -> Bool {
 }
 
 fn DaemonLoop::loop_retry_listeners(self : DaemonLoop, now : Int64) -> Unit {
-  let sep = self.sep
   let parsed = self.parsed
   let run_dir = self.run_dir
   let ops_fs = self.ops_fs
   let control = self.control
-  let station_version = self.station_version
-  let mux_mesh = self.mux_mesh
   let loopback_srv = self.loopback_srv
   // Retry mesh bind with backoff if previous process held the fixed UDP port briefly.
   if !self.mesh_bound && !self.mesh_binding && self.next_mesh_bind_ms > 0L && now >= self.next_mesh_bind_ms {
@@ -827,7 +824,7 @@ fn DaemonLoop::loop_retry_listeners(self : DaemonLoop, now : Int64) -> Unit {
   if self.next_accept_retry_ms > 0L && now >= self.next_accept_retry_ms {
     self.next_accept_retry_ms = 0L
     match self.mesh_ep_id {
-      Some(ep) => call_envelope(mux_mesh, 0, MESH_TOK_ACCEPT, ep, mesh_door::direct_iroh_accept(ep))
+      Some(ep) => call_envelope(self.mux_mesh, 0, MESH_TOK_ACCEPT, ep, mesh_door::direct_iroh_accept(ep))
       None => ()
     }
   }
@@ -842,11 +839,14 @@ fn DaemonLoop::loop_retry_listeners(self : DaemonLoop, now : Int64) -> Unit {
       None => port
     }
     self.loopback_shown_port = shown
-    let _ = ops_fs.write_text(nodepath::join(sep, [run_dir, "ports.json"]), format_ports_json(shown), 420)
+    let _ = ops_fs.write_text(nodepath::join(self.sep, [run_dir, "ports.json"]), format_ports_json(shown), 420)
     let _ = control.serving("admin", port)
     if !self.ready_sent {
       self.ready_sent = true
-      let _ = control.ready(station_version)
+      let _ = control.ready(self.station_version)
+      if !self.handover_done {
+        let _ = control.taking()
+      }
     }
     self.log("loopback listening on 127.0.0.1:" + port.to_string())
   }

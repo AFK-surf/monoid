@@ -332,8 +332,7 @@ pub fn WholeApiRuntimePort::in_memory() -> WholeApiRuntimePort {
       rng_counter[0] = c + 1
       let hex_digits = "0123456789abcdef"
       let sb = StringBuilder::new()
-      let target = n * 2
-      for i in 0..<target {
+      for i in 0..<(n * 2) {
         let idx = (c * 7 + i * 5 + 3) % 16
         sb.write_string(hex_digits.slice(idx, idx + 1))
       }
@@ -363,7 +362,8 @@ pub fn WholeApiRuntimePort::in_memory() -> WholeApiRuntimePort {
     },
     archive_session: fn(_k : String, _e : String, _now : Int64) -> Result[Unit, String] { Ok(()) },
     unarchive_session: fn(_k : String) -> Result[Unit, station_api::ApiError] { Ok(()) },
-    update_session_field: fn(_k : String, _col : String, _v : String) -> Result[Unit, station_api::ApiError] { Ok(()) },
+    rename_session: fn(_key, _title) { Ok(()) },
+    update_runner_settings: fn(_key, _body) { Ok(false) },
     archive_thread: fn(_tid : Int64, _arch : Bool, _now : Int64) -> Result[Unit, station_api::ApiError] { Ok(()) },
     set_thread_title: fn(_tid : Int64, _title : String) -> Result[Bool, station_api::ApiError] { Ok(true) },
     read_adopted_output: fn(_key : String) -> Array[String] { [] },

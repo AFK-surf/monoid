@@ -331,12 +331,16 @@ fn handle_actor_node_open(
   }
   let skills_opt = resolve_session_skills_dir(policy.agent_home, comma_mem_opt, bridge.sep)
   let effective_model = resolve_effective_model(row.model, policy.profile.model)
+  let open_call_id = match bridge.actors_by_key.get(actor_key) {
+    Some(a) => a.last_call_id
+    None => 0
+  }
   let spawn_once = fn(
+    claude_token : Option[String],
     resume_arg : Option[String],
     is_resume_lost : Bool,
     retry_fresh_opt : Option[(String) -> Unit],
   ) -> Unit {
-    let claude_token = hosted_claude_token(rt_kind, policy.profile, bridge.sep)
     let spec = match st.core.agents.build_driver_launch_spec(
       actor_key,
       rt_kind,
@@ -482,10 +486,6 @@ fn handle_actor_node_open(
         return
       }
     }
-    let open_call_id = match bridge.actors_by_key.get(actor_key) {
-      Some(a) => a.last_call_id
-      None => 0
-    }
     let spawn_opts = station_sys::SpawnOptions::{
       program: runner_bin,
       args: runner_args,
@@ -570,9 +570,22 @@ fn handle_actor_node_open(
       Err(e) => reply(Err(station_sessions_host::RpcError::simple("spawn stillfail-runner failed: " + e)))
     }
   }
-  let retry_fresh_cb : Option[(String) -> Unit] = match rt_sid_opt {
-    Some(s) if s.length() > 0 => Some(fn(_why : String) -> Unit { spawn_once(None, true, None) })
-    _ => None
+  let start = fn(token : Option[String]) -> Unit {
+    let retry_fresh_cb : Option[(String) -> Unit] = match rt_sid_opt {
+      Some(s) if s.length() > 0 => Some(fn(_why : String) -> Unit { spawn_once(token, None, true, None) })
+      _ => None
+    }
+    spawn_once(token, rt_sid_opt, false, retry_fresh_cb)
   }
-  spawn_once(rt_sid_opt, false, retry_fresh_cb)
+  if policy.profile.borrowed && policy.profile.access_kind is station_drivers::AccessKind::Subscription &&
+  (is_codex_rt || rt_kind is station_drivers::RuntimeKind::Claude || rt_kind is station_drivers::RuntimeKind::Agy) {
+    bridge.borrow_for_open(ctx, st, actor_key, open_call_id, rt_kind, policy.profile, row.ws.unwrap_or(st.core.config.home_workspace), fn(res) {
+      match res {
+        Ok(token) => start(token)
+        Err(e) => reply(Err(station_sessions_host::RpcError::simple(e)))
+      }
+    })
+  } else {
+    start(hosted_claude_token(rt_kind, policy.profile, bridge.sep))
+  }
 }

@@ -214,6 +214,7 @@ pub struct WholeAgents {
   pub mut on_letter : Option[(String, String, Int64, base_codec::Json, Int64) -> Unit]
   pub mut on_session_message : Option[(String, String) -> Unit]
   pub mut on_job_notice : Option[(String, String) -> Unit]
+  pub mut on_archive_actor : Option[(String) -> Unit]
   pub mut on_runner_settings : Option[(String, Bool) -> Unit]
   pub mut capture_post_turn : Option[(String) -> CapturedPostTurn]
   pub mut on_thread_entry : Option[(String, Int64, base_codec::Json, Int64) -> Unit]
@@ -309,6 +310,7 @@ pub fn WholeAgents::new_with_deps(
     wired_extra_tool_names: [],
     on_session_archived_dsb: None,
     capture_post_turn: None,
+    on_archive_actor: None,
     on_runner_settings: None,
     on_job_notice: None,
     on_session_message: None,
@@ -488,6 +490,7 @@ pub fn WholeAgents::revoke_all_tokens(self : WholeAgents) -> Unit {
 /// `WholeCore::active_object_count() == 0`.
 pub fn WholeAgents::clear_runtime_state_on_shutdown(self : WholeAgents) -> Unit {
   self.capture_post_turn = None
+  self.on_archive_actor = None
   self.on_runner_settings = None
   self.on_session_message = None
   self.on_letter = None
@@ -1162,6 +1165,7 @@ pub fn WholeAgents::archive_session(
       }
       None => ()
     }
+    if self.on_archive_actor is Some(archive_actor) { archive_actor(sk) }
     match self.on_session_archived {
       Some(cb) => cb(sk)
       None => ()

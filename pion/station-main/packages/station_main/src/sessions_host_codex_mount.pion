@@ -328,6 +328,11 @@ pub fn WholeSessionsHostBridge::mount_codex_thread_on_host_with(
                 let _ = b.agents.post_keep(host.proc_n, host.keep)
               }
             }
+            if !self.handover_freezing {
+              let params = base_codec::json_obj([("threadId", base_codec::json_str(entry.thread_id))])
+              let frame = codex_request_frame(base_codec::json_int(host.alloc_next_id()), "thread/unsubscribe", params)
+              let _ = b.agents.post_write(host.proc_n, frame)
+            }
             let _ = b.agents.post_route(host.proc_n, false, Some(entry.thread_id))
           }
           _ => ()

@@ -1,0 +1,153 @@
+import "base_codec"
+import "sql_db"
+import "station_main"
+import "station_sessions"
+import "station_store"
+
+/// Queries SQLite for the session's bound thread & latest human entry to construct a standard
+/// `<message via="..." thread="..." from="..." ts="...">` envelope, including local `Attached files:`
+/// and platform `Unfetched files` (`deferred_files`) 1:1 with `station/src/agents/instructions.ts:443-454`.
+fn build_enveloped_prompt_for_session(
+  st : station_store::Store,
+  session_key : String,
+  prompt_text : String,
+  is_internal~ : Bool = false,
+  handed~ : Array[(Int64, Int64, Bool)] = [],
+) -> (String, Option[Int64], Option[String]) {
+  let mut via = "web"
+  let mut thread_addr = ""
+  let mut from = "user"
+  let mut ts = ""
+  let mut tid_opt : Option[Int64] = None
+  let mut entry_n = 0L
+  let mut att_raw = ""
+  let mut person_opt : Option[String] = None
+  let mut row_opt : Option[Map[String, base_codec::Json]] = None
+  if handed.length() > 0 {
+    let (htid, hn, _) = handed[handed.length() - 1]
+    if htid > 0L && hn > 0L {
+      row_opt = match st.db.first(
+        "SELECT t.id AS tid, t.surface AS surface, t.channel AS channel, t.thread_ts AS thread_ts, e.n AS en, e.author AS author, e.ts AS ts, e.attachments AS attachments FROM threads t LEFT JOIN entries e ON e.thread = t.id AND e.n = ?2 WHERE t.id = ?1 LIMIT 1",
+        [sql_db::int64_to_json(htid), sql_db::int64_to_json(hn)],
+      ) {
+        Ok(r) => r
+        Err(_) => None
+      }
+    }
+  }
+  if row_opt is None {
+    row_opt = match st.db.first(
+      "SELECT t.id AS tid, t.surface AS surface, t.channel AS channel, t.thread_ts AS thread_ts, e.n AS en, e.author AS author, e.ts AS ts, e.attachments AS attachments FROM thread_sessions ts JOIN threads t ON t.id = ts.thread LEFT JOIN entries e ON e.thread = t.id AND e.author_kind = 'person' AND e.text = ?2 WHERE ts.session = ?1 AND ts.left_at IS NULL ORDER BY e.n DESC LIMIT 1",
+      [base_codec::json_str(session_key), base_codec::json_str(prompt_text)],
+    ) {
+      Ok(r) => r
+      Err(_) => None
+    }
+  }
+  if row_opt is None {
+    row_opt = match st.db.first(
+      "SELECT t.id AS tid, t.surface AS surface, t.channel AS channel, t.thread_ts AS thread_ts, e.n AS en, e.author AS author, e.ts AS ts, e.attachments AS attachments FROM thread_sessions ts JOIN threads t ON t.id = ts.thread LEFT JOIN entries e ON e.thread = t.id AND e.author_kind = 'person' WHERE ts.session = ?1 AND ts.left_at IS NULL ORDER BY e.n DESC LIMIT 1",
+      [base_codec::json_str(session_key)],
+    ) {
+      Ok(r) => r
+      Err(_) => None
+    }
+  }
+  match row_opt {
+    Some(row) => {
+      match row.get("tid") {
+        Some(base_codec::Json::Num(n, _)) => tid_opt = Some(n.to_int64())
+        _ => ()
+      }
+      entry_n = row_i64_col(row, "en")
+      att_raw = row_str(row, "attachments", "")
+      let surface = row_str(row, "surface", "")
+      let channel = row_str(row, "channel", "")
+      let thread_ts = row_str(row, "thread_ts", "")
+      if surface.starts_with("slack:") {
+        via = "slack"
+      } else if surface.starts_with("feishu:") {
+        via = "feishu"
+      } else if surface.starts_with("comma:") {
+        via = "comma"
+      } else if surface.starts_with("group:") {
+        via = "group"
+      } else {
+        via = "web"
+      }
+      if channel.length() > 0 && thread_ts.length() > 0 {
+        thread_addr = channel + "/" + thread_ts
+      } else if thread_ts.length() > 0 {
+        thread_addr = "CHAT/" + thread_ts
+      }
+      match row.get("author") {
+        Some(base_codec::Json::Str(a)) => if a.length() > 0 {
+          from = a
+          person_opt = Some(a)
+        }
+        _ => ()
+      }
+      ts = row_str(row, "ts", "")
+    }
+    _ => ()
+  }
+  let mut body_text = prompt_text
+  if !is_internal {
+    let target_ns : Array[Int64] = []
+    let seen_ns : Map[Int64, Bool] = Map::new()
+    match tid_opt {
+      Some(tid) => {
+        for hi in 0..<handed.length() {
+          let (htid, hn, _) = handed[hi]
+          if htid == tid && hn > 0L && !seen_ns.contains(hn) {
+            seen_ns.set(hn, true)
+            target_ns.push(hn)
+          }
+        }
+        if target_ns.length() == 0 && entry_n > 0L {
+          target_ns.push(entry_n)
+        }
+      }
+      None => ()
+    }
+    let att_jsons : Array[String] = []
+    match tid_opt {
+      Some(tid) => {
+        if target_ns.length() > 1 {
+          for ni in 0..<target_ns.length() {
+            match st.db.first(
+              "SELECT attachments FROM entries WHERE thread = ?1 AND n = ?2 LIMIT 1",
+              [sql_db::int64_to_json(tid), sql_db::int64_to_json(target_ns[ni])],
+            ) {
+              Ok(Some(er)) => match er.get("attachments") {
+                Some(base_codec::Json::Str(s)) => if s.length() > 0 { att_jsons.push(s) }
+                _ => ()
+              }
+              _ => ()
+            }
+          }
+        } else if att_raw.length() > 0 {
+          att_jsons.push(att_raw)
+        }
+      }
+      None => if att_raw.length() > 0 { att_jsons.push(att_raw) }
+    }
+    let deferred_files : Array[(String, String, Int64)] = []
+    match tid_opt {
+      Some(tid) => {
+        for i in 0..<target_ns.length() {
+          station_main::append_unfetched_files(st, tid, target_ns[i], deferred_files)
+        }
+      }
+      None => ()
+    }
+    body_text = station_main::format_enveloped_message_body(prompt_text, att_jsons, deferred_files, thread_addr)
+  }
+  let base_enveloped = station_main::format_message_envelope(via, thread_addr, from, ts, body_text, is_internal=is_internal)
+  let with_skills = if is_internal {
+    base_enveloped
+  } else {
+    station_sessions::append_skill_invocations_to_delivery(base_enveloped, [prompt_text], [])
+  }
+  (with_skills, tid_opt, person_opt)
+}

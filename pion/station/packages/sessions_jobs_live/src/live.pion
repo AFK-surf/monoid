@@ -3356,7 +3356,7 @@ pub fn LiveCtx::reset(self : LiveCtx) -> Unit {
 
 // ── Carried over at handover ──
 
-fn LiveCtx::carried_plans(self : LiveCtx) -> base_codec::Json {
+pub fn LiveCtx::carried_plans(self : LiveCtx) -> base_codec::Json {
   let out : Array[base_codec::Json] = []
   for ki in 0..<self.state.plan_at_order.length() {
     let key = self.state.plan_at_order[ki]
@@ -3412,7 +3412,7 @@ fn LiveCtx::carried_plans(self : LiveCtx) -> base_codec::Json {
   base_codec::json_arr(out)
 }
 
-fn LiveCtx::take_plans(self : LiveCtx, carried : base_codec::Json) -> Unit {
+pub fn LiveCtx::take_plans(self : LiveCtx, carried : base_codec::Json) -> Unit {
   let list = match carried {
     base_codec::Json::Arr(a) => a
     _ => return
@@ -3474,7 +3474,7 @@ fn LiveCtx::take_plans(self : LiveCtx, carried : base_codec::Json) -> Unit {
   }
 }
 
-fn LiveCtx::carried_tails(self : LiveCtx) -> base_codec::Json {
+pub fn LiveCtx::carried_tails(self : LiveCtx) -> base_codec::Json {
   let out : Map[String, Array[base_codec::Json]] = Map::new()
   let out_order : Array[String] = []
   for i in 0..<self.state.stood_order.length() {
@@ -3522,7 +3522,7 @@ fn LiveCtx::carried_tails(self : LiveCtx) -> base_codec::Json {
   base_codec::json_arr(arr)
 }
 
-fn LiveCtx::take_tails(self : LiveCtx, carried : base_codec::Json) -> Unit {
+pub fn LiveCtx::take_tails(self : LiveCtx, carried : base_codec::Json) -> Unit {
   let list = match carried {
     base_codec::Json::Arr(a) => a
     _ => return

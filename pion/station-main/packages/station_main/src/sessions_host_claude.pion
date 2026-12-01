@@ -95,7 +95,10 @@ fn hosted_claude_events(
           let same = st.claude_tokens.reading(pid, generation, stored).is_some()
           match station_whole::claude_rate_limit_kept(info, stored, same, now) {
             Some(q) => match live_save_quota_or_err(st, pid, q, now, live_next_quota_seq(st, pid)) {
-              Ok(_) => st.claude_tokens.told(pid, generation)
+              Ok(_) => {
+                st.claude_tokens.told(pid, generation)
+                profile_share_broadcast(ctx, st.core.agents.jobs.fs, st.copilot.auto_peers, pid, "", None)
+              }
               Err(_) => ()
             }
             None => ()

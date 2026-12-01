@@ -21,10 +21,7 @@ fn build_cold_recovery_snapshot(
   let _ = sdb
   let turn_id = turn_row.get("id").unwrap_or(base_codec::json_null())
   let started_at = turn_row.get("started_at").unwrap_or(base_codec::json_int64(host_shim::wall_ms()))
-  let kind = match turn_row.get("kind") {
-    Some(base_codec::Json::Str(s)) => s
-    _ => "turn"
-  }
+  let kind = row_str_col(turn_row, "kind", fallback="turn")
   let detail = turn_row.get("detail").unwrap_or(base_codec::json_null())
   let thread_j = turn_row.get("thread").unwrap_or(base_codec::json_null())
   let turn_obj = base_codec::json_obj([
@@ -299,10 +296,7 @@ fn WholeSessionsHostBridge::enter_ready_and_sweep(
       }
     }
     let db_turn_id = match latest_turn_opt {
-      Some(trow) => match trow.get("id") {
-        Some(base_codec::Json::Str(s)) => s
-        _ => ""
-      }
+      Some(trow) => row_str_col(trow, "id")
       None => ""
     }
     let actor_turn_id_opt = match self.actors_by_key.get(skey) {

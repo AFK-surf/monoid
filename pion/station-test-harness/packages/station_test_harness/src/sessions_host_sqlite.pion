@@ -552,7 +552,7 @@ fn smoke_envelope_deferred_files_sqlite() -> Result[Unit, String] {
     "INSERT INTO deferred_files (thread, n, file_id, name, size, url, ord) VALUES (?1, ?2, 't1:2-0', 'huge.zip', ?3, 'comma:{}', 0)",
     [sql_db::int64_to_json(tid), sql_db::int64_to_json(n2), sql_db::int64_to_json(station_whole::MAX_AGENT_FILE_BYTES + 100L)],
   )
-  let (env, tid_out, _) = station_main::build_enveloped_prompt_for_session(
+  let (env, tid_out, _) = build_enveloped_prompt_for_session(
     st,
     skey,
     "and this",

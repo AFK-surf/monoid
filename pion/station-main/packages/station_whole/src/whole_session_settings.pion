@@ -79,3 +79,13 @@ fn apply_runner_settings(
   }
   Ok(true)
 }
+
+fn update_api_runner_settings(
+  store : WholeStore, agents : WholeAgents, key : String, body : base_codec::Json,
+) -> Result[Bool, station_api::ApiError] {
+  let st = match store.require_open() { Ok(s) => s, Err(e) => return Err(api_unavail(e)) }
+  match apply_runner_settings(agents, st, key, body) {
+    Ok(changed) => Ok(changed)
+    Err(e) => Err(api_internal(e.message))
+  }
+}

@@ -804,50 +804,29 @@ pub fn parse_runner_ready_line(stdout_text : String) -> Option[station_drivers::
 
 /// Builds Codex app-server `initialize` JSON-RPC request frame with monotonic integer ID (`codex.ts`).
 pub fn build_codex_init_frame_with_id(req_id : Int) -> String {
-  base_codec::json_stringify(
-    base_codec::json_obj([
-      ("jsonrpc", base_codec::json_str("2.0")),
-      ("id", base_codec::json_int(req_id)),
-      ("method", base_codec::json_str("initialize")),
-      (
-        "params",
-        base_codec::json_obj([
-          (
-            "clientInfo",
-            base_codec::json_obj([
-              ("name", base_codec::json_str("still.fail")),
-              ("title", base_codec::json_str("still.fail")),
-              ("version", base_codec::json_str("1")),
-            ]),
-          ),
-        ]),
-      ),
-    ]),
-  ) + "\n"
+  codex_init_frame(base_codec::json_int(req_id))
 }
 
 /// Builds Codex app-server `initialize` JSON-RPC request frame.
 pub fn build_codex_init_frame() -> String {
-  base_codec::json_stringify(
-    base_codec::json_obj([
-      ("jsonrpc", base_codec::json_str("2.0")),
-      ("id", base_codec::json_str("init")),
-      ("method", base_codec::json_str("initialize")),
-      (
-        "params",
-        base_codec::json_obj([
-          (
-            "clientInfo",
-            base_codec::json_obj([
-              ("name", base_codec::json_str("still.fail")),
-              ("title", base_codec::json_str("still.fail")),
-              ("version", base_codec::json_str("1")),
-            ]),
-          ),
-        ]),
-      ),
-    ]),
-  ) + "\n"
+  codex_init_frame(base_codec::json_str("init"))
+}
+
+fn codex_init_frame(id : base_codec::Json) -> String {
+  let client = base_codec::json_obj([
+    ("name", base_codec::json_str("still.fail")),
+    ("title", base_codec::json_str("still.fail")),
+    ("version", base_codec::json_str("1")),
+  ])
+  codex_request_frame(id, "initialize", base_codec::json_obj([("clientInfo", client)]))
+}
+
+fn codex_request_frame(id : base_codec::Json, method : String, params : base_codec::Json) -> String {
+  base_codec::json_stringify(base_codec::json_obj([
+    ("id", id),
+    ("method", base_codec::json_str(method)),
+    ("params", params),
+  ])) + "\n"
 }
 
 /// Builds Codex `thread/start` or `thread/resume` request frame with monotonic integer ID (`codex.ts`).
@@ -861,42 +840,20 @@ pub fn build_codex_open_frame_with_id(
     _ => return Err("invalid codex thread params JSON")
   }
   let method = if is_resume { "thread/resume" } else { "thread/start" }
-  Ok(
-    base_codec::json_stringify(
-      base_codec::json_obj([
-        ("jsonrpc", base_codec::json_str("2.0")),
-        ("id", base_codec::json_int(req_id)),
-        ("method", base_codec::json_str(method)),
-        ("params", parsed_params),
-      ]),
-    ) + "\n",
-  )
+  Ok(codex_request_frame(base_codec::json_int(req_id), method, parsed_params))
 }
 
 /// Encodes Codex `turn/start` with monotonic integer JSON-RPC ID (`codex.ts`).
 pub fn encode_codex_prompt_with_id(text : String, thread_id : String, req_id : Int) -> String {
-  base_codec::json_stringify(
-    base_codec::json_obj([
-      ("jsonrpc", base_codec::json_str("2.0")),
-      ("id", base_codec::json_int(req_id)),
-      ("method", base_codec::json_str("turn/start")),
-      (
-        "params",
-        base_codec::json_obj([
-          ("threadId", base_codec::json_str(thread_id)),
-          (
-            "input",
-            base_codec::json_arr([
-              base_codec::json_obj([
-                ("type", base_codec::json_str("text")),
-                ("text", base_codec::json_str(text)),
-              ]),
-            ]),
-          ),
-        ]),
-      ),
-    ]),
-  ) + "\n"
+  let input = base_codec::json_obj([
+    ("type", base_codec::json_str("text")),
+    ("text", base_codec::json_str(text)),
+  ])
+  let params = base_codec::json_obj([
+    ("threadId", base_codec::json_str(thread_id)),
+    ("input", base_codec::json_arr([input])),
+  ])
+  codex_request_frame(base_codec::json_int(req_id), "turn/start", params)
 }
 
 /// Encodes Codex `turn/steer` with monotonic integer JSON-RPC ID (`codex.ts`).
@@ -917,14 +874,7 @@ pub fn encode_codex_steer_with_id(text : String, thread_id : String, turn_id : O
     Some(tid) if tid.length() > 0 => pfields.push(("expectedTurnId", base_codec::json_str(tid)))
     _ => ()
   }
-  base_codec::json_stringify(
-    base_codec::json_obj([
-      ("jsonrpc", base_codec::json_str("2.0")),
-      ("id", base_codec::json_int(req_id)),
-      ("method", base_codec::json_str("turn/steer")),
-      ("params", base_codec::json_obj(pfields)),
-    ]),
-  ) + "\n"
+  codex_request_frame(base_codec::json_int(req_id), "turn/steer", base_codec::json_obj(pfields))
 }
 
 /// Encodes Codex `turn/interrupt` with monotonic integer JSON-RPC ID (`codex.ts`).
@@ -934,14 +884,7 @@ pub fn encode_codex_interrupt_with_id(thread_id : String, turn_id : Option[Strin
     Some(tid) if tid.length() > 0 => pfields.push(("turnId", base_codec::json_str(tid)))
     _ => ()
   }
-  base_codec::json_stringify(
-    base_codec::json_obj([
-      ("jsonrpc", base_codec::json_str("2.0")),
-      ("id", base_codec::json_int(req_id)),
-      ("method", base_codec::json_str("turn/interrupt")),
-      ("params", base_codec::json_obj(pfields)),
-    ]),
-  ) + "\n"
+  codex_request_frame(base_codec::json_int(req_id), "turn/interrupt", base_codec::json_obj(pfields))
 }
 
 /// Builds Codex `initialized` notification + `thread/start` or `thread/resume` request frames
@@ -954,16 +897,9 @@ pub fn build_codex_open_frames(
     base_codec::JsonParseResult::Ok(base_codec::Json::Obj(entries)) => base_codec::Json::Obj(entries)
     _ => return Err("invalid codex thread params JSON")
   }
-  let initialized_notif = "{\"jsonrpc\":\"2.0\",\"method\":\"initialized\"}\n"
+  let initialized_notif = "{\"method\":\"initialized\",\"params\":{}}\n"
   let method = if is_resume { "thread/resume" } else { "thread/start" }
-  let open_frame = base_codec::json_stringify(
-    base_codec::json_obj([
-      ("jsonrpc", base_codec::json_str("2.0")),
-      ("id", base_codec::json_str("open")),
-      ("method", base_codec::json_str(method)),
-      ("params", parsed_params),
-    ]),
-  ) + "\n"
+  let open_frame = codex_request_frame(base_codec::json_str("open"), method, parsed_params)
   Ok([initialized_notif, open_frame])
 }
 
@@ -1229,13 +1165,13 @@ pub fn prepare_runtime_prespawn_files_with(
     }
     Ok(())
   }
-  let check_resume = fn(sessions_dir : String, label : String) -> Result[Unit, String] {
+  let check_resume = fn(sessions_dir : String, ext : String, label : String) -> Result[Unit, String] {
     match resume {
       Some(r) if r.length() > 0 => {
         if !is_safe_resume_id(r) {
           return Err("invalid " + label + " id: " + r)
         }
-        if !is_file_fn(nodepath::join(sep, [sessions_dir, r + ".jsonl"])) {
+        if !is_file_fn(nodepath::join(sep, [sessions_dir, r + ext])) {
           return Err("no " + label + " " + r)
         }
       }
@@ -1258,7 +1194,7 @@ pub fn prepare_runtime_prespawn_files_with(
         let dhome = nodepath::join(sep, [ph, "devin"])
         let sessions_dir = nodepath::join(sep, [dhome, "sessions"])
         let _ = mkdir_p_fn(nodepath::join(sep, [sessions_dir, "store"]))
-        match check_resume(sessions_dir, "Devin session") {
+        match check_resume(sessions_dir, ".jsonl", "Devin session") {
           Err(e) => return Err(e)
           Ok(_) => ()
         }
@@ -1275,7 +1211,8 @@ pub fn prepare_runtime_prespawn_files_with(
         let sessions_dir = nodepath::join(sep, [ph, "agy", "sessions"])
         let _ = mkdir_p_fn(sessions_dir)
         let _ = mkdir_p_fn(nodepath::join(sep, [ph, "agy", ".gemini"]))
-        match check_resume(sessions_dir, "Antigravity conversation") {
+        let conversations = nodepath::join(sep, [ph, "agy", ".gemini", "antigravity-cli", "conversations"])
+        match check_resume(conversations, ".db", "Antigravity conversation") {
           Err(e) => return Err(e)
           Ok(_) => ()
         }
@@ -1303,7 +1240,7 @@ pub fn prepare_runtime_prespawn_files_with(
         let sessions_dir = nodepath::join(sep, [ph, "kiro", "sessions"])
         let _ = mkdir_p_fn(sessions_dir)
         let _ = mkdir_p_fn(nodepath::join(sep, [ph, "kiro", "data"]))
-        match check_resume(sessions_dir, "Kiro session") {
+        match check_resume(sessions_dir, ".jsonl", "Kiro session") {
           Err(e) => return Err(e)
           Ok(_) => ()
         }
@@ -2581,7 +2518,7 @@ pub fn resolve_handover_start_outcome(res : Result[Unit, String]) -> HandoverCon
 /// regardless of whether `mark_fn` hits a transient SQLite error (preventing replay on handover!).
 /// On `mark_fn` failure, `handed` is deferred to `self.pending_db_acks` and persisted to disk immediately.
 
-fn format_enveloped_message_body(
+pub fn format_enveloped_message_body(
   prompt_text : String,
   att_jsons : Array[String],
   deferred_files : Array[(String, String, Int64)],
@@ -2622,13 +2559,7 @@ fn format_enveloped_message_body(
     }
   }
   if att_lines.length() > 0 {
-    let sb = StringBuilder::new()
-    sb.write_string("Attached files:")
-    for li in 0..<att_lines.length() {
-      sb.write_string("\n")
-      sb.write_string(att_lines[li])
-    }
-    body_parts.push(sb.to_string())
+    body_parts.push("Attached files:\n" + att_lines.join("\n"))
   }
   let def_lines : Array[String] = []
   let seen_fids : Map[String, Bool] = Map::new()
@@ -2663,205 +2594,29 @@ fn format_enveloped_message_body(
       sb.write_string("\" and fetch=[\"<id>\"] to download what you need)")
     }
     sb.write_string(":")
-    for li in 0..<def_lines.length() {
-      sb.write_string("\n")
-      sb.write_string(def_lines[li])
-    }
-    body_parts.push(sb.to_string())
+    body_parts.push(sb.to_string() + "\n" + def_lines.join("\n"))
   }
-  if body_parts.length() == 0 {
-    return prompt_text
-  }
-  let sb = StringBuilder::new()
-  for bi in 0..<body_parts.length() {
-    if bi > 0 {
-      sb.write_string("\n\n")
-    }
-    sb.write_string(body_parts[bi])
-  }
-  sb.to_string()
+  body_parts.join("\n\n")
 }
 
-/// Queries SQLite for the session's bound thread & latest human entry to construct a standard
-/// `<message via="..." thread="..." from="..." ts="...">` envelope, including local `Attached files:`
-/// and platform `Unfetched files` (`deferred_files`) 1:1 with `station/src/agents/instructions.ts:443-454`.
-pub fn build_enveloped_prompt_for_session(
-  st : station_store::Store,
-  session_key : String,
-  prompt_text : String,
-  is_internal~ : Bool = false,
-  handed~ : Array[(Int64, Int64, Bool)] = [],
-) -> (String, Option[Int64], Option[String]) {
-  let mut via = "web"
-  let mut thread_addr = ""
-  let mut from = "user"
-  let mut ts = ""
-  let mut tid_opt : Option[Int64] = None
-  let mut entry_n = 0L
-  let mut att_raw = ""
-  let mut person_opt : Option[String] = None
-  let mut row_opt : Option[Map[String, base_codec::Json]] = None
-  if handed.length() > 0 {
-    let (htid, hn, _) = handed[handed.length() - 1]
-    if htid > 0L && hn > 0L {
-      row_opt = match st.db.first(
-        "SELECT t.id AS tid, t.surface AS surface, t.channel AS channel, t.thread_ts AS thread_ts, e.n AS en, e.author AS author, e.ts AS ts, e.attachments AS attachments FROM threads t LEFT JOIN entries e ON e.thread = t.id AND e.n = ?2 WHERE t.id = ?1 LIMIT 1",
-        [sql_db::int64_to_json(htid), sql_db::int64_to_json(hn)],
-      ) {
-        Ok(r) => r
-        Err(_) => None
-      }
-    }
-  }
-  if row_opt is None {
-    row_opt = match st.db.first(
-      "SELECT t.id AS tid, t.surface AS surface, t.channel AS channel, t.thread_ts AS thread_ts, e.n AS en, e.author AS author, e.ts AS ts, e.attachments AS attachments FROM thread_sessions ts JOIN threads t ON t.id = ts.thread LEFT JOIN entries e ON e.thread = t.id AND e.author_kind = 'person' AND e.text = ?2 WHERE ts.session = ?1 AND ts.left_at IS NULL ORDER BY e.n DESC LIMIT 1",
-      [base_codec::json_str(session_key), base_codec::json_str(prompt_text)],
-    ) {
-      Ok(r) => r
-      Err(_) => None
-    }
-  }
-  if row_opt is None {
-    row_opt = match st.db.first(
-      "SELECT t.id AS tid, t.surface AS surface, t.channel AS channel, t.thread_ts AS thread_ts, e.n AS en, e.author AS author, e.ts AS ts, e.attachments AS attachments FROM thread_sessions ts JOIN threads t ON t.id = ts.thread LEFT JOIN entries e ON e.thread = t.id AND e.author_kind = 'person' WHERE ts.session = ?1 AND ts.left_at IS NULL ORDER BY e.n DESC LIMIT 1",
-      [base_codec::json_str(session_key)],
-    ) {
-      Ok(r) => r
-      Err(_) => None
-    }
-  }
-  match row_opt {
-    Some(row) => {
-      match row.get("tid") {
-        Some(base_codec::Json::Num(n, _)) => tid_opt = Some(n.to_int64())
-        _ => ()
-      }
-      match row.get("en") {
-        Some(base_codec::Json::Num(n, _)) => entry_n = n.to_int64()
-        _ => ()
-      }
-      match row.get("attachments") {
-        Some(base_codec::Json::Str(s)) => att_raw = s
-        _ => ()
-      }
-      let surface = match row.get("surface") {
-        Some(base_codec::Json::Str(s)) => s
-        _ => ""
-      }
-      let channel = match row.get("channel") {
-        Some(base_codec::Json::Str(s)) => s
-        _ => ""
-      }
-      let thread_ts = match row.get("thread_ts") {
-        Some(base_codec::Json::Str(s)) => s
-        _ => ""
-      }
-      if surface.starts_with("slack:") {
-        via = "slack"
-      } else if surface.starts_with("feishu:") {
-        via = "feishu"
-      } else if surface.starts_with("comma:") {
-        via = "comma"
-      } else if surface.starts_with("group:") {
-        via = "group"
-      } else {
-        via = "web"
-      }
-      if channel.length() > 0 && thread_ts.length() > 0 {
-        thread_addr = channel + "/" + thread_ts
-      } else if thread_ts.length() > 0 {
-        thread_addr = "CHAT/" + thread_ts
-      }
-      match row.get("author") {
-        Some(base_codec::Json::Str(a)) => if a.length() > 0 {
-          from = a
-          person_opt = Some(a)
-        }
-        _ => ()
-      }
-      match row.get("ts") {
-        Some(base_codec::Json::Str(t)) => ts = t
-        _ => ()
-      }
-    }
-    _ => ()
-  }
-  let mut body_text = prompt_text
-  if !is_internal {
-    let target_ns : Array[Int64] = []
-    let seen_ns : Map[Int64, Bool] = Map::new()
-    match tid_opt {
-      Some(tid) => {
-        for hi in 0..<handed.length() {
-          let (htid, hn, _) = handed[hi]
-          if htid == tid && hn > 0L && !seen_ns.contains(hn) {
-            seen_ns.set(hn, true)
-            target_ns.push(hn)
-          }
-        }
-        if target_ns.length() == 0 && entry_n > 0L {
-          target_ns.push(entry_n)
+pub fn append_unfetched_files(
+  st : station_store::Store, tid : Int64, n : Int64, out : Array[(String, String, Int64)],
+) -> Unit {
+  match st.db.all(
+    "SELECT file_id, name, size FROM deferred_files WHERE thread = ?1 AND n = ?2 AND resolved_at IS NULL ORDER BY ord LIMIT 200",
+    [sql_db::int64_to_json(tid), sql_db::int64_to_json(n)],
+  ) {
+    Ok(rows) => {
+      for i in 0..<rows.length() {
+        let row = rows[i]
+        let id = row_str_col(row, "file_id")
+        if id.length() > 0 {
+          out.push((id, row_str_col(row, "name", fallback="attachment"), row_i64_col(row, "size")))
         }
       }
-      None => ()
     }
-    let att_jsons : Array[String] = []
-    match tid_opt {
-      Some(tid) => {
-        if target_ns.length() > 1 {
-          for ni in 0..<target_ns.length() {
-            match st.db.first(
-              "SELECT attachments FROM entries WHERE thread = ?1 AND n = ?2 LIMIT 1",
-              [sql_db::int64_to_json(tid), sql_db::int64_to_json(target_ns[ni])],
-            ) {
-              Ok(Some(er)) => match er.get("attachments") {
-                Some(base_codec::Json::Str(s)) => if s.length() > 0 { att_jsons.push(s) }
-                _ => ()
-              }
-              _ => ()
-            }
-          }
-        } else if att_raw.length() > 0 {
-          att_jsons.push(att_raw)
-        }
-      }
-      None => if att_raw.length() > 0 { att_jsons.push(att_raw) }
-    }
-    let deferred_files : Array[(String, String, Int64)] = []
-    match tid_opt {
-      Some(tid) => {
-        for ni in 0..<target_ns.length() {
-          match st.db.all(
-            "SELECT file_id, name, size FROM deferred_files WHERE thread = ?1 AND n = ?2 AND resolved_at IS NULL ORDER BY ord LIMIT 200",
-            [sql_db::int64_to_json(tid), sql_db::int64_to_json(target_ns[ni])],
-          ) {
-            Ok(drows) => {
-              for di in 0..<drows.length() {
-                let dr = drows[di]
-                let fid = match dr.get("file_id") { Some(base_codec::Json::Str(s)) => s, _ => "" }
-                let fnm = match dr.get("name") { Some(base_codec::Json::Str(s)) => s, _ => "attachment" }
-                let fsz = match dr.get("size") { Some(base_codec::Json::Num(v, _)) => v.to_int64(), _ => 0L }
-                if fid.length() > 0 {
-                  deferred_files.push((fid, fnm, fsz))
-                }
-              }
-            }
-            Err(_) => ()
-          }
-        }
-      }
-      None => ()
-    }
-    body_text = format_enveloped_message_body(prompt_text, att_jsons, deferred_files, thread_addr)
+    Err(_) => ()
   }
-  let base_enveloped = format_message_envelope(via, thread_addr, from, ts, body_text, is_internal=is_internal)
-  let with_skills = if is_internal {
-    base_enveloped
-  } else {
-    station_sessions::append_skill_invocations_to_delivery(base_enveloped, [prompt_text], [])
-  }
-  (with_skills, tid_opt, person_opt)
 }
 
 /// Queries SQLite for a session's persisted `runtime_session_id` (for `--resume` / `session/load` / `thread/resume`).

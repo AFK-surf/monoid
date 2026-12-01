@@ -73,31 +73,13 @@ fn build_live_host_ports(
                     let mut idx = rows.length() - 1
                     while idx >= 0 {
                       let r = rows[idx]
-                      let n_val = match r.get("n") {
-                        Some(base_codec::Json::Num(v, _)) => v.to_int64()
-                        _ => 0L
-                      }
-                      let kind_s = match r.get("kind") {
-                        Some(base_codec::Json::Str(s)) => s
-                        _ => "message"
-                      }
+                      let n_val = row_i64_col(r, "n")
+                      let kind_s = row_str_col(r, "kind", fallback="message")
                       let ts_j = r.get("ts").unwrap_or(base_codec::json_null())
-                      let ak_s = match r.get("author_kind") {
-                        Some(base_codec::Json::Str(s)) => s
-                        _ => "person"
-                      }
-                      let author_s = match r.get("author") {
-                        Some(base_codec::Json::Str(s)) => s
-                        _ => ""
-                      }
-                      let text_s = match r.get("text") {
-                        Some(base_codec::Json::Str(s)) => s
-                        _ => ""
-                      }
-                      let at_val = match r.get("at") {
-                        Some(base_codec::Json::Num(v, _)) => v.to_int64()
-                        _ => 0L
-                      }
+                      let ak_s = row_str_col(r, "author_kind", fallback="person")
+                      let author_s = row_str_col(r, "author")
+                      let text_s = row_str_col(r, "text")
+                      let at_val = row_i64_col(r, "at")
                       entries.push(
                         base_codec::json_obj([
                           ("n", base_codec::json_int64(n_val)),
@@ -1033,5 +1015,29 @@ fn build_jobs_host_ports(
         let _ = station_sys::proc_kill(pgid, station_sys::SIG_TERM, true)
       }
     },
+  }
+}
+
+fn stop_actor_jobs(
+  ctx : DaemonCtx, st : WholeRuntimeState, bridge : WholeSessionsHostBridge, key : String, archive : Bool,
+  reply : (Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit,
+) -> Unit {
+  let bundle = match bridge.bundle { Some(b) => b, None => { reply(Err(station_sessions_host::RpcError::actor_closed())); return } }
+  let store = match st.core.store.require_open() { Ok(s) => s, Err(e) => { reply(Err(station_sessions_host::RpcError::simple(e))); return } }
+  let up = if archive { "(state = 'running' OR (state = 'exited' AND port IS NOT NULL))" } else { "state = 'running' AND (watch <> 0 OR port IS NULL)" }
+  let sql = "SELECT id FROM jobs INDEXED BY jobs_by_session WHERE session_key = ?1 AND " + up + " ORDER BY started_at DESC, id"
+  let rows = match store.db.all(sql, [base_codec::json_str(key)]) {
+    Ok(rs) => rs
+    Err(e) => { reply(Err(station_sessions_host::RpcError::simple(e.message))); return }
+  }
+  let mut pending = rows.length()
+  if pending == 0 { reply(Ok(base_codec::json_null())); return }
+  for r in rows {
+    let id = row_str_col(r, "id")
+    let _ = bundle.jobs.stop(id, fn(result) {
+      if result is Err(e) { ctx.log("[sessions-jobs] could not stop " + id + ": " + e) }
+      pending = pending - 1
+      if pending == 0 { reply(Ok(base_codec::json_null())) }
+    })
   }
 }

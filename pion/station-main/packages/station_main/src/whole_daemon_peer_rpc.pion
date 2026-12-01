@@ -173,7 +173,7 @@ fn WholeDaemonRuntime::on_peer_rpc(self : WholeDaemonRuntime, ctx : DaemonCtx, s
         profile_share_handle_changed(ctx, st, auth, req, sid, v2_bytes, is_front)
         return
       }
-      if method == "share.version" || method == "share.get" {
+      if method == "share.version" || method == "share.get" || method == "share.status" {
         profile_share_handle_host_rpc(ctx, st, auth, method, req, sid, v2_bytes, is_front)
         return
       }

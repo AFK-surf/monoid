@@ -1,0 +1,109 @@
+// Read the host's last provider check and quota with one indexed lookup.
+fn profile_share_status(st : WholeRuntimeState, id : String) -> base_codec::Json {
+  let fields : Array[(String, base_codec::Json)] = []
+  if st.core.store.require_open() is Ok(store) &&
+  store.db.first("SELECT check_json, quota_json FROM profile_status WHERE profile = ?1", [base_codec::json_str(id)]) is Ok(Some(row)) {
+    for key in ["check", "quota"] {
+      if row.get(key + "_json") is Some(base_codec::Json::Str(raw)) &&
+      base_codec::json_parse(raw) is base_codec::JsonParseResult::Ok(value) {
+        fields.push((key, value))
+      }
+    }
+  }
+  base_codec::json_obj(fields)
+}
+
+fn find_borrowed_copy(ctx : DaemonCtx, host : String, share_id : String) -> Option[String] {
+  if base_codec::json_get(ctx.config_file.raw(), "profiles") is Some(base_codec::Json::Arr(ps)) {
+    for p in ps {
+      if base_codec::json_get(p, "share") is Some(sh) && station_whole::is_profile_borrowed(p) &&
+      live_json_str_f(sh, "host") == Some(host) && live_json_str_f(sh, "id") == Some(share_id) {
+        return live_json_str_f(p, "id")
+      }
+    }
+  }
+  None
+}
+
+fn fetch_borrowed_status(
+  ctx : DaemonCtx, st : WholeRuntimeState, id : String, host : String, share_id : String,
+  ws : String, recheck : Bool, done : (Result[base_codec::Json, String]) -> Unit,
+) -> Unit {
+  let reachable = fn() -> Bool {
+    if !ctx.cloud.peers_current || host == "" || !pshare_is_valid_share_id(share_id) ||
+    pshare_is_borrowed_revoked(Some(host), Some(share_id), Some(st.copilot.revoked_borrowed)) { return false }
+    if live_find_profile_by_id(ctx.config_file.raw(), id) is Some(p) && base_codec::json_get(p, "share") is Some(sh) &&
+    station_whole::is_profile_borrowed(p) && live_json_str_f(sh, "host") == Some(host) &&
+    live_json_str_f(sh, "id") == Some(share_id) && pshare_list_has(base_codec::json_get(sh, "workspaces"), ws) {
+      let spaces = pshare_common_workspaces_for_peer(ctx, host, "")
+      for w in spaces { if w == ws { return true } }
+    }
+    false
+  }
+  if !reachable() {
+    done(Err("shared profile unavailable in this workspace"))
+    return
+  }
+  let seq = live_next_quota_seq(st, id)
+  let gen = st.copilot.borrowed_gens.get(host + "\x00" + share_id).unwrap_or(0L)
+  let request = base_codec::json_obj([
+    ("method", base_codec::json_str("share.status")), ("id", base_codec::json_str(share_id)),
+    ("recheck", base_codec::json_bool(recheck)),
+  ])
+  ctx.ask_peer_rpc(host, ws, request, fn(answer) {
+    if st.core.shut_down || st.core.api.read_only_handover || !reachable() ||
+    !pshare_gen_matches(st.copilot.borrowed_gens, host, share_id, gen) {
+      done(Err("shared profile changed while reading its status"))
+      return
+    }
+    let got = match answer { Ok(value) => value, Err(e) => { done(Err(e)); return } }
+    if live_can_apply_quota_seq(st, id, seq) {
+      let now = host_shim::wall_ms()
+      if base_codec::json_get(got, "check") is Some(check) && check is base_codec::Json::Obj(_) {
+        if station_whole::save_profile_check_sql(st.core.store, id, check, now) is Err(e) {
+          done(Err(e))
+          return
+        }
+      }
+      if base_codec::json_get(got, "quota") is Some(quota) && quota is base_codec::Json::Obj(_) {
+        if live_save_quota_or_err(st, id, quota, now, seq) is Err(_) {
+          done(Err("could not store shared profile quota"))
+          return
+        }
+      }
+      live_mark_quota_seq_applied(st, id, seq)
+      st.core.api.events.overview_changed("profiles")
+    }
+    done(Ok(profile_share_status(st, id)))
+  })
+}
+
+fn start_borrowed_status(
+  ctx : DaemonCtx, st : WholeRuntimeState, sid : Int64, conn : Int64, path : String,
+  id : String, field : String, entry : base_codec::Json, viewer : station_api::Viewer, lang : station_api::Lang,
+  claim : Option[(String, String)],
+) -> Result[AsyncAdminHttpState, station_http::HttpResponse] {
+  let sh = base_codec::json_get(entry, "share").unwrap_or(base_codec::json_null())
+  let results : Array[station_http::HttpResponse] = []
+  fetch_borrowed_status(ctx, st, id, live_json_str_f(sh, "host").unwrap_or(""), live_json_str_f(sh, "id").unwrap_or(""),
+    viewer.workspace, field == "check", fn(result) {
+      results.push(match result {
+        Ok(status) => station_api::json_ok(base_codec::json_get(status, field).unwrap_or(base_codec::json_null()))
+        Err(e) => station_api::json_error(502, e)
+      })
+    })
+  Ok(AsyncAdminHttpState::{
+    sid, conn_id: conn, method_name: "POST", norm_path: path, op: AsyncAdminOpKind::BorrowedStatus(results), viewer, lang,
+    tok_open: 0, tok_read: 0, inflight_call_id: 0L, stream_id: None, status: 0, body_chunks: [], total_bytes: 0,
+    max_bytes: 0, deadline_ms: host_shim::now_ms() + 25000L, idem_claim: claim,
+  })
+}
+
+fn admin_op_result(ctx : DaemonCtx, st : WholeRuntimeState, state : AsyncAdminHttpState, now : Int64) -> Option[station_http::HttpResponse] {
+  if state.op is AsyncAdminOpKind::BorrowedStatus(results) && results.pop() is Some(resp) {
+    return Some(finish_idem_claim(st, state, resp))
+  }
+  if now < state.deadline_ms { return None }
+  cancel_async_admin_op(ctx, st, state)
+  Some(station_api::json_error(504, if state.sid < 0L { "admin request timed out" } else { "request timed out" }))
+}

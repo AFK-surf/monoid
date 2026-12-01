@@ -984,10 +984,10 @@ fn parse_want_hex64(
   }
 }
 
-fn row_str_col(row : Map[String, base_codec::Json], col : String) -> String {
+fn row_str_col(row : Map[String, base_codec::Json], col : String, fallback : String = "") -> String {
   match row.get(col) {
     Some(base_codec::Json::Str(s)) => s
-    _ => ""
+    _ => fallback
   }
 }
 

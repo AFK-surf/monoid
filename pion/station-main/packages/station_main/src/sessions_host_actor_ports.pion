@@ -117,6 +117,10 @@ fn build_actor_dispatch_ports(
       args : Array[base_codec::Json],
       reply : (Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit,
     ) -> Bool {
+      if op == "endJobs" || op == "stopJobs" {
+        stop_actor_jobs(ctx, st, bridge, actor_key, op == "endJobs", reply)
+        return true
+      }
       if op == "settled" {
         let words = if args.length() > 2 { match args[2] { base_codec::Json::Str(w) => Some(w), _ => None } } else { None }
         let res = station_whole::tell_opening_chat(st.core, actor_key, sh_arg_str(args, 1), words, fn(peer, ws, req) {
@@ -209,10 +213,10 @@ fn build_actor_dispatch_ports(
         }
         let rows = match sdb.db.all(
           "WITH pending AS (" +
-          " SELECT d.thread, d.n, e.ts, e.at, e.author_kind, e.author, e.text, 0 AS apart" +
+          " SELECT d.thread, d.n, e.ts, e.at, e.author_kind, e.author, e.text, e.attachments, 0 AS apart" +
           " FROM deliveries d JOIN entries e ON e.thread=d.thread AND e.n=d.n AND e.kind='message'" +
           " WHERE d.session=?1 AND d.delivered_at IS NULL UNION ALL" +
-          " SELECT d.thread, d.n, l.ts, l.at, l.author_kind, l.author, l.text, 1 AS apart" +
+          " SELECT d.thread, d.n, l.ts, l.at, l.author_kind, l.author, l.text, NULL AS attachments, 1 AS apart" +
           " FROM letter_deliveries d JOIN letters l ON l.thread=d.thread AND l.n=d.n" +
           " WHERE d.session=?1 AND d.delivered_at IS NULL)" +
           " SELECT p.*, t.surface, t.channel, t.thread_ts, ts.connect FROM pending p" +
@@ -234,52 +238,25 @@ fn build_actor_dispatch_ports(
         let sb = StringBuilder::new()
         for i in 0..<rows.length() {
           let r = rows[i]
-          let tid = match r.get("thread") {
-            Some(base_codec::Json::Num(v, _)) => v.to_int64()
-            _ => 0L
-          }
-          let n = match r.get("n") {
-            Some(base_codec::Json::Num(v, _)) => v.to_int64()
-            _ => 0L
-          }
-          let surf = match r.get("surface") {
-            Some(base_codec::Json::Str(s)) => s
-            _ => "stillfail"
-          }
-          let ch = match r.get("channel") {
-            Some(base_codec::Json::Str(s)) => s
-            _ => "CHAT"
-          }
-          let tts = match r.get("thread_ts") {
-            Some(base_codec::Json::Str(s)) => s
-            _ => ""
-          }
-          let conn = match r.get("connect") {
-            Some(base_codec::Json::Str(s)) => s
-            _ => "stillfail"
-          }
-          let mts = match r.get("ts") {
-            Some(base_codec::Json::Str(s)) => s
-            _ => ""
-          }
-          let ak = match r.get("author_kind") {
-            Some(base_codec::Json::Str(s)) => s
-            _ => "person"
-          }
-          let author = match r.get("author") {
-            Some(base_codec::Json::Str(s)) => s
-            _ => "user"
-          }
-          let text = match r.get("text") {
-            Some(base_codec::Json::Str(s)) => s
-            _ => ""
-          }
+          let tid = row_i64_col(r, "thread")
+          let n = row_i64_col(r, "n")
+          let surf = row_str_col(r, "surface", fallback="stillfail")
+          let ch = row_str_col(r, "channel", fallback="CHAT")
+          let tts = row_str_col(r, "thread_ts")
+          let conn = row_str_col(r, "connect", fallback="stillfail")
+          let mts = row_str_col(r, "ts")
+          let ak = row_str_col(r, "author_kind", fallback="person")
+          let author = row_str_col(r, "author", fallback="user")
+          let text = row_str_col(r, "text")
           let via = if surf == "stillfail" || surf == "ember" { "web" } else { surf }
           let taddr = if tts.length() > 0 { ch + "/" + tts } else { ch }
           if i > 0 {
             sb.write_string("\n\n")
           }
-          sb.write_string(format_message_envelope(via, taddr, author, mts, text))
+          let deferred : Array[(String, String, Int64)] = []
+          if row_i64_col(r, "apart") == 0L { append_unfetched_files(sdb, tid, n, deferred) }
+          let body = format_enveloped_message_body(text, [row_str_col(r, "attachments")], deferred, taddr)
+          sb.write_string(format_message_envelope(via, taddr, author, mts, body))
           let person_j = if ak == "person" && author.length() > 0 {
             base_codec::json_str(author)
           } else {
@@ -346,10 +323,7 @@ fn build_actor_dispatch_ports(
                 [base_codec::json_int64(tids[i]), base_codec::json_str(actor_key)],
               ) {
                 Ok(Some(r)) => {
-                  let at_v = match r.get("at") {
-                    Some(base_codec::Json::Num(v, _)) => v.to_int64()
-                    _ => 0L
-                  }
+                  let at_v = row_i64_col(r, "at")
                   let ok_time = match started_opt {
                     Some(s_ms) => at_v >= s_ms
                     None => true
@@ -360,14 +334,8 @@ fn build_actor_dispatch_ports(
                       Some(base_codec::Json::Num(v, _)) => v.to_int64()
                       _ => tids[i]
                     }
-                    found_n = match r.get("n") {
-                      Some(base_codec::Json::Num(v, _)) => v.to_int64()
-                      _ => 0L
-                    }
-                    found_ts = match r.get("ts") {
-                      Some(base_codec::Json::Str(s)) => s
-                      _ => ""
-                    }
+                    found_n = row_i64_col(r, "n")
+                    found_ts = row_str_col(r, "ts")
                   }
                 }
                 _ => ()
@@ -774,6 +742,9 @@ fn build_actor_dispatch_ports(
         if cancel_id <= 0 {
           ctx.log("[sessions-host] node.cancelOpen without a positive call id for " + actor_key + "; ignored")
           return
+        }
+        if bridge.pending_lends.get(actor_key) == Some(cancel_id) {
+          bridge.pending_lends.remove(actor_key)
         }
         // A Codex open waiting on (or having started) its profile's shared spawn leaves only itself; the spawn stops
         // once the last of its waiters has left.

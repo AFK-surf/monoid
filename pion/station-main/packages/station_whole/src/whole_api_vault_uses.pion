@@ -38,9 +38,7 @@ fn vault_use_index_schema() -> String {
   "CREATE TABLE IF NOT EXISTS vault_cross_use_backfill_all (id INTEGER PRIMARY KEY CHECK (id = 1), after_ws TEXT, done INTEGER NOT NULL);\n" +
   "CREATE TRIGGER IF NOT EXISTS vault_cross_use_add AFTER INSERT ON vault_requests BEGIN DELETE FROM vault_cross_use_lookup WHERE ws = NEW.ws AND id = NEW.id; INSERT OR REPLACE INTO vault_cross_use_lookup SELECT NEW.ws, NEW.id, json_extract(NEW.body, '$.owner'), json_extract(NEW.body, '$.at') WHERE NEW.status IN ('granted', 'denied') AND json_valid(NEW.body) AND json_type(NEW.body, '$.cross') = 'object' AND json_type(NEW.body, '$.owner') = 'text'; END;\n" +
   "CREATE TRIGGER IF NOT EXISTS vault_cross_use_change AFTER UPDATE ON vault_requests WHEN OLD.ws IS NOT NEW.ws OR OLD.id IS NOT NEW.id OR OLD.status IS NOT NEW.status OR OLD.body IS NOT NEW.body BEGIN DELETE FROM vault_cross_use_lookup WHERE ws = OLD.ws AND id = OLD.id; DELETE FROM vault_cross_use_lookup WHERE ws = NEW.ws AND id = NEW.id; INSERT OR REPLACE INTO vault_cross_use_lookup SELECT NEW.ws, NEW.id, json_extract(NEW.body, '$.owner'), json_extract(NEW.body, '$.at') WHERE NEW.status IN ('granted', 'denied') AND json_valid(NEW.body) AND json_type(NEW.body, '$.cross') = 'object' AND json_type(NEW.body, '$.owner') = 'text'; END;\n" +
-  "CREATE TRIGGER IF NOT EXISTS vault_cross_use_drop AFTER DELETE ON vault_requests BEGIN DELETE FROM vault_cross_use_lookup WHERE ws = OLD.ws AND id = OLD.id; END;\n" +
-  "INSERT OR IGNORE INTO vault_use_backfill_all (id, after_ws, done) VALUES (1, NULL, 0);\n" +
-  "INSERT OR IGNORE INTO vault_cross_use_backfill_all (id, after_ws, done) VALUES (1, NULL, 0);\n"
+  "CREATE TRIGGER IF NOT EXISTS vault_cross_use_drop AFTER DELETE ON vault_requests BEGIN DELETE FROM vault_cross_use_lookup WHERE ws = OLD.ws AND id = OLD.id; END;\n"
 }
 
 /// Install vault-use / cross-use index tables and triggers idempotently, upgrading any legacy
@@ -63,10 +61,19 @@ pub fn ensure_vault_use_index_schema(db : sql_db::Db) -> Result[Unit, station_ap
       Err(e) => return Err(api_internal(e.message))
     }
   }
-  match db.exec(vault_use_index_schema()) {
-    Ok(_) => Ok(())
-    Err(e) => Err(api_internal(e.message))
+  if db.exec(vault_use_index_schema()) is Err(e) { return Err(api_internal(e.message)) }
+  for table in ["vault_use_backfill_all", "vault_cross_use_backfill_all"] {
+    match db.first("SELECT 1 FROM " + table + " WHERE id = 1", []) {
+      Ok(Some(_)) => ()
+      Ok(None) => {
+        if db.exec("INSERT OR IGNORE INTO " + table + " (id, after_ws, done) VALUES (1, NULL, 0)") is Err(e) {
+          return Err(api_internal(e.message))
+        }
+      }
+      Err(e) => return Err(api_internal(e.message))
+    }
   }
+  Ok(())
 }
 
 fn vault_err_to_api(e : builders_vault::VaultError) -> station_api::ApiError {
