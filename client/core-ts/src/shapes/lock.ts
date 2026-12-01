@@ -137,6 +137,7 @@ export const LOCK_SHAPES: Record<string, Shape> = {
     ["deviceText", "String", { said: true, doc: "Its name as people know it (LockDevice `fullText`)." }],
     ["deviceCode", opt("String"), { doc: "Deterministic 6-char device verification code (`XXX-XXX`) matching the requesting device." }],
     ["build", opt("String"), { doc: "Client version reported by the requesting device in its pairing hello." }],
+    ["ownRequest", opt("bool"), { doc: "Whether the requesting device belongs to the approver." }],
     ["willSign", opt("bool"), { doc: "Whether approving this device grants it signing capability as a trusted app device." }],
     ["handoverVaults", opt(vec("LockPromptVault")), { doc: "Vaults whose keys will be automatically handed over upon approval." }],
     ["roleText", opt("String"), { said: true, doc: "Someone's first device in an upgraded workspace: the role approving lets them in as (批准后以管理员身份加入;\nviews/pair.ts `admitOf`), each workspace's by its name where it asks in several." }],
