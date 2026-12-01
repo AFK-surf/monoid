@@ -79,6 +79,7 @@ pub struct WholeApiRuntimeHooks {
   pub mut on_links_preview : Option[(String) -> Result[base_codec::Json, station_api::ApiError]]
   pub mut on_feedback_report : Option[(station_api::ApiRequest, Int, Int) -> Result[base_codec::Json, station_api::ApiError]]
   pub mut on_replica_mark : Option[(String, base_codec::Json) -> Unit]
+  pub mut connect_status_of : Option[(String) -> Option[(String, Option[String])]]
   pub mut read_only_handover_cell : Array[Bool]
 }
 
@@ -130,34 +131,15 @@ pub fn WholeApiRuntimeHooks::new() -> WholeApiRuntimeHooks {
     on_links_preview: None,
     on_feedback_report: None,
     on_replica_mark: None,
+    connect_status_of: None,
     read_only_handover_cell: [true],
   }
 }
 
-fn hooks_notify_replica_mark(hooks : WholeApiRuntimeHooks, table : String, key_obj : base_codec::Json) -> Unit {
-  match hooks.on_replica_mark {
-    Some(f) => f(table, key_obj)
-    None => ()
-  }
-}
-
-fn hooks_notify_session(hooks : WholeApiRuntimeHooks, key : String) -> Unit {
-  match hooks.on_session_changed {
-    Some(f) => f(key)
-    None => ()
-  }
-}
-
-fn hooks_notify_overview(hooks : WholeApiRuntimeHooks, reason : String) -> Unit {
-  match hooks.on_overview_dirty {
-    Some(f) => f(reason)
-    None => ()
-  }
-}
-
-fn err_not_implemented(op : String) -> station_api::ApiError {
-  station_api::ApiError::new(501, op + " is not yet implemented on Pion station")
-}
+fn hooks_notify_replica_mark(hooks : WholeApiRuntimeHooks, table : String, key_obj : base_codec::Json) -> Unit { match hooks.on_replica_mark { Some(f) => f(table, key_obj), None => () } }
+fn hooks_notify_session(hooks : WholeApiRuntimeHooks, key : String) -> Unit { match hooks.on_session_changed { Some(f) => f(key), None => () } }
+fn hooks_notify_overview(hooks : WholeApiRuntimeHooks, reason : String) -> Unit { match hooks.on_overview_dirty { Some(f) => f(reason), None => () } }
+fn err_not_implemented(op : String) -> station_api::ApiError { station_api::ApiError::new(501, op + " is not yet implemented on Pion station") }
 
 /// Narrow storage + OS port consumed by `dispatch_extra_read_op` and `dispatch_extra_call_op`.
 /// Production `WholeApi::new` wires `WholeApiRuntimePort::production(...)` over real SQLite +
@@ -1611,6 +1593,7 @@ pub fn dispatch_extra_call_op(
     }
     match (port.archive_session)(key, req.viewer.email, now_ms) {
       Ok(_) => {
+        let _ = (agents.jobs.fs.remove_file)(workspace_limits_file(agents.jobs.fs, whole_store.data_dir, key))
         hooks_notify_session(hooks, key)
         return Some(Ok(base_codec::json_obj([("deleted", base_codec::json_bool(true)), ("key", base_codec::json_str(key))])))
       }

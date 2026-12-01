@@ -1449,16 +1449,19 @@ pub fn ConnectsOsRuntime::feishu_should_open_status_card(
   }
 }
 
-pub fn ConnectsOsRuntime::is_stopped(self : ConnectsOsRuntime) -> Bool {
-  self.stopped
-}
-
-pub fn ConnectsOsRuntime::is_connect_running(self : ConnectsOsRuntime, connect_id : String) -> Bool {
-  !self.stopped && self.running_connects.contains(connect_id)
-}
-
-pub fn ConnectsOsRuntime::connector_count(self : ConnectsOsRuntime) -> Int {
-  self.connectors.length()
+pub fn ConnectsOsRuntime::is_stopped(self : ConnectsOsRuntime) -> Bool { self.stopped }
+pub fn ConnectsOsRuntime::is_connect_running(self : ConnectsOsRuntime, connect_id : String) -> Bool { !self.stopped && self.running_connects.contains(connect_id) }
+pub fn ConnectsOsRuntime::connector_count(self : ConnectsOsRuntime) -> Int { self.connectors.length() }
+pub fn ConnectsOsRuntime::status_pair(self : ConnectsOsRuntime, connect_id : String) -> Option[(String, Option[String])] {
+  match self.statuses.get(connect_id) {
+    Some(station_connects::ConnectStatus::Disabled) => Some(("disabled", None))
+    Some(station_connects::ConnectStatus::NoTokens) => Some(("no-tokens", None))
+    Some(station_connects::ConnectStatus::Starting) => Some(("starting", None))
+    Some(station_connects::ConnectStatus::Connected) => Some(("connected", None))
+    Some(station_connects::ConnectStatus::Reconnecting(e)) => Some(("reconnecting", Some(e)))
+    Some(station_connects::ConnectStatus::Error(e)) => Some(("error", Some(e)))
+    None => None
+  }
 }
 
 pub fn ConnectsOsRuntime::slack_team_id(
@@ -3160,21 +3163,18 @@ pub fn ConnectsOsRuntime::tick(self : ConnectsOsRuntime, now_ms : Int64) -> Arra
           }
         }
         if f.tokens.cached(now_ms) is None && f.machine.is_connected() {
-          let req = station_connects::feishu_tenant_token_request(
-            f.tokens.base_url,
-            f.tokens.app_id,
-            f.tokens.app_secret,
-          )
-          let rid = self.bridge.hub.next_id()
-          let call_id = self.bridge.hub.call_async_raw(
-            builders_core::MuxToken::Tagged(rid, CONNECTS_TOK_FEISHU_TOKEN, 0L),
-            "fetch",
-            conn_build_http_args_json(req.method, req.url, req.headers, req.timeout_ms),
-            req.body,
-          )
-          self.pending_feishu_refresh.set(call_id, cid)
-          self.pending_async_calls.set(call_id, "feishu_token")
-          actions.push(cid + ":token_refresh_dispatched")
+          let mut inflight = false
+          let rks = self.pending_feishu_refresh.keys()
+          for ri in 0..<rks.length() {
+            if self.pending_feishu_refresh.get(rks[ri]) == Some(cid) { inflight = true; break }
+          }
+          if !inflight {
+            let req = station_connects::feishu_tenant_token_request(f.tokens.base_url, f.tokens.app_id, f.tokens.app_secret)
+            let call_id = self.bridge.hub.call_async_raw(builders_core::MuxToken::Tagged(self.bridge.hub.next_id(), CONNECTS_TOK_FEISHU_TOKEN, 0L), "fetch", conn_build_http_args_json(req.method, req.url, req.headers, req.timeout_ms), req.body)
+            self.pending_feishu_refresh.set(call_id, cid)
+            self.pending_async_calls.set(call_id, "feishu_token")
+            actions.push(cid + ":token_refresh_dispatched")
+          }
         }
         match f.machine.tick(now_ms) {
           station_connects::SocketAction::SendPing => {

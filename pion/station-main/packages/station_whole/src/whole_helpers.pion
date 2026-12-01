@@ -183,3 +183,64 @@ fn new_message(
     at: at,
   }
 }
+
+fn build_connect_overview_inputs(raw_cfg : base_codec::Json, viewer : station_api::Viewer, home_ws : String, connect_status_of : Option[(String) -> Option[(String, Option[String])]]) -> Array[station_api::ConnectOverviewInput] {
+  let out : Array[station_api::ConnectOverviewInput] = []
+  let raw_connects = jarr_field(raw_cfg, "connects")
+  for i in 0..<raw_connects.length() {
+    let ce = raw_connects[i]
+    let cid = jstr_trim(ce, "id")
+    if cid.length() == 0 { continue }
+    let cws_opt = match station_common::json_str_field(ce, "workspace") { Some(w) if w.trim().length() > 0 => Some(w.trim()), _ => None }
+    if cws_opt.unwrap_or(home_ws) != viewer.workspace { continue }
+    let raw_kind = jstr_trim(ce, "kind")
+    let kind = if raw_kind.length() > 0 { raw_kind } else { "slack" }
+    let cname = { let n = jstr_trim(ce, "name"); if n.length() > 0 { n } else { cid } }
+    let enabled = station_common::json_bool_field(ce, "enabled") != Some(false)
+    let mode = { let m = jstr_trim(ce, "mode"); if m.length() > 0 { m } else { "multi-session" } }
+    let bind_obj = base_codec::json_get(ce, "bind")
+    let runtime = match bind_obj { Some(b) => { let r = jstr_trim(b, "runtime"); if r.length() > 0 { r } else { "claude" } }, None => "claude" }
+    let model = match bind_obj { Some(b) => station_common::json_str_field(b, "model"), None => None }
+    let profile = match bind_obj { Some(b) => station_common::json_str_field(b, "profile"), None => None }
+    let slack_obj = base_codec::json_get(ce, "slack")
+    let feishu_obj = base_codec::json_get(ce, "feishu")
+    let (conn_state, conn_err) = if !enabled { ("disabled", None) } else { match connect_status_of { Some(f) => f(cid).unwrap_or(("starting", None)), None => ("starting", None) } }
+    out.push(station_api::ConnectOverviewInput::{ id: cid, name: cname, kind: kind, workspace: cws_opt, enabled: enabled, mode: mode, runtime: runtime, model: model, profile: profile, slack_app_token: match slack_obj { Some(s) => jstr_trim(s, "appToken"), None => "" }, slack_bot_token: match slack_obj { Some(s) => jstr_trim(s, "botToken"), None => "" }, feishu_app_secret: match feishu_obj { Some(f) => jstr_trim(f, "appSecret"), None => "" }, sessions: 0, connection_state: conn_state, connection_error: conn_err })
+  }
+  out
+}
+
+fn parse_comma_connect_line(raw : String) -> Option[(String, String)] {
+  let parts : Array[String] = []
+  let bs = raw.trim().to_bytes()
+  let mut i = 0
+  while i < bs.length() {
+    while i < bs.length() && (bs[i].to_int() == 32 || bs[i].to_int() == 9 || bs[i].to_int() == 10 || bs[i].to_int() == 13) { i = i + 1 }
+    let start = i
+    while i < bs.length() && bs[i].to_int() != 32 && bs[i].to_int() != 9 && bs[i].to_int() != 10 && bs[i].to_int() != 13 { i = i + 1 }
+    if i > start { parts.push(station_common::slice_bytes_str(bs, start, i)) }
+  }
+  if parts.length() != 3 || parts[0] != "comma" { return None }
+  let (server_raw, tok) = (parts[1], parts[2])
+  if tok.length() < 8 || tok.length() > 512 { return None }
+  let tbs = tok.to_bytes()
+  for ti in 0..<tbs.length() {
+    let c = tbs[ti].to_int()
+    if !((c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95 || c == 45) { return None }
+  }
+  let (scheme, rest) = if server_raw.starts_with("https://") { ("https://", station_common::slice_bytes_str(server_raw.to_bytes(), 8, server_raw.length())) } else if server_raw.starts_with("http://") { ("http://", station_common::slice_bytes_str(server_raw.to_bytes(), 7, server_raw.length())) } else if server_raw.starts_with("wss://") { ("https://", station_common::slice_bytes_str(server_raw.to_bytes(), 6, server_raw.length())) } else if server_raw.starts_with("ws://") { ("http://", station_common::slice_bytes_str(server_raw.to_bytes(), 5, server_raw.length())) } else { return None }
+  let rbs = rest.to_bytes()
+  let mut slash = rbs.length()
+  for ri in 0..<rbs.length() { let c = rbs[ri].to_int(); if c == 47 || c == 63 || c == 35 { slash = ri; break } }
+  let host = station_common::slice_bytes_str(rbs, 0, slash)
+  if host.length() == 0 { None } else { Some((scheme + host, tok)) }
+}
+
+fn handle_comma_connects_create(req : station_api::ApiRequest, body : base_codec::Json, home_workspace : String, cfg_opt : Option[station_ops::ConfigFile], cfg_open_err : Option[station_ops::ConfigError], hooks : WholeApiRuntimeHooks) -> Result[base_codec::Json, station_api::ApiError] {
+  if !req.viewer.manages_station() { return Err(api_forbid("only workspace owners and admins can create Comma connects")) }
+  let (srv, tok) = match parse_comma_connect_line(jstr_trim(body, "line")) { Some(p) => p, None => return Err(api_bad("Paste the whole line Comma's still.fail plugin shows, starting with comma")) }
+  let id = unique_connect_id("comma", read_config_raw(cfg_opt))
+  let bind_j = match base_codec::json_get(body, "bind") { Some(b) => b, None => base_codec::json_obj([]) }
+  let cbody = base_codec::json_obj([("kind", base_codec::json_str("comma")), ("mode", base_codec::json_str("multi-session")), ("bind", bind_j), ("comma", base_codec::json_obj([("server", base_codec::json_str(srv)), ("token", base_codec::json_str(tok))]))])
+  upsert_connect_in_config(req, id, cbody, "comma", home_workspace, cfg_opt, cfg_open_err, hooks)
+}

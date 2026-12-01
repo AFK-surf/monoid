@@ -1678,9 +1678,9 @@ fn dispatch_connects_and_workspaces_op(
       _ => app_id
     }
     let id = unique_connect_id(admin_slug(base_name, "feishu"), read_config_raw(cfg_opt))
-    let body_with_kind = json_obj_set(body, "kind", Some(base_codec::json_str("feishu")))
-    return Some(upsert_connect_in_config(req, id, body_with_kind, "feishu", auth_policy.home_workspace, cfg_opt, cfg_open_err, hooks))
+    return Some(upsert_connect_in_config(req, id, json_obj_set(body, "kind", Some(base_codec::json_str("feishu"))), "feishu", auth_policy.home_workspace, cfg_opt, cfg_open_err, hooks))
   }
+  if op == "comma.connects.create" { return Some(handle_comma_connects_create(req, body, auth_policy.home_workspace, cfg_opt, cfg_open_err, hooks)) }
   if op == "feishu.connects.secret.put" && params.length() >= 1 {
     if !req.viewer.manages_station() {
       return Some(Err(api_forbid("only workspace owners and admins can update Feishu secrets")))

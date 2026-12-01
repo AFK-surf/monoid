@@ -147,15 +147,12 @@ struct DaemonLoop {
   mut loop_lag_window_start_ms : Int64
   mut next_heartbeat_ms : Int64
   mut next_tick_ms : Int64
+  device_tools : PresenceDeviceTools
+  bg_sync : BgSyncState
   hooks : DaemonRoleHooks
 }
 
-fn DaemonLoop::ctx(self : DaemonLoop) -> DaemonCtx {
-  match self.ctx_opt {
-    Some(c) => c
-    None => panic("DaemonLoop::ctx before DaemonCtx was built")
-  }
-}
+fn DaemonLoop::ctx(self : DaemonLoop) -> DaemonCtx { match self.ctx_opt { Some(c) => c, None => panic("DaemonLoop::ctx before DaemonCtx was built") } }
 
 fn DaemonLoop::log(self : DaemonLoop, msg : String) -> Unit {
   let hooks = self.hooks
@@ -1470,7 +1467,7 @@ fn DaemonLoop::dispatch_sys_event(self : DaemonLoop, ev_id : Int64, payload : By
     }
     _ => {
       match station_sys::decode_sys_event(payload) {
-        Some(sev) => (hooks.on_sys_event)(ctx, ev_id, sev)
+        Some(sev) => if !self.device_tools.on_sys_event(ev_id, sev) { (hooks.on_sys_event)(ctx, ev_id, sev) }
         None => ()
       }
       return true

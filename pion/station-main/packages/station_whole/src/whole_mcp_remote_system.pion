@@ -1722,8 +1722,8 @@ pub fn handle_remote_domain_tool(
       "local"
     } else {
       match resolve_ws_station(stations, caller_ws, named) {
-        Some(p) => if p.is_self { "local" } else { p.id }
-        None => return station_tools::error_reply("no station " + named + " in this chat's workspace")
+        Some(p) if p.is_self => "local"
+        _ => return station_tools::error_reply("this chat has no remote workspace on that station")
       }
     }
     let limit_gib_opt = match base_codec::json_get(args, "limit_gib") {

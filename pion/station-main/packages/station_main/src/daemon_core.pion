@@ -513,6 +513,8 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
     loop_lag_window_start_ms: 0L,
     next_heartbeat_ms: 0L,
     next_tick_ms: 0L,
+    device_tools: PresenceDeviceTools::new(),
+    bg_sync: BgSyncState::new(),
     hooks: hooks,
   }
   if lp.handover_done {
@@ -985,6 +987,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
   if lp.rescue_trust_due_ms > 0L {
     lp.sync_rescue_trust_now()
   }
+  lp.device_tools.stop_all()
   (hooks.on_shutdown)(ctx)
   loopback_srv.close_with_callbacks(loopback_cb)
   match lp.mesh_ep_id {

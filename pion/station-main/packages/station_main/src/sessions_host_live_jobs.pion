@@ -601,9 +601,25 @@ fn build_jobs_host_ports(
         reply(Ok(base_codec::json_bool(count >= want)))
         return
       }
-      if op == "addJobNotice" || op == "forgetProcess" || op == "jobAtPort" || op == "jobByToken" {
-        reply(Ok(base_codec::json_null()))
-        return
+      if op == "addJobNotice" {
+        let (jid, txt, at_ms) = (sh_arg_str(args, 0), sh_arg_str(args, 1), sh_arg_i64(args, 2, host_shim::wall_ms()))
+        match st.core.store.require_open() { Ok(sdb) => { let _ = station_store::add_job_notice(sdb.db, jid, at_ms, txt) }, Err(_) => () }
+        match st.core.agents.jobs.get(jid) { Some(rec) => rec.notices.push(station_jobs::JobNotice::{ at: at_ms, text: txt }), None => () }
+        reply(Ok(base_codec::json_null())); return
+      }
+      if op == "jobByToken" || op == "jobAtPort" {
+        let all = st.core.agents.jobs.list(None)
+        for i in 0..<all.length() {
+          let j = all[i]
+          let hit = if op == "jobByToken" { let tok = sh_arg_str(args, 0); tok.length() > 0 && j.token == tok } else { j.port == Some(sh_arg_int(args, 0, 0)) && job_state_to_str(j.state) == "running" }
+          if hit { reply(Ok(job_record_to_row_json(j))); return }
+        }
+        reply(Ok(base_codec::json_null())); return
+      }
+      if op == "forgetProcess" {
+        let pgid = sh_arg_int(args, 0, 0)
+        if pgid > 0 { match st.core.store.require_open() { Ok(sdb) => { let _ = sdb.db.run("DELETE FROM processes WHERE pgid = ?1", [base_codec::json_int(pgid)]) }, Err(_) => () } }
+        reply(Ok(base_codec::json_null())); return
       }
       reply(Err(station_sessions_host::RpcError::simple("unsupported jobs store op: " + op)))
     },

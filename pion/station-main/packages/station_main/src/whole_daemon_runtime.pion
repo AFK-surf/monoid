@@ -534,7 +534,7 @@ fn WholeDaemonRuntime::on_loop_step(self : WholeDaemonRuntime, ctx : DaemonCtx, 
         if st.mcp_srv.is_listening() && st.sessions_host.is_ready() {
           let mport = st.mcp_srv.port()
           st.core.agents.config.mcp_port = mport
-          st.core.agents.jobs.notify_url = "http://127.0.0.1:" + mport.to_string() + "/job-notify"
+          st.core.agents.jobs.notify_url = "http://127.0.0.1:" + mport.to_string() + "/jobs/notify"
           ctx.mark_role_ready()
           if ctx.announce_mcp_port(mport) {
             st.mcp_announced = true
@@ -681,6 +681,9 @@ fn WholeDaemonRuntime::on_tick(self : WholeDaemonRuntime, ctx : DaemonCtx, now :
       dispatch_due_task_get_retries(ctx, st.core, st.remote_outbox, now)
       let _ = st.browser.tick(now)
       let _ = st.dsb.tick(st.core.store, st.core.agents, st.core.api.events, st.core.api.hooks, wall)
+      if st.core.api.hooks.connect_status_of is None {
+        st.core.api.hooks.connect_status_of = Some(fn(cid : String) -> Option[(String, Option[String])] { st.connects.status_pair(cid) })
+      }
       let _ = st.connects.tick(now)
       // `#8886`: poll `PeerChangeNotifier` and `CommaUnreadRetry` due retries.
       let comma_due = st.connects.comma_poll_unread_due(wall)

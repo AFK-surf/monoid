@@ -125,11 +125,10 @@ fn DaemonLoop::on_mesh_tagged_done(self : DaemonLoop, owner_id : Int, kind : Int
     self.on_front_http_finish_done(owner_id, kind, tag, d)
   } else if kind == FRONT_TOK_STREAM_WRITE {
     self.on_front_stream_write_done(owner_id, kind, tag, d)
-  } else if kind == station_http::CLIENT_TOK_WS_OPEN {
-    self.on_presence_ws_open_done(owner_id, kind, tag, d)
-  } else if kind == station_http::CLIENT_TOK_WS_NEXT {
-    self.on_presence_ws_next_done(owner_id, kind, tag, d)
-  }
+  } else if kind == station_http::CLIENT_TOK_WS_OPEN { self.on_presence_ws_open_done(owner_id, kind, tag, d)
+  } else if kind == station_http::CLIENT_TOK_WS_NEXT { self.on_presence_ws_next_done(owner_id, kind, tag, d)
+  } else if kind == BG_TOK_CATALOG_FETCH { self.bg_sync.on_catalog_fetch_done(self.mux_mesh, self.cloud, self.data, self.sep, d)
+  } else if kind == BG_TOK_RELEASE_FETCH { self.bg_sync.on_release_fetch_done() }
 }
 
 fn DaemonLoop::on_mesh_bind_done(self : DaemonLoop, owner_id : Int, kind : Int, tag : Int64, d : host_shim::ShellDone) -> Unit {
@@ -1314,6 +1313,7 @@ fn DaemonLoop::on_presence_ws_open_done(self : DaemonLoop, owner_id : Int, kind 
         self.write_health_if_allowed()
         // timer: presence WebSocket keepalive ping
         self.next_ws_ping_ms = now_o + station_cloud::PING_MS
+        self.on_presence_open_bg_sync(ctx)
         let _ = ws_client.recv_async(wid)
       }
     }
@@ -1372,16 +1372,7 @@ fn DaemonLoop::on_presence_ws_next_done(self : DaemonLoop, owner_id : Int, kind 
           self.lapse_due_ms = 0L
         }
         self.write_presence_status_if_changed()
-        match res.cloud_said {
-          Some(station_cloud::CloudSaid::Release) => {
-            self.log("presence cloud_said: release available")
-          }
-          Some(station_cloud::CloudSaid::Models(etag_opt)) => {
-            let tag = match etag_opt { Some(e) => e; None => "" }
-            self.log("presence cloud_said: models updated" + (if tag.length() > 0 { " (" + tag + ")" } else { "" }))
-          }
-          None => ()
-        }
+        self.on_presence_frame_extra(ctx, owner_id, res)
         if cloud.peers_current {
           self.peer_ips = extract_peer_ips(cloud, w_s.to_double())
         }
