@@ -318,6 +318,10 @@ fn check_poke_line(pieced : Bool) -> Unit raise {
           ["p", [[29, 34], ["code", { "content": [35, 43] }], [44, 50]]],
         ]
         fields.push(("md", md))
+      } else {
+        // Keep the message in one paragraph to exercise a later line within the same slice.
+        let md : Json = [["p", [[0, Json::number(text.length().to_double())]]]]
+        fields.push(("md", md))
       }
       { ..snap, value: Some(with_chat_message(v, 8.0, fields)) }
     },
