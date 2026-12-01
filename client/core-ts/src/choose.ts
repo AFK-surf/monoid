@@ -431,7 +431,7 @@ function speedMarkText(value: J, current: J, profileById: (id: string) => unknow
   if (speed === "standard") return null;
   const vProfiles = normProfiles(get(value, "profiles"));
   const vCurrent = typeof get(current, "id") === "string" && (vProfiles === null || vProfiles.includes(current.id)) ? current.id : null;
-  const id = text(get(value, "profile")) ?? vCurrent ?? (vProfiles !== null ? (vProfiles[0] ?? null) : null);
+  const pinned = text(get(value, "profile"));
   const mark = (profile: unknown) => {
     const fast = get(profile, "fast");
     if (typeof fast !== "boolean" || get(profile, "runtime") !== value.runtime) return null;
@@ -442,13 +442,13 @@ function speedMarkText(value: J, current: J, profileById: (id: string) => unknow
     }
     return speed === "fast" || fast ? "Fast" : null;
   };
-  if (id !== null) return mark(profileById(id));
-  // With an explicit speed and automatic account selection, a draft has no current account yet.
-  if (speed !== null) {
-    for (const account of accounts) {
-      const shown = mark(profileById(account.id));
-      if (shown !== null) return shown;
-    }
+  // An explicit speed can use any eligible account in the chosen subset. An inherited speed uses one account only.
+  const only = pinned ?? (speed === null || vProfiles === null ? vCurrent ?? vProfiles?.[0] ?? null : null);
+  if (only !== null) return mark(profileById(only));
+  if (speed === null) return null;
+  for (const id of vProfiles ?? accounts.map((account) => account.id)) {
+    const shown = mark(profileById(id));
+    if (shown !== null) return shown;
   }
   return null;
 }

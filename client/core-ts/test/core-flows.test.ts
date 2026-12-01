@@ -4304,16 +4304,17 @@ test("an unavailable remembered speed works on an older station and its aliased 
 test("the composer updates its speed mark when the account or model changes", async () => {
   const saved = { ...session("k1"), runtime: "codex", profile: "subscription", model: null, fast: true };
   const codexModel = "gpt-6.2-sol";
+  const subset = { ...saved, profile: "api", profiles: ["api", "subscription"], model: codexModel };
   const profiles = [
     profile("subscription", "codex", [codexModel, "gpt-6.2-astra"], true, 0, {
-      fast: false,
+      fast: true,
       check: { state: "ok", detail: "", checkedAt: 1, codexUltrafastModels: [codexModel] },
     }),
     profile("api", "codex", [codexModel], true, 0, { fast: null, access: { kind: "env" } }),
   ];
   const answers: Answers = {
     ...base(),
-    "GET /overview": { ...overview, profiles, modelSpeeds: true },
+    "GET /overview": { ...overview, profiles, modelSpeeds: true, accountSubsets: true },
     "GET /sessions": [saved],
     "GET /sessions/k1": { session: saved, threads: [], turns: [], jobs: [] },
   };
@@ -4331,6 +4332,10 @@ test("the composer updates its speed mark when the account or model changes", as
     [{ ...saved, profile: "api", model: codexModel, speed: "ultrafast", fast: false }, undefined],
     [{ ...saved, model: codexModel, speed: "ultrafast", fast: false }, "Ultrafast"],
     [{ ...saved, model: "gpt-6.2-astra", speed: "ultrafast", fast: false }, undefined],
+    [{ ...subset, fast: null }, undefined],
+    [{ ...subset, speed: "fast" }, "Fast"],
+    [{ ...subset, speed: "ultrafast", fast: false }, "Ultrafast"],
+    [{ ...subset, model: "gpt-6.2-astra", speed: "ultrafast", fast: false }, undefined],
   ] as const) {
     answers["GET /sessions"] = [changed];
     answers["GET /sessions/k1"] = { session: changed, threads: [], turns: [], jobs: [] };
