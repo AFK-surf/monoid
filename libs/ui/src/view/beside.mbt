@@ -1280,9 +1280,9 @@ pub fn View::piece_offset_from(
   other : View,
   piece : (Double, Double) -> (Double, Double, Double, Double)?,
 ) -> (Double, Double)? {
-  guard physical_equal(self.tree, other.tree) &&
+  guard physical_equal(self.tree, other.tree) && self.live() is Some(anchor) &&
     self.tree.laid_origin(self.id()) is Some((x, y)) &&
     self.tree.laid_origin(other.id()) is Some((ox, oy)) else { return None }
-  let (w, h) = self.laid_size()
-  piece(w, h).map(fn(r) { (x + r.0 - ox, y + r.1 - oy) })
+  // Placement uses this pass's geometry. Asking for a new measurement here can re-enter layout.
+  piece(anchor.flex.width, anchor.flex.height).map(fn(r) { (x + r.0 - ox, y + r.1 - oy) })
 }
