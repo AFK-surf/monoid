@@ -1,4 +1,5 @@
 import "http1"
+import "json"
 import "host_runtime"
 import "net"
 
@@ -7,6 +8,7 @@ pub enum Door { Admin; Agents; LocalStatus }
 enum Source { Listen; Client(Int); Inbox }
 
 struct Client {
+  mut live : Option[String]
   mut buf : StringBuilder
   mut body : Option[Body]
   mut stream_close : Option[() -> Unit]
@@ -28,7 +30,7 @@ fn reply(c : Client, status : String, body : String) -> Unit {
 fn answer(c : Client, req : http1::Request, port : Int, routes : Routes, h : History, status : () -> String) -> Unit {
   if port > 0 && !allowed(req, port) { reply(c, "403 Forbidden", "local requests only\n"); return }
   let target = request(req)
-  let methods = match routes.paths.get(target.path) {
+  let methods = match routes.lookup(target.path) {
     Some(m) => m
     None => { reply(c,"404 Not Found","unknown path\n"); return }
   }
@@ -37,7 +39,14 @@ fn answer(c : Client, req : http1::Request, port : Int, routes : Routes, h : His
     Some(Handle(f)) => begin_body(c,req,f(target))
     Some(Health) => reply(c, "200 OK", "ok\n")
     Some(Status) => reply(c, "200 OK", status())
-    Some(Events) => {
+    Some(Events) | Some(SessionEvents) => {
+      match methods.get(req.method) {
+        Some(SessionEvents) => {
+          c.live = target.params.get("live")
+          if c.live.is_none() { reply(c,"400 Bad Request","missing live session"); return }
+        }
+        _ => ()
+      }
       c.answered = true
       c.streaming = true
       c.cursor = h.cursor(req.header("last-event-id"))
@@ -73,6 +82,13 @@ fn Server::update(self : Server, w : World, fd : Int, c : Client) -> Unit {
       match self.history.next(c.cursor) {
         None => break
         Some(e) => {
+          match c.live {
+            Some(key) => {
+              let session = match json::parse(e.data) { Ok(j) => match json::obj_get(j,"session") { Some(JStr(s)) => s; _ => "" }; _ => "" }
+              if e.name != "live" || session != key { c.cursor = e.seq; continue }
+            }
+            None => ()
+          }
           if !c.out.enqueue(frame(e).unwrap_or("")) { break }
           c.cursor = e.seq
         }
@@ -121,7 +137,7 @@ fn Server::accept(self : Server, w : World, listener : Int) -> Unit {
     tcp_close(w, fd)
     return
   }
-  self.clients.set(fd, Client::{body: None, stream_close: None, buf: StringBuilder(), out: host_runtime::Stream::new(fd), cursor: 0L, deadline: clock_monotonic_us() + 15000000L, answered: false, streaming: false, response: "", offset: 0, read_eof: false})
+  self.clients.set(fd, Client::{live:None, body: None, stream_close: None, buf: StringBuilder(), out: host_runtime::Stream::new(fd), cursor: 0L, deadline: clock_monotonic_us() + 15000000L, answered: false, streaming: false, response: "", offset: 0, read_eof: false})
 }
 
 fn Server::run(self : Server, w : World, listener : Int, inbox : host_runtime::Mailbox[Publication], status : () -> String, ready : Channel[Bool]) -> Result[Unit, String] {
