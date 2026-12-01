@@ -193,7 +193,9 @@ fn pair_sheet(core : Core, r : Json) -> Unit {
         @sf.style_node(g, fn() { pair_places })
         @sf.words_node(g, fn() { tr("web-pages.security.pairGrantHead") }, fn() { pair_places_head }) |> ignore
         g.show(fn() { flag(shown(), "willSign") }, fn(s) {
-          @sf.words_node(s, fn() { tr("web-pages.security.pairGrantSign") }, fn() { pair_grant_item }) |> ignore
+          @sf.words_node(s, fn() {
+            if flag(shown(), "ownRequest") { tr("web-pages.security.pairGrantSignOwn") } else { tr("web-pages.security.pairGrantSign") }
+          }, fn() { pair_grant_item }) |> ignore
         })
         g.each(handover, fn(v) { text(Some(v), "id") }, fn(row, v) {
           let vv = fn() { Some(v.get()) }

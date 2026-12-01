@@ -1562,7 +1562,7 @@ pub fn fixture_page(mode : String) -> String {
       fx_adb.val = "lock-member"
     }
     "settings-lock-prompt" => fx.pairing = true
-    "settings-pair-prompt" => {
+    "settings-pair-prompt" | "settings-pair-prompt-own" => {
       fx.pairing = true
       fx.pairing_clarity = true
     }
@@ -1757,7 +1757,7 @@ pub fn fixture_page(mode : String) -> String {
     "settings-station-devices" => "station:ws1/st1"
     "settings-station-tasks" | "settings-station-tasks-locked" => "station:ws1/aa11"
     "settings-station-tasks-other" => "station:ws1/bb22"
-    "settings-notify-off" | "settings-lock-prompt" | "settings-lock-prompt-personal" | "settings-lock-prompt-role" | "settings-pair-prompt" | "settings-vault-prompt" | "settings-vault-prompt-theirs" =>
+    "settings-notify-off" | "settings-lock-prompt" | "settings-lock-prompt-personal" | "settings-lock-prompt-role" | "settings-pair-prompt" | "settings-pair-prompt-own" | "settings-vault-prompt" | "settings-vault-prompt-theirs" =>
       "home"
     // (the notifications' page; the system having refused them: its banner's way to allow them)
     "settings-notify" | "settings-notify-denied" => "notifications"
@@ -4612,8 +4612,8 @@ pub fn fixture_topic(mode : String, name : String, params : Map[String, Json]) -
               [
                 obj([
                   ("device", str("d-new")),
-                  ("name", str("林")),
-                  ("email", str("lin@example.com")),
+                  ("name", str(if mode == "settings-pair-prompt" { "梅" } else { "林" })),
+                  ("email", str(if mode == "settings-pair-prompt" { "mei@example.com" } else { "lin@example.com" })),
                   ("kind", str("android")),
                   ("label", str("Pixel 9")),
                   ("code", str(fx.pairing_code)),
@@ -4628,6 +4628,7 @@ pub fn fixture_topic(mode : String, name : String, params : Map[String, Json]) -
                     ("deviceCode", str("K7M-4PX")),
                     ("build", str("0.1.10587")),
                     ("willSign", Json::boolean(true)),
+                    ("ownRequest", Json::boolean(mode == "settings-pair-prompt-own")),
                     (
                       "handoverVaults",
                       Json::array([

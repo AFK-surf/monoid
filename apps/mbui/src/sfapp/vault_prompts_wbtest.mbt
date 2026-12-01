@@ -354,12 +354,18 @@ test "pairing prompt with clarity metadata shows device code, build, willSign, a
     t.run_for(@ui.move_most_ms)
     let at = "\{w}×\{h} p=\{platform}"
     assert_true(@sf.presenting(), msg=at)
-    for words in ["K7M-4PX", "客户端版本 0.1.10587", "批准后将授予", "成为你的受信任设备", "个人密钥库「林的库」", "团队共享密钥库「Workspace 密钥库」"] {
+    for words in ["K7M-4PX", "客户端版本 0.1.10587", "批准后将授予", "申请的设备将成为受信任设备", "个人密钥库「林的库」", "团队共享密钥库「Workspace 密钥库」"] {
       assert_true(t.find(words) is Some(_), msg="\{at}: missing \{words}")
     }
     let faults = t.audit()
     assert_true(faults.is_empty(), msg="\{at}: " + faults.join(" | "))
   }
+  new_run()
+  let own = settings_tester("home", mode="settings-pair-prompt-own", shows="settings-pair-prompt-own", platform=2)
+  own.resize(390.0, 844.0)
+  own.frame()
+  own.run_for(@ui.move_most_ms)
+  assert_true(own.find("你的新设备将成为受信任设备") is Some(_))
   // 1.3x font scale on phone in Chinese and English: 0 added faults over underlying settings-home
   let large : Array[(String, (@ui.Tester) -> Array[String])] = [
     ("outgrown", fn(t) { t.fixed_outgrown() }),

@@ -858,6 +858,7 @@ function shown(inner: Inner): J[] {
         deviceText: deviceText(a) + (joins.length > 0 ? t("core-misc.lock.pairJoins", { names: joins.join(t("core-misc.lock.listSep")) }) : ""),
         ...(code ? { deviceCode: code } : {}),
         ...(a.build ? { build: a.build } : {}),
+        ownRequest: (a.personal !== undefined || a.places.length > 0) && a.places.every((p) => p.sub === p.account),
         willSign,
         ...(handoverVaults.length > 0 ? { handoverVaults } : {}),
         ...(role !== null ? { roleText: role } : {}),
