@@ -424,7 +424,11 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
           ? reply({ error: said.refused, head: said.current.head, entries: said.current.entries }, said.status)
           : reply({ error: said.refused }, said.status);
       }
-      if (said.head !== null) await dir.personalLockChanged(sub, said.head, said.changed);
+      // Wake member stations on state change, or on idempotent `cas: true` retries (to self-heal a dropped wakeup)
+      // without amplifying routine non-CAS mirrors (`#bringPinned` / `#pin`).
+      if (said.head !== null && (said.changed || input.cas === true)) {
+        await dir.personalLockChanged(sub, said.head, said.changed);
+      }
       return reply({ head: said.head, entries: said.entries });
     }
   }

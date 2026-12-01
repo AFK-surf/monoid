@@ -564,6 +564,10 @@ export class PersonalLock {
   /// Of each person, a genesis of this device's not known taken nor refused (`#beginHere`): the number of the read of
   /// them all begun last as it failed.
   readonly #doubted = new Map<string, number>();
+  /// Of each person, a genesis already committed on Cloud CAS whose station delivery failed (e.g. station temporarily
+  /// refused): reused verbatim on retry so the exact same Cloud-committed root completes delivery without creating an
+  /// orphan root. Cleared on `#landed` or `forget()`.
+  readonly #cloudGenesis = new Map<string, { replace: string | null; entry: Entry }>();
   /// This device's key made and handed out one at a time (`#madeKey`): the key is one for all accounts here.
   readonly #keying = Semaphore.makeUnsafe(1);
   /// The key `beginQuietly` made, while nothing else took it up (`#madeKey` gave it out again): only such a key is
@@ -2089,6 +2093,33 @@ export class PersonalLock {
     });
   }
 
+  /// Fetches Cloud's authoritative personal lock after a `409 lock_exists`, verifies it locally with `checkChain`, and
+  /// surfaces it via the existing `#seen` / `#candidates` state so the device enters `outside` (ready to join or
+  /// restart) or updates its seen target on split-brain `restart`, instead of dead-looping on `personal_begun`.
+  #surfaceCloudLock(sub: string): Effect.Effect<void> {
+    return Effect.ignore(Effect.gen({ self: this }, function* () {
+      const got = (yield* this.#env.cloud(sub, "GET", PATH, null)) as { entries?: Entry[] } | null | undefined;
+      const entries = Array.isArray(got?.entries) ? got.entries : [];
+      if (entries.length === 0 || checkChain(entries, sub) === null) return;
+      const pinned = this.#pinned.get(sub) ?? [];
+      if (pinned.length > 0 && rootOf(pinned) === rootOf(entries)) {
+        this.#putSeen(sub, null);
+        this.#env.changed();
+        return;
+      }
+      if (pinned.length === 0) {
+        this.#recordCandidates(sub, [entries], false);
+        // If Cloud holds a single-entry genesis signed by THIS device's own key (e.g. committed before a crash/refusal),
+        // remember it so a subsequent open/begin retry can deliver the exact same root to stations cleanly.
+        if (entries.length === 1 && this.#myKey !== null && entries[0]!.sig?.key === this.#myKey && (entries[0]!.body as J)?.device?.key === this.#myKey) {
+          this.#cloudGenesis.set(sub, { replace: null, entry: entries[0]! });
+        }
+      }
+      this.#putSeen(sub, entries);
+      this.#env.changed();
+    }));
+  }
+
   /// In the turn: one entry signed after the chain pinned now (a genesis: after none, `#beginHere`), brought, and what
   /// is left of it once the turn is given up (the cloud's taking, then where it landed, `#landed`, in a turn again; of a
   /// genesis, all of it in this turn: no lock is pinned till it lands, and nothing is to be signed after none).
@@ -2117,25 +2148,30 @@ export class PersonalLock {
       if (typeof said === "function" && stated === null) return yield* Effect.fail(new CoreError("lock_unkept", "the body of a statement signed again is not kept here"));
       const body = stated === null ? said : { t: rules.ws_tag_js(stated.ws, entryHash(after[0]!), crypto) as string, h: rules.body_hash_js(stated.body, crypto) as string };
       const signingKey = kind === "genesis" ? this.#myKey! : (this.#keyOf(sub) ?? this.#myKey!);
-      const e = this.#entry(sub, seed, signingKey, kind, body, after);
+      const replaceTarget = explicitRestart
+        ? (this.#seen.get(sub)?.length ? rootOf(this.#seen.get(sub)!) : this.root(sub))
+        : null;
+      const savedGenesis = kind === "genesis" ? this.#cloudGenesis.get(sub) : undefined;
+      const reuseGenesis = savedGenesis !== undefined && savedGenesis.replace === replaceTarget && savedGenesis.entry.sig?.key === signingKey;
+      const e = reuseGenesis ? savedGenesis.entry : this.#entry(sub, seed, signingKey, kind, body, after);
       const chain = [...(e.seq === 0 ? [] : after), e];
       // (signed again: only where the rules still take it after the head; else the lock changed meanwhile)
       if (tries > 0 && checkChain(chain, sub) === null) return yield* Effect.fail(this.#changed(sub, e));
       if (tries > 0) this.#tries.set(hashOf(e), tries);
       if (from !== null) this.#again.set(hashOf(e), from);
-      const replaceTarget = explicitRestart
-        ? (this.root(sub) ?? (this.#seen.get(sub)?.length ? rootOf(this.#seen.get(sub)!) : null))
-        : null;
       const postCloud = (replace: string | null) =>
         this.#env.cloud(sub, "POST", PATH, { entries: [e], cas: true, ...(replace !== null ? { replace } : {}) });
       const toCloud = postCloud(replaceTarget).pipe(
         Effect.catch((err) => {
           if (err.code !== "lock_exists") return Effect.fail(err);
-          if (!explicitRestart || replaceTarget !== null) return Effect.fail(this.#begunMeanwhile());
+          if (!explicitRestart || replaceTarget !== null) {
+            // Surface Cloud's verified chain via `#seen` / `#candidates` so the person sees the existing lock's
+            // devices and can join it or explicitly confirm replacing it, rather than dead-looping on `personal_begun`.
+            return Effect.andThen(this.#surfaceCloudLock(sub), Effect.fail(this.#begunMeanwhile()));
+          }
           // Explicit user-confirmed "all other devices lost" (`restart`) on a device that had not yet pinned or seen
           // any root: discover the cloud's exact current genesis once and retry with `replace`. If a specific root was
-          // already known (`replaceTarget !== null`) and changed concurrently, refuse instead of silently overwriting
-          // the newer root.
+          // already known (`replaceTarget !== null`) and changed concurrently, surface the newer root and refuse.
           return Effect.flatMap(this.#env.cloud(sub, "GET", PATH, null), (got) => {
             const cur = got as { head?: { genesis?: unknown }; entries?: Entry[] } | null | undefined;
             const genesis = typeof cur?.head?.genesis === "string"
@@ -2145,7 +2181,7 @@ export class PersonalLock {
                 : null;
             if (genesis === null) return Effect.fail(err);
             return postCloud(genesis).pipe(
-              Effect.catch((e2) => (e2.code === "lock_exists" ? Effect.fail(this.#begunMeanwhile()) : Effect.fail(e2))),
+              Effect.catch((e2) => (e2.code === "lock_exists" ? Effect.andThen(this.#surfaceCloudLock(sub), Effect.fail(this.#begunMeanwhile())) : Effect.fail(e2))),
             );
           });
         }),
@@ -2160,6 +2196,9 @@ export class PersonalLock {
         // lock, and every read of it, for the rest of the run)
         const inTime = Effect.flatMap(Effect.timeoutOption(cloudTakes, CLOUD_WRITE_MS), (o) => (o._tag === "Some" ? Effect.void : Effect.fail(cloudSilent()))); // timer: a deadline on what a call waits for
         yield* inTime;
+        // Record the exact Cloud-committed genesis so if station delivery fails (e.g. temporary refusal), retrying
+        // completes delivery of this exact root rather than creating an orphan root on Cloud.
+        this.#cloudGenesis.set(sub, { replace: replaceTarget, entry: e });
         const brought = this.#env.stations ? yield* Effect.result(this.#env.stations.bring(sub, chain, within, stated === null ? undefined : { ws: stated.ws, bodies: [stated.body] })) : null;
         if (brought !== null && brought._tag === "Failure") {
           if (brought.failure.code === "lock_refused") return yield* this.#lost(sub, seed, e, once, within, tries, brought.failure, true, of);
@@ -2167,6 +2206,7 @@ export class PersonalLock {
         }
         const taken = brought === null ? null : brought.success;
         if (typeof taken === "object" && taken !== null) this.#env.runner.fork(Effect.ignore(taken.later));
+        this.#cloudGenesis.delete(sub);
         return yield* landed;
       }
       // (a statement with its body, to its workspace's stations alone)
@@ -3122,6 +3162,7 @@ export class PersonalLock {
         yield* this.#retireTofuWalDurableUnlocked(sub);
         this.#pinned.delete(sub);
         this.#aside.delete(sub);
+        this.#cloudGenesis.delete(sub);
         // Clear any claimed TOFU pre-registration binding so `#heard` can never silently re-pin the forgotten lock
         // or an adversary root carrying this device's old pre-registration public key.
         this.#prereg.delete(sub);
@@ -4076,7 +4117,10 @@ export class PersonalLock {
       const toCloud = this.#env.cloud(sub, "POST", PATH, { entries: wal.chain, cas: true }).pipe(
         Effect.catch((err) => {
           if (err.code === "lock_exists") {
-            return Effect.andThen(this.clearTofuWal(sub), Effect.fail(this.#begunMeanwhile()));
+            return Effect.andThen(
+              this.clearTofuWal(sub),
+              Effect.andThen(this.#surfaceCloudLock(sub), Effect.fail(this.#begunMeanwhile())),
+            );
           }
           return Effect.fail(err);
         }),
@@ -4092,8 +4136,8 @@ export class PersonalLock {
       if (stations?.bringBatch) {
         const res = yield* stations.bringBatch(sub, wal.chain, within);
         if (res.refused !== null && res.took.length === 0) {
-          yield* this.clearTofuWal(sub);
-          // (refused by one, it may be on its way to another still)
+          // Cloud already committed `wal.chain`; keep WAL at `stage: "publishing"` so retrying after the station
+          // recovers (e.g. `person_full` or transient refusal) completes delivery of this exact root.
           this.#doubted.set(sub, this.#readNo.get(sub) ?? 0);
           return yield* Effect.fail(res.refused);
         }
@@ -4108,7 +4152,7 @@ export class PersonalLock {
       } else if (stations) {
         const brought = yield* Effect.result(stations.bring(sub, wal.chain, within));
         if (brought._tag === "Failure") {
-          if (brought.failure.code === "lock_refused") yield* this.clearTofuWal(sub);
+          // Cloud already committed `wal.chain`; retain WAL so retry completes delivery of the exact same root.
           this.#doubted.set(sub, this.#readNo.get(sub) ?? 0);
           return yield* Effect.fail(brought.failure);
         }

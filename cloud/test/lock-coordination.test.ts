@@ -154,12 +154,17 @@ test("personal lock CAS prevents silent second genesis, pushes stateless wakeups
     const st2Frames = await st2.drain();
     assert.equal(st2Frames.filter((f) => f.type === "person_lock").length, 0, "unrelated workspace station gets no person_lock");
 
-    // Idempotent retry heals a dropped station wakeup without duplicating /v1/events.
+    // Idempotent `cas: true` retry heals a dropped station wakeup without duplicating /v1/events;
+    // routine non-CAS mirror retries do NOT amplify station wakeups.
+    const mirrorRetry = await alice("POST", "/v1/me/personal-lock", { entries: [g1] });
+    assert.equal(mirrorRetry.status, 200);
+    assert.equal((await st1.drain()).filter((f) => f.type === "person_lock").length, 0, "non-CAS mirror retry does not amplify wakeups");
+
     const retry = await alice("POST", "/v1/me/personal-lock", { entries: [g1], cas: true });
     assert.equal(retry.status, 200);
     assert.equal((await aliceEvents.take()).filter((e) => e.type === "personal_lock").length, 0, "idempotent retry does not duplicate /v1/events");
     const st1Retry = await st1.drain();
-    assert.ok(st1Retry.some((f) => f.type === "person_lock" && f.sub === aliceSub), "idempotent retry re-emits stateless station wakeup");
+    assert.ok(st1Retry.some((f) => f.type === "person_lock" && f.sub === aliceSub), "idempotent cas retry re-emits stateless station wakeup");
 
     // Concurrent second genesis B is refused with 409 lock_exists + current chain A.
     const g2 = pEntry(aliceSub, k2, 0, null, "genesis", { sub: aliceSub, device: pDevice(k2, "22".repeat(32)) });
