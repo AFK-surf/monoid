@@ -1,0 +1,223 @@
+import "host_connects"
+import "host_http"
+import "host_runtime"
+import "net"
+
+extern "C" fn getpid() -> Int
+
+fn fail(w : World, msg : String) -> Int {
+  io_eprintln(w, "FAIL: " + msg)
+  1
+}
+
+fn write_all_nb(w : World, fd : Int, data : String) -> Bool {
+  let st = host_runtime::Stream::new(fd)
+  if !st.enqueue(data) { return false }
+  let mut tries = 0
+  while st.pending() > 0 && tries < 200 {
+    if !st.drain(w) { return false }
+    tries = tries + 1
+  }
+  st.pending() == 0
+}
+
+fn test_actor_and_routes(w : World, base : String) -> Result[Unit, String] {
+  host_connects::with_connects(w, base + "/actor", "", fn(h : host_connects::ConnectsHandle) -> Unit {
+    h.register_channel("sl-actor", host_connects::ConnectKind::Slack, true, "xoxb-actor", "")
+    debug_assert(h.mark_connected("sl-actor", "U_ACT"), "mark connected")
+    debug_assert(!h.record_error("sl-actor", "invalid_auth"), "actor stops on invalid_auth")
+    let ovs = h.overviews_json()
+    debug_assert(ovs.contains("sl-actor") && ovs.contains("\"authStopped\":true"), "actor overview json")
+
+    h.register_screen(host_connects::ScreenInfo::{
+      id: "desktop:0",
+      kind: "desktop",
+      title: "Main Display",
+      width: 1920,
+      height: 1080,
+      capture: true,
+      control: true,
+    })
+    let screens = h.list_screens()
+    debug_assert(screens.screens.length() == 1 && screens.screens[0].id == "desktop:0", "screens enumeration")
+
+    let routes = host_http::Routes::new()
+    host_connects::ConnectsRoutes::new(h).register(routes)
+  })
+}
+
+fn test_farview_child_lifecycle(w : World, base : String) -> Result[Unit, String] {
+  let mgr = host_connects::BrowserManager::new(base + "/fv", "/bin/sleep")
+  let d1 = host_connects::browser_chat_dir_path(base + "/fv", "chat:c-alpha")
+  let mut ok = true
+  scope(w, fn(s : Scope) -> Unit {
+    match mgr.handle_browser_tool(w, s, host_connects::BrowserToolRequest::{
+      session: "chat:c-alpha",
+      action: "endpoint",
+      tab: None,
+      url: Some("https://example.com"),
+      engine: Some(host_connects::BrowserEngine::Farview),
+    }) {
+      Ok(opened) => {
+        if !opened.ok || !opened.running || opened.tabs.length() != 1 || opened.chat_dir != d1 { ok = false }
+      }
+      Err(_) => { ok = false }
+    }
+    match mgr.handle_browser_tool(w, s, host_connects::BrowserToolRequest::{
+      session: "chat:c-alpha",
+      action: "stop",
+      tab: None,
+      url: None,
+      engine: None,
+    }) {
+      Ok(stopped) => {
+        if !stopped.ok || stopped.running || stopped.tabs.length() != 0 { ok = false }
+      }
+      Err(_) => { ok = false }
+    }
+  })
+  if ok { Ok(()) } else { Err("farview child lifecycle failed") }
+}
+
+fn test_drive_inotify_watch(w : World, base : String) -> Result[Unit, String] {
+  let watch_dir = base + "/watch"
+  if !fs_mkdir_p(w, watch_dir) { return Err("mkdir watch_dir failed") }
+  let tok = host_runtime::CancelToken::new()
+  let ev_ch : Channel[host_connects::DriveWatchEvent] = Channel::new(8)
+  let ready : Channel[Bool] = Channel::new(1)
+  let mut got_event = false
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let _ = host_connects::watch_drive_dir(w, watch_dir, tok, ev_ch, ready, 2000)
+    })
+    if ready.recv() == Some(true) {
+      let _ = fs_write(w, watch_dir + "/created.txt", "ping")
+      match ev_ch.recv() {
+        Some(ev) => {
+          if ev.changed && ev.seq >= 1L { got_event = true }
+        }
+        None => ()
+      }
+    }
+    host_runtime::cancel(tok)
+  })
+  if got_event { Ok(()) } else { Err("inotify did not fire") }
+}
+
+fn test_pty_duplex_before_eof(w : World) -> Result[Unit, String] {
+  let (client_fd, server_fd) = host_connects::make_socketpair()?
+  let tok = host_runtime::CancelToken::new()
+  let mut saw_head = false
+  let mut saw_state_init = false
+  let mut saw_state_resized = false
+  let mut saw_pty_output = false
+
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let mgr = host_connects::TerminalsManager::new()
+      let _ = host_connects::serve_terminal_view_stream(w, mgr, server_fd, tok, "/bin/sh", "alice", 3000)
+    })
+    let head = host_connects::TerminalHead::{
+      terminal: host_connects::TerminalHeadInner::{
+        cols: 80,
+        rows: 24,
+        control: Some(true),
+        taken: Some(true),
+        cwd: Some("/tmp"),
+        chat: None,
+      },
+    }
+    if !write_all_nb(w, client_fd, head.to_json() + "\n") {
+      host_runtime::cancel(tok)
+      return
+    }
+    let opened : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, tok)
+    let reactor = match opened {
+      Ok(r) => r
+      Err(_) => { host_runtime::cancel(tok); return }
+    }
+    let _ = reactor.add(w, client_fd, 1, net::EV_READ)
+    let mut rx = ""
+    let mut sent_input = false
+    let mut rounds = 0
+    while rounds < 40 && !saw_pty_output {
+      rounds = rounds + 1
+      let batch = match reactor.wait(w, 200) {
+        Ok(xs) => xs
+        Err(_) => break
+      }
+      for ev in batch {
+        match ev {
+          Source(_, _) => {
+            let sb = StringBuilder()
+            let n = tcp_read_nb(w, client_fd, sb, 16384)
+            if n > 0 { rx = rx + sb.to_string() }
+          }
+          _ => ()
+        }
+      }
+      if !saw_head {
+        let nl = rx.index_of("\n")
+        if nl >= 0 {
+          let line = rx.slice(0, nl)
+          rx = rx.slice(nl + 1, rx.length())
+          saw_head = line.contains("\"status\":200") && line.contains(host_connects::TERMINAL_CONTENT_TYPE)
+        }
+      }
+      if saw_head {
+        while true {
+          match host_connects::decode_terminal_frame(rx) {
+            Ok(Some((kind, payload, rest))) => {
+              rx = rest
+              if kind == host_connects::TERM_KIND_STATE {
+                if payload.contains("\"cols\":80") { saw_state_init = true }
+                if payload.contains("\"cols\":120") { saw_state_resized = true }
+              } else if kind == host_connects::TERM_KIND_OUT {
+                if payload.contains("N2C_PTY_OK") { saw_pty_output = true }
+              }
+            }
+            _ => break
+          }
+        }
+      }
+      if saw_state_init && !sent_input {
+        sent_input = true
+        let resize_msg = host_connects::TerminalSize::{ cols: 120, rows: 40 }
+        let frames = host_connects::encode_terminal_frame(host_connects::TERM_KIND_RESIZE, resize_msg.to_json()) +
+        host_connects::encode_terminal_frame(host_connects::TERM_KIND_INPUT, "echo N2C_PTY_OK\n")
+        let _ = write_all_nb(w, client_fd, frames)
+      }
+    }
+    reactor.close(w)
+    host_runtime::cancel(tok)
+  })
+  tcp_close(w, client_fd)
+  tcp_close(w, server_fd)
+  if !saw_head { return Err("missing 200 terminal response head before EOF") }
+  if !saw_state_init { return Err("missing initial 80x24 state frame") }
+  if !saw_state_resized { return Err("missing resized 120x40 state frame") }
+  if !saw_pty_output { return Err("missing echoed PTY stdout frame") }
+  Ok(())
+}
+
+pub fn main(w : World) -> Int {
+  let base = "/tmp/host_connects_int_" + getpid().to_string() + "_" + clock_monotonic_us().to_string()
+  if !fs_mkdir_p(w, base) { return fail(w, "mkdir base") }
+  match test_actor_and_routes(w, base) {
+    Ok(_) => io_println(w, "PASS: actor_and_routes")
+    Err(e) => return fail(w, e)
+  }
+  match test_farview_child_lifecycle(w, base) {
+    Ok(_) => io_println(w, "PASS: farview_child_lifecycle")
+    Err(e) => return fail(w, e)
+  }
+  match test_drive_inotify_watch(w, base) {
+    Ok(_) => io_println(w, "PASS: drive_inotify_watch")
+    Err(e) => return fail(w, e)
+  }
+  match test_pty_duplex_before_eof(w) {
+    Ok(_) => io_println(w, "PASS: pty_duplex_before_eof")
+    Err(e) => return fail(w, e)
+  }
+  0
+}

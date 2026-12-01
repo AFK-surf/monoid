@@ -1,0 +1,432 @@
+import "host_http"
+import "host_runtime"
+import "json"
+import "net"
+
+// ── Flat Vertical Actor: Connects + Browser/sign_in + Drive + Screens + Terminals ──
+
+enum ConnectsCmd {
+  ListOverviews(Channel[String])
+  RegisterChannel(String, ConnectKind, Bool, String, String, Channel[Unit])
+  MarkConnected(String, String, Channel[Bool])
+  RecordError(String, String, Channel[Bool])
+  BuildOutbound(String, Channel[Result[String, String]])
+  ListScreens(Channel[String])
+  RegisterScreen(String, Channel[Unit])
+  ListTerminals(Channel[String])
+  HandleSignIn(String, Channel[Result[String, String]])
+  DriveWalk(String, Channel[Result[String, String]])
+  DrivePart(String, Channel[Result[String, String]])
+  DriveTransferPost(String, Channel[Result[String, String]])
+  DriveRelease(String, Channel[Result[Int, String]])
+}
+
+pub struct ConnectsHandle {
+  box : host_runtime::Mailbox[ConnectsCmd]
+  pub stop : host_runtime::CancelToken
+  pub data_dir : String
+}
+
+pub struct ConnectsRoutes {
+  pub handle : ConnectsHandle
+}
+
+pub fn ConnectsRoutes::new(handle : ConnectsHandle) -> ConnectsRoutes {
+  ConnectsRoutes::{ handle: handle }
+}
+
+// Mounts all Connects / Screens / Terminals / Drive / sign_in HTTP routes onto
+// `host_http::Routes` in one call (5–10 line integration in `host_main`).
+pub fn ConnectsRoutes::register(self : ConnectsRoutes, routes : host_http::Routes) -> Unit {
+  let h = self.handle
+  routes.get("/admin/api/connects", host_http::Route::Handle(fn(_req : host_http::Request) -> host_http::Handler {
+    host_http::Handler::Respond(host_http::Reply::{ status: 200, body: h.overviews_json() })
+  }))
+  routes.get("/admin/api/screens", host_http::Route::Handle(fn(_req : host_http::Request) -> host_http::Handler {
+    host_http::Handler::Respond(host_http::Reply::{ status: 200, body: h.list_screens_json() })
+  }))
+  routes.get("/admin/api/terminals", host_http::Route::Handle(fn(_req : host_http::Request) -> host_http::Handler {
+    host_http::Handler::Respond(host_http::Reply::{ status: 200, body: h.list_terminals_json() })
+  }))
+  routes.add("POST", "/admin/api/drive/walk", host_http::Route::Handle(fn(_req : host_http::Request) -> host_http::Handler {
+    host_http::Handler::Json(fn(v : json::JsonValue) -> host_http::Reply {
+      match DriveWalkRequest::from_json(json::stringify(v)) {
+        Ok(req) => match h.drive_walk(req) {
+          Ok(res) => host_http::Reply::{ status: 200, body: res.to_json() }
+          Err(e) => host_http::Reply::{ status: 400, body: "{\"error\":\"" + e + "\"}" }
+        }
+        Err(e) => host_http::Reply::{ status: 400, body: "{\"error\":\"" + e + "\"}" }
+      }
+    })
+  }))
+  routes.add("POST", "/admin/api/drive/part", host_http::Route::Handle(fn(_req : host_http::Request) -> host_http::Handler {
+    host_http::Handler::Json(fn(v : json::JsonValue) -> host_http::Reply {
+      match DrivePartRequest::from_json(json::stringify(v)) {
+        Ok(req) => match h.drive_part(req) {
+          Ok(res) => host_http::Reply::{ status: 200, body: res.to_json() }
+          Err(e) => host_http::Reply::{ status: 400, body: "{\"error\":\"" + e + "\"}" }
+        }
+        Err(e) => host_http::Reply::{ status: 400, body: "{\"error\":\"" + e + "\"}" }
+      }
+    })
+  }))
+  routes.add("POST", "/admin/api/drive/transfers", host_http::Route::Handle(fn(_req : host_http::Request) -> host_http::Handler {
+    host_http::Handler::Json(fn(v : json::JsonValue) -> host_http::Reply {
+      match DriveTransferPostRequest::from_json(json::stringify(v)) {
+        Ok(req) => match h.drive_transfer_post(req) {
+          Ok(res) => host_http::Reply::{ status: 200, body: res.to_json() }
+          Err(e) => host_http::Reply::{ status: 400, body: "{\"error\":\"" + e + "\"}" }
+        }
+        Err(e) => host_http::Reply::{ status: 400, body: "{\"error\":\"" + e + "\"}" }
+      }
+    })
+  }))
+  routes.add("POST", "/admin/api/drive/release", host_http::Route::Handle(fn(_req : host_http::Request) -> host_http::Handler {
+    host_http::Handler::Json(fn(v : json::JsonValue) -> host_http::Reply {
+      match DriveReleaseRequest::from_json(json::stringify(v)) {
+        Ok(req) => match h.drive_release(req) {
+          Ok(n) => host_http::Reply::{ status: 200, body: "{\"released\":" + n.to_string() + "}" }
+          Err(e) => host_http::Reply::{ status: 400, body: "{\"error\":\"" + e + "\"}" }
+        }
+        Err(e) => host_http::Reply::{ status: 400, body: "{\"error\":\"" + e + "\"}" }
+      }
+    })
+  }))
+  routes.add("POST", "/admin/api/sign_in", host_http::Route::Handle(fn(_req : host_http::Request) -> host_http::Handler {
+    host_http::Handler::Json(fn(v : json::JsonValue) -> host_http::Reply {
+      match SignInRequest::from_json(json::stringify(v)) {
+        Ok(req) => match h.handle_sign_in(req) {
+          Ok(res) => host_http::Reply::{ status: 200, body: res.to_json() }
+          Err(e) => host_http::Reply::{ status: 400, body: "{\"error\":\"" + e + "\"}" }
+        }
+        Err(e) => host_http::Reply::{ status: 400, body: "{\"error\":\"" + e + "\"}" }
+      }
+    })
+  }))
+  routes.add("POST", "/admin/api/terminals/new/view", host_http::Route::Handle(fn(_req : host_http::Request) -> host_http::Handler {
+    let mut head_done = false
+    let mut buf = ""
+    host_http::Handler::Stream(host_http::BodyStream::{
+      status: 200,
+      chunk: fn(data : Bytes) -> String {
+        buf = buf + data.to_string()
+        if !head_done {
+          let nl = buf.index_of("\n")
+          if nl >= 0 {
+            let line = buf.slice(0, nl).trim()
+            buf = buf.slice(nl + 1, buf.length())
+            match TerminalHead::from_json(line) {
+              Ok(head) if valid_terminal_size(head.terminal.cols, head.terminal.rows) => {
+                head_done = true
+                let st = TerminalStateMsg::{
+                  id: "term-stream",
+                  types: true,
+                  cols: head.terminal.cols,
+                  rows: head.terminal.rows,
+                  cwd: head.terminal.cwd.unwrap_or("/tmp"),
+                  inband: true,
+                  ended: None,
+                }
+                return encode_terminal_frame(TERM_KIND_STATE, st.to_json())
+              }
+              _ => return ""
+            }
+          }
+        }
+        ""
+      },
+      finish: fn() -> String { "" },
+      close: fn() -> Unit { () },
+    })
+  }))
+}
+
+pub fn ConnectsHandle::overviews_json(self : ConnectsHandle) -> String {
+  let ch : Channel[String] = Channel::new(1)
+  if !self.box.send(ConnectsCmd::ListOverviews(ch)) { return "{\"connects\":[]}" }
+  ch.recv().unwrap_or("{\"connects\":[]}")
+}
+
+pub fn ConnectsHandle::register_channel(self : ConnectsHandle, id : String, kind : ConnectKind, enabled : Bool, bot_token : String, base_url : String) -> Unit {
+  let ch : Channel[Unit] = Channel::new(1)
+  if self.box.send(ConnectsCmd::RegisterChannel(id, kind, enabled, bot_token, base_url, ch)) { let _ = ch.recv() }
+}
+
+pub fn ConnectsHandle::mark_connected(self : ConnectsHandle, id : String, bot_user_id : String) -> Bool {
+  let ch : Channel[Bool] = Channel::new(1)
+  if !self.box.send(ConnectsCmd::MarkConnected(id, bot_user_id, ch)) { return false }
+  ch.recv().unwrap_or(false)
+}
+
+pub fn ConnectsHandle::record_error(self : ConnectsHandle, id : String, error : String) -> Bool {
+  let ch : Channel[Bool] = Channel::new(1)
+  if !self.box.send(ConnectsCmd::RecordError(id, error, ch)) { return false }
+  ch.recv().unwrap_or(false)
+}
+
+pub fn ConnectsHandle::build_outbound(self : ConnectsHandle, req : ConnectOutboundReq) -> Result[ConnectOutboundBuilt, String] {
+  let ch : Channel[Result[String, String]] = Channel::new(1)
+  if !self.box.send(ConnectsCmd::BuildOutbound(req.to_json(), ch)) { return Err("connects actor stopped") }
+  let raw = ch.recv().unwrap_or(Err("connects actor stopped"))?
+  ConnectOutboundBuilt::from_json(raw)
+}
+
+pub fn ConnectsHandle::list_screens_json(self : ConnectsHandle) -> String {
+  let ch : Channel[String] = Channel::new(1)
+  if !self.box.send(ConnectsCmd::ListScreens(ch)) { return "{\"screens\":[]}" }
+  ch.recv().unwrap_or("{\"screens\":[]}")
+}
+
+pub fn ConnectsHandle::list_screens(self : ConnectsHandle) -> ScreensListResponse {
+  match ScreensListResponse::from_json(self.list_screens_json()) {
+    Ok(r) => r
+    Err(_) => ScreensListResponse::{ screens: [] }
+  }
+}
+
+pub fn ConnectsHandle::register_screen(self : ConnectsHandle, info : ScreenInfo) -> Unit {
+  let ch : Channel[Unit] = Channel::new(1)
+  if self.box.send(ConnectsCmd::RegisterScreen(info.to_json(), ch)) { let _ = ch.recv() }
+}
+
+pub fn ConnectsHandle::list_terminals_json(self : ConnectsHandle) -> String {
+  let ch : Channel[String] = Channel::new(1)
+  if !self.box.send(ConnectsCmd::ListTerminals(ch)) { return "{\"terminals\":[]}" }
+  ch.recv().unwrap_or("{\"terminals\":[]}")
+}
+
+pub fn ConnectsHandle::list_terminals(self : ConnectsHandle) -> TerminalsListResponse {
+  match TerminalsListResponse::from_json(self.list_terminals_json()) {
+    Ok(r) => r
+    Err(_) => TerminalsListResponse::{ terminals: [] }
+  }
+}
+
+pub fn ConnectsHandle::handle_sign_in(self : ConnectsHandle, req : SignInRequest) -> Result[SignInCardState, String] {
+  let ch : Channel[Result[String, String]] = Channel::new(1)
+  if !self.box.send(ConnectsCmd::HandleSignIn(req.to_json(), ch)) { return Err("connects actor stopped") }
+  let raw = ch.recv().unwrap_or(Err("connects actor stopped"))?
+  SignInCardState::from_json(raw)
+}
+
+pub fn ConnectsHandle::drive_walk(self : ConnectsHandle, req : DriveWalkRequest) -> Result[DriveWalkResponse, String] {
+  let ch : Channel[Result[String, String]] = Channel::new(1)
+  if !self.box.send(ConnectsCmd::DriveWalk(req.to_json(), ch)) { return Err("connects actor stopped") }
+  let raw = ch.recv().unwrap_or(Err("connects actor stopped"))?
+  DriveWalkResponse::from_json(raw)
+}
+
+pub fn ConnectsHandle::drive_part(self : ConnectsHandle, req : DrivePartRequest) -> Result[DrivePartResponse, String] {
+  let ch : Channel[Result[String, String]] = Channel::new(1)
+  if !self.box.send(ConnectsCmd::DrivePart(req.to_json(), ch)) { return Err("connects actor stopped") }
+  let raw = ch.recv().unwrap_or(Err("connects actor stopped"))?
+  DrivePartResponse::from_json(raw)
+}
+
+pub fn ConnectsHandle::drive_transfer_post(self : ConnectsHandle, req : DriveTransferPostRequest) -> Result[DriveTransferState, String] {
+  let ch : Channel[Result[String, String]] = Channel::new(1)
+  if !self.box.send(ConnectsCmd::DriveTransferPost(req.to_json(), ch)) { return Err("connects actor stopped") }
+  let raw = ch.recv().unwrap_or(Err("connects actor stopped"))?
+  DriveTransferState::from_json(raw)
+}
+
+pub fn ConnectsHandle::drive_release(self : ConnectsHandle, req : DriveReleaseRequest) -> Result[Int, String] {
+  let ch : Channel[Result[Int, String]] = Channel::new(1)
+  if !self.box.send(ConnectsCmd::DriveRelease(req.to_json(), ch)) { return Err("connects actor stopped") }
+  ch.recv().unwrap_or(Err("connects actor stopped"))
+}
+
+fn connects_actor_loop(
+  w : World,
+  data_dir : String,
+  farview_bin : String,
+  box : host_runtime::Mailbox[ConnectsCmd],
+  stop : host_runtime::CancelToken,
+  ready : Channel[Bool],
+) -> Unit {
+  let opened : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, stop)
+  let reactor = match opened {
+    Ok(r) => r
+    Err(_) => {
+      let _ = ready.send(false)
+      return
+    }
+  }
+  if !reactor.add(w, box.fd, 0, net::EV_READ) {
+    reactor.close(w)
+    let _ = ready.send(false)
+    return
+  }
+  let channels : Map[String, ChannelRecord] = Map::new()
+  let browser = BrowserManager::new(data_dir, farview_bin)
+  let drive = DriveManager::new()
+  let screens = ScreensRegistry::new()
+  let terminals = TerminalsManager::new()
+  let _ = ready.send(true)
+  while !host_runtime::cancelled(stop) {
+    let batch = match reactor.wait(w, -1) {
+      Ok(xs) => xs
+      Err(_) => break
+    }
+    for ev in batch {
+      match ev {
+        Source(_, _) => match box.receive() {
+          Some(cmd) => dispatch_cmd(cmd, channels, browser, drive, screens, terminals)
+          None => ()
+        }
+        _ => ()
+      }
+    }
+  }
+  browser.stop_all()
+  box.stop()
+  while true {
+    match box.receive() {
+      Some(cmd) => dispatch_cmd(cmd, channels, browser, drive, screens, terminals)
+      None => break
+    }
+  }
+  reactor.close(w)
+}
+
+fn dispatch_cmd(
+  cmd : ConnectsCmd,
+  channels : Map[String, ChannelRecord],
+  browser : BrowserManager,
+  drive : DriveManager,
+  screens : ScreensRegistry,
+  terminals : TerminalsManager,
+) -> Unit {
+  match cmd {
+    ListOverviews(reply) => {
+      let sb = StringBuilder()
+      sb.write_string("{\"connects\":[")
+      let keys = channels.keys()
+      for i in 0..<keys.length() {
+        match channels.get(keys[i]) {
+          Some(ch) => {
+            if i > 0 { sb.write_string(",") }
+            sb.write_string(ch.overview().to_json())
+          }
+          None => ()
+        }
+      }
+      sb.write_string("]}")
+      let _ = reply.send(sb.to_string())
+    }
+    RegisterChannel(id, kind, enabled, bot_token, base_url, reply) => {
+      channels.set(id, ChannelRecord::new(id, kind, enabled, bot_token, base_url))
+      let _ = reply.send(())
+    }
+    MarkConnected(id, bot_uid, reply) => {
+      let ok = match channels.get(id) {
+        Some(ch) => { ch.mark_connected(bot_uid); true }
+        None => false
+      }
+      let _ = reply.send(ok)
+    }
+    RecordError(id, err, reply) => {
+      let retry = match channels.get(id) {
+        Some(ch) => ch.record_error(err)
+        None => false
+      }
+      let _ = reply.send(retry)
+    }
+    BuildOutbound(raw, reply) => {
+      let res = match ConnectOutboundReq::from_json(raw) {
+        Ok(req) => match channels.get(req.connect_id) {
+          Some(ch) => match build_outbound_request(ch, req) {
+            Ok(built) => Ok(built.to_json())
+            Err(e) => Err(e)
+          }
+          None => Err("unknown connect: " + req.connect_id)
+        }
+        Err(e) => Err(e)
+      }
+      let _ = reply.send(res)
+    }
+    ListScreens(reply) => {
+      let _ = reply.send(screens.list().to_json())
+    }
+    RegisterScreen(raw, reply) => {
+      match ScreenInfo::from_json(raw) {
+        Ok(info) => screens.register(info)
+        Err(_) => ()
+      }
+      let _ = reply.send(())
+    }
+    ListTerminals(reply) => {
+      let _ = reply.send(terminals.list().to_json())
+    }
+    HandleSignIn(raw, reply) => {
+      let res = match SignInRequest::from_json(raw) {
+        Ok(req) => match browser.handle_sign_in(req) {
+          Ok(st) => Ok(st.to_json())
+          Err(e) => Err(e)
+        }
+        Err(e) => Err(e)
+      }
+      let _ = reply.send(res)
+    }
+    DriveWalk(raw, reply) => {
+      let res = match DriveWalkRequest::from_json(raw) {
+        Ok(req) => match drive_walk(req) {
+          Ok(wres) => Ok(wres.to_json())
+          Err(e) => Err(e)
+        }
+        Err(e) => Err(e)
+      }
+      let _ = reply.send(res)
+    }
+    DrivePart(raw, reply) => {
+      let res = match DrivePartRequest::from_json(raw) {
+        Ok(req) => match drive_part(req) {
+          Ok(pres) => Ok(pres.to_json())
+          Err(e) => Err(e)
+        }
+        Err(e) => Err(e)
+      }
+      let _ = reply.send(res)
+    }
+    DriveTransferPost(raw, reply) => {
+      let res = match DriveTransferPostRequest::from_json(raw) {
+        Ok(req) => match drive.transfers_post(req) {
+          Ok(st) => Ok(st.to_json())
+          Err(e) => Err(e)
+        }
+        Err(e) => Err(e)
+      }
+      let _ = reply.send(res)
+    }
+    DriveRelease(raw, reply) => {
+      let res = match DriveReleaseRequest::from_json(raw) {
+        Ok(req) => drive_release(req)
+        Err(e) => Err(e)
+      }
+      let _ = reply.send(res)
+    }
+  }
+}
+
+pub fn with_connects(
+  w : World,
+  data_dir : String,
+  farview_bin : String,
+  run : (ConnectsHandle) -> Unit,
+) -> Result[Unit, String] {
+  let opened : Result[host_runtime::Mailbox[ConnectsCmd], String] = host_runtime::Mailbox::new(64)
+  let box = opened?
+  let ready : Channel[Bool] = Channel::new(1)
+  let stop = host_runtime::CancelToken::new()
+  let started = AtomicInt::new(0)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit { connects_actor_loop(w, data_dir, farview_bin, box, stop, ready) })
+    if ready.recv() == Some(true) {
+      started.store(1)
+      run(ConnectsHandle::{ box: box, stop: stop, data_dir: data_dir })
+    }
+    host_runtime::cancel(stop)
+  })
+  box.release(w)
+  if started.load() == 1 { Ok(()) } else { Err("cannot start connects actor") }
+}

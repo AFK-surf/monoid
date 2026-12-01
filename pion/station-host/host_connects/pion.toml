@@ -1,0 +1,19 @@
+[package]
+name = "host_connects"
+version = "0.1.0"
+
+[dependencies]
+host_runtime = { path = "../host_runtime" }
+host_http = { path = "../host_http" }
+base_codec = { path = "../../base/packages/base_codec" }
+base64 = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "base64-v0.1.0", subdir = "packages/base64" }
+crypto = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "crypto-v0.4.1", subdir = "packages/crypto" }
+http = { git = "https://github.com/AFK-surf/pion.git", rev = "eb21eeb966c894a3ee89db022247bab3566dd626", subdir = "std/http" }
+http1 = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "http1-v0.1.0", subdir = "packages/http1" }
+json = { git = "https://github.com/AFK-surf/pion.git", rev = "eb21eeb966c894a3ee89db022247bab3566dd626", subdir = "std/json" }
+net = { git = "https://github.com/AFK-surf/pion.git", rev = "eb21eeb966c894a3ee89db022247bab3566dd626", subdir = "std/net" }
+proc = { git = "https://github.com/AFK-surf/pion.git", rev = "eb21eeb966c894a3ee89db022247bab3566dd626", subdir = "std/proc" }
+
+[link.linux]
+c_sources = ["native/connects_sys.c"]
+libs = ["pthread", "util"]

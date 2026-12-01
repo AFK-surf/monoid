@@ -1,0 +1,399 @@
+import "base64"
+import "host_runtime"
+import "net"
+
+extern "C" fn hc_fs_stat(root : Ptr, rel : Ptr, out_size : Ptr, out_mtime_ms : Ptr) -> Int
+extern "C" fn hc_fs_mkdir(root : Ptr, rel : Ptr) -> Int
+extern "C" fn hc_fs_unlink(root : Ptr, rel : Ptr, is_dir : Int) -> Int
+extern "C" fn hc_fs_read_at(root : Ptr, rel : Ptr, offset : Int64, length : Int, out_len : Ptr, out_total : Ptr) -> Ptr
+extern "C" fn hc_fs_write_at(root : Ptr, rel : Ptr, offset : Int64, data : Ptr, len : Int, create_flag : Int, truncate_flag : Int) -> Int64
+extern "C" fn hc_fs_list(root : Ptr, rel : Ptr, out_len : Ptr) -> Ptr
+extern "C" fn hc_watch_open() -> Int
+extern "C" fn hc_watch_add(ifd : Int, path : Ptr) -> Int
+extern "C" fn hc_watch_drain(ifd : Int) -> Int
+
+pub let DRIVE_MAX_READ : Int = 262144
+pub let DRIVE_MOST_ITEMS : Int = 100000
+
+// Validates a relative path strictly before passing to openat/O_NOFOLLOW C layer.
+pub fn validate_drive_rel(rel : String, allow_empty : Bool) -> Result[String, String] {
+  if rel == "" {
+    return if allow_empty { Ok("") } else { Err("empty path") }
+  }
+  if rel.code_unit_at(0) == 47 { return Err("path traversal: absolute path forbidden") }
+  for i in 0..<rel.length() {
+    if rel.code_unit_at(i) == 0 { return Err("path traversal: NUL byte forbidden") }
+  }
+  let parts = rel.split("/")
+  for seg in parts {
+    if seg == "" || seg == "." || seg == ".." {
+      return Err("path traversal: forbidden path segment")
+    }
+  }
+  Ok(rel)
+}
+
+pub fn validate_drive_name(name : String) -> Result[String, String] {
+  if name == "" || name == "." || name == ".." { return Err("invalid name") }
+  for i in 0..<name.length() {
+    let c = name.code_unit_at(i)
+    if c == 47 || c == 0 { return Err("invalid name: separator or NUL forbidden") }
+  }
+  Ok(name)
+}
+
+fn join_rel(a : String, b : String) -> String {
+  if a == "" { b } else if b == "" { a } else { a + "/" + b }
+}
+
+fn stat_rel(root : String, rel : String) -> Result[(Int, Int64), String] {
+  let _ = validate_drive_rel(rel, true)?
+  let sz_p = ptr_alloc(8L)
+  let mt_p = ptr_alloc(8L)
+  let rc = hc_fs_stat(root.as_cstr(), rel.as_cstr(), sz_p, mt_p)
+  let sz = ptr_read_i64(sz_p, 0L)
+  ptr_free(sz_p)
+  ptr_free(mt_p)
+  if rc < 0 { return Err("drive stat denied or missing (errno=" + (-rc).to_string() + ")") }
+  Ok((rc, sz))
+}
+
+fn list_dir_entries(root : String, rel : String) -> Result[Array[(Bool, Int64, String)], String] {
+  let _ = validate_drive_rel(rel, true)?
+  let len_p = ptr_alloc(4L)
+  let p = hc_fs_list(root.as_cstr(), rel.as_cstr(), len_p)
+  let n = if ptr_is_null(p) { 0 } else { ptr_read_i32(len_p, 0L) }
+  ptr_free(len_p)
+  if ptr_is_null(p) { return Err("drive list denied or not a directory") }
+  let raw = if n > 0 { bytes_from_ptr(p, n).to_string() } else { "" }
+  ptr_free(p)
+  let out : Array[(Bool, Int64, String)] = []
+  if raw == "" { return Ok(out) }
+  for line in raw.split("\n") {
+    if line == "" { continue }
+    let cols = line.split("\t")
+    if cols.length() >= 3 {
+      let is_dir = cols[0] == "D"
+      let sz = parse_i64_decimal(cols[1])
+      out.push((is_dir, sz, cols[2]))
+    }
+  }
+  Ok(out)
+}
+
+fn parse_i64_decimal(s : String) -> Int64 {
+  let mut v = 0L
+  for i in 0..<s.length() {
+    let d = s.code_unit_at(i) - 48
+    if d >= 0 && d <= 9 { v = v * 10L + d.to_int64() }
+  }
+  v
+}
+
+// ── Drive: walk / part / transfers.post / release ──
+
+pub fn drive_walk(req : DriveWalkRequest) -> Result[DriveWalkResponse, String] {
+  let base = validate_drive_rel(req.path, true)?
+  let items : Array[DriveItem] = []
+  for name in req.names {
+    let _ = validate_drive_name(name)?
+    let rel = join_rel(base, name)
+    let (kind, sz) = stat_rel(req.root, rel)?
+    if kind == 2 {
+      walk_dir_rec(req.root, base, name, items)?
+    } else {
+      if items.length() >= DRIVE_MOST_ITEMS { return Err("too many items") }
+      items.push(DriveItem::{ path: name, dir: false, size: sz })
+    }
+  }
+  Ok(DriveWalkResponse::{ items: items })
+}
+
+fn walk_dir_rec(root : String, base : String, rel_from_base : String, items : Array[DriveItem]) -> Result[Unit, String] {
+  if items.length() >= DRIVE_MOST_ITEMS { return Err("too many items") }
+  items.push(DriveItem::{ path: rel_from_base, dir: true, size: 0L })
+  let full_rel = join_rel(base, rel_from_base)
+  let entries = list_dir_entries(root, full_rel)?
+  for entry in entries {
+    let (is_dir, sz, name) = entry
+    let child_rel = join_rel(rel_from_base, name)
+    if is_dir {
+      walk_dir_rec(root, base, child_rel, items)?
+    } else {
+      if items.length() >= DRIVE_MOST_ITEMS { return Err("too many items") }
+      items.push(DriveItem::{ path: child_rel, dir: false, size: sz })
+    }
+  }
+  Ok(())
+}
+
+pub fn drive_part(req : DrivePartRequest) -> Result[DrivePartResponse, String] {
+  let rel = validate_drive_rel(req.path, false)?
+  if req.offset < 0L { return Err("negative offset") }
+  match req.data_base64 {
+    Some(b64) => {
+      let decoded = match base64::decode(b64) {
+        Ok(b) => b
+        Err(_) => return Err("invalid base64 payload")
+      }
+      let create_flag = if req.create == Some(true) { 1 } else { 0 }
+      let truncate_flag = if req.truncate == Some(true) { 1 } else { 0 }
+      let s = decoded.to_string()
+      let new_size = hc_fs_write_at(req.root.as_cstr(), rel.as_cstr(), req.offset, s.as_cstr(), decoded.length(), create_flag, truncate_flag)
+      if new_size < 0L { return Err("drive write denied (errno=" + (-new_size).to_string() + ")") }
+      Ok(DrivePartResponse::{ path: rel, offset: req.offset, size: new_size, data_base64: None })
+    }
+    None => {
+      let want = req.length.unwrap_or(DRIVE_MAX_READ)
+      let capped = if want <= 0 { 0 } else if want > DRIVE_MAX_READ { DRIVE_MAX_READ } else { want }
+      let out_len_p = ptr_alloc(4L)
+      let out_tot_p = ptr_alloc(8L)
+      let p = hc_fs_read_at(req.root.as_cstr(), rel.as_cstr(), req.offset, capped, out_len_p, out_tot_p)
+      let got = if ptr_is_null(p) { 0 } else { ptr_read_i32(out_len_p, 0L) }
+      let total = ptr_read_i64(out_tot_p, 0L)
+      ptr_free(out_len_p)
+      ptr_free(out_tot_p)
+      if ptr_is_null(p) { return Err("drive read denied or missing") }
+      let bytes = if got > 0 { bytes_from_ptr(p, got) } else { Bytes::new(0) }
+      ptr_free(p)
+      Ok(DrivePartResponse::{
+        path: rel,
+        offset: req.offset,
+        size: total,
+        data_base64: Some(base64::encode(bytes)),
+      })
+    }
+  }
+}
+
+fn remove_tree_rel(root : String, rel : String) -> Result[Unit, String] {
+  let (kind, _) = stat_rel(root, rel)?
+  if kind == 2 {
+    let entries = list_dir_entries(root, rel)?
+    for entry in entries {
+      let (_, _, name) = entry
+      remove_tree_rel(root, join_rel(rel, name))?
+    }
+    let rc = hc_fs_unlink(root.as_cstr(), rel.as_cstr(), 1)
+    if rc < 0 { return Err("drive rmdir failed (errno=" + (-rc).to_string() + ")") }
+  } else {
+    let rc = hc_fs_unlink(root.as_cstr(), rel.as_cstr(), 0)
+    if rc < 0 { return Err("drive unlink failed (errno=" + (-rc).to_string() + ")") }
+  }
+  Ok(())
+}
+
+pub fn drive_release(req : DriveReleaseRequest) -> Result[Int, String] {
+  let base = validate_drive_rel(req.path, true)?
+  let mut removed = 0
+  for name in req.names {
+    let _ = validate_drive_name(name)?
+    let rel = join_rel(base, name)
+    remove_tree_rel(req.root, rel)?
+    removed = removed + 1
+  }
+  Ok(removed)
+}
+
+fn last_dot_index(s : String) -> Int {
+  let mut idx = -1
+  for i in 0..<s.length() {
+    if s.code_unit_at(i) == 46 { idx = i }
+  }
+  idx
+}
+
+fn pick_free_name(root : String, base : String, name : String, is_dir : Bool) -> String {
+  let dot = if is_dir { -1 } else { last_dot_index(name) }
+  let (stem, ext) = if dot > 0 { (name.slice(0, dot), name.slice(dot, name.length())) } else { (name, "") }
+  let mut n = 2
+  while n < 1000 {
+    let cand = stem + " " + n.to_string() + ext
+    match stat_rel(root, join_rel(base, cand)) {
+      Err(_) => return cand
+      Ok(_) => n = n + 1
+    }
+  }
+  stem + " copy" + ext
+}
+
+pub struct DriveManager {
+  pub transfers : Map[String, DriveTransferState]
+  mut next_id : Int
+}
+
+pub fn DriveManager::new() -> DriveManager {
+  DriveManager::{ transfers: Map::new(), next_id: 1 }
+}
+
+pub fn DriveManager::transfers_post(self : DriveManager, req : DriveTransferPostRequest) -> Result[DriveTransferState, String] {
+  let from_base = validate_drive_rel(req.from_path, true)?
+  let to_base = validate_drive_rel(req.to_path, true)?
+  let (to_kind, _) = stat_rel(req.to_root, to_base)?
+  if to_kind != 2 { return Err("destination is not a directory") }
+  let walked = drive_walk(DriveWalkRequest::{ root: req.from_root, path: from_base, names: req.names })?
+  let id = "tr-" + self.next_id.to_string()
+  self.next_id = self.next_id + 1
+  let mut total_bytes = 0L
+  for item in walked.items {
+    if !item.dir { total_bytes = total_bytes + item.size }
+  }
+  let placed : Map[String, String] = Map::new()
+  let skipped : Map[String, Bool] = Map::new()
+  for name in req.names {
+    let dest_rel = join_rel(to_base, name)
+    match stat_rel(req.to_root, dest_rel) {
+      Ok((existing_kind, _)) => {
+        match req.conflicts.get(name) {
+          Some(Skip) => { skipped.set(name, true) }
+          Some(Keep) => {
+            let free = pick_free_name(req.to_root, to_base, name, existing_kind == 2)
+            placed.set(name, free)
+          }
+          _ => {
+            let _ = remove_tree_rel(req.to_root, dest_rel)
+            placed.set(name, name)
+          }
+        }
+      }
+      Err(_) => placed.set(name, name)
+    }
+  }
+  let mut done = 0
+  let mut copied = 0L
+  for item in walked.items {
+    let slash = item.path.index_of("/")
+    let top_name = if slash < 0 { item.path } else { item.path.slice(0, slash) }
+    if skipped.get(top_name) == Some(true) {
+      done = done + 1
+      continue
+    }
+    let mapped_top = placed.get(top_name).unwrap_or(top_name)
+    let mapped_rel = if slash < 0 { mapped_top } else { mapped_top + item.path.slice(slash, item.path.length()) }
+    let src_rel = join_rel(from_base, item.path)
+    let dst_rel = join_rel(to_base, mapped_rel)
+    if item.dir {
+      let rc = hc_fs_mkdir(req.to_root.as_cstr(), dst_rel.as_cstr())
+      if rc < 0 && rc != -17 { return Err("drive mkdir failed (errno=" + (-rc).to_string() + ")") }
+    } else {
+      let mut off = 0L
+      let mut first = true
+      while off < item.size || first {
+        let part = drive_part(DrivePartRequest::{
+          root: req.from_root,
+          path: src_rel,
+          offset: off,
+          length: Some(DRIVE_MAX_READ),
+          data_base64: None,
+          create: None,
+          truncate: None,
+        })?
+        let b64 = part.data_base64.unwrap_or("")
+        let _ = drive_part(DrivePartRequest::{
+          root: req.to_root,
+          path: dst_rel,
+          offset: off,
+          length: None,
+          data_base64: Some(b64),
+          create: Some(first),
+          truncate: Some(true),
+        })?
+        let decoded_len = match base64::decode(b64) { Ok(b) => b.length().to_int64(); Err(_) => 0L }
+        off = off + decoded_len
+        copied = copied + decoded_len
+        first = false
+        if decoded_len == 0L { break }
+      }
+    }
+    done = done + 1
+  }
+  if req.move_files {
+    let to_release : Array[String] = []
+    for name in req.names {
+      if skipped.get(name) != Some(true) { to_release.push(name) }
+    }
+    if to_release.length() > 0 {
+      let _ = drive_release(DriveReleaseRequest::{ root: req.from_root, path: from_base, names: to_release })?
+    }
+  }
+  let st = DriveTransferState::{
+    id: id,
+    state: DriveTransferStatus::Done,
+    count: walked.items.length(),
+    done: done,
+    total: total_bytes,
+    copied: copied,
+    error: None,
+  }
+  self.transfers.set(id, st)
+  Ok(st)
+}
+
+// ── Directory Change Watcher (inotify + host_runtime::Reactor + CancelToken) ──
+
+pub fn watch_drive_dir(
+  w : World,
+  dir : String,
+  token : host_runtime::CancelToken,
+  events : Channel[DriveWatchEvent],
+  ready : Channel[Bool],
+  timeout_ms : Int,
+) -> Result[Unit, String] {
+  let ifd = hc_watch_open()
+  if ifd < 0 {
+    let _ = ready.send(false)
+    events.close()
+    return Err("cannot open inotify watcher")
+  }
+  let wd = hc_watch_add(ifd, dir.as_cstr())
+  if wd < 0 {
+    tcp_close(w, ifd)
+    let _ = ready.send(false)
+    events.close()
+    return Err("cannot watch directory: " + dir)
+  }
+  let opened : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, token)
+  let reactor = match opened {
+    Ok(r) => r
+    Err(e) => {
+      tcp_close(w, ifd)
+      let _ = ready.send(false)
+      events.close()
+      return Err(e)
+    }
+  }
+  if !reactor.add(w, ifd, 1, net::EV_READ) {
+    reactor.close(w)
+    tcp_close(w, ifd)
+    let _ = ready.send(false)
+    events.close()
+    return Err("cannot register watcher in reactor")
+  }
+  let _ = ready.send(true)
+  let mut seq = 0L
+  while !host_runtime::cancelled(token) {
+    let batch = match reactor.wait(w, timeout_ms) {
+      Ok(xs) => xs
+      Err(_) => break
+    }
+    let mut stop_now = false
+    for ev in batch {
+      match ev {
+        Cancelled => { stop_now = true }
+        Timeout => { stop_now = true }
+        Source(_, _) => {
+          let n = hc_watch_drain(ifd)
+          if n > 0 {
+            seq = seq + 1L
+            let _ = events.send(DriveWatchEvent::{ dir: dir, seq: seq, changed: true })
+          }
+        }
+      }
+    }
+    if stop_now { break }
+  }
+  reactor.close(w)
+  tcp_close(w, ifd)
+  events.close()
+  Ok(())
+}

@@ -1,0 +1,354 @@
+import "crypto"
+import "host_runtime"
+import "proc"
+
+pub let BROWSER_TOOL_NAME : String = "browser"
+pub let SIGN_IN_TOOL_NAME : String = "sign_in"
+
+// Matches Node `station/src/browser/farview.ts`: sha256(session).slice(0, 24).
+pub fn browser_chat_dir_name(session : String) -> String {
+  let hex = crypto::sha256_hex(session.to_bytes())
+  if hex.length() >= 24 { hex.slice(0, 24) } else { hex }
+}
+
+pub fn browser_chat_dir_path(data_dir : String, session : String) -> String {
+  data_dir + "/browser/farview/" + browser_chat_dir_name(session)
+}
+
+pub struct FarviewTabProc {
+  pub id : String
+  pub session : String
+  pub chat_dir : String
+  pub url : String
+  pub agent_port : Int
+  pub token : host_runtime::CancelToken
+  pub exited : AtomicInt
+}
+
+pub struct BrowserManager {
+  pub data_dir : String
+  pub farview_bin : String
+  engines : Map[String, BrowserEngine]
+  tabs : Map[String, Array[FarviewTabProc]]
+  sign_ins : Map[String, SignInCardState]
+  mut next_card_seq : Int
+  mut next_tab_seq : Int
+  mut next_port : Int
+}
+
+pub fn BrowserManager::new(data_dir : String, farview_bin : String) -> BrowserManager {
+  BrowserManager::{
+    data_dir: data_dir,
+    farview_bin: farview_bin,
+    engines: Map::new(),
+    tabs: Map::new(),
+    sign_ins: Map::new(),
+    next_card_seq: 1,
+    next_tab_seq: 1,
+    next_port: 19200,
+  }
+}
+
+pub fn BrowserManager::engine_for(self : BrowserManager, session : String) -> BrowserEngine {
+  match self.engines.get(session) {
+    Some(e) => e
+    None => if self.farview_bin != "" { BrowserEngine::Farview } else { BrowserEngine::Chrome }
+  }
+}
+
+pub fn BrowserManager::tabs_info(self : BrowserManager, session : String) -> Array[FarviewTabInfo] {
+  let out : Array[FarviewTabInfo] = []
+  match self.tabs.get(session) {
+    Some(list) => {
+      for t in list {
+        out.push(FarviewTabInfo::{
+          id: t.id,
+          title: "",
+          url: t.url,
+          agent_port: t.agent_port,
+          chat_dir: t.chat_dir,
+          running: t.exited.load() == 0 && !host_runtime::cancelled(t.token),
+        })
+      }
+    }
+    None => ()
+  }
+  out
+}
+
+fn spawn_farview_worker(w : World, s : Scope, bin : String, chat_dir : String, tab : FarviewTabProc) -> Result[Unit, String] {
+  if !fs_mkdir_p(w, chat_dir + "/profile") { return Err("cannot create isolated chat_dir") }
+  let profile_dir = chat_dir + "/profile"
+  let tab_id = tab.id
+  let tok = tab.token
+  let exited = tab.exited
+  spawn(s, fn() -> Unit {
+    let argv = [bin, "--tab", "--profile-dir", profile_dir, "--tab-id", tab_id]
+    let opts = proc::spawn_options()
+    let _ = host_runtime::with_child(w, argv, opts, fn(_child : proc::Child) -> Result[Unit, String] {
+      let opened : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, tok)
+      match opened {
+        Ok(reactor) => {
+          while !host_runtime::cancelled(tok) {
+            match reactor.wait(w, 250) {
+              Ok(events) => {
+                let mut stop_now = false
+                for ev in events {
+                  match ev {
+                    Cancelled => { stop_now = true }
+                    _ => ()
+                  }
+                }
+                if stop_now { break }
+              }
+              Err(_) => break
+            }
+          }
+          reactor.close(w)
+        }
+        Err(_) => ()
+      }
+      Ok(())
+    })
+    exited.store(1)
+  })
+  Ok(())
+}
+
+// Handles the `browser` MCP tool contract: endpoint, tabs, status, open, close, stop.
+// When `farview_bin` is configured and `scope_opt` is provided, `endpoint`/`open` launches
+// a real Farview child process via `host_runtime::with_child` + `CancelToken`.
+pub fn BrowserManager::handle_browser_tool(self : BrowserManager, w : World, s : Scope, req : BrowserToolRequest) -> Result[BrowserToolResponse, String] {
+  if req.session == "" { return Err("session is required") }
+  match req.engine {
+    Some(e) => self.engines.set(req.session, e)
+    None => ()
+  }
+  let engine = self.engine_for(req.session)
+  let chat_dir = browser_chat_dir_path(self.data_dir, req.session)
+  let action = if req.action == "" { "endpoint" } else { req.action }
+  if action == "endpoint" || action == "open" {
+    let existing = self.tabs.get(req.session).unwrap_or([])
+    let need_spawn = action == "open" || existing.length() == 0
+    if need_spawn {
+      let tab_id = "tab-" + self.next_tab_seq.to_string()
+      self.next_tab_seq = self.next_tab_seq + 1
+      let port = self.next_port
+      self.next_port = self.next_port + 1
+      let url = req.url.unwrap_or("about:blank")
+      let tok = host_runtime::CancelToken::new()
+      let tab = FarviewTabProc::{
+        id: tab_id,
+        session: req.session,
+        chat_dir: chat_dir,
+        url: url,
+        agent_port: port,
+        token: tok,
+        exited: AtomicInt::new(0),
+      }
+      if self.farview_bin != "" {
+        spawn_farview_worker(w, s, self.farview_bin, chat_dir, tab)?
+      } else {
+        if !fs_mkdir_p(w, chat_dir + "/profile") { return Err("cannot create isolated chat_dir") }
+      }
+      existing.push(tab)
+      self.tabs.set(req.session, existing)
+    }
+    let infos = self.tabs_info(req.session)
+    return Ok(BrowserToolResponse::{
+      ok: true,
+      engine: engine,
+      chat_dir: chat_dir,
+      running: infos.length() > 0,
+      message: "browser ready in " + chat_dir,
+      tabs: infos,
+    })
+  }
+  if action == "tabs" || action == "status" {
+    let infos = self.tabs_info(req.session)
+    let mut any_running = false
+    for t in infos {
+      if t.running { any_running = true }
+    }
+    return Ok(BrowserToolResponse::{
+      ok: true,
+      engine: engine,
+      chat_dir: chat_dir,
+      running: any_running,
+      message: if any_running { "running" } else { "stopped" },
+      tabs: infos,
+    })
+  }
+  if action == "close" {
+    let target = match req.tab { Some(id) if id != "" => id; _ => return Err("close requires tab id") }
+    let list = self.tabs.get(req.session).unwrap_or([])
+    let kept : Array[FarviewTabProc] = []
+    let mut found = false
+    for t in list {
+      if t.id == target {
+        found = true
+        host_runtime::cancel(t.token)
+      } else {
+        kept.push(t)
+      }
+    }
+    if !found { return Err("no such tab: " + target) }
+    self.tabs.set(req.session, kept)
+    return Ok(BrowserToolResponse::{
+      ok: true,
+      engine: engine,
+      chat_dir: chat_dir,
+      running: kept.length() > 0,
+      message: "closed " + target,
+      tabs: self.tabs_info(req.session),
+    })
+  }
+  if action == "stop" {
+    self.stop_session(req.session)
+    return Ok(BrowserToolResponse::{
+      ok: true,
+      engine: engine,
+      chat_dir: chat_dir,
+      running: false,
+      message: "stopped",
+      tabs: [],
+    })
+  }
+  Err("unknown browser action: " + action)
+}
+
+pub fn BrowserManager::stop_session(self : BrowserManager, session : String) -> Unit {
+  match self.tabs.get(session) {
+    Some(list) => {
+      for t in list {
+        host_runtime::cancel(t.token)
+      }
+    }
+    None => ()
+  }
+  let _ = self.tabs.remove(session)
+}
+
+pub fn BrowserManager::stop_all(self : BrowserManager) -> Unit {
+  for k in self.tabs.keys() {
+    match self.tabs.get(k) {
+      Some(list) => {
+        for t in list {
+          host_runtime::cancel(t.token)
+        }
+      }
+      None => ()
+    }
+  }
+  self.tabs.clear()
+}
+
+// ── sign_in MCP Tool Contract (create / reask / done / stuck / cancel) ──
+
+fn sign_in_key(session : String, site : String) -> String {
+  session + "\n" + site
+}
+
+pub fn BrowserManager::handle_sign_in(self : BrowserManager, req : SignInRequest) -> Result[SignInCardState, String] {
+  if req.session == "" || req.site == "" { return Err("session and site are required") }
+  let key = sign_in_key(req.session, req.site)
+  let chat_dir = browser_chat_dir_path(self.data_dir, req.session)
+  if req.cancel == Some(true) {
+    let existing = match self.sign_ins.get(key) {
+      Some(c) => c
+      None => return Err("no open sign_in for " + req.site)
+    }
+    let closed = SignInCardState::{
+      id: existing.id,
+      session: existing.session,
+      site: existing.site,
+      chat_dir: existing.chat_dir,
+      status: SignInStatus::Cancelled,
+      card_open: false,
+      reason: existing.reason,
+      tab: existing.tab,
+      message: "sign_in card withdrawn for " + req.site,
+    }
+    self.sign_ins.set(key, closed)
+    return Ok(closed)
+  }
+  if req.done == Some(true) {
+    let existing = match self.sign_ins.get(key) {
+      Some(c) => c
+      None => return Err("no open sign_in for " + req.site)
+    }
+    let done_card = SignInCardState::{
+      id: existing.id,
+      session: existing.session,
+      site: existing.site,
+      chat_dir: existing.chat_dir,
+      status: SignInStatus::Completed,
+      card_open: false,
+      reason: existing.reason,
+      tab: existing.tab,
+      message: "sign_in completed for " + req.site,
+    }
+    self.sign_ins.set(key, done_card)
+    return Ok(done_card)
+  }
+  match req.stuck {
+    Some(what) if what != "" => {
+      let existing = match self.sign_ins.get(key) {
+        Some(c) => c
+        None => return Err("no open sign_in for " + req.site)
+      }
+      let stuck_card = SignInCardState::{
+        id: existing.id,
+        session: existing.session,
+        site: existing.site,
+        chat_dir: existing.chat_dir,
+        status: SignInStatus::Stuck,
+        card_open: true,
+        reason: Some(what),
+        tab: existing.tab,
+        message: "sign_in stuck: " + what,
+      }
+      self.sign_ins.set(key, stuck_card)
+      return Ok(stuck_card)
+    }
+    _ => ()
+  }
+  if req.reask == Some(true) {
+    let existing = match self.sign_ins.get(key) {
+      Some(c) => c
+      None => return Err("no sign_in to reask for " + req.site)
+    }
+    let reopened = SignInCardState::{
+      id: existing.id,
+      session: existing.session,
+      site: existing.site,
+      chat_dir: existing.chat_dir,
+      status: SignInStatus::Pending,
+      card_open: true,
+      reason: existing.reason,
+      tab: existing.tab,
+      message: "reasked sign_in card " + existing.id,
+    }
+    self.sign_ins.set(key, reopened)
+    return Ok(reopened)
+  }
+  let id = "signin-" + self.next_card_seq.to_string()
+  self.next_card_seq = self.next_card_seq + 1
+  let card = SignInCardState::{
+    id: id,
+    session: req.session,
+    site: req.site,
+    chat_dir: chat_dir,
+    status: SignInStatus::Pending,
+    card_open: true,
+    reason: req.reason,
+    tab: req.tab,
+    message: "created sign_in card " + id + " for " + req.site,
+  }
+  self.sign_ins.set(key, card)
+  Ok(card)
+}
+
+pub fn BrowserManager::get_sign_in(self : BrowserManager, session : String, site : String) -> Option[SignInCardState] {
+  self.sign_ins.get(sign_in_key(session, site))
+}

@@ -1,0 +1,9 @@
+[package]
+name = "connects_integration"
+version = "0.1.0"
+
+[dependencies]
+host_connects = { path = ".." }
+host_http = { path = "../../host_http" }
+host_runtime = { path = "../../host_runtime" }
+net = { git = "https://github.com/AFK-surf/pion.git", rev = "eb21eeb966c894a3ee89db022247bab3566dd626", subdir = "std/net" }

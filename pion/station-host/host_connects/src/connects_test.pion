@@ -1,0 +1,442 @@
+import "base64"
+
+extern "C" fn hc_symlink(target : Ptr, linkpath : Ptr) -> Int
+extern "C" fn hc_mkdir_p(path : Ptr) -> Int
+extern "C" fn hc_write_raw(path : Ptr, data : Ptr, len : Int) -> Int
+extern "C" fn getpid() -> Int
+
+fn make_temp_dir(tag : String) -> String {
+  let path = "/tmp/host_connects_unit_" + getpid().to_string() + "_" + tag + "_" + clock_monotonic_us().to_string()
+  debug_assert(hc_mkdir_p(path.as_cstr()) == 0, "mkdir temp dir")
+  path
+}
+
+// ── 1. Codecgen Roundtrip & Validation ──
+
+test "codecgen roundtrips connects, browser, drive, screens and terminal wire structs" {
+  let ov = ConnectOverview::{
+    id: "sl-1",
+    kind: ConnectKind::Slack,
+    connected: true,
+    status: ConnectStatusKind::Connected,
+    bot_user_id: "U123",
+    last_error: None,
+    auth_stopped: false,
+    reconnect_attempts: 0,
+    next_backoff_ms: None,
+  }
+  let ov2 = match ConnectOverview::from_json(ov.to_json()) {
+    Ok(v) => v
+    Err(e) => { debug_assert(false, e); return }
+  }
+  debug_assert(ov2.id == "sl-1" && ov2.connected && ov2.bot_user_id == "U123" && !ov2.auth_stopped, "overview roundtrip")
+
+  let th = TerminalHead::{
+    terminal: TerminalHeadInner::{
+      cols: 100,
+      rows: 32,
+      control: Some(true),
+      taken: Some(false),
+      cwd: Some("/tmp"),
+      chat: None,
+    },
+  }
+  let th2 = match TerminalHead::from_json(th.to_json()) {
+    Ok(v) => v
+    Err(e) => { debug_assert(false, e); return }
+  }
+  debug_assert(th2.terminal.cols == 100 && th2.terminal.rows == 32 && th2.terminal.cwd == Some("/tmp"), "terminal head roundtrip")
+
+  debug_assert(ConnectOverview::from_json("{\"id\":123}").is_err(), "reject bad overview")
+  debug_assert(TerminalHead::from_json("{\"terminal\":{\"cols\":\"bad\",\"rows\":24}}").is_err(), "reject bad terminal head")
+}
+
+// ── 2. Connects: Slack/Feishu invalid_auth backoff stop, outbound builders, Group & Comma ──
+
+test "slack and feishu stop immediately on invalid_auth without infinite reconnect loop" {
+  let sl = ChannelRecord::new("slack-1", ConnectKind::Slack, true, "xoxb-test", "")
+  debug_assert(!sl.connected && sl.should_reconnect(), "initial starting")
+  sl.mark_connected("U_BOT_1")
+  debug_assert(sl.overview().connected && sl.overview().bot_user_id == "U_BOT_1", "connected overview")
+
+  let retry1 = sl.record_error("ECONNRESET")
+  debug_assert(retry1 && sl.should_reconnect() && sl.next_backoff_ms == Some(1000L), "first backoff 1s")
+  let retry2 = sl.record_error("timeout")
+  debug_assert(retry2 && sl.next_backoff_ms == Some(2000L), "second backoff 2s")
+
+  let retry3 = sl.record_error("invalid_auth")
+  debug_assert(!retry3 && !sl.should_reconnect() && sl.auth_stopped && !sl.connected && sl.next_backoff_ms == None, "slack invalid_auth stops")
+
+  let bad_out = build_outbound_request(sl, ConnectOutboundReq::{
+    connect_id: "slack-1",
+    kind: ConnectKind::Slack,
+    action: ConnectActionKind::Edit,
+    channel: "C1",
+    thread_ts: "1.1",
+    message_ts: Some("1.2"),
+    text: Some("hi"),
+    card_end_reason: None,
+    file_id: None,
+    file_url: None,
+  })
+  debug_assert(bad_out.is_err(), "refuse outbound after invalid_auth")
+
+  let fs = ChannelRecord::new("feishu-1", ConnectKind::Feishu, true, "t-secret", "")
+  let fs_retry = fs.record_error("99991663")
+  debug_assert(!fs_retry && fs.auth_stopped && !fs.should_reconnect(), "feishu fatal auth stops")
+}
+
+test "slack and feishu build edit, card_ended and download outbound requests accurately" {
+  let sl = ChannelRecord::new("slack-2", ConnectKind::Slack, true, "xoxb-ok", "https://slack.test/api")
+  sl.mark_connected("U99")
+  let edit = match build_outbound_request(sl, ConnectOutboundReq::{
+    connect_id: "slack-2",
+    kind: ConnectKind::Slack,
+    action: ConnectActionKind::Edit,
+    channel: "C9",
+    thread_ts: "100.1",
+    message_ts: Some("100.2"),
+    text: Some("updated"),
+    card_end_reason: None,
+    file_id: None,
+    file_url: None,
+  }) {
+    Ok(v) => v
+    Err(e) => { debug_assert(false, e); return }
+  }
+  debug_assert(edit.method == "POST" && edit.url == "https://slack.test/api/chat.update" && edit.body.contains("updated"), "slack edit")
+
+  let ce = match build_outbound_request(sl, ConnectOutboundReq::{
+    connect_id: "slack-2",
+    kind: ConnectKind::Slack,
+    action: ConnectActionKind::CardEnded,
+    channel: "C9",
+    thread_ts: "100.1",
+    message_ts: Some("100.2"),
+    text: Some("question"),
+    card_end_reason: Some("Answered"),
+    file_id: None,
+    file_url: None,
+  }) {
+    Ok(v) => v
+    Err(e) => { debug_assert(false, e); return }
+  }
+  debug_assert(ce.method == "POST" && ce.body.contains("Answered"), "slack card_ended")
+
+  let dl = match build_outbound_request(sl, ConnectOutboundReq::{
+    connect_id: "slack-2",
+    kind: ConnectKind::Slack,
+    action: ConnectActionKind::Download,
+    channel: "C9",
+    thread_ts: "100.1",
+    message_ts: None,
+    text: None,
+    card_end_reason: None,
+    file_id: None,
+    file_url: Some("https://files.slack.com/f1"),
+  }) {
+    Ok(v) => v
+    Err(e) => { debug_assert(false, e); return }
+  }
+  debug_assert(dl.method == "GET" && dl.url == "https://files.slack.com/f1" && dl.auth_header == "Bearer xoxb-ok", "slack download")
+
+  let fs = ChannelRecord::new("feishu-2", ConnectKind::Feishu, true, "t-ok", "https://open.feishu.test/open-apis")
+  fs.mark_connected("ou_bot")
+  let fs_edit = match build_outbound_request(fs, ConnectOutboundReq::{
+    connect_id: "feishu-2",
+    kind: ConnectKind::Feishu,
+    action: ConnectActionKind::Edit,
+    channel: "oc_1",
+    thread_ts: "om_1",
+    message_ts: Some("om_2"),
+    text: Some("edited"),
+    card_end_reason: None,
+    file_id: None,
+    file_url: None,
+  }) {
+    Ok(v) => v
+    Err(e) => { debug_assert(false, e); return }
+  }
+  debug_assert(fs_edit.method == "PUT" && fs_edit.url == "https://open.feishu.test/open-apis/im/v1/messages/om_2", "feishu edit")
+
+  let fs_ce = match build_outbound_request(fs, ConnectOutboundReq::{
+    connect_id: "feishu-2",
+    kind: ConnectKind::Feishu,
+    action: ConnectActionKind::CardEnded,
+    channel: "oc_1",
+    thread_ts: "om_1",
+    message_ts: Some("om_2"),
+    text: None,
+    card_end_reason: Some("Withdrawn"),
+    file_id: None,
+    file_url: None,
+  }) {
+    Ok(v) => v
+    Err(e) => { debug_assert(false, e); return }
+  }
+  debug_assert(fs_ce.method == "PATCH" && fs_ce.body.contains("Withdrawn"), "feishu card_ended")
+
+  let fs_dl = match build_outbound_request(fs, ConnectOutboundReq::{
+    connect_id: "feishu-2",
+    kind: ConnectKind::Feishu,
+    action: ConnectActionKind::Download,
+    channel: "oc_1",
+    thread_ts: "om_1",
+    message_ts: Some("om_2"),
+    text: None,
+    card_end_reason: None,
+    file_id: Some("file_key_9"),
+    file_url: None,
+  }) {
+    Ok(v) => v
+    Err(e) => { debug_assert(false, e); return }
+  }
+  debug_assert(fs_dl.method == "GET" && fs_dl.url == "https://open.feishu.test/open-apis/im/v1/messages/om_2/resources/file_key_9?type=file", "feishu download")
+}
+
+test "group im/2 hello and event roundtrip and comma task.hello + comma/tools/1" {
+  let g = GroupChannel::new("grp-1")
+  let hello_line = g.encode_hello("invite-code-1", Some("station-a"))
+  debug_assert(hello_line.contains("invite-code-1"), "group hello line")
+  let ok_resp = GroupHelloResp::{
+    ok: true,
+    member: Some("m-1"),
+    name: Some("station-a"),
+    owner: Some(false),
+    joined: Some(true),
+    error: None,
+    why: None,
+  }
+  debug_assert(g.apply_hello_response(ok_resp.to_json()).is_ok() && g.member == "m-1" && g.joined, "group hello accepted")
+
+  let ev = GroupEventFrame::{
+    kind: "message",
+    channel: "G1",
+    thread_ts: "10.0",
+    message_ts: "10.1",
+    sender: "alice",
+    text: "hello group",
+  }
+  let wire = g.send_event(ev)
+  let got = match g.ingest_event_line(wire) {
+    Ok(v) => v
+    Err(e) => { debug_assert(false, e); return }
+  }
+  debug_assert(got.text == "hello group" && g.inbox.length() == 1 && g.outbox.length() == 1, "group event roundtrip")
+
+  let cm = CommaChannel::new("comma-1", CommaToolsAccess::Read)
+  cm.track_task("task-alpha", 12L, 10L)
+  let hello = cm.build_task_hello()
+  debug_assert(hello.op == "task.hello" && hello.tasks_version == 2 && hello.tasks.length() == 1 && hello.tasks[0].fetched == 12L, "comma task.hello")
+
+  let probe = cm.handle_tool_request(CommaToolRequest::{
+    id: "r1",
+    protocol: "comma/tools/1",
+    op: "runtime.probe",
+    path: None,
+    command: None,
+    workspace: None,
+  })
+  debug_assert(probe.ok, "read access allows runtime.probe")
+
+  let denied_exec = cm.handle_tool_request(CommaToolRequest::{
+    id: "r2",
+    protocol: "comma/tools/1",
+    op: "exec",
+    path: None,
+    command: Some("ls"),
+    workspace: None,
+  })
+  debug_assert(!denied_exec.ok && denied_exec.code == Some("forbidden"), "read access refuses exec")
+
+  let bad_proto = cm.handle_tool_request(CommaToolRequest::{
+    id: "r3",
+    protocol: "comma/tools/99",
+    op: "runtime.probe",
+    path: None,
+    command: None,
+    workspace: None,
+  })
+  debug_assert(!bad_proto.ok && bad_proto.code == Some("invalid_request"), "wrong protocol rejected")
+}
+
+// ── 3. Browser / sign_in isolation & withdrawal ──
+
+test "browser isolates chat_dir per session and sign_in creates, reasks and withdraws card" {
+  let tmp = make_temp_dir("browser")
+  let mgr = BrowserManager::new(tmp, "")
+  let d1 = browser_chat_dir_path(tmp, "chat:c-alpha")
+  let d2 = browser_chat_dir_path(tmp, "chat:c-beta")
+  debug_assert(d1 != d2 && d1.contains("/browser/farview/") && d2.contains("/browser/farview/"), "isolated chat_dir")
+
+  let c1 = match mgr.handle_sign_in(SignInRequest::{
+    session: "chat:c-alpha",
+    site: "github.com",
+    reason: Some("check CI logs"),
+    tab: Some("tab-1"),
+    again: None,
+    reask: None,
+    done: None,
+    stuck: None,
+    cancel: None,
+    name: None,
+    about: None,
+  }) {
+    Ok(v) => v
+    Err(e) => { debug_assert(false, e); return }
+  }
+  debug_assert(c1.card_open && c1.chat_dir == d1, "sign_in created")
+
+  let c2 = match mgr.handle_sign_in(SignInRequest::{
+    session: "chat:c-alpha",
+    site: "github.com",
+    reason: None,
+    tab: None,
+    again: None,
+    reask: None,
+    done: None,
+    stuck: None,
+    cancel: Some(true),
+    name: None,
+    about: None,
+  }) {
+    Ok(v) => v
+    Err(e) => { debug_assert(false, e); return }
+  }
+  debug_assert(!c2.card_open && c2.id == c1.id, "sign_in withdrawn")
+}
+
+// ── 4. Drive chunked part/walk/transfers.post/release + adversarial symlink traversal ──
+
+test "drive rejects path traversal and symlink escapes and runs chunked transfer + release" {
+  let tmp = make_temp_dir("drive")
+  let root_src = tmp + "/src"
+  let root_dst = tmp + "/dst"
+  let outside = tmp + "/outside"
+  debug_assert(hc_mkdir_p((root_src + "/sub").as_cstr()) == 0, "mkdir src/sub")
+  debug_assert(hc_mkdir_p(root_dst.as_cstr()) == 0, "mkdir dst")
+  debug_assert(hc_mkdir_p(outside.as_cstr()) == 0, "mkdir outside")
+  debug_assert(hc_write_raw((outside + "/secret.txt").as_cstr(), "TOP_SECRET".as_cstr(), 10) == 0, "write outside secret")
+
+  debug_assert(hc_symlink((outside + "/secret.txt").as_cstr(), (root_src + "/evil_leaf").as_cstr()) == 0, "create leaf symlink")
+  debug_assert(hc_symlink(outside.as_cstr(), (root_src + "/evil_dir").as_cstr()) == 0, "create dir symlink")
+
+  debug_assert(drive_part(DrivePartRequest::{
+    root: root_src, path: "../outside/secret.txt", offset: 0L, length: Some(64), data_base64: None, create: None, truncate: None,
+  }).is_err(), "reject .. traversal")
+  debug_assert(drive_part(DrivePartRequest::{
+    root: root_src, path: "sub/../../outside/secret.txt", offset: 0L, length: Some(64), data_base64: None, create: None, truncate: None,
+  }).is_err(), "reject nested .. traversal")
+  debug_assert(drive_part(DrivePartRequest::{
+    root: root_src, path: "/etc/passwd", offset: 0L, length: Some(64), data_base64: None, create: None, truncate: None,
+  }).is_err(), "reject absolute path")
+  debug_assert(drive_part(DrivePartRequest::{
+    root: root_src, path: "evil_leaf", offset: 0L, length: Some(64), data_base64: None, create: None, truncate: None,
+  }).is_err(), "reject leaf symlink escape")
+  debug_assert(drive_part(DrivePartRequest::{
+    root: root_src, path: "evil_dir/secret.txt", offset: 0L, length: Some(64), data_base64: None, create: None, truncate: None,
+  }).is_err(), "reject intermediate dir symlink escape")
+
+  let w1 = match drive_part(DrivePartRequest::{
+    root: root_src,
+    path: "sub/hello.txt",
+    offset: 0L,
+    length: None,
+    data_base64: Some(base64::encode("hello ".to_bytes())),
+    create: Some(true),
+    truncate: Some(true),
+  }) {
+    Ok(v) => v
+    Err(e) => { debug_assert(false, e); return }
+  }
+  debug_assert(w1.size == 6L, "part 1 size")
+  let w2 = match drive_part(DrivePartRequest::{
+    root: root_src,
+    path: "sub/hello.txt",
+    offset: 6L,
+    length: None,
+    data_base64: Some(base64::encode("drive!".to_bytes())),
+    create: Some(false),
+    truncate: Some(true),
+  }) {
+    Ok(v) => v
+    Err(e) => { debug_assert(false, e); return }
+  }
+  debug_assert(w2.size == 12L, "part 2 size")
+
+  let rd = match drive_part(DrivePartRequest::{
+    root: root_src,
+    path: "sub/hello.txt",
+    offset: 0L,
+    length: Some(12),
+    data_base64: None,
+    create: None,
+    truncate: None,
+  }) {
+    Ok(v) => v
+    Err(e) => { debug_assert(false, e); return }
+  }
+  let got_bytes = match base64::decode(rd.data_base64.unwrap_or("")) {
+    Ok(b) => b.to_string()
+    Err(_) => ""
+  }
+  debug_assert(got_bytes == "hello drive!", "chunked read matches")
+
+  let dm = DriveManager::new()
+  let tr = match dm.transfers_post(DriveTransferPostRequest::{
+    from_root: root_src,
+    from_path: "",
+    names: ["sub"],
+    to_root: root_dst,
+    to_path: "",
+    move_files: true,
+    conflicts: Map::new(),
+  }) {
+    Ok(v) => v
+    Err(e) => { debug_assert(false, e); return }
+  }
+  debug_assert(tr.copied == 12L && tr.done == 2, "transfer moved dir + file")
+  let dst_read = match drive_part(DrivePartRequest::{
+    root: root_dst, path: "sub/hello.txt", offset: 0L, length: Some(64), data_base64: None, create: None, truncate: None,
+  }) {
+    Ok(v) => v
+    Err(e) => { debug_assert(false, e); return }
+  }
+  debug_assert(dst_read.size == 12L, "dest file intact")
+  debug_assert(drive_part(DrivePartRequest::{
+    root: root_src, path: "sub/hello.txt", offset: 0L, length: Some(64), data_base64: None, create: None, truncate: None,
+  }).is_err(), "source released after move")
+}
+
+// ── 5. Screens Registry & Terminal Frame Codec ──
+
+test "screens registry enumerates desktop screens and terminal frame codec roundtrips" {
+  let reg = ScreensRegistry::new()
+  reg.register(ScreenInfo::{
+    id: "desktop:0",
+    kind: "desktop",
+    title: "Main Display",
+    width: 1920,
+    height: 1080,
+    capture: true,
+    control: true,
+  })
+  let listed = reg.list()
+  debug_assert(listed.screens.length() == 1 && listed.screens[0].id == "desktop:0", "screen listed")
+
+  let f1 = encode_terminal_frame(TERM_KIND_INPUT, "echo hi\n")
+  let f2 = encode_terminal_frame(TERM_KIND_RESIZE, "{\"cols\":120,\"rows\":40}")
+  let combined = f1 + f2
+  match decode_terminal_frame(combined) {
+    Ok(Some((k1, p1, rest1))) => {
+      debug_assert(k1 == TERM_KIND_INPUT && p1 == "echo hi\n", "frame 1")
+      match decode_terminal_frame(rest1) {
+        Ok(Some((k2, p2, rest2))) => {
+          debug_assert(k2 == TERM_KIND_RESIZE && p2 == "{\"cols\":120,\"rows\":40}" && rest2 == "", "frame 2")
+        }
+        _ => debug_assert(false, "decode frame 2")
+      }
+    }
+    _ => debug_assert(false, "decode frame 1")
+  }
+}
