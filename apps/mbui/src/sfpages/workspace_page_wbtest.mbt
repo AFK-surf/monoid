@@ -621,8 +621,38 @@ test "workspace page shows per-workspace Git commit identity: edit, validation, 
     assert_eq(clear_calls.length(), 0, msg=at)
     ws_press(tc, Button, "清除")
     tc.draw()
+    tc.run_for(@ui.move_most_ms)
     assert_eq(clear_calls.map(fn(c) { c.0 }), ["gitIdentity.clearMine"], msg=at)
     assert_eq(text(Some(clear_calls[0].1), "workspace"), "ws1", msg=at)
+    assert_false(@sf.presenting(), msg=at)
+    @sf.presenters_reset()
+
+    // Emptying both fields in the dialog and saving clears it as well.
+    let empty_calls : Array[(String, Json)] = []
+    let te = setting_tester(Workspace, w, platform~, h=2400.0, over=fn(s) {
+      ws_changing(s, empty_calls, ways=fn(v) { ways_with_git(v, git_json) })
+    })
+    assert_true(te.find("我的 Git 提交署名") is Some(_), msg=at)
+    te.tap_text("我的 Git 提交署名")
+    te.run_for(@ui.move_most_ms)
+    te.tap_text("编辑")
+    te.run_for(@ui.move_most_ms)
+    // (pressed at its end, so each backspace takes a letter before the caret)
+    let at_end = fn(label : String) {
+      let (x, y, w, h) = te.get(TextField, label~).rect
+      te.tap(x + w - 4.0, y + h / 2.0)
+    }
+    at_end("Git 姓名 (user.name)")
+    for _ in "Lin" {
+      te.backspace()
+    }
+    at_end("Git 邮箱 (user.email)")
+    for _ in "lin@spark.example.com" {
+      te.backspace()
+    }
+    ws_press(te, Button, "保存")
+    te.draw()
+    assert_eq(empty_calls.map(fn(c) { c.0 }), ["gitIdentity.clearMine"], msg=at)
     @sf.presenters_reset()
 
     // Unset workspace: typing an invalid email shows actionable hint and blocks save.

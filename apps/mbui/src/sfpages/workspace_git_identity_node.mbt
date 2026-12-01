@@ -144,6 +144,7 @@ fn workspace_git_identity_node(
     open_workspace_git_identity_dialog(core, ws_id, gn, ge, gn != "" || ge != "")
   }
   let clear = fn() {
+    guard @signals.untracked(editable) else { return }
     let ws_id = @signals.untracked(ws)
     guard ws_id != "" else { return }
     @sf.confirm(
@@ -177,25 +178,25 @@ fn workspace_git_identity_node(
     @sf.style_node(col, fn() { st_ws_git_block })
     @sf.group_node(col, fn(g) {
       g.pick(editable, fn(p, can_edit) {
-        // (one set: 编辑 or 清除 from a menu beside the row; none yet: straight to the dialog)
-        let press = fn() {
-          if @signals.untracked(fn() { git_name() == "" && git_email() == "" }) {
-            open_edit()
-          } else {
-            @sf.menu(
-              [
-                Some(@sf.menu_item_of(@sf.t("common.edit"), icon="edit", further=true, open_edit)),
-                Some(@sf.menu_item_of(@sf.t("web-pages.workspace.gitIdentityClear"), icon="trash", danger=true, clear)),
-              ],
-              from=Node(p),
-              along=End,
-            )
-          }
-        }
-        @sf.link_row_node(
+        // (one set: 编辑 or 清除 from a menu beside the row, focus going there and back as a menu's does
+        // (link_row_opens_node); none yet: straight to the dialog)
+        @sf.link_row_opens_node(
           p,
           fn() { @sf.t("web-pages.workspace.gitIdentity") },
-          press,
+          fn(at) {
+            if @signals.untracked(fn() { git_name() == "" && git_email() == "" }) {
+              open_edit()
+            } else {
+              @sf.menu(
+                [
+                  Some(@sf.menu_item_of(@sf.t("common.edit"), icon="edit", further=true, open_edit)),
+                  Some(@sf.menu_item_of(@sf.t("web-pages.workspace.gitIdentityClear"), icon="trash", danger=true, clear)),
+                ],
+                from=Node(at),
+                along=End,
+              )
+            }
+          },
           note=fn() { workspace_git_identity_summary(git_name(), git_email(), outdated()) },
           chevron=can_edit,
           goes=can_edit,
