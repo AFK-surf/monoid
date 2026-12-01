@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [41c0b23ae](https://github.com/AFK-surf/monoid/commit/41c0b23aecf7deed4a0954f2d44ad923d2f4dc15) fix(station): project overview-patch in runtime-co | 3.05 | 4.18 | 17.75 | 40.36 | 62.97 | 35.48 | 72.22 | 123.21 | 133.64 |
 | [beb724be4](https://github.com/AFK-surf/monoid/commit/beb724be48cf26e7188edf9aadce006a264c3e22) fix(station): resolve Windows commands that alread | 3.05 | 4.18 | 17.75 | 40.36 | 62.97 | 35.48 | 72.22 | 123.21 | 133.64 |
 | [a46cf7ee3](https://github.com/AFK-surf/monoid/commit/a46cf7ee308c8a81824836296a17500b85f9f6b0) feat(station): add the Pion host upkeep actor (#96 | 3.04 | 4.17 | 17.74 | 40.27 | 62.94 | 35.39 | 72.21 | 122.24 | 172.46 |
 | [f32816222](https://github.com/AFK-surf/monoid/commit/f328162221ece27789a77e2514756eadd6f56479) fix(pion,ci): add fail-closed --warn-upstream-drif | 3.04 | 4.17 | 17.74 | 40.27 | 62.94 | 35.39 | 72.21 | 122.24 | 172.46 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [40c737adc](https://github.com/AFK-surf/monoid/commit/40c737adce993f27e45bf216af22c8f7779ab01d) fix(ui,mbui): stop hidden or covered web views fro | 3.04 | 4.16 | 17.71 | 40.21 | 62.86 | 35.33 | 72.14 | 122.24 | 129.18 |
 | [23fd7d7ac](https://github.com/AFK-surf/monoid/commit/23fd7d7acf586b27b5e923e53dd680ab241ee77f) fix(station): stop infinite auth_retry and open_ov | 3.04 | 4.16 | 17.71 | 40.2 | 62.86 | 35.33 | 72.11 | 121.83 | 141.4 |
 | [dc1c658a0](https://github.com/AFK-surf/monoid/commit/dc1c658a0f162d24dbd669a058d680b9a3acaa43) fix(pion-station): index GET /vault/uses via build | 3.04 | 4.16 | 17.71 | 40.2 | 62.86 | 35.33 | 72.11 | 121.83 | 141.4 |
-| [0a9921317](https://github.com/AFK-surf/monoid/commit/0a992131727d5de35fdaeb5e3ff1137ddcc8a5f1) fix(mbui,ui): stabilize upload/download rate and p | 3.04 | 4.16 | 17.71 | 40.2 | 62.86 | 35.33 | 72.11 | 121.83 | 141.4 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [41c0b23ae](https://github.com/AFK-surf/monoid/commit/41c0b23aecf7deed4a0954f2d44ad923d2f4dc15) fix(station): project overview-patch in runtime-co | 0.61 | 0.8 | 3.11 | 4.13 | 7.69 | 2.3 | 6.46 | 59.07 |
 | [beb724be4](https://github.com/AFK-surf/monoid/commit/beb724be48cf26e7188edf9aadce006a264c3e22) fix(station): resolve Windows commands that alread | 0.61 | 0.8 | 3.11 | 4.13 | 7.69 | 2.3 | 6.46 | 59.38 |
 | [a46cf7ee3](https://github.com/AFK-surf/monoid/commit/a46cf7ee308c8a81824836296a17500b85f9f6b0) feat(station): add the Pion host upkeep actor (#96 | 0.61 | 0.8 | 3.11 | 4.13 | 7.69 | 2.3 | 6.46 | 59.02 |
 | [f32816222](https://github.com/AFK-surf/monoid/commit/f328162221ece27789a77e2514756eadd6f56479) fix(pion,ci): add fail-closed --warn-upstream-drif | 0.61 | 0.8 | 3.11 | 4.13 | 7.69 | 2.3 | 6.46 | 58.49 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [40c737adc](https://github.com/AFK-surf/monoid/commit/40c737adce993f27e45bf216af22c8f7779ab01d) fix(ui,mbui): stop hidden or covered web views fro | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.3 | 6.46 | 58.93 |
 | [23fd7d7ac](https://github.com/AFK-surf/monoid/commit/23fd7d7acf586b27b5e923e53dd680ab241ee77f) fix(station): stop infinite auth_retry and open_ov | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.3 | 6.46 | 58.95 |
 | [dc1c658a0](https://github.com/AFK-surf/monoid/commit/dc1c658a0f162d24dbd669a058d680b9a3acaa43) fix(pion-station): index GET /vault/uses via build | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.29 | 6.44 | 59.08 |
-| [0a9921317](https://github.com/AFK-surf/monoid/commit/0a992131727d5de35fdaeb5e3ff1137ddcc8a5f1) fix(mbui,ui): stabilize upload/download rate and p | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.29 | 6.44 | 59.18 |
