@@ -181,7 +181,7 @@ fn rigs_fixture_topic(mode : String) -> Json {
 /// A `rig.*` call answered, the made-up rigs changed as the core would say them next; None: not one of them.
 fn rigs_fixture_call(name : String, p : Json?) -> Result[Json, Json]? {
   match name {
-    "rig.add" if fx_rigs.outside => Some(Err(obj([("code", str("personal_outside")), ("message", str("此设备尚未获批：先在这台设备上发送批准请求，输入你的受信任设备上显示的安全码"))])))
+    "rig.add" if fx_rigs.outside => Some(Err(obj([("code", str("personal_outside")), ("message", str("此设备尚未获批：先在这台设备的「设置 › 安全」发送批准请求，输入你的受信任设备上显示的安全码"))])))
     "rig.add" =>
       Some(
         Ok(
