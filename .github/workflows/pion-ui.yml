@@ -1164,6 +1164,17 @@ jobs:
           path: ~/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}
           key: pion-ui-toolchain-linux-x64-v8-${{ steps.pin.outputs.pion_sha }}
 
+      - name: Detect fast linker (lld/gold)
+        run: |
+          for ld_name in lld gold; do
+            if printf 'int main(void){return 0;}\n' | cc -x c - -fuse-ld="$ld_name" -o /dev/null 2>/dev/null; then
+              printf '#!/bin/sh\nexec cc -fuse-ld=%s "$@"\n' "$ld_name" > "$RUNNER_TEMP/cc-fast"
+              chmod +x "$RUNNER_TEMP/cc-fast"
+              echo "CC=$RUNNER_TEMP/cc-fast" >> "$GITHUB_ENV"
+              break
+            fi
+          done
+
       - name: Install Linux host headers (GTK4/libsoup/epoxy) & configure toolchain
         env:
           PION_TOKEN: ${{ secrets.PION_TOKEN }}
@@ -1174,8 +1185,27 @@ jobs:
             git config --global http.https://github.com/.extraheader "AUTHORIZATION: basic $auth_b64"
           fi
           (
-            sudo apt-get update -qq
-            sudo apt-get install -y -qq --no-install-recommends libgtk-4-dev libsoup-3.0-dev libepoxy-dev
+            set -eu
+            T_APT0="$(date +%s)"
+            # Query only official Ubuntu repos (skip third-party PPAs in /etc/apt/sources.list.d
+            # that can stall apt-get update past the 3-minute Pion CI budget) and bound HTTP timeouts.
+            APT_SRC_ARGS=""
+            if [ -f /etc/apt/sources.list.d/ubuntu.sources ]; then
+              mkdir -p "$RUNNER_TEMP/apt-sources"
+              ln -sf /etc/apt/sources.list.d/ubuntu.sources "$RUNNER_TEMP/apt-sources/ubuntu.sources"
+              APT_SRC_ARGS="-o Dir::Etc::sourcelist=/dev/null -o Dir::Etc::sourceparts=$RUNNER_TEMP/apt-sources"
+            fi
+            # shellcheck disable=SC2086
+            sudo DEBIAN_FRONTEND=noninteractive apt-get update -q \
+              $APT_SRC_ARGS \
+              -o Acquire::http::Timeout=10 -o Acquire::https::Timeout=10 -o Acquire::Retries=1 </dev/null
+            # shellcheck disable=SC2086
+            sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends \
+              $APT_SRC_ARGS \
+              -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 -o Acquire::Retries=2 \
+              -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold \
+              libgtk-4-dev libsoup-3.0-dev libepoxy-dev </dev/null
+            echo "apt-get headers ready in $(( $(date +%s) - T_APT0 ))s"
           ) &
           PID_APT=$!
           PID_BUILD=""
@@ -1183,6 +1213,7 @@ jobs:
           if [ "${{ steps.toolchain-cache.outputs.cache-hit }}" != "true" ] && [ ! -x "$PREFIX/bin/pionc" ]; then
             (
               set -eu
+              T_B0="$(date +%s)"
               PION_SRC="$RUNNER_TEMP/pion-src"
               mkdir -p "$PION_SRC"
               git -C "$PION_SRC" init -q
@@ -1195,6 +1226,7 @@ jobs:
               fi
               sh pion/tools/mbt2pion-monoid/ci_build_pion_toolchain.sh "$PION_SRC" "$PREFIX" $SEED_FLAG
               rm -rf "$PION_SRC"
+              echo "pionc toolchain built in $(( $(date +%s) - T_B0 ))s"
             ) &
             PID_BUILD=$!
           fi
