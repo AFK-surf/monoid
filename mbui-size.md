@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [f0e3e313d](https://github.com/AFK-surf/monoid/commit/f0e3e313d4e4d99329859ee366c3f4ccf1a89b08) feat(pion): Wave 5B-2 sync invar@6f031dd454 + pion | 3.05 | 4.18 | 17.79 | 40.43 | 63.06 | 35.55 | 72.32 | 123.23 | 142.76 |
 | [54229d93a](https://github.com/AFK-surf/monoid/commit/54229d93a05e0bcf73f7f88193675ac3b07143c1) ci(station): split check-station into 8 shards for | 3.05 | 4.18 | 17.79 | 40.43 | 63.06 | 35.55 | 72.32 | 123.23 | 142.76 |
 | [ab2a643d8](https://github.com/AFK-surf/monoid/commit/ab2a643d89569c13ece13b44e09c75f7f9116b6e) fix(i18n,station,core,web): structure quota window | 3.05 | 4.18 | 17.79 | 40.43 | 63.06 | 35.55 | 72.32 | 123.23 | 142.76 |
 | [9015f3575](https://github.com/AFK-surf/monoid/commit/9015f3575322bfd5f7f99dca5de45f047a148f68) fix(mbui): reveal pairing codes after acceptance ( | 3.05 | 4.18 | 17.79 | 40.43 | 63.06 | 35.55 | 72.32 | 123.23 | 142.76 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [54cfe60b0](https://github.com/AFK-surf/monoid/commit/54cfe60b038ebb54b3e728824910830d8de7cbe3) ci(pion-station): decouple station-host job from M | 3.04 | 4.17 | 17.74 | 40.27 | 62.94 | 35.36 | 72.16 | 122.01 | 123.19 |
 | [cfbe5f476](https://github.com/AFK-surf/monoid/commit/cfbe5f4768be2e49ef649e8ec602b8ed599a7e4f) fix(mbui): offer Edit and Clear for a set Git comm | 3.04 | 4.17 | 17.74 | 40.27 | 62.94 | 35.36 | 72.16 | 122.01 | 123.19 |
 | [a9300af9e](https://github.com/AFK-surf/monoid/commit/a9300af9e169e6dd324b0fa27b0531e054653c43) fix(station): keep sessions on account when quota  | 3.04 | 4.16 | 17.72 | 40.23 | 62.88 | 35.36 | 72.16 | 122.01 | 137.84 |
-| [ea74391a3](https://github.com/AFK-surf/monoid/commit/ea74391a30ff0c24b03a021b5f029f6ed8e8100a) feat(station): add a standalone Pion vault actor ( | 3.04 | 4.16 | 17.72 | 40.23 | 62.88 | 35.36 | 72.16 | 122.01 | 137.84 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [f0e3e313d](https://github.com/AFK-surf/monoid/commit/f0e3e313d4e4d99329859ee366c3f4ccf1a89b08) feat(pion): Wave 5B-2 sync invar@6f031dd454 + pion | 0.62 | 0.81 | 3.12 | 4.15 | 7.72 | 2.31 | 6.49 | 58.98 |
 | [54229d93a](https://github.com/AFK-surf/monoid/commit/54229d93a05e0bcf73f7f88193675ac3b07143c1) ci(station): split check-station into 8 shards for | 0.62 | 0.81 | 3.12 | 4.15 | 7.72 | 2.31 | 6.49 | 59.41 |
 | [ab2a643d8](https://github.com/AFK-surf/monoid/commit/ab2a643d89569c13ece13b44e09c75f7f9116b6e) fix(i18n,station,core,web): structure quota window | 0.62 | 0.81 | 3.12 | 4.15 | 7.72 | 2.31 | 6.49 | 58.84 |
 | [9015f3575](https://github.com/AFK-surf/monoid/commit/9015f3575322bfd5f7f99dca5de45f047a148f68) fix(mbui): reveal pairing codes after acceptance ( | 0.62 | 0.81 | 3.12 | 4.15 | 7.72 | 2.31 | 6.49 | 59.28 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [54cfe60b0](https://github.com/AFK-surf/monoid/commit/54cfe60b038ebb54b3e728824910830d8de7cbe3) ci(pion-station): decouple station-host job from M | 0.61 | 0.8 | 3.11 | 4.13 | 7.69 | 2.3 | 6.46 | 59.02 |
 | [cfbe5f476](https://github.com/AFK-surf/monoid/commit/cfbe5f4768be2e49ef649e8ec602b8ed599a7e4f) fix(mbui): offer Edit and Clear for a set Git comm | 0.61 | 0.8 | 3.11 | 4.13 | 7.69 | 2.3 | 6.46 | 59.51 |
 | [a9300af9e](https://github.com/AFK-surf/monoid/commit/a9300af9e169e6dd324b0fa27b0531e054653c43) fix(station): keep sessions on account when quota  | 0.61 | 0.8 | 3.11 | 4.13 | 7.69 | 2.3 | 6.46 | 58.84 |
-| [ea74391a3](https://github.com/AFK-surf/monoid/commit/ea74391a30ff0c24b03a021b5f029f6ed8e8100a) feat(station): add a standalone Pion vault actor ( | 0.61 | 0.8 | 3.11 | 4.13 | 7.69 | 2.3 | 6.46 | 58.89 |
