@@ -58,12 +58,33 @@ fn fixture_named(v : Json) -> Json {
 let table : Ref[Map[String, Array[(Map[String, Json], Json)]]?] = Ref(None)
 
 ///|
+///|
+/// Lexicographical (code-unit) comparison so sorting is identical in MoonBit and Pion (unlike MoonBit's shortlex `String::compare`).
+fn cmp_lex(a : String, b : String) -> Int {
+  let la = a.length()
+  let lb = b.length()
+  let n = if la < lb { la } else { lb }
+  for i in 0..<n {
+    let ca = a[i].to_int()
+    let cb = b[i].to_int()
+    if ca != cb {
+      return ca - cb
+    }
+  }
+  la - lb
+}
+
+///|
 fn values() -> Map[String, Array[(Map[String, Json], Json)]] {
   match table.val {
     Some(t) => t
     None => {
+      // Deterministic lexicographical order independent of compiler cross-file `fn init` order (matches MoonBit's
+      // reverse filename order on multi-entry topics such as `usageWorkload`, `profile`, and `stationMove`).
+      let sorted = put_raw.copy()
+      sorted.sort_by(fn(a, b) { cmp_lex(a.0, b.0) })
       let t : Map[String, Array[(Map[String, Json], Json)]] = Map([])
-      for raw in put_raw {
+      for raw in sorted {
         match (@json.parse(raw.0) catch { _ => Json::null() }) {
           Object(params) =>
             match params.get("topic") {
@@ -176,7 +197,11 @@ pub fn real_size_changed(
 ) -> Array[(String, Array[Json])] {
   let asked = params.copy()
   asked["topic"] = Json::string(name)
-  real_size_changes()
-  .filter(fn(c) { c.0 == name && asked_so(asked, c.1, naming_too~) })
-  .map(fn(c) { (c.2, c.3) })
+  let out = real_size_changes()
+    .filter(fn(c) { c.0 == name && asked_so(asked, c.1, naming_too~) })
+    .map(fn(c) { (c.2, c.3) })
+  // Deterministic reverse lexicographical cause order independent of compiler cross-file `fn init` order (matches
+  // MoonBit's reverse filename order so existing change/binding baselines remain identical across MoonBit and Pion).
+  out.sort_by(fn(a, b) { cmp_lex(b.0, a.0) })
+  out
 }

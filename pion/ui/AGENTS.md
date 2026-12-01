@@ -9,9 +9,12 @@ App-agnostic pure-Pion UI component library workspace (`pion.toml`), providing t
 
 ## Packages
 
-- `packages/sf`: full 254-file pure-Pion `@sf` component library deterministically transpiled from `libs/ui/src/controls` via `pion/tools/mbt2pion-monoid/regen_sf.sh` (excluding the 7 large raw asset `.mbt` blobs so `wasm32` stays ~2.3 MB raw / ~686 KB gzipped), paired with app-agnostic hand-maintained hooks (`assets.pion`, `palette.pion`, `style_css.pion`, `probe.pion`) and unit/integration tests (`palette_test.pion`, `style_css_test.pion`, `sf_controls_test.pion`).
-- `packages/sf_assets_native`: native/headless embedded asset package generated directly by `pion/tools/mbt2pion-monoid/gen_assets.mjs` (never transpiled via `mbt2pion`). Carries JetBrains Mono TTF (300,144 B), gzipped math glyph outlines (293,607 B), the icon stroke table, and light/dark palettes.
-- `packages/sf_assets_web`: Web host-provider asset adapter supporting absent initial state, late-arrival registration with redraw callbacks, post-decompress cache release, and graceful fallback on missing/corrupt/invalid-table payloads (zero 2 MB embedded binary bloat on `wasm32`).
+- `packages/sf`: full pure-Pion `@sf` component library (`467` generated `.pion` files — `254` prod + `213` upstream `*_wbtest` files = `993` unit tests — deterministically transpiled from `libs/ui/src/controls` via `pion/tools/mbt2pion-monoid/regen_sf.sh`, excluding the 7 large raw asset `.mbt` blobs so `wasm32` stays ~2.2 MB raw), paired with app-agnostic hand-maintained hooks (`assets.pion`, `palette.pion`, `style_css.pion`, `probe.pion`, `00_test_assets_test.pion`) and unit/integration tests (`palette_test.pion`, `style_css_test.pion`, `sf_controls_test.pion`).
+- `packages/sf_test`: `8` generated blackbox test files (`24` upstream `*_test.mbt` tests) plus `00_test_assets_test.pion` verifying `packages/sf` public APIs from outside the package.
+- `packages/sf_assets_data`: pure-Pion asset payload data package (`3` files).
+- `packages/sf_assets_native`: native/headless embedded asset package (`4` files, `4` tests) generated directly by `pion/tools/mbt2pion-monoid/gen_assets.mjs` (never transpiled via `mbt2pion`). Carries JetBrains Mono TTF (300,144 B), gzipped math glyph outlines (293,607 B), the icon stroke table, and light/dark palettes.
+- `packages/sf_assets_web`: Web host-provider asset adapter (`2` files, `1` test) supporting absent initial state, late-arrival registration with redraw callbacks, post-decompress cache release, and graceful fallback on missing/corrupt/invalid-table payloads (zero 2 MB embedded binary bloat on `wasm32`).
+- Workspace total: `493` `.pion` files, `1,022` tests (`sf` 993 + `sf_test` 24 + `sf_assets_native` 4 + `sf_assets_web` 1).
 
 ## Rules
 

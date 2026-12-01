@@ -485,7 +485,8 @@ let real_size_known : Map[String, (Int, Int, Int)] = {
   // Raised for newly displayed Copy words and Save as file buttons on the recovery words card (sfpages/vault.mbt vault_words_node).
   "phone settings-vault-words": (537, 404, 85),
   // Raised 2026-11-22: top-bar 添加 menu opens as an intrinsic-width anchored popover (menu_node) on Small (made -44, laid -32, measured +11).
-  "phone settings-vault-add": (709, 492, 62),
+  // Budget-raise: backport flush_cause_at batching in Tree::at_cause so phone settings-vault-add actually opens as AsPopover instead of falling back to AsSheet, reflecting the +14 measured additions on vault pages since 2026-11-22 (#9432 et al.)
+  "phone settings-vault-add": (720, 498, 76),
   "phone settings-vault-editor": (732, 513, 71),
   "phone settings-vault-recover": (699, 478, 68),
   "phone settings-lock-prompt": (1031, 674, 89),

@@ -903,6 +903,7 @@ pub struct Tree {
   time : (() -> Double)?
   /// the moment the change a queued binding works out was told, while it is (-1: none)
   mut cause_at : Double
+  mut flush_cause_at : Double
   /// how words are measured: (words, how they are set, width offered, the size of words they are at: their node's,
   /// Tree::words_scale_at) -> (width, height)
   measure : (String, WordsLook, Double, Double) -> (Double, Double)
@@ -1800,6 +1801,7 @@ pub fn Tree::new(
     outs_gone: [],
     time,
     cause_at: -1.0,
+    flush_cause_at: -1.0,
     measure,
     measure_runs,
     measure_shorter: match measure_shorter {
@@ -4577,15 +4579,23 @@ fn Tree::structured_by(
 /// brought there first (what had left by then let go), that moment its cause's for all `f` reads and does; what is
 /// marked taken where `f` says it changed something.
 fn Tree::at_cause(self : Tree, f : () -> Bool) -> Unit {
-  let at = if self.cause_at >= 0.0 {
+  let already_in_cause = self.cause_at >= 0.0
+  let already_in_flush = !already_in_cause && self.flush_cause_at >= 0.0
+  let at = if already_in_cause {
     self.cause_at
+  } else if already_in_flush {
+    self.flush_cause_at
   } else {
     match self.time {
       Some(now) => now()
       None => self.logic
     }
   }
-  self.advance_logic(at)
+  if !already_in_cause && !already_in_flush {
+    self.advance_logic(at)
+    self.flush_cause_at = at
+    @signals.after_flush(fn() { self.flush_cause_at = -1.0 })
+  }
   // What was due has finished. Advancing the drawing clock can notify bindings too: tell it with the structure's
   // change, so a child already queued by the new data cannot run before its parent has had the chance to let it go.
   let held_was = answer_held.val
