@@ -1115,12 +1115,16 @@ export class PersonalLock {
   }
 
   /// The chains a station told (refusing this device): taken as a read of them is, once what is pinned here was read
-  /// (before, the next read takes them: the stations' refusals are what it reads then).
+  /// (`whenLoaded`). Told before (its links open as it starts, the refusals coming first), they wait for it: no read
+  /// of the stations takes them after, as they refuse this device (the locks' side run, locks-moved: A, pinned on its
+  /// person's lock begun anew elsewhere, stayed `member` for good where it would be `replaced`).
   heardFrom(sub: string, chains: Entry[][]): Effect.Effect<void, CoreError> {
-    if (chains.length === 0 || !this.#loaded.has(sub)) return Effect.void;
-    this.#recordCandidates(sub, chains, false);
-    const { chain, more } = this.#best(sub, chains);
-    return this.#heard(sub, chain, more, { chains, n: this.#nextHeard(sub), no: null });
+    if (chains.length === 0) return Effect.void;
+    return Effect.andThen(this.whenLoaded(sub), Effect.suspend(() => {
+      this.#recordCandidates(sub, chains, false);
+      const { chain, more } = this.#best(sub, chains);
+      return this.#heard(sub, chain, more, { chains, n: this.#nextHeard(sub), no: null });
+    }));
   }
 
   /// The number of a read of `sub`'s lock begun now (`#heardNo`).

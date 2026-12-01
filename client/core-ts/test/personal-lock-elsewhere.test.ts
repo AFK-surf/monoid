@@ -126,6 +126,38 @@ async function letIn(w: Awaited<ReturnType<typeof twoLocks>>) {
   return a2;
 }
 
+// A device pinned on its person's lock, started again where both its stations refuse it and tell of a lock begun anew
+// elsewhere (their refusals' `person`, views/lock.ts `heardRefused`; the locks' side run, locks-moved: A of alice's old
+// log): the refusals come as its links open, before what it keeps is read, and no read of the stations answers it
+// after (they refuse it). What they told is taken once it is read (`heardFrom`): `replaced`, never `member` for good.
+test("pinned, started again, both stations refusing it and telling of a lock begun anew before its own is read: replaced", async () => {
+  const w = await twoLocks();
+  const { d, x } = w;
+  try {
+    await d.runner.run(d.lock.refresh(SUB));
+    assert.equal(d.lock.standing(SUB), "member");
+    // (both stations, as their refusals say: A alone, the chain d is on said by neither)
+    const said = new Map<string, Entry[][]>([["st1", [w.a]], ["st2", [w.a]]]);
+    const env = {
+      read: () => Effect.succeed(null),
+      answered: () => true,
+      words: () => ({ required: ["st1", "st2"], said: said as ReadonlyMap<string, readonly Entry[][]>, listed: ["st1", "st2"] }),
+      bring: () => Effect.succeed(1),
+    };
+    // (started again on what d's host keeps)
+    const again = new PersonalLock({ host: d.host, runner: d.runner, cloud: d.cloud.call, device: () => Effect.succeed(d.id), label: () => "d", changed: () => {}, stations: env as never });
+    let told = false;
+    d.runner.fork(Effect.ensuring(Effect.ignore(again.heardFrom(SUB, [w.a])), Effect.sync(() => void (told = true))));
+    await d.runner.run(again.refresh(SUB));
+    await d.host.time.passUntil(1_000, () => told);
+    assert.equal(again.root(SUB), w.rootB);
+    assert.equal(again.standing(SUB), "replaced");
+  } finally {
+    d.runner.shutdown();
+    x.runner.shutdown();
+  }
+});
+
 test("a lock of another genesis the stations keep beside the one pinned is told of: the standing, grants and whom it asks to approve stay as they were", async () => {
   const w = await twoLocks();
   const { d } = w;
