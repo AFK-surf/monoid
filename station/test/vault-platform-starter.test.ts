@@ -54,6 +54,9 @@ test("secret_list in a chat started in Slack lists its starter's secrets once th
     const before = JSON.stringify(await list.run("s", {}));
     assert.match(before, /still\.fail account is not known here/);
     assert.doesNotMatch(before, /not turned on/);
+    // Nothing kept for, or asked of, a platform's name: no card that would wait for no one.
+    await assert.rejects(secrets.save("s", { name: "Key", kind: "token", reason: "for a test", value: "test-only", cwd: "" }), /not known here yet/);
+    await assert.rejects(secrets.browse("s", { reason: "for a test" }), /not known here yet/);
 
     // Slack said who they are: their secrets, named by their email too.
     known = "lin@example.com";

@@ -26,7 +26,7 @@ import { CARD_OCCUPIED, cardPlace, recordPostedCard } from "../sessions/card-pla
 import type { Hub } from "../sessions/hub.ts";
 import { INTERNAL_CONNECT } from "../sessions/internal.ts";
 import { ensureConversationChat } from "../sessions/lifecycle.ts";
-import { starterOf } from "../sessions/starter.ts";
+import { PLATFORM_STARTER_UNKNOWN, isPlatformName, starterOf } from "../sessions/starter.ts";
 import type { ReaderSelectConfig } from "../read/reader-select.ts";
 import { hold } from "../updates/holds.ts";
 import { stateOf } from "../browser/signins.ts";
@@ -1717,6 +1717,7 @@ export class Secrets {
     const { ws } = this.#placeOf(session);
     const email = this.#personFor(session, a.person);
     if (email === null) throw new Refused("No one started this chat: there is no one to ask for other workspaces' personal secrets; name the person (person).");
+    if (isPlatformName(email)) throw new Refused(PLATFORM_STARTER_UNKNOWN);
     if (a.reason.trim() === "") throw new Refused("reason is required: why you need to browse their personal secrets in other workspaces");
     const thread = this.#latestThreadReady(session);
     if (thread === undefined) {
@@ -1919,7 +1920,7 @@ export class Secrets {
     const { lock } = this.#placeOf(session);
     const email = this.#personFor(session, person);
     if (email === null) return "none";
-    if (email.startsWith("slack:")) return "unknown";
+    if (isPlatformName(email)) return "unknown";
     if (lock === null) return "plain";
     const sub = this.#memberOf(lock, email);
     // (no security mode: a member whose own lock this station has not heard yet turns their vault on as they keep it)
@@ -1962,6 +1963,7 @@ export class Secrets {
     if (from !== null && command === undefined) throw new Refused("station says where command runs: give command (or path)");
     const email = this.#personFor(session, a.person);
     if (email === null) throw new Refused("No one started this chat: there is no one to keep a secret for; name the person it is for (person).");
+    if (isPlatformName(email)) throw new Refused(PLATFORM_STARTER_UNKNOWN);
     if (!KINDS.includes(kind)) throw new Refused("kind is token, login, ssh_key, file or browser");
     const name = a.name.trim();
     if (name === "" || name.length > 200) throw new Refused("name is required (at most 200 characters): what the person and agents will know it by");

@@ -17,3 +17,12 @@ export function starterOf(hub: StarterHub, session: string): string | null {
   if (by === null || !by.startsWith("slack:")) return by;
   return hub.memberEmailOf?.(session) ?? by;
 }
+
+/// Whether `person` is a platform's name for someone (`slack:<connect>:<user>`), not an email: no vault, phone or rig is
+/// theirs, and a card asked of them would wait for no one.
+export const isPlatformName = (person: string): boolean => person.startsWith("slack:");
+
+/// Why nothing is asked of a platform starter whose email is not known here yet (the hub asks the platform as the chat
+/// wakes, and once more as this is said: sessions/hub.ts `memberEmailOf`).
+export const PLATFORM_STARTER_UNKNOWN =
+  "Whoever started this chat wrote from Slack, Feishu or a group, and their still.fail account is not known here yet: nothing was asked of them. Try again in a moment, or pass person (their email) once they have written in this chat from the still.fail app.";
