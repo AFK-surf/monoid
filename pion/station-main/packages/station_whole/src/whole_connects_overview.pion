@@ -1,0 +1,339 @@
+// Cohesive connects overview, config parsing, admin handlers (`comma.connects.create`,
+// `feishu.connects.secret.put`), and live `ConnectsOsRuntime` status / Feishu token refresh helpers.
+
+import "base_codec"
+import "builders_core"
+import "station_api"
+import "station_common"
+import "station_connects"
+import "station_ops"
+import "station_sys"
+
+/// Resolve the Feishu API base URL: explicit connect config wins, else `STILLFAIL_FEISHU_API` env override.
+pub fn resolve_feishu_base_url(cfg_base : String) -> Option[String] {
+  if cfg_base.length() > 0 {
+    return Some(cfg_base)
+  }
+  match station_sys::env_get("STILLFAIL_FEISHU_API") {
+    Some(u) => if u.trim().length() > 0 { Some(u.trim()) } else { None }
+    None => None
+  }
+}
+
+/// Build sanitized `ConnectOverviewInput` rows for `GET /overview` from `config.json` and live
+/// `ConnectsOsRuntime::status_pair` state (1:1 with `station/src/api/overview.ts`).
+pub fn build_connect_overview_inputs(
+  raw_cfg : base_codec::Json,
+  viewer : station_api::Viewer,
+  home_ws : String,
+  connect_status_of : Option[(String) -> Option[(String, Option[String])]],
+) -> Array[station_api::ConnectOverviewInput] {
+  let out : Array[station_api::ConnectOverviewInput] = []
+  let raw_connects = jarr_field(raw_cfg, "connects")
+  for i in 0..<raw_connects.length() {
+    let ce = raw_connects[i]
+    let cid = jstr_trim(ce, "id")
+    if cid.length() == 0 {
+      continue
+    }
+    let cws_opt = match station_common::json_str_field(ce, "workspace") {
+      Some(w) if w.trim().length() > 0 => Some(w.trim())
+      _ => None
+    }
+    let eff_ws = match cws_opt {
+      Some(w) => w
+      None => home_ws
+    }
+    if eff_ws != viewer.workspace {
+      continue
+    }
+    let raw_kind = jstr_trim(ce, "kind")
+    let kind = if raw_kind.length() > 0 { raw_kind } else { "slack" }
+    let raw_name = jstr_trim(ce, "name")
+    let cname = if raw_name.length() > 0 { raw_name } else { cid }
+    let enabled = station_common::json_bool_field(ce, "enabled") != Some(false)
+    let raw_mode = jstr_trim(ce, "mode")
+    let mode = if raw_mode.length() > 0 { raw_mode } else { "multi-session" }
+    let bind_obj = base_codec::json_get(ce, "bind")
+    let runtime = match bind_obj {
+      Some(b) => {
+        let r = jstr_trim(b, "runtime")
+        if r.length() > 0 { r } else { "claude" }
+      }
+      None => "claude"
+    }
+    let model = match bind_obj {
+      Some(b) => station_common::json_str_field(b, "model")
+      None => None
+    }
+    let profile = match bind_obj {
+      Some(b) => station_common::json_str_field(b, "profile")
+      None => None
+    }
+    let slack_obj = base_codec::json_get(ce, "slack")
+    let slack_app = match slack_obj {
+      Some(s) => jstr_trim(s, "appToken")
+      None => ""
+    }
+    let slack_bot = match slack_obj {
+      Some(s) => jstr_trim(s, "botToken")
+      None => ""
+    }
+    let feishu_obj = base_codec::json_get(ce, "feishu")
+    let feishu_sec = match feishu_obj {
+      Some(f) => jstr_trim(f, "appSecret")
+      None => ""
+    }
+    let (conn_state, conn_err) = if !enabled {
+      ("disabled", None)
+    } else {
+      match connect_status_of {
+        Some(f) => f(cid).unwrap_or(("starting", None))
+        None => ("starting", None)
+      }
+    }
+    out.push(
+      station_api::ConnectOverviewInput::{
+        id: cid,
+        name: cname,
+        kind: kind,
+        workspace: cws_opt,
+        enabled: enabled,
+        mode: mode,
+        runtime: runtime,
+        model: model,
+        profile: profile,
+        slack_app_token: slack_app,
+        slack_bot_token: slack_bot,
+        feishu_app_secret: feishu_sec,
+        sessions: 0,
+        connection_state: conn_state,
+        connection_error: conn_err,
+      },
+    )
+  }
+  out
+}
+
+/// Parse `comma <server> <token>` matching `station/src/comma/index.ts::commaLine`:
+/// normalizes `wss:`/`ws:` to `https:`/`http:`, strips any `userinfo@` prefix and path/query/fragment,
+/// and validates the token (`^[A-Za-z0-9_-]{8,512}$`).
+pub fn parse_comma_connect_line(raw : String) -> Option[(String, String)] {
+  let parts : Array[String] = []
+  let bs = raw.trim().to_bytes()
+  let mut i = 0
+  while i < bs.length() {
+    while i < bs.length() &&
+    (bs[i].to_int() == 32 || bs[i].to_int() == 9 || bs[i].to_int() == 10 || bs[i].to_int() == 13) {
+      i = i + 1
+    }
+    let start = i
+    while i < bs.length() &&
+    bs[i].to_int() != 32 &&
+    bs[i].to_int() != 9 &&
+    bs[i].to_int() != 10 &&
+    bs[i].to_int() != 13 {
+      i = i + 1
+    }
+    if i > start {
+      parts.push(station_common::slice_bytes_str(bs, start, i))
+    }
+  }
+  if parts.length() != 3 || parts[0] != "comma" {
+    return None
+  }
+  let server_raw = parts[1]
+  let tok = parts[2]
+  if tok.length() < 8 || tok.length() > 512 {
+    return None
+  }
+  let tbs = tok.to_bytes()
+  for ti in 0..<tbs.length() {
+    let c = tbs[ti].to_int()
+    let ok = (c >= 48 && c <= 57) ||
+    (c >= 65 && c <= 90) ||
+    (c >= 97 && c <= 122) ||
+    c == 95 ||
+    c == 45
+    if !ok {
+      return None
+    }
+  }
+  let (scheme, rest) = if server_raw.starts_with("https://") {
+    ("https://", station_common::slice_bytes_str(server_raw.to_bytes(), 8, server_raw.length()))
+  } else if server_raw.starts_with("http://") {
+    ("http://", station_common::slice_bytes_str(server_raw.to_bytes(), 7, server_raw.length()))
+  } else if server_raw.starts_with("wss://") {
+    ("https://", station_common::slice_bytes_str(server_raw.to_bytes(), 6, server_raw.length()))
+  } else if server_raw.starts_with("ws://") {
+    ("http://", station_common::slice_bytes_str(server_raw.to_bytes(), 5, server_raw.length()))
+  } else {
+    return None
+  }
+  let rbs = rest.to_bytes()
+  let mut slash = rbs.length()
+  for ri in 0..<rbs.length() {
+    let c = rbs[ri].to_int()
+    if c == 47 || c == 63 || c == 35 {
+      slash = ri
+      break
+    }
+  }
+  let authority = station_common::slice_bytes_str(rbs, 0, slash)
+  let abs = authority.to_bytes()
+  let mut at_pos = -1
+  for ai in 0..<abs.length() {
+    if abs[ai].to_int() == 64 {
+      at_pos = ai
+    }
+  }
+  let host = if at_pos >= 0 {
+    station_common::slice_bytes_str(abs, at_pos + 1, abs.length())
+  } else {
+    authority
+  }
+  if host.length() == 0 {
+    return None
+  }
+  Some((scheme + host, tok))
+}
+
+fn handle_comma_connects_create(
+  req : station_api::ApiRequest,
+  body : base_codec::Json,
+  home_workspace : String,
+  cfg_opt : Option[station_ops::ConfigFile],
+  cfg_open_err : Option[station_ops::ConfigError],
+  hooks : WholeApiRuntimeHooks,
+) -> Result[base_codec::Json, station_api::ApiError] {
+  if !req.viewer.manages_station() {
+    return Err(api_forbid("only workspace owners and admins can create Comma connects"))
+  }
+  let (srv, tok) = match parse_comma_connect_line(jstr_trim(body, "line")) {
+    Some(p) => p
+    None => return Err(api_bad(station_ops::tr(api_lang_to_ops(req.lang), "station.comma.badLine")))
+  }
+  let id = unique_connect_id("comma", read_config_raw(cfg_opt))
+  let bind_j = match base_codec::json_get(body, "bind") {
+    Some(b) => b
+    None => base_codec::json_obj([])
+  }
+  let cbody = base_codec::json_obj([
+    ("kind", base_codec::json_str("comma")),
+    ("mode", base_codec::json_str("multi-session")),
+    ("bind", bind_j),
+    (
+      "comma",
+      base_codec::json_obj([
+        ("server", base_codec::json_str(srv)),
+        ("token", base_codec::json_str(tok)),
+      ]),
+    ),
+  ])
+  upsert_connect_in_config(req, id, cbody, "comma", home_workspace, cfg_opt, cfg_open_err, hooks)
+}
+
+fn handle_feishu_connects_secret_put(
+  req : station_api::ApiRequest,
+  id : String,
+  body : base_codec::Json,
+  home_workspace : String,
+  cfg_opt : Option[station_ops::ConfigFile],
+  cfg_open_err : Option[station_ops::ConfigError],
+  hooks : WholeApiRuntimeHooks,
+) -> Result[base_codec::Json, station_api::ApiError] {
+  if !req.viewer.manages_station() {
+    return Err(api_forbid("only workspace owners and admins can update Feishu secrets"))
+  }
+  let secret = jstr_trim(body, "appSecret")
+  if secret.length() == 0 {
+    return Err(api_bad("appSecret is required"))
+  }
+  match update_config_with(cfg_opt, cfg_open_err, fn(raw : base_codec::Json) -> Result[base_codec::Json, station_api::ApiError] {
+    let connects = jarr_field(raw, "connects")
+    let next : Array[base_codec::Json] = []
+    let mut found = false
+    for i in 0..<connects.length() {
+      let c = connects[i]
+      if station_common::json_str_field(c, "id") == Some(id) {
+        if !connect_belongs_to_viewer(c, req.viewer, home_workspace) || station_common::json_str_field(c, "kind") != Some("feishu") {
+          return Err(api_not_found("unknown connect " + id))
+        }
+        let cur_f = match base_codec::json_get(c, "feishu") {
+          Some(base_codec::Json::Obj(fs)) => base_codec::json_obj(fs)
+          _ => base_codec::json_obj([])
+        }
+        let next_f = json_obj_set(cur_f, "appSecret", Some(base_codec::json_str(secret)))
+        next.push(json_obj_set(c, "feishu", Some(next_f)))
+        found = true
+      } else {
+        next.push(c)
+      }
+    }
+    if !found {
+      return Err(api_not_found("unknown connect " + id))
+    }
+    Ok(json_obj_set(raw, "connects", Some(base_codec::json_arr(next))))
+  }) {
+    Ok(_) => {
+      hooks_notify_overview(hooks, "connects")
+      Ok(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("id", base_codec::json_str(id))]))
+    }
+    Err(e) => Err(e)
+  }
+}
+
+/// Expose live connector status `(state, error)` for `GET /overview`.
+pub fn ConnectsOsRuntime::status_pair(
+  self : ConnectsOsRuntime,
+  connect_id : String,
+) -> Option[(String, Option[String])] {
+  match self.statuses.get(connect_id) {
+    Some(station_connects::ConnectStatus::Disabled) => Some(("disabled", None))
+    Some(station_connects::ConnectStatus::NoTokens) => Some(("no-tokens", None))
+    Some(station_connects::ConnectStatus::Starting) => Some(("starting", None))
+    Some(station_connects::ConnectStatus::Connected) => Some(("connected", None))
+    Some(station_connects::ConnectStatus::Reconnecting(e)) => Some(("reconnecting", Some(e)))
+    Some(station_connects::ConnectStatus::Error(e)) => Some(("error", Some(e)))
+    None => None
+  }
+}
+
+fn map_has_str_value(m : Map[Int64, String], needle : String) -> Bool {
+  let ks = m.keys()
+  for i in 0..<ks.length() {
+    if m.get(ks[i]) == Some(needle) {
+      return true
+    }
+  }
+  false
+}
+
+/// Dispatch a Feishu tenant-access-token refresh if cached token expired and none is in flight.
+fn ConnectsOsRuntime::maybe_dispatch_feishu_token_refresh(
+  self : ConnectsOsRuntime,
+  cid : String,
+  f : station_connects::FeishuConnector,
+  now_ms : Int64,
+  actions : Array[String],
+) -> Unit {
+  if f.tokens.cached(now_ms) is None &&
+  f.machine.is_connected() &&
+  !map_has_str_value(self.pending_feishu_refresh, cid) {
+    let req = station_connects::feishu_tenant_token_request(
+      f.tokens.base_url,
+      f.tokens.app_id,
+      f.tokens.app_secret,
+    )
+    let rid = self.bridge.hub.next_id()
+    let call_id = self.bridge.hub.call_async_raw(
+      builders_core::MuxToken::Tagged(rid, CONNECTS_TOK_FEISHU_TOKEN, 0L),
+      "fetch",
+      conn_build_http_args_json(req.method, req.url, req.headers, req.timeout_ms),
+      req.body,
+    )
+    self.pending_feishu_refresh.set(call_id, cid)
+    self.pending_async_calls.set(call_id, "feishu_token")
+    actions.push(cid + ":token_refresh_dispatched")
+  }
+}

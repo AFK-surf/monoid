@@ -756,24 +756,24 @@ fn read_bounded_log_tail(path : String, lines : Int) -> String {
     None => return ""
   }
   let b = raw_str.to_bytes()
+  let mut end = b.length()
+  if end > 0 && (b[end - 1].to_int() & 0xFF) == 10 {
+    end = end - 1
+  }
   let mut nl_count = 0
   let mut cut = 0
-  let mut i = b.length() - 1
+  let mut i = end - 1
   while i >= 0 {
     if (b[i].to_int() & 0xFF) == 10 {
       nl_count = nl_count + 1
-      if nl_count > max_lines {
+      if nl_count >= max_lines {
         cut = i + 1
         break
       }
     }
     i = i - 1
   }
-  if cut <= 0 {
-    raw_str
-  } else {
-    station_common::slice_bytes_str((raw_str).to_bytes(), cut, b.length())
-  }
+  station_common::slice_bytes_str(b, cut, end)
 }
 
 /// True append using `station_sys::write_at` at current file size (O(chunk), never read-all-rewrite).
