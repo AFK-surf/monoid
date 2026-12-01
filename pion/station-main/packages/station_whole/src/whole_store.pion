@@ -394,6 +394,7 @@ pub struct WholeStore {
   pub mut vault_uses_backfill_hook : Option[(WholeStore, Int64) -> Bool]
   pub vault_uses_wake_ws : Array[String]
   pub vault_uses_seen_ws : Map[String, Bool]
+  pub vault_uses_waiters : Array[VaultUsesWaiter]
   pub mut before_store_ran : Bool
   pub mut last_restored_handover_at : Option[Int64]
   pub mut active_vault_grant_ids : Array[String]
@@ -430,6 +431,7 @@ pub fn WholeStore::new_pre_handover_with_sep(data_dir : String, sep : String) ->
     vault_uses_backfill_hook: None,
     vault_uses_wake_ws: [],
     vault_uses_seen_ws: Map::new(),
+    vault_uses_waiters: [],
     before_store_ran: false,
     last_restored_handover_at: None,
     active_vault_grant_ids: [],
@@ -1153,6 +1155,7 @@ pub fn WholeStore::apply_handover_restore(
 
 /// Cleanly flush and close the primary SQLite connection.
 pub fn WholeStore::close(self : WholeStore) -> Unit {
+  self.vault_uses_waiters.clear()
   self.vault_store = None
   match self.store {
     Some(st) => {

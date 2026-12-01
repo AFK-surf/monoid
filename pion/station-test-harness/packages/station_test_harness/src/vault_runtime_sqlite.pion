@@ -1268,6 +1268,135 @@ pub fn run_vault_uses_upgrade_and_triggers_sqlite_selftest() -> Result[Unit, Str
     Err(e) => { core.shutdown(); return Err("plain delete check failed: " + e.message) }
   }
 
+  // Assert R4 P1-2: `REFUSED` fallback queues waiters onto `WholeStore.vault_uses_waiters` without
+  // blocking the main loop, converges solely via bounded `WholeCore::on_tick` batches, delivers
+  // full 200 uses when still authorized, and delivers `[]` when lock is revoked during `on_tick`.
+  let ws_ref_ok = "ws_refused_ok"
+  let ws_ref_rev = "ws_refused_rev"
+  let ref_rev_locked : Array[Bool] = [true]
+  core.api.hooks.lock_of = Some(fn(w : String) -> Option[lock::LockState] {
+    if w == ws || w == "ws_late_200" || w == ws_ref_ok {
+      Some(lock_s)
+    } else if w == ws_ref_rev && ref_rev_locked[0] {
+      Some(lock_s)
+    } else {
+      None
+    }
+  })
+  let ref_vaults = [(ws_ref_ok, "v-ref-ok"), (ws_ref_rev, "v-ref-rev")]
+  for vi in 0..<ref_vaults.length() {
+    let (rws, rvid) = ref_vaults[vi]
+    let vo = vd_e2e_sign(
+      base_codec::json_obj([
+        ("v", base_codec::json_int(1)),
+        ("ws", base_codec::json_str(rws)),
+        ("id", base_codec::json_str(rvid)),
+        ("version", base_codec::json_int(1)),
+        ("name", base_codec::json_str(rvid)),
+        ("members", base_codec::json_arr([base_codec::json_str("u-alice")])),
+        ("at", base_codec::json_int64(now_sec)),
+      ]),
+      station_vault::TAG_VAULT,
+      ed_seed,
+      ed_pub_hex,
+    )
+    let _ = vstore.put_vault(station_rules_bridge::base_to_form(vo))
+    match st.db.tx(fn(txdb : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      for i in 0..<200 {
+        let id = "r_ref_" + vi.to_string() + "_" + (1000 + i).to_string()
+        let at_s = (9000 + i).to_string()
+        let b = "{\"ws\":\"" + rws + "\",\"id\":\"" + id + "\",\"session\":\"s1\",\"vault\":\"" + rvid + "\",\"item\":\"i-ref-" + i.to_string() + "\",\"mode\":\"env\",\"at\":" + at_s + ",\"status\":\"granted\"}"
+        match txdb.run("INSERT INTO vault_requests (ws, id, session, status, body) VALUES (?1, ?2, 's1', 'granted', ?3)", [base_codec::json_str(rws), base_codec::json_str(id), base_codec::json_str(b)]) {
+          Ok(_) => ()
+          Err(e) => return Err(e)
+        }
+      }
+      Ok(())
+    }) {
+      Ok(_) => ()
+      Err(e) => { core.shutdown(); return Err("R4 P1-2 seed failed: " + e.message) }
+    }
+  }
+  core.api.read_offload.set_submit(
+    fn(_name : String, _ask : String, _cb : (String) -> Unit) -> Int { station_whole::REFUSED },
+    fn() -> Bool { true },
+  )
+  core.api.read_offload.set_waiting(true)
+  let start_refused_req = fn(target_ws : String, target_vid : String) -> Result[Array[station_api::RouteResult], String] {
+    let target = "/vault/uses?vault=" + target_vid
+    let (np, nqr, nq) = station_http::parse_request_target(target)
+    let hreq = station_http::HttpRequest::{
+      conn_id: 0, method: "GET", raw_target: target, path: np, query_raw: nqr, query: nq,
+      version: http1::Version::Http11, headers: [], body: Bytes::new(0), peer: "", raw_head: Bytes::new(0),
+    }
+    let areq = station_api::ApiRequest::from_http(hreq, station_api::Viewer::{ ..alice, workspace: target_ws })
+    let out : Array[station_api::RouteResult] = []
+    match (core.api.admin.host.read_later)("vault.uses.get", areq, base_codec::json_null()) {
+      Some(rr) => match rr.later {
+        Some(l) => {
+          (l.start)(fn(r : station_api::RouteResult) -> Unit { out.push(r) })
+          Ok(out)
+        }
+        None => Err("R4 P1-2: expected RouteResult::later on REFUSED cold path for " + target_ws)
+      }
+      None => Err("R4 P1-2: read_later returned None for " + target_ws)
+    }
+  }
+  let res_ok = match start_refused_req(ws_ref_ok, "v-ref-ok") { Ok(x) => x, Err(e) => { core.shutdown(); return Err(e) } }
+  let res_rev = match start_refused_req(ws_ref_rev, "v-ref-rev") { Ok(x) => x, Err(e) => { core.shutdown(); return Err(e) } }
+  core.api.read_offload.set_waiting(false)
+  if res_ok.length() != 0 || res_rev.length() != 0 {
+    core.shutdown()
+    return Err("R4 P1-2: REFUSED start must NOT synchronously backfill or fire callback on main loop")
+  }
+  if core.store.vault_uses_waiters.length() != 2 {
+    core.shutdown()
+    return Err("R4 P1-2: expected 2 queued waiters after REFUSED, got " + core.store.vault_uses_waiters.length().to_string())
+  }
+  // Drive one tick, then revoke lock on `ws_ref_rev` mid-flight before convergence.
+  core.on_tick(now_ms + 90000L)
+  ref_rev_locked[0] = false
+  let mut ref_ticks = 1
+  while !core.store.vault_uses_backfill_done {
+    core.on_tick(now_ms + 90000L + (ref_ticks * 100).to_int64())
+    ref_ticks = ref_ticks + 1
+    if ref_ticks > 200 {
+      core.shutdown()
+      return Err("R4 P1-2: WholeCore::on_tick did not converge REFUSED waiters within 200 ticks")
+    }
+  }
+  if ref_ticks < 12 {
+    core.shutdown()
+    return Err("R4 P1-2: expected multi-tick bounded backfill for 400 rows, got ref_ticks=" + ref_ticks.to_string())
+  }
+  if core.store.vault_uses_waiters.length() != 0 {
+    core.shutdown()
+    return Err("R4 P1-2: waiters queue must be empty after convergence")
+  }
+  if res_ok.length() != 1 || res_ok[0].response.status != 200 {
+    core.shutdown()
+    return Err("R4 P1-2: ws_ref_ok expected exactly one 200 delivery, got len=" + res_ok.length().to_string())
+  }
+  match base_codec::json_parse(res_ok[0].response.body.to_string()) {
+    base_codec::JsonParseResult::Ok(j) => match base_codec::json_get(j, "uses") {
+      Some(base_codec::Json::Arr(xs)) if xs.length() == 200 => ()
+      Some(base_codec::Json::Arr(xs)) => { core.shutdown(); return Err("R4 P1-2: ws_ref_ok expected 200 uses, got " + xs.length().to_string()) }
+      _ => { core.shutdown(); return Err("R4 P1-2: ws_ref_ok missing uses array") }
+    }
+    _ => { core.shutdown(); return Err("R4 P1-2: ws_ref_ok invalid JSON") }
+  }
+  if res_rev.length() != 1 || res_rev[0].response.status != 200 {
+    core.shutdown()
+    return Err("R4 P1-2: ws_ref_rev expected exactly one 200 delivery, got len=" + res_rev.length().to_string())
+  }
+  match base_codec::json_parse(res_rev[0].response.body.to_string()) {
+    base_codec::JsonParseResult::Ok(j) => match base_codec::json_get(j, "uses") {
+      Some(base_codec::Json::Arr(xs)) if xs.length() == 0 => ()
+      _ => { core.shutdown(); return Err("R4 P1-2: ws_ref_rev lock revocation during on_tick leaked uses!") }
+    }
+    _ => { core.shutdown(); return Err("R4 P1-2: ws_ref_rev invalid JSON") }
+  }
+
   core.shutdown()
   Ok(())
 }

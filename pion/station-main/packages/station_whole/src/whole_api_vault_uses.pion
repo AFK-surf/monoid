@@ -242,11 +242,103 @@ pub fn WholeStore::backfill_vault_uses_step(
   }
 }
 
+/// Maximum concurrent cold-path waiters queued for `WholeCore::on_tick` backfill when the
+/// read pool refuses a job (`REFUSED`) or is disabled.
+let VAULT_USES_MAX_WAITERS : Int = 256
+
+/// Pending cold-path `GET /vault/uses` or `GET /vault/cross-uses` request waiting for
+/// `WholeCore::on_tick` bounded 32-row batches to prepare its workspace index.
+/// `deliver` takes `(WholeStore, sql_db::Db)` by parameter (never captures `WholeStore`) to keep zero RC cycles.
+pub struct VaultUsesWaiter {
+  pub ws : String
+  pub is_cross : Bool
+  pub wanted : () -> Bool
+  pub deliver : (WholeStore, sql_db::Db) -> Bool
+}
+
+fn vault_use_index_ready(db : sql_db::Db, ws : base_codec::Json) -> Result[Bool, station_api::ApiError] {
+  match db.first(
+    "SELECT b.done, a.done AS audited, EXISTS (SELECT 1 FROM vault_use_ambiguous_v2 WHERE ws = b.ws AND dirty = 1 LIMIT 1) AS dirty FROM vault_use_backfill b LEFT JOIN vault_use_ambiguous_audit_v2 a ON a.ws = b.ws WHERE b.ws = ?",
+    [ws],
+  ) {
+    Ok(Some(r)) => {
+      let done = vault_use_is_one(sql_db::row_val(r, "done"))
+      let audited = vault_use_is_one(sql_db::row_val(r, "audited"))
+      let dirty = match sql_db::row_val(r, "dirty") { base_codec::Json::Num(n, _) => n != 0.0, _ => true }
+      Ok(done && audited && !dirty)
+    }
+    Ok(None) => Ok(false)
+    Err(e) => Err(api_internal(e.message))
+  }
+}
+
+fn enqueue_vault_uses_waiter(
+  whole_store : WholeStore,
+  ws : String,
+  is_cross : Bool,
+  wanted : () -> Bool,
+  deliver : (WholeStore, sql_db::Db) -> Bool,
+  done : (station_api::RouteResult) -> Unit,
+) -> Unit {
+  if !wanted() {
+    return
+  }
+  // Prune gone waiters first so abandoned connections never consume capacity.
+  let kept : Array[VaultUsesWaiter] = []
+  for i in 0..<whole_store.vault_uses_waiters.length() {
+    let w = whole_store.vault_uses_waiters[i]
+    if (w.wanted)() {
+      kept.push(w)
+    }
+  }
+  whole_store.vault_uses_waiters.clear()
+  for i in 0..<kept.length() {
+    whole_store.vault_uses_waiters.push(kept[i])
+  }
+  if whole_store.vault_uses_waiters.length() >= VAULT_USES_MAX_WAITERS {
+    done(station_api::RouteResult::err(api_unavail("too many pending vault use requests")))
+    return
+  }
+  whole_store.wake_vault_uses_backfill(ws)
+  whole_store.vault_uses_waiters.push(VaultUsesWaiter::{ ws: ws, is_cross: is_cross, wanted: wanted, deliver: deliver })
+}
+
+fn drain_ready_vault_uses_waiters(self : WholeStore, db : sql_db::Db) -> Unit {
+  if self.vault_uses_waiters.length() == 0 {
+    return
+  }
+  let snapshot : Array[VaultUsesWaiter] = []
+  for i in 0..<self.vault_uses_waiters.length() {
+    snapshot.push(self.vault_uses_waiters[i])
+  }
+  self.vault_uses_waiters.clear()
+  for i in 0..<snapshot.length() {
+    let w = snapshot[i]
+    if !(w.wanted)() {
+      continue
+    }
+    let ws_j = base_codec::json_str(w.ws)
+    let ready = if w.is_cross {
+      match cross_use_index_complete(db, ws_j) { Ok(true) => true, _ => false }
+    } else {
+      match vault_use_index_ready(db, ws_j) { Ok(true) => true, _ => false }
+    }
+    if ready {
+      if !(w.deliver)(self, db) {
+        self.wake_vault_uses_backfill(w.ws)
+        self.vault_uses_waiters.push(w)
+      }
+    } else {
+      self.vault_uses_waiters.push(w)
+    }
+  }
+}
+
 /// Advance background vault-use and cross-use backfill by at most ONE bounded 32-row batch per tick,
-/// prioritizing woken workspaces (`vault_uses_wake_ws`, even after global `done = 1`), with
-/// exponential backoff (1s -> 2s -> ... -> 300s) on failure.
+/// prioritizing woken workspaces (`vault_uses_wake_ws`, even after global `done = 1`), draining any
+/// `vault_uses_waiters` whose workspace became ready, with exponential backoff (1s -> 300s) on failure.
 fn WholeStore::backfill_vault_uses_step_db(self : WholeStore, db : sql_db::Db, now_ms : Int64 = 0L) -> Bool {
-  if self.vault_uses_backfill_done && self.vault_uses_wake_ws.length() == 0 {
+  if self.vault_uses_backfill_done && self.vault_uses_wake_ws.length() == 0 && self.vault_uses_waiters.length() == 0 {
     return true
   }
   match self.vault_uses_backfill_backoff {
@@ -283,6 +375,7 @@ fn WholeStore::backfill_vault_uses_step_db(self : WholeStore, db : sql_db::Db, n
     match builders_vault::backfill_use_preparation(db, ws_j) {
       Ok(false) => {
         self.vault_uses_backfill_backoff = None
+        drain_ready_vault_uses_waiters(self, db)
         return false
       }
       Ok(true) => ()
@@ -293,6 +386,7 @@ fn WholeStore::backfill_vault_uses_step_db(self : WholeStore, db : sql_db::Db, n
       Ok(false) => match backfill_cross_use_index(db, ws_j) {
         Ok(false) => {
           self.vault_uses_backfill_backoff = None
+          drain_ready_vault_uses_waiters(self, db)
           return false
         }
         Ok(true) => ()
@@ -310,6 +404,7 @@ fn WholeStore::backfill_vault_uses_step_db(self : WholeStore, db : sql_db::Db, n
       self.vault_uses_wake_ws.push(rest[i])
     }
     self.vault_uses_backfill_backoff = None
+    drain_ready_vault_uses_waiters(self, db)
     if self.vault_uses_wake_ws.length() > 0 {
       return false
     }
@@ -317,6 +412,7 @@ fn WholeStore::backfill_vault_uses_step_db(self : WholeStore, db : sql_db::Db, n
   match builders_vault::backfill_next_workspace(db) {
     Ok(false) => {
       self.vault_uses_backfill_backoff = None
+      drain_ready_vault_uses_waiters(self, db)
       return false
     }
     Ok(true) => ()
@@ -325,11 +421,16 @@ fn WholeStore::backfill_vault_uses_step_db(self : WholeStore, db : sql_db::Db, n
   match backfill_cross_use_next_workspace(db) {
     Ok(true) => {
       self.vault_uses_backfill_backoff = None
+      drain_ready_vault_uses_waiters(self, db)
+      if self.vault_uses_wake_ws.length() > 0 || self.vault_uses_waiters.length() > 0 {
+        return false
+      }
       self.vault_uses_backfill_done = true
       true
     }
     Ok(false) => {
       self.vault_uses_backfill_backoff = None
+      drain_ready_vault_uses_waiters(self, db)
       false
     }
     Err(e) => record_err(e.message)
@@ -609,10 +710,11 @@ pub fn vault_uses_read_later(
     Err(e) => return station_api::RouteResult::err(e)
   }
 
-  let can_offload = offload.waiting &&
+  let can_offload_worker = offload.waiting &&
   offload.submit.is_some() &&
   whole_store.db_path.length() > 0 &&
   whole_store.db_path != ":memory:"
+  let wanted = offload.wanted
 
   if op == "vault.cross-uses.get" {
     let ws_j = base_codec::json_str(ws)
@@ -634,11 +736,9 @@ pub fn vault_uses_read_later(
         Err(e) => station_api::RouteResult::err(e)
       }
     }
-    if !can_offload {
+    if !offload.waiting {
       return now()
     }
-    let submit = match offload.submit { Some(f) => f, None => return now() }
-    let wanted = offload.wanted
     let ask_text = base_codec::json_stringify(
       base_codec::json_obj([
         ("ws", base_codec::json_str(ws)),
@@ -648,28 +748,60 @@ pub fn vault_uses_read_later(
     )
     return station_api::RouteResult::later(station_api::RouteLater::{
       start: fn(done : (station_api::RouteResult) -> Unit) -> Unit {
-        let took = submit("vault_cross_uses_prepare_read", ask_text, fn(answer : String) -> Unit {
-          if !wanted() {
-            return
-          }
-          let kind = if answer.length() > 0 { answer.slice(0, 1) } else { "" }
-          let rest = if answer.length() > 0 { answer.slice(1, answer.length()) } else { "" }
-          if kind == "o" {
-            match decode_status_body_pairs(rest) {
-              Ok(pairs) => {
-                let uses = filter_and_project_cross_uses(pairs_to_decided_rows(pairs), owner)
-                done(station_api::RouteResult::ok(base_codec::json_obj([("uses", base_codec::json_arr(uses))])))
+        let queue_for_tick = fn() -> Unit {
+          enqueue_vault_uses_waiter(
+            whole_store,
+            ws,
+            true,
+            wanted,
+            fn(_ws_store : WholeStore, db : sql_db::Db) -> Bool {
+              match try_read_cross_uses_with_status(db, ws_j, owner) {
+                Ok(Some(pairs)) => {
+                  let uses = filter_and_project_cross_uses(pairs_to_decided_rows(pairs), owner)
+                  done(station_api::RouteResult::ok(base_codec::json_obj([("uses", base_codec::json_arr(uses))])))
+                  true
+                }
+                Ok(None) => false
+                Err(e) => {
+                  done(station_api::RouteResult::err(e))
+                  true
+                }
               }
-              Err(e) => done(station_api::RouteResult::err(e))
+            },
+            done,
+          )
+        }
+        if !can_offload_worker {
+          queue_for_tick()
+          return
+        }
+        match offload.submit {
+          Some(submit) => {
+            let took = submit("vault_cross_uses_prepare_read", ask_text, fn(answer : String) -> Unit {
+              if !wanted() {
+                return
+              }
+              let kind = if answer.length() > 0 { answer.slice(0, 1) } else { "" }
+              let rest = if answer.length() > 0 { answer.slice(1, answer.length()) } else { "" }
+              if kind == "o" {
+                match decode_status_body_pairs(rest) {
+                  Ok(pairs) => {
+                    let uses = filter_and_project_cross_uses(pairs_to_decided_rows(pairs), owner)
+                    done(station_api::RouteResult::ok(base_codec::json_obj([("uses", base_codec::json_arr(uses))])))
+                  }
+                  Err(e) => done(station_api::RouteResult::err(e))
+                }
+              } else if kind == "e" {
+                done(station_api::RouteResult::err(offload_decode_error(rest)))
+              } else {
+                done(station_api::RouteResult::err(api_internal("vault cross-uses worker gave no answer")))
+              }
+            })
+            if took == REFUSED {
+              queue_for_tick()
             }
-          } else if kind == "e" {
-            done(station_api::RouteResult::err(offload_decode_error(rest)))
-          } else {
-            done(station_api::RouteResult::err(api_internal("vault cross-uses worker gave no answer")))
           }
-        })
-        if took == REFUSED {
-          done(now())
+          None => queue_for_tick()
         }
       },
       now: now,
@@ -704,11 +836,9 @@ pub fn vault_uses_read_later(
       Err(e) => station_api::RouteResult::err(e)
     }
   }
-  if !can_offload {
+  if !offload.waiting {
     return now()
   }
-  let submit = match offload.submit { Some(f) => f, None => return now() }
-  let wanted = offload.wanted
   let ask_fields : Array[(String, base_codec::Json)] = [
     ("ws", base_codec::json_str(ws)),
     ("vault", base_codec::json_str(vid)),
@@ -721,32 +851,69 @@ pub fn vault_uses_read_later(
   let ask_text = base_codec::json_stringify(base_codec::json_obj(ask_fields))
   station_api::RouteResult::later(station_api::RouteLater::{
     start: fn(done : (station_api::RouteResult) -> Unit) -> Unit {
-      let took = submit("vault_uses_prepare_read", ask_text, fn(answer : String) -> Unit {
-        if !wanted() {
-          return
-        }
-        let kind = if answer.length() > 0 { answer.slice(0, 1) } else { "" }
-        let rest = if answer.length() > 0 { answer.slice(1, answer.length()) } else { "" }
-        if kind == "o" {
-          // Re-verify lock and encrypted vault membership after async worker backfill/read (`secrets.ts:1150`).
-          if !vault_uses_authorized(whole_store, hooks, ws, viewer_sub, vid) {
-            return done(empty_ok())
-          }
-          match decode_status_body_pairs(rest) {
-            Ok(pairs) => {
-              let uses = filter_and_project_uses(pairs_to_decided_rows(pairs), vid, plain_owner_opt)
-              done(station_api::RouteResult::ok(base_codec::json_obj([("uses", base_codec::json_arr(uses))])))
+      let queue_for_tick = fn() -> Unit {
+        enqueue_vault_uses_waiter(
+          whole_store,
+          ws,
+          false,
+          wanted,
+          fn(ws_store : WholeStore, db : sql_db::Db) -> Bool {
+            // Re-verify lock and encrypted vault membership after on_tick backfill (`secrets.ts:1150`).
+            if !vault_uses_authorized(ws_store, hooks, ws, viewer_sub, vid) {
+              done(empty_ok())
+              return true
             }
-            Err(e) => done(station_api::RouteResult::err(e))
+            match builders_vault::try_read_uses_with_status(db, q) {
+              Ok(Some(pairs)) => {
+                let uses = filter_and_project_uses(pairs_to_decided_rows(pairs), vid, plain_owner_opt)
+                done(station_api::RouteResult::ok(base_codec::json_obj([("uses", base_codec::json_arr(uses))])))
+                true
+              }
+              Ok(None) => false
+              Err(e) => {
+                done(station_api::RouteResult::err(vault_err_to_api(e)))
+                true
+              }
+            }
+          },
+          done,
+        )
+      }
+      if !can_offload_worker {
+        queue_for_tick()
+        return
+      }
+      match offload.submit {
+        Some(submit) => {
+          let took = submit("vault_uses_prepare_read", ask_text, fn(answer : String) -> Unit {
+            if !wanted() {
+              return
+            }
+            let kind = if answer.length() > 0 { answer.slice(0, 1) } else { "" }
+            let rest = if answer.length() > 0 { answer.slice(1, answer.length()) } else { "" }
+            if kind == "o" {
+              // Re-verify lock and encrypted vault membership after async worker backfill/read (`secrets.ts:1150`).
+              if !vault_uses_authorized(whole_store, hooks, ws, viewer_sub, vid) {
+                return done(empty_ok())
+              }
+              match decode_status_body_pairs(rest) {
+                Ok(pairs) => {
+                  let uses = filter_and_project_uses(pairs_to_decided_rows(pairs), vid, plain_owner_opt)
+                  done(station_api::RouteResult::ok(base_codec::json_obj([("uses", base_codec::json_arr(uses))])))
+                }
+                Err(e) => done(station_api::RouteResult::err(e))
+              }
+            } else if kind == "e" {
+              done(station_api::RouteResult::err(offload_decode_error(rest)))
+            } else {
+              done(station_api::RouteResult::err(api_internal("vault uses worker gave no answer")))
+            }
+          })
+          if took == REFUSED {
+            queue_for_tick()
           }
-        } else if kind == "e" {
-          done(station_api::RouteResult::err(offload_decode_error(rest)))
-        } else {
-          done(station_api::RouteResult::err(api_internal("vault uses worker gave no answer")))
         }
-      })
-      if took == REFUSED {
-        done(now())
+        None => queue_for_tick()
       }
     },
     now: now,

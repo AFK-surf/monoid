@@ -332,6 +332,33 @@ fn local_owner_identity(ctx : DaemonCtx, core : station_whole::WholeCore) -> sta
   })
 }
 
+/// Guard `HandlerAction::Defer` against a `RouteLater::start` that invokes its `later_to`
+/// callback synchronously before the outer HTTP handler returns `Defer`.
+fn local_admin_defer_guard(
+  dispatch : ((station_http::HttpResponse) -> Unit) -> station_http::HandlerAction,
+  deliver_async : (station_http::HttpResponse) -> Unit,
+) -> station_http::HandlerAction {
+  let deferred_cell : Array[Bool] = [false]
+  let sync_resp_cell : Array[Option[station_http::HttpResponse]] = [None]
+  let action = dispatch(fn(later_resp : station_http::HttpResponse) -> Unit {
+    if !deferred_cell[0] {
+      sync_resp_cell[0] = Some(later_resp)
+      return
+    }
+    deliver_async(later_resp)
+  })
+  match action {
+    station_http::HandlerAction::Defer => match sync_resp_cell[0] {
+      Some(resp) => station_http::HandlerAction::Respond(resp)
+      None => {
+        deferred_cell[0] = true
+        station_http::HandlerAction::Defer
+      }
+    }
+    other => other
+  }
+}
+
 fn WholeDaemonRuntime::handle_local_admin_http(
   self : WholeDaemonRuntime,
   ctx : DaemonCtx,
@@ -351,12 +378,23 @@ fn WholeDaemonRuntime::handle_local_admin_http(
     }
     None => ()
   }
-  let later_opt : Option[(station_http::HttpResponse) -> Unit] = if allow_defer {
-    match self.state_opt {
-      Some(st) => match st.mcp_srv.connection_generation(req.conn_id) {
-        Some(gen) => {
-          let cid = req.conn_id
-          Some(fn(later_resp : station_http::HttpResponse) -> Unit {
+  let action = match (allow_defer, self.state_opt) {
+    (true, Some(st)) => match st.mcp_srv.connection_generation(req.conn_id) {
+      Some(gen) => {
+        let cid = req.conn_id
+        local_admin_defer_guard(
+          fn(on_later : (station_http::HttpResponse) -> Unit) -> station_http::HandlerAction {
+            core.handle_peer_http(
+              local_id,
+              req.method,
+              sub_target,
+              req.headers,
+              req.body,
+              host_shim::wall_ms(),
+              later_to=Some(on_later),
+            )
+          },
+          fn(later_resp : station_http::HttpResponse) -> Unit {
             if st.mcp_srv.connection_generation(cid) == Some(gen) {
               let _ = st.mcp_srv.respond_with_callbacks(
                 cid,
@@ -364,24 +402,13 @@ fn WholeDaemonRuntime::handle_local_admin_http(
                 st.mcp_cb,
               )
             }
-          })
-        }
-        None => None
+          },
+        )
       }
-      None => None
+      None => core.handle_peer_http(local_id, req.method, sub_target, req.headers, req.body, host_shim::wall_ms(), later_to=None)
     }
-  } else {
-    None
+    _ => core.handle_peer_http(local_id, req.method, sub_target, req.headers, req.body, host_shim::wall_ms(), later_to=None)
   }
-  let action = core.handle_peer_http(
-    local_id,
-    req.method,
-    sub_target,
-    req.headers,
-    req.body,
-    host_shim::wall_ms(),
-    later_to=later_opt,
-  )
   match action {
     station_http::HandlerAction::Defer => station_http::HandlerAction::Defer
     station_http::HandlerAction::Respond(resp) => {
