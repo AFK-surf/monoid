@@ -274,12 +274,7 @@ fn manage_workspaces(src : Source) -> Unit {
           fn() { if hidden() { @sf.t("android-misc.workspace.show") } else { @sf.t("android-misc.workspace.hide") } },
           checked=fn() { !hidden() },
           fn() {
-            let value = if @signals.untracked(hidden) { Json::null() } else { Json::boolean(true) }
-            (src.call)("prefs.set", obj([("hiddenWorkspaces", obj([(id, value)]))]), fn(result) {
-              if result is Err(e) {
-                toast_later(@sf.t("android-chat.save.failed", args=[("error", error_words(e))]))
-              }
-            })
+            @sfbase.set_workspace_hidden(src, id, !@signals.untracked(hidden))
           },
         )
       }, est=ws_block_est) |> ignore
@@ -690,8 +685,14 @@ pub fn workspace_add_pressed(src : Source, from~ : @sf.Beside) -> Unit {
     Some(@sf.menu_item_of(@sf.t("web-pages.workspace.create"), chose(fn() { open_new_workspace(src) }), icon="plus")),
     Some(@sf.menu_item_of(@sf.t("web-pages.workspace.addAccount"), chose(fn() { (src.sign_in)() }), icon="user-plus")),
   ]
-  if manageable_workspaces(src).length() > 0 {
-    items.push(Some(@sf.menu_item_of(@sf.t("android-misc.workspace.manage"), chose(fn() { manage_workspaces(src) }), icon="eye", further=true)))
+  let hidden = field(src.topic("prefs", {}).get().value, "hiddenWorkspaces")
+  let restore = manageable_workspaces(src).filter(fn(w) { flag(hidden, w.id) })
+  if !restore.is_empty() {
+    items.push(None)
+    items.push(Some(@sf.menu_item_of(@sf.t("android-misc.workspace.show"), fn() {  }, heading=true)))
+    for w in restore {
+      items.push(Some(@sf.menu_item_of(w.name, chose(fn() { @sfbase.set_workspace_hidden(src, w.id, false) }), icon="eye")))
+    }
   }
   let pending = invitations_waiting(src)
   if pending.length() > 0 {

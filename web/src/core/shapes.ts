@@ -2011,6 +2011,8 @@ export interface PrefsView {
 	 * marks the DHT as risky), or none for on.
 	 */
 	dht?: string;
+	/** Workspace IDs in the order chosen on this device. New memberships follow them. */
+	workspaceOrder?: string[];
 	/** Workspace IDs hidden from navigation on this device. Set an entry to null to show it again. */
 	hiddenWorkspaces?: Record<string, boolean>;
 	/**

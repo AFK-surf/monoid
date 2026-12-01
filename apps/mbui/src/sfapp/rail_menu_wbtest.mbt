@@ -153,3 +153,56 @@ fn rail_workspace_shown(t : @ui.Tester, name : String) -> (Double, Double, Doubl
   }
   t.query(Button, label=name).unwrap().rect
 }
+
+///|
+test "drag workspaces to reorder, drop onto plus to hide, and restore from its menu" {
+  let calls : Array[Made] = []
+  let t = wide_tester(calls)
+  t.host_says_finger(Some(false))
+  t.run_for(@ui.move_most_ms)
+  let center = fn(label : String) {
+    let (x, y, w, h) = t.query(Button, label~).unwrap().rect
+    (x + w / 2.0, y + h / 2.0)
+  }
+  let drag = fn(source : String, dest : (Double, Double)) {
+    let (x, y) = center(source)
+    t.move_to(x, y)
+    t.frame()
+    t.touch_at(0, x, y, t.time())
+    t.touch_at(1, x, y - 10.0, t.time())
+    t.frame()
+    t.touch_at(1, dest.0, dest.1, t.time())
+    t.frame()
+    t.touch_at(2, dest.0, dest.1, t.time())
+    t.run_for(@ui.move_most_ms)
+  }
+  let plus = @sf.t("web-main.rail.addWorkspace")
+  drag("个人", center("星火工作室"))
+  assert_true(center("个人").1 < center("星火工作室").1, msg="reordered")
+  drag("个人", (500.0, 400.0))
+  assert_true(center("个人").1 < center("星火工作室").1, msg="outside cancels")
+  drag("个人", center(plus))
+  assert_true(t.query(Button, label="个人") is None, msg="hidden")
+  let (x, y) = center(plus)
+  t.tap(x, y)
+  t.run_for(@motion.pop_ms)
+  let (mx, my, mw, mh) = t.query(MenuItem, label="个人").unwrap().rect
+  t.tap(mx + mw / 2.0, my + mh / 2.0)
+  t.run_for(@ui.move_most_ms)
+  assert_true(center("个人").1 < center("星火工作室").1, msg="restored in saved order")
+  assert_true(!named(calls, "prefs.set").iter().any(fn(c) { field(Some(c.params), "workspace") is Some(_) }), msg="drags do not switch workspace")
+}
+
+///|
+test "the active workspace can be hidden while another is available" {
+  let source : Ref[Source?] = Ref(None)
+  let t = wide_tester([], before=fn(src) { source.val = Some(src) })
+  let src = source.val.unwrap()
+  @sfbase.set_workspace_hidden(src, "ws1", true)
+  t.run_for(@sfbase.switch_wait_ms + @ui.move_most_ms)
+  assert_eq(workspace_in_view(src).0.unwrap().id, "ws2")
+  assert_eq(workspace_in_view(src).1.map(fn(w) { w.id }), ["ws2"])
+  @sfbase.set_workspace_hidden(src, "ws2", true)
+  t.frame()
+  assert_false(flag(field(src.topic("prefs", {}).get().value, "hiddenWorkspaces"), "ws2"))
+}

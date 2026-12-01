@@ -2089,6 +2089,10 @@ pub fn with_lingering(Reading, Array[Entry]) -> Array[Entry]
 
 pub fn words_runs(Array[@json.Json], Int64, chat_title? : (String) -> String?) -> Array[@text.Run]
 
+pub fn move_workspace(Source, String, String) -> Unit
+
+pub fn set_workspace_hidden(Source, String, Bool) -> Unit
+
 pub fn workspace_in_view(Source) -> (Workspace?, Array[Workspace], Bool, Bool)
 
 pub fn workspace_switch_node(@view.View, Source, (Source, String, (String, Map[String, @json.Json]) -> TopicState) -> Bool) -> Unit
