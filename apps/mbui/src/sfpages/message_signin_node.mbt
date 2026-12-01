@@ -123,7 +123,7 @@ fn signin_card_node(
     k.show(fn() { answers() || who() != "" }, fn(s) {
       s.pick(answers, fn(p, yes) {
         match (yes, core) {
-          (true, Some(core)) => signin_foot_node(p, core, here.station, ask)
+          (true, Some(core)) => signin_foot_node(p, core, here.station, here.session, ask)
           _ => @sf.words_node(p, who, fn() { @sf.ask_note }) |> ignore
         }
       })
@@ -154,7 +154,7 @@ priv enum SignInButtons {
 ///|
 /// What is answered at the card's foot now (signin_foot's, as nodes) in `v`: a line saying how it goes, a code's field
 /// where the page asks one, and its buttons. Answered with `core` on `station`'s chat's tab.
-fn signin_foot_node(v : @view.View, core : @settings.Core, station : String, ask : () -> SignInAsk) -> Unit {
+fn signin_foot_node(v : @view.View, core : @settings.Core, station : String, session : String, ask : () -> SignInAsk) -> Unit {
   let id = fn() { ask().id }
   let step = fn() { signin_steps.get(id()).unwrap_or("") }
   let now = fn() { @signals.untracked(ask) }
@@ -226,7 +226,11 @@ fn signin_foot_node(v : @view.View, core : @settings.Core, station : String, ask
         match step() {
           "said" => signin_notes.get(a.id).unwrap_or("")
           "auto" => @sf.t("android-misc.screen.fill.autoPick", args=[("host", a.site)])
-          "choosing" => @sf.t("android-misc.screen.fill.pick", args=[("host", a.site)])
+          "choosing" =>
+            match signin_bitwarden_to.get(a.id) {
+              Some(to) => @sf.t("android-misc.signin.bitwardenPick", args=[("host", a.site), ("station", to)])
+              None => @sf.t("android-misc.screen.fill.pick", args=[("host", a.site)])
+            }
           "bitwarden" => @sf.t("android-misc.signin.bitwardenAsking")
           // (1Password can take a while, a request of its to its servers slow: what it waits for said, and the
           // screen still there to sign in on instead)
@@ -387,7 +391,7 @@ fn signin_foot_node(v : @view.View, core : @settings.Core, station : String, ask
                 out.push(
                   button(
                     fn() { @sf.t("android-misc.signin.withBitwarden") },
-                    fn() { signin_bitwarden(core, station, now()) },
+                    fn() { signin_bitwarden(core, station, session, now()) },
                     Primary,
                     asking_bitwarden,
                     fn() { asking() || asking_bitwarden() || denying() },

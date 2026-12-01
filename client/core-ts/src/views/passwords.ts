@@ -26,7 +26,7 @@ import type { Owner } from "../core/routing.ts";
 import { CoreError, asCoreError } from "../error.ts";
 import { t } from "../i18n.ts";
 import { Signer } from "../lock.ts";
-import { askPerson, safeMode } from "./lock.ts";
+import { askPerson, safeMode, view as workspaceView } from "./lock.ts";
 import type { Topic } from "../protocol.ts";
 import { Marks } from "../reactive.ts";
 import { StationAddr } from "../station/addr.ts";
@@ -71,6 +71,7 @@ import {
   signPasswordObject,
 } from "../passwords/crypto.ts";
 import { totpCode } from "../passwords/totp.ts";
+import { fillsSite } from "../passwords/site-match.ts";
 import { type CorePasswordProvider, type PasswordProviderId, type ProviderMatchQuery } from "../passwords/provider.ts";
 
 // deno-lint-ignore no-explicit-any
@@ -754,6 +755,21 @@ export function passwordsView(inner: Inner, ws: string): Record<string, unknown>
   };
 }
 
+/// The personal logins of `items` (with a password) whose URIs fill a sign-in to `site` by their match detection
+/// (passwords/site-match.ts; a URI kept without it by the account's default, the base domain).
+function siteLogins(items: readonly BitwardenItem[], site: string): BitwardenItem[] {
+  return items.filter((it) => it.cipherType === 1 && !!it.password && fillsSite(it.uriRules ?? it.uris.map((uri) => ({ uri, match: null })), site));
+}
+
+/// The name of the station at `address` as its workspace names it (else its id's start): who a sign-in's login goes to.
+function stationNameOf(inner: Inner, address: string): string {
+  const ws = ofAddress(address);
+  const id = address.slice(ws.length + 1);
+  const listed = (get(workspaceView(inner, ws), "stations") as unknown[] | undefined) ?? [];
+  const named = listed.find((s) => isObject(s) && s.id === id);
+  return isObject(named) && typeof named.name === "string" && named.name !== "" ? named.name : id.slice(0, 8);
+}
+
 function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknown, CoreError> {
   return Effect.gen(function* () {
     yield* loadConfig(inner);
@@ -1210,14 +1226,20 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknow
         return { request: r.id, provider: providerId, matchedName, exp: grant.exp };
       }
 
-      // A site's sign-in card answered from Bitwarden (`{station, id, site, itemId?, keep?}`): the logins whose URIs
-      // match the site; more than one and none picked, their names to pick from (`{choices}`, nothing secret); else the
-      // one's account, password and one-time code sent to the station, which types them into the chat's tab.
+      // A site's sign-in card answered from Bitwarden (`{station, session?, id, site, itemId?, confirmed?, keep?}`).
+      // Asked first (nothing picked and confirmed), it answers the site's logins to pick from and the station the
+      // login would go to (`{station, choices}`: names and accounts, nothing secret); picked on the card, which names
+      // the station and account, the person's presence is asked, the plugin read again, and the login's account,
+      // password and one-time code sent to that station, which types them into the chat's tab. The chat's station is
+      // the one it is on now (a chat moved: its card's, never the page's it was opened from).
       case "signinFill": {
-        const station = typeof p.station === "string" ? p.station : "";
+        const given = typeof p.station === "string" ? p.station : "";
+        const session = typeof p.session === "string" ? p.session : "";
         const id = typeof p.id === "string" ? p.id.trim() : "";
-        const site = typeof p.site === "string" ? p.site.trim() : "";
-        if (station === "" || id === "" || site === "") return yield* fail("password_invalid", t("core-views.passwords.missingRequest"));
+        const site = typeof p.site === "string" ? p.site.trim().toLowerCase() : "";
+        if (given === "" || id === "" || site === "") return yield* fail("password_invalid", t("core-views.passwords.missingRequest"));
+        const station = (session !== "" ? inner.data.chatNow(given, { session })?.station : undefined) ?? given;
+        const stationName = stationNameOf(inner, station);
         const m0 = mem(inner);
         if (!m0.enabled) return yield* fail("password_disabled", t("core-views.passwords.disabled"));
         if (!m0.config) return yield* fail("password_disconnected", t("core-views.passwords.signinConnect"));
@@ -1229,23 +1251,32 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknow
         }
         const m = mem(inner);
         if (!m.config || !bitwardenProvider(m).isUnlocked()) return yield* fail("password_locked", t("core-views.passwords.signinUnlock"));
-        const logins = matchBitwardenItems(visibleItems(m), { uri: site }).filter((it) => it.cipherType === 1 && !!it.password);
+        const logins = siteLogins(visibleItems(m), site);
         if (logins.length === 0) {
           if (isConfiguredFolderMissing(m)) {
             return yield* fail("password_folder_missing", t("core-views.passwords.folderMissing", { folder: m.config.folderName!.trim() }));
           }
-          if (m.config.folderName?.trim() && matchBitwardenItems(m.items, { uri: site }).some((it) => it.cipherType === 1)) {
+          if (m.config.folderName?.trim() && siteLogins(m.items, site).length > 0) {
             return yield* fail("password_outside_folder", t("core-views.passwords.outsideFolder", { folder: m.config.folderName!.trim() }));
           }
           return yield* fail("password_no_match", t("core-views.passwords.signinNone", { host: site }));
         }
         const itemId = typeof p.itemId === "string" ? p.itemId : "";
-        const item = itemId !== "" ? logins.find((it) => it.id === itemId) : logins.length === 1 ? logins[0] : undefined;
-        if (!item) {
-          if (itemId !== "") return yield* fail("password_no_match", t("core-views.passwords.signinNone", { host: site }));
-          return { choices: logins.slice(0, 10).map((it) => ({ id: it.id, name: it.name, username: it.username ?? "" })) };
+        if (itemId === "" || p.confirmed !== true) {
+          return { station: stationName, choices: logins.slice(0, 10).map((it) => ({ id: it.id, name: it.name, username: it.username ?? "" })) };
         }
-        yield* askPerson(inner, t("core-views.passwords.signinReason", { name: item.name, host: site }), "password_refused");
+        const picked = logins.find((it) => it.id === itemId);
+        if (!picked) return yield* fail("password_no_match", t("core-views.passwords.signinNone", { host: site }));
+        yield* askPerson(
+          inner,
+          t("core-views.passwords.signinReason", { name: picked.name, account: picked.username || "—", host: site, station: stationName }),
+          "password_refused",
+        );
+        // (read again as the person answered: the plugin locked, turned off or its folder changed meanwhile, nothing goes)
+        const m1 = mem(inner);
+        if (!m1.enabled || !m1.config || !bitwardenProvider(m1).isUnlocked()) return yield* fail("password_locked", t("core-views.passwords.signinUnlock"));
+        const item = siteLogins(visibleItems(m1), site).find((it) => it.id === itemId);
+        if (!item) return yield* fail("password_no_match", t("core-views.passwords.signinNone", { host: site }));
         const code = item.totp ? totpCode(item.totp, nowS(inner)) : null;
         const body: Record<string, unknown> = {
           ...(item.username ? { username: item.username } : {}),
@@ -1253,8 +1284,12 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknow
           ...(code ? { code } : {}),
           ...(typeof p.keep === "boolean" ? { keep: p.keep } : {}),
         };
-        yield* askStation(inner, station, "POST", `/browser/sign-ins/${encodeURIComponent(id)}/fill`, body, ctx);
-        if (m.unlocked) armLockTimer(inner);
+        // (what the station said in refusing is not said on: told in fixed words, nothing of what was sent echoed)
+        yield* Effect.mapError(
+          askStation(inner, station, "POST", `/browser/sign-ins/${encodeURIComponent(id)}/fill`, body, ctx),
+          () => new CoreError("password_fill_failed", t("core-views.passwords.signinFillFailed")),
+        );
+        if (m1.unlocked) armLockTimer(inner);
         return { filled: true, name: item.name };
       }
 

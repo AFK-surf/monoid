@@ -610,6 +610,7 @@ let zh : Map[String, String] = {
   "android-misc.signIn.invited": "你收到了一个 {app} workspace 的邀请。先登录，再决定是否加入。",
   "android-misc.signIn.title": "登录 {app}",
   "android-misc.signin.bitwardenAsking": "正在从 Bitwarden 取登录信息…",
+  "android-misc.signin.bitwardenPick": "选择用哪个 Bitwarden 账号登录 {host}，选定后会填入 {station} 上的浏览器",
   "android-misc.signin.cancel": "取消登录",
   "android-misc.signin.cancelWhat": "取消登录",
   "android-misc.signin.code": "{site} 要求输入验证码",

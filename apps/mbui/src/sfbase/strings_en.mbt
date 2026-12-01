@@ -616,6 +616,7 @@ let en : Map[String, String] = {
   "android-misc.signIn.invited": "You've been invited to a {app} workspace. Sign in first, then decide whether to join.",
   "android-misc.signIn.title": "Sign in to {app}",
   "android-misc.signin.bitwardenAsking": "Getting the login from Bitwarden…",
+  "android-misc.signin.bitwardenPick": "Pick the Bitwarden login for {host}. It is filled into the browser on {station}.",
   "android-misc.signin.cancel": "Cancel sign-in",
   "android-misc.signin.cancelWhat": "cancel sign-in",
   "android-misc.signin.code": "{site} asks for a verification code",

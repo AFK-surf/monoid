@@ -565,8 +565,9 @@ test "a sign-in from Bitwarden, made once as nodes: offered only where the plugi
     let t = card_new(
       w,
       signin_bitwarden_src(calls, fn(p) {
-        if @settings.text(Some(p), "itemId") == "" {
+        if @settings.text(Some(p), "itemId") == "" || !@settings.flag(Some(p), "confirmed") {
           Ok({
+            "station": "Willow",
             "choices": [
               { "id": "b1", "name": "GitHub", "username": "lin" },
               { "id": "b2", "name": "GitHub 工作", "username": "lin-work" },
@@ -583,6 +584,8 @@ test "a sign-in from Bitwarden, made once as nodes: offered only where the plugi
     assert_true(t.find("用 Bitwarden 登录") is Some(_), msg="at \{w}")
     card_audit(t, "Bitwarden at \{w}", 0)
     signin_press(t, "用 Bitwarden 登录")
+    // (the logins to pick, saying where the one picked goes: picking one is the person's deliberate step)
+    assert_true(card_has(t, "选择用哪个 Bitwarden 账号登录 github.com，选定后会填入 Willow 上的浏览器"), msg="at \{w}")
     card_audit(t, "Bitwarden's logins at \{w}", 0)
     signin_press(t, "GitHub 工作 · lin-work")
     let asked = calls.filter(fn(c) { c.0 == "password.signinFill" })
@@ -590,6 +593,11 @@ test "a sign-in from Bitwarden, made once as nodes: offered only where the plugi
     assert_eq(@settings.text(Some(asked[0].1), "site"), "github.com")
     assert_eq(@settings.text(Some(asked[0].1), "station"), @settings.text(Some(asked[1].1), "station"))
     assert_eq(@settings.text(Some(asked[1].1), "itemId"), "b2")
+    assert_true(@settings.flag(Some(asked[1].1), "confirmed"))
+    assert_true(!@settings.flag(Some(asked[0].1), "confirmed"))
+    // (the chat's session goes with each ask: the core finds the station the chat is on now by it)
+    assert_true(@settings.text(Some(asked[0].1), "session") != "")
+    assert_eq(@settings.text(Some(asked[1].1), "session"), @settings.text(Some(asked[0].1), "session"))
     // (the core sends the login to the station itself: the app never calls signin.fill with it)
     assert_true(calls.iter().all(fn(c) { c.0 != "signin.fill" }), msg=signin_asked(calls).join(" | "))
   }
@@ -605,4 +613,27 @@ test "a sign-in from Bitwarden, made once as nodes: offered only where the plugi
   signin_press(t, "用 Bitwarden 登录")
   assert_true(card_has(t, "请先在「设置 › 插件 › Bitwarden」解锁，再用它登录。"))
   card_audit(t, "Bitwarden refused", 0)
+}
+
+///|
+test "the chat-signin-bitwarden fixtures: the plugin on and connected; one login, two to pick, a locked refusal, made up" {
+  for mode in ["chat-signin-bitwarden", "chat-signin-bitwarden-pick", "chat-signin-bitwarden-refused"] {
+    let view = (@sffixture.fixture(mode).topic_read)("passwords", { "workspace": "ws1" }).value
+    assert_true(@settings.flag(view, "enabled") && @settings.flag(view, "connected"), msg=mode)
+  }
+  let ask : Json = { "station": "ws1/st1", "id": "si-1", "site": "github.com" }
+  assert_eq(@settings.items(signin_answer_of(@sffixture.fixture_signin_bitwarden("chat-signin-bitwarden", ask)), "choices").length(), 1)
+  assert_eq(@settings.items(signin_answer_of(@sffixture.fixture_signin_bitwarden("chat-signin-bitwarden-pick", ask)), "choices").length(), 2)
+  assert_true(@sffixture.fixture_signin_bitwarden("chat-signin-bitwarden-refused", ask) is Err(_))
+  let picked : Json = { "station": "ws1/st1", "id": "si-1", "site": "github.com", "itemId": "bw-gh-1", "confirmed": true }
+  assert_true(@settings.flag(signin_answer_of(@sffixture.fixture_signin_bitwarden("chat-signin-bitwarden", picked)), "filled"))
+}
+
+///|
+/// What a core's answer gave, none where it refused.
+fn signin_answer_of(r : Result[Json, Json]) -> Json? {
+  match r {
+    Ok(v) => Some(v)
+    Err(_) => None
+  }
 }

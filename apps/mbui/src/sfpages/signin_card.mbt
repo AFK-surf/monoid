@@ -19,6 +19,8 @@ priv struct SignInRun {
   run : @signals.Signal[@hostapi.OpRun?]
   choices : @signals.Signal[Array[@hostapi.PasswordLogin]]
   mut source : String
+  /// the chat's session, which the core finds where it is now by (a chat moved to another station: its card's)
+  mut session : String
   mut picked : String
   mut vault : String
   mut username : String
@@ -38,6 +40,10 @@ let signin_steps : @sf.LiveMap[String, String] = @sf.LiveMap::new()
 
 ///|
 let signin_notes : @sf.LiveMap[String, String] = @sf.LiveMap::new()
+
+///|
+/// Where each card's Bitwarden login would go, as the core names it (the station's name): said over its logins to pick.
+let signin_bitwarden_to : @sf.LiveMap[String, String] = @sf.LiveMap::new()
 
 ///|
 /// Whether each card's sign-in is to be kept in the vault (its menu's choice; kept unless said otherwise).
@@ -60,6 +66,7 @@ fn signin_reset() -> Unit {
   signin_runs.clear()
   signin_steps.clear()
   signin_notes.clear()
+  signin_bitwarden_to.clear()
   signin_keep.clear()
   signin_menu.val = ""
   signin_saving.clear()
@@ -72,7 +79,7 @@ fn signin_run(id : String) -> SignInRun {
   match signin_runs.get(id) {
     Some(r) => r
     None => {
-      let r = { run: @signals.signal_ref(None), choices: @signals.signal([]), source: "", picked: "", vault: "", username: "", password: "" }
+      let r = { run: @signals.signal_ref(None), choices: @signals.signal([]), source: "", session: "", picked: "", vault: "", username: "", password: "" }
       signin_runs[id] = r
       r
     }
@@ -97,6 +104,7 @@ fn signin_stop(id : String) -> Unit {
   signin_runs.remove(id)
   signin_steps.remove(id)
   signin_notes.remove(id)
+  signin_bitwarden_to.remove(id)
 }
 
 ///|
@@ -150,7 +158,7 @@ fn signin_op(_core : @settings.Core, _station : String, ask : SignInAsk, args : 
 fn signin_pick(core : @settings.Core, station : String, ask : SignInAsk, l : @hostapi.PasswordLogin) -> Unit {
   let r = signin_run(ask.id)
   if r.source == "bitwarden" {
-    signin_bitwarden(core, station, ask, item=l.id)
+    signin_bitwarden(core, station, r.session, ask, item=l.id)
     return
   }
   r.choices.set([])
@@ -172,21 +180,24 @@ fn signin_bitwarden_on(core : @settings.Core, station : String) -> Bool {
 }
 
 ///|
-/// 用 Bitwarden 登录 pressed (or one of its logins picked, `item`): the core matches the site's logins in the plugin;
-/// more than one, their names come to be picked; one, the core asks the person's presence and sends its account,
-/// password and code to the station itself. Locked with biometrics, the core unlocks it first; else it says where.
-fn signin_bitwarden(core : @settings.Core, station : String, ask : SignInAsk, item? : String = "") -> Unit {
+/// 用 Bitwarden 登录 pressed: the core matches the site's logins in the plugin, and they come to be picked (one too),
+/// saying the station each would go to. One of them picked (`item`), the core asks the person's presence naming the
+/// account and the station, and sends its account, password and code to the station itself. Locked with biometrics,
+/// the core unlocks it first; else it says where.
+fn signin_bitwarden(core : @settings.Core, station : String, session : String, ask : SignInAsk, item? : String = "") -> Unit {
   signin_stop(ask.id)
   signin_steps[ask.id] = "bitwarden"
   let params : Array[(String, Json)] = [
     ("workspace", @settings.str(@settings.workspace_of(station))),
     ("station", @settings.str(station)),
+    ("session", @settings.str(session)),
     ("id", @settings.str(ask.id)),
     ("site", @settings.str(ask.site)),
     ("keep", Json::boolean(signin_keep.get(ask.id).unwrap_or(true))),
   ]
   if item != "" {
     params.push(("itemId", @settings.str(item)))
+    params.push(("confirmed", Json::boolean(true)))
   }
   (core.call)("password.signinFill", @settings.obj(params), fn(r) {
     match r {
@@ -200,6 +211,8 @@ fn signin_bitwarden(core : @settings.Core, station : String, ask : SignInAsk, it
         } else {
           let run = signin_run(ask.id)
           run.source = "bitwarden"
+          run.session = session
+          signin_bitwarden_to[ask.id] = @settings.text(Some(v), "station")
           run.choices.set(found)
           signin_steps[ask.id] = "choosing"
         }

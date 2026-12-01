@@ -13,6 +13,7 @@ import type { HostOf } from "../host-of.ts";
 import { CoreError } from "../error.ts";
 import { encodeComponent } from "../accounts.ts";
 import { base64, fromUtf8, isObject, utf8 } from "../util.ts";
+import { type UriRule, uriMatchOf } from "./site-match.ts";
 import {
   type KdfConfig,
   type SymmetricKey,
@@ -46,6 +47,8 @@ export type BitwardenItem = {
   /// made of (passwords/totp.ts).
   readonly totp?: string;
   readonly uris: string[];
+  /// Each URI with its match detection (a login's: what a site's sign-in card fills by, passwords/site-match.ts).
+  readonly uriRules?: readonly UriRule[];
   readonly sshPrivateKey?: string;
   readonly sshPublicKey?: string;
 };
@@ -442,11 +445,15 @@ export function decryptSyncCiphers(rawCiphers: unknown[], userKey: SymmetricKey)
       const password = safeDecryptField(raw.login.password, itemKey);
       const totp = safeDecryptField(raw.login.totp, itemKey);
       const uris: string[] = [];
+      const uriRules: UriRule[] = [];
       if (Array.isArray(raw.login.uris)) {
         for (const u of raw.login.uris) {
           if (isObject(u)) {
             const dec = safeDecryptField(u.uri, itemKey);
-            if (dec) uris.push(dec);
+            if (dec) {
+              uris.push(dec);
+              uriRules.push({ uri: dec, match: uriMatchOf(u.match) });
+            }
           }
         }
       }
@@ -461,6 +468,7 @@ export function decryptSyncCiphers(rawCiphers: unknown[], userKey: SymmetricKey)
         password,
         ...(totp ? { totp } : {}),
         uris,
+        uriRules,
       });
       continue;
     }

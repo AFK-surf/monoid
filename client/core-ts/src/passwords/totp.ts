@@ -10,10 +10,12 @@ type Totp = { secret: Uint8Array; hash: typeof sha1 | typeof sha256 | typeof sha
 
 const BASE32 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
 
-/// The bytes of a base32 string (RFC 4648, spaces, dashes and padding ignored, any case); null where it is not one.
+/// The bytes of a base32 string (RFC 4648, any case, spaces and dashes ignored, padding only at its end); null where it
+/// is not one: a character outside the alphabet, padding within it, or a length no whole number of bytes leaves.
 export function base32Bytes(text: string): Uint8Array | null {
-  const s = text.replace(/[\s=-]/g, "").toUpperCase();
-  if (s === "") return null;
+  const s = text.replace(/[\s-]/g, "").toUpperCase().replace(/=+$/, "");
+  if (s === "" || s.includes("=")) return null;
+  if ([1, 3, 6].includes(s.length % 8)) return null;
   const out: number[] = [];
   let bits = 0;
   let acc = 0;
@@ -43,8 +45,15 @@ function parse(field: string): Totp | null {
   for (const pair of (m[2] ?? "").replace(/^\?/, "").split("&")) {
     if (pair === "") continue;
     const at = pair.indexOf("=");
-    const key = decodeURIComponent(at < 0 ? pair : pair.slice(0, at)).toLowerCase();
-    const value = at < 0 ? "" : decodeURIComponent(pair.slice(at + 1).replace(/\+/g, " "));
+    // (a broken escape reads as no code: the page asks it on the card)
+    let key: string;
+    let value: string;
+    try {
+      key = decodeURIComponent(at < 0 ? pair : pair.slice(0, at)).toLowerCase();
+      value = at < 0 ? "" : decodeURIComponent(pair.slice(at + 1).replace(/\+/g, " "));
+    } catch {
+      return null;
+    }
     params.set(key, value);
   }
   const secret = base32Bytes(params.get("secret") ?? "");
