@@ -84,4 +84,17 @@ test "sfbase share_files caches non-empty payloads, invalidates on register, and
   })
   check_sfbase_assets(!has_inter_face(), "re-register clears failed flag")
   check_sfbase_assets(inter_calls.v == 2, "re-register runs new provider")
+
+  // 5. A raw (not gzipped) Inter file, as a browser carries `inter.woff2`: none until it arrives, then as given
+  let woff2 = signals::ref_new("".to_bytes())
+  register_inter_face_raw(fn() { woff2.v })
+  check_sfbase_assets(!has_inter_face(), "raw Inter absent before arrival")
+  woff2.v = "wOF2-not-gzip".to_bytes()
+  check_sfbase_assets(has_inter_face(), "raw Inter taken as given, never gunzipped")
+  match bundled_ui_face() {
+    Some(b) => check_sfbase_assets(b.length() == 13 && b[0] == b'w', "raw Inter bytes unchanged")
+    None => panic("raw Inter missing")
+  }
+  register_inter_face(fn() { "wOF2-not-gzip".to_bytes() })
+  check_sfbase_assets(!has_inter_face(), "a gzip provider after a raw one gunzips again")
 }

@@ -227,7 +227,24 @@ check(
   `asset bytes in (asset:jetbrains_mono.ttf, ${ttf.length} B) and out of Wasm memory to face 3 byte-identical`,
 );
 
-// ---- 5. app -> core bytes: mb_core_web_send_bytes reads JSON and bytes out of the module's memory ----
+// ---- 5. Inter as the page carries it (WOFF2): taken by sfbase (register_inter_face_raw) and, with the prefs said
+// and no face chosen, given to the UI face 1 in the wide frame (sfbase::faces' desktop_face) ----
+const prefsSub = core.sends.find((s) => s.msg.subscribe?.topic === "prefs");
+coreSays({ id: prefsSub.msg.id, value: {} });
+await settle();
+await drawFrames(1);
+check(!host.faces.some((f) => f.face === 1), "no UI face before Inter arrives (the system's stands in)");
+const woff2 = Uint8Array.from({ length: 2048 }, (_, i) => (i === 0 ? 0x77 : (i * 17 + 3) & 0xff));
+assets["inter.woff2"] = woff2;
+await settle();
+await drawFrames(2);
+const uiFace = host.faces.find((f) => f.face === 1 && f.bytes);
+check(
+  uiFace !== undefined && uiFace.bytes.length === woff2.length && uiFace.bytes.every((b, i) => b === woff2[i]),
+  `inter.woff2 (${woff2.length} B) through sfbase to face 1 byte-identical (faces: ${JSON.stringify(host.faces.map((f) => [f.face, f.bytes?.length ?? null]))})`,
+);
+
+// ---- 6. app -> core bytes: mb_core_web_send_bytes reads JSON and bytes out of the module's memory ----
 {
   const { rt } = lastBoot;
   const enc = new TextEncoder();

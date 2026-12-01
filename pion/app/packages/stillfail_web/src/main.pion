@@ -5,7 +5,7 @@
 //   2. `sf`'s icons and palettes are registered, and `sf_assets_web` takes the files the page fetches beside the app
 //      (`web/src/mbui/core.ts`'s `__mbassets`: JetBrains Mono, the formulas' outlines, the share card's faces), each
 //      posted by `pion/app/web/pion_mbcore_bridge.mjs` on mbui's queue channel `asset:<name>` as it arrives and the
-//      page drawn again.
+//      page drawn again (Inter's WOFF2 through `sfbase::register_inter_face_raw`, given to the host's UI face).
 //   3. `stillfail::run_app()` starts the core through `core`'s wasm32 bridge (`globalThis.__mbcore`, whose answers
 //      come back on the channel "core") and runs the app, its frames driven by `host_web`'s `web_frame` export.
 
@@ -19,12 +19,13 @@ import "sfbase"
 import "stillfail"
 import "ui"
 
-struct ShareFiles {
+struct CarriedFaces {
+  mut inter : Bytes
   mut regular : Bytes
   mut semibold : Bytes
 }
 
-fn share_files_of(files : ShareFiles) -> Array[(Bytes, Int)] {
+fn share_files_of(files : CarriedFaces) -> Array[(Bytes, Int)] {
   if files.regular.length() == 0 || files.semibold.length() == 0 {
     return []
   }
@@ -52,12 +53,24 @@ fn install_web_assets() -> Unit {
       None => ()
     }
   })
-  let share = ShareFiles::{ regular: "".to_bytes(), semibold: "".to_bytes() }
+  let carried = CarriedFaces::{ inter: "".to_bytes(), regular: "".to_bytes(), semibold: "".to_bytes() }
+  // (the web's own Inter, WOFF2 as the page fetched it: sfbase gives it to the host's UI face the frame it comes)
+  ui::on_message("asset:inter.woff2", fn(_, b) {
+    match b {
+      Some(bytes) => {
+        carried.inter = bytes
+        sfbase::register_inter_face_raw(fn() { carried.inter })
+        sf::give_faces()
+        hostapi::request_frame()
+      }
+      None => ()
+    }
+  })
   ui::on_message("asset:share_400.gz", fn(_, b) {
     match b {
       Some(bytes) => {
-        share.regular = bytes
-        sfbase::register_share_files(fn() { share_files_of(share) })
+        carried.regular = bytes
+        sfbase::register_share_files(fn() { share_files_of(carried) })
         hostapi::request_frame()
       }
       None => ()
@@ -66,8 +79,8 @@ fn install_web_assets() -> Unit {
   ui::on_message("asset:share_600.gz", fn(_, b) {
     match b {
       Some(bytes) => {
-        share.semibold = bytes
-        sfbase::register_share_files(fn() { share_files_of(share) })
+        carried.semibold = bytes
+        sfbase::register_share_files(fn() { share_files_of(carried) })
         hostapi::request_frame()
       }
       None => ()

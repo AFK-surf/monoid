@@ -8,10 +8,10 @@
 // `host_web` takes between frames. A page without one (a headless run, Invar's own demo page) answers `start` false.
 //
 // The files the page fetched beside the app (`globalThis.__mbassets`, by name) are posted on `asset:<name>` with their
-// bytes as each arrives (`carryAssets`), taken by `stillfail_web`; Inter's WOFF2 goes to the host's face 1 directly.
+// bytes as each arrives (`carryAssets`), taken by `stillfail_web`.
 
 /// The carried files `stillfail_web` takes (`asset:<name>`), as `web/src/mbui/core.ts` fetches them.
-export const CARRIED = ["jetbrains_mono.ttf", "math_glyphs.gz", "share_400.gz", "share_600.gz"];
+export const CARRIED = ["inter.woff2", "jetbrains_mono.ttf", "math_glyphs.gz", "share_400.gz", "share_600.gz"];
 
 /// Adds the core's and the app's link imports to `rt.imports.pion_rt` (call before instantiating).
 export function attachMbcoreBridge(rt) {
@@ -75,13 +75,9 @@ export function carryAssets(assets = globalThis.__mbassets) {
   const give = (name, bytes) => {
     const H = globalThis.__mbhost;
     if (!H || !(bytes instanceof Uint8Array) || bytes.length === 0) return;
-    if (name === "inter.woff2") {
-      if (H.faceAddAsync) H.faceAddAsync(1, bytes.slice().buffer, 0);
-      return;
-    }
     H.post(`asset:${name}`, "{}", bytes);
   };
-  for (const name of ["inter.woff2", ...CARRIED]) {
+  for (const name of CARRIED) {
     if (Object.prototype.hasOwnProperty.call(assets, name)) {
       give(name, assets[name]);
       continue;
