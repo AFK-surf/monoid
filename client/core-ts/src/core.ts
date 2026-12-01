@@ -1302,7 +1302,11 @@ export class Core {
     try {
       // (the trees read and not yet written, and what is written and not yet committed: kept for the core that follows)
       this.inner.sendTrace.close();
-      this.inner.stations?.flushLastSeen();
+      try {
+        this.inner.stations?.flushLastSeen();
+      } catch {
+        // Best-effort last-seen flush must not skip closing databases or flushing /v1/me.
+      }
       data.closing();
       liveMeError = this.inner.cloudSync.flushLiveMe();
     } catch (e) {

@@ -228,3 +228,83 @@ test("memory_evicts_oldest_bounded_entries_without_dropping_pending_writes", () 
   assert.equal([...m.keys()].length, 2);
   assert.ok(!m.fresh("linkPreview\nc") || !m.fresh("linkPreview\na"));
 });
+
+test("a key with a custom cadence uses soon for periodic writes, stays throttled past KEEP_MS, and flushes immediately", () => {
+  const kept = new Map<string, unknown>();
+  const writes: [string, unknown, boolean][] = [];
+  const timers: [number, () => void][] = [];
+  let now = 0;
+  const k: Keeper = {
+    read: (key) => kept.get(key),
+    write: (key, value, soon) => {
+      writes.push([key, value, soon === true]);
+      if (value === undefined) kept.delete(key);
+      else kept.set(key, value);
+    },
+    bound: () => {},
+    now: () => now,
+    later: (ms, run) => void timers.push([now + ms, run]),
+  };
+  const pass = (ms: number) => {
+    now += ms;
+    for (const t of timers.splice(0).sort((a, b) => a[0] - b[0])) {
+      if (t[0] <= now) t[1]();
+      else timers.push(t);
+    }
+  };
+  const cadenceMs = KEEP_MS * 10;
+  const m = new Memory(k, [], [], [["lastSeen", cadenceMs]]);
+  m.set("lastSeen", 1);
+  m.set("lastSeen", 2);
+  assert.deepEqual(writes, [["lastSeen", 1, true]], "first periodic write uses soon");
+  pass(KEEP_MS * 3);
+  assert.deepEqual(writes, [["lastSeen", 1, true]], "stays throttled past default KEEP_MS");
+  pass(cadenceMs - KEEP_MS * 3);
+  assert.deepEqual(writes, [["lastSeen", 1, true], ["lastSeen", 2, true]], "periodic write fires once custom cadence elapses");
+  m.set("lastSeen", 3);
+  pass(1_000);
+  m.flush("lastSeen");
+  assert.deepEqual(writes, [["lastSeen", 1, true], ["lastSeen", 2, true], ["lastSeen", 3, false]], "flush commits immediately without soon");
+});
+
+test("memory writes immediately on backward clock jumps and flush hurries an active soon write", () => {
+  const kept = new Map<string, unknown>();
+  const writes: [string, unknown, boolean][] = [];
+  const timers: [number, () => void][] = [];
+  let now = 5_000_000;
+  const k: Keeper = {
+    read: (key) => kept.get(key),
+    write: (key, value, soon) => {
+      writes.push([key, value, soon === true]);
+      if (value === undefined) kept.delete(key);
+      else kept.set(key, value);
+    },
+    bound: () => {},
+    now: () => now,
+    later: (ms, run) => void timers.push([now + ms, run]),
+  };
+  const cadenceMs = KEEP_MS * 10;
+  const m = new Memory(k, [], [], [["lastSeen", cadenceMs]]);
+
+  // Case 1: backward clock jump with #due empty writes right away instead of queuing skew + cadence.
+  m.set("lastSeen", 5000);
+  now = 1_400_000;
+  m.set("lastSeen", 1400);
+  assert.deepEqual(writes, [["lastSeen", 5000, true], ["lastSeen", 1400, true]]);
+
+  // Flush hurries a queued soon write immediately without soon; a second flush is a no-op.
+  m.flush("lastSeen");
+  m.flush("lastSeen");
+  assert.deepEqual(writes, [["lastSeen", 5000, true], ["lastSeen", 1400, true], ["lastSeen", 1400, false]]);
+
+  // Case 2: backward clock jump even while an earlier #due timer is pending cancels it and writes immediately.
+  writes.length = 0;
+  m.set("lastSeen", 1401);
+  assert.equal(writes.length, 0);
+  now = 1_000_000;
+  m.set("lastSeen", 1000);
+  assert.deepEqual(writes, [["lastSeen", 1000, true]]);
+  // Firing the stale #due timer afterward must not emit another write.
+  for (const [, run] of timers.splice(0)) run();
+  assert.deepEqual(writes, [["lastSeen", 1000, true]]);
+});
