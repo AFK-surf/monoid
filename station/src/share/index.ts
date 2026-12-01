@@ -128,7 +128,7 @@ export type ShareRole = "host" | "user";
 /// copy of a profile, that this station pauses it (`pausable`: accounts/index.ts putProfile; absent on a station from
 /// before, which refuses it).
 /// `allowAuto`: who may use it follows the workspace's whitelist, `allow` then the stations that makes now.
-export type ShareView = { id: string; role: ShareRole; host: string; allow: string[] | null; allowAuto?: true; reachable: boolean | null; users?: string[]; pausable?: true };
+export type ShareView = { id: string; role: ShareRole; host: string; allow: string[] | null; allowAuto?: true; reachable: boolean | null; users?: string[]; pausable?: true; workspaces?: string[] };
 export type ShareKind = "profile" | "skill";
 
 export type SharingDeps = {
@@ -1372,6 +1372,11 @@ export class Sharing {
       if (at >= 0 && isObject(list[at].share) && list[at].share.paused === true) {
         made.share.paused = true;
         made.enabled = false;
+      }
+      // Local per-workspace disable on this station stays across host refreshes.
+      if (at >= 0 && Array.isArray(list[at].withheld)) {
+        const localWithheld = list[at].withheld.filter((w: unknown) => typeof w === "string");
+        if (localWithheld.length > 0) made.withheld = localWithheld;
       }
       if (typeof got.email === "string") made.share.email = got.email;
       // The workspaces it may serve here (none said: a host of before, as before).
@@ -3018,18 +3023,12 @@ export class Sharing {
     return id;
   }
 
-  /// The joined workspaces of this station's a profile handed over is withheld from: those of them it did not serve on
+  /// The workspaces of this station's a profile handed over is withheld from: those of them it did not serve on
   /// the station it came from (`served`, as `sharedIn` says them there), so that it serves here no workspace it did not
-  /// serve there. Refused, in words, where it did not serve this station's home workspace (which no profile is withheld
-  /// from). Null where the other station did not say (one from before): as before.
-  private withheldFor(served: unknown, lang: unknown): string[] | null {
+  /// serve there (including this station's home workspace). Null where the other station did not say (one from before): as before.
+  private withheldFor(served: unknown, _lang: unknown): string[] | null {
     if (!Array.isArray(served)) return null;
-    const home = this.deps.cloud.home();
-    if (home !== null && !served.includes(home)) {
-      const l: Lang = isLang(lang) ? lang : stationLang();
-      throw new Refused(tr(l, "station.share.moveHome", { workspaces: served.join(", ") }));
-    }
-    return this.deps.cloud.fullMemberships().map((m) => m.workspace).filter((w) => w !== home && !served.includes(w));
+    return this.deps.cloud.fullMemberships().map((m) => m.workspace).filter((w) => !served.includes(w));
   }
 
   /// The login files handed over with a profile, written in its home here (only those its runtime signs in with).
@@ -3171,7 +3170,11 @@ export class Sharing {
       const host = String(p.share.host ?? "");
       const had = this.readState().borrowed[id];
       const hostOff = p.share.hostOff === true || (p.enabled === false && p.share.paused !== true);
-      return { id, role: "user", host, allow: had?.allow?.filter(seen) ?? null, ...(had?.allowAuto === true ? { allowAuto: true as const } : {}), reachable: !this.unreachable.has(host), ...(hostOff ? {} : { pausable: true as const }) };
+      const localWs = new Set(this.deps.cloud.fullMemberships().map((m) => m.workspace));
+      const shareWorkspaces = Array.isArray(p.share.workspaces)
+        ? p.share.workspaces.filter((w: unknown): w is string => typeof w === "string" && (localWs.size === 0 || localWs.has(w)))
+        : undefined;
+      return { id, role: "user", host, allow: had?.allow?.filter(seen) ?? null, ...(had?.allowAuto === true ? { allowAuto: true as const } : {}), reachable: !this.unreachable.has(host), ...(hostOff ? {} : { pausable: true as const }), ...(shareWorkspaces !== undefined ? { workspaces: shareWorkspaces } : {}) };
     }
     const told = this.readState().hosted[id]?.told ?? {};
     const users = Object.entries(told).filter(([k, v]) => v >= 0 && seen(k)).map(([k]) => k);

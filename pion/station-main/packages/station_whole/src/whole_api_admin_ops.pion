@@ -451,14 +451,15 @@ fn dispatch_accounts_op(
       if station_common::json_bool_field(entry, "machine") == Some(true) && base_codec::json_get(body, "enabled").is_some() {
         return Err(api_bad("a machine login cannot be paused here"))
       }
+      if base_codec::json_get(body, "withheld").is_some() && base_codec::json_get(body, "workspaces").is_some() {
+        return Err(api_bad("cannot specify both withheld and workspaces"))
+      }
       let borrowed = is_borrowed_profile(entry)
       if borrowed {
         match body {
           base_codec::Json::Obj(bfs) => {
             for bi in 0..<bfs.length() {
-              if bfs[bi].0 != "enabled" {
-                return Err(station_api::ApiError::new(409, "shared profile can only toggle enabled"))
-              }
+              if bfs[bi].0 != "enabled" && bfs[bi].0 != "withheld" { return Err(station_api::ApiError::new(409, "shared profile can only toggle enabled or withheld")) }
             }
           }
           _ => return Err(api_bad("body must be an object"))
@@ -490,11 +491,9 @@ fn dispatch_accounts_op(
       }
       match base_codec::json_get(body, "runtime") {
         None => ()
-        Some(base_codec::Json::Str(rt)) => {
-          match station_drivers::runtime_kind_from_str(rt) {
-            Some(rk) => entry = json_obj_set(entry, "runtime", Some(base_codec::json_str(station_drivers::runtime_kind_to_str(rk))))
-            None => return Err(api_bad("unknown runtime " + rt))
-          }
+        Some(base_codec::Json::Str(rt)) => match station_drivers::runtime_kind_from_str(rt) {
+          Some(rk) => entry = json_obj_set(entry, "runtime", Some(base_codec::json_str(station_drivers::runtime_kind_to_str(rk))))
+          None => return Err(api_bad("unknown runtime " + rt))
         }
         Some(_) => return Err(api_bad("runtime must be a string"))
       }
@@ -503,9 +502,7 @@ fn dispatch_accounts_op(
         Some(base_codec::Json::Null) => entry = json_obj_set(entry, "maxConcurrentSessions", None)
         Some(base_codec::Json::Num(d, _)) => {
           let n = d.to_int()
-          if n.to_double() != d || n < 0 || n > 1000 {
-            return Err(api_bad("maxConcurrentSessions must be an integer between 0 and 1000"))
-          }
+          if n.to_double() != d || n < 0 || n > 1000 { return Err(api_bad("maxConcurrentSessions must be an integer between 0 and 1000")) }
           entry = json_obj_set(entry, "maxConcurrentSessions", Some(base_codec::json_int(n)))
         }
         Some(_) => return Err(api_bad("maxConcurrentSessions must be an integer or null"))
@@ -515,12 +512,26 @@ fn dispatch_accounts_op(
         Some(base_codec::Json::Null) => entry = json_obj_set(entry, "priority", None)
         Some(base_codec::Json::Num(d, _)) => {
           let n = d.to_int()
-          if n.to_double() != d || n < 0 {
-            return Err(api_bad("priority must be a non-negative integer or null"))
-          }
+          if n.to_double() != d || n < 0 { return Err(api_bad("priority must be a non-negative integer or null")) }
           entry = json_obj_set(entry, "priority", Some(base_codec::json_int(n)))
         }
         Some(_) => return Err(api_bad("priority must be a non-negative integer or null"))
+      }
+      match base_codec::json_get(body, "withheld") {
+        None => ()
+        Some(base_codec::Json::Null) => entry = json_obj_set(entry, "withheld", None)
+        Some(base_codec::Json::Arr(ws)) => {
+          let cleaned : Array[base_codec::Json] = []
+          let seen : Map[String, Bool] = Map::new()
+          for wi in 0..<ws.length() {
+            match ws[wi] {
+              base_codec::Json::Str(w) if is_valid_workspace_id(w) => if !seen.contains(w) { seen.set(w, true); cleaned.push(base_codec::json_str(w)) }
+              _ => return Err(api_bad("withheld must be workspace ids"))
+            }
+          }
+          entry = json_obj_set(entry, "withheld", if cleaned.length() > 0 { Some(base_codec::json_arr(cleaned)) } else { None })
+        }
+        Some(_) => return Err(api_bad("withheld must be workspace ids"))
       }
       let mfields = ["models", "disabledModels"]
       for mfi in 0..<mfields.length() {

@@ -239,6 +239,58 @@ describe("the accounts routes", { concurrency: true }, () => {
     } finally { await t.close(); }
   });
 
+  test("PUT /profiles/:id withheld disables any workspace (home, joined, or borrowed copy) and evicts only those workspaces", async () => {
+    const data = temp("routes");
+    writeFileSync(join(data, "config.json"), JSON.stringify({
+      profiles: [
+        { id: "cc", runtime: "claude", home: "homes/cc" },
+        { id: "sh-cue", runtime: "claude", access: { kind: "subscription" }, home: "homes/sh-cue", share: { id: "sh-cue", borrowed: true, host: "6".repeat(64), email: "cue@example.com", workspaces: ["W1", "W2"] } },
+      ],
+      connects: [],
+    }));
+    const gone: Array<[string, readonly string[] | undefined]> = [];
+    const t = await rig({
+      data,
+      workspaces: ["W1", "W2", "W3"],
+      hub: { accounts: { setHealth: () => {}, healthOf: () => ({}) }, profileGone: async (id: string, ws?: readonly string[]) => { gone.push([id, ws]); } },
+    });
+    try {
+      const homeOwner = { ...owner, workspace: "W1", home: true };
+      const joinedAdmin = { ...viewer("guest@example.com", "admin"), workspace: "W2", home: false };
+      const joinedMember = { ...viewer("mem@example.com", "member"), workspace: "W2", home: false };
+      // Validation and permissions
+      assert.equal((await t.call("PUT", "/profiles/cc", { withheld: ["W1"] }, joinedMember))[0], 403);
+      assert.equal((await t.call("PUT", "/profiles/cc", { withheld: ["../bad"] }, homeOwner))[0], 400);
+      assert.equal((await t.call("PUT", "/profiles/cc", { withheld: ["W1"], workspaces: ["W2"] }, homeOwner))[0], 400);
+      // Withhold home workspace W1 on owned profile cc
+      assert.equal((await t.call("PUT", "/profiles/cc", { withheld: ["W1"] }, homeOwner))[0], 200);
+      assert.deepEqual(t.profile("cc")?.withheld, ["W1"]);
+      assert.deepEqual(gone, [["cc", ["W1"]]]);
+      assert.equal(t.accounts.profilesView(homeOwner).find((p) => p.id === "cc")?.serves, false);
+      assert.deepEqual(t.accounts.profilesView(homeOwner).find((p) => p.id === "cc")?.withheld, ["W1"]);
+      assert.equal(t.accounts.profilesView(joinedAdmin).find((p) => p.id === "cc")?.serves, true);
+      // Non-manager viewer only sees their own workspace in withheld
+      assert.equal(t.accounts.profilesView(joinedMember).find((p) => p.id === "cc")?.withheld, undefined);
+      // Legacy workspaces edit preserves home W1 in withheld
+      assert.equal((await t.call("PUT", "/profiles/cc", { workspaces: ["W3"] }, homeOwner))[0], 200);
+      assert.deepEqual(t.profile("cc")?.withheld, ["W1", "W2"]);
+      assert.deepEqual(gone[1], ["cc", ["W2"]]);
+      // Re-enable all with withheld: []
+      assert.equal((await t.call("PUT", "/profiles/cc", { withheld: [] }, homeOwner))[0], 200);
+      assert.equal(t.profile("cc")?.withheld, undefined);
+      assert.equal(t.accounts.profilesView(homeOwner).find((p) => p.id === "cc")?.serves, true);
+      // Borrowed copy supports local withheld per workspace and stays visible in that workspace
+      assert.equal((await t.call("PUT", "/profiles/sh-cue", { withheld: ["W2"] }, joinedAdmin))[0], 200);
+      assert.deepEqual(t.profile("sh-cue")?.withheld, ["W2"]);
+      assert.deepEqual(gone[2], ["sh-cue", ["W2"]]);
+      const copyInW2 = t.accounts.profilesView(joinedAdmin).find((p) => p.id === "sh-cue");
+      assert.ok(copyInW2, "locally withheld borrowed copy remains visible to managers in that workspace");
+      assert.equal(copyInW2?.serves, false);
+      assert.deepEqual(copyInW2?.withheld, ["W2"]);
+      assert.equal(t.accounts.profilesView(homeOwner).find((p) => p.id === "sh-cue")?.serves, true);
+    } finally { await t.close(); }
+  });
+
   test("invalid edits are refused and leave the config unchanged", async () => {
     const t = await rig();
     const before = readFileSync(t.path, "utf8");

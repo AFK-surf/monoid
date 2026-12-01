@@ -2627,21 +2627,8 @@ pub fn profile_visible_in_ws(p : base_codec::Json, ws : String, home_ws : String
     }
     None => ()
   }
-  if ws == home_ws || home_ws.length() == 0 {
-    return true
-  }
-  match base_codec::json_get(p, "withheld") {
-    Some(base_codec::Json::Arr(wh)) => {
-      for i in 0..<wh.length() {
-        match wh[i] {
-          base_codec::Json::Str(w) => if w == ws { return false }
-          _ => ()
-        }
-      }
-      true
-    }
-    _ => true
-  }
+  if ws.length() == 0 { return true }
+  !station_common::json_str_list(p, "withheld").contains(ws)
 }
 
 fn whole_search_local(

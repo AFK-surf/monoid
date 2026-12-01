@@ -36,7 +36,7 @@ import { maskValue, startEnv } from "../ops/agent-env.ts";
 import type { ConfigFile } from "../ops/config.ts";
 import { type Lang, stationLang, tr } from "../ops/i18n.ts";
 import { log } from "../ops/log.ts";
-import { allowedIn, hubConfig, type HubConfig, type Profile, sameModel } from "../sessions/config.ts";
+import { allowedIn, hubConfig, type HubConfig, type Profile, sameModel, sharedInWorkspace } from "../sessions/config.ts";
 import { byDecisionPriority, type Capability, DECISION_TRIED, discover as discoverDecisions, fingerprint, profileFilesRead, resolvedModel, supportsDecision } from "../sessions/decision.ts";
 import { type ProfileHealth, serves, usable } from "../sessions/pool.ts";
 import type { Store } from "../store/store.ts";
@@ -200,8 +200,8 @@ export type AccountsDeps = {
       /// Whether a turn runs on the profile now.
       profileActive?(id: string): boolean;
     };
-    /// A profile was deleted: its sessions are taken on by another, or stopped.
-    profileGone?(id: string): Promise<void>;
+    /// A profile was deleted, disabled, or withheld from workspaces: its sessions are taken on by another, or stopped.
+    profileGone?(id: string, workspaces?: readonly string[]): Promise<void>;
     /// A manual reset lets sessions waiting on this account continue.
     allowanceReset?(id: string): void | Promise<void>;
     /// A profile's allowance was updated: active sessions that crossed into overage credits are told once.
@@ -728,44 +728,78 @@ export class Accounts {
     log.info("accounts", "config changed from the admin page", { what, by: viewer.email });
   }
 
-  /// PUT /profiles/:id: a profile made or edited. Its new state is checked after (in the background). `workspaces`: the
-  /// joined workspaces whose sessions may run on it ([] or null: the home one's only), set by
-  /// those who manage the station only; kept as those of the station's joined workspaces withheld from it, so one it
-  /// joins later runs on it too.
+  /// PUT /profiles/:id: a profile made or edited. Its new state is checked after (in the background). `withheld`:
+  /// the workspaces (home or joined) where this profile is disabled on this station ([] or null: none), set by
+  /// those who manage the station only; works on both owned profiles and borrowed copies. Legacy `workspaces`: the
+  /// joined workspaces whose sessions may run on it ([] or null: the home one's only), preserved for older clients.
   async putProfile(id: string, given: Record<string, unknown>, viewer: Viewer, lang: Lang = stationLang()): Promise<void> {
     if (given.enabled !== undefined && typeof given.enabled !== "boolean") throw new Refusal(400, "enabled must be a boolean");
-    // A copy of another station's is edited there; only whether this station uses it is its own to say (paused here,
-    // kept as its host's copy is refreshed: share/index.ts placeProfile).
-    const pausing = Object.keys(given).every((k) => k === "enabled") && given.enabled !== undefined;
-    if (!pausing) this.own(id, lang);
+    const givenWorkspaces = given.workspaces;
+    const givenWithheld = given.withheld;
+    if (givenWorkspaces !== undefined && givenWithheld !== undefined) throw new Refusal(400, "cannot specify both withheld and workspaces");
+    const wsIdOk = (w: unknown): w is string => typeof w === "string" && /^[0-9A-Za-z_-]{1,128}$/.test(w);
+    if ((givenWorkspaces !== undefined || givenWithheld !== undefined) && !manages(viewer)) throw new Refusal(403, tr(lang, "station.share.managersOnly"));
+    if (givenWorkspaces !== undefined && givenWorkspaces !== null && (!Array.isArray(givenWorkspaces) || !givenWorkspaces.every(wsIdOk))) {
+      throw new Refusal(400, "workspaces must be workspace ids");
+    }
+    if (givenWithheld !== undefined && givenWithheld !== null && (!Array.isArray(givenWithheld) || !givenWithheld.every(wsIdOk))) {
+      throw new Refusal(400, "withheld must be workspace ids");
+    }
+    // A copy of another station's is edited there; only whether this station uses it (`enabled`) or withholds it from
+    // specific workspaces (`withheld`) is its own to say (kept as its host's copy is refreshed: share/index.ts placeProfile).
+    const keys = Object.keys(given);
+    const localOnly = keys.length > 0 && keys.every((k) => k === "enabled" || k === "withheld");
+    if (!localOnly) this.own(id, lang);
     const before = this.profile(id);
     if (given.enabled !== undefined && before?.machine === true) throw new Refusal(400, "a machine login cannot be paused here");
-    if (pausing && before !== undefined && borrowed(this.rawProfile(id))) {
+    const allWorkspaces = this.deps.workspaces?.() ?? [];
+    const resolveWithheld = (prev: string[]): string[] => {
+      if (givenWithheld === null) return [];
+      if (Array.isArray(givenWithheld)) {
+        const seen = new Set<string>();
+        const cleaned = givenWithheld.filter((w) => !seen.has(w) && (seen.add(w), true));
+        return allWorkspaces.length > 0 ? allWorkspaces.filter((w) => seen.has(w)) : cleaned;
+      }
+      return prev;
+    };
+    if (localOnly && before !== undefined && borrowed(this.rawProfile(id))) {
       await this.save(viewer, `profile ${id}`, (raw) => {
         const list: Json[] = Array.isArray(raw.profiles) ? raw.profiles : [];
         const existing = list.find((p) => p?.id === id);
         if (!existing) return;
-        // Disabled by its host: said so (`hostOff`, share/index.ts placeProfile), or disabled with no pause here, as a
-        // copy placed before `hostOff` was written has it (only its host disabled one then).
-        const hostOff = existing.share.hostOff === true || (existing.enabled === false && existing.share.paused !== true);
-        if (hostOff) existing.share.hostOff = true;
-        if (given.enabled === false) existing.share.paused = true;
-        else delete existing.share.paused;
-        if (given.enabled === false || hostOff) existing.enabled = false;
-        else delete existing.enabled;
+        if (given.enabled !== undefined) {
+          // Disabled by its host: said so (`hostOff`, share/index.ts placeProfile), or disabled with no pause here, as a
+          // copy placed before `hostOff` was written has it (only its host disabled one then).
+          const hostOff = existing.share.hostOff === true || (existing.enabled === false && existing.share.paused !== true);
+          if (hostOff) existing.share.hostOff = true;
+          if (given.enabled === false) existing.share.paused = true;
+          else delete existing.share.paused;
+          if (given.enabled === false || hostOff) existing.enabled = false;
+          else delete existing.enabled;
+        }
+        if (givenWithheld !== undefined) {
+          const prev: string[] = Array.isArray(existing.withheld) ? existing.withheld : [];
+          const nextWithheld = resolveWithheld(prev);
+          if (nextWithheld.length > 0) existing.withheld = nextWithheld;
+          else delete existing.withheld;
+        }
         raw.profiles = list;
       });
       if (before.enabled !== false && given.enabled === false) {
         this.deps.hub?.profileGone?.(id).catch((error) => log.warn("accounts", "moving sessions off a paused copy failed", { profile: id, error: (error as Error).message }));
-      } else if (before.enabled === false && given.enabled === true && this.profile(id)?.enabled !== false) {
-        this.deps.loginBack?.(id);
+      } else {
+        if (before.enabled === false && given.enabled === true && this.profile(id)?.enabled !== false) {
+          this.deps.loginBack?.(id);
+        }
+        if (givenWithheld !== undefined && this.profile(id)?.enabled !== false) {
+          const prevSet = new Set(before.withheld ?? []);
+          const newlyWithheld = (this.profile(id)?.withheld ?? []).filter((w) => !prevSet.has(w));
+          if (newlyWithheld.length > 0) {
+            this.deps.hub?.profileGone?.(id, newlyWithheld).catch((error) => log.warn("accounts", "moving sessions off a withheld copy failed", { profile: id, error: (error as Error).message }));
+          }
+        }
       }
       return;
-    }
-    const givenWorkspaces = given.workspaces;
-    if (givenWorkspaces !== undefined && !manages(viewer)) throw new Refusal(403, tr(lang, "station.share.managersOnly"));
-    if (givenWorkspaces !== undefined && givenWorkspaces !== null && (!Array.isArray(givenWorkspaces) || !givenWorkspaces.every((w) => typeof w === "string" && /^[0-9A-Za-z_-]{1,128}$/.test(w)))) {
-      throw new Refusal(400, "workspaces must be workspace ids");
     }
     await this.save(viewer, `profile ${id}`, (raw) => {
       const list: Json[] = Array.isArray(raw.profiles) ? raw.profiles : [];
@@ -892,7 +926,15 @@ export class Accounts {
         throw new Refusal(400, "priority must be a non-negative integer or null");
       }
       const joined = this.joined();
-      const withheld: string[] = Array.isArray(givenWorkspaces) ? joined.filter((w) => !givenWorkspaces.includes(w)) : givenWorkspaces === null ? joined : Array.isArray(existing?.withheld) ? existing.withheld : [];
+      const homeWs = allWorkspaces[0] ?? null;
+      const prevWithheld: string[] = Array.isArray(existing?.withheld) ? existing.withheld : [];
+      const withheld: string[] = givenWithheld !== undefined
+        ? resolveWithheld(prevWithheld)
+        : Array.isArray(givenWorkspaces)
+          ? [...(homeWs !== null && prevWithheld.includes(homeWs) ? [homeWs] : []), ...joined.filter((w) => !givenWorkspaces.includes(w))]
+          : givenWorkspaces === null
+            ? [...(homeWs !== null && prevWithheld.includes(homeWs) ? [homeWs] : []), ...joined]
+            : prevWithheld;
       const givenHome = get("home");
       const home = typeof givenHome === "string" && givenHome.trim() !== "" ? givenHome.trim() : typeof existing?.home === "string" ? existing.home : `homes/${id}`;
       const api = kind === "api-provider";
@@ -942,9 +984,18 @@ export class Accounts {
     }
     if (before?.enabled !== false && given.enabled === false) {
       this.deps.hub?.profileGone?.(id).catch((error) => log.warn("accounts", "moving sessions off a disabled profile failed", { profile: id, error: (error as Error).message }));
-    } else if (before?.enabled === false && given.enabled === true) {
-      this.deps.loginBack?.(id);
-      if (this.quotaFn) this.background.spawn(() => this.readQuota(id, false).catch(() => undefined));
+    } else {
+      if (before?.enabled === false && given.enabled === true) {
+        this.deps.loginBack?.(id);
+        if (this.quotaFn) this.background.spawn(() => this.readQuota(id, false).catch(() => undefined));
+      }
+      if ((givenWithheld !== undefined || givenWorkspaces !== undefined) && this.profile(id)?.enabled !== false) {
+        const prevSet = new Set(before?.withheld ?? []);
+        const newlyWithheld = (this.profile(id)?.withheld ?? []).filter((w) => !prevSet.has(w));
+        if (newlyWithheld.length > 0) {
+          this.deps.hub?.profileGone?.(id, newlyWithheld).catch((error) => log.warn("accounts", "moving sessions off a withheld profile failed", { profile: id, error: (error as Error).message }));
+        }
+      }
     }
   }
 
@@ -2848,11 +2899,14 @@ export class Accounts {
   profilesView(viewer?: Viewer): Json[] {
     const config = this.settings();
     const joined = viewer !== undefined && viewer.home === false ? viewer.workspace : null;
-    const home = this.deps.workspaces?.()[0] ?? null;
+    const allWorkspaces = this.deps.workspaces?.() ?? [];
+    const home = allWorkspaces[0] ?? null;
     const others = this.joined();
+    const canManage = viewer === undefined || manages(viewer);
+    const viewerWs = viewer?.workspace ?? home;
     const visible = viewer === undefined
       ? config.profiles
-      : config.profiles.filter((p) => !borrowed(p) || allowedIn(p, joined, home ?? viewer.workspace));
+      : config.profiles.filter((p) => !borrowed(p) || sharedInWorkspace(p, joined, home ?? viewer.workspace));
     this.readHomesSoon(visible);
     const views = visible.map((p) => {
       const says = this.homeSays(p);
@@ -2893,8 +2947,8 @@ export class Accounts {
         models: p.models, named: p.named,
         ...(p.disabledModels && p.disabledModels.length > 0 ? { disabledModels: p.disabledModels } : {}),
         env,
-        // Connects whose sessions can run on it: of its runtime, and its models have theirs.
-        usedBy: p.enabled === false ? [] : config.connects.filter((c) => p.runtimes.includes(c.bind.runtime) && serves(p, c.bind.model)).map((c) => c.id),
+        // Connects whose sessions can run on it: of its runtime, its models, and allowed in its workspace.
+        usedBy: p.enabled === false ? [] : config.connects.filter((c) => p.runtimes.includes(c.bind.runtime) && serves(p, c.bind.model) && allowedIn(p, c.workspace ?? null, home)).map((c) => c.id),
         loginCommand: kind === "subscription" ? loginCommand(p.runtime, p.home, p.machine === true) : "",
         machine: p.machine === true,
         enabled: p.enabled !== false,
@@ -2909,13 +2963,24 @@ export class Accounts {
         login: this.logins.get(p.id),
         quota: this.quotas.get(p.id) ?? null,
         // Shared with the workspace's other stations, or another station's (absent: neither; old clients ignore it).
-        share: this.deps.shared?.view(p, viewer?.workspace ?? null) ?? null,
+        share: (() => {
+          const sv = this.deps.shared?.view(p, viewer?.workspace ?? null) ?? null;
+          if (sv && !canManage && Array.isArray(sv.workspaces)) {
+            return { ...sv, workspaces: sv.workspaces.filter((w: string) => w === viewerWs) };
+          }
+          return sv;
+        })(),
         // Whether its login can be lent to the workspace's other stations (share/index.ts shareRefusal): its page says
         // so where it cannot, rather than a switch that is refused.
         shareable: shareRefusal(p, this.services) === null,
-        // The joined workspaces whose sessions may run on it, and whether the viewer's may.
+        // The joined workspaces whose sessions may run on it (legacy), workspaces withheld from it, and whether the viewer's may.
         workspaces: others.filter((w) => allowedIn(p, w, home)),
-        serves: allowedIn(p, joined, home),
+        ...(() => {
+          const rawW = (p.withheld ?? []).filter((w) => allWorkspaces.length === 0 || allWorkspaces.includes(w));
+          const shownW = canManage ? rawW : rawW.filter((w) => w === viewerWs);
+          return shownW.length > 0 ? { withheld: shownW } : {};
+        })(),
+        serves: allowedIn(p, joined, home ?? viewer?.workspace ?? null),
       };
     });
     if (joined === null) return views;

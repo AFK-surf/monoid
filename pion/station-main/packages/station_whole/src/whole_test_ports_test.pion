@@ -1714,7 +1714,7 @@ fn test_profile_minimal(id : String, runtime : String, label : String, status : 
     api_key: None, refresh_token: None, quota: None, check: None, login: None,
     runtimes: if runtime.length() > 0 { [runtime] } else { [] },
     access_kind: "subscription", access_provider: None, access_endpoint: None, access_protocol: None,
-    access_login: false, enabled: true, machine: false, model: None, home: "homes/" + id, serves: true, login_command: "",
+    access_login: false, enabled: true, machine: false, model: None, home: "homes/" + id, serves: true, withheld: [], login_command: "",
   }
 }
 

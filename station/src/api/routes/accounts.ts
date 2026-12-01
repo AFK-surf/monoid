@@ -155,7 +155,7 @@ export const routes = ({ accounts, sharing, overview, policies }: AccountsRouteD
         const keys = Object.keys(body);
         const skipCheck =
           keys.length === 1 &&
-          (keys[0] === "priority" || (keys[0] === "disabledModels" && !a.hasDecisionCapability(profile)));
+          (keys[0] === "priority" || keys[0] === "withheld" || keys[0] === "workspaces" || (keys[0] === "disabledModels" && !a.hasDecisionCapability(profile)));
         if (!skipCheck) void a.check(profile).catch(() => {});
         return answered;
       }),

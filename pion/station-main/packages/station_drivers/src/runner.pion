@@ -289,7 +289,7 @@ pub fn effective_sandboxes(configured : Array[Sandbox], colab_account_count : In
 
 /// 1:1 aligned with `station/src/sessions/config.ts` `allowedIn`:
 /// - Borrowed profiles are restricted strictly to `share_workspaces` (empty => allowed NOWHERE).
-/// - Sessions of the home workspace (`ws == None` or `ws == home`) are never blocked by `withheld`.
+/// - Every workspace (home or joined) is blocked when listed in `withheld`.
 pub fn allowed_in(p : Profile, ws : Option[String], home : Option[String]) -> Bool {
   let at = match ws {
     Some(w) => Some(w)
@@ -301,12 +301,9 @@ pub fn allowed_in(p : Profile, ws : Option[String], home : Option[String]) -> Bo
       None => ()
     }
   }
-  match ws {
+  match at {
     None => true
-    Some(w) => match home {
-      None => true
-      Some(h) => w == h || !arr_contains_str(p.withheld, w)
-    }
+    Some(a) => !arr_contains_str(p.withheld, a)
   }
 }
 

@@ -430,9 +430,10 @@ pub fn build_overview_with_counts(
   }
   for pi in 0..<raw_profiles.length() {
     let pe = raw_profiles[pi]
-    if !live_profile_allowed_in_ws(pe, viewer.workspace, home_opt) {
-      continue
-    }
+    if !live_profile_shared_in_ws(pe, viewer.workspace, home_opt) { continue }
+    let pserves = live_profile_allowed_in_ws(pe, viewer.workspace, home_opt)
+    let raw_wh = station_common::json_str_list(pe, "withheld")
+    let pwithheld : Array[String] = if manages { raw_wh } else if raw_wh.contains(viewer.workspace) { [viewer.workspace] } else { [] }
     let pid = station_common::json_str_field(pe, "id").unwrap_or("")
     if pid.length() == 0 {
       continue
@@ -551,7 +552,8 @@ pub fn build_overview_with_counts(
       machine: pmachine,
       model: pmodel,
       home: phome,
-      serves: true,
+      serves: pserves,
+      withheld: pwithheld,
       login_command: plogin_cmd,
     })
   }
@@ -921,21 +923,11 @@ fn profile_allowed_in_ws(prof : base_codec::Json, ws : Option[String], home_ws :
     }
     None => ()
   }
-  let ws_str = match ws {
-    Some(w) => if w.length() > 0 { Some(w) } else { None }
-    None => None
-  }
-  match (ws_str, home_ws) {
-    (None, _) => true
-    (_, None) => true
-    (Some(w), Some(h)) => {
-      if w == h {
-        return true
-      }
-      match base_codec::json_get(prof, "withheld") {
-        Some(base_codec::Json::Arr(wh)) => !json_str_arr_has(wh, w)
-        _ => true
-      }
+  match eff_ws {
+    None => true
+    Some(at) => match base_codec::json_get(prof, "withheld") {
+      Some(base_codec::Json::Arr(wh)) => !json_str_arr_has(wh, at)
+      _ => true
     }
   }
 }

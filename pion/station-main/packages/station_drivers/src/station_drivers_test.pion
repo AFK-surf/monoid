@@ -813,12 +813,13 @@ test "review P1: workspace isolation (borrowed empty share_workspaces, homeWorks
   expect(!allowed_in(borrowed_empty, None, Some("ws-home")), "borrowed empty share_workspaces denied in home")
   expect(!profile_serves_workspace(borrowed_empty, Some("ws-a"), None), "profile_serves_workspace denies borrowed empty")
 
-  // Home workspace ignores withheld; joined workspace honors withheld
+  // Both home and joined workspaces honor withheld
   let base_w = Profile::default("local-withheld", Some(RuntimeKind::Claude), "/h/w")
   let local_w = Profile::{ ..base_w, access_kind: AccessKind::Subscription, withheld: ["ws-home", "ws-joined"] }
-  expect(allowed_in(local_w, Some("ws-home"), Some("ws-home")), "home workspace bypasses withheld")
-  expect(allowed_in(local_w, None, Some("ws-home")), "null ws means home workspace")
+  expect(!allowed_in(local_w, Some("ws-home"), Some("ws-home")), "home workspace blocked by withheld")
+  expect(!allowed_in(local_w, None, Some("ws-home")), "null ws means home workspace blocked by withheld")
   expect(!allowed_in(local_w, Some("ws-joined"), Some("ws-home")), "joined workspace blocked by withheld")
+  expect(allowed_in(local_w, Some("ws-other"), Some("ws-home")), "unlisted workspace allowed")
 
   // colab_accounts_for sorted by id
   let c_b = make_profile("colab-b", None, "/h/cb", true, false, None, AccessKind::Service, "", None, Some(COLAB_SERVICE_ID), [], None)

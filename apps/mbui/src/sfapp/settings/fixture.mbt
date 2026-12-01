@@ -56,6 +56,8 @@ priv struct SettingsFixture {
   mut claude_token : Bool
   /// Whether the station advertises `profileDisabledModels` (false on settings-profile-old-models for older-station UI).
   mut profile_disabled_models : Bool
+  /// Whether the station advertises `profileWithheld` and has 2 full workspaces (settings-profile-workspaces*).
+  mut profile_withheld : Bool
   /// …and its subscription's allowance is what its turns told, when they were last seen (quota `seenAt`;
   /// settings-claude-token-seen)
   mut claude_token_seen : Bool
@@ -119,6 +121,8 @@ priv struct SettingsFixture {
   models_added : Array[String]
   /// the models disabled per profile (`profile.put` `disabledModels`)
   models_disabled : Map[String, Array[String]]
+  /// the workspaces withheld per profile (`profile.put` `withheld`)
+  profiles_withheld : Map[String, Array[String]]
   /// Whether the example API key is enabled.
   mut key_enabled : Bool
   /// Whether Claude 主账号 is enabled.
@@ -270,6 +274,7 @@ let fx : SettingsFixture = {
   new_login: false,
   claude_token: false,
   profile_disabled_models: true,
+  profile_withheld: false,
   claude_token_seen: false,
   claude_token_unread: false,
   new_key: false,
@@ -296,6 +301,7 @@ let fx : SettingsFixture = {
   fable_used: false,
   models_added: [],
   models_disabled: {},
+  profiles_withheld: {},
   key_enabled: true,
   cc_enabled: true,
   cc_max_sessions: Json::number(8.0),
@@ -690,6 +696,7 @@ fn fixture_reset() -> Unit {
   fx.fable_used = false
   fx.models_added.clear()
   fx.models_disabled.clear()
+  fx.profiles_withheld.clear()
   fx.key_enabled = true
   fx.cc_enabled = true
   fx.cc_max_sessions = Json::number(8.0)
@@ -721,6 +728,7 @@ fn fixture_reset() -> Unit {
   fx.new_login = false
   fx.claude_token = false
   fx.profile_disabled_models = true
+  fx.profile_withheld = false
   fx.claude_token_seen = false
   fx.claude_token_unread = false
   fx.new_key = false
@@ -1327,6 +1335,20 @@ pub fn fixture_page(mode : String) -> String {
       fx.profile_disabled_models = false
       up("", "settings/profile/ws1/st1/cc", 0)
     }
+    "settings-profile-workspaces" => {
+      fx.profile_withheld = true
+      up("", "settings/profile/ws1/st1/cc", 0)
+    }
+    "settings-profile-workspaces-off" => {
+      fx.profile_withheld = true
+      fx.profiles_withheld["cc"] = ["ws1"]
+      up("", "settings/profile/ws1/st1/cc", 0)
+    }
+    "settings-profile-copy-workspaces" => {
+      fx.profile_withheld = true
+      fx.copy_shown = true
+      up("", "settings/profile/ws1/st1/bx", 0)
+    }
     "settings-profile-login-station" => {
       fx.login = "needs_code"
       fx.login_station = true
@@ -1686,13 +1708,13 @@ pub fn fixture_page(mode : String) -> String {
     "settings-station-offline" => "station:ws1/st2"
     "settings-memory" => "memory:ws1/st1"
     "settings-memory-doc" => "memory-doc:ws1/st1#发布流程"
-    "settings-profile" | "settings-profile-old-models" | "settings-profile-hosts" | "settings-profile-hosts-one" | "settings-profile-hosts-away" | "settings-profile-hosts-pending" | "settings-profile-hosts-cutoff" | "settings-profile-quota-failed" | "settings-profile-verify" | "settings-profile-blocked" | "settings-profile-signin" | "settings-profile-fable" | "settings-profile-own3" | "settings-profile-week-fable" =>
+    "settings-profile" | "settings-profile-old-models" | "settings-profile-workspaces" | "settings-profile-workspaces-off" | "settings-profile-hosts" | "settings-profile-hosts-one" | "settings-profile-hosts-away" | "settings-profile-hosts-pending" | "settings-profile-hosts-cutoff" | "settings-profile-quota-failed" | "settings-profile-verify" | "settings-profile-blocked" | "settings-profile-signin" | "settings-profile-fable" | "settings-profile-own3" | "settings-profile-week-fable" =>
       "profile:ws1/st1#cc"
     "settings-profile-key" | "settings-profile-move-key" => "profile:ws1/st1#k2"
     "settings-profile-colab" => "profile:ws1/st1#colab"
     "settings-profile-google" | "settings-profile-google-direct" => "profile:ws1/st1#gp"
     "settings-profile-move" => "profile:ws1/st1#cx"
-    "settings-profile-copy" => "profile:ws1/st1#bx"
+    "settings-profile-copy" | "settings-profile-copy-workspaces" => "profile:ws1/st1#bx"
     "settings-profile-quota" | "settings-profile-quota-login" | "settings-profile-quota-expiry" | "settings-profile-unshareable" => "profile:ws1/st1#cx"
     "settings-profile-quota-kinds" => "profile:ws1/st1#cc"
     // (an account on several stations by its key, and one station's profiles from its page)
@@ -1815,6 +1837,8 @@ fn fx_profile(id : String, name : String, kind : String, tone : String, check : 
       if en == all.length() { "\{all.length()} 个模型" } else { "\{en} / \{all.length()} 个模型" }
     },
     "disabledModels": Json::array(fx.models_disabled.get(id).unwrap_or([]).map(str)),
+    "withheld": Json::array(fx.profiles_withheld.get(id).unwrap_or([]).map(str)),
+    "serves": Json::boolean(!fx.profiles_withheld.get(id).unwrap_or([]).contains("ws1")),
     "available": ["claude-opus-5-5", "claude-sonnet-5", "claude-haiku-5"],
     "usesText": "Claude Code",
     "check": obj([("state", str("ok")), ("detail", str("可用，订阅有效")), ("checkedAt", Json::number(0.0)), ("time", obj([("checkedAt", stamp_of("5 分钟前"))]))]),
@@ -2055,7 +2079,15 @@ fn fx_profiles() -> Array[Json] {
     profiles.push(
       fx_profile("bx", "maple@example.com", "subscription", if fx.copy_enabled { "green" } else { "neutral" }, if fx.copy_enabled { "可用" } else { "已停用" }, "claude", "Claude 订阅", [
         ("email", str("maple@example.com")),
-        ("share", obj([("id", str("sh2")), ("role", str("user")), ("host", str("st2")), ("allow", Json::null()), ("reachable", Json::boolean(true)), ("pausable", Json::boolean(true))])),
+        ("share", obj([
+          ("id", str("sh2")),
+          ("role", str("user")),
+          ("host", str("st2")),
+          ("allow", Json::null()),
+          ("reachable", Json::boolean(true)),
+          ("pausable", Json::boolean(true)),
+          ..if fx.profile_withheld { [("workspaces", Json::array([str("ws1"), str("ws2")]))] } else { [] },
+        ])),
         ("enabled", Json::boolean(fx.copy_enabled)),
         ("usedBy", []),
       ]),
@@ -3404,6 +3436,7 @@ fn fx_station(address : String) -> Json {
           ("sharing", Json::boolean(true)),
           ("shareAllowAuto", Json::boolean(true)),
           ..if fx.profile_disabled_models { [("profileDisabledModels", Json::boolean(true))] } else { [] },
+          ..if fx.profile_withheld { [("profileWithheld", Json::boolean(true))] } else { [] },
           // (absent from a station older than it)
           ..if fx.claude_token { [("claudeTokenSignIn", Json::boolean(true))] } else { [] },
           (
@@ -4715,7 +4748,14 @@ pub fn fixture_topic(mode : String, name : String, params : Map[String, Json]) -
             "workspaces",
             [
               obj([("id", str("ws1")), ("workspace", str("ws1")), ("home", Json::boolean(true)), ("name", str("星火工作室")), ("mode", str("full")), ("line", str("主 workspace"))]),
-              obj([("id", str("ws2")), ("workspace", str("ws2")), ("home", Json::boolean(false)), ("name", str("个人")), ("mode", str("tasks")), ("line", str("加入的 workspace · 只执行任务"))]),
+              obj([
+                ("id", str("ws2")),
+                ("workspace", str("ws2")),
+                ("home", Json::boolean(false)),
+                ("name", str("个人")),
+                ("mode", str(if fx.profile_withheld { "full" } else { "tasks" })),
+                ("line", str(if fx.profile_withheld { "加入的 workspace" } else { "加入的 workspace · 只执行任务" })),
+              ]),
             ],
           ),
         ]),
@@ -5889,6 +5929,13 @@ pub fn fixture_call(name : String, params : Json) -> Result[Json, Json]? {
       Some(Ok(obj([])))
     "agentEnv.form.open" | "agentEnv.form.edit" | "agentEnv.form.drop" | "agentEnv.form.save" => Some(Ok(obj([])))
     // ChatGPT 团队's models named by hand, one taken off
+    "profile.put" if field(field(p, "input"), "withheld") is Some(Array(_)) => {
+      let pid = text(p, "id")
+      let wh = items(field(p, "input"), "withheld").filter_map(fn(w) { if w is String(w) { Some(w) } else { None } })
+      fx.profiles_withheld[pid] = wh
+      fx_changed()
+      Some(Ok(obj([])))
+    }
     "profile.put" if field(field(p, "input"), "disabledModels") is Some(Array(_)) ||
       (text(p, "id") == "cx" && field(field(p, "input"), "models") is Some(Array(_))) => {
       let pid = text(p, "id")

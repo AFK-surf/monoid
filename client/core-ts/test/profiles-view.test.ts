@@ -434,7 +434,7 @@ test("a pending copy names the station cut off from still.fail cloud instead of 
 
 test("an older station's copy of an account lent to another workspace is not listed here", () => {
   const C = "c".repeat(64);
-  const own = profile("own", { runtime: "claude" });
+  const own = profile("own", { runtime: "claude", serves: true });
   const lent = profile("sh-cue", { runtime: "claude", email: "cue@example.com", serves: false, share: { id: "sh-cue", host: C, role: "user", reachable: true } });
   const current = { ...station(A, "mine", true, [own, lent]), joined: true };
   const listed = workspaceProfiles([current]);
@@ -474,6 +474,33 @@ test("a share withheld from this workspace does not make its stations usable her
     station(B, "Laptop", true, []),
   ]).items[0];
   assert.deepEqual(open.places.map((p: any) => p.stationName), ["Office", "Laptop"], "a joined station may share when this workspace is allowed");
+});
+
+test("a profile withheld from this workspace (home or borrowed copy on profileWithheld station) shows neutral disabledHere state without attention", () => {
+  const C = "c".repeat(64);
+  const withheldHome = profile("cc", { email: "a@x.test", runtime: "claude", serves: false, withheld: ["ws"] });
+  const withheldCopy = profile("sh-1", {
+    email: "b@x.test",
+    runtime: "codex",
+    serves: false,
+    withheld: ["ws"],
+    share: { id: "sh-1", role: "user", host: C, reachable: true, pausable: true, workspaces: ["ws", "ws2"] },
+  });
+  const base = station(A, "Office", true, [withheldHome, withheldCopy]);
+  const st = { ...base, overview: { ...base.overview!, profileWithheld: true } };
+  const view = workspaceProfiles([st]);
+  assert.equal(view.items.length, 2, "locally withheld borrowed copy remains listed when station advertises profileWithheld");
+  assert.equal(view.attention, 0, "withheld profiles do not raise attention");
+  for (const item of view.items) {
+    assert.equal(item.usable, false);
+    assert.equal(item.look, false);
+    assert.deepEqual(item.state, { text: "此 workspace 已停用", tone: "neutral" });
+    assert.equal(item.where, "");
+  }
+  const page = { id: A, address: st.station, name: "Office", online: true, joined: false };
+  const summary = stationProfileSummary(st.overview, page, new Map([[A, page]]));
+  assert.deepEqual(summary.profileStates["cc"], { text: "此 workspace 已停用", tone: "neutral" });
+  assert.deepEqual(summary.profileStates["sh-1"], { text: "此 workspace 已停用", tone: "neutral" });
 });
 
 test("a station with two profiles signed in to the same account: its rows named by their profiles too", () => {

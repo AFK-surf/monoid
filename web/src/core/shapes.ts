@@ -872,6 +872,8 @@ export interface ProfileShare {
 	reachable?: boolean;
 	/** For a copy: its station pauses it (`profile.put` `enabled`), since 2026-11-11; absent on a station from before, which refuses that. */
 	pausable?: boolean;
+	/** For a copy: the workspaces its host shares it in on this station. */
+	workspaces?: string[];
 	/** On its host: the stations that have it (a copy, or borrowing it). */
 	users?: string[];
 }
@@ -991,6 +993,8 @@ export interface Profile {
 	 * only), as its home's managers set it (`profile.put` `input.workspaces`); to a member of a joined one, that one.
 	 */
 	workspaces?: string[];
+	/** Workspaces (home or joined) where this profile is disabled on this station (`profile.put` `input.withheld`). */
+	withheld?: string[];
 	/**
 	 * The chats of the viewer's workspace may run on it (absent: a station of before it, which says so in `workspaces`
 	 * of joined ones only): a copy of another station's serves only the workspaces that station shares it in.
@@ -1621,6 +1625,8 @@ export interface Overview {
 	 * than it: checkboxes stay read-only with an update note.
 	 */
 	profileDisabledModels?: boolean;
+	/** A profile can be disabled per workspace (`profile.put` `withheld`), including the station's home workspace and borrowed copies. Absent from a station older than it. */
+	profileWithheld?: boolean;
 	/** The station's and its runtimes' versions, and whether newer ones are out (none from a station older than them). */
 	updates?: SoftwareVersion[];
 	/** Its agents' processes, in a line. */

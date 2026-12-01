@@ -3921,4 +3921,7 @@ let en : Map[String, String] = {
   "web-pages.stations.switchMonoidLead": "Still connected to {origin}, so chat links point to still.fail. Switching reconnects to app.monoid.build immediately without re-enrolling or restarting.",
   "web-pages.stations.switchMonoidSection": "Cloud domain",
   "web-pages.stations.switchMonoidTitle": "Switch to monoid",
+  "core-views.present.profile.disabledHere": "Disabled in this workspace",
+  "web-pages.profiles.workspaces.allTitle": "Workspaces",
+  "web-pages.profiles.workspaces.allLead": "This station belongs to multiple workspaces. Turning one off disables this account in that workspace without affecting others.",
 }

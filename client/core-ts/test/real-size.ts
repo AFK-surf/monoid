@@ -297,7 +297,7 @@ function profileOf(now: number, station: number, n: number, kind: string, k: num
   const home = `/Users/${owner.email.split("@")[0]}/.stillfail/profiles/${id}`;
   const used = Array.from({ length: (n * 3) % 5 }, (_, j) => `k-${STATIONS[station]!.id}-${(n * 7 + j * 11) % ROWS_UP}`);
   const base = {
-    id, home, homeExists: true, named: [] as string[], env: [] as J[], usedBy: used, machine: false, enabled: n !== 19, fast: false, backgroundOnMessage: true, ...(k === 1 ? { maxConcurrentSessions: 8 } : {}), login: null,
+    id, home, homeExists: true, named: [] as string[], env: [] as J[], usedBy: used, machine: false, enabled: n !== 19, fast: false, backgroundOnMessage: true, ...(k === 1 ? { maxConcurrentSessions: 8, withheld: ["ws-other"] } : {}), login: null,
     workspaces: [] as string[], serves: true,
   };
   // (one Claude subscription of the workspace's signed out: its check says so, it has no allowance)
@@ -305,7 +305,7 @@ function profileOf(now: number, station: number, n: number, kind: string, k: num
   // (each lent to the next stations; the first of each station's kept to those it is lent to, as a manager narrows it: share/index.ts `allow`)
   const shared = (users: number): J => {
     const to = Array.from({ length: users }, (_, j) => pick(STATIONS, station + j + 1).id);
-    return { share: { id: `share-${id}`, role: "host", host: STATIONS[station]!.id, users: to, ...(k === 0 ? { allow: [STATIONS[station]!.id, ...to] } : {}) } };
+    return { share: { id: `share-${id}`, role: "host", host: STATIONS[station]!.id, users: to, ...(k === 0 ? { allow: [STATIONS[station]!.id, ...to], workspaces: ["ws"] } : {}) } };
   };
   switch (kind) {
     case "claude":
@@ -483,6 +483,7 @@ export function overviewOf(now: number, station: number): J {
     ],
     sharing: true,
     profileDisabledModels: true,
+    profileWithheld: true,
     consoleSignIn: true,
     accountSubsets: true,
     updates: [

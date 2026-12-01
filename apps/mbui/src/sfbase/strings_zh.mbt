@@ -3889,4 +3889,7 @@ let zh : Map[String, String] = {
   "web-pages.stations.switchMonoidLead": "当前仍连接旧域名 {origin}，发出的会话链接会指向 still.fail。切换后将立即改连 app.monoid.build，无需重新注册或重启。",
   "web-pages.stations.switchMonoidSection": "云端域名",
   "web-pages.stations.switchMonoidTitle": "切换为 monoid",
+  "core-views.present.profile.disabledHere": "此 workspace 已停用",
+  "web-pages.profiles.workspaces.allTitle": "Workspace",
+  "web-pages.profiles.workspaces.allLead": "这台 station 加入了多个 workspace。关闭后，对应 workspace 不会使用此账号，其他 workspace 不受影响。",
 }

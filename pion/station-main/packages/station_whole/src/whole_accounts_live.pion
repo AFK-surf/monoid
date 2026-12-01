@@ -3823,57 +3823,34 @@ pub fn is_profile_borrowed(entry : base_codec::Json) -> Bool {
   }
 }
 
+/// Whether a borrowed copy is shared into `ws` by its host (owned profiles always return true).
+pub fn live_profile_shared_in_ws(entry : base_codec::Json, ws : String, home_ws : Option[String]) -> Bool {
+  if !is_profile_borrowed(entry) { return true }
+  let share_ws = match base_codec::json_get(entry, "share") {
+    Some(sh) => station_common::json_str_list(sh, "workspaces")
+    None => []
+  }
+  let at = if ws.length() > 0 { Some(ws) } else { home_ws }
+  match at {
+    Some(a) => share_ws.contains(a)
+    None => true
+  }
+}
+
 /// Unified workspace visibility check delegating 1:1 to `station_drivers::allowed_in` (both `share.workspaces`
-/// for borrowed profiles and `withheld` for local profiles).
-pub fn live_profile_allowed_in_ws(
-  entry : base_codec::Json,
-  ws : String,
-  home_ws : Option[String],
-) -> Bool {
-  let borrowed = is_profile_borrowed(entry)
-  let share_ws : Array[String] = []
-  match base_codec::json_get(entry, "share") {
-    Some(sh) => match base_codec::json_get(sh, "workspaces") {
-      Some(base_codec::Json::Arr(xs)) => {
-        for i in 0..<xs.length() {
-          match xs[i] {
-            base_codec::Json::Str(w) if w.length() > 0 => share_ws.push(w)
-            _ => ()
-          }
-        }
-      }
-      _ => ()
-    }
-    None => ()
+/// for borrowed profiles and `withheld` for all profiles).
+pub fn live_profile_allowed_in_ws(entry : base_codec::Json, ws : String, home_ws : Option[String]) -> Bool {
+  let share_ws = match base_codec::json_get(entry, "share") {
+    Some(sh) => station_common::json_str_list(sh, "workspaces")
+    None => []
   }
-  let withheld : Array[String] = []
-  match base_codec::json_get(entry, "withheld") {
-    Some(base_codec::Json::Arr(xs)) => {
-      for i in 0..<xs.length() {
-        match xs[i] {
-          base_codec::Json::Str(w) if w.length() > 0 => withheld.push(w)
-          _ => ()
-        }
-      }
-    }
-    _ => ()
-  }
-  let base_p = station_drivers::Profile::default(
-    match station_common::json_str_field(entry, "id") { Some(s) => s, None => "" },
-    None,
-    "",
-  )
+  let base_p = station_drivers::Profile::default(station_common::json_str_field(entry, "id").unwrap_or(""), None, "")
   let p = station_drivers::Profile::{
-    ..base_p,
-    access_kind: station_drivers::AccessKind::Subscription,
-    borrowed: borrowed,
-    share_workspaces: share_ws,
-    withheld: withheld,
+    ..base_p, access_kind: station_drivers::AccessKind::Subscription,
+    borrowed: is_profile_borrowed(entry), share_workspaces: share_ws,
+    withheld: station_common::json_str_list(entry, "withheld"),
   }
   let ws_opt = if ws.length() > 0 { Some(ws) } else { None }
-  let home_opt = match home_ws {
-    Some(h) if h.length() > 0 => Some(h)
-    _ => None
-  }
+  let home_opt = match home_ws { Some(h) if h.length() > 0 => Some(h), _ => None }
   station_drivers::allowed_in(p, ws_opt, home_opt)
 }
