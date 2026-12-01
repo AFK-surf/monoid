@@ -19,6 +19,7 @@ pub fn lock_wait_node(
   here : @settings.Here,
   clear? : () -> Double = fn() { 0.0 },
 ) -> @view.View {
+  let waits : @signals.Signal[Json?] = @signals.signal(None)
   @sf.waiting_page_node(
     parent,
     "shield-check",
@@ -26,6 +27,8 @@ pub fn lock_wait_node(
       // (its person's own lock begun anew on another device: what happened, the core's `me.replacedTitleText`)
       if @settings.lock_needs_app(core, here.workspace) != "" {
         @sf.t("web-pages.security.needsAppTitle")
+      } else if waits.get() is Some(_) {
+        @sf.t("web-pages.security.confirmed")
       } else {
         match lock_me_text(core, here.workspace, "replacedTitleText") {
           "" => @sf.t("web-pages.security.waitingTitle")
@@ -40,6 +43,7 @@ pub fn lock_wait_node(
       // added back)
       let ws = here.workspace
       match @settings.lock_needs_app(core, ws) {
+        "" if waits.get() is Some(row) => pair_wait_text(Some(row))
         "" =>
           match lock_me_text(core, ws, "replacedNoteText") {
             "" =>
@@ -56,7 +60,7 @@ pub fn lock_wait_node(
         words => words
       }
     },
-    fn(col) { pair_steps_node(col, core, fn() { here.workspace }) },
+    fn(col) { pair_steps_node(col, core, fn() { here.workspace }, waits~) },
     clear~,
   )
 }
@@ -92,21 +96,25 @@ priv enum PairShows {
 /// its column; `in_card`, from where the card's words start, the action's row reaching into the card's foot corner,
 /// concentric with it, where it is last (@sf.foot_reach), only its sides where the devices come under it (their rows
 /// alone, no ground of their own: a ground in its foot corner would not follow it).
-fn pair_steps_node(col : @view.View, core : Core, ws : () -> String, in_card? : Bool = false) -> Unit {
+fn pair_steps_node(
+  col : @view.View,
+  core : Core,
+  ws : () -> String,
+  in_card? : Bool = false,
+  waits? : @signals.Signal[Json?] = @signals.signal(None),
+) -> Unit {
   let pair = fn() { field(field((core.topic)("lock", { "workspace": Json::string(ws()) }).get().value, "me"), "pair") }
   let me = fn() { field((core.topic)("lock", { "workspace": Json::string(ws()) }).get().value, "me") }
   let state = fn() { text(pair(), "state") }
   let on = fn() { [("workspace", ws())] }
   let asking = fn() { @settings.is_doing(core, ["lock.pair"], on()) }
   let checking = fn() { @settings.is_doing(core, ["lock.pairCode"], on()) || state() == "checking" }
-  // (the code approved, no station having taken it yet: the call's pending sentence, "" none)
-  let waits : @signals.Signal[String] = @signals.signal("")
   let needs_app = fn() { @settings.lock_needs_app(core, ws()) != "" || text(me(), "reboundText") != "" }
   let shows = fn() {
     match state() {
       _ if needs_app() => NeedsApp
       _ if text(me(), "forgetText") != "" => Replaced
-      _ if waits.get() != "" => Waits
+      _ if waits.get() is Some(_) => Waits
       "code" | "wrong" | "checking" => Typing
       "finding" => Finding
       _ if asking() => Finding
@@ -133,10 +141,10 @@ fn pair_steps_node(col : @view.View, core : Core, ws : () -> String, in_card? : 
               match r {
                 Err(_) => typed.set("")
                 // (approved, but no station took it yet: the code put away as on approval, its sentence said)
-                Ok(v) if @settings.pending_said(v) != "" => {
+                Ok(v) if field(Some(v), "pending") is Some(row) && text(Some(row), "state") == "waiting" => {
                   typed.set("")
-                  waits.set(@settings.pending_said(v))
-                  (core.say)(@settings.pending_said(v))
+                  waits.set(Some(row))
+                  (core.say)(pair_wait_text(Some(row)))
                 }
                 Ok(_) => ()
               }
@@ -207,7 +215,7 @@ fn pair_steps_node(col : @view.View, core : Core, ws : () -> String, in_card? : 
         lock_devices_node(v, dialled, in_card)
         lock_unverified_node(v, pair, fn() { dialled().length() > 0 }, in_card)
       }
-      Waits => lock_note_node(v, fn() { waits.get() }, in_card~)
+      Waits => if in_card { lock_note_node(v, fn() { pair_wait_text(waits.get()) }, in_card~) }
       // (nobody could answer an ask: no button that asks, the core's words the page's lead; the owner, 2026-11-13: 「开了
       // 安全模式那就需要 app」)
       NeedsApp => ()
@@ -274,6 +282,26 @@ fn pair_steps_node(col : @view.View, core : Core, ws : () -> String, in_card? : 
       }
     }
   })
+}
+
+///|
+/// Format the approving device's station names in the language of this device.
+fn pair_wait_text(row : Json?) -> String {
+  let names = items(row, "stations").filter_map(fn(v) {
+    match v {
+      String(s) if s != "" => Some(s)
+      _ => None
+    }
+  })
+  match names {
+    [] => @sf.t("web-pages.security.pairWaitStation")
+    [name] => @sf.t("web-pages.security.pairWaitStationNamed", args=[("stations", name)])
+    [.. others, last] =>
+      @sf.t("web-pages.security.pairWaitStations", args=[
+        ("others", others.to_owned().join(@sf.t("web-main.list.separator"))),
+        ("last", last),
+      ])
+  }
 }
 
 ///|
